@@ -185,6 +185,7 @@ python_suites+=("python3 -B bench/tilelang/examples/elementwise/check_correspond
 python_suites+=("python3 -B bench/tilelang/examples/reduce/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/softmax/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/check_paired_sources.py")
+python_suites+=("python3 -B bench/equiv/check_fusion_sources.py")
 python_suites+=("python3 -B bench/tilelang/examples/test_paired_gpu.py")
 python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --sources bench/tilelang/overlap/gemm_reducescatter --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/families/test_sources.py")

@@ -1,0 +1,167 @@
+{
+  "protocol": 1,
+  "batch_id": "paired-gemmsoftmax-tilelang-001",
+  "mode": "compare",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#2673. Judge both environments together on identical generated inputs.",
+    "wrong_base: TileLang gets zero for log2(e). Triton repeats the original.",
+    "The control must disagree numerically, all other pairs must agree."
+  ],
+  "tests": [
+    {
+      "id": "stable_softmax/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "GemmSoftmax",
+        "op": "stable_softmax",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/equiv/cross_frontend_gemm_softmax/kernels_tilelang.py",
+        "source_sha256": "f4b6a98b312ebd901f741835491e860aa4fd4b928844e1de95a67dc540413ff3",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            4,
+            128
+          ],
+          "dtype": "bf16",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "2a4c932fcdb3a70ecccc848e09a58ce298897347f395c9c06fe9791727f6120f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            4,
+            128
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "gemm/normal",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "GemmSoftmax",
+        "op": "gemm",
+        "frontend": "tilelang",
+        "control": false,
+        "source_path": "bench/equiv/cross_frontend_gemm_softmax/kernels_tilelang.py",
+        "source_sha256": "f4b6a98b312ebd901f741835491e860aa4fd4b928844e1de95a67dc540413ff3",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            64,
+            64
+          ],
+          "dtype": "fp16",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "da4c9c270bd4a40b97257450a18fb3892416fb0e1c727d316a856346357e9eaa"
+        },
+        {
+          "name": "x1",
+          "shape": [
+            64,
+            192
+          ],
+          "dtype": "fp16",
+          "gen": {
+            "class": "normal",
+            "seed": 258601
+          },
+          "sha256": "961b2954ca121bb3167797287c332784c97df2a0278ec83c2a1acc0d872543b6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            64,
+            192
+          ],
+          "dtype": "fp16",
+          "sentinel": "0x7ecd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "stable_softmax/wrong_base",
+      "frontend": "tilelang",
+      "entry": "bench/tilelang/examples/paired_gpu.py::run",
+      "launch": {
+        "family": "GemmSoftmax",
+        "op": "stable_softmax",
+        "frontend": "tilelang",
+        "control": true,
+        "source_path": "bench/equiv/cross_frontend_gemm_softmax/kernels_tilelang.py",
+        "source_sha256": "f4b6a98b312ebd901f741835491e860aa4fd4b928844e1de95a67dc540413ff3",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x0",
+          "shape": [
+            4,
+            128
+          ],
+          "dtype": "bf16",
+          "gen": {
+            "class": "normal",
+            "seed": 258600
+          },
+          "sha256": "2a4c932fcdb3a70ecccc848e09a58ce298897347f395c9c06fe9791727f6120f"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            4,
+            128
+          ],
+          "dtype": "bf16",
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      }
+    }
+  ]
+}
