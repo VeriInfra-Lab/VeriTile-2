@@ -60,8 +60,14 @@ theorem writeback_sound (ctx : Worker) (pending : Option LocalWord) :
 
 end LocalWord
 
+/-- UNSIGNED (#2664). A finite tail of resolved cuts. A copy cannot issue
+its store before the load has returned the value to forward. -/
+inductive Cursor.Action where
+  | copy (src dst : Addr)
+  | issue (e : Event) (data : AccessValue := .noValue)
+
 /-- Lexical state and an optional returned word cross a communication site.
-No pre-event memory snapshot is retained. -/
+The terminal resolver receives no pre-event memory snapshot. -/
 structure Cursor where
   names : List (Name × Expr.Scalar)
   fixed : List Name
@@ -69,11 +75,14 @@ structure Cursor where
   todo : List Statement
   signals : List Name := []
   pending : Option LocalWord := none
+  /-- A source lowerer may attach a terminal sequence after the entire local
+  prefix. Its resolver sees the post-prefix bindings with memory erased. -/
+  terminal : Option (Expr.Frame → Except String (List Cursor.Action)) := none
 
 namespace Cursor
 
 def start (f : Expr.Frame) (code : List Statement) (signals : List Name := []) : Cursor :=
-  ⟨f.names, f.fixed, f.floats, code, signals, none⟩
+  ⟨f.names, f.fixed, f.floats, code, signals, none, none⟩
 
 def frame (p : Cursor) (σ : DistState) : Expr.Frame :=
   ⟨σ, p.names, p.fixed, p.floats⟩
@@ -312,14 +321,29 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
   | _ => .error "unsupported communication site"
 
+/-- A resumed tail has no local prefix to replay. -/
+def resumeActions (ops : List Action) : Cursor :=
+  {names := [], fixed := [], floats := none, todo := [], terminal := some fun _ => .ok ops}
+
+def emitActions (a : Agent) : List Action → Next (Except String Cursor)
+  | [] => .finish
+  | .issue e v :: tail => .emitGroup ⟨a, e, v⟩ [] fun _ => .ok (resumeActions tail)
+  | .copy p q :: tail => .emitGroup ⟨a, .access .load p .plain, .noValue⟩ [] fun
+    | [some v] => .ok (resumeActions (.issue (.access .store q .plain) (.store v) :: tail))
+    | _ => .error "put_block needs exactly one load result"
+
 /-- Resolve only the first site after the local prefix. The result has no
 dependence on the template's memory: `start` retains only lexical state. -/
 noncomputable def cutAfter (ctx : Worker) (p : Cursor)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (f : Expr.Frame) :
     Except String (Next (Except String Cursor)) :=
-  match p.rest with
-  | [] => .ok .finish
-  | s :: ss => (start f ss p.signals).resolveCut s ctx.agent layout
+  match p.terminal, p.rest with
+  | none, [] => .ok .finish
+  | none, s :: ss => (start f ss p.signals).resolveCut s ctx.agent layout
+  | some _, _ :: _ => .error "terminal actions require a local prefix"
+  | some resolve, [] => do
+    let ops ← resolve {f with memory := .single default}
+    return emitActions ctx.agent ops
 
 /-- A refused site must also fail its segment. Otherwise an unrepresentable
 next event could be mistaken for successful termination. -/
