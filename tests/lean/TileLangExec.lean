@@ -216,4 +216,15 @@ example : counterRun below [inc, .assign (.variable `x) (.integer 1)] =
     .error "expected a final unit counter increment" := by rfl
 example : counterRun (.ident `flag) [inc] = .error "expected a counter while loop" := by rfl
 example : counterRun below [inc, inc] = .error "expected a final unit counter increment" := by rfl
+
+-- The shared walker executes exactly the selected arm and propagates errors.
+private noncomputable def branchRun (cond : Value) : Except String Expr.Scalar := do
+  let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString)⟩ loopFrame
+    (.branch cond [inc] [inc, inc])
+  let some v := out.names.lookup `i | throw "lost counter"
+  return v
+
+example : branchRun (.boolean true) = .ok (.integer 1) := by with_unfolding_all rfl
+example : branchRun (.boolean false) = .ok (.integer 2) := by with_unfolding_all rfl
+example : branchRun (.integer 0) = .error "expected a boolean condition" := by with_unfolding_all rfl
 end TileLangExecTests

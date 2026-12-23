@@ -1,3 +1,4 @@
+import Mathlib.Tactic.Eqns
 import VeriTile.TileLang.Exec.Library
 import VeriTile.TileLang.DSL.Loops
 
@@ -143,26 +144,102 @@ def runCounter (body : Expr.Frame → Except String Expr.Frame) (f : Expr.Frame)
     checkCounter i bound start k out
     return out) f
 
+/-- Specializing the source determines how to read allocation shapes, tile
+operands and loop bounds. Both clients traverse the same statement tree,
+including branch selection and propagation of the first error. -/
+structure Runtime (F : Type) where
+  frame : F → Expr.Frame
+  branchError : String := "expected a boolean condition"
+  leaf : F → Statement → Except String F
+  loop : F → Statement → (F → Except String F) → Except String F
+  counter : F → Value → List Statement → (F → Except String F) → Except String F
+
 mutual
-noncomputable def execStmt (ctx : Context) (f : Expr.Frame) : Statement → Except String Expr.Frame
+noncomputable def Runtime.runStmt {F : Type} (r : Runtime F) (f : F) : Statement → Except String F
+  | s@(.loop _ _ _ code) => r.loop f s (r.runStmts · code)
+  | .branch cond yes no => do
+    let .boolean b ← Expr.eval (r.frame f) cond | throw r.branchError
+    if b then r.runStmts f yes else r.runStmts f no
+  | .whileLoop cond code => r.counter f cond code (r.runStmts · code)
+  | s => r.leaf f s
+
+noncomputable def Runtime.runStmts {F : Type} (r : Runtime F) (f : F) : List Statement → Except String F
+  | [] => .ok f
+  | s :: ss => do r.runStmts (← r.runStmt f s) ss
+end
+
+/-- A failed signed operator leaves no successor frame. The caller supplies
+the diagnostic so factory-specific errors survive specialization. -/
+noncomputable def applyContract (f : Expr.Frame) (k : Ops.Contract) (failure : String) :
+    Except String Expr.Frame := do
+  let some m := k.run f.memory | throw failure
+  return { f with memory := m }
+
+private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
+    Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
     | some a => allocate ctx.storage ctx.cta f a
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
-    let some m := k.run f.memory | throw "tile contract precondition failed"
-    return { f with memory := m }
-  | s@(.loop _ _ _ code) => do runLoop (execStmts ctx · code) f (← s.loopForm)
-  | .branch cond yes no => do
-    let .boolean b ← Expr.eval f cond | throw "expected a boolean condition"
-    if b then execStmts ctx f yes else execStmts ctx f no
-  | .whileLoop cond code => runCounter (execStmts ctx · code) f cond code
+    applyContract f k "tile contract precondition failed"
   | s => Expr.step f s
 
-noncomputable def execStmts (ctx : Context) (f : Expr.Frame) : List Statement → Except String Expr.Frame
-  | [] => .ok f
-  | s :: ss => do execStmts ctx (← execStmt ctx f s) ss
-end
+noncomputable def localRuntime (ctx : Context) : Runtime Expr.Frame where
+  frame := id
+  leaf := localLeaf ctx
+  loop f s body := do runLoop body f (← s.loopForm)
+  counter f cond code body := runCounter body f cond code
+
+noncomputable def execStmt (ctx : Context) := (localRuntime ctx).runStmt
+noncomputable def execStmts (ctx : Context) := (localRuntime ctx).runStmts
+
+theorem execStmts_nil (ctx : Context) (f : Expr.Frame) : execStmts ctx f [] = .ok f := by
+  unfold execStmts
+  rw [Runtime.runStmts]
+
+theorem execStmts_cons (ctx : Context) (f : Expr.Frame) (s : Statement) (ss : List Statement) :
+    execStmts ctx f (s :: ss) = (do execStmts ctx (← execStmt ctx f s) ss) := by
+  unfold execStmts execStmt
+  rw [Runtime.runStmts]
+
+attribute [eqns execStmts_nil execStmts_cons] execStmts
+
+theorem execStmt_invoke (ctx : Context) (f : Expr.Frame) (n : Name) (args : List Argument) :
+    execStmt ctx f (.invoke n args) = (do
+      let k ← contractFor ctx f (.invoke n args)
+      let some m := k.run f.memory | throw "tile contract precondition failed"
+      return { f with memory := m }) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Value) :
+    execStmt ctx f (.assign dst v) =
+      (match dst, v with
+       | .variable n, .call .. =>
+         match ctx.allocs.find? (·.name == n) with
+         | some a => allocate ctx.storage ctx.cta f a
+         | none => Expr.step f (.assign dst v)
+       | _, _ => Expr.step f (.assign dst v)) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  cases dst <;> cases v <;> rfl
+
+theorem execStmt_update (ctx : Context) (f : Expr.Frame) (dst op v) :
+    execStmt ctx f (.update dst op v) = Expr.step f (.update dst op v) := by
+  unfold execStmt
+  rw [Runtime.runStmt] <;> try (intros; contradiction)
+  rfl
+
+theorem execStmt_loopForm (ctx : Context) (f : Expr.Frame) (ns n args code) :
+    execStmt ctx f (.loop ns n args code) =
+      (do runLoop (execStmts ctx · code) f (← (Statement.loop ns n args code).loopForm)) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
+attribute [eqns execStmt_invoke execStmt_assign execStmt_update execStmt_loopForm] execStmt
 
 end VeriTile.TileLang.Exec

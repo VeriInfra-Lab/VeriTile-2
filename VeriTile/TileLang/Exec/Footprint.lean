@@ -846,8 +846,7 @@ def ContractsSound (ctx : Worker) : Prop :=
 noncomputable def invokeFx (ctx : Worker) (s : Statement) : Fx where
   run f := do
     let k ← contractFor ctx.toContext f s ctx.agent
-    let some m := k.run f.memory | throw "tile contract precondition failed"
-    return { f with memory := m }
+    applyContract f k "tile contract precondition failed"
   reads f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.reads f.memory | .error _ => ∅
   writes f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.writes f.memory | .error _ => ∅
 
@@ -857,19 +856,19 @@ private theorem contractFor_congr (ctx : Worker) (f : Frame) (σ : DistState) (s
 theorem invokeFx_sound (ctx : Worker) (hk : ContractsSound ctx) (n : Name) (args : List Argument) :
     (invokeFx ctx (.invoke n args)).Sound ctx where
   keeps f f' h hr := by
-    simp only [invokeFx] at hr
+    simp only [invokeFx, applyContract] at hr
     obtain ⟨k, -, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     exact h
   frame f f' hr p hp := by
-    simp only [invokeFx] at hr
+    simp only [invokeFx, applyContract] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
-    simp only [invokeFx, hkb] at hp
+    simp only [invokeFx, applyContract, hkb] at hp
     split at hr <;> cases hr
     rename_i m hm
     exact Ops.Contract.Sound.frame (hk f _ k hkb).1 hm hp
   within f f' _ hr := by
-    simp only [invokeFx] at hr
+    simp only [invokeFx, applyContract] at hr
     obtain ⟨k, hkb, hr⟩ := bind_ok hr
     split at hr <;> cases hr
     rename_i m hm
@@ -880,9 +879,9 @@ theorem invokeFx_sound (ctx : Worker) (hk : ContractsSound ctx) (n : Name) (args
     cases hkb : contractFor ctx.toContext f (.invoke n args) ctx.agent with
     | error e =>
       refine ⟨?_, ?_, fun f' hr => ?_⟩
-      · simp only [invokeFx, contractFor_congr, hkb]
-      · simp only [invokeFx, contractFor_congr, hkb]
-      · simp only [invokeFx, hkb] at hr; cases hr
+      · simp only [invokeFx, applyContract, contractFor_congr, hkb]
+      · simp only [invokeFx, applyContract, contractFor_congr, hkb]
+      · simp only [invokeFx, applyContract, hkb] at hr; cases hr
     | ok k =>
       obtain ⟨hks, hka⟩ := hk f _ k hkb
       have hag' : DistState.AgreesOn (k.segment.reads f.memory) f.memory σ := by
@@ -892,13 +891,13 @@ theorem invokeFx_sound (ctx : Worker) (hk : ContractsSound ctx) (n : Name) (args
       refine ⟨?_, ?_, fun f' hrf => ?_⟩
       · simpa only [invokeFx, contractFor_congr, hkb] using hr
       · simpa only [invokeFx, contractFor_congr, hkb] using hw
-      · simp only [invokeFx, hkb, bind, Except.bind] at hrf
+      · simp only [invokeFx, applyContract, hkb, bind, Except.bind] at hrf
         split at hrf <;> cases hrf
         rename_i m hm
         obtain ⟨τ, hτ, hwτ, hslτ⟩ := hrun m hm
         refine ⟨τ, ?_, by simpa only [invokeFx, hkb] using hwτ,
           by simpa only [Ops.Contract.segment, hka] using hslτ⟩
-        simp only [invokeFx, contractFor_congr, hkb, bind, Except.bind]
+        simp only [invokeFx, applyContract, contractFor_congr, hkb, bind, Except.bind]
         rw [show k.run σ = some τ from hτ]
         rfl
 
@@ -1102,6 +1101,22 @@ theorem counterFx_sound {c : Worker} {body : Fx} (h : body.Sound c) (cond : Valu
 
 /-! ## Statements -/
 
+private theorem execStmt_whileLoop (ctx : Context) (f : Frame) (cond : Value)
+    (body : List Statement) :
+    execStmt ctx f (.whileLoop cond body) = runCounter (execStmts ctx · body) f cond body := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
+private theorem execStmt_branch (ctx : Context) (f : Frame) (cond : Value)
+    (yes no : List Statement) :
+    execStmt ctx f (.branch cond yes no) = (do
+      let .boolean b ← eval f cond | throw "expected a boolean condition"
+      if b then execStmts ctx f yes else execStmts ctx f no) := by
+  unfold execStmt
+  rw [Runtime.runStmt]
+  rfl
+
 mutual
 /-- UNSIGNED (#2596). The executor's statement with its footprints (`execStmt`). -/
 noncomputable def stmtFx (ctx : Worker) : Statement → Fx
@@ -1136,10 +1151,10 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement),
     cases dst <;> cases x
     all_goals first
       | rfl
-      | (simp only [stmtFx, execStmt]; split <;> (rename_i heq; simp only [heq]; rfl))
+      | (simp only [stmtFx, execStmt_assign]; split <;> (rename_i heq; simp only [heq]; rfl))
   | .annotate .., _ => rfl
   | .update .., _ => rfl
-  | .invoke .., _ => rfl
+  | .invoke .., _ => by rw [execStmt_invoke]; rfl
   | .ret .., _ => rfl
   | .kernel .., _ => rfl
   | .role .., _ => rfl
@@ -1148,9 +1163,9 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement),
   | .continueLoop, _ => rfl
   | .whileLoop cond code, f => by
     have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code)
-    simp only [stmtFx, execStmt, counterFx_run, hb]
+    simp only [stmtFx, execStmt_whileLoop, counterFx_run, hb]
   | .branch cond yes no, f => by
-    simp only [stmtFx, execStmt, Fx.cond]
+    simp only [stmtFx, execStmt_branch, Fx.cond]
     cases eval f cond with
     | error e => rfl
     | ok r =>
@@ -1162,7 +1177,7 @@ theorem stmtFx_run (ctx : Context) : ∀ (s : Statement),
       | _ => rfl
   | .loop bs iter args code, f => by
     have hb : (stmtsFx ctx code).run = (execStmts ctx · code) := funext (stmtsFx_run ctx code)
-    simp only [stmtFx, execStmt]
+    simp only [stmtFx, execStmt_loopForm]
     cases (Statement.loop bs iter args code).loopForm with
     | error e => rfl
     | ok l =>
@@ -1173,7 +1188,7 @@ theorem stmtsFx_run (ctx : Context) : ∀ (ss : List Statement),
     ∀ f, (stmtsFx ctx ss).run f = execStmts ctx f ss
   | [], _ => rfl
   | s :: ss, f => by
-    simp only [stmtsFx, Fx.seq, execStmts, stmtFx_run ctx s f]
+    simp only [stmtsFx, Fx.seq, execStmts_cons, stmtFx_run ctx s f]
     cases execStmt ctx f s with
     | error e => rfl
     | ok g => exact stmtsFx_run ctx ss g
