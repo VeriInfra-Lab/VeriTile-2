@@ -569,13 +569,14 @@ boundary-checked cell is excluded. These witnesses do not show that a program
 runs; the frame theorems hold for every successful run. -/
 
 /-- Forward with `B * H = 2`, `T = 3`, `V = 2`, `BTL = 2`, `BV = 1` (so
-`NV = 2`), `NK = 1`, `G0 = 2`, strides `(6, 2, 1)`: the premises hold;
+`NV = 2`), `NK = 1`, grid `(2, 2, 2)` (so `G2 = 2 = B * H`), strides
+`(6, 2, 1)`: the premises hold;
 program `(k, v, c, b) = (0, 1, 0, 1)` owns `o[7]`, program `(0, 0, 0, 1)` does
 not; program `(0, 0, 1, 0)` owns `z[2]`, program `(0, 1, 1, 0)` (with
 `i_v ≠ 0`) owns no `z` cell, and the masked lane `z[3]` (row `3 = T`) is owned
 by neither. -/
 theorem witness_parallel_fwd :
-    ("o" ≠ "z" ∧ 2 ≤ 1 * ((2 + 1 - 1) / 1) ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧ 3 * 2 ≤ 6) ∧
+    ("o" ≠ "z" ∧ 2 ≤ 1 * ((2 + 1 - 1) / 1) ∧ 2 ≤ 2 ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧ 3 * 2 ≤ 6) ∧
     pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 1 0 1 ("o", 7) ∧
     ¬ pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 0 0 1 ("o", 7) ∧
     pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 0 1 0 ("z", 2) ∧
@@ -599,13 +600,15 @@ theorem witness_parallel_fwd :
       omega
 
 /-- Backward with `B * H = 2`, `T = K = V = 2`, `BTL = BK = BV = 1` (so
-`NV = 2`), `NK = 2`, `G0 = 4`, strides `(4, 2, 1)` for both stride families:
-the premises hold; program `(k, v, c, b) = (1, 0, 1, 0)` owns `dq[3]` and
+`NV = 2`), `NK = 2`, grid `(4, 3, 1)` (so `G2 = 1 ≤ B * H`), strides
+`(4, 2, 1)` for both stride families: the premises hold (the `s_qk_*` and
+`s_vo_*` numerals are equal, so the three stride conjuncts are stated once and
+cover both families); program `(k, v, c, b) = (1, 0, 1, 0)` owns `dq[3]` and
 `dv[10]`, program `(0, 0, 1, 0)` owns neither, and row `2 = T` (cell
 `dq[5]` of program `(1, 0, 2, 0)`) fails the boundary check. -/
 theorem witness_parallel_bwd :
-    ("dq" ≠ "dv" ∧ "dk" ≠ "dv" ∧ 0 < (2 + 1 - 1) / 1 ∧ 4 ≤ 2 * ((2 + 1 - 1) / 1) ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧
-      2 * 2 ≤ 4) ∧
+    ("dq" ≠ "dv" ∧ "dk" ≠ "dv" ∧ 0 < (2 + 1 - 1) / 1 ∧ 4 ≤ 2 * ((2 + 1 - 1) / 1) ∧ 1 ≤ 2 ∧ 0 < 1 ∧
+      2 * 1 ≤ 2 ∧ 2 * 2 ≤ 4) ∧
     pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dq", 3) ∧
     ¬ pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 0 0 1 0 ("dq", 3) ∧
     pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dv", 10) ∧
@@ -692,8 +695,10 @@ theorem bp_store_nc {d : TileDType} {BK BV : Nat} (n : RegName) (vv : Op d [BK, 
 
 /-- Footprint of backward program `x` with base row `R0`: every lane of the
 unchecked `dq` tile over rows `R0 + m`, `m < num_block * BLOCK_M` (the inner
-loop visits rows `R0 + start_m` for `start_m` in
-`range(start_n * BLOCK_M, num_block * BLOCK_M, BLOCK_M)`, and the signed
+loop visits rows `R0 + start_m` for `start_m` in (paraphrased, with `lo`
+replaced by its value) `range(start_n * BLOCK_M, num_block * BLOCK_M, BLOCK_M)`;
+the source reads `range(lo, num_block * BLOCK_M, BLOCK_M)` after
+`lo = start_n * BLOCK_M`, and the signed
 advance by `lo + (1 - num_block) * BLOCK_M` puts the pointer back at
 `R0 + (start_n + 1) * BLOCK_M`), and the boundary-checked `dk` and `dv` rows
 `R0 + m < D0` over the same range. Row stride `stride_qm`, lane stride
@@ -986,7 +991,13 @@ are not bounded by `D0`; the `dk` and `dv` stores are checked. Premises:
 `num_block * BLOCK_M ≤ q2h` (one head's query rows fit in its head stride;
 for contiguous tensors `q2h = N_CTX`, so this needs `N_CTX` to be a multiple
 of `BLOCK_M` when `num_block = cdiv(N_CTX, BLOCK_M)`) and `H * q2h ≤ q2z`.
-Structural only; FP value waits for upstream. -/
+The pinned wrapper discharges these premises with equality: its input check
+requires `N_CTX % 128 == 0` and canonical strides `(H*N_CTX*d, N_CTX*d, d, 1)`,
+and its backward launch passes `BLOCK_M = 128` and
+`num_block = cdiv(N_CTX, 128) = N_CTX / 128`, so `num_block * BLOCK_M = N_CTX =
+q2h`, `H * q2h = q2z` and `BLOCK_DMODEL * stride_qk = stride_qm`. The
+cross-head `dq` overlap outside these premises is a candidate reachable only by
+launching the kernel directly. Structural only; FP value waits for upstream. -/
 theorem triton_attention_bwd_structural (dt : FloatDType) (Q K V Out DO DQ DK DV L M D : RegionName)
     (sm_scale : ℝ) (sqz sqh sqm sqk skz skh skn skk svz svh svk svn Z H N_CTX D0 nb BM BD G : Nat)
     (st : BlockState) (hQK : DQ ≠ DK) (hQV : DQ ≠ DV) (hH : 0 < H) (hG : G ≤ Z * H) (hsqk : 0 < sqk)
@@ -1689,7 +1700,9 @@ theorem witness_retention_fwd :
 
 /-- Retention backward with the parameters of `witness_parallel_bwd`
 (`B * H = 2`, `T = DK = DV = 2`, `BTL = BK = BV = 1`, `NV = NK = 2`, grid
-`(4, 3, 1)`, strides `(4, 2, 1)`): the premises hold, the `tl.int32` offsets
+`(4, 3, 1)`, strides `(4, 2, 1)`): the premises hold (the three stride
+conjuncts are stated once for both stride families, as in
+`witness_parallel_bwd`), the `tl.int32` offsets
 do not wrap, and the owned and excluded cells are those of
 `witness_parallel_bwd`. -/
 theorem witness_retention_bwd :
