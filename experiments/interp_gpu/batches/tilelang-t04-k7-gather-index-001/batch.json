@@ -1,0 +1,181 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-t04-k7-gather-index-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2587 Part 3B: project-authored single-GPU TileLang port of T04 K7 (`calc_gather_index._kernel`, `04-deepseek-infer-all2all.py:296-313`); no upstream TileLang counterpart exists at 35850c0.",
+    "Both `run` and `reference` derive the bijective host permutation `scatter_index = exp_indices.flatten().argsort(stable=True).argsort()` matching `04-deepseek-infer-all2all.py:315-316`, guaranteeing zero write races and full coverage of `gather_index[0..OUT_LEN-1]`.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `k7_gather_index/gather_index_neg_no_topk_div/normal` drops `// TOPK` (memory-safe, writes all `OUT_LEN` cells) and emits the positive reference so the judge verifies both expected disagreement and mutated-kernel fidelity; `gather_index_neg_drop_row_start` is witnessed in `Correct.lean` and `Check.lean`."
+  ],
+  "tests": [
+    {
+      "id": "k7_gather_index/gather_index_kernel/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::run",
+      "launch": {
+        "case_id": "k7_gather_index/gather_index_kernel/normal",
+        "op": "gather_index_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
+        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "ntokens": 32,
+        "topk": 4,
+        "total": 128,
+        "row_start": 32,
+        "row_end": 96,
+        "out_len": 64
+      },
+      "inputs": [
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            32,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258711,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a3d8c30f4d550608331e50b53ae5552f077473aa35d02a4e407a95b446110d0c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k7_gather_index/gather_index_kernel/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::run",
+      "launch": {
+        "case_id": "k7_gather_index/gather_index_kernel/boundary",
+        "op": "gather_index_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
+        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "ntokens": 25,
+        "topk": 4,
+        "total": 100,
+        "row_start": 17,
+        "row_end": 73,
+        "out_len": 56
+      },
+      "inputs": [
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            25,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258712,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "ede015817605ea2fbaf0c9f70d2f426a2fa0dac6fe439c90f0aa9111e7e34a9d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            56
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k7_gather_index/gather_index_neg_no_topk_div/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::run",
+      "launch": {
+        "case_id": "k7_gather_index/gather_index_neg_no_topk_div/normal",
+        "op": "gather_index_neg_no_topk_div",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k7_gather_index.py",
+        "source_sha256": "7b6933e974661dbffbf855440835b2a4ea33ed5f136d39a47317cefa5dba4561",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "ntokens": 32,
+        "topk": 4,
+        "total": 128,
+        "row_start": 32,
+        "row_end": 96,
+        "out_len": 64
+      },
+      "inputs": [
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            32,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258711,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "a3d8c30f4d550608331e50b53ae5552f077473aa35d02a4e407a95b446110d0c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "gather_index",
+          "dtype": "int32",
+          "shape": [
+            64
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

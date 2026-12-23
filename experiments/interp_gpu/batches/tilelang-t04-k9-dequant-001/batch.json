@@ -1,0 +1,274 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-t04-k9-dequant-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2587 Part 3B: project-authored single-GPU TileLang port of T04 K9 (`_dequant_kernel`, `04-deepseek-infer-all2all.py:375-408`); no upstream TileLang counterpart exists at 35850c0.",
+    "Scope boundary: FP8 (`float8_e4m3fn`) is outside the six admitted TileLang DSL tensor dtypes and `scripts/interp/gen_inputs.py`; `input` carries unpacked FP32 values (`group.to(tl.float32)`), `scales` is FP32, and `out` is BF16 (matching T04:401). Proofs hold in exact reals (`\u211d`) with abstract store rounding (`RoundingModel`); no IEEE-754/BF16 rounding bound claim.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Two deterministic negative controls (`dequant_neg_wrong_group` and `dequant_neg_no_scale`) emit the positive-spec Torch reference so the judge verifies both expected disagreement and mutated-kernel fidelity."
+  ],
+  "tests": [
+    {
+      "id": "k9_dequant/dequant_kernel/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::run",
+      "launch": {
+        "case_id": "k9_dequant/dequant_kernel/normal",
+        "op": "dequant_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k9_dequant.py",
+        "source_sha256": "5a4c0fa1c7e031b3be2b3e7c2f36df2c3de465dbf2fa20f16b65b286dc8f0c54",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 16,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258721
+          },
+          "sha256": "fbde21cfebe1be356553280798c7e1a634770ca8bdc58e3d55eaee5c7b56c266"
+        },
+        {
+          "name": "scales",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258722
+          },
+          "sha256": "1e106146dea94ff0322216c679e7bb2b4c31ad4bcc6a6b68ffa8df5a8f205918"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k9_dequant/dequant_kernel/multi_group",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::run",
+      "launch": {
+        "case_id": "k9_dequant/dequant_kernel/multi_group",
+        "op": "dequant_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k9_dequant.py",
+        "source_sha256": "5a4c0fa1c7e031b3be2b3e7c2f36df2c3de465dbf2fa20f16b65b286dc8f0c54",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 8,
+        "n": 512,
+        "num_groups": 4,
+        "fp8_gsize": 128
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            512
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258723
+          },
+          "sha256": "f8a4fa1ecc531c5f26f892fd5e2ddc7a89c74a0eb61eea1d64b0fb561023ad3c"
+        },
+        {
+          "name": "scales",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258724
+          },
+          "sha256": "58f35a79e6df9f08189b9dde4cba0922768643fc0d6b2b466ab330c2bd50afc5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            8,
+            512
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k9_dequant/dequant_neg_wrong_group/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::run",
+      "launch": {
+        "case_id": "k9_dequant/dequant_neg_wrong_group/normal",
+        "op": "dequant_neg_wrong_group",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k9_dequant.py",
+        "source_sha256": "5a4c0fa1c7e031b3be2b3e7c2f36df2c3de465dbf2fa20f16b65b286dc8f0c54",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 16,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258721
+          },
+          "sha256": "fbde21cfebe1be356553280798c7e1a634770ca8bdc58e3d55eaee5c7b56c266"
+        },
+        {
+          "name": "scales",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258722
+          },
+          "sha256": "1e106146dea94ff0322216c679e7bb2b4c31ad4bcc6a6b68ffa8df5a8f205918"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k9_dequant/dequant_neg_no_scale/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::run",
+      "launch": {
+        "case_id": "k9_dequant/dequant_neg_no_scale/normal",
+        "op": "dequant_neg_no_scale",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k9_dequant.py",
+        "source_sha256": "5a4c0fa1c7e031b3be2b3e7c2f36df2c3de465dbf2fa20f16b65b286dc8f0c54",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 16,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258721
+          },
+          "sha256": "fbde21cfebe1be356553280798c7e1a634770ca8bdc58e3d55eaee5c7b56c266"
+        },
+        {
+          "name": "scales",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258722
+          },
+          "sha256": "1e106146dea94ff0322216c679e7bb2b4c31ad4bcc6a6b68ffa8df5a8f205918"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
