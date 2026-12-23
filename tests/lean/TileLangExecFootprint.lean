@@ -5,6 +5,8 @@ import bench.tilelang.examples.softmax.Kernels
 import bench.tilelang.moe.all_to_all_single_2d.Kernels
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import bench.nanogpt.layernorm.tilelang.Kernels
+import VeriTile.TileLang.Scale.ThreadLaunch
+import VeriTile.Dist.Protocol.Basic
 
 /-! Non-vacuity of `Segment.ofTileStmts_footprintSound` (#2596): every hypothesis holds for the
 LayerNorm forward body of the nanoGPT pilot, so its segment has sound footprints. -/
@@ -48,6 +50,66 @@ theorem forward_footprintSound (σ : DistState) :
     (namesScoped σ)
 
 end TileLangExecFootprintTests
+
+namespace ThreadLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples
+open VeriTile.Triton (MemCell)
+
+set_option maxRecDepth 8000
+set_option maxHeartbeats 3000000
+
+private def word (i : Nat) : Addr := ⟨.global 1, ⟨"flag"⟩, i⟩
+
+private def args : ScaleArgs where
+  rank := 1
+  numRanks := 2
+  cta := ⟨1, [2]⟩
+  binders := [`bx]
+  grid := [4]
+  threads := [64, 1, 1]
+  threadCoord := [37, 0, 0]
+  tensors := [(`flag, .region ⟨word 0, [⟨64, 1⟩], .int, Bool.false⟩)]
+  signalRegion _ := some .int32
+  support := Ops.supportConservative
+
+private def actor : Agent := .thread ⟨1, [2]⟩ 1 37
+private def slot : Value := .index `flag [.atIndex (.ident `i)]
+private def setup : Statement := .assign (.variable `i) (.call `T.get_thread_binding [])
+private def inc : Statement := .invoke `T.atom_add [.pos slot, .pos (.call `T.get_num_ranks [])]
+private def guardSite : Statement := .branch (.binary .lt (.call `T.get_rank []) slot) [] []
+
+private noncomputable def fixture (a : ScaleArgs) (site : Statement) :=
+  threadLaunch (exampleEnv writes) exampleState (fun t => if t = actor then some a else none)
+    [setup, site] [`flag]
+
+/-- Check segment success before inspecting the emitted action. -/
+private noncomputable def fire (a : ScaleArgs) (site : Statement) :
+    Option (Next (Except String Cursor)) := do
+  let launch := fixture a site
+  let pc ← launch.start actor
+  let _ ← ((launch.program actor).segment pc).run exampleState
+  return (launch.program actor).next pc exampleState
+
+example : (match fire args inc with
+    | some (.emitGroup ⟨agent, .access .update dst (.atomic .gpu .relaxed), .update f⟩ [] _) =>
+      some (agent, dst, f (.of .nat 7))
+    | _ => none) = some (actor, word 37, MemCell.of .nat 9) := by rfl'
+
+example : (match fire args guardSite with
+    | some (.emitGroup ⟨agent, .access .load dst .plain, .noValue⟩ [] _) => some (agent, dst)
+    | _ => none) = some (actor, word 37) := by rfl'
+
+example : (fixture args inc).start (.thread ⟨1, [2]⟩ 0 5) = none := by rfl'
+example : (fixture {args with threadCoord := [5, 0, 0]} inc).start actor =
+    some (.error "TileScale thread identity mismatch") := by rfl'
+example : fire {args with threadCoord := [5, 0, 0]} inc = none := by rfl'
+example : fire {args with numRanks := 3} inc = none := by rfl'
+example : fire {args with signalRegion := fun _ => some .int64} guardSite = none := by rfl'
+example : fire args (.invoke `T.atom_add [.pos slot,
+    .pos (.call `T.get_thread_binding [.pos (.ident `i)])]) = none := by rfl'
+
+end ThreadLaunchTests
 
 /-! #2637, adapted: counter spelling of an existing loop. Read the staging body from K-L.3. Only its loop header and final
 increment are adapted here. The original quotation still uses T.serial. -/
