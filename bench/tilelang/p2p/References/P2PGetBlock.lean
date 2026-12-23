@@ -123,17 +123,142 @@ def programInvokes : Program → List (Name × List Argument)
   | ⟨_, _, _, .factory _ _ primFunc _⟩ => primFunc.body.flatMap (collectStmtFuel 16)
   | ⟨_, _, _, .direct proc⟩ => proc.body.flatMap (collectStmtFuel 16)
 
+/-- Collect RHS expression calls `place = callee(args)` from a `Statement`. -/
+def collectAssignCallsFuel : Nat → Statement → List (Place × Name × List Argument)
+  | 0, _ => []
+  | fuel + 1, s =>
+    match s with
+    | .assign dst (.call f as) => [(dst, f, as)]
+    | .branch _ yes no => yes.flatMap (collectAssignCallsFuel fuel) ++ no.flatMap (collectAssignCallsFuel fuel)
+    | .loop _ _ _ body => body.flatMap (collectAssignCallsFuel fuel)
+    | .kernel _ _ body => body.flatMap (collectAssignCallsFuel fuel)
+    | .role _ body => body.flatMap (collectAssignCallsFuel fuel)
+    | .whileLoop _ body => body.flatMap (collectAssignCallsFuel fuel)
+    | _ => []
+
+/-- Extract all RHS expression calls from a `Program`. -/
+def programAssignCalls : Program → List (Place × Name × List Argument)
+  | ⟨_, _, _, .factory _ _ primFunc _⟩ => primFunc.body.flatMap (collectAssignCallsFuel 16)
+  | ⟨_, _, _, .direct proc⟩ => proc.body.flatMap (collectAssignCallsFuel 16)
+
+/-- Look up a keyword argument value by key name in a parsed call's argument list. -/
+def kwArg? (key : Name) (args : List Argument) : Option Value :=
+  args.findSome? fun
+    | .keyword k v => if k == key then some v else none
+    | _ => none
+
+/-- Parse `T.address_of(buf[offsetExpr])` from an AST value into `(bufName, offsetExpr)`. -/
+def parseAddressOf? : Value → Option (Name × Value)
+  | .call `T.address_of [.pos (.index buf [.atIndex offExpr])] => some (buf, offExpr)
+  | _ => none
+
+/-- Evaluate a natural-number expression from `_kernel_get_block`'s AST under concrete
+rank `pe` (from `rank[0] = T.get_rank()`), CTA index `bx`, and chunk size `block_M`. -/
+def evalNatExpr? (pe bx block_M : Nat) : Value → Option Nat
+  | .integer n => some n
+  | .ident `bx => some bx
+  | .ident `block_M => some block_M
+  | .index `rank [.atIndex (.integer 0)] => some pe
+  | .binary .mul x y => do
+    let vx ← evalNatExpr? pe bx block_M x
+    let vy ← evalNatExpr? pe bx block_M y
+    pure (vx * vy)
+  | .binary .add x y => do
+    let vx ← evalNatExpr? pe bx block_M x
+    let vy ← evalNatExpr? pe bx block_M y
+    pure (vx + vy)
+  | .binary .xor x y => do
+    let vx ← evalNatExpr? pe bx block_M x
+    let vy ← evalNatExpr? pe bx block_M y
+    pure (vx ^^^ vy)
+  | _ => none
+
+/-- Structured summary of `T.get_block`'s four keyword operands extracted directly from the AST. -/
+structure ExtractedGetBlock where
+  srcBuf : Name
+  srcOffset : Value
+  dstBuf : Name
+  dstOffset : Value
+  sizeExpr : Value
+  srcPeExpr : Value
+  deriving Repr, BEq
+
+/-- Parse `T.get_block(src=T.address_of(src[...]), dst=T.address_of(dst[...]), size=..., src_pe=...)`
+straight from a parsed call's keyword arguments. -/
+def extractGetBlock? (args : List Argument) : Option ExtractedGetBlock := do
+  let srcV ← kwArg? `src args
+  let dstV ← kwArg? `dst args
+  let sizeExpr ← kwArg? `size args
+  let srcPeExpr ← kwArg? `src_pe args
+  let (srcBuf, srcOffset) ← parseAddressOf? srcV
+  let (dstBuf, dstOffset) ← parseAddressOf? dstV
+  pure { srcBuf, srcOffset, dstBuf, dstOffset, sizeExpr, srcPeExpr }
+
+/-- `program` binds `rank[0] = T.get_rank()` as its sole rank query. -/
+theorem program_rank_query_exact :
+    (programAssignCalls program).filter (fun c => c.2.1 == `T.get_rank) =
+      [(.index `rank [.atIndex (.integer 0)], `T.get_rank, [])] :=
+  rfl
+
 /-- `program` contains the exact statement-level TileScale calls `T.get_block` and `T.fence_sys`. -/
 theorem program_calls_shape :
     (programInvokes program).map Prod.fst = [`T.get_block, `T.fence_sys] := by
   decide +kernel
 
-/-- Lower a parsed statement-level TileScale call from `_kernel_get_block` through its
-PrimitiveSources §5.5 row (`Rows.TileScale.«get_block»` or `Rows.TileScale.«fence_sys»`). -/
-def lowerParsedCall (callee : Name) (x : Args) : Option Instance :=
-  match callee with
-  | `T.get_block => Rows.TileScale.«get_block».instantiate x
-  | `T.fence_sys => Rows.TileScale.«fence_sys».instantiate x
+/-- Exact AST arguments of both statement-level calls in `programInvokes program`:
+`T.get_block(src=T.address_of(src[bx * block_M]), dst=T.address_of(dst[bx * block_M]),
+size=block_M, src_pe=rank[0] ^ 1)` followed by `T.fence_sys()`. Mutating any keyword
+operand (`src`, `dst`, `size`, `src_pe`, buffer names, or `bx * block_M` offset) breaks
+this theorem. -/
+theorem program_calls_exact :
+    programInvokes program =
+      [(`T.get_block,
+          [.keyword `src (.call `T.address_of
+              [.pos (.index `src [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]),
+           .keyword `dst (.call `T.address_of
+              [.pos (.index `dst [.atIndex (.binary .mul (.ident `bx) (.ident `block_M))])]),
+           .keyword `size (.ident `block_M),
+           .keyword `src_pe (.binary .xor (.index `rank [.atIndex (.integer 0)]) (.integer 1))]),
+       (`T.fence_sys, [])] :=
+  rfl
+
+/-- Extract the flat region-name string from a simple buffer identifier. -/
+def bufRegionName : Name → String
+  | .str .anonymous s => s
+  | n => n.toString
+
+/-- Lower a parsed statement-level TileScale call `(callee, args)` directly from its AST
+arguments under rank `pe`, CTA index `bx`, chunk size `block_M`, and issuing agent `issuer`.
+For `T.get_block`, `src`, `dst`, `size`, and `src_pe` are extracted and evaluated straight
+from the AST keyword arguments rather than supplied by hand. -/
+def lowerParsedCall (call : Name × List Argument) (pe bx block_M : Nat) (issuer : Agent) :
+    Option Instance :=
+  match call with
+  | (`T.get_block, args) => do
+    let g ← extractGetBlock? args
+    let srcBase ← evalNatExpr? pe bx block_M g.srcOffset
+    let dstBase ← evalNatExpr? pe bx block_M g.dstOffset
+    let sz ← evalNatExpr? pe bx block_M g.sizeExpr
+    let srcPe ← evalNatExpr? pe bx block_M g.srcPeExpr
+    let srcRegion := bufRegionName g.srcBuf
+    let dstRegion := bufRegionName g.dstBuf
+    let srcAddrs := (List.range sz).map fun off => ⟨.global srcPe, srcRegion, srcBase + off⟩
+    let dstAddrs := (List.range sz).map fun off => ⟨.global pe, dstRegion, dstBase + off⟩
+    Rows.TileScale.«get_block».instantiate
+      { issuer := issuer
+        cells := []
+        src := srcAddrs
+        dst := dstAddrs
+        word := ⟨.global pe, dstRegion, dstBase⟩
+        value := 0 }
+  | (`T.fence_sys, []) =>
+    Rows.TileScale.«fence_sys».instantiate
+      { issuer := issuer
+        cells := []
+        src := []
+        dst := []
+        word := ⟨.global pe, "dst", 0⟩
+        value := 0 }
   | _ => none
 
 /-- `T.get_block` lowers via `Rows.TileScale.«get_block»` (`Scale.Comm.copy_lane_eq_ld_st`)
@@ -156,17 +281,53 @@ theorem get_rank_no_event (x : Args) :
   (Comm.get_rank_eq_dl x).1.trans (Comm.get_rank_eq_dl x).2
 
 /-- Direct AST-to-§5.5 lowering theorem on `programInvokes program`:
-the two calls in `_kernel_get_block` lower in order to W1 plain load-store lanes
-(`T.get_block`) and W6 `.fence .plain` (`T.fence_sys`). -/
-theorem program_lower_calls (x : Args) (h : x.src.length = x.dst.length) :
-    (programInvokes program).map (fun c => lowerParsedCall c.1 x) =
-      [some (.lanes ((x.src.zip x.dst).map fun (s, d) =>
-          [.access .load s .plain, .access .store d .plain])),
+evaluating `T.get_block`'s keyword arguments (`src`, `dst`, `size = block_M`,
+`src_pe = rank[0] ^ 1`) directly from the AST and lowering both calls yields W1 plain
+load-store lanes from `⟨.global (pe ^^^ 1), "src", bx * block_M + off⟩` to
+`⟨.global pe, "dst", bx * block_M + off⟩` (`off < block_M`), followed by W6 `.fence .plain`. -/
+theorem program_lower_calls (pe bx block_M : Nat) (issuer : Agent) :
+    (programInvokes program).map (fun c => lowerParsedCall c pe bx block_M issuer) =
+      [some (.lanes ((List.range block_M).map fun off =>
+          [.access .load ⟨.global (pe ^^^ 1), "src", bx * block_M + off⟩ .plain,
+           .access .store ⟨.global pe, "dst", bx * block_M + off⟩ .plain])),
        some (.events [.fence .plain])] := by
-  have h1 := get_block_lowers_to_plain_ld_st x h
-  have h2 := fence_sys_lowers_to_plain_fence x
-  change [lowerParsedCall `T.get_block x, lowerParsedCall `T.fence_sys x] = _
-  simp only [lowerParsedCall, h1, h2]
+  have hlen :
+      ((List.range block_M).map fun off =>
+        (⟨.global (pe ^^^ 1), "src", bx * block_M + off⟩ : Addr)).length =
+      ((List.range block_M).map fun off =>
+        (⟨.global pe, "dst", bx * block_M + off⟩ : Addr)).length := by
+    simp
+  have hgb := get_block_lowers_to_plain_ld_st
+    { issuer := issuer
+      cells := []
+      src := (List.range block_M).map fun off => ⟨.global (pe ^^^ 1), "src", bx * block_M + off⟩
+      dst := (List.range block_M).map fun off => ⟨.global pe, "dst", bx * block_M + off⟩
+      word := ⟨.global pe, "dst", bx * block_M⟩
+      value := 0 } hlen
+  have hfs := fence_sys_lowers_to_plain_fence
+    { issuer := issuer, cells := [], src := [], dst := [],
+      word := ⟨.global pe, "dst", 0⟩, value := 0 }
+  change [Rows.TileScale.«get_block».instantiate
+      { issuer := issuer
+        cells := []
+        src := (List.range block_M).map fun off => ⟨.global (pe ^^^ 1), "src", bx * block_M + off⟩
+        dst := (List.range block_M).map fun off => ⟨.global pe, "dst", bx * block_M + off⟩
+        word := ⟨.global pe, "dst", bx * block_M⟩
+        value := 0 },
+    Rows.TileScale.«fence_sys».instantiate
+      { issuer := issuer, cells := [], src := [], dst := [],
+        word := ⟨.global pe, "dst", 0⟩, value := 0 }] = _
+  rw [hgb, hfs]
+  congr 1
+  congr 1
+  congr 1
+  have hzip : ∀ (l : List Nat) (f g : Nat → Addr) (h : Addr → Addr → List Event),
+      ((l.map f).zip (l.map g)).map (fun (s, d) => h s d) = l.map (fun i => h (f i) (g i)) := by
+    intro l f g h
+    induction l with
+    | nil => rfl
+    | cons a t ih => simp [ih]
+  exact hzip (List.range block_M) _ _ (fun s d => [.access .load s .plain, .access .store d .plain])
 
 /-- W1 control: no event emitted by `T.get_block` starts or ends a `SyncEdge` on its own. -/
 theorem get_block_no_syncEdge (x : Args) (h : x.src.length = x.dst.length)
@@ -201,7 +362,9 @@ theorem fence_sys_no_syncEdge (reach : ShmemReach) (p : Addr) (a : Agent) (other
 
 #axiomsClean controlProgram_accepted
 #axiomsClean program_noncoherent_and_admission_boundary
+#axiomsClean program_rank_query_exact
 #axiomsClean program_calls_shape
+#axiomsClean program_calls_exact
 #axiomsClean get_block_lowers_to_plain_ld_st
 #axiomsClean fence_sys_lowers_to_plain_fence
 #axiomsClean get_rank_no_event

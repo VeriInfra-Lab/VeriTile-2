@@ -238,57 +238,39 @@ abbrev launch (numBlocks block_M : Nat) (w : CellWrites) : Launch PC :=
 
 /-! ## 3. Direct AST-to-§5.5-to-S4 lowering link -/
 
-/-- Source and destination address lists for CTA `(pe, bx)`'s `T.get_block` call. -/
-def ctaSrcList (pe : Fin 2) (bx block_M : Nat) : List Addr :=
-  (List.range block_M).map fun off => srcAddr (peer pe) (blockIndex block_M bx off)
-
-def ctaDstList (pe : Fin 2) (bx block_M : Nat) : List Addr :=
-  (List.range block_M).map fun off => dstAddr pe (blockIndex block_M bx off)
-
-/-- Direct link from `References.P2PGetBlock.program` AST invocations (`T.get_block`,
-`T.fence_sys`) through PrimitiveSources §5.5 lowering to the exact S4 events emitted
-by `stepNext` on every CTA `(pe, bx)` and lane `off < block_M`. -/
+/-- Direct link from `References.P2PGetBlock.program` AST invocations (`T.get_block` with its
+parsed keyword arguments `src=T.address_of(src[bx * block_M])`,
+`dst=T.address_of(dst[bx * block_M])`, `size=block_M`, `src_pe=rank[0] ^ 1`, plus `T.fence_sys`)
+through PrimitiveSources §5.5 lowering to the exact S4 events emitted by `stepNext` on every
+CTA `(pe, bx)` and lane `off < block_M`. No hand-supplied address list is passed to
+`lowerParsedCall`: the peer `(peer pe).val = pe.val ^^^ 1`, chunk size `block_M`, buffer names
+`"src"`/`"dst"`, and `blockIndex block_M bx off = bx * block_M + off` offsets are derived
+directly from the elaborated AST. -/
 theorem stepNext_matches_program_lowering (pe : Fin 2) (bx block_M off : Nat)
     (hoff : off < block_M) (val : MemCell) :
     let a := ctaAgent pe bx
-    let args : Args := {
-      issuer := a
-      cells := []
-      src := ctaSrcList pe bx block_M
-      dst := ctaDstList pe bx block_M
-      word := dstAddr pe (blockIndex block_M bx off)
-      value := 0
-    }
-    ∃ loadEv storeEv fenceEv,
-      (programInvokes program).map (fun c => lowerParsedCall c.1 args) =
-        [some (.lanes ((args.src.zip args.dst).map fun (s, d) =>
-            [.access .load s .plain, .access .store d .plain])),
-         some (.events [fenceEv])] ∧
-      (((args.src.zip args.dst).map fun (s, d) =>
-          [.access .load s .plain, .access .store d .plain])[off]? = some [loadEv, storeEv]) ∧
+    ∃ lanes loadEv storeEv fenceEv,
+      (programInvokes program).map (fun c => lowerParsedCall c pe.val bx block_M a) =
+        [some (.lanes lanes), some (.events [fenceEv])] ∧
+      lanes.length = block_M ∧
+      lanes[off]? = some [loadEv, storeEv] ∧
       (∃ kL, stepNext block_M a (.load pe bx off) =
         .emitGroup ⟨a, loadEv, .noValue⟩ [] kL) ∧
       (∃ kS, stepNext block_M a (.store pe bx off val) =
         .emitGroup ⟨a, storeEv, .store val⟩ [] kS) ∧
       (∃ kF, stepNext block_M a (.fence pe bx) =
         .emitGroup ⟨a, fenceEv, .noValue⟩ [] kF) := by
-  intro a args
-  have hlen : args.src.length = args.dst.length := by
-    simp [args, ctaSrcList, ctaDstList]
-  refine ⟨.access .load (srcAddr (peer pe) (blockIndex block_M bx off)) .plain,
+  intro a
+  refine ⟨(List.range block_M).map fun o =>
+      [.access .load ⟨.global (pe.val ^^^ 1), "src", bx * block_M + o⟩ .plain,
+       .access .store ⟨.global pe.val, "dst", bx * block_M + o⟩ .plain],
+    .access .load (srcAddr (peer pe) (blockIndex block_M bx off)) .plain,
     .access .store (dstAddr pe (blockIndex block_M bx off)) .plain,
     .fence .plain,
-    program_lower_calls args hlen, ?_, ?_, ?_, ?_⟩
-  · have hlen1 : off < args.src.length := by simp [args, ctaSrcList, hoff]
-    have hlen2 : off < args.dst.length := by simp [args, ctaDstList, hoff]
-    have hlenZ : off < (args.src.zip args.dst).length := by simp [List.length_zip, hlen1, hlen2]
-    have hzip : (args.src.zip args.dst)[off]? =
-        some (srcAddr (peer pe) (blockIndex block_M bx off),
-              dstAddr pe (blockIndex block_M bx off)) := by
-      rw [List.getElem?_eq_getElem hlenZ]
-      simp [args, ctaSrcList, ctaDstList]
-    rw [List.getElem?_map, hzip]
-    rfl
+    program_lower_calls pe.val bx block_M a,
+    by simp, ?_, ?_, ?_, ?_⟩
+  · rw [List.getElem?_map, List.getElem?_range hoff]
+    simp [srcAddr, dstAddr, blockIndex, peer_val_eq_xor]
   · exact ⟨fun vs => match vs with | [some v] => .store pe bx off v | _ => .done,
       by simp only [stepNext, hoff, ite_true]⟩
   · exact ⟨_, rfl⟩
