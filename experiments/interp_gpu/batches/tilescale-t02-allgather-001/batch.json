@@ -1,0 +1,243 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t02-allgather-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Refs #2587 (K2, TileScale port of Tutorial 02): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T02/intra_node_allgather.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
+    "Pre-run predictions: intra_node_allgather/exact (DISPATCH_BLOCK_NUM=1, SIGNAL_TARGET=1) -> bit-identical pass (0 ULP, signal_buffer == [1, 1]); intra_node_allgather/normal (DISPATCH_BLOCK_NUM=1, SIGNAL_TARGET=7) -> bit-identical pass (0 ULP, signal_buffer == [7, 7]); intra_node_allgather/negative_zero_dispatch (DISPATCH_BLOCK_NUM=0, zero remote pushes) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "TileScale T02 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st on signal_buffer; DL-03 platform evidence and A8 link checks are enforced by judge.py."
+  ],
+  "tests": [
+    {
+      "id": "intra_node_allgather/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t02-allgather-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_2d_put_block_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "m_per_rank": 16,
+        "n": 64,
+        "dispatch_block_num": 1,
+        "signal_target": 1,
+        "threads": 128,
+        "dtype": "float16",
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "8836835e4cb891da501d97719750de03b4cac64643e2b04ef95a10735cff0854",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_data",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258721,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "40414e3bdb6ed441005868df41701436299fc98f62533dceff822d41b3828880"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ag_buffer",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "signal_buffer",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "intra_node_allgather/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t02-allgather-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_2d_put_block_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "m_per_rank": 16,
+        "n": 64,
+        "dispatch_block_num": 1,
+        "signal_target": 7,
+        "threads": 128,
+        "dtype": "float16",
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "8836835e4cb891da501d97719750de03b4cac64643e2b04ef95a10735cff0854",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_data",
+          "dtype": "fp16",
+          "shape": [
+            2,
+            16,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258722
+          },
+          "sha256": "000c28d9e0341d48e583e8cc8ab7c919fb1be87e0f1672008d2e07771d6cd4b4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ag_buffer",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "signal_buffer",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "intra_node_allgather/negative_zero_dispatch",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t02-allgather-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_2d_put_block_kernel",
+        "variant": "zero_dispatch",
+        "world_size": 2,
+        "m_per_rank": 16,
+        "n": 64,
+        "dispatch_block_num": 0,
+        "signal_target": 1,
+        "threads": 128,
+        "dtype": "float16",
+        "input_cast": "fp16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "8836835e4cb891da501d97719750de03b4cac64643e2b04ef95a10735cff0854",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_data",
+          "dtype": "int8",
+          "shape": [
+            2,
+            16,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258721,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "40414e3bdb6ed441005868df41701436299fc98f62533dceff822d41b3828880"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ag_buffer",
+          "dtype": "fp16",
+          "shape": [
+            32,
+            64
+          ],
+          "sentinel": "0x7e01"
+        },
+        {
+          "name": "signal_buffer",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}

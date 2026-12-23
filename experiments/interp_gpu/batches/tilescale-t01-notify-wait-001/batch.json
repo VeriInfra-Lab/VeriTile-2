@@ -1,0 +1,243 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t01-notify-wait-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Refs #2587 (K1, TileScale port of Tutorial 01): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T01/notify_wait.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
+    "Pre-run predictions: notify_wait/exact_wrap (64 inputs, 16-slot ring, 4 wrap-arounds) -> bit-identical pass (0 ULP, signal_buf == 8); notify_wait/normal_wrap (48 inputs, 3 wrap-arounds) -> bit-identical pass (0 ULP, signal_buf == 6); notify_wait/negative_shifted_input (unmodified kernel with input rows rotated by +1) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "TileScale T01 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on signal_buf; DL-03 platform evidence and A8 link checks are enforced by judge.py."
+  ],
+  "tests": [
+    {
+      "id": "notify_wait/exact_wrap",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t01-notify-wait-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "producer_consumer_kernel",
+        "variant": "control",
+        "num_inputs": 64,
+        "queue_size": 16,
+        "block_size": 128,
+        "num_producer_sms": 4,
+        "num_consumer_sms": 4,
+        "threads": 128,
+        "dtype": "float32",
+        "input_cast": "fp32",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "05077ccbd79d6d12c911e323d99713ea3e6c646a9cfaf4386c4bd6efbd4cd64d",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "inputs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258711,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "e0479c707e9d609cd85ff0ebede3672afa0861b5bb2aa6c178211c5f25039c23"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "signal",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "notify_wait/normal_wrap",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t01-notify-wait-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "producer_consumer_kernel",
+        "variant": "control",
+        "num_inputs": 48,
+        "queue_size": 16,
+        "block_size": 128,
+        "num_producer_sms": 4,
+        "num_consumer_sms": 4,
+        "threads": 128,
+        "dtype": "float32",
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "05077ccbd79d6d12c911e323d99713ea3e6c646a9cfaf4386c4bd6efbd4cd64d",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "inputs",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            48,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258712
+          },
+          "sha256": "f98ce6bd5f36e732be2b4fe8c7b25c01ecac74a3206cb5f18144e6fec62b994e"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp32",
+          "shape": [
+            48,
+            128
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "signal",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "notify_wait/negative_shifted_input",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t01-notify-wait-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "producer_consumer_kernel",
+        "variant": "shifted_input",
+        "num_inputs": 64,
+        "queue_size": 16,
+        "block_size": 128,
+        "num_producer_sms": 4,
+        "num_consumer_sms": 4,
+        "threads": 128,
+        "dtype": "float32",
+        "input_cast": "fp32",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "05077ccbd79d6d12c911e323d99713ea3e6c646a9cfaf4386c4bd6efbd4cd64d",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "inputs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258711,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "e0479c707e9d609cd85ff0ebede3672afa0861b5bb2aa6c178211c5f25039c23"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "fp32",
+          "shape": [
+            64,
+            128
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "signal",
+          "dtype": "int32",
+          "shape": [
+            16
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}
