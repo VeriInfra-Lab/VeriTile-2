@@ -1,0 +1,23 @@
+# Source: tile-ai/tilescale@9ba8a605d347f600a95d0275e2639cb00122c084 examples/distributed/deepseek_deepep/intranode/get_dispatch_layout.py:100-108,144-152
+# Licence: MIT
+# Changes: patched against the pinned source; insert two explicit T.sync_threads() barriers before cross-thread shared-memory reductions
+--- a/intranode/get_dispatch_layout.py
++++ b/intranode/get_dispatch_layout.py
+@@ -100,6 +100,8 @@
+                         if expert_begin_idx <= expert_idx and expert_idx < expert_end_idx:
+                             tokens_per_expert_per_thread[tx, expert_idx - expert_begin_idx] += 1
+ 
++                T.sync_threads()
++
+                 if expert_begin_idx + tx < expert_end_idx:
+                     sum = T.alloc_var("int32")
+                     sum = 0
+@@ -144,6 +146,8 @@
+                         else:
+                             is_token_in_rank[i, j] = False
+ 
++                T.sync_threads()
++
+                 if rank_begin_idx + tx < rank_end_idx:
+                     sum = T.alloc_var("int32")
+                     sum = 0

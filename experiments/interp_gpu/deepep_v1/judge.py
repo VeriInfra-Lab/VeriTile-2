@@ -115,8 +115,9 @@ def references(test):
     inputs = {i['name']: nested(gen_inputs.generate(i['dtype'], i['shape'], i['gen'])) for i in test['inputs']}
     per_rank = expected(inputs['x'], inputs['topk_idx'], inputs['topk_weights'],
                         test['launch']['num_experts'], test['launch']['scale'])
+    # `cached_recv_x`, from a second dispatch with the handle, must hold the rows of `recv_x`.
     return {rank: {spec['name']: fill(tensorfile.filled(spec['dtype'], spec['shape'], spec.get('sentinel')),
-                                      values[spec['name']]) for spec in test['outputs']}
+                                      values[spec['name'].removeprefix('cached_')]) for spec in test['outputs']}
             for rank, values in enumerate(per_rank)}
 
 
