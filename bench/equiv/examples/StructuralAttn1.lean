@@ -16,20 +16,28 @@ import bench.tritonbench_g.block_sparse_attn.Kernels
 /-! # Structural Attention Triton Proofs (Batch 1)
 
 Separable structural proofs with opaque floating-point payloads for 10 attention
-Triton rows (`attention_forward_triton`, `attention_fwd_triton1`,
-`attention_fwd_triton2`, `attention_fwd_triton3`, `attention_kernel_aligned`,
-`attention_llama`, `attention_score`, `attn_fwd_causal`, `attn_fwd_triton`,
-`block_sparse_attn`).
+Triton rows covering all 12 quoted original kernels (`attention_forward_triton`,
+`attention_fwd_triton1`, `attention_fwd_triton2`, `attention_fwd_triton3`,
+`attention_kernel_aligned` FP16 + BF16, `attention_llama` FP16 + FP8-byte,
+`attention_score`, `attn_fwd_causal`, `attn_fwd_triton`, `block_sparse_attn`).
 
-For every row we prove directly on the quoted `ComputeKernel.toAlgKernel`:
+For every kernel we prove directly on the quoted `ComputeKernel.toAlgKernel`:
 1. Pairwise cross-program write-disjointness (`Kernel.GridWritesDisjoint`),
-2. Existence of an ordinary whole-grid launch (`Kernel.GridLaunchedOrdinary`),
-3. In-bounds and masked write frame (every cell outside the active output footprint
-   is preserved across every ordinary launch),
-4. Exact active output coverage and read-footprint-tied opaque-payload dependence
-   (every active output cell receives a typed floating-point cell determined solely
-   by the read footprint, making zero floating-point arithmetic value claims),
-5. Concrete zero-binder non-vacuity witness.
+2. Per-kernel in-bounds write containment (`*_foot_inBounds` and the active-footprint
+   containment conjunct of `*_structural`), bounding every written offset by the
+   wrapper-allocated tensor extents under the grid-extent hypothesis,
+3. Existence of an ordinary whole-grid launch (`Kernel.GridLaunchedOrdinary`),
+4. Masked write frame (every cell outside the active output footprint is preserved
+   across every ordinary launch),
+5. Exact active output coverage and per-program read-domain-tied opaque-payload
+   dependence (making zero floating-point arithmetic value claims),
+6. Concrete zero-binder non-vacuity witness (including non-empty active output
+   coverage and in-bounds containment witnesses).
+
+Note on `attention_fwd_triton3`: the quoted `sourceKernel` in
+`bench/tritonbench_g/attention_fwd_triton3/Kernels.lean` carries that port's
+signed-cast integer offset transcription; this file proves the theorem directly
+against that repository-quoted kernel without modifying `Kernels.lean`.
 -/
 
 namespace VeriTile.Bench.Equiv.Examples.StructuralAttn1
@@ -3718,6 +3726,40 @@ private theorem attn2D4DFootprint_disjoint {G_m G_hz : Nat}
     hm₁ hm₂ hc₁ hc₂ (h₁.symm.trans h₂)
   exact hne (grid2D_ext (Fin.ext hSm) (Fin.ext hHz))
 
+private theorem attn2D4DFootprint_inBounds {G_m G_hz Z : Nat}
+    (Out : RegionName) (H N_CTX BLOCK_M COL_TILE COL_BOUND
+      stride_oz stride_oh stride_om stride_on : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H) (hSon : 0 < stride_on)
+    (hColStride : min COL_TILE COL_BOUND * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh)
+    (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M COL_TILE COL_BOUND
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz := by
+  rcases ha with ⟨hr, r, c, hm, hc, ho⟩
+  refine ⟨hr, ?_⟩
+  rw [ho]
+  have hHzLt : (pid2D1 idx).val < Z * H := lt_of_lt_of_le (pid2D1 idx).isLt hGhz
+  have hZLt : (pid2D1 idx).val / H < Z := (Nat.div_lt_iff_lt_mul hH).2 hHzLt
+  have hHLt : (pid2D1 idx).val % H < H := Nat.mod_lt _ hH
+  have hcMin : c.val < min COL_TILE COL_BOUND := Nat.lt_min.mpr ⟨c.isLt, hc⟩
+  have hcS : c.val * stride_on < stride_om :=
+    lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hcMin hSon) hColStride
+  have hmS : ((pid2D0 idx).val * BLOCK_M + r.val + 1) * stride_om ≤ N_CTX * stride_om :=
+    Nat.mul_le_mul_right stride_om hm
+  rw [Nat.add_mul, Nat.one_mul] at hmS
+  have hRow : ((pid2D0 idx).val * BLOCK_M + r.val) * stride_om + c.val * stride_on < stride_oh := by omega
+  have hhS : ((pid2D1 idx).val % H + 1) * stride_oh ≤ H * stride_oh :=
+    Nat.mul_le_mul_right stride_oh hHLt
+  rw [Nat.add_mul, Nat.one_mul] at hhS
+  have hHead : (pid2D1 idx).val % H * stride_oh +
+      (((pid2D0 idx).val * BLOCK_M + r.val) * stride_om + c.val * stride_on) < stride_oz := by omega
+  have hzS : ((pid2D1 idx).val / H + 1) * stride_oz ≤ Z * stride_oz :=
+    Nat.mul_le_mul_right stride_oz hZLt
+  rw [Nat.add_mul, Nat.one_mul] at hzS
+  omega
+
 private theorem allIndices_2d_nodup (m n : Nat) :
     (TileShape.allIndices [m, n]).Nodup := by
   have hnodup : ∀ {α β : Type} (la : List α) (lb : List β),
@@ -4258,6 +4300,12 @@ macro "close_abs_sub" : tactic =>
   conv_lhs => unfold AbsEnv.checkOp
   rfl
 
+@[local simp] private theorem checkOp_withPrecision_f8e5 {R : RegionName → Nat → Prop} {env : AbsEnv}
+    {pr : IndexComputePrecision} {sh : TileShape} (e : Op .f8e5 sh) :
+    @AbsEnv.checkOp R env .f8e5 sh (Op.withPrecision .f8e5 pr e) = AbsEnv.checkOp R env e := by
+  conv_lhs => unfold AbsEnv.checkOp
+  rfl
+
 @[local simp] private theorem checkOp_constFloat_real {R : RegionName → Nat → Prop} {env : AbsEnv} (c : ℝ) :
     @AbsEnv.checkOp R env .real [] (Op.constFloat .real c) = True := by
   conv_lhs => unfold AbsEnv.checkOp
@@ -4683,6 +4731,7 @@ local macro "simp_store_check" : tactic => `(tactic|
     checkOp_castFloat_real_fp16, checkOp_castFloat_real_bf16,
     checkOp_withPrecision_gen, checkOp_withPrecision_real,
     checkOp_withPrecision_fp32, checkOp_withPrecision_fp16, checkOp_withPrecision_bf16,
+    checkOp_withPrecision_f8e5,
     checkOp_expandDim_gen, checkOp_expandDim_col, checkOp_expandDim_row,
     checkOp_expandDim_col1, checkOp_expandDim_row0,
     AbsEnv.checkOp, checkOp_ref, and_true, true_and])
@@ -4702,6 +4751,7 @@ local macro "simp_abs_check" : tactic => `(tactic|
     checkOp_castFloat_fp16_bf16, checkOp_castFloat_bf16_fp16,
     checkOp_withPrecision_gen, checkOp_withPrecision_real,
     checkOp_withPrecision_fp32, checkOp_withPrecision_fp16, checkOp_withPrecision_bf16,
+    checkOp_withPrecision_f8e5,
     checkOp_constFloat_real, checkOp_constFloat_fp32, checkOp_constFloat_fp16, checkOp_constFloat_bf16,
     checkOp_maximumFloat_real, checkOp_maximumFloat_fp16, checkOp_maximumFloat_bf16,
     checkOp_minimumFloat_real,
@@ -5805,8 +5855,22 @@ theorem attention_forward_triton_writes_disjoint
   attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M 128 96
     stride_oz stride_oh stride_om stride_on hH hSon (by simpa using hColStride) hRowStride hHeadStride
 
+/-- Row 1 (`attention_forward_triton`): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_forward_triton_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : 96 * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M 128 96
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M 128 96
+    stride_oz stride_oh stride_om stride_on hH hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
 /-- Row 1 (`attention_forward_triton`): structural ordinary-grid launch, write frame,
-active coverage, and read-footprint-tied opaque FP payload dependence. -/
+active coverage, read-footprint-tied opaque FP payload dependence, and in-bounds writes. -/
 theorem attention_forward_triton_structural
     (Q K V Q_scale K_scale Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -5815,6 +5879,7 @@ theorem attention_forward_triton_structural
       stride_oz stride_oh stride_om stride_on
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N STAGE G_m G_hz : Nat)
     (hH : 0 < H) (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N) (hStage : STAGE ≤ 4)
+    (hGhz : G_hz ≤ Z * H)
     (hSon : 0 < stride_on) (hColStride : 96 * stride_on ≤ stride_om)
     (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
     (s : BlockState) :
@@ -5861,7 +5926,10 @@ theorem attention_forward_triton_structural
               stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
               stride_vz stride_vh stride_vk stride_vn H N_CTX BLOCK_M BLOCK_N 96 (m / BLOCK_M) off_hz r off →
               s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M 128 96
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hH hSon (by simpa using hColStride) hRowStride hHeadStride
     (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
@@ -5873,7 +5941,10 @@ theorem attention_forward_triton_structural
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N STAGE
       hH hBM hBN hStage hSon hColStride hRowStride hHeadStride s₁ s₂)
     s trivial
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_,
+    fun a ⟨idx, hi⟩ => attention_forward_triton_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_M G_m G_hz
+      hH hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
   obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG (by omega) hc
   exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
 
@@ -6625,8 +6696,22 @@ theorem attention_fwd_triton2_writes_disjoint
   attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M 128 96
     stride_oz stride_oh stride_om stride_on hH hSon (by simpa using hColStride) hRowStride hHeadStride
 
+/-- Row 3 (`attention_fwd_triton2`): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_fwd_triton2_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : 96 * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M 128 96
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M 128 96
+    stride_oz stride_oh stride_om stride_on hH hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
 /-- Row 3 (`attention_fwd_triton2`): structural ordinary-grid launch, write frame,
-active coverage, and per-program read-domain-tied opaque FP payload dependence. -/
+active coverage, per-program read-domain-tied opaque FP payload dependence, and in-bounds writes. -/
 theorem attention_fwd_triton2_structural
     (Q K V Q_scale K_scale Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -6635,6 +6720,7 @@ theorem attention_fwd_triton2_structural
       stride_oz stride_oh stride_om stride_on
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N STAGE G_m G_hz : Nat)
     (hH : 0 < H) (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N) (hStage : STAGE ≤ 4)
+    (hGhz : G_hz ≤ Z * H)
     (hSon : 0 < stride_on) (hColStride : 96 * stride_on ≤ stride_om)
     (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
     (s : BlockState) :
@@ -6681,7 +6767,10 @@ theorem attention_fwd_triton2_structural
               stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
               stride_vz stride_vh stride_vk stride_vn H N_CTX BLOCK_M BLOCK_N 96 (m / BLOCK_M) off_hz r off →
               s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M 128 96
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hH hSon (by simpa using hColStride) hRowStride hHeadStride
     (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
@@ -6693,7 +6782,10 @@ theorem attention_fwd_triton2_structural
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N STAGE
       hH hBM hBN hStage hSon hColStride hRowStride hHeadStride s₁ s₂)
     s trivial
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_,
+    fun a ⟨idx, hi⟩ => attention_fwd_triton2_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_M G_m G_hz
+      hH hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
   obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG (by omega) hc
   exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
 
@@ -7337,8 +7429,22 @@ theorem attention_kernel_aligned_writes_disjoint
   attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
     stride_oz stride_oh stride_om stride_on hH hSon (by simpa using hColStride) hRowStride hHeadStride
 
-/-- Row 5 (`attention_kernel_aligned`): structural ordinary-grid launch, write frame,
-active coverage, and read-footprint-tied opaque FP payload dependence. -/
+/-- Row 5 (`attention_kernel_aligned` FP16): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_kernel_aligned_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_DMODEL BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hH hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
+/-- Row 5 (`attention_kernel_aligned` FP16): structural ordinary-grid launch, write frame,
+active coverage, read-footprint-tied opaque FP payload dependence, and in-bounds writes. -/
 theorem attention_kernel_aligned_structural
     (Q K V B0 Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -7348,6 +7454,7 @@ theorem attention_kernel_aligned_structural
       stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
     (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz : Nat)
     (hH : 0 < H) (hBN : 0 < BLOCK_N) (hBias : 0 < BIAS_LAST_SIZE)
+    (hGhz : G_hz ≤ Z * H)
     (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
     (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
     (s : BlockState) :
@@ -7399,7 +7506,10 @@ theorem attention_kernel_aligned_structural
               stride_vz stride_vh stride_vk stride_vn stride_b0z stride_b0h stride_b0m
               H N_CTX P_SEQ BIAS_LAST_SIZE BLOCK_DMODEL BLOCK_M BLOCK_N (m / BLOCK_M) off_hz r off →
               s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hH hSon (by simpa using hColStride) hRowStride hHeadStride
     (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
@@ -7412,7 +7522,717 @@ theorem attention_kernel_aligned_structural
       BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
       hH hBN hBias hSon hColStride hRowStride hHeadStride s₁ s₂)
     s trivial
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_,
+    fun a ⟨idx, hi⟩ => attention_kernel_aligned_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_DMODEL BLOCK_M G_m G_hz
+      hH hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
+  obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG hc hc
+  exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
+
+private theorem attention_kernel_aligned_bf16_sim
+    (Q K V B0 Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N : Nat)
+    (hH : 0 < H) (hBN : 0 < BLOCK_N) (hBias : 0 < BIAS_LAST_SIZE)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (s₁ s₂ : BlockState)
+    (hpids : s₁.pids = s₂.pids) (hnp : s₁.numPids = s₂.numPids)
+    (hmem : ∀ r o, attnAlignedReadDom Q K V B0
+        stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn stride_b0z stride_b0h stride_b0m
+        H N_CTX P_SEQ BIAS_LAST_SIZE BLOCK_DMODEL BLOCK_M BLOCK_N (s₁.pids 0) (s₁.pids 1) r o →
+        s₁.mem r o = s₂.mem r o)
+    (_ : True) (_ : True) :
+    ∃ (v : Tile FloatDType.bf16.toTileDType [BLOCK_M, BLOCK_DMODEL]) (F₁ F₂ : BlockState),
+      exec (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel s₁ = some F₁ ∧
+      exec (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel s₂ = some F₂ ∧
+      (∀ r o, ¬ attn2D4DFootprint Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+          stride_oz stride_oh stride_om stride_on (s₁.pids 0) (s₁.pids 1) (r, o) →
+          F₁.mem r o = s₁.mem r o ∧ F₂.mem r o = s₂.mem r o) ∧
+      (∀ (r : Fin BLOCK_M) (c : Fin BLOCK_DMODEL),
+        s₁.pids 0 * BLOCK_M + r.val < N_CTX → c.val < BLOCK_DMODEL →
+        let o := (s₁.pids 1 / H) * stride_oz + (s₁.pids 1 % H) * stride_oh +
+                 (s₁.pids 0 * BLOCK_M + r.val) * stride_om + c.val * stride_on
+        F₁.mem Out o = typedFloatCell .bf16 (v.data (r, c, PUnit.unit)) ∧
+        F₂.mem Out o = typedFloatCell .bf16 (v.data (r, c, PUnit.unit))) := by
+  let R := attnAlignedReadDom Q K V B0
+    stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
+    stride_vz stride_vh stride_vk stride_vn stride_b0z stride_b0h stride_b0m
+    H N_CTX P_SEQ BIAS_LAST_SIZE BLOCK_DMODEL BLOCK_M BLOCK_N (s₁.pids 0) (s₁.pids 1)
+  let k := (originalBF16Kernel Q K V B0 Out
+    stride_qz stride_qh stride_qm stride_qk
+    stride_kz stride_kh stride_kn stride_kk
+    stride_vz stride_vh stride_vk stride_vn
+    stride_oz stride_oh stride_om stride_on
+    stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+    BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+  have hkSplit : k.body = k.body.take 15 ++
+      (k.body[15]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide) ::
+       ((k.body.drop 16).take 6 ++
+        (k.body[22]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide) ::
+         k.body[23]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide) ::
+         ((k.body.drop 24).take 2 ++
+          [k.body[26]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)])))) := by
+    dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]
+  -- Phase 1: pure setup [0..14]
+  let seg0 := k.body.take 15
+  let env0 : AbsEnv :=
+    ((((((((((((AbsEnv.empty.set "start_m" (.any .nat [])).set "off_b" (.any .nat [])).set
+      "off_h" (.any .nat [])).set "o_offset" (.any .nat [])).set
+      "Q_block_ptr" (.any .blockPtr [BLOCK_M, BLOCK_DMODEL])).set
+      "K_block_ptr" (.any .blockPtr [BLOCK_DMODEL, BLOCK_N])).set
+      "V_block_ptr" (.any .blockPtr [BLOCK_N, BLOCK_DMODEL])).set
+      "m_i" (.any .real [BLOCK_M])).set "l_i" (.any .real [BLOCK_M])).set
+      "acc" (.any .real [BLOCK_M, BLOCK_DMODEL])).set "qk_scale" (.any .real [])).set
+      "off_hz" (.any .nat []))
+  have hCheck0 : AbsEnv.checkStmtsThen R AbsEnv.empty seg0 (fun e => e.subW env0) := by
+    dsimp [seg0, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take]
+    simp_abs_check
+    discharge_abs (first
+      | trivial
+      | (intro s _ v h _; simp [evalOp, Tile.cop] at h; subst h; simp; omega)
+      | (dsimp only [env0]; close_subW))
+  obtain ⟨m0₁, m0₂, hm01, hm02, hm01m, hm02m, _, hSat0Raw, hSub0⟩ :=
+    AbsEnv.checkStmtsThen_sound (AbsEnv.Sat.empty_of_mem hpids hnp hmem) hCheck0
+  have hSat0 : AbsEnv.Sat R env0 m0₁ m0₂ := hSat0Raw.monoW hSub0
+  let qOff : Nat := (s₁.pids 1 / H) * stride_qz + (s₁.pids 1 % H) * stride_qh
+  let kOff : Nat := (s₁.pids 1 / H) * stride_kz + (s₁.pids 1 % H) * stride_kh
+  let vOff : Nat := (s₁.pids 1 / H) * stride_vz + (s₁.pids 1 % H) * stride_vh
+  let oOff : Nat := (s₁.pids 1 / H) * stride_oz + (s₁.pids 1 % H) * stride_oh
+  let bOff : Nat := (s₁.pids 1 / H) * stride_b0z + (s₁.pids 1 % H) * stride_b0h
+  let qBP : BlockPtr :=
+    { region := Q, baseOffset := qOff, parentShape := [N_CTX, BLOCK_DMODEL],
+      blockShape := [BLOCK_M, BLOCK_DMODEL], strides := [stride_qm, stride_qk],
+      offsets := [s₁.pids 0 * BLOCK_M, 0] }
+  let kBPAt (cur : Nat) : BlockPtr :=
+    { region := K, baseOffset := kOff, parentShape := [BLOCK_DMODEL, N_CTX + P_SEQ],
+      blockShape := [BLOCK_DMODEL, BLOCK_N], strides := [stride_kk, stride_kn],
+      offsets := [0, cur] }
+  let vBPAt (cur : Nat) : BlockPtr :=
+    { region := V, baseOffset := vOff, parentShape := [N_CTX + P_SEQ, BLOCK_DMODEL],
+      blockShape := [BLOCK_N, BLOCK_DMODEL], strides := [stride_vk, stride_vn],
+      offsets := [cur, 0] }
+  have hm0_regs :
+      m0₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) ∧
+      m0₁.regs .nat [] "off_b" = some (Tile.scalar (s₁.pids 1 / H)) ∧
+      m0₁.regs .nat [] "off_h" = some (Tile.scalar (s₁.pids 1 % H)) ∧
+      m0₁.regs .nat [] "o_offset" = some (Tile.scalar oOff) ∧
+      m0₁.regs .blockPtr [BLOCK_M, BLOCK_DMODEL] "Q_block_ptr" = some ⟨fun _ => qBP⟩ ∧
+      m0₁.regs .blockPtr [BLOCK_DMODEL, BLOCK_N] "K_block_ptr" = some ⟨fun _ => kBPAt 0⟩ ∧
+      m0₁.regs .blockPtr [BLOCK_N, BLOCK_DMODEL] "V_block_ptr" = some ⟨fun _ => vBPAt 0⟩ := by
+    have h0 := hm01
+    dsimp [seg0, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take] at h0
+    obtain ⟨u0, hu0, hu0ne, hu0p, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 0)) (by simp [evalOp]) h0
+    obtain ⟨u1, hu1, hu1ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1)) (by simp [evalOp, hu0p]) h0
+    have hu1_0 := (hu1ne _ _ _ (by decide)).trans hu0
+    obtain ⟨u2, hu2, hu2ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1 / H))
+      (by simp [evalOp, hu1, Tile.bop, ComparableDType.ne, show H ≠ 0 by omega]) h0
+    have hu2_0 := (hu2ne _ _ _ (by decide)).trans hu1_0
+    have hu2_1 := (hu2ne _ _ _ (by decide)).trans hu1
+    obtain ⟨u3, hu3, hu3ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1 % H))
+      (by simp [evalOp, hu2_1, Tile.bop, ComparableDType.ne, show H ≠ 0 by omega]) h0
+    have hu3_0 := (hu3ne _ _ _ (by decide)).trans hu2_0
+    have hu3_2 := (hu3ne _ _ _ (by decide)).trans hu2
+    obtain ⟨u4, hu4, hu4ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar qOff)
+      (by simp [evalOp, hu3_2, hu3, Tile.bop, qOff]; rfl) h0
+    obtain ⟨u5, hu5, hu5ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar kOff)
+      (by simp [evalOp, (hu4ne _ _ _ (by decide)).trans hu3_2, (hu4ne _ _ _ (by decide)).trans hu3, Tile.bop, kOff]; rfl) h0
+    obtain ⟨u6, hu6, hu6ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar vOff)
+      (by simp [evalOp, (hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_2),
+                (hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3), Tile.bop, vOff]; rfl) h0
+    obtain ⟨u7, hu7, hu7ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar oOff)
+      (by simp [evalOp, (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_2)),
+                (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3)), Tile.bop, oOff]; rfl) h0
+    have hu7_0 := (hu7ne _ _ _ (by decide)).trans ((hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_0)))
+    have hu7_2 := (hu7ne _ _ _ (by decide)).trans ((hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_2)))
+    have hu7_3 := (hu7ne _ _ _ (by decide)).trans ((hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3)))
+    have hu7_4 := (hu7ne _ _ _ (by decide)).trans ((hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans hu4))
+    have hu7_5 := (hu7ne _ _ _ (by decide)).trans ((hu6ne _ _ _ (by decide)).trans hu5)
+    have hu7_6 := (hu7ne _ _ _ (by decide)).trans hu6
+    obtain ⟨u8, hu8, hu8ne, _, _, _, h0⟩ := keep_assign (v := (⟨fun _ => qBP⟩ : Tile .blockPtr [BLOCK_M, BLOCK_DMODEL]))
+      (evalOp_makeBlockPtrDynOffsets_2_imp (by simp [evalOp, hu7_4]) (by simp [evalOp, hu7_0, Tile.bop]; rfl) (by simp [evalOp])) h0
+    obtain ⟨u9, hu9, hu9ne, _, _, _, h0⟩ := keep_assign (v := (⟨fun _ => kBPAt 0⟩ : Tile .blockPtr [BLOCK_DMODEL, BLOCK_N]))
+      (by simp [evalOp, (hu8ne _ _ _ (by decide)).trans hu7_5, kBPAt]) h0
+    obtain ⟨u10, hu10, hu10ne, _, _, _, h0⟩ := keep_assign (v := (⟨fun _ => vBPAt 0⟩ : Tile .blockPtr [BLOCK_N, BLOCK_DMODEL]))
+      (by simp [evalOp, (hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7_6), vBPAt]) h0
+    obtain ⟨u11, hu11ne, _, _, _, h0⟩ := skip_assign h0
+    obtain ⟨u12, hu12ne, _, _, _, h0⟩ := skip_assign h0
+    obtain ⟨u13, hu13ne, _, _, _, h0⟩ := skip_assign h0
+    obtain ⟨u14, hu14ne, _, _, _, h0⟩ := skip_assign h0
+    simp only [List.take_zero, stepStmts.nil, Option.some.injEq] at h0; subst h0
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7_0))))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7_2))))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7_3))))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7))))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans hu8)))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans hu9))))
+    · exact (hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans hu10)))
+  rcases hm0_regs with ⟨hm0_sm, hm0_ob, hm0_oh, hm0_oo, hm0_Q, hm0_K, hm0_V⟩
+  -- Phase 2: [15] LOAD q
+  have hStep15 : ∃ vq,
+      stepStmt (k.body[15]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m0₁ = some (m0₁.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq) ∧
+      stepStmt (k.body[15]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m0₂ = some (m0₂.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq) ∧
+      AbsEnv.Sat R (env0.set "q" (.any .bf16 [BLOCK_M, BLOCK_DMODEL]))
+        (m0₁.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq) (m0₂.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq) := by
+    dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind,
+      List.getElem_cons_succ, List.getElem_cons_zero]
+    refine AbsEnv.step_load_bptr_abs "q" _ [0, 1] .zero qBP hSat0 (Or.inr rfl)
+      (by simp [evalOp, hm0_Q])
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).2)
+      (fun ⟨r, c, u⟩ hIn => by
+        cases u; simp only [TileShape.indexToList, qBP, bptr_2d_inBounds_01, decide_eq_true_eq,
+          bptr_2d_address, Nat.zero_add] at hIn ⊢
+        exact Or.inl ⟨rfl, r, c, hIn.1, rfl⟩)
+  obtain ⟨vq, hq1, hq2, hSat1⟩ := hStep15
+  set m1₁ := m0₁.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq
+  set m1₂ := m0₂.setReg "q" .bf16 [BLOCK_M, BLOCK_DMODEL] vq
+  let env1 := env0.set "q" (.any .bf16 [BLOCK_M, BLOCK_DMODEL])
+  -- Phase 3: pure [16..21]
+  let segMid := (k.body.drop 16).take 6
+  let envMid : AbsEnv :=
+    ((((((((((((((AbsEnv.empty.set "start_m" (.any .nat [])).set "o_offset" (.any .nat [])).set
+      "K_block_ptr" (.any .blockPtr [BLOCK_DMODEL, BLOCK_N])).set
+      "V_block_ptr" (.any .blockPtr [BLOCK_N, BLOCK_DMODEL])).set
+      "m_i" (.any .real [BLOCK_M])).set "l_i" (.any .real [BLOCK_M])).set
+      "acc" (.any .real [BLOCK_M, BLOCK_DMODEL])).set
+      "q" (.any .bf16 [BLOCK_M, BLOCK_DMODEL])).set
+      "lo" (.any .nat [])).set "hi" (.any .nat [])).set
+      "b_ptr_offsets_m" (.any .nat [BLOCK_M])).set
+      "b_offset" (.any .nat [])).set
+      "b_ptr_offsets_n_1" (.any .nat [BLOCK_N])).set "off_hz" (.any .nat []))
+  have hCheckMid : AbsEnv.checkStmtsThen R env1 segMid (fun e => e.subW envMid) := by
+    dsimp [segMid, env1, env0, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop]
+    simp_abs_check
+    discharge_abs (first
+      | trivial
+      | (intro s _ v h _; simp [evalOp, Tile.cop] at h; subst h; simp; omega)
+      | (dsimp only [envMid]; close_subW))
+  obtain ⟨m2₁, m2₂, hm21, hm22, hm21m, hm22m, _, hSat2Raw, hSubMid⟩ := AbsEnv.checkStmtsThen_sound hSat1 hCheckMid
+  have hSat2 : AbsEnv.Sat R envMid m2₁ m2₂ := hSat2Raw.monoW hSubMid
+  let bOffMTile : Tile .nat [BLOCK_M] := Tile.vec (fun r => r.val)
+  let bOffN1Tile : Tile .nat [BLOCK_N] := Tile.vec (fun j => j.val % BIAS_LAST_SIZE + BIAS_LAST_SIZE)
+  have hm2_regs :
+      m2₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) ∧
+      m2₁.regs .nat [] "o_offset" = some (Tile.scalar oOff) ∧
+      m2₁.regs .blockPtr [BLOCK_DMODEL, BLOCK_N] "K_block_ptr" = some ⟨fun _ => kBPAt 0⟩ ∧
+      m2₁.regs .blockPtr [BLOCK_N, BLOCK_DMODEL] "V_block_ptr" = some ⟨fun _ => vBPAt 0⟩ ∧
+      m2₁.regs .nat [] "lo" = some (Tile.scalar 0) ∧
+      m2₁.regs .nat [] "hi" = some (Tile.scalar (N_CTX + P_SEQ)) ∧
+      m2₁.regs .nat [BLOCK_M] "b_ptr_offsets_m" = some bOffMTile ∧
+      m2₁.regs .nat [] "b_offset" = some (Tile.scalar bOff) ∧
+      m2₁.regs .nat [BLOCK_N] "b_ptr_offsets_n_1" = some bOffN1Tile := by
+    have hm := hm21
+    dsimp [segMid, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop] at hm
+    have h1_sm : m1₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) := by simp [m1₁, BlockState.setReg, hm0_sm]
+    have h1_ob : m1₁.regs .nat [] "off_b" = some (Tile.scalar (s₁.pids 1 / H)) := by simp [m1₁, BlockState.setReg, hm0_ob]
+    have h1_oh : m1₁.regs .nat [] "off_h" = some (Tile.scalar (s₁.pids 1 % H)) := by simp [m1₁, BlockState.setReg, hm0_oh]
+    have h1_oo : m1₁.regs .nat [] "o_offset" = some (Tile.scalar oOff) := by simp [m1₁, BlockState.setReg, hm0_oo]
+    have h1_K : m1₁.regs .blockPtr [BLOCK_DMODEL, BLOCK_N] "K_block_ptr" = some (Tile.mk fun _ => kBPAt 0) := by simp [m1₁, BlockState.setReg, hm0_K]
+    have h1_V : m1₁.regs .blockPtr [BLOCK_N, BLOCK_DMODEL] "V_block_ptr" = some (Tile.mk fun _ => vBPAt 0) := by simp [m1₁, BlockState.setReg, hm0_V]
+    obtain ⟨w0, hw0, _, _, _, hm⟩ := skip_assign hm
+    obtain ⟨w1, hw1v, hw1, _, _, _, hm⟩ := keep_assign (v := Tile.scalar 0) (by simp [evalOp]) hm
+    obtain ⟨w2, hw2v, hw2, _, _, _, hm⟩ := keep_assign (v := Tile.scalar (N_CTX + P_SEQ)) (by simp [evalOp, Tile.bop]; rfl) hm
+    obtain ⟨w3, hw3v, hw3, _, _, _, hm⟩ := keep_assign (v := bOffMTile) (by simp [evalOp, bOffMTile]) hm
+    obtain ⟨w4, hw4v, hw4, _, _, _, hm⟩ := keep_assign (v := Tile.scalar bOff)
+      (by
+        have hob := (hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_ob)))
+        have hoh := (hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_oh)))
+        simp [evalOp, hob, hoh, Tile.bop, bOff]; rfl) hm
+    obtain ⟨w5, hw5v, hw5, _, _, _, hm⟩ := keep_assign (v := bOffN1Tile)
+      (by
+        simp [evalOp, Tile.bop, Tile.cop, ComparableDType.ne, show BIAS_LAST_SIZE ≠ 0 by omega, bOffN1Tile]
+        apply congrArg Tile.mk; funext ⟨j, u⟩; cases u
+        simp [Tile.vec, Tile.scalar, -Tile.scalar_eta, Broadcast.leftIndex, Broadcast.rightIndex, NumericDType.add, IntegralDType.mod]) hm
+    simp only [List.take_zero, stepStmts.nil, Option.some.injEq] at hm; subst hm
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hw5v⟩
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_sm)))))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_oo)))))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_K)))))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans ((hw1 _ _ _ (by decide)).trans ((hw0 _ _ _ (by decide)).trans h1_V)))))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans ((hw2 _ _ _ (by decide)).trans hw1v)))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans ((hw3 _ _ _ (by decide)).trans hw2v))
+    · exact (hw5 _ _ _ (by decide)).trans ((hw4 _ _ _ (by decide)).trans hw3v)
+    · exact (hw5 _ _ _ (by decide)).trans hw4v
+  rcases hm2_regs with ⟨hm2_sm, hm2_oo, hm2_K, hm2_V, hm2_lo, hm2_hi, hm2_bm, hm2_boff, hm2_bn1⟩
+  -- Phase 4: [22] LOAD b1 (region B0)
+  let b1OffTile : Tile .nat [BLOCK_M, BLOCK_N] :=
+    ⟨fun ⟨r, j, _⟩ => bOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_b0m + (j.val % BIAS_LAST_SIZE + BIAS_LAST_SIZE)⟩
+  let b1MaskTile : Tile .bool [BLOCK_M, BLOCK_N] :=
+    ⟨fun ⟨r, _, _⟩ => decide (s₁.pids 0 * BLOCK_M + r.val < N_CTX)⟩
+  have hStep22 : ∃ vb1,
+      stepStmt (k.body[22]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m2₁ = some (m2₁.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1) ∧
+      stepStmt (k.body[22]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m2₂ = some (m2₂.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1) ∧
+      AbsEnv.Sat R (envMid.set "b1" (.any .bf16 [BLOCK_M, BLOCK_N]))
+        (m2₁.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1) (m2₂.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1) := by
+    dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind,
+      List.getElem_cons_succ, List.getElem_cons_zero]
+    refine AbsEnv.step_assign_any_sim "b1" _ hSat2 ?_ ?_
+    · unfold opReady
+      exact ⟨(AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).1,
+             (AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).1,
+             (AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).1⟩
+    · unfold opCongr
+      refine ⟨⟨(AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).2,
+               fun offs' ho' ⟨r, j, u⟩ hm' => ?_⟩,
+              (AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).2,
+              (AbsEnv.checkOp_sound hSat2 _ (by dsimp only [envMid]; simp_abs_check)).2⟩
+      cases u
+      have hOffEq : offs' = b1OffTile := by
+        simp [evalOp, evalOp_expandDim_col1, evalOp_expandDim_row0, hm2_boff, hm2_sm, hm2_bm, hm2_bn1, Option.bind] at ho'
+        rw [← ho']; apply congrArg Tile.mk; funext ⟨r', j', u'⟩; cases u'
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta,
+          bOffMTile, bOffN1Tile, b1OffTile, Broadcast.leftIndex, Broadcast.rightIndex]
+      subst hOffEq
+      have hmi := hm' b1MaskTile (by
+        simp [evalOp, evalOp_expandDim_col1, hm2_sm, hm2_bm, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r', j', u'⟩; cases u'
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec,
+          Tile.scalar, -Tile.scalar_eta, bOffMTile, b1MaskTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      simp only [b1MaskTile, decide_eq_true_eq] at hmi
+      exact Or.inr (Or.inr (Or.inr ⟨rfl, r, j.val % BIAS_LAST_SIZE + BIAS_LAST_SIZE, hmi, Or.inl ⟨j, rfl⟩, rfl⟩))
+  obtain ⟨vb1, hb1_1, hb1_2, hSat3⟩ := hStep22
+  set m3₁ := m2₁.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1
+  set m3₂ := m2₂.setReg "b1" .bf16 [BLOCK_M, BLOCK_N] vb1
+  let envLoop := envMid.set "b1" (.any .bf16 [BLOCK_M, BLOCK_N])
+  -- Phase 5: [23] FOR_RANGE_DYN start_n
+  let loopInv : Nat → BlockState → Prop := fun cur t =>
+    t.regs .blockPtr [BLOCK_DMODEL, BLOCK_N] "K_block_ptr" = some ⟨fun _ => kBPAt cur⟩ ∧
+    t.regs .blockPtr [BLOCK_N, BLOCK_DMODEL] "V_block_ptr" = some ⟨fun _ => vBPAt cur⟩ ∧
+    t.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) ∧
+    t.regs .nat [BLOCK_M] "b_ptr_offsets_m" = some bOffMTile ∧
+    t.regs .nat [] "b_offset" = some (Tile.scalar bOff)
+  have hInv0 : loopInv 0 m3₁ :=
+    ⟨(setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_K,
+     (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_V,
+     (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_sm,
+     (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_bm,
+     (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_boff⟩
+  have hStep23 : ∃ m4₁ m4₂,
+      stepStmt (k.body[23]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m3₁ = some m4₁ ∧
+      stepStmt (k.body[23]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m3₂ = some m4₂ ∧
+      m4₁.mem = m3₁.mem ∧ m4₂.mem = m3₂.mem ∧ AbsEnv.Sat R envLoop m4₁ m4₂ := by
+    dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind,
+      List.getElem_cons_succ, List.getElem_cons_zero]
+    have hLo3 : m3₁.regs .nat [] "lo" = some (Tile.scalar 0) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_lo
+    have hHi3 : m3₁.regs .nat [] "hi" = some (Tile.scalar (N_CTX + P_SEQ)) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_hi
+    refine AbsEnv.stepForRangeDyn_abs_cur "start_n" _ _ _ _ 0 (N_CTX + P_SEQ) BLOCK_N hBN
+      (by simp [deepStoreFree, list_all_attach]) loopInv hInv0 hSat3
+      (by simp [evalOp, hLo3]) ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (by simp [evalOp, hHi3]) ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (by simp [evalOp]) (by unfold opCongr; trivial) ?_
+    intro cur hCurLt t₁ t₂ ⟨htK, htV, htSm, htBm, htBoff⟩ hSatT
+    set u0₁ := t₁.setReg "start_n" .nat [] (Tile.scalar cur)
+    have hu0_K : u0₁.regs .blockPtr [BLOCK_DMODEL, BLOCK_N] "K_block_ptr" = some ⟨fun _ => kBPAt cur⟩ := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htK
+    have hu0_V : u0₁.regs .blockPtr [BLOCK_N, BLOCK_DMODEL] "V_block_ptr" = some ⟨fun _ => vBPAt cur⟩ := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htV
+    have hu0_sm : u0₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htSm
+    have hu0_bm : u0₁.regs .nat [BLOCK_M] "b_ptr_offsets_m" = some bOffMTile := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htBm
+    have hu0_boff : u0₁.regs .nat [] "b_offset" = some (Tile.scalar bOff) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htBoff
+    have hu0_sn : u0₁.regs .nat [] "start_n" = some (Tile.scalar cur) := setReg_eq _ _ _ _ _
+    -- [0] LOAD k
+    refine stepStmts_load_bptr_cont (kBPAt cur) hSatT (Or.inr rfl)
+      (by simp [evalOp, hu0_K])
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envLoop, envMid]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (fun ⟨c, j, u⟩ hIn => by
+        cases u; simp only [TileShape.indexToList, kBPAt, bptr_2d_inBounds_01, decide_eq_true_eq,
+          bptr_2d_address, Nat.zero_add] at hIn ⊢
+        exact Or.inr (Or.inl ⟨rfl, c, cur + j.val, hIn.2, rfl⟩))
+      (fun u1₁ u1₂ hu1ne _ _ hSat1 => ?_)
+    have hu1_K := (hu1ne _ _ _ (by decide)).trans hu0_K
+    have hu1_V := (hu1ne _ _ _ (by decide)).trans hu0_V
+    have hu1_sm := (hu1ne _ _ _ (by decide)).trans hu0_sm
+    have hu1_bm := (hu1ne _ _ _ (by decide)).trans hu0_bm
+    have hu1_boff := (hu1ne _ _ _ (by decide)).trans hu0_boff
+    have hu1_sn := (hu1ne _ _ _ (by decide)).trans hu0_sn
+    -- [1] LOAD v
+    refine stepStmts_load_bptr_cont (vBPAt cur) hSat1 (Or.inr rfl)
+      (by simp [evalOp, hu1_V])
+      ((AbsEnv.checkOp_sound hSat1 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat1 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (fun ⟨j, c, u⟩ hIn => by
+        cases u; simp only [TileShape.indexToList, vBPAt, bptr_2d_inBounds_01, decide_eq_true_eq,
+          bptr_2d_address, Nat.zero_add] at hIn ⊢
+        exact Or.inr (Or.inr (Or.inl ⟨rfl, cur + j.val, c, hIn.1, rfl⟩)))
+      (fun u2₁ u2₂ hu2ne _ _ hSat2 => ?_)
+    have hu2_K := (hu2ne _ _ _ (by decide)).trans hu1_K
+    have hu2_V := (hu2ne _ _ _ (by decide)).trans hu1_V
+    have hu2_sm := (hu2ne _ _ _ (by decide)).trans hu1_sm
+    have hu2_bm := (hu2ne _ _ _ (by decide)).trans hu1_bm
+    have hu2_boff := (hu2ne _ _ _ (by decide)).trans hu1_boff
+    have hu2_sn := (hu2ne _ _ _ (by decide)).trans hu1_sn
+    -- [2..3] 2 pure stmts (qk = 0; qk += dot(q, k))
+    refine stepStmts_pure_prefix_cont 2 hSat2
+      (by dsimp only [envLoop, envMid]; simp_abs_check; discharge_abs trivial)
+      (fun u3₁ u3₂ hu31 _ _ hSat3 => ?_)
+    dsimp only [List.drop]
+    have hu3_K := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_K
+    have hu3_V := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_V
+    have hu3_sm := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_sm
+    have hu3_bm := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_bm
+    have hu3_boff := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_boff
+    have hu3_sn := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_sn
+    -- [4] LOAD b0 (region B0)
+    let b0OffTile : Tile .nat [BLOCK_M, 1] :=
+      ⟨fun ⟨r, _, _⟩ => bOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_b0m + cur / BLOCK_N⟩
+    let b0MaskTile : Tile .bool [BLOCK_M, 1] :=
+      ⟨fun ⟨r, _, _⟩ => decide (s₁.pids 0 * BLOCK_M + r.val < N_CTX)⟩
+    refine stepStmts_load_region_masked_cont b0OffTile b0MaskTile hSat3
+      (by
+        simp [evalOp, evalOp_expandDim_col1, hu3_boff, hu3_sm, hu3_bm, hu3_sn, Option.bind,
+          Tile.cop, ComparableDType.ne, show BLOCK_N ≠ 0 by omega]
+        apply congrArg Tile.mk; funext ⟨r, j, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, IntegralDType.floorDiv, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta,
+          bOffMTile, b0OffTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      ((AbsEnv.checkOp_sound hSat3 _ (by
+        dsimp only [envLoop, envMid]; simp_abs_check
+        discharge_abs (first | trivial | (intro s _ v h _; simp [evalOp, Tile.cop] at h; subst h; simp; omega)))).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by
+        dsimp only [envLoop, envMid]; simp_abs_check
+        discharge_abs (first | trivial | (intro s _ v h _; simp [evalOp, Tile.cop] at h; subst h; simp; omega)))).2)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, hu3_sm, hu3_bm, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r, j, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec,
+          Tile.scalar, -Tile.scalar_eta, bOffMTile, b0MaskTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (fun ⟨r, j, u⟩ hmi => by
+        cases u; simp only [b0MaskTile, decide_eq_true_eq] at hmi
+        have hDivLe : (cur / BLOCK_N) * BLOCK_N ≤ cur := by rw [Nat.mul_comm]; exact Nat.mul_div_le cur BLOCK_N
+        exact Or.inr (Or.inr (Or.inr ⟨rfl, r, cur / BLOCK_N, hmi, Or.inr (by omega), rfl⟩)))
+      (fun u4₁ u4₂ hu4ne _ _ hSat4 => ?_)
+    have hu4_K := (hu4ne _ _ _ (by decide)).trans hu3_K
+    have hu4_V := (hu4ne _ _ _ (by decide)).trans hu3_V
+    have hu4_sm := (hu4ne _ _ _ (by decide)).trans hu3_sm
+    have hu4_bm := (hu4ne _ _ _ (by decide)).trans hu3_bm
+    have hu4_boff := (hu4ne _ _ _ (by decide)).trans hu3_boff
+    -- [5..13] 9 pure stmts
+    refine stepStmts_pure_prefix_cont 9 hSat4
+      (by dsimp only [envLoop, envMid]; simp_abs_check; discharge_abs trivial)
+      (fun u5₁ u5₂ hu51 _ _ hSat5 => ?_)
+    dsimp only [List.drop]
+    have hu5_K := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_K
+    have hu5_V := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_V
+    have hu5_sm := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_sm
+    have hu5_bm := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_bm
+    have hu5_boff := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_boff
+    -- [14] K_block_ptr = advance(K_block_ptr, (0, BLOCK_N))
+    refine stepStmts_assign_val_cont (⟨fun _ => kBPAt (cur + BLOCK_N)⟩ : Tile .blockPtr [BLOCK_DMODEL, BLOCK_N]) hSat5
+      (by simp [evalOp, hu5_K, kBPAt])
+      ((AbsEnv.checkOp_sound hSat5 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (fun u6₁ u6₂ hu6_K hu6ne _ _ hSat6 => ?_)
+    have hu6_V := (hu6ne _ _ _ (by decide)).trans hu5_V
+    have hu6_sm := (hu6ne _ _ _ (by decide)).trans hu5_sm
+    have hu6_bm := (hu6ne _ _ _ (by decide)).trans hu5_bm
+    have hu6_boff := (hu6ne _ _ _ (by decide)).trans hu5_boff
+    -- [15] V_block_ptr = advance(V_block_ptr, (BLOCK_N, 0))
+    refine stepStmts_assign_val_cont (⟨fun _ => vBPAt (cur + BLOCK_N)⟩ : Tile .blockPtr [BLOCK_N, BLOCK_DMODEL]) hSat6
+      (by simp [evalOp, hu6_V, vBPAt])
+      ((AbsEnv.checkOp_sound hSat6 _ (by dsimp only [envLoop, envMid]; simp_abs_check)).2)
+      (fun u7₁ u7₂ hu7_V hu7ne _ _ hSat7 => ?_)
+    refine ⟨u7₁, u7₂, stepStmts.nil, stepStmts.nil,
+      ⟨(hu7ne _ _ _ (by decide)).trans hu6_K, hu7_V,
+       (hu7ne _ _ _ (by decide)).trans hu6_sm,
+       (hu7ne _ _ _ (by decide)).trans hu6_bm,
+       (hu7ne _ _ _ (by decide)).trans hu6_boff⟩,
+      hSat7.monoW (by dsimp only [envLoop, envMid]; simp only [AbsEnv.updateStmts, AbsEnv.updateStmt, AbsEnv.update, AbsEnv.natValOf, AbsEnv.natLtOf, AbsEnv.ptrRegionOf, AbsEnv.bptrRegionOf, List.take]; close_subW)⟩
+  -- Phase 6: pure epilogue [24..25] + [26] STORE
+  obtain ⟨m4₁, m4₂, hm41, hm42, hm41m, hm42m, hSat4⟩ := hStep23
+  let segPost := (k.body.drop 24).take 2
+  let envPost : AbsEnv :=
+    ((AbsEnv.empty.set "O_block_ptr" (.any .blockPtr [BLOCK_M, BLOCK_DMODEL])).set
+      "acc" (.any .real [BLOCK_M, BLOCK_DMODEL]))
+  have hCheckPost : AbsEnv.checkStmtsThen R envLoop segPost (fun e => e.subW envPost) := by
+    dsimp [segPost, envLoop, envMid, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop]
+    simp_abs_check
+    discharge_abs (first | trivial | (dsimp only [envPost]; close_subW))
+  obtain ⟨t₁, t₂, ht1, ht2, ht1m, ht2m, _, hSatTRaw, hSubPost⟩ := AbsEnv.checkStmtsThen_sound hSat4 hCheckPost
+  have hSatT : AbsEnv.Sat R envPost t₁ t₂ := hSatTRaw.monoW hSubPost
+  have hm4_sm : m4₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) :=
+    (stmtWritesReg_stepStmt (by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ, List.getElem_cons_zero]; simp [stmtWritesReg]) hm41).trans
+      ((setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_sm)
+  have hm4_oo : m4₁.regs .nat [] "o_offset" = some (Tile.scalar oOff) :=
+    (stmtWritesReg_stepStmt (by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ, List.getElem_cons_zero]; simp [stmtWritesReg]) hm41).trans
+      ((setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans hm2_oo)
+  let outBP : BlockPtr :=
+    { region := Out, baseOffset := oOff, parentShape := [N_CTX, BLOCK_DMODEL],
+      blockShape := [BLOCK_M, BLOCK_DMODEL], strides := [stride_om, stride_on],
+      offsets := [s₁.pids 0 * BLOCK_M, 0] }
+  have ht1_O' : t₁.regs .blockPtr [BLOCK_M, BLOCK_DMODEL] "O_block_ptr" = some ⟨fun _ => outBP⟩ := by
+    have hp := ht1
+    dsimp [segPost, k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop] at hp
+    obtain ⟨w0, hw0, _, _, _, hp⟩ := skip_assign hp
+    obtain ⟨w1, hw1v, _, _, _, _, hp⟩ := keep_assign (v := (⟨fun _ => outBP⟩ : Tile .blockPtr [BLOCK_M, BLOCK_DMODEL]))
+      (evalOp_makeBlockPtrDynOffsets_2_imp (by simp [evalOp, (hw0 _ _ _ (by decide)).trans hm4_oo])
+        (by simp [evalOp, (hw0 _ _ _ (by decide)).trans hm4_sm, Tile.bop]; rfl) (by simp [evalOp])) hp
+    simp only [List.take_zero, stepStmts.nil, Option.some.injEq] at hp; subst hp; exact hw1v
+  have hStoreStep : ∃ (v : Tile FloatDType.bf16.toTileDType [BLOCK_M, BLOCK_DMODEL]) (F₁ F₂ : BlockState),
+      stepStmt (k.body[26]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) t₁ = some F₁ ∧
+      stepStmt (k.body[26]'(by dsimp [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) t₂ = some F₂ ∧
+      F₁ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+        (fun acc i => if BlockPtr.inBounds outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i) [0, 1] then acc.writeMemTyped FloatDType.bf16.toTileDType outBP.region (BlockPtr.address outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i)) (v.data i) else acc) t₁ ∧
+      F₂ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+        (fun acc i => if BlockPtr.inBounds outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i) [0, 1] then acc.writeMemTyped FloatDType.bf16.toTileDType outBP.region (BlockPtr.address outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i)) (v.data i) else acc) t₂ := by
+    dsimp only [k, originalBF16Kernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ,
+      List.getElem_cons_zero]
+    refine step_store_blockPtr_sim (d := .bf16) _ [0, 1] _ ⟨fun _ => outBP⟩ hSatT.toStateSim
+      (by simp [evalOp, ht1_O'])
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).2)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).2)
+  obtain ⟨v, F₁, F₂, hSt1, hSt2, hF1, hF2⟩ := hStoreStep
+  have hEx1 : exec k s₁ = some F₁ := by
+    unfold exec; rw [hkSplit]
+    refine stepStmts_append hm01 ((stepStmts.cons_some hq1).trans
+      (stepStmts_append hm21 ((stepStmts.cons_some hb1_1).trans ((stepStmts.cons_some hm41).trans
+        (stepStmts_append ht1 (stepStmts_single_iff.mpr hSt1))))))
+  have hEx2 : exec k s₂ = some F₂ := by
+    unfold exec; rw [hkSplit]
+    refine stepStmts_append hm02 ((stepStmts.cons_some hq2).trans
+      (stepStmts_append hm22 ((stepStmts.cons_some hb1_2).trans ((stepStmts.cons_some hm42).trans
+        (stepStmts_append ht2 (stepStmts_single_iff.mpr hSt2))))))
+  have hStepEq : ∀ (acc : BlockState) (i : TileIndex [BLOCK_M, BLOCK_DMODEL]),
+      (if BlockPtr.inBounds outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i) [0, 1] then
+        acc.writeMemTyped FloatDType.bf16.toTileDType outBP.region (BlockPtr.address outBP (TileShape.indexToList [BLOCK_M, BLOCK_DMODEL] i)) (v.data i)
+       else acc) =
+      (if decide (s₁.pids 0 * BLOCK_M + i.1.val < N_CTX ∧ i.2.1.val < BLOCK_DMODEL) then
+        acc.writeMemTyped FloatDType.bf16.toTileDType Out
+          (oOff + (s₁.pids 0 * BLOCK_M + i.1.val) * stride_om + i.2.1.val * stride_on) (v.data i)
+       else acc) := by
+    intro acc ⟨r, c, u⟩; cases u
+    simp [TileShape.indexToList, outBP, bptr_2d_address, bptr_2d_inBounds_01]
+  have hF1' : F₁ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+      (fun acc i => if decide (s₁.pids 0 * BLOCK_M + i.1.val < N_CTX ∧ i.2.1.val < BLOCK_DMODEL) then
+        acc.writeMemTyped FloatDType.bf16.toTileDType Out
+          (oOff + (s₁.pids 0 * BLOCK_M + i.1.val) * stride_om + i.2.1.val * stride_on) (v.data i)
+       else acc) t₁ := by
+    rw [hF1]; congr 1; funext acc i; exact hStepEq acc i
+  have hF2' : F₂ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+      (fun acc i => if decide (s₁.pids 0 * BLOCK_M + i.1.val < N_CTX ∧ i.2.1.val < BLOCK_DMODEL) then
+        acc.writeMemTyped FloatDType.bf16.toTileDType Out
+          (oOff + (s₁.pids 0 * BLOCK_M + i.1.val) * stride_om + i.2.1.val * stride_on) (v.data i)
+       else acc) t₂ := by
+    rw [hF2]; congr 1; funext acc i; exact hStepEq acc i
+  have hMin : min BLOCK_DMODEL BLOCK_DMODEL * stride_on ≤ stride_om := by simpa using hColStride
+  have hFold1 := attn2D4D_fold_mem (start_m := s₁.pids 0) (off_hz := s₁.pids 1)
+    hH hSon hMin hRowStride hHeadStride
+    (fun i : TileIndex [BLOCK_M, BLOCK_DMODEL] => decide (s₁.pids 0 * BLOCK_M + i.1.val < N_CTX ∧ i.2.1.val < BLOCK_DMODEL))
+    (fun _ => Out)
+    (fun i => oOff + (s₁.pids 0 * BLOCK_M + i.1.val) * stride_om + i.2.1.val * stride_on)
+    v.data (fun _ _ => rfl) (fun _ => rfl) (fun _ _ => by simp [oOff, Nat.add_assoc]) t₁
+  have hFold2 := attn2D4D_fold_mem (start_m := s₁.pids 0) (off_hz := s₁.pids 1)
+    hH hSon hMin hRowStride hHeadStride
+    (fun i : TileIndex [BLOCK_M, BLOCK_DMODEL] => decide (s₁.pids 0 * BLOCK_M + i.1.val < N_CTX ∧ i.2.1.val < BLOCK_DMODEL))
+    (fun _ => Out)
+    (fun i => oOff + (s₁.pids 0 * BLOCK_M + i.1.val) * stride_om + i.2.1.val * stride_on)
+    v.data (fun _ _ => rfl) (fun _ => rfl) (fun _ _ => by simp [oOff, Nat.add_assoc]) t₂
+  refine ⟨v, F₁, F₂, hEx1, hEx2, fun r o hout => ?_, fun r c hr hc => ?_⟩
+  · constructor
+    · rw [hF1']; exact (hFold1.1 r o hout).trans (by rw [ht1m, hm41m]; exact (congrFun (congrFun hm21m r) o).trans (congrFun (congrFun hm01m r) o))
+    · rw [hF2']; exact (hFold2.1 r o hout).trans (by rw [ht2m, hm42m]; exact (congrFun (congrFun hm22m r) o).trans (congrFun (congrFun hm02m r) o))
+  · constructor
+    · rw [hF1']; exact hFold1.2 r c hr hc
+    · rw [hF2']; exact hFold2.2 r c hr hc
+
+/-- Per-program execution frames for `attention_kernel_aligned` (`originalBF16Kernel`). -/
+def attention_kernel_aligned_bf16_frames
+    (Q K V B0 Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz : Nat)
+    (hH : 0 < H) (hBN : 0 < BLOCK_N) (hBias : 0 < BIAS_LAST_SIZE)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (s : BlockState) :
+    Kernel.GridFrames
+      (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+      (grid2D G_m G_hz) s :=
+  attn2D4D_frames_of_sim (G_m := G_m) (G_hz := G_hz)
+    (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h)
+    (fun s₁ s₂ _ => attention_kernel_aligned_bf16_sim Q K V B0 Out
+      stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+      BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
+      hH hBN hBias hSon hColStride hRowStride hHeadStride s₁ s₂)
+    s trivial
+
+/-- Row 5 (`attention_kernel_aligned` BF16): pairwise cross-program write-disjointness. -/
+theorem attention_kernel_aligned_bf16_writes_disjoint
+    (Q K V B0 Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz : Nat)
+    (hH : 0 < H) (hBN : 0 < BLOCK_N) (hBias : 0 < BIAS_LAST_SIZE)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (s : BlockState) :
+    Kernel.GridWritesDisjoint
+      (attention_kernel_aligned_bf16_frames Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz
+        hH hBN hBias hSon hColStride hRowStride hHeadStride s) :=
+  attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hH hSon (by simpa using hColStride) hRowStride hHeadStride
+
+/-- Row 5 (`attention_kernel_aligned` BF16): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_kernel_aligned_bf16_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_DMODEL BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hH hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
+/-- Row 5 (`attention_kernel_aligned` BF16): structural ordinary-grid launch, write frame,
+active coverage, read-footprint-tied opaque FP payload dependence, and in-bounds writes. -/
+theorem attention_kernel_aligned_bf16_structural
+    (Q K V B0 Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ : Nat) (sm_scale : ℝ)
+    (BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz : Nat)
+    (hH : 0 < H) (hBN : 0 < BLOCK_N) (hBias : 0 < BIAS_LAST_SIZE)
+    (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (s : BlockState) :
+    (∃ F, Nonempty (Kernel.GridLaunchedOrdinary
+      (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+      (grid2D G_m G_hz) s F)) ∧
+    (∀ F, Kernel.GridLaunchedOrdinary
+      (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+      (grid2D G_m G_hz) s F →
+      ∀ r o, ¬ attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+          stride_oz stride_oh stride_om stride_on (r, o) →
+        F.mem r o = s.mem r o) ∧
+    (∀ F, Kernel.GridLaunchedOrdinary
+      (originalBF16Kernel Q K V B0 Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+        BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+      (grid2D G_m G_hz) s F →
+      ∀ (off_hz m c : Nat), off_hz < G_hz → m < N_CTX → m < G_m * BLOCK_M →
+        c < BLOCK_DMODEL →
+        let o := (off_hz / H) * stride_oz + (off_hz % H) * stride_oh + m * stride_om + c * stride_on
+        (∃ v : TileCarrier FloatDType.bf16.toTileDType, F.mem Out o = typedFloatCell .bf16 v) ∧
+        ∀ s' F', Kernel.GridLaunchedOrdinary
+          (originalBF16Kernel Q K V B0 Out
+            stride_qz stride_qh stride_qm stride_qk
+            stride_kz stride_kh stride_kn stride_kk
+            stride_vz stride_vh stride_vk stride_vn
+            stride_oz stride_oh stride_om stride_on
+            stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+            BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N).toAlgKernel
+          (grid2D G_m G_hz) s' F' →
+          (∀ r off, attnAlignedReadDom Q K V B0
+              stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
+              stride_vz stride_vh stride_vk stride_vn stride_b0z stride_b0h stride_b0m
+              H N_CTX P_SEQ BIAS_LAST_SIZE BLOCK_DMODEL BLOCK_M BLOCK_N (m / BLOCK_M) off_hz r off →
+              s'.mem r off = s.mem r off) →
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
+  have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
+    hH hSon (by simpa using hColStride) hRowStride hHeadStride
+    (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
+    (fun s₁ s₂ _ => attention_kernel_aligned_bf16_sim Q K V B0 Out
+      stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      stride_b0z stride_b0h stride_b0m Z H N_CTX P_SEQ sm_scale
+      BIAS_LAST_SIZE B0_NUMEL BLOCK_DMODEL BLOCK_M BLOCK_N
+      hH hBN hBias hSon hColStride hRowStride hHeadStride s₁ s₂)
+    s trivial
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_,
+    fun a ⟨idx, hi⟩ => attention_kernel_aligned_bf16_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z H N_CTX BLOCK_DMODEL BLOCK_M G_m G_hz
+      hH hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
   obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG hc hc
   exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
 
@@ -8006,17 +8826,31 @@ theorem attention_llama_writes_disjoint
   attn2D4DFootprint_disjoint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
     stride_oz stride_oh stride_om stride_on hHead hSon (by simpa using hColStride) hRowStride hHeadStride
 
-/-- Row 6 (`attention_llama`): structural ordinary-grid launch, write frame,
-active coverage, and read-footprint-tied opaque FP payload dependence. -/
+/-- Row 6 (`attention_llama` FP16): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_llama_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z N_HEAD H BLOCK_M BLOCK_DMODEL G_m G_hz : Nat)
+    (hHead : 0 < N_HEAD) (hGhz : G_hz ≤ Z * N_HEAD)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hHead hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
+/-- Row 6 (`attention_llama` FP16): structural ordinary-grid launch, write frame,
+active coverage, read-footprint-tied opaque FP payload dependence, and in-bounds writes. -/
 theorem attention_llama_structural
     (Q K V Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
       stride_kz stride_kh stride_kn stride_kk
       stride_vz stride_vh stride_vk stride_vn
       stride_oz stride_oh stride_om stride_on
-      N_HEAD H N_CTX start_position
+      Z N_HEAD H N_CTX start_position
       BLOCK_M BLOCK_N BLOCK_DMODEL G_m G_hz : Nat) (IS_CAUSAL : Bool)
-    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N)
+    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N) (hGhz : G_hz ≤ Z * N_HEAD)
     (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
     (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
     (s : BlockState) (hSm : (s.regs .real [] "sm_scale").isSome = Bool.true) :
@@ -8070,7 +8904,10 @@ theorem attention_llama_structural
             N_HEAD H N_CTX BLOCK_M BLOCK_DMODEL (m / BLOCK_M) off_hz r off →
             s'.mem r off = s.mem r off) →
           (∀ d sh, s.regs d sh "sm_scale" = s'.regs d sh "sm_scale") →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hHead hSon (by simpa using hColStride) hRowStride hHeadStride
     (ExtraReg := fun st => (st.regs .real [] "sm_scale").isSome = Bool.true)
@@ -8086,8 +8923,896 @@ theorem attention_llama_structural
       BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL
       hHead hBN hSon hColStride hRowStride hHeadStride s₁ s₂)
     s hSm
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc => ?_,
+    fun a ⟨idx, hi⟩ => attention_llama_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z N_HEAD H BLOCK_M BLOCK_DMODEL G_m G_hz
+      hHead hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
   exact hMain.2.2 F hL off_hz m c hHz hm hmG hc hc
+
+/-- Signed int8 byte payload that decodes to a finite E5M2 float (`exponent ≠ 31`). -/
+def validF8E5Byte (x : Int) : Prop :=
+  Float8E5Bits.isInt8 x = Bool.true ∧
+    (Float8E5Bits.ofInt x).decodeRat.isSome = Bool.true
+
+private theorem validF8E5Byte_zero : validF8E5Byte 0 := ⟨by decide, by decide⟩
+
+/-- Per-program finite-E5M2 byte validity on the `K`/`V` read slice of `attention_llama`'s `bytesKernel`. -/
+def attnLlamaBytesValidProgram (K V : RegionName)
+    (stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      N_HEAD N_CTX BLOCK_DMODEL head_idx : Nat) (s : BlockState) : Prop :=
+  ∀ (n : Nat) (ci : Fin BLOCK_DMODEL), n < N_CTX →
+    validF8E5Byte (s.readMemValue .int K
+      ((head_idx / N_HEAD) * stride_kz + (head_idx % N_HEAD) * stride_kh +
+       n * stride_kn + ci.val * stride_kk)) ∧
+    validF8E5Byte (s.readMemValue .int V
+      ((head_idx / N_HEAD) * stride_vz + (head_idx % N_HEAD) * stride_vh +
+       n * stride_vk + ci.val * stride_vn))
+
+/-- Whole-grid finite-E5M2 byte validity on `K`/`V` for `attention_llama`'s `bytesKernel`. -/
+def attnLlamaBytesValid (K V : RegionName)
+    (stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      N_HEAD N_CTX BLOCK_DMODEL G_hz : Nat) (s : BlockState) : Prop :=
+  ∀ head_idx : Nat, head_idx < G_hz →
+    attnLlamaBytesValidProgram K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL head_idx s
+
+private theorem stepStmts_load_ptr_masked_int_decodeF8E5_cont
+    {R : RegionName → Nat → Prop} {env : AbsEnv}
+    {s₁ s₂ : BlockState} {sh : TileShape} {name : RegName}
+    {p : Op .ptr sh} {m : Op .bool sh} {other : Op .int sh} {pad : PaddingOption} {rest : List Stmt}
+    {P : BlockState → BlockState → Prop}
+    (ptrs : Tile .ptr sh) (masks : Tile .bool sh) (h : AbsEnv.Sat R env s₁ s₂)
+    (hP : evalOp p s₁ = some ptrs) (hPR : opReady s₁ p) (hPC : opCongr R env.dom s₁ p)
+    (hM : evalOp m s₁ = some masks) (hMR : opReady s₁ m) (hMC : opCongr R env.dom s₁ m)
+    (hO : ∀ voth, evalOp other s₁ = some voth → ∀ i, validF8E5Byte (voth.data i))
+    (hOR : opReady s₁ other) (hOC : opCongr R env.dom s₁ other)
+    (hIn : ∀ i, masks.data i = Bool.true →
+      R (ptrs.data i).1 (ptrs.data i).2 ∧
+      validF8E5Byte (s₁.readMemValue .int (ptrs.data i).1 (ptrs.data i).2))
+    (hCont : ∀ t₁ t₂,
+      (∀ d' sh' n', n' ≠ name → t₁.regs d' sh' n' = s₁.regs d' sh' n') →
+      t₁.mem = s₁.mem → t₂.mem = s₂.mem →
+      AbsEnv.Sat R (env.set name (.any .f8e5 sh)) t₁ t₂ →
+      ∃ F₁ F₂, stepStmts rest t₁ = some F₁ ∧ stepStmts rest t₂ = some F₂ ∧ P F₁ F₂) :
+    ∃ F₁ F₂,
+      stepStmts (.assign .int sh name (.load .int (.ptr p) (.maskOther m other) pad) ::
+                 .assign .f8e5 sh name (.decodeFloat8E5 .f8e5 (.ref .int sh name)) :: rest) s₁ = some F₁ ∧
+      stepStmts (.assign .int sh name (.load .int (.ptr p) (.maskOther m other) pad) ::
+                 .assign .f8e5 sh name (.decodeFloat8E5 .f8e5 (.ref .int sh name)) :: rest) s₂ = some F₂ ∧
+      P F₁ F₂ := by
+  obtain ⟨v1, h1a, h1b, hSat1⟩ := AbsEnv.step_load_ptr_masked_abs name p m other pad ptrs masks h
+    hP hPR hPC hM hMR hMC hOR hOC (fun i hm => (hIn i hm).1)
+  have hv1Valid : ∀ i, validF8E5Byte (v1.data i) := by
+    obtain ⟨voth, hvoth⟩ := evalOp_isSome_of_opReady other s₁ hOR
+    have hEv : evalOp (.load .int (.ptr p) (.maskOther m other) pad) s₁ = some v1 := by
+      simp only [stepStmt] at h1a
+      cases hL : evalOp (.load .int (.ptr p) (.maskOther m other) pad) s₁ with
+      | none => simp [hL] at h1a
+      | some vl =>
+        simp only [hL, Bind.bind, Option.bind, Option.some.injEq] at h1a
+        have hRegEq : (s₁.setReg name .int sh vl).regs .int sh name = (s₁.setReg name .int sh v1).regs .int sh name :=
+          congrArg (fun st => st.regs .int sh name) h1a
+        simp only [setReg_eq, Option.some.injEq] at hRegEq
+        subst hRegEq; rfl
+    simp only [evalOp, hP, hM, hvoth, Bind.bind, Option.bind, Option.some.injEq] at hEv
+    intro i
+    rw [← hEv]
+    dsimp only
+    by_cases hmi : masks.data i = Bool.true
+    · simp only [hmi, ↓reduceIte]; exact (hIn i hmi).2
+    · simp only [hmi, ↓reduceIte]; exact hO voth hvoth i
+  let m1₁ := s₁.setReg name .int sh v1
+  let m1₂ := s₂.setReg name .int sh v1
+  have h2Ready : opReady m1₁ (.decodeFloat8E5 .f8e5 (.ref .int sh name)) := by
+    unfold opReady
+    refine ⟨?_, ?_⟩
+    · simp [opReady, m1₁, setReg_eq]
+    · intro v hv i
+      simp only [evalOp, m1₁, setReg_eq, Option.some.injEq] at hv
+      subst hv
+      exact hv1Valid i
+  have h2Congr : opCongr R (env.set name (.any .int sh)).dom m1₁ (.decodeFloat8E5 .f8e5 (.ref .int sh name)) := by
+    unfold opCongr
+    simp [opCongr, AbsEnv.dom, AbsEnv.set]
+  obtain ⟨v2, h2a, h2b, hSat2Raw⟩ := AbsEnv.step_assign_any_sim name (.decodeFloat8E5 .f8e5 (.ref .int sh name)) hSat1 h2Ready h2Congr
+  have hSub : ((env.set name (.any .int sh)).set name (.any .f8e5 sh)).subW
+      (env.set name (.any .f8e5 sh)) := by
+    intro n a ha
+    by_cases hn : n = name
+    · subst hn
+      simp only [AbsEnv.set, ite_true, Option.some.injEq] at ha
+      subst ha
+      simp [AbsEnv.hasReg, AbsEnv.set]
+    · simp only [AbsEnv.set, hn, ite_false] at ha
+      cases a <;> simp [AbsEnv.hasReg, AbsEnv.set, hn, ha]
+  have hSat2 : AbsEnv.Sat R (env.set name (.any .f8e5 sh)) (m1₁.setReg name .f8e5 sh v2) (m1₂.setReg name .f8e5 sh v2) :=
+    hSat2Raw.monoW hSub
+  obtain ⟨F₁, F₂, hF₁, hF₂, hP'⟩ := hCont (m1₁.setReg name .f8e5 sh v2) (m1₂.setReg name .f8e5 sh v2)
+    (fun _ _ _ hne => (setReg_ne _ _ _ _ _ _ _ _ hne).trans (setReg_ne _ _ _ _ _ _ _ _ hne))
+    rfl rfl hSat2
+  change stepStmt (.assign .f8e5 sh name (.decodeFloat8E5 .f8e5 (.ref .int sh name))) (s₁.setReg name .int sh v1) =
+    some (m1₁.setReg name .f8e5 sh v2) at h2a
+  change stepStmt (.assign .f8e5 sh name (.decodeFloat8E5 .f8e5 (.ref .int sh name))) (s₂.setReg name .int sh v1) =
+    some (m1₂.setReg name .f8e5 sh v2) at h2b
+  exact ⟨F₁, F₂,
+    by rw [stepStmts.cons_some h1a, stepStmts.cons_some h2a]; exact hF₁,
+    by rw [stepStmts.cons_some h1b, stepStmts.cons_some h2b]; exact hF₂,
+    hP'⟩
+
+private theorem attention_llama_bytes_sim
+    (Q K V Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      N_HEAD H N_CTX start_position
+      BLOCK_M BLOCK_N BLOCK_DMODEL : Nat) (IS_CAUSAL : Bool)
+    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (s₁ s₂ : BlockState)
+    (hpids : s₁.pids = s₂.pids) (hnp : s₁.numPids = s₂.numPids)
+    (hmem : ∀ r o, attnLlamaReadDom Q K V
+        stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn N_HEAD H N_CTX BLOCK_M BLOCK_DMODEL
+        (s₁.pids 0) (s₁.pids 1) r o → s₁.mem r o = s₂.mem r o)
+    (hSm : (s₁.regs .real [] "sm_scale").isSome = Bool.true)
+    (hSmEq : ∀ d sh, s₁.regs d sh "sm_scale" = s₂.regs d sh "sm_scale")
+    (hBytes : attnLlamaBytesValidProgram K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL (s₁.pids 1) s₁) :
+    ∃ (v : Tile FloatDType.fp16.toTileDType [BLOCK_M, BLOCK_DMODEL]) (F₁ F₂ : BlockState),
+      exec (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel s₁ = some F₁ ∧
+      exec (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel s₂ = some F₂ ∧
+      (∀ r o, ¬ attn2D4DFootprint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+          stride_oz stride_oh stride_om stride_on (s₁.pids 0) (s₁.pids 1) (r, o) →
+          F₁.mem r o = s₁.mem r o ∧ F₂.mem r o = s₂.mem r o) ∧
+      (∀ (r : Fin BLOCK_M) (c : Fin BLOCK_DMODEL),
+        s₁.pids 0 * BLOCK_M + r.val < H → c.val < BLOCK_DMODEL →
+        let o := (s₁.pids 1 / N_HEAD) * stride_oz + (s₁.pids 1 % N_HEAD) * stride_oh +
+                 (s₁.pids 0 * BLOCK_M + r.val) * stride_om + c.val * stride_on
+        F₁.mem Out o = typedFloatCell .fp16 (v.data (r, c, PUnit.unit)) ∧
+        F₂.mem Out o = typedFloatCell .fp16 (v.data (r, c, PUnit.unit))) := by
+  let R := attnLlamaReadDom Q K V
+    stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
+    stride_vz stride_vh stride_vk stride_vn N_HEAD H N_CTX BLOCK_M BLOCK_DMODEL (s₁.pids 0) (s₁.pids 1)
+  let k := (bytesKernel Q K V Out
+    stride_qz stride_qh stride_qm stride_qk
+    stride_kz stride_kh stride_kn stride_kk
+    stride_vz stride_vh stride_vk stride_vn
+    stride_oz stride_oh stride_om stride_on
+    N_HEAD H N_CTX start_position
+    BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+  have hkSplit : k.body = k.body.take 16 ++
+      (k.body[16]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide) ::
+       ((k.body.drop 17).take 2 ++
+        (k.body[19]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide) ::
+         ((k.body.drop 20).take 5 ++
+          [k.body[25]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)])))) := by
+    dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]
+  -- Phase 1: pure setup [0..15]
+  let seg0 := k.body.take 16
+  let envInit := AbsEnv.empty.set "sm_scale" (.any .real [])
+  let env0 : AbsEnv :=
+    ((((((((((((AbsEnv.empty.set "sm_scale" (.any .real [])).set "start_m" (.any .nat [])).set
+      "batch_id" (.any .nat [])).set "off_hz" (.any .nat [])).set
+      "offs_m" (.any .nat [BLOCK_M])).set "offs_n" (.any .nat [BLOCK_N])).set
+      "q_ptrs" (.any .ptr [BLOCK_M, BLOCK_DMODEL])).set
+      "k_ptrs" (.any .ptr [BLOCK_N, BLOCK_DMODEL])).set
+      "v_ptrs" (.any .ptr [BLOCK_N, BLOCK_DMODEL])).set
+      "m_prev" (.any .real [BLOCK_M])).set "l_prev" (.any .real [BLOCK_M])).set
+      "acc" (.any .real [BLOCK_M, BLOCK_DMODEL]))
+  have hCheck0 : AbsEnv.checkStmtsThen R envInit seg0 (fun e => e.subW env0) := by
+    dsimp [envInit, seg0, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take]
+    simp_abs_check
+    discharge_abs (first
+      | trivial
+      | (intro s _ v h _; simp [evalOp, Tile.cop] at h; subst h; simp; omega)
+      | (dsimp only [env0]; close_subW))
+  obtain ⟨m0₁, m0₂, hm01, hm02, hm01m, hm02m, hm01p, hSat0Raw, hSub0⟩ :=
+    AbsEnv.checkStmtsThen_sound (sat_with_scalarReal "sm_scale" hpids hnp hmem hSm hSmEq) hCheck0
+  have hSat0 : AbsEnv.Sat R env0 m0₁ m0₂ := hSat0Raw.monoW hSub0
+  let qOff : Nat := (s₁.pids 1 / N_HEAD) * stride_qz + (s₁.pids 1 % N_HEAD) * stride_qh
+  let kOff : Nat := (s₁.pids 1 / N_HEAD) * stride_kz + (s₁.pids 1 % N_HEAD) * stride_kh
+  let vOff : Nat := (s₁.pids 1 / N_HEAD) * stride_vz + (s₁.pids 1 % N_HEAD) * stride_vh
+  let oOff : Nat := (s₁.pids 1 / N_HEAD) * stride_oz + (s₁.pids 1 % N_HEAD) * stride_oh
+  let offsMTile : Tile .nat [BLOCK_M] := Tile.vec (fun r => s₁.pids 0 * BLOCK_M + r.val)
+  let offsNTile : Tile .nat [BLOCK_N] := Tile.vec (fun j => j.val)
+  let offsDTile : Tile .nat [BLOCK_DMODEL] := Tile.vec (fun c => c.val)
+  let qPtrsTile : Tile .ptr [BLOCK_M, BLOCK_DMODEL] :=
+    ⟨fun ⟨r, c, _⟩ => (Q, qOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_qm + c.val * stride_qk)⟩
+  let kPtrAt (cur : Nat) : Tile .ptr [BLOCK_N, BLOCK_DMODEL] :=
+    ⟨fun ⟨j, c, _⟩ => (K, kOff + (cur + j.val) * stride_kn + c.val * stride_kk)⟩
+  let vPtrAt (cur : Nat) : Tile .ptr [BLOCK_N, BLOCK_DMODEL] :=
+    ⟨fun ⟨j, c, _⟩ => (V, vOff + (cur + j.val) * stride_vk + c.val * stride_vn)⟩
+  have hm0_regs :
+      m0₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) ∧
+      m0₁.regs .nat [] "batch_id" = some (Tile.scalar (s₁.pids 1 / N_HEAD)) ∧
+      m0₁.regs .nat [] "off_hz" = some (Tile.scalar (s₁.pids 1 % N_HEAD)) ∧
+      m0₁.regs .nat [BLOCK_M] "offs_m" = some offsMTile ∧
+      m0₁.regs .nat [BLOCK_N] "offs_n" = some offsNTile ∧
+      m0₁.regs .ptr [BLOCK_M, BLOCK_DMODEL] "q_ptrs" = some qPtrsTile ∧
+      m0₁.regs .ptr [BLOCK_N, BLOCK_DMODEL] "k_ptrs" = some (kPtrAt 0) ∧
+      m0₁.regs .ptr [BLOCK_N, BLOCK_DMODEL] "v_ptrs" = some (vPtrAt 0) := by
+    have h0 := hm01
+    dsimp [seg0, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take] at h0
+    obtain ⟨u0, hu0, hu0ne, hu0p, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 0)) (by simp [evalOp]) h0
+    obtain ⟨u1, hu1, hu1ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1)) (by simp [evalOp, hu0p]) h0
+    have hu1_0 := (hu1ne _ _ _ (by decide)).trans hu0
+    obtain ⟨u2, hu2, hu2ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1 / N_HEAD))
+      (by simp [evalOp, hu1, Tile.bop, ComparableDType.ne, show N_HEAD ≠ 0 by omega]) h0
+    have hu2_0 := (hu2ne _ _ _ (by decide)).trans hu1_0
+    have hu2_1 := (hu2ne _ _ _ (by decide)).trans hu1
+    obtain ⟨u3, hu3, hu3ne, _, _, _, h0⟩ := keep_assign (v := Tile.scalar (s₁.pids 1 % N_HEAD))
+      (by simp [evalOp, hu2_1, Tile.bop, ComparableDType.ne, show N_HEAD ≠ 0 by omega]) h0
+    have hu3_0 := (hu3ne _ _ _ (by decide)).trans hu2_0
+    have hu3_2 := (hu3ne _ _ _ (by decide)).trans hu2
+    obtain ⟨u4, hu4, hu4ne, _, _, _, h0⟩ := keep_assign (v := offsMTile) (by simp [evalOp, hu3_0, Tile.bop, offsMTile]; rfl) h0
+    obtain ⟨u5, hu5, hu5ne, _, _, _, h0⟩ := keep_assign (v := offsNTile) (by simp [evalOp, offsNTile]) h0
+    obtain ⟨u6, hu6, hu6ne, _, _, _, h0⟩ := keep_assign (v := offsDTile) (by simp [evalOp, offsDTile]) h0
+    have h6_0 := (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_0))
+    have h6_2 := (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3_2))
+    have h6_3 := (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans ((hu4ne _ _ _ (by decide)).trans hu3))
+    have h6_4 := (hu6ne _ _ _ (by decide)).trans ((hu5ne _ _ _ (by decide)).trans hu4)
+    have h6_5 := (hu6ne _ _ _ (by decide)).trans hu5
+    let offQTile : Tile .nat [BLOCK_M, BLOCK_DMODEL] :=
+      ⟨fun ⟨r, c, _⟩ => qOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_qm + c.val * stride_qk⟩
+    let offKTile : Tile .nat [BLOCK_N, BLOCK_DMODEL] :=
+      ⟨fun ⟨j, c, _⟩ => kOff + j.val * stride_kn + c.val * stride_kk⟩
+    let offVTile : Tile .nat [BLOCK_N, BLOCK_DMODEL] :=
+      ⟨fun ⟨j, c, _⟩ => vOff + j.val * stride_vk + c.val * stride_vn⟩
+    obtain ⟨u7, hu7, hu7ne, _, _, _, h0⟩ := keep_assign (v := offQTile)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, evalOp_expandDim_row0, h6_2, h6_3, h6_4, hu6, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.expandDim, Tile.scalar, -Tile.scalar_eta, Tile.vec, offsMTile, offsDTile, offQTile, qOff, Broadcast.leftIndex, Broadcast.rightIndex, Nat.add_assoc]) h0
+    obtain ⟨u8, hu8, hu8ne, _, _, _, h0⟩ := keep_assign (v := offKTile)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, evalOp_expandDim_row0, (hu7ne _ _ _ (by decide)).trans h6_2,
+          (hu7ne _ _ _ (by decide)).trans h6_3, (hu7ne _ _ _ (by decide)).trans h6_5, (hu7ne _ _ _ (by decide)).trans hu6, Option.bind]
+        apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.expandDim, Tile.scalar, -Tile.scalar_eta, Tile.vec, offsNTile, offsDTile, offKTile, kOff, Broadcast.leftIndex, Broadcast.rightIndex, Nat.add_assoc]) h0
+    obtain ⟨u9, hu9, hu9ne, _, _, _, h0⟩ := keep_assign (v := offVTile)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, evalOp_expandDim_row0, (hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_2),
+          (hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_3),
+          (hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_5),
+          (hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans hu6), Option.bind]
+        apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.expandDim, Tile.scalar, -Tile.scalar_eta, Tile.vec, offsNTile, offsDTile, offVTile, vOff, Broadcast.leftIndex, Broadcast.rightIndex, Nat.add_assoc]) h0
+    have h9_7 := (hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans hu7)
+    have h9_8 := (hu9ne _ _ _ (by decide)).trans hu8
+    obtain ⟨u10, hu10, hu10ne, _, _, _, h0⟩ := keep_assign (v := qPtrsTile)
+      (by
+        simp [evalOp, h9_7]; apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.ptrAdd, Tile.scalar, -Tile.scalar_eta, offQTile, qPtrsTile, Broadcast.leftIndex, Broadcast.rightIndex, Region.cast]) h0
+    obtain ⟨u11, hu11, hu11ne, _, _, _, h0⟩ := keep_assign (v := kPtrAt 0)
+      (by
+        simp [evalOp, (hu10ne _ _ _ (by decide)).trans h9_8]; apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.ptrAdd, Tile.scalar, -Tile.scalar_eta, offKTile, kPtrAt, Broadcast.leftIndex, Broadcast.rightIndex, Region.cast]) h0
+    obtain ⟨u12, hu12, hu12ne, _, _, _, h0⟩ := keep_assign (v := vPtrAt 0)
+      (by
+        simp [evalOp, (hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans hu9)]; apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.ptrAdd, Tile.scalar, -Tile.scalar_eta, offVTile, vPtrAt, Broadcast.leftIndex, Broadcast.rightIndex, Region.cast]) h0
+    obtain ⟨u13, hu13ne, _, _, _, h0⟩ := skip_assign h0
+    obtain ⟨u14, hu14ne, _, _, _, h0⟩ := skip_assign h0
+    obtain ⟨u15, hu15ne, _, _, _, h0⟩ := skip_assign h0
+    simp only [List.take_zero, stepStmts.nil, Option.some.injEq] at h0; subst h0
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_0))))))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_2))))))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_3))))))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_4))))))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans ((hu10ne _ _ _ (by decide)).trans ((hu9ne _ _ _ (by decide)).trans ((hu8ne _ _ _ (by decide)).trans ((hu7ne _ _ _ (by decide)).trans h6_5))))))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans ((hu11ne _ _ _ (by decide)).trans hu10))))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans ((hu12ne _ _ _ (by decide)).trans hu11)))
+    · exact (hu15ne _ _ _ (by decide)).trans ((hu14ne _ _ _ (by decide)).trans ((hu13ne _ _ _ (by decide)).trans hu12))
+  rcases hm0_regs with ⟨hm0_sm, hm0_bid, hm0_ohz, hm0_M, hm0_N, hm0_Q, hm0_K, hm0_V⟩
+  -- Phase 2: [16] LOAD q
+  let qMaskTile : Tile .bool [BLOCK_M, BLOCK_DMODEL] :=
+    ⟨fun ⟨r, _, _⟩ => decide (s₁.pids 0 * BLOCK_M + r.val < H)⟩
+  have hStep16 : ∃ vq,
+      stepStmt (k.body[16]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m0₁ = some (m0₁.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq) ∧
+      stepStmt (k.body[16]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m0₂ = some (m0₂.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq) ∧
+      AbsEnv.Sat R (env0.set "q" (.any .fp16 [BLOCK_M, BLOCK_DMODEL]))
+        (m0₁.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq) (m0₂.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq) := by
+    dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind,
+      List.getElem_cons_succ, List.getElem_cons_zero]
+    refine AbsEnv.step_load_ptr_masked_abs "q" _ _ _ _ qPtrsTile qMaskTile hSat0
+      (by simp [evalOp, hm0_Q])
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).2)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, hm0_M, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta,
+          offsMTile, qMaskTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).2)
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat0 _ (by dsimp only [env0]; simp_abs_check)).2)
+      (fun ⟨r, c, u⟩ hmi => by
+        cases u; simp only [qMaskTile, decide_eq_true_eq] at hmi
+        exact Or.inl ⟨rfl, r, c, hmi, rfl⟩)
+  obtain ⟨vq, hq1, hq2, hSat1⟩ := hStep16
+  set m1₁ := m0₁.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq
+  set m1₂ := m0₂.setReg "q" .fp16 [BLOCK_M, BLOCK_DMODEL] vq
+  let env1 := env0.set "q" (.any .fp16 [BLOCK_M, BLOCK_DMODEL])
+  -- Phase 3: [17..18] block_n_end
+  let segMid := (k.body.drop 17).take 2
+  let envLoop : AbsEnv := (env1.set "block_n_end" (.any .nat []))
+  have hCheckMid : AbsEnv.checkStmtsThen R env1 segMid (fun e => e.subW envLoop) := by
+    cases IS_CAUSAL <;> (
+      dsimp [segMid, env1, env0, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+        ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+        ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop]
+      simp_abs_check
+      discharge_abs (first | trivial | (dsimp only [envLoop, env1, env0]; close_subW) | close_abs_sub))
+  obtain ⟨m2₁, m2₂, hm21, hm22, hm21m, hm22m, hm21p, hSat2Raw, hSubLoop0⟩ := AbsEnv.checkStmtsThen_sound hSat1 hCheckMid
+  have hSatLoop0 : AbsEnv.Sat R envLoop m2₁ m2₂ := hSat2Raw.monoW hSubLoop0
+  let hiEnd : Nat := if IS_CAUSAL then (s₁.pids 0 + 1) * BLOCK_N + start_position else N_CTX
+  have hm2_hi : m2₁.regs .nat [] "block_n_end" = some (Tile.scalar hiEnd) := by
+    have hm := hm21
+    dsimp [segMid, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop] at hm
+    have h1_sm : m1₁.regs .nat [] "start_m" = some (Tile.scalar (s₁.pids 0)) := by simp [m1₁, BlockState.setReg, hm0_sm]
+    obtain ⟨w0, hw0v, hw0, _, _, _, hm⟩ := keep_assign (v := Tile.scalar N_CTX) (by simp [evalOp]) hm
+    cases IS_CAUSAL
+    · rw [stepStmts_single_iff, stepStmt_ifThen_false, Option.some.injEq] at hm
+      subst hm; exact hw0v
+    · have hw0_sm := (hw0 _ _ _ (by decide)).trans h1_sm
+      rw [stepStmts_single_iff, stepStmt_ifThen_true] at hm
+      simp only [stepStmts, stepStmt, evalOp, hw0_sm, Tile.bop, NumericDType.add, NumericDType.mul,
+        Tile.scalar, Broadcast.leftIndex, Broadcast.rightIndex, Bind.bind, Pure.pure,
+        Option.bind_some, Option.some.injEq] at hm
+      subst hm; simp only [hiEnd, BlockState.setReg, String.reduceEq, ite_true]; rfl
+  have hm2_pres : ∀ d' sh' nm, nm = "batch_id" ∨ nm = "off_hz" ∨ nm = "offs_n" ∨ nm = "k_ptrs" ∨ nm = "v_ptrs" →
+      m2₁.regs d' sh' nm = m0₁.regs d' sh' nm := by
+    intro d' sh' nm hnm
+    rcases hnm with rfl | rfl | rfl | rfl | rfl <;>
+      exact (stmtWritesReg_stepStmts (by dsimp [segMid, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop]; simp [stmtWritesReg]) hm21).trans
+        (setReg_ne _ _ _ _ _ _ _ _ (by decide))
+  -- Phase 4: [19] FOR_RANGE_DYN start_n
+  let loopInv : Nat → BlockState → Prop := fun cur t =>
+    t.regs .ptr [BLOCK_N, BLOCK_DMODEL] "k_ptrs" = some (kPtrAt cur) ∧
+    t.regs .ptr [BLOCK_N, BLOCK_DMODEL] "v_ptrs" = some (vPtrAt cur) ∧
+    t.regs .nat [BLOCK_N] "offs_n" = some offsNTile ∧
+    t.mem = m2₁.mem
+  have hInv0 : loopInv 0 m2₁ :=
+    ⟨(hm2_pres _ _ _ (by simp)).trans hm0_K, (hm2_pres _ _ _ (by simp)).trans hm0_V, (hm2_pres _ _ _ (by simp)).trans hm0_N, rfl⟩
+  have hStep19 : ∃ m3₁ m3₂,
+      stepStmt (k.body[19]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m2₁ = some m3₁ ∧
+      stepStmt (k.body[19]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) m2₂ = some m3₂ ∧
+      m3₁.mem = m2₁.mem ∧ m3₂.mem = m2₂.mem ∧ AbsEnv.Sat R envLoop m3₁ m3₂ := by
+    dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind,
+      List.getElem_cons_succ, List.getElem_cons_zero]
+    refine AbsEnv.stepForRangeDyn_abs_cur "start_n" _ _ _ _ 0 hiEnd BLOCK_N hBN
+      (by simp [deepStoreFree, list_all_attach]) loopInv hInv0 hSatLoop0
+      (by simp [evalOp]) (by unfold opCongr; trivial)
+      (by simp [evalOp, hm2_hi]) ((AbsEnv.checkOp_sound hSatLoop0 _ (by dsimp only [envLoop]; simp_abs_check)).2)
+      (by simp [evalOp]) (by unfold opCongr; trivial) ?_
+    intro cur _ t₁ t₂ ⟨htK, htV, htN, htM⟩ hSatT
+    set u0₁ := t₁.setReg "start_n" .nat [] (Tile.scalar cur)
+    have hu0_K : u0₁.regs .ptr [BLOCK_N, BLOCK_DMODEL] "k_ptrs" = some (kPtrAt cur) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htK
+    have hu0_V : u0₁.regs .ptr [BLOCK_N, BLOCK_DMODEL] "v_ptrs" = some (vPtrAt cur) := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htV
+    have hu0_N : u0₁.regs .nat [BLOCK_N] "offs_n" = some offsNTile := (setReg_ne _ _ _ _ _ _ _ _ (by decide)).trans htN
+    have hu0_sn : u0₁.regs .nat [] "start_n" = some (Tile.scalar cur) := setReg_eq _ _ _ _ _
+    -- [0] block_n_offs = start_n + offs_n
+    let bnOffsTile : Tile .nat [BLOCK_N] := Tile.vec (fun j => cur + j.val)
+    refine stepStmts_assign_val_cont bnOffsTile hSatT
+      (by simp [evalOp, hu0_sn, hu0_N, Tile.bop, offsNTile, bnOffsTile]; rfl)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envLoop, env1, env0]; simp_abs_check)).2)
+      (fun u1₁ u1₂ hu1_bn hu1ne hu1m _ hSat1 => ?_)
+    have hu1_K := (hu1ne _ _ _ (by decide)).trans hu0_K
+    have hu1_V := (hu1ne _ _ _ (by decide)).trans hu0_V
+    have hu1_N := (hu1ne _ _ _ (by decide)).trans hu0_N
+    -- [1..2] LOAD k (.int) + decodeFloat8E5 (.f8e5)
+    let kvMaskTile : Tile .bool [BLOCK_N, BLOCK_DMODEL] :=
+      ⟨fun ⟨j, _, _⟩ => decide (cur + j.val < N_CTX)⟩
+    have hu1_mem : u1₁.mem = s₁.mem := by
+      have hu0m : u0₁.mem = t₁.mem := rfl
+      have hm1m : m1₁.mem = m0₁.mem := rfl
+      rw [hu1m, hu0m, htM, hm21m, hm1m, hm01m]
+    refine stepStmts_load_ptr_masked_int_decodeF8E5_cont (kPtrAt cur) kvMaskTile hSat1
+      (by simp [evalOp, hu1_K])
+      ((AbsEnv.checkOp_sound hSat1 _ (by dsimp only [envLoop, env1, env0]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat1 _ (by dsimp only [envLoop, env1, env0]; simp_abs_check)).2)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, hu1_bn, Option.bind]
+        apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta,
+          bnOffsTile, kvMaskTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      ((AbsEnv.checkOp_sound hSat1 _ (by simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat1 _ (by simp_abs_check)).2)
+      (fun voth hvoth i => by
+        simp only [evalOp, Bind.bind, Option.bind, Tile.scalar, Option.some.injEq] at hvoth
+        subst hvoth; exact validF8E5Byte_zero)
+      ((AbsEnv.checkOp_sound hSat1 _ (by simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSat1 _ (by simp_abs_check)).2)
+      (fun ⟨j, c, u⟩ hmi => by
+        cases u; simp only [kvMaskTile, decide_eq_true_eq] at hmi
+        refine ⟨Or.inr (Or.inl ⟨rfl, cur + j.val, c, hmi, rfl⟩), ?_⟩
+        have hReadEq : u1₁.readMemValue .int K (kOff + (cur + j.val) * stride_kn + c.val * stride_kk) =
+            s₁.readMemValue .int K (kOff + (cur + j.val) * stride_kn + c.val * stride_kk) := by
+          simp [BlockState.readMemValue, BlockState.readMemTyped, hu1_mem]
+        rw [hReadEq]
+        simpa [kOff, Nat.add_assoc] using (hBytes (cur + j.val) c hmi).1)
+      (fun u2₁ u2₂ hu2ne hu2m _ hSat2 => ?_)
+    have hu2_K := (hu2ne _ _ _ (by decide)).trans hu1_K
+    have hu2_V := (hu2ne _ _ _ (by decide)).trans hu1_V
+    have hu2_N := (hu2ne _ _ _ (by decide)).trans hu1_N
+    have hu2_bn := (hu2ne _ _ _ (by decide)).trans hu1_bn
+    -- [3..16] 14 pure statements (cast k.to(fp16) + qk..p)
+    refine stepStmts_pure_prefix_cont 14 hSat2
+      (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check; discharge_abs (first | trivial | assumption | (simp [AbsEnv.checkOp, AbsEnv.hasReg, AbsEnv.set]) | close_abs_sub)))
+      (fun u3₁ u3₂ hu31 hu3m _ hSat3 => ?_)
+    dsimp only [List.drop]
+    have hu3_K := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_K
+    have hu3_V := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_V
+    have hu3_N := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_N
+    have hu3_bn := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu31).trans hu2_bn
+    have hu3_mem : u3₁.mem = s₁.mem := by rw [hu3m, hu2m, hu1_mem]
+    -- [17..18] LOAD v (.int) + decodeFloat8E5 (.f8e5)
+    refine stepStmts_load_ptr_masked_int_decodeF8E5_cont (vPtrAt cur) kvMaskTile hSat3
+      (by simp [evalOp, hu3_V])
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).2)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, hu3_bn, Option.bind]
+        apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp [Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta,
+          bnOffsTile, kvMaskTile, Broadcast.leftIndex, Broadcast.rightIndex])
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).2)
+      (fun voth hvoth i => by
+        simp only [evalOp, Bind.bind, Option.bind, Tile.scalar, Option.some.injEq] at hvoth
+        subst hvoth; exact validF8E5Byte_zero)
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).1)
+      ((AbsEnv.checkOp_sound hSat3 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).2)
+      (fun ⟨j, c, u⟩ hmi => by
+        cases u; simp only [kvMaskTile, decide_eq_true_eq] at hmi
+        refine ⟨Or.inr (Or.inr ⟨rfl, cur + j.val, c, hmi, rfl⟩), ?_⟩
+        have hReadEq : u3₁.readMemValue .int V (vOff + (cur + j.val) * stride_vk + c.val * stride_vn) =
+            s₁.readMemValue .int V (vOff + (cur + j.val) * stride_vk + c.val * stride_vn) := by
+          simp [BlockState.readMemValue, BlockState.readMemTyped, hu3_mem]
+        rw [hReadEq]
+        simpa [vOff, Nat.add_assoc] using (hBytes (cur + j.val) c hmi).2)
+      (fun u4₁ u4₂ hu4ne hu4m _ hSat4 => ?_)
+    have hu4_K := (hu4ne _ _ _ (by decide)).trans hu3_K
+    have hu4_V := (hu4ne _ _ _ (by decide)).trans hu3_V
+    have hu4_N := (hu4ne _ _ _ (by decide)).trans hu3_N
+    -- [19..22] 4 pure statements (cast v.to(fp16) + acc/l_prev/m_prev)
+    refine stepStmts_pure_prefix_cont 4 hSat4
+      (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check; discharge_abs (first | trivial | assumption | (simp [AbsEnv.checkOp, AbsEnv.hasReg, AbsEnv.set]))))
+      (fun u5₁ u5₂ hu51 hu5m _ hSat5 => ?_)
+    dsimp only [List.drop]
+    have hu5_K := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_K
+    have hu5_V := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_V
+    have hu5_N := (stmtWritesReg_stepStmts (by simp [stmtWritesReg]) hu51).trans hu4_N
+    -- [19] k_ptrs += BLOCK_N * stride_kn
+    refine stepStmts_assign_val_cont (kPtrAt (cur + BLOCK_N)) hSat5
+      (by
+        rw [evalOp_ptrAdd_tile_nat (ptrs := kPtrAt cur) (delta := BLOCK_N * stride_kn) (by simp [evalOp, hu5_K]) (by simp [evalOp, Tile.bop]; rfl)]
+        apply congrArg some; apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp only [kPtrAt, Prod.mk.injEq, true_and]
+        have h1 : (cur + j.val) * stride_kn + BLOCK_N * stride_kn = (cur + BLOCK_N + j.val) * stride_kn := by
+          rw [← Nat.add_mul, Nat.add_right_comm]
+        rw [Nat.add_right_comm (kOff + _), Nat.add_assoc kOff, h1])
+      ((AbsEnv.checkOp_sound hSat5 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).2)
+      (fun u6₁ u6₂ hu6_K hu6ne hu6m _ hSat6 => ?_)
+    have hu6_V := (hu6ne _ _ _ (by decide)).trans hu5_V
+    have hu6_N := (hu6ne _ _ _ (by decide)).trans hu5_N
+    -- [20] v_ptrs += BLOCK_N * stride_vk
+    refine stepStmts_assign_val_cont (vPtrAt (cur + BLOCK_N)) hSat6
+      (by
+        rw [evalOp_ptrAdd_tile_nat (ptrs := vPtrAt cur) (delta := BLOCK_N * stride_vk) (by simp [evalOp, hu6_V]) (by simp [evalOp, Tile.bop]; rfl)]
+        apply congrArg some; apply congrArg Tile.mk; funext ⟨j, c, u⟩; cases u
+        simp only [vPtrAt, Prod.mk.injEq, true_and]
+        have h1 : (cur + j.val) * stride_vk + BLOCK_N * stride_vk = (cur + BLOCK_N + j.val) * stride_vk := by
+          rw [← Nat.add_mul, Nat.add_right_comm]
+        rw [Nat.add_right_comm (vOff + _), Nat.add_assoc vOff, h1])
+      ((AbsEnv.checkOp_sound hSat6 _ (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp_abs_check))).2)
+      (fun u7₁ u7₂ hu7_V hu7ne hu7m _ hSat7 => ?_)
+    refine ⟨u7₁, u7₂, stepStmts.nil, stepStmts.nil,
+      ⟨(hu7ne _ _ _ (by decide)).trans hu6_K, hu7_V, (hu7ne _ _ _ (by decide)).trans hu6_N,
+       by rw [hu7m, hu6m, hu5m, hu4m, hu3m, hu2m, hu1m]; exact htM⟩,
+      hSat7.monoW (by cases IS_CAUSAL <;> (dsimp only [envLoop, env1, env0]; simp only [AbsEnv.updateStmts, AbsEnv.updateStmt, AbsEnv.update, AbsEnv.natValOf, AbsEnv.natLtOf, AbsEnv.ptrRegionOf, AbsEnv.bptrRegionOf, AbsEnv.isConstBool?, List.take]; close_subW))⟩
+  -- Phase 5: [20..24] rematerialize out_ptrs + [25] STORE
+  obtain ⟨m3₁, m3₂, hm31, hm32, hm31m, hm32m, hSat3⟩ := hStep19
+  let segPost := (k.body.drop 20).take 5
+  let envPost : AbsEnv :=
+    (((AbsEnv.empty.set "out_ptrs" (.any .ptr [BLOCK_M, BLOCK_DMODEL])).set
+      "offs_m" (.any .nat [BLOCK_M])).set "acc" (.any .real [BLOCK_M, BLOCK_DMODEL]))
+  have hCheckPost : AbsEnv.checkStmtsThen R envLoop segPost (fun e => e.subW envPost) := by
+    dsimp [segPost, envLoop, env1, env0, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop]
+    simp_abs_check
+    discharge_abs (first | trivial | (dsimp only [envPost]; close_subW))
+  obtain ⟨t₁, t₂, ht1, ht2, ht1m, ht2m, _, hSatTRaw, hSubPost⟩ := AbsEnv.checkStmtsThen_sound hSat3 hCheckPost
+  have hSatT : AbsEnv.Sat R envPost t₁ t₂ := hSatTRaw.monoW hSubPost
+  have hm3_p : m3₁.pids = s₁.pids :=
+    (deepStoreFree_stepStmt_pids (by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ, List.getElem_cons_zero]; simp [deepStoreFree, list_all_attach]) hm31).trans (hm21p.trans hm01p)
+  have hm3_B : m3₁.regs .nat [] "batch_id" = some (Tile.scalar (s₁.pids 1 / N_HEAD)) :=
+    (stmtWritesReg_stepStmt (by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ, List.getElem_cons_zero]; simp [stmtWritesReg]) hm31).trans
+      ((hm2_pres _ _ _ (by simp)).trans hm0_bid)
+  have hm3_H : m3₁.regs .nat [] "off_hz" = some (Tile.scalar (s₁.pids 1 % N_HEAD)) :=
+    (stmtWritesReg_stepStmt (by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ, List.getElem_cons_zero]; simp [stmtWritesReg]) hm31).trans
+      ((hm2_pres _ _ _ (by simp)).trans hm0_ohz)
+  let outPtrsTile : Tile .ptr [BLOCK_M, BLOCK_DMODEL] :=
+    ⟨fun ⟨r, c, _⟩ => (Out, oOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_om + c.val * stride_on)⟩
+  have ht1_regs : t₁.regs .ptr [BLOCK_M, BLOCK_DMODEL] "out_ptrs" = some outPtrsTile ∧
+      t₁.regs .nat [BLOCK_M] "offs_m" = some offsMTile := by
+    have hp := ht1
+    dsimp [segPost, k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.take, List.drop] at hp
+    obtain ⟨v0, hv0, hv0ne, _, _, _, hp⟩ := keep_assign (v := Tile.scalar (s₁.pids 0)) (by simp [evalOp, hm3_p]) hp
+    have hv0_B := (hv0ne _ _ _ (by decide)).trans hm3_B
+    have hv0_H := (hv0ne _ _ _ (by decide)).trans hm3_H
+    obtain ⟨v1, hv1, hv1ne, _, _, _, hp⟩ := keep_assign (v := offsMTile) (by simp [evalOp, hv0, Tile.bop, offsMTile]; rfl) hp
+    have hv1_B := (hv1ne _ _ _ (by decide)).trans hv0_B
+    have hv1_H := (hv1ne _ _ _ (by decide)).trans hv0_H
+    obtain ⟨v2, hv2, hv2ne, _, _, _, hp⟩ := keep_assign (v := offsDTile) (by simp [evalOp, offsDTile]) hp
+    have hv2_B := (hv2ne _ _ _ (by decide)).trans hv1_B
+    have hv2_H := (hv2ne _ _ _ (by decide)).trans hv1_H
+    have hv2_M := (hv2ne _ _ _ (by decide)).trans hv1
+    let offOTile : Tile .nat [BLOCK_M, BLOCK_DMODEL] :=
+      ⟨fun ⟨r, c, _⟩ => oOff + (s₁.pids 0 * BLOCK_M + r.val) * stride_om + c.val * stride_on⟩
+    obtain ⟨v3, hv3, hv3ne, _, _, _, hp⟩ := keep_assign (v := offOTile)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, evalOp_expandDim_row0, hv2_B, hv2_H, hv2_M, hv2, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.bop, NumericDType.add, NumericDType.mul, Tile.expandDim, Tile.scalar, -Tile.scalar_eta, Tile.vec, offsMTile, offsDTile, offOTile, oOff, Broadcast.leftIndex, Broadcast.rightIndex, Nat.add_assoc]) hp
+    have hv3_M := (hv3ne _ _ _ (by decide)).trans hv2_M
+    obtain ⟨v4, hv4, hv4ne, _, _, _, hp⟩ := keep_assign (v := outPtrsTile)
+      (by
+        simp [evalOp, hv3]; apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.ptrAdd, Tile.scalar, -Tile.scalar_eta, offOTile, outPtrsTile, Broadcast.leftIndex, Broadcast.rightIndex, Region.cast]) hp
+    simp only [List.take_zero, stepStmts.nil, Option.some.injEq] at hp; subst hp
+    exact ⟨hv4, (hv4ne _ _ _ (by decide)).trans hv3_M⟩
+  rcases ht1_regs with ⟨ht1_O, ht1_M⟩
+  let maskTile : Tile .bool [BLOCK_M, BLOCK_DMODEL] :=
+    ⟨fun ⟨r, c, _⟩ => decide (s₁.pids 0 * BLOCK_M + r.val < H ∧ c.val < BLOCK_DMODEL)⟩
+  have hStoreStep : ∃ (v : Tile FloatDType.fp16.toTileDType [BLOCK_M, BLOCK_DMODEL]) (F₁ F₂ : BlockState),
+      stepStmt (k.body[25]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) t₁ = some F₁ ∧
+      stepStmt (k.body[25]'(by dsimp [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]; decide)) t₂ = some F₂ ∧
+      F₁ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+        (fun acc i => if maskTile.data i then acc.writeMemTyped FloatDType.fp16.toTileDType (outPtrsTile.data i).1 (outPtrsTile.data i).2 (v.data i) else acc) t₁ ∧
+      F₂ = (TileShape.allIndices [BLOCK_M, BLOCK_DMODEL]).foldl
+        (fun acc i => if maskTile.data i then acc.writeMemTyped FloatDType.fp16.toTileDType (outPtrsTile.data i).1 (outPtrsTile.data i).2 (v.data i) else acc) t₂ := by
+    dsimp only [k, bytesKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, List.getElem_cons_succ,
+      List.getElem_cons_zero]
+    refine step_store_ptr_masked_sim (d := .fp16) _ _ _ outPtrsTile maskTile hSatT.toStateSim
+      (by simp [evalOp, ht1_O])
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).2)
+      (by
+        simp [evalOp, evalOp_expandDim_col1, ht1_M, Option.bind]
+        apply congrArg Tile.mk; funext ⟨r, c, u⟩; cases u
+        simp [Tile.cop, ComparableDType.lt, Tile.expandDim, Tile.vec, Tile.scalar, -Tile.scalar_eta, offsMTile, maskTile,
+          Broadcast.leftIndex, Broadcast.rightIndex, c.isLt])
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).2)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).1)
+      ((AbsEnv.checkOp_sound hSatT _ (by dsimp only [envPost]; simp_abs_check)).2)
+  obtain ⟨v, F₁, F₂, hSt1, hSt2, hF1, hF2⟩ := hStoreStep
+  have hEx1 : exec k s₁ = some F₁ := by
+    unfold exec; rw [hkSplit]
+    refine stepStmts_append hm01 ((stepStmts.cons_some hq1).trans
+      (stepStmts_append hm21 ((stepStmts.cons_some hm31).trans
+        (stepStmts_append ht1 (stepStmts_single_iff.mpr hSt1)))))
+  have hEx2 : exec k s₂ = some F₂ := by
+    unfold exec; rw [hkSplit]
+    refine stepStmts_append hm02 ((stepStmts.cons_some hq2).trans
+      (stepStmts_append hm22 ((stepStmts.cons_some hm32).trans
+        (stepStmts_append ht2 (stepStmts_single_iff.mpr hSt2)))))
+  have hMin : min BLOCK_DMODEL BLOCK_DMODEL * stride_on ≤ stride_om := by simpa using hColStride
+  have hFold1 := attn2D4D_fold_mem (start_m := s₁.pids 0) (off_hz := s₁.pids 1)
+    hHead hSon hMin hRowStride hHeadStride
+    maskTile.data (fun i => (outPtrsTile.data i).1) (fun i => (outPtrsTile.data i).2) v.data
+    (fun _ _ => rfl) (fun ⟨_, _, _⟩ => rfl) (fun _ _ => by simp [outPtrsTile, oOff, Nat.add_assoc]) t₁
+  have hFold2 := attn2D4D_fold_mem (start_m := s₁.pids 0) (off_hz := s₁.pids 1)
+    hHead hSon hMin hRowStride hHeadStride
+    maskTile.data (fun i => (outPtrsTile.data i).1) (fun i => (outPtrsTile.data i).2) v.data
+    (fun _ _ => rfl) (fun ⟨_, _, _⟩ => rfl) (fun _ _ => by simp [outPtrsTile, oOff, Nat.add_assoc]) t₂
+  refine ⟨v, F₁, F₂, hEx1, hEx2, fun r o hout => ?_, fun r c hr hc => ?_⟩
+  · constructor
+    · rw [hF1]; exact (hFold1.1 r o hout).trans (by rw [ht1m, hm31m, hm21m]; exact congrFun (congrFun hm01m r) o)
+    · rw [hF2]; exact (hFold2.1 r o hout).trans (by rw [ht2m, hm32m, hm22m]; exact congrFun (congrFun hm02m r) o)
+  · constructor
+    · rw [hF1]; exact hFold1.2 r c hr hc
+    · rw [hF2]; exact hFold2.2 r c hr hc
+
+/-- Per-program execution frames for `attention_llama` (`bytesKernel`). -/
+def attention_llama_bytes_frames
+    (Q K V Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      N_HEAD H N_CTX start_position
+      BLOCK_M BLOCK_N BLOCK_DMODEL G_m G_hz : Nat) (IS_CAUSAL : Bool)
+    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (s : BlockState)
+    (hSm : (s.regs .real [] "sm_scale").isSome = Bool.true)
+    (hBytes : attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz s) :
+    Kernel.GridFrames
+      (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+      (grid2D G_m G_hz) s :=
+  mkGridFrames
+    (fun i => attn2D4DFootprint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 i).val (pid2D1 i).val)
+    (fun i => by
+      obtain ⟨_, F₁, _, hEx₁, _, hPres, _⟩ :=
+        attention_llama_bytes_sim Q K V Out
+          stride_qz stride_qh stride_qm stride_qk
+          stride_kz stride_kh stride_kn stride_kk
+          stride_vz stride_vh stride_vk stride_vn
+          stride_oz stride_oh stride_om stride_on
+          N_HEAD H N_CTX start_position
+          BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL
+          hHead hBN hSon hColStride hRowStride hHeadStride
+          (s.withGridIndex i) (s.withGridIndex i) rfl rfl (fun _ _ _ => rfl) hSm (fun _ _ => rfl)
+          (by rw [withGridIndex2D_pids1]; exact hBytes (pid2D1 i).val (pid2D1 i).isLt)
+      refine ⟨F₁, hEx₁, fun r o hnot => ?_⟩
+      rw [withGridIndex2D_pids0, withGridIndex2D_pids1] at hPres
+      exact (hPres r o hnot).1)
+
+/-- Row 6 (`attention_llama` FP8-byte): pairwise cross-program write-disjointness. -/
+theorem attention_llama_bytes_writes_disjoint
+    (Q K V Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      N_HEAD H N_CTX start_position
+      BLOCK_M BLOCK_N BLOCK_DMODEL G_m G_hz : Nat) (IS_CAUSAL : Bool)
+    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (s : BlockState)
+    (hSm : (s.regs .real [] "sm_scale").isSome = Bool.true)
+    (hBytes : attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz s) :
+    Kernel.GridWritesDisjoint
+      (attention_llama_bytes_frames Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL G_m G_hz IS_CAUSAL
+        hHead hBN hSon hColStride hRowStride hHeadStride s hSm hBytes) :=
+  attn2D4DFootprint_disjoint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hHead hSon (by simpa using hColStride) hRowStride hHeadStride
+
+/-- Row 6 (`attention_llama` FP8-byte): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_llama_bytes_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z N_HEAD H BLOCK_M BLOCK_DMODEL G_m G_hz : Nat)
+    (hHead : 0 < N_HEAD) (hGhz : G_hz ≤ Z * N_HEAD)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hHead hGhz hSon (by simpa using hColStride) hRowStride hHeadStride idx a ha
+
+/-- Row 6 (`attention_llama` FP8-byte): structural ordinary-grid launch, write frame,
+active coverage, read-footprint-tied opaque FP payload dependence, and in-bounds writes. -/
+theorem attention_llama_bytes_structural
+    (Q K V Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk
+      stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      stride_oz stride_oh stride_om stride_on
+      Z N_HEAD H N_CTX start_position
+      BLOCK_M BLOCK_N BLOCK_DMODEL G_m G_hz : Nat) (IS_CAUSAL : Bool)
+    (hHead : 0 < N_HEAD) (hBN : 0 < BLOCK_N) (hGhz : G_hz ≤ Z * N_HEAD)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : H * stride_om ≤ stride_oh) (hHeadStride : N_HEAD * stride_oh ≤ stride_oz)
+    (s : BlockState)
+    (hSm : (s.regs .real [] "sm_scale").isSome = Bool.true)
+    (hBytes : attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz s) :
+    (∃ F, Nonempty (Kernel.GridLaunchedOrdinary
+      (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+      (grid2D G_m G_hz) s F)) ∧
+    (∀ F, Kernel.GridLaunchedOrdinary
+      (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+      (grid2D G_m G_hz) s F →
+      ∀ r o, ¬ attn2D4DActive G_m G_hz Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+          stride_oz stride_oh stride_om stride_on (r, o) →
+        F.mem r o = s.mem r o) ∧
+    (∀ F, Kernel.GridLaunchedOrdinary
+      (bytesKernel Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+      (grid2D G_m G_hz) s F →
+      ∀ (off_hz m c : Nat), off_hz < G_hz → m < H → m < G_m * BLOCK_M →
+        c < BLOCK_DMODEL →
+        let o := (off_hz / N_HEAD) * stride_oz + (off_hz % N_HEAD) * stride_oh + m * stride_om + c * stride_on
+        (∃ v : TileCarrier FloatDType.fp16.toTileDType, F.mem Out o = typedFloatCell .fp16 v) ∧
+        ∀ s' F', Kernel.GridLaunchedOrdinary
+          (bytesKernel Q K V Out
+            stride_qz stride_qh stride_qm stride_qk
+            stride_kz stride_kh stride_kn stride_kk
+            stride_vz stride_vh stride_vk stride_vn
+            stride_oz stride_oh stride_om stride_on
+            N_HEAD H N_CTX start_position
+            BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+          (grid2D G_m G_hz) s' F' →
+          (∀ r off, attnLlamaReadDom Q K V
+            stride_qz stride_qh stride_qm stride_qk
+            stride_kz stride_kh stride_kn stride_kk
+            stride_vz stride_vh stride_vk stride_vn
+            N_HEAD H N_CTX BLOCK_M BLOCK_DMODEL (m / BLOCK_M) off_hz r off →
+            s'.mem r off = s.mem r off) →
+          (∀ d sh, s.regs d sh "sm_scale" = s'.regs d sh "sm_scale") →
+          attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+            stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz s' →
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
+  let ak := (bytesKernel Q K V Out
+    stride_qz stride_qh stride_qm stride_qk
+    stride_kz stride_kh stride_kn stride_kk
+    stride_vz stride_vh stride_vk stride_vn
+    stride_oz stride_oh stride_om stride_on
+    N_HEAD H N_CTX start_position
+    BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL).toAlgKernel
+  let fp : GridIndex (grid2D G_m G_hz) → WriteFootprint :=
+    fun i => attn2D4DFootprint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 i).val (pid2D1 i).val
+  have hDisj : ∀ i₁ i₂, i₁ ≠ i₂ → WriteFootprint.disjoint (fp i₁) (fp i₂) :=
+    attn2D4DFootprint_disjoint Out N_HEAD H BLOCK_M BLOCK_DMODEL BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on hHead hSon (by simpa using hColStride) hRowStride hHeadStride
+  have hExecOf : ∀ st : BlockState,
+      (st.regs .real [] "sm_scale").isSome = Bool.true →
+      attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz st →
+      ∀ i : GridIndex (grid2D G_m G_hz),
+        ∃ F', exec ak (st.withGridIndex i) = some F' ∧ ∀ r o, ¬ fp i (r, o) → F'.mem r o = st.mem r o := by
+    intro st hSmSt hBySt i
+    obtain ⟨_, F₁, _, hEx₁, _, hPres, _⟩ :=
+      attention_llama_bytes_sim Q K V Out
+        stride_qz stride_qh stride_qm stride_qk
+        stride_kz stride_kh stride_kn stride_kk
+        stride_vz stride_vh stride_vk stride_vn
+        stride_oz stride_oh stride_om stride_on
+        N_HEAD H N_CTX start_position
+        BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL
+        hHead hBN hSon hColStride hRowStride hHeadStride
+        (st.withGridIndex i) (st.withGridIndex i) rfl rfl (fun _ _ _ => rfl) hSmSt (fun _ _ => rfl)
+        (by rw [withGridIndex2D_pids1]; exact hBySt (pid2D1 i).val (pid2D1 i).isLt)
+    refine ⟨F₁, hEx₁, fun r o hnot => ?_⟩
+    rw [withGridIndex2D_pids0, withGridIndex2D_pids1] at hPres
+    exact (hPres r o hnot).1
+  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s hSm hBytes), hDisj, rfl⟩⟩⟩, ?_, ?_,
+    fun a ⟨idx, hi⟩ => attention_llama_bytes_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z N_HEAD H BLOCK_M BLOCK_DMODEL G_m G_hz
+      hHead hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
+  · intro F hL r o hnot
+    exact ordinary_frame_outside fp (hExecOf s hSm hBytes) hL (fun i hi => hnot ⟨i, hi⟩)
+  · intro F hL off_hz m c hHz hm hmG hc
+    have hBM : 0 < BLOCK_M := by
+      by_contra h
+      have hz : BLOCK_M = 0 := by omega
+      subst hz; simp at hmG
+    have hSmLt : m / BLOCK_M < G_m := (Nat.div_lt_iff_lt_mul hBM).2 hmG
+    have hRec : (m / BLOCK_M) * BLOCK_M + m % BLOCK_M = m := by
+      rw [Nat.mul_comm]; exact Nat.div_add_mod m BLOCK_M
+    let idx : GridIndex (grid2D G_m G_hz) := mkGrid2D ⟨m / BLOCK_M, hSmLt⟩ ⟨off_hz, hHz⟩
+    let rIdx : Fin BLOCK_M := ⟨m % BLOCK_M, Nat.mod_lt m hBM⟩
+    let cIdx : Fin BLOCK_DMODEL := ⟨c, hc⟩
+    let o := (off_hz / N_HEAD) * stride_oz + (off_hz % N_HEAD) * stride_oh + m * stride_om + c * stride_on
+    have hIn : fp idx (Out, o) := by
+      refine ⟨rfl, rIdx, cIdx, ?_, hc, ?_⟩
+      · simpa [idx, rIdx, pid2D0_mkGrid2D, hRec] using hm
+      · simp [o, idx, rIdx, cIdx, pid2D0_mkGrid2D, pid2D1_mkGrid2D, hRec]
+    constructor
+    · obtain ⟨v, Fi, _, hExi, _, _, hHiti⟩ :=
+        attention_llama_bytes_sim Q K V Out
+          stride_qz stride_qh stride_qm stride_qk
+          stride_kz stride_kh stride_kn stride_kk
+          stride_vz stride_vh stride_vk stride_vn
+          stride_oz stride_oh stride_om stride_on
+          N_HEAD H N_CTX start_position
+          BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL
+          hHead hBN hSon hColStride hRowStride hHeadStride
+          (s.withGridIndex idx) (s.withGridIndex idx) rfl rfl (fun _ _ _ => rfl) hSm (fun _ _ => rfl)
+          (by rw [withGridIndex2D_pids1, pid2D1_mkGrid2D]; exact hBytes off_hz hHz)
+      have hObs := ordinary_observe_active fp hDisj (hExecOf s hSm hBytes) hL idx hIn hExi
+      have hHit1 := (hHiti rIdx cIdx
+        (by simpa [idx, rIdx, withGridIndex2D_pids0, pid2D0_mkGrid2D, hRec] using hm) hc).1
+      rw [hObs]
+      exact ⟨v.data (rIdx, cIdx, PUnit.unit), by
+        simpa [o, idx, rIdx, cIdx, withGridIndex2D_pids0, withGridIndex2D_pids1,
+          pid2D0_mkGrid2D, pid2D1_mkGrid2D, hRec] using hHit1⟩
+    · intro s' F' hL' hMemEq hSmEq hBytes'
+      have hSm' : (s'.regs .real [] "sm_scale").isSome = Bool.true := by rw [← hSmEq .real []]; exact hSm
+      obtain ⟨v', Fi1, Fi2, hEx1, hEx2, _, hHit12⟩ :=
+        attention_llama_bytes_sim Q K V Out
+          stride_qz stride_qh stride_qm stride_qk
+          stride_kz stride_kh stride_kn stride_kk
+          stride_vz stride_vh stride_vk stride_vn
+          stride_oz stride_oh stride_om stride_on
+          N_HEAD H N_CTX start_position
+          BLOCK_M BLOCK_N BLOCK_DMODEL IS_CAUSAL
+          hHead hBN hSon hColStride hRowStride hHeadStride
+          (s.withGridIndex idx) (s'.withGridIndex idx)
+          (by funext ax; simp [BlockState.withGridIndex])
+          (by funext ax; simp [BlockState.withGridIndex])
+          (fun r off hr => by
+            rw [withGridIndex2D_pids0, withGridIndex2D_pids1, pid2D0_mkGrid2D, pid2D1_mkGrid2D] at hr
+            exact (hMemEq r off hr).symm)
+          hSm hSmEq
+          (by rw [withGridIndex2D_pids1, pid2D1_mkGrid2D]; exact hBytes off_hz hHz)
+      have hObs1 := ordinary_observe_active fp hDisj (hExecOf s hSm hBytes) hL idx hIn hEx1
+      have hObs2 := ordinary_observe_active fp hDisj (hExecOf s' hSm' hBytes') hL' idx hIn hEx2
+      have hHitBoth := hHit12 rIdx cIdx
+        (by simpa [idx, rIdx, withGridIndex2D_pids0, pid2D0_mkGrid2D, hRec] using hm) hc
+      rw [hObs2, hObs1]
+      have h1 : Fi1.mem Out o = typedFloatCell .fp16 (v'.data (rIdx, cIdx, PUnit.unit)) := by
+        simpa [o, idx, rIdx, cIdx, withGridIndex2D_pids0, withGridIndex2D_pids1,
+          pid2D0_mkGrid2D, pid2D1_mkGrid2D, hRec] using hHitBoth.1
+      have h2 : Fi2.mem Out o = typedFloatCell .fp16 (v'.data (rIdx, cIdx, PUnit.unit)) := by
+        simpa [o, idx, rIdx, cIdx, withGridIndex2D_pids0, withGridIndex2D_pids1,
+          pid2D0_mkGrid2D, pid2D1_mkGrid2D, hRec] using hHitBoth.2
+      rw [h1, h2]
 
 end Row6_AttentionLlama
 
@@ -9283,8 +11008,22 @@ theorem attn_fwd_causal_writes_disjoint
   attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M 128 HEAD_DIM
     stride_qz stride_qh stride_qm stride_qk hH hSqk hColStride hRowStride hHeadStride
 
+/-- Row 8 (`attn_fwd_causal`): every written cell lies in `Out` within `[0, Z * stride_qz)`. -/
+theorem attn_fwd_causal_foot_inBounds
+    (Out : RegionName)
+    (stride_qz stride_qh stride_qm stride_qk Z H N_CTX HEAD_DIM BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSqk : 0 < stride_qk) (hColStride : min 128 HEAD_DIM * stride_qk ≤ stride_qm)
+    (hRowStride : N_CTX * stride_qm ≤ stride_qh) (hHeadStride : H * stride_qh ≤ stride_qz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M 128 HEAD_DIM
+      stride_qz stride_qh stride_qm stride_qk (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_qz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M 128 HEAD_DIM
+    stride_qz stride_qh stride_qm stride_qk hH hGhz hSqk hColStride hRowStride hHeadStride idx a ha
+
 /-- Row 8 (`attn_fwd_causal`): structural ordinary-grid launch, write frame,
-active coverage, and per-program cell-level read-domain opaque FP dependence. -/
+active coverage, per-program cell-level read-domain opaque FP dependence, and in-bounds writes. -/
 theorem attn_fwd_causal_structural
     (Q K V Q_scale K_scale Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -9293,7 +11032,7 @@ theorem attn_fwd_causal_structural
       stride_oz stride_oh stride_om stride_on
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N G_m G_hz : Nat)
     (hH : 0 < H) (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N)
-    (hGridM : (G_m - 1) * BLOCK_M ≤ N_CTX)
+    (hGridM : (G_m - 1) * BLOCK_M ≤ N_CTX) (hGhz : G_hz ≤ Z * H)
     (hSqk : 0 < stride_qk) (hColStride : min 128 HEAD_DIM * stride_qk ≤ stride_qm)
     (hSqm : 0 < stride_qm)
     (hRowStride : N_CTX * stride_qm ≤ stride_qh) (hHeadStride : H * stride_qh ≤ stride_qz)
@@ -9341,7 +11080,10 @@ theorem attn_fwd_causal_structural
             stride_qz stride_qh stride_qm stride_qk stride_kn
             H N_CTX HEAD_DIM BLOCK_M BLOCK_N (m / BLOCK_M) off_hz r off →
             s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M 128 HEAD_DIM
+        stride_qz stride_qh stride_qm stride_qk a →
+      a.1 = Out ∧ a.2 < Z * stride_qz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hH hSqk hColStride hRowStride hHeadStride
     (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
@@ -9353,7 +11095,10 @@ theorem attn_fwd_causal_structural
       Z H N_CTX HEAD_DIM BLOCK_M BLOCK_N G_m
       hH hBM hBN hGridM hSqk hColStride hSqm hRowStride hHeadStride)
     s trivial
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc1 hc2 => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc1 hc2 => ?_,
+    fun a ⟨idx, hi⟩ => attn_fwd_causal_foot_inBounds Out
+      stride_qz stride_qh stride_qm stride_qk Z H N_CTX HEAD_DIM BLOCK_M G_m G_hz
+      hH hGhz hSqk hColStride hRowStride hHeadStride idx a hi⟩
   obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG hc1 hc2
   exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
 
@@ -11326,8 +13071,22 @@ theorem attn_fwd_triton_writes_disjoint
   attn2D4DFootprint_disjoint Out H N_CTX BLOCK_M BLOCK_DMODEL HEAD_DIM
     stride_oz stride_oh stride_om stride_on hH hSon hColStride hRowStride hHeadStride
 
+/-- Row 9 (`attn_fwd_triton`): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attn_fwd_triton_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh stride_om stride_on Z H N_CTX HEAD_DIM BLOCK_DMODEL BLOCK_M G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H)
+    (hSon : 0 < stride_on) (hColStride : min BLOCK_DMODEL HEAD_DIM * stride_on ≤ stride_om)
+    (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attn2D4DFootprint Out H N_CTX BLOCK_M BLOCK_DMODEL HEAD_DIM
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attn2D4DFootprint_inBounds Out H N_CTX BLOCK_M BLOCK_DMODEL HEAD_DIM
+    stride_oz stride_oh stride_om stride_on hH hGhz hSon hColStride hRowStride hHeadStride idx a ha
+
 /-- Row 9 (`attn_fwd_triton`): structural ordinary-grid launch, write frame,
-active coverage, and per-program cell-level read-domain opaque FP dependence. -/
+active coverage, per-program cell-level read-domain opaque FP dependence, and in-bounds writes. -/
 theorem attn_fwd_triton_structural
     (Q K V Q_scale K_scale Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -11336,6 +13095,7 @@ theorem attn_fwd_triton_structural
       stride_oz stride_oh stride_om stride_on
       Z H N_CTX HEAD_DIM BLOCK_DMODEL BLOCK_M BLOCK_N G_m G_hz : Nat) (FIRST_DIAGONAL : Bool)
     (hH : 0 < H) (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N)
+    (hGhz : G_hz ≤ Z * H)
     (hSon : 0 < stride_on) (hColStride : min BLOCK_DMODEL HEAD_DIM * stride_on ≤ stride_om)
     (hRowStride : N_CTX * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
     (s : BlockState) :
@@ -11384,7 +13144,10 @@ theorem attn_fwd_triton_structural
             stride_vz stride_vh stride_vk stride_vn
             H N_CTX HEAD_DIM BLOCK_DMODEL BLOCK_M BLOCK_N (m / BLOCK_M) off_hz r off →
             s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attn2D4DActive G_m G_hz Out H N_CTX BLOCK_M BLOCK_DMODEL HEAD_DIM
+        stride_oz stride_oh stride_om stride_on a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   have hMain := attn2D4D_structural_of_sim (G_m := G_m) (G_hz := G_hz)
     hH hSon hColStride hRowStride hHeadStride
     (fun _ _ h => h) (fun _ _ _ h => h) (fun _ h => h) (fun _ _ _ _ => trivial)
@@ -11396,7 +13159,10 @@ theorem attn_fwd_triton_structural
       Z H N_CTX HEAD_DIM BLOCK_DMODEL BLOCK_M BLOCK_N FIRST_DIAGONAL
       hH hBM hBN hSon hColStride hRowStride hHeadStride s₁ s₂)
     s trivial
-  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc1 hc2 => ?_⟩
+  refine ⟨hMain.1, hMain.2.1, fun F hL off_hz m c hHz hm hmG hc1 hc2 => ?_,
+    fun a ⟨idx, hi⟩ => attn_fwd_triton_foot_inBounds Out
+      stride_oz stride_oh stride_om stride_on Z H N_CTX HEAD_DIM BLOCK_DMODEL BLOCK_M G_m G_hz
+      hH hGhz hSon hColStride hRowStride hHeadStride idx a hi⟩
   obtain ⟨hCov, hDep⟩ := hMain.2.2 F hL off_hz m c hHz hm hmG hc1 hc2
   exact ⟨hCov, fun s' F' hL' hMem => hDep s' F' hL' hMem trivial⟩
 
@@ -11499,6 +13265,25 @@ private theorem attnScoreFootprint_disjoint
   intro i₁ i₂ hne ⟨r, o⟩ ⟨_, c₁, hn₁, h₁⟩ ⟨_, c₂, hn₂, h₂⟩
   obtain ⟨hSn, hHz, _⟩ := attnScore_addr_inj hH hRowStride hHeadStride hn₁ hn₂ (h₁.symm.trans h₂)
   exact hne (grid2D_ext (Fin.ext hSn) (Fin.ext hHz))
+
+private theorem attnScoreFootprint_inBounds
+    {G_n G_hz Z : Nat} (Out : RegionName)
+    (H NKV_CTX BLOCK_N stride_oz stride_oh : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H) (hRowStride : NKV_CTX ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_n G_hz)) (a : MemCellAddr)
+    (ha : attnScoreFootprint Out H NKV_CTX BLOCK_N stride_oz stride_oh (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz := by
+  rcases ha with ⟨hr, c, hn, ho⟩
+  refine ⟨hr, ?_⟩
+  rw [ho]
+  have hHzLt : (pid2D1 idx).val < Z * H := lt_of_lt_of_le (pid2D1 idx).isLt hGhz
+  have hZLt : (pid2D1 idx).val / H < Z := (Nat.div_lt_iff_lt_mul hH).2 hHzLt
+  have hHLt : (pid2D1 idx).val % H < H := Nat.mod_lt _ hH
+  have hhS : ((pid2D1 idx).val % H + 1) * stride_oh ≤ H * stride_oh := Nat.mul_le_mul_right stride_oh hHLt
+  rw [Nat.add_mul, Nat.one_mul] at hhS
+  have hzS : ((pid2D1 idx).val / H + 1) * stride_oz ≤ Z * stride_oz := Nat.mul_le_mul_right stride_oz hZLt
+  rw [Nat.add_mul, Nat.one_mul] at hzS
+  omega
 
 set_option maxHeartbeats 12000000 in
 private theorem attention_score_sim
@@ -12093,8 +13878,18 @@ theorem attention_score_writes_disjoint
         hH hHKV hDivH hBM hRowStride hHeadStride s) :=
   attnScoreFootprint_disjoint Out H NKV_CTX BLOCK_N stride_oz stride_oh hH hRowStride hHeadStride
 
+/-- Row 7 (`attention_score`): every written cell lies in `Out` within `[0, Z * stride_oz)`. -/
+theorem attention_score_foot_inBounds
+    (Out : RegionName)
+    (stride_oz stride_oh Z H NKV_CTX BLOCK_N G_n G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H) (hRowStride : NKV_CTX ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_n G_hz)) (a : MemCellAddr)
+    (ha : attnScoreFootprint Out H NKV_CTX BLOCK_N stride_oz stride_oh (pid2D0 idx).val (pid2D1 idx).val a) :
+    a.1 = Out ∧ a.2 < Z * stride_oz :=
+  attnScoreFootprint_inBounds Out H NKV_CTX BLOCK_N stride_oz stride_oh hH hGhz hRowStride hHeadStride idx a ha
+
 /-- Row 7 (`attention_score`): structural ordinary-grid launch, write frame,
-active coverage, and per-program cell-level read-domain opaque FP dependence. -/
+active coverage, per-program cell-level read-domain opaque FP dependence, and in-bounds writes. -/
 theorem attention_score_structural
     (Q K M Out : RegionName)
     (stride_qz stride_qh stride_qm stride_qk
@@ -12106,6 +13901,7 @@ theorem attention_score_structural
     (SLIDING_WINDOW COMPLEMENT_SLIDING_WINDOW IS_EVEN_M IS_EVEN_N : Bool)
     (hBlockMN : BLOCK_M = BLOCK_N)
     (hH : 0 < H) (hHKV : 0 < H_KV) (hDivH : 0 < H / H_KV) (hBM : 0 < BLOCK_M)
+    (hGhz : G_hz ≤ Z * H)
     (hRowStride : NKV_CTX ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
     (s : BlockState) :
     (∃ F, Nonempty (Kernel.GridLaunchedOrdinary
@@ -12157,7 +13953,9 @@ theorem attention_score_structural
             stride_qz stride_qh stride_qm stride_qk stride_kz stride_kh stride_kn stride_kk
             H H_KV N_CTX ROUND_CTX NKV_CTX BLOCK_M BLOCK_DMODEL BLOCK_N IS_EVEN_M IS_EVEN_N
             (n / BLOCK_N) off_hz r off → s'.mem r off = s.mem r off) →
-          F'.mem Out o = F.mem Out o) := by
+          F'.mem Out o = F.mem Out o) ∧
+    (∀ a, attnScoreActive G_n G_hz Out H NKV_CTX BLOCK_N stride_oz stride_oh a →
+      a.1 = Out ∧ a.2 < Z * stride_oz) := by
   let k := (original Q K M Out
     stride_qz stride_qh stride_qm stride_qk
     stride_kz stride_kh stride_kn stride_kk
@@ -12187,7 +13985,9 @@ theorem attention_score_structural
     refine ⟨F₁, hEx₁, fun r o hnot => ?_⟩
     rw [withGridIndex2D_pids0, withGridIndex2D_pids1] at hPres
     exact (hPres r o hnot).1
-  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_⟩
+  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_,
+    fun a ⟨idx, hi⟩ => attention_score_foot_inBounds Out stride_oz stride_oh Z H NKV_CTX BLOCK_N G_n G_hz
+      hH hGhz hRowStride hHeadStride idx a hi⟩
   · intro F hL r o hnot
     exact ordinary_frame_outside fp (hExecOf s) hL (fun i hi => hnot ⟨i, hi⟩)
   · intro F hL off_hz n hHz hn hnG
@@ -12397,6 +14197,36 @@ private theorem blockSparseFootprint_disjoint
   obtain ⟨hSm, hBh, hCb, _, _⟩ := blockSparse_addr_inj hHeads hColStride hRowStride hHeadStride
     (pid3D2 i₁).isLt (pid3D2 i₂).isLt hm₁ hm₂ (h₁.symm.trans h₂)
   exact hne (grid3D_ext (Fin.ext hSm) (Fin.ext hBh) (Fin.ext hCb))
+
+private theorem blockSparseFootprint_inBounds
+    {G_m G_bh G_d : Nat} (out : RegionName)
+    (batch num_heads total_seq_len BLOCK_M BLOCK_D stride_ob stride_oh stride_om : Nat)
+    (hHeads : 0 < num_heads) (hGbh : G_bh ≤ batch * num_heads)
+    (hColStride : G_d * BLOCK_D ≤ stride_om)
+    (hRowStride : total_seq_len * stride_om ≤ stride_oh) (hHeadStride : num_heads * stride_oh ≤ stride_ob)
+    (idx : GridIndex (grid3D G_m G_bh G_d)) (a : MemCellAddr)
+    (ha : blockSparseFootprint out num_heads total_seq_len BLOCK_M BLOCK_D stride_ob stride_oh stride_om
+      (pid3D0 idx).val (pid3D1 idx).val (pid3D2 idx).val a) :
+    a.1 = out ∧ a.2 < batch * stride_ob := by
+  rcases ha with ⟨hr, r, d, hm, ho⟩
+  refine ⟨hr, ?_⟩
+  rw [ho]
+  have hBhLt : (pid3D1 idx).val < batch * num_heads := lt_of_lt_of_le (pid3D1 idx).isLt hGbh
+  have hBLt : (pid3D1 idx).val / num_heads < batch := (Nat.div_lt_iff_lt_mul hHeads).2 hBhLt
+  have hHLt : (pid3D1 idx).val % num_heads < num_heads := Nat.mod_lt _ hHeads
+  have hCol : (pid3D2 idx).val * BLOCK_D + d.val < G_d * BLOCK_D := by
+    have h1 : ((pid3D2 idx).val + 1) * BLOCK_D ≤ G_d * BLOCK_D := Nat.mul_le_mul_right BLOCK_D (pid3D2 idx).isLt
+    rw [Nat.add_mul, Nat.one_mul] at h1; omega
+  have hmS : ((pid3D0 idx).val * BLOCK_M + r.val + 1) * stride_om ≤ total_seq_len * stride_om :=
+    Nat.mul_le_mul_right stride_om hm
+  rw [Nat.add_mul, Nat.one_mul] at hmS
+  have hhS : ((pid3D1 idx).val % num_heads + 1) * stride_oh ≤ num_heads * stride_oh :=
+    Nat.mul_le_mul_right stride_oh hHLt
+  rw [Nat.add_mul, Nat.one_mul] at hhS
+  have hbS : ((pid3D1 idx).val / num_heads + 1) * stride_ob ≤ batch * stride_ob :=
+    Nat.mul_le_mul_right stride_ob hBLt
+  rw [Nat.add_mul, Nat.one_mul] at hbS
+  omega
 
 set_option maxHeartbeats 16000000 in
 private theorem block_sparse_attn_sim
@@ -13170,8 +15000,23 @@ theorem block_sparse_attn_writes_disjoint
   blockSparseFootprint_disjoint out num_heads total_seq_len BLOCK_M BLOCK_D stride_ob stride_oh stride_om
     hHeads hColStride hRowStride hHeadStride
 
+/-- Row 10 (`block_sparse_attn`): every written cell lies in `out` within `[0, batch * stride_ob)`. -/
+theorem block_sparse_attn_foot_inBounds
+    (out : RegionName)
+    (stride_ob stride_oh stride_om batch num_heads total_seq_len BLOCK_M BLOCK_D G_m G_bh G_d : Nat)
+    (hHeads : 0 < num_heads) (hGbh : G_bh ≤ batch * num_heads)
+    (hColStride : G_d * BLOCK_D ≤ stride_om)
+    (hRowStride : total_seq_len * stride_om ≤ stride_oh)
+    (hHeadStride : num_heads * stride_oh ≤ stride_ob)
+    (idx : GridIndex (grid3D G_m G_bh G_d)) (a : MemCellAddr)
+    (ha : blockSparseFootprint out num_heads total_seq_len BLOCK_M BLOCK_D stride_ob stride_oh stride_om
+      (pid3D0 idx).val (pid3D1 idx).val (pid3D2 idx).val a) :
+    a.1 = out ∧ a.2 < batch * stride_ob :=
+  blockSparseFootprint_inBounds out batch num_heads total_seq_len BLOCK_M BLOCK_D
+    stride_ob stride_oh stride_om hHeads hGbh hColStride hRowStride hHeadStride idx a ha
+
 /-- Row 10 (`block_sparse_attn`): structural ordinary-grid launch, write frame,
-active coverage, and per-program cell-level read-domain opaque FP dependence. -/
+active coverage, per-program cell-level read-domain opaque FP dependence, and in-bounds writes. -/
 theorem block_sparse_attn_structural
     (out Q K V : RegionName)
     (layout_csr_row_indices layout_csr_col_indices : Region .int)
@@ -13180,11 +15025,12 @@ theorem block_sparse_attn_structural
       stride_kb stride_kh stride_kn stride_kd
       stride_vb stride_vh stride_vn stride_vd
       stride_ob stride_oh stride_om
-      num_heads num_kv_heads total_seq_len
+      batch num_heads num_kv_heads total_seq_len
       BLOCK_M BLOCK_N BLOCK_D NUM_D_BLOCKS G_m G_bh G_d : Nat)
     (EVEN_M EVEN_N : Bool)
     (hHeads : 0 < num_heads) (hKV : 0 < num_kv_heads) (hGroups : 0 < num_heads / num_kv_heads)
     (hLayout : 0 < num_layout) (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N) (hBD : 0 < BLOCK_D)
+    (hGbh : G_bh ≤ batch * num_heads)
     (hColStride : G_d * BLOCK_D ≤ stride_om)
     (hRowStride : total_seq_len * stride_om ≤ stride_oh)
     (hHeadStride : num_heads * stride_oh ≤ stride_ob)
@@ -13244,7 +15090,10 @@ theorem block_sparse_attn_structural
             num_heads num_kv_heads total_seq_len BLOCK_M BLOCK_D NUM_D_BLOCKS EVEN_M
             (m / BLOCK_M) off_bh (c / BLOCK_D) r off → s'.mem r off = s.mem r off) →
           (∀ d sh, s'.regs d sh "softmax_scale" = s.regs d sh "softmax_scale") →
-          F'.mem out o = F.mem out o) := by
+          F'.mem out o = F.mem out o) ∧
+    (∀ a, blockSparseActive G_m G_bh G_d out num_heads total_seq_len BLOCK_M BLOCK_D
+        stride_ob stride_oh stride_om a →
+      a.1 = out ∧ a.2 < batch * stride_ob) := by
   let k := (originalKernel out Q K V layout_csr_row_indices layout_csr_col_indices
     layout_csr_row_stride_h layout_csr_col_stride_h num_layout
     stride_qb stride_qh stride_qm stride_qd
@@ -13279,7 +15128,10 @@ theorem block_sparse_attn_structural
     refine ⟨F₁, hEx₁, fun r o hnot => ?_⟩
     rw [withGridIndex3D_pids0, withGridIndex3D_pids1, withGridIndex3D_pids2] at hPres
     exact (hPres r o hnot).1
-  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s hScale), hDisj, rfl⟩⟩⟩, ?_, ?_⟩
+  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s hScale), hDisj, rfl⟩⟩⟩, ?_, ?_,
+    fun a ⟨idx, hi⟩ => block_sparse_attn_foot_inBounds out stride_ob stride_oh stride_om
+      batch num_heads total_seq_len BLOCK_M BLOCK_D G_m G_bh G_d
+      hHeads hGbh hColStride hRowStride hHeadStride idx a hi⟩
   · intro F hL r o hnot
     exact ordinary_frame_outside fp (hExecOf s hScale) hL (fun i hi => hnot ⟨i, hi⟩)
   · intro F hL off_bh m c hBh hm hmG hcG
@@ -13496,6 +15348,51 @@ private theorem attnFwd3Footprint_disjoint
   · exact hML (hr2.symm.trans hr1)
   · obtain ⟨hSm, hHz, _⟩ := attnFwd3_ml_inj hRound (pid2D0 i₁).isLt (pid2D0 i₂).isLt (ho1.symm.trans ho2)
     exact hne (grid2D_ext (Fin.ext hSm) (Fin.ext hHz))
+
+private theorem attnFwd3Footprint_inBounds
+    {G_m G_hz Z : Nat} (M Out L : RegionName) (END : Bool)
+    (H ROUND_CTX BLOCK_M BLOCK_DMODEL stride_oz stride_oh stride_om stride_on : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H) (hRound : G_m * BLOCK_M ≤ ROUND_CTX)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : G_m * BLOCK_M * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attnFwd3Footprint M Out L END H ROUND_CTX BLOCK_M BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    (a.1 = Out ∧ a.2 < Z * stride_oz) ∨
+    (a.1 = M ∧ a.2 < Z * H * ROUND_CTX) ∨
+    (END = Bool.false ∧ a.1 = L ∧ a.2 < Z * H * ROUND_CTX) := by
+  have hHzLt : (pid2D1 idx).val < Z * H := lt_of_lt_of_le (pid2D1 idx).isLt hGhz
+  have hSmM : (pid2D0 idx).val * BLOCK_M + BLOCK_M ≤ G_m * BLOCK_M := by
+    have h1 : ((pid2D0 idx).val + 1) * BLOCK_M ≤ G_m * BLOCK_M := Nat.mul_le_mul_right BLOCK_M (pid2D0 idx).isLt
+    rw [Nat.add_mul, Nat.one_mul] at h1; exact h1
+  rcases ha with ⟨hr, r, c, ho⟩ | ⟨hr, r, ho⟩ | ⟨hEnd, hr, r, ho⟩
+  · refine Or.inl ⟨hr, ?_⟩
+    rw [ho]
+    have hZLt : (pid2D1 idx).val / H < Z := (Nat.div_lt_iff_lt_mul hH).2 hHzLt
+    have hHLt : (pid2D1 idx).val % H < H := Nat.mod_lt _ hH
+    have hcS : c.val * stride_on < stride_om :=
+      lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right c.isLt hSon) hColStride
+    have hmLt : (pid2D0 idx).val * BLOCK_M + r.val < G_m * BLOCK_M := by omega
+    have hmS : ((pid2D0 idx).val * BLOCK_M + r.val + 1) * stride_om ≤ G_m * BLOCK_M * stride_om :=
+      Nat.mul_le_mul_right stride_om hmLt
+    rw [Nat.add_mul, Nat.one_mul] at hmS
+    have hhS : ((pid2D1 idx).val % H + 1) * stride_oh ≤ H * stride_oh := Nat.mul_le_mul_right stride_oh hHLt
+    rw [Nat.add_mul, Nat.one_mul] at hhS
+    have hzS : ((pid2D1 idx).val / H + 1) * stride_oz ≤ Z * stride_oz := Nat.mul_le_mul_right stride_oz hZLt
+    rw [Nat.add_mul, Nat.one_mul] at hzS
+    omega
+  · refine Or.inr (Or.inl ⟨hr, ?_⟩)
+    rw [ho]
+    have hRowLt : (pid2D0 idx).val * BLOCK_M + r.val < ROUND_CTX := by omega
+    have hHzS : ((pid2D1 idx).val + 1) * ROUND_CTX ≤ (Z * H) * ROUND_CTX := Nat.mul_le_mul_right ROUND_CTX hHzLt
+    rw [Nat.add_mul, Nat.one_mul] at hHzS
+    omega
+  · refine Or.inr (Or.inr ⟨hEnd, hr, ?_⟩)
+    rw [ho]
+    have hRowLt : (pid2D0 idx).val * BLOCK_M + r.val < ROUND_CTX := by omega
+    have hHzS : ((pid2D1 idx).val + 1) * ROUND_CTX ≤ (Z * H) * ROUND_CTX := Nat.mul_le_mul_right ROUND_CTX hHzLt
+    rw [Nat.add_mul, Nat.one_mul] at hHzS
+    omega
 
 private def row4Env2 (BLOCK_M BLOCK_DMODEL BLOCK_N : Nat) : AbsEnv :=
   (((((((((((((AbsEnv.empty.set "sm_scale" (.any .real [])).set "start_m" (.any .nat [])).set
@@ -14995,9 +16892,25 @@ theorem attention_fwd_triton3_writes_disjoint
   attnFwd3Footprint_disjoint M Out L END H ROUND_CTX BLOCK_M BLOCK_DMODEL
     stride_oz stride_oh stride_om stride_on hOutM hOutL hML hH hRound hSon hColStride hRowStride hHeadStride
 
+/-- Row 4 (`attention_fwd_triton3`): every written cell lies in `Out`, `M`, or `L` within its allocated extent. -/
+theorem attention_fwd_triton3_foot_inBounds
+    (M Out L : RegionName) (END : Bool)
+    (stride_oz stride_oh stride_om stride_on Z H ROUND_CTX BLOCK_M BLOCK_DMODEL G_m G_hz : Nat)
+    (hH : 0 < H) (hGhz : G_hz ≤ Z * H) (hRound : G_m * BLOCK_M ≤ ROUND_CTX)
+    (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
+    (hRowStride : G_m * BLOCK_M * stride_om ≤ stride_oh) (hHeadStride : H * stride_oh ≤ stride_oz)
+    (idx : GridIndex (grid2D G_m G_hz)) (a : MemCellAddr)
+    (ha : attnFwd3Footprint M Out L END H ROUND_CTX BLOCK_M BLOCK_DMODEL
+      stride_oz stride_oh stride_om stride_on (pid2D0 idx).val (pid2D1 idx).val a) :
+    (a.1 = Out ∧ a.2 < Z * stride_oz) ∨
+    (a.1 = M ∧ a.2 < Z * H * ROUND_CTX) ∨
+    (END = Bool.false ∧ a.1 = L ∧ a.2 < Z * H * ROUND_CTX) :=
+  attnFwd3Footprint_inBounds M Out L END H ROUND_CTX BLOCK_M BLOCK_DMODEL
+    stride_oz stride_oh stride_om stride_on hH hGhz hRound hSon hColStride hRowStride hHeadStride idx a ha
+
 /-- Row 4 (`attention_fwd_triton3`): structural ordinary-grid launch, write frame,
-active coverage across `Out`, `M`, and `L` (when `!END`), and per-program cell-level
-read-domain opaque FP dependence. -/
+active coverage across `Out`, `M`, and `L` (when `!END`), per-program cell-level
+read-domain opaque FP dependence, and in-bounds writes. -/
 theorem attention_fwd_triton3_structural
     (Q K V M Out L : RegionName) (sm_scale : ℝ)
     (stride_qz stride_qh stride_qm stride_qk
@@ -15010,7 +16923,7 @@ theorem attention_fwd_triton3_structural
     (IS_EVEN_M IS_EVEN_N END INIT SLIDING_WINDOW COMPLEMENT_SLIDING_WINDOW : Bool)
     (hOutM : Out ≠ M) (hOutL : Out ≠ L) (hML : M ≠ L)
     (hH : 0 < H) (hHKV : 0 < H_KV) (hDivH : 0 < H / H_KV)
-    (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N)
+    (hBM : 0 < BLOCK_M) (hBN : 0 < BLOCK_N) (hGhz : G_hz ≤ Z * H)
     (hRound : G_m * BLOCK_M ≤ ROUND_CTX)
     (hSon : 0 < stride_on) (hColStride : BLOCK_DMODEL * stride_on ≤ stride_om)
     (hRowStride : G_m * BLOCK_M * stride_om ≤ stride_oh)
@@ -15098,7 +17011,12 @@ theorem attention_fwd_triton3_structural
             H H_KV N_CTX ROUND_CTX NKV_CTX BLOCK_M BLOCK_DMODEL BLOCK_N
             IS_EVEN_M IS_EVEN_N INIT (m / BLOCK_M) off_hz r off →
             s'.mem r off = s.mem r off) →
-          F'.mem M o = F.mem M o ∧ (END = Bool.false → F'.mem L o = F.mem L o))) := by
+          F'.mem M o = F.mem M o ∧ (END = Bool.false → F'.mem L o = F.mem L o))) ∧
+    (∀ a, attnFwd3Active G_m G_hz M Out L END H ROUND_CTX BLOCK_M BLOCK_DMODEL
+        stride_oz stride_oh stride_om stride_on a →
+      (a.1 = Out ∧ a.2 < Z * stride_oz) ∨
+      (a.1 = M ∧ a.2 < Z * H * ROUND_CTX) ∨
+      (END = Bool.false ∧ a.1 = L ∧ a.2 < Z * H * ROUND_CTX)) := by
   let k := (sourceKernel Q K V M Out L sm_scale
     stride_qz stride_qh stride_qm stride_qk
     stride_kz stride_kh stride_kn stride_kk
@@ -15133,7 +17051,10 @@ theorem attention_fwd_triton3_structural
     refine ⟨F₁, hEx₁, fun r o hnot => ?_⟩
     rw [withGridIndex2D_pids0, withGridIndex2D_pids1] at hPres
     exact (hPres r o hnot).1
-  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_⟩
+  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_,
+    fun a ⟨idx, hi⟩ => attention_fwd_triton3_foot_inBounds M Out L END
+      stride_oz stride_oh stride_om stride_on Z H ROUND_CTX BLOCK_M BLOCK_DMODEL G_m G_hz
+      hH hGhz hRound hSon hColStride hRowStride hHeadStride idx a hi⟩
   · intro F hL r o hnot
     exact ordinary_frame_outside fp (hExecOf s) hL (fun i hi => hnot ⟨i, hi⟩)
   · intro F hL
@@ -15348,6 +17269,37 @@ private theorem attnFwd1Footprint_disjoint
   · exact hHO (hr2.symm.trans hr1)
   · obtain ⟨hBh, _, _, _⟩ := attnFwd1_o_inj hQD hQT hQH ht₁ ht₂ (ho1.symm.trans ho2)
     exact hne (grid1D_ext (Fin.ext hBh))
+
+private theorem attnFwd1Footprint_inBounds
+    {G : Nat} (h o : RegionName) (STORE : Bool)
+    (B H s_qh s_qt s_qd s_hh s_ht T BT BD NT : Nat)
+    (hG : G ≤ B * H)
+    (hHT : BD ≤ s_ht) (hHH : NT * BD * s_ht ≤ s_hh)
+    (hQD : 0 < s_qd) (hQT : BD * s_qd ≤ s_qt) (hQH : T * s_qt ≤ s_qh)
+    (idx : GridIndex (grid1D G)) (a : MemCellAddr)
+    (ha : attnFwd1Footprint h o STORE s_qh s_qt s_qd s_hh s_ht T BT BD NT (pid1D0 idx).val a) :
+    (STORE = Bool.true ∧ a.1 = h ∧ a.2 < B * H * s_hh) ∨
+    (a.1 = o ∧ a.2 < B * H * s_qh) := by
+  have hBhLt : (pid1D0 idx).val < B * H := lt_of_lt_of_le (pid1D0 idx).isLt hG
+  rcases ha with ⟨hSt, hr, j, r, c, ho⟩ | ⟨hr, j, r, c, ht, ho⟩
+  · refine Or.inl ⟨hSt, hr, ?_⟩
+    rw [ho]
+    have hRowLt : j.val * BD + r.val < NT * BD := by
+      have h1 : (j.val + 1) * BD ≤ NT * BD := Nat.mul_le_mul_right BD j.isLt
+      rw [Nat.add_mul, Nat.one_mul] at h1; omega
+    have hrS : (j.val * BD + r.val + 1) * s_ht ≤ NT * BD * s_ht := Nat.mul_le_mul_right s_ht hRowLt
+    rw [Nat.add_mul, Nat.one_mul] at hrS
+    have hBhS : ((pid1D0 idx).val + 1) * s_hh ≤ (B * H) * s_hh := Nat.mul_le_mul_right s_hh hBhLt
+    rw [Nat.add_mul, Nat.one_mul] at hBhS
+    omega
+  · refine Or.inr ⟨hr, ?_⟩
+    rw [ho]
+    have hcS : c.val * s_qd < s_qt := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right c.isLt hQD) hQT
+    have htS : (j.val * BT + r.val + 1) * s_qt ≤ T * s_qt := Nat.mul_le_mul_right s_qt ht
+    rw [Nat.add_mul, Nat.one_mul] at htS
+    have hBhS : ((pid1D0 idx).val + 1) * s_qh ≤ (B * H) * s_qh := Nat.mul_le_mul_right s_qh hBhLt
+    rw [Nat.add_mul, Nat.one_mul] at hBhS
+    omega
 
 private theorem attention_fwd_triton1_sim
     (q k v h o : RegionName)
@@ -15988,15 +17940,28 @@ theorem attention_fwd_triton1_writes_disjoint
         hHO hHq hHk hHv hOq hOk hOv hHT hHH hQD hQT hQH s) :=
   attnFwd1Footprint_disjoint h o STORE s_qh s_qt s_qd s_hh s_ht T BT BD NT hHO hHT hHH hQD hQT hQH
 
+/-- Row 2 (`attention_fwd_triton1`): every written cell lies in `h` (when `STORE`) or `o` within its allocated extent. -/
+theorem attention_fwd_triton1_foot_inBounds
+    (h o : RegionName) (STORE : Bool)
+    (B H s_qh s_qt s_qd s_hh s_ht T BT BD NT G : Nat)
+    (hG : G ≤ B * H)
+    (hHT : BD ≤ s_ht) (hHH : NT * BD * s_ht ≤ s_hh)
+    (hQD : 0 < s_qd) (hQT : BD * s_qd ≤ s_qt) (hQH : T * s_qt ≤ s_qh)
+    (idx : GridIndex (grid1D G)) (a : MemCellAddr)
+    (ha : attnFwd1Footprint h o STORE s_qh s_qt s_qd s_hh s_ht T BT BD NT (pid1D0 idx).val a) :
+    (STORE = Bool.true ∧ a.1 = h ∧ a.2 < B * H * s_hh) ∨
+    (a.1 = o ∧ a.2 < B * H * s_qh) :=
+  attnFwd1Footprint_inBounds h o STORE B H s_qh s_qt s_qd s_hh s_ht T BT BD NT hG hHT hHH hQD hQT hQH idx a ha
+
 /-- Row 2 (`attention_fwd_triton1`): structural ordinary-grid launch, write frame,
-active coverage across `o` and `h` (when `STORE`), and read-footprint-tied opaque FP dependence. -/
+active coverage across `o` and `h` (when `STORE`), read-footprint-tied opaque FP dependence, and in-bounds writes. -/
 theorem attention_fwd_triton1_structural
     (q k v h o : RegionName)
-    (s_qh s_qt s_qd s_hh s_ht T : Nat) (scale : ℝ)
+    (B H s_qh s_qt s_qd s_hh s_ht T : Nat) (scale : ℝ)
     (BT BD NT G : Nat) (STORE IFCOND : Bool)
     (hHO : h ≠ o) (hHq : h ≠ q) (hHk : h ≠ k) (hHv : h ≠ v)
     (hOq : o ≠ q) (hOk : o ≠ k) (hOv : o ≠ v)
-    (hBT : 0 < BT) (hBD : 0 < BD)
+    (hBT : 0 < BT) (hBD : 0 < BD) (hG : G ≤ B * H)
     (hHT : BD ≤ s_ht) (hHH : NT * BD * s_ht ≤ s_hh)
     (hQD : 0 < s_qd) (hQT : BD * s_qd ≤ s_qt) (hQH : T * s_qt ≤ s_qh)
     (s : BlockState) :
@@ -16026,7 +17991,10 @@ theorem attention_fwd_triton1_structural
           (runtimeKernel q k v h o s_qh s_qt s_qd s_hh s_ht T scale BT BD NT STORE IFCOND).toAlgKernel
           (grid1D G) s' F' →
           (∀ reg addr, attnFwd1ReadDom q k v s_qh s_qt s_qd T BD i_bh reg addr → s'.mem reg addr = s.mem reg addr) →
-          F'.mem h off = F.mem h off)) := by
+          F'.mem h off = F.mem h off)) ∧
+    (∀ a, attnFwd1Active G h o STORE s_qh s_qt s_qd s_hh s_ht T BT BD NT a →
+      (STORE = Bool.true ∧ a.1 = h ∧ a.2 < B * H * s_hh) ∨
+      (a.1 = o ∧ a.2 < B * H * s_qh)) := by
   let ak := (runtimeKernel q k v h o s_qh s_qt s_qd s_hh s_ht T scale BT BD NT STORE IFCOND).toAlgKernel
   let fp : GridIndex (grid1D G) → WriteFootprint :=
     fun i => attnFwd1Footprint h o STORE s_qh s_qt s_qd s_hh s_ht T BT BD NT (pid1D0 i).val
@@ -16042,14 +18010,16 @@ theorem attention_fwd_triton1_structural
     refine ⟨F₁, hEx₁, fun reg off hnot => ?_⟩
     rw [withGridIndex1D_pids0] at hPres
     exact (hPres reg off hnot).1
-  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_⟩
+  refine ⟨⟨_, ⟨⟨mkGridFrames fp (hExecOf s), hDisj, rfl⟩⟩⟩, ?_, ?_,
+    fun a ⟨idx, hi⟩ => attention_fwd_triton1_foot_inBounds h o STORE B H s_qh s_qt s_qd s_hh s_ht T BT BD NT G
+      hG hHT hHH hQD hQT hQH idx a hi⟩
   · intro F hL reg off hnot
     exact ordinary_frame_outside fp (hExecOf s) hL (fun i hi => hnot ⟨i, hi⟩)
   · intro F hL
     constructor
-    · intro i_bh t c hG ht htNT hc
+    · intro i_bh t c hIbh ht htNT hc
       have hjLt : t / BT < NT := (Nat.div_lt_iff_lt_mul hBT).2 htNT
-      let idx : GridIndex (grid1D G) := mkGrid1D ⟨i_bh, hG⟩
+      let idx : GridIndex (grid1D G) := mkGrid1D ⟨i_bh, hIbh⟩
       let jFin : Fin NT := ⟨t / BT, hjLt⟩
       let rFin : Fin BT := ⟨t % BT, Nat.mod_lt t hBT⟩
       let cFin : Fin BD := ⟨c, hc⟩
@@ -16077,8 +18047,8 @@ theorem attention_fwd_triton1_structural
         have hEq := (hHitO jFin rFin cFin (by simpa [hDecomp] using ht)).2
         rw [withGridIndex1D_pids0, pid1D0_mkGrid1D, hDecomp] at hEq
         rw [hObs2, hObs1, hEq]
-    · intro hSt i_bh j r c hG hj hr hc
-      let idx : GridIndex (grid1D G) := mkGrid1D ⟨i_bh, hG⟩
+    · intro hSt i_bh j r c hIbh hj hr hc
+      let idx : GridIndex (grid1D G) := mkGrid1D ⟨i_bh, hIbh⟩
       let jFin : Fin NT := ⟨j, hj⟩
       let rFin : Fin BD := ⟨r, hr⟩
       let cFin : Fin BD := ⟨c, hc⟩
@@ -16108,7 +18078,7 @@ theorem attention_fwd_triton1_structural
 
 end Row2_AttentionFwdTriton1
 
-/-! ## Concrete Zero-Binder Non-Vacuity Witnesses (All 10 Rows) -/
+/-! ## Concrete Zero-Binder Non-Vacuity Witnesses (All 12 Kernels Across All 10 Rows) -/
 
 section ConcreteWitnesses
 
@@ -16119,20 +18089,45 @@ def witnessInitState : BlockState where
   pids := fun _ => 0
   numPids := fun _ => 1
 
-/-- Concrete zero-binder non-vacuity witness for Row 1 (`attention_forward_triton`). -/
+private theorem witnessInitState_bytesValid
+    (K V : RegionName)
+    (stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn
+      N_HEAD N_CTX BLOCK_DMODEL G_hz : Nat) :
+    attnLlamaBytesValid K V stride_kz stride_kh stride_kn stride_kk
+      stride_vz stride_vh stride_vk stride_vn N_HEAD N_CTX BLOCK_DMODEL G_hz
+      (witnessInitState.setReg "sm_scale" .real [] (Tile.scalar (some (1 : ℝ)))) := by
+  intro _ _ _ _ _
+  have hRead : ∀ r off,
+      (witnessInitState.setReg "sm_scale" .real [] (Tile.scalar (some (1 : ℝ)))).readMemValue .int r off = 0 := by
+    intro r off
+    simp [BlockState.readMemValue, BlockState.readMemTyped, BlockState.setReg,
+      witnessInitState, MemCell.readAs, MemCell.of, BlockState.defaultCarrier]
+  simp only [hRead]
+  exact ⟨⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
+
+/-- Concrete zero-binder non-vacuity witness for Row 1 (`attention_forward_triton`),
+also instantiating active-cell coverage on `("Out", 0)` and in-bounds containment. -/
 theorem witness_attention_forward_triton :
     ∃ F, Nonempty (Kernel.GridLaunchedOrdinary
       (VeriTile.Bench.Repairs.AttentionForwardTriton.originalKernel
         "Q" "K" "V" "Qs" "Ks" "Out"
         1536 1536 96 1 1536 1536 96 1 1536 1536 96 1 1536 1536 96 1
         1 1 16 96 16 16 1).toAlgKernel
-      (grid2D 1 1) witnessInitState F) :=
-  (attention_forward_triton_structural
+      (grid2D 1 1) witnessInitState F) ∧
+      (∃ v : TileCarrier FloatDType.fp16.toTileDType, F.mem "Out" 0 = typedFloatCell .fp16 v) ∧
+      (∀ a, attn2D4DActive 1 1 "Out" 1 16 16 128 96 1536 1536 96 1 a →
+        a.1 = "Out" ∧ a.2 < 1 * 1536) := by
+  have hAll := attention_forward_triton_structural
     "Q" "K" "V" "Qs" "Ks" "Out"
     1536 1536 96 1 1536 1536 96 1 1536 1536 96 1 1536 1536 96 1
     1 1 16 96 16 16 1 1 1
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    witnessInitState).1
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+    witnessInitState
+  obtain ⟨F, ⟨hL⟩⟩ := hAll.1
+  have hCov := (hAll.2.2.1 F hL 0 0 0 (by decide) (by decide) (by decide) (by decide)).1
+  exact ⟨F, ⟨hL⟩, by simpa using hCov, hAll.2.2.2⟩
 
 /-- Concrete zero-binder non-vacuity witness for Row 2 (`attention_fwd_triton1`). -/
 theorem witness_attention_fwd_triton1 :
@@ -16143,9 +18138,9 @@ theorem witness_attention_fwd_triton1 :
       (grid1D 1) witnessInitState F) :=
   (attention_fwd_triton1_structural
     "q" "k" "v" "h" "o"
-    256 16 1 256 16 16 1 16 16 1 1 Bool.true Bool.true
+    1 1 256 16 1 256 16 16 1 16 16 1 1 Bool.true Bool.true
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
 /-- Concrete zero-binder non-vacuity witness for Row 3 (`attention_fwd_triton2`). -/
@@ -16160,7 +18155,8 @@ theorem witness_attention_fwd_triton2 :
     "Q" "K" "V" "Qs" "Ks" "Out"
     1536 1536 96 1 1536 1536 96 1 1536 1536 96 1 1536 1536 96 1
     1 1 16 96 16 16 1 1 1
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
 /-- Concrete zero-binder non-vacuity witness for Row 4 (`attention_fwd_triton3`). -/
@@ -16178,10 +18174,10 @@ theorem witness_attention_fwd_triton3 :
     1 1 1 16 16 16 0 16 16 16 16 1 1
     Bool.true Bool.true Bool.false Bool.true Bool.false Bool.false
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
-/-- Concrete zero-binder non-vacuity witness for Row 5 (`attention_kernel_aligned`). -/
+/-- Concrete zero-binder non-vacuity witness for Row 5 (`attention_kernel_aligned` FP16). -/
 theorem witness_attention_kernel_aligned :
     ∃ F, Nonempty (Kernel.GridLaunchedOrdinary
       (VeriTile.Bench.Repairs.AttentionKernelAligned.Pasted.originalHalfKernel
@@ -16193,10 +18189,34 @@ theorem witness_attention_kernel_aligned :
     "Q" "K" "V" "B0" "Out"
     256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1 256 256 16
     1 1 16 0 1 16 256 16 16 16 1 1
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
-/-- Concrete zero-binder non-vacuity witness for Row 6 (`attention_llama`). -/
+/-- Concrete zero-binder non-vacuity witness for Row 5 (`attention_kernel_aligned` BF16),
+also instantiating active-cell coverage on `("Out", 0)` and in-bounds containment. -/
+theorem witness_attention_kernel_aligned_bf16 :
+    ∃ F, Nonempty (Kernel.GridLaunchedOrdinary
+      (VeriTile.Bench.Repairs.AttentionKernelAligned.Pasted.originalBF16Kernel
+        "Q" "K" "V" "B0" "Out"
+        256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1 256 256 16
+        1 1 16 0 1 16 256 16 16 16).toAlgKernel
+      (grid2D 1 1) witnessInitState F) ∧
+      (∃ v : TileCarrier FloatDType.bf16.toTileDType, F.mem "Out" 0 = typedFloatCell .bf16 v) ∧
+      (∀ a, attn2D4DActive 1 1 "Out" 1 16 16 16 16 256 256 16 1 a →
+        a.1 = "Out" ∧ a.2 < 1 * 256) := by
+  have hAll := attention_kernel_aligned_bf16_structural
+    "Q" "K" "V" "B0" "Out"
+    256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1 256 256 16
+    1 1 16 0 1 16 256 16 16 16 1 1
+    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+    witnessInitState
+  obtain ⟨F, ⟨hL⟩⟩ := hAll.1
+  have hCov := (hAll.2.2.1 F hL 0 0 0 (by decide) (by decide) (by decide) (by decide)).1
+  exact ⟨F, ⟨hL⟩, by simpa using hCov, hAll.2.2.2⟩
+
+/-- Concrete zero-binder non-vacuity witness for Row 6 (`attention_llama` FP16). -/
 theorem witness_attention_llama :
     ∃ F, Nonempty (Kernel.GridLaunchedOrdinary
       (VeriTile.Bench.Repairs.AttentionLlamaScalarABIChecked.halfKernel
@@ -16207,10 +18227,34 @@ theorem witness_attention_llama :
   (attention_llama_structural
     "Q" "K" "V" "Out"
     256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1
-    1 16 16 0 16 16 16 1 1 Bool.false
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    1 1 16 16 0 16 16 16 1 1 Bool.false
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (witnessInitState.setReg "sm_scale" .real [] (Tile.scalar (some (1 : ℝ))))
     (by simp [BlockState.setReg])).1
+
+/-- Concrete zero-binder non-vacuity witness for Row 6 (`attention_llama` FP8-byte),
+also instantiating active-cell coverage on `("Out", 0)` and in-bounds containment. -/
+theorem witness_attention_llama_bytes :
+    ∃ F, Nonempty (Kernel.GridLaunchedOrdinary
+      (VeriTile.Bench.Repairs.AttentionLlamaScalarABIChecked.bytesKernel
+        "Q" "K" "V" "Out"
+        256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1
+        1 16 16 0 16 16 16 Bool.false).toAlgKernel
+      (grid2D 1 1) (witnessInitState.setReg "sm_scale" .real [] (Tile.scalar (some (1 : ℝ)))) F) ∧
+      (∃ v : TileCarrier FloatDType.fp16.toTileDType, F.mem "Out" 0 = typedFloatCell .fp16 v) ∧
+      (∀ a, attn2D4DActive 1 1 "Out" 1 16 16 16 16 256 256 16 1 a →
+        a.1 = "Out" ∧ a.2 < 1 * 256) := by
+  have hAll := attention_llama_bytes_structural
+    "Q" "K" "V" "Out"
+    256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1
+    1 1 16 16 0 16 16 16 1 1 Bool.false
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (witnessInitState.setReg "sm_scale" .real [] (Tile.scalar (some (1 : ℝ))))
+    (by simp [BlockState.setReg])
+    (witnessInitState_bytesValid "K" "V" 256 256 16 1 256 256 16 1 1 16 16 1)
+  obtain ⟨F, ⟨hL⟩⟩ := hAll.1
+  have hCov := (hAll.2.2.1 F hL 0 0 0 (by decide) (by decide) (by decide) (by decide)).1
+  exact ⟨F, ⟨hL⟩, by simpa using hCov, hAll.2.2.2⟩
 
 /-- Concrete zero-binder non-vacuity witness for Row 7 (`attention_score`). -/
 theorem witness_attention_score :
@@ -16226,7 +18270,7 @@ theorem witness_attention_score :
     256 256 16 1 256 256 16 1 16 16 1
     1 1 1 16 16 16 16 16 16 1 1 0 16 1
     Bool.false Bool.false Bool.true Bool.true rfl
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
 /-- Concrete zero-binder non-vacuity witness for Row 8 (`attn_fwd_causal`). -/
@@ -16241,7 +18285,8 @@ theorem witness_attn_fwd_causal :
     "Q" "K" "V" "Qs" "Ks" "Out"
     2048 2048 128 1 2048 2048 128 1 2048 2048 128 1 2048 2048 128 1
     1 1 16 128 16 16 1 1
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
 /-- Concrete zero-binder non-vacuity witness for Row 9 (`attn_fwd_triton`). -/
@@ -16256,7 +18301,8 @@ theorem witness_attn_fwd_triton :
     "Q" "K" "V" "Qs" "Ks" "Out"
     256 256 16 1 256 256 16 1 256 256 16 1 256 256 16 1
     1 1 16 16 16 16 16 1 1 Bool.false
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
     witnessInitState).1
 
 /-- Concrete zero-binder non-vacuity witness for Row 10 (`block_sparse_attn`). -/
@@ -16272,44 +18318,62 @@ theorem witness_block_sparse_attn :
     "out" "Q" "K" "V" ⟨"rows"⟩ ⟨"cols"⟩
     1 1 1
     256 256 16 1 256 256 16 1 256 256 16 1 256 256 16
-    1 1 16 16 16 16 1 1 1 1 Bool.true Bool.true
+    1 1 1 16 16 16 16 1 1 1 1 Bool.true Bool.true
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
     (witnessInitState.setReg "softmax_scale" .real [] (Tile.scalar (some (1 : ℝ))))
     (by simp [BlockState.setReg])).1
 
 end ConcreteWitnesses
 
-/-! ## Axiom and Trust-Assumption Audits (All 30 Public Theorems) -/
+/-! ## Axiom and Trust-Assumption Audits (All 48 Public Theorems) -/
 
 #axiomsClean attention_forward_triton_writes_disjoint
+#axiomsClean attention_forward_triton_foot_inBounds
 #axiomsClean attention_forward_triton_structural
 #axiomsClean witness_attention_forward_triton
 #axiomsClean attention_fwd_triton1_writes_disjoint
+#axiomsClean attention_fwd_triton1_foot_inBounds
 #axiomsClean attention_fwd_triton1_structural
 #axiomsClean witness_attention_fwd_triton1
 #axiomsClean attention_fwd_triton2_writes_disjoint
+#axiomsClean attention_fwd_triton2_foot_inBounds
 #axiomsClean attention_fwd_triton2_structural
 #axiomsClean witness_attention_fwd_triton2
 #axiomsClean attention_fwd_triton3_writes_disjoint
+#axiomsClean attention_fwd_triton3_foot_inBounds
 #axiomsClean attention_fwd_triton3_structural
 #axiomsClean witness_attention_fwd_triton3
 #axiomsClean attention_kernel_aligned_writes_disjoint
+#axiomsClean attention_kernel_aligned_foot_inBounds
 #axiomsClean attention_kernel_aligned_structural
 #axiomsClean witness_attention_kernel_aligned
+#axiomsClean attention_kernel_aligned_bf16_writes_disjoint
+#axiomsClean attention_kernel_aligned_bf16_foot_inBounds
+#axiomsClean attention_kernel_aligned_bf16_structural
+#axiomsClean witness_attention_kernel_aligned_bf16
 #axiomsClean attention_llama_writes_disjoint
+#axiomsClean attention_llama_foot_inBounds
 #axiomsClean attention_llama_structural
 #axiomsClean witness_attention_llama
+#axiomsClean attention_llama_bytes_writes_disjoint
+#axiomsClean attention_llama_bytes_foot_inBounds
+#axiomsClean attention_llama_bytes_structural
+#axiomsClean witness_attention_llama_bytes
 #axiomsClean attention_score_writes_disjoint
+#axiomsClean attention_score_foot_inBounds
 #axiomsClean attention_score_structural
 #axiomsClean witness_attention_score
 #axiomsClean attn_fwd_causal_writes_disjoint
+#axiomsClean attn_fwd_causal_foot_inBounds
 #axiomsClean attn_fwd_causal_structural
 #axiomsClean witness_attn_fwd_causal
 #axiomsClean attn_fwd_triton_writes_disjoint
+#axiomsClean attn_fwd_triton_foot_inBounds
 #axiomsClean attn_fwd_triton_structural
 #axiomsClean witness_attn_fwd_triton
 #axiomsClean block_sparse_attn_writes_disjoint
+#axiomsClean block_sparse_attn_foot_inBounds
 #axiomsClean block_sparse_attn_structural
 #axiomsClean witness_block_sparse_attn
 
@@ -16318,6 +18382,11 @@ info: Trust assumptions used by attention_forward_triton_writes_disjoint:
   none
 -/
 #guard_msgs in #print_trust_assumptions attention_forward_triton_writes_disjoint
+/--
+info: Trust assumptions used by attention_forward_triton_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_forward_triton_foot_inBounds
 /--
 info: Trust assumptions used by attention_forward_triton_structural:
   none
@@ -16334,6 +18403,11 @@ info: Trust assumptions used by attention_fwd_triton1_writes_disjoint:
 -/
 #guard_msgs in #print_trust_assumptions attention_fwd_triton1_writes_disjoint
 /--
+info: Trust assumptions used by attention_fwd_triton1_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_fwd_triton1_foot_inBounds
+/--
 info: Trust assumptions used by attention_fwd_triton1_structural:
   none
 -/
@@ -16348,6 +18422,11 @@ info: Trust assumptions used by attention_fwd_triton2_writes_disjoint:
   none
 -/
 #guard_msgs in #print_trust_assumptions attention_fwd_triton2_writes_disjoint
+/--
+info: Trust assumptions used by attention_fwd_triton2_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_fwd_triton2_foot_inBounds
 /--
 info: Trust assumptions used by attention_fwd_triton2_structural:
   none
@@ -16364,6 +18443,11 @@ info: Trust assumptions used by attention_fwd_triton3_writes_disjoint:
 -/
 #guard_msgs in #print_trust_assumptions attention_fwd_triton3_writes_disjoint
 /--
+info: Trust assumptions used by attention_fwd_triton3_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_fwd_triton3_foot_inBounds
+/--
 info: Trust assumptions used by attention_fwd_triton3_structural:
   none
 -/
@@ -16379,6 +18463,11 @@ info: Trust assumptions used by attention_kernel_aligned_writes_disjoint:
 -/
 #guard_msgs in #print_trust_assumptions attention_kernel_aligned_writes_disjoint
 /--
+info: Trust assumptions used by attention_kernel_aligned_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_kernel_aligned_foot_inBounds
+/--
 info: Trust assumptions used by attention_kernel_aligned_structural:
   none
 -/
@@ -16389,10 +18478,35 @@ info: Trust assumptions used by witness_attention_kernel_aligned:
 -/
 #guard_msgs in #print_trust_assumptions witness_attention_kernel_aligned
 /--
+info: Trust assumptions used by attention_kernel_aligned_bf16_writes_disjoint:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_kernel_aligned_bf16_writes_disjoint
+/--
+info: Trust assumptions used by attention_kernel_aligned_bf16_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_kernel_aligned_bf16_foot_inBounds
+/--
+info: Trust assumptions used by attention_kernel_aligned_bf16_structural:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_kernel_aligned_bf16_structural
+/--
+info: Trust assumptions used by witness_attention_kernel_aligned_bf16:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_attention_kernel_aligned_bf16
+/--
 info: Trust assumptions used by attention_llama_writes_disjoint:
   none
 -/
 #guard_msgs in #print_trust_assumptions attention_llama_writes_disjoint
+/--
+info: Trust assumptions used by attention_llama_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_llama_foot_inBounds
 /--
 info: Trust assumptions used by attention_llama_structural:
   none
@@ -16404,10 +18518,35 @@ info: Trust assumptions used by witness_attention_llama:
 -/
 #guard_msgs in #print_trust_assumptions witness_attention_llama
 /--
+info: Trust assumptions used by attention_llama_bytes_writes_disjoint:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_llama_bytes_writes_disjoint
+/--
+info: Trust assumptions used by attention_llama_bytes_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_llama_bytes_foot_inBounds
+/--
+info: Trust assumptions used by attention_llama_bytes_structural:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_llama_bytes_structural
+/--
+info: Trust assumptions used by witness_attention_llama_bytes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_attention_llama_bytes
+/--
 info: Trust assumptions used by attention_score_writes_disjoint:
   none
 -/
 #guard_msgs in #print_trust_assumptions attention_score_writes_disjoint
+/--
+info: Trust assumptions used by attention_score_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attention_score_foot_inBounds
 /--
 info: Trust assumptions used by attention_score_structural:
   none
@@ -16424,6 +18563,11 @@ info: Trust assumptions used by attn_fwd_causal_writes_disjoint:
 -/
 #guard_msgs in #print_trust_assumptions attn_fwd_causal_writes_disjoint
 /--
+info: Trust assumptions used by attn_fwd_causal_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attn_fwd_causal_foot_inBounds
+/--
 info: Trust assumptions used by attn_fwd_causal_structural:
   none
 -/
@@ -16439,6 +18583,11 @@ info: Trust assumptions used by attn_fwd_triton_writes_disjoint:
 -/
 #guard_msgs in #print_trust_assumptions attn_fwd_triton_writes_disjoint
 /--
+info: Trust assumptions used by attn_fwd_triton_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions attn_fwd_triton_foot_inBounds
+/--
 info: Trust assumptions used by attn_fwd_triton_structural:
   none
 -/
@@ -16453,6 +18602,11 @@ info: Trust assumptions used by block_sparse_attn_writes_disjoint:
   none
 -/
 #guard_msgs in #print_trust_assumptions block_sparse_attn_writes_disjoint
+/--
+info: Trust assumptions used by block_sparse_attn_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions block_sparse_attn_foot_inBounds
 /--
 info: Trust assumptions used by block_sparse_attn_structural:
   none
