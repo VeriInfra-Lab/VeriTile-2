@@ -20,9 +20,11 @@ Proves purely structural properties — **zero floating-point value, rounding, N
 directly on the quoted Triton kernels on `main` under `bench/tritonbench_g/<row>/Kernels.lean`
 for the final 11 supplemental group-(ii) Triton rows of #2692:
 
-1. `kldiv_compute` (`KldivCompute.KernelDSL.originalForInputs`, all supported `(pair, outType)` storage profiles)
+1. `kldiv_compute` (`KldivCompute.KernelDSL.originalForInputs`: `toAlgorithm?` projection across all
+   supported `(pair, outType)` storage profiles; `GridStructural` for the `.fp32 .fp32 .fp32` profile)
 2. `kldiv_ops` (`KldivOps.forwardKernel` for all `log_target : Bool` and `reduction : Nat`;
-   `KldivOps.backwardKernel` for all `target : BackwardTarget` and `output : Storage`)
+   `KldivOps.backwardKernel`: `toAlgorithm?` projection for all `(target, output)` storage profiles,
+   `GridStructural` for `.fp32` output across both `log_target : Bool` targets)
 3. `kldiv_triton` (`KldivTriton.forwardTemplateKernel` for all `logTarget : Bool` and `reduction : Nat`;
    `KldivTriton.backwardTemplateKernel` for all `logTarget : Bool`)
 4. `chunk_cumsum_vector` (`ChunkCumsumVector.Kernels.sourceKernel`)
@@ -37,8 +39,10 @@ for the final 11 supplemental group-(ii) Triton rows of #2692:
    uses `PastedControlSource.Invocation` with `while`, `tl.atomic_cas`, `tl.atomic_xchg`, and
    `tl.debug_barrier`, outside `ComputeKernel.toAlgorithm?` and `GridLaunchedOrdinary`;
    no frame, locality, or `GridStructural` claim; pure index-arithmetic disjointness lemma only)
-10. `token_softmax_bloom` (`TokenSoftmaxBloom.indexCommutedSource`, all `FloatDType` profiles,
-    with tight data-dependent read domain over `B_Seqlen`, `B_Start_Loc`, `Logics`)
+10. `token_softmax_bloom` (original `_fwd_kernel_token_softmax` — identical verbatim to
+    `token_softmax_llama.py:10-32`, quoted as `TokenSoftmaxLlama.Strided.sourceKernel`, all `FloatDType`
+    profiles — plus an extra candidate theorem on `TokenSoftmaxBloom.indexCommutedSource`, with tight
+    data-dependent read domain over `B_Seqlen`, `B_Start_Loc`, `Logics`)
 11. `token_softmax_llama` (`TokenSoftmaxLlama.Strided.sourceKernel`, all `FloatDType` profiles,
     with tight data-dependent read domain over `B_Seqlen`, `B_Start_Loc`, `Logics`)
 
@@ -47,10 +51,14 @@ output addresses depend on read-only batch metadata) establishes:
 1. **Exact projection**: `ComputeKernel.toAlgorithm? = Except.ok k.toAlgKernel`.
 2. **Ordinary whole-grid launch existence**: `∃ F, Nonempty (Kernel.GridLaunchedOrdinary k g s F)`.
 3. **Cross-program write-disjointness / ownership**: distinct grid programs own pairwise disjoint
-   `WriteFootprint`s (`WriteFootprint.disjoint (own idx₁) (own idx₂)`).
-4. **Whole-grid exterior write frame**: in every ordinary launch, every cell outside `⋃ idx, own idx`
+   `WriteFootprint`s (`WriteFootprint.disjoint (own idx₁) (own idx₂)`), proved arithmetically from
+   stride/layout premises (no self-premises).
+4. **In-bounds writes against wrapper allocations**: every cell in `own idx` (and hence every cell
+   modified by any ordinary launch, via `WriteWithin`) lies strictly below the wrapper-allocated
+   region extent (`in_bounds` + per-kernel `*_foot_inBounds`).
+5. **Whole-grid exterior write frame**: in every ordinary launch, every cell outside `⋃ idx, own idx`
    retains its initial memory content (`F.mem r o = s.mem r o`).
-5. **Tight per-program AND whole-grid merged read locality (opaque FP payload)**: both per-program
+6. **Tight per-program AND whole-grid merged read locality (opaque FP payload)**: both per-program
    `exec` (`prog_read_locality`) and whole-grid `GridLaunchedOrdinary` (`merged_read_locality`)
    produce identical final cells on `own idx` whenever two initial states agree on `readDom idx`
    (even when other rows/blocks or initial output cells differ). -/
@@ -64,16 +72,31 @@ set_option maxHeartbeats 1600000
 
 /-! ## Section 0: Opaque-FP Structural Engine -/
 
+/-- Single-region wrapper allocation bound map (`sz` on `reg`, `0` elsewhere). -/
+def regionAlloc (reg : RegionName) (sz : Nat) : RegionName → Nat :=
+  fun r => if r = reg then sz else 0
+
+/-- Two-region wrapper allocation bound map (`sz` on `r₁` or `r₂`, `0` elsewhere). -/
+def regionAlloc2 (r₁ r₂ : RegionName) (sz : Nat) : RegionName → Nat :=
+  fun r => if r = r₁ ∨ r = r₂ then sz else 0
+
+/-- Three-region wrapper allocation bound map (`sz` on `r₁`, `r₂`, or `r₃`, `0` elsewhere). -/
+def regionAlloc3 (r₁ r₂ r₃ : RegionName) (sz : Nat) : RegionName → Nat :=
+  fun r => if (r = r₁ ∨ r = r₂) ∨ r = r₃ then sz else 0
+
 /-- Structural whole-grid contract for a projected Triton kernel `k` over grid `g` with
-per-program owned output footprint `own` and tight per-program input/reduction read domain `readDom`.
-Makes zero claims about the numerical value stored in any floating-point cell. -/
+per-program owned output footprint `own`, tight per-program input/reduction read domain `readDom`,
+and wrapper allocation extent map `alloc`. Makes zero claims about the numerical value stored
+in any floating-point cell. -/
 structure GridStructural (k : Kernel) (g : Grid)
-    (own readDom : GridIndex g → WriteFootprint) (s : BlockState) : Prop where
+    (own readDom : GridIndex g → WriteFootprint) (alloc : RegionName → Nat) (s : BlockState) : Prop where
   /-- An ordinary disjoint-write whole-grid launch exists. -/
   launch_exists : ∃ F, Nonempty (Kernel.GridLaunchedOrdinary k g s F)
   /-- Distinct grid programs own pairwise disjoint output footprints. -/
   disjoint : ∀ idx₁ idx₂ : GridIndex g, idx₁ ≠ idx₂ →
     WriteFootprint.disjoint (own idx₁) (own idx₂)
+  /-- Every cell in every program's owned write footprint stays strictly inside `alloc`. -/
+  in_bounds : ∀ idx r o, own idx (r, o) → o < alloc r
   /-- Every ordinary launch preserves every cell outside the union of active owned outputs. -/
   frame : ∀ F, Kernel.GridLaunchedOrdinary k g s F →
     ∀ r o, (∀ idx, ¬ own idx (r, o)) → F.mem r o = s.mem r o
@@ -99,12 +122,14 @@ only on `readDom idx`; whole-grid `merged_read_locality` additionally requires t
 metadata-defined footprints in `m` remain disjoint from `ownMem s.mem idx`. -/
 structure GridStructuralIndirect (k : Kernel) (g : Grid)
     (ownMem : (RegionName → Nat → MemCell) → GridIndex g → WriteFootprint)
-    (readDom : GridIndex g → WriteFootprint) (s : BlockState) : Prop where
+    (readDom : GridIndex g → WriteFootprint) (alloc : RegionName → Nat) (s : BlockState) : Prop where
   /-- An ordinary disjoint-write whole-grid launch exists. -/
   launch_exists : ∃ F, Nonempty (Kernel.GridLaunchedOrdinary k g s F)
   /-- Distinct grid programs own pairwise disjoint output footprints in `s.mem`. -/
   disjoint : ∀ idx₁ idx₂ : GridIndex g, idx₁ ≠ idx₂ →
     WriteFootprint.disjoint (ownMem s.mem idx₁) (ownMem s.mem idx₂)
+  /-- Every cell in every program's owned write footprint in `s.mem` stays strictly inside `alloc`. -/
+  in_bounds : ∀ idx r o, ownMem s.mem idx (r, o) → o < alloc r
   /-- Every ordinary launch preserves every cell outside `⋃ idx, ownMem s.mem idx`. -/
   frame : ∀ F, Kernel.GridLaunchedOrdinary k g s F →
     ∀ r o, (∀ idx, ¬ ownMem s.mem idx (r, o)) → F.mem r o = s.mem r o
@@ -155,7 +180,7 @@ write-within for any succeeding run, and pairwise footprint disjointness yield t
 whole-grid `GridStructural` contract (including both `prog_read_locality` and
 `merged_read_locality`). -/
 theorem GridStructural.ofProgram {k : Kernel} {g : Grid}
-    {own readDom : GridIndex g → WriteFootprint} {s : BlockState}
+    {own readDom : GridIndex g → WriteFootprint} {alloc : RegionName → Nat} {s : BlockState}
     (hProg : ∀ idx : GridIndex g,
       ProgramStructural k (own idx) (readDom idx) (s.withGridIndex idx))
     (hWriteAny : ∀ (st : BlockState) (idx : GridIndex g) (F : BlockState),
@@ -163,8 +188,9 @@ theorem GridStructural.ofProgram {k : Kernel} {g : Grid}
       exec k (st.withGridIndex idx) = some F →
       BlockState.WriteWithin (own idx) (st.withGridIndex idx) F)
     (hDisj : ∀ idx₁ idx₂ : GridIndex g, idx₁ ≠ idx₂ →
-      WriteFootprint.disjoint (own idx₁) (own idx₂)) :
-    GridStructural k g own readDom s := by
+      WriteFootprint.disjoint (own idx₁) (own idx₂))
+    (hInBounds : ∀ idx r o, own idx (r, o) → o < alloc r) :
+    GridStructural k g own readDom alloc s := by
   let frames : Kernel.GridFrames k g s := fun idx =>
     { final := (hProg idx).choose
       writes := own idx
@@ -185,7 +211,7 @@ theorem GridStructural.ofProgram {k : Kernel} {g : Grid}
     have hEq2 : F₂ = F' := Option.some.inj (hE2.symm.trans hE')
     rw [hEq1, hEq2]
     exact hMem' r o hown
-  refine ⟨⟨Kernel.mergeFrames g s frames, ⟨⟨frames, hDisj, rfl⟩⟩⟩, hDisj, ?_, hProgLoc, ?_⟩
+  refine ⟨⟨Kernel.mergeFrames g s frames, ⟨⟨frames, hDisj, rfl⟩⟩⟩, hDisj, hInBounds, ?_, hProgLoc, ?_⟩
   · intro F hL r o hall
     by_cases hfp : Kernel.GridWriteFootprint hL.frames (r, o)
     · obtain ⟨j, hj⟩ := hfp
@@ -208,7 +234,7 @@ theorem GridStructural.ofProgram {k : Kernel} {g : Grid}
 /-- Master grid-lifting theorem for indirect-write kernels. -/
 theorem GridStructuralIndirect.ofProgram {k : Kernel} {g : Grid}
     {ownMem : (RegionName → Nat → MemCell) → GridIndex g → WriteFootprint}
-    {readDom : GridIndex g → WriteFootprint} {s : BlockState}
+    {readDom : GridIndex g → WriteFootprint} {alloc : RegionName → Nat} {s : BlockState}
     (hProg : ∀ idx : GridIndex g,
       ProgramStructural k (ownMem s.mem idx) (readDom idx) (s.withGridIndex idx))
     (hWriteAny : ∀ (st : BlockState) (idx : GridIndex g) (F : BlockState),
@@ -216,8 +242,9 @@ theorem GridStructuralIndirect.ofProgram {k : Kernel} {g : Grid}
       exec k (st.withGridIndex idx) = some F →
       BlockState.WriteWithin (ownMem st.mem idx) (st.withGridIndex idx) F)
     (hDisj : ∀ idx₁ idx₂ : GridIndex g, idx₁ ≠ idx₂ →
-      WriteFootprint.disjoint (ownMem s.mem idx₁) (ownMem s.mem idx₂)) :
-    GridStructuralIndirect k g ownMem readDom s := by
+      WriteFootprint.disjoint (ownMem s.mem idx₁) (ownMem s.mem idx₂))
+    (hInBounds : ∀ idx r o, ownMem s.mem idx (r, o) → o < alloc r) :
+    GridStructuralIndirect k g ownMem readDom alloc s := by
   let frames : Kernel.GridFrames k g s := fun idx =>
     { final := (hProg idx).choose
       writes := ownMem s.mem idx
@@ -238,7 +265,7 @@ theorem GridStructuralIndirect.ofProgram {k : Kernel} {g : Grid}
     have hEq2 : F₂ = F' := Option.some.inj (hE2.symm.trans hE')
     rw [hEq1, hEq2]
     exact hMem' r o hown
-  refine ⟨⟨Kernel.mergeFrames g s frames, ⟨⟨frames, hDisj, rfl⟩⟩⟩, hDisj, ?_, hProgLoc, ?_⟩
+  refine ⟨⟨Kernel.mergeFrames g s frames, ⟨⟨frames, hDisj, rfl⟩⟩⟩, hDisj, hInBounds, ?_, hProgLoc, ?_⟩
   · intro F hL r o hall
     by_cases hfp : Kernel.GridWriteFootprint hL.frames (r, o)
     · obtain ⟨j, hj⟩ := hfp
@@ -1042,6 +1069,53 @@ private theorem block_offset_inj {B p₁ p₂ l₁ l₂ : Nat}
   exact ⟨rfl, by omega⟩
 
 /-- Strided row injectivity `p₁ * stride + col₁ = p₂ * stride + col₂` when `col₁, col₂ < N ≤ stride`. -/
+private theorem linear_step_inj_tail {a₁ a₂ b₁ b₂ s : Nat}
+    (hb₁ : b₁ < s) (hb₂ : b₂ < s) (h : a₁ * s + b₁ = a₂ * s + b₂) : a₁ = a₂ ∧ b₁ = b₂ := by
+  have hs : 0 < s := Nat.lt_of_le_of_lt (Nat.zero_le _) hb₁
+  have hdiv := congrArg (· / s) h
+  dsimp only at hdiv
+  rw [Nat.mul_comm _ s, Nat.mul_comm _ s, Nat.mul_add_div hs, Nat.mul_add_div hs,
+    Nat.div_eq_of_lt hb₁, Nat.div_eq_of_lt hb₂, Nat.add_zero, Nat.add_zero] at hdiv
+  exact ⟨hdiv, by subst hdiv; omega⟩
+
+private theorem mixed_radix_2_inj_tail {a₁ a₂ b₁ b₂ B sA sB : Nat}
+    (hsB : 0 < sB) (hB : B * sB ≤ sA) (hb₁ : b₁ < B) (hb₂ : b₂ < B)
+    (heq : a₁ * sA + b₁ * sB = a₂ * sA + b₂ * sB) : a₁ = a₂ ∧ b₁ = b₂ := by
+  have h1 : b₁ * sB < sA := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hb₁ hsB) hB
+  have h2 : b₂ * sB < sA := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hb₂ hsB) hB
+  obtain ⟨ha, hb⟩ := linear_step_inj_tail h1 h2 heq
+  exact ⟨ha, Nat.eq_of_mul_eq_mul_right hsB hb⟩
+
+private theorem mixed_radix_3_inj_tail {a₁ a₂ b₁ b₂ c₁ c₂ B C sA sB sC : Nat}
+    (hsC : 0 < sC) (hC : C * sC ≤ sB) (hB : B * sB ≤ sA)
+    (hb₁ : b₁ < B) (hb₂ : b₂ < B) (hc₁ : c₁ < C) (hc₂ : c₂ < C)
+    (heq : a₁ * sA + b₁ * sB + c₁ * sC = a₂ * sA + b₂ * sB + c₂ * sC) :
+    a₁ = a₂ ∧ b₁ = b₂ ∧ c₁ = c₂ := by
+  have hlt (b c : Nat) (hb : b < B) (hc : c < C) : b * sB + c * sC < sA := by
+    have hc' : c * sC < sB := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hc hsC) hC
+    have hb' : (b + 1) * sB ≤ B * sB := Nat.mul_le_mul_right sB hb
+    rw [Nat.add_mul, Nat.one_mul] at hb'; omega
+  have heq' : a₁ * sA + (b₁ * sB + c₁ * sC) = a₂ * sA + (b₂ * sB + c₂ * sC) := by omega
+  obtain ⟨ha, hbc⟩ := linear_step_inj_tail (hlt b₁ c₁ hb₁ hc₁) (hlt b₂ c₂ hb₂ hc₂) heq'
+  obtain ⟨hb, hc⟩ := mixed_radix_2_inj_tail hsC hC hc₁ hc₂ hbc
+  exact ⟨ha, hb, hc⟩
+
+private theorem mixed_radix_4_inj_tail {a₁ a₂ b₁ b₂ c₁ c₂ d₁ d₂ B C D sA sB sC sD : Nat}
+    (hsD : 0 < sD) (hD : D * sD ≤ sC) (hC : C * sC ≤ sB) (hB : B * sB ≤ sA)
+    (hb₁ : b₁ < B) (hb₂ : b₂ < B) (hc₁ : c₁ < C) (hc₂ : c₂ < C) (hd₁ : d₁ < D) (hd₂ : d₂ < D)
+    (heq : a₁ * sA + b₁ * sB + c₁ * sC + d₁ * sD = a₂ * sA + b₂ * sB + c₂ * sC + d₂ * sD) :
+    a₁ = a₂ ∧ b₁ = b₂ ∧ c₁ = c₂ ∧ d₁ = d₂ := by
+  have hlt (b c d : Nat) (hb : b < B) (hc : c < C) (hd : d < D) : b * sB + c * sC + d * sD < sA := by
+    have hd' : d * sD < sC := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hd hsD) hD
+    have hc' : (c + 1) * sC ≤ C * sC := Nat.mul_le_mul_right sC hc
+    rw [Nat.add_mul, Nat.one_mul] at hc'
+    have hb' : (b + 1) * sB ≤ B * sB := Nat.mul_le_mul_right sB hb
+    rw [Nat.add_mul, Nat.one_mul] at hb'; omega
+  have heq' : a₁ * sA + (b₁ * sB + c₁ * sC + d₁ * sD) = a₂ * sA + (b₂ * sB + c₂ * sC + d₂ * sD) := by omega
+  obtain ⟨ha, hbcd⟩ := linear_step_inj_tail (hlt b₁ c₁ d₁ hb₁ hc₁ hd₁) (hlt b₂ c₂ d₂ hb₂ hc₂ hd₂) heq'
+  obtain ⟨hb, hc, hd⟩ := mixed_radix_3_inj_tail hsD hD hC hc₁ hc₂ hd₁ hd₂ hbcd
+  exact ⟨ha, hb, hc, hd⟩
+
 private theorem strided_row_inj {N stride p₁ p₂ col₁ col₂ : Nat}
     (h1 : col₁ < N) (h2 : col₂ < N) (hS : N ≤ stride)
     (heq : p₁ * stride + col₁ = p₂ * stride + col₂) :
@@ -1285,6 +1359,14 @@ private theorem kldiv_compute_fp32_lockstep (x_ptr y_ptr output_ptr : RegionName
   rcases hOwn with ⟨hr, l, hlB, hlN, ho⟩
   exact Or.inr ⟨(⟨l, hlB⟩, PUnit.unit), decide_eq_true hlN, hr, ho⟩
 
+/-- Row 1 (`kldiv_compute`): every written cell lies in `output_ptr` within `[0, N)`. -/
+theorem kldiv_compute_foot_inBounds (output_ptr : RegionName) (N BLOCK_SIZE G : Nat)
+    (idx : GridIndex ⟨[G]⟩) (r : RegionName) (o : Nat)
+    (ha : kldivComputeOwn output_ptr N BLOCK_SIZE (idx.toPids 0) (r, o)) :
+    o < regionAlloc output_ptr N r := by
+  rcases ha with ⟨rfl, l, _, hlt, rfl⟩
+  simpa [regionAlloc] using hlt
+
 /-- Whole-grid structural theorem for `kldiv_compute` (`originalForKernel .fp32 .fp32 .fp32`,
 which is definitionally `KldivCompute.KernelDSL.kernel p`) over any 1D grid `⟨[G]⟩`. -/
 theorem kldiv_compute_structural (x_ptr y_ptr output_ptr : RegionName) (N BLOCK_SIZE G : Nat)
@@ -1294,6 +1376,7 @@ theorem kldiv_compute_structural (x_ptr y_ptr output_ptr : RegionName) (N BLOCK_
       ⟨[G]⟩
       (fun idx => kldivComputeOwn output_ptr N BLOCK_SIZE (idx.toPids 0))
       (fun idx => kldivComputeRead x_ptr y_ptr N BLOCK_SIZE (idx.toPids 0))
+      (regionAlloc output_ptr N)
       s := by
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G]⟩),
       ProgramStructural
@@ -1307,6 +1390,7 @@ theorem kldiv_compute_structural (x_ptr y_ptr output_ptr : RegionName) (N BLOCK_
       rw [← hp0] at hAg ⊢
       exact kldiv_compute_fp32_lockstep x_ptr y_ptr output_ptr N BLOCK_SIZE s₁ s₂ hAg
   refine GridStructural.ofProgram (fun idx => hProg s idx) (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (kldiv_compute_foot_inBounds output_ptr N BLOCK_SIZE G)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -1728,13 +1812,32 @@ private theorem kldiv_ops_fwd_loop_lockstep
       · exact Or.inl hR
       · exact Or.inr ⟨h0, hr, col, by omega, ho⟩
 
+/-- Row 2 (`kldiv_ops` forward): every written cell lies in `loss_ptr` within `[0, n_rows * loss_stride)`. -/
+theorem kldiv_ops_forward_foot_inBounds
+    (loss_ptr : RegionName) (loss_stride n_cols rows n_rows reduction : Nat)
+    (hRows : rows ≤ n_rows)
+    (hStride : if reduction = 0 then n_cols ≤ loss_stride else 0 < loss_stride)
+    (idx : GridIndex ⟨[rows]⟩) (r : RegionName) (o : Nat)
+    (ha : kldivOpsFwdOwn loss_ptr loss_stride n_cols reduction (idx.toPids 0) (r, o)) :
+    o < regionAlloc loss_ptr (n_rows * loss_stride) r := by
+  have hpLt : idx.toPids 0 < n_rows := lt_of_lt_of_le (grid1_pid0_lt idx) hRows
+  have hpS : (idx.toPids 0 + 1) * loss_stride ≤ n_rows * loss_stride := Nat.mul_le_mul_right loss_stride hpLt
+  rw [Nat.add_mul, Nat.one_mul] at hpS
+  by_cases hred : reduction = 0
+  · simp only [kldivOpsFwdOwn, hred, ↓reduceIte] at ha hStride
+    rcases ha with ⟨rfl, col, hcol, rfl⟩
+    simp only [regionAlloc, ↓reduceIte]; omega
+  · simp only [kldivOpsFwdOwn, hred, ↓reduceIte] at ha hStride
+    rcases Prod.mk.inj ha with ⟨rfl, rfl⟩
+    simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `kldiv_ops` forward (`KldivOps.forwardKernel`) covering
 all `log_target : Bool` and `reduction : Nat` modes over any 1D grid `⟨[rows]⟩`.
 When `log_target = false`, the initial state must bind the scalar host parameter `"eps"`. -/
 theorem kldiv_ops_forward_structural
-    (y_ptr gt_ptr loss_ptr : RegionName) (y_stride gt_stride loss_stride n_cols BLOCK_SIZE rows : Nat)
+    (y_ptr gt_ptr loss_ptr : RegionName) (y_stride gt_stride loss_stride n_cols BLOCK_SIZE rows n_rows : Nat)
     (log_target : Bool) (reduction : Nat)
-    (hB : 0 < BLOCK_SIZE)
+    (hB : 0 < BLOCK_SIZE) (hRows : rows ≤ n_rows)
     (hStride : if reduction = 0 then n_cols ≤ loss_stride else 0 < loss_stride)
     (s : BlockState)
     (hEps : log_target = false → ∃ e, s.regs .real [] "eps" = some e) :
@@ -1743,6 +1846,7 @@ theorem kldiv_ops_forward_structural
       ⟨[rows]⟩
       (fun idx => kldivOpsFwdOwn loss_ptr loss_stride n_cols reduction (idx.toPids 0))
       (fun idx => kldivOpsFwdRead y_ptr gt_ptr y_stride gt_stride n_cols (idx.toPids 0))
+      (regionAlloc loss_ptr (n_rows * loss_stride))
       s := by
   let k := (forwardKernel y_ptr gt_ptr loss_ptr y_stride gt_stride loss_stride n_cols BLOCK_SIZE log_target reduction).toAlgKernel
   have hLock : ∀ (st₁ st₂ : BlockState),
@@ -1905,6 +2009,7 @@ theorem kldiv_ops_forward_structural
       exact hLock st₁ st₂ hEps1 hAg
   refine GridStructural.ofProgram (fun idx => hProg s idx rfl)
     (fun st idx F hregs _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (kldiv_ops_forward_foot_inBounds loss_ptr loss_stride n_cols rows n_rows reduction hRows hStride)
   · have hP := hProg st idx hregs
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -2071,17 +2176,31 @@ private theorem kldiv_ops_bwd_loop_lockstep (log_target : Bool)
       rcases h with ⟨hr, col, hcol, ho⟩
       exact Or.inr ⟨hr, col, by omega, ho⟩
 
+/-- Row 2 (`kldiv_ops` backward): every written cell lies in `new_grads_ptr` within `[0, n_rows * new_grads_stride)`. -/
+theorem kldiv_ops_backward_foot_inBounds
+    (new_grads_ptr : RegionName) (new_grads_stride n_cols rows n_rows : Nat)
+    (hRows : rows ≤ n_rows) (hStride : n_cols ≤ new_grads_stride)
+    (idx : GridIndex ⟨[rows]⟩) (r : RegionName) (o : Nat)
+    (ha : kldivOpsBwdOwn new_grads_ptr new_grads_stride n_cols (idx.toPids 0) (r, o)) :
+    o < regionAlloc new_grads_ptr (n_rows * new_grads_stride) r := by
+  have hpLt : idx.toPids 0 < n_rows := lt_of_lt_of_le (grid1_pid0_lt idx) hRows
+  have hpS : (idx.toPids 0 + 1) * new_grads_stride ≤ n_rows * new_grads_stride := Nat.mul_le_mul_right new_grads_stride hpLt
+  rw [Nat.add_mul, Nat.one_mul] at hpS
+  rcases ha with ⟨rfl, col, hcol, rfl⟩
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `kldiv_ops` backward (`KldivOps.backwardKernel`, FP32,
 both `log_target = false` and `log_target = true`) over any 1D grid `⟨[rows]⟩`. -/
 theorem kldiv_ops_backward_structural (log_target : Bool)
-    (target_ptr new_grads_ptr : RegionName) (target_stride new_grads_stride n_cols BLOCK_SIZE rows : Nat)
-    (hB : 0 < BLOCK_SIZE) (hStride : n_cols ≤ new_grads_stride) (s : BlockState) :
+    (target_ptr new_grads_ptr : RegionName) (target_stride new_grads_stride n_cols BLOCK_SIZE rows n_rows : Nat)
+    (hB : 0 < BLOCK_SIZE) (hRows : rows ≤ n_rows) (hStride : n_cols ≤ new_grads_stride) (s : BlockState) :
     let tgt : BackwardTarget := if log_target then .logarithmic .fp32 else .ordinary .fp32
     GridStructural
       (backwardKernel tgt .fp32 target_ptr new_grads_ptr target_stride new_grads_stride n_cols BLOCK_SIZE).toAlgKernel
       ⟨[rows]⟩
       (fun idx => kldivOpsBwdOwn new_grads_ptr new_grads_stride n_cols (idx.toPids 0))
       (fun idx => kldivOpsBwdRead target_ptr target_stride n_cols (idx.toPids 0))
+      (regionAlloc new_grads_ptr (n_rows * new_grads_stride))
       s := by
   intro tgt
   let k := (backwardKernel tgt .fp32 target_ptr new_grads_ptr target_stride new_grads_stride n_cols BLOCK_SIZE).toAlgKernel
@@ -2184,6 +2303,7 @@ theorem kldiv_ops_backward_structural (log_target : Bool)
       exact hLock st₁ st₂ hAg
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (kldiv_ops_backward_foot_inBounds new_grads_ptr new_grads_stride n_cols rows n_rows hRows hStride)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -2552,17 +2672,36 @@ private theorem kldiv_triton_fwd_loop_lockstep
             omega
         exact ⟨hr, b, by omega, ho⟩
 
+/-- Row 3 (`kldiv_triton` forward): every written cell lies in `loss_ptr` within `[0, n_rows * so)`. -/
+theorem kldiv_triton_forward_foot_inBounds
+    (loss_ptr : RegionName) (so N B rows n_rows reduction : Nat)
+    (hRows : rows ≤ n_rows) (hStride : (if reduction = 0 then N else (N + B - 1) / B) ≤ so)
+    (idx : GridIndex ⟨[rows]⟩) (r : RegionName) (o : Nat)
+    (ha : kldivTritonFwdOwn loss_ptr so N B reduction (idx.toPids 0) (r, o)) :
+    o < regionAlloc loss_ptr (n_rows * so) r := by
+  have hpLt : idx.toPids 0 < n_rows := lt_of_lt_of_le (grid1_pid0_lt idx) hRows
+  have hpS : (idx.toPids 0 + 1) * so ≤ n_rows * so := Nat.mul_le_mul_right so hpLt
+  rw [Nat.add_mul, Nat.one_mul] at hpS
+  by_cases hred : reduction = 0
+  · simp only [kldivTritonFwdOwn, hred, ↓reduceIte] at ha hStride
+    rcases ha with ⟨rfl, col, hcol, rfl⟩
+    simp only [regionAlloc, ↓reduceIte]; omega
+  · simp only [kldivTritonFwdOwn, hred, ↓reduceIte] at ha hStride
+    rcases ha with ⟨rfl, blk, hblk, rfl⟩
+    simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `kldiv_triton` forward (`KldivTriton.forwardTemplateKernel`,
 all `logTarget : Bool` and `reduction : Nat`) over any 1D grid `⟨[rows]⟩`. -/
 theorem kldiv_triton_forward_structural
-    (y_ptr gt_ptr loss_ptr : RegionName) (sy st so N B rows : Nat)
+    (y_ptr gt_ptr loss_ptr : RegionName) (sy st so N B rows n_rows : Nat)
     (logTarget : Bool) (reduction : Nat)
-    (hB : 0 < B) (hStride : (if reduction = 0 then N else (N + B - 1) / B) ≤ so) (s : BlockState) :
+    (hB : 0 < B) (hRows : rows ≤ n_rows) (hStride : (if reduction = 0 then N else (N + B - 1) / B) ≤ so) (s : BlockState) :
     GridStructural
       (forwardTemplateKernel y_ptr gt_ptr loss_ptr sy st so N B logTarget reduction).toAlgKernel
       ⟨[rows]⟩
       (fun idx => kldivTritonFwdOwn loss_ptr so N B reduction (idx.toPids 0))
       (fun idx => kldivTritonFwdRead y_ptr gt_ptr sy st N (idx.toPids 0))
+      (regionAlloc loss_ptr (n_rows * so))
       s := by
   let k := (forwardTemplateKernel y_ptr gt_ptr loss_ptr sy st so N B logTarget reduction).toAlgKernel
   have hLock : ∀ (st₁ st₂ : BlockState),
@@ -2669,6 +2808,7 @@ theorem kldiv_triton_forward_structural
       exact hLock st₁ st₂ hAg
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun bs idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (kldiv_triton_forward_foot_inBounds loss_ptr so N B rows n_rows reduction hRows hStride)
   · have hP := hProg bs idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -2853,16 +2993,30 @@ private theorem kldiv_triton_bwd_loop_lockstep
       rcases h with ⟨hr, col, hcol, ho⟩
       exact Or.inr ⟨hr, col, by omega, ho⟩
 
+/-- Row 3 (`kldiv_triton` backward): every written cell lies in `input_ptr` within `[0, n_rows * so)`. -/
+theorem kldiv_triton_backward_foot_inBounds
+    (input_ptr : RegionName) (so N rows n_rows : Nat)
+    (hRows : rows ≤ n_rows) (hStride : N ≤ so)
+    (idx : GridIndex ⟨[rows]⟩) (r : RegionName) (o : Nat)
+    (ha : kldivTritonBwdOwn input_ptr so N (idx.toPids 0) (r, o)) :
+    o < regionAlloc input_ptr (n_rows * so) r := by
+  have hpLt : idx.toPids 0 < n_rows := lt_of_lt_of_le (grid1_pid0_lt idx) hRows
+  have hpS : (idx.toPids 0 + 1) * so ≤ n_rows * so := Nat.mul_le_mul_right so hpLt
+  rw [Nat.add_mul, Nat.one_mul] at hpS
+  rcases ha with ⟨rfl, col, hcol, rfl⟩
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `kldiv_triton` backward (`KldivTriton.backwardTemplateKernel`,
 all `logTarget : Bool`) over any 1D grid `⟨[rows]⟩`. -/
 theorem kldiv_triton_backward_structural
-    (input_ptr target_ptr : RegionName) (so st N B rows : Nat) (logTarget : Bool)
-    (hB : 0 < B) (hStride : N ≤ so) (s : BlockState) :
+    (input_ptr target_ptr : RegionName) (so st N B rows n_rows : Nat) (logTarget : Bool)
+    (hB : 0 < B) (hRows : rows ≤ n_rows) (hStride : N ≤ so) (s : BlockState) :
     GridStructural
       (backwardTemplateKernel input_ptr target_ptr so st N B logTarget).toAlgKernel
       ⟨[rows]⟩
       (fun idx => kldivTritonBwdOwn input_ptr so N (idx.toPids 0))
       (fun idx => kldivTritonBwdRead target_ptr st N (idx.toPids 0))
+      (regionAlloc input_ptr (n_rows * so))
       s := by
   let k := (backwardTemplateKernel input_ptr target_ptr so st N B logTarget).toAlgKernel
   have hLock : ∀ (st₁ st₂ : BlockState),
@@ -2955,6 +3109,7 @@ theorem kldiv_triton_backward_structural
       exact hLock st₁ st₂ hAg
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun bs idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (kldiv_triton_backward_foot_inBounds input_ptr so N rows n_rows hRows hStride)
   · have hP := hProg bs idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -3349,22 +3504,140 @@ private theorem token_softmax_body_lockstep (commuted : Bool) (dtype : FloatDTyp
   · change stepStmts k.body st₁ = some F₁; rw [hSplit, stepStmts.append_some hPre1]; exact hT1
   · change stepStmts k.body st₂ = some F₂; rw [hSplit, stepStmts.append_some hPre2]; exact hT2
 
+/-- Wrapper metadata layout invariant for `token_softmax_{llama,bloom}`: positive token stride,
+non-negative batch start indices, pairwise non-overlapping batch token intervals
+`[start[b], start[b] + seqlen[b])`, and a head stride covering every batch's token extent. -/
+def tokenSoftmaxLayout (B_Start_Loc B_Seqlen : Region .int)
+    (stride_start stride_length stride_prob_h stride_prob_bs batch : Nat)
+    (m : RegionName → Nat → MemCell) : Prop :=
+  0 < stride_prob_bs ∧
+  (∀ b, b < batch → 0 ≤ readIntCell m (Region.cast B_Start_Loc) (b * stride_start)) ∧
+  (∀ b₁ b₂, b₁ < batch → b₂ < batch → b₁ ≠ b₂ →
+    readIntCell m (Region.cast B_Start_Loc) (b₁ * stride_start) +
+      readIntCell m (Region.cast B_Seqlen) (b₁ * stride_length) ≤
+      readIntCell m (Region.cast B_Start_Loc) (b₂ * stride_start) ∨
+    readIntCell m (Region.cast B_Start_Loc) (b₂ * stride_start) +
+      readIntCell m (Region.cast B_Seqlen) (b₂ * stride_length) ≤
+      readIntCell m (Region.cast B_Start_Loc) (b₁ * stride_start)) ∧
+  (∀ b, b < batch →
+    (readIntCell m (Region.cast B_Start_Loc) (b * stride_start) +
+      readIntCell m (Region.cast B_Seqlen) (b * stride_length)) * (stride_prob_bs : Int) ≤
+      (stride_prob_h : Int))
+
+private theorem tokenSoftmaxOwn_disjoint_of_layout
+    (Prob_Out : RegionName) (B_Start_Loc B_Seqlen : Region .int)
+    (stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads : Nat)
+    (m : RegionName → Nat → MemCell)
+    (hLay : tokenSoftmaxLayout B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs batch m) :
+    ∀ i₁ i₂ : GridIndex ⟨[batch, heads]⟩, i₁ ≠ i₂ →
+      WriteFootprint.disjoint
+        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (i₁.toPids 0) (i₁.toPids 1))
+        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (i₂.toPids 0) (i₂.toPids 1)) := by
+  rcases hLay with ⟨hBs, hNN, hSeg, hHeadS⟩
+  intro i₁ i₂ hne ⟨r, o⟩ h₁ h₂
+  rcases h₁ with ⟨_, c₁, _, hlt₁, ho₁⟩
+  rcases h₂ with ⟨_, c₂, _, hlt₂, ho₂⟩
+  have hb₁ : i₁.toPids 0 < batch := grid2_pid0_lt i₁
+  have hb₂ : i₂.toPids 0 < batch := grid2_pid0_lt i₂
+  let st₁ := readIntCell m (Region.cast B_Start_Loc) (i₁.toPids 0 * stride_start)
+  let st₂ := readIntCell m (Region.cast B_Start_Loc) (i₂.toPids 0 * stride_start)
+  let len₁ := readIntCell m (Region.cast B_Seqlen) (i₁.toPids 0 * stride_length)
+  let len₂ := readIntCell m (Region.cast B_Seqlen) (i₂.toPids 0 * stride_length)
+  have hnn₁ : 0 ≤ st₁ := hNN _ hb₁
+  have hnn₂ : 0 ≤ st₂ := hNN _ hb₂
+  have hBsZ : (0 : Int) < (stride_prob_bs : Int) := Int.natCast_pos.mpr hBs
+  have hx₁_ge : (0 : Int) ≤ (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) :=
+    Int.mul_nonneg (by omega) (by omega)
+  have hx₂_ge : (0 : Int) ≤ (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) :=
+    Int.mul_nonneg (by omega) (by omega)
+  have hx₁_lt : (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) < (stride_prob_h : Int) := by
+    have h1 : (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) < (st₁ + len₁) * (stride_prob_bs : Int) :=
+      Int.mul_lt_mul_of_pos_right (by omega) hBsZ
+    have h2 := hHeadS _ hb₁
+    exact lt_of_lt_of_le h1 h2
+  have hx₂_lt : (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) < (stride_prob_h : Int) := by
+    have h1 : (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) < (st₂ + len₂) * (stride_prob_bs : Int) :=
+      Int.mul_lt_mul_of_pos_right (by omega) hBsZ
+    have h2 := hHeadS _ hb₂
+    exact lt_of_lt_of_le h1 h2
+  have ha₁_ge : (0 : Int) ≤ (i₁.toPids 1 : Int) * (stride_prob_h : Int) + (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) :=
+    Int.add_nonneg (Int.mul_nonneg (Int.natCast_nonneg _) (Int.natCast_nonneg _)) hx₁_ge
+  have ha₂_ge : (0 : Int) ≤ (i₂.toPids 1 : Int) * (stride_prob_h : Int) + (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) :=
+    Int.add_nonneg (Int.mul_nonneg (Int.natCast_nonneg _) (Int.natCast_nonneg _)) hx₂_ge
+  have hToNatEq := ho₁.symm.trans ho₂
+  have hIntEq : (i₁.toPids 1 : Int) * (stride_prob_h : Int) + (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) =
+      (i₂.toPids 1 : Int) * (stride_prob_h : Int) + (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) := by
+    have e1 := Int.toNat_of_nonneg ha₁_ge
+    have e2 := Int.toNat_of_nonneg ha₂_ge
+    rw [← e1, ← e2, hToNatEq]
+  have hhEq : i₁.toPids 1 = i₂.toPids 1 := by
+    by_contra hneH
+    rcases Nat.lt_or_gt_of_ne hneH with hlt | hgt
+    · have hle : ((i₁.toPids 1 + 1 : Nat) : Int) * (stride_prob_h : Int) ≤ (i₂.toPids 1 : Int) * (stride_prob_h : Int) :=
+        Int.mul_le_mul_of_nonneg_right (by omega) (Int.natCast_nonneg _)
+      rw [Int.natCast_add, Int.add_mul, Int.natCast_one, Int.one_mul] at hle
+      omega
+    · have hle : ((i₂.toPids 1 + 1 : Nat) : Int) * (stride_prob_h : Int) ≤ (i₁.toPids 1 : Int) * (stride_prob_h : Int) :=
+        Int.mul_le_mul_of_nonneg_right (by omega) (Int.natCast_nonneg _)
+      rw [Int.natCast_add, Int.add_mul, Int.natCast_one, Int.one_mul] at hle
+      omega
+  have hxEq : (st₁ + (c₁ : Int)) * (stride_prob_bs : Int) = (st₂ + (c₂ : Int)) * (stride_prob_bs : Int) := by
+    rw [hhEq] at hIntEq; omega
+  have hTokEq : st₁ + (c₁ : Int) = st₂ + (c₂ : Int) := Int.eq_of_mul_eq_mul_right (by omega) hxEq
+  have hbEq : i₁.toPids 0 = i₂.toPids 0 := by
+    by_contra hneB
+    rcases hSeg _ _ hb₁ hb₂ hneB with h12 | h21 <;> omega
+  exact hne (grid2_ext hbEq hhEq)
+
+/-- Rows 10 & 11 (`token_softmax_{llama,bloom}`): every written cell lies in `Prob_Out`
+within `[0, heads * stride_prob_h)`. -/
+theorem token_softmax_foot_inBounds
+    (Prob_Out : RegionName) (B_Start_Loc B_Seqlen : Region .int)
+    (stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads : Nat)
+    (m : RegionName → Nat → MemCell)
+    (hLay : tokenSoftmaxLayout B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs batch m)
+    (idx : GridIndex ⟨[batch, heads]⟩) (r : RegionName) (o : Nat)
+    (ha : tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc Prob_Out (heads * stride_prob_h) r := by
+  rcases hLay with ⟨hBs, hNN, _, hHeadS⟩
+  rcases ha with ⟨rfl, c, _, hlt, rfl⟩
+  have hb : idx.toPids 0 < batch := grid2_pid0_lt idx
+  have hh : idx.toPids 1 < heads := grid2_pid1_lt idx
+  have hBsZ : (0 : Int) < (stride_prob_bs : Int) := Int.natCast_pos.mpr hBs
+  have hnn : 0 ≤ readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) := hNN _ hb
+  have hxLt : (readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) + (c : Int)) * (stride_prob_bs : Int) < (stride_prob_h : Int) := by
+    have h1 := Int.mul_lt_mul_of_pos_right (by omega : readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) + (c : Int) <
+      readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) + readIntCell m (Region.cast B_Seqlen) (idx.toPids 0 * stride_length)) hBsZ
+    exact lt_of_lt_of_le h1 (hHeadS _ hb)
+  have hhS : ((idx.toPids 1 + 1 : Nat) : Int) * (stride_prob_h : Int) ≤ (heads : Int) * (stride_prob_h : Int) :=
+    Int.mul_le_mul_of_nonneg_right (by omega) (Int.natCast_nonneg _)
+  rw [Int.natCast_add, Int.add_mul, Int.natCast_one, Int.one_mul] at hhS
+  have hTotLt : (idx.toPids 1 : Int) * (stride_prob_h : Int) +
+      (readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) + (c : Int)) * (stride_prob_bs : Int) <
+      ((heads * stride_prob_h : Nat) : Int) := by
+    rw [Int.natCast_mul]; omega
+  have hTotNN : (0 : Int) ≤ (idx.toPids 1 : Int) * (stride_prob_h : Int) +
+      (readIntCell m (Region.cast B_Start_Loc) (idx.toPids 0 * stride_start) + (c : Int)) * (stride_prob_bs : Int) :=
+    Int.add_nonneg (Int.mul_nonneg (Int.natCast_nonneg _) (Int.natCast_nonneg _))
+      (Int.mul_nonneg (by omega) (Int.natCast_nonneg _))
+  simp only [regionAlloc, ↓reduceIte]
+  exact (Int.toNat_lt hTotNN).2 hTotLt
+
 /-- Whole-grid indirect structural theorem for `token_softmax_llama` (`TokenSoftmaxLlama.Strided.sourceKernel`,
-all `FloatDType` profiles) over any 2D grid `⟨[batch, heads]⟩`, given metadata disjointness on `s.mem`. -/
+all `FloatDType` profiles) over any 2D grid `⟨[batch, heads]⟩`, with cross-program disjointness and
+in-bounds writes derived arithmetically from `tokenSoftmaxLayout`. -/
 theorem token_softmax_llama_structural (dtype : FloatDType)
     (Logics : RegionName) (B_Start_Loc B_Seqlen : Region .int) (Prob_Out : RegionName)
     (stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE batch heads : Nat)
     (hB : 0 < BLOCK_SIZE) (s : BlockState)
-    (hDisj : ∀ i₁ i₂ : GridIndex ⟨[batch, heads]⟩, i₁ ≠ i₂ →
-      WriteFootprint.disjoint
-        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE s.mem (i₁.toPids 0) (i₁.toPids 1))
-        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE s.mem (i₂.toPids 0) (i₂.toPids 1))) :
+    (hLay : tokenSoftmaxLayout B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs batch s.mem) :
     GridStructuralIndirect
       (sourceKernel dtype Logics B_Start_Loc B_Seqlen Prob_Out
         stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE).toAlgKernel
       ⟨[batch, heads]⟩
       (fun m idx => tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (idx.toPids 0) (idx.toPids 1))
       (fun idx => tokenSoftmaxRead Logics B_Start_Loc B_Seqlen stride_start stride_length stride_logic_h stride_logic_bs BLOCK_SIZE s.mem (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc Prob_Out (heads * stride_prob_h))
       s := by
   let k := (sourceKernel dtype Logics B_Start_Loc B_Seqlen Prob_Out
     stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE).toAlgKernel
@@ -3389,27 +3662,46 @@ theorem token_softmax_llama_structural (dtype : FloatDType)
     subst hEq
     exact ⟨F₂, hE2, fun r o hOwn => (hOut.mem hOwn).symm⟩
   refine GridStructuralIndirect.ofProgram (fun idx => hProg s idx)
-    (fun st idx F _ _ hE => ?_) hDisj
+    (fun st idx F _ _ hE => ?_)
+    (tokenSoftmaxOwn_disjoint_of_layout Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads s.mem hLay)
+    (token_softmax_foot_inBounds Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads s.mem hLay)
   have hP := hProg st idx
   have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
   rw [hEq]; exact hP.choose_spec.2.1
 
-/-- Whole-grid indirect structural theorem for `token_softmax_bloom` (`TokenSoftmaxBloom.indexCommutedSource`,
-all `FloatDType` profiles) over any 2D grid `⟨[batch, heads]⟩`, given metadata disjointness on `s.mem`. -/
+/-- Whole-grid indirect structural theorem for `token_softmax_bloom` on the shared original
+`_fwd_kernel_token_softmax` (`TokenSoftmaxLlama.Strided.sourceKernel`, whose quoted Python body
+matches `token_softmax_bloom.py:10-32` verbatim, all `FloatDType` profiles). -/
 theorem token_softmax_bloom_structural (dtype : FloatDType)
     (Logics : RegionName) (B_Start_Loc B_Seqlen : Region .int) (Prob_Out : RegionName)
     (stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE batch heads : Nat)
     (hB : 0 < BLOCK_SIZE) (s : BlockState)
-    (hDisj : ∀ i₁ i₂ : GridIndex ⟨[batch, heads]⟩, i₁ ≠ i₂ →
-      WriteFootprint.disjoint
-        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE s.mem (i₁.toPids 0) (i₁.toPids 1))
-        (tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE s.mem (i₂.toPids 0) (i₂.toPids 1))) :
+    (hLay : tokenSoftmaxLayout B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs batch s.mem) :
+    GridStructuralIndirect
+      (sourceKernel dtype Logics B_Start_Loc B_Seqlen Prob_Out
+        stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE).toAlgKernel
+      ⟨[batch, heads]⟩
+      (fun m idx => tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (idx.toPids 0) (idx.toPids 1))
+      (fun idx => tokenSoftmaxRead Logics B_Start_Loc B_Seqlen stride_start stride_length stride_logic_h stride_logic_bs BLOCK_SIZE s.mem (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc Prob_Out (heads * stride_prob_h))
+      s :=
+  token_softmax_llama_structural dtype Logics B_Start_Loc B_Seqlen Prob_Out
+    stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE batch heads hB s hLay
+
+/-- Extra whole-grid indirect structural theorem for `token_softmax_bloom`'s index-commuted
+candidate (`TokenSoftmaxBloom.indexCommutedSource`, all `FloatDType` profiles). -/
+theorem token_softmax_bloom_candidate_structural (dtype : FloatDType)
+    (Logics : RegionName) (B_Start_Loc B_Seqlen : Region .int) (Prob_Out : RegionName)
+    (stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE batch heads : Nat)
+    (hB : 0 < BLOCK_SIZE) (s : BlockState)
+    (hLay : tokenSoftmaxLayout B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs batch s.mem) :
     GridStructuralIndirect
       (indexCommutedSource dtype Logics B_Start_Loc B_Seqlen Prob_Out
         stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE).toAlgKernel
       ⟨[batch, heads]⟩
       (fun m idx => tokenSoftmaxOwn Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE m (idx.toPids 0) (idx.toPids 1))
       (fun idx => tokenSoftmaxRead Logics B_Start_Loc B_Seqlen stride_start stride_length stride_logic_h stride_logic_bs BLOCK_SIZE s.mem (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc Prob_Out (heads * stride_prob_h))
       s := by
   let k := (indexCommutedSource dtype Logics B_Start_Loc B_Seqlen Prob_Out
     stride_start stride_length stride_logic_h stride_logic_bs stride_prob_h stride_prob_bs BLOCK_SIZE).toAlgKernel
@@ -3434,7 +3726,9 @@ theorem token_softmax_bloom_structural (dtype : FloatDType)
     subst hEq
     exact ⟨F₂, hE2, fun r o hOwn => (hOut.mem hOwn).symm⟩
   refine GridStructuralIndirect.ofProgram (fun idx => hProg s idx)
-    (fun st idx F _ _ hE => ?_) hDisj
+    (fun st idx F _ _ hE => ?_)
+    (tokenSoftmaxOwn_disjoint_of_layout Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads s.mem hLay)
+    (token_softmax_foot_inBounds Prob_Out B_Start_Loc B_Seqlen stride_start stride_length stride_prob_h stride_prob_bs BLOCK_SIZE batch heads s.mem hLay)
   have hP := hProg st idx
   have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
   rw [hEq]; exact hP.choose_spec.2.1
@@ -3806,6 +4100,23 @@ private theorem softmax_reducev_loop_lockstep
       rw [stepForRangeIntAux_ge hBne hge, stepForRangeIntAux_ge hBne hge]
       exact ⟨s₁, s₂, es0, acc0, rfl, rfl, rfl, rfl, hAg, hCB, hCH, hOD, hES, hACC⟩
 
+/-- Row 8 (`softmax_reducev`): every written cell lies in `Out` within `[0, batch * stride_obs)`. -/
+theorem softmax_reducev_foot_inBounds
+    (Out : RegionName) (stride_obs stride_oh stride_od BLOCK_DMODEL batch heads : Nat)
+    (hOd : 0 < stride_od) (hCol : BLOCK_DMODEL * stride_od ≤ stride_oh) (hHead : heads * stride_oh ≤ stride_obs)
+    (idx : GridIndex ⟨[batch, heads]⟩) (r : RegionName) (o : Nat)
+    (ha : softmaxReduceVOwn Out stride_obs stride_oh stride_od BLOCK_DMODEL (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc Out (batch * stride_obs) r := by
+  rcases ha with ⟨rfl, d, hd, rfl⟩
+  have hb : idx.toPids 0 < batch := grid2_pid0_lt idx
+  have hh : idx.toPids 1 < heads := grid2_pid1_lt idx
+  have hdS : d * stride_od < stride_oh := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hd hOd) hCol
+  have hhS : (idx.toPids 1 + 1) * stride_oh ≤ heads * stride_oh := Nat.mul_le_mul_right stride_oh hh
+  rw [Nat.add_mul, Nat.one_mul] at hhS
+  have hbS : (idx.toPids 0 + 1) * stride_obs ≤ batch * stride_obs := Nat.mul_le_mul_right stride_obs hb
+  rw [Nat.add_mul, Nat.one_mul] at hbS
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `softmax_reducev` (`SoftmaxReduceVNegInfChecked.FPValue.typedKernel .fp32`,
 which is `SoftmaxReduceVNegInfChecked.FPValue.source`) over any 2D grid `⟨[batch, heads]⟩`. Output footprint
 `softmaxReduceVOwn` is static (unmodified `GridStructural`), while `softmaxReduceVRead` is tight and
@@ -3815,10 +4126,7 @@ theorem softmax_reducev_structural
     (max_input_len stride_logic_h stride_logic_bs stride_vbs stride_vh stride_vd
       stride_obs stride_oh stride_od stride_b_loc_b stride_b_loc_s BLOCK_DMODEL BLOCK_N batch heads : Nat)
     (other_kv_index : Int) (hBN : 0 < BLOCK_N)
-    (hOutDisj : ∀ b₁ h₁ d₁ b₂ h₂ d₂,
-      b₁ < batch → b₂ < batch → h₁ < heads → h₂ < heads → d₁ < BLOCK_DMODEL → d₂ < BLOCK_DMODEL →
-      b₁ * stride_obs + h₁ * stride_oh + d₁ * stride_od = b₂ * stride_obs + h₂ * stride_oh + d₂ * stride_od →
-      b₁ = b₂ ∧ h₁ = h₂)
+    (hOd : 0 < stride_od) (hCol : BLOCK_DMODEL * stride_od ≤ stride_oh) (hHead : heads * stride_oh ≤ stride_obs)
     (s : BlockState) :
     GridStructural
       (typedKernel .fp32 Logics V Out B_Loc B_Start_Loc B_Seqlen
@@ -3829,6 +4137,7 @@ theorem softmax_reducev_structural
       (fun idx => softmaxReduceVRead Logics V B_Loc B_Start_Loc B_Seqlen
         max_input_len stride_logic_h stride_logic_bs stride_vbs stride_vh stride_vd
         stride_b_loc_b stride_b_loc_s BLOCK_DMODEL s.mem (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc Out (batch * stride_obs))
       s := by
   let k := (typedKernel .fp32 Logics V Out B_Loc B_Start_Loc B_Seqlen
     max_input_len stride_logic_h stride_logic_bs stride_vbs stride_vh stride_vd
@@ -4073,11 +4382,12 @@ theorem softmax_reducev_structural
     exact ⟨F₂, hE2, fun r o hOwn => (hOut.mem hOwn).symm⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (softmax_reducev_foot_inBounds Out stride_obs stride_oh stride_od BLOCK_DMODEL batch heads hOd hCol hHead)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
   · rcases h₁ with ⟨_, d1, hd1, ho1⟩; rcases h₂ with ⟨_, d2, hd2, ho2⟩
-    have ⟨hb, hh⟩ := hOutDisj _ _ _ _ _ _ (grid2_pid0_lt i₁) (grid2_pid0_lt i₂)
+    obtain ⟨hb, hh, _⟩ := mixed_radix_3_inj_tail hOd hCol hHead
       (grid2_pid1_lt i₁) (grid2_pid1_lt i₂) hd1 hd2 (ho1.symm.trans ho2)
     exact hne (grid2_ext hb hh)
 
@@ -4456,22 +4766,48 @@ private theorem chunk_cumsum_vector_loop_lockstep (h : Call) (c : Config)
       have hm2 : u12₂.mem = u11₂.mem := rfl
       exact (congrFun (congrFun hm1 r) o).symm.trans ((hW2 r o hnot).trans ((congrFun (congrFun hm2 r) o).symm.trans (hWF2 r o hnot)))
 
+/-- Row 4 (`chunk_cumsum_vector`): every written cell lies in `h.output` within
+`[0, h.B * h.outputStrides.batch)`. -/
+theorem chunk_cumsum_vector_foot_inBounds (h : Call) (G_s G_bh : Nat)
+    (hH : 0 < h.H) (hGbh : G_bh ≤ h.B * h.H)
+    (hSC : 0 < h.outputStrides.channel)
+    (hST : h.S * h.outputStrides.channel ≤ h.outputStrides.time)
+    (hSH : h.T * h.outputStrides.time ≤ h.outputStrides.head)
+    (hSB : h.H * h.outputStrides.head ≤ h.outputStrides.batch)
+    (idx : GridIndex ⟨[G_s, G_bh]⟩) (r : RegionName) (o : Nat)
+    (ha : chunkCumsumVectorOwn h (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc h.output (h.B * h.outputStrides.batch) r := by
+  rcases ha with ⟨rfl, t, l, ht, _, hs, rfl⟩
+  simp only [Strides.address, Strides.base, regionAlloc, ↓reduceIte]
+  have hBhLt : idx.toPids 1 < h.B * h.H := lt_of_lt_of_le (grid2_pid1_lt idx) hGbh
+  have hBLt : idx.toPids 1 / h.H < h.B := (Nat.div_lt_iff_lt_mul hH).2 hBhLt
+  have hHLt : idx.toPids 1 % h.H < h.H := Nat.mod_lt _ hH
+  have hcS : (idx.toPids 0 * BS + l) * h.outputStrides.channel < h.outputStrides.time :=
+    lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hs hSC) hST
+  have htS : (t + 1) * h.outputStrides.time ≤ h.T * h.outputStrides.time := Nat.mul_le_mul_right _ ht
+  rw [Nat.add_mul, Nat.one_mul] at htS
+  have hhS : (idx.toPids 1 % h.H + 1) * h.outputStrides.head ≤ h.H * h.outputStrides.head := Nat.mul_le_mul_right _ hHLt
+  rw [Nat.add_mul, Nat.one_mul] at hhS
+  have hbS : (idx.toPids 1 / h.H + 1) * h.outputStrides.batch ≤ h.B * h.outputStrides.batch := Nat.mul_le_mul_right _ hBLt
+  rw [Nat.add_mul, Nat.one_mul] at hbS
+  omega
+
 /-- Whole-grid structural theorem for `chunk_cumsum_vector` (`ChunkCumsumVector.Kernels.sourceKernel`)
-over any 2D grid `⟨[G_s, G_bh]⟩`, with `0 < h.H`, `0 < c.BT`, and injective output strides. -/
+over any 2D grid `⟨[G_s, G_bh]⟩`, with cross-program disjointness and in-bounds writes derived
+arithmetically from `h.outputStrides`. -/
 theorem chunk_cumsum_vector_structural (h : Call) (c : Config) (G_s G_bh : Nat)
-    (hH : 0 < h.H) (hBT : 0 < c.BT)
-    (hOutDisj : ∀ s₁ bh₁ t₁ l₁ s₂ bh₂ t₂ l₂,
-      s₁ < G_s → s₂ < G_s → bh₁ < G_bh → bh₂ < G_bh →
-      t₁ < h.T → t₂ < h.T → l₁ < BS → l₂ < BS →
-      s₁ * BS + l₁ < h.S → s₂ * BS + l₂ < h.S →
-      h.outputStrides.address h.H bh₁ t₁ (s₁ * BS + l₁) = h.outputStrides.address h.H bh₂ t₂ (s₂ * BS + l₂) →
-      s₁ = s₂ ∧ bh₁ = bh₂)
+    (hH : 0 < h.H) (hBT : 0 < c.BT) (hGbh : G_bh ≤ h.B * h.H)
+    (hSC : 0 < h.outputStrides.channel)
+    (hST : h.S * h.outputStrides.channel ≤ h.outputStrides.time)
+    (hSH : h.T * h.outputStrides.time ≤ h.outputStrides.head)
+    (hSB : h.H * h.outputStrides.head ≤ h.outputStrides.batch)
     (s : BlockState) :
     GridStructural
       (sourceKernel h c).toAlgKernel
       ⟨[G_s, G_bh]⟩
       (fun idx => chunkCumsumVectorOwn h (idx.toPids 0) (idx.toPids 1))
       (fun idx => chunkCumsumVectorRead h (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc h.output (h.B * h.outputStrides.batch))
       s := by
   let k := (sourceKernel h c).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_s, G_bh]⟩),
@@ -4644,14 +4980,21 @@ theorem chunk_cumsum_vector_structural (h : Call) (c : Config) (G_s G_bh : Nat)
     exact Or.inr ⟨hr, t, l, Nat.lt_of_lt_of_le ht (nat_le_cdiv_mul h.T c.BT hBT), ht, hl, hs, haddr⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (chunk_cumsum_vector_foot_inBounds h G_s G_bh hH hGbh hSC hST hSH hSB)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
   · rcases h₁ with ⟨_, t1, l1, ht1, hl1, hs1, ho1⟩
     rcases h₂ with ⟨_, t2, l2, ht2, hl2, hs2, ho2⟩
-    have ⟨hsEq, hbhEq⟩ := hOutDisj _ _ _ _ _ _ _ _
-      (grid2_pid0_lt i₁) (grid2_pid0_lt i₂) (grid2_pid1_lt i₁) (grid2_pid1_lt i₂)
-      ht1 ht2 hl1 hl2 hs1 hs2 (ho1.symm.trans ho2)
+    have hEq := ho1.symm.trans ho2
+    simp only [Strides.address, Strides.base] at hEq
+    obtain ⟨hbDiv, hbMod, _, hCol⟩ := mixed_radix_4_inj_tail hSC hST hSH hSB
+      (Nat.mod_lt _ hH) (Nat.mod_lt _ hH) ht1 ht2 hs1 hs2 hEq
+    have hbhEq : i₁.toPids 1 = i₂.toPids 1 := by
+      have d1 := Nat.div_add_mod (i₁.toPids 1) h.H
+      have d2 := Nat.div_add_mod (i₂.toPids 1) h.H
+      rw [← d1, ← d2, hbDiv, hbMod]
+    have hsEq : i₁.toPids 0 = i₂.toPids 0 := (block_offset_inj hl1 hl2 hCol).1
     exact hne (grid2_ext hsEq hbhEq)
 
 end ChunkCumsumVectorRow
@@ -5063,16 +5406,32 @@ private theorem reversed_cumsum_loop_lockstep (h : Call) (c : Config)
       have hm2 : u17₂.mem = u16₂.mem := rfl
       exact (congrFun (congrFun hm1 r) o).symm.trans ((hW2 r o hnot).trans ((congrFun (congrFun hm2 r) o).symm.trans (hWF2 r o hnot)))
 
+/-- Row 6 (`reversed_cumsum`): every written cell lies in `h.output` within
+`[0, h.B * h.H * (h.T * h.S))`. -/
+theorem reversed_cumsum_foot_inBounds (h : Call) (G_s G_bh : Nat)
+    (hGbh : G_bh ≤ h.B * h.H)
+    (idx : GridIndex ⟨[G_s, G_bh]⟩) (r : RegionName) (o : Nat)
+    (ha : reversedCumsumOwn h (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc h.output (h.B * h.H * (h.T * h.S)) r := by
+  rcases ha with ⟨rfl, t, l, ht, _, hs, rfl⟩
+  have hBhLt : idx.toPids 1 < h.B * h.H := lt_of_lt_of_le (grid2_pid1_lt idx) hGbh
+  have htS : (t + 1) * h.S ≤ h.T * h.S := Nat.mul_le_mul_right h.S ht
+  rw [Nat.add_mul, Nat.one_mul] at htS
+  have hBhS : (idx.toPids 1 + 1) * (h.T * h.S) ≤ (h.B * h.H) * (h.T * h.S) := Nat.mul_le_mul_right _ hBhLt
+  rw [Nat.add_mul, Nat.one_mul] at hBhS
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Whole-grid structural theorem for `reversed_cumsum` (`ReversedCumsum.Kernels.sourceKernel`)
 over any 2D grid `⟨[G_s, G_bh]⟩` with `0 < c.BT`. Contiguous layout gives unconditional
 cross-program write disjointness without extra stride hypotheses. -/
 theorem reversed_cumsum_structural (h : Call) (c : Config) (G_s G_bh : Nat)
-    (hBT : 0 < c.BT) (s : BlockState) :
+    (hBT : 0 < c.BT) (hGbh : G_bh ≤ h.B * h.H) (s : BlockState) :
     GridStructural
       (sourceKernel h c).toAlgKernel
       ⟨[G_s, G_bh]⟩
       (fun idx => reversedCumsumOwn h (idx.toPids 0) (idx.toPids 1))
       (fun idx => reversedCumsumRead h (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc h.output (h.B * h.H * (h.T * h.S)))
       s := by
   let k := (sourceKernel h c).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_s, G_bh]⟩),
@@ -5188,6 +5547,7 @@ theorem reversed_cumsum_structural (h : Call) (c : Config) (G_s G_bh : Nat)
       agreeOn_mono hAgF fun r o ho => Or.inr ho⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (reversed_cumsum_foot_inBounds h G_s G_bh hGbh)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -5596,13 +5956,41 @@ private theorem decay_forward_loop_lockstep (gate : Storage) (g g_o : RegionName
       fun r o hnot => (hW2 r o hnot).trans (hRW2 r o hnot), hAgF⟩
 
 /-- Full structural `GridStructural` theorem for `decay_cumsum` `forwardKernel` (all `Storage` profiles). -/
+private theorem decay_offset_inBounds {s_qk_h B H T BT BK DK G_k G_c G_bh : Nat}
+    (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h)
+    (idx : GridIndex ⟨[G_k, G_c, G_bh]⟩) {t l : Nat} (ht : t < BT) (hk : idx.toPids 0 * BK + l < DK) :
+    idx.toPids 2 * s_qk_h + (idx.toPids 1 * BT + t) * DK + (idx.toPids 0 * BK + l) < B * H * s_qk_h := by
+  have hBhLt : idx.toPids 2 < B * H := lt_of_lt_of_le (grid3_pid2_lt idx) hGbh
+  have hicLt : idx.toPids 1 < G_c := grid3_pid1_lt idx
+  have hRowLt : idx.toPids 1 * BT + t < T := by
+    have h1 : (idx.toPids 1 + 1) * BT ≤ G_c * BT := Nat.mul_le_mul_right BT hicLt
+    rw [Nat.add_mul, Nat.one_mul] at h1; omega
+  have hRowS : (idx.toPids 1 * BT + t + 1) * DK ≤ T * DK := Nat.mul_le_mul_right DK hRowLt
+  rw [Nat.add_mul, Nat.one_mul] at hRowS
+  have hBhS : (idx.toPids 2 + 1) * s_qk_h ≤ (B * H) * s_qk_h := Nat.mul_le_mul_right s_qk_h hBhLt
+  rw [Nat.add_mul, Nat.one_mul] at hBhS
+  omega
+
+/-- Row 5 (`decay_cumsum` forward): every written cell lies in `g_o` within `[0, B * H * s_qk_h)`. -/
+theorem decay_cumsum_forward_foot_inBounds (g_o : RegionName)
+    (s_qk_h B H T BT BK DK G_k G_c G_bh : Nat)
+    (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h)
+    (idx : GridIndex ⟨[G_k, G_c, G_bh]⟩) (r : RegionName) (o : Nat)
+    (ha : decayForwardOwn g_o s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2) (r, o)) :
+    o < regionAlloc g_o (B * H * s_qk_h) r := by
+  rcases ha with ⟨rfl, t, l, ht, _, hk, rfl⟩
+  simp only [regionAlloc, ↓reduceIte]
+  exact decay_offset_inBounds hGbh hGc hTStride idx ht hk
+
 theorem decay_cumsum_forward_structural (gate : Storage) (g g_o : RegionName)
     (s_qk_h s_qk_t s_qk_d B H T BT BK DK : Nat) (scale : ℝ) (G_k G_c G_bh : Nat)
-    (hHeadStride : G_c * BT * DK ≤ s_qk_h) (s : BlockState) :
+    (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h) (s : BlockState) :
     GridStructural (forwardKernel gate g g_o s_qk_h s_qk_t s_qk_d B H T BT BK DK scale).toAlgKernel
       ⟨[G_k, G_c, G_bh]⟩
       (fun idx => decayForwardOwn g_o s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
-      (fun idx => decayForwardRead g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2)) s := by
+      (fun idx => decayForwardRead g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
+      (regionAlloc g_o (B * H * s_qk_h)) s := by
+  have hHeadStride : G_c * BT * DK ≤ s_qk_h := le_trans (Nat.mul_le_mul_right DK hGc) hTStride
   have hPreEq : (forwardKernel gate g g_o s_qk_h s_qk_t s_qk_d B H T BT BK DK scale).toAlgKernel.body.take 7 =
       [ .assign .int [] "i_k" (.castNatToInt (.programId 0))
       , .assign .int [] "i_c" (.castNatToInt (.programId 1))
@@ -5740,6 +6128,7 @@ theorem decay_cumsum_forward_structural (gate : Storage) (g g_o : RegionName)
       hW1, hW2, agreeOn_mono hAgF fun r o ho => Or.inr ho⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (decay_cumsum_forward_foot_inBounds g_o s_qk_h B H T BT BK DK G_k G_c G_bh hGbh hGc hTStride)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -6017,14 +6406,27 @@ private theorem decay_prepare_loop_lockstep (source gate : Storage) (q k g qg kg
       fun r o hnot => (hWK1 r o hnot).trans ((hWQ1 r o hnot).trans (hRW1 r o hnot)),
       fun r o hnot => (hWK2 r o hnot).trans ((hWQ2 r o hnot).trans (hRW2 r o hnot)), hAgF⟩
 
+/-- Row 5 (`decay_cumsum` prepare): every written cell lies in `qg` or `kg` within `[0, B * H * s_qk_h)`. -/
+theorem decay_cumsum_prepare_foot_inBounds (qg kg : RegionName)
+    (s_qk_h B H T BT BK DK G_k G_c G_bh : Nat)
+    (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h)
+    (idx : GridIndex ⟨[G_k, G_c, G_bh]⟩) (r : RegionName) (o : Nat)
+    (ha : decayPrepareOwn qg kg s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2) (r, o)) :
+    o < regionAlloc2 qg kg (B * H * s_qk_h) r := by
+  rcases ha with ⟨hr, t, l, ht, _, hk, rfl⟩
+  simp only [regionAlloc2, hr, ↓reduceIte]
+  exact decay_offset_inBounds hGbh hGc hTStride idx ht hk
+
 /-- Full structural `GridStructural` theorem for `decay_cumsum` `prepareKernel` (all `(source, gate)` profiles). -/
 theorem decay_cumsum_prepare_structural (source gate : Storage) (q k g qg kg : RegionName)
     (s_qk_h s_qk_t s_qk_d B H T BT BK DK : Nat) (scale : ℝ) (G_k G_c G_bh : Nat)
-    (hBT : 0 < BT) (hHeadStride : G_c * BT * DK ≤ s_qk_h) (s : BlockState) :
+    (hBT : 0 < BT) (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h) (s : BlockState) :
     GridStructural (prepareKernel source gate q k g qg kg s_qk_h s_qk_t s_qk_d B H T BT BK DK scale).toAlgKernel
       ⟨[G_k, G_c, G_bh]⟩
       (fun idx => decayPrepareOwn qg kg s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
-      (fun idx => decayPrepareRead q k g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2)) s := by
+      (fun idx => decayPrepareRead q k g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
+      (regionAlloc2 qg kg (B * H * s_qk_h)) s := by
+  have hHeadStride : G_c * BT * DK ≤ s_qk_h := le_trans (Nat.mul_le_mul_right DK hGc) hTStride
   let ptrInit (reg : RegionName) : Op .ptr [BK] :=
     .ptrAdd Broadcast.scalarL (.ptrBase reg)
       (.castIntToNat (.add .int Broadcast.scalarL
@@ -6201,6 +6603,7 @@ theorem decay_cumsum_prepare_structural (source gate : Storage) (q k g qg kg : R
       hW1, hW2, agreeOn_mono hAgF fun r o ho => Or.inr ho⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (decay_cumsum_prepare_foot_inBounds qg kg s_qk_h B H T BT BK DK G_k G_c G_bh hGbh hGc hTStride)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -6757,15 +7160,29 @@ private theorem decay_backward_loop_lockstep (source gate : Storage)
       fun r o hnot => (congrFun (congrFun hMem8_2.symm r) o).trans
         ((hWDq2 r o hnot).trans ((hWDk2 r o hnot).trans ((hWDg2 r o hnot).trans (hRW2 r o hnot)))), hAgF⟩
 
+/-- Row 5 (`decay_cumsum` backward): every written cell lies in `dq_inter`, `dk_inter`, or `dg`
+within `[0, B * H * s_qk_h)`. -/
+theorem decay_cumsum_backward_foot_inBounds (dq_inter dk_inter dg : RegionName)
+    (s_qk_h B H T BT BK DK G_k G_c G_bh : Nat)
+    (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h)
+    (idx : GridIndex ⟨[G_k, G_c, G_bh]⟩) (r : RegionName) (o : Nat)
+    (ha : decayBackwardOwn dq_inter dk_inter dg s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2) (r, o)) :
+    o < regionAlloc3 dq_inter dk_inter dg (B * H * s_qk_h) r := by
+  rcases ha with ⟨hr, t, l, ht, _, hk, rfl⟩
+  simp only [regionAlloc3, hr, ↓reduceIte]
+  exact decay_offset_inBounds hGbh hGc hTStride idx ht hk
+
 /-- Full structural `GridStructural` theorem for `decay_cumsum` `backwardKernel` (all `(source, gate)` profiles). -/
 theorem decay_cumsum_backward_structural (source gate : Storage)
     (dq_inner dq_inter dk_inner dk_inter q k g dg : RegionName)
     (s_qk_h s_qk_t s_qk_d B H T BT BK DK : Nat) (scale : ℝ) (G_k G_c G_bh : Nat)
-    (hBT : 0 < BT) (hHeadStride : G_c * BT * DK ≤ s_qk_h) (s : BlockState) :
+    (hBT : 0 < BT) (hGbh : G_bh ≤ B * H) (hGc : G_c * BT ≤ T) (hTStride : T * DK ≤ s_qk_h) (s : BlockState) :
     GridStructural (backwardKernel source gate dq_inner dq_inter dk_inner dk_inter q k g dg s_qk_h s_qk_t s_qk_d B H T BT BK DK scale).toAlgKernel
       ⟨[G_k, G_c, G_bh]⟩
       (fun idx => decayBackwardOwn dq_inter dk_inter dg s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
-      (fun idx => decayBackwardRead dq_inner dq_inter dk_inner dk_inter q k g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2)) s := by
+      (fun idx => decayBackwardRead dq_inner dq_inter dk_inner dk_inter q k g s_qk_h BT BK DK (idx.toPids 0) (idx.toPids 1) (idx.toPids 2))
+      (regionAlloc3 dq_inter dk_inter dg (B * H * s_qk_h)) s := by
+  have hHeadStride : G_c * BT * DK ≤ s_qk_h := le_trans (Nat.mul_le_mul_right DK hGc) hTStride
   let ptrInit (reg : RegionName) : Op .ptr [BK] :=
     .ptrAdd Broadcast.scalarL (.ptrBase reg)
       (.castIntToNat (.add .int Broadcast.scalarR
@@ -6945,6 +7362,7 @@ theorem decay_cumsum_backward_structural (source gate : Storage)
       hW1, hW2, agreeOn_mono hAgF fun r o ho => Or.inr ho⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (decay_cumsum_backward_foot_inBounds dq_inter dk_inter dg s_qk_h B H T BT BK DK G_k G_c G_bh hGbh hGc hTStride)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -7624,13 +8042,36 @@ private theorem fg_fwd_noninner_loop2_lockstep (output_ptr input_ptr : RegionNam
 
 /-- Full structural `GridStructural` theorem for `softmax_flaggems` `forward_noninner`
 (both `ONE_TILE_PER_CTA = true` and `false`). -/
+private theorem fg_noninner_offset_inBounds {M N K TILE_K G_m G_k : Nat}
+    (hGm : G_m ≤ M) (idx : GridIndex ⟨[G_m, G_k]⟩) {n l : Nat} (hn : n < N) (hk : idx.toPids 1 * TILE_K + l < K) :
+    idx.toPids 0 * N * K + n * K + (idx.toPids 1 * TILE_K + l) < M * N * K := by
+  have hmLt : idx.toPids 0 < M := lt_of_lt_of_le (grid2_pid0_lt idx) hGm
+  have hnS : (n + 1) * K ≤ N * K := Nat.mul_le_mul_right K hn
+  rw [Nat.add_mul, Nat.one_mul] at hnS
+  have hmS : (idx.toPids 0 + 1) * (N * K) ≤ M * (N * K) := Nat.mul_le_mul_right (N * K) hmLt
+  rw [Nat.add_mul, Nat.one_mul] at hmS
+  rw [Nat.mul_assoc M N K, Nat.mul_assoc (idx.toPids 0) N K]
+  omega
+
+/-- Row 7 (`softmax_flaggems` forward noninner): every written cell lies in `output_ptr` within `[0, M * N * K)`. -/
+theorem softmax_flaggems_forward_noninner_foot_inBounds
+    (output_ptr : RegionName) (M N K TILE_N TILE_K : Nat) (ONE_TILE_PER_CTA : Bool) (G_m G_k : Nat)
+    (hGm : G_m ≤ M) (idx : GridIndex ⟨[G_m, G_k]⟩) (r : RegionName) (o : Nat)
+    (ha : fgFwdNoninnerOwn output_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc output_ptr (M * N * K) r := by
+  rcases ha with ⟨rfl, n, l, hn, _, hk, rfl⟩
+  have hn' : n < N := by cases ONE_TILE_PER_CTA; exact hn; exact lt_of_lt_of_le hn (Nat.min_le_right _ _)
+  simp only [regionAlloc, ↓reduceIte]
+  exact fg_noninner_offset_inBounds hGm idx hn' hk
+
 theorem softmax_flaggems_forward_noninner_structural
     (output_ptr input_ptr : RegionName) (M N K TILE_N TILE_K : Nat) (ONE_TILE_PER_CTA : Bool)
-    (G_m G_k : Nat) (hTN : 0 < TILE_N) (s : BlockState) :
+    (G_m G_k : Nat) (hTN : 0 < TILE_N) (hGm : G_m ≤ M) (s : BlockState) :
     GridStructural (forward_noninner output_ptr input_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA).toAlgKernel
       ⟨[G_m, G_k]⟩
       (fun idx => fgFwdNoninnerOwn output_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1))
-      (fun idx => fgFwdNoninnerRead input_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1)) s := by
+      (fun idx => fgFwdNoninnerRead input_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc output_ptr (M * N * K)) s := by
   let kn := (forward_noninner output_ptr input_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_m, G_k]⟩),
       ProgramStructural kn
@@ -7973,6 +8414,7 @@ theorem softmax_flaggems_forward_noninner_structural
         agreeOn_mono hAgF fun r o ho => Or.inr ho⟩
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (softmax_flaggems_forward_noninner_foot_inBounds output_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA G_m G_k hGm)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -8335,15 +8777,29 @@ private theorem fg_fwd_inner_loop4_lockstep (output_ptr input_ptr : RegionName)
       fun r o hnot => (hW1 r o hnot).trans (hRW1 r o hnot),
       fun r o hnot => (hW2 r o hnot).trans (hRW2 r o hnot), hAgF⟩
 
+/-- Row 7 (`softmax_flaggems` forward inner): every written cell lies in `output_ptr` within `[0, M * N)`. -/
+theorem softmax_flaggems_forward_inner_foot_inBounds
+    (output_ptr : RegionName) (M N TILE_N : Nat) (ONE_TILE_PER_CTA : Bool) (G_m : Nat)
+    (hGm : G_m ≤ M) (idx : GridIndex ⟨[G_m]⟩) (r : RegionName) (o : Nat)
+    (ha : fgFwdInnerOwn output_ptr N TILE_N ONE_TILE_PER_CTA (idx.toPids 0) (r, o)) :
+    o < regionAlloc output_ptr (M * N) r := by
+  rcases ha with ⟨rfl, n, hn, rfl⟩
+  have hn' : n < N := by cases ONE_TILE_PER_CTA; exact hn; exact lt_of_lt_of_le hn (Nat.min_le_right _ _)
+  have hmLt : idx.toPids 0 < M := lt_of_lt_of_le (grid1_pid0_lt idx) hGm
+  have hmS : (idx.toPids 0 + 1) * N ≤ M * N := Nat.mul_le_mul_right N hmLt
+  rw [Nat.add_mul, Nat.one_mul] at hmS
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Full structural `GridStructural` theorem for `softmax_flaggems` `forward_inner`
 (both `ONE_TILE_PER_CTA = true` and `false`). -/
 theorem softmax_flaggems_forward_inner_structural
     (output_ptr input_ptr : RegionName) (M N TILE_N : Nat) (ONE_TILE_PER_CTA : Bool)
-    (G_m : Nat) (hTN : 0 < TILE_N) (hN : ONE_TILE_PER_CTA = false → 0 < N) (s : BlockState) :
+    (G_m : Nat) (hTN : 0 < TILE_N) (hN : ONE_TILE_PER_CTA = false → 0 < N) (hGm : G_m ≤ M) (s : BlockState) :
     GridStructural (forward_inner output_ptr input_ptr M N TILE_N ONE_TILE_PER_CTA).toAlgKernel
       ⟨[G_m]⟩
       (fun idx => fgFwdInnerOwn output_ptr N TILE_N ONE_TILE_PER_CTA (idx.toPids 0))
-      (fun idx => fgFwdInnerRead input_ptr N TILE_N ONE_TILE_PER_CTA (idx.toPids 0)) s := by
+      (fun idx => fgFwdInnerRead input_ptr N TILE_N ONE_TILE_PER_CTA (idx.toPids 0))
+      (regionAlloc output_ptr (M * N)) s := by
   let kn := (forward_inner output_ptr input_ptr M N TILE_N ONE_TILE_PER_CTA).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_m]⟩),
       ProgramStructural kn
@@ -8900,6 +9356,7 @@ theorem softmax_flaggems_forward_inner_structural
         exact h2.trans (hL4W2 r o hnot)
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (softmax_flaggems_forward_inner_foot_inBounds output_ptr M N TILE_N ONE_TILE_PER_CTA G_m hGm)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -9370,15 +9827,27 @@ private theorem fg_bwd_noninner_loop2_lockstep (out_ptr out_grad_ptr in_grad_ptr
       fun r o hnot => (hW1 r o hnot).trans (hRW1 r o hnot),
       fun r o hnot => (hW2 r o hnot).trans (hRW2 r o hnot), hAgF⟩
 
+/-- Row 7 (`softmax_flaggems` backward noninner): every written cell lies in `in_grad_ptr` within `[0, M * N * K)`. -/
+theorem softmax_flaggems_backward_noninner_foot_inBounds
+    (in_grad_ptr : RegionName) (M N K TILE_N TILE_K : Nat) (ONE_TILE_PER_CTA : Bool) (G_m G_k : Nat)
+    (hGm : G_m ≤ M) (idx : GridIndex ⟨[G_m, G_k]⟩) (r : RegionName) (o : Nat)
+    (ha : fgBwdNoninnerOwn in_grad_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1) (r, o)) :
+    o < regionAlloc in_grad_ptr (M * N * K) r := by
+  rcases ha with ⟨rfl, n, l, hn, _, hk, rfl⟩
+  have hn' : n < N := by cases ONE_TILE_PER_CTA; exact hn; exact lt_of_lt_of_le hn (Nat.min_le_right _ _)
+  simp only [regionAlloc, ↓reduceIte]
+  exact fg_noninner_offset_inBounds hGm idx hn' hk
+
 /-- Full structural `GridStructural` theorem for `softmax_flaggems` `backward_noninner`
 (both `ONE_TILE_PER_CTA = true` and `false`). -/
 theorem softmax_flaggems_backward_noninner_structural
     (out_ptr out_grad_ptr in_grad_ptr : RegionName) (M N K TILE_N TILE_K : Nat) (ONE_TILE_PER_CTA : Bool)
-    (G_m G_k : Nat) (hTN : ONE_TILE_PER_CTA = false → 0 < TILE_N) (s : BlockState) :
+    (G_m G_k : Nat) (hTN : ONE_TILE_PER_CTA = false → 0 < TILE_N) (hGm : G_m ≤ M) (s : BlockState) :
     GridStructural (backward_noninner out_ptr out_grad_ptr in_grad_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA).toAlgKernel
       ⟨[G_m, G_k]⟩
       (fun idx => fgBwdNoninnerOwn in_grad_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1))
-      (fun idx => fgBwdNoninnerRead out_ptr out_grad_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1)) s := by
+      (fun idx => fgBwdNoninnerRead out_ptr out_grad_ptr N K TILE_N TILE_K ONE_TILE_PER_CTA (idx.toPids 0) (idx.toPids 1))
+      (regionAlloc in_grad_ptr (M * N * K)) s := by
   let kn := (backward_noninner out_ptr out_grad_ptr in_grad_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_m, G_k]⟩),
       ProgramStructural kn
@@ -9734,6 +10203,7 @@ theorem softmax_flaggems_backward_noninner_structural
         rw [← this]; exact hW2 r o hnot
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (softmax_flaggems_backward_noninner_foot_inBounds in_grad_ptr M N K TILE_N TILE_K ONE_TILE_PER_CTA G_m G_k hGm)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -10178,6 +10648,18 @@ private theorem fg_bwd_inner_loop2_lockstep (out_ptr out_grad_ptr in_grad_ptr : 
       fun r o hnot => (hW1 r o hnot).trans (hRW1 r o hnot),
       fun r o hnot => (hW2 r o hnot).trans (hRW2 r o hnot), hAgF⟩
 
+/-- Row 7 (`softmax_flaggems` backward inner): every written cell lies in `in_grad_ptr` within `[0, M * N)`. -/
+theorem softmax_flaggems_backward_inner_foot_inBounds
+    (in_grad_ptr : RegionName) (M N TILE_M TILE_N : Nat) (ONE_TILE_PER_CTA : Bool) (G_m : Nat)
+    (idx : GridIndex ⟨[G_m]⟩) (r : RegionName) (o : Nat)
+    (ha : fgBwdInnerOwn in_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA (idx.toPids 0) (r, o)) :
+    o < regionAlloc in_grad_ptr (M * N) r := by
+  rcases ha with ⟨rfl, i, n, _, hm, hn, rfl⟩
+  have hn' : n < N := by cases ONE_TILE_PER_CTA; exact hn; exact lt_of_lt_of_le hn (Nat.min_le_right _ _)
+  have hmS : (idx.toPids 0 * TILE_M + i + 1) * N ≤ M * N := Nat.mul_le_mul_right N hm
+  rw [Nat.add_mul, Nat.one_mul] at hmS
+  simp only [regionAlloc, ↓reduceIte]; omega
+
 /-- Full structural `GridStructural` theorem for `softmax_flaggems` `backward_inner`
 (both `ONE_TILE_PER_CTA = true` and `false`). -/
 theorem softmax_flaggems_backward_inner_structural
@@ -10186,7 +10668,8 @@ theorem softmax_flaggems_backward_inner_structural
     GridStructural (backward_inner out_ptr out_grad_ptr in_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA).toAlgKernel
       ⟨[G_m]⟩
       (fun idx => fgBwdInnerOwn in_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA (idx.toPids 0))
-      (fun idx => fgBwdInnerRead out_ptr out_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA (idx.toPids 0)) s := by
+      (fun idx => fgBwdInnerRead out_ptr out_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA (idx.toPids 0))
+      (regionAlloc in_grad_ptr (M * N)) s := by
   let kn := (backward_inner out_ptr out_grad_ptr in_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA).toAlgKernel
   have hProg : ∀ (st : BlockState) (idx : GridIndex ⟨[G_m]⟩),
       ProgramStructural kn
@@ -10531,6 +11014,7 @@ theorem softmax_flaggems_backward_inner_structural
         rw [← this]; exact hW2 r o hnot
   refine GridStructural.ofProgram (fun idx => hProg s idx)
     (fun st idx F _ _ hE => ?_) (fun i₁ i₂ hne ⟨r, o⟩ h₁ h₂ => ?_)
+    (softmax_flaggems_backward_inner_foot_inBounds in_grad_ptr M N TILE_M TILE_N ONE_TILE_PER_CTA G_m)
   · have hP := hProg st idx
     have hEq : F = hP.choose := Option.some.inj (hE.symm.trans hP.choose_spec.1)
     rw [hEq]; exact hP.choose_spec.2.1
@@ -10586,10 +11070,10 @@ theorem witness_kldiv_triton_merged_read_locality :
       Kernel.GridLaunchedOrdinary kn ⟨[2]⟩ { witnessInitState with mem := mMut } F₂ →
       F₂.mem "loss" 0 = F₁.mem "loss" 0 ∧ F₂.mem "loss" 2 = F₁.mem "loss" 2) := by
   intro kn mMut
-  have hs₁ := kldiv_triton_forward_structural "y" "gt" "loss" 4 4 4 3 4 2 false 0
-    (by decide) (by decide) witnessInitState
-  have hs₂ := kldiv_triton_forward_structural "y" "gt" "loss" 4 4 4 3 4 2 false 0
-    (by decide) (by decide) { witnessInitState with mem := mMut }
+  have hs₁ := kldiv_triton_forward_structural "y" "gt" "loss" 4 4 4 3 4 2 2 false 0
+    (by decide) (by decide) (by decide) witnessInitState
+  have hs₂ := kldiv_triton_forward_structural "y" "gt" "loss" 4 4 4 3 4 2 2 false 0
+    (by decide) (by decide) (by decide) { witnessInitState with mem := mMut }
   refine ⟨hs₁.launch_exists, hs₂.launch_exists, fun F₁ F₂ hL₁ hL₂ => ?_⟩
   let idx0 : GridIndex ⟨[2]⟩ := fun ax =>
     ⟨0, by cases ax with | mk v hv => cases v with | zero => simp [Grid.dim] | succ _ => simp [Grid.rank] at hv⟩
@@ -10627,7 +11111,7 @@ theorem witness_decay_cumsum_launch_and_frame :
       F.mem "g_o" 10 = witnessInitState.mem "g_o" 10 ∧
       F.mem "g" 0 = witnessInitState.mem "g" 0 := by
   have hs := decay_cumsum_forward_structural .fp32 "g" "g_o" 16 5 1 1 1 2 2 4 5 1.0 2 1 1
-    (by decide) witnessInitState
+    (by decide) (by decide) (by decide) witnessInitState
   obtain ⟨F, ⟨hLaunch⟩⟩ := hs.launch_exists
   refine ⟨F, ⟨hLaunch⟩, ?_, ?_⟩
   · exact hs.frame F hLaunch "g_o" 10 (fun idx ⟨_, t, l, ht, hl, hk, ho⟩ => by
@@ -10657,9 +11141,9 @@ theorem witness_softmax_flaggems_merged_read_locality :
       F₂.mem "out" 0 = F₁.mem "out" 0 ∧ F₂.mem "out" 5 = F₁.mem "out" 5) := by
   intro kn mMut
   have hs₁ := softmax_flaggems_forward_inner_structural "out" "inp" 2 6 4 false 2
-    (by decide) (fun _ => by decide) witnessInitState
+    (by decide) (fun _ => by decide) (by decide) witnessInitState
   have hs₂ := softmax_flaggems_forward_inner_structural "out" "inp" 2 6 4 false 2
-    (by decide) (fun _ => by decide) { witnessInitState with mem := mMut }
+    (by decide) (fun _ => by decide) (by decide) { witnessInitState with mem := mMut }
   obtain ⟨F₀, ⟨hL₀⟩⟩ := hs₁.launch_exists
   refine ⟨⟨F₀, ⟨hL₀⟩, ?_⟩, hs₂.launch_exists, fun F₁ F₂ hL₁ hL₂ => ?_⟩
   · exact hs₁.frame F₀ hL₀ "out" 12 (fun idx ⟨_, n, hn, ho⟩ => by
@@ -10701,7 +11185,7 @@ theorem witness_softmax_reducev_launch_and_frame :
       F.mem "B_Seqlen" 0 = witnessInitState.mem "B_Seqlen" 0 := by
   have hs := softmax_reducev_structural "Logics" "V" "Out" "B_Loc" "B_Start_Loc" "B_Seqlen"
     4 4 1 16 4 1 8 4 1 4 1 4 2 2 2 0 (by decide)
-    (fun b₁ h₁ d₁ b₂ h₂ d₂ hb₁ hb₂ hh₁ hh₂ hd₁ hd₂ heq => by omega) witnessInitState
+    (by decide) (by decide) (by decide) witnessInitState
   obtain ⟨F, ⟨hLaunch⟩⟩ := hs.launch_exists
   refine ⟨F, ⟨hLaunch⟩, ?_, ?_, ?_⟩
   · exact hs.frame F hLaunch "Out" 16 (fun idx ⟨_, d, hd, ho⟩ => by
@@ -10712,6 +11196,84 @@ theorem witness_softmax_reducev_launch_and_frame :
       omega)
   · exact hs.frame F hLaunch "Logics" 0 (fun _ ⟨hr, _⟩ => absurd hr (by decide))
   · exact hs.frame F hLaunch "B_Seqlen" 0 (fun _ ⟨hr, _⟩ => absurd hr (by decide))
+
+
+/-- Zero-binder concrete witness for `token_softmax_bloom` on the shared original
+`TokenSoftmaxLlama.Strided.sourceKernel` (`.fp32`, `batch = 2`, `heads = 2`, `BLOCK_SIZE = 4`,
+`B_Start_Loc = [0, 2]`, `B_Seqlen = [2, 2]`, `stride_prob_h = 4`, `stride_prob_bs = 1`):
+discharges `tokenSoftmaxLayout` arithmetically, exhibits ordinary whole-grid launch existence,
+in-bounds containment `< 8`, and exterior preservation on `("Prob_Out", 8)`. -/
+theorem witness_token_softmax_bloom_original_launch_and_bounds :
+    let mMeta : RegionName → Nat → MemCell := fun r o =>
+      if r = "B_Start_Loc" then
+        if o = 0 then MemCell.of .int 0 else if o = 1 then MemCell.of .int 2 else MemCell.of .int 0
+      else if r = "B_Seqlen" then
+        if o = 0 ∨ o = 1 then MemCell.of .int 2 else MemCell.of .int 0
+      else witnessInitState.mem r o
+    let sMeta : BlockState := { witnessInitState with mem := mMeta }
+    let kn := (VeriTile.Bench.Repairs.TokenSoftmaxLlama.Strided.sourceKernel .fp32
+      "Logics" ⟨"B_Start_Loc"⟩ ⟨"B_Seqlen"⟩ "Prob_Out" 1 1 4 1 4 1 4).toAlgKernel
+    (∃ F, Nonempty (Kernel.GridLaunchedOrdinary kn ⟨[2, 2]⟩ sMeta F) ∧
+      F.mem "Prob_Out" 8 = sMeta.mem "Prob_Out" 8) ∧
+    (∀ (idx : GridIndex ⟨[2, 2]⟩) r o,
+      tokenSoftmaxOwn "Prob_Out" ⟨"B_Start_Loc"⟩ ⟨"B_Seqlen"⟩ 1 1 4 1 4 sMeta.mem (idx.toPids 0) (idx.toPids 1) (r, o) →
+      o < regionAlloc "Prob_Out" 8 r) := by
+  intro mMeta sMeta kn
+  have hStart0 : readIntCell sMeta.mem "B_Start_Loc" 0 = 0 := by
+    simp [sMeta, mMeta, readIntCell, MemCell.readAs, MemCell.of]
+  have hStart1 : readIntCell sMeta.mem "B_Start_Loc" 1 = 2 := by
+    simp [sMeta, mMeta, readIntCell, MemCell.readAs, MemCell.of]
+  have hLen0 : readIntCell sMeta.mem "B_Seqlen" 0 = 2 := by
+    simp [sMeta, mMeta, readIntCell, MemCell.readAs, MemCell.of]
+  have hLen1 : readIntCell sMeta.mem "B_Seqlen" 1 = 2 := by
+    simp [sMeta, mMeta, readIntCell, MemCell.readAs, MemCell.of]
+  have hLay : tokenSoftmaxLayout ⟨"B_Start_Loc"⟩ ⟨"B_Seqlen"⟩ 1 1 4 1 2 sMeta.mem := by
+    refine ⟨by decide, ?_, ?_, ?_⟩
+    · intro b hb
+      have hb01 : b = 0 ∨ b = 1 := by omega
+      rcases hb01 with rfl | rfl <;> simp [Region.cast, hStart0, hStart1]
+    · intro b₁ b₂ hb₁ hb₂ hne
+      have h1 : b₁ = 0 ∨ b₁ = 1 := by omega
+      have h2 : b₂ = 0 ∨ b₂ = 1 := by omega
+      rcases h1 with rfl | rfl <;> rcases h2 with rfl | rfl
+      · exact absurd rfl hne
+      · left; simp [Region.cast, hStart0, hStart1, hLen0]
+      · right; simp [Region.cast, hStart0, hStart1, hLen0]
+      · exact absurd rfl hne
+    · intro b hb
+      have hb01 : b = 0 ∨ b = 1 := by omega
+      rcases hb01 with rfl | rfl <;> simp [Region.cast, hStart0, hStart1, hLen0, hLen1]
+  have hs := token_softmax_bloom_structural .fp32 "Logics" ⟨"B_Start_Loc"⟩ ⟨"B_Seqlen"⟩ "Prob_Out"
+    1 1 4 1 4 1 4 2 2 (by decide) sMeta hLay
+  obtain ⟨F, ⟨hLaunch⟩⟩ := hs.launch_exists
+  refine ⟨⟨F, ⟨hLaunch⟩, ?_⟩, hs.in_bounds⟩
+  exact hs.frame F hLaunch "Prob_Out" 8 (fun idx hOwn => by
+    have hLt := hs.in_bounds idx "Prob_Out" 8 hOwn
+    simp [regionAlloc] at hLt)
+
+/-- Zero-binder concrete witness for `chunk_cumsum_vector` (`B = 1`, `H = 2`, `T = 2`, `S = 4`,
+contiguous strides `(16, 8, 4, 1)`, `BT = 2`, grid `(1, 2)`): discharges output-stride arithmetic
+without self-premises, exhibits launch existence, in-bounds containment `< 16`, and exterior
+preservation on `("z", 16)`. -/
+theorem witness_chunk_cumsum_vector_launch_and_bounds :
+    let hCall : VeriTile.Bench.Repairs.ChunkCumsumVector.Call :=
+      { B := 1, H := 2, T := 2, S := 4, input := "s", output := "z",
+        inputStrides := ⟨16, 8, 4, 1⟩, outputStrides := ⟨16, 8, 4, 1⟩ }
+    let cfg : VeriTile.Bench.Repairs.ChunkCumsumVector.Config := ⟨2, 4⟩
+    let kn := (VeriTile.Bench.Repairs.ChunkCumsumVector.Kernels.sourceKernel hCall cfg).toAlgKernel
+    (∃ F, Nonempty (Kernel.GridLaunchedOrdinary kn ⟨[1, 2]⟩ witnessInitState F) ∧
+      F.mem "z" 16 = witnessInitState.mem "z" 16) ∧
+    (∀ (idx : GridIndex ⟨[1, 2]⟩) r o,
+      chunkCumsumVectorOwn hCall (idx.toPids 0) (idx.toPids 1) (r, o) →
+      o < regionAlloc "z" 16 r) := by
+  intro hCall cfg kn
+  have hs := chunk_cumsum_vector_structural hCall cfg 1 2
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) witnessInitState
+  obtain ⟨F, ⟨hLaunch⟩⟩ := hs.launch_exists
+  refine ⟨⟨F, ⟨hLaunch⟩, ?_⟩, hs.in_bounds⟩
+  exact hs.frame F hLaunch "z" 16 (fun idx hOwn => by
+    have hLt := hs.in_bounds idx "z" 16 hOwn
+    simp [regionAlloc, hCall] at hLt)
 
 end ConcreteWitnesses
 
@@ -10761,6 +11323,25 @@ end ConcreteWitnesses
 #axiomsClean witness_decay_cumsum_launch_and_frame
 #axiomsClean witness_softmax_flaggems_merged_read_locality
 #axiomsClean witness_softmax_reducev_launch_and_frame
+#axiomsClean kldiv_compute_foot_inBounds
+#axiomsClean kldiv_ops_forward_foot_inBounds
+#axiomsClean kldiv_ops_backward_foot_inBounds
+#axiomsClean kldiv_triton_forward_foot_inBounds
+#axiomsClean kldiv_triton_backward_foot_inBounds
+#axiomsClean token_softmax_foot_inBounds
+#axiomsClean token_softmax_bloom_candidate_structural
+#axiomsClean softmax_reducev_foot_inBounds
+#axiomsClean chunk_cumsum_vector_foot_inBounds
+#axiomsClean reversed_cumsum_foot_inBounds
+#axiomsClean decay_cumsum_forward_foot_inBounds
+#axiomsClean decay_cumsum_prepare_foot_inBounds
+#axiomsClean decay_cumsum_backward_foot_inBounds
+#axiomsClean softmax_flaggems_forward_noninner_foot_inBounds
+#axiomsClean softmax_flaggems_forward_inner_foot_inBounds
+#axiomsClean softmax_flaggems_backward_noninner_foot_inBounds
+#axiomsClean softmax_flaggems_backward_inner_foot_inBounds
+#axiomsClean witness_token_softmax_bloom_original_launch_and_bounds
+#axiomsClean witness_chunk_cumsum_vector_launch_and_bounds
 
 /--
 info: Trust assumptions used by GridStructural.ofProgram:
@@ -11025,6 +11606,120 @@ info: Trust assumptions used by witness_softmax_reducev_launch_and_frame:
   none
 -/
 #guard_msgs in #print_trust_assumptions witness_softmax_reducev_launch_and_frame
+
+/--
+info: Trust assumptions used by kldiv_compute_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions kldiv_compute_foot_inBounds
+
+/--
+info: Trust assumptions used by kldiv_ops_forward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions kldiv_ops_forward_foot_inBounds
+
+/--
+info: Trust assumptions used by kldiv_ops_backward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions kldiv_ops_backward_foot_inBounds
+
+/--
+info: Trust assumptions used by kldiv_triton_forward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions kldiv_triton_forward_foot_inBounds
+
+/--
+info: Trust assumptions used by kldiv_triton_backward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions kldiv_triton_backward_foot_inBounds
+
+/--
+info: Trust assumptions used by token_softmax_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions token_softmax_foot_inBounds
+
+/--
+info: Trust assumptions used by token_softmax_bloom_candidate_structural:
+  none
+-/
+#guard_msgs in #print_trust_assumptions token_softmax_bloom_candidate_structural
+
+/--
+info: Trust assumptions used by softmax_reducev_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions softmax_reducev_foot_inBounds
+
+/--
+info: Trust assumptions used by chunk_cumsum_vector_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions chunk_cumsum_vector_foot_inBounds
+
+/--
+info: Trust assumptions used by reversed_cumsum_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions reversed_cumsum_foot_inBounds
+
+/--
+info: Trust assumptions used by decay_cumsum_forward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions decay_cumsum_forward_foot_inBounds
+
+/--
+info: Trust assumptions used by decay_cumsum_prepare_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions decay_cumsum_prepare_foot_inBounds
+
+/--
+info: Trust assumptions used by decay_cumsum_backward_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions decay_cumsum_backward_foot_inBounds
+
+/--
+info: Trust assumptions used by softmax_flaggems_forward_noninner_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions softmax_flaggems_forward_noninner_foot_inBounds
+
+/--
+info: Trust assumptions used by softmax_flaggems_forward_inner_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions softmax_flaggems_forward_inner_foot_inBounds
+
+/--
+info: Trust assumptions used by softmax_flaggems_backward_noninner_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions softmax_flaggems_backward_noninner_foot_inBounds
+
+/--
+info: Trust assumptions used by softmax_flaggems_backward_inner_foot_inBounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions softmax_flaggems_backward_inner_foot_inBounds
+
+/--
+info: Trust assumptions used by witness_token_softmax_bloom_original_launch_and_bounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_token_softmax_bloom_original_launch_and_bounds
+
+/--
+info: Trust assumptions used by witness_chunk_cumsum_vector_launch_and_bounds:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_chunk_cumsum_vector_launch_and_bounds
 
 end
 end VeriTile.Bench.Equiv.Examples.StructuralTail1
