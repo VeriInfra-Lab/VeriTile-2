@@ -66,12 +66,23 @@ N-agent S4 launch to `#2607`'s merged protocol model (`Parametric.lean`).
   (`t = []`), blocking S4 `.wait` events instead of source spin loops, exact real payloads
   (`MemCell.real`) without BF16/FP32 rounding, `Nat` counters instead of `int32`, and routing
   agreement (`count R s d` rows sent per channel).
+- **Coordinator schedule restriction (inherited from the two-rank model in `Proofs.lean`):**
+  In `coordNext`, lane `d` performs `pubShared newTail` and then, when `newTail < count`, a
+  blocking `.wait` on `warp_channel_head_idx ≥ newTail` (`.cta .acquire`) before publishing
+  `newTail` to `channel_head_idx` and re-reading `channel_tail_idx`; when `newTail = count`, it
+  exits without publishing a final head. By contrast, `DC:239–265` (with `#636`) polls the warp
+  head non-blockingly with a CTA acquire load, publishes the running minimum whenever it grows,
+  and re-reads `channel_tail_idx` without waiting for the reduction warp (`#2607`'s `relayHead`
+  is likewise always enabled with `max head warpHead`). The S4 judgments (`DRF`, `¬ Fault`,
+  completion) therefore cover a narrower set of coordinator schedules than the source; the
+  forward simulation still holds because S4 head values are a subset of the protocol model's.
 - **Coordinator exit without `warp_retired`:** Each coordinator lane `coordAgent s d` terminates
   once `shared_channel_tail_idx` reaches `count R s d`, matching `#2607`'s omission of
   `warp_retired`.
 - **Out of scope for this module:** K25/K26 parametric S4 (follow-up after `#2613`) and the K28
-  two-flag race theorem (`headStoreRelaxed := true` together with `ctaSharedPlain := true`, held
-  pending coordinator scheduling) are outside this module. -/
+  two-flag race theorem (`headStoreRelaxed := true` together with `ctaSharedPlain := true`,
+  pending owner choice between Option (A) and Option (B), waiting item 35) are outside this
+  module. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 
 open VeriTile.Dist
@@ -926,7 +937,7 @@ private def RedPCInv (cap : Nat) (R : MoERouting n T)
 private structure ExecInv (n T cap : Nat) (hcap : 0 < cap) (R : MoERouting n T)
     (off : Fin n → Fin n → Nat) (back : Fin n → RankTensor n (Fin T × Unit))
     (hr : Bool) (σ₀ : DistState) (cfg : Config S4PC) : Prop where
-  reach : Reachable R cap hcap off
+  protoReach : Reachable R cap hcap off
     (toProtocolState cap R ((LW n T cap hcap R off hr).initial σ₀))
     (toProtocolState cap R cfg)
   pending_nil : cfg.pending = []
@@ -994,7 +1005,7 @@ private theorem execInv_paramInv (hAN : AfterNotifyS4 n T R σ₀)
       (toProtocolState cap R ((LW n T cap hcap R off hr).initial σ₀))
       (toProtocolState cap R cfg) :=
   inv_reachable (toProtocolState_afterNotify hAN) (toProtocolState_rowLayout hRL)
-    (toProtocolState_start hST) inv.reach
+    (toProtocolState_start hST) inv.protoReach
 
 private theorem coord_memH_le_stH {cfg : Config S4PC} {s d : Fin n}
     (hc : CoordPCInv R hr s d cfg) :
@@ -1107,7 +1118,7 @@ private theorem red_memWH_le_pos (hAN : AfterNotifyS4 n T R σ₀)
 private theorem execInv_initial (hAN : AfterNotifyS4 n T R σ₀)
     (hST : StartS4 n σ₀) :
     ExecInv n T cap hcap R off back hr σ₀ ((LW n T cap hcap R off hr).initial σ₀) where
-  reach := .refl
+  protoReach := .refl
   pending_nil := rfl
   other_none a h := by simp [Launch.initial, LW, parametricCombineS4LaunchWith, h]
   no_init x hx := by simp [Launch.initial] at hx
@@ -1332,7 +1343,7 @@ private theorem execInv_segment {cfg : Config S4PC} {a : Agent} {pc : S4PC} {seg
   change toProtocolState cap R cfg' = toProtocolState cap R cfg ∧
     ExecInv n T cap hcap R off back hr σ₀ cfg'
   refine ⟨hstEq, { inv with
-    reach := hstEq ▸ inv.reach
+    protoReach := hstEq ▸ inv.protoReach
     other_none := fun b hb => by
       have hne : b ≠ a := by intro e; subst e; rw [hb] at hstartSome; cases hstartSome
       simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1487,7 +1498,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ senderAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1535,7 +1546,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ senderAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1650,7 +1661,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
-            reach := inv.reach.tail hStep
+            protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
               have hne : b ≠ senderAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1749,7 +1760,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
-            reach := inv.reach.tail hStep
+            protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
               have hne : b ≠ senderAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1874,7 +1885,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
-            reach := inv.reach.tail hStep
+            protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
               have hne : b ≠ coordAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -1968,7 +1979,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ coordAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2119,7 +2130,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
-            reach := inv.reach.tail hStep
+            protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
               have hne : b ≠ coordAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2208,7 +2219,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ coordAgent s d := by intro e; subst e; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2420,7 +2431,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
               ExecInv n T cap hcap R off back hr σ₀ cfg'
             refine ⟨Or.inl hstEq, { inv with
-              reach := hstEq ▸ inv.reach
+              protoReach := hstEq ▸ inv.protoReach
               other_none := fun b hb => by
                 have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
                 simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2482,7 +2493,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
                 Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
                 ExecInv n T cap hcap R off back hr σ₀ cfg'
               refine ⟨Or.inl hstEq, { inv with
-                reach := hstEq ▸ inv.reach
+                protoReach := hstEq ▸ inv.protoReach
                 other_none := fun b hb => by
                   have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
                   simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2539,7 +2550,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
                 Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
                 ExecInv n T cap hcap R off back hr σ₀ cfg'
               refine ⟨Or.inr hStep, { inv with
-                reach := inv.reach.tail hStep
+                protoReach := inv.protoReach.tail hStep
                 other_none := fun b hb => by
                   have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
                   simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2597,7 +2608,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2683,7 +2694,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
               ExecInv n T cap hcap R off back hr σ₀ cfg'
             refine ⟨Or.inl hstEq, { inv with
-              reach := hstEq ▸ inv.reach
+              protoReach := hstEq ▸ inv.protoReach
               other_none := fun b hb => by
                 have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
                 simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2736,7 +2747,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
               ExecInv n T cap hcap R off back hr σ₀ cfg'
             refine ⟨Or.inr hStep, { inv with
-              reach := inv.reach.tail hStep
+              protoReach := inv.protoReach.tail hStep
               other_none := fun b hb => by
                 have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
                 simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2846,7 +2857,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
-            reach := inv.reach.tail hStep
+            protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
               have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -2966,7 +2977,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
             ExecInv n T cap hcap R off back hr σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
-            reach := hstEq ▸ inv.reach
+            protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
               have hne : b ≠ redAgent s := by intro hc; subst hc; simp at hb
               simpa [cfg', Function.update_of_ne hne] using inv.other_none b hb
@@ -3093,7 +3104,7 @@ theorem s4_run_simulates_parametric (n T cap : Nat) (hcap : 0 < cap)
     Parametric.Reachable R cap hcap off
       (toProtocolState cap R ((parametricCombineS4Launch n T cap hcap R off).initial σ₀))
       (toProtocolState cap R f) :=
-  (execInv_run hAN hRL hST hrun).reach
+  (execInv_run hAN hRL hST hrun).protoReach
 
 /-- Every `Complete` S4 configuration maps under `toProtocolState` to a `Parametric.Complete`
 protocol state. -/
@@ -3884,8 +3895,10 @@ private theorem execInv_canCompleteFromEveryPrefix (hAN : AfterNotifyS4 n T R σ
   intro sched f hrun
   exact aux (totalRem n T cap R f) sched f hrun (le_refl _)
 
-/-- Unconditional kernel-proved `CanCompleteFromEveryPrefix` for `parametricCombineS4Launch`:
-every reachable finite prefix admits a finite deadlock-free continuation to completion. -/
+/-- Kernel-proved `CanCompleteFromEveryPrefix` for `parametricCombineS4Launch` under the explicit
+premises `AfterNotifyS4`, `RowLayoutS4`, and `StartS4` (`AfterNotifyS4` is discharged by `#2640`
+for the protocol model, not here): every reachable finite prefix admits a finite deadlock-free
+continuation to completion. -/
 theorem parametricCombineS4_canCompleteFromEveryPrefix (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
@@ -6514,8 +6527,10 @@ private theorem hbInv_run (hAN : AfterNotifyS4 n T R σ₀)
       exact ih (execInv_step hAN hRL hST inv mv).2 (hbInv_step hAN hRL hST inv H mv)
   exact aux (execInv_initial hAN hST) (hbInv_initial hAN hST) hrun
 
-/-- Unconditional kernel-checked `DRF` for the parametric N-agent K28 S4 launch across all ranks
-`n`, token counts `T`, ring capacities `cap ≥ 1`, routings `R`, offsets `off`, and payloads `back`. -/
+/-- Kernel-checked `DRF` for the parametric N-agent K28 S4 launch under the explicit premises
+`AfterNotifyS4`, `RowLayoutS4`, and `StartS4` (`AfterNotifyS4` is discharged by `#2640` for the
+protocol model, not here) across all ranks `n`, token counts `T`, ring capacities `cap ≥ 1`,
+routings `R`, offsets `off`, and payloads `back`. -/
 theorem parametricCombineS4_drf (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
@@ -6569,8 +6584,8 @@ theorem parametricCombineS4_drf (n T cap : Nat) (hcap : 0 < cap)
     subst hp1
     exact hnotHB (simpleHB_to_hb (H.slotOrd s1 d1 sl1 i j x y k1 k2 m1 m2 hlt hix hjy hx hy))
 
-/-- Unconditional kernel-checked `Safe` judgment (`SoundLaunch ∧ DRF ∧ ¬ Fault`) for
-`parametricCombineS4Launch`. -/
+/-- Kernel-checked `Safe` judgment (`SoundLaunch ∧ DRF ∧ ¬ Fault`) for `parametricCombineS4Launch`
+under the explicit premises `AfterNotifyS4`, `RowLayoutS4`, and `StartS4`. -/
 theorem parametricCombineS4_safe (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
@@ -6580,7 +6595,8 @@ theorem parametricCombineS4_safe (n T cap : Nat) (hcap : 0 < cap)
    parametricCombineS4_drf n T cap hcap R off back σ₀ hAN hRL hST,
    parametricCombineS4_noFault n T cap hcap R off back σ₀ hAN hRL hST⟩
 
-/-- Unconditional kernel-checked `Completes` judgment for `parametricCombineS4Launch`. -/
+/-- Kernel-checked `Completes` judgment for `parametricCombineS4Launch` under the explicit
+premises `AfterNotifyS4`, `RowLayoutS4`, and `StartS4`. -/
 theorem parametricCombineS4_completes (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
@@ -6592,9 +6608,10 @@ theorem parametricCombineS4_completes (n T cap : Nat) (hcap : 0 < cap)
   exact ⟨rest, g, hrun, hfin,
     parametricCombineS4_drf n T cap hcap R off back σ₀ hAN hRL hST rest g hrun⟩
 
-/-- Unconditional kernel-checked `ImplementsAll` judgment for `parametricCombineS4Launch`, routed
-directly through `#2607`'s `Parametric.parametricCombine_correct` via `s4_run_simulates_parametric`
-and `s4_complete_toProtocolState`. -/
+/-- Kernel-checked `ImplementsAll` judgment for `parametricCombineS4Launch` under the explicit
+premises `AfterNotifyS4`, `RowLayoutS4`, and `StartS4` (`AfterNotifyS4` is discharged by `#2640`
+for the protocol model, not here), routed directly through `#2607`'s `Parametric.parametricCombine_correct`
+via `s4_run_simulates_parametric` and `s4_complete_toProtocolState`. -/
 theorem parametricCombineS4_implementsAll (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
