@@ -1,0 +1,7 @@
+{
+  "title": "[gpu] paired-gemmsoftmax-triton-001",
+  "body": "protocol: 1\ncommit: MERGED_MAIN_SHA\nbatch: experiments/interp_gpu/batches/paired-gemmsoftmax-triton-001\nfree_memory_per_gpu_gib: 4\n\n#2673 via #2679. Use one shared H800 (sm_90), one node, environment `triton`. Untimed comparison. The 4 GiB covers the context, compiler and small FP16 and BF16 tensors. Record any sharing and foreign processes in the receipt.\n\nPair the raw outputs with `paired-gemmsoftmax-tilelang-001` at the same commit. Expect agreement on the 3 by 2 GEMM grid and the four complete softmax rows. In stable_softmax/wrong_base only TileLang receives zero scale. It must agree with the uniform reference and disagree numerically with the original Triton result. Missing writes and failed launches do not satisfy this control.\n\nReturn the raw protocol bundle. The [paired judge](https://github.com/VeriInfra-Lab/VeriTile-2/blob/MERGED_MAIN_SHA/bench/tilelang/examples/judge_paired.py) compares both outputs to independent CPU formulas and each other. Single GPU only.\n",
+  "labels": [
+    "gpu:request"
+  ]
+}
