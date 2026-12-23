@@ -30,12 +30,16 @@ ECF_MD = ROOT / "documents/dist/EventControlFlow.md"
 
 KERNELS_LEAN = HERE / "Kernels.lean"
 CONTRACT_LEAN = HERE / "DispatchContract.lean"
+NOTIFY_REPAIR_LEAN = HERE / "NotifyRepairContract.lean"
+NOTIFY_PATCH_FILE = HERE / "notify-barrier-acquire.patch"
 CLIENT_LEAN = HERE / "Client.lean"
 REPORT_MD = HERE / "REPORT.md"
 
 PIN_COMMIT = "9ba8a605d347f600a95d0275e2639cb00122c084"
 ORIG_DISPATCH_SHA = "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb"
 PATCHED_DISPATCH_SHA = "702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4"
+NOTIFY_PATCH_SHA = "de91769e064af4d461a89f97db0f2182564d5c09b34af5aae048845b468f5bea"
+NOTIFY_PATCHED_DISPATCH_SHA = "8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb"
 
 EXPECTED_ORIGINAL_FILES = {
     "buffer.py": "0995a22fe843f13c3c1e51ecbe31c3ee82b33394c58bc933b84ad8501b4cdaf2",
@@ -206,6 +210,111 @@ def check_client(client_text: str) -> None:
     assert "twoRankDispatch_correct" in code, "Client.lean missing twoRankDispatch_correct audit"
 
 
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def apply_unified_patch(orig_text: str, patch_text: str) -> str:
+    """Apply a single-file unified diff strictly (context lines must match verbatim)."""
+    orig_lines = orig_text.splitlines(keepends=True)
+    patch_lines = patch_text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    i = 0
+    saw_hunk = False
+    while i < len(patch_lines):
+        m = HUNK_RE.match(patch_lines[i])
+        if not m:
+            i += 1
+            continue
+        saw_hunk = True
+        old_start = int(m.group(1)) - 1
+        old_count = int(m.group(2)) if m.group(2) is not None else 1
+        new_count = int(m.group(4)) if m.group(4) is not None else 1
+        assert old_start >= idx, f"overlapping patch hunk at line {old_start + 1}"
+        out.extend(orig_lines[idx:old_start])
+        idx = old_start
+        i += 1
+        seen_old = 0
+        seen_new = 0
+        while i < len(patch_lines) and (seen_old < old_count or seen_new < new_count):
+            pl = patch_lines[i]
+            if pl.startswith(" "):
+                assert idx < len(orig_lines) and orig_lines[idx] == pl[1:], (
+                    f"patch context mismatch at line {idx + 1}: {pl[1:]!r}"
+                )
+                out.append(orig_lines[idx])
+                idx += 1
+                seen_old += 1
+                seen_new += 1
+            elif pl.startswith("-"):
+                assert idx < len(orig_lines) and orig_lines[idx] == pl[1:], (
+                    f"patch deletion mismatch at line {idx + 1}: {pl[1:]!r}"
+                )
+                idx += 1
+                seen_old += 1
+            elif pl.startswith("+"):
+                out.append(pl[1:])
+                seen_new += 1
+            else:
+                raise AssertionError(f"unexpected patch line: {pl!r}")
+            i += 1
+        assert seen_old == old_count and seen_new == new_count, "hunk line count mismatch"
+    assert saw_hunk, "patch contains no hunks"
+    out.extend(orig_lines[idx:])
+    return "".join(out)
+
+
+def check_notify_repair(
+    notify_patch_bytes: bytes,
+    orig_dispatch_bytes: bytes,
+    notify_lean_text: str,
+    report_text: str,
+) -> None:
+    actual_patch_sha = hashlib.sha256(notify_patch_bytes).hexdigest()
+    assert actual_patch_sha == NOTIFY_PATCH_SHA, (
+        f"notify-barrier-acquire.patch SHA-256 mismatch: expected {NOTIFY_PATCH_SHA}, got {actual_patch_sha}"
+    )
+    patch_text = notify_patch_bytes.decode("utf-8")
+    assert PIN_COMMIT in patch_text, "notify-barrier-acquire.patch missing pinned commit"
+    patched_text = apply_unified_patch(orig_dispatch_bytes.decode("utf-8"), patch_text)
+    actual_patched_sha = hashlib.sha256(patched_text.encode("utf-8")).hexdigest()
+    assert actual_patched_sha == NOTIFY_PATCHED_DISPATCH_SHA, (
+        f"patched dispatch.py (notify-barrier-acquire) SHA-256 mismatch: expected "
+        f"{NOTIFY_PATCHED_DISPATCH_SHA}, got {actual_patched_sha}"
+    )
+    acq_call = 'T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")'
+    assert patched_text.count(acq_call) == 3, (
+        f"expected 3 explicit system acquire calls (DD:70, DD:99, DD:208) in patched dispatch.py, "
+        f"got {patched_text.count(acq_call)}"
+    )
+    for required in [
+        PIN_COMMIT,
+        NOTIFY_PATCH_SHA,
+        NOTIFY_PATCHED_DISPATCH_SHA,
+        "notify-barrier-acquire.patch",
+        "DD:70, 99, 208",
+        "DD:347–349",
+        "DD:616",
+        "DD:841",
+        "repairedBarrierBlocksLower",
+        "k24PeerProbeLaunch",
+    ]:
+        assert required in notify_lean_text, (
+            f"NotifyRepairContract.lean missing required anchor/disclosure {required!r}"
+        )
+    for required in [
+        "notify-barrier-acquire.patch",
+        NOTIFY_PATCH_SHA,
+        NOTIFY_PATCHED_DISPATCH_SHA,
+        "repairedBarrierBlocksLower",
+        "k24PeerProbeLaunch",
+        "DD:841",
+    ]:
+        assert required in report_text, (
+            f"REPORT.md missing required #2599 patch/disclosure {required!r}"
+        )
+
+
 def check_report(report_text: str) -> None:
     for required in [
         PIN_COMMIT,
@@ -229,11 +338,13 @@ def run_all(
     sha_text: str,
     sources: dict[str, bytes],
     patch_text: str,
+    notify_patch_bytes: bytes,
     variant_text: str,
     inv_text: str,
     ecf_text: str,
     kernels_text: str,
     contract_text: str,
+    notify_lean_text: str,
     client_text: str,
     report_text: str,
 ) -> None:
@@ -241,6 +352,12 @@ def run_all(
     check_patch_and_docs(patch_text, variant_text, inv_text, ecf_text)
     check_kernels(kernels_text)
     check_contract(contract_text)
+    check_notify_repair(
+        notify_patch_bytes,
+        sources["intranode/dispatch.py"],
+        notify_lean_text,
+        report_text,
+    )
     check_client(client_text)
     check_report(report_text)
 
@@ -249,11 +366,13 @@ def self_test(
     sha_text: str,
     sources: dict[str, bytes],
     patch_text: str,
+    notify_patch_bytes: bytes,
     variant_text: str,
     inv_text: str,
     ecf_text: str,
     kernels_text: str,
     contract_text: str,
+    notify_lean_text: str,
     client_text: str,
     report_text: str,
 ) -> None:
@@ -269,6 +388,22 @@ def self_test(
         (
             "missing DD:511/DD:740 release head store in patch",
             dict(patch_text=patch_text.replace('sem="release"', 'sem="relaxed"', 1)),
+        ),
+        (
+            "corrupted notify-barrier-acquire.patch acquire semantics",
+            dict(
+                notify_patch_bytes=notify_patch_bytes.replace(
+                    b'sem="acquire"', b'sem="relaxed"', 1
+                )
+            ),
+        ),
+        (
+            "broken DD:347-349 anchor in NotifyRepairContract.lean",
+            dict(notify_lean_text=notify_lean_text.replace("DD:347–349", "DD:999–999")),
+        ),
+        (
+            "corrupted notify-barrier-acquire.patch SHA-256 in REPORT.md",
+            dict(report_text=report_text.replace(NOTIFY_PATCH_SHA, "a" * 64)),
         ),
         (
             "broken DD:511 anchor in Kernels.lean",
@@ -294,11 +429,13 @@ def self_test(
         sources=sources,
         sha_text=sha_text,
         patch_text=patch_text,
+        notify_patch_bytes=notify_patch_bytes,
         variant_text=variant_text,
         inv_text=inv_text,
         ecf_text=ecf_text,
         kernels_text=kernels_text,
         contract_text=contract_text,
+        notify_lean_text=notify_lean_text,
         client_text=client_text,
         report_text=report_text,
     )
@@ -320,11 +457,13 @@ def main() -> None:
         sha_text=SHA_JSON.read_text(),
         sources={path: (HERE / path).read_bytes() for path in VENDORED},
         patch_text=PATCH_FILE.read_text(),
+        notify_patch_bytes=NOTIFY_PATCH_FILE.read_bytes(),
         variant_text=VARIANT_MD.read_text(),
         inv_text=INVENTORY_MD.read_text(),
         ecf_text=ECF_MD.read_text(),
         kernels_text=KERNELS_LEAN.read_text(),
         contract_text=CONTRACT_LEAN.read_text(),
+        notify_lean_text=NOTIFY_REPAIR_LEAN.read_text(),
         client_text=CLIENT_LEAN.read_text(),
         report_text=REPORT_MD.read_text(),
     )
