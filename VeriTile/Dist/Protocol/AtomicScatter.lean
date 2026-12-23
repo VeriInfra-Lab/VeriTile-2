@@ -97,15 +97,82 @@ theorem foldl_perm {L L' : List (Addr × ℝ)} (h : L.Perm L') (σ : DistState) 
     L.foldl apply σ = L'.foldl apply σ :=
   h.foldl_eq σ
 
+/-- UNSIGNED (#2638). Extend the roster with a partial map of ordinary
+destinations to their sole writer and exact-real result. A missing entry
+selects the original atomic addition. -/
+structure Mixed extends AtomicScatter where
+  stores : Addr → Option (Agent × ℝ)
+
+namespace Mixed
+
+def Owned (q : Mixed) : Prop :=
+  ∀ a ∈ q.agents, ∀ x ∈ q.increments a, ∀ b v,
+    q.stores x.1 = some (b, v) → some (b, v) = some (a, x.2)
+
+def kind (q : Mixed) (p : Addr) : AccessKind :=
+  if (q.stores p).isSome then .store else .update
+
+def modeAt (q : Mixed) (p : Addr) : Mode :=
+  if (q.stores p).isSome then .plain else q.mode
+
+noncomputable def payload (q : Mixed) (u : Addr × ℝ) : AccessValue :=
+  match q.stores u.1 with
+  | none => .update (add u.2)
+  | some (_, v) => .store (.real v)
+
+noncomputable def instr (q : Mixed) (u : Addr × ℝ) : Instr :=
+  .emit (.access (q.kind u.1) u.1 (q.modeAt u.1)) (q.payload u)
+
+noncomputable def instrs (q : Mixed) (xs : List (Addr × ℝ)) := xs.map q.instr
+
+noncomputable def body (q : Mixed) (a : Agent) : Option (List Instr) :=
+  if a ∈ q.agents then some (q.instrs (q.increments a)) else none
+
+noncomputable def value (q : Mixed) (u : Addr × ℝ) (old : MemCell) : MemCell :=
+  match q.stores u.1 with
+  | none => add u.2 old
+  | some (_, v) => .real v
+
+noncomputable def apply (q : Mixed) (σ : DistState) (u : Addr × ℝ) : DistState :=
+  σ.putCell u.1 (q.value u (σ.cell u.1))
+
+noncomputable def final (q : Mixed) (s : DistState) : DistState :=
+  (q.agents.flatMap q.increments).foldl q.apply s
+
+instance (q : Mixed) : RightCommutative q.apply where
+  right_comm σ u v := by
+    by_cases h : u.1 = v.1
+    · cases hs : q.stores v.1 with
+      | none =>
+        simpa [Mixed.apply, value, h, hs, AtomicScatter.apply] using apply_comm σ u v
+      | some w => simp [apply, value, h, hs]
+    · simp only [apply, DistState.cell_putCell_ne _ h, DistState.cell_putCell_ne _ (Ne.symm h)]
+      exact DistState.putCell_commute _ h _ _
+
+private theorem fire_effect {P : Type} {l : Launch P} {s : Machine} {a : Agent}
+    {m ps v} (q : Mixed) (x : Addr × ℝ)
+    (h : Fire l s ⟨a, .access (q.kind x.1) x.1 (q.modeAt x.1), q.payload x⟩ m ps v) :
+    m = l.cells.put s.mem x.1 (q.value x (s.mem.cell x.1)) ∧ ps = s.pending := by
+  cases hs : q.stores x.1 <;> simp [kind, modeAt, payload, value, hs] at h ⊢ <;>
+    cases h <;> exact ⟨rfl, rfl⟩
+
+private theorem can_fire {P : Type} (q : Mixed) (x : Addr × ℝ) (l : Launch P)
+    (s : Machine) (a : Agent) :
+    ∃ v, Fire l s ⟨a, .access (q.kind x.1) x.1 (q.modeAt x.1), q.payload x⟩
+      (l.cells.put s.mem x.1 (q.value x (s.mem.cell x.1))) s.pending v := by
+  cases hs : q.stores x.1 <;> simp [kind, modeAt, payload, value, hs]
+  · exact ⟨_, .update ..⟩
+  · exact ⟨_, .store ..⟩
+
 /-! The invariant over every reachable configuration records each member's
 remaining increments, the memory as the sequential application of the updates
 already issued, and the history as idle segments and updates in the mode. -/
 
-private theorem body_of_mem (q : AtomicScatter) {a : Agent} (h : a ∈ q.agents) :
+private theorem body_of_mem (q : Mixed) {a : Agent} (h : a ∈ q.agents) :
     q.body a = some (q.instrs (q.increments a)) := by
   simp [body, h]
 
-private theorem body_of_not_mem (q : AtomicScatter) {a : Agent} (h : a ∉ q.agents) :
+private theorem body_of_not_mem (q : Mixed) {a : Agent} (h : a ∉ q.agents) :
     q.body a = none := by
   simp [body, h]
 
@@ -113,26 +180,27 @@ private def readyBit {P : Type} : Option (Cursor P) → Nat
   | some (.ready _) => 1
   | _ => 0
 
-private def Shape {P : Type} (q : AtomicScatter) (enc : Agent → List Instr → P)
+private def Shape {P : Type} (q : Mixed) (enc : Agent → List Instr → P)
     (cur : Option (Cursor P)) (xs : List (Addr × ℝ)) (a : Agent) : Prop :=
   (cur = none ∧ xs = []) ∨ cur = some (.ready (enc a (q.instrs xs))) ∨
     ∃ x r, xs = x :: r ∧ cur = some (.waiting
-      ⟨a, .access .update x.1 q.mode, .update (add x.2)⟩ []
+      ⟨a, .access (q.kind x.1) x.1 (q.modeAt x.1), q.payload x⟩ []
       fun _ => enc a (q.instrs r))
 
-private structure Inv {P : Type} (q : AtomicScatter) (s : DistState)
+private structure Inv {P : Type} (q : Mixed) (s : DistState)
     (enc : Agent → List Instr → P) (c : Config P) (rem : Agent → List (Addr × ℝ)) : Prop where
   pending : c.pending = []
   history : ∀ x ∈ c.history, (∃ a, x = .segment a ∅ ∅) ∨
-    ∃ a e p, x = .issued a e ∧ e.actor ∈ q.agents ∧ e.event = .access .update p q.mode
+    ∃ a e u, x = .issued a e ∧ e.actor = a ∧ a ∈ q.agents ∧ u ∈ q.increments a ∧
+      e.event = .access (q.kind u.1) u.1 (q.modeAt u.1)
   outside : ∀ a, a ∉ q.agents → c.pc a = none
   suffix : ∀ a ∈ q.agents, Suffix (q.instrs (q.increments a)) (q.instrs (rem a))
   tail : ∀ a ∈ q.agents, rem a <:+ q.increments a
   cursor : ∀ a ∈ q.agents, Shape q enc (c.pc a) (rem a) a
-  mem : ∃ done : List (Addr × ℝ), c.mem = done.foldl apply s ∧
+  mem : ∃ done : List (Addr × ℝ), c.mem = done.foldl q.apply s ∧
     (done ++ q.agents.flatMap rem).Perm (q.agents.flatMap q.increments)
 
-private def weight {P : Type} (q : AtomicScatter) (c : Config P) (rem : Agent → List (Addr × ℝ)) :
+private def weight {P : Type} (q : Mixed) (c : Config P) (rem : Agent → List (Addr × ℝ)) :
     Nat :=
   (q.agents.map fun a => 2 * (rem a).length + readyBit (c.pc a)).sum
 
@@ -175,7 +243,7 @@ private theorem flatMap_update_perm {α : Type} {L : List Agent} (nd : L.Nodup) 
       exact (ih nd.2 ((List.mem_cons.mp ha).resolve_left (fun h => hb h.symm))).append_left _
 
 section
-variable {P : Type} {q : AtomicScatter} {s : DistState} {enc : Agent → List Instr → P}
+variable {P : Type} {q : Mixed} {s : DistState} {enc : Agent → List Instr → P}
 
 private theorem Inv.free {c : Config P} {rem : Agent → List (Addr × ℝ)}
     (inv : Inv q s enc c rem) (p : Addr) : ¬ InFlight c.trace p := by
@@ -184,7 +252,7 @@ private theorem Inv.free {c : Config P} {rem : Agent → List (Addr × ℝ)}
     apply List.countP_eq_zero.mpr
     intro x hx
     obtain ⟨o, ho, ev⟩ := List.mem_filterMap.mp hx
-    rcases inv.history o ho with ⟨a, rfl⟩ | ⟨a, e, p, rfl, _, he⟩
+    rcases inv.history o ho with ⟨a, rfl⟩ | ⟨a, e, p, rfl, _, _, _, he⟩
     · simp [Occurrence.event?] at ev
     · simp only [Occurrence.event?, Option.some.injEq] at ev
       subst ev
@@ -195,11 +263,12 @@ private theorem Inv.update {c t : Config P} {rem : Agent → List (Addr × ℝ)}
     (inv : Inv q s enc c rem) {a : Agent} {cur : Option (Cursor P)} {xs : List (Addr × ℝ)}
     {o : Occurrence} (pending : t.pending = []) (history : t.history = c.history ++ [o])
     (fresh : (∃ b, o = .segment b ∅ ∅) ∨
-      ∃ b e p, o = .issued b e ∧ e.actor ∈ q.agents ∧ e.event = .access .update p q.mode)
+      ∃ b e u, o = .issued b e ∧ e.actor = b ∧ b ∈ q.agents ∧ u ∈ q.increments b ∧
+      e.event = .access (q.kind u.1) u.1 (q.modeAt u.1))
     (pc : t.pc = Function.update c.pc a cur)
     (suffix : Suffix (q.instrs (q.increments a)) (q.instrs xs))
     (tail : xs <:+ q.increments a) (shape : Shape q enc cur xs a)
-    (mem : ∃ done : List (Addr × ℝ), t.mem = done.foldl apply s ∧
+    (mem : ∃ done : List (Addr × ℝ), t.mem = done.foldl q.apply s ∧
       (done ++ q.agents.flatMap (Function.update rem a xs)).Perm (q.agents.flatMap q.increments))
     (ha : a ∈ q.agents) :
     Inv q s enc t (Function.update rem a xs) where
@@ -292,10 +361,11 @@ private theorem Inv.step
     cases events with
     | cons acc free ordered fire rest =>
       cases rest
-      cases fire
+      obtain ⟨hmemory, hpending⟩ := fire_effect q x fire
+      have member : x ∈ q.increments a := (inv.tail a ha).subset (by simp [hx])
       obtain ⟨done, hm, hp⟩ := inv.mem
       refine ⟨Function.update rem a r, ?_, ?_⟩
-      · refine inv.update inv.pending rfl (.inr ⟨a, _, x.1, rfl, ha, rfl⟩) rfl ?_ ?_
+      · refine inv.update (hpending.trans inv.pending) rfl (.inr ⟨a, _, x, rfl, rfl, ha, member, rfl⟩) rfl ?_ ?_
           (.inr (.inl rfl)) ⟨done ++ [x], ?_, ?_⟩ ha
         · have suf := inv.suffix a ha
           rw [hx] at suf
@@ -303,9 +373,8 @@ private theorem Inv.step
         · have tl := inv.tail a ha
           rw [hx] at tl
           exact (List.suffix_cons x r).trans tl
-        · show l.cells.put c.mem x.1 (add x.2 (c.mem.cell x.1)) = _
-          rw [writes, List.foldl_append, ← hm]
-          rfl
+        · rw [List.foldl_append, ← hm]
+          exact hmemory.trans (by rw [writes]; rfl)
         · have key := flatMap_update_perm q.unique ha rem r
           rw [hx, show q.agents.flatMap (Function.update rem a r) ++ x :: r =
             (q.agents.flatMap (Function.update rem a r) ++ [x]) ++ r by simp] at key
@@ -349,8 +418,9 @@ private theorem Inv.progress
   · simp [hn] at at_
   · exact ⟨_, .segment (seg := idleSegment a) hr hseg.symm rfl (by simp [idleSegment]) rfl⟩
   · have mem : x ∈ q.increments a := (inv.tail a ha).subset (by simp [hx])
+    obtain ⟨v, hfire⟩ := can_fire q x l c.toMachine a
     refine ⟨_, .fire (t := []) hw (by simp [withinSelf])
-      (.cons ?_ (fun _ p _ _ => inv.free p) ?_ (.update a x.1 _ (add x.2)) (.nil _))⟩
+      (.cons ?_ (fun _ p _ _ => inv.free p) ?_ hfire (.nil _))⟩
     · intro k p m hm
       simp [Event.accesses] at hm
       rw [hm.2.1]
@@ -381,13 +451,11 @@ private theorem Inv.finish
 
 end
 
-/-- UNSIGNED. #2603 step 1, the multi-cell form of S6.5. The launch is sound,
-race free and fault free on every prefix, some schedule completes, and every
-complete schedule leaves exactly the memory of the canonical sequential order
-(`final`): local contexts, geometry and every untargeted cell are unchanged. The
-access mode must be atomic for every pair of members (`atomic`). -/
-theorem atomicScatter_correct {P : Type} (q : AtomicScatter) (l : Launch P) (s : DistState)
-    (sound : SoundLaunch l)
+/-- UNSIGNED (#2638). Add single-owner ordinary stores to the atomic scatter.
+Each address has one fixed kind across the launch. An owned address must
+receive its owner's specified payload on every visit. -/
+theorem mixedScatter_correct {P : Type} (q : Mixed) (l : Launch P) (s : DistState)
+    (sound : SoundLaunch l) (owned : q.Owned)
     (atomic : ∀ a ∈ q.agents, ∀ b ∈ q.agents, Mode.AtomicFor a b q.mode q.mode)
     (access : ∀ a ∈ q.agents, ∀ u ∈ q.increments a, AccessibleAt l.symm a u.1)
     (writes : l.cells.put = DistState.putCell) (programs : Realizes l q.body) :
@@ -409,17 +477,26 @@ theorem atomicScatter_correct {P : Type} (q : AtomicScatter) (l : Launch P) (s :
   have drf : DRF l s := by
     intro sched f run
     obtain ⟨rem, inv⟩ := reach sched f run
-    rintro ⟨i, j, x, y, p, k, k', m, m', _, hx, hy, ax, ay, _, apart, _⟩
+    rintro ⟨i, j, x, y, p, k, k', m, m', lt, hx, hy, ax, ay, _, apart, unordered⟩
     have upd {o : Occurrence} (mem : o ∈ f.history) {k m} (acc : o.access p k m) :
-        m = q.mode ∧ o.owner ∈ q.agents := by
-      rcases inv.history o mem with ⟨b, rfl⟩ | ⟨b, e, p', rfl, hact, he⟩
+        m = q.modeAt p ∧ o.owner ∈ q.agents ∧ o.program? = some o.owner ∧
+          ∀ a v, q.stores p = some (a, v) → o.owner = a := by
+      rcases inv.history o mem with ⟨b, rfl⟩ | ⟨b, e, u, rfl, hact, ha, hu, he⟩
       · cases k <;> cases m <;> simp [Occurrence.access] at acc
       · simp [Occurrence.access, he, Event.accesses] at acc
-        exact ⟨acc.2.2, hact⟩
-    obtain ⟨mx, ox⟩ := upd (List.mem_of_getElem? hx) ax
-    obtain ⟨my, oy⟩ := upd (List.mem_of_getElem? hy) ay
+        rw [acc.2.1]
+        refine ⟨acc.2.2, by simpa [Occurrence.owner, hact], by simp [Occurrence.program?, Occurrence.owner, hact], ?_⟩
+        intro a v hv
+        exact hact.trans (congrArg Prod.fst (Option.some.inj ((owned b ha u hu a v hv).symm)))
+    obtain ⟨mx, ox, px, sx⟩ := upd (List.mem_of_getElem? hx) ax
+    obtain ⟨my, oy, py, sy⟩ := upd (List.mem_of_getElem? hy) ay
     rw [mx, my] at apart
-    exact apart (atomic _ ox _ oy)
+    cases h : q.stores p with
+    | none => exact apart (by simpa [modeAt, h] using atomic _ ox _ oy)
+    | some z =>
+      obtain ⟨a, v⟩ := z
+      exact unordered (.single ⟨x, y, hx, hy, lt, .inl ⟨a,
+        px.trans (congrArg some (sx a v h)), py.trans (congrArg some (sy a v h))⟩⟩)
   refine ⟨⟨⟨sound, drf, ?_⟩, ?_⟩, ?_⟩
   · intro sched f run fault
     obtain ⟨rem, inv⟩ := reach sched f run
@@ -441,9 +518,27 @@ theorem atomicScatter_correct {P : Type} (q : AtomicScatter) (l : Launch P) (s :
     rw [nil, List.append_nil] at hp
     show f.mem = _
     rw [hm, final]
-    exact foldl_perm hp s
+    exact hp.foldl_eq s
   · obtain ⟨sched, g, run, complete⟩ := Inv.finish prog access writes _ _ _ rfl init
     exact ⟨sched, g, run, complete, drf _ _ run⟩
+
+#axiomsClean mixedScatter_correct
+
+end Mixed
+
+/-- UNSIGNED. #2603 step 1, the multi-cell form of S6.5. The launch is sound,
+race free and fault free on every prefix, some schedule completes, and every
+complete schedule leaves exactly the memory of the canonical sequential order
+(`final`): local contexts, geometry and every untargeted cell are unchanged. The
+access mode must be atomic for every pair of members (`atomic`). -/
+theorem atomicScatter_correct {P : Type} (q : AtomicScatter) (l : Launch P) (s : DistState)
+    (sound : SoundLaunch l)
+    (atomic : ∀ a ∈ q.agents, ∀ b ∈ q.agents, Mode.AtomicFor a b q.mode q.mode)
+    (access : ∀ a ∈ q.agents, ∀ u ∈ q.increments a, AccessibleAt l.symm a u.1)
+    (writes : l.cells.put = DistState.putCell) (programs : Realizes l q.body) :
+    Outcome l s (fun final => final = q.final s) := by
+  exact Mixed.mixedScatter_correct ⟨q, fun _ => none⟩ l s sound
+    (by intro a ha x hx b v h; cases h) atomic access writes programs
 
 #axiomsClean atomicScatter_correct
 

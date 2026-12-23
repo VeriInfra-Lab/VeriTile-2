@@ -17,13 +17,34 @@ private def copyOperand (names : List (Name × Scalar)) : Option Value → Excep
     r.select (← evalSubscripts names indices)
   | _ => .error "T.copy: expected a buffer name or slice"
 
+private def originRanges (names : List (Name × Scalar)) :
+    List Index → List Nat → Except String (List Subscript)
+  | [], [] => .ok []
+  | .atIndex x :: xs, n :: ns => do
+    let i ← evalIndexInt names x
+    return .range (some i) (some (i + n)) :: (← originRanges names xs ns)
+  | _, _ => .error "T.copy: tile origin rank mismatch"
+
+/-- A point list opposite a whole tile is its origin. Keep the indexed buffer's
+strides and check the full half-open ranges before running the copy. -/
+def copySide (mode : Mode) (names : List (Name × Scalar)) (arg other : Option Value) :
+    Except String Region := do
+  if mode == .tileLang then
+    if let some (.index n indices) := arg then
+      if indices.all (fun | .atIndex _ => true | _ => false) then
+        if let some (.ident _) := other then
+          let tile ← copyOperand names other
+          let buf ← copyOperand names (some (.ident n))
+          return ← buf.select (← originRanges names indices tile.extents)
+  copyOperand names arg
+
 /-- Bind copy operands using the pure A5.3 index language (integer expressions
 over names, without memory reads). Peer copies are communication, never A5.2. -/
 def copyBuilder (mode : Mode) (R : RoundingModel) : Builder := fun agent names c => do
   if (c.operand? `src_pe).isSome || (c.operand? `dst_pe).isSome then
     throw "T.copy: peer transfer requires a communication step"
-  let src ← copyOperand names (c.operand? `src)
-  let dst ← copyOperand names (c.operand? `dst)
+  let src ← copySide mode names (c.operand? `src) (c.operand? `dst)
+  let dst ← copySide mode names (c.operand? `dst) (c.operand? `src)
   if mode == .tileScale && src.axes.isEmpty && dst.axes.isEmpty &&
       (src.dtype != dst.dtype || src.int64 != dst.int64) then
     throw "T.copy: TileScale scalar copy requires the same dtype"
