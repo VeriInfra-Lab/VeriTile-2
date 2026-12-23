@@ -1,4 +1,4 @@
-import bench.nanogpt.linear.tilelang.Backward.Correct
+import bench.nanogpt.linear.tilelang.Backward.Shared
 
 /-!
 # Closed Public Client for NanoGPT Linear Backward (TileLang)
@@ -383,6 +383,45 @@ theorem witness_ast_correspondence_and_fastMath_rejected :
     negative_fastMath_reduce_fails .triv _ (by decide) 0 (state4x4 .fp32)⟩
 
 /-! ## Axiom and trust-assumption audits (all `none`) -/
+
+/-- The shared CTA entry observes the same three nonzero gradient cells
+as the scheduled plan. Both GEMMs execute two reduction tiles at depth three. -/
+theorem witness_shared_gradients :
+    (∃ s, (dxKernel 4 4 4 2 2 2 3 .fp16).execCta .triv supportConservative
+      ⟨0,[0,0]⟩ (state4x4 .fp16) = .ok s ∧ s.cell (addr `dX 0) = cellOf .fp16 (-1)) ∧
+    (∃ s, (dwKernel 4 4 4 2 2 2 3 .bf16).execCta .triv supportConservative
+      ⟨0,[0,0]⟩ (state4x4 .bf16) = .ok s ∧ s.cell (addr `dW 0) = cellOf .bf16 4) ∧
+    (∃ s, (dbKernel 4 4 2 2 .fp32).execCta .triv supportConservative
+      ⟨0,[0]⟩ (state4x4 .fp32) = .ok s ∧ s.cell (addr `dB 0) = cellOf .fp32 4) := by
+  let z : Fin 2 := ⟨0, by decide⟩
+  refine ⟨?_, ?_, ?_⟩
+  · obtain ⟨ref, run, read, _⟩ := linear_bwd_dx_cta_correct .triv 2 2 2 2 2 2 3 .fp16
+      (by decide) (by decide) z z dy4 w4 (state4x4 .fp16)
+      (state4x4_loadedDY .fp16) (state4x4_loadedW .fp16) (fun _ _ => rfl) (fun _ _ => rfl)
+    obtain ⟨s, actual, agree⟩ := dx_execCta .triv 2 2 2 2 2 2 3 .fp16 z z
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (state4x4 .fp16) ref (by decide) run
+    refine ⟨s, actual, ?_⟩
+    rw [← agree.2.2 _ (by intro h; cases h), ← gradX_dy4_w4_00]
+    simpa only [storeCell_triv_eq_cellOf] using read z z
+  · obtain ⟨ref, run, read, _⟩ := linear_bwd_dw_cta_correct .triv 2 2 2 2 2 2 3 .bf16
+      (by decide) (by decide) z z dy4 x4 (state4x4 .bf16)
+      (state4x4_loadedDY .bf16) (state4x4_loadedX .bf16) (fun _ _ => rfl) (fun _ _ => rfl)
+    obtain ⟨s, actual, agree⟩ := dw_execCta .triv 2 2 2 2 2 2 3 .bf16 z z
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (state4x4 .bf16) ref (by decide) run
+    refine ⟨s, actual, ?_⟩
+    rw [← agree.2.2 _ (by intro h; cases h), ← gradW_dy4_x4_00]
+    simpa only [storeCell_triv_eq_cellOf] using read z z
+  · obtain ⟨s, run, read, _⟩ := linear_bwd_db_cta_correct .triv 2 2 2 2 .fp32
+      (by decide) z dy4 (state4x4 .fp32) (state4x4_loadedDY .fp32) (fun _ _ => rfl)
+    refine ⟨s, db_execCta .triv 2 2 2 2 .fp32 z (by decide) (by decide)
+      (by decide) (by decide) (state4x4 .fp32) s (by decide) run, ?_⟩
+    rw [← gradB_dy4_0]
+    simpa only [storeCell_triv_eq_cellOf] using read z
+
+#axiomsClean witness_shared_gradients
+#print_trust_assumptions witness_shared_gradients
 
 #axiomsClean witness_bwd_dx_4x4_stages3
 #axiomsClean witness_bwd_dw_4x4_stages3

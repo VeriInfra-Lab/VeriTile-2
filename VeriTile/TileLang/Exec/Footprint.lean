@@ -785,10 +785,10 @@ theorem stepFx_sound (c : Worker) (s : Statement) : (stepFx s).Sound c where
     exact applyWrite_agree w _ _
 
 /-- UNSIGNED (#2596). A local allocation: it binds a region and touches no cell. -/
-def allocFx (c : Worker) (a : Allocation) : Fx := ⟨fun f => allocate c.cta f a c.tid, fun _ => ∅, fun _ => ∅⟩
+def allocFx (c : Worker) (a : Allocation) : Fx := ⟨fun f => allocate c.storage c.cta f a c.tid, fun _ => ∅, fun _ => ∅⟩
 
 private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Allocation) :
-    allocate c.cta { f with memory := σ } a c.tid = (fun g => { g with memory := σ }) <$> allocate c.cta f a c.tid := by
+    allocate c.storage c.cta { f with memory := σ } a c.tid = (fun g => { g with memory := σ }) <$> allocate c.storage c.cta f a c.tid := by
   unfold allocate
   repeat' split
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
@@ -803,8 +803,8 @@ private theorem region_base {base : Addr} {sh ty : Value} {r : Region}
   all_goals rfl
 
 private theorem allocate_shape (c : Worker) (f f' : Frame) (a : Allocation)
-    (h : allocate c.cta f a c.tid = .ok f') : f'.memory = f.memory ∧
-      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = a.addr c.cta (c.tid.getD 0) 0 := by
+    (h : allocate c.storage c.cta f a c.tid = .ok f') : f'.memory = f.memory ∧
+      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ } := by
   unfold allocate at h
   simp only at h
   split at h
@@ -834,7 +834,7 @@ theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.age
   within f f' _ hr := by rw [(allocate_shape c f f' a hr).1]; exact within_refl c _
   determine f σ _ hsl := by
     refine ⟨rfl, rfl, fun f' hr => ⟨σ, ?_, fun _ h => h.elim, ?_⟩⟩
-    · have hr' : allocate c.cta f a c.tid = .ok f' := hr
+    · have hr' : allocate c.storage c.cta f a c.tid = .ok f' := hr
       simp only [allocFx, allocate_congr, hr', Functor.map, Except.map]
     · rw [(allocate_shape c f f' a hr).1]; exact hsl
 
@@ -1052,7 +1052,7 @@ theorem runLoop_eq (body : Expr.Frame → Except String Expr.Frame) (f : Frame) 
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *; done)
     | (simp only [pure, Except.pure, reduceCtorEq, Except.ok.injEq] at *
        subst_vars
-       simp only [List.foldlM_map]
+       simp only [← List.map_eq_flatMap, List.foldlM_map]
        done)
 
 
@@ -1201,7 +1201,7 @@ theorem stmtFx_sound (ctx : Worker) (hk : ContractsSound ctx) (ha : AllocsScoped
       | (simp only [stmtFx]
          split
          · rename_i a hfind
-           exact allocFx_sound _ a (ha a (List.mem_of_find?_eq_some hfind))
+           exact allocFx_sound ctx a (ha a (List.mem_of_find?_eq_some hfind))
          · exact stepFx_sound _ _)
   | .annotate .. => stepFx_sound _ _
   | .update .. => stepFx_sound _ _
