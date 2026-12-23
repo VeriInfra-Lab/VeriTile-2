@@ -552,8 +552,9 @@ theorem bloom_prefix {G0 G1 G2 BM BD BN kv : Nat} (Bst Bsl Pcl Bri : RegionName)
   subst h
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [BlockState.setReg, ldI] <;> try rfl
 
-/-- The `bloom` output store additionally masks lanes `c ≥ head_dim`; its
-writes still lie in the context footprint. -/
+/-- The `bloom` output store additionally masks lanes `c ≥ head_dim`, so its
+writes lie in the context footprint with lane bound `min BD hdim`, that is
+lanes `c < BD ∧ c < hdim`. -/
 theorem bloom_tail_frame {Out : RegionName} {d : TileDType} {sobs soh sod BM BD hdim : Nat}
     (v : Op d [BM, BD]) (S L m0 hh : Int) (s s2 t : BlockState)
     (hS : s2.regs .int [] "cur_batch_in_all_start_index" = some (Tile.scalar S))
@@ -569,7 +570,7 @@ theorem bloom_tail_frame {Out : RegionName} {d : TileDType} {sobs soh sod BM BD 
             (Op.ref .int [] "cur_batch_seq_len"))
           (Op.lt .int .scalarR (Op.expandDim ⟨0, by simp⟩ (Op.ref .int [BD] "offs_d"))
             (Op.constNat hdim).castNatToInt)))]) s2 = some t) :
-    ∀ r o, ¬ ctxFoot Out sobs soh sod BM BD S L m0 hh (r, o) → t.mem r o = s.mem r o := by
+    ∀ r o, ¬ ctxFoot Out sobs soh sod BM (min BD hdim) S L m0 hh (r, o) → t.mem r o = s.mem r o := by
   simp only [ctxPost, List.cons_append, List.nil_append] at h
   obtain ⟨u1, hu1, h1⟩ := cons_inv h
   obtain ⟨v1, hv1, e1⟩ := assign_inv hu1
@@ -619,7 +620,7 @@ theorem bloom_tail_frame {Out : RegionName} {d : TileDType} {sobs soh sod BM BD 
   simp [Tile.ptrAdd, Tile.bop, Tile.cop, Tile.expandDim, NumericDType.add,
     NumericDType.mul, ComparableDType.lt] at he hi
   obtain ⟨rfl, rfl⟩ := he
-  exact ⟨rfl, i.1.val, i.2.1.val, i.1.isLt, i.2.1.isLt, hi.1, rfl⟩
+  exact ⟨rfl, i.1.val, i.2.1.val, i.1.isLt, Nat.lt_min.2 ⟨i.2.1.isLt, by exact_mod_cast hi.2⟩, hi.1, rfl⟩
 
 theorem bloom_split (dt : Storage) (Q K V : RegionName) (sc : ℝ) (Bst Bsl Out Rt Bri : RegionName)
     (sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv : Nat) (Pcl : RegionName)
@@ -644,13 +645,14 @@ theorem bloom_keeps (dt : Storage) (Q K V : RegionName) (sc : ℝ) (Bst Bsl Out 
   cases dt <;> rfl
 
 /-- Row `context_attn_bloom`: per-program write frame of the original kernel.
-The row length is `B_Seqlen[b] - b_prompt_cache_len[b]`. -/
+The row length is `B_Seqlen[b] - b_prompt_cache_len[b]`, and the footprint
+keeps the store's lane mask: lanes `c < min BD hdim`. -/
 theorem context_attn_bloom_frame (dt : Storage) (Q K V : RegionName) (sc : ℝ) (Bst Bsl Out Rt Bri : RegionName)
     (sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv : Nat) (Pcl : RegionName)
     (hdim BM BD BN : Nat) (G0 G1 G2 : Nat)
     (idx : GridIndex (grid3D G0 G1 G2)) (s t : BlockState)
     (h : exec (ContextAttnBloomSource.originalKernel dt Q K V sc Bst Bsl Out Rt Bri sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv Pcl hdim BM BD BN).toAlgKernel (s.withGridIndex idx) = some t) :
-    ∀ r o, ¬ ctxFoot Out sob soh sod BM BD (ldI s Bst (idx.toPids 0))
+    ∀ r o, ¬ ctxFoot Out sob soh sod BM (min BD hdim) (ldI s Bst (idx.toPids 0))
       (ldI s Bsl (idx.toPids 0) - ldI s Pcl (idx.toPids 0))
       (idx.toPids 2) (idx.toPids 1) (r, o) → t.mem r o = s.mem r o := by
   obtain ⟨d, v, hb⟩ := bloom_split dt Q K V sc Bst Bsl Out Rt Bri sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv Pcl hdim BM BD BN
@@ -669,21 +671,26 @@ theorem context_attn_bloom_frame (dt : Storage) (Q K V : RegionName) (sc : ℝ) 
 
 /-- Row `context_attn_bloom`: write frame, in-bounds writes, write-disjointness
 and the whole-grid lift, with row lengths `B_Seqlen[b] - b_prompt_cache_len[b]`
-in the premises of `context_attn_nopad_structural`. Structural only; no
-floating-point value is claimed. -/
+in the premises of `context_attn_nopad_structural`. The footprint keeps the
+store's lane mask (lanes `c < min BD hdim`), so the stride premise is
+`hdim * sod ≤ soh`. It holds at the wrapper's canonical strides
+(`soh = head_dim`, `sod = 1`) for every accepted head size, including sizes
+that are not powers of two, where `BD = next_power_of_2(head_dim) > soh`.
+Structural only; no floating-point value is claimed. -/
 theorem context_attn_bloom_structural (dt : Storage) (Q K V : RegionName) (sc : ℝ) (Bst Bsl Out Rt Bri : RegionName)
     (sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv : Nat) (Pcl : RegionName)
     (hdim BM BD BN : Nat) (G0 G1 G2 T : Nat) (s : BlockState)
-    (hsd : 0 < sod) (hdh : BD * sod ≤ soh) (hho : G1 * soh ≤ sob)
+    (hsd : 0 < sod) (hdh : hdim * sod ≤ soh) (hho : G1 * soh ≤ sob)
     (hS : ∀ b < G0, 0 ≤ ldI s Bst b)
     (hT : ∀ b < G0, ldI s Bst b + (ldI s Bsl b - ldI s Pcl b) ≤ T)
     (hsep : ∀ b b', b < G0 → b' < G0 → b ≠ b' → ∀ p : Int,
       ldI s Bst b ≤ p → p < ldI s Bst b + (ldI s Bsl b - ldI s Pcl b) →
       ldI s Bst b' ≤ p → p < ldI s Bst b' + (ldI s Bsl b' - ldI s Pcl b') → False) :
     CtxStructural (ContextAttnBloomSource.originalKernel dt Q K V sc Bst Bsl Out Rt Bri sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv Pcl hdim BM BD BN).toAlgKernel (ldI s Bst) (fun b => ldI s Bsl b - ldI s Pcl b) Out
-      sob soh sod BM BD G0 G1 G2 T s :=
+      sob soh sod BM (min BD hdim) G0 G1 G2 T s :=
   ctx_structural_of_frame (ContextAttnBloomSource.originalKernel dt Q K V sc Bst Bsl Out Rt Bri sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv Pcl hdim BM BD BN).toAlgKernel (ldI s Bst) (fun b => ldI s Bsl b - ldI s Pcl b) Out
-    sob soh sod BM BD G0 G1 G2 T s hsd hdh hho hS hT hsep
+    sob soh sod BM (min BD hdim) G0 G1 G2 T s hsd
+    (le_trans (Nat.mul_le_mul_right _ (Nat.min_le_right _ _)) hdh) hho hS hT hsep
     (fun idx => context_attn_bloom_frame dt Q K V sc Bst Bsl Out Rt Bri sqb sqh sqd skb skh skd svb svh svd sob soh sod rtb rts kv Pcl hdim BM BD BN G0 G1 G2 idx s)
 
 end Bloom
@@ -977,13 +984,16 @@ end Fwd
 
 /-- The premises can be satisfied and the footprints are not empty: two batches
 with starts `0, 2` and lengths `2`, `BM = BD = 2`, `sod = 1`, `soh = 2`,
-`sob = 2`, one head. Batch 1 writes cell 4 and batch 0 does not. -/
+`sob = 2`, one head, `T = 4`; for the 2D rows also `H = 1`, `B = 2`, `G1 = 2`.
+Batch 1 writes cell 4 and batch 0 does not. -/
 theorem witness_ctx :
-    (0 < 1 ∧ 2 * 1 ≤ 2 ∧ 1 * 2 ≤ 2) ∧
+    (0 < 1 ∧ 2 * 1 ≤ 2 ∧ 1 * 2 ≤ 2) ∧ (0 < 1 ∧ 2 ≤ 2 * 1) ∧
+    (∀ b : Nat, b < 2 → 0 ≤ 2 * (b : Int)) ∧ (∀ b : Nat, b < 2 → 2 * (b : Int) + 2 ≤ 4) ∧
     (∀ b b' : Nat, b < 2 → b' < 2 → b ≠ b' → ∀ p : Int,
       2 * (b : Int) ≤ p → p < 2 * b + 2 → 2 * (b' : Int) ≤ p → p < 2 * b' + 2 → False) ∧
     ctxFoot "Out" 2 2 1 2 2 2 2 0 0 ("Out", 4) ∧ ¬ ctxFoot "Out" 2 2 1 2 2 0 2 0 0 ("Out", 4) := by
-  refine ⟨by decide, fun b b' hb hb' hne p h1 h2 h3 h4 => hne (by omega), ⟨rfl, 0, 0, by decide, by decide, by decide, rfl⟩, ?_⟩
+  refine ⟨by decide, by decide, fun b _ => by omega, fun b hb => by omega,
+    fun b b' hb hb' hne p h1 h2 h3 h4 => hne (by omega), ⟨rfl, 0, 0, by decide, by decide, by decide, rfl⟩, ?_⟩
   rintro ⟨-, r, c, hr, hc, -, he⟩
   have : (4 : Nat) = (r * 2 + c : Nat) := by
     have h := he
