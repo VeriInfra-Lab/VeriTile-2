@@ -52,6 +52,12 @@ eliminating intermediate buffers (`m`, `e`, `s`) via `GridEquiv.of_tiles`.
 - `bench/equiv/softmax_fusion/Equiv.lean`: Headline theorems, `fp16OverflowModel`
   (with `MonoRounding`, `OddRounding`, and `GridNested` instances), concrete
   2-row readback, negative control, and `#axiomsClean` / `#print_trust_assumptions`.
+- `bench/equiv/softmax_fusion/Source.lean` (#2673): the five JIT entries of
+  `experiments/interp_gpu/batches/v3-agree-001/softmax.py` quoted with their own
+  names, each shown to have the hand kernel's per-block memory effect, and
+  `source_four_pass_equiv_fused`: the four batch launches and the fused batch
+  launch observe the same rounded stable softmax rows. `check_source.py` compares
+  the quotations with the batch file (`python3 -B bench/equiv/softmax_fusion/check_source.py`).
 - `tests/lean/equiv/SoftmaxFusion.lean`: Zero-`open private` public client
   applying `#240`'s `VeriTile.Equiv.Optimization.fusion` three times iteratively
   (`step1_fusion_max_exp`, `step2_fusion_maxExp_sum`,
