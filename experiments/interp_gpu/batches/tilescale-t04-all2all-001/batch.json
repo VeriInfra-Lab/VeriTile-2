@@ -7,13 +7,14 @@
     "sm": 90,
     "gpus": 2,
     "nodes": 1,
-    "env": "tilescale"
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
   },
   "timeout_s": 1200,
   "notes": [
     "Refs #2587 (K6, TileScale port of Tutorial 04 DeepSeek low-latency all-to-all): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T04/deepseek_infer_all2all.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
-    "Each test runs Dispatch (MODE=0, CALL_COUNT=2) -> host unpack -> zero send_buf -> Combine (MODE=1, CALL_COUNT=3) round-trip and exports dispatched rows, dispatched_count, combined round-trip rows, and signals.",
-    "Pre-run predictions: deepseek_infer_all2all/exact_asym (ACT_POS=0) -> bit-identical pass (0 ULP); deepseek_infer_all2all/normal_bank1 (ACT_POS=1) -> bit-identical pass (0 ULP); deepseek_infer_all2all/negative_wrong_splits (unmodified kernel run with permuted splits) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "Each test runs Dispatch (MODE=0, CALL_COUNT=2) -> host unpack -> zero send_buf -> Combine (MODE=1, CALL_COUNT=3) round-trip and exports dispatched rows, dispatched_count, combined round-trip rows, and signals (plus dispatch_splits and dispatch_buf for xfe_t04_fixed_normal).",
+    "Pre-run predictions: deepseek_infer_all2all/exact_asym (ACT_POS=0) -> bit-identical pass (0 ULP); deepseek_infer_all2all/normal_bank1 (ACT_POS=1) -> bit-identical pass (0 ULP); deepseek_infer_all2all/xfe_t04_fixed_normal (exact tutorials-repaired-001 t04/fixed/normal geometry and inputs) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 dispatch_splits, dispatch_buf, and combined; deepseek_infer_all2all/negative_wrong_splits (unmodified kernel run with permuted splits) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
     "TileScale T04 K6 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on signal; DL-03 platform evidence and A8 link checks are enforced by judge.py."
   ],
   "tests": [
@@ -227,6 +228,131 @@
           "shape": [
             4,
             64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "signals",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "deepseek_infer_all2all/xfe_t04_fixed_normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t04-all2all-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_to_all_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "hidden": 128,
+        "max_m": 16,
+        "num_tot_experts": 8,
+        "m": 8,
+        "topk": 2,
+        "act_pos": 0,
+        "threads": 128,
+        "dtype": "bfloat16",
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "b3ef91de5c36298d6c1493eb1a3c11a602b2d1b3d60158aabae1ff450b47d295",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4110
+          },
+          "sha256": "6066abca9868b201a19ef0ae60b1e7045da682c09265a80ba104a692f2b2ffc0"
+        },
+        {
+          "name": "exp_indices",
+          "dtype": "int32",
+          "shape": [
+            2,
+            8,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4120,
+            "low": 0,
+            "high": 7
+          },
+          "sha256": "4018e10b86e37fbc08864fa00e99416d806cd7a9002089fc6b126759481d6c61"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dispatch_splits",
+          "dtype": "int32",
+          "shape": [
+            10
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "dispatch_buf",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "dispatched",
+          "dtype": "bf16",
+          "shape": [
+            32,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "dispatched_count",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "combined",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
           ],
           "sentinel": "0x7fcd"
         },

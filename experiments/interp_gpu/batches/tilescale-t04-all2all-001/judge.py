@@ -60,30 +60,84 @@ def _pack_i32(shape, vals_flat):
     return tensorfile.Tensor('int32', tuple(shape), struct.pack(f'<{len(vals_flat)}i', *vals_flat))
 
 
+def _dispatch_raw_buffers(scattered_inputs_by_rank, expert_splits_by_rank, max_m, hidden):
+    world_size = len(scattered_inputs_by_rank)
+    num_tot_experts = len(expert_splits_by_rank[0])
+    epr = num_tot_experts // world_size
+    splits_stride = num_tot_experts + world_size
+    data_bank_rows = world_size * max_m
+    dispatch_buf = [[[0] * hidden for _ in range(data_bank_rows)] for _ in range(world_size)]
+    dispatch_splits = [[0] * splits_stride for _ in range(world_size)]
+    for rank in range(world_size):
+        acc = 0
+        cs = [0]
+        for x in expert_splits_by_rank[rank]:
+            acc += int(x)
+            cs.append(acc)
+        for pid in range(world_size):
+            exp_st = pid * epr
+            exp_ed = exp_st + epr
+            m_st, m_ed = cs[exp_st], cs[exp_ed]
+            nrows = m_ed - m_st
+            d_base = rank * (epr + 1)
+            for e in range(epr):
+                dispatch_splits[pid][d_base + e] = cs[exp_st + e + 1] - cs[exp_st + e]
+            dispatch_splits[pid][d_base + epr] = m_st
+            for row in range(nrows):
+                dispatch_buf[pid][rank * max_m + row] = list(scattered_inputs_by_rank[rank][m_st + row])
+    return dispatch_splits, dispatch_buf
+
+
 def reference_outputs(test, *, use_mutated=False):
     launch = test['launch']
     ranks = test['ranks']
     hidden = int(launch['hidden'])
     max_m = int(launch['max_m'])
+    num_tot_experts = int(launch['num_tot_experts'])
     act_pos = int(launch['act_pos'])
     data_bank_rows = ranks * max_m
-    splits = launch['splits'] if (use_mutated or launch.get('variant') != 'wrong_splits') else launch['reference_splits']
+    in_by_name = {s['name']: s for s in test['inputs']}
+    tok_spec = in_by_name['tokens']
+    tok_tensor = gen_inputs.generate(tok_spec['dtype'], tok_spec['shape'], tok_spec['gen'])
+    flat_bits = _decode_bf16_bits(tok_tensor, launch['input_cast'])
 
-    in_spec = test['inputs'][0]
-    in_tensor = gen_inputs.generate(in_spec['dtype'], in_spec['shape'], in_spec['gen'])
-    n_local = in_spec['shape'][1]
-    flat_bits = _decode_bf16_bits(in_tensor, launch['input_cast'])
-
-    scattered = []
-    pos = 0
-    for _r in range(ranks):
-        rows = []
-        for _m in range(n_local):
-            rows.append(flat_bits[pos:pos + hidden])
-            pos += hidden
-        scattered.append(rows)
+    if 'exp_indices' in in_by_name:
+        m_rows = int(launch['m'])
+        topk = int(launch['topk'])
+        n_local = m_rows * topk
+        exp_spec = in_by_name['exp_indices']
+        exp_tensor = gen_inputs.generate(exp_spec['dtype'], exp_spec['shape'], exp_spec['gen'])
+        exp_all = list(struct.unpack(f'<{ranks * n_local}i', exp_tensor.data))
+        scattered = []
+        splits = []
+        pos = 0
+        for r in range(ranks):
+            tok_rows = []
+            for _m in range(m_rows):
+                tok_rows.append(flat_bits[pos:pos + hidden])
+                pos += hidden
+            exp_r = exp_all[r * n_local : (r + 1) * n_local]
+            order = sorted(range(n_local), key=lambda idx: exp_r[idx])
+            scattered.append([tok_rows[idx // topk] for idx in order])
+            cnts = [0] * num_tot_experts
+            for e in exp_r:
+                cnts[e] += 1
+            splits.append(cnts)
+    else:
+        splits = launch['splits'] if (use_mutated or launch.get('variant') != 'wrong_splits') else launch['reference_splits']
+        n_local = tok_spec['shape'][1]
+        scattered = []
+        pos = 0
+        for _r in range(ranks):
+            rows = []
+            for _m in range(n_local):
+                rows.append(flat_bits[pos:pos + hidden])
+                pos += hidden
+            scattered.append(rows)
 
     ref = reference_dispatch_combine(scattered, splits, max_m=max_m, hidden=hidden, act_pos=act_pos)
+    raw_splits, raw_buf = _dispatch_raw_buffers(scattered, splits, max_m=max_m, hidden=hidden)
+    out_names = {s['name'] for s in test['outputs']}
     per_rank = {}
     for r in range(ranks):
         disp_rows = ref['dispatched'][r]
@@ -91,12 +145,18 @@ def reference_outputs(test, *, use_mutated=False):
         padded = [list(row) for row in disp_rows] + [[0] * hidden for _ in range(data_bank_rows - n_disp)]
         disp_flat = [b for row in padded for b in row]
         comb_flat = [b for row in ref['combined'][r] for b in row]
-        per_rank[r] = {
+        entry = {
             'dispatched': _pack_bf16((data_bank_rows, hidden), disp_flat),
             'dispatched_count': _pack_i32((1,), [n_disp]),
             'combined': _pack_bf16((n_local, hidden), comb_flat),
             'signals': _pack_i32((2 * ranks,), ref['signals'][r]),
         }
+        if 'dispatch_splits' in out_names:
+            entry['dispatch_splits'] = _pack_i32((num_tot_experts + ranks,), raw_splits[r])
+        if 'dispatch_buf' in out_names:
+            raw_flat = [b for row in raw_buf[r] for b in row]
+            entry['dispatch_buf'] = _pack_bf16((data_bank_rows, hidden), raw_flat)
+        per_rank[r] = entry
     return per_rank
 
 
@@ -239,21 +299,63 @@ def classify_test(batch, test, test_dir, status):
     }
 
 
-def judge(folder, commit):
+def _compare_triton_t04_normal(ts_folder, triton_folder):
+    ts_id = 'deepseek_infer_all2all/xfe_t04_fixed_normal'
+    tr_id = 't04/fixed/normal'
+    ts_meta = _read_json(Path(ts_folder) / ts_id / 'meta.json')
+    tr_meta = _read_json(Path(triton_folder) / tr_id / 'meta.json')
+    require(ts_meta['status'] == 'ok' and tr_meta['status'] == 'ok', f'xfe pair not ok: {ts_id} vs {tr_id}')
+    require(len(ts_meta['runs']) >= 1 and len(tr_meta['runs']) >= 1, 'xfe pair has empty runs')
+    ts_run = ts_meta['runs'][0]['outputs']
+    tr_run = tr_meta['runs'][0]['outputs']
+    specs = (
+        ('dispatch_splits', 'int32', [10]),
+        ('dispatch_buf', 'bf16', [32, 128]),
+        ('combined', 'bf16', [16, 128]),
+    )
+    per_rank = {}
+    all_match = True
+    for r in (0, 1):
+        rank_res = {}
+        for name, dtype, shape in specs:
+            ts_t = _load_tensor(Path(ts_folder) / ts_id, f'rank{r}/{name}', ts_run[f'rank{r}/{name}'], dtype, shape)
+            tr_t = _load_tensor(Path(triton_folder) / tr_id, f'rank{r}/{name}', tr_run[f'rank{r}/{name}'], dtype, shape)
+            eq = ts_t.data == tr_t.data
+            rank_res[name] = {'bit_identical': eq}
+            if not eq:
+                all_match = False
+        per_rank[f'rank{r}'] = rank_res
+    return {
+        'tilescale_test': ts_id,
+        'triton_test': tr_id,
+        'bit_identical': all_match,
+        'passed': all_match,
+        'ranks': per_rank,
+    }
+
+
+def judge(folder, commit, *, triton_bundle=None):
     batch = run.load_batch(HERE)
     require(batch == harness_request(), f'{HERE.name} batch.json drifted from harness.py::request()')
     folder = Path(folder)
     manifest = check_bundle_envelope(batch, folder, commit)
     rows = {test['id']: classify_test(batch, test, folder / test['id'], manifest['tests'][test['id']]) for test in batch['tests']}
-    return {'batch_id': batch['batch_id'], 'request_commit': commit, 'passed': all(r['passed'] for r in rows.values()), 'tests': rows}
+    passed = all(r['passed'] for r in rows.values())
+    out = {'batch_id': batch['batch_id'], 'request_commit': commit, 'passed': passed, 'tests': rows}
+    if triton_bundle is not None:
+        xfe = _compare_triton_t04_normal(folder, triton_bundle)
+        out['cross_frontend'] = {'t04_fixed_normal': xfe}
+        out['passed'] = bool(passed and xfe['passed'])
+    return out
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Judge a tilescale-t04-all2all-001 GPU result bundle.')
     ap.add_argument('bundle', help='Path to the result bundle directory.')
     ap.add_argument('--request-commit', required=True, help='40-hex commit SHA requested.')
+    ap.add_argument('--triton-bundle', default=None, help='Optional tutorials-repaired-001 bundle for Rule 10.6 cross-front-end comparison.')
     args = ap.parse_args(argv)
-    report = judge(args.bundle, args.request_commit)
+    report = judge(args.bundle, args.request_commit, triton_bundle=args.triton_bundle)
     print(json.dumps(report, indent=2))
     raise SystemExit(0 if report['passed'] else 1)
 

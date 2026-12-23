@@ -214,21 +214,63 @@ def classify_test(batch, test, test_dir, status):
     }
 
 
-def judge(folder, commit):
+def _compare_triton_t03_pair(ts_folder, ts_test_id, triton_folder, triton_test_id):
+    ts_meta = _read_json(Path(ts_folder) / ts_test_id / 'meta.json')
+    tr_meta = _read_json(Path(triton_folder) / triton_test_id / 'meta.json')
+    require(ts_meta['status'] == 'ok' and tr_meta['status'] == 'ok', f'xfe pair not ok: {ts_test_id} vs {triton_test_id}')
+    require(len(ts_meta['runs']) >= 1 and len(tr_meta['runs']) >= 1, 'xfe pair has empty runs')
+    ts_run = ts_meta['runs'][0]['outputs']
+    tr_run = tr_meta['runs'][0]['outputs']
+    per_rank = {}
+    all_match = True
+    for r in (0, 1):
+        ts_t = _load_tensor(Path(ts_folder) / ts_test_id, f'rank{r}/symm_buf', ts_run[f'rank{r}/symm_buf'], 'int8', [2, 32])
+        tr_t = _load_tensor(Path(triton_folder) / triton_test_id, f'rank{r}/gathered', tr_run[f'rank{r}/gathered'], 'int8', [64])
+        eq = ts_t.data == tr_t.data
+        per_rank[f'rank{r}'] = {'bit_identical': eq}
+        if not eq:
+            all_match = False
+    return {
+        'tilescale_test': ts_test_id,
+        'triton_test': triton_test_id,
+        'bit_identical': all_match,
+        'passed': all_match,
+        'ranks': per_rank,
+    }
+
+
+def judge(folder, commit, *, triton_bundle=None):
     batch = run.load_batch(HERE)
     require(batch == harness_request(), f'{HERE.name} batch.json drifted from harness.py::request()')
     folder = Path(folder)
     manifest = check_bundle_envelope(batch, folder, commit)
     rows = {test['id']: classify_test(batch, test, folder / test['id'], manifest['tests'][test['id']]) for test in batch['tests']}
-    return {'batch_id': batch['batch_id'], 'request_commit': commit, 'passed': all(r['passed'] for r in rows.values()), 'tests': rows}
+    passed = all(r['passed'] for r in rows.values())
+    out = {'batch_id': batch['batch_id'], 'request_commit': commit, 'passed': passed, 'tests': rows}
+    if triton_bundle is not None:
+        xfe_one = _compare_triton_t03_pair(
+            folder, 'all_gather_push_2d/xfe_t03_fixed_one_node',
+            triton_bundle, 't03/fixed/one_node/push_2d',
+        )
+        xfe_log = _compare_triton_t03_pair(
+            folder, 'all_gather_push_2d/xfe_t03_fixed_logical_nodes',
+            triton_bundle, 't03/fixed/logical_nodes/push_2d',
+        )
+        out['cross_frontend'] = {
+            't03_fixed_one_node_push_2d': xfe_one,
+            't03_fixed_logical_nodes_push_2d': xfe_log,
+        }
+        out['passed'] = bool(passed and xfe_one['passed'] and xfe_log['passed'])
+    return out
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Judge a tilescale-t03-push2d-001 GPU result bundle.')
     ap.add_argument('bundle', help='Path to the result bundle directory.')
     ap.add_argument('--request-commit', required=True, help='40-hex commit SHA requested.')
+    ap.add_argument('--triton-bundle', default=None, help='Optional tutorials-repaired-001 bundle for Rule 10.6 cross-front-end comparison.')
     args = ap.parse_args(argv)
-    report = judge(args.bundle, args.request_commit)
+    report = judge(args.bundle, args.request_commit, triton_bundle=args.triton_bundle)
     print(json.dumps(report, indent=2))
     raise SystemExit(0 if report['passed'] else 1)
 

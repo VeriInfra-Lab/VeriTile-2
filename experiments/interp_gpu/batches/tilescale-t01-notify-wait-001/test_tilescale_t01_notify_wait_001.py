@@ -111,6 +111,7 @@ class TestTileScaleT01NotifyWait001(unittest.TestCase):
             'notify_wait/normal_wrap',
             'notify_wait/negative_shifted_input',
         ])
+        self.assertEqual(batch['requires']['free_memory_per_gpu_gib'], 1)
 
     def test_reference_positive_vs_negative_differs(self):
         spec = harness_mod['request']()
@@ -159,6 +160,43 @@ class TestTileScaleT01NotifyWait001(unittest.TestCase):
             rep_a8 = judge_mod['judge'](b_a8, commit)
             self.assertFalse(rep_a8['passed'])
             self.assertEqual(rep_a8['tests']['notify_wait/exact_wrap']['status'], 'a8_violation')
+
+    def test_judge_rejects_positive_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'a' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][0], use_mutated=False)
+        orig = pos_refs[0]['output']
+        bad_out = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(bad_out.data, orig.data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'pos_mis', batch, commit,
+                override_outputs={('notify_wait/exact_wrap', 0): {'output': bad_out}},
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['notify_wait/exact_wrap']['status'], 'mismatch')
+
+    def test_judge_rejects_negative_unmatched_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'a' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=False)
+        mut_refs = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=True)
+        orig = mut_refs[0]['output']
+        sentinel_out = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(sentinel_out.data, pos_refs[0]['output'].data)
+        self.assertNotEqual(sentinel_out.data, mut_refs[0]['output'].data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'neg_mis', batch, commit,
+                override_outputs={
+                    ('notify_wait/negative_shifted_input', 0): {'output': sentinel_out},
+                    ('notify_wait/negative_shifted_input', 1): {'output': sentinel_out},
+                },
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['notify_wait/negative_shifted_input']['status'], 'mismatch')
 
 
 if __name__ == '__main__':

@@ -80,8 +80,13 @@ def request():
         'local_segments', 'int8', [2, 128],
         {'class': 'normal', 'seed': 258742, 'low': -64, 'high': 64},
     )
+    # Matched-geometry cross-front-end input identical to tutorials-repaired-001 t03/fixed/*/push_2d.
+    in_xfe = _input_spec(
+        'x', 'int8', [64],
+        {'class': 'normal', 'seed': 3010},
+    )
 
-    def make_test(test_id, variant, nnodes, signal_value, in_spec):
+    def make_test(test_id, variant, nnodes, elems, signal_value, in_spec):
         return {
             'id': test_id,
             'frontend': 'tilescale',
@@ -92,7 +97,7 @@ def request():
                 'variant': variant,
                 'nnodes': nnodes,
                 'world_size': 2,
-                'elems_per_rank': 128,
+                'elems_per_rank': elems,
                 'signal_value': signal_value,
                 'threads': 128,
                 'dtype': 'int8',
@@ -102,7 +107,7 @@ def request():
             },
             'inputs': [in_spec],
             'outputs': [
-                {'name': 'symm_buf', 'dtype': 'int8', 'shape': [2, 128], 'sentinel': SENTINEL_INT8},
+                {'name': 'symm_buf', 'dtype': 'int8', 'shape': [2, elems], 'sentinel': SENTINEL_INT8},
                 {'name': 'symm_flag', 'dtype': 'int32', 'shape': [2], 'sentinel': SENTINEL_INT32},
                 {'name': 'topology', 'dtype': 'int32', 'shape': [4], 'sentinel': SENTINEL_INT32},
             ],
@@ -123,18 +128,21 @@ def request():
             'gpus': 2,
             'nodes': 1,
             'env': 'tilescale',
+            'free_memory_per_gpu_gib': 1,
         },
         'timeout_s': 900,
         'notes': [
             'Refs #2587 (K4, TileScale port of Tutorial 03 2D push-relay all-gather): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T03/all_gather_push_2d.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.',
             'Scope disclosure: on one 2-GPU NVLink pair (WORLD_SIZE=2), nnodes1_intra (NNODES=1) exercises the intra-node push path and nnodes2_hop1 (NNODES=2) exercises the Hop-1 cross-logical-node push path; the 2-hop relay branch (peer_node_id != node_id inside peer_local_rank != local_rank) requires WORLD_SIZE >= 4 with all-to-all CUDA P2P.',
-            'Pre-run predictions: all_gather_push_2d/nnodes1_intra -> bit-identical pass; all_gather_push_2d/nnodes2_hop1 -> bit-identical pass; all_gather_push_2d/negative_flipped_payload (unmodified NNODES=1 kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
+            'Pre-run predictions: all_gather_push_2d/nnodes1_intra -> bit-identical pass; all_gather_push_2d/nnodes2_hop1 -> bit-identical pass; all_gather_push_2d/xfe_t03_fixed_one_node and all_gather_push_2d/xfe_t03_fixed_logical_nodes (WORLD_SIZE=2, ELEMS_PER_RANK=32, SIGNAL_VALUE=10, exact tutorials-repaired-001 input x int8[64] seed=3010) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 gathered; all_gather_push_2d/negative_flipped_payload (unmodified NNODES=1 kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
             'TileScale T03 K4 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on symm_flag; DL-03 platform evidence and A8 link checks are enforced by judge.py.',
         ],
         'tests': [
-            make_test('all_gather_push_2d/nnodes1_intra', 'control', 1, 11, in_n1),
-            make_test('all_gather_push_2d/nnodes2_hop1', 'control', 2, 17, in_n2),
-            make_test('all_gather_push_2d/negative_flipped_payload', 'flipped_payload', 1, 11, in_n1),
+            make_test('all_gather_push_2d/nnodes1_intra', 'control', 1, 128, 11, in_n1),
+            make_test('all_gather_push_2d/nnodes2_hop1', 'control', 2, 128, 17, in_n2),
+            make_test('all_gather_push_2d/xfe_t03_fixed_one_node', 'control', 1, 32, 10, in_xfe),
+            make_test('all_gather_push_2d/xfe_t03_fixed_logical_nodes', 'control', 2, 32, 10, in_xfe),
+            make_test('all_gather_push_2d/negative_flipped_payload', 'flipped_payload', 1, 128, 11, in_n1),
         ],
     }
 
@@ -230,10 +238,18 @@ def run(rank, ranks, inputs, outputs, launch):
     dtype = launch['dtype']
     variant = launch['variant']
 
-    if set(inputs.keys()) != {'local_segments'} or set(outputs.keys()) != {'symm_buf', 'symm_flag', 'topology'}:
-        raise ValueError('unexpected inputs/outputs for T03 push2d')
-    if tuple(inputs['local_segments'].shape) != (ranks, elems):
-        raise ValueError('T03 push2d local_segments shape mismatch')
+    if set(outputs.keys()) != {'symm_buf', 'symm_flag', 'topology'}:
+        raise ValueError('unexpected outputs for T03 push2d')
+    if set(inputs.keys()) == {'local_segments'}:
+        if tuple(inputs['local_segments'].shape) != (ranks, elems):
+            raise ValueError('T03 push2d local_segments shape mismatch')
+        local_segments_2d = inputs['local_segments']
+    elif set(inputs.keys()) == {'x'}:
+        if tuple(inputs['x'].shape) != (ranks * elems,):
+            raise ValueError('T03 push2d x shape mismatch')
+        local_segments_2d = inputs['x'].view(ranks, elems)
+    else:
+        raise ValueError('unexpected inputs for T03 push2d')
     if tuple(outputs['symm_buf'].shape) != (ranks, elems):
         raise ValueError('T03 push2d symm_buf shape mismatch')
     if tuple(outputs['symm_flag'].shape) != (ranks,):
@@ -270,7 +286,7 @@ def run(rank, ranks, inputs, outputs, launch):
             symm_buf = tilelang_mod.tensor((ranks, elems), torch.int8, allocator=allocator).zero_()
             symm_flag = tilelang_mod.tensor((ranks,), torch.int32, allocator=allocator).zero_()
 
-            src = inputs['local_segments'][rank].to(torch.int8)
+            src = local_segments_2d[rank].to(torch.int8)
             if variant == 'flipped_payload':
                 src = ((-src.to(torch.int16)) - 1).to(torch.int8)
             symm_buf[rank].copy_(src.contiguous())

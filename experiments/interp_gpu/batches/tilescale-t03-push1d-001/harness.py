@@ -74,6 +74,11 @@ def request():
         'local_segments', 'int8', [2, 512],
         {'class': 'normal', 'seed': 258732, 'low': -64, 'high': 64},
     )
+    # Matched-geometry cross-front-end input identical to tutorials-repaired-001 t03/fixed/one_node/push_1d.
+    in_xfe = _input_spec(
+        'x', 'int8', [64],
+        {'class': 'normal', 'seed': 3010},
+    )
 
     def make_test(test_id, variant, elems, signal_value, in_spec):
         return {
@@ -116,16 +121,18 @@ def request():
             'gpus': 2,
             'nodes': 1,
             'env': 'tilescale',
+            'free_memory_per_gpu_gib': 1,
         },
         'timeout_s': 900,
         'notes': [
             'Refs #2587 (K3, TileScale port of Tutorial 03 intra-node 1D push all-gather): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T03/all_gather_push_1d.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.',
-            'Pre-run predictions: all_gather_push_1d/exact_64b (SIGNAL_VALUE=11) -> bit-identical pass (peer flag == 11, local flag == 0); all_gather_push_1d/exact_512b (SIGNAL_VALUE=23) -> bit-identical pass; all_gather_push_1d/negative_flipped_payload (unmodified kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
+            'Pre-run predictions: all_gather_push_1d/exact_64b (SIGNAL_VALUE=11) -> bit-identical pass (peer flag == 11, local flag == 0); all_gather_push_1d/exact_512b (SIGNAL_VALUE=23) -> bit-identical pass; all_gather_push_1d/xfe_t03_fixed_one_node (WORLD_SIZE=2, ELEMS_PER_RANK=32, SIGNAL_VALUE=10, exact tutorials-repaired-001 t03/fixed/one_node/push_1d input x int8[64] seed=3010) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 gathered; all_gather_push_1d/negative_flipped_payload (unmodified kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
             'TileScale T03 K3 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on symm_flag; DL-03 platform evidence and A8 link checks are enforced by judge.py.',
         ],
         'tests': [
             make_test('all_gather_push_1d/exact_64b', 'control', 64, 11, in_64),
             make_test('all_gather_push_1d/exact_512b', 'control', 512, 23, in_512),
+            make_test('all_gather_push_1d/xfe_t03_fixed_one_node', 'control', 32, 10, in_xfe),
             make_test('all_gather_push_1d/negative_flipped_payload', 'flipped_payload', 64, 11, in_64),
         ],
     }
@@ -221,10 +228,18 @@ def run(rank, ranks, inputs, outputs, launch):
     dtype = launch['dtype']
     variant = launch['variant']
 
-    if set(inputs.keys()) != {'local_segments'} or set(outputs.keys()) != {'symm_buf', 'symm_flag', 'topology'}:
-        raise ValueError('unexpected inputs/outputs for T03 push1d')
-    if tuple(inputs['local_segments'].shape) != (ranks, elems):
-        raise ValueError('T03 push1d local_segments shape mismatch')
+    if set(outputs.keys()) != {'symm_buf', 'symm_flag', 'topology'}:
+        raise ValueError('unexpected outputs for T03 push1d')
+    if set(inputs.keys()) == {'local_segments'}:
+        if tuple(inputs['local_segments'].shape) != (ranks, elems):
+            raise ValueError('T03 push1d local_segments shape mismatch')
+        local_segments_2d = inputs['local_segments']
+    elif set(inputs.keys()) == {'x'}:
+        if tuple(inputs['x'].shape) != (ranks * elems,):
+            raise ValueError('T03 push1d x shape mismatch')
+        local_segments_2d = inputs['x'].view(ranks, elems)
+    else:
+        raise ValueError('unexpected inputs for T03 push1d')
     if tuple(outputs['symm_buf'].shape) != (ranks, elems):
         raise ValueError('T03 push1d symm_buf shape mismatch')
     if tuple(outputs['symm_flag'].shape) != (ranks,):
@@ -260,7 +275,7 @@ def run(rank, ranks, inputs, outputs, launch):
             symm_buf = tilelang_mod.tensor((ranks, elems), torch.int8, allocator=allocator).zero_()
             symm_flag = tilelang_mod.tensor((ranks,), torch.int32, allocator=allocator).zero_()
 
-            src = inputs['local_segments'][rank].to(torch.int8)
+            src = local_segments_2d[rank].to(torch.int8)
             if variant == 'flipped_payload':
                 src = ((-src.to(torch.int16)) - 1).to(torch.int8)
             symm_buf[rank].copy_(src.contiguous())

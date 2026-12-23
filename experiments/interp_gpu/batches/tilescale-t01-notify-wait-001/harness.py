@@ -120,6 +120,7 @@ def request():
             'gpus': 2,
             'nodes': 1,
             'env': 'tilescale',
+            'free_memory_per_gpu_gib': 1,
         },
         'timeout_s': 900,
         'notes': [

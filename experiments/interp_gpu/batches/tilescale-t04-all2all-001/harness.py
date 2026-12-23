@@ -90,6 +90,55 @@ def request():
         'tokens', 'bf16', [2, 4, 64],
         {'class': 'normal', 'seed': 258762},
     )
+    # Matched-geometry cross-front-end inputs identical to tutorials-repaired-001 t04/fixed/normal.
+    xfe_tokens = _input_spec(
+        'tokens', 'bf16', [2, 8, 128],
+        {'class': 'normal', 'seed': 4110},
+    )
+    xfe_exp = _input_spec(
+        'exp_indices', 'int32', [2, 8, 2],
+        {'class': 'normal', 'seed': 4120, 'low': 0, 'high': 7},
+    )
+
+    def make_xfe_test():
+        return {
+            'id': 'deepseek_infer_all2all/xfe_t04_fixed_normal',
+            'frontend': 'tilescale',
+            'entry': entry,
+            'assumptions': ['A8'],
+            'launch': {
+                'kernel': 'all_to_all_kernel',
+                'variant': 'control',
+                'world_size': 2,
+                'hidden': 128,
+                'max_m': 16,
+                'num_tot_experts': 8,
+                'm': 8,
+                'topk': 2,
+                'act_pos': 0,
+                'threads': 128,
+                'dtype': 'bfloat16',
+                'input_cast': 'none',
+                'tilescale': TILESCALE_PIN,
+                'source_sha256': src_sha,
+                'modules_sha256': mod_sha,
+            },
+            'inputs': [xfe_tokens, xfe_exp],
+            'outputs': [
+                {'name': 'dispatch_splits', 'dtype': 'int32', 'shape': [10], 'sentinel': SENTINEL_INT32},
+                {'name': 'dispatch_buf', 'dtype': 'bf16', 'shape': [32, 128], 'sentinel': SENTINEL_BF16},
+                {'name': 'dispatched', 'dtype': 'bf16', 'shape': [32, 128], 'sentinel': SENTINEL_BF16},
+                {'name': 'dispatched_count', 'dtype': 'int32', 'shape': [1], 'sentinel': SENTINEL_INT32},
+                {'name': 'combined', 'dtype': 'bf16', 'shape': [16, 128], 'sentinel': SENTINEL_BF16},
+                {'name': 'signals', 'dtype': 'int32', 'shape': [4], 'sentinel': SENTINEL_INT32},
+                {'name': 'topology', 'dtype': 'int32', 'shape': [4], 'sentinel': SENTINEL_INT32},
+            ],
+            'reference': {'kind': 'none'},
+            'ranks': 2,
+            'launcher': 'tilescale',
+            'repeats': 5,
+            'timeout_s': 300,
+        }
 
     def make_test(test_id, variant, act_pos, splits, input_cast, in_spec):
         return {
@@ -139,17 +188,19 @@ def request():
             'gpus': 2,
             'nodes': 1,
             'env': 'tilescale',
+            'free_memory_per_gpu_gib': 1,
         },
         'timeout_s': 1200,
         'notes': [
             'Refs #2587 (K6, TileScale port of Tutorial 04 DeepSeek low-latency all-to-all): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T04/deepseek_infer_all2all.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.',
-            'Each test runs Dispatch (MODE=0, CALL_COUNT=2) -> host unpack -> zero send_buf -> Combine (MODE=1, CALL_COUNT=3) round-trip and exports dispatched rows, dispatched_count, combined round-trip rows, and signals.',
-            'Pre-run predictions: deepseek_infer_all2all/exact_asym (ACT_POS=0) -> bit-identical pass (0 ULP); deepseek_infer_all2all/normal_bank1 (ACT_POS=1) -> bit-identical pass (0 ULP); deepseek_infer_all2all/negative_wrong_splits (unmodified kernel run with permuted splits) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
+            'Each test runs Dispatch (MODE=0, CALL_COUNT=2) -> host unpack -> zero send_buf -> Combine (MODE=1, CALL_COUNT=3) round-trip and exports dispatched rows, dispatched_count, combined round-trip rows, and signals (plus dispatch_splits and dispatch_buf for xfe_t04_fixed_normal).',
+            'Pre-run predictions: deepseek_infer_all2all/exact_asym (ACT_POS=0) -> bit-identical pass (0 ULP); deepseek_infer_all2all/normal_bank1 (ACT_POS=1) -> bit-identical pass (0 ULP); deepseek_infer_all2all/xfe_t04_fixed_normal (exact tutorials-repaired-001 t04/fixed/normal geometry and inputs) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 dispatch_splits, dispatch_buf, and combined; deepseek_infer_all2all/negative_wrong_splits (unmodified kernel run with permuted splits) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).',
             'TileScale T04 K6 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on signal; DL-03 platform evidence and A8 link checks are enforced by judge.py.',
         ],
         'tests': [
             make_test('deepseek_infer_all2all/exact_asym', 'control', 0, SPLITS_EXACT, 'bf16', exact_in),
             make_test('deepseek_infer_all2all/normal_bank1', 'control', 1, SPLITS_ALT, 'none', normal_in),
+            make_xfe_test(),
             make_test('deepseek_infer_all2all/negative_wrong_splits', 'wrong_splits', 0, SPLITS_ALT, 'bf16', exact_in),
         ],
     }
@@ -245,17 +296,29 @@ def run(rank, ranks, inputs, outputs, launch):
     act_pos = int(launch['act_pos'])
     threads = int(launch['threads'])
     dtype = launch['dtype']
-    splits = launch['splits']
     variant = launch['variant']
     epr = num_tot_experts // ranks
     splits_stride = num_tot_experts + ranks
     data_bank_rows = ranks * max_m
-    n_local = sum(int(v) for v in splits[rank])
+    is_xfe = 'exp_indices' in inputs
 
-    if set(inputs.keys()) != {'tokens'} or set(outputs.keys()) != {'dispatched', 'dispatched_count', 'combined', 'signals', 'topology'}:
-        raise ValueError('unexpected inputs/outputs for T04 all2all')
-    if tuple(inputs['tokens'].shape) != (ranks, n_local, hidden):
-        raise ValueError('T04 tokens shape mismatch')
+    if is_xfe:
+        if set(inputs.keys()) != {'tokens', 'exp_indices'}:
+            raise ValueError('unexpected inputs for T04 xfe all2all')
+        if set(outputs.keys()) != {'dispatch_splits', 'dispatch_buf', 'dispatched', 'dispatched_count', 'combined', 'signals', 'topology'}:
+            raise ValueError('unexpected outputs for T04 xfe all2all')
+        m_rows = int(launch['m'])
+        topk = int(launch['topk'])
+        n_local = m_rows * topk
+        if tuple(inputs['tokens'].shape) != (ranks, m_rows, hidden) or tuple(inputs['exp_indices'].shape) != (ranks, m_rows, topk):
+            raise ValueError('T04 xfe input shape mismatch')
+    else:
+        splits = launch['splits']
+        n_local = sum(int(v) for v in splits[rank])
+        if set(inputs.keys()) != {'tokens'} or set(outputs.keys()) != {'dispatched', 'dispatched_count', 'combined', 'signals', 'topology'}:
+            raise ValueError('unexpected inputs/outputs for T04 all2all')
+        if tuple(inputs['tokens'].shape) != (ranks, n_local, hidden):
+            raise ValueError('T04 tokens shape mismatch')
     if tuple(outputs['dispatched'].shape) != (data_bank_rows, hidden):
         raise ValueError('T04 dispatched shape mismatch')
     if tuple(outputs['combined'].shape) != (n_local, hidden):
@@ -303,9 +366,17 @@ def run(rank, ranks, inputs, outputs, launch):
             symm_splits_recv = tilelang_mod.tensor((2 * splits_stride,), torch.int32, allocator=allocator).zero_()
             signal = tilelang_mod.tensor((2 * ranks,), torch.int32, allocator=allocator).zero_()
 
-            src = inputs['tokens'][rank].to(torch.bfloat16) if launch['input_cast'] == 'bf16' else inputs['tokens'][rank]
+            if is_xfe:
+                exp_flat = inputs['exp_indices'][rank].reshape(-1)
+                order = torch.argsort(exp_flat, stable=True)
+                gather_idx = torch.div(order, int(launch['topk']), rounding_mode='floor')
+                src = torch.index_select(inputs['tokens'][rank], 0, gather_idx).contiguous()
+                rank_splits = torch.bincount(exp_flat, minlength=num_tot_experts).to(torch.int32).cpu().tolist()
+            else:
+                src = inputs['tokens'][rank].to(torch.bfloat16) if launch['input_cast'] == 'bf16' else inputs['tokens'][rank]
+                rank_splits = splits[rank]
             send_tensor_d[:n_local].copy_(src.contiguous())
-            disp_cumsum = torch.tensor(_cumsum(splits[rank]), dtype=torch.int32, device='cuda')
+            disp_cumsum = torch.tensor(_cumsum(rank_splits), dtype=torch.int32, device='cuda')
             zero_offsets = torch.zeros((ranks,), dtype=torch.int32, device='cuda')
 
             torch.cuda.synchronize()
@@ -321,7 +392,9 @@ def run(rank, ranks, inputs, outputs, launch):
             # Host unpack matching bench/tilelang/tutorials/T04/deepseek_infer_all2all.py::reference_dispatch_combine.
             s_off = act_pos * splits_stride
             d_off = act_pos * data_bank_rows
-            dis_splits = symm_splits_recv[s_off : s_off + splits_stride].cpu().tolist()
+            dispatch_splits_snap = symm_splits_recv[s_off : s_off + splits_stride].clone()
+            dispatch_buf_snap = symm_recv_buf[d_off : d_off + data_bank_rows].clone()
+            dis_splits = dispatch_splits_snap.cpu().tolist()
             combine_offset = [int(dis_splits[(r_src + 1) * (epr + 1) - 1]) for r_src in range(ranks)]
             combine_splits = []
             dispatched_rows = []
@@ -353,6 +426,10 @@ def run(rank, ranks, inputs, outputs, launch):
             torch.cuda.synchronize()
             dist.barrier(group)
 
+            if 'dispatch_splits' in outputs:
+                outputs['dispatch_splits'].copy_(dispatch_splits_snap)
+            if 'dispatch_buf' in outputs:
+                outputs['dispatch_buf'].copy_(dispatch_buf_snap)
             outputs['dispatched'].copy_(dispatched_padded)
             outputs['dispatched_count'].copy_(
                 torch.tensor([n_dispatched], dtype=torch.int32, device=outputs['dispatched_count'].device)

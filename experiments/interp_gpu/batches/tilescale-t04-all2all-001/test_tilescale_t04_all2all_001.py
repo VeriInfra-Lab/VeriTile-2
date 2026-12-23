@@ -85,12 +85,17 @@ class TestTileScaleT04All2All001(unittest.TestCase):
         self.assertEqual([t['id'] for t in batch['tests']], [
             'deepseek_infer_all2all/exact_asym',
             'deepseek_infer_all2all/normal_bank1',
+            'deepseek_infer_all2all/xfe_t04_fixed_normal',
             'deepseek_infer_all2all/negative_wrong_splits',
         ])
+        self.assertEqual(batch['requires']['free_memory_per_gpu_gib'], 1)
+        xfe_ins = {s['name']: s for s in batch['tests'][2]['inputs']}
+        self.assertEqual(xfe_ins['tokens']['sha256'], '6066abca9868b201a19ef0ae60b1e7045da682c09265a80ba104a692f2b2ffc0')
+        self.assertEqual(xfe_ins['exp_indices']['sha256'], '4018e10b86e37fbc08864fa00e99416d806cd7a9002089fc6b126759481d6c61')
 
     def test_reference_positive_vs_negative_differs(self):
         spec = harness_mod['request']()
-        neg = spec['tests'][2]
+        neg = spec['tests'][-1]
         pos_refs = judge_mod['reference_outputs'](neg, use_mutated=False)
         mut_refs = judge_mod['reference_outputs'](neg, use_mutated=True)
         self.assertNotEqual(pos_refs[0]['dispatched'].data, mut_refs[0]['dispatched'].data)
@@ -113,7 +118,7 @@ class TestTileScaleT04All2All001(unittest.TestCase):
             self.assertFalse(rep_flaky['passed'])
             self.assertEqual(rep_flaky['tests']['deepseek_infer_all2all/negative_wrong_splits']['status'], 'flaky_mismatch')
 
-            pos_of_neg = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=False)
+            pos_of_neg = judge_mod['reference_outputs'](batch['tests'][-1], use_mutated=False)
             rep_bad = judge_mod['judge'](
                 _write_synthetic_bundle(
                     Path(tmp) / 'bad', batch, commit,
@@ -130,6 +135,76 @@ class TestTileScaleT04All2All001(unittest.TestCase):
             rep_a8 = judge_mod['judge'](_write_synthetic_bundle(Path(tmp) / 'a8', batch, commit, corrupt_a8=True), commit)
             self.assertFalse(rep_a8['passed'])
             self.assertEqual(rep_a8['tests']['deepseek_infer_all2all/exact_asym']['status'], 'a8_violation')
+
+    def test_judge_rejects_positive_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'e' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][0], use_mutated=False)
+        orig = pos_refs[0]['dispatched']
+        bad_buf = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(bad_buf.data, orig.data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'pos_mis', batch, commit,
+                override_outputs={('deepseek_infer_all2all/exact_asym', 0): {'dispatched': bad_buf}},
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['deepseek_infer_all2all/exact_asym']['status'], 'mismatch')
+
+    def test_judge_rejects_negative_unmatched_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'e' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][-1], use_mutated=False)
+        mut_refs = judge_mod['reference_outputs'](batch['tests'][-1], use_mutated=True)
+        orig = mut_refs[0]['dispatched']
+        sentinel_buf = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(sentinel_buf.data, pos_refs[0]['dispatched'].data)
+        self.assertNotEqual(sentinel_buf.data, mut_refs[0]['dispatched'].data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'neg_mis', batch, commit,
+                override_outputs={
+                    ('deepseek_infer_all2all/negative_wrong_splits', 0): {'dispatched': sentinel_buf},
+                    ('deepseek_infer_all2all/negative_wrong_splits', 1): {'dispatched': sentinel_buf},
+                },
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['deepseek_infer_all2all/negative_wrong_splits']['status'], 'mismatch')
+
+    def test_judge_cross_frontend_triton_t04_match_and_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'e' * 40
+        xfe_refs = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            ts_dir = _write_synthetic_bundle(Path(tmp) / 'ts', batch, commit)
+            tr_dir = Path(tmp) / 'triton'
+            tdir = tr_dir / 't04/fixed/normal'
+            tdir.mkdir(parents=True, exist_ok=True)
+            outs = {}
+            for r in (0, 1):
+                for name in ('dispatch_splits', 'dispatch_buf', 'combined'):
+                    t = xfe_refs[r][name]
+                    d = t.sha256()
+                    p = tdir / 'out' / f'rank{r}/{name}'
+                    p.mkdir(parents=True, exist_ok=True)
+                    tensorfile.write(p / (d + '.tensor'), t)
+                    outs[f'rank{r}/{name}'] = d
+            (tdir / 'meta.json').write_text(json.dumps({'status': 'ok', 'runs': [{'outputs': outs}]}))
+            rep_ok = judge_mod['judge'](ts_dir, commit, triton_bundle=tr_dir)
+            self.assertTrue(rep_ok['passed'])
+            self.assertTrue(rep_ok['cross_frontend']['t04_fixed_normal']['bit_identical'])
+
+            orig_c = xfe_refs[0]['combined']
+            bad_c = tensorfile.Tensor(orig_c.dtype, orig_c.shape, bytes([0x5A] * len(orig_c.data)))
+            bad_d = bad_c.sha256()
+            tensorfile.write(tdir / 'out' / 'rank0/combined' / (bad_d + '.tensor'), bad_c)
+            outs['rank0/combined'] = bad_d
+            (tdir / 'meta.json').write_text(json.dumps({'status': 'ok', 'runs': [{'outputs': outs}]}))
+            rep_bad = judge_mod['judge'](ts_dir, commit, triton_bundle=tr_dir)
+            self.assertFalse(rep_bad['passed'])
+            self.assertFalse(rep_bad['cross_frontend']['t04_fixed_normal']['bit_identical'])
 
 
 if __name__ == '__main__':

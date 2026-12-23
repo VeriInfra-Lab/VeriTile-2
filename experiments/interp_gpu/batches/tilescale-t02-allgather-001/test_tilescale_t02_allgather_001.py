@@ -87,6 +87,7 @@ class TestTileScaleT02AllGather001(unittest.TestCase):
             'intra_node_allgather/normal',
             'intra_node_allgather/negative_zero_dispatch',
         ])
+        self.assertEqual(batch['requires']['free_memory_per_gpu_gib'], 1)
 
     def test_reference_positive_vs_negative_differs(self):
         spec = harness_mod['request']()
@@ -129,6 +130,43 @@ class TestTileScaleT02AllGather001(unittest.TestCase):
             rep_a8 = judge_mod['judge'](_write_synthetic_bundle(Path(tmp) / 'a8', batch, commit, corrupt_a8=True), commit)
             self.assertFalse(rep_a8['passed'])
             self.assertEqual(rep_a8['tests']['intra_node_allgather/exact']['status'], 'a8_violation')
+
+    def test_judge_rejects_positive_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'b' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][0], use_mutated=False)
+        orig = pos_refs[0]['ag_buffer']
+        bad_buf = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(bad_buf.data, orig.data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'pos_mis', batch, commit,
+                override_outputs={('intra_node_allgather/exact', 0): {'ag_buffer': bad_buf}},
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['intra_node_allgather/exact']['status'], 'mismatch')
+
+    def test_judge_rejects_negative_unmatched_mismatch(self):
+        batch = json.loads((HERE / 'batch.json').read_text())
+        commit = 'b' * 40
+        pos_refs = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=False)
+        mut_refs = judge_mod['reference_outputs'](batch['tests'][2], use_mutated=True)
+        orig = mut_refs[0]['ag_buffer']
+        sentinel_buf = tensorfile.Tensor(orig.dtype, orig.shape, bytes([0x5A] * len(orig.data)))
+        self.assertNotEqual(sentinel_buf.data, pos_refs[0]['ag_buffer'].data)
+        self.assertNotEqual(sentinel_buf.data, mut_refs[0]['ag_buffer'].data)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = _write_synthetic_bundle(
+                Path(tmp) / 'neg_mis', batch, commit,
+                override_outputs={
+                    ('intra_node_allgather/negative_zero_dispatch', 0): {'ag_buffer': sentinel_buf},
+                    ('intra_node_allgather/negative_zero_dispatch', 1): {'ag_buffer': sentinel_buf},
+                },
+            )
+            rep = judge_mod['judge'](b, commit)
+            self.assertFalse(rep['passed'])
+            self.assertEqual(rep['tests']['intra_node_allgather/negative_zero_dispatch']['status'], 'mismatch')
 
 
 if __name__ == '__main__':

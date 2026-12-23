@@ -7,12 +7,13 @@
     "sm": 90,
     "gpus": 2,
     "nodes": 1,
-    "env": "tilescale"
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
   },
   "timeout_s": 900,
   "notes": [
     "Refs #2587 (K3, TileScale port of Tutorial 03 intra-node 1D push all-gather): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T03/all_gather_push_1d.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
-    "Pre-run predictions: all_gather_push_1d/exact_64b (SIGNAL_VALUE=11) -> bit-identical pass (peer flag == 11, local flag == 0); all_gather_push_1d/exact_512b (SIGNAL_VALUE=23) -> bit-identical pass; all_gather_push_1d/negative_flipped_payload (unmodified kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "Pre-run predictions: all_gather_push_1d/exact_64b (SIGNAL_VALUE=11) -> bit-identical pass (peer flag == 11, local flag == 0); all_gather_push_1d/exact_512b (SIGNAL_VALUE=23) -> bit-identical pass; all_gather_push_1d/xfe_t03_fixed_one_node (WORLD_SIZE=2, ELEMS_PER_RANK=32, SIGNAL_VALUE=10, exact tutorials-repaired-001 t03/fixed/one_node/push_1d input x int8[64] seed=3010) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 gathered; all_gather_push_1d/negative_flipped_payload (unmodified kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
     "TileScale T03 K3 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on symm_flag; DL-03 platform evidence and A8 link checks are enforced by judge.py."
   ],
   "tests": [
@@ -130,6 +131,74 @@
           "shape": [
             2,
             512
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_gather_push_1d/xfe_t03_fixed_one_node",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push1d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_1d_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "elems_per_rank": 32,
+        "signal_value": 10,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "90da2c1d04c9a9dd67accadc5f06af32046b56c3a002c846190ff6d409703d59",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3010
+          },
+          "sha256": "b56192bcb86ae59db2f0c2daf52238f77b1e0378d10f7bb1d199b871f04843fa"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32
           ],
           "sentinel": "0x80"
         },
