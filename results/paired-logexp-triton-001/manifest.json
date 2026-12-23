@@ -1,0 +1,15 @@
+{
+  "batch_id": "paired-logexp-triton-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T04:59:15Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "48724e883f99da1e35dabfa4aa08251876bf4436",
+  "started": "2026-12-23T04:59:05Z",
+  "tests": {
+    "log_exp/normal": "ok",
+    "log_exp/wrong_base": "ok",
+    "log_exp_guarded/normal": "ok"
+  }
+}
