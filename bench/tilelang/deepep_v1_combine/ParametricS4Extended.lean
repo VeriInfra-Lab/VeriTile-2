@@ -4,47 +4,76 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # DeepEP v1 K28 Extended Parametric S4 (`#2610`): Multi-Channel, Multi-Hidden, Chunked, Multi-Reduction-Warp
 
-UNSIGNED. New statements only; no existing signed or proposed statement changes.
+UNSIGNED. Extension outside the signed claim; this module does NOT replace any row of the K28
+sign package (rows 467–480, currently unsigned). New statements only; no existing signed or
+proposed statement changes.
 
-`ParametricS4.lean` (`#2670`) proved the N-agent S4 memory-model judgments for K28 (`combine_main`,
-`DC:119–352`) with four source parameters fixed: one channel (`num_sms = 2`), scalar hidden
-dimension (`hidden = 1`), single-token chunks (`num_max_send_tokens = 1`), and one reduction warp
-per receiver CTA (`numRedWarps = 1`).
+`ParametricS4.lean` (`#2670`) proved the N-agent S4 memory-model judgments for the repaired
+G2(a) + G3 (`#636`) variant of K28 (`combine_main`, `DC:119–352`) with four source parameters
+fixed: one channel (`num_sms = 2`), scalar hidden dimension (`hidden = 1`), single-token chunks
+(`num_max_send_tokens = 1`), and one reduction warp per receiver CTA (`numRedWarps = 1`).
 
 This standalone module relaxes all four parameters simultaneously in an extended S4 launch
-`extendedCombineS4Launch`:
-1. **`numChannels ≥ 1`** (`num_sms = 2 * numChannels`, `DC:135, 146, 270–273`): partitions each
-   rank's `T` tokens into contiguous disjoint channel slices `[chTokenStart c, chTokenEnd c)` with
-   independent per-channel CTAs `extSendCta c d` / `extRecvCta c s`, ring buffers, and head/tail
-   counters.
+`extendedCombineS4Launch` for the **repaired G2(a) + G3 (`#636`) variant** (not the pinned
+`combine.py` source as written, where `DC:265` is `sem="relaxed"` and `DC:343`, `DC:350` are
+plain stores):
+1. **`numChannels ≥ 1`** (`num_sms = 2 * numChannels`, `DC:135, 145, 147, 270–273`): partitions
+   each rank's `T` tokens into contiguous disjoint channel slices `[chTokenStart c, chTokenEnd c)`
+   with independent per-channel CTAs `extSendCta c d` / `extRecvCta c s`, ring buffers, and
+   head/tail counters.
 2. **`hidden ≥ 1`** (`ι = Fin hidden`, `DC:189, 308–325`): full vector rows transferred and
    reduced coordinate-by-coordinate into `recv_x[t, h]`.
 3. **`chunk ≥ 1`** (`num_max_send_tokens`, `DC:173–218`): each sender writes up to `chunk` tokens
    per round after a single room wait on `channel_head_idx` and publishes one `sys`-release
    `channel_tail_idx` per chunk.
 4. **`numRedWarps ≥ 1`** (`warps - 1` reduction warps, `DC:258–265, 276, 343–350`): reduction
-   warps `w : Fin numRedWarps` iterate round-robin (`tokenStart + w, tokenStart + w + numRedWarps, ...`),
-   each CTA-releasing its own `warp_channel_head_idx[w, d]` (and `chCount` on retirement); the
-   coordinator lane `d` CTA-acquires all `w : Fin numRedWarps` before publishing
-   `channel_head_idx[c, d] := chTargetHead c s d b`.
+   warps `w : Fin numRedWarps` iterate round-robin (`tokenStart + w, tokenStart + w + numRedWarps, ...`);
+   under the repaired G2(a) + G3 (`#636`) memory orderings, each warp CTA-releases its own
+   `warp_channel_head_idx[w, d]` (and stores `chCount` on retirement in place of the source's
+   `warp_retired` flag; see below), while the coordinator lane `d` CTA-acquires all
+   `w : Fin numRedWarps` before publishing `channel_head_idx[c, d] := chTargetHead c s d b` with
+   `sys`-release ordering.
 
-### Exact Symbolic Capacity and Sentinel Conditions
-- **Capacity (`hCap : chunk + (numRedWarps - 1) ≤ cap`):** exact symbolic bound ensuring both
-  ring-slot safety (`DRF`) and multi-warp deadlock-freedom (`CanCompleteFromEveryPrefix`): once
-  `shared_channel_tail_idx ≥ chChunkEnd c s d b`, every reduction warp reaches
-  `warp_channel_head_idx[w, d] ≥ chChunkEnd c s d b - (numRedWarps - 1)`, which suffices to
-  unblock the next chunk `chChunkEnd c s d (b + 1) ≤ chChunkEnd c s d b + chunk` whenever
-  `chunk + (numRedWarps - 1) ≤ cap`. At `(chunk = 1, numRedWarps = 1)` this reduces identically
-  to `0 < cap`.
-- **Sentinel (`hSentinel : T ≤ k27Sentinel`):** records the exact `DC:51` `last_head = 2^25`
-  sentinel bound so trailing unrouted tokens never cap `warp_channel_head_idx` below `chCount`.
+### Model Side Conditions (`hCap`, `hSentinel`)
+- **Capacity (`hCap : chunk + (numRedWarps - 1) ≤ cap`):** sufficient for liveness (for this
+  model's coordinator). Once `shared_channel_tail_idx ≥ chChunkEnd c s d b`, every reduction warp
+  reaches `warp_channel_head_idx[w, d] ≥ chChunkEnd c s d b - (numRedWarps - 1)`, which suffices
+  to unblock the next chunk `chChunkEnd c s d (b + 1) ≤ chChunkEnd c s d b + chunk` whenever
+  `chunk + (numRedWarps - 1) ≤ cap`. Safety and DRF (`drf`, `safe`, `noFault`, `implementsAll`,
+  `complete_post`) hold without the `numRedWarps - 1` term (under `chunk ≤ cap`). At
+  `(chunk = 1, numRedWarps = 1)` this reduces to `0 < cap`.
+- **Sentinel (`hSentinel : T ≤ k27Sentinel`):** records the `DC:51` `last_head = 2^25` sentinel
+  bound so trailing unrouted tokens never cap `warp_channel_head_idx` below `chCount`.
+- Neither `hCap` nor `hSentinel` is a host assert of the pinned source (`combine.py` asserts only
+  `hidden % 8 == 0` and fixes `threads = 768`, giving `numRedWarps = 23`).
 
 ### Remaining Idealized Aspects (Disclosed Honestly)
-- One sender warp-group agent per `(channel, s, d)` triple (the source splits a chunk across
-  `warps_per_rank` sender warps with intra-CTA `T.sync_threads` before releasing `channel_tail_idx`);
-- Blocking S4 `.wait` events rather than spin loops, `Nat` counters rather than `int32`, exact
-  real (`ℝ`) payloads rather than BF16/FP32 rounding, and hand-written transcription (`#1606` /
-  `#2582` / `#2622`). -/
+- **Narrower coordinator schedule than `DC:239–265`:** `extCoordNext` waits per chunk for
+  `channel_tail_idx ≥ chChunkEnd`, then waits until every reduction warp reaches the fixed lagging
+  target `chChunkEnd - (numRedWarps - 1)` before publishing that target, and publishes no final
+  head; the pinned source (`DC:239–265`) is a non-blocking poll that publishes the running minimum
+  over non-retired warps whenever that minimum grows. DRF, no-Fault, and completion therefore
+  cover a subset of the source schedules.
+- **Retirement substitution (`retireWH` vs `warp_retired`):** the pinned source sets the plain
+  flag `warp_retired` (`DC:230–232`, `DC:350`) and the coordinator excludes retired warps
+  (`DC:246–249`, `DC:261`) and exits when all warps are retired; this model substitutes storing
+  `chCount` into `warp_channel_head_idx` (`retireWH`) and does not model the all-warps-retired
+  coordinator exit.
+- **Repaired variant, not pinned source as written:** the positive theorems prove the G2(a) + G3
+  (`#636`) repair (`sys`-release on `channel_head_idx` and `cta`-release/acquire on
+  `shared_channel_tail_idx` / `warp_channel_head_idx`), while the negative controls show `¬ DRF`
+  under `headStoreRelaxed := true` (G2(a)) and/or `ctaSharedPlain := true` (G3).
+- **Undischarged premises & routing consistency:** for relaxed parameters (`numChannels > 1`, etc.),
+  `ExtAfterNotifyS4` and `ExtRowLayoutS4` are not discharged from K27 or K25/K26 (the bridge on
+  `main` covers only the fixed slice). `ExtAfterNotifyS4` also assumes routing consistency: the
+  `rank_prefix_matrix` and `channel_prefix_matrix` counts agree with `R` (`DC:152–164`).
+- **Omitted auxiliary transfers:** the `src_idx` and `topk_weights` transfers (`DC:198–210`,
+  `DC:327–339`) are not modeled.
+- **Sender granularity and representation:** one sender warp-group agent per `(channel, s, d)`
+  triple (the source splits a chunk across `warps_per_rank` sender warps with intra-CTA
+  `T.sync_threads` before releasing `channel_tail_idx`); blocking S4 `.wait` events rather than
+  spin loops, `Nat` counters rather than `int32`, exact real (`ℝ`) payloads rather than BF16/FP32
+  rounding, and hand-written transcription (`#1606` / `#2582` / `#2622`). -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
 
@@ -482,9 +511,11 @@ noncomputable def extSenderNext (E : ExtendedCombineParams)
       .store (.of .nat (E.chChunkEnd c s d b))⟩ []
       (fun _ => .sender (.waitRoom (b + 1)))
 
-/-- Next step of `extCoordAgent c s d`: acquires chunk tail (`DC:253`), releases `sharedTail`
-(`DC:255`), waits on all `numRedWarps` warps to reach `chTargetHead c s d b` (`DC:262`), and
-publishes `channel_head_idx` (`DC:265`). -/
+/-- Next step of `extCoordAgent c s d`: models a narrower per-chunk coordinator schedule than
+`DC:239–265` (acquires chunk tail `DC:253`, publishes `sharedTail` `DC:255`, waits on all
+`numRedWarps` warps to reach the fixed lagging target `chTargetHead c s d b`, and publishes
+`channel_head_idx` with repaired `sys`-release or unrepaired `sys`-relaxed ordering; publishes no
+final head and does not model the `warp_retired` non-blocking min poll). -/
 def extCoordNext (E : ExtendedCombineParams) (headStoreRelaxed ctaSharedPlain : Bool)
     (c : Fin E.numChannels) (s d : Fin E.n) (ph : ExtCoordPhase) : Next ExtCombinePC :=
   let a := extCoordAgent c.val s.val d.val
@@ -522,8 +553,9 @@ def extRedAdvancePeer (n t d : Nat) (acc : Nat → ℝ) (sh : Nat → Int) : Ext
 
 /-- Next step of reduction warp `extRedAgent c s w`: iterates round-robin over channel `c`'s
 tokens (`t = chTokenStart c + w, + numRedWarps, ... < chTokenEnd c`), reduces all `hidden`
-coordinates (`DC:281–325`), CTA-releases `warpHead` (`DC:343–345`), and on exit retires by
-CTA-releasing `warpHead := chCount c s d` (`DC:350`). -/
+coordinates (`DC:281–325`), updates `warpHead` (`DC:343–345`, CTA-release in the G3 repair or
+plain in the unrepaired variant), and on exit models retirement by storing `warpHead := chCount c s d`
+(`retireWH`) in place of setting the source's `warp_retired` flag (`DC:230–232`, `DC:350`). -/
 noncomputable def extRedNext (E : ExtendedCombineParams) (ctaSharedPlain : Bool)
     (c : Fin E.numChannels) (s : Fin E.n) (w : Fin E.numRedWarps) (ph : ExtRedPhase) :
     Next ExtCombinePC :=
@@ -7775,10 +7807,12 @@ def extendedCombineParamsOfFixed (n T cap : Nat) (hcap : 0 < cap) (hSent : T ≤
   R := R
   off := fun _ s d => off s d
 
-/-- **Specialization beside the signed fixed-parameter K28 theorem (`ParametricS4.lean`):**
-At `numChannels = 1, hidden = 1, chunk = 1, numRedWarps = 1`, the single channel covers all tokens
-`[0, T)`, `chCount 0 s d = count R s d`, `chPos 0 s d t = pos R s d t`, and
-`extendedCombineS4Launch` satisfies `SoundLaunch ∧ DRF ∧ Safe ∧ Completes ∧ ImplementsAll`. -/
+/-- **Instantiation of the extended K28 theorems at the fixed parameters
+(`numChannels = 1, hidden = 1, chunk = 1, numRedWarps = 1`; not linked to `ParametricS4`):**
+the single channel covers all tokens `[0, T)`, `chCount 0 s d = count R s d`,
+`chPos 0 s d t = pos R s d t`, and `extendedCombineS4Launch` satisfies
+`SoundLaunch ∧ DRF ∧ Safe ∧ Completes ∧ ImplementsAll`. This does not imply or replace the
+unsigned K28 sign-package rows (467–480) in `ParametricS4.lean`. -/
 theorem extendedCombineS4_specializes_fixedParams (n T cap : Nat) (hcap : 0 < cap)
     (hSent : T ≤ k27Sentinel) (R : MoERouting n T) (off : Fin n → Fin n → Nat)
     (back : Fin n → RankTensor n (Fin T × Fin 1)) (σ₀ : DistState)
@@ -8721,10 +8755,11 @@ def extAllToAllRouting (n T : Nat) : MoERouting n T where
   dest _ _ := Finset.univ
   weight _ _ _ := 1
 
-/-- **Zero-binder concrete witness exercising all four relaxed K28 parameters simultaneously:**
-`n = 2` ranks, `T = 8` tokens, `numChannels = 2` (4 tokens/channel), `hidden = 2`, `chunk = 2`,
-`numRedWarps = 2`, `cap = 3` (exact tight `hCap` equality `chunk + (numRedWarps - 1) = 2 + 1 = 3`,
-AND ring wraparound reuse `chCount = 4 > cap = 3` on every channel!).
+/-- **Concrete witness (quantified over `back`) exercising all four relaxed K28 parameters
+simultaneously:** `n = 2` ranks, `T = 8` tokens, `numChannels = 2` (4 tokens/channel),
+`hidden = 2`, `chunk = 2`, `numRedWarps = 2`, `cap = 3` (tight `hCap` equality
+`chunk + (numRedWarps - 1) = 2 + 1 = 3`, AND ring wraparound reuse `chCount = 4 > cap = 3` on
+every channel).
 
 Simultaneously witnesses:
 1. Satisfiability of all premises (`ExtAfterNotifyS4`, `ExtRowLayoutS4`, `ExtStartS4`);
