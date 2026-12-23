@@ -1,6 +1,7 @@
 import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.Cursor
 import VeriTile.TileLang.Scale.Scoped
+import bench.tilelang.overlap.gemm_reducescatter.Kernels
 import VeriTile.TileLang.DSL.RegionName
 import bench.tilelang.examples.reduce.Kernels
 import bench.tilelang.examples.softmax.Kernels
@@ -546,6 +547,95 @@ example :
   rfl'
 
 end ScopedSendTests
+
+namespace IndexedWordTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec
+open VeriTile.Triton (MemCell)
+open VeriTile.Bench.TileScale.GemmReduceScatter (overlapped)
+
+/-- Project val's declaration and the exact RMW inside the taken branch of the
+overlapping GEMM. The quoted macro spells T.atom_add as atom_add (T4:70).
+This local witness does not execute the enclosing GEMM, branch or publication. -/
+private def excerpt : List Statement :=
+  match overlapped.definition with
+  | .factory _ _ ⟨_, _, [.kernel _ _ body]⟩ _ =>
+    match body[5]?, body.getLast? with
+    | some decl, some (.branch _ arm []) =>
+      match arm[5]? with
+      | some call => [decl, call]
+      | _ => []
+    | _, _ => []
+  | _ => []
+
+private def result : Place := .index `val [.atIndex (.integer 0)]
+private def add (dst : Place) : Statement :=
+  .assign dst (.call `atom_add [.pos (.index `counter_signal_buf [.atIndex (.ident `segment)]),
+    .pos (.integer 1), .keyword `scope (.string "gpu"), .keyword `sem (.string "release")])
+
+#guard excerpt == [.assign (.variable `val)
+    (.call `T.alloc_local [.pos (.tuple [.integer 1]), .pos (.ident `T.uint32)]), add result]
+
+private def c : Cta := ⟨0, [0]⟩
+private def w : Worker :=
+  ⟨{mode := .tileScale, rounding := .triv, support := Ops.supportConservative, cta := c,
+    allocs := [⟨`val, .local (.tuple [.integer 1]) (.ident `T.uint32)⟩]}, some (1, 37)⟩
+
+private def counter (i : Nat) : Addr := ⟨.global 0, ⟨"counter"⟩, i⟩
+private def slot (t i : Nat) : Addr := ⟨.local c t, ⟨(`val).toString⟩, i⟩
+private def pc : Scale.Cursor :=
+  { names := [(`segment, .integer 1), (`counter_signal_buf, .region
+       ⟨counter 0, Expr.denseAxes [2], .nat, Bool.false⟩)],
+    fixed := [`counter_signal_buf], signals := [`counter_signal_buf], todo := excerpt, floats := none }
+
+private noncomputable def program := Scale.Cursor.program w (fun _ => none)
+private noncomputable def initial : DistState := .single default
+
+-- Wrap in each direction, including the borrow below zero.
+example : Scale.CursorEvent.addWord 1 (.of .nat (2^32-1)) = .of .nat 0 := by rfl'
+example : Scale.CursorEvent.addWord (BitVec.ofInt 32 (-1)) (.of .nat 0) =
+    .of .nat (2^32-1) := by rfl'
+
+set_option maxRecDepth 8000 in
+set_option maxHeartbeats 1800000 in
+example :
+    (match program.next (.ok pc) initial with
+    | .emitGroup ⟨a, .access .update p (.atomic .gpu .release), .update f⟩ [] k =>
+      let old := MemCell.of .nat (2^32-1)
+      let next := k [some old]
+      ((program.segment next).run initial).map fun τ => (a, p, f old, τ)
+    | _ => none) = some (w.agent, counter 1, MemCell.of .nat 0,
+      initial.putCell (slot 37 0) (.of .nat (2^32-1))) := by
+  rfl'
+
+private def resume (t : Nat) : Scale.Cursor :=
+  {pc with
+    names := (`val, .region ⟨slot t 0, Expr.denseAxes [2], .nat, Bool.false⟩) :: pc.names
+    todo := []}
+
+example : (resume 5).resolveCut (add result) w.agent (fun _ => none) =
+    .error "expected a thread-private uint32 result cell" := by rfl'
+
+example : (resume 37).resolveCut (add (.index `val [])) w.agent (fun _ => none) =
+    .error "expected scalar result indices" := by rfl'
+
+example : (resume 37).resolveCut (add (.index `val [.atIndex (.integer 2)])) w.agent
+    (fun _ => none) = .error "element index outside region" := by rfl'
+
+example : (resume 37).resolveCut (add (.unpack [`x, `y])) w.agent (fun _ => none) =
+    .error "atom_add cannot unpack its result" := by rfl'
+
+example : (resume 37).resolveCut (add result) w.agent (fun _ => some .int32) =
+    .error "uint32 conflicts with a signed signal layout" := by rfl'
+
+-- A nonzero index receives the old value from Fire, independently of memory.
+example :
+    (match (resume 37).resolveCut (add (.index `val [.atIndex (.ident `segment)]))
+        w.agent (fun _ => none) with
+    | .ok (.emitGroup _ [] k) =>
+      ((program.segment (k [some (.of .nat 9)])).run initial)
+    | _ => none) = some (initial.putCell (slot 37 1) (.of .nat 9)) := by rfl'
+
+end IndexedWordTests
 
 namespace BlockSendTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
