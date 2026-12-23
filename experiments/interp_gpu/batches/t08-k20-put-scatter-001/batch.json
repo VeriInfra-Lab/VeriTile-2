@@ -1,0 +1,269 @@
+{
+  "protocol": 1,
+  "batch_id": "t08-k20-put-scatter-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 4,
+    "nodes": 1,
+    "env": "triton-dist"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2621 (owner list 73 item 5 option (ii)): 3-change repaired T08 full-mesh variant (bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-put-fixed.py + reduce_scatter_mesh_put_fixed.py), replacing peer cudaMemcpyAsync at RS:573-579 with same-stream NVSHMEM kernel_intra_node_p2p_put (libshmem_device.putmem_block).",
+    "Runs 4 ranks as 2 logical nodes x 2 local ranks (launcher=triton-dist-logical-nodes, logical_nodes=2, two NVLink pairs visible in pair order CUDA_VISIBLE_DEVICES=a,b,c,d), exercising both the repaired intra-node scatter put (RS:573 -> RS:608 -> RS:612) and inter-node K20 (RS:622 -> RS:632 -> RS:815 -> RS:818).",
+    "Predicted verdicts: k20_put_scatter/exact passes bit-for-bit across 3 repeats with intra_put_count=2; k20_put_scatter/normal passes the protocol BF16 gate across 3 repeats with intra_put_count=2; k20_put_scatter/neg_skip_intra_put (negative control omitting peer kernel_intra_node_p2p_put with zeroed scatter_bufs) finishes cleanly and fails semantic verification (value_mismatch with intra_put_count=0).",
+    "All judging happens offline on the development side via experiments/interp_gpu/batches/t08-k20-put-scatter-001/judge.py."
+  ],
+  "tests": [
+    {
+      "id": "k20_put_scatter/exact",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py::run",
+      "launch": {
+        "tutorial": "08",
+        "variant": "mesh_put_fixed",
+        "mode": "repaired",
+        "expect_outcome": "pass",
+        "M": 512,
+        "N": 256,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "input_cast": "bf16",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "t08_put_fixed_sha256": "52c463f41b7cfde0aa68753ee2ae6ce6a2dd1731c81eab34b4d5ddd5d4abc062",
+        "rs_put_fixed_sha256": "6c049594010c32cb1da9f4d1d5e3d17701343002b2c7fd1c7dacd599c9ec5521"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            4,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26211,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b480b1b07d4fea4862c7603b4be324d227944a1ea1f9abcc2c9b135ca1dc466f"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            4,
+            64,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26212,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "4d4b21e3781c9649973c094e974cb413f379e345e0affb168c9e3be6a1ef59eb"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "k20_put_scatter/normal",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py::run",
+      "launch": {
+        "tutorial": "08",
+        "variant": "mesh_put_fixed",
+        "mode": "repaired",
+        "expect_outcome": "pass",
+        "M": 512,
+        "N": 256,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "input_cast": "none",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "t08_put_fixed_sha256": "52c463f41b7cfde0aa68753ee2ae6ce6a2dd1731c81eab34b4d5ddd5d4abc062",
+        "rs_put_fixed_sha256": "6c049594010c32cb1da9f4d1d5e3d17701343002b2c7fd1c7dacd599c9ec5521"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26221
+          },
+          "sha256": "0e4ebadb8ff5a8fad1f33929b965f7e8b7e06228914d10b3c0391393cc41ff2e"
+        },
+        {
+          "name": "B",
+          "dtype": "bf16",
+          "shape": [
+            4,
+            64,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26222
+          },
+          "sha256": "fc739442032ab6ded3bf0788db5ae89410150af066cf1e92252dd9b86403b581"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "k20_put_scatter/neg_skip_intra_put",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py::run",
+      "launch": {
+        "tutorial": "08",
+        "variant": "mesh_put_fixed",
+        "mode": "neg_skip_intra_put",
+        "expect_outcome": "fail",
+        "M": 512,
+        "N": 256,
+        "K": 256,
+        "BLOCK_M": 128,
+        "BLOCK_N": 256,
+        "BLOCK_K": 64,
+        "GROUP_M": 8,
+        "stages": 3,
+        "input_cast": "bf16",
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "t08_put_fixed_sha256": "52c463f41b7cfde0aa68753ee2ae6ce6a2dd1731c81eab34b4d5ddd5d4abc062",
+        "rs_put_fixed_sha256": "6c049594010c32cb1da9f4d1d5e3d17701343002b2c7fd1c7dacd599c9ec5521"
+      },
+      "inputs": [
+        {
+          "name": "A",
+          "dtype": "int8",
+          "shape": [
+            4,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26211,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "b480b1b07d4fea4862c7603b4be324d227944a1ea1f9abcc2c9b135ca1dc466f"
+        },
+        {
+          "name": "B",
+          "dtype": "int8",
+          "shape": [
+            4,
+            64,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 26212,
+            "low": -1,
+            "high": 1
+          },
+          "sha256": "4d4b21e3781c9649973c094e974cb413f379e345e0affb168c9e3be6a1ef59eb"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            128,
+            256
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            6
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 4,
+      "launcher": "triton-dist-logical-nodes",
+      "logical_nodes": 2,
+      "repeats": 3,
+      "timeout_s": 300
+    }
+  ]
+}
