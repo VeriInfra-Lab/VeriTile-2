@@ -14,6 +14,61 @@ ROOT = HERE.parents[2]
 
 PIN_COMMIT = "9ba8a605d347f600a95d0275e2639cb00122c084"
 COMBINE_CTA_CU_SHA256 = "efd51079bc674e76309fde260b6e8a1d11bad122e057cad72cec023de283460f"
+NOTIFY_COMBINE_PATCH_SHA256 = "de9af494b1dee71e0e11e6c257fc3fa443d7bd38689cf2633f07c210b86014ca"
+NOTIFY_PATCHED_COMBINE_SHA256 = "53431e616b5a1afb48890b16d94600d16870bf4496770eb5d80c62bf87a9dd15"
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def apply_unified_patch(orig_text: str, patch_text: str) -> str:
+    """Apply a single-file unified diff strictly (context lines must match verbatim)."""
+    orig_lines = orig_text.splitlines(keepends=True)
+    patch_lines = patch_text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    i = 0
+    saw_hunk = False
+    while i < len(patch_lines):
+        m = HUNK_RE.match(patch_lines[i])
+        if not m:
+            i += 1
+            continue
+        saw_hunk = True
+        old_start = int(m.group(1)) - 1
+        old_count = int(m.group(2)) if m.group(2) is not None else 1
+        new_count = int(m.group(4)) if m.group(4) is not None else 1
+        if old_start < idx:
+            raise ValueError(f"overlapping patch hunk at line {old_start + 1}")
+        out.extend(orig_lines[idx:old_start])
+        idx = old_start
+        i += 1
+        seen_old = 0
+        seen_new = 0
+        while i < len(patch_lines) and (seen_old < old_count or seen_new < new_count):
+            pl = patch_lines[i]
+            if pl.startswith(" "):
+                if idx >= len(orig_lines) or orig_lines[idx] != pl[1:]:
+                    raise ValueError(f"patch context mismatch at line {idx + 1}: {pl[1:]!r}")
+                out.append(orig_lines[idx])
+                idx += 1
+                seen_old += 1
+                seen_new += 1
+            elif pl.startswith("-"):
+                if idx >= len(orig_lines) or orig_lines[idx] != pl[1:]:
+                    raise ValueError(f"patch deletion mismatch at line {idx + 1}: {pl[1:]!r}")
+                idx += 1
+                seen_old += 1
+            elif pl.startswith("+"):
+                out.append(pl[1:])
+                seen_new += 1
+            else:
+                raise ValueError(f"unexpected patch line: {pl!r}")
+            i += 1
+        if seen_old != old_count or seen_new != new_count:
+            raise ValueError("hunk line count mismatch")
+    if not saw_hunk:
+        raise ValueError("patch contains no hunks")
+    out.extend(orig_lines[idx:])
+    return "".join(out)
 
 EXPECTED_SOURCE_DIGESTS = {
     ("original", "intranode/get_dispatch_layout.py"):
@@ -86,6 +141,13 @@ def load_bundle(root: Path = ROOT, here: Path = HERE) -> dict[str, str]:
         "kernels": (here / "Kernels.lean").read_text(encoding="utf-8"),
         "contract": (here / "CombineContract.lean").read_text(encoding="utf-8"),
         "proofs": (here / "Proofs.lean").read_text(encoding="utf-8"),
+        "notify_combine": (here / "NotifyCombineContract.lean").read_text(encoding="utf-8"),
+        "notify_combine_patch": (here / "notify-combine-barrier-acquire.patch").read_text(
+            encoding="utf-8"
+        ),
+        "orig_combine_py": (
+            root / "bench/tilelang/deepep_v1/intranode/combine.py"
+        ).read_text(encoding="utf-8"),
         "client": (here / "Client.lean").read_text(encoding="utf-8"),
         "report": (here / "REPORT.md").read_text(encoding="utf-8"),
     }
@@ -206,7 +268,65 @@ def check_bundle(bundle: dict[str, str]) -> None:
             if needle not in text:
                 raise ValueError(f"{name} missing required disclosure/anchor: {needle}")
 
-    # 8. Zero `open private` in Client.lean (outside comments)
+    # 8. Repaired K27 barrier-exit acquire patch, patched combine.py digest, and NotifyCombineContract.lean anchors
+    nc_patch = bundle["notify_combine_patch"]
+    actual_nc_patch_sha = sha256(nc_patch.encode("utf-8")).hexdigest()
+    if actual_nc_patch_sha != NOTIFY_COMBINE_PATCH_SHA256:
+        raise ValueError(
+            f"notify-combine-barrier-acquire.patch SHA-256 mismatch: expected "
+            f"{NOTIFY_COMBINE_PATCH_SHA256}, got {actual_nc_patch_sha}"
+        )
+    if PIN_COMMIT not in nc_patch:
+        raise ValueError("notify-combine-barrier-acquire.patch missing pinned commit")
+    patched_combine = apply_unified_patch(bundle["orig_combine_py"], nc_patch)
+    actual_patched_combine_sha = sha256(patched_combine.encode("utf-8")).hexdigest()
+    if actual_patched_combine_sha != NOTIFY_PATCHED_COMBINE_SHA256:
+        raise ValueError(
+            f"patched combine.py (notify-combine-barrier-acquire) SHA-256 mismatch: expected "
+            f"{NOTIFY_PATCHED_COMBINE_SHA256}, got {actual_patched_combine_sha}"
+        )
+    acq_call = 'T.ld(barrier_signal[tx], barrier_acq, sem="acquire", scope="sys")'
+    if patched_combine.count(acq_call) != 1:
+        raise ValueError(
+            f"expected 1 explicit system acquire call (DC:39) in patched combine.py, "
+            f"got {patched_combine.count(acq_call)}"
+        )
+    for name, text, needles in (
+        (
+            "NotifyCombineContract.lean",
+            bundle["notify_combine"],
+            (
+                PIN_COMMIT,
+                NOTIFY_COMBINE_PATCH_SHA256,
+                NOTIFY_PATCHED_COMBINE_SHA256,
+                "notify-combine-barrier-acquire.patch",
+                "DC:25–71",
+                "DC:39",
+                "DC:51–69",
+                "DC:56",
+                "repairedBarrierBlocksLower",
+                "k27PeerProbeLaunch",
+            ),
+        ),
+        (
+            "REPORT.md (#2599)",
+            bundle["report"],
+            (
+                "notify-combine-barrier-acquire.patch",
+                NOTIFY_COMBINE_PATCH_SHA256,
+                NOTIFY_PATCHED_COMBINE_SHA256,
+                "repairedBarrierBlocksLower",
+                "k27PeerProbeLaunch",
+                "DC:34–69",
+                "DC:56",
+            ),
+        ),
+    ):
+        for needle in needles:
+            if needle not in text:
+                raise ValueError(f"{name} missing required #2599 disclosure/anchor: {needle}")
+
+    # 9. Zero `open private` in Client.lean (outside comments)
     client_code = strip_lean_comments(bundle["client"])
     if re.search(r"\bopen\s+private\b", client_code):
         raise ValueError("Client.lean must not use `open private`")
@@ -271,6 +391,29 @@ def run_self_test(bundle: dict[str, str]) -> int:
                 "kernels": bundle["kernels"].replace(
                     "deepep_v1_calls_read_by_main_rows", "removed_a10"
                 ),
+            },
+        ),
+        (
+            "notify-combine-barrier-acquire.patch acquire semantics downgraded",
+            {
+                **bundle,
+                "notify_combine_patch": bundle["notify_combine_patch"].replace(
+                    'sem="acquire"', 'sem="relaxed"'
+                ),
+            },
+        ),
+        (
+            "NotifyCombineContract.lean DC:51-69 anchor removed",
+            {
+                **bundle,
+                "notify_combine": bundle["notify_combine"].replace("DC:51–69", "DC:99–99"),
+            },
+        ),
+        (
+            "REPORT.md notify-combine-barrier-acquire.patch SHA-256 corrupted",
+            {
+                **bundle,
+                "report": bundle["report"].replace(NOTIFY_COMBINE_PATCH_SHA256, "b" * 64),
             },
         ),
         (
