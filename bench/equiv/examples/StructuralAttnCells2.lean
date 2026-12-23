@@ -1190,6 +1190,338 @@ theorem rf_fused_frame (q k v o : RegionName)
     ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
   rf_frame_tac
 
+theorem mul_lt_pow31 {c G X : Nat} (hc : c < G) (hG : G * X ≤ 2 ^ 31) : c * X < 2 ^ 31 := by
+  rcases Nat.eq_zero_or_pos X with rfl | hX
+  · simp
+  · exact lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hc hX) hG
+
+/-- Under the `tl.int32` no-overflow premises, the forward footprint of program
+`idx` is `tileFoot` at rows `c * BTL` and columns `v * BV`. -/
+theorem rfFoot_eq {o : RegionName} {s_vo_h s_vo_t s_vo_d BH T DV BTL BV G0 G1 G2 NK : Nat}
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31)
+    (idx : GridIndex (grid3D G0 G1 G2)) :
+    rfFoot o s_vo_h s_vo_t s_vo_d BH T DV BTL BV (idx.toPids 0 / ((DV + BV - 1) / BV))
+      (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) =
+    tileFoot o ((idx.toPids 2 + BH * (idx.toPids 0 / ((DV + BV - 1) / BV))) * s_vo_h) T DV BTL BV s_vo_t s_vo_d
+      (idx.toPids 1 * BTL) (idx.toPids 0 % ((DV + BV - 1) / BV) * BV) := by
+  obtain ⟨h0, h1, -⟩ := grid3D_pid_lt idx
+  have hpos : 0 < (DV + BV - 1) / BV := Nat.pos_of_ne_zero (fun e => by
+    rw [e, Nat.mul_zero] at hG0; omega)
+  unfold rfFoot
+  rw [w32_of_lt (mul_lt_pow31 h1 hG1), w32_of_lt (mul_lt_pow31 (Nat.mod_lt _ hpos) hNV)]
+
+theorem rfFoot_disjoint {o : RegionName} {s_vo_h s_vo_t s_vo_d BH T DV BTL BV G0 G1 G2 NK : Nat}
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31)
+    (hG2 : G2 ≤ BH) (hsd : 0 < s_vo_d) (hV : DV * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h)
+    (i j : GridIndex (grid3D G0 G1 G2)) (hij : i ≠ j) (a : MemCellAddr) :
+    rfFoot o s_vo_h s_vo_t s_vo_d BH T DV BTL BV (i.toPids 0 / ((DV + BV - 1) / BV))
+      (i.toPids 0 % ((DV + BV - 1) / BV)) (i.toPids 1) (i.toPids 2) a →
+    rfFoot o s_vo_h s_vo_t s_vo_d BH T DV BTL BV (j.toPids 0 / ((DV + BV - 1) / BV))
+      (j.toPids 0 % ((DV + BV - 1) / BV)) (j.toPids 1) (j.toPids 2) a → False := by
+  obtain ⟨-, -, hbi⟩ := grid3D_pid_lt i
+  obtain ⟨-, -, hbj⟩ := grid3D_pid_lt j
+  rw [rfFoot_eq hG0 hG1 hNV, rfFoot_eq hG0 hG1 hNV]
+  rintro ⟨h1, r, c, hr, hc, hrow, hcol, he⟩ ⟨h2, r', c', hr', hc', hrow', hcol', he'⟩
+  obtain ⟨e1, e2, e3⟩ := hrc_inj hsd hV hT hrow hcol hrow' hcol' (he.symm.trans he')
+  obtain ⟨eb, ek⟩ := head_inj (by omega) (by omega) e1
+  exact hij (grid3D_ext (kv_ext ek (mr_inj hc hc' e3).1) (mr_inj hr hr' e2).1 eb)
+
+theorem rfFoot_inBounds {o : RegionName} {s_vo_h s_vo_t s_vo_d BH T DV BTL BV G0 G1 G2 NK : Nat}
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31)
+    (hG2 : G2 ≤ BH) (hsd : 0 < s_vo_d) (hV : DV * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h)
+    (idx : GridIndex (grid3D G0 G1 G2)) (a : MemCellAddr)
+    (ha : rfFoot o s_vo_h s_vo_t s_vo_d BH T DV BTL BV (idx.toPids 0 / ((DV + BV - 1) / BV))
+      (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) a) :
+    a.1 = o ∧ a.2 < BH * NK * s_vo_h := by
+  obtain ⟨h0, -, h2⟩ := grid3D_pid_lt idx
+  have hX := head_lt (lt_of_lt_of_le h2 hG2) (kv_div_lt h0 hG0)
+  rw [rfFoot_eq hG0 hG1 hNV] at ha
+  obtain ⟨h1, r, c, hr, hc, hrow, hcol, he⟩ := ha
+  exact ⟨h1, he ▸ hrc_lt hsd hV hT hX hrow hcol⟩
+
+/-- Row `parallel_retention_attention`, kernels `parallel_retention_fwd_kernel`
+and `parallel_retention_fwd_fused_kernel` on grid `(G0, G1, G2)`:
+write-disjointness across programs, the whole-grid lift, and in-bounds writes
+below `B * H * NK * s_vo_h`. The `o` store has `boundary_check=(0, 1)`.
+Premises: `G0 ≤ NK * NV` (`NV = cdiv(DV, BV)`), `G2 ≤ B * H`, the nested
+strides of `o`, and no `tl.int32` overflow of the block offsets
+(`G1 * BTL ≤ 2^31`, `NV * BV ≤ 2^31`). Structural only; FP value waits for
+upstream. -/
+theorem parallel_retention_fwd_structural (q k v o : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (BTL BTS BK BV DK DV G0 G1 G2 NK : Nat) (st : BlockState)
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31)
+    (hG2 : G2 ≤ B * H) (hsd : 0 < s_vo_d) (hV : DV * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h) :
+    GridStructural (forwardPastedKernel q k v o s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+        BTL BTS BK BV DK DV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => rfFoot o s_vo_h s_vo_t s_vo_d (B * H) T DV BTL BV (idx.toPids 0 / ((DV + BV - 1) / BV))
+          (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2)) st ∧
+      GridStructural (fusedForwardPastedKernel q k v o s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+        BTL BTS BK BV DK DV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => rfFoot o s_vo_h s_vo_t s_vo_d (B * H) T DV BTL BV (idx.toPids 0 / ((DV + BV - 1) / BV))
+          (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2)) st ∧
+      (∀ (idx : GridIndex (grid3D G0 G1 G2)) a, rfFoot o s_vo_h s_vo_t s_vo_d (B * H) T DV BTL BV
+        (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1)
+        (idx.toPids 2) a → a.1 = o ∧ a.2 < B * H * NK * s_vo_h) :=
+  ⟨gridStructural_of (fun idx t h => rf_frame q k v o s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T
+      scale BTL BTS BK BV DK DV idx st t h) (rfFoot_disjoint hG0 hG1 hNV hG2 hsd hV hT),
+    gridStructural_of (fun idx t h => rf_fused_frame q k v o s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      B H T scale BTL BTS BK BV DK DV idx st t h) (rfFoot_disjoint hG0 hG1 hNV hG2 hsd hV hT),
+    rfFoot_inBounds hG0 hG1 hNV hG2 hsd hV hT⟩
+
+/-! #### Tracked scalar registers
+
+The backward kernels copy the program coordinates and the scalar arguments into
+fresh procedure-argument registers before each inlined call. `RI Ln Li` tracks
+the `nat` and `int` scalar registers listed in `Ln` and `Li`; the lemmas below
+update the lists across one assignment. -/
+
+def lk {α : Type} : List (RegName × Option α) → RegName → Option α
+  | [], _ => none
+  | p :: l, m => if p.1 = m then p.2 else lk l m
+
+/-- The first entry for a name wins; `none` marks a register whose value is
+not tracked. -/
+def RI (Ln : List (RegName × Option Nat)) (Li : List (RegName × Option Int)) (s : BlockState) : Prop :=
+  (∀ m x, lk Ln m = some x → s.regs .nat [] m = some (Tile.scalar x)) ∧
+    (∀ m x, lk Li m = some x → s.regs .int [] m = some (Tile.scalar x))
+
+/-- Tracked names plus the three store pointers, so `ht_keeps_cons` stops at
+the pointer assignments. -/
+def riX (Ln : List (RegName × Option Nat)) (Li : List (RegName × Option Int)) : List RegName :=
+  ["query_p_dq", "p_dk", "p_dv"] ++ Ln.map Prod.fst ++ Li.map Prod.fst
+
+theorem lk_mem {α : Type} {l : List (RegName × Option α)} {m : RegName} {x : α} (h : lk l m = some x) :
+    m ∈ l.map Prod.fst := by
+  induction l with
+  | nil => simp [lk] at h
+  | cons p l ih =>
+    unfold lk at h
+    split at h
+    · rename_i hp; simp [hp]
+    · exact List.mem_cons_of_mem _ (ih h)
+
+theorem ri_dep (Ln : List (RegName × Option Nat)) (Li : List (RegName × Option Int)) :
+    RegDep (riX Ln Li) (RI Ln Li) := by
+  rintro s t he ⟨h1, h2⟩
+  refine ⟨fun m x hm => ?_, fun m x hm => ?_⟩
+  · rw [he _ (by simp only [riX, List.mem_append]; exact Or.inl (Or.inr (lk_mem hm)))]
+    exact h1 m x hm
+  · rw [he _ (by simp only [riX, List.mem_append]; exact Or.inr (lk_mem hm))]
+    exact h2 m x hm
+
+theorem lk_cons {α : Type} {l : List (RegName × Option α)} {n m : RegName} {a : Option α} {x : α}
+    (h : lk ((n, a) :: l) m = some x) : (m = n ∧ a = some x) ∨ (m ≠ n ∧ lk l m = some x) := by
+  unfold lk at h
+  split at h
+  · rename_i hp; exact Or.inl ⟨hp.symm, h⟩
+  · rename_i hp; exact Or.inr ⟨fun e => hp e.symm, h⟩
+
+theorem hs_ri_kill {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
+    {d : TileDType} {sh : TileShape} {n : RegName} {e : Op d sh}
+    (_hn : (["query_p_dq", "p_dk", "p_dv"] : List RegName).contains n = Bool.false) :
+    HS (RI Ln Li) (RI ((n, none) :: Ln) ((n, none) :: Li)) P (.assign d sh n e) := by
+  refine hs_assign (fun s v h _ => ⟨fun m x hm => ?_, fun m x hm => ?_⟩)
+  · rcases lk_cons hm with ⟨-, h'⟩ | ⟨hne, h'⟩
+    · cases h'
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.1 m x h'
+  · rcases lk_cons hm with ⟨-, h'⟩ | ⟨hne, h'⟩
+    · cases h'
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.2 m x h'
+
+theorem hs_ri_int {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
+    {n : RegName} {e : Op .int []} {x : Int} (he : ∀ s, RI Ln Li s → evalOp e s = some (Tile.scalar x)) :
+    HS (RI Ln Li) (RI ((n, none) :: Ln) ((n, some x) :: Li)) P (.assign .int [] n e) := by
+  refine hs_assign (fun s v h hv => ?_)
+  rw [he s h] at hv
+  cases hv
+  refine ⟨fun m y hm => ?_, fun m y hm => ?_⟩
+  · rcases lk_cons hm with ⟨-, h'⟩ | ⟨hne, h'⟩
+    · cases h'
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.1 m y h'
+  · rcases lk_cons hm with ⟨rfl, h'⟩ | ⟨hne, h'⟩
+    · cases h'; exact BlockState.setReg_same _ _ _ _ _
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.2 m y h'
+
+theorem hs_ri_nat {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
+    {n : RegName} {x : Nat} :
+    HS (RI Ln Li) (RI ((n, some x) :: Ln) ((n, none) :: Li)) P (.assign .nat [] n (Op.constNat x)) := by
+  refine hs_assign (fun s v h hv => ?_)
+  simp [evalOp] at hv
+  subst hv
+  refine ⟨fun m y hm => ?_, fun m y hm => ?_⟩
+  · rcases lk_cons hm with ⟨rfl, h'⟩ | ⟨hne, h'⟩
+    · cases h'; exact BlockState.setReg_same _ _ _ _ _
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.1 m y h'
+  · rcases lk_cons hm with ⟨-, h'⟩ | ⟨hne, h'⟩
+    · cases h'
+    · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ hne]; exact h.2 m y h'
+
+theorem hs_ri_cast {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
+    {n m : RegName} {x : Nat} (hm : lk Ln m = some x) :
+    HS (RI Ln Li) (RI ((n, none) :: Ln) ((n, some (x : Int)) :: Li)) P
+      (.assign .int [] n (Op.ref .nat [] m).castNatToInt) :=
+  hs_ri_int (fun s h => by simp [evalOp, h.1 m x hm])
+
+theorem hs_ri_ref {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
+    {n m : RegName} {x : Int} (hm : lk Li m = some x) :
+    HS (RI Ln Li) (RI ((n, none) :: Ln) ((n, some x) :: Li)) P (.assign .int [] n (Op.ref .int [] m)) :=
+  hs_ri_int (fun s h => by simp [evalOp, h.2 m x hm])
+
+theorem ri_fresh {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {s : BlockState}
+    (h : RI Ln Li s) {n : RegName} (hn : n ∉ Ln.map Prod.fst) (hn' : n ∉ Li.map Prod.fst)
+    (d : TileDType) (sh : TileShape) (v : Tile d sh) : RI Ln Li (s.setReg n d sh v) := by
+  refine ⟨fun m x hm => ?_, fun m x hm => ?_⟩
+  · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (fun e => hn (by subst e; exact lk_mem hm))]; exact h.1 m x hm
+  · rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (fun e => hn' (by subst e; exact lk_mem hm))]; exact h.2 m x hm
+
+theorem ri_regs {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {s t : BlockState}
+    (he : t.regs = s.regs) (h : RI Ln Li s) : RI Ln Li t := by
+  unfold RI at *; rw [he]; exact h
+
+theorem hs_ri_ptr {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {R : BlockState → Prop}
+    {P : WriteFootprint} {sh : TileShape} {n : RegName} {e : Op .blockPtr sh} {T : Tile .blockPtr sh}
+    (hn : n ∉ Ln.map Prod.fst) (hn' : n ∉ Li.map Prod.fst) (hR : ∀ s v, R s → R (s.setReg n .blockPtr sh v))
+    (he : ∀ s, RI Ln Li s → evalOp e s = some T) :
+    HS (fun s => RI Ln Li s ∧ R s) (fun s => (RI Ln Li s ∧ R s) ∧ s.regs .blockPtr sh n = some T) P
+      (.assign .blockPtr sh n e) := by
+  refine hs_assign (fun s v h hv => ?_)
+  rw [he s h.1] at hv
+  cases hv
+  exact ⟨⟨ri_fresh h.1 hn hn' _ _ _, hR s _ h.2⟩, BlockState.setReg_same _ _ _ _ _⟩
+
+theorem ht_weak {I I' J : BlockState → Prop} {P : WriteFootprint} {l : List Stmt} (hI : ∀ s, I s → I' s)
+    (h : HT I' J P l) : HT I J P l := fun s t hs hr => h s t (hI s hs) hr
+
+/-- Walks tracked-register assignments and register-only statements. -/
+macro "ri_walk" : tactic => `(tactic| repeat (first
+  | refine ht_cons hs_ri_nat ?_
+  | refine ht_cons (hs_ri_cast rfl) ?_
+  | refine ht_cons (hs_ri_ref rfl) ?_
+  | refine ht_keeps_cons (ri_dep _ _) rfl ?_
+  | refine ht_cons (hs_ri_kill rfl) ?_))
+
+/-- Footprint of backward program `(k, v, c, b)`: the checked `BTL × BK` tiles
+of `dq` and `dk` at head `b + B * H * v` (rows `w32 (c * BTL)`, columns
+`w32 (k * BK)`) and the checked `BTL × BV` tile of `dv` at head
+`b + B * H * k` (rows `w32 (c * BTL)`, columns `w32 (v * BV)`). -/
+def rbFoot (dq dk dv : RegionName) (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV k v c b : Nat) :
+    WriteFootprint := fun a =>
+  tileFoot dq ((b + BH * v) * s_qk_h) T DK BTL BK s_qk_t s_qk_d (w32 (c * BTL)) (w32 (k * BK)) a ∨
+  tileFoot dk ((b + BH * v) * s_qk_h) T DK BTL BK s_qk_t s_qk_d (w32 (c * BTL)) (w32 (k * BK)) a ∨
+  tileFoot dv ((b + BH * k) * s_vo_h) T DV BTL BV s_vo_t s_vo_d (w32 (c * BTL)) (w32 (v * BV)) a
+
+set_option maxHeartbeats 1000000 in
+theorem rb_frame (q k v «do» dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (BTL BTS BK BV DK DV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (backwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      B H T scale BTL BTS BK BV DK DV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  iterate 18
+    obtain ⟨_, hu, h⟩ := cons_inv h
+    obtain ⟨_, hw, rfl⟩ := assign_inv hu
+    simp [evalOp] at hw
+    subst hw
+  obtain ⟨s0, h0, h⟩ := cons_inv h
+  obtain ⟨cv, hcv, ⟨-, h6⟩ | ⟨hf, -⟩⟩ := ifThen_inv h0
+  swap
+  · simp [evalOp] at hcv; subst hcv; simp at hf
+  iterate 2
+    obtain ⟨_, hu, h6⟩ := cons_inv h6
+    obtain ⟨_, hw, rfl⟩ := assign_inv hu
+    simp [evalOp, BlockState.withGridIndex] at hw
+    subst hw
+  obtain ⟨_, hw, rfl⟩ := assign_inv (single_run h6)
+  simp [evalOp, BlockState.withGridIndex] at hw
+  subst hw
+  clear h0 hcv
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w0, hw0, rfl⟩ := assign_inv hu
+  simp [evalOp, NumericDType.add, NumericDType.sub, NumericDType.div] at hw0
+  subst hw0
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w1, hw1, rfl⟩ := assign_inv hu
+  by_cases hNV : (DV + BV - 1) / BV = 0
+  · unfold Op.truncDiv at hw1
+    simp [evalOp, hNV, ComparableDType.ne] at hw1
+  have hNV' : ¬ ((DV + BV - 1 : Nat) : Int) / (BV : Int) = 0 := by
+    rw [← Int.natCast_div]; exact_mod_cast hNV
+  rw [eval_truncDiv_of_eq _ _ _ _ (Tile.scalar (idx.toPids 0 : Int)) (Tile.scalar (((DV + BV - 1) / BV : Nat) : Int))
+    (by simp [evalOp, BlockState.withGridIndex]) (by simp [evalOp, ComparableDType.ne, hNV'])] at hw1
+  simp only [bop_scalar, ← Int.natCast_div, Option.some.injEq] at hw1
+  subst hw1
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w2, hw2, rfl⟩ := assign_inv hu
+  rw [eval_truncMod_of_eq _ _ _ _ (Tile.scalar (idx.toPids 0 : Int)) (Tile.scalar (((DV + BV - 1) / BV : Nat) : Int))
+    (by simp [evalOp, BlockState.withGridIndex]) (by simp [evalOp, ComparableDType.ne, hNV'])] at hw2
+  simp only [bop_scalar, ← Int.natCast_div, ← Int.ofNat_tmod, Option.some.injEq] at hw2
+  subst hw2
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨_, -, rfl⟩ := assign_inv hu
+  clear hu
+  refine (fun hw => ?_) (HT_run (P := rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV
+      BTL BK BV (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2))
+    (I := RI [] [("i_c", some (idx.toPids 1 : Int)), ("i_bh", some (idx.toPids 2 : Int)),
+      ("i_k", some ((idx.toPids 0 / ((DV + BV - 1) / BV) : Nat) : Int)),
+      ("i_v", some ((idx.toPids 0 % ((DV + BV - 1) / BV) : Nat) : Int))]) (J := fun _ => True) ?_ _ _ ?_ h)
+  · intro r o' hno
+    rw [← hw.2 r o' hno]
+    simp [BlockState.withGridIndex]
+  · clear h
+    ri_walk
+    refine ht_weak (I' := fun s => RI _ _ s ∧ True) (fun s hs => ⟨hs, trivial⟩) ?_
+    refine ht_cons (hs_ri_ptr (by simp) (by simp) (fun _ _ _ => trivial)
+      (fun s hs => eval_mbpdm
+        (eval_toNat' (x := ((idx.toPids 2) + B * H * (idx.toPids 0 % ((DV + BV - 1) / BV))) * s_qk_h) (by simp [evalOp, hs.2 "__veritile_argument_18379874528259158415_0" _ rfl, hs.2 "__veritile_argument_18379874528259158415_11" _ rfl, hs.2 "__veritile_argument_18379874528259158415_12" _ rfl,
+          hs.2 "__veritile_argument_18379874528259158415_3" _ rfl, hs.2 "__veritile_argument_18379874528259158415_5" _ rfl, NumericDType.add, NumericDType.mul]))
+        (eval_toNat' (x := s_qk_t) (by simp [evalOp, hs.2 "__veritile_argument_18379874528259158415_6" _ rfl]))
+        (eval_toNat' (x := s_qk_d) (by simp [evalOp, hs.2 "__veritile_argument_18379874528259158415_7" _ rfl]))
+        (eval_off32 (x := (idx.toPids 1)) BTL (by simp [evalOp, hs.2 "__veritile_argument_18379874528259158415_1" _ rfl]))
+        (eval_off32 (x := (idx.toPids 0 / ((DV + BV - 1) / BV))) BK (by simp [evalOp, hs.2 "__veritile_argument_18379874528259158415_2" _ rfl])))) ?_
+    refine ht_cons (hs_bp (fun s t he hs => ⟨⟨ri_regs he hs.1.1, trivial⟩, he ▸ hs.2⟩) (fun s hs => hs.2)
+      (fun a ha => Or.inl ha)) ?_
+    refine ht_weak (fun s hs => hs.1.1) ?_
+    ri_walk
+    refine ht_weak (I' := fun s => RI _ _ s ∧ True) (fun s hs => ⟨hs, trivial⟩) ?_
+    refine ht_cons (hs_ri_ptr (by simp) (by simp) (fun _ _ _ => trivial)
+      (fun s hs => eval_mbpdm
+        (eval_toNat' (x := ((idx.toPids 2) + B * H * (idx.toPids 0 % ((DV + BV - 1) / BV))) * s_qk_h) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_0" _ rfl, hs.2 "__veritile_argument_16973089353068028100_11" _ rfl, hs.2 "__veritile_argument_16973089353068028100_12" _ rfl,
+          hs.2 "__veritile_argument_16973089353068028100_3" _ rfl, hs.2 "__veritile_argument_16973089353068028100_5" _ rfl, NumericDType.add, NumericDType.mul]))
+        (eval_toNat' (x := s_qk_t) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_6" _ rfl]))
+        (eval_toNat' (x := s_qk_d) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_7" _ rfl]))
+        (eval_off32 (x := (idx.toPids 1)) BTL (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_1" _ rfl]))
+        (eval_off32 (x := (idx.toPids 0 / ((DV + BV - 1) / BV))) BK (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_2" _ rfl])))) ?_
+    refine ht_weak (I' := fun s => RI _ _ s ∧ (True ∧ s.regs .blockPtr [BTL, BK] "p_dk" = some (bpTile dk (((idx.toPids 2) + B * H * (idx.toPids 0 % ((DV + BV - 1) / BV))) * s_qk_h) T DK BTL BK s_qk_t s_qk_d (w32 ((idx.toPids 1) * BTL)) (w32 ((idx.toPids 0 / ((DV + BV - 1) / BV)) * BK)))))
+      (fun s hs => ⟨hs.1.1, trivial, hs.2⟩) ?_
+    refine ht_cons (hs_ri_ptr (R := fun s => True ∧ s.regs .blockPtr [BTL, BK] "p_dk" = some (bpTile dk (((idx.toPids 2) + B * H * (idx.toPids 0 % ((DV + BV - 1) / BV))) * s_qk_h) T DK BTL BK s_qk_t s_qk_d (w32 ((idx.toPids 1) * BTL)) (w32 ((idx.toPids 0 / ((DV + BV - 1) / BV)) * BK)))) (by simp) (by simp)
+      (fun s v h => ⟨trivial, by rw [BlockState.setReg_ne_name _ _ _ _ _ _ _ _ (by decide)]; exact h.2⟩)
+      (fun s hs => eval_mbpdm
+        (eval_toNat' (x := ((idx.toPids 2) + B * H * (idx.toPids 0 / ((DV + BV - 1) / BV))) * s_vo_h) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_0" _ rfl, hs.2 "__veritile_argument_16973089353068028100_11" _ rfl, hs.2 "__veritile_argument_16973089353068028100_12" _ rfl,
+          hs.2 "__veritile_argument_16973089353068028100_2" _ rfl, hs.2 "__veritile_argument_16973089353068028100_8" _ rfl, NumericDType.add, NumericDType.mul]))
+        (eval_toNat' (x := s_vo_t) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_9" _ rfl]))
+        (eval_toNat' (x := s_vo_d) (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_10" _ rfl]))
+        (eval_off32 (x := (idx.toPids 1)) BTL (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_1" _ rfl]))
+        (eval_off32 (x := (idx.toPids 0 % ((DV + BV - 1) / BV))) BV (by simp [evalOp, hs.2 "__veritile_argument_16973089353068028100_3" _ rfl])))) ?_
+    refine ht_cons (hs_bp (fun s t he hs => ⟨⟨ri_regs he hs.1.1, trivial, he ▸ hs.1.2.2⟩, he ▸ hs.2⟩)
+      (fun s hs => hs.1.2.2) (fun a ha => Or.inr (Or.inl ha))) ?_
+    refine ht_cons (hs_bp (fun s t he hs => ⟨⟨ri_regs he hs.1.1, trivial, he ▸ hs.1.2.2⟩, he ▸ hs.2⟩)
+      (fun s hs => hs.2) (fun a ha => Or.inr (Or.inr ha))) ?_
+    intro s t _ h
+    simp at h
+    subst h
+    exact ⟨trivial, BlockState.writeWithin_refl _ _⟩
+  · refine ⟨fun m x hm => by simp [lk] at hm, fun m x hm => ?_⟩
+    simp only [lk] at hm
+    split_ifs at hm <;> subst_vars <;> cases hm <;> simp
+
 end Retention
 
 end VeriTile.Bench.Equiv.Examples.StructuralAttnCells2
