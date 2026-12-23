@@ -7,6 +7,7 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. The landed theorems `k22_correct` and `k22_correct_for_dispatchParams` take it as the named premise `DL85CompilerBarrier`, together with `DL85ClearOrdering` for the block-wide `T.clear` fills (`DL:89`, `DL:120`). Neither premise is proved from the lowering. The generated CUDA in `gpu-results` `3c42cd52` (batch `deepep-v1-intranode-001`, one geometry) shows a CTA barrier before each cross-thread reduction and a CTA barrier after each clear. The rank-array clear there writes rows of other threads, so its ordering comes from that barrier. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
 | DL-88 | Triton-distributed parser-level refusal of a pointer cast to `input_ptr.dtype`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
+| DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
 | DL-90 | In `k20_repaired_full_s7`, the intra-node stage runs every outer step on the `num_sms = -1` reader grid (matching `RS:612` structurally only at `n == nnodes - 1`) and shares one agent `cta ⟨q, [0]⟩` between the sender and reader CTA 0; per-CTA BF16 output equality holds for every `SmsMode` (`rs612_output_eq_t06_readers`). | B (stated) | K20 | declared, #2666 |
 
 ## DL-85 · Ordering the shared counts
@@ -43,6 +44,15 @@ For the four peer-written channel reads, dropping `nc=True` leaves the same `.ac
 The original and repaired [plain and TMA pushes](../bench/nanogpt/allreduce/triton_dist/References.lean) use a pointer cast to `input_ptr.dtype`. With the Constexpr extension, the plain BF16 element-size expression reduces to two bytes. The `#guard_msgs` tests pin the parser-level refusal `expected tritonDType` at the destination (plain `6:43`, TMA `3:39`, isolated scalar `2:19`). The TMA form reaches that cast before it computes the width. The same refusal occurs for a scalar operand with the same nonliteral destination. The literal `tl.bfloat16` passes only the isolated scalar check. It names the element type. Preserving the source pointer cast would require a pointer-typed destination such as `tl.pointer_type(tl.bfloat16)` for BF16.
 
 All four full quotations stop before the wait. These parser tests establish no kernel execution, and the signed ring contract does not cover the one-shot pushes.
+
+## DL-89
+
+The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
+uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
+Each thread copies one cell per row. These are admission checks and a
+chosen lane schedule. They give no compiler mapping result. The local scan
+uses the Cursor. The generic `Cursor.program` still refuses the nested
+communication sites. No receiver or whole distributed launch is proved.
 
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
