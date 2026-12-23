@@ -1477,3 +1477,7 @@ globs = ["bench.tilelang.p2p.+"]
 [[lean_lib]]
 name = "TileScaleK13RingReduceTMA"
 globs = ["bench.tilelang.k13_ring_reduce_tma.+"]
+
+[[lean_lib]]
+name = "TileScaleK17AGGemm"
+globs = ["bench.tilelang.k17_ag_gemm.+"]
