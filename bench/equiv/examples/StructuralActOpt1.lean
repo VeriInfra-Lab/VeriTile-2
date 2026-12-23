@@ -1706,6 +1706,7 @@ private theorem apply_penalty_program
     ComputeKernel.toAlgorithm?, ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?,
     ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeDType.eraseDType,
     Except.bind, bind]
+  -- Paraphrase step labels for `ApplyPenalty.sourceKernel` (not verbatim source quotations):
   -- 0: cur_batch = tl.program_id(0).to(tl.int64)
   refine PairRel.assign_pure (by simp [Op.SafeAt]) (by simp; rfl) ?_
   -- 1..3: scalar penalty region loads
@@ -2665,8 +2666,9 @@ private theorem swiglu_fwd_program (X Y OUT : RegionName) (sx sy so cols block :
     (fun r o ⟨hr, j, hjB, hjC, ho⟩ => ⟨(⟨j, hjB⟩, PUnit.unit), decide_eq_true hjC, hr.symm, ho.symm⟩)
 
 /-- Whole-grid structural theorem for `swiglu_fwd` (`SwigluFwd.sourceKernel`).
-Host mode notes: 2D grid `(M, triton.cdiv(cols, BLOCK_N))` with `cols ≤ so` (output row stride
-non-overlap from `swiglu_fwd.py:74`). Makes zero floating-point value claims. -/
+Host mode notes: 2D grid `(M, triton.cdiv(cols, BLOCK_N))`. Requires `cols ≤ so`
+unconditionally (the host enforces `so ≥ N` when `M > 1` at `swiglu_fwd.py:74`, so a
+single-row call with `so < N` is outside this theorem). Makes zero floating-point value claims. -/
 theorem swiglu_fwd_structural (X Y OUT : RegionName) (sx sy so cols block M numColBlocks : Nat)
     (hStride : cols ≤ so) (s : BlockState) :
     GridStructural
@@ -2891,7 +2893,11 @@ private theorem swiglu_backward_program (X Y DOUT OUT DX DY : RegionName)
 both `RECOMPUTE_OUTPUT = false` (2 output buffers `DX`, `DY`) and `RECOMPUTE_OUTPUT = true`
 (3 output buffers `DX`, `DY`, `OUT`). Host mode notes: 2D grid `(M, triton.cdiv(cols, BLOCK_N))`
 with non-overlapping output row strides (`cols ≤ sdx`, `cols ≤ sdy`, and `cols ≤ so` when
-recomputing) and distinct output regions (`swiglu_backward.py:104-121`). Zero FP value claims. -/
+recomputing; `swiglu_backward.py:104-121` checks row strides and that `dxy`/`out` do not overlap
+the inputs). Modeling note: `hDxDy : DX ≠ DY` models `DX` and `DY` as separate regions; the
+shipped host passes two halves of one `dxy` buffer (stride `2N`, `dx, dy = dxy.chunk(2, dim=-1)`),
+which this region model does not express. Cross-program disjointness still holds there because
+the two halves never overlap across rows. Zero FP value claims. -/
 theorem swiglu_backward_structural (X Y DOUT OUT DX DY : RegionName)
     (sx sy sd so sdx sdy cols block M numColBlocks : Nat) (recompute : Bool)
     (hSdx : cols ≤ sdx) (hSdy : cols ≤ sdy) (hSo : recompute = Bool.true → cols ≤ so)
