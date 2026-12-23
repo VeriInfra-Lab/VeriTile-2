@@ -17,7 +17,9 @@ and landed TileScale primitive lowerings (`VeriTile.TileLang.Scale.Mem.lower`,
 `VeriTile.Dist.Primitive.TileLangSync.blockBarrier`), and proves exact correspondence with:
 1. the S2 primitive lowering theorems in `bench/tilelang/moe/all_to_all_vdev_2d_offset/Kernels.lean`;
 2. the concrete two-rank S4 hand model (`twoRankLaunch` / `rankProgram`) in
-   `bench/tilelang/moe/all_to_all_vdev_2d_offset/Contract.lean` (Steps 0, 1, 2, 4, 5, 6).
+   `bench/tilelang/moe/all_to_all_vdev_2d_offset/Contract.lean` (Steps 0, 1, 2, 4, 5, 6),
+   including the `T.wait_eq` expected values read directly from the AST (literal `1` on
+   `meta_flags` and `comp_flags`, and `.ident `num_ctas` on `grid_barrier[0]`/`grid_barrier[1]`).
 
 The companion module `bench/tilelang/moe/all_to_all_vdev_2d_offset_proof/QuotationLink.lean`
 extends this link to all 11 distributed call sites (including both GPU-scope `grid_barrier`
@@ -25,9 +27,17 @@ arrivals and waits) of the symbolic multi-rank S4 hand model (`tsLaunchCfg` / `t
 
 ## Honest Abstraction Boundaries (DL-31, A14)
 - **Control flow & address arithmetic abstracted:** This module extracts and lowers the AST call
-  sites in source order and matches their lowered S2/S4 events against the hand-model emissions.
-  It does NOT compile TileScale loop bounds, thread-strided `tx` guards, or runtime index
-  expressions into a `Dist.Launch`.
+  sites in source order (including callees, target/source buffers, constant barrier indices,
+  `scope`/`sem`/`semantics` strings, `dst_pe` presence, and `T.wait_eq` expected values) and
+  matches their lowered S2/S4 events against the hand-model emissions. It does NOT compile
+  TileScale loop bounds, thread-strided `tx` guards, or runtime index expressions into a
+  `Dist.Launch`.
+- **`grid_barrier` wait target binding (`num_ctas`):** For the two literal cross-rank waits
+  (sites 3 and 10: `meta_flags` and `comp_flags`), `lowerExtractedDistCall` reads the literal
+  `.integer 1` directly from the AST. For the two intra-rank `grid_barrier` waits (sites 5 and 8),
+  the AST operand is `.ident `num_ctas`; `resolveWaitExpected` matches `.ident `num_ctas`
+  explicitly and binds it to the model's CTA count (`numCtas`, instantiated to `2` for
+  `Model.lean`'s `pid : Fin 2`).
 - **Single-CTA concrete contract (`Contract.lean`):** `twoRankLaunch` models 1 CTA per rank, so
   the two intra-rank GPU-scope grid barriers (`atom_add`/`T.wait_eq` on `grid_barrier[0]` and
   `grid_barrier[1]`) are lowered here at S2 and linked at S4 in
@@ -132,12 +142,34 @@ def firstConstIdx? : List Argument → Option Nat
 def posArg? (i : Nat) (args : List Argument) : Option Value :=
   (args.filterMap fun | .pos v => some v | _ => none)[i]?
 
+/-- Expected value operand of a `T.wait_eq` AST call: either a literal natural number
+(`.integer n`) or an identifier (`.ident id`, e.g., `num_ctas`). -/
+inductive WaitExpected where
+  | lit (n : Nat)
+  | var (id : Name)
+  deriving DecidableEq, Repr
+
+/-- Extract the expected value operand (positional argument 1) from a `T.wait_eq` AST call. -/
+def waitExpectedOfValue? : Value → Option WaitExpected
+  | .integer n => some (.lit n)
+  | .ident id => some (.var id)
+  | _ => none
+
+/-- Resolve a `T.wait_eq` expected value operand from the AST: literal `.integer n` yields `n`
+directly from the AST, while `.ident `num_ctas` binds to the model's CTA count `numCtas`.
+Any other operand shape is rejected (`none`). -/
+def resolveWaitExpected (numCtas : Nat) : Value → Option Nat
+  | .integer n => some n
+  | .ident `num_ctas => some numCtas
+  | _ => none
+
 /-- Structured summary of an extracted distributed call site from the AST. -/
 structure ExtractedDistSite where
   callee : Name
   srcOrTargetBuf : Option Name
   dstBuf : Option Name
   constIdx : Option Nat
+  waitExpected : Option WaitExpected
   scope : Option String
   sem : Option String
   hasDstPe : Bool
@@ -150,11 +182,15 @@ def summarizeDistCall (call : Name × List Argument) : ExtractedDistSite :=
   let buf1 := if callee == `T.get_block || callee == `T.put_block then
       (posArg? 1 args).bind bufOfValue?
     else none
+  let waitExp := if callee == `T.wait_eq then
+      (posArg? 1 args).bind waitExpectedOfValue?
+    else none
   let sem := (kwString? `sem args).orElse (fun _ => kwString? `semantics args)
   { callee
     srcOrTargetBuf := buf0
     dstBuf := buf1
     constIdx := firstConstIdx? args
+    waitExpected := waitExp
     scope := kwString? `scope args
     sem
     hasDstPe := hasKw `dst_pe args }
@@ -169,10 +205,11 @@ def lowerExtractedRankQuery (call : Name × List Argument) (x : Args) : Option I
   | _ => none
 
 /-- Lower a single extracted distributed AST call directly through `Scale.Mem.lower`,
-`Scale.Comm.lowerWait`, or `Rows.TileScale.«get_block»`, reading `scope` and `sem`/`semantics`
-straight from the elaborated AST's keyword arguments. -/
+`Scale.Comm.lowerWait`, or `Rows.TileScale.«get_block»`, reading `scope`, `sem`/`semantics`,
+and `T.wait_eq` expected values straight from the elaborated AST's arguments. Literal wait
+values (`.integer n`) come solely from the AST; `.ident `num_ctas` binds to `numCtas`. -/
 def lowerExtractedDistCall (call : Name × List Argument) (p src dst : Addr)
-    (expected : Nat) (x : Args) : Option Instance :=
+    (numCtas : Nat) (x : Args) : Option Instance :=
   let (callee, args) := call
   match callee with
   | `T.st => do
@@ -186,6 +223,8 @@ def lowerExtractedDistCall (call : Name × List Argument) (p src dst : Addr)
   | `T.wait_eq => do
     let sc ← kwString? `scope args
     let sm ← kwString? `semantics args
+    let expVal ← posArg? 1 args
+    let expected ← resolveWaitExpected numCtas expVal
     Comm.lowerWait .eq sc sm { x with word := p, value := expected }
   | `T.get_block =>
     Rows.TileScale.«get_block».instantiate { x with src := [src], dst := [dst] }
@@ -221,45 +260,47 @@ theorem d2_extracted_rank_queries_lower (x : Args) :
 
 /-- Exact 11 distributed calls extracted in source order directly from `D2Exchange.program`
 (together with 10 `T.sync_threads` barriers and 0 forbidden `T.barrier_blocks`/`T.sync_blocks`).
-Mutating any callee, buffer name, grid barrier index, scope, semantics, or `dst_pe` flag in
-`References/D2Exchange.lean` breaks this theorem. -/
+Mutating any callee, buffer name, grid barrier index, `T.wait_eq` expected value, scope,
+semantics, or `dst_pe` flag in `References/D2Exchange.lean` breaks this theorem. -/
 theorem d2_extracted_dist_sites_exact :
     (programDistCalls D2Exchange.program).map summarizeDistCall =
-      [ ⟨`T.st,        some `out_splits,    none,            none,   some "gpu", some "weak",    Bool.true⟩,
-        ⟨`T.st,        some `source_offset, none,            none,   some "gpu", some "weak",    Bool.true⟩,
-        ⟨`T.st,        some `meta_flags,    none,            none,   some "sys", some "release", Bool.true⟩,
-        ⟨`T.wait_eq,   some `meta_flags,    none,            none,   some "sys", some "acquire", Bool.false⟩,
-        ⟨`atom_add,    some `grid_barrier,  none,            some 0, some "gpu", some "release", Bool.false⟩,
-        ⟨`T.wait_eq,   some `grid_barrier,  none,            some 0, some "gpu", some "acquire", Bool.false⟩,
-        ⟨`T.get_block, some `send_data,     some `recv_data, none,   none,       none,           Bool.false⟩,
-        ⟨`atom_add,    some `grid_barrier,  none,            some 1, some "gpu", some "release", Bool.false⟩,
-        ⟨`T.wait_eq,   some `grid_barrier,  none,            some 1, some "gpu", some "acquire", Bool.false⟩,
-        ⟨`T.st,        some `comp_flags,    none,            none,   some "sys", some "release", Bool.true⟩,
-        ⟨`T.wait_eq,   some `comp_flags,    none,            none,   some "sys", some "acquire", Bool.false⟩ ] ∧
+      [ ⟨`T.st,        some `out_splits,    none,            none,   none,                   some "gpu", some "weak",    Bool.true⟩,
+        ⟨`T.st,        some `source_offset, none,            none,   none,                   some "gpu", some "weak",    Bool.true⟩,
+        ⟨`T.st,        some `meta_flags,    none,            none,   none,                   some "sys", some "release", Bool.true⟩,
+        ⟨`T.wait_eq,   some `meta_flags,    none,            none,   some (.lit 1),          some "sys", some "acquire", Bool.false⟩,
+        ⟨`atom_add,    some `grid_barrier,  none,            some 0, none,                   some "gpu", some "release", Bool.false⟩,
+        ⟨`T.wait_eq,   some `grid_barrier,  none,            some 0, some (.var `num_ctas),  some "gpu", some "acquire", Bool.false⟩,
+        ⟨`T.get_block, some `send_data,     some `recv_data, none,   none,                   none,       none,           Bool.false⟩,
+        ⟨`atom_add,    some `grid_barrier,  none,            some 1, none,                   some "gpu", some "release", Bool.false⟩,
+        ⟨`T.wait_eq,   some `grid_barrier,  none,            some 1, some (.var `num_ctas),  some "gpu", some "acquire", Bool.false⟩,
+        ⟨`T.st,        some `comp_flags,    none,            none,   none,                   some "sys", some "release", Bool.true⟩,
+        ⟨`T.wait_eq,   some `comp_flags,    none,            none,   some (.lit 1),          some "sys", some "acquire", Bool.false⟩ ] ∧
     (programSyncStmts D2Exchange.program).length = 10 ∧
     (programInvokes D2Exchange.program).filter (fun c => c.1 == `T.barrier_blocks || c.1 == `T.sync_blocks) = [] := by
   decide +kernel
 
 /-- Lowering all 11 distributed calls extracted directly from `D2Exchange.program` via
 `Scale.Mem.lower`, `Scale.Comm.lowerWait`, and `Rows.TileScale.«get_block»` produces the exact
-ordered sequence of 11 S2 event instances matching `Kernels.lean`. -/
+ordered sequence of 11 S2 event instances matching `Kernels.lean`. Literal `T.wait_eq` expected
+values (`1` at sites 3 and 10) are read directly from the AST; `.ident `num_ctas` at sites 5
+and 8 binds to `numCtas`. -/
 theorem d2_lowered_dist_calls_exact
     (outSplitP srcOffP metaRelP metaWaitP grid0P grid1P sendP recvP compRelP compWaitP : Addr)
     (numCtas : Nat) (x : Args) :
     let sites := programDistCalls D2Exchange.program
-    let params : List (Addr × Addr × Addr × Nat) :=
-      [ (outSplitP, sendP, recvP, 0),
-        (srcOffP,   sendP, recvP, 0),
-        (metaRelP,  sendP, recvP, 1),
-        (metaWaitP, sendP, recvP, 1),
-        (grid0P,    sendP, recvP, 1),
-        (grid0P,    sendP, recvP, numCtas),
-        (sendP,     sendP, recvP, 0),
-        (grid1P,    sendP, recvP, 1),
-        (grid1P,    sendP, recvP, numCtas),
-        (compRelP,  sendP, recvP, 1),
-        (compWaitP, sendP, recvP, 1) ]
-    (sites.zip params).map (fun (call, (p, s, d, exp)) => lowerExtractedDistCall call p s d exp x) =
+    let params : List (Addr × Addr × Addr) :=
+      [ (outSplitP, sendP, recvP),
+        (srcOffP,   sendP, recvP),
+        (metaRelP,  sendP, recvP),
+        (metaWaitP, sendP, recvP),
+        (grid0P,    sendP, recvP),
+        (grid0P,    sendP, recvP),
+        (sendP,     sendP, recvP),
+        (grid1P,    sendP, recvP),
+        (grid1P,    sendP, recvP),
+        (compRelP,  sendP, recvP),
+        (compWaitP, sendP, recvP) ]
+    (sites.zip params).map (fun (call, (p, s, d)) => lowerExtractedDistCall call p s d numCtas x) =
       [ some (.lanes [[.access .store outSplitP .plain]]),
         some (.lanes [[.access .store srcOffP .plain]]),
         some (.lanes [[.access .store metaRelP (.atomic .sys .release)]]),
@@ -306,13 +347,13 @@ def nextEvents {α : Type} : Next α → List Event
 - Site 2 (`T.st` `meta_flags`, `"sys"`, `"release"`): exact `Event.releaseOf?` agreement with the
   Step 1 `meta_flags` release event (`.bump .set 1` in `Contract.lean` vs `.access .store` in
   `Scale.Mem.lower`, both releasing `.word (metaFlagAddr peer r)` at `.atomic .sys .release`).
-- Site 3 (`T.wait_eq` `meta_flags`, `"sys"`, `"acquire"`): exact `Event` equality with Step 2.
+- Site 3 (`T.wait_eq` `meta_flags`, literal `1` from AST, `"sys"`, `"acquire"`): exact `Event` equality with Step 2 (independent of `numCtas`).
 - Site 6 (`T.get_block` `send_data` → `recv_data`): exact `Event` equality of the plain load lane
   with Step 4's payload pulls and of the plain store lane with Step 5's `recv_data` stores.
 - Site 9 (`T.st` `comp_flags`, `"sys"`, `"release"`): exact `Event.releaseOf?` agreement with the
   Step 5 `comp_flags` release event.
-- Site 10 (`T.wait_eq` `comp_flags`, `"sys"`, `"acquire"`): exact `Event` equality with Step 6. -/
-theorem d2_quotation_links_contract_twoRankLaunch (σ : DistState) (x : Args) :
+- Site 10 (`T.wait_eq` `comp_flags`, literal `1` from AST, `"sys"`, `"acquire"`): exact `Event` equality with Step 6 (independent of `numCtas`). -/
+theorem d2_quotation_links_contract_twoRankLaunch (σ : DistState) (numCtas : Nat) (x : Args) :
     let sites := programDistCalls D2Exchange.program
     let eMetaOut (r dst : Nat) := outSplitsAddr r dst
     let eMetaSrc (r dst : Nat) := sourceOffsetAddr r dst
@@ -321,32 +362,32 @@ theorem d2_quotation_links_contract_twoRankLaunch (σ : DistState) (x : Args) :
     -- (1) Site 0 & Site 1 (plain peer metadata stores) match Step 0 remote stores on rank0 & rank1
     (∃ s0 s1,
       sites[0]? = some s0 ∧ sites[1]? = some s1 ∧
-      lowerExtractedDistCall s0 (eMetaOut 1 2) (sendDataAddr 0 0) (recvDataAddr 0 0) 0 x =
+      lowerExtractedDistCall s0 (eMetaOut 1 2) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
         some (.lanes [[.access .store (eMetaOut 1 2) .plain]]) ∧
       .access .store (eMetaOut 1 2) .plain ∈
         nextEvents ((rankProgram defaultVariant rank0).next { step := 0 } σ) ∧
-      lowerExtractedDistCall s1 (eMetaSrc 1 2) (sendDataAddr 0 0) (recvDataAddr 0 0) 0 x =
+      lowerExtractedDistCall s1 (eMetaSrc 1 2) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
         some (.lanes [[.access .store (eMetaSrc 1 2) .plain]]) ∧
       .access .store (eMetaSrc 1 2) .plain ∈
         nextEvents ((rankProgram defaultVariant rank0).next { step := 0 } σ)) ∧
     -- (2) Site 2 (meta_flags sys release) matches Step 1 releaseOf? on both ranks
     (∃ s2, sites[2]? = some s2 ∧
       ∀ (a : Agent) (r peer : Nat), (a = rank0 ∧ r = 0 ∧ peer = 1) ∨ (a = rank1 ∧ r = 1 ∧ peer = 0) →
-        lowerExtractedDistCall s2 (eMetaFlag peer r) (sendDataAddr 0 0) (recvDataAddr 0 0) 1 x =
+        lowerExtractedDistCall s2 (eMetaFlag peer r) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
           some (.lanes [[.access .store (eMetaFlag peer r) (.atomic .sys .release)]]) ∧
         ∃ ev ∈ nextEvents ((rankProgram defaultVariant a).next { step := 1 } σ),
           ev.releaseOf? = (Event.access .store (eMetaFlag peer r) (.atomic .sys .release)).releaseOf?) ∧
-    -- (3) Site 3 (meta_flags sys acquire wait) matches Step 2 event literally on both ranks
+    -- (3) Site 3 (meta_flags sys acquire wait, literal 1 from AST) matches Step 2 literally on both ranks
     (∃ s3, sites[3]? = some s3 ∧
       ∀ (a : Agent) (r peer : Nat), (a = rank0 ∧ r = 0 ∧ peer = 1) ∨ (a = rank1 ∧ r = 1 ∧ peer = 0) →
-        lowerExtractedDistCall s3 (eMetaFlag r peer) (sendDataAddr 0 0) (recvDataAddr 0 0) 1 x =
+        lowerExtractedDistCall s3 (eMetaFlag r peer) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
           some (.events (nextEvents ((rankProgram defaultVariant a).next { step := 2 } σ)))) ∧
     -- (4) Site 6 (T.get_block plain load+store) matches Step 4 pull load & Step 5 recv store
     (∃ s6, sites[6]? = some s6 ∧
       let pc4 : RankPC := { step := 4, outSplits := [1, 2, 2, 0], srcOffsets := [0, 0, 1, 2],
                             localOffsets := [0, 1, 3, 5] }
       let pc5 : RankPC := { pc4 with step := 5, pulledVals := [(0, 11), (1, 12)] }
-      lowerExtractedDistCall s6 (sendDataAddr 0 0) (sendDataAddr 0 0) (recvDataAddr 0 0) 0 x =
+      lowerExtractedDistCall s6 (sendDataAddr 0 0) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
         some (.lanes [[.access .load (sendDataAddr 0 0) .plain,
                        .access .store (recvDataAddr 0 0) .plain]]) ∧
       .access .load (sendDataAddr 0 0) .plain ∈ nextEvents ((rankProgram defaultVariant rank0).next pc4 σ) ∧
@@ -354,14 +395,14 @@ theorem d2_quotation_links_contract_twoRankLaunch (σ : DistState) (x : Args) :
     -- (5) Site 9 (comp_flags sys release) matches Step 5 releaseOf? on both ranks
     (∃ s9, sites[9]? = some s9 ∧
       ∀ (a : Agent) (r peer : Nat), (a = rank0 ∧ r = 0 ∧ peer = 1) ∨ (a = rank1 ∧ r = 1 ∧ peer = 0) →
-        lowerExtractedDistCall s9 (eCompFlag peer r) (sendDataAddr 0 0) (recvDataAddr 0 0) 1 x =
+        lowerExtractedDistCall s9 (eCompFlag peer r) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
           some (.lanes [[.access .store (eCompFlag peer r) (.atomic .sys .release)]]) ∧
         ∃ ev ∈ nextEvents ((rankProgram defaultVariant a).next { step := 5 } σ),
           ev.releaseOf? = (Event.access .store (eCompFlag peer r) (.atomic .sys .release)).releaseOf?) ∧
-    -- (6) Site 10 (comp_flags sys acquire wait) matches Step 6 event literally on both ranks
+    -- (6) Site 10 (comp_flags sys acquire wait, literal 1 from AST) matches Step 6 literally on both ranks
     (∃ s10, sites[10]? = some s10 ∧
       ∀ (a : Agent) (r peer : Nat), (a = rank0 ∧ r = 0 ∧ peer = 1) ∨ (a = rank1 ∧ r = 1 ∧ peer = 0) →
-        lowerExtractedDistCall s10 (eCompFlag r peer) (sendDataAddr 0 0) (recvDataAddr 0 0) 1 x =
+        lowerExtractedDistCall s10 (eCompFlag r peer) (sendDataAddr 0 0) (recvDataAddr 0 0) numCtas x =
           some (.events (nextEvents ((rankProgram defaultVariant a).next { step := 6 } σ)))) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨(programDistCalls D2Exchange.program)[0]!, (programDistCalls D2Exchange.program)[1]!,
