@@ -1,3 +1,4 @@
+import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.Cursor
 import VeriTile.TileLang.Scale.Scoped
 import bench.tilelang.overlap.gemm_reducescatter.Kernels
@@ -7,6 +8,8 @@ import bench.tilelang.examples.softmax.Kernels
 import bench.tilelang.moe.all_to_all_single_2d.Kernels
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import bench.nanogpt.layernorm.tilelang.Kernels
+import VeriTile.TileLang.Scale.TileLangLaunch
+import VeriTile.Dist.Protocol.Basic
 
 /-! Non-vacuity of `Segment.ofTileStmts_footprintSound` (#2596): every hypothesis holds for the
 LayerNorm forward body of the nanoGPT pilot, so its segment has sound footprints. -/
@@ -50,6 +53,77 @@ theorem forward_footprintSound (σ : DistState) :
     (namesScoped σ)
 
 end TileLangExecFootprintTests
+
+namespace ThreadLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples
+open VeriTile.Triton (MemCell)
+
+set_option maxRecDepth 8000
+set_option maxHeartbeats 3000000
+
+private def word (i : Nat) : Addr := ⟨.global 1, ⟨"flag"⟩, i⟩
+
+private def args : ScaleArgs where
+  rank := 1
+  numRanks := 2
+  cta := ⟨1, [2]⟩
+  binders := [`bx]
+  grid := [4]
+  threads := [64, 1, 1]
+  threadCoord := [37, 0, 0]
+  tensors := [(`flag, .region ⟨word 0, [⟨64, 1⟩], .int, Bool.false⟩)]
+  signalRegion _ := some .int32
+  support := Ops.supportConservative
+
+private def actor : Agent := .thread ⟨1, [2]⟩ 1 37
+private def slot : Value := .index `flag [.atIndex (.ident `i)]
+private def setup : Statement := .assign (.variable `i) (.call `T.get_thread_binding [])
+private def inc : Statement := .invoke `T.atom_add [.pos slot, .pos (.call `T.get_num_ranks [])]
+private def guardSite : Statement := .branch (.binary .lt (.call `T.get_rank []) slot) [] []
+
+private noncomputable def fixture (a : ScaleArgs) (site : Statement) :=
+  threadLaunch (exampleEnv writes) exampleState (fun t => if t = actor then some a else none)
+    [setup, site] [`flag]
+
+/-- Check segment success before inspecting the emitted action. -/
+private noncomputable def fire (a : ScaleArgs) (site : Statement) :
+    Option (Next (Except String Cursor)) := do
+  let launch := fixture a site
+  let pc ← launch.start actor
+  let _ ← ((launch.program actor).segment pc).run exampleState
+  return (launch.program actor).next pc exampleState
+
+example : (match fire args inc with
+    | some (.emitGroup ⟨agent, .access .update dst (.atomic .gpu .relaxed), .update f⟩ [] _) =>
+      some (agent, dst, f (.of .nat 7))
+    | _ => none) = some (actor, word 37, MemCell.of .nat 9) := by rfl'
+
+example : (match fire args guardSite with
+    | some (.emitGroup ⟨agent, .access .load dst .plain, .noValue⟩ [] _) => some (agent, dst)
+    | _ => none) = some (actor, word 37) := by rfl'
+
+example : (fixture args inc).start (.thread ⟨1, [2]⟩ 0 5) = none := by rfl'
+example : (fixture {args with threadCoord := [5, 0, 0]} inc).start actor =
+    some (.error "TileScale thread identity mismatch") := by rfl'
+example : fire {args with threadCoord := [5, 0, 0]} inc = none := by rfl'
+example : (fixture {args with numRanks := 3} inc).start actor =
+    some (.error "ScaleArgs.numRanks differs from DistState.numRanks") := by rfl'
+example : (fixture args (.kernel [] [] [])).start actor =
+    some (.error "nested kernel in TileScale thread body") := by rfl'
+
+-- The launch-time queryFrame has no local bindings, including the prefix's i.
+example : (fixture args (.invoke `T.atom_add [.pos slot,
+    .pos (.call `T.get_thread_binding [.pos (.ident `i)])])).start actor =
+    some (.error s!"unbound name {(`i : Name)}") := by rfl'
+#guard s!"unbound name {(`i : Name)}" == "unbound name i"
+
+-- The int64 signal region passes entry. Cursor rejects it inside the segment.
+example : ((fixture {args with signalRegion := fun _ => some .int64} guardSite).start actor).map
+    (·.map fun _ => ()) = some (.ok ()) := by rfl'
+example : fire {args with signalRegion := fun _ => some .int64} guardSite = none := by rfl'
+
+end ThreadLaunchTests
 
 /-! #2637, adapted: counter spelling of an existing loop. Read the staging body from K-L.3. Only its loop header and final
 increment are adapted here. The original quotation still uses T.serial. -/
@@ -635,3 +709,350 @@ example :
     | _ => none) = some (initial.putCell (slot 37 1) (.of .nat 9)) := by rfl'
 
 end IndexedWordTests
+
+namespace LocalTileLangLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples VeriTile.Bench.TileLang.Examples.Softmax
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16000
+
+private def soft := onlineKernel.bind [(`M, .integer 2), (`B, .integer 2)]
+
+private def actor (i : Nat) : Agent := .thread ⟨0, [i]⟩ 0 0
+
+private noncomputable def σ : DistState :=
+  { DistState.single default with
+    cell := fun _ => Ops.floatCell .fp32 (some 1) }
+
+-- As in Program.execGrid, bind global buffers by source name. The local
+-- buffers use the worker's default name mapping.
+private def globalName : Name → String
+  | .str .anonymous s => s
+  | n => n.toString
+
+-- All inputs are 1. The test comparator always takes the tie branch.
+-- This checks control flow only.
+private noncomputable def launch := do
+  let p ← soft
+  tileLangLaunch p (exampleEnv writes) σ
+    ({ Expr.Floats.real .triv with lt := fun _ _ => Bool.false }) Ops.supportConservative globalName
+
+private noncomputable def outcome (i : Nat) : Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let _ ← ((l.program (actor i)).segment pc).run σ
+  return (l.program (actor i)).next pc σ
+
+-- Replay exposes the storage function only for the proof below. Name.toString
+-- can return an escaped string and does not reduce in the kernel.
+private noncomputable def replay (i : Nat) (storage : Name → String) :
+    Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let p ← soft.toOption
+  let k ← (Exec.prepare { p with mode := .tileScale } 0 globalName).toOption
+  let w : Exec.Worker := ⟨{
+    mode := .tileScale, rounding := .triv, support := Ops.supportConservative
+    cta := ⟨0, [i]⟩, allocs := k.allocs, storage := storage }, some (0, 0)⟩
+  let pr := Cursor.program w (fun _ => none)
+  let _ ← (pr.segment pc).run σ
+  return pr.next pc σ
+
+/-- The program must execute its segment successfully before returning finish. -/
+example (i : Fin 2) : outcome i.val = some .finish := by
+  refine Eq.trans (b := replay i.val (fun n => n.toString)) ?_ ?_
+  · fin_cases i <;> rfl'
+  have named : (fun n : Name => n.toString) = (fun n =>
+      if n == `Peak then (`Peak : Name).toString
+      else if n == `Total then (`Total : Name).toString else n.toString) := by
+    funext n
+    split_ifs with h k
+    · rw [eq_of_beq h]
+    · rw [eq_of_beq k]
+    · rfl
+  rw [named]
+  rcases DSL.atomicName_toString_eq_or_escaped "Peak" with hp|hp <;>
+    rcases DSL.atomicName_toString_eq_or_escaped "Total" with ht|ht <;>
+    rw [show (`Peak : Name).toString = _ from hp, show (`Total : Name).toString = _ from ht] <;>
+    fin_cases i <;> rfl'
+
+-- Both CTAs start on rank zero. All six source statements reach the cursor.
+example : (do
+    let l ← launch
+    let some (.ok c) := l.start (actor 0) | throw "missing entry"
+    return (c.todo.length, (l.start (.thread ⟨0, [1]⟩ 0 0)).isSome,
+      (l.start (.thread ⟨0, [2]⟩ 0 0)).isNone,
+      (l.start (.thread ⟨1, [0]⟩ 0 0)).isNone, (l.start (.thread ⟨0, [0]⟩ 1 0)).isNone,
+      (l.start (.thread ⟨0, [0]⟩ 0 1)).isNone, (l.start (.cta ⟨0, [0]⟩)).isNone)
+    : Except String (Nat × Bool × Bool × Bool × Bool × Bool × Bool)) =
+    .ok (6, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true) := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch {p with mode := .tileScale} (exampleEnv writes) σ
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileLang" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← localScaleLaunch p (exampleEnv writes) σ (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileScale" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch p (exampleEnv writes) {σ with numRanks := 2}
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected a single rank" := by rfl'
+
+end LocalTileLangLaunchTests
+
+namespace BlockSendTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Bench.TileScaleAllToAllSingle2D (sendProgram)
+open VeriTile.Triton (MemCell)
+open Cursor (BlockSend)
+
+private def cell (rank : Nat) (name : Name) (i : Nat) : Addr :=
+  ⟨.global rank, ⟨name.toString⟩, i⟩
+
+-- Only split counts are read from this stub. The load payload is arbitrary below.
+private def mem : DistState :=
+  { DistState.single default with numRanks := 2, cell := fun p => ⟨.int, if p.offset == 0 then 1 else 2⟩ }
+
+private def spec (width : Nat := 2) : Except String Program :=
+  sendProgram.bind [(`WORLD_SIZE, .integer 2), (`MAX_M, .integer 2),
+    (`HIDDEN_DIM, .integer width), (`NUM_SM, .integer 2), (`THREADS, .integer 2)]
+
+private def send (t : Nat) (width : Nat := 2) : Except String BlockSend := do
+  BlockSend.prepare (← spec width) 0 2 1 t (fun _ => Bool.true) Ops.supportConservative mem
+
+private def admission (s : Except String BlockSend) : String :=
+  match s with | .error msg => msg | .ok _ => "ok"
+
+#guard admission (send 0) == "ok"
+#guard admission (send 1) == "ok"
+#guard admission (send 0 3) == "expected one put lane per thread"
+
+-- Remove one site at a time from the actual send. No earlier failure
+-- (for example, failed allocation) may substitute for the site diagnostic.
+private def missing (i : Nat) : Except String BlockSend := do
+  let p ← spec 2
+  let .factory f [] fn ret := p.definition | throw "factory"
+  let [.kernel grid bs [r, w, tx, .loop vars it args body]] := fn.body | throw "send loop"
+  let code := [r, w, tx, Statement.loop vars it args (body.set i (.ret (.integer 0)))]
+  let p := {p with definition := .factory f [] {fn with body := [.kernel grid bs code]} ret}
+  BlockSend.prepare p 0 2 1 0 (fun _ => Bool.true) Ops.supportConservative mem
+
+#guard admission (missing 4) == "expected a row-loop put_block"
+#guard admission (missing 5) == "expected a full CTA sync_threads"
+#guard admission (missing 6) == "expected a thread-zero system release st"
+
+-- The well-founded allocator is checked by execution. Kernel reduction below
+-- uses this independently extracted body, checked for equality at every site.
+private def cuts (p : Program) : ThreadBody := Id.run do
+  let .ok parts := Alloc.parts p | return ⟨[], []⟩
+  let [r, w, tx, .loop bs it args [decl, _, .loop ks ki ka [.update _ op rhs], rows,
+      putLoop, sync, publish]] := parts.body | return ⟨[], []⟩
+  let n := `input_row_start
+  let z := [Index.atIndex (.integer 0)]
+  let put := Params.statement [(n, .index n z)] putLoop
+  return ⟨[⟨n, .var (.string "int32") none⟩],
+    [r, w, tx, .loop bs it args [decl, .assign (.index n z) (.integer 0),
+      .loop ks ki ka [.update (.index n z) op rhs], rows, put, sync, publish]]⟩
+
+#guard match spec 2 with
+  | .ok p => p.threadBody.toOption == some (cuts p)
+  | _ => Bool.false
+
+set_option maxRecDepth 10000
+set_option maxHeartbeats 1800000
+open private BlockSend.lower from VeriTile.TileLang.Scale.BlockSend
+private def kernel (t : Nat) : Except String BlockSend := do
+  let p ← spec 2
+  BlockSend.lower p (cuts p) 0 2 1 t (fun _ => Bool.true) Ops.supportConservative mem
+
+private noncomputable def run (t : Nat) : Except String (List BlockSend.Action) := do
+  let s ← kernel t
+  let f ← s.localPart.after s.worker mem
+  s.actions f
+
+private def actor (t : Nat) := Agent.thread ⟨0, [1]⟩ 0 t
+private def phase := Counter.phase ⟨0, [1]⟩ 2
+private def arrive := Event.bump ⟨phase, .add, 1, .atomic .cta .release⟩
+private def acquire := Event.wait phase .ge 2 (.atomic .cta .acquire)
+
+private def expected (t : Nat) : List BlockSend.Action :=
+  [.copy (cell 0 `send_buf (2+t)) (cell 1 `recv_buf t),
+   .copy (cell 0 `send_buf (4+t)) (cell 1 `recv_buf (2+t)),
+   .issue arrive, .issue acquire] ++
+    if t == 0 then [.issue (.access .store (cell 1 `sync_flags 0) (.atomic .sys .release))
+      (.store ⟨.int, 1⟩)] else []
+
+private def bumps : Machine :=
+  { mem, history := [Occurrence.issued (actor 0) ⟨actor 0, arrive, .noValue⟩,
+                     Occurrence.issued (actor 1) ⟨actor 1, arrive, .noValue⟩] }
+
+/-- The CTA acquire actually fires after the two arrivals. With only the first
+arrival the count is 1, so it cannot meet the threshold of 2. -/
+example {P : Type} (l : Launch P) (h : l.initialCount phase = 0) :
+    Fire l bumps ⟨actor 0, acquire, .noValue⟩ mem [] none ∧
+      {bumps with history := bumps.history.take 1}.count? l.initialCount phase = some 1 := by
+  constructor
+  · apply Fire.wait _ _ _ _ _ 2
+    · change some ((l.initialCount phase + 1) + 1) = some 2
+      rw [h]
+    · exact Nat.le_refl 2
+  · change some (l.initialCount phase + 1) = some 1
+    rw [h]
+
+-- A load result is forwarded without a second read or a default payload.
+example (v : MemCell) :
+    (match BlockSend.emit (actor 0) (expected 0) with
+      | .emitGroup ⟨a, .access .load p .plain, .noValue⟩ [] k =>
+        match k [some v] with
+        | .ok (some ops) => match BlockSend.emit a ops with
+          | .emitGroup ⟨b, .access .store q .plain, .store w⟩ [] _ => some (a, p, b, q, w)
+          | _ => none
+        | _ => none
+      | _ => none) = some (actor 0, cell 0 `send_buf 2, actor 0, cell 1 `recv_buf 0, v) := by rfl'
+
+private def afterScan (s : BlockSend) : Expr.Frame :=
+  let f := s.localPart.frame mem
+  let n := `input_row_start
+  let slot : Addr := ⟨.local s.args.cta s.args.linearThreadIdx, ⟨n.toString⟩, 0⟩
+  ⟨mem, [(`rowBase, .integer 1), (`n_rows, .integer 2),
+    (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩)] ++ f.names, n :: f.fixed, none⟩
+
+private def resolved (t : Nat) : Except String (List BlockSend.Action) := do
+  let s ← kernel t
+  s.actions (afterScan s)
+
+private def same : BlockSend.Action → BlockSend.Action → Bool
+  | .copy p q, .copy p' q' => decide (p = p' ∧ q = q')
+  | .issue e .noValue, .issue e' .noValue => decide (e = e')
+  | .issue e (.store v), .issue e' (.store w) =>
+    decide (e = e') && v.readAs .int == some 1 && w.readAs .int == some 1
+  | _, _ => Bool.false
+
+private def check (t : Nat) : Bool := Id.run do
+  let .ok s := send t | return Bool.false
+  unless s.worker.agent == actor t do return Bool.false
+  let .ok xs := s.actions (afterScan s) | return Bool.false
+  let .ok ys := resolved t | return Bool.false
+  return xs.isEqv (expected t) same && ys.isEqv (expected t) same
+
+#guard check 0
+#guard check 1
+
+-- The kernel cannot reduce Name.toString's escape test. Both spellings
+-- identify the same private cell for the initializer and the scan.
+private theorem traceFor (t : Nat) (ht : t = 0 ∨ t = 1) :
+    run t = resolved t := by
+  let s := (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+  let f := s.localPart.frame mem
+  let slot : Addr := ⟨.local s.args.cta t, ⟨(`input_row_start).toString⟩, 0⟩
+  let n := `input_row_start
+  let g : Expr.Frame :=
+    ⟨mem.putCell slot ⟨.int, 0⟩, (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩) ::
+      f.names, n :: f.fixed, f.floats⟩
+  have eqn : run t = ((Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g >>= s.actions) := by
+    rcases ht with rfl | rfl <;> rfl'
+  let g' := {g with memory := g.memory.putCell slot ⟨.int, 1⟩}
+  let f' := {g' with names := [(`rowBase, Expr.Scalar.integer 1), (`n_rows, .integer 2)] ++ g'.names}
+  have hscan : (Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g = .ok f' := by
+    rcases DSL.atomicName_toString_eq_or_escaped "input_row_start" with h | h <;>
+      simp only [f', g', g, slot, h] <;> rcases ht with rfl | rfl <;> rfl'
+  rw [eqn, hscan]
+  change s.actions f' = _
+  rcases ht with rfl | rfl <;> rfl'
+
+-- Reduce only the region identity check symbolically. The kernel cannot
+-- normalize the spelling of an arbitrary Lean identifier.
+private def pairView (n : Name) : Expr.Region :=
+  ⟨cell 0 n 0, Expr.denseAxes [4, 2], .bf16, Bool.false⟩
+
+private theorem pairRange (a : ScaleArgs) (f : Expr.Frame) (v : Value) (n : Name)
+    (i : Nat) (hi : i + 2 ≤ 8)
+    (h : evalAddressOfWithRegion a f v = .ok (cell 0 n i, pairView n)) :
+    evalAddressRange a f v 2 = .ok [cell 0 n i, cell 0 n (i+1)] := by
+  unfold evalAddressRange
+  rw [h]
+  change denseCellRange (pairView n) (cell 0 n i) 2 = _
+  unfold denseCellRange
+  rw [if_neg (by intro h; exact Bool.false_ne_true h)]
+  simp only [pairView, cell, bne_self_eq_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl'
+  · rename_i hn; exact (hn ⟨Nat.zero_le _, hi⟩).elim
+
+open private BlockSend.rowCopy from VeriTile.TileLang.Scale.BlockSend
+
+private def exampleSend (t : Nat) (ht : t = 0 ∨ t = 1) :=
+  (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+
+private theorem rowAction (t r : Nat) (ht : t = 0 ∨ t = 1) (hr : r = 0 ∨ r = 1) :
+    let s := exampleSend t ht
+    BlockSend.rowCopy s {afterScan s with memory := .single default} r =
+      .ok (.copy (cell 0 `send_buf (2+2*r+t)) (cell 1 `recv_buf (2*r+t))) := by
+  intro s
+  let f := {afterScan s with memory := .single default, names := (`row, Expr.Scalar.integer r) :: (afterScan s).names}
+  have hw : s.width = 2 := by rcases ht with rfl | rfl <;> rfl'
+  have hs := pairRange s.args f s.src `send_buf (2+2*r) (by omega)
+    (by rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl')
+  have hd := pairRange s.args f s.dst `recv_buf (2*r) (by omega)
+    (by rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl')
+  unfold BlockSend.rowCopy
+  dsimp only
+  rw [hw, hs, hd]
+  rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl'
+
+
+private theorem resolved_eq (t : Nat) (ht : t = 0 ∨ t = 1) :
+    resolved t = .ok (expected t) := by
+  let s := exampleSend t ht
+  have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  let f := {afterScan s with memory := .single default}
+  have hc : evalScaleInt s.args f (.ident `n_rows) = .ok 2 := by
+    rcases ht with rfl | rfl <;> rfl'
+  have h0 := rowAction t 0 ht (.inl rfl)
+  have h1 := rowAction t 1 ht (.inr rfl)
+  dsimp only at h0 h1
+  unfold resolved
+  rw [hk]
+  change s.actions (afterScan s) = _
+  unfold BlockSend.actions
+  dsimp only
+  rw [hc]
+  simp only [bind, Except.bind, pure, Except.pure, show (2 : Int) < 0 ↔ False by decide,
+    ↓reduceIte, show List.range (2 : Int).toNat = [0,1] by rfl, List.mapM_cons, List.mapM_nil]
+  erw [h0, h1]
+  rcases ht with rfl | rfl <;> rfl'
+
+-- Exercise the AgentProgram from the initial PC, including its blocking
+-- segment check. Resolution must use the frame produced by the scan.
+private theorem firstCut (t : Nat) (ht : t = 0 ∨ t = 1) :
+    ∃ s, kernel t = .ok s ∧
+      ((s.program.segment (.ok none)).run mem).isSome = Bool.true ∧
+      s.program.next (.ok none) mem = BlockSend.emit (actor t) (expected t) := by
+  let s := exampleSend t ht
+  have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  have ha : s.worker.agent = actor t := by rcases ht with rfl | rfl <;> rfl'
+  have hrun : run t = .ok (expected t) := by
+    exact (traceFor t ht).trans (resolved_eq t ht)
+  refine ⟨s, hk, ?_⟩
+  unfold run at hrun
+  rw [hk] at hrun
+  change (s.localPart.after s.worker mem >>= s.actions) = .ok (expected t) at hrun
+  cases hf : s.localPart.after s.worker mem with
+  | error e => simp [hf, bind, Except.bind] at hrun
+  | ok f =>
+    have hx : s.actions f = .ok (expected t) := by rw [hf] at hrun; exact hrun
+    obtain ⟨hr, hn⟩ := s.entry hf
+    rw [hr, hn, ha, hx]
+    exact ⟨rfl, rfl⟩
+
+end BlockSendTests
