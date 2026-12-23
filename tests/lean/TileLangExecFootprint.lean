@@ -839,12 +839,15 @@ private def admission (s : Except String BlockSend) : String :=
 
 -- Remove one site at a time from the actual send. No earlier failure
 -- (for example, failed allocation) may substitute for the site diagnostic.
-private def missing (i : Nat) : Except String BlockSend := do
+private def replaceSite (i : Nat) (stmt : Statement) : Except String Program := do
   let p ← spec 2
   let .factory f [] fn ret := p.definition | throw "factory"
   let [.kernel grid bs [r, w, tx, .loop vars it args body]] := fn.body | throw "send loop"
-  let code := [r, w, tx, Statement.loop vars it args (body.set i (.ret (.integer 0)))]
-  let p := {p with definition := .factory f [] {fn with body := [.kernel grid bs code]} ret}
+  let code := [r, w, tx, Statement.loop vars it args (body.set i stmt)]
+  return {p with definition := .factory f [] {fn with body := [.kernel grid bs code]} ret}
+
+private def missing (i : Nat) : Except String BlockSend := do
+  let p ← replaceSite i (.ret (.integer 0))
   BlockSend.prepare p 0 2 1 0 (fun _ => Bool.true) Ops.supportConservative mem
 
 #guard admission (missing 4) == "expected a row-loop put_block"
@@ -1054,5 +1057,86 @@ private theorem firstCut (t : Nat) (ht : t = 0 ∨ t = 1) :
     obtain ⟨hr, hn⟩ := s.entry hf
     rw [hr, hn, ha, hx]
     exact ⟨rfl, rfl⟩
+
+-- Exercise the public source entry, including validation before a terminal
+-- sequence is attached. The independent extraction above checks the local body.
+private def viaCursor (t width : Nat) : Except String (ScaleArgs × Scale.Cursor) := do
+  BlockSend.prepareCursor (← spec width) 0 2 1 t (fun _ => Bool.true) Ops.supportConservative mem
+
+#guard match viaCursor 0 2, viaCursor 1 2 with
+  | .ok (a, p), .ok (b, q) => decide (a.threadAgent = actor 0 ∧ b.threadAgent = actor 1) &&
+      p.terminal.isSome && q.terminal.isSome && p.rest.isEmpty && q.rest.isEmpty
+  | _, _ => Bool.false
+
+#guard match viaCursor 0 3 with
+  | .error msg => msg == "expected one put lane per thread"
+  | _ => Bool.false
+
+-- A fourth cut in the local prefix must block before the terminal sequence.
+private def extraCut : Except String (ScaleArgs × Scale.Cursor) := do
+  let p ← replaceSite 3 (.invoke `T.sync_threads [])
+  BlockSend.prepareCursor p 0 2 1 0 (fun _ => Bool.true) Ops.supportConservative mem
+
+#guard match extraCut with
+  | .error msg => msg == "unexpected cut in D1 prefix"
+  | _ => Bool.false
+
+-- The same two nonempty sends start through Scale.Cursor.program. The agreement
+-- lemmas also cover every residual PC, every load response and termination.
+example (t : Nat) (ht : t = 0 ∨ t = 1) :
+    let s := exampleSend t ht
+    let P := s.args.agentProgram
+    let pc := s.toCursor (.ok none)
+    ((P.segment pc).run mem).isSome = Bool.true ∧
+      P.next pc mem = Scale.Cursor.emitActions (actor t) (expected t) := by
+  intro s P pc
+  have hr : s.localPart.rest = [] := by rcases ht with rfl | rfl <;> rfl'
+  obtain ⟨u, hu, hseg, hn⟩ := firstCut t ht
+  have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  rw [hk] at hu
+  cases hu
+  change (((Scale.Cursor.program s.worker s.args.signalRegion).segment pc).run mem).isSome = Bool.true ∧
+    (Scale.Cursor.program s.worker s.args.signalRegion).next pc mem = _
+  dsimp only [pc]
+  rw [s.cursor_segment hr, s.cursor_next hr, hn]
+  have ha : s.worker.agent = actor t := by rcases ht with rfl | rfl <;> rfl'
+  rw [← ha, s.emit_eq]
+  exact ⟨hseg, rfl⟩
+
+-- Even a resolver returning no actions cannot swallow an unhandled source
+-- cut. The failed segment prevents the fallback finish from being scheduled.
+example :
+    let s := exampleSend 0 (Or.inl rfl)
+    let p := {(Scale.Cursor.resumeActions []) with todo := [.invoke `T.sync_threads []]}
+    p.cutAfter s.worker s.args.signalRegion (p.frame mem) =
+      .error "terminal actions require a local prefix" ∧
+    ((Scale.Cursor.program s.worker s.args.signalRegion).segment (.ok p)).run mem = none := by
+  exact ⟨by rfl', by rfl'⟩
+
+example (v : MemCell) :
+    let s := exampleSend 0 (Or.inl rfl)
+    let P := s.args.agentProgram
+    let load := s.toCursor (.ok (some (expected 0)))
+    (match P.next load mem with
+     | .emitGroup _ [] k =>
+       match P.next (k [some v]) mem with
+       | .emitGroup ⟨_, .access .store q .plain, .store w⟩ [] _ => some (q, w)
+       | _ => none
+     | _ => none) = some (cell 1 `recv_buf 0, v) := by rfl'
+
+example :
+    let s := exampleSend 1 (Or.inr rfl)
+    let P := s.args.agentProgram
+    let done := s.toCursor (.ok (some []))
+    (P.segment done).run mem = some mem ∧ P.next done mem = .finish := by
+  exact ⟨by rfl', by rfl'⟩
+
+example :
+    let s := exampleSend 0 (Or.inl rfl)
+    let P := s.args.agentProgram
+    let load := s.toCursor (.ok (some (expected 0)))
+    (match P.next load mem with
+     | .emitGroup _ [] k => (P.segment (k [none])).run mem
+     | _ => some mem) = none := by rfl'
 
 end BlockSendTests
