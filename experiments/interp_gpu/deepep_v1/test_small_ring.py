@@ -99,7 +99,7 @@ def combine_queues(selections, capacity, send):
             raise ValueError(f'combine stalled: tail={tail}, head={head}')
 
 
-def cpu_reference(rank, ranks, inputs, outputs, launch):
+def cpu_reference(rank, ranks, inputs, outputs, launch, variant=judge_variant.NAME):
     x, idx, weights = (judge.nested(inputs[name]) for name in ('x', 'topk_idx', 'topk_weights'))
     ring = launch['ring']
     assert ring['num_sms'] == 2  # Each source's entire input belongs to channel 0.
@@ -113,8 +113,13 @@ def cpu_reference(rank, ranks, inputs, outputs, launch):
         outputs[name] = judge.fill(blank, values[name])
     # This is a CPU fixture for the judge. GPU ranks emit these fields from live objects.
     pins = json.loads((HERE / 'source-sha256.json').read_text())
-    print(dispatch_variant.SOURCE_RECORD + json.dumps({'rank': rank, 'files': {**pins['original'], **pins[judge_variant.NAME]}}))
+    print(dispatch_variant.SOURCE_RECORD + json.dumps({'rank': rank, 'files': {**pins['original'], **pins[variant]}}))
     print(f'deepep-ring rank={rank} channels=1 dispatch=24/24 combine=8/24')
+
+
+def cpu_reference_cta(rank, ranks, inputs, outputs, launch):
+    """The same fixture recording the dispatch-release plus combine-cta sources of batch -004."""
+    cpu_reference(rank, ranks, inputs, outputs, launch, variant=judge_variant.COMBINED)
 
 
 class SmallRing(unittest.TestCase):
@@ -225,3 +230,34 @@ class SmallRing(unittest.TestCase):
             wrong = subprocess.run(cli, capture_output=True, text=True)
             self.assertNotEqual(wrong.returncode, 0)
             self.assertIn('incorrect executed ring configuration', wrong.stdout)
+
+    def test_cta_batch_is_the_small_ring_with_both_patches(self):
+        small = run.load_batch(judge.BATCHES / judge_variant.SMALL_RING)
+        cta = run.load_batch(judge.BATCHES / judge_variant.SMALL_RING_CTA)
+        self.assertEqual(cta['batch_id'], judge_variant.SMALL_RING_CTA)
+        self.assertEqual(cta['tests'][0]['entry'], 'experiments/interp_gpu/deepep_v1/dispatch_variant.py::run_combine')
+        for batch in (small, cta):
+            del batch['batch_id'], batch['tests'][0]['entry']
+        self.assertEqual(small, cta)  # same cases, ring, inputs, outputs, ranks and repeats as -003
+
+    def test_cta_cpu_bundle_judged_equal_and_dispatch_only_sources_rejected(self):
+        for entry, accepted in (('cpu_reference_cta', True), ('cpu_reference', False)):
+            batch = run.load_batch(judge.BATCHES / judge_variant.SMALL_RING_CTA)
+            batch['requires'] = {}
+            test, = batch['tests']
+            test.update(frontend='mock', launcher='mock', entry=f'test_small_ring.py::{entry}')
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                batch_dir, bundle = Path(tmp) / 'batch', Path(tmp) / 'bundle'
+                batch_dir.mkdir()
+                (batch_dir / 'batch.json').write_text(json.dumps(batch))
+                run.run_batch(batch_dir, bundle, env={'gpus': [], 'versions': {}}, root=HERE)
+                add_platform(bundle, run.load_batch(judge.BATCHES / judge_variant.SMALL_RING_CTA)['tests'])
+                cli = [sys.executable, '-B', str(HERE / 'judge_variant.py'), str(bundle),
+                       '--batch', judge_variant.SMALL_RING_CTA]
+                result = subprocess.run(cli, capture_output=True, text=True)
+                if accepted:
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    self.assertIn('intranode/rank_weighted: equal', result.stdout)
+                else:  # a run without the combine-cta patch must not count for this batch
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('materialized files or hashes differ from the pin', result.stdout)

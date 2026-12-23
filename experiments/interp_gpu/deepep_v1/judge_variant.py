@@ -8,6 +8,9 @@ import judge
 
 NAME = 'deepep-v1-variant-intranode-001'
 SMALL_RING = 'deepep-v1-variant-intranode-003'
+COMBINED = 'deepep-v1-variant-intranode-002'
+SMALL_RING_CTA = 'deepep-v1-variant-intranode-004'  # -003's small ring with -002's two patches
+SOURCE_PINS = {SMALL_RING: NAME, SMALL_RING_CTA: COMBINED}
 RECORDED = Path(__file__).with_name('recorded-002.json')
 RECORDED_LIMIT = (
     'With these inputs the head stores at DD 511 and DC 265 are never waited on (thresholds are negative). '
@@ -68,7 +71,7 @@ def compare_recorded(bundle, batch_dir=judge.BATCHES / NAME):
     if not isinstance(tests, list) or not tests:
         raise ValueError('no test results to judge: the batch has no tests')
     sources = json.loads(Path(__file__).with_name('source-sha256.json').read_text())
-    changed = sources[NAME if batch['batch_id'] == SMALL_RING else batch['batch_id']]
+    changed = sources[SOURCE_PINS.get(batch['batch_id'], batch['batch_id'])]
     recorded = json.loads(RECORDED.read_text())
     results = judge.judge(batch_dir, bundle)
     if not results or len(results) != len(tests) or all(r['status'] == 'not_run' for r in results):
@@ -99,7 +102,7 @@ def compare_recorded(bundle, batch_dir=judge.BATCHES / NAME):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('bundle', type=Path)
-    cli.add_argument('--batch', choices=[NAME, 'deepep-v1-variant-intranode-002', SMALL_RING], default=NAME)
+    cli.add_argument('--batch', choices=[NAME, COMBINED, SMALL_RING, SMALL_RING_CTA], default=NAME)
     args = cli.parse_args()
     try:
         results = compare_recorded(args.bundle, judge.BATCHES / args.batch)

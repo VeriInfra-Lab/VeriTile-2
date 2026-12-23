@@ -41,3 +41,13 @@ The recorded bundle predates DL-03 and lacks platform evidence. Replay it with t
 ```sh
 python3 experiments/interp_gpu/deepep_v1/judge_variant.py "$VARIANT_RESULT_BUNDLE" --batch deepep-v1-variant-intranode-002
 ```
+
+## Small-ring comparison with both patches
+
+The combined request above uses inputs on which the head stores at DD 511 and DC 265 are never waited on. [deepep-v1-variant-intranode-004](../batches/deepep-v1-variant-intranode-004/batch.json) runs the same combined source (both patches, entry `run_combine`) on the small ring of [deepep-v1-variant-intranode-003](../batches/deepep-v1-variant-intranode-003/batch.json): two SMs (one channel), a 24-slot ring and 8-token combine rounds. Its cases, inputs, ring, outputs, ranks and repeats equal those of `-003`; only the batch id and the entry differ. On these inputs the CPU model of the [dispatch variant](DispatchVariant.md) gives positive combine thresholds of 5, 5 and 4 on routes 0→0, 1→0 and 1→1, so the senders depend on the receiver's DC 265 head publication, which is the minimum of the CTA-scope acquired warp heads. This is the source configuration of the proved K28 model ([ParametricS4.lean](../../../bench/tilelang/deepep_v1_combine/ParametricS4.lean), [#2610](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2610)): a system-scope release head store and CTA-scope release and acquire on the three shared arrays.
+
+```sh
+python3 experiments/interp_gpu/deepep_v1/judge_variant.py "$CTA_SMALL_RING_RESULT_BUNDLE" --batch deepep-v1-variant-intranode-004
+```
+
+The judge requires the `-002` source hashes (both patched files) in every rank and repeat, the executed ring configuration, and the 18 recorded rank-weighted digests. A bundle whose ranks ran the dispatch-only source is rejected. The same limit as `-003` applies: a GPU receiver may already have advanced before the sender's load, so `equal` shows that the CTA-scope variant completes with reference-equal outputs when the waits can block. It does not observe the race that the unrepaired controls prove in the model, and it does not confirm the ordering of hardware memory operations.
