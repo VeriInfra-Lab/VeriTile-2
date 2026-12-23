@@ -4,8 +4,18 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 
 | ID | Limitation | Class | Rows | State |
 |---|---|---|---|---|
+| DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
 | DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. No landed theorem relies on this premise. It applies to future proofs of the original K22 kernel. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
+
+## DL-89
+
+The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
+uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
+Each thread copies one cell per row. These are admission checks and a
+chosen lane schedule. They give no compiler mapping result. The local scan
+uses the Cursor. The generic `Cursor.program` still refuses the nested
+communication sites. No receiver or whole distributed launch is proved.
 
 ## DL-85 · Ordering the shared counts
 

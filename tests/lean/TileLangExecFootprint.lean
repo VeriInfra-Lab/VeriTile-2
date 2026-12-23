@@ -797,30 +797,89 @@ private theorem traceFor (t : Nat) (ht : t = 0 ∨ t = 1) :
   change s.actions f' = _
   rcases ht with rfl | rfl <;> rfl'
 
+-- Reduce only the region identity check symbolically. The kernel cannot
+-- normalize the spelling of an arbitrary Lean identifier.
+private def pairView (n : Name) : Expr.Region :=
+  ⟨cell 0 n 0, Expr.denseAxes [4, 2], .bf16, Bool.false⟩
+
+private theorem pairRange (a : ScaleArgs) (f : Expr.Frame) (v : Value) (n : Name)
+    (i : Nat) (hi : i + 2 ≤ 8)
+    (h : evalAddressOfWithRegion a f v = .ok (cell 0 n i, pairView n)) :
+    evalAddressRange a f v 2 = .ok [cell 0 n i, cell 0 n (i+1)] := by
+  unfold evalAddressRange
+  rw [h]
+  change denseCellRange (pairView n) (cell 0 n i) 2 = _
+  unfold denseCellRange
+  rw [if_neg (by intro h; exact Bool.false_ne_true h)]
+  simp only [pairView, cell, bne_self_eq_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl'
+  · rename_i hn; exact (hn ⟨Nat.zero_le _, hi⟩).elim
+
+open private BlockSend.rowCopy from VeriTile.TileLang.Scale.BlockSend
+
+private def exampleSend (t : Nat) (ht : t = 0 ∨ t = 1) :=
+  (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+
+private theorem rowAction (t r : Nat) (ht : t = 0 ∨ t = 1) (hr : r = 0 ∨ r = 1) :
+    let s := exampleSend t ht
+    BlockSend.rowCopy s {afterScan s with memory := .single default} r =
+      .ok (.copy (cell 0 `send_buf (2+2*r+t)) (cell 1 `recv_buf (2*r+t))) := by
+  intro s
+  let f := {afterScan s with memory := .single default, names := (`row, Expr.Scalar.integer r) :: (afterScan s).names}
+  have hw : s.width = 2 := by rcases ht with rfl | rfl <;> rfl'
+  have hs := pairRange s.args f s.src `send_buf (2+2*r) (by omega)
+    (by rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl')
+  have hd := pairRange s.args f s.dst `recv_buf (2*r) (by omega)
+    (by rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl')
+  unfold BlockSend.rowCopy
+  dsimp only
+  rw [hw, hs, hd]
+  rcases ht with rfl | rfl <;> rcases hr with rfl | rfl <;> rfl'
+
+
+private theorem resolved_eq (t : Nat) (ht : t = 0 ∨ t = 1) :
+    resolved t = .ok (expected t) := by
+  let s := exampleSend t ht
+  have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  let f := {afterScan s with memory := .single default}
+  have hc : evalScaleInt s.args f (.ident `n_rows) = .ok 2 := by
+    rcases ht with rfl | rfl <;> rfl'
+  have h0 := rowAction t 0 ht (.inl rfl)
+  have h1 := rowAction t 1 ht (.inr rfl)
+  dsimp only at h0 h1
+  unfold resolved
+  rw [hk]
+  change s.actions (afterScan s) = _
+  unfold BlockSend.actions
+  dsimp only
+  rw [hc]
+  simp only [bind, Except.bind, pure, Except.pure, show (2 : Int) < 0 ↔ False by decide,
+    ↓reduceIte, show List.range (2 : Int).toNat = [0,1] by rfl, List.mapM_cons, List.mapM_nil]
+  erw [h0, h1]
+  rcases ht with rfl | rfl <;> rfl'
+
 -- Exercise the AgentProgram from the initial PC, including its blocking
 -- segment check. Resolution must use the frame produced by the scan.
 private theorem firstCut (t : Nat) (ht : t = 0 ∨ t = 1) :
     ∃ s, kernel t = .ok s ∧
-      ((s.program.segment (.ok none)).run mem).isSome = (resolved t).toOption.isSome ∧
-      s.program.next (.ok none) mem =
-        ((resolved t).toOption.map (BlockSend.emit (actor t))).getD .finish := by
-  let s := (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
+      ((s.program.segment (.ok none)).run mem).isSome = Bool.true ∧
+      s.program.next (.ok none) mem = BlockSend.emit (actor t) (expected t) := by
+  let s := exampleSend t ht
   have hk : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
   have ha : s.worker.agent = actor t := by rcases ht with rfl | rfl <;> rfl'
+  have hrun : run t = .ok (expected t) := by
+    exact (traceFor t ht).trans (resolved_eq t ht)
   refine ⟨s, hk, ?_⟩
-  rw [← traceFor t ht]
-  unfold run
-  rw [hk]
-  change _ = (s.localPart.after s.worker mem >>= s.actions).toOption.isSome ∧
-    _ = ((s.localPart.after s.worker mem >>= s.actions).toOption.map (BlockSend.emit (actor t))).getD .finish
+  unfold run at hrun
+  rw [hk] at hrun
+  change (s.localPart.after s.worker mem >>= s.actions) = .ok (expected t) at hrun
   cases hf : s.localPart.after s.worker mem with
-  | error e =>
-    change ((s.localPart.after s.worker mem >>= fun g =>
-      s.actions g >>= fun _ => Except.ok g).toOption.map (·.memory)).isSome = _ ∧ _
-    simp [BlockSend.program, hf, bind, Except.bind, Except.toOption]
+  | error e => simp [hf, bind, Except.bind] at hrun
   | ok f =>
+    have hx : s.actions f = .ok (expected t) := by rw [hf] at hrun; exact hrun
     obtain ⟨hr, hn⟩ := s.entry hf
-    rw [hr, hn, ha]
-    cases hx : s.actions f <;> simp [bind, Except.bind, Except.toOption, hx]
+    rw [hr, hn, ha, hx]
+    exact ⟨rfl, rfl⟩
 
 end BlockSendTests
