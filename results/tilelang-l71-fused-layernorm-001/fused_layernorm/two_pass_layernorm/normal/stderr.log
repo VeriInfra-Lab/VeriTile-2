@@ -1,0 +1,40 @@
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-l71-triton-001/tilelang_common.py", line 168, in _compile_eager
+    return jit_fn.compile(*args)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 471, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 392, in get_tir
+    tir = self.func(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1720, in __call__
+    return self.get_tir(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1713, in get_tir
+    return self.p1_cache[bound.p1_key].get_tir(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1372, in get_tir
+    self.ir_gen.gen(builder)(**tensor_args, **kwargs)
+  File "<repo>/bench/tilelang/examples/fused_layernorm/kernels.py", line 80, in two_pass_layernorm
+    rstd = 1.0 / ((var + Eps[0]) ** 0.5)
+                  ~~~~~~~~~~~~~~~^~~~~~
+TypeError: unsupported operand type(s) for ** or pow(): 'Add' and 'float'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-001/runner.py", line 36, in run
+    COMMON.execute_tilelang_case(spec, inputs, outputs)
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-l71-triton-001/tilelang_common.py", line 235, in execute_tilelang_case
+    kernel = _compile_eager(jit_fn, x, gamma, beta, eps_t, m, n, s, label=spec["id"])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/batches/tilelang-examples-l71-triton-001/tilelang_common.py", line 170, in _compile_eager
+    raise TileLangCompileError(f"TileLang compile/lowering failed for {label}") from exc
+tilelang_examples_l71_common.TileLangCompileError: TileLang compile/lowering failed for fused_layernorm/two_pass_layernorm/normal
