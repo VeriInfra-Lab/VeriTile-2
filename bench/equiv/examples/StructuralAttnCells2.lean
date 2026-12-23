@@ -1,0 +1,605 @@
+import bench.equiv.examples.StructuralAttnCells
+import bench.tritonbench_g.parallel_attention.Kernels
+
+namespace VeriTile.Bench.Equiv.Examples.StructuralAttnCells2
+
+open VeriTile.Triton
+open VeriTile.Bench.Equiv.Examples.StructuralAttnChunk
+open VeriTile.Bench.Equiv.Examples.StructuralAttnLightning
+
+set_option maxRecDepth 100000
+
+/-! ### Shared helpers -/
+
+@[simp] theorem bop_scalar {d : TileDType} (op : TileCarrier d → TileCarrier d → TileCarrier d) (a b : TileCarrier d) :
+    Tile.bop op Broadcast.nil (Tile.scalar a) (Tile.scalar b) = Tile.scalar (op a b) := rfl
+
+/-- Four scalar address registers hold `c`, `b`, `k`, `v`. -/
+def pInv (c b k v : Nat) (s : BlockState) : Prop :=
+  s.regs .nat [] "i_c" = some (Tile.scalar c) ∧ s.regs .nat [] "i_bh" = some (Tile.scalar b) ∧
+    s.regs .nat [] "i_k" = some (Tile.scalar k) ∧ s.regs .nat [] "i_v" = some (Tile.scalar v)
+
+def pX0 : List RegName := ["i_c", "i_bh", "i_k", "i_v"]
+
+def pX : List RegName := ["i_c", "i_bh", "i_k", "i_v", "p_o", "p_z"]
+
+theorem regDep_mono {X Y : List RegName} {I : BlockState → Prop} (hXY : ∀ n ∈ X, n ∈ Y) (h : RegDep X I) :
+    RegDep Y I := fun s t he hs => h s t (fun n hn => he n (hXY n hn)) hs
+
+theorem pInv_dep0 (c b k v : Nat) : RegDep pX0 (pInv c b k v) := by
+  rintro s t he ⟨h1, h2, h3, h4⟩
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> (rw [he _ (by simp [pX0])]; assumption)
+
+theorem pInv_dep (c b k v : Nat) : RegDep pX (pInv c b k v) :=
+  regDep_mono (by simp [pX0, pX]) (pInv_dep0 c b k v)
+
+/-- A checked block-pointer store through a register holding `bpTile`. -/
+theorem hs_bp {I : BlockState → Prop} {P : WriteFootprint} {d : TileDType} {BK BV : Nat} {n : RegName}
+    {vv : Op d [BK, BV]} {R : RegionName} {base K V s0 s1 o0 o1 : Nat}
+    (hI : ∀ s t, t.regs = s.regs → I s → I t)
+    (hr : ∀ s, I s → s.regs .blockPtr [BK, BV] n = some (bpTile R base K V BK BV s0 s1 o0 o1))
+    (hP : ∀ a, tileFoot R base K V BK BV s0 s1 o0 o1 a → P a) :
+    HS I I P (.store d [BK, BV] (.blockPtr (Op.ref .blockPtr [BK, BV] n) [0, 1]) vv .none) := by
+  intro s t hs h
+  obtain ⟨hreg, hw⟩ := bp_store n vv (hr s hs) h
+  exact ⟨hI s t hreg hs, BlockState.writeWithin_mono hP hw⟩
+
+/-- A cell `X * sh + row * st + col * sd` with `row < T`, `col < V` under the
+nested strides `0 < sd`, `V * sd ≤ st`, `T * st ≤ sh` determines `X`, `row`
+and `col`. -/
+theorem hrc_inj {sh st sd T V X row col X' row' col' : Nat} (hsd : 0 < sd) (hV : V * sd ≤ st)
+    (hT : T * st ≤ sh) (hrow : row < T) (hcol : col < V) (hrow' : row' < T) (hcol' : col' < V)
+    (e : X * sh + row * st + col * sd = X' * sh + row' * st + col' * sd) :
+    X = X' ∧ row = row' ∧ col = col' := by
+  have hc : ∀ x, x < V → x * sd < st := fun x hx =>
+    lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hx hsd) hV
+  have hr : ∀ x y, x < T → y < V → x * st + y * sd < sh := fun x y hx hy =>
+    calc x * st + y * sd < x * st + st := by have := hc y hy; omega
+      _ = (x + 1) * st := by rw [Nat.succ_mul]
+      _ ≤ T * st := Nat.mul_le_mul_right _ hx
+      _ ≤ sh := hT
+  obtain ⟨e1, e2⟩ := mr_inj (hr _ _ hrow hcol) (hr _ _ hrow' hcol') (by simpa [Nat.add_assoc] using e)
+  obtain ⟨e3, e4⟩ := mr_inj (hc _ hcol) (hc _ hcol') e2
+  exact ⟨e1, e3, Nat.eq_of_mul_eq_mul_right hsd e4⟩
+
+/-- The same cell lies below `N * sh` when `X < N`. -/
+theorem hrc_lt {sh st sd T V X row col N : Nat} (hsd : 0 < sd) (hV : V * sd ≤ st) (hT : T * st ≤ sh)
+    (hX : X < N) (hrow : row < T) (hcol : col < V) : X * sh + row * st + col * sd < N * sh := by
+  have hc : col * sd < st := lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hcol hsd) hV
+  have hr : row * st + col * sd < sh :=
+    calc row * st + col * sd < row * st + st := by omega
+      _ = (row + 1) * st := by rw [Nat.succ_mul]
+      _ ≤ T * st := Nat.mul_le_mul_right _ hrow
+      _ ≤ sh := hT
+  calc X * sh + row * st + col * sd = X * sh + (row * st + col * sd) := by omega
+    _ < X * sh + sh := by omega
+    _ = (X + 1) * sh := by rw [Nat.succ_mul]
+    _ ≤ N * sh := Nat.mul_le_mul_right _ hX
+
+/-- A head index `b + BH * k` with `b < BH` determines `b` and `k`. -/
+theorem head_inj {BH b k b' k' : Nat} (hb : b < BH) (hb' : b' < BH) (e : b + BH * k = b' + BH * k') :
+    b = b' ∧ k = k' := by
+  obtain ⟨e1, e2⟩ := mr_inj hb hb' (show k * BH + b = k' * BH + b' by
+    rw [Nat.mul_comm k, Nat.mul_comm k', Nat.add_comm, e, Nat.add_comm])
+  exact ⟨e2, e1⟩
+
+theorem head_lt {BH NK b k : Nat} (hb : b < BH) (hk : k < NK) : b + BH * k < BH * NK :=
+  calc b + BH * k < BH + BH * k := by omega
+    _ = BH * (k + 1) := by ring
+    _ ≤ BH * NK := Nat.mul_le_mul_left _ hk
+
+/-- `i_kv` is determined by `i_kv // NV` and `i_kv % NV`. -/
+theorem kv_ext {NV x y : Nat} (h1 : x / NV = y / NV) (h2 : x % NV = y % NV) : x = y := by
+  rw [← Nat.div_add_mod x NV, ← Nat.div_add_mod y NV, h1, h2]
+
+theorem kv_div_lt {NV NK G0 x : Nat} (hx : x < G0) (hG0 : G0 ≤ NK * NV) : x / NV < NK := by
+  rcases Nat.eq_zero_or_pos NV with h | h
+  · subst h; simp at hG0; omega
+  · exact (Nat.div_lt_iff_lt_mul h).mpr (lt_of_lt_of_le hx hG0)
+
+/-! ## Row `parallel_attention` -/
+
+section ParallelAttention
+
+open VeriTile.Bench.Repairs.ParallelAttentionKernel
+
+/-- Footprint of forward program `(k, v, c, b)` (with `i_k = k`, `i_v = v`):
+the checked `BTL × BV` tile of `o` at head `b + B * H * k`, rows `c * BTL`,
+columns `v * BV`, and, only when `v = 0`, the masked `z` lanes
+`c * BTL + r < T` of row `b + B * H * k`. -/
+def pfFoot (o z : RegionName) (s_vo_h s_vo_t s_vo_d BH T V BTL BV k v c b : Nat) : WriteFootprint :=
+  fun a => tileFoot o ((b + BH * k) * s_vo_h) T V BTL BV s_vo_t s_vo_d (c * BTL) (v * BV) a ∨
+    (v = 0 ∧ a.1 = z ∧ ∃ r, r < BTL ∧ c * BTL + r < T ∧ a.2 = (b + BH * k) * T + (c * BTL + r))
+
+/-- After `p_o` is assigned. -/
+def pfJ1 (o : RegionName) (s_vo_h s_vo_t s_vo_d BH T V BTL BV k v c b : Nat) (s : BlockState) : Prop :=
+  pInv c b k v s ∧ s.regs .blockPtr [BTL, BV] "p_o" =
+    some (bpTile o ((b + BH * k) * s_vo_h) T V BTL BV s_vo_t s_vo_d (c * BTL) (v * BV))
+
+/-- After `p_z` is assigned. -/
+def pfJ2 (o z : RegionName) (s_vo_h s_vo_t s_vo_d BH T V BTL BV k v c b : Nat) (s : BlockState) : Prop :=
+  pfJ1 o s_vo_h s_vo_t s_vo_d BH T V BTL BV k v c b s ∧ ∃ pz : Tile .ptr [BTL],
+    s.regs .ptr [BTL] "p_z" = some pz ∧ ∀ i, pz.data i = (z, (b + BH * k) * T + (c * BTL + i.1.val))
+
+set_option hygiene false in
+/-- Shared frame proof of the two `parallel_attention` forward kernels. -/
+macro "pf_frame_tac" : tactic => `(tactic| (
+  obtain ⟨s0, h0, h⟩ := cons_inv h
+  obtain ⟨hm0, r1, r2, r3⟩ := cl_prefix "i_kv" "i_c" "i_bh" idx st s0 (by decide) (by decide) (by decide) h0
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w0, hw0, rfl⟩ := assign_inv hu
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w1, hw1, rfl⟩ := assign_inv hu
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w2, hw2, rfl⟩ := assign_inv hu
+  clear hu h0
+  simp at hw0
+  subst hw0
+  simp [evalOp, r1, NumericDType.add, NumericDType.sub, NumericDType.div, IntegralDType.floorDiv,
+    IntegralDType.mod] at hw1 hw2
+  by_cases hNV : ¬BV = 0 ∧ BV ≤ V + BV - 1
+  swap
+  · simp [hNV] at hw1
+  simp [hNV, IntegralDType.floorDiv, IntegralDType.mod] at hw1 hw2
+  subst hw1 hw2
+  refine (fun hw => ?_) (HT_run (P := pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2))
+    (I := pInv (idx.toPids 1) (idx.toPids 2) (idx.toPids 0 / ((V + BV - 1) / BV))
+      (idx.toPids 0 % ((V + BV - 1) / BV))) (J := fun _ => True) ?_ _ _ ?_ h)
+  · intro r o' hno
+    rw [← hw.2 r o' hno]
+    simp [hm0, BlockState.withGridIndex]
+  · clear h
+    repeat refine ht_keeps_cons (pInv_dep _ _ _ _) rfl ?_
+    refine ht_cons (J := pfJ1 o s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2)) (hs_assign ?_) ?_
+    · rintro s w hs hw
+      obtain ⟨h1, h2, h3, h4⟩ := hs
+      simp [evalOp, h1, h2, h3, h4, NumericDType.add, NumericDType.mul] at hw
+      subst hw
+      refine ⟨regDep_setReg (pInv_dep0 _ _ _ _) rfl s _ _ _ ⟨h1, h2, h3, h4⟩, ?_⟩
+      simp [BlockState.setReg, bpTile]
+    refine ht_cons (J := pfJ2 o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2)) (hs_assign ?_) ?_
+    · rintro s w ⟨⟨h1, h2, h3, h4⟩, h5⟩ hw
+      simp [evalOp, h1, h2, h3, h4, NumericDType.add, NumericDType.mul] at hw
+      subst hw
+      refine ⟨⟨regDep_setReg (pInv_dep0 _ _ _ _) rfl s _ _ _ ⟨h1, h2, h3, h4⟩, ?_⟩, _,
+        BlockState.setReg_same _ _ _ _ _, ?_⟩
+      · simp [BlockState.setReg, h5]
+      · intro i
+        simp [NumericDType.add]
+        omega
+    have hJ2 : ∀ s t : BlockState, t.regs = s.regs → pfJ2 o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+        (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+        (idx.toPids 1) (idx.toPids 2) s → pfJ2 o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+        (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+        (idx.toPids 1) (idx.toPids 2) t := by
+      intro s t he hs
+      unfold pfJ2 pfJ1 pInv at *
+      rw [he]
+      exact hs
+    refine ht_cons (hs_bp hJ2 (fun s hs => hs.1.2) (fun a ha => Or.inl ha)) ?_
+    intro s t' hs hr
+    refine ⟨trivial, ?_⟩
+    obtain ⟨cv, hcv, ⟨htr, hr⟩ | ⟨-, rfl⟩⟩ := ifThen_inv (single_run hr)
+    · have hv0 : idx.toPids 0 % ((V + BV - 1) / BV) = 0 := by
+        simp [evalOp, hs.1.1.2.2.2, ComparableDType.eq] at hcv
+        subst hcv
+        simpa using htr
+      refine (ht_single (hs_store_ref hJ2 ?_) s t' hs hr).2
+      rintro s ⟨⟨⟨h1, -, -, -⟩, -⟩, pz, hpz, hpzd⟩ q hq act ha i hi
+      rw [hpz] at hq
+      cases hq
+      simp [storeActive, evalOp, h1] at ha
+      subst ha
+      simp [NumericDType.add, NumericDType.mul, ComparableDType.lt] at hi
+      rw [hpzd]
+      exact Or.inr ⟨hv0, rfl, i.1, i.1.isLt, hi, rfl⟩
+    · exact BlockState.writeWithin_refl _ _
+  · refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [BlockState.setReg, r2, r3]
+  ))
+
+/-- Row `parallel_attention`, kernel `parallel_rebased_fwd_kernel`: a successful
+run of program `(i_kv, i_c, i_bh)` changes memory only inside `pfFoot`, with
+`i_k = i_kv // NV` and `i_v = i_kv % NV`, `NV = cdiv(V, BV)`. Both loops load
+only. Structural only; no floating-point value is claimed. -/
+theorem pf_frame (q k v o z : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (K V BTL BTS BK BV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (forwardPastedKernel q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+      K V BTL BTS BK BV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  pf_frame_tac
+
+/-- Row `parallel_attention`, kernel `parallel_rebased_fwd_fused_kernel`: the
+same footprint as `pf_frame`. Structural only; no floating-point value is
+claimed. -/
+theorem pf_fused_frame (q k v o z : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (K V BTL BTS BK BV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (fusedForwardKernel q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+      K V BTL BTS BK BV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  pf_frame_tac
+
+/-- Footprint of backward program `(k, v, c, b)`: the checked `BTL × BK` tiles
+of `dq` and `dk` at head `b + B * H * v` (rows `c * BTL`, columns `k * BK`), and
+the checked `BTL × BV` tile of `dv` at head `b + B * H * k` (rows `c * BTL`,
+columns `v * BV`). -/
+def pbFoot (dq dk dv : RegionName) (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV k v c b : Nat) :
+    WriteFootprint :=
+  fun a => tileFoot dq ((b + BH * v) * s_qk_h) T K BTL BK s_qk_t s_qk_d (c * BTL) (k * BK) a ∨
+    tileFoot dk ((b + BH * v) * s_qk_h) T K BTL BK s_qk_t s_qk_d (c * BTL) (k * BK) a ∨
+    tileFoot dv ((b + BH * k) * s_vo_h) T V BTL BV s_vo_t s_vo_d (c * BTL) (v * BV) a
+
+def pbX : List RegName := ["i_c", "i_bh", "i_k", "i_v", "query_p_dq", "p_dk", "p_dv"]
+
+theorem pInv_depB (c b k v : Nat) : RegDep pbX (pInv c b k v) :=
+  regDep_mono (by simp [pX0, pbX]) (pInv_dep0 c b k v)
+
+/-- After `p_dq` is assigned. -/
+def pbJ1 (dq : RegionName) (s_qk_h s_qk_t s_qk_d BH T K BTL BK k v c b : Nat) (s : BlockState) : Prop :=
+  pInv c b k v s ∧ s.regs .blockPtr [BTL, BK] "query_p_dq" =
+    some (bpTile dq ((b + BH * v) * s_qk_h) T K BTL BK s_qk_t s_qk_d (c * BTL) (k * BK))
+
+theorem pbJ1_dep (dq : RegionName) (s_qk_h s_qk_t s_qk_d BH T K BTL BK k v c b : Nat) :
+    RegDep pbX (pbJ1 dq s_qk_h s_qk_t s_qk_d BH T K BTL BK k v c b) := by
+  rintro s t he ⟨h0, h1⟩
+  exact ⟨pInv_depB c b k v s t he h0,
+    by rw [he _ (by simp [pbX])]; exact h1⟩
+
+set_option hygiene false in
+/-- Shared frame proof of the two `parallel_attention` backward kernels. -/
+macro "pb_frame_tac" : tactic => `(tactic| (
+  obtain ⟨s0, h0, h⟩ := cons_inv h
+  obtain ⟨hm0, r1, r2, r3⟩ := cl_prefix "i_kv" "i_c" "i_bh" idx st s0 (by decide) (by decide) (by decide) h0
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w0, hw0, rfl⟩ := assign_inv hu
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w1, hw1, rfl⟩ := assign_inv hu
+  obtain ⟨_, hu, h⟩ := cons_inv h
+  obtain ⟨w2, hw2, rfl⟩ := assign_inv hu
+  clear hu h0
+  simp at hw0
+  subst hw0
+  simp [evalOp, r1, NumericDType.add, NumericDType.sub, NumericDType.div] at hw1 hw2
+  by_cases hNV : ¬BV = 0 ∧ BV ≤ V + BV - 1
+  swap
+  · simp [hNV] at hw1
+  simp [hNV, IntegralDType.floorDiv, IntegralDType.mod] at hw1 hw2
+  subst hw1 hw2
+  refine (fun hw => ?_) (HT_run (P := pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T K V
+      BTL BK BV (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2))
+    (I := pInv (idx.toPids 1) (idx.toPids 2) (idx.toPids 0 / ((V + BV - 1) / BV))
+      (idx.toPids 0 % ((V + BV - 1) / BV))) (J := fun _ => True) ?_ _ _ ?_ h)
+  · intro r o' hno
+    rw [← hw.2 r o' hno]
+    simp [hm0, BlockState.withGridIndex]
+  · clear h
+    repeat refine ht_keeps_cons (pInv_depB _ _ _ _) rfl ?_
+    refine ht_cons (J := pbJ1 dq s_qk_h s_qk_t s_qk_d (B * H) T K BTL BK
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2)) (hs_assign ?_) ?_
+    · rintro s w hs hw
+      obtain ⟨h1, h2, h3, h4⟩ := hs
+      simp [evalOp, h1, h2, h3, h4, NumericDType.add, NumericDType.mul] at hw
+      subst hw
+      exact ⟨regDep_setReg (pInv_dep0 _ _ _ _) rfl s _ _ _ ⟨h1, h2, h3, h4⟩,
+        by simp [BlockState.setReg, bpTile]⟩
+    refine ht_cons (hs_bp (regDep_regs (pbJ1_dep _ _ _ _ _ _ _ _ _ _ _ _ _)) (fun s hs => hs.2)
+      (fun a ha => Or.inl ha)) ?_
+    repeat refine ht_keeps_cons (pbJ1_dep _ _ _ _ _ _ _ _ _ _ _ _ _) rfl ?_
+    intro s t' hs hr
+    refine ⟨trivial, ?_⟩
+    obtain ⟨⟨h1, h2, h3, h4⟩, -⟩ := hs
+    obtain ⟨_, hu, hr⟩ := cons_inv hr
+    obtain ⟨x1, hx1, rfl⟩ := assign_inv hu
+    obtain ⟨_, hu, hr⟩ := cons_inv hr
+    obtain ⟨x2, hx2, rfl⟩ := assign_inv hu
+    obtain ⟨u3, hs3, hr⟩ := cons_inv hr
+    have hs4 := single_run hr
+    simp [evalOp, h1, h2, h3, h4, NumericDType.add, NumericDType.mul] at hx1
+    subst hx1
+    simp [evalOp, BlockState.setReg, h1, h2, h3, h4, NumericDType.add, NumericDType.mul] at hx2
+    subst hx2
+    obtain ⟨hreg, hw3⟩ := bp_store (R := dk)
+      (base := (idx.toPids 2 + B * H * (idx.toPids 0 % ((V + BV - 1) / BV))) * s_qk_h) (K := T) (V := K)
+      (s0 := s_qk_t) (s1 := s_qk_d) (o0 := idx.toPids 1 * BTL) (o1 := idx.toPids 0 / ((V + BV - 1) / BV) * BK)
+      "p_dk" _ (by simp [BlockState.setReg, bpTile]) hs3
+    obtain ⟨-, hw4⟩ := bp_store (R := dv)
+      (base := (idx.toPids 2 + B * H * (idx.toPids 0 / ((V + BV - 1) / BV))) * s_vo_h) (K := T) (V := V)
+      (s0 := s_vo_t) (s1 := s_vo_d) (o0 := idx.toPids 1 * BTL) (o1 := idx.toPids 0 % ((V + BV - 1) / BV) * BV)
+      "p_dv" _ (by rw [hreg]; simp [BlockState.setReg, bpTile]) hs4
+    intro r o' hno
+    rw [← hw4 r o' (fun ha => hno (Or.inr (Or.inr ha))), ← hw3 r o' (fun ha => hno (Or.inr (Or.inl ha)))]
+    simp
+  · refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [BlockState.setReg, r2, r3]
+  ))
+
+/-- Row `parallel_attention`, kernel `parallel_rebased_bwd_kernel` (with the
+inlined `_parallel_rebased_bwd_dq` and `_parallel_rebased_bwd_dkv`): a
+successful run of program `(i_kv, i_c, i_bh)` changes memory only inside
+`pbFoot`, with `i_k = i_kv // NV` and `i_v = i_kv % NV`, `NV = cdiv(V, BV)`.
+All loops load only. Structural only; no floating-point value is claimed. -/
+theorem pb_frame (q k v «do» dz dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d : Nat) (scale : ℝ)
+    (B H T K V BTL BTS BK BV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (backwardPastedKernel q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      scale B H T K V BTL BTS BK BV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T K V BTL BK BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  pb_frame_tac
+
+/-- Row `parallel_attention`, kernel `parallel_rebased_bwd_fused_kernel`: the
+same footprint as `pb_frame`. Structural only; no floating-point value is
+claimed. -/
+theorem pb_fused_frame (q k v «do» dz dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d : Nat) (scale : ℝ)
+    (B H T K V BTL BTS BK BV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (fusedBackwardKernel q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      scale B H T K V BTL BTS BK BV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T K V BTL BK BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  pb_frame_tac
+
+/-! ### Footprint facts and structural theorems -/
+
+theorem pfFoot_disjoint {o z : RegionName} (hoz : o ≠ z) {s_vo_h s_vo_t s_vo_d BH T V BTL BV G0 G1 G2 : Nat}
+    (hG2 : G2 ≤ BH) (hsd : 0 < s_vo_d) (hV : V * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h)
+    (i j : GridIndex (grid3D G0 G1 G2)) (hij : i ≠ j) (a : MemCellAddr) :
+    pfFoot o z s_vo_h s_vo_t s_vo_d BH T V BTL BV (i.toPids 0 / ((V + BV - 1) / BV))
+      (i.toPids 0 % ((V + BV - 1) / BV)) (i.toPids 1) (i.toPids 2) a →
+    pfFoot o z s_vo_h s_vo_t s_vo_d BH T V BTL BV (j.toPids 0 / ((V + BV - 1) / BV))
+      (j.toPids 0 % ((V + BV - 1) / BV)) (j.toPids 1) (j.toPids 2) a → False := by
+  obtain ⟨-, -, hbi⟩ := grid3D_pid_lt i
+  obtain ⟨-, -, hbj⟩ := grid3D_pid_lt j
+  rintro (⟨h1, r, c, hr, hc, hrow, hcol, he⟩ | ⟨hv, h1, r, hr, hrow, he⟩)
+    (⟨h2, r', c', hr', hc', hrow', hcol', he'⟩ | ⟨hv', h2, r', hr', hrow', he'⟩)
+  · obtain ⟨e1, e2, e3⟩ := hrc_inj hsd hV hT hrow hcol hrow' hcol' (he.symm.trans he')
+    obtain ⟨eb, ek⟩ := head_inj (by omega) (by omega) e1
+    exact hij (grid3D_ext (kv_ext ek (mr_inj hc hc' e3).1) (mr_inj hr hr' e2).1 eb)
+  · exact hoz (h1.symm.trans h2)
+  · exact hoz (h2.symm.trans h1)
+  · obtain ⟨e1, e2⟩ := mr_inj hrow hrow' (he.symm.trans he')
+    obtain ⟨eb, ek⟩ := head_inj (by omega) (by omega) e1
+    exact hij (grid3D_ext (kv_ext ek (hv.trans hv'.symm)) (mr_inj hr hr' e2).1 eb)
+
+theorem pfFoot_inBounds {o z : RegionName} {s_vo_h s_vo_t s_vo_d BH T V BTL BV G0 G1 G2 NK : Nat}
+    (hG0 : G0 ≤ NK * ((V + BV - 1) / BV)) (hG2 : G2 ≤ BH) (hsd : 0 < s_vo_d) (hV : V * s_vo_d ≤ s_vo_t)
+    (hT : T * s_vo_t ≤ s_vo_h) (idx : GridIndex (grid3D G0 G1 G2)) (a : MemCellAddr)
+    (ha : pfFoot o z s_vo_h s_vo_t s_vo_d BH T V BTL BV (idx.toPids 0 / ((V + BV - 1) / BV))
+      (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) a) :
+    (a.1 = o ∧ a.2 < BH * NK * s_vo_h) ∨ (a.1 = z ∧ a.2 < BH * NK * T) := by
+  obtain ⟨h0, -, h2⟩ := grid3D_pid_lt idx
+  have hX := head_lt (lt_of_lt_of_le h2 hG2) (kv_div_lt h0 hG0)
+  rcases ha with ⟨h1, r, c, hr, hc, hrow, hcol, he⟩ | ⟨-, h1, r, hr, hrow, he⟩
+  · exact Or.inl ⟨h1, he ▸ hrc_lt hsd hV hT hX hrow hcol⟩
+  · exact Or.inr ⟨h1, he ▸ row_lt hX hrow le_rfl⟩
+
+theorem pbFoot_disjoint {dq dk dv : RegionName} (hqv : dq ≠ dv) (hkv : dk ≠ dv)
+    {s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV G0 G1 G2 : Nat}
+    (hG2 : G2 ≤ BH) (hqd : 0 < s_qk_d) (hK : K * s_qk_d ≤ s_qk_t) (hTq : T * s_qk_t ≤ s_qk_h)
+    (hsd : 0 < s_vo_d) (hV : V * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h)
+    (i j : GridIndex (grid3D G0 G1 G2)) (hij : i ≠ j) (a : MemCellAddr) :
+    pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV
+      (i.toPids 0 / ((V + BV - 1) / BV)) (i.toPids 0 % ((V + BV - 1) / BV)) (i.toPids 1) (i.toPids 2) a →
+    pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV
+      (j.toPids 0 / ((V + BV - 1) / BV)) (j.toPids 0 % ((V + BV - 1) / BV)) (j.toPids 1) (j.toPids 2) a →
+    False := by
+  obtain ⟨-, -, hbi⟩ := grid3D_pid_lt i
+  obtain ⟨-, -, hbj⟩ := grid3D_pid_lt j
+  have hq : ∀ {R R' : RegionName},
+      tileFoot R ((i.toPids 2 + BH * (i.toPids 0 % ((V + BV - 1) / BV))) * s_qk_h) T K BTL BK s_qk_t s_qk_d
+        (i.toPids 1 * BTL) (i.toPids 0 / ((V + BV - 1) / BV) * BK) a →
+      tileFoot R' ((j.toPids 2 + BH * (j.toPids 0 % ((V + BV - 1) / BV))) * s_qk_h) T K BTL BK s_qk_t s_qk_d
+        (j.toPids 1 * BTL) (j.toPids 0 / ((V + BV - 1) / BV) * BK) a → False := by
+    rintro R R' ⟨-, r, c, hr, hc, hrow, hcol, he⟩ ⟨-, r', c', hr', hc', hrow', hcol', he'⟩
+    obtain ⟨e1, e2, e3⟩ := hrc_inj hqd hK hTq hrow hcol hrow' hcol' (he.symm.trans he')
+    obtain ⟨eb, ev⟩ := head_inj (by omega) (by omega) e1
+    exact hij (grid3D_ext (kv_ext (mr_inj hc hc' e3).1 ev) (mr_inj hr hr' e2).1 eb)
+  rintro (h | h | h) (h' | h' | h')
+  · exact hq h h'
+  · exact hq h h'
+  · exact hqv (h.1.symm.trans h'.1)
+  · exact hq h h'
+  · exact hq h h'
+  · exact hkv (h.1.symm.trans h'.1)
+  · exact hqv (h'.1.symm.trans h.1)
+  · exact hkv (h'.1.symm.trans h.1)
+  · obtain ⟨-, r, c, hr, hc, hrow, hcol, he⟩ := h
+    obtain ⟨-, r', c', hr', hc', hrow', hcol', he'⟩ := h'
+    obtain ⟨e1, e2, e3⟩ := hrc_inj hsd hV hT hrow hcol hrow' hcol' (he.symm.trans he')
+    obtain ⟨eb, ek⟩ := head_inj (by omega) (by omega) e1
+    exact hij (grid3D_ext (kv_ext ek (mr_inj hc hc' e3).1) (mr_inj hr hr' e2).1 eb)
+
+theorem pbFoot_inBounds {dq dk dv : RegionName}
+    {s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV G0 G1 G2 NK : Nat}
+    (hNV : 0 < (V + BV - 1) / BV) (hG0 : G0 ≤ NK * ((V + BV - 1) / BV)) (hG2 : G2 ≤ BH)
+    (hqd : 0 < s_qk_d) (hK : K * s_qk_d ≤ s_qk_t) (hTq : T * s_qk_t ≤ s_qk_h)
+    (hsd : 0 < s_vo_d) (hV : V * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h)
+    (idx : GridIndex (grid3D G0 G1 G2)) (a : MemCellAddr)
+    (ha : pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T K V BTL BK BV
+      (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) a) :
+    ((a.1 = dq ∨ a.1 = dk) ∧ a.2 < BH * ((V + BV - 1) / BV) * s_qk_h) ∨
+      (a.1 = dv ∧ a.2 < BH * NK * s_vo_h) := by
+  obtain ⟨h0, -, h2⟩ := grid3D_pid_lt idx
+  have hb := lt_of_lt_of_le h2 hG2
+  rcases ha with ⟨h1, r, c, hr, hc, hrow, hcol, he⟩ | ⟨h1, r, c, hr, hc, hrow, hcol, he⟩ |
+      ⟨h1, r, c, hr, hc, hrow, hcol, he⟩
+  · exact Or.inl ⟨Or.inl h1, he ▸ hrc_lt hqd hK hTq (head_lt hb (Nat.mod_lt _ hNV)) hrow hcol⟩
+  · exact Or.inl ⟨Or.inr h1, he ▸ hrc_lt hqd hK hTq (head_lt hb (Nat.mod_lt _ hNV)) hrow hcol⟩
+  · exact Or.inr ⟨h1, he ▸ hrc_lt hsd hV hT (head_lt hb (kv_div_lt h0 hG0)) hrow hcol⟩
+
+/-- Row `parallel_attention`, kernels `parallel_rebased_fwd_kernel` and
+`parallel_rebased_fwd_fused_kernel` on grid `(G0, G1, G2)`: write-disjointness
+across programs, the whole-grid lift, and in-bounds writes below
+`B * H * NK * s_vo_h` (`o`) and `B * H * NK * T` (`z`). The `o` store's
+`boundary_check=(0, 1)` gives the row and column conjuncts of `pfFoot`; the `z`
+store is guarded by `i_v == 0` and masked by `i_c * BTL + r < T`. Premises:
+`o ≠ z`; `G2 ≤ B * H`; the nested `o` strides `0 < s_vo_d`,
+`V * s_vo_d ≤ s_vo_t` and `T * s_vo_t ≤ s_vo_h`; for the bound only,
+`G0 ≤ NK * NV` with `NV = cdiv(V, BV)` (the host launches `NK * NV`
+programs on axis 0, `NK = cdiv(K, BK)`). Structural only; FP value waits for
+upstream. -/
+theorem parallel_attention_fwd_structural (q k v o z : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (K V BTL BTS BK BV G0 G1 G2 NK : Nat) (st : BlockState) (hoz : o ≠ z)
+    (hG0 : G0 ≤ NK * ((V + BV - 1) / BV)) (hG2 : G2 ≤ B * H) (hsd : 0 < s_vo_d)
+    (hV : V * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h) :
+    GridStructural (forwardPastedKernel q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+        K V BTL BTS BK BV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV (idx.toPids 0 / ((V + BV - 1) / BV))
+          (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2)) st ∧
+      GridStructural (fusedForwardKernel q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T scale
+        K V BTL BTS BK BV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV (idx.toPids 0 / ((V + BV - 1) / BV))
+          (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2)) st ∧
+      (∀ (idx : GridIndex (grid3D G0 G1 G2)) a, pfFoot o z s_vo_h s_vo_t s_vo_d (B * H) T V BTL BV
+        (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1)
+        (idx.toPids 2) a → (a.1 = o ∧ a.2 < B * H * NK * s_vo_h) ∨ (a.1 = z ∧ a.2 < B * H * NK * T)) :=
+  ⟨gridStructural_of (fun idx t h => pf_frame q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T
+      scale K V BTL BTS BK BV idx st t h) (pfFoot_disjoint hoz hG2 hsd hV hT),
+    gridStructural_of (fun idx t h => pf_fused_frame q k v o z s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      B H T scale K V BTL BTS BK BV idx st t h) (pfFoot_disjoint hoz hG2 hsd hV hT),
+    pfFoot_inBounds hG0 hG2 hsd hV hT⟩
+
+/-- Row `parallel_attention`, kernels `parallel_rebased_bwd_kernel` and
+`parallel_rebased_bwd_fused_kernel` on grid `(G0, G1, G2)`: write-disjointness
+across programs, the whole-grid lift, and in-bounds writes below
+`B * H * NV * s_qk_h` (`dq`, `dk`) and `B * H * NK * s_vo_h` (`dv`). Every
+store has `boundary_check=(0, 1)`. Premises: `dv` differs from `dq` and `dk`
+(`dq` and `dk` take the same offsets, so they need not differ from each other);
+`G2 ≤ B * H`; the nested strides of `dq`, `dk` (`s_qk_*`) and `dv` (`s_vo_*`);
+for the bound only, `0 < NV` and `G0 ≤ NK * NV`. Structural only; FP value
+waits for upstream. -/
+theorem parallel_attention_bwd_structural (q k v «do» dz dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d : Nat) (scale : ℝ)
+    (B H T K V BTL BTS BK BV G0 G1 G2 NK : Nat) (st : BlockState) (hqv : dq ≠ dv) (hkv : dk ≠ dv)
+    (hNV : 0 < (V + BV - 1) / BV) (hG0 : G0 ≤ NK * ((V + BV - 1) / BV)) (hG2 : G2 ≤ B * H)
+    (hqd : 0 < s_qk_d) (hK : K * s_qk_d ≤ s_qk_t) (hTq : T * s_qk_t ≤ s_qk_h)
+    (hsd : 0 < s_vo_d) (hV : V * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h) :
+    GridStructural (backwardPastedKernel q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+        scale B H T K V BTL BTS BK BV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T K V BTL BK BV
+          (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1)
+          (idx.toPids 2)) st ∧
+      GridStructural (fusedBackwardKernel q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+        scale B H T K V BTL BTS BK BV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T K V BTL BK BV
+          (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV)) (idx.toPids 1)
+          (idx.toPids 2)) st ∧
+      (∀ (idx : GridIndex (grid3D G0 G1 G2)) a, pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+        (B * H) T K V BTL BK BV (idx.toPids 0 / ((V + BV - 1) / BV)) (idx.toPids 0 % ((V + BV - 1) / BV))
+        (idx.toPids 1) (idx.toPids 2) a →
+        ((a.1 = dq ∨ a.1 = dk) ∧ a.2 < B * H * ((V + BV - 1) / BV) * s_qk_h) ∨
+          (a.1 = dv ∧ a.2 < B * H * NK * s_vo_h)) :=
+  ⟨gridStructural_of (fun idx t h => pb_frame q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t
+      s_vo_d scale B H T K V BTL BTS BK BV idx st t h)
+      (pbFoot_disjoint hqv hkv hG2 hqd hK hTq hsd hV hT),
+    gridStructural_of (fun idx t h => pb_fused_frame q k v «do» dz dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h
+      s_vo_t s_vo_d scale B H T K V BTL BTS BK BV idx st t h)
+      (pbFoot_disjoint hqv hkv hG2 hqd hK hTq hsd hV hT),
+    pbFoot_inBounds hNV hG0 hG2 hqd hK hTq hsd hV hT⟩
+
+/-! ### Premise and footprint witnesses
+
+Concrete parameters satisfy every premise above, each footprint is not empty
+(a named program owns a named cell that a neighbour does not), and a masked or
+boundary-checked cell is excluded. These witnesses do not show that a program
+runs; the frame theorems hold for every successful run. -/
+
+/-- Forward with `B * H = 2`, `T = 3`, `V = 2`, `BTL = 2`, `BV = 1` (so
+`NV = 2`), `NK = 1`, `G0 = 2`, strides `(6, 2, 1)`: the premises hold;
+program `(k, v, c, b) = (0, 1, 0, 1)` owns `o[7]`, program `(0, 0, 0, 1)` does
+not; program `(0, 0, 1, 0)` owns `z[2]`, program `(0, 1, 1, 0)` (with
+`i_v ≠ 0`) owns no `z` cell, and the masked lane `z[3]` (row `3 = T`) is owned
+by neither. -/
+theorem witness_parallel_fwd :
+    ("o" ≠ "z" ∧ 2 ≤ 1 * ((2 + 1 - 1) / 1) ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧ 3 * 2 ≤ 6) ∧
+    pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 1 0 1 ("o", 7) ∧
+    ¬ pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 0 0 1 ("o", 7) ∧
+    pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 0 1 0 ("z", 2) ∧
+    ¬ pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 1 1 0 ("z", 2) ∧
+    ¬ pfFoot "o" "z" 6 2 1 2 3 2 2 1 0 0 1 0 ("z", 3) := by
+  refine ⟨by decide, Or.inl ⟨rfl, 0, 0, by decide, by decide, by decide, by decide, rfl⟩, ?_,
+    Or.inr ⟨rfl, rfl, 0, by decide, by decide, rfl⟩, ?_, ?_⟩
+  · rintro (⟨-, r, c, hr, hc, hrow, hcol, he⟩ | ⟨-, h, -⟩)
+    · change 7 = (1 + 2 * 0) * 6 + (0 * 2 + r) * 2 + (0 * 1 + c) * 1 at he
+      change r < 2 at hr
+      change c < 1 at hc
+      omega
+    · exact absurd h (by decide)
+  · rintro (⟨h, -⟩ | ⟨h, -⟩)
+    · exact absurd h (by decide)
+    · exact absurd h (by decide)
+  · rintro (⟨h, -⟩ | ⟨-, -, r, hr, hrow, he⟩)
+    · exact absurd h (by decide)
+    · change 3 = (0 + 2 * 0) * 3 + (1 * 2 + r) at he
+      change 1 * 2 + r < 3 at hrow
+      omega
+
+/-- Backward with `B * H = 2`, `T = K = V = 2`, `BTL = BK = BV = 1` (so
+`NV = 2`), `NK = 2`, `G0 = 4`, strides `(4, 2, 1)` for both stride families:
+the premises hold; program `(k, v, c, b) = (1, 0, 1, 0)` owns `dq[3]` and
+`dv[10]`, program `(0, 0, 1, 0)` owns neither, and row `2 = T` (cell
+`dq[5]` of program `(1, 0, 2, 0)`) fails the boundary check. -/
+theorem witness_parallel_bwd :
+    ("dq" ≠ "dv" ∧ "dk" ≠ "dv" ∧ 0 < (2 + 1 - 1) / 1 ∧ 4 ≤ 2 * ((2 + 1 - 1) / 1) ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧
+      2 * 2 ≤ 4) ∧
+    pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dq", 3) ∧
+    ¬ pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 0 0 1 0 ("dq", 3) ∧
+    pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dv", 10) ∧
+    ¬ pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 0 0 1 0 ("dv", 10) ∧
+    ¬ pbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 2 0 ("dq", 5) := by
+  refine ⟨by decide, Or.inl ⟨rfl, 0, 0, by decide, by decide, by decide, by decide, rfl⟩, ?_,
+    Or.inr (Or.inr ⟨rfl, 0, 0, by decide, by decide, by decide, by decide, rfl⟩), ?_, ?_⟩
+  · rintro (⟨-, r, c, hr, hc, hrow, hcol, he⟩ | ⟨h, -⟩ | ⟨h, -⟩)
+    · change 3 = (0 + 2 * 0) * 4 + (1 * 1 + r) * 2 + (0 * 1 + c) * 1 at he
+      change r < 1 at hr
+      change c < 1 at hc
+      omega
+    · exact absurd h (by decide)
+    · exact absurd h (by decide)
+  · rintro (⟨h, -⟩ | ⟨h, -⟩ | ⟨-, r, c, hr, hc, hrow, hcol, he⟩)
+    · exact absurd h (by decide)
+    · exact absurd h (by decide)
+    · change 10 = (0 + 2 * 0) * 4 + (1 * 1 + r) * 2 + (0 * 1 + c) * 1 at he
+      change r < 1 at hr
+      change c < 1 at hc
+      omega
+  · rintro (⟨-, r, c, hr, hc, hrow, hcol, he⟩ | ⟨h, -⟩ | ⟨h, -⟩)
+    · change 2 * 1 + r < 2 at hrow
+      omega
+    · exact absurd h (by decide)
+    · exact absurd h (by decide)
+
+end ParallelAttention
+
+end VeriTile.Bench.Equiv.Examples.StructuralAttnCells2
