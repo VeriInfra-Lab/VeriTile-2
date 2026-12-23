@@ -1020,6 +1020,7 @@ globs = [
   "tests.lean.TileLangPrecedence",
   "tests.lean.TileLangLower",
   "tests.lean.TileLangTransfer",
+  "tests.lean.TileLangCounterparts",
   "tests.lean.TileLangParams",
   "tests.lean.TileLangAlloc",
   "tests.lean.TileLangExpr",
