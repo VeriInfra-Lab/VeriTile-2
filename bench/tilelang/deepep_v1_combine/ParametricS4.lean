@@ -43,17 +43,30 @@ N-agent S4 launch to `#2607`'s merged protocol model (`Parametric.lean`).
      every reachable prefix completes without deadlock.
    - `parametricCombineS4_implementsAll`: every completing S4 run produces
      `moeCombine order back s (t, ())` for every `order` covering `R.dest s t`.
-4. **Parametric Single-Change Negative Controls & Concrete Non-Vacuity Witnesses:**
+4. **Parametric Negative Controls (Single-Change & Two-Flag Option (B)) & Concrete Non-Vacuity Witnesses:**
    - `parametricCombineS4_relaxedHead_not_drf`: single-change G2(a) memory-mode control
-     (`headStoreRelaxed := true`, changing only `DC:265` `channel_head_idx` store from
-     `.atomic .sys .release` to `.atomic .sys .relaxed`) proves `¬ DRF` for any `n, T, cap ≥ 1, R`
+     (`headStoreRelaxed := true`, `symmOn := true`, `ctaSharedPlain := false`, changing only
+     `DC:265` `channel_head_idx` store from `.atomic .sys .release` to `.atomic .sys .relaxed`)
+     proves `¬ DRF` for any `n, T, cap ≥ 1, R` having a channel `(s, d)` with ring reuse
+     (`cap < count R s d`).
+   - `parametricCombineS4_ctaSharedPlain_not_drf`: single-change G3 memory-mode control
+     (`headStoreRelaxed := false`, `symmOn := true`, `ctaSharedPlain := true`, changing only
+     `DC:262` `warp_channel_head_idx` wait and `DC:343–345` `warp_channel_head_idx` store from
+     `.atomic .cta .acquire`/`.release` to `.plain`) proves `¬ DRF` for any `n, T, cap ≥ 1, R`
      having a channel `(s, d)` with ring reuse (`cap < count R s d`).
+   - `parametricCombineS4_twoFlag_not_drf`: **Option (B) parametric two-flag race theorem**
+     (`headStoreRelaxed := true`, `symmOn := true`, `ctaSharedPlain := true`) proves `¬ DRF` for
+     every `n, T, cap ≥ 1, R` having a channel `(s, d)` with ring reuse (`cap < count R s d`).
+     Per waiting item 31, K28's two memory-mode findings count as 1 candidate of class
+     `"undocumented reliance (E-CU2, E-CU3)"`.
    - `parametricCombineS4_nonSymm_fault`: single-change heap control (`symmOn := false`) proves
      `Fault` and `¬ Safe` for any `n, T, cap ≥ 1, R` having a cross-rank routed channel (`s ≠ d`,
      `0 < count R s d`).
    - `s4_premises_satisfiable`: parametric non-vacuity for every `n, T, cap, R, back`.
-   - `witness_2rank_cap1` (2 ranks, 2 tokens, `cap = 1`) and `witness_3rank_cap1` (3 ranks,
-     2 tokens, `cap = 1`): concrete inhabited witnesses beyond 2 ranks.
+   - `witness_2rank_cap1` (2 ranks, 2 tokens, `cap = 1`), `witness_3rank_cap1` (3 ranks,
+     2 tokens, `cap = 1`), and zero-binder negative-control witnesses
+     `witness_2rank_cap1_twoFlag_not_drf`, `witness_3rank_cap1_twoFlag_not_drf`, and
+     `witness_2rank_cap1_ctaSharedPlain_not_drf`: concrete inhabited witnesses beyond 2 ranks.
 
 ## Fixed in This Model / Scope Disclosure
 
@@ -79,10 +92,12 @@ N-agent S4 launch to `#2607`'s merged protocol model (`Parametric.lean`).
 - **Coordinator exit without `warp_retired`:** Each coordinator lane `coordAgent s d` terminates
   once `shared_channel_tail_idx` reaches `count R s d`, matching `#2607`'s omission of
   `warp_retired`.
-- **Out of scope for this module:** K25/K26 parametric S4 (follow-up after `#2613`) and the K28
-  two-flag race theorem (`headStoreRelaxed := true` together with `ctaSharedPlain := true`,
-  pending owner choice between Option (A) and Option (B), waiting item 35) are outside this
-  module. -/
+- **Out of scope for this module:** K25/K26 parametric S4 (follow-up after `#2613`) is outside
+  this module. K28's two-flag race theorem (`headStoreRelaxed := true` together with
+  `ctaSharedPlain := true`) is proved parametrically in `N` here as Option (B)
+  (`parametricCombineS4_twoFlag_not_drf`, alongside the G3 single-change control
+  `parametricCombineS4_ctaSharedPlain_not_drf`), and per waiting item 31 K28's two memory-mode
+  findings count as 1 candidate of class `"undocumented reliance (E-CU2, E-CU3)"`. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 
 open VeriTile.Dist
@@ -270,13 +285,15 @@ def senderNext {n T : Nat} (cap : Nat) (R : MoERouting n T) (off : Fin n → Fin
   else .finish
 
 /-- Next step of coordinator lane `coordAgent s d`: `sys` acquire on `channel_tail_idx` (`DC:253`),
-`cta` release on `shared_channel_tail_idx` (`DC:255`), `cta` acquire on `warp_channel_head_idx`
-(`DC:262`, G3), and `sys` release (or `relaxed` in the G2(a) negative control) on
+`cta` release on `shared_channel_tail_idx` (`DC:255`), `cta` acquire (or `.plain` when
+`ctaSharedPlain := true` for the G3 control) on `warp_channel_head_idx` (`DC:262`, G3), and
+`sys` release (or `relaxed` when `headStoreRelaxed := true` for the G2(a) control) on
 `channel_head_idx` (`DC:265`). -/
 def coordNext {n T : Nat} (R : MoERouting n T) (headStoreRelaxed : Bool)
-    (s d : Fin n) (ph : CoordPhase) : Next S4PC :=
+    (s d : Fin n) (ph : CoordPhase) (ctaSharedPlain : Bool := false) : Next S4PC :=
   let a := coordAgent s d
   let headMode : Mode := if headStoreRelaxed then .atomic .sys .relaxed else .atomic .sys .release
+  let warpHeadWaitMode : Mode := if ctaSharedPlain then .plain else .atomic .cta .acquire
   match ph with
   | .waitTail cur =>
     if cur < count R s d then
@@ -291,7 +308,7 @@ def coordNext {n T : Nat} (R : MoERouting n T) (headStoreRelaxed : Bool)
                 else .coord (.waitTail newTail))
   | .waitWarpHead newTail =>
     .emitGroup ⟨a, .wait (.word (warpHead s.val d.val)) .ge newTail
-      (.atomic .cta .acquire), .noValue⟩ []
+      warpHeadWaitMode, .noValue⟩ []
       (fun _ => .coord (.pubHead newTail))
   | .pubHead newTail =>
     .emitGroup ⟨a, .access .store (channelHead s.val d.val) headMode,
@@ -304,9 +321,12 @@ def redAdvancePeer (n t d : Nat) (acc : ℝ) (sh : Nat → Int) : RedPhase :=
 
 /-- Next step of reduction warp `redAgent s`: loads `send_head` (`DC:281`), waits on
 `shared_channel_tail_idx` (`DC:284`), plain-loads `channel_x_buffers` (`DC:312`), stores combined
-sum into `recv_x` (`DC:325`), and `cta`-releases `warp_channel_head_idx` (`DC:343–345`, G3). -/
-noncomputable def redNext (n T cap : Nat) (s : Fin n) (ph : RedPhase) : Next S4PC :=
+sum into `recv_x` (`DC:325`), and `cta`-releases (or `.plain`-stores when `ctaSharedPlain := true`)
+`warp_channel_head_idx` (`DC:343–345`, G3). -/
+noncomputable def redNext (n T cap : Nat) (s : Fin n) (ph : RedPhase)
+    (ctaSharedPlain : Bool := false) : Next S4PC :=
   let a := redAgent s
+  let warpHeadStoreMode : Mode := if ctaSharedPlain then .plain else .atomic .cta .release
   match ph with
   | .loadSH t d acc sh =>
     if t < T then
@@ -328,14 +348,15 @@ noncomputable def redNext (n T cap : Nat) (s : Fin n) (ph : RedPhase) : Next S4P
     .emitGroup ⟨a, .access .store (recvOut s.val t) .plain, .store (MemCell.real acc)⟩ []
       (fun _ => .red (.storeWH t 0 sh))
   | .storeWH t d sh =>
-    .emitGroup ⟨a, .access .store (warpHead s.val d) (.atomic .cta .release),
+    .emitGroup ⟨a, .access .store (warpHead s.val d) warpHeadStoreMode,
       .store (.of .nat (nextHead (sh d)))⟩ []
       (fun _ => if d + 1 < n then .red (.storeWH t (d + 1) sh)
                 else .red (.loadSH (t + 1) 0 0 (fun _ => 0)))
 
 /-- Agent program for the parametric N-agent K28 S4 launch. -/
 noncomputable def parametricCombineProgram (n T cap : Nat) (R : MoERouting n T)
-    (off : Fin n → Fin n → Nat) (headStoreRelaxed : Bool) (a : Agent) : AgentProgram S4PC where
+    (off : Fin n → Fin n → Nat) (headStoreRelaxed : Bool)
+    (ctaSharedPlain : Bool := false) (a : Agent) : AgentProgram S4PC where
   segment _ := idleSegment a
   next pc _ :=
     match a, pc with
@@ -345,11 +366,11 @@ noncomputable def parametricCombineProgram (n T cap : Nat) (R : MoERouting n T)
       else .finish else .finish
     | .thread ⟨s, [1]⟩ 0 d, .coord ph =>
       if hs : s < n then if hd : d < n then
-        coordNext R headStoreRelaxed ⟨s, hs⟩ ⟨d, hd⟩ ph
+        coordNext R headStoreRelaxed ⟨s, hs⟩ ⟨d, hd⟩ ph ctaSharedPlain
       else .finish else .finish
     | .group ⟨s, [1]⟩ 1, .red ph =>
       if hs : s < n then
-        redNext n T cap ⟨s, hs⟩ ph
+        redNext n T cap ⟨s, hs⟩ ph ctaSharedPlain
       else .finish
     | _, _ => .finish
 
@@ -360,12 +381,13 @@ def parametricCombineStart (n : Nat) : Agent → Option S4PC
   | .group ⟨s, [1]⟩ 1 => if s < n then some (.red (.loadSH 0 0 0 (fun _ => 0))) else none
   | _ => none
 
-/-- Parametric N-agent K28 S4 launch with single-change control knobs (`headStoreRelaxed` for
-G2(a) `DC:265` and `symmOn` for symmetric heap visibility). -/
+/-- Parametric N-agent K28 S4 launch with control knobs (`headStoreRelaxed` for G2(a) `DC:265`,
+`symmOn` for symmetric heap visibility, and `ctaSharedPlain` for G3 `DC:262`/`DC:343–345`). -/
 noncomputable def parametricCombineS4LaunchWith (n T cap : Nat) (_hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
-    (headStoreRelaxed : Bool := false) (symmOn : Bool := true) : Launch S4PC where
-  program := parametricCombineProgram n T cap R off headStoreRelaxed
+    (headStoreRelaxed : Bool := false) (symmOn : Bool := true)
+    (ctaSharedPlain : Bool := false) : Launch S4PC where
+  program := parametricCombineProgram n T cap R off headStoreRelaxed ctaSharedPlain
   start := parametricCombineStart n
   symm _ := symmOn
   reach := .global
@@ -375,10 +397,10 @@ noncomputable def parametricCombineS4LaunchWith (n T cap : Nat) (_hcap : 0 < cap
   cells := Protocol.Examples.writes
 
 /-- Repaired G2(a) + G3 parametric N-agent K28 S4 launch (`headStoreRelaxed := false`,
-`symmOn := true`). -/
+`symmOn := true`, `ctaSharedPlain := false`). -/
 noncomputable abbrev parametricCombineS4Launch (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat) : Launch S4PC :=
-  parametricCombineS4LaunchWith n T cap hcap R off false true
+  parametricCombineS4LaunchWith n T cap hcap R off false true false
 
 @[simp] theorem start_sender {n : Nat} (s d : Fin n) :
     parametricCombineStart n (senderAgent s d) = some (.sender 0 .waitRoom) := by
@@ -433,30 +455,30 @@ private theorem start_isSome_cases {n : Nat} {a : Agent} (h : (parametricCombine
         | 0, _ | _ + 2, _ | 1, _ + 1 => simp [parametricCombineStart] at h
 
 @[simp] theorem program_next_sender {n T : Nat} (cap : Nat) (R : MoERouting n T)
-    (off : Fin n → Fin n → Nat) (hr : Bool) (s d : Fin n) (k : Nat) (ph : SenderPhase)
+    (off : Fin n → Fin n → Nat) (hr : Bool) (cp : Bool := false) (s d : Fin n) (k : Nat) (ph : SenderPhase)
     (σ : DistState) :
-    (parametricCombineProgram n T cap R off hr (senderAgent s d)).next (.sender k ph) σ =
+    (parametricCombineProgram n T cap R off hr cp (senderAgent s d)).next (.sender k ph) σ =
       senderNext cap R off s d k ph := by
   simp [parametricCombineProgram, senderAgent, sendCta, s.isLt, d.isLt]
 
 @[simp] theorem program_next_coord {n T : Nat} (cap : Nat) (R : MoERouting n T)
-    (off : Fin n → Fin n → Nat) (hr : Bool) (s d : Fin n) (ph : CoordPhase) (σ : DistState) :
-    (parametricCombineProgram n T cap R off hr (coordAgent s d)).next (.coord ph) σ =
-      coordNext R hr s d ph := by
+    (off : Fin n → Fin n → Nat) (hr : Bool) (cp : Bool := false) (s d : Fin n) (ph : CoordPhase) (σ : DistState) :
+    (parametricCombineProgram n T cap R off hr cp (coordAgent s d)).next (.coord ph) σ =
+      coordNext R hr s d ph cp := by
   simp [parametricCombineProgram, coordAgent, recvCta, s.isLt, d.isLt]
 
 @[simp] theorem program_next_red {n T : Nat} (cap : Nat) (R : MoERouting n T)
-    (off : Fin n → Fin n → Nat) (hr : Bool) (s : Fin n) (ph : RedPhase) (σ : DistState) :
-    (parametricCombineProgram n T cap R off hr (redAgent s)).next (.red ph) σ =
-      redNext n T cap s ph := by
+    (off : Fin n → Fin n → Nat) (hr : Bool) (cp : Bool := false) (s : Fin n) (ph : RedPhase) (σ : DistState) :
+    (parametricCombineProgram n T cap R off hr cp (redAgent s)).next (.red ph) σ =
+      redNext n T cap s ph cp := by
   simp [parametricCombineProgram, redAgent, recvCta, s.isLt]
 
 /-! ## Section 3: `SoundLaunch` -/
 
 private theorem next_emit_props {n T cap : Nat} {R : MoERouting n T} {off : Fin n → Fin n → Nat}
-    {hr : Bool} {a : Agent} {pc : S4PC} {σ : DistState} {h : Emission} {t : List Emission}
+    {hr cp : Bool} {a : Agent} {pc : S4PC} {σ : DistState} {h : Emission} {t : List Emission}
     {k : List (Option MemCell) → S4PC}
-    (hnext : (parametricCombineProgram n T cap R off hr a).next pc σ = .emitGroup h t k) :
+    (hnext : (parametricCombineProgram n T cap R off hr cp a).next pc σ = .emitGroup h t k) :
     t = [] ∧ h.actor = a ∧ h.event.bump? = none ∧ ∀ tr, h.event ≠ .initiate tr := by
   unfold parametricCombineProgram at hnext
   dsimp only at hnext
@@ -516,16 +538,16 @@ private def SoundConfigInv (s : Config S4PC) : Prop :=
     (∀ actor ev, x.event? = some (actor, ev) → ev.bump? = none ∧ ∀ tr, ev ≠ .initiate tr))
 
 private theorem soundConfigInv_initial {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
-    {off : Fin n → Fin n → Nat} {hr sym : Bool} (σ : DistState) :
-    SoundConfigInv ((parametricCombineS4LaunchWith n T cap hcap R off hr sym).initial σ) := by
+    {off : Fin n → Fin n → Nat} {hr sym cp : Bool} (σ : DistState) :
+    SoundConfigInv ((parametricCombineS4LaunchWith n T cap hcap R off hr sym cp).initial σ) := by
   refine ⟨fun a h t k hpc => ?_, rfl, fun x hx => by simp [Launch.initial] at hx⟩
   simp only [Launch.initial, parametricCombineS4LaunchWith] at hpc
   cases hs : parametricCombineStart n a <;> simp [hs] at hpc
 
 private theorem soundConfigInv_step {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
-    {off : Fin n → Fin n → Nat} {hr sym : Bool} {s s' : Config S4PC} {c : Choice}
+    {off : Fin n → Fin n → Nat} {hr sym cp : Bool} {s s' : Config S4PC} {c : Choice}
     (hinv : SoundConfigInv s)
-    (hstep : step (parametricCombineS4LaunchWith n T cap hcap R off hr sym) s c s') :
+    (hstep : step (parametricCombineS4LaunchWith n T cap hcap R off hr sym cp) s c s') :
     SoundConfigInv s' := by
   obtain ⟨hwait, hpend, hhist⟩ := hinv
   cases hstep with
@@ -534,7 +556,7 @@ private theorem soundConfigInv_step {n T cap : Nat} {hcap : 0 < cap} {R : MoERou
     · by_cases e : b = a
       · subst e
         simp only [Function.update_self, parametricCombineS4LaunchWith] at hpc
-        cases hn : (parametricCombineProgram n T cap R off hr b).next pc s.mem with
+        cases hn : (parametricCombineProgram n T cap R off hr cp b).next pc s.mem with
         | finish => simp [hn, Next.cursor] at hpc
         | emitGroup h0 t0 k0 =>
           simp only [hn, Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hpc
@@ -568,14 +590,14 @@ private theorem soundConfigInv_step {n T cap : Nat} {hcap : 0 < cap} {R : MoERou
     simp [hpend] at outstanding
 
 private theorem soundConfigInv_run {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
-    {off : Fin n → Fin n → Nat} {hr sym : Bool} (σ : DistState) {sched : Schedule}
+    {off : Fin n → Fin n → Nat} {hr sym cp : Bool} (σ : DistState) {sched : Schedule}
     {f : Config S4PC}
-    (hrun : Run (parametricCombineS4LaunchWith n T cap hcap R off hr sym)
-      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym).initial σ) sched f) :
+    (hrun : Run (parametricCombineS4LaunchWith n T cap hcap R off hr sym cp)
+      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym cp).initial σ) sched f) :
     SoundConfigInv f := by
   have go : ∀ {c₁ c₂ : Config S4PC} {sc : Schedule},
       SoundConfigInv c₁ →
-      Run (parametricCombineS4LaunchWith n T cap hcap R off hr sym) c₁ sc c₂ →
+      Run (parametricCombineS4LaunchWith n T cap hcap R off hr sym cp) c₁ sc c₂ →
       SoundConfigInv c₂ := by
     intro c₁ c₂ sc hc hr'
     induction hr' with
@@ -592,11 +614,12 @@ private theorem setView_view_self (s : DistState) (a : Agent) :
   | thread _ _ _ => dsimp [DistState.setView, DistState.view]; exact s.setSubView_subView _
 
 /-- Kernel-proved `SoundLaunch` for `parametricCombineS4LaunchWith` for all `n, T, cap ≥ 1`,
-`R`, `off`, and control flags `headStoreRelaxed`, `symmOn`. -/
+`R`, `off`, and control flags `headStoreRelaxed`, `symmOn`, `ctaSharedPlain`. -/
 theorem parametricCombineS4_soundLaunchWith (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat)
-    (headStoreRelaxed : Bool := false) (symmOn : Bool := true) :
-    SoundLaunch (parametricCombineS4LaunchWith n T cap hcap R off headStoreRelaxed symmOn) where
+    (headStoreRelaxed : Bool := false) (symmOn : Bool := true)
+    (ctaSharedPlain : Bool := false) :
+    SoundLaunch (parametricCombineS4LaunchWith n T cap hcap R off headStoreRelaxed symmOn ctaSharedPlain) where
   localNext _ _ _ _ _ _ := rfl
   footprints a _ := by
     change Segment.FootprintSound (idleSegment a)
@@ -638,7 +661,7 @@ theorem parametricCombineS4_soundLaunchWith (n T cap : Nat) (hcap : 0 < cap)
 theorem parametricCombineS4_soundLaunch (n T cap : Nat) (hcap : 0 < cap)
     (R : MoERouting n T) (off : Fin n → Fin n → Nat) :
     SoundLaunch (parametricCombineS4Launch n T cap hcap R off) :=
-  parametricCombineS4_soundLaunchWith n T cap hcap R off false true
+  parametricCombineS4_soundLaunchWith n T cap hcap R off false true false
 
 /-! ## Section 4: S4 Premises and Abstraction Function `toProtocolState` -/
 
@@ -753,10 +776,10 @@ noncomputable def combineOfS4State (n T : Nat) (mem : DistState) : RankTensor n 
   fun s idx => readRealCell (mem.cell (recvOut s.val idx.1.val))
 
 theorem toProtocolState_afterNotify {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
-    {off : Fin n → Fin n → Nat} {hr sym : Bool} {σ₀ : DistState}
+    {off : Fin n → Fin n → Nat} {hr sym cp : Bool} {σ₀ : DistState}
     (hAN : AfterNotifyS4 n T R σ₀) :
     AfterNotify R (toProtocolState cap R
-      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym).initial σ₀)) where
+      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym cp).initial σ₀)) where
   head c := by
     simp [toProtocolState, Launch.initial, parametricCombineS4LaunchWith, coordHeadOfCursor,
       hAN.head c.1 c.2]
@@ -768,17 +791,17 @@ theorem toProtocolState_afterNotify {n T cap : Nat} {hcap : 0 < cap} {R : MoERou
 
 theorem toProtocolState_rowLayout {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
     {off : Fin n → Fin n → Nat} {back : Fin n → RankTensor n (Fin T × Unit)}
-    {hr sym : Bool} {σ₀ : DistState} (hRL : RowLayoutS4 n T R off back σ₀) :
+    {hr sym cp : Bool} {σ₀ : DistState} (hRL : RowLayoutS4 n T R off back σ₀) :
     RowLayout R off back (toProtocolState cap R
-      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym).initial σ₀)) := by
+      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym cp).initial σ₀)) := by
   intro s t d hd ⟨⟩
   simp [toProtocolState, Launch.initial, hRL s t d hd]
 
 theorem toProtocolState_start {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
-    {off : Fin n → Fin n → Nat} {hr sym : Bool} {σ₀ : DistState}
+    {off : Fin n → Fin n → Nat} {hr sym cp : Bool} {σ₀ : DistState}
     (hST : StartS4 n σ₀) :
     Start (toProtocolState cap R
-      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym).initial σ₀)) where
+      ((parametricCombineS4LaunchWith n T cap hcap R off hr sym cp).initial σ₀)) where
   written c := by
     simp [toProtocolState, Launch.initial, parametricCombineS4LaunchWith, senderWrittenOfCursor]
   sharedTail c := by
@@ -798,11 +821,11 @@ section ExecutionProof
 
 variable {n T cap : Nat} {hcap : 0 < cap} {R : MoERouting n T}
   {off : Fin n → Fin n → Nat} {back : Fin n → RankTensor n (Fin T × Unit)}
-  {hr : Bool} {σ₀ : DistState}
+  {hr cp : Bool} {σ₀ : DistState}
 
 private noncomputable abbrev LW (n T cap : Nat) (hcap : 0 < cap) (R : MoERouting n T)
-    (off : Fin n → Fin n → Nat) (hr : Bool) :=
-  parametricCombineS4LaunchWith n T cap hcap R off hr true
+    (off : Fin n → Fin n → Nat) (hr cp : Bool) :=
+  parametricCombineS4LaunchWith n T cap hcap R off hr true cp
 
 private theorem coordSharedTailOfCursor_mem_eq {m₁ m₂ : DistState} {s d : Nat}
     {cur : Option (Cursor S4PC)} (h : m₁.cell (sharedTail s d) = m₂.cell (sharedTail s d)) :
@@ -864,7 +887,7 @@ private def SenderPCInv (cap : Nat) (R : MoERouting n T) (off : Fin n → Fin n 
     | .pubTail => k < C ∧ st.written (s, d) = k + 1 ∧ st.tail (s, d) = k
 
 /-- Coordinator PC invariant for channel `(s, d)`. -/
-private def CoordPCInv (R : MoERouting n T) (hr : Bool)
+private def CoordPCInv (R : MoERouting n T) (hr cp : Bool)
     (s d : Fin n) (cfg : Config S4PC) : Prop :=
   let C := count R s d
   let mST := readNatCell (cfg.mem.cell (sharedTail s.val d.val))
@@ -872,7 +895,7 @@ private def CoordPCInv (R : MoERouting n T) (hr : Bool)
   (cfg.pc (coordAgent s d) = none ∧ mST = C ∧ mH ≤ C) ∨
   ∃ ph,
     (cfg.pc (coordAgent s d) = some (.ready (.coord ph)) ∨
-      cfg.pc (coordAgent s d) = (coordNext R hr s d ph).cursor ∧
+      cfg.pc (coordAgent s d) = (coordNext R hr s d ph cp).cursor ∧
         match ph with | .waitTail cur => cur < C | _ => True) ∧
     match ph with
     | .waitTail cur => cur ≤ C ∧ mST = cur ∧ (cur < C → mH = cur) ∧ mH ≤ cur
@@ -882,13 +905,13 @@ private def CoordPCInv (R : MoERouting n T) (hr : Bool)
 
 /-- Reduction warp PC invariant for receiver rank `s`. -/
 private def RedPCInv (cap : Nat) (R : MoERouting n T)
-    (back : Fin n → RankTensor n (Fin T × Unit)) (s : Fin n) (cfg : Config S4PC) : Prop :=
+    (back : Fin n → RankTensor n (Fin T × Unit)) (cp : Bool) (s : Fin n) (cfg : Config S4PC) : Prop :=
   let st := toProtocolState cap R cfg
   (cfg.pc (redAgent s) = none ∧
     ∀ d : Fin n, readNatCell (cfg.mem.cell (warpHead s.val d.val)) = st.warpHead (s, d)) ∨
   ∃ ph,
     (cfg.pc (redAgent s) = some (.ready (.red ph)) ∨
-      cfg.pc (redAgent s) = (redNext n T cap s ph).cursor ∧
+      cfg.pc (redAgent s) = (redNext n T cap s ph cp).cursor ∧
         match ph with | .loadSH t _ _ _ => t < T | _ => True) ∧
     match ph with
     | .loadSH t d acc sh =>
@@ -933,12 +956,12 @@ private def RedPCInv (cap : Nat) (R : MoERouting n T)
           (readNatCell (cfg.mem.cell (warpHead s.val d'.val)) = k27Sentinel ∧
             pos R s d' t = count R s d'))
 
-/-- Combined execution invariant (independent of `headStoreRelaxed`). -/
+/-- Combined execution invariant (independent of `headStoreRelaxed` and `ctaSharedPlain`). -/
 private structure ExecInv (n T cap : Nat) (hcap : 0 < cap) (R : MoERouting n T)
     (off : Fin n → Fin n → Nat) (back : Fin n → RankTensor n (Fin T × Unit))
-    (hr : Bool) (σ₀ : DistState) (cfg : Config S4PC) : Prop where
+    (hr cp : Bool) (σ₀ : DistState) (cfg : Config S4PC) : Prop where
   protoReach : Reachable R cap hcap off
-    (toProtocolState cap R ((LW n T cap hcap R off hr).initial σ₀))
+    (toProtocolState cap R ((LW n T cap hcap R off hr cp).initial σ₀))
     (toProtocolState cap R cfg)
   pending_nil : cfg.pending = []
   other_none : ∀ a, parametricCombineStart n a = none → cfg.pc a = none
@@ -951,8 +974,8 @@ private structure ExecInv (n T cap : Nat) (hcap : 0 < cap) (R : MoERouting n T)
   mem_st : ∀ s d : Fin n, ∃ v : Nat, cfg.mem.cell (sharedTail s.val d.val) = .of .nat v
   mem_wh : ∀ s d : Fin n, ∃ v : Nat, cfg.mem.cell (warpHead s.val d.val) = .of .nat v
   sender : ∀ s d : Fin n, SenderPCInv cap R off σ₀ s d cfg
-  coord : ∀ s d : Fin n, CoordPCInv R hr s d cfg
-  red : ∀ s : Fin n, RedPCInv cap R back s cfg
+  coord : ∀ s d : Fin n, CoordPCInv R hr cp s d cfg
+  red : ∀ s : Fin n, RedPCInv cap R back cp s cfg
 
 private theorem no_inFlight_of_no_init {h : History}
     (hni : ∀ x ∈ h, ∀ a tr, x.event? ≠ some (a, .initiate tr)) (p : Addr) :
@@ -1000,15 +1023,15 @@ private theorem filter_lt_succ {n : Nat} (P : Fin n → Prop) [DecidablePred P]
 
 private theorem execInv_paramInv (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
-    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg) :
+    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg) :
     Inv R cap hcap off back
-      (toProtocolState cap R ((LW n T cap hcap R off hr).initial σ₀))
+      (toProtocolState cap R ((LW n T cap hcap R off hr cp).initial σ₀))
       (toProtocolState cap R cfg) :=
   inv_reachable (toProtocolState_afterNotify hAN) (toProtocolState_rowLayout hRL)
     (toProtocolState_start hST) inv.protoReach
 
 private theorem coord_memH_le_stH {cfg : Config S4PC} {s d : Fin n}
-    (hc : CoordPCInv R hr s d cfg) :
+    (hc : CoordPCInv R hr cp s d cfg) :
     readNatCell (cfg.mem.cell (channelHead s.val d.val)) ≤
       (toProtocolState cap R cfg).head (s, d) := by
   rcases hc with ⟨hnone, _, _⟩ | ⟨ph, hpc, hph⟩
@@ -1033,7 +1056,7 @@ private theorem coord_memH_le_stH {cfg : Config S4PC} {s d : Fin n}
         omega
 
 private theorem coord_memST_le_stST {cfg : Config S4PC} {s d : Fin n}
-    (hc : CoordPCInv R hr s d cfg) :
+    (hc : CoordPCInv R hr cp s d cfg) :
     readNatCell (cfg.mem.cell (sharedTail s.val d.val)) ≤
       (toProtocolState cap R cfg).sharedTail (s, d) := by
   rcases hc with ⟨hnone, _, _⟩ | ⟨ph, hpc, hph⟩
@@ -1060,7 +1083,7 @@ private theorem coord_memST_le_stST {cfg : Config S4PC} {s d : Fin n}
 
 private theorem red_storeWH_tok_wh {cfg : Config S4PC} {s : Fin n} {t d : Nat} {sh : Nat → Int}
     (hpc : cfg.pc (redAgent s) = some (.ready (.red (.storeWH t d sh))) ∨
-      cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t d sh)).cursor)
+      cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t d sh) cp).cursor)
     (hlt : ∀ d' : Fin n, d'.val < d →
       readNatCell (cfg.mem.cell (warpHead s.val d'.val)) = nextHead (sh d'.val)) :
     (toProtocolState cap R cfg).tok s = t + 1 ∧
@@ -1086,7 +1109,7 @@ private theorem red_storeWH_tok_wh {cfg : Config S4PC} {s : Fin n} {t d : Nat} {
 
 private theorem red_memWH_le_pos (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
-    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     {s d : Fin n} (hlt : pos R s d ((toProtocolState cap R cfg).tok s) < count R s d) :
     readNatCell (cfg.mem.cell (warpHead s.val d.val)) ≤
       pos R s d ((toProtocolState cap R cfg).tok s) := by
@@ -1104,7 +1127,7 @@ private theorem red_memWH_le_pos (hAN : AfterNotifyS4 n T R σ₀)
     | storeWH t' d' sh' =>
       obtain ⟨ht', hd', hsh', hlt', hge'⟩ := hph
       have hpc' : cfg.pc (redAgent s) = some (.ready (.red (.storeWH t' d' sh'))) ∨
-          cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t' d' sh')).cursor :=
+          cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t' d' sh') cp).cursor :=
         hpc.imp id And.left
       obtain ⟨htok, hwh⟩ := red_storeWH_tok_wh (R := R) hpc' hlt'
       by_cases hdd : d.val < d'
@@ -1117,7 +1140,7 @@ private theorem red_memWH_le_pos (hAN : AfterNotifyS4 n T R σ₀)
 
 private theorem execInv_initial (hAN : AfterNotifyS4 n T R σ₀)
     (hST : StartS4 n σ₀) :
-    ExecInv n T cap hcap R off back hr σ₀ ((LW n T cap hcap R off hr).initial σ₀) where
+    ExecInv n T cap hcap R off back hr cp σ₀ ((LW n T cap hcap R off hr cp).initial σ₀) where
   protoReach := .refl
   pending_nil := rfl
   other_none a h := by simp [Launch.initial, LW, parametricCombineS4LaunchWith, h]
@@ -1206,16 +1229,16 @@ private theorem next_cursor_ne_ready (nx : Next S4PC) (pc : S4PC) :
 
 /-- `step.segment` always stutters `toProtocolState` and preserves `ExecInv`. -/
 private theorem execInv_segment {cfg : Config S4PC} {a : Agent} {pc : S4PC} {seg : Segment}
-    {mem : DistState} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    {mem : DistState} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (atPC : cfg.pc a = some (.ready pc))
-    (code : seg = ((LW n T cap hcap R off hr).program a).segment pc)
+    (code : seg = ((LW n T cap hcap R off hr cp).program a).segment pc)
     (success : seg.run cfg.mem = some mem) :
     let cfg' : Config S4PC := { cfg with
       mem := mem
       history := cfg.history ++ [.segment a (seg.reads cfg.mem) (seg.writes cfg.mem)]
-      pc := Function.update cfg.pc a ((((LW n T cap hcap R off hr).program a).next pc cfg.mem).cursor) }
+      pc := Function.update cfg.pc a ((((LW n T cap hcap R off hr cp).program a).next pc cfg.mem).cursor) }
     toProtocolState cap R cfg' = toProtocolState cap R cfg ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg' := by
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg' := by
   have hmemEq : mem = cfg.mem := by
     rw [code] at success
     simp [LW, parametricCombineS4LaunchWith, parametricCombineProgram, idleSegment] at success
@@ -1226,7 +1249,7 @@ private theorem execInv_segment {cfg : Config S4PC} {a : Agent} {pc : S4PC} {seg
     have hnone : parametricCombineStart n a = none := by
       cases hs : parametricCombineStart n a <;> simp_all
     rw [inv.other_none a hnone] at atPC; cases atPC
-  let cur' := (((LW n T cap hcap R off hr).program a).next pc cfg.mem).cursor
+  let cur' := (((LW n T cap hcap R off hr cp).program a).next pc cfg.mem).cursor
   let cfg' : Config S4PC := { cfg with
     history := cfg.history ++ [.segment a (seg.reads cfg.mem) (seg.writes cfg.mem)]
     pc := Function.update cfg.pc a cur' }
@@ -1341,7 +1364,7 @@ private theorem execInv_segment {cfg : Config S4PC} {a : Agent} {pc : S4PC} {seg
                 exact hlt' d hdlt
         · exact absurd (hpc.symm.trans atPC) (next_cursor_ne_ready _ _)
   change toProtocolState cap R cfg' = toProtocolState cap R cfg ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg'
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg'
   refine ⟨hstEq, { inv with
     protoReach := hstEq ▸ inv.protoReach
     other_none := fun b hb => by
@@ -1451,14 +1474,14 @@ private theorem fireGroup_singleton_inv {l : Launch S4PC} {prog : Agent} {m fina
 private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emission}
     {t : List Emission} {kcont : List (Option MemCell) → S4PC} {final : Machine}
     {values : List (Option MemCell)}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (atPC : cfg.pc (senderAgent s d) = some (.waiting h t kcont))
-    (hgroup : FireGroup (LW n T cap hcap R off hr) (senderAgent s d) cfg.toMachine (h :: t) final values) :
+    (hgroup : FireGroup (LW n T cap hcap R off hr cp) (senderAgent s d) cfg.toMachine (h :: t) final values) :
     let cfg' : Config S4PC := { final with
       pc := Function.update cfg.pc (senderAgent s d) (some (.ready (kcont values))) }
     (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
       Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg' := by
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg' := by
   rcases inv.sender s d with ⟨hnone, _⟩ | ⟨k, ph, hpc, hk, hph⟩
   · rw [atPC] at hnone; cases hnone
   · rcases hpc with hpc | ⟨hpc, hlt⟩
@@ -1496,7 +1519,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             · intro _ _ he; exact absurd he (sender_ne_red _ _ _)
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -1544,7 +1567,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
             · intro _ _ he; exact absurd he (sender_ne_red _ _ _)
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -1659,7 +1682,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
               exact redWarpHeadOfCursor_mem_eq (hput_ne _ (by simp [warpHead]))
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
             protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
@@ -1758,7 +1781,7 @@ private theorem execInv_fire_sender {cfg : Config S4PC} {s d : Fin n} {h : Emiss
               exact redWarpHeadOfCursor_mem_eq (hput_ne _ (by simp [warpHead]))
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
             protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
@@ -1813,14 +1836,14 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg : Config S4PC} {s d : Fin n} {h : Emission} {t : List Emission}
     {kcont : List (Option MemCell) → S4PC} {final : Machine} {values : List (Option MemCell)}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (atPC : cfg.pc (coordAgent s d) = some (.waiting h t kcont))
-    (hgroup : FireGroup (LW n T cap hcap R off hr) (coordAgent s d) cfg.toMachine (h :: t) final values) :
+    (hgroup : FireGroup (LW n T cap hcap R off hr cp) (coordAgent s d) cfg.toMachine (h :: t) final values) :
     let cfg' : Config S4PC := { final with
       pc := Function.update cfg.pc (coordAgent s d) (some (.ready (kcont values))) }
     (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
       Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg' := by
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg' := by
   have hpi := execInv_paramInv hAN hRL hST inv
   rcases inv.coord s d with ⟨hnone, _⟩ | ⟨ph, hpc, hph⟩
   · rw [atPC] at hnone; cases hnone
@@ -1883,7 +1906,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             fun ⟨s', d'⟩ => by simp [toProtocolState, cfg', Function.update_of_ne (coord_ne_red s d s').symm]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
             protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
@@ -1977,7 +2000,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
               rw [DistState.cell_putCell_ne _ hneP]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -2083,7 +2106,8 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
           have hstH_lt : (toProtocolState cap R cfg).head (s, d) < newTail := by
             simp [toProtocolState, atPC, coordHeadOfCursor, channelHead, warpHead]; exact hph.2.2.2
           let em : Emission := ⟨coordAgent s d,
-            .wait (.word (warpHead s.val d.val)) .ge newTail (.atomic .cta .acquire), .noValue⟩
+            .wait (.word (warpHead s.val d.val)) .ge newTail
+              (if cp then .plain else .atomic .cta .acquire), .noValue⟩
           let cfg' : Config S4PC := {
             mem := cfg.mem, history := cfg.history ++ [.issued (coordAgent s d) em],
             pending := cfg.pending,
@@ -2128,7 +2152,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
             fun ⟨s', d'⟩ => by simp [toProtocolState, cfg', Function.update_of_ne (coord_ne_red s d s').symm]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
             protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
@@ -2217,7 +2241,7 @@ private theorem execInv_fire_coord (hAN : AfterNotifyS4 n T R σ₀)
               rw [DistState.cell_putCell_ne _ hneP]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -2281,7 +2305,7 @@ private theorem red_read_step (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg : Config S4PC} {s : Fin n} {t : Fin T} {acc : ℝ} {sh : Nat → Int}
     {occ : Occurrence}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (htok : (toProtocolState cap R cfg).tok s = t.val)
     (hacc : (toProtocolState cap R cfg).acc s = none)
     (hwh : ∀ d' : Fin n, readNatCell (cfg.mem.cell (warpHead s.val d'.val)) =
@@ -2360,14 +2384,14 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg : Config S4PC} {s : Fin n} {h : Emission} {t : List Emission}
     {kcont : List (Option MemCell) → S4PC} {final : Machine} {values : List (Option MemCell)}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (atPC : cfg.pc (redAgent s) = some (.waiting h t kcont))
-    (hgroup : FireGroup (LW n T cap hcap R off hr) (redAgent s) cfg.toMachine (h :: t) final values) :
+    (hgroup : FireGroup (LW n T cap hcap R off hr cp) (redAgent s) cfg.toMachine (h :: t) final values) :
     let cfg' : Config S4PC := { final with
       pc := Function.update cfg.pc (redAgent s) (some (.ready (kcont values))) }
     (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
       Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg' := by
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg' := by
   have hpi := execInv_paramInv hAN hRL hST inv
   rcases inv.red s with ⟨hnone, _⟩ | ⟨ph, hpc, hph⟩
   · rw [atPC] at hnone; cases hnone
@@ -2429,7 +2453,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             simp only [List.head?_cons, Option.join_some]; rw [hpcGoal]
             change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-              ExecInv n T cap hcap R off back hr σ₀ cfg'
+              ExecInv n T cap hcap R off back hr cp σ₀ cfg'
             refine ⟨Or.inl hstEq, { inv with
               protoReach := hstEq ▸ inv.protoReach
               other_none := fun b hb => by
@@ -2491,7 +2515,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
               simp only [List.head?_cons, Option.join_some]; rw [hpcGoal]
               change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
                 Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-                ExecInv n T cap hcap R off back hr σ₀ cfg'
+                ExecInv n T cap hcap R off back hr cp σ₀ cfg'
               refine ⟨Or.inl hstEq, { inv with
                 protoReach := hstEq ▸ inv.protoReach
                 other_none := fun b hb => by
@@ -2548,7 +2572,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
                   simp [toProtocolState, cfg', Function.update_of_ne hne]
               change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
                 Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-                ExecInv n T cap hcap R off back hr σ₀ cfg'
+                ExecInv n T cap hcap R off back hr cp σ₀ cfg'
               refine ⟨Or.inr hStep, { inv with
                 protoReach := inv.protoReach.tail hStep
                 other_none := fun b hb => by
@@ -2606,7 +2630,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             · intro s' d' hc; obtain rfl := redAgent_inj hc; simp [atPC, redWarpHeadOfCursor]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -2660,7 +2684,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
                 (coord_memST_le_stST (cap := cap) (inv.coord s ⟨d, hd⟩))
               have h2 := hpi.shared (s, ⟨d, hd⟩); have h3 := hpi.tail (s, ⟨d, hd⟩); omega
             have hslot := congrFun (hpi.slots s ⟨d, hd⟩ (pos R s ⟨d, hd⟩ tok) hlo hhi) ()
-            have hrl := toProtocolState_rowLayout (cap := cap) (hcap := hcap) (hr := hr) (sym := true)
+            have hrl := toProtocolState_rowLayout (cap := cap) (hcap := hcap) (hr := hr) (sym := true) (cp := cp)
               hRL s ⟨tok, ht⟩ ⟨d, hd⟩ hdMem ()
             simpa [readRealCellOpt, toProtocolState, slot, heNat] using hslot.trans hrl
           let acc' := acc + readRealCellOpt (some (cfg.mem.cell (channelSlot cap s.val d (e.toNat % cap))))
@@ -2692,7 +2716,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             simp only [List.head?_cons, Option.join_some]; rw [hpcGoal]
             change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-              ExecInv n T cap hcap R off back hr σ₀ cfg'
+              ExecInv n T cap hcap R off back hr cp σ₀ cfg'
             refine ⟨Or.inl hstEq, { inv with
               protoReach := hstEq ▸ inv.protoReach
               other_none := fun b hb => by
@@ -2745,7 +2769,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
                 simp [toProtocolState, cfg', Function.update_of_ne hne]
             change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
               Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-              ExecInv n T cap hcap R off back hr σ₀ cfg'
+              ExecInv n T cap hcap R off back hr cp σ₀ cfg'
             refine ⟨Or.inr hStep, { inv with
               protoReach := inv.protoReach.tail hStep
               other_none := fun b hb => by
@@ -2855,7 +2879,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
             fun c => by simp [toProtocolState, cfg', hput_ne (channelTail c.1.val c.2.val) (by simp [channelTail])]
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inr hStep, { inv with
             protoReach := inv.protoReach.tail hStep
             other_none := fun b hb => by
@@ -2905,7 +2929,8 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
           let mem1 := cfg.mem.putCell pWH (.of .nat (nextHead (sh d)))
           let nextPC : S4PC :=
             if d + 1 < n then .red (.storeWH tok (d + 1) sh) else .red (.loadSH (tok + 1) 0 0 (fun _ => 0))
-          let em : Emission := ⟨redAgent s, .access .store pWH (.atomic .cta .release),
+          let em : Emission := ⟨redAgent s,
+            .access .store pWH (if cp then .plain else .atomic .cta .release),
             .store (.of .nat (nextHead (sh d)))⟩
           let cfg' : Config S4PC := {
             mem := mem1, history := cfg.history ++ [.issued (redAgent s) em],
@@ -2975,7 +3000,7 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
               rw [DistState.cell_putCell_ne _ hneP]; exact hlt' d' (by omega)
           change (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
             Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-            ExecInv n T cap hcap R off back hr σ₀ cfg'
+            ExecInv n T cap hcap R off back hr cp σ₀ cfg'
           refine ⟨Or.inl hstEq, { inv with
             protoReach := hstEq ▸ inv.protoReach
             other_none := fun b hb => by
@@ -3037,11 +3062,11 @@ private theorem execInv_fire_red (hAN : AfterNotifyS4 n T R σ₀)
 private theorem execInv_step (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg cfg' : Config S4PC} {c : Choice}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
-    (hstep : step (LW n T cap hcap R off hr) cfg c cfg') :
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
+    (hstep : step (LW n T cap hcap R off hr cp) cfg c cfg') :
     (toProtocolState cap R cfg' = toProtocolState cap R cfg ∨
       Parametric.Step R cap hcap off (toProtocolState cap R cfg) (toProtocolState cap R cfg')) ∧
-    ExecInv n T cap hcap R off back hr σ₀ cfg' := by
+    ExecInv n T cap hcap R off back hr cp σ₀ cfg' := by
   cases hstep with
   | segment atPC code _ _ success =>
     have ⟨heq, hinv'⟩ := execInv_segment inv atPC code success
@@ -3062,12 +3087,12 @@ private theorem execInv_step (hAN : AfterNotifyS4 n T R σ₀)
 private theorem execInv_run (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {sched : Schedule} {f : Config S4PC}
-    (hrun : Run (LW n T cap hcap R off hr) ((LW n T cap hcap R off hr).initial σ₀) sched f) :
-    ExecInv n T cap hcap R off back hr σ₀ f := by
+    (hrun : Run (LW n T cap hcap R off hr cp) ((LW n T cap hcap R off hr cp).initial σ₀) sched f) :
+    ExecInv n T cap hcap R off back hr cp σ₀ f := by
   have go : ∀ {c₁ c₂ : Config S4PC} {sc : Schedule},
-      ExecInv n T cap hcap R off back hr σ₀ c₁ →
-      Run (LW n T cap hcap R off hr) c₁ sc c₂ →
-      ExecInv n T cap hcap R off back hr σ₀ c₂ := by
+      ExecInv n T cap hcap R off back hr cp σ₀ c₁ →
+      Run (LW n T cap hcap R off hr cp) c₁ sc c₂ →
+      ExecInv n T cap hcap R off back hr cp σ₀ c₂ := by
     intro c₁ c₂ sc hc hr'
     induction hr' with
     | nil => exact hc
@@ -3126,8 +3151,8 @@ private theorem accessible_shared_same_cta {a : Agent} {c : Cta} (hcta : a.cta? 
   ⟨accessible_shared_iff.mpr hcta, trivial⟩
 
 private theorem execInv_noFault {cfg : Config S4PC}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg) :
-    ¬ Fault (LW n T cap hcap R off hr) cfg := by
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg) :
+    ¬ Fault (LW n T cap hcap R off hr cp) cfg := by
   have hnf := no_inFlight_of_no_init inv.no_init
   have hpend := inv.pending_nil
   rintro (⟨a, cur, atPC, hno, hbad⟩ | ⟨o, ho, _⟩)
@@ -3362,8 +3387,8 @@ private theorem finset_sum_lt_update {α : Type} [Fintype α] [DecidableEq α] (
 private theorem totalRem_step_lt (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg cfg' : Config S4PC} {c : Choice}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
-    (hstep : step (LW n T cap hcap R off hr) cfg c cfg') :
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
+    (hstep : step (LW n T cap hcap R off hr cp) cfg c cfg') :
     totalRem n T cap R cfg' < totalRem n T cap R cfg := by
   have hltSender : ∀ (s d : Fin n) (cur' : Option (Cursor S4PC)),
       cfg'.pc = Function.update cfg.pc (senderAgent s d) cur' →
@@ -3643,9 +3668,9 @@ private theorem totalRem_step_lt (hAN : AfterNotifyS4 n T R σ₀)
 /-- Progress: every incomplete reachable configuration has an enabled S4 step. -/
 private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
-    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     (hnot : ¬ Complete cfg) :
-    ∃ a cfg', step (LW n T cap hcap R off hr) cfg (.agent a) cfg' := by
+    ∃ a cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a) cfg' := by
   classical
   have hpi := execInv_paramInv hAN hRL hST inv
   have hnf := no_inFlight_of_no_init inv.no_init
@@ -3660,14 +3685,14 @@ private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
   have fireStep : ∀ (a : Agent) (em : Emission) (kcont : List (Option MemCell) → S4PC),
       cfg.pc a = some (.waiting em [] kcont) →
       em.actor = a → em.event.AccessibleBy (fun _ => true) a →
-      (∃ mem' v, Fire (LW n T cap hcap R off hr) cfg.toMachine em mem' cfg.pending v) →
-      ∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg' := by
+      (∃ mem' v, Fire (LW n T cap hcap R off hr cp) cfg.toMachine em mem' cfg.pending v) →
+      ∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg' := by
     intro a em kcont atPC hact hacc ⟨mem', v, hfire⟩
     exact ⟨a, _, step.fire atPC (fun x hx => by simp at hx; subst hx; rw [hact]; exact agent_within_self a)
       (.cons (hact ▸ hacc) (fun _ q _ _ => hnf q) (by simp [PendingFence, hpend]) hfire (.nil _))⟩
   -- Helper: fire any non-wait waiting agent.
   have checkSender : ∀ s d : Fin n,
-      (∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg') ∨
+      (∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg') ∨
       (cfg.pc (senderAgent s d) = none ∧ (toProtocolState cap R cfg).written (s, d) = count R s d ∧
         (toProtocolState cap R cfg).tail (s, d) = count R s d) ∨
       (∃ k < count R s d,
@@ -3693,14 +3718,14 @@ private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
           exact fireStep _ _ _ hpc rfl (fun _ _ _ hm => by simp [Event.accesses] at hm; rcases hm with ⟨_, rfl, _⟩; exact accessible_global_symm _ _ _ _)
             ⟨_, _, Fire.store _ _ _ _⟩
   have checkCoord : ∀ s d : Fin n,
-      (∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg') ∨
+      (∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg') ∨
       (cfg.pc (coordAgent s d) = none ∧ readNatCell (cfg.mem.cell (sharedTail s.val d.val)) = count R s d) ∨
       (∃ cur < count R s d,
-        cfg.pc (coordAgent s d) = (coordNext R hr s d (.waitTail cur)).cursor ∧
+        cfg.pc (coordAgent s d) = (coordNext R hr s d (.waitTail cur) cp).cursor ∧
         readNatCell (cfg.mem.cell (sharedTail s.val d.val)) = cur ∧
         readNatCell (cfg.mem.cell (channelHead s.val d.val)) = cur) ∨
       (∃ newTail, 0 < newTail ∧ newTail < count R s d ∧
-        cfg.pc (coordAgent s d) = (coordNext R hr s d (.waitWarpHead newTail)).cursor ∧
+        cfg.pc (coordAgent s d) = (coordNext R hr s d (.waitWarpHead newTail) cp).cursor ∧
         readNatCell (cfg.mem.cell (sharedTail s.val d.val)) = newTail) := by
     intro s d
     rcases inv.coord s d with ⟨hn, hst, _⟩ | ⟨ph, hpc, hph⟩
@@ -3720,10 +3745,10 @@ private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
           exact fireStep _ _ _ hpc rfl (fun _ _ _ hm => by simp [Event.accesses] at hm; rcases hm with ⟨_, rfl, _⟩; exact accessible_global_symm _ _ _ _)
             ⟨_, _, Fire.store _ _ _ _⟩
   have checkRed : ∀ s : Fin n,
-      (∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg') ∨
+      (∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg') ∨
       cfg.pc (redAgent s) = none ∨
       (∃ tok d acc sh e, ∃ ht : tok < T, ∃ hd : d < n,
-        cfg.pc (redAgent s) = (redNext n T cap s (.waitST tok d acc sh e)).cursor ∧
+        cfg.pc (redAgent s) = (redNext n T cap s (.waitST tok d acc sh e) cp).cursor ∧
         e = k27SendHead R s ⟨tok, ht⟩ ⟨d, hd⟩ ∧ 0 ≤ e ∧
         (∀ d' : Fin n, readNatCell (cfg.mem.cell (warpHead s.val d'.val)) =
           (toProtocolState cap R cfg).warpHead (s, d'))) := by
@@ -3804,7 +3829,7 @@ private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
   -- Otherwise all `redAgent s` are `none` (`tok s = T`), so all senders and coords are also `none`!
   push_neg at hRedWait
   have hAllSenderNone : ∀ s d : Fin n,
-      (∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg') ∨
+      (∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg') ∨
       cfg.pc (senderAgent s d) = none := by
     intro s d
     rcases checkSender s d with hstep | ⟨hn, _, _⟩ | ⟨k, hkLt, _, hwr, _⟩
@@ -3816,7 +3841,7 @@ private theorem execInv_progress (hAN : AfterNotifyS4 n T R σ₀)
       have h1 := hpi.consumed s d; rw [htokT] at h1
       have h2 := hpi.shared (s, d); have h3 := hpi.tail (s, d); unfold count at hkLt; omega
   have hAllCoordNone : ∀ s d : Fin n,
-      (∃ a' cfg', step (LW n T cap hcap R off hr) cfg (.agent a') cfg') ∨
+      (∃ a' cfg', step (LW n T cap hcap R off hr cp) cfg (.agent a') cfg') ∨
       cfg.pc (coordAgent s d) = none := by
     intro s d
     rcases checkCoord s d with hstep | ⟨hn, _⟩ | ⟨cur, hcurLt, hpcC, hstCur, _⟩ |
@@ -3868,11 +3893,11 @@ private theorem run_append {P : Type} {l : Launch P} {s t u : Config P} {xs ys :
 
 private theorem execInv_canCompleteFromEveryPrefix (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀) :
-    CanCompleteFromEveryPrefix (LW n T cap hcap R off hr) σ₀ := by
+    CanCompleteFromEveryPrefix (LW n T cap hcap R off hr cp) σ₀ := by
   have aux : ∀ (m : Nat) (sched : Schedule) (f : Config S4PC),
-      Run (LW n T cap hcap R off hr) ((LW n T cap hcap R off hr).initial σ₀) sched f →
+      Run (LW n T cap hcap R off hr cp) ((LW n T cap hcap R off hr cp).initial σ₀) sched f →
       totalRem n T cap R f ≤ m →
-      ∃ rest g, Run (LW n T cap hcap R off hr) f rest g ∧ Complete g := by
+      ∃ rest g, Run (LW n T cap hcap R off hr cp) f rest g ∧ Complete g := by
     intro m
     induction m with
     | zero =>
@@ -4391,7 +4416,7 @@ private theorem channelSlot_eq_inv {cap s1 d1 m1 s2 d2 m2 : Nat}
 
 private theorem redRCount_le_stST (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
-    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg) (s d : Fin n) :
+    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg) (s d : Fin n) :
     redRCount n T cap R s d (cfg.pc (redAgent s)) ≤ (toProtocolState cap R cfg).sharedTail (s, d) := by
   have hpi := execInv_paramInv hAN hRL hST inv
   have hcons := hpi.consumed s d
@@ -4516,7 +4541,7 @@ private theorem redRCount_le_stST (hAN : AfterNotifyS4 n T R σ₀)
         split_ifs <;> simpa using hcons
 
 private theorem redWHPos_le_redRCount {cfg : Config S4PC}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg) (s d : Fin n) :
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg) (s d : Fin n) :
     redWHPos n T R s d (cfg.pc (redAgent s)) ≤ redRCount n T cap R s d (cfg.pc (redAgent s)) := by
   rcases inv.red s with ⟨hnone, _⟩ | ⟨ph, hpc, hph⟩
   · simp [redWHPos, redRCount, redTokOfCursor, hnone]
@@ -4567,7 +4592,7 @@ private theorem redWHPos_le_redRCount {cfg : Config S4PC}
 
 private theorem red_memWH_eq_redWHPos (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
-    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr σ₀ cfg)
+    {cfg : Config S4PC} (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg)
     {s d : Fin n} (hlt : pos R s d ((toProtocolState cap R cfg).tok s) < count R s d) :
     readNatCell (cfg.mem.cell (warpHead s.val d.val)) = redWHPos n T R s d (cfg.pc (redAgent s)) := by
   have hpi := execInv_paramInv hAN hRL hST inv
@@ -4602,7 +4627,7 @@ private theorem red_memWH_eq_redWHPos (hAN : AfterNotifyS4 n T R σ₀)
     | storeWH t' d' sh' =>
       obtain ⟨ht', hd', hsh', hlt', hge'⟩ := hph
       have hpc' : cfg.pc (redAgent s) = some (.ready (.red (.storeWH t' d' sh'))) ∨
-          cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t' d' sh')).cursor :=
+          cfg.pc (redAgent s) = (redNext n T cap s (.storeWH t' d' sh') cp).cursor :=
         hpc.imp id And.left
       obtain ⟨htok, hwh⟩ := red_storeWH_tok_wh (R := R) hpc' hlt'
       have hwhDef : redWHPos n T R s d (cfg.pc (redAgent s)) =
@@ -4625,7 +4650,7 @@ private theorem red_memWH_eq_redWHPos (hAN : AfterNotifyS4 n T R σ₀)
 private theorem hbInv_step (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     {cfg cfg' : Config S4PC} {c : Choice}
-    (inv : ExecInv n T cap hcap R off back false σ₀ cfg)
+    (inv : ExecInv n T cap hcap R off back false false σ₀ cfg)
     (H : HBInv n T cap hcap R off cfg)
     (hstep : step (parametricCombineS4Launch n T cap hcap R off) cfg c cfg') :
     HBInv n T cap hcap R off cfg' := by
@@ -6516,7 +6541,7 @@ private theorem hbInv_run (hAN : AfterNotifyS4 n T R σ₀)
       ((parametricCombineS4Launch n T cap hcap R off).initial σ₀) sched f) :
     HBInv n T cap hcap R off f := by
   have aux : ∀ {s : Config S4PC} {cs : Schedule} {t : Config S4PC},
-      ExecInv n T cap hcap R off back false σ₀ s →
+      ExecInv n T cap hcap R off back false false σ₀ s →
       HBInv n T cap hcap R off s →
       Run (parametricCombineS4Launch n T cap hcap R off) s cs t →
       HBInv n T cap hcap R off t := by
@@ -6682,7 +6707,7 @@ private theorem no_hb_out_of_pred {l : Launch S4PC} {h : History} {p : Addr}
 private theorem next_emit_relaxed_cta {s₀ : Fin n} {a : Agent} {pc : S4PC} {σ : DistState}
     {h : Emission} {t : List Emission} {k : List (Option MemCell) → S4PC}
     (hcta : a.cta? = some (recvCta s₀.val))
-    (hnext : (parametricCombineProgram n T cap R off true a).next pc σ = .emitGroup h t k) :
+    (hnext : (parametricCombineProgram n T cap R off true false a).next pc σ = .emitGroup h t k) :
     ∀ c m, h.event.releaseOf? = some (c, m) →
       m = .plain ∨ m = .atomic .sys .relaxed ∨ ∃ o, m = .atomic .cta o := by
   unfold parametricCombineProgram at hnext
@@ -6755,14 +6780,14 @@ private def RelaxedHistInv (s₀ : Fin n) (cfg : Config S4PC) : Prop :=
           m = .plain ∨ m = .atomic .sys .relaxed ∨ ∃ o, m = .atomic .cta o))
 
 private theorem relaxedHistInv_run (s₀ : Fin n) {sched : Schedule} {f : Config S4PC}
-    (hrun : Run (LW n T cap hcap R off true) ((LW n T cap hcap R off true).initial σ₀) sched f) :
+    (hrun : Run (LW n T cap hcap R off true false) ((LW n T cap hcap R off true false).initial σ₀) sched f) :
     RelaxedHistInv s₀ f := by
-  have hinit : RelaxedHistInv s₀ ((LW n T cap hcap R off true).initial σ₀) := by
+  have hinit : RelaxedHistInv s₀ ((LW n T cap hcap R off true false).initial σ₀) := by
     refine ⟨fun a h t k hpc => ?_, rfl, fun x hx => by simp [Launch.initial] at hx⟩
     simp only [Launch.initial, LW, parametricCombineS4LaunchWith] at hpc
     cases hs : parametricCombineStart n a <;> simp [hs] at hpc
   have hstep : ∀ {c₁ c₂ : Config S4PC} {ch : Choice},
-      RelaxedHistInv s₀ c₁ → step (LW n T cap hcap R off true) c₁ ch c₂ → RelaxedHistInv s₀ c₂ := by
+      RelaxedHistInv s₀ c₁ → step (LW n T cap hcap R off true false) c₁ ch c₂ → RelaxedHistInv s₀ c₂ := by
     intro c₁ c₂ ch ⟨hw, hp, hh⟩ hs
     cases hs with
     | @segment a pc seg mem atPC _ _ _ _ =>
@@ -6770,7 +6795,7 @@ private theorem relaxedHistInv_run (s₀ : Fin n) {sched : Schedule} {f : Config
       · by_cases e : b = a
         · subst e
           simp only [Function.update_self, LW, parametricCombineS4LaunchWith] at hpc
-          cases hn : (parametricCombineProgram n T cap R off true b).next pc c₁.mem with
+          cases hn : (parametricCombineProgram n T cap R off true false b).next pc c₁.mem with
           | finish => simp [hn, Next.cursor] at hpc
           | emitGroup h0 t0 k0 =>
             simp only [hn, Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hpc
@@ -6803,7 +6828,7 @@ private theorem relaxedHistInv_run (s₀ : Fin n) {sched : Schedule} {f : Config
             exact ⟨hact, hnb, hni, hctaRel hcta⟩
     | deliver outstanding => simp [hp] at outstanding
   have go : ∀ {c₁ c₂ : Config S4PC} {cs : Schedule},
-      RelaxedHistInv s₀ c₁ → Run (LW n T cap hcap R off true) c₁ cs c₂ → RelaxedHistInv s₀ c₂ := by
+      RelaxedHistInv s₀ c₁ → Run (LW n T cap hcap R off true false) c₁ cs c₂ → RelaxedHistInv s₀ c₂ := by
     intro c₁ c₂ cs hc hr
     induction hr with
     | nil => exact hc
@@ -6811,7 +6836,7 @@ private theorem relaxedHistInv_run (s₀ : Fin n) {sched : Schedule} {f : Config
   exact go hinit hrun
 
 private theorem pos_tok_le_redRCount {cfg : Config S4PC}
-    (inv : ExecInv n T cap hcap R off back hr σ₀ cfg) (s d : Fin n) :
+    (inv : ExecInv n T cap hcap R off back hr cp σ₀ cfg) (s d : Fin n) :
     pos R s d ((toProtocolState cap R cfg).tok s) ≤ redRCount n T cap R s d (cfg.pc (redAgent s)) := by
   rcases inv.red s with ⟨hnone, _⟩ | ⟨ph, hpc, hph⟩
   · simp [toProtocolState, hnone, redTokOfCursor, redRCount]
@@ -6870,9 +6895,9 @@ private def ReuseWitnessInv (s₀ d₀ : Fin n) (cfg : Config S4PC) : Prop :=
 private theorem reuseWitnessInv_run (hAN : AfterNotifyS4 n T R σ₀)
     (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
     (s₀ d₀ : Fin n) (hreuse : cap < count R s₀ d₀) {sched : Schedule} {f : Config S4PC}
-    (hrun : Run (LW n T cap hcap R off true) ((LW n T cap hcap R off true).initial σ₀) sched f) :
+    (hrun : Run (LW n T cap hcap R off hr cp) ((LW n T cap hcap R off hr cp).initial σ₀) sched f) :
     ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ f := by
-  have hinit : ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ ((LW n T cap hcap R off true).initial σ₀) := by
+  have hinit : ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ ((LW n T cap hcap R off hr cp).initial σ₀) := by
     refine ⟨fun h => ?_, fun h => ?_⟩
     · by_cases hT : 0 < T
       · simp [Launch.initial, LW, parametricCombineS4LaunchWith, redRCount, hT, pos] at h
@@ -6880,9 +6905,9 @@ private theorem reuseWitnessInv_run (hAN : AfterNotifyS4 n T R σ₀)
         subst hT0; simp [Launch.initial, LW, parametricCombineS4LaunchWith, redRCount, pos] at h
     · simp [toProtocolState, Launch.initial, LW, parametricCombineS4LaunchWith, senderWrittenOfCursor] at h
   have hstep : ∀ {cfg cfg' : Config S4PC} {ch : Choice},
-      ExecInv n T cap hcap R off back true σ₀ cfg →
+      ExecInv n T cap hcap R off back hr cp σ₀ cfg →
       ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ cfg →
-      step (LW n T cap hcap R off true) cfg ch cfg' →
+      step (LW n T cap hcap R off hr cp) cfg ch cfg' →
       ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ cfg' := by
     intro cfg cfg' ch inv ⟨h1, h2⟩ hs
     have hpi := execInv_paramInv hAN hRL hST inv
@@ -6908,7 +6933,7 @@ private theorem reuseWitnessInv_run (hAN : AfterNotifyS4 n T R σ₀)
     | @segment a pc seg mem atPC code _ _ success =>
       have hseg := execInv_segment inv atPC code success
       have hrcEq : redRCount n T cap R s₀ d₀ (Function.update cfg.pc a
-          (((LW n T cap hcap R off true).program a).next pc cfg.mem).cursor (redAgent s₀)) =
+          (((LW n T cap hcap R off hr cp).program a).next pc cfg.mem).cursor (redAgent s₀)) =
           redRCount n T cap R s₀ d₀ (cfg.pc (redAgent s₀)) := by
         by_cases ha : redAgent s₀ = a
         · subst ha
@@ -7156,12 +7181,12 @@ private theorem reuseWitnessInv_run (hAN : AfterNotifyS4 n T R σ₀)
         · exact lift1 _ rfl (by simpa [Function.update_of_ne (fun h => hs (redAgent_inj h).symm)] using hpos)
     | deliver outstanding => simp [inv.pending_nil] at outstanding
   have go : ∀ {c₁ c₂ : Config S4PC} {cs : Schedule},
-      ExecInv n T cap hcap R off back true σ₀ c₁ →
+      ExecInv n T cap hcap R off back hr cp σ₀ c₁ →
       ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ c₁ →
-      Run (LW n T cap hcap R off true) c₁ cs c₂ →
+      Run (LW n T cap hcap R off hr cp) c₁ cs c₂ →
       ReuseWitnessInv (cap := cap) (R := R) s₀ d₀ c₂ := by
-    intro c₁ c₂ cs inv rw' hr
-    induction hr with
+    intro c₁ c₂ cs inv rw' hr'
+    induction hr' with
     | nil => exact rw'
     | cons st _ ih =>
       exact ih (execInv_step hAN hRL hST inv st).2 (hstep inv rw' st)
@@ -7179,7 +7204,7 @@ theorem parametricCombineS4_relaxedHead_not_drf (n T cap : Nat) (hcap : 0 < cap)
     ¬ DRF (parametricCombineS4LaunchWith n T cap hcap R off true true) σ₀ := by
   intro hdrf
   obtain ⟨sched, f, hrun, hfin⟩ :=
-    execInv_canCompleteFromEveryPrefix (hr := true) hAN hRL hST [] _ (.nil _)
+    execInv_canCompleteFromEveryPrefix (hr := true) (cp := false) hAN hRL hST [] _ (.nil _)
   have inv := execInv_run hAN hRL hST hrun
   have hrel := relaxedHistInv_run s₀ hrun
   have hrw := reuseWitnessInv_run hAN hRL hST s₀ d₀ hreuse hrun
@@ -7214,6 +7239,176 @@ theorem parametricCombineS4_relaxedHead_not_drf (n T cap : Nat) (hcap : 0 < cap)
   obtain ⟨b, hpb, hbcta⟩ := hno
   rw [hpy] at hpb; cases hpb
   simp [senderAgent, sendCta, recvCta, Agent.cta?] at hbcta
+
+private theorem next_emit_ctaPlain_red {s₀ : Fin n} {a : Agent} {pc : S4PC} {σ : DistState}
+    {h : Emission} {t : List Emission} {k : List (Option MemCell) → S4PC}
+    (hred : a = redAgent s₀)
+    (hnext : (parametricCombineProgram n T cap R off hr true a).next pc σ = .emitGroup h t k) :
+    ∀ c m, h.event.releaseOf? = some (c, m) → m = .plain := by
+  subst hred
+  unfold parametricCombineProgram at hnext
+  dsimp only [redAgent, recvCta] at hnext
+  cases pc with
+  | sender _ _ | coord _ => cases hnext
+  | red ph =>
+    simp only [s₀.isLt, ↓reduceDIte, redNext] at hnext
+    cases ph with
+    | loadSH t' d' acc' sh' =>
+      by_cases hlt : t' < T
+      · simp only [hlt, ↓reduceIte, Next.emitGroup.injEq] at hnext
+        obtain ⟨rfl, _, _⟩ := hnext; intro c m hm; simp [Event.releaseOf?, AccessKind.writes] at hm
+      · simp [hlt] at hnext
+    | waitST _ _ _ _ _ | loadSlot _ _ _ _ _ =>
+      simp only [Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, _, _⟩ := hnext; intro c m hm; simp [Event.releaseOf?, AccessKind.writes] at hm
+    | storeOut _ _ _ =>
+      simp only [Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, _, _⟩ := hnext; intro c m hm
+      simp only [Event.releaseOf?, AccessKind.writes, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hm
+      exact hm.2.symm
+    | storeWH _ _ _ =>
+      simp only [Next.emitGroup.injEq] at hnext
+      obtain ⟨rfl, _, _⟩ := hnext; intro c m hm
+      simp only [Event.releaseOf?, AccessKind.writes, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hm
+      exact hm.2.symm
+
+private def CtaPlainRedHistInv (s₀ : Fin n) (cfg : Config S4PC) : Prop :=
+  (∀ a h t k, cfg.pc a = some (.waiting h t k) →
+    t = [] ∧ h.actor = a ∧ h.event.bump? = none ∧ (∀ tr, h.event ≠ .initiate tr) ∧
+    (a = redAgent s₀ → ∀ c m, h.event.releaseOf? = some (c, m) → m = .plain)) ∧
+  cfg.pending = [] ∧
+  (∀ x ∈ cfg.history,
+    (∀ eb, x.event? = some eb → x.program? = some eb.1) ∧
+    (∀ b tr st, x ≠ .delivered b tr st) ∧
+    (∀ a, x.program? = some a → a = redAgent s₀ →
+      ∀ ea, x.event? = some ea →
+        ea.1 = a ∧ ea.2.bump? = none ∧ (∀ tr, ea.2 ≠ .initiate tr) ∧
+        ∀ c m, ea.2.releaseOf? = some (c, m) → m = .plain))
+
+private theorem ctaPlainRedHistInv_run (s₀ : Fin n) {sched : Schedule} {f : Config S4PC}
+    (hrun : Run (LW n T cap hcap R off hr true) ((LW n T cap hcap R off hr true).initial σ₀) sched f) :
+    CtaPlainRedHistInv s₀ f := by
+  have hinit : CtaPlainRedHistInv s₀ ((LW n T cap hcap R off hr true).initial σ₀) := by
+    refine ⟨fun a h t k hpc => ?_, rfl, fun x hx => by simp [Launch.initial] at hx⟩
+    simp only [Launch.initial, LW, parametricCombineS4LaunchWith] at hpc
+    cases hs : parametricCombineStart n a <;> simp [hs] at hpc
+  have hstep : ∀ {c₁ c₂ : Config S4PC} {ch : Choice},
+      CtaPlainRedHistInv s₀ c₁ → step (LW n T cap hcap R off hr true) c₁ ch c₂ → CtaPlainRedHistInv s₀ c₂ := by
+    intro c₁ c₂ ch ⟨hw, hp, hh⟩ hs
+    cases hs with
+    | @segment a pc seg mem atPC _ _ _ _ =>
+      refine ⟨fun b h t k hpc => ?_, hp, fun x hx => ?_⟩
+      · by_cases e : b = a
+        · subst e
+          simp only [Function.update_self, LW, parametricCombineS4LaunchWith] at hpc
+          cases hn : (parametricCombineProgram n T cap R off hr true b).next pc c₁.mem with
+          | finish => simp [hn, Next.cursor] at hpc
+          | emitGroup h0 t0 k0 =>
+            simp only [hn, Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hpc
+            obtain ⟨rfl, rfl, _⟩ := hpc
+            obtain ⟨rfl, hact, hnb, hni⟩ := next_emit_props hn
+            exact ⟨rfl, hact, hnb, hni, fun hred => next_emit_ctaPlain_red hred hn⟩
+        · exact hw b h t k (by simpa [Function.update_of_ne e] using hpc)
+      · rcases List.mem_append.mp hx with hx | hx
+        · exact hh x hx
+        · simp only [List.mem_singleton] at hx; subst hx
+          exact ⟨fun eb he => by simp [Occurrence.event?] at he,
+                 (fun _ _ _ h => by cases h),
+                 fun _ _ _ _ he => by simp [Occurrence.event?] at he⟩
+    | @fire a h t k _ _ atPC _ hgroup =>
+      obtain ⟨rfl, hact, hnb, hni, hredRel⟩ := hw a h t k atPC
+      obtain ⟨mem', pend', v, hfire, rfl, rfl⟩ := fireGroup_singleton_inv hgroup
+      refine ⟨fun b h' t' k' hpc => ?_, ?_, fun x hx => ?_⟩
+      · by_cases e : b = a
+        · subst e; simp at hpc
+        · exact hw b h' t' k' (by simpa [Function.update_of_ne e] using hpc)
+      · cases hfire <;> first | exact hp | exact absurd rfl (hni _)
+      · rcases List.mem_append.mp hx with hx | hx
+        · exact hh x hx
+        · simp only [List.mem_singleton] at hx; subst hx
+          refine ⟨fun eb he => ?_, (fun _ _ _ hc => by cases hc), fun b hb hred ea he => ?_⟩
+          · simp only [Occurrence.event?, Option.some.injEq] at he
+            subst he; simp [Occurrence.program?, hact]
+          · simp only [Occurrence.program?, Option.some.injEq] at hb; subst hb
+            simp only [Occurrence.event?, Option.some.injEq] at he; subst he
+            exact ⟨hact, hnb, hni, hredRel hred⟩
+    | deliver outstanding => simp [hp] at outstanding
+  have go : ∀ {c₁ c₂ : Config S4PC} {cs : Schedule},
+      CtaPlainRedHistInv s₀ c₁ → Run (LW n T cap hcap R off hr true) c₁ cs c₂ → CtaPlainRedHistInv s₀ c₂ := by
+    intro c₁ c₂ cs hc hr'
+    induction hr' with
+    | nil => exact hc
+    | cons st _ ih => exact ih (hstep hc st)
+  exact go hinit hrun
+
+private theorem parametricCombineS4_ctaSharedPlain_anyHead_not_drf (hr : Bool)
+    (n T cap : Nat) (hcap : 0 < cap) (R : MoERouting n T) (off : Fin n → Fin n → Nat)
+    (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
+    (hAN : AfterNotifyS4 n T R σ₀) (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
+    (s₀ d₀ : Fin n) (hreuse : cap < count R s₀ d₀) :
+    ¬ DRF (parametricCombineS4LaunchWith n T cap hcap R off hr true true) σ₀ := by
+  intro hdrf
+  obtain ⟨sched, f, hrun, hfin⟩ :=
+    execInv_canCompleteFromEveryPrefix (hr := hr) (cp := true) hAN hRL hST [] _ (.nil _)
+  have inv := execInv_run hAN hRL hST hrun
+  have hred := ctaPlainRedHistInv_run s₀ hrun
+  have hrw := reuseWitnessInv_run hAN hRL hST s₀ d₀ hreuse hrun
+  have hwrC : (toProtocolState cap R f).written (s₀, d₀) = count R s₀ d₀ := by
+    rcases inv.sender s₀ d₀ with ⟨_, hw, _⟩ | ⟨_, phS, hpc, _, _⟩
+    · exact hw
+    · rcases hpc with hpc | ⟨hpc, hlt⟩
+      · rw [hfin.1 (senderAgent s₀ d₀)] at hpc; cases hpc
+      · rw [hfin.1 (senderAgent s₀ d₀)] at hpc
+        unfold senderNext at hpc; simp only [hlt, ↓reduceIte] at hpc
+        cases phS <;> simp [Next.cursor] at hpc
+  obtain ⟨i, j, hij, xi, xj, hix, hjy, hpx, hax, hpy, hay⟩ := hrw.2 (by rw [hwrC]; exact hreuse)
+  apply hdrf sched f hrun
+  refine ⟨i, j, xi, xj, channelSlot cap s₀.val d₀.val 0, .load, .store, .plain, .plain,
+    hij, hix, hjy, hax, hay, Or.inr rfl, by simp [Mode.AtomicFor], ?_⟩
+  intro hHB
+  have hno := no_hb_out_of_pred (P := fun a => a = redAgent s₀)
+    (fun y hy eb he => (hred.2.2 y hy).1 eb he)
+    (fun x hx a hpa hredEq =>
+      ⟨fun ea he => by
+        obtain ⟨h1, h2, h3, h4⟩ := (hred.2.2 x hx).2.2 a hpa hredEq ea he
+        refine ⟨h1, h2, h3, fun c m m' eb hrel' hpairs => ?_⟩
+        have hmPlain : m = .plain := h4 c m hrel'
+        subst hmPlain
+        cases m' <;> simp [Mode.Pairs] at hpairs,
+       (hred.2.2 x hx).2.1⟩)
+    hix hpx rfl hjy hHB
+  obtain ⟨b, hpb, hbred⟩ := hno
+  rw [hpy] at hpb; cases hpb
+  exact sender_ne_red s₀ d₀ s₀ hbred
+
+/-- Parametric single-change G3 memory-mode negative control: changing ONLY `DC:262`'s
+`warp_channel_head_idx` wait and `DC:343–345`'s `warp_channel_head_idx` store from
+`.atomic .cta .acquire`/`.release` to `.plain` (`ctaSharedPlain := true`, keeping
+`headStoreRelaxed := false` and `symmOn := true`) breaks `DRF` for every
+`n, T, cap ≥ 1, R, off, back, σ₀` having any channel `(s₀, d₀)` with ring reuse
+(`cap < count R s₀ d₀`). -/
+theorem parametricCombineS4_ctaSharedPlain_not_drf (n T cap : Nat) (hcap : 0 < cap)
+    (R : MoERouting n T) (off : Fin n → Fin n → Nat)
+    (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
+    (hAN : AfterNotifyS4 n T R σ₀) (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
+    (s₀ d₀ : Fin n) (hreuse : cap < count R s₀ d₀) :
+    ¬ DRF (parametricCombineS4LaunchWith n T cap hcap R off false true true) σ₀ :=
+  parametricCombineS4_ctaSharedPlain_anyHead_not_drf false n T cap hcap R off back σ₀
+    hAN hRL hST s₀ d₀ hreuse
+
+/-- Parametric Option (B) K28 two-flag race theorem: setting BOTH `headStoreRelaxed := true`
+(G2(a) `DC:265` `.atomic .sys .relaxed`) AND `ctaSharedPlain := true` (G3 `DC:262`/`DC:343–345`
+`.plain`, with `symmOn := true`) breaks `DRF` for every `n, T, cap ≥ 1, R, off, back, σ₀`
+having any channel `(s₀, d₀)` with ring reuse (`cap < count R s₀ d₀`). Per waiting item 31,
+K28's two memory-mode findings count as 1 candidate of class `"undocumented reliance (E-CU2, E-CU3)"`. -/
+theorem parametricCombineS4_twoFlag_not_drf (n T cap : Nat) (hcap : 0 < cap)
+    (R : MoERouting n T) (off : Fin n → Fin n → Nat)
+    (back : Fin n → RankTensor n (Fin T × Unit)) (σ₀ : DistState)
+    (hAN : AfterNotifyS4 n T R σ₀) (hRL : RowLayoutS4 n T R off back σ₀) (hST : StartS4 n σ₀)
+    (s₀ d₀ : Fin n) (hreuse : cap < count R s₀ d₀) :
+    ¬ DRF (parametricCombineS4LaunchWith n T cap hcap R off true true true) σ₀ :=
+  parametricCombineS4_ctaSharedPlain_anyHead_not_drf true n T cap hcap R off back σ₀
+    hAN hRL hST s₀ d₀ hreuse
 
 /-- Parametric single-change symmetric-heap negative control: setting `symmOn := false` causes a
 1-step `Fault` (and hence `¬ Safe`) for every `n, T, cap ≥ 1, R, off, σ₀` having any cross-rank
@@ -7422,6 +7617,54 @@ theorem witness_3rank_cap1 (back : Fin 3 → RankTensor 3 (Fin 2 × Unit)) :
     parametricCombineS4_relaxedHead_not_drf 3 2 1 (by decide) R off back σ₀ hAN hRL hST 0 2 (by omega),
     (parametricCombineS4_nonSymm_fault 3 2 1 (by decide) R off σ₀ 0 2 (by decide) (by omega)).2⟩
 
+/-- Zero-binder concrete non-vacuity instance of the Option (B) K28 two-flag race theorem for
+**2 ranks, 2 tokens, `cap = 1`** (`headStoreRelaxed := true`, `symmOn := true`,
+`ctaSharedPlain := true`), derived directly from `parametricCombineS4_twoFlag_not_drf`. -/
+theorem witness_2rank_cap1_twoFlag_not_drf :
+    let R := allToAllRouting 2 2
+    let back : Fin 2 → RankTensor 2 (Fin 2 × Unit) :=
+      fun s d idx => ((s.val * 4 + d.val * 2 + idx.1.val + 1 : Nat) : ℝ)
+    ∃ (off : Fin 2 → Fin 2 → Nat) (σ₀ : DistState),
+      AfterNotifyS4 2 2 R σ₀ ∧ RowLayoutS4 2 2 R off back σ₀ ∧ StartS4 2 σ₀ ∧
+      ¬ DRF (parametricCombineS4LaunchWith 2 2 1 (by decide) R off true true true) σ₀ := by
+  intro R back
+  obtain ⟨off, σ₀, hAN, hRL, hST⟩ := s4_premises_satisfiable 2 2 1 R back
+  have hcnt : count R 0 1 = 2 := count_allToAll 2 2 0 1
+  exact ⟨off, σ₀, hAN, hRL, hST,
+    parametricCombineS4_twoFlag_not_drf 2 2 1 (by decide) R off back σ₀ hAN hRL hST 0 1 (by omega)⟩
+
+/-- Zero-binder concrete non-vacuity instance of the Option (B) K28 two-flag race theorem for
+**3 ranks, 2 tokens, `cap = 1`** (`headStoreRelaxed := true`, `symmOn := true`,
+`ctaSharedPlain := true`), derived directly from `parametricCombineS4_twoFlag_not_drf`. -/
+theorem witness_3rank_cap1_twoFlag_not_drf :
+    let R := allToAllRouting 3 2
+    let back : Fin 3 → RankTensor 3 (Fin 2 × Unit) :=
+      fun s d idx => ((s.val * 6 + d.val * 2 + idx.1.val + 1 : Nat) : ℝ)
+    ∃ (off : Fin 3 → Fin 3 → Nat) (σ₀ : DistState),
+      AfterNotifyS4 3 2 R σ₀ ∧ RowLayoutS4 3 2 R off back σ₀ ∧ StartS4 3 σ₀ ∧
+      ¬ DRF (parametricCombineS4LaunchWith 3 2 1 (by decide) R off true true true) σ₀ := by
+  intro R back
+  obtain ⟨off, σ₀, hAN, hRL, hST⟩ := s4_premises_satisfiable 3 2 1 R back
+  have hcnt : count R 0 2 = 2 := count_allToAll 3 2 0 2
+  exact ⟨off, σ₀, hAN, hRL, hST,
+    parametricCombineS4_twoFlag_not_drf 3 2 1 (by decide) R off back σ₀ hAN hRL hST 0 2 (by omega)⟩
+
+/-- Zero-binder concrete non-vacuity instance of the single-change G3 memory-mode control for
+**2 ranks, 2 tokens, `cap = 1`** (`headStoreRelaxed := false`, `symmOn := true`,
+`ctaSharedPlain := true`), derived directly from `parametricCombineS4_ctaSharedPlain_not_drf`. -/
+theorem witness_2rank_cap1_ctaSharedPlain_not_drf :
+    let R := allToAllRouting 2 2
+    let back : Fin 2 → RankTensor 2 (Fin 2 × Unit) :=
+      fun s d idx => ((s.val * 4 + d.val * 2 + idx.1.val + 1 : Nat) : ℝ)
+    ∃ (off : Fin 2 → Fin 2 → Nat) (σ₀ : DistState),
+      AfterNotifyS4 2 2 R σ₀ ∧ RowLayoutS4 2 2 R off back σ₀ ∧ StartS4 2 σ₀ ∧
+      ¬ DRF (parametricCombineS4LaunchWith 2 2 1 (by decide) R off false true true) σ₀ := by
+  intro R back
+  obtain ⟨off, σ₀, hAN, hRL, hST⟩ := s4_premises_satisfiable 2 2 1 R back
+  have hcnt : count R 0 1 = 2 := count_allToAll 2 2 0 1
+  exact ⟨off, σ₀, hAN, hRL, hST,
+    parametricCombineS4_ctaSharedPlain_not_drf 2 2 1 (by decide) R off back σ₀ hAN hRL hST 0 1 (by omega)⟩
+
 /-! ## Section 9: Statement & Trust-Assumption Audits -/
 
 #axiomsClean parametricCombineS4_soundLaunchWith
@@ -7439,10 +7682,15 @@ theorem witness_3rank_cap1 (back : Fin 3 → RankTensor 3 (Fin 2 × Unit)) :
 #axiomsClean parametricCombineS4_completes
 #axiomsClean parametricCombineS4_implementsAll
 #axiomsClean parametricCombineS4_relaxedHead_not_drf
+#axiomsClean parametricCombineS4_ctaSharedPlain_not_drf
+#axiomsClean parametricCombineS4_twoFlag_not_drf
 #axiomsClean parametricCombineS4_nonSymm_fault
 #axiomsClean s4_premises_satisfiable
 #axiomsClean witness_2rank_cap1
 #axiomsClean witness_3rank_cap1
+#axiomsClean witness_2rank_cap1_twoFlag_not_drf
+#axiomsClean witness_3rank_cap1_twoFlag_not_drf
+#axiomsClean witness_2rank_cap1_ctaSharedPlain_not_drf
 
 /--
 info: Trust assumptions used by parametricCombineS4_soundLaunchWith:
@@ -7535,6 +7783,18 @@ info: Trust assumptions used by parametricCombineS4_relaxedHead_not_drf:
 #guard_msgs in #print_trust_assumptions parametricCombineS4_relaxedHead_not_drf
 
 /--
+info: Trust assumptions used by parametricCombineS4_ctaSharedPlain_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCombineS4_ctaSharedPlain_not_drf
+
+/--
+info: Trust assumptions used by parametricCombineS4_twoFlag_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions parametricCombineS4_twoFlag_not_drf
+
+/--
 info: Trust assumptions used by parametricCombineS4_nonSymm_fault:
   none
 -/
@@ -7557,5 +7817,23 @@ info: Trust assumptions used by witness_3rank_cap1:
   none
 -/
 #guard_msgs in #print_trust_assumptions witness_3rank_cap1
+
+/--
+info: Trust assumptions used by witness_2rank_cap1_twoFlag_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_2rank_cap1_twoFlag_not_drf
+
+/--
+info: Trust assumptions used by witness_3rank_cap1_twoFlag_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_3rank_cap1_twoFlag_not_drf
+
+/--
+info: Trust assumptions used by witness_2rank_cap1_ctaSharedPlain_not_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_2rank_cap1_ctaSharedPlain_not_drf
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
