@@ -1,0 +1,136 @@
+{
+  "distinct": {
+    "rank0/symm_buf": {
+      "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1": 5
+    },
+    "rank0/symm_flag": {
+      "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a": 5
+    },
+    "rank0/topology": {
+      "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb": 5
+    },
+    "rank1/symm_buf": {
+      "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1": 5
+    },
+    "rank1/symm_flag": {
+      "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572": 5
+    },
+    "rank1/topology": {
+      "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010": 5
+    }
+  },
+  "inputs": {
+    "local_segments": {
+      "expected_sha256": "e7876199a83380440b978834b6b228378476743b7ab7c3596eca960eea0e3522",
+      "match": true,
+      "sha256": "e7876199a83380440b978834b6b228378476743b7ab7c3596eca960eea0e3522"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank0/symm_flag": "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank1/symm_flag": "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 14.494
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank0/symm_flag": "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank1/symm_flag": "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 16.245
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank0/symm_flag": "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank1/symm_flag": "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 13.09
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank0/symm_flag": "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank1/symm_flag": "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 12.59
+    },
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank0/symm_flag": "08605153b2372e037ad9cb375d05684e5437734ecf64cf47a2760bde25e8187a",
+        "rank0/topology": "ffd09f0e832794be032f06220b4a64a6aca0ba5a7e4be643e8b670a898fd99eb",
+        "rank1/symm_buf": "3bbae87d496788b3c47d803ccd28aca85e209804a06a5d988da2275b033c39f1",
+        "rank1/symm_flag": "2890fefceee7688faf9dc1160525a9a42b8e5e0cc29749b4249284dea7926572",
+        "rank1/topology": "6ef1f916060ec5d2bb6f75cf7d3dfd453b9256b7e0f2ff87cd1201b1b4c22010"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 16.146
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 72.565
+}

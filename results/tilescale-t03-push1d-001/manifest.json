@@ -1,0 +1,16 @@
+{
+  "batch_id": "tilescale-t03-push1d-001",
+  "env_mismatch": [],
+  "finished": "2026-12-23T23:02:02Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "f0c39912647ed67ed9697dc615e767de65de133c",
+  "started": "2026-12-23T22:57:14Z",
+  "tests": {
+    "all_gather_push_1d/exact_512b": "ok",
+    "all_gather_push_1d/exact_64b": "ok",
+    "all_gather_push_1d/negative_flipped_payload": "ok",
+    "all_gather_push_1d/xfe_t03_fixed_one_node": "ok"
+  }
+}
