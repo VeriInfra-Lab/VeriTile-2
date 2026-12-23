@@ -533,6 +533,11 @@ theorem execStmts_ok_cons (ctx : Exec.Context) (f g : Expr.Frame) (x : Statement
     Exec.execStmts ctx f (x :: xs) = Exec.execStmts ctx g xs := by
   rw [Exec.execStmts_cons, h]; rfl
 
+theorem execStmts_ok_append (ctx : Exec.Context) (f g : Expr.Frame) (xs ys : List Statement)
+    (h : Exec.execStmts ctx f xs = .ok g) :
+    Exec.execStmts ctx f (xs ++ ys) = Exec.execStmts ctx g ys := by
+  rw [execStmts_append, h]; rfl
+
 private theorem loopForm_loopN (idx : Lean.Name) (n : Nat) (code : List Statement) :
     (loopN idx n code).loopForm = .ok ⟨.serial, [⟨idx, .integer 0, .integer n, .integer 1⟩], code⟩ := by
   with_unfolding_all rfl
@@ -583,9 +588,12 @@ theorem loop_inv (ctx : Exec.Context) (f : Expr.Frame) (idx : Lean.Name) (n : Na
 /-- Local address of allocation `n` at element `o` for thread 0 of CTA `b` on rank 0. -/
 def laddr (b : Nat) (n : Lean.Name) (o : Nat := 0) : Addr := ⟨.local ⟨0, [b]⟩ 0, ⟨n.toString⟩, o⟩
 
+/-- The executor context of CTA `b` with local allocations `allocs`. -/
+abbrev ctxL (R : RoundingModel) (b : Nat) (allocs : List Allocation) : Exec.Context :=
+  ⟨.tileLang, R, Ops.supportConservative, allocs, ⟨0, [b]⟩, fun n => n.toString⟩
+
 /-- The executor context of CTA `b`. -/
-abbrev ctxM (R : RoundingModel) (b N S : Nat) : Exec.Context :=
-  ⟨.tileLang, R, Ops.supportConservative, matrixAllocs N S, ⟨0, [b]⟩, fun n => n.toString⟩
+abbrev ctxM (R : RoundingModel) (b N S : Nat) : Exec.Context := ctxL R b (matrixAllocs N S)
 
 theorem mapM_ints (dims : List Nat) (g : Value → Except String Nat)
     (hg : ∀ n, g (.integer n) = .ok n) : (dims.map Value.integer).mapM g = .ok dims := by
@@ -593,12 +601,12 @@ theorem mapM_ints (dims : List Nat) (g : Value → Except String Nat)
   | nil => rfl
   | cons d ds ih => simp [List.mapM_cons, hg, ih, pure, Except.pure, bind, Except.bind]
 
-theorem alloc_step (R : RoundingModel) (b N S : Nat) (f : Expr.Frame) (n : Lean.Name)
+theorem alloc_step (R : RoundingModel) (b : Nat) (allocs : List Allocation) (f : Expr.Frame) (n : Lean.Name)
     (dims : List Nat) (axes : List Expr.Axis)
-    (hfind : (matrixAllocs N S).find? (·.name == n) =
+    (hfind : allocs.find? (·.name == n) =
       some ⟨n, .local (.list (dims.map Value.integer)) (.ident `T.float32)⟩)
     (hax : Expr.denseAxes dims = axes) :
-    Exec.execStmt (ctxM R b N S) f (allocN n dims) =
+    Exec.execStmt (ctxL R b allocs) f (allocN n dims) =
       .ok { f with names := (n, .region ⟨laddr b n, axes, .fp32, Bool.false⟩) :: f.names,
                    fixed := n :: f.fixed } := by
   unfold allocN alloc
@@ -761,70 +769,156 @@ def fA (R : RoundingModel) (M S N D b : Nat) (σ : DistState) : Expr.Frame :=
       (`b, .integer b) :: matrixTensors M S N D,
     [`PAcc, `PV, `PU, `PZ, `Res, `Branch, `Post, `Tau, `Consts, `Out, `b], some (.real R)⟩
 
-theorem phase_init (R : RoundingModel) (M S N D b : Nat) (s σ : DistState) (τ : ℝ)
-    (post : Nat → Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31) (hg : Glob s σ)
-    (hpost : ∀ i < N, ∀ j < S, s.cell (addr `Post (i * S + j)) = .of .fp32 (some (post i j)))
+/-! ## One normalization on any frame
+
+`Pattern.normalize` of an `N × S` input `ib` into the local buffers `zb ub vb ab`. The
+lemmas hold in any context and in any frame that binds these names. The Depth matrix
+endpoint runs one normalization, and the Width matrix endpoint runs two. -/
+
+theorem lookup_bindIdx (f : Expr.Frame) (idx n : Lean.Name) (k : Nat) (h : (n == idx) = Bool.false) :
+    (bindIdx f idx k).names.lookup n = f.names.lookup n := by
+  simp [bindIdx, List.lookup, h]
+
+theorem fixed_bindIdx {f : Expr.Frame} {x y : Lean.Name} (σ : DistState) (k : Nat) (hxy : x ≠ y)
+    (h : x ∉ f.fixed) : x ∉ (bindIdx { f with memory := σ } y k).fixed := by
+  simp only [bindIdx, List.mem_cons, not_or]; exact ⟨hxy, h⟩
+
+/-- The buffers and the input avoid the loop indices, and the buffers have distinct region labels. -/
+structure NormNames (zb ub vb ab ib : Lean.Name) : Prop where
+  avoid : ∀ n ∈ [zb, ub, vb, ab, ib, `Tau, `Consts], ∀ x ∈ [`i, `j, `step], (n == x) = Bool.false
+  zu : zb.toString ≠ ub.toString
+  zv : zb.toString ≠ vb.toString
+  za : zb.toString ≠ ab.toString
+  uv : ub.toString ≠ vb.toString
+  ua : ub.toString ≠ ab.toString
+  va : vb.toString ≠ ab.toString
+
+/-- The bindings a normalization reads: four local buffers, the input, `Tau` and `Consts`. -/
+structure NormFrame (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name) (f : Expr.Frame) :
+    Prop where
+  floats : f.floats = some (.real R)
+  lz : f.names.lookup zb = some (.region ⟨laddr b zb, [⟨N, S⟩, ⟨S, 1⟩], .fp32, Bool.false⟩)
+  lu : f.names.lookup ub = some (.region ⟨laddr b ub, [⟨N, 1⟩], .fp32, Bool.false⟩)
+  lv : f.names.lookup vb = some (.region ⟨laddr b vb, [⟨S, 1⟩], .fp32, Bool.false⟩)
+  la : f.names.lookup ab = some (.region ⟨laddr b ab, [⟨1, 1⟩], .fp32, Bool.false⟩)
+  li : f.names.lookup ib = some (.region ⟨addr ib, [⟨N, S⟩, ⟨S, 1⟩], .fp32, Bool.false⟩)
+  lt : f.names.lookup `Tau = some (.region ⟨addr `Tau, [⟨1, 1⟩], .fp32, Bool.false⟩)
+  lc : f.names.lookup `Consts = some (.region ⟨addr `Consts, [⟨2, 1⟩], .fp32, Bool.false⟩)
+
+theorem NormFrame.bind {R : RoundingModel} {b N S : Nat} {zb ub vb ab ib : Lean.Name} {f : Expr.Frame}
+    (h : NormFrame R b N S zb ub vb ab ib f) (nm : NormNames zb ub vb ab ib) {x : Lean.Name}
+    (hx : x ∈ [`i, `j, `step]) (σ : DistState) (k : Nat) :
+    NormFrame R b N S zb ub vb ab ib (bindIdx { f with memory := σ } x k) :=
+  have av := fun n (hn : n ∈ [zb, ub, vb, ab, ib, `Tau, `Consts]) =>
+    lookup_bindIdx { f with memory := σ } x n k (nm.avoid n hn x hx)
+  ⟨h.floats, (av zb (by simp)).trans h.lz, (av ub (by simp)).trans h.lu, (av vb (by simp)).trans h.lv,
+    (av ab (by simp)).trans h.la, (av ib (by simp)).trans h.li, (av `Tau (by simp)).trans h.lt,
+    (av `Consts (by simp)).trans h.lc⟩
+
+open private floats from VeriTile.TileLang.DSL.Expr in
+theorem eval_dec_1_0 (f : Expr.Frame) (R : RoundingModel) (hfl : f.floats = some (.real R)) :
+    Expr.eval f (.decimal "1.0") = .ok (.float .real (some 1)) := by
+  rw [Expr.eval]; simp only [floats, hfl, bind, pure, Except.bind, Except.pure]
+  change Except.ok (Expr.Scalar.float .real (some (OfScientific.ofScientific 10 Bool.true 1 : ℝ))) = _
+  norm_num
+
+theorem eval_real_div_fp32 (f : Expr.Frame) (R : RoundingModel)
+    (hfl : f.floats = some (.real R)) (x y : Value) (a b : ℝ)
+    (hx : Expr.eval f x = .ok (.float .real (some a)))
+    (hy : Expr.eval f y = .ok (.float .fp32 (some b))) :
+    Expr.eval f (.binary .div x y) = .ok (.float .fp32 (some (a / b))) := by
+  rw [Expr.eval, hx, hy, hfl]; · with_unfolding_all rfl
+  all_goals intro h; cases h
+
+/-- Both forms of the scaling, `x / Tau[0]` and `x * (1.0 / Tau[0])`, give `x / τ` over the reals. -/
+theorem eval_scaled (f : Expr.Frame) (R : RoundingModel) (hfl : f.floats = some (.real R))
+    (recip : Bool) (X : Value) (xv τ : ℝ) (hX : Expr.eval f X = .ok (.float .fp32 (some xv)))
+    (hT : Expr.eval f Pattern.tau = .ok (.float .fp32 (some τ))) :
+    Expr.eval f (scaled recip X) = .ok (.float .fp32 (some (xv / τ))) := by
+  cases recip
+  · exact eval_fp32_div f R hfl _ _ _ _ hX hT
+  · rw [show xv / τ = xv * (1 / τ) from (mul_one_div xv τ).symm]
+    exact eval_fp32_mul f R hfl _ _ _ _ hX
+      (eval_real_div_fp32 f R hfl _ _ _ _ (eval_dec_1_0 f R hfl) hT)
+
+/-- `G` survives every write to one of the buffers `bufs`. -/
+def Keeps (G : DistState → Prop) (b : Nat) (bufs : List Lean.Name) : Prop :=
+  ∀ σ n o c, n ∈ bufs → G σ → G (σ.putCell (laddr b n o) c)
+
+def initLoop (zb ub ib : Lean.Name) (N S : Nat) (recip : Bool) : Statement :=
+  loopN `i N [put ub [.ident `i] (.decimal "0.0"),
+    loopN `j S [put zb [.ident `i, .ident `j] (scaled recip (loadAt ib [.ident `i, .ident `j]))]]
+
+/-- The local buffer contents during normalization. -/
+def ZOK (b : Nat) (zb : Lean.Name) (N S : Nat) (σ : DistState) (z : Nat → Nat → ℝ) : Prop :=
+  ∀ i < N, ∀ j < S, σ.cell (laddr b zb (i * S + j)) = .of .fp32 (some (z i j))
+def VecOK (b : Nat) (buf : Lean.Name) (n : Nat) (σ : DistState) (u : Nat → ℝ) : Prop :=
+  ∀ i < n, σ.cell (laddr b buf i) = .of .fp32 (some (u i))
+
+theorem norm_init (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (recip : Bool) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (s : DistState) (τ : ℝ) (x : Nat → Nat → ℝ)
+    (hN : N < 2^31) (hS : S < 2^31) (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory)
+    (hx : ∀ i < N, ∀ j < S, s.cell (addr ib (i * S + j)) = .of .fp32 (some (x i j)))
     (htau : s.cell (addr `Tau 0) = .of .fp32 (some τ)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (fA R M S N D b σ)
-        (loopN `i N [put `PU [.ident `i] (.decimal "0.0"),
-          loopN `j S [put `PZ [.ident `i, .ident `j] (scaled Bool.false (loadAt `Post [.ident `i, .ident `j]))]]) =
-        .ok { fA R M S N D b σ with memory := σ' } ∧ Glob s σ' ∧
-      (∀ i < N, ∀ j < S, σ'.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some (post i j / τ))) ∧
-      (∀ i < N, σ'.cell (laddr b `PU i) = .of .fp32 (some 0)) := by
-  let P : Nat → DistState → Prop := fun k σ => Glob s σ ∧
-    (∀ i < k, ∀ j < S, σ.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some (post i j / τ))) ∧
-    (∀ i < k, σ.cell (laddr b `PU i) = .of .fp32 (some 0))
-  obtain ⟨σ', hrun, hP⟩ := loop_inv (ctxM R b N S) (fA R M S N D b σ) `i N
-    [put `PU [.ident `i] (.decimal "0.0"),
-     loopN `j S [put `PZ [.ident `i, .ident `j] (scaled Bool.false (loadAt `Post [.ident `i, .ident `j]))]] P hN
-    (by simp (config := {decide := Bool.true}) [fA]) ⟨hg, fun _ h => absurd h (Nat.not_lt_zero _),
-      fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
+    ∃ σ', Exec.execStmt ctx f (initLoop zb ub ib N S recip) = .ok { f with memory := σ' } ∧ G σ' ∧
+      ZOK b zb N S σ' (fun i j => x i j / τ) ∧ VecOK b ub N σ' (fun _ => 0) := by
+  let P : Nat → DistState → Prop := fun k σ => G σ ∧
+    (∀ i < k, ∀ j < S, σ.cell (laddr b zb (i * S + j)) = .of .fp32 (some (x i j / τ))) ∧
+    (∀ i < k, σ.cell (laddr b ub i) = .of .fp32 (some 0))
+  obtain ⟨σ', hrun, hP⟩ := loop_inv ctx f `i N
+    [put ub [.ident `i] (.decimal "0.0"),
+     loopN `j S [put zb [.ident `i, .ident `j] (scaled recip (loadAt ib [.ident `i, .ident `j]))]] P hN
+    hfi ⟨hg, fun _ h => absurd h (Nat.not_lt_zero _), fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
     intro k σk hk ⟨hg, hz, hu⟩
-    let fk : Expr.Frame := bindIdx { fA R M S N D b σ with memory := σk } `i k
-    have h1 := stepL1 fk R rfl b `PU N (.ident `i) _ k hk .real (Or.inr rfl) 0 rfl
-      (eval_ident _ _ _ rfl) (eval_dec_0_0 fk R rfl)
-    let σ1 := σk.putCell (laddr b `PU k) (.of .fp32 (some 0))
+    let fk : Expr.Frame := bindIdx { f with memory := σk } `i k
+    have nk : NormFrame R b N S zb ub vb ab ib fk := nf.bind nm (by simp) σk k
+    have h1 := stepL1 fk R nk.floats b ub N (.ident `i) _ k hk .real (Or.inr rfl) 0 nk.lu
+      (eval_ident _ _ _ rfl) (eval_dec_0_0 fk R nk.floats)
+    let σ1 := σk.putCell (laddr b ub k) (.of .fp32 (some 0))
     let f1 : Expr.Frame := { fk with memory := σ1 }
-    let Q : Nat → DistState → Prop := fun m σ => Glob s σ ∧
-      (∀ i < k, ∀ j < S, σ.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some (post i j / τ))) ∧
-      (∀ i < k + 1, σ.cell (laddr b `PU i) = .of .fp32 (some 0)) ∧
-      (∀ j < m, σ.cell (laddr b `PZ (k * S + j)) = .of .fp32 (some (post k j / τ)))
+    let Q : Nat → DistState → Prop := fun m σ => G σ ∧
+      (∀ i < k, ∀ j < S, σ.cell (laddr b zb (i * S + j)) = .of .fp32 (some (x i j / τ))) ∧
+      (∀ i < k + 1, σ.cell (laddr b ub i) = .of .fp32 (some 0)) ∧
+      (∀ j < m, σ.cell (laddr b zb (k * S + j)) = .of .fp32 (some (x k j / τ)))
     have hQ0 : Q 0 σ1 := by
-      refine ⟨fun a ha => by rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha,
-        fun i hi j hj => by rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz i hi j hj,
+      refine ⟨hG _ _ _ _ (by simp) hg,
+        fun i hi j hj => by rw [putL_region _ _ _ _ _ _ _ nm.zu]; exact hz i hi j hj,
         fun i hi => ?_, fun _ h => absurd h (Nat.not_lt_zero _)⟩
       by_cases h : i = k
       · subst h; exact putCell_cell_eq _ _ _
       · rw [putL_offset _ _ _ _ _ _ h]; exact hu i (by omega)
-    obtain ⟨σ2, hrun2, hQ⟩ := loop_inv (ctxM R b N S) f1 `j S
-      [put `PZ [.ident `i, .ident `j] (scaled Bool.false (loadAt `Post [.ident `i, .ident `j]))] Q hS
-      (by simp (config := {decide := Bool.true}) [f1, fk, fA, bindIdx]) hQ0 (by
+    obtain ⟨σ2, hrun2, hQ⟩ := loop_inv ctx f1 `j S
+      [put zb [.ident `i, .ident `j] (scaled recip (loadAt ib [.ident `i, .ident `j]))] Q hS
+      (fixed_bindIdx σk k (by decide) hfj) hQ0 (by
         intro m σm hm ⟨hg, hz, hu, hrow⟩
         let g : Expr.Frame := bindIdx { f1 with memory := σm } `j m
-        have hglob : ∀ a : Addr, a.space = .global 0 → g.memory.cell a = s.cell a := hg
-        have hP := evalG2 g R rfl `Post N S (.ident `i) (.ident `j) k m hk hm (post k m) rfl
-          (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) (by rw [hglob _ rfl]; exact hpost k hk m hm)
-        have hT := evalG1 g R rfl `Tau 1 (.integer 0) 0 (by decide) τ rfl
+        have ng : NormFrame R b N S zb ub vb ab ib g := nk.bind nm (by simp) σm m
+        have hglob : ∀ a : Addr, a.space = .global 0 → g.memory.cell a = s.cell a := hGs _ hg
+        have hP := evalG2 g R ng.floats ib N S (.ident `i) (.ident `j) k m hk hm (x k m) ng.li
+          (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) (by rw [hglob _ rfl]; exact hx k hk m hm)
+        have hT := evalG1 g R ng.floats `Tau 1 (.integer 0) 0 (by decide) τ ng.lt
           (eval_int g 0 (by decide)) (by rw [hglob _ rfl]; exact htau)
-        have h2 := stepL2 g R rfl b `PZ N S (.ident `i) (.ident `j) _ k m hk hm _ rfl
-          (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) (eval_fp32_div g R rfl _ _ _ _ hP hT)
-        have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans h2)).trans
+        have h2 := stepL2 g R ng.floats b zb N S (.ident `i) (.ident `j) _ k m hk hm _ ng.lz
+          (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) (eval_scaled g R ng.floats recip _ _ _ hP hT)
+        have hI := (execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans h2)).trans
           (Exec.execStmts_nil _ _)
         refine ⟨_, hI, ?_⟩
         refine ⟨?_, ?_, ?_, ?_⟩
-        · intro a ha; rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha
+        · exact hG _ _ _ _ (by simp) hg
         · intro i hi j hj
           have hlt : i * S + j < k * S :=
             calc i * S + j < (i + 1) * S := by rw [Nat.succ_mul]; omega
               _ ≤ k * S := Nat.mul_le_mul_right _ hi
           rw [putL_offset _ _ _ _ _ _ (by omega)]; exact hz i hi j hj
-        · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hu i hi
+        · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.zu.symm]; exact hu i hi
         · intro j hj
           by_cases h : j = m
           · subst h; exact putCell_cell_eq _ _ _
           · rw [putL_offset _ _ _ _ _ _ (by omega)]; exact hrow j (by omega))
-    have hO := (execStmts_ok_cons (ctxM R b N S) _ _ _ _ ((execStmt_put (ctxM R b N S) _ _ _ _).trans h1)).trans
-      ((execStmts_ok_cons (ctxM R b N S) _ _ _ [] hrun2).trans (Exec.execStmts_nil _ _))
+    have hO := (execStmts_ok_cons ctx _ _ _ _ ((execStmt_put ctx _ _ _ _).trans h1)).trans
+      ((execStmts_ok_cons ctx _ _ _ [] hrun2).trans (Exec.execStmts_nil _ _))
     refine ⟨_, hO, ?_⟩
     · obtain ⟨hg2, hz2, hu2, hrow2⟩ := hQ
       refine ⟨hg2, fun i hi j hj => ?_, hu2⟩
@@ -834,7 +928,8 @@ theorem phase_init (R : RoundingModel) (M S N D b : Nat) (s σ : DistState) (τ 
   exact ⟨σ', hrun, hP⟩
 
 /-- A serial accumulation `Acc[0] = Acc[0] + term` into a one-cell local buffer. -/
-theorem accum_loop (R : RoundingModel) (b N S : Nat) (f : Expr.Frame) (hfl : f.floats = some (.real R))
+theorem accum_loop (ctx : Exec.Context) (R : RoundingModel) (b : Nat) (f : Expr.Frame)
+    (hfl : f.floats = some (.real R))
     (idx accN : Lean.Name) (n : Nat) (term : Value) (g : Nat → ℝ) (Inv : DistState → Prop)
     (hn : n < 2^31) (hfix : idx ∉ f.fixed)
     (hlk : ∀ σ q, (bindIdx { f with memory := σ } idx q).names.lookup accN =
@@ -843,10 +938,10 @@ theorem accum_loop (R : RoundingModel) (b N S : Nat) (f : Expr.Frame) (hfl : f.f
     (hterm : ∀ q σ, q < n → Inv σ →
       Expr.eval (bindIdx { f with memory := σ } idx q) term = .ok (.float .fp32 (some (g q))))
     (h0 : Inv f.memory) (ha : f.memory.cell (laddr b accN 0) = .of .fp32 (some 0)) :
-    ∃ σ, Exec.execStmt (ctxM R b N S) f
+    ∃ σ, Exec.execStmt ctx f
         (loopN idx n [put accN [.integer 0] (.binary .add (loadAt accN [.integer 0]) term)]) =
         .ok { f with memory := σ } ∧ Inv σ ∧ σ.cell (laddr b accN 0) = .of .fp32 (some (acc n g)) := by
-  obtain ⟨σ, h, hP⟩ := loop_inv (ctxM R b N S) f idx n
+  obtain ⟨σ, h, hP⟩ := loop_inv ctx f idx n
     [put accN [.integer 0] (.binary .add (loadAt accN [.integer 0]) term)]
     (fun q σ => Inv σ ∧ σ.cell (laddr b accN 0) = .of .fp32 (some (acc q g))) hn hfix
     ⟨h0, by simpa [acc] using ha⟩ (by
@@ -856,37 +951,36 @@ theorem accum_loop (R : RoundingModel) (b N S : Nat) (f : Expr.Frame) (hfl : f.f
       have hA := evalL1 fr R hfl b accN 1 (.integer 0) 0 (by decide) _ (hlk σ q) hz hc
       have hs := stepL1 fr R hfl b accN 1 (.integer 0) _ 0 (by decide) .fp32 (Or.inl rfl) _ (hlk σ q) hz
         (eval_fp32_add fr R hfl _ _ _ _ hA (hterm q σ hq hi))
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans hs)).trans
+      have hI := (execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans hs)).trans
         (Exec.execStmts_nil _ _)
       exact ⟨_, hI, hinv _ _ hi, by rw [acc_succ]; exact putCell_cell_eq _ _ _⟩)
   exact ⟨σ, h, hP⟩
 
-/-- The local buffer contents during normalization. -/
-def ZOK (b N S : Nat) (σ : DistState) (z : Nat → Nat → ℝ) : Prop :=
-  ∀ i < N, ∀ j < S, σ.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some (z i j))
-def VecOK (b : Nat) (buf : Lean.Name) (n : Nat) (σ : DistState) (u : Nat → ℝ) : Prop :=
-  ∀ i < n, σ.cell (laddr b buf i) = .of .fp32 (some (u i))
+def zeroLoop (vb : Lean.Name) (S : Nat) : Statement := loopN `j S [put vb [.ident `j] (.decimal "0.0")]
 
-theorem phase_zero (R : RoundingModel) (M S N D b : Nat) (s σ : DistState) (z : Nat → Nat → ℝ)
-    (hS : S < 2^31) (hg : Glob s σ) (hz : ZOK b N S σ z) (hu : VecOK b `PU N σ (fun _ => 0)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (fA R M S N D b σ) (loopN `j S [put `PV [.ident `j] (.decimal "0.0")]) =
-        .ok { fA R M S N D b σ with memory := σ' } ∧ Glob s σ' ∧ ZOK b N S σ' z ∧
-      VecOK b `PU N σ' (fun _ => 0) ∧ VecOK b `PV S σ' (fun _ => 0) := by
-  obtain ⟨σ', h, hP⟩ := loop_inv (ctxM R b N S) (fA R M S N D b σ) `j S
-    [put `PV [.ident `j] (.decimal "0.0")]
-    (fun k σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PU N σ (fun _ => 0) ∧
-      ∀ j < k, σ.cell (laddr b `PV j) = .of .fp32 (some 0)) hS
-    (by simp (config := {decide := Bool.true}) [fA]) ⟨hg, hz, hu, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
+theorem norm_zero (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfj : `j ∉ f.fixed) (s : DistState) (z : Nat → Nat → ℝ)
+    (hS : S < 2^31) (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory) (hz : ZOK b zb N S f.memory z)
+    (hu : VecOK b ub N f.memory (fun _ => 0)) :
+    ∃ σ', Exec.execStmt ctx f (zeroLoop vb S) = .ok { f with memory := σ' } ∧ G σ' ∧
+      ZOK b zb N S σ' z ∧ VecOK b ub N σ' (fun _ => 0) ∧ VecOK b vb S σ' (fun _ => 0) := by
+  obtain ⟨σ', h, hP⟩ := loop_inv ctx f `j S [put vb [.ident `j] (.decimal "0.0")]
+    (fun k σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b ub N σ (fun _ => 0) ∧
+      ∀ j < k, σ.cell (laddr b vb j) = .of .fp32 (some 0)) hS
+    hfj ⟨hg, hz, hu, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
       intro k σk hk ⟨hg, hz, hu, hv⟩
-      let fr := bindIdx { fA R M S N D b σ with memory := σk } `j k
-      have hs := stepL1 fr R rfl b `PV S (.ident `j) _ k hk .real (Or.inr rfl) 0 rfl
-        (eval_ident _ _ _ rfl) (eval_dec_0_0 fr R rfl)
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans hs)).trans
+      let fr := bindIdx { f with memory := σk } `j k
+      have nr : NormFrame R b N S zb ub vb ab ib fr := nf.bind nm (by simp) σk k
+      have hs := stepL1 fr R nr.floats b vb S (.ident `j) _ k hk .real (Or.inr rfl) 0 nr.lv
+        (eval_ident _ _ _ rfl) (eval_dec_0_0 fr R nr.floats)
+      have hI := (execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans hs)).trans
         (Exec.execStmts_nil _ _)
       refine ⟨_, hI, ?_, ?_, ?_, ?_⟩
-      · intro a ha; rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha
-      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz i hi j hj
-      · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hu i hi
+      · exact hG _ _ _ _ (by simp) hg
+      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ nm.zv]; exact hz i hi j hj
+      · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.uv]; exact hu i hi
       · intro j hj
         by_cases h : j = k
         · subst h; exact putCell_cell_eq _ _ _
@@ -895,188 +989,202 @@ theorem phase_zero (R : RoundingModel) (M S N D b : Nat) (s σ : DistState) (z :
 
 /-! ## One Sinkhorn round -/
 
-def expTerm (t : Value) : Value :=
-  exponential (.binary .add (loadAt `PZ [.ident `i, .ident `j]) t)
+def expTerm (zb : Lean.Name) (t : Value) : Value :=
+  exponential (.binary .add (loadAt zb [.ident `i, .ident `j]) t)
 
-def negLog : Value :=
+def negLog (ab : Lean.Name) : Value :=
   .binary .sub (.decimal "0.0")
-    (.binary .mul (.call `T.log2 [.pos (loadAt `PAcc [.integer 0])]) (loadAt `Consts [.integer 1]))
+    (.binary .mul (.call `T.log2 [.pos (loadAt ab [.integer 0])]) (loadAt `Consts [.integer 1]))
 
-def rowLoop (N S : Nat) : Statement :=
-  loopN `i N [put `PAcc [.integer 0] (.decimal "0.0"),
-    loopN `j S [put `PAcc [.integer 0] (.binary .add (loadAt `PAcc [.integer 0]) (expTerm (loadAt `PV [.ident `j])))],
-    put `PU [.ident `i] negLog]
+def rowLoop (zb ub vb ab : Lean.Name) (N S : Nat) : Statement :=
+  loopN `i N [put ab [.integer 0] (.decimal "0.0"),
+    loopN `j S [put ab [.integer 0] (.binary .add (loadAt ab [.integer 0]) (expTerm zb (loadAt vb [.ident `j])))],
+    put ub [.ident `i] (negLog ab)]
 
-def colLoop (N S : Nat) : Statement :=
-  loopN `j S [put `PAcc [.integer 0] (.decimal "0.0"),
-    loopN `i N [put `PAcc [.integer 0] (.binary .add (loadAt `PAcc [.integer 0]) (expTerm (loadAt `PU [.ident `i])))],
-    put `PV [.ident `j] negLog]
+def colLoop (zb ub vb ab : Lean.Name) (N S : Nat) : Statement :=
+  loopN `j S [put ab [.integer 0] (.decimal "0.0"),
+    loopN `i N [put ab [.integer 0] (.binary .add (loadAt ab [.integer 0]) (expTerm zb (loadAt ub [.ident `i])))],
+    put vb [.ident `j] (negLog ab)]
 
-theorem eval_negLog (R : RoundingModel) (b : Nat) (f : Expr.Frame) (hfl : f.floats = some (.real R))
-    (s : DistState) (c₁ a : ℝ)
-    (hlk : f.names.lookup `PAcc = some (.region ⟨laddr b `PAcc, [⟨1, 1⟩], .fp32, Bool.false⟩))
+theorem eval_negLog (R : RoundingModel) (b : Nat) (ab : Lean.Name) (f : Expr.Frame)
+    (hfl : f.floats = some (.real R)) (s : DistState) (c₁ a : ℝ)
+    (hlk : f.names.lookup ab = some (.region ⟨laddr b ab, [⟨1, 1⟩], .fp32, Bool.false⟩))
     (hlc : f.names.lookup `Consts = some (.region ⟨addr `Consts, [⟨2, 1⟩], .fp32, Bool.false⟩))
     (hg : ∀ a : Addr, a.space = .global 0 → f.memory.cell a = s.cell a)
     (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁))
-    (ha : f.memory.cell (laddr b `PAcc 0) = .of .fp32 (some a)) :
-    Expr.eval f negLog = .ok (.float .fp32 (some (0 - lg c₁ a))) := by
-  have hA := evalL1 f R hfl b `PAcc 1 (.integer 0) 0 (by decide) a hlk (eval_int f 0 (by decide)) ha
+    (ha : f.memory.cell (laddr b ab 0) = .of .fp32 (some a)) :
+    Expr.eval f (negLog ab) = .ok (.float .fp32 (some (0 - lg c₁ a))) := by
+  have hA := evalL1 f R hfl b ab 1 (.integer 0) 0 (by decide) a hlk (eval_int f 0 (by decide)) ha
   have hC := evalG1 f R hfl `Consts 2 (.integer 1) 1 (by decide) c₁ hlc (eval_int f 1 (by decide))
     (by rw [hg _ rfl]; exact hc₁)
   exact eval_real_sub_fp32 f R hfl _ _ _ _ (eval_dec_0_0 f R hfl)
     (eval_fp32_mul f R hfl _ _ _ _ (eval_fp32_log2 f R hfl _ _ hA) hC)
 
-theorem eval_expTerm (R : RoundingModel) (f : Expr.Frame) (hfl : f.floats = some (.real R))
+theorem eval_expTerm (R : RoundingModel) (zb : Lean.Name) (f : Expr.Frame) (hfl : f.floats = some (.real R))
     (s : DistState) (t : Value) (c₀ zv tv : ℝ) (b N S i j : Nat) (hi : i < N) (hj : j < S)
-    (hlz : f.names.lookup `PZ = some (.region ⟨laddr b `PZ, [⟨N, S⟩, ⟨S, 1⟩], .fp32, Bool.false⟩))
+    (hlz : f.names.lookup zb = some (.region ⟨laddr b zb, [⟨N, S⟩, ⟨S, 1⟩], .fp32, Bool.false⟩))
     (hlc : f.names.lookup `Consts = some (.region ⟨addr `Consts, [⟨2, 1⟩], .fp32, Bool.false⟩))
     (hli : f.names.lookup `i = some (.integer i)) (hlj : f.names.lookup `j = some (.integer j))
     (hg : ∀ a : Addr, a.space = .global 0 → f.memory.cell a = s.cell a)
     (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀))
-    (hz : f.memory.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some zv))
+    (hz : f.memory.cell (laddr b zb (i * S + j)) = .of .fp32 (some zv))
     (ht : Expr.eval f t = .ok (.float .fp32 (some tv))) :
-    Expr.eval f (expTerm t) = .ok (.float .fp32 (some (ex c₀ (zv + tv)))) := by
-  have hZ := evalL2 f R hfl b `PZ N S (.ident `i) (.ident `j) i j hi hj zv hlz
+    Expr.eval f (expTerm zb t) = .ok (.float .fp32 (some (ex c₀ (zv + tv)))) := by
+  have hZ := evalL2 f R hfl b zb N S (.ident `i) (.ident `j) i j hi hj zv hlz
     (eval_ident _ _ _ hli) (eval_ident _ _ _ hlj) hz
   have hC := evalG1 f R hfl `Consts 2 (.integer 0) 0 (by decide) c₀ hlc (eval_int f 0 (by decide))
     (by rw [hg _ rfl]; exact hc₀)
   exact eval_fp32_exp2 f R hfl _ _ (eval_fp32_mul f R hfl _ _ _ _ (eval_fp32_add f R hfl _ _ _ _ hZ ht) hC)
 
-theorem row_loop (R : RoundingModel) (M S N D b : Nat) (s σ0 σ : DistState) (k : Nat)
+theorem row_loop (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (s : DistState)
     (c₀ c₁ : ℝ) (z : Nat → Nat → ℝ) (v : Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31)
-    (hg : Glob s σ) (hz : ZOK b N S σ z) (hv : VecOK b `PV S σ v)
+    (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory) (hz : ZOK b zb N S f.memory z) (hv : VecOK b vb S f.memory v)
     (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀))
     (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (bindIdx { fA R M S N D b σ0 with memory := σ } `step k)
-        (rowLoop N S) = .ok { bindIdx { fA R M S N D b σ0 with memory := σ } `step k with memory := σ' } ∧
-      Glob s σ' ∧ ZOK b N S σ' z ∧ VecOK b `PV S σ' v ∧ VecOK b `PU N σ' (rowU S c₀ c₁ z v) := by
-  let fs := bindIdx { fA R M S N D b σ0 with memory := σ } `step k
-  obtain ⟨σ', h, hP⟩ := loop_inv (ctxM R b N S) fs `i N
-    [put `PAcc [.integer 0] (.decimal "0.0"),
-     loopN `j S [put `PAcc [.integer 0] (.binary .add (loadAt `PAcc [.integer 0]) (expTerm (loadAt `PV [.ident `j])))],
-     put `PU [.ident `i] negLog]
-    (fun m σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PV S σ v ∧
-      ∀ i < m, σ.cell (laddr b `PU i) = .of .fp32 (some (rowU S c₀ c₁ z v i))) hN
-    (by simp (config := {decide := Bool.true}) [fs, fA, bindIdx])
-    ⟨hg, hz, hv, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
+    ∃ σ', Exec.execStmt ctx f (rowLoop zb ub vb ab N S) = .ok { f with memory := σ' } ∧
+      G σ' ∧ ZOK b zb N S σ' z ∧ VecOK b vb S σ' v ∧ VecOK b ub N σ' (rowU S c₀ c₁ z v) := by
+  obtain ⟨σ', h, hP⟩ := loop_inv ctx f `i N
+    [put ab [.integer 0] (.decimal "0.0"),
+     loopN `j S [put ab [.integer 0] (.binary .add (loadAt ab [.integer 0]) (expTerm zb (loadAt vb [.ident `j])))],
+     put ub [.ident `i] (negLog ab)]
+    (fun m σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b vb S σ v ∧
+      ∀ i < m, σ.cell (laddr b ub i) = .of .fp32 (some (rowU S c₀ c₁ z v i))) hN
+    hfi ⟨hg, hz, hv, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
       intro m σm hm ⟨hg, hz, hv, hu⟩
-      let fr := bindIdx { fs with memory := σm } `i m
-      have h1 := stepL1 fr R rfl b `PAcc 1 (.integer 0) _ 0 (by decide) .real (Or.inr rfl) 0 rfl
-        (eval_int fr 0 (by decide)) (eval_dec_0_0 fr R rfl)
-      let σ1 := σm.putCell (laddr b `PAcc 0) (.of .fp32 (some 0))
+      let fr := bindIdx { f with memory := σm } `i m
+      have nr : NormFrame R b N S zb ub vb ab ib fr := nf.bind nm (by simp) σm m
+      have h1 := stepL1 fr R nr.floats b ab 1 (.integer 0) _ 0 (by decide) .real (Or.inr rfl) 0 nr.la
+        (eval_int fr 0 (by decide)) (eval_dec_0_0 fr R nr.floats)
+      let σ1 := σm.putCell (laddr b ab 0) (.of .fp32 (some 0))
       let f1 : Expr.Frame := { fr with memory := σ1 }
-      let Inv : DistState → Prop := fun σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PV S σ v ∧
-        ∀ i < m, σ.cell (laddr b `PU i) = .of .fp32 (some (rowU S c₀ c₁ z v i))
-      have hinv : ∀ σ c, Inv σ → Inv (σ.putCell (laddr b `PAcc 0) c) := by
+      let Inv : DistState → Prop := fun σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b vb S σ v ∧
+        ∀ i < m, σ.cell (laddr b ub i) = .of .fp32 (some (rowU S c₀ c₁ z v i))
+      have hinv : ∀ σ c, Inv σ → Inv (σ.putCell (laddr b ab 0) c) := by
         intro σ c ⟨hg, hz, hv, hu⟩
-        refine ⟨fun a ha => by rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha, ?_, ?_, ?_⟩
-        · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz i hi j hj
-        · intro j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hv j hj
-        · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hu i hi
-      obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop R b N S f1 rfl `j `PAcc S (expTerm (loadAt `PV [.ident `j]))
-        (fun q => ex c₀ (z m q + v q)) Inv hS
-        (by simp (config := {decide := Bool.true}) [f1, fr, fs, fA, bindIdx]) (fun _ _ => rfl) hinv
+        refine ⟨hG _ _ _ _ (by simp) hg, ?_, ?_, ?_⟩
+        · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ nm.za]; exact hz i hi j hj
+        · intro j hj; rw [putL_region _ _ _ _ _ _ _ nm.va]; exact hv j hj
+        · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.ua]; exact hu i hi
+      obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop ctx R b f1 nr.floats `j ab S (expTerm zb (loadAt vb [.ident `j]))
+        (fun q => ex c₀ (z m q + v q)) Inv hS (fixed_bindIdx σm m (by decide) hfj)
+        (fun σ q => (nr.bind nm (x := `j) (by simp) σ q).la) hinv
         (by
           intro q σ hq ⟨hg, hz, hv, _⟩
           let fq := bindIdx { f1 with memory := σ } `j q
-          exact eval_expTerm R fq rfl s _ c₀ _ _ b N S m q hm hq rfl rfl rfl rfl hg hc₀ (hz m hm q hq)
-            (evalL1 fq R rfl b `PV S (.ident `j) q hq _ rfl (eval_ident _ _ _ rfl) (hv q hq)))
+          have nq : NormFrame R b N S zb ub vb ab ib fq := nr.bind nm (by simp) σ q
+          exact eval_expTerm R zb fq nq.floats s _ c₀ _ _ b N S m q hm hq nq.lz nq.lc rfl rfl (hGs _ hg) hc₀
+            (hz m hm q hq) (evalL1 fq R nq.floats b vb S (.ident `j) q hq _ nq.lv (eval_ident _ _ _ rfl) (hv q hq)))
         (hinv _ _ ⟨hg, hz, hv, hu⟩) (putCell_cell_eq _ _ _)
       obtain ⟨hg2, hz2, hv2, hu2⟩ := hI2
       let f2 : Expr.Frame := { f1 with memory := σ2 }
-      have h3 := stepL1 f2 R rfl b `PU N (.ident `i) negLog m hm .fp32 (Or.inl rfl) _ rfl
-        (eval_ident _ _ _ rfl) (eval_negLog R b f2 rfl s c₁ _ rfl rfl hg2 hc₁ ha2)
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ _ ((execStmt_put (ctxM R b N S) _ _ _ _).trans h1)).trans
-        ((execStmts_ok_cons (ctxM R b N S) _ _ _ _ h2).trans
-        ((execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans h3)).trans
+      have h3 := stepL1 f2 R nr.floats b ub N (.ident `i) (negLog ab) m hm .fp32 (Or.inl rfl) _ nr.lu
+        (eval_ident _ _ _ rfl) (eval_negLog R b ab f2 nr.floats s c₁ _ nr.la nr.lc (hGs _ hg2) hc₁ ha2)
+      have hI := (execStmts_ok_cons ctx _ _ _ _ ((execStmt_put ctx _ _ _ _).trans h1)).trans
+        ((execStmts_ok_cons ctx _ _ _ _ h2).trans
+        ((execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans h3)).trans
           (Exec.execStmts_nil _ _)))
       refine ⟨_, hI, ?_, ?_, ?_, ?_⟩
-      · intro a ha; rw [putL_glob _ _ _ _ _ _ ha]; exact hg2 a ha
-      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz2 i hi j hj
-      · intro j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hv2 j hj
+      · exact hG _ _ _ _ (by simp) hg2
+      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ nm.zu]; exact hz2 i hi j hj
+      · intro j hj; rw [putL_region _ _ _ _ _ _ _ nm.uv.symm]; exact hv2 j hj
       · intro i hi
         by_cases h : i = m
         · subst h; exact putCell_cell_eq _ _ _
         · rw [putL_offset _ _ _ _ _ _ h]; exact hu2 i (by omega))
   exact ⟨σ', h, hP⟩
 
-theorem col_loop (R : RoundingModel) (M S N D b : Nat) (s σ0 σ : DistState) (k : Nat)
+theorem col_loop (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (s : DistState)
     (c₀ c₁ : ℝ) (z : Nat → Nat → ℝ) (u : Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31)
-    (hg : Glob s σ) (hz : ZOK b N S σ z) (hv : VecOK b `PU N σ u)
+    (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory) (hz : ZOK b zb N S f.memory z) (hv : VecOK b ub N f.memory u)
     (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀))
     (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (bindIdx { fA R M S N D b σ0 with memory := σ } `step k)
-        (colLoop N S) = .ok { bindIdx { fA R M S N D b σ0 with memory := σ } `step k with memory := σ' } ∧
-      Glob s σ' ∧ ZOK b N S σ' z ∧ VecOK b `PU N σ' u ∧ VecOK b `PV S σ' (colV N c₀ c₁ z u) := by
-  let fs := bindIdx { fA R M S N D b σ0 with memory := σ } `step k
-  obtain ⟨σ', h, hP⟩ := loop_inv (ctxM R b N S) fs `j S
-    [put `PAcc [.integer 0] (.decimal "0.0"),
-     loopN `i N [put `PAcc [.integer 0] (.binary .add (loadAt `PAcc [.integer 0]) (expTerm (loadAt `PU [.ident `i])))],
-     put `PV [.ident `j] negLog]
-    (fun m σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PU N σ u ∧
-      ∀ j < m, σ.cell (laddr b `PV j) = .of .fp32 (some (colV N c₀ c₁ z u j))) hS
-    (by simp (config := {decide := Bool.true}) [fs, fA, bindIdx])
-    ⟨hg, hz, hv, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
+    ∃ σ', Exec.execStmt ctx f (colLoop zb ub vb ab N S) = .ok { f with memory := σ' } ∧
+      G σ' ∧ ZOK b zb N S σ' z ∧ VecOK b ub N σ' u ∧ VecOK b vb S σ' (colV N c₀ c₁ z u) := by
+  obtain ⟨σ', h, hP⟩ := loop_inv ctx f `j S
+    [put ab [.integer 0] (.decimal "0.0"),
+     loopN `i N [put ab [.integer 0] (.binary .add (loadAt ab [.integer 0]) (expTerm zb (loadAt ub [.ident `i])))],
+     put vb [.ident `j] (negLog ab)]
+    (fun m σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b ub N σ u ∧
+      ∀ j < m, σ.cell (laddr b vb j) = .of .fp32 (some (colV N c₀ c₁ z u j))) hS
+    hfj ⟨hg, hz, hv, fun _ h => absurd h (Nat.not_lt_zero _)⟩ (by
       intro m σm hm ⟨hg, hz, hv, hu⟩
-      let fr := bindIdx { fs with memory := σm } `j m
-      have h1 := stepL1 fr R rfl b `PAcc 1 (.integer 0) _ 0 (by decide) .real (Or.inr rfl) 0 rfl
-        (eval_int fr 0 (by decide)) (eval_dec_0_0 fr R rfl)
-      let σ1 := σm.putCell (laddr b `PAcc 0) (.of .fp32 (some 0))
+      let fr := bindIdx { f with memory := σm } `j m
+      have nr : NormFrame R b N S zb ub vb ab ib fr := nf.bind nm (by simp) σm m
+      have h1 := stepL1 fr R nr.floats b ab 1 (.integer 0) _ 0 (by decide) .real (Or.inr rfl) 0 nr.la
+        (eval_int fr 0 (by decide)) (eval_dec_0_0 fr R nr.floats)
+      let σ1 := σm.putCell (laddr b ab 0) (.of .fp32 (some 0))
       let f1 : Expr.Frame := { fr with memory := σ1 }
-      let Inv : DistState → Prop := fun σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PU N σ u ∧
-        ∀ j < m, σ.cell (laddr b `PV j) = .of .fp32 (some (colV N c₀ c₁ z u j))
-      have hinv : ∀ σ c, Inv σ → Inv (σ.putCell (laddr b `PAcc 0) c) := by
+      let Inv : DistState → Prop := fun σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b ub N σ u ∧
+        ∀ j < m, σ.cell (laddr b vb j) = .of .fp32 (some (colV N c₀ c₁ z u j))
+      have hinv : ∀ σ c, Inv σ → Inv (σ.putCell (laddr b ab 0) c) := by
         intro σ c ⟨hg, hz, hv, hu⟩
-        refine ⟨fun a ha => by rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha, ?_, ?_, ?_⟩
-        · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz i hi j hj
-        · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hv i hi
-        · intro j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hu j hj
-      obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop R b N S f1 rfl `i `PAcc N (expTerm (loadAt `PU [.ident `i]))
-        (fun q => ex c₀ (z q m + u q)) Inv hN
-        (by simp (config := {decide := Bool.true}) [f1, fr, fs, fA, bindIdx]) (fun _ _ => rfl) hinv
+        refine ⟨hG _ _ _ _ (by simp) hg, ?_, ?_, ?_⟩
+        · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ nm.za]; exact hz i hi j hj
+        · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.ua]; exact hv i hi
+        · intro j hj; rw [putL_region _ _ _ _ _ _ _ nm.va]; exact hu j hj
+      obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop ctx R b f1 nr.floats `i ab N (expTerm zb (loadAt ub [.ident `i]))
+        (fun q => ex c₀ (z q m + u q)) Inv hN (fixed_bindIdx σm m (by decide) hfi)
+        (fun σ q => (nr.bind nm (x := `i) (by simp) σ q).la) hinv
         (by
           intro q σ hq ⟨hg, hz, hv, _⟩
           let fq := bindIdx { f1 with memory := σ } `i q
-          exact eval_expTerm R fq rfl s _ c₀ _ _ b N S q m hq hm rfl rfl rfl rfl hg hc₀ (hz q hq m hm)
-            (evalL1 fq R rfl b `PU N (.ident `i) q hq _ rfl (eval_ident _ _ _ rfl) (hv q hq)))
+          have nq : NormFrame R b N S zb ub vb ab ib fq := nr.bind nm (by simp) σ q
+          exact eval_expTerm R zb fq nq.floats s _ c₀ _ _ b N S q m hq hm nq.lz nq.lc rfl rfl (hGs _ hg) hc₀
+            (hz q hq m hm) (evalL1 fq R nq.floats b ub N (.ident `i) q hq _ nq.lu (eval_ident _ _ _ rfl) (hv q hq)))
         (hinv _ _ ⟨hg, hz, hv, hu⟩) (putCell_cell_eq _ _ _)
       obtain ⟨hg2, hz2, hv2, hu2⟩ := hI2
       let f2 : Expr.Frame := { f1 with memory := σ2 }
-      have h3 := stepL1 f2 R rfl b `PV S (.ident `j) negLog m hm .fp32 (Or.inl rfl) _ rfl
-        (eval_ident _ _ _ rfl) (eval_negLog R b f2 rfl s c₁ _ rfl rfl hg2 hc₁ ha2)
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ _ ((execStmt_put (ctxM R b N S) _ _ _ _).trans h1)).trans
-        ((execStmts_ok_cons (ctxM R b N S) _ _ _ _ h2).trans
-        ((execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans h3)).trans
+      have h3 := stepL1 f2 R nr.floats b vb S (.ident `j) (negLog ab) m hm .fp32 (Or.inl rfl) _ nr.lv
+        (eval_ident _ _ _ rfl) (eval_negLog R b ab f2 nr.floats s c₁ _ nr.la nr.lc (hGs _ hg2) hc₁ ha2)
+      have hI := (execStmts_ok_cons ctx _ _ _ _ ((execStmt_put ctx _ _ _ _).trans h1)).trans
+        ((execStmts_ok_cons ctx _ _ _ _ h2).trans
+        ((execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans h3)).trans
           (Exec.execStmts_nil _ _)))
       refine ⟨_, hI, ?_, ?_, ?_, ?_⟩
-      · intro a ha; rw [putL_glob _ _ _ _ _ _ ha]; exact hg2 a ha
-      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hz2 i hi j hj
-      · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hv2 i hi
+      · exact hG _ _ _ _ (by simp) hg2
+      · intro i hi j hj; rw [putL_region _ _ _ _ _ _ _ nm.zv]; exact hz2 i hi j hj
+      · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.uv]; exact hv2 i hi
       · intro j hj
         by_cases h : j = m
         · subst h; exact putCell_cell_eq _ _ _
         · rw [putL_offset _ _ _ _ _ _ h]; exact hu2 j (by omega))
   exact ⟨σ', h, hP⟩
 
-theorem phase_iter (R : RoundingModel) (M S N D b : Nat) (s σ : DistState) (iters : Nat)
+theorem norm_iter (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (hfs : `step ∉ f.fixed) (s : DistState) (iters : Nat)
     (c₀ c₁ : ℝ) (z : Nat → Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31) (hI : iters < 2^31)
-    (hg : Glob s σ) (hz : ZOK b N S σ z) (hu : VecOK b `PU N σ (fun _ => 0))
-    (hv : VecOK b `PV S σ (fun _ => 0))
+    (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory) (hz : ZOK b zb N S f.memory z) (hu : VecOK b ub N f.memory (fun _ => 0))
+    (hv : VecOK b vb S f.memory (fun _ => 0))
     (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀))
     (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (fA R M S N D b σ) (loopN `step iters [rowLoop N S, colLoop N S]) =
-        .ok { fA R M S N D b σ with memory := σ' } ∧ Glob s σ' ∧ ZOK b N S σ' z ∧
-      VecOK b `PU N σ' (uv N S c₀ c₁ z iters).1 ∧ VecOK b `PV S σ' (uv N S c₀ c₁ z iters).2 := by
-  obtain ⟨σ', h, hP⟩ := loop_inv (ctxM R b N S) (fA R M S N D b σ) `step iters
-    [rowLoop N S, colLoop N S]
-    (fun k σ => Glob s σ ∧ ZOK b N S σ z ∧ VecOK b `PU N σ (uv N S c₀ c₁ z k).1 ∧
-      VecOK b `PV S σ (uv N S c₀ c₁ z k).2) hI
-    (by simp (config := {decide := Bool.true}) [fA]) ⟨hg, hz, hu, hv⟩ (by
+    ∃ σ', Exec.execStmt ctx f (loopN `step iters [rowLoop zb ub vb ab N S, colLoop zb ub vb ab N S]) =
+        .ok { f with memory := σ' } ∧ G σ' ∧ ZOK b zb N S σ' z ∧
+      VecOK b ub N σ' (uv N S c₀ c₁ z iters).1 ∧ VecOK b vb S σ' (uv N S c₀ c₁ z iters).2 := by
+  obtain ⟨σ', h, hP⟩ := loop_inv ctx f `step iters
+    [rowLoop zb ub vb ab N S, colLoop zb ub vb ab N S]
+    (fun k σ => G σ ∧ ZOK b zb N S σ z ∧ VecOK b ub N σ (uv N S c₀ c₁ z k).1 ∧
+      VecOK b vb S σ (uv N S c₀ c₁ z k).2) hI
+    hfs ⟨hg, hz, hu, hv⟩ (by
       intro k σk _ ⟨hg, hz, _, hv⟩
-      obtain ⟨σ1, h1, hg1, hz1, hv1, hu1⟩ := row_loop R M S N D b s σ σk k c₀ c₁ z _ hN hS hg hz hv hc₀ hc₁
-      obtain ⟨σ2, h2, hg2, hz2, hu2, hv2⟩ := col_loop R M S N D b s σ σ1 k c₀ c₁ z _ hN hS hg1 hz1 hu1 hc₀ hc₁
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ _ h1).trans
-        ((execStmts_ok_cons (ctxM R b N S) _ _ _ [] h2).trans (Exec.execStmts_nil _ _))
+      let fs := bindIdx { f with memory := σk } `step k
+      have ns : NormFrame R b N S zb ub vb ab ib fs := nf.bind nm (by simp) σk k
+      have hsi : `i ∉ fs.fixed := fixed_bindIdx σk k (by decide) hfi
+      have hsj : `j ∉ fs.fixed := fixed_bindIdx σk k (by decide) hfj
+      obtain ⟨σ1, h1, hg1, hz1, hv1, hu1⟩ :=
+        row_loop ctx R b N S zb ub vb ab ib nm fs ns hsi hsj s c₀ c₁ z _ hN hS G hG hGs hg hz hv hc₀ hc₁
+      obtain ⟨σ2, h2, hg2, hz2, hu2, hv2⟩ :=
+        col_loop ctx R b N S zb ub vb ab ib nm { fs with memory := σ1 } ⟨ns.1, ns.2, ns.3, ns.4, ns.5, ns.6,
+          ns.7, ns.8⟩ hsi hsj s c₀ c₁ z _ hN hS G hG hGs hg1 hz1 hu1 hc₀ hc₁
+      have hI := (execStmts_ok_cons ctx _ _ _ _ h1).trans
+        ((execStmts_ok_cons ctx _ _ _ [] h2).trans (Exec.execStmts_nil _ _))
       exact ⟨_, hI, hg2, hz2, hu2, hv2⟩)
   exact ⟨σ', h, hP⟩
 
@@ -1088,60 +1196,63 @@ theorem off_inj {i j k m S : Nat} (hj : j < S) (hm : m < S) (h : i * S + j = k *
   subst hjm
   exact ⟨Nat.eq_of_mul_eq_mul_right (show 0 < S by omega) (by omega), rfl⟩
 
-def weightLoop (N S : Nat) : Statement :=
-  loopN `i N [loopN `j S [put `PZ [.ident `i, .ident `j]
-    (exponential (.binary .add (.binary .add (loadAt `PZ [.ident `i, .ident `j]) (loadAt `PU [.ident `i]))
-      (loadAt `PV [.ident `j])))]]
+def weightLoop (zb ub vb : Lean.Name) (N S : Nat) : Statement :=
+  loopN `i N [loopN `j S [put zb [.ident `i, .ident `j]
+    (exponential (.binary .add (.binary .add (loadAt zb [.ident `i, .ident `j]) (loadAt ub [.ident `i]))
+      (loadAt vb [.ident `j])))]]
 
-theorem phase_weight (R : RoundingModel) (M S N D b : Nat) (s σ : DistState)
+theorem norm_weight (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (s : DistState)
     (c₀ : ℝ) (z : Nat → Nat → ℝ) (u v : Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31)
-    (hg : Glob s σ) (hz : ZOK b N S σ z) (hu : VecOK b `PU N σ u) (hv : VecOK b `PV S σ v)
-    (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀)) :
-    ∃ σ', Exec.execStmt (ctxM R b N S) (fA R M S N D b σ) (weightLoop N S) =
-        .ok { fA R M S N D b σ with memory := σ' } ∧ Glob s σ' ∧
-      ZOK b N S σ' (fun i j => ex c₀ (z i j + u i + v j)) := by
+    (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory) (hz : ZOK b zb N S f.memory z) (hu : VecOK b ub N f.memory u)
+    (hv : VecOK b vb S f.memory v) (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀)) :
+    ∃ σ', Exec.execStmt ctx f (weightLoop zb ub vb N S) = .ok { f with memory := σ' } ∧ G σ' ∧
+      ZOK b zb N S σ' (fun i j => ex c₀ (z i j + u i + v j)) := by
   let W := fun i j => ex c₀ (z i j + u i + v j)
   let C : Nat → Nat → Nat → Nat → Prop := fun k m i j => i < k ∨ (i = k ∧ j < m)
   let Z : DistState → (Nat → Nat → Prop) → Prop := fun σ done => ∀ i < N, ∀ j < S,
-    σ.cell (laddr b `PZ (i * S + j)) = .of .fp32 (some (if done i j then W i j else z i j))
-  obtain ⟨σ', h, hP⟩ := loop_inv (ctxM R b N S) (fA R M S N D b σ) `i N
-    [loopN `j S [put `PZ [.ident `i, .ident `j]
-      (exponential (.binary .add (.binary .add (loadAt `PZ [.ident `i, .ident `j]) (loadAt `PU [.ident `i]))
-        (loadAt `PV [.ident `j])))]]
-    (fun k σ => Glob s σ ∧ VecOK b `PU N σ u ∧ VecOK b `PV S σ v ∧ Z σ (fun i _ => i < k)) hN
-    (by simp (config := {decide := Bool.true}) [fA])
-    ⟨hg, hu, hv, fun i hi j hj => by simpa using hz i hi j hj⟩ (by
+    σ.cell (laddr b zb (i * S + j)) = .of .fp32 (some (if done i j then W i j else z i j))
+  obtain ⟨σ', h, hP⟩ := loop_inv ctx f `i N
+    [loopN `j S [put zb [.ident `i, .ident `j]
+      (exponential (.binary .add (.binary .add (loadAt zb [.ident `i, .ident `j]) (loadAt ub [.ident `i]))
+        (loadAt vb [.ident `j])))]]
+    (fun k σ => G σ ∧ VecOK b ub N σ u ∧ VecOK b vb S σ v ∧ Z σ (fun i _ => i < k)) hN
+    hfi ⟨hg, hu, hv, fun i hi j hj => by simpa using hz i hi j hj⟩ (by
       intro k σk hk ⟨hg, hu, hv, hz⟩
-      let fk := bindIdx { fA R M S N D b σ with memory := σk } `i k
-      obtain ⟨σ2, h2, hP2⟩ := loop_inv (ctxM R b N S) fk `j S
-        [put `PZ [.ident `i, .ident `j]
-          (exponential (.binary .add (.binary .add (loadAt `PZ [.ident `i, .ident `j]) (loadAt `PU [.ident `i]))
-            (loadAt `PV [.ident `j])))]
-        (fun m σ => Glob s σ ∧ VecOK b `PU N σ u ∧ VecOK b `PV S σ v ∧ Z σ (C k m)) hS
-        (by simp (config := {decide := Bool.true}) [fk, fA, bindIdx])
+      let fk := bindIdx { f with memory := σk } `i k
+      have nk : NormFrame R b N S zb ub vb ab ib fk := nf.bind nm (by simp) σk k
+      obtain ⟨σ2, h2, hP2⟩ := loop_inv ctx fk `j S
+        [put zb [.ident `i, .ident `j]
+          (exponential (.binary .add (.binary .add (loadAt zb [.ident `i, .ident `j]) (loadAt ub [.ident `i]))
+            (loadAt vb [.ident `j])))]
+        (fun m σ => G σ ∧ VecOK b ub N σ u ∧ VecOK b vb S σ v ∧ Z σ (C k m)) hS
+        (fixed_bindIdx σk k (by decide) hfj)
         ⟨hg, hu, hv, fun i hi j hj => by
           refine (hz i hi j hj).trans ?_; simp only [C, Nat.not_lt_zero, and_false, or_false]; try congr⟩ (by
           intro m σm hm ⟨hg, hu, hv, hz⟩
           let g := bindIdx { fk with memory := σm } `j m
-          have hglob : ∀ a : Addr, a.space = .global 0 → g.memory.cell a = s.cell a := hg
-          have hzk : g.memory.cell (laddr b `PZ (k * S + m)) = .of .fp32 (some (z k m)) := by
+          have ng : NormFrame R b N S zb ub vb ab ib g := nk.bind nm (by simp) σm m
+          have hglob : ∀ a : Addr, a.space = .global 0 → g.memory.cell a = s.cell a := hGs _ hg
+          have hzk : g.memory.cell (laddr b zb (k * S + m)) = .of .fp32 (some (z k m)) := by
             rw [show g.memory = σm from rfl, hz k hk m hm]; simp [C]
-          have hZ := evalL2 g R rfl b `PZ N S (.ident `i) (.ident `j) k m hk hm _ rfl
+          have hZ := evalL2 g R ng.floats b zb N S (.ident `i) (.ident `j) k m hk hm _ ng.lz
             (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) hzk
-          have hU := evalL1 g R rfl b `PU N (.ident `i) k hk _ rfl (eval_ident _ _ _ rfl) (hu k hk)
-          have hV := evalL1 g R rfl b `PV S (.ident `j) m hm _ rfl (eval_ident _ _ _ rfl) (hv m hm)
-          have hC := evalG1 g R rfl `Consts 2 (.integer 0) 0 (by decide) c₀ rfl (eval_int g 0 (by decide))
-            (by rw [hglob _ rfl]; exact hc₀)
-          have hval := eval_fp32_exp2 g R rfl _ _ (eval_fp32_mul g R rfl _ _ _ _
-            (eval_fp32_add g R rfl _ _ _ _ (eval_fp32_add g R rfl _ _ _ _ hZ hU) hV) hC)
-          have hs := stepL2 g R rfl b `PZ N S (.ident `i) (.ident `j) _ k m hk hm _ rfl
+          have hU := evalL1 g R ng.floats b ub N (.ident `i) k hk _ ng.lu (eval_ident _ _ _ rfl) (hu k hk)
+          have hV := evalL1 g R ng.floats b vb S (.ident `j) m hm _ ng.lv (eval_ident _ _ _ rfl) (hv m hm)
+          have hC := evalG1 g R ng.floats `Consts 2 (.integer 0) 0 (by decide) c₀ ng.lc
+            (eval_int g 0 (by decide)) (by rw [hglob _ rfl]; exact hc₀)
+          have hval := eval_fp32_exp2 g R ng.floats _ _ (eval_fp32_mul g R ng.floats _ _ _ _
+            (eval_fp32_add g R ng.floats _ _ _ _ (eval_fp32_add g R ng.floats _ _ _ _ hZ hU) hV) hC)
+          have hs := stepL2 g R ng.floats b zb N S (.ident `i) (.ident `j) _ k m hk hm _ ng.lz
             (eval_ident _ _ _ rfl) (eval_ident _ _ _ rfl) hval
-          have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ [] ((execStmt_put (ctxM R b N S) _ _ _ _).trans hs)).trans
+          have hI := (execStmts_ok_cons ctx _ _ _ [] ((execStmt_put ctx _ _ _ _).trans hs)).trans
             (Exec.execStmts_nil _ _)
           refine ⟨_, hI, ?_, ?_, ?_, ?_⟩
-          · intro a ha; rw [putL_glob _ _ _ _ _ _ ha]; exact hg a ha
-          · intro i hi; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hu i hi
-          · intro j hj; rw [putL_region _ _ _ _ _ _ _ (by name_ne)]; exact hv j hj
+          · exact hG _ _ _ _ (by simp) hg
+          · intro i hi; rw [putL_region _ _ _ _ _ _ _ nm.zu.symm]; exact hu i hi
+          · intro j hj; rw [putL_region _ _ _ _ _ _ _ nm.zv.symm]; exact hv j hj
           · intro i hi j hj
             by_cases he : i = k ∧ j = m
             · obtain ⟨rfl, rfl⟩ := he
@@ -1159,7 +1270,7 @@ theorem phase_weight (R : RoundingModel) (M S N D b : Nat) (s σ : DistState)
                       · exact absurd ⟨h1, h3⟩ he⟩
               refine (hz i hi j hj).trans ?_
               simp only [this]; try congr)
-      have hI := (execStmts_ok_cons (ctxM R b N S) _ _ _ [] h2).trans (Exec.execStmts_nil _ _)
+      have hI := (execStmts_ok_cons ctx _ _ _ [] h2).trans (Exec.execStmts_nil _ _)
       obtain ⟨hg2, hu2, hv2, hz2⟩ := hP2
       refine ⟨_, hI, hg2, hu2, hv2, fun i hi j hj => ?_⟩
       rw [hz2 i hi j hj]
@@ -1167,6 +1278,39 @@ theorem phase_weight (R : RoundingModel) (M S N D b : Nat) (s σ : DistState)
       simp only [this]; try congr)
   refine ⟨σ', h, hP.1, fun i hi j hj => ?_⟩
   refine (hP.2.2.2 i hi j hj).trans ?_; rw [if_pos hi]
+
+/-- One whole normalization from a frame whose buffers are allocated: after it, `zb` holds the
+weights `wt` of the scaled input. -/
+theorem norm_run (ctx : Exec.Context) (R : RoundingModel) (b N S : Nat) (zb ub vb ab ib : Lean.Name)
+    (nm : NormNames zb ub vb ab ib) (recip : Bool) (f : Expr.Frame) (nf : NormFrame R b N S zb ub vb ab ib f)
+    (hfi : `i ∉ f.fixed) (hfj : `j ∉ f.fixed) (hfs : `step ∉ f.fixed) (s : DistState) (iters : Nat)
+    (c₀ c₁ τ : ℝ) (x : Nat → Nat → ℝ) (hN : N < 2^31) (hS : S < 2^31) (hI : iters < 2^31)
+    (G : DistState → Prop) (hG : Keeps G b [zb, ub, vb, ab])
+    (hGs : ∀ σ, G σ → Glob s σ) (hg : G f.memory)
+    (hx : ∀ i < N, ∀ j < S, s.cell (addr ib (i * S + j)) = .of .fp32 (some (x i j)))
+    (htau : s.cell (addr `Tau 0) = .of .fp32 (some τ))
+    (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some c₀))
+    (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁)) :
+    ∃ σ', Exec.execStmts ctx f [initLoop zb ub ib N S recip, zeroLoop vb S,
+        loopN `step iters [rowLoop zb ub vb ab N S, colLoop zb ub vb ab N S], weightLoop zb ub vb N S] =
+        .ok { f with memory := σ' } ∧ G σ' ∧
+      ZOK b zb N S σ' (wt N S iters c₀ c₁ (fun i j => x i j / τ)) := by
+  let z : Nat → Nat → ℝ := fun i j => x i j / τ
+  have re : ∀ σ, NormFrame R b N S zb ub vb ab ib { f with memory := σ } :=
+    fun _ => ⟨nf.1, nf.2, nf.3, nf.4, nf.5, nf.6, nf.7, nf.8⟩
+  obtain ⟨σ1, h1, hg1, hz1, hu1⟩ :=
+    norm_init ctx R b N S zb ub vb ab ib nm recip f nf hfi hfj s τ x hN hS G hG hGs hg hx htau
+  obtain ⟨σ2, h2, hg2, hz2, hu2, hv2⟩ :=
+    norm_zero ctx R b N S zb ub vb ab ib nm _ (re σ1) hfj s z hS G hG hGs hg1 hz1 hu1
+  obtain ⟨σ3, h3, hg3, hz3, hu3, hv3⟩ :=
+    norm_iter ctx R b N S zb ub vb ab ib nm _ (re σ2) hfi hfj hfs s iters c₀ c₁ z hN hS hI G hG hGs hg2 hz2 hu2 hv2 hc₀ hc₁
+  obtain ⟨σ4, h4, hg4, hz4⟩ :=
+    norm_weight ctx R b N S zb ub vb ab ib nm _ (re σ3) hfi hfj s c₀ z _ _ hN hS G hG hGs hg3 hz3 hu3 hv3 hc₀
+  refine ⟨σ4, ?_, hg4, hz4⟩
+  refine (execStmts_ok_cons _ _ _ _ _ h1).trans ?_
+  refine (execStmts_ok_cons _ _ _ _ _ h2).trans ?_
+  refine (execStmts_ok_cons _ _ _ _ _ h3).trans ?_
+  exact (execStmts_ok_cons _ _ _ _ [] h4).trans (Exec.execStmts_nil _ _)
 
 /-! ## The output loop -/
 
@@ -1204,7 +1348,7 @@ def OutInv (R : RoundingModel) (s σ : DistState) (b S D : Nat) (val : Nat → N
 
 theorem phase_out (opt : Bool) (R : RoundingModel) (M S N D b : Nat) (s σ : DistState)
     (w res br : Nat → Nat → ℝ) (hb : b < M) (hN : N < 2^31) (hS : S < 2^31)
-    (hD : D < 2^31) (hg : Glob s σ) (hz : ZOK b N S σ w)
+    (hD : D < 2^31) (hg : Glob s σ) (hz : ZOK b `PZ N S σ w)
     (hres : ∀ j < S, ∀ d < D, s.cell (addr `Res (b * (S * D) + j * D + d)) = .of .fp32 (some (res j d)))
     (hbr : ∀ i < N, ∀ d < D, s.cell (addr `Branch (b * (N * D) + i * D + d)) = .of .fp32 (some (br i d))) :
     ∃ σ', Exec.execStmt (ctxM R b N S) (fM R M S N D b σ) (outLoop opt N S D) =
@@ -1214,7 +1358,7 @@ theorem phase_out (opt : Bool) (R : RoundingModel) (M S N D b : Nat) (s σ : Dis
   let val : Nat → Nat → ℝ := fun j d => let m := acc N (fun i => w i j * br i d)
     if opt then m + res j d else res j d + m
   let C : Nat → Nat → Nat → Nat → Prop := fun k m j d => j < k ∨ (j = k ∧ d < m)
-  let I : (Nat → Nat → Prop) → DistState → Prop := fun done σ => OutInv R s σ b S D val done ∧ ZOK b N S σ w
+  let I : (Nat → Nat → Prop) → DistState → Prop := fun done σ => OutInv R s σ b S D val done ∧ ZOK b `PZ N S σ w
   have hloc : ∀ done σ c n o, I done σ → (n.toString ≠ (`PZ).toString) → I done (σ.putCell (laddr b n o) c) := by
     intro done σ c n o ⟨⟨h1, h2⟩, h3⟩ hn
     refine ⟨⟨fun a ha hn' => by rw [putL_glob _ _ _ _ _ _ ha]; exact h1 a ha hn',
@@ -1256,7 +1400,7 @@ theorem phase_out (opt : Bool) (R : RoundingModel) (M S N D b : Nat) (s σ : Dis
           have h1 := stepL1 fd R rfl b `Mix 1 (.integer 0) _ 0 (by decide) .real (Or.inr rfl) 0 rfl
             (eval_int fd 0 (by decide)) (eval_dec_0_0 fd R rfl)
           let f1 : Expr.Frame := { fd with memory := σm.putCell (laddr b `Mix 0) (.of .fp32 (some 0)) }
-          obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop R b N S f1 rfl `i `Mix N
+          obtain ⟨σ2, h2, hI2, ha2⟩ := accum_loop (ctxM R b N S) R b f1 rfl `i `Mix N
             (.binary .mul (loadAt `PZ [.ident `i, .ident `j]) (loadAt `Branch [.ident `b, .ident `i, .ident `d]))
             (fun q => w q k * br q m) (I (C k m)) hN
             (by simp (config := {decide := Bool.true}) [f1, fd, fk, fM, fA, bindIdx]) (fun _ _ => rfl)
@@ -1329,12 +1473,17 @@ def matrixFrame (R : RoundingModel) (M S N D b : Nat) (s : DistState) : Expr.Fra
     some (.real R)⟩
 
 theorem matrixCode_eq (opt : Bool) (N S D iters : Nat) : matrixCode opt N S D iters =
-    [allocN `PZ [N, S], allocN `PU [N], allocN `PV [S], allocN `PAcc [1],
-     loopN `i N [put `PU [.ident `i] (.decimal "0.0"),
-       loopN `j S [put `PZ [.ident `i, .ident `j] (scaled Bool.false (loadAt `Post [.ident `i, .ident `j]))]],
-     loopN `j S [put `PV [.ident `j] (.decimal "0.0")],
-     loopN `step iters [rowLoop N S, colLoop N S], weightLoop N S,
-     allocN `Mix [1], outLoop opt N S D] := rfl
+    allocN `PZ [N, S] :: allocN `PU [N] :: allocN `PV [S] :: allocN `PAcc [1] ::
+    ([initLoop `PZ `PU `Post N S Bool.false, zeroLoop `PV S,
+      loopN `step iters [rowLoop `PZ `PU `PV `PAcc N S, colLoop `PZ `PU `PV `PAcc N S],
+      weightLoop `PZ `PU `PV N S] ++ [allocN `Mix [1], outLoop opt N S D]) := rfl
+
+theorem depthNames : NormNames `PZ `PU `PV `PAcc `Post :=
+  ⟨by decide, by name_ne, by name_ne, by name_ne, by name_ne, by name_ne, by name_ne⟩
+
+theorem depthFrame (R : RoundingModel) (M S N D b : Nat) (σ : DistState) :
+    NormFrame R b N S `PZ `PU `PV `PAcc `Post (fA R M S N D b σ) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem matrix_body (opt : Bool) (R : RoundingModel) (M S N D iters b : Nat) (s : DistState)
     (c₀ c₁ τ : ℝ) (post res br : Nat → Nat → ℝ) (hb : b < M) (hN : N < 2^31)
@@ -1349,29 +1498,26 @@ theorem matrix_body (opt : Bool) (R : RoundingModel) (M S N D iters b : Nat) (s 
         .ok after ∧
       OutInv R s after.memory b S D (outVal opt N S iters c₀ c₁ (fun i j => post i j / τ) res br)
         (fun _ _ => True) := by
-  let z : Nat → Nat → ℝ := fun i j => post i j / τ
-  obtain ⟨σ1, h1, hg1, hz1, hu1⟩ := phase_init R M S N D b s s τ post hN hS (fun _ _ => rfl) hpost htau
-  obtain ⟨σ2, h2, hg2, hz2, hu2, hv2⟩ := phase_zero R M S N D b s σ1 z hS hg1 hz1 hu1
-  obtain ⟨σ3, h3, hg3, hz3, hu3, hv3⟩ := phase_iter R M S N D b s σ2 iters c₀ c₁ z hN hS hI hg2 hz2 hu2 hv2 hc₀ hc₁
-  obtain ⟨σ4, h4, hg4, hz4⟩ := phase_weight R M S N D b s σ3 c₀ z _ _ hN hS hg3 hz3 hu3 hv3 hc₀
-  obtain ⟨σ5, h5, hP⟩ := phase_out opt R M S N D b s σ4 (wt N S iters c₀ c₁ z) res br hb hN hS hD hg4 hz4
-    hres hbr
-  have a1 := alloc_step R b N S (matrixFrame R M S N D b s) `PZ [N, S] [⟨N, S⟩, ⟨S, 1⟩] rfl
+  obtain ⟨σ4, h4, hg4, hz4⟩ := norm_run (ctxM R b N S) R b N S `PZ `PU `PV `PAcc `Post depthNames
+    Bool.false (fA R M S N D b s) (depthFrame R M S N D b s) (by simp [fA]) (by simp [fA]) (by simp [fA])
+    s iters c₀ c₁ τ post hN hS hI (Glob s)
+    (fun _ _ _ _ _ h a ha => by rw [putL_glob _ _ _ _ _ _ ha]; exact h a ha) (fun _ h => h) (fun _ _ => rfl) hpost htau hc₀ hc₁
+  obtain ⟨σ5, h5, hP⟩ := phase_out opt R M S N D b s σ4 (wt N S iters c₀ c₁ (fun i j => post i j / τ)) res br
+    hb hN hS hD hg4 hz4 hres hbr
+  have a1 := alloc_step R b (matrixAllocs N S) (matrixFrame R M S N D b s) `PZ [N, S] [⟨N, S⟩, ⟨S, 1⟩] rfl
     (by simp [Expr.denseAxes])
-  have a5 := alloc_step R b N S (fA R M S N D b σ4) `Mix [1] [⟨1, 1⟩] rfl (by simp [Expr.denseAxes])
+  have a5 := alloc_step R b (matrixAllocs N S) (fA R M S N D b σ4) `Mix [1] [⟨1, 1⟩] rfl
+    (by simp [Expr.denseAxes])
   refine ⟨{ fM R M S N D b σ4 with memory := σ5 }, ?_, by simpa [outVal, wt] using hP⟩
   rw [matrixCode_eq]
   refine (execStmts_ok_cons _ _ _ _ _ a1).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b N S _ `PU [N] [⟨N, 1⟩] rfl
+  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b (matrixAllocs N S) _ `PU [N] [⟨N, 1⟩] rfl
     (by simp [Expr.denseAxes]))).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b N S _ `PV [S] [⟨S, 1⟩] rfl
+  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b (matrixAllocs N S) _ `PV [S] [⟨S, 1⟩] rfl
     (by simp [Expr.denseAxes]))).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b N S _ `PAcc [1] [⟨1, 1⟩] rfl
+  refine (execStmts_ok_cons _ _ _ _ _ (alloc_step R b (matrixAllocs N S) _ `PAcc [1] [⟨1, 1⟩] rfl
     (by simp [Expr.denseAxes]))).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ h1).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ h2).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ h3).trans ?_
-  refine (execStmts_ok_cons _ _ _ _ _ h4).trans ?_
+  refine (execStmts_ok_append _ _ _ _ _ h4).trans ?_
   refine (execStmts_ok_cons _ _ _ _ _ a5).trans ?_
   exact (execStmts_ok_cons _ _ _ _ [] h5).trans (Exec.execStmts_nil _ _)
 
@@ -1545,6 +1691,29 @@ theorem matrix_cross_frontend (opt : Bool) (M S N D iters : Nat) (tau : ℝ) (s 
   cases opt
   · rfl
   · simp only [if_true]; rw [add_comm]
+
+/-- The GPU control: zero in place of log2(e) gives the weight one in every cell, so each
+output cell holds the residual plus the column sum of the branch. -/
+theorem matrix_wrong_base (opt : Bool) (R : RoundingModel) (M S N D iters b : Nat) (c₁ τ : ℝ)
+    (post res br : Nat → Nat → ℝ) (s : DistState) (hv : b < M ∧ M ≤ 2^31) (hN : N < 2^31)
+    (hS : S < 2^31) (hD : D < 2^31) (hI : iters < 2^31) (hr : 0 < s.numRanks)
+    (hres : ∀ j < S, ∀ d < D, s.cell (addr `Res (b * (S * D) + j * D + d)) = .of .fp32 (some (res j d)))
+    (hbr : ∀ i < N, ∀ d < D, s.cell (addr `Branch (b * (N * D) + i * D + d)) = .of .fp32 (some (br i d)))
+    (hpost : ∀ i < N, ∀ j < S, s.cell (addr `Post (i * S + j)) = .of .fp32 (some (post i j)))
+    (htau : s.cell (addr `Tau 0) = .of .fp32 (some τ))
+    (hc₀ : s.cell (addr `Consts 0) = .of .fp32 (some 0))
+    (hc₁ : s.cell (addr `Consts 1) = .of .fp32 (some c₁)) :
+    ∃ t, (boundMatrix opt M S N D iters).execCta R Ops.supportConservative ⟨0, [b]⟩ s = .ok t ∧
+      ∀ j < S, ∀ d < D, t.cell (addr `Out (b * (S * D) + j * D + d)) =
+        .of .fp32 (some (R.round .fp32 (res j d + ∑ i : Fin N, br i d))) := by
+  obtain ⟨t, ht, hP⟩ := tilelang_matrix opt R M S N D iters b 0 c₁ τ post res br s hv hN hS hD hI hr
+    hres hbr hpost htau hc₀ hc₁
+  refine ⟨t, ht, fun j hj d hd => ?_⟩
+  rw [hP.2 j hj d hd trivial]
+  have hw : ∀ i, wt N S iters 0 c₁ (fun i j => post i j / τ) i j = 1 := fun i => by simp [wt, ex]
+  cases opt
+  · simp [outVal, hw, acc_eq_sum]
+  · simp [outVal, hw, acc_eq_sum, add_comm]
 
 -- The optimized entry cannot be used as the original scalar or matrix program.
 example (matrix : Bool) : src matrix Bool.true ≠
