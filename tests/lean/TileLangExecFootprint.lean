@@ -7,6 +7,8 @@ import bench.tilelang.examples.softmax.Kernels
 import bench.tilelang.moe.all_to_all_single_2d.Kernels
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import bench.nanogpt.layernorm.tilelang.Kernels
+import VeriTile.TileLang.Scale.TileLangLaunch
+import VeriTile.Dist.Protocol.Basic
 
 /-! Non-vacuity of `Segment.ofTileStmts_footprintSound` (#2596): every hypothesis holds for the
 LayerNorm forward body of the nanoGPT pilot, so its segment has sound footprints. -/
@@ -50,6 +52,77 @@ theorem forward_footprintSound (σ : DistState) :
     (namesScoped σ)
 
 end TileLangExecFootprintTests
+
+namespace ThreadLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples
+open VeriTile.Triton (MemCell)
+
+set_option maxRecDepth 8000
+set_option maxHeartbeats 3000000
+
+private def word (i : Nat) : Addr := ⟨.global 1, ⟨"flag"⟩, i⟩
+
+private def args : ScaleArgs where
+  rank := 1
+  numRanks := 2
+  cta := ⟨1, [2]⟩
+  binders := [`bx]
+  grid := [4]
+  threads := [64, 1, 1]
+  threadCoord := [37, 0, 0]
+  tensors := [(`flag, .region ⟨word 0, [⟨64, 1⟩], .int, Bool.false⟩)]
+  signalRegion _ := some .int32
+  support := Ops.supportConservative
+
+private def actor : Agent := .thread ⟨1, [2]⟩ 1 37
+private def slot : Value := .index `flag [.atIndex (.ident `i)]
+private def setup : Statement := .assign (.variable `i) (.call `T.get_thread_binding [])
+private def inc : Statement := .invoke `T.atom_add [.pos slot, .pos (.call `T.get_num_ranks [])]
+private def guardSite : Statement := .branch (.binary .lt (.call `T.get_rank []) slot) [] []
+
+private noncomputable def fixture (a : ScaleArgs) (site : Statement) :=
+  threadLaunch (exampleEnv writes) exampleState (fun t => if t = actor then some a else none)
+    [setup, site] [`flag]
+
+/-- Check segment success before inspecting the emitted action. -/
+private noncomputable def fire (a : ScaleArgs) (site : Statement) :
+    Option (Next (Except String Cursor)) := do
+  let launch := fixture a site
+  let pc ← launch.start actor
+  let _ ← ((launch.program actor).segment pc).run exampleState
+  return (launch.program actor).next pc exampleState
+
+example : (match fire args inc with
+    | some (.emitGroup ⟨agent, .access .update dst (.atomic .gpu .relaxed), .update f⟩ [] _) =>
+      some (agent, dst, f (.of .nat 7))
+    | _ => none) = some (actor, word 37, MemCell.of .nat 9) := by rfl'
+
+example : (match fire args guardSite with
+    | some (.emitGroup ⟨agent, .access .load dst .plain, .noValue⟩ [] _) => some (agent, dst)
+    | _ => none) = some (actor, word 37) := by rfl'
+
+example : (fixture args inc).start (.thread ⟨1, [2]⟩ 0 5) = none := by rfl'
+example : (fixture {args with threadCoord := [5, 0, 0]} inc).start actor =
+    some (.error "TileScale thread identity mismatch") := by rfl'
+example : fire {args with threadCoord := [5, 0, 0]} inc = none := by rfl'
+example : (fixture {args with numRanks := 3} inc).start actor =
+    some (.error "ScaleArgs.numRanks differs from DistState.numRanks") := by rfl'
+example : (fixture args (.kernel [] [] [])).start actor =
+    some (.error "nested kernel in TileScale thread body") := by rfl'
+
+-- The launch-time queryFrame has no local bindings, including the prefix's i.
+example : (fixture args (.invoke `T.atom_add [.pos slot,
+    .pos (.call `T.get_thread_binding [.pos (.ident `i)])])).start actor =
+    some (.error s!"unbound name {(`i : Name)}") := by rfl'
+#guard s!"unbound name {(`i : Name)}" == "unbound name i"
+
+-- The int64 signal region passes entry. Cursor rejects it inside the segment.
+example : ((fixture {args with signalRegion := fun _ => some .int64} guardSite).start actor).map
+    (·.map fun _ => ()) = some (.ok ()) := by rfl'
+example : fire {args with signalRegion := fun _ => some .int64} guardSite = none := by rfl'
+
+end ThreadLaunchTests
 
 /-! #2637, adapted: counter spelling of an existing loop. Read the staging body from K-L.3. Only its loop header and final
 increment are adapted here. The original quotation still uses T.serial. -/
@@ -635,3 +708,103 @@ example :
     | _ => none) = some (initial.putCell (slot 37 1) (.of .nat 9)) := by rfl'
 
 end IndexedWordTests
+
+namespace LocalTileLangLaunchTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open VeriTile.Dist.Protocol.Examples VeriTile.Bench.TileLang.Examples.Softmax
+
+set_option maxHeartbeats 8000000
+set_option maxRecDepth 16000
+
+private def soft := onlineKernel.bind [(`M, .integer 2), (`B, .integer 2)]
+
+private def actor (i : Nat) : Agent := .thread ⟨0, [i]⟩ 0 0
+
+private noncomputable def σ : DistState :=
+  { DistState.single default with
+    cell := fun _ => Ops.floatCell .fp32 (some 1) }
+
+-- As in Program.execGrid, bind global buffers by source name. The local
+-- buffers use the worker's default name mapping.
+private def globalName : Name → String
+  | .str .anonymous s => s
+  | n => n.toString
+
+-- All inputs are 1. The test comparator always takes the tie branch.
+-- This checks control flow only.
+private noncomputable def launch := do
+  let p ← soft
+  tileLangLaunch p (exampleEnv writes) σ
+    ({ Expr.Floats.real .triv with lt := fun _ _ => Bool.false }) Ops.supportConservative globalName
+
+private noncomputable def outcome (i : Nat) : Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let _ ← ((l.program (actor i)).segment pc).run σ
+  return (l.program (actor i)).next pc σ
+
+-- Replay exposes the storage function only for the proof below. Name.toString
+-- can return an escaped string and does not reduce in the kernel.
+private noncomputable def replay (i : Nat) (storage : Name → String) :
+    Option (Next (Except String Cursor)) := do
+  let l ← launch.toOption
+  let pc ← l.start (actor i)
+  let p ← soft.toOption
+  let k ← (Exec.prepare { p with mode := .tileScale } 0 globalName).toOption
+  let w : Exec.Worker := ⟨{
+    mode := .tileScale, rounding := .triv, support := Ops.supportConservative
+    cta := ⟨0, [i]⟩, allocs := k.allocs, storage := storage }, some (0, 0)⟩
+  let pr := Cursor.program w (fun _ => none)
+  let _ ← (pr.segment pc).run σ
+  return pr.next pc σ
+
+/-- The program must execute its segment successfully before returning finish. -/
+example (i : Fin 2) : outcome i.val = some .finish := by
+  refine Eq.trans (b := replay i.val (fun n => n.toString)) ?_ ?_
+  · fin_cases i <;> rfl'
+  have named : (fun n : Name => n.toString) = (fun n =>
+      if n == `Peak then (`Peak : Name).toString
+      else if n == `Total then (`Total : Name).toString else n.toString) := by
+    funext n
+    split_ifs with h k
+    · rw [eq_of_beq h]
+    · rw [eq_of_beq k]
+    · rfl
+  rw [named]
+  rcases DSL.atomicName_toString_eq_or_escaped "Peak" with hp|hp <;>
+    rcases DSL.atomicName_toString_eq_or_escaped "Total" with ht|ht <;>
+    rw [show (`Peak : Name).toString = _ from hp, show (`Total : Name).toString = _ from ht] <;>
+    fin_cases i <;> rfl'
+
+-- Both CTAs start on rank zero. All six source statements reach the cursor.
+example : (do
+    let l ← launch
+    let some (.ok c) := l.start (actor 0) | throw "missing entry"
+    return (c.todo.length, (l.start (.thread ⟨0, [1]⟩ 0 0)).isSome,
+      (l.start (.thread ⟨0, [2]⟩ 0 0)).isNone,
+      (l.start (.thread ⟨1, [0]⟩ 0 0)).isNone, (l.start (.thread ⟨0, [0]⟩ 1 0)).isNone,
+      (l.start (.thread ⟨0, [0]⟩ 0 1)).isNone, (l.start (.cta ⟨0, [0]⟩)).isNone)
+    : Except String (Nat × Bool × Bool × Bool × Bool × Bool × Bool)) =
+    .ok (6, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true, Bool.true) := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch {p with mode := .tileScale} (exampleEnv writes) σ
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileLang" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← localScaleLaunch p (exampleEnv writes) σ (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected TileScale" := by rfl'
+
+example : (do
+    let p ← soft
+    let _ ← tileLangLaunch p (exampleEnv writes) {σ with numRanks := 2}
+      (.real .triv) Ops.supportConservative
+    return ()
+    : Except String Unit) = .error "expected a single rank" := by rfl'
+
+end LocalTileLangLaunchTests
