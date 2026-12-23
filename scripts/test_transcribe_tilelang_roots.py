@@ -47,6 +47,29 @@ class PinnedTranscription(unittest.TestCase):
                 self.assertEqual(ast.dump(recovered(op + 'Kernel').body[0]), ast.dump(specialized))
 
 
+    def test_layernorm_factories(self):
+        blob = (transcriber.FIXTURES / 'layernorm.py.txt').read_bytes()
+        self.assertEqual(hashlib.sha1(f"blob {len(blob)}\0".encode() + blob).hexdigest(),
+                         '76763733bbdcb38ae341a6ac64c750a4d2b6b4c0')
+        text = (transcriber.ROOT / 'tests/lean/TileLangLayerNorm.lean').read_text()
+        for phase, arity, indices in [('fwd', 6, [3, 4, 5]), ('bwd', 8, [5])]:
+            with self.subTest(phase=phase):
+                kernel, = (f for f in ast.parse(blob).body if isinstance(f, ast.FunctionDef)
+                           and f.name == '_layernorm_' + phase)
+                if phase == 'bwd':
+                    self.assertIsInstance(kernel.body[0], ast.Assert)
+                    kernel.body[0].msg = ast.Constant('N must be a multiple of blk_m')
+                main, = (f for f in kernel.body if isinstance(f, ast.FunctionDef))
+                self.assertEqual(len(main.args.args), arity)
+                outputs = ast.literal_eval(kernel.decorator_list[0].keywords[0].value)
+                self.assertEqual([arity + i for i in outputs], indices)
+                self.assertIn(f'run_cmd checkOutput {phase} "{outputs}" "{indices}"', text)
+                start = f'private def {phase} := r#"'
+                self.assertEqual(text.count(start), 1)
+                quotation = text.split(start)[1].split('"#', 1)[0]
+                recovered, = ast.parse(transcriber.as_python(quotation)).body
+                self.assertEqual(ast.dump(recovered), ast.dump(kernel))
+
     def test_original_programs(self):
         self.assertEqual(transcriber.generate(self.roots), self.committed)
         transcriber.check_reverse(self.committed, self.roots)
