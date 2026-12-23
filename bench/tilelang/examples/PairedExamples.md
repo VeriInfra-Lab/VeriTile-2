@@ -8,26 +8,29 @@ succeed and all corresponding output cells must agree in the stated model.
 
 | Example | TileLang source and reference | Proof | Floating-point boundary |
 | --- | --- | --- | --- |
-| HyperConnectionsDepth | [Python](hyperconnectionsdepth/kernels.py) / [Lean](hyperconnectionsdepth/Kernels.lean) | [scalar_cross_frontend and matrix_cross_frontend](hyperconnectionsdepth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsDepth/FPEquiv.lean) commutes the final sum with finite operands. Serial dot accumulation here can differ from the Triton dot. |
-| HyperConnectionsWidth | [Python](hyperconnectionswidth/kernels.py) / [Lean](hyperconnectionswidth/Kernels.lean) | [scalar_cross_frontend and matrix_cross_frontend](hyperconnectionswidth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsWidth/FPEquiv.lean) requires finite operands for scalar multiplication and a profiled reciprocal rule at both matrix sites. The intermediate changes only the first site. |
+| HyperConnectionsDepth | [Python](hyperconnectionsdepth/kernels.py) / [Lean](hyperconnectionsdepth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base and matrix_cross_frontend](hyperconnectionsdepth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsDepth/FPEquiv.lean) commutes the final sum with finite operands. Serial dot accumulation here can differ from the Triton dot. |
+| HyperConnectionsWidth | [Python](hyperconnectionswidth/kernels.py) / [Lean](hyperconnectionswidth/Kernels.lean) | [tilelang_scalar, scalar_cross_frontend, scalar_wrong_base and matrix_cross_frontend](hyperconnectionswidth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsWidth/FPEquiv.lean) requires finite operands for scalar multiplication and a profiled reciprocal rule at both matrix sites. The intermediate changes only the first site. |
 | LogExp | [Python](logexp/kernels.py) / [Lean](logexp/Kernels.lean) | [tilelang_row, cross_frontend and wrong_base](logexp/Correct.lean) | The [finite-input Triton rule](../../examples/LogExp/FPEquiv.lean) applies to libdevice. Both candidates retain the guard `0.5 < abs(x) <= 80` and the masked fallback. TileLang uses base-two operations. |
 | SoftmaxReciprocal | [Python](softmaxreciprocal/kernels.py) / [Lean](softmaxreciprocal/Kernels.lean) | [same_execution and cross_frontend](softmaxreciprocal/Correct.lean) | The [Triton contract](../../examples/SoftmaxReciprocal/Contract.lean) needs finite numerators, a finite nonzero denominator and a reciprocal rule. The real proof compares both shifted reductions and the BF16 store with abstract rounding. |
 
-The scalar and matrix endpoints of HyperConnectionsDepth and
-HyperConnectionsWidth count as **proof on hand model**. Each `scalar`
-checks the AST against a pattern and then returns a hand-written real
-formula. These four endpoints remain coverage gaps pending migration to the
+The matrix endpoints of HyperConnectionsDepth and HyperConnectionsWidth
+count as **proof on hand model**. Each `matrixRow` checks the AST against a
+pattern and then returns a tile formula. These two endpoints remain coverage
+gaps pending migration to the
 [TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
-LogExp runs on that executor: `tilelang_row` evaluates the bound program
-with `Program.execCta` for arbitrary host constants, and `wrong_base` states
-the GPU control. SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
+The executor refuses the Width matrix source as written: its output shape
+`[M, S + N, D]` is not a list of specialized integers. LogExp and both scalar
+HyperConnections endpoints run on that executor: `tilelang_row` and each
+`tilelang_scalar` evaluate the bound program with `Program.execCta` for
+arbitrary shapes, rounding models and host constants, and `wrong_base` and
+each `scalar_wrong_base` state the GPU control. SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
 For all four examples, **FP: waits for upstream**. The exact-real results
 below do not settle the floating-point comparison.
 
 ## What is checked
 
 - [Source comparison](check_paired_sources.py) reconstructs each Python function from its quotation and checks the AST including decorators. One changed scale index per entry must fail. Both front ends disable their indicated fast-math or fusion option in the requests.
-- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp executes the serial loop, the scalar assignments, `T.exp2`, `T.log2`, `T.if_then_else` and the FP32 store of the bound source.
+- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp executes the serial loop, the scalar assignments, `T.exp2`, `T.log2`, `T.if_then_else` and the FP32 store of the bound source. Each scalar HyperConnections kernel executes its point reads, the division by `Tau[0]`, `T.exp2`, the products, the Depth sum and the FP32 stores of the bound source.
 - The [shared HyperConnections model](hyperconnectionsdepth/Sinkhorn.lean) matches each complete program to a serial loop pattern. It interprets local buffers as tiles, a complete sum as a reduction, and the final products as dot operations. It follows every row update with the column update on the new row values, for arbitrary finite iteration counts. Width packs the two results on axis 1, residual first. Its proof observes the two logical slices. Shape and stride validity, disjoint buffers, positive dimensions and a positive finite temperature are launch requirements.
 - The model supplies exact log2(e) and ln(2). The device receives FP32 approximations. These are exact-real results under the stated interpretations. The correspondence between a matched pattern and its formula is a modeling assumption. No general TileLang lowering, TIR correspondence, cross-front-end FP equality, or transfer of a guarded Triton rule to different TileLang instructions is established. The FP limits registry is unchanged.
 
