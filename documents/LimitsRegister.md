@@ -51,9 +51,12 @@ All four full quotations stop before the wait. These parser tests establish no k
 The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
 uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
 Each thread copies one cell per row. These are admission checks and a
-chosen lane schedule. They give no compiler mapping result. The local scan
-uses the Cursor. The generic `Cursor.program` still refuses the nested
-communication sites. No receiver or whole distributed launch is proved.
+chosen lane schedule. They give no compiler mapping result. The source entry
+`BlockSend.prepareCursor` lowers these sites to terminal actions after the
+local scan. For this shape, `cursor_segment` and `cursor_next` link the
+specialised program to `Cursor.program` at every program point. Unlowered
+nested communication is still refused. No receiver or whole distributed
+launch is proved.
 
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
