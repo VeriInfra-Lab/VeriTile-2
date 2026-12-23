@@ -6,7 +6,7 @@ import bench.nanogpt.allreduce.triton_dist.References.OneShotTMARepaired
 /-! #2582. Source references only. No execution or equivalence claim.
 Both original and repaired pushes exercise the front end with Constexpr enabled.
 The BF16 width expression is supported. All four quotations stop at a nonliteral
-cast destination before reaching the wait. See DL-87 in documents/LimitsRegister.md.
+pointer cast destination before reaching the wait. See DL-88 in documents/LimitsRegister.md.
 -/
 
 namespace VeriTile.Bench.NanoGPT.Allreduce.Reference
