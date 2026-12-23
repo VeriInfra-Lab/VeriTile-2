@@ -56,12 +56,14 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_transcribe_tilelang_roots"
           "python3 -B scripts/tilelang/check_correspondence_corpus.py"
           "python3 -B -m unittest scripts.tilelang.test_correspondence_corpus"
+          "python3 -B -m unittest scripts.test_tilelang_counterparts2"
           "python3 -B scripts/tilelang/check_persistent_placement.py"
           "python3 -B -m unittest scripts.tilelang.test_check_persistent_placement"
           "python3 -B scripts/tilelang/check_use_swizzle_placement.py"
           "python3 -B -m unittest scripts.tilelang.test_check_use_swizzle_placement"
           "python3 scripts/generate_tilelang_surface.py --check"
           "python3 -B -m unittest scripts.test_generate_tilelang_surface"
+          "python3 -B -m unittest scripts.test_tilelang_counterparts3"
           "python3 scripts/generate_tilelang_precedence.py --check"
           "python3 scripts/scan_tilelang_instructions.py --check"
           "python3 -B -m unittest scripts.test_scan_tilelang_instructions"
@@ -71,6 +73,7 @@ commands=("python3 scripts/check_docs.py"
           "python3 -B -m unittest scripts.test_fork_replay"
           "python3 -B -m unittest scripts.test_benchmark_assignment"
           "python3 -B -m unittest scripts.test_jit_correspondence"
+          "python3 -B -m unittest scripts.test_tilelang_counterparts4"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_sources.py"
           "python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset/check_sources.py --self-test"
           "python3 -B bench/dist/moe/all_to_all_vdev_2d_offset/check_aligned_indices.py"
@@ -132,6 +135,10 @@ commands+=("python3 -B bench/equiv/nanogpt_fusion/test_agreement.py")
 commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/check_sources.py --self-test")
 commands+=("python3 -B bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/test_internode.py")
 commands+=("python3 -B bench/equiv/cross_frontend_gemm_softmax/test_agreement.py")
+commands+=("python3 -B bench/tilelang/p2p/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k13_ring_reduce_tma/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k17_ag_gemm/check_sources.py --self-test")
+commands+=("python3 -B bench/tilelang/k19_gemm_rs/check_sources.py --self-test")
 python_suites=()
 python_suites+=("python3 -B -m unittest scripts.tilelang.test_dl74")
 python_suites+=("python3 -B -m unittest discover -s scripts/eval -t . -p test_*.py")
@@ -187,6 +194,7 @@ python_suites+=("python3 -B bench/tilelang/examples/elementwise/check_correspond
 python_suites+=("python3 -B bench/tilelang/examples/reduce/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/softmax/check_correspondence.py")
 python_suites+=("python3 -B bench/tilelang/examples/check_paired_sources.py")
+python_suites+=("python3 -B bench/equiv/check_fusion_sources.py")
 python_suites+=("python3 -B bench/tilelang/examples/test_paired_gpu.py")
 python_suites+=("python3 -B bench/tilelang/overlap/gemm_reducescatter/check_sources.py --sources bench/tilelang/overlap/gemm_reducescatter --self-test")
 python_suites+=("python3 -B bench/tilelang/examples/families/test_sources.py")
@@ -257,6 +265,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-k20-put-scatter-001 -p test_*.py")
+python_suites+=("python3 -B bench/equiv/softmax_fusion/check_source.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
 if [ "$lean" = 0 ]; then
@@ -479,6 +488,7 @@ else
              "lake build tests.lean.TileLangLower"
              "lake build tests.lean.TileLangTransfer"
              "lake build tests.lean.TileLangParams"
+             "lake build tests.lean.TileLangCounterparts"
              "lake build tests.lean.TileLangAlloc"
              "lake build tests.lean.TileLangExpr"
              "lake build tests.lean.TileLangScalarPaths"
@@ -488,6 +498,7 @@ else
              "lake build tests.lean.TileLangExecFootprint"
              "lake build tests.lean.TileScaleArgs"
              "lake build tests.lean.TileLangSync"
+             "lake build tests.lean.tilelang.PinnedCounterparts2"
              "lake build tests.lean.TileLangMacro"
              "lake build tests.lean.TileLangErase"
              "lake build tests.lean.TileLangEraseGemm"
@@ -501,6 +512,7 @@ else
              "lake build tests.lean.TileLangReduce"
              "lake build tests.lean.TileLangAtomic"
              "lake build tests.lean.tilelang.A5SignWitnesses"
+             "lake build tests.lean.tilelang.counterparts.LayerNorm"
              "lake build tests.lean.tilelang.ScaleMem"
              "lake build tests.lean.tilelang.ScaleMultimem"
              "lake build tests.lean.tilelang.ScaleFrontend"
@@ -752,6 +764,10 @@ else
   commands+=("lake build TileLangFloatDTypeSoftmaxExample")
   commands+=("lake build TileLangFusedLayerNormExample")
   commands+=("lake build TileScaleGemmReduceScatterProof")
+  commands+=("lake build TileScaleP2P")
+  commands+=("lake build TileScaleK13RingReduceTMA")
+  commands+=("lake build TileScaleK17AGGemm")
+  commands+=("lake build TileScaleK19GemmRS")
   commands+=("lake build EquivOverlap")
   commands+=("lake build NanoGPTEquivBatch2")
   commands+=("lake build tests.lean.Dist.CrossFrontendPair")
@@ -787,6 +803,7 @@ else
            "lake env lean tests/lean/DSLKeywords.lean"
            "lake env lean tests/lean/equiv/CellJudgment.lean"
            "lake env lean tests/lean/TileLangAlloc.lean"
+           "lake env lean tests/lean/tilelang/counterparts/LayerNorm.lean"
            "lake env lean tests/lean/equiv/EquivSpecStubs.lean"
            "python3 bench/dist/tutorials/T03/check_sources.py"
            "python3 scripts/test_trust_kernel_labels.py ElaboratedLabels"
@@ -800,8 +817,10 @@ else
            "lake env lean tests/lean/equiv/T07ChunkedOverlap.lean"
            "lake env lean tests/lean/equiv/GridTiles.lean"
            "lake env lean tests/lean/TileLangParams.lean"
+           "lake env lean tests/lean/TileLangCounterparts.lean"
            "lake env lean tests/lean/TileLangManualAcceptance.lean"
            "lake env lean tests/lean/GridAtomicVacuity.lean"
+           "lake env lean tests/lean/tilelang/PinnedCounterparts2.lean"
            "lake env lean tests/lean/GapPolicy.lean"
            "python3 bench/dist/tutorials/T08/check_sources.py --whole"
            "python3 bench/dist/tutorials/T04/check_sources.py"

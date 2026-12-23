@@ -16,7 +16,9 @@ Inputs, the same tensors in every rank; rank r owns slice r:
 `launch`: `num_experts`, and `scale`, one factor per rank. Between dispatch
 and combine rank d returns every received row times `scale[d]`: the expert
 step of the frozen `moeCombine_of_moeDispatch` with the weight of a token on
-rank d equal to `scale[d]`.
+rank d equal to `scale[d]`. With `cached` true the rank dispatches a second
+time with the returned handle (`cached_notify_dispatch`, `cached_dispatch`),
+keeps those rows as `cached_recv_x`, and returns them instead.
 
 Outputs of a rank. The dispatch results have room for `ranks * tokens` rows;
 the rows a rank did not receive keep the sentinel.
@@ -102,6 +104,11 @@ def run_port(port, rank, ranks, inputs, outputs, launch, *, verify_origin=False)
         x, None, num_tokens_per_rank, is_token_in_rank, num_tokens_per_expert, topk_idx, topk_weights, 1)
     keep({'recv_x': recv_x, 'recv_src_idx': handle[3], 'recv_topk_idx': recv_topk_idx,
           'recv_topk_weights': recv_topk_weights})
+
+    if launch.get('cached'):
+        # K24 and K26: dispatch again with the handle, as the port's `--cached` test does; combine takes these rows.
+        recv_x = buffer.dispatch(x, handle, num_tokens_per_rank, is_token_in_rank, num_tokens_per_expert, None, None, 1)
+        keep({'cached_recv_x': recv_x})
 
     returned = recv_x * launch['scale'][rank]
     torch.cuda.synchronize()  # complete before the combine reads it from the port's stream

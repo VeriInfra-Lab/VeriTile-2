@@ -1,5 +1,6 @@
 """Exercise the two independent directions of the pinned TileLang transcriber."""
 import ast
+import hashlib
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,40 @@ class PinnedTranscription(unittest.TestCase):
     def setUpClass(cls):
         cls.roots = transcriber.pinned_roots()
         cls.committed = transcriber.OUTPUT.read_bytes()
+
+    def test_supplemental_counterparts(self):
+        """#2687. Compare the two new quotations to pinned bodies, after binding the math callable."""
+        def source(path, expected):
+            blob = (transcriber.FIXTURES / path).read_bytes()
+            self.assertEqual(hashlib.sha1(f"blob {len(blob)}\0".encode() + blob).hexdigest(), expected)
+            return ast.parse(blob).body
+
+        text = (transcriber.ROOT / 'tests/lean/TileLangCounterparts.lean').read_text()
+
+        def recovered(name):
+            start = f'def {name} : Program := '
+            self.assertEqual(text.count(start), 1)
+            quotation = text.split(start)[1].split('\n}\n', 1)[0] + '\n}'
+            return ast.parse(transcriber.as_python(quotation)).body[0]
+
+        add = source('example_elementwise_add.py.txt', 'eda451b908d31ead5c16f809c62b06156e92f4ce')
+        kernel, = (f for f in add if isinstance(f, ast.FunctionDef) and f.name == 'elementwise_add')
+        self.assertEqual(ast.dump(recovered('pinned')), ast.dump(kernel))
+
+        math = source('test_math_fast_math.py.txt', '87484174678d866edaa58857b4a99697680ed734')
+        host, = (f for f in math if isinstance(f, ast.FunctionDef) and f.name == 'run_single_arg_mathop_test')
+        inner, = (f for f in host.body if isinstance(f, ast.FunctionDef) and f.name == 'main')
+        table, = (s.value for s in math if isinstance(s, ast.Assign)
+                  and ast.unparse(s.targets[0]) == 'SINGLE_ARG_MATHOPS')
+        entries = {name.value: ast.unparse(func) for name, func in (pair.elts for pair in table.elts)}
+        body = ast.unparse(inner)
+        self.assertEqual(body.count('mathop_func('), 1)
+        for op in ('sin', 'cos', 'exp2'):
+            with self.subTest(op=op):
+                self.assertEqual(entries[op], 'T.' + op)
+                specialized = ast.parse(body.replace('mathop_func(', entries[op] + '(')).body[0]
+                self.assertEqual(ast.dump(recovered(op + 'Kernel').body[0]), ast.dump(specialized))
+
 
     def test_original_programs(self):
         self.assertEqual(transcriber.generate(self.roots), self.committed)

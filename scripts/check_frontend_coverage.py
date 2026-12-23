@@ -11,6 +11,10 @@ COLUMNS = ('Triton', 'TileLang', 'Triton-distributed', 'TileScale')
 HEADER = '| Example | ' + ' | '.join(COLUMNS) + ' |'
 SUPPLEMENT = '## Supplemental examples'
 BIDIRECTIONAL = {'nanoGPT attention', 'nanoGPT embedding', 'nanoGPT linear'}
+# #2674 checked these seven DeepEP rows against the pinned Triton-distributed tree.
+NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
+# #2683 checked these seven rows against both pinned TileScale trees (71e71457 / 9ba8a605).
+TILESCALE_NO_COUNTERPART = {'K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'}
 GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 
@@ -100,9 +104,17 @@ def check_table(root, document, expected, signed):
         applies = expected.pop(name)
         for i, text in enumerate(cells[2:-1]):
             where = f'{name} / {COLUMNS[i]}'
-            if i not in applies:
-                if text != 'out':
-                    raise ValueError(f'{where}: expected out')
+            absent_td = i == 2 and name in NO_COUNTERPART
+            absent_tilescale = i == 3 and name in TILESCALE_NO_COUNTERPART
+            if i not in applies or absent_td or absent_tilescale:
+                if absent_td:
+                    marker = 'out — no counterpart at 7908e4e'
+                elif absent_tilescale:
+                    marker = 'out — no counterpart at 71e71457 / 9ba8a605'
+                else:
+                    marker = 'out'
+                if text != marker:
+                    raise ValueError(f'{where}: expected {marker}')
                 counts[i]['out'] += 1
                 continue
             try:

@@ -10,22 +10,24 @@ succeed and all corresponding output cells must agree in the stated model.
 | --- | --- | --- | --- |
 | HyperConnectionsDepth | [Python](hyperconnectionsdepth/kernels.py) / [Lean](hyperconnectionsdepth/Kernels.lean) | [scalar_cross_frontend and matrix_cross_frontend](hyperconnectionsdepth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsDepth/FPEquiv.lean) commutes the final sum with finite operands. Serial dot accumulation here can differ from the Triton dot. |
 | HyperConnectionsWidth | [Python](hyperconnectionswidth/kernels.py) / [Lean](hyperconnectionswidth/Kernels.lean) | [scalar_cross_frontend and matrix_cross_frontend](hyperconnectionswidth/Correct.lean) | The [Triton rewrite](../../examples/HyperConnectionsWidth/FPEquiv.lean) requires finite operands for scalar multiplication and a profiled reciprocal rule at both matrix sites. The intermediate changes only the first site. |
-| LogExp | [Python](logexp/kernels.py) / [Lean](logexp/Kernels.lean) | [tilelang_row and cross_frontend](logexp/Correct.lean) | The [finite-input Triton rule](../../examples/LogExp/FPEquiv.lean) applies to libdevice. Both candidates retain the guard `0.5 < abs(x) <= 80` and the masked fallback. TileLang uses base-two operations. |
+| LogExp | [Python](logexp/kernels.py) / [Lean](logexp/Kernels.lean) | [tilelang_row, cross_frontend and wrong_base](logexp/Correct.lean) | The [finite-input Triton rule](../../examples/LogExp/FPEquiv.lean) applies to libdevice. Both candidates retain the guard `0.5 < abs(x) <= 80` and the masked fallback. TileLang uses base-two operations. |
 | SoftmaxReciprocal | [Python](softmaxreciprocal/kernels.py) / [Lean](softmaxreciprocal/Kernels.lean) | [same_execution and cross_frontend](softmaxreciprocal/Correct.lean) | The [Triton contract](../../examples/SoftmaxReciprocal/Contract.lean) needs finite numerators, a finite nonzero denominator and a reciprocal rule. The real proof compares both shifted reductions and the BF16 store with abstract rounding. |
 
-LogExp and both the scalar and matrix endpoints of HyperConnectionsDepth
-and HyperConnectionsWidth count as **proof on hand model**. LogExp’s
-`runRow` and each `scalar` check the AST against a pattern and then
-return a hand-written real formula. These five endpoints remain coverage
-gaps pending migration to the [TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
-SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
+The scalar and matrix endpoints of HyperConnectionsDepth and
+HyperConnectionsWidth count as **proof on hand model**. Each `scalar`
+checks the AST against a pattern and then returns a hand-written real
+formula. These four endpoints remain coverage gaps pending migration to the
+[TileLang executor](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2594).
+LogExp runs on that executor: `tilelang_row` evaluates the bound program
+with `Program.execCta` for arbitrary host constants, and `wrong_base` states
+the GPU control. SoftmaxReciprocal uses the K-L.4 `runCTA` with A5.5 tile dispatch.
 For all four examples, **FP: waits for upstream**. The exact-real results
 below do not settle the floating-point comparison.
 
 ## What is checked
 
 - [Source comparison](check_paired_sources.py) reconstructs each Python function from its quotation and checks the AST including decorators. One changed scale index per entry must fail. Both front ends disable their indicated fast-math or fusion option in the requests.
-- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp checks the bound row graph and evaluates its scalar formula.
+- Softmax uses the K-L.4 readback and frame model with the two A5.5 reductions. The reciprocal version changes the last loop and stores to the same BF16 cells. LogExp executes the serial loop, the scalar assignments, `T.exp2`, `T.log2`, `T.if_then_else` and the FP32 store of the bound source.
 - The [shared HyperConnections model](hyperconnectionsdepth/Sinkhorn.lean) matches each complete program to a serial loop pattern. It interprets local buffers as tiles, a complete sum as a reduction, and the final products as dot operations. It follows every row update with the column update on the new row values, for arbitrary finite iteration counts. Width packs the two results on axis 1, residual first. Its proof observes the two logical slices. Shape and stride validity, disjoint buffers, positive dimensions and a positive finite temperature are launch requirements.
 - The model supplies exact log2(e) and ln(2). The device receives FP32 approximations. These are exact-real results under the stated interpretations. The correspondence between a matched pattern and its formula is a modeling assumption. No general TileLang lowering, TIR correspondence, cross-front-end FP equality, or transfer of a guarded Triton rule to different TileLang instructions is established. The FP limits registry is unchanged.
 
@@ -76,4 +78,7 @@ Report failed compilation and environment errors separately.
 python3 -B bench/tilelang/examples/judge_paired.py FAMILY TILELANG_BUNDLE TRITON_BUNDLE MAIN_SHA --sharing "observations from both GPU receipts"
 ```
 
-No GPU verdict is available in this change.
+All four pairs passed on 2026-12-23: HyperConnectionsDepth (#2713, #2714),
+HyperConnectionsWidth (#2715, #2716), LogExp (#2717, #2718) and
+SoftmaxReciprocal (#2725, #2726). Each wrong-base control disagreed as
+predicted. A pass covers the listed fixtures only.

@@ -28,9 +28,16 @@ identical in AST to `allgather_group_gemm.py:86-166`).
   `tl.atomic_add` slot allocation, and scatter store into `sorted_pad_gather_index_ptr`),
   parameterized symbolically over `TP_SIZE`, `NUM_EXPERTS`, `TOPK`, `BLOCK_SIZE`, and `ntokens`.
 
-The separate phase starts from the post-histogram buffer. The counter reset at
-line 147 remains outside the quotation. `Proofs/RoutingKernels.lean` models the
-arithmetic separately. No general refinement of that model is claimed here. -/
+The separate phase starts from the post-histogram buffer. `prefixResetTwoByTwo`
+extends `prefixTwoByTwo` through the L147 counter reset (`cs_body[34]`, zeroing
+`ntokens_by_rank_by_expert_ptr` before the scatter phase); `setupZeroThreeByThree`
+and `prefixResetThreeByThree` add a non-power-of-two `3×3` specialization
+(`next_power_of_2(3) = 4`) exercising non-trivial masks (`mask_by_rank`,
+`mask_by_expert`, `mask_by_expert_by_rank`, `mask_by_rank_by_expert`, `mask_raval`).
+`Proofs/RoutingKernels.lean` models the arithmetic symbolically over arbitrary
+geometries; `tests/lean/dist/D6RoutingKernels.lean` proves concrete reflected-execution
+correspondence between `prefixResetTwoByTwo` / `prefixResetThreeByThree` and that
+functional model, while general symbolic refinement across all shapes remains open. -/
 
 namespace VeriTile.Bench.MoeAGGroupGemm.Routing
 open VeriTile VeriTile.Triton VeriTile.Dist.Frontend.TritonDist
@@ -207,6 +214,143 @@ def scatterPhase (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert
             off,
             mask=mask,
         )
+}
+
+set_option linter.unusedVariables false in
+/-- UNSIGNED. Prefix phase with the L147 counter reset (L103–119 and L130–147) at
+`TP_SIZE = 2, NUM_EXPERTS = 2, TOPK = 1, TILE_SIZE_M = 2, BLOCK_SIZE = 4`.
+Extends `prefixTwoByTwo` by quoting `cs_body[34]` (`tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_raval)`),
+which zeroes the counter buffer before Phase 5's scatter `tl.atomic_add`. -/
+def prefixResetTwoByTwo (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert_acc_ptr
+     ntokens_by_rank_by_expert_ptr ntokens_by_expert_by_rank_acc_ptr M_pad_ptr : RegionName)
+    (ntokens : Int) : Body :=
+  let TP_SIZE : Nat := 2
+  let NUM_EXPERTS : Nat := 2
+  let TOPK : Nat := 1
+  let TILE_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 4
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call calcSortedSig call_args [ntokens := ntokens] in triton {
+    NUM_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(NUM_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    ntokens_per_rank = ntokens // TP_SIZE
+    M_per_rank = ntokens_per_rank * TOPK
+    M = ntokens * TOPK
+    pid = tl.program_id(0)
+    num_blocks = tl.cdiv(M, BLOCK_SIZE)
+    offs_by_expert = tl.arange(0, NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < NUM_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = offs_by_rank < TP_SIZE
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * NUM_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    offs_ravel = tl.arange(0, TP_SIZE_NEXT_POW_OF_2 * NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_raval = offs_ravel < TP_SIZE * NUM_EXPERTS
+    ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
+                                        mask=mask_by_rank_by_expert, other=0)
+    __syncthreads()
+    ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T
+
+    ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_by_expert = tl.sum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_pad_by_expert = tl.cdiv(ntokens_by_expert, TILE_SIZE_M) * TILE_SIZE_M
+    ntokens_pad_by_expert_acc = tl.cumsum(ntokens_pad_by_expert, axis=0)
+    M_pad = tl.sum(ntokens_pad_by_expert)
+    tl.store(M_pad_ptr, M_pad)
+    __syncthreads()
+    tl.store(ntokens_pad_by_expert_acc_ptr + offs_by_expert, ntokens_pad_by_expert_acc, mask=mask_by_expert)
+    tl.store(ntokens_by_expert_by_rank_acc_ptr + offs_by_expert_by_rank, ntokens_by_expert_by_rank_acc,
+             mask=mask_by_expert_by_rank)
+    __syncthreads()
+    tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_raval)
+}
+
+set_option linter.unusedVariables false in
+/-- UNSIGNED. Phase 1 (L103–121) at non-power-of-two geometry
+`TP_SIZE = 3, NUM_EXPERTS = 3, TOPK = 1, TILE_SIZE_M = 2, BLOCK_SIZE = 4`:
+`next_power_of_2(3) = 4`, so `mask_by_expert`, `mask_by_rank`, and `mask_raval`
+(`offs_ravel < 9` out of `16`) are genuinely non-trivial. -/
+def setupZeroThreeByThree (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert_acc_ptr
+     ntokens_by_rank_by_expert_ptr ntokens_by_expert_by_rank_acc_ptr M_pad_ptr : RegionName)
+    (ntokens : Int) : Body :=
+  let TP_SIZE : Nat := 3
+  let NUM_EXPERTS : Nat := 3
+  let TOPK : Nat := 1
+  let TILE_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 4
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call calcSortedSig call_args [ntokens := ntokens] in triton {
+    NUM_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(NUM_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    ntokens_per_rank = ntokens // TP_SIZE
+    M_per_rank = ntokens_per_rank * TOPK
+    M = ntokens * TOPK
+    pid = tl.program_id(0)
+    num_blocks = tl.cdiv(M, BLOCK_SIZE)
+    offs_by_expert = tl.arange(0, NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < NUM_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = offs_by_rank < TP_SIZE
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * NUM_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    offs_ravel = tl.arange(0, TP_SIZE_NEXT_POW_OF_2 * NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_raval = offs_ravel < TP_SIZE * NUM_EXPERTS
+    tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_raval)
+    __syncthreads()
+}
+
+set_option linter.unusedVariables false in
+/-- UNSIGNED. Prefix phase with L147 counter reset (L103–119 and L130–147) at non-power-of-two
+geometry `TP_SIZE = 3, NUM_EXPERTS = 3, TOPK = 1, TILE_SIZE_M = 2, BLOCK_SIZE = 4`
+(`next_power_of_2(3) = 4`), exercising non-trivial 2D and raveled padding masks. -/
+def prefixResetThreeByThree (topk_ids_ptr sorted_pad_gather_index_ptr ntokens_pad_by_expert_acc_ptr
+     ntokens_by_rank_by_expert_ptr ntokens_by_expert_by_rank_acc_ptr M_pad_ptr : RegionName)
+    (ntokens : Int) : Body :=
+  let TP_SIZE : Nat := 3
+  let NUM_EXPERTS : Nat := 3
+  let TOPK : Nat := 1
+  let TILE_SIZE_M : Nat := 2
+  let BLOCK_SIZE : Nat := 4
+  with_moe_controls in with_local_jit_helpers in
+  with_triton_call calcSortedSig call_args [ntokens := ntokens] in triton {
+    NUM_EXPERTS_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(NUM_EXPERTS)
+    TP_SIZE_NEXT_POW_OF_2: tl.constexpr = next_power_of_2(TP_SIZE)
+    ntokens_per_rank = ntokens // TP_SIZE
+    M_per_rank = ntokens_per_rank * TOPK
+    M = ntokens * TOPK
+    pid = tl.program_id(0)
+    num_blocks = tl.cdiv(M, BLOCK_SIZE)
+    offs_by_expert = tl.arange(0, NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_by_expert = offs_by_expert < NUM_EXPERTS
+    offs_by_rank = tl.arange(0, TP_SIZE_NEXT_POW_OF_2)
+    mask_by_rank = offs_by_rank < TP_SIZE
+    offs_by_expert_by_rank = offs_by_expert[:, None] * TP_SIZE + offs_by_rank[None, :]
+    mask_by_expert_by_rank = mask_by_expert[:, None] & mask_by_rank[None, :]
+    offs_by_rank_by_expert = offs_by_rank[:, None] * NUM_EXPERTS + offs_by_expert[None, :]
+    mask_by_rank_by_expert = mask_by_rank[:, None] & mask_by_expert[None, :]
+    offs_ravel = tl.arange(0, TP_SIZE_NEXT_POW_OF_2 * NUM_EXPERTS_NEXT_POW_OF_2)
+    mask_raval = offs_ravel < TP_SIZE * NUM_EXPERTS
+    ntokens_by_rank_by_expert = tl.load(ntokens_by_rank_by_expert_ptr + offs_by_rank_by_expert,
+                                        mask=mask_by_rank_by_expert, other=0)
+    __syncthreads()
+    ntokens_by_expert_by_rank = ntokens_by_rank_by_expert.T
+
+    ntokens_by_expert_by_rank_acc = tl.cumsum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_by_expert = tl.sum(ntokens_by_expert_by_rank, axis=1)
+    ntokens_pad_by_expert = tl.cdiv(ntokens_by_expert, TILE_SIZE_M) * TILE_SIZE_M
+    ntokens_pad_by_expert_acc = tl.cumsum(ntokens_pad_by_expert, axis=0)
+    M_pad = tl.sum(ntokens_pad_by_expert)
+    tl.store(M_pad_ptr, M_pad)
+    __syncthreads()
+    tl.store(ntokens_pad_by_expert_acc_ptr + offs_by_expert, ntokens_pad_by_expert_acc, mask=mask_by_expert)
+    tl.store(ntokens_by_expert_by_rank_acc_ptr + offs_by_expert_by_rank, ntokens_by_expert_by_rank_acc,
+             mask=mask_by_expert_by_rank)
+    __syncthreads()
+    tl.store(ntokens_by_rank_by_expert_ptr + offs_ravel, 0, mask=mask_raval)
 }
 
 end VeriTile.Bench.MoeAGGroupGemm.Routing
