@@ -53,20 +53,24 @@ reduces across all `threads` threads of the block without an explicit source-lev
    premise `DL85CompilerBarrier cfg`, asserting that TileLang/TileScale lowering inserts a CTA-scope
    shared-memory barrier (`ThreadSync("shared")` before `DL:103` and `DL:147`, lowered at the S2
    boundary via signed `TileLangSync.blockBarrier` in `k22_dl85_barrier_lower`).
-2. **`DL85ClearOrdering clearCfg` (`DL:89`, `DL:120`):** `k22_correct` and
-   `k22_correct_for_dispatchParams` take the explicit second named compiler premise
-   `DL85ClearOrdering clearCfg` next to `DL85CompilerBarrier cfg`, asserting that for every symbolic
-   `(threads, expertsPerSM, ranksPerSM)`, lowering of each dropped block-wide `T.clear` either
-   fills only thread `tx`'s own row `tx` or inserts a CTA barrier after the clear before `DL:101`
-   and `DL:143`. Generated CUDA for one geometry (`gpu-results` `3c42cd52`,
+2. **`DL85ClearOrdering clearCfg` (`DL:89`, `DL:120`) — source-to-model record only (no Lean
+   content):** `k22_correct` and `k22_correct_for_dispatchParams` carry `DL85ClearOrdering
+   clearCfg` next to `DL85CompilerBarrier cfg`, but `k22Launch` does not take `clearCfg` and the
+   proofs do not use the premise — the model already fixes own-row stores (idealization (a)), and
+   any caller can discharge `DL85ClearOrdering` with `{}` and `dl85ClearOrdering_satisfiable`.
+   The structure records the source-to-model step that, for every symbolic `(threads,
+   expertsPerSM, ranksPerSM)`, lowering of each dropped block-wide `T.clear` either fills only
+   thread `tx`'s own row `tx` or inserts a CTA barrier after the clear before `DL:101` and
+   `DL:143`. Generated CUDA for one geometry (`gpu-results` `3c42cd52`,
    `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
    top_k=2`) exhibits both: thread `tx` writes row `tx` with one `int4` store, followed by a
    `__syncthreads()` after each clear (separate from the two barriers named by
    `DL85CompilerBarrier`).
 
 The proof does **not** establish that the compiler inserts these barriers or preserves own-row clear
-ordering for arbitrary symbolic geometries; it states both conditions explicitly as named premises
-and does not claim any hardware defect on the pinned source.
+ordering for arbitrary symbolic geometries; `DL85CompilerBarrier` is an active Lean premise on the
+model configuration, while `DL85ClearOrdering` records the source-to-model step for idealization (a)
+with no Lean content, and no hardware defect is claimed on the pinned source.
 
 > **Limits register note (`DL-85`):** Once `#2650` lands on `main`, the coordinator will update
 > `documents/LimitsRegister.md` (`DL-85` table cell and detail section) on the landing branch to
@@ -97,9 +101,10 @@ and does not claim any hardware defect on the pinned source.
   `serialRangeAux_eq_stridedTokens` proves exact equality to the literal `T.serial(tx, num_tokens,
   threads)` loop sequence. All cross-thread shared-memory read-after-write dependencies and data
   races after accumulation are preserved. Because `T.clear` in the pinned source is a block-wide
-  fill rather than an explicit per-thread loop, this idealization rests on the second named
-  compiler-lowering premise `DL85ClearOrdering` (that for every symbolic `threads` / `expertsPerSM`
-  / `ranksPerSM`, lowering either fills row `tx` from thread `tx` or inserts a CTA barrier after
+  fill rather than an explicit per-thread loop, `DL85ClearOrdering` records this source-to-model
+  step alongside `DL85CompilerBarrier`, but has no Lean content (the model already fixes own-row
+  stores and the proof does not use the premise; for every symbolic `threads` / `expertsPerSM` /
+  `ranksPerSM`, lowering must either fill row `tx` from thread `tx` or insert a CTA barrier after
   each `T.clear` before `DL:101` / `DL:143`; generated CUDA in `gpu-results` `3c42cd52`,
   `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158 for `E=8, R=2,
   top_k=2` shows both an own-row `int4` store and a `__syncthreads()` after each clear).

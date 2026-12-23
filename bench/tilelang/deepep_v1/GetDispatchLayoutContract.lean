@@ -36,19 +36,23 @@ The quoted K22 source (`References/GetDispatchLayout.lean`, `DL:88–153`) conta
 - per-thread shared-memory accumulation of `tokens_per_rank_per_thread[tx, ...]` (`DL:120, 143`)
   and the cross-thread reduction over `i ∈ [0, threads)` (`DL:147–152`).
 
-This module keeps BOTH compiler-lowering premises as **explicit named premises** of
-`k22_correct` and `k22_correct_for_dispatchParams`:
-1. `DL85CompilerBarrier cfg` (`DL:103` and `DL:147`): TileLang/TileScale lowering inserts an
-   intra-CTA shared-memory barrier (`ThreadSync("shared")`) before both cross-thread reductions
-   (also taken by `k22_drf`, `k22_canComplete`, `k22_completes`, `k22_implementsAll`).
-2. `DL85ClearOrdering clearCfg` (`DL:89` and `DL:120`): TileLang/TileScale lowering guarantees
-   for every symbolic `(threads, expertsPerSM, ranksPerSM)` that each dropped block-wide
-   `T.clear` either fills only thread `tx`'s own row `tx` or is followed by a CTA barrier before
-   thread `tx` increments its row (`DL:101`, `DL:143`). Generated CUDA for one geometry
-   (`gpu-results` `3c42cd52`, `results/deepep-v1-intranode-001/intranode/identity/stderr.log`,
-   lines 70–158; `E=8, R=2, top_k=2`) shows both: thread `tx` writes row `tx` with one `int4`
-   store and a `__syncthreads()` follows each clear (separate from the two barriers named by
-   `DL85CompilerBarrier`).
+This module carries two named compiler-lowering records on `k22_correct` and
+`k22_correct_for_dispatchParams`:
+1. `DL85CompilerBarrier cfg` (`DL:103` and `DL:147`): selects the barrier-enabled model
+   configuration in `k22Launch` (TileLang/TileScale lowering inserts an intra-CTA shared-memory
+   barrier `ThreadSync("shared")` before both cross-thread reductions; also used by `k22_drf`,
+   `k22_canComplete`, `k22_completes`, `k22_implementsAll`, with four negative controls proving
+   the model fails when either flag is `false`).
+2. `DL85ClearOrdering clearCfg` (`DL:89` and `DL:120`): records the source-to-model step for
+   idealization (a) and **has no Lean proof content** — `k22Launch` does not take `clearCfg`
+   (the model already fixes own-row stores in idealization (a)), and the proofs discard `hClear`
+   (any caller can discharge it with `{}` and `dl85ClearOrdering_satisfiable`). In the pinned
+   source, each dropped block-wide `T.clear` must either fill only thread `tx`'s own row `tx` or
+   be followed by a CTA barrier before thread `tx` increments its row (`DL:101`, `DL:143`).
+   Generated CUDA for one geometry (`gpu-results` `3c42cd52`,
+   `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
+   top_k=2`) shows both: thread `tx` writes row `tx` with one `int4` store and a `__syncthreads()`
+   follows each clear (separate from the two barriers named by `DL85CompilerBarrier`).
 
 The proof does NOT establish that TileLang/TileScale lowering inserts these barriers or preserves
 own-row clear ordering for arbitrary geometries; it also proves four single-change negative controls
@@ -71,10 +75,11 @@ source lines.
   carrying the exact accumulated strided-loop count (`threadExpertCount`, `threadRankCount`).
   In the model thread `tx` writes only its own row `tx` before the barrier, preserving all
   cross-thread shared-memory read-after-write dependencies and data-race edges; in the pinned
-  source `T.clear` is a block-wide fill, so connecting the model to the source relies on the
-  second named compiler premise `DL85ClearOrdering` (that for every symbolic `(threads,
-  expertsPerSM, ranksPerSM)`, lowering either fills row `tx` from thread `tx` or inserts a CTA
-  barrier after `T.clear` before `DL:101` / `DL:143`; generated CUDA in `gpu-results` `3c42cd52`,
+  source `T.clear` is a block-wide fill, so the source-to-model step is recorded by
+  `DL85ClearOrdering` (which has no Lean content — the model already fixes own-row stores and
+  the proof does not use `DL85ClearOrdering`; for every symbolic `(threads, expertsPerSM,
+  ranksPerSM)`, lowering must either fill row `tx` from thread `tx` or insert a CTA barrier after
+  `T.clear` before `DL:101` / `DL:143`; generated CUDA in `gpu-results` `3c42cd52`,
   `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158 for `E=8, R=2,
   top_k=2` shows both an own-row `int4` store and a `__syncthreads()` after each clear).
 - (b) Arithmetic counters use unbounded `Nat` (`MemCell.of .nat`) and `Int` (`topkIdx`); `int32`
@@ -879,9 +884,13 @@ Evidence for one geometry (`gpu-results` `3c42cd52`,
 `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
 top_k=2`): the generated CUDA writes row `tx` from thread `tx` with one `int4` store AND inserts
 a `__syncthreads()` after each clear (separate from the two reduction barriers named by
-`DL85CompilerBarrier`). This premise sits next to `DL85CompilerBarrier` on `k22_correct` and
-`k22_correct_for_dispatchParams`; no proof here establishes that the compiler guarantees it for
-arbitrary symbolic geometries. -/
+`DL85CompilerBarrier`). **No Lean proof content:** unlike `DL85CompilerBarrier` (which selects
+the barrier-enabled `k22Launch` configuration `cfg`), `k22Launch` does not take `clearCfg` — the
+model already fixes own-row stores (idealization (a)) and the proofs of `k22_correct` and
+`k22_correct_for_dispatchParams` do not use `DL85ClearOrdering` (callers can discharge it with
+`{}` and `dl85ClearOrdering_satisfiable`). This structure records the source-to-model step
+alongside `DL85CompilerBarrier` rather than constraining the Lean proof; no proof here establishes
+that the compiler guarantees it for arbitrary symbolic geometries. -/
 structure DL85ClearOrdering (clearCfg : K22ClearCfg) : Prop where
   expertClearOrdered :
     clearCfg.expertClearOwnRow = Bool.true ∨ clearCfg.expertClearBarrier = Bool.true
