@@ -11,9 +11,9 @@ Verifies:
    `gemm_kernel.main_persistent`.
 4. Full Python AST parity between `gemm_kernel.py` and both `tilescale { ... }`
    quotations (`mainProgram` and `mainPersistentProgram`) in `References.lean`.
-5. Upstream `71e71457` AST findings on `gemm_kernel.py` (omitted `scope`/`semantics`
-   kwargs on `T.wait_eq`, single-owner wait `O3`, conditional `T.sync_threads()` inside
-   `if owner_rank != local_rank`, and unguarded `group_size_m` `O4` in `main_persistent`).
+5. AST checks on `gemm_kernel.py` (0-kwarg `T.wait_eq` default note, conditional
+   `T.sync_threads()` inside `if owner_rank != local_rank`, and existing `source-read defect`
+   findings `O3` and `O4` from `bench/tilelang/overlap/allgather_gemm/REPORT.md`).
 6. With `--self-test`, verifies that targeted mutations to `gemm_kernel.py` and
    `References.lean` are all rejected.
 """

@@ -26,19 +26,23 @@ Contents:
    conditional `T.sync_threads()` inside `if owner_rank != local_rank`, `T.Pipelined`
    GEMM loop, `T.copy` output store, and `main_persistent` pre-guard `group_size_m` (O4).
 2. **Primitive lowerings** from extracted AST statements (`T.get_rank`, `Scale.Comm.lowerWait .eq`
-   in default-aware and explicit modes, signed `TileLangSync.blockBarrier`) and upstream
-   `71e71457` findings (omitted kwargs, O3 unaligned single-owner wait, CTA-uniform
-   conditional `T.sync_threads()`, O4 persistent zero divisor).
+   in default-aware and explicit modes, signed `TileLangSync.blockBarrier`), AST notes
+   (omitted `scope`/`semantics` kwargs defaulting to `sys`/`acquire` at `sync.py:62-71`;
+   conditional `T.sync_threads()` inside `if owner_rank != local_rank`, whose predicate
+   mentions no thread index), and arithmetic checks for existing findings O3 and O4
+   (`bench/tilelang/overlap/allgather_gemm/REPORT.md`, class `source-read defect`).
 3. **Exact swizzle + cyclic rank-offset bijection** (`k17SwizzleEquiv` and
    `k17PersistentTileEquiv`) for arbitrary `num_pid_m ≥ 1`, `num_pid_n ≥ 1`,
-   `group_size_m ≥ 1`, `pid_m_offset : Nat`.
+   `group_size_m ≥ 1`, `pid_m_offset : Nat` (proved standalone, not composed with the S4 launch).
 4. **S4 consumer-producer handoff** (with `reach := .global`) for arbitrary rank count
-   `W = n + 2 ≥ 2` and arbitrary aligned shard rows `m ≥ 1` and contraction depth `K ≥ 1`,
+   `W = n + 2 ≥ 2`, aligned shard rows `m ≥ 1`, contraction depth `K ≥ 1`, and fixed `N = 1`
+   (`B : RankTensor (n + 2) (TileIndex [K, 1])`), assuming a `sys`-release producer (as in
+   `example_allgather_gemm_overlapped_fixed.py`, rather than upstream's host-signal producer O1),
    proving `DRF`, `Safe`, `Completes`, `ImplementsAll` against signed
    `VeriTile.Dist.allGatherGemm`, plus issued-wait guarantee, three negative controls
-   (O3 straddling-tile S4 race + corruption, weak/plain/relaxed/volatile/`.gpu` S5
-   scope failure, dropped `T.wait_eq` S4 race + corruption), and a zero-binder
-   non-vacuity witness.
+   (O3 straddle arithmetic paired with the `W = 2, m = 1, K = 2` dropped-wait launch control,
+   weak/plain/relaxed/volatile/`.gpu` S5 scope failure, and dropped `T.wait_eq` S4 race +
+   corruption), and a zero-binder non-vacuity witness.
 -/
 
 namespace VeriTile.Bench.TileScale.K17AGGemm.Proofs
@@ -195,7 +199,7 @@ theorem k17_persistent_ast_audit :
       (serialWavesBody mainPersistentProgram).findIdx isBranch := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩ <;> decide
 
-/-! ## 2. Primitive Lowering from Extracted AST Statements & Upstream `71e71457` Findings -/
+/-! ## 2. Primitive Lowering from Extracted AST Statements & Existing O3/O4 Arithmetic Checks -/
 
 /-- Keyword string extractor on TileLang AST arguments. -/
 def findKwString (args : List Argument) (key : Lean.Name) : Option String :=
@@ -314,16 +318,6 @@ theorem k17_syncThreads_lower (x : TileLangSync.Args) {c : Cta} {g t : Nat}
 `owner_rank = pid_m * block_M // M_per_rank`. -/
 def k17OwnerRank (pidM blockM mPerRank : Nat) : Nat :=
   (pidM * blockM) / mPerRank
-
-/-- The conditional `if owner_rank != local_rank:` enclosing `T.sync_threads()` depends
-only on `(pidM, blockM, mPerRank, localRank)` (constant across all threads `tid₁, tid₂`
-of a CTA), so every thread in a CTA takes the same branch and reaches `T.sync_threads()`
-uniformly on remote-owner tiles while skipping it uniformly on local-owner tiles. -/
-theorem k17_conditional_sync_cta_uniform (pidM blockM mPerRank localRank : Nat)
-    (_tid₁ _tid₂ : Nat) :
-    (k17OwnerRank pidM blockM mPerRank ≠ localRank) ↔
-      (k17OwnerRank pidM blockM mPerRank ≠ localRank) :=
-  Iff.rfl
 
 /-- Alignment justification for K17's single-owner check: when `blockM ∣ mPerRank`
 (with `0 < blockM` and `0 < mPerRank`), every row `row` in tile `pidM` has the exact
@@ -1380,12 +1374,14 @@ private theorem k17_final_result {n m K : Nat} (hm : 0 < m) (hK : 0 < K)
       (k17_out_iff A B r _ _).mpr (.inl ⟨i, rfl⟩)⟩
 
 /-- Positive S4 consumer-producer handoff theorem (`reach := .global`):
-for arbitrary rank count `W = n + 2 ≥ 2`, arbitrary aligned shard height `m ≥ 1`
-(justified by `k17_aligned_single_owner` when `block_M ∣ M_per_rank`), arbitrary
-contraction depth `K ≥ 1`, and arbitrary input tensors `A`, `B`, the K17 consumer
-launch with explicit `sys`/`acquire` wait paired with `sys`/`release` producer signal
-is `DRF`, `Safe`, `Completes`, and satisfies `ImplementsAll` against signed
-`VeriTile.Dist.allGatherGemm`. -/
+for arbitrary rank count `W = n + 2 ≥ 2`, aligned shard height `m ≥ 1`
+(justified by `k17_aligned_single_owner` when `block_M ∣ M_per_rank`), contraction depth
+`K ≥ 1`, and fixed `N = 1` (`B : RankTensor (n + 2) (TileIndex [K, 1])`), assuming a
+`sys`/`release` producer (as in `example_allgather_gemm_overlapped_fixed.py`, rather than
+upstream's host-signal producer O1), the single-consumer-agent K17 launch (`⟨r, [2]⟩`
+computing shards serially in `k17Sources` order, with local shard `r` computed in the
+first remote chunk) is `DRF`, `Safe`, `Completes`, and satisfies `ImplementsAll` against
+signed `VeriTile.Dist.allGatherGemm`. -/
 theorem k17_consumer_handoff_correct {n m K : Nat} (hm : 0 < m) (hK : 0 < K)
     (A : RankTensor (n + 2) (TileIndex [m, K])) (B : RankTensor (n + 2) (TileIndex [K, 1]))
     (r : Fin (n + 2)) :
@@ -1704,13 +1700,14 @@ theorem k17_neg_dropped_wait_races_and_corrupts {n : Nat} (r : Fin (n + 2)) :
   · rw [allGatherGemm_apply a b r q 0 0, Fin.sum_univ_two]
     norm_num [a, b]
 
-/-- Negative control (a) — Unaligned tile straddling two rank shards (Finding O3):
-at `M = 258, W = 2, M_per_rank = 129, block_M = 128`, tile `pid_m = 1` on rank `0`
-covers local row `128` (rank `0`) and remote rows `129..255` (rank `1`). Because K17's
-`owner_rank = pid_m * block_M // M_per_rank = 0 == local_rank` omits the wait on
-`signal_buffer[0][1]`, the straddling tile's S4 launch (modeled by omitting rank `1`'s
-wait on rank `0`) exhibits both a concrete `DataRace` (`¬ DRF`, `¬ Safe`) and a complete
-schedule writing corrupted output `198 ≠ 6 = allGatherGemm` on the second-owner row. -/
+/-- Negative control (a) — Existing finding O3 (`source-read defect`,
+`bench/tilelang/overlap/allgather_gemm/REPORT.md`): combines the straddle arithmetic
+(`k17_finding_o3_unaligned_straddle` at `M_per_rank = 129, block_M = 128`, where tile
+`pid_m = 1` on rank `0` has `owner_rank = 0` yet row `129` belongs to rank `1`) with the
+`W = 2, m = 1, K = 2` dropped-wait launch control (`k17_neg_dropped_wait_races_and_corrupts`
+at `n = 0`, where omitting rank `1`'s wait yields a `DataRace`, `¬ DRF`, `¬ Safe`, and
+corrupted output `198 ≠ 6`). The S4 launch itself is `k17Layout` at `m = 1, K = 2` with the
+remote chunk's wait dropped; `198 ≠ 6` does not depend on the `129 / 128` straddling geometry. -/
 theorem k17_neg_straddling_tile_o3_race_and_corrupt :
     let a : RankTensor 2 (TileIndex [1, 2]) := fun _ _ => 3
     let b : RankTensor 2 (TileIndex [2, 1]) := fun _ _ => 1
@@ -1822,7 +1819,6 @@ end S4Handoff
 #axiomsClean k17_getRank_lower
 #axiomsClean k17_waitEq_lower
 #axiomsClean k17_syncThreads_lower
-#axiomsClean k17_conditional_sync_cta_uniform
 #axiomsClean k17_aligned_single_owner
 #axiomsClean k17_finding_o3_unaligned_straddle
 #axiomsClean k17_finding_o4_persistent_zero_divisor
@@ -1871,12 +1867,6 @@ info: Trust assumptions used by k17_syncThreads_lower:
   none
 -/
 #guard_msgs in #print_trust_assumptions k17_syncThreads_lower
-
-/--
-info: Trust assumptions used by k17_conditional_sync_cta_uniform:
-  none
--/
-#guard_msgs in #print_trust_assumptions k17_conditional_sync_cta_uniform
 
 /--
 info: Trust assumptions used by k17_aligned_single_owner:
