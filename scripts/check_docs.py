@@ -102,6 +102,8 @@ DERIVED_SOURCES = {
     'scripts/fixtures/source_control_materializations': ('layer_norm_fwd.py.txt', 'Kernels.lean.txt'),
     'scripts/fixtures/source_uniform_materializations': ('uniform_sampling.py.txt', 'Kernels.lean.txt'),
     'VeriTile/Examples': ('AttentionForwardClosedForm.lean',),
+    'scripts/fixtures/tilelang_batch4': ('*.py.txt',),
+    'tests/lean/counterparts': ('TileLangBatch4.lean',),
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),

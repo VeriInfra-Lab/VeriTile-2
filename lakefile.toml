@@ -1094,6 +1094,7 @@ globs = [
   "tests.lean.dist.Tutorial05PersistentRoles",
   "tests.lean.Dist.Protocol.AtomicAccumulate",
   "tests.lean.GeluFormulaSync",
+  "tests.lean.counterparts.TileLangBatch4",
   "tests.lean.dist.TopKComparisonControl",
   "tests.lean.Dist.CrossFrontendPair",
 ]
