@@ -4,6 +4,36 @@ import bench.tritonbench_g.triton_attention.Kernels
 import bench.tritonbench_g.parallel_retention_attention.Kernels
 import VeriTile.Triton.Float.SignedCast
 
+/-! # Cell-level structural Triton proofs for the remaining attention kernels (#2693)
+
+Structural parts only; no floating-point value is claimed. Floating-point
+payloads stay opaque: no theorem here says anything about the value that a
+program stores. The final floating-point value waits for upstream.
+
+`StructuralAttnCells` covers `mixed_sparse_attention` and three
+`triton_attention` kernels. This file proves the same four cell-level parts
+for the nine kernels that kept only the region write frame of
+`StructuralAttnMulti`:
+1. a per-program write frame on an explicit cell footprint; boundary-checked
+   rows and columns are conjuncts of the footprint;
+2. write-disjointness across the programs of one launch;
+3. in-bounds writes below a bound implied by the launch grid and strides;
+4. the whole-grid lift (`GridStructural`).
+
+Covered: the `triton_attention` kernel `_bwd_kernel` (its `dq` store sits in
+the inner loop, through an unchecked block pointer that the outer loop rewinds
+with a signed advance); the four `parallel_attention` kernels
+(`parallel_rebased_fwd_kernel`, `parallel_rebased_bwd_kernel` and their fused
+variants); the four `parallel_retention_attention` kernels
+(`parallel_retention_fwd_kernel`, `parallel_retention_bwd_kernel`, which
+inlines `_parallel_retention_bwd_dq` and `_parallel_retention_bwd_dkv`, and
+their fused variants). Each row also has premise and footprint witnesses.
+
+The retention kernels compute block offsets in `tl.int32`; the footprints use
+the wrapped offsets (`w32`), and the disjointness and bound theorems assume the
+offsets do not wrap.
+-/
+
 namespace VeriTile.Bench.Equiv.Examples.StructuralAttnCells2
 
 open VeriTile.Triton
@@ -752,7 +782,7 @@ theorem bt_frame (dt : FloatDType) (Q K V Out DO DQ DK DV L M D : RegionName) (s
   unfold exec at h
   simp only [backwardTypedKernel, ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
     ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
-    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind] at h
   have hpid : ∀ ax, (st.withGridIndex idx).pids ax = idx.toPids ax := by
     intro ax; simp [BlockState.withGridIndex]
   obtain ⟨_, hu, h⟩ := cons_inv h
@@ -801,14 +831,14 @@ theorem bt_frame (dt : FloatDType) (Q K V Out DO DQ DK DV L M D : RegionName) (s
     intro n hn s t hs hr
     obtain ⟨_, hu, hr⟩ := cons_inv hr
     obtain ⟨w0, hw0, rfl⟩ := assign_inv hu
-    simp [evalOp, NumericDType.mul] at hw0
+    simp [NumericDType.mul] at hw0
     subst hw0
     iterate 11
       obtain ⟨_, hu, hr⟩ := cons_inv hr
       obtain ⟨_, -, rfl⟩ := assign_inv hu
     obtain ⟨u1, hin, hr⟩ := cons_inv hr
     rw [stepForRangeAux.forRangeDyn_unfold] at hin
-    simp [evalOp, NumericDType.mul] at hin
+    simp [NumericDType.mul] at hin
     clear hu
     obtain ⟨h1, h2, h3⟩ := hs
     refine (fun hres => ?_) (framedP_forRangeAux (Inv := btIInv DQ DK DV sqm sqk D0 BM BD
@@ -1019,7 +1049,9 @@ def w32 (x : Nat) : Nat := ((x : Int).bmod (2 ^ 32)).toNat
 theorem w32_of_lt {x : Nat} (h : x < 2 ^ 31) : w32 x = x := by
   unfold w32
   rw [Int.bmod_def, Int.emod_eq_of_lt (by omega) (by norm_num; omega)]
-  split <;> norm_num at * <;> omega
+  split
+  · norm_num
+  · norm_num at *; omega
 
 /-- Address registers of the retention forward kernels: the `tl.int64`
 argument copies `s_vo_h`, `s_vo_t`, `s_vo_d`, `B`, `H` and the program
@@ -1069,7 +1101,7 @@ theorem eval_off32 {s : BlockState} {a : Op .int []} {x : Nat} (n : Nat)
   apply eval_toNat
   rw [eval_intToSigned]
   simp only [evalOp, ha, Option.bind_some, bind]
-  simp only [pure, Tile.scalar, Tile.bop, NumericDType.mul, BitVec.toInt_ofInt, Option.some.injEq,
+  simp only [pure, Tile.scalar, Tile.bop, NumericDType.mul, BitVec.toInt_ofInt,
     Int.ofNat_eq_natCast, Nat.cast_mul]
 
 /-- Footprint of forward program `(k, v, c, b)`: the checked `BTL × BV` tile of
@@ -1347,7 +1379,7 @@ theorem hs_ri_nat {Ln : List (RegName × Option Nat)} {Li : List (RegName × Opt
     {n : RegName} {x : Nat} :
     HS (RI Ln Li) (RI ((n, some x) :: Ln) ((n, none) :: Li)) P (.assign .nat [] n (Op.constNat x)) := by
   refine hs_assign (fun s v h hv => ?_)
-  simp [evalOp] at hv
+  simp at hv
   subst hv
   refine ⟨fun m y hm => ?_, fun m y hm => ?_⟩
   · rcases lk_cons hm with ⟨rfl, h'⟩ | ⟨hne, h'⟩
@@ -1366,7 +1398,7 @@ theorem hs_ri_cast {Ln : List (RegName × Option Nat)} {Li : List (RegName × Op
 theorem hs_ri_ref {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {P : WriteFootprint}
     {n m : RegName} {x : Int} (hm : lk Li m = some x) :
     HS (RI Ln Li) (RI ((n, none) :: Ln) ((n, some x) :: Li)) P (.assign .int [] n (Op.ref .int [] m)) :=
-  hs_ri_int (fun s h => by simp [evalOp, h.2 m x hm])
+  hs_ri_int (fun s h => by simp [h.2 m x hm])
 
 theorem ri_fresh {Ln : List (RegName × Option Nat)} {Li : List (RegName × Option Int)} {s : BlockState}
     (h : RI Ln Li s) {n : RegName} (hn : n ∉ Ln.map Prod.fst) (hn' : n ∉ Li.map Prod.fst)
@@ -1411,19 +1443,9 @@ def rbFoot (dq dk dv : RegionName) (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH
   tileFoot dk ((b + BH * v) * s_qk_h) T DK BTL BK s_qk_t s_qk_d (w32 (c * BTL)) (w32 (k * BK)) a ∨
   tileFoot dv ((b + BH * k) * s_vo_h) T DV BTL BV s_vo_t s_vo_d (w32 (c * BTL)) (w32 (v * BV)) a
 
-set_option maxHeartbeats 1000000 in
-theorem rb_frame (q k v «do» dq dk dv : RegionName)
-    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
-    (BTL BTS BK BV DK DV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
-    (h : exec (backwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
-      B H T scale BTL BTS BK BV DK DV).toAlgKernel (st.withGridIndex idx) = some t) :
-    ∀ r o', ¬ rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
-      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
-      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
-  unfold exec at h
-  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
-    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
-    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+set_option hygiene false in
+/-- Shared frame proof of the two `parallel_retention_attention` backward kernels. -/
+macro "rb_frame_tac" : tactic => `(tactic| (
   iterate 18
     obtain ⟨_, hu, h⟩ := cons_inv h
     obtain ⟨_, hw, rfl⟩ := assign_inv hu
@@ -1521,7 +1543,339 @@ theorem rb_frame (q k v «do» dq dk dv : RegionName)
   · refine ⟨fun m x hm => by simp [lk] at hm, fun m x hm => ?_⟩
     simp only [lk] at hm
     split_ifs at hm <;> subst_vars <;> cases hm <;> simp
+  ))
+
+set_option maxHeartbeats 1000000 in
+/-- Row `parallel_retention_attention`, kernel `parallel_retention_bwd_kernel`
+(which inlines `_parallel_retention_bwd_dq` and `_parallel_retention_bwd_dkv`):
+a successful run of program `(i_kv, i_c, i_bh)` changes memory only inside
+`rbFoot`. The loops load only; the procedure-argument copies of `i_bh`, `i_c`,
+`i_k`, `i_v` and the strides are tracked with `RI`. Structural only; FP value
+waits for upstream. -/
+theorem rb_frame (q k v «do» dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (BTL BTS BK BV DK DV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (backwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      B H T scale BTL BTS BK BV DK DV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  rb_frame_tac
+
+set_option maxHeartbeats 1000000 in
+/-- Row `parallel_retention_attention`, kernel `parallel_retention_bwd_fused_kernel`:
+the same footprint as `rb_frame`. Structural only; FP value waits for upstream. -/
+theorem rb_fused_frame (q k v «do» dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (BTL BTS BK BV DK DV : Nat) {G0 G1 G2 : Nat} (idx : GridIndex (grid3D G0 G1 G2)) (st t : BlockState)
+    (h : exec (fusedBackwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+      B H T scale BTL BTS BK BV DK DV).toAlgKernel (st.withGridIndex idx) = some t) :
+    ∀ r o', ¬ rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+      (idx.toPids 1) (idx.toPids 2) (r, o') → t.mem r o' = st.mem r o' := by
+  unfold exec at h
+  simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+    ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+    ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind, ↓reduceIte] at h
+  rb_frame_tac
+
+theorem rbFoot_eq {dq dk dv : RegionName}
+    {s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV G0 G1 G2 NK : Nat}
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNK : NK * BK ≤ 2 ^ 31)
+    (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31) (idx : GridIndex (grid3D G0 G1 G2)) :
+    rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV
+      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) =
+    pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV
+      (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV)) (idx.toPids 1) (idx.toPids 2) := by
+  obtain ⟨h0, h1, -⟩ := grid3D_pid_lt idx
+  have hpos : 0 < (DV + BV - 1) / BV := Nat.pos_of_ne_zero (fun e => by
+    rw [e, Nat.mul_zero] at hG0; omega)
+  unfold rbFoot pbFoot
+  rw [w32_of_lt (mul_lt_pow31 h1 hG1), w32_of_lt (mul_lt_pow31 (Nat.mod_lt _ hpos) hNV),
+    w32_of_lt (mul_lt_pow31 (kv_div_lt h0 hG0) hNK)]
+
+/-- Row `parallel_retention_attention`, kernels `parallel_retention_bwd_kernel`
+and `parallel_retention_bwd_fused_kernel` on grid `(G0, G1, G2)`:
+write-disjointness across programs, the whole-grid lift, and in-bounds writes
+below `B * H * NV * s_qk_h` (`dq`, `dk`) and `B * H * NK * s_vo_h` (`dv`). Every
+store has `boundary_check=(0, 1)`. Premises: `dv` differs from `dq` and `dk`;
+`G0 ≤ NK * NV` (`NV = cdiv(DV, BV)`); `G2 ≤ B * H`; the nested strides of
+`dq`, `dk` (`s_qk_*`) and `dv` (`s_vo_*`); no `tl.int32` overflow of the block
+offsets (`G1 * BTL`, `NK * BK`, `NV * BV` at most `2^31`). Structural only; FP
+value waits for upstream. -/
+theorem parallel_retention_bwd_structural (q k v «do» dq dk dv : RegionName)
+    (s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d B H T : Nat) (scale : ℝ)
+    (BTL BTS BK BV DK DV G0 G1 G2 NK : Nat) (st : BlockState) (hqv : dq ≠ dv) (hkv : dk ≠ dv)
+    (hG0 : G0 ≤ NK * ((DV + BV - 1) / BV)) (hG1 : G1 * BTL ≤ 2 ^ 31) (hNK : NK * BK ≤ 2 ^ 31)
+    (hNV : (DV + BV - 1) / BV * BV ≤ 2 ^ 31) (hG2 : G2 ≤ B * H)
+    (hqd : 0 < s_qk_d) (hK : DK * s_qk_d ≤ s_qk_t) (hTq : T * s_qk_t ≤ s_qk_h)
+    (hsd : 0 < s_vo_d) (hV : DV * s_vo_d ≤ s_vo_t) (hT : T * s_vo_t ≤ s_vo_h) :
+    GridStructural (backwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+        B H T scale BTL BTS BK BV DK DV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+          (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+          (idx.toPids 1) (idx.toPids 2)) st ∧
+      GridStructural (fusedBackwardPastedKernel q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t
+        s_vo_d B H T scale BTL BTS BK BV DK DV).toAlgKernel (grid3D G0 G1 G2)
+        (fun idx => rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+          (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+          (idx.toPids 1) (idx.toPids 2)) st ∧
+      (∀ (idx : GridIndex (grid3D G0 G1 G2)) a, rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d
+        (B * H) T DK DV BTL BK BV (idx.toPids 0 / ((DV + BV - 1) / BV)) (idx.toPids 0 % ((DV + BV - 1) / BV))
+        (idx.toPids 1) (idx.toPids 2) a →
+        ((a.1 = dq ∨ a.1 = dk) ∧ a.2 < B * H * ((DV + BV - 1) / BV) * s_qk_h) ∨
+          (a.1 = dv ∧ a.2 < B * H * NK * s_vo_h)) := by
+  have hdis : ∀ i j : GridIndex (grid3D G0 G1 G2), i ≠ j → ∀ a,
+      rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+        (i.toPids 0 / ((DV + BV - 1) / BV)) (i.toPids 0 % ((DV + BV - 1) / BV)) (i.toPids 1) (i.toPids 2) a →
+      rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d (B * H) T DK DV BTL BK BV
+        (j.toPids 0 / ((DV + BV - 1) / BV)) (j.toPids 0 % ((DV + BV - 1) / BV)) (j.toPids 1) (j.toPids 2) a →
+      False := by
+    intro i j hij a
+    rw [rbFoot_eq hG0 hG1 hNK hNV, rbFoot_eq hG0 hG1 hNK hNV]
+    exact pbFoot_disjoint hqv hkv hG2 hqd hK hTq hsd hV hT i j hij a
+  refine ⟨gridStructural_of (fun idx t h => rb_frame q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t
+      s_vo_d B H T scale BTL BTS BK BV DK DV idx st t h) hdis,
+    gridStructural_of (fun idx t h => rb_fused_frame q k v «do» dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t
+      s_vo_d B H T scale BTL BTS BK BV DK DV idx st t h) hdis, fun idx a ha => ?_⟩
+  have hNV0 : 0 < (DV + BV - 1) / BV := Nat.pos_of_ne_zero (fun e => by
+    have := (grid3D_pid_lt idx).1
+    rw [e, Nat.mul_zero] at hG0; omega)
+  rw [rbFoot_eq hG0 hG1 hNK hNV] at ha
+  exact pbFoot_inBounds hNV0 hG0 hG2 hqd hK hTq hsd hV hT idx a ha
+
+theorem rfFoot_lit {o : RegionName} {s_vo_h s_vo_t s_vo_d BH T DV BTL BV k v c b : Nat}
+    (h1 : c * BTL < 2 ^ 31) (h3 : v * BV < 2 ^ 31) :
+    rfFoot o s_vo_h s_vo_t s_vo_d BH T DV BTL BV k v c b =
+      tileFoot o ((b + BH * k) * s_vo_h) T DV BTL BV s_vo_t s_vo_d (c * BTL) (v * BV) := by
+  unfold rfFoot; rw [w32_of_lt h1, w32_of_lt h3]
+
+theorem rbFoot_lit {dq dk dv : RegionName}
+    {s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV k v c b : Nat}
+    (h1 : c * BTL < 2 ^ 31) (h2 : k * BK < 2 ^ 31) (h3 : v * BV < 2 ^ 31) :
+    rbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV k v c b =
+      pbFoot dq dk dv s_qk_h s_qk_t s_qk_d s_vo_h s_vo_t s_vo_d BH T DK DV BTL BK BV k v c b := by
+  unfold rbFoot pbFoot; rw [w32_of_lt h1, w32_of_lt h2, w32_of_lt h3]
+
+/-- Retention forward with `B * H = 2`, `T = 3`, `DV = 2`, `BTL = 2`, `BV = 1`
+(so `NV = 2`), `NK = 1`, grid `(2, 2, 2)`, strides `(6, 2, 1)`: the premises
+hold; program `(k, v, c, b) = (0, 1, 0, 1)` owns `o[7]`, program `(0, 0, 0, 1)`
+does not; program `(0, 0, 1, 0)` owns `o[4]` (row `2`) but not `o[6]` (row
+`3 = T`, cut by the boundary check). -/
+theorem witness_retention_fwd :
+    (2 ≤ 1 * ((2 + 1 - 1) / 1) ∧ 2 * 2 ≤ 2 ^ 31 ∧ (2 + 1 - 1) / 1 * 1 ≤ 2 ^ 31 ∧ 2 ≤ 2 ∧ 0 < 1 ∧
+      2 * 1 ≤ 2 ∧ 3 * 2 ≤ 6) ∧
+    rfFoot "o" 6 2 1 2 3 2 2 1 0 1 0 1 ("o", 7) ∧
+    ¬ rfFoot "o" 6 2 1 2 3 2 2 1 0 0 0 1 ("o", 7) ∧
+    rfFoot "o" 6 2 1 2 3 2 2 1 0 0 1 0 ("o", 4) ∧
+    ¬ rfFoot "o" 6 2 1 2 3 2 2 1 0 0 1 0 ("o", 6) := by
+  simp (disch := norm_num) only [rfFoot_lit]
+  refine ⟨by norm_num, ⟨rfl, 0, 0, by decide, by decide, by decide, by decide, rfl⟩, ?_,
+    ⟨rfl, 0, 0, by decide, by decide, by decide, by decide, rfl⟩, ?_⟩
+  · rintro ⟨-, r, c, hr, hc, hrow, hcol, he⟩
+    change 7 = (1 + 2 * 0) * 6 + (0 * 2 + r) * 2 + (0 * 1 + c) * 1 at he
+    change r < 2 at hr
+    change c < 1 at hc
+    omega
+  · rintro ⟨-, r, c, hr, hc, hrow, hcol, he⟩
+    change 6 = (0 + 2 * 0) * 6 + (1 * 2 + r) * 2 + (0 * 1 + c) * 1 at he
+    change 1 * 2 + r < 3 at hrow
+    change c < 1 at hc
+    omega
+
+/-- Retention backward with the parameters of `witness_parallel_bwd`
+(`B * H = 2`, `T = DK = DV = 2`, `BTL = BK = BV = 1`, `NV = NK = 2`, grid
+`(4, 3, 1)`, strides `(4, 2, 1)`): the premises hold, the `tl.int32` offsets
+do not wrap, and the owned and excluded cells are those of
+`witness_parallel_bwd`. -/
+theorem witness_retention_bwd :
+    ("dq" ≠ "dv" ∧ "dk" ≠ "dv" ∧ 4 ≤ 2 * ((2 + 1 - 1) / 1) ∧ 3 * 1 ≤ 2 ^ 31 ∧ 2 * 1 ≤ 2 ^ 31 ∧
+      (2 + 1 - 1) / 1 * 1 ≤ 2 ^ 31 ∧ 1 ≤ 2 ∧ 0 < 1 ∧ 2 * 1 ≤ 2 ∧ 2 * 2 ≤ 4) ∧
+    rbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dq", 3) ∧
+    ¬ rbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 0 0 1 0 ("dq", 3) ∧
+    rbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 1 0 ("dv", 10) ∧
+    ¬ rbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 0 0 1 0 ("dv", 10) ∧
+    ¬ rbFoot "dq" "dk" "dv" 4 2 1 4 2 1 2 2 2 2 1 1 1 1 0 2 0 ("dq", 5) := by
+  simp (disch := norm_num) only [rbFoot_lit]
+  exact ⟨by decide, witness_parallel_bwd.2⟩
 
 end Retention
+
+/-! ## Audits -/
+
+#axiomsClean pf_frame
+
+#axiomsClean pf_fused_frame
+
+#axiomsClean pb_frame
+
+#axiomsClean pb_fused_frame
+
+#axiomsClean parallel_attention_fwd_structural
+
+#axiomsClean parallel_attention_bwd_structural
+
+#axiomsClean witness_parallel_fwd
+
+#axiomsClean witness_parallel_bwd
+
+#axiomsClean bt_frame
+
+#axiomsClean triton_attention_bwd_structural
+
+#axiomsClean witness_triton_bwd
+
+#axiomsClean rf_frame
+
+#axiomsClean rf_fused_frame
+
+#axiomsClean parallel_retention_fwd_structural
+
+#axiomsClean witness_retention_fwd
+
+#axiomsClean rb_frame
+
+#axiomsClean rb_fused_frame
+
+#axiomsClean parallel_retention_bwd_structural
+
+#axiomsClean witness_retention_bwd
+
+/--
+info: Trust assumptions used by pf_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pf_frame
+
+/--
+info: Trust assumptions used by pf_fused_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pf_fused_frame
+
+/--
+info: Trust assumptions used by pb_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pb_frame
+
+/--
+info: Trust assumptions used by pb_fused_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions pb_fused_frame
+
+/--
+info: Trust assumptions used by parallel_attention_fwd_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions parallel_attention_fwd_structural
+
+/--
+info: Trust assumptions used by parallel_attention_bwd_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions parallel_attention_bwd_structural
+
+/--
+info: Trust assumptions used by witness_parallel_fwd:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_parallel_fwd
+
+/--
+info: Trust assumptions used by witness_parallel_bwd:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_parallel_bwd
+
+/--
+info: Trust assumptions used by bt_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions bt_frame
+
+/--
+info: Trust assumptions used by triton_attention_bwd_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions triton_attention_bwd_structural
+
+/--
+info: Trust assumptions used by witness_triton_bwd:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_triton_bwd
+
+/--
+info: Trust assumptions used by rf_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions rf_frame
+
+/--
+info: Trust assumptions used by rf_fused_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions rf_fused_frame
+
+/--
+info: Trust assumptions used by parallel_retention_fwd_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions parallel_retention_fwd_structural
+
+/--
+info: Trust assumptions used by witness_retention_fwd:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_retention_fwd
+
+/--
+info: Trust assumptions used by rb_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions rb_frame
+
+/--
+info: Trust assumptions used by rb_fused_frame:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions rb_fused_frame
+
+/--
+info: Trust assumptions used by parallel_retention_bwd_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions parallel_retention_bwd_structural
+
+/--
+info: Trust assumptions used by witness_retention_bwd:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_retention_bwd
 
 end VeriTile.Bench.Equiv.Examples.StructuralAttnCells2
