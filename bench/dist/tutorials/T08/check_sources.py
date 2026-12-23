@@ -119,6 +119,7 @@ def check_k21_ast(rs_tree):
 
 
 K20 = "kernel_inter_node_p2p_for_same_local_rank"
+K20_INTRA_PUT = "kernel_intra_node_p2p_put"
 
 
 def check_k20(rs_text, k20_lean, t06_text):
@@ -181,6 +182,55 @@ def check_k20_sources():
         assert (a, b, c) != (rs_text, lean, t06), label
         try:
             check_k20(a, b, c)
+        except (AssertionError, ValueError, SyntaxError):
+            continue
+        raise AssertionError(f"mutation control NOT rejected: {label}")
+
+
+def check_k20_repaired_ast(put_rs_text, lean_text):
+    """Compare kernel_intra_node_p2p_put in reduce_scatter_mesh_put_fixed.py against K20Repaired.lean."""
+    sys.path.insert(0, str(HERE.parents[3]))
+    from scripts.bench.jit_correspondence import check
+    abi = {"pointers": [["input", "bf16"], ["output", "bf16"]],
+           "scalars": [[k, "integer"] for k in ("offset", "local_world_size", "M_per_rank", "N")], "constexpr": []}
+    result = check(put_rs_text, lean_text, K20_INTRA_PUT, K20_INTRA_PUT, "intraSignature", abi)
+    assert result["status"] == "PASS" and result["mode"] == "pasted_body", result
+    tree = ast.parse(put_rs_text)
+    kernel = function(tree, K20_INTRA_PUT)
+    assert [ast.unparse(d) for d in kernel.decorator_list] == ["triton_dist.jit"]
+    scatter = function(tree, "intra_node_scatter")
+    scatter_calls = [ast.unparse(n.func) for n in ast.walk(scatter) if isinstance(n, ast.Call)]
+    assert "cudart.cudaMemcpyAsync" not in scatter_calls, "cudaMemcpyAsync still present in repaired intra_node_scatter"
+    put_call, = [
+        n for n in ast.walk(scatter)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Subscript)
+        and ast.unparse(n.func.value) == K20_INTRA_PUT
+    ]
+    assert ast.dump(put_call.func.slice) == ast.dump(ast.parse("(1,)", mode="eval").body), (
+        "intra put launch grid must be (1,)"
+    )
+    assert [ast.unparse(a) for a in put_call.args] == [
+        "i", "local_world_size", "M_per_rank", "N", "input_intra_node", "scatter_bufs_intra_node[local_rank]",
+    ], [ast.unparse(a) for a in put_call.args]
+
+
+def check_k20_repaired_sources():
+    put_rs_text = (HERE / "reduce_scatter_mesh_put_fixed.py").read_text()
+    lean_text = (HERE / "K20Repaired.lean").read_text()
+    check_k20_repaired_ast(put_rs_text, lean_text)
+    mutations = [
+        ("K20Repaired Lean offset", put_rs_text,
+         lean_text.replace("(offset + 1 + local_rank)", "(offset + local_rank)", 1)),
+        ("K20Repaired Lean dst offset", put_rs_text,
+         lean_text.replace("output + local_rank * nelem_per_rank", "output + remote_local_rank * nelem_per_rank", 1)),
+        ("K20Repaired drop put call",
+         put_rs_text.replace("kernel_intra_node_p2p_put[(1, )](", "other_put[(1, )](", 1), lean_text),
+    ]
+    for label, a, b in mutations:
+        assert (a, b) != (put_rs_text, lean_text), label
+        try:
+            check_k20_repaired_ast(a, b)
         except (AssertionError, ValueError, SyntaxError):
             continue
         raise AssertionError(f"mutation control NOT rejected: {label}")
@@ -550,6 +600,7 @@ def main():
     check_sources(source, (HERE / "Kernels.lean").read_text())
     check_producer_repair(raw)
     check_k20_sources()
+    check_k20_repaired_sources()
     check_k21()
     check_repaired_ring()
     check_rs612_ring_reduce()
@@ -558,7 +609,7 @@ def main():
     if args.whole:
         subprocess.run([sys.executable, str(HERE.parents[3] / "scripts/bench/probe_t08_k19.py"),
                         str(HERE / TUTORIAL)], check=True)
-    print("Pinned T08 producer, rank bindings, K20 body and RS:622-818 suffix (+ 3 mutation controls), K21 body, repaired device ring source (+ 6 mutation controls), RS:612 ring_reduce link (+ 5 mutation controls), and source-to-Lean publication loop match.")
+    print("Pinned T08 producer, rank bindings, K20 body and RS:622-818 suffix (+ 3 mutation controls), K20 repaired intra-node put (+ 3 mutation controls), K21 body, repaired device ring source (+ 6 mutation controls), RS:612 ring_reduce link (+ 5 mutation controls), and source-to-Lean publication loop match.")
 
 
 if __name__ == "__main__":

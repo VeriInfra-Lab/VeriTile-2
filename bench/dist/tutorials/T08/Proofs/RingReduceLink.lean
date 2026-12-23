@@ -1934,7 +1934,7 @@ def rs612ReaderLaunch (N L : Nat) (tma : Bool) (rows cols : Nat) (mode : SmsMode
      fun _ _ => .finish⟩
   start a := if rs612IsActive N L tma rows cols mode a then some () else none
   symm _ := Bool.true
-  reach := .ownRank
+  reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
   roster _ := none
