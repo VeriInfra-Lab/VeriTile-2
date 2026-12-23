@@ -105,6 +105,7 @@ DERIVED_SOURCES = {
     'VeriTile/Triton/DSL': ('UniformJitFunctions.lean',),
     'VeriTile/Triton/Random': ('Philox.lean',),
     'scripts/fixtures/tilelang_roots': ('*.py.txt',),
+    'tests/lean/tilelang': ('PinnedCounterparts2.lean',),
     'bench/tilelang/deepep_v1/intranode': ('get_dispatch_layout.py', 'dispatch.py', 'combine.py'),
     'bench/tilelang/deepep_v1': ('notify-barrier-acquire.patch',),
     'bench/tilelang/deepep_v1_combine': ('notify-combine-barrier-acquire.patch',),
