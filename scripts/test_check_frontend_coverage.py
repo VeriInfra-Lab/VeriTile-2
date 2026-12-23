@@ -75,6 +75,10 @@ class CoverageTests(unittest.TestCase):
                                   ('add_example', 'out — missing'),
                                   ('fp4_to_bf16', 'out — missing'),
                                   ('decay_cumsum', 'out — missing'),
+                                  ('relu_triton_kernel', 'out — missing'),
+                                  ('relu_strided_buffer', 'out — missing'),
+                                  ('triton_mul2', 'out — missing'),
+                                  ('add_value', 'out — missing'),
                                   ('logsumexp_fwd', 'out — missing')]:
             with self.subTest(name=name):
                 row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
