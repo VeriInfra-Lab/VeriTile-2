@@ -12,11 +12,25 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 27])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
             self.assertLessEqual(col['signed'], size - col['out'])
+
+    def test_tilescale_no_counterpart_exclusions(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        rows = {line.split('|')[1].strip(): line for line in document.splitlines()
+                if line.startswith('| K')}
+        marker = 'out — no counterpart at 71e71457 / 9ba8a605'
+        self.assertEqual({n for n, row in rows.items() if marker in row},
+                         {'K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'})
+        k13_tilescale = rows['K13'].split('|')[5]
+        for old, new in [(' ' + marker + ' |', ' out |'),
+                         (' ' + marker + ' |', ' ' + marker.replace('71e71457', 'other') + ' |'),
+                         (k13_tilescale, f' {marker} ')]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
