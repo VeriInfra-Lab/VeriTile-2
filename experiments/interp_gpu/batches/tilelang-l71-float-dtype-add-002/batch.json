@@ -1,0 +1,315 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-l71-float-dtype-add-002",
+  "mode": "compare",
+  "supersedes": "tilelang-l71-float-dtype-add-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2585 (List 71 10.3a / Rule 10.6): per-source TileLang compare batch `tilelang-l71-float-dtype-add-002` for `FloatDTypeAdd` on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `float_dtype_add/float_sub/normal` emits a positive-spec Torch reference and shares byte-identical inputs with Triton `float_dtype_add/float_add/normal` so both single-bundle and cross-front-end judges verify expected disagreement and mutated-kernel fidelity.",
+    "Cross-front-end Triton <-> TileLang agreement (4 positive/variant pairs + 1 expected-to-disagree negative control pair) is scored offline against `tilelang-examples-l71-triton-002` because Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0)."
+  ],
+  "tests": [
+    {
+      "id": "float_dtype_add/float_add/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_add/float_add/normal",
+        "family": "float_dtype_add",
+        "op": "float_add",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/float_dtype_add/kernels.py",
+        "source_sha256": "c2010df2f0ca7ba5948dd6b4adb49f48451becfc38a47e1d1fd9c8195dd670b2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256,
+        "block": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258511
+          },
+          "sha256": "b78724ddcc36a32e9753be074e777c9fa775b225474fd73ccb15546eb0cd71ce"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258512
+          },
+          "sha256": "09dd3feb9d708556e5e8a6c55815b32c0a841a6db12399ffbef01919e121a829"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_add/float_add/special",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_add/float_add/special",
+        "family": "float_dtype_add",
+        "op": "float_add",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/float_dtype_add/kernels.py",
+        "source_sha256": "c2010df2f0ca7ba5948dd6b4adb49f48451becfc38a47e1d1fd9c8195dd670b2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256,
+        "block": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 258513
+          },
+          "sha256": "7f51467d002a0c63cc920355845ae458c2ebe768f1223080908b430a176c4069"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 258514
+          },
+          "sha256": "f7376e30986d87f2a1c451fb538b8d49dd23e00b61b130dfba13451f4d9a6690"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_add/float_add_commuted/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_add/float_add_commuted/normal",
+        "family": "float_dtype_add",
+        "op": "float_add_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/float_dtype_add/kernels.py",
+        "source_sha256": "c2010df2f0ca7ba5948dd6b4adb49f48451becfc38a47e1d1fd9c8195dd670b2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256,
+        "block": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258511
+          },
+          "sha256": "b78724ddcc36a32e9753be074e777c9fa775b225474fd73ccb15546eb0cd71ce"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258512
+          },
+          "sha256": "09dd3feb9d708556e5e8a6c55815b32c0a841a6db12399ffbef01919e121a829"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_add/float_add_commuted/special",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_add/float_add_commuted/special",
+        "family": "float_dtype_add",
+        "op": "float_add_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/float_dtype_add/kernels.py",
+        "source_sha256": "c2010df2f0ca7ba5948dd6b4adb49f48451becfc38a47e1d1fd9c8195dd670b2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256,
+        "block": 128
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 258513
+          },
+          "sha256": "7f51467d002a0c63cc920355845ae458c2ebe768f1223080908b430a176c4069"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "special",
+            "seed": 258514
+          },
+          "sha256": "f7376e30986d87f2a1c451fb538b8d49dd23e00b61b130dfba13451f4d9a6690"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "float_dtype_add/float_sub/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::run",
+      "launch": {
+        "case_id": "float_dtype_add/float_sub/normal",
+        "family": "float_dtype_add",
+        "op": "float_sub",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/examples/float_dtype_add/kernels.py",
+        "source_sha256": "c2010df2f0ca7ba5948dd6b4adb49f48451becfc38a47e1d1fd9c8195dd670b2",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258511
+          },
+          "sha256": "b78724ddcc36a32e9753be074e777c9fa775b225474fd73ccb15546eb0cd71ce"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258512
+          },
+          "sha256": "09dd3feb9d708556e5e8a6c55815b32c0a841a6db12399ffbef01919e121a829"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-float-dtype-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

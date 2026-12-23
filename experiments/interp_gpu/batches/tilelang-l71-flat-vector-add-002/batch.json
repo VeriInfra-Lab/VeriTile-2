@@ -1,0 +1,320 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-l71-flat-vector-add-002",
+  "mode": "compare",
+  "supersedes": "tilelang-l71-flat-vector-add-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2585 (List 71 10.3a / Rule 10.6): per-source TileLang compare batch `tilelang-l71-flat-vector-add-002` for `FlatVectorAdd` on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `flat_vector_add/flat_vector_sub/normal` emits a positive-spec Torch reference and shares byte-identical inputs with Triton `flat_vector_add/flat_vector_add/normal` so both single-bundle and cross-front-end judges verify expected disagreement and mutated-kernel fidelity.",
+    "Cross-front-end Triton <-> TileLang agreement (4 positive/variant pairs + 1 expected-to-disagree negative control pair) is scored offline against `tilelang-examples-l71-triton-002` because Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0)."
+  ],
+  "tests": [
+    {
+      "id": "flat_vector_add/flat_vector_add/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::run",
+      "launch": {
+        "case_id": "flat_vector_add/flat_vector_add/normal",
+        "family": "flat_vector_add",
+        "op": "flat_vector_add",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/flat_vector_add/kernels.py",
+        "source_sha256": "3e7206f23b035fa8a4d042c7272721bb4ae55ce1389bc2e58bacfbdd35754e8c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256,
+        "block": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258501
+          },
+          "sha256": "bdceef1d025bf6f3bbdc7672d8511f1b736c1b815899d67bd287fdd6fb5d57de"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258502
+          },
+          "sha256": "827f7450727f506718b862b274ed46dc11033589d07ce76087d04c53cd00ee90"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "flat_vector_add/flat_vector_add/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::run",
+      "launch": {
+        "case_id": "flat_vector_add/flat_vector_add/boundary",
+        "family": "flat_vector_add",
+        "op": "flat_vector_add",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/flat_vector_add/kernels.py",
+        "source_sha256": "3e7206f23b035fa8a4d042c7272721bb4ae55ce1389bc2e58bacfbdd35754e8c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 128,
+        "n": 100,
+        "block": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258503
+          },
+          "sha256": "962cc07ed3382303f0f48ca996c54b6452111005aa0f3846b9d6909cfcf3216e"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258504
+          },
+          "sha256": "030c7596ec94631eca014cede2b9f98e3d89275490eb36c1aa7ae081ff444aaf"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "flat_vector_add/flat_vector_add_commuted/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::run",
+      "launch": {
+        "case_id": "flat_vector_add/flat_vector_add_commuted/normal",
+        "family": "flat_vector_add",
+        "op": "flat_vector_add_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/flat_vector_add/kernels.py",
+        "source_sha256": "3e7206f23b035fa8a4d042c7272721bb4ae55ce1389bc2e58bacfbdd35754e8c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256,
+        "block": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258501
+          },
+          "sha256": "bdceef1d025bf6f3bbdc7672d8511f1b736c1b815899d67bd287fdd6fb5d57de"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258502
+          },
+          "sha256": "827f7450727f506718b862b274ed46dc11033589d07ce76087d04c53cd00ee90"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "flat_vector_add/flat_vector_add_commuted/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::run",
+      "launch": {
+        "case_id": "flat_vector_add/flat_vector_add_commuted/boundary",
+        "family": "flat_vector_add",
+        "op": "flat_vector_add_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/flat_vector_add/kernels.py",
+        "source_sha256": "3e7206f23b035fa8a4d042c7272721bb4ae55ce1389bc2e58bacfbdd35754e8c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 128,
+        "n": 100,
+        "block": 64
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258503
+          },
+          "sha256": "962cc07ed3382303f0f48ca996c54b6452111005aa0f3846b9d6909cfcf3216e"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258504
+          },
+          "sha256": "030c7596ec94631eca014cede2b9f98e3d89275490eb36c1aa7ae081ff444aaf"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "flat_vector_add/flat_vector_sub/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::run",
+      "launch": {
+        "case_id": "flat_vector_add/flat_vector_sub/normal",
+        "family": "flat_vector_add",
+        "op": "flat_vector_sub",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/examples/flat_vector_add/kernels.py",
+        "source_sha256": "3e7206f23b035fa8a4d042c7272721bb4ae55ce1389bc2e58bacfbdd35754e8c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258501
+          },
+          "sha256": "bdceef1d025bf6f3bbdc7672d8511f1b736c1b815899d67bd287fdd6fb5d57de"
+        },
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258502
+          },
+          "sha256": "827f7450727f506718b862b274ed46dc11033589d07ce76087d04c53cd00ee90"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-flat-vector-add-002/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

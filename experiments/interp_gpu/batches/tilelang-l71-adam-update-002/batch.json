@@ -1,0 +1,440 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-l71-adam-update-002",
+  "mode": "compare",
+  "supersedes": "tilelang-l71-adam-update-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2585 (List 71 10.3a / Rule 10.6): per-source TileLang compare batch `tilelang-l71-adam-update-002` for `AdamUpdateGridLaunch` on one H800 with TileLang 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `adam_update/adam_update_wrong_sign/normal` emits a positive-spec Torch reference and shares byte-identical inputs with Triton `adam_update/adam_update/normal` so both single-bundle and cross-front-end judges verify expected disagreement and mutated-kernel fidelity.",
+    "Cross-front-end Triton <-> TileLang agreement (4 positive/variant pairs + 1 expected-to-disagree negative control pair) is scored offline against `tilelang-examples-l71-triton-002` because Protocol 1 environments separate Triton (3.5.1) and TileLang (35850c0)."
+  ],
+  "tests": [
+    {
+      "id": "adam_update/adam_update/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::run",
+      "launch": {
+        "case_id": "adam_update/adam_update/normal",
+        "family": "adam_update",
+        "op": "adam_update",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/adam_update/kernels.py",
+        "source_sha256": "ad912af932e0dfa944847aa0e79c96f7927486329ede38f5dcb88eab7a87d4ce",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256,
+        "block": 128,
+        "lr": 0.25,
+        "wd": 0.5,
+        "beta1": 0.75,
+        "beta2": 0.875
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258521
+          },
+          "sha256": "fac5bbe3ba3ccc237f9bce3cb9c9b1e143b935be6cc05378a2c261574be72597"
+        },
+        {
+          "name": "grad",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258522
+          },
+          "sha256": "986c8179a203b797574c3b337306e9bf71d3beccee36d4c37d0a55e03305b393"
+        },
+        {
+          "name": "exp_avg",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258523
+          },
+          "sha256": "c5265eaafb2c68dd7c900800d41ca38d0037e7687a03f2a0104fcb35069b518b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "exp_avg_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "adam_update/adam_update/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::run",
+      "launch": {
+        "case_id": "adam_update/adam_update/boundary",
+        "family": "adam_update",
+        "op": "adam_update",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/examples/adam_update/kernels.py",
+        "source_sha256": "ad912af932e0dfa944847aa0e79c96f7927486329ede38f5dcb88eab7a87d4ce",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 128,
+        "n": 100,
+        "block": 128,
+        "lr": 0.25,
+        "wd": 0.5,
+        "beta1": 0.75,
+        "beta2": 0.875
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258524
+          },
+          "sha256": "e1a7dc6c999e7e8cd3751b4dce2a1840003bcdd806d01c1d3e8682e767c4bc82"
+        },
+        {
+          "name": "grad",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258525
+          },
+          "sha256": "22a0edde1927da46410e097047bd636bdc4e2d30d0f1c4ce4a612d16baf6ea8a"
+        },
+        {
+          "name": "exp_avg",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258526
+          },
+          "sha256": "27f1a1daacfa8bb409d38364f42a32313f8bc9840fc70f872fee7fec77801bf5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "exp_avg_out",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "adam_update/adam_update_commuted/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::run",
+      "launch": {
+        "case_id": "adam_update/adam_update_commuted/normal",
+        "family": "adam_update",
+        "op": "adam_update_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/adam_update/kernels.py",
+        "source_sha256": "ad912af932e0dfa944847aa0e79c96f7927486329ede38f5dcb88eab7a87d4ce",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256,
+        "block": 128,
+        "lr": 0.25,
+        "wd": 0.5,
+        "beta1": 0.75,
+        "beta2": 0.875
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258521
+          },
+          "sha256": "fac5bbe3ba3ccc237f9bce3cb9c9b1e143b935be6cc05378a2c261574be72597"
+        },
+        {
+          "name": "grad",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258522
+          },
+          "sha256": "986c8179a203b797574c3b337306e9bf71d3beccee36d4c37d0a55e03305b393"
+        },
+        {
+          "name": "exp_avg",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258523
+          },
+          "sha256": "c5265eaafb2c68dd7c900800d41ca38d0037e7687a03f2a0104fcb35069b518b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "exp_avg_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "adam_update/adam_update_commuted/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::run",
+      "launch": {
+        "case_id": "adam_update/adam_update_commuted/boundary",
+        "family": "adam_update",
+        "op": "adam_update_commuted",
+        "control_kind": "variant",
+        "source_path": "bench/tilelang/examples/adam_update/kernels.py",
+        "source_sha256": "ad912af932e0dfa944847aa0e79c96f7927486329ede38f5dcb88eab7a87d4ce",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 128,
+        "n": 100,
+        "block": 128,
+        "lr": 0.25,
+        "wd": 0.5,
+        "beta1": 0.75,
+        "beta2": 0.875
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258524
+          },
+          "sha256": "e1a7dc6c999e7e8cd3751b4dce2a1840003bcdd806d01c1d3e8682e767c4bc82"
+        },
+        {
+          "name": "grad",
+          "dtype": "fp32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258525
+          },
+          "sha256": "22a0edde1927da46410e097047bd636bdc4e2d30d0f1c4ce4a612d16baf6ea8a"
+        },
+        {
+          "name": "exp_avg",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258526
+          },
+          "sha256": "27f1a1daacfa8bb409d38364f42a32313f8bc9840fc70f872fee7fec77801bf5"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "exp_avg_out",
+          "dtype": "fp32",
+          "shape": [
+            128
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "adam_update/adam_update_wrong_sign/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::run",
+      "launch": {
+        "case_id": "adam_update/adam_update_wrong_sign/normal",
+        "family": "adam_update",
+        "op": "adam_update_wrong_sign",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/examples/adam_update/kernels.py",
+        "source_sha256": "ad912af932e0dfa944847aa0e79c96f7927486329ede38f5dcb88eab7a87d4ce",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 256,
+        "n": 256,
+        "lr": 0.25,
+        "wd": 0.5,
+        "beta1": 0.75,
+        "beta2": 0.875
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258521
+          },
+          "sha256": "fac5bbe3ba3ccc237f9bce3cb9c9b1e143b935be6cc05378a2c261574be72597"
+        },
+        {
+          "name": "grad",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258522
+          },
+          "sha256": "986c8179a203b797574c3b337306e9bf71d3beccee36d4c37d0a55e03305b393"
+        },
+        {
+          "name": "exp_avg",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258523
+          },
+          "sha256": "c5265eaafb2c68dd7c900800d41ca38d0037e7687a03f2a0104fcb35069b518b"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "exp_avg_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-l71-adam-update-002/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
