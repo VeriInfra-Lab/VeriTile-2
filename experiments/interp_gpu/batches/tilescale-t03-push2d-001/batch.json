@@ -1,0 +1,376 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t03-push2d-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Refs #2587 (K4, TileScale port of Tutorial 03 2D push-relay all-gather): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T03/all_gather_push_2d.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
+    "Scope disclosure: on one 2-GPU NVLink pair (WORLD_SIZE=2), nnodes1_intra (NNODES=1) exercises the intra-node push path and nnodes2_hop1 (NNODES=2) exercises the Hop-1 cross-logical-node push path; the 2-hop relay branch (peer_node_id != node_id inside peer_local_rank != local_rank) requires WORLD_SIZE >= 4 with all-to-all CUDA P2P.",
+    "Pre-run predictions: all_gather_push_2d/nnodes1_intra -> bit-identical pass; all_gather_push_2d/nnodes2_hop1 -> bit-identical pass; all_gather_push_2d/xfe_t03_fixed_one_node and all_gather_push_2d/xfe_t03_fixed_logical_nodes (WORLD_SIZE=2, ELEMS_PER_RANK=32, SIGNAL_VALUE=10, exact tutorials-repaired-001 input x int8[64] seed=3010) -> bit-identical pass and bit-identical cross-front-end match against tutorials-repaired-001 gathered; all_gather_push_2d/negative_flipped_payload (unmodified NNODES=1 kernel with staged payload (-x - 1)) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "TileScale T03 K4 cites A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st / T.wait_eq on symm_flag; DL-03 platform evidence and A8 link checks are enforced by judge.py."
+  ],
+  "tests": [
+    {
+      "id": "all_gather_push_2d/nnodes1_intra",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push2d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_2d_kernel",
+        "variant": "control",
+        "nnodes": 1,
+        "world_size": 2,
+        "elems_per_rank": 128,
+        "signal_value": 11,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "e10e91a8456d0d73b44da8f0402bdb1065e015ae21417b924b609afd1a57f2f3",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_segments",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258741,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "2d8513a16a4c19fb0308627cd92d09effb5fa34a1b3249e2aef849496b921043"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_gather_push_2d/nnodes2_hop1",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push2d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_2d_kernel",
+        "variant": "control",
+        "nnodes": 2,
+        "world_size": 2,
+        "elems_per_rank": 128,
+        "signal_value": 17,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "e10e91a8456d0d73b44da8f0402bdb1065e015ae21417b924b609afd1a57f2f3",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_segments",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258742,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "07469dcc22c34084a9b1b4dfd9499eb6e6fbf82e66dd976d27700c720fcb5e42"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_gather_push_2d/xfe_t03_fixed_one_node",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push2d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_2d_kernel",
+        "variant": "control",
+        "nnodes": 1,
+        "world_size": 2,
+        "elems_per_rank": 32,
+        "signal_value": 10,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "e10e91a8456d0d73b44da8f0402bdb1065e015ae21417b924b609afd1a57f2f3",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3010
+          },
+          "sha256": "b56192bcb86ae59db2f0c2daf52238f77b1e0378d10f7bb1d199b871f04843fa"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_gather_push_2d/xfe_t03_fixed_logical_nodes",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push2d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_2d_kernel",
+        "variant": "control",
+        "nnodes": 2,
+        "world_size": 2,
+        "elems_per_rank": 32,
+        "signal_value": 10,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "e10e91a8456d0d73b44da8f0402bdb1065e015ae21417b924b609afd1a57f2f3",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 3010
+          },
+          "sha256": "b56192bcb86ae59db2f0c2daf52238f77b1e0378d10f7bb1d199b871f04843fa"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_gather_push_2d/negative_flipped_payload",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t03-push2d-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_gather_push_2d_kernel",
+        "variant": "flipped_payload",
+        "nnodes": 1,
+        "world_size": 2,
+        "elems_per_rank": 128,
+        "signal_value": 11,
+        "threads": 128,
+        "dtype": "int8",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "e10e91a8456d0d73b44da8f0402bdb1065e015ae21417b924b609afd1a57f2f3",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "local_segments",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258741,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "2d8513a16a4c19fb0308627cd92d09effb5fa34a1b3249e2aef849496b921043"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "symm_buf",
+          "dtype": "int8",
+          "shape": [
+            2,
+            128
+          ],
+          "sentinel": "0x80"
+        },
+        {
+          "name": "symm_flag",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}

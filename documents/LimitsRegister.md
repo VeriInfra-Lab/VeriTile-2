@@ -7,7 +7,11 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-85 | The original K22 layout reduction relies on lowering to insert a CTA barrier before each cross-thread read of the partial counts. The landed theorems `k22_correct` and `k22_correct_for_dispatchParams` take it as the named premise `DL85CompilerBarrier`, together with `DL85ClearOrdering` for the block-wide `T.clear` fills (`DL:89`, `DL:120`). Neither premise is proved from the lowering. The generated CUDA in `gpu-results` `3c42cd52` (batch `deepep-v1-intranode-001`, one geometry) shows a CTA barrier before each cross-thread reduction and a CTA barrier after each clear. The rank-array clear there writes rows of other threads, so its ordering comes from that barrier. | B (stated) | K22 | declared, #2649 |
 | DL-86 | W1 represents `T.ld(..., nc=True)` as an ordinary load. It cannot distinguish non-coherent reads from the coherent repair. | B (stated) | K25–K28 | declared, #2649 |
 | DL-88 | Triton-distributed parser-level refusal of a pointer cast to `input_ptr.dtype`. | B (stated) | nanoGPT allreduce, one-shot push | declared, #2661 |
+| DL-89 | The D1 send witness requires `NUM_SM = W` and `HIDDEN_DIM = THREADS` in a one-dimensional block. | B (stated) | TileScale D1 send | declared, #2664 |
 | DL-90 | In `k20_repaired_full_s7`, the intra-node stage runs every outer step on the `num_sms = -1` reader grid (matching `RS:612` structurally only at `n == nnodes - 1`) and shares one agent `cta ⟨q, [0]⟩` between the sender and reader CTA 0; per-CTA BF16 output equality holds for every `SmsMode` (`rs612_output_eq_t06_readers`). | B (stated) | K20 | declared, #2666 |
+| pending (int4_matmul SPLIT_K=2) | In `int4_matmul`, the 36 of 72 autotune configurations with `SPLIT_K = 2` take the `tl.atomic_add` branch and have neither a structural theorem nor a named refusal (`StructuralMatmul1.lean` covers `SPLIT_K = 1` only; `toAlgorithm?` covers all `SPLIT_K`). | B (stated) | `int4_matmul` | declared, #2771 |
+| DL-92 | In K25/K26 (`ParametricDispatchSiteLink.lean`), every reachable S4 event is linked to its field-class S2 lowering (`T.put_warp` for `x`, default `T.st` for `src_idx`/`topk_idx`/`topk_weights`, `nc=True` `T.ld` for `src_idx`, and plain accesses), exact model-schema address, and a verified line in `References.{Dispatch,CachedDispatch}.text`. For the receiver `x` `T.put_warp`, both source (`channel_x_buffers[ch, s, rnd % ringCap, h]`) and destination (`recv_x[baseOff + rnd, h]`) are bound in the statement through the per-channel `baseOff` and round `rnd` with run-level pairing (`RecvPutWarpHistoryPaired` and `rPutWarpStX_binds_slot_uniquely`). For the sender, `sPutWarpX` emits only the ring-slot store (no local `x` load event), so its source token index `k` is fixed by the event address only modulo `ringCap` when `chRouteLen > ringCap`; the two sender `nc=True` input loads `T.ld(topk_idx[...], nc=True)` (`DD:382`) and `T.ld(topk_weights[...], nc=True)` (`DD:393`) are also unmodeled as events. Automated AST-to-S4 lowering waits on `#2622`, and `rWaitTail` models the polling `T.ld` loop as one blocking acquire `.wait`. Separately, K28 (`ParametricS4.lean`) currently proves the fixed-parameter slice (`numChannels = 1`, `one sender warp per peer`, `hidden = 1`, `chunk = 1`, `numRedWarps = 1`) until the extended-parameter K28 proof lands. | B (stated) | K25, K26, K28 | declared |
+| DL-93 | The pinned `matmul_dequantize_int4_gptq` wrapper accepts a caller-supplied column-major output (`rows * sr <= sc` via `_tensor_view`), while `matmulDequantizeInt4_structural` covers only row-major outputs (`N * scn <= scm`); caller-supplied column-major outputs have neither a structural theorem nor a named refusal. | B (stated) | `matmul_dequantize_int4` | declared |
 
 ## DL-85 · Ordering the shared counts
 
@@ -43,6 +47,19 @@ For the four peer-written channel reads, dropping `nc=True` leaves the same `.ac
 The original and repaired [plain and TMA pushes](../bench/nanogpt/allreduce/triton_dist/References.lean) use a pointer cast to `input_ptr.dtype`. With the Constexpr extension, the plain BF16 element-size expression reduces to two bytes. The `#guard_msgs` tests pin the parser-level refusal `expected tritonDType` at the destination (plain `6:43`, TMA `3:39`, isolated scalar `2:19`). The TMA form reaches that cast before it computes the width. The same refusal occurs for a scalar operand with the same nonliteral destination. The literal `tl.bfloat16` passes only the isolated scalar check. It names the element type. Preserving the source pointer cast would require a pointer-typed destination such as `tl.pointer_type(tl.bfloat16)` for BF16.
 
 All four full quotations stop before the wait. These parser tests establish no kernel execution, and the signed ring contract does not cover the one-shot pushes.
+
+## DL-89
+
+The [specialised D1 program](../VeriTile/TileLang/Scale/BlockSend.lean)
+uses one target rank per CTA and assigns S2 copy lane `i` to thread `i`.
+Each thread copies one cell per row. These are admission checks and a
+chosen lane schedule. They give no compiler mapping result. The source entry
+`BlockSend.prepareCursor` lowers these sites to terminal actions after the
+local scan. For this shape, `cursor_segment` and `cursor_next` link the
+specialised program to `Cursor.program` at every program point. The terminal
+resolver is `BlockSend.actions`, and the D1 client supplies no witness for
+the scoped-names premise of `cursor_sound`. Unlowered nested communication
+is still refused. No receiver or whole distributed launch is proved.
 
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
