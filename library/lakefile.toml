@@ -1396,3 +1396,7 @@ globs = [
 [[lean_lib]]
 name = "NanoGPTEquivBatch1"
 globs = ["bench.nanogpt.equiv.Batch1", "bench.nanogpt.equiv.Batch1.+", "bench.nanogpt.equiv.Batch1Check"]
+
+[[lean_lib]]
+name = "TileScaleP2P"
+globs = ["bench.tilelang.p2p.+"]

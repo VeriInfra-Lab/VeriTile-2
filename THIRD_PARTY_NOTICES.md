@@ -151,6 +151,8 @@ and the three factory blobs with
 | `bench/tilelang/overlap/gemm_reducescatter/Kernels.lean` | [example_gemm_rs_overlapped.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_overlapped.py), [example_gemm_rs_specialized.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/example_gemm_rs_specialized.py), [reduce_scatter_utils.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/examples/distributed/gemm_reducescatter/reduce_scatter_utils.py) |
 | `experiments/interp_gpu/deepep_v1/dispatch-release.patch` | [dispatch.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/dispatch.py), [combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py) |
 | `experiments/interp_gpu/deepep_v1/combine-cta.patch`, `experiments/interp_gpu/deepep_v1/combine-cta.cu` | [combine.py](https://github.com/tile-ai/tilescale/blob/9ba8a605d347f600a95d0275e2639cb00122c084/examples/distributed/deepseek_deepep/intranode/combine.py) |
+| `bench/tilelang/p2p/test_put_get.py` | [test_put_get.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/testing/python/distributed/primitives/comm/test_put_get.py) |
+| `bench/tilelang/p2p/References/P2PGetBlock.lean` | [test_put_get.py](https://github.com/tile-ai/tilescale/blob/71e71457d40ed6e6a2dad297936bfdbff21d104b/testing/python/distributed/primitives/comm/test_put_get.py) |
 
 ## TileLang
 

@@ -93,6 +93,8 @@ DERIVED_SOURCES = {
     'bench/tilelang/deepep_v1/intranode/References': ('*.lean',),
     'bench/tilelang/overlap/allgather_gemm/References': ('*.lean',),
     'bench/tilelang/overlap/allgather_gemm': ('example_allgather_gemm_overlapped.py', 'example_allgather_gemm_overlapped_fixed.py', 'Kernels.lean', 'Contract.lean'),
+    'bench/tilelang/p2p/References': ('*.lean',),
+    'bench/tilelang/p2p': ('test_put_get.py',),
     'experiments/interp_gpu/smoke': ('kernels.py',),
     'experiments/interp_gpu/litmus/triton_dist': ('Kernels.lean',),
     'experiments/floating_point/value_validation/fp4_unscaled/reference': ('original.py', 'original_jit.py'),
@@ -169,7 +171,8 @@ def check_source_header(source, path, record):
                                 Path('bench/dist/moe/all_to_all_single_2d'),
                                 Path('bench/tilelang/overlap/allgather_gemm'),
                                 Path('bench/tilelang/deepep_v1/intranode'),
-                                Path('bench/tilelang/overlap/gemm_reducescatter')}
+                                Path('bench/tilelang/overlap/gemm_reducescatter'),
+                                Path('bench/tilelang/p2p')}
                 and path.suffix == '.py' and path.name != 'check_sources.py')
             or path.suffix in {'.txt', '.json', '.cu'}):
         source = source.with_name(source.name + '.attribution')
