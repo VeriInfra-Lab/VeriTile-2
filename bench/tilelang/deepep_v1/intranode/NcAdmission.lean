@@ -18,12 +18,12 @@ This module elaborates each text after named parse rewrites, then runs E-TS5
 - `P2` (K25 only): `a <= b < c` becomes `a <= b and b < c`.
 
 E-TS5 reads only the procedure bodies' calls and subscript writes. `P1` changes a parameter
-annotation, and `P2` changes a branch condition that contains no write and no `T.ld`, so
+annotation, and `P2` changes a `T.if_then_else` value that contains no write and no `T.ld`, so
 neither rewrite can change a verdict. Each rewrite must match exactly once.
 
 The repaired quotations follow #2605: they drop `nc=True` at the four peer-written reads,
-`DD:485` (K25), `DD:726` (K26), `DC:312` and `DC:333` (K28). The other six `nc=True` reads
-(`DD:383`, `DD:395`, `DC:56`, `DC:201`, `DC:207`, `DC:281`) stay, and E-TS5 accepts them.
+`DD:485` (K25), `DD:726` (K26), `DC:312` and `DC:333` (K28). The other five `nc=True` reads
+(`DD:383`, `DD:395`, `DC:201`, `DC:207`, `DC:281`) stay, and E-TS5 accepts them.
 
 This is a front-end admission check only. It makes no execution, equivalence or hardware
 claim, and it changes neither the model reading of `nc=True` (W1) nor any ledger row. -/
