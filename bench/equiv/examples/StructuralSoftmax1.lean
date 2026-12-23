@@ -10,25 +10,26 @@ import bench.tritonbench_g.mean_reduction.Kernels
 import bench.tritonbench_g.softmax_optimize.Kernels
 import VeriTile.Triton.Launch.Composition
 import VeriTile.Triton.Memory.Locality
-import VeriTile.Triton.Float.Structural
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # Issue #2692 Batch 1: Opaque-FP Structural Proofs for 10 Softmax / Reduction Triton Kernels
 
 Proves purely structural properties — **zero floating-point value, rounding, NaN, or tie claims** —
-directly on the unmodified quoted Triton kernels under `bench/tritonbench_g/<row>/Kernels.lean` for
-the 10 softmax / reduction group-(ii) rows from #2686:
+directly on the quoted Triton kernels on `main` under `bench/tritonbench_g/<row>/Kernels.lean`
+(`ksoftmax_triton/Kernels.lean` carries the existing `host_mask_cases` adapter on `main`, where any
+non-`"qk"` mask string is read as `"bk"`) for the 10 softmax / reduction group-(ii) rows from #2686:
 
 1. `softmax_triton1` (`SoftmaxTriton1.softmax_kernel`)
 2. `softmax_triton2` (`SoftmaxTriton2.softmax_kernel`; `guarded_reciprocal_kernel` named refusal)
 3. `softmax_triton3` (`SoftmaxTriton3.softmax_kernel`; `guarded_reciprocal_kernel` named refusal)
 4. `triton_softmax` (`TritonSoftmax.softmax_kernel`)
-5. `ksoftmax_triton` (`Ksoftmax.forwardKernel`, all `LOG`/`MASK_TYPE`/`CAUSAL`/`IS_FP16` modes)
+5. `ksoftmax_triton` (`Ksoftmax.forwardKernel`, `LOG`/`CAUSAL`/`IS_FP16` and `MASK_TYPE` modes
+   `None`, `"qk"`, and `"bk"` via `host_mask_cases`)
 6. `log_softmax` (`LogSoftmax.Source.forwardKernel`)
 7. `logsumexp_fwd` (`LogsumexpFwd.rowBlockKernel` & `rowBlockCandidateKernel`: named `toAlgorithm?`
-   refusal on `positive_inf = float('inf')` `"runtime bitcast"`, plus opaque-algebra `FP.Structural`
-   frame, disjointness, and masked input-slice locality)
+   refusal (runtime bitcast on `float('inf')`) plus an index-arithmetic lemma for the store offset;
+   no frame or locality theorem)
 8. `max_reduction` (`MaxReduction.stage1Kernel`, `stage2Kernel`, `dimensionKernel`)
 9. `mean_reduction` (`MeanReduction.sourceKernel`)
 10. `softmax_optimize` (`SoftmaxOptimize.sourceKernel`)
@@ -1084,7 +1085,8 @@ def ksoftmaxOwn (Y : RegionName) (stride_ym stride_yn K DEPTH m n : Nat) : Write
   fun a => a.1 = Y ∧
     ∃ k : Nat, k < DEPTH ∧ k < K ∧ a.2 = m * stride_ym + n * stride_yn + k
 
-/-- Masked input (and optional `M` mask) read domain of 2D program `(m, n)` in `ksoftmax_triton`. -/
+/-- Masked input (and optional `M` mask for `MASK_TYPE` in `None`, `"qk"`, or `"bk"` via the
+existing `host_mask_cases` adapter) read domain of 2D program `(m, n)` in `ksoftmax_triton`. -/
 def ksoftmaxRead (X M : RegionName) (stride_xm stride_xn stride_m K DEPTH : Nat)
     (MASK_TYPE : Option String) (CAUSAL : Bool) (m n : Nat) : WriteFootprint :=
   fun a =>
@@ -1854,8 +1856,9 @@ theorem logsumexp_fwd_candidate_toAlgorithm_refusal (x z : RegionName) (D B : Na
       ComputeExpr.toAlgorithm?, ComputeOp.toAlgorithm?, ComputeOp.constOpToAlgorithm?,
       ComputeOp.constPayload?, ComputeDType.eraseDType, Except.bind, bind]
 
-/-- Cross-program output-cell disjointness of `logsumexp_fwd`'s 2D launch grid `(N, cdiv D B)`:
-program `(i_n, i_d)` writes the singleton cell `(z, i_n * cdiv D B + i_d)`. -/
+/-- Index-arithmetic injectivity lemma for the store offset `i_n * cdiv D B + i_d` matching
+`logsumexp_fwd`'s 2D launch grid `(N, cdiv D B)` (pure `Nat` index arithmetic; does not mention
+the refused kernel; no frame or locality theorem). -/
 theorem logsumexp_fwd_grid_output_disjoint {D B : Nat}
     {i_n₁ i_n₂ i_d₁ i_d₂ : Nat}
     (h1 : i_d₁ < (D + B - 1) / B) (h2 : i_d₂ < (D + B - 1) / B)
