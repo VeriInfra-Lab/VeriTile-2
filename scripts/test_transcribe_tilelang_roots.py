@@ -70,6 +70,19 @@ class PinnedTranscription(unittest.TestCase):
                 recovered, = ast.parse(transcriber.as_python(quotation)).body
                 self.assertEqual(ast.dump(recovered), ast.dump(kernel))
 
+    def test_online_softmax(self):
+        blob = (transcriber.FIXTURES / 'online_softmax.py.txt').read_bytes()
+        self.assertEqual(hashlib.sha1(f"blob {len(blob)}\0".encode() + blob).hexdigest(),
+                         '805a8f59cef5d367841cf811be5afe39dc36149a')
+        text = (transcriber.ROOT / 'tests/lean/TileLangAttentionChecks.lean').read_text()
+        start = 'private def softmaxSrc := r#"'
+        self.assertEqual(text.count(start), 1)
+        quotation = text.split(start)[1].split('"#', 1)[0]
+        recovered, = ast.parse(transcriber.as_python(quotation)).body
+        kernel, = (f for f in ast.parse(blob).body if isinstance(f, ast.FunctionDef)
+                   and f.name == 'softmax_kernel')
+        self.assertEqual(ast.dump(recovered), ast.dump(kernel))
+
     def test_original_programs(self):
         self.assertEqual(transcriber.generate(self.roots), self.committed)
         transcriber.check_reverse(self.committed, self.roots)

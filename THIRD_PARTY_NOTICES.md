@@ -193,6 +193,8 @@ and the three factory blobs with
 | `scripts/fixtures/tilelang_roots/example_fusedmoe_tilelang.py.txt` | [example_fusedmoe_tilelang.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/fusedmoe/example_fusedmoe_tilelang.py) |
 | `scripts/fixtures/tilelang_roots/layernorm.py.txt` | [layernorm.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/norm/layernorm.py) |
 | `tests/lean/TileLangLayerNorm.lean` | [layernorm.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/norm/layernorm.py) |
+| `scripts/fixtures/tilelang_roots/online_softmax.py.txt` | [online_softmax.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/online_softmax/online_softmax.py) |
+| `tests/lean/TileLangAttentionChecks.lean` | [online_softmax.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/online_softmax/online_softmax.py) |
 | `scripts/fixtures/tilelang_roots/example_gemm.py.txt` | [example_gemm.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/gemm/example_gemm.py) |
 | `scripts/fixtures/tilelang_roots/example_warp_specialize_gemm_barrierpipe_stage2.py.txt` | [example_warp_specialize_gemm_barrierpipe_stage2.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/warp_specialize/example_warp_specialize_gemm_barrierpipe_stage2.py) |
 | `scripts/fixtures/tilelang_roots/example_elementwise_add.py.txt` | [example_elementwise_add.py](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/examples/elementwise/example_elementwise_add.py) |

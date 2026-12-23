@@ -111,7 +111,7 @@ DERIVED_SOURCES = {
     'bench/tilelang/overlap/gemm_reducescatter': (
         'Kernels.lean', 'example_gemm_rs_overlapped.py', 'example_gemm_rs_specialized.py',
         'reduce_scatter_utils.py'),
-    'tests/lean': ('PhiloxRandom.lean', 'TileLangLayerNorm.lean', 'TileLangPinnedRoots.lean', 'TileLangCounterparts.lean'),
+    'tests/lean': ('PhiloxRandom.lean', 'TileLangLayerNorm.lean', 'TileLangAttentionChecks.lean', 'TileLangPinnedRoots.lean', 'TileLangCounterparts.lean'),
     'site/src/lib': ('vector-add-record.json',),
     # Files imported by the A2 registry. Family A1 uses its own source check.
     'bench/tritonbench_g/vector_addition': ('Proofs/Support/Parameters.lean',),
