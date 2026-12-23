@@ -3,8 +3,9 @@
 Status: Standalone unsigned parametric S4 contract for DeepEP v1 intranode layout computation
 **K22** (`get_dispatch_layout_main`, `DL:78–154`), delivered beside the existing signed statements
 in `DispatchContract.lean` and the `#2613` K25/K26 contracts (`ParametricDispatchContract.lean`,
-`CachedDispatchContract.lean`). Zero signed statements, frozen tables, or `TargetLedger.md` rows
-are modified by this change.
+`CachedDispatchContract.lean`). Zero signed statements or frozen tables are modified; the K22 row
+in `documents/TargetLedger.md` updates its evidence and notes text while keeping its result value
+`not started` until signed (owner list 72 item 0).
 
 ## 1. Pinned Source & Quoted AST Anchor (`#2582`)
 
@@ -45,19 +46,32 @@ reduces across all `threads` threads of the block without an explicit source-lev
    rank_begin_idx` then read column `tx` across all `i ∈ [0, threads)` (`DL:151`) and store
    `num_tokens_per_rank[rank_begin_idx + tx]` (`DL:152`).
 
-**Stated premise (model limitation, `#1709` wording):** Every positive correctness theorem in
-`GetDispatchLayoutContract.lean` (`k22_drf`, `k22_canComplete`, `k22_completes`,
-`k22_implementsAll`, `k22_correct`, `k22_correct_for_dispatchParams`) takes the explicit named
-premise `DL85CompilerBarrier cfg`, asserting that TileLang/TileScale lowering inserts a CTA-scope
-shared-memory barrier (`ThreadSync("shared")` before `DL:103` and `DL:147`, lowered at the S2
-boundary via signed `TileLangSync.blockBarrier` in `k22_dl85_barrier_lower`). The proof does
-**not** establish that the compiler inserts these barriers; it states this condition explicitly as
-a premise and does not claim any hardware defect on the pinned source.
+**Stated premises (model limitations, `#1709` wording):**
+1. **`DL85CompilerBarrier cfg` (`DL:103`, `DL:147`):** Every positive correctness theorem in
+   `GetDispatchLayoutContract.lean` (`k22_drf`, `k22_canComplete`, `k22_completes`,
+   `k22_implementsAll`, `k22_correct`, `k22_correct_for_dispatchParams`) takes the explicit named
+   premise `DL85CompilerBarrier cfg`, asserting that TileLang/TileScale lowering inserts a CTA-scope
+   shared-memory barrier (`ThreadSync("shared")` before `DL:103` and `DL:147`, lowered at the S2
+   boundary via signed `TileLangSync.blockBarrier` in `k22_dl85_barrier_lower`).
+2. **`DL85ClearOrdering clearCfg` (`DL:89`, `DL:120`):** `k22_correct` and
+   `k22_correct_for_dispatchParams` take the explicit second named compiler premise
+   `DL85ClearOrdering clearCfg` next to `DL85CompilerBarrier cfg`, asserting that for every symbolic
+   `(threads, expertsPerSM, ranksPerSM)`, lowering of each dropped block-wide `T.clear` either
+   fills only thread `tx`'s own row `tx` or inserts a CTA barrier after the clear before `DL:101`
+   and `DL:143`. Generated CUDA for one geometry (`gpu-results` `3c42cd52`,
+   `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
+   top_k=2`) exhibits both: thread `tx` writes row `tx` with one `int4` store, followed by a
+   `__syncthreads()` after each clear (separate from the two barriers named by
+   `DL85CompilerBarrier`).
 
-> **Ledger / Limits follow-up note:** `documents/TargetLedger.md` and `documents/LimitsRegister.md`
-> are intentionally untouched here. Once `#2650` and `#2665` land, DL-85's *"no landed theorem
-> depends on it"* sentence should be updated to cite `k22_correct` /
-> `k22_correct_for_dispatchParams` and `DL85CompilerBarrier`.
+The proof does **not** establish that the compiler inserts these barriers or preserves own-row clear
+ordering for arbitrary symbolic geometries; it states both conditions explicitly as named premises
+and does not claim any hardware defect on the pinned source.
+
+> **Limits register note (`DL-85`):** Once `#2650` lands on `main`, the coordinator will update
+> `documents/LimitsRegister.md` (`DL-85` table cell and detail section) on the landing branch to
+> cite `k22_correct`, `k22_correct_for_dispatchParams`, `DL85CompilerBarrier`, `DL85ClearOrdering`,
+> and the `gpu-results` `3c42cd52` (`stderr.log:70–158`) generated-CUDA evidence.
 
 ## 3. Symbolic Parameters & Fixed / Idealized Aspects
 
@@ -82,7 +96,13 @@ a premise and does not claim any hardware defect on the pinned source.
   the exact strided-loop count (`threadExpertCount`, `threadRankCount`), where
   `serialRangeAux_eq_stridedTokens` proves exact equality to the literal `T.serial(tx, num_tokens,
   threads)` loop sequence. All cross-thread shared-memory read-after-write dependencies and data
-  races are preserved.
+  races after accumulation are preserved. Because `T.clear` in the pinned source is a block-wide
+  fill rather than an explicit per-thread loop, this idealization rests on the second named
+  compiler-lowering premise `DL85ClearOrdering` (that for every symbolic `threads` / `expertsPerSM`
+  / `ranksPerSM`, lowering either fills row `tx` from thread `tx` or inserts a CTA barrier after
+  each `T.clear` before `DL:101` / `DL:143`; generated CUDA in `gpu-results` `3c42cd52`,
+  `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158 for `E=8, R=2,
+  top_k=2` shows both an own-row `int4` store and a `__syncthreads()` after each clear).
 - (b) Arithmetic counts use unbounded `Nat` (`MemCell.of .nat`) and `Int` (`topkIdx`); `int32`
   overflow and `int64`-to-`int32` narrowing (`DL:98–99, 132–134`) are not modelled.
 - (c) K22 is non-distributed (`DL:2`): every rank runs independently on its own `Space.global rank`

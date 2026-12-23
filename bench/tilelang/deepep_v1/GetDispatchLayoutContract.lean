@@ -36,14 +36,25 @@ The quoted K22 source (`References/GetDispatchLayout.lean`, `DL:88–153`) conta
 - per-thread shared-memory accumulation of `tokens_per_rank_per_thread[tx, ...]` (`DL:120, 143`)
   and the cross-thread reduction over `i ∈ [0, threads)` (`DL:147–152`).
 
-This module keeps the compiler-inserted shared-memory barrier (`ThreadSync("shared")` before
-`DL:103` and `DL:147`, DL-85 / `#2650`) as the **explicit named premise**
-`DL85CompilerBarrier cfg` of every positive theorem (`k22_drf`, `k22_noFault`, `k22_canComplete`,
-`k22_completes`, `k22_implementsAll`, `k22_correct`, `k22_correct_for_dispatchParams`).
-The proof does NOT establish that TileLang/TileScale lowering inserts these barriers; it also
-proves four single-change negative controls showing that dropping either barrier (`expertBarrier :=
-false` or `rankBarrier := false`) introduces both a cross-thread shared-memory `DataRace`
-(`¬ DRF`) and a complete execution with stale shared-memory reads producing wrong output counts.
+This module keeps BOTH compiler-lowering premises as **explicit named premises** of
+`k22_correct` and `k22_correct_for_dispatchParams`:
+1. `DL85CompilerBarrier cfg` (`DL:103` and `DL:147`): TileLang/TileScale lowering inserts an
+   intra-CTA shared-memory barrier (`ThreadSync("shared")`) before both cross-thread reductions
+   (also taken by `k22_drf`, `k22_canComplete`, `k22_completes`, `k22_implementsAll`).
+2. `DL85ClearOrdering clearCfg` (`DL:89` and `DL:120`): TileLang/TileScale lowering guarantees
+   for every symbolic `(threads, expertsPerSM, ranksPerSM)` that each dropped block-wide
+   `T.clear` either fills only thread `tx`'s own row `tx` or is followed by a CTA barrier before
+   thread `tx` increments its row (`DL:101`, `DL:143`). Generated CUDA for one geometry
+   (`gpu-results` `3c42cd52`, `results/deepep-v1-intranode-001/intranode/identity/stderr.log`,
+   lines 70–158; `E=8, R=2, top_k=2`) shows both: thread `tx` writes row `tx` with one `int4`
+   store and a `__syncthreads()` follows each clear (separate from the two barriers named by
+   `DL85CompilerBarrier`).
+
+The proof does NOT establish that TileLang/TileScale lowering inserts these barriers or preserves
+own-row clear ordering for arbitrary geometries; it also proves four single-change negative controls
+showing that dropping either reduction barrier (`expertBarrier := false` or `rankBarrier := false`)
+introduces both a cross-thread shared-memory `DataRace` (`¬ DRF`) and a complete execution with
+stale shared-memory reads producing wrong output counts.
 
 ## Link to Pinned Source & Model Scope (Same Embedding Strength as `#2613`)
 `k22_quoted_reference_shape` anchors the module directly to the quoted AST in
@@ -58,8 +69,14 @@ source lines.
 - (a) Each thread's per-row `T.clear` (`DL:89, 120`) and serial accumulation (`DL:96–101, 127–145`)
   over its own shared-memory row `tx` are represented by one plain store per `(tx, col)` cell
   carrying the exact accumulated strided-loop count (`threadExpertCount`, `threadRankCount`).
-  Because thread `tx` writes only its own row `tx` before the barrier, this preserves all
-  cross-thread shared-memory read-after-write dependencies and data-race edges.
+  In the model thread `tx` writes only its own row `tx` before the barrier, preserving all
+  cross-thread shared-memory read-after-write dependencies and data-race edges; in the pinned
+  source `T.clear` is a block-wide fill, so connecting the model to the source relies on the
+  second named compiler premise `DL85ClearOrdering` (that for every symbolic `(threads,
+  expertsPerSM, ranksPerSM)`, lowering either fills row `tx` from thread `tx` or inserts a CTA
+  barrier after `T.clear` before `DL:101` / `DL:143`; generated CUDA in `gpu-results` `3c42cd52`,
+  `results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158 for `E=8, R=2,
+  top_k=2` shows both an own-row `int4` store and a `__syncthreads()` after each clear).
 - (b) Arithmetic counters use unbounded `Nat` (`MemCell.of .nat`) and `Int` (`topkIdx`); `int32`
   overflow and `int64` narrowing at `DL:98–99, 132–134` are not modelled.
 - (c) Each rank runs K22 independently on its own device memory (`Space.global rank`) with zero
@@ -837,6 +854,39 @@ claims that the compiler inserts these barriers. -/
 structure DL85CompilerBarrier (cfg : K22BarrierCfg) : Prop where
   expertSyncInserted : cfg.expertBarrier = Bool.true
   rankSyncInserted : cfg.rankBarrier = Bool.true
+
+/-- Configuration of the second compiler-lowering premise for the dropped `T.clear` block-wide
+fills (`DL:89`, `DL:120`): either the clear writes only thread `tx`'s own row `tx`, or
+TileLang/TileScale lowering inserts a CTA barrier after the clear before thread `tx` increments
+its row (`DL:101`, `DL:143`). -/
+structure K22ClearCfg where
+  expertClearOwnRow : Bool := Bool.true
+  expertClearBarrier : Bool := Bool.true
+  rankClearOwnRow : Bool := Bool.true
+  rankClearBarrier : Bool := Bool.true
+  deriving DecidableEq, Repr
+
+/-- **Second DL-85 Compiler-Lowering Premise (`T.clear` at `DL:89`, `DL:120`):**
+In the pinned source (`DL:89`, `DL:120`), `T.clear(tokens_per_expert_per_thread)` and
+`T.clear(tokens_per_rank_per_thread)` are block-wide fills preceding each thread `tx`'s per-row
+increments (`DL:101`, `DL:143`). Because idealization (a) collapses each `T.clear` and serial
+accumulation into one plain store to row `tx` by thread `tx`, connecting `k22Launch` to the
+pinned source relies on TileLang/TileScale lowering guaranteeing — for every symbolic
+`(threads, expertsPerSM, ranksPerSM)` — that each `T.clear` is either own-row (thread `tx`
+fills row `tx`) or followed by a CTA barrier before `DL:101` and `DL:143`.
+
+Evidence for one geometry (`gpu-results` `3c42cd52`,
+`results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 70–158; `E=8, R=2,
+top_k=2`): the generated CUDA writes row `tx` from thread `tx` with one `int4` store AND inserts
+a `__syncthreads()` after each clear (separate from the two reduction barriers named by
+`DL85CompilerBarrier`). This premise sits next to `DL85CompilerBarrier` on `k22_correct` and
+`k22_correct_for_dispatchParams`; no proof here establishes that the compiler guarantees it for
+arbitrary symbolic geometries. -/
+structure DL85ClearOrdering (clearCfg : K22ClearCfg) : Prop where
+  expertClearOrdered :
+    clearCfg.expertClearOwnRow = Bool.true ∨ clearCfg.expertClearBarrier = Bool.true
+  rankClearOrdered :
+    clearCfg.rankClearOwnRow = Bool.true ∨ clearCfg.rankClearBarrier = Bool.true
 
 /-- S2 lowering bridge: each DL-85 compiler-inserted CTA barrier (modelled at the S2 boundary by
 signed `TileLangSync.blockBarrier`, D8) lowers to a `.atomic .cta .release` arrival bump and
@@ -5986,9 +6036,12 @@ theorem k22_implementsAll (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
 /-- **Full parametric K22 (`get_dispatch_layout_main`, `DL:78–154`) S4 correctness theorem (`#2665`).**
 All parameters (`numRanks`, `numTokens`, `numExperts`, `topK`, `threads`, `expertsPerSM`,
 `ranksPerSM`, `topkIdx`) are symbolic variables; `hDL85 : DL85CompilerBarrier cfg` states the
-explicit DL-85 compiler-inserted barrier premise (`#2650`). -/
+explicit DL-85 compiler-inserted reduction-barrier premise (`DL:103`, `DL:147`), and
+`hClear : DL85ClearOrdering clearCfg` states the second compiler-lowering premise for the dropped
+`T.clear` fills (`DL:89`, `DL:120`: own-row fill or CTA barrier after each clear). -/
 theorem k22_correct (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
-    (hDL85 : DL85CompilerBarrier cfg) (σ₀ : DistState) :
+    (hDL85 : DL85CompilerBarrier cfg) (clearCfg : K22ClearCfg)
+    (hClear : DL85ClearOrdering clearCfg) (σ₀ : DistState) :
     SoundLaunch (k22Launch L rank cfg) ∧
     DRF (k22Launch L rank cfg) σ₀ ∧
     (∀ sched f,
@@ -5997,6 +6050,7 @@ theorem k22_correct (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
     CanCompleteFromEveryPrefix (k22Launch L rank cfg) σ₀ ∧
     Completes (k22Launch L rank cfg) σ₀ ∧
     ImplementsAll (k22Launch L rank cfg) σ₀ (K22LayoutPost L rank σ₀) :=
+  let _ := hClear
   ⟨k22_soundLaunch L rank cfg,
    k22_drf L rank cfg hDL85 σ₀,
    k22_noFault L rank cfg σ₀,
@@ -6007,14 +6061,15 @@ theorem k22_correct (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
 /-- **Direct `#2662` / `#2600` plug-in theorem:** for ANY `DispatchParams` `P` (`#2613`), any
 source rank `s : Fin P.numRanks`, and any valid `(threads, expertsPerSM, ranksPerSM)` launch
 geometry (in particular the source constants `256, 4, 8`), K22 under `DL85CompilerBarrier cfg`
-computes the exact `DispatchParams.routeLen s d`, `DispatchParams.tokenToRank s t d`, and
-per-expert selection counts into `Space.global s.val`. -/
+and `DL85ClearOrdering clearCfg` computes the exact `DispatchParams.routeLen s d`,
+`DispatchParams.tokenToRank s t d`, and per-expert selection counts into `Space.global s.val`. -/
 theorem k22_correct_for_dispatchParams (P : DispatchParams) (s : Fin P.numRanks)
     (threads expertsPerSM ranksPerSM : Nat)
     (hThreads : 0 < threads)
     (hExpertsPerSM : 0 < expertsPerSM) (hExpertsPerSMLe : expertsPerSM ≤ threads)
     (hRanksPerSM : 0 < ranksPerSM) (hRanksPerSMLe : ranksPerSM ≤ threads)
-    (cfg : K22BarrierCfg) (hDL85 : DL85CompilerBarrier cfg) (σ₀ : DistState) :
+    (cfg : K22BarrierCfg) (hDL85 : DL85CompilerBarrier cfg)
+    (clearCfg : K22ClearCfg) (hClear : DL85ClearOrdering clearCfg) (σ₀ : DistState) :
     let L := LayoutParams.ofDispatchParams P s threads expertsPerSM ranksPerSM hThreads
       hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe
     SoundLaunch (k22Launch L s.val cfg) ∧
@@ -6031,7 +6086,7 @@ theorem k22_correct_for_dispatchParams (P : DispatchParams) (s : Fin P.numRanks)
           .of .nat (∑ t : Fin P.numTokens, ∑ j : Fin P.topK,
             if P.topkIdx s t j = some e then 1 else 0))) := by
   intro L
-  obtain ⟨hS, hD, _, hCan, hComp, hImpl⟩ := k22_correct L s.val cfg hDL85 σ₀
+  obtain ⟨hS, hD, _, hCan, hComp, hImpl⟩ := k22_correct L s.val cfg hDL85 clearCfg hClear σ₀
   refine ⟨hS, hD, hCan, hComp, hImpl.1, fun sched f hRun hC => ?_⟩
   obtain ⟨hExp, hRank, hTok, _⟩ := hImpl.2 sched f hRun hC
   refine ⟨fun d => ?_, fun t d => ?_, fun e => ?_⟩
@@ -7610,6 +7665,11 @@ def k22WitnessInitState : DistState where
 theorem dl85CompilerBarrier_satisfiable : DL85CompilerBarrier {} :=
   ⟨rfl, rfl⟩
 
+/-- Non-vacuity witness: `DL85ClearOrdering` is satisfiable (`{}` satisfies both own-row and
+post-clear barrier disjuncts, matching the generated CUDA in `gpu-results` `3c42cd52`). -/
+theorem dl85ClearOrdering_satisfiable : DL85ClearOrdering {} :=
+  ⟨Or.inl rfl, Or.inl rfl⟩
+
 /-- Non-vacuity positive witness: instantiates `k22_correct` on `k22WitnessParams`. -/
 theorem k22Witness_correct :
     SoundLaunch (k22Launch k22WitnessParams 0 {}) ∧
@@ -7622,7 +7682,8 @@ theorem k22Witness_correct :
     Completes (k22Launch k22WitnessParams 0 {}) k22WitnessInitState ∧
     ImplementsAll (k22Launch k22WitnessParams 0 {}) k22WitnessInitState
       (K22LayoutPost k22WitnessParams 0 k22WitnessInitState) :=
-  k22_correct k22WitnessParams 0 {} dl85CompilerBarrier_satisfiable k22WitnessInitState
+  k22_correct k22WitnessParams 0 {} dl85CompilerBarrier_satisfiable {}
+    dl85ClearOrdering_satisfiable k22WitnessInitState
 
 /-- Non-vacuity negative witness: instantiates all four DL-85 negative controls on
 `k22WitnessParams` + `k22WitnessInitState` (proving every negative-control hypothesis is
@@ -7660,9 +7721,11 @@ theorem k22_twoRankFixture_default_correct (s : Fin 2) (σ₀ : DistState) :
             if twoRankFixtureParams.topkIdx s t j = some e then 1 else 0))) :=
   k22_correct_for_dispatchParams twoRankFixtureParams s 256 4 8
     (by decide) (by decide) (by decide) (by decide) (by decide) {}
-    dl85CompilerBarrier_satisfiable σ₀
+    dl85CompilerBarrier_satisfiable {} dl85ClearOrdering_satisfiable σ₀
 
 /-! ## 16. Self-Contained Axiom & Trust-Assumption Audits -/
+
+#axiomsClean dl85ClearOrdering_satisfiable
 
 #axiomsClean k22_quoted_reference_shape
 #axiomsClean k22_quoted_reference_no_explicit_sync_threads
