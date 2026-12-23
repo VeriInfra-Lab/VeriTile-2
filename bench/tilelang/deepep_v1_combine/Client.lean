@@ -567,4 +567,31 @@ theorem client_deepep_v1_combine_summary :
   none -/
 #guard_msgs in #print_trust_assumptions repairedK27_barrier_matches_lower
 
+/-! ## Sign-package witness (`#2600`) -/
+
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract in
+/-- Closed witness for `repairedK27_correct`: the `send_head` state left by a complete run of
+`k25SendHeadLaunch` from garbage (`999`) memory on `sampleRouting` meets the premise, and from it
+repaired K27 is race-free, some run completes, and every complete run ends in `AfterNotifyCombine`. -/
+theorem repairedK27_correct_witness :
+    ∃ σ : DistState, PostDispatchSendHeadState 2 2 sampleRouting σ ∧
+      DRF (repairedK27Launch 2 2 repairedK27Variant) σ ∧
+      Completes (repairedK27Launch 2 2 repairedK27Variant) σ ∧
+      ImplementsAll (repairedK27Launch 2 2 repairedK27Variant) σ
+        (fun f => AfterNotifyCombineState 2 2 sampleRouting f.mem ∧
+          AfterNotifyCombine sampleRouting (combineNotifyViewOfState 2 2 f.mem)) := by
+  obtain ⟨sched₁, f₁, r₁, hc₁, -⟩ :=
+    k25SendHead_completes 2 2 sampleRouting (mkGarbageSendHeadState 2)
+  have hpost : PostDispatchSendHeadState 2 2 sampleRouting f₁.mem :=
+    ((k25SendHead_implementsAll 2 2 sampleRouting (mkGarbageSendHeadState 2) rfl).2
+      sched₁ f₁ r₁ hc₁).1
+  have h := repairedK27_correct 2 2 sampleRouting f₁.mem hpost
+  exact ⟨f₁.mem, hpost, h.2.1, h.2.2.2.2.1, h.2.2.2.2.2⟩
+
+#axiomsClean repairedK27_correct_witness
+
+/-- info: Trust assumptions used by repairedK27_correct_witness:
+  none -/
+#guard_msgs in #print_trust_assumptions repairedK27_correct_witness
+
 end VeriTile.Bench.TileScaleDeepEPV1Combine.Client

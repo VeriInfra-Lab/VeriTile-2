@@ -15,7 +15,7 @@ BIDIRECTIONAL = {'nanoGPT attention', 'nanoGPT embedding', 'nanoGPT linear'}
 NO_TILELANG = frozenset("""
 adam_update_triton add_value apply_penalty attention_score bgmv_expand_slice bgmv_shrink_kernel
 bmm_chunk_bwd bmm_chunk_fwd cache_transform_triton chunk_bwd_dqkg chunk_gate_recurrence
-chunk_gated_attention cross_entropy1 cross_entropy2 cross_entropy_ops decay_cumsum
+chunk_gated_attention cross_entropy1 cross_entropy2 cross_entropy_ops
 dequantize_rowwise destindex_copy destindex_copy_kv1 destindex_copy_kv2 diag_ssm_triton
 dropout_triton embedding_triton_kernel fast_ce_loss fast_rope_embedding
 fifth_order_sph_harmonics fused_activation fused_recurrent_delta
@@ -30,6 +30,10 @@ rotary_transform_ops seeded_dropout sgmv_expand_slice softmax_reducev spinning_l
 square_matrix swiglu_backward token_attn_llama2 token_attn_mistral token_attn_reduceV
 token_softmax_bloom token_softmax_llama triton_mul2 uniform_sampling var_len_copy
 """.split())
+# #2674 checked these seven DeepEP rows against the pinned Triton-distributed tree.
+NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
+# #2683 checked these seven rows against both pinned TileScale trees (71e71457 / 9ba8a605).
+TILESCALE_NO_COUNTERPART = {'K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'}
 GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 
@@ -121,12 +125,21 @@ def check_table(root, document, expected, signed):
         applies = expected.pop(name)
         for i, text in enumerate(cells[2:-1]):
             where = f'{name} / {COLUMNS[i]}'
-            if i not in applies:
+            absent_td = i == 2 and name in NO_COUNTERPART
+            absent_tilescale = i == 3 and name in TILESCALE_NO_COUNTERPART
+            if i not in applies or absent_td or absent_tilescale:
                 if i == 1 and name in NO_TILELANG:
                     if not re.fullmatch(r'out — \S.*', text):
                         raise ValueError(f'{where}: expected out with a reason')
-                elif text != 'out':
-                    raise ValueError(f'{where}: expected out')
+                else:
+                    if absent_td:
+                        marker = 'out — no counterpart at 7908e4e'
+                    elif absent_tilescale:
+                        marker = 'out — no counterpart at 71e71457 / 9ba8a605'
+                    else:
+                        marker = 'out'
+                    if text != marker:
+                        raise ValueError(f'{where}: expected {marker}')
                 counts[i]['out'] += 1
                 continue
             try:
