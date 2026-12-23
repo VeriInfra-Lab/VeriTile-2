@@ -42,7 +42,9 @@ class CoverageTests(unittest.TestCase):
     def test_pinned_tilelang_absence(self):
         doc = (coverage.ROOT / coverage.TABLE).read_text()
         for name, replacement in [('adam_update_triton', 'out'),
-                                  ('add_example', 'out — missing')]:
+                                  ('add_example', 'out — missing'),
+                                  ('fp4_to_bf16', 'out — missing'),
+                                  ('logsumexp_fwd', 'out — missing')]:
             with self.subTest(name=name):
                 row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
                 cells = row.split('|')
