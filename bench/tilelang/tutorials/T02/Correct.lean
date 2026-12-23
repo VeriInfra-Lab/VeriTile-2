@@ -6,21 +6,28 @@ import Mathlib.Tactic.FinCases
 /-! # TileScale Tutorial 02 (K2) — AST-Derived S4 Correctness & Negative Controls (#2587 Part 2)
 
 Proves S4 safety (`SoundLaunch`, `DRF`, `NoFault`, `ImplementsAll`) against S7 `allGather`
-and completion (`Completes`) directly on the elaborated `tilescale { ... }` quotation
-`References.K2AllGather.program` (specialized via `Program.bind` and lowered through
-`#2595`/`#2655`'s `ScaleArgs.ofProgram`, `evalAddressRange`, `evalPeerOperand`,
-`ScaleArgs.putArgs`/`memArgs`, `Scale.Mem.lower .tileScale71e7145`,
-`Rows.TileScale.«put_block»`, `Cursor.site`, and `TileLangSync.blockBarrier`).
+and completion (`Completes`) on the elaborated `tilescale { ... }` quotation
+`References.K2AllGather.program` (a project-authored port targeting TileScale `71e71457`; the
+pinned upstream TileScale tree has no such tutorial), specialized via `Program.bind` and lowered
+through the bench-local AST lowerer in `Common.lean` reusing `#2595`/`#2655`'s
+`ScaleArgs.ofProgram`, `evalAddressRange`, `evalPeerOperand`, `ScaleArgs.putArgs`/`memArgs`,
+`Scale.Mem.lower .tileScale71e7145`, `Rows.TileScale.«put_block»`, `Cursor.site`, and
+`TileLangSync.blockBarrier` (not `Scale.Cursor.program`, which cannot yet resolve `put_block`,
+`st`, or `wait_eq`).
 
 ## Scope disclosure
-- **Geometry proved:** 3-rank intra-node ring (`WORLD_SIZE = 3`, `M_PER_RANK = 1`, `N = 2`,
+- **Project-authored port & bench-local AST lowering:** `References.K2AllGather.program` is a
+  project-authored port of repaired T02 lowered via `Common.lean` (`T.sync_threads` emits no
+  runtime instruction under A5(a) CTA abstraction while verified via `TileLangSync.blockBarrier`;
+  CTA actors run at `tx = 0`; `T.put_block` expands to per-cell `.copy`; `T.serial` fuel 64).
+- **Reduced geometry proved:** 3-rank intra-node ring (`WORLD_SIZE = 3`, `M_PER_RANK = 1`, `N = 2`,
   repaired `DISPATCH_BLOCK_NUM = WORLD_SIZE - 1 = 2`, `SIGNAL_TARGET = 1`, `THREADS = 128`,
   `reach := .global`, E-TS1).
 - **CTA-level abstraction (A5(a)):** each CTA `(rank, pid)` is modeled as one CTA actor
   `.cta ⟨rank, [pid]⟩` executing thread-0's signal release after the CTA-level `T.put_block`;
   intra-CTA thread interleavings around `T.sync_threads()` are abstracted while the barrier
   itself is verified via `Statement.syncOp` + signed `TileLangSync.blockBarrier`.
-- **Single-change negative controls directly on `K2AllGather.program`:**
+- **Launch-parameter negative controls directly on `K2AllGather.program`:**
   1. `k2_neg_self_put_race`: binding `DISPATCH_BLOCK_NUM = 3` (original T02 self-put) yields a
      concrete reachable S4 `DataRace` (`¬ DRF`) on `ag_buffer[0, 0]`.
   2. `k2_neg_missing_peer`: binding `DISPATCH_BLOCK_NUM = 1` completes with a missing peer slice
@@ -875,7 +882,7 @@ theorem k2_concrete_witness :
   obtain ⟨hres, hsig⟩ := hpost cs f run done
   exact ⟨witness_initial_not_result, cs, f, run, done, hnr, hres, hsig⟩
 
-/-! ## 6. Single-Change Negative Controls Directly on `K2AllGather.program` -/
+/-! ## 6. Launch-Parameter Negative Controls Directly on `K2AllGather.program` -/
 
 /-- **Negative Control 1 (Original T02 Self-Put Data Race):**
 Specializing verbatim `K2AllGather.program` with `DISPATCH_BLOCK_NUM = 3` (`WORLD_SIZE`) instead

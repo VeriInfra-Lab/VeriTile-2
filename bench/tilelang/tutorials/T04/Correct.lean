@@ -6,27 +6,39 @@ import Mathlib.Tactic.FinCases
 
 Proves S4 safety (`SoundLaunch`, `DRF`, `NoFault`, `ImplementsAll`) and completion (`Completes`)
 for **both** Dispatch (`MODE = 0`) and Combine (`MODE = 1`), plus **end-to-end Dispatch → Combine
-Round-Trip token restoration**, directly on the elaborated `tilescale { ... }` quotation
-`References.K6AllToAll.program`.
+Round-Trip token restoration**, on the elaborated `tilescale { ... }` quotation
+`References.K6AllToAll.program` (a project-authored port targeting TileScale `71e71457`; the
+pinned upstream TileScale tree has no such tutorial), lowered through the bench-local AST
+lowerer in `Common.lean` reusing `#2595`/`#2655`'s argument, expression, and row lowerers
+(not `Scale.Cursor.program`, which cannot yet resolve `put_block`, `st`, or `wait_eq`).
 
-## Scope disclosure (BF16 Dispatch & Combine only)
+## Scope disclosure (BF16 Dispatch & Combine only, reduced fixed routing instance)
+- **Project-authored port & bench-local AST lowering:** `References.K6AllToAll.program` is a
+  project-authored port of repaired T04. `k6DispatchLaunch`/`k6CombineLaunch` lower directly
+  against the run's initial state `init` via `Common.lean`'s bench-local lowerer (`T.sync_threads`
+  emits no runtime instruction under A5(a) CTA abstraction while verified via `TileLangSync.blockBarrier`;
+  CTA actors run at `tx = 0`; `T.put_block` expands to per-cell `.copy`; `T.serial` loop fuel 64).
 - **BF16-only scope:** Covers the complete repaired BF16 Dispatch (`MODE = 0`) and Combine
   (`MODE = 1`) protocol of `References.K6AllToAll.program`. The optional inline
   `--online_quant_fp8` pointer-reinterpretation branch of `04-deepseek-infer-all2all-fixed.py`
   is outside TileScale `71e71457` `T.Tensor` typing (disclosed in `T04/REPORT.md`).
-- **Geometry & asymmetric routing proved:** `WORLD_SIZE = 2`, `HIDDEN = 2`, `MAX_M = 2`,
-  `NUM_TOT_EXPERTS = 2` (`EXPERTS_PER_RANK = 1`), `CALL_COUNT = 2`, `ACT_POS = 0`,
-  `THREADS = 128`, `dtype = "bfloat16"`, `reach := .global`. Uses concrete asymmetric routing
-  (`send_splits_cumsum[0] = [0, 1, 2]`, `send_splits_cumsum[1] = [0, 2, 2]`), exercising a
-  1-row local route, a 1-row remote route, a 2-row remote route, and a **0-row empty route**.
+- **Reduced geometry & one fixed asymmetric routing instance:** Proved for one reduced
+  2-rank instance (`WORLD_SIZE = 2`, `HIDDEN = 2`, `MAX_M = 2`, `NUM_TOT_EXPERTS = 2`,
+  `EXPERTS_PER_RANK = 1`, `CALL_COUNT = 2`, `ACT_POS = 0`, `THREADS = 128`,
+  `dtype = "bfloat16"`, `reach := .global`) under explicit initial-state metadata preconditions
+  `K6DispatchMeta init` and `K6CombineMeta init` fixing one concrete 1/1/2/0 asymmetric routing
+  instance (`send_splits_cumsum[0] = [0, 1, 2]`, `send_splits_cumsum[1] = [0, 2, 2]`, exercising
+  a 1-row local route, a 1-row remote route, a 2-row remote route, and a **0-row empty route**),
+  not arbitrary dynamic split tables.
 - **Static shape folding:** `Program.foldStaticParamConds` folds only constant integer-equality
   conditionals in bound parameter shapes (`MAX_M if MODE == 0 else DATA_BANK_ROWS`, etc.);
   all kernel body statements remain untouched from `References.K6AllToAll.program`.
-- **Single-change AST negative controls directly on `K6AllToAll.program`:**
-  1. `k6_neg_scope_gpu`: mutating `scope="sys"` → `scope="gpu"` directly in `k6DispatchSpec`
+- **AST negative controls directly on `K6AllToAll.program` (one kind of change, applied to every
+  matching site):**
+  1. `k6_neg_scope_gpu`: mutating every `scope="sys"` → `scope="gpu"` directly in `k6DispatchSpec`
      yields a reachable S4 `DataRace` (`¬ DRF`) on `signal`.
-  2. `k6_neg_volatile_wait`: mutating `semantics="acquire"` → `semantics="volatile"` directly in
-     `k6DispatchSpec` yields a reachable S4 `DataRace` (`¬ DRF`) on `signal`.
+  2. `k6_neg_volatile_wait`: mutating every `semantics="acquire"` → `semantics="volatile"`
+     directly in `k6DispatchSpec` yields a reachable S4 `DataRace` (`¬ DRF`) on `signal`.
 
 Status: UNSIGNED. Standard-axiom kernel-checked proof, zero `CountingEdge`s,
 `#print_trust_assumptions` = `none`. -/
@@ -71,6 +83,11 @@ private theorem splitsSrc_ne_splitsDst : bufReg `splits_src ≠ bufReg `splits_d
 private theorem splitsSrc_ne_sig : bufReg `splits_src ≠ bufReg `signal := regName_ne
 private theorem splitsDst_ne_sig : bufReg `splits_dst ≠ bufReg `signal := regName_ne
 private theorem cumsum_ne_recvOff : bufReg `send_splits_cumsum ≠ bufReg `recv_offset := regName_ne
+private theorem send_ne_cumsum : bufReg `send_tensor ≠ bufReg `send_splits_cumsum := regName_ne
+private theorem dataDst_ne_cumsum : bufReg `data_dst ≠ bufReg `send_splits_cumsum := regName_ne
+private theorem sig_ne_cumsum : bufReg `signal ≠ bufReg `send_splits_cumsum := regName_ne
+private theorem send_ne_recvOff : bufReg `send_tensor ≠ bufReg `recv_offset := regName_ne
+private theorem sig_ne_recvOff : bufReg `signal ≠ bufReg `recv_offset := regName_ne
 
 private theorem sigAddr_eq_iff {r1 o1 r2 o2 : Nat} :
     sigAddr r1 o1 = sigAddr r2 o2 ↔ r1 = r2 ∧ o1 = o2 := by
@@ -233,6 +250,34 @@ private theorem k6DispatchMeta_sound (r : Fin 2) :
      dsimp only [k6DispatchMetaRead] at h; split at h <;>
       first | (cases h; done) | (injection h with hi; subst hi; simp only [k6DispatchMetaState, ↓reduceIte]; rfl))
 
+/-- Explicit precondition linking an arbitrary Dispatch initial state `init` to the fixed
+2-rank asymmetric 1/1/2/0 `send_splits_cumsum` routing instance:
+- `init.numRanks = 2`
+- Rank 0: `send_splits_cumsum = [0, 1, 2]` (1 row to rank 0, 1 row to rank 1)
+- Rank 1: `send_splits_cumsum = [0, 2, 2]` (2 rows to rank 0, 0 rows to rank 1) -/
+def K6DispatchMeta (init : DistState) : Prop :=
+  init.numRanks = 2 ∧
+  ∀ r : Fin 2, ∀ off : Fin 3,
+    init.cell (cumsumAddr r.val off.val) = k6DispatchMetaState.cell (cumsumAddr r.val off.val)
+
+private theorem k6DispatchMeta_sound_of {init : DistState} (hmeta : K6DispatchMeta init) (r : Fin 2) :
+    MetaSound r.val init [`send_splits_cumsum] (k6DispatchMetaRead r.val) := by
+  have hm := k6DispatchMeta_sound r
+  refine ⟨hm.1, fun buf off i h => ?_⟩
+  have h1 := hm.2 buf off i h
+  have hbuf : buf = `send_splits_cumsum := by
+    have hmem := hm.1 buf off i h
+    simp only [List.mem_singleton] at hmem; exact hmem
+  subst hbuf
+  have hoff : off < 3 := by
+    match off with
+    | 0 | 1 | 2 => decide
+    | n + 3 => simp [k6DispatchMetaRead] at h
+  have hcell : init.cell ⟨.global r.val, bufReg `send_splits_cumsum, off⟩ =
+      k6DispatchMetaState.cell ⟨.global r.val, bufReg `send_splits_cumsum, off⟩ :=
+    hmeta.2 r ⟨off, hoff⟩
+  rw [hcell]; exact h1
+
 def k6CombineMetaRead (r : Nat) : Name → Nat → Option Int
   | `send_splits_cumsum, 0 => some 0
   | `send_splits_cumsum, 1 => some 1
@@ -279,6 +324,44 @@ private theorem k6CombineMeta_sound (r : Fin 2) :
      dsimp only [k6CombineMetaRead] at h; split at h <;>
       first | (cases h; done) | (injection h with hi; subst hi; simp only [k6CombineMetaState, cumsum_ne_recvOff.symm, ↓reduceIte]; rfl))
 
+/-- Explicit precondition linking an arbitrary Combine initial state `init` to the fixed
+2-rank asymmetric `send_splits_cumsum` and `recv_offset` routing tables derived from Dispatch's
+delivered `splits_dst` headers:
+- `init.numRanks = 2`
+- Rank 0: `send_splits_cumsum = [0, 1, 3]`, `recv_offset = [0, 0]`
+- Rank 1: `send_splits_cumsum = [0, 1, 1]`, `recv_offset = [1, 2]` -/
+def K6CombineMeta (init : DistState) : Prop :=
+  init.numRanks = 2 ∧
+  (∀ r : Fin 2, ∀ off : Fin 3,
+    init.cell (cumsumAddr r.val off.val) = k6CombineMetaState.cell (cumsumAddr r.val off.val)) ∧
+  (∀ r : Fin 2, ∀ off : Fin 2,
+    init.cell (recvOffAddr r.val off.val) = k6CombineMetaState.cell (recvOffAddr r.val off.val))
+
+private theorem k6CombineMeta_sound_of {init : DistState} (hmeta : K6CombineMeta init) (r : Fin 2) :
+    MetaSound r.val init [`send_splits_cumsum, `recv_offset] (k6CombineMetaRead r.val) := by
+  have hm := k6CombineMeta_sound r
+  refine ⟨hm.1, fun buf off i h => ?_⟩
+  have h1 := hm.2 buf off i h
+  have hmem := hm.1 buf off i h
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+  rcases hmem with rfl | rfl
+  · have hoff : off < 3 := by
+      match off with
+      | 0 | 1 | 2 => decide
+      | n + 3 => simp [k6CombineMetaRead] at h
+    have hcell : init.cell ⟨.global r.val, bufReg `send_splits_cumsum, off⟩ =
+        k6CombineMetaState.cell ⟨.global r.val, bufReg `send_splits_cumsum, off⟩ :=
+      hmeta.2.1 r ⟨off, hoff⟩
+    rw [hcell]; exact h1
+  · have hoff : off < 2 := by
+      match off with
+      | 0 | 1 => decide
+      | n + 2 => simp [k6CombineMetaRead] at h
+    have hcell : init.cell ⟨.global r.val, bufReg `recv_offset, off⟩ =
+        k6CombineMetaState.cell ⟨.global r.val, bufReg `recv_offset, off⟩ :=
+      hmeta.2.2 r ⟨off, hoff⟩
+    rw [hcell]; exact h1
+
 def k6Cta (r pid : Nat) : Agent := .cta ⟨r, [pid]⟩
 
 /-- Active CTA coordinate map for K6: 2 ranks × 2 CTAs (`pid ∈ {0, 1}`). -/
@@ -286,14 +369,14 @@ def k6Actors : Agent → Option (Nat × List Nat × List Nat)
   | .cta ⟨r, [pid]⟩ => if r < 2 ∧ pid < 2 then some (r, [pid], [0, 0, 0]) else none
   | _ => none
 
-def k6DispatchLaunchOf (p : Program) (w : CellWrites) : Launch (List Protocol.Instr) :=
-  astLaunch p 2 k6Symm k6DispatchMetaState k6Actors w
+def k6DispatchLaunchOf (p : Program) (init : DistState) (w : CellWrites) : Launch (List Protocol.Instr) :=
+  astLaunch p 2 k6Symm init k6Actors w
 
-abbrev k6DispatchLaunch (w : CellWrites) : Launch (List Protocol.Instr) :=
-  k6DispatchLaunchOf k6DispatchSpec w
+abbrev k6DispatchLaunch (init : DistState) (w : CellWrites) : Launch (List Protocol.Instr) :=
+  k6DispatchLaunchOf k6DispatchSpec init w
 
-def k6CombineLaunch (w : CellWrites) : Launch (List Protocol.Instr) :=
-  astLaunch k6CombineSpec 2 k6Symm k6CombineMetaState k6Actors w
+def k6CombineLaunch (init : DistState) (w : CellWrites) : Launch (List Protocol.Instr) :=
+  astLaunch k6CombineSpec 2 k6Symm init k6Actors w
 
 /-! ## 2. Exact Lowered AST Instruction Streams (Dispatch and Combine) -/
 
@@ -452,36 +535,37 @@ def k6CombineExpectedBody (sm wm : Dist.Mode) : Agent → Option (List Protocol.
   | _ => none
 
 set_option maxHeartbeats 800000 in
-private theorem k6_lower_dispatch_table :
+private theorem k6_lower_dispatch_table (init : DistState) (hmeta : K6DispatchMeta init) :
     ∀ r pid : Fin 2,
       lowerProgramAgent k6DispatchSpec r.val 2 [pid.val] [0, 0, 0] k6Symm
-          (k6Cta r.val pid.val) k6DispatchMetaState =
+          (k6Cta r.val pid.val) init =
         .ok (k6DispatchCode (.atomic .sys .release) (.atomic .sys .acquire) r.val pid.val) := by
   intro r pid
   rw [← k6DispatchSymCode_map _ _ r pid]
   exact lowerProgramAgent_eq_of_checkSym k6Spec_valid.2.1 k6Spec_valid.2.2.1
-    rfl (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound r)
+    hmeta.1 (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound_of hmeta r)
     (by fin_cases r <;> fin_cases pid <;>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩)
     (by fin_cases r <;> fin_cases pid <;> decide +kernel)
 
 set_option maxHeartbeats 800000 in
-private theorem k6_lower_combine_table :
+private theorem k6_lower_combine_table (init : DistState) (hmeta : K6CombineMeta init) :
     ∀ r pid : Fin 2,
       lowerProgramAgent k6CombineSpec r.val 2 [pid.val] [0, 0, 0] k6Symm
-          (k6Cta r.val pid.val) k6CombineMetaState =
+          (k6Cta r.val pid.val) init =
         .ok (k6CombineCode (.atomic .sys .release) (.atomic .sys .acquire) r.val pid.val) := by
   intro r pid
   rw [← k6CombineSymCode_map _ _ r pid]
   exact lowerProgramAgent_eq_of_checkSym k6Spec_valid.2.2.2.2.1 k6Spec_valid.2.2.2.2.2
-    rfl (symmSound_of_symmOfNames k6SymmNames) (k6CombineMeta_sound r)
+    hmeta.1 (symmSound_of_symmOfNames k6SymmNames) (k6CombineMeta_sound_of hmeta r)
     (by fin_cases r <;> fin_cases pid <;>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩)
     (by fin_cases r <;> fin_cases pid <;> decide +kernel)
 
-/-- Exact AST-to-Launch correspondence for K6 BF16 Dispatch (`MODE = 0`). -/
-theorem k6_dispatch_body_eq :
-    astBody k6DispatchSpec 2 k6Symm k6DispatchMetaState k6Actors =
+/-- Exact AST-to-Launch correspondence for K6 BF16 Dispatch (`MODE = 0`) against any initial state
+satisfying `K6DispatchMeta init`. -/
+theorem k6_dispatch_body_eq (init : DistState) (hmeta : K6DispatchMeta init) :
+    astBody k6DispatchSpec 2 k6Symm init k6Actors =
       k6DispatchExpectedBody (.atomic .sys .release) (.atomic .sys .acquire) := by
   funext a
   cases a with
@@ -495,15 +579,16 @@ theorem k6_dispatch_body_eq :
           simp only [astBody, k6Actors, k6DispatchExpectedBody]
           by_cases h : r < 2 ∧ pid < 2
           · rw [if_pos h, if_pos h]; dsimp only
-            have hl := k6_lower_dispatch_table ⟨r, h.1⟩ ⟨pid, h.2⟩
+            have hl := k6_lower_dispatch_table init hmeta ⟨r, h.1⟩ ⟨pid, h.2⟩
             simp only [k6Cta] at hl; rw [hl]; rfl
           · rw [if_neg h, if_neg h]
         | cons _ _ => rfl
   | _ => rfl
 
-/-- Exact AST-to-Launch correspondence for K6 BF16 Combine (`MODE = 1`). -/
-theorem k6_combine_body_eq :
-    astBody k6CombineSpec 2 k6Symm k6CombineMetaState k6Actors =
+/-- Exact AST-to-Launch correspondence for K6 BF16 Combine (`MODE = 1`) against any initial state
+satisfying `K6CombineMeta init`. -/
+theorem k6_combine_body_eq (init : DistState) (hmeta : K6CombineMeta init) :
+    astBody k6CombineSpec 2 k6Symm init k6Actors =
       k6CombineExpectedBody (.atomic .sys .release) (.atomic .sys .acquire) := by
   funext a
   cases a with
@@ -517,23 +602,23 @@ theorem k6_combine_body_eq :
           simp only [astBody, k6Actors, k6CombineExpectedBody]
           by_cases h : r < 2 ∧ pid < 2
           · rw [if_pos h, if_pos h]; dsimp only
-            have hl := k6_lower_combine_table ⟨r, h.1⟩ ⟨pid, h.2⟩
+            have hl := k6_lower_combine_table init hmeta ⟨r, h.1⟩ ⟨pid, h.2⟩
             simp only [k6Cta] at hl; rw [hl]; rfl
           · rw [if_neg h, if_neg h]
         | cons _ _ => rfl
   | _ => rfl
 
-theorem k6_dispatch_launch_eq (w : CellWrites) :
-    k6DispatchLaunch w = Protocol.launch (mkEnv k6Symm w)
+theorem k6_dispatch_launch_eq (init : DistState) (hmeta : K6DispatchMeta init) (w : CellWrites) :
+    k6DispatchLaunch init w = Protocol.launch (mkEnv k6Symm w)
       (k6DispatchExpectedBody (.atomic .sys .release) (.atomic .sys .acquire)) := by
   unfold k6DispatchLaunch k6DispatchLaunchOf astLaunch
-  rw [k6_dispatch_body_eq]
+  rw [k6_dispatch_body_eq init hmeta]
 
-theorem k6_combine_launch_eq (w : CellWrites) :
-    k6CombineLaunch w = Protocol.launch (mkEnv k6Symm w)
+theorem k6_combine_launch_eq (init : DistState) (hmeta : K6CombineMeta init) (w : CellWrites) :
+    k6CombineLaunch init w = Protocol.launch (mkEnv k6Symm w)
       (k6CombineExpectedBody (.atomic .sys .release) (.atomic .sys .acquire)) := by
   unfold k6CombineLaunch astLaunch
-  rw [k6_combine_body_eq]
+  rw [k6_combine_body_eq init hmeta]
 
 /-! ## 3. Shared Access, Support, and Generic Runner Helpers -/
 
@@ -873,8 +958,9 @@ private theorem k6_dispatch_access_owner {a : Agent} {e : Event} {k : AccessKind
         | cons _ _ => simp [k6DispatchExpectedBody, scriptTrace] at hmem
   | _ => simp [k6DispatchExpectedBody, scriptTrace] at hmem
 
-theorem k6_dispatch_drf (w : CellWrites) (init : DistState) : DRF (k6DispatchLaunch w) init := by
-  rw [k6_dispatch_launch_eq]
+theorem k6_dispatch_drf (w : CellWrites) (init : DistState) (hmeta : K6DispatchMeta init) :
+    DRF (k6DispatchLaunch init w) init := by
+  rw [k6_dispatch_launch_eq init hmeta]
   intro cs f run
   rintro ⟨i, j, x, y, p, k1, k2, m1, m2, hij, hi, hj, hacc1, hacc2, _, hnatom, hnhb⟩
   have hsup := k6_dispatch_supported (.atomic .sys .release) (.atomic .sys .acquire)
@@ -897,10 +983,11 @@ theorem k6_dispatch_drf (w : CellWrites) (init : DistState) : DRF (k6DispatchLau
     obtain ⟨rfl, rfl⟩ := dispOwnerCells_disjoint r1 p1 r2 p2 sp1 hsp1 hsp2
     exact hnhb (hb_of_po hij hi hj)
 
-theorem k6_dispatch_no_fault (w : CellWrites) (init : DistState) (hfresh : K6FreshSignals init) {cs f}
-    (run : Run (k6DispatchLaunch w) ((k6DispatchLaunch w).initial init) cs f) :
-    ¬ Fault (k6DispatchLaunch w) f := by
-  rw [k6_dispatch_launch_eq] at run ⊢
+theorem k6_dispatch_no_fault (w : CellWrites) (init : DistState) (hmeta : K6DispatchMeta init)
+    (hfresh : K6FreshSignals init) {cs f}
+    (run : Run (k6DispatchLaunch init w) ((k6DispatchLaunch init w).initial init) cs f) :
+    ¬ Fault (k6DispatchLaunch init w) f := by
+  rw [k6_dispatch_launch_eq init hmeta] at run ⊢
   have hsup := k6_dispatch_supported (.atomic .sys .release) (.atomic .sys .acquire)
   refine protocol_no_fault hsup ?_ run
   intro a p n m hmem
@@ -1201,10 +1288,10 @@ private theorem k6_dispatch_no_write_send {w : CellWrites} {init : DistState} {c
 
 /-- Every completed schedule of AST-derived K6 BF16 Dispatch (`MODE = 0`) delivers all BF16 rows,
 all `splits_dst` headers, and sets all active-bank `signal` words to `CALL_COUNT = 2`. -/
-theorem k6_dispatch_post (w : CellWrites) (init : DistState) {cs f}
-    (run : Run (k6DispatchLaunch w) ((k6DispatchLaunch w).initial init) cs f) (done : Complete f) :
+theorem k6_dispatch_post (w : CellWrites) (init : DistState) (hmeta : K6DispatchMeta init) {cs f}
+    (run : Run (k6DispatchLaunch init w) ((k6DispatchLaunch init w).initial init) cs f) (done : Complete f) :
     K6DispatchResult init f.mem ∧ K6DoneSignals f.mem := by
-  rw [k6_dispatch_launch_eq] at run
+  rw [k6_dispatch_launch_eq init hmeta] at run
   have hsup := k6_dispatch_supported (.atomic .sys .release) (.atomic .sys .acquire)
   have hmem := (protocol_mem_eq_and_waits hsup run).1
   have hsupp := protocol_history_supported hsup run
@@ -1474,18 +1561,20 @@ private theorem k6_exists_complete_run (w : CellWrites) (init : DistState)
         | cons _ _ => simp [s0, Launch.initial, Protocol.launch, hbody, Function.update, k6Cta]
   | _ => simp [s0, Launch.initial, Protocol.launch, hbody, Function.update, k6Cta]
 
-/-- **Main K6 BF16 Dispatch S4 Correctness Theorem:** AST-derived `k6DispatchLaunch w` (`MODE = 0`)
-satisfies `ImplementsAll` against `K6DispatchResult ∧ K6DoneSignals` and `Completes`. -/
-theorem k6_dispatch_implementsAll_completes (w : CellWrites) (init : DistState) (hfresh : K6FreshSignals init) :
-    ImplementsAll (k6DispatchLaunch w) init (fun f => K6DispatchResult init f.mem ∧ K6DoneSignals f.mem) ∧
-    Completes (k6DispatchLaunch w) init := by
-  have hsound : SoundLaunch (k6DispatchLaunch w) := by
-    rw [k6_dispatch_launch_eq]
+/-- **Main K6 BF16 Dispatch S4 Correctness Theorem:** AST-derived `k6DispatchLaunch init w`
+(`MODE = 0`) lowered directly against `init` satisfies `ImplementsAll` against
+`K6DispatchResult ∧ K6DoneSignals` and `Completes` under `K6DispatchMeta init ∧ K6FreshSignals init`. -/
+theorem k6_dispatch_implementsAll_completes (w : CellWrites) (init : DistState)
+    (hmeta : K6DispatchMeta init) (hfresh : K6FreshSignals init) :
+    ImplementsAll (k6DispatchLaunch init w) init (fun f => K6DispatchResult init f.mem ∧ K6DoneSignals f.mem) ∧
+    Completes (k6DispatchLaunch init w) init := by
+  have hsound : SoundLaunch (k6DispatchLaunch init w) := by
+    rw [k6_dispatch_launch_eq init hmeta]
     refine protocol_sound k6Symm w _ (k6_dims fun a hs => ?_) (k6_dispatch_supported _ _)
     cases a with
     | cta c => cases c with | mk r pids => cases pids with | nil => simp [k6DispatchExpectedBody] at hs | cons p rs => cases rs with | nil => exact ⟨r, p, rfl⟩ | cons _ _ => simp [k6DispatchExpectedBody] at hs
     | _ => simp [k6DispatchExpectedBody] at hs
-  have hdrf := k6_dispatch_drf w init
+  have hdrf := k6_dispatch_drf w init hmeta
   let dispPref (r pid : Nat) : List Protocol.Instr :=
     match r, pid with
     | 0, 0 =>
@@ -1546,9 +1635,9 @@ theorem k6_dispatch_implementsAll_completes (w : CellWrites) (init : DistState) 
         rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         all_goals refine ⟨fun _ _ h => by first | (cases h; done) | (injection h with _ hd; subst hd; exact regName_ne),
           fun _ _ _ h => by first | (cases h; done) | (injection h with he _; injection he with _ hp _; subst hp; exact regName_ne)⟩))
-  rw [← k6_dispatch_launch_eq] at run
-  exact ⟨⟨⟨hsound, hdrf, fun _ _ r => k6_dispatch_no_fault w init hfresh r⟩,
-          fun _ _ r d => k6_dispatch_post w init r d⟩,
+  rw [← k6_dispatch_launch_eq init hmeta] at run
+  exact ⟨⟨⟨hsound, hdrf, fun _ _ r => k6_dispatch_no_fault w init hmeta hfresh r⟩,
+          fun _ _ r d => k6_dispatch_post w init hmeta r d⟩,
          ⟨cs, f, run, done, hdrf cs f run⟩⟩
 
 /-! ## 5. K6 Combine (`MODE = 1`): `DRF`, `NoFault`, `Post`, and `ImplementsAll ∧ Completes` -/
@@ -1621,8 +1710,9 @@ private theorem k6_combine_access_owner {a : Agent} {e : Event} {k : AccessKind}
         | cons _ _ => simp [k6CombineExpectedBody, scriptTrace] at hmem
   | _ => simp [k6CombineExpectedBody, scriptTrace] at hmem
 
-theorem k6_combine_drf (w : CellWrites) (init : DistState) : DRF (k6CombineLaunch w) init := by
-  rw [k6_combine_launch_eq]
+theorem k6_combine_drf (w : CellWrites) (init : DistState) (hmeta : K6CombineMeta init) :
+    DRF (k6CombineLaunch init w) init := by
+  rw [k6_combine_launch_eq init hmeta]
   intro cs f run
   rintro ⟨i, j, x, y, p, k1, k2, m1, m2, hij, hi, hj, hacc1, hacc2, _, hnatom, hnhb⟩
   have hsup := k6_combine_supported (.atomic .sys .release) (.atomic .sys .acquire)
@@ -1645,10 +1735,11 @@ theorem k6_combine_drf (w : CellWrites) (init : DistState) : DRF (k6CombineLaunc
     obtain ⟨rfl, rfl⟩ := combOwnerCells_disjoint r1 p1 r2 p2 sp1 hsp1 hsp2
     exact hnhb (hb_of_po hij hi hj)
 
-theorem k6_combine_no_fault (w : CellWrites) (init : DistState) (hfresh : K6FreshSignals init) {cs f}
-    (run : Run (k6CombineLaunch w) ((k6CombineLaunch w).initial init) cs f) :
-    ¬ Fault (k6CombineLaunch w) f := by
-  rw [k6_combine_launch_eq] at run ⊢
+theorem k6_combine_no_fault (w : CellWrites) (init : DistState) (hmeta : K6CombineMeta init)
+    (hfresh : K6FreshSignals init) {cs f}
+    (run : Run (k6CombineLaunch init w) ((k6CombineLaunch init w).initial init) cs f) :
+    ¬ Fault (k6CombineLaunch init w) f := by
+  rw [k6_combine_launch_eq init hmeta] at run ⊢
   have hsup := k6_combine_supported (.atomic .sys .release) (.atomic .sys .acquire)
   refine protocol_no_fault hsup ?_ run
   intro a p n m hmem
@@ -1717,10 +1808,10 @@ theorem k6_combine_no_fault (w : CellWrites) (init : DistState) (hfresh : K6Fres
       | _ => simp [k6CombineExpectedBody] at hb)
     run
 
-theorem k6_combine_post (w : CellWrites) (init : DistState) {cs f}
-    (run : Run (k6CombineLaunch w) ((k6CombineLaunch w).initial init) cs f) (done : Complete f) :
+theorem k6_combine_post (w : CellWrites) (init : DistState) (hmeta : K6CombineMeta init) {cs f}
+    (run : Run (k6CombineLaunch init w) ((k6CombineLaunch init w).initial init) cs f) (done : Complete f) :
     K6CombineResult init f.mem ∧ K6DoneSignals f.mem := by
-  rw [k6_combine_launch_eq] at run
+  rw [k6_combine_launch_eq init hmeta] at run
   have hsup := k6_combine_supported (.atomic .sys .release) (.atomic .sys .acquire)
   have hmem := (protocol_mem_eq_and_waits hsup run).1
   have hsupp := protocol_history_supported hsup run
@@ -1900,18 +1991,20 @@ theorem k6_combine_post (w : CellWrites) (init : DistState) {cs f}
       rw [hcellEq]
       exact hval2 _ (List.mem_of_getElem? hilast) alast (sigAddr r.val p.val) mlast vlast rfl rfl
 
-/-- **Main K6 BF16 Combine S4 Correctness Theorem:** AST-derived `k6CombineLaunch w` (`MODE = 1`)
-satisfies `ImplementsAll` against `K6CombineResult ∧ K6DoneSignals` and `Completes`. -/
-theorem k6_combine_implementsAll_completes (w : CellWrites) (init : DistState) (hfresh : K6FreshSignals init) :
-    ImplementsAll (k6CombineLaunch w) init (fun f => K6CombineResult init f.mem ∧ K6DoneSignals f.mem) ∧
-    Completes (k6CombineLaunch w) init := by
-  have hsound : SoundLaunch (k6CombineLaunch w) := by
-    rw [k6_combine_launch_eq]
+/-- **Main K6 BF16 Combine S4 Correctness Theorem:** AST-derived `k6CombineLaunch init w`
+(`MODE = 1`) lowered directly against `init` satisfies `ImplementsAll` against
+`K6CombineResult ∧ K6DoneSignals` and `Completes` under `K6CombineMeta init ∧ K6FreshSignals init`. -/
+theorem k6_combine_implementsAll_completes (w : CellWrites) (init : DistState)
+    (hmeta : K6CombineMeta init) (hfresh : K6FreshSignals init) :
+    ImplementsAll (k6CombineLaunch init w) init (fun f => K6CombineResult init f.mem ∧ K6DoneSignals f.mem) ∧
+    Completes (k6CombineLaunch init w) init := by
+  have hsound : SoundLaunch (k6CombineLaunch init w) := by
+    rw [k6_combine_launch_eq init hmeta]
     refine protocol_sound k6Symm w _ (k6_dims fun a hs => ?_) (k6_combine_supported _ _)
     cases a with
     | cta c => cases c with | mk r pids => cases pids with | nil => simp [k6CombineExpectedBody] at hs | cons p rs => cases rs with | nil => exact ⟨r, p, rfl⟩ | cons _ _ => simp [k6CombineExpectedBody] at hs
     | _ => simp [k6CombineExpectedBody] at hs
-  have hdrf := k6_combine_drf w init
+  have hdrf := k6_combine_drf w init hmeta
   let combPref (r pid : Nat) : List Protocol.Instr :=
     match r, pid with
     | 0, 0 =>
@@ -1960,25 +2053,27 @@ theorem k6_combine_implementsAll_completes (w : CellWrites) (init : DistState) (
         rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
         all_goals refine ⟨fun _ _ h => by first | (cases h; done) | (injection h with _ hd; subst hd; exact regName_ne),
           fun _ _ _ h => by cases h⟩))
-  rw [← k6_combine_launch_eq] at run
-  exact ⟨⟨⟨hsound, hdrf, fun _ _ r => k6_combine_no_fault w init hfresh r⟩,
-          fun _ _ r d => k6_combine_post w init r d⟩,
+  rw [← k6_combine_launch_eq init hmeta] at run
+  exact ⟨⟨⟨hsound, hdrf, fun _ _ r => k6_combine_no_fault w init hmeta hfresh r⟩,
+          fun _ _ r d => k6_combine_post w init hmeta r d⟩,
          ⟨cs, f, run, done, hdrf cs f run⟩⟩
 
 /-! ## 6. End-to-End Dispatch → Combine Round-Trip Composition & Concrete Witness -/
 
 /-- **End-to-End BF16 Dispatch → Combine Round-Trip Theorem:**
-Composing ANY completed AST-derived Dispatch (`MODE = 0`) run with ANY completed AST-derived
-Combine (`MODE = 1`) run (across host compaction matching Dispatch's delivered `splits_dst`)
-restores EVERY original BF16 token row verbatim on both ranks! -/
+Composing ANY completed AST-derived Dispatch (`MODE = 0`) run (lowered against `dispInit` under
+`K6DispatchMeta dispInit`) with ANY completed AST-derived Combine (`MODE = 1`) run (lowered
+against `combInit` under `K6CombineMeta combInit`, across host compaction matching Dispatch's
+delivered `splits_dst`) restores EVERY original BF16 token row verbatim on both ranks! -/
 theorem k6_roundTrip_correct (w : CellWrites)
-    (dispInit combInit : DistState) {csD fD csC fC}
-    (runD : Run (k6DispatchLaunch w) ((k6DispatchLaunch w).initial dispInit) csD fD) (doneD : Complete fD)
+    (dispInit combInit : DistState)
+    (hmetaD : K6DispatchMeta dispInit) (hmetaC : K6CombineMeta combInit) {csD fD csC fC}
+    (runD : Run (k6DispatchLaunch dispInit w) ((k6DispatchLaunch dispInit w).initial dispInit) csD fD) (doneD : Complete fD)
     (hcompact : K6CompactedFromDispatch fD.mem combInit)
-    (runC : Run (k6CombineLaunch w) ((k6CombineLaunch w).initial combInit) csC fC) (doneC : Complete fC) :
+    (runC : Run (k6CombineLaunch combInit w) ((k6CombineLaunch combInit w).initial combInit) csC fC) (doneC : Complete fC) :
     K6RoundTripRestored dispInit fC.mem := by
-  obtain ⟨⟨hD, _⟩, _⟩ := k6_dispatch_post w dispInit runD doneD
-  obtain ⟨hC, _⟩ := k6_combine_post w combInit runC doneC
+  obtain ⟨⟨hD, _⟩, _⟩ := k6_dispatch_post w dispInit hmetaD runD doneD
+  obtain ⟨hC, _⟩ := k6_combine_post w combInit hmetaC runC doneC
   intro r row k
   have hDk := hD k
   have hCk := hC k
@@ -1989,7 +2084,8 @@ theorem k6_roundTrip_correct (w : CellWrites)
   · simp only [Fin.val_zero, Fin.val_one, Nat.zero_mul]; rw [hCk.2.2.1, hBk.2.1, hDk.2.2.1]
   · simp only [Fin.val_one, Nat.one_mul]; rw [hCk.2.2.2, hBk.2.2.1, hDk.2.2.2]
 
-/-- Concrete 2-rank BF16 Dispatch initial state with 8 distinct token values (`1..8`). -/
+/-- Concrete 2-rank BF16 Dispatch initial state with 8 distinct token values (`1..8`) and the
+populated 1/1/2/0 `send_splits_cumsum` routing metadata (`K6DispatchMeta witnessDispInit`). -/
 noncomputable def witnessDispInit : DistState where
   numRanks := 2
   context := (DistState.single default).context
@@ -1998,31 +2094,38 @@ noncomputable def witnessDispInit : DistState where
     | .global r =>
       if p.region = bufReg `send_tensor then .of .bf16 ((r * 4 + p.offset + 1 : Nat) : WithBot ℝ)
       else if p.region = bufReg `data_dst then .of .bf16 ((0 : ℝ) : WithBot ℝ)
+      else if p.region = bufReg `send_splits_cumsum then k6DispatchMetaState.cell p
       else .of .nat 0
     | _ => .of .nat 0
 
 /-- Concrete non-vacuity witness for the full BF16 Dispatch → Combine Round-Trip on 8 distinct
-BF16 token values (`1..8`): initial `data_dst` does not match `send_tensor`, both Dispatch and
-Combine complete race-free with exact headers/signals, and the composed round-trip restores
-every original BF16 token row verbatim! -/
+BF16 token values (`1..8`): initial `data_dst` does not match `send_tensor`, `witnessDispInit`
+populates `send_splits_cumsum` (`K6DispatchMeta`), `combInit` populates `send_splits_cumsum` and
+`recv_offset` (`K6CombineMeta`), both AST-lowered launches complete race-free with exact
+headers/signals, and the composed round-trip restores every original BF16 token row verbatim! -/
 theorem k6_concrete_roundTrip_witness :
     ¬ K6RoundTripRestored witnessDispInit witnessDispInit ∧
+    K6DispatchMeta witnessDispInit ∧
     ∃ csD fD csC fC,
-      Run (k6DispatchLaunch stdCells) ((k6DispatchLaunch stdCells).initial witnessDispInit) csD fD ∧
-      Complete fD ∧ ¬ DataRace (k6DispatchLaunch stdCells) fD.history ∧
+      Run (k6DispatchLaunch witnessDispInit stdCells) ((k6DispatchLaunch witnessDispInit stdCells).initial witnessDispInit) csD fD ∧
+      Complete fD ∧ ¬ DataRace (k6DispatchLaunch witnessDispInit stdCells) fD.history ∧
       K6DispatchResult witnessDispInit fD.mem ∧ K6DoneSignals fD.mem ∧
-      ∃ combInit, K6CompactedFromDispatch fD.mem combInit ∧ K6FreshSignals combInit ∧
-        Run (k6CombineLaunch stdCells) ((k6CombineLaunch stdCells).initial combInit) csC fC ∧
-        Complete fC ∧ ¬ DataRace (k6CombineLaunch stdCells) fC.history ∧
+      ∃ combInit, K6CombineMeta combInit ∧ K6CompactedFromDispatch fD.mem combInit ∧ K6FreshSignals combInit ∧
+        Run (k6CombineLaunch combInit stdCells) ((k6CombineLaunch combInit stdCells).initial combInit) csC fC ∧
+        Complete fC ∧ ¬ DataRace (k6CombineLaunch combInit stdCells) fC.history ∧
         K6RoundTripRestored witnessDispInit fC.mem ∧ K6DoneSignals fC.mem := by
   have hnotInit : ¬ K6RoundTripRestored witnessDispInit witnessDispInit := by
     intro h; have h0 := h 0 0 0
     simp only [witnessDispInit, sendAddr, dataDstAddr, send_ne_dataDst.symm, ↓reduceIte] at h0
     revert h0; norm_num [MemCell.of]
+  have hmetaD : K6DispatchMeta witnessDispInit :=
+    ⟨rfl, fun r off => by
+      simp only [witnessDispInit, cumsumAddr, send_ne_cumsum.symm, dataDst_ne_cumsum.symm, ↓reduceIte]⟩
   have hfreshD : K6FreshSignals witnessDispInit := by
-    intro r p; simp [witnessDispInit, sigAddr, send_ne_sig.symm, dataDst_ne_sig.symm]
+    intro r p
+    simp only [witnessDispInit, sigAddr, send_ne_sig.symm, dataDst_ne_sig.symm, sig_ne_cumsum, ↓reduceIte]
   obtain ⟨⟨_, hpostD⟩, csD, fD, runD, doneD, hnrD⟩ :=
-    k6_dispatch_implementsAll_completes stdCells witnessDispInit hfreshD
+    k6_dispatch_implementsAll_completes stdCells witnessDispInit hmetaD hfreshD
   obtain ⟨hresD, hsigD⟩ := hpostD csD fD runD doneD
   let combInit : DistState := {
     numRanks := 2
@@ -2039,6 +2142,8 @@ theorem k6_concrete_roundTrip_witness :
           | 4 => fD.mem.cell (dataDstAddr 0 6)
           | 5 => fD.mem.cell (dataDstAddr 0 7)
           | _ => .of .nat 0
+        else if p.region = bufReg `send_splits_cumsum then k6CombineMetaState.cell p
+        else if p.region = bufReg `recv_offset then k6CombineMetaState.cell p
         else .of .nat 0
       | .global 1 =>
         if p.region = bufReg `send_tensor then
@@ -2046,25 +2151,32 @@ theorem k6_concrete_roundTrip_witness :
           | 0 => fD.mem.cell (dataDstAddr 1 0)
           | 1 => fD.mem.cell (dataDstAddr 1 1)
           | _ => .of .nat 0
+        else if p.region = bufReg `send_splits_cumsum then k6CombineMetaState.cell p
+        else if p.region = bufReg `recv_offset then k6CombineMetaState.cell p
         else .of .nat 0
       | _ => .of .nat 0 }
+  have hmetaC : K6CombineMeta combInit := by
+    refine ⟨rfl, ?_, ?_⟩
+    · intro r off; fin_cases r <;> simp only [combInit, cumsumAddr, send_ne_cumsum.symm, ↓reduceIte]
+    · intro r off; fin_cases r <;> simp only [combInit, recvOffAddr, send_ne_recvOff.symm, cumsum_ne_recvOff.symm, ↓reduceIte]
   have hcomp : K6CompactedFromDispatch fD.mem combInit := by
     intro k; fin_cases k <;> simp [combInit, sendAddr]
   have hfreshC : K6FreshSignals combInit := by
-    intro r p; fin_cases r <;> fin_cases p <;> simp [combInit, sigAddr, send_ne_sig.symm]
+    intro r p; fin_cases r <;> fin_cases p <;>
+      simp only [combInit, sigAddr, send_ne_sig.symm, sig_ne_cumsum, sig_ne_recvOff, ↓reduceIte]
   obtain ⟨⟨_, hpostC⟩, csC, fC, runC, doneC, hnrC⟩ :=
-    k6_combine_implementsAll_completes stdCells combInit hfreshC
+    k6_combine_implementsAll_completes stdCells combInit hmetaC hfreshC
   obtain ⟨_, hsigC⟩ := hpostC csC fC runC doneC
-  have hrt := k6_roundTrip_correct stdCells witnessDispInit combInit runD doneD hcomp runC doneC
-  exact ⟨hnotInit, csD, fD, csC, fC, runD, doneD, hnrD, hresD, hsigD,
-    combInit, hcomp, hfreshC, runC, doneC, hnrC, hrt, hsigC⟩
+  have hrt := k6_roundTrip_correct stdCells witnessDispInit combInit hmetaD hmetaC runD doneD hcomp runC doneC
+  exact ⟨hnotInit, hmetaD, csD, fD, csC, fC, runD, doneD, hnrD, hresD, hsigD,
+    combInit, hmetaC, hcomp, hfreshC, runC, doneC, hnrC, hrt, hsigC⟩
 
-/-! ## 7. Single-Change AST Negative Controls Directly on `K6AllToAll.program` -/
+/-! ## 7. AST Negative Controls Directly on `K6AllToAll.program` (One Kind of Change, Every Site) -/
 
-/-- Mutated K6 Dispatch AST with `scope="sys"` downgraded to `scope="gpu"`. -/
+/-- Mutated K6 Dispatch AST with every `scope="sys"` downgraded to `scope="gpu"`. -/
 def k6DispatchSpecGpu : Program := Program.mutateKwString `scope "sys" "gpu" k6DispatchSpec
 
-/-- Mutated K6 Dispatch AST with `semantics="acquire"` downgraded to `semantics="volatile"`. -/
+/-- Mutated K6 Dispatch AST with every `semantics="acquire"` downgraded to `semantics="volatile"`. -/
 def k6DispatchSpecVolatile : Program := Program.mutateKwString `semantics "acquire" "volatile" k6DispatchSpec
 
 private theorem k6DispatchSpecGpu_valid :
@@ -2076,8 +2188,8 @@ private theorem k6DispatchSpecVolatile_valid :
   ⟨by decide +kernel, by decide +kernel⟩
 
 set_option maxHeartbeats 800000 in
-private theorem k6_gpu_body_eq :
-    astBody k6DispatchSpecGpu 2 k6Symm k6DispatchMetaState k6Actors =
+private theorem k6_gpu_body_eq (init : DistState) (hmeta : K6DispatchMeta init) :
+    astBody k6DispatchSpecGpu 2 k6Symm init k6Actors =
       k6DispatchExpectedBody (.atomic .gpu .release) (.atomic .gpu .acquire) := by
   funext a
   cases a with
@@ -2092,11 +2204,11 @@ private theorem k6_gpu_body_eq :
           by_cases h : r < 2 ∧ pid < 2
           · rw [if_pos h, if_pos h]; dsimp only; rcases h with ⟨hr, hp⟩
             have hl : lowerProgramAgent k6DispatchSpecGpu r 2 [pid] [0, 0, 0] k6Symm
-                (k6Cta r pid) k6DispatchMetaState =
+                (k6Cta r pid) init =
                 .ok (k6DispatchCode (.atomic .gpu .release) (.atomic .gpu .acquire) r pid) := by
               rw [← k6DispatchSymCode_map _ _ ⟨r, hr⟩ ⟨pid, hp⟩]
               exact lowerProgramAgent_eq_of_checkSym k6DispatchSpecGpu_valid.1 k6DispatchSpecGpu_valid.2
-                rfl (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound ⟨r, hr⟩)
+                hmeta.1 (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound_of hmeta ⟨r, hr⟩)
                 (by interval_cases r <;> interval_cases pid <;>
                   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩)
                 (by interval_cases r <;> interval_cases pid <;> simp only [Fin.val_mk] <;> decide +kernel)
@@ -2106,8 +2218,8 @@ private theorem k6_gpu_body_eq :
   | _ => rfl
 
 set_option maxHeartbeats 800000 in
-private theorem k6_volatile_body_eq :
-    astBody k6DispatchSpecVolatile 2 k6Symm k6DispatchMetaState k6Actors =
+private theorem k6_volatile_body_eq (init : DistState) (hmeta : K6DispatchMeta init) :
+    astBody k6DispatchSpecVolatile 2 k6Symm init k6Actors =
       k6DispatchExpectedBody (.atomic .sys .release) .plain := by
   funext a
   cases a with
@@ -2122,11 +2234,11 @@ private theorem k6_volatile_body_eq :
           by_cases h : r < 2 ∧ pid < 2
           · rw [if_pos h, if_pos h]; dsimp only; rcases h with ⟨hr, hp⟩
             have hl : lowerProgramAgent k6DispatchSpecVolatile r 2 [pid] [0, 0, 0] k6Symm
-                (k6Cta r pid) k6DispatchMetaState =
+                (k6Cta r pid) init =
                 .ok (k6DispatchCode (.atomic .sys .release) .plain r pid) := by
               rw [← k6DispatchSymCode_map _ _ ⟨r, hr⟩ ⟨pid, hp⟩]
               exact lowerProgramAgent_eq_of_checkSym k6DispatchSpecVolatile_valid.1 k6DispatchSpecVolatile_valid.2
-                rfl (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound ⟨r, hr⟩)
+                hmeta.1 (symmSound_of_symmOfNames k6SymmNames) (k6DispatchMeta_sound_of hmeta ⟨r, hr⟩)
                 (by interval_cases r <;> interval_cases pid <;>
                   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩)
                 (by interval_cases r <;> interval_cases pid <;> simp only [Fin.val_mk] <;> decide +kernel)
@@ -2299,24 +2411,25 @@ private theorem k6_neg_signal_race (sm wm : Dist.Mode) (w : CellWrites) (init : 
     iRel jWait hhb (by omega)
   omega
 
-/-- **Negative Control 1 (`scope="sys"` → `scope="gpu"` directly in `K6AllToAll.program`):**
-Mutating `"sys"` to `"gpu"` in the elaborated K6 Dispatch AST yields an S4 `DataRace` on
-`signal[1, 0]` (`¬ DRF`). -/
-theorem k6_neg_scope_gpu (w : CellWrites) (init : DistState) :
-    ¬ DRF (k6DispatchLaunchOf k6DispatchSpecGpu w) init := by
+/-- **Negative Control 1 (every `scope="sys"` → `scope="gpu"` directly in `K6AllToAll.program`):**
+Mutating every `"sys"` scope keyword to `"gpu"` in the elaborated K6 Dispatch AST yields an S4
+`DataRace` on `signal[1, 0]` (`¬ DRF`) for any `init` satisfying `K6DispatchMeta init`. -/
+theorem k6_neg_scope_gpu (w : CellWrites) (init : DistState) (hmeta : K6DispatchMeta init) :
+    ¬ DRF (k6DispatchLaunchOf k6DispatchSpecGpu init w) init := by
   unfold k6DispatchLaunchOf astLaunch
-  rw [k6_gpu_body_eq]
+  rw [k6_gpu_body_eq init hmeta]
   exact k6_neg_signal_race (.atomic .gpu .release) (.atomic .gpu .acquire) w init
     (by simp [Mode.AtomicFor, Scope.covers, k6Cta, Agent.rankOf])
     (by simp [Mode.Pairs, Scope.covers, k6Cta, Agent.rankOf])
 
-/-- **Negative Control 2 (`semantics="acquire"` → `semantics="volatile"` in `K6AllToAll.program`):**
-Mutating `"acquire"` to `"volatile"` in the elaborated K6 Dispatch AST lowers `T.wait_eq` to a W1
-`.plain` poll, yielding an S4 `DataRace` on `signal[1, 0]` (`¬ DRF`). -/
-theorem k6_neg_volatile_wait (w : CellWrites) (init : DistState) :
-    ¬ DRF (k6DispatchLaunchOf k6DispatchSpecVolatile w) init := by
+/-- **Negative Control 2 (every `semantics="acquire"` → `semantics="volatile"` in `K6AllToAll.program`):**
+Mutating every `"acquire"` wait keyword to `"volatile"` in the elaborated K6 Dispatch AST lowers
+`T.wait_eq` to a W1 `.plain` poll, yielding an S4 `DataRace` on `signal[1, 0]` (`¬ DRF`) for any
+`init` satisfying `K6DispatchMeta init`. -/
+theorem k6_neg_volatile_wait (w : CellWrites) (init : DistState) (hmeta : K6DispatchMeta init) :
+    ¬ DRF (k6DispatchLaunchOf k6DispatchSpecVolatile init w) init := by
   unfold k6DispatchLaunchOf astLaunch
-  rw [k6_volatile_body_eq]
+  rw [k6_volatile_body_eq init hmeta]
   exact k6_neg_signal_race (.atomic .sys .release) .plain w init
     (by simp [Mode.AtomicFor]) (by simp [Mode.Pairs])
 

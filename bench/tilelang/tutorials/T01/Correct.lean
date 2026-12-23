@@ -5,11 +5,19 @@ import Mathlib.Tactic.FinCases
 /-! # TileScale Tutorial 01 (K1) — Distributed Notify-Wait Ring S4 Proof (#2587 Part 2)
 
 Proves S4 safety (`SoundLaunch`, `DRF`, `NoFault`, `ImplementsAll`) and completion (`Completes`)
-for the 2-rank, 2-slot, **2-epoch wrap-around** producer-consumer ring directly on the elaborated
-`tilescale { ... }` quotation `References.K1NotifyWait.program`.
+for the reduced 2-rank, 2-slot, **2-epoch wrap-around** producer-consumer ring on the elaborated
+`tilescale { ... }` quotation `References.K1NotifyWait.program` (a project-authored port
+targeting TileScale `71e71457`; the pinned upstream TileScale tree has no such tutorial),
+lowered through the bench-local AST lowerer in `Common.lean` reusing `#2595`/`#2655`'s argument,
+expression, and row lowerers (not `Scale.Cursor.program`, which cannot yet resolve `put_block`,
+`st`, or `wait_eq`).
 
 ## Scope disclosure
-- **Geometry proved:** 2 ranks, 2 queue slots (`QUEUE_SIZE = 2`), 4 inputs per rank
+- **Project-authored port & bench-local AST lowering:** `References.K1NotifyWait.program` is a
+  project-authored port of repaired T01 lowered via `Common.lean` (`T.sync_threads` emits no
+  runtime instruction under A5(a) CTA abstraction while verified via `TileLangSync.blockBarrier`;
+  CTA actors run at `tx = 0`; `T.put_block` expands to per-cell `.copy`; `T.serial` fuel 64).
+- **Reduced geometry proved:** 2 ranks, 2 queue slots (`QUEUE_SIZE = 2`), 4 inputs per rank
   (`NUM_INPUTS = 4`, so every queue slot is reused across **2 full epochs**: epoch 0 for items
   `0, 1` and epoch 1 for items `2, 3`), `BLOCK_SIZE = 2`, `NUM_PRODUCER_SMS = 1`,
   `NUM_CONSUMER_SMS = 1`, `THREADS = 128`, `dtype = "float32"`, `reach := .global`.
@@ -20,11 +28,12 @@ for the 2-rank, 2-slot, **2-epoch wrap-around** producer-consumer ring directly 
 - **Zero `CountingEdge`s:** cross-rank release-acquire synchronization for both epochs (and
   slot-reuse back-pressure `consumer release 2 → producer wait 2`) uses pure CUDA `ReadsFrom` +
   `SyncEdge.hb_of_readsFrom`.
-- **Single-change AST negative controls directly on `K1NotifyWait.program`:**
-  1. `k1_neg_scope_gpu`: mutating `scope="sys"` → `scope="gpu"` directly in `k1Spec` produces a
-     reachable S4 **payload `DataRace`** on `queue_buf` (`¬ DRF`).
-  2. `k1_neg_volatile_wait`: mutating `semantics="acquire"` → `semantics="volatile"` directly in
-     `k1Spec` produces a reachable S4 **payload `DataRace`** on `queue_buf` (`¬ DRF`).
+- **AST negative controls directly on `K1NotifyWait.program` (one kind of change, applied to
+  every matching site):**
+  1. `k1_neg_scope_gpu`: mutating every `scope="sys"` → `scope="gpu"` directly in `k1Spec`
+     produces a reachable S4 **payload `DataRace`** on `queue_buf` (`¬ DRF`).
+  2. `k1_neg_volatile_wait`: mutating every `semantics="acquire"` → `semantics="volatile"`
+     directly in `k1Spec` produces a reachable S4 **payload `DataRace`** on `queue_buf` (`¬ DRF`).
 
 Status: UNSIGNED. Standard-axiom kernel-checked proof, zero `CountingEdge`s,
 `#print_trust_assumptions` = `none`. -/
@@ -1646,7 +1655,7 @@ theorem k1_concrete_witness :
   obtain ⟨hres, hsig⟩ := hpost cs f run done
   exact ⟨witness_initial_not_result, cs, f, run, done, hnr, hres, hsig⟩
 
-/-! ## 6. Single-Change AST Negative Controls Directly on `K1NotifyWait.program` -/
+/-! ## 6. AST Negative Controls Directly on `K1NotifyWait.program` (One Kind of Change, Every Site) -/
 
 /-- Mutated K1 AST with `scope="sys"` downgraded to `scope="gpu"`. -/
 def k1SpecGpu : Program := Program.mutateKwString `scope "sys" "gpu" k1Spec

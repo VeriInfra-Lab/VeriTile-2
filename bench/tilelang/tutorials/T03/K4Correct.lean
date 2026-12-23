@@ -6,16 +6,23 @@ import Mathlib.Tactic.FinCases
 
 Proves S4 safety (`SoundLaunch`, `DRF`, `NoFault`, `ImplementsAll`), explicit 2-hop relay
 `HB` (Hop-1 store → Hop-1 release → Hop-2 acquire wait → Hop-2 relay load, zero `CountingEdge`s),
-and completion (`Completes`) directly on the elaborated `tilescale { ... }` quotation
-`References.K4AllGatherPush2D.program`.
+and completion (`Completes`) on the elaborated `tilescale { ... }` quotation
+`References.K4AllGatherPush2D.program` (a project-authored port targeting TileScale `71e71457`;
+the pinned upstream TileScale tree has no such tutorial), lowered through the bench-local AST
+lowerer in `Common.lean` reusing `#2595`/`#2655`'s argument, expression, and row lowerers
+(not `Scale.Cursor.program`, which cannot yet resolve `put_block`, `st`, or `wait_eq`).
 
 ## Scope disclosure (E-TS1)
+- **Project-authored port & bench-local AST lowering:** `References.K4AllGatherPush2D.program`
+  is a project-authored port of repaired T03 K4 lowered via `Common.lean` (`T.sync_threads` emits
+  no runtime instruction under A5(a) CTA abstraction while verified via `TileLangSync.blockBarrier`;
+  sender/relay CTAs run at `tx = 0`; `T.put_block` expands to per-cell `.copy`; `T.serial` fuel 64).
 - **Intra-node / logical-node 2D only (E-TS1):** TileScale `71e71457` provides single-node
   multi-GPU CUDA IPC/VMM peer operations (`reach := .global`). Physical multi-node RDMA/NVSHMEM
-  is outside TileScale scope; here `NNODES = 2`, `WORLD_SIZE = 4` (`2 × 2` logical nodes of
-  `LOCAL_WORLD_SIZE = 2` ranks each) exercises the complete 2D push-relay algorithm including all
-  4 Hop-1 cross-logical-node transfers, all 4 intra-node direct transfers, all 4 Hop-2 relays,
-  and all 12 waiting threads.
+  is outside TileScale scope; here the reduced instance `NNODES = 2`, `WORLD_SIZE = 4` (`2 × 2`
+  logical nodes of `LOCAL_WORLD_SIZE = 2` ranks each) exercises the complete 2D push-relay
+  algorithm including all 4 Hop-1 cross-logical-node transfers, all 4 intra-node direct transfers,
+  all 4 Hop-2 relays, and all 12 waiting threads.
 - **`dtype` specialization:** the factory parameter `dtype` of `all_gather_push_2d_kernel` is
   specialized to `"int32"` so `ScaleArgs.ofProgram` admits the tensor declarations directly
   (the 6 admitted `Params.DType` values do not include `int8`).
@@ -23,11 +30,12 @@ and completion (`Completes`) directly on the elaborated `tilescale { ... }` quot
   threads `.thread ⟨r, [r]⟩ 0 tx` (`tx < 4, tx ≠ r`), each lowered directly from
   `K4AllGatherPush2D.program`. All 4 `T.sync_threads()` sites are verified via `Statement.syncOp`
   + signed `TileLangSync.blockBarrier`.
-- **Single-change AST negative controls directly on `K4AllGatherPush2D.program`:**
-  1. `k4_neg_scope_gpu`: mutating `scope="sys"` → `scope="gpu"` directly in `k4Spec` yields a
-     reachable S4 **2-hop relay payload `DataRace`** on `symm_buf[0, 4]` (`¬ DRF`).
-  2. `k4_neg_volatile_wait`: mutating `semantics="acquire"` → `semantics="volatile"` directly in
-     `k4Spec` yields a reachable S4 **2-hop relay payload `DataRace`** on `symm_buf[0, 4]` (`¬ DRF`).
+- **AST negative controls directly on `K4AllGatherPush2D.program` (one kind of change, applied to
+  every matching site):**
+  1. `k4_neg_scope_gpu`: mutating every `scope="sys"` → `scope="gpu"` directly in `k4Spec` yields
+     a reachable S4 **2-hop relay payload `DataRace`** on `symm_buf[0, 4]` (`¬ DRF`).
+  2. `k4_neg_volatile_wait`: mutating every `semantics="acquire"` → `semantics="volatile"` directly
+     in `k4Spec` yields a reachable S4 **2-hop relay payload `DataRace`** on `symm_buf[0, 4]` (`¬ DRF`).
 
 Status: UNSIGNED. Standard-axiom kernel-checked proof, zero `CountingEdge`s,
 `#print_trust_assumptions` = `none`. -/
@@ -1616,7 +1624,7 @@ theorem k4_concrete_witness :
   obtain ⟨hres, hfl⟩ := hpost cs f run done
   exact ⟨witness_initial_not_result, cs, f, run, done, hnr, hres, hfl⟩
 
-/-! ## 6. Single-Change AST Negative Controls Directly on `K4AllGatherPush2D.program` -/
+/-! ## 6. AST Negative Controls Directly on `K4AllGatherPush2D.program` (One Kind of Change, Every Site) -/
 
 /-- Mutated K4 AST with `scope="sys"` downgraded to `scope="gpu"`. -/
 def k4SpecGpu : Program := Program.mutateKwString `scope "sys" "gpu" k4Spec

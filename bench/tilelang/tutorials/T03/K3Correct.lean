@@ -7,24 +7,33 @@ import Mathlib.Tactic.FinCases
 
 Proves S4 safety (`SoundLaunch`, `DRF`, `NoFault`, `ImplementsAll`) against S7 `allGather`,
 cross-rank delivery-to-wait `HB` (via pure CUDA `ReadsFrom` + `SyncEdge.hb_of_readsFrom`,
-zero `CountingEdge`s), and completion (`Completes`) directly on the elaborated `tilescale { ... }`
-quotation `References.K3AllGatherPush1D.program`.
+zero `CountingEdge`s), and completion (`Completes`) on the elaborated `tilescale { ... }`
+quotation `References.K3AllGatherPush1D.program` (a project-authored port targeting TileScale
+`71e71457`; the pinned upstream TileScale tree has no such tutorial), lowered through the
+bench-local AST lowerer in `Common.lean` reusing `#2595`/`#2655`'s argument, expression, and
+row lowerers (not `Scale.Cursor.program`, which cannot yet resolve `put_block`, `st`, or
+`wait_eq`).
 
 ## Scope disclosure (E-TS1)
+- **Project-authored port & bench-local AST lowering:** `References.K3AllGatherPush1D.program`
+  is a project-authored port of repaired T03 K3 lowered via `Common.lean` (`T.sync_threads` emits
+  no runtime instruction under A5(a) CTA abstraction while verified via `TileLangSync.blockBarrier`;
+  sender CTAs run at `tx = 0`; `T.put_block` expands to per-cell `.copy`; `T.serial` fuel 64).
 - **Intra-node only (E-TS1):** TileScale `71e71457` provides single-node multi-GPU CUDA IPC/VMM
   peer operations (`reach := .global`). Physical multi-node RDMA/NVSHMEM is outside TileScale scope.
-- **Geometry & `dtype` specialization:** 3-rank intra-node 1D push (`WORLD_SIZE = 3`,
+- **Reduced geometry & `dtype` specialization:** 3-rank intra-node 1D push (`WORLD_SIZE = 3`,
   `ELEMS_PER_RANK = 2`, `SIGNAL_VALUE = 11`, `THREADS = 128`); the factory parameter `dtype` of
   `all_gather_push_1d_kernel` is specialized to `"int32"` so `ScaleArgs.ofProgram` admits the
   tensor declarations directly (the 6 admitted `Params.DType` values do not include `int8`).
 - **Actor representation:** 6 sender CTAs `.cta ⟨r, [pid]⟩` (`pid ≠ r`) and 6 waiting threads
   `.thread ⟨r, [r]⟩ 0 tx` (`tx < 3, tx ≠ r`), each lowered directly from `K3AllGatherPush1D.program`.
   Both `T.sync_threads()` sites are verified via `Statement.syncOp` + signed `TileLangSync.blockBarrier`.
-- **Single-change AST negative controls directly on `K3AllGatherPush1D.program`:**
-  1. `k3_neg_scope_gpu`: mutating `scope="sys"` → `scope="gpu"` directly in `k3Spec` lowers via
-     `astLaunch` to a launch with a concrete reachable S4 `DataRace` (`¬ DRF`) on `symm_flag`.
-  2. `k3_neg_volatile_wait`: mutating `semantics="acquire"` → `semantics="volatile"` directly in
-     `k3Spec` lowers via `astLaunch` to a launch with a concrete reachable S4 `DataRace` (`¬ DRF`).
+- **AST negative controls directly on `K3AllGatherPush1D.program` (one kind of change, applied to
+  every matching site):**
+  1. `k3_neg_scope_gpu`: mutating every `scope="sys"` → `scope="gpu"` directly in `k3Spec` lowers
+     via `astLaunch` to a launch with a concrete reachable S4 `DataRace` (`¬ DRF`) on `symm_flag`.
+  2. `k3_neg_volatile_wait`: mutating every `semantics="acquire"` → `semantics="volatile"` directly
+     in `k3Spec` lowers via `astLaunch` to a launch with a concrete reachable S4 `DataRace` (`¬ DRF`).
 
 Status: UNSIGNED. Standard-axiom kernel-checked proof, zero `CountingEdge`s,
 `#print_trust_assumptions` = `none`. -/
@@ -981,7 +990,7 @@ theorem k3_concrete_witness :
   obtain ⟨hres, hfl⟩ := hpost cs f run done
   exact ⟨witness_initial_not_result, cs, f, run, done, hnr, hres, hfl⟩
 
-/-! ## 5. Single-Change AST Negative Controls Directly on `K3AllGatherPush1D.program` -/
+/-! ## 5. AST Negative Controls Directly on `K3AllGatherPush1D.program` (One Kind of Change, Every Site) -/
 
 /-- Mutated K3 AST with `scope="sys"` downgraded to `scope="gpu"`. -/
 def k3SpecGpu : Program := Program.mutateKwString `scope "sys" "gpu" k3Spec

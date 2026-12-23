@@ -11,24 +11,32 @@ import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! # Shared AST-Driven TileScale-to-S4 Lowering and Protocol Proof Engine (#2587 Part 2)
+/-! # Bench-Local AST-Driven TileScale-to-S4 Lowering and Protocol Proof Engine (#2587 Part 2)
 
 Provides:
-1. Direct AST-to-`List Protocol.Instr` lowering (`lowerProgramAgent`, `astLaunch`) that executes
-   specialized verbatim `tilescale { ... }` quotations through `#2595`/`#2655`'s landed
-   `ScaleArgs.ofProgram`, `ScaleArgs.toExecFrame`, `evalScaleExpr`, `evalAddressRange`,
+1. **Bench-local AST-to-`List Protocol.Instr` lowering** (`lowerProgramAgent`, `astLaunch`) for
+   project-authored TileScale tutorial ports (the pinned upstream TileScale `71e71457` tree has no
+   such tutorials). Reuses `#2595`/`#2655`'s landed argument, expression, and row lowerers
+   (`ScaleArgs.ofProgram`, `ScaleArgs.toExecFrame`, `evalScaleExpr`, `evalAddressRange`,
    `evalRegionOperand`, `evalPeerOperand`, `ScaleArgs.putArgs`/`memArgs`/`waitArgs`,
    `Cursor.site`, `Statement.syncOp`, `Scale.Mem.lower .tileScale71e7145`,
-   `Scale.Comm.lowerWait .eq`, and `Rows.TileScale.«put_block»` — extracting every buffer,
-   offset, peer rank, wait value, store value, scope, and memory ordering directly from the
-   elaborated `Program` AST.
+   `Scale.Comm.lowerWait .eq`, and `Rows.TileScale.«put_block»`) — **not** `Scale.Cursor.program`,
+   which cannot yet resolve `put_block`, `st`, or `wait_eq`.
+   Bench-local lowering choices:
+   - `T.sync_threads()` emits no runtime instructions under the A5(a) CTA-level abstraction
+     (while each barrier site is separately verified via `Statement.syncOp` + signed
+     `TileLangSync.blockBarrier`);
+   - CTA actors evaluate at thread coordinate `tx = 0` (`[0, 0, 0]`);
+   - `T.put_block` expands to per-cell `.copy` instructions;
+   - `T.serial` loop unrolling uses fuel 64.
 2. Generic `Protocol.launch` S4 soundness (`protocol_sound`), fault-freedom (`protocol_no_fault`),
    per-actor script-to-history order correspondence (`actorIssued_prefix`, `actorIssued_complete`),
    exact memory and copy-value tracking (`protocol_mem_eq_and_waits`, `replayMem_cases`,
    `last_write_before_wait`, `protocol_copy_value`), pure CUDA release/acquire HB (`hb_of_po`,
    `hb_of_sys_rel_acq`, zero `CountingEdge`s), symbolic step combinators (`step_finish`,
    `step_emit_store`, `step_emit_wait`, `step_copy`), and a kernel-checked `Replay` engine.
-3. Elaborated-AST single-change mutation helpers (`Program.mutateKwString`) for negative controls.
+3. Elaborated-AST keyword mutation helpers (`Program.mutateKwString`) for negative controls
+   (one kind of change, applied to every matching keyword site).
 
 Status: UNSIGNED. Standard-axiom kernel-checked infrastructure (`#print_trust_assumptions` = `none`). -/
 namespace VeriTile.Bench.TileScaleTutorials.Common
@@ -149,7 +157,7 @@ def Program.foldStaticParamConds (p : Program) : Program :=
   | .direct proc =>
     { p with definition := .direct { proc with params := proc.params.map foldParamConds } }
 
-/-! ## 3. Single-Change AST Mutation Helpers for Negative Controls -/
+/-! ## 3. AST Keyword Mutation Helpers for Negative Controls (One Kind of Change, Every Site) -/
 
 private def mutateKwArg (key : Name) (oldVal newVal : String) : Argument → Argument
   | .keyword k (.string s) =>
@@ -175,7 +183,7 @@ private def mutateStmtKwFuel : Nat → Name → String → String → Statement 
     | other => other
 
 /-- Rewrite every string keyword argument `key = oldVal` to `key = newVal` directly inside
-an elaborated `VeriTile.TileLang.Program` AST (for single-change negative controls). -/
+an elaborated `VeriTile.TileLang.Program` AST (one kind of change, applied to every matching site). -/
 def Program.mutateKwString (key : Name) (oldVal newVal : String) (p : Program) : Program :=
   match p.definition with
   | .factory f macros prim ret =>
