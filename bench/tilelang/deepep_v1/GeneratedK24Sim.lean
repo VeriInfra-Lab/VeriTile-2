@@ -54,8 +54,25 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   `genK24P_run_cinv`, `genK24P_writer_released`, and `genK24P_load_ok` (at the load the cell
   holds the start value plus the one release, the load succeeds and the thread finishes).
 
-Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, pieces 1 and 2 and
-`K24CounterInit` (named premises), and the transfer of `Completes` and `ImplementsAll`. -/
+- Round 9. The per-thread map onto `repairedK24Launch`: `eRel_hand_event`, `hand_barrierArrive`
+  (the `DD:208` release arrival is the hand `.barrierArrive` event), `handPC` and
+  `genK24P_handPC` (each thread's hand image `.zeroCtrl`/`.barrierArrive`/`.barrierWait`/done,
+  read off `StPre`/`StPost`), `genK24P_hand_wait` (under `K24CounterInit`, a thread past its
+  `DD:208` return has every thread of every rank released: the hand threshold is reached). The
+  load without `K24CounterInit`: `genK24P_load_any` (start value or start plus one, the load
+  succeeds either way; needs `N ≤ 128`). The frame with the three kinds of written cells named
+  (owner list 80 item 6 (a)): `genK24P_frame_three`. Toward `¬ Fault`: `seg_some_of_emit`,
+  `stage_ready_runs`. `SoundLaunch` fields: `genK24P_nestedPath`, `genK24P_uniqueThreadPath`
+  (via `genK24P_program_owner`, `within_self`), `genK24P_pidLength` (under the named premise
+  `K24GridRank`), `genK24P_groups_within` (the actor half of `groups` on reachable groups), and
+  the candidate `genK24P_groups_refuted`/`genK24P_not_soundLaunch`: the F4 (DL-140) release group
+  (arrival plus word release) is not a `CASGroup` (`rel_not_casGroup`, `genK24P_rel_cursor`), so
+  `SoundLaunch.groups` fails for `N ≥ 1`.
+
+Not proved here: a run-level simulation onto `repairedK24Launch` (only the per-thread image is
+stated), pieces 1 and 2 and `K24CounterInit` (named premises), `Completes`, `¬ Fault` over runs,
+`localNext`, `rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
+`genK24P_not_soundLaunch` stands. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -2529,6 +2546,315 @@ theorem genK24P_load_ok (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {
   (genK24P_load_cell v env hN hσ hcount run hr htx htx' hr' hpc h1 h2).1
     (genK24P_writer_released v env hN hσ hcount hinit run hr htx htx' hr' hpc)
 
+/-! ## Round 9: the per-thread map onto `repairedK24Launch`, and the `SoundLaunch` fields -/
+
+/-- The `DD:208` release arrival of every generated thread is the event of the hand model's
+`.barrierArrive` step (the same counter, `notifyBarrierCounter`, and mode); only the actor
+differs (thread `tx` of CTA `0` of rank `r` for the hand CTA agent of rank `r`). -/
+theorem eRel_hand_event (r tx : Nat) :
+    (eRel r tx).event = .bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩ := rfl
+
+/-- The hand model's `.barrierArrive` step emits that event and continues at `.barrierWait`. -/
+theorem hand_barrierArrive (N : Nat) (v : NotifyVariant) (rr : Fin N) (r tx : Nat) :
+    k24Next N v Bool.false rr .barrierArrive =
+      .emitGroup ⟨notifyAgent rr, (eRel r tx).event, .noValue⟩ [] (fun _ => .barrierWait) := rfl
+
+open Classical in
+/-- **The hand image of one generated thread.** Thread `tx` of rank `r` is at the hand model's
+`.zeroCtrl` phase before its `DD:208` release group is ready, at `.barrierArrive` while that
+group waits, at `.barrierWait` from the release to its finish (the `DD:208` return, the
+patched-220 load and patched 221 fold into the hand wait, A5(a) granularity), and done when it
+has no cursor. -/
+noncomputable def handPC (N : Nat) (s : Config (Except String Cursor)) (r tx : Nat) :
+    Option K24PC :=
+  if s.pc (genAgent r tx) = none then none
+  else if tokR r tx ∈ s.history then some .barrierWait
+  else if ∃ k, s.pc (genAgent r tx) = some (.waiting (eRel r tx) (tRel N r tx) k) then
+    some .barrierArrive
+  else some (.zeroCtrl 0 ⟨0, by decide⟩)
+
+/-- **The per-thread map, in every state of every run** (no counter premise). The hand image of
+each generated thread is read off its stage: `.zeroCtrl` and `.barrierArrive` are the
+pre-release stages `StPre` (`.barrierArrive` exactly the waiting release group), `.barrierWait`
+the post-release stages `StPost`, and `none` a thread with no cursor. -/
+theorem genK24P_handPC (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) (htx : tx < 128) :
+    (handPC N f r tx = none ↔ f.pc (genAgent r tx) = none) ∧
+    (handPC N f r tx = some (.zeroCtrl 0 ⟨0, by decide⟩) → ∃ c, f.pc (genAgent r tx) = some c ∧
+      StPre v C N r tx σ₀ c ∧ tokR r tx ∉ f.history) ∧
+    (handPC N f r tx = some .barrierArrive → ∃ k,
+      f.pc (genAgent r tx) = some (.waiting (eRel r tx) (tRel N r tx) k) ∧
+      StPre v C N r tx σ₀ (.waiting (eRel r tx) (tRel N r tx) k) ∧ tokR r tx ∉ f.history) ∧
+    (handPC N f r tx = some .barrierWait → ∃ c, f.pc (genAgent r tx) = some c ∧
+      StPost v C N r tx c ∧ tokR r tx ∈ f.history) := by
+  obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
+  have hT := hinv r tx hr htx
+  refine ⟨⟨fun h => ?_, fun h => ?_⟩, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · unfold handPC at h
+    split_ifs at h with h1
+    exact h1
+  · unfold handPC; rw [if_pos h]
+  · unfold handPC at h
+    split_ifs at h with h1 h2 h3 <;> simp at h
+    obtain ⟨c, hc⟩ := Option.ne_none_iff_exists'.mp h1
+    exact ⟨c, hc, (hT.1 h2).1 c hc, h2⟩
+  · unfold handPC at h
+    split_ifs at h with h1 h2 h3 <;> simp at h
+    obtain ⟨k, hk⟩ := h3
+    exact ⟨k, hk, (hT.1 h2).1 _ hk, h2⟩
+  · unfold handPC at h
+    split_ifs at h with h1 h2 <;> simp at h
+    obtain ⟨c, hc⟩ := Option.ne_none_iff_exists'.mp h1
+    exact ⟨c, hc, (hT.2 h2).1 c hc, h2⟩
+
+/-- **The hand wait, folded** (under `K24CounterInit`). Once a generated thread has fired its
+`DD:208` return, every thread of every rank has fired its `DD:208` release, so every hand rank
+agent has made its `.barrierArrive` step: the hand threshold `1 * N` is reached. -/
+theorem genK24P_hand_wait (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N)) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) (htx : tx < 128) (hW : tokW N r tx ∈ f.history) :
+    ∀ r' tx', r' < N → tx' < 128 → tokR r' tx' ∈ f.history ∧ handPC N f r' tx' ≠
+      some (.zeroCtrl 0 ⟨0, by decide⟩) ∧ handPC N f r' tx' ≠ some .barrierArrive := by
+  obtain ⟨-, -, hp⟩ := genK24P_run_cinv v env hN hσ hcount hinit run
+  intro r' tx' hr' htx'
+  have hP : PInv v C N σ₀ f r tx := hp r tx hr htx
+  unfold PInv at hP
+  have hR := hP.2.2.2 hW r' tx' hr' htx'
+  have hm := genK24P_handPC v env hN hσ hcount run hr' htx'
+  refine ⟨hR, fun h => ?_, fun h => ?_⟩
+  · obtain ⟨c, -, -, hn⟩ := hm.2.1 h; exact hn hR
+  · obtain ⟨c, -, -, hn⟩ := hm.2.2.1 h; exact hn hR
+
+/-- **The load without `K24CounterInit`** (under `K24WordInitCounting`, `K24WordInitBound` and
+`N ≤ 128`). In every state of every run in which thread `tx` of rank `r` waits at its
+patched-220 load, the cell holds the start value or the start value plus the one release into
+it, and in both cases the load succeeds and the thread continues to patched 221 and the finish.
+`N ≤ 128` is needed because the writer of word `tx` of rank `r` is thread `r` of rank `tx`: a
+rank `r ≥ 128` has no such thread. -/
+theorem genK24P_load_any (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hN128 : N ≤ 128) {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) (htx : tx < N)
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : f.pc (genAgent r tx) = some (.waiting (eLd r tx) [] k))
+    (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) :
+    ∃ n q, σ.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat n ∧
+      (f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat n ∨
+        f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat (SignalOp.add.apply n 1)) ∧
+      k [some (f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩)] = .ok q ∧ SF v C N r tx q := by
+  have htx' : tx < 128 := Nat.lt_of_lt_of_le htx hN128
+  have hr' : r < 128 := Nat.lt_of_lt_of_le hr hN128
+  obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
+  have hst := stage_ld (thread_stage (hinv r tx hr htx') hpc)
+  have hv := genK24P_word_value v env hN hσ hcount run htx hr hr'
+  obtain ⟨n, hn⟩ := h1 r tx hr htx
+  have hb := h2 r tx n hr htx hn
+  have h3 : (2 : Nat) ^ 32 - 1 + 1 = 2 ^ 32 := by norm_num
+  by_cases hm : Occurrence.issued (genAgent tx r) (eRel tx r) ∈ f.history
+  · have hc := hv.2 hm n hn
+    obtain ⟨q, hq, hS⟩ := genK24P_ld_word_ok hst (n := SignalOp.add.apply n 1)
+      (by simp only [SignalOp.apply]; omega)
+    exact ⟨n, q, hn, .inr hc, by rw [hc]; exact hq, hS⟩
+  · have hc : f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat n := (hv.1 hm).trans hn
+    obtain ⟨q, hq, hS⟩ := genK24P_ld_word_ok hst (n := n) (by omega)
+    exact ⟨n, q, hn, .inl hc, by rw [hc]; exact hq, hS⟩
+
+/-! ### `SoundLaunch` fields -/
+
+/-- The `DD:208` release group of a thread `tx < N` (the arrival and the DL-140 word release, one
+group) is not a `CASGroup`. -/
+theorem rel_not_casGroup {N r tx : Nat} (hlt : tx < N) : ¬ CASGroup (eRel r tx) (tRel N r tx) := by
+  rw [tRel_eq, if_pos hlt]
+  rintro (h | ⟨a, p, e, n, sc, ro, wo, he, -⟩)
+  · cases h
+  · simp [eRel] at he
+
+/-- A release-group cursor of thread `tx` of rank `r`: after `DD:201` and the clears (`Q2`). -/
+theorem genK24P_rel_cursor (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hcount : 128 * N < 2 ^ 31) (σ₀ σ : DistState) :
+    ∃ q k, Q2 v C N r tx q ∧
+      (prog v C N r tx).next (.ok q) σ = .emitGroup (eRel r tx) (tRel N r tx) k := by
+  obtain ⟨k1, -, hK1⟩ := genK24P_K1 v hr htx hcount σ₀ σ
+  obtain ⟨p1, -, -, hQ1⟩ := hK1 []
+  obtain ⟨k2, -, hK2⟩ := hQ1 σ
+  obtain ⟨p2, -, -, hQ2⟩ := hK2 []
+  obtain ⟨k, hk, -⟩ := k2'_of_q2 hQ2 σ
+  exact ⟨p2, k, hQ2, hk⟩
+
+/-- **`SoundLaunch.groups` fails** (candidate, `N ≥ 1`). The F4 lowering (DL-140) emits the
+`DD:208` arrival and the word release as one group, which is not a `CASGroup`. -/
+theorem genK24P_groups_refuted (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) {C N : Nat}
+    (hN : 0 < N) (hcount : 128 * N < 2 ^ 31) :
+    ¬ ∀ a pc s h t k, ((genK24PLaunch (plan128 v) env σ₀ C N).program a).next pc s =
+      .emitGroup h t k → CASGroup h t := by
+  intro hg
+  obtain ⟨q, k, -, hk⟩ := genK24P_rel_cursor v (C := C) hN (by decide : 0 < 128) hcount σ₀ σ₀
+  have hprog := genK24P_program (plan128 v) env σ₀ (C := C) hN (by decide : 0 < 128)
+  exact rel_not_casGroup hN (hg (genAgent 0 0) (.ok q) σ₀ _ _ k (by rw [hprog]; exact hk))
+
+/-- Hence the generated launch is not a `SoundLaunch` (candidate, `N ≥ 1`). -/
+theorem genK24P_not_soundLaunch (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) {C N : Nat}
+    (hN : 0 < N) (hcount : 128 * N < 2 ^ 31) :
+    ¬ SoundLaunch (genK24PLaunch (plan128 v) env σ₀ C N) :=
+  fun h => genK24P_groups_refuted v env σ₀ hN hcount fun a pc s hh t k hn =>
+    (h.groups a pc s hh t k hn).1
+
+/-- The other half of `groups` holds on every reachable group: each member's actor is the
+thread that emits it. -/
+theorem genK24P_groups_within (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {a : Agent}
+    {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : PCReach (genK24PLaunch (plan128 v) env σ₀ C N) a (.waiting h t k)) :
+    ∀ x ∈ h :: t, x.actor.within a := by
+  intro x hx
+  obtain ⟨r, tx, -, -, rfl, hact, -⟩ := genK24P_group_events v env hN hσ hcount hpc hx
+  rw [hact]; rfl
+
+theorem within_self (a : Agent) : a.within a := by
+  cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
+
+/-- Every occurrence of a run is on the source path of its own owner. -/
+theorem genK24P_program_owner (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {o : Occurrence} (ho : o ∈ f.history) {a : Agent} (ha : o.program? = some a) : a = o.owner := by
+  cases o with
+  | segment b rd wr =>
+    simp only [Occurrence.program?, Option.some.injEq] at ha
+    exact ha.symm
+  | issued b x =>
+    simp only [Occurrence.program?, Option.some.injEq] at ha
+    subst ha
+    obtain ⟨r, tx, -, -, h1, h2, -⟩ := genK24P_run_events v env hN hσ hcount run ho
+    simp only [Occurrence.owner]
+    rw [h1, h2]
+  | delivered => simp [Occurrence.program?] at ha
+
+/-- **`SoundLaunch.nestedPath`** for the generated launch. -/
+theorem genK24P_nestedPath (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) :
+    ∀ s sched f, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner := by
+  intro s sched f run x hx y hy a h1 h2
+  have e1 := genK24P_program_owner v env hN hσ hcount run hx h1
+  have e2 := genK24P_program_owner v env hN hσ hcount run hy h2
+  rw [← e1, ← e2]
+  exact .inl (within_self a)
+
+/-- **`SoundLaunch.uniqueThreadPath`** for the generated launch. -/
+theorem genK24P_uniqueThreadPath (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) :
+    ∀ s sched f, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b := by
+  intro s sched f run x hx y hy c g t hxo hyo a b h1 h2
+  rw [genK24P_program_owner v env hN hσ hcount run hx h1,
+    genK24P_program_owner v env hN hσ hcount run hy h2, hxo, hyo]
+
+/-- **Launch premise (grid).** The environment gives every rank a one-dimensional grid; the
+generated launch takes `gridRank` from it. -/
+def K24GridRank (env : Dist.Launch Unit) (N : Nat) : Prop := ∀ r, r < N → env.gridRank r = 1
+
+/-- **`SoundLaunch.pidLength`** for the generated launch, under `K24GridRank`. -/
+theorem genK24P_pidLength (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) {C N : Nat}
+    (hg : K24GridRank env N) :
+    ∀ a c, ((genK24PLaunch (plan128 v) env σ₀ C N).start a).isSome → a.cta? = some c →
+      c.pid.length = (genK24PLaunch (plan128 v) env σ₀ C N).gridRank c.rank := by
+  intro a c hs hc
+  obtain ⟨pc, hpc⟩ := Option.isSome_iff_exists.mp hs
+  obtain ⟨r, tx, hr, -, rfl⟩ := genK24P_start_some hpc
+  simp only [genAgent, Agent.cta?, Option.some.injEq] at hc
+  subst hc
+  exact (hg r hr).symm
+
+
+/-- **The frame, the three kinds of written cells** (owner list 80 item 6, option (a); UNSIGNED,
+the signed hand frame is unchanged). In every run of the generated launch every write goes to
+one of: (1) a `barrier_signal` word (the `DD:208` word release); (2) a cell of one of the four
+channel control tensors `channel_start_offset`, `channel_end_offset`, `channel_head_idx`,
+`channel_tail_idx` of the writer's own rank (the `DD:203`–`DD:206` clears); (3) a thread-local
+cell of the writer (`barrier_acq`, a pending result). -/
+theorem genK24P_frame_three (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {z : Occurrence} (hz : z ∈ f.history) {p : Addr} {kind : AccessKind}
+    {m : VeriTile.Dist.Mode} (hacc : z.access p kind m) (hw : kind.writes = Bool.true) :
+    (∃ r t, p = ⟨.global r, ⟨"barrier_signal"⟩, t⟩) ∨
+    (∃ r tx, r < N ∧ tx < 128 ∧ z.owner = genAgent r tx ∧ p.space = .global r ∧
+      (p.region = ⟨"channel_start_offset"⟩ ∨ p.region = ⟨"channel_end_offset"⟩ ∨
+        p.region = ⟨"channel_head_idx"⟩ ∨ p.region = ⟨"channel_tail_idx"⟩)) ∨
+    (∃ r tx, r < N ∧ tx < 128 ∧ z.owner = genAgent r tx ∧ p.space = .local ⟨r, [0]⟩ tx) := by
+  rcases genK24P_frame v env hN hσ hcount run hz hacc hw with h | ⟨r, tx, hr, htx, how, hc | hl⟩
+  · exact .inl h
+  · obtain ⟨region, hreg, hs, hreg', -⟩ := clearedBy_addr hc
+    refine .inr (.inl ⟨r, tx, hr, htx, how, hs, ?_⟩)
+    simp only [ctrlRegions, List.mem_cons, List.not_mem_nil, or_false] at hreg
+    rcases hreg with rfl | rfl | rfl | rfl
+    exacts [.inl hreg', .inr (.inl hreg'), .inr (.inr (.inl hreg')), .inr (.inr (.inr hreg'))]
+  · exact .inr (.inr ⟨r, tx, hr, htx, how, hl⟩)
+
+/-- A cursor whose next step is a group has a segment that runs (toward `¬ Fault` and
+`Completes`: the ready stages before a group never get stuck in their segment). -/
+theorem seg_some_of_emit {v C N r tx : Nat} {q : Cursor} {σ : DistState} {h : Emission}
+    {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hn : (prog v C N r tx).next (.ok q) σ = .emitGroup h t k) :
+    ∃ m, ((prog v C N r tx).segment (.ok q)).run σ = some m := by
+  have hf : ({ q.frame (.single default) with memory := σ } : Expr.Frame) = q.frame σ := rfl
+  simp only [prog, progP, Nested.program, Fx.segment, Walk.fx, hf] at hn ⊢
+  cases hw : (Nested.walk (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion q
+      (genLibP (plan128 v) C N r tx)).run (q.frame σ) with
+  | error e =>
+    simp only [bind, Except.bind] at hn
+    rw [hw] at hn
+    simp [Except.toOption] at hn
+  | ok fr => exact ⟨_, rfl⟩
+
+
+/-- **The ready stages run** (toward `¬ Fault`). At every ready stage of a generated thread other
+than the last one (`FinS`), the segment runs from every state. The error stage is excluded by
+the type of `h`; under `K24WordInitCounting` and `K24WordInitBound` no run reaches it
+(`genK24P_load_any`). -/
+theorem stage_ready_runs (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hcount : 128 * N < 2 ^ 31) {σ₀ σ : DistState} {q : Cursor}
+    (h : Stage v C N r tx σ₀ (.ready (.ok q))) :
+    (∃ m, ((prog v C N r tx).segment (.ok q)).run σ = some m) ∨ FinS v C N r tx q := by
+  generalize hc : (VeriTile.Dist.Cursor.ready (Except.ok q) :
+    VeriTile.Dist.Cursor (Except String Cursor)) = c at h
+  cases h with
+  | start =>
+    cases hc
+    obtain ⟨k, hk, -⟩ := genK24P_K1 v hr htx hcount σ₀ σ
+    exact .inl (seg_some_of_emit hk)
+  | q1 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
+  | q2 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := k2'_of_q2 hQ σ; exact .inl (seg_some_of_emit hk)
+  | q3 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
+  | q4 _ hQ =>
+    cases hc
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, -⟩ := (hQ σ).1 hlt; exact .inl (seg_some_of_emit hk)
+    · obtain ⟨k, hk, -⟩ := (hQ σ).2 (Nat.le_of_not_lt hlt); exact .inl (seg_some_of_emit hk)
+  | sf _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
+  | sr1 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
+  | fin _ hQ => cases hc; exact .inr hQ
+  | _ => cases hc
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -2633,6 +2959,24 @@ theorem genK24P_load_ok (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {
 #axiomsClean genK24P_run_cinv
 #axiomsClean genK24P_writer_released
 #axiomsClean genK24P_load_ok
+#axiomsClean eRel_hand_event
+#axiomsClean hand_barrierArrive
+#axiomsClean genK24P_handPC
+#axiomsClean genK24P_hand_wait
+#axiomsClean genK24P_load_any
+#axiomsClean rel_not_casGroup
+#axiomsClean genK24P_rel_cursor
+#axiomsClean genK24P_groups_refuted
+#axiomsClean genK24P_not_soundLaunch
+#axiomsClean genK24P_groups_within
+#axiomsClean within_self
+#axiomsClean genK24P_program_owner
+#axiomsClean genK24P_nestedPath
+#axiomsClean genK24P_uniqueThreadPath
+#axiomsClean genK24P_pidLength
+#axiomsClean genK24P_frame_three
+#axiomsClean seg_some_of_emit
+#axiomsClean stage_ready_runs
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -2738,5 +3082,23 @@ theorem genK24P_load_ok (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {
 #print axioms genK24P_run_cinv
 #print axioms genK24P_writer_released
 #print axioms genK24P_load_ok
+#print axioms eRel_hand_event
+#print axioms hand_barrierArrive
+#print axioms genK24P_handPC
+#print axioms genK24P_hand_wait
+#print axioms genK24P_load_any
+#print axioms rel_not_casGroup
+#print axioms genK24P_rel_cursor
+#print axioms genK24P_groups_refuted
+#print axioms genK24P_not_soundLaunch
+#print axioms genK24P_groups_within
+#print axioms within_self
+#print axioms genK24P_program_owner
+#print axioms genK24P_nestedPath
+#print axioms genK24P_uniqueThreadPath
+#print axioms genK24P_pidLength
+#print axioms genK24P_frame_three
+#print axioms seg_some_of_emit
+#print axioms stage_ready_runs
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
