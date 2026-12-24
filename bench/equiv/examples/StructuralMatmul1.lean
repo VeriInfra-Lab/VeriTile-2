@@ -31,7 +31,8 @@ for the 10 matmul / quantized-matmul Triton rows:
 7. `matmul_leakyrelu` (`MatmulLeakyrelu.Pasted.originalKernel`)
 8. `matmul_leakyrelu_fp8` (`MatmulLeakyreluFp8ScalarCast.Pasted.originalKernel`)
 9. `int4_matmul` (`Int4Matmul.KernelSource.sourceKernel`; `toAlgorithm?` accepted for all `SPLIT_K`,
-   `GridStructural` ordinary disjoint-write contract proved for `SPLIT_K = 1`)
+   `GridStructural` ordinary disjoint-write contract proved for `SPLIT_K = 1`; for `SPLIT_K = S ≥ 2`
+   the `tl.atomic_add` path is covered by `int4_matmul_splitK_structural`, see Section 11)
 10. `dequantize_matmul` (`DequantizeMatmul.TypedSource.dequantizeKernel`)
 
 For every kernel, `*_structural` + `*_foot_inBounds` establish:
@@ -60,7 +61,13 @@ For every kernel, `*_structural` + `*_foot_inBounds` establish:
     single-block `⟨[1, 1]⟩` TMA kernel under `p.blockRows ≤ p.rows` and `p.blockColumns ≤ p.columns`.
   - `matmul_triton1`, `matmul_triton2`: `ValidU64 p` bounds prevent 64-bit unsigned index wraparound.
   - `int4_matmul`: `toAlgorithm?` proved for all `SPLIT_K`; ordinary disjoint-write `GridStructural`
-    proved for `SPLIT_K = 1` with `8 ∣ BK` (split-K `> 1` uses `atomicAdd` into shared output tiles). -/
+    proved for `SPLIT_K = 1` with `8 ∣ BK`. For `SPLIT_K = S ≥ 2` (Section 11) the `S` split programs
+    of one tile add into the same output cells through `tl.atomic_add`, so there is no disjointness
+    claim. Instead each program is an atomic update of its masked tile by a finite contribution read
+    from its own K-slice (`(kc / BK) % S = sp`); with `c_ptr` distinct from the four input regions,
+    these updates commute, and a program-granularity sequential launch (`seqLaunch`) gives the same
+    memory in every program order. Lane-level interleaving of atomics across programs is not
+    modelled beyond this program-level serialization. -/
 
 namespace VeriTile.Bench.Equiv.Examples.StructuralMatmul1
 
@@ -10092,6 +10099,1473 @@ info: Trust assumptions used by witness_dequantize_matmul:
 -/
 #guard_msgs in
 #print_trust_assumptions witness_dequantize_matmul
+
+
+/-! ## Section 11: atomic split-K accumulation as a commutative per-program update -/
+
+namespace AtomicSplitK
+
+/-- Real payload of a memory cell as read by a `.real` atomic add (non-real cells read as `0`). -/
+def readReal (c : MemCell) : ℝ :=
+  match c.readAs .real with
+  | some v => v.unbotD 0
+  | none => 0
+
+/-- Cell after one `.real` atomic add of contribution `w` (the `stepStmt` read-add-write). -/
+def atomicCell (c : MemCell) (w : WithBot ℝ) : MemCell :=
+  MemCell.of .real (some ((WithBot.realAdd (some (readReal c)) w).unbotD 0))
+
+open Classical in
+/-- Memory after applying contribution `w o` atomically to every cell `(r, o)` of footprint `P`. -/
+noncomputable def atomicUpdate (P : WriteFootprint) (w : Nat → WithBot ℝ)
+    (m : RegionName → Nat → MemCell) : RegionName → Nat → MemCell :=
+  fun r o => if P (r, o) then atomicCell (m r o) (w o) else m r o
+
+theorem readReal_of_real (x : ℝ) : readReal (MemCell.of .real (some x)) = x := by
+  simp [readReal]
+
+/-- Two finite atomic contributions to one cell commute. -/
+theorem atomicCell_comm (c : MemCell) {a b : WithBot ℝ} (ha : a ≠ ⊥) (hb : b ≠ ⊥) :
+    atomicCell (atomicCell c a) b = atomicCell (atomicCell c b) a := by
+  obtain ⟨a', rfl⟩ := WithBot.ne_bot_iff_exists.mp ha
+  obtain ⟨b', rfl⟩ := WithBot.ne_bot_iff_exists.mp hb
+  simp only [atomicCell, readReal_of_real]
+  congr 2
+  simp [WithBot.realAdd, Option.map₂]
+  ring
+
+/-- Atomic updates with finite contributions commute, whatever their footprints. -/
+theorem atomicUpdate_comm (P Q : WriteFootprint) {v w : Nat → WithBot ℝ}
+    (hv : ∀ o, v o ≠ ⊥) (hw : ∀ o, w o ≠ ⊥) (m : RegionName → Nat → MemCell) :
+    atomicUpdate P v (atomicUpdate Q w m) = atomicUpdate Q w (atomicUpdate P v m) := by
+  classical
+  funext r o
+  unfold atomicUpdate
+  by_cases hP : P (r, o) <;> by_cases hQ : Q (r, o) <;> simp [hP, hQ]
+  exact atomicCell_comm _ (hw o) (hv o)
+
+/-- The `stepStmt` atomic-add write at one cell, as a memory function. -/
+theorem writeMemTyped_atomic_mem (s : BlockState) (r : RegionName) (o : Nat) (w : WithBot ℝ) :
+    (s.writeMemTyped .real r o (NumericDType.real.add (s.readMemValue .real r o) w)).mem =
+      fun r' o' => if r' = r ∧ o' = o then atomicCell (s.mem r o) w else s.mem r' o' := by
+  funext r' o'
+  simp only [BlockState.writeMemTyped, BlockState.writeMemAs, BlockState.readMemValue,
+    BlockState.readMemAs, atomicCell, readReal, NumericDType.add]
+  split_ifs with h
+  · obtain ⟨rfl, rfl⟩ := h
+    generalize s.mem r' o' = c
+    obtain ⟨dt, val⟩ := c
+    cases dt <;> rfl
+  · rfl
+
+/-- Masked atomic-add fold with pairwise distinct active addresses: every hit cell receives
+exactly one atomic contribution and every other cell is unchanged. -/
+theorem foldl_atomicAdd_real_unique {sh : TileShape}
+    (pv : Tile .ptr sh) (vv : Tile .real sh) (mv : Tile .bool sh) (w : Nat → WithBot ℝ) :
+    ∀ (l : List (TileIndex sh)) (s : BlockState), l.Nodup →
+      (∀ i ∈ l, ∀ j ∈ l, mv.data i = Bool.true → mv.data j = Bool.true → pv.data i = pv.data j → i = j) →
+      (∀ i ∈ l, mv.data i = Bool.true → vv.data i = w (pv.data i).2) →
+      ∀ r o, (l.foldl (fun acc i =>
+          if mv.data i then
+            acc.writeMemTyped .real (pv.data i).1 (pv.data i).2
+              (NumericDType.real.add (acc.readMemValue .real (pv.data i).1 (pv.data i).2) (vv.data i))
+          else acc) s).mem r o =
+        if ∃ i ∈ l, mv.data i = Bool.true ∧ pv.data i = (r, o) then atomicCell (s.mem r o) (w o)
+        else s.mem r o
+  | [], s, _, _, _, r, o => by simp
+  | hd :: tl, s, hnd, hinj, hval, r, o => by
+      classical
+      rw [List.foldl_cons]
+      have hnd' := (List.nodup_cons.mp hnd)
+      have ih := foldl_atomicAdd_real_unique pv vv mv w tl
+      by_cases hact : mv.data hd = Bool.true
+      · simp only [hact, if_true]
+        set s' := s.writeMemTyped .real (pv.data hd).1 (pv.data hd).2
+          (NumericDType.real.add (s.readMemValue .real (pv.data hd).1 (pv.data hd).2) (vv.data hd))
+        have hs' : s'.mem = fun r' o' => if r' = (pv.data hd).1 ∧ o' = (pv.data hd).2 then
+            atomicCell (s.mem (pv.data hd).1 (pv.data hd).2) (vv.data hd) else s.mem r' o' :=
+          writeMemTyped_atomic_mem s _ _ _
+        rw [ih s' hnd'.2 (fun i hi j hj => hinj i (List.mem_cons_of_mem _ hi) j
+            (List.mem_cons_of_mem _ hj))
+          (fun i hi => hval i (List.mem_cons_of_mem _ hi)) r o, hs']
+        by_cases hhd : pv.data hd = (r, o)
+        · have hnot : ¬ ∃ i ∈ tl, mv.data i = Bool.true ∧ pv.data i = (r, o) := by
+            rintro ⟨i, hi, hai, hpi⟩
+            have := hinj i (List.mem_cons_of_mem _ hi) hd List.mem_cons_self hai hact
+              (hpi.trans hhd.symm)
+            exact hnd'.1 (this ▸ hi)
+          have hex : ∃ i ∈ hd :: tl, mv.data i = Bool.true ∧ pv.data i = (r, o) :=
+            ⟨hd, List.mem_cons_self, hact, hhd⟩
+          rw [if_neg hnot, if_pos hex, hhd]
+          simp only [and_self, if_true]
+          rw [hval hd List.mem_cons_self hact, hhd]
+        · have hne : ¬ ((r = (pv.data hd).1) ∧ (o = (pv.data hd).2)) := by
+            rintro ⟨h1, h2⟩; exact hhd (Prod.ext h1.symm h2.symm)
+          have hiff : (∃ i ∈ hd :: tl, mv.data i = Bool.true ∧ pv.data i = (r, o)) ↔
+              (∃ i ∈ tl, mv.data i = Bool.true ∧ pv.data i = (r, o)) := by
+            constructor
+            · rintro ⟨i, hi, hai, hpi⟩
+              rcases List.mem_cons.mp hi with rfl | hi'
+              · exact absurd hpi hhd
+              · exact ⟨i, hi', hai, hpi⟩
+            · rintro ⟨i, hi, hai, hpi⟩; exact ⟨i, List.mem_cons_of_mem _ hi, hai, hpi⟩
+          simp only [hne, if_false, hiff]
+      · have hfalse : mv.data hd = Bool.false := by simpa using hact
+        simp only [hfalse, Bool.false_eq_true, ↓reduceIte]
+        rw [ih s hnd'.2 (fun i hi j hj => hinj i (List.mem_cons_of_mem _ hi) j
+            (List.mem_cons_of_mem _ hj))
+          (fun i hi => hval i (List.mem_cons_of_mem _ hi)) r o]
+        have hiff : (∃ i ∈ hd :: tl, mv.data i = Bool.true ∧ pv.data i = (r, o)) ↔
+            (∃ i ∈ tl, mv.data i = Bool.true ∧ pv.data i = (r, o)) := by
+          constructor
+          · rintro ⟨i, hi, hai, hpi⟩
+            rcases List.mem_cons.mp hi with rfl | hi'
+            · simp [hfalse] at hai
+            · exact ⟨i, hi', hai, hpi⟩
+          · rintro ⟨i, hi, hai, hpi⟩; exact ⟨i, List.mem_cons_of_mem _ hi, hai, hpi⟩
+        simp only [hiff]
+
+
+/-! ### Finiteness of real tiles (atomic contributions are finite, so they commute) -/
+
+/-- Every lane of a real tile is finite (not `⊥`). -/
+def FiniteTile {sh : TileShape} (t : Tile .real sh) : Prop := ∀ i, t.data i ≠ ⊥
+
+theorem readMemValue_real_ne_bot (s : BlockState) (r : RegionName) (o : Nat) :
+    s.readMemValue .real r o ≠ ⊥ := by
+  simp only [BlockState.readMemValue, BlockState.readMemAs]
+  split <;> exact WithBot.coe_ne_bot
+
+theorem realAdd_ne_bot {x y : WithBot ℝ} (hx : x ≠ ⊥) (hy : y ≠ ⊥) :
+    WithBot.realAdd x y ≠ ⊥ := by
+  obtain ⟨x', rfl⟩ := WithBot.ne_bot_iff_exists.mp hx
+  obtain ⟨y', rfl⟩ := WithBot.ne_bot_iff_exists.mp hy
+  exact WithBot.coe_ne_bot
+
+theorem realMul_ne_bot {x y : WithBot ℝ} (hx : x ≠ ⊥) (hy : y ≠ ⊥) :
+    WithBot.realMul x y ≠ ⊥ := by
+  obtain ⟨x', rfl⟩ := WithBot.ne_bot_iff_exists.mp hx
+  obtain ⟨y', rfl⟩ := WithBot.ne_bot_iff_exists.mp hy
+  exact WithBot.coe_ne_bot
+
+theorem dot_finite {M K N : Nat} {va : Tile .real [M, K]} {vb : Tile .real [K, N]}
+    (ha : FiniteTile va) (hb : FiniteTile vb) : FiniteTile (Tile.dot [] va vb) := by
+  intro ⟨m, n, u⟩
+  cases u
+  show (@Finset.sum (Fin K) (WithBot ℝ) _ Finset.univ fun k => Option.map₂ (· * ·)
+    (va.data (m, k, PUnit.unit)) (vb.data (k, n, PUnit.unit))) ≠ ⊥
+  refine Finset.sum_induction _ (fun x : WithBot ℝ => x ≠ ⊥) (fun a b ha hb => ?_)
+    WithBot.coe_ne_bot (fun k _ => realMul_ne_bot (ha _) (hb _))
+  obtain ⟨a', rfl⟩ := WithBot.ne_bot_iff_exists.mp ha
+  obtain ⟨b', rfl⟩ := WithBot.ne_bot_iff_exists.mp hb
+  exact WithBot.coe_ne_bot
+
+theorem load_real_maskOther_finite {sh : TileShape}
+    (ptr : Op .ptr sh) (mk : Op .bool sh) (other : Op .real sh) (pad : PaddingOption)
+    (s : BlockState) (pv : Tile .ptr sh) (mv : Tile .bool sh) (ov : Tile .real sh) (v : Tile .real sh)
+    (hp : evalOp ptr s = some pv) (hm : evalOp mk s = some mv) (ho : evalOp other s = some ov)
+    (hov : FiniteTile ov)
+    (h : evalOp (.load .real (.ptr ptr) (.maskOther mk other) pad) s = some v) : FiniteTile v := by
+  simp only [evalOp, hp, hm, ho, bind, Option.bind_some, ite_true, Option.some.injEq] at h
+  subst h
+  intro i
+  show (if mv.data i then _ else _) ≠ ⊥
+  split
+  · exact readMemValue_real_ne_bot _ _ _
+  · exact hov i
+
+theorem const_zero_broadcast_finite {sh : TileShape} (s : BlockState) :
+    ∃ ov : Tile .real sh, evalOp ((Op.const 0).broadcast sh) s = some ov ∧ FiniteTile ov :=
+  ⟨⟨fun _ => ((0 : ℝ) : WithBot ℝ)⟩, by simp [evalOp_broadcast_l]; rfl,
+    fun _ => WithBot.coe_ne_bot⟩
+
+end AtomicSplitK
+
+namespace AtomicSplitK
+
+theorem evalOp_add_dot_castReal_finite {M K N : Nat}
+    {acc : Op .real [M, N]} {a : Op .real [M, K]} {b : Op .real [K, N]} {s : BlockState}
+    {vAcc : Tile .real [M, N]} {va : Tile .real [M, K]} {vb : Tile .real [K, N]}
+    (h1 : evalOp acc s = some vAcc) (h2 : evalOp a s = some va) (h3 : evalOp b s = some vb)
+    (hAcc : FiniteTile vAcc) (ha : FiniteTile va) (hb : FiniteTile vb) :
+    ∃ v, evalOp (Op.add NumericDType.real Broadcast.nil.consSame.consSame acc
+      (a.dot (batch := []) (Op.castFloat .real .real b))) s = some v ∧ FiniteTile v := by
+  have hb' : evalOp (Op.castFloat .real .real b) s =
+      some ⟨fun i => FloatDType.cast .real .real (vb.data i)⟩ := by
+    rw [evalOp_castFloat_real_real, h3]; rfl
+  have hDot : evalOp (a.dot (batch := []) (Op.castFloat .real .real b)) s =
+      some (Tile.dot [] va ⟨fun i => FloatDType.cast .real .real (vb.data i)⟩) := by
+    rw [evalOp_dot_2d, h2]; dsimp only [Option.bind]
+    erw [hb']; rfl
+  rw [evalOp_add_l, h1]; dsimp only [Option.bind]
+  erw [hDot]
+  exact ⟨_, rfl, fun i => realAdd_ne_bot (hAcc _) (dot_finite ha (fun j => hb j) _)⟩
+
+/-- The `k`-th loop step of split `sp` reads inner index `sp * BK + ik + k * BK * S`, which lies in
+K-slice `sp` (its block index is `sp` modulo `S`). -/
+theorem slice_mod {BK S sp ik k : Nat} (hBK : 0 < BK) (hik : ik < BK) (hsp : sp < S) :
+    ((sp * BK + ik + k * BK * S) / BK) % S = sp := by
+  have h : sp * BK + ik + k * BK * S = ik + BK * (sp + k * S) := by ring
+  rw [h, Nat.add_mul_div_left _ _ hBK, Nat.div_eq_of_lt hik, Nat.zero_add,
+    Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hsp]
+
+end AtomicSplitK
+
+/-! ### Row 9 with `SPLIT_K = S ≥ 2`: the `tl.atomic_add` path of `int4_matmul` -/
+
+namespace Row9Int4MatmulSplitK
+
+open VeriTile.Bench.Repairs.Int4Matmul.KernelSource
+open AtomicSplitK
+
+/-- Output tile of program `(pid, sp)` on grid `[cdiv M BM * cdiv N BN, S]`: the masked
+`[BM, BN]` tile `(pm, pn)` of `pid`. All `S` split programs of one `pid` share it. -/
+def ownS (c_ptr : RegionName) (M N scm scn BM BN GM S : Nat)
+    (idx : GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩) : WriteFootprint :=
+  let pm := swizzleM1 (cdiv M BM) (cdiv N BN) GM (idx.toPids 0)
+  let pn := swizzleN (cdiv M BM) (cdiv N BN) GM (idx.toPids 0)
+  fun a =>
+    a.1 = c_ptr ∧
+    ∃ im : Fin BM, ∃ jn : Fin BN,
+      pm * BM + im.val < M ∧ pn * BN + jn.val < N ∧
+      a.2 = (pm * BM + im.val) * scm + (pn * BN + jn.val) * scn
+
+/-- Read domain of program `(pid, sp)`: tile `(pm, pn)` of A, B, scales and zeros, restricted to
+the inner indices `kc < K` of K-slice `sp` (`(kc / BK) % S = sp`). Distinct splits of one tile read
+disjoint K-slices. -/
+def readDomS (a_ptr b_ptr bs_ptr bzp_ptr : RegionName)
+    (M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S : Nat)
+    (idx : GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩) : WriteFootprint :=
+  let pm := swizzleM1 (cdiv M BM) (cdiv N BN) GM (idx.toPids 0)
+  let pn := swizzleN (cdiv M BM) (cdiv N BN) GM (idx.toPids 0)
+  let sp := idx.toPids 1
+  fun a =>
+    ((a.1 = a_ptr ∧
+        ∃ im : Fin BM, ∃ kc : Nat, kc < K ∧ (kc / BK) % S = sp ∧
+          a.2 = ((pm * BM + im.val) % M) * sam + kc * sak) ∨
+     (a.1 = b_ptr ∧
+        ∃ jn : Fin BN, ∃ kc : Nat, kc < K ∧ (kc / BK) % S = sp ∧
+          a.2 = (kc / 8) * sbk + ((pn * BN + jn.val) % N) * sbn)) ∨
+    ((a.1 = bs_ptr ∧
+        ∃ jn : Fin BN, ∃ kc : Nat, kc < K ∧ (kc / BK) % S = sp ∧
+          a.2 = (kc / gs) * sbsk + ((pn * BN + jn.val) % N) * sbsn) ∨
+     (a.1 = bzp_ptr ∧
+        ∃ jn : Fin BN, ∃ kc : Nat, kc < K ∧ (kc / BK) % S = sp ∧
+          a.2 = (kc / gs) * sbzpk + (((pn * BN + jn.val) % N) / 8) * sbzpn))
+
+/-- Per-program contract of the quoted `int4_matmul` source kernel for `SPLIT_K = S ≥ 2`.
+Program `(pid, sp)` runs to completion and its only effect on memory is one `.real` atomic add of
+a finite contribution `w o` to each cell of its masked output tile `ownS idx`. The contribution
+depends only on memory inside `readDomS idx` (A, B, scale and zero-point cells of K-slice `sp`);
+every cell outside the tile is unchanged. No floating-point value is claimed for `w`. -/
+theorem int4_matmul_splitK_program (a_ptr b_ptr c_ptr bs_ptr bzp_ptr : RegionName)
+    (M N K sam sak sbk sbn scm scn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S : Nat)
+    (hM : 0 < M) (hN : 0 < N) (hBM : 0 < BM) (hBN : 0 < BN) (hBK : 0 < BK)
+    (hGM : 0 < GM) (hgs : 0 < gs) (hBK8 : 8 ∣ BK) (hS : 2 ≤ S)
+    (hStrides : Valid2DStrides M N scm scn) (st : BlockState)
+    (idx : GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩) :
+    ∃ w : Nat → WithBot ℝ, (∀ o, w o ≠ ⊥) ∧
+      ∀ m : RegionName → Nat → MemCell,
+        (∀ r o, readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn
+          gs BM BN BK GM S idx (r, o) → m r o = st.mem r o) →
+        ∃ F, exec (sourceKernel a_ptr b_ptr c_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn scm scn
+            sbsk sbsn sbzpk sbzpn gs BM BN BK GM S).toAlgKernel
+            { st.withGridIndex idx with mem := m } = some F ∧
+          F.mem = atomicUpdate (ownS c_ptr M N scm scn BM BN GM S idx) w m := by
+    have hLayout : Layout2DInjective M N scm scn := hStrides.toLayout
+    have hNN : 0 < cdiv N BN := cdiv_pos hN hBN
+    have hNM : 0 < cdiv M BM := cdiv_pos hM hBM
+    obtain ⟨qK, hqK⟩ := hBK8
+    have hStepB : (BK * S * sbk) / 8 = qK * S * sbk := by
+      rw [hqK, show 8 * qK * S * sbk = 8 * (qK * S * sbk) by ring]
+      exact Nat.mul_div_right (qK * S * sbk) (by omega)
+    set st0 := st.withGridIndex idx
+    set pid := idx.toPids 0
+    have hpidLt : pid < cdiv M BM * cdiv N BN := grid2_pid0_lt idx
+    set sp := idx.toPids 1
+    have hspLt : sp < S := grid2_pid1_lt idx
+    have hst0_p0 : st0.pids 0 = pid :=
+      BlockState.withGridIndex_pids_in_rank st idx ⟨0, Nat.zero_lt_succ 1⟩
+    have hst0_p1 : st0.pids 1 = sp := by
+      have h1 := BlockState.withGridIndex_pids_in_rank st idx ⟨1, Nat.lt_succ_self 1⟩
+      have h2 : (idx ⟨1, Nat.lt_succ_self 1⟩).val = idx.toPids 1 := by
+        simp [GridIndex.toPids]
+      exact h1.trans h2
+    let nM := cdiv M BM
+    let nN := cdiv N BN
+    let nK := cdiv K BK
+    let nKS := cdiv K (BK * S)
+    let npg := GM * nN
+    let gid := pid / npg
+    let fpm := gid * GM
+    let gsm := min (nM - fpm) GM
+    let pm := swizzleM1 nM nN GM pid
+    let pn := swizzleN nM nN GM pid
+    obtain ⟨hnpgPos, hfpmLt, hgsmPos, _⟩ := swizzle_group_bounds hNN hGM hpidLt
+    have hfpmLe : fpm ≤ nM := Nat.le_of_lt hfpmLt
+    let ck := sourceKernel a_ptr b_ptr c_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn scm scn
+      sbsk sbsn sbzpk sbzpn gs BM BN BK GM S
+    unfold exec sourceKernel
+    simp only [ComputeKernel.toAlgKernel, ComputeKernel.toAlgorithm?,
+      ComputeStmt.listToAlgorithm?, ComputeStmt.toAlgorithm?, ComputeExpr.toAlgorithm?,
+      ComputeOp.toAlgorithm?, ComputeDType.eraseDType, Except.bind, bind]
+    -- 1: pid
+    let s1 := st0.setReg "pid" .nat [] (Tile.scalar pid)
+    have ⟨hS1, hS1'⟩ := stepStmt_assign_forall "pid" (Op.programId 0) st0 (Tile.scalar pid)
+      (by simp [hst0_p0]) (by simp [Op.SafeAt])
+    -- 2: pid_sp_k
+    let s2 := s1.setReg "pid_sp_k" .nat [] (Tile.scalar sp)
+    have ⟨hS2, hS2'⟩ := stepStmt_assign_forall "pid_sp_k" (Op.programId 1) s1 (Tile.scalar sp)
+      (by simp [s1, BlockState.setReg, hst0_p1]) (by simp [Op.SafeAt])
+    -- 3: num_pid_m
+    let s3 := s2.setReg "num_pid_m" .nat [] (Tile.scalar nM)
+    have ⟨hS3, hS3'⟩ := stepStmt_assign_forall "num_pid_m" (Op.div NumericDType.nat Broadcast.nil (Op.sub NumericDType.nat Broadcast.nil (Op.add NumericDType.nat Broadcast.nil (Op.constNat M) (Op.constNat BM)) (Op.constNat 1)) (Op.constNat BM)) s2 (Tile.scalar nM) (by
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.sub, NumericDType.div, Tile.scalar, nM, cdiv])
+      (by simp [Op.SafeAt])
+    -- 4: num_pid_n
+    let s4 := s3.setReg "num_pid_n" .nat [] (Tile.scalar nN)
+    have ⟨hS4, hS4'⟩ := stepStmt_assign_forall "num_pid_n" (Op.div NumericDType.nat Broadcast.nil (Op.sub NumericDType.nat Broadcast.nil (Op.add NumericDType.nat Broadcast.nil (Op.constNat N) (Op.constNat BN)) (Op.constNat 1)) (Op.constNat BN)) s3 (Tile.scalar nN) (by
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.sub, NumericDType.div, Tile.scalar, nN, cdiv])
+      (by simp [Op.SafeAt])
+    -- 5: num_pid_k
+    let s5 := s4.setReg "num_pid_k" .nat [] (Tile.scalar nK)
+    have ⟨hS5, hS5'⟩ := stepStmt_assign_forall "num_pid_k" (Op.div NumericDType.nat Broadcast.nil (Op.sub NumericDType.nat Broadcast.nil (Op.add NumericDType.nat Broadcast.nil (Op.constNat K) (Op.constNat BK)) (Op.constNat 1)) (Op.constNat BK)) s4 (Tile.scalar nK) (by
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.sub, NumericDType.div, Tile.scalar, nK, cdiv])
+      (by simp [Op.SafeAt])
+    -- 6: num_pid_in_group
+    let s6 := s5.setReg "num_pid_in_group" .nat [] (Tile.scalar npg)
+    have ⟨hS6, hS6'⟩ := stepStmt_assign_forall "num_pid_in_group" (Op.mul NumericDType.nat Broadcast.nil (Op.constNat GM) (Op.ref TileDType.nat [] "num_pid_n")) s5 (Tile.scalar npg) (by
+      simp [-Tile.scalar_eta, s5, s4, BlockState.setReg, Tile.bop, NumericDType.mul, Tile.scalar, npg, nN])
+      (by simp [Op.SafeAt])
+    -- 7: group_id
+    let s7 := s6.setReg "group_id" .nat [] (Tile.scalar gid)
+    have ⟨hS7, hS7'⟩ := stepStmt_assign_forall "group_id" (Op.floorDiv IntegralDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid") ((Op.ne ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_in_group") (Op.constNat 0)).natRequire (Op.ref TileDType.nat [] "num_pid_in_group"))) s6 (Tile.scalar gid) (by
+      have hpid6 : evalOp (Op.ref .nat [] "pid") s6 = some (Tile.scalar pid) := by
+        simp [evalOp_ref, s6, s5, s4, s3, s2, s1, BlockState.setReg]
+      have hnpg6 := evalOp_natRequire_ne_zero (Op.ref .nat [] "num_pid_in_group") s6 npg
+        (by simp [evalOp_ref, s6, BlockState.setReg]) hnpgPos
+      simp only [evalOp_floorDiv_l, hpid6, hnpg6, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro i; cases i; rfl) (by simp [Op.SafeAt])
+    -- 8: first_pid_m
+    let s8 := s7.setReg "first_pid_m" .nat [] (Tile.scalar fpm)
+    have ⟨hS8, hS8'⟩ := stepStmt_assign_forall "first_pid_m" (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "group_id") (Op.constNat GM)) s7 (Tile.scalar fpm) (by
+      simp [-Tile.scalar_eta, s7, BlockState.setReg, Tile.bop, NumericDType.mul, Tile.scalar, fpm, gid])
+      (by simp [Op.SafeAt])
+    -- 9: group_size_m
+    let s9 := s8.setReg "group_size_m" .nat [] (Tile.scalar gsm)
+    have ⟨hS9, hS9'⟩ := stepStmt_assign_forall "group_size_m" ((Op.lt ComparableDType.nat Broadcast.nil ((Op.ge ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_m") (Op.ref TileDType.nat [] "first_pid_m")).natRequire (Op.sub NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_m") (Op.ref TileDType.nat [] "first_pid_m"))) (Op.constNat GM)).where ((Op.ge ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_m") (Op.ref TileDType.nat [] "first_pid_m")).natRequire (Op.sub NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_m") (Op.ref TileDType.nat [] "first_pid_m"))) (Op.constNat GM)) s8 (Tile.scalar gsm) (by
+      have hSub := evalOp_natRequire_ge (Op.ref .nat [] "num_pid_m") (Op.ref .nat [] "first_pid_m")
+        s8 nM fpm
+        (by simp [evalOp_ref, s8, s7, s6, s5, s4, s3, BlockState.setReg])
+        (by simp [evalOp_ref, s8, BlockState.setReg]) hfpmLe
+      simp only [evalOp_where_l, evalOp_lt_l, hSub, evalOp_constNat, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro i; cases i
+      simp only [Tile.select, Tile.cop, ComparableDType.lt, Tile.scalar, gsm,
+        Broadcast.leftIndex, Broadcast.rightIndex, Nat.min_def]
+      by_cases hlt : nM - fpm < GM
+      · simp [hlt, Nat.le_of_lt hlt]
+      · by_cases heq : nM - fpm = GM
+        · simp [heq]
+        · simp [hlt, show ¬ (nM - fpm ≤ GM) by omega]) (by simp [Op.SafeAt])
+    -- 10: pid_m
+    let s10 := s9.setReg "pid_m" .nat [] (Tile.scalar pm)
+    have ⟨hS10, hS10'⟩ := stepStmt_assign_forall "pid_m" (Op.add NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "first_pid_m") (Op.mod IntegralDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid") ((Op.ne ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "group_size_m") (Op.constNat 0)).natRequire (Op.ref TileDType.nat [] "group_size_m")))) s9 (Tile.scalar pm) (by
+      have hfpm9 : evalOp (Op.ref .nat [] "first_pid_m") s9 = some (Tile.scalar fpm) := by
+        simp [evalOp_ref, s9, s8, BlockState.setReg]
+      have hpid9 : evalOp (Op.ref .nat [] "pid") s9 = some (Tile.scalar pid) := by
+        simp [evalOp_ref, s9, s8, s7, s6, s5, s4, s3, s2, s1, BlockState.setReg]
+      have hgsm9 := evalOp_natRequire_ne_zero (Op.ref .nat [] "group_size_m") s9 gsm
+        (by simp [evalOp_ref, s9, BlockState.setReg]) hgsmPos
+      simp only [evalOp_add_l, evalOp_mod_l, hfpm9, hpid9, hgsm9, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro i; cases i; rfl) (by simp [Op.SafeAt])
+    -- 11: pid_n
+    let s11 := s10.setReg "pid_n" .nat [] (Tile.scalar pn)
+    have ⟨hS11, hS11'⟩ := stepStmt_assign_forall "pid_n" (Op.floorDiv IntegralDType.nat Broadcast.nil (Op.mod IntegralDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid") ((Op.ne ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "num_pid_in_group") (Op.constNat 0)).natRequire (Op.ref TileDType.nat [] "num_pid_in_group"))) ((Op.ne ComparableDType.nat Broadcast.nil (Op.ref TileDType.nat [] "group_size_m") (Op.constNat 0)).natRequire (Op.ref TileDType.nat [] "group_size_m"))) s10 (Tile.scalar pn) (by
+      have hpid10 : evalOp (Op.ref .nat [] "pid") s10 = some (Tile.scalar pid) := by
+        simp [evalOp_ref, s10, s9, s8, s7, s6, s5, s4, s3, s2, s1, BlockState.setReg]
+      have hnpg10 := evalOp_natRequire_ne_zero (Op.ref .nat [] "num_pid_in_group") s10 npg
+        (by simp [evalOp_ref, s10, s9, s8, s7, s6, BlockState.setReg]) hnpgPos
+      have hgsm10 := evalOp_natRequire_ne_zero (Op.ref .nat [] "group_size_m") s10 gsm
+        (by simp [evalOp_ref, s10, s9, BlockState.setReg]) hgsmPos
+      simp only [evalOp_floorDiv_l, evalOp_mod_l, hpid10, hnpg10, hgsm10, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro i; cases i; rfl) (by simp [Op.SafeAt])
+    -- 12: offs_am
+    let vOAM : Tile .nat [BM] := ⟨fun ⟨im, _⟩ => (pm * BM + im.val) % M⟩
+    let s12 := s11.setReg "offs_am" .nat [BM] vOAM
+    have ⟨hS12, hS12'⟩ := stepStmt_assign_forall "offs_am" (Op.mod IntegralDType.nat Broadcast.scalarR (Op.add NumericDType.nat Broadcast.scalarL (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid_m") (Op.constNat BM)) (Op.arange BM)) ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat M) (Op.constNat 0)).natRequire (Op.constNat M))) s11 vOAM (by
+      have hpm11 : evalOp (Op.ref .nat [] "pid_m") s11 = some (Tile.scalar pm) := by
+        simp [evalOp_ref, s11, s10, BlockState.setReg]
+      have hReqM := evalOp_natRequire_ne_zero (Op.constNat M) s11 M (evalOp_constNat _ _) hM
+      simp only [evalOp_mod_l, evalOp_add_l, evalOp_mul_l, hpm11, hReqM, evalOp_constNat,
+        evalOp_arange, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨im, u⟩; cases u; rfl) (by simp [Op.SafeAt])
+    -- 13: offs_bn
+    let vOBN : Tile .nat [BN] := ⟨fun ⟨jn, _⟩ => (pn * BN + jn.val) % N⟩
+    let s13 := s12.setReg "offs_bn" .nat [BN] vOBN
+    have ⟨hS13, hS13'⟩ := stepStmt_assign_forall "offs_bn" (Op.mod IntegralDType.nat Broadcast.scalarR (Op.add NumericDType.nat Broadcast.scalarL (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid_n") (Op.constNat BN)) (Op.arange BN)) ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat N) (Op.constNat 0)).natRequire (Op.constNat N))) s12 vOBN (by
+      have hpn12 : evalOp (Op.ref .nat [] "pid_n") s12 = some (Tile.scalar pn) := by
+        simp [evalOp_ref, s12, s11, BlockState.setReg]
+      have hReqN := evalOp_natRequire_ne_zero (Op.constNat N) s12 N (evalOp_constNat _ _) hN
+      simp only [evalOp_mod_l, evalOp_add_l, evalOp_mul_l, hpn12, hReqN, evalOp_constNat,
+        evalOp_arange, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨jn, u⟩; cases u; rfl) (by simp [Op.SafeAt])
+    -- 14: offs_k
+    let vOK : Tile .nat [BK] := ⟨fun ⟨ik, _⟩ => sp * BK + ik.val⟩
+    let s14 := s13.setReg "offs_k" .nat [BK] vOK
+    have ⟨hS14, hS14'⟩ := stepStmt_assign_forall "offs_k" (Op.add NumericDType.nat Broadcast.scalarL (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid_sp_k") (Op.constNat BK)) (Op.arange BK)) s13 vOK (by
+      have hsp13 : evalOp (Op.ref .nat [] "pid_sp_k") s13 = some (Tile.scalar sp) := by
+        simp [evalOp_ref, s13, s12, s11, s10, s9, s8, s7, s6, s5, s4, s3, s2, BlockState.setReg]
+      simp only [evalOp_add_l, evalOp_mul_l, hsp13, evalOp_constNat, evalOp_arange, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨ik, u⟩; cases u
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.mul, Tile.scalar, vOK,
+        Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+    -- 15: a_ptrs
+    let mkAP (k : Nat) : Tile .ptr [BM, BK] :=
+      ⟨fun ⟨im, ⟨ik, _⟩⟩ => (a_ptr, ((pm * BM + im.val) % M) * sam + (sp * BK + ik.val + k * BK * S) * sak)⟩
+    let s15 := s14.setReg "a_ptrs" .ptr [BM, BK] (mkAP 0)
+    have ⟨hS15, hS15'⟩ := stepStmt_assign_forall "a_ptrs" (Op.ptrAdd Broadcast.scalarL (Op.ptrBase a_ptr) (Op.add NumericDType.nat Broadcast.nil.consL.consR (Op.mul NumericDType.nat Broadcast.scalarR (Op.expandDim (shape := [BM]) 1 (Op.ref TileDType.nat [BM] "offs_am")) (Op.constNat sam)) (Op.mul NumericDType.nat Broadcast.scalarR (Op.expandDim (shape := [BK]) 0 (Op.ref TileDType.nat [BK] "offs_k")) (Op.constNat sak)))) s14 (mkAP 0) (by
+      have hOAM14 : evalOp (Op.ref .nat [BM] "offs_am") s14 = some vOAM := by
+        simp [evalOp_ref, s14, s13, s12, BlockState.setReg]
+      have hOK14 : evalOp (Op.ref .nat [BK] "offs_k") s14 = some vOK := by
+        simp [evalOp_ref, s14, BlockState.setReg]
+      simp only [evalOp_ptrAdd_l, evalOp_ptrBase_l, evalOp_add_l, evalOp_mul_l,
+        evalOp_expandDim_1, evalOp_expandDim_0, hOAM14, hOK14, evalOp_constNat, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨im, ⟨ik, u⟩⟩; cases u
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.mul, Tile.scalar, vOAM, vOK, mkAP,
+        Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+    -- 16: b_ptrs
+    let mkBP (k : Nat) : Tile .ptr [BK, BN] :=
+      ⟨fun ⟨ik, ⟨jn, _⟩⟩ => (b_ptr, ((sp * BK + ik.val + k * BK * S) / 8) * sbk + ((pn * BN + jn.val) % N) * sbn)⟩
+    let s16 := s15.setReg "b_ptrs" .ptr [BK, BN] (mkBP 0)
+    have ⟨hS16, hS16'⟩ := stepStmt_assign_forall "b_ptrs" (Op.ptrAdd Broadcast.scalarL (Op.ptrBase b_ptr) (Op.add NumericDType.nat Broadcast.nil.consL.consR (Op.mul NumericDType.nat Broadcast.scalarR (Op.tritonDiv IntegralDType.nat Broadcast.scalarR (Op.expandDim (shape := [BK]) 1 (Op.ref TileDType.nat [BK] "offs_k")) (Op.constNat 8)) (Op.constNat sbk)) (Op.mul NumericDType.nat Broadcast.scalarR (Op.expandDim (shape := [BN]) 0 (Op.ref TileDType.nat [BN] "offs_bn")) (Op.constNat sbn)))) s15 (mkBP 0) (by
+      have hOK15 : evalOp (Op.ref .nat [BK] "offs_k") s15 = some vOK := by
+        simp [evalOp_ref, s15, s14, BlockState.setReg]
+      have hOBN15 : evalOp (Op.ref .nat [BN] "offs_bn") s15 = some vOBN := by
+        simp [evalOp_ref, s15, s14, s13, BlockState.setReg]
+      simp only [evalOp_ptrAdd_l, evalOp_ptrBase_l, evalOp_add_l, evalOp_mul_l,
+        evalOp_floorDiv_l, evalOp_expandDim_1, evalOp_expandDim_0, hOK15, hOBN15,
+        evalOp_constNat, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.mul, IntegralDType.floorDiv, Tile.scalar,
+        vOK, vOBN, mkBP, Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+    -- 17: accumulator
+    let vAcc0 : Tile .real [BM, BN] := ⟨fun _ => (0 : ℝ)⟩
+    let s17 := s16.setReg "accumulator" .real [BM, BN] vAcc0
+    have ⟨hS17, hS17'⟩ := stepStmt_assign_forall "accumulator" (Op.full [BM, BN] (Op.const 0)) s16
+      vAcc0 (by simp; rfl) (by simp [Op.SafeAt])
+    -- 18: K-loop
+    let loopBody : List Stmt :=
+      [Stmt.assign .ptr [BK, BN] "bs_ptrs"
+         (Op.ptrAdd Broadcast.scalarL (Op.ptrBase bs_ptr)
+           (Op.add NumericDType.nat Broadcast.nil.consL.consR
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.add NumericDType.nat Broadcast.scalarR
+                   (Op.expandDim 1 (Op.ref .nat [BK] "offs_k"))
+                   (Op.mul NumericDType.nat Broadcast.nil
+                     (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+                     (Op.constNat S)))
+                 ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat gs) (Op.constNat 0)).natRequire
+                   (Op.constNat gs)))
+               (Op.constNat sbsk))
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat sbsn)))),
+       Stmt.assign .ptr [BK, BN] "bzp_ptrs"
+         (Op.ptrAdd Broadcast.scalarL (Op.ptrBase bzp_ptr)
+           (Op.add NumericDType.nat Broadcast.nil.consL.consR
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.add NumericDType.nat Broadcast.scalarR
+                   (Op.expandDim 1 (Op.ref .nat [BK] "offs_k"))
+                   (Op.mul NumericDType.nat Broadcast.nil
+                     (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+                     (Op.constNat S)))
+                 ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat gs) (Op.constNat 0)).natRequire
+                   (Op.constNat gs)))
+               (Op.constNat sbzpk))
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat 8))
+               (Op.constNat sbzpn)))),
+       Stmt.assign .nat [BK, 1] "b_shift_bits"
+         (Op.mul NumericDType.nat Broadcast.scalarR
+           (Op.tritonMod IntegralDType.nat Broadcast.scalarR
+             (Op.expandDim 1 (Op.ref .nat [BK] "offs_k")) (Op.constNat 8))
+           (Op.constNat 4)),
+       Stmt.assign .nat [1, BN] "bzp_shift_bits"
+         (Op.mul NumericDType.nat Broadcast.scalarR
+           (Op.tritonMod IntegralDType.nat Broadcast.scalarR
+             (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat 8))
+           (Op.constNat 4)),
+       Stmt.assign .bool [BK] "k_mask"
+         (Op.lt ComparableDType.nat Broadcast.scalarR
+           (Op.add NumericDType.nat Broadcast.scalarR (Op.ref .nat [BK] "offs_k")
+             (Op.mul NumericDType.nat Broadcast.nil
+               (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+               (Op.constNat S)))
+           (Op.constNat K)),
+       Stmt.assign .real [BM, BK] "a"
+         (Op.load .real (MemAccess.ptr (Op.ref .ptr [BM, BK] "a_ptrs"))
+           (MaskOpt.maskOther
+             (Op.remap [BM, BK] Broadcast.nil.consSame.consL.leftIndex
+               (Op.expandDim 0 (Op.ref .bool [BK] "k_mask")))
+             ((Op.const 0).broadcast [BM, BK]))),
+       Stmt.assign .int [BK, BN] "b"
+         (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "b_ptrs"))
+           (MaskOpt.maskOther
+             (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+               (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+             ((Op.constInt 0).broadcast [BK, BN]))),
+       Stmt.assign .real [BK, BN] "bs"
+         (Op.load .real (MemAccess.ptr (Op.ref .ptr [BK, BN] "bs_ptrs"))
+           (MaskOpt.maskOther
+             (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+               (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+             ((Op.const 0).broadcast [BK, BN]))),
+       Stmt.assign .int [BK, BN] "bzp"
+         (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "bzp_ptrs"))
+           (MaskOpt.maskOther
+             (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+               (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+             ((Op.constInt 0).broadcast [BK, BN]))),
+       Stmt.assign .int [BK, BN] "int_b"
+         (Op.unsignedToInt 32
+           (Op.bitAnd Broadcast.scalarR
+             (Op.intToUnsigned 32
+               (Op.intShiftRight Broadcast.nil.consR.consSame (Op.ref .int [BK, BN] "b")
+                 ((Op.lt ComparableDType.nat Broadcast.scalarR (Op.ref .nat [BK, 1] "b_shift_bits")
+                   (Op.constNat 32)).natRequire (Op.ref .nat [BK, 1] "b_shift_bits"))))
+             (Op.intToUnsigned 32 (Op.constInt 15)))),
+       Stmt.assign .int [BK, BN] "int_bzp"
+         (Op.unsignedToInt 32
+           (Op.bitAnd Broadcast.scalarR
+             (Op.intToUnsigned 32
+               (Op.intShiftRight Broadcast.nil.consSame.consR (Op.ref .int [BK, BN] "bzp")
+                 ((Op.lt ComparableDType.nat Broadcast.scalarR (Op.ref .nat [1, BN] "bzp_shift_bits")
+                   (Op.constNat 32)).natRequire (Op.ref .nat [1, BN] "bzp_shift_bits"))))
+             (Op.intToUnsigned 32 (Op.constInt 15)))),
+       Stmt.assign .real [BK, BN] "b"
+         (Op.castFloat .real .real
+           (Op.mul NumericDType.real Broadcast.nil.consSame.consSame
+             (Op.sub NumericDType.int Broadcast.nil.consSame.consSame
+               (Op.ref .int [BK, BN] "int_b") (Op.ref .int [BK, BN] "int_bzp")).intToReal
+             (Op.ref .real [BK, BN] "bs"))),
+       Stmt.assign .real [BM, BN] "accumulator"
+         (Op.add NumericDType.real Broadcast.nil.consSame.consSame (Op.ref .real [BM, BN] "accumulator")
+           ((Op.ref .real [BM, BK] "a").dot (batch := [])
+             (Op.castFloat .real .real (Op.ref .real [BK, BN] "b")))),
+       Stmt.assign .ptr [BM, BK] "a_ptrs"
+         (Op.ptrAdd Broadcast.scalarR (Op.ref .ptr [BM, BK] "a_ptrs")
+           (Op.mul NumericDType.nat Broadcast.nil
+             (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)) (Op.constNat sak))),
+       Stmt.assign .ptr [BK, BN] "b_ptrs"
+         (Op.ptrAdd Broadcast.scalarR (Op.ref .ptr [BK, BN] "b_ptrs")
+           (Op.tritonDiv IntegralDType.nat Broadcast.nil
+             (Op.mul NumericDType.nat Broadcast.nil
+               (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)) (Op.constNat sbk))
+             (Op.constNat 8)))]
+    let Inv (k : Nat) (stx : BlockState) : Prop :=
+      stx.regs .nat [] "pid_m" = some (Tile.scalar pm) ∧
+      stx.regs .nat [] "pid_n" = some (Tile.scalar pn) ∧
+      stx.regs .nat [BN] "offs_bn" = some vOBN ∧
+      stx.regs .nat [BK] "offs_k" = some vOK ∧
+      stx.regs .ptr [BM, BK] "a_ptrs" = some (mkAP k) ∧
+      stx.regs .ptr [BK, BN] "b_ptrs" = some (mkBP k) ∧
+      (∃ vAcc, stx.regs .real [BM, BN] "accumulator" = some vAcc ∧ FiniteTile vAcc)
+    have hInv0 : Inv 0 s17 := by
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ⟨vAcc0, ?_, fun _ => WithBot.coe_ne_bot⟩⟩ <;>
+        simp [s17, s16, s15, s14, s13, s12, s11, s10, BlockState.setReg]
+    have hLoopStep : ∀ (k : Nat) (stx : BlockState), k < nKS → Inv k stx →
+        ∃ stx', stepStmts loopBody (stx.setReg "k" .nat [] (Tile.scalar k)) = some stx' ∧
+          stx'.mem = stx.mem ∧ Inv (k + 1) stx' ∧
+          ∀ m', (∀ r o, readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx (r, o) →
+            m' r o = stx.mem r o) →
+            stepStmts loopBody ({ stx with mem := m' }.setReg "k" .nat [] (Tile.scalar k)) =
+              some { stx' with mem := m' } := by
+      intro k stx _ hI
+      rcases hI with ⟨hpm_r, hpn_r, hOBN_r, hOK_r, hAP_r, hBP_r, ⟨vAcc, hAcc_r, hAccFin⟩⟩
+      let t0 := stx.setReg "k" .nat [] (Tile.scalar k)
+      -- b1: bs_ptrs
+      let vBSP : Tile .ptr [BK, BN] :=
+        ⟨fun ⟨ik, ⟨jn, _⟩⟩ => (bs_ptr, ((sp * BK + ik.val + k * BK * S) / gs) * sbsk + ((pn * BN + jn.val) % N) * sbsn)⟩
+      let t1 := t0.setReg "bs_ptrs" .ptr [BK, BN] vBSP
+      have hB1 := stepStmt_assign_forall "bs_ptrs" ((Op.ptrAdd Broadcast.scalarL (Op.ptrBase bs_ptr)
+           (Op.add NumericDType.nat Broadcast.nil.consL.consR
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.add NumericDType.nat Broadcast.scalarR
+                   (Op.expandDim 1 (Op.ref .nat [BK] "offs_k"))
+                   (Op.mul NumericDType.nat Broadcast.nil
+                     (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+                     (Op.constNat S)))
+                 ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat gs) (Op.constNat 0)).natRequire
+                   (Op.constNat gs)))
+               (Op.constNat sbsk))
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat sbsn))))) t0 vBSP (by
+        have hOK0 : evalOp (Op.ref .nat [BK] "offs_k") t0 = some vOK := by
+          simp [evalOp_ref, t0, BlockState.setReg, hOK_r]
+        have hOBN0 : evalOp (Op.ref .nat [BN] "offs_bn") t0 = some vOBN := by
+          simp [evalOp_ref, t0, BlockState.setReg, hOBN_r]
+        have hk0 : evalOp (Op.ref .nat [] "k") t0 = some (Tile.scalar k) := by
+          simp [evalOp_ref, t0, BlockState.setReg]
+        have hReqGs := evalOp_natRequire_ne_zero (Op.constNat gs) t0 gs (evalOp_constNat _ _) hgs
+        simp only [evalOp_ptrAdd_l, evalOp_ptrBase_l, evalOp_add_l, evalOp_mul_l,
+          evalOp_floorDiv_l, evalOp_expandDim_1, evalOp_expandDim_0, hOK0, hOBN0, hk0, hReqGs,
+          evalOp_constNat, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u
+        simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.mul, IntegralDType.floorDiv, Tile.scalar,
+          vOK, vOBN, vBSP, Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+      -- b2: bzp_ptrs
+      let vBZP : Tile .ptr [BK, BN] :=
+        ⟨fun ⟨ik, ⟨jn, _⟩⟩ => (bzp_ptr, ((sp * BK + ik.val + k * BK * S) / gs) * sbzpk + (((pn * BN + jn.val) % N) / 8) * sbzpn)⟩
+      let t2 := t1.setReg "bzp_ptrs" .ptr [BK, BN] vBZP
+      have hB2 := stepStmt_assign_forall "bzp_ptrs" ((Op.ptrAdd Broadcast.scalarL (Op.ptrBase bzp_ptr)
+           (Op.add NumericDType.nat Broadcast.nil.consL.consR
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.add NumericDType.nat Broadcast.scalarR
+                   (Op.expandDim 1 (Op.ref .nat [BK] "offs_k"))
+                   (Op.mul NumericDType.nat Broadcast.nil
+                     (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+                     (Op.constNat S)))
+                 ((Op.ne ComparableDType.nat Broadcast.nil (Op.constNat gs) (Op.constNat 0)).natRequire
+                   (Op.constNat gs)))
+               (Op.constNat sbzpk))
+             (Op.mul NumericDType.nat Broadcast.scalarR
+               (Op.tritonDiv IntegralDType.nat Broadcast.scalarR
+                 (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat 8))
+               (Op.constNat sbzpn))))) t1 vBZP (by
+        have hOK1 : evalOp (Op.ref .nat [BK] "offs_k") t1 = some vOK := by
+          simp [evalOp_ref, t1, t0, BlockState.setReg, hOK_r]
+        have hOBN1 : evalOp (Op.ref .nat [BN] "offs_bn") t1 = some vOBN := by
+          simp [evalOp_ref, t1, t0, BlockState.setReg, hOBN_r]
+        have hk1 : evalOp (Op.ref .nat [] "k") t1 = some (Tile.scalar k) := by
+          simp [evalOp_ref, t1, t0, BlockState.setReg]
+        have hReqGs := evalOp_natRequire_ne_zero (Op.constNat gs) t1 gs (evalOp_constNat _ _) hgs
+        simp only [evalOp_ptrAdd_l, evalOp_ptrBase_l, evalOp_add_l, evalOp_mul_l,
+          evalOp_floorDiv_l, evalOp_expandDim_1, evalOp_expandDim_0, hOK1, hOBN1, hk1, hReqGs,
+          evalOp_constNat, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u
+        simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.mul, IntegralDType.floorDiv, Tile.scalar,
+          vOK, vOBN, vBZP, Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+      -- b3: b_shift_bits
+      let vBSB : Tile .nat [BK, 1] := ⟨fun ⟨ik, ⟨_, _⟩⟩ => ((sp * BK + ik.val) % 8) * 4⟩
+      let t3 := t2.setReg "b_shift_bits" .nat [BK, 1] vBSB
+      have hB3 := stepStmt_assign_forall "b_shift_bits" ((Op.mul NumericDType.nat Broadcast.scalarR
+           (Op.tritonMod IntegralDType.nat Broadcast.scalarR
+             (Op.expandDim 1 (Op.ref .nat [BK] "offs_k")) (Op.constNat 8))
+           (Op.constNat 4))) t2 vBSB (by
+        have hOK2 : evalOp (Op.ref .nat [BK] "offs_k") t2 = some vOK := by
+          simp [evalOp_ref, t2, t1, t0, BlockState.setReg, hOK_r]
+        have hExp : evalOp (Op.expandDim (shape := [BK]) 1 (Op.ref .nat [BK] "offs_k")) t2 =
+            some (Tile.expandDim 1 vOK) := by
+          rw [evalOp_expandDim, hOK2]; rfl
+        simp only [Op.tritonMod, evalOp_mul_l, evalOp_mod_l, evalOp_constNat]
+        erw [hExp]
+        simp only [Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨j0, u⟩⟩; cases u; rfl)
+        (by rw [Op.SafeAt]; refine ⟨?_, by rw [Op.SafeAt]; trivial⟩; rw [Op.SafeAt]
+            exact ⟨by erw [safeAt_expandDim_gen, Op.SafeAt]; trivial, by rw [Op.SafeAt]; trivial⟩)
+      -- b4: bzp_shift_bits
+      let vBZPSB : Tile .nat [1, BN] := ⟨fun ⟨_, ⟨jn, _⟩⟩ => (((pn * BN + jn.val) % N) % 8) * 4⟩
+      let t4 := t3.setReg "bzp_shift_bits" .nat [1, BN] vBZPSB
+      have hB4 := stepStmt_assign_forall "bzp_shift_bits" ((Op.mul NumericDType.nat Broadcast.scalarR
+           (Op.tritonMod IntegralDType.nat Broadcast.scalarR
+             (Op.expandDim 0 (Op.ref .nat [BN] "offs_bn")) (Op.constNat 8))
+           (Op.constNat 4))) t3 vBZPSB (by
+        have hOBN3 : evalOp (Op.ref .nat [BN] "offs_bn") t3 = some vOBN := by
+          simp [evalOp_ref, t3, t2, t1, t0, BlockState.setReg, hOBN_r]
+        simp [Op.tritonMod, evalOp_mod_l, evalOp_expandDim_0, hOBN3, evalOp_constNat]
+        apply Tile.ext; intro ⟨i0, ⟨jn, u⟩⟩; cases u; rfl) (by simp [Op.SafeAt])
+      -- b5: k_mask
+      let vKM : Tile .bool [BK] := ⟨fun ⟨ik, _⟩ => decide (sp * BK + ik.val + k * BK * S < K)⟩
+      let t5 := t4.setReg "k_mask" .bool [BK] vKM
+      have hB5 := stepStmt_assign_forall "k_mask" ((Op.lt ComparableDType.nat Broadcast.scalarR
+           (Op.add NumericDType.nat Broadcast.scalarR (Op.ref .nat [BK] "offs_k")
+             (Op.mul NumericDType.nat Broadcast.nil
+               (Op.mul NumericDType.nat Broadcast.nil (Op.ref .nat [] "k") (Op.constNat BK))
+               (Op.constNat S)))
+           (Op.constNat K))) t4 vKM (by
+        have hOK4 : evalOp (Op.ref .nat [BK] "offs_k") t4 = some vOK := by
+          simp [evalOp_ref, t4, t3, t2, t1, t0, BlockState.setReg, hOK_r]
+        have hk4 : evalOp (Op.ref .nat [] "k") t4 = some (Tile.scalar k) := by
+          simp [evalOp_ref, t4, t3, t2, t1, t0, BlockState.setReg]
+        simp only [evalOp_lt_l, evalOp_add_l, evalOp_mul_l, hOK4, hk4, evalOp_constNat,
+          Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, u⟩; cases u
+        simp [-Tile.scalar_eta, Tile.cop, Tile.bop, ComparableDType.lt, NumericDType.add, NumericDType.mul,
+          Tile.scalar, vOK, vKM, Broadcast.leftIndex, Broadcast.rightIndex]) (by simp [Op.SafeAt])
+      -- b6: load a
+      have hAP5 : evalOp (Op.ref .ptr [BM, BK] "a_ptrs") t5 = some (mkAP k) := by
+        simp [evalOp_ref, t5, t4, t3, t2, t1, t0, BlockState.setReg, hAP_r]
+      have hKMA5 : evalOp (Op.remap [BM, BK] Broadcast.nil.consSame.consL.leftIndex
+          (Op.expandDim 0 (Op.ref .bool [BK] "k_mask"))) t5 =
+          some ⟨fun ⟨_, ⟨ik, _⟩⟩ => decide (sp * BK + ik.val + k * BK * S < K)⟩ := by
+        have hKM5 : evalOp (Op.ref .bool [BK] "k_mask") t5 = some vKM := by
+          simp [evalOp_ref, t5, BlockState.setReg]
+        simp only [evalOp_remap_l, evalOp_expandDim_0, hKM5, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨im, ⟨ik, u⟩⟩; cases u; rfl
+      obtain ⟨vA, hLoadA, hLoadAM⟩ := evalOp_load_ptr_maskOther_forall (dt := .real)
+        (Op.ref .ptr [BM, BK] "a_ptrs")
+        (Op.remap [BM, BK] Broadcast.nil.consSame.consL.leftIndex
+          (Op.expandDim 0 (Op.ref .bool [BK] "k_mask")))
+        ((Op.const 0).broadcast [BM, BK]) .zero
+        (readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx)
+        t5 (mkAP k) _ ⟨fun _ => some (0 : ℝ)⟩
+        (by simp [Op.SafeAt]) (by simp [Op.SafeAt]) (by simp [Op.SafeAt])
+        hAP5 hKMA5 (by simp [evalOp_broadcast_l])
+        (by
+          intro ⟨im, ⟨ik, u⟩⟩ hact; cases u
+          have hlt : sp * BK + ik.val + k * BK * S < K := of_decide_eq_true hact
+          exact Or.inl (Or.inl ⟨rfl, im, sp * BK + ik.val + k * BK * S, hlt, slice_mod hBK ik.isLt hspLt, rfl⟩))
+      have hAFin : FiniteTile vA := load_real_maskOther_finite _ _ _ _ t5 (mkAP k) _
+        ⟨fun _ => some (0 : ℝ)⟩ vA hAP5 hKMA5 (by simp [evalOp_broadcast_l])
+        (fun _ => WithBot.coe_ne_bot) hLoadA
+      let t6 := t5.setReg "a" .real [BM, BK] vA
+      -- b7: load b (.int)
+      have hBP6 : evalOp (Op.ref .ptr [BK, BN] "b_ptrs") t6 = some (mkBP k) := by
+        simp [evalOp_ref, t6, t5, t4, t3, t2, t1, t0, BlockState.setReg, hBP_r]
+      have hKMB6 : evalOp (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask"))) t6 =
+          some ⟨fun ⟨ik, ⟨_, _⟩⟩ => decide (sp * BK + ik.val + k * BK * S < K)⟩ := by
+        have hKM6 : evalOp (Op.ref .bool [BK] "k_mask") t6 = some vKM := by
+          simp [evalOp_ref, t6, t5, BlockState.setReg]
+        simp only [evalOp_remap_l, evalOp_expandDim_1, hKM6, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u; rfl
+      obtain ⟨vBi, hLoadB, hLoadBM⟩ := evalOp_load_ptr_maskOther_forall (dt := .int)
+        (Op.ref .ptr [BK, BN] "b_ptrs")
+        (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+        ((Op.constInt 0).broadcast [BK, BN]) .zero
+        (readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx)
+        t6 (mkBP k) _ ⟨fun _ => (0 : Int)⟩
+        (by simp [Op.SafeAt]) (by simp [Op.SafeAt]) (by simp [Op.SafeAt])
+        hBP6 hKMB6 (by simp)
+        (by
+          intro ⟨ik, ⟨jn, u⟩⟩ hact; cases u
+          have hlt : sp * BK + ik.val + k * BK * S < K := of_decide_eq_true hact
+          exact Or.inl (Or.inr ⟨rfl, jn, sp * BK + ik.val + k * BK * S, hlt, slice_mod hBK ik.isLt hspLt, rfl⟩))
+      let t7 := t6.setReg "b" .int [BK, BN] vBi
+      -- b8: load bs
+      have hBSP7 : evalOp (Op.ref .ptr [BK, BN] "bs_ptrs") t7 = some vBSP := by
+        simp [evalOp_ref, t7, t6, t5, t4, t3, t2, t1, BlockState.setReg]
+      have hKMB7 : evalOp (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask"))) t7 =
+          some ⟨fun ⟨ik, ⟨_, _⟩⟩ => decide (sp * BK + ik.val + k * BK * S < K)⟩ := by
+        have hKM7 : evalOp (Op.ref .bool [BK] "k_mask") t7 = some vKM := by
+          simp [evalOp_ref, t7, t6, t5, BlockState.setReg]
+        simp only [evalOp_remap_l, evalOp_expandDim_1, hKM7, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u; rfl
+      obtain ⟨vBs, hLoadBs, hLoadBsM⟩ := evalOp_load_ptr_maskOther_forall (dt := .real)
+        (Op.ref .ptr [BK, BN] "bs_ptrs")
+        (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+        ((Op.const 0).broadcast [BK, BN]) .zero
+        (readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx)
+        t7 vBSP _ ⟨fun _ => some (0 : ℝ)⟩
+        (by simp [Op.SafeAt]) (by simp [Op.SafeAt]) (by simp [Op.SafeAt])
+        hBSP7 hKMB7 (by simp [evalOp_broadcast_l])
+        (by
+          intro ⟨ik, ⟨jn, u⟩⟩ hact; cases u
+          have hlt : sp * BK + ik.val + k * BK * S < K := of_decide_eq_true hact
+          exact Or.inr (Or.inl ⟨rfl, jn, sp * BK + ik.val + k * BK * S, hlt, slice_mod hBK ik.isLt hspLt, rfl⟩))
+      have hBsFin : FiniteTile vBs := load_real_maskOther_finite _ _ _ _ t7 vBSP _
+        ⟨fun _ => some (0 : ℝ)⟩ vBs hBSP7 hKMB7 (by simp [evalOp_broadcast_l])
+        (fun _ => WithBot.coe_ne_bot) hLoadBs
+      let t8 := t7.setReg "bs" .real [BK, BN] vBs
+      -- b9: load bzp
+      have hBZP8 : evalOp (Op.ref .ptr [BK, BN] "bzp_ptrs") t8 = some vBZP := by
+        simp [evalOp_ref, t8, t7, t6, t5, t4, t3, t2, BlockState.setReg]
+      have hKMB8 : evalOp (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask"))) t8 =
+          some ⟨fun ⟨ik, ⟨_, _⟩⟩ => decide (sp * BK + ik.val + k * BK * S < K)⟩ := by
+        have hKM8 : evalOp (Op.ref .bool [BK] "k_mask") t8 = some vKM := by
+          simp [evalOp_ref, t8, t7, t6, t5, BlockState.setReg]
+        simp only [evalOp_remap_l, evalOp_expandDim_1, hKM8, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u; rfl
+      obtain ⟨vBzp, hLoadBzp, hLoadBzpM⟩ := evalOp_load_ptr_maskOther_forall (dt := .int)
+        (Op.ref .ptr [BK, BN] "bzp_ptrs")
+        (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+          (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+        ((Op.constInt 0).broadcast [BK, BN]) .zero
+        (readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx)
+        t8 vBZP _ ⟨fun _ => (0 : Int)⟩
+        (by simp [Op.SafeAt]) (by simp [Op.SafeAt]) (by simp [Op.SafeAt])
+        hBZP8 hKMB8 (by simp)
+        (by
+          intro ⟨ik, ⟨jn, u⟩⟩ hact; cases u
+          have hlt : sp * BK + ik.val + k * BK * S < K := of_decide_eq_true hact
+          exact Or.inr (Or.inr ⟨rfl, jn, sp * BK + ik.val + k * BK * S, hlt, slice_mod hBK ik.isLt hspLt, rfl⟩))
+      let t9 := t8.setReg "bzp" .int [BK, BN] vBzp
+      -- b10: int_b
+      have hReqBSB : evalOp ((Op.lt ComparableDType.nat Broadcast.scalarR
+          (Op.ref .nat [BK, 1] "b_shift_bits") (Op.constNat 32)).natRequire
+          (Op.ref .nat [BK, 1] "b_shift_bits")) t9 = some vBSB := by
+        have hBSB9 : evalOp (Op.ref .nat [BK, 1] "b_shift_bits") t9 = some vBSB := by
+          simp [evalOp_ref, t9, t8, t7, t6, t5, t4, t3, BlockState.setReg]
+        simp only [evalOp_natRequire_l, evalOp_lt_l, hBSB9, evalOp_constNat, Option.bind_some]
+        rw [if_pos]
+        rw [List.all_eq_true]
+        intro ⟨ik, ⟨j0, u⟩⟩ _; cases u
+        change decide (((sp * BK + ik.val) % 8) * 4 < 32) = Bool.true
+        rw [decide_eq_true_eq]
+        have : (sp * BK + ik.val) % 8 < 8 := Nat.mod_lt _ (by omega)
+        omega
+      obtain ⟨vIntB, hvIntB⟩ := evalOp_intBitAnd_intShiftRight_const 32 Broadcast.nil.consR.consSame
+        (Op.ref .int [BK, BN] "b")
+        ((Op.lt ComparableDType.nat Broadcast.scalarR
+          (Op.ref .nat [BK, 1] "b_shift_bits") (Op.constNat 32)).natRequire
+          (Op.ref .nat [BK, 1] "b_shift_bits")) 15 t9 vBi vBSB
+        (by simp [evalOp_ref, t9, t8, t7, BlockState.setReg]) hReqBSB
+      let t10 := t9.setReg "int_b" .int [BK, BN] vIntB
+      have hB10 := stepStmt_assign_forall "int_b" ((Op.unsignedToInt 32
+           (Op.bitAnd Broadcast.scalarR
+             (Op.intToUnsigned 32
+               (Op.intShiftRight Broadcast.nil.consR.consSame (Op.ref .int [BK, BN] "b")
+                 ((Op.lt ComparableDType.nat Broadcast.scalarR (Op.ref .nat [BK, 1] "b_shift_bits")
+                   (Op.constNat 32)).natRequire (Op.ref .nat [BK, 1] "b_shift_bits"))))
+             (Op.intToUnsigned 32 (Op.constInt 15))))) t9 vIntB hvIntB (by simp [Op.SafeAt])
+      -- b11: int_bzp
+      have hReqBZPSB : evalOp ((Op.lt ComparableDType.nat Broadcast.scalarR
+          (Op.ref .nat [1, BN] "bzp_shift_bits") (Op.constNat 32)).natRequire
+          (Op.ref .nat [1, BN] "bzp_shift_bits")) t10 = some vBZPSB := by
+        have hBZPSB10 : evalOp (Op.ref .nat [1, BN] "bzp_shift_bits") t10 = some vBZPSB := by
+          simp [evalOp_ref, t10, t9, t8, t7, t6, t5, t4, BlockState.setReg]
+        simp only [evalOp_natRequire_l, evalOp_lt_l, hBZPSB10, evalOp_constNat, Option.bind_some]
+        rw [if_pos]
+        rw [List.all_eq_true]
+        intro ⟨i0, ⟨jn, u⟩⟩ _; cases u
+        change decide ((((pn * BN + jn.val) % N) % 8) * 4 < 32) = Bool.true
+        rw [decide_eq_true_eq]
+        have : ((pn * BN + jn.val) % N) % 8 < 8 := Nat.mod_lt _ (by omega)
+        omega
+      obtain ⟨vIntBzp, hvIntBzp⟩ := evalOp_intBitAnd_intShiftRight_const 32 Broadcast.nil.consSame.consR
+        (Op.ref .int [BK, BN] "bzp")
+        ((Op.lt ComparableDType.nat Broadcast.scalarR
+          (Op.ref .nat [1, BN] "bzp_shift_bits") (Op.constNat 32)).natRequire
+          (Op.ref .nat [1, BN] "bzp_shift_bits")) 15 t10 vBzp vBZPSB
+        (by simp [evalOp_ref, t10, t9, BlockState.setReg]) hReqBZPSB
+      let t11 := t10.setReg "int_bzp" .int [BK, BN] vIntBzp
+      have hB11 := stepStmt_assign_forall "int_bzp" ((Op.unsignedToInt 32
+           (Op.bitAnd Broadcast.scalarR
+             (Op.intToUnsigned 32
+               (Op.intShiftRight Broadcast.nil.consSame.consR (Op.ref .int [BK, BN] "bzp")
+                 ((Op.lt ComparableDType.nat Broadcast.scalarR (Op.ref .nat [1, BN] "bzp_shift_bits")
+                   (Op.constNat 32)).natRequire (Op.ref .nat [1, BN] "bzp_shift_bits"))))
+             (Op.intToUnsigned 32 (Op.constInt 15))))) t10 vIntBzp hvIntBzp (by simp [Op.SafeAt])
+      -- b12: b (.real)
+      have hEvalBr : ∃ vBr, evalOp (Op.castFloat .real .real
+          (Op.mul NumericDType.real Broadcast.nil.consSame.consSame
+            (Op.sub NumericDType.int Broadcast.nil.consSame.consSame
+              (Op.ref .int [BK, BN] "int_b") (Op.ref .int [BK, BN] "int_bzp")).intToReal
+            (Op.ref .real [BK, BN] "bs"))) t11 = some vBr ∧ FiniteTile vBr := by
+        have h1 : evalOp (Op.ref .int [BK, BN] "int_b") t11 = some vIntB := by
+          simp [evalOp_ref, t11, t10, BlockState.setReg]
+        have h2 : evalOp (Op.ref .int [BK, BN] "int_bzp") t11 = some vIntBzp := by
+          simp [evalOp_ref, t11, BlockState.setReg]
+        have h3 : evalOp (Op.ref .real [BK, BN] "bs") t11 = some vBs := by
+          simp [evalOp_ref, t11, t10, t9, t8, BlockState.setReg]
+        have hMul : ∃ vm, evalOp (Op.mul NumericDType.real Broadcast.nil.consSame.consSame
+            (Op.sub NumericDType.int Broadcast.nil.consSame.consSame
+              (Op.ref .int [BK, BN] "int_b") (Op.ref .int [BK, BN] "int_bzp")).intToReal
+            (Op.ref .real [BK, BN] "bs")) t11 = some vm ∧ FiniteTile vm := by
+          rw [evalOp_mul_l, evalOp_intToReal_l, evalOp_sub, h1]
+          simp only [bind, Option.bind_some]
+          rw [h2]; simp only [Option.bind_some]
+          rw [h3]; exact ⟨_, rfl, fun _ => realMul_ne_bot WithBot.coe_ne_bot (hBsFin _)⟩
+        obtain ⟨vm, hvm, hvmFin⟩ := hMul
+        rw [evalOp_castFloat]; erw [hvm]; exact ⟨_, rfl, fun i => hvmFin i⟩
+      obtain ⟨vBr, hvBr, hBrFin⟩ := hEvalBr
+      let t12 := t11.setReg "b" .real [BK, BN] vBr
+      have hB12 := stepStmt_assign_forall "b" ((Op.castFloat .real .real
+           (Op.mul NumericDType.real Broadcast.nil.consSame.consSame
+             (Op.sub NumericDType.int Broadcast.nil.consSame.consSame
+               (Op.ref .int [BK, BN] "int_b") (Op.ref .int [BK, BN] "int_bzp")).intToReal
+             (Op.ref .real [BK, BN] "bs")))) t11 vBr hvBr
+        (by rw [safeAt_castFloat]; simp [Op.SafeAt])
+      -- b13: accumulator
+      have hEvalAcc : ∃ vAcc', evalOp (Op.add NumericDType.real Broadcast.nil.consSame.consSame
+          (Op.ref .real [BM, BN] "accumulator")
+          ((Op.ref .real [BM, BK] "a").dot (batch := [])
+            (Op.castFloat .real .real (Op.ref .real [BK, BN] "b")))) t12 = some vAcc' ∧
+            FiniteTile vAcc' := by
+        have h1 : evalOp (Op.ref .real [BM, BN] "accumulator") t12 = some vAcc := by
+          simp [evalOp_ref, t12, t11, t10, t9, t8, t7, t6, t5, t4, t3, t2, t1, t0,
+            BlockState.setReg, hAcc_r]
+        have h2 : evalOp (Op.ref .real [BM, BK] "a") t12 = some vA := by
+          simp [evalOp_ref, t12, t11, t10, t9, t8, t7, t6, BlockState.setReg]
+        have h3 : evalOp (Op.ref .real [BK, BN] "b") t12 = some vBr := by
+          simp [evalOp_ref, t12, BlockState.setReg]
+        exact evalOp_add_dot_castReal_finite h1 h2 h3 hAccFin hAFin hBrFin
+      obtain ⟨vAcc', hvAcc', hAccFin'⟩ := hEvalAcc
+      let t13 := t12.setReg "accumulator" .real [BM, BN] vAcc'
+      have hB13 := stepStmt_assign_forall "accumulator" ((Op.add NumericDType.real Broadcast.nil.consSame.consSame (Op.ref .real [BM, BN] "accumulator")
+           ((Op.ref .real [BM, BK] "a").dot (batch := [])
+             (Op.castFloat .real .real (Op.ref .real [BK, BN] "b"))))) t12 vAcc' hvAcc'
+        (by rw [Op.SafeAt]; refine ⟨by rw [Op.SafeAt]; trivial, ?_⟩
+            erw [safeAt_dot]; refine ⟨by unfold Op.SafeAt; trivial, ?_⟩
+            erw [safeAt_castFloat]; unfold Op.SafeAt; trivial)
+      -- b14: a_ptrs += BK * 1 * sak
+      let t14 := t13.setReg "a_ptrs" .ptr [BM, BK] (mkAP (k + 1))
+      have hB14 := stepStmt_assign_forall "a_ptrs" ((Op.ptrAdd Broadcast.scalarR (Op.ref .ptr [BM, BK] "a_ptrs")
+           (Op.mul NumericDType.nat Broadcast.nil
+             (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)) (Op.constNat sak)))) t13 (mkAP (k + 1)) (by
+        have hAP13 : evalOp (Op.ref .ptr [BM, BK] "a_ptrs") t13 = some (mkAP k) := by
+          simp [evalOp_ref, t13, t12, t11, t10, t9, t8, t7, t6, t5, t4, t3, t2, t1, t0,
+            BlockState.setReg, hAP_r]
+        simp only [evalOp_ptrAdd_l, evalOp_mul_l, hAP13, evalOp_constNat, Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨im, ⟨ik, u⟩⟩; cases u
+        simp only [Tile.ptrAdd, Tile.bop, NumericDType.mul, Tile.scalar, mkAP,
+          Broadcast.leftIndex, Broadcast.rightIndex]
+        congr 1; ring) (by simp [Op.SafeAt])
+      -- b15: b_ptrs += (BK * 1 * sbk) / 8
+      let t15 := t14.setReg "b_ptrs" .ptr [BK, BN] (mkBP (k + 1))
+      have hB15 := stepStmt_assign_forall "b_ptrs" ((Op.ptrAdd Broadcast.scalarR (Op.ref .ptr [BK, BN] "b_ptrs")
+           (Op.tritonDiv IntegralDType.nat Broadcast.nil
+             (Op.mul NumericDType.nat Broadcast.nil
+               (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)) (Op.constNat sbk))
+             (Op.constNat 8)))) t14 (mkBP (k + 1)) (by
+        have hBP14 : evalOp (Op.ref .ptr [BK, BN] "b_ptrs") t14 = some (mkBP k) := by
+          simp [evalOp_ref, t14, t13, t12, t11, t10, t9, t8, t7, t6, t5, t4, t3, t2, t1, t0,
+            BlockState.setReg, hBP_r]
+        simp only [evalOp_ptrAdd_l, evalOp_floorDiv_l, evalOp_mul_l, hBP14, evalOp_constNat,
+          Option.bind_some]
+        apply congrArg some; apply Tile.ext; intro ⟨ik, ⟨jn, u⟩⟩; cases u
+        simp only [Tile.ptrAdd, Tile.bop, NumericDType.mul, IntegralDType.floorDiv, Tile.scalar, mkBP,
+          Broadcast.leftIndex, Broadcast.rightIndex]
+        congr 1
+        change ((sp * BK + ik.val + k * BK * S) / 8) * sbk + ((pn * BN + jn.val) % N) * sbn +
+          (BK * S * sbk) / 8 =
+          ((sp * BK + ik.val + (k + 1) * BK * S) / 8) * sbk + ((pn * BN + jn.val) % N) * sbn
+        rw [hStepB]
+        have hDiv : (sp * BK + ik.val + (k + 1) * BK * S) / 8 = (sp * BK + ik.val + k * BK * S) / 8 + qK * S := by
+          have hEq : sp * BK + ik.val + (k + 1) * BK * S = (sp * BK + ik.val + k * BK * S) + 8 * (qK * S) := by
+            have hStep : (k + 1) * BK * S = k * BK * S + 8 * (qK * S) := by rw [hqK]; ring
+            omega
+          rw [hEq, Nat.add_mul_div_left _ _ (by omega)]
+        rw [hDiv, Nat.add_mul]
+        ring) (by simp [Op.SafeAt])
+      have hInv' : Inv (k + 1) t15 := by
+        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ⟨vAcc', ?_, hAccFin'⟩⟩ <;>
+          simp [t15, t14, t13, t12, t11, t10, t9, t8, t7, t6, t5, t4, t3, t2, t1, t0,
+            BlockState.setReg, hpm_r, hpn_r, hOBN_r, hOK_r]
+      have ht15Mem : t15.mem = stx.mem := by
+        simp only [t15, t14, t13, t12, t11, t10, t9, t8, t7, t6, t5, t4, t3, t2, t1, t0,
+          BlockState.setReg]
+      refine ⟨t15, ?_, ht15Mem, hInv', ?_⟩
+      · have hB6 : stepStmt (Stmt.assign .real [BM, BK] "a" (Op.load .real (MemAccess.ptr (Op.ref .ptr [BM, BK] "a_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BM, BK] Broadcast.nil.consSame.consL.leftIndex
+                (Op.expandDim 0 (Op.ref .bool [BK] "k_mask")))
+              ((Op.const 0).broadcast [BM, BK])))) t5 = some t6 := by
+          rw [stepStmt]; simp [hLoadA, t6]
+        have hB7 : stepStmt (Stmt.assign .int [BK, BN] "b" (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "b_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.constInt 0).broadcast [BK, BN])))) t6 = some t7 := by
+          rw [stepStmt]; simp [hLoadB, t7]
+        have hB8 : stepStmt (Stmt.assign .real [BK, BN] "bs" (Op.load .real (MemAccess.ptr (Op.ref .ptr [BK, BN] "bs_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.const 0).broadcast [BK, BN])))) t7 = some t8 := by
+          rw [stepStmt]; simp [hLoadBs, t8]
+        have hB9 : stepStmt (Stmt.assign .int [BK, BN] "bzp" (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "bzp_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.constInt 0).broadcast [BK, BN])))) t8 = some t9 := by
+          rw [stepStmt]; simp [hLoadBzp, t9]
+        dsimp only [loopBody]
+        rw [stepStmts.cons_some hB1.1, stepStmts.cons_some hB2.1]
+        erw [stepStmts.cons_some hB3.1, stepStmts.cons_some hB4.1]
+        rw [stepStmts.cons_some hB5.1]
+        erw [stepStmts.cons_some hB6, stepStmts.cons_some hB7,
+             stepStmts.cons_some hB8, stepStmts.cons_some hB9]
+        rw [stepStmts.cons_some hB10.1, stepStmts.cons_some hB11.1]
+        erw [stepStmts.cons_some hB12.1, stepStmts.cons_some hB13.1]
+        rw [stepStmts.cons_some hB14.1, stepStmts.cons_some hB15.1]
+        exact stepStmts.nil
+      · intro m' hAg'
+        have hB6' : stepStmt (Stmt.assign .real [BM, BK] "a" (Op.load .real (MemAccess.ptr (Op.ref .ptr [BM, BK] "a_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BM, BK] Broadcast.nil.consSame.consL.leftIndex
+                (Op.expandDim 0 (Op.ref .bool [BK] "k_mask")))
+              ((Op.const 0).broadcast [BM, BK])))) { t5 with mem := m' } =
+            some { t6 with mem := m' } := by
+          rw [stepStmt]; simp only [hLoadAM m' hAg', t6, BlockState.setReg]; rfl
+        have hB7' : stepStmt (Stmt.assign .int [BK, BN] "b" (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "b_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.constInt 0).broadcast [BK, BN])))) { t6 with mem := m' } =
+            some { t7 with mem := m' } := by
+          rw [stepStmt]; simp only [hLoadBM m' hAg', t7, BlockState.setReg]; rfl
+        have hB8' : stepStmt (Stmt.assign .real [BK, BN] "bs" (Op.load .real (MemAccess.ptr (Op.ref .ptr [BK, BN] "bs_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.const 0).broadcast [BK, BN])))) { t7 with mem := m' } =
+            some { t8 with mem := m' } := by
+          rw [stepStmt]; simp only [hLoadBsM m' hAg', t8, BlockState.setReg]; rfl
+        have hB9' : stepStmt (Stmt.assign .int [BK, BN] "bzp" (Op.load .int (MemAccess.ptr (Op.ref .ptr [BK, BN] "bzp_ptrs"))
+            (MaskOpt.maskOther
+              (Op.remap [BK, BN] Broadcast.nil.consL.consSame.leftIndex
+                (Op.expandDim 1 (Op.ref .bool [BK] "k_mask")))
+              ((Op.constInt 0).broadcast [BK, BN])))) { t8 with mem := m' } =
+            some { t9 with mem := m' } := by
+          rw [stepStmt]; simp only [hLoadBzpM m' hAg', t9, BlockState.setReg]; rfl
+        have hT0m : ({ stx with mem := m' }.setReg "k" .nat [] (Tile.scalar k)) =
+            { t0 with mem := m' } := rfl
+        dsimp only [loopBody]
+        rw [hT0m, stepStmts.cons_some (hB1.2 m'), stepStmts.cons_some (hB2.2 m')]
+        erw [stepStmts.cons_some (hB3.2 m'), stepStmts.cons_some (hB4.2 m')]
+        rw [stepStmts.cons_some (hB5.2 m')]
+        erw [stepStmts.cons_some hB6', stepStmts.cons_some hB7',
+             stepStmts.cons_some hB8', stepStmts.cons_some hB9']
+        rw [stepStmts.cons_some (hB10.2 m'), stepStmts.cons_some (hB11.2 m')]
+        erw [stepStmts.cons_some (hB12.2 m'), stepStmts.cons_some (hB13.2 m')]
+        rw [stepStmts.cons_some (hB14.2 m'), stepStmts.cons_some (hB15.2 m')]
+        exact stepStmts.nil
+    obtain ⟨sLoop, hLoop, hLoopMem, hLoopInv, hLoopM⟩ :=
+      stepForRangeAux_readonly "k" loopBody
+        (readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S idx)
+        Inv nKS hLoopStep 0 s17 (Nat.zero_le _) hInv0
+    rcases hLoopInv with ⟨hpm_l, hpn_l, _, _, _, _, ⟨vAccF, hAcc_l, hAccFinF⟩⟩
+    have hKStop : ∀ (stx : BlockState),
+        evalOp (Op.div NumericDType.nat Broadcast.nil
+          (Op.sub NumericDType.nat Broadcast.nil
+            (Op.add NumericDType.nat Broadcast.nil (Op.constNat K)
+              (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)))
+            (Op.constNat 1))
+          (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S))) stx =
+          some (Tile.scalar nKS) := by
+      intro stx
+      simp [-Tile.scalar_eta, Tile.bop, NumericDType.add, NumericDType.sub, NumericDType.mul,
+        NumericDType.div, Tile.scalar, nKS, cdiv]
+    have hLoopStmt : stepStmt (Stmt.forRangeDyn "k" (Op.constNat 0)
+        (Op.div NumericDType.nat Broadcast.nil
+          (Op.sub NumericDType.nat Broadcast.nil
+            (Op.add NumericDType.nat Broadcast.nil (Op.constNat K)
+              (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)))
+            (Op.constNat 1))
+          (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)))
+        (Op.constNat 1) loopBody) s17 = some sLoop := by
+      rw [stepStmt]; simp only [evalOp_constNat, hKStop s17, Tile.scalar]; exact hLoop
+    -- 19: c
+    have hEvalC : ∃ vC, evalOp (Op.castFloat .real .real (Op.ref .real [BM, BN] "accumulator")) sLoop = some vC ∧
+        FiniteTile vC := by
+      have hAccL : evalOp (Op.ref .real [BM, BN] "accumulator") sLoop = some vAccF := by
+        simp [evalOp_ref, hAcc_l]
+      simp only [evalOp_castFloat_real_real, hAccL, Option.bind_some]
+      exact ⟨_, rfl, fun i => hAccFinF i⟩
+    obtain ⟨vC, hvC, hCFin⟩ := hEvalC
+    let s19 := sLoop.setReg "c" .real [BM, BN] vC
+    have ⟨hS19, hS19'⟩ := stepStmt_assign_forall "c" (Op.castFloat FloatDType.real FloatDType.real (Op.ref TileDType.real [BM, BN] "accumulator")) sLoop vC hvC
+      (by rw [safeAt_castFloat]; simp [Op.SafeAt])
+    -- 20: offs_cm
+    let vOCM : Tile .nat [BM] := ⟨fun ⟨im, _⟩ => pm * BM + im.val⟩
+    let s20 := s19.setReg "offs_cm" .nat [BM] vOCM
+    have ⟨hS20, hS20'⟩ := stepStmt_assign_forall "offs_cm" (Op.add NumericDType.nat Broadcast.scalarL (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid_m") (Op.constNat BM)) (Op.arange BM)) s19 vOCM (by
+      have hpm19 : evalOp (Op.ref .nat [] "pid_m") s19 = some (Tile.scalar pm) := by
+        simp [evalOp_ref, s19, BlockState.setReg, hpm_l]
+      simp only [evalOp_add_l, evalOp_mul_l, hpm19, evalOp_constNat, evalOp_arange, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨im, u⟩; cases u; rfl) (by simp [Op.SafeAt])
+    -- 21: offs_cn
+    let vOCN : Tile .nat [BN] := ⟨fun ⟨jn, _⟩ => pn * BN + jn.val⟩
+    let s21 := s20.setReg "offs_cn" .nat [BN] vOCN
+    have ⟨hS21, hS21'⟩ := stepStmt_assign_forall "offs_cn" (Op.add NumericDType.nat Broadcast.scalarL (Op.mul NumericDType.nat Broadcast.nil (Op.ref TileDType.nat [] "pid_n") (Op.constNat BN)) (Op.arange BN)) s20 vOCN (by
+      have hpn20 : evalOp (Op.ref .nat [] "pid_n") s20 = some (Tile.scalar pn) := by
+        simp [evalOp_ref, s20, s19, BlockState.setReg, hpn_l]
+      simp only [evalOp_add_l, evalOp_mul_l, hpn20, evalOp_constNat, evalOp_arange, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨jn, u⟩; cases u; rfl) (by simp [Op.SafeAt])
+    -- 22: c_ptrs
+    let vCP : Tile .ptr [BM, BN] :=
+      ⟨fun ⟨im, ⟨jn, _⟩⟩ => (c_ptr, scm * (pm * BM + im.val) + scn * (pn * BN + jn.val))⟩
+    let s22 := s21.setReg "c_ptrs" .ptr [BM, BN] vCP
+    have ⟨hS22, hS22'⟩ := stepStmt_assign_forall "c_ptrs" (Op.ptrAdd Broadcast.scalarL (Op.ptrBase c_ptr) (Op.add NumericDType.nat Broadcast.nil.consL.consR (Op.mul NumericDType.nat Broadcast.scalarL (Op.constNat scm) (Op.expandDim (shape := [BM]) 1 (Op.ref TileDType.nat [BM] "offs_cm"))) (Op.mul NumericDType.nat Broadcast.scalarL (Op.constNat scn) (Op.expandDim (shape := [BN]) 0 (Op.ref TileDType.nat [BN] "offs_cn"))))) s21 vCP (by
+      have hOCM21 : evalOp (Op.ref .nat [BM] "offs_cm") s21 = some vOCM := by
+        simp [evalOp_ref, s21, s20, BlockState.setReg]
+      have hOCN21 : evalOp (Op.ref .nat [BN] "offs_cn") s21 = some vOCN := by
+        simp [evalOp_ref, s21, BlockState.setReg]
+      simp only [evalOp_ptrAdd_l, evalOp_ptrBase_l, evalOp_add_l, evalOp_mul_l,
+        evalOp_expandDim_1, evalOp_expandDim_0, hOCM21, hOCN21, evalOp_constNat, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨im, ⟨jn, u⟩⟩; cases u
+      simp only [Tile.ptrAdd, Tile.bop, NumericDType.add, NumericDType.mul, Tile.scalar,
+        vOCM, vOCN, vCP, Broadcast.leftIndex, Broadcast.rightIndex, Nat.zero_add, Region.cast]) (by simp [Op.SafeAt])
+    -- 23: c_mask
+    let vCM : Tile .bool [BM, BN] :=
+      ⟨fun ⟨im, ⟨jn, _⟩⟩ => decide (pm * BM + im.val < M) && decide (pn * BN + jn.val < N)⟩
+    let s23 := s22.setReg "c_mask" .bool [BM, BN] vCM
+    have ⟨hS23, hS23'⟩ := stepStmt_assign_forall "c_mask" (Op.boolAnd Broadcast.nil.consL.consR (Op.lt ComparableDType.nat Broadcast.scalarR (Op.expandDim (shape := [BM]) 1 (Op.ref TileDType.nat [BM] "offs_cm")) (Op.constNat M)) (Op.lt ComparableDType.nat Broadcast.scalarR (Op.expandDim (shape := [BN]) 0 (Op.ref TileDType.nat [BN] "offs_cn")) (Op.constNat N))) s22 vCM (by
+      have hOCM22 : evalOp (Op.ref .nat [BM] "offs_cm") s22 = some vOCM := by
+        simp [evalOp_ref, s22, s21, s20, BlockState.setReg]
+      have hOCN22 : evalOp (Op.ref .nat [BN] "offs_cn") s22 = some vOCN := by
+        simp [evalOp_ref, s22, s21, BlockState.setReg]
+      simp only [evalOp_boolAnd_l, evalOp_lt_l, evalOp_expandDim_1, evalOp_expandDim_0,
+        hOCM22, hOCN22, evalOp_constNat, Option.bind_some]
+      apply congrArg some; apply Tile.ext; intro ⟨im, ⟨jn, u⟩⟩; cases u; rfl) (by simp [Op.SafeAt])    -- 24: ifThenElse (S == 1) [store] [atomicAdd]; `2 ≤ S` takes the atomic branch
+    classical
+    let body (acc : BlockState) (i : TileIndex [BM, BN]) : BlockState :=
+      if vCM.data i then
+        acc.writeMemTyped .real (vCP.data i).1 (vCP.data i).2
+          (NumericDType.real.add (acc.readMemValue .real (vCP.data i).1 (vCP.data i).2) (vC.data i))
+      else acc
+    have hAtom : ∀ m, stepStmt (Stmt.atomicAdd NumericDType.real [BM, BN]
+        (MemAccess.ptr (Op.ref .ptr [BM, BN] "c_ptrs"))
+        (Op.ref .real [BM, BN] "c") (MaskOpt.mask (Op.ref .bool [BM, BN] "c_mask")))
+        { s23 with mem := m } =
+        some ((TileShape.allIndices [BM, BN]).foldl body { s23 with mem := m }) := by
+      intro m
+      have hp : evalOp (Op.ref .ptr [BM, BN] "c_ptrs") { s23 with mem := m } = some vCP := by
+        simp [evalOp_ref, s23, s22, BlockState.setReg]
+      have hv : evalOp (Op.ref .real [BM, BN] "c") { s23 with mem := m } = some vC := by
+        simp [evalOp_ref, s23, s22, s21, s20, s19, BlockState.setReg]
+      have hm : evalOp (Op.ref .bool [BM, BN] "c_mask") { s23 with mem := m } = some vCM := by
+        simp [evalOp_ref, s23, BlockState.setReg]
+      rw [stepStmt]; simp [hp, hv, hm, body]
+    have hIf' : ∀ m, stepStmt (Stmt.ifThenElse
+        (Op.eq ComparableDType.nat Broadcast.nil (Op.constNat S) (Op.constNat 1))
+        [Stmt.store .real [BM, BN] (MemAccess.ptr (Op.ref .ptr [BM, BN] "c_ptrs"))
+          (Op.ref .real [BM, BN] "c") (MaskOpt.mask (Op.ref .bool [BM, BN] "c_mask"))]
+        [Stmt.atomicAdd NumericDType.real [BM, BN] (MemAccess.ptr (Op.ref .ptr [BM, BN] "c_ptrs"))
+          (Op.ref .real [BM, BN] "c") (MaskOpt.mask (Op.ref .bool [BM, BN] "c_mask"))])
+        { s23 with mem := m } =
+        some ((TileShape.allIndices [BM, BN]).foldl body { s23 with mem := m }) := by
+      intro m
+      have hS1ne : decide (S = 1) = Bool.false := by simp; omega
+      rw [stepStmt]
+      simp only [evalOp_eq_l, evalOp_constNat, Option.bind_some, Tile.cop, ComparableDType.eq,
+        Tile.scalar, hS1ne]
+      rw [stepStmts.cons_some (hAtom m)]; exact stepStmts.nil
+    let w : Nat → WithBot ℝ := fun o =>
+      if h : ∃ i, vCM.data i = Bool.true ∧ vCP.data i = (c_ptr, o) then vC.data h.choose
+      else ((0 : ℝ) : WithBot ℝ)
+    have hwfin : ∀ o, w o ≠ ⊥ := by
+      intro o; simp only [w]; split
+      · exact hCFin _
+      · exact WithBot.coe_ne_bot
+    have hInj : ∀ i j : TileIndex [BM, BN], vCM.data i = Bool.true → vCM.data j = Bool.true →
+        vCP.data i = vCP.data j → i = j := by
+      intro ⟨im₁, ⟨jn₁, u₁⟩⟩ ⟨im₂, ⟨jn₂, u₂⟩⟩ h₁ h₂ hp
+      cases u₁; cases u₂
+      simp only [vCM, Bool.and_eq_true, decide_eq_true_eq] at h₁ h₂
+      have ho : scm * (pm * BM + im₁.val) + scn * (pn * BN + jn₁.val) =
+          scm * (pm * BM + im₂.val) + scn * (pn * BN + jn₂.val) := congrArg Prod.snd hp
+      have hrc := hLayout _ _ _ _ h₁.1 h₁.2 h₂.1 h₂.2 (by
+        calc (pm * BM + im₁.val) * scm + (pn * BN + jn₁.val) * scn
+            = scm * (pm * BM + im₁.val) + scn * (pn * BN + jn₁.val) := by ring
+          _ = scm * (pm * BM + im₂.val) + scn * (pn * BN + jn₂.val) := ho
+          _ = (pm * BM + im₂.val) * scm + (pn * BN + jn₂.val) * scn := by ring)
+      have him : im₁ = im₂ := Fin.ext (Nat.add_left_cancel hrc.1)
+      have hjn : jn₁ = jn₂ := Fin.ext (Nat.add_left_cancel hrc.2)
+      subst him; subst hjn; rfl
+    have hval : ∀ i ∈ TileShape.allIndices [BM, BN], vCM.data i = Bool.true →
+        vC.data i = w (vCP.data i).2 := by
+      intro i _ hi
+      have hreg : (vCP.data i).1 = c_ptr := by obtain ⟨im, ⟨jn, u⟩⟩ := i; rfl
+      have hex : ∃ j, vCM.data j = Bool.true ∧ vCP.data j = (c_ptr, (vCP.data i).2) :=
+        ⟨i, hi, Prod.ext hreg rfl⟩
+      simp only [w, dif_pos hex]
+      have hc := hex.choose_spec
+      rw [hInj _ _ hc.1 hi (hc.2.trans (Prod.ext hreg.symm rfl))]
+    have hCov : ∀ r o, ownS c_ptr M N scm scn BM BN GM S idx (r, o) ↔
+        ∃ i ∈ TileShape.allIndices [BM, BN], vCM.data i = Bool.true ∧ vCP.data i = (r, o) := by
+      intro r o
+      constructor
+      · intro ⟨hr, im, jn, hm, hn, ho⟩
+        refine ⟨⟨im, ⟨jn, PUnit.unit⟩⟩, TileShape.mem_allIndices _ _, ?_, ?_⟩
+        · simp [vCM, pm, pn, nM, nN, pid, hm, hn]
+        · simp only [vCP, pm, pn, nM, nN, pid]
+          exact Prod.ext hr.symm (by rw [ho, Nat.mul_comm scm, Nat.mul_comm scn])
+      · intro ⟨⟨im, ⟨jn, u⟩⟩, _, hact, hp⟩
+        cases u
+        simp only [vCM, Bool.and_eq_true, decide_eq_true_eq] at hact
+        refine ⟨(congrArg Prod.fst hp).symm, im, jn, hact.1, hact.2, ?_⟩
+        rw [← congrArg Prod.snd hp]
+        simp only [vCP]; rw [Nat.mul_comm scm, Nat.mul_comm scn]
+    refine ⟨w, hwfin, fun m hAgree => ?_⟩
+    have hAgree0 : ∀ r o, readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn
+        sbzpk sbzpn gs BM BN BK GM S idx (r, o) → m r o = st0.mem r o := by
+      intro r o h; rw [hAgree r o h]; simp [st0]
+    have hLoopStmt' : stepStmt (Stmt.forRangeDyn "k" (Op.constNat 0)
+        (Op.div NumericDType.nat Broadcast.nil
+          (Op.sub NumericDType.nat Broadcast.nil
+            (Op.add NumericDType.nat Broadcast.nil (Op.constNat K)
+              (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)))
+            (Op.constNat 1))
+          (Op.mul NumericDType.nat Broadcast.nil (Op.constNat BK) (Op.constNat S)))
+        (Op.constNat 1) loopBody) { s17 with mem := m } = some { sLoop with mem := m } := by
+      rw [stepStmt]; simp only [evalOp_constNat, hKStop { s17 with mem := m }, Tile.scalar]
+      exact hLoopM m (by
+        simpa [s17, s16, s15, s14, s13, s12, s11, s10, s9, s8, s7, s6, s5, s4, s3, s2, s1,
+          BlockState.setReg] using hAgree0)
+    refine ⟨(TileShape.allIndices [BM, BN]).foldl body { s23 with mem := m }, ?_, ?_⟩
+    · rw [stepStmts.cons_some (hS1' m), stepStmts.cons_some (hS2' m), stepStmts.cons_some (hS3' m),
+          stepStmts.cons_some (hS4' m), stepStmts.cons_some (hS5' m), stepStmts.cons_some (hS6' m),
+          stepStmts.cons_some (hS7' m), stepStmts.cons_some (hS8' m), stepStmts.cons_some (hS9' m),
+          stepStmts.cons_some (hS10' m), stepStmts.cons_some (hS11' m), stepStmts.cons_some (hS12' m),
+          stepStmts.cons_some (hS13' m), stepStmts.cons_some (hS14' m)]
+      erw [stepStmts.cons_some (hS15' m), stepStmts.cons_some (hS16' m)]
+      rw [stepStmts.cons_some (hS17' m)]
+      erw [stepStmts.cons_some hLoopStmt', stepStmts.cons_some (hS19' m),
+        stepStmts.cons_some (hS20' m)]
+      rw [stepStmts.cons_some (hS21' m)]
+      erw [stepStmts.cons_some (hS22' m), stepStmts.cons_some (hS23' m)]
+      rw [stepStmts.cons_some (hIf' m)]
+      exact stepStmts.nil
+    · funext r o
+      rw [foldl_atomicAdd_real_unique vCP vC vCM w (TileShape.allIndices [BM, BN])
+        { s23 with mem := m } (TileShape.allIndices_nodup _) (fun i _ j _ => hInj i j) hval r o]
+      unfold atomicUpdate
+      by_cases hown : ownS c_ptr M N scm scn BM BN GM S idx (r, o)
+      · rw [if_pos ((hCov r o).mp hown), if_pos hown]
+      · rw [if_neg (fun h => hown ((hCov r o).mpr h)), if_neg hown]
+
+end Row9Int4MatmulSplitK
+
+namespace AtomicSplitK
+
+/-- Program-granularity sequential launch on shared memory: the programs of `l` run one after
+another, each from the launch registers of `s` and the memory left by its predecessors. -/
+noncomputable def seqLaunch (k : Kernel) {g : Grid} (s : BlockState) :
+    List (GridIndex g) → (RegionName → Nat → MemCell) → Option (RegionName → Nat → MemCell)
+  | [], m => some m
+  | idx :: l, m =>
+      (exec k { s.withGridIndex idx with mem := m }).bind fun F => seqLaunch k s l F.mem
+
+/-- If every program is an atomic update of its footprint `P idx` by a contribution read from
+`Rd idx`, and no footprint meets any read domain, then a sequential launch in any order is the
+fold of the updates. -/
+theorem seqLaunch_eq_foldl {k : Kernel} {g : Grid} {s : BlockState}
+    (P Rd : GridIndex g → WriteFootprint) (w : GridIndex g → Nat → WithBot ℝ)
+    (hProg : ∀ idx m, (∀ r o, Rd idx (r, o) → m r o = s.mem r o) →
+      ∃ F, exec k { s.withGridIndex idx with mem := m } = some F ∧
+        F.mem = atomicUpdate (P idx) (w idx) m)
+    (hRW : ∀ idx idx' r o, Rd idx (r, o) → ¬ P idx' (r, o)) :
+    ∀ (l : List (GridIndex g)) (m : RegionName → Nat → MemCell),
+      (∀ idx r o, Rd idx (r, o) → m r o = s.mem r o) →
+      seqLaunch k s l m = some (l.foldl (fun m idx => atomicUpdate (P idx) (w idx) m) m)
+  | [], _, _ => rfl
+  | idx :: l, m, hm => by
+      classical
+      obtain ⟨F, hF, hFm⟩ := hProg idx m (hm idx)
+      have hm' : ∀ idx' r o, Rd idx' (r, o) → F.mem r o = s.mem r o := by
+        intro idx' r o hr
+        rw [hFm]; unfold atomicUpdate
+        rw [if_neg (hRW idx' idx r o hr)]
+        exact hm idx' r o hr
+      rw [seqLaunch, hF, Option.bind_some, seqLaunch_eq_foldl P Rd w hProg hRW l F.mem hm', hFm,
+        List.foldl_cons]
+
+/-- Under the hypotheses of `seqLaunch_eq_foldl` and finite contributions, every order of the
+programs gives the same final memory. -/
+theorem seqLaunch_perm {k : Kernel} {g : Grid} {s : BlockState}
+    (P Rd : GridIndex g → WriteFootprint) (w : GridIndex g → Nat → WithBot ℝ)
+    (hfin : ∀ idx o, w idx o ≠ ⊥)
+    (hProg : ∀ idx m, (∀ r o, Rd idx (r, o) → m r o = s.mem r o) →
+      ∃ F, exec k { s.withGridIndex idx with mem := m } = some F ∧
+        F.mem = atomicUpdate (P idx) (w idx) m)
+    (hRW : ∀ idx idx' r o, Rd idx (r, o) → ¬ P idx' (r, o))
+    {l₁ l₂ : List (GridIndex g)} (hp : l₁.Perm l₂) :
+    seqLaunch k s l₁ s.mem = seqLaunch k s l₂ s.mem := by
+  rw [seqLaunch_eq_foldl P Rd w hProg hRW l₁ s.mem (fun _ _ _ _ => rfl),
+    seqLaunch_eq_foldl P Rd w hProg hRW l₂ s.mem (fun _ _ _ _ => rfl)]
+  congr 1
+  exact hp.foldl_eq' (fun x _ y _ z => atomicUpdate_comm (P y) (P x) (hfin y) (hfin x) _) _
+
+end AtomicSplitK
+
+namespace Row9Int4MatmulSplitK
+
+open VeriTile.Bench.Repairs.Int4Matmul.KernelSource
+open AtomicSplitK
+
+/-- In-bounds output tile: every cell of `ownS idx` is in `c_ptr` below `stride2DExtent`. -/
+theorem int4_matmul_splitK_foot_inBounds (c_ptr : RegionName) (M N scm scn BM BN GM S : Nat)
+    (hStrides : Valid2DStrides M N scm scn) :
+    ∀ idx r o, ownS c_ptr M N scm scn BM BN GM S idx (r, o) →
+      r = c_ptr ∧ o < stride2DExtent M N scm scn := by
+  intro idx r o ⟨hr, _, _, hm, hn, ho⟩
+  exact ⟨hr, by dsimp only at ho; rw [ho]; exact hStrides.offset_lt hm hn⟩
+
+/-- Whole-grid structural contract of `int4_matmul` for `SPLIT_K = S ≥ 2` (the `tl.atomic_add`
+path), stated directly on the quoted source kernel. Every program `(pid, sp)` is an atomic update
+of its masked output tile by a finite contribution that depends only on its K-slice read domain.
+Under program-granularity sequential launch, every order of the `cdiv M BM * cdiv N BN * S`
+programs yields the same memory, namely the fold of these commuting updates; cells outside all
+tiles are unchanged, and every tile cell is in bounds. No floating-point value is claimed. -/
+theorem int4_matmul_splitK_structural (a_ptr b_ptr c_ptr bs_ptr bzp_ptr : RegionName)
+    (M N K sam sak sbk sbn scm scn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S : Nat)
+    (hM : 0 < M) (hN : 0 < N) (hBM : 0 < BM) (hBN : 0 < BN) (hBK : 0 < BK)
+    (hGM : 0 < GM) (hgs : 0 < gs) (hBK8 : 8 ∣ BK) (hS : 2 ≤ S)
+    (hStrides : Valid2DStrides M N scm scn)
+    (hca : c_ptr ≠ a_ptr) (hcb : c_ptr ≠ b_ptr) (hcs : c_ptr ≠ bs_ptr) (hcz : c_ptr ≠ bzp_ptr)
+    (s : BlockState) :
+    let k := (sourceKernel a_ptr b_ptr c_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn scm scn
+      sbsk sbsn sbzpk sbzpn gs BM BN BK GM S).toAlgKernel
+    let own := ownS c_ptr M N scm scn BM BN GM S
+    let rd := readDomS a_ptr b_ptr bs_ptr bzp_ptr M N K sam sak sbk sbn sbsk sbsn sbzpk sbzpn
+      gs BM BN BK GM S
+    ∃ w : GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩ → Nat → WithBot ℝ,
+      (∀ idx o, w idx o ≠ ⊥) ∧
+      (∀ idx m, (∀ r o, rd idx (r, o) → m r o = s.mem r o) →
+        ∃ F, exec k { s.withGridIndex idx with mem := m } = some F ∧
+          F.mem = atomicUpdate (own idx) (w idx) m) ∧
+      (∀ l : List (GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩), seqLaunch k s l s.mem =
+        some (l.foldl (fun m idx => atomicUpdate (own idx) (w idx) m) s.mem)) ∧
+      (∀ l₁ l₂ : List (GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩), l₁.Perm l₂ → seqLaunch k s l₁ s.mem = seqLaunch k s l₂ s.mem) ∧
+      (∀ (l : List (GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩)) r o, (∀ idx ∈ l, ¬ own idx (r, o)) →
+        seqLaunch k s l s.mem = some (l.foldl (fun m idx => atomicUpdate (own idx) (w idx) m) s.mem) ∧
+        (l.foldl (fun m idx => atomicUpdate (own idx) (w idx) m) s.mem) r o = s.mem r o) ∧
+      (∀ idx r o, own idx (r, o) → r = c_ptr ∧ o < stride2DExtent M N scm scn) := by
+  intro k own rd
+  classical
+  have hProg := fun idx => int4_matmul_splitK_program a_ptr b_ptr c_ptr bs_ptr bzp_ptr
+    M N K sam sak sbk sbn scm scn sbsk sbsn sbzpk sbzpn gs BM BN BK GM S
+    hM hN hBM hBN hBK hGM hgs hBK8 hS hStrides s idx
+  let w := fun idx => (hProg idx).choose
+  have hfin : ∀ idx o, w idx o ≠ ⊥ := fun idx => (hProg idx).choose_spec.1
+  have hP : ∀ idx m, (∀ r o, rd idx (r, o) → m r o = s.mem r o) →
+      ∃ F, exec k { s.withGridIndex idx with mem := m } = some F ∧
+        F.mem = atomicUpdate (own idx) (w idx) m :=
+    fun idx m hm => (hProg idx).choose_spec.2 m hm
+  have hRW : ∀ idx idx' r o, rd idx (r, o) → ¬ own idx' (r, o) := by
+    intro idx idx' r o hrd ⟨hr, _⟩
+    dsimp only at hr
+    subst hr
+    rcases hrd with (⟨h, _⟩ | ⟨h, _⟩) | (⟨h, _⟩ | ⟨h, _⟩)
+    · exact hca h
+    · exact hcb h
+    · exact hcs h
+    · exact hcz h
+  have hEq := seqLaunch_eq_foldl own rd w hP hRW
+  refine ⟨w, hfin, hP, fun l => hEq l s.mem (fun _ _ _ _ => rfl),
+    fun l₁ l₂ hp => seqLaunch_perm own rd w hfin hP hRW hp, fun l r o hout => ?_,
+    int4_matmul_splitK_foot_inBounds c_ptr M N scm scn BM BN GM S hStrides⟩
+  refine ⟨hEq l s.mem (fun _ _ _ _ => rfl), ?_⟩
+  have hfold : ∀ (l' : List (GridIndex ⟨[cdiv M BM * cdiv N BN, S]⟩)) m,
+      (∀ idx ∈ l', ¬ own idx (r, o)) →
+      (l'.foldl (fun m idx => atomicUpdate (own idx) (w idx) m) m) r o = m r o := by
+    intro l'
+    induction l' with
+    | nil => intro m _; rfl
+    | cons hd tl ih =>
+      intro m hn
+      rw [List.foldl_cons, ih _ (fun idx hi => hn idx (List.mem_cons_of_mem _ hi))]
+      unfold atomicUpdate
+      rw [if_neg (hn hd List.mem_cons_self)]
+  exact hfold l s.mem hout
+
+end Row9Int4MatmulSplitK
+
+/-- Grid index `(a, b)` of a 2D grid (witness helper). -/
+private def splitIdx2 {n₀ n₁ : Nat} (a b : Nat) (ha : a < n₀) (hb : b < n₁) : GridIndex ⟨[n₀, n₁]⟩
+  | ⟨0, _⟩ => ⟨a, ha⟩
+  | ⟨1, _⟩ => ⟨b, hb⟩
+  | ⟨_ + 2, hk⟩ => absurd hk (by simp [Grid.rank])
+
+private theorem splitIdx2_pid0 {n₀ n₁ a b : Nat} (ha : a < n₀) (hb : b < n₁) :
+    (splitIdx2 a b ha hb).toPids 0 = a := by
+  simp [GridIndex.toPids, splitIdx2, Grid.rank]
+
+private theorem splitIdx2_pid1 {n₀ n₁ a b : Nat} (ha : a < n₀) (hb : b < n₁) :
+    (splitIdx2 a b ha hb).toPids 1 = b := by
+  simp [GridIndex.toPids, splitIdx2, Grid.rank]
+
+/-- Zero-binder non-vacuity witness for Row 9 with `SPLIT_K = 2` (`4×4` output, `K = 16`,
+`BK = 8`, `2×2` tiles). The two split programs `(0, 0)` and `(0, 1)` of tile `(0, 0)` both add
+into cell `C[0]`, they read disjoint K-slices (`A[0]` is read only by split 0, `A[8]` only by
+split 1), both launch orders give the same memory, and a cell outside every tile is unchanged. -/
+theorem witness_int4_matmul_splitK :
+    let k := (VeriTile.Bench.Repairs.Int4Matmul.KernelSource.sourceKernel
+      "A" "B" "C" "BS" "BZP" 4 4 16 16 1 4 1 4 1 4 1 1 1 4 2 2 8 2 2).toAlgKernel
+    let s := witnessState0
+    let p0 : GridIndex ⟨[cdiv 4 2 * cdiv 4 2, 2]⟩ := splitIdx2 0 0 (by unfold cdiv; omega) (by omega)
+    let p1 : GridIndex ⟨[cdiv 4 2 * cdiv 4 2, 2]⟩ := splitIdx2 0 1 (by unfold cdiv; omega) (by omega)
+    let own := Row9Int4MatmulSplitK.ownS "C" 4 4 4 1 2 2 2 2
+    let rd := Row9Int4MatmulSplitK.readDomS "A" "B" "BS" "BZP" 4 4 16 16 1 4 1 4 1 1 1 4 2 2 8 2 2
+    (∃ m', AtomicSplitK.seqLaunch k s [p0, p1] s.mem = some m' ∧ m' "Other" 0 = s.mem "Other" 0) ∧
+    AtomicSplitK.seqLaunch k s [p0, p1] s.mem = AtomicSplitK.seqLaunch k s [p1, p0] s.mem ∧
+    own p0 ("C", 0) ∧ own p1 ("C", 0) ∧
+    rd p0 ("A", 0) ∧ ¬ rd p1 ("A", 0) ∧ rd p1 ("A", 8) ∧ ¬ rd p0 ("A", 8) := by
+  intro k s p0 p1 own rd
+  obtain ⟨_, _, _, _, hPerm, hFrame, _⟩ := Row9Int4MatmulSplitK.int4_matmul_splitK_structural
+    "A" "B" "C" "BS" "BZP" 4 4 16 16 1 4 1 4 1 4 1 1 1 4 2 2 8 2 2
+    (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) ⟨1, rfl⟩
+    (by omega) (Valid2DStrides.rowMajor 4 4) (by decide) (by decide) (by decide) (by decide)
+    witnessState0
+  have hOther : ∀ idx ∈ [p0, p1], ¬ own idx ("Other", 0) :=
+    fun _ _ h => absurd h.1 (by decide)
+  obtain ⟨hL, hO⟩ := hFrame [p0, p1] "Other" 0 hOther
+  refine ⟨⟨_, hL, hO⟩, hPerm [p0, p1] [p1, p0] (List.Perm.swap p1 p0 []), ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨rfl, ⟨0, by omega⟩, ⟨0, by omega⟩, ?_, ?_, ?_⟩ <;>
+      simp [p0, splitIdx2_pid0, swizzleM1, swizzleN, cdiv]
+  · refine ⟨rfl, ⟨0, by omega⟩, ⟨0, by omega⟩, ?_, ?_, ?_⟩ <;>
+      simp [p1, splitIdx2_pid0, swizzleM1, swizzleN, cdiv]
+  · refine Or.inl (Or.inl ⟨rfl, ⟨0, by omega⟩, 0, by omega, ?_, ?_⟩)
+    · simp [p0, splitIdx2_pid1]
+    · simp [p0, splitIdx2_pid0, swizzleM1, cdiv]
+  · rintro ((⟨_, im, kc, _, hsl, ho⟩ | ⟨h, _⟩) | (⟨h, _⟩ | ⟨h, _⟩))
+    · simp only [p1, splitIdx2_pid1] at hsl
+      have : kc = 0 := by dsimp only at ho; omega
+      subst this; simp at hsl
+    all_goals exact absurd h (by decide)
+  · refine Or.inl (Or.inl ⟨rfl, ⟨0, by omega⟩, 8, by omega, ?_, ?_⟩)
+    · simp [p1, splitIdx2_pid1]
+    · simp [p1, splitIdx2_pid0, swizzleM1, cdiv]
+  · rintro ((⟨_, im, kc, _, hsl, ho⟩ | ⟨h, _⟩) | (⟨h, _⟩ | ⟨h, _⟩))
+    · simp only [p0, splitIdx2_pid0, splitIdx2_pid1, swizzleM1, cdiv] at hsl ho
+      have him := im.isLt
+      have : kc = 8 := by omega
+      subst this; simp at hsl
+    all_goals exact absurd h (by decide)
+
+
+#axiomsClean AtomicSplitK.atomicCell_comm
+#axiomsClean AtomicSplitK.atomicUpdate_comm
+#axiomsClean AtomicSplitK.writeMemTyped_atomic_mem
+#axiomsClean AtomicSplitK.foldl_atomicAdd_real_unique
+#axiomsClean AtomicSplitK.dot_finite
+#axiomsClean AtomicSplitK.load_real_maskOther_finite
+#axiomsClean AtomicSplitK.evalOp_add_dot_castReal_finite
+#axiomsClean AtomicSplitK.slice_mod
+#axiomsClean AtomicSplitK.seqLaunch_eq_foldl
+#axiomsClean AtomicSplitK.seqLaunch_perm
+#axiomsClean Row9Int4MatmulSplitK.int4_matmul_splitK_program
+#axiomsClean Row9Int4MatmulSplitK.int4_matmul_splitK_foot_inBounds
+#axiomsClean Row9Int4MatmulSplitK.int4_matmul_splitK_structural
+#axiomsClean witness_int4_matmul_splitK
+
+/--
+info: Trust assumptions used by Row9Int4MatmulSplitK.int4_matmul_splitK_program:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions Row9Int4MatmulSplitK.int4_matmul_splitK_program
+
+/--
+info: Trust assumptions used by Row9Int4MatmulSplitK.int4_matmul_splitK_foot_inBounds:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions Row9Int4MatmulSplitK.int4_matmul_splitK_foot_inBounds
+
+/--
+info: Trust assumptions used by Row9Int4MatmulSplitK.int4_matmul_splitK_structural:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions Row9Int4MatmulSplitK.int4_matmul_splitK_structural
+
+/--
+info: Trust assumptions used by witness_int4_matmul_splitK:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions witness_int4_matmul_splitK
 
 end
 end VeriTile.Bench.Equiv.Examples.StructuralMatmul1

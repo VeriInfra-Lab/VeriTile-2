@@ -6,6 +6,7 @@ import VeriTile.TileLang.Scale.SyncCut
 import VeriTile.TileLang.Scale.MemCut
 import VeriTile.TileLang.Scale.WaitCut
 import VeriTile.TileLang.Scale.PutCut
+import VeriTile.TileLang.Scale.BlocksCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -116,10 +117,12 @@ def localPrefix (p : Cursor) : Except String (List Statement) :=
     .error "nested communication site inside local control flow"
   else .ok p.code
 
-noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
+/-- The library defaults to the executor's `libraryAt` (F10b, #2804). -/
+noncomputable def effect (ctx : Worker) (p : Cursor)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
   match p.localPrefix with
   | .error reason => Fx.fail reason
-  | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code)
+  | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code lib)
 
 theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
     (p.effect ctx).Sound ctx := by
@@ -128,8 +131,9 @@ theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
   · exact Fx.fail_sound _ _
   · exact Fx.seq_sound (LocalWord.writeback_sound _ _) (stmtsFx_sound ctx (contractsSound ctx) ha _)
 
-noncomputable def segment (ctx : Worker) (p : Cursor) : Segment :=
-  (p.effect ctx).segment ctx (p.frame (.single default))
+noncomputable def segment (ctx : Worker) (p : Cursor)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Segment :=
+  (p.effect ctx lib).segment ctx (p.frame (.single default))
 
 theorem segment_sound {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
     (hs : Expr.Scoped ctx.agent p.names) : (p.segment ctx).FootprintSound :=
@@ -137,8 +141,9 @@ theorem segment_sound {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
 
 /-- Recover the full post-segment frame from the *pre*-segment state. A
 failure is distinct from reaching the end of a successful source stream. -/
-noncomputable def after (ctx : Worker) (p : Cursor) (σ : DistState) : Except String Expr.Frame :=
-  (p.effect ctx).run (p.frame σ)
+noncomputable def after (ctx : Worker) (p : Cursor) (σ : DistState)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Except String Expr.Frame :=
+  (p.effect ctx lib).run (p.frame σ)
 
 theorem after_memory (ctx : Worker) (p : Cursor) (σ : DistState) :
     (p.segment ctx).run σ = (p.after ctx σ).toOption.map (·.memory) := rfl
@@ -477,6 +482,39 @@ def resolveBlockBarrier (q : Cursor) (s : Statement) (a : Agent) :
   let e ← SyncCut.blockEvent a threads k
   return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok (q.barrierNext s k)
 
+/-- #2804 F4. A block rendezvous on the barrier tensor `n` is two events, the arrival
+and then the return. Between them the same statement stays at the head of the
+continuation. Only the rendezvous phase binding of `n` changes. -/
+def rendezvousNext (q : Cursor) (s : Statement) (n : Name) (k : Nat) : Cursor :=
+  {q with names := (BlocksCut.phaseName n, .integer (k + 1)) :: q.names
+          todo := if k % 2 = 0 then s :: q.todo else q.todo}
+
+/-- The checked operands of a rendezvous call on the barrier tensor `n`. -/
+def rendezvousSite (q : Cursor) (a : Agent) (n : Name) : Except String BlocksCut.Site :=
+  match q.names.lookup n with
+  | some (.region view) =>
+    match view.axes, view.dtype, view.int64 with
+    | [⟨extent, stride⟩], .int, Bool.false =>
+      if view.base.space = .global a.rankOf ∧ a.rankOf < extent then do
+        let key ← BlocksCut.natOf q.names (BlocksCut.keyName n) "key"
+        let count ← BlocksCut.countOf q.names n
+        let phase ← BlocksCut.phaseOf q.names n
+        let peers ← BlocksCut.peers a extent
+        return ⟨view, extent, stride, key, count, phase, peers⟩
+      else .error "expected this rank's rendezvous barrier"
+    | _, _, _ => .error "expected a one-dimensional int32 rendezvous barrier"
+  | _ => .error "unbound rendezvous barrier"
+
+/-- `T.sync_blocks(n)` (`release = false`) and `T.barrier_blocks(n)` (`release = true`).
+The key and the epoch count are per tensor `n`, so both calls on one tensor share them.
+The arrival of `T.barrier_blocks` also releases into the words of `n` (DL-140). -/
+def resolveRendezvous (q : Cursor) (s : Statement) (a : Agent) (release : Bool) (n : Name) :
+    Except String (Next (Except String Cursor)) := do
+  let x ← q.rendezvousSite a n
+  let e ← BlocksCut.roundEvent release a x.view.base x.key x.count x.phase
+  return .emitGroup ⟨a, e, .noValue⟩ (if release && x.phase % 2 = 0 then x.releases a else [])
+    fun _ => .ok (q.rendezvousNext s n x.phase)
+
 /-- The caller supplies the physical layout and actor only. The source and
 lexical continuation determine the word, delta, scope and order. -/
 noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
@@ -498,6 +536,10 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
+  | .invoke `T.sync_blocks [.pos (.ident n)] | .invoke `T.sync_blocks [.keyword `barrier (.ident n)] =>
+    q.resolveRendezvous s a Bool.false n
+  | .invoke `T.barrier_blocks [.pos (.ident n)] | .invoke `T.barrier_blocks [.keyword `barrier (.ident n)] =>
+    q.resolveRendezvous s a Bool.true n
   | _ => .error "unsupported communication site"
 
 /-- A resumed tail has no local prefix to replay. -/
@@ -527,8 +569,9 @@ noncomputable def cutAfter (ctx : Worker) (p : Cursor)
 /-- A refused site must also fail its segment. Otherwise an unrepresentable
 next event could be mistaken for successful termination. -/
 noncomputable def checkedEffect (ctx : Worker) (p : Cursor)
-    (layout : Addr → Option Frontend.SignalRegion.Reading) : Fx :=
-  Fx.seq (p.effect ctx) (Fx.cond (p.cutAfter ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
+  Fx.seq (p.effect ctx lib) (Fx.cond (p.cutAfter ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
 
 theorem checkedEffect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
@@ -545,14 +588,15 @@ theorem checked_run (ctx : Worker) (p : Cursor)
 
 /-- A rejected continuation stays blocked. In particular, the default
 `.finish` below cannot advance the PC if resolving the site failed. -/
-noncomputable def program (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+noncomputable def program (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
     AgentProgram (Except String Cursor) where
   segment
     | .error _ => ⟨ctx.agent, fun _ => none, fun _ => ∅, fun _ => ∅⟩
-    | .ok p => (p.checkedEffect ctx layout).segment ctx (p.frame (.single default))
+    | .ok p => (p.checkedEffect ctx layout lib).segment ctx (p.frame (.single default))
   next pc σ :=
     (do let p ← pc
-        let f ← p.after ctx σ
+        let f ← p.after ctx σ lib
         p.cutAfter ctx layout f).toOption.getD .finish
 
 theorem program_sound {ctx : Worker} (ha : AllocsScoped ctx)

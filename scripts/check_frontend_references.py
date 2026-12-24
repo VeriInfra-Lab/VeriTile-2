@@ -1,6 +1,11 @@
 """Compare #2582 quotation entry points, including refused inputs, without importing GPU code."""
 import ast
 import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 import runpy
 import sys
@@ -45,6 +50,50 @@ def entries():
         for tma, name in [('', 'OneShot'), ('tma_', 'OneShotTMA')]:
             yield (AR / ('allreduce' + suffix + '.py'), name + variant,
                    'allreduce_one_shot_' + tma + 'push_intra_node_kernel', None)
+
+# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256,
+# a self-test mutation of one patched operand).
+RELEASE = 'experiments/interp_gpu/deepep_v1/dispatch-release.patch'
+PATCHED = [
+    ('dispatch', 'NotifyDispatchPatched', 'notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb', ('sem="acquire"', 'sem="relaxed"')),
+    ('dispatch', 'DispatchPatched', 'dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('cached_channel_head_idx, scope="sys", sem="release")', 'cached_channel_head_idx, scope="sys", sem="relaxed")')),
+    ('dispatch', 'CachedDispatchPatched', 'cached_dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('num_tokens_to_recv, sem="volatile", scope="sys")', 'num_tokens_to_recv, sem="volatile")')),
+    # The CTA variant applies combine-cta.patch after the release patch, as dispatch_variant.py does.
+    ('combine', 'CombinePatched', 'combine', [RELEASE, 'experiments/interp_gpu/deepep_v1/combine-cta.patch'],
+     '83efd6d7c0077b1bf77025326c9ad91e356448b7a85a8b772011e7108a91067a',
+     ('T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="cta")',
+      'T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="gpu")')),
+    # #2804 F13: the K24 and K27 repaired notify variants, each the pinned source after its own notify patch.
+    ('dispatch', 'CachedNotifyDispatchPatched', 'cached_notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb', ('barrier_acq, sem="acquire", scope="sys")', 'barrier_acq, sem="acquire", scope="gpu")')),
+    ('combine', 'CachedNotifyCombinePatched', 'cached_notify_combine', ['bench/tilelang/deepep_v1_combine/notify-combine-barrier-acquire.patch'],
+     '53431e616b5a1afb48890b16d94600d16870bf4496770eb5d80c62bf87a9dd15', ('barrier_acq, sem="acquire", scope="sys")', 'barrier_acq, sem="relaxed", scope="sys")')),
+]
+
+
+def apply_patches(file, patches):
+    """The pinned `intranode/<file>` after `git apply` of each patch, as `dispatch_variant.py` applies them."""
+    with tempfile.TemporaryDirectory() as tmp:
+        port = Path(tmp) / 'port'
+        shutil.copytree(TILE / 'deepep_v1/intranode', port / 'intranode', ignore=shutil.ignore_patterns('*.lean', 'References'))
+        for patch in patches:
+            subprocess.run(['git', 'apply', '--no-index', str(ROOT / patch)], cwd=port, check=True,
+                           env={**os.environ, 'GIT_CEILING_DIRECTORIES': tmp})
+        return (port / 'intranode' / file).read_text()
+
+
+def patched_lines(text):
+    """The `patchedLines` pairs of a patched reference module."""
+    block = text.split('def patchedLines', 1)[1].split('\n\n', 1)[0]
+    pairs = [(int(n), re.sub(r'\\(.)', r'\1', c)) for n, c in re.findall(r'\((\d+), "((?:[^"\\]|\\.)*)"\)', block)]
+    if not pairs:
+        raise ValueError('missing patchedLines')
+    return pairs
 
 
 # These pins include host options, wrappers and type annotations outside the projections.
@@ -142,6 +191,27 @@ def main():
                 pass
             else:
                 raise ValueError(f'{module}: changed operand survived')
+        count += 1
+    for file, module, stem, patches, sha, (old, new) in PATCHED:
+        path = TILE / 'deepep_v1/intranode' / (file + '.py')
+        if hashlib.sha256(path.read_bytes()).hexdigest() != PINS[path.name]:
+            raise ValueError(f'{path.name}: changed source pin')
+        source = apply_patches(path.name, patches)
+        if hashlib.sha256(source.encode()).hexdigest() != sha:
+            raise ValueError(f'{module}: changed patched source')
+        text = (path.parent / 'References' / (module + '.lean')).read_text()
+        compare(source, text, stem + '_kernel', stem + '_main')
+        lines = source.splitlines()
+        for n, code in patched_lines(text):
+            if lines[n - 1].strip() != code:
+                raise ValueError(f'{module}: patched line {n} is {lines[n - 1].strip()!r}')
+        if '--self-test' in sys.argv:
+            try:
+                compare(source, text.replace(old, new, 1), stem + '_kernel', stem + '_main')
+            except ValueError:
+                pass
+            else:
+                raise ValueError(f'{module}: changed patched operand survived')
         count += 1
     print(f'{count} front-end reference projections match pinned Python ASTs.')
 
