@@ -230,6 +230,12 @@ def mentionsIdx (p : Name → Bool) : List Index → Bool
     (match b with | some v => mentions p v | none => Bool.false) || mentionsIdx p is
 end
 
+/-- The analysis state carried along a `continue` to the loop head or a `break` to the exit. -/
+structure Snap where
+  env : List (Name × Dep)
+  given : List (Name × List Value)
+  stored : List Name
+
 structure St where
   env : List (Name × Dep) := []
   /-- The premises under which a name is warp-uniform. -/
@@ -244,6 +250,9 @@ structure St where
   jumped : Bool := Bool.false
   declared : List Name := []
   stored : List Name := []
+  /-- The join of the states at the `continue`s and `break`s of the innermost loop so far. -/
+  cont : Option Snap := none
+  brk : Option Snap := none
 
 abbrev M := StateT St (Except String)
 
@@ -380,10 +389,18 @@ def joinGiven (a b : List (Name × List Value)) : List (Name × List Value) :=
   ((a.map (·.1)) ++ (b.map (·.1))).eraseDups.map fun n =>
     (n, (((a.lookup n).getD []) ++ ((b.lookup n).getD [])).eraseDups)
 
+def St.snap (s : St) : Snap := ⟨s.env, s.given, s.stored⟩
+
+/-- Join two states: the classification is joined and a scalar is stored only if stored in both. -/
+def Snap.join (a : Snap) : Option Snap → Snap
+  | none => a
+  | some b => ⟨joinEnv a.env b.env, joinGiven a.given b.given, a.stored.filter b.stored.contains⟩
+
 /-- The loop head is unchanged by a pass: the same classification and premises for every name,
-and the same exit flags. -/
+the same stored scalars, and the same exit flags. -/
 def sameHead (a b : St) : Bool :=
   a.gone == b.gone && a.jumped == b.jumped &&
+  a.stored.all b.stored.contains && b.stored.all a.stored.contains &&
   (a.env.map (·.1) ++ b.env.map (·.1) ++ a.given.map (·.1) ++ b.given.map (·.1)).all fun n =>
     (a.env.lookup n).getD .uni == (b.env.lookup n).getD .uni &&
     let x := (a.given.lookup n).getD []
@@ -395,17 +412,30 @@ def sameHead (a b : St) : Bool :=
 def loopFuel : Nat := 64
 
 /-- DL-156: walk a loop body from the loop head until the head stops changing. The head is the
-join of the entry and every back edge; `head` classifies the loop condition there on each pass,
-so a condition or a dependence chain that becomes lane-varying in a later pass is seen. -/
+join of the entry and every back edge (the end of the body and each `continue`); `head`
+classifies the loop condition there on each pass, so a condition or a dependence chain that
+becomes lane-varying in a later pass is seen. The `break` states accumulate in `brk`. -/
 def loopFix (head : M Ctx) (body : Ctx → M Unit) : Nat → M Unit
   | 0 => throw "warp exchange check found no loop fixpoint"
   | fuel + 1 => do
     let h ← get
-    body (← head)
+    let cx ← head
+    modify fun s => {s with cont := none}
+    body cx
     let e ← get
-    let h' := {e with env := joinEnv h.env e.env, given := joinGiven h.given e.given}
+    let b := e.snap.join e.cont
+    let h' : St := {e with env := joinEnv h.env b.env, given := joinGiven h.given b.given
+                           stored := h.stored.filter b.stored.contains, cont := h.cont}
     set h'
     unless sameHead h h' do loopFix head body fuel
+
+/-- The state after a loop: the loop head at its fixpoint joined with every `break` state, with
+the declarations, the exit flag and the `break` accumulator of the entry state `s0`. -/
+def exitLoop (s0 : St) : M Unit := do
+  let s1 ← get
+  let x := s1.snap.join s1.brk
+  set {s1 with env := x.env, given := x.given, stored := x.stored, declared := s0.declared
+               jumped := s0.jumped, brk := s0.brk}
 
 mutual
 def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → M Unit
@@ -458,9 +488,9 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
       | some ps => setDep b .uni ps
       | none => setDep b .var
     let s0 ← get
+    modify fun s => {s with brk := none}
     loopFix (pure cx') (fun cx' => walkL ℓ threads t cx' body) loopFuel
-    let s1 ← get
-    set {s1 with stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
+    exitLoop s0
   | .whileLoop c body => do
     let vote := match exchangeCall c with
       | some (`T.warp_any, args) => some args
@@ -476,10 +506,15 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
         let _ ← visit t cx `T.warp_any args
         pure cx
       | none => do return cx.under (← classify c)
+    modify fun s => {s with brk := none}
     loopFix head (fun cx' => walkL ℓ threads t cx' body) loopFuel
-    let s1 ← get
-    set {s1 with stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
-  | .breakLoop | .continueLoop => do if cx.isNone then modify fun s => {s with jumped := Bool.true}
+    exitLoop s0
+  | .continueLoop => do
+    modify fun s => {s with cont := some (s.snap.join s.cont)}
+    if cx.isNone then modify fun s => {s with jumped := Bool.true}
+  | .breakLoop => do
+    modify fun s => {s with brk := some (s.snap.join s.brk)}
+    if cx.isNone then modify fun s => {s with jumped := Bool.true}
   | .kernel _ bs body => do
     for b in bs do setDep b .uni
     walkL ℓ threads t cx body

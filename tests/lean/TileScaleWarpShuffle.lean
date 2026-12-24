@@ -177,6 +177,37 @@ private def serial (body : List Statement) : Statement := .loop [`k] `T.serial [
   .whileLoop (.binary .eq (.ident `go) (.integer 0)) [site, .assign (.variable `go) (.integer 1)]]) matches .ok (1, [])
 #guard WarpShuffle.check 0 block 0 (tx :: xDecl ++
   [.whileLoop (.call `T.warp_any [.pos (.ident `x)]) [.branch lane3 [.continueLoop] []], site]) matches .ok (2, [])
+-- Re-review probes (8033985492): the state at a `continue` joins the loop head and the state at
+-- a `break` joins the loop exit, and the head compares the stored scalars.
+private def a0 : Statement := .assign (.variable `a) (.integer 0)
+private def atx : Statement := .assign (.variable `a) (.ident `tx)
+private def k0 : Value := .binary .eq (.ident `k) (.integer 0)
+private def ifA0 (ss : List Statement) : Statement := .branch (.binary .eq (.ident `a) (.integer 0)) ss []
+private def readsX : String := "warp exchange source lane 0 reads x before its first store"
+-- C1, a warp-uniform `continue` skips `a = 0`: on the next pass only lane 0 reaches the site.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [a0, serial [ifA0 [site], atx, .branch k0 [.continueLoop] [], a0]])) == WarpShuffle.divergentRefusal
+-- Control: without the `continue` the same loop passes.
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [a0, serial [ifA0 [site], atx, a0]]) matches .ok (1, [])
+-- B1, a warp-uniform `break` skips `a = 0`, so `a` is lane-varying after the loop.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [a0, serial [atx, .branch k0 [.breakLoop] [], a0], ifA0 [site]])) == WarpShuffle.divergentRefusal
+-- S1, a warp-uniform `continue` skips the store after a redeclaration of `x`.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [site, xDecl.head!, .branch k0 [.continueLoop] [], .assign (.variable `x) (.integer 1)]])) == readsX
+-- S0, a redeclaration with no store: the next pass reads `x` unstored.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [serial [site, xDecl.head!]])) == readsX
+-- The quoted jumps: K25 `DD:354` (continue) and `DD:458` (break), K26 `DD:623` and `DD:700`, K28
+-- `DC:249` (break) and `DC:287` (continue); K27 has none. All four bodies still pass `check` at
+-- every sampled thread (the positive test above).
+private partial def jumps : List Statement → Nat
+  | [] => 0
+  | s :: ss => jumps ss + match s with
+    | .breakLoop | .continueLoop => 1
+    | .branch _ y n => jumps y + jumps n
+    | .loop _ _ _ b | .role _ b | .whileLoop _ b | .kernel _ _ b => jumps b
+    | _ => 0
+#guard [k25, k26, k27, k28].map jumps = [2, 2, 0, 2]
 -- Up/down deltas: PTX reads the delta mod 32 (`b[4:0]`) and `srcLane` reads 0..31, so 33, -1
 -- and a non-literal delta are refused by name; delta 1 passes.
 private def shflUp (d : Value) : Statement := .assign (.variable `y) (.call `T.tvm_warp_shuffle_up
