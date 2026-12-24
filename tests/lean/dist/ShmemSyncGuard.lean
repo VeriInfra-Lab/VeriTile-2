@@ -52,7 +52,6 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Transfer
-import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Scale.Mem
 import VeriTile.TileLang.Scale.Comm
 import VeriTile.TileLang.Scale.Args
@@ -63,9 +62,12 @@ import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.TileLang.Scale.ThreadLaunchAt
+import VeriTile.TileLang.Scale.MemCutMeta
+import VeriTile.TileLang.Scale.WaitCutMeta
+import VeriTile.TileLang.Scale.PutCutMeta
+import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.SyncCutMeta
-import VeriTile.TileLang.Scale.CursorMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.WarpOps

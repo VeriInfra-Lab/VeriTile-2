@@ -96,9 +96,10 @@ example (σ : DistState) : ((event (.ok start) σ).bind fun e => event e.2 σ).m
 example (σ : DistState) : ((event (.ok start) σ).bind fun e => (event e.2 σ).map fun e' =>
     match (Unroll.program cw layout).next e'.2 σ with | .finish => Bool.true | _ => Bool.false) =
     some Bool.true := by rfl'
--- At DD:67 the cut reaches the unchanged resolver, which has no `T.st` arm before F1.
+-- After F1 (#2825) the `T.st` arm resolves at DD:67; it refuses the stored value, which reads
+-- `num_tokens_per_expert` (DL-111).
 example : (Unroll.cutIn w layout (Cursor.start (frame [(`tx, .integer 0)]) [Unroll.unit `i 0 [st]] [])
-    (frame [(`tx, .integer 0)])).map (fun _ => ()) = .error "unsupported communication site" := by rfl'
+    (frame [(`tx, .integer 0)])).map (fun _ => ()) = .error "st value reads memory" := by rfl'
 
 /-! ## Refusals -/
 
