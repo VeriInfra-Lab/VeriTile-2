@@ -52,7 +52,8 @@ DL-130).
   order, via `serialRangeAux_ints`) and `serialPlan_unit` (`DL:130`, `DL:140`);
   `genK22C_rankSeg_stores`, `genK22_dl143_write`, `genK22_dl142_write` (the generated cells of
   `DL:142–145` are the images of the hand cells under `φSh 8` and `φView`, via `select_two`,
-  `indexCell_two`), with `φSh_rank`, `φSh_rank_inj`, `φView_inj`.
+  `indexCell_two`), with `φSh_rank`, `φSh_rank_inj`, `φView_inj`; `genK22C_dl140_shape`
+  (`DL:143` runs only under the `DL:141` guard).
 
 **Stated, not proved:** `simAgent` (with `simAgent_inj`), `EventSim`, `OccSim` (revised in the
 second round, see its docstring) and `CurSim`, the step-to-run simulation onto
@@ -434,12 +435,16 @@ they write and the hand model has one store per cell (idealization (a)); and a s
 hand counterpart (`ys = []`) may write the clear class `cleared`, the cross-row cells of the rank
 clear `DL:120`, which the clear barrier orders and no hand event mirrors. Without the first,
 the own-row reads would have to sit in `extra`, which is meant for cells no other thread
-writes; without the second, the rank clear has no place. -/
+writes; without the second, the rank clear has no place. Third, a hand store of the block may
+have its image in `cleared` instead of the write set: `DL:143` runs only under the `DL:141`
+guard (`genK22C_dl140_shape`), so a thread none of whose tokens selects column `col` never
+writes `[tx, col]` in the rank segment, while the hand thread stores the count 0 there
+(`rankShStore`); the generated cell holds the 0 of another thread's clear. -/
 def OccSim (φ : Addr → Addr) (extra cleared : Set Addr) (c : Cta) (j off : Nat) :
     Occurrence → List Occurrence → Prop
   | .segment a R W, ys =>
       (∀ y ∈ ys, ∃ e, y = .issued (simAgent a) e ∧ e.actor = simAgent a) ∧
-      (∀ q, (∃ y ∈ ys, y.access q .store .plain) → φ q ∈ W) ∧
+      (∀ q, (∃ y ∈ ys, y.access q .store .plain) → φ q ∈ W ∨ φ q ∈ cleared) ∧
       (∀ q, (∃ y ∈ ys, y.access q .load .plain) → φ q ∈ R) ∧
       (∀ p ∈ W, p ∈ extra ∨ (ys = [] ∧ p ∈ cleared) ∨
         ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .store .plain) ∧
@@ -879,5 +884,31 @@ theorem φView_inj {r : Expr.Region} {R : Nat} {rank : Rank} {t j t' j' : Nat} (
   simp only [Nat.add_mul_div_right _ _ hR, Nat.div_eq_of_lt hj, Nat.div_eq_of_lt hj',
     Nat.zero_add] at hd
   exact ⟨hd, hm⟩
+
+/-- The statements of a loop. -/
+def loopBody : Statement → List Statement
+  | .loop _ _ _ b => b
+  | _ => []
+
+/-- `DL:141`, `is_in_rank[j - rank_begin_idx] > 0`. -/
+def guard141 : Value :=
+  .binary .gt (.index `is_in_rank [.atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+    (.integer 0)
+
+/-- **`DL:140–145` as the generated body holds them.** The fourth statement of the token loop is
+`for j in T.serial(rank_begin_idx, rank_end_idx)`, whose only statement is the `DL:141` branch:
+`DL:142` and `DL:143` under the guard, `DL:145` in the else arm. So `DL:143` runs only when the
+thread's local count is positive (the third `OccSim` revision). -/
+theorem genK22C_dl140_shape (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
+    ((rankSeg cfg clearCfg)[4]?.map loopBody).bind (·[3]?) =
+      some (.loop [`j] `T.serial [.pos (.ident `rank_begin_idx), .pos (.ident `rank_end_idx)]
+        [.branch guard141 [dl142Stmt Bool.true, dl143Stmt] [dl142Stmt Bool.false]]) := by
+  have hc := h.inserted
+  simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+  obtain ⟨e, r⟩ := cfg
+  cases r
+  · exact absurd hr Bool.false_ne_true
+  cases e <;> rfl
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
