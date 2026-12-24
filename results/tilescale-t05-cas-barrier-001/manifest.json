@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-t05-cas-barrier-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T04:43:59Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "30e366d1cc693f0f1f23a9f9a9128c2a6d10b87d",
+  "started": "2026-12-24T04:41:41Z",
+  "tests": {
+    "k11_barrier/multi_round_reuse": "ok",
+    "k11_barrier/negative_nonzero_reset": "ok",
+    "k11_barrier/single_round": "ok"
+  }
+}
