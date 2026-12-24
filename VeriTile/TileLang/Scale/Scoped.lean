@@ -136,7 +136,13 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
             pure (.var d none, σs, [.assign (.variable n) (.call c [.pos d]), store])
           | .var .. => throw "expected an uninitialized int32 scalar declaration"
           | _ => do
-            if nested then throw "only scalar allocations inside serial loops"
+            -- #2804 F18 (K22 DL:128–129 in the DL:127 serial loop): a `T.alloc_local` that the next
+            -- statement clears. The pin's `for` body frame (`parser.py:215`) makes a new buffer
+            -- each iteration; the model reuses the cell by name, and the clear stores every
+            -- element before any read, so no value of an earlier iteration is read.
+            -- shortcut: `T.clear` only; widen to `T.fill` when a source needs it.
+            let cleared := form matches .local .. && ss.head? == some (.invoke `T.clear [.pos (.ident n)])
+            if nested && !cleared then throw "only scalar allocations inside serial loops"
             if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
             pure (form, σ, [s])
         let tail ← lower mode next σ' nested base ss

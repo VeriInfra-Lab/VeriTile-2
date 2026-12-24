@@ -303,8 +303,6 @@ private def k22NoDl128 : List Statement := mapLoops (·.filter (!isAllocLocal ·
 #guard match lowered k22NoDl128 with
   | .ok b => [`expert_idx, `sum].all fun n => (b.allocs.filter (·.name == n)).length == 2
   | .error _ => Bool.false
--- The quoted program now stops next at `DL:128` inside the `DL:127` serial loop (F18).
-#guard refusalOf k22 == "only scalar allocations inside serial loops"
 -- Exactly one statement was dropped: the `DL:128` allocation.
 #guard (Params.statementsNames (kernelBody k22)).count `T.alloc_local == 1 &&
   !(Params.statementsNames k22NoDl128).contains `T.alloc_local
@@ -333,6 +331,49 @@ private def cond2 : Value := .binary .ge (.ident `tx) (.integer 4)
 private def declT : Statement := .assign (.variable `x) (.call `T.alloc_var [.pos (.ident `T.int32)])
 #guard result [.branch cond [decl, store] [], .branch cond2 [declT, store] []] ==
   "allocation declared twice with different forms"
+
+/-! ## #2804 F18: a `T.alloc_local` per serial-loop iteration (K22 `DL:128` in `DL:127`)
+
+`is_in_rank = T.alloc_local([ranks_per_sm], "int32")` is followed by `T.clear(is_in_rank)`
+(`DL:129`), so every element is stored before any read in each iteration. It is not visible
+after the loop. -/
+
+#guard match lowered (kernelBody k22) with
+  | .ok b => (b.allocs.filter (·.name == `is_in_rank)).length == 1 &&
+      [`expert_idx, `sum].all fun n => (b.allocs.filter (·.name == n)).length == 2
+  | .error _ => Bool.false
+
+-- `Program.threadBody` admits the quoted program.
+#guard refusalOf k22 == "accepted"
+
+private def isClear (s : Statement) : Bool := s matches .invoke `T.clear [.pos (.ident `is_in_rank)]
+private def useInRank : Statement := .assign (.index `out z) (.index `is_in_rank z)
+
+/-- `stmts` with `after` placed after every serial loop whose body allocates at its top level. -/
+private partial def afterAllocLoops (after : Statement) : List Statement → List Statement :=
+  List.flatMap fun
+    | .loop bs it args body =>
+      let s := Statement.loop bs it args (afterAllocLoops after body)
+      if body.any isAllocLocal then [s, after] else [s]
+    | .branch c a b => [.branch c (afterAllocLoops after a) (afterAllocLoops after b)]
+    | s => [s]
+
+-- Refusals on K22: `is_in_rank` read after the `DL:127` loop, and `DL:128` without its clear.
+#guard result (afterAllocLoops useInRank (kernelBody k22)) == "allocation shadows or escapes its scope"
+#guard result (mapLoops (·.filter (!isClear ·)) (kernelBody k22)) == "only scalar allocations inside serial loops"
+#guard (mapLoops (·.filter (!isClear ·)) (kernelBody k22)).length == (kernelBody k22).length &&
+  (afterAllocLoops useInRank (kernelBody k22)) != kernelBody k22
+
+-- The shape on small bodies.
+private def localN : Statement := .assign (.variable `a)
+  (.call `T.alloc_local [.pos (.list [.ident `n]), .pos (.string "int32")])
+private def clearA : Statement := .invoke `T.clear [.pos (.ident `a)]
+#guard (lowered [loop [localN, clearA, useA]]).toOption.map (·.allocs.map (·.name)) == some [`a]
+#guard result [loop [localN, clearA, useA], useA] == "allocation shadows or escapes its scope"
+#guard result [loop [localN, useA, clearA]] == "only scalar allocations inside serial loops"
+#guard result [loop [localN, .invoke `T.clear [.pos (.ident `b)]]] == "only scalar allocations inside serial loops"
+-- A block-scoped form per iteration stays refused.
+#guard result [loop [shared1, .invoke `T.clear [.pos (.ident `a)]]] == "only scalar allocations inside serial loops"
 
 #print axioms Scale.staticInit_eval
 
