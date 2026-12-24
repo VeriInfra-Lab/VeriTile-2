@@ -10,7 +10,9 @@ import VeriTile.Meta.StatementAudit
   block barrier `DD:99`), quoted as a `tilescale` body. The enclosing `if bx == 0:` branch
   is left out, since a nested site is F7a. For thread 5 of a 128-thread block, the cursor
   cuts at `DD:87` with an empty prefix, issues the D8 arrival, then the D8 return at
-  threshold 128, and continues with `DD:91`.
+  threshold 128, and continues with `DD:91`. The events are D8's; at TileScale
+  `9ba8a605` the memory order of `DD:87`, `DD:114` and `DC:237` rests on the
+  registered assumption A5 (a), not on documented D8.
 - **Positive, second call.** At phase 3 the return threshold is `2 * 128`, as the K22
   plan needs for the second inserted barrier.
 - **Refusals.** The named call of K25 `DD:410` is refused by name (DL-110); a cursor

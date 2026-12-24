@@ -216,4 +216,17 @@ run_cmd
       throwError "tilescale rejects {body}"
     parseFails (eager body)
 
+-- #2804 F9 (DD:57): the parenthesised tuple target reads as the same `Place.unpack` as the
+-- unparenthesised one. A parenthesised single name or an indexed element is still refused.
+private def unpackAt (target : String) : String :=
+  "tilescale { def f(n): {@T.prim_func def run(X: T.Tensor([n], T.int32)): {with T.Kernel(1, threads=64) as b: {" ++
+  "tx = T.get_thread_binding(); " ++ target ++ " = (tx % 32, tx // 32); X[0] = p}}; return run} }"
+#guard (tilescale { def f(n): {@T.prim_func def run(X: T.Tensor([n], T.int32)): {with T.Kernel(1, threads=64) as b: {tx = T.get_thread_binding(); (p, q) = (tx % 32, tx // 32); X[0] = p}}; return run} }) ==
+  (tilescale { def f(n): {@T.prim_func def run(X: T.Tensor([n], T.int32)): {with T.Kernel(1, threads=64) as b: {tx = T.get_thread_binding(); p, q = (tx % 32, tx // 32); X[0] = p}}; return run} })
+run_cmd
+  unless (Parser.runParserCategory (← getEnv) `term (unpackAt "(p, q)")).isOk do throwError "tuple target refused"
+  parseFails (unpackAt "(p)")
+  parseFails (unpackAt "(p, X[0])")
+  parseFails (unpackAt "(p, q")
+
 end TileLangSyntaxTests

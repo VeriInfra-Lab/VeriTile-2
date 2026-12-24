@@ -13,9 +13,13 @@ names that no source identifier can spell:
   count means the next event is an arrival, an odd one a return. A missing
   binding is the count 0.
 
-`blockEvent` reads the signed D8 row `TileLangSync.blockBarrier` with
+`blockEvent` generates the events of the D8 row `TileLangSync.blockBarrier` with
 `named = []`: the cursor refuses every named barrier, so an admitted run has no
-named phase object. -/
+named phase object. The events are D8's, but the memory order is not documented
+D8: at TileScale `9ba8a605` no documentation names `__syncthreads` for
+`T.sync_threads()`, so the memory order of `DD:87`, `DD:114` and `DC:237` rests on
+the registered assumption A5 (a) (`tilescale_barrier_orders_memory`). A kernel
+theorem built on this cut must declare A5 (a). -/
 
 namespace VeriTile.TileLang.Scale.SyncCut
 open Lean VeriTile.Dist
