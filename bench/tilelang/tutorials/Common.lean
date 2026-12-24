@@ -1229,6 +1229,7 @@ theorem evalRegionOperandSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
     {fuel : Nat} {v : Value} {buf : Name} {r : Expr.Region}
     (h : evalRegionOperandSymFuel args names metaRead fuel v = .ok (buf, r)) :
     evalRegionOperand args f v = .ok r ∧
+    r.base.space = .global args.rank ∧
     r.base = (SymAddr.mk r.base.space buf r.base.offset).toAddr := by
   cases v with
   | ident n =>
@@ -1239,8 +1240,8 @@ theorem evalRegionOperandSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
       cases sc with
       | region view =>
         rw [hlk] at h; cases h
-        obtain ⟨-, hreg⟩ := hrel.2.2 buf r hlk
-        refine ⟨by simp [evalRegionOperand, hrel.1, hlk], ?_⟩
+        obtain ⟨hsp, hreg⟩ := hrel.2.2 buf r hlk
+        refine ⟨by simp [evalRegionOperand, hrel.1, hlk], hsp, ?_⟩
         cases r with | mk b _ _ _ => cases b; simp [SymAddr.toAddr] at hreg ⊢; exact hreg
       | _ => rw [hlk] at h; cases h
   | index n coords =>
@@ -1255,10 +1256,11 @@ theorem evalRegionOperandSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
         obtain ⟨subs, hsubs, h1⟩ := except_bind_eq_ok.1 h
         obtain ⟨sel, hsel, h2⟩ := except_bind_eq_ok.1 h1
         cases h2
-        obtain ⟨-, hregV⟩ := hrel.2.2 buf view hlk
-        obtain ⟨-, hregS, -⟩ := Expr.Region.select_base hsel
+        obtain ⟨hspV, hregV⟩ := hrel.2.2 buf view hlk
+        obtain ⟨hspS, hregS, -⟩ := Expr.Region.select_base hsel
         refine ⟨by simp [evalRegionOperand, hrel.1, hlk,
-          evalScaleSubscriptsFuel_sound hv hrel hsubs, hsel, bind, Except.bind], ?_⟩
+          evalScaleSubscriptsFuel_sound hv hrel hsubs, hsel, bind, Except.bind],
+          by rw [hspS, hspV], ?_⟩
         cases r with | mk b _ _ _ =>
           cases b; dsimp only at hregS
           simp [SymAddr.toAddr, hregS, hregV]
@@ -1538,16 +1540,22 @@ private theorem stMode71e7145_sound {sc sm : String} {m : Dist.Mode}
     unfold stMode71e7145 at h
     split at h <;> cases h <;> rfl
 
+private def updateMemRead (rd : Name → Nat → Option Int)
+    (targetBuf : Name) (targetOff : Nat) (val : Int) (b : Name) (o : Nat) : Option Int :=
+  if b == targetBuf && o == targetOff then some val
+  else if atomicNamesNeCheck targetBuf b || (b == targetBuf && o != targetOff) then rd b o
+  else none
+
 private def lowerSerialListSym
-    (step : List (Name × Expr.Scalar) → Int →
-      Except String (List (Name × Expr.Scalar) × List SymInstr)) :
-    List Int → List (Name × Expr.Scalar) →
-    Except String (List (Name × Expr.Scalar) × List SymInstr)
-  | [], ns => .ok (ns, [])
-  | idxVal :: rest, ns => do
-    let (ns1, ins1) ← step ns idxVal
-    let (ns2, ins2) ← lowerSerialListSym step rest ns1
-    return (ns2, ins1 ++ ins2)
+    (step : List (Name × Expr.Scalar) → (Name → Nat → Option Int) → Int →
+      Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr)) :
+    List Int → List (Name × Expr.Scalar) → (Name → Nat → Option Int) →
+    Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr)
+  | [], ns, rd => .ok (ns, rd, [])
+  | idxVal :: rest, ns, rd => do
+    let (ns1, rd1, ins1) ← step ns rd idxVal
+    let (ns2, rd2, ins2) ← lowerSerialListSym step rest ns1 rd1
+    return (ns2, rd2, ins1 ++ ins2)
 
 private def isRegionScalar : Expr.Scalar → Bool
   | .region _ => Bool.true
@@ -1582,110 +1590,107 @@ private theorem evalKwPeFuel_sound {args : ScaleArgs} (hv : args.Valid)
       subst h
       exact Or.inr ⟨peExpr, pv, rfl, rfl, evalPureIntFuel_sound hv hrel hpv⟩
 
-private def lowerOneStmtSymFuel (args : ScaleArgs) (symmNames metaBufs : List Name)
-    (metaRead : Name → Nat → Option Int)
-    (recurse : List (Name × Expr.Scalar) → List Statement →
-      Except String (List (Name × Expr.Scalar) × List SymInstr))
-    (names : List (Name × Expr.Scalar)) (s : Statement) :
-    Except String (List (Name × Expr.Scalar) × List SymInstr) :=
+private def lowerOneStmtSymFuel (args : ScaleArgs) (symmNames : List Name)
+    (recurse : List (Name × Expr.Scalar) → (Name → Nat → Option Int) → List Statement →
+      Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr))
+    (names : List (Name × Expr.Scalar)) (rd : Name → Nat → Option Int) (s : Statement) :
+    Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr) :=
   match s with
   | .assign (.variable n) v => do
-    let sv ← evalPureExprFuel args names metaRead 32 v
+    let sv ← evalPureExprFuel args names rd 32 v
     if isRegionScalar sv then throw "scalar assignment cannot bind a region"
-    else pure ((n, sv) :: names, [])
+    else pure ((n, sv) :: names, rd, [])
   | .assign (.index buf coords) rhs => do
-    unless metaBufs.all (fun mb => atomicNamesNeCheck buf mb) do
-      throw "indexed assignment cannot target a metadata buffer"
-    let (buf', r) ← evalRegionOperandSymFuel args names metaRead 32 (.index buf coords)
+    let (buf', r) ← evalRegionOperandSymFuel args names rd 32 (.index buf coords)
     unless r.axes.isEmpty do throw "indexed assignment must target a single cell"
-    let v ← evalPureIntFuel args names metaRead 32 rhs
-    pure (names, [.store ⟨r.base.space, buf', r.base.offset⟩ .plain (.of .int v)])
+    let v ← evalPureIntFuel args names rd 32 rhs
+    let rd' := updateMemRead rd buf' r.base.offset v
+    pure (names, rd', [.store ⟨r.base.space, buf', r.base.offset⟩ .plain (.of .int v)])
   | .branch cond yes no => do
-    let .boolean b ← evalPureExprFuel args names metaRead 32 cond
+    let .boolean b ← evalPureExprFuel args names rd 32 cond
       | throw "expected boolean branch condition"
-    recurse names (if b then yes else no)
+    recurse names rd (if b then yes else no)
   | .loop [var] `T.serial loopArgs body => do
     let ps := posArgs loopArgs
     let (start, stop, step) ← match ps with
       | [eStop] => do
-        let st ← evalPureIntFuel args names metaRead 32 eStop
+        let st ← evalPureIntFuel args names rd 32 eStop
         pure ((0 : Int), st, (1 : Int))
       | [eStart, eStop] => do
-        let sa ← evalPureIntFuel args names metaRead 32 eStart
-        let st ← evalPureIntFuel args names metaRead 32 eStop
+        let sa ← evalPureIntFuel args names rd 32 eStart
+        let st ← evalPureIntFuel args names rd 32 eStop
         pure (sa, st, (1 : Int))
       | [eStart, eStop, eStep] => do
-        let sa ← evalPureIntFuel args names metaRead 32 eStart
-        let st ← evalPureIntFuel args names metaRead 32 eStop
-        let sp ← evalPureIntFuel args names metaRead 32 eStep
+        let sa ← evalPureIntFuel args names rd 32 eStart
+        let st ← evalPureIntFuel args names rd 32 eStop
+        let sp ← evalPureIntFuel args names rd 32 eStep
         pure (sa, st, sp)
       | _ => throw "unsupported T.serial arity"
     unless 0 < step do throw "T.serial requires positive step"
     let vals := serialRangeFuel 64 start stop step
-    lowerSerialListSym (fun curNs idxVal => recurse ((var, .integer idxVal) :: curNs) body) vals names
+    lowerSerialListSym (fun curNs curRd idxVal => recurse ((var, .integer idxVal) :: curNs) curRd body) vals names rd
   | .invoke `T.sync_threads [] => do
     unless Cursor.site [] s do throw "T.sync_threads not classified as cursor site"
     match s.syncOp with
-    | .ok .blockBarrier => pure (names, [])
+    | .ok .blockBarrier => pure (names, rd, [])
     | _ => throw "T.sync_threads failed Statement.syncOp"
   | .invoke `T.put_block callArgs => do
     unless Cursor.site [] s do throw "T.put_block not classified as cursor site"
     let [srcExpr, dstExpr, countExpr] := posArgs callArgs
       | throw "T.put_block expects 3 positional arguments"
-    let cnt ← evalPureIntFuel args names metaRead 32 countExpr
+    let cnt ← evalPureIntFuel args names rd 32 countExpr
     unless 0 ≤ cnt do throw "T.put_block requires non-negative count"
-    let srcCells ← evalAddressRangeSymFuel args names metaRead 32 srcExpr cnt.toNat
-    let dstCells ← evalAddressRangeSymFuel args names metaRead 32 dstExpr cnt.toNat
-    let pe? ← evalKwPeFuel args names metaRead `dst_pe callArgs
+    let srcCells ← evalAddressRangeSymFuel args names rd 32 srcExpr cnt.toNat
+    let dstCells ← evalAddressRangeSymFuel args names rd 32 dstExpr cnt.toNat
+    let pe? ← evalKwPeFuel args names rd `dst_pe callArgs
     if srcCells.length != dstCells.length then throw "put source and destination lengths differ"
     else do
       let src' ← srcCells.mapM fun p => resolvePeSym args symmNames p none
       let dst' ← dstCells.mapM fun p => resolvePeSym args symmNames p pe?
-      pure (names, (src'.zip dst').map fun (src, dst) => .copy src dst)
+      pure (names, rd, (src'.zip dst').map fun (src, dst) => .copy src dst)
   | .invoke `T.st callArgs => do
     unless Cursor.site [] s do throw "T.st not classified as cursor site"
     let [targetExpr, valExpr] := posArgs callArgs
       | throw "T.st expects 2 positional arguments"
-    let (buf, r) ← evalRegionOperandSymFuel args names metaRead 32 targetExpr
+    let (buf, r) ← evalRegionOperandSymFuel args names rd 32 targetExpr
     unless r.axes.isEmpty do throw "T.st must target a single cell"
-    let v ← evalPureIntFuel args names metaRead 32 valExpr
+    let v ← evalPureIntFuel args names rd 32 valExpr
     unless 0 ≤ v do throw "T.st expects non-negative signal value"
     let sc := (kwString? `scope callArgs).getD "gpu"
     let sm := (kwString? `sem callArgs).getD "weak"
-    let pe? ← evalKwPeFuel args names metaRead `dst_pe callArgs
+    let pe? ← evalKwPeFuel args names rd `dst_pe callArgs
     let target ← resolvePeSym args symmNames ⟨r.base.space, buf, r.base.offset⟩ pe?
     let some mode := stMode71e7145 sc sm
       | throw s!"T.st failed Scale.Mem.lower (scope={sc}, sem={sm})"
-    pure (names, [.store target mode (.of .nat v.toNat)])
+    pure (names, rd, [.store target mode (.of .nat v.toNat)])
   | .invoke `T.wait_eq callArgs => do
     unless Cursor.site [] s do throw "T.wait_eq not classified as cursor site"
     let [targetExpr, valExpr] := posArgs callArgs
       | throw "T.wait_eq expects 2 positional arguments"
-    let (buf, r) ← evalRegionOperandSymFuel args names metaRead 32 targetExpr
+    let (buf, r) ← evalRegionOperandSymFuel args names rd 32 targetExpr
     unless r.axes.isEmpty do throw "T.wait_eq must target a single cell"
-    let v ← evalPureIntFuel args names metaRead 32 valExpr
+    let v ← evalPureIntFuel args names rd 32 valExpr
     unless 0 ≤ v do throw "T.wait_eq expects non-negative wait value"
     let sc := (kwString? `scope callArgs).getD "sys"
     let sm := (kwString? `semantics callArgs).getD "acquire"
-    let pe? ← evalKwPeFuel args names metaRead `peer callArgs
+    let pe? ← evalKwPeFuel args names rd `peer callArgs
     let target ← resolvePeSym args symmNames ⟨r.base.space, buf, r.base.offset⟩ pe?
     let some cm := Scale.Comm.waitMode sc sm
       | throw s!"T.wait_eq failed Scale.Comm.lowerWait (scope={sc}, semantics={sm})"
-    pure (names, [.waitEq target v.toNat (Ordering.cuda.mode cm)])
+    pure (names, rd, [.waitEq target v.toNat (Ordering.cuda.mode cm)])
   | _ => throw "unsupported statement in TileScale AST lowering"
 
-def lowerStmtsSymFuel (args : ScaleArgs) (symmNames metaBufs : List Name)
-    (metaRead : Name → Nat → Option Int) (fuel : Nat)
-    (names : List (Name × Expr.Scalar)) (stmts : List Statement) :
-    Except String (List (Name × Expr.Scalar) × List SymInstr) :=
+def lowerStmtsSymFuel (args : ScaleArgs) (symmNames : List Name) (fuel : Nat)
+    (names : List (Name × Expr.Scalar)) (rd : Name → Nat → Option Int) (stmts : List Statement) :
+    Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr) :=
   match fuel, stmts with
   | 0, _ => .error "AST lowering fuel exhausted"
-  | _ + 1, [] => .ok (names, [])
+  | _ + 1, [] => .ok (names, rd, [])
   | fuel + 1, s :: rest => do
-    let (ns', headInstrs) ← lowerOneStmtSymFuel args symmNames metaBufs metaRead
-      (lowerStmtsSymFuel args symmNames metaBufs metaRead fuel) names s
-    let (ns'', tailInstrs) ← lowerStmtsSymFuel args symmNames metaBufs metaRead fuel ns' rest
-    return (ns'', headInstrs ++ tailInstrs)
+    let (ns', rd', headInstrs) ← lowerOneStmtSymFuel args symmNames
+      (lowerStmtsSymFuel args symmNames fuel) names rd s
+    let (ns'', rd'', tailInstrs) ← lowerStmtsSymFuel args symmNames fuel ns' rd' rest
+    return (ns'', rd'', headInstrs ++ tailInstrs)
 termination_by structural fuel
 
 private theorem mapM_eq_ok_length {α β : Type} {f : α → Except String β} {xs : List α} {ys : List β}
@@ -1709,45 +1714,44 @@ private theorem zip_map_toAddr (xs ys : List SymAddr) :
     | cons y ys =>
       simp only [List.map_cons, List.zip_cons_cons, SymInstr.toInstr, ih ys]
 
-private theorem lowerSerialListSym_sound {rank : Nat} {metaRead : Name → Nat → Option Int}
-    {step1 : List (Name × Expr.Scalar) → Int →
-      Except String (List (Name × Expr.Scalar) × List SymInstr)}
+private theorem lowerSerialListSym_sound {rank : Nat}
+    {step1 : List (Name × Expr.Scalar) → (Name → Nat → Option Int) → Int →
+      Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr)}
     {step2 : Expr.Frame → Int → Except String (Expr.Frame × List Protocol.Instr)}
-    (hstep : ∀ ns f i ns' ins, NamesRel rank metaRead ns f → step1 ns i = .ok (ns', ins) →
-      ∃ f', NamesRel rank metaRead ns' f' ∧ step2 f i = .ok (f', ins.map SymInstr.toInstr)) :
-    ∀ vals ns f ns' ins, NamesRel rank metaRead ns f →
-      lowerSerialListSym step1 vals ns = .ok (ns', ins) →
-      ∃ f', NamesRel rank metaRead ns' f' ∧
+    (hstep : ∀ ns rd f i ns' rd' ins, NamesRel rank rd ns f → step1 ns rd i = .ok (ns', rd', ins) →
+      ∃ f', NamesRel rank rd' ns' f' ∧ step2 f i = .ok (f', ins.map SymInstr.toInstr)) :
+    ∀ vals ns rd f ns' rd' ins, NamesRel rank rd ns f →
+      lowerSerialListSym step1 vals ns rd = .ok (ns', rd', ins) →
+      ∃ f', NamesRel rank rd' ns' f' ∧
         lowerSerialList step2 vals f = .ok (f', ins.map SymInstr.toInstr) := by
   intro vals
   induction vals with
   | nil =>
-    intro ns f ns' ins hrel h; cases h
+    intro ns rd f ns' rd' ins hrel h; cases h
     exact ⟨f, hrel, rfl⟩
   | cons v vs ih =>
-    intro ns f ns' ins hrel h
-    obtain ⟨⟨ns1, ins1⟩, h1, h2⟩ := except_bind_eq_ok.1 h
-    obtain ⟨⟨ns2, ins2⟩, h3, h4⟩ := except_bind_eq_ok.1 h2
+    intro ns rd f ns' rd' ins hrel h
+    obtain ⟨⟨ns1, rd1, ins1⟩, h1, h2⟩ := except_bind_eq_ok.1 h
+    obtain ⟨⟨ns2, rd2, ins2⟩, h3, h4⟩ := except_bind_eq_ok.1 h2
     cases h4
-    obtain ⟨f1, hrel1, hs1⟩ := hstep ns f v ns1 ins1 hrel h1
-    obtain ⟨f2, hrel2, hs2⟩ := ih ns1 f1 ns' ins2 hrel1 h3
+    obtain ⟨f1, hrel1, hs1⟩ := hstep ns rd f v ns1 rd1 ins1 hrel h1
+    obtain ⟨f2, hrel2, hs2⟩ := ih ns1 rd1 f1 ns' rd' ins2 hrel1 h3
     refine ⟨f2, hrel2, ?_⟩
     simp only [lowerSerialList, hs1, hs2, List.map_append, bind, Except.bind, pure, Except.pure]
 
 private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
-    {symmNames metaBufs : List Name} (hsym : SymmSound symmNames args.symmetric)
-    {metaRead : Name → Nat → Option Int}
-    (hmb : ∀ buf off i, metaRead buf off = some i → buf ∈ metaBufs) {issuer : Agent}
-    {rec1 : List (Name × Expr.Scalar) → List Statement →
-      Except String (List (Name × Expr.Scalar) × List SymInstr)}
+    {symmNames : List Name} (hsym : SymmSound symmNames args.symmetric)
+    {issuer : Agent}
+    {rec1 : List (Name × Expr.Scalar) → (Name → Nat → Option Int) → List Statement →
+      Except String (List (Name × Expr.Scalar) × (Name → Nat → Option Int) × List SymInstr)}
     {rec2 : Expr.Frame → List Statement → Except String (Expr.Frame × List Protocol.Instr)}
-    (hrec : ∀ ns f ss ns' ins, NamesRel args.rank metaRead ns f → rec1 ns ss = .ok (ns', ins) →
-      ∃ f', NamesRel args.rank metaRead ns' f' ∧ rec2 f ss = .ok (f', ins.map SymInstr.toInstr))
-    {ns : List (Name × Expr.Scalar)} {f : Expr.Frame} {s : Statement}
-    {ns' : List (Name × Expr.Scalar)} {ins : List SymInstr}
-    (hrel : NamesRel args.rank metaRead ns f)
-    (hs : lowerOneStmtSymFuel args symmNames metaBufs metaRead rec1 ns s = .ok (ns', ins)) :
-    ∃ f', NamesRel args.rank metaRead ns' f' ∧
+    (hrec : ∀ ns rd f ss ns' rd' ins, NamesRel args.rank rd ns f → rec1 ns rd ss = .ok (ns', rd', ins) →
+      ∃ f', NamesRel args.rank rd' ns' f' ∧ rec2 f ss = .ok (f', ins.map SymInstr.toInstr))
+    {ns : List (Name × Expr.Scalar)} {rd : Name → Nat → Option Int} {f : Expr.Frame} {s : Statement}
+    {ns' : List (Name × Expr.Scalar)} {rd' : Name → Nat → Option Int} {ins : List SymInstr}
+    (hrel : NamesRel args.rank rd ns f)
+    (hs : lowerOneStmtSymFuel args symmNames rec1 ns rd s = .ok (ns', rd', ins)) :
+    ∃ f', NamesRel args.rank rd' ns' f' ∧
       lowerOneStmt args issuer rec2 f s = .ok (f', ins.map SymInstr.toInstr) := by
   cases s with
   | assign dst rhs =>
@@ -1760,74 +1764,67 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
       | «false» =>
         simp only [hreg, Bool.false_eq_true, ↓reduceIte, pure, Except.pure, Except.ok.injEq,
           Prod.mk.injEq] at h1
-        rcases h1 with ⟨rfl, rfl⟩
+        rcases h1 with ⟨rfl, rfl, rfl⟩
         have hnr : ∀ r, sv ≠ .region r := by
           intro r heq; subst heq; cases hreg
         refine ⟨bindScalar f n sv, namesRel_bind_nonRegion hrel n hnr, ?_⟩
         simp [evalPureExprFuel_sound hv hrel hsv, bind, Except.bind, pure, Except.pure]
     | index buf coords =>
       unfold lowerOneStmtSymFuel at hs; unfold lowerOneStmt
-      cases hall : metaBufs.all (fun mb => atomicNamesNeCheck buf mb) with
+      obtain ⟨⟨buf', r⟩, hr, h1⟩ := except_bind_eq_ok.1 hs
+      obtain ⟨hrReal, hspEq, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
+      cases hax : r.axes.isEmpty with
       | «false» =>
-        simp only [hall, Bool.false_eq_true, ↓reduceIte, bind, Except.bind,
-          MonadExceptOf.throw] at hs
-        cases hs
+        simp only [hax, Bool.false_eq_true, ↓reduceIte, bind, Except.bind,
+          MonadExceptOf.throw] at h1
+        cases h1
       | «true» =>
-        simp only [hall, ↓reduceIte, bind, Except.bind, pure, Except.pure] at hs
-        obtain ⟨⟨buf', r⟩, hr, h1⟩ := except_bind_eq_ok.1 hs
-        have hbufEq : buf' = buf := by
-          simp only [evalRegionOperandSymFuel] at hr
-          cases hlk : ns.lookup buf with
-          | none => rw [hlk] at hr; cases hr
-          | some sc =>
-            cases sc with
-            | region view =>
-              rw [hlk] at hr
-              simp only [bind, Except.bind] at hr
-              obtain ⟨_, _, h2⟩ := except_bind_eq_ok.1 hr
-              obtain ⟨_, _, h3⟩ := except_bind_eq_ok.1 h2
-              cases h3; rfl
-            | _ => rw [hlk] at hr; cases hr
-        subst hbufEq
-        obtain ⟨hrReal, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
-        cases hax : r.axes.isEmpty with
-        | «false» =>
-          simp only [hax, Bool.false_eq_true, ↓reduceIte, bind, Except.bind,
-            MonadExceptOf.throw] at h1
-          cases h1
-        | «true» =>
-          simp only [hax, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h1
-          obtain ⟨v, hv', h2⟩ := except_bind_eq_ok.1 h1
-          cases h2
-          let cell : MemCell := .of .int v
-          let f1 : Expr.Frame := { f with memory := f.memory.putCell r.base cell }
-          have hrel1 : NamesRel args.rank metaRead ns f1 := by
-            refine ⟨hrel.1, fun mb off i hmr => ?_, hrel.2.2⟩
-            have hmemMb : mb ∈ metaBufs := hmb mb off i hmr
-            have hchk : atomicNamesNeCheck buf' mb = Bool.true :=
-              (List.all_eq_true.1 hall) mb hmemMb
-            have hregNe : (⟨buf'.toString⟩ : RegionName) ≠ ⟨mb.toString⟩ :=
-              atomicNamesNeCheck_sound hchk
-            have haddrNe : (⟨.global args.rank, ⟨mb.toString⟩, off⟩ : Addr) ≠ r.base := by
-              intro heq
-              have hregEq : (⟨mb.toString⟩ : RegionName) = r.base.region := congrArg Addr.region heq
-              rw [hbaseEq] at hregEq
-              exact hregNe hregEq.symm
-            change ((f.memory.putCell r.base cell).cell ⟨.global args.rank, ⟨mb.toString⟩, off⟩).readAs .int = some i
-            rw [DistState.cell_putCell_ne f.memory haddrNe cell]
-            exact hrel.2.1 mb off i hmr
-          refine ⟨f1, hrel1, ?_⟩
-          simp only [hrReal, hax, ↓reduceIte,
-            evalPureIntFuel_sound hv hrel hv', bind, Except.bind, pure, Except.pure,
-            List.map_cons, List.map_nil, SymInstr.toInstr, ← hbaseEq]
-          rfl
+        simp only [hax, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h1
+        obtain ⟨v, hv', h2⟩ := except_bind_eq_ok.1 h1
+        cases h2
+        let cell : MemCell := .of .int v
+        let f1 : Expr.Frame := { f with memory := f.memory.putCell r.base cell }
+        have hrel1 : NamesRel args.rank (updateMemRead rd buf' r.base.offset v) ns f1 := by
+          refine ⟨hrel.1, fun mb off i hmr => ?_, hrel.2.2⟩
+          unfold updateMemRead at hmr
+          by_cases hsame : (mb == buf' && off == r.base.offset) = Bool.true
+          · simp only [hsame, ↓reduceIte, Option.some.injEq] at hmr
+            subst hmr
+            simp only [Bool.and_eq_true, beq_iff_eq] at hsame
+            rcases hsame with ⟨rfl, rfl⟩
+            have haddrEq : (⟨.global args.rank, ⟨mb.toString⟩, r.base.offset⟩ : Addr) = r.base := by
+              rw [hbaseEq, hspEq]; rfl
+            change ((f.memory.putCell r.base cell).cell ⟨.global args.rank, ⟨mb.toString⟩, r.base.offset⟩).readAs .int = some v
+            rw [haddrEq, DistState.cell_putCell]
+            rfl
+          · simp only [hsame, ↓reduceIte] at hmr
+            by_cases hne : (atomicNamesNeCheck buf' mb || (mb == buf' && off != r.base.offset)) = Bool.true
+            · simp only [hne, ↓reduceIte] at hmr
+              have haddrNe : (⟨.global args.rank, ⟨mb.toString⟩, off⟩ : Addr) ≠ r.base := by
+                intro heq
+                simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hne
+                rcases hne with hregChk | ⟨-, hoffNe⟩
+                · have hregNe := atomicNamesNeCheck_sound hregChk
+                  have hregEq : (⟨mb.toString⟩ : RegionName) = r.base.region := congrArg Addr.region heq
+                  rw [hbaseEq] at hregEq
+                  exact hregNe hregEq.symm
+                · exact hoffNe (congrArg Addr.offset heq)
+              change ((f.memory.putCell r.base cell).cell ⟨.global args.rank, ⟨mb.toString⟩, off⟩).readAs .int = some i
+              rw [DistState.cell_putCell_ne f.memory haddrNe cell]
+              exact hrel.2.1 mb off i hmr
+            · simp only [hne, ↓reduceIte] at hmr; cases hmr
+        refine ⟨f1, hrel1, ?_⟩
+        simp only [hrReal, hax, ↓reduceIte,
+          evalPureIntFuel_sound hv hrel hv', bind, Except.bind, pure, Except.pure,
+          List.map_cons, List.map_nil, SymInstr.toInstr, ← hbaseEq]
+        rfl
     | _ => simp [lowerOneStmtSymFuel] at hs
   | branch cond yes no =>
     unfold lowerOneStmtSymFuel at hs; unfold lowerOneStmt
     obtain ⟨sc, hsc, h1⟩ := except_bind_eq_ok.1 hs
     cases sc with
     | boolean b =>
-      obtain ⟨f', hrel', hr⟩ := hrec ns f (if b then yes else no) ns' ins hrel h1
+      obtain ⟨f', hrel', hr⟩ := hrec ns rd f (if b then yes else no) ns' rd' ins hrel h1
       exact ⟨f', hrel', by simp [evalPureExprFuel_sound hv hrel hsc, hr, bind, Except.bind]⟩
     | _ => cases h1
   | loop vars iter loopArgs body =>
@@ -1840,19 +1837,19 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
         by_cases hser : iter = `T.serial
         · subst hser
           simp only [lowerOneStmtSymFuel] at hs; simp only [lowerOneStmt]
-          have hstep : ∀ curNs curF (idxVal : Int) resNs resIns,
-              NamesRel args.rank metaRead curNs curF →
-              rec1 ((var, .integer idxVal) :: curNs) body = .ok (resNs, resIns) →
-              ∃ f', NamesRel args.rank metaRead resNs f' ∧
+          have hstep : ∀ curNs curRd curF (idxVal : Int) resNs resRd resIns,
+              NamesRel args.rank curRd curNs curF →
+              rec1 ((var, .integer idxVal) :: curNs) curRd body = .ok (resNs, resRd, resIns) →
+              ∃ f', NamesRel args.rank resRd resNs f' ∧
                 rec2 (bindScalar curF var (.integer idxVal)) body = .ok (f', resIns.map SymInstr.toInstr) :=
-            fun curNs curF idxVal resNs resIns hr0 h0 =>
-              hrec _ _ body resNs resIns (namesRel_bind_nonRegion hr0 var (fun _ h => by cases h)) h0
+            fun curNs curRd curF idxVal resNs resRd resIns hr0 h0 =>
+              hrec _ curRd _ body resNs resRd resIns (namesRel_bind_nonRegion hr0 var (fun _ h => by cases h)) h0
           match hpa : posArgs loopArgs with
           | [eStop] =>
             simp only [hpa] at hs ⊢
             obtain ⟨st, hst, h1⟩ := except_bind_eq_ok.1 hs
             simp only [show (0 : Int) < 1 by decide, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h1
-            obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns f ns' ins hrel h1
+            obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns rd f ns' rd' ins hrel h1
             exact ⟨f', hrel', by simp [evalPureIntFuel_sound hv hrel hst,
               show (0 : Int) < 1 by decide, hser', bind, Except.bind, pure, Except.pure]⟩
           | [eStart, eStop] =>
@@ -1860,7 +1857,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
             obtain ⟨sa, hsa, h1⟩ := except_bind_eq_ok.1 hs
             obtain ⟨st, hst, h2⟩ := except_bind_eq_ok.1 h1
             simp only [show (0 : Int) < 1 by decide, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h2
-            obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns f ns' ins hrel h2
+            obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns rd f ns' rd' ins hrel h2
             exact ⟨f', hrel', by simp [evalPureIntFuel_sound hv hrel hsa,
               evalPureIntFuel_sound hv hrel hst,
               show (0 : Int) < 1 by decide, hser', bind, Except.bind, pure, Except.pure]⟩
@@ -1871,7 +1868,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
             obtain ⟨sp0, hsp0, h3⟩ := except_bind_eq_ok.1 h2
             by_cases hpos : (0 : Int) < sp0
             · simp only [hpos, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h3
-              obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns f ns' ins hrel h3
+              obtain ⟨f', hrel', hser'⟩ := lowerSerialListSym_sound hstep _ ns rd f ns' rd' ins hrel h3
               exact ⟨f', hrel', by simp [evalPureIntFuel_sound hv hrel hsa,
                 evalPureIntFuel_sound hv hrel hst, evalPureIntFuel_sound hv hrel hsp0,
                 hpos, hser', bind, Except.bind, pure, Except.pure]⟩
@@ -1901,7 +1898,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
       have hcs : Cursor.site [] (.invoke `T.sync_threads []) = Bool.true := rfl
       simp only [hcs, not_true_eq_false, ↓reduceIte, hsync, bind, Except.bind, pure, Except.pure,
         Except.ok.injEq, Prod.mk.injEq] at hs
-      rcases hs with ⟨rfl, rfl⟩
+      rcases hs with ⟨rfl, rfl, rfl⟩
       exact ⟨f, hrel, by simp [lowerOneStmt, hcs, hsync, bind, Except.bind, pure, Except.pure]⟩
     · by_cases hpb : callee = `T.put_block
       · subst hpb
@@ -1969,7 +1966,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
           | [targetExpr, valExpr] =>
             simp only [hpa] at hs ⊢
             obtain ⟨⟨buf, r⟩, hr, h1⟩ := except_bind_eq_ok.1 hs
-            obtain ⟨hrReal, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
+            obtain ⟨hrReal, _, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
             cases hax : r.axes.isEmpty with
             | «false» => simp [hax] at h1
             | «true» =>
@@ -1985,7 +1982,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
                 | none => simp [hmd] at h4
                 | some mode =>
                   simp only [hmd, Except.ok.injEq, Prod.mk.injEq] at h4
-                  rcases h4 with ⟨rfl, rfl⟩
+                  rcases h4 with ⟨rfl, rfl, rfl⟩
                   have hresPe : resolvePeAddr args r.base pe? = .ok target.toAddr := by
                     rw [hbaseEq]; exact resolvePeSym_sound hsym ht
                   let tr0 := match target.toAddr.space with | .global r => r | _ => args.rank
@@ -2018,7 +2015,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
             | [targetExpr, valExpr] =>
               simp only [hpa] at hs ⊢
               obtain ⟨⟨buf, r⟩, hr, h1⟩ := except_bind_eq_ok.1 hs
-              obtain ⟨hrReal, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
+              obtain ⟨hrReal, _, hbaseEq⟩ := evalRegionOperandSymFuel_sound hv hrel hr
               cases hax : r.axes.isEmpty with
               | «false» => simp [hax] at h1
               | «true» =>
@@ -2034,7 +2031,7 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
                   | none => simp [hcm] at h4
                   | some cm =>
                     simp only [hcm, Except.ok.injEq, Prod.mk.injEq] at h4
-                    rcases h4 with ⟨rfl, rfl⟩
+                    rcases h4 with ⟨rfl, rfl, rfl⟩
                     have hresPe : resolvePeAddr args r.base pe? = .ok target.toAddr := by
                       rw [hbaseEq]; exact resolvePeSym_sound hsym ht
                     let tr0 := match target.toAddr.space with | .global r => r | _ => args.rank
@@ -2085,29 +2082,28 @@ private theorem lowerOneStmtSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
   | _ => simp [lowerOneStmtSymFuel] at hs
 
 theorem lowerStmtsSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
-    {symmNames metaBufs : List Name} (hsym : SymmSound symmNames args.symmetric)
-    {metaRead : Name → Nat → Option Int}
-    (hmb : ∀ buf off i, metaRead buf off = some i → buf ∈ metaBufs) {issuer : Agent} :
-    ∀ fuel ns f stmts ns' ins,
-      NamesRel args.rank metaRead ns f →
-      lowerStmtsSymFuel args symmNames metaBufs metaRead fuel ns stmts = .ok (ns', ins) →
-      ∃ f', NamesRel args.rank metaRead ns' f' ∧
+    {symmNames : List Name} (hsym : SymmSound symmNames args.symmetric)
+    {issuer : Agent} :
+    ∀ fuel ns rd f stmts ns' rd' ins,
+      NamesRel args.rank rd ns f →
+      lowerStmtsSymFuel args symmNames fuel ns rd stmts = .ok (ns', rd', ins) →
+      ∃ f', NamesRel args.rank rd' ns' f' ∧
         lowerStmts args issuer fuel f stmts = .ok (f', ins.map SymInstr.toInstr) := by
   intro fuel
   induction fuel with
-  | zero => intro _ _ _ _ _ _ h; cases h
+  | zero => intro _ _ _ _ _ _ _ _ h; cases h
   | succ fuel ih =>
-    intro ns f stmts ns' ins hrel h
+    intro ns rd f stmts ns' rd' ins hrel h
     cases stmts with
     | nil => cases h; exact ⟨f, hrel, rfl⟩
     | cons s rest =>
       simp only [lowerStmtsSymFuel] at h
-      obtain ⟨⟨ns1, headIns⟩, hs, hrest⟩ := except_bind_eq_ok.1 h
-      obtain ⟨⟨ns2, tailIns⟩, ht, hret⟩ := except_bind_eq_ok.1 hrest
+      obtain ⟨⟨ns1, rd1, headIns⟩, hs, hrest⟩ := except_bind_eq_ok.1 h
+      obtain ⟨⟨ns2, rd2, tailIns⟩, ht, hret⟩ := except_bind_eq_ok.1 hrest
       cases hret
-      obtain ⟨f1, hrel1, hsReal⟩ := lowerOneStmtSymFuel_sound hv hsym hmb
-        (fun n0 f0 ss0 n1 i1 hr0 h0 => ih n0 f0 ss0 n1 i1 hr0 h0) hrel hs
-      obtain ⟨f2, hrel2, htReal⟩ := ih ns1 f1 rest ns2 tailIns hrel1 ht
+      obtain ⟨f1, hrel1, hsReal⟩ := lowerOneStmtSymFuel_sound hv hsym
+        (fun n0 r0 f0 ss0 n1 r1 i1 hr0 h0 => ih n0 r0 f0 ss0 n1 r1 i1 hr0 h0) hrel hs
+      obtain ⟨f2, hrel2, htReal⟩ := ih ns1 rd1 f1 rest ns2 rd2 tailIns hrel1 ht
       refine ⟨f2, hrel2, ?_⟩
       rw [lowerStmts.eq_def]
       dsimp only
@@ -2117,7 +2113,7 @@ theorem lowerStmtsSymFuel_sound {args : ScaleArgs} (hv : args.Valid)
 /-- Structural `Name`-keyed fuel version of `lowerProgramAgent` (never evaluates `symm`, `init`, or
 `Lean.Name.toString` during `decide +kernel`). -/
 def lowerProgramAgentSymFuel (p : Program) (rank numRanks : Nat) (pid threadCoord : List Nat)
-    (symm : RegionName → Bool) (symmNames metaBufs : List Name)
+    (symm : RegionName → Bool) (symmNames _metaBufs : List Name)
     (metaRead : Name → Nat → Option Int) :
     Except String (List SymInstr) := do
   let args ← ScaleArgs.ofProgramCore Bool.false p rank numRanks pid threadCoord symm
@@ -2126,7 +2122,7 @@ def lowerProgramAgentSymFuel (p : Program) (rank numRanks : Nat) (pid threadCoor
   else
     let coords := args.binders.zip (args.cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i))
     let body ← kernelBodyOf p
-    let (_, instrs) ← lowerStmtsSymFuel args symmNames metaBufs metaRead 256 (coords ++ args.tensors) body
+    let (_, _, instrs) ← lowerStmtsSymFuel args symmNames 256 (coords ++ args.tensors) metaRead body
     return instrs
 
 /-- Boolean check that `lowerProgramAgentSymFuel` produces `expected`, decidable in the kernel via
@@ -2206,7 +2202,7 @@ theorem lowerProgramAgent_eq_of_checkSym {p : Program} {rank numRanks : Nat}
       simp only [Bool.or_eq_true, bne_iff_ne, not_or, not_ne_iff] at hrr
       rcases hrr with ⟨hrank, hnumR⟩
       obtain ⟨body, hbody, h2⟩ := except_bind_eq_ok.1 h1
-      obtain ⟨⟨nsEnd, instrs'⟩, hst, hret⟩ := except_bind_eq_ok.1 h2
+      obtain ⟨⟨nsEnd, rdEnd, instrs'⟩, hst, hret⟩ := except_bind_eq_ok.1 h2
       cases hret
       have hv : args.Valid := ScaleArgs.ofProgramCore_valid hargs
       have hvalidB : args.valid = Bool.true := (ScaleArgs.valid_iff args).2 hv
@@ -2230,8 +2226,8 @@ theorem lowerProgramAgent_eq_of_checkSym {p : Program} {rank numRanks : Nat}
             lookup_append_region (fun _ => lookup_zip_integer_ne_region) hlk
           rw [hrank]
           exact tensorsCanonical_lookup htens hlkT
-      obtain ⟨fEnd, -, hstReal⟩ := lowerStmtsSymFuel_sound hv hsymArgs hmeta.1 256
-        (coords ++ args.tensors) f0 body nsEnd instrs hrel0 hst
+      obtain ⟨fEnd, -, hstReal⟩ := lowerStmtsSymFuel_sound hv hsymArgs 256
+        (coords ++ args.tensors) metaRead f0 body nsEnd rdEnd instrs hrel0 hst
       unfold lowerProgramAgent
       simp only [hacc, hnc, ↓reduceIte, hargsStrict, hf0, hbody,
         bind, Except.bind, pure, Except.pure]
