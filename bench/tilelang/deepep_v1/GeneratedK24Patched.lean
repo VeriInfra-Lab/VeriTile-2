@@ -414,7 +414,7 @@ def SyncRest (plan : Ops.FillPlan) (C N r tx j : Nat)
     (k1 : List (Option MemCell) → Except String Cursor) : Prop :=
   ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
       .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j + 1), .noValue⟩ [] k2 ∧
-    ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.terminal = none ∧
+    ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.pending = none ∧ p2.terminal = none ∧
       ∀ σ2, (progP plan C N r tx).next (.ok p2) σ2 = .finish
 
 /-- Patched 221 (arrival at `2 j`, return at `2 j + 1` on the 128-thread barrier of the
@@ -450,7 +450,7 @@ theorem sync_rest (plan : Ops.FillPlan) (C N r tx j : Nat) {q : Cursor} {f : Exp
   obtain ⟨p2, hp2, ht2, -, -, -, hpend2, hterm2, -, -⟩ := hw ws
   have hc2 : p2.code = [] := by simp [Cursor.code, ht2]
   have hr2 : p2.rest = [] := by simp [Cursor.rest, ht2]
-  refine ⟨p2, hp2, ht2, hterm2, fun σ2 => ?_⟩
+  refine ⟨p2, hp2, ht2, hpend2, hterm2, fun σ2 => ?_⟩
   have hn2 : Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.false := by rw [hc2]; rfl
   unfold progP
   rw [nested_next_eq_lib _ _ _ hn2]
