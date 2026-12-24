@@ -451,6 +451,12 @@ theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
 
 /-! ## Runs of the generated launch -/
 
+/-- A block-barrier half is a generated event. -/
+theorem genEvent_half (N : Nat) (c : VeriTile.Dist.Cta) (k : Nat) :
+    GenK24PEvent N (SyncCut.half c 128 k) := by
+  have h : ∃ c' k', SyncCut.half c 128 k = SyncCut.half c' 128 k' := ⟨c, k, rfl⟩
+  simp only [GenK24PEvent, h, or_true]
+
 /-- **Run-level events.** In every run of `genK24PLaunch` (plan `plan128 v`) from any state, every
 issued occurrence is issued by thread `tx < 128` of a rank `r < N`, as its own actor, and is one
 of the generated events (`GenK24PEvent`). -/
@@ -486,10 +492,10 @@ theorem genK24P_run_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
     exact ⟨rfl, .inr (.inr (.inr (.inl ⟨r, tx, rfl⟩)))⟩
   | sync0 _ =>
     simp only [List.mem_singleton] at hx; subst hx
-    exact ⟨rfl, .inr (.inr (.inr (.inr ⟨⟨r, [0]⟩, 2 * 0, rfl⟩)))⟩
+    exact ⟨rfl, genEvent_half N ⟨r, [0]⟩ (2 * 0)⟩
   | sync1 _ =>
     simp only [List.mem_singleton] at hx; subst hx
-    exact ⟨rfl, .inr (.inr (.inr (.inr ⟨⟨r, [0]⟩, 2 * 0 + 1, rfl⟩)))⟩
+    exact ⟨rfl, genEvent_half N ⟨r, [0]⟩ (2 * 0 + 1)⟩
 
 /-- **The run-level form of `gen_reads_no_extra`.** No issued occurrence of any run of the
 generated launch reads an extra cell. -/
@@ -577,6 +583,7 @@ theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
 #axiomsClean genK24P_run_reads_no_extra
 #axiomsClean genK24P_frame_events
 #axiomsClean loadValue_nat
+#axiomsClean genEvent_half
 #axiomsClean genK24P_ld_nat_error
 #axiomsClean genK24P_error_stuck
 
@@ -599,6 +606,7 @@ theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
 #print axioms genK24P_run_reads_no_extra
 #print axioms genK24P_frame_events
 #print axioms loadValue_nat
+#print axioms genEvent_half
 #print axioms genK24P_ld_nat_error
 #print axioms genK24P_error_stuck
 
