@@ -338,7 +338,8 @@ noncomputable def peArg (q : Cursor) : Option Value → Except String (Option In
     return some k
 
 /-- `T.st(dst, value, scope="gpu", sem="weak", na=False, dst_pe=-1)` (comm.py, 71e71457):
-one store of the resolved cell. The value is lexical; the continuation is unchanged. -/
+one store of the resolved cell. The value is lexical; the continuation is unchanged. A
+declared signal word gets its counting-view cell (`MemCut.signalCell`, #2804 F1c). -/
 noncomputable def resolveSt (q : Cursor) (a : Agent) (args : List Argument) :
     Except String (Next (Except String Cursor)) := do
   unless (TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args) do
@@ -347,10 +348,14 @@ noncomputable def resolveSt (q : Cursor) (a : Agent) (args : List Argument) :
   let some value := scaleArg? args `value 1 | throw "missing st value"
   let .string scope := (scaleArg? args `scope 2).getD (.string "gpu") | throw "expected a literal st scope"
   let .string sem := (scaleArg? args `sem 3).getD (.string "weak") | throw "expected a literal st order"
+  unless MemCut.naLiteral (scaleArg? args `na 4) do throw "expected a literal st na"
   unless (Params.valueNames value).isEmpty do throw "st value reads memory"
   let r ← q.memCell dst
   let p ← MemCut.peer a q.names r.base (← q.peArg (scaleArg? args `dst_pe 5))
-  let cell ← MemCut.storeCell (← Expr.eval (q.frame (.single default)) value)
+  -- #2804 F1c: a declared signal word is stored in its counting view.
+  let signal := match dst with | .index n _ => q.signals.contains n | _ => Bool.false
+  let cell ← (if signal then MemCut.signalCell else MemCut.storeCell)
+    (← Expr.eval (q.frame (.single default)) value)
   let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf q.names) .st scope sem (MemCut.args a p)
     | throw "unsupported st order or scope"
   return .emitGroup ⟨a, e, .store cell⟩ [] fun _ => .ok q
@@ -370,6 +375,7 @@ noncomputable def resolveLd (q : Cursor) (a : Agent) (args : List Argument) :
     | none | some (.boolean Bool.false) => pure Bool.false
     | some (.boolean Bool.true) => pure Bool.true
     | _ => throw "expected a literal nc"
+  unless MemCut.naLiteral (scaleArg? args `na 4) do throw "expected a literal ld na"
   let .thread c _ t := a | throw "ld result needs a thread"
   let slot ← q.memCell (.index n cs)
   unless slot.base.space == .local c t do throw "expected a thread-private ld destination"

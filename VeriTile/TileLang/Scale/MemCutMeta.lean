@@ -219,11 +219,8 @@ theorem indexReads_nil (f : Expr.Frame) :
 theorem loadValue_literal {cell : VeriTile.Triton.MemCell} {v : Value}
     (h : MemCut.loadValue cell = .ok v) : ∃ i, v = MemCut.literal i := by
   unfold MemCut.loadValue at h
-  split at h
-  · split at h
-    · cases h; exact ⟨_, rfl⟩
-    · cases h
-  · cases h
+  repeat' split at h
+  all_goals first | (cases h; exact ⟨_, rfl⟩) | cases h
 
 theorem literal_names (i : Int) : Params.valueNames (MemCut.literal i) = [] := by
   unfold MemCut.literal
@@ -265,6 +262,92 @@ theorem resolveLd_readFree {ctx : Context} {q : Cursor} {s : Statement} {a : Age
   obtain ⟨cell, v, -, hv, rfl⟩ := hk vs x hx
   obtain ⟨i, rfl⟩ := loadValue_literal hv
   exact loadAssign_readFree (memCell_indices hslot) hrf.tail
+
+/-! ## Signal words (#2804 F1c) -/
+
+/-- The 32 bits of an int32 word read back as the word. -/
+theorem toInt_ofInt_bits {i : Int} (h0 : -2^31 ≤ i) (h1 : i < 2^31) :
+    (BitVec.ofNat 32 (BitVec.ofInt 32 i).toNat).toInt = i := by
+  rw [BitVec.ofNat_toNat, BitVec.setWidth_eq, BitVec.toInt_ofInt]
+  rw [Int.bmod_eq_of_le] <;> omega
+
+/-- **Existing conversion.** On the counting range `0 ≤ i < 2^31`, the signal-store cell is
+the counting view that `SignalRegion.Reading.int32.fromStorage` gives the int32 cell. -/
+theorem signalCell_fromStorage {i : Int} (h0 : 0 ≤ i) (h1 : i < 2^31) (context : String) :
+    ∃ n, Frontend.SignalRegion.Reading.int32.fromStorage context (.of .int i) = .ok n ∧
+      MemCut.signalCell (.integer i) = .ok (.of .nat n) := by
+  refine ⟨i.toNat, ?_, ?_⟩
+  · have : (0 ≤ i && i.toNat < Frontend.SignalRegion.Reading.int32.limit) = Bool.true := by
+      simp [Frontend.SignalRegion.Reading.limit]; omega
+    simp [Frontend.SignalRegion.Reading.fromStorage, this, bind, Except.bind, pure, Except.pure]
+  · have hA : -2147483648 ≤ i := by omega
+    have hB : i < 2147483648 := by omega
+    have h3 : (BitVec.ofInt 32 i).toNat = i.toNat := by rw [BitVec.toNat_ofInt]; omega
+    simp [MemCut.signalCell, hA, hB, h3]
+
+/-- **Existing conversion, load side.** On the counting range, a counting-view word loads as
+the int32 cell that `SignalRegion.Reading.int32.toStorage` gives it. -/
+theorem loadValue_toStorage {n : Nat} (h : n < 2^31) (context : String) :
+    Frontend.SignalRegion.Reading.int32.toStorage context (.of .nat n) = .ok (.of .int n) ∧
+      MemCut.loadValue (.of .nat n) = MemCut.loadValue (.of .int n) := by
+  constructor
+  · have : n < Frontend.SignalRegion.Reading.int32.limit := h
+    simp [Frontend.SignalRegion.Reading.toStorage, Frontend.SignalRegion.Reading.readCount, this,
+      bind, Except.bind, pure, Except.pure]
+  · have h2 : (BitVec.ofNat 32 n).toInt = n := by
+      rw [BitVec.toInt_eq_toNat_of_lt] <;> simp [BitVec.toNat_ofNat] <;> omega
+    have h3 : n < 4294967296 := by omega
+    have h4 : n < 2147483648 := by omega
+    simp [MemCut.loadValue, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs, h2, h3, h4]
+
+/-- **Round trip.** A `T.ld` of a word that a signal `T.st` wrote returns the stored int32,
+negative values included. -/
+theorem loadValue_signalCell {v : Expr.Scalar} {c : VeriTile.Triton.MemCell}
+    (h : MemCut.signalCell v = .ok c) : ∃ i, v = .integer i ∧ MemCut.loadValue c = .ok (MemCut.literal i) := by
+  unfold MemCut.signalCell at h
+  split at h
+  · rename_i i
+    by_cases hr : -2^31 ≤ i ∧ i < 2^31
+    · rw [if_pos hr] at h
+      cases h
+      have key : ∀ b : BitVec 32, b.toInt = i →
+          MemCut.loadValue (.of .nat b.toNat) = .ok (MemCut.literal i) := by
+        intro b hb
+        have hlt : b.toNat < 4294967296 := b.isLt
+        simp [MemCut.loadValue, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs, hlt, hb]
+      refine ⟨i, rfl, key _ ?_⟩
+      rw [BitVec.toInt_ofInt, Int.bmod_eq_of_le] <;> omega
+    · rw [if_neg hr] at h; cases h
+  · cases h
+
+/-- **The counting view a wait sees.** A signal store of `i` leaves the word's 32 bits, which
+are `0` exactly when `i = 0`, and are `i` itself when `i ≥ 0`. -/
+theorem signalCell_count {i : Int} {c : VeriTile.Triton.MemCell}
+    (h : MemCut.signalCell (.integer i) = .ok c) :
+    c.readAs .nat = some (BitVec.ofInt 32 i).toNat ∧ ((BitVec.ofInt 32 i).toNat = 0 ↔ i = 0) ∧
+      (0 ≤ i → (BitVec.ofInt 32 i).toNat = i.toNat) := by
+  simp only [MemCut.signalCell] at h
+  by_cases hr : -2^31 ≤ i ∧ i < 2^31
+  · rw [if_pos hr] at h
+    cases h
+    refine ⟨by simp, ?_, ?_⟩ <;> rw [BitVec.toNat_ofInt] <;> omega
+  · rw [if_neg hr] at h; cases h
+
+/-- **ValidWork, signal store.** A successful `T.st` cut whose destination is a declared signal
+buffer stores the counting-view cell of the stored value (`MemCut.signalCell`). -/
+theorem resolveSt_signal {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} {dn : Name} {cs : List Index}
+    (hd : scaleArg? args `dst 0 = some (.index dn cs)) (hs : q.signals.contains dn = Bool.true)
+    (h : q.resolveSt a args = .ok n) :
+    ∃ p m v cell, MemCut.signalCell v = .ok cell ∧
+      n = .emitGroup ⟨a, .access .store p m, .store cell⟩ [] (fun _ => .ok q) := by
+  unfold resolveSt at h
+  simp only [hd, hs, bind, Except.bind, pure, Except.pure, if_true] at h
+  repeat' (split at h)
+  all_goals first | (cases h; done) | skip
+  obtain ⟨m, rfl⟩ := lower_st ‹Mem.lower _ .st _ _ _ = some _›
+  cases h
+  exact ⟨_, m, _, _, ‹_›, rfl⟩
 
 /-! ## Peer operands -/
 
