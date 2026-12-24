@@ -1045,6 +1045,7 @@ globs = [
   "tests.lean.TileLangGemmSupportSm90",
   "tests.lean.TileLangReduce",
   "tests.lean.TileLangFillPartition",
+  "tests.lean.TileLangThreadLaunchAt",
   "tests.lean.TileLangAtomic",
   "tests.lean.tilelang.A5SignWitnesses",
   "tests.lean.tilelang.ScaleMem",
