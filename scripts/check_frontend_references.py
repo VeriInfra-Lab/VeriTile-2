@@ -51,10 +51,15 @@ def entries():
             yield (AR / ('allreduce' + suffix + '.py'), name + variant,
                    'allreduce_one_shot_' + tma + 'push_intra_node_kernel', None)
 
-# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256).
+# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256,
+# a self-test mutation of one patched operand).
+RELEASE = 'experiments/interp_gpu/deepep_v1/dispatch-release.patch'
 PATCHED = [
     ('dispatch', 'NotifyDispatchPatched', 'notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
-     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb'),
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb', ('sem="acquire"', 'sem="relaxed"')),
+    ('dispatch', 'DispatchPatched', 'dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('cached_channel_head_idx, scope="sys", sem="release")', 'cached_channel_head_idx, scope="sys", sem="relaxed")')),
 ]
 
 
@@ -174,7 +179,7 @@ def main():
             else:
                 raise ValueError(f'{module}: changed operand survived')
         count += 1
-    for file, module, stem, patches, sha in PATCHED:
+    for file, module, stem, patches, sha, (old, new) in PATCHED:
         path = TILE / 'deepep_v1/intranode' / (file + '.py')
         if hashlib.sha256(path.read_bytes()).hexdigest() != PINS[path.name]:
             raise ValueError(f'{path.name}: changed source pin')
@@ -189,7 +194,7 @@ def main():
                 raise ValueError(f'{module}: patched line {n} is {lines[n - 1].strip()!r}')
         if '--self-test' in sys.argv:
             try:
-                compare(source, text.replace('sem="acquire"', 'sem="relaxed"', 1), stem + '_kernel', stem + '_main')
+                compare(source, text.replace(old, new, 1), stem + '_kernel', stem + '_main')
             except ValueError:
                 pass
             else:
