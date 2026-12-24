@@ -70,7 +70,7 @@ class LedgerSummary(unittest.TestCase):
         self.assertIn("Summary 'Tutorials 01–08' `provable as written`: states 4, rows give 3"
                       ' (K5, K7, K9)', errors)
         self.assertTrue(any('names K5, K7, K9, K11, rows give' in e for e in errors))
-        self.assertTrue(any("`not started`: states 11, rows give 12" in e for e in errors))
+        self.assertTrue(any("`not started`: states 15, rows give 16" in e for e in errors))
         self.assertTrue(any("Summary 'Total' `provable as written`: states 21, group sections sum to 20" in e
                             for e in errors))
         with tempfile.TemporaryDirectory() as temp:
@@ -85,20 +85,20 @@ class LedgerSummary(unittest.TestCase):
         row = next(line for line in text.splitlines() if line.startswith('| D2 '))
         errors_removed = check_summary(text.replace(row + '\n', ''))
         self.assertIn("Summary 'MoE' Rows: states 15", errors_removed[0])
-        self.assertTrue(any("Summary 'Total' Rows: states 77, group sections sum to 76" in e for e in errors_removed))
+        self.assertTrue(any("Summary 'Total' Rows: states 81, group sections sum to 80" in e for e in errors_removed))
         errors = check_summary(text.replace(row, row.replace('`proved on an abstract model`', '`proved`', 1)))
         self.assertTrue(any("row 'D2 " in e and 'no legend value' in e for e in errors))
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 77 | 21 | 17 | 8 | 5 | 3 | 23 |'
+        total = '| Total | 81 | 21 | 17 | 8 | 5 | 3 | 27 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 76 | 21 | 17 | 8 | 5 | 3 | 23 |', 1)
+        wrong_rows = text.replace(total, '| Total | 80 | 21 | 17 | 8 | 5 | 3 | 27 |', 1)
         errors = check_summary(wrong_rows)
-        self.assertTrue(any("Summary 'Total' Rows: states 76, group sections sum to 77" in e for e in errors))
-        self.assertTrue(any("Summary 'Total': value columns sum to 77, but Rows states 76" in e for e in errors))
+        self.assertTrue(any("Summary 'Total' Rows: states 80, group sections sum to 81" in e for e in errors))
+        self.assertTrue(any("Summary 'Total': value columns sum to 81, but Rows states 80" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 77 | 20 | 17 | 8 | 5 | 3 | 23 |', 1)
+        wrong_col = text.replace(total, '| Total | 81 | 20 | 17 | 8 | 5 | 3 | 27 |', 1)
         errors = check_summary(wrong_col)
         self.assertTrue(any("Summary 'Total' `provable as written`: states 20, group sections sum to 21" in e
                             for e in errors))
