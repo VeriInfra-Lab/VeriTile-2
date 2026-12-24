@@ -12,7 +12,7 @@ import VeriTile.Dist.Event.Access
   (`BlocksCut.roundEvent_eq`), where `k` is the agent's rendezvous phase on that tensor.
   The other members are the word releases of DL-140, present only at the arrival of
   `T.barrier_blocks`; each is a system-scope release on word `barrier[rank]` of a peer.
-- **Shared key** (`half_counter`, `half_odd`): both rows use the counter of the tensor's
+- **Shared key** (`half_counter`, `rendezvous_half_odd`): both rows use the counter of the tensor's
   key, and the return of call `m + 1` waits for `(m + 1) * count` arrivals, whichever of the
   two calls made the earlier rounds.
 - **WorkRuns** (`rendezvous_round`): from an even phase `2 m`, the arrival; then an empty
@@ -211,13 +211,13 @@ theorem half_counter (release : Bool) (key count k : Nat) :
 /-- The return of call `m + 1` on a tensor waits for `(m + 1) * count` arrivals, whichever
 calls made the first `m` rounds: after one `T.sync_blocks`, a `T.barrier_blocks` returns at
 `2 * count`. -/
-theorem half_odd (release : Bool) (key count m : Nat) :
+theorem rendezvous_half_odd (release : Bool) (key count m : Nat) :
     BlocksCut.half release key count (2 * m + 1) =
       .wait (BlocksCut.counter key) .ge ((m + 1) * count) .plain := by
   simp only [BlocksCut.half]
   rw [if_neg (by omega), show (2 * m + 1) / 2 = m by omega]
 
-theorem half_even (release : Bool) (key count m : Nat) :
+theorem rendezvous_half_even (release : Bool) (key count m : Nat) :
     BlocksCut.half release key count (2 * m) =
       .bump ⟨BlocksCut.counter key, .add, 1, BlocksCut.arrivalMode release⟩ := by
   simp [BlocksCut.half]
@@ -312,7 +312,7 @@ theorem rendezvous_round {ctx : Worker} {p : Cursor}
     (hq ▸ hc) (hq ▸ hk) hp
   have h2m : (2 * m) % 2 = 0 := by omega
   rw [h1, resolveCut_call, resolveRendezvous_eq hx hc0]
-  simp only [half_even, h2m, decide_true, Bool.and_true]
+  simp only [rendezvous_half_even, h2m, decide_true, Bool.and_true]
   refine ⟨_, rfl, fun _ => ⟨q.rendezvousNext s n (2 * m), rfl, ?_, ?_, fun σ => ?_⟩⟩
   · simp [code, rendezvousNext, q, start, s, site_rendezvousCall]
   · exact after_empty (by simp [code, rendezvousNext, q, start, s, site_rendezvousCall]) rfl
@@ -329,7 +329,7 @@ theorem rendezvous_round {ctx : Worker} {p : Cursor}
       (hkey1.trans (hq ▸ hkey)) (hc1.trans (hq ▸ hc)) hk1 hp
     have h2m1 : ¬ (2 * m + 1) % 2 = 0 := by omega
     rw [h2, resolveCut_call, resolveRendezvous_eq hx1 hc0]
-    simp only [half_odd, h2m1, decide_false, Bool.and_false, Bool.false_eq_true, if_false]
+    simp only [rendezvous_half_odd, h2m1, decide_false, Bool.and_false, Bool.false_eq_true, if_false]
     refine ⟨_, rfl, fun _ => ⟨q1.rendezvousNext s n (2 * m + 1), rfl, ?_, rfl, rfl, rfl, rfl,
       rfl, ?_⟩⟩
     · simp [rendezvousNext, q1, start, p1, q]

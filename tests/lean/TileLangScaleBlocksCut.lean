@@ -184,8 +184,8 @@ theorem group_refused :
 #axiomsClean Cursor.resolveRendezvous_noKey
 #axiomsClean Cursor.resolveRendezvous_other
 #axiomsClean Cursor.half_counter
-#axiomsClean Cursor.half_odd
-#axiomsClean Cursor.half_even
+#axiomsClean Cursor.rendezvous_half_odd
+#axiomsClean Cursor.rendezvous_half_even
 #axiomsClean Cursor.wordRelease_syncEdge
 #axiomsClean Cursor.lookup_rendezvousNext
 #axiomsClean Cursor.rendezvousNext_keeps
