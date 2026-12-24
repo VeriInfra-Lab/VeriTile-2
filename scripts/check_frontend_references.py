@@ -63,6 +63,11 @@ PATCHED = [
     ('dispatch', 'CachedDispatchPatched', 'cached_dispatch', [RELEASE],
      '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
      ('num_tokens_to_recv, sem="volatile", scope="sys")', 'num_tokens_to_recv, sem="volatile")')),
+    # The CTA variant applies combine-cta.patch after the release patch, as dispatch_variant.py does.
+    ('combine', 'CombinePatched', 'combine', [RELEASE, 'experiments/interp_gpu/deepep_v1/combine-cta.patch'],
+     '83efd6d7c0077b1bf77025326c9ad91e356448b7a85a8b772011e7108a91067a',
+     ('T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="cta")',
+      'T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="gpu")')),
 ]
 
 
