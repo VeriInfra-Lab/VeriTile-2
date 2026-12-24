@@ -11,6 +11,8 @@ run per thread. It differs from `libraryAt` in three entries:
 - on a local buffer they build the A5.5 fill, which the thread runs whole (fill.cc L177–180);
 - on a fragment buffer they refuse with `fillPartitionFragmentRefusal`, because the cells follow
   the inferred fragment layout (fill.cc L159–176);
+- `T.copy` into a fragment refuses with `threadCopyFragmentRefusal` (F10b, DL-133): each thread
+  holds only its part of the fragment;
 - `T.copy` into shared or global memory refuses with `threadCopyRefusal`. At the pin,
   `CopyNode::Lower` (`src/op/copy.cc` L723–750) picks a bulk TMA copy (`kBulkStore`,
   `kBulkLoad`, and their 1-D forms), `ldmatrix`/`stmatrix`, or the SIMT copy from the target
@@ -37,6 +39,13 @@ def threadCopyRefusal : String :=
     "matrix or SIMT copy by target and operands, and the model does not state which thread " ++
     "writes which cell (F10, DL-131)"
 
+/-- UNSIGNED (F10b). The refusal of a per-thread copy into a fragment buffer. TileLang
+distributes a fragment over the threads by its inferred layout, so the A5 copy, which writes the
+whole fragment, would overstate what each thread writes (DL-133). -/
+def threadCopyFragmentRefusal : String :=
+  "per-thread T.copy into a fragment buffer: each thread holds only its part of the fragment, " ++
+    "by an inferred layout that the model does not state (F10b, DL-133)"
+
 /-- UNSIGNED. The partition parameters `(lo, n, v)` that a caller states for each buffer: the
 thread range `[lo, lo + n)` of the call and the vector width the pinned planner picks
 (DL-130). -/
@@ -62,11 +71,12 @@ noncomputable def threadClearBuilder (plan : FillPlan) : Builder := fun agent na
   let buffer ← regionOperand names (c.operand? `buffer)
   threadFillFor plan agent buffer (MemCell.of buffer.dtype (BlockState.defaultCarrier buffer.dtype))
 
-/-- UNSIGNED. The per-thread builder of `T.copy`: the A5 copy when the destination is local or a
-fragment, the named refusal otherwise. -/
+/-- UNSIGNED. The per-thread builder of `T.copy`: the A5 copy when the destination is local, the
+named refusals otherwise (shared or global: DL-131; fragment: DL-133). -/
 def threadCopyBuilder (mode : Mode) (R : RoundingModel) : Builder := fun agent names c => do
   let dst ← copySide mode names (c.operand? `dst) (c.operand? `src)
   if partitionSpace dst.base.space then throw threadCopyRefusal
+  if dst.base.space matches .fragment _ then throw threadCopyFragmentRefusal
   copyBuilder mode R agent names c
 
 /-- UNSIGNED. The library of a body that runs per thread. -/
@@ -118,7 +128,9 @@ theorem threadCopyBuilder_sound (mode) (R) : BuilderSound (threadCopyBuilder mod
   obtain ⟨dst, h⟩ := ok_of_bind' h
   split at h
   · cases h
-  · exact copyBuilder_sound mode R a names c k h
+  · split at h
+    · cases h
+    · exact copyBuilder_sound mode R a names c k h
 
 /-- UNSIGNED (F10, #2804). Every entry of the per-thread library builds sound contracts. -/
 theorem threadLibraryAt_sound (mode) (support : GemmSupport) (R) (plan : FillPlan) (n)

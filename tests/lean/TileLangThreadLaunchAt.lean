@@ -152,6 +152,32 @@ theorem dl89_default_overlaps (env : VeriTile.Dist.Launch Unit) (σ₀ σ : Dist
     · exact fillShare_disjoint (addrs_nodup_dense2 rfl) (by decide : (0 : Nat) ≠ 1) hm h1
     all_goals (split at hm <;> exact hm.elim)
 
+/-! ## Refusal: a per-thread copy into a fragment (DL-133) -/
+
+/-- A fragment of the DL:88 shape. -/
+private def acc : Expr.Region := { expertCounts with base := ⟨.fragment cta, ⟨"acc"⟩, 0⟩ }
+
+private def copyFrame (σ : DistState) : Expr.Frame :=
+  ⟨σ, [(`tokens_per_expert_per_thread, .region expertCounts), (`acc, .region acc)], [], none⟩
+
+/-- `T.copy(tokens_per_expert_per_thread, acc)`: a shared source into a fragment. -/
+private def copyIntoFragment : Statement :=
+  .invoke `T.copy [.pos (.ident `tokens_per_expert_per_thread), .pos (.ident `acc)]
+
+/-- The per-thread library refuses the copy by name: each thread holds only its part of the
+fragment. -/
+theorem copy_into_fragment_refused (tx : Nat) (σ : DistState) :
+    Exec.contractFor (args tx).worker.toContext (copyFrame σ) copyIntoFragment
+        (args tx).worker.agent
+        (threadLibraryAt (args tx).worker.mode (args tx).worker.support (args tx).worker.rounding
+          plan) =
+      .error threadCopyFragmentRefusal := rfl
+
+/-- Control: `libraryAt` admits the same copy and writes the whole fragment in each thread. -/
+theorem copy_into_fragment_default (tx : Nat) (σ : DistState) :
+    ∃ k, Exec.contractFor (args tx).worker.toContext (copyFrame σ) copyIntoFragment
+        (args tx).worker.agent = .ok k := ⟨_, rfl⟩
+
 /-! ## Agreement -/
 
 /-- A cursor whose remaining statements make no fill, clear or copy call meets the hypothesis of
@@ -175,4 +201,6 @@ section
 #axiomsClean TileLangThreadLaunchAtTests.dl89_launch_run
 #axiomsClean TileLangThreadLaunchAtTests.dl89_launch_own_row
 #axiomsClean TileLangThreadLaunchAtTests.dl89_default_overlaps
+#axiomsClean TileLangThreadLaunchAtTests.copy_into_fragment_refused
+#axiomsClean Exec.threadCopyBuilder_sound
 end
