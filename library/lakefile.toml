@@ -1033,6 +1033,7 @@ globs = [
   "tests.lean.TileScaleNestedLaunchAt",
   "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileLangScaleBlocksCut",
+  "tests.lean.TileLangScaleScoped",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
