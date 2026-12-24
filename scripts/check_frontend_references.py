@@ -51,10 +51,23 @@ def entries():
             yield (AR / ('allreduce' + suffix + '.py'), name + variant,
                    'allreduce_one_shot_' + tma + 'push_intra_node_kernel', None)
 
-# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256).
+# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256,
+# a self-test mutation of one patched operand).
+RELEASE = 'experiments/interp_gpu/deepep_v1/dispatch-release.patch'
 PATCHED = [
     ('dispatch', 'NotifyDispatchPatched', 'notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
-     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb'),
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb', ('sem="acquire"', 'sem="relaxed"')),
+    ('dispatch', 'DispatchPatched', 'dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('cached_channel_head_idx, scope="sys", sem="release")', 'cached_channel_head_idx, scope="sys", sem="relaxed")')),
+    ('dispatch', 'CachedDispatchPatched', 'cached_dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('num_tokens_to_recv, sem="volatile", scope="sys")', 'num_tokens_to_recv, sem="volatile")')),
+    # The CTA variant applies combine-cta.patch after the release patch, as dispatch_variant.py does.
+    ('combine', 'CombinePatched', 'combine', [RELEASE, 'experiments/interp_gpu/deepep_v1/combine-cta.patch'],
+     '83efd6d7c0077b1bf77025326c9ad91e356448b7a85a8b772011e7108a91067a',
+     ('T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="cta")',
+      'T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="gpu")')),
 ]
 
 
@@ -174,7 +187,7 @@ def main():
             else:
                 raise ValueError(f'{module}: changed operand survived')
         count += 1
-    for file, module, stem, patches, sha in PATCHED:
+    for file, module, stem, patches, sha, (old, new) in PATCHED:
         path = TILE / 'deepep_v1/intranode' / (file + '.py')
         if hashlib.sha256(path.read_bytes()).hexdigest() != PINS[path.name]:
             raise ValueError(f'{path.name}: changed source pin')
@@ -189,7 +202,7 @@ def main():
                 raise ValueError(f'{module}: patched line {n} is {lines[n - 1].strip()!r}')
         if '--self-test' in sys.argv:
             try:
-                compare(source, text.replace('sem="acquire"', 'sem="relaxed"', 1), stem + '_kernel', stem + '_main')
+                compare(source, text.replace(old, new, 1), stem + '_kernel', stem + '_main')
             except ValueError:
                 pass
             else:
