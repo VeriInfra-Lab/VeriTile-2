@@ -2,6 +2,7 @@ import VeriTile.TileLang.Exec.SegmentSeq
 import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.TileLang.Scale.CursorEvent
 import VeriTile.TileLang.DSL.Elab
+import VeriTile.TileLang.Scale.SyncCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -310,6 +311,21 @@ private noncomputable def resolveGuard (q : Cursor) (s : Statement) (a : Agent)
   unless layout r.base = some reading do throw "signal layout mismatch"
   q.guardCut s a r.base reading .plain
 
+/-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
+arrival, then the return. Between them the same statement stays at the head of
+the continuation, so the return is resolved at that site after an empty segment.
+Only the barrier phase binding changes. -/
+def barrierNext (q : Cursor) (s : Statement) (k : Nat) : Cursor :=
+  {q with names := (SyncCut.phaseName, .integer (k + 1)) :: q.names
+          todo := if k % 2 = 0 then s :: q.todo else q.todo}
+
+def resolveBlockBarrier (q : Cursor) (s : Statement) (a : Agent) :
+    Except String (Next (Except String Cursor)) := do
+  let threads ← SyncCut.threadsOf q.names
+  let k ← SyncCut.phaseOf q.names
+  let e ← SyncCut.blockEvent a threads k
+  return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok (q.barrierNext s k)
+
 /-- The caller supplies the physical layout and actor only. The source and
 lexical continuation determine the word, delta, scope and order. -/
 noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
@@ -319,6 +335,9 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.atom_add args | .assign _ (.call `T.atom_add args)
   | .assign _ (.call `atom_add args) => q.resolveAtom s a args layout
   | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
+  | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
+  -- DL-110: the named form has only the unsigned #1557 reading.
+  | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
   | _ => .error "unsupported communication site"
 
 /-- A resumed tail has no local prefix to replay. -/

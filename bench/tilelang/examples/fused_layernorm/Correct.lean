@@ -2063,5 +2063,579 @@ theorem layernorm_no_beta_fails_spec (M N S : Nat)
   simp only [layerNormSpec] at hval
   exact hbne (by linarith)
 
+/-! ## 8. `T.rsqrt` restatement (#2782)
+
+The kernels of `Kernels.lean` section 4 write `rstd = T.rsqrt(var + Eps[0])`, which pinned
+TileLang compiles (GPU batch `tilelang-l71-fused-layernorm-002`), instead of the
+`1.0 / ((var + Eps[0]) ** 0.5)` that it rejects (`-001`, #2710). Each theorem below is the
+statement of the theorem it names with the kernel replaced; the `** 0.5` theorems above are
+kept. `T.rsqrt` is `1 / x ** 0.5` on the real layer (`Expr.eval`), so on a finite operand it
+is `1 / √x`, the value of Triton's `tl.rsqrt` (`WithBot.realRsqrt`). -/
+
+private theorem ofSci_1 : (OfScientific.ofScientific 1 Bool.false 0 : ℝ) = 1 := by norm_num
+
+/-- `T.rsqrt` of a finite `float32` operand is `1 / √a` (#2782). -/
+private theorem eval_fp32_rsqrt (f : Expr.Frame) (R : RoundingModel)
+    (hfl : f.floats = some (.real R)) (x : Value) (a : ℝ)
+    (hx : Expr.eval f x = .ok (.float .fp32 (some a))) :
+    Expr.eval f (.call `T.rsqrt [.pos x]) = .ok (.float .fp32 (some (1 / Real.sqrt a))) := by
+  have hval : (Expr.Floats.real R).div (some ((Expr.Floats.real R).ofScientific 1 Bool.false 0))
+      ((Expr.Floats.real R).pow (some a) (some ((Expr.Floats.real R).ofScientific 5 Bool.true 1))) =
+      some (1 / Real.sqrt a) := by
+    change WithBot.realDiv (some (OfScientific.ofScientific 1 Bool.false 0 : ℝ))
+      (WithBot.realPow (some a) (some (OfScientific.ofScientific 5 Bool.true 1 : ℝ))) = _
+    rw [ofSci_1, ofSci_0_5, Real.sqrt_eq_rpow]
+    simp [WithBot.realDiv, WithBot.realPow]
+  rw [← hval]
+  rcases f with ⟨mem, names, fixed, fl⟩
+  dsimp only at hfl hx; subst hfl
+  rw [Expr.eval, hx]
+  with_unfolding_all rfl
+
+/-- `T.rsqrt` form of `two_pass_layernorm_cta` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem two_pass_layernorm_rsqrt_cta (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (hNExact : R.round .fp32 (N : ℝ) = (N : ℝ))
+    (row : Fin M) (xs gs bs : Fin N → ℝ) (eps : ℝ) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ j : Fin N, σ.cell (addr `X (row.val * S + j.val)) = .of .fp32 (some (xs j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (hb : ∀ j : Fin N, σ.cell (addr `Beta j.val) = .of .fp32 (some (bs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σ', execTileLangCta R (twoPassLayerNormRsqrtBound M N S) ⟨0, [row.val]⟩ σ = .ok σ' ∧
+      σ'.numRanks = σ.numRanks ∧
+      (∀ j : Fin N, σ'.cell (addr `Y (row.val * S + j.val)) =
+        Expr.storeCell R (.global 0) .bf16 .fp32 (some (layerNormSpec xs gs bs eps j))) ∧
+      (∀ a : Addr, a.space = .global 0 →
+        (∀ j : Fin N, a ≠ addr `Y (row.val * S + j.val)) → σ'.cell a = σ.cell a) := by
+  let cta : Cta := ⟨0, [row.val]⟩
+  let allocs : List Allocation := [
+    ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+    ⟨`sum_x, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+    ⟨`diff_sq, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+    ⟨`sum_sq, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+  ]
+  rw [twoPassLayerNormRsqrtBound, cta_prelude_setup R `two_pass_layernorm M N S (twoPassLayerNormRsqrtBody N) allocs row σ
+    (twoPassLayerNormRsqrtBound_accepted M N S) (twoPassLayerNormRsqrtBound_allocations M N S) hrank]
+  let names4 : List (Name × Expr.Scalar) :=
+    [(`sum_sq, .region { base := fragAddr cta `sum_sq 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`diff_sq, .region { base := fragAddr cta `diff_sq 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`sum_x, .region { base := fragAddr cta `sum_x 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`x_frag, .region { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`row, .integer row.val),
+     (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+     (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })]
+  let fixed4 : List Name := [`sum_sq, `diff_sq, `sum_x, `x_frag, `X, `Gamma, `Beta, `Eps, `Y, `row]
+  let f4 : Expr.Frame := ⟨σ, names4, fixed4, some (.real R)⟩
+  have hcopy_sub : Expr.subscripts f4 [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))] =
+      .ok [.point (row.val : Int), .range (some 0) (some (N : Int))] := by
+    have h0 := eval_int f4 0 (by decide)
+    have hN' := eval_int f4 N hN31
+    have hrow' := eval_ident f4 `row (.integer row.val) rfl
+    simp [Expr.subscripts, hrow', h0, hN', bind, pure, Except.bind, Except.pure]; rfl
+  have hcopy_src : resolveBufferOperand f4
+      (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]) =
+      .ok { base := addr `X (row.val * S), axes := [⟨N, 1⟩], dtype := .fp32 } := by
+    simp only [resolveBufferOperand, f4, names4, List.lookup, bind, Except.bind, hcopy_sub]
+    exact select_2d_row_slice_0n `X M N S hNS row
+  obtain ⟨σ1, hcopy_run, hnr1, hxf1, hfr1⟩ := copy_row_to_frag R cta rfl `X `x_frag N (row.val * S) σ
+    (fun j => by rw [hx j]; rfl)
+  have hxf1' : ∀ j : Fin N, σ1.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) :=
+    fun j => (hxf1 j).trans (hx j)
+  obtain ⟨σ2, hsumx_run, hnr2, hsumx2, hfr2⟩ := reduceSum_frag1D_zero cta `x_frag `sum_x N hN names4 σ1 xs
+    rfl rfl hxf1'
+  let f2 : Expr.Frame := { f4 with memory := σ2 }
+  have hmu_eval : Expr.eval f2 (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer N)) =
+      .ok (.float .fp32 (some (lnMean xs))) := by
+    simpa [lnMean] using eval_fp32_div_int f2 R rfl _ N hN31 _ hNExact
+      (eval_index1_fp32 f2 R rfl `sum_x (fragAddr cta `sum_x 0) 1 (.integer 0) ⟨0, by decide⟩ _
+        rfl (eval_int f2 0 (by decide)) (by simpa [f2, fragAddr] using hsumx2))
+  have hmu_step : Expr.step f2 (.assign (.variable `mu)
+      (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer N))) =
+      .ok { f2 with names := (`mu, .float .fp32 (some (lnMean xs))) :: names4 } :=
+    step_assign_var_fresh f2 `mu _ (lnMean xs) (by simp [f2, f4, fixed4]) rfl hmu_eval
+  let f3 : Expr.Frame := { f2 with names := (`mu, .float .fp32 (some (lnMean xs))) :: names4 }
+  have hxf2 : ∀ j : Fin N, σ2.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr2 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf1' j)
+  obtain ⟨σ3, hdiff_run, hnr3, hdiff3, hfr3⟩ := diffSqLoop_run R allocs cta N f3 xs (lnMean xs) rfl
+    (by simp [f3, f2, f4, fixed4]) rfl rfl rfl rfl hxf2 N (le_refl N)
+  obtain ⟨σ4, hsumsq_run, hnr4, hsumsq4, hfr4⟩ := reduceSum_frag1D_zero cta `diff_sq `sum_sq N hN
+    f3.names σ3 (fun j => (xs j - lnMean xs) ^ 2) rfl rfl (fun j => hdiff3 j j.isLt)
+  let f5 : Expr.Frame := { f3 with memory := σ4 }
+  have hvar_eval : Expr.eval f5 (.binary .div (.index `sum_sq [.atIndex (.integer 0)]) (.integer N)) =
+      .ok (.float .fp32 (some (lnVar xs))) := by
+    simpa [lnVar, lnM2] using eval_fp32_div_int f5 R rfl _ N hN31 (lnM2 xs) hNExact
+      (eval_index1_fp32 f5 R rfl `sum_sq (fragAddr cta `sum_sq 0) 1 (.integer 0) ⟨0, by decide⟩ (lnM2 xs)
+        rfl (eval_int f5 0 (by decide)) (by simpa [f5, fragAddr, lnM2] using hsumsq4))
+  have hvar_step := step_assign_var_fresh f5 `var _ (lnVar xs) (by simp [f5, f3, f2, f4, fixed4]) rfl hvar_eval
+  let f6 : Expr.Frame := { f5 with names := (`var, .float .fp32 (some (lnVar xs))) :: f5.names }
+  have hglob4 : ∀ a : Addr, a.space = .global 0 → σ4.cell a = σ.cell a := by
+    intro a hglob
+    have hfg : ∀ (r : Name) (o : Nat), a ≠ fragAddr cta r o := by
+      intro r o heq; rw [heq] at hglob; cases hglob
+    rw [hfr4 a (hfg `sum_sq 0), hfr3 a (fun j _ => hfg `diff_sq j.val), hfr2 a (hfg `sum_x 0),
+        hfr1 a (fun j => hfg `x_frag j.val)]
+  have heps6 : Expr.eval f6 (.index `Eps [.atIndex (.integer 0)]) = .ok (.float .fp32 (some eps)) :=
+    eval_index1_fp32 f6 R rfl `Eps (addr `Eps 0) 1 (.integer 0) ⟨0, by decide⟩ eps
+      rfl (eval_int f6 0 (by decide)) (by simpa [f6, f5, addr] using (hglob4 (addr `Eps 0) rfl).trans heps)
+  have hadd_eps := eval_fp32_add f6 R rfl _ _ (lnVar xs) eps (eval_ident f6 `var _ rfl) heps6
+  have hrstd_eval := eval_fp32_rsqrt f6 R rfl _ (lnVar xs + eps) hadd_eps
+  have hrstd_step := step_assign_var_fresh f6 `rstd _ (1 / Real.sqrt (lnVar xs + eps)) (by simp [f6, f5, f3, f2, f4, fixed4]) rfl hrstd_eval
+  let f7 : Expr.Frame := { f6 with names := (`rstd, .float .fp32 (some (1 / Real.sqrt (lnVar xs + eps)))) :: f6.names }
+  have hxf4 : ∀ j : Fin N, σ4.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr4 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans
+      ((hfr3 _ (fun _ _ => fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf2 j))
+  obtain ⟨σ5, haff_run, hnr5, haff5, hfr5⟩ := affineLoop_run R allocs cta M N S hNS row f7 xs gs bs
+    (lnMean xs) (1 / Real.sqrt (lnVar xs + eps)) rfl rfl rfl rfl rfl rfl rfl rfl
+    hxf4 (fun j => (hglob4 _ rfl).trans (hg j)) (fun j => (hglob4 _ rfl).trans (hb j)) N (le_refl N)
+  have hN_eval3 : Expr.eval f3 (.integer N) = .ok (.integer N) := eval_int f3 N hN31
+  have hN_eval7 : Expr.eval f7 (.integer N) = .ok (.integer N) := eval_int f7 N hN31
+  have hstmt_run : execTileLangStmts R allocs cta (twoPassLayerNormRsqrtBody N)
+      ⟨σ,
+        [(`row, .integer row.val),
+         (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+         (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+         (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })],
+        [`X, `Gamma, `Beta, `Eps, `Y, `row],
+        some (.real R)⟩ = .ok { f7 with memory := σ5 } := by
+    unfold twoPassLayerNormRsqrtBody
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ { f4 with memory := σ1 } _
+    · have hdst_xf : resolveBufferOperand f4 (.ident `x_frag) =
+          .ok { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 } := rfl
+      change (do
+        let src ← resolveBufferOperand f4 _
+        let dst ← resolveBufferOperand f4 (.ident `x_frag)
+        match (Ops.copyContract R (.cta cta) src dst).run σ with
+        | some σ' => pure { f4 with memory := σ' }
+        | none => .error "T.copy contract precondition failed") = _
+      rw [hcopy_src, hdst_xf]
+      simp only [bind, Except.bind, pure, Except.pure, hcopy_run]
+    apply exec_stmts_cons _ _ _ _ _ _ f2 _
+    · exact exec_reduce_op R allocs cta { f4 with memory := σ1 } _ _ _ _ rfl rfl hsumx_run
+    apply exec_stmts_cons _ _ _ _ _ _ f3 _
+    · exact hmu_step
+    apply exec_stmts_cons _ _ _ _ _ _ { f3 with memory := σ3 } _
+    · exact exec_parallel_loop R allocs cta `j N _ f3 _ hN_eval3 hdiff_run
+    apply exec_stmts_cons _ _ _ _ _ _ f5 _
+    · exact exec_reduce_op R allocs cta { f3 with memory := σ3 } _ _ _ _ rfl rfl hsumsq_run
+    apply exec_stmts_cons _ _ _ _ _ _ f6 _
+    · exact hvar_step
+    apply exec_stmts_cons _ _ _ _ _ _ f7 _
+    · exact hrstd_step
+    apply exec_stmts_cons _ _ _ _ _ _ { f7 with memory := σ5 } _
+    · exact exec_parallel_loop R allocs cta `j N _ f7 _ hN_eval7 haff_run
+    rfl
+  refine ⟨σ5, by rw [hstmt_run]; rfl, ?_, ?_, ?_⟩
+  · exact hnr5.trans (hnr4.trans (hnr3.trans (hnr2.trans hnr1)))
+  · intro j
+    rw [haff5 j j.isLt, mul_one_div]
+    rfl
+  · intro a hglob hne
+    rw [hfr5 a (fun j _ => hne j), hglob4 a hglob]
+
+/-- `T.rsqrt` form of `fused_layernorm_cta` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem fused_layernorm_rsqrt_cta (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (row : Fin M) (xs gs bs : Fin N → ℝ) (eps : ℝ) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ j : Fin N, σ.cell (addr `X (row.val * S + j.val)) = .of .fp32 (some (xs j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (hb : ∀ j : Fin N, σ.cell (addr `Beta j.val) = .of .fp32 (some (bs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σ', execTileLangCta R (fusedLayerNormRsqrtBound M N S) ⟨0, [row.val]⟩ σ = .ok σ' ∧
+      σ'.numRanks = σ.numRanks ∧
+      (∀ j : Fin N, σ'.cell (addr `Y (row.val * S + j.val)) =
+        Expr.storeCell R (.global 0) .bf16 .fp32 (some (layerNormSpec xs gs bs eps j))) ∧
+      (∀ a : Addr, a.space = .global 0 →
+        (∀ j : Fin N, a ≠ addr `Y (row.val * S + j.val)) → σ'.cell a = σ.cell a) := by
+  let cta : Cta := ⟨0, [row.val]⟩
+  let allocs : List Allocation := [
+    ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+    ⟨`cnt_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+    ⟨`mean_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+    ⟨`m2_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+  ]
+  rw [fusedLayerNormRsqrtBound, cta_prelude_setup R `fused_layernorm M N S (fusedLayerNormRsqrtBody N) allocs row σ
+    (fusedLayerNormRsqrtBound_accepted M N S) (fusedLayerNormRsqrtBound_allocations M N S) hrank]
+  let names4 : List (Name × Expr.Scalar) :=
+    [(`m2_f, .region { base := fragAddr cta `m2_f 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`mean_f, .region { base := fragAddr cta `mean_f 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`cnt_f, .region { base := fragAddr cta `cnt_f 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`x_frag, .region { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`row, .integer row.val),
+     (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+     (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })]
+  let fixed4 : List Name := [`m2_f, `mean_f, `cnt_f, `x_frag, `X, `Gamma, `Beta, `Eps, `Y, `row]
+  let f4 : Expr.Frame := ⟨σ, names4, fixed4, some (.real R)⟩
+  have hcopy_sub : Expr.subscripts f4 [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))] =
+      .ok [.point (row.val : Int), .range (some 0) (some (N : Int))] := by
+    have h0 := eval_int f4 0 (by decide)
+    have hN' := eval_int f4 N hN31
+    have hrow' := eval_ident f4 `row (.integer row.val) rfl
+    simp [Expr.subscripts, hrow', h0, hN', bind, pure, Except.bind, Except.pure]; rfl
+  have hcopy_src : resolveBufferOperand f4
+      (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]) =
+      .ok { base := addr `X (row.val * S), axes := [⟨N, 1⟩], dtype := .fp32 } := by
+    simp only [resolveBufferOperand, f4, names4, List.lookup, bind, Except.bind, hcopy_sub]
+    exact select_2d_row_slice_0n `X M N S hNS row
+  obtain ⟨σ1, hcopy_run, hnr1, hxf1, hfr1⟩ := copy_row_to_frag R cta rfl `X `x_frag N (row.val * S) σ
+    (fun j => by rw [hx j]; rfl)
+  have hxf1' : ∀ j : Fin N, σ1.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) :=
+    fun j => (hxf1 j).trans (hx j)
+  obtain ⟨σ2, hcl_cnt, hnr2, hcnt2, hfr2⟩ := clear_frag1D cta `cnt_f names4 σ1 rfl
+  obtain ⟨σ3, hcl_mean, hnr3, hmean3, hfr3⟩ := clear_frag1D cta `mean_f names4 σ2 rfl
+  obtain ⟨σ4, hcl_m2, hnr4, hm24, hfr4⟩ := clear_frag1D cta `m2_f names4 σ3 rfl
+  let fSer : Expr.Frame := { f4 with memory := σ4 }
+  have hxf4 : ∀ j : Fin N, σ4.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr4 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans
+      ((hfr3 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans
+        ((hfr2 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf1' j)))
+  have hcnt4 : σ4.cell (fragAddr cta `cnt_f 0) = .of .fp32 (some 0) :=
+    (hfr4 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans
+      ((hfr3 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans hcnt2)
+  have hmean4 : σ4.cell (fragAddr cta `mean_f 0) = .of .fp32 (some 0) :=
+    (hfr4 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans hmean3
+  obtain ⟨σ5, hser_run, hnr5, hcnt5, hmean5, hm25, hfr5⟩ := welfordSerialLoop_run R allocs cta N fSer xs rfl
+    (by simp [fSer, f4, fixed4]) rfl (by simp [fSer, f4, fixed4]) rfl rfl rfl rfl rfl hxf4 hcnt4 hmean4 hm24 N (le_refl N)
+  rw [prefixMean_full hN] at hmean5
+  rw [prefixM2_full hN] at hm25
+  let f5 : Expr.Frame := { f4 with memory := σ5 }
+  have hmu_eval : Expr.eval f5 (.index `mean_f [.atIndex (.integer 0)]) = .ok (.float .fp32 (some (lnMean xs))) :=
+    eval_index1_fp32 f5 R rfl `mean_f (fragAddr cta `mean_f 0) 1 (.integer 0) ⟨0, by decide⟩ (lnMean xs)
+      rfl (eval_int f5 0 (by decide)) (by simpa [f5, fragAddr] using hmean5)
+  have hmu_step := step_assign_var_fresh f5 `mu _ (lnMean xs) (by simp [f5, f4, fixed4]) rfl hmu_eval
+  let f6 : Expr.Frame := { f5 with names := (`mu, .float .fp32 (some (lnMean xs))) :: names4 }
+  have hvar_eval : Expr.eval f6 (.binary .div (.index `m2_f [.atIndex (.integer 0)]) (.index `cnt_f [.atIndex (.integer 0)])) =
+      .ok (.float .fp32 (some (lnVar xs))) := by
+    apply eval_fp32_div f6 R rfl
+    · exact eval_index1_fp32 f6 R rfl `m2_f (fragAddr cta `m2_f 0) 1 (.integer 0) ⟨0, by decide⟩ (lnM2 xs)
+        rfl (eval_int f6 0 (by decide)) (by simpa [f6, f5, fragAddr] using hm25)
+    · exact eval_index1_fp32 f6 R rfl `cnt_f (fragAddr cta `cnt_f 0) 1 (.integer 0) ⟨0, by decide⟩ (N : ℝ)
+        rfl (eval_int f6 0 (by decide)) (by simpa [f6, f5, fragAddr] using hcnt5)
+  have hvar_step := step_assign_var_fresh f6 `var _ (lnVar xs) (by simp [f6, f5, f4, fixed4]) rfl hvar_eval
+  let f7 : Expr.Frame := { f6 with names := (`var, .float .fp32 (some (lnVar xs))) :: f6.names }
+  have hglob5 : ∀ a : Addr, a.space = .global 0 → σ5.cell a = σ.cell a := by
+    intro a hglob
+    have hfg : ∀ (r : Name) (o : Nat), a ≠ fragAddr cta r o := by
+      intro r o heq; rw [heq] at hglob; cases hglob
+    rw [hfr5 a (hfg `cnt_f 0) (hfg `mean_f 0) (hfg `m2_f 0),
+        hfr4 a (hfg `m2_f 0), hfr3 a (hfg `mean_f 0), hfr2 a (hfg `cnt_f 0),
+        hfr1 a (fun j => hfg `x_frag j.val)]
+  have heps7 : Expr.eval f7 (.index `Eps [.atIndex (.integer 0)]) = .ok (.float .fp32 (some eps)) :=
+    eval_index1_fp32 f7 R rfl `Eps (addr `Eps 0) 1 (.integer 0) ⟨0, by decide⟩ eps
+      rfl (eval_int f7 0 (by decide)) (by simpa [f7, f6, f5, addr] using (hglob5 (addr `Eps 0) rfl).trans heps)
+  have hadd_eps := eval_fp32_add f7 R rfl _ _ (lnVar xs) eps (eval_ident f7 `var _ rfl) heps7
+  have hrstd_eval := eval_fp32_rsqrt f7 R rfl _ (lnVar xs + eps) hadd_eps
+  have hrstd_step := step_assign_var_fresh f7 `rstd _ (1 / Real.sqrt (lnVar xs + eps)) (by simp [f7, f6, f5, f4, fixed4]) rfl hrstd_eval
+  let f8 : Expr.Frame := { f7 with names := (`rstd, .float .fp32 (some (1 / Real.sqrt (lnVar xs + eps)))) :: f7.names }
+  have hxf5 : ∀ j : Fin N, σ5.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr5 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)
+      (fragAddr_ne_of_region DSL.atomicName_toString_ne)
+      (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf4 j)
+  obtain ⟨σ6, haff_run, hnr6, haff6, hfr6⟩ := affineLoop_run R allocs cta M N S hNS row f8 xs gs bs
+    (lnMean xs) (1 / Real.sqrt (lnVar xs + eps)) rfl rfl rfl rfl rfl rfl rfl rfl
+    hxf5 (fun j => (hglob5 _ rfl).trans (hg j)) (fun j => (hglob5 _ rfl).trans (hb j)) N (le_refl N)
+  have hN_evalSer : Expr.eval fSer (.integer N) = .ok (.integer N) := eval_int fSer N hN31
+  have hN_eval8 : Expr.eval f8 (.integer N) = .ok (.integer N) := eval_int f8 N hN31
+  have hstmt_run : execTileLangStmts R allocs cta (fusedLayerNormRsqrtBody N)
+      ⟨σ,
+        [(`row, .integer row.val),
+         (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+         (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+         (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })],
+        [`X, `Gamma, `Beta, `Eps, `Y, `row],
+        some (.real R)⟩ = .ok { f8 with memory := σ6 } := by
+    unfold fusedLayerNormRsqrtBody
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ { f4 with memory := σ1 } _
+    · have hdst_xf : resolveBufferOperand f4 (.ident `x_frag) =
+          .ok { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 } := rfl
+      change (do
+        let src ← resolveBufferOperand f4 _
+        let dst ← resolveBufferOperand f4 (.ident `x_frag)
+        match (Ops.copyContract R (.cta cta) src dst).run σ with
+        | some σ' => pure { f4 with memory := σ' }
+        | none => .error "T.copy contract precondition failed") = _
+      rw [hcopy_src, hdst_xf]
+      simp only [bind, Except.bind, pure, Except.pure, hcopy_run]
+    apply exec_stmts_cons _ _ _ _ _ _ { f4 with memory := σ2 } _
+    · exact exec_reduce_op R allocs cta { f4 with memory := σ1 } _ _ _ _ rfl rfl hcl_cnt
+    apply exec_stmts_cons _ _ _ _ _ _ { f4 with memory := σ3 } _
+    · exact exec_reduce_op R allocs cta { f4 with memory := σ2 } _ _ _ _ rfl rfl hcl_mean
+    apply exec_stmts_cons _ _ _ _ _ _ fSer _
+    · exact exec_reduce_op R allocs cta { f4 with memory := σ3 } _ _ _ _ rfl rfl hcl_m2
+    apply exec_stmts_cons _ _ _ _ _ _ f5 _
+    · exact exec_serial_loop R allocs cta `i N _ fSer _ hN_evalSer hser_run
+    apply exec_stmts_cons _ _ _ _ _ _ f6 _
+    · exact hmu_step
+    apply exec_stmts_cons _ _ _ _ _ _ f7 _
+    · exact hvar_step
+    apply exec_stmts_cons _ _ _ _ _ _ f8 _
+    · exact hrstd_step
+    apply exec_stmts_cons _ _ _ _ _ _ { f8 with memory := σ6 } _
+    · exact exec_parallel_loop R allocs cta `j N _ f8 _ hN_eval8 haff_run
+    rfl
+  refine ⟨σ6, by rw [hstmt_run]; rfl, ?_, ?_, ?_⟩
+  · exact hnr6.trans (hnr5.trans (hnr4.trans (hnr3.trans (hnr2.trans hnr1))))
+  · intro j
+    rw [haff6 j j.isLt, mul_one_div]
+    rfl
+  · intro a hglob hne
+    rw [hfr6 a (fun j _ => hne j), hglob5 a hglob]
+
+/-- `T.rsqrt` form of `two_pass_layernorm_grid` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem two_pass_layernorm_rsqrt_grid (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (hNExact : R.round .fp32 (N : ℝ) = (N : ℝ))
+    (rows : Fin M → Fin N → ℝ) (gs bs : Fin N → ℝ) (eps : ℝ)
+    (sched : List (Fin M)) (hnd : sched.Nodup) (hcov : ∀ r : Fin M, r ∈ sched) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ (r : Fin M) (j : Fin N), σ.cell (addr `X (r.val * S + j.val)) = .of .fp32 (some (rows r j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (hb : ∀ j : Fin N, σ.cell (addr `Beta j.val) = .of .fp32 (some (bs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σ', runSchedule R (twoPassLayerNormRsqrtBound M N S) sched σ = .ok σ' ∧
+      (∀ (r : Fin M) (j : Fin N), σ'.cell (addr `Y (r.val * S + j.val)) =
+        Expr.storeCell R (.global 0) .bf16 .fp32 (some (layerNormSpec (rows r) gs bs eps j))) ∧
+      (∀ a : Addr, a.space = .global 0 →
+        (∀ (r : Fin M) (j : Fin N), a ≠ addr `Y (r.val * S + j.val)) → σ'.cell a = σ.cell a) := by
+  obtain ⟨σ', hrun, _, hout, hfr⟩ := grid_of_cta hNS R (twoPassLayerNormRsqrtBound M N S) rows gs bs eps
+    (fun xs => layerNormSpec xs gs bs eps)
+    (fun r σ0 hr0 hx0 hg0 hb0 he0 => two_pass_layernorm_rsqrt_cta R M N S hN hN31 hNS hNExact r (rows r) gs bs eps σ0 hr0 hx0 hg0 hb0 he0)
+    sched hnd σ hrank hx hg hb heps
+  exact ⟨σ', hrun, fun r j => hout r (hcov r) j, fun a hglob hne => hfr a hglob (fun r _ j => hne r j)⟩
+
+/-- `T.rsqrt` form of `fused_layernorm_grid` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem fused_layernorm_rsqrt_grid (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (rows : Fin M → Fin N → ℝ) (gs bs : Fin N → ℝ) (eps : ℝ)
+    (sched : List (Fin M)) (hnd : sched.Nodup) (hcov : ∀ r : Fin M, r ∈ sched) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ (r : Fin M) (j : Fin N), σ.cell (addr `X (r.val * S + j.val)) = .of .fp32 (some (rows r j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (hb : ∀ j : Fin N, σ.cell (addr `Beta j.val) = .of .fp32 (some (bs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σ', runSchedule R (fusedLayerNormRsqrtBound M N S) sched σ = .ok σ' ∧
+      (∀ (r : Fin M) (j : Fin N), σ'.cell (addr `Y (r.val * S + j.val)) =
+        Expr.storeCell R (.global 0) .bf16 .fp32 (some (layerNormSpec (rows r) gs bs eps j))) ∧
+      (∀ a : Addr, a.space = .global 0 →
+        (∀ (r : Fin M) (j : Fin N), a ≠ addr `Y (r.val * S + j.val)) → σ'.cell a = σ.cell a) := by
+  obtain ⟨σ', hrun, _, hout, hfr⟩ := grid_of_cta hNS R (fusedLayerNormRsqrtBound M N S) rows gs bs eps
+    (fun xs => layerNormSpec xs gs bs eps)
+    (fun r σ0 hr0 hx0 hg0 hb0 he0 => fused_layernorm_rsqrt_cta R M N S hN hN31 hNS r (rows r) gs bs eps σ0 hr0 hx0 hg0 hb0 he0)
+    sched hnd σ hrank hx hg hb heps
+  exact ⟨σ', hrun, fun r j => hout r (hcov r) j, fun a hglob hne => hfr a hglob (fun r _ j => hne r j)⟩
+
+/-- `T.rsqrt` form of `two_pass_eq_fused_grid` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem two_pass_eq_fused_rsqrt_grid (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (hNExact : R.round .fp32 (N : ℝ) = (N : ℝ))
+    (rows : Fin M → Fin N → ℝ) (gs bs : Fin N → ℝ) (eps : ℝ)
+    (sched : List (Fin M)) (hnd : sched.Nodup) (hcov : ∀ r : Fin M, r ∈ sched) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ (r : Fin M) (j : Fin N), σ.cell (addr `X (r.val * S + j.val)) = .of .fp32 (some (rows r j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (hb : ∀ j : Fin N, σ.cell (addr `Beta j.val) = .of .fp32 (some (bs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σT σF,
+      runSchedule R (twoPassLayerNormRsqrtBound M N S) sched σ = .ok σT ∧
+      runSchedule R (fusedLayerNormRsqrtBound M N S) sched σ = .ok σF ∧
+      ∀ a : Addr, a.space = .global 0 → σT.cell a = σF.cell a := by
+  obtain ⟨σT, hrT, hoT, hfT⟩ := two_pass_layernorm_rsqrt_grid R M N S hN hN31 hNS hNExact rows gs bs eps sched hnd hcov σ hrank hx hg hb heps
+  obtain ⟨σF, hrF, hoF, hfF⟩ := fused_layernorm_rsqrt_grid R M N S hN hN31 hNS rows gs bs eps sched hnd hcov σ hrank hx hg hb heps
+  refine ⟨σT, σF, hrT, hrF, fun a hglob => ?_⟩
+  by_cases h : ∃ r : Fin M, ∃ j : Fin N, a = addr `Y (r.val * S + j.val)
+  · rcases h with ⟨r, j, rfl⟩
+    rw [hoT r j, hoF r j]
+  · push Not at h
+    rw [hfT a hglob h, hfF a hglob h]
+
+/-- `T.rsqrt` form of `layernorm_no_beta_cta` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem layernorm_no_beta_rsqrt_cta (R : RoundingModel) (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (hNExact : R.round .fp32 (N : ℝ) = (N : ℝ))
+    (row : Fin M) (xs gs : Fin N → ℝ) (eps : ℝ) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ j : Fin N, σ.cell (addr `X (row.val * S + j.val)) = .of .fp32 (some (xs j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps)) :
+    ∃ σ', execTileLangCta R (layerNormNoBetaRsqrtBound M N S) ⟨0, [row.val]⟩ σ = .ok σ' ∧
+      σ'.numRanks = σ.numRanks ∧
+      (∀ j : Fin N, σ'.cell (addr `Y (row.val * S + j.val)) =
+        Expr.storeCell R (.global 0) .bf16 .fp32
+          (some ((xs j - lnMean xs) / Real.sqrt (lnVar xs + eps) * gs j))) ∧
+      (∀ a : Addr, a.space = .global 0 →
+        (∀ j : Fin N, a ≠ addr `Y (row.val * S + j.val)) → σ'.cell a = σ.cell a) := by
+  let cta : Cta := ⟨0, [row.val]⟩
+  let allocs : List Allocation := [
+    ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+    ⟨`sum_x, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+    ⟨`diff_sq, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+    ⟨`sum_sq, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+  ]
+  rw [layerNormNoBetaRsqrtBound, cta_prelude_setup R `layernorm_no_beta M N S (layerNormNoBetaRsqrtBody N) allocs row σ
+    (layerNormNoBetaRsqrtBound_accepted M N S) (layerNormNoBetaRsqrtBound_allocations M N S) hrank]
+  let names4 : List (Name × Expr.Scalar) :=
+    [(`sum_sq, .region { base := fragAddr cta `sum_sq 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`diff_sq, .region { base := fragAddr cta `diff_sq 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`sum_x, .region { base := fragAddr cta `sum_x 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`x_frag, .region { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`row, .integer row.val),
+     (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+     (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+     (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+     (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })]
+  let fixed4 : List Name := [`sum_sq, `diff_sq, `sum_x, `x_frag, `X, `Gamma, `Beta, `Eps, `Y, `row]
+  let f4 : Expr.Frame := ⟨σ, names4, fixed4, some (.real R)⟩
+  have hcopy_sub : Expr.subscripts f4 [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))] =
+      .ok [.point (row.val : Int), .range (some 0) (some (N : Int))] := by
+    have h0 := eval_int f4 0 (by decide)
+    have hN' := eval_int f4 N hN31
+    have hrow' := eval_ident f4 `row (.integer row.val) rfl
+    simp [Expr.subscripts, hrow', h0, hN', bind, pure, Except.bind, Except.pure]; rfl
+  have hcopy_src : resolveBufferOperand f4
+      (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]) =
+      .ok { base := addr `X (row.val * S), axes := [⟨N, 1⟩], dtype := .fp32 } := by
+    simp only [resolveBufferOperand, f4, names4, List.lookup, bind, Except.bind, hcopy_sub]
+    exact select_2d_row_slice_0n `X M N S hNS row
+  obtain ⟨σ1, hcopy_run, hnr1, hxf1, hfr1⟩ := copy_row_to_frag R cta rfl `X `x_frag N (row.val * S) σ
+    (fun j => by rw [hx j]; rfl)
+  have hxf1' : ∀ j : Fin N, σ1.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) :=
+    fun j => (hxf1 j).trans (hx j)
+  obtain ⟨σ2, hsumx_run, hnr2, hsumx2, hfr2⟩ := reduceSum_frag1D_zero cta `x_frag `sum_x N hN names4 σ1 xs
+    rfl rfl hxf1'
+  let f2 : Expr.Frame := { f4 with memory := σ2 }
+  have hmu_eval : Expr.eval f2 (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer N)) =
+      .ok (.float .fp32 (some (lnMean xs))) := by
+    simpa [lnMean] using eval_fp32_div_int f2 R rfl _ N hN31 _ hNExact
+      (eval_index1_fp32 f2 R rfl `sum_x (fragAddr cta `sum_x 0) 1 (.integer 0) ⟨0, by decide⟩ _
+        rfl (eval_int f2 0 (by decide)) (by simpa [f2, fragAddr] using hsumx2))
+  have hmu_step := step_assign_var_fresh f2 `mu _ (lnMean xs) (by simp [f2, f4, fixed4]) rfl hmu_eval
+  let f3 : Expr.Frame := { f2 with names := (`mu, .float .fp32 (some (lnMean xs))) :: names4 }
+  have hxf2 : ∀ j : Fin N, σ2.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr2 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf1' j)
+  obtain ⟨σ3, hdiff_run, hnr3, hdiff3, hfr3⟩ := diffSqLoop_run R allocs cta N f3 xs (lnMean xs) rfl
+    (by simp [f3, f2, f4, fixed4]) rfl rfl rfl rfl hxf2 N (le_refl N)
+  obtain ⟨σ4, hsumsq_run, hnr4, hsumsq4, hfr4⟩ := reduceSum_frag1D_zero cta `diff_sq `sum_sq N hN
+    f3.names σ3 (fun j => (xs j - lnMean xs) ^ 2) rfl rfl (fun j => hdiff3 j j.isLt)
+  let f5 : Expr.Frame := { f3 with memory := σ4 }
+  have hvar_eval : Expr.eval f5 (.binary .div (.index `sum_sq [.atIndex (.integer 0)]) (.integer N)) =
+      .ok (.float .fp32 (some (lnVar xs))) := by
+    simpa [lnVar, lnM2] using eval_fp32_div_int f5 R rfl _ N hN31 (lnM2 xs) hNExact
+      (eval_index1_fp32 f5 R rfl `sum_sq (fragAddr cta `sum_sq 0) 1 (.integer 0) ⟨0, by decide⟩ (lnM2 xs)
+        rfl (eval_int f5 0 (by decide)) (by simpa [f5, fragAddr, lnM2] using hsumsq4))
+  have hvar_step := step_assign_var_fresh f5 `var _ (lnVar xs) (by simp [f5, f3, f2, f4, fixed4]) rfl hvar_eval
+  let f6 : Expr.Frame := { f5 with names := (`var, .float .fp32 (some (lnVar xs))) :: f5.names }
+  have hglob4 : ∀ a : Addr, a.space = .global 0 → σ4.cell a = σ.cell a := by
+    intro a hglob
+    have hfg : ∀ (r : Name) (o : Nat), a ≠ fragAddr cta r o := by
+      intro r o heq; rw [heq] at hglob; cases hglob
+    rw [hfr4 a (hfg `sum_sq 0), hfr3 a (fun j _ => hfg `diff_sq j.val), hfr2 a (hfg `sum_x 0),
+        hfr1 a (fun j => hfg `x_frag j.val)]
+  have heps6 : Expr.eval f6 (.index `Eps [.atIndex (.integer 0)]) = .ok (.float .fp32 (some eps)) :=
+    eval_index1_fp32 f6 R rfl `Eps (addr `Eps 0) 1 (.integer 0) ⟨0, by decide⟩ eps
+      rfl (eval_int f6 0 (by decide)) (by simpa [f6, f5, addr] using (hglob4 (addr `Eps 0) rfl).trans heps)
+  have hadd_eps := eval_fp32_add f6 R rfl _ _ (lnVar xs) eps (eval_ident f6 `var _ rfl) heps6
+  have hrstd_eval := eval_fp32_rsqrt f6 R rfl _ (lnVar xs + eps) hadd_eps
+  have hrstd_step := step_assign_var_fresh f6 `rstd _ (1 / Real.sqrt (lnVar xs + eps)) (by simp [f6, f5, f3, f2, f4, fixed4]) rfl hrstd_eval
+  let f7 : Expr.Frame := { f6 with names := (`rstd, .float .fp32 (some (1 / Real.sqrt (lnVar xs + eps)))) :: f6.names }
+  have hxf4 : ∀ j : Fin N, σ4.cell (fragAddr cta `x_frag j.val) = .of .fp32 (some (xs j)) := fun j =>
+    (hfr4 _ (fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans
+      ((hfr3 _ (fun _ _ => fragAddr_ne_of_region DSL.atomicName_toString_ne)).trans (hxf2 j))
+  obtain ⟨σ5, haff_run, hnr5, haff5, hfr5⟩ := affineNoBetaLoop_run R allocs cta M N S hNS row f7 xs gs
+    (lnMean xs) (1 / Real.sqrt (lnVar xs + eps)) rfl rfl rfl rfl rfl rfl rfl
+    hxf4 (fun j => (hglob4 _ rfl).trans (hg j)) N (le_refl N)
+  have hN_eval3 : Expr.eval f3 (.integer N) = .ok (.integer N) := eval_int f3 N hN31
+  have hN_eval7 : Expr.eval f7 (.integer N) = .ok (.integer N) := eval_int f7 N hN31
+  have hstmt_run : execTileLangStmts R allocs cta (layerNormNoBetaRsqrtBody N)
+      ⟨σ,
+        [(`row, .integer row.val),
+         (`X, .region { base := addr `X 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .fp32 }),
+         (`Gamma, .region { base := addr `Gamma 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Beta, .region { base := addr `Beta 0, axes := [⟨N, 1⟩], dtype := .fp32 }),
+         (`Eps, .region { base := addr `Eps 0, axes := [⟨1, 1⟩], dtype := .fp32 }),
+         (`Y, .region { base := addr `Y 0, axes := [⟨M, S⟩, ⟨S, 1⟩], dtype := .bf16 })],
+        [`X, `Gamma, `Beta, `Eps, `Y, `row],
+        some (.real R)⟩ = .ok { f7 with memory := σ5 } := by
+    unfold layerNormNoBetaRsqrtBody
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ _ _ rfl
+    apply exec_stmts_cons _ _ _ _ _ _ { f4 with memory := σ1 } _
+    · have hdst_xf : resolveBufferOperand f4 (.ident `x_frag) =
+          .ok { base := fragAddr cta `x_frag 0, axes := [⟨N, 1⟩], dtype := .fp32 } := rfl
+      change (do
+        let src ← resolveBufferOperand f4 _
+        let dst ← resolveBufferOperand f4 (.ident `x_frag)
+        match (Ops.copyContract R (.cta cta) src dst).run σ with
+        | some σ' => pure { f4 with memory := σ' }
+        | none => .error "T.copy contract precondition failed") = _
+      rw [hcopy_src, hdst_xf]
+      simp only [bind, Except.bind, pure, Except.pure, hcopy_run]
+    apply exec_stmts_cons _ _ _ _ _ _ f2 _
+    · exact exec_reduce_op R allocs cta { f4 with memory := σ1 } _ _ _ _ rfl rfl hsumx_run
+    apply exec_stmts_cons _ _ _ _ _ _ f3 _
+    · exact hmu_step
+    apply exec_stmts_cons _ _ _ _ _ _ { f3 with memory := σ3 } _
+    · exact exec_parallel_loop R allocs cta `j N _ f3 _ hN_eval3 hdiff_run
+    apply exec_stmts_cons _ _ _ _ _ _ f5 _
+    · exact exec_reduce_op R allocs cta { f3 with memory := σ3 } _ _ _ _ rfl rfl hsumsq_run
+    apply exec_stmts_cons _ _ _ _ _ _ f6 _
+    · exact hvar_step
+    apply exec_stmts_cons _ _ _ _ _ _ f7 _
+    · exact hrstd_step
+    apply exec_stmts_cons _ _ _ _ _ _ { f7 with memory := σ5 } _
+    · exact exec_parallel_loop R allocs cta `j N _ f7 _ hN_eval7 haff_run
+    rfl
+  refine ⟨σ5, by rw [hstmt_run]; rfl, ?_, ?_, ?_⟩
+  · exact hnr5.trans (hnr4.trans (hnr3.trans (hnr2.trans hnr1)))
+  · intro j
+    rw [haff5 j j.isLt, mul_one_div]
+  · intro a hglob hne
+    rw [hfr5 a (fun j _ => hne j), hglob4 a hglob]
+
+/-- `T.rsqrt` form of `layernorm_no_beta_fails_spec` (#2782): the same statement for the kernel that pinned TileLang compiles. -/
+theorem layernorm_no_beta_rsqrt_fails_spec (M N S : Nat)
+    (hN : 0 < N) (hN31 : N < 2 ^ 31) (hNS : N ≤ S)
+    (row : Fin M) (xs gs bs : Fin N → ℝ) (eps : ℝ) (σ : DistState)
+    (hrank : 0 < σ.numRanks)
+    (hx : ∀ j : Fin N, σ.cell (addr `X (row.val * S + j.val)) = .of .fp32 (some (xs j)))
+    (hg : ∀ j : Fin N, σ.cell (addr `Gamma j.val) = .of .fp32 (some (gs j)))
+    (heps : σ.cell (addr `Eps 0) = .of .fp32 (some eps))
+    (j : Fin N) (hbne : bs j ≠ 0) :
+    ∃ σ', execTileLangCta .triv (layerNormNoBetaRsqrtBound M N S) ⟨0, [row.val]⟩ σ = .ok σ' ∧
+      σ'.cell (addr `Y (row.val * S + j.val)) ≠
+        Expr.storeCell .triv (.global 0) .bf16 .fp32 (some (layerNormSpec xs gs bs eps j)) := by
+  obtain ⟨σ', hrun, _, hout, _⟩ := layernorm_no_beta_rsqrt_cta .triv M N S hN hN31 hNS rfl row xs gs eps σ hrank hx hg heps
+  refine ⟨σ', hrun, fun heq => ?_⟩
+  rw [hout j] at heq
+  have hval : (xs j - lnMean xs) / Real.sqrt (lnVar xs + eps) * gs j = layerNormSpec xs gs bs eps j := by
+    have h0 := congrArg (Ops.readFloat .bf16) heq
+    have hread : ∀ r : ℝ, Ops.readFloat .bf16 (Expr.storeCell .triv (.global 0) .bf16 .fp32 (some r)) = some r :=
+      fun _ => rfl
+    rw [hread, hread] at h0
+    exact Option.some.inj h0
+  simp only [layerNormSpec] at hval
+  exact hbne (by linarith)
+
 end
 end VeriTile.Bench.TileLang.Examples.FusedLayerNorm
