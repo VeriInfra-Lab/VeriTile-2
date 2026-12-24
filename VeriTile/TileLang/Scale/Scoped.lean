@@ -131,7 +131,7 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
     -- to that arm.
     -- Its name may not occur in the condition, the other arm, the rest of the scope or after it,
--- except in the other arm's own declaration's scope (F14c), which gets its own record.
+    -- except in the other arm's own declaration's scope (F14c), which gets its own record.
     | .branch cond yes no =>
       if !Alloc.mentionsAllocation [.branch cond [] []] then
         let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
@@ -142,8 +142,13 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
         let other (arm : List Statement) := (Macro.stmtsRefs arm).filter (!(armDecls arm).contains ·)
         let yes' ← lower mode (around ++ other no) σ nested σ yes
         let no' ← lower mode (around ++ other yes) σ nested σ no
+        let both := yes'.allocs.filter fun a => no'.allocs.any (·.name == a.name)
+        -- A block-scoped form has one cell per CTA in the model (`Space.shared c`), but the pin
+        -- (TVM `23bce012` `parser.py:521–531`) gives each arm its own buffer: admit only per-thread forms.
+        if both.any (fun a => !(a.form.lifetime matches .thread)) then
+          throw "block-scoped allocation declared in both arms"
         -- Records are found by name, so the two arms' records of one name must be equal.
-        if yes'.allocs.any (fun a => no'.allocs.any (fun b => b.name == a.name && b != a)) then
+        if both.any (fun a => no'.allocs.any (fun b => b.name == a.name && b != a)) then
           throw "allocation declared in both arms with different forms"
         let tail ← lower mode next σ nested base ss
         return ⟨yes'.allocs ++ no'.allocs ++ tail.allocs, .branch cond' yes'.code no'.code :: tail.code⟩

@@ -217,6 +217,13 @@ private def declA : Statement := .assign (.variable `a) (.call `T.alloc_var [.po
 #guard result [.branch cond [decl, store] [use, decl, store]] == "allocation shadows or escapes its scope"
 #guard result [.branch cond [local1] [declA]] == "allocation declared in both arms with different forms"
 #guard result [.branch cond [decl] [.branch cond [decl] []]] == "allocation shadows or escapes its scope"
+-- A block-scoped form in both arms under a `tx` condition: one per-CTA cell in the model, two
+-- buffers in the pin, so refused (likewise a block-scoped form under one name with a scalar).
+private def shared1 : Statement := .assign (.variable `a)
+  (.call `T.alloc_shared [.pos (.list [.integer 1]), .pos (.string "int32")])
+#guard result [.branch cond [shared1, .assign (.index `a z) (.integer 1)] [shared1, useA]] ==
+  "block-scoped allocation declared in both arms"
+#guard result [.branch cond [shared1] [declA]] == "block-scoped allocation declared in both arms"
 
 /-! ## #2804 F14c: K25 `dispatch_main` and K26 `cached_dispatch_main`
 
@@ -249,7 +256,7 @@ private def refusalOf (p : Program) : String :=
 private def useTail : Statement := .assign (.index `out z) (.ident tail)
 
 /- Both programs get past "allocation shadows or escapes its scope" and stop next at the
-sender arm's `while token_idx < token_end_idx:` (K25 `DD:332`; the same loop in K26), whose
+sender arm's `while token_idx < token_end_idx:` (K25 `DD:332`, K26 `DD:601`), whose
 body declares further scalars: the F7c gap. -/
 #guard refusalOf NcAdmission.k25Original == "allocation outside a serial or launch scope"
 #guard refusalOf NcAdmission.k26Original == "allocation outside a serial or launch scope"
