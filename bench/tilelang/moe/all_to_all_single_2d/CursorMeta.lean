@@ -119,7 +119,7 @@ theorem afterBarrier_frame {σ τ : DistState}
     (hag : DistState.AgreesOn ((afterBarrier.segment ctx).reads σ) σ τ)
     (hl : DistState.SameLocal (.cta ctx.cta) σ τ) :
     afterBarrier.next ctx τ = afterBarrier.next ctx σ :=
-  by simp only [Cursor.next, afterBarrier_after, bind, Except.bind]
+  by unfold Cursor.next; rw [afterBarrier_after, afterBarrier_after]
 
 /-! ## ValidWork, on hand-written cuts over D1's flag region -/
 

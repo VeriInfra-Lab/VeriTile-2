@@ -132,9 +132,10 @@ example (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleAr
 
 /-! ## A continuation that changes the scope is refused (DL-123) -/
 
--- On main the resolver has no `T.sync_threads` arm, so the barrier's cut is refused there.
+-- With the F5 sync arm on main, the bare barrier's cut is refused because this frame has no
+-- block thread count.
 example : (Unroll.cutIn w layout (Cursor.start (frame []) [Unroll.unit `i 0 [sync]] [])
-    (frame [])).map (fun _ => ()) = .error "unsupported communication site" := by rfl'
+    (frame [])).map (fun _ => ()) = .error "sync_threads needs the block thread count" := by rfl'
 -- A sync arm continues with a phase name added to the scope (the #2807 arm adds
 -- `(SyncCut.phaseName, k + 1)`). This stand-in continuation adds one; it is refused by name
 -- instead of losing the name.
