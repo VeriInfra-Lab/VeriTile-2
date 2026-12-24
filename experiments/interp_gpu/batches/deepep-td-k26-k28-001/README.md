@@ -6,7 +6,8 @@ project-written (项目自写) Triton-distributed kernels of
 pair. They are not upstream Triton-distributed kernels: the pinned tree `7908e4e` has no counterpart for K22–K28
 ([#2674](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2674)). The kernels follow the algorithm of the TileScale
 DeepEP port at `9ba8a605` with the repairs of [RepairedPipeline.md](../../deepep_v1/RepairedPipeline.md); the source
-header lists how the work is mapped to programs instead of warp groups.
+header lists how the work is mapped to programs instead of warp groups, and where the K27 barrier and the
+acquire loads differ from the repaired variant's synchronization.
 
 | Row | Kernel | TileScale entry |
 | --- | --- | --- |

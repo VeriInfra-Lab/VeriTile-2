@@ -17,7 +17,7 @@ repairs of `experiments/interp_gpu/deepep_v1/RepairedPipeline.md`; no code is co
   through the same ring queues; the receiver of each channel sums, for every token, the rows
   of the ranks that hold it, and publishes the queue heads.
 
-Differences from the TileScale port, all in how work is mapped to threads:
+Differences from the TileScale port in how work is mapped to threads:
 - Each warp group of one CTA becomes its own program. K26 has one sender and one receiver
   program per (channel, peer); K28 has one sender program per (channel, peer) and one
   receiver program per channel. Thread 0 of a program does the waits and the flag stores
@@ -25,8 +25,20 @@ Differences from the TileScale port, all in how work is mapped to threads:
 - The K26 receiver waits and publishes its head once per token, not once per observed tail.
   The K28 receiver handles the tokens of its channel one at a time instead of across 23 warps,
   so it publishes the head directly instead of through the minimum over warps.
-- Queue heads are published with `release` at system scope and offset words are read with
-  `acquire` at system scope (the repaired variant); `nc=True` loads are ordinary loads.
+- The K27 rewrite scans the tokens of a channel in sequence with one lane per rank; the port
+  uses 32 lanes with warp shuffles.
+- The K28 receiver compares a new head against the current head word, not a `last_head`
+  register, and waits on the global tail word, not on the CTA-shared mirror of it.
+- `nc=True` loads are ordinary loads.
+
+Differences in synchronization:
+- K27 brackets the clear with NVSHMEM `barrier_all_block()` in place of TileScale
+  `T.sync_blocks` / `T.barrier_blocks(barrier_signal)`. It relies on the ordering of the NVSHMEM
+  barrier in place of the repaired variant's explicit `sys` acquire after the barrier
+  (`notify-combine-barrier-acquire.patch`).
+- Queue heads are published with `release` at system scope, as in the repaired variant. The offset
+  reads and the sender head waits use `acquire` at system scope, where the repaired variant uses
+  `volatile` loads at system scope and `wait_ge` / `wait_ne`; `acquire` is the stronger ordering.
 
 No proof covers this file; the proof waits for the #2597 approach. GPU batch:
 `experiments/interp_gpu/batches/deepep-td-k26-k28-001`.
