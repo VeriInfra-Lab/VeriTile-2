@@ -33,8 +33,13 @@ The harness squares the generated second moments (AdamW) and the generated total
 Lean layer gives 0 where hardware gives NaN; this batch does not exercise that.
 
 An `original` test raises the tagged `SqrtBatchCompileRejected` only when the
-exception chain holds the pin's `**` TypeError. If the original compiles, or
-fails for another reason, the test is a `runtime_error`, and the judge reports FAIL.
+exception chain holds the pin's `**` TypeError. `gpurun` records an exception whose
+module or class name contains `compil` as a `compile_error`, and any other as a
+`runtime_error`. So an original that compiles, for which the runner raises
+`SqrtBatchOriginalCompiled`, is recorded as a `compile_error`. An original that fails
+for another reason is recorded by the class of its exception. In either case the
+stderr has no `SqrtBatchCompileRejected: <kernel>: TypeError` line, and the judge
+reports FAIL.
 
 ## Reproduction and judging
 
