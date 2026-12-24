@@ -843,12 +843,13 @@ def ContractsSound (ctx : Worker) : Prop :=
   ∀ f s k, contractFor ctx.toContext f s ctx.agent = .ok k → k.Sound ∧ k.agent = ctx.agent
 
 /-- UNSIGNED (#2596). A tile-operator call: the footprints of its A5 contract. -/
-noncomputable def invokeFx (ctx : Worker) (s : Statement) : Fx where
+noncomputable def invokeFx (ctx : Worker) (s : Statement)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx where
   run f := do
-    let k ← contractFor ctx.toContext f s ctx.agent
+    let k ← contractFor ctx.toContext f s ctx.agent lib
     applyContract f k "tile contract precondition failed"
-  reads f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.reads f.memory | .error _ => ∅
-  writes f := match contractFor ctx.toContext f s ctx.agent with | .ok k => k.writes f.memory | .error _ => ∅
+  reads f := match contractFor ctx.toContext f s ctx.agent lib with | .ok k => k.reads f.memory | .error _ => ∅
+  writes f := match contractFor ctx.toContext f s ctx.agent lib with | .ok k => k.writes f.memory | .error _ => ∅
 
 private theorem contractFor_congr (ctx : Worker) (f : Frame) (σ : DistState) (s : Statement) :
     contractFor ctx.toContext { f with memory := σ } s ctx.agent = contractFor ctx.toContext f s ctx.agent := rfl
@@ -1119,27 +1120,30 @@ private theorem execStmt_branch (ctx : Context) (f : Frame) (cond : Value)
 
 mutual
 /-- UNSIGNED (#2596). The executor's statement with its footprints (`execStmt`). -/
-noncomputable def stmtFx (ctx : Worker) : Statement → Fx
-  | .assign (.variable n) (.call callee args) =>
+noncomputable def stmtFx (ctx : Worker) :
+    Statement → (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Fx
+  | .assign (.variable n) (.call callee args), _ =>
     match ctx.allocs.find? (·.name == n) with
     | some a => allocFx ctx a
     | none => stepFx (.assign (.variable n) (.call callee args))
-  | .invoke n args => invokeFx ctx (.invoke n args)
-  | .loop bs iter args code =>
+  | .invoke n args, lib => invokeFx ctx (.invoke n args) lib
+  | .loop bs iter args code, lib =>
     match (Statement.loop bs iter args code).loopForm with
     | .ok l => Fx.cond (loopPlan · l) (planReads · l) fun plan =>
-        Fx.iter (fun b => Fx.scope b (stmtsFx ctx code)) plan
+        Fx.iter (fun b => Fx.scope b (stmtsFx ctx code lib)) plan
     | .error e => Fx.fail e
-  | .branch cond yes no => Fx.cond (eval · cond) (evalReads · cond) fun
-      | .boolean b => if b then stmtsFx ctx yes else stmtsFx ctx no
+  | .branch cond yes no, lib => Fx.cond (eval · cond) (evalReads · cond) fun
+      | .boolean b => if b then stmtsFx ctx yes lib else stmtsFx ctx no lib
       | _ => Fx.fail "expected a boolean condition"
-  | .whileLoop cond code => counterFx cond code (stmtsFx ctx code)
-  | s => stepFx s
+  | .whileLoop cond code, lib => counterFx cond code (stmtsFx ctx code lib)
+  | s, _ => stepFx s
 
-/-- UNSIGNED (#2596). A statement list with its footprints (`execStmts`). -/
-noncomputable def stmtsFx (ctx : Worker) : List Statement → Fx
-  | [] => Fx.ok
-  | s :: ss => Fx.seq (stmtFx ctx s) (stmtsFx ctx ss)
+/-- UNSIGNED (#2596). A statement list with its footprints (`execStmts`). The library defaults to
+`libraryAt` (F10b, #2804). -/
+noncomputable def stmtsFx (ctx : Worker) :
+    List Statement → (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Fx
+  | [], _ => Fx.ok
+  | s :: ss, lib => Fx.seq (stmtFx ctx s lib) (stmtsFx ctx ss lib)
 end
 
 

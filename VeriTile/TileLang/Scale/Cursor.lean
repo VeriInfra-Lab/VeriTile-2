@@ -112,10 +112,12 @@ def localPrefix (p : Cursor) : Except String (List Statement) :=
     .error "nested communication site inside local control flow"
   else .ok p.code
 
-noncomputable def effect (ctx : Worker) (p : Cursor) : Fx :=
+/-- The library defaults to the executor's `libraryAt` (F10b, #2804). -/
+noncomputable def effect (ctx : Worker) (p : Cursor)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
   match p.localPrefix with
   | .error reason => Fx.fail reason
-  | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code)
+  | .ok code => Fx.seq (LocalWord.writeback ctx p.pending) (stmtsFx ctx code lib)
 
 theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
     (p.effect ctx).Sound ctx := by
@@ -124,8 +126,9 @@ theorem effect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx) :
   · exact Fx.fail_sound _ _
   · exact Fx.seq_sound (LocalWord.writeback_sound _ _) (stmtsFx_sound ctx (contractsSound ctx) ha _)
 
-noncomputable def segment (ctx : Worker) (p : Cursor) : Segment :=
-  (p.effect ctx).segment ctx (p.frame (.single default))
+noncomputable def segment (ctx : Worker) (p : Cursor)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Segment :=
+  (p.effect ctx lib).segment ctx (p.frame (.single default))
 
 theorem segment_sound {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
     (hs : Expr.Scoped ctx.agent p.names) : (p.segment ctx).FootprintSound :=
@@ -133,8 +136,9 @@ theorem segment_sound {ctx : Worker} {p : Cursor} (ha : AllocsScoped ctx)
 
 /-- Recover the full post-segment frame from the *pre*-segment state. A
 failure is distinct from reaching the end of a successful source stream. -/
-noncomputable def after (ctx : Worker) (p : Cursor) (σ : DistState) : Except String Expr.Frame :=
-  (p.effect ctx).run (p.frame σ)
+noncomputable def after (ctx : Worker) (p : Cursor) (σ : DistState)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Except String Expr.Frame :=
+  (p.effect ctx lib).run (p.frame σ)
 
 theorem after_memory (ctx : Worker) (p : Cursor) (σ : DistState) :
     (p.segment ctx).run σ = (p.after ctx σ).toOption.map (·.memory) := rfl
@@ -348,8 +352,9 @@ noncomputable def cutAfter (ctx : Worker) (p : Cursor)
 /-- A refused site must also fail its segment. Otherwise an unrepresentable
 next event could be mistaken for successful termination. -/
 noncomputable def checkedEffect (ctx : Worker) (p : Cursor)
-    (layout : Addr → Option Frontend.SignalRegion.Reading) : Fx :=
-  Fx.seq (p.effect ctx) (Fx.cond (p.cutAfter ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Fx :=
+  Fx.seq (p.effect ctx lib) (Fx.cond (p.cutAfter ctx layout) (fun _ => ∅) (fun _ => Fx.ok))
 
 theorem checkedEffect_sound {ctx : Worker} (p : Cursor) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
@@ -366,14 +371,15 @@ theorem checked_run (ctx : Worker) (p : Cursor)
 
 /-- A rejected continuation stays blocked. In particular, the default
 `.finish` below cannot advance the PC if resolving the site failed. -/
-noncomputable def program (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+noncomputable def program (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
     AgentProgram (Except String Cursor) where
   segment
     | .error _ => ⟨ctx.agent, fun _ => none, fun _ => ∅, fun _ => ∅⟩
-    | .ok p => (p.checkedEffect ctx layout).segment ctx (p.frame (.single default))
+    | .ok p => (p.checkedEffect ctx layout lib).segment ctx (p.frame (.single default))
   next pc σ :=
     (do let p ← pc
-        let f ← p.after ctx σ
+        let f ← p.after ctx σ lib
         p.cutAfter ctx layout f).toOption.getD .finish
 
 theorem program_sound {ctx : Worker} (ha : AllocsScoped ctx)
