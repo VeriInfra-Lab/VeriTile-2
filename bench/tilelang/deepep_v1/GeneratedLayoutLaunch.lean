@@ -75,6 +75,13 @@ program ("allocation outside a serial or launch scope"), and with F14–F14c it 
 `Fx.bounded_seq`, `Fx.bounded_iter`, `Fx.bounded_scope`) is the footprint-bound calculus the
 segment proofs will use once `genBody` is the lowered body; it does not mention `OccSim`.
 
+**Review follow-ups (§14).** `OccSim` gains `seen`: relaxation 2 holds only before the clear
+barrier, and relaxation 3 requires the hand store to store 0. The named sets and map are
+`k22RankCleared` (in shared space, `k22RankCleared_shared`), `k22Extra` and the global `k22φ`
+(`k22φ_space_region`, `k22φ_shRank`, `k22φ_tok`, one-to-one per family: `k22φ_shRank_inj`,
+`k22φ_tok_inj`). `genK22_rankClear_cover` is the K22 instance of clear coverage with its zero.
+`occSim_segment_access` is the one-way replacement for D4's `occSim_access_nonInput`.
+
 **Not covered:** the `OccSim`/`CurSim` preservation of any segment (blocked as above); the frame
 at the segment start; `sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the
 candidate; `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the
@@ -441,24 +448,30 @@ every hand load address is read under `φ`, and every other generated access is 
 generated barrier event stands for one hand barrier event, or for none when it is a clear
 barrier (`k / 2 < off`).
 
-Revised in the second K22 round (unsigned helper statement): a generated read may also be the
-image of a hand **store** of the block, since the increments `DL:101`/`DL:143` read the cell
-they write and the hand model has one store per cell (idealization (a)); and a segment with no
-hand counterpart (`ys = []`) may write the clear class `cleared`, the cross-row cells of the rank
-clear `DL:120`, which the clear barrier orders and no hand event mirrors. Without the first,
-the own-row reads would have to sit in `extra`, which is meant for cells no other thread
-writes; without the second, the rank clear has no place. Third, a hand store of the block may
-have its image in `cleared` instead of the write set: `DL:143` runs only under the `DL:141`
-guard (`genK22C_dl140_shape`), so a thread none of whose tokens selects column `col` never
-writes `[tx, col]` in the rank segment, while the hand thread stores the count 0 there
-(`rankShStore`); the generated cell holds the 0 of another thread's clear. -/
-def OccSim (φ : Addr → Addr) (extra cleared : Set Addr) (c : Cta) (j off : Nat) :
+Revised in the second K22 round (unsigned helper statement, accepted by the review on #2833 with
+follow-ups, which the third round adopts). `seen` is the number of barrier events the thread
+issued before the occurrence. Three relaxations against the lockstep form:
+1. a generated read may also be the image of a hand **store** of the block, since the increments
+   `DL:101`/`DL:143` read the cell they write and the hand model has one store per cell
+   (idealization (a));
+2. a segment with no hand counterpart (`ys = []`) **before the clear barrier** (`seen < 2 * off`)
+   may write the clear class `cleared` (pinned to `k22RankCleared`, §14): the rank clear `DL:120`,
+   which the clear barrier orders and no hand event mirrors;
+3. a hand store of the block may have its image in `cleared` instead of the write set, **provided
+   the hand store stores 0** (an obligation here, not prose). `DL:143` runs only under the
+   `DL:141` guard (`genK22C_dl140_shape`), so a thread none of whose tokens selects column `col`
+   never writes `[tx, col]` in the rank segment, while the hand thread stores the count 0 there
+   (`rankShStore`). The generated cell then holds the 0 of the `DL:120` share of thread
+   `(2 * tx + col / 4) % 256` (`genK22_rankClear_cover`), possibly the thread itself. -/
+def OccSim (φ : Addr → Addr) (extra cleared : Set Addr) (c : Cta) (j off seen : Nat) :
     Occurrence → List Occurrence → Prop
   | .segment a R W, ys =>
       (∀ y ∈ ys, ∃ e, y = .issued (simAgent a) e ∧ e.actor = simAgent a) ∧
-      (∀ q, (∃ y ∈ ys, y.access q .store .plain) → φ q ∈ W ∨ φ q ∈ cleared) ∧
+      (∀ q, (∃ y ∈ ys, y.access q .store .plain) → φ q ∈ W ∨
+        (φ q ∈ cleared ∧ ∀ e, .issued (simAgent a) e ∈ ys → e.event = .access .store q .plain →
+          e.data = .store (.of .nat 0))) ∧
       (∀ q, (∃ y ∈ ys, y.access q .load .plain) → φ q ∈ R) ∧
-      (∀ p ∈ W, p ∈ extra ∨ (ys = [] ∧ p ∈ cleared) ∨
+      (∀ p ∈ W, p ∈ extra ∨ (ys = [] ∧ seen < 2 * off ∧ p ∈ cleared) ∨
         ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .store .plain) ∧
       (∀ p ∈ R, p ∈ extra ∨
         ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .load .plain ∨ y.access q .store .plain)
@@ -1091,5 +1104,127 @@ theorem Fx.bounded_scope {P Q : Expr.Frame → Prop} {W R : Set Addr}
   obtain ⟨after, -, hg⟩ := Expr.bind_ok hg
   cases hg
   exact hP f _ hf
+
+
+/-! ## 14. The named sets and map of the simulation (review follow-ups on #2833)
+
+`OccSim` takes `φ`, `extra` and `cleared` as parameters; free, they make it uninformative
+(`cleared = Set.univ` empties store coverage). The simulation theorem uses these named ones:
+`k22RankCleared` (every cell of each rank CTA's `[256, 8]` buffer, all in shared space),
+`k22Extra` (thread-local cells, the expert scratch of the rank CTAs and the read-only `topk_idx`)
+and the one global map `k22φ` (`Nat.pair` to row-major by buffer, the identity elsewhere),
+which keeps space and buffer name and is one-to-one on each mapped family. -/
+
+/-- UNSIGNED. The `DL:120` clear class: every cell of each rank CTA's `[256, 8]` buffer. -/
+def k22RankCleared (L : LayoutParams) (rank : Rank) : Set Addr :=
+  {p | ∃ bx t col, L.smBegin ≤ bx ∧ bx < L.numSMs ∧ t < 256 ∧ col < 8 ∧
+    p = φSh 8 (Layout.shRankAddr rank bx t col)}
+
+/-- The clear class lies in shared space, so no global hand store (`isTokenInRankAddr`,
+`numTokensPer*Addr`) can leave store coverage through relaxation 3. -/
+theorem k22RankCleared_shared (L : LayoutParams) (rank : Rank) :
+    k22RankCleared L rank ⊆ {p | ∃ c, p.space = .shared c} := by
+  rintro p ⟨bx, t, col, -, -, -, -, rfl⟩
+  exact ⟨Layout.layoutCta rank bx, by rw [φSh_rank]⟩
+
+/-- UNSIGNED. The generated accesses with no hand counterpart: thread-local cells, the expert
+scratch `tokens_per_expert_per_thread` of the rank CTAs, and the read-only input `topk_idx`. -/
+def k22Extra (L : LayoutParams) (rank : Rank) : Set Addr :=
+  {p | (∃ c t, p.space = .local c t) ∨
+    (∃ bx, L.smBegin ≤ bx ∧ p.space = .shared (Layout.layoutCta rank bx) ∧
+      p.region = "tokens_per_expert_per_thread") ∨
+    (p.space = .global rank ∧ p.region = "topk_idx")}
+
+/-- The row width of the buffers whose hand index is a `Nat.pair`. -/
+def k22Width (L : LayoutParams) (q : Addr) : Option Nat :=
+  if q.region = "tokens_per_rank_per_thread" then some 8
+  else if q.region = "tokens_per_expert_per_thread" then some 4
+  else if q.region = "is_token_in_rank" then some L.numRanks
+  else none
+
+/-- UNSIGNED. The one global address map: `Nat.pair a b` to row-major `a * w + b` on the paired
+buffers, the identity elsewhere. -/
+def k22φ (L : LayoutParams) (q : Addr) : Addr :=
+  match k22Width L q with
+  | some w => { q with offset := (Nat.unpair q.offset).1 * w + (Nat.unpair q.offset).2 }
+  | none => q
+
+theorem k22φ_space_region (L : LayoutParams) (q : Addr) :
+    (k22φ L q).space = q.space ∧ (k22φ L q).region = q.region := by
+  unfold k22φ; split <;> exact ⟨rfl, rfl⟩
+
+theorem k22φ_shRank (L : LayoutParams) (rank : Rank) (bx t col : Nat) :
+    k22φ L (Layout.shRankAddr rank bx t col) = φSh 8 (Layout.shRankAddr rank bx t col) := by
+  simp [k22φ, k22Width, φSh, Layout.shRankAddr]
+
+theorem k22φ_tok (L : LayoutParams) (rank : Rank) (t j : Nat) :
+    k22φ L (Layout.isTokenInRankAddr rank t j) =
+      ⟨.global rank, "is_token_in_rank", t * L.numRanks + j⟩ := by
+  simp [k22φ, k22Width, Layout.isTokenInRankAddr]
+
+theorem k22φ_shRank_inj {L : LayoutParams} {rank : Rank} {bx t col bx' t' col' : Nat}
+    (hc : col < 8) (hc' : col' < 8)
+    (h : k22φ L (Layout.shRankAddr rank bx t col) = k22φ L (Layout.shRankAddr rank bx' t' col')) :
+    bx = bx' ∧ t = t' ∧ col = col' := by
+  rw [k22φ_shRank, k22φ_shRank, φSh_rank, φSh_rank] at h
+  simp only [Addr.mk.injEq, Space.shared.injEq, Layout.layoutCta, Cta.mk.injEq,
+    List.cons.injEq, and_true, true_and] at h
+  omega
+
+theorem k22φ_tok_inj {L : LayoutParams} {rank : Rank} {t j t' j' : Nat} (hj : j < L.numRanks)
+    (hj' : j' < L.numRanks)
+    (h : k22φ L (Layout.isTokenInRankAddr rank t j) = k22φ L (Layout.isTokenInRankAddr rank t' j')) :
+    t = t' ∧ j = j' := by
+  rw [k22φ_tok, k22φ_tok] at h
+  simp only [Addr.mk.injEq, true_and] at h
+  have hR : 0 < L.numRanks := by omega
+  have hm := congrArg (· % L.numRanks) h
+  have hd := congrArg (· / L.numRanks) h
+  simp only [Nat.mul_add_mod_of_lt hj, Nat.mul_add_mod_of_lt hj'] at hm
+  simp only [show t * L.numRanks + j = j + t * L.numRanks by omega,
+    show t' * L.numRanks + j' = j' + t' * L.numRanks by omega, Nat.add_mul_div_right _ _ hR,
+    Nat.div_eq_of_lt hj, Nat.div_eq_of_lt hj', Nat.zero_add] at hd
+  exact ⟨hd, hm⟩
+
+/-- **The K22 instance of clear coverage** (relaxation 3's zero). In a `[256, 8]` view of the rank
+buffer, the `DL:120` shares of the threads `[0, 256)` at width 4 cover cell `[a, b]`: it is in the
+share of thread `(2 * a + b / 4) % 256` (row `a` is cleared by threads `2a mod 256` and
+`(2a + 1) mod 256`, for `a < 128` possibly the row's own thread), and the value that share writes
+is the `int32` zero. -/
+theorem genK22_rankClear_cover (r : Expr.Region) (hext : r.extents = [256, 8]) {a b : Nat}
+    (ha : a < 256) (hb : b < 8) :
+    r.addrAt [a, b] ∈ Ops.fillShare r 0 256 4 ((2 * a + b / 4) % 256) ∧
+      (r.dtype = .int →
+        VeriTile.Triton.MemCell.of r.dtype (VeriTile.Triton.BlockState.defaultCarrier r.dtype) =
+          VeriTile.Triton.MemCell.of .int 0) := by
+  refine ⟨Ops.mem_fillShare.2 ⟨[a, b], ?_, ?_, rfl⟩, fun hd => by rw [hd]; rfl⟩
+  · rw [hext, Expr.mem_indices]; simp [Expr.inBounds, ha, hb]
+  · rw [hext, show (8 : Nat) = 2 * 4 from rfl, Ops.fillOwner_twoVectors 256 4 a b (by decide)]
+    simp
+
+/-- **One-way access correspondence** (the K22 replacement for D4's iff-shaped
+`occSim_access_nonInput`, whose occurrence map is one-to-one). A plain access of a generated
+segment is in `extra`, or a store into `cleared` by a segment with no hand events before the
+clear barrier, or the image of a plain hand access of the block of at least the same write
+strength. -/
+theorem occSim_segment_access {φ : Addr → Addr} {extra cleared : Set Addr} {c : Cta}
+    {j off seen : Nat} {a : Agent} {R W : Set Addr} {ys : List Occurrence} {p : Addr}
+    {k : AccessKind} (h : OccSim φ extra cleared c j off seen (.segment a R W) ys)
+    (hx : (Occurrence.segment a R W).access p k .plain) :
+    p ∈ extra ∨ (k = .store ∧ ys = [] ∧ seen < 2 * off ∧ p ∈ cleared) ∨
+      ∃ q, p = φ q ∧ ∃ y ∈ ys, ∃ k', y.access q k' .plain ∧ (k = .store → k' = .store) := by
+  obtain ⟨-, -, -, hW, hR⟩ := h
+  cases k with
+  | load =>
+    rcases hR p hx with hp | ⟨q, rfl, y, hy, hq | hq⟩
+    · exact .inl hp
+    · exact .inr (.inr ⟨q, rfl, y, hy, .load, hq, fun h => nomatch h⟩)
+    · exact .inr (.inr ⟨q, rfl, y, hy, .store, hq, fun _ => rfl⟩)
+  | store =>
+    rcases hW p hx with hp | ⟨h1, h2, h3⟩ | ⟨q, rfl, y, hy, hq⟩
+    · exact .inl hp
+    · exact .inr (.inl ⟨rfl, h1, h2, h3⟩)
+    · exact .inr (.inr ⟨q, rfl, y, hy, .store, hq, fun _ => rfl⟩)
+  | update => exact absurd hx (by simp [Occurrence.access])
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
