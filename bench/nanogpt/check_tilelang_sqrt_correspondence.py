@@ -19,6 +19,10 @@ from scripts import transcribe_tilelang_roots as quotes
 # family -> (Lean definition, Python function) pairs
 PAIRS = {
     "adamw": [("adamwKernel", "adamw_step"), ("coupledL2Kernel", "adamw_coupled_l2_step")],
+    "gelu": [("backwardKernel", "gelu_backward")],
+    "grad_clip": [("coefficientKernel", "coefficient")],
+    "layernorm": [("forwardBiasTemplate", "layernorm_forward_bias"),
+                  ("forwardNoBiasTemplate", "layernorm_forward_nobias")],
 }
 QUOTE = re.compile(r"\bdef\s+(\w+)\s*:\s*Program\s*:=\s*(tilelang \{.*?^\})", re.M | re.S)
 
@@ -39,7 +43,9 @@ def check(family, py_text=None, lean_text=None):
     for lean_name, py_name in PAIRS[family]:
         if lean_name not in lean:
             raise ValueError(f"{family}: no quotation {lean_name}")
-        body = ast.parse(quotes.as_python(lean[lean_name])).body
+        # `as_python` reads a decorator and its `def` on one line; the LayerNorm quotations split them.
+        quote = re.sub(r"^(\s*@.*)\n\s*(def )", r"\1 \2", lean[lean_name], flags=re.M)
+        body = ast.parse(quotes.as_python(quote)).body
         if len(body) != 1 or ast.dump(body[0], include_attributes=False) != py[py_name]:
             raise ValueError(f"{family}: AST mismatch for {py_name} vs {lean_name}")
 
