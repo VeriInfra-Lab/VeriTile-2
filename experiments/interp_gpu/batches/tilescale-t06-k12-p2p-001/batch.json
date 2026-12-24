@@ -1,0 +1,225 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t06-k12-p2p-001",
+  "mode": "dist",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #2587, owner list 79 item 3c: protocol-1 distributed batch for the project-written bench/tilelang/tutorials/T06/k12_inter_node_p2p.py (K12, no counterpart in TileScale 71e71457 / 9ba8a605) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).",
+    "Exclusive pair: no (no timing measurements, under 1 MiB per GPU).",
+    "No proof covers this source yet; the proof waits for the #2597 approach. The batch is evidence for the source only.",
+    "Logical nodes only: LOCAL_WORLD_SIZE=1 makes the two ranks of one machine two nodes; T.put_block is a plain NVLink peer copy, not an NVSHMEM inter-node put, so the batch says nothing about inter-node transport.",
+    "Rule 10.6 note: Triton-distributed K12 is a stage inside the T06 pipeline (tutorials-repaired-001 records only the final reduce-scatter output), so there is no standalone Triton-distributed K12 output to compare; the judge uses the pure-Python reference reference_inter_node_p2p of the source.",
+    "Control k12_p2p/negative_offset_self runs the UNMODIFIED kernel with launch parameter OFFSET=1 (a launch-parameter change): with two nodes, remote_node_id equals node_id, each rank puts into its own output and the peer slice keeps 992.0; predicted deterministic expected_mismatch on 5/5 repeats.",
+    "Pre-run predictions: logical_nodes and logical_nodes_wide -> pass bit for bit (5/5); negative_offset_self -> expected_mismatch (5/5; flaky rejected)."
+  ],
+  "tests": [
+    {
+      "id": "k12_p2p/logical_nodes",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k12-p2p-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k12_p2p",
+        "variant": "control",
+        "local_world_size": 1,
+        "nnodes": 2,
+        "M_per_rank": 128,
+        "N": 64,
+        "offset": 0,
+        "spec_offset": 0,
+        "threads": 128,
+        "output_init": 992.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "53ceb0a738aab11de2fe06743925bf7da95e03a2c101232fd157a31e0b954555",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6121,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "ecfef09356cdfe42e6f290e6405df4e1ed9f3466eff1c48d599a48ca020737d1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k12_p2p/logical_nodes_wide",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k12-p2p-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k12_p2p",
+        "variant": "control",
+        "local_world_size": 1,
+        "nnodes": 2,
+        "M_per_rank": 32,
+        "N": 1024,
+        "offset": 0,
+        "spec_offset": 0,
+        "threads": 128,
+        "output_init": 992.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "53ceb0a738aab11de2fe06743925bf7da95e03a2c101232fd157a31e0b954555",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            64,
+            1024
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6122,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "a0d0019380128a911603d8170d1d90abf589c1ddd1b78a7fd174668722e9d2fc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            1024
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k12_p2p/negative_offset_self",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k12-p2p-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k12_p2p",
+        "variant": "offset_self",
+        "local_world_size": 1,
+        "nnodes": 2,
+        "M_per_rank": 128,
+        "N": 64,
+        "offset": 1,
+        "spec_offset": 0,
+        "threads": 128,
+        "output_init": 992.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "53ceb0a738aab11de2fe06743925bf7da95e03a2c101232fd157a31e0b954555",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            256,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6121,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "ecfef09356cdfe42e6f290e6405df4e1ed9f3466eff1c48d599a48ca020737d1"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}
