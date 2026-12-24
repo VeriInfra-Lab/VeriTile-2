@@ -1308,8 +1308,8 @@ noncomputable def _root_.VeriTile.Dist.Segment.ofTileStmts (ctx : Worker) (f : F
 /-- The CTA path still runs the ordinary executor. -/
 theorem ofTileStmts_cta_run (ctx : Context) (f : Frame) (code : List Statement) (σ : DistState) :
     (Segment.ofTileStmts ctx f code).run σ =
-      (execStmts ctx {f with memory := σ} code).toOption.map (·.memory) := by
-  simp only [Segment.ofTileStmts, Fx.segment, stmtsFx_run]
+      (execStmts ctx {f with memory := σ} code).toOption.map (·.memory) :=
+  congrArg (fun r => r.toOption.map (·.memory)) (stmtsFx_run ctx code _)
 
 theorem _root_.VeriTile.Dist.Segment.ofTileStmts_footprintSound (ctx : Worker) (f : Frame)
     (code : List Statement) (hk : ContractsSound ctx) (ha : AllocsScoped ctx)
