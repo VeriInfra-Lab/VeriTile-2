@@ -38,13 +38,21 @@ KERNEL_SPECS = [
     ("fused_layernorm", "fusedLayerNormKernel"),
     ("layernorm_no_beta", "layerNormNoBetaKernel"),
 ]
+# #2782: the `T.rsqrt` quotations correspond to the kernels GPU batch
+# `tilelang-l71-fused-layernorm-002` ran; pinned TileLang rejects the `** 0.5` of `kernels.py`.
+RSQRT_PY_PATH = ROOT / "experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py"
+RSQRT_SPECS = [
+    ("two_pass_layernorm", "twoPassLayerNormRsqrtKernel"),
+    ("fused_layernorm", "fusedLayerNormRsqrtKernel"),
+    ("layernorm_no_beta", "layerNormNoBetaRsqrtKernel"),
+]
 
 
 def _normalize_ast(node: ast.AST) -> str:
     return ast.dump(node, annotate_fields=True, include_attributes=False)
 
 
-def extract_python_kernels(py_text: str) -> dict[str, ast.FunctionDef]:
+def extract_python_kernels(py_text: str, specs=KERNEL_SPECS) -> dict[str, ast.FunctionDef]:
     tree = ast.parse(py_text, filename="kernels.py")
     found: dict[str, ast.FunctionDef] = {}
     for node in tree.body:
@@ -63,7 +71,7 @@ def extract_python_kernels(py_text: str) -> dict[str, ast.FunctionDef]:
             if pass_cfg != "{tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}":
                 raise ValueError(f"{node.name}: unexpected pass_configs {pass_cfg!r}")
             found[node.name] = node
-    expected = [name for name, _ in KERNEL_SPECS]
+    expected = [name for name, _ in specs]
     if list(found.keys()) != expected:
         raise ValueError(f"expected @tilelang.jit kernels {expected}, found {list(found.keys())}")
     return found
@@ -100,9 +108,9 @@ def _lean_quotation_to_python(block: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def extract_lean_quotations(lean_text: str) -> dict[str, ast.FunctionDef]:
+def extract_lean_quotations(lean_text: str, specs=KERNEL_SPECS) -> dict[str, ast.FunctionDef]:
     found: dict[str, ast.FunctionDef] = {}
-    for py_name, lean_def in KERNEL_SPECS:
+    for py_name, lean_def in specs:
         pat = rf"def\s+{re.escape(lean_def)}\s*:\s*Program\s*:=\s*tilelang\s*\{{(.*?)\n\}}"
         m = re.search(pat, lean_text, re.DOTALL)
         if not m:
@@ -118,10 +126,10 @@ def extract_lean_quotations(lean_text: str) -> dict[str, ast.FunctionDef]:
     return found
 
 
-def check_correspondence(py_text: str, lean_text: str) -> None:
-    py_fns = extract_python_kernels(py_text)
-    lean_fns = extract_lean_quotations(lean_text)
-    for py_name, lean_def in KERNEL_SPECS:
+def check_correspondence(py_text: str, lean_text: str, specs=KERNEL_SPECS) -> None:
+    py_fns = extract_python_kernels(py_text, specs)
+    lean_fns = extract_lean_quotations(lean_text, specs)
+    for py_name, lean_def in specs:
         if _normalize_ast(py_fns[py_name]) != _normalize_ast(lean_fns[py_name]):
             raise ValueError(
                 f"AST correspondence mismatch for {py_name} ({lean_def}):\n"
@@ -130,10 +138,10 @@ def check_correspondence(py_text: str, lean_text: str) -> None:
             )
 
 
-def render_typed_programs_from_lean() -> dict[str, str]:
+def render_typed_programs_from_lean(specs=KERNEL_SPECS) -> dict[str, str]:
     lean_defs = ", ".join(
         f'("{py_name}", VeriTile.Bench.TileLang.Examples.FusedLayerNorm.{lean_def})'
-        for py_name, lean_def in KERNEL_SPECS
+        for py_name, lean_def in specs
     )
     driver = f"""import bench.tilelang.examples.fused_layernorm.Kernels
 import Lean.Data.Json
@@ -256,10 +264,10 @@ def main : IO Unit := do
         return json.loads(res.stdout)
 
 
-def check_typed_correspondence(py_text: str) -> None:
-    py_fns = extract_python_kernels(py_text)
-    rendered = render_typed_programs_from_lean()
-    for py_name, lean_def in KERNEL_SPECS:
+def check_typed_correspondence(py_text: str, specs=KERNEL_SPECS) -> None:
+    py_fns = extract_python_kernels(py_text, specs)
+    rendered = render_typed_programs_from_lean(specs)
+    for py_name, lean_def in specs:
         mod = ast.parse(rendered[py_name], filename=f"typed:{lean_def}")
         if len(mod.body) != 1 or not isinstance(mod.body[0], ast.FunctionDef):
             raise ValueError(f"typed {lean_def}: expected single FunctionDef")
@@ -278,6 +286,23 @@ class FusedLayerNormCorrespondenceTests(unittest.TestCase):
 
     def test_exact_correspondence(self) -> None:
         check_correspondence(self.py_text, self.lean_text)
+        check_correspondence(RSQRT_PY_PATH.read_text(), self.lean_text, RSQRT_SPECS)
+
+    def test_rsqrt_rejects_mutations(self) -> None:
+        rsqrt_text = RSQRT_PY_PATH.read_text()
+        for side, old, new in [
+            ("python", "        rstd = T.rsqrt(var + Eps[0])", "        rstd = 1.0 / ((var + Eps[0]) ** 0.5)"),
+            ("lean", "rstd = T.rsqrt(var + Eps[0]);", "rstd = T.rsqrt(var);"),
+        ]:
+            with self.subTest(side=side):
+                src = rsqrt_text if side == "python" else self.lean_text
+                self.assertIn(old, src)
+                mutated = src.replace(old, new, 1)
+                with self.assertRaisesRegex(ValueError, "two_pass_layernorm"):
+                    if side == "python":
+                        check_correspondence(mutated, self.lean_text, RSQRT_SPECS)
+                    else:
+                        check_correspondence(rsqrt_text, mutated, RSQRT_SPECS)
 
     def test_rejects_mutations(self) -> None:
         mutations = [
@@ -319,15 +344,17 @@ def main() -> int:
     py_text = PY_PATH.read_text()
     lean_text = LEAN_PATH.read_text()
     check_correspondence(py_text, lean_text)
+    check_correspondence(RSQRT_PY_PATH.read_text(), lean_text, RSQRT_SPECS)
     if args.typed:
         check_typed_correspondence(py_text)
+        check_typed_correspondence(RSQRT_PY_PATH.read_text(), RSQRT_SPECS)
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(FusedLayerNormCorrespondenceTests)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         if not result.wasSuccessful():
             return 1
     mode_desc = "AST + typed Lean round-trip" if args.typed else "AST"
-    print(f"OK: TileLang FusedLayerNorm ({len(KERNEL_SPECS)} kernels) {mode_desc} correspondence verified.")
+    print(f"OK: TileLang FusedLayerNorm ({len(KERNEL_SPECS)} + {len(RSQRT_SPECS)} T.rsqrt kernels) {mode_desc} correspondence verified.")
     return 0
 
 
