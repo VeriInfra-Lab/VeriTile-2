@@ -351,14 +351,14 @@ def ldNext (q : Cursor) (v : Value) : Cursor :=
 open private scaleArg? ncDefaultsOK from VeriTile.TileLang.DSL.Accepted in
 open private integer from VeriTile.TileLang.DSL.Expr in
 /-- **Patched 220.** The `T.ld` cut of thread `tx < N` is one load of its own rank's
-`barrier_signal[tx]`, under either memory-order pin. -/
+`barrier_signal[tx]`, a system-scope acquire under either memory-order pin. -/
 theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
     {N r tx : Nat} (htx : tx < N)
     (hv : q.names.lookup `barrier_signal = some (.region (barrierView N r)))
     (h1 : q.names.lookup `tx = some (.integer tx))
     (h3 : q.names.lookup `barrier_acq = some (.region (acqView r tx))) (ha : a = genAgent r tx) :
-    ∃ m k, q.resolveCut ld220 a layout =
-      .ok (.emitGroup ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m, .noValue⟩ [] k) ∧
+    ∃ k, q.resolveCut ld220 a layout = .ok (.emitGroup
+        ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire), .noValue⟩ [] k) ∧
       ∀ cell v, MemCut.loadValue cell = .ok v → k [some cell] = .ok (ldNext q v) := by
   rw [ld220, Cursor.resolveCut_ld]
   subst ha
@@ -368,7 +368,7 @@ theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.Signa
     hv, h1, h3, barrierView, acqView, genAgent, bind, Except.bind, pure, Except.pure]
   generalize MemCut.sourceOf q.names = src
   cases src <;> simp [Mem.lower, MemCut.args] <;>
-    exact ⟨_, _, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure]⟩
+    exact ⟨_, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure]⟩
 
 theorem resume_cut_ld (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (hterm : p.terminal = none) (hsig : p.signals = []) (f : Expr.Frame) :
@@ -400,14 +400,14 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
     (h1 : p.names.lookup `tx = some (.integer tx))
     (h2 : p.names.lookup `num_ranks = some (.integer N))
     (hv : p.names.lookup `barrier_signal = some (.region (barrierView N r))) (σ : DistState) :
-    ∃ m k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
+    ∃ k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
         (genLibP plan C N r tx)).next (.ok p) σ =
-      .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m, .noValue⟩
-        [] k ∧
+      .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
+        (.atomic .sys .acquire), .noValue⟩ [] k ∧
       ∀ cell v, MemCut.loadValue cell = .ok v →
         k [some cell] = .ok (ldNext (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) v) := by
   have hag := genWorkerP_agent C N r tx
-  obtain ⟨m, k, hcut, hkont⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) (genArgsP C N r tx).threadAgent
+  obtain ⟨k, hcut, hkont⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) (genArgsP C N r tx).threadAgent
     (genArgsP C N r tx).signalRegion htx
     (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne3, hv])
     (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne1, h1])
@@ -422,7 +422,7 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
     simp only [Walk.seq, Walk.cond, Walk.leaf, wb_none, acq_run, bind, Except.bind]
     rw [hc]
     simp [htx, Nested.check, resume_cut_ld _ _ p hterm hsig, hcut]
-  refine ⟨m, k, ?_, hkont⟩
+  refine ⟨k, ?_, hkont⟩
   show ((Nested.walk _ _ p _).run (p.frame σ) >>= fun fr =>
       (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
   rw [hrun]
@@ -509,10 +509,10 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
           .noValue⟩ [] k2 ∧
       ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ ∀ σ2,
-        (tx < N → ∃ m k, (Nested.program (genArgsP C N r tx).worker
+        (tx < N → ∃ k, (Nested.program (genArgsP C N r tx).worker
             (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)).next (.ok p4) σ2 =
-          .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m,
-            .noValue⟩ [] k ∧
+          .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
+            (.atomic .sys .acquire), .noValue⟩ [] k ∧
           ∀ cell v, MemCut.loadValue cell = .ok v →
             k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v)) ∧
         (N ≤ tx → ∃ k, (Nested.program (genArgsP C N r tx).worker
@@ -642,6 +642,27 @@ theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame
   rw [nested_next_eq_lib _ _ _ hnest]
   simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption, hag]
 
+/-! ## The acquire leg that stands for the hand model's acquire exit -/
+
+/-- The word that thread `r` of rank `t` releases at `DD:208` (DL-140, `r < N`) is
+`barrier_signal[t]` on rank `r`, the word that thread `t` of rank `r` loads at patched 220. -/
+theorem genK24P_word_addr (N r t : Nat) :
+    BlocksCut.wordOn (barrierView N t).base 1 t r = ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
+  simp [BlocksCut.wordOn, barrierView]
+
+/-- **The acquire leg (DL-140).** The `DD:208` word release of thread `r` on rank `t` and the
+patched-220 system-scope acquire load of thread `t` on rank `r` form a `SyncEdge` on
+`barrier_signal[t]` of rank `r`. The generated `DD:208` return itself is plain
+(`genK24_dd208_exit_eq_unrepaired`); this edge, then the patched-221 CTA barrier, is what the
+hand model's acquire exit (`repairedNotifyVariant`) stands for. -/
+theorem genK24P_word_edge (reach : ShmemReach) (N r t : Nat) :
+    SyncEdge reach ⟨.global r, ⟨"barrier_signal"⟩, t⟩
+      (genAgent t r, BlocksCut.wordRelease (barrierView N t).base 1 t r)
+      (genAgent r t, .access .load ⟨.global r, ⟨"barrier_signal"⟩, t⟩ (.atomic .sys .acquire)) := by
+  have h := Cursor.wordRelease_syncEdge reach (barrierView N t).base 1 t r (genAgent t r)
+    (genAgent r t)
+  rwa [genK24P_word_addr] at h
+
 /-! ## Cells each thread clears (DL-130) -/
 
 /-- The plan of the four control tensors: the 128 threads of the CTA from `0`, width `v`. -/
@@ -701,6 +722,51 @@ theorem genK24P_clearShare_cover (v C N r : Nat) (region : String) {p : Addr}
     ∃ tx < 128, p ∈ Ops.fillShare (ctrlView C N r region) 0 128 v tx := by
   obtain ⟨t, -, ht, hm⟩ := Ops.fillShare_cover v (by decide : 0 < 128) hp
   exact ⟨t, by simpa using ht, hm⟩
+
+/-! ## The store map onto the hand model's `zeroCtrl` stores -/
+
+/-- The control tensor of the hand model's slot `slot` (`ctrlAddr`). -/
+def slotRegion : Fin 4 → String
+  | ⟨0, _⟩ => "channel_start_offset"
+  | ⟨1, _⟩ => "channel_end_offset"
+  | ⟨2, _⟩ => "channel_head_idx"
+  | ⟨3, _⟩ => "channel_tail_idx"
+
+/-- Cell `[c, s]` of a control tensor is at offset `c * N + s`; at channel `0` it is the hand
+model's word `ctrlAddr s r slot`. -/
+theorem genK24P_ctrl_addrAt (C N r c s : Nat) (slot : Fin 4) :
+    (ctrlView C N r (slotRegion slot)).addrAt [c, s] = ⟨.global r, ⟨slotRegion slot⟩, c * N + s⟩ := by
+  simp [ctrlView, Expr.Region.addrAt, Expr.denseAxes, Expr.offsetOf]
+
+theorem genK24P_ctrl_addr (C N r s : Nat) (slot : Fin 4) :
+    (ctrlView C N r (slotRegion slot)).addrAt [0, s] = ctrlAddr s r slot := by
+  rw [genK24P_ctrl_addrAt]
+  fin_cases slot <;> simp [slotRegion, ctrlAddr, startOff, endOff, headAddr, tailAddr]
+
+/-- **The store map.** For `0 < C`, the hand model's store of `ctrlAddr s r slot` (the
+`zeroCtrl s slot` step of rank `r` in `k24Next`) is a cell that generated thread `(s / v) % 128`
+of rank `r` clears at `DD:203`–`DD:206` under the width-`v` plan (cell `[0, s]`). -/
+theorem genK24P_hand_store_owner {v C N r s : Nat} (hC : 0 < C) (hs : s < N) (slot : Fin 4) :
+    ctrlAddr s r slot ∈ Ops.fillShare (ctrlView C N r (slotRegion slot)) 0 128 v (s / v % 128) :=
+  (genK24P_mem_clearShare _).2 ⟨0, hC, s, hs, by simp, genK24P_ctrl_addr C N r s slot⟩
+
+/-- **The extra cells.** For `1 < C` the generated clears also zero cell `[1, 0]` of each control
+tensor, which is no hand control word: the hand model has one channel. So the hand frame theorem
+`repairedK24_frame` (every cell outside `IsChannelCtrlAddr` is unchanged) transfers only at
+`C = 1`; the `ImplementsAll` postconditions name no control-tensor cell outside channel `0`. -/
+theorem genK24P_extra_cell {C N r : Nat} (hC : 1 < C) (hN : 0 < N) (slot : Fin 4) :
+    (ctrlView C N r (slotRegion slot)).addrAt [1, 0] ∈ (ctrlView C N r (slotRegion slot)).cells ∧
+      ¬ IsChannelCtrlAddr N ((ctrlView C N r (slotRegion slot)).addrAt [1, 0]) := by
+  refine ⟨?_, ?_⟩
+  · have hext : (ctrlView C N r (slotRegion slot)).extents = [C, N] := by
+      simp [Expr.Region.extents, ctrlView, Expr.denseAxes]
+    rw [Expr.mem_cells]
+    simp only [Expr.Region.addrs, hext]
+    exact List.mem_map.2 ⟨[1, 0], mem_indices_two.2 ⟨1, 0, rfl, hC, hN⟩, rfl⟩
+  · rintro ⟨s, d, sl, h⟩
+    rw [genK24P_ctrl_addrAt] at h
+    have ho := congrArg Addr.offset h
+    fin_cases sl <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr] at ho <;> omega
 
 /-! ## The many-to-one SimRel: the arrival count -/
 
@@ -783,6 +849,12 @@ def genK24_quoted_not_drf : Prop :=
 #axiomsClean eval_literal
 #axiomsClean wb_run
 #axiomsClean genK24P_wb_sync
+#axiomsClean genK24P_word_addr
+#axiomsClean genK24P_word_edge
+#axiomsClean genK24P_ctrl_addrAt
+#axiomsClean genK24P_ctrl_addr
+#axiomsClean genK24P_hand_store_owner
+#axiomsClean genK24P_extra_cell
 #axiomsClean genK24P_clear_contract
 #axiomsClean genK24P_threadFillOk_iff
 #axiomsClean genK24P_mem_clearShare
@@ -801,5 +873,11 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms eval_literal
 #print axioms wb_run
 #print axioms genK24P_wb_sync
+#print axioms genK24P_word_addr
+#print axioms genK24P_word_edge
+#print axioms genK24P_ctrl_addrAt
+#print axioms genK24P_ctrl_addr
+#print axioms genK24P_hand_store_owner
+#print axioms genK24P_extra_cell
 
 end VeriTile.Bench.DeepEP.GeneratedK24Patched
