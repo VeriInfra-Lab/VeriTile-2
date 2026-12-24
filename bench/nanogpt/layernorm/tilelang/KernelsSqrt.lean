@@ -329,5 +329,20 @@ theorem forwardKernel_accepted (m n : Nat) (hasBias : Bool) :
      ⟨`Mean, [.static 2], .float32⟩, ⟨`Rstd, [.static 2], .float32⟩],
     [⟨`Y, [.static 2, .static 3], .float32⟩]⟩
 
+/-! ### The `**` refusal (#2782, DL-99): the original forward templates are refused, the
+restatements pass, before and after binding. -/
+
+theorem original_forwardBiasTemplate_powRefused :
+    VeriTile.Bench.NanoGPT.LayerNorm.Tile.forwardBiasTemplate.powRefusal? = some powRefusal := by
+  decide +kernel
+theorem original_forwardNoBiasTemplate_powRefused :
+    VeriTile.Bench.NanoGPT.LayerNorm.Tile.forwardNoBiasTemplate.powRefusal? = some powRefusal := by
+  decide +kernel
+theorem forwardBiasTemplate_powFree : forwardBiasTemplate.powRefusal? = none := by decide +kernel
+theorem forwardNoBiasTemplate_powFree : forwardNoBiasTemplate.powRefusal? = none := by
+  decide +kernel
+#guard (forwardBiasAt 2 3).map Program.powRefusal? == .ok none
+#guard (forwardNoBiasAt 2 3).map Program.powRefusal? == .ok none
+
 end VeriTile.Bench.NanoGPT.LayerNorm.Tile.Sqrt
 
