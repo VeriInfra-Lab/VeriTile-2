@@ -44,12 +44,26 @@ DL-130).
   binding `FactoryBinding` of the factory arguments `DL:1–8` to `LayoutParams` (the #2580
   admission entry; no claim about the factory, which `genK22_factory_refused` records).
 
-**Stated, not proved:** `simAgent` (with `simAgent_inj`), `EventSim`, `OccSim` and `CurSim`,
-the step-to-run simulation onto `k22Launch L rank {}` (plan §6); `GenK22Correct`, the
-judgments of `k22_correct` on `genLaunchC` under `DL85CompilerBarrier` and `RankClearBarrier`;
-`GenK22QuotedNotDRF`, a candidate (#1709 vocabulary) on the quoted body.
+- step 1 of the simulation, the rank segment (§12): `genK22C_rankSeg` and
+  `genK22C_rankSegment_walk` (after the clear barrier the walk runs `rankSeg`, `DL:122–145`, as
+  one `stmtsFx` segment with the per-thread library and stops at the DL-85 rank barrier, via
+  `walkS_plain`, `walkL_plain`, `walkL_append`); `genK22_tokenLoop_plan` (the symbolic run of
+  the `DL:127` header `T.serial(tx, num_tokens, threads)`: the plan visits `stridedTokens`, in
+  order, via `serialRangeAux_ints`) and `serialPlan_unit` (`DL:130`, `DL:140`);
+  `genK22C_rankSeg_stores`, `genK22_dl143_write`, `genK22_dl142_write` (the generated cells of
+  `DL:142–145` are the images of the hand cells under `φSh 8` and `φView`, via `select_two`,
+  `indexCell_two`), with `φSh_rank`, `φSh_rank_inj`, `φView_inj`.
 
-**Not covered:** the proofs of the simulation, of `GenK22Correct` and of the candidate;
+**Stated, not proved:** `simAgent` (with `simAgent_inj`), `EventSim`, `OccSim` (revised in the
+second round, see its docstring) and `CurSim`, the step-to-run simulation onto
+`k22Launch L rank {}` (plan §6); `GenK22Correct`, the judgments of `k22_correct` on
+`genLaunchC` under `DL85CompilerBarrier` and `RankClearBarrier`; `GenK22QuotedNotDRF`, a
+candidate (#1709 vocabulary) on the quoted body.
+
+**Not covered:** the `OccSim`/`CurSim` preservation of the rank segment itself, which still
+needs the frame at the segment start (the names and views the earlier statements bind) and the
+composition of the per-statement write sets through `Fx.iter`/`Fx.scope`; the other segments;
+`sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the candidate;
 `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the `footprints` field,
 at thread-scoped cursors (DL-135 (1)). -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
@@ -412,15 +426,25 @@ def EventSim (c : Cta) (j off : Nat) (hand gen : Event) : Prop :=
 hand occurrences of its thread: every hand store address is written by the segment under `φ`,
 every hand load address is read under `φ`, and every other generated access is in `extra`. A
 generated barrier event stands for one hand barrier event, or for none when it is a clear
-barrier (`k / 2 < off`). -/
-def OccSim (φ : Addr → Addr) (extra : Set Addr) (c : Cta) (j off : Nat) :
+barrier (`k / 2 < off`).
+
+Revised in the second K22 round (unsigned helper statement): a generated read may also be the
+image of a hand **store** of the block, since the increments `DL:101`/`DL:143` read the cell
+they write and the hand model has one store per cell (idealization (a)); and a segment with no
+hand counterpart (`ys = []`) may write the clear class `cleared`, the cross-row cells of the rank
+clear `DL:120`, which the clear barrier orders and no hand event mirrors. Without the first,
+the own-row reads would have to sit in `extra`, which is meant for cells no other thread
+writes; without the second, the rank clear has no place. -/
+def OccSim (φ : Addr → Addr) (extra cleared : Set Addr) (c : Cta) (j off : Nat) :
     Occurrence → List Occurrence → Prop
   | .segment a R W, ys =>
       (∀ y ∈ ys, ∃ e, y = .issued (simAgent a) e ∧ e.actor = simAgent a) ∧
       (∀ q, (∃ y ∈ ys, y.access q .store .plain) → φ q ∈ W) ∧
       (∀ q, (∃ y ∈ ys, y.access q .load .plain) → φ q ∈ R) ∧
-      (∀ p ∈ W, p ∈ extra ∨ ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .store .plain) ∧
-      (∀ p ∈ R, p ∈ extra ∨ ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .load .plain)
+      (∀ p ∈ W, p ∈ extra ∨ (ys = [] ∧ p ∈ cleared) ∨
+        ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .store .plain) ∧
+      (∀ p ∈ R, p ∈ extra ∨
+        ∃ q, p = φ q ∧ ∃ y ∈ ys, y.access q .load .plain ∨ y.access q .store .plain)
   | .issued a e, ys =>
       (ys = [] ∧ ∃ k, k / 2 < off ∧ e.event = SyncCut.half c 256 k) ∨
       ∃ e', ys = [.issued (simAgent a) e'] ∧ e'.actor = simAgent a ∧ EventSim c j off e'.event e.event
@@ -529,5 +553,331 @@ theorem factoryBinding_expertsPerRank {L : LayoutParams} {nt ne nr nk : Nat}
 theorem factoryBinding_of (L : LayoutParams) (h256 : L.threads = 256) (h4 : L.expertsPerSM = 4)
     (h8 : L.ranksPerSM = 8) : FactoryBinding L L.topK L.numExperts L.numRanks L.numTokens :=
   ⟨rfl, rfl, rfl, rfl, h256, h4, h8⟩
+
+/-! ## 12. Step 1 of the simulation: the rank segment (plan §6 step 1)
+
+The rank-CTA segment between the clear barrier (arm index 2) and the DL-85 rank barrier (arm
+index 8) is `rankSeg`, `DL:122–145`. `genK22C_rankSegment_walk` shows that the walk runs it as
+one segment, `stmtsFx` of `rankSeg` with the per-thread library, and stops at the DL-85 barrier.
+`genK22_tokenLoop_plan` is the symbolic run of its `T.serial(tx, num_tokens, threads)` header:
+the iterations the executor visits are the hand model's `stridedTokens`, in order;
+`serialPlan_unit` does the same for the unit-step headers `T.serial(num_topk)` (`DL:130`) and
+`T.serial(rank_begin_idx, rank_end_idx)` (`DL:140`). `φSh` is the shared-buffer part of the
+address map `φ` (plan §4 rows 1–2): `Nat.pair` to row-major, one-to-one on in-range columns. -/
+
+/-- A statement that neither is nor hides a site is walked as one segment step. -/
+theorem site_false_of_anyNested {p : Statement → Bool} {s : Statement}
+    (h : Macro.anyNested p s = Bool.false) : p s = Bool.false := by
+  cases s <;> simp_all [Macro.anyNested]
+
+theorem walkS_plain (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    {s : Statement} {after : List Statement} {K : Walk}
+    (h : Macro.anyNested (Cursor.site sig) s = Bool.false) :
+    Nested.walkS ctx sig chk s after K lib = Walk.seq (stmtFx ctx s lib) K := by
+  have hs := site_false_of_anyNested h
+  cases s <;> simp_all [Nested.walkS, Nested.plain, Macro.anyNested]
+
+/-- The walk of a site-free list is its `stmtsFx` run followed by the continuation. -/
+theorem walkL_plain (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ (ss after : List Statement) (K : Walk),
+      Macro.anyNestedList (Cursor.site sig) ss = Bool.false → ∀ f,
+      (Nested.walkL ctx sig chk ss after K lib).run f = (stmtsFx ctx ss lib).run f >>= K.run
+  | [], after, K, _, f => by
+    simp only [Nested.walkL, stmtsFx, Fx.ok]
+    rfl
+  | s :: ss, after, K, h, f => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h
+    rw [Nested.walkL, walkS_plain ctx sig chk lib h.1]
+    simp only [Walk.seq, stmtsFx, Fx.seq]
+    cases (stmtFx ctx s lib).run f with
+    | error e => rfl
+    | ok g => exact walkL_plain ctx sig chk lib ss after K h.2 g
+
+theorem walkL_append (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ (A B after : List Statement) (K : Walk),
+      Nested.walkL ctx sig chk (A ++ B) after K lib =
+        Nested.walkL ctx sig chk A (B ++ after) (Nested.walkL ctx sig chk B after K lib) lib
+  | [], B, after, K => by simp only [List.nil_append, Nested.walkL]
+  | s :: A, B, after, K => by
+    rw [List.cons_append, Nested.walkL, Nested.walkL, walkL_append ctx sig chk lib A B after K,
+      List.append_assoc]
+
+/-- `DL:122–145`: the statements of the `DL:118` arm between the clear barrier and the DL-85
+rank barrier (`expert_begin`, `expert_end` and the `DL:127` token loop). -/
+def rankSeg (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Statement :=
+  ((armOf (dl118C cfg clearCfg)).drop 3).take 5
+
+/-- The `DL:127` header `T.serial(tx, num_tokens, threads)`. -/
+def tokenRange : LoopRange := ⟨`i, .ident `tx, .ident `num_tokens, .ident `threads⟩
+
+/-- With both premises' barriers, the arm after the clear barrier is `rankSeg`, the DL-85 rank
+barrier and the rest; `rankSeg` neither is nor hides a site, and its last statement is the
+token loop. -/
+theorem genK22C_rankSeg (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
+    (armOf (dl118C cfg clearCfg)).drop 3 =
+        rankSeg cfg clearCfg ++ barrier :: (armOf (dl118C cfg clearCfg)).drop 9 ∧
+      Macro.anyNestedList (Cursor.site []) (rankSeg cfg clearCfg) = Bool.false ∧
+      Cursor.site [] barrier = Bool.true ∧
+      ∃ body, ((rankSeg cfg clearCfg)[4]?).map Statement.loopForm =
+        some (.ok ⟨.serial, [tokenRange], body⟩) := by
+  have hc := h.inserted
+  simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+  obtain ⟨e, r⟩ := cfg
+  cases r
+  · exact absurd hr Bool.false_ne_true
+  cases e <;> exact ⟨rfl, by decide +kernel, by decide +kernel, ⟨_, rfl⟩⟩
+
+/-- **Step 1, the segment.** At a rank-CTA thread's cursor after the clear barrier, the walk runs
+`rankSeg` as one segment with the per-thread library and stops at the DL-85 rank barrier, which
+it leaves as the first remaining statement. -/
+theorem genK22C_rankSegment_walk (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    (after : List Statement) (K : Walk) (f : Expr.Frame) :
+    let rest := (armOf (dl118C cfg clearCfg)).drop 9 ++ after
+    (Nested.walkL ctx [] chk ((armOf (dl118C cfg clearCfg)).drop 3) after K lib).run f =
+      (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f >>= fun g =>
+        (fun _ => (g, barrier :: rest)) <$> chk (barrier :: rest) g := by
+  obtain ⟨hsplit, hfree, hsite, -⟩ := genK22C_rankSeg cfg clearCfg h hr
+  intro rest
+  rw [hsplit, walkL_append, walkL_plain ctx [] chk lib _ _ _ hfree f]
+  cases (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f with
+  | error e => rfl
+  | ok g =>
+    have hb : barrier = .invoke `T.sync_threads [] := rfl
+    show (Nested.walkL ctx [] chk (barrier :: _) after K lib).run g = _
+    rw [hb] at hsite ⊢
+    rw [Nested.walkL]
+    simp only [Nested.walkS, Nested.plain, hsite, if_true]
+    rfl
+
+/-! ### The `T.serial` headers -/
+
+/-- `serialRangeAux` at step 256 is the arithmetic progression the executor's plan visits. -/
+theorem serialRangeAux_ints (stop : Nat) :
+    ∀ (n cur step : Nat) (h : 0 < step), step = 256 → stop - cur ≤ n →
+      (LayoutParams.serialRangeAux cur stop step h).map (fun t => (t.val : Int)) =
+        (List.range ((((stop : Int) - cur).toNat + step - 1) / step)).map
+          fun k : Nat => (cur : Int) + (step : Int) * (k : Int)
+  | 0, cur, step, h, hs, hn => by
+    subst hs
+    rw [LayoutParams.serialRangeAux, dif_neg (by omega)]
+    have : (((stop : Int) - cur).toNat + 256 - 1) / 256 = 0 := by omega
+    rw [this]
+    rfl
+  | n + 1, cur, step, h, hs, hn => by
+    subst hs
+    by_cases hc : cur < stop
+    · rw [LayoutParams.serialRangeAux, dif_pos hc, List.map_cons,
+        serialRangeAux_ints stop n (cur + 256) 256 h rfl (by omega)]
+      have : (((stop : Int) - cur).toNat + 256 - 1) / 256 =
+          (((stop : Int) - (cur + 256 : Nat)).toNat + 256 - 1) / 256 + 1 := by omega
+      rw [this, List.range_succ_eq_map, List.map_cons, List.map_map]
+      congr 1
+      simp
+      intro a _
+      ring
+    · rw [LayoutParams.serialRangeAux, dif_neg hc]
+      have : (((stop : Int) - cur).toNat + 256 - 1) / 256 = 0 := by omega
+      rw [this]
+      rfl
+
+/-- **The symbolic run of `DL:127`'s header.** Under the source constant `threads = 256`, when the
+bound evaluator reads `tx`, `num_tokens` and `threads` as the thread index, `L.numTokens` and
+256, the executor's plan for `T.serial(tx, num_tokens, threads)` binds `i` to the tokens of
+`L.stridedTokens tx`, in order. `loopPlan f l` is `loopPlanWith` at the frame's bound evaluator
+and fixed names. -/
+theorem genK22_tokenLoop_plan (L : LayoutParams) (h256 : L.threads = 256) {tx : Nat}
+    (htx : tx < 256) (ib : Value → Except String Int) (fixed : List Name)
+    (hi : fixed.contains `i = Bool.false)
+    (htxv : ib (.ident `tx) = .ok tx) (hN : ib (.ident `num_tokens) = .ok L.numTokens)
+    (hT : ib (.ident `threads) = .ok 256) (body : List Statement) :
+    loopPlanWith ib fixed ⟨.serial, [tokenRange], body⟩ =
+      .ok ((L.stridedTokens tx).map fun t => [(`i, Expr.Scalar.integer t.val)]) := by
+  have hl := serialRangeAux_ints L.numTokens (L.numTokens - tx) tx L.threads L.hThreads h256 le_rfl
+  rw [← LayoutParams.serialRangeAux_eq_stridedTokens L (by omega)]
+  have hm : (LayoutParams.serialRangeAux tx L.numTokens L.threads L.hThreads).map
+      (fun t => [(`i, Expr.Scalar.integer t.val)]) =
+      ((LayoutParams.serialRangeAux tx L.numTokens L.threads L.hThreads).map (fun t => (t.val : Int))).map
+        (fun z => [(`i, Expr.Scalar.integer z)]) := by
+    rw [List.map_map]
+    rfl
+  rw [hm, hl, h256, List.map_map]
+  simp only [loopPlanWith, tokenRange, htxv, hN, hT, hi, List.map, List.nodup_cons,
+    List.not_mem_nil, List.nodup_nil, List.all_cons, List.all_nil, bind, Except.bind, pure,
+    Except.pure]
+  simp
+  have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+      List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+  rw [key, List.map_map]
+  rfl
+
+/-- **The unit-step headers** (`DL:130` `T.serial(num_topk)`, `DL:140`
+`T.serial(rank_begin_idx, rank_end_idx)`): the plan binds `b` to `lo, lo + 1, …, hi - 1`. -/
+theorem serialPlan_unit (ib : Value → Except String Int) (fixed : List Name) (b : Name)
+    (start stop : Value) (lo hi : Int) (hb : fixed.contains b = Bool.false)
+    (hs : ib start = .ok lo) (he : ib stop = .ok hi) (h1 : ib (.integer 1) = .ok 1)
+    (body : List Statement) :
+    loopPlanWith ib fixed ⟨.serial, [⟨b, start, stop, .integer 1⟩], body⟩ =
+      .ok ((List.range (hi - lo).toNat).map fun k => [(b, Expr.Scalar.integer (lo + k))]) := by
+  simp only [loopPlanWith, hs, he, h1, hb, List.map, List.nodup_cons, List.not_mem_nil,
+    List.nodup_nil, List.all_cons, List.all_nil, bind, Except.bind, pure, Except.pure]
+  simp
+
+/-! ### The shared-buffer address map (plan §4 rows 1–2) -/
+
+/-- The generated offset of hand cell `[tx, col]` of a `[256, w]` shared buffer: `Nat.pair` to
+row-major. Other addresses are left as they are. -/
+def φSh (w : Nat) (q : Addr) : Addr :=
+  match q.space with
+  | .shared _ => { q with offset := (Nat.unpair q.offset).1 * w + (Nat.unpair q.offset).2 }
+  | _ => q
+
+/-- `φSh` is one-to-one on the hand rank buffer at in-range columns (`col < 8`). -/
+theorem φSh_rank_inj {rank : Rank} {bx tx col tx' col' : Nat} (hc : col < 8) (hc' : col' < 8)
+    (h : φSh 8 (Layout.shRankAddr rank bx tx col) = φSh 8 (Layout.shRankAddr rank bx tx' col')) :
+    tx = tx' ∧ col = col' := by
+  simp only [φSh, Layout.shRankAddr, Nat.unpair_pair, Addr.mk.injEq] at h
+  omega
+
+/-- The image of hand cell `[tx, col]` of the rank buffer is row-major offset `tx * 8 + col`. -/
+theorem φSh_rank (rank : Rank) (bx tx col : Nat) :
+    φSh 8 (Layout.shRankAddr rank bx tx col) =
+      ⟨.shared (Layout.layoutCta rank bx), "tokens_per_rank_per_thread", tx * 8 + col⟩ := by
+  simp [φSh, Layout.shRankAddr]
+
+
+/-! ### The generated addresses of `DL:142–145` (plan §4 rows 2 and 4) -/
+
+/-- A point of a dense two-axis view selects offset `a * C + b` past the base. -/
+theorem select_two (r : Expr.Region) (R C a b : Nat) (hax : r.axes = Expr.denseAxes [R, C])
+    (ha : a < R) (hb : b < C) :
+    r.select [.point a, .point b] =
+      .ok { r with base := { r.base with offset := r.base.offset + a * C + b }, axes := [] } := by
+  simp [Expr.Region.select, hax, Expr.denseAxes, ha, hb, forIn, ForIn.forIn, bind, Except.bind,
+    pure, Except.pure]
+
+/-- The cell `n[x, y]` names in a frame that binds `n` to a dense `[R, C]` view. -/
+theorem indexCell_two (f : Expr.Frame) (n : Name) (x y : Value) (r : Expr.Region) (R C a b : Nat)
+    (hn : f.names.lookup n = some (.region r)) (hax : r.axes = Expr.denseAxes [R, C])
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : a < R) (hb : b < C) :
+    Expr.indexCell f n [.atIndex x, .atIndex y] =
+      {{ r.base with offset := r.base.offset + a * C + b }} := by
+  unfold Expr.indexCell
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.lookupView
+  simp only [hn, Expr.subscripts, hx, hy, bind, Except.bind, pure, Except.pure]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+  simp [select_two r R C a b hax ha hb]
+
+/-- `DL:143`, `tokens_per_rank_per_thread[tx, j - rank_begin_idx] += 1`. -/
+def dl143Stmt : Statement :=
+  .update (.index `tokens_per_rank_per_thread
+    [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+    .add (.integer 1)
+
+/-- `DL:142` (`b = True`) and `DL:145` (`b = False`), `is_token_in_rank[i, j] = b`. -/
+def dl142Stmt (b : Bool) : Statement :=
+  .assign (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `j)]) (.boolean b)
+
+/-- Recognizers of `DL:143` and of `DL:142`/`DL:145` (`dl143Stmt`, `dl142Stmt b`). -/
+def isDl143 : Statement → Bool
+  | .update (.index `tokens_per_rank_per_thread
+      [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+      .add (.integer 1) => Bool.true
+  | _ => Bool.false
+
+def isDl142 (b : Bool) : Statement → Bool
+  | .assign (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `j)]) (.boolean c) =>
+    c == b
+  | _ => Bool.false
+
+theorem isDl143_iff (s : Statement) : isDl143 s = Bool.true ↔ s = dl143Stmt := by
+  constructor
+  · intro h
+    unfold isDl143 at h
+    split at h
+    · rfl
+    · exact absurd h Bool.false_ne_true
+  · rintro rfl
+    rfl
+
+theorem isDl142_iff (b : Bool) (s : Statement) : isDl142 b s = Bool.true ↔ s = dl142Stmt b := by
+  constructor
+  · intro h
+    unfold isDl142 at h
+    split at h
+    · rename_i c
+      cases c <;> cases b <;> first | rfl | exact absurd h (by decide)
+    · exact absurd h Bool.false_ne_true
+  · rintro rfl
+    cases b <;> rfl
+
+/-- The token loop of `rankSeg` holds `DL:142`, `DL:143` and `DL:145`. -/
+theorem genK22C_rankSeg_stores (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
+    ((rankSeg cfg clearCfg)[4]?.map (Macro.anyNested isDl143)) = some Bool.true ∧
+      ((rankSeg cfg clearCfg)[4]?.map (Macro.anyNested (isDl142 Bool.true))) =
+        some Bool.true ∧
+      ((rankSeg cfg clearCfg)[4]?.map (Macro.anyNested (isDl142 Bool.false))) =
+        some Bool.true := by
+  have hc := h.inserted
+  simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+  obtain ⟨e, r⟩ := cfg
+  cases r
+  · exact absurd hr Bool.false_ne_true
+  cases e <;> exact ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- **The generated address of `DL:143`.** In a frame that binds `tokens_per_rank_per_thread`
+to the `[256, 8]` shared view of CTA `layoutCta rank bx` at offset 0 and evaluates `tx` and
+`j - rank_begin_idx` to `tx` and `col`, the increment writes exactly the image under `φSh 8` of
+the hand cell `shRankAddr rank bx tx col`. -/
+theorem genK22_dl143_write (f : Expr.Frame) (rank : Rank) (bx tx col : Nat) (r : Expr.Region)
+    (hn : f.names.lookup `tokens_per_rank_per_thread = some (.region r))
+    (hbase : r.base = ⟨.shared (Layout.layoutCta rank bx), "tokens_per_rank_per_thread", 0⟩)
+    (hax : r.axes = Expr.denseAxes [256, 8])
+    (htx : Expr.eval f (.ident `tx) = .ok (.integer tx))
+    (hcol : Expr.eval f (.binary .sub (.ident `j) (.ident `rank_begin_idx)) = .ok (.integer col))
+    (htx' : tx < 256) (hc : col < 8) :
+    Expr.stepWrites f dl143Stmt = {φSh 8 (Layout.shRankAddr rank bx tx col)} := by
+  simp only [dl143Stmt, Expr.stepWrites]
+  rw [indexCell_two f _ _ _ r 256 8 tx col hn hax htx hcol htx' hc, φSh_rank, hbase]
+  simp
+
+/-- The generated cell of hand index `Nat.pair a b` in a dense `[_, C]` view `r`. -/
+def φView (r : Expr.Region) (C : Nat) (q : Addr) : Addr :=
+  { r.base with offset := r.base.offset + (Nat.unpair q.offset).1 * C + (Nat.unpair q.offset).2 }
+
+/-- **The generated address of `DL:142`/`DL:145`.** In a frame that binds `is_token_in_rank`
+to a dense `[N, R]` view `r` and evaluates `i` and `j` to `t < N` and `j < R`, the store writes
+exactly the image under `φView r R` of the hand cell `isTokenInRankAddr rank t j`. -/
+theorem genK22_dl142_write (f : Expr.Frame) (rank : Rank) (t j N R : Nat) (r : Expr.Region)
+    (hn : f.names.lookup `is_token_in_rank = some (.region r))
+    (hax : r.axes = Expr.denseAxes [N, R])
+    (hi : Expr.eval f (.ident `i) = .ok (.integer t))
+    (hj : Expr.eval f (.ident `j) = .ok (.integer j)) (ht : t < N) (hjR : j < R) (b : Bool) :
+    Expr.stepWrites f (dl142Stmt b) = {φView r R (Layout.isTokenInRankAddr rank t j)} := by
+  simp only [dl142Stmt, Expr.stepWrites]
+  rw [indexCell_two f _ _ _ r N R t j hn hax hi hj ht hjR]
+  simp [φView, Layout.isTokenInRankAddr]
+
+/-- `φView` is one-to-one on in-range hand indices of `is_token_in_rank`. -/
+theorem φView_inj {r : Expr.Region} {R : Nat} {rank : Rank} {t j t' j' : Nat} (hj : j < R)
+    (hj' : j' < R)
+    (h : φView r R (Layout.isTokenInRankAddr rank t j) =
+      φView r R (Layout.isTokenInRankAddr rank t' j')) : t = t' ∧ j = j' := by
+  simp only [φView, Layout.isTokenInRankAddr, Nat.unpair_pair, Addr.mk.injEq, true_and] at h
+  have h' : j + t * R = j' + t' * R := by omega
+  have hm := congrArg (· % R) h'
+  have hd := congrArg (· / R) h'
+  have hR : 0 < R := by omega
+  simp only [Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hj, Nat.mod_eq_of_lt hj'] at hm
+  simp only [Nat.add_mul_div_right _ _ hR, Nat.div_eq_of_lt hj, Nat.div_eq_of_lt hj',
+    Nat.zero_add] at hd
+  exact ⟨hd, hm⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
