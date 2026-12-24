@@ -1,6 +1,11 @@
 """Compare #2582 quotation entry points, including refused inputs, without importing GPU code."""
 import ast
 import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 import runpy
 import sys
@@ -45,6 +50,32 @@ def entries():
         for tma, name in [('', 'OneShot'), ('tma_', 'OneShotTMA')]:
             yield (AR / ('allreduce' + suffix + '.py'), name + variant,
                    'allreduce_one_shot_' + tma + 'push_intra_node_kernel', None)
+
+# #2804 F9: quoted patched references, as (source, module, stem, patches, patched SHA-256).
+PATCHED = [
+    ('dispatch', 'NotifyDispatchPatched', 'notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb'),
+]
+
+
+def apply_patches(file, patches):
+    """The pinned `intranode/<file>` after `git apply` of each patch, as `dispatch_variant.py` applies them."""
+    with tempfile.TemporaryDirectory() as tmp:
+        port = Path(tmp) / 'port'
+        shutil.copytree(TILE / 'deepep_v1/intranode', port / 'intranode', ignore=shutil.ignore_patterns('*.lean', 'References'))
+        for patch in patches:
+            subprocess.run(['git', 'apply', '--no-index', str(ROOT / patch)], cwd=port, check=True,
+                           env={**os.environ, 'GIT_CEILING_DIRECTORIES': tmp})
+        return (port / 'intranode' / file).read_text()
+
+
+def patched_lines(text):
+    """The `patchedLines` pairs of a patched reference module."""
+    block = text.split('def patchedLines', 1)[1].split('\n\n', 1)[0]
+    pairs = [(int(n), re.sub(r'\\(.)', r'\1', c)) for n, c in re.findall(r'\((\d+), "((?:[^"\\]|\\.)*)"\)', block)]
+    if not pairs:
+        raise ValueError('missing patchedLines')
+    return pairs
 
 
 # These pins include host options, wrappers and type annotations outside the projections.
@@ -142,6 +173,27 @@ def main():
                 pass
             else:
                 raise ValueError(f'{module}: changed operand survived')
+        count += 1
+    for file, module, stem, patches, sha in PATCHED:
+        path = TILE / 'deepep_v1/intranode' / (file + '.py')
+        if hashlib.sha256(path.read_bytes()).hexdigest() != PINS[path.name]:
+            raise ValueError(f'{path.name}: changed source pin')
+        source = apply_patches(path.name, patches)
+        if hashlib.sha256(source.encode()).hexdigest() != sha:
+            raise ValueError(f'{module}: changed patched source')
+        text = (path.parent / 'References' / (module + '.lean')).read_text()
+        compare(source, text, stem + '_kernel', stem + '_main')
+        lines = source.splitlines()
+        for n, code in patched_lines(text):
+            if lines[n - 1].strip() != code:
+                raise ValueError(f'{module}: patched line {n} is {lines[n - 1].strip()!r}')
+        if '--self-test' in sys.argv:
+            try:
+                compare(source, text.replace('sem="acquire"', 'sem="relaxed"', 1), stem + '_kernel', stem + '_main')
+            except ValueError:
+                pass
+            else:
+                raise ValueError(f'{module}: changed patched operand survived')
         count += 1
     print(f'{count} front-end reference projections match pinned Python ASTs.')
 

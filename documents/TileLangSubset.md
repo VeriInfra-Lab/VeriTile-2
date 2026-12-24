@@ -90,7 +90,7 @@ Each row identifies the basis and admitted shape. The table below gives shorthan
 | --- | --- | ---: | --- |
 | `Expr` | A listed effectful call or a declared local macro as a statement | 9 | `operation` |
 | `With` | `T.Kernel` with one name or a coordinate tuple; `T.ws(role)` | 9 | `kernel`, `grid`, `role` |
-| `Assign` | Name, name tuple, or subscript followed by `=` and an expression | 8 | `binding` |
+| `Assign` | Name, name tuple (with or without parentheses), or subscript followed by `=` and an expression | 8 | `binding` |
 | `For` | One binder per `T.Parallel` dimension or `T.Persistent` domain entry, one binder for the other [loop forms](#loop-forms) | 8 | `loop` |
 | `AnnAssign` | Named `T.Tensor` annotation | 4 | `tensorStmt` |
 | `If` | Runtime or captured condition in the kernel, static branch in the factory, optional else suite | 4 | `branch`, `staticBranch` |
