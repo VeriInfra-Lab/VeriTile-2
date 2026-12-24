@@ -26,8 +26,9 @@ Port deviations from `kernel_inter_node_p2p_for_same_local_rank`:
 - (c) The pinned TileScale `71e71457` has no NVSHMEM inter-node transport. Ranks on
   distinct "nodes" are logical nodes: the GPU batch runs `LOCAL_WORLD_SIZE = 1` on two
   GPUs of one machine, so the two ranks are two logical nodes joined by NVLink.
-- (d) The block size is a parameter (`THREADS`, default 128); the Triton launch uses
-  one program per offset with its own warp count.
+- (d) The port launches 1 CTA of `THREADS` threads (default 128). The Triton launch
+  uses `ctx.num_p2p_sms` programs (1 in the T06 host, `num_p2p_sms = 1`) with
+  `num_warps=16`, that is 512 threads.
 
 No proof covers this file yet; the proof waits for the #2597 approach.
 """

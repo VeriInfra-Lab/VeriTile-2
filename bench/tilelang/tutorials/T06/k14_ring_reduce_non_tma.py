@@ -20,7 +20,9 @@ Algorithm mirrors Triton-distributed `kernel_ring_reduce_non_tma`
 
 Port deviations from `kernel_ring_reduce_non_tma`:
 - (a) The `tl.arange(0, BLOCK_SIZE)` vector of one program becomes a per-thread loop
-  `elem = tx, tx + THREADS, ... < BLOCK_SIZE`.
+  `elem = tx, tx + THREADS, ... < BLOCK_SIZE`. The port runs `THREADS = 128` threads per
+  CTA; the Triton launch uses `num_warps=32`, that is 1024 threads, on the same 16
+  programs.
 - (b) The register accumulator with one masked store becomes an in-place
   read-modify-write on global `out_buf` (`NUM_SPLITS` stores per element).
 - (c) The runtime argument `begin_idx` is computed in the kernel as

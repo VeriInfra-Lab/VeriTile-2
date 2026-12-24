@@ -27,6 +27,8 @@ Port deviations from `_barrier_all_intra_node_non_atomic_once_block`:
   becomes `T.wait_eq(..., scope="sys", semantics="acquire")`.
 - (d) The runtime `target_value` becomes the compile-time `TARGET_VALUE`; a host that
   advances the target compiles one kernel per value.
+- (e) Triton accepts int32 or int64 flags (the `tl.static_assert` in its caller K15);
+  the port declares int32 flags only.
 
 No proof covers this file yet; the proof waits for the #2597 approach.
 """

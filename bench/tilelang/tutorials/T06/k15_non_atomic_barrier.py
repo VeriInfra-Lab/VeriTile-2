@@ -26,6 +26,8 @@ Port deviations from `barrier_all_intra_node_non_atomic_block`:
 - (d) `dl.symm_at` plus `st`/`ld` become `T.st(..., dst_pe=tx)` and `T.wait_eq`, as in K16.
 - (e) The runtime `target_value` becomes the compile-time `TARGET_VALUE`; a host that
   advances the target (`BarrierAllContext.target_value += 1`) compiles one kernel per value.
+- (f) Triton accepts int32 or int64 flags (`tl.static_assert` on
+  `symm_flags.dtype.element_ty`); the port declares int32 flags only.
 
 No proof covers this file yet; the proof waits for the #2597 approach.
 """
