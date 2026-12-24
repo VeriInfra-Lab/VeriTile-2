@@ -28,7 +28,8 @@ DL-130).
 - **round 5, the new blocking site:** `genBody_uniform_refused`, `genLaunch_refused`: the lowered
   body fails the DL-120 uniformity check whenever a barrier is inserted, because the guards
   `DL:95`/`DL:118` read scalar cells (`n[0]`), and the launch starts every participant at that
-  error; `genBody_uniform_quoted` (no insertion, no site) passes;
+  error; `genBody_uniform_quoted` (no insertion, no site) passes, and so does the unlowered body
+  in every configuration (`genBody_uniform_unlowered`), so the refusal comes from the lowering;
 - `genBody_sites`, `genBody_noLoopSite`: the only communication sites of the body are the
   inserted barriers, one per enabled anchor, and none sits in a loop or a role;
 - `genK22_dl95_splice`, `genK22_dl118_splice` (with `dl95_arm`, `dl118_arm`): at `DL:95` and
@@ -223,6 +224,15 @@ theorem genBody_uniform_refused (cfg : K22BarrierCfg)
   cases e <;> cases r
   · exact absurd h Bool.false_ne_true
   all_goals decide +kernel
+
+/-- **The refusal comes from the lowering alone.** The same statements before the scalar
+lowering (the round-2 `genBody`) pass the check in every configuration: there the guards name
+the scalars, which `uniformCheck` follows through their uniform assignments. -/
+theorem genBody_uniform_unlowered (cfg : K22BarrierCfg) :
+    Nested.uniformCheck (SyncCut.declareThreads 256 :: kernelStmts (insertedBody cfg)) = .ok () := by
+  apply ok_of_toBool
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
 
 /-- The quoted body (no insertion) has no site, so it passes. -/
 theorem genBody_uniform_quoted :
