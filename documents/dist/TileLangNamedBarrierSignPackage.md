@@ -2,13 +2,13 @@
 
 **Status: SIGN PACKAGE PREPARED — UNSIGNED (ZERO TRACKED `Frozen*.tsv` / `PrimitiveSources.md` / `Assumptions.lean` EDITS APPLIED).**
 
-Base commit: `fork/main` `779b292a0` (merged cleanly from `4f887a0fd`). This package implements owner choice **(b)** on `#1557` (Owner List 80 item 2): connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises, add an additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), compute candidate frozen rows read-only, and verify witnesses without modifying any signed or frozen file.
+Base commit: `fork/main` `779b292a0`. This package implements owner choice **(b)** on `#1557` (Owner List 80 item 2): connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises, add an additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), compute candidate frozen rows read-only, and verify witnesses without modifying any signed or frozen file.
 
 ## 要你看的地方 / What to look at
 
-1. **Scope (10 candidate rows, 0 existing diffs):** 6 rows in `TileLangNamedBarrier` (+14 new definitions) and 4 rows in `NamedSyncCut` (+527 newly reachable TileScale cursor/exec/ops definitions; 541 total); 503 overlapping frozen definitions checked with **0 changed** and **0 edits** to signed files.
-2. **`barrierId = 0` now admitted:** K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`) execute `responsible_rank = 0` / `send_rank_id = 0`; `E-TL6` (`builtin.py:993`) states `"0-15"`, signed `Instances.tileNamedBarrier` admits `0`, and `blockPhaseId ≥ 1` / `warpPhaseId ≥ 1` remain provably disjoint from `0` (only Triton `__syncthreads` uses `0`).
-3. **Explicit premises:** TileScale `namedSyncThreads_round_tileScale` carries registered `opaque` **A4** (`sync_threads_group_barrier`) and **A5(b)** (`tilescale_barrier_orders_memory`) (`#print_trust_assumptions` shows both); base TileLang S2 reading retains explicit `NamedBarrierReading` (`none` in `#print_trust_assumptions`).
+1. **Scope (10 candidate rows, 0 existing diffs):** 6 rows in `TileLangNamedBarrier` (+14 new definitions) and 4 rows in `NamedSyncCut` (+527 newly reachable definitions; 541 total); 503 overlapping frozen definitions checked with **0 changed** and **0 edits** to signed files. **Signing rows 7–10 freezes 527 TileScale `Cursor`/`Exec`/`Ops`/`Expr` definitions for the first time, so any later change to them requires a re-sign.**
+2. **`barrierId = 0` admitted in the model (C1 owner decision pending):** K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`) pass `responsible_rank = 0` / `send_rank_id = 0`, `E-TL6` (`builtin.py:993`) states `"0-15"`, and signed `Instances.tileNamedBarrier` admits `0`. At pinned TileLang `35850c06` and TileScale `9ba8a605`, hardware barrier id `0` is the same hardware barrier as plain `T.sync_threads()` (`__syncthreads()`) and ids `1–2` are reserved for compiler-inserted reduction barriers, whereas the S2 model keeps `Counter.phase c 0` separate from `blockPhaseId ≥ 1` (recorded as C1 for owner decision before signing).
+3. **Premises (`NamedBarrierReading` vs. A4+A5(b)):** `NamedBarrierReading` holds only `admitted : True` (constructible by `{}`), so **rows 1–9 are unconditional statements carrying no trust-assumption premise** (rows 1–5 and 7–9 print `none` under `#print_trust_assumptions`; row 6 carries signed A19 via `TileLangSync.underReading`), and the trust for rows 1–9 lies in the reading definition the owner signs, not in a premise. Only **row 10** (`namedSyncThreads_round_tileScale`) carries registered opaque **A4** (`sync_threads_group_barrier`) and **A5(b)** (`tilescale_barrier_orders_memory`).
 4. **Owner decision on base TileLang A-number:** No new A-number is reserved here; decide whether to sign only TileScale under existing A4+A5(b) or also register a base-TileLang named assumption (proposed §5.10/§7 text in §5 below) if a base TileLang kernel enters scope.
 5. **Non-intrusive cursor connection:** `Cursor.resolveCutWithNamed` and `Cursor.cutAfterWithNamed` live in additive `NamedSyncCut.lean`, leaving `Cursor.resolveCut` and `SyncCutMeta.resolveCut_namedSync` (DL-110 refusal) untouched until sign-off; plain `T.sync_threads()` in launches with `named` uses `blockPhaseId named warps` (disjoint from every `id ∈ named`, including `0`).
 6. **Unmodelled PTX hardware bounds:** `barrier_id < 16`, `count % 32 == 0`, per-warp vs. per-thread arrival counting, and multi-round one-sided `named_barrier_arrive` under S4 `RosterDiscipline` remain outside the S2 guard (same open decision points as [TileLangNamedBarrierDraft.md](TileLangNamedBarrierDraft.md)).
@@ -34,7 +34,7 @@ Signed/frozen files verified untouched: `documents/dist/FrozenStatements.tsv`, `
 
 ## 2. Candidate `FrozenStatements.tsv` Rows (10 Rows, Read-Only)
 
-Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `4f887a0fd`:
+Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `779b292a0`:
 
 | # | Statement | Module | Candidate SHA-256 | Summary |
 | --- | --- | --- | --- | --- |
@@ -760,7 +760,7 @@ POST_REVERT_RC=0
 
 ## 8. Verbatim Sign-Package Verification Check Outputs
 
-Note: **no standalone `scripts/check_sign_package.py` exists on `fork/main` `4f887a0fd`**; the checks below provide the complete sign-package verification output.
+Note: **no standalone `scripts/check_sign_package.py` exists on `fork/main` `779b292a0`**; the checks below provide the complete sign-package verification output.
 
 ### 8.1 Read-only `check_frozen_statements.elaborate` report
 

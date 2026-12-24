@@ -32,9 +32,12 @@ In `E-TL6`, `tilelang/language/builtin.py:993` (`named_barrier_arrive` docstring
 `"Named barrier index (0-15)"`, signed `Instances.tileNamedBarrier` (A4 + A5(b)) already maps
 `id` to `Counter.phase cta id` with `id = 0` admitted, and K25 (`DD:410, 461, 509`), K26
 (`DD:652, 703, 738`), and K28 (`DC:216`) execute `responsible_rank = 0` / `send_rank_id = 0`.
-Signed `blockPhaseId named warps ≥ 1` and `warpPhaseId named w ≥ 1` are disjoint from every
-`id ∈ named`, including `id = 0` (only Triton's `__syncthreads` uses `Counter.phase c 0`, never
-TileLang/TileScale `T.sync_threads()`). Accordingly, `barrierId = 0` is admitted when `0 ∈ x.named`,
+Signed `blockPhaseId named warps ≥ 1` and `warpPhaseId named w ≥ 1` are disjoint in the S2 model
+from every `id ∈ named`, including `id = 0`. Note (hardware caveat, C1 owner decision pending):
+at pinned TileLang `35850c06` and TileScale `9ba8a605`, hardware barrier id `0` is the same
+hardware barrier as plain `T.sync_threads()` (`__syncthreads()`), and ids `1–2` are reserved for
+compiler-inserted reduction barriers, whereas the S2 model keeps `Counter.phase c 0` separate from
+`blockPhaseId ≥ 1`. Accordingly, `barrierId = 0` is admitted in this model when `0 ∈ x.named`,
 and this module enforces the structural S2 guards:
 
 - `x.issuer` is an individual thread `.thread c g t` in CTA `c`;
@@ -280,7 +283,7 @@ theorem disjoint_from_signed_underReading
 
 /-! ## Phase-object non-aliasing -/
 
-/-- Any non-zero named barrier id is distinct from the ordinary Triton CTA barrier object `0`. -/
+/-- Any non-zero named barrier id is distinct from phase counter `0`. -/
 theorem namedPhaseId_ne_cta {c : Cta} {id : Nat} (h0 : id ≠ 0) :
     Counter.phase c id ≠ Counter.phase c 0 := by
   intro h
