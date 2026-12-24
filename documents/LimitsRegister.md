@@ -24,6 +24,8 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-135 | The combined launch `Nested.threadLaunchAt` (F15, #2804) runs the nested-site walk of F7a/F7b with `threadLibraryAt`. Its footprint soundness, and that of `threadLaunchAt`, is proved from `threadLibraryAt_sound` through `ContractsSoundAt` and new `_lib` theorems beside the unchanged default chain; this covers the soundness part of DL-132, whose row is not changed here. What remains: (1) soundness, including the `footprints` field of `SoundLaunch` (`Nested.threadLaunchAt_footprints`), takes the premise that the cursor's names are scoped to the thread, as the default chain does; the other `SoundLaunch` fields are not stated for either launch. (2) `threadLaunchAt_agrees`, `Nested.segment_eq`, `Nested.next_eq` and `Nested.walk_exec` are stated for the default library only; `walk_stmts`, `walk_cut`, `walk_rest_site`, `program_run` and `next_determine` have `_lib` versions. (3) The K24 test walks from patched 219: patched 218 (`T.alloc_var` with no immediate store) is F14 and the cut of the patched `T.ld` is F1, neither of which is on this stack, so the test uses a checker that accepts every site. (4) At K22 `DL:120` the per-thread share for widths `v ≤ 4` crosses rows; the ordering against `DL:143` stays with DL-85. | B (stated) | K22 (`DL:89`, `DL:120`), K24 (patched 219–221) | declared, #2804 |
 | DL-120 | `Scale.Nested.threadLaunch` refuses a kernel body in which a CTA-wide collective site (plain `T.sync_threads()`, `T.sync_blocks`, `T.barrier_blocks`) sits under control flow that `Nested.uniformCheck` does not show CTA-uniform, with the named error `communication site under a thread-divergent branch`. The check is syntactic: a condition is uniform if it reads no memory, calls only `T.min`, `T.max`, `T.ceildiv`, `T.truncdiv` or `T.if_then_else`, and names only names the body never writes or assigns from uniform values in uniform control flow. Its link to semantic uniformity is stated, not proved. Named barriers `T.sync_threads(id, n)` and warp barriers are not checked: a future cut arm for them needs a uniformity premise within its group, not CTA uniformity. An early `return` or `T.thread_return` before a barrier is not checked. Per-thread sites under a thread branch stay admitted. K22 (with the F12 inserts) and K24–K28 pass. | B (stated) | K22–K28 | declared, #2804 |
 | DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
+| DL-122 | The loop cursor `Scale.Unroll.program` admits a site in a loop only for a `T.serial` (or `range`) loop with literal start, stop and positive step, at least one iteration, and a body that is one site binding no name. `Scale.Unroll.unrollL` unrolls such a loop before the cursor starts. Every other loop keeps the DL-121 refusal. In K22–K28 only K23 `DD:67` has this shape. The K25 loops `DD:332`, `DD:343`, `DD:451`, `DD:452`, `DD:467`, `DD:481`, the K26 loops `DD:601`, `DD:612`, `DD:693`, `DD:694`, `DD:709`, `DD:722`, K27 `DC:52` and the K28 loops `DC:171`, `DC:183`, `DC:242`, `DC:276`, `DC:285`, `DC:308`, `DC:310`, `DC:311`, `DC:331` need a rewrite in their kernel plans. | B (stated) | K23, K25–K28 | declared, #2804 |
+| DL-123 | `Scale.Unroll.cutIn` resolves a site in a unit iteration with the unchanged resolver in the iteration's scope and lets the continuation leave the scope only if its names, fixed names and floats are the scope's (`(i, v) :: f.names`, `i :: f.fixed`, `f.floats`); otherwise it refuses with "communication result changes the loop iteration's scope". A resolver arm that adds a name, such as a sync arm's phase name, is therefore refused inside an admitted loop. The resolver on main also refuses a signal subscript that names the binder. | B (stated) | K23 | declared, #2804 |
 | DL-99 | The TileLang evaluator (`Expr.eval`) admits `**` with a TIR operand, a buffer value or an expression over one, which pinned TileLang `35850c06` rejects at eager IR generation: the eager `IRGenerator` ([`eager/ast.py`](https://github.com/tile-ai/tilelang/blob/35850c06875bcc84751417982bf7b4d662bafdbc/tilelang/language/eager/ast.py)) has no `visit_BinOp`, so Python evaluates `left**right` directly, and TVM's `ExprOp` ([`expr.py:68-225`](https://github.com/TileLang/tvm/blob/0215a96cba91eabac903afa4ec1e42c99257e4c3/python/tvm/tirx/expr.py#L68-L225)) defines no `__pow__` or `__rpow__` (GPU batch `tilelang-l71-fused-layernorm-001`, #2710). A theorem about such a kernel proves a program that the pin does not compile. `**` on two Python numbers, such as `2.0 ** 0.5` or `(1.0 / dim) ** 0.5` after binding, compiles. The fused-layernorm example has `T.rsqrt` restatements (#2782); the `**` refusal is not wired: it would also reject the four nanoGPT TileLang kernels listed, and their restatement is an owner question. | B (stated) | fused-layernorm example (`** 0.5` statements, [kernels.py](../bench/tilelang/examples/fused_layernorm/kernels.py) lines 80, 110, 136); nanoGPT TileLang kernels, a candidate pin mismatch each: AdamW `adamw_step`, `adamw_coupled_l2_step` `(v1 / Cfg[5]) ** 0.5` ([kernels.py](../bench/nanogpt/adamw/tilelang/kernels.py) lines 44, 66); GELU `gelu_backward` `(2.0 * Consts[1]) ** 0.5` ([kernels.py](../bench/nanogpt/gelu/tilelang/kernels.py) line 43); grad_clip `coefficient` `Total[0] ** 0.5` ([kernels.py](../bench/nanogpt/grad_clip/tilelang/kernels.py) line 63); LayerNorm `(var + 1.0e-5) ** 0.5` ([kernels.py](../bench/nanogpt/layernorm/tilelang/kernels.py) lines 46, 73) | declared, #2782 |
 | DL-110 | The TileScale cursor refuses the named barrier `T.sync_threads(id, n)` by name ("named sync_threads has no signed reading"). Only the unsigned draft reading of #1557 exists for it. It also refuses a plain `T.sync_threads()` in two cases. "sync_threads needs the block thread count": the count is caller-supplied (`SyncCut.declareThreads`), and today no launch binds it (`ThreadLaunch.threadLaunch` does not call `declareThreads`), so every generated per-thread launch is refused at its first plain barrier until the launch binding lands (follow-up). "sync_threads needs a thread agent": a CTA, warp-group or rank cursor is refused at a plain barrier. The plain `T.sync_threads()` is a cut whose events are those of the D8 row, with no named barrier ids in the launch; at TileScale `9ba8a605` the memory order of `DD:87`, `DD:114` and `DC:237` rests on the registered assumption A5 (a) (`tilescale_barrier_orders_memory`), not on documented D8, so a kernel theorem built on this cut must declare A5 (a). | B (stated) | K25/K26 (`DD:410`, `DD:461`, `DD:509`), K28 (`DC:216`) | declared, #2804 |
 | DL-150 | The TileScale parser refuses a scalar `prim_func` parameter such as `rank: T.int32` (DeepEP K23 `DD:38`, K25 `DD:271`, K26 `DD:548`, K28 `DC:121`). The signed A3.1 type `Parameter` has no scalar constructor, so admitting one changes a signed row. The quoted references keep the exact text and check the refusal. Where an elaborated program is needed, the named parse rewrite P1 of #2622 replaces the annotation with `T.Tensor((1,), T.int32)`; it changes one parameter annotation and no statement. | B (stated) | K23, K25, K26, K28 | declared, #2815 |
@@ -137,6 +139,55 @@ refused, and a future arm for it needs a uniformity premise within its group. Wa
 barriers are likewise left to a warp-level premise. An early `return` or
 `T.thread_return` before a barrier is not checked. Per-thread sites
 under a thread branch (F7b, for example `if tx < num_ranks: T.ld(...)`) stay admitted.
+
+## DL-122 · Static loops around one site
+
+[`Scale.Unroll`](../VeriTile/TileLang/Scale/CursorLoop.lean) implements option (b) of F7c
+(#2804). A `T.serial` loop whose start, stop and step are integer literals after
+specialization, with a positive step and at least one iteration, and whose body is a single
+communication site that binds no name, is replaced before the cursor starts by one
+iteration `for i in T.serial(v, v + 1)` per value. `unrollL_run` proves that the
+footprinted executor gives the unrolled stream the meaning of the source stream. Because
+the body binds nothing, no binding of the body is live after the loop. Every other loop,
+every non-signal `while` loop and every role keep the DL-121 refusal (option (c)).
+
+Of the K22–K28 sites, only K23 `DD:67` (`T.st` per local expert) is admitted. K22 and K24
+have no site in a loop. These loops stay refused and need a rewrite in their kernel plans:
+
+- K25: the sender `while` loops `DD:332` and `DD:343`, the receiver `while` loops `DD:451`
+  and `DD:452` (F8 spin), and the receiver `for` loops `DD:467` and `DD:481`, which bind
+  `token_idx_in_buffer` and `local_src_idx`;
+- K26: the same six, the sender `while` loops `DD:601` and `DD:612`, the receiver `while`
+  loops `DD:693` and `DD:694` (F8 spin), and the receiver `for` loops `DD:709` and `DD:722`;
+- K27: `DC:52`, which binds `token_idx`, `current_head` and `expected_head`;
+- K28: the `while` loops `DC:171`, `DC:242` and `DC:285`, the `for` loops `DC:183`, `DC:276`,
+  `DC:308`, `DC:310` and `DC:331`, which bind names or hold several statements, and the
+  `T.vectorized` loop `DC:311`.
+
+The survey test scans with `Cursor.site []`, with no signal names, so a loop whose only site
+is a signal guard would be missed; none was found in these references.
+
+## DL-123 · Leaving an unrolled iteration
+
+[`Scale.Unroll.cutIn`](../VeriTile/TileLang/Scale/CursorLoop.lean) resolves the site of a
+unit iteration with the unchanged `Cursor.resolveCut` in the frame `runLoop` gives the body.
+Its continuation restores the enclosing lexical state and runs the rest of the iteration as
+a unit iteration again. `exit_run` states the continuation's meaning under the premise that
+the resolver's continuation keeps the scope's names, fixed names and floats.
+
+Of the two options of review 8025772316, option (a) is implemented, the smaller one:
+`exitChecked` checks that premise at run time and refuses a continuation whose names, fixed
+names or floats are not `(i, v) :: f.names`, `i :: f.fixed` and `f.floats`, with
+"communication result changes the loop iteration's scope". `cutIn_unit` shows that every
+continuation of such a cut passes `exitChecked`, and `exitChecked_run` gives the meaning of
+one that passes. A barrier in an admitted loop is therefore refused once a sync arm adds its
+phase name (the #2807 arm adds `(SyncCut.phaseName, k + 1)`), instead of losing the name and
+arriving again in the same phase. Keeping the added names across the iteration (option (b))
+is left until an arm needs it. For main's `atom_add` arm the reviewer proved the three
+premises by `rfl'`, so the check passes there.
+
+The resolver on main admits only literal signal subscripts, so a site such as `DD:68`, which
+names the binder `i`, also needs its cut arm (F1) to evaluate the subscript in the scope.
 
 ## DL-121 · Sites nested in loops
 
