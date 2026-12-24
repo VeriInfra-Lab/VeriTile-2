@@ -1031,6 +1031,7 @@ globs = [
   "tests.lean.TileLangExecFootprint",
   "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileLangScaleScoped",
+  "tests.lean.TileLangScaleScopedWhile",
   "tests.lean.TileScaleCursorNested",
   "tests.lean.TileScaleCursorLoop",
   "tests.lean.TileLangScaleBlocksCut",

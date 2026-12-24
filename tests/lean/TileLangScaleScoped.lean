@@ -248,16 +248,15 @@ private def refusalOf (p : Program) : String :=
 
 private def useTail : Statement := .assign (.index `out z) (.ident tail)
 
-/- Both programs get past "allocation shadows or escapes its scope" and stop next at the
-sender arm's `while token_idx < token_end_idx:` (K25 `DD:332`; the same loop in K26), whose
-body declares further scalars: the F7c gap. -/
-#guard refusalOf NcAdmission.k25Original == "allocation outside a serial or launch scope"
-#guard refusalOf NcAdmission.k26Original == "allocation outside a serial or launch scope"
+/- Both programs get past "allocation shadows or escapes its scope". The next stop, the sender
+arm's `while token_idx < token_end_idx:` (K25 `DD:332`; the same loop in K26), is admitted by
+F7d; `TileLangScaleScopedWhile` pins the stops after it. -/
+#guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
+  refusalOf p != "allocation shadows or escapes its scope"
 #guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
   let (yes, no) := arms p
   (yes.filter isWhile).length == 1 && (no.filter isWhile).length ≥ 1 &&
   [yes, no].all (fun arm => arm.contains (.assign (.variable tail) (.call `T.alloc_var [.pos (.string "int32")]))) &&
-  result ((yes.find? isWhile).toList) == "allocation outside a serial or launch scope" &&
   -- Up to that `while` the sender arm lowers.
   (lowered (yes.takeWhile (!isWhile ·))).toOption.isSome
 

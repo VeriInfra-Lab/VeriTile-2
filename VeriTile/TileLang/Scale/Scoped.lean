@@ -127,6 +127,17 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
       let tail ← lower mode next σ nested base ss
       return ⟨inner.allocs ++ tail.allocs,
         .loop bs `T.serial (Params.arguments σ args) inner.code :: tail.code⟩
+    -- #2804 F7d (K25 DD:332, K26 DD:601): a `while` body is a scope entered once per iteration,
+    -- as a serial loop body is. Its declarations are fresh in every iteration and may not occur
+    -- in the condition, the rest of the scope or after it. Termination is the executor's
+    -- counter rule (`Exec.counterShape`), not checked here.
+    | .whileLoop cond body =>
+      if !Alloc.mentionsAllocation [.branch cond [] []] then
+        let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
+        let boundary := Params.valueRefs cond ++ outer ++ Macro.stmtsRefs ss
+        let inner ← lower mode boundary σ Bool.true base body
+        let tail ← lower mode next σ nested base ss
+        return ⟨inner.allocs ++ tail.allocs, .whileLoop cond' inner.code :: tail.code⟩
     -- #2804 F14 (K27 DC:55–58, DC:63–67): stores to a scalar inside branch arms.
     -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
     -- to that arm.
@@ -188,6 +199,11 @@ private def firstStores (scalars : List Name) (unstored : List Name) :
         pure (a ++ b.filter (!a.contains ·))
       | .loop _ _ args body => do
         check (Params.argumentsRefs args)
+        let _ ← firstStores scalars unstored body
+        pure unstored
+      -- #2804 F7d: a `while` body is checked like a loop body; it may run zero times.
+      | .whileLoop cond body => do
+        check (Params.valueRefs cond)
         let _ ← firstStores scalars unstored body
         pure unstored
       | s => do check (Macro.stmtRefs s); pure unstored
