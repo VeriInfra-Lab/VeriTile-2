@@ -4,6 +4,7 @@ import VeriTile.TileLang.Scale.CursorEvent
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Scale.SyncCut
 import VeriTile.TileLang.Scale.BlocksCut
+import VeriTile.TileLang.Scale.MemCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -243,7 +244,7 @@ noncomputable def atomCut (q : Cursor) (s : Statement) (a : Agent) (p : Addr)
 
 /-! ## Source-resolved cuts (#2648) -/
 
-open private atomAddSig scaleArg? from VeriTile.TileLang.DSL.Accepted
+open private atomAddSig scaleArg? ncDefaultsOK from VeriTile.TileLang.DSL.Accepted
 
 /-- Resolve one cell using the continuation's bindings. Indices must already
 be scalar expressions: a memory operand needs its own segment or cut. -/
@@ -316,6 +317,71 @@ private noncomputable def resolveGuard (q : Cursor) (s : Statement) (a : Agent)
   unless layout r.base = some reading do throw "signal layout mismatch"
   q.guardCut s a r.base reading .plain
 
+/-! ## `T.ld` and `T.st` cuts (#2804 F1) -/
+
+/-- One int32 cell of a bound buffer, with lexical indices only. -/
+noncomputable def memCell (q : Cursor) (v : Value) : Except String Expr.Region := do
+  let .index n cs := v | throw "expected an indexed cell"
+  unless !cs.isEmpty && (Params.indicesNames cs).isEmpty do throw "expected scalar cell indices"
+  let some (.region view) := q.names.lookup n | throw "unbound buffer"
+  let r ← view.select (← Expr.subscripts (q.frame (.single default)) cs)
+  unless r.axes.isEmpty && r.dtype == .int && !r.int64 do throw "expected one int32 cell"
+  return r
+
+/-- A PE operand, evaluated from lexical bindings only. -/
+noncomputable def peArg (q : Cursor) : Option Value → Except String (Option Int)
+  | none => .ok none
+  | some v => do
+    unless (Params.valueNames v).isEmpty do throw "expected a scalar peer operand"
+    let .integer k ← Expr.eval (q.frame (.single default)) v | throw "expected an integer peer operand"
+    return some k
+
+/-- `T.st(dst, value, scope="gpu", sem="weak", na=False, dst_pe=-1)` (comm.py, 71e71457):
+one store of the resolved cell. The value is lexical; the continuation is unchanged. -/
+noncomputable def resolveSt (q : Cursor) (a : Agent) (args : List Argument) :
+    Except String (Next (Except String Cursor)) := do
+  unless (TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args) do
+    throw "invalid st arguments"
+  let some dst := scaleArg? args `dst 0 | throw "missing st destination"
+  let some value := scaleArg? args `value 1 | throw "missing st value"
+  let .string scope := (scaleArg? args `scope 2).getD (.string "gpu") | throw "expected a literal st scope"
+  let .string sem := (scaleArg? args `sem 3).getD (.string "weak") | throw "expected a literal st order"
+  unless (Params.valueNames value).isEmpty do throw "st value reads memory"
+  let r ← q.memCell dst
+  let p ← MemCut.peer a q.names r.base (← q.peArg (scaleArg? args `dst_pe 5))
+  let cell ← MemCut.storeCell (← Expr.eval (q.frame (.single default)) value)
+  let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf q.names) .st scope sem (MemCut.args a p)
+    | throw "unsupported st order or scope"
+  return .emitGroup ⟨a, e, .store cell⟩ [] fun _ => .ok q
+
+/-- `T.ld(src, value, scope="gpu", sem="weak", na=False, nc=False, src_pe=-1)`: one load
+of the resolved cell. The continuation first assigns the returned int32 to the
+thread-private destination cell, in its next segment, as a source assignment. -/
+noncomputable def resolveLd (q : Cursor) (a : Agent) (args : List Argument) :
+    Except String (Next (Except String Cursor)) := do
+  unless (TileSignature.binds ⟨[`src, `value, `scope, `sem, `na, `nc, `src_pe], 2, 7⟩ args &&
+      ncDefaultsOK args) do throw "invalid ld arguments"
+  let some src := scaleArg? args `src 0 | throw "missing ld source"
+  let some (.index n cs) := scaleArg? args `value 1 | throw "expected an indexed ld destination"
+  let .string scope := (scaleArg? args `scope 2).getD (.string "gpu") | throw "expected a literal ld scope"
+  let .string sem := (scaleArg? args `sem 3).getD (.string "weak") | throw "expected a literal ld order"
+  let nc ← match scaleArg? args `nc 5 with
+    | none | some (.boolean Bool.false) => pure Bool.false
+    | some (.boolean Bool.true) => pure Bool.true
+    | _ => throw "expected a literal nc"
+  let .thread c _ t := a | throw "ld result needs a thread"
+  let slot ← q.memCell (.index n cs)
+  unless slot.base.space == .local c t do throw "expected a thread-private ld destination"
+  let r ← q.memCell src
+  let p ← MemCut.peer a q.names r.base (← q.peArg (scaleArg? args `src_pe 6))
+  let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf q.names) (.ld nc) scope sem (MemCut.args a p)
+    | throw "unsupported ld order or scope"
+  return .emitGroup ⟨a, e, .noValue⟩ [] fun
+    | [some cell] => do
+      let v ← MemCut.loadValue cell
+      return {q with todo := .assign (.index n cs) v :: q.todo}
+    | _ => .error "expected a single ld result"
+
 /-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
 arrival, then the return. Between them the same statement stays at the head of
 the continuation, so the return is resolved at that site after an empty segment.
@@ -373,6 +439,8 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.atom_add args | .assign _ (.call `T.atom_add args)
   | .assign _ (.call `atom_add args) => q.resolveAtom s a args layout
   | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
+  | .invoke `T.st args => q.resolveSt a args
+  | .invoke `T.ld args => q.resolveLd a args
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
