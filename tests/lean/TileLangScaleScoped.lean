@@ -36,12 +36,32 @@ private def k23Arm : List Statement :=
   | _ => []
 
 /-- The arm without its DD:81 statement, whose `sum = T.alloc_local([1], "int32")` sits in a
-thread branch, which F14 does not admit (an allocation in a branch arm). -/
+thread branch (admitted by F14b, below). -/
 private def k23Slice : List Statement :=
   k23Arm.filter fun s => !(Params.statementNames s).contains `T.alloc_local
 
 #guard k23Arm.length == k23Slice.length + 1
-#guard result k23Arm == "allocation outside a serial or launch scope"
+/- #2804 F14b: the full arm passes the scalar lowering. `sum` (DD:81) is scoped to the
+`if tx < num_local_experts:` arm. -/
+#guard match lowered k23Arm with
+  | .ok b => b.allocs.map (·.name) == [`barrier_acq, `sum] &&
+      (b.allocs.find? (·.name == `sum)).any (fun a => !(a.form matches .var ..))
+  | .error _ => Bool.false
+
+/-- Mutation: a use of `sum` after its arm, at the second `T.sync_threads()` of the arm. -/
+private def k23SumAfter : List Statement := Id.run do
+  let mut out := []
+  let mut seen := 0
+  for s in k23Arm do
+    out := out ++ [s]
+    if s == .invoke `T.sync_threads [] then
+      seen := seen + 1
+      if seen == 2 then
+        out := out ++ [.assign (.index `moe_recv_counter_mapped z) (.index `sum z)]
+  return out
+
+#guard k23SumAfter.length == k23Arm.length + 1
+#guard result k23SumAfter == "allocation shadows or escapes its scope"
 
 private def k23σ : Bindings := [(`barrier_acq, .index `barrier_acq z)]
 
@@ -138,6 +158,34 @@ private def cond : Value := .binary .lt (.ident `tx) (.integer 2)
   "scalar initializer outside non-negative int32"
 #guard result [declInit (.boolean Bool.true)] == "expected an integer scalar initializer"
 #guard (Scale.scopedBody .tileLang [] [declInit (.integer 7)]).toOption.isNone
+
+-- #2804 F14b: allocations in a branch arm. The K25 DD:580–585 shape.
+private def elect : Value := .binary .and (.binary .eq (.ident `w) (.integer 0))
+  (.call `T.shuffle_elect [.pos (.integer 32)])
+private def value : Statement := .assign (.variable `value) (.call `T.alloc_var [.pos (.string "int32")])
+private def dd581 : List Statement :=
+  [value, .assign (.variable `value) (.index `cpm [.atIndex (.integer 0)]),
+   .invoke `T.st [.pos (.index `cso [.atIndex (.integer 0)]),
+     .pos (.binary .sub (.neg (.ident `value)) (.integer 1)), .keyword `dst_pe (.ident `r)]]
+private def local1 : Statement := .assign (.variable `a)
+  (.call `T.alloc_local [.pos (.list [.integer 1]), .pos (.string "int32")])
+private def useA : Statement := .assign (.index `out z) (.index `a z)
+
+#guard (lowered [.branch elect dd581 [], .invoke `T.sync_warp []]).toOption.map (·.allocs) ==
+  some [scalar `value]
+#guard result [.branch elect dd581 [], .assign (.index `out z) (.ident `value)] ==
+  "allocation shadows or escapes its scope"
+#guard result [.branch elect [value, .assign (.index `out z) (.ident `value)] []] ==
+  s!"{Scale.scalarReadBeforeStore}: value"
+#guard result [.branch cond [local1, useA] []] == "accepted"
+#guard result [.branch cond [local1] [], useA] == "allocation shadows or escapes its scope"
+#guard result [.branch cond [local1] [useA]] == "allocation shadows or escapes its scope"
+#guard result [.branch cond [local1] [local1]] == "allocation shadows or escapes its scope"
+#guard result [.branch (.binary .lt (.index `a z) (.integer 1)) [local1] []] ==
+  "allocation shadows or escapes its scope"
+#guard result [decl, store, .branch cond [decl] [], use] == "allocation shadows or escapes its scope"
+#guard result [loop [.branch cond [local1] []]] == "only scalar allocations inside serial loops"
+#guard result [loop [.branch cond [decl, store, use] []]] == "accepted"
 
 #print axioms Scale.staticInit_eval
 

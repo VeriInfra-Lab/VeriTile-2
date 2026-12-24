@@ -545,8 +545,8 @@ private def refusal (p : Program) : String :=
 #guard refusal (prog [loop [decl, init], .ret (.ident `x)]) ==
     "allocation shadows or escapes its scope"
 
-#guard refusal (prog [.branch (.boolean Bool.true) [decl, init] []]) ==
-    "allocation outside a serial or launch scope"
+-- #2804 F14b: an allocation in a branch arm is scoped to the arm.
+#guard refusal (prog [.branch (.boolean Bool.true) [decl, init] []]) == "accepted"
 
 #guard refusal (prog [decl, init, .loop [`x] `T.serial [.pos (.integer 1)] []]) ==
     "scalar used as a loop binder"
