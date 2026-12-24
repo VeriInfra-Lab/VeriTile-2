@@ -28,7 +28,14 @@ the template body is not source the front end reads: an agent on rank `r` adds `
 system-scope release, to word `barrier[r]` of each peer copy it signals (`wordOn`). A CTA
 signals every rank below the tensor's extent; thread `t` signals rank `t` only, if
 `t < extent`, as DeepEP's `barrier_block` does. `T.sync_blocks` releases nothing: its row has
-no memory order. -/
+no memory order.
+
+**Separate groups (#2804 F21).** The pinned template (`tl_templates/cuda/sync.h` at
+`9ba8a605`, lines 163–181) enters with `memory_fence_sys()` and `__syncthreads()`, then has each
+thread `tid < num_ranks` issue two separate system-scope atomics on the words, then spins on
+its own words. The words are not written by the entry, so each word release is its own
+singleton group, issued after the arrival and before the return (`wordsName`,
+`Site.nextRelease`). Every group of the arm is then a singleton, hence a `CASGroup`. -/
 
 namespace VeriTile.TileLang.Scale.BlocksCut
 open Lean VeriTile.Dist VeriTile.Dist.Primitive
@@ -51,6 +58,16 @@ def natOf (names : List (Name × Expr.Scalar)) (x : Name) (what : String) : Exce
   match names.lookup x with
   | some (.integer k) => if 0 ≤ k then .ok k.toNat else .error s!"negative rendezvous {what}"
   | _ => .error s!"block rendezvous needs the launch {what}"
+
+/-- #2804 F21. Not a Python identifier, so no source name collides with it. -/
+def wordsName (n : Name) : Name := .str n "#rendezvous_words"
+
+/-- #2804 F21. The word releases issued on `n` since the agent's last arrival or return there.
+A missing binding is the count 0. -/
+def wordsOf (names : List (Name × Expr.Scalar)) (n : Name) : Nat :=
+  match names.lookup (wordsName n) with
+  | some (.integer k) => k.toNat
+  | _ => 0
 
 /-- The number of rendezvous events issued so far on `n`. -/
 def phaseOf (names : List (Name × Expr.Scalar)) (n : Name) : Except String Nat :=
@@ -132,6 +149,11 @@ structure Site where
 def Site.releases (x : Site) (a : Agent) : List VeriTile.Dist.Emission :=
   x.peers.map fun d => ⟨a, wordRelease x.view.base x.stride a.rankOf d, .noValue⟩
 
+/-- #2804 F21. The next word release of the agent: release `j` of `T.barrier_blocks` between
+its arrival (an even phase) and its return, while one is left. -/
+def Site.nextRelease (x : Site) (a : Agent) (release : Bool) (j : Nat) : Option Emission :=
+  if release && x.phase % 2 == 1 then (x.releases a)[j]? else none
+
 theorem phaseOf_cons (names : List (Name × Expr.Scalar)) (n : Name) (k : Nat) :
     phaseOf ((phaseName n, .integer (k + 1)) :: names) n = .ok (k + 1) := by
   simp [phaseOf, List.lookup]
@@ -161,6 +183,38 @@ theorem countOf_pos {names : List (Name × Expr.Scalar)} {n : Name} {c : Nat}
     · simp [hn, hm, bind, Except.bind, pure, Except.pure] at h
       omega
     · simp [hn, hm, bind, Except.bind] at h
+
+private theorem key_ne_words (n : Name) : (keyName n == wordsName n) = Bool.false := by
+  simp [keyName, wordsName]
+
+private theorem count_ne_words (n : Name) : (countName n == wordsName n) = Bool.false := by
+  simp [countName, wordsName]
+
+private theorem phase_ne_words (n : Name) : (phaseName n == wordsName n) = Bool.false := by
+  simp [phaseName, wordsName]
+
+private theorem words_ne_phase (n : Name) : (wordsName n == phaseName n) = Bool.false := by
+  simp [phaseName, wordsName]
+
+theorem wordsOf_cons (names : List (Name × Expr.Scalar)) (n : Name) (j : Nat) :
+    wordsOf ((wordsName n, .integer j) :: names) n = j := by
+  simp [wordsOf, List.lookup]
+
+theorem wordsOf_phase_cons (names : List (Name × Expr.Scalar)) (n : Name) (v : Expr.Scalar) :
+    wordsOf ((phaseName n, v) :: names) n = wordsOf names n := by
+  simp only [wordsOf, List.lookup, words_ne_phase]
+
+theorem natOf_key_words (names : List (Name × Expr.Scalar)) (n : Name) (v : Expr.Scalar) (w : String) :
+    natOf ((wordsName n, v) :: names) (keyName n) w = natOf names (keyName n) w := by
+  simp only [natOf, List.lookup, key_ne_words]
+
+theorem countOf_words (names : List (Name × Expr.Scalar)) (n : Name) (v : Expr.Scalar) :
+    countOf ((wordsName n, v) :: names) n = countOf names n := by
+  simp only [countOf, natOf, List.lookup, count_ne_words]
+
+theorem phaseOf_words (names : List (Name × Expr.Scalar)) (n : Name) (v : Expr.Scalar) :
+    phaseOf ((wordsName n, v) :: names) n = phaseOf names n := by
+  simp only [phaseOf, List.lookup, phase_ne_words]
 
 /-- A warp-group or rank agent has no rendezvous reading. -/
 theorem peers_other {a : Agent} (h : (∀ c, a ≠ .cta c) ∧ ∀ c g t, a ≠ .thread c g t) (e : Nat) :
