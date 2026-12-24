@@ -112,7 +112,9 @@ theorem afterBarrier_after (σ : DistState) :
     afterBarrier.after ctx σ = .error "nested communication site inside local control flow" := by
   rfl'
 
-/-- **Frame on D1.** The refused flag-store step is the same in every state. -/
+/-- **Refusal is state-independent on D1.** The flag-store step is refused the same way in every
+state, so `hag` and `hl` are not used. This is not an instance of `next_frame`: D1 has no
+`next_frame` witness while the generic Cursor refuses nested sites (DL-89). -/
 theorem afterBarrier_frame {σ τ : DistState}
     (hag : DistState.AgreesOn ((afterBarrier.segment ctx).reads σ) σ τ)
     (hl : DistState.SameLocal (.cta ctx.cta) σ τ) :
