@@ -258,6 +258,9 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t04-all2all-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t05-ring-reduce-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t05-cas-barrier-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t07-k18-p2p-put-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t08-k20-inter-node-p2p-001 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t08-k21-add-continuous-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
@@ -331,6 +334,8 @@ else
             "python3 -B bench/tilelang/tutorials/T03/check_sources.py --self-test"
             "python3 -B bench/tilelang/tutorials/T04/check_sources.py --self-test"
             "python3 -B bench/tilelang/tutorials/T05/check_sources.py --self-test"
+            "python3 -B bench/tilelang/tutorials/T07/check_sources.py --self-test"
+            "python3 -B bench/tilelang/tutorials/T08/check_sources.py --self-test"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/cross_entropy/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/topk/triton --check"
             "python3 -B scripts/bench/generate_jit_correspondence.py bench/nanogpt/generate/sample/triton --check"

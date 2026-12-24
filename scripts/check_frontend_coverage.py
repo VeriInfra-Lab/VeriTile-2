@@ -32,8 +32,9 @@ token_softmax_bloom token_softmax_llama uniform_sampling var_len_copy
 """.split())
 # #2674 checked these seven DeepEP rows against the pinned Triton-distributed tree.
 NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
-# #2683 checked these seven rows against both pinned TileScale trees (71e71457 / 9ba8a605).
-TILESCALE_NO_COUNTERPART = {'K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'}
+# #2683 checked seven rows against both pinned TileScale trees (71e71457 / 9ba8a605); owner list 79
+# item 3c gives K18, K20 and K21 project-written sources (#2587).
+TILESCALE_NO_COUNTERPART = {'K12', 'K14', 'K15', 'K16'}
 GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 

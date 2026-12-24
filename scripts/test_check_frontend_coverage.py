@@ -12,7 +12,7 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 27])
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 30])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
@@ -40,7 +40,7 @@ class CoverageTests(unittest.TestCase):
                 if line.startswith('| K')}
         marker = 'out — no counterpart at 71e71457 / 9ba8a605'
         self.assertEqual({n for n, row in rows.items() if marker in row},
-                         {'K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'})
+                         {'K12', 'K14', 'K15', 'K16'})
         k13_tilescale = rows['K13'].split('|')[5]
         for old, new in [(' ' + marker + ' |', ' out |'),
                          (' ' + marker + ' |', ' ' + marker.replace('71e71457', 'other') + ' |'),
