@@ -1,0 +1,17 @@
+{
+  "batch_id": "deepep-k22-clear-barrier-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T21:01:26Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "a7b0bee8dc5fdf655313b8bf2ba24e964bf10782",
+  "started": "2026-12-24T21:00:51Z",
+  "tests": {
+    "k22/e24_r3_k6": "ok",
+    "k22/e256_r16_k8": "ok",
+    "k22/e32_r4_k1": "ok",
+    "k22/e64_r8_k8": "ok",
+    "k22/e8_r2_k2": "ok"
+  }
+}
