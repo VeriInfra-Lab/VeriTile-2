@@ -26,9 +26,9 @@ the stated clear partition `k22Plan` (threads `[0, 256)`, width 4, DL-130).
 
 **Scope (owner list 80 item 4).** Every result under `RankClearBarrier` is about **the
 barrier-inserted version** of K22: the quoted program with the two DL-85 barriers and a CTA
-barrier between the rank clear `DL:120` and the increment `DL:143`. The generated CUDA of one
-geometry has that barrier (evidence note 8041011070, cited at `RankClearBarrier`); the other
-geometries wait on GPU batch #2885.
+barrier between the rank clear `DL:120` and the increment `DL:143`. The generated CUDA of all five
+batch geometries has that barrier (GPU batch #2902, judged PASS, cited at `RankClearBarrier`); it
+stays a named premise, registered the DL-85 way.
 
 **Proved (symbolic in the worker, the checker, the frame and the continuation):**
 - `genLaunch_program`: each thread runs the nested-site program with the per-thread library;
@@ -525,9 +525,13 @@ Evidence (evidence note 8041011070 on #2597; not a confirmation): the CUDA that 
 the fixture `k22-e8-r2-k2-3c42cd52.cu` of #2885) has a `__syncthreads()` at the top level of the
 `if` block that holds both statements, between the `DL:120` clear and the `DL:143` increment. It
 follows the two scalar stores `expert_begin`, `expert_end` (`DL:122–125`), which write
-thread-local cells only; this premise places it directly after `DL:120`. The other four geometries
-(`e64_r8_k8`, `e256_r16_k8`, `e24_r3_k6`, `e32_r4_k1`) wait on GPU batch
-`deepep-k22-clear-barrier-001` (#2885). In that CUDA the clear is not an own-row clear (a
+thread-local cells only; this premise places it directly after `DL:120`. GPU batch
+`deepep-k22-clear-barrier-001` (#2902, added by #2885; judgment 8046499618 on #2902, PASS) finds
+the same in all five geometries (`e8_r2_k2`, `e64_r8_k8`, `e256_r16_k8`, `e24_r3_k6`,
+`e32_r4_k1`): one unconditional `__syncthreads()` between `DL:120` and `DL:143`. This is evidence
+for the pinned TileScale `9ba8a605` JIT and these five geometries only, not a proof that TileLang
+inserts the barrier, so the premise stays named, registered the DL-85 way. In that CUDA the clear
+is not an own-row clear (a
 candidate observation): thread `tx` zeroes words `1024+4tx…1027+4tx` and `2048+4tx…2051+4tx`,
 while its row is `1024+8tx…1031+8tx` (the width-4 share of `genK22_rankClear_crossRow` and
 `genK22_rankClear_cover`), so ordering the clear before the increment rests on this barrier. -/
