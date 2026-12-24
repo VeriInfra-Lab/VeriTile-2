@@ -1,0 +1,15 @@
+{
+  "batch_id": "t08-k20-put-scatter-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T19:58:16Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "15f0aa9b9cb1e963ec2733c323862f79c6c43661",
+  "started": "2026-12-24T19:55:04Z",
+  "tests": {
+    "k20_put_scatter/exact": "ok",
+    "k20_put_scatter/neg_skip_intra_put": "ok",
+    "k20_put_scatter/normal": "ok"
+  }
+}
