@@ -61,6 +61,18 @@ class LedgerSummary(unittest.TestCase):
                             covered.add(stmt)
         self.assertEqual(bench - covered, set())
 
+    def test_row_without_id_is_counted_not_named(self):
+        # The TileScale D6 port row has no K/D/L id: the MoE cell names D1-D6 and L1 only, and the count covers the port.
+        text = LEDGER.read_text()
+        row = next(line for line in text.splitlines() if line.startswith('| TileScale port of D6 '))
+        self.assertIn('| `proved on an abstract model` |', row)
+        self.assertFalse([e for e in check_summary(text) if e.startswith("Summary 'MoE'")])
+        mutated = text.replace(row, row.replace('| `proved on an abstract model` |', '| `not started` |', 1))
+        errors = [e for e in check_summary(mutated) if e.startswith("Summary 'MoE'")]
+        self.assertIn("Summary 'MoE' `proved on an abstract model`: states 8, rows give 7"
+                      ' (D1, D2, D3, D4, D5, D6, L1)', errors)
+        self.assertFalse([e for e in errors if 'names' in e])
+
     def test_changed_row_result_fails(self):
         text = LEDGER.read_text()
         row = next(line for line in text.splitlines() if line.startswith('| K11 '))
@@ -91,14 +103,14 @@ class LedgerSummary(unittest.TestCase):
 
     def test_wrong_and_missing_total_row_fail(self):
         text = LEDGER.read_text()
-        total = '| Total | 77 | 21 | 17 | 8 | 5 | 3 | 23 |'
+        total = '| Total | 77 | 21 | 18 | 8 | 5 | 3 | 22 |'
         self.assertIn(total, text)
-        wrong_rows = text.replace(total, '| Total | 76 | 21 | 17 | 8 | 5 | 3 | 23 |', 1)
+        wrong_rows = text.replace(total, '| Total | 76 | 21 | 18 | 8 | 5 | 3 | 22 |', 1)
         errors = check_summary(wrong_rows)
         self.assertTrue(any("Summary 'Total' Rows: states 76, group sections sum to 77" in e for e in errors))
         self.assertTrue(any("Summary 'Total': value columns sum to 77, but Rows states 76" in e for e in errors))
 
-        wrong_col = text.replace(total, '| Total | 77 | 20 | 17 | 8 | 5 | 3 | 23 |', 1)
+        wrong_col = text.replace(total, '| Total | 77 | 20 | 18 | 8 | 5 | 3 | 22 |', 1)
         errors = check_summary(wrong_col)
         self.assertTrue(any("Summary 'Total' `provable as written`: states 20, group sections sum to 21" in e
                             for e in errors))
