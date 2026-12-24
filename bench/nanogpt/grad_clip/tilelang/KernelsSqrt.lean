@@ -79,5 +79,44 @@ theorem unclampedCoefficientKernel_fastMath : unclampedCoefficientKernel.fastMat
 #axiomsClean coefficientKernel_accepted
 #axiomsClean unclampedCoefficientKernel_accepted
 
+/-! ### The `**` refusal (#2782, DL-99)
+
+The original coefficient kernel is refused and the restatement passes. Two probes: `**` on an
+outer parameter and literals passes, and the builtin `pow` on a buffer value is refused. -/
+
+theorem original_coefficientKernel_powRefused :
+    VeriTile.Bench.NanoGPT.GradClip.TileLang.coefficientKernel.powRefusal? = some powRefusal := by
+  decide +kernel
+theorem coefficientKernel_powFree : coefficientKernel.powRefusal? = none := by decide +kernel
+theorem unclampedCoefficientKernel_powFree :
+    unclampedCoefficientKernel.powRefusal? = none := by decide +kernel
+
+private def powParamProbe : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def probe(Total, Norm, K): {
+    Total: T.Tensor([1], T.float32);
+    Norm: T.Tensor([1], T.float32);
+    Coeff = T.empty([1], T.float32);
+    with T.Kernel(1, threads=1) as pid: {
+      Coeff[0] = Total[0] * ((2.0 * K) ** 0.5)
+    };
+    return Coeff
+  }
+}
+
+private def builtinPowProbe : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def probe(Total, Norm): {
+    Total: T.Tensor([1], T.float32);
+    Norm: T.Tensor([1], T.float32);
+    Coeff = T.empty([1], T.float32);
+    with T.Kernel(1, threads=1) as pid: {
+      Coeff[0] = pow(Total[0], 0.5)
+    };
+    return Coeff
+  }
+}
+
+#guard powParamProbe.powRefusal? == none
+#guard builtinPowProbe.powRefusal? == some powRefusal
+
 end VeriTile.Bench.NanoGPT.GradClip.TileLang.Sqrt
 
