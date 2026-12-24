@@ -52,7 +52,7 @@ def test(case_id, op, m, n, k, control):
 
 def build_batch():
     return dict(protocol=1, batch_id=BATCH_ID, mode="compare", supersedes=None,
-                requires=dict(sm=90, gpus=1, nodes=1, env="tilelang"), timeout_s=600,
+                requires=dict(sm=90, gpus=1, nodes=1, env="tilelang", free_memory_per_gpu_gib=1), timeout_s=600,
                 notes=["#2673, owner list 78 item 5d (b): project-written (项目自写) fused TileLang kernels "
                        "for nanoGPT linear+GELU and linear+residual. Not upstream TileLang kernels.",
                        "Every launch disables fast math. The torch reference is float64 on the same inputs.",
