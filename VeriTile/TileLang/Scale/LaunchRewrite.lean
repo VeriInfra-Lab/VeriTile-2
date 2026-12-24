@@ -251,7 +251,6 @@ end Arm
 /-! ## The launch -/
 
 namespace Nested
-open private lower from VeriTile.TileLang.Scale.Scoped
 
 /-- The hoists of F1, F2b and F3b, in that order, after the Scoped rewrite, each in every arm
 (`hoistList` enters the arms itself). -/
@@ -267,7 +266,7 @@ whole-program allocation pass is not run, so a body with nested non-scalar alloc
 def launchBody (outer : List Name) (body : List Statement) :
     Except String (Option (List Allocation) × List Statement) :=
   if (Params.statementsNames body).contains `T.alloc_var then do
-    let b ← lower .tileScale outer [] Bool.false [] body
+    let b ← scopedBody .tileScale outer body
     return (some b.allocs, hoists b.code)
   else return (none, hoists body)
 

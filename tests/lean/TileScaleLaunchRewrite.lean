@@ -99,6 +99,13 @@ rewrite. -/
   | .error e => e == "allocation shadows or escapes its scope"
   | .ok _ => Bool.false
 
+-- Review 8038474579: the launch runs F14's store-before-read check (`firstStores`), as
+-- `Program.threadBody` does, so a read of a scalar before its first store is refused.
+#guard match Nested.launchBody [] [.assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32")]),
+    .assign (.variable `y) (.ident `x)] with
+  | .error e => e == s!"{scalarReadBeforeStore}: x"
+  | .ok _ => Bool.false
+
 /-! ## K25 `DD:334` in an arm and in a `while` body (F2b, per arm)
 
 At `DD:334` (and `DD:603`, `DC:175`) the wait sits inside `while token_idx < token_end_idx:` and
