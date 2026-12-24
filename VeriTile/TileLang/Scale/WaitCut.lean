@@ -106,4 +106,72 @@ theorem strings_deepEP {names : List (Name × Expr.Scalar)} {rel : Comm.Relation
     · exact .inl rfl
   · cases h
 
+/-! ## Thresholds that read memory (#2804 F2b) -/
+
+/-- Not a Python identifier. The hoisted threshold of a `T.wait_*`. -/
+def thresholdName : Name := .str .anonymous "#wait_threshold"
+
+def waitNames : List Name := [`T.wait_eq, `T.wait_ne, `T.wait_ge, `T.wait_le, `T.wait_gt, `T.wait_lt]
+
+/-- The `expected` operand: the second positional argument or the keyword. -/
+def expectedOf : List Argument → Option Value
+  | .pos _ :: .pos e :: _ => some e
+  | args => args.findSome? fun | .keyword `expected e => some e | _ => none
+
+def setExpected (v : Value) : List Argument → List Argument
+  | .pos x :: .pos _ :: rest => .pos x :: .pos v :: rest
+  | args => args.map fun | .keyword `expected _ => .keyword `expected v | a => a
+
+/-- Bind a memory-reading wait threshold to `thresholdName` just before the wait, at the top
+level of a statement list, as `MemCut.hoistStores` does for a stored value. The cut then
+reads only the lexical binding, and the read of the threshold's cells (for DeepEP the
+`T.alloc_var` cell `x[0]` after the thread-body rewrite) is a read of the segment that ends
+at the wait. The source evaluates `expected` once, as an argument of `tl::wait_<rel>`, before
+it polls the word; the binding is that one evaluation, so the order is the source's.
+shortcut: top level only, as for `hoistStores`; a nested wait is refused by `localPrefix` (F7). -/
+def hoistThresholds : List Statement → List Statement
+  | [] => []
+  | s@(.invoke n args) :: ss =>
+    if waitNames.contains n then
+      match expectedOf args with
+      | some e => if (Params.valueNames e).isEmpty then s :: hoistThresholds ss
+          else .assign (.variable thresholdName) e ::
+            .invoke n (setExpected (.ident thresholdName) args) :: hoistThresholds ss
+      | none => s :: hoistThresholds ss
+    else s :: hoistThresholds ss
+  | s :: ss => s :: hoistThresholds ss
+
+/-- **Hoist.** A top-level wait whose threshold reads memory becomes the binding of that
+threshold followed by the same wait on the bound name. -/
+theorem hoistThresholds_wait {n : Name} {args : List Argument} {e : Value} (ss : List Statement)
+    (hn : waitNames.contains n = Bool.true) (he : expectedOf args = some e)
+    (hr : (Params.valueNames e).isEmpty = Bool.false) :
+    hoistThresholds (.invoke n args :: ss) =
+      .assign (.variable thresholdName) e ::
+        .invoke n (setExpected (.ident thresholdName) args) :: hoistThresholds ss := by
+  simp only [hoistThresholds, hn, if_true, he, hr]
+  rfl
+
+/-- **Identity on lexical thresholds.** A statement other than a memory-reading wait is kept. -/
+theorem hoistThresholds_keep {s : Statement} (ss : List Statement)
+    (h : ∀ n args e, s = .invoke n args → waitNames.contains n = Bool.true → expectedOf args = some e →
+      (Params.valueNames e).isEmpty = Bool.true) :
+    hoistThresholds (s :: ss) = s :: hoistThresholds ss := by
+  cases s with
+  | invoke n args =>
+    simp only [hoistThresholds]
+    split
+    · split
+      · rename_i e he; simp [h n args e rfl ‹_› he]
+      · rfl
+    · rfl
+  | _ => rfl
+
+/-- **The rewritten wait reads its threshold from the binding.** For the positional form,
+the `expected` operand of the rewritten wait is the bound name, which reads no memory. -/
+theorem expectedOf_setExpected_pos (v x y : Value) (rest : List Argument) :
+    expectedOf (setExpected v (.pos x :: .pos y :: rest)) = some v := rfl
+
+theorem thresholdName_lexical : Params.valueNames (.ident thresholdName) = [] := rfl
+
 end VeriTile.TileLang.Scale.WaitCut

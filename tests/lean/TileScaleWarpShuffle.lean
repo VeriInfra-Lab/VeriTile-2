@@ -1,0 +1,256 @@
+import VeriTile.TileLang.Scale.WarpShuffle
+import bench.tilelang.deepep_v1.intranode.References
+import bench.tilelang.deepep_v1.intranode.NcAdmission
+
+/-! #2804 F6b. Warp exchanges on the DeepEP sites, taken from the quoted references:
+`T.tvm_warp_shuffle` at K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K27 `DC:62` and K28
+`DC:297`, and `T.warp_any` at K28 `DC:285`. -/
+namespace TileScaleWarpShuffleTests
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+
+private def kernelBody (p : Program) : List Statement :=
+  match p.definition with
+  | .factory _ _ pf _ => match pf.body.find? (fun | .kernel .. => Bool.true | _ => Bool.false) with
+    | some (.kernel _ _ b) => b
+    | _ => []
+  | _ => []
+
+private def k25 := kernelBody VeriTile.Bench.References.NcAdmission.k25Original
+private def k26 := kernelBody VeriTile.Bench.References.NcAdmission.k26Original
+private def k27 := kernelBody VeriTile.Bench.References.CachedNotifyCombine.program
+private def k28 := kernelBody VeriTile.Bench.References.NcAdmission.k28Original
+
+private def block : List Nat := [768, 1, 1]
+/-- Every lane of warp 0 and a spread of the other threads. -/
+private def sample : List Nat := List.range 32 ++ (List.range 768).filter (· % 13 == 5)
+
+private def errorOf {α : Type} : Except String α → String
+  | .ok _ => ""
+  | .error e => e
+
+private def shfl (x : Name) (mask src : Value) : Value :=
+  .call `T.tvm_warp_shuffle [.pos mask, .pos (.ident x), .pos src, .pos (.integer 32), .pos (.integer 32)]
+
+/-- The first statement, at any depth, satisfying `p`. -/
+private partial def find (p : Statement → Bool) : List Statement → Option Statement
+  | [] => none
+  | s :: ss => if p s then some s else
+    let inner := match s with
+      | .branch _ y n => (find p y).orElse fun _ => find p n
+      | .loop _ _ _ b | .role _ b | .whileLoop _ b | .kernel _ _ b => find p b
+      | _ => none
+    inner.orElse fun _ => find p ss
+
+/-- Apply `f` to every statement, at any depth. -/
+private partial def mapS (f : Statement → Statement) : List Statement → List Statement :=
+  List.map fun s => match f s with
+    | .branch c y n => .branch c (mapS f y) (mapS f n)
+    | .loop bs it a b => .loop bs it a (mapS f b)
+    | .whileLoop c b => .whileLoop c (mapS f b)
+    | .role n b => .role n (mapS f b)
+    | .kernel g bs b => .kernel g bs (mapS f b)
+    | s => s
+
+private def calls (c : Name) (b : List Statement) : Bool := Macro.anyNestedList (fun
+  | .assign _ v | .ret v | .branch v _ _ | .whileLoop v _ => WarpShuffle.mentions (· == c) v
+  | _ => Bool.false) b
+
+/-! ## The quoted sites -/
+
+-- K25 `DD:440`/`DD:442` and K26 `DD:682`/`DD:684`: the broadcasts of `total_offset` and
+-- `num_tokens_to_recv` from lane 0, as quoted.
+#guard [k25, k26].all fun b =>
+  (find (· == .assign (.variable `total_offset) (shfl `total_offset (.neg (.integer 1)) (.integer 0))) b).isSome &&
+  (find (· == .assign (.variable `num_tokens_to_recv)
+    (shfl `num_tokens_to_recv (.neg (.integer 1)) (.integer 0))) b).isSome
+-- K27 `DC:62`: the source lane is the loop variable `j`.
+#guard (find (· == .assign (.variable `head) (shfl `current_head (.neg (.integer 1)) (.ident `j))) k27).isSome
+-- K28 `DC:297` (source lane `i`) and `DC:285` (`while T.warp_any(…)`).
+#guard (find (· == .assign (.variable `expected_head_i)
+  (shfl `expected_head (.neg (.integer 1)) (.ident `i))) k28).isSome
+#guard (find (fun | .whileLoop (.call `T.warp_any _) _ => Bool.true | _ => Bool.false) k28).isSome
+
+/-! ## Positive: converged, with the elected lane as the source -/
+
+-- With elected lane 0 (DL-152), all four bodies pass the convergence and source-lane check with
+-- no launch premise: the sites sit under `bx % 2 == 0` (K25, K26), `rank_id >= num_ranks` with
+-- `rank_id = tx // 32` (K27), and `tx < 32` (K28).
+#guard [k25, k26, k27, k28].map (fun b => sample.all fun t =>
+  WarpShuffle.check 0 block t b matches .ok (_, [])) = [Bool.true, Bool.true, Bool.true, Bool.true]
+#guard [k25, k26, k27, k28].map (fun b => (WarpShuffle.rewrite b).2) = [2, 2, 1, 2]
+-- The DL-153 refusal is lifted for these sites: each body lowers at every sampled thread, and
+-- no warp exchange is left in the lowered body.
+#guard [k25, k26, k27, k28].all fun b => sample.all fun t => match WarpShuffle.lower 0 block t b with
+  | .ok l => !calls `T.tvm_warp_shuffle l && !calls `T.warp_any l
+  | .error _ => Bool.false
+-- F6 alone still refuses them (DL-153), unchanged.
+#guard [k25, k26, k27, k28].all fun b => errorOf (WarpOps.lowerL 0 block 0 b) == WarpOps.shuffleRefusal
+-- `DD:440` becomes a read of this thread's cell for site 0, then its counter advances.
+#guard match WarpShuffle.lower 0 block 0 k25 with
+  | .ok l => (find (· == .assign (.variable `total_offset) (WarpShuffle.received 0)) l).isSome &&
+      (find (· == WarpShuffle.advance 0) l).isSome
+  | .error _ => Bool.false
+-- `DC:285` becomes a test of the cell, with the counter advanced on each pass and at the exit.
+#guard match WarpShuffle.lower 0 block 0 k28 with
+  | .ok l => (find (fun | .whileLoop c (s :: _) => c == .binary .ne (WarpShuffle.received 0) (.integer 0) &&
+      s == WarpShuffle.advance 0 | _ => Bool.false) l).isSome
+  | .error _ => Bool.false
+
+/-! ## The elected lane (DL-152) -/
+
+-- K25 `DD:430`–`DD:440`: `total_offset` is stored only under `T.shuffle_elect(32)`. With lane 5
+-- elected, lane 0 (the broadcast source) reads it before its first store, and is refused; lane 5
+-- is not a source and passes.
+#guard errorOf (WarpShuffle.check 5 block 0 k25) ==
+  "warp exchange source lane 0 reads total_offset before its first store"
+#guard errorOf (WarpShuffle.check 5 block 5 k25) == ""
+#guard errorOf (WarpShuffle.check 5 block 0 k26) ==
+  "warp exchange source lane 0 reads total_offset before its first store"
+
+/-! ## Refusals and the mutation -/
+
+private def remask (m : Value) : Statement → Statement
+  | .assign p (.call `T.tvm_warp_shuffle (_ :: as)) => .assign p (.call `T.tvm_warp_shuffle (.pos m :: as))
+  | s => s
+
+-- A mask that leaves lanes out: `0xFFFF` at K25 `DD:440`/`DD:442`.
+#guard errorOf (WarpShuffle.check 0 block 0 (mapS (remask (.integer 65535)) k25)) ==
+  WarpShuffle.maskRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (mapS (fun
+  | .whileLoop (.call `T.warp_any [.pos v]) b => .whileLoop (.call `T.warp_any [.pos v, .pos (.integer 65535)]) b
+  | s => s) k28)) == WarpShuffle.maskRefusal
+
+-- Mutation, a wrong source lane: `DD:440` broadcasting from lane 1. Lane 1 is not elected, so it
+-- reads `total_offset` before its first store.
+private def fromLane1 : Statement → Statement
+  | .assign (.variable `total_offset) (.call `T.tvm_warp_shuffle [m, v, _, w, z]) =>
+    .assign (.variable `total_offset) (.call `T.tvm_warp_shuffle [m, v, .pos (.integer 1), w, z])
+  | s => s
+#guard errorOf (WarpShuffle.check 0 block 1 (mapS fromLane1 k25)) ==
+  "warp exchange source lane 1 reads total_offset before its first store"
+#guard errorOf (WarpShuffle.check 0 block 0 (mapS fromLane1 k25)) == ""
+
+private def tx : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+private def xDecl : List Statement :=
+  [.assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32")]), .assign (.variable `x) (.integer 1)]
+private def site : Statement := .assign (.variable `y) (shfl `x (.neg (.integer 1)) (.integer 0))
+private def under (c : Value) : List Statement := tx :: xDecl ++ [.branch c [site] []]
+
+-- Divergent control: half a warp (`tx % 32 < 16`), and `tx < 48`, which splits warp 1.
+#guard errorOf (WarpShuffle.check 0 block 0
+  (under (.binary .lt (.binary .mod (.ident `tx) (.integer 32)) (.integer 16)))) == WarpShuffle.divergentRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 48)))) ==
+  WarpShuffle.divergentRefusal
+-- Whole warps: `tx < 64` is checked, and `tx // K == 0` holds on whole warps under the returned
+-- launch premise `32 ∣ K ∧ 0 < K`.
+#guard WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 64))) matches .ok (1, [])
+#guard WarpShuffle.check 0 block 0
+  (under (.binary .eq (.binary .floorDiv (.ident `tx) (.ident `K)) (.integer 0))) matches .ok (1, [.ident `K])
+-- A lane-divergent return before the site.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.branch (.binary .eq (.binary .mod (.ident `tx) (.integer 32)) (.integer 3)) [.invoke `T.thread_return []] [],
+   site])) == WarpShuffle.exitRefusal
+-- Lane-divergent exits from a loop: a `continue` before a site, and a `break` after one (seen on
+-- the next pass).
+private def lane3 : Value := .binary .eq (.binary .mod (.ident `tx) (.integer 32)) (.integer 3)
+private def serial (body : List Statement) : Statement := .loop [`k] `T.serial [.pos (.integer 4)] body
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [.branch lane3 [.continueLoop] [], site]])) == WarpShuffle.exitRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [site, .branch lane3 [.breakLoop] []]])) == WarpShuffle.exitRefusal
+-- Reviewer probes on loops (8031890792): the loop head is iterated to a fixpoint.
+-- P1, a `while` condition that becomes lane-varying in the body.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [.assign (.variable `go) (.integer 0),
+  .whileLoop (.binary .eq (.ident `go) (.integer 0)) [site, .assign (.variable `go) (.ident `tx)]])) ==
+  WarpShuffle.divergentRefusal
+-- P2, a loop-carried dependence chain of three steps.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.assign (.variable `a) (.integer 0), .assign (.variable `b) (.integer 0), .assign (.variable `c) (.integer 0),
+   serial [.branch (.binary .eq (.ident `a) (.integer 0)) [site] [], .assign (.variable `a) (.ident `b),
+     .assign (.variable `b) (.ident `c), .assign (.variable `c) (.ident `tx)]])) == WarpShuffle.divergentRefusal
+-- P3, a lane-divergent return inside a `while T.warp_any` body: the next vote misses lane 3.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.whileLoop (.call `T.warp_any [.pos (.ident `x)]) [.branch lane3 [.invoke `T.thread_return []] []]])) ==
+  WarpShuffle.exitRefusal
+-- The same loops with warp-uniform updates pass.
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [.assign (.variable `go) (.integer 0),
+  .whileLoop (.binary .eq (.ident `go) (.integer 0)) [site, .assign (.variable `go) (.integer 1)]]) matches .ok (1, [])
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.whileLoop (.call `T.warp_any [.pos (.ident `x)]) [.branch lane3 [.continueLoop] []], site]) matches .ok (2, [])
+-- Re-review probes (8033985492): the state at a `continue` joins the loop head and the state at
+-- a `break` joins the loop exit, and the head compares the stored scalars.
+private def a0 : Statement := .assign (.variable `a) (.integer 0)
+private def atx : Statement := .assign (.variable `a) (.ident `tx)
+private def k0 : Value := .binary .eq (.ident `k) (.integer 0)
+private def ifA0 (ss : List Statement) : Statement := .branch (.binary .eq (.ident `a) (.integer 0)) ss []
+private def readsX : String := "warp exchange source lane 0 reads x before its first store"
+-- C1, a warp-uniform `continue` skips `a = 0`: on the next pass only lane 0 reaches the site.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [a0, serial [ifA0 [site], atx, .branch k0 [.continueLoop] [], a0]])) == WarpShuffle.divergentRefusal
+-- Control: without the `continue` the same loop passes.
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [a0, serial [ifA0 [site], atx, a0]]) matches .ok (1, [])
+-- B1, a warp-uniform `break` skips `a = 0`, so `a` is lane-varying after the loop.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [a0, serial [atx, .branch k0 [.breakLoop] [], a0], ifA0 [site]])) == WarpShuffle.divergentRefusal
+-- S1, a warp-uniform `continue` skips the store after a redeclaration of `x`.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [site, xDecl.head!, .branch k0 [.continueLoop] [], .assign (.variable `x) (.integer 1)]])) == readsX
+-- S0, a redeclaration with no store: the next pass reads `x` unstored.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [serial [site, xDecl.head!]])) == readsX
+-- The quoted jumps: K25 `DD:354` (continue) and `DD:458` (break), K26 `DD:623` and `DD:700`, K28
+-- `DC:249` (break) and `DC:287` (continue); K27 has none. All four bodies still pass `check` at
+-- every sampled thread (the positive test above).
+private partial def jumps : List Statement → Nat
+  | [] => 0
+  | s :: ss => jumps ss + match s with
+    | .breakLoop | .continueLoop => 1
+    | .branch _ y n => jumps y + jumps n
+    | .loop _ _ _ b | .role _ b | .whileLoop _ b | .kernel _ _ b => jumps b
+    | _ => 0
+#guard [k25, k26, k27, k28].map jumps = [2, 2, 0, 2]
+-- Up/down deltas: PTX reads the delta mod 32 (`b[4:0]`) and `srcLane` reads 0..31, so 33, -1
+-- and a non-literal delta are refused by name; delta 1 passes.
+private def shflUp (d : Value) : Statement := .assign (.variable `y) (.call `T.tvm_warp_shuffle_up
+  [.pos (.neg (.integer 1)), .pos (.ident `x), .pos d, .pos (.integer 32), .pos (.integer 32)])
+#guard [.integer 33, .neg (.integer 1), .ident `tx].all fun d =>
+  errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [shflUp d])) == WarpShuffle.deltaRefusal
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [shflUp (.integer 1)]) matches .ok (1, [])
+-- A site the reading does not cover keeps the DL-153 refusal, here a shuffle inside an expression.
+#guard errorOf (WarpShuffle.lower 0 block 0 (tx :: xDecl ++
+  [.assign (.variable `y) (.binary .add (shfl `x (.neg (.integer 1)) (.integer 0)) (.integer 1))])) ==
+  WarpOps.shuffleRefusal
+-- A shuffle stored into a buffer element is not a site either.
+#guard errorOf (WarpShuffle.lower 0 block 0 (tx :: xDecl ++
+  [.assign (.index `buf [.atIndex (.integer 0)]) (shfl `x (.neg (.integer 1)) (.integer 0))])) ==
+  WarpOps.shuffleRefusal
+-- `T.warp_any` outside a `while` condition, `T.warp_all`, a width of 16, and a partial block.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.assign (.variable `y) (.call `T.warp_any [.pos (.ident `x)])])) == WarpShuffle.voteRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.whileLoop (.call `T.warp_all [.pos (.ident `x)]) []])) == WarpShuffle.voteRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [.assign (.variable `y) (.call `T.tvm_warp_shuffle
+  [.pos (.neg (.integer 1)), .pos (.ident `x), .pos (.integer 0), .pos (.integer 16), .pos (.integer 32)])])) ==
+  "warp shuffle needs width and warp size 32"
+#guard errorOf (WarpShuffle.check 0 [48, 1, 1] 0 (under (.boolean Bool.true))) == "warp exchange needs whole warps"
+
+/-! ## Symbolic statements -/
+
+example (vals : Fin 32 → Int) (l : Fin 32) : WarpShuffle.receive .idx vals 0 l = vals 0 :=
+  WarpShuffle.receive_broadcast vals (by decide) l
+example {K w l : Nat} (hK : 32 ∣ K) (hl : l < 32) : (32 * w + l) / K = 32 * w / K :=
+  WarpShuffle.div_warp hK hl
+
+#print axioms WarpShuffle.receive_broadcast
+#print axioms WarpShuffle.receive_idx_uniform
+#print axioms WarpShuffle.receive_any_uniform
+#print axioms WarpShuffle.receive_any_iff
+#print axioms WarpShuffle.receive_up
+#print axioms WarpShuffle.receive_down
+#print axioms WarpShuffle.div_warp
+#print axioms WarpShuffle.mod_div_warp
+#print axioms WarpShuffle.lt_warp
+#print axioms WarpShuffle.threadLaunch_program
+#print axioms WarpShuffle.threadLaunch_refused
+#print axioms WarpShuffle.bindings_scoped
+
+end TileScaleWarpShuffleTests
