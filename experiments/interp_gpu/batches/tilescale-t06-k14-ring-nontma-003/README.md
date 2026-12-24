@@ -11,7 +11,7 @@ This batch supersedes [tilescale-t06-k14-ring-nontma-002](../tilescale-t06-k14-r
 Two things change, and nothing else:
 
 - `free_memory_per_gpu_gib` goes from 1 to 8. The batch's tensors and the 4 MiB TileScale allocator need under 16 MiB per GPU, but each rank process also holds a CUDA context, the torch allocator, the NCCL communicator and its buffers, and the TileLang JIT; together about 1 to 2 GiB. 8 GiB leaves a margin of about four times and excludes the nearly full pairs of the failed runs.
-- Each rank sets `NCCL_DEBUG=INFO` and `NCCL_DEBUG_SUBSYS=INIT,COLL` before the process group starts, unless the operator already set them (the protocol has no per-batch environment field, so `harness.py::run` sets them). A third failure then leaves the NCCL init and collective log in the rank logs. NCCL INFO lines can print the network interface address; `gpurun` scrubs the host name and user name but not addresses, so the GPU side's pre-publication check (GPU remote agent instructions, item 5) applies.
+- Each rank sets `NCCL_DEBUG=WARN` before the process group starts, unless the operator already set it (the protocol has no per-batch environment field, so `harness.py::run` sets it). A third failure then leaves the CUDA failure behind the NCCL error (for example `Cuda failure 'out of memory'`) in the rank logs. `NCCL_DEBUG=INFO` is not used: its INIT lines log the network interface address on every run, and `gpurun` scrubs the host name and user name but not addresses, so those logs could not be published.
 
 The source, the cases, the inputs, the predictions, the judge and the tests are those of -002.
 

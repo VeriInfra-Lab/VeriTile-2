@@ -118,7 +118,7 @@ def request():
         'notes': [
             'Refs #2587, owner list 79 item 3c: protocol-1 distributed batch for the project-written bench/tilelang/tutorials/T06/k14_ring_reduce_non_tma.py (K14, no counterpart in TileScale 71e71457 / 9ba8a605) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).',
             'Exclusive pair: no (no timing measurements, under 16 MiB per GPU).',
-            'Supersedes tilescale-t06-k14-ring-nontma-002: -001 (#2866) and its exact copy -002 (#2890) both failed in the dist.all_to_all_single scatter with NCCL Error 1 (unhandled cuda error) before launch, on pairs with 1.3 and 2.3 GiB free. free_memory_per_gpu_gib is raised from 1 to 8 (CUDA context, torch, NCCL communicator buffers and TileLang JIT per process, with margin), and each rank sets NCCL_DEBUG=INFO and NCCL_DEBUG_SUBSYS=INIT,COLL unless the operator set them. Source, cases, inputs, predictions and judge are those of -002.',
+            'Supersedes tilescale-t06-k14-ring-nontma-002: -001 (#2866) and its exact copy -002 (#2890) both failed in the dist.all_to_all_single scatter with NCCL Error 1 (unhandled cuda error) before launch, on pairs with 1.3 and 2.3 GiB free. free_memory_per_gpu_gib is raised from 1 to 8 (CUDA context, torch, NCCL communicator buffers and TileLang JIT per process, with margin), and each rank sets NCCL_DEBUG=WARN unless the operator set it (WARN prints the CUDA failure behind an NCCL error without the INIT lines that log the interface address). Source, cases, inputs, predictions and judge are those of -002.',
             'No proof covers this source yet; the proof waits for the #2597 approach. The batch is evidence for the source only.',
             'Inputs, the band expansion (values in [-97, 97], 2-rank sums exact in BF16), the 32768-word 992.0 guard and the launch geometry (16 programs, BLOCK_SIZE 32768) are those of t06-ring-nontma-002; the per-thread loop runs 128 threads per program instead of a 32-warp vector.',
             'Rule 10.6 cross-front-end comparison: judge.py --triton-bundle compares output of k14_ring_nontma/normal and k14_ring_nontma/boundary bit for bit with output of t06-ring-nontma-002 t06_ring_nontma/normal and t06_ring_nontma/boundary without re-running Triton-distributed.',
@@ -227,9 +227,8 @@ def run(rank, ranks, inputs, outputs, launch):
     check_launch(rank, ranks, launch)
     if int(os.environ.get('LOCAL_WORLD_SIZE', -1)) != ranks or int(os.environ.get('LOCAL_RANK', -1)) != rank:
         raise ValueError(f'{HERE.name} requires a single-node launch with LOCAL_RANK == RANK')
-    # NCCL reads these at communicator creation, so a third scatter failure leaves a diagnosable log.
-    os.environ.setdefault('NCCL_DEBUG', 'INFO')
-    os.environ.setdefault('NCCL_DEBUG_SUBSYS', 'INIT,COLL')
+    # WARN, not INFO: INFO's INIT lines log the interface IP, which gpurun's scrub keeps (#2896 review).
+    os.environ.setdefault('NCCL_DEBUG', 'WARN')
     import torch
     import torch.distributed as dist
 
