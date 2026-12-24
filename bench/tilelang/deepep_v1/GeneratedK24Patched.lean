@@ -42,6 +42,12 @@ What is proved here, symbolically in `N`, `C`, `r < N` and `tx < 128`:
   the launch facts, and issues `DD:201` (arrival, return), reaching a `DD:208` cursor with every
   cursor premise of `genK24P_dd208_tail`. `genK24P_thread_run` chains them: the whole thread run
   from the launch start to the finish, with only the clears' run (the DL-130 fill) as a premise.
+- Round 12 (scoped names): `scoped_frame0`, `scoped_frame1P`, `scoped_cons_int`, `scoped_acq`
+  (every buffer a cursor of the thread binds is visible to it). `genK24P_dd201` now also states
+  that its `DD:201` return cursor's local prefix runs as the identity and that the `DD:208`
+  cursor's names are scoped; `Dd208Tail` (with the new premise `hs` of `genK24P_dd208_tail`) and
+  `genK24P_dd208` state the same for the `DD:208` return cursor and the patched-218 cursor; and
+  `SyncRest` for the patched-221 return cursor.
 - Frame, step 3 (#2597 decision 8031042237, item 2): `hand_reads_no_extra` (no event of the hand
   launch reads an extra cell, at any program state) and `gen_reads_no_extra` (none of the events
   `genK24P_thread_run` lists does). `genK24P_word_outside_frame` is the obstacle to transferring
@@ -283,7 +289,8 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
           .noValue⟩
         ((if tx < N then [tx] else []).map fun d =>
           ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
-    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧ ∀ σ1, ∃ k2,
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧
+      (∀ σ, p3.after (genArgsP C N r tx).worker σ = .ok (p3.frame σ)) ∧ ∀ σ1, ∃ k2,
       (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
           (genLibP plan C N r tx)).next (.ok p3) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
@@ -310,7 +317,7 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     simp [BlocksCut.Site.releases, hag, BlocksCut.arrivalMode, Except.toOption]
     all_goals first | rfl | (intro _; rfl)
   obtain ⟨p3, hp3, hc3, ha3, h2⟩ := hk vs
-  refine ⟨p3, hp3, hc3, fun σ1 => ?_⟩
+  refine ⟨p3, hp3, hc3, ha3, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hcode3 : Macro.anyNestedList (Cursor.site p3.signals) p3.code = Bool.false := by
     rw [hc3]; rfl
@@ -346,6 +353,37 @@ theorem tail_code (p : Cursor) (ht : p.todo = [acq, if219, sync221]) (hsig : p.s
 /-- A frame with patched 218's binding. -/
 def withAcq (f : Expr.Frame) (r tx : Nat) : Expr.Frame :=
   {f with names := (`barrier_acq, .region (acqView r tx)) :: f.names, fixed := `barrier_acq :: f.fixed}
+
+/-! ### Scoped names (UNSIGNED, round 12): every buffer a cursor of the thread binds is visible to it -/
+
+/-- UNSIGNED. The launch frame binds only global tensors. -/
+theorem scoped_frame0 (C N r tx : Nat) (σ : DistState) :
+    Expr.Scoped (genAgent r tx) (frame0 C N r σ).names := by
+  intro n reg h
+  simp only [frame0, tensors, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
+    or_false, Prod.mk.injEq, reduceCtorEq, and_false, false_or, Expr.Scalar.region.injEq] at h
+  rcases h with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;>
+    exact ViewName.visible_global _ _ _ _
+
+/-- UNSIGNED. A scalar binding keeps the names scoped. -/
+theorem scoped_cons_int {a : Agent} {names : List (Name × Expr.Scalar)} (n : Name) (k : Int)
+    (h : Expr.Scoped a names) : Expr.Scoped a ((n, .integer k) :: names) := by
+  intro m reg hm
+  rcases List.mem_cons.mp hm with hm | hm
+  · cases hm
+  · exact h m reg hm
+
+/-- UNSIGNED. Patched 218's binding keeps the names scoped: `barrier_acq` is the thread's own
+local cell. -/
+theorem scoped_acq {r tx : Nat} {names : List (Name × Expr.Scalar)}
+    (h : Expr.Scoped (genAgent r tx) names) :
+    Expr.Scoped (genAgent r tx) ((`barrier_acq, .region (acqView r tx)) :: names) := by
+  intro m reg hm
+  rcases List.mem_cons.mp hm with hm | hm
+  · cases hm
+    rw [ViewName.visible_iff_accessible]
+    simp [acqView, Accessible, genAgent]
+  · exact h m reg hm
 
 /-- Patched 218 binds `barrier_acq` to the thread's own int32 cell. -/
 theorem acq_run (C N r tx : Nat) (lib : Ops.Library) (f : Expr.Frame) :
@@ -412,7 +450,8 @@ theorem wb_none (ctx : Worker) (f : Expr.Frame) : (LocalWord.writeback ctx none)
 `2 j + 1`, and then a cursor with no statement left whose next step is the finish. -/
 def SyncRest (plan : Ops.FillPlan) (C N r tx j : Nat)
     (k1 : List (Option MemCell) → Except String Cursor) : Prop :=
-  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧
+      (∀ σ, p1.after (genArgsP C N r tx).worker σ = .ok (p1.frame σ)) ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
       .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j + 1), .noValue⟩ [] k2 ∧
     ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.pending = none ∧ p2.terminal = none ∧
       ∀ σ2, (progP plan C N r tx).next (.ok p2) σ2 = .finish
@@ -439,7 +478,7 @@ theorem sync_rest (plan : Ops.FillPlan) (C N r tx j : Nat) {q : Cursor} {f : Exp
   rw [hag] at h1c
   refine ⟨k1, h1c, fun vs => ?_⟩
   obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk1 vs
-  refine ⟨p1, hp1, hc1, fun σ1 => ?_⟩
+  refine ⟨p1, hp1, hc1, ha1, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
   refine ⟨k2, ?_, fun ws => ?_⟩
@@ -690,11 +729,12 @@ def Dd208Tail (plan : Ops.FillPlan) (C N r tx j : Nat) (p2 : Cursor) (σ : DistS
           .noValue⟩
         ((if tx < N then [tx] else []).map fun d =>
           ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
-    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p3) σ1 =
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧
+      (∀ σ, p3.after (genArgsP C N r tx).worker σ = .ok (p3.frame σ)) ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p3) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
           .noValue⟩ [] k2 ∧
       ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ p4.todo = [acq, if219, sync221] ∧ p4.signals = [] ∧
-        p4.pending = none ∧ ∀ σ2,
+        p4.pending = none ∧ Expr.Scoped (genAgent r tx) p4.names ∧ ∀ σ2,
         (tx < N → ∃ k, (progP plan C N r tx).next (.ok p4) σ2 =
             .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
               (.atomic .sys .acquire), .noValue⟩ [] k ∧
@@ -724,13 +764,14 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
     (h2 : p2.names.lookup `num_ranks = some (.integer N))
     (hn : SyncCut.threadsOf p2.names = .ok 128) (hk : SyncCut.phaseOf p2.names = .ok (2 * j))
     (σ : DistState) (f : Expr.Frame)
-    (hf : p2.after (genArgsP C N r tx).worker σ (genLibP plan C N r tx) = .ok f) :
+    (hf : p2.after (genArgsP C N r tx).worker σ (genLibP plan C N r tx) = .ok f)
+    (hs : Expr.Scoped (genAgent r tx) p2.names) :
     Dd208Tail plan C N r tx j p2 σ := by
   unfold Dd208Tail
   obtain ⟨k1, e1, hk1⟩ := genK24P_dd208 plan C r tx hr p2 ht hsig hpend hterm hv hkey hc hph σ f hf
   refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p3, hp3, hc3, h3⟩ := hk1 vs
-  refine ⟨p3, hp3, hc3, fun σ1 => ?_⟩
+  obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hk1 vs
+  refine ⟨p3, hp3, hc3, ha3, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h4⟩ := h3 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
   obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := h4 ws
@@ -743,7 +784,8 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
     rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4] using hn
   have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
     rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
-  refine ⟨p4, hp4, ht4, hsig4, hpend4, fun σ2 => ⟨fun htx => ?_,
+  refine ⟨p4, hp4, ht4, hsig4, hpend4, by rw [hn4]; exact scoped_cons_int _ _ (scoped_cons_int _ _ hs),
+    fun σ2 => ⟨fun htx => ?_,
     fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
   obtain ⟨k, e, hk', herr⟩ := genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
   exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
@@ -985,6 +1027,12 @@ def frame1P (C N r tx : Nat) (σ : DistState) : Expr.Frame :=
       (SyncCut.threadsName, .integer ((128 : Nat) : Int)) ::
       (`num_ranks, .integer (N : Int)) :: (frame0 C N r σ).names}
 
+/-- UNSIGNED. The frame after the launch facts binds only global tensors. -/
+theorem scoped_frame1P (C N r tx : Nat) (σ : DistState) :
+    Expr.Scoped (genAgent r tx) (frame1P C N r tx σ).names := by
+  exact scoped_cons_int _ _ <| scoped_cons_int _ _ <| scoped_cons_int _ _ <| scoped_cons_int _ _ <|
+    scoped_cons_int _ _ (scoped_frame0 C N r tx σ)
+
 open private assign from VeriTile.TileLang.DSL.Expr in
 /-- The local prefix of the start cursor runs as five scalar bindings. -/
 theorem genK24P_declare_after (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (htx : tx < 128)
@@ -1011,7 +1059,8 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     (hcount : 128 * N < 2 ^ 31) (σ σ' : DistState) :
     ∃ k1, (progP plan C N r tx).next (.ok (Cursor.start (frame0 C N r σ') (genBodyLP N tx) [])) σ =
       .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
-    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧
+      (∀ σ, p1.after (genArgsP C N r tx).worker σ = .ok (p1.frame σ)) ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (128 * N) .plain, .noValue⟩
           [] k2 ∧
       ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = k24PTail ∧ p2.signals = [] ∧ p2.pending = none ∧
@@ -1022,9 +1071,10 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
         BlocksCut.phaseOf p2.names `barrier_signal = .ok 2 ∧
         p2.names.lookup `tx = some (.integer tx) ∧ p2.names.lookup `num_ranks = some (.integer N) ∧
         SyncCut.threadsOf p2.names = .ok 128 ∧ SyncCut.phaseOf p2.names = .ok (2 * 0) ∧
-        ∀ region ∈ ["channel_start_offset", "channel_end_offset", "channel_head_idx",
+        (∀ region ∈ ["channel_start_offset", "channel_end_offset", "channel_head_idx",
           "channel_tail_idx"],
-          p2.names.lookup (Name.mkSimple region) = some (.region (ctrlView C N r region)) := by
+          p2.names.lookup (Name.mkSimple region) = some (.region (ctrlView C N r region))) ∧
+        Expr.Scoped (genAgent r tx) p2.names := by
   have hN0 : 0 < N := by omega
   have hag := genWorkerP_agent C N r tx
   have hf1 := genK24P_declare_after plan C r tx htx hcount σ σ'
@@ -1051,7 +1101,7 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     simp only [Cursor.program, hf1, bind, Except.bind, h1, hag]
     simp [Except.toOption, BlocksCut.arrivalMode]
   obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk vs
-  refine ⟨p1, hp1, hc1, fun σ1 => ?_⟩
+  refine ⟨p1, hp1, hc1, ha1, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
   refine ⟨k2, ?_, fun ws => ?_⟩
@@ -1062,7 +1112,9 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
   obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hn⟩ := hw ws
   refine ⟨p2, hp2, ht, hsig, hpend, hterm, ?_⟩
   rw [hn]
-  simp +decide [frame1P, frame0, tensors, List.lookup, BlocksCut.natOf,
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    scoped_cons_int _ _ (scoped_cons_int _ _ (scoped_frame1P C N r tx σ))⟩
+  all_goals simp +decide [frame1P, frame0, tensors, List.lookup, BlocksCut.natOf,
     BlocksCut.countOf, BlocksCut.phaseOf, SyncCut.threadsOf, SyncCut.phaseOf, hN0, h128, bind,
     Except.bind, pure, Except.pure]
 
@@ -1088,13 +1140,13 @@ theorem genK24P_thread_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
   refine ⟨genK24P_start plan env hr hN htx hσ, genK24P_program plan env σ₀ hr htx, fun σ => ?_⟩
   obtain ⟨k1, e1, h1⟩ := genK24P_dd201 plan C r tx hr htx hcount σ σ₀
   refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p1, hp1, -, h2⟩ := h1 vs
+  obtain ⟨p1, hp1, -, -, h2⟩ := h1 vs
   refine ⟨p1, hp1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
-  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, -⟩ := h3 ws
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, -, hsc⟩ := h3 ws
   exact ⟨p2, hp2, fun σ2 f hf =>
-    genK24P_dd208_tail plan C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf⟩
+    genK24P_dd208_tail plan C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf hsc⟩
 
 /-! ## The acquire leg that stands for the hand model's acquire exit -/
 
@@ -1466,5 +1518,14 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms hand_reads_no_extra
 #print axioms gen_reads_no_extra
 #print axioms genK24P_word_outside_frame
+
+#axiomsClean scoped_frame0
+#axiomsClean scoped_cons_int
+#axiomsClean scoped_acq
+#axiomsClean scoped_frame1P
+#print axioms scoped_frame0
+#print axioms scoped_cons_int
+#print axioms scoped_acq
+#print axioms scoped_frame1P
 
 end VeriTile.Bench.DeepEP.GeneratedK24Patched
