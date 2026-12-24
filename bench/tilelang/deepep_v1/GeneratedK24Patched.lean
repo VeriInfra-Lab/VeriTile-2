@@ -1667,6 +1667,10 @@ def genK24_quoted_not_drf : Prop :=
 #axiomsClean dd208P_after_names
 #axiomsClean genWorkerP_agent
 #axiomsClean genK24P_dd208
+#axiomsClean lookup_wordsPre
+#axiomsClean RelThen.mono
+#axiomsClean ArrRound.mono
+#axiomsClean scoped_wordsPre
 #axiomsClean tail_walk
 #axiomsClean tail_code
 #axiomsClean acq_run
@@ -1699,6 +1703,10 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms genK24P_program
 #print axioms arrivals_threshold_map
 #print axioms genK24P_dd208
+#print axioms lookup_wordsPre
+#print axioms RelThen.mono
+#print axioms ArrRound.mono
+#print axioms scoped_wordsPre
 #print axioms genK24P_tail_ld
 #print axioms genK24P_tail_skip
 #print axioms rendezvous_round_names
