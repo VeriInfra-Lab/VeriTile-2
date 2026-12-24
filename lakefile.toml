@@ -976,6 +976,7 @@ globs = [
   "tests.lean.TileLangScalePutCut",
   "tests.lean.TileLangScalePutVecCut",
   "tests.lean.TileScaleWarpOps",
+  "tests.lean.TileScaleWarpShuffle",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
