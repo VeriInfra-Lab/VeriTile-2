@@ -118,7 +118,8 @@ example : ((Unroll.walkL w [`flag] okChk [dyn] [] (.leaf (okChk []) [])).run (fr
 private def sync : Statement := .invoke `T.sync_threads []
 private def tid : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
 private def syncLoop : Statement := .loop [`i] `T.serial [.pos (.integer 2)] [sync]
--- A barrier in an admitted loop is unrolled, and passes under a grid-binder branch ...
+-- A barrier in an admitted loop is unrolled, and passes the uniformity check under a
+-- grid-binder branch ...
 #guard Unroll.unrollL [] [syncLoop] == [Unroll.unit `i 0 [sync], Unroll.unit `i 1 [sync]]
 #guard match Nested.uniformCheck [.branch (.binary .eq (.ident `bx) (.integer 0)) [syncLoop] []] with
   | .ok _ => Bool.true | .error _ => Bool.false
@@ -128,6 +129,24 @@ example (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleAr
       [syncLoop] []] [] none).start actor =
       (threads actor).map fun _ => .error Nested.divergentRefusal :=
   Unroll.threadLaunch_refused (by rfl) actor
+
+/-! ## A continuation that changes the scope is refused (DL-123) -/
+
+-- On main the resolver has no `T.sync_threads` arm, so the barrier's cut is refused there.
+example : (Unroll.cutIn w layout (Cursor.start (frame []) [Unroll.unit `i 0 [sync]] [])
+    (frame [])).map (fun _ => ()) = .error "unsupported communication site" := by rfl'
+-- A sync arm continues with a phase name added to the scope (the #2807 arm adds
+-- `(SyncCut.phaseName, k + 1)`). This stand-in continuation adds one; it is refused by name
+-- instead of losing the name.
+private def scope0 : Cursor := Cursor.start (Unroll.enter (frame []) `i 0) [] []
+private def phased : Cursor := { scope0 with names := (`phase, .integer 1) :: scope0.names }
+example : Unroll.exitChecked (frame []) `i 0 [] phased = .error Unroll.scopeRefusal := by rfl'
+-- A continuation that keeps the scope leaves it, with the rest of the iteration.
+example : (Unroll.exitChecked (frame []) `i 0 [] scope0).map (·.todo) =
+    .ok [Unroll.unit `i 0 []] := by rfl'
+-- Changed fixed names are refused as well.
+example : Unroll.exitChecked (frame []) `i 0 [] { scope0 with fixed := [] } =
+    .error Unroll.scopeRefusal := by rfl'
 
 /-! ## The loops of the quoted K25–K28 references stay refused -/
 
@@ -161,8 +180,12 @@ private def k26 := kernelBody VeriTile.Bench.References.NcAdmission.k26Original
 private def k27 := kernelBody VeriTile.Bench.References.CachedNotifyCombine.program
 private def k28 := kernelBody VeriTile.Bench.References.NcAdmission.k28Original
 
--- K25 and K26: `DD:332`/`DD:343` (sender) and `DD:451`/`DD:452` (receiver) are `while` loops,
--- and the receiver's `DD:467`/`DD:481` `for` loops bind `token_idx_in_buffer`/`local_src_idx`.
+-- The scan uses `Cursor.site []`, with no signal names, so a loop whose only site is a signal
+-- guard would be missed; none was found in these references.
+-- K25: `DD:332`/`DD:343` (sender) and `DD:451`/`DD:452` (receiver) are
+-- `while` loops, and the receiver's `DD:467`/`DD:481` `for` loops bind
+-- `token_idx_in_buffer`/`local_src_idx`. K26 has the same six at `DD:601`/`DD:612`,
+-- `DD:693`/`DD:694` (694 is the spin) and `DD:709`/`DD:722`.
 #guard (siteLoops k25).length == 6 && (siteLoops k25).all (!oneSite ·)
 #guard (siteLoops k26).length == 6 && (siteLoops k26).all (!oneSite ·)
 -- K27: `DC:52` binds `token_idx`, `current_head` and `expected_head`.

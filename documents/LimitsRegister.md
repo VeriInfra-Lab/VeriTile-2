@@ -18,8 +18,8 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-97 | DeepEP v1 end-to-end repaired composition ([EndToEndK22Extended.lean](../bench/tilelang/deepep_v1_combine/EndToEndK22Extended.lean), unsigned, `#2600`): (1) in the §4 multi-channel theorems (`deepep_k22_extended_end_to_end*`, `deepep_k22_extended_cached_end_to_end`), K22 is composed **by value only** (through the routing equality), with free dispatch and combine start states constrained only by multi-channel K23/K24/K27 stand-in premises (`AfterNotifyExtDispatchState`, `AfterNotifyExtCachedDispatchState`, `MultiChannelExtCombineBridge`/`ExtAfterNotifyS4`), not as a state chain (single-channel §§2–3 are state chains); (2) `K22AllRanksRun` runs per-rank K22 launches sequentially on one state rather than concurrently (writes are rank-disjoint); (3) K23 (`notify_dispatch`), K25/K26, `send_head`, and K28 take the routing as a launch parameter computed from K22's cells rather than emitting S4 loads of `is_token_in_rank`/`num_tokens_per_rank`; (4) K28 uses the narrower coordinator schedule (`DC:239–265`) with `retireWH` substituting for `warp_retired` and side conditions `hCap`/`hSentinel`, expert evaluation is a pure rank-local function over S4 memory, and K22/K25/K26 retain `DL-85` and `DL-92`. | B (stated) | K22–K28 | declared |
 | DL-120 | `Scale.Nested.threadLaunch` refuses a kernel body in which a CTA-wide collective site (plain `T.sync_threads()`, `T.sync_blocks`, `T.barrier_blocks`) sits under control flow that `Nested.uniformCheck` does not show CTA-uniform, with the named error `communication site under a thread-divergent branch`. The check is syntactic: a condition is uniform if it reads no memory, calls only `T.min`, `T.max`, `T.ceildiv`, `T.truncdiv` or `T.if_then_else`, and names only names the body never writes or assigns from uniform values in uniform control flow. Its link to semantic uniformity is stated, not proved. Named barriers `T.sync_threads(id, n)` and warp barriers are not checked: a future cut arm for them needs a uniformity premise within its group, not CTA uniformity. An early `return` or `T.thread_return` before a barrier is not checked. Per-thread sites under a thread branch stay admitted. K22 (with the F12 inserts) and K24–K28 pass. | B (stated) | K22–K28 | declared, #2804 |
 | DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
-| DL-122 | The loop cursor `Scale.Unroll.program` admits a site in a loop only for a `T.serial` (or `range`) loop with literal start, stop and positive step, at least one iteration, and a body that is one site binding no name. `Scale.Unroll.unrollL` unrolls such a loop before the cursor starts. Every other loop keeps the DL-121 refusal. In K22–K28 only K23 `DD:67` has this shape. The K25/K26 loops `DD:332`, `DD:343`, `DD:451`, `DD:452`, `DD:467`, `DD:481`, K27 `DC:52` and the K28 loops `DC:171`, `DC:183`, `DC:242`, `DC:276`, `DC:285`, `DC:308`, `DC:310`, `DC:311`, `DC:331` need a rewrite in their kernel plans. | B (stated) | K23, K25–K28 | declared, #2804 |
-| DL-123 | `Scale.Unroll.cutIn` resolves a site in a unit iteration with the unchanged resolver in the iteration's scope, then restores the enclosing names, fixed names and floats. `exit_run` proves the continuation's meaning only when the resolver's continuation keeps the scope's lexical state. The arms on main do so for a site that binds no name; a later cut arm whose continuation binds a name is not covered. The resolver on main also refuses a signal subscript that names the binder. | B (stated) | K23 | declared, #2804 |
+| DL-122 | The loop cursor `Scale.Unroll.program` admits a site in a loop only for a `T.serial` (or `range`) loop with literal start, stop and positive step, at least one iteration, and a body that is one site binding no name. `Scale.Unroll.unrollL` unrolls such a loop before the cursor starts. Every other loop keeps the DL-121 refusal. In K22–K28 only K23 `DD:67` has this shape. The K25 loops `DD:332`, `DD:343`, `DD:451`, `DD:452`, `DD:467`, `DD:481`, the K26 loops `DD:601`, `DD:612`, `DD:693`, `DD:694`, `DD:709`, `DD:722`, K27 `DC:52` and the K28 loops `DC:171`, `DC:183`, `DC:242`, `DC:276`, `DC:285`, `DC:308`, `DC:310`, `DC:311`, `DC:331` need a rewrite in their kernel plans. | B (stated) | K23, K25–K28 | declared, #2804 |
+| DL-123 | `Scale.Unroll.cutIn` resolves a site in a unit iteration with the unchanged resolver in the iteration's scope and lets the continuation leave the scope only if its names, fixed names and floats are the scope's (`(i, v) :: f.names`, `i :: f.fixed`, `f.floats`); otherwise it refuses with "communication result changes the loop iteration's scope". A resolver arm that adds a name, such as a sync arm's phase name, is therefore refused inside an admitted loop. The resolver on main also refuses a signal subscript that names the binder. | B (stated) | K23 | declared, #2804 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -145,25 +145,40 @@ every non-signal `while` loop and every role keep the DL-121 refusal (option (c)
 Of the K22–K28 sites, only K23 `DD:67` (`T.st` per local expert) is admitted. K22 and K24
 have no site in a loop. These loops stay refused and need a rewrite in their kernel plans:
 
-- K25/K26: the sender `while` loops `DD:332` and `DD:343`, the receiver `while` loops `DD:451`
+- K25: the sender `while` loops `DD:332` and `DD:343`, the receiver `while` loops `DD:451`
   and `DD:452` (F8 spin), and the receiver `for` loops `DD:467` and `DD:481`, which bind
   `token_idx_in_buffer` and `local_src_idx`;
+- K26: the same six, the sender `while` loops `DD:601` and `DD:612`, the receiver `while`
+  loops `DD:693` and `DD:694` (F8 spin), and the receiver `for` loops `DD:709` and `DD:722`;
 - K27: `DC:52`, which binds `token_idx`, `current_head` and `expected_head`;
 - K28: the `while` loops `DC:171`, `DC:242` and `DC:285`, the `for` loops `DC:183`, `DC:276`,
   `DC:308`, `DC:310` and `DC:331`, which bind names or hold several statements, and the
   `T.vectorized` loop `DC:311`.
 
+The survey test scans with `Cursor.site []`, with no signal names, so a loop whose only site
+is a signal guard would be missed; none was found in these references.
+
 ## DL-123 · Leaving an unrolled iteration
 
 [`Scale.Unroll.cutIn`](../VeriTile/TileLang/Scale/CursorLoop.lean) resolves the site of a
-unit iteration with the unchanged `Cursor.resolveCut` in the frame `runLoop` gives the body,
-and its continuation restores the enclosing lexical state and runs the rest of the
-iteration as a unit iteration again. `exit_run` states the continuation's meaning under the
-premise that the resolver's continuation keeps the scope's names, fixed names and floats.
-That premise is not checked at run time. It holds for the arms on main at a site that binds
-no name, which is the only kind admitted. The resolver on main admits only literal signal
-subscripts, so a site such as `DD:68`, which names the binder `i`, also needs its cut arm
-(F1) to evaluate the subscript in the scope.
+unit iteration with the unchanged `Cursor.resolveCut` in the frame `runLoop` gives the body.
+Its continuation restores the enclosing lexical state and runs the rest of the iteration as
+a unit iteration again. `exit_run` states the continuation's meaning under the premise that
+the resolver's continuation keeps the scope's names, fixed names and floats.
+
+Of the two options of review 8025772316, option (a) is implemented, the smaller one:
+`exitChecked` checks that premise at run time and refuses a continuation whose names, fixed
+names or floats are not `(i, v) :: f.names`, `i :: f.fixed` and `f.floats`, with
+"communication result changes the loop iteration's scope". `cutIn_unit` shows that every
+continuation of such a cut passes `exitChecked`, and `exitChecked_run` gives the meaning of
+one that passes. A barrier in an admitted loop is therefore refused once a sync arm adds its
+phase name (the #2807 arm adds `(SyncCut.phaseName, k + 1)`), instead of losing the name and
+arriving again in the same phase. Keeping the added names across the iteration (option (b))
+is left until an arm needs it. For main's `atom_add` arm the reviewer proved the three
+premises by `rfl'`, so the check passes there.
+
+The resolver on main admits only literal signal subscripts, so a site such as `DD:68`, which
+names the binder `i`, also needs its cut arm (F1) to evaluate the subscript in the scope.
 
 ## DL-121 · Sites nested in loops
 

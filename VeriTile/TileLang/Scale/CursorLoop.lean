@@ -21,7 +21,8 @@ it for `execStmts`.
 site. Its cut `cutIn` resolves the site with the unchanged `Cursor.resolveCut` in the
 iteration's scope, the frame `runLoop` gives the body, and its continuation leaves that scope:
 it restores the frame's names, fixed names and floats and runs the rest of the iteration as a
-unit iteration again (`exit_run`). `Cursor.lean` and `CursorNested.lean` are unchanged.
+unit iteration again (`exit_run`). `exitChecked` lets a continuation leave only if it kept the
+scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cursor.lean` and `CursorNested.lean` are unchanged.
 
 - `program_sound`: every segment has sound footprints.
 - `segment_eq`, `next_eq`: where `localPrefix` succeeds, the program is `Cursor.program`.
@@ -30,11 +31,12 @@ unit iteration again (`exit_run`). `Cursor.lean` and `CursorNested.lean` are unc
 - `walk_cut`, `walk_rest_stop`, `program_run`: the walk stops only before a stop whose cut
   resolves, and that cut is the next event.
 - `next_determine`: the next event depends only on the read footprint and local state.
-- `exit_run`: the continuation of a cut in an iteration has the meaning of the rest of the
-  iteration in scope, then the statements after it.
+- `exit_run`, `cutIn_unit`, `exitChecked_run`: every continuation of a cut in an iteration
+  passes `exitChecked`, and one that passes has the meaning of the rest of the iteration in
+  scope, then the statements after it.
 
 Every other loop, a `while` loop and a role keep the refusal `Nested.loopRefusal` (DL-121).
-The admitted class is DL-122; the premise of `exit_run` is DL-123. -/
+The admitted class is DL-122; the run-time check of `exit_run`'s premise is DL-123. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -380,10 +382,33 @@ private def mapNext {P Q : Type} (g : P → Q) : Next P → Next Q
   | .finish => .finish
   | .emitGroup h t k => .emitGroup h t (g ∘ k)
 
+-- Equality of lexical states for `exitChecked`; floating values and `Floats` compare
+-- classically, the integer, boolean and region values that DL-122 sites see by evaluation.
+noncomputable section
+deriving instance DecidableEq for Expr.Axis
+deriving instance DecidableEq for Expr.Region
+open Classical in
+instance : DecidableEq Expr.Floats := fun _ _ => Classical.propDecidable _
+open Classical in
+deriving instance DecidableEq for Expr.Scalar
+end
+
 /-- Leave the scope of iteration `v`: restore the lexical state of `f` and run the rest of
 the iteration as a unit iteration again, then `ss`. -/
 def exitTo (f : Expr.Frame) (i : Name) (v : Nat) (ss : List Statement) (c : Cursor) : Cursor :=
   { c with names := f.names, fixed := f.fixed, floats := f.floats, todo := unit i v c.todo :: ss }
+
+/-- DL-123: the refusal of a continuation that changed the iteration's lexical state. -/
+def scopeRefusal : String := "communication result changes the loop iteration's scope"
+
+/-- Leave the scope only if the continuation kept the lexical state the cut started from,
+the scope `enter f i v` (DL-123); `exit_run` needs exactly this. A resolver arm that adds a
+name, such as a phase name, is refused here instead of losing the name. -/
+noncomputable def exitChecked (f : Expr.Frame) (i : Name) (v : Nat) (ss : List Statement)
+    (c : Cursor) : Except String Cursor :=
+  if c.names = (i, .integer v) :: f.names ∧ c.fixed = i :: f.fixed ∧ c.floats = f.floats then
+    .ok (exitTo f i v ss c)
+  else .error scopeRefusal
 
 /-- The cut of a stop. A unit iteration checks its binder as `runLoop` does, resolves its
 site with the unchanged resolver in the iteration's scope, and leaves the scope after it.
@@ -394,7 +419,7 @@ noncomputable def cutIn (ctx : Worker) (layout : Addr → Option Frontend.Signal
   | none, s :: ss => match unitHead? p.signals s with
     | some (i, v, t) =>
       if f.fixed.contains i then .error "duplicate or shadowed loop binder"
-      else mapNext (fun c => exitTo f i v ss <$> c) <$>
+      else mapNext (fun c => c >>= exitChecked f i v ss) <$>
         (Cursor.start (enter f i v) [] p.signals).resolveCut t ctx.agent layout
     | none => p.cutAfter ctx layout f
   | _, _ => p.cutAfter ctx layout f
@@ -747,8 +772,7 @@ theorem next_determine {ctx : Worker} (ha : AllocsScoped ctx)
 
 /-- After a cut in iteration `v`, the continuation runs the rest of the iteration in its
 scope, keeps only memory, and then runs the statements after the iteration. This holds when
-the resolver's continuation keeps the scope's lexical state, as the arms on main do for a
-site that binds nothing. -/
+the resolver's continuation keeps the scope's lexical state, which `exitChecked` checks. -/
 theorem exit_run (ctx : Worker) {f : Expr.Frame} {i : Name} {v : Nat} (hv : v + 1 < 2^31)
     (hi : f.fixed.contains i = Bool.false) (ss : List Statement) (c : Cursor)
     (hn : c.names = (i, .integer v) :: f.names) (hx : c.fixed = i :: f.fixed)
@@ -762,6 +786,34 @@ theorem exit_run (ctx : Worker) {f : Expr.Frame} {i : Name} {v : Nat} (hv : v + 
     simp only [enter, Cursor.frame, hn, hx, hf]
   rw [he]
   cases (stmtsFx ctx c.todo).run (c.frame σ) <;> rfl
+
+/-- The cut of a unit iteration around a site resolves the site in the iteration's scope
+and passes every continuation through `exitChecked`. -/
+theorem cutIn_unit (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {p : Cursor} {f : Expr.Frame} {s : Statement} {ss : List Statement} {i : Name} {v : Nat}
+    {t : Statement} (hp : p.terminal = none) (hs : p.todo = s :: ss)
+    (hu : unitHead? p.signals s = some (i, v, t)) (hi : f.fixed.contains i = Bool.false) :
+    cutIn ctx layout p f = mapNext (fun c => c >>= exitChecked f i v ss) <$>
+      (Cursor.start (enter f i v) [] p.signals).resolveCut t ctx.agent layout := by
+  unfold cutIn
+  rw [hp, hs]
+  simp only [hu, hi]
+  rfl
+
+/-- DL-123 checked: a continuation that `exitChecked` lets through has the meaning of the
+rest of the iteration in its scope, then the statements after it. -/
+theorem exitChecked_run (ctx : Worker) {f : Expr.Frame} {i : Name} {v : Nat}
+    (hv : v + 1 < 2^31) (hi : f.fixed.contains i = Bool.false) (ss : List Statement)
+    {c c' : Cursor} (he : exitChecked f i v ss c = .ok c') (σ : DistState) :
+    (stmtsFx ctx c'.todo).run (c'.frame σ) =
+      (stmtsFx ctx c.todo).run (c.frame σ) >>= fun h =>
+        (stmtsFx ctx ss).run { f with memory := h.memory } := by
+  unfold exitChecked at he
+  split at he
+  · rename_i hc
+    cases he
+    exact exit_run ctx hv hi ss c hc.1 hc.2.1 hc.2.2 σ
+  · cases he
 
 /-! ## Thread launch -/
 
