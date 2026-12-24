@@ -1,0 +1,18 @@
+{
+  "batch_id": "deepep-elect-lane-litmus-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T21:01:31Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "a7b0bee8dc5fdf655313b8bf2ba24e964bf10782",
+  "started": "2026-12-24T21:00:57Z",
+  "tests": {
+    "elect_sync/full": "ok",
+    "elect_sync/mixed": "ok",
+    "elect_sync/no_lane0": "ok",
+    "shuffle_elect/n0_t256": "ok",
+    "shuffle_elect/n32_t128": "ok",
+    "shuffle_elect/n96_t384": "ok"
+  }
+}
