@@ -69,8 +69,11 @@ theorem staticInit_eval {i v : Value} (h : staticInit i = .ok v) (f : Expr.Frame
 
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
-The suffix of the enclosing scope is outside the lifetime of inner names. -/
-private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bool) :
+The suffix of the enclosing scope is outside the lifetime of inner names.
+`base` holds the bindings at the entry of the current branch arm (`[]` at the launch body).
+Allocations in an arm live only in that arm (#2804 F14b); a name `base` binds belongs to an
+enclosing scope. -/
+private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bool) (base : Bindings) :
     List Statement → Except String ThreadBody
   | [] => .ok ⟨[], []⟩
   | s :: ss => do
@@ -78,10 +81,11 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     match s with
     | .assign (.variable n) (.call c args) =>
       if Alloc.isAllocation c then
-        -- #2804 F14 (K23 patched lines 71/104): a top-level scalar declared again is a new
-        -- buffer under the same name. It reuses the cell, which `firstStores` treats as unstored.
-        -- The first declaration already passed the escape check.
-        let again := !nested && (σ.lookup n).isSome &&
+        -- #2804 F14 (K23 patched lines 71/104, both in the `bx == 0` arm): a scalar declared
+        -- again in the scope of its first declaration is a new buffer under the same name. It
+        -- reuses the cell, which `firstStores` treats as unstored. The first declaration already
+        -- passed the escape check. Shadowing a name of an enclosing scope (`base`) stays refused.
+        let again := !nested && (σ.lookup n).isSome && (base.lookup n).isNone &&
           (Alloc.form mode c args).toOption.any isScalarVar
         if !again && (outer.contains n || (σ.lookup n).isSome) then
           throw "allocation shadows or escapes its scope"
@@ -106,7 +110,7 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
             if nested then throw "only scalar allocations inside serial loops"
             if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
             pure (form, σ, [s])
-        let tail ← lower mode next σ' nested ss
+        let tail ← lower mode next σ' nested base ss
         let allocs := if again then tail.allocs else ⟨n, form⟩ :: tail.allocs
         return ⟨allocs, code ++ tail.code⟩
     | .loop bs `T.serial args body =>
@@ -114,23 +118,26 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
       if binders.any (fun n => (σ.lookup n).isSome) then throw "scalar used as a loop binder"
       if Alloc.mentionsAllocation [.invoke `call args] then throw "allocation inside loop bounds"
       let boundary := bs ++ Params.argumentsRefs args ++ outer ++ Macro.stmtsRefs ss
-      let inner ← lower mode boundary σ Bool.true body
-      let tail ← lower mode next σ nested ss
+      let inner ← lower mode boundary σ Bool.true base body
+      let tail ← lower mode next σ nested base ss
       return ⟨inner.allocs ++ tail.allocs,
         .loop bs `T.serial (Params.arguments σ args) inner.code :: tail.code⟩
     -- #2804 F14 (K27 DC:55–58, DC:63–67): stores to a scalar inside branch arms.
-    -- An allocation in an arm stays refused below.
+    -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
+    -- to that arm.
+    -- Its name may not occur in the condition, the other arm, the rest of the scope or after it.
     | .branch cond yes no =>
-      if !Alloc.mentionsAllocation [s] then
-        let .branch cond _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
-        let yes' ← lower mode next σ nested yes
-        let no' ← lower mode next σ nested no
-        let tail ← lower mode next σ nested ss
-        return ⟨tail.allocs, .branch cond yes'.code no'.code :: tail.code⟩
+      if !Alloc.mentionsAllocation [.branch cond [] []] then
+        let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
+        let around := Params.valueRefs cond ++ outer ++ Macro.stmtsRefs ss
+        let yes' ← lower mode (around ++ Macro.stmtsRefs no) σ nested σ yes
+        let no' ← lower mode (around ++ Macro.stmtsRefs yes) σ nested σ no
+        let tail ← lower mode next σ nested base ss
+        return ⟨yes'.allocs ++ no'.allocs ++ tail.allocs, .branch cond' yes'.code no'.code :: tail.code⟩
     | _ => pure ()
     if Alloc.mentionsAllocation [s] then throw "allocation outside a serial or launch scope"
     let head ← rewriteLeaf σ s
-    let tail ← lower mode next σ nested ss
+    let tail ← lower mode next σ nested base ss
     return ⟨tail.allocs, head :: tail.code⟩
 
 /-- #2804 F14. The refusal of a scalar read on a path with no store since its declaration. -/
@@ -176,7 +183,7 @@ private def firstStores (scalars : List Name) (unstored : List Name) :
 /-- Scalar lowering of a launch body, then the F14 store-before-read check. -/
 def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
     Except String ThreadBody := do
-  let b ← lower mode outer [] Bool.false body
+  let b ← lower mode outer [] Bool.false [] body
   let scalars := b.allocs.filterMap fun a => if isScalarVar a.form then some a.name else none
   let _ ← firstStores scalars [] b.code
   return b
