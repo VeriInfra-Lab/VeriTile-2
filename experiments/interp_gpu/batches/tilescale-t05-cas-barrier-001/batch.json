@@ -1,0 +1,210 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t05-cas-barrier-001",
+  "mode": "dist",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #2587 (TileScale T05 K11 port): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T05/k11_atomic_cas_barrier.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, free_memory_per_gpu_gib=1, launcher=tilescale, 5 fresh repeats per test).",
+    "Exclusive pair: no (no timing measurements, small tensors; free_memory_per_gpu_gib=1).",
+    "Surface disclosure: pinned TileScale 71e71457 does not expose device-side atomic_cas; this port mirrors Triton-distributed K11 (common_ops_k11.py) using admitted system-scope T.wait_eq (acquire) + T.st (release) + T.sync_threads().",
+    "This GPU batch runs 2-rank geometries (rounds=1 and rounds=4, THREADS=128) and does NOT run the reduced 3-rank single-round instance proved in bench/tilelang/tutorials/T05/K11Correct.lean.",
+    "Rule 10.6 note: Triton-distributed K11 is an internal barrier invoked inside T05 (dist-tutorials-002 has no standalone K11 output tensor), so standalone judging uses the pure-Python reference tied to k11_atomic_cas_barrier.py::reference_barrier_all_intra_node.",
+    "Negative control k11_barrier/negative_nonzero_reset runs the UNMODIFIED barrier_all_intra_node_kernel source with launch parameter RESET_VALUE=2 (a launch-parameter change, not the Lean AST source mutants k11_neg_scope_gpu/k11_neg_volatile_wait in K11Correct.lean); predicted deterministic expected_mismatch ([2, 2] vs [0, 0]) on 5/5 repeats.",
+    "Pre-run predictions: k11_barrier/single_round -> pass ([0, 0] on both ranks, 5/5); k11_barrier/multi_round_reuse -> pass ([0, 0] on both ranks after 4 consecutive barrier calls without host re-zeroing, 5/5); k11_barrier/negative_nonzero_reset -> deterministic expected_mismatch ([2, 2] vs [0, 0], 5/5; flaky rejected)."
+  ],
+  "tests": [
+    {
+      "id": "k11_barrier/single_round",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-cas-barrier-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k11_barrier",
+        "variant": "control",
+        "local_world_size": 2,
+        "rounds": 1,
+        "signal_value": 1,
+        "reset_value": 0,
+        "threads": 128,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "7313e2f44c1953cd9877f727a51a658911c4d6b45d1487dfa93ae2a56669531b",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "init_flags",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5201,
+            "low": 0,
+            "high": 0
+          },
+          "sha256": "c4f4b34fb420ef69845014767011697e90cc4337bb756e665b534b484839f448"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "flags",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k11_barrier/multi_round_reuse",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-cas-barrier-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k11_barrier",
+        "variant": "control",
+        "local_world_size": 2,
+        "rounds": 4,
+        "signal_value": 1,
+        "reset_value": 0,
+        "threads": 128,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "7313e2f44c1953cd9877f727a51a658911c4d6b45d1487dfa93ae2a56669531b",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "init_flags",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5201,
+            "low": 0,
+            "high": 0
+          },
+          "sha256": "c4f4b34fb420ef69845014767011697e90cc4337bb756e665b534b484839f448"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "flags",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k11_barrier/negative_nonzero_reset",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-cas-barrier-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k11_barrier",
+        "variant": "nonzero_reset",
+        "local_world_size": 2,
+        "rounds": 1,
+        "signal_value": 1,
+        "reset_value": 2,
+        "threads": 128,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "7313e2f44c1953cd9877f727a51a658911c4d6b45d1487dfa93ae2a56669531b",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "init_flags",
+          "dtype": "int32",
+          "shape": [
+            2,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5201,
+            "low": 0,
+            "high": 0
+          },
+          "sha256": "c4f4b34fb420ef69845014767011697e90cc4337bb756e665b534b484839f448"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "flags",
+          "dtype": "int32",
+          "shape": [
+            2
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}

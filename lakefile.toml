@@ -1498,6 +1498,7 @@ globs = [
   "bench.tilelang.tutorials.T02.+",
   "bench.tilelang.tutorials.T03.+",
   "bench.tilelang.tutorials.T04.+",
+  "bench.tilelang.tutorials.T05.+",
 ]
 
 [[lean_lib]]
