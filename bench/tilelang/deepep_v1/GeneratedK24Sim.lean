@@ -23,7 +23,8 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   counting-view word below `2^32` loads and the thread continues to the finish),
   `loadValue_word_big`, `genK24P_ld_word_big`, `genK24P_error_stuck` (at or above `2^32` the
   thread stops in an error state), and `genK24P_word_no_wrap` (the word release does not wrap
-  at `2^32`). The round-5 statement `genK24P_ld_nat_error` (every natural-number cell refused)
+  at `2^32`), `word_count_int`, `genK24P_word_release_blocked` (a word that holds an `.int` cell
+  blocks the `DD:208` release). The round-5 statement `genK24P_ld_nat_error` (every natural-number cell refused)
   no longer holds after F1c and is dropped.
 - Step 3, the event half of DRF: `genK24P_group_events`, `genK24P_run_no_delivery` (no transfer
   is pending or delivered in any run), `genK24P_event_atomic`, `genK24P_events_atomicFor` (two
@@ -600,6 +601,29 @@ theorem genK24P_word_no_wrap :
       .error "ld result outside int32" :=
   loadValue_word_big (by simp [SignalOp.apply])
 
+/-- **What F1c does not cover: an int32-typed word blocks the release.** A word counter reads its
+cell in the counting view only (`Machine.count?`), so on a word whose cell holds an `.int` (an
+int32 tensor as the host writes it) the count is undefined. -/
+theorem word_count_int {s : Machine} {init : Counter → Nat} {p : Addr} {i : Int}
+    (h : s.mem.cell p = .of .int i) : s.count? init (.word p) = none := by
+  simp [Machine.count?, h, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs]
+
+/-- The `DD:208` word release of thread `tx` of rank `r` into rank `d` never fires while its word
+holds an `.int` cell. Its group is the `DD:208` release arrival (`tRel`), so that arrival never
+fires either, and no thread passes the `DD:208` return. -/
+theorem genK24P_word_release_blocked {P : Type} {l : Launch P} {s : Machine} {a : Agent}
+    {N r d : Nat} {i : Int} {mem : DistState} {pend : List Outstanding}
+    {v : Option VeriTile.Triton.MemCell}
+    (h : s.mem.cell (BlocksCut.wordOn (barrierView N r).base 1 r d) = .of .int i) :
+    ¬ Fire l s ⟨a, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩ mem pend v := by
+  intro hf
+  simp only [BlocksCut.wordRelease] at hf
+  cases hf with
+  | bump _ _ old read =>
+    have := read rfl
+    rw [word_count_int h] at this
+    cases this
+
 /-- A thread in an error state never steps again (its segment never runs). -/
 theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
     {C N r tx : Nat} (hr : r < N) (htx : tx < 128) {s t : Config (Except String Cursor)}
@@ -777,6 +801,8 @@ theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 #axiomsClean genK24P_event_atomic
 #axiomsClean genK24P_events_atomicFor
 #axiomsClean genK24P_word_hb
+#axiomsClean word_count_int
+#axiomsClean genK24P_word_release_blocked
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -810,5 +836,7 @@ theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 #print axioms genK24P_event_atomic
 #print axioms genK24P_events_atomicFor
 #print axioms genK24P_word_hb
+#print axioms word_count_int
+#print axioms genK24P_word_release_blocked
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
