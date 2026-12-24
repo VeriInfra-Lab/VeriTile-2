@@ -11,10 +11,10 @@ F2b and F3b before lowering.
 - **Preservation, real body.** Patched 209 and the quoted `DD:201`–`DD:208` of K24
   (`cached_notify_dispatch_main`) lower without the rewrites (`Nested.preserved`), so their launch
   is `Nested.threadLaunchAt` on the same body (`k24Head_preserved`).
-- **Real bodies outside the preserved class.** The Scoped rewrite refuses the quoted K22 body
-  ("allocation shadows or escapes its scope", as `Program.threadBody` does). With F14 (#2839) on
+- **Real bodies outside the preserved class.** Since F17/F18 (DL-161, DL-162) the Scoped rewrite
+  admits the quoted K22 body, with the 15 allocations `Program.threadBody` gives. With F14 (#2839) on
   main it admits the patched K24 body of the F15 tests (patched 218 has no immediate store), which
-  fails `Nested.preserved`. F15's launch runs both without the rewrite (DL-160).
+  fails `Nested.preserved`, as K22 does. F15's launch runs both without the rewrite (DL-160).
 - **Admitted through the launch.** Cut-down launch bodies in the source form of one site, before the Scoped rewrite (the `T.alloc_var` local read by name):
   - K25 `DD:334` (the K26 `DD:603` text), in an `if` arm and in a `while` body, as at the source
     site: the rewrite binds the threshold in the arm. In the `if` arm the walk stops at the bound
@@ -57,7 +57,7 @@ private theorem uniform_of {b : List Statement} (h : passes b = Bool.true) :
   · rename_i u hu; cases u; exact hu
   · cases h
 
-/-! ## Real bodies: preservation on K24 `DD:201`–`DD:208`, refusal of K22 and patched K24 -/
+/-! ## Real bodies: preservation on K24 `DD:201`–`DD:208`; K22 and patched K24 -/
 
 private def k24 := kernelBody VeriTile.Bench.References.CachedNotifyDispatch.program
 
@@ -93,11 +93,12 @@ private def k24P : List Statement :=
 private def k22 := kernelBody VeriTile.Bench.References.GetDispatchLayout.program
 
 /- The quoted K22 body has `T.alloc_var` locals and a `T.alloc_shared` inside the `DL:118` arm.
-The Scoped rewrite refuses it, as `Program.threadBody` does (DL-160). F15's `Nested.threadLaunchAt` runs this body without the
+Since F17/F18 (DL-161, DL-162) the Scoped rewrite admits it, with the 15 allocations that
+`Program.threadBody` gives (DL-160). F15's `Nested.threadLaunchAt` runs this body without the
 rewrite. -/
 #guard match Nested.launchBody [] k22 with
-  | .error e => e == "allocation shadows or escapes its scope"
-  | .ok _ => Bool.false
+  | .ok (some allocs, _) => allocs.length == 15
+  | _ => Bool.false
 
 -- Review 8038474579: the launch runs F14's store-before-read check (`firstStores`), as
 -- `Program.threadBody` does, so a read of a scalar before its first store is refused.
