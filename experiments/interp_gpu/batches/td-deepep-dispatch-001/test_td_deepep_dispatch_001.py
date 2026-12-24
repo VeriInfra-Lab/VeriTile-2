@@ -4,6 +4,7 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -156,6 +157,23 @@ class BatchTests(unittest.TestCase):
         with patch.dict(runner['SOURCES'], {'dispatch.py': '0' * 64}):
             with self.assertRaisesRegex(ValueError, 'dispatch.py SHA-256 mismatch'):
                 runner['verify_sources']()
+
+    def test_rejects_tampered_installed_triton_dist_utils(self):
+        test = runner['request']()['tests'][0]
+
+        class Shape:
+            def __init__(self, shape):
+                self.shape = shape
+        outputs = {o['name']: Shape(o['shape']) for o in test['outputs']}
+        inputs = dict.fromkeys(('topk_idx', 'x', 'topk_weights', 'x_round2'))
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / 'utils.py'
+            fake.write_bytes(b'# tampered utils\n')
+            utils = types.ModuleType('triton_dist.utils')
+            utils.__file__ = str(fake)
+            with patch.dict(sys.modules, {'torch': types.ModuleType('torch'), 'triton_dist.utils': utils}):
+                with self.assertRaisesRegex(ValueError, 'differs from Triton-distributed'):
+                    runner['run'](0, 2, inputs, outputs, test['launch'])
 
     def test_validate_rejects_wrong_world_and_shapes(self):
         test = runner['request']()['tests'][0]

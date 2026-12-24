@@ -14,6 +14,7 @@ No top-level `torch` or `triton_dist` import: `--check` and the unit tests run w
 """
 import argparse
 from hashlib import sha256
+import importlib
 import importlib.util
 import json
 from pathlib import Path
@@ -28,6 +29,7 @@ from interp import gen_inputs  # noqa: E402
 
 BATCH_ID = 'td-deepep-dispatch-001'
 TRITON_DIST_PIN = '7908e4ea9010bb2238f9f05b28c904fd4b71c60a'
+TD_UTILS_SHA256 = 'd2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba'  # triton_dist/utils.py at the pin
 SOURCE_DIR = 'bench/dist/deepep_v1'
 SOURCES = {
     'get_dispatch_layout.py': '4278e350b113b19707b8b5e98e21a35f0aa019dc446dfa5537e1997fc874ba11',
@@ -77,6 +79,14 @@ def verify_sources():
         actual = sha256((ROOT / SOURCE_DIR / name).read_bytes()).hexdigest()
         if actual != digest:
             raise ValueError(f'{name} SHA-256 mismatch: expected {digest}, got {actual}')
+
+
+def verify_pinned_module(module, expected_sha256, label):
+    actual = sha256(Path(module.__file__).read_bytes()).hexdigest()
+    if actual != expected_sha256:
+        raise ValueError(f'installed {label} differs from Triton-distributed 7908e4ea: '
+                         f'expected {expected_sha256}, got {actual}')
+    return actual
 
 
 def _input_spec(name, dtype, shape, gen):
@@ -162,6 +172,7 @@ def run(rank, ranks, inputs, outputs, launch):
     verify_sources()
     import torch
     td_utils = importlib.import_module('triton_dist.utils')
+    verify_pinned_module(td_utils, TD_UTILS_SHA256, 'triton_dist.utils')
     layout_mod, notify_mod = _load('get_dispatch_layout.py'), _load('notify_dispatch.py')
     cached_mod, dispatch_mod = _load('cached_notify_dispatch.py'), _load('dispatch.py')
 
