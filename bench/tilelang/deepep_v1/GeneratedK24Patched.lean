@@ -25,9 +25,15 @@ What is proved here, symbolically in `N`, `C`, `r < N` and `tx < 128`:
   (DL-120) and the per-thread nested program with the F10b library.
 - `nested_next_eq_lib`: where the local prefix hides no site, the nested program's next event is
   the flat cursor's, for every library (the F15 `_lib` form of `Nested.next_eq`).
-- `genK24P_tail_ld`, `genK24P_tail_skip`, `genK24P_ld_then_sync`: after the `DD:208` return, a
-  thread with `tx < N` issues the patched-220 load of its own rank's `barrier_signal[tx]`, then
-  the patched-221 block-barrier arrival; a thread with `N ≤ tx` issues that arrival directly.
+- `genK24P_tail_ld`, `genK24P_tail_skip`: after the `DD:208` return, a thread with `tx < N`
+  issues the patched-220 load of its own rank's `barrier_signal[tx]`; a thread with `N ≤ tx`
+  issues the patched-221 block-barrier arrival directly.
+- `rendezvous_round_names` (`Cursor.rendezvous_round` with the return cursor's names) and
+  `genK24P_dd208_tail`: the tail theorems chained onto `genK24P_dd208`, so their binding premises
+  are discharged at the `DD:208` cursor.
+- `genK24P_wb_sync` (with `eval_literal`, `wb_run`): after the load, the continuation stores the
+  loaded int32 into the thread's own `barrier_acq[0]` cell, changes no binding, and then issues
+  the patched-221 block-barrier arrival.
 - Cells (DL-130 premise): `genK24P_clear_contract` (each `T.clear` builds thread `tx`'s share of
   the F10 partition with `(lo, n) = (0, 128)`), `genK24P_threadFillOk_iff`,
   `genK24P_mem_clearShare` (cell `[c, s]` belongs to thread `((c * N + s) / v) % 128`),
@@ -152,6 +158,75 @@ theorem nested_next_eq_lib (ctx : Worker) (layout : Addr → Option Frontend.Sig
       show ((Nested.resume p p.rest).cutAfter ctx layout f).toOption.getD .finish = _
       rw [resume_cut, hc]
 
+/-! ## `rendezvous_round` with the return cursor's names -/
+
+private theorem after_empty' {ctx : Worker} {p : Cursor} (hc : p.code = []) (hp : p.pending = none)
+    (σ : DistState) : p.after ctx σ = .ok (p.frame σ) := by
+  have hl : p.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  simp [Cursor.after, Cursor.effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind,
+    Except.bind]
+
+/-- UNSIGNED. `Cursor.rendezvous_round`, with the bindings of the return cursor: the round pushes
+two phase bindings, `2 m + 1` and then `2 m + 2`, onto the frame's names, and changes no other. -/
+theorem rendezvous_round_names {ctx : Worker} {p : Cursor}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
+    {release : Bool} {n : Name} {view : Expr.Region} {extent stride key count m : Nat}
+    {ds : List Nat} (hterm : p.terminal = none)
+    (hrest : p.rest = Cursor.rendezvousCall release n :: ss)
+    (hv : f.names.lookup n = some (.region view)) (hax : view.axes = [⟨extent, stride⟩])
+    (hty : view.dtype = .int) (h64 : view.int64 = Bool.false)
+    (hsp : view.base.space = .global ctx.agent.rankOf) (hr : ctx.agent.rankOf < extent)
+    (hkey : BlocksCut.natOf f.names (BlocksCut.keyName n) "key" = .ok key)
+    (hc : BlocksCut.countOf f.names n = .ok count) (hk : BlocksCut.phaseOf f.names n = .ok (2 * m))
+    (hp : BlocksCut.peers ctx.agent extent = .ok ds) :
+    ∃ k1, p.cutAfter ctx layout f = .ok (.emitGroup
+        ⟨ctx.agent, .bump ⟨BlocksCut.counter key, .add, 1, BlocksCut.arrivalMode release⟩, .noValue⟩
+        (if release then (BlocksCut.Site.mk view extent stride key count (2 * m) ds).releases ctx.agent
+          else []) k1) ∧
+      ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
+        ∀ σ, ∃ k2, p1.cutAfter ctx layout (p1.frame σ) = .ok (.emitGroup
+            ⟨ctx.agent, .wait (BlocksCut.counter key) .ge ((m + 1) * count) .plain, .noValue⟩ [] k2) ∧
+          ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
+            p2.pending = none ∧ p2.terminal = none ∧
+            p2.names = (BlocksCut.phaseName n, .integer ((2 * m + 2 : Nat) : Int)) ::
+              (BlocksCut.phaseName n, .integer ((2 * m + 1 : Nat) : Int)) :: f.names := by
+  let s := Cursor.rendezvousCall release n
+  have h1 : p.cutAfter ctx layout f =
+      (Cursor.start f ss p.signals).resolveCut s ctx.agent layout := by
+    simp [Cursor.cutAfter, hterm, hrest, s]
+  let q := Cursor.start f ss p.signals
+  have hq : q.names = f.names := rfl
+  have hc0 := BlocksCut.countOf_pos hc
+  have hx := Cursor.rendezvousSite_eq (q := q) (a := ctx.agent) (hq ▸ hv) hax hty h64 hsp hr
+    (hq ▸ hkey) (hq ▸ hc) (hq ▸ hk) hp
+  have h2m : (2 * m) % 2 = 0 := by omega
+  rw [h1, Cursor.resolveCut_call, Cursor.resolveRendezvous_eq hx hc0]
+  simp only [Cursor.rendezvous_half_even, h2m, decide_true, Bool.and_true]
+  refine ⟨_, rfl, fun _ => ⟨q.rendezvousNext s n (2 * m), rfl, ?_, ?_, fun σ => ?_⟩⟩
+  · simp [Cursor.code, Cursor.rendezvousNext, q, Cursor.start, s, Cursor.site_rendezvousCall]
+  · exact after_empty' (by simp [Cursor.code, Cursor.rendezvousNext, q, Cursor.start, s,
+      Cursor.site_rendezvousCall]) rfl
+  · let p1 := q.rendezvousNext s n (2 * m)
+    have hr1 : p1.rest = s :: ss := by
+      simp [p1, Cursor.rest, Cursor.rendezvousNext, q, Cursor.start, s, Cursor.site_rendezvousCall]
+    have h2 : p1.cutAfter ctx layout (p1.frame σ) =
+        (Cursor.start (p1.frame σ) ss p1.signals).resolveCut s ctx.agent layout := by
+      simp only [Cursor.cutAfter, hr1]
+      rfl
+    let q1 := Cursor.start (p1.frame σ) ss p1.signals
+    obtain ⟨hv1, hkey1, hc1, hk1⟩ := Cursor.lookup_rendezvousNext q s n (2 * m)
+    have hx1 := Cursor.rendezvousSite_eq (q := q1) (a := ctx.agent) (hv1.trans (hq ▸ hv)) hax hty
+      h64 hsp hr (hkey1.trans (hq ▸ hkey)) (hc1.trans (hq ▸ hc)) hk1 hp
+    have h2m1 : ¬ (2 * m + 1) % 2 = 0 := by omega
+    rw [h2, Cursor.resolveCut_call, Cursor.resolveRendezvous_eq hx1 hc0]
+    simp only [Cursor.rendezvous_half_odd, h2m1, decide_false, Bool.and_false, Bool.false_eq_true,
+      if_false]
+    refine ⟨_, rfl, fun _ => ⟨q1.rendezvousNext s n (2 * m + 1), rfl, ?_, rfl, rfl, rfl, ?_⟩⟩
+    · simp [Cursor.rendezvousNext, q1, Cursor.start, p1, q]
+    · simp only [Cursor.rendezvousNext, q1, q, p1, Cursor.start, Cursor.frame, List.cons.injEq,
+        Prod.mk.injEq, Expr.Scalar.integer.injEq, true_and, and_true]
+      omega
+
 /-! ## `DD:208` on the nested program -/
 
 /-- The patched statements after `DD:208`. -/
@@ -194,14 +269,16 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
           .noValue⟩ [] k2 ∧
       ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ p4.todo = [acq, if219, sync221] ∧ p4.signals = [] ∧
-        p4.pending = none ∧ p4.terminal = none := by
+        p4.pending = none ∧ p4.terminal = none ∧
+        p4.names = (BlocksCut.phaseName `barrier_signal, .integer 4) ::
+          (BlocksCut.phaseName `barrier_signal, .integer 3) :: p2.names := by
   have hag := genWorkerP_agent C N r tx
   have hfn := dd208P_after_names _ _ ht hsig hpend σ hf
   have hrest : p2.rest = Cursor.rendezvousCall Bool.true `barrier_signal :: [acq, if219, sync221] := by
     simp only [Cursor.rest, ht, hsig]; rfl
   have hcode : Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.false := by
     simp only [Cursor.code, ht, hsig]; rfl
-  obtain ⟨k1, h1, hk⟩ := Cursor.rendezvous_round (m := 1) (release := Bool.true)
+  obtain ⟨k1, h1, hk⟩ := rendezvous_round_names (m := 1) (release := Bool.true)
     (ds := if tx < N then [tx] else []) (ctx := (genArgsP C N r tx).worker)
     (layout := (genArgsP C N r tx).signalRegion) (p := p2) (f := f) (ss := [acq, if219, sync221])
     (view := barrierView N r) (extent := N) (stride := 1) (key := 0) (count := 128 * N) hterm hrest
@@ -221,8 +298,8 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
   · rw [nested_next_eq_lib _ _ _ hcode3]
     simp only [Cursor.program, after_lib_of_code_nil hc3, ha3, bind, Except.bind, hk2, hag]
     simp [Except.toOption]
-  obtain ⟨p4, hp4, ht4, hsig4, -, -, hpend4, hterm4, -⟩ := hw ws
-  exact ⟨p4, hp4, ht4, hsig4.trans hsig, hpend4, hterm4⟩
+  obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := hw ws
+  exact ⟨p4, hp4, ht4, hsig4.trans hsig, hpend4, hterm4, by rw [hn4, hfn]; rfl⟩
 
 /-! ## Patched 219–221 on the nested program -/
 
@@ -266,6 +343,11 @@ theorem eval_cond (f : Expr.Frame) {tx N : Nat} (h1 : f.names.lookup `tx = some 
     Expr.eval f (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean (decide (tx < N))) := by
   simp [Expr.eval, h1, h2, binary, intOf, bind, Except.bind, pure, Except.pure]
 
+/-- The `T.ld` continuation of patched 220: the returned value `v` is assigned to `barrier_acq[0]`
+in the next segment, before the rest. -/
+def ldNext (q : Cursor) (v : Value) : Cursor :=
+  {q with todo := .assign (.index `barrier_acq [.atIndex (.integer 0)]) v :: q.todo}
+
 open private scaleArg? ncDefaultsOK from VeriTile.TileLang.DSL.Accepted in
 open private integer from VeriTile.TileLang.DSL.Expr in
 /-- **Patched 220.** The `T.ld` cut of thread `tx < N` is one load of its own rank's
@@ -276,7 +358,8 @@ theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.Signa
     (h1 : q.names.lookup `tx = some (.integer tx))
     (h3 : q.names.lookup `barrier_acq = some (.region (acqView r tx))) (ha : a = genAgent r tx) :
     ∃ m k, q.resolveCut ld220 a layout =
-      .ok (.emitGroup ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m, .noValue⟩ [] k) := by
+      .ok (.emitGroup ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m, .noValue⟩ [] k) ∧
+      ∀ cell v, MemCut.loadValue cell = .ok v → k [some cell] = .ok (ldNext q v) := by
   rw [ld220, Cursor.resolveCut_ld]
   subst ha
   simp [Cursor.resolveLd, Cursor.memCell, scaleArg?, ncDefaultsOK, TileSignature.binds,
@@ -284,7 +367,8 @@ theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.Signa
     Params.valueNames, Expr.Region.select, Cursor.frame, Params.attributeBase, Agent.rankOf, htx,
     hv, h1, h3, barrierView, acqView, genAgent, bind, Except.bind, pure, Except.pure]
   generalize MemCut.sourceOf q.names = src
-  cases src <;> simp [Mem.lower, MemCut.args] <;> exact ⟨_, _, rfl⟩
+  cases src <;> simp [Mem.lower, MemCut.args] <;>
+    exact ⟨_, _, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure]⟩
 
 theorem resume_cut_ld (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (hterm : p.terminal = none) (hsig : p.signals = []) (f : Expr.Frame) :
@@ -319,9 +403,11 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
     ∃ m k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
         (genLibP plan C N r tx)).next (.ok p) σ =
       .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m, .noValue⟩
-        [] k := by
+        [] k ∧
+      ∀ cell v, MemCut.loadValue cell = .ok v →
+        k [some cell] = .ok (ldNext (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) v) := by
   have hag := genWorkerP_agent C N r tx
-  obtain ⟨m, k, hcut⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) (genArgsP C N r tx).threadAgent
+  obtain ⟨m, k, hcut, hkont⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) (genArgsP C N r tx).threadAgent
     (genArgsP C N r tx).signalRegion htx
     (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne3, hv])
     (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne1, h1])
@@ -336,7 +422,7 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
     simp only [Walk.seq, Walk.cond, Walk.leaf, wb_none, acq_run, bind, Except.bind]
     rw [hc]
     simp [htx, Nested.check, resume_cut_ld _ _ p hterm hsig, hcut]
-  refine ⟨m, k, ?_⟩
+  refine ⟨m, k, ?_, hkont⟩
   show ((Nested.walk _ _ p _).run (p.frame σ) >>= fun fr =>
       (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
   rw [hrun]
@@ -380,6 +466,181 @@ theorem genK24P_tail_skip (plan : Ops.FillPlan) (C N r tx j : Nat) (htx : N ≤ 
       (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
   rw [hrun]
   simp [bind, Except.bind, h1c, Except.toOption, hag]
+
+/-! ## `DD:208` chained to patched 219–221 -/
+
+private theorem nb1 : (`tx == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb2 : (`num_ranks == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb3 : (`barrier_signal == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb4 : (SyncCut.threadsName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb5 : (SyncCut.phaseName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+
+/-- **`DD:208`, then patched 219–221.** From a `DD:208` cursor that binds `tx`, `num_ranks = N`,
+the block thread count `128` and block-barrier phase `2 j`, once the four clears have run: the
+release arrival with the DL-140 word release, the return at `2 * (128 * N)`, and then, at the
+return cursor, the patched-220 load of `barrier_signal[tx]` if `tx < N` (its continuation assigns
+the loaded value to `barrier_acq[0]`), or else the patched-221 block-barrier arrival. The return
+cursor's bindings are no longer premises: the return adds only its two phase bindings
+(`rendezvous_round_names`). -/
+theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr : r < N)
+    (p2 : Cursor) (ht : p2.todo = k24PTail) (hsig : p2.signals = []) (hpend : p2.pending = none)
+    (hterm : p2.terminal = none)
+    (hv : p2.names.lookup `barrier_signal = some (.region (barrierView N r)))
+    (hkey : BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0)
+    (hc : BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N))
+    (hph : BlocksCut.phaseOf p2.names `barrier_signal = .ok 2)
+    (h1 : p2.names.lookup `tx = some (.integer tx))
+    (h2 : p2.names.lookup `num_ranks = some (.integer N))
+    (hn : SyncCut.threadsOf p2.names = .ok 128) (hk : SyncCut.phaseOf p2.names = .ok (2 * j))
+    (σ : DistState) (f : Expr.Frame)
+    (hf : p2.after (genArgsP C N r tx).worker σ (genLibP plan C N r tx) = .ok f) :
+    ∃ k1, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
+        (genLibP plan C N r tx)).next (.ok p2) σ =
+      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩,
+          .noValue⟩
+        ((if tx < N then [tx] else []).map fun d =>
+          ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2,
+      (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
+          (genLibP plan C N r tx)).next (.ok p3) σ1 =
+        .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
+          .noValue⟩ [] k2 ∧
+      ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ ∀ σ2,
+        (tx < N → ∃ m k, (Nested.program (genArgsP C N r tx).worker
+            (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)).next (.ok p4) σ2 =
+          .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ m,
+            .noValue⟩ [] k ∧
+          ∀ cell v, MemCut.loadValue cell = .ok v →
+            k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v)) ∧
+        (N ≤ tx → ∃ k, (Nested.program (genArgsP C N r tx).worker
+            (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)).next (.ok p4) σ2 =
+          .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k) := by
+  obtain ⟨k1, e1, hk1⟩ := genK24P_dd208 plan C r tx hr p2 ht hsig hpend hterm hv hkey hc hph σ f hf
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p3, hp3, h3⟩ := hk1 vs
+  refine ⟨p3, hp3, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h4⟩ := h3 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := h4 ws
+  have l1 : p4.names.lookup `tx = some (.integer tx) := by rw [hn4]; simp [List.lookup, nb1, h1]
+  have l2 : p4.names.lookup `num_ranks = some (.integer N) := by
+    rw [hn4]; simp [List.lookup, nb2, h2]
+  have l3 : p4.names.lookup `barrier_signal = some (.region (barrierView N r)) := by
+    rw [hn4]; simp [List.lookup, nb3, hv]
+  have l4 : SyncCut.threadsOf p4.names = .ok 128 := by
+    rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4] using hn
+  have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
+    rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
+  exact ⟨p4, hp4, fun σ2 =>
+    ⟨fun htx => genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2,
+     fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
+
+/-! ## Patched 220's write-back to `barrier_acq[0]`, then patched 221 -/
+
+/-- The write-back statement of patched 220, with the loaded int32 `i`. -/
+def wb220 (i : Int) : Statement :=
+  .assign (.index `barrier_acq [.atIndex (.integer 0)]) (MemCut.literal i)
+
+theorem wb220_site (signals : List Name) (i : Int) : Cursor.site signals (wb220 i) = Bool.false := by
+  unfold wb220 MemCut.literal; split <;> rfl
+
+open private int32 negate binary signed intOf from VeriTile.TileLang.DSL.Expr in
+/-- The source literal of a loaded int32 evaluates to that integer. -/
+theorem eval_literal (f : Expr.Frame) {i : Int} (hi : -2^31 ≤ i ∧ i < 2^31) :
+    Expr.eval f (MemCut.literal i) = .ok (.integer i) := by
+  unfold MemCut.literal
+  split
+  · rename_i h
+    simp [Expr.eval, bind, Except.bind, pure, Except.pure]
+    rw [if_pos (by omega), max_eq_left h]
+  · rename_i h
+    have h1 : (-i).toNat - 1 < 2147483648 := by omega
+    have h2 : (((-i).toNat - 1 : Nat) : Int) = -i - 1 := by omega
+    simp [Expr.eval, negate, int32, binary, signed, intOf, bind, Except.bind, pure, Except.pure, h1,
+      h2]
+    rw [if_pos ⟨by omega, by omega⟩]
+    simp only
+    rw [if_neg (by decide), if_pos ⟨by omega, by omega⟩]
+    simp only [Except.ok.injEq, Expr.Scalar.integer.injEq]
+    omega
+
+open private assign lookupView integer from VeriTile.TileLang.DSL.Expr in
+/-- The write-back stores one cell, the thread's own `barrier_acq[0]`, and changes no binding. -/
+theorem wb_run (ctx : Worker) (lib : Ops.Library) (g : Expr.Frame) {r tx : Nat} {i : Int}
+    (hi : -2^31 ≤ i ∧ i < 2^31) (h : g.names.lookup `barrier_acq = some (.region (acqView r tx))) :
+    ∃ c, (stmtFx ctx (wb220 i) lib).run g =
+      .ok {g with memory := g.memory.putCell (acqView r tx).base c} := by
+  simp [wb220, stmtFx, stepFx, Expr.step, eval_literal g hi, assign, lookupView, h,
+    Expr.subscripts, Expr.eval, integer, acqView, Expr.Region.select, bind, Except.bind, pure,
+    Except.pure]
+
+/-- **Patched 220's write-back, then patched 221.** At the continuation of the patched-220 load
+(`ldNext`) with the loaded int32 `i`, the segment stores into the thread's own `barrier_acq[0]`
+cell and changes no binding, and the next event is the patched-221 block-barrier arrival
+(`SyncCut.half` at the even phase `2 j`) on the 128-thread barrier of the thread's CTA. -/
+theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame) {i : Int}
+    (hi : -2^31 ≤ i ∧ i < 2^31)
+    (h3 : g.names.lookup `barrier_acq = some (.region (acqView r tx)))
+    (hn : SyncCut.threadsOf g.names = .ok 128) (hk : SyncCut.phaseOf g.names = .ok (2 * j))
+    (σ : DistState) :
+    (∃ c, (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).after (genArgsP C N r tx).worker
+        σ (genLibP plan C N r tx) =
+      .ok {(ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ with
+        memory := σ.putCell (acqView r tx).base c}) ∧
+    ∃ k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
+        (genLibP plan C N r tx)).next (.ok (ldNext (Cursor.start g [sync221] []) (MemCut.literal i))) σ =
+      .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k := by
+  have hag := genWorkerP_agent C N r tx
+  have hsync : Cursor.site [] sync221 = Bool.true := rfl
+  have hcode : (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).code = [wb220 i] := by
+    simp only [Cursor.code, ldNext, Cursor.start]
+    rw [show Statement.assign _ (MemCut.literal i) = wb220 i from rfl]
+    simp [List.takeWhile, wb220_site, hsync]
+  have hrest : (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).rest =
+      Cursor.syncThreads :: [] := by
+    simp only [Cursor.rest, ldNext, Cursor.start]
+    rw [show Statement.assign _ (MemCut.literal i) = wb220 i from rfl]
+    simp [List.dropWhile, wb220_site, hsync]; rfl
+  have hnest0 : Macro.anyNestedList (Cursor.site []) [wb220 i] = Bool.false := by
+    show (Macro.anyNested (Cursor.site []) (wb220 i) || Bool.false) = Bool.false
+    rw [show Macro.anyNested (Cursor.site []) (wb220 i) = Cursor.site [] (wb220 i) from rfl,
+      wb220_site]
+    rfl
+  have hnest : Macro.anyNestedList (Cursor.site (ldNext (Cursor.start g [sync221] [])
+      (MemCut.literal i)).signals) (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).code =
+        Bool.false := by
+    rw [hcode]; exact hnest0
+  obtain ⟨c, hc⟩ := wb_run (genArgsP C N r tx).worker (genLibP plan C N r tx)
+    ((ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ) hi
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using h3)
+  have hafter : (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).after
+      (genArgsP C N r tx).worker σ (genLibP plan C N r tx) =
+      .ok {(ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ with
+        memory := σ.putCell (acqView r tx).base c} := by
+    have hl : (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).localPrefix = .ok [wb220 i] := by
+      simp only [Cursor.localPrefix, hcode]
+      rw [show (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).signals = [] from rfl,
+        hnest0]
+      rfl
+    simp only [ldNext, Cursor.start, Cursor.frame] at hc
+    simp only [Cursor.after, Cursor.effect, hl]
+    simp [ldNext, Cursor.start, Cursor.frame, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind,
+      Except.bind, hc]
+  refine ⟨⟨c, hafter⟩, ?_⟩
+  obtain ⟨k1, h1c, -⟩ := Cursor.syncThreads_round
+    (p := ldNext (Cursor.start g [sync221] []) (MemCut.literal i))
+    (f := {(ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ with
+      memory := σ.putCell (acqView r tx).base c})
+    (ss := []) (layout := (genArgsP C N r tx).signalRegion) (ctx := (genArgsP C N r tx).worker)
+    (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx) (m := j) hag rfl hrest
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using hn)
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using hk)
+  refine ⟨k1, ?_⟩
+  rw [nested_next_eq_lib _ _ _ hnest]
+  simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption, hag]
 
 /-! ## Cells each thread clears (DL-130) -/
 
@@ -516,6 +777,12 @@ def genK24_quoted_not_drf : Prop :=
 #axiomsClean wb_none
 #axiomsClean genK24P_tail_ld
 #axiomsClean genK24P_tail_skip
+#axiomsClean rendezvous_round_names
+#axiomsClean genK24P_dd208_tail
+#axiomsClean wb220_site
+#axiomsClean eval_literal
+#axiomsClean wb_run
+#axiomsClean genK24P_wb_sync
 #axiomsClean genK24P_clear_contract
 #axiomsClean genK24P_threadFillOk_iff
 #axiomsClean genK24P_mem_clearShare
@@ -528,5 +795,11 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms genK24P_dd208
 #print axioms genK24P_tail_ld
 #print axioms genK24P_tail_skip
+#print axioms rendezvous_round_names
+#print axioms genK24P_dd208_tail
+#print axioms wb220_site
+#print axioms eval_literal
+#print axioms wb_run
+#print axioms genK24P_wb_sync
 
 end VeriTile.Bench.DeepEP.GeneratedK24Patched
