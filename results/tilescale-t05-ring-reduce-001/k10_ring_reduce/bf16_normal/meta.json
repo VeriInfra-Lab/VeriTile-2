@@ -1,0 +1,42 @@
+{
+  "distinct": {},
+  "inputs": {
+    "x": {
+      "expected_sha256": "20cef7b604fa2b9215032dcd1da58d62064b5eb362ee0429bd7b590811562313",
+      "match": true,
+      "sha256": "20cef7b604fa2b9215032dcd1da58d62064b5eb362ee0429bd7b590811562313"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 5,
+  "runs": [
+    {
+      "exit_code": 1,
+      "outputs": {},
+      "rank_status": [
+        "runtime_error",
+        null
+      ],
+      "status": "runtime_error",
+      "wall_time_s": 13.237
+    }
+  ],
+  "status": "runtime_error",
+  "wall_time_s": 13.237
+}

@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-t05-ring-reduce-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T04:47:31Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "30e366d1cc693f0f1f23a9f9a9128c2a6d10b87d",
+  "started": "2026-12-24T04:46:51Z",
+  "tests": {
+    "k10_ring_reduce/bf16_normal": "runtime_error",
+    "k10_ring_reduce/exact_aligned": "runtime_error",
+    "k10_ring_reduce/negative_single_split": "runtime_error"
+  }
+}
