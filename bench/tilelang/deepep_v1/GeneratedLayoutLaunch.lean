@@ -2660,15 +2660,15 @@ def K22BodyInv (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr) (
 and the `DL:130` loop write only the storage regions of the thread's scalars and local buffer
 (`k22LocalW`); `DL:140` writes only the images of token `t`'s hand stores. Every other cell is
 unchanged, and the carried facts survive. -/
-theorem genK22_tokBody_framed (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+theorem genK22_tokBody_framedEach (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
     (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
     (ht : t < L.numTokens) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
     (hWL : k22LocalW c.storage ⊆ W) (hV : k22TokW L rank bx t ∪ k22ShW L rank bx tx ⊆ W) :
-    Fx.Framed (K22BodyInv L rank bx tx t W) W Set.univ
-      (stmtsFx c (tokA ++ [dl140Stmt]) (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+    ∀ s ∈ tokA ++ [dl140Stmt], Fx.Framed (K22BodyInv L rank bx tx t W) W Set.univ
+      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
   have hk := contractsSoundAt_threadLibraryAt c plan
   have hA := k22LocalW_allocs c.storage hWL
-  refine Fx.framed_stmts c _ _ fun s hs => ?_
+  intro s hs
   rcases List.mem_append.1 hs with hs | hs
   · have hseg := tokA_segOk s hs
     rw [← hctx] at hseg
@@ -2699,6 +2699,14 @@ theorem genK22_tokBody_framed (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (
     intro n hn' r hm
     rw [hn] at hm
     exact hr n hn' r hm
+
+theorem genK22_tokBody_framed (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+    (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (ht : t < L.numTokens) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hWL : k22LocalW c.storage ⊆ W) (hV : k22TokW L rank bx t ∪ k22ShW L rank bx tx ⊆ W) :
+    Fx.Framed (K22BodyInv L rank bx tx t W) W Set.univ
+      (stmtsFx c (tokA ++ [dl140Stmt]) (Ops.threadLibraryAt c.mode c.support c.rounding plan)) :=
+  Fx.framed_stmts c _ _ (genK22_tokBody_framedEach L rank bx tx t W c plan hctx ha ht htx h8 hWL hV)
 
 /-- UNSIGNED. The cells the token loop may write for thread `tx` of rank CTA `bx`: the storage
 regions of its scalars and local buffer, and the `k22φ` images of its hand block's stores. -/
@@ -2833,25 +2841,20 @@ def K22SegInv (L : LayoutParams) (rank : Rank) (bx tx : Nat) (W : Set Addr) (f :
     Prop :=
   K22LoopInv L rank bx tx W f ∧ RegionsIn rankHeadScalars W f
 
-/-- **The whole rank segment `DL:122–145`, cell-exact.** From every frame with the carried facts
-(`K22SegInv`), the segment writes only inside `k22TokLoopW`, leaves every other cell unchanged
-and keeps the invariant. -/
-theorem genK22C_rankSeg_framed (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
-    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+/-- The rank segment's statements, each framed (`genK22C_rankSeg_framed`). -/
+theorem genK22C_rankSeg_framedEach (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
     (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
     (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
-    Fx.Framed (K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
+    ∀ s ∈ rankHead ++ [tokLoop], Fx.Framed (K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
       (k22TokLoopW L rank bx tx c.storage) Set.univ
-      (stmtsFx c (rankSeg cfg clearCfg) (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
   have hk := contractsSoundAt_threadLibraryAt c k22Plan
   have hA : LocalAllocsIn c.storage rankHeadScalars (k22TokLoopW L rank bx tx c.storage) := by
     intro n hn p hp hreg
     refine .inl (.inl ⟨hp, n, ?_, hreg⟩)
     simp only [rankHeadScalars, List.mem_cons, List.not_mem_nil, or_false] at hn ⊢
     rcases hn with rfl | rfl <;> simp
-  rw [genK22C_rankSeg_eq cfg clearCfg h hr]
-  refine Fx.framed_stmts c _ _ fun s hs => ?_
+  intro s hs
   rcases List.mem_append.1 hs with hs | hs
   · have hseg := rankHead_segOk s hs
     rw [← hctx] at hseg
@@ -2899,6 +2902,20 @@ theorem genK22C_rankSeg_framed (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
     intro n hn' r hm
     rw [hn] at hm
     exact hr' n hn' r hm
+
+/-- **The whole rank segment `DL:122–145`, cell-exact.** From every frame with the carried facts
+(`K22SegInv`), the segment writes only inside `k22TokLoopW`, leaves every other cell unchanged
+and keeps the invariant. -/
+theorem genK22C_rankSeg_framed (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
+    Fx.Framed (K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
+      (k22TokLoopW L rank bx tx c.storage) Set.univ
+      (stmtsFx c (rankSeg cfg clearCfg) (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+  rw [genK22C_rankSeg_eq cfg clearCfg h hr]
+  exact Fx.framed_stmts c _ _ (genK22C_rankSeg_framedEach L rank bx tx c hctx ha h256 htx h8)
 
 /-- **`OccSim`'s write clause for the rank segment.** If the hand block `ys` holds a plain store to
 every hand rank-block store address, every cell the generated rank segment writes from a frame
@@ -3822,5 +3839,496 @@ theorem genK22C_rankSeg_occRead (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
     · exact .inl he
     · obtain ⟨y, hy, hya⟩ := k22HandBlock_hys L rank cfg bx tx a hbx q hq
       exact .inr ⟨q, rfl, y, hy, .inr hya⟩
+
+/-! ## 19. Round 10: `OccSim` for the rank segment (plan §6 step 3)
+
+Under `RankClearBarrier` (the barrier-inserted version), with `LoweredAllocs`' records. A must-write
+calculus `Fx.Must P M F` (every successful run of `F` from a frame with `P` declares a write to
+every cell of `M`) with rules for sequences (`Fx.must_seq_left`, `Fx.must_seq_right`), iteration,
+scopes, computed values, branches, loops (`Fx.must_loop`) and statement lists
+(`Fx.must_stmts_last`). `genK22C_rankSeg_tokWrites`: a successful run of the rank segment from a
+frame satisfying `K22SegInv` writes the `k22φ` image of every hand token store
+`is_token_in_rank[t, rankBegin + col]`, since both arms of `DL:141` start with the store
+`DL:142`/`DL:145`.
+
+`k22HandRun_cases` gives every event of the hand rank block: a store by the hand thread
+`layoutThread rank bx tx`, of a token cell with its flag or of a shared cell with its count. From it
+`genK22_rankSeg_occAgent` (the first clause of `OccSim`), `genK22_rankSeg_occLoad` (the hand block
+loads nothing), `k22HandBlock_shZero` (relaxation 3: a zero count has its image in `k22RankCleared`
+and every hand store to it stores 0) and `genK22C_rankSeg_occCover` (store coverage).
+`genK22C_rankSeg_occSim` assembles the five clauses of `OccSim` for the rank segment.
+
+**Remaining premise of the assembly.** Store coverage of a shared cell
+`tokens_per_rank_per_thread[tx, col]` whose hand count `threadRankCount bx tx col` is nonzero needs
+the generated run to execute `DL:143` at that column: the `DL:141` guard reads `is_in_rank`, which
+`DL:128–138` compute from the `topk_idx` cells. That is a value correspondence between the
+generated memory and `L.topkIdx`, which no frame premise carries yet; it stays the hypothesis
+`hsh` of `genK22C_rankSeg_occCover` and `genK22C_rankSeg_occSim`. -/
+
+/-- UNSIGNED helper. Every successful run of `F` from a frame with `P` declares a write to every
+cell of `M`. -/
+def Fx.Must (P : Expr.Frame → Prop) (M : Set Addr) (F : Fx) : Prop :=
+  ∀ f, P f → ∀ g, F.run f = .ok g → M ⊆ F.writes f
+
+theorem Fx.must_pre {P P' : Expr.Frame → Prop} {M : Set Addr} {F : Fx} (hP : ∀ f, P f → P' f)
+    (h : Fx.Must P' M F) : Fx.Must P M F :=
+  fun f hf g hg => h f (hP f hf) g hg
+
+theorem Fx.must_mono {P : Expr.Frame → Prop} {M N : Set Addr} {F : Fx} (h : Fx.Must P M F)
+    (hN : N ⊆ M) : Fx.Must P N F :=
+  fun f hf g hg => hN.trans (h f hf g hg)
+
+theorem Fx.must_union {P : Expr.Frame → Prop} {M N : Set Addr} {F : Fx} (h1 : Fx.Must P M F)
+    (h2 : Fx.Must P N F) : Fx.Must P (M ∪ N) F :=
+  fun f hf g hg => Set.union_subset (h1 f hf g hg) (h2 f hf g hg)
+
+theorem Fx.must_fail {P : Expr.Frame → Prop} {M : Set Addr} (e : String) :
+    Fx.Must P M (Fx.fail e) := by
+  intro f _ g hg
+  simp [Fx.fail] at hg
+
+theorem Fx.must_step {P : Expr.Frame → Prop} {M : Set Addr} {s : Statement}
+    (h : ∀ f, P f → M ⊆ Expr.stepWrites f s) : Fx.Must P M (stepFx s) :=
+  fun f hf _ _ => h f hf
+
+/-- The first part of a sequence runs whenever the sequence does. -/
+theorem Fx.must_seq_left {P : Expr.Frame → Prop} {M : Set Addr} {a b : Fx}
+    (ha : Fx.Must P M a) : Fx.Must P M (Fx.seq a b) := by
+  intro f hf g hg
+  cases hrun : a.run f with
+  | error e => simp [Fx.seq, hrun, bind, Except.bind] at hg
+  | ok g₁ =>
+    simp only [Fx.seq, hrun]
+    exact Set.subset_union_of_subset_left (ha f hf g₁ hrun) _
+
+/-- The second part of a sequence runs from the frame the framed first part leaves. -/
+theorem Fx.must_seq_right {P : Expr.Frame → Prop} {W R M : Set Addr} {a b : Fx}
+    (ha : Fx.Framed P W R a) (hb : Fx.Must P M b) : Fx.Must P M (Fx.seq a b) := by
+  intro f hf g hg
+  obtain ⟨-, -, hap⟩ := ha f hf
+  cases hrun : a.run f with
+  | error e => simp [Fx.seq, hrun, bind, Except.bind] at hg
+  | ok g₁ =>
+    simp only [Fx.seq, hrun] at hg ⊢
+    exact Set.subset_union_of_subset_right (hb g₁ (hap g₁ hrun).1 g hg) _
+
+theorem Fx.must_iter {β : Type} {P : Expr.Frame → Prop} {W R : Set Addr} {k : β → Fx}
+    {M : β → Set Addr} : ∀ xs : List β, (∀ x ∈ xs, Fx.Framed P W R (k x)) →
+      (∀ x ∈ xs, Fx.Must P (M x) (k x)) → Fx.Must P {p | ∃ x ∈ xs, p ∈ M x} (Fx.iter k xs)
+  | [], _, _ => fun _ _ _ _ p ⟨x, hx, _⟩ => absurd hx List.not_mem_nil
+  | x :: xs, hf, hm => by
+    have he : {p | ∃ y ∈ x :: xs, p ∈ M y} = M x ∪ {p | ∃ y ∈ xs, p ∈ M y} := by
+      ext p; simp
+    rw [he]
+    exact Fx.must_union (Fx.must_seq_left (hm x (by simp)))
+      (Fx.must_seq_right (hf x (by simp))
+        (Fx.must_iter xs (fun y hy => hf y (by simp [hy])) (fun y hy => hm y (by simp [hy]))))
+
+theorem Fx.must_scope {P Q : Expr.Frame → Prop} {M : Set Addr} {bs : List (Name × Expr.Scalar)}
+    {body : Fx}
+    (hQ : ∀ f, P f → Q { f with names := bs ++ f.names, fixed := bs.map Prod.fst ++ f.fixed })
+    (hb : Fx.Must Q M body) : Fx.Must P M (Fx.scope bs body) := by
+  intro f hf g hg
+  simp only [Fx.scope, iteration] at hg
+  obtain ⟨after, ha, -⟩ := Expr.bind_ok hg
+  exact hb _ (hQ f hf) after ha
+
+theorem Fx.must_cond {α : Type} {P : Expr.Frame → Prop} {M : Set Addr}
+    {g : Expr.Frame → Except String α} {G : Expr.Frame → Set Addr} {k : α → Fx}
+    (hk : ∀ f x, P f → g f = .ok x → Fx.Must P M (k x)) : Fx.Must P M (Fx.cond g G k) := by
+  intro f hf h hr
+  cases hg : g f with
+  | error e => simp [Fx.cond, hg, bind, Except.bind] at hr
+  | ok x =>
+    have hr' : (k x).run f = .ok h := by simpa [Fx.cond, hg, bind, Except.bind] using hr
+    simp only [Fx.cond, hg]
+    exact hk f x hf hg f hf h hr'
+
+/-- **The loop rule, must-write.** With the frame-aware loop premises of `Fx.framed_loop`, if every
+iteration's body writes `N b` and the plan's iterations cover `M`, the loop writes `M`. -/
+theorem Fx.must_loop {P : Expr.Frame → Prop} {Q : List (Name × Expr.Scalar) → Expr.Frame → Prop}
+    {W M : Set Addr} {N : List (Name × Expr.Scalar) → Set Addr} (ctx : Worker) (lib : Ops.Library)
+    {bs : List Name} {iter : Name} {args : List Argument} {code : List Statement} {l : LoopForm}
+    (hl : (Statement.loop bs iter args code).loopForm = .ok l)
+    (hP : ∀ f (σ : DistState), P f → (∀ p, p ∉ W → σ.cell p = f.memory.cell p) →
+      P { f with memory := σ })
+    (hplan : ∀ f plan, P f → loopPlan f l = .ok plan → ∀ b ∈ plan, ∀ f', P f' →
+      Q b { f' with names := b ++ f'.names, fixed := b.map Prod.fst ++ f'.fixed })
+    (hb : ∀ b, Fx.Framed (Q b) W Set.univ (stmtsFx ctx code lib))
+    (hm : ∀ b, Fx.Must (Q b) (N b) (stmtsFx ctx code lib))
+    (hM : ∀ f plan, P f → loopPlan f l = .ok plan → M ⊆ {p | ∃ b ∈ plan, p ∈ N b}) :
+    Fx.Must P M (stmtFx ctx (.loop bs iter args code) lib) := by
+  simp only [stmtFx]
+  split
+  · rename_i l' hl'
+    rw [hl] at hl'
+    cases hl'
+    exact Fx.must_cond fun f plan hf hp => Fx.must_mono
+      (Fx.must_iter plan (fun b hb' => Fx.framed_scope hP (hplan f plan hf hp b hb') (hb b))
+        (fun b hb' => Fx.must_scope (hplan f plan hf hp b hb') (hm b))) (hM f plan hf hp)
+  · rename_i e he
+    rw [hl] at he
+    cases he
+
+/-- The last statement of a list runs from the frame its framed prefix leaves. -/
+theorem Fx.must_stmts_last {P : Expr.Frame → Prop} {W R M : Set Addr} (ctx : Worker)
+    (lib : Ops.Library) : ∀ (pre : List Statement) (s : Statement),
+      (∀ s' ∈ pre, Fx.Framed P W R (stmtFx ctx s' lib)) → Fx.Must P M (stmtFx ctx s lib) →
+        Fx.Must P M (stmtsFx ctx (pre ++ [s]) lib)
+  | [], s, _, h => by
+    simp only [List.nil_append, stmtsFx]
+    exact Fx.must_seq_left h
+  | s' :: pre, s, hp, h => by
+    simp only [List.cons_append, stmtsFx]
+    exact Fx.must_seq_right (hp s' (by simp))
+      (Fx.must_stmts_last ctx lib pre s (fun x hx => hp x (by simp [hx])) h)
+
+/-! ### The token stores of the rank segment -/
+
+open private lookupView read from VeriTile.TileLang.DSL.Expr in
+/-- `DL:142`/`DL:145` at column `col` writes the `k22φ` image of the hand token store. -/
+theorem genK22_dl142_must (L : LayoutParams) (rank : Rank) (bx tx t col : Nat) (W : Set Addr)
+    (ht : t < L.numTokens) (hcol : col < L.rankCount bx) (b : Bool) :
+    Fx.Must (K22ColInv L rank bx tx t col W)
+      {k22φ L (Layout.isTokenInRankAddr rank t (L.rankBegin bx + col))} (stepFx (dl142Stmt b)) := by
+  refine Fx.must_step fun f hf => ?_
+  obtain ⟨⟨⟨r, hn, hbase, hax⟩, -, -, -, -⟩, hi, hj⟩ := hf
+  rw [genK22_dl142_k22φ L f rank t (L.rankBegin bx + col) L.numTokens r hn hbase hax
+    (eval_ident hi) (eval_ident hj) ht (L.rankBegin_add_lt_numRanks hcol) b]
+
+/-- `DL:141` writes the token store at column `col` in either arm. -/
+theorem genK22_dl141_must (L : LayoutParams) (rank : Rank) (bx tx t col : Nat) (W : Set Addr)
+    (c : Worker) (lib : Ops.Library) (ht : t < L.numTokens) (hcol : col < L.rankCount bx) :
+    Fx.Must (K22ColInv L rank bx tx t col W)
+      {k22φ L (Layout.isTokenInRankAddr rank t (L.rankBegin bx + col))}
+      (stmtFx c (.branch guard141 [dl142Stmt Bool.true, dl143Stmt] [dl142Stmt Bool.false]) lib) := by
+  simp only [stmtFx]
+  refine Fx.must_cond fun f x hf hx => ?_
+  clear hx hf
+  cases x
+  case boolean b =>
+    cases b
+    · show Fx.Must _ _ (stmtsFx c [dl142Stmt Bool.false] lib)
+      simp only [stmtsFx]
+      exact Fx.must_seq_left (genK22_dl142_must L rank bx tx t col W ht hcol _)
+    · show Fx.Must _ _ (stmtsFx c [dl142Stmt Bool.true, dl143Stmt] lib)
+      simp only [stmtsFx]
+      exact Fx.must_seq_left (genK22_dl142_must L rank bx tx t col W ht hcol _)
+  all_goals exact Fx.must_fail _
+
+/-- **`DL:140` writes every token store of token `t`**: the `k22φ` images of
+`isTokenInRankAddr rank t (rankBegin + col)`, `col < rankCount`, in every successful run. -/
+theorem genK22_dl140_must (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+    (c : Worker) (lib : Ops.Library) (ht : t < L.numTokens) (htx : tx < 256)
+    (h8 : L.ranksPerSM ≤ 8) (hV : k22TokW L rank bx t ∪ k22ShW L rank bx tx ⊆ W) :
+    Fx.Must (fun f => K22Base L rank bx tx W f ∧ f.names.lookup `i = some (.integer t) ∧
+        f.fixed.contains `j = Bool.false)
+      (k22TokW L rank bx t) (stmtFx c dl140Stmt lib) := by
+  refine Fx.must_loop (Q := fun b f => ∃ col, (col < L.rankCount bx ∧
+      b = [(`j, Expr.Scalar.integer ((L.rankBegin bx + col : Nat) : Int))]) ∧
+        K22ColInv L rank bx tx t col W f)
+    (W := k22TokW L rank bx t ∪ k22ShW L rank bx tx)
+    (N := fun b => {p | ∃ col, b = [(`j, Expr.Scalar.integer ((L.rankBegin bx + col : Nat) : Int))] ∧
+      p = k22φ L (Layout.isTokenInRankAddr rank t (L.rankBegin bx + col))})
+    c lib dl140_loopForm (fun f σ hf hm => ?_) (fun f plan hf hp b hb f' hf' => ?_) (fun b => ?_)
+    (fun b => ?_) (fun f plan hf hp => ?_)
+  · obtain ⟨hb, hi, hj⟩ := hf
+    exact ⟨hb.stable (fun _ _ => rfl) rfl (fun p hp => hm p fun h => hp (hV h)), hi, hj⟩
+  · obtain ⟨⟨_, _, _, ⟨r4, h4, -, h4e⟩, ⟨r5, h5, -, h5e⟩⟩, -, hjf⟩ := hf
+    rw [genK22_dl140_plan hjf h4e h5e] at hp
+    cases hp
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.1 hb
+    rw [List.mem_range] at hk
+    obtain ⟨hb', hi', -⟩ := hf'
+    refine ⟨k, ⟨hk, rfl⟩, hb'.stable (fun n hn => ?_) rfl (fun _ _ => rfl), ?_, ?_⟩
+    · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+    · exact (lookup_cons_ne (by decide)).trans hi'
+    · simp
+  · simp only [stmtsFx]
+    refine Fx.framed_seq (Fx.framed_exists fun col hc => ?_) (Fx.framed_ok _ _ _)
+    exact genK22_dl141_framed L rank bx tx t col W c lib ht htx h8 hc.1 hV
+  · rintro f ⟨col, ⟨hc, rfl⟩, hf⟩ g hg p ⟨col', hb', rfl⟩
+    have : col' = col := by simp at hb'; omega
+    subst this
+    simp only [stmtsFx] at hg ⊢
+    exact Fx.must_seq_left (genK22_dl141_must L rank bx tx t col' W c lib ht hc) f hf g hg rfl
+  · obtain ⟨⟨_, _, _, ⟨r4, h4, -, h4e⟩, ⟨r5, h5, -, h5e⟩⟩, -, hjf⟩ := hf
+    rw [genK22_dl140_plan hjf h4e h5e] at hp
+    cases hp
+    rintro p ⟨col, hc, rfl⟩
+    exact ⟨_, List.mem_map.2 ⟨col, List.mem_range.2 hc, rfl⟩, col, rfl, rfl⟩
+
+/-- The token-loop body for token `t` writes every token store of `t`. -/
+theorem genK22_tokBody_must (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+    (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (ht : t < L.numTokens) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hWL : k22LocalW c.storage ⊆ W) (hV : k22TokW L rank bx t ∪ k22ShW L rank bx tx ⊆ W) :
+    Fx.Must (K22BodyInv L rank bx tx t W) (k22TokW L rank bx t)
+      (stmtsFx c (tokA ++ [dl140Stmt]) (Ops.threadLibraryAt c.mode c.support c.rounding plan)) :=
+  Fx.must_stmts_last c _ tokA dl140Stmt
+    (fun s hs => genK22_tokBody_framedEach L rank bx tx t W c plan hctx ha ht htx h8 hWL hV s
+      (List.mem_append_left _ hs))
+    (Fx.must_pre (fun _ hf => hf.1) (genK22_dl140_must L rank bx tx t W c _ ht htx h8 hV))
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The token loop `DL:127` writes every hand token store**: the `k22φ` images of
+`isTokenInRankAddr rank t (rankBegin + col)` for `t ∈ stridedTokens tx` and `col < rankCount`, in
+every successful run. -/
+theorem genK22_tokLoop_must (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
+    Fx.Must (K22LoopInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
+      {p | ∃ t ∈ L.stridedTokens tx, p ∈ k22TokW L rank bx t.val}
+      (stmtFx c tokLoop (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+  rw [tokLoop_eq]
+  refine Fx.must_loop (Q := fun b f => ∃ t : Fin L.numTokens,
+      (t ∈ L.stridedTokens tx ∧ b = [(`i, Expr.Scalar.integer (t.val : Int))]) ∧
+        K22BodyInv L rank bx tx t.val (k22TokLoopW L rank bx tx c.storage) f)
+    (W := k22TokLoopW L rank bx tx c.storage)
+    (N := fun b => {p | ∃ t : Fin L.numTokens, b = [(`i, Expr.Scalar.integer (t.val : Int))] ∧
+      p ∈ k22TokW L rank bx t.val})
+    (l := ⟨.serial, [tokenRange], tokA ++ [dl140Stmt]⟩)
+    c _ rfl (fun f σ hf hm => ?_) (fun f pl hf hp b hb f' hf' => ?_) (fun b => ?_) (fun b => ?_)
+    (fun f pl hf hp => ?_)
+  · obtain ⟨h0, h1, h2, h3, h4, h5⟩ := hf
+    exact ⟨h0.stable (fun _ _ => rfl) rfl hm, h1, h2, h3, h4, h5⟩
+  · obtain ⟨h0, -, hi, -, hN, hT⟩ := hf
+    have htxv : intBound f (.ident `tx) = .ok (tx : Int) := by
+      simp [intBound, Expr.eval, h0.tx, bind, Except.bind, pure, Except.pure]
+    have hNv : intBound f (.ident `num_tokens) = .ok (L.numTokens : Int) := by
+      simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
+    have hTv : intBound f (.ident `threads) = .ok 256 := by
+      simp [intBound, Expr.eval, hT, bind, Except.bind, pure, Except.pure]
+    unfold loopPlan at hp
+    rw [genK22_tokenLoop_plan L h256 htx (intBound f) f.fixed hi htxv hNv hTv] at hp
+    cases hp
+    obtain ⟨t, htm, rfl⟩ := List.mem_map.1 hb
+    obtain ⟨h0', hj', hi', hR', -, -⟩ := hf'
+    refine ⟨t, ⟨htm, rfl⟩, ⟨h0'.stable (fun n hn => ?_) rfl (fun _ _ => rfl), ?_, ?_⟩,
+      regionsIn_ints (by simp) hR'⟩
+    · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+    · simp
+    · simpa [List.contains_cons] using hj'
+  · refine Fx.framed_exists fun t ht => ?_
+    exact genK22_tokBody_framed L rank bx tx t.val _ c plan hctx ha t.isLt htx h8
+      (fun p hp => .inl (.inl hp))
+      (Set.union_subset (fun p hp => .inl (.inr ⟨t, ht.1, hp⟩)) fun p hp => .inr hp)
+  · rintro f ⟨t, ⟨ht, rfl⟩, hf⟩ g hg p ⟨t', hb', hp⟩
+    have : t' = t := by
+      simp only [List.cons.injEq, Prod.mk.injEq, Expr.Scalar.integer.injEq, Nat.cast_inj,
+        true_and, and_true] at hb'
+      exact Fin.ext hb'.symm
+    subst this
+    exact genK22_tokBody_must L rank bx tx t'.val _ c plan hctx ha t'.isLt htx h8
+      (fun p hp => .inl (.inl hp))
+      (Set.union_subset (fun p hp => .inl (.inr ⟨t', ht, hp⟩)) fun p hp => .inr hp) f hf g hg hp
+  · obtain ⟨h0, -, hi, -, hN, hT⟩ := hf
+    have htxv : intBound f (.ident `tx) = .ok (tx : Int) := by
+      simp [intBound, Expr.eval, h0.tx, bind, Except.bind, pure, Except.pure]
+    have hNv : intBound f (.ident `num_tokens) = .ok (L.numTokens : Int) := by
+      simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
+    have hTv : intBound f (.ident `threads) = .ok 256 := by
+      simp [intBound, Expr.eval, hT, bind, Except.bind, pure, Except.pure]
+    unfold loopPlan at hp
+    rw [genK22_tokenLoop_plan L h256 htx (intBound f) f.fixed hi htxv hNv hTv] at hp
+    cases hp
+    rintro p ⟨t, ht, hp⟩
+    exact ⟨_, List.mem_map.2 ⟨t, ht, rfl⟩, t, rfl, hp⟩
+
+/-- **The rank segment writes every hand token store.** A successful run of `DL:122–145` from a
+frame satisfying `K22SegInv` writes the `k22φ` image of `isTokenInRankAddr rank t (rankBegin + col)`
+for every `t ∈ stridedTokens tx` and `col < rankCount`. -/
+theorem genK22C_rankSeg_tokWrites (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
+    Fx.Must (K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
+      {p | ∃ t ∈ L.stridedTokens tx, p ∈ k22TokW L rank bx t.val}
+      (stmtsFx c (rankSeg cfg clearCfg) (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+  rw [genK22C_rankSeg_eq cfg clearCfg h hr]
+  exact Fx.must_stmts_last c _ rankHead tokLoop
+    (fun s hs => genK22C_rankSeg_framedEach L rank bx tx c hctx ha h256 htx h8 s
+      (List.mem_append_left _ hs))
+    (Fx.must_pre (fun _ hf => hf.1) (genK22_tokLoop_must L rank bx tx c _ hctx ha h256 htx h8))
+
+/-! ### The hand rank block, event by event -/
+
+/-- The column bound of the rank-block PCs. -/
+def RankPCOk (L : LayoutParams) (bx : Nat) : K22PC → Prop
+  | .rankTokStore _ col => col < L.rankCount bx
+  | .rankShStore col => col < L.rankCount bx
+  | _ => True
+
+/-- **The hand rank run, event by event.** Every emission of `k22HandRun` from a rank-block PC
+with its column in range is by the hand thread `layoutThread rank bx tx`, and is a plain store of
+the block: a token store `is_token_in_rank[t, rankBegin + col]` of a strided token, or the shared
+store `tokens_per_rank_per_thread[tx, col]` carrying the count `threadRankCount bx tx col`. -/
+theorem k22HandRun_cases (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg) (bx tx : Nat)
+    (hpos : 0 < L.rankCount bx) :
+    ∀ (n : Nat) (pc : K22PC), RankPCOk L bx pc → ∀ e ∈ k22HandRun L rank cfg bx tx n pc,
+      e.actor = Layout.layoutThread rank bx tx ∧
+      ((∃ t ∈ L.stridedTokens tx, ∃ col, col < L.rankCount bx ∧
+          e.event = .access .store (Layout.isTokenInRankAddr rank t.val (L.rankBegin bx + col)) .plain) ∨
+        ∃ col, col < L.rankCount bx ∧
+          e.event = .access .store (Layout.shRankAddr rank bx tx col) .plain ∧
+          e.data = .store (.of .nat (L.threadRankCount bx tx col)))
+  | 0, _, _, e, he => by simp [k22HandRun] at he
+  | n + 1, pc, hpc, e, he => by
+    cases pc with
+    | rankTokStore i col =>
+      by_cases hi : i < (L.stridedTokens tx).length
+      · simp only [k22HandRun, isRankStorePC, if_true, Layout.k22Next, hi, ↓reduceDIte] at he
+        rcases List.mem_cons.1 he with rfl | he
+        · exact ⟨rfl, .inl ⟨_, List.getElem_mem hi, col, hpc, rfl⟩⟩
+        · refine k22HandRun_cases L rank cfg bx tx hpos n _ ?_ e he
+          split_ifs <;> simp only [RankPCOk] <;> omega
+      · simp [k22HandRun, isRankStorePC, Layout.k22Next, hi] at he
+    | rankShStore col =>
+      simp only [k22HandRun, isRankStorePC, if_true, Layout.k22Next] at he
+      rcases List.mem_cons.1 he with rfl | he
+      · exact ⟨rfl, .inr ⟨col, hpc, rfl, rfl⟩⟩
+      · refine k22HandRun_cases L rank cfg bx tx hpos n _ ?_ e he
+        split_ifs <;> simp only [RankPCOk]
+        omega
+    | _ => simp [k22HandRun, isRankStorePC] at he
+
+/-- The start PC of a rank CTA thread has its column in range. -/
+theorem k22StartPC_rankOk (L : LayoutParams) {bx tx : Nat} (hpos : 0 < L.rankCount bx) :
+    RankPCOk L bx (k22StartPC L bx tx) := by
+  unfold k22StartPC
+  split_ifs <;> simp only [RankPCOk] <;> omega
+
+/-- **`OccSim`'s first clause for the rank segment.** Every occurrence of the hand rank block of
+the generated thread `.thread (layoutCta rank bx) w tx` is an event issued by its hand agent
+`simAgent`, with that actor. -/
+theorem genK22_rankSeg_occAgent (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
+    (bx tx w : Nat) (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs) :
+    ∀ y ∈ k22HandBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx)),
+      ∃ e, y = .issued (simAgent (.thread (Layout.layoutCta rank bx) w tx)) e ∧
+        e.actor = simAgent (.thread (Layout.layoutCta rank bx) w tx) := by
+  intro y hy
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  have hpos := L.rankCount_pos hbx hb
+  exact ⟨e, rfl, (k22HandRun_cases L rank cfg bx tx hpos _ _ (k22StartPC_rankOk L hpos) e he).1⟩
+
+/-- **Relaxation 3 for the rank block.** A shared store `tokens_per_rank_per_thread[tx, col]` of
+the hand block whose count is 0 has its image in the clear class `k22RankCleared`, and every
+hand store to that address stores 0. -/
+theorem k22HandBlock_shZero (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg) (bx tx : Nat)
+    (a : Agent) (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs) (htx : tx < 256)
+    (h8 : L.ranksPerSM ≤ 8) {col : Nat} (hc : col < L.rankCount bx)
+    (hz : L.threadRankCount bx tx col = 0) :
+    k22φ L (Layout.shRankAddr rank bx tx col) ∈ k22RankCleared L rank ∧
+      ∀ e, Occurrence.issued a e ∈ k22HandBlock L rank cfg bx tx a →
+        e.event = .access .store (Layout.shRankAddr rank bx tx col) .plain →
+        e.data = .store (.of .nat 0) := by
+  have hpos := L.rankCount_pos hbx hb
+  have hle := L.rankCount_le_ranksPerSM bx
+  refine ⟨⟨bx, tx, col, hbx, hb, htx, by omega, k22φ_shRank L rank bx tx col⟩, ?_⟩
+  intro e he hev
+  obtain ⟨e', he', hee⟩ := List.mem_map.1 he
+  injection hee with _ hee
+  subst hee
+  obtain ⟨-, ⟨t, -, c', -, hev'⟩ | ⟨c', -, hev', hd⟩⟩ :=
+    k22HandRun_cases L rank cfg bx tx hpos _ _ (k22StartPC_rankOk L hpos) e' he'
+  · rw [hev] at hev'
+    simp [Layout.shRankAddr, Layout.isTokenInRankAddr] at hev'
+  · rw [hev] at hev'
+    simp only [Layout.shRankAddr, Event.access.injEq, Addr.mk.injEq, true_and, and_true] at hev'
+    have := (Nat.pair_eq_pair.1 hev').2
+    subst this
+    rw [hd, hz]
+
+/-- The hand rank block loads nothing (`OccSim`'s third clause holds for every read set). -/
+theorem genK22_rankSeg_occLoad (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
+    (bx tx : Nat) (a : Agent) (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs) (R : Set Addr) :
+    ∀ q, (∃ y ∈ k22HandBlock L rank cfg bx tx a, y.access q .load .plain) → q ∈ R := by
+  rintro q ⟨y, hy, hq⟩
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  have hpos := L.rankCount_pos hbx hb
+  obtain ⟨-, ⟨t, -, col, -, hev⟩ | ⟨col, -, hev, -⟩⟩ :=
+    k22HandRun_cases L rank cfg bx tx hpos _ _ (k22StartPC_rankOk L hpos) e he <;>
+  simp [Occurrence.access, hev, Event.accesses] at hq
+
+/-- **`OccSim`'s second clause (store coverage) for the rank segment.** For a successful run of the
+segment from a frame satisfying `K22SegInv`, every hand store of the block has its `k22φ` image in
+the segment's write set, or (relaxation 3) in `k22RankCleared` with every hand store to it storing
+0. The token stores are covered by `genK22C_rankSeg_tokWrites` and the zero-count shared stores by
+`k22HandBlock_shZero`; `hsh` is the remaining value obligation, the shared stores with a nonzero
+count. -/
+theorem genK22C_rankSeg_occCover (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx w : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs)
+    (f g : Expr.Frame) (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g)
+    (hsh : ∀ col, col < L.rankCount bx → L.threadRankCount bx tx col ≠ 0 →
+      k22φ L (Layout.shRankAddr rank bx tx col) ∈ (stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f) :
+    ∀ q, (∃ y ∈ k22HandBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx)),
+        y.access q .store .plain) →
+      k22φ L q ∈ (stmtsFx c (rankSeg cfg clearCfg)
+          (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f ∨
+        (k22φ L q ∈ k22RankCleared L rank ∧
+          ∀ e, Occurrence.issued (simAgent (.thread (Layout.layoutCta rank bx) w tx)) e ∈
+              k22HandBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx)) →
+            e.event = .access .store q .plain → e.data = .store (.of .nat 0)) := by
+  rintro q ⟨y, hy, hq⟩
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  have hpos := L.rankCount_pos hbx hb
+  obtain ⟨-, ⟨t, ht, col, hc, hev⟩ | ⟨col, hc, hev, -⟩⟩ :=
+    k22HandRun_cases L rank cfg bx tx hpos _ _ (k22StartPC_rankOk L hpos) e he
+  · simp only [Occurrence.access, hev, Event.accesses, List.mem_singleton, Prod.mk.injEq,
+      true_and, and_true] at hq
+    subst hq
+    exact .inl (genK22C_rankSeg_tokWrites cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 f hf
+      g hrun ⟨t, ht, col, hc, rfl⟩)
+  · simp only [Occurrence.access, hev, Event.accesses, List.mem_singleton, Prod.mk.injEq,
+      true_and, and_true] at hq
+    subst hq
+    by_cases hz : L.threadRankCount bx tx col = 0
+    · exact .inr (k22HandBlock_shZero L rank cfg bx tx _ hbx hb htx h8 hc hz)
+    · exact .inl (hsh col hc hz)
+
+/-- **`OccSim` for the rank segment.** Under `RankClearBarrier`, for the generated thread
+`.thread (layoutCta rank bx) w tx` of a rank CTA and a successful run of the rank segment
+`DL:122–145` from a frame satisfying `K22SegInv` whose read names are bound inside `k22Extra`, the
+segment, with its read and write sets, stands for the hand rank block `k22HandBlock` in the sense
+of `OccSim (k22φ L) (k22Extra L rank) (k22RankCleared L rank)`, given the value obligation `hsh`
+of `genK22C_rankSeg_occCover`. -/
+theorem genK22C_rankSeg_occSim (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx w : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs)
+    (f g : Expr.Frame) (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hs : RegionsIn k22SegReadNames (k22Extra L rank) f)
+    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g)
+    (hsh : ∀ col, col < L.rankCount bx → L.threadRankCount bx tx col ≠ 0 →
+      k22φ L (Layout.shRankAddr rank bx tx col) ∈ (stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f)
+    (j off seen : Nat) :
+    OccSim (k22φ L) (k22Extra L rank) (k22RankCleared L rank) (Layout.layoutCta rank bx) j off seen
+      (.segment (.thread (Layout.layoutCta rank bx) w tx)
+        ((stmtsFx c (rankSeg cfg clearCfg)
+          (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).reads f)
+        ((stmtsFx c (rankSeg cfg clearCfg)
+          (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f))
+      (k22HandBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx))) :=
+  ⟨genK22_rankSeg_occAgent L rank cfg bx tx w hbx hb,
+    genK22C_rankSeg_occCover cfg clearCfg h hr L rank bx tx w c hctx ha h256 htx h8 hbx hb f g hf
+      hrun hsh,
+    genK22_rankSeg_occLoad L rank cfg bx tx _ hbx hb _,
+    genK22C_rankSeg_occWrite_hand cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 hbx f hf _
+      _ seen off,
+    genK22C_rankSeg_occRead cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 hbx f hf hs _⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
