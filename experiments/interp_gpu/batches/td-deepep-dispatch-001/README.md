@@ -58,6 +58,21 @@ name an expert twice; the reference counts that pair twice, as the kernels do.
 - Peer stores and loads go over NVLink P2P (`dl.symm_at`), with `ld`/`st` at system scope; the
   rendezvous is NVSHMEM `barrier_all_block`.
 
+## Free memory per GPU
+
+`requires.free_memory_per_gpu_gib: 2` is an estimate from the tensor sizes, rounded up. The largest test is
+`dispatch/wide` (`T = 128`, `H = 256`, `K = 8`, `E = 16`, `C = 4`, `buffer = 16`, two ranks). Each rank's GPU holds:
+
+- inputs, all of them, as gpurun passes every rank the same inputs:
+  `topk_idx` 2·128·8·8 + `x` 2·128·256·2 + `topk_weights` 2·128·8·4 + `x_round2` 2·128·256·2 = 286,720 B;
+- outputs: 274·4 + 21·4 + 32·4 + 256·256·2 + 256·8·8 + 256·8·4 + 520·4 + 32·4 + 256·256·2 + 520·4 = 292,316 B;
+- symmetric tensors: (2·2 + 2·8 + 4·4·2)·4 + 4·2·16·(256·2 + 4 + 8·8 + 8·4) = 208 + 78,336 = 78,544 B.
+
+That is 657,580 B. Allow as much again for the kernels' own receive tensors, and the total stays under 2 MiB. The
+remainder is the CUDA context, the Triton-distributed runtime and the NVSHMEM symmetric heap reserved at start-up.
+`deepep-td-k26-k28-001` uses the same environment and launcher and states 2 GiB for that remainder, so the figure is
+2 GiB. Shared occupancy, untimed: no exclusivity reason applies.
+
 ## Reproduction
 
 CPU checks, from the repository root:
