@@ -66,7 +66,7 @@ theorem tritonDist_unified_equiv_tileScale_crossFrontend (persistent : Bool) (re
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
 
-- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
+- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — one TileScale multi-GPU row proved on an abstract model (the D6 port, hand-written model); none in TileLang).
 - **TileScale-cited limit row:** `DL-31` (cited on the TileScale side in [`documents/TargetLedger.md#L264`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/documents/TargetLedger.md#L264-L264), [`bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/moe_reduce_ar/REPORT.md#L67-L69), and [`bench/equiv/moe_reduce_ar/REPORT.md#L48`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_reduce_ar/REPORT.md#L48-L48)).
 - **D5-named rows in `#1`:** `DL-03`, `DL-04` (`D4–D6`), `DL-05`, `DL-08`, `DL-09`, `DL-12`, `DL-13` (`D2–D6`), `DL-22`, `DL-26`, `DL-30` (`D1–D6`), `DL-33`, `DL-51` (`D1–D6`), `DL-59`, `DL-76` (ticket column names `D4/D5`).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.

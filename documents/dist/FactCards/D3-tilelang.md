@@ -77,7 +77,7 @@ theorem tritonDist_tileScale_distCrossFrontendEquiv (hasInputOff : Bool) (reach 
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
 
-- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
+- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — one TileScale multi-GPU row proved on an abstract model (the D6 port, hand-written model); none in TileLang).
 - **TileScale-cited limit row:** `DL-31` (cited on the TileScale side in [`bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md#L67`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/tilelang/moe/all_to_all_vdev_2d_offset_inter_node/REPORT.md#L67-L67) and [`bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/004b9608ea6d85d766502beb29d1753d6c237ecd/bench/equiv/moe_vdev_2d_offset_inter_node/REPORT.md#L41-L41)).
 - **D3-named rows in `#1`:** `DL-02`, `DL-05`, `DL-07`, `DL-12`, `DL-13` (`D2–D6`), `DL-15`, `DL-16`, `DL-17`, `DL-20`, `DL-21`, `DL-22` (`D3 315–322`), `DL-23`, `DL-26`, `DL-30` (`D1–D6`), `DL-34`, `DL-37`, `DL-39`, `DL-47`, `DL-51` (`D1–D6`), `DL-52`, `DL-60`, `DL-63`, `DL-67`, `DL-68`, `DL-69`, `DL-70`, `DL-76` (ticket column names D3 rows 315–322).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-62`, `DL-65`.
