@@ -1,0 +1,17 @@
+{
+  "batch_id": "deepep-td-k26-k28-002",
+  "env_mismatch": [],
+  "finished": "2026-12-24T17:20:55Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "779b292a08ac72f004cf6f7a0e10a17ff51dd02f",
+  "started": "2026-12-24T17:16:37Z",
+  "tests": {
+    "one_channel_ring": "ok",
+    "two_channel": "ok",
+    "two_channel/mask_flip": "ok",
+    "two_channel/skip_notify_combine": "ok",
+    "two_channel/zero_combine_input": "ok"
+  }
+}
