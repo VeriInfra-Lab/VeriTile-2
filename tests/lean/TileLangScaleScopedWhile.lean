@@ -73,6 +73,14 @@ private def cond0 : Value := .binary .lt (.ident `tx) (.integer 2)
 #guard result [while_ [decl, store], decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
 #guard result [while_ [decl, store], while_ [store]] == "allocation shadows or escapes its scope"
 
+-- #2804 F18 (DL-162) in a `while` body: a `T.alloc_local` that the next statement clears is admitted.
+private def localA : Statement := .assign (.variable `a) (.call `T.alloc_local [.pos (.list [.integer 8]),
+  .pos (.string "int32")])
+private def useA : Statement := .assign (.index `out z) (.index `a z)
+#guard (lowered [while_ [localA, .invoke `T.clear [.pos (.ident `a)], useA]]).toOption.map
+  (·.allocs.map (·.name)) == some [`a]
+#guard result [while_ [localA, useA]] == "only scalar allocations inside serial loops"
+
 /- Refusal: a loop with no count bound. The lowering checks scopes only; the executor's
 counter rule (`Exec.counterShape`, run first by `Exec.runCounter`) refuses a `while` without a
 counter and its final unit increment, so such a loop never runs. -/

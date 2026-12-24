@@ -3,6 +3,7 @@ import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombine
 import bench.tilelang.deepep_v1.intranode.NcAdmission
 import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
+import bench.tilelang.deepep_v1.DL85Insertion
 
 /-! #2804 F14: `T.alloc_var` with no immediate store, declared again in the same scope, and
 with `init=`. A read of a scalar with no store on every path since its declaration is
@@ -344,6 +345,12 @@ after the loop. -/
 
 -- `Program.threadBody` admits the quoted program.
 #guard refusalOf k22 == "accepted"
+-- Review 8037996147: and the DL-85 inserted program, with its 15 allocations.
+#guard match VeriTile.Bench.TileScaleDeepEPV1.DL85Insertion.insertedProgram.threadBody with
+  | .ok b => b.allocs.map (·.name) == [`tokens_per_expert_per_thread, `expert_begin_idx,
+      `expert_end_idx, `expert_idx, `sum, `sm_begin, `rank_begin_idx, `rank_end_idx,
+      `tokens_per_rank_per_thread, `expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx, `sum]
+  | .error _ => Bool.false
 
 private def isClear (s : Statement) : Bool := s matches .invoke `T.clear [.pos (.ident `is_in_rank)]
 private def useInRank : Statement := .assign (.index `out z) (.index `is_in_rank z)
