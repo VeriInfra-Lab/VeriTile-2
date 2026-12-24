@@ -54,6 +54,7 @@
     "reduce_max",
     "reduce_min",
     "reduce_sum",
+    "rsqrt",
     "serial",
     "sync_threads",
     "tma_copy",
