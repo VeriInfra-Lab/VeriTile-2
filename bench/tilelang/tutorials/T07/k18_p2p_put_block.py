@@ -24,6 +24,9 @@ Port deviations from the Triton-distributed K18:
 - (c) The count passed to `T.put_block` is in elements (`M_PER_RANK * N`), not bytes.
 - (d) The GPU batch runs logical nodes (`LOCAL_WORLD_SIZE = 1`) on one NVLink pair; no inter-node
   transport is exercised.
+- (e) The CTA count is the parameter `NUM_CTAS`; upstream launches the grid `(n_nodes - 1,)`. The
+  grid-stride loop computes the same puts for any `NUM_CTAS >= 1`.
+- (f) The block size is `THREADS` (default 128) in place of upstream `num_warps=32` (1024 threads).
 
 TileScale 71e71457 conventions: `T.put_block(T.address_of(src), T.address_of(dst), count, dst_pe=...)`
 takes src first; `T.st` takes the indexed element directly with explicit `dst_pe`; no

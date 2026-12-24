@@ -19,7 +19,7 @@ import check_sources as t08  # noqa: E402
 SPECS = {
     "K18": dict(
         source=HERE / "k18_p2p_put_block.py",
-        sha256="0b8d51cd007436392bb54c3fc272a9b29e561a9903b14027b46b27d00f2f2bef",
+        sha256="5c81b90cf59be794c43024dc84e4e9a304f27d46d74c8398b7b60c71f460079c",
         function="p2p_put_block_kernel",
         upstream=(ROOT / "bench/dist/tutorials/T07/07-overlapping-allgather-gemm-fixed.py",
                   "nvshmem_device_producer_p2p_put_block_kernel"),

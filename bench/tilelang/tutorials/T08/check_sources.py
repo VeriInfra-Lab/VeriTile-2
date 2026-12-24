@@ -75,7 +75,7 @@ def load_module(path: Path, mod_name: str):
 SPECS = {
     "K20": dict(
         source=HERE / "k20_inter_node_p2p.py",
-        sha256="c4a4611b10ef7a523c9d3fb0f46e34f2526f4c36f5a25414f953d8277f3bbb9b",
+        sha256="43e7a818b9a91df8e38ddcfa32110a1bba655a3046b955ef7eee9349b9982fbf",
         function="inter_node_p2p_for_same_local_rank_kernel",
         upstream=(UPSTREAM_RS, "kernel_inter_node_p2p_for_same_local_rank"),
         rename={"world_size": "WORLD_SIZE", "local_world_size": "LOCAL_WORLD_SIZE", "nnodes": "NNODES",

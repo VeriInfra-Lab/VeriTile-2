@@ -33,7 +33,7 @@ from interp import gen_inputs
 TILESCALE_PIN = '71e71457d40ed6e6a2dad297936bfdbff21d104b'
 SOURCE_REL = 'bench/tilelang/tutorials/T07/k18_p2p_put_block.py'
 SOURCE_PATH = ROOT / SOURCE_REL
-SOURCE_SHA256 = '0b8d51cd007436392bb54c3fc272a9b29e561a9903b14027b46b27d00f2f2bef'
+SOURCE_SHA256 = '5c81b90cf59be794c43024dc84e4e9a304f27d46d74c8398b7b60c71f460079c'
 KERNEL = 'p2p_put_block_kernel'
 VARIANTS = {'control': 1, 'single_node': 2}
 

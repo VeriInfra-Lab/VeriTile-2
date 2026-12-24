@@ -24,6 +24,8 @@ Port deviations from the Triton-distributed K20:
 - (c) The upstream host completes the put with `nvshmem_barrier_all_on_stream`; the GPU batch uses
   kernel completion, `torch.cuda.synchronize()` and a host `dist.barrier`, as the TileScale K2 batch.
 - (d) The GPU batch runs logical nodes (`LOCAL_WORLD_SIZE = 1`) on one NVLink pair.
+- (e) The block size is `THREADS` (default 128) in place of upstream `num_warps=16` (512 threads).
+- (f) `WORLD_SIZE` is a compile-time parameter; upstream reads `dl.num_ranks()` at run time.
 
 TileScale 71e71457 conventions: no `T.barrier_blocks` or `T.sync_blocks` (E-TS19), no
 `T.ld(..., nc=True)` (E-TS5), no NVSHMEM names.
