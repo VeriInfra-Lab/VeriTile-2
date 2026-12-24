@@ -34,8 +34,8 @@ geometries wait on GPU batch #2885.
 - `genLaunch_program`: each thread runs the nested-site program with the per-thread library;
 - **round 6, the launch starts:** `genBody_uniformCells`, `genBodyC_uniformCells`: the lowered
   body passes F20's cell-aware DL-120 check on `k22Cells` in every configuration, with or without
-  the clear barrier; `genLaunch_start`, `genLaunchC_start`: under `LoweredCells cfg` (the
-  lowering's scalar cells are `k22Cells`, checked by `#guard`) every participating thread starts
+  the clear barrier; `genLaunch_start`, `genLaunchC_start`: under `LoweredAllocs cfg` (the
+  lowering's records are `k22Allocs`, checked by `#guard`; `k22Allocs_cells`) every participating thread starts
   at its `ScaleArgs.initialCursor`; `genLaunchC_program`; these replace round 5's
   `genBody_uniform_refused` and `genLaunch_refused` (and the then-supporting
   `genBody_uniform_unlowered`, `genBody_uniform_quoted`), the stop of round 5;
@@ -200,16 +200,31 @@ def k22Cells : List Name :=
   [`expert_begin_idx, `expert_end_idx, `expert_idx, `sum, `sm_begin, `rank_begin_idx, `rank_end_idx,
     `expert_begin, `expert_end, `expert_idx, `rank_idx, `sum]
 
-/-- UNSIGNED. The scalar cells of the lowering's records are `k22Cells`. An evaluation fact,
-checked by the `#guard` below in all four configurations; it is a premise, not a theorem, for the
-reason `genCode` is checked by `#guard`: `Program.threadBody` uses well-founded recursion, which
-the kernel does not reduce. -/
-def LoweredCells (cfg : K22BarrierCfg) : Prop :=
-  Nested.Cells.scalarCells (genLowered cfg).allocs = k22Cells
+/-- The 15 allocation records of the lowering, the same in all four configurations. -/
+def k22Allocs : List Allocation :=
+  let v : AllocForm := .var (.string "int32") none
+  [⟨`tokens_per_expert_per_thread,
+      .shared (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32")⟩,
+    ⟨`expert_begin_idx, v⟩, ⟨`expert_end_idx, v⟩, ⟨`expert_idx, v⟩, ⟨`sum, v⟩, ⟨`sm_begin, v⟩,
+    ⟨`rank_begin_idx, v⟩, ⟨`rank_end_idx, v⟩,
+    ⟨`tokens_per_rank_per_thread,
+      .shared (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32")⟩,
+    ⟨`expert_begin, v⟩, ⟨`expert_end, v⟩,
+    ⟨`is_in_rank, .local (.list [.ident `ranks_per_sm]) (.string "int32")⟩,
+    ⟨`expert_idx, v⟩, ⟨`rank_idx, v⟩, ⟨`sum, v⟩]
+
+/-- UNSIGNED. The lowering's records are `k22Allocs`. An evaluation fact, checked by the `#guard`
+below in all four configurations; it is a premise, not a theorem, for the reason `genCode` is
+checked by `#guard`: `Program.threadBody` uses well-founded recursion, which the kernel does not
+reduce. -/
+def LoweredAllocs (cfg : K22BarrierCfg) : Prop := (genLowered cfg).allocs = k22Allocs
 
 #guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
     { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
-  Nested.Cells.scalarCells (genLowered cfg).allocs == k22Cells
+  (genLowered cfg).allocs == k22Allocs
+
+/-- The scalar cells of `k22Allocs` are `k22Cells`. -/
+theorem k22Allocs_cells : Nested.Cells.scalarCells k22Allocs = k22Cells := rfl
 
 /-- UNSIGNED. The generated K22 launch (round 6, decision 8040724698 on #2597): F20's
 `Nested.threadLaunchAtCells`, which is F15's `Nested.threadLaunchAt` (the nested-site walk of F7a
@@ -248,14 +263,14 @@ theorem genBody_uniformCells (cfg : K22BarrierCfg) :
   cases e <;> cases r <;> decide +kernel
 
 /-- **The generated launch starts every participant** (replaces round 5's `genLaunch_refused`):
-under `LoweredCells cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
+under `LoweredAllocs cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
 `genBody cfg`, in every configuration. -/
 theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
-    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (hc : LoweredCells cfg)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (hc : LoweredAllocs cfg)
     {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (genLaunch env σ threads cfg).start a.threadAgent =
       some (a.initialCursor σ (genBody cfg) [] none) := by
-  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc]; exact genBody_uniformCells cfg)]
+  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -540,11 +555,11 @@ theorem genBodyC_uniformCells (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearC
 /-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`. -/
 theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (hc : LoweredCells cfg) {a : ScaleArgs} (h : threads a.threadAgent = some a) :
+    (hc : LoweredAllocs cfg) {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (genLaunchC env σ threads cfg clearCfg).start a.threadAgent =
       some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
   rw [genLaunchC,
-    Nested.threadLaunchAtCells_start (by rw [hc]; exact genBodyC_uniformCells cfg clearCfg)]
+    Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-- Each participating thread of `genLaunchC` runs the nested-site program with the per-thread
@@ -1324,5 +1339,175 @@ theorem occSim_segment_access {φ : Addr → Addr} {extra cleared : Set Addr} {c
     · exact .inr (.inl ⟨rfl, h1, h2, h3⟩)
     · exact .inr (.inr ⟨q, rfl, y, hy, .store, hq, fun _ => rfl⟩)
   | update => exact absurd hx (by simp [Occurrence.access])
+
+/-! ## 15. Round 6: step 1 under `RankClearBarrier`, the rank segment's head (plan §6 step 1)
+
+The first footprint bounds behind `OccSim` for the rank segment, in the `Fx.Bounded` calculus of
+§13: the bound rules for a statement list (`Fx.bounded_stmts`), a guarded transformer
+(`Fx.bounded_cond`), an expression step (`Fx.bounded_step`) and a scalar allocation
+(`Fx.bounded_allocVar`), under the frame invariant `LocalScalars S` (every name of `S` bound to a
+region is bound to a thread-local one). `genK22C_rankSegHead_bounded`: under
+`RankClearBarrier`, with the lowering's records, the head `DL:122–125` of `rankSeg` writes only
+thread-local cells, which lie in `k22Extra` (`local_mem_k22Extra`), and keeps the invariant. The
+token loop `DL:127` (the fifth statement of `rankSeg`) is not bounded here. -/
+
+open private lookupView assign from VeriTile.TileLang.DSL.Expr in
+/-- A view found by name is the region bound to that name. -/
+theorem lookupView_lookup {f : Expr.Frame} {n : Name} {r : Expr.Region}
+    (h : lookupView f n = .ok r) : f.names.lookup n = some (.region r) := by
+  unfold lookupView at h
+  split at h <;> cases h
+  assumption
+
+/-- A selected view keeps the space of the region. -/
+theorem select_space_eq {v d : Expr.Region} {subs : List Expr.Subscript} (h : v.select subs = .ok d) :
+    d.base.space = v.base.space := by
+  unfold Expr.Region.select at h
+  simp only [pure_bind] at h
+  split at h
+  · obtain ⟨r, -, h⟩ := Expr.bind_ok h
+    simp only [pure, Except.pure, Except.ok.injEq] at h
+    subst h
+    rfl
+  · cases h
+
+open private lookupView from VeriTile.TileLang.DSL.Expr in
+/-- The cell an indexed store writes lies in the space of the region its name is bound to. -/
+theorem indexCell_space {f : Expr.Frame} {n : Name} {coords : List Index} {p : Addr}
+    (hp : p ∈ Expr.indexCell f n coords) :
+    ∃ r, f.names.lookup n = some (.region r) ∧ p.space = r.base.space := by
+  unfold Expr.indexCell at hp
+  split at hp
+  · rename_i d hd
+    simp only [Set.mem_singleton_iff] at hp
+    subst hp
+    simp only [bind, Except.bind] at hd
+    split at hd
+    · cases hd
+    · rename_i view hv
+      split at hd
+      · cases hd
+      · exact ⟨view, lookupView_lookup hv, select_space_eq hd⟩
+  · simp at hp
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- An indexed store keeps the names. -/
+theorem step_store_names {f g : Expr.Frame} {n : Name} {cs : List Index} {x : Value}
+    (h : Expr.step f (.assign (.index n cs) x) = .ok g) : g.names = f.names := by
+  simp only [Expr.step] at h
+  obtain ⟨v, -, h⟩ := Expr.bind_ok h
+  unfold assign at h
+  simp only at h
+  repeat' (first | (obtain ⟨_, -, h⟩ := Expr.bind_ok h) | split at h)
+  all_goals (try cases h)
+  all_goals rfl
+
+/-- UNSIGNED helper. The frame invariant of the segment bounds: every name of `S` that is bound to
+a region is bound to a thread-local one. It does not depend on memory. -/
+def LocalScalars (S : List Name) (f : Expr.Frame) : Prop :=
+  ∀ n ∈ S, ∀ r : Expr.Region, f.names.lookup n = some (.region r) → ∃ c t, r.base.space = .local c t
+
+/-- The thread-local cells. -/
+def localCells : Set Addr := {p | ∃ c t, p.space = .local c t}
+
+/-- Every thread-local cell is an extra access of the simulation. -/
+theorem local_mem_k22Extra (L : LayoutParams) (rank : Rank) : localCells ⊆ k22Extra L rank :=
+  fun _ hp => .inl hp
+
+theorem Fx.bounded_stmts {P : Expr.Frame → Prop} {W R : Set Addr} (ctx : Worker) (lib : Ops.Library) :
+    ∀ ss : List Statement, (∀ s ∈ ss, Fx.Bounded P W R (stmtFx ctx s lib)) →
+      Fx.Bounded P W R (stmtsFx ctx ss lib)
+  | [], _ => by simp only [stmtsFx]; exact Fx.bounded_ok P W R
+  | s :: ss, h => by
+    simp only [stmtsFx]
+    exact Fx.bounded_seq (h s (by simp)) (Fx.bounded_stmts ctx lib ss fun t ht => h t (by simp [ht]))
+
+/-- A guarded transformer is bounded when its guard reads inside `R` and every continuation it can
+select from a frame satisfying `P` is bounded. -/
+theorem Fx.bounded_cond {α : Type} {P : Expr.Frame → Prop} {W R : Set Addr}
+    {g : Expr.Frame → Except String α} {G : Expr.Frame → Set Addr} {k : α → Fx}
+    (hG : ∀ f, P f → G f ⊆ R) (hk : ∀ f x, P f → g f = .ok x → Fx.Bounded P W R (k x)) :
+    Fx.Bounded P W R (Fx.cond g G k) := by
+  intro f hf
+  cases hx : g f with
+  | error e =>
+    refine ⟨?_, ?_, fun r hr => ?_⟩
+    · simp only [Fx.cond, hx]; exact fun _ h => h.elim
+    · simp only [Fx.cond, hx, Set.union_empty]; exact hG f hf
+    · simp [Fx.cond, hx, bind, Except.bind] at hr
+  | ok x =>
+    obtain ⟨hw, hr, hp⟩ := hk f x hf hx f hf
+    refine ⟨?_, ?_, fun r h => ?_⟩
+    · simp only [Fx.cond, hx]; exact hw
+    · simp only [Fx.cond, hx]; exact Set.union_subset (hG f hf) hr
+    · simp only [Fx.cond, hx, bind, Except.bind] at h; exact hp r h
+
+theorem Fx.bounded_step {P : Expr.Frame → Prop} {W R : Set Addr} {s : Statement}
+    (hw : ∀ f, P f → Expr.stepWrites f s ⊆ W) (hr : ∀ f, P f → Expr.stepReads f s ⊆ R)
+    (hp : ∀ f g, P f → Expr.step f s = .ok g → P g) : Fx.Bounded P W R (stepFx s) :=
+  fun f hf => ⟨hw f hf, hr f hf, fun g hg => hp f g hf hg⟩
+
+/-- An indexed store `n[cs] = x` to a name of `S` writes a thread-local cell and keeps
+`LocalScalars S`. -/
+theorem Fx.bounded_localStore {S : List Name} {n : Name} {cs : List Index} {x : Value}
+    (hn : n ∈ S) : Fx.Bounded (LocalScalars S) localCells Set.univ (stepFx (.assign (.index n cs) x)) := by
+  refine Fx.bounded_step (fun f hf p hp => ?_) (fun _ _ => Set.subset_univ _) (fun f g hf hg => ?_)
+  · obtain ⟨r, hl, hs⟩ := indexCell_space hp
+    obtain ⟨c, t, hc⟩ := hf n hn r hl
+    exact ⟨c, t, hs.trans hc⟩
+  · intro m hm r hl
+    rw [step_store_names hg] at hl
+    exact hf m hm r hl
+
+/-- A thread's `int32` scalar allocation writes and reads nothing and keeps `LocalScalars S`: the new
+binding is a region in the thread's local space. -/
+theorem Fx.bounded_allocVar {S : List Name} {W R : Set Addr} (c : Worker) (n : Name) :
+    Fx.Bounded (LocalScalars S) W R (allocFx c ⟨n, .var (.string "int32") none⟩) := by
+  intro f hf
+  refine ⟨fun _ h => h.elim, fun _ h => h.elim, fun g hg => ?_⟩
+  simp only [allocFx, allocate] at hg
+  cases ht : c.tid with
+  | none =>
+    simp only [ht, Option.isSome_none, Bool.false_eq_true, if_false] at hg
+    cases hg
+  | some t =>
+    simp only [ht, Option.isSome_some, if_true, bind, Except.bind, pure, Except.pure] at hg
+    split at hg
+    · cases hg
+    · rename_i r hr
+      cases hg
+      intro m hm r' hl
+      simp only [List.lookup] at hl
+      split at hl
+      · cases hl
+        refine ⟨c.cta, t, ?_⟩
+        unfold region at hr
+        simp only at hr
+        repeat' (first | (obtain ⟨_, -, hr⟩ := Expr.bind_ok hr) | split at hr)
+        all_goals (try cases hr)
+        all_goals rfl
+      · exact hf m hm r' hl
+
+/-- The scalars of the rank segment's head. -/
+def rankHeadScalars : List Name := [`expert_begin, `expert_end]
+
+/-- **Step 1, the head of the rank segment** (`DL:122–125`). With the lowering's records, the two
+scalar allocations and the two cell stores of `rankSeg` write only thread-local cells (a subset of
+`k22Extra`, `local_mem_k22Extra`) and keep `LocalScalars rankHeadScalars`. -/
+theorem genK22C_rankSegHead_bounded (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (hctx : ctx.allocs = k22Allocs) (lib : Ops.Library) :
+    Fx.Bounded (LocalScalars rankHeadScalars) localCells Set.univ
+      (stmtsFx ctx ((rankSeg cfg clearCfg).take 4) lib) := by
+  rw [genK22C_rankSeg_head cfg clearCfg h hr]
+  refine Fx.bounded_stmts ctx lib _ fun s hs => ?_
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+  rcases hs with rfl | rfl | rfl | rfl
+  · simp only [stmtFx, hctx]
+    exact Fx.bounded_allocVar ctx _
+  · exact Fx.bounded_localStore (by decide)
+  · simp only [stmtFx, hctx]
+    exact Fx.bounded_allocVar ctx _
+  · exact Fx.bounded_localStore (by decide)
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
