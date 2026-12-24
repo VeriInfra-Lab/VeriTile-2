@@ -1343,13 +1343,16 @@ theorem occSim_segment_access {φ : Addr → Addr} {extra cleared : Set Addr} {c
 /-! ## 15. Round 6: step 1 under `RankClearBarrier`, the rank segment's head (plan §6 step 1)
 
 The first footprint bounds behind `OccSim` for the rank segment, in the `Fx.Bounded` calculus of
-§13: the bound rules for a statement list (`Fx.bounded_stmts`), a guarded transformer
-(`Fx.bounded_cond`), an expression step (`Fx.bounded_step`) and a scalar allocation
-(`Fx.bounded_allocVar`), under the frame invariant `LocalScalars S` (every name of `S` bound to a
+§13: the bound rules for a statement list (`Fx.bounded_stmts`), an expression step
+(`Fx.bounded_step`), a store to a scalar cell (`Fx.bounded_localStore`, via `indexCell_space` and
+`step_store_names`) and a scalar allocation (`Fx.bounded_allocVar`), under the frame invariant `LocalScalars S` (every name of `S` bound to a
 region is bound to a thread-local one). `genK22C_rankSegHead_bounded`: under
 `RankClearBarrier`, with the lowering's records, the head `DL:122–125` of `rankSeg` writes only
 thread-local cells, which lie in `k22Extra` (`local_mem_k22Extra`), and keeps the invariant. The
-token loop `DL:127` (the fifth statement of `rankSeg`) is not bounded here. -/
+token loop `DL:127` (the fifth statement of `rankSeg`) is not bounded here: it needs a bound for the
+per-thread `T.clear` of the local `is_in_rank` (`invokeFx` through `threadClearBuilder` to
+`fillContract`), the loop rule (`loopPlanWith` binds only integers) and the region form of the
+invariant for `is_token_in_rank` and `tokens_per_rank_per_thread`. -/
 
 open private lookupView assign from VeriTile.TileLang.DSL.Expr in
 /-- A view found by name is the region bound to that name. -/
@@ -1421,26 +1424,6 @@ theorem Fx.bounded_stmts {P : Expr.Frame → Prop} {W R : Set Addr} (ctx : Worke
   | s :: ss, h => by
     simp only [stmtsFx]
     exact Fx.bounded_seq (h s (by simp)) (Fx.bounded_stmts ctx lib ss fun t ht => h t (by simp [ht]))
-
-/-- A guarded transformer is bounded when its guard reads inside `R` and every continuation it can
-select from a frame satisfying `P` is bounded. -/
-theorem Fx.bounded_cond {α : Type} {P : Expr.Frame → Prop} {W R : Set Addr}
-    {g : Expr.Frame → Except String α} {G : Expr.Frame → Set Addr} {k : α → Fx}
-    (hG : ∀ f, P f → G f ⊆ R) (hk : ∀ f x, P f → g f = .ok x → Fx.Bounded P W R (k x)) :
-    Fx.Bounded P W R (Fx.cond g G k) := by
-  intro f hf
-  cases hx : g f with
-  | error e =>
-    refine ⟨?_, ?_, fun r hr => ?_⟩
-    · simp only [Fx.cond, hx]; exact fun _ h => h.elim
-    · simp only [Fx.cond, hx, Set.union_empty]; exact hG f hf
-    · simp [Fx.cond, hx, bind, Except.bind] at hr
-  | ok x =>
-    obtain ⟨hw, hr, hp⟩ := hk f x hf hx f hf
-    refine ⟨?_, ?_, fun r h => ?_⟩
-    · simp only [Fx.cond, hx]; exact hw
-    · simp only [Fx.cond, hx]; exact Set.union_subset (hG f hf) hr
-    · simp only [Fx.cond, hx, bind, Except.bind] at h; exact hp r h
 
 theorem Fx.bounded_step {P : Expr.Frame → Prop} {W R : Set Addr} {s : Statement}
     (hw : ∀ f, P f → Expr.stepWrites f s ⊆ W) (hr : ∀ f, P f → Expr.stepReads f s ⊆ R)
