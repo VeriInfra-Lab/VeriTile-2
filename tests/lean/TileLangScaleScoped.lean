@@ -3,6 +3,7 @@ import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombine
 import bench.tilelang.deepep_v1.intranode.NcAdmission
 import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
+import bench.tilelang.deepep_v1.DL85Insertion
 
 /-! #2804 F14: `T.alloc_var` with no immediate store, declared again in the same scope, and
 with `init=`. A read of a scalar with no store on every path since its declaration is
@@ -256,16 +257,15 @@ private def refusalOf (p : Program) : String :=
 
 private def useTail : Statement := .assign (.index `out z) (.ident tail)
 
-/- Both programs get past "allocation shadows or escapes its scope" and stop next at the
-sender arm's `while token_idx < token_end_idx:` (K25 `DD:332`, K26 `DD:601`), whose
-body declares further scalars: the F7c gap. -/
-#guard refusalOf NcAdmission.k25Original == "allocation outside a serial or launch scope"
-#guard refusalOf NcAdmission.k26Original == "allocation outside a serial or launch scope"
+/- Both programs get past "allocation shadows or escapes its scope". The next stop, the sender
+arm's `while token_idx < token_end_idx:` (K25 `DD:332`, K26 `DD:601`), is admitted by
+F7d; `TileLangScaleScopedWhile` pins the stops after it. -/
+#guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
+  refusalOf p != "allocation shadows or escapes its scope"
 #guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
   let (yes, no) := arms p
   (yes.filter isWhile).length == 1 && (no.filter isWhile).length ≥ 1 &&
   [yes, no].all (fun arm => arm.contains (.assign (.variable tail) (.call `T.alloc_var [.pos (.string "int32")]))) &&
-  result ((yes.find? isWhile).toList) == "allocation outside a serial or launch scope" &&
   -- Up to that `while` the sender arm lowers.
   (lowered (yes.takeWhile (!isWhile ·))).toOption.isSome
 
@@ -345,6 +345,12 @@ after the loop. -/
 
 -- `Program.threadBody` admits the quoted program.
 #guard refusalOf k22 == "accepted"
+-- Review 8037996147: and the DL-85 inserted program, with its 15 allocations.
+#guard match VeriTile.Bench.TileScaleDeepEPV1.DL85Insertion.insertedProgram.threadBody with
+  | .ok b => b.allocs.map (·.name) == [`tokens_per_expert_per_thread, `expert_begin_idx,
+      `expert_end_idx, `expert_idx, `sum, `sm_begin, `rank_begin_idx, `rank_end_idx,
+      `tokens_per_rank_per_thread, `expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx, `sum]
+  | .error _ => Bool.false
 
 private def isClear (s : Statement) : Bool := s matches .invoke `T.clear [.pos (.ident `is_in_rank)]
 private def useInRank : Statement := .assign (.index `out z) (.index `is_in_rank z)

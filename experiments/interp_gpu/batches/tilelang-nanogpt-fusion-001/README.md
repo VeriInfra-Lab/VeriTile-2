@@ -25,6 +25,18 @@ The Lean results are `tilelang_fused_linear_gelu` and `tilelang_fused_linear_res
 [Correct.lean](../../../../bench/equiv/nanogpt_fusion/tilelang/Correct.lean), over exact reals with
 abstract store rounding. This batch is separate evidence and proves nothing in Lean.
 
+## Free memory per GPU
+
+`requires.free_memory_per_gpu_gib: 1` is an estimate from the tensor sizes, rounded up. The largest test is
+`linear_residual/normal` (`M = 32`, `N = 48`, `K = 64`, FP32):
+
+- inputs `x` 32·64·4 + `w` 48·64·4 + `b` 48·4 + `res` 32·48·4 = 26,816 B;
+- output `y` 32·48·4 = 6,144 B;
+- the float64 Torch reference on the same GPU adds at most twice that: (26,816 + 6,144)·2 = 65,920 B.
+
+That is under 0.1 MiB. The rest is the CUDA context, torch and the TileLang JIT, well under 1 GiB, so the figure is
+1 GiB. Shared occupancy, untimed, one GPU.
+
 ## Reproduction
 
 CPU checks, from the repository root:
