@@ -283,7 +283,7 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
           .noValue⟩
         ((if tx < N then [tx] else []).map fun d =>
           ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
-    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2,
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧ ∀ σ1, ∃ k2,
       (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
           (genLibP plan C N r tx)).next (.ok p3) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
@@ -310,7 +310,7 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     simp [BlocksCut.Site.releases, hag, BlocksCut.arrivalMode, Except.toOption]
     all_goals first | rfl | (intro _; rfl)
   obtain ⟨p3, hp3, hc3, ha3, h2⟩ := hk vs
-  refine ⟨p3, hp3, fun σ1 => ?_⟩
+  refine ⟨p3, hp3, hc3, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hcode3 : Macro.anyNestedList (Cursor.site p3.signals) p3.code = Bool.false := by
     rw [hc3]; rfl
@@ -412,7 +412,7 @@ theorem wb_none (ctx : Worker) (f : Expr.Frame) : (LocalWord.writeback ctx none)
 `2 j + 1`, and then a cursor with no statement left whose next step is the finish. -/
 def SyncRest (plan : Ops.FillPlan) (C N r tx j : Nat)
     (k1 : List (Option MemCell) → Except String Cursor) : Prop :=
-  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
       .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j + 1), .noValue⟩ [] k2 ∧
     ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.terminal = none ∧
       ∀ σ2, (progP plan C N r tx).next (.ok p2) σ2 = .finish
@@ -439,7 +439,7 @@ theorem sync_rest (plan : Ops.FillPlan) (C N r tx j : Nat) {q : Cursor} {f : Exp
   rw [hag] at h1c
   refine ⟨k1, h1c, fun vs => ?_⟩
   obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk1 vs
-  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  refine ⟨p1, hp1, hc1, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
   refine ⟨k2, ?_, fun ws => ?_⟩
@@ -690,10 +690,11 @@ def Dd208Tail (plan : Ops.FillPlan) (C N r tx j : Nat) (p2 : Cursor) (σ : DistS
           .noValue⟩
         ((if tx < N then [tx] else []).map fun d =>
           ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
-    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p3) σ1 =
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ p3.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p3) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
           .noValue⟩ [] k2 ∧
-      ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ ∀ σ2,
+      ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ p4.todo = [acq, if219, sync221] ∧ p4.signals = [] ∧
+        p4.pending = none ∧ ∀ σ2,
         (tx < N → ∃ k, (progP plan C N r tx).next (.ok p4) σ2 =
             .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
               (.atomic .sys .acquire), .noValue⟩ [] k ∧
@@ -728,8 +729,8 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
   unfold Dd208Tail
   obtain ⟨k1, e1, hk1⟩ := genK24P_dd208 plan C r tx hr p2 ht hsig hpend hterm hv hkey hc hph σ f hf
   refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p3, hp3, h3⟩ := hk1 vs
-  refine ⟨p3, hp3, fun σ1 => ?_⟩
+  obtain ⟨p3, hp3, hc3, h3⟩ := hk1 vs
+  refine ⟨p3, hp3, hc3, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h4⟩ := h3 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
   obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := h4 ws
@@ -742,7 +743,7 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
     rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4] using hn
   have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
     rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
-  refine ⟨p4, hp4, fun σ2 => ⟨fun htx => ?_,
+  refine ⟨p4, hp4, ht4, hsig4, hpend4, fun σ2 => ⟨fun htx => ?_,
     fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
   obtain ⟨k, e, hk', herr⟩ := genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
   exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
@@ -1010,7 +1011,7 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     (hcount : 128 * N < 2 ^ 31) (σ σ' : DistState) :
     ∃ k1, (progP plan C N r tx).next (.ok (Cursor.start (frame0 C N r σ') (genBodyLP N tx) [])) σ =
       .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
-    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (128 * N) .plain, .noValue⟩
           [] k2 ∧
       ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = k24PTail ∧ p2.signals = [] ∧ p2.pending = none ∧
@@ -1050,7 +1051,7 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     simp only [Cursor.program, hf1, bind, Except.bind, h1, hag]
     simp [Except.toOption, BlocksCut.arrivalMode]
   obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk vs
-  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  refine ⟨p1, hp1, hc1, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hw⟩ := h2 σ1
   have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
   refine ⟨k2, ?_, fun ws => ?_⟩
@@ -1087,7 +1088,7 @@ theorem genK24P_thread_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
   refine ⟨genK24P_start plan env hr hN htx hσ, genK24P_program plan env σ₀ hr htx, fun σ => ?_⟩
   obtain ⟨k1, e1, h1⟩ := genK24P_dd201 plan C r tx hr htx hcount σ σ₀
   refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p1, hp1, h2⟩ := h1 vs
+  obtain ⟨p1, hp1, -, h2⟩ := h1 vs
   refine ⟨p1, hp1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩

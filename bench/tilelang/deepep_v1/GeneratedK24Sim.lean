@@ -181,7 +181,7 @@ theorem genK24P_thread_run_fill (v : Nat) (env : Dist.Launch Unit) {σ₀ : Dist
   refine ⟨genK24P_start _ env hr hN htx hσ, genK24P_program _ env σ₀ hr htx, fun σ => ?_⟩
   obtain ⟨k1, e1, h1⟩ := genK24P_dd201 (plan128 v) C r tx hr htx hcount σ σ₀
   refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p1, hp1, h2⟩ := h1 vs
+  obtain ⟨p1, hp1, -, h2⟩ := h1 vs
   refine ⟨p1, hp1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
@@ -322,6 +322,271 @@ def eSync (m : Nat) : Emission := ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 12
 
 /-- The program, and the continuation-shaped stages of `genK24P_thread_run_fill`. -/
 noncomputable abbrev prog := progP (plan128 v) C N r tx
+
+end Stages
+
+/-! ## Segment footprints -/
+
+/-- An effect reads and writes only cells in `X`, from frames in `P`. -/
+def FootIn (F : Fx) (P : Expr.Frame → Prop) (X : Addr → Prop) : Prop :=
+  ∀ f, P f → (∀ p ∈ F.reads f, X p) ∧ ∀ p ∈ F.writes f, X p
+
+/-- An effect keeps `P`. -/
+def Keeps (F : Fx) (P : Expr.Frame → Prop) : Prop := ∀ f g, P f → F.run f = .ok g → P g
+
+theorem footIn_ok {P : Expr.Frame → Prop} {X : Addr → Prop} : FootIn Fx.ok P X :=
+  fun _ _ => ⟨fun _ h => h.elim, fun _ h => h.elim⟩
+
+theorem footIn_seq {A B : Fx} {P : Expr.Frame → Prop} {X : Addr → Prop} (ha : FootIn A P X)
+    (hk : Keeps A P) (hb : FootIn B P X) : FootIn (Fx.seq A B) P X := by
+  intro f hf
+  obtain ⟨r1, w1⟩ := ha f hf
+  refine ⟨fun p hp => ?_, fun p hp => ?_⟩ <;> simp only [Fx.seq, Set.mem_union] at hp <;>
+    rcases hp with hp | hp
+  · exact r1 p hp
+  · split at hp
+    · exact (hb _ (hk _ _ hf ‹_›)).1 p hp
+    · exact hp.elim
+  · exact w1 p hp
+  · split at hp
+    · exact (hb _ (hk _ _ hf ‹_›)).2 p hp
+    · exact hp.elim
+
+theorem footIn_seq_any {A B : Fx} {P : Expr.Frame → Prop} {X : Addr → Prop} (ha : FootIn A P X)
+    (hb : FootIn B (fun _ => True) X) : FootIn (Fx.seq A B) P X := by
+  intro f hf
+  obtain ⟨r1, w1⟩ := ha f hf
+  refine ⟨fun p hp => ?_, fun p hp => ?_⟩ <;> simp only [Fx.seq, Set.mem_union] at hp <;>
+    rcases hp with hp | hp
+  · exact r1 p hp
+  · split at hp
+    · exact (hb _ trivial).1 p hp
+    · exact hp.elim
+  · exact w1 p hp
+  · split at hp
+    · exact (hb _ trivial).2 p hp
+    · exact hp.elim
+
+theorem footIn_cond {α : Type} {g : Expr.Frame → Except String α} {G : Expr.Frame → Set Addr}
+    {k : α → Fx} {P : Expr.Frame → Prop} {X : Addr → Prop} (hG : ∀ f, P f → ∀ p ∈ G f, X p)
+    (hk : ∀ x, FootIn (k x) P X) : FootIn (Fx.cond g G k) P X := by
+  intro f hf
+  refine ⟨fun p hp => ?_, fun p hp => ?_⟩ <;> simp only [Fx.cond, Set.mem_union] at hp
+  · rcases hp with hp | hp
+    · exact hG f hf p hp
+    · split at hp
+      · exact (hk _ f hf).1 p hp
+      · exact hp.elim
+  · split at hp
+    · exact (hk _ f hf).2 p hp
+    · exact hp.elim
+
+/-- The cells thread `tx` of rank `r` may touch in a segment: its share of the four control
+tensors (the clears) and its own thread-local cells (`barrier_acq[0]`, a pending result). -/
+def OwnCell (v C N r tx : Nat) (p : Addr) : Prop :=
+  ClearedBy v C N r tx p ∨ p.space = .local ⟨r, [0]⟩ tx
+
+/-- The segment of the generated thread at cursor `q` reads and writes only its own cells. -/
+def SegOwn (v C N r tx : Nat) (q : Cursor) : Prop := ∀ σ,
+  (∀ p ∈ ((prog v C N r tx).segment (.ok q)).reads σ, OwnCell v C N r tx p) ∧
+  ∀ p ∈ ((prog v C N r tx).segment (.ok q)).writes σ, OwnCell v C N r tx p
+
+theorem wb_foot (v C N r tx : Nat) (pend : Option LocalWord) {P : Expr.Frame → Prop} :
+    FootIn (LocalWord.writeback (genArgsP C N r tx).worker pend) P (OwnCell v C N r tx) := by
+  intro f _
+  cases pend with
+  | none => exact footIn_ok (P := fun _ => True) f trivial
+  | some x =>
+    simp only [LocalWord.writeback, genArgsP, genArgs, ScaleArgs.worker]
+    split_ifs with h
+    · refine ⟨fun p hp => hp.elim, fun p hp => ?_⟩
+      change p ∈ ({x.dst} : Set Addr) at hp
+      rw [Set.mem_singleton_iff] at hp
+      subst hp
+      exact .inr (by simpa [ScaleArgs.execContext, ScaleArgs.linearThreadIdx] using h)
+    · exact footIn_ok (P := fun _ => True) f trivial
+
+/-- The flat walk's footprint is its checked effect's. -/
+theorem segOwn_flat {v C N r tx : Nat} {q : Cursor}
+    (hn : Macro.anyNestedList (Cursor.site q.signals) q.code = Bool.false)
+    {P : Expr.Frame → Prop} (hP : ∀ σ, P {q.frame (.single default) with memory := σ})
+    (h : FootIn (q.effect (genArgsP C N r tx).worker (genLibP (plan128 v) C N r tx)) P
+      (OwnCell v C N r tx)) : SegOwn v C N r tx q := by
+  intro σ
+  have hw : Nested.walk (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion q
+      (genLibP (plan128 v) C N r tx) = Nested.flat (genArgsP C N r tx).worker
+      (genArgsP C N r tx).signalRegion q (genLibP (plan128 v) C N r tx) := by
+    simp [Nested.walk, hn]
+  have hc := footIn_seq_any h (footIn_cond (g := q.cutAfter (genArgsP C N r tx).worker
+    (genArgsP C N r tx).signalRegion) (G := fun _ => ∅) (k := fun _ => Fx.ok)
+    (fun _ _ _ h => h.elim) fun _ => footIn_ok)
+  simp only [prog, progP, Nested.program, hw, Nested.flat, Walk.fx, Fx.segment,
+    Cursor.checkedEffect]
+  exact hc _ (hP σ)
+
+theorem effect_nil {v C N r tx : Nat} {q : Cursor} (hc : q.code = []) {P : Expr.Frame → Prop} :
+    FootIn (q.effect (genArgsP C N r tx).worker (genLibP (plan128 v) C N r tx)) P
+      (OwnCell v C N r tx) := by
+  have hl : q.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  simp only [Cursor.effect, hl, stmtsFx]
+  exact footIn_seq_any (wb_foot v C N r tx q.pending) footIn_ok
+
+/-- A cursor with no statement before its site has a segment on its own cells only. -/
+theorem segOwn_nil {v C N r tx : Nat} {q : Cursor} (hc : q.code = []) : SegOwn v C N r tx q :=
+  segOwn_flat (P := fun _ => True) (by rw [hc]; rfl) (fun _ => trivial) (effect_nil hc)
+
+
+theorem footIn_assignVar (ctx : Worker) (lib : Ops.Library) (n : Name) (k : Nat)
+    {P : Expr.Frame → Prop} {X : Addr → Prop} :
+    FootIn (stmtFx ctx (.assign (.variable n) (.integer k)) lib) P X := by
+  intro f _
+  simp [stmtFx, stepFx, Expr.stepReads, Expr.stepWrites, Expr.evalReads]
+
+/-- The start segment (the launch facts and patched 209) touches no cell. -/
+theorem segOwn_start (v C N r tx : Nat) (σ₀ : DistState) :
+    SegOwn v C N r tx (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) []) := by
+  have hl : (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) []).localPrefix = .ok
+      [numRanksFact N, SyncCut.declareThreads 128,
+        .assign (.variable (BlocksCut.keyName `barrier_signal)) (.integer 0),
+        .assign (.variable (BlocksCut.countName `barrier_signal)) (.integer (128 * N)), tidL tx] := rfl
+  refine segOwn_flat (P := fun _ => True) rfl (fun _ => trivial) ?_
+  simp only [Cursor.effect, hl, stmtsFx]
+  exact footIn_seq_any (wb_foot v C N r tx _) <|
+    footIn_seq_any (footIn_assignVar _ _ _ _) <| footIn_seq_any (footIn_assignVar _ _ _ _) <|
+    footIn_seq_any (footIn_assignVar _ _ _ _) <| footIn_seq_any (footIn_assignVar _ _ _ _) <|
+    footIn_seq_any (footIn_assignVar _ _ _ _) footIn_ok
+
+/-- One clear: it reads nothing, writes the thread's share and keeps the bindings. -/
+theorem clear_foot (v C N r tx : Nat) {region : String} (hreg : region ∈ ctrlRegions) :
+    FootIn (stmtFx (genArgsP C N r tx).worker (clearCall (Name.mkSimple region))
+        (genLibP (plan128 v) C N r tx)) (fun f => CtrlBound C N r f.names) (OwnCell v C N r tx) ∧
+    Keeps (stmtFx (genArgsP C N r tx).worker (clearCall (Name.mkSimple region))
+        (genLibP (plan128 v) C N r tx)) (fun f => CtrlBound C N r f.names) := by
+  have hs : stmtFx (genArgsP C N r tx).worker (clearCall (Name.mkSimple region))
+      (genLibP (plan128 v) C N r tx) = invokeFx (genArgsP C N r tx).worker
+      (clearCall (Name.mkSimple region)) (genLibP (plan128 v) C N r tx) := rfl
+  rw [hs]
+  refine ⟨fun f hf => ?_, fun f g hf hg => ?_⟩
+  · have hk := clear_contract_lookup v C N r tx hreg f (hf _ hreg)
+    simp only [invokeFx, clearCall] at hk ⊢
+    rw [hk]
+    refine ⟨fun p hp => ?_, fun p hp => ?_⟩
+    · simp [Ops.threadClearContract, Ops.threadFillContract, Ops.writeContract] at hp
+    · simp only [Ops.threadClearContract, Ops.threadFillContract, Ops.writeContract,
+        Set.mem_setOf_eq] at hp
+      exact .inl ⟨region, hreg, by simpa [Ops.agentThread?, genAgent] using hp⟩
+  · have hk := clear_contract_lookup v C N r tx hreg f (hf _ hreg)
+    simp only [invokeFx, clearCall] at hk hg
+    simp only [hk, applyContract, bind, Except.bind] at hg
+    split at hg
+    · cases hg; exact hf
+    · cases hg
+
+/-- The `DD:208` cursor: the four clears touch only the thread's share. -/
+theorem segOwn_clears (v C N r tx : Nat) {q : Cursor} (ht : q.todo = k24PTail)
+    (hsig : q.signals = []) (hpend : q.pending = none) (hb : CtrlBound C N r q.names) :
+    SegOwn v C N r tx q := by
+  have hl : q.localPrefix = .ok k24Clears := by
+    simp only [Cursor.localPrefix, Cursor.code, ht, hsig]; rfl
+  refine segOwn_flat (P := fun f => CtrlBound C N r f.names)
+    (by simp only [Cursor.code, ht, hsig]; rfl) (fun _ => hb) ?_
+  simp only [Cursor.effect, hl, hpend, k24Clears, stmtsFx]
+  have c1 := clear_foot v C N r tx (region := "channel_start_offset") (by simp [ctrlRegions])
+  have c2 := clear_foot v C N r tx (region := "channel_end_offset") (by simp [ctrlRegions])
+  have c3 := clear_foot v C N r tx (region := "channel_head_idx") (by simp [ctrlRegions])
+  have c4 := clear_foot v C N r tx (region := "channel_tail_idx") (by simp [ctrlRegions])
+  exact footIn_seq (wb_foot v C N r tx none) (fun f g hf hg => by
+      simp only [LocalWord.writeback, Fx.ok, Except.ok.injEq] at hg; exact hg ▸ hf) <|
+    footIn_seq c1.1 c1.2 <| footIn_seq c2.1 c2.2 <| footIn_seq c3.1 c3.2 <|
+    footIn_seq c4.1 c4.2 footIn_ok
+
+
+theorem footIn_leaf (chk : Expr.Frame → Except String Unit) (rs : List Statement)
+    {P : Expr.Frame → Prop} {X : Addr → Prop} : FootIn (Walk.leaf chk rs).fx P X :=
+  footIn_cond (fun _ _ _ h => h.elim) fun _ => footIn_ok
+
+/-- The `DD:208` return cursor: patched 218 allocates, patched 219 reads only bindings. -/
+theorem segOwn_tail (v C N r tx : Nat) {q : Cursor} (ht : q.todo = [acq, if219, sync221])
+    (hsig : q.signals = []) (hpend : q.pending = none) : SegOwn v C N r tx q := by
+  intro σ
+  have hn := tail_code q ht hsig
+  have hw : FootIn (Walk.seq (LocalWord.writeback (genArgsP C N r tx).worker q.pending)
+      (Nested.walkL (genArgsP C N r tx).worker q.signals
+        (Nested.check (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion q) q.todo []
+        (.leaf (Nested.check (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion q [])
+          []) (genLibP (plan128 v) C N r tx))).fx (fun _ => True) (OwnCell v C N r tx) := by
+    rw [ht, hsig, hpend, tail_walk]
+    refine footIn_seq_any (A := Fx.ok) footIn_ok (footIn_seq_any ?_ (footIn_cond ?_ fun x => ?_))
+    · intro f _
+      simp [stmtFx, acq, genArgsP, k24PAllocs, allocFx, ScaleArgs.worker, ScaleArgs.execContext]
+    · intro f _ p hp
+      simp [Expr.evalReads] at hp
+    · beta_reduce
+      split
+      · exact footIn_leaf _ _
+      · exact footIn_leaf _ _
+      · exact fun _ _ => ⟨fun _ h => h.elim, fun _ h => h.elim⟩
+  simp only [prog, progP, Nested.program, Nested.walk, hn, if_true, Fx.segment]
+  exact hw _ trivial
+
+theorem evalReads_literal (f : Expr.Frame) (i : Int) : Expr.evalReads f (MemCut.literal i) = ∅ := by
+  unfold MemCut.literal; split <;> simp [Expr.evalReads]
+
+theorem loadValue_literal {cell : VeriTile.Triton.MemCell} {w : Value}
+    (h : MemCut.loadValue cell = .ok w) : ∃ i, w = MemCut.literal i := by
+  unfold MemCut.loadValue at h
+  split at h
+  · split at h
+    · cases h; exact ⟨_, rfl⟩
+    · cases h
+  · split at h
+    · cases h; exact ⟨_, rfl⟩
+    · cases h
+  · cases h
+
+open private lookupView from VeriTile.TileLang.DSL.Expr in
+theorem segOwn_wb_of (v C N r tx : Nat) (g : Expr.Frame) {w : Value}
+    (hn : Macro.anyNestedList (Cursor.site []) [.assign (.index `barrier_acq [.atIndex (.integer 0)]) w] = Bool.false)
+    (hl : (ldNext (Cursor.start (withAcq g r tx) [sync221] []) w).localPrefix =
+      .ok [.assign (.index `barrier_acq [.atIndex (.integer 0)]) w])
+    (hc : (ldNext (Cursor.start (withAcq g r tx) [sync221] []) w).code =
+      [.assign (.index `barrier_acq [.atIndex (.integer 0)]) w])
+    (hr : ∀ f, Expr.evalReads f w = ∅) :
+    SegOwn v C N r tx (ldNext (Cursor.start (withAcq g r tx) [sync221] []) w) := by
+  refine segOwn_flat (P := fun f => f.names.lookup `barrier_acq = some (.region (acqView r tx)))
+    (by rw [hc]; exact hn) (fun _ => by simp [ldNext, Cursor.start, Cursor.frame, withAcq]) ?_
+  simp only [Cursor.effect, hl, stmtsFx]
+  refine footIn_seq (wb_foot v C N r tx _) (fun f g hf hg => ?_) (footIn_seq_any ?_ footIn_ok)
+  · simp only [ldNext, Cursor.start, LocalWord.writeback, Fx.ok, Except.ok.injEq] at hg
+    exact hg ▸ hf
+  · intro f hf
+    refine ⟨fun p hp => ?_, fun p hp => ?_⟩
+    · simp [stmtFx, stepFx, Expr.stepReads, hr, Expr.indexReads, Expr.evalReads] at hp
+    · simp only [stmtFx, stepFx, Expr.stepWrites, Expr.indexCell] at hp
+      simp [lookupView, hf, Expr.subscripts, Expr.eval, Expr.Region.select, acqView, bind,
+        Except.bind, pure, Except.pure] at hp
+      split at hp
+      · rename_i d heq
+        rw [Set.mem_singleton_iff] at hp
+        subst hp
+        refine .inr ?_
+        repeat' split at heq
+        all_goals first | (cases heq; rfl) | cases heq
+      · exact hp.elim
+
+theorem segOwn_wb (v C N r tx : Nat) (g : Expr.Frame) {cell : VeriTile.Triton.MemCell}
+    {w : Value} (hw : MemCut.loadValue cell = .ok w) :
+    SegOwn v C N r tx (ldNext (Cursor.start (withAcq g r tx) [sync221] []) w) := by
+  obtain ⟨i, rfl⟩ := loadValue_literal hw
+  unfold MemCut.literal
+  split
+  · exact segOwn_wb_of v C N r tx g rfl rfl rfl fun _ => rfl
+  · exact segOwn_wb_of v C N r tx g rfl rfl rfl fun _ => by simp [Expr.evalReads]
+
+
+section Stages2
+variable (v C N r tx : Nat)
+
 def FinS (q : Cursor) : Prop := ∀ σ, (prog v C N r tx).next (.ok q) σ = .finish
 def SR2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
   ∀ ws, ∃ p, k ws = .ok p ∧ p.todo = [] ∧ p.terminal = none ∧ FinS v C N r tx p
@@ -329,46 +594,47 @@ def SR1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ 
   .emitGroup (eSync r tx (2 * 0 + 1)) [] k ∧ SR2 v C N r tx k
 def SF (q : Cursor) : Prop := ∀ σ, SyncFinish (plan128 v) C N r tx 0 q σ
 def LdK (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
-  (∀ cell w, MemCut.loadValue cell = .ok w → ∃ q, k [some cell] = .ok q ∧ SF v C N r tx q) ∧
+  (∀ cell w, MemCut.loadValue cell = .ok w → ∃ q, k [some cell] = .ok q ∧ SegOwn v C N r tx q ∧
+    SF v C N r tx q) ∧
   ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e
 def Q4 (q : Cursor) : Prop := ∀ σ,
   (tx < N → ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (eLd r tx) [] k ∧ LdK v C N r tx k) ∧
   (N ≤ tx → SyncFinish (plan128 v) C N r tx 0 q σ)
 def K3 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
-  ∀ ws, ∃ p, k ws = .ok p ∧ Q4 v C N r tx p
+  ∀ ws, ∃ p, k ws = .ok p ∧ SegOwn v C N r tx p ∧ Q4 v C N r tx p
 def Q3 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
   .emitGroup (eWait2 N r tx) [] k ∧ K3 v C N r tx k
 def K2' (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
-  ∀ vs, ∃ p, k vs = .ok p ∧ Q3 v C N r tx p
+  ∀ vs, ∃ p, k vs = .ok p ∧ SegOwn v C N r tx p ∧ Q3 v C N r tx p
 def Q2 (q : Cursor) : Prop := ∀ σ, Dd208Tail (plan128 v) C N r tx 0 q σ
 def K2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
-  ∀ ws, ∃ p, k ws = .ok p ∧ Q2 v C N r tx p
+  ∀ ws, ∃ p, k ws = .ok p ∧ SegOwn v C N r tx p ∧ Q2 v C N r tx p
 def Q1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
   .emitGroup (eWait1 N r tx) [] k ∧ K2 v C N r tx k
 def K1 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
-  ∀ vs, ∃ p, k vs = .ok p ∧ Q1 v C N r tx p
+  ∀ vs, ∃ p, k vs = .ok p ∧ SegOwn v C N r tx p ∧ Q1 v C N r tx p
 
 /-- **The stages of a generated thread** (`genK24P_thread_run_fill`, with the error state of a
 load whose cell is not an int32). -/
 inductive Stage (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | start : Stage σ₀ (.ready (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])))
   | arr {k} : K1 v C N r tx k → Stage σ₀ (.waiting (eArr r tx) [] k)
-  | q1 {q} : Q1 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | q1 {q} : SegOwn v C N r tx q → Q1 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | wait1 {k} : K2 v C N r tx k → Stage σ₀ (.waiting (eWait1 N r tx) [] k)
-  | q2 {q} : Q2 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | q2 {q} : SegOwn v C N r tx q → Q2 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | rel {k} : K2' v C N r tx k → Stage σ₀ (.waiting (eRel r tx) (tRel N r tx) k)
-  | q3 {q} : Q3 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | q3 {q} : SegOwn v C N r tx q → Q3 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | wait2 {k} : K3 v C N r tx k → Stage σ₀ (.waiting (eWait2 N r tx) [] k)
-  | q4 {q} : Q4 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | q4 {q} : SegOwn v C N r tx q → Q4 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | ld {k} : tx < N → LdK v C N r tx k → Stage σ₀ (.waiting (eLd r tx) [] k)
-  | sf {q} : SF v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | sf {q} : SegOwn v C N r tx q → SF v C N r tx q → Stage σ₀ (.ready (.ok q))
   | sync0 {k} : SyncRest (plan128 v) C N r tx 0 k → Stage σ₀ (.waiting (eSync r tx (2 * 0)) [] k)
-  | sr1 {q} : SR1 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | sr1 {q} : SegOwn v C N r tx q → SR1 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | sync1 {k} : SR2 v C N r tx k → Stage σ₀ (.waiting (eSync r tx (2 * 0 + 1)) [] k)
-  | fin {q} : FinS v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | fin {q} : SegOwn v C N r tx q → FinS v C N r tx q → Stage σ₀ (.ready (.ok q))
   | err {e} : Stage σ₀ (.ready (.error e))
 
-end Stages
+end Stages2
 
 /-- A load group fires with the loaded cell. -/
 theorem fireGroup_load {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {x : Emission}
@@ -401,7 +667,24 @@ theorem pcReach_started {P : Type} {l : Launch P} {a : Agent} {c : VeriTile.Dist
   | next _ _ ih => exact ih
   | fire _ _ ih => exact ih
 
-/-- **Every reachable program state of a generated thread is a stage.** -/
+/-- `DD:201` and `DD:208` from the start, with the footprint of every segment on the way. -/
+theorem genK24P_K1 (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hcount : 128 * N < 2 ^ 31) (σ₀ σ : DistState) :
+    ∃ k1, (prog v C N r tx).next (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) σ =
+      .emitGroup (eArr r tx) [] k1 ∧ K1 v C N r tx k1 := by
+  obtain ⟨k1, e1, h1⟩ := genK24P_dd201 (plan128 v) C r tx hr htx hcount σ σ₀
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p1, hp1, hc1, h2⟩ := h1 vs
+  refine ⟨p1, hp1, segOwn_nil hc1, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h3⟩ := h2 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, hb⟩ := h3 ws
+  refine ⟨p2, hp2, segOwn_clears v C N r tx ht hsig hpend (ctrlBound_of C N r hb), fun σ2 => ?_⟩
+  obtain ⟨f, hf, -⟩ := genK24P_clears_after v C N r tx htx ht hsig hpend (ctrlBound_of C N r hb) σ2
+  exact genK24P_dd208_tail _ C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf
+
+/-- **Every reachable program state of a generated thread is a stage**, and every ready stage
+has a segment on the thread's own cells (`SegOwn`). -/
 theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N r tx : Nat}
     (hr : r < N) (hN : N < int32Limit) (htx : tx < 128) (hσ : σ₀.numRanks = N)
     (hcount : 128 * N < 2 ^ 31) {c : VeriTile.Dist.Cursor (Except String Cursor)}
@@ -414,49 +697,52 @@ theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
     subst h
     exact .start
   | @next pc σ c _ hc ih =>
-    obtain ⟨-, hprog, hrun⟩ := genK24P_thread_run_fill v env hr hN htx hσ hcount
+    obtain ⟨-, hprog, -⟩ := genK24P_thread_run_fill v env hr hN htx hσ hcount
     rw [hprog] at hc
     cases ih with
     | start =>
-      obtain ⟨k, hk, hK⟩ := hrun σ
+      obtain ⟨k, hk, hK⟩ := genK24P_K1 v hr htx hcount σ₀ σ
       rw [hk] at hc; rw [cursor_emit hc]; exact .arr hK
-    | q1 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
-    | q2 hQ =>
+    | q1 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
+    | q2 _ hQ =>
       obtain ⟨k, hk, hK⟩ := hQ σ
       rw [hk] at hc; rw [cursor_emit hc]
       refine .rel fun vs => ?_
-      obtain ⟨p3, hp3, h3⟩ := hK vs
-      refine ⟨p3, hp3, fun σ1 => ?_⟩
+      obtain ⟨p3, hp3, hc3, h3⟩ := hK vs
+      refine ⟨p3, hp3, segOwn_nil hc3, fun σ1 => ?_⟩
       obtain ⟨k2, hk2, h4⟩ := h3 σ1
       refine ⟨k2, hk2, fun ws => ?_⟩
-      obtain ⟨p4, hp4, h5⟩ := h4 ws
-      refine ⟨p4, hp4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
+      obtain ⟨p4, hp4, ht4, hs4, hpe4, h5⟩ := h4 ws
+      refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
       obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
-      exact ⟨k', hk', fun cell w hw => ⟨_, (hok cell w hw).1, (hok cell w hw).2⟩, herr⟩
-    | q3 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait2 hK
-    | q4 hQ =>
+      exact ⟨k', hk', fun cell w hw =>
+        ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx _ hw, (hok cell w hw).2⟩, herr⟩
+    | q3 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait2 hK
+    | q4 _ hQ =>
       by_cases hlt : tx < N
       · obtain ⟨k, hk, hK⟩ := (hQ σ).1 hlt
         rw [hk] at hc; rw [cursor_emit hc]; exact .ld hlt hK
       · obtain ⟨k, hk, hK⟩ := (hQ σ).2 (Nat.le_of_not_lt hlt)
         rw [hk] at hc; rw [cursor_emit hc]; exact .sync0 hK
-    | sf hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync0 hK
-    | sr1 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync1 hK
-    | fin hQ => rw [hQ σ] at hc; cases hc
+    | sf _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync0 hK
+    | sr1 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync1 hK
+    | fin _ hQ => rw [hQ σ] at hc; cases hc
     | err => rw [progP_error] at hc; cases hc
   | @fire hh t k s final vs _ hg ih =>
     cases ih with
-    | arr hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q1 hQ
-    | wait1 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q2 hQ
-    | rel hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q3 hQ
-    | wait2 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q4 hQ
+    | arr hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q1 hS hQ
+    | wait1 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q2 hS hQ
+    | rel hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q3 hS hQ
+    | wait2 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q4 hS hQ
     | ld hlt hK =>
       rw [fireGroup_load rfl rfl hg]
       cases hv : MemCut.loadValue (s.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩) with
-      | ok w => obtain ⟨q, hq, hS⟩ := hK.1 _ w hv; rw [hq]; exact .sf hS
+      | ok w => obtain ⟨q, hq, hS, hQ⟩ := hK.1 _ w hv; rw [hq]; exact .sf hS hQ
       | error e => rw [hK.2 _ e hv]; exact .err
-    | sync0 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .sr1 hQ
-    | sync1 hK => obtain ⟨p, hp, -, -, hQ⟩ := hK vs; rw [hp]; exact .fin hQ
+    | sync0 hK => obtain ⟨p, hp, hc, hQ⟩ := hK vs; rw [hp]; exact .sr1 (segOwn_nil hc) hQ
+    | sync1 hK =>
+      obtain ⟨p, hp, ht, -, hQ⟩ := hK vs
+      rw [hp]; exact .fin (segOwn_nil (by simp [Cursor.code, ht])) hQ
 
 /-! ## Runs of the generated launch -/
 
@@ -582,7 +868,9 @@ theorem genK24P_ld_word_ok {v C N r tx : Nat} {σ₀ : DistState}
     (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) {n : Nat} (hn : n < 2 ^ 32) :
     ∃ q, k [some (.of .nat n)] = .ok q ∧ SF v C N r tx q := by
   cases h with
-  | ld _ hK => exact hK.1 _ _ (loadValue_word hn)
+  | ld _ hK =>
+    obtain ⟨q, hq, -, hS⟩ := hK.1 _ _ (loadValue_word hn)
+    exact ⟨q, hq, hS⟩
 
 /-- At the patched-220 load stage, a counting-view word at or above `2^32` leaves the thread in
 an error state (`genK24P_error_stuck`). -/
@@ -769,6 +1057,181 @@ theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
     HB (genK24PLaunch plan env σ₀ C N) h ⟨.global r, ⟨"barrier_signal"⟩, t⟩ i j :=
   SyncEdge.hb_of_readsFrom (genK24P_word_edge _ N r t) hrel hacq rfl hrf
 
+/-! ## Step 1: segment footprints over runs -/
+
+/-- **Step 1.** In every run of the generated launch, every segment occurrence is run by thread
+`tx < 128` of a rank `r < N`, and every cell it reads or writes is the thread's own (`OwnCell`):
+its share of the four control tensors (the clears) or one of its thread-local cells (the
+`barrier_acq[0]` write-back, a pending result). -/
+theorem genK24P_run_segments (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {rd wr : Set Addr} (ho : Occurrence.segment a rd wr ∈ f.history) :
+    ∃ r tx, r < N ∧ tx < 128 ∧ a = genAgent r tx ∧ (∀ p ∈ rd, OwnCell v C N r tx p) ∧
+      ∀ p ∈ wr, OwnCell v C N r tx p := by
+  obtain ⟨pc, m, m', hpc, -, rfl, rfl⟩ := (run_reach run).2 _ ho
+  obtain ⟨pc0, hst⟩ := pcReach_started hpc
+  obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hst
+  refine ⟨r, tx, hr, htx, rfl, ?_⟩
+  have hprog : (genK24PLaunch (plan128 v) env σ₀ C N).program (genAgent r tx) = prog v C N r tx :=
+    genK24P_program _ env σ₀ hr htx
+  rw [hprog]
+  cases genK24P_stage v env hr hN htx hσ hcount hpc with
+  | start => exact segOwn_start v C N r tx σ₀ m
+  | q1 hS _ => exact hS m
+  | q2 hS _ => exact hS m
+  | q3 hS _ => exact hS m
+  | q4 hS _ => exact hS m
+  | sf hS _ => exact hS m
+  | sr1 hS _ => exact hS m
+  | fin hS _ => exact hS m
+  | err => exact ⟨fun _ h => h.elim, fun _ h => h.elim⟩
+
+/-- The cells of a share are cells of rank `r`'s control tensors. -/
+theorem clearedBy_addr {v C N r tx : Nat} {p : Addr} (h : ClearedBy v C N r tx p) :
+    ∃ region ∈ ctrlRegions, p.space = .global r ∧ p.region = ⟨region⟩ ∧
+      p ∈ Ops.fillShare (ctrlView C N r region) 0 128 v tx := by
+  obtain ⟨region, hreg, hp⟩ := h
+  obtain ⟨c, -, s, -, -, he⟩ := (genK24P_mem_clearShare region).1 hp
+  refine ⟨region, hreg, ?_, ?_, hp⟩ <;> rw [← he] <;> rfl
+
+/-- **Two threads share no own cell** (`genK24P_clearShare_disjoint` for the shares; thread-local
+cells name their thread). -/
+theorem ownCell_unique {v C N r tx r' tx' : Nat} {p : Addr} (h : OwnCell v C N r tx p)
+    (h' : OwnCell v C N r' tx' p) : r = r' ∧ tx = tx' := by
+  rcases h with h | h <;> rcases h' with h' | h'
+  · obtain ⟨g, -, hs, hg, hp⟩ := clearedBy_addr h
+    obtain ⟨g', -, hs', hg', hp'⟩ := clearedBy_addr h'
+    rw [hs] at hs'
+    cases hs'
+    rw [hg] at hg'
+    cases hg'
+    refine ⟨rfl, Classical.byContradiction fun hne => ?_⟩
+    exact genK24P_clearShare_disjoint g hne hp hp'
+  · obtain ⟨-, -, hs, -⟩ := clearedBy_addr h
+    rw [hs] at h'; cases h'
+  · obtain ⟨-, -, hs, -⟩ := clearedBy_addr h'
+    rw [hs] at h; cases h
+  · rw [h] at h'; cases h'; exact ⟨rfl, rfl⟩
+
+/-- No own cell is a `barrier_signal` word. -/
+theorem ownCell_not_word {v C N r tx r' t : Nat} :
+    ¬ OwnCell v C N r tx ⟨.global r', ⟨"barrier_signal"⟩, t⟩ := by
+  rintro (h | h)
+  · obtain ⟨g, hg, -, hn, -⟩ := clearedBy_addr h
+    cases hn
+    simp [ctrlRegions] at hg
+  · cases h
+
+/-- Every access of an issued occurrence of a run is to a `barrier_signal` word. -/
+theorem genK24P_event_cells (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) {kind : AccessKind}
+    {p : Addr} {m : VeriTile.Dist.Mode} (hm : (kind, p, m) ∈ x.event.accesses) :
+    ∃ r t, p = ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
+  obtain ⟨-, -, -, -, -, -, he⟩ := genK24P_run_events v env hN hσ hcount run ho
+  rcases he with ⟨m', he⟩ | ⟨n, he⟩ | ⟨r, d, he⟩ | ⟨r, tx, he⟩ | ⟨c, k, he⟩ <;> rw [he] at hm
+  · simp [Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+  · simp [Event.accesses, BlocksCut.counter] at hm
+  · simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    exact ⟨d, r, by simp [BlocksCut.wordOn, barrierView]⟩
+  · simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    exact ⟨r, tx, rfl⟩
+  · unfold SyncCut.half at hm
+    split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+
+/-- An access of a segment occurrence is to a cell of its footprint. -/
+theorem segment_access {a : Agent} {rd wr : Set Addr} {p : Addr} {k : AccessKind}
+    {m : VeriTile.Dist.Mode} (h : (Occurrence.segment a rd wr).access p k m) : p ∈ rd ∨ p ∈ wr := by
+  cases k <;> cases m <;> simp only [Occurrence.access] at h <;> first | exact .inl h | exact .inr h
+
+/-- **The occurrences of a run.** Each is a segment of thread `tx` of rank `r` on its own cells,
+or an issued event of that thread, as its actor, on `barrier_signal` words only. -/
+theorem genK24P_occ (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {z : Occurrence} (hz : z ∈ f.history) :
+    ∃ r tx, r < N ∧ tx < 128 ∧ z.program? = some (genAgent r tx) ∧
+      z.owner = genAgent r tx ∧
+      ((∃ rd wr, z = .segment (genAgent r tx) rd wr ∧ (∀ p ∈ rd, OwnCell v C N r tx p) ∧
+          ∀ p ∈ wr, OwnCell v C N r tx p) ∨
+        ((∀ a rd wr, z ≠ .segment a rd wr) ∧ ∀ p k m, z.access p k m →
+          ∃ r' t, p = ⟨.global r', ⟨"barrier_signal"⟩, t⟩)) := by
+  cases z with
+  | segment a rd wr =>
+    obtain ⟨r, tx, hr, htx, rfl, h1, h2⟩ := genK24P_run_segments v env hN hσ hcount run hz
+    exact ⟨r, tx, hr, htx, rfl, rfl, .inl ⟨rd, wr, rfl, h1, h2⟩⟩
+  | issued a x =>
+    obtain ⟨r, tx, hr, htx, rfl, hact, -⟩ := genK24P_run_events v env hN hσ hcount run hz
+    refine ⟨r, tx, hr, htx, rfl, hact, .inr ⟨(fun _ _ _ h => by cases h), fun p k m hm => ?_⟩⟩
+    exact genK24P_event_cells v env hN hσ hcount run hz hm
+  | delivered a t i =>
+    exact absurd hz ((genK24P_run_no_delivery v env hN hσ hcount run).2 a t i)
+
+/-! ## Step 2: DRF of the generated launch -/
+
+/-- **DRF of the generated launch (UNSIGNED).** No run of `genK24PLaunch` (plan `plan128 v`)
+from any state has a data race. Segment pairs: two threads' own cells are disjoint
+(`ownCell_unique`, from `genK24P_clearShare_disjoint`) and no own cell is a `barrier_signal`
+word, so a racing pair is one thread's, ordered by program order. Event pairs:
+`genK24P_events_atomicFor`. -/
+theorem genK24P_drf (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (σ : DistState) :
+    DRF (genK24PLaunch (plan128 v) env σ₀ C N) σ := by
+  intro sched f run hrace
+  obtain ⟨i, j, x, y, p, k, k', m, m', hij, hx, hy, hax, hay, -, hna, hnhb⟩ := hrace
+  obtain ⟨r1, t1, -, -, hp1, -, c1⟩ :=
+    genK24P_occ v env hN hσ hcount run (List.mem_of_getElem? hx)
+  obtain ⟨r2, t2, -, -, hp2, -, c2⟩ :=
+    genK24P_occ v env hN hσ hcount run (List.mem_of_getElem? hy)
+  by_cases hsame : r1 = r2 ∧ t1 = t2
+  · obtain ⟨rfl, rfl⟩ := hsame
+    exact hnhb (.single ⟨x, y, hx, hy, hij, .inl ⟨_, hp1, hp2⟩⟩)
+  · rcases c1 with ⟨rd, wr, rfl, hr1, hw1⟩ | ⟨hs1, he1⟩ <;>
+      rcases c2 with ⟨rd', wr', rfl, hr2, hw2⟩ | ⟨hs2, he2⟩
+    · have o1 : OwnCell v C N r1 t1 p := (segment_access hax).elim (hr1 p) (hw1 p)
+      have o2 : OwnCell v C N r2 t2 p := (segment_access hay).elim (hr2 p) (hw2 p)
+      exact hsame (ownCell_unique o1 o2)
+    · have o1 : OwnCell v C N r1 t1 p := (segment_access hax).elim (hr1 p) (hw1 p)
+      obtain ⟨_, _, rfl⟩ := he2 _ _ _ hay
+      exact ownCell_not_word o1
+    · have o2 : OwnCell v C N r2 t2 p := (segment_access hay).elim (hr2 p) (hw2 p)
+      obtain ⟨_, _, rfl⟩ := he1 _ _ _ hax
+      exact ownCell_not_word o2
+    · exact hna (genK24P_events_atomicFor v env hN hσ hcount run hx hy hs1 hs2 hax hay)
+
+/-! ## Step 3: the frame, option (a) (UNSIGNED; drop if the owner picks (b) or (c)) -/
+
+/-- **Option (a), both halves (UNSIGNED; drop if the owner picks (b) or (c)).** Every write of
+every run of the generated launch is a `barrier_signal` word (the `DD:208` word release), the
+writer's share of a control tensor (the clears), or a thread-local cell of the writer (the
+`barrier_acq[0]` write-back): no hand control word outside the writer's share, no extra cell
+outside it, and no other `barrier_acq` cell. -/
+theorem genK24P_frame (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {z : Occurrence} (hz : z ∈ f.history) {p : Addr} {kind : AccessKind}
+    {m : VeriTile.Dist.Mode} (hacc : z.access p kind m) (hw : kind.writes = Bool.true) :
+    (∃ r t, p = ⟨.global r, ⟨"barrier_signal"⟩, t⟩) ∨
+      ∃ r tx, r < N ∧ tx < 128 ∧ z.owner = genAgent r tx ∧
+        (ClearedBy v C N r tx p ∨ p.space = .local ⟨r, [0]⟩ tx) := by
+  obtain ⟨r, tx, hr, htx, -, how, c⟩ := genK24P_occ v env hN hσ hcount run hz
+  rcases c with ⟨rd, wr, rfl, hr1, hw1⟩ | ⟨-, he⟩
+  · exact .inr ⟨r, tx, hr, htx, how, (segment_access hacc).elim (hr1 p) (hw1 p)⟩
+  · exact .inl (he _ _ _ hacc)
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -803,6 +1266,25 @@ theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 #axiomsClean genK24P_word_hb
 #axiomsClean word_count_int
 #axiomsClean genK24P_word_release_blocked
+#axiomsClean segOwn_nil
+#axiomsClean segOwn_start
+#axiomsClean segOwn_clears
+#axiomsClean segOwn_tail
+#axiomsClean segOwn_wb
+#axiomsClean footIn_seq
+#axiomsClean footIn_cond
+#axiomsClean wb_foot
+#axiomsClean clear_foot
+#axiomsClean genK24P_K1
+#axiomsClean genK24P_run_segments
+#axiomsClean clearedBy_addr
+#axiomsClean ownCell_unique
+#axiomsClean ownCell_not_word
+#axiomsClean genK24P_event_cells
+#axiomsClean segment_access
+#axiomsClean genK24P_occ
+#axiomsClean genK24P_drf
+#axiomsClean genK24P_frame
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -838,5 +1320,24 @@ theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 #print axioms genK24P_word_hb
 #print axioms word_count_int
 #print axioms genK24P_word_release_blocked
+#print axioms segOwn_nil
+#print axioms segOwn_start
+#print axioms segOwn_clears
+#print axioms segOwn_tail
+#print axioms segOwn_wb
+#print axioms footIn_seq
+#print axioms footIn_cond
+#print axioms wb_foot
+#print axioms clear_foot
+#print axioms genK24P_K1
+#print axioms genK24P_run_segments
+#print axioms clearedBy_addr
+#print axioms ownCell_unique
+#print axioms ownCell_not_word
+#print axioms genK24P_event_cells
+#print axioms segment_access
+#print axioms genK24P_occ
+#print axioms genK24P_drf
+#print axioms genK24P_frame
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
