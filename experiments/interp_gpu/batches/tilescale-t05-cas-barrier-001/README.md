@@ -19,6 +19,15 @@ The AST-derived S4 proofs live in `bench/tilelang/tutorials/T05/K11Correct.lean`
 
 **Geometry boundary:** **This GPU batch does NOT run the proved Lean instance.** `K11Correct.lean` proves a reduced 3-rank single-round instance (`LOCAL_WORLD_SIZE=3, SIGNAL_VALUE=1, RESET_VALUE=0, THREADS=128`, 9 active thread actors). This GPU batch runs 2-rank geometries (`LOCAL_WORLD_SIZE=2, THREADS=128`, single-round and 4-round reuse) on two H800 GPUs.
 
+
+## Port deviations and S4 proof boundaries (`DL-95`)
+
+- **Deviations from `common_ops_k11.py::barrier_all_intra_node_atomic_cas_block`:**
+  - (g) `local_rank_offset = rank - local_rank` is dropped and the flag is indexed by global `rank` (single node only where `rank == local_rank`).
+  - (h) Each atomic CAS loop becomes `T.wait_eq` followed by a separate `T.st` (sound here only because each flag word has one writer per phase).
+  - (i) Phase 1 carries an `acquire` wait in addition to the `release` store (CAS used release only).
+- **S4 proof boundary (`DL-95`):** `K11FreshFlags` and `K11FlagsZero` have the identical body (`∀ r p, flag = 0`), so `k11_post` and `k11_implementsAll_completes` alone would also hold for a no-op kernel; barrier content is carried solely by the per-`(src, dst)` thread-pair happens-before theorem `k11_hb_arrival_before_acquire`. The trailing `T.sync_threads()` is erased from the S4 launch under `Common.lean`'s A5(a) convention (only its call site is checked by `k11_barriers_lower`), so the CTA-wide barrier-all join is not proved in S4.
+
 ## Test cases and negative control
 
 1. **`k11_barrier/single_round`** (positive, exact `int32`):

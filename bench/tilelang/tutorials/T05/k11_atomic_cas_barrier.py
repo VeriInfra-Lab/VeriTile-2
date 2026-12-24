@@ -31,6 +31,15 @@ TileScale 71e71457 conventions enforced here:
 - `T.st` and `T.wait_eq` take indexed buffer elements directly (no outer `T.address_of`).
 - Every cross-rank signal store and wait uses system scope (`scope="sys"`).
 - No `T.barrier_blocks` or `T.sync_blocks` (E-TS19), and no `T.ld(..., nc=True)` (E-TS5).
+
+Port deviations from `barrier_all_intra_node_atomic_cas_block` in `common_ops_k11.py`:
+- (g) `local_rank_offset = rank - local_rank` is dropped and the flag is indexed by the global
+  `rank`, so the port is valid only on a single node where `rank == local_rank`.
+- (h) Each atomic compare-and-swap loop (`atomic_cas`) becomes a `T.wait_eq` followed by a
+  separate `T.st`; this is sound here only because each flag word has a single writer per phase.
+- (i) Phase 1 carries an `acquire` wait (`T.wait_eq(..., semantics="acquire")`) in addition to
+  the `release` store (`T.st(..., sem="release")`), whereas the Triton-distributed CAS used
+  release only.
 """
 
 try:

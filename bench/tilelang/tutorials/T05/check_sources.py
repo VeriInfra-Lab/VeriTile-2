@@ -16,8 +16,8 @@ K11_LEAN = HERE / "References" / "K11AtomicCasBarrier.lean"
 LEAN_UMBRELLA = HERE / "References.lean"
 
 EXPECTED_SHA256 = {
-    "k10_ring_reduce.py": "f13924d091212acdd538a8616f699b52c79b140016264edda55c4658f29d79d4",
-    "k11_atomic_cas_barrier.py": "cbdb1c899e843aeb34efbe2243431fc35f38e1ddaa13ebe1c8f6b817d470d0e8",
+    "k10_ring_reduce.py": "5f269ec8979d53fac270a7d92b9cd401b0ed3eabc81e5ac8da443ddd196391e0",
+    "k11_atomic_cas_barrier.py": "7313e2f44c1953cd9877f727a51a658911c4d6b45d1487dfa93ae2a56669531b",
 }
 
 sys.path.insert(0, str(HERE.parent / "T01"))

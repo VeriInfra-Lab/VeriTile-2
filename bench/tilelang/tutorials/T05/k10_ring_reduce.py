@@ -21,6 +21,19 @@ Algorithm mirrors repaired Triton-distributed T05 (`bench/dist/tutorials/T05/05-
 - Contains zero remote peer communication or synchronization calls (purely local consumer on
   the already-gathered buffer `c_buf`); no `T.barrier_blocks` or `T.sync_blocks` (E-TS19),
   and no `T.ld(..., nc=True)` (E-TS5).
+
+Port deviations from `kernel_ring_reduce` in `05-intra-node-reduce-scatter-fixed.py`:
+- (a) Persistent grid-stride loop (`for tile_id in range(pid, total_tiles, num_pid)`) and the
+  second `num_sms`-capped launch branch are replaced by one tile per CTA.
+- (b) `tl.cdiv` tile counts with descriptor boundary handling become floor division
+  (`M_PER_RANK // BLOCK_M`, `N // BLOCK_N`); the port requires `M_PER_RANK % BLOCK_M == 0`
+  and `N % BLOCK_N == 0`, and silently drops tail tiles otherwise.
+- (c) Register-tile accumulator with a single store becomes an in-place read-modify-write on
+  global `out_buf` (`NUM_SPLITS` global stores per element).
+- (d) Runtime argument `begin_idx` is recomputed as `(T.get_rank() + BEGIN_OFFSET) % NUM_SPLITS`,
+  matching T05's `local_rank` only on a single node with `BEGIN_OFFSET = 0`.
+- (e) TMA descriptor tile loads become per-thread scalar accesses.
+- (f) Default block shape is `16x64` instead of `256x64` or `256x128`.
 """
 import math
 import struct

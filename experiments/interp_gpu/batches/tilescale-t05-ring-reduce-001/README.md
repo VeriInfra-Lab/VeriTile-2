@@ -14,11 +14,21 @@ Protocol-1 distributed GPU batch for the project-authored TileScale port of Tuto
 
 The AST-derived S4 proofs live in `bench/tilelang/tutorials/T05/K10Correct.lean` (built on the verbatim quotation in `bench/tilelang/tutorials/T05/References/K10RingReduce.lean`):
 
-- **Symbolic ring lemmas:** `k10_ringShard_bijective`, `k10_ringAccum_eq_sum` (arbitrary `num_splits >= 1`).
-- **AST-derived S4 theorems:** `k10Spec_valid`, `k10_body_eq`, `k10_launch_eq`, `k10_drf`, `k10_no_fault`, `k10_post`, `k10_implementsAll_completes`, `k10_concrete_witness`.
+- **Standalone arithmetic lemmas (not linked to the AST/quotation):** `k10_ringShard_bijective`, `k10_ringAccum_eq_sum` (about the Lean function `k10RingAccum` for arbitrary `num_splits >= 1`; they do not cover the lowered port).
+- **AST-derived S4 theorems (one fixed 36-value input, loads folded at lowering):** `k10Spec_valid`, `k10_body_eq`, `k10_launch_eq`, `k10_drf`, `k10_no_fault`, `k10_post`, `k10_implementsAll_completes`, `k10_concrete_witness`. `K10Pre` fixes every `c_buf` cell to one concrete 36-value vector, and `Common.lean` evaluates `c_buf`/`out_buf` reads at lowering time against `init`, so the S4 launch holds only plain stores of constants with **no load events** (`k10_drf` says nothing about reads).
 - **Single-change AST negative controls:** `k10_neg_dropped_iter`, `k10_neg_wrong_ring_index`, `k10_neg_tile_collision_race`.
 
 **Geometry boundary:** **This GPU batch does NOT run the proved Lean instance.** `K10Correct.lean` proves a reduced 3-rank `int32` instance (`NUM_SPLITS=3, M_PER_RANK=2, N=2, BLOCK_M=1, BLOCK_N=2, THREADS=2, BEGIN_OFFSET=0`, 12 thread actors, exact integer arithmetic). This GPU batch runs 2-rank `bfloat16` geometries (`M_PER_RANK=256/64, N=64, BLOCK_M=16, BLOCK_N=64, THREADS=128`) on two H800 GPUs.
+
+
+## Port deviations from Triton-distributed T05 (`kernel_ring_reduce`)
+
+- (a) Persistent grid-stride loop and `num_sms`-capped second launch branch become one tile per CTA.
+- (b) `tl.cdiv` tile counts with descriptor boundary handling become floor division (`M_PER_RANK % BLOCK_M == 0` and `N % BLOCK_N == 0` required; tail tiles are silently dropped otherwise).
+- (c) Register-tile accumulator with a single store becomes an in-place read-modify-write on global `out_buf` (`NUM_SPLITS` stores per element).
+- (d) Runtime `begin_idx` is recomputed as `(T.get_rank() + BEGIN_OFFSET) % NUM_SPLITS` (matches T05's `local_rank` only on a single node with `BEGIN_OFFSET = 0`).
+- (e) TMA descriptor tile loads become per-thread scalar accesses.
+- (f) Default block shape is `16x64` instead of `256x64` or `256x128`.
 
 ## Test cases and negative control
 
