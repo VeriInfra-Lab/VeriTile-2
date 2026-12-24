@@ -31,9 +31,22 @@ What is proved here, symbolically in `N`, `C`, `r < N` and `tx < 128`:
 - `rendezvous_round_names` (`Cursor.rendezvous_round` with the return cursor's names) and
   `genK24P_dd208_tail`: the tail theorems chained onto `genK24P_dd208`, so their binding premises
   are discharged at the `DD:208` cursor.
-- `genK24P_wb_sync` (with `eval_literal`, `wb_run`): after the load, the continuation stores the
-  loaded int32 into the thread's own `barrier_acq[0]` cell, changes no binding, and then issues
-  the patched-221 block-barrier arrival.
+- `genK24P_wb_sync` (with `eval_literal`, `wb_run`) and `genK24P_ld_finish`: after the load, the
+  continuation stores the loaded int32 into the thread's own `barrier_acq[0]` cell, changes no
+  binding, and then runs patched 221.
+- `sync_rest`, `SyncFinish`: patched 221 is the arrival at phase `2 j`, the return at `2 j + 1`,
+  and then a cursor with no statement left whose next step is the finish; `genK24P_tail_skip`,
+  `genK24P_wb_sync` and `Dd208Tail` (the conclusion of `genK24P_dd208_tail`) end there.
+- `genK24P_start` (with `genArgsP_valid`), `genK24P_declare_after`, `genK24P_dd201`: on
+  `genK24PLaunch` every thread starts at the body with patched 209 lowered to `tx = <index>`, runs
+  the launch facts, and issues `DD:201` (arrival, return), reaching a `DD:208` cursor with every
+  cursor premise of `genK24P_dd208_tail`. `genK24P_thread_run` chains them: the whole thread run
+  from the launch start to the finish, with only the clears' run (the DL-130 fill) as a premise.
+- Frame, step 3 (#2597 decision 8031042237, item 2): `hand_reads_no_extra` (no event of the hand
+  launch reads an extra cell, at any program state) and `gen_reads_no_extra` (none of the events
+  `genK24P_thread_run` lists does). `genK24P_word_outside_frame` is the obstacle to transferring
+  `repairedK24_frame` modulo the extra cells: the `DD:208` word release writes `barrier_signal`
+  cells, which are neither hand control words nor extra cells, at every `C`.
 - Cells (DL-130 premise): `genK24P_clear_contract` (each `T.clear` builds thread `tx`'s share of
   the F10 partition with `(lo, n) = (0, 128)`), `genK24P_threadFillOk_iff`,
   `genK24P_mem_clearShare` (cell `[c, s]` belongs to thread `((c * N + s) / v) % 128`),
@@ -43,8 +56,9 @@ What is proved here, symbolically in `N`, `C`, `r < N` and `tx < 128`:
 - `genK24_quoted_not_drf`: a candidate statement only (a `Prop`), not proved and not moved.
 
 Not proved: `SoundLaunch` of the generated launch (`Nested.threadLaunchAt_footprints` holds only
-at thread-scoped cursors), the step-to-run simulation onto `repairedK24Launch`, and the moved
-negatives, which stay on `k24PeerProbeLaunch`. -/
+at thread-scoped cursors), the step-to-run simulation onto `repairedK24Launch` (so no reachability
+statement over runs of the generated launch, and no transferred frame, `Completes`, `ImplementsAll`
+or DRF), and the moved negatives, which stay on `k24PeerProbeLaunch`. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Patched
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -112,6 +126,10 @@ noncomputable def genK24PLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
 noncomputable def genLibP (plan : Ops.FillPlan) (C N r tx : Nat) : Ops.Library :=
   Ops.threadLibraryAt (genArgsP C N r tx).worker.mode (genArgsP C N r tx).worker.support
     (genArgsP C N r tx).worker.rounding plan
+
+/-- The nested program of thread `tx` on rank `r` with its per-thread library. -/
+noncomputable abbrev progP (plan : Ops.FillPlan) (C N r tx : Nat) : AgentProgram (Except String Cursor) :=
+  Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)
 
 /-- The body passes the uniformity check of DL-120: the `T.ld` under `if tx < num_ranks` is
 per-thread and both barriers are at top level. -/
@@ -384,6 +402,57 @@ theorem resume_rest_sync (p : Cursor) (hsig : p.signals = []) :
 theorem wb_none (ctx : Worker) (f : Expr.Frame) : (LocalWord.writeback ctx none).run f = .ok f := by
   simp [LocalWord.writeback, Fx.ok]
 
+/-! ## Patched 221's return and the thread's finish -/
+
+/-- After the patched-221 arrival (continuation `k1`): the return half at the odd phase
+`2 j + 1`, and then a cursor with no statement left whose next step is the finish. -/
+def SyncRest (plan : Ops.FillPlan) (C N r tx j : Nat)
+    (k1 : List (Option MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+      .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j + 1), .noValue⟩ [] k2 ∧
+    ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.terminal = none ∧
+      ∀ σ2, (progP plan C N r tx).next (.ok p2) σ2 = .finish
+
+/-- Patched 221 (arrival at `2 j`, return at `2 j + 1` on the 128-thread barrier of the
+thread's CTA), then the thread's finish. -/
+def SyncFinish (plan : Ops.FillPlan) (C N r tx j : Nat) (q : Cursor) (σ : DistState) : Prop :=
+  ∃ k1, (progP plan C N r tx).next (.ok q) σ =
+      .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k1 ∧
+    SyncRest plan C N r tx j k1
+
+/-- **Patched 221 and the finish.** A cursor whose remaining sites are exactly patched 221 cuts
+at the arrival; its continuation returns at the odd phase and then finishes. -/
+theorem sync_rest (plan : Ops.FillPlan) (C N r tx j : Nat) {q : Cursor} {f : Expr.Frame}
+    (hterm : q.terminal = none) (hrest : q.rest = Cursor.syncThreads :: [])
+    (hn : SyncCut.threadsOf f.names = .ok 128) (hk : SyncCut.phaseOf f.names = .ok (2 * j)) :
+    ∃ k1, q.cutAfter (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion f =
+        .ok (.emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k1) ∧
+      SyncRest plan C N r tx j k1 := by
+  have hag := genWorkerP_agent C N r tx
+  obtain ⟨k1, h1c, hk1⟩ := Cursor.syncThreads_round (ss := [])
+    (layout := (genArgsP C N r tx).signalRegion) (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx) (m := j)
+    hag hterm hrest hn hk
+  rw [hag] at h1c
+  refine ⟨k1, h1c, fun vs => ?_⟩
+  obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk1 vs
+  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  obtain ⟨k2, hk2, hw⟩ := h2 σ1
+  have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
+  refine ⟨k2, ?_, fun ws => ?_⟩
+  · unfold progP
+    rw [nested_next_eq_lib _ _ _ hn1]
+    simp only [Cursor.program, after_lib_of_code_nil hc1, ha1, bind, Except.bind, hk2, hag]
+    simp [Except.toOption]
+  obtain ⟨p2, hp2, ht2, -, -, -, hpend2, hterm2, -, -⟩ := hw ws
+  have hc2 : p2.code = [] := by simp [Cursor.code, ht2]
+  have hr2 : p2.rest = [] := by simp [Cursor.rest, ht2]
+  refine ⟨p2, hp2, ht2, hterm2, fun σ2 => ?_⟩
+  have hn2 : Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.false := by rw [hc2]; rfl
+  unfold progP
+  rw [nested_next_eq_lib _ _ _ hn2]
+  simp [Cursor.program, after_lib_of_code_nil hc2, after_empty' hc2 hpend2, Cursor.cutAfter,
+    hterm2, hr2, bind, Except.bind, Except.toOption]
+
 private theorem ne1 : (`tx == `barrier_acq) = Bool.false := by decide
 private theorem ne2 : (`num_ranks == `barrier_acq) = Bool.false := by decide
 private theorem ne3 : (`barrier_signal == `barrier_acq) = Bool.false := by decide
@@ -431,17 +500,15 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
 
 /-- **Patched 219, 221.** A thread with `N ≤ tx` skips the load: its next event is the
 patched-221 block-barrier arrival (`SyncCut.half` at the even phase `2 * j`, the CTA-scope
-release of the signed D8 row) on the 128-thread block barrier of its CTA. -/
+release of the signed D8 row) on the 128-thread block barrier of its CTA; then the return and the
+finish (`SyncFinish`). -/
 theorem genK24P_tail_skip (plan : Ops.FillPlan) (C N r tx j : Nat) (htx : N ≤ tx) (p : Cursor)
     (ht : p.todo = [acq, if219, sync221]) (hsig : p.signals = []) (hpend : p.pending = none)
     (hterm : p.terminal = none)
     (h1 : p.names.lookup `tx = some (.integer tx))
     (h2 : p.names.lookup `num_ranks = some (.integer N))
     (hn : SyncCut.threadsOf p.names = .ok 128) (hk : SyncCut.phaseOf p.names = .ok (2 * j))
-    (σ : DistState) :
-    ∃ k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
-        (genLibP plan C N r tx)).next (.ok p) σ =
-      .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k := by
+    (σ : DistState) : SyncFinish plan C N r tx j p σ := by
   have hag := genWorkerP_agent C N r tx
   have hc := eval_cond (withAcq (p.frame σ) r tx) (tx := tx) (N := N)
     (by simp [withAcq, Cursor.frame, List.lookup, ne1, h1])
@@ -450,9 +517,8 @@ theorem genK24P_tail_skip (plan : Ops.FillPlan) (C N r tx j : Nat) (htx : N ≤ 
     simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn
   have hk1 : SyncCut.phaseOf (withAcq (p.frame σ) r tx).names = .ok (2 * j) := by
     simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk
-  obtain ⟨k1, h1c, -⟩ := Cursor.syncThreads_round (p := Nested.resume p [sync221]) (f := withAcq (p.frame σ) r tx)
-    (ss := []) (layout := (genArgsP C N r tx).signalRegion) (ctx := (genArgsP C N r tx).worker)
-    (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx) (m := j) hag hterm (resume_rest_sync p hsig) hn1 hk1
+  obtain ⟨k1, h1c, hs⟩ := sync_rest plan C N r tx j (q := Nested.resume p [sync221])
+    (f := withAcq (p.frame σ) r tx) hterm (resume_rest_sync p hsig) hn1 hk1
   have hnot : ¬ tx < N := by omega
   have hrun : (Nested.walk (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion p
       (genLibP plan C N r tx)).run (p.frame σ) = .ok (withAcq (p.frame σ) r tx, [sync221]) := by
@@ -461,82 +527,11 @@ theorem genK24P_tail_skip (plan : Ops.FillPlan) (C N r tx j : Nat) (htx : N ≤ 
     simp only [Walk.seq, Walk.cond, Walk.leaf, wb_none, acq_run, bind, Except.bind]
     rw [hc]
     simp [hnot, Nested.check, h1c]
-  refine ⟨k1, ?_⟩
+  refine ⟨k1, ?_, hs⟩
   show ((Nested.walk _ _ p _).run (p.frame σ) >>= fun fr =>
       (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
   rw [hrun]
-  simp [bind, Except.bind, h1c, Except.toOption, hag]
-
-/-! ## `DD:208` chained to patched 219–221 -/
-
-private theorem nb1 : (`tx == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
-private theorem nb2 : (`num_ranks == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
-private theorem nb3 : (`barrier_signal == BlocksCut.phaseName `barrier_signal) = Bool.false := by
-  decide
-private theorem nb4 : (SyncCut.threadsName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
-  decide
-private theorem nb5 : (SyncCut.phaseName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
-  decide
-
-/-- **`DD:208`, then patched 219–221.** From a `DD:208` cursor that binds `tx`, `num_ranks = N`,
-the block thread count `128` and block-barrier phase `2 j`, once the four clears have run: the
-release arrival with the DL-140 word release, the return at `2 * (128 * N)`, and then, at the
-return cursor, the patched-220 load of `barrier_signal[tx]` if `tx < N` (its continuation assigns
-the loaded value to `barrier_acq[0]`), or else the patched-221 block-barrier arrival. The return
-cursor's bindings are no longer premises: the return adds only its two phase bindings
-(`rendezvous_round_names`). -/
-theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr : r < N)
-    (p2 : Cursor) (ht : p2.todo = k24PTail) (hsig : p2.signals = []) (hpend : p2.pending = none)
-    (hterm : p2.terminal = none)
-    (hv : p2.names.lookup `barrier_signal = some (.region (barrierView N r)))
-    (hkey : BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0)
-    (hc : BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N))
-    (hph : BlocksCut.phaseOf p2.names `barrier_signal = .ok 2)
-    (h1 : p2.names.lookup `tx = some (.integer tx))
-    (h2 : p2.names.lookup `num_ranks = some (.integer N))
-    (hn : SyncCut.threadsOf p2.names = .ok 128) (hk : SyncCut.phaseOf p2.names = .ok (2 * j))
-    (σ : DistState) (f : Expr.Frame)
-    (hf : p2.after (genArgsP C N r tx).worker σ (genLibP plan C N r tx) = .ok f) :
-    ∃ k1, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
-        (genLibP plan C N r tx)).next (.ok p2) σ =
-      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩,
-          .noValue⟩
-        ((if tx < N then [tx] else []).map fun d =>
-          ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
-    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2,
-      (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
-          (genLibP plan C N r tx)).next (.ok p3) σ1 =
-        .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
-          .noValue⟩ [] k2 ∧
-      ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ ∀ σ2,
-        (tx < N → ∃ k, (Nested.program (genArgsP C N r tx).worker
-            (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)).next (.ok p4) σ2 =
-          .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
-            (.atomic .sys .acquire), .noValue⟩ [] k ∧
-          ∀ cell v, MemCut.loadValue cell = .ok v →
-            k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v)) ∧
-        (N ≤ tx → ∃ k, (Nested.program (genArgsP C N r tx).worker
-            (genArgsP C N r tx).signalRegion (genLibP plan C N r tx)).next (.ok p4) σ2 =
-          .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k) := by
-  obtain ⟨k1, e1, hk1⟩ := genK24P_dd208 plan C r tx hr p2 ht hsig hpend hterm hv hkey hc hph σ f hf
-  refine ⟨k1, e1, fun vs => ?_⟩
-  obtain ⟨p3, hp3, h3⟩ := hk1 vs
-  refine ⟨p3, hp3, fun σ1 => ?_⟩
-  obtain ⟨k2, e2, h4⟩ := h3 σ1
-  refine ⟨k2, e2, fun ws => ?_⟩
-  obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := h4 ws
-  have l1 : p4.names.lookup `tx = some (.integer tx) := by rw [hn4]; simp [List.lookup, nb1, h1]
-  have l2 : p4.names.lookup `num_ranks = some (.integer N) := by
-    rw [hn4]; simp [List.lookup, nb2, h2]
-  have l3 : p4.names.lookup `barrier_signal = some (.region (barrierView N r)) := by
-    rw [hn4]; simp [List.lookup, nb3, hv]
-  have l4 : SyncCut.threadsOf p4.names = .ok 128 := by
-    rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4] using hn
-  have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
-    rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
-  exact ⟨p4, hp4, fun σ2 =>
-    ⟨fun htx => genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2,
-     fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
+  simp [bind, Except.bind, h1c, Except.toOption]
 
 /-! ## Patched 220's write-back to `barrier_acq[0]`, then patched 221 -/
 
@@ -580,7 +575,8 @@ theorem wb_run (ctx : Worker) (lib : Ops.Library) (g : Expr.Frame) {r tx : Nat} 
 /-- **Patched 220's write-back, then patched 221.** At the continuation of the patched-220 load
 (`ldNext`) with the loaded int32 `i`, the segment stores into the thread's own `barrier_acq[0]`
 cell and changes no binding, and the next event is the patched-221 block-barrier arrival
-(`SyncCut.half` at the even phase `2 j`) on the 128-thread barrier of the thread's CTA. -/
+(`SyncCut.half` at the even phase `2 j`) on the 128-thread barrier of the thread's CTA, then the
+return and the finish (`SyncFinish`). -/
 theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame) {i : Int}
     (hi : -2^31 ≤ i ∧ i < 2^31)
     (h3 : g.names.lookup `barrier_acq = some (.region (acqView r tx)))
@@ -590,9 +586,7 @@ theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame
         σ (genLibP plan C N r tx) =
       .ok {(ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ with
         memory := σ.putCell (acqView r tx).base c}) ∧
-    ∃ k, (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
-        (genLibP plan C N r tx)).next (.ok (ldNext (Cursor.start g [sync221] []) (MemCut.literal i))) σ =
-      .emitGroup ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 (2 * j), .noValue⟩ [] k := by
+    SyncFinish plan C N r tx j (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)) σ := by
   have hag := genWorkerP_agent C N r tx
   have hsync : Cursor.site [] sync221 = Bool.true := rfl
   have hcode : (ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).code = [wb220 i] := by
@@ -630,17 +624,462 @@ theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame
     simp [ldNext, Cursor.start, Cursor.frame, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind,
       Except.bind, hc]
   refine ⟨⟨c, hafter⟩, ?_⟩
-  obtain ⟨k1, h1c, -⟩ := Cursor.syncThreads_round
-    (p := ldNext (Cursor.start g [sync221] []) (MemCut.literal i))
+  obtain ⟨k1, h1c, hs⟩ := sync_rest plan C N r tx j
+    (q := ldNext (Cursor.start g [sync221] []) (MemCut.literal i))
     (f := {(ldNext (Cursor.start g [sync221] []) (MemCut.literal i)).frame σ with
-      memory := σ.putCell (acqView r tx).base c})
-    (ss := []) (layout := (genArgsP C N r tx).signalRegion) (ctx := (genArgsP C N r tx).worker)
-    (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx) (m := j) hag rfl hrest
+      memory := σ.putCell (acqView r tx).base c}) rfl hrest
     (by simpa [ldNext, Cursor.start, Cursor.frame] using hn)
     (by simpa [ldNext, Cursor.start, Cursor.frame] using hk)
-  refine ⟨k1, ?_⟩
+  refine ⟨k1, ?_, hs⟩
+  unfold progP
   rw [nested_next_eq_lib _ _ _ hnest]
-  simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption, hag]
+  simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption]
+
+/-- **Patched 220 to the finish.** At the continuation of a patched-220 load whose cell holds an
+int32 (`MemCut.loadValue`), the segment stores the thread's own `barrier_acq[0]` and changes no
+binding, then patched 221 and the finish. -/
+theorem genK24P_ld_finish (plan : Ops.FillPlan) (C N r tx j : Nat) (q : Cursor) (σ : DistState)
+    (hn : SyncCut.threadsOf q.names = .ok 128) (hk : SyncCut.phaseOf q.names = .ok (2 * j))
+    (cell : VeriTile.Triton.MemCell) {v : Value} (hv : MemCut.loadValue cell = .ok v)
+    (σ' : DistState) :
+    (∃ c, (ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync221] []) v).after
+        (genArgsP C N r tx).worker σ' (genLibP plan C N r tx) =
+      .ok {(ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync221] []) v).frame σ' with
+        memory := σ'.putCell (acqView r tx).base c}) ∧
+    SyncFinish plan C N r tx j (ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync221] []) v) σ' := by
+  unfold MemCut.loadValue at hv
+  split at hv
+  · rename_i i _
+    split at hv
+    · rename_i hi
+      cases hv
+      exact genK24P_wb_sync plan C N r tx j _ hi (by simp [withAcq, Cursor.frame])
+        (by simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn)
+        (by simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk) σ'
+    · cases hv
+  · cases hv
+
+/-! ## `DD:208` chained to patched 219–221 -/
+
+private theorem nb1 : (`tx == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb2 : (`num_ranks == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb3 : (`barrier_signal == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb4 : (SyncCut.threadsName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb5 : (SyncCut.phaseName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+
+/-- From a `DD:208` cursor, once the four clears have run (`after` gives the frame `f`): the
+release arrival with the DL-140 word release, the return at `2 * (128 * N)`, then at the return
+cursor either the patched-220 load (`tx < N`), its write-back and patched 221, or patched 221
+directly (`N ≤ tx`); each ends in the thread's finish. -/
+def Dd208Tail (plan : Ops.FillPlan) (C N r tx j : Nat) (p2 : Cursor) (σ : DistState) : Prop :=
+  ∃ k1, (progP plan C N r tx).next (.ok p2) σ =
+      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩,
+          .noValue⟩
+        ((if tx < N then [tx] else []).map fun d =>
+          ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
+    ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p3) σ1 =
+        .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
+          .noValue⟩ [] k2 ∧
+      ∀ ws, ∃ p4, k2 ws = .ok p4 ∧ ∀ σ2,
+        (tx < N → ∃ k, (progP plan C N r tx).next (.ok p4) σ2 =
+            .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
+              (.atomic .sys .acquire), .noValue⟩ [] k ∧
+          ∀ cell v, MemCut.loadValue cell = .ok v →
+            k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v) ∧
+            ∀ σ3, SyncFinish plan C N r tx j
+              (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v) σ3) ∧
+        (N ≤ tx → SyncFinish plan C N r tx j p4 σ2)
+
+/-- **`DD:208`, then patched 219–221.** From a `DD:208` cursor that binds `tx`, `num_ranks = N`,
+the block thread count `128` and block-barrier phase `2 j`, once the four clears have run: the
+release arrival with the DL-140 word release, the return at `2 * (128 * N)`, and then, at the
+return cursor, the patched-220 load of `barrier_signal[tx]` if `tx < N` (its continuation assigns
+the loaded value to `barrier_acq[0]`), or else the patched-221 block-barrier arrival, and in both
+cases patched 221's return and the finish. The return
+cursor's bindings are no longer premises: the return adds only its two phase bindings
+(`rendezvous_round_names`). -/
+theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr : r < N)
+    (p2 : Cursor) (ht : p2.todo = k24PTail) (hsig : p2.signals = []) (hpend : p2.pending = none)
+    (hterm : p2.terminal = none)
+    (hv : p2.names.lookup `barrier_signal = some (.region (barrierView N r)))
+    (hkey : BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0)
+    (hc : BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N))
+    (hph : BlocksCut.phaseOf p2.names `barrier_signal = .ok 2)
+    (h1 : p2.names.lookup `tx = some (.integer tx))
+    (h2 : p2.names.lookup `num_ranks = some (.integer N))
+    (hn : SyncCut.threadsOf p2.names = .ok 128) (hk : SyncCut.phaseOf p2.names = .ok (2 * j))
+    (σ : DistState) (f : Expr.Frame)
+    (hf : p2.after (genArgsP C N r tx).worker σ (genLibP plan C N r tx) = .ok f) :
+    Dd208Tail plan C N r tx j p2 σ := by
+  unfold Dd208Tail
+  obtain ⟨k1, e1, hk1⟩ := genK24P_dd208 plan C r tx hr p2 ht hsig hpend hterm hv hkey hc hph σ f hf
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p3, hp3, h3⟩ := hk1 vs
+  refine ⟨p3, hp3, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h4⟩ := h3 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p4, hp4, ht4, hsig4, hpend4, hterm4, hn4⟩ := h4 ws
+  have l1 : p4.names.lookup `tx = some (.integer tx) := by rw [hn4]; simp [List.lookup, nb1, h1]
+  have l2 : p4.names.lookup `num_ranks = some (.integer N) := by
+    rw [hn4]; simp [List.lookup, nb2, h2]
+  have l3 : p4.names.lookup `barrier_signal = some (.region (barrierView N r)) := by
+    rw [hn4]; simp [List.lookup, nb3, hv]
+  have l4 : SyncCut.threadsOf p4.names = .ok 128 := by
+    rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4] using hn
+  have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
+    rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
+  refine ⟨p4, hp4, fun σ2 => ⟨fun htx => ?_,
+    fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
+  obtain ⟨k, e, hk'⟩ := genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
+  exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
+    fun σ3 => (genK24P_ld_finish plan C N r tx j p4 σ2 l4 l5 cell hv σ3).2⟩⟩
+
+/-! ## The patched start and `DD:201` on `genK24PLaunch` -/
+
+/-! Name facts for the lookups of the start frame: the launch-fact names, the source names and
+the tensor names are pairwise distinct. -/
+@[local simp] private theorem sn1 : ((`unused_pid : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn2 : ((`unused_pid : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn3 : ((`unused_pid : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn4 : ((`unused_pid : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn5 : ((`unused_pid : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn6 : ((`unused_pid : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn7 : ((`unused_pid : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn8 : ((`unused_pid : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn9 : ((`unused_pid : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn10 : ((`unused_pid : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn11 : ((`unused_pid : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn12 : ((`unused_pid : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn13 : ((`unused_pid : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn14 : ((`barrier_signal : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn15 : ((`barrier_signal : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn16 : ((`barrier_signal : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn17 : ((`barrier_signal : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn18 : ((`barrier_signal : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn19 : ((`barrier_signal : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn20 : ((`barrier_signal : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn21 : ((`barrier_signal : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn22 : ((`barrier_signal : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn23 : ((`barrier_signal : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn24 : ((`barrier_signal : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn25 : ((`barrier_signal : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn26 : ((`barrier_signal : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn27 : ((`channel_start_offset : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn28 : ((`channel_start_offset : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn29 : ((`channel_start_offset : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn30 : ((`channel_start_offset : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn31 : ((`channel_start_offset : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn32 : ((`channel_start_offset : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn33 : ((`channel_start_offset : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn34 : ((`channel_start_offset : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn35 : ((`channel_start_offset : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn36 : ((`channel_start_offset : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn37 : ((`channel_start_offset : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn38 : ((`channel_start_offset : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn39 : ((`channel_start_offset : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn40 : ((`channel_end_offset : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn41 : ((`channel_end_offset : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn42 : ((`channel_end_offset : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn43 : ((`channel_end_offset : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn44 : ((`channel_end_offset : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn45 : ((`channel_end_offset : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn46 : ((`channel_end_offset : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn47 : ((`channel_end_offset : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn48 : ((`channel_end_offset : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn49 : ((`channel_end_offset : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn50 : ((`channel_end_offset : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn51 : ((`channel_end_offset : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn52 : ((`channel_end_offset : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn53 : ((`channel_head_idx : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn54 : ((`channel_head_idx : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn55 : ((`channel_head_idx : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn56 : ((`channel_head_idx : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn57 : ((`channel_head_idx : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn58 : ((`channel_head_idx : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn59 : ((`channel_head_idx : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn60 : ((`channel_head_idx : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn61 : ((`channel_head_idx : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn62 : ((`channel_head_idx : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn63 : ((`channel_head_idx : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn64 : ((`channel_head_idx : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn65 : ((`channel_head_idx : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn66 : ((`channel_tail_idx : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn67 : ((`channel_tail_idx : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn68 : ((`channel_tail_idx : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn69 : ((`channel_tail_idx : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn70 : ((`channel_tail_idx : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn71 : ((`channel_tail_idx : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn72 : ((`channel_tail_idx : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn73 : ((`channel_tail_idx : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn74 : ((`channel_tail_idx : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn75 : ((`channel_tail_idx : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn76 : ((`channel_tail_idx : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn77 : ((`channel_tail_idx : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn78 : ((`channel_tail_idx : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn79 : ((`num_ranks : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn80 : ((`num_ranks : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn81 : ((`num_ranks : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn82 : ((`num_ranks : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn83 : ((`num_ranks : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn84 : ((`num_ranks : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn85 : ((`num_ranks : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn86 : ((`num_ranks : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn87 : ((`num_ranks : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn88 : ((`num_ranks : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn89 : ((`num_ranks : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn90 : ((`num_ranks : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn91 : ((`num_ranks : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn92 : ((SyncCut.threadsName : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn93 : ((SyncCut.threadsName : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn94 : ((SyncCut.threadsName : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn95 : ((SyncCut.threadsName : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn96 : ((SyncCut.threadsName : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn97 : ((SyncCut.threadsName : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn98 : ((SyncCut.threadsName : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn99 : ((SyncCut.threadsName : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn100 : ((SyncCut.threadsName : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn101 : ((SyncCut.threadsName : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn102 : ((SyncCut.threadsName : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn103 : ((SyncCut.threadsName : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn104 : ((SyncCut.threadsName : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn105 : ((BlocksCut.keyName `barrier_signal : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn106 : ((BlocksCut.keyName `barrier_signal : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn107 : ((BlocksCut.keyName `barrier_signal : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn108 : ((BlocksCut.keyName `barrier_signal : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn109 : ((BlocksCut.keyName `barrier_signal : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn110 : ((BlocksCut.keyName `barrier_signal : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn111 : ((BlocksCut.keyName `barrier_signal : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn112 : ((BlocksCut.keyName `barrier_signal : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn113 : ((BlocksCut.keyName `barrier_signal : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn114 : ((BlocksCut.keyName `barrier_signal : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn115 : ((BlocksCut.keyName `barrier_signal : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn116 : ((BlocksCut.keyName `barrier_signal : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn117 : ((BlocksCut.keyName `barrier_signal : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn118 : ((BlocksCut.countName `barrier_signal : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn119 : ((BlocksCut.countName `barrier_signal : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn120 : ((BlocksCut.countName `barrier_signal : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn121 : ((BlocksCut.countName `barrier_signal : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn122 : ((BlocksCut.countName `barrier_signal : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn123 : ((BlocksCut.countName `barrier_signal : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn124 : ((BlocksCut.countName `barrier_signal : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn125 : ((BlocksCut.countName `barrier_signal : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn126 : ((BlocksCut.countName `barrier_signal : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn127 : ((BlocksCut.countName `barrier_signal : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn128 : ((BlocksCut.countName `barrier_signal : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn129 : ((BlocksCut.countName `barrier_signal : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn130 : ((BlocksCut.countName `barrier_signal : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn131 : ((`tx : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn132 : ((`tx : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn133 : ((`tx : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn134 : ((`tx : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn135 : ((`tx : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn136 : ((`tx : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn137 : ((`tx : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn138 : ((`tx : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn139 : ((`tx : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn140 : ((`tx : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn141 : ((`tx : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn142 : ((`tx : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn143 : ((`tx : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn144 : ((BlocksCut.phaseName `barrier_signal : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn145 : ((BlocksCut.phaseName `barrier_signal : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn146 : ((BlocksCut.phaseName `barrier_signal : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn147 : ((BlocksCut.phaseName `barrier_signal : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn148 : ((BlocksCut.phaseName `barrier_signal : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn149 : ((BlocksCut.phaseName `barrier_signal : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn150 : ((BlocksCut.phaseName `barrier_signal : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn151 : ((BlocksCut.phaseName `barrier_signal : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn152 : ((BlocksCut.phaseName `barrier_signal : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn153 : ((BlocksCut.phaseName `barrier_signal : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn154 : ((BlocksCut.phaseName `barrier_signal : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn155 : ((BlocksCut.phaseName `barrier_signal : Name) == SyncCut.phaseName) = Bool.false := by decide
+@[local simp] private theorem sn156 : ((BlocksCut.phaseName `barrier_signal : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn157 : ((SyncCut.phaseName : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn158 : ((SyncCut.phaseName : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn159 : ((SyncCut.phaseName : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn160 : ((SyncCut.phaseName : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn161 : ((SyncCut.phaseName : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn162 : ((SyncCut.phaseName : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn163 : ((SyncCut.phaseName : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn164 : ((SyncCut.phaseName : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn165 : ((SyncCut.phaseName : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn166 : ((SyncCut.phaseName : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn167 : ((SyncCut.phaseName : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn168 : ((SyncCut.phaseName : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn169 : ((SyncCut.phaseName : Name) == `barrier_acq) = Bool.false := by decide
+@[local simp] private theorem sn170 : ((`barrier_acq : Name) == `unused_pid) = Bool.false := by decide
+@[local simp] private theorem sn171 : ((`barrier_acq : Name) == `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn172 : ((`barrier_acq : Name) == `channel_start_offset) = Bool.false := by decide
+@[local simp] private theorem sn173 : ((`barrier_acq : Name) == `channel_end_offset) = Bool.false := by decide
+@[local simp] private theorem sn174 : ((`barrier_acq : Name) == `channel_head_idx) = Bool.false := by decide
+@[local simp] private theorem sn175 : ((`barrier_acq : Name) == `channel_tail_idx) = Bool.false := by decide
+@[local simp] private theorem sn176 : ((`barrier_acq : Name) == `num_ranks) = Bool.false := by decide
+@[local simp] private theorem sn177 : ((`barrier_acq : Name) == SyncCut.threadsName) = Bool.false := by decide
+@[local simp] private theorem sn178 : ((`barrier_acq : Name) == BlocksCut.keyName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn179 : ((`barrier_acq : Name) == BlocksCut.countName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn180 : ((`barrier_acq : Name) == `tx) = Bool.false := by decide
+@[local simp] private theorem sn181 : ((`barrier_acq : Name) == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+@[local simp] private theorem sn182 : ((`barrier_acq : Name) == SyncCut.phaseName) = Bool.false := by decide
+
+
+/-- Patched 209 after `lowerScaleQueries`: thread `tx` binds its own index. -/
+def tidL (tx : Nat) : Statement := .assign (.variable `tx) (.integer tx)
+
+/-- The start body of thread `tx`: `genBodyP` with patched 209 lowered. -/
+def genBodyLP (N tx : Nat) : List Statement :=
+  numRanksFact N :: SyncCut.declareThreads 128 :: (BlocksCut.declare `barrier_signal 0 (128 * N) ++
+    tidL tx :: Cursor.rendezvousCall Bool.false `barrier_signal :: k24PTail)
+
+/-- The hoisted allocation leaves the launch arguments valid. -/
+theorem genArgsP_valid {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx : tx < 128) :
+    (genArgsP C N r tx).valid = Bool.true :=
+  genArgs_valid hr hN htx
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+/-- **The patched start.** Every thread starts on the launch frame of its rank and the body with
+patched 209 lowered to `tx = <its index>`. -/
+theorem genK24P_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx : tx < 128)
+    (hσ : σ₀.numRanks = N) :
+    (genK24PLaunch plan env σ₀ C N).start (genAgent r tx) =
+      some (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) := by
+  have ha := (genArgsP_agent C N r tx).symm
+  rw [genK24PLaunch, Nested.threadLaunchAt_start (genK24P_uniform N)]
+  simp only [Scale.threadLaunchAt, threadLaunch, genThreadsP, genAgent, hr, htx, and_self,
+    if_true, Option.map_some, Option.some.injEq]
+  split
+  swap
+  · rename_i h; exact absurd ha h
+  have hv := genArgsP_valid (C := C) hr hN htx
+  have h32 : tx < int32Limit := by unfold int32Limit; omega
+  simp only [ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
+  simp only [Bool.not_true, Bool.false_eq_true, if_false, genArgsP, genArgs, hσ, bne_self_eq_false]
+  simp [genBodyP, genBodyLP, k24PCode, k24PTail, tid, tidL, acq, if219, ld220, sync221, numRanksFact,
+    SyncCut.declareThreads, k24Clears, clearCall, Cursor.rendezvousCall, BlocksCut.declare,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
+    lowerScaleQueriesIndices, evalQueryNat, isScaleScalarQuery,
+    checkedNat, h32, bind, Except.bind, pure, Except.pure, frame0, htx]
+
+/-- The frame after the launch facts and patched 209. -/
+def frame1P (C N r tx : Nat) (σ : DistState) : Expr.Frame :=
+  {frame0 C N r σ with
+    names := (`tx, .integer (tx : Int)) ::
+      (BlocksCut.countName `barrier_signal, .integer ((128 * N : Nat) : Int)) ::
+      (BlocksCut.keyName `barrier_signal, .integer ((0 : Nat) : Int)) ::
+      (SyncCut.threadsName, .integer ((128 : Nat) : Int)) ::
+      (`num_ranks, .integer (N : Int)) :: (frame0 C N r σ).names}
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- The local prefix of the start cursor runs as five scalar bindings. -/
+theorem genK24P_declare_after (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (htx : tx < 128)
+    (hcount : 128 * N < 2 ^ 31) (σ σ' : DistState) :
+    (Cursor.start (frame0 C N r σ') (genBodyLP N tx) []).after (genArgsP C N r tx).worker σ
+        (genLibP plan C N r tx) = .ok (frame1P C N r tx σ) := by
+  have hl : (Cursor.start (frame0 C N r σ') (genBodyLP N tx) []).localPrefix =
+      .ok (numRanksFact N :: SyncCut.declareThreads 128 ::
+        (BlocksCut.declare `barrier_signal 0 (128 * N) ++ [tidL tx])) := rfl
+  have hc' : 128 * N < 2147483648 := by omega
+  have hN' : N < 2147483648 := by omega
+  have ht' : tx < 2147483648 := by omega
+  simp only [Cursor.after, Cursor.effect, hl]
+  simp +decide [Cursor.start, LocalWord.writeback, BlocksCut.declare,
+    numRanksFact, SyncCut.declareThreads, tidL, Exec.stmtsFx, Exec.stmtFx, Exec.stepFx, Fx.seq,
+    Fx.ok, Expr.step, Expr.eval, assign, Cursor.frame, frame0, frame1P, tensors, bind, Except.bind,
+    pure, Except.pure, List.lookup, hc', hN', ht']
+
+/-- **`DD:201` from the patched start.** After the launch facts and patched 209, every thread
+issues the plain arrival on the rendezvous counter of key `0` and the plain return at `128 * N`
+arrivals (no hand counterpart: the hand model stutters here), and continues at the four clears and
+`DD:208` with every cursor premise of `genK24P_dd208_tail` (`j = 0`). -/
+theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N) (htx : tx < 128)
+    (hcount : 128 * N < 2 ^ 31) (σ σ' : DistState) :
+    ∃ k1, (progP plan C N r tx).next (.ok (Cursor.start (frame0 C N r σ') (genBodyLP N tx) [])) σ =
+      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
+    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+        .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (128 * N) .plain, .noValue⟩
+          [] k2 ∧
+      ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = k24PTail ∧ p2.signals = [] ∧ p2.pending = none ∧
+        p2.terminal = none ∧
+        p2.names.lookup `barrier_signal = some (.region (barrierView N r)) ∧
+        BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0 ∧
+        BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N) ∧
+        BlocksCut.phaseOf p2.names `barrier_signal = .ok 2 ∧
+        p2.names.lookup `tx = some (.integer tx) ∧ p2.names.lookup `num_ranks = some (.integer N) ∧
+        SyncCut.threadsOf p2.names = .ok 128 ∧ SyncCut.phaseOf p2.names = .ok (2 * 0) := by
+  have hN0 : 0 < N := by omega
+  have hag := genWorkerP_agent C N r tx
+  have hf1 := genK24P_declare_after plan C r tx htx hcount σ σ'
+  have h128 : ((128 : Int) * N).toNat = 128 * N := by omega
+  obtain ⟨k1, h1, hk⟩ := rendezvous_round_names (m := 0) (release := Bool.false)
+    (ds := if tx < N then [tx] else []) (ctx := (genArgsP C N r tx).worker)
+    (layout := (genArgsP C N r tx).signalRegion)
+    (p := Cursor.start (frame0 C N r σ') (genBodyLP N tx) [])
+    (f := frame1P C N r tx σ) (ss := k24PTail) (view := barrierView N r) (extent := N)
+    (stride := 1) (key := 0) (count := 128 * N) rfl rfl
+    (by simp +decide [frame1P, frame0, tensors, List.lookup]) rfl rfl rfl
+    (by rw [hag]; rfl) (by rw [hag]; exact hr)
+    (by simp +decide [BlocksCut.natOf, frame1P, List.lookup])
+    (by simp +decide [BlocksCut.countOf, BlocksCut.natOf, frame1P, hN0, h128,
+      List.lookup, bind, Except.bind, pure, Except.pure])
+    (by simp +decide [BlocksCut.phaseOf, frame1P, frame0, tensors,
+      List.lookup])
+    (by rw [hag]; rfl)
+  have hcode : Macro.anyNestedList (Cursor.site [])
+      (Cursor.start (frame0 C N r σ') (genBodyLP N tx) []).code = Bool.false := rfl
+  refine ⟨k1, ?_, fun vs => ?_⟩
+  · unfold progP
+    rw [nested_next_eq_lib _ _ _ hcode]
+    simp only [Cursor.program, hf1, bind, Except.bind, h1, hag]
+    simp [Except.toOption, BlocksCut.arrivalMode]
+  obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk vs
+  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  obtain ⟨k2, hk2, hw⟩ := h2 σ1
+  have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
+  refine ⟨k2, ?_, fun ws => ?_⟩
+  · unfold progP
+    rw [nested_next_eq_lib _ _ _ hn1]
+    simp only [Cursor.program, after_lib_of_code_nil hc1, ha1, bind, Except.bind, hk2, hag]
+    simp [Except.toOption]
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hn⟩ := hw ws
+  refine ⟨p2, hp2, ht, hsig, hpend, hterm, ?_⟩
+  rw [hn]
+  simp +decide [frame1P, frame0, tensors, List.lookup, BlocksCut.natOf,
+    BlocksCut.countOf, BlocksCut.phaseOf, SyncCut.threadsOf, SyncCut.phaseOf, hN0, h128, bind,
+    Except.bind, pure, Except.pure]
+
+/-- **The thread from the launch start to its finish.** On `genK24PLaunch`, thread `tx < 128` of
+rank `r < N` starts at the lowered body, issues `DD:201` (arrival, return), and from the return
+cursor, once the four clears have run, runs `Dd208Tail` at block-barrier phase `0`: `DD:208`,
+patched 219–221, and the finish. Only the clears' run (`after = .ok f`, the DL-130 fill premise)
+stays a premise. -/
+theorem genK24P_thread_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx : tx < 128) (hσ : σ₀.numRanks = N)
+    (hcount : 128 * N < 2 ^ 31) :
+    (genK24PLaunch plan env σ₀ C N).start (genAgent r tx) =
+        some (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) ∧
+    (genK24PLaunch plan env σ₀ C N).program (genAgent r tx) = progP plan C N r tx ∧
+    ∀ σ, ∃ k1, (progP plan C N r tx).next (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) σ =
+      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
+    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =
+        .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (128 * N) .plain, .noValue⟩
+          [] k2 ∧
+      ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ ∀ σ2 f,
+        p2.after (genArgsP C N r tx).worker σ2 (genLibP plan C N r tx) = .ok f →
+        Dd208Tail plan C N r tx 0 p2 σ2 := by
+  refine ⟨genK24P_start plan env hr hN htx hσ, genK24P_program plan env σ₀ hr htx, fun σ => ?_⟩
+  obtain ⟨k1, e1, h1⟩ := genK24P_dd201 plan C r tx hr htx hcount σ σ₀
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p1, hp1, h2⟩ := h1 vs
+  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h3⟩ := h2 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4⟩ := h3 ws
+  exact ⟨p2, hp2, fun σ2 f hf =>
+    genK24P_dd208_tail plan C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf⟩
 
 /-! ## The acquire leg that stands for the hand model's acquire exit -/
 
@@ -814,6 +1253,115 @@ theorem genK24_dd208_threshold {N : Nat} (g : Fin N → Fin 128 → Nat) (h : Fi
     2 * (128 * N) ≤ ∑ r, ∑ t, g r t ↔ 1 * N ≤ ∑ r, h r :=
   arrivals_threshold_map (k := 1) (by decide) g h hg hh hrel
 
+/-! ## The extra cells are read by no event; the frame obstacle -/
+
+/-- Event `e` reads cell `p` (an access whose kind reads, `Event.accesses`). -/
+def ReadsCell (e : Event) (p : Addr) : Prop :=
+  ∃ kind mode, (kind, p, mode) ∈ e.accesses ∧ kind.reads = Bool.true
+
+/-- The extra cells of `genK24P_extra_cell`: cell `[c, s]` with `1 ≤ c` of a control tensor, which
+the generated clears zero and the hand model does not have. -/
+def ExtraCell (C N : Nat) (p : Addr) : Prop :=
+  ∃ r slot c s, 1 ≤ c ∧ c < C ∧ s < N ∧ p = (ctrlView C N r (slotRegion slot)).addrAt [c, s]
+
+theorem extraCell_eq {C N : Nat} {p : Addr} (hp : ExtraCell C N p) :
+    ∃ r slot, p.space = .global r ∧ p.region = ⟨slotRegion slot⟩ ∧ N ≤ p.offset := by
+  obtain ⟨r, slot, c, s, hc, -, -, rfl⟩ := hp
+  rw [genK24P_ctrl_addrAt]
+  exact ⟨r, slot, rfl, rfl, by simp only; nlinarith⟩
+
+/-- **The hand side.** No event of the hand K24 launch, at any program state of any agent and
+in any state, reads an extra cell: the hand stores (`zeroCtrl`) do not read, the barrier is a
+rendezvous counter, and the peer probe (absent from `repairedK24Launch`'s reachable states)
+reads `startOff`, at an offset below `N`. -/
+theorem hand_reads_no_extra {C N : Nat} (a : Agent) (pc : K24PC) (σ : DistState) {h : Emission}
+    {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → K24PC}
+    (hnx : ((repairedK24Launch N repairedNotifyVariant).program a).next pc σ = .emitGroup h t k)
+    {p : Addr} (hp : ExtraCell C N p) : ∀ e ∈ h :: t, ¬ ReadsCell e.event p := by
+  obtain ⟨-, -, -, -, hoff⟩ := extraCell_eq hp
+  simp only [k24Launch] at hnx
+  cases hr : notifyRank? N a with
+  | none => simp [hr] at hnx
+  | some r =>
+    simp only [hr] at hnx
+    cases pc with
+    | done => simp [k24Next] at hnx
+    | zeroCtrl s slot =>
+      simp only [k24Next] at hnx; cases hnx
+      simp only [ReadsCell, Event.accesses, List.mem_cons, List.not_mem_nil,
+        or_false, forall_eq]
+      rintro ⟨kind, mode, hm, hrd⟩
+      simp only [Prod.mk.injEq] at hm
+      obtain ⟨rfl, -, -⟩ := hm
+      exact absurd hrd (by decide)
+    | barrierArrive =>
+      simp only [k24Next] at hnx; cases hnx
+      simp [ReadsCell, Event.accesses, Bump.accesses, notifyBarrierCounter]
+    | barrierWait =>
+      simp only [k24Next] at hnx; cases hnx
+      simp [ReadsCell, Event.accesses, notifyBarrierCounter]
+    | peerProbe =>
+      simp only [k24Next] at hnx; cases hnx
+      intro e he ⟨kind, mode, hm, _⟩
+      simp only [List.mem_singleton] at he
+      subst he
+      simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+      obtain ⟨-, rfl, -⟩ := hm
+      have := r.isLt
+      simp [startOff] at hoff
+      omega
+
+/-- The events `genK24P_thread_run` lists for one generated thread: the rendezvous arrivals and
+returns of `DD:201` and `DD:208`, the DL-140 word releases, the patched-220 load and the
+patched-221 halves. -/
+def GenK24PEvent (N : Nat) (e : Event) : Prop :=
+  (∃ m, e = .bump ⟨BlocksCut.counter 0, .add, 1, m⟩) ∨
+  (∃ n, e = .wait (BlocksCut.counter 0) .ge n .plain) ∨
+  (∃ r d, e = BlocksCut.wordRelease (barrierView N r).base 1 r d) ∨
+  (∃ r tx, e = .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire)) ∨
+  (∃ c k, e = SyncCut.half c 128 k)
+
+/-- **The generated side.** None of the generated thread's events reads (or touches) an extra
+cell: they act on the rendezvous counter, on `barrier_signal` words and on the block-barrier
+phase object. The clears that zero the extra cells are segment code, not events. -/
+theorem gen_reads_no_extra {C N : Nat} {e : Event} (he : GenK24PEvent N e) {p : Addr}
+    (hp : ExtraCell C N p) : ¬ ReadsCell e p := by
+  obtain ⟨-, slot, -, hreg, -⟩ := extraCell_eq hp
+  rintro ⟨kind, mode, hm, -⟩
+  rcases he with ⟨m, rfl⟩ | ⟨n, rfl⟩ | ⟨r, d, rfl⟩ | ⟨r, tx, rfl⟩ | ⟨c, k, rfl⟩
+  · simp [Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+  · simp [Event.accesses, BlocksCut.counter] at hm
+  · simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    fin_cases slot <;> simp [slotRegion, BlocksCut.wordOn, barrierView] at hreg
+  · simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    fin_cases slot <;> simp [slotRegion] at hreg
+  · unfold SyncCut.half at hm
+    split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+
+/-- **The obstacle to the frame modulo the extra cells.** At `DD:208` thread `t` of rank `r`
+releases (DL-140) the word `barrier_signal[r]` of rank `t` with an adding bump, which writes that
+memory cell (the bump of a word counter stores `old + 1`, `Dist.Exec`). The cell is neither a hand
+control word nor an extra cell, so `repairedK24_frame`, which keeps every cell outside
+`IsChannelCtrlAddr` unchanged, does not transfer modulo the extra cells, at any `C` (also
+`C = 1`). Patched 220's write-back also writes `barrier_acq[0]` (`wb_run`), a thread-local
+cell of the same kind. -/
+theorem genK24P_word_outside_frame (C N r t : Nat) :
+    (∃ kind mode, (kind, (⟨.global t, ⟨"barrier_signal"⟩, r⟩ : Addr), mode) ∈
+        (BlocksCut.wordRelease (barrierView N r).base 1 r t).accesses ∧ kind.writes = Bool.true) ∧
+      ¬ IsChannelCtrlAddr N ⟨.global t, ⟨"barrier_signal"⟩, r⟩ ∧
+      ¬ ExtraCell C N ⟨.global t, ⟨"barrier_signal"⟩, r⟩ := by
+  refine ⟨?_, ?_, ?_⟩
+  · simp [BlocksCut.wordRelease, Event.accesses, Bump.accesses, BlocksCut.wordOn, barrierView]
+    decide
+  · rintro ⟨s, d, sl, h⟩
+    fin_cases sl <;> simp [ctrlAddr, startOff, endOff, headAddr, tailAddr] at h
+  · intro hp
+    obtain ⟨-, slot, -, hreg, -⟩ := extraCell_eq hp
+    fin_cases slot <;> simp [slotRegion] at hreg
+
 /-! ## The quoted (unpatched) launch: a candidate only -/
 
 /-- CANDIDATE, NOT PROVED (#2597 decision 8025226893, item 3). On the unpatched quoted reference
@@ -879,5 +1427,27 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms genK24P_ctrl_addr
 #print axioms genK24P_hand_store_owner
 #print axioms genK24P_extra_cell
+#axiomsClean sync_rest
+#axiomsClean genK24P_ld_finish
+#axiomsClean genArgsP_valid
+#axiomsClean genK24P_start
+#axiomsClean genK24P_declare_after
+#axiomsClean genK24P_dd201
+#axiomsClean genK24P_thread_run
+#print axioms sync_rest
+#print axioms genK24P_ld_finish
+#print axioms genArgsP_valid
+#print axioms genK24P_start
+#print axioms genK24P_declare_after
+#print axioms genK24P_dd201
+#print axioms genK24P_thread_run
+#axiomsClean extraCell_eq
+#axiomsClean hand_reads_no_extra
+#axiomsClean gen_reads_no_extra
+#axiomsClean genK24P_word_outside_frame
+#print axioms extraCell_eq
+#print axioms hand_reads_no_extra
+#print axioms gen_reads_no_extra
+#print axioms genK24P_word_outside_frame
 
 end VeriTile.Bench.DeepEP.GeneratedK24Patched
