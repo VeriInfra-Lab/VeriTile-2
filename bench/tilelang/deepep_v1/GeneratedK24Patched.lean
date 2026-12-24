@@ -113,8 +113,10 @@ def genArgsP (C N r tx : Nat) : ScaleArgs := {genArgs C N r tx with allocs := k2
 theorem genArgsP_agent (C N r tx : Nat) : (genArgsP C N r tx).threadAgent = genAgent r tx :=
   genArgs_agent C N r tx
 
+/-- The participating threads: 128 per rank `r < N`, each under its own warp index `tx / 32`
+(any other warp index would start a blocked thread that never finishes). -/
 def genThreadsP (C N : Nat) : Agent → Option ScaleArgs
-  | .thread ⟨r, [0]⟩ _ tx => if r < N ∧ tx < 128 then some (genArgsP C N r tx) else none
+  | .thread ⟨r, [0]⟩ w tx => if r < N ∧ tx < 128 ∧ w = tx / 32 then some (genArgsP C N r tx) else none
   | _ => none
 
 /-- UNSIGNED (#2597). The generated patched K24 launch: F15's nested-site program with the F10b
@@ -950,7 +952,7 @@ theorem genK24P_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : Di
   have ha := (genArgsP_agent C N r tx).symm
   rw [genK24PLaunch, Nested.threadLaunchAt_start (genK24P_uniform N)]
   simp only [Scale.threadLaunchAt, threadLaunch, genThreadsP, genAgent, hr, htx, and_self,
-    if_true, Option.map_some, Option.some.injEq]
+    true_and, if_true, Option.map_some, Option.some.injEq]
   split
   swap
   · rename_i h; exact absurd ha h
@@ -1009,7 +1011,10 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
         BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N) ∧
         BlocksCut.phaseOf p2.names `barrier_signal = .ok 2 ∧
         p2.names.lookup `tx = some (.integer tx) ∧ p2.names.lookup `num_ranks = some (.integer N) ∧
-        SyncCut.threadsOf p2.names = .ok 128 ∧ SyncCut.phaseOf p2.names = .ok (2 * 0) := by
+        SyncCut.threadsOf p2.names = .ok 128 ∧ SyncCut.phaseOf p2.names = .ok (2 * 0) ∧
+        ∀ region ∈ ["channel_start_offset", "channel_end_offset", "channel_head_idx",
+          "channel_tail_idx"],
+          p2.names.lookup (Name.mkSimple region) = some (.region (ctrlView C N r region)) := by
   have hN0 : 0 < N := by omega
   have hag := genWorkerP_agent C N r tx
   have hf1 := genK24P_declare_after plan C r tx htx hcount σ σ'
@@ -1077,7 +1082,7 @@ theorem genK24P_thread_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
   refine ⟨p1, hp1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
-  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4⟩ := h3 ws
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, -⟩ := h3 ws
   exact ⟨p2, hp2, fun σ2 f hf =>
     genK24P_dd208_tail plan C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf⟩
 
