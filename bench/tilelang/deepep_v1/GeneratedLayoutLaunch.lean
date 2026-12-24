@@ -4,6 +4,7 @@ import VeriTile.TileLang.Scale.ThreadLaunchAt
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Ops.FillPartition
 
 /-! # K22: the generated launch of `get_dispatch_layout_main` on the #2804 stack (#2597)
@@ -19,17 +20,25 @@ needs (`SyncCut.declareThreads 256`, the source constant `threads = 256`), then 
 insertion: `genCode cfg`, the structural form of the lowering, which a `#guard` checks equal to
 the `Program.threadBody` code in all four configurations (evaluation, not proof: the lowering's
 `lower` and `firstStores` are well-founded, and the kernel does not reduce them). `genLaunch`
-runs it through F15's
-`Nested.threadLaunchAt` with the stated clear partition `k22Plan` (threads `[0, 256)`, width 4,
-DL-130).
+(round 6, decision 8040724698 on #2597) runs it through F20's `Nested.threadLaunchAtCells`, F15's
+`Nested.threadLaunchAt` with the cell-aware DL-120 check (DL-165) on the lowering's records, with
+the stated clear partition `k22Plan` (threads `[0, 256)`, width 4, DL-130).
+
+**Scope (owner list 80 item 4).** Every result under `RankClearBarrier` is about **the
+barrier-inserted version** of K22: the quoted program with the two DL-85 barriers and a CTA
+barrier between the rank clear `DL:120` and the increment `DL:143`. The generated CUDA of one
+geometry has that barrier (evidence note 8041011070, cited at `RankClearBarrier`); the other
+geometries wait on GPU batch #2885.
 
 **Proved (symbolic in the worker, the checker, the frame and the continuation):**
 - `genLaunch_program`: each thread runs the nested-site program with the per-thread library;
-- **round 5, the new blocking site:** `genBody_uniform_refused`, `genLaunch_refused`: the lowered
-  body fails the DL-120 uniformity check whenever a barrier is inserted, because the guards
-  `DL:95`/`DL:118` read scalar cells (`n[0]`), and the launch starts every participant at that
-  error; `genBody_uniform_quoted` (no insertion, no site) passes, and so does the unlowered body
-  in every configuration (`genBody_uniform_unlowered`), so the refusal comes from the lowering;
+- **round 6, the launch starts:** `genBody_uniformCells`, `genBodyC_uniformCells`: the lowered
+  body passes F20's cell-aware DL-120 check on `k22Cells` in every configuration, with or without
+  the clear barrier; `genLaunch_start`, `genLaunchC_start`: under `LoweredCells cfg` (the
+  lowering's scalar cells are `k22Cells`, checked by `#guard`) every participating thread starts
+  at its `ScaleArgs.initialCursor`; `genLaunchC_program`; these replace round 5's
+  `genBody_uniform_refused` and `genLaunch_refused` (and the then-supporting
+  `genBody_uniform_unlowered`, `genBody_uniform_quoted`), the stop of round 5;
 - `genBody_sites`, `genBody_noLoopSite`: the only communication sites of the body are the
   inserted barriers, one per enabled anchor, and none sits in a loop or a role;
 - `genK22_dl95_splice`, `genK22_dl118_splice` (with `dl95_arm`, `dl118_arm`): at `DL:95` and
@@ -46,7 +55,7 @@ DL-130).
   `DL:143` precede the DL-85 barrier with no site between them, so that barrier orders neither
   against the other thread's (blocker (2)); hence the named premise `RankClearBarrier`;
 - `genBodyC_rankArm`, `genK22C_rank_barrier_events`: under that premise the clear barrier
-  separates the two, the lowered body fails the uniformity check (as `genBody` does), and the
+  separates the two, the lowered body passes the cell-aware uniformity check, and the
   DL-85 rank barrier becomes the second barrier of a rank-CTA thread, with return threshold
   `2 * 256` (the
   counter offset of plan §4 row 6);
@@ -88,8 +97,12 @@ barrier, and relaxation 3 requires the hand store to store 0. The named sets and
 `k22φ_tok_inj`). `genK22_rankClear_cover` is the K22 instance of clear coverage with its zero.
 `occSim_segment_access` is the one-way replacement for D4's `occSim_access_nonInput`.
 
-**Not covered:** the `OccSim`/`CurSim` preservation of any segment (blocked: the launch refuses
-every participant, `genLaunch_refused`); the frame
+**Round 6 (§1, §8).** The launch moved to `Nested.threadLaunchAtCells`; sections 2–12 were
+rechecked against it: their statements are about `genBody`/`genBodyC` and the walk, which the move
+does not change (`genLaunch_program`, `genLaunchC_program`: the same program), except
+`genBodyC_rankArm`, whose uniformity conjunct is now the passing cell-aware check.
+
+**Not covered:** the `OccSim`/`CurSim` preservation of any segment; the frame
 at the segment start; `sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the
 candidate; `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the
 `footprints` field, at thread-scoped cursors (DL-135 (1)). -/
@@ -181,12 +194,31 @@ threads `[0, 256)` of the CTA and vector width 4. The body has no other shared o
 clear or copy; the local clear `DL:129` stays whole. -/
 def k22Plan : Ops.FillPlan := fun _ => (0, 256, 4)
 
-/-- UNSIGNED. The generated K22 launch: F15's `Nested.threadLaunchAt`, the nested-site walk of
-F7a with the per-thread library of F10b, on `genBody cfg`, with no signal words (`DL:78–154`
-declares none). -/
+/-- The scalar cells of the lowering's records (`Nested.Cells.scalarCells`, the `T.alloc_var`
+records in record order; `expert_idx` and `sum` are declared twice and have two records each). -/
+def k22Cells : List Name :=
+  [`expert_begin_idx, `expert_end_idx, `expert_idx, `sum, `sm_begin, `rank_begin_idx, `rank_end_idx,
+    `expert_begin, `expert_end, `expert_idx, `rank_idx, `sum]
+
+/-- UNSIGNED. The scalar cells of the lowering's records are `k22Cells`. An evaluation fact,
+checked by the `#guard` below in all four configurations; it is a premise, not a theorem, for the
+reason `genCode` is checked by `#guard`: `Program.threadBody` uses well-founded recursion, which
+the kernel does not reduce. -/
+def LoweredCells (cfg : K22BarrierCfg) : Prop :=
+  Nested.Cells.scalarCells (genLowered cfg).allocs = k22Cells
+
+#guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
+    { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
+  Nested.Cells.scalarCells (genLowered cfg).allocs == k22Cells
+
+/-- UNSIGNED. The generated K22 launch (round 6, decision 8040724698 on #2597): F20's
+`Nested.threadLaunchAtCells`, which is F15's `Nested.threadLaunchAt` (the nested-site walk of F7a
+with the per-thread library of F10b) with the cell-aware DL-120 check (DL-165), on `genBody cfg`
+with the lowering's records `(genLowered cfg).allocs` and no signal words (`DL:78–154` declares
+none). -/
 noncomputable def genLaunch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) : Dist.Launch (Except String Cursor) :=
-  Nested.threadLaunchAt k22Plan env σ threads (genBody cfg) []
+  Nested.threadLaunchAtCells k22Plan env σ threads (genLowered cfg).allocs (genBody cfg) []
 
 /-- Each participating thread runs the nested-site program with the per-thread library. -/
 theorem genLaunch_program {env : Dist.Launch Unit} {σ : DistState}
@@ -194,60 +226,37 @@ theorem genLaunch_program {env : Dist.Launch Unit} {σ : DistState}
     (h : threads a.threadAgent = some a) :
     (genLaunch env σ threads cfg).program a.threadAgent =
       Nested.program a.worker a.signalRegion
-        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) :=
-  Nested.threadLaunchAt_program h
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) := by
+  rw [genLaunch, Nested.threadLaunchAtCells_program]
+  exact Nested.threadLaunchAt_program h
 
 theorem ok_of_toBool {b : Except String Unit} (h : b.toBool = Bool.true) : b = .ok () := by
   cases b with
   | ok u => cases u; rfl
   | error e => exact absurd h (by simp [Except.toBool])
 
-/-- The DL-120 refusal of `Nested.uniformCheck`. -/
-def uniformRefusal : String := "communication site under a thread-divergent branch"
-
-theorem error_of_match {b : Except String Unit} {e : String}
-    (h : (match b with | .error e' => e' == e | .ok _ => Bool.false) = Bool.true) : b = .error e := by
-  cases b with
-  | ok u => exact absurd h (by simp)
-  | error e' => simp only [beq_iff_eq] at h; rw [h]
-
-/-- **Round 5, new blocking site.** The lowered body fails F7a's uniformity check (DL-120) in every
-configuration with a barrier. The guards `DL:95` and `DL:118` now read the scalar cells
-`expert_begin_idx[0]`, `expert_end_idx[0]`, `rank_begin_idx[0]` and `rank_end_idx[0]`, and
-`uniformCheck` takes every memory read as thread-divergent, so the inserted barriers under them
-are divergent sites. (Restates the round-2 `genBody_uniform`, which held on the unlowered body.) -/
-theorem genBody_uniform_refused (cfg : K22BarrierCfg)
-    (h : (cfg.expertBarrier || cfg.rankBarrier) = Bool.true) :
-    Nested.uniformCheck (genBody cfg) = .error uniformRefusal := by
-  apply error_of_match
-  obtain ⟨e, r⟩ := cfg
-  cases e <;> cases r
-  · exact absurd h Bool.false_ne_true
-  all_goals decide +kernel
-
-/-- **The refusal comes from the lowering alone.** The same statements before the scalar
-lowering (the round-2 `genBody`) pass the check in every configuration: there the guards name
-the scalars, which `uniformCheck` follows through their uniform assignments. -/
-theorem genBody_uniform_unlowered (cfg : K22BarrierCfg) :
-    Nested.uniformCheck (SyncCut.declareThreads 256 :: kernelStmts (insertedBody cfg)) = .ok () := by
+/-- **Round 6, the DL-120 check passes (F20).** In every configuration the lowered body passes the
+cell-aware check on `k22Cells`: the guards `DL:95` and `DL:118` read the cells
+`expert_begin_idx[0]`, `expert_end_idx[0]`, `rank_begin_idx[0]` and `rank_end_idx[0]`, whose
+stores (`DL:90–93`, `DL:111–116`) are CTA-uniform, so the inserted barriers under them are uniform
+sites. (Replaces round 5's `genBody_uniform_refused`; F15's `Nested.uniformCheck` still refuses
+the body with a barrier, which is why the launch moved.) -/
+theorem genBody_uniformCells (cfg : K22BarrierCfg) :
+    Nested.Cells.uniformCheck k22Cells (genBody cfg) = .ok () := by
   apply ok_of_toBool
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;> decide +kernel
 
-/-- The quoted body (no insertion) has no site, so it passes. -/
-theorem genBody_uniform_quoted :
-    Nested.uniformCheck (genBody { expertBarrier := Bool.false, rankBarrier := Bool.false }) =
-      .ok () :=
-  ok_of_toBool (by decide +kernel)
-
-/-- **The generated launch refuses every participant** (restates the round-2 `genLaunch_start`):
-with a barrier enabled, each participating thread starts at the DL-120 error, so no thread runs
-a segment. -/
-theorem genLaunch_refused (env : Dist.Launch Unit) (σ : DistState)
-    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg)
-    (h : (cfg.expertBarrier || cfg.rankBarrier) = Bool.true) (actor : Agent) :
-    (genLaunch env σ threads cfg).start actor = (threads actor).map fun _ => .error uniformRefusal :=
-  Nested.threadLaunchAt_refused (genBody_uniform_refused cfg h) actor
+/-- **The generated launch starts every participant** (replaces round 5's `genLaunch_refused`):
+under `LoweredCells cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
+`genBody cfg`, in every configuration. -/
+theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (hc : LoweredCells cfg)
+    {a : ScaleArgs} (h : threads a.threadAgent = some a) :
+    (genLaunch env σ threads cfg).start a.threadAgent =
+      some (a.initialCursor σ (genBody cfg) [] none) := by
+  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc]; exact genBody_uniformCells cfg)]
+  exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
 
@@ -466,12 +475,29 @@ The cross-row share (`genK22_rankClear_crossRow`) and the position of the DL-85 
 (`genK22_rankClear_beforeBarrier`) leave only the barrier disjunct of the hand model's
 `DL85ClearOrdering` for the rank buffer. It is a named premise, as the DL-85 insertion is: a CTA
 barrier directly after `DL:120`, inserted when `clearCfg.rankClearBarrier`. Nothing here proves
-that TileLang inserts it (DL-85; the generated CUDA of one geometry, `gpu-results` `3c42cd52`,
-has a `__syncthreads()` after each clear). The expert buffer needs no premise: its share is the
-thread's own row (`genK22_expertClear_ownRow`). -/
+that TileLang inserts it (DL-85). The expert buffer needs no premise: its share is the thread's
+own row (`genK22_expertClear_ownRow`).
 
-/-- UNSIGNED named premise (tier B, an owner question on #2597): TileLang lowering inserts a CTA
-barrier directly after the rank clear `DL:120`. -/
+Owner list 80 item 4: every K22 result under this premise is about **the barrier-inserted
+version** of the kernel, the quoted program with the DL-85 barriers and this clear barrier, not
+about the program as quoted. -/
+
+/-- UNSIGNED named premise (tier B; owner list 80 item 4 keeps it named): TileLang lowering
+inserts a CTA barrier between the rank clear `DL:120` and the increment `DL:143`. Results under it
+are about the barrier-inserted version of K22.
+
+Evidence (evidence note 8041011070 on #2597; not a confirmation): the CUDA that TileScale
+`9ba8a605` generates for K22 at geometry `e8_r2_k2` (`gpu-results` `3c42cd52`,
+`results/deepep-v1-intranode-001/intranode/identity/stderr.log`, lines 69–158; byte-identical as
+the fixture `k22-e8-r2-k2-3c42cd52.cu` of #2885) has a `__syncthreads()` at the top level of the
+`if` block that holds both statements, between the `DL:120` clear and the `DL:143` increment. It
+follows the two scalar stores `expert_begin`, `expert_end` (`DL:122–125`), which write
+thread-local cells only; this premise places it directly after `DL:120`. The other four geometries
+(`e64_r8_k8`, `e256_r16_k8`, `e24_r3_k6`, `e32_r4_k1`) wait on GPU batch
+`deepep-k22-clear-barrier-001` (#2885). In that CUDA the clear is not an own-row clear (a
+candidate observation): thread `tx` zeroes words `1024+4tx…1027+4tx` and `2048+4tx…2051+4tx`,
+while its row is `1024+8tx…1031+8tx` (the width-4 share of `genK22_rankClear_crossRow` and
+`genK22_rankClear_cover`), so ordering the clear before the increment rests on this barrier. -/
 structure RankClearBarrier (clearCfg : Layout.K22ClearCfg) : Prop where
   inserted : clearCfg.rankClearBarrier = Bool.true
 
@@ -493,11 +519,44 @@ def afterClear : Statement → Statement
 def genBodyC (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Statement :=
   if clearCfg.rankClearBarrier then (genBody cfg).map afterClear else genBody cfg
 
-/-- UNSIGNED. The generated launch on `genBodyC`. -/
+/-- UNSIGNED. The generated launch on `genBodyC` (round 6: F20's `Nested.threadLaunchAtCells`,
+with the lowering's records; the clear barrier allocates nothing). -/
 noncomputable def genLaunchC (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     Dist.Launch (Except String Cursor) :=
-  Nested.threadLaunchAt k22Plan env σ threads (genBodyC cfg clearCfg) []
+  Nested.threadLaunchAtCells k22Plan env σ threads (genLowered cfg).allocs (genBodyC cfg clearCfg) []
+
+/-- The body with the clear barrier passes the cell-aware DL-120 check: the clear barrier sits in
+the `DL:118` arm, under the uniform rank guard. -/
+theorem genBodyC_uniformCells (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    Nested.Cells.uniformCheck k22Cells (genBodyC cfg clearCfg) = .ok () := by
+  unfold genBodyC
+  split
+  · apply ok_of_toBool
+    obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_uniformCells cfg
+
+/-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`. -/
+theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (hc : LoweredCells cfg) {a : ScaleArgs} (h : threads a.threadAgent = some a) :
+    (genLaunchC env σ threads cfg clearCfg).start a.threadAgent =
+      some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
+  rw [genLaunchC,
+    Nested.threadLaunchAtCells_start (by rw [hc]; exact genBodyC_uniformCells cfg clearCfg)]
+  exact Scale.threadLaunch_start (env := env) h
+
+/-- Each participating thread of `genLaunchC` runs the nested-site program with the per-thread
+library. -/
+theorem genLaunchC_program {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
+    {a : ScaleArgs} (h : threads a.threadAgent = some a) :
+    (genLaunchC env σ threads cfg clearCfg).program a.threadAgent =
+      Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) := by
+  rw [genLaunchC, Nested.threadLaunchAtCells_program]
+  exact Nested.threadLaunchAt_program h
 
 theorem genBodyC_of_not (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : clearCfg.rankClearBarrier = Bool.false) : genBodyC cfg clearCfg = genBody cfg := by
@@ -507,13 +566,13 @@ theorem genBodyC_of_not (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
 def dl118C (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : Statement :=
   (genBodyC cfg clearCfg)[15]?.getD .breakLoop
 
-/-- With the premise, the lowered body fails the uniformity check (round 5, as `genBody` does)
-and hides no site in a loop, and the `DL:118` arm puts a barrier (index 2) between the clear
+/-- With the premise, the lowered body passes the cell-aware uniformity check (round 6) and hides
+no site in a loop, and the `DL:118` arm puts a barrier (index 2) between the clear
 (index 1) and the increment
 (index 7): the clear share and the increments are in different segments of every thread. -/
 theorem genBodyC_rankArm (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) :
-    Nested.uniformCheck (genBodyC cfg clearCfg) = .error uniformRefusal ∧
+    Nested.Cells.uniformCheck k22Cells (genBodyC cfg clearCfg) = .ok () ∧
       hidesInLoopL [] (genBodyC cfg clearCfg) = Bool.false ∧
       dl118C cfg clearCfg = .branch rankGuard (armOf (dl118C cfg clearCfg)) [] ∧
       (armOf (dl118C cfg clearCfg))[1]? = some dl120Stmt ∧
@@ -524,7 +583,7 @@ theorem genBodyC_rankArm (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
   simp only [genBodyC, dl118C, hc, if_true]
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;>
-    exact ⟨error_of_match (by decide +kernel), by decide +kernel, rfl, rfl, rfl, by decide +kernel,
+    exact ⟨ok_of_toBool (by decide +kernel), by decide +kernel, rfl, rfl, rfl, by decide +kernel,
       by decide +kernel⟩
 
 /-- **The counter offset (plan §4 row 6).** With the clear barrier, the DL-85 rank barrier is a
@@ -648,7 +707,9 @@ def GenK22Post (L : LayoutParams) (rank : Rank) (φ : Addr → Addr)
 `k22_correct` on the generated launch, under `DL85CompilerBarrier cfg` and the named premise
 `RankClearBarrier clearCfg`. `SoundLaunch` is left out: `Nested.threadLaunchAt_footprints`
 gives the `footprints` field only at cursors whose names are scoped to the thread (DL-135 (1)),
-and the other fields are not stated for this launch. -/
+and the other fields are not stated for this launch (`Nested.threadLaunchAtCells_footprints`
+carries the same field over). Under `RankClearBarrier` this is a statement about the
+barrier-inserted version of K22 (owner list 80 item 4). -/
 def GenK22Correct (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (φ : Addr → Addr)
