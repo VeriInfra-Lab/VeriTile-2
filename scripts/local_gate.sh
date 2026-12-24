@@ -274,6 +274,7 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-003 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k15-barrier-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k16-barrier-once-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-k22-clear-barrier-001/harness.py --check")
