@@ -12,7 +12,7 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 30])
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 34])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
@@ -39,11 +39,16 @@ class CoverageTests(unittest.TestCase):
         rows = {line.split('|')[1].strip(): line for line in document.splitlines()
                 if line.startswith('| K')}
         marker = 'out — no counterpart at 71e71457 / 9ba8a605'
-        self.assertEqual({n for n, row in rows.items() if marker in row},
-                         {'K12', 'K14', 'K15', 'K16'})
+        # Owner list 79 item 3c: all seven #2683 exclusions now hold project-written sources.
+        self.assertEqual(coverage.TILESCALE_NO_COUNTERPART, set())
+        self.assertEqual({n for n, row in rows.items() if marker in row}, set())
+        for name in ('K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'):
+            cell = rows[name].split('|')[5]
+            self.assertTrue(cell.strip().startswith('[project]('), name)
+            self.assertIn('project-written (项目自写)', cell)
+        k12_tilescale = rows['K12'].split('|')[5]
         k13_tilescale = rows['K13'].split('|')[5]
-        for old, new in [(' ' + marker + ' |', ' out |'),
-                         (' ' + marker + ' |', ' ' + marker.replace('71e71457', 'other') + ' |'),
+        for old, new in [(k12_tilescale, f' {marker} '), (k12_tilescale, ' out '),
                          (k13_tilescale, f' {marker} ')]:
             with self.subTest(new=new), self.assertRaises(ValueError):
                 coverage.check(coverage.ROOT, document.replace(old, new, 1))

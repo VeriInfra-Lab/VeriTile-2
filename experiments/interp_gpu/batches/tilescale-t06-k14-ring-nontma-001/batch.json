@@ -1,0 +1,252 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t06-k14-ring-nontma-001",
+  "mode": "dist",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 2400,
+  "notes": [
+    "Refs #2587, owner list 79 item 3c: protocol-1 distributed batch for the project-written bench/tilelang/tutorials/T06/k14_ring_reduce_non_tma.py (K14, no counterpart in TileScale 71e71457 / 9ba8a605) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test).",
+    "Exclusive pair: no (no timing measurements, under 16 MiB per GPU).",
+    "No proof covers this source yet; the proof waits for the #2597 approach. The batch is evidence for the source only.",
+    "Inputs, the band expansion (values in [-97, 97], 2-rank sums exact in BF16), the 32768-word 992.0 guard and the launch geometry (16 programs, BLOCK_SIZE 32768) are those of t06-ring-nontma-002; the per-thread loop runs 128 threads per program instead of a 32-warp vector.",
+    "Rule 10.6 cross-front-end comparison: judge.py --triton-bundle compares output of k14_ring_nontma/normal and k14_ring_nontma/boundary bit for bit with output of t06-ring-nontma-002 t06_ring_nontma/normal and t06_ring_nontma/boundary without re-running Triton-distributed.",
+    "Control k14_ring_nontma/negative_single_split runs the UNMODIFIED kernel with launch parameter NUM_SPLITS=1 on the first gathered segment (a launch-parameter change); predicted deterministic expected_mismatch on 5/5 repeats (output equals rank 0 shard only).",
+    "Pre-run predictions: normal -> pass bit for bit (5/5) and agree with t06-ring-nontma-002 normal; boundary -> pass bit for bit with the guard untouched (5/5) and agree with t06-ring-nontma-002 boundary; negative_single_split -> expected_mismatch (5/5; flaky rejected)."
+  ],
+  "tests": [
+    {
+      "id": "k14_ring_nontma/normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k14_ring_nontma",
+        "variant": "control",
+        "M": 576,
+        "N": 2048,
+        "band_rows": 32,
+        "num_splits": 2,
+        "block_size": 32768,
+        "num_programs": 16,
+        "threads": 128,
+        "begin_offset": 0,
+        "guard_elems": 32768,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "2a0a49f28cdf5dbbd6269701d7e467e46ff35d8c5a2f1112b350b96189f2417f",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_band",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32,
+            2048
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6141,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "59c85f4d594aa692483dc4a82cff778cb4b199ba73713693d5f7a4f1a7a0232d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            288,
+            2048
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "guard",
+          "dtype": "bf16",
+          "shape": [
+            32768
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 600
+    },
+    {
+      "id": "k14_ring_nontma/boundary",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k14_ring_nontma",
+        "variant": "control",
+        "M": 526,
+        "N": 2050,
+        "band_rows": 32,
+        "num_splits": 2,
+        "block_size": 32768,
+        "num_programs": 16,
+        "threads": 128,
+        "begin_offset": 0,
+        "guard_elems": 32768,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "2a0a49f28cdf5dbbd6269701d7e467e46ff35d8c5a2f1112b350b96189f2417f",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_band",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32,
+            2050
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 6142,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "43cd93ebba362eb7b8abfd6549e32e1e9d613cc3d5cd4b25ec468349ed0c5bba"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            263,
+            2050
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "guard",
+          "dtype": "bf16",
+          "shape": [
+            32768
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 600
+    },
+    {
+      "id": "k14_ring_nontma/negative_single_split",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k14_ring_nontma",
+        "variant": "single_split",
+        "M": 576,
+        "N": 2048,
+        "band_rows": 32,
+        "num_splits": 1,
+        "block_size": 32768,
+        "num_programs": 16,
+        "threads": 128,
+        "begin_offset": 0,
+        "guard_elems": 32768,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "2a0a49f28cdf5dbbd6269701d7e467e46ff35d8c5a2f1112b350b96189f2417f",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x_band",
+          "dtype": "int8",
+          "shape": [
+            2,
+            32,
+            2048
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 6141,
+            "low": -90,
+            "high": 90
+          },
+          "sha256": "59c85f4d594aa692483dc4a82cff778cb4b199ba73713693d5f7a4f1a7a0232d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            288,
+            2048
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "guard",
+          "dtype": "bf16",
+          "shape": [
+            32768
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 600
+    }
+  ]
+}
