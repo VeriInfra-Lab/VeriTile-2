@@ -1,0 +1,198 @@
+== repeat 0 ==
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 202, in _compile
+    kernel = factory(**params)
+             ^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 510, in compile
+    kernel_result = compile(
+                    ^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 126, in compile
+    return _cached_compile(
+           ^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 156, in _cached_compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 115, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 377, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 137, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 253, in _compile_and_create_adapter
+    artifact = tilelang.lower(
+               ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 325, in lower
+    host_mod, device_mod, params, target, target_host = lower_to_host_device_ir(
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 302, in lower_to_host_device_ir
+    mod = pipeline.lower(mod, target)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/backend/pass_pipeline/pipeline.py", line 23, in lower
+    return self._lower(mod, target)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cuda/pipeline.py", line 143, in CUDAPassPipelineBody
+    mod = tilelang.transform.StorageRewrite()(mod)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/tvm/python/tvm/ir/transform.py", line 171, in __call__
+    return _ffi_transform_api.RunPass(self, mod)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule) const
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tirx::transform::PrimFuncPassNode::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tl::PointerValueTypeRewrite(tvm::tirx::PrimFunc, bool, bool, bool, bool, bool, bool, bool)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::SeqStmtNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  [Previous line repeated 1 more time]
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::EQNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tl::VectorTypeAccessChecker::VisitExpr_(tvm::tirx::BufferLoadNode const*)
+  File "<unknown>", line 0, in tvm::tl::VectorTypeAccessChecker::OnArrayAccess(tvm::runtime::DataType, tvm::tirx::VarNode const*, tvm::ffi::Array<tvm::PrimExpr, void> const&, bool)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/3rdparty/tvm/include/tvm/runtime/data_type.h", line 130, in int tvm::runtime::DataType::lanes() const
+    TVM_FFI_THROW(InternalError)
+    
+tvm.error.InternalError: Can't fetch the lanes of a scalable vector at a compile time.
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 254, in run
+    kernel = _compile(
+             ^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 212, in _compile
+    raise TileScaleCompileError(f'{label} compilation or initialization failed') from exc
+gpurun_entry_harness.TileScaleCompileError: kernel_inter_node_p2p_for_same_local_rank compilation or initialization failed
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 202, in _compile
+    kernel = factory(**params)
+             ^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 619, in __call__
+    kernel = self.compile(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 510, in compile
+    kernel_result = compile(
+                    ^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 126, in compile
+    return _cached_compile(
+           ^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 156, in _cached_compile
+    return cached(
+           ^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/__init__.py", line 115, in cached
+    return cache.cached(
+           ^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cache/kernel_cache.py", line 377, in cached
+    kernel = JITKernel(
+             ^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 137, in __init__
+    adapter = self._compile_and_create_adapter(func, out_idx)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/jit/kernel.py", line 253, in _compile_and_create_adapter
+    artifact = tilelang.lower(
+               ^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 325, in lower
+    host_mod, device_mod, params, target, target_host = lower_to_host_device_ir(
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/engine/lower.py", line 302, in lower_to_host_device_ir
+    mod = pipeline.lower(mod, target)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/backend/pass_pipeline/pipeline.py", line 23, in lower
+    return self._lower(mod, target)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/cuda/pipeline.py", line 143, in CUDAPassPipelineBody
+    mod = tilelang.transform.StorageRewrite()(mod)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/tilelang/3rdparty/tvm/python/tvm/ir/transform.py", line 171, in __call__
+    return _ffi_transform_api.RunPass(self, mod)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "python/tvm_ffi/cython/function.pxi", line 968, in tvm_ffi.core.Function.__call__
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule) const
+  File "<unknown>", line 0, in tvm::transform::Pass::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tirx::transform::PrimFuncPassNode::operator()(tvm::IRModule, tvm::transform::PassContext const&) const
+  File "<unknown>", line 0, in tvm::tl::PointerValueTypeRewrite(tvm::tirx::PrimFunc, bool, bool, bool, bool, bool, bool, bool)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::SeqStmtNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  File "<unknown>", line 0, in tvm::tirx::StmtVisitor::VisitStmt_(tvm::tirx::IfThenElseNode const*)
+  [Previous line repeated 1 more time]
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::EQNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tirx::ExprVisitor::VisitExpr_(tvm::tirx::CallNode const*)
+  File "<unknown>", line 0, in tvm::tl::VectorTypeAccessChecker::VisitExpr_(tvm::tirx::BufferLoadNode const*)
+  File "<unknown>", line 0, in tvm::tl::VectorTypeAccessChecker::OnArrayAccess(tvm::runtime::DataType, tvm::tirx::VarNode const*, tvm::ffi::Array<tvm::PrimExpr, void> const&, bool)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale/3rdparty/tvm/include/tvm/runtime/data_type.h", line 130, in int tvm::runtime::DataType::lanes() const
+    TVM_FFI_THROW(InternalError)
+    
+tvm.error.InternalError: Can't fetch the lanes of a scalable vector at a compile time.
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/dist.py", line 404, in rank_body
+    run.call_entry(test, root, test['entry'], inputs, work / 'run' / f'rank{rank}', rank, ranks)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 254, in run
+    kernel = _compile(
+             ^^^^^^^^^
+  File "<repo>/experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002/harness.py", line 212, in _compile
+    raise TileScaleCompileError(f'{label} compilation or initialization failed') from exc
+gpurun_entry_harness.TileScaleCompileError: kernel_inter_node_p2p_for_same_local_rank compilation or initialization failed
+W1225 01:18:01.670000 3671882 torch/distributed/elastic/multiprocessing/api.py:908] Sending process 3672692 closing signal SIGTERM
+E1225 01:18:01.702000 3671882 torch/distributed/elastic/multiprocessing/api.py:882] failed (exitcode: 3) local_rank: 1 (pid: 3672693) of binary: /data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 940, in <module>
+    main()
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 357, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 936, in main
+    run(args)
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/run.py", line 927, in run
+    elastic_launch(
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 156, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilescale/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 293, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+gpurun FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-25_01:18:01
+  host      : <host>
+  rank      : 1 (local_rank: 1)
+  exitcode  : 3 (pid: 3672693)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================

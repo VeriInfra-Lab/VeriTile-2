@@ -1,0 +1,52 @@
+{
+  "distinct": {
+    "rank0/topology": {
+      "ff1ead8a4e1dfb0fa571e5438a78b7bd92ff7f42bd3214bc2e8659a099c3fff1": 1
+    },
+    "rank1/topology": {
+      "115ffcc51490d36797c55bddab8a6be8fde94cc512bad50aa568dbea29c2780a": 1
+    }
+  },
+  "inputs": {
+    "x": {
+      "expected_sha256": "9ba7c7e76264e6d7b9df49bb875a8379347cf62326f1f6abc60589111d614635",
+      "match": true,
+      "sha256": "9ba7c7e76264e6d7b9df49bb875a8379347cf62326f1f6abc60589111d614635"
+    }
+  },
+  "launcher": "tilescale",
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {
+      "0->1": true,
+      "1->0": true
+    },
+    "devices": [
+      0,
+      1
+    ],
+    "nvlink": {
+      "0->1": 8,
+      "1->0": 8
+    },
+    "nvshmem_transport": null
+  },
+  "ranks": 2,
+  "repeats": 1,
+  "runs": [
+    {
+      "exit_code": 0,
+      "outputs": {
+        "rank0/topology": "ff1ead8a4e1dfb0fa571e5438a78b7bd92ff7f42bd3214bc2e8659a099c3fff1",
+        "rank1/topology": "115ffcc51490d36797c55bddab8a6be8fde94cc512bad50aa568dbea29c2780a"
+      },
+      "rank_status": [
+        "ok",
+        "ok"
+      ],
+      "status": "ok",
+      "wall_time_s": 13.489
+    }
+  ],
+  "status": "ok",
+  "wall_time_s": 13.489
+}
