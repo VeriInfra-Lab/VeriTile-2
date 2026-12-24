@@ -37,7 +37,7 @@ DERIVED = {
     'bwdControl': ('bwdPinned', [OUT_B, FSTR, CAST_B, F32, ORDER], 'Program'),
 }
 # The Lean theorem for each Program and the admission result it states.
-ACCEPTED = {'fwdControl', 'bwdControl'}
+ACCEPTED = {'fwdControl', 'fwdKeepRsqrt', 'bwdControl'}  # T.rsqrt is admitted since #2782
 
 
 def pinned_tree():

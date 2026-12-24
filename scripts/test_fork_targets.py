@@ -464,7 +464,7 @@ class ForkTargetGates(unittest.TestCase):
         self.assertEqual([module for module in direct if module not in audited], [])
 
     def stubs(self, kill=None, jobs='8', replay='0.3', edit=None, overlap=False,
-              impact=None, fail=None, interp_delay='0'):
+              impact=None, fail=None):
         """Return the environment, the trace file and the script of a gate whose every command is a stub that traces it.
         `edit`, a pair of strings, makes the script a copy of the gate with the first replaced by the second.
         A --replay stub traces its PID as `replay PID` and sleeps for `replay` seconds.
@@ -476,19 +476,19 @@ class ForkTargetGates(unittest.TestCase):
         stubs.mkdir()
         killer = (f'case "$*" in *"{kill}") echo "orphan $$" >>"{trace}"; kill -KILL $PPID; sleep {LINGER} ;; esac\n'
                   if kill else '')
-        # In the overlap probe the fingerprint job cannot finish until the
-        # three other categories have actually started. Fail rather than hang
-        # if a scheduler incorrectly inserts a barrier.
-        sync = (rf'''case "$*" in scripts/check_frozen_statements.py)
-i=0
-while ! (grep -q '^start python3 scripts/check_fork_target.py .* --replay$' "{trace}" &&
-         grep -q '^start bash tests/interp/run_regression.sh$' "{trace}" &&
-         grep -q '^start uv .*test_fp_\*.py$' "{trace}" &&
-         grep -q '^start python3 -B -m unittest discover -s scripts/interp ' "{trace}"); do
-  i=$((i+1)); [ "$i" -lt 200 ] || exit 9; sleep .05
-done
-;; esac
-''' if overlap else '')
+        # In the overlap probe each job below cannot finish until the categories
+        # it names have actually started, so the probe checks the order of
+        # events, not a timing margin (#2802). Fail rather than hang, within a
+        # bound of polls, if a scheduler incorrectly inserts a barrier.
+        def until_started(*patterns):
+            started = ' &&\n         '.join(f"grep -q '{pattern}' \"{trace}\"" for pattern in patterns)
+            return f'i=0\nwhile ! ({started}); do\n  i=$((i+1)); [ "$i" -lt 600 ] || exit 9; sleep .05\ndone\n'
+        python_suites = ('^start uv .*test_fp_\\*.py$', '^start python3 -B -m unittest discover -s scripts/interp ')
+        sync = ('case "$*" in scripts/check_frozen_statements.py)\n'
+                + until_started('^start python3 scripts/check_fork_target.py .* --replay$',
+                                '^start bash tests/interp/run_regression.sh$', *python_suites)
+                + ';;\n"scripts/check_fork_target.py VeriTileDist --replay"|tests/interp/run_regression.sh)\n'
+                + until_started(*python_suites) + ';; esac\n' if overlap else '')
         impact_control = ('case "$*" in scripts/check_frozen_impact.py\\ --base\\ *)\n'
                           + ('echo "[SKIP] test closure"; exit 0' if impact == 'skip' else
                              'echo "[RUN] test closure"; exit 1' if impact == 'run' else
@@ -503,7 +503,6 @@ done
                                       + impact_control + sync
                                       + 'case "$*" in *registered_lean_modules.py*) echo tests.lean.StubProbe ;; esac\n'
                                       + f'case "$*" in *--replay) echo "replay $$" >>"{trace}"; sleep {replay} ;; esac\n'
-                                      + f'case "$*" in tests/interp/run_regression.sh) sleep {interp_delay} ;; esac\n'
                                       + f'echo "end {name} $*" >>"{trace}"\n' + failure)
             (stubs / name).chmod(0o755)
         env = dict(os.environ, PATH=f'{stubs}:{os.environ["PATH"]}', TMPDIR=temp)
@@ -614,8 +613,9 @@ done
 
     def test_fingerprints_overlap_replay_interp_and_python(self):
         # Exercise the real default, not an artificially large explicit budget.
-        # Slow first replay/interpreter jobs must not delay either Python suite.
-        gate, events = self.stub_gate(jobs=None, overlap=True, replay='3', interp_delay='3')
+        # The first replay and interpreter jobs end only after both Python suites start (see `stubs`), so
+        # a schedule that holds either suite behind them fails instead of passing on a timing margin.
+        gate, events = self.stub_gate(timeout=120, jobs=None, overlap=True, replay='0')
         self.assertEqual(gate.returncode, 0, gate.stdout + gate.stderr)
         ready = events.index('end python3 scripts/prepare_parallel_gate.py')
         fingerprint = events.index('start python3 scripts/check_frozen_statements.py')

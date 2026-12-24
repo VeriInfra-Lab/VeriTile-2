@@ -334,6 +334,13 @@ def eval (f : Frame) : Value → Except String Scalar
   | .call `T.exp2 [.pos x] => do unary f Floats.exp2 (← eval f x)
   | .call `T.log2 [.pos x] => do unary f Floats.log2 (← eval f x)
   | .call `T.erf [.pos x] => do unary f Floats.erf (← eval f x)
+  -- #2782: `T.rsqrt` (pinned `tilelang/language/tir/ir.py:251`) is `1 / x ** 0.5` on this layer,
+  -- which on a finite `x` is `1 / √x`, the value of Triton's `tl.rsqrt` (`WithBot.realRsqrt`).
+  -- For `x ≤ 0` Lean gives 0 (the same convention as `WithBot.realRsqrt`), where hardware
+  -- gives `+inf` or NaN.
+  | .call `T.rsqrt [.pos x] => do
+    unary f (fun F v => F.div (some (F.ofScientific 1 false 0)) (F.pow v (some (F.ofScientific 5 true 1))))
+      (← eval f x)
   | .call `T.max [.pos x, .pos y] => do extreme f true (← eval f x) (← eval f y)
   | .call `T.min [.pos x, .pos y] => do extreme f false (← eval f x) (← eval f y)
   | .index n indices => do
