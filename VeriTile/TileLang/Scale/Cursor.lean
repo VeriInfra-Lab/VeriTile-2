@@ -7,6 +7,7 @@ import VeriTile.TileLang.Scale.BlocksCut
 import VeriTile.TileLang.Scale.MemCut
 import VeriTile.TileLang.Scale.WaitCut
 import VeriTile.TileLang.Scale.PutCut
+import VeriTile.TileLang.Scale.PutVecCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -473,6 +474,59 @@ noncomputable def resolvePutWarp (q : Cursor) (s : Statement) (a : Agent) (args 
   PutCut.step a P (t % 32) (← PutCut.stepOf q.names) (q.names.lookup PutCut.valueName)
     (q.putNext s) q.putDone
 
+/-! ## Vectorized `T.put_warp` cut (#2804 F3b) -/
+
+/-- The `size` operand: a literal, or a launch binder bound to a natural (the #2580 admission
+style: the caller binds the factory constant, here `hidden`, and no statement can rebind it). -/
+noncomputable def putSize (q : Cursor) : Option Value → Except String Nat
+  | some (.integer n) => .ok n
+  | some (.ident h) =>
+    if h ∈ q.fixed then
+      match q.names.lookup h with
+      | some (.integer n) => if 0 ≤ n then .ok n.toNat else .error "negative put_warp size"
+      | _ => .error "unbound put_warp size"
+    else .error "unbound put_warp size"
+  | _ => .error "expected a literal or launch-bound put_warp size"
+
+/-- `putPlan` for `enable_aggressive_vectorize=True` (`cp_warp<N, U, true>`, `copy.h:230–242`):
+the plan and the chunk length `16 / sizeof(dtype)`. The size must be a whole number of chunks
+and both start offsets chunk-aligned; the region bases are assumed 16-byte aligned (DL-156). -/
+noncomputable def putPlanVec (q : Cursor) (a : Agent) (args : List Argument) :
+    Except String (PutCut.Plan × Nat) := do
+  unless (TileSignature.binds ⟨[`src, `dst, `size, `dst_pe, `unroll_factor,
+      `enable_aggressive_vectorize], 3, 6⟩ args) do throw "invalid put_warp arguments"
+  match scaleArg? args `unroll_factor 4 with
+    | none => pure ()
+    | some (.integer u) => unless 0 < u do throw "expected a positive unroll factor"
+    | some _ => throw "expected a literal unroll factor"
+  let some src := scaleArg? args `src 0 | throw "missing put_warp source"
+  let some dst := scaleArg? args `dst 1 | throw "missing put_warp destination"
+  let n ← q.putSize (scaleArg? args `size 2)
+  let s ← PutCut.range (q.frame (.single default)) src n
+  let d ← PutCut.range (q.frame (.single default)) dst n
+  unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
+    throw "put_warp source and destination dtypes differ"
+  let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported vectorized put_warp dtype"
+  unless n % c = 0 do throw "vectorized put_warp size is not a multiple of 16 bytes"
+  let s0 ← MemCut.peer a q.names s.base none
+  let peerArg := scaleArg? args `dst_pe 3
+  let pe ← q.peArg peerArg
+  let literal := match peerArg with | none | some (.neg (.integer 1)) => Bool.true | _ => Bool.false
+  if pe == some (-1) && !literal then throw "non-literal peer -1"
+  let d0 ← MemCut.peer a q.names d.base pe
+  unless s0.offset % c = 0 && d0.offset % c = 0 do throw "vectorized put_warp range is not 16-byte aligned"
+  unless PutCut.disjoint s0 d0 n do throw "put_warp ranges are not disjoint"
+  return (⟨s0, d0, n⟩, c)
+
+/-- One event of thread `t`'s pairs: element `PutVec.elem c (t % 32) (k / 2)`, in the chunks of
+lane `t % 32`. The reserved bindings and the resumption are those of `resolvePutWarp`. -/
+noncomputable def resolvePutWarpVec (q : Cursor) (s : Statement) (a : Agent) (args : List Argument) :
+    Except String (Next (Except String Cursor)) := do
+  let .thread _ _ t := a | throw "put_warp needs a thread agent"
+  let (P, c) ← q.putDone.putPlanVec a args
+  PutVec.step a P c (t % 32) (← PutCut.stepOf q.names) (q.names.lookup PutCut.valueName)
+    (q.putNext s) q.putDone
+
 /-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
 arrival, then the return. Between them the same statement stays at the head of
 the continuation, so the return is resolved at that site after an empty segment.
@@ -538,7 +592,9 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.wait_le args => q.resolveWait a .le args layout
   | .invoke `T.wait_gt args => q.resolveWait a .gt args layout
   | .invoke `T.wait_lt args => q.resolveWait a .lt args layout
-  | .invoke `T.put_warp args => q.resolvePutWarp s a args
+  | .invoke `T.put_warp args =>
+    if PutVec.vectorized (scaleArg? args `enable_aggressive_vectorize 5) then q.resolvePutWarpVec s a args
+    else q.resolvePutWarp s a args
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"

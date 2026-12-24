@@ -4,7 +4,8 @@ import VeriTile.TileLang.Scale.CursorMeta
 `Cursor.resolveCut`. They extend the results of `CursorMeta.lean` to the new arm as new
 statements; no existing statement changes.
 
-- **Admission** (`resolveCut_putWarp`): the call is resolved by `resolvePutWarp`.
+- **Admission** (`resolveCut_putWarp`): the call without the literal vectorize flag is
+  resolved by `resolvePutWarp` (with it, by `resolvePutWarpVec`, F3b).
 - **Plan** (`putPlan_disjoint`, `putPlan_size`, `putPlan_vectorized`, `putPlan_congr`): an
   admitted call has a literal size and disjoint source and destination ranges; the vectorized
   copy is refused; the plan depends on the bindings, fixed names and floating semantics only.
@@ -34,11 +35,13 @@ theorem site_putWarp (signals : List Name) (args : List Argument) :
 
 /-! ## Admission -/
 
+/-- Without the literal `enable_aggressive_vectorize=True` (F3b, `resolveCut_putWarpVec`). -/
 theorem resolveCut_putWarp (q : Cursor) (a : Agent)
-    (layout : Addr → Option Frontend.SignalRegion.Reading) (args : List Argument) :
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (args : List Argument)
+    (hv : PutVec.vectorized (scaleArg? args `enable_aggressive_vectorize 5) = Bool.false) :
     q.resolveCut (.invoke `T.put_warp args) a layout =
       q.resolvePutWarp (.invoke `T.put_warp args) a args := by
-  simp [resolveCut]
+  simp [resolveCut, hv]
 
 /-! ## The plan -/
 
@@ -57,6 +60,20 @@ theorem putPlan_vectorized {q : Cursor} {a : Agent} {args : List Argument}
     (hv : scaleArg? args `enable_aggressive_vectorize 5 = some (.boolean Bool.true)) :
     q.putPlan a args = .error "vectorized put_warp is not modelled (DL-113)" := by
   simp [putPlan, hb, hv, bind, Except.bind, pure, Except.pure]
+
+/-- An admitted call does not pass the literal `enable_aggressive_vectorize=True`. -/
+theorem putPlan_scalar {q : Cursor} {a : Agent} {args : List Argument} {P : PutCut.Plan}
+    (h : q.putPlan a args = .ok P) :
+    PutVec.vectorized (scaleArg? args `enable_aggressive_vectorize 5) = Bool.false := by
+  unfold PutVec.vectorized
+  split
+  · next hv =>
+    exfalso
+    by_cases hb : TileSignature.binds ⟨[`src, `dst, `size, `dst_pe, `unroll_factor,
+        `enable_aggressive_vectorize], 3, 6⟩ args = Bool.true
+    · rw [putPlan_vectorized hb hv] at h; cases h
+    · simp [putPlan, hb, bind, Except.bind, pure, Except.pure] at h
+  · rfl
 
 /-- An admitted call has a literal size and disjoint source and destination ranges. -/
 theorem putPlan_spec {q : Cursor} {a : Agent} {args : List Argument} {P : PutCut.Plan}
@@ -225,7 +242,7 @@ theorem putWarp_pair {ctx : Worker} {p : Cursor}
   let s : Statement := .invoke `T.put_warp args
   let q := start f ss p.signals
   have h1 : p.cutAfter ctx layout f = q.resolvePutWarp s ctx.agent args := by
-    simp [cutAfter, hterm, hrest, resolveCut_putWarp, q, s]
+    simp [cutAfter, hterm, hrest, resolveCut_putWarp _ _ _ _ (putPlan_scalar hP), q, s]
   have hk' : PutCut.stepOf q.names = .ok (2 * j) := hk
   have hP' : q.putDone.putPlan ctx.agent args = .ok P := hP
   have hload : q.resolvePutWarp s ctx.agent args =
@@ -243,7 +260,7 @@ theorem putWarp_pair {ctx : Worker} {p : Cursor}
     have h2 : p1.cutAfter ctx layout (p1.frame σ) = q1.resolvePutWarp s ctx.agent args := by
       have hr1 : p1.rest = s :: ss := by simp [p1, rest, putNext, q, s, start, site_putWarp]
       simp only [cutAfter, hr1]
-      rfl
+      exact resolveCut_putWarp _ _ _ _ (putPlan_scalar hP)
     have hP1 : q1.putDone.putPlan ctx.agent args = .ok P := by
       rw [← hP]
       apply putPlan_congr
