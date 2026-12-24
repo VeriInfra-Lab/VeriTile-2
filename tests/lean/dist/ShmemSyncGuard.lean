@@ -68,10 +68,12 @@ import VeriTile.TileLang.Scale.PutCutMeta
 import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.LaunchRewrite
+import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.CursorNested
 
