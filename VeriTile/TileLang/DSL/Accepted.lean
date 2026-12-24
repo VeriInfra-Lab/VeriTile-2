@@ -318,8 +318,9 @@ private def callAllowed (mode : Mode) (ctx : Context) (helpers : Helpers) (n : N
     | `T.alloc_fragment | `T.alloc_shared => fits args 2 || fits args 1 [`dtype] ||
         (n == `T.alloc_shared && mode == .tileScale && fits args 2 [`scope])
     | `T.ceildiv | `T.max | `T.min | `T.empty | `T.floordiv => fits args 2
-    -- #2782: `T.rsqrt` with one operand (pinned `tilelang/language/tir/ir.py:251`).
-    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `T.rsqrt | `math.ceil => fits args 1
+    -- #2782: `T.rsqrt` and `T.sqrt` with one operand (pinned `tilelang/language/tir/ir.py:251, 257`).
+    | `T.exp2 | `T.const | `T.infinity | `T.alloc_barrier | `T.log2 | `T.erf | `T.rsqrt | `T.sqrt
+    | `math.ceil => fits args 1
     | `T.if_then_else => fits args 3
     | _ => helpers.any fun h => h.asValue && n == h.name && fits args h.arity
 

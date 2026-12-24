@@ -12,8 +12,8 @@ CTA-collective site under a thread-divergent branch starts no participant (DL-12
 Soundness: `threadLibraryAt`'s contracts are sound (`contractsSoundAt_threadLibraryAt`, from
 `threadLibraryAt_sound`), so `Scale.threadLaunchAt` and `Nested.threadLaunchAt` have sound
 footprints at every scoped cursor (`threadLaunchAt_sound`, `Nested.threadLaunchAt_sound`), with
-no allocation premise. `Nested.threadLaunchAt_footprints` is the `footprints` field of
-`SoundLaunch` under the same scoping premise. -/
+no allocation premise. `Nested.threadLaunchAt_footprints` states the footprints field at
+scoped cursors; `SoundLaunch.footprints` itself is not proved. -/
 
 namespace VeriTile.TileLang.Exec
 open Lean VeriTile.Dist
