@@ -3,6 +3,7 @@ import VeriTile.TileLang.Scale.CursorNested
 import VeriTile.TileLang.Scale.ThreadLaunchAt
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.SyncCutMeta
+import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.Ops.FillPartition
 
 /-! # K22: the generated launch of `get_dispatch_layout_main` on the #2804 stack (#2597)
@@ -13,14 +14,21 @@ insertion) and F15 (`Nested.threadLaunchAt`, the nested walk with the per-thread
 changes no signed statement and no hand-model definition.
 
 `genBody cfg` is the body the per-thread launch runs: the block thread count that the F5 cut
-needs (`SyncCut.declareThreads 256`, the source constant `threads = 256`), then the kernel
-statements of the F12 output `insertedBody cfg`. `genLaunch` runs it through F15's
+needs (`SyncCut.declareThreads 256`, the source constant `threads = 256`), then (round 5) the
+`Program.threadBody` code (#2657, F14–F18) of `genProgram cfg`, the quoted program with the F12
+insertion: `genCode cfg`, the structural form of the lowering, which a `#guard` checks equal to
+the `Program.threadBody` code in all four configurations (evaluation, not proof: the lowering's
+`lower` and `firstStores` are well-founded, and the kernel does not reduce them). `genLaunch`
+runs it through F15's
 `Nested.threadLaunchAt` with the stated clear partition `k22Plan` (threads `[0, 256)`, width 4,
 DL-130).
 
 **Proved (symbolic in the worker, the checker, the frame and the continuation):**
-- `genLaunch_program`, `genBody_uniform`, `genLaunch_start`: each thread runs the nested-site
-  program with the per-thread library, and the body passes the DL-120 uniformity check;
+- `genLaunch_program`: each thread runs the nested-site program with the per-thread library;
+- **round 5, the new blocking site:** `genBody_uniform_refused`, `genLaunch_refused`: the lowered
+  body fails the DL-120 uniformity check whenever a barrier is inserted, because the guards
+  `DL:95`/`DL:118` read scalar cells (`n[0]`), and the launch starts every participant at that
+  error; `genBody_uniform_quoted` (no insertion, no site) passes;
 - `genBody_sites`, `genBody_noLoopSite`: the only communication sites of the body are the
   inserted barriers, one per enabled anchor, and none sits in a loop or a role;
 - `genK22_dl95_splice`, `genK22_dl118_splice` (with `dl95_arm`, `dl118_arm`): at `DL:95` and
@@ -37,8 +45,9 @@ DL-130).
   `DL:143` precede the DL-85 barrier with no site between them, so that barrier orders neither
   against the other thread's (blocker (2)); hence the named premise `RankClearBarrier`;
 - `genBodyC_rankArm`, `genK22C_rank_barrier_events`: under that premise the clear barrier
-  separates the two, the body still passes the uniformity check, and the DL-85 rank barrier
-  becomes the second barrier of a rank-CTA thread, with return threshold `2 * 256` (the
+  separates the two, the lowered body fails the uniformity check (as `genBody` does), and the
+  DL-85 rank barrier becomes the second barrier of a rank-CTA thread, with return threshold
+  `2 * 256` (the
   counter offset of plan §4 row 6);
 - `factoryBinding_numSMs`, `factoryBinding_expertsPerRank`, `factoryBinding_of`: the caller-side
   binding `FactoryBinding` of the factory arguments `DL:1–8` to `LayoutParams` (the #2580
@@ -61,19 +70,15 @@ second round, see its docstring) and `CurSim`, the step-to-run simulation onto
 `genLaunchC` under `DL85CompilerBarrier` and `RankClearBarrier`; `GenK22QuotedNotDRF`, a
 candidate (#1709 vocabulary) on the quoted body.
 
-**Stop of step 1 (§13, third round).** `genBody` keeps the raw scalar declarations, and the
-executor has no scalar `T.alloc_var`: `allocVar_init_error` (with `allocate_fixed`,
-`stmtsFx_append_error`) shows that `n = T.alloc_var(…)` followed by `n = x op y` fails for every
-worker, frame and library. Hence `genK22_dl90_error` (`DL:90–91`, the first segment of every
-thread), `genK22C_rankSeg_error` (`DL:122–123`, the head of `rankSeg`) and
-`genK22C_rankSegment_walk_error` (the rank-CTA walk after the clear barrier never reaches the
-DL-85 barrier). `OccSim` and `CurSim` cannot hold for the rank segment of this `genBody`. The
-lowering that rewrites the scalars is `Program.threadBody` (#2657); on this stack it refuses the
-program ("allocation outside a serial or launch scope"), and with F14–F14c it still refuses it
-(the `DL:95` arm's scalars are declared again in the `DL:118` arm; then the non-scalar
-`DL:128` `T.alloc_local` inside the `DL:127` serial loop). `Fx.Bounded` (`Fx.bounded_ok`,
-`Fx.bounded_seq`, `Fx.bounded_iter`, `Fx.bounded_scope`) is the footprint-bound calculus the
-segment proofs will use once `genBody` is the lowered body; it does not mention `OccSim`.
+**Round 5 (§1, §13).** With F17 and F18 `Program.threadBody` admits the program, and `genBody`
+is its code, so the round-3 `allocVar_init_error` family is superseded and dropped. On the lowered
+statements sections 2–12 keep their statements except: `expertGuard`, `rankGuard`, `dl143Stmt`,
+`isDl143`, `guard141` and `genK22_dl143_write`'s `hcol` read scalars as `n[0]`; `dl95_arm` and
+`dl118_arm` use the lowered reader guards (`isLoweredExpertRead`, `isLoweredRankRead`), since
+F12's recognizers match the unlowered `b + tx < e`; `genK22C_dl140_shape` has the lowered loop
+bounds; `genBody_quoted` is now `genProgram` of the empty configuration; `genBody_uniform` and
+`genLaunch_start` become `genBody_uniform_refused` and `genLaunch_refused`; `genBodyC_rankArm`
+states the refusal in place of the uniformity check. `genK22C_rankSeg_head` is new.
 
 **Review follow-ups (§14).** `OccSim` gains `seen`: relaxation 2 holds only before the clear
 barrier, and relaxation 3 requires the hand store to store 0. The named sets and map are
@@ -82,7 +87,8 @@ barrier, and relaxation 3 requires the hand store to store 0. The named sets and
 `k22φ_tok_inj`). `genK22_rankClear_cover` is the K22 instance of clear coverage with its zero.
 `occSim_segment_access` is the one-way replacement for D4's `occSim_access_nonInput`.
 
-**Not covered:** the `OccSim`/`CurSim` preservation of any segment (blocked as above); the frame
+**Not covered:** the `OccSim`/`CurSim` preservation of any segment (blocked: the launch refuses
+every participant, `genLaunch_refused`); the frame
 at the segment start; `sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the
 candidate; `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the
 `footprints` field, at thread-scoped cursors (DL-135 (1)). -/
@@ -100,9 +106,74 @@ def kernelStmts : List Statement → List Statement
   | [.kernel _ _ b] => b
   | _ => []
 
-/-- UNSIGNED. The body of the per-thread launch for configuration `cfg`. -/
+/-- UNSIGNED. The quoted K22 program with the DL-85 insertion for `cfg` (F12). -/
+def genProgram (cfg : K22BarrierCfg) : Program :=
+  DL85Insertion.dl85Insert cfg VeriTile.Bench.References.GetDispatchLayout.program
+
+/-- A scalar declaration `n = T.alloc_var("int32")`, the only scalar form in `DL:78–154`. -/
+def scalarDecl? : Statement → Option Name
+  | .assign (.variable n) (.call `T.alloc_var [.pos (.string "int32")]) => some n
+  | _ => none
+
+/-- One leaf statement as `Program.threadBody` rewrites it in scope `σ`: a store to a scalar `n`
+becomes a store to `n[0]`, and every scalar read becomes `n[0]` (the success case of the
+lowering's leaf rule, whose checks the lowering has passed on this program). -/
+def lowerLeaf (σ : Bindings) : Statement → Statement
+  | .assign (.variable n) v =>
+    if (σ.lookup n).isSome then Params.statement σ (.assign (.index n [.atIndex (.integer 0)]) v)
+    else Params.statement σ (.assign (.variable n) v)
+  | .update (.variable n) op v =>
+    if (σ.lookup n).isSome then Params.statement σ (.update (.index n [.atIndex (.integer 0)]) op v)
+    else Params.statement σ (.update (.variable n) op v)
+  | s => Params.statement σ s
+
+mutual
+/-- UNSIGNED. The statement rewrite of the scalar lowering, on a body that the lowering admits:
+a declaration stays (its record allocates the cell), and a scalar declared in an arm or loop
+body is in scope only there. Structural, so the kernel evaluates it; `Program.threadBody` uses
+well-founded recursion, which the kernel does not reduce. -/
+def lowerStmt (σ : Bindings) : Statement → Statement
+  | .loop bs it args body => .loop bs it (Params.arguments σ args) (lowerList σ body)
+  | .branch c yes no => .branch (Params.value σ c) (lowerList σ yes) (lowerList σ no)
+  | s => lowerLeaf σ s
+
+def lowerList (σ : Bindings) : List Statement → List Statement
+  | [] => []
+  | s :: ss =>
+    match scalarDecl? s with
+    | some n => s :: lowerList ((n, .index n [.atIndex (.integer 0)]) :: σ) ss
+    | none => lowerStmt σ s :: lowerList σ ss
+end
+
+/-- UNSIGNED. The lowered launch statements of `genProgram cfg`. -/
+def genCode (cfg : K22BarrierCfg) : List Statement := lowerList [] (kernelStmts (insertedBody cfg))
+
+/-- UNSIGNED. The thread lowering `Program.threadBody` (#2657, F14–F18) of `genProgram cfg`; the
+fallback is never taken (the `#guard`s below). -/
+def genLowered (cfg : K22BarrierCfg) : Scale.ThreadBody :=
+  match (genProgram cfg).threadBody with
+  | .ok b => b
+  | .error _ => ⟨[], []⟩
+
+/- With F17 and F18, `Program.threadBody` admits the program in all four configurations, and its
+code is `genCode cfg`. Checked by evaluation, not proved: `Program.threadBody` runs the
+lowering's well-founded `lower` and `firstStores`, which the kernel does not reduce. -/
+#guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
+    { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
+  match (genProgram cfg).threadBody with
+  | .ok b => b.code == genCode cfg && b == genLowered cfg && b.allocs.length == 15
+  | .error _ => Bool.false
+
+/-- UNSIGNED. The body of the per-thread launch for configuration `cfg`: the block thread count,
+then the lowered code `genCode cfg`, which is the `Program.threadBody` code of `genProgram cfg`
+(checked above). Every participating thread's `ScaleArgs.allocs` is `(genLowered cfg).allocs`
+(`LoweredThreads`). -/
 def genBody (cfg : K22BarrierCfg) : List Statement :=
-  SyncCut.declareThreads 256 :: kernelStmts (insertedBody cfg)
+  SyncCut.declareThreads 256 :: genCode cfg
+
+/-- UNSIGNED. The launch threads carry the allocation records of the lowering. -/
+def LoweredThreads (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) : Prop :=
+  ∀ a args, threads a = some args → args.allocs = (genLowered cfg).allocs
 
 /-- UNSIGNED. The stated partition of the two shared clears `DL:89` and `DL:120` (DL-130): the
 threads `[0, 256)` of the CTA and vector width 4. The body has no other shared or global fill,
@@ -130,17 +201,43 @@ theorem ok_of_toBool {b : Except String Unit} (h : b.toBool = Bool.true) : b = .
   | ok u => cases u; rfl
   | error e => exact absurd h (by simp [Except.toBool])
 
-/-- The F12 body passes F7a's uniformity check (DL-120), so no participant is refused. -/
-theorem genBody_uniform (cfg : K22BarrierCfg) : Nested.uniformCheck (genBody cfg) = .ok () := by
-  apply ok_of_toBool
-  obtain ⟨e, r⟩ := cfg
-  cases e <;> cases r <;> decide +kernel
+/-- The DL-120 refusal of `Nested.uniformCheck`. -/
+def uniformRefusal : String := "communication site under a thread-divergent branch"
 
-theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
-    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) :
-    (genLaunch env σ threads cfg).start =
-      (Scale.threadLaunchAt k22Plan env σ threads (genBody cfg) []).start :=
-  Nested.threadLaunchAt_start (genBody_uniform cfg)
+theorem error_of_match {b : Except String Unit} {e : String}
+    (h : (match b with | .error e' => e' == e | .ok _ => Bool.false) = Bool.true) : b = .error e := by
+  cases b with
+  | ok u => exact absurd h (by simp)
+  | error e' => simp only [beq_iff_eq] at h; rw [h]
+
+/-- **Round 5, new blocking site.** The lowered body fails F7a's uniformity check (DL-120) in every
+configuration with a barrier. The guards `DL:95` and `DL:118` now read the scalar cells
+`expert_begin_idx[0]`, `expert_end_idx[0]`, `rank_begin_idx[0]` and `rank_end_idx[0]`, and
+`uniformCheck` takes every memory read as thread-divergent, so the inserted barriers under them
+are divergent sites. (Restates the round-2 `genBody_uniform`, which held on the unlowered body.) -/
+theorem genBody_uniform_refused (cfg : K22BarrierCfg)
+    (h : (cfg.expertBarrier || cfg.rankBarrier) = Bool.true) :
+    Nested.uniformCheck (genBody cfg) = .error uniformRefusal := by
+  apply error_of_match
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r
+  · exact absurd h Bool.false_ne_true
+  all_goals decide +kernel
+
+/-- The quoted body (no insertion) has no site, so it passes. -/
+theorem genBody_uniform_quoted :
+    Nested.uniformCheck (genBody { expertBarrier := Bool.false, rankBarrier := Bool.false }) =
+      .ok () :=
+  ok_of_toBool (by decide +kernel)
+
+/-- **The generated launch refuses every participant** (restates the round-2 `genLaunch_start`):
+with a barrier enabled, each participating thread starts at the DL-120 error, so no thread runs
+a segment. -/
+theorem genLaunch_refused (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg)
+    (h : (cfg.expertBarrier || cfg.rankBarrier) = Bool.true) (actor : Agent) :
+    (genLaunch env σ threads cfg).start actor = (threads actor).map fun _ => .error uniformRefusal :=
+  Nested.threadLaunchAt_refused (genBody_uniform_refused cfg h) actor
 
 /-! ## 2. Sites -/
 
@@ -177,16 +274,31 @@ def armOf : Statement → List Statement
   | .branch _ y _ => y
   | _ => []
 
-def expertGuard : Value := .binary .lt (.ident `expert_begin_idx) (.ident `expert_end_idx)
+/-- A lowered scalar: `Program.threadBody` reads and writes scalar `n` as the cell `n[0]`. -/
+def sc (n : Name) : Value := .index n [.atIndex (.integer 0)]
+
+/-- The guards of `DL:95` and `DL:118` after the lowering (each scalar `n` read as `n[0]`). -/
+def expertGuard : Value := .binary .lt (sc `expert_begin_idx) (sc `expert_end_idx)
 def rankGuard : Value :=
-  .binary .and (.binary .ge (.ident `rank_begin_idx) (.integer 0))
-    (.binary .lt (.ident `rank_begin_idx) (.ident `rank_end_idx))
+  .binary .and (.binary .ge (sc `rank_begin_idx) (.integer 0))
+    (.binary .lt (sc `rank_begin_idx) (sc `rank_end_idx))
+
+/-- The lowered reader guard `b[0] + tx < e[0]` (`DL:103`, `DL:147`). The F12 recognizers
+`isExpertRead`/`isRankRead` match the unlowered `b + tx < e`, so they select nothing in the
+lowered body. -/
+def isLoweredReaderGuard (b e : Lean.Name) : Value → Bool
+  | .binary .lt (.binary .add (.index b' [.atIndex (.integer 0)]) (.ident t))
+      (.index e' [.atIndex (.integer 0)]) => b' == b && t == `tx && e' == e
+  | _ => Bool.false
+
+def isLoweredExpertRead : Value → Bool := isLoweredReaderGuard `expert_begin_idx `expert_end_idx
+def isLoweredRankRead : Value → Bool := isLoweredReaderGuard `rank_begin_idx `rank_end_idx
 
 /-- `DL:95` is the expert guard with no else arm. With the expert barrier inserted, its arm
 holds the barrier directly before the `DL:103` reader guard, and the branch is no site itself. -/
 theorem dl95_arm (cfg : K22BarrierCfg) (h : cfg.expertBarrier = Bool.true) :
     dl95 cfg = .branch expertGuard (armOf (dl95 cfg)) [] ∧
-      beforeList isExpertRead (armOf (dl95 cfg)) = Bool.true ∧
+      beforeList isLoweredExpertRead (armOf (dl95 cfg)) = Bool.true ∧
       Cursor.site [] (dl95 cfg) = Bool.false := by
   obtain ⟨e, r⟩ := cfg
   cases e
@@ -195,7 +307,7 @@ theorem dl95_arm (cfg : K22BarrierCfg) (h : cfg.expertBarrier = Bool.true) :
 
 theorem dl118_arm (cfg : K22BarrierCfg) (h : cfg.rankBarrier = Bool.true) :
     dl118 cfg = .branch rankGuard (armOf (dl118 cfg)) [] ∧
-      beforeList isRankRead (armOf (dl118 cfg)) = Bool.true ∧
+      beforeList isLoweredRankRead (armOf (dl118 cfg)) = Bool.true ∧
       Cursor.site [] (dl118 cfg) = Bool.false := by
   obtain ⟨e, r⟩ := cfg
   cases r
@@ -385,12 +497,13 @@ theorem genBodyC_of_not (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
 def dl118C (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : Statement :=
   (genBodyC cfg clearCfg)[15]?.getD .breakLoop
 
-/-- With the premise, the body still passes the uniformity check and hides no site in a loop,
-and the `DL:118` arm puts a barrier (index 2) between the clear (index 1) and the increment
+/-- With the premise, the lowered body fails the uniformity check (round 5, as `genBody` does)
+and hides no site in a loop, and the `DL:118` arm puts a barrier (index 2) between the clear
+(index 1) and the increment
 (index 7): the clear share and the increments are in different segments of every thread. -/
 theorem genBodyC_rankArm (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) :
-    Nested.uniformCheck (genBodyC cfg clearCfg) = .ok () ∧
+    Nested.uniformCheck (genBodyC cfg clearCfg) = .error uniformRefusal ∧
       hidesInLoopL [] (genBodyC cfg clearCfg) = Bool.false ∧
       dl118C cfg clearCfg = .branch rankGuard (armOf (dl118C cfg clearCfg)) [] ∧
       (armOf (dl118C cfg clearCfg))[1]? = some dl120Stmt ∧
@@ -401,7 +514,7 @@ theorem genBodyC_rankArm (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
   simp only [genBodyC, dl118C, hc, if_true]
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;>
-    exact ⟨ok_of_toBool (by decide +kernel), by decide +kernel, rfl, rfl, rfl, by decide +kernel,
+    exact ⟨error_of_match (by decide +kernel), by decide +kernel, rfl, rfl, rfl, by decide +kernel,
       by decide +kernel⟩
 
 /-- **The counter offset (plan §4 row 6).** With the clear barrier, the DL-85 rank barrier is a
@@ -544,12 +657,13 @@ def GenK22QuotedNotDRF (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (σ₀ : DistState) : Prop :=
   ¬ DRF (genLaunch env σ threads { expertBarrier := Bool.false, rankBarrier := Bool.false }) σ₀
 
-/-- The quoted body is the F12 body with no insertion. -/
+/-- With no insertion, `genProgram` is the quoted reference itself, so `genBody` of that
+configuration is the lowering of the quoted program. (Restated in round 5: `genBody` is lowered
+code, no longer `kernelStmts quotedBody`.) -/
 theorem genBody_quoted :
-    genBody { expertBarrier := Bool.false, rankBarrier := Bool.false } =
-      SyncCut.declareThreads 256 :: kernelStmts quotedBody := by
-  simp only [genBody, insertedBody]
-  rw [DL85Insertion.insertList_of_noAnchor (fun c => by simp [DL85Insertion.dl85Anchor])]
+    genProgram { expertBarrier := Bool.false, rankBarrier := Bool.false } =
+      VeriTile.Bench.References.GetDispatchLayout.program :=
+  DL85Insertion.dl85Insert_none _
 
 /-! ## 11. The #2580 admission entry: a caller-side binding of the factory (`DL:1–8`)
 
@@ -660,6 +774,25 @@ theorem genK22C_rankSeg (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
   cases r
   · exact absurd hr Bool.false_ne_true
   cases e <;> exact ⟨rfl, by decide +kernel, by decide +kernel, ⟨_, rfl⟩⟩
+
+/-- **The head of `rankSeg`, lowered** (`DL:122–125`): each declaration keeps its
+`T.alloc_var` call, which the allocation record of the lowering executes, and each
+initialization is a store to the scalar's cell. -/
+theorem genK22C_rankSeg_head (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
+    (rankSeg cfg clearCfg).take 4 =
+      [.assign (.variable `expert_begin) (.call `T.alloc_var [.pos (.string "int32")]),
+       .assign (.index `expert_begin [.atIndex (.integer 0)])
+         (.binary .mul (sc `rank_begin_idx) (.ident `experts_per_rank)),
+       .assign (.variable `expert_end) (.call `T.alloc_var [.pos (.string "int32")]),
+       .assign (.index `expert_end [.atIndex (.integer 0)])
+         (.binary .mul (sc `rank_end_idx) (.ident `experts_per_rank))] := by
+  have hc := h.inserted
+  simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+  obtain ⟨e, r⟩ := cfg
+  cases r
+  · exact absurd hr Bool.false_ne_true
+  cases e <;> rfl
 
 /-- **Step 1, the segment.** At a rank-CTA thread's cursor after the clear barrier, the walk runs
 `rankSeg` as one segment with the per-thread library and stops at the DL-85 rank barrier, which
@@ -804,10 +937,11 @@ theorem indexCell_two (f : Expr.Frame) (n : Name) (x y : Value) (r : Expr.Region
   unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
   simp [select_two r R C a b hax ha hb]
 
-/-- `DL:143`, `tokens_per_rank_per_thread[tx, j - rank_begin_idx] += 1`. -/
+/-- `DL:143`, `tokens_per_rank_per_thread[tx, j - rank_begin_idx] += 1`, lowered
+(`rank_begin_idx[0]`). -/
 def dl143Stmt : Statement :=
   .update (.index `tokens_per_rank_per_thread
-    [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+    [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j) (sc `rank_begin_idx))])
     .add (.integer 1)
 
 /-- `DL:142` (`b = True`) and `DL:145` (`b = False`), `is_token_in_rank[i, j] = b`. -/
@@ -817,7 +951,8 @@ def dl142Stmt (b : Bool) : Statement :=
 /-- Recognizers of `DL:143` and of `DL:142`/`DL:145` (`dl143Stmt`, `dl142Stmt b`). -/
 def isDl143 : Statement → Bool
   | .update (.index `tokens_per_rank_per_thread
-      [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+      [.atIndex (.ident `tx), .atIndex (.binary .sub (.ident `j)
+        (.index `rank_begin_idx [.atIndex (.integer 0)]))])
       .add (.integer 1) => Bool.true
   | _ => Bool.false
 
@@ -871,7 +1006,7 @@ theorem genK22_dl143_write (f : Expr.Frame) (rank : Rank) (bx tx col : Nat) (r :
     (hbase : r.base = ⟨.shared (Layout.layoutCta rank bx), "tokens_per_rank_per_thread", 0⟩)
     (hax : r.axes = Expr.denseAxes [256, 8])
     (htx : Expr.eval f (.ident `tx) = .ok (.integer tx))
-    (hcol : Expr.eval f (.binary .sub (.ident `j) (.ident `rank_begin_idx)) = .ok (.integer col))
+    (hcol : Expr.eval f (.binary .sub (.ident `j) (sc `rank_begin_idx)) = .ok (.integer col))
     (htx' : tx < 256) (hc : col < 8) :
     Expr.stepWrites f dl143Stmt = {φSh 8 (Layout.shRankAddr rank bx tx col)} := by
   simp only [dl143Stmt, Expr.stepWrites]
@@ -915,9 +1050,9 @@ def loopBody : Statement → List Statement
   | .loop _ _ _ b => b
   | _ => []
 
-/-- `DL:141`, `is_in_rank[j - rank_begin_idx] > 0`. -/
+/-- `DL:141`, `is_in_rank[j - rank_begin_idx] > 0`, lowered. -/
 def guard141 : Value :=
-  .binary .gt (.index `is_in_rank [.atIndex (.binary .sub (.ident `j) (.ident `rank_begin_idx))])
+  .binary .gt (.index `is_in_rank [.atIndex (.binary .sub (.ident `j) (sc `rank_begin_idx))])
     (.integer 0)
 
 /-- **`DL:140–145` as the generated body holds them.** The fourth statement of the token loop is
@@ -927,7 +1062,7 @@ thread's local count is positive (the third `OccSim` revision). -/
 theorem genK22C_dl140_shape (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
     ((rankSeg cfg clearCfg)[4]?.map loopBody).bind (·[3]?) =
-      some (.loop [`j] `T.serial [.pos (.ident `rank_begin_idx), .pos (.ident `rank_end_idx)]
+      some (.loop [`j] `T.serial [.pos (sc `rank_begin_idx), .pos (sc `rank_end_idx)]
         [.branch guard141 [dl142Stmt Bool.true, dl143Stmt] [dl142Stmt Bool.false]]) := by
   have hc := h.inserted
   simp only [rankSeg, dl118C, genBodyC, hc, if_true]
@@ -936,122 +1071,14 @@ theorem genK22C_dl140_shape (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
   · exact absurd hr Bool.false_ne_true
   cases e <;> rfl
 
-/-! ## 13. The stop of step 1: `genBody` keeps the raw `T.alloc_var` declarations
+/-! ## 13. Round 5: the lowered body replaces the stop of step 1
 
-`genBody` hands the quoted statements to the walk as they are, and the executor has no scalar
-`T.alloc_var`. A declaration `n = T.alloc_var("int32")` followed by its initialization
-`n = x op y` fails for every worker, frame and library (`allocVar_init_error`): either the
-worker has no allocation record named `n`, and the call is no scalar expression; or it has one,
-and the initialization assigns to the buffer name the allocation fixed. The body has such a pair
-at `DL:90–91` (`genK22_dl90_error`, the first segment of every thread) and at `DL:122–123`, the
-head of `rankSeg` (`genK22C_rankSeg_error`), so the rank segment never reaches the DL-85 rank
-barrier (`genK22C_rankSegment_walk_error`). `OccSim` and `CurSim` cannot hold for it as
-`genBody` stands. The scalar lowering that rewrites these declarations into one-cell local
-buffers is `Program.threadBody` (#2657, F14–F14c); `genBody` does not apply it. -/
-
-theorem allocate_fixed {storage : Name → String} {cta : Cta} {f g : Expr.Frame} {a : Allocation}
-    {tid : Option Nat} (h : allocate storage cta f a tid = .ok g) : a.name ∈ g.fixed := by
-  unfold allocate at h
-  simp only at h
-  split at h
-  all_goals try split_ifs at h
-  all_goals first
-    | (cases h; done)
-    | (cases h; exact List.mem_cons_self)
-    | (obtain ⟨_, -, h⟩ := Expr.bind_ok h; obtain ⟨_, -, h⟩ := Expr.bind_ok h; cases h
-       exact List.mem_cons_self)
-    | (split at h
-       · cases h
-       · cases h; exact List.mem_cons_self)
-
-/-- **A raw scalar declaration refuses its initialization.** For every worker, frame and
-library, `n = T.alloc_var(args); n = x op y` does not run. -/
-theorem allocVar_init_error (ctx : Worker) (lib : Ops.Library) (n : Name) (args : List Argument)
-    (op : Binary) (x y : Value) (f g : Expr.Frame) :
-    (stmtsFx ctx [.assign (.variable n) (.call `T.alloc_var args),
-      .assign (.variable n) (.binary op x y)] lib).run f ≠ .ok g := by
-  intro h
-  simp only [stmtsFx, stmtFx, Fx.seq, Fx.ok] at h
-  obtain ⟨g₁, h₁, h⟩ := Expr.bind_ok h
-  obtain ⟨g₂, h₂, -⟩ := Expr.bind_ok h
-  cases hfind : ctx.allocs.find? (·.name == n) with
-  | none =>
-    simp only [hfind, stepFx, Expr.step] at h₁
-    obtain ⟨v, hv, -⟩ := Expr.bind_ok h₁
-    rw [Expr.eval] at hv
-    · exact absurd hv (by simp)
-    all_goals (intros; rename_i heq; simp at heq)
-  | some a =>
-    simp only [hfind, allocFx] at h₁
-    have hn : a.name = n := by simpa using List.find?_some hfind
-    have hmem : n ∈ g₁.fixed := hn ▸ allocate_fixed h₁
-    simp only [stepFx, Expr.step] at h₂
-    obtain ⟨v, -, h₂⟩ := Expr.bind_ok h₂
-    revert h₂
-    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
-    simp only [hmem, if_true]
-    rintro ⟨⟩
-
-/-- A failing prefix fails the list. -/
-theorem stmtsFx_append_error (ctx : Worker) (lib : Ops.Library) (A B : List Statement)
-    (f : Expr.Frame) (hA : ∀ g, (stmtsFx ctx A lib).run f ≠ .ok g) :
-    ∀ g, (stmtsFx ctx (A ++ B) lib).run f ≠ .ok g := by
-  induction A generalizing f with
-  | nil => exact fun g => absurd (hA f) (by simp [stmtsFx, Fx.ok])
-  | cons s A ih =>
-    intro g h
-    simp only [List.cons_append, stmtsFx, Fx.seq] at h hA
-    obtain ⟨g₁, h₁, h⟩ := Expr.bind_ok h
-    exact ih g₁ (fun g' h' => hA g' (by rw [h₁]; exact h')) g h
-
-
-/-- **`DL:90–91` do not run.** `genBody cfg` holds `expert_begin_idx = T.alloc_var("int32")`
-and `expert_begin_idx = bx * experts_per_sm` at indices 4 and 5, in the first segment of every
-thread, and that pair fails for every worker, frame and library. -/
-theorem genK22_dl90_error (cfg : K22BarrierCfg) (ctx : Worker) (lib : Ops.Library)
-    (f g : Expr.Frame) : (stmtsFx ctx (((genBody cfg).drop 4).take 2) lib).run f ≠ .ok g := by
-  obtain ⟨args, op, x, y, hs⟩ : ∃ args op x y, ((genBody cfg).drop 4).take 2 =
-      [.assign (.variable `expert_begin_idx) (.call `T.alloc_var args),
-        .assign (.variable `expert_begin_idx) (.binary op x y)] := by
-    obtain ⟨e, r⟩ := cfg
-    cases e <;> cases r <;> exact ⟨_, _, _, _, rfl⟩
-  rw [hs]
-  exact allocVar_init_error ctx lib _ args op x y f g
-
-/-- **`rankSeg` does not run.** Its head is `expert_begin = T.alloc_var("int32")`,
-`expert_begin = rank_begin_idx * experts_per_rank` (`DL:122–123`). -/
-theorem genK22C_rankSeg_error (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
-    (lib : Ops.Library) (f g : Expr.Frame) :
-    (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f ≠ .ok g := by
-  obtain ⟨args, op, x, y, rest, hs⟩ : ∃ args op x y rest, rankSeg cfg clearCfg =
-      [.assign (.variable `expert_begin) (.call `T.alloc_var args),
-        .assign (.variable `expert_begin) (.binary op x y)] ++ rest := by
-    have hc := h.inserted
-    simp only [rankSeg, dl118C, genBodyC, hc, if_true]
-    obtain ⟨e, r⟩ := cfg
-    cases r
-    · exact absurd hr Bool.false_ne_true
-    cases e <;> exact ⟨_, _, _, _, _, rfl⟩
-  rw [hs]
-  exact stmtsFx_append_error ctx lib _ rest f
-    (fun g' => allocVar_init_error ctx lib _ args op x y f g') g
-
-/-- **The stop of step 1.** After the clear barrier the walk of a rank-CTA thread never
-reaches the DL-85 rank barrier: for every worker, checker, library, continuation and frame
-the walk of the arm's remaining statements fails. So the `atBarrier` case of `CurSim` is never
-reached from `atClearBarrier`, and no generated segment covers the hand stores of the block. -/
-theorem genK22C_rankSegment_walk_error (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
-    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
-    (after : List Statement) (K : Walk) (f : Expr.Frame) (w : Expr.Frame × List Statement) :
-    (Nested.walkL ctx [] chk ((armOf (dl118C cfg clearCfg)).drop 3) after K lib).run f ≠
-      .ok w := by
-  rw [genK22C_rankSegment_walk cfg clearCfg h hr ctx chk lib after K f]
-  cases hs : (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f with
-  | error e => simp [bind, Except.bind]
-  | ok g => exact absurd hs (genK22C_rankSeg_error cfg clearCfg h hr ctx lib f g)
-
+In rounds 3–4 `genBody` handed the quoted statements to the walk unlowered, and the executor has
+no scalar `T.alloc_var`; `allocVar_init_error`, `allocate_fixed`, `stmtsFx_append_error`,
+`genK22_dl90_error`, `genK22C_rankSeg_error` and `genK22C_rankSegment_walk_error` recorded that
+stop. With F17 and F18 `Program.threadBody` admits the program (the `#guard`s of §1), and
+`genBody` is its code, so that family is superseded and dropped: in the lowered body every
+initialization `n = e` is the cell store `n[0] = e` (`genK22C_rankSeg_head`). -/
 
 /-! ### A footprint-bound calculus for the segment proofs (behind `OccSim`)
 
