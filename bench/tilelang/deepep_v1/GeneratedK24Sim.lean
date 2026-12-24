@@ -19,13 +19,21 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   (c)): `genK24P_frame_events`, every write access of an issued occurrence is to a
   `barrier_signal` word. The segment half (the clears write the thread's share of the control
   tensors, `genK24P_clears_after`; the write-back writes `barrier_acq[0]`) is not lifted to runs.
-- Candidate obstacle to `Completes`: `loadValue_nat`, `genK24P_ld_nat_error`,
-  `genK24P_error_stuck`. The `DD:208` word release stores a natural-number cell (the signed word
-  counter), the patched-220 `T.ld` of that cell is refused (int32 only), and the thread then never
-  steps again. The run-level statement (no complete run for `N ≥ 1`) is not proved.
+- The patched-220 load after F1c (#2804, DL-155): `loadValue_word`, `genK24P_ld_word_ok` (a
+  counting-view word below `2^32` loads and the thread continues to the finish),
+  `loadValue_word_big`, `genK24P_ld_word_big`, `genK24P_error_stuck` (at or above `2^32` the
+  thread stops in an error state), and `genK24P_word_no_wrap` (the word release does not wrap
+  at `2^32`). The round-5 statement `genK24P_ld_nat_error` (every natural-number cell refused)
+  no longer holds after F1c and is dropped.
+- Step 3, the event half of DRF: `genK24P_group_events`, `genK24P_run_no_delivery` (no transfer
+  is pending or delivered in any run), `genK24P_event_atomic`, `genK24P_events_atomicFor` (two
+  event accesses of a run to one cell are always atomic for each other, so no such pair is a
+  data race), and `genK24P_word_hb` (the word release happens before the load that reads from
+  it, `genK24P_word_edge`).
 
-Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, and the transfer of
-`Completes`, `ImplementsAll` and DRF. -/
+Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, the segment half
+of DRF (segment footprints over runs), the bound on the loaded word over runs, and the transfer
+of `Completes`, `ImplementsAll` and DRF. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -457,18 +465,16 @@ theorem genEvent_half (N : Nat) (c : VeriTile.Dist.Cta) (k : Nat) :
   have h : ∃ c' k', SyncCut.half c 128 k = SyncCut.half c' 128 k' := ⟨c, k, rfl⟩
   simp only [GenK24PEvent, h, or_true]
 
-/-- **Run-level events.** In every run of `genK24PLaunch` (plan `plan128 v`) from any state, every
-issued occurrence is issued by thread `tx < 128` of a rank `r < N`, as its own actor, and is one
-of the generated events (`GenK24PEvent`). -/
-theorem genK24P_run_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
-    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
-    {sched : Schedule} {f : Config (Except String Cursor)}
-    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
-      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
-    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) :
+/-- **The members of a reachable group.** Every member of a group that a program state of the
+generated launch (plan `plan128 v`) reachable by agent `a` issues is issued by thread `tx < 128`
+of a rank `r < N`, as its own actor, and is one of the generated events (`GenK24PEvent`). -/
+theorem genK24P_group_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {a : Agent}
+    {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : PCReach (genK24PLaunch (plan128 v) env σ₀ C N) a (.waiting h t k)) {x : Emission}
+    (hx : x ∈ h :: t) :
     ∃ r tx, r < N ∧ tx < 128 ∧ a = genAgent r tx ∧ x.actor = genAgent r tx ∧
       GenK24PEvent N x.event := by
-  obtain ⟨h, t, k, hpc, hx⟩ := (run_reach run).2 _ ho
   obtain ⟨pc, hst⟩ := pcReach_started hpc
   obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hst
   refine ⟨r, tx, hr, htx, rfl, ?_⟩
@@ -496,6 +502,20 @@ theorem genK24P_run_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
   | sync1 _ =>
     simp only [List.mem_singleton] at hx; subst hx
     exact ⟨rfl, genEvent_half N ⟨r, [0]⟩ (2 * 0 + 1)⟩
+
+/-- **Run-level events.** In every run of `genK24PLaunch` (plan `plan128 v`) from any state, every
+issued occurrence is issued by thread `tx < 128` of a rank `r < N`, as its own actor, and is one
+of the generated events (`GenK24PEvent`). -/
+theorem genK24P_run_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) :
+    ∃ r tx, r < N ∧ tx < 128 ∧ a = genAgent r tx ∧ x.actor = genAgent r tx ∧
+      GenK24PEvent N x.event := by
+  obtain ⟨h, t, k, hpc, hx⟩ := (run_reach run).2 _ ho
+  exact genK24P_group_events v env hN hσ hcount hpc hx
 
 /-- **The run-level form of `gen_reads_no_extra`.** No issued occurrence of any run of the
 generated launch reads an extra cell. -/
@@ -534,21 +554,51 @@ theorem genK24P_frame_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistSta
   · unfold SyncCut.half at hm
     split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
 
-/-! ## The patched-220 load of a word-counter cell (candidate obstacle to `Completes`) -/
+/-! ## The patched-220 load of a counting-view word (#2804 F1c, DL-155)
 
-/-- `T.ld` takes an int32 result: a cell that holds a natural number, as the word counter of a
-`DD:208` release stores it, is refused. -/
-theorem loadValue_nat (n : Nat) :
-    MemCut.loadValue (.of .nat n) = .error "expected an int32 ld result" := rfl
+Round 5 found that the patched-220 `T.ld` refused every natural-number cell, so no run could
+complete. With F1c, `MemCut.loadValue` reads a counting-view cell below `2^32` back as the int32
+of its 32 bits. The pre-F1c statement `genK24P_ld_nat_error` no longer typechecks (the load now
+succeeds on such a cell) and is dropped; `genK24P_ld_word_ok` replaces it. -/
 
-/-- At the patched-220 load stage, a loaded natural-number cell leaves the thread in an error
-state. -/
-theorem genK24P_ld_nat_error {v C N r tx : Nat} {σ₀ : DistState}
+/-- **F1c.** `T.ld` reads a counting-view word below `2^32` (the cell a `DD:208` word release
+stores) back as the int32 of its 32 bits. -/
+theorem loadValue_word {n : Nat} (hn : n < 2 ^ 32) :
+    MemCut.loadValue (.of .nat n) = .ok (MemCut.literal (BitVec.ofNat 32 n).toInt) := by
+  have h3 : n < 4294967296 := by omega
+  simp [MemCut.loadValue, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs, h3]
+
+/-- A counting-view cell at or above `2^32` is still refused. -/
+theorem loadValue_word_big {n : Nat} (hn : 2 ^ 32 ≤ n) :
+    MemCut.loadValue (.of .nat n) = .error "ld result outside int32" := by
+  have h3 : ¬ n < 4294967296 := by omega
+  simp [MemCut.loadValue, VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs, h3]
+
+/-- **Item 4 rechecked: the load succeeds.** At the patched-220 load stage, a loaded
+counting-view word below `2^32` continues to the write-back, patched 221 and the finish (`SF`). -/
+theorem genK24P_ld_word_ok {v C N r tx : Nat} {σ₀ : DistState}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
-    (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) (n : Nat) :
-    k [some (.of .nat n)] = .error "expected an int32 ld result" := by
+    (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) {n : Nat} (hn : n < 2 ^ 32) :
+    ∃ q, k [some (.of .nat n)] = .ok q ∧ SF v C N r tx q := by
   cases h with
-  | ld _ hK => exact hK.2 _ _ (loadValue_nat n)
+  | ld _ hK => exact hK.1 _ _ (loadValue_word hn)
+
+/-- At the patched-220 load stage, a counting-view word at or above `2^32` leaves the thread in
+an error state (`genK24P_error_stuck`). -/
+theorem genK24P_ld_word_big {v C N r tx : Nat} {σ₀ : DistState}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) {n : Nat} (hn : 2 ^ 32 ≤ n) :
+    k [some (.of .nat n)] = .error "ld result outside int32" := by
+  cases h with
+  | ld _ hK => exact hK.2 _ _ (loadValue_word_big hn)
+
+/-- **The word counter does not wrap.** The DL-140 word release adds `1` to the counting view
+without reduction mod `2^32` (`SignalOp.apply`), so a word that holds `-1` (`2^32 - 1`) becomes
+`2^32`, which the load refuses. -/
+theorem genK24P_word_no_wrap :
+    MemCut.loadValue (.of .nat (SignalOp.add.apply (2 ^ 32 - 1) 1)) =
+      .error "ld result outside int32" :=
+  loadValue_word_big (by simp [SignalOp.apply])
 
 /-- A thread in an error state never steps again (its segment never runs). -/
 theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
@@ -563,6 +613,137 @@ theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
     rw [genK24P_program plan env σ₀ hr htx] at success
     cases success
   | fire atPC _ _ => rw [hs] at atPC; cases atPC
+
+/-! ## Step 3: DRF through happens-before, the event half -/
+
+/-- A generated event is not an initiation: the generated launch issues no transfer. -/
+theorem genEvent_not_initiate {N : Nat} {e : Event} (he : GenK24PEvent N e) (t : Transfer) :
+    e ≠ .initiate t := by
+  intro h
+  rcases he with ⟨m, rfl⟩ | ⟨n, rfl⟩ | ⟨r, d, rfl⟩ | ⟨r, tx, rfl⟩ | ⟨c, k, rfl⟩
+  · cases h
+  · cases h
+  · cases h
+  · cases h
+  · unfold SyncCut.half at h; split at h <;> cases h
+
+/-- A group of non-initiation events leaves the pending transfers unchanged. -/
+theorem fireGroup_pending {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup l a s es final vs) (hes : ∀ x ∈ es, ∀ t, x.event ≠ .initiate t) :
+    final.pending = s.pending := by
+  induction g with
+  | nil => rfl
+  | @cons _ x _ _ _ _ _ _ _ _ _ fire _ ih =>
+    rw [ih (fun x hx => hes x (List.mem_cons_of_mem _ hx))]
+    have h0 := hes x List.mem_cons_self
+    cases fire <;> first | rfl | exact absurd rfl (h0 _)
+
+/-- **No transfer in any run.** In every run of the generated launch, nothing is pending and the
+history holds no delivery. -/
+theorem genK24P_run_no_delivery (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) :
+    f.pending = [] ∧ ∀ a t i, Occurrence.delivered a t i ∉ f.history := by
+  suffices ∀ s, RunReach (genK24PLaunch (plan128 v) env σ₀ C N) s → s.pending = [] →
+      (∀ a t i, Occurrence.delivered a t i ∉ s.history) → ∀ {sched f},
+      Run (genK24PLaunch (plan128 v) env σ₀ C N) s sched f →
+      f.pending = [] ∧ ∀ a t i, Occurrence.delivered a t i ∉ f.history from
+    this _ (runReach_initial _ σ) rfl (by intro a t i h; cases h) run
+  intro s hs hp hd sched f run
+  induction run with
+  | nil => exact ⟨hp, hd⟩
+  | cons st _ ih =>
+    refine ih (runReach_step hs st) ?_ ?_
+    · cases st with
+      | segment => exact hp
+      | fire atPC _ events =>
+        refine (fireGroup_pending events fun x hx t => ?_).trans hp
+        obtain ⟨-, -, -, -, -, -, he⟩ := genK24P_group_events v env hN hσ hcount (hs.1 _ _ atPC) hx
+        exact genEvent_not_initiate he t
+      | deliver outstanding => rw [hp] at outstanding; simp at outstanding
+    · cases st with
+      | segment =>
+        intro a t i h
+        simp only [List.mem_append, List.mem_singleton] at h
+        rcases h with h | h
+        · exact hd _ _ _ h
+        · cases h
+      | fire atPC _ events =>
+        intro a t i h
+        rw [fireGroup_history events] at h
+        simp only [List.mem_append, List.mem_map] at h
+        rcases h with h | ⟨x, -, hx⟩
+        · exact hd _ _ _ h
+        · cases hx
+      | deliver outstanding => rw [hp] at outstanding; simp at outstanding
+
+/-- Every access of an issued occurrence of a run is a system-scope atomic: a DL-140 word
+release or the patched-220 load. The rendezvous counter and the block phase object are not
+memory cells. -/
+theorem genK24P_event_atomic (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) {kind : AccessKind}
+    {p : Addr} {m : VeriTile.Dist.Mode} (hm : (kind, p, m) ∈ x.event.accesses) :
+    ∃ o, m = .atomic .sys o := by
+  obtain ⟨-, -, -, -, -, -, he⟩ := genK24P_run_events v env hN hσ hcount run ho
+  rcases he with ⟨m', he⟩ | ⟨n, he⟩ | ⟨r, d, he⟩ | ⟨r, tx, he⟩ | ⟨c, k, he⟩ <;> rw [he] at hm
+  · simp [Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+  · simp [Event.accesses, BlocksCut.counter] at hm
+  · simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at hm
+    exact ⟨_, hm.2.2⟩
+  · simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    exact ⟨_, hm.2.2⟩
+  · unfold SyncCut.half at hm
+    split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+
+/-- **Step 3, the event half of DRF.** In every run of the generated launch, two accesses to one
+cell by occurrences that are not segments are atomic with respect to each other (both are
+system-scope atomics), so no such pair is a data race (`DataRace` needs
+`¬ Mode.AtomicFor`), whatever happens-before orders. -/
+theorem genK24P_events_atomicFor (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {i j : Nat} {x y : Occurrence} (hi : f.history[i]? = some x) (hj : f.history[j]? = some y)
+    (hxs : ∀ a r w, x ≠ .segment a r w) (hys : ∀ a r w, y ≠ .segment a r w)
+    {p : Addr} {kind kind' : AccessKind} {m m' : VeriTile.Dist.Mode}
+    (hx : x.access p kind m) (hy : y.access p kind' m') :
+    Mode.AtomicFor x.owner y.owner m m' := by
+  obtain ⟨-, hd⟩ := genK24P_run_no_delivery v env hN hσ hcount run
+  have key : ∀ (z : Occurrence) (n : Nat) (kind : AccessKind) (m : VeriTile.Dist.Mode),
+      f.history[n]? = some z → (∀ a r w, z ≠ .segment a r w) → z.access p kind m →
+      ∃ o, m = .atomic .sys o := by
+    intro z n kind m hz hzs hza
+    have hmem : z ∈ f.history := List.mem_of_getElem? hz
+    cases z with
+    | segment a r w => exact absurd rfl (hzs a r w)
+    | issued a e => exact genK24P_event_atomic v env hN hσ hcount run hmem hza
+    | delivered a t s => exact absurd hmem (hd a t s)
+  obtain ⟨o, rfl⟩ := key x i kind m hi hxs hx
+  obtain ⟨o', rfl⟩ := key y j kind' m' hj hys hy
+  exact ⟨trivial, trivial⟩
+
+/-- **Happens-before from the word release to the load.** In any history, when the patched-220
+load of thread `t` of rank `r` at `j` reads from the DL-140 word release of thread `r` of rank
+`t` at `i`, the release happens before the load for the cell `barrier_signal[t]` of rank `r`
+(`genK24P_word_edge`). -/
+theorem genK24P_word_hb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (C N r t : Nat) {h : History} {i j : Nat}
+    (hrel : (h[i]? >>= Occurrence.event?) =
+      some (genAgent t r, BlocksCut.wordRelease (barrierView N t).base 1 t r))
+    (hacq : (h[j]? >>= Occurrence.event?) =
+      some (genAgent r t, .access .load ⟨.global r, ⟨"barrier_signal"⟩, t⟩ (.atomic .sys .acquire)))
+    (hrf : ReadsFrom h i j (.word (BlocksCut.wordOn (barrierView N t).base 1 t r))) :
+    HB (genK24PLaunch plan env σ₀ C N) h ⟨.global r, ⟨"barrier_signal"⟩, t⟩ i j :=
+  SyncEdge.hb_of_readsFrom (genK24P_word_edge _ N r t) hrel hacq rfl hrf
 
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
@@ -582,10 +763,20 @@ theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
 #axiomsClean genK24P_run_events
 #axiomsClean genK24P_run_reads_no_extra
 #axiomsClean genK24P_frame_events
-#axiomsClean loadValue_nat
 #axiomsClean genEvent_half
-#axiomsClean genK24P_ld_nat_error
 #axiomsClean genK24P_error_stuck
+#axiomsClean genK24P_group_events
+#axiomsClean loadValue_word
+#axiomsClean loadValue_word_big
+#axiomsClean genK24P_ld_word_ok
+#axiomsClean genK24P_ld_word_big
+#axiomsClean genK24P_word_no_wrap
+#axiomsClean genEvent_not_initiate
+#axiomsClean fireGroup_pending
+#axiomsClean genK24P_run_no_delivery
+#axiomsClean genK24P_event_atomic
+#axiomsClean genK24P_events_atomicFor
+#axiomsClean genK24P_word_hb
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -605,9 +796,19 @@ theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
 #print axioms genK24P_run_events
 #print axioms genK24P_run_reads_no_extra
 #print axioms genK24P_frame_events
-#print axioms loadValue_nat
 #print axioms genEvent_half
-#print axioms genK24P_ld_nat_error
 #print axioms genK24P_error_stuck
+#print axioms genK24P_group_events
+#print axioms loadValue_word
+#print axioms loadValue_word_big
+#print axioms genK24P_ld_word_ok
+#print axioms genK24P_ld_word_big
+#print axioms genK24P_word_no_wrap
+#print axioms genEvent_not_initiate
+#print axioms fireGroup_pending
+#print axioms genK24P_run_no_delivery
+#print axioms genK24P_event_atomic
+#print axioms genK24P_events_atomicFor
+#print axioms genK24P_word_hb
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim

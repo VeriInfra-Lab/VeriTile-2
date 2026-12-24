@@ -640,6 +640,18 @@ theorem genK24P_wb_sync (plan : Ops.FillPlan) (C N r tx j : Nat) (g : Expr.Frame
   rw [nested_next_eq_lib _ _ _ hnest]
   simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption]
 
+/-- A load result is the source literal of an int32: an `.int` cell in range, or (#2804 F1c) a
+counting-view `.nat` cell below `2^32` read back as the int32 of its 32 bits. -/
+theorem loadValue_int32 {cell : VeriTile.Triton.MemCell} {v : Value}
+    (h : MemCut.loadValue cell = .ok v) : ∃ i : Int, (-2^31 ≤ i ∧ i < 2^31) ∧ v = MemCut.literal i := by
+  unfold MemCut.loadValue at h
+  repeat' split at h
+  all_goals first
+    | (cases h; exact ⟨_, ‹_›, rfl⟩)
+    | (cases h; exact ⟨_, ⟨le_trans (by norm_num) (BitVec.le_toInt _),
+        lt_of_lt_of_le BitVec.toInt_lt (by norm_num)⟩, rfl⟩)
+    | cases h
+
 /-- **Patched 220 to the finish.** At the continuation of a patched-220 load whose cell holds an
 int32 (`MemCut.loadValue`), the segment stores the thread's own `barrier_acq[0]` and changes no
 binding, then patched 221 and the finish. -/
@@ -652,17 +664,10 @@ theorem genK24P_ld_finish (plan : Ops.FillPlan) (C N r tx j : Nat) (q : Cursor) 
       .ok {(ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync221] []) v).frame σ' with
         memory := σ'.putCell (acqView r tx).base c}) ∧
     SyncFinish plan C N r tx j (ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync221] []) v) σ' := by
-  unfold MemCut.loadValue at hv
-  split at hv
-  · rename_i i _
-    split at hv
-    · rename_i hi
-      cases hv
-      exact genK24P_wb_sync plan C N r tx j _ hi (by simp [withAcq, Cursor.frame])
-        (by simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn)
-        (by simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk) σ'
-    · cases hv
-  · cases hv
+  obtain ⟨i, hi, rfl⟩ := loadValue_int32 hv
+  exact genK24P_wb_sync plan C N r tx j _ hi (by simp [withAcq, Cursor.frame])
+    (by simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn)
+    (by simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk) σ'
 
 /-! ## `DD:208` chained to patched 219–221 -/
 
@@ -1437,6 +1442,7 @@ def genK24_quoted_not_drf : Prop :=
 #print axioms genK24P_hand_store_owner
 #print axioms genK24P_extra_cell
 #axiomsClean sync_rest
+#axiomsClean loadValue_int32
 #axiomsClean genK24P_ld_finish
 #axiomsClean genArgsP_valid
 #axiomsClean genK24P_start
@@ -1444,6 +1450,7 @@ def genK24_quoted_not_drf : Prop :=
 #axiomsClean genK24P_dd201
 #axiomsClean genK24P_thread_run
 #print axioms sync_rest
+#print axioms loadValue_int32
 #print axioms genK24P_ld_finish
 #print axioms genArgsP_valid
 #print axioms genK24P_start
