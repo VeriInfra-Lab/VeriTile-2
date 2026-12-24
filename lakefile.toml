@@ -1061,6 +1061,7 @@ globs = [
   "tests.lean.TileLangExec",
   "tests.lean.TileLangExecFootprint",
   "tests.lean.TileScaleCursorNested",
+  "tests.lean.TileScaleNestedLaunchAt",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
