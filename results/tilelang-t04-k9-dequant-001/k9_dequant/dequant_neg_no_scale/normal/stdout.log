@@ -1,0 +1,2 @@
+2026-12-24 12:41:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `dequant_neg_no_scale` with `out_idx=[-1]`
+2026-12-24 12:41:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `dequant_neg_no_scale`
