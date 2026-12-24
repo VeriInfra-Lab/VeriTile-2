@@ -990,6 +990,9 @@ theorem eval_memory_indep (f : Expr.Frame) (σ₁ σ₂ : DistState) (v : Value)
   · rename_i x
     simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
     rw [eval_memory_indep f σ₁ σ₂ x h.1]; rfl
+  · rename_i x
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1]; rfl
   · rename_i x y
     simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
     rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]; rfl
