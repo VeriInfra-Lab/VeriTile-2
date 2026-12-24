@@ -101,11 +101,18 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   and `repairedK24_drf`. `localNext`: `sameLocal_symm'`, `nested_nextLocal` (from
   `Nested.next_determine_lib`, and a failing walk fails in every agreeing state),
   `genThreadsP_some`, **`genK24P_localNext`** (the `localNext` field, every fill plan).
+  `rosters`: `grp` (the group a thread fires at each depth), `ownL`, `ownL_succ`, `grp_actor`,
+  `grp_ready`, `grp_wait`, `OInv`, `oinv_step`, `genK24P_run_oinv` (each thread's entries of the
+  trace are its own trace after its number of steps), `grp_late`, `ownL15_eq`, `ownL_prefix`,
+  the named roster premise `K24Roster` (`env.roster`: the rendezvous counter of `DD:208` has the
+  `128 N` threads as roster, each rank's block phase object its 128 threads, both start at `0`),
+  `own_disc` and **`genK24P_rosters`** (the `rosters` field, under `K24Roster` and
+  `K24CounterInit`).
 
 Not proved here: a simulation in the other direction (hand runs onto generated runs), the memory
 of the fold (the hand run is a control-state image: hand memory and cells are not related to the
 generated cells), pieces 1 and 2, `K24SignalSymm`, `K24CounterInit` and `K24GridRank` (named
-premises), `rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
+premises), `K24Roster` (named premise), and the remaining `footprints` fields. `ImplementsAll` cannot hold while
 `genK24P_not_soundLaunch` stands. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
@@ -4516,6 +4523,219 @@ theorem genK24P_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
     · intro _ _ _ _ _; rfl
   · intro _ _ _ _ _; rfl
 
+/-! ## Round 11: `rosters` -/
+
+/-- The group a thread fires at the waiting stage of depth `n` (empty at every other depth). -/
+def grp (N r tx n : Nat) : List Emission :=
+  if n = 1 then [eArr r tx] else if n = 3 then [eWait1 N r tx] else if n = 5 then eRel r tx :: tRel N r tx
+  else if n = 7 then [eWait2 N r tx] else if tx < N ∧ n = 9 then [eLd r tx]
+  else if n = sd N tx then [eSync r tx (2 * 0)] else if n = sd N tx + 2 then [eSync r tx (2 * 0 + 1)]
+  else []
+
+/-- The own trace of a thread after `d` steps. -/
+def ownL (N r tx d : Nat) : Trace :=
+  ((List.range d).flatMap (grp N r tx)).map fun x => (x.actor, x.event)
+
+theorem ownL_succ (N r tx d : Nat) :
+    ownL N r tx (d + 1) = ownL N r tx d ++ (grp N r tx d).map fun x => (x.actor, x.event) := by
+  simp [ownL, List.range_succ, List.flatMap_append]
+
+theorem grp_actor {N r tx n : Nat} : ∀ x ∈ grp N r tx n, x.actor = genAgent r tx := by
+  unfold grp; split_ifs <;> simp [eArr, eWait1, eRel, tRel, eWait2, eLd, eSync]
+
+theorem grp_ready {v C N r tx : Nat} {σ₀ : DistState} {q : Cursor} {d : Nat}
+    (hs : StageE v C N r tx σ₀ (.ready (.ok q)) d) : grp N r tx d = [] := by
+  generalize hc0 : (VeriTile.Dist.Cursor.ready (.ok q) : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  cases hs <;> first | (cases hc0; done) |
+    (by_cases htn : tx < N <;> simp [grp, sd, htn])
+
+theorem grp_wait {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {d : Nat}
+    (hs : StageE v C N r tx σ₀ (.waiting h t k) d) : h :: t = grp N r tx d := by
+  generalize hc0 : (VeriTile.Dist.Cursor.waiting h t k : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  cases hs <;> first | (cases hc0; done) |
+    (cases hc0; by_cases htn : tx < N <;> first | (simp [grp, sd, htn]; done) | omega)
+
+/-- The own-trace invariant: each thread's entries of the trace are its own trace after its
+number of steps, and every entry is a generated thread's. -/
+def OInv (N : Nat) (pre : Schedule) (s : Config (Except String Cursor)) : Prop :=
+  (∀ r tx, r < N → tx < 128 →
+    s.trace.filter (fun y => decide (y.1 = genAgent r tx)) = ownL N r tx (cnt (genAgent r tx) pre)) ∧
+  ∀ y ∈ s.trace, ∃ r tx, r < N ∧ tx < 128 ∧ y.1 = genAgent r tx
+
+theorem oinv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {pre : Schedule} {s t : Config (Except String Cursor)} {c : Choice}
+    (hrun : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) pre s)
+    (hO : OInv N pre s) (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) :
+    OInv N (pre ++ [c]) t := by
+  have hE := genK24P_run_einv v env hN hσ hcount hrun
+  obtain ⟨hpend, hag, -⟩ := genK24P_run_inv v env hN hσ hcount hrun
+  obtain ⟨hO1, hO2⟩ := hO
+  cases st with
+  | segment atPC code owner access success =>
+    rename_i b pc seg mem
+    obtain ⟨rb, tb, hrb, htb, rfl⟩ := hag _ _ atPC
+    have htr : (s.history ++ [Occurrence.segment (genAgent rb tb) (seg.reads s.mem)
+        (seg.writes s.mem)]).filterMap Occurrence.event? = s.trace := by
+      simp [Machine.trace, Occurrence.event?]
+    refine ⟨fun r tx hr htx => ?_, fun y hy => hO2 y (by rw [← htr]; exact hy)⟩
+    show (List.filterMap Occurrence.event? _).filter _ = _
+    rw [htr, cnt_snoc, hO1 r tx hr htx]
+    by_cases hab : genAgent r tx = genAgent rb tb
+    · obtain ⟨rfl, rfl⟩ := genAgent_inj hab
+      have hst := (hE r tx hr htx).1 _ atPC
+      cases pc with
+      | error e =>
+        have hprog : (genK24PLaunch (plan128 v) env σ₀ C N).program (genAgent r tx) = prog v C N r tx :=
+          genK24P_program _ env σ₀ hr htx
+        subst code; rw [hprog] at success
+        simp [prog, progP, Nested.program] at success
+      | ok q => simp [ownL_succ, grp_ready hst]
+    · simp [Ne.symm hab]
+  | fire atPC owned events =>
+    rename_i b h t' k final values
+    obtain ⟨rb, tb, hrb, htb, rfl⟩ := hag _ _ atPC
+    have hgb := grp_wait ((hE rb tb hrb htb).1 _ atPC)
+    have htr : final.trace = s.trace ++ (h :: t').map fun x => (x.actor, x.event) := by
+      simp [Machine.trace, fireGroup_history events, List.filterMap_map, Occurrence.event?]
+    have hact : ∀ x ∈ h :: t', x.actor = genAgent rb tb := by rw [hgb]; exact grp_actor
+    refine ⟨fun r tx hr htx => ?_, fun y hy => ?_⟩
+    · show final.trace.filter _ = _
+      rw [htr, List.filter_append, hO1 r tx hr htx, cnt_snoc]
+      by_cases hab : genAgent r tx = genAgent rb tb
+      · obtain ⟨rfl, rfl⟩ := genAgent_inj hab
+        rw [if_pos rfl, ownL_succ, ← hgb, List.filter_eq_self.2]
+        intro y hy
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+        simp [hact x hx]
+      · rw [if_neg (fun e => hab (Choice.agent.inj e).symm), Nat.add_zero, List.filter_eq_nil_iff.2, List.append_nil]
+        intro y hy
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+        simp [hact x hx, Ne.symm hab]
+    · change y ∈ final.trace at hy
+      rw [htr, List.mem_append] at hy
+      rcases hy with hy | hy
+      · exact hO2 y hy
+      · obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+        exact ⟨rb, tb, hrb, htb, hact x hx⟩
+  | deliver outstanding =>
+    rw [hpend] at outstanding; simp at outstanding
+
+theorem genK24P_run_oinv (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) : OInv N sched f := by
+  suffices ∀ pre s, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) pre s → OInv N pre s →
+      ∀ {sched f}, Run (genK24PLaunch (plan128 v) env σ₀ C N) s sched f → OInv N (pre ++ sched) f by
+    simpa using this [] _ (.nil _) ⟨fun r tx _ _ => by simp [Launch.initial, Machine.trace, ownL, cnt],
+      fun y hy => by simp [Launch.initial, Machine.trace] at hy⟩ run
+  intro pre s hpre hO sched f run
+  induction run generalizing pre with
+  | nil => simpa using hO
+  | cons st _ ih =>
+    have := ih (pre ++ [_]) (run_snoc hpre st) (oinv_step v env hN hσ hcount hpre hO st)
+    simpa using this
+
+theorem grp_late {N r tx n : Nat} (hn : 15 ≤ n) : grp N r tx n = [] := by
+  have : sd N tx ≤ 11 := by unfold sd; split <;> omega
+  unfold grp; split_ifs <;> first | omega | rfl
+
+/-- The full own trace, written out. -/
+theorem ownL15_eq (N r tx : Nat) : ownL N r tx 15 =
+    ([eArr r tx, eWait1 N r tx] ++ (eRel r tx :: tRel N r tx) ++ [eWait2 N r tx] ++
+      (if tx < N then [eLd r tx] else []) ++ [eSync r tx (2 * 0), eSync r tx (2 * 0 + 1)]).map
+      fun x => (x.actor, x.event) := by
+  have hg : ∀ n, n < 15 → grp N r tx n = if n = 1 then [eArr r tx] else if n = 3 then [eWait1 N r tx]
+      else if n = 5 then eRel r tx :: tRel N r tx else if n = 7 then [eWait2 N r tx]
+      else if tx < N ∧ n = 9 then [eLd r tx] else if n = sd N tx then [eSync r tx (2 * 0)]
+      else if n = sd N tx + 2 then [eSync r tx (2 * 0 + 1)] else [] := fun _ _ => rfl
+  unfold ownL
+  by_cases htn : tx < N
+  · have hsd : sd N tx = 11 := by simp [sd, htn]
+    simp [List.range_succ, grp, hsd, htn]
+  · have hsd : sd N tx = 9 := by simp [sd, htn]
+    simp [List.range_succ, grp, hsd, htn]
+
+theorem ownL_prefix (N r tx d : Nat) : ownL N r tx d <+: ownL N r tx 15 := by
+  have hp : ∀ d m, ownL N r tx d <+: ownL N r tx (d + m) := by
+    intro d m
+    induction m with
+    | zero => exact List.prefix_refl _
+    | succ m ih => rw [← Nat.add_assoc, ownL_succ]; exact ih.trans (List.prefix_append _ _)
+  have he : ∀ m, ownL N r tx (15 + m) = ownL N r tx 15 := by
+    intro m
+    induction m with
+    | zero => rfl
+    | succ m ih => rw [← Nat.add_assoc, ownL_succ, grp_late (by omega), ih]; simp
+  by_cases hd : d ≤ 15
+  · have := hp d (15 - d); rwa [show d + (15 - d) = 15 by omega] at this
+  · have := he (d - 15); rw [show 15 + (d - 15) = d by omega] at this; rw [this]
+
+/-- **The roster premise** (`env.roster`, tier B, with the owner): the rendezvous counter of the
+`DD:208` barrier has the `128 N` generated threads as its roster, the block phase object of each
+rank's CTA has its 128 threads, and both start at `0`. -/
+def K24Roster {P : Type} (N : Nat) (l : Launch P) : Prop :=
+  (∃ L, l.roster (BlocksCut.counter 0) = some L ∧ L.Nodup ∧ L.length = 128 * N ∧
+    ∀ r tx, r < N → tx < 128 → genAgent r tx ∈ L) ∧
+  ∀ r, r < N → ∃ L, l.roster (SyncCut.phaseObject ⟨r, [0]⟩ 128) = some L ∧ L.Nodup ∧
+    L.length = 128 ∧ l.initialCount (SyncCut.phaseObject ⟨r, [0]⟩ 128) = 0 ∧
+    ∀ tx, tx < 128 → genAgent r tx ∈ L
+
+theorem own_disc {P : Type} {l : Launch P} {N r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hro : K24Roster N l) (hinit : l.initialCount (BlocksCut.counter 0) = 0) :
+    RosterDiscipline l (ownL N r tx 15) := by
+  obtain ⟨⟨L0, h0, l0, n0, m0⟩, hph⟩ := hro
+  obtain ⟨L1, h1, l1, n1, i1, m1⟩ := hph r hr
+  have a0 := m0 r tx hr htx
+  have a1 := m1 tx htx
+  rw [ownL15_eq]
+  by_cases htn : tx < N
+  all_goals
+    simp only [htn, if_true, if_false, tRel, List.map, List.cons_append, List.nil_append,
+      List.append_nil]
+    apply RosterDiscipline.of_entries
+    intro i hi c hc
+    simp at hi
+    interval_cases i
+  all_goals
+    simp [eArr, eWait1, eRel, eWait2, eLd, eSync, SyncCut.half, BlocksCut.wordRelease,
+      Event.bump?, Trace.arrivals]
+  all_goals
+    intros
+    subst_vars
+    simp_all [BlocksCut.counter, SyncCut.phaseObject, Counter.IsBarrier]
+
+
+/-- **The `rosters` field of `SoundLaunch`** for the generated launch, under the named roster
+premise `K24Roster` (`env.roster`, tier B) and `K24CounterInit` (both counters start at `0`). -/
+theorem genK24P_rosters (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N)) :
+    ∀ σ sched f, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f →
+      RosterDiscipline (genK24PLaunch (plan128 v) env σ₀ C N) f.trace := by
+  intro σ sched f run
+  obtain ⟨hO1, hO2⟩ := genK24P_run_oinv v env hN hσ hcount run
+  apply RosterDiscipline.of_actors
+  intro x
+  by_cases hx : ∃ r tx, r < N ∧ tx < 128 ∧ x = genAgent r tx
+  · obtain ⟨r, tx, hr, htx, rfl⟩ := hx
+    rw [hO1 r tx hr htx]
+    exact (own_disc hr htx hro hinit).of_prefix (ownL_prefix N r tx _)
+  · have hnil : f.trace.filter (fun y => decide (y.1 = x)) = [] :=
+      List.filter_eq_nil_iff.2 fun y hy => by
+        obtain ⟨r, tx, hr, htx, he⟩ := hO2 y hy
+        simp only [decide_eq_true_eq]
+        intro hyx
+        exact hx ⟨r, tx, hr, htx, by rw [← hyx]; exact he⟩
+    rw [hnil]
+    exact RosterDiscipline.of_quiet (by simp)
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -4709,6 +4929,17 @@ theorem genK24P_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
 #axiomsClean nested_nextLocal
 #axiomsClean genThreadsP_some
 #axiomsClean genK24P_localNext
+#axiomsClean ownL_succ
+#axiomsClean grp_actor
+#axiomsClean grp_ready
+#axiomsClean grp_wait
+#axiomsClean oinv_step
+#axiomsClean genK24P_run_oinv
+#axiomsClean grp_late
+#axiomsClean ownL15_eq
+#axiomsClean ownL_prefix
+#axiomsClean own_disc
+#axiomsClean genK24P_rosters
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -4903,5 +5134,16 @@ theorem genK24P_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
 #print axioms nested_nextLocal
 #print axioms genThreadsP_some
 #print axioms genK24P_localNext
+#print axioms ownL_succ
+#print axioms grp_actor
+#print axioms grp_ready
+#print axioms grp_wait
+#print axioms oinv_step
+#print axioms genK24P_run_oinv
+#print axioms grp_late
+#print axioms ownL15_eq
+#print axioms ownL_prefix
+#print axioms own_disc
+#print axioms genK24P_rosters
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
