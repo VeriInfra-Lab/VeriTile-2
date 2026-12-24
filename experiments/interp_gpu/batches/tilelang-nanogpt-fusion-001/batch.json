@@ -1,0 +1,503 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-nanogpt-fusion-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 600,
+  "notes": [
+    "#2673, owner list 78 item 5d (b): project-written (\u9879\u76ee\u81ea\u5199) fused TileLang kernels for nanoGPT linear+GELU and linear+residual. Not upstream TileLang kernels.",
+    "Every launch disables fast math. The torch reference is float64 on the same inputs.",
+    "zero_bias and zero_residual launch the kernel with that input zeroed; the reference keeps it. Both controls must disagree; all other cases must agree."
+  ],
+  "tests": [
+    {
+      "id": "linear_gelu/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_gelu/normal",
+        "op": "linear_gelu",
+        "m": 32,
+        "n": 48,
+        "k": 64,
+        "control": null,
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            32,
+            64
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "3ab4fe85164146b75c8ae0b7b2c734adb966b031a897b153c73b7bc0d8684c66"
+        },
+        {
+          "name": "w",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "344ffd3f6b90cdf1da6d0e2fd297c09beb79905775a8552dbc0a61fba26b5a30"
+        },
+        {
+          "name": "b",
+          "shape": [
+            48
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "ab3ccf5fe01b32d1221dc5cf6cb2f1c7fdf29d045d24c85bba25824dc0a6f840"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            32,
+            48
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "linear_gelu/ragged",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_gelu/ragged",
+        "op": "linear_gelu",
+        "m": 13,
+        "n": 19,
+        "k": 37,
+        "control": null,
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            13,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "5211368a7bb17ab9038376d0b40648b4297b62d8e9295df38ae2717a2e6bb4c5"
+        },
+        {
+          "name": "w",
+          "shape": [
+            19,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "8b45394cf42cf7a69005aaa83737c046ff06bf96dc65e863936035eb98919d58"
+        },
+        {
+          "name": "b",
+          "shape": [
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "d0151860d10c0d7fc986a4ab86f066e8e8820b8ed40bc182b42ffd6ef5394cf6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "linear_residual/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_residual/normal",
+        "op": "linear_residual",
+        "m": 32,
+        "n": 48,
+        "k": 64,
+        "control": null,
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            32,
+            64
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "3ab4fe85164146b75c8ae0b7b2c734adb966b031a897b153c73b7bc0d8684c66"
+        },
+        {
+          "name": "w",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "344ffd3f6b90cdf1da6d0e2fd297c09beb79905775a8552dbc0a61fba26b5a30"
+        },
+        {
+          "name": "b",
+          "shape": [
+            48
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "ab3ccf5fe01b32d1221dc5cf6cb2f1c7fdf29d045d24c85bba25824dc0a6f840"
+        },
+        {
+          "name": "res",
+          "shape": [
+            32,
+            48
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267303
+          },
+          "sha256": "ca6d0a8e06388758332b45480a579aa9cd7c59275f69405d4fbe7493549a9b94"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            32,
+            48
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "linear_residual/ragged",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_residual/ragged",
+        "op": "linear_residual",
+        "m": 13,
+        "n": 19,
+        "k": 37,
+        "control": null,
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            13,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "5211368a7bb17ab9038376d0b40648b4297b62d8e9295df38ae2717a2e6bb4c5"
+        },
+        {
+          "name": "w",
+          "shape": [
+            19,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "8b45394cf42cf7a69005aaa83737c046ff06bf96dc65e863936035eb98919d58"
+        },
+        {
+          "name": "b",
+          "shape": [
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "d0151860d10c0d7fc986a4ab86f066e8e8820b8ed40bc182b42ffd6ef5394cf6"
+        },
+        {
+          "name": "res",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267303
+          },
+          "sha256": "03614a59d9531dad90db973d9d4413297a8fdf0b0fc97b1fc32cbae9428bb3f7"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "linear_gelu/zero_bias",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_gelu/zero_bias",
+        "op": "linear_gelu",
+        "m": 13,
+        "n": 19,
+        "k": 37,
+        "control": "b",
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            13,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "5211368a7bb17ab9038376d0b40648b4297b62d8e9295df38ae2717a2e6bb4c5"
+        },
+        {
+          "name": "w",
+          "shape": [
+            19,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "8b45394cf42cf7a69005aaa83737c046ff06bf96dc65e863936035eb98919d58"
+        },
+        {
+          "name": "b",
+          "shape": [
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "d0151860d10c0d7fc986a4ab86f066e8e8820b8ed40bc182b42ffd6ef5394cf6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "linear_residual/zero_residual",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::run",
+      "launch": {
+        "case_id": "linear_residual/zero_residual",
+        "op": "linear_residual",
+        "m": 13,
+        "n": 19,
+        "k": 37,
+        "control": "res",
+        "source_path": "bench/equiv/nanogpt_fusion/tilelang/kernels.py",
+        "source_sha256": "7f222b56da52512d4913d18fd323ff0c4b610ce90c4bd30828118e4937804b93",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            13,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267300
+          },
+          "sha256": "5211368a7bb17ab9038376d0b40648b4297b62d8e9295df38ae2717a2e6bb4c5"
+        },
+        {
+          "name": "w",
+          "shape": [
+            19,
+            37
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267301
+          },
+          "sha256": "8b45394cf42cf7a69005aaa83737c046ff06bf96dc65e863936035eb98919d58"
+        },
+        {
+          "name": "b",
+          "shape": [
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267302
+          },
+          "sha256": "d0151860d10c0d7fc986a4ab86f066e8e8820b8ed40bc182b42ffd6ef5394cf6"
+        },
+        {
+          "name": "res",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "gen": {
+            "class": "normal",
+            "seed": 267303
+          },
+          "sha256": "03614a59d9531dad90db973d9d4413297a8fdf0b0fc97b1fc32cbae9428bb3f7"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "shape": [
+            13,
+            19
+          ],
+          "dtype": "fp32",
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
