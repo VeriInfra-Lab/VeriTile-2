@@ -1034,6 +1034,7 @@ globs = [
   "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileLangScaleMemCut",
   "tests.lean.TileLangScaleWaitCut",
+  "tests.lean.TileLangScaleBlocksCut",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",

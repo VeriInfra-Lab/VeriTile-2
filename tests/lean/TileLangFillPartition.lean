@@ -100,7 +100,7 @@ theorem dl89_all (σ : DistState) :
   · intro t _ ht
     exact ⟨thread t, List.mem_map.2 ⟨t, List.mem_range.2 ht, rfl⟩, rfl⟩
 
-/-! ## DL:120: a row is cleared by two other threads -/
+/-! ## DL:120: row `a` is cleared by threads `2a` and `2a + 1` (mod 256), in general not its own -/
 
 theorem dl120_owner (a b : Nat) :
     fillOwner 4 256 (flatIndex [256, 2 * 4] [a, b]) = (2 * a + b / 4) % 256 :=
