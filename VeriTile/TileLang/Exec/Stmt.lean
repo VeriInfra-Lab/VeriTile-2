@@ -48,11 +48,14 @@ def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Alloc
   let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
-/-- Shared with the segment bridge. Failure to build is distinct from a failed precondition. -/
+/-- Shared with the segment bridge. Failure to build is distinct from a failed precondition.
+The library defaults to the executor's `libraryAt` (F10b, #2804). -/
 noncomputable def contractFor (ctx : Context) (f : Expr.Frame) (s : Statement)
-    (agent : Agent := .cta ctx.cta) : Except String Ops.Contract := do
+    (agent : Agent := .cta ctx.cta)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
+    Except String Ops.Contract := do
   let call ← s.tileOpAt ctx.mode
-  let some build := Ops.libraryAt ctx.mode ctx.support ctx.rounding call.contract
+  let some build := lib call.contract
     | throw s!"no local contract for {call.contract}"
   build agent f.names call
 
