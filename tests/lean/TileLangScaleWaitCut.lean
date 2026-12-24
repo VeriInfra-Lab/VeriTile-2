@@ -21,7 +21,7 @@ At `9ba8a605` the waits take `(value, expected, peer=-1)` and spin on `ld_volati
 - **`71e71457`.** `scope="gpu"` gives a GPU-scope acquire; `semantics="volatile"` a plain poll.
 - **Refusals.** A scope keyword at `9ba8a605`; `wait_eq` with a negative threshold (DL-112);
   a buffer that is not a declared signal; a threshold that reads memory; a word without the
-  `int32` layout; a non-literal peer operand equal to `-1`.
+  `int32` layout; a non-literal peer operand equal to `-1`; an explicit `None` peer operand.
 - **Mutation.** Dropping the peer operand of `DD:334` keeps the wait on rank 1. -/
 
 namespace VeriTile.Tests.TileLangScaleWaitCut
@@ -174,6 +174,12 @@ example : cut input dd431 (fun _ => none) = .error "signal layout mismatch" := b
 /-- Only the literal `-1` is local at both pins (`WaitOpNode::is_distributed`). -/
 example : cut input (.invoke `T.wait_ne [.pos headWord, .pos (.integer 0), .pos (.ident `m1)]) =
     .error "non-literal peer -1" := by
+  rfl'
+
+/-- An explicit `None` peer operand is refused. -/
+example : (match cut input (.invoke `T.wait_ne [.pos headWord, .pos (.integer 0), .keyword `peer (.ident `None)]) with
+      | .error _ => Bool.true
+      | _ => Bool.false) = Bool.true := by
   rfl'
 
 /-! ## Mutation -/
