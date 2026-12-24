@@ -9,7 +9,11 @@ against the `DL:101` increment (`expert` site):
   increment and the increment. Unconditional means at the shallowest brace depth reached between
   the two statements, so a barrier inside a branch or inside the clear loop does not count.
 - `barrier-absent`: clear and increment found, no such barrier.
-- `unrecognized`: the clear or the increment was not found; the excerpt must be read by hand.
+- `unrecognized`: the clear or the increment was not found, the zero store is not on the incremented
+  buffer (same named array, or for `buf_dyn_shmem` the site's base word: 0 for the expert buffer, 1024 for
+  the rank buffer), shared memory is used by any statement strictly between the two, or the kernel body
+  has a conditional preprocessor directive (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`). Comments are
+  stripped before the analysis. The source must be read by hand.
 - `compile-failed`: the test status is `compile_error`; `unavailable` for any other non-ok status.
 
 The prediction is `barrier-present` at both sites on every geometry. Exit 0 when every test
@@ -37,6 +41,11 @@ SHARED_DECL_RE = re.compile(r'__shared__[^;]*?\b([A-Za-z_]\w*)\s*\[')
 ZERO_RE = re.compile(r'^\(*\s*(?:make_(?:u?int|float|u?short|u?char|u?longlong)[1-4]\(\s*0(?:\s*,\s*0)*\s*\)|\(\w+\)\s*0|0|0\.0+e\+00f?)\s*\)*$')
 BARRIER_RE = re.compile(r'^(?:__syncthreads\s*\(\s*\)|asm\s+volatile\s*\(\s*"\s*(?:bar|barrier)\.sync\s+0\s*;?\s*"[^;]*\))$')
 RANK_ANCHOR_RE = re.compile(r'^rank_begin_idx\s*=')
+CONDITIONAL_PP_RE = re.compile(r'^\s*#\s*(?:if|ifdef|ifndef|else|elif)\b', re.M)
+COMMENT_RE = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
+# Word offset of each K22 shared buffer in buf_dyn_shmem: the expert buffer [256, 4] is first, the rank buffer
+# [256, 8] follows it (DL:69-71 fix threads and experts_per_sm, so 1024 holds for every geometry).
+SITE_BASE = {'expert': None, 'rank': '1024'}
 
 
 class BundleError(ValueError):
@@ -131,7 +140,19 @@ def is_zero_store(stmt, names):
                 and ZERO_RE.match(parts[1]))
 
 
-def classify_site(segs, start, end, names):
+def same_buffer(site, clear, inc, names):
+    """Clear and increment address the site's own buffer: the same named array, or the site's base word."""
+    named = [n for n in names if n != 'buf_dyn_shmem']
+    if any(touches(clear, [n]) and touches(inc, [n]) for n in named):
+        return True
+    if not (touches(clear, ['buf_dyn_shmem']) and touches(inc, ['buf_dyn_shmem'])):
+        return False
+    base = SITE_BASE[site]
+    has = [bool(re.search(r'\b1024\b', text)) for text in (clear, inc)]
+    return all(has) if base else not any(has)
+
+
+def classify_site(segs, start, end, names, site):
     """Classify the first increment of shared memory in segs[start:end] against its clear."""
     inc = next((i for i in range(start, end) if segs[i][2] == 'stmt' and is_increment(segs[i][0], names)), None)
     if inc is None:
@@ -140,6 +161,13 @@ def classify_site(segs, start, end, names):
                   if segs[i][2] == 'stmt' and is_zero_store(segs[i][0], names)), None)
     if clear is None:
         return {'class': 'unrecognized', 'reason': 'no zero store into shared memory before the increment'}
+    if not same_buffer(site, segs[clear][0], segs[inc][0], names):
+        return {'class': 'unrecognized', 'reason': 'the zero store is not on the incremented buffer',
+                'clear': segs[clear][0], 'increment': segs[inc][0]}
+    between = [segs[i][0] for i in range(clear + 1, inc) if segs[i][2] == 'stmt' and touches(segs[i][0], names)]
+    if between:
+        return {'class': 'unrecognized', 'reason': 'shared memory is used between the clear and the increment',
+                'statements': between[:10]}
     floor = min(depth for _, depth, _ in segs[clear:inc + 1])
     barriers = [i for i in range(clear + 1, inc) if segs[i][2] == 'stmt' and BARRIER_RE.match(segs[i][0])]
     unconditional = [i for i in barriers if segs[i][1] == floor]
@@ -162,14 +190,18 @@ def analyze(source):
     if body is None:
         return {'rank': {'class': 'unrecognized', 'reason': 'K22 kernel definition not found'},
                 'expert': {'class': 'unrecognized', 'reason': 'K22 kernel definition not found'}}
+    if CONDITIONAL_PP_RE.search(body):
+        cond = {'class': 'unrecognized', 'reason': 'conditional preprocessor directive in the kernel body'}
+        return {'rank': cond, 'expert': dict(cond)}
+    body = COMMENT_RE.sub(' ', body)
     names = {'buf_dyn_shmem', *SHARED_DECL_RE.findall(body)}
     segs = segments(body)
     anchor = next((i for i, s in enumerate(segs) if s[2] == 'stmt' and RANK_ANCHOR_RE.match(s[0])), None)
     if anchor is None:
         missing = {'class': 'unrecognized', 'reason': 'rank_begin_idx assignment not found'}
-        return {'rank': missing, 'expert': classify_site(segs, 0, len(segs), names)}
-    return {'rank': classify_site(segs, anchor, len(segs), names),
-            'expert': classify_site(segs, 0, anchor, names)}
+        return {'rank': missing, 'expert': classify_site(segs, 0, len(segs), names, 'expert')}
+    return {'rank': classify_site(segs, anchor, len(segs), names, 'rank'),
+            'expert': classify_site(segs, 0, anchor, names, 'expert')}
 
 
 def _read_json(path):

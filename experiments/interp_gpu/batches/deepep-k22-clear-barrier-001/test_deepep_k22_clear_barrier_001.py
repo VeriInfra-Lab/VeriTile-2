@@ -104,6 +104,33 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(report['rank']['class'], 'barrier-absent')
         self.assertEqual(len(report['rank']['other_sync_statements_between']), 1)
 
+    def test_probe_a_unrelated_zero_store_with_clear_after_barrier(self):
+        clear = '      *(int4*)(((int*)buf_dyn_shmem) + (((i_1 * 1024) + (((int)threadIdx.x) * 4)) + 1024)) = make_int4(0, 0, 0, 0);\n'
+        self.assertIn(clear, FIXTURE)
+        moved = RANK_BARRIER + clear.replace('make_int4(0, 0, 0, 0)', 'zero4').replace('i_1', '0')
+        source = FIXTURE.replace(clear, '      ((int*)buf_dyn_shmem)[(3000 + ((int)threadIdx.x))] = 0;\n').replace(RANK_BARRIER, moved)
+        report = analyze(source)
+        self.assertEqual(report['rank']['class'], 'unrecognized')
+        self.assertEqual(report['expert']['class'], 'barrier-present')
+
+    def test_shared_store_between_clear_and_increment(self):
+        source = FIXTURE.replace(RANK_BARRIER, RANK_BARRIER + '    ((int*)buf_dyn_shmem)[(1024 + ((int)threadIdx.x))] = 7;\n')
+        report = analyze(source)
+        self.assertEqual(report['rank']['class'], 'unrecognized')
+        self.assertIn('between', report['rank']['reason'])
+
+    def test_probe_b_preprocessor_disabled_barrier(self):
+        source = FIXTURE.replace(RANK_BARRIER, NO_BARRIER + '#if 0\n    __syncthreads();\n#endif\n')
+        report = analyze(source)
+        self.assertEqual(report['rank']['class'], 'unrecognized')
+        self.assertEqual(report['expert']['class'], 'unrecognized')
+        self.assertEqual(analyze(FIXTURE.replace('#pragma unroll', '#ifdef X\n#endif'))['rank']['class'], 'unrecognized')
+
+    def test_commented_out_barrier_does_not_count(self):
+        for wrapped in ('/* __syncthreads(); */', '// __syncthreads();'):
+            source = FIXTURE.replace(RANK_BARRIER, NO_BARRIER + '    ' + wrapped + '\n')
+            self.assertEqual(analyze(source)['rank']['class'], 'barrier-absent', wrapped)
+
     def test_unrecognized_source(self):
         self.assertEqual(analyze('int main() { return 0; }')['rank']['class'], 'unrecognized')
         no_increment = FIXTURE.replace(' + 1);', ' + 2);')

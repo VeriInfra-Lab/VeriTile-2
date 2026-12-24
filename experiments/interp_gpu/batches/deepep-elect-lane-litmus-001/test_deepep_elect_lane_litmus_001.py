@@ -171,6 +171,17 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(classes['elect_sync/mixed'], 'malformed')
         self.assertEqual(classes['elect_sync/full'], 'recorded')
 
+    def test_two_elected_lanes_in_elect_sync_is_malformed(self):
+        def mutate(test_id, elected, leader):
+            if test_id == 'elect_sync/full':
+                elected[3] = 1  # lane 0 is the leader of warp 0; lane 3 also reports elected
+        report = self.judge(mutate=mutate)
+        rows = {r['id']: r for r in report['tests']}
+        self.assertFalse(report['passed'])
+        self.assertEqual(rows['elect_sync/full']['class'], 'malformed')
+        self.assertIn('elected lanes [0, 3]', rows['elect_sync/full']['problems'][0])
+        self.assertEqual(rows['elect_sync/no_lane0']['class'], 'recorded')
+
     def test_unavailable_and_bad_commit(self):
         report = self.judge(statuses={'elect_sync/mixed': 'compile_error'})
         self.assertEqual({r['id']: r['class'] for r in report['tests']}['elect_sync/mixed'], 'unavailable')
