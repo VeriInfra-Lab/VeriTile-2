@@ -2,6 +2,8 @@
 import ast
 import json
 from pathlib import Path
+import contextlib
+import io
 import struct
 import subprocess
 import sys
@@ -14,6 +16,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[3] / "scripts")]
 
 import judge
 import runner
+from gpurun import run as gpurun_run
 from interp import tensorfile
 
 BATCH = json.loads((HERE / "batch.json").read_text())
@@ -133,6 +136,25 @@ class Judge(unittest.TestCase):
         self.fixture(original, status="runtime_error")
         report = judge.judge(self.raw, SHA)
         self.assertEqual(report["tests"][original["id"]]["verdict"], "FAIL")
+
+    def test_original_that_compiles_is_compile_error_and_fails(self):
+        # #2837 review follow-up (b): `SqrtBatchOriginalCompiled` contains `compil`, so gpurun exits
+        # with its compile-error code; the stderr lacks the tagged rejection, so the judge says FAIL.
+        original = next(t for t in BATCH["tests"] if t["launch"]["kind"] == "original")
+        kernel = original["launch"]["kernel"]
+
+        def body(_):
+            raise runner.SqrtBatchOriginalCompiled(f"{kernel}: the original `**` kernel compiled")
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = gpurun_run.child_main(None, body)
+        self.assertEqual(code, gpurun_run.COMPILE_ERROR_EXIT)
+        self.assertEqual(code, 3)
+        self.assertIn("SqrtBatchOriginalCompiled", err.getvalue())
+        self.fixture(original, status="compile_error", stderr=err.getvalue())
+        report = judge.judge(self.raw, SHA)
+        self.assertEqual(report["tests"][original["id"]]["verdict"], "FAIL")
+        self.assertEqual(report["verdict"], "FAIL")
 
     def test_original_rejected_for_another_reason_fails(self):
         original = next(t for t in BATCH["tests"] if t["launch"]["kind"] == "original")
