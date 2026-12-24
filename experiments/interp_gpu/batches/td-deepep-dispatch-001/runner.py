@@ -131,7 +131,7 @@ def request():
         'batch_id': BATCH_ID,
         'mode': 'dist',
         'supersedes': None,
-        'requires': {'sm': 90, 'gpus': RANKS, 'nodes': 1, 'env': 'triton-dist'},
+        'requires': {'sm': 90, 'gpus': RANKS, 'nodes': 1, 'env': 'triton-dist', 'free_memory_per_gpu_gib': 2},
         'timeout_s': 3000,
         'notes': [
             '#2597, owner list 79 item 3c: project-written (\u9879\u76ee\u81ea\u5199) Triton-distributed kernels for the DeepEP v1 intranode cells K22-K25 (bench/dist/deepep_v1/). Not upstream Triton-distributed kernels: the pinned tree 7908e4ea has none (#2674).',
