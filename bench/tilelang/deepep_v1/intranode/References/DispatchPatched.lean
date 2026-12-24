@@ -19,8 +19,9 @@ against the patched source. The unpatched `Dispatch` quotation is unchanged.
   constructor. The owner decides (tier B).
 - `DD:385`, the chained comparison `recv_expert_begin <= T.cast(idx_value, "int32") < recv_expert_end`
   (DL-151). The subset rejects Python comparison chains, as `tests/lean/TileLangPrecedence` checks.
-  How TVMScript evaluates the chain is unverified: Python reads it as `a <= b and b < c`, and a
-  left fold would read `(a <= b) < c`.
+  At the pinned TVM `23bce012`, `ExprEvaluator._eval_compare` evaluates each operand once and
+  combines the pairwise comparisons with `And`, so the chain is `(a <= b) and (b < c)` and P2
+  matches the toolchain.
 
 `programP1P2` elaborates the exact text after the named rewrites `P1` (`rank` becomes a
 one-element tensor) and `P2` (the chain becomes `a <= b and b < c`, the Python reading) of #2622.

@@ -68,6 +68,11 @@ PATCHED = [
      '83efd6d7c0077b1bf77025326c9ad91e356448b7a85a8b772011e7108a91067a',
      ('T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="cta")',
       'T.ld(warp_channel_head_idx[i, lane_id], head_i, sem="acquire", scope="gpu")')),
+    # #2804 F13: the K24 and K27 repaired notify variants, each the pinned source after its own notify patch.
+    ('dispatch', 'CachedNotifyDispatchPatched', 'cached_notify_dispatch', ['bench/tilelang/deepep_v1/notify-barrier-acquire.patch'],
+     '8fa323d155998722f95ebb938d72234ddc8d74f12c1ba95a3000b981d4bb8edb', ('barrier_acq, sem="acquire", scope="sys")', 'barrier_acq, sem="acquire", scope="gpu")')),
+    ('combine', 'CachedNotifyCombinePatched', 'cached_notify_combine', ['bench/tilelang/deepep_v1_combine/notify-combine-barrier-acquire.patch'],
+     '53431e616b5a1afb48890b16d94600d16870bf4496770eb5d80c62bf87a9dd15', ('barrier_acq, sem="acquire", scope="sys")', 'barrier_acq, sem="relaxed", scope="sys")')),
 ]
 
 

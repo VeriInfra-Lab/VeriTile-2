@@ -396,6 +396,7 @@ def resolveBlockBarrier (q : Cursor) (s : Statement) (a : Agent) :
   let k ← SyncCut.phaseOf q.names
   let e ← SyncCut.blockEvent a threads k
   return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok (q.barrierNext s k)
+
 /-- #2804 F4. A block rendezvous on the barrier tensor `n` is two events, the arrival
 and then the return. Between them the same statement stays at the head of the
 continuation. Only the rendezvous phase binding of `n` changes. -/
