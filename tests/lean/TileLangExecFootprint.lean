@@ -536,11 +536,11 @@ private def refusal (p : Program) : String :=
   | .error reason => reason
   | .ok _ => "accepted"
 
-#guard refusal (prog [loop [decl]]) ==
-    "scalar requires immediate initialization"
+-- #2804 F14: a declaration needs no immediate store; a read before the first store is refused.
+#guard refusal (prog [loop [decl]]) == "accepted"
 
 #guard refusal (prog [loop [decl, .assign (.variable `x) (.ident `x)]]) ==
-    "scalar requires immediate initialization"
+    s!"{Scale.scalarReadBeforeStore}: x"
 
 #guard refusal (prog [loop [decl, init], .ret (.ident `x)]) ==
     "allocation shadows or escapes its scope"
