@@ -12,8 +12,9 @@ quotation plus the two inserted exit-acquire blocks (patched lines 71–74 and 1
 SHA-256, compares the Python ASTs and checks every pair of `patchedLines` against the patched
 source. The unpatched `NotifyDispatch` quotation is unchanged.
 
-**Admitted here.** The parenthesised tuple target of `DD:57`, `(lane_id, warp_id) = (…)`, reads
-as the same `Place.unpack` as the unparenthesised `lane_id, warp_id = …`.
+**Admitted here.** `DD:57`, quoted as `(lane_id, warp_id) = (…)`, reads as the same
+`Place.unpack` as the unparenthesised `lane_id, warp_id = …`, the same Python AST. The
+parentheses come from the quotation's spelling; the pinned `DD:57` has none.
 
 **Still refused (DL-150).** The scalar prim_func parameter `rank: T.int32`. The signed A3.1
 type `Parameter` has no scalar constructor, so admitting it changes a signed row. Until the owner

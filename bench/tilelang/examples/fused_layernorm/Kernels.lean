@@ -449,8 +449,9 @@ theorem layerNormNoBetaBound_allocations (M N S : Nat) :
 /-! ### 4. `T.rsqrt` restatement (#2782)
 
 Pinned TileLang `35850c06875bcc84751417982bf7b4d662bafdbc` rejects the `** 0.5` line of
-the three kernels above at eager IR generation: `tilelang/language/eager/ast.py:118-119`
-evaluates `left**right` in Python, and TVM's `ExprOp` (`python/tvm/tirx/expr.py:68-225` at
+the three kernels above at eager IR generation: the eager `IRGenerator`
+(`tilelang/language/eager/ast.py`) has no `visit_BinOp`, so Python evaluates `left**right`
+directly, and TVM's `ExprOp` (`python/tvm/tirx/expr.py:68-225` at
 `0215a96cba91eabac903afa4ec1e42c99257e4c3`) defines no `__pow__` or `__rpow__`, so
 `(var + Eps[0]) ** 0.5` raises `TypeError` (GPU batch `tilelang-l71-fused-layernorm-001`).
 The kernels below are those of GPU batch `tilelang-l71-fused-layernorm-002`

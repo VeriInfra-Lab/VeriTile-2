@@ -96,7 +96,8 @@ syntax (name := namePlace) tlName : tlPlace
 syntax (name := indexedTarget) tlName noWs "[" tlIndex,+,? "]" : tlPlace
 syntax (name := placeTarget) tlPlace : tlTarget
 syntax (name := tupleTarget) tlName "," tlName,+ : tlTarget
--- #2804 F9: the parenthesised spelling of the same unpacking target (DD:57).
+-- #2804 F9: the parenthesised spelling of the same unpacking target, as the quotation spells
+-- DD:57 (the pinned DD:57 has no parentheses).
 syntax (name := parenTupleTarget) "(" tlName "," tlName,+ ")" : tlTarget
 syntax (name := requiredParam) tlName : tlParam
 syntax (name := defaultParam) tlName "=" tlExpr : tlParam
