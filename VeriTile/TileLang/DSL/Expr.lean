@@ -485,17 +485,38 @@ every floating layer. -/
 theorem eval_sqrt_eq_pow_half (f : Frame) (x : Value) (v : WithBot ℝ)
     (hx : eval f x = .ok (.float .fp32 v)) :
     eval f (.call `T.sqrt [.pos x]) = eval f (.binary .pow x (.decimal "0.5")) := by
-  rw [eval.eq_def, eval.eq_def (x := .binary .pow x (.decimal "0.5"))]
+  have hsci : scientific "0.5" = some (5, true, 1) := by decide
   cases hfl : f.floats with
   | none =>
-    simp only [hx, Bind.bind, Except.bind, unary, floats, hfl]
-    rw [eval.eq_def]
-    simp [Bind.bind, Except.bind, floats, hfl]
+    have hl : eval f (.call `T.sqrt [.pos x]) = .error floatLayer := by
+      rw [eval.eq_def]
+      simp only [hx, Bind.bind, Except.bind, unary, floats, hfl]
+      all_goals rfl
+    have hr : eval f (.binary .pow x (.decimal "0.5")) = .error floatLayer := by
+      rw [eval]
+      · rw [hx, eval]
+        simp only [floats, hfl, Bind.bind, Except.bind]
+        all_goals rfl
+      all_goals intro h; cases h
+    rw [hl, hr]
   | some F =>
-    simp only [hx, Bind.bind, Except.bind, unary, floats, hfl, Pure.pure, Except.pure]
-    rw [eval.eq_def]
-    simp [Bind.bind, Except.bind, floats, hfl, scientific, digits, binary, floatBinary, floatPair,
-      target, wider, castTo, Pure.pure, Except.pure]
+    have hl : eval f (.call `T.sqrt [.pos x]) =
+        .ok (.float .fp32 (F.pow v (some (F.ofScientific 5 true 1)))) := by
+      rw [eval.eq_def]
+      simp only [hx, Bind.bind, Except.bind, unary, floats, hfl, Pure.pure, Except.pure]
+      all_goals rfl
+    have hd : eval f (.decimal "0.5") = .ok (.float .real (some (F.ofScientific 5 true 1))) := by
+      rw [eval]
+      simp only [floats, hfl, hsci, Bind.bind, Except.bind, Pure.pure, Except.pure]
+      all_goals rfl
+    have hr : eval f (.binary .pow x (.decimal "0.5")) =
+        .ok (.float .fp32 (F.pow v (some (F.ofScientific 5 true 1)))) := by
+      rw [eval]
+      · rw [hx, hd]
+        simp only [hfl, Bind.bind, Except.bind]
+        with_unfolding_all rfl
+      all_goals intro h; cases h
+    rw [hl, hr]
 
 end Expr
 

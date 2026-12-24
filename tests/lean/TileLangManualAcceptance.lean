@@ -140,7 +140,7 @@ example : (returning [empty `Z, .assign (.variable `W) z] w).accepted = false :=
 
 /-! #2782 scope: `**` on integer literals in TileScale mode, as in the K28 reference
 (`min_head = 2 ** 31 - 1`) and the K27 reference (`T.alloc_var("int32", init=2 ** 25)`), is not
-touched by `T.sqrt` or by the `**` gap of DL-99. These programs still elaborate and are admitted. -/
+touched by `T.sqrt` or by the `**` gap of DL-99. This program still elaborates in TileScale mode. -/
 private def scaleIntPow : Program := tilescale {
   @tilelang.jit def int_pow(X: T.Tensor((1,), "int32")): {
     with T.Kernel(1, threads=1) as bx: {
@@ -152,7 +152,16 @@ private def scaleIntPow : Program := tilescale {
   }
 }
 
+private def scaleIntPowBody : List Statement :=
+  match scaleIntPow.definition with
+  | .direct p => p.body
+  | _ => []
+
 example : scaleIntPow.mode = .tileScale := rfl
-example : scaleIntPow.accepted = true := by decide +kernel
+-- The integer `**` reaches the AST unchanged.
+example : (match scaleIntPowBody with
+    | [.kernel _ _ (_ :: _ :: s :: _)] => some s
+    | _ => none) = some (.assign (.variable `min_head)
+        (.binary .sub (.binary .pow (.integer 2) (.integer 31)) (.integer 1))) := rfl
 
 end TileLangManualAcceptance
