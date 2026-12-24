@@ -1,4 +1,5 @@
 import bench.equiv.examples.StructuralAttnReads
+import bench.equiv.examples.StructuralAttn4
 
 /-! # Read footprints and index maps for the token-attention rows (#2693, batch 2)
 
@@ -6,13 +7,15 @@ Structural parts only; no floating-point value is claimed. Floating-point
 payloads stay opaque: no theorem here says anything about the value that a
 program stores. The final floating-point value waits for upstream.
 
-For the rows `token_attn_reduceV` and `token_attn_mistral`, on the quoted
-original `sourceKernel … |>.toAlgKernel` and for every program `idx` of the
+For the rows `token_attn_reduceV`, `token_attn_mistral` and `token_attn_llama2`, on the quoted
+original kernels (`sourceKernel … |>.toAlgKernel`, and for `token_attn_llama2`
+the FP32 `llama2K` of `StructuralAttn4`) and for every program `idx` of the
 launch grid, this module proves:
 1. trace safety (`…_traceIn`): every load and store of every run of program
    `idx` touches only cells of `…Cells idx`, which is the read footprint
    `…Reads idx` together with the write footprint `tokFoot … idx` of
-   `StructuralAttn2`;
+   `StructuralAttn2` (for `token_attn_llama2`, with the quantified output
+   cells `l2Out`);
 2. the index map (`…_indexMap`): two start states that agree on `…Cells idx`
    (and on registers, program ids, grid sizes and the undefined channel) make
    program `idx` either fail in both or end in states that again agree on
@@ -31,8 +34,16 @@ So the `V` footprint keeps the kv-head and lane coordinates and leaves only
 the token index free, while the `Prob` and `Req_to_tokens` footprints are the
 whole residue class of the head offset (the whole region when the token
 stride is 1). Negative integer offsets read cell 0, as `castIntToNat` does.
+For `token_attn_llama2` (grid `(b, h, n)`), `l2Reads` holds `B_Seqlen[b]`,
+`B_Start_Loc[b]`, the lanes `d < BLOCK_DMODEL` of row `(b, h)` of `Q` (exact:
+the `start_mark` loop runs at most once, at counter 0), the `B_Loc` row of
+batch `b` at every integer token position, and the `K` lanes of kv head
+`h / kv` at every integer loaded token index. Its store offset goes through
+the loaded start location, so the output cells `l2Out` are
+`(h·att_stride_h + m·att_stride_bs).toNat` for every integer `m`, not the
+write footprint `tl2Foot` of `StructuralAttn4`.
 The footprints are not bounded by the loaded sequence length, and the index
-map keeps the program's own output cells among the cells it depends on
+maps keep the program's own output cells among the cells they depend on
 (DL-101).
 
 The proofs use `exec_agreeIn` of `ReadLocality`.
@@ -43,6 +54,7 @@ namespace VeriTile.Bench.Equiv.Examples.StructuralAttnReads2
 open VeriTile.Triton
 open VeriTile.Bench.Equiv.Examples.StructuralAttn2
 open VeriTile.Bench.Equiv.Examples.StructuralAttnReads
+open VeriTile.Bench.Equiv.Examples.StructuralAttn4
 
 attribute [local simp] ComputeKernel.toAlgKernel ComputeKernel.toAlgorithm?
   ComputeStmt.listToAlgorithm? ComputeStmt.toAlgorithm? ComputeExpr.toAlgorithm?
@@ -163,7 +175,6 @@ theorem rv_mid (dtype : FloatDType)
     (Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen : RegionName)
     (sbr sbs sbl srb srs sph spb svb svh svd so sh sd kv BD BN G0 G1 : Nat)
     (idx : GridIndex (grid2D G0 G1)) (t1 : BlockState)
-    (hp : t1.pids = idx.toPids)
     (hb : t1.regs .nat [] "cur_batch" = some (Tile.scalar (idx.toPids 0)))
     (hh : t1.regs .nat [] "cur_head" = some (Tile.scalar (idx.toPids 1)))
     (hk : t1.regs .nat [] "cur_kv_head" = some (Tile.scalar (idx.toPids 1 / kv)))
@@ -286,9 +297,9 @@ theorem token_attn_reduceV_traceIn (dtype : FloatDType)
         simp [sourceKernel] at hst
         rcases hst with rfl | rfl | rfl | rfl | rfl <;> simp [Stmt.TraceIn, Op.SafeIn]
       · intro t1 h1
-        obtain ⟨-, hp, hb, hh, hk, hn, hd⟩ := tok_prefix2 idx s t1 h1
+        obtain ⟨-, -, hb, hh, hk, hn, hd⟩ := tok_prefix2 idx s t1 h1
         exact rv_mid dtype Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen
-          sbr sbs sbl srb srs sph spb svb svh svd so sh sd kv BD BN G0 G1 idx t1 hp hb hh hk hn hd
+          sbr sbs sbl srb srs sph spb svb svh svd so sh sd kv BD BN G0 G1 idx t1 hb hh hk hn hd
     · intro _ _
       apply traceInList_of_forall
       intro st hst s'
@@ -395,7 +406,6 @@ theorem ms_mid (dtype : FloatDType)
     (Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen B_Att_Start_Loc B_Att_Seqlen : RegionName)
     (sbr sbl sbas sbal srb srs sph spb svb svh svd so sh sd kv sw BD BN G0 G1 : Nat)
     (idx : GridIndex (grid2D G0 G1)) (t1 : BlockState)
-    (hp : t1.pids = idx.toPids)
     (hb : t1.regs .nat [] "cur_batch" = some (Tile.scalar (idx.toPids 0)))
     (hh : t1.regs .nat [] "cur_head" = some (Tile.scalar (idx.toPids 1)))
     (hk : t1.regs .nat [] "cur_kv_head" = some (Tile.scalar (idx.toPids 1 / kv)))
@@ -524,9 +534,9 @@ theorem token_attn_mistral_traceIn (dtype : FloatDType)
         simp [sourceKernel] at hst
         rcases hst with rfl | rfl | rfl | rfl | rfl <;> simp [Stmt.TraceIn, Op.SafeIn]
       · intro t1 h1
-        obtain ⟨-, hp, hb, hh, hk, hn, hd⟩ := tok_prefix2 idx s t1 h1
+        obtain ⟨-, -, hb, hh, hk, hn, hd⟩ := tok_prefix2 idx s t1 h1
         exact ms_mid dtype Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen B_Att_Start_Loc B_Att_Seqlen
-          sbr sbl sbas sbal srb srs sph spb svb svh svd so sh sd kv sw BD BN G0 G1 idx t1 hp hb hh hk hn hd
+          sbr sbl sbas sbal srb srs sph spb svb svh svd so sh sd kv sw BD BN G0 G1 idx t1 hb hh hk hn hd
     · intro _ _
       apply traceInList_of_forall
       intro st hst s'
@@ -582,13 +592,233 @@ theorem token_attn_mistral_indexMap (dtype : FloatDType)
 
 end Mistral
 
+/-! ## Row `token_attn_llama2` -/
+
+section Llama2
+open VeriTile.Bench.Repairs.TokenAttnLlama2.FPValue
+
+/-- Read footprint of program `(b, h, ·)` of `token_attn_llama2`: the scalars
+`B_Seqlen[b]` and `B_Start_Loc[b]`, the lanes `d < BD` of the `(b, h)` row of
+`Q`, the `B_Loc` row of batch `b` at every integer token position `m`, and the
+lanes `d < BD` of kv head `h / kv` of `K` at every integer loaded token index
+`v`. -/
+def l2Reads (BL BS BQ Q K : RegionName) (slb sls sqb sqh sqd skb skh skd kv BD b h : Nat) :
+    RegionName → Nat → Prop := fun r o =>
+  (r = BQ ∧ o = b) ∨ (r = BS ∧ o = b) ∨
+  (r = Q ∧ ∃ d, d < BD ∧ o = b * sqb + h * sqh + d * sqd) ∨
+  (r = BL ∧ ∃ m : Int, o = (((slb * b : Nat) : Int) + sls * m).toNat) ∨
+  (r = K ∧ ∃ (d : Nat) (v : Int), d < BD ∧ o = (v * skb + (((h / kv) * skh + d * skd : Nat) : Int)).toNat)
+
+/-- Output cells of program `(·, h, ·)`: the `Att_Out` cells of head `h` at
+every integer token position `m` (the store offset goes through the loaded
+start location). -/
+def l2Out (AO : RegionName) (soh sos h : Nat) : RegionName → Nat → Prop := fun r o =>
+  r = AO ∧ ∃ m : Int, o = (((h * soh : Nat) : Int) + m * sos).toNat
+
+/-- Cells of program `idx` of `token_attn_llama2`: its read footprint and its
+output cells. -/
+def l2Cells (BL BS BQ Q K AO : RegionName)
+    (slb sls sqb sqh sqd skb skh skd soh sos kv BD : Nat) {G0 G1 G2 : Nat}
+    (idx : GridIndex (grid3D G0 G1 G2)) : RegionName → Nat → Prop := fun r o =>
+  l2Reads BL BS BQ Q K slb sls sqb sqh sqd skb skh skd kv BD (idx.toPids 0) (idx.toPids 1) r o ∨
+    l2Out AO soh sos (idx.toPids 1) r o
+
+/-- Registers the `start_mark` loop keeps. -/
+def l2X : List RegName :=
+  ["cur_batch", "cur_head", "cur_kv_head", "offs_d", "off_q", "cur_batch_start_index",
+   "cur_batch_in_all_start_index", "cur_batch_end_index", "offs_n"]
+
+/-- The address prefix and the two block statements set these registers. -/
+theorem l2_prefix {G0 G1 G2 : Nat} (BS BQ : RegionName) (mx sqb sqh sqd kv BD BN : Nat)
+    (idx : GridIndex (grid3D G0 G1 G2)) (s s1 : BlockState)
+    (h : stepStmts (llama2Pre BS BQ mx sqb sqh sqd kv BD BN) (s.withGridIndex idx) = some s1) :
+    s1.regs .nat [] "cur_batch" = some (Tile.scalar (idx.toPids 0)) ∧
+    s1.regs .nat [] "cur_kv_head" = some (Tile.scalar (idx.toPids 1 / kv)) ∧
+    s1.regs .nat [BD] "offs_d" = some (Tile.vec fun i => (i : Nat)) ∧
+    s1.regs .nat [BD] "off_q" = some (Tile.vec fun i =>
+      idx.toPids 0 * sqb + idx.toPids 1 * sqh + (i : Nat) * sqd) := by
+  by_cases hkv : kv = 0
+  · simp [llama2Pre, stepStmts, stepStmt, evalOp, hkv] at h
+  simp [llama2Pre, stepStmts, stepStmt, evalOp, hkv] at h
+  subst h
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [BlockState.setReg] <;> try rfl
+
+/-- Row `token_attn_llama2`: every load and store of every run of program `idx`
+touches only `l2Cells idx`. -/
+theorem token_attn_llama2_traceIn (Q K : RegionName) (sc : ℝ) (BL BS BQ AO : RegionName)
+    (mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN G0 G1 G2 : Nat)
+    (idx : GridIndex (grid3D G0 G1 G2)) (s : BlockState) :
+    (llama2K Q K sc BL BS BQ AO mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN).TraceIn
+      (l2Cells BL BS BQ Q K AO slb sls sqb sqh sqd skb skh skd soh sos kv BD idx)
+      (s.withGridIndex idx) := by
+  unfold Kernel.TraceIn
+  rw [llama2_split]
+  apply traceInList_append
+  · apply traceInList_append
+    · -- the address prefix and its two scalar loads
+      unfold llama2Pre
+      refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun s1 hs1 => ?_
+      obtain ⟨w1, hw1, rfl⟩ := assign_inv hs1
+      simp at hw1
+      subst hw1
+      refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun s2 hs2 => ?_
+      obtain ⟨w2, -, rfl⟩ := assign_inv hs2
+      refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun s3 hs3 => ?_
+      obtain ⟨w3, -, rfl⟩ := assign_inv hs3
+      refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun s4 hs4 => ?_
+      obtain ⟨w4, -, rfl⟩ := assign_inv hs4
+      refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun s5 hs5 => ?_
+      obtain ⟨w5, -, rfl⟩ := assign_inv hs5
+      refine Stmt.TraceInList.cons_intro ?_ fun s6 hs6 => ?_
+      · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, l2Cells,
+          l2Reads, Region.cast, BlockState.withGridIndex]
+      obtain ⟨w6, -, rfl⟩ := assign_inv hs6
+      refine Stmt.TraceInList.cons_intro ?_ fun s7 hs7 => ?_
+      · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, l2Cells,
+          l2Reads, Region.cast, BlockState.withGridIndex]
+      obtain ⟨w7, -, rfl⟩ := assign_inv hs7
+      apply traceInList_of_forall
+      intro st hst s'
+      simp at hst
+      rcases hst with rfl | rfl | rfl | rfl <;> simp [Stmt.TraceIn, Op.SafeIn]
+    · intro _ _
+      apply traceInList_of_forall
+      intro st hst s'
+      simp [llama2K, typedKernel] at hst
+      rcases hst with rfl | rfl <;> simp [Stmt.TraceIn, Op.SafeIn.eq_def]
+  · -- the `start_mark` loop
+    intro t ht
+    obtain ⟨t1, h1, h2⟩ := stepStmts.append_some_iff.mp ht
+    obtain ⟨-, hh, hSt, hS, he, hn⟩ := llama2_prefix BS BQ mx sqb sqh sqd kv BD BN idx s t1 h1
+    obtain ⟨hb, hk, hd, hq⟩ := l2_prefix BS BQ mx sqb sqh sqd kv BD BN idx s t1 h1
+    rw [show ((llama2K Q K sc BL BS BQ AO mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN
+      ).body.drop 11).take 2 =
+      [.assign .nat [] "block_stard_index"
+         (Op.mul .nat .nil (Op.ref .nat [] "start_n") (Op.constNat BN)),
+       .assign .int [] "block_mask"
+         (Op.where (Op.lt .int .nil (Op.ref .nat [] "block_stard_index").castNatToInt
+           (Op.ref .int [] "cur_batch_seq_len"))
+           (Op.constNat 1).castNatToInt (Op.constNat 0).castNatToInt)] from rfl] at h2
+    obtain ⟨u1, hu1, h3⟩ := cons_inv h2
+    obtain ⟨v1, -, rfl⟩ := assign_inv hu1
+    obtain ⟨v2, hv2, rfl⟩ := assign_inv (single_run h3)
+    apply Stmt.TraceInList.cons_intro _ (fun _ _ => Stmt.TraceInList.nil_intro)
+    rw [Stmt.TraceIn]
+    refine ⟨by simp [Op.SafeIn], by simp [Op.SafeIn], by simp [Op.SafeIn], ?_⟩
+    split
+    · next a b c ha hb' hc =>
+      have ha0 : a.data PUnit.unit = 0 := by
+        simp [evalOp] at ha; rw [← ha]; rfl
+      have hb1 : (b.data PUnit.unit : Int) ≤ 1 := by
+        simp at hb'
+        subst hb'
+        simp [evalOp] at hv2
+        rcases hreg : t1.regs TileDType.int [] "cur_batch_seq_len" with _ | L
+        · simp [hreg] at hv2
+        · simp [hreg] at hv2
+          subst hv2
+          simp [Tile.select]
+          split <;> simp
+      have hc1 : c.data PUnit.unit = 1 := by
+        simp [evalOp] at hc; rw [← hc]; rfl
+      rw [ha0, hc1, Stmt.forRangeIntTraceIn]
+      simp only [one_ne_zero, if_false]
+      split
+      · next hlt =>
+        refine ⟨?_, ?_⟩
+        · conv => arg 2; simp [llama2K, typedKernel, forIntBody]
+          -- q
+          refine Stmt.TraceInList.cons_intro ?_ fun u1 hu1 => ?_
+          · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, hq,
+              NumericDType.add]
+            intro a _ _
+            exact Or.inl (Or.inr (Or.inr (Or.inl ⟨rfl, a.val, a.isLt,
+              toNat_of_eq_cast (by push_cast; ring)⟩)))
+          obtain ⟨y1, -, rfl⟩ := assign_inv hu1
+          refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun u2 hu2 => ?_
+          obtain ⟨y2, hy2, rfl⟩ := assign_inv hu2
+          -- k_loc
+          refine Stmt.TraceInList.cons_intro ?_ fun u3 hu3 => ?_
+          · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, hb,
+              NumericDType.add, NumericDType.mul]
+            intro a b _
+            exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, y2.data (a, b), by push_cast; ring_nf⟩))))
+          obtain ⟨y3, -, rfl⟩ := assign_inv hu3
+          refine Stmt.TraceInList.cons_intro
+            (by simp [Stmt.TraceIn, Op.SafeIn.eq_def]) fun u4 hu4 => ?_
+          obtain ⟨y4, hy4, rfl⟩ := assign_inv hu4
+          simp [evalOp, hk, hd] at hy4
+          subst hy4
+          -- k
+          refine Stmt.TraceInList.cons_intro ?_ fun u5 hu5 => ?_
+          · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp,
+              NumericDType.add, NumericDType.mul]
+            refine ⟨by simp [Op.SafeIn.eq_def], ?_⟩
+            intro a j _ _
+            exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl,
+              (TileShape.dropInsertedIndex [BD] 0 1 (0, j, PUnit.unit)).1,
+              y3.data (TileShape.dropInsertedIndex [BN] 1 1 (a, 0, PUnit.unit)),
+              (TileShape.dropInsertedIndex [BD] 0 1 (0, j, PUnit.unit)).1.isLt,
+              by congr 1; push_cast; exact Int.add_assoc _ _ _⟩))))
+          obtain ⟨y5, -, rfl⟩ := assign_inv hu5
+          refine Stmt.TraceInList.cons_intro
+            (by simp [Stmt.TraceIn, Op.SafeIn.eq_def]) fun u6 hu6 => ?_
+          obtain ⟨y6, -, rfl⟩ := assign_inv hu6
+          refine Stmt.TraceInList.cons_intro
+            (by simp [Stmt.TraceIn, Op.SafeIn.eq_def]) fun u7 hu7 => ?_
+          obtain ⟨y7, -, rfl⟩ := assign_inv hu7
+          refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun u8 hu8 => ?_
+          obtain ⟨y8, hy8, rfl⟩ := assign_inv hu8
+          simp [evalOp, hh, hSt, hn] at hy8
+          subst hy8
+          -- the store
+          apply Stmt.TraceInList.cons_intro _ (fun _ _ => Stmt.TraceInList.nil_intro)
+          simp [Stmt.TraceIn, MemAccess.SafeIn, MaskOpt.SafeIn, Op.SafeIn, MemAccess.ActiveIn,
+            memAccessActiveIn, evalOp, NumericDType.add, NumericDType.mul]
+          intro a _ _
+          exact Or.inr ⟨rfl, ldI s BS (idx.toPids 0) + ((idx.toPids 2 * BN + a.val : Nat) : Int),
+            by push_cast; ring_nf⟩
+        · split
+          · rw [Stmt.forRangeIntTraceIn]
+            simp only [one_ne_zero, if_false]
+            split
+            · next h =>
+              exact absurd (lt_of_lt_of_le h hb1) (by decide)
+            · trivial
+          · trivial
+      · trivial
+    · trivial
+
+/-- Row `token_attn_llama2`, index map: two start states that agree on the
+cells `l2Cells idx` (the read footprint `l2Reads` and the output cells `l2Out`)
+and on registers, program ids, grid sizes and the undefined channel make
+program `idx` fail in both or end in states that again agree on these cells.
+Structural only; no floating-point value is claimed. -/
+theorem token_attn_llama2_indexMap (Q K : RegionName) (sc : ℝ) (BL BS BQ AO : RegionName)
+    (mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN G0 G1 G2 : Nat)
+    (idx : GridIndex (grid3D G0 G1 G2)) (s₁ s₂ : BlockState)
+    (hag : s₁.AgreeOn (l2Cells BL BS BQ Q K AO slb sls sqb sqh sqd skb skh skd soh sos kv BD idx) s₂) :
+    OptionRel (BlockState.AgreeOn
+        (l2Cells BL BS BQ Q K AO slb sls sqb sqh sqd skb skh skd soh sos kv BD idx))
+      (exec (llama2K Q K sc BL BS BQ AO mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN)
+        (s₁.withGridIndex idx))
+      (exec (llama2K Q K sc BL BS BQ AO mx slb sls sqb sqh sqd skb skh skd soh sos kv BD BN)
+        (s₂.withGridIndex idx)) :=
+  exec_agreeIn _ _ _ _ (token_attn_llama2_traceIn Q K sc BL BS BQ AO mx slb sls sqb sqh sqd skb
+    skh skd soh sos kv BD BN G0 G1 G2 idx s₁) (agreeOn_withGridIndex hag idx)
+
+end Llama2
+
 /-! ## Witnesses
 
 The footprints are not empty and separate programs where the kernel does: at
 `sbl = sbal = 1`, program `(1, ·)` reads `B_Seqlen` and `B_Att_Seqlen` cell 1
 and program `(0, ·)` does not; at `kv = 1`, `stride_vh = 4`, `stride_vd = 1`,
 `BLOCK_DMODEL = 4`, `stride_vbs = 8`, head 1 reads `V` cell 4 but not `V`
-cell 1, which head 0 reads. -/
+cell 1, which head 0 reads. For `token_attn_llama2` at `stride_qbs = 8`,
+`stride_qh = 4`, `stride_qd = 1`, program `(0, 1, ·)` reads `Q` cell 4 but not
+`Q` cell 0, and `K` cell 4 but not `K` cell 1 (`kv = 1`, `stride_kh = 4`,
+`stride_kd = 1`, `stride_kbs = 8`). -/
 
 theorem witness_reads :
     rvReads "P" "V" "R" "Rq" "St" "L" 1 1 1 8 1 16 1 8 4 1 1 4 1 1 "L" 1 ∧
@@ -597,8 +827,12 @@ theorem witness_reads :
       ¬ rvReads "P" "V" "R" "Rq" "St" "L" 1 1 1 8 1 16 1 8 4 1 1 4 0 1 "V" 1 ∧
       rvReads "P" "V" "R" "Rq" "St" "L" 1 1 1 8 1 16 1 8 4 1 1 4 0 0 "V" 1 ∧
       msReads "P" "V" "R" "Rq" "L" "As" "Al" 1 1 1 1 8 1 16 1 8 4 1 1 4 1 1 "Al" 1 ∧
-      ¬ msReads "P" "V" "R" "Rq" "L" "As" "Al" 1 1 1 1 8 1 16 1 8 4 1 1 4 0 1 "Al" 1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      ¬ msReads "P" "V" "R" "Rq" "L" "As" "Al" 1 1 1 1 8 1 16 1 8 4 1 1 4 0 1 "Al" 1 ∧
+      l2Reads "BL" "BS" "BQ" "Q" "K" 1 1 8 4 1 8 4 1 1 4 0 1 "Q" 4 ∧
+      ¬ l2Reads "BL" "BS" "BQ" "Q" "K" 1 1 8 4 1 8 4 1 1 4 0 1 "Q" 0 ∧
+      l2Reads "BL" "BS" "BQ" "Q" "K" 1 1 8 4 1 8 4 1 1 4 0 1 "K" 4 ∧
+      ¬ l2Reads "BL" "BS" "BQ" "Q" "K" 1 1 8 4 1 8 4 1 1 4 0 1 "K" 1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [rvReads]
   · simp [rvReads, tokLoopReads]
   · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩))))
@@ -608,6 +842,14 @@ theorem witness_reads :
   · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 1, 0, by decide, rfl⟩))))
   · simp [msReads]
   · simp [msReads, tokLoopReads]
+  · exact Or.inr (Or.inr (Or.inl ⟨rfl, 0, by decide, rfl⟩))
+  · simp [l2Reads]
+    intro d hd
+    omega
+  · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩)))
+  · simp [l2Reads]
+    intro d hd v
+    omega
 
 /-! ## Audits -/
 
@@ -624,6 +866,12 @@ theorem witness_reads :
 #axiomsClean token_attn_mistral_traceIn
 
 #axiomsClean token_attn_mistral_indexMap
+
+#axiomsClean l2_prefix
+
+#axiomsClean token_attn_llama2_traceIn
+
+#axiomsClean token_attn_llama2_indexMap
 
 #axiomsClean witness_reads
 
@@ -677,6 +925,27 @@ info: Trust assumptions used by token_attn_mistral_indexMap:
 #print_trust_assumptions token_attn_mistral_indexMap
 
 /--
+info: Trust assumptions used by l2_prefix:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions l2_prefix
+
+/--
+info: Trust assumptions used by token_attn_llama2_traceIn:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions token_attn_llama2_traceIn
+
+/--
+info: Trust assumptions used by token_attn_llama2_indexMap:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions token_attn_llama2_indexMap
+
+/--
 info: Trust assumptions used by witness_reads:
   none
 -/
@@ -685,5 +954,6 @@ info: Trust assumptions used by witness_reads:
 
 #print axioms token_attn_reduceV_indexMap
 #print axioms token_attn_mistral_indexMap
+#print axioms token_attn_llama2_indexMap
 
 end VeriTile.Bench.Equiv.Examples.StructuralAttnReads2
