@@ -1,0 +1,18 @@
+{
+  "batch_id": "tilelang-nanogpt-fusion-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T17:22:50Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "779b292a08ac72f004cf6f7a0e10a17ff51dd02f",
+  "started": "2026-12-24T17:22:19Z",
+  "tests": {
+    "linear_gelu/normal": "ok",
+    "linear_gelu/ragged": "ok",
+    "linear_gelu/zero_bias": "ok",
+    "linear_residual/normal": "ok",
+    "linear_residual/ragged": "ok",
+    "linear_residual/zero_residual": "ok"
+  }
+}

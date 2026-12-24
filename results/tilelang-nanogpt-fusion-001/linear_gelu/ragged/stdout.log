@@ -1,0 +1,2 @@
+2026-12-25 01:22:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `fused_linear_gelu` with `out_idx=[-1]`
+2026-12-25 01:22:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `fused_linear_gelu`
