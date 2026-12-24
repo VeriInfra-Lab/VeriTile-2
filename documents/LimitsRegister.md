@@ -18,6 +18,8 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-97 | DeepEP v1 end-to-end repaired composition ([EndToEndK22Extended.lean](../bench/tilelang/deepep_v1_combine/EndToEndK22Extended.lean), unsigned, `#2600`): (1) in the §4 multi-channel theorems (`deepep_k22_extended_end_to_end*`, `deepep_k22_extended_cached_end_to_end`), K22 is composed **by value only** (through the routing equality), with free dispatch and combine start states constrained only by multi-channel K23/K24/K27 stand-in premises (`AfterNotifyExtDispatchState`, `AfterNotifyExtCachedDispatchState`, `MultiChannelExtCombineBridge`/`ExtAfterNotifyS4`), not as a state chain (single-channel §§2–3 are state chains); (2) `K22AllRanksRun` runs per-rank K22 launches sequentially on one state rather than concurrently (writes are rank-disjoint); (3) K23 (`notify_dispatch`), K25/K26, `send_head`, and K28 take the routing as a launch parameter computed from K22's cells rather than emitting S4 loads of `is_token_in_rank`/`num_tokens_per_rank`; (4) K28 uses the narrower coordinator schedule (`DC:239–265`) with `retireWH` substituting for `warp_retired` and side conditions `hCap`/`hSentinel`, expert evaluation is a pure rank-local function over S4 memory, and K22/K25/K26 retain `DL-85` and `DL-92`. | B (stated) | K22–K28 | declared |
 | DL-120 | The nested-site cursor `Scale.Nested.program` evaluates each branch condition in the agent's own frame. It does not check that a CTA-collective site under a branch, such as `T.sync_threads()`, is reached by every thread of the CTA. Uniformity of the K22 branches `DL:95` and `DL:118` and of the K28 branch `DC:147` is not proved. | B (stated) | K22, K28, K23–K27 | declared, #2804 |
 | DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
+| DL-122 | The loop cursor `Scale.Unroll.program` admits a site in a loop only for a `T.serial` (or `range`) loop with literal start, stop and positive step, at least one iteration, and a body that is one site binding no name. `Scale.Unroll.unrollL` unrolls such a loop before the cursor starts. Every other loop keeps the DL-121 refusal. In K22–K28 only K23 `DD:67` has this shape. The K25/K26 loops `DD:332`, `DD:343`, `DD:451`, `DD:452`, `DD:467`, `DD:481`, K27 `DC:52` and the K28 loops `DC:171`, `DC:183`, `DC:242`, `DC:276`, `DC:285`, `DC:308`, `DC:310`, `DC:311`, `DC:331` need a rewrite in their kernel plans. | B (stated) | K23, K25–K28 | declared, #2804 |
+| DL-123 | `Scale.Unroll.cutIn` resolves a site in a unit iteration with the unchanged resolver in the iteration's scope, then restores the enclosing names, fixed names and floats. `exit_run` proves the continuation's meaning only when the resolver's continuation keeps the scope's lexical state. The arms on main do so for a site that binds no name; a later cut arm whose continuation binds a name is not covered. The resolver on main also refuses a signal subscript that names the binder. | B (stated) | K23 | declared, #2804 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -111,6 +113,40 @@ that all threads of a CTA take the same arm. A divergent `T.sync_threads()` unde
 thread-dependent branch therefore reaches whatever the barrier cut lowers to; it is not
 refused. Where the local prefix hides no site, `segment_eq` and `next_eq` show that the
 program is `Cursor.program`.
+
+## DL-122 · Static loops around one site
+
+[`Scale.Unroll`](../VeriTile/TileLang/Scale/CursorLoop.lean) implements option (b) of F7c
+(#2804). A `T.serial` loop whose start, stop and step are integer literals after
+specialization, with a positive step and at least one iteration, and whose body is a single
+communication site that binds no name, is replaced before the cursor starts by one
+iteration `for i in T.serial(v, v + 1)` per value. `unrollL_run` proves that the
+footprinted executor gives the unrolled stream the meaning of the source stream. Because
+the body binds nothing, no binding of the body is live after the loop. Every other loop,
+every non-signal `while` loop and every role keep the DL-121 refusal (option (c)).
+
+Of the K22–K28 sites, only K23 `DD:67` (`T.st` per local expert) is admitted. K22 and K24
+have no site in a loop. These loops stay refused and need a rewrite in their kernel plans:
+
+- K25/K26: the sender `while` loops `DD:332` and `DD:343`, the receiver `while` loops `DD:451`
+  and `DD:452` (F8 spin), and the receiver `for` loops `DD:467` and `DD:481`, which bind
+  `token_idx_in_buffer` and `local_src_idx`;
+- K27: `DC:52`, which binds `token_idx`, `current_head` and `expected_head`;
+- K28: the `while` loops `DC:171`, `DC:242` and `DC:285`, the `for` loops `DC:183`, `DC:276`,
+  `DC:308`, `DC:310` and `DC:331`, which bind names or hold several statements, and the
+  `T.vectorized` loop `DC:311`.
+
+## DL-123 · Leaving an unrolled iteration
+
+[`Scale.Unroll.cutIn`](../VeriTile/TileLang/Scale/CursorLoop.lean) resolves the site of a
+unit iteration with the unchanged `Cursor.resolveCut` in the frame `runLoop` gives the body,
+and its continuation restores the enclosing lexical state and runs the rest of the
+iteration as a unit iteration again. `exit_run` states the continuation's meaning under the
+premise that the resolver's continuation keeps the scope's names, fixed names and floats.
+That premise is not checked at run time. It holds for the arms on main at a site that binds
+no name, which is the only kind admitted. The resolver on main admits only literal signal
+subscripts, so a site such as `DD:68`, which names the binder `i`, also needs its cut arm
+(F1) to evaluate the subscript in the scope.
 
 ## DL-121 · Sites nested in loops
 
