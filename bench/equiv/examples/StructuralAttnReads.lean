@@ -315,7 +315,7 @@ theorem phi_dec (H S D Q BD : Nat) : (phiKernel H S D Q BD).toAlgKernel.body =
       (phiKernel H S D Q BD).toAlgKernel.body.drop 11) := rfl
 
 /-- Row `flash_decode2_phi`: every load and store of program `idx` touches
-only `fdCells idx`. -/
+only `fdPhiCells idx`. -/
 theorem flash_decode2_phi_traceIn (H S D Q BD G0 G1 : Nat)
     (idx : GridIndex (grid2D G0 G1)) (s : BlockState) :
     (phiKernel H S D Q BD).toAlgKernel.TraceIn (fdPhiCells H S D BD idx)
@@ -434,8 +434,8 @@ theorem flash_decode2_phi_traceIn (H S D Q BD G0 G1 : Nat)
     simpa [MaskOpt.Active, evalOp, r3] using ha
 
 /-- Row `flash_decode2_phi`, index map: two start states that agree on the
-cells of program `idx` (its read footprint `fdReads` and its write footprint
-`fdFoot`) and on registers, the undefined channel and grid sizes make program
+cells of program `idx` (its read footprint `fdPhiReads` and its masked write
+footprint `fdFoot H D BD D idx`) and on registers, the undefined channel and grid sizes make program
 `idx` fail in both or end in states that again agree on these cells.
 Structural only; no floating-point value is claimed. -/
 theorem flash_decode2_phi_indexMap (H S D Q BD G0 G1 : Nat)

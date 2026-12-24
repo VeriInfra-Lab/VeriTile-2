@@ -13,8 +13,8 @@ proofs are copies of `Op.SafeAt`, `MemAccess.ActiveAddressSafe`,
 `Stmt.TraceSafe` and the `Locality` walk, with every bound `o < bounds r`
 replaced by `W r o`; the `∀`-state `MemorySafe` conjuncts of pointer and
 block-pointer accesses, which the locality proofs never use, become `True`.
-The main result is `exec_agreeIn`: if every load and atomic access of the
-actual run from `s₁` reads a cell in `W`, then from any `s₂` that agrees with
+The main result is `exec_agreeIn`: if every load, store and atomic access of
+the actual run from `s₁` touches a cell in `W`, then from any `s₂` that agrees with
 `s₁` on `W` (and on registers, program ids, grid sizes and the undefined
 channel) both runs get stuck together or end in states that again agree on
 `W`.
