@@ -12,7 +12,7 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 27])
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 33, 27])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
@@ -24,7 +24,11 @@ class CoverageTests(unittest.TestCase):
                 if line.startswith('| K')}
         marker = 'out — no counterpart at 7908e4e'
         self.assertEqual({n for n, row in rows.items() if marker in row},
-                         {f'K{i}' for i in range(22, 29)})
+                         {'K22', 'K23', 'K24', 'K25'})
+        for name in ('K26', 'K27', 'K28'):
+            cell = rows[name].split('|')[4]
+            self.assertTrue(cell.strip().startswith('[project]('), name)
+            self.assertIn('project-written (项目自写)', cell)
         k20 = rows['K20'].split('|')[4]
         for field in ('T08/K20.lean', 'Proofs/K20Suffix.lean', 'partial #1894', 'unsigned'):
             self.assertIn(field, k20)
