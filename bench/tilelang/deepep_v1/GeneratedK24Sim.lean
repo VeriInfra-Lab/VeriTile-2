@@ -1981,7 +1981,7 @@ theorem group_facts {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : L
     | exact single _ (by simp [eWait1]) (nw _ (.inr (.inl rfl)))
     | exact single _ (by simp [eRel]) (nw _ (.inr (.inr (.inl rfl))))
     | exact single _ (by simp [eWait2]) (nw _ (.inr (.inr (.inr (.inl rfl)))))
-    | exact single _ (by simp [eLd]) (nw _ (by simp))
+    | exact single _ (by simp [eLd]) (nw _ (.inr (.inr (.inr (by exact .inr (.inl rfl))))))
     | exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
 
 /-- Every ready stage writes only the thread's own cells. -/
