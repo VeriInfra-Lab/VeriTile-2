@@ -19,7 +19,8 @@ quote the sites with that flag dropped.
 - **bf16, symbolic** (`dd363_bf16`, `dc189_bf16`): for every value `v` of the bf16 cell, the
   load of `x[1, 3]` is followed by the store of exactly `v`, at `DD:363` and at K28 `DC:189–196`.
 - **As written.** Both sites pass `enable_aggressive_vectorize=True`; for every cursor and
-  thread the cut refuses them (`dd363_as_written`, `dc189_as_written`, DL-113).
+  thread the F3 arm `resolvePutWarp` refuses them (`dd363_as_written`, `dc189_as_written`, DL-113);
+  `resolveCut` sends them to the F3b arm (`TileLangScalePutVecCut`).
 - **Refusals.** A non-literal size; a size past the end of the row; overlapping ranges; a
   non-literal peer `-1`; a CTA agent; a lane with no element; mixed dtypes.
 - **Mutation.** Dropping `dst_pe` keeps the store on rank 1, which the `DD:363` test rules out. -/
@@ -168,19 +169,20 @@ theorem dc189_bf16 (v : WithBot ℝ) :
 /-! ## The sites as written -/
 
 /-- **`DD:363–370` as written** passes `enable_aggressive_vectorize=True`: for every cursor, size
-operand and thread, the cut is refused (DL-113). -/
+operand and thread, the F3 arm `resolvePutWarp` refuses it (DL-113). `resolveCut` sends it to
+the vectorized arm `resolvePutWarpVec` (F3b, `TileLangScalePutVecCut`). -/
 theorem dd363_as_written (q : Cursor) (size : Value) (c : Cta) (g t : Nat) :
-    q.resolveCut (dd363 size vectorized) (.thread c g t) layout =
+    q.resolvePutWarp (dd363 size vectorized) (.thread c g t) ([.pos xSrc, .pos slot, .pos size, .keyword `dst_pe (.ident `responsible_rank),
+        .keyword `unroll_factor (.integer 4)] ++ vectorized) =
       .error "vectorized put_warp is not modelled (DL-113)" := by
-  rw [dd363, Cursor.resolveCut_putWarp]
   simp only [Cursor.resolvePutWarp, Cursor.putPlan_vectorized (q := q.putDone) (by rfl) rfl]
   rfl
 
 /-- **`DC:189–196` as written** is refused in the same way. -/
 theorem dc189_as_written (q : Cursor) (size : Value) (c : Cta) (g t : Nat) :
-    q.resolveCut (dc189 size vectorized) (.thread c g t) layout =
+    q.resolvePutWarp (dc189 size vectorized) (.thread c g t) ([.pos (addr `x [.binary .add (.ident `token_idx) (.ident `i), .integer 0]), .pos slot,
+        .pos size, .keyword `dst_pe (.ident `send_rank_id), .keyword `unroll_factor (.integer 4)] ++ vectorized) =
       .error "vectorized put_warp is not modelled (DL-113)" := by
-  rw [dc189, Cursor.resolveCut_putWarp]
   simp only [Cursor.resolvePutWarp, Cursor.putPlan_vectorized (q := q.putDone) (by rfl) rfl]
   rfl
 

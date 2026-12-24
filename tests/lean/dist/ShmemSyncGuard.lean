@@ -67,6 +67,7 @@ import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.MemCutMeta
 import VeriTile.TileLang.Scale.WaitCutMeta
 import VeriTile.TileLang.Scale.PutCutMeta
+import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.ThreadLaunchAt
 
