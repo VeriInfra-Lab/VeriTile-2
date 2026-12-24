@@ -28,9 +28,8 @@ class CoverageTests(unittest.TestCase):
                 if line.startswith('| K')}
         marker = 'out — no counterpart at 7908e4e'
         project = {n for n, row in rows.items() if coverage.PROJECT_WRITTEN in row.split('|')[4]}
-        self.assertEqual({n for n, row in rows.items() if marker in row} | project,
-                         {f'K{i}' for i in range(22, 29)})
-        self.assertLessEqual({'K22', 'K23', 'K24', 'K25'}, project)
+        self.assertEqual({n for n, row in rows.items() if marker in row}, set())
+        self.assertEqual(project, {f'K{i}' for i in range(22, 29)})
         k22 = rows['K22'].split('|')[4]
         # A project-written cell needs the project label and the phrase; otherwise the row expects the marker.
         for old, new in [(k22, k22.replace('[project](', '[third-party](')),
@@ -40,8 +39,8 @@ class CoverageTests(unittest.TestCase):
         k20 = rows['K20'].split('|')[4]
         for field in ('T08/K20.lean', 'Proofs/K20Suffix.lean', 'partial #1894', 'unsigned'):
             self.assertIn(field, k20)
-        for old, new in [(' ' + marker + ' |', ' out |'),
-                         (' ' + marker + ' |', ' ' + marker.replace('7908e4e', 'other') + ' |'),
+        # Without a project-written source, K22 falls back to the exact exclusion marker.
+        for old, new in [(k22, ' out '), (k22, ' ' + marker.replace('7908e4e', 'other') + ' '),
                          (k20, f' {marker} ')]:
             with self.subTest(new=new), self.assertRaises(ValueError):
                 coverage.check(coverage.ROOT, document.replace(old, new, 1))
