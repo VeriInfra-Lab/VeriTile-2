@@ -41,6 +41,18 @@ for another reason is recorded by the class of its exception. In either case the
 stderr has no `SqrtBatchCompileRejected: <kernel>: TypeError` line, and the judge
 reports FAIL.
 
+## Free memory per GPU
+
+`requires.free_memory_per_gpu_gib: 1` is an estimate from the tensor sizes, rounded up. The largest tests are the
+AdamW `restated` cases:
+
+- inputs `p`, `g`, `m`, `v`: 4·256·4 = 4,096 B;
+- outputs `p_out`, `m_out`, `v_out`: 3·256·4 = 3,072 B;
+- the float32 Torch reference of a `restated` case on the same GPU adds at most as much again: 7,168 B.
+
+That is 14,336 B. Every other test is smaller. The rest is the CUDA context, torch and the TileLang JIT, well under 1 GiB,
+so the figure is 1 GiB. Shared occupancy, untimed, one GPU.
+
 ## Reproduction and judging
 
 ```sh

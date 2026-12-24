@@ -68,6 +68,7 @@ import VeriTile.TileLang.Scale.PutCutMeta
 import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.LaunchRewrite
+import VeriTile.TileLang.Scale.SignalFill
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
