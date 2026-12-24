@@ -20,7 +20,9 @@ per-site occurrence counter in `#warp_occurrence[i]` counts the executions. That
 the warp-level values is the named premise `Faithful` (DL-155). Nothing here proves it of a run.
 
 **Convergence (DL-156).** `check` refuses a site under lane-divergent control, after a
-lane-divergent exit, or with a mask other than the full warp. Lane dependence is syntactic:
+lane-divergent exit, or with a mask other than the full warp. Loop bodies are walked until the
+loop head reaches a fixpoint (`loopFix`), and a `while` condition is classified on every pass.
+Lane dependence is syntactic:
 the thread index `t` varies, and `t // K`, `t % K // 32` and `t < K` are warp-uniform when
 `32 ∣ K` (`div_warp`, `mod_div_warp`, `lt_warp`). A literal `K` is checked; any other `K` on the
 control path to a site is returned as a premise `32 ∣ K ∧ 0 < K` of the launch.
@@ -43,7 +45,9 @@ inductive Kind where
   deriving DecidableEq, Repr
 
 /-- The lane whose operand lane `l` receives at width 32: `__shfl_sync` takes lane `arg mod 32`;
-`__shfl_up_sync`/`__shfl_down_sync` take `l ∓ arg` when it stays inside the warp, else `l`. -/
+`__shfl_up_sync`/`__shfl_down_sync` take `l ∓ arg` when it stays inside the warp, else `l`. This
+matches PTX `shfl.sync` only for deltas in 0..31 (PTX reads `b[4:0]`, the delta mod 32), so
+`parse` refuses every other delta by name (`deltaRefusal`). -/
 def srcLane : Kind → Int → Fin 32 → Fin 32
   | .idx, arg, _ => ⟨(arg % 32).toNat, by omega⟩
   | .up, d, l => if h : 0 ≤ d ∧ d ≤ l.val then ⟨l.val - d.toNat, by have := l.isLt; omega⟩ else l
@@ -132,6 +136,9 @@ def kindOf : Name → Option Kind
 /-- DL-156: a partial mask leaves lanes out of the exchange. -/
 def maskRefusal : String := "warp exchange needs the full warp mask -1"
 
+/-- DL-155: PTX reads an up/down delta mod 32, and `srcLane` reads it only in 0..31. -/
+def deltaRefusal : String := "warp shuffle up/down needs a literal delta in 0..31"
+
 def fullMask : Value → Bool
   | .neg (.integer 1) | .integer 4294967295 => Bool.true
   | _ => Bool.false
@@ -154,6 +161,8 @@ def parse (c : Name) (args : List Argument) : Except String Site := do
   | k, [.pos m, .pos v, .pos s, .pos w, .pos z] =>
     unless fullMask m do throw maskRefusal
     unless w == .integer 32 && z == .integer 32 do throw "warp shuffle needs width and warp size 32"
+    if k != .idx then
+      unless (match s with | .integer n => decide (n < 32) | _ => Bool.false) do throw deltaRefusal
     return ⟨k, v, s⟩
   | _, _ => throw "warp shuffle takes mask, value, lane, width and warp size"
 
@@ -371,6 +380,33 @@ def joinGiven (a b : List (Name × List Value)) : List (Name × List Value) :=
   ((a.map (·.1)) ++ (b.map (·.1))).eraseDups.map fun n =>
     (n, (((a.lookup n).getD []) ++ ((b.lookup n).getD [])).eraseDups)
 
+/-- The loop head is unchanged by a pass: the same classification and premises for every name,
+and the same exit flags. -/
+def sameHead (a b : St) : Bool :=
+  a.gone == b.gone && a.jumped == b.jumped &&
+  (a.env.map (·.1) ++ b.env.map (·.1) ++ a.given.map (·.1) ++ b.given.map (·.1)).all fun n =>
+    (a.env.lookup n).getD .uni == (b.env.lookup n).getD .uni &&
+    let x := (a.given.lookup n).getD []
+    let y := (b.given.lookup n).getD []
+    x.all y.contains && y.all x.contains
+
+/-- shortcut: a loop that needs more passes is refused by name; derive the bound from the body
+(2 steps per name, one per premise) if a real site needs more. -/
+def loopFuel : Nat := 64
+
+/-- DL-156: walk a loop body from the loop head until the head stops changing. The head is the
+join of the entry and every back edge; `head` classifies the loop condition there on each pass,
+so a condition or a dependence chain that becomes lane-varying in a later pass is seen. -/
+def loopFix (head : M Ctx) (body : Ctx → M Unit) : Nat → M Unit
+  | 0 => throw "warp exchange check found no loop fixpoint"
+  | fuel + 1 => do
+    let h ← get
+    body (← head)
+    let e ← get
+    let h' := {e with env := joinEnv h.env e.env, given := joinGiven h.given e.given}
+    set h'
+    unless sameHead h h' do loopFix head body fuel
+
 mutual
 def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → M Unit
   | .assign (.variable n) v => do
@@ -422,25 +458,27 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
       | some ps => setDep b .uni ps
       | none => setDep b .var
     let s0 ← get
-    walkL ℓ threads t cx' body
-    walkL ℓ threads t cx' body
+    loopFix (pure cx') (fun cx' => walkL ℓ threads t cx' body) loopFuel
     let s1 ← get
-    set {s1 with env := joinEnv s0.env s1.env, given := joinGiven s0.given s1.given, stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
+    set {s1 with stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
   | .whileLoop c body => do
-    let cx' ← match exchangeCall c with
-      | some (`T.warp_any, args) => do
-        if Macro.anyNestedList (· matches .breakLoop) body then
-          throw "break inside a warp_any loop"
+    let vote := match exchangeCall c with
+      | some (`T.warp_any, args) => some args
+      | _ => none
+    if vote.isSome && Macro.anyNestedList (· matches .breakLoop) body then
+      throw "break inside a warp_any loop"
+    if vote.isNone && mentions isVote c then throw voteRefusal
+    let s0 ← get
+    let head : M Ctx := match vote with
+      | some args => do
+        -- Lanes that took a `continue` rejoin at the vote (`__any_sync`); a returned lane does not.
+        modify fun s => {s with jumped := s0.jumped}
         let _ ← visit t cx `T.warp_any args
         pure cx
-      | _ => do
-        if mentions isVote c then throw voteRefusal
-        pure (cx.under (← classify c))
-    let s0 ← get
-    walkL ℓ threads t cx' body
-    walkL ℓ threads t cx' body
+      | none => do return cx.under (← classify c)
+    loopFix head (fun cx' => walkL ℓ threads t cx' body) loopFuel
     let s1 ← get
-    set {s1 with env := joinEnv s0.env s1.env, given := joinGiven s0.given s1.given, stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
+    set {s1 with stored := s0.stored, declared := s0.declared, jumped := s0.jumped}
   | .breakLoop | .continueLoop => do if cx.isNone then modify fun s => {s with jumped := Bool.true}
   | .kernel _ bs body => do
     for b in bs do setDep b .uni

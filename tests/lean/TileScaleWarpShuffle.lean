@@ -150,6 +150,40 @@ private def under (c : Value) : List Statement := tx :: xDecl ++ [.branch c [sit
 #guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
   [.branch (.binary .eq (.binary .mod (.ident `tx) (.integer 32)) (.integer 3)) [.invoke `T.thread_return []] [],
    site])) == WarpShuffle.exitRefusal
+-- Lane-divergent exits from a loop: a `continue` before a site, and a `break` after one (seen on
+-- the next pass).
+private def lane3 : Value := .binary .eq (.binary .mod (.ident `tx) (.integer 32)) (.integer 3)
+private def serial (body : List Statement) : Statement := .loop [`k] `T.serial [.pos (.integer 4)] body
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [.branch lane3 [.continueLoop] [], site]])) == WarpShuffle.exitRefusal
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [serial [site, .branch lane3 [.breakLoop] []]])) == WarpShuffle.exitRefusal
+-- Reviewer probes on loops (8031890792): the loop head is iterated to a fixpoint.
+-- P1, a `while` condition that becomes lane-varying in the body.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [.assign (.variable `go) (.integer 0),
+  .whileLoop (.binary .eq (.ident `go) (.integer 0)) [site, .assign (.variable `go) (.ident `tx)]])) ==
+  WarpShuffle.divergentRefusal
+-- P2, a loop-carried dependence chain of three steps.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.assign (.variable `a) (.integer 0), .assign (.variable `b) (.integer 0), .assign (.variable `c) (.integer 0),
+   serial [.branch (.binary .eq (.ident `a) (.integer 0)) [site] [], .assign (.variable `a) (.ident `b),
+     .assign (.variable `b) (.ident `c), .assign (.variable `c) (.ident `tx)]])) == WarpShuffle.divergentRefusal
+-- P3, a lane-divergent return inside a `while T.warp_any` body: the next vote misses lane 3.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.whileLoop (.call `T.warp_any [.pos (.ident `x)]) [.branch lane3 [.invoke `T.thread_return []] []]])) ==
+  WarpShuffle.exitRefusal
+-- The same loops with warp-uniform updates pass.
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [.assign (.variable `go) (.integer 0),
+  .whileLoop (.binary .eq (.ident `go) (.integer 0)) [site, .assign (.variable `go) (.integer 1)]]) matches .ok (1, [])
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.whileLoop (.call `T.warp_any [.pos (.ident `x)]) [.branch lane3 [.continueLoop] []], site]) matches .ok (2, [])
+-- Up/down deltas: PTX reads the delta mod 32 (`b[4:0]`) and `srcLane` reads 0..31, so 33, -1
+-- and a non-literal delta are refused by name; delta 1 passes.
+private def shflUp (d : Value) : Statement := .assign (.variable `y) (.call `T.tvm_warp_shuffle_up
+  [.pos (.neg (.integer 1)), .pos (.ident `x), .pos d, .pos (.integer 32), .pos (.integer 32)])
+#guard [.integer 33, .neg (.integer 1), .ident `tx].all fun d =>
+  errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++ [shflUp d])) == WarpShuffle.deltaRefusal
+#guard WarpShuffle.check 0 block 0 (tx :: xDecl ++ [shflUp (.integer 1)]) matches .ok (1, [])
 -- A site the reading does not cover keeps the DL-153 refusal, here a shuffle inside an expression.
 #guard errorOf (WarpShuffle.lower 0 block 0 (tx :: xDecl ++
   [.assign (.variable `y) (.binary .add (shfl `x (.neg (.integer 1)) (.integer 0)) (.integer 1))])) ==
