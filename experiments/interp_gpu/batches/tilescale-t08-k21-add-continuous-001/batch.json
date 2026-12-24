@@ -1,0 +1,257 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t08-k21-add-continuous-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 900,
+  "notes": [
+    "Refs #2587 (K21, owner list 79 item 3c): protocol-1 distributed batch for the project-written (\u9879\u76ee\u81ea\u5199) TileScale source bench/tilelang/tutorials/T08/k21_add_continuous.py, not an upstream TileScale kernel, on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, launcher=tilescale, 5 fresh repeats per test). K21 is local: each rank adds its own rows. Exclusive pair: no.",
+    "Pre-run predictions: k21_add/aligned (N=4096, BLOCK_SIZE=512, NUM_CTAS=4, exact integers) -> bit-identical pass with the PAD tail still sentinel; k21_add/ragged (N=1000, BLOCK_SIZE=256, NUM_CTAS=3, normal bf16) -> bit-identical pass (one correctly rounded BF16 add per element); k21_add/negative_zero_rhs (rhs zeroed) -> deterministic expected_mismatch on 5/5 repeats (flaky rejected).",
+    "The batch keeps the A8 platform check of the TileScale tutorial batches; the kernel issues no communication. No Lean proof exists for this source; the proof waits for the #2597 approach."
+  ],
+  "tests": [
+    {
+      "id": "k21_add/aligned",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t08-k21-add-continuous-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "add_continuous_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "n": 4096,
+        "block_size": 512,
+        "num_ctas": 4,
+        "pad": 24,
+        "threads": 128,
+        "dtype": "bfloat16",
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "13741b55529b1aec68b1f145725217be81000c52c5292523e768966059607550",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "lhs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4096
+          ],
+          "gen": {
+            "class": "normal",
+            "low": -64,
+            "high": 64,
+            "seed": 258811
+          },
+          "sha256": "dbf586a2e6ad079cc218db6cbbc097cfe7df3c2bcbf449dccabe9d7afdf7977d"
+        },
+        {
+          "name": "rhs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            4096
+          ],
+          "gen": {
+            "class": "normal",
+            "low": -64,
+            "high": 64,
+            "seed": 258812
+          },
+          "sha256": "8e52cde17deaf3ebccecb4239b0c6473eb2a5d13547e971876a38e315c10ea93"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            4120
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "k21_add/ragged",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t08-k21-add-continuous-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "add_continuous_kernel",
+        "variant": "control",
+        "world_size": 2,
+        "n": 1000,
+        "block_size": 256,
+        "num_ctas": 3,
+        "pad": 24,
+        "threads": 128,
+        "dtype": "bfloat16",
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "13741b55529b1aec68b1f145725217be81000c52c5292523e768966059607550",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "lhs",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            1000
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258813
+          },
+          "sha256": "8638a8d19e04dcb5624e576b911e6d82fa0a54fa506ee517b42596efa0de49ce"
+        },
+        {
+          "name": "rhs",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            1000
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258814
+          },
+          "sha256": "a39f4582946901d16066dd6342b98e0424bfe1f85c1f8a93d8405170ce4441a4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            1024
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "k21_add/negative_zero_rhs",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t08-k21-add-continuous-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "add_continuous_kernel",
+        "variant": "zero_rhs",
+        "world_size": 2,
+        "n": 1000,
+        "block_size": 256,
+        "num_ctas": 3,
+        "pad": 24,
+        "threads": 128,
+        "dtype": "bfloat16",
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "13741b55529b1aec68b1f145725217be81000c52c5292523e768966059607550",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "lhs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            1000
+          ],
+          "gen": {
+            "class": "normal",
+            "low": -64,
+            "high": 64,
+            "seed": 258815
+          },
+          "sha256": "c7e9c9612961ff77d60dc2b9fc6231c9ef141726dd2e40786f7734383a4a9010"
+        },
+        {
+          "name": "rhs",
+          "dtype": "int8",
+          "shape": [
+            2,
+            1000
+          ],
+          "gen": {
+            "class": "normal",
+            "low": -64,
+            "high": 64,
+            "seed": 258816
+          },
+          "sha256": "f9976f1661c5d7a1132d0e9916227a29c46e08af526d3ef547cee83226e3309a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "bf16",
+          "shape": [
+            1024
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}
