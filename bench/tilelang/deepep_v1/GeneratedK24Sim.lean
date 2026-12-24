@@ -17,8 +17,7 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   generated event of a thread `tx < 128` of a rank `r < N`, and none reads an extra cell.
 - Option (a) of the frame question, event half only (UNSIGNED; drop it if the owner picks (b) or
   (c)): `genK24P_frame_events`, every write access of an issued occurrence is to a
-  `barrier_signal` word. The segment half (the clears write the thread's share of the control
-  tensors, `genK24P_clears_after`; the write-back writes `barrier_acq[0]`) is not lifted to runs.
+  `barrier_signal` word. Round 7 adds the segment half and states both halves as `genK24P_frame`.
 - The patched-220 load after F1c (#2804, DL-155): `loadValue_word`, `genK24P_ld_word_ok` (a
   counting-view word below `2^32` loads and the thread continues to the finish),
   `loadValue_word_big`, `genK24P_ld_word_big`, `genK24P_error_stuck` (at or above `2^32` the
@@ -32,9 +31,19 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   data race), and `genK24P_word_hb` (the word release happens before the load that reads from
   it, `genK24P_word_edge`).
 
-Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, the segment half
-of DRF (segment footprints over runs), the bound on the loaded word over runs, and the transfer
-of `Completes`, `ImplementsAll` and DRF. -/
+- Round 7. Segment footprints: `FootIn`, `OwnCell`, `SegOwn` and `segOwn_start`, `segOwn_clears`,
+  `segOwn_tail`, `segOwn_wb`, `segOwn_nil` (every ready stage of `Stage` carries `SegOwn`), and
+  `genK24P_run_segments` (every segment of every run touches only its thread's own cells). DRF:
+  `ownCell_unique`, `ownCell_not_word`, `genK24P_event_cells`, `genK24P_occ` and `genK24P_drf`
+  (the generated launch is DRF from every state). The frame, option (a), both halves:
+  `genK24P_frame` (UNSIGNED; drop it if the owner picks (b) or (c)). Piece 3, first half:
+  `genK24P_word_writer` (the only writer of a word is its `DD:208` release). Pieces 1 and 2 are
+  the named premises `K24WordInitCounting` and `K24WordInitBound` until F19 lands, with
+  `genK24P_released_word_ok`.
+
+Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, at most one release
+per word and the cell value at the load over runs (piece 3, second half), pieces 1 and 2, and the
+transfer of `Completes` and `ImplementsAll`. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -1297,18 +1306,20 @@ theorem genK24P_word_writer (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistStat
 
 /-! ## Pieces 1 and 2: named premises (F19 not landed)
 
-F19 (#2804, a `T.clear`/`T.fill` of a declared signal word writes its counting view, and a fill
-value that is negative or at least `2^32 - 1` is refused by name) has not landed or been pushed,
-so pieces 1 and 2 are stated here as named premises on the state a run starts from. They are
-not discharged. -/
+F19 (#2876) does not discharge them: the K24 source never clears `barrier_signal` (it clears
+only the four channel tensors at `DD:203`–`DD:206`), so the words' initial values come from the
+host. Pieces 1 and 2 are therefore named launch premises on the state a run starts from, open to
+every option the owner may pick (host-written counting-view words, a typing at the signed level,
+or a zeroing kernel). They are not discharged. -/
 
-/-- **Premise (piece 1, F19 pending).** Every `barrier_signal` word of the launch is a
+/-- **Launch premise (piece 1).** Every `barrier_signal` word of the launch starts as a
 counting-view cell. -/
 def K24WordInitCounting (N : Nat) (σ : DistState) : Prop :=
   ∀ r t, r < N → t < N → ∃ n : Nat, σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n
 
-/-- **Premise (piece 2, F19 pending).** Every `barrier_signal` word starts below `2^32 - 1`, so
-one release does not reach `2^32` (`genK24P_word_no_wrap`). -/
+/-- **Launch premise (piece 2).** Every `barrier_signal` word starts at most at
+`2^32 - 1 - 1`, that is `2^32 - 1` minus the number of releases this launch makes into a word
+(one, `genK24P_word_writer`), so the release does not reach `2^32` (`genK24P_word_no_wrap`). -/
 def K24WordInitBound (N : Nat) (σ : DistState) : Prop :=
   ∀ r t (n : Nat), r < N → t < N → σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n → n < 2 ^ 32 - 1
 
