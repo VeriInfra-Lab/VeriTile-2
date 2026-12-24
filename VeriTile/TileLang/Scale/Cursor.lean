@@ -4,6 +4,7 @@ import VeriTile.TileLang.Scale.CursorEvent
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Scale.SyncCut
 import VeriTile.TileLang.Scale.MemCut
+import VeriTile.TileLang.Scale.WaitCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -381,6 +382,36 @@ noncomputable def resolveLd (q : Cursor) (a : Agent) (args : List Argument) :
       return {q with todo := .assign (.index n cs) v :: q.todo}
     | _ => .error "expected a single ld result"
 
+/-! ## `T.wait_*` cuts (#2804 F2) -/
+
+/-- `T.wait_<rel>(value, expected, peer=-1, *, scope, semantics)`: one wait on a declared int32
+signal word in its counting view, moved to the peer. `WaitCut` gives the pin reading and the
+natural threshold. Both pins remap the word unless the peer operand is the literal `-1`. -/
+noncomputable def resolveWait (q : Cursor) (a : Agent) (rel : Comm.Relation) (args : List Argument)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    Except String (Next (Except String Cursor)) := do
+  unless (TileSignature.binds ⟨[`value, `expected, `peer, `scope, `semantics], 2, 5⟩ args &&
+      (args.drop 3).all fun | .keyword .. => Bool.true | _ => Bool.false) do
+    throw "invalid wait arguments"
+  let some word := scaleArg? args `value 0 | throw "missing wait word"
+  let some expected := scaleArg? args `expected 1 | throw "missing wait threshold"
+  let (scope, sem) ← WaitCut.strings q.names rel (scaleArg? args `scope 3) (scaleArg? args `semantics 4)
+  unless (Params.valueNames expected).isEmpty do throw "wait threshold reads memory"
+  let .integer e ← Expr.eval (q.frame (.single default)) expected | throw "expected an integer wait threshold"
+  let (r, n) ← WaitCut.threshold rel e
+  let w ← q.wordAt word
+  unless w.dtype == .int && !w.int64 do throw "expected an int32 signal word"
+  let peerArg := scaleArg? args `peer 2
+  let pe ← q.peArg peerArg
+  -- Matched, not compared: the derived `BEq Value` does not reduce in the kernel.
+  let literal := match peerArg with | none | some (.neg (.integer 1)) => Bool.true | _ => Bool.false
+  if pe == some (-1) && !literal then throw "non-literal peer -1"
+  let p ← MemCut.peer a q.names w.base pe
+  unless layout p = some .int32 do throw "signal layout mismatch"
+  let some (.events [e]) := Comm.lowerWait r scope sem {MemCut.args a p with value := n}
+    | throw "unsupported wait scope or semantics"
+  return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok q
+
 /-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
 arrival, then the return. Between them the same statement stays at the head of
 the continuation, so the return is resolved at that site after an empty segment.
@@ -407,6 +438,12 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .branch cond .. | .whileLoop cond _ => q.resolveGuard s a layout cond
   | .invoke `T.st args => q.resolveSt a args
   | .invoke `T.ld args => q.resolveLd a args
+  | .invoke `T.wait_eq args => q.resolveWait a .eq args layout
+  | .invoke `T.wait_ne args => q.resolveWait a .ne args layout
+  | .invoke `T.wait_ge args => q.resolveWait a .ge args layout
+  | .invoke `T.wait_le args => q.resolveWait a .le args layout
+  | .invoke `T.wait_gt args => q.resolveWait a .gt args layout
+  | .invoke `T.wait_lt args => q.resolveWait a .lt args layout
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
