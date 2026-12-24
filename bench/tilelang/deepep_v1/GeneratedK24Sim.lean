@@ -85,10 +85,27 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   `genK24P_step_image` (every step moves each thread's hand image along `k24Next` edges of the
   hand rank program), `genK24P_run_image`.
 
-Not proved here: a run-level simulation onto `repairedK24Launch` (the image is per thread; the
-hand model has one agent per rank, so the 128 thread images of a rank are not yet folded into
-one hand run), pieces 1 and 2, `K24SignalSymm` and `K24GridRank` (named premises), `localNext`,
-`rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
+- Round 11. The fold onto the signed hand model. Hand side: `posPC`, `posPC_chain`,
+  `chainPos_posPC`, `chainPos_le`, `edge_mono`, `path_mono`, `hand_initial_pc`, `hand_arrived`,
+  `hand_edge_run` (one hand edge is a two-step hand run), `hand_path_run`, `hand_move` and
+  `hand_targets` (every chain assignment of the rank agents in which a rank at `.done` has every
+  rank past its arrival is reached by a run of `repairedK24Launch`). Generated side:
+  `stageE_ready7`, `stageE_wait7`, `winv_step`, `genK24P_run_winv` (a thread past depth 7 has
+  issued its `DD:208` return), `genK24P_done_tokW`. The fold: `rankPos` (the least chain
+  position of the 128 thread images of a rank), `rankPos_le`, `le_rankPos`, `img3_none`,
+  `img_ge2`, **`genK24P_fold`** (under `K24CounterInit`: every state of every generated run maps
+  to a state of a `repairedK24Launch` run with each rank agent ready at its folded image) and
+  `genK24P_rank_step_image` (each step moves each folded image along hand edges).
+  **`genK24P_completes_fold`**: the completing race-free generated run folds to a hand run with
+  every rank at `.done`, which completes race-free by the signed `k24_canCompleteFromEveryPrefix`
+  and `repairedK24_drf`. `localNext`: `sameLocal_symm'`, `nested_nextLocal` (from
+  `Nested.next_determine_lib`, and a failing walk fails in every agreeing state),
+  `genThreadsP_some`, **`genK24P_localNext`** (the `localNext` field, every fill plan).
+
+Not proved here: a simulation in the other direction (hand runs onto generated runs), the memory
+of the fold (the hand run is a control-state image: hand memory and cells are not related to the
+generated cells), pieces 1 and 2, `K24SignalSymm`, `K24CounterInit` and `K24GridRank` (named
+premises), `rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
 `genK24P_not_soundLaunch` stands. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
@@ -2807,7 +2824,9 @@ the signed hand frame is unchanged). In every run of the generated launch every 
 one of: (1) a `barrier_signal` word (the `DD:208` word release); (2) a cell of one of the four
 channel control tensors `channel_start_offset`, `channel_end_offset`, `channel_head_idx`,
 `channel_tail_idx` of the writer's own rank (the `DD:203`–`DD:206` clears); (3) a thread-local
-cell of the writer (`barrier_acq`, a pending result). -/
+cell of the writer (`barrier_acq`, a pending result). Case (1) allows any `barrier_signal` word
+of any rank; `genK24P_word_writer` names the exact word (`barrier_signal[r]` of rank `tx`) and its
+only writer (the `DD:208` release of thread `tx` of rank `r`). -/
 theorem genK24P_frame_three (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
     {sched : Schedule} {f : Config (Except String Cursor)}
@@ -4002,6 +4021,501 @@ theorem genK24P_run_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistSt
   | nil => exact .refl
   | cons st _ ih => exact (genK24P_step_image hN1 vv rr st r tx).trans ih
 
+/-! ## Round 11: the 128 thread images of a rank folded into one hand run -/
+
+/-- The hand pc at a chain position. -/
+def posPC : Nat → K24PC
+  | 0 => .zeroCtrl 0 ⟨0, by decide⟩
+  | 1 => .barrierArrive
+  | 2 => .barrierWait
+  | _ => .done
+
+theorem posPC_chain (n : Nat) : posPC n = .zeroCtrl 0 ⟨0, by decide⟩ ∨ posPC n = .barrierArrive ∨
+    posPC n = .barrierWait ∨ posPC n = .done := by
+  match n with
+  | 0 => simp [posPC]
+  | 1 => simp [posPC]
+  | 2 => simp [posPC]
+  | n + 3 => simp [posPC]
+
+theorem chainPos_posPC (n : Nat) : chainPos (posPC n) = min n 3 := by
+  match n with
+  | 0 => rfl
+  | 1 => rfl
+  | 2 => rfl
+  | n + 3 => show (3 : Nat) = min (n + 3) 3; omega
+
+theorem chainPos_le (p : K24PC) : chainPos p ≤ 3 := by cases p <;> simp [chainPos]
+
+/-- A hand edge never moves back on the chain, and the wait edge ends at chain position 3. -/
+theorem edge_mono {N : Nat} {vv : NotifyVariant} {r : Fin N} {p p' : K24PC}
+    (he : HandEdge N vv r p p') :
+    chainPos p ≤ chainPos p' ∧ (p = .barrierWait → chainPos p' = 3) := by
+  obtain ⟨h, t, k, hnx, hk⟩ := he
+  rw [← hk []]
+  cases p with
+  | done => simp [k24Next] at hnx
+  | zeroCtrl s slot =>
+    simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨-, -, rfl⟩ := hnx
+    refine ⟨?_, fun h => by cases h⟩
+    (try dsimp only); split_ifs <;> simp [chainPos]
+  | _ => simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨-, -, rfl⟩ := hnx; simp [chainPos]
+
+theorem path_mono {N : Nat} {vv : NotifyVariant} {r : Fin N} {p p' : K24PC}
+    (hp : Relation.ReflTransGen (HandEdge N vv r) p p') : chainPos p ≤ chainPos p' := by
+  induction hp with
+  | refl => exact le_rfl
+  | tail _ he ih => exact ih.trans (edge_mono he).1
+
+theorem hand_initial_pc (N : Nat) (vv : NotifyVariant) (σ : DistState) (r : Fin N) :
+    ((repairedK24Launch N vv).initial σ).pc (notifyAgent r) = some (.ready (posPC 0)) := by
+  simp [Launch.initial, k24Launch, posPC]
+
+/-- A rank agent at chain position `≥ 2` has made its hand arrival. -/
+theorem hand_arrived {N : Nat} {vv : NotifyVariant} {σ : DistState} {g : Config K24PC}
+    (hinv : VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.K24Inv N vv Bool.false σ g)
+    (r : Fin N) {q : K24PC} (hq : g.pc (notifyAgent r) = some (.ready q)) (h2 : 2 ≤ chainPos q) :
+    1 ≤ Trace.arrivals g.trace (notifyAgent r) notifyBarrierCounter := by
+  obtain ⟨opc, hpc, hbar⟩ := hinv.2.2.2.1 r
+  rw [arrivals_of_expectedTwoRoundBar N vv.barrierExitMode (notifyAgent r) hbar]
+  cases opc with
+  | none => rw [hq] at hpc
+  | some q' =>
+    obtain ⟨-, h1 | ⟨_, _, -, h1⟩⟩ := hpc <;> rw [hq] at h1
+    · simp only [Option.some.injEq, VeriTile.Dist.Cursor.ready.injEq] at h1
+      subst h1
+      revert h2
+      cases q <;> simp [chainPos, k24BarStage]
+    · cases h1
+
+/-- **One hand edge as a hand run** (two steps of the rank agent). The wait edge needs every rank
+at chain position `≥ 2` (all hand arrivals made). -/
+theorem hand_edge_run {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    {σ : DistState} {sched : Schedule} {g : Config K24PC}
+    (run : Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) sched g)
+    (r : Fin N) {p p' : K24PC} (he : HandEdge N vv r p p')
+    (hat : g.pc (notifyAgent r) = some (.ready p))
+    (hW : p = .barrierWait → ∀ r' : Fin N, ∃ q, g.pc (notifyAgent r') = some (.ready q) ∧
+      2 ≤ chainPos q) :
+    ∃ g', Run (repairedK24Launch N vv) g [.agent (notifyAgent r), .agent (notifyAgent r)] g' ∧
+      g'.pc (notifyAgent r) = some (.ready p') ∧
+      ∀ r' : Fin N, r' ≠ r → g'.pc (notifyAgent r') = g.pc (notifyAgent r') := by
+  classical
+  have sl := k24_singleton N vv Bool.false
+  obtain ⟨h, t, k, hnx, hk⟩ := he
+  have hnx' : ((repairedK24Launch N vv).program (notifyAgent r)).next p g.mem = .emitGroup h t k := by
+    simpa [k24Launch] using hnx
+  have ht : t = [] := (sl.singleton _ _ _ _ _ _ hnx').2.1
+  subst ht
+  obtain ⟨s1, st1, hat1, htr, hpend1, hoth1⟩ : ∃ s1 : Config K24PC,
+      step (repairedK24Launch N vv) g (.agent (notifyAgent r)) s1 ∧
+      s1.pc (notifyAgent r) = some (.waiting h [] k) ∧ s1.trace = g.trace ∧ s1.pending = g.pending ∧
+      ∀ a, a ≠ notifyAgent r → s1.pc a = g.pc a :=
+    ⟨_, sl.step_segment run hat, by simp [hnx', VeriTile.Dist.Next.cursor],
+      by simp [Machine.trace, Occurrence.event?], rfl, fun a ha => by simp [ha]⟩
+  have run1 := Run.trans run (.cons st1 (.nil _))
+  have hacc : h.event.AccessibleBy (repairedK24Launch N vv).symm h.actor := by
+    cases p with
+    | zeroCtrl _ _ =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      intro _ p _ hm; simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm
+      rw [AccessibleAt, ctrlAddr_space]; exact ⟨trivial, Or.inr hsym⟩
+    | barrierArrive =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      intro _ _ _ hm; simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hm
+    | barrierWait =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      intro _ _ _ hm; simp [Event.accesses, notifyBarrierCounter] at hm
+    | peerProbe =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      intro _ p _ hm; simp [Event.accesses] at hm; obtain ⟨-, rfl, -⟩ := hm
+      exact ⟨trivial, Or.inr hsym⟩
+    | done => simp [k24Next] at hnx
+  have hex : ∃ mem val, Fire (repairedK24Launch N vv) s1.toMachine
+      h mem s1.pending val := by
+    cases p with
+    | zeroCtrl _ _ =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      exact ⟨_, _, Fire.store _ _ _ _⟩
+    | barrierArrive =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      exact ⟨_, _, Fire.bump _ _ _ (fun _ => rfl)⟩
+    | barrierWait =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      obtain hall := hW rfl
+      have hinv := VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.k24Inv_of_run N vv Bool.false σ run
+      have hsum := counterValue_eq_sum_arrivals (init := (repairedK24Launch N vv).initialCount)
+        (c := notifyBarrierCounter) (members := notifyRoster N) (notifyRoster_nodup N)
+        (tr := g.trace) (fun x hx b hb hc => by
+          obtain ⟨r, hr⟩ := hinv.2.1 x hx
+          have hb_eq := (hinv.2.2.1 x hx).1 b hb (hc ▸ trivial)
+          exact ⟨hr ▸ mem_notifyRoster r, by rw [hb_eq], by rw [hb_eq]⟩)
+      have hge : 1 * N ≤ Counter.value (repairedK24Launch N vv).initialCount g.trace notifyBarrierCounter := by
+        rw [hsum, show (repairedK24Launch N vv).initialCount notifyBarrierCounter = 0 from rfl, Nat.zero_add]
+        have h1 := sum_ge_mul_length (members := notifyRoster N)
+          (f := fun z => Trace.arrivals g.trace z notifyBarrierCounter) (k := 1)
+          (fun z hz => by
+            obtain ⟨r', rfl⟩ := of_mem_notifyRoster hz
+            obtain ⟨q, hq, h2⟩ := hall r'
+            exact hand_arrived hinv r' hq h2)
+        rw [notifyRoster_length] at h1; exact h1
+      refine ⟨_, _, Fire.wait _ notifyBarrierCounter .ge (1 * N) vv.barrierExitMode _ rfl ?_⟩
+      rw [htr]; exact hge
+    | peerProbe =>
+      simp only [k24Next, VeriTile.Dist.Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+      exact ⟨_, _, Fire.load _ _ _⟩
+    | done => simp [k24Next] at hnx
+  obtain ⟨mem, val, hfire⟩ := hex
+  have st2 := sl.step_fire_singleton run1 hat1 hacc hfire
+  refine ⟨_, .cons st1 (.cons st2 (.nil _)), ?_, fun r' hr' => ?_⟩
+  · simp [hk]
+  · have hne : notifyAgent r' ≠ notifyAgent r := fun e => hr' (notifyAgent_injective e)
+    simp [Function.update_of_ne hne, hoth1 _ hne]
+
+/-- **A hand path as a hand run.** Along a path of hand edges the rank agent moves and every other
+rank agent stays; a path that ends at chain position 3 needs every other rank at `≥ 2`. -/
+theorem hand_path_run {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    {σ : DistState} (r : Fin N) {p p' : K24PC}
+    (hpath : Relation.ReflTransGen (HandEdge N vv r) p p') :
+    ∀ {sched : Schedule} {g : Config K24PC},
+      Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) sched g →
+      g.pc (notifyAgent r) = some (.ready p) →
+      (3 ≤ chainPos p' → ∀ r' : Fin N, r' ≠ r → ∃ q, g.pc (notifyAgent r') = some (.ready q) ∧
+        2 ≤ chainPos q) →
+      ∃ xs g', Run (repairedK24Launch N vv) g xs g' ∧ g'.pc (notifyAgent r) = some (.ready p') ∧
+        ∀ r' : Fin N, r' ≠ r → g'.pc (notifyAgent r') = g.pc (notifyAgent r') := by
+  induction hpath using Relation.ReflTransGen.head_induction_on with
+  | refl => intro sched g _ hat _; exact ⟨[], g, .nil _, hat, fun _ _ => rfl⟩
+  | head he rest ih =>
+    intro sched g run hat hQ
+    obtain ⟨g1, run1, hat1, hoth1⟩ := hand_edge_run hsym run r he hat (fun hp r' => by
+      by_cases hr : r' = r
+      · rw [hp] at hat; rw [hr]; exact ⟨_, hat, by simp [chainPos]⟩
+      · exact hQ (by have := (edge_mono he).2 hp; have := path_mono rest; omega) r' hr)
+    obtain ⟨xs, g2, run2, hat2, hoth2⟩ := ih (Run.trans run run1) hat1
+      (fun h3 r' hr' => by rw [hoth1 r' hr']; exact hQ h3 r' hr')
+    exact ⟨_, g2, Run.trans run1 run2, hat2, fun r' hr' => (hoth2 r' hr').trans (hoth1 r' hr')⟩
+
+/-- Move one rank from chain position `a` to `b ≥ a`; reaching 3 needs the other ranks at `≥ 2`. -/
+theorem hand_move {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    {σ : DistState} {A : Fin N → Nat} {sched : Schedule} {g : Config K24PC}
+    (run : Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) sched g)
+    (hg : ∀ r, g.pc (notifyAgent r) = some (.ready (posPC (A r)))) (rm : Fin N) (b : Nat)
+    (hab : A rm ≤ b) (h3 : 3 ≤ b → ∀ r', r' ≠ rm → 2 ≤ A r') :
+    ∃ xs g', Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g' ∧
+      ∀ r, g'.pc (notifyAgent r) = some (.ready (posPC (if r = rm then b else A r))) := by
+  have hN : 0 < N := Nat.lt_of_le_of_lt (Nat.zero_le _) rm.isLt
+  have hpath := chain_path N hN vv rm (posPC_chain (A rm)) (posPC_chain b)
+    (by rw [chainPos_posPC, chainPos_posPC]; omega)
+  obtain ⟨xs, g', run', hat, hoth⟩ := hand_path_run hsym rm hpath run (hg rm) (fun hb r' hr' =>
+    ⟨_, hg r', by rw [chainPos_posPC] at hb ⊢; have := h3 (by omega) r' hr'; omega⟩)
+  refine ⟨_, g', Run.trans run run', fun r => ?_⟩
+  by_cases hr : r = rm
+  · subst hr; simpa using hat
+  · simp only [hr, if_false]; rw [hoth r hr]; exact hg r
+
+/-- **Every chain assignment is reached by a hand run**, provided a rank at chain position 3
+has every rank at `≥ 2`. -/
+theorem hand_targets {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    (σ : DistState) (T : Fin N → Nat) (hdone : ∀ r, 3 ≤ T r → ∀ r', 2 ≤ T r') :
+    ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g ∧
+      ∀ r, g.pc (notifyAgent r) = some (.ready (posPC (T r))) := by
+  -- phase 1: every rank to `min (T r) 2` (no wait)
+  have P1 : ∀ m, ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g ∧
+      ∀ r : Fin N, g.pc (notifyAgent r) = some (.ready (posPC (if r.val < m then min (T r) 2 else 0))) := by
+    intro m
+    induction m with
+    | zero => exact ⟨[], _, .nil _, fun r => by simpa using hand_initial_pc N vv σ r⟩
+    | succ m ih =>
+      obtain ⟨xs, g, run, hg⟩ := ih
+      by_cases hm : m < N
+      · obtain ⟨xs', g', run', hg'⟩ := hand_move hsym run hg ⟨m, hm⟩ (min (T ⟨m, hm⟩) 2)
+          (by (try dsimp only); split_ifs <;> omega) (fun h => absurd h (by omega))
+        refine ⟨xs', g', run', fun r => ?_⟩
+        rw [hg' r]
+        by_cases hr : r = ⟨m, hm⟩
+        · subst hr; simp
+        · have hv : r.val ≠ m := fun e => hr (Fin.ext e)
+          simp only [hr, if_false]
+          by_cases h1 : r.val < m
+          · simp [h1, show r.val < m + 1 by omega]
+          · simp [h1, show ¬ r.val < m + 1 by omega]
+      · refine ⟨xs, g, run, fun r => ?_⟩
+        rw [hg r]
+        simp [show r.val < m by omega, show r.val < m + 1 by omega]
+  -- phase 2: every rank from `min (T r) 2` to `T r`
+  have P2 : ∀ m, ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g ∧
+      ∀ r : Fin N, g.pc (notifyAgent r) = some (.ready (posPC (if r.val < m then T r else min (T r) 2))) := by
+    intro m
+    induction m with
+    | zero =>
+      obtain ⟨xs, g, run, hg⟩ := P1 N
+      exact ⟨xs, g, run, fun r => by simpa [r.isLt] using hg r⟩
+    | succ m ih =>
+      obtain ⟨xs, g, run, hg⟩ := ih
+      by_cases hm : m < N
+      · obtain ⟨xs', g', run', hg'⟩ := hand_move hsym run hg ⟨m, hm⟩ (T ⟨m, hm⟩)
+          (by (try dsimp only); split_ifs <;> omega) (fun h r' _ => by
+            have := hdone ⟨m, hm⟩ h r'
+            split_ifs <;> omega)
+        refine ⟨xs', g', run', fun r => ?_⟩
+        rw [hg' r]
+        by_cases hr : r = ⟨m, hm⟩
+        · subst hr; simp
+        · have hv : r.val ≠ m := fun e => hr (Fin.ext e)
+          simp only [hr, if_false]
+          by_cases h1 : r.val < m
+          · simp [h1, show r.val < m + 1 by omega]
+          · simp [h1, show ¬ r.val < m + 1 by omega]
+      · refine ⟨xs, g, run, fun r => ?_⟩
+        rw [hg r]
+        simp [show r.val < m by omega, show r.val < m + 1 by omega]
+  obtain ⟨xs, g, run, hg⟩ := P2 N
+  exact ⟨xs, g, run, fun r => by simpa [r.isLt] using hg r⟩
+
+
+/-! The generated side: a thread with no cursor has fired its `DD:208` return. -/
+
+theorem stageE_ready7 {v C N r tx : Nat} {σ₀ : DistState} {pc : Except String Cursor}
+    (hs : StageE v C N r tx σ₀ (.ready pc) 7) : ∃ e, pc = .error e := by
+  have := sd_ge N tx
+  generalize hc0 : (VeriTile.Dist.Cursor.ready pc : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  generalize hn : (7 : Nat) = n at hs
+  cases hs with
+  | err => cases hc0; exact ⟨_, rfl⟩
+  | _ => first | omega | (cases hc0)
+
+theorem stageE_wait7 {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hs : StageE v C N r tx σ₀ (.waiting h t k) 7) : h = eWait2 N r tx := by
+  have := sd_ge N tx
+  generalize hc0 : (VeriTile.Dist.Cursor.waiting h t k : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  generalize hn : (7 : Nat) = n at hs
+  cases hs with
+  | wait2 => cases hc0; rfl
+  | _ => first | omega | (cases hc0)
+
+theorem winv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {pre : Schedule} {s t : Config (Except String Cursor)} {c : Choice}
+    (hrun : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) pre s)
+    (hW : ∀ r tx, r < N → tx < 128 → 8 ≤ cnt (genAgent r tx) pre → tokW N r tx ∈ s.history)
+    (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) :
+    ∀ r tx, r < N → tx < 128 → 8 ≤ cnt (genAgent r tx) (pre ++ [c]) → tokW N r tx ∈ t.history := by
+  have hE := genK24P_run_einv v env hN hσ hcount hrun
+  intro r tx hr htx h8
+  have hh := step_history st
+  rw [cnt_snoc] at h8
+  by_cases hc : c = .agent (genAgent r tx)
+  · rw [if_pos hc] at h8
+    by_cases h7 : 8 ≤ cnt (genAgent r tx) pre
+    · exact hh _ (hW r tx hr htx h7)
+    have h7' : cnt (genAgent r tx) pre = 7 := by omega
+    obtain ⟨e1, -, -⟩ := hE r tx hr htx
+    subst hc
+    have hprog : (genK24PLaunch (plan128 v) env σ₀ C N).program (genAgent r tx) = prog v C N r tx :=
+      genK24P_program _ env σ₀ hr htx
+    cases st with
+    | segment atPC code owner access success =>
+      have hst := e1 _ atPC
+      rw [h7'] at hst
+      obtain ⟨e, rfl⟩ := stageE_ready7 hst
+      subst code; rw [hprog] at success
+      simp [prog, progP, Nested.program] at success
+    | fire atPC owned events =>
+      have hst := e1 _ atPC
+      rw [h7'] at hst
+      have he := stageE_wait7 hst
+      subst he
+      show Occurrence.issued (genAgent r tx) (eWait2 N r tx) ∈ _
+      rw [fireGroup_history events]
+      exact List.mem_append_right _ (List.mem_map.2 ⟨_, List.mem_cons_self, rfl⟩)
+  · rw [if_neg hc] at h8
+    exact hh _ (hW r tx hr htx (by omega))
+
+/-- **The `DD:208` return invariant.** In every run, a thread past depth 7 has issued its
+`DD:208` return (`tokW`). -/
+theorem genK24P_run_winv (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) :
+    ∀ r tx, r < N → tx < 128 → 8 ≤ cnt (genAgent r tx) sched → tokW N r tx ∈ f.history := by
+  suffices ∀ pre s, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) pre s →
+      (∀ r tx, r < N → tx < 128 → 8 ≤ cnt (genAgent r tx) pre → tokW N r tx ∈ s.history) →
+      ∀ {sched f}, Run (genK24PLaunch (plan128 v) env σ₀ C N) s sched f →
+        ∀ r tx, r < N → tx < 128 → 8 ≤ cnt (genAgent r tx) (pre ++ sched) → tokW N r tx ∈ f.history by
+    simpa using this [] _ (.nil _) (fun r tx _ _ h => by simp [cnt] at h) run
+  intro pre s hpre hW sched f run
+  induction run generalizing pre with
+  | nil => simpa using hW
+  | cons st _ ih =>
+    have := ih (pre ++ [_]) (run_snoc hpre st) (winv_step v env hN hσ hcount hpre hW st)
+    simpa using this
+
+/-- A thread of a run with no cursor has fired its `DD:208` return. -/
+theorem genK24P_done_tokW (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) (htx : tx < 128) (hnone : f.pc (genAgent r tx) = none) :
+    tokW N r tx ∈ f.history := by
+  have h1 := (genK24P_run_einv v env hN hσ hcount run r tx hr htx).2.1 hnone
+  exact genK24P_run_winv v env hN hσ hcount run r tx hr htx (by have := sd_ge N tx; omega)
+
+/-! The fold of a rank's 128 thread images. -/
+
+/-- **The folded image of rank `r`**: the least chain position of its 128 thread images. -/
+noncomputable def rankPos (N : Nat) (s : Config (Except String Cursor)) (r : Nat) : Nat :=
+  (Finset.range 128).inf' ⟨0, by simp⟩ fun tx => chainPos (handImg N s r tx)
+
+theorem rankPos_le (N : Nat) (s : Config (Except String Cursor)) (r : Nat) {tx : Nat}
+    (htx : tx < 128) : rankPos N s r ≤ chainPos (handImg N s r tx) :=
+  Finset.inf'_le _ (Finset.mem_range.2 htx)
+
+theorem le_rankPos {N : Nat} {s : Config (Except String Cursor)} {r n : Nat}
+    (h : ∀ tx, tx < 128 → n ≤ chainPos (handImg N s r tx)) : n ≤ rankPos N s r :=
+  Finset.le_inf' _ _ fun tx htx => h tx (Finset.mem_range.1 htx)
+
+theorem img3_none {N : Nat} {s : Config (Except String Cursor)} {r tx : Nat}
+    (h : 3 ≤ chainPos (handImg N s r tx)) : s.pc (genAgent r tx) = none := by
+  unfold handImg handPC at h
+  split_ifs at h with h1 <;> first | exact h1 | simp [chainPos] at h
+
+theorem img_ge2 {N : Nat} {s : Config (Except String Cursor)} {r tx : Nat}
+    (h : tokR r tx ∈ s.history) : 2 ≤ chainPos (handImg N s r tx) := by
+  unfold handImg handPC; split_ifs <;> simp_all [chainPos]
+
+/-- **The step-to-run map onto the signed hand model** (under `K24CounterInit`). For every state
+of every run of the generated launch there is a run of `repairedK24Launch` in which the agent of
+each rank `r` is ready at the folded image `posPC (rankPos N f r)` of its 128 threads. -/
+theorem genK24P_fold (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
+    {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (σ' : DistState) :
+    ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ') xs g ∧
+      ∀ r : Fin N, g.pc (notifyAgent r) = some (.ready (posPC (rankPos N f r.val))) := by
+  refine hand_targets hsym σ' (fun r => rankPos N f r.val) (fun r h3 r' => ?_)
+  have hn := img3_none (le_trans h3 (rankPos_le N f r.val (tx := 0) (by decide)))
+  have hWt := genK24P_done_tokW v env hN hσ hcount run r.isLt (by decide : 0 < 128) hn
+  have hall := genK24P_hand_wait v env hN hσ hcount hinit run r.isLt (by decide : 0 < 128) hWt
+  exact le_rankPos fun tx htx => img_ge2 (hall r'.val tx r'.isLt htx).1
+
+/-- Every step of the generated launch moves each folded rank image along hand edges. -/
+theorem genK24P_rank_step_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistState}
+    (hN1 : 0 < N) (vv : NotifyVariant) (rr : Fin N) {s t : Config (Except String Cursor)}
+    {c : Choice} (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) (r : Nat) :
+    Relation.ReflTransGen (HandEdge N vv rr) (posPC (rankPos N s r)) (posPC (rankPos N t r)) :=
+  chain_path N hN1 vv rr (posPC_chain _) (posPC_chain _) (by
+    rw [chainPos_posPC, chainPos_posPC]
+    have : rankPos N s r ≤ rankPos N t r :=
+      le_rankPos fun tx htx => (rankPos_le N s r htx).trans (handImg_mono st r tx)
+    omega)
+
+/-- **`Completes` across the fold** (under pieces 1 and 2, `K24SignalSymm`, `K24CounterInit` and
+`N ≤ 128`). The completing race-free run of the generated launch (`genK24P_completes`) folds to a
+run of `repairedK24Launch` with every rank agent at `.done`, and that hand run continues to a
+complete race-free hand state (the signed `k24_canCompleteFromEveryPrefix` and
+`repairedK24_drf`). -/
+theorem genK24P_completes_fold (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hN128 : N ≤ 128)
+    {σ : DistState} (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ)
+    (hsig : K24SignalSymm env) (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
+    (σ' : DistState) :
+    ∃ sched f, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+        ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f ∧ Complete f ∧
+      ¬ DataRace (genK24PLaunch (plan128 v) env σ₀ C N) f.history ∧
+      (∀ r, r < N → rankPos N f r = 3) ∧
+      ∃ xs g, Run (repairedK24Launch N repairedNotifyVariant)
+          ((repairedK24Launch N repairedNotifyVariant).initial σ') xs g ∧
+        (∀ r : Fin N, g.pc (notifyAgent r) = some (.ready .done)) ∧
+        ∃ rest g', Run (repairedK24Launch N repairedNotifyVariant) g rest g' ∧ Complete g' ∧
+          ¬ DataRace (repairedK24Launch N repairedNotifyVariant) g'.history := by
+  obtain ⟨sched, f, run, hc, hdr⟩ := genK24P_completes v env hN hσ hcount hN128 h1 h2 hsig
+  have h3 : ∀ r, r < N → rankPos N f r = 3 := fun r _ =>
+    le_antisymm ((rankPos_le N f r (tx := 0) (by decide)).trans (chainPos_le _))
+      (le_rankPos fun tx _ => by
+        have hn : f.pc (genAgent r tx) = none := hc.1 _
+        simp [handImg, handPC, hn, chainPos])
+  obtain ⟨xs, g, hrun, hg⟩ :=
+    genK24P_fold v env hN hσ hcount hinit (vv := repairedNotifyVariant) rfl run σ'
+  have hg' : ∀ r : Fin N, g.pc (notifyAgent r) = some (.ready .done) := fun r => by
+    rw [hg r, h3 r.val r.isLt]; rfl
+  obtain ⟨rest, g', hrest, hcomp⟩ :=
+    k24_canCompleteFromEveryPrefix N repairedNotifyVariant Bool.false rfl σ' xs g hrun
+  exact ⟨sched, f, run, hc, hdr, h3, xs, g, hrun, hg', rest, g', hrest, hcomp,
+    repairedK24_drf N σ' (xs ++ rest) g' (Run.trans hrun hrest)⟩
+
+/-! ## Round 11: `localNext` -/
+
+theorem sameLocal_symm' {a : Agent} {σ τ : DistState} (h : DistState.SameLocal a σ τ) :
+    DistState.SameLocal a τ σ := by
+  unfold DistState.SameLocal at *
+  rw [← h]
+
+/-- **`localNext` of the nested-site program** (`Nested.next_determine_lib`, with the failing walk
+failing in every state that agrees on its reads). -/
+theorem nested_nextLocal {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt ctx lib)
+    (ha : AllocsScoped ctx) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    (Nested.program ctx layout lib).NextLocal := by
+  intro pc σ τ hag hl
+  cases pc with
+  | error e => rfl
+  | ok p =>
+    have hag' : DistState.AgreesOn ((Nested.walk ctx layout p lib).reads (p.frame σ)) σ τ := hag
+    have hl' : DistState.SameLocal ctx.agent σ τ := hl
+    cases hr : (Nested.walk ctx layout p lib).run (p.frame σ) with
+    | ok fr =>
+      obtain ⟨f, r⟩ := fr
+      exact (Nested.next_determine_lib hk ha hag' hl' hr).symm
+    | error e =>
+      have hτ : ∀ g, (Nested.walk ctx layout p lib).run (p.frame τ) ≠ .ok g := by
+        intro g hg
+        have hS := (Nested.walk_sound_lib hk ha layout p).fx
+        have hr' := (hS.determine (p.frame σ) τ hag' hl').1
+        obtain ⟨-, -, hrun⟩ := hS.determine (p.frame τ) σ (fun q hq => by
+            have hq' : q ∈ (Nested.walk ctx layout p lib).fx.reads (p.frame σ) := by
+              rw [← hr']; exact hq
+            exact (hag' q hq').symm) (sameLocal_symm' hl')
+        obtain ⟨υ, hυ, -⟩ := hrun g.1 (by show Prod.fst <$> _ = _; rw [hg]; rfl)
+        change Prod.fst <$> (Nested.walk ctx layout p lib).run (p.frame σ) = _ at hυ
+        rw [hr] at hυ
+        cases hυ
+      cases hτr : (Nested.walk ctx layout p lib).run (p.frame τ) with
+      | ok g => exact absurd hτr (hτ g)
+      | error e' =>
+        show ((Nested.walk ctx layout p lib).run (p.frame σ) >>= _).toOption.getD VeriTile.Dist.Next.finish =
+          ((Nested.walk ctx layout p lib).run (p.frame τ) >>= _).toOption.getD VeriTile.Dist.Next.finish
+        rw [hr, hτr]; rfl
+
+theorem genThreadsP_some {C N : Nat} {a : Agent} {args : ScaleArgs}
+    (h : genThreadsP C N a = some args) : ∃ r tx, args = genArgsP C N r tx := by
+  unfold genThreadsP at h
+  split at h
+  · split_ifs at h
+    exact ⟨_, _, (Option.some.inj h).symm⟩
+  · cases h
+
+/-- **The `localNext` field of `SoundLaunch`** for the generated launch, for every fill plan: each
+agent's next event depends only on its segment's reads and its local state. -/
+theorem genK24P_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (C N : Nat) : ∀ a, ((genK24PLaunch plan env σ₀ C N).program a).NextLocal := by
+  intro a
+  simp only [genK24PLaunch, Nested.threadLaunchAt, Nested.threadLaunch]
+  split
+  · rename_i args hargs
+    split
+    · obtain ⟨r, tx, rfl⟩ := genThreadsP_some hargs
+      exact nested_nextLocal (contractsSoundAt_threadLibraryAt _ plan) (thread_allocsScoped _ _ _) _
+    · intro _ _ _ _ _; rfl
+  · intro _ _ _ _ _; rfl
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -4168,6 +4682,33 @@ theorem genK24P_run_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistSt
 #axiomsClean handImg_mono
 #axiomsClean genK24P_step_image
 #axiomsClean genK24P_run_image
+#axiomsClean posPC_chain
+#axiomsClean chainPos_posPC
+#axiomsClean chainPos_le
+#axiomsClean edge_mono
+#axiomsClean path_mono
+#axiomsClean hand_initial_pc
+#axiomsClean hand_arrived
+#axiomsClean hand_edge_run
+#axiomsClean hand_path_run
+#axiomsClean hand_move
+#axiomsClean hand_targets
+#axiomsClean stageE_ready7
+#axiomsClean stageE_wait7
+#axiomsClean winv_step
+#axiomsClean genK24P_run_winv
+#axiomsClean genK24P_done_tokW
+#axiomsClean rankPos_le
+#axiomsClean le_rankPos
+#axiomsClean img3_none
+#axiomsClean img_ge2
+#axiomsClean genK24P_fold
+#axiomsClean genK24P_rank_step_image
+#axiomsClean genK24P_completes_fold
+#axiomsClean sameLocal_symm'
+#axiomsClean nested_nextLocal
+#axiomsClean genThreadsP_some
+#axiomsClean genK24P_localNext
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -4335,5 +4876,32 @@ theorem genK24P_run_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistSt
 #print axioms handImg_mono
 #print axioms genK24P_step_image
 #print axioms genK24P_run_image
+#print axioms posPC_chain
+#print axioms chainPos_posPC
+#print axioms chainPos_le
+#print axioms edge_mono
+#print axioms path_mono
+#print axioms hand_initial_pc
+#print axioms hand_arrived
+#print axioms hand_edge_run
+#print axioms hand_path_run
+#print axioms hand_move
+#print axioms hand_targets
+#print axioms stageE_ready7
+#print axioms stageE_wait7
+#print axioms winv_step
+#print axioms genK24P_run_winv
+#print axioms genK24P_done_tokW
+#print axioms rankPos_le
+#print axioms le_rankPos
+#print axioms img3_none
+#print axioms img_ge2
+#print axioms genK24P_fold
+#print axioms genK24P_rank_step_image
+#print axioms genK24P_completes_fold
+#print axioms sameLocal_symm'
+#print axioms nested_nextLocal
+#print axioms genThreadsP_some
+#print axioms genK24P_localNext
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
