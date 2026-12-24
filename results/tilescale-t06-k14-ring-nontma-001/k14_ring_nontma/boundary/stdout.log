@@ -1,0 +1,7 @@
+== repeat 0 ==
+2026-12-24 21:16:53  [TileLang:tilelang.language.eager.builder:WARNING] (k14_ring_reduce_non_tma.py:91): Immutable value `segment` is re-bound; use T.alloc_var to create a mutable variable.2026-12-24 21:16:53  [TileLang:tilelang.language.eager.builder:WARNING] (k14_ring_reduce_non_tma.py:91): Immutable value `segment` is re-bound; use T.alloc_var to create a mutable variable.
+
+2026-12-24 21:16:53  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:16:53  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:16:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
+2026-12-24 21:16:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
