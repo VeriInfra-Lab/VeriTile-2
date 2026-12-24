@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-t06-k15-barrier-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T13:19:43Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "92cfed388dedbecd8876377e45bc3ad4563fc7a3",
+  "started": "2026-12-24T13:16:34Z",
+  "tests": {
+    "k15_barrier/four_rounds": "ok",
+    "k15_barrier/negative_stale_target": "ok",
+    "k15_barrier/two_rounds": "ok"
+  }
+}

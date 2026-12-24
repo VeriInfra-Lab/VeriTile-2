@@ -1,0 +1,13 @@
+== repeat 0 ==
+2026-12-24 21:17:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:17:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:17:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
+2026-12-24 21:17:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
+2026-12-24 21:17:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:18:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:134): TileLang begins to compile kernel `main` with `out_idx=None`
+2026-12-24 21:18:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
+2026-12-24 21:18:03  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang completes to compile kernel `main`
+== repeat 1 ==
+== repeat 2 ==
+== repeat 3 ==
+== repeat 4 ==
