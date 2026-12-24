@@ -8,7 +8,9 @@ import Mathlib.Tactic.FinCases
 
 /-! # Symbolic TileScale D6 Allgather + Grouped GEMM Proof (Part of #2601)
 
-UNSIGNED. This file adds new symbolic declarations only; no existing signed or
+Signed rows 493–502 (#2601, owner list 78 item 5b, 2026-12-24) are the ten declarations
+whose docstrings say "Signed"; every other declaration here is UNSIGNED.
+This file adds new symbolic declarations only; no existing signed or
 frozen declaration in `Kernels.lean`, `Correct.lean`, `Equiv.lean`, or
 `bench/dist/moe/allgather_group_gemm/` is modified.
 
@@ -2372,7 +2374,8 @@ private theorem step_decreases_budget {p : Params} {w : CellWrites} {init : Dist
   | fire _ _ _ =>
     simp only [Function.update_of_ne (fun h => hr' (Fin.ext (actor_inj h)))]
 
-/-- UNSIGNED. Deadlock freedom (`CanCompleteFromEveryPrefix`): every reachable finite prefix of
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 494).
+Deadlock freedom (`CanCompleteFromEveryPrefix`): every reachable finite prefix of
 `parametricLaunch p repairedCfg w` admits a finite continuation to completion. -/
 theorem parametricLaunch_canCompleteFromEveryPrefix (p : Params) (w : CellWrites) (init : DistState)
     (hFresh : FreshFlags p.W init) :
@@ -2484,7 +2487,8 @@ def OutputPost (p : Params) (init : DistState) (bk : Nat) (posBk : 0 < bk) (f : 
         (wTensor p init r) p.expertOf t n.val))) ∧
   (∀ (d s : Fin p.W), d ≠ s → f.mem.cell (readyAddr d.val s.val) = .of .nat 1)
 
-/-- UNSIGNED. Headline `ImplementsAll` theorem: under EVERY interleaving of all `W` ranks,
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 493).
+Headline `ImplementsAll` theorem: under EVERY interleaving of all `W` ranks,
 `parametricLaunch p repairedCfg w` is `Safe` (`SoundLaunch ∧ DRF ∧ ¬ Fault`) and every completed
 run computes exact `MoeAGGroupGemm.expected` at every `(r, t, n)` cell of `"Y"` and sets all
 `"Ready"` flags to `1`. -/
@@ -3144,7 +3148,8 @@ private theorem run_ranks_puts_and_releases {p : Params} {cfg : LaunchCfg} {w : 
         fun _ h => Or.inl h, fun _ _ => rfl, fun _ _ h1 h2 => by omega,
         fun _ _ => rfl, fun _ h1 h2 => by omega⟩
 
-/-- UNSIGNED. Negative control 2 (symbolic for ALL `2 ≤ W`): relaxing the flag store from
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 499).
+Negative control 2 (symbolic for ALL `2 ≤ W`): relaxing the flag store from
 `.atomic .sys .release` to `.atomic .sys .relaxed` breaks `DRF` (`¬ DRF`) with a concrete
 cross-rank `DataRace` on `"G"`, even when ALL ranks complete their puts and relaxed stores
 BEFORE rank 0 waits and multiplies! -/
@@ -3252,7 +3257,8 @@ theorem neg_relaxedSignal_not_drf (p : Params) (hW : 2 ≤ p.W) (w : CellWrites)
   simp only [Occurrence.program?, Option.some.injEq] at hpb
   have := actor_inj (hpb.trans hb1); omega
 
-/-- UNSIGNED. Negative control 3 (symbolic for ALL `2 ≤ W`): disabling the symmetric heap
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 500).
+Negative control 3 (symbolic for ALL `2 ≤ W`): disabling the symmetric heap
 (`symmHeap := false`, so `symm := fun _ => false`) causes a reachable `Fault` (`¬ Safe`) when
 rank 0 attempts its first remote put to rank 1's `"G"` buffer. -/
 theorem neg_nonSymmetric_fault (p : Params) (hW : 2 ≤ p.W) (w : CellWrites) (init : DistState) :
@@ -3668,7 +3674,8 @@ theorem neg_droppedWait_stale_output_of (init : DistState)
   rw [hY01_u9]
   intro h; have := congrArg cellReal h; norm_num at this
 
-/-- UNSIGNED. Negative control 1b specialized to `fixture2Init`. -/
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 498).
+Negative control 1b specialized to `fixture2Init`. -/
 theorem neg_droppedWait_stale_output :
     let l := parametricLaunch fixture2Params { repairedCfg with dropWait := true } stdCells
     ∃ cs f, Run l (l.initial fixture2Init) cs f ∧ Complete f ∧
@@ -3676,7 +3683,8 @@ theorem neg_droppedWait_stale_output :
       f.mem.cell (yAddr 0 1) ≠ MemCell.of .fp16 (some 10) :=
   neg_droppedWait_stale_output_of fixture2Init rfl rfl
 
-/-- UNSIGNED. Negative control 4 (`neg_wrongExpert_mismatch`): perturbing `expertOf` from
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 501).
+Negative control 4 (`neg_wrongExpert_mismatch`): perturbing `expertOf` from
 `fun t => 1 - t` to `fun t => t` changes rank 0's completed output at `Y[0, 0]` from `7` to `4`,
 proving the output theorem genuinely depends on `expertOf`. -/
 theorem neg_wrongExpert_mismatch :
@@ -3802,7 +3810,8 @@ theorem witness_3rank_multiCol :
   · have := evalCell ⟨2, by decide⟩ ⟨1, by decide⟩ ⟨1, by decide⟩
     rw [hcalc] at this; norm_num at this; exact this
 
-/-- UNSIGNED. Negative control 1 (symbolic for ALL `2 ≤ W`): dropping peer waits
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 497).
+Negative control 1 (symbolic for ALL `2 ≤ W`): dropping peer waits
 (`dropWait := true`) breaks `DRF` (`¬ DRF`) with a concrete cross-rank `DataRace` on `"G"`. -/
 theorem neg_droppedWait_not_drf (p : Params) (hW : 2 ≤ p.W) (w : CellWrites) (init : DistState) :
     ¬ DRF (parametricLaunch p { repairedCfg with dropWait := true } w) init := by
@@ -3941,7 +3950,8 @@ theorem neg_droppedWait_not_drf (p : Params) (hW : 2 ≤ p.W) (w : CellWrites) (
 #axiomsClean neg_nonSymmetric_fault
 #axiomsClean neg_wrongExpert_mismatch
 #axiomsClean witness_2rank_fixture
-/-- UNSIGNED. `W = 2` bridge to `Kernels.launch true false` (`Correct.launch_correct`):
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 496).
+`W = 2` bridge to `Kernels.launch true false` (`Correct.launch_correct`):
 on the matching two-rank fixture inputs (`fixture2Init` with exact-real `.fp16` `X`/`W` cells
 and `Correct.common` with `.nat` `X`/`W` cells, both carrying `X = [1,2]/[3,4]`,
 `W = [2,1,3,2]/[1,4,2,5]`, and `Ready = 0`), every complete run `f_p` of

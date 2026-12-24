@@ -153,6 +153,6 @@ private def copyCall : TileOpCall :=
   ⟨`T.copy, [(`src, some (.ident `acc)), (`dst, some (.ident `tokens_per_expert_per_thread))]⟩
 
 example (tx : Nat) (R : VeriTile.Triton.RoundingModel) :
-    threadCopyBuilder .tileScale R (thread tx) names copyCall = .error threadCopyRefusal := rfl
+    threadCopyBuilder plan .tileScale R (thread tx) names copyCall = .error threadCopyRefusal := rfl
 
 end TileLangFillPartitionTests

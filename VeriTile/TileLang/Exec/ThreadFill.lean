@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Ops.FillPartition
+import VeriTile.TileLang.Ops.CopyPartition
 
 /-! F10 (#2804). Thread-semantics builders of `T.fill`, `T.clear` and `T.copy`.
 
@@ -13,11 +14,15 @@ run per thread. It differs from `libraryAt` in three entries:
   the inferred fragment layout (fill.cc L159–176);
 - `T.copy` into a fragment refuses with `threadCopyFragmentRefusal` (F10b, DL-133): each thread
   holds only its part of the fragment;
-- `T.copy` into shared or global memory refuses with `threadCopyRefusal`. At the pin,
-  `CopyNode::Lower` (`src/op/copy.cc` L723–750) picks a bulk TMA copy (`kBulkStore`,
-  `kBulkLoad`, and their 1-D forms), `ldmatrix`/`stmatrix`, or the SIMT copy from the target
-  and the operands (`GetCopyInst`, L688–717). Which thread writes which cell depends on that
-  choice, and the model does not state it (DL-131).
+- `T.copy` from global to global memory or from shared to shared memory builds the thread's
+  share of the pinned partition (`Ops.threadCopyContract`, F10c), with the parameters that the
+  plan states for the destination; the pinned lowering picks the SIMT copy for these pairs on
+  every target (`GetCopyInst`, `src/op/copy.cc` L688–717);
+- any other `T.copy` into shared or global memory refuses with `threadCopyRefusal`. At the pin,
+  `CopyNode::Lower` (L723–750) picks a bulk TMA copy (`kBulkStore`, `kBulkLoad`, and their 1-D
+  forms) between global and shared memory, `ldmatrix`/`stmatrix` with a fragment side, or the
+  SIMT copy, from the target and the operands, and a fragment or local source sets the loop
+  layout. The model does not state which thread writes which cell there (DL-131).
 
 Every other call resolves as in `libraryAt`. `threadLibraryAt_sound` gives soundness for each
 entry, as `libraryAt_sound` does for `libraryAt`. Nothing here changes which library the executor
@@ -71,10 +76,17 @@ noncomputable def threadClearBuilder (plan : FillPlan) : Builder := fun agent na
   let buffer ← regionOperand names (c.operand? `buffer)
   threadFillFor plan agent buffer (MemCell.of buffer.dtype (BlockState.defaultCarrier buffer.dtype))
 
-/-- UNSIGNED. The per-thread builder of `T.copy`: the A5 copy when the destination is local, the
-named refusals otherwise (shared or global: DL-131; fragment: DL-133). -/
-def threadCopyBuilder (mode : Mode) (R : RoundingModel) : Builder := fun agent names c => do
+/-- UNSIGNED. The per-thread builder of `T.copy`: the thread's share of the partition for a
+global-to-global or shared-to-shared copy (F10c), after the A5 builder's operand checks; the A5
+copy when the destination is local; the named refusals otherwise (shared or global: DL-131;
+fragment: DL-133). -/
+def threadCopyBuilder (plan : FillPlan) (mode : Mode) (R : RoundingModel) : Builder :=
+    fun agent names c => do
+  let src ← copySide mode names (c.operand? `src) (c.operand? `dst)
   let dst ← copySide mode names (c.operand? `dst) (c.operand? `src)
+  if copyPartitionSpaces src.base.space dst.base.space then
+    let _ ← copyBuilder mode R agent names c
+    return threadCopyContract R agent src dst (plan dst).1 (plan dst).2.1 (plan dst).2.2
   if partitionSpace dst.base.space then throw threadCopyRefusal
   if dst.base.space matches .fragment _ then throw threadCopyFragmentRefusal
   copyBuilder mode R agent names c
@@ -84,7 +96,7 @@ noncomputable def threadLibraryAt (mode : Mode) (support : GemmSupport) (R : Rou
     (plan : FillPlan) : Library
   | `T.fill => some (threadFillBuilder plan)
   | `T.clear => some (threadClearBuilder plan)
-  | `T.copy => some (threadCopyBuilder mode R)
+  | `T.copy => some (threadCopyBuilder plan mode R)
   | n => libraryAt mode support R n
 
 end VeriTile.TileLang.Ops
@@ -122,15 +134,21 @@ theorem threadClearBuilder_sound (plan : FillPlan) : BuilderSound (threadClearBu
   obtain ⟨buf, h⟩ := ok_of_bind' h
   exact threadFillFor_sound h
 
-theorem threadCopyBuilder_sound (mode) (R) : BuilderSound (threadCopyBuilder mode R) := by
+theorem threadCopyBuilder_sound (plan : FillPlan) (mode) (R) :
+    BuilderSound (threadCopyBuilder plan mode R) := by
   intro a names c k h
   simp only [threadCopyBuilder] at h
+  obtain ⟨src, h⟩ := ok_of_bind' h
   obtain ⟨dst, h⟩ := ok_of_bind' h
   split at h
-  · cases h
+  · obtain ⟨_, h⟩ := ok_of_bind' h
+    cases h
+    exact ⟨threadCopyContract_sound R a src dst _ _ _, rfl⟩
   · split at h
     · cases h
-    · exact copyBuilder_sound mode R a names c k h
+    · split at h
+      · cases h
+      · exact copyBuilder_sound mode R a names c k h
 
 /-- UNSIGNED (F10, #2804). Every entry of the per-thread library builds sound contracts. -/
 theorem threadLibraryAt_sound (mode) (support : GemmSupport) (R) (plan : FillPlan) (n)
@@ -139,7 +157,7 @@ theorem threadLibraryAt_sound (mode) (support : GemmSupport) (R) (plan : FillPla
   split at h
   · cases h; exact threadFillBuilder_sound plan
   · cases h; exact threadClearBuilder_sound plan
-  · cases h; exact threadCopyBuilder_sound mode R
+  · cases h; exact threadCopyBuilder_sound plan mode R
   · exact libraryAt_sound mode support R _ B h
 
 end VeriTile.TileLang.Exec

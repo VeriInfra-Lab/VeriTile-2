@@ -1,5 +1,5 @@
 import VeriTile.TileLang.Scale.CursorNested
-import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
+import bench.tilelang.deepep_v1.intranode.References
 import bench.tilelang.deepep_v1.intranode.NcAdmission
 
 /-! #2804 F7a/F7b. The nested-site cursor on the DeepEP branch sites `DL:95`, `DL:118`
@@ -150,5 +150,62 @@ example (σ : DistState) :
 
 example : ((Nested.walkL w [] okChk [.loop [`i] `T.serial [.pos (.integer 2)] [sync]] []
     (.leaf (okChk []) [])).run (frame [])).map Prod.snd = .error Nested.loopRefusal := by rfl'
+
+/-! ## Refusal: sites in a role and in a non-signal `while` loop (DL-121) -/
+
+example : ((Nested.walkL w [] okChk [.role (.integer 0) [sync]] []
+    (.leaf (okChk []) [])).run (frame [])).map Prod.snd = .error Nested.loopRefusal := by rfl'
+example : ((Nested.walkL w [] okChk [.whileLoop (.binary .lt (.ident `i) (.integer 2))
+    [sync, .update (.variable `i) .add (.integer 1)]] []
+    (.leaf (okChk []) [])).run (frame [(`i, .integer 0)])).map Prod.snd =
+      .error Nested.loopRefusal := by rfl'
+
+/-! ## CTA uniformity of collective sites (DL-120) -/
+
+private def passes (b : List Statement) : Bool :=
+  match Nested.uniformCheck b with | .ok _ => Bool.true | .error _ => Bool.false
+private def refused (b : List Statement) : Bool :=
+  match Nested.uniformCheck b with | .error e => e == Nested.divergentRefusal | .ok _ => Bool.false
+
+private def tid : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+private def yTx : Statement := .assign (.variable `y) (.ident `tx)
+
+-- The real K22 body with the two F12 inserts passes: `DL:95` and `DL:118` depend only on
+-- `bx` and launch constants.
+#guard passes ((k22.set 7 dl95F12).set 14 dl118F12)
+-- The real K24, K25, K26, K27 and K28 bodies pass too: their plain `T.sync_threads()`,
+-- `T.sync_blocks` and `T.barrier_blocks` sit under grid-binder branches only (`DC:147`
+-- `bx % 2`, `if bx == 0`). Their named and warp barriers are not CTA-wide.
+#guard [VeriTile.Bench.References.CachedNotifyDispatch.program,
+  VeriTile.Bench.References.NcAdmission.k25Original, VeriTile.Bench.References.NcAdmission.k26Original,
+  VeriTile.Bench.References.CachedNotifyCombine.program,
+  VeriTile.Bench.References.NcAdmission.k28Original].all fun p => passes (kernelBody p)
+-- The review's probe: threads 0 and 1 stop at different barriers. Refused.
+#guard refused [tid, .branch (.binary .lt (.ident `tx) (.integer 1)) [sync, yTx] [yTx, sync]]
+-- A barrier that only some threads reach. Refused.
+#guard refused [tid, .branch (.binary .lt (.ident `tx) (.ident `n)) [sync] []]
+-- Through a derived name and a memory load. Refused.
+#guard refused [tid, .assign (.variable `lane) (.binary .mod (.ident `tx) (.integer 32)),
+  .branch (.binary .eq (.ident `lane) (.integer 0)) [sync] []]
+#guard refused [.branch (.binary .eq (.index `flag [.atIndex (.integer 0)]) (.integer 1)) [sync] []]
+-- A per-thread site under a thread branch stays admitted (F7b), and so does a barrier
+-- under a grid-binder branch (F7a).
+#guard passes [tid, .branch (.binary .lt (.ident `tx) (.ident `n)) [inc] []]
+#guard passes [.branch (.binary .eq (.binary .mod (.ident `bx) (.integer 2)) (.integer 0)) [sync] []]
+
+-- A named barrier (K25/K26 `DD:461` shape) under a thread branch is not a divergence
+-- refusal: it reaches the resolver, which has no named-barrier arm.
+private def named : Statement := .invoke `T.sync_threads [.pos (.ident `r), .pos (.integer 64)]
+#guard passes [tid, .branch (.binary .lt (.ident `tx) (.ident `n)) [named] []]
+example : ((Cursor.start (frame [(`r, .integer 1)]) [named] []).cutAfter w layout
+    (frame [(`r, .integer 1)])).map (fun _ => ()) = .error "unsupported communication site" := by rfl'
+
+/-- A refused body starts no participant. -/
+example (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (actor : Agent) :
+    (Nested.threadLaunch env σ threads [tid, .branch (.binary .lt (.ident `tx) (.integer 1))
+      [sync, yTx] [yTx, sync]] [] none).start actor =
+      (threads actor).map fun _ => .error Nested.divergentRefusal :=
+  Nested.threadLaunch_refused (by rfl) actor
 
 end TileScaleCursorNestedTests
