@@ -2,7 +2,7 @@ import VeriTile.TileLang.Scale.Scoped
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombine
 
-/-! #2804 F14: `T.alloc_var` with no immediate store, declared again at the top level, and
+/-! #2804 F14: `T.alloc_var` with no immediate store, declared again in the same scope, and
 with `init=`. A read of a scalar with no store on every path since its declaration is
 refused by name (`Scale.scalarReadBeforeStore`). The sites are the K23 patched lines 71/104
 (`barrier_acq`, stored only by `T.ld` under `if tx < num_ranks:`) and K27 DC:51/DC:54
@@ -62,6 +62,13 @@ private def k23SumAfter : List Statement := Id.run do
 
 #guard k23SumAfter.length == k23Arm.length + 1
 #guard result k23SumAfter == "allocation shadows or escapes its scope"
+
+/- Review 8027041580: the real launch body through `Program.threadBody`. Both `barrier_acq`
+declarations (patched lines 71 and 104) sit in the `bx == 0` arm, so they share one cell
+under the same-scope rule. -/
+#guard match VeriTile.Bench.References.NotifyDispatchPatched.programP1.threadBody with
+  | .ok b => b.allocs.map (·.name) == [`barrier_acq, `sum, `cnt]
+  | .error _ => Bool.false
 
 private def k23σ : Bindings := [(`barrier_acq, .index `barrier_acq z)]
 
@@ -165,7 +172,7 @@ private def ldY (src : Value) : Statement := .invoke `T.ld [.pos src, .pos (.ide
 #guard result [declInit (.boolean Bool.true)] == "expected an integer scalar initializer"
 #guard (Scale.scopedBody .tileLang [] [declInit (.integer 7)]).toOption.isNone
 
--- #2804 F14b: allocations in a branch arm. The K25 DD:580–585 shape.
+-- #2804 F14b: allocations in a branch arm. The shape of K25 DD:311–316 and K26 DD:581–586.
 private def elect : Value := .binary .and (.binary .eq (.ident `w) (.integer 0))
   (.call `T.shuffle_elect [.pos (.integer 32)])
 private def value : Statement := .assign (.variable `value) (.call `T.alloc_var [.pos (.string "int32")])
@@ -190,6 +197,10 @@ private def useA : Statement := .assign (.index `out z) (.index `a z)
 #guard result [.branch (.binary .lt (.index `a z) (.integer 1)) [local1] []] ==
   "allocation shadows or escapes its scope"
 #guard result [decl, store, .branch cond [decl] [], use] == "allocation shadows or escapes its scope"
+-- Declared again in the arm of its first declaration (K23 lines 71/104): one cell, one record.
+#guard (lowered [.branch cond [decl, store, decl, store, use] []]).toOption.map (·.allocs) ==
+  some [scalar `x]
+#guard result [.branch cond [decl, store, decl, use] []] == s!"{Scale.scalarReadBeforeStore}: x"
 #guard result [loop [.branch cond [local1] []]] == "only scalar allocations inside serial loops"
 #guard result [loop [.branch cond [decl, store, use] []]] == "accepted"
 
