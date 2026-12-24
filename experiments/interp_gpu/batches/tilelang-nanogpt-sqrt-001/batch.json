@@ -1,0 +1,875 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-nanogpt-sqrt-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang"
+  },
+  "timeout_s": 900,
+  "notes": [
+    "#2782 owner decision (a): runs the T.sqrt restatements of the nanoGPT TileLang kernels that used `**` on a TIR operand, and confirms that pinned TileLang 35850c0 rejects the originals at compile time with TypeError (as in tilelang-l71-fused-layernorm-001).",
+    "One visible H800. Run each test in its own process. The `original` tests are expected to end in compile_error; preserve their stderr logs."
+  ],
+  "tests": [
+    {
+      "id": "adamw/adamw_step/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "adamw",
+        "kernel": "adamw_step",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/adamw/tilelang/kernels_sqrt.py",
+        "source_sha256": "bc74cb928c888b87028f64caf1f961bded9aba91f7e7eb42290bf1fc97658ade",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "adamw": {
+          "lr": 0.001,
+          "decay": 0.1,
+          "beta1": 0.9,
+          "beta2": 0.95,
+          "step": 3,
+          "eps": 1e-08
+        }
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278200
+          },
+          "sha256": "c75e68e4b0dce7e88dfbdd8d913b7ba107594b182b93b1beda6710006a1bbc28"
+        },
+        {
+          "name": "g",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278201
+          },
+          "sha256": "93cac157d4ebd12d006c95af24ef7547e6684edef0291586217e16eb556cdd34"
+        },
+        {
+          "name": "m",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278202
+          },
+          "sha256": "5a587c6b9380be6c0213786a8f8096f65100d8007661e63e08f61b7b98170a3e"
+        },
+        {
+          "name": "v",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278203
+          },
+          "sha256": "71764ec0c2c4dd0333194ee167db938d7f65cc6524918202cb8ce6efd5d03fbc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "m_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "v_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "adamw/adamw_step/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "adamw",
+        "kernel": "adamw_step",
+        "kind": "original",
+        "source_path": "bench/nanogpt/adamw/tilelang/kernels.py",
+        "source_sha256": "9893b0c8993b942ccfe00f55c7c1df67ce7e04aab4d000c4e043937b0918318f",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "adamw": {
+          "lr": 0.001,
+          "decay": 0.1,
+          "beta1": 0.9,
+          "beta2": 0.95,
+          "step": 3,
+          "eps": 1e-08
+        }
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278200
+          },
+          "sha256": "c75e68e4b0dce7e88dfbdd8d913b7ba107594b182b93b1beda6710006a1bbc28"
+        },
+        {
+          "name": "g",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278201
+          },
+          "sha256": "93cac157d4ebd12d006c95af24ef7547e6684edef0291586217e16eb556cdd34"
+        },
+        {
+          "name": "m",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278202
+          },
+          "sha256": "5a587c6b9380be6c0213786a8f8096f65100d8007661e63e08f61b7b98170a3e"
+        },
+        {
+          "name": "v",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278203
+          },
+          "sha256": "71764ec0c2c4dd0333194ee167db938d7f65cc6524918202cb8ce6efd5d03fbc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    },
+    {
+      "id": "adamw/adamw_coupled_l2_step/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "adamw",
+        "kernel": "adamw_coupled_l2_step",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/adamw/tilelang/kernels_sqrt.py",
+        "source_sha256": "bc74cb928c888b87028f64caf1f961bded9aba91f7e7eb42290bf1fc97658ade",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "adamw": {
+          "lr": 0.001,
+          "decay": 0.1,
+          "beta1": 0.9,
+          "beta2": 0.95,
+          "step": 3,
+          "eps": 1e-08
+        }
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278210
+          },
+          "sha256": "bd09457ce52b38c0ffde59b3724761b2d10838cfff44092f4feebc26d6ef9be7"
+        },
+        {
+          "name": "g",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278211
+          },
+          "sha256": "252d55100d916959cb2b580335bb69ce9f7dee903707d89a831537f244790208"
+        },
+        {
+          "name": "m",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278212
+          },
+          "sha256": "f5d2f65d6911a81c68db09fad57e594af92ab1f846c05066633a10990d07c6dc"
+        },
+        {
+          "name": "v",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278213
+          },
+          "sha256": "62183692f05b69fd9c61fb422ea868feb2ab3453730582be4fb9ab536734a01a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "p_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "m_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "v_out",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "adamw/adamw_coupled_l2_step/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "adamw",
+        "kernel": "adamw_coupled_l2_step",
+        "kind": "original",
+        "source_path": "bench/nanogpt/adamw/tilelang/kernels.py",
+        "source_sha256": "9893b0c8993b942ccfe00f55c7c1df67ce7e04aab4d000c4e043937b0918318f",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "adamw": {
+          "lr": 0.001,
+          "decay": 0.1,
+          "beta1": 0.9,
+          "beta2": 0.95,
+          "step": 3,
+          "eps": 1e-08
+        }
+      },
+      "inputs": [
+        {
+          "name": "p",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278210
+          },
+          "sha256": "bd09457ce52b38c0ffde59b3724761b2d10838cfff44092f4feebc26d6ef9be7"
+        },
+        {
+          "name": "g",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278211
+          },
+          "sha256": "252d55100d916959cb2b580335bb69ce9f7dee903707d89a831537f244790208"
+        },
+        {
+          "name": "m",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278212
+          },
+          "sha256": "f5d2f65d6911a81c68db09fad57e594af92ab1f846c05066633a10990d07c6dc"
+        },
+        {
+          "name": "v",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278213
+          },
+          "sha256": "62183692f05b69fd9c61fb422ea868feb2ab3453730582be4fb9ab536734a01a"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    },
+    {
+      "id": "gelu/gelu_backward/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "gelu",
+        "kernel": "gelu_backward",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/gelu/tilelang/kernels_sqrt.py",
+        "source_sha256": "d871f84dfbbb7cf02a411f91a7417b6f226fb4d939fcd3712b59a4aeb1dd9d2a",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278220
+          },
+          "sha256": "c4d26bac40bd8d56326d0241c67441b0b5afd0b3cf75940b2ab97704e70714ad"
+        },
+        {
+          "name": "dy",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278221
+          },
+          "sha256": "2485809bfb6bac4995bdb12555cfb117a7259567a2f45096492ab9c823151175"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "dx",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "gelu/gelu_backward/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "gelu",
+        "kernel": "gelu_backward",
+        "kind": "original",
+        "source_path": "bench/nanogpt/gelu/tilelang/kernels.py",
+        "source_sha256": "4477569f330fdd7e675dfbc686c5660e409eb498dd026dd45c3e4f0078b084b5",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278220
+          },
+          "sha256": "c4d26bac40bd8d56326d0241c67441b0b5afd0b3cf75940b2ab97704e70714ad"
+        },
+        {
+          "name": "dy",
+          "dtype": "fp32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278221
+          },
+          "sha256": "2485809bfb6bac4995bdb12555cfb117a7259567a2f45096492ab9c823151175"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    },
+    {
+      "id": "grad_clip/coefficient/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "grad_clip",
+        "kernel": "coefficient",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/grad_clip/tilelang/kernels_sqrt.py",
+        "source_sha256": "4d8303a0f4aa20c7019baac716677370c56a8d484ac146c91c72e78f6b98da90",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "max_norm": 1.0
+      },
+      "inputs": [
+        {
+          "name": "total",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278230
+          },
+          "sha256": "9ce495bc80abdc97b305a7257da85522373c3477880da23d52d6743ad243dcf6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "norm",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "coeff",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "grad_clip/coefficient/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "grad_clip",
+        "kernel": "coefficient",
+        "kind": "original",
+        "source_path": "bench/nanogpt/grad_clip/tilelang/kernels.py",
+        "source_sha256": "d36b612a5b3b39c8f049682bd7d5e6ff51f0d182519aba6105214d01a30cbf4c",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "max_norm": 1.0
+      },
+      "inputs": [
+        {
+          "name": "total",
+          "dtype": "fp32",
+          "shape": [
+            1
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278230
+          },
+          "sha256": "9ce495bc80abdc97b305a7257da85522373c3477880da23d52d6743ad243dcf6"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    },
+    {
+      "id": "layernorm/layernorm_forward_bias/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "layernorm",
+        "kernel": "layernorm_forward_bias",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/layernorm/tilelang/kernels_sqrt.py",
+        "source_sha256": "416494c00cc237c1f0e0e6e15e3529f6d8ddb634df668ed324eb3509f85c8c00",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278240
+          },
+          "sha256": "a9cdafd2bc2a618a7deb341bf0247490a945331136918e2ad93b98978adc0fbb"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278241
+          },
+          "sha256": "f6dbe300415b4c3603e160426c8a32c9b8e54c920527d5fa499ebe1dd2b2ce92"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278242
+          },
+          "sha256": "cd7973ff387d246e30b4134686c9f511ef0a95d94d59d185ad310e1429d58891"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "mean",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "rstd",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "layernorm/layernorm_forward_bias/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "layernorm",
+        "kernel": "layernorm_forward_bias",
+        "kind": "original",
+        "source_path": "bench/nanogpt/layernorm/tilelang/kernels.py",
+        "source_sha256": "29e94ba6988b43c8f7b7e0fb6c3c278fd679b3f2ec29131be2239bb375653518",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278240
+          },
+          "sha256": "a9cdafd2bc2a618a7deb341bf0247490a945331136918e2ad93b98978adc0fbb"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278241
+          },
+          "sha256": "f6dbe300415b4c3603e160426c8a32c9b8e54c920527d5fa499ebe1dd2b2ce92"
+        },
+        {
+          "name": "b",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278242
+          },
+          "sha256": "cd7973ff387d246e30b4134686c9f511ef0a95d94d59d185ad310e1429d58891"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    },
+    {
+      "id": "layernorm/layernorm_forward_nobias/restated",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "layernorm",
+        "kernel": "layernorm_forward_nobias",
+        "kind": "restated",
+        "source_path": "bench/nanogpt/layernorm/tilelang/kernels_sqrt.py",
+        "source_sha256": "416494c00cc237c1f0e0e6e15e3529f6d8ddb634df668ed324eb3509f85c8c00",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278250
+          },
+          "sha256": "c8da5ebbe0d7428b274c320ea7bea60fb915e98a75d52a16f4a5c20f40425224"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278251
+          },
+          "sha256": "95b2a7f63802b36d63a7ae6a4a564e953fdebc56910a2cf4ca5c227e7d944883"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "y",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "mean",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc00001"
+        },
+        {
+          "name": "rstd",
+          "dtype": "fp32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1,
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::reference"
+      }
+    },
+    {
+      "id": "layernorm/layernorm_forward_nobias/original",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py::run",
+      "launch": {
+        "family": "layernorm",
+        "kernel": "layernorm_forward_nobias",
+        "kind": "original",
+        "source_path": "bench/nanogpt/layernorm/tilelang/kernels.py",
+        "source_sha256": "29e94ba6988b43c8f7b7e0fb6c3c278fd679b3f2ec29131be2239bb375653518",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        }
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "fp32",
+          "shape": [
+            4,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278250
+          },
+          "sha256": "c8da5ebbe0d7428b274c320ea7bea60fb915e98a75d52a16f4a5c20f40425224"
+        },
+        {
+          "name": "w",
+          "dtype": "fp32",
+          "shape": [
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 278251
+          },
+          "sha256": "95b2a7f63802b36d63a7ae6a4a564e953fdebc56910a2cf4ca5c227e7d944883"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "marker",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x7fc00001"
+        }
+      ],
+      "repeats": 1
+    }
+  ]
+}

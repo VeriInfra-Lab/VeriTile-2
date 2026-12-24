@@ -23,7 +23,8 @@ example : (direct [binding (.call `T.erf [.pos one, .pos one])]).accepted = fals
 -- #2782: `T.rsqrt` with one operand (pinned `tilelang/language/tir/ir.py:251`).
 example : (direct [binding (.call `T.rsqrt [.pos one])]).accepted = true := by with_unfolding_all rfl
 example : (direct [binding (.call `T.rsqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
-example : (direct [binding (.call `T.sqrt [.pos one])]).accepted = false := by with_unfolding_all rfl
+-- #2782 (owner decision (a)): `T.sqrt` with one operand (pinned `tilelang/language/tir/ir.py:257`).
+example : (direct [binding (.call `T.sqrt [.pos one])]).accepted = true := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : ({ factory `outer with layouts := [helper] } : Program).accepted = true := by with_unfolding_all rfl
@@ -136,5 +137,22 @@ example : (returning [empty `Z, .branch (.binary .eq one (.integer 2)) [.assign 
   decide +kernel  -- narrowing: the frontend skips a branch that is not taken
 example : (returning [empty `Z, .assign (.variable `W) z] w).accepted = false := by
   decide +kernel  -- narrowing: the frontend accepts the alias `W = Z; return W`
+
+/-! #2782 scope: `**` on integer literals in TileScale mode, as in the K28 reference
+(`min_head = 2 ** 31 - 1`) and the K27 reference (`T.alloc_var("int32", init=2 ** 25)`), is not
+touched by `T.sqrt` or by the `**` gap of DL-99. These programs still elaborate and are admitted. -/
+private def scaleIntPow : Program := tilescale {
+  @tilelang.jit def int_pow(X: T.Tensor((1,), "int32")): {
+    with T.Kernel(1, threads=1) as bx: {
+      last_head = T.alloc_var("int32", init=2 ** 25);
+      min_head = T.alloc_var("int32");
+      min_head = 2 ** 31 - 1;
+      X[0] = min_head - last_head
+    }
+  }
+}
+
+example : scaleIntPow.mode = .tileScale := rfl
+example : scaleIntPow.accepted = true := by decide +kernel
 
 end TileLangManualAcceptance

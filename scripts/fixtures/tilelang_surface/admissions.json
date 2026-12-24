@@ -56,6 +56,7 @@
     "reduce_sum",
     "rsqrt",
     "serial",
+    "sqrt",
     "sync_threads",
     "tma_copy",
     "use_swizzle",

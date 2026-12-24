@@ -384,6 +384,10 @@ def render(rows, admissions):
             reason = ("1 positional operand, in expression position; `1 / x ** 0.5` on the real layer. "
                       "#2782 (the pinned frontend rejects `**` on a TIR operand); tested by "
                       "`tests/lean/TileLangManualAcceptance.lean`.")
+        elif name == "sqrt":
+            reason = ("1 positional operand, in expression position; `x ** 0.5` on the real layer, which is "
+                      "`√x` on every finite `x` (0 for `x < 0`, where hardware gives NaN). #2782 owner "
+                      "decision (a); tested by `tests/lean/TileLangManualAcceptance.lean`.")
         elif name == "GemmWarpPolicy":
             reason = "Only the policy value `T.GemmWarpPolicy.FullRow`."
         elif kind == "dtype" or name in ("float16", "float32", "bfloat16", "int32", "int64", "bool"):
