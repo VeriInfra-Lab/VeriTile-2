@@ -1,0 +1,221 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-t05-ring-reduce-001",
+  "mode": "dist",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #2587 (TileScale T05 K10 port): protocol-1 distributed batch for project-authored bench/tilelang/tutorials/T05/k10_ring_reduce.py on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, free_memory_per_gpu_gib=1, launcher=tilescale, 5 fresh repeats per test).",
+    "Exclusive pair: no (no timing measurements, small tensors; free_memory_per_gpu_gib=1).",
+    "This GPU batch runs 2-rank BF16 geometries (M_per_rank=256/64, N=64, BLOCK_M=16, BLOCK_N=64, THREADS=128) and does NOT run the reduced 3-rank int32 instance proved in bench/tilelang/tutorials/T05/K10Correct.lean.",
+    "Rule 10.6 cross-front-end comparison: k10_ring_reduce/exact_aligned uses the exact byte-identical input tensor x (int8 [2, 512, 64], seed 5001, cast to bf16) and output tensor spec reduced (bf16 [256, 64], sentinel 0x7fcd) as dist-tutorials-002 t05/exact_aligned (#1863); offline paired judging runs via judge.py --triton-bundle without re-executing dist-tutorials-002.",
+    "Negative control k10_ring_reduce/negative_single_split runs the UNMODIFIED kernel_ring_reduce source with launch parameter NUM_SPLITS=1 on scatter_buf[:M_per_rank, :] (a launch-parameter change, not the Lean AST source mutants in K10Correct.lean); predicted deterministic expected_mismatch on 5/5 repeats.",
+    "Pre-run predictions: k10_ring_reduce/exact_aligned -> pass bit-for-bit (0 ULP) and agree bit-for-bit with dist-tutorials-002 t05/exact_aligned; k10_ring_reduce/bf16_normal -> pass (<= 2 BF16 ULP, expected bit-identical); k10_ring_reduce/negative_single_split -> deterministic expected_mismatch on 5/5 repeats (flaky rejected)."
+  ],
+  "tests": [
+    {
+      "id": "k10_ring_reduce/exact_aligned",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-ring-reduce-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k10_ring_reduce",
+        "variant": "control",
+        "M_per_rank": 256,
+        "N": 64,
+        "num_splits": 2,
+        "block_m": 16,
+        "block_n": 64,
+        "threads": 128,
+        "begin_offset": 0,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "5f269ec8979d53fac270a7d92b9cd401b0ed3eabc81e5ac8da443ddd196391e0",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5001
+          },
+          "sha256": "0dc2a0be47182757459fb964961f76e483d68142f7d5438d1952b7c5e309fb6c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k10_ring_reduce/bf16_normal",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-ring-reduce-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k10_ring_reduce",
+        "variant": "control",
+        "M_per_rank": 64,
+        "N": 64,
+        "num_splits": 2,
+        "block_m": 16,
+        "block_n": 64,
+        "threads": 128,
+        "begin_offset": 0,
+        "input_cast": "none",
+        "input_scale": 0.25,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "5f269ec8979d53fac270a7d92b9cd401b0ed3eabc81e5ac8da443ddd196391e0",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            128,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5102
+          },
+          "sha256": "20cef7b604fa2b9215032dcd1da58d62064b5eb362ee0429bd7b590811562313"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            64,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    },
+    {
+      "id": "k10_ring_reduce/negative_single_split",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-t05-ring-reduce-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "k10_ring_reduce",
+        "variant": "single_split",
+        "M_per_rank": 256,
+        "N": 64,
+        "num_splits": 1,
+        "block_m": 16,
+        "block_n": 64,
+        "threads": 128,
+        "begin_offset": 0,
+        "input_cast": "bf16",
+        "input_scale": 1.0,
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "5f269ec8979d53fac270a7d92b9cd401b0ed3eabc81e5ac8da443ddd196391e0",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "int8",
+          "shape": [
+            2,
+            512,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 5001
+          },
+          "sha256": "0dc2a0be47182757459fb964961f76e483d68142f7d5438d1952b7c5e309fb6c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "reduced",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            64
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 300
+    }
+  ]
+}
