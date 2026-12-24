@@ -32,7 +32,7 @@ TRITON_DIST_PIN = '7908e4ea9010bb2238f9f05b28c904fd4b71c60a'
 TD_UTILS_SHA256 = 'd2b8db838d277ad29c0c6634300e856570899f91481a7f0974630a40e54d85ba'  # triton_dist/utils.py at the pin
 SOURCE_DIR = 'bench/dist/deepep_v1'
 SOURCES = {
-    'get_dispatch_layout.py': '4278e350b113b19707b8b5e98e21a35f0aa019dc446dfa5537e1997fc874ba11',
+    'get_dispatch_layout.py': '14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d',
     'notify_dispatch.py': 'b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f',
     'cached_notify_dispatch.py': '985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e',
     'dispatch.py': 'e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d',

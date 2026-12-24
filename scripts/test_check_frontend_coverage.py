@@ -13,10 +13,11 @@ class CoverageTests(unittest.TestCase):
         counts = coverage.check(coverage.ROOT, document)
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        # Owner list 79 item 3c: a project-written cell turns a no-counterpart exclusion into a gap.
+        # Owner list 79 item 3c: project-written cells turn the 7 + 7 no-counterpart exclusions into gaps.
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
         projects = [sum(coverage.PROJECT_WRITTEN in line.split('|')[col] for line in document.splitlines()
                         if line.startswith('| K')) for col in (4, 5)]
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30 + projects[0], 27 + projects[1]])
+        self.assertEqual([30 + projects[0], 27 + projects[1]], [37, 34])  # cross-check against the cells
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])

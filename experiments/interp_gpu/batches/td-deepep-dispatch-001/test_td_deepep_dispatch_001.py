@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import random
+import struct
 import sys
 import tempfile
 import types
@@ -212,6 +213,32 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(in_rank, [[True, True], [True, False], [False, True], [False, False]])
         self.assertEqual(per_rank, [2, 2])
         self.assertEqual(judge_mod['channel_ranges'](5, 4), [(0, 2), (2, 4), (4, 5), (5, 5)])
+
+    def hand_case(self):
+        """Two ranks, T = 2, K = 2, E = 4 (two local experts per rank), C = 1, align = 4, H = 1."""
+        idx = [0, 2, 1, -1, 3, 2, -1, -1]  # rank 0: t0 [0, 2], t1 [1, -1]; rank 1: t0 [3, 2], t1 [-1, -1]
+        w = [0.5, 0.25, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
+        data = {'topk_idx': struct.pack('<8q', *idx), 'topk_weights': struct.pack('<8f', *w),
+                'x': bytes(range(1, 9)), 'x_round2': bytes(range(11, 19))}
+        test = {'launch': dict(T=2, H=1, K=2, E=4, C=1, align=4), 'ranks': 2,
+                'inputs': [{'name': n, 'dtype': 'hand', 'shape': [], 'gen': {'hand': n}} for n in data]}
+        stub = types.SimpleNamespace(generate=lambda dtype, shape, gen: types.SimpleNamespace(data=data[gen['hand']]))
+        with patch.dict(judge_mod, gen_inputs=stub):
+            return reference_outputs(test), w
+
+    def test_notify_counts_are_aligned_by_hand(self):
+        ref, _ = self.hand_case()
+        # [received, aligned local expert counts, rank_prefix_matrix, channel_prefix_matrix]
+        self.assertEqual(list(memoryview(ref[0]['notify']).cast('i')), [2, 4, 4, 2, 1, 2, 2, 2, 1])
+        self.assertEqual(list(memoryview(ref[1]['notify']).cast('i')), [2, 4, 4, 2, 1, 2, 2, 0, 1])
+
+    def test_recv_topk_uses_the_local_expert_window_by_hand(self):
+        ref, w = self.hand_case()
+        # Rank 0 owns experts 0 and 1, so expert 2 (just past its window) becomes -1 with weight 0.
+        self.assertEqual(list(struct.unpack('<8q', ref[0]['recv_topk_idx'])), [0, -1, 1, -1, -1, -1, -1, -1])
+        self.assertEqual(list(struct.unpack('<8f', ref[0]['recv_topk_weights'])), [w[0], 0, w[2], 0, 0, 0, 0, 0])
+        self.assertEqual(list(struct.unpack('<8q', ref[1]['recv_topk_idx'])), [-1, 0, 1, 0, -1, -1, -1, -1])
+        self.assertEqual(list(struct.unpack('<8f', ref[1]['recv_topk_weights'])), [0, w[1], w[4], w[5], 0, 0, 0, 0])
 
     def test_reference_matches_protocol_simulation(self):
         for test in runner['request']()['tests'][:3]:

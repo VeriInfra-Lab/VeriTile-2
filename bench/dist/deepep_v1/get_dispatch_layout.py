@@ -7,10 +7,10 @@ the proof waits for the #2597 approach.
 
 It implements the algorithm of the TileScale reference
 `bench/tilelang/deepep_v1/intranode/get_dispatch_layout.py` (`DL:78`, DeepEP v1 intranode):
-- `num_tokens_per_expert[e]` expert_counts the pairs `(t, j)` with `topk_idx[t, j] == e`;
+- `num_tokens_per_expert[e]` counts the pairs `(t, j)` with `topk_idx[t, j] == e`;
 - `is_token_in_rank[t, r]` holds when some `topk_idx[t, j]` is an expert of rank `r`
   (experts `r * E / R .. (r + 1) * E / R - 1`; `-1` selects nothing);
-- `num_tokens_per_rank[r]` expert_counts the tokens with `is_token_in_rank[t, r]`.
+- `num_tokens_per_rank[r]` counts the tokens with `is_token_in_rank[t, r]`.
 
 As upstream, the first `cdiv(E, EXPERTS_PER_PROGRAM)` programs count experts and the next
 `cdiv(R, RANKS_PER_PROGRAM)` programs count ranks. The operation is not distributed.
