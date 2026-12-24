@@ -771,16 +771,20 @@ private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
 /-- Unroll a start cursor's statements. -/
 def unrollStart (c : Cursor) : Cursor := { c with todo := unrollL c.signals c.todo }
 
-/-- `Scale.threadLaunch` with each start cursor unrolled and this module's program. -/
+/-- `Nested.threadLaunch` with each start cursor unrolled and this module's program. The
+starts are `Nested.threadLaunch`'s, so a body that fails `Nested.uniformCheck` (DL-120),
+including a CTA barrier in an admitted loop under a thread-divergent branch, starts no
+participant. The check runs on the body before unrolling; an admitted loop's literal
+header is uniform, so its iterations sit in the loop's own control context. -/
 noncomputable def threadLaunch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
-  { Scale.threadLaunch env σ threads body signals floats with
+  { Nested.threadLaunch env σ threads body signals floats with
     program := fun actor => match threads actor with
       | some a => if actor = a.threadAgent then program a.worker a.signalRegion else blocked actor
       | none => blocked actor
     start := fun actor =>
-      ((Scale.threadLaunch env σ threads body signals floats).start actor).map
+      ((Nested.threadLaunch env σ threads body signals floats).start actor).map
         (unrollStart <$> ·) }
 
 /-- An unrolled start cursor has the meaning of the original one. -/
@@ -792,8 +796,18 @@ theorem threadLaunch_start (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats) (actor : Agent) :
     (threadLaunch env σ threads body signals floats).start actor =
-      ((Scale.threadLaunch env σ threads body signals floats).start actor).map
+      ((Nested.threadLaunch env σ threads body signals floats).start actor).map
         (unrollStart <$> ·) := rfl
+
+/-- A body that fails the uniformity check starts no participant. -/
+theorem threadLaunch_refused {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {e : String} (h : Nested.uniformCheck body = .error e)
+    (actor : Agent) :
+    (threadLaunch env σ threads body signals floats).start actor =
+      (threads actor).map fun _ => .error e := by
+  rw [threadLaunch_start, Nested.threadLaunch_refused h]
+  cases threads actor <;> rfl
 
 theorem threadLaunch_sound {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}

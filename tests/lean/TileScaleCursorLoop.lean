@@ -113,6 +113,22 @@ private def none0 : Statement := .loop [`i] `T.serial [.pos (.integer 0)] [inc]
 example : ((Unroll.walkL w [`flag] okChk [dyn] [] (.leaf (okChk []) [])).run (frame [])).map Prod.snd =
     .error Nested.loopRefusal := by rfl'
 
+/-! ## CTA uniformity (DL-120) applies to admitted loops -/
+
+private def sync : Statement := .invoke `T.sync_threads []
+private def tid : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+private def syncLoop : Statement := .loop [`i] `T.serial [.pos (.integer 2)] [sync]
+-- A barrier in an admitted loop is unrolled, and passes under a grid-binder branch ...
+#guard Unroll.unrollL [] [syncLoop] == [Unroll.unit `i 0 [sync], Unroll.unit `i 1 [sync]]
+#guard match Nested.uniformCheck [.branch (.binary .eq (.ident `bx) (.integer 0)) [syncLoop] []] with
+  | .ok _ => Bool.true | .error _ => Bool.false
+-- ... and refuses the launch under a thread-index branch.
+example (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs) (actor : Agent) :
+    (Unroll.threadLaunch env σ threads [tid, .branch (.binary .lt (.ident `tx) (.integer 1))
+      [syncLoop] []] [] none).start actor =
+      (threads actor).map fun _ => .error Nested.divergentRefusal :=
+  Unroll.threadLaunch_refused (by rfl) actor
+
 /-! ## The loops of the quoted K25–K28 references stay refused -/
 
 private def kernelBody (p : Program) : List Statement :=
