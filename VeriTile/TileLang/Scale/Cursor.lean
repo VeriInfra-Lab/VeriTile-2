@@ -3,6 +3,7 @@ import VeriTile.Dist.Frontend.SignalRegion
 import VeriTile.TileLang.Scale.CursorEvent
 import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Scale.SyncCut
+import VeriTile.TileLang.Scale.BlocksCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -326,6 +327,39 @@ def resolveBlockBarrier (q : Cursor) (s : Statement) (a : Agent) :
   let e ← SyncCut.blockEvent a threads k
   return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok (q.barrierNext s k)
 
+/-- #2804 F4. A block rendezvous on the barrier tensor `n` is two events, the arrival
+and then the return. Between them the same statement stays at the head of the
+continuation. Only the rendezvous phase binding of `n` changes. -/
+def rendezvousNext (q : Cursor) (s : Statement) (n : Name) (k : Nat) : Cursor :=
+  {q with names := (BlocksCut.phaseName n, .integer (k + 1)) :: q.names
+          todo := if k % 2 = 0 then s :: q.todo else q.todo}
+
+/-- The checked operands of a rendezvous call on the barrier tensor `n`. -/
+def rendezvousSite (q : Cursor) (a : Agent) (n : Name) : Except String BlocksCut.Site :=
+  match q.names.lookup n with
+  | some (.region view) =>
+    match view.axes, view.dtype, view.int64 with
+    | [⟨extent, stride⟩], .int, Bool.false =>
+      if view.base.space = .global a.rankOf ∧ a.rankOf < extent then do
+        let key ← BlocksCut.natOf q.names (BlocksCut.keyName n) "key"
+        let count ← BlocksCut.countOf q.names n
+        let phase ← BlocksCut.phaseOf q.names n
+        let peers ← BlocksCut.peers a extent
+        return ⟨view, extent, stride, key, count, phase, peers⟩
+      else .error "expected this rank's rendezvous barrier"
+    | _, _, _ => .error "expected a one-dimensional int32 rendezvous barrier"
+  | _ => .error "unbound rendezvous barrier"
+
+/-- `T.sync_blocks(n)` (`release = false`) and `T.barrier_blocks(n)` (`release = true`).
+The key and the epoch count are per tensor `n`, so both calls on one tensor share them.
+The arrival of `T.barrier_blocks` also releases into the words of `n` (DL-140). -/
+def resolveRendezvous (q : Cursor) (s : Statement) (a : Agent) (release : Bool) (n : Name) :
+    Except String (Next (Except String Cursor)) := do
+  let x ← q.rendezvousSite a n
+  let e ← BlocksCut.roundEvent release a x.view.base x.key x.count x.phase
+  return .emitGroup ⟨a, e, .noValue⟩ (if release && x.phase % 2 = 0 then x.releases a else [])
+    fun _ => .ok (q.rendezvousNext s n x.phase)
+
 /-- The caller supplies the physical layout and actor only. The source and
 lexical continuation determine the word, delta, scope and order. -/
 noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
@@ -338,6 +372,10 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
+  | .invoke `T.sync_blocks [.pos (.ident n)] | .invoke `T.sync_blocks [.keyword `barrier (.ident n)] =>
+    q.resolveRendezvous s a Bool.false n
+  | .invoke `T.barrier_blocks [.pos (.ident n)] | .invoke `T.barrier_blocks [.keyword `barrier (.ident n)] =>
+    q.resolveRendezvous s a Bool.true n
   | _ => .error "unsupported communication site"
 
 /-- A resumed tail has no local prefix to replay. -/
