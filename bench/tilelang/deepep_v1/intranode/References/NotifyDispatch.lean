@@ -88,12 +88,10 @@ run_cmd do
     unless msg == "<input>:7:48: expected 'T.Tensor'" do
       throwError "unexpected diagnostic: {msg}"
   let control := text.replace "rank: T.int32" "rank: T.Tensor((1,), T.int32)"
-  -- A tensor gets past the signature. The full body still stops at the tuple assignment.
-  match Lean.Parser.runParserCategory env `command control with
-  | .ok _ => throwError "unexpected acceptance of the tuple assignment"
-  | .error msg =>
-    unless msg == "<input>:10:8: expected token" do
-      throwError "unexpected body diagnostic: {msg}"
+  -- A tensor gets past the signature. Since #2804 F9 the full body parses, including the
+  -- parenthesised tuple assignment at DD:57.
+  if let .error msg := Lean.Parser.runParserCategory env `command control then
+    throwError "tensor parameter control: {msg}"
   let [header, _] := control.splitOn "with T.Kernel" | throwError "expected one kernel"
   let stub := header ++ "with T.Kernel(1, threads=1) as bx: { T.sync_threads() } }; return notify_dispatch_main } }"
   if let .error msg := Lean.Parser.runParserCategory env `command stub then
