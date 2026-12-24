@@ -31,6 +31,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Ops.GemmSupportSm90
 import VeriTile.TileLang.Ops.Write
 import VeriTile.TileLang.Ops.Reduce
+import VeriTile.TileLang.Ops.FillPartition
 import VeriTile.TileLang.Ops.Atomic
 import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel
