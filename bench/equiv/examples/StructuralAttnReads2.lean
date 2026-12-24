@@ -30,18 +30,24 @@ integer value of these loads:
   `q`, `m`;
 * `V`: `((h / kv_group_num)·stride_vh + j·stride_vd + v·stride_vbs).toNat` for
   every lane `j < BLOCK_DMODEL` and every integer `v`.
-So the `V` footprint keeps the kv-head and lane coordinates and leaves only
-the token index free, while the `Prob` and `Req_to_tokens` footprints are the
-whole residue class of the head offset (the whole region when the token
-stride is 1). Negative integer offsets read cell 0, as `castIntToNat` does.
+So, at the dense `[cache, Hkv, D]` layout the wrappers require, the `V`
+footprint keeps the kv-head and lane coordinates and leaves only the token
+index free (at token stride 1 it is the whole region). The `Prob` footprint is
+the residue class of `h·stride_ph` modulo `stride_pbs`, the whole region when
+`stride_pbs = 1`. The `Req_to_tokens` footprint has no head term: it is the
+multiples of `gcd(stride_req_b, stride_req_s)`, the whole region when either
+stride is 1. Negative integer offsets read cell 0, as `castIntToNat` does.
 For `token_attn_llama2` (grid `(b, h, n)`), `l2Reads` holds `B_Seqlen[b]`,
 `B_Start_Loc[b]`, the lanes `d < BLOCK_DMODEL` of row `(b, h)` of `Q` (exact:
-the `start_mark` loop runs at most once, at counter 0), the `B_Loc` row of
-batch `b` at every integer token position, and the `K` lanes of kv head
-`h / kv` at every integer loaded token index. Its store offset goes through
-the loaded start location, so the output cells `l2Out` are
-`(h·att_stride_h + m·att_stride_bs).toNat` for every integer `m`, not the
-write footprint `tl2Foot` of `StructuralAttn4`.
+the `start_mark` loop runs at most once, at counter 0), the `B_Loc` cells
+`(b·stride_b_loc_b + m·stride_b_loc_s).toNat` for every integer `m`, and the
+`K` lanes `d < BLOCK_DMODEL` of kv head `h / kv` at every integer loaded token
+index (kv head and lane kept at the dense layout the wrapper requires). Its
+store offset goes through the loaded start location, so the output cells
+`l2Out` are `(h·att_stride_h + m·att_stride_bs).toNat` for every integer `m`,
+not the write footprint `tl2Foot` of `StructuralAttn4`. The wrapper requires
+`stride_b_loc_s = att_stride_bs = 1`, so the `B_Loc` footprint and the output
+cells are the whole `B_Loc` and `Att_Out` regions.
 The footprints are not bounded by the loaded sequence length, and the index
 maps keep the program's own output cells among the cells they depend on
 (DL-101).
@@ -599,9 +605,11 @@ open VeriTile.Bench.Repairs.TokenAttnLlama2.FPValue
 
 /-- Read footprint of program `(b, h, ·)` of `token_attn_llama2`: the scalars
 `B_Seqlen[b]` and `B_Start_Loc[b]`, the lanes `d < BD` of the `(b, h)` row of
-`Q`, the `B_Loc` row of batch `b` at every integer token position `m`, and the
-lanes `d < BD` of kv head `h / kv` of `K` at every integer loaded token index
-`v`. -/
+`Q`, the `B_Loc` cells `(slb·b + sls·m).toNat` for every integer `m` (the
+residue class of `slb·b` modulo `sls`; the whole `B_Loc` region at `sls = 1`, as
+the wrapper requires), and the lanes `d < BD` of kv head `h / kv` of `K` at
+every integer loaded token index `v` (kv head and lane kept at the dense
+layout the wrapper requires). -/
 def l2Reads (BL BS BQ Q K : RegionName) (slb sls sqb sqh sqd skb skh skd kv BD b h : Nat) :
     RegionName → Nat → Prop := fun r o =>
   ((r = BQ ∧ o = b) ∨ (r = BS ∧ o = b)) ∨
@@ -609,9 +617,10 @@ def l2Reads (BL BS BQ Q K : RegionName) (slb sls sqb sqh sqd skb skh skd kv BD b
   (r = BL ∧ ∃ m : Int, o = (((slb * b : Nat) : Int) + sls * m).toNat) ∨
   (r = K ∧ ∃ (d : Nat) (v : Int), d < BD ∧ o = (v * skb + (((h / kv) * skh + d * skd : Nat) : Int)).toNat)
 
-/-- Output cells of program `(·, h, ·)`: the `Att_Out` cells of head `h` at
-every integer token position `m` (the store offset goes through the loaded
-start location). -/
+/-- Output cells of program `(·, h, ·)`: the `Att_Out` cells
+`(h·soh + m·sos).toNat` for every integer `m` (the store offset goes through
+the loaded start location). This is the residue class of `h·soh` modulo `sos`,
+the whole `Att_Out` region at `sos = 1`, as the wrapper requires. -/
 def l2Out (AO : RegionName) (soh sos h : Nat) : RegionName → Nat → Prop := fun r o =>
   r = AO ∧ ∃ m : Int, o = (((h * soh : Nat) : Int) + m * sos).toNat
 
