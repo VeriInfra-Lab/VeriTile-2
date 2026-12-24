@@ -15,8 +15,9 @@ walk stops at the first site that is not nested, and the unchanged `Cursor.cutAf
 resolves that site. A site nested in a loop or a role is still refused, with its own
 message. Per thread, a branch on a grid binder (`if bx == 0`, F7a) and a branch on the
 thread index (`if tx < n`, F7b) are the same case: each thread evaluates its own
-condition. Whether a CTA-collective site under such a branch is reached by every thread
-is not checked here (DL-120).
+condition. A CTA-collective site (a barrier or grid synchronization) is admitted only under
+CTA-uniform control flow: `threadLaunch` refuses a body that fails the syntactic
+`uniformCheck` with `communication site under a thread-divergent branch` (DL-120).
 
 - `program_sound`: every segment has sound footprints.
 - `segment_eq`, `next_eq`: where `localPrefix` succeeds, the program is `Cursor.program`.
@@ -613,25 +614,117 @@ theorem next_determine {ctx : Worker} (ha : AllocsScoped ctx)
   rw [hτ, h, hg]
   rfl
 
+/-! ## CTA uniformity of collective sites (DL-120) -/
+
+/-- The refusal for a CTA-collective site under control flow that may differ between the
+threads of a CTA. -/
+def divergentRefusal : String := "communication site under a thread-divergent branch"
+
+/-- A CTA-wide collective site: plain `T.sync_threads()` and the grid barriers. A named
+barrier `T.sync_threads(id, n)` and a warp barrier synchronise only their group, so they are
+not checked here; a cut arm for them needs uniformity within its group. -/
+def collective : Statement → Bool
+  | .invoke `T.sync_threads [] => Bool.true
+  | .invoke n _ => [`T.barrier_blocks, `T.sync_blocks].contains n
+  | _ => Bool.false
+
+/-- Calls whose result depends only on their arguments. -/
+def pureCalls : List Name := [`T.min, `T.max, `T.ceildiv, `T.truncdiv, `T.if_then_else]
+
+mutual
+/-- A value is uniform over a CTA if it reads no memory, calls only `pureCalls` and names
+only uniform names. -/
+def uniformV (u : List Name) : Value → Bool
+  | .ident n => u.contains n
+  | .integer _ | .decimal _ | .string _ | .boolean _ => Bool.true
+  | .tuple xs | .list xs => uniformVs u xs
+  | .neg x | .not x => uniformV u x
+  | .binary _ x y => uniformV u x && uniformV u y
+  | .conditional a b c => uniformV u a && uniformV u b && uniformV u c
+  | .call c args => pureCalls.contains c && uniformAs u args
+  | _ => Bool.false
+def uniformVs (u : List Name) : List Value → Bool
+  | [] => Bool.true
+  | x :: xs => uniformV u x && uniformVs u xs
+def uniformAs (u : List Name) : List Argument → Bool
+  | [] => Bool.true
+  | .pos v :: as | .keyword _ v :: as => uniformV u v && uniformAs u as
+end
+
+private def drop (u ns : List Name) : List Name := u.filter fun n => !ns.contains n
+
+mutual
+/-- Check one statement in a context that is CTA-uniform when `uni` holds, with uniform
+names `u`, and return the uniform names after it. A name assigned in a divergent context or
+from a non-uniform value is not uniform. A loop or role forgets every name its body writes. -/
+def checkS (u : List Name) (uni : Bool) : Statement → Except String (List Name)
+  | s@(.invoke ..) => if collective s && !uni then .error divergentRefusal else .ok u
+  | .assign (.variable n) v => .ok (if uni && uniformV u v then n :: u else drop u [n])
+  | .assign (.unpack ns) v => .ok (if uni && uniformV u v then ns ++ u else drop u ns)
+  | .update (.variable n) _ v => .ok (if uni && uniformV u v then u else drop u [n])
+  | .annotate n _ _ => .ok (drop u [n])
+  | .branch c yes no => do
+    let a ← checkL u (uni && uniformV u c) yes
+    let b ← checkL u (uni && uniformV u c) no
+    return a.filter b.contains
+  | .loop bs _ args body => do
+    let w := bs ++ Params.writtenList body
+    let _ ← checkL ((if uniformAs (drop u w) args then bs else []) ++ drop u w)
+      (uni && uniformAs (drop u w) args) body
+    return drop u w
+  | .whileLoop c body => do
+    let w := Params.writtenList body
+    let _ ← checkL (drop u w) (uni && uniformV (drop u w) c) body
+    return drop u w
+  | .role _ body => do
+    let w := Params.writtenList body
+    let _ ← checkL (drop u w) Bool.false body
+    return drop u w
+  | _ => .ok u
+def checkL (u : List Name) (uni : Bool) : List Statement → Except String (List Name)
+  | [] => .ok u
+  | s :: ss => do checkL (← checkS u uni s) uni ss
+end
+
+/-- The static check of a kernel body, before thread lowering. Names the body never writes
+(grid binders, parameters, launch constants) start uniform; the thread binding and every
+name derived from it or from memory do not. -/
+def uniformCheck (body : List Statement) : Except String Unit := do
+  let _ ← checkL (drop (Macro.stmtsRefs body) (Params.writtenList body)) Bool.true body
+
 /-! ## Thread launch -/
 
 private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
   ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
 
-/-- `Scale.threadLaunch` with the nested-site program. Start states are unchanged. -/
+/-- `Scale.threadLaunch` with the nested-site program. A body that fails `uniformCheck`
+gives every participant a refused start; otherwise the start states are unchanged. -/
 noncomputable def threadLaunch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
   { Scale.threadLaunch env σ threads body signals floats with
     program := fun actor => match threads actor with
       | some a => if actor = a.threadAgent then program a.worker a.signalRegion else blocked actor
-      | none => blocked actor }
+      | none => blocked actor
+    start := fun actor => match uniformCheck body with
+      | .ok _ => (Scale.threadLaunch env σ threads body signals floats).start actor
+      | .error e => (threads actor).map fun _ => .error e }
 
-theorem threadLaunch_start (env : Dist.Launch Unit) (σ : DistState)
-    (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats) :
+theorem threadLaunch_start {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} (h : uniformCheck body = .ok ()) :
     (threadLaunch env σ threads body signals floats).start =
-      (Scale.threadLaunch env σ threads body signals floats).start := rfl
+      (Scale.threadLaunch env σ threads body signals floats).start := by
+  funext actor
+  simp only [threadLaunch, h]
+
+/-- A divergent collective site refuses the launch: no participant starts. -/
+theorem threadLaunch_refused {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {e : String} (h : uniformCheck body = .error e) (actor : Agent) :
+    (threadLaunch env σ threads body signals floats).start actor =
+      (threads actor).map fun _ => .error e := by
+  simp only [threadLaunch, h]
 
 theorem threadLaunch_sound {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}

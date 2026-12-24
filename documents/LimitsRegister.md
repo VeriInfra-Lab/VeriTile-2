@@ -16,7 +16,7 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-95 | In the TileScale Tutorial 05 K11 port (`bench/tilelang/tutorials/T05/K11Correct.lean`), `K11FreshFlags` and `K11FlagsZero` have the identical body (`∀ r p, flag = 0`), so `k11_post` and `ImplementsAll` would also hold for a no-op kernel; barrier content is carried solely by the per-`(src, dst)` thread-pair happens-before theorem `k11_hb_arrival_before_acquire`. Because `Common.lean`'s A5(a) lowering erases `T.sync_threads()` from the S4 event launch (checking only its AST call site via `k11_barriers_lower` against `TileLangSync.blockBarrier`), the CTA-wide barrier-all join (that a thread on rank `dst` leaves only after every peer has arrived) is not proved in S4. | B (stated) | TileScale T05 K11 | declared, #2587 |
 | DL-96 | The pinned `chunk_gate_recurrence` wrapper launches `_bwd_recurrence` for every `N ≥ 1`, while `chunk_gate_recurrence_backward_structural` ([StructuralRecurrent1.lean](../bench/equiv/examples/StructuralRecurrent1.lean)) requires `2 ≤ NUM_BLOCK` because of the lowered `NUM_BLOCK - 2` offset; the `N = 1` backward launch therefore has neither a structural theorem nor a named refusal. | B (stated) | `chunk_gate_recurrence` | declared |
 | DL-97 | DeepEP v1 end-to-end repaired composition ([EndToEndK22Extended.lean](../bench/tilelang/deepep_v1_combine/EndToEndK22Extended.lean), unsigned, `#2600`): (1) in the §4 multi-channel theorems (`deepep_k22_extended_end_to_end*`, `deepep_k22_extended_cached_end_to_end`), K22 is composed **by value only** (through the routing equality), with free dispatch and combine start states constrained only by multi-channel K23/K24/K27 stand-in premises (`AfterNotifyExtDispatchState`, `AfterNotifyExtCachedDispatchState`, `MultiChannelExtCombineBridge`/`ExtAfterNotifyS4`), not as a state chain (single-channel §§2–3 are state chains); (2) `K22AllRanksRun` runs per-rank K22 launches sequentially on one state rather than concurrently (writes are rank-disjoint); (3) K23 (`notify_dispatch`), K25/K26, `send_head`, and K28 take the routing as a launch parameter computed from K22's cells rather than emitting S4 loads of `is_token_in_rank`/`num_tokens_per_rank`; (4) K28 uses the narrower coordinator schedule (`DC:239–265`) with `retireWH` substituting for `warp_retired` and side conditions `hCap`/`hSentinel`, expert evaluation is a pure rank-local function over S4 memory, and K22/K25/K26 retain `DL-85` and `DL-92`. | B (stated) | K22–K28 | declared |
-| DL-120 | The nested-site cursor `Scale.Nested.program` evaluates each branch condition in the agent's own frame. It does not check that a CTA-collective site under a branch, such as `T.sync_threads()`, is reached by every thread of the CTA. Uniformity of the K22 branches `DL:95` and `DL:118` and of the K28 branch `DC:147` is not proved. | B (stated) | K22, K28, K23–K27 | declared, #2804 |
+| DL-120 | `Scale.Nested.threadLaunch` refuses a kernel body in which a CTA-wide collective site (plain `T.sync_threads()`, `T.sync_blocks`, `T.barrier_blocks`) sits under control flow that `Nested.uniformCheck` does not show CTA-uniform, with the named error `communication site under a thread-divergent branch`. The check is syntactic: a condition is uniform if it reads no memory, calls only `T.min`, `T.max`, `T.ceildiv`, `T.truncdiv` or `T.if_then_else`, and names only names the body never writes or assigns from uniform values in uniform control flow. Its link to semantic uniformity is stated, not proved. Named barriers `T.sync_threads(id, n)` and warp barriers are not checked: a future cut arm for them needs a uniformity premise within its group, not CTA uniformity. An early `return` or `T.thread_return` before a barrier is not checked. Per-thread sites under a thread branch stay admitted. K22 (with the F12 inserts) and K24–K28 pass. | B (stated) | K22–K28 | declared, #2804 |
 | DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
 | DL-122 | The loop cursor `Scale.Unroll.program` admits a site in a loop only for a `T.serial` (or `range`) loop with literal start, stop and positive step, at least one iteration, and a body that is one site binding no name. `Scale.Unroll.unrollL` unrolls such a loop before the cursor starts. Every other loop keeps the DL-121 refusal. In K22–K28 only K23 `DD:67` has this shape. The K25/K26 loops `DD:332`, `DD:343`, `DD:451`, `DD:452`, `DD:467`, `DD:481`, K27 `DC:52` and the K28 loops `DC:171`, `DC:183`, `DC:242`, `DC:276`, `DC:285`, `DC:308`, `DC:310`, `DC:311`, `DC:331` need a rewrite in their kernel plans. | B (stated) | K23, K25–K28 | declared, #2804 |
 | DL-123 | `Scale.Unroll.cutIn` resolves a site in a unit iteration with the unchanged resolver in the iteration's scope, then restores the enclosing names, fixed names and floats. `exit_run` proves the continuation's meaning only when the resolver's continuation keeps the scope's lexical state. The arms on main do so for a site that binds no name; a later cut arm whose continuation binds a name is not covered. The resolver on main also refuses a signal subscript that names the binder. | B (stated) | K23 | declared, #2804 |
@@ -106,13 +106,30 @@ In [EndToEndK22Extended.lean](../bench/tilelang/deepep_v1_combine/EndToEndK22Ext
 communication sites nested under a local branch. This replaces, for branches only,
 the refusal of nested communication recorded in [DL-89](#dl-89); DL-89's text is
 unchanged. The walk evaluates the branch condition in the current frame, adds the
-condition's reads to the segment footprint, and continues with the selected arm. `walk_stmts` states that this is the
-executor's sequential meaning of the source. A grid-binder branch (`if bx == 0`) and a
-thread-index branch (`if tx < n`) are the same case per thread. The model does not check
-that all threads of a CTA take the same arm. A divergent `T.sync_threads()` under a
-thread-dependent branch therefore reaches whatever the barrier cut lowers to; it is not
-refused. Where the local prefix hides no site, `segment_eq` and `next_eq` show that the
-program is `Cursor.program`.
+condition's reads to the segment footprint, and continues with the selected arm.
+`walk_stmts` states that this is the executor's sequential meaning of the source.
+
+A CTA-collective site under a branch is admitted only when the branch is CTA-uniform.
+`T.sync_threads()` is defined in CUDA only when every thread of the block reaches the
+same call, while the model's barrier counts arrivals without a call-site identity, so a
+divergent barrier would complete in the model and order writes that the hardware does not
+order. `Nested.threadLaunch` therefore runs the syntactic `Nested.uniformCheck` on the
+kernel body before thread lowering and, if it fails, gives every participant the refused
+start `communication site under a thread-divergent branch` (`threadLaunch_refused`).
+Names the body never writes (grid binders, parameters, launch constants) start uniform;
+the thread binding, names derived from it, memory loads and anything assigned in
+divergent control flow are not. A loop or role forgets every name its body writes, and a
+role is a divergent context.
+
+The check is conservative and its link to semantic uniformity is stated, not proved. It
+covers CTA-wide collectives only: plain `T.sync_threads()`, `T.sync_blocks` and
+`T.barrier_blocks`. A named barrier `T.sync_threads(id, n)` (K25/K26 `DD:410`, `DD:461`,
+`DD:509`, `DD:652`, `DD:703`, `DD:738`; K28 `DC:216`) synchronises only its `n` threads, so a
+branch that selects them is legal; it stays with the named-barrier resolver, which is still
+refused, and a future arm for it needs a uniformity premise within its group. Warp
+barriers are likewise left to a warp-level premise. An early `return` or
+`T.thread_return` before a barrier is not checked. Per-thread sites
+under a thread branch (F7b, for example `if tx < num_ranks: T.ld(...)`) stay admitted.
 
 ## DL-122 · Static loops around one site
 
