@@ -941,6 +941,7 @@ globs = [
   "tests.lean.TileLangScaleMemCut",
   "tests.lean.TileLangScaleWaitCut",
   "tests.lean.TileLangScaleScoped",
+  "tests.lean.TileLangScaleScopedWhile",
   "tests.lean.TileLangScalePutCut",
   "tests.lean.TileLangScalePutVecCut",
   "tests.lean.TileScaleWarpOps",
