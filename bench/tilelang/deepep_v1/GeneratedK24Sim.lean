@@ -11,6 +11,18 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
 - `genK24P_start_some`: only the 128 threads of each rank, under their own warp index, start.
 - Run reachability, for every launch: `PCReach`, `OccReach`, `run_reach` (every program state
   and every occurrence of a run comes from the agents' own reachable program states).
+- `Stage`, `genK24P_stage`: every reachable program state of a generated thread is one of the
+  stages of `genK24P_thread_run_fill`, or the error state of a refused load.
+- `genK24P_run_events`, `genK24P_run_reads_no_extra`: in every run, every issued occurrence is a
+  generated event of a thread `tx < 128` of a rank `r < N`, and none reads an extra cell.
+- Option (a) of the frame question, event half only (UNSIGNED; drop it if the owner picks (b) or
+  (c)): `genK24P_frame_events`, every write access of an issued occurrence is to a
+  `barrier_signal` word. The segment half (the clears write the thread's share of the control
+  tensors, `genK24P_clears_after`; the write-back writes `barrier_acq[0]`) is not lifted to runs.
+- Candidate obstacle to `Completes`: `loadValue_nat`, `genK24P_ld_nat_error`,
+  `genK24P_error_stuck`. The `DD:208` word release stores a natural-number cell (the signed word
+  counter), the patched-220 `T.ld` of that cell is refused (int32 only), and the thread then never
+  steps again. The run-level statement (no complete run for `N ≥ 1`) is not proved.
 
 Not proved here: `SoundLaunch`, the step-to-run map onto `repairedK24Launch`, and the transfer of
 `Completes`, `ImplementsAll` and DRF. -/
@@ -280,5 +292,314 @@ theorem run_reach {l : Launch P} {σ : DistState} {sched : Schedule} {f : Config
   | cons st _ ih => exact ih (runReach_step hs st)
 
 end Reach
+
+/-! ## The program states of a generated thread -/
+
+section Stages
+variable (v C N r tx : Nat)
+
+/-- The events of thread `tx` of rank `r`, in program order. -/
+def eArr : Emission := ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩
+def eWait1 : Emission := ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (128 * N) .plain, .noValue⟩
+def eRel : Emission :=
+  ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩, .noValue⟩
+def tRel : List Emission := (if tx < N then [tx] else []).map fun d =>
+  ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩
+def eWait2 : Emission :=
+  ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain, .noValue⟩
+def eLd : Emission :=
+  ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire), .noValue⟩
+def eSync (m : Nat) : Emission := ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 m, .noValue⟩
+
+/-- The program, and the continuation-shaped stages of `genK24P_thread_run_fill`. -/
+noncomputable abbrev prog := progP (plan128 v) C N r tx
+def FinS (q : Cursor) : Prop := ∀ σ, (prog v C N r tx).next (.ok q) σ = .finish
+def SR2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ p.todo = [] ∧ p.terminal = none ∧ FinS v C N r tx p
+def SR1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
+  .emitGroup (eSync r tx (2 * 0 + 1)) [] k ∧ SR2 v C N r tx k
+def SF (q : Cursor) : Prop := ∀ σ, SyncFinish (plan128 v) C N r tx 0 q σ
+def LdK (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  (∀ cell w, MemCut.loadValue cell = .ok w → ∃ q, k [some cell] = .ok q ∧ SF v C N r tx q) ∧
+  ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e
+def Q4 (q : Cursor) : Prop := ∀ σ,
+  (tx < N → ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (eLd r tx) [] k ∧ LdK v C N r tx k) ∧
+  (N ≤ tx → SyncFinish (plan128 v) C N r tx 0 q σ)
+def K3 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ Q4 v C N r tx p
+def Q3 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
+  .emitGroup (eWait2 N r tx) [] k ∧ K3 v C N r tx k
+def K2' (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ Q3 v C N r tx p
+def Q2 (q : Cursor) : Prop := ∀ σ, Dd208Tail (plan128 v) C N r tx 0 q σ
+def K2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ Q2 v C N r tx p
+def Q1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
+  .emitGroup (eWait1 N r tx) [] k ∧ K2 v C N r tx k
+def K1 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ Q1 v C N r tx p
+
+/-- **The stages of a generated thread** (`genK24P_thread_run_fill`, with the error state of a
+load whose cell is not an int32). -/
+inductive Stage (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | start : Stage σ₀ (.ready (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])))
+  | arr {k} : K1 v C N r tx k → Stage σ₀ (.waiting (eArr r tx) [] k)
+  | q1 {q} : Q1 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | wait1 {k} : K2 v C N r tx k → Stage σ₀ (.waiting (eWait1 N r tx) [] k)
+  | q2 {q} : Q2 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | rel {k} : K2' v C N r tx k → Stage σ₀ (.waiting (eRel r tx) (tRel N r tx) k)
+  | q3 {q} : Q3 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | wait2 {k} : K3 v C N r tx k → Stage σ₀ (.waiting (eWait2 N r tx) [] k)
+  | q4 {q} : Q4 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | ld {k} : tx < N → LdK v C N r tx k → Stage σ₀ (.waiting (eLd r tx) [] k)
+  | sf {q} : SF v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | sync0 {k} : SyncRest (plan128 v) C N r tx 0 k → Stage σ₀ (.waiting (eSync r tx (2 * 0)) [] k)
+  | sr1 {q} : SR1 v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | sync1 {k} : SR2 v C N r tx k → Stage σ₀ (.waiting (eSync r tx (2 * 0 + 1)) [] k)
+  | fin {q} : FinS v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | err {e} : Stage σ₀ (.ready (.error e))
+
+end Stages
+
+/-- A load group fires with the loaded cell. -/
+theorem fireGroup_load {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {x : Emission}
+    {vs : List (Option VeriTile.Triton.MemCell)} {p : Addr} {m : VeriTile.Dist.Mode}
+    (hx : x.event = .access .load p m) (hd : x.data = .noValue)
+    (g : FireGroup l a s [x] final vs) : vs = [some (s.mem.cell p)] := by
+  cases g with
+  | cons _ _ _ fire rest =>
+    cases rest
+    obtain ⟨act, ev, dat⟩ := x
+    simp only at hx hd
+    subst hx hd
+    cases fire
+    rfl
+
+/-- The program of a thread never leaves an error state. -/
+theorem progP_error (plan : Ops.FillPlan) (C N r tx : Nat) (e : String) (σ : DistState) :
+    (progP plan C N r tx).next (.error e) σ = .finish := rfl
+
+private theorem cursor_emit {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (hc : (Next.emitGroup h t k).cursor = some c) : c = .waiting h t k := by
+  simp only [Next.cursor, Option.some.injEq] at hc; exact hc.symm
+
+theorem pcReach_started {P : Type} {l : Launch P} {a : Agent} {c : VeriTile.Dist.Cursor P}
+    (h : PCReach l a c) : ∃ pc, l.start a = some pc := by
+  induction h with
+  | start h => exact ⟨_, h⟩
+  | next _ _ ih => exact ih
+  | fire _ _ ih => exact ih
+
+/-- **Every reachable program state of a generated thread is a stage.** -/
+theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N r tx : Nat}
+    (hr : r < N) (hN : N < int32Limit) (htx : tx < 128) (hσ : σ₀.numRanks = N)
+    (hcount : 128 * N < 2 ^ 31) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK24PLaunch (plan128 v) env σ₀ C N) (genAgent r tx) c) :
+    Stage v C N r tx σ₀ c := by
+  induction h with
+  | start h =>
+    obtain ⟨hst, -, -⟩ := genK24P_thread_run_fill v env hr hN htx hσ hcount
+    rw [hst, Option.some.injEq] at h
+    subst h
+    exact .start
+  | @next pc σ c _ hc ih =>
+    obtain ⟨-, hprog, hrun⟩ := genK24P_thread_run_fill v env hr hN htx hσ hcount
+    rw [hprog] at hc
+    cases ih with
+    | start =>
+      obtain ⟨k, hk, hK⟩ := hrun σ
+      rw [hk] at hc; rw [cursor_emit hc]; exact .arr hK
+    | q1 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
+    | q2 hQ =>
+      obtain ⟨k, hk, hK⟩ := hQ σ
+      rw [hk] at hc; rw [cursor_emit hc]
+      refine .rel fun vs => ?_
+      obtain ⟨p3, hp3, h3⟩ := hK vs
+      refine ⟨p3, hp3, fun σ1 => ?_⟩
+      obtain ⟨k2, hk2, h4⟩ := h3 σ1
+      refine ⟨k2, hk2, fun ws => ?_⟩
+      obtain ⟨p4, hp4, h5⟩ := h4 ws
+      refine ⟨p4, hp4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
+      obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
+      exact ⟨k', hk', fun cell w hw => ⟨_, (hok cell w hw).1, (hok cell w hw).2⟩, herr⟩
+    | q3 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait2 hK
+    | q4 hQ =>
+      by_cases hlt : tx < N
+      · obtain ⟨k, hk, hK⟩ := (hQ σ).1 hlt
+        rw [hk] at hc; rw [cursor_emit hc]; exact .ld hlt hK
+      · obtain ⟨k, hk, hK⟩ := (hQ σ).2 (Nat.le_of_not_lt hlt)
+        rw [hk] at hc; rw [cursor_emit hc]; exact .sync0 hK
+    | sf hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync0 hK
+    | sr1 hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .sync1 hK
+    | fin hQ => rw [hQ σ] at hc; cases hc
+    | err => rw [progP_error] at hc; cases hc
+  | @fire hh t k s final vs _ hg ih =>
+    cases ih with
+    | arr hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q1 hQ
+    | wait1 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q2 hQ
+    | rel hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q3 hQ
+    | wait2 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q4 hQ
+    | ld hlt hK =>
+      rw [fireGroup_load rfl rfl hg]
+      cases hv : MemCut.loadValue (s.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩) with
+      | ok w => obtain ⟨q, hq, hS⟩ := hK.1 _ w hv; rw [hq]; exact .sf hS
+      | error e => rw [hK.2 _ e hv]; exact .err
+    | sync0 hK => obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .sr1 hQ
+    | sync1 hK => obtain ⟨p, hp, -, -, hQ⟩ := hK vs; rw [hp]; exact .fin hQ
+
+/-! ## Runs of the generated launch -/
+
+/-- **Run-level events.** In every run of `genK24PLaunch` (plan `plan128 v`) from any state, every
+issued occurrence is issued by thread `tx < 128` of a rank `r < N`, as its own actor, and is one
+of the generated events (`GenK24PEvent`). -/
+theorem genK24P_run_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) :
+    ∃ r tx, r < N ∧ tx < 128 ∧ a = genAgent r tx ∧ x.actor = genAgent r tx ∧
+      GenK24PEvent N x.event := by
+  obtain ⟨h, t, k, hpc, hx⟩ := (run_reach run).2 _ ho
+  obtain ⟨pc, hst⟩ := pcReach_started hpc
+  obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hst
+  refine ⟨r, tx, hr, htx, rfl, ?_⟩
+  cases genK24P_stage v env hr hN htx hσ hcount hpc with
+  | arr _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inl ⟨_, rfl⟩⟩
+  | wait1 _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inl ⟨_, rfl⟩)⟩
+  | rel _ =>
+    simp only [List.mem_cons, tRel, List.mem_map] at hx
+    rcases hx with rfl | ⟨d, -, rfl⟩
+    · exact ⟨rfl, .inl ⟨_, rfl⟩⟩
+    · exact ⟨rfl, .inr (.inr (.inl ⟨r, d, rfl⟩))⟩
+  | wait2 _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inl ⟨_, rfl⟩)⟩
+  | ld _ _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inr (.inr (.inl ⟨r, tx, rfl⟩)))⟩
+  | sync0 _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inr (.inr (.inr ⟨⟨r, [0]⟩, 2 * 0, rfl⟩)))⟩
+  | sync1 _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inr (.inr (.inr ⟨⟨r, [0]⟩, 2 * 0 + 1, rfl⟩)))⟩
+
+/-- **The run-level form of `gen_reads_no_extra`.** No issued occurrence of any run of the
+generated launch reads an extra cell. -/
+theorem genK24P_run_reads_no_extra (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) {p : Addr}
+    (hp : ExtraCell C N p) : ¬ ReadsCell x.event p := by
+  obtain ⟨-, -, -, -, -, -, he⟩ := genK24P_run_events v env hN hσ hcount run ho
+  exact gen_reads_no_extra he hp
+
+/-- **Option (a), the event half (UNSIGNED; drop if the owner picks (b) or (c)).** Every access
+of an issued occurrence of any run of the generated launch that writes is to a `barrier_signal`
+word: events write neither a hand control word, an extra cell nor a `barrier_acq` cell. -/
+theorem genK24P_frame_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {a : Agent} {x : Emission} (ho : Occurrence.issued a x ∈ f.history) {kind : AccessKind}
+    {p : Addr} {m : VeriTile.Dist.Mode} (hm : (kind, p, m) ∈ x.event.accesses)
+    (hw : kind.writes = Bool.true) : ∃ r t, p = ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
+  obtain ⟨-, -, -, -, -, -, he⟩ := genK24P_run_events v env hN hσ hcount run ho
+  rcases he with ⟨m', he⟩ | ⟨n, he⟩ | ⟨r, d, he⟩ | ⟨r, tx, he⟩ | ⟨c, k, he⟩ <;> rw [he] at hm
+  · simp [Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+  · simp [Event.accesses, BlocksCut.counter] at hm
+  · simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at hm
+    obtain ⟨-, rfl, -⟩ := hm
+    exact ⟨d, r, by simp [BlocksCut.wordOn, barrierView]⟩
+  · simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    obtain ⟨rfl, -, -⟩ := hm
+    cases hw
+  · unfold SyncCut.half at hm
+    split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+
+/-! ## The patched-220 load of a word-counter cell (candidate obstacle to `Completes`) -/
+
+/-- `T.ld` takes an int32 result: a cell that holds a natural number, as the word counter of a
+`DD:208` release stores it, is refused. -/
+theorem loadValue_nat (n : Nat) :
+    MemCut.loadValue (.of .nat n) = .error "expected an int32 ld result" := rfl
+
+/-- At the patched-220 load stage, a loaded natural-number cell leaves the thread in an error
+state. -/
+theorem genK24P_ld_nat_error {v C N r tx : Nat} {σ₀ : DistState}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) (n : Nat) :
+    k [some (.of .nat n)] = .error "expected an int32 ld result" := by
+  cases h with
+  | ld _ hK => exact hK.2 _ _ (loadValue_nat n)
+
+/-- A thread in an error state never steps again (its segment never runs). -/
+theorem genK24P_error_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N r tx : Nat} (hr : r < N) (htx : tx < 128) {s t : Config (Except String Cursor)}
+    {e : String} (hs : s.pc (genAgent r tx) = some (.ready (.error e))) :
+    ¬ step (genK24PLaunch plan env σ₀ C N) s (.agent (genAgent r tx)) t := by
+  intro st
+  cases st with
+  | segment atPC code _ _ success =>
+    rw [hs, Option.some.injEq, VeriTile.Dist.Cursor.ready.injEq] at atPC
+    subst atPC code
+    rw [genK24P_program plan env σ₀ hr htx] at success
+    cases success
+  | fire atPC _ _ => rw [hs] at atPC; cases atPC
+
+#axiomsClean clear_contract_lookup
+#axiomsClean threadFillOk_ctrl
+#axiomsClean clear_run
+#axiomsClean genK24P_clears_after
+#axiomsClean ctrlBound_of
+#axiomsClean genK24P_thread_run_fill
+#axiomsClean genK24P_start_some
+#axiomsClean fireGroup_history
+#axiomsClean runReach_initial
+#axiomsClean runReach_step
+#axiomsClean run_reach
+#axiomsClean fireGroup_load
+#axiomsClean progP_error
+#axiomsClean pcReach_started
+#axiomsClean genK24P_stage
+#axiomsClean genK24P_run_events
+#axiomsClean genK24P_run_reads_no_extra
+#axiomsClean genK24P_frame_events
+#axiomsClean loadValue_nat
+#axiomsClean genK24P_ld_nat_error
+#axiomsClean genK24P_error_stuck
+
+#print axioms clear_contract_lookup
+#print axioms threadFillOk_ctrl
+#print axioms clear_run
+#print axioms genK24P_clears_after
+#print axioms ctrlBound_of
+#print axioms genK24P_thread_run_fill
+#print axioms genK24P_start_some
+#print axioms fireGroup_history
+#print axioms runReach_initial
+#print axioms runReach_step
+#print axioms run_reach
+#print axioms fireGroup_load
+#print axioms progP_error
+#print axioms pcReach_started
+#print axioms genK24P_stage
+#print axioms genK24P_run_events
+#print axioms genK24P_run_reads_no_extra
+#print axioms genK24P_frame_events
+#print axioms loadValue_nat
+#print axioms genK24P_ld_nat_error
+#print axioms genK24P_error_stuck
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim

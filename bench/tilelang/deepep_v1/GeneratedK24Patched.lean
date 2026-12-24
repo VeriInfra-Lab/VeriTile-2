@@ -379,7 +379,8 @@ theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.Signa
     (h3 : q.names.lookup `barrier_acq = some (.region (acqView r tx))) (ha : a = genAgent r tx) :
     ∃ k, q.resolveCut ld220 a layout = .ok (.emitGroup
         ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire), .noValue⟩ [] k) ∧
-      ∀ cell v, MemCut.loadValue cell = .ok v → k [some cell] = .ok (ldNext q v) := by
+      (∀ cell v, MemCut.loadValue cell = .ok v → k [some cell] = .ok (ldNext q v)) ∧
+      ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e := by
   rw [ld220, Cursor.resolveCut_ld]
   subst ha
   simp [Cursor.resolveLd, Cursor.memCell, scaleArg?, ncDefaultsOK, TileSignature.binds,
@@ -388,7 +389,8 @@ theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.Signa
     hv, h1, h3, barrierView, acqView, genAgent, bind, Except.bind, pure, Except.pure]
   generalize MemCut.sourceOf q.names = src
   cases src <;> simp [Mem.lower, MemCut.args] <;>
-    exact ⟨_, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure]⟩
+    exact ⟨_, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure],
+      fun cell e he => by simp [he, bind, Except.bind]⟩
 
 theorem resume_cut_ld (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (hterm : p.terminal = none) (hsig : p.signals = []) (f : Expr.Frame) :
@@ -475,8 +477,9 @@ theorem genK24P_tail_ld (plan : Ops.FillPlan) (C N r tx : Nat) (htx : tx < N) (p
         (genLibP plan C N r tx)).next (.ok p) σ =
       .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
         (.atomic .sys .acquire), .noValue⟩ [] k ∧
-      ∀ cell v, MemCut.loadValue cell = .ok v →
-        k [some cell] = .ok (ldNext (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) v) := by
+      (∀ cell v, MemCut.loadValue cell = .ok v →
+        k [some cell] = .ok (ldNext (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) v)) ∧
+      ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e := by
   have hag := genWorkerP_agent C N r tx
   obtain ⟨k, hcut, hkont⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync221] []) (genArgsP C N r tx).threadAgent
     (genArgsP C N r tx).signalRegion htx
@@ -689,10 +692,11 @@ def Dd208Tail (plan : Ops.FillPlan) (C N r tx j : Nat) (p2 : Cursor) (σ : DistS
         (tx < N → ∃ k, (progP plan C N r tx).next (.ok p4) σ2 =
             .emitGroup ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
               (.atomic .sys .acquire), .noValue⟩ [] k ∧
-          ∀ cell v, MemCut.loadValue cell = .ok v →
+          (∀ cell v, MemCut.loadValue cell = .ok v →
             k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v) ∧
             ∀ σ3, SyncFinish plan C N r tx j
               (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync221] []) v) σ3) ∧
+          (∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e)) ∧
         (N ≤ tx → SyncFinish plan C N r tx j p4 σ2)
 
 /-- **`DD:208`, then patched 219–221.** From a `DD:208` cursor that binds `tx`, `num_ranks = N`,
@@ -735,9 +739,9 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
     rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5] using hk
   refine ⟨p4, hp4, fun σ2 => ⟨fun htx => ?_,
     fun htx => genK24P_tail_skip plan C N r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
-  obtain ⟨k, e, hk'⟩ := genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
+  obtain ⟨k, e, hk', herr⟩ := genK24P_tail_ld plan C N r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
   exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
-    fun σ3 => (genK24P_ld_finish plan C N r tx j p4 σ2 l4 l5 cell hv σ3).2⟩⟩
+    fun σ3 => (genK24P_ld_finish plan C N r tx j p4 σ2 l4 l5 cell hv σ3).2⟩, herr⟩
 
 /-! ## The patched start and `DD:201` on `genK24PLaunch` -/
 
