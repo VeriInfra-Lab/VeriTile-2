@@ -1612,7 +1612,7 @@ theorem group_facts {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : L
   · exact single _ (by simp [eWait1]) (nw _ (.inr (.inl rfl)))
   rotate_left
   · exact single _ (by simp [eWait2]) (nw _ (.inr (.inr (.inr (.inl rfl)))))
-  · exact single _ (by simp [eLd]) (nw _ (.inr (.inr (.inr (.inr (.inl rfl))))))
+  · exact single _ (by simp [eLd]) (nw _ (by simp))
   · exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
   · exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
   -- the release group
