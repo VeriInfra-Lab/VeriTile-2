@@ -52,19 +52,26 @@ def ScaleArgs.initialCursor (a : ScaleArgs) (σ : DistState) (body : List Statem
   let f ← a.toExecFrame σ floats
   return Cursor.start f (← lowerBody a body) signals
 
-noncomputable def ScaleArgs.agentProgram (a : ScaleArgs) : AgentProgram (Except String Cursor) :=
-  Cursor.program a.worker a.signalRegion
+/-- The library defaults to the executor's `libraryAt` (F10b, #2804). -/
+noncomputable def ScaleArgs.agentProgram (a : ScaleArgs)
+    (lib : Ops.Library := Ops.libraryAt a.worker.mode a.worker.support a.worker.rounding) :
+    AgentProgram (Except String Cursor) :=
+  Cursor.program a.worker a.signalRegion lib
 
 private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
   ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
 
 /-- The caller supplies the participating threads and the S4 environment.
-A bad entry is a blocked PC, never a missing participant. -/
+A bad entry is a blocked PC, never a missing participant. Each thread's library defaults to the
+executor's `libraryAt` (F10b, #2804). -/
 noncomputable def threadLaunch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) where
+    (floats : Option Expr.Floats := none)
+    (lib : ScaleArgs → Ops.Library := fun a =>
+      Ops.libraryAt a.worker.mode a.worker.support a.worker.rounding) :
+    Dist.Launch (Except String Cursor) where
   program actor := match threads actor with
-    | some a => if actor = a.threadAgent then a.agentProgram else blocked actor
+    | some a => if actor = a.threadAgent then a.agentProgram (lib a) else blocked actor
     | none => blocked actor
   start actor := (threads actor).map fun a =>
     if actor = a.threadAgent then a.initialCursor σ body signals floats
