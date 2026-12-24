@@ -254,7 +254,8 @@ theorem genK24_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
         p2.names.lookup `barrier_signal = some (.region (barrierView N r)) ∧
         BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0 ∧
         BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N) ∧
-        BlocksCut.phaseOf p2.names `barrier_signal = .ok 2 := by
+        BlocksCut.phaseOf p2.names `barrier_signal = .ok 2 ∧
+        BlocksCut.wordsOf p2.names `barrier_signal = 0 := by
   have hN0 : 0 < N := by omega
   have hag := genWorker_agent C N r tx
   obtain ⟨k1, h1, hk⟩ := Cursor.rendezvous_round (m := 0) (release := Bool.false)
@@ -268,7 +269,8 @@ theorem genK24_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
       have h : ((128 : Int) * N).toNat = 128 * N := by omega
       simp [BlocksCut.countOf, BlocksCut.natOf, frame1, hN0, h, bind, Except.bind, pure,
         Except.pure])
-    (by simp [BlocksCut.phaseOf, frame1, frame0, tensors, List.lookup]) (by rw [hag]; rfl)
+    (by simp [BlocksCut.phaseOf, frame1, frame0, tensors, List.lookup])
+    (by unfold BlocksCut.wordsOf; first | rfl | decide) (by rw [hag]; rfl)
   have hnext : ((genArgs C N r tx).agentProgram (genLib plan C N r tx)).next
       (.ok (Cursor.start (frame0 C N r σ') (genBody N) [])) σ =
       ((Cursor.start (frame0 C N r σ') (genBody N) []).cutAfter (genArgs C N r tx).worker
@@ -284,8 +286,8 @@ theorem genK24_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
   · simp only [ScaleArgs.agentProgram, Cursor.program, after_lib_of_code_nil hc1, ha1, bind,
       Except.bind, hk2, hag]
     simp [Except.toOption]
-  obtain ⟨p2, hp2, ht, hsig, hfix, hfl, hpend, hterm, hv, hkey, hc, hph⟩ := hw ws
-  exact ⟨p2, hp2, ht, hsig, hpend, hterm, hfix, hfl, hv, hkey, hc, hph⟩
+  obtain ⟨p2, hp2, ht, hsig, hfix, hfl, hpend, hterm, hv, hkey, hc, hph, hwd⟩ := hw ws
+  exact ⟨p2, hp2, ht, hsig, hpend, hterm, hfix, hfl, hv, hkey, hc, hph, hwd⟩
 
 /-- A tile-operation call changes only memory. -/
 theorem invokeFx_names {ctx : Worker} {lib : Ops.Library} {n : Name} {args : List Argument}
@@ -317,10 +319,12 @@ theorem dd208_after_names (ctx : Worker) (lib : Ops.Library) {p2 : Cursor}
   simp only [Cursor.after, Cursor.effect, hl, hpend, LocalWord.writeback, Fx.seq, Fx.ok] at hf
   exact (clears_names hf).trans rfl
 
-/-- **`DD:208`.** From the `DD:201` continuation, once the thread's segment of the four clears
-has run (to some frame `f`; the run keeps the bindings, `dd208_after_names`), the thread issues the system-scope release
-arrival together with the word release into `barrier_signal[r]` of rank `tx` if `tx < N`
-(DL-140), then the plain return at `2 * (128 * N)` arrivals, and then finishes. -/
+/-- **`DD:208`** (restated for #2804 F21). From the `DD:201` continuation, once the thread's
+segment of the four clears has run (to some frame `f`; the run keeps the bindings,
+`dd208_after_names`), the thread's next step is the cut after `f`, and that cut issues, each as a
+group of its own followed by an empty segment, the word release into `barrier_signal[r]` of rank
+`tx` if `tx < N` (DL-140); then the system-scope release arrival as a singleton group, then the
+plain return at `2 * (128 * N)` arrivals, and then the thread finishes. -/
 theorem genK24_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
     (p2 : Cursor) (ht : p2.todo = k24Tail) (hsig : p2.signals = []) (hpend : p2.pending = none)
     (hterm : p2.terminal = none)
@@ -328,13 +332,18 @@ theorem genK24_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
     (hkey : BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0)
     (hc : BlocksCut.countOf p2.names `barrier_signal = .ok (128 * N))
     (hph : BlocksCut.phaseOf p2.names `barrier_signal = .ok 2)
+    (hw : BlocksCut.wordsOf p2.names `barrier_signal = 0)
     (σ : DistState) (f : Expr.Frame)
     (hf : p2.after (genArgs C N r tx).worker σ (genLib plan C N r tx) = .ok f) :
-    ∃ k1, ((genArgs C N r tx).agentProgram (genLib plan C N r tx)).next (.ok p2) σ =
-      .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩,
-          .noValue⟩
-        ((if tx < N then [tx] else []).map fun d =>
-          ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩) k1 ∧
+    ((genArgs C N r tx).agentProgram (genLib plan C N r tx)).next (.ok p2) σ =
+      (p2.cutAfter (genArgs C N r tx).worker (genArgs C N r tx).signalRegion f).toOption.getD
+        .finish ∧
+    Cursor.Chain (genArgs C N r tx).worker (genArgs C N r tx).signalRegion
+      ((if tx < N then [tx] else []).map fun d =>
+        ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩)
+      (p2.cutAfter (genArgs C N r tx).worker (genArgs C N r tx).signalRegion f) fun res =>
+    ∃ k1, res = .ok (.emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1,
+        .atomic .sys .release⟩, .noValue⟩ [] k1) ∧
     ∀ vs, ∃ p3, k1 vs = .ok p3 ∧ ∀ σ1, ∃ k2,
       ((genArgs C N r tx).agentProgram (genLib plan C N r tx)).next (.ok p3) σ1 =
         .emitGroup ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain,
@@ -345,23 +354,30 @@ theorem genK24_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N)
   have hfn := dd208_after_names _ _ ht hsig hpend σ hf
   have hrest : p2.rest = Cursor.rendezvousCall Bool.true `barrier_signal :: [] := by
     simp only [Cursor.rest, ht, hsig]; rfl
-  obtain ⟨k1, h1, hk⟩ := Cursor.rendezvous_round (m := 1) (release := Bool.true)
+  have hk := Cursor.rendezvous_round (m := 1) (release := Bool.true)
     (ds := if tx < N then [tx] else []) (ctx := (genArgs C N r tx).worker)
     (layout := (genArgs C N r tx).signalRegion) (p := p2) (f := f) (ss := []) (view := barrierView N r)
     (extent := N) (stride := 1) (key := 0) (count := 128 * N) hterm hrest (hfn ▸ hv) rfl rfl rfl
-    (by rw [hag]; rfl) (by rw [hag]; exact hr) (hfn ▸ hkey) (hfn ▸ hc) (hfn ▸ hph) (by rw [hag]; rfl)
-  refine ⟨k1, ?_, fun vs => ?_⟩
-  · simp only [ScaleArgs.agentProgram, Cursor.program, hf, bind, Except.bind, h1]
-    simp [BlocksCut.Site.releases, hag, BlocksCut.arrivalMode, Except.toOption]
-    all_goals first | rfl | (intro _; rfl)
-  obtain ⟨p3, hp3, hc3, ha3, h2⟩ := hk vs
+    (by rw [hag]; rfl) (by rw [hag]; exact hr) (hfn ▸ hkey) (hfn ▸ hc) (hfn ▸ hph) (hfn ▸ hw)
+    (by rw [hag]; rfl)
+  refine ⟨by simp only [ScaleArgs.agentProgram, Cursor.program, hf, bind, Except.bind], ?_⟩
+  have hL : ∀ x : List Emission, (if Bool.true = Bool.true then x else []) = x := fun _ => rfl
+  have hR : (BlocksCut.Site.mk (barrierView N r) N 1 0 (128 * N) (2 * 1)
+        (if tx < N then [tx] else [])).releases (genArgs C N r tx).worker.agent =
+      ((if tx < N then [tx] else []).map fun d =>
+        (⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩ : Emission)) := by
+    simp only [BlocksCut.Site.releases, hag]; rfl
+  rw [hL, hR] at hk
+  refine Cursor.Chain.mono (fun res ⟨k1, h1, hk1⟩ => ⟨k1, ?_, fun vs => ?_⟩) hk
+  · rw [h1, hag]; rfl
+  obtain ⟨p3, hp3, hc3, ha3, h2⟩ := hk1 vs
   refine ⟨p3, hp3, fun σ1 => ?_⟩
-  obtain ⟨k2, hk2, hw⟩ := h2 σ1
+  obtain ⟨k2, hk2, hw2⟩ := h2 σ1
   refine ⟨k2, ?_, fun ws => ?_⟩
   · simp only [ScaleArgs.agentProgram, Cursor.program, after_lib_of_code_nil hc3, ha3, bind,
       Except.bind, hk2, hag]
     simp [Except.toOption]
-  obtain ⟨p4, hp4, ht4, hsig4, -, -, hpend4, hterm4, -⟩ := hw ws
+  obtain ⟨p4, hp4, ht4, hsig4, -, -, hpend4, hterm4, -⟩ := hw2 ws
   refine ⟨p4, hp4, fun σ2 => ?_⟩
   have hcode : p4.code = [] := by simp [Cursor.code, ht4]
   have hrest4 : p4.rest = [] := by simp [Cursor.rest, ht4]
