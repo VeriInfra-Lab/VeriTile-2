@@ -26,9 +26,12 @@ or any signed/frozen file.
    (`numTokensPerRankOfK22State = P.routeLen`, `routingOfK22State = P.routing`), and full
    multi-rank frame preservation under `DL85CompilerBarrier cfg` and `DL85ClearOrdering clearCfg`.
 2. **Multi-Channel Repaired K23, K24, and K27 S4 Launches (§2, closes `DL-97` Gap 1):**
-   - `repairedExtK23Launch`: generalizes `NotifyRepairContract.repairedK23Launch` to arbitrary
-     `numChannels ≥ 1`, discharging `AfterNotifyExtDispatchState E f23.mem` directly from K22's
-     final S4 state `f22.mem` with zero stand-in premises.
+   - `repairedExtK23Launch`: generalizes `NotifyRepairContract.repairedK23Launch` (block `0` only;
+     `bx >= 1` `channel_prefix_matrix` branch unmodelled) to arbitrary `numChannels ≥ 1`,
+     discharging the Lean premise `AfterNotifyExtDispatchState E f23.mem` directly from K22's
+     final S4 state `f22.mem`. Note: `extK23Next` zeroes the four rank-local control regions
+     before the `per_rank_buffer` writes and barrier 1 (state-neutral reorder relative to
+     `DD:22–103` and single-channel `k23Next` because no other K23 step touches those slots).
    - `repairedExtK24Launch`: generalizes `NotifyRepairContract.repairedK24Launch` to arbitrary
      `numChannels ≥ 1`, re-zeroing all channel control slots across `c : Fin numChannels` while
      preserving cached `rank_prefix_matrix`, `recv_topk_idx`, and `recv_topk_weights`, discharging
@@ -46,7 +49,8 @@ or any signed/frozen file.
       --[extendedDispatchLaunch (+ K25SiteLowered & RecvPutWarpHistoryPaired)]--> f25.mem
       --[applyLocalExpertsExt]--> σ_exp --[repairedExtK27Launch]--> f27.mem
       --[extendedCombineS4Launch]--> f28.mem`
-     with ZERO free intermediate states and ZERO undischarged multi-channel notify premises.
+     with ZERO free intermediate states and ZERO undischarged Lean multi-channel notify premises
+     (`channel_prefix_matrix` / K23 `bx >= 1` remains unmodelled; see Residual Boundary 2).
    - `deepep_multichannel_cached_state_chain_repaired` & `_completes`:
      chains a full second cached iteration directly from `f28.mem` (after the entire first
      iteration through K27 and K28):
@@ -64,14 +68,22 @@ or any signed/frozen file.
 
 ## Remaining Residual Boundaries (Disclosed Honestly)
 1. **Unsigned status:** Every theorem in this file is UNSIGNED.
-2. **Functional routing parameter instead of S4 loads (`DL-97`):** `repairedExtK23Launch`,
-   `extendedDispatchLaunch`/`extendedCachedDispatchLaunch`, and `extendedCombineS4Launch` take
-   routing functionally (`routingOfK22State` / `E`) rather than emitting S4 loads from K22's
-   `is_token_in_rank`/`num_tokens_per_rank` cells (`repairedExtK27Launch` DOES emit S4 loads of
-   K25/K26's `send_head` cells).
-3. **Pure expert stage & K28 CTA shared reset:** `applyLocalExpertsExt` updates global `x` cells
-   purely from `evalLocalExpertsExt`, and `resetK28SharedMem` resets K28's CTA-shared scratchpad
-   between iterations (`DC:230–237`).
+2. **Functional routing parameter & unmodelled `channel_prefix_matrix` (`DL-97`):**
+   `repairedExtK23Launch`, `extendedDispatchLaunch`/`extendedCachedDispatchLaunch`, and
+   `extendedCombineS4Launch` take routing functionally (`routingOfK22State` / `E`) rather than
+   emitting S4 loads from K22's `is_token_in_rank`/`num_tokens_per_rank` cells
+   (`repairedExtK27Launch` DOES emit S4 loads of K25/K26's `send_head` cells). Furthermore,
+   `ExtK23PC` models only block `0` of `notify_dispatch`: K23's `bx >= 1` branch computing
+   `channel_prefix_matrix` from `is_token_in_rank` is not modelled, and K25/K26 take channel
+   offsets functionally from `E.chStartOffset` / `E.chEndOffset` rather than emitting S4 loads of
+   a K23-written `channel_prefix_matrix`.
+3. **Pure expert stage, K28 CTA shared reset, & notify model shapes:** `applyLocalExpertsExt`
+   updates global `x` cells purely from `evalLocalExpertsExt`, and `resetK28SharedMem` resets
+   K28's CTA-shared scratchpad between iterations (`DC:230–237`). `extK23Next` zeroes rank-local
+   control slots before `per_rank_buffer` writes and barrier 1 (state-neutral reorder vs
+   `DD:22–103` and single-channel `k23Next`); `extK27Next` runs the backward scan in the single
+   notify agent before the barrier into separate `extSendHeadAddr` cells rather than in channel
+   CTAs `bx >= 1` concurrently in place on `send_head`.
 4. **Composed stage boundaries:** K28 retains the narrower coordinator schedule (`DC:239–265`),
    `retireWH` substitution, `hCap`, and `hSentinel`; K22/K25/K26 retain `DL-85` and `DL-92`;
    hand-written S4 launches (`#1606`, `#2597`, `#2804`, `#1557`) and exact reals (`ℝ`). -/
@@ -2453,14 +2465,21 @@ def extK23BarStage : ExtK23PC → Nat
   | .bar2Wait => 3
   | .done => 4
 
-/-- Step function for multi-channel K23 (`notify_dispatch_main`, `DD:22–103`):
-1. Zeroes all `4 * numChannels * numRanks` local channel control slots (`channel_start_offset`,
+/-- Step function for multi-channel K23 block `0` (`notify_dispatch_main`, `DD:22–103`;
+`bx >= 1` `channel_prefix_matrix` computation is unmodelled):
+1. Zeroes all `4 * numChannels * numRanks` rank-local channel control slots (`channel_start_offset`,
    `channel_end_offset`, `channel_head_idx`, `channel_tail_idx`) on rank `r`;
 2. Writes `count R r peer` to `per_rank_buffer[r]` on every `peer < numRanks` (`DD:67`);
 3. Executes `T.barrier_blocks` round 1 (`DD:70`) with exit mode `v.barrierExitMode`;
 4. Reads `per_rank_buffer[src]` for every `src < numRanks`, accumulates inclusive prefix sums, and
    writes `rank_prefix_matrix[src]` on rank `r` (`DD:72–97`);
-5. Executes `T.barrier_blocks` round 2 (`DD:101`) with exit mode `v.barrierExitMode`. -/
+5. Executes `T.barrier_blocks` round 2 (`DD:101`) with exit mode `v.barrierExitMode`.
+
+Model-order note: step 1 (`zeroCtrl`) runs before `writePerRank` and barrier 1, whereas pinned
+`DD:22–103` and single-channel `NotifyRepairContract.k23Next` clear those four control regions
+after `writePrefix` and before barrier 2. Because the four control regions are rank-local and no
+other K23 step reads or writes them, this reorder is state-neutral and preserves every final cell
+and postcondition. -/
 def extK23Next {numRanks numTokens : Nat} (numChannels : Nat)
     (R : MoERouting numRanks numTokens) (v : NotifyVariant) (r : Fin numRanks) :
     ExtK23PC → Next ExtK23PC
@@ -8475,7 +8494,8 @@ private theorem k22MultiRank_preserves_extStart (P : DispatchParams)
 /-- UNSIGNED (`#2600` — HEADLINE UNBROKEN MULTI-CHANNEL END-TO-END S4 STATE CHAIN, closing `DL-97`
 Gaps 1 & 2a!).
 Executes ONE genuine unbroken S4 state chain with ZERO free intermediate states and ZERO
-undischarged multi-channel notify premises across arbitrary `numRanks`, `numChannels ≥ 1`,
+undischarged Lean multi-channel notify premises (`channel_prefix_matrix` / K23 `bx >= 1` remains
+unmodelled; see Residual Boundary 2) across arbitrary `numRanks`, `numChannels ≥ 1`,
 `hidden ≥ 1`, `k25Chunk ≥ 1`, `ringCap ≥ k25Chunk`, `k28Chunk ≥ 1`, `numRedWarps ≥ 1`,
 `k28Cap ≥ k28Chunk + (numRedWarps - 1)`, `T ≤ k27Sentinel`, and arbitrary vector expert `expertFn`:
 
