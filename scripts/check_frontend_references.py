@@ -60,6 +60,9 @@ PATCHED = [
     ('dispatch', 'DispatchPatched', 'dispatch', [RELEASE],
      '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
      ('cached_channel_head_idx, scope="sys", sem="release")', 'cached_channel_head_idx, scope="sys", sem="relaxed")')),
+    ('dispatch', 'CachedDispatchPatched', 'cached_dispatch', [RELEASE],
+     '702ab6eea39a1888f34bee2134641e4dbf3fe659a710820634c62361b7897cd4',
+     ('num_tokens_to_recv, sem="volatile", scope="sys")', 'num_tokens_to_recv, sem="volatile")')),
 ]
 
 
