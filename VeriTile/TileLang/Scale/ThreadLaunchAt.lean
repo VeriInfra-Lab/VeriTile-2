@@ -162,7 +162,8 @@ end Cursor
 and `T.clear` on a shared or global buffer build the thread's share of the pinned partition
 (`plan` states `(lo, n, v)` per buffer, DL-130); so does `T.copy` from global to global or from
 shared to shared memory (F10c, the plan entry of the destination, DL-134). Any other `T.copy` into
-shared or global memory and a fill of a fragment buffer are refused by name (DL-131), and so is `T.copy` into a fragment (DL-133). -/
+shared or global memory and a fill of a fragment buffer are refused by name (DL-131),
+and `T.copy` into a fragment (DL-133). -/
 noncomputable def threadLaunchAt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=

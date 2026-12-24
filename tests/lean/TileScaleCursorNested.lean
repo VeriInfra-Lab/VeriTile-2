@@ -194,11 +194,11 @@ private def yTx : Statement := .assign (.variable `y) (.ident `tx)
 #guard passes [.branch (.binary .eq (.binary .mod (.ident `bx) (.integer 2)) (.integer 0)) [sync] []]
 
 -- A named barrier (K25/K26 `DD:461` shape) under a thread branch is not a divergence
--- refusal: it reaches the resolver, which has no named-barrier arm.
+-- refusal: it reaches the resolver, which refuses it by name (DL-110).
 private def named : Statement := .invoke `T.sync_threads [.pos (.ident `r), .pos (.integer 64)]
 #guard passes [tid, .branch (.binary .lt (.ident `tx) (.ident `n)) [named] []]
 example : ((Cursor.start (frame [(`r, .integer 1)]) [named] []).cutAfter w layout
-    (frame [(`r, .integer 1)])).map (fun _ => ()) = .error "unsupported communication site" := by rfl'
+    (frame [(`r, .integer 1)])).map (fun _ => ()) = .error "named sync_threads has no signed reading" := by rfl'
 
 /-- A refused body starts no participant. -/
 example (env : Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)

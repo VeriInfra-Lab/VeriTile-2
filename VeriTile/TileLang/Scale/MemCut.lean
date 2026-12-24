@@ -81,10 +81,32 @@ def storeCell (v : Expr.Scalar) : Except String MemCell :=
 def literal (i : Int) : Value :=
   if 0 ≤ i then .integer i.toNat else .binary .sub (.neg (.integer (-i - 1).toNat)) (.integer 1)
 
+/-- #2804 F1c. The counting-view cell of a declared int32 signal word: the word's 32
+two's-complement bits as a natural, the form in which waits, guards and `atom_add` read a
+word (`Machine.count?` reads `.nat`). On `0 ≤ i < 2^31` it is the existing conversion
+`SignalRegion.Reading.int32.fromStorage` (`signalCell_fromStorage`). A negative word such as
+DeepEP's `-value - 1` is carried as `2^32 + i`, so `wait_ne(w, 0)` sees a nonzero word. -/
+def signalCell (v : Expr.Scalar) : Except String MemCell :=
+  match v with
+  | .integer i =>
+    if -2^31 ≤ i ∧ i < 2^31 then .ok (.of .nat (BitVec.ofInt 32 i).toNat) else .error "st value outside int32"
+  | _ => .error "expected an int32 st value"
+
+/-- An int32 load result. An `.int` cell is the value itself. A `.nat` cell is a word in its
+counting view (written by a signal store, a wait-side bump or `atom_add`), read back as the
+signed int32 of its 32 bits (#2804 F1c); on `n < 2^31` this is `Reading.int32.toStorage`. -/
 def loadValue (cell : MemCell) : Except String Value :=
-  match cell.readAs .int with
-  | some i => if -2^31 ≤ i ∧ i < 2^31 then .ok (literal i) else .error "ld result outside int32"
-  | none => .error "expected an int32 ld result"
+  match cell.readAs .int, cell.readAs .nat with
+  | some i, _ => if -2^31 ≤ i ∧ i < 2^31 then .ok (literal i) else .error "ld result outside int32"
+  | none, some n => if n < 2^32 then .ok (literal (BitVec.ofNat 32 n).toInt) else .error "ld result outside int32"
+  | none, none => .error "expected an int32 ld result"
+
+/-- #2804 F1c (F1 review). `na` is an L1 allocation hint with no ordering effect; only a
+literal boolean is accepted, as for `nc`. -/
+def naLiteral (na : Option Value) : Bool :=
+  match na with
+  | none | some (.boolean _) => Bool.true
+  | _ => Bool.false
 
 private def setValue (v : Value) : List Argument → List Argument
   | [] => []
