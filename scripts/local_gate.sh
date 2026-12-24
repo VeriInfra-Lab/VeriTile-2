@@ -229,6 +229,8 @@ python_suites+=("python3 -B bench/tilelang/examples/float_dtype_softmax/check_co
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/float_dtype_softmax -p test_*.py")
 python_suites+=("python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --self-test")
 python_suites+=("python3 -B -m unittest discover -s bench/tilelang/examples/fused_layernorm -p test_*.py")
+python_suites+=("python3 -B bench/tilelang/tutorials/T04_local/check_correspondence.py --self-test")
+python_suites+=("python3 -B -m unittest discover -s bench/tilelang/tutorials/T04_local -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/litmus/tilelang -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilelang-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/litmus-tilescale-001 -p test_*.py")
@@ -271,6 +273,12 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-k20-put-scatter-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001/runner.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001 -p test_*.py")
 python_suites+=("python3 -B bench/equiv/softmax_fusion/check_source.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
@@ -774,6 +782,7 @@ else
   commands+=("lake build TileLangAdamUpdateExample")
   commands+=("lake build TileLangFloatDTypeSoftmaxExample")
   commands+=("lake build TileLangFusedLayerNormExample")
+  commands+=("lake build TileLangT04Local")
   commands+=("lake build TileScaleGemmReduceScatterProof")
   commands+=("lake build TileScaleP2P")
   commands+=("lake build TileScaleK13RingReduceTMA")
@@ -873,6 +882,7 @@ else
            "python3 -B bench/tilelang/examples/adam_update/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/float_dtype_softmax/check_correspondence.py --typed"
            "python3 -B bench/tilelang/examples/fused_layernorm/check_correspondence.py --typed"
+           "python3 -B bench/tilelang/tutorials/T04_local/check_correspondence.py --typed"
            "python3 -B scripts/test_check_assumption_citers.py TrustReportProbes"
            "lake env lean tests/lean/dist/ScopeCheckTutorial01.lean"
            "lake env lean tests/lean/TileLangTransfer.lean"
