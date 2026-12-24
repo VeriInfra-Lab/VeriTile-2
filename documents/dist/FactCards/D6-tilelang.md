@@ -66,7 +66,7 @@ theorem rank_equiv (r : Fin 2) (gsrc : Assumption.d6_fixed_allgather_gathered) :
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
 
-- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
+- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — one TileScale multi-GPU row proved on an abstract model (the D6 port, hand-written model); none in TileLang).
 - **D6-named rows in `#1`:** `DL-04` (`D4–D6`), `DL-13` (`D2–D6`), `DL-14`, `DL-18` (`A20`), `DL-30` (`D1–D6`), `DL-32`, `DL-51` (`D1–D6`), `DL-71`.
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
 - **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-57` (ledger; card cites `TargetLedger.md`), `DL-58` (all findings (`D6` carries a model counterexample in `TargetLedger.md`)), `DL-76` (per-row refusal check in [`RefusalCoverage.md#L52`](https://github.com/VeriInfra-Lab/VeriTile-2/blob/e9b742563e778a60bbfc1fe6cd800d6155a0838d/documents/dist/RefusalCoverage.md#L52-L52)).
