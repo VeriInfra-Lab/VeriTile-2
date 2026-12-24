@@ -19,13 +19,15 @@ It then runs `Nested.threadLaunchAt` (F15) on the rewritten code, with the threa
 set to those of the Scoped rewrite.
 
 **Preservation** (`rewrittenLaunchAt_of_preserved`). Each rewrite is the identity on the bodies
-that lower without it: a body with no `T.alloc_var` is kept with the threads' allocations, and
+that pass `Nested.preserved`: a body with no `T.alloc_var` is kept with the threads' allocations, and
 each hoist keeps a body whose sites read no memory at the operand it binds (`hoistStores_id`,
 `hoistThresholds_id`, `hoistList_id`), at every depth (`Arm.apply_id`). Without the rewrite such a
 site is refused ("st value reads memory", "wait threshold reads memory", the unhoisted
-`put_warp` index), so these are the bodies that already lower. On them the launch is
-`Nested.threadLaunchAt` itself, so every start, segment and event is the same. Where a rewrite
-fires, no equivalence with the unrewritten body is claimed (DL-160).
+`put_warp` index), so these bodies already lower. They are strictly fewer than the bodies that
+lower without the rewrites: a body with a `T.alloc_var` that lowers without the Scoped rewrite
+(K22, patched K24) is refused here and stays on `Nested.threadLaunchAt`. On the bodies that pass
+`Nested.preserved` the launch is `Nested.threadLaunchAt` itself, so every start, segment and event
+is the same. Where a rewrite fires, no equivalence with the unrewritten body is claimed (DL-160).
  -/
 
 namespace VeriTile.TileLang.Scale
@@ -321,7 +323,7 @@ def preserved (body : List Statement) : Bool :=
   !(Params.statementsNames body).contains `T.alloc_var && Arm.deepL MemCut.storeLexical body &&
     Arm.deepL WaitCut.thresholdLexical body && PutVec.cellFreeL body
 
-/-- **Preservation.** Each rewrite is the identity on a body that lowers without it, and the
+/-- **Preservation.** Each rewrite is the identity on a body that passes `preserved`, and the
 launch is then `Nested.threadLaunchAt` on the body itself: every start, segment and next event is
 the same, for every `outer`. -/
 theorem rewrittenLaunchAt_of_preserved {plan : Ops.FillPlan} {env : Dist.Launch Unit}
