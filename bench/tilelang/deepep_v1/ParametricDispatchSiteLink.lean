@@ -40,6 +40,11 @@ This module sharpens that link for the extended multi-channel, multi-hidden, chu
        channel's fixed `baseOff ch s d` and round `rnd` (`src = chSlotXAddr ch s d (rnd % E.ringCap) h`,
        `dst = extRecvXAddr d (baseOff ch s d + rnd) h`) together with the run-level pairing lemma
        `RecvPutWarpHistoryPaired` and slot-uniqueness lemma `rPutWarpStX_binds_slot_uniquely`.
+       Three disclosed boundaries on this binding (also recorded in `DL-92`): (i) the pairing binds
+       addresses rather than the specific load event (e.g. a round-2 store can pair with an earlier
+       round-0 load at the same ring slot when `ringCap = 2`), (ii) a receiver load event
+       (`rPutWarpLdX`) fixes its destination row only modulo `E.ringCap`, and (iii) `baseOff` in
+       the run-level theorems is existential and is not identified with `rankOffset + chStartOffset`.
    - **`src_idx` metadata sites (`f = E.hidden`, NOT `T.put_warp`):**
      - `sStSrcIdx` (`DD:374`/`643`): default `T.st` lowered via
        `Mem.lower .deepEPIntranode9ba8a605 .st "gpu" "weak"` at `chSlotSrcIdxAddr ch s d slot`.
@@ -635,8 +640,12 @@ def RecvPutWarpPairLowered (E : ExtendedDispatchParams)
 /-- Run-level receiver `T.put_warp` pairing relation: for the per-channel base offset `baseOff`,
 every receiver `rPutWarpStX` store at history index `j` (`extRecvXAddr d row h`) satisfies
 `row = baseOff ch s d + rnd`, has an earlier history index `i < j` of the SAME receiver agent
-`extRecvGroup ch d s` executing the paired `rPutWarpLdX` load at
-`chSlotXAddr ch s d (rnd % E.ringCap) h`, and the two events satisfy `RecvPutWarpPairLowered`. -/
+`extRecvGroup ch d s` executing a `rPutWarpLdX` load at
+`chSlotXAddr ch s d (rnd % E.ringCap) h`, and the two events satisfy `RecvPutWarpPairLowered`.
+Note (`DL-92`): this pairing binds addresses rather than the specific load event (e.g. a round-2
+store can witness an earlier round-0 load at the same ring slot when `ringCap = 2`), a load event
+alone fixes its row only modulo `E.ringCap`, and `baseOff` in the run-level theorems is existential
+rather than identified with `rankOffset + chStartOffset`. -/
 def RecvPutWarpHistoryPaired (E : ExtendedDispatchParams)
     (baseOff : Fin E.numChannels → Fin E.numRanks → Fin E.numRanks → Nat)
     (hist : List Occurrence) : Prop :=
@@ -661,7 +670,10 @@ Every field class uses the exact primitive from `dispatch.py@9ba8a605`:
 - `x` (`h : Fin E.hidden`): `T.put_warp`. For the receiver (`rPutWarpLdX` / `rPutWarpStX`), BOTH
   `src = chSlotXAddr ch s d (rnd % E.ringCap) h` and `dst = extRecvXAddr d (baseOff + rnd) h` are
   bound through `baseOff` and `rnd` (`RecvPutWarpPairLowered`); fixing `baseOff` uniquely forces
-  `rnd` and `slot = rnd % E.ringCap` on `rPutWarpStX` (`rPutWarpStX_binds_slot_uniquely`). For the
+  `rnd` and `slot = rnd % E.ringCap` on `rPutWarpStX` (`rPutWarpStX_binds_slot_uniquely`).
+  As recorded in `DL-92`, `rPutWarpLdX` fixes its destination row only modulo `E.ringCap`,
+  `RecvPutWarpHistoryPaired` binds addresses rather than the specific load event, and `baseOff` is
+  existential (not identified with `rankOffset + chStartOffset`). For the
   sender (`sPutWarpX`), the event emits only the ring-slot store so `k` is fixed by the event
   address only modulo `E.ringCap` when `chRouteLen > ringCap` (the proof supplies the round `k`);
 - `src_idx`: sender default `T.st` (`Mem.lower ... .st "gpu" "weak"`), receiver `nc=True` `T.ld`
