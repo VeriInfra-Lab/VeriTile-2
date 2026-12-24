@@ -12,7 +12,7 @@ every differing word was +0.0 on the GPU and −0.0 in the model. The -001 model
 output matched bit for bit. This is a candidate defect of the judge's reference model, not a candidate finding about
 the kernels.
 
-**Change.** Only the reference model's `combined_w` changes. `runner.combine_weight` accumulates it the way K28 does:
+**Change.** In the reference model, only `combined_w` changes. `runner.combine_weight` accumulates it the way K28 does:
 start at +0.0, then add, in rank order, the weight for every rank that holds the token and +0.0 for every other rank.
 So an empty token gives +0.0 (`+0.0 + (+0.0) = +0.0`). The accumulation order is in `combine_kernel` of
 [cached_dispatch_combine.py](../../../../bench/dist/deepep_td/cached_dispatch_combine.py) (lines 291–302 at
@@ -30,7 +30,8 @@ for r in tl.static_range(NUM_RANKS):
 ```
 
 The kernels, their source pin, the inputs, the tests, the launch fields, the controls and the judge rule are those of
--001; `batch.json` differs only in `batch_id`, `supersedes` and the `entry` paths. A CPU test checks that the new
+-001; `batch.json` differs only in `batch_id`, `supersedes`, the `entry` paths and
+`requires.free_memory_per_gpu_gib: 2`, the figure the notes and the #2864 request already state. A CPU test checks that the new
 `combined_w` equals the old one as numbers, differs only in the sign of zero, and that the inputs reach that case.
 **Predictions are unchanged: every output of every test, bit for bit, including `combined_w`.**
 

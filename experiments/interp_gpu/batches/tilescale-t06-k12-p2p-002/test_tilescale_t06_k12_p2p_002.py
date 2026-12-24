@@ -24,6 +24,8 @@ ts_judge = run.load_entry('judge.py::judge', HERE)
 J = ts_judge.__globals__
 COMMIT = 'c' * 40
 REFUSED = 'k12_p2p/logical_nodes_wide'
+SWEEP = ['k12_p2p/sweep_m32_n256', 'k12_p2p/sweep_m32_n512', 'k12_p2p/sweep_m32_n768', 'k12_p2p/sweep_m48_n512']
+OTHER = 'tvm.error.InternalError: something else'
 PAIRED = 'k12_p2p/logical_nodes'
 NEGATIVE = 'k12_p2p/negative_offset_self'
 
@@ -58,11 +60,15 @@ def _store(tdir, key, tensor, outputs, distinct):
 
 
 def write_refusal(tdir, test, refusal):
-    """A `compile_error` record like `-001`'s wide case; `refusal` = 'refused', 'other_message' or 'one_rank'."""
-    message = test['expected_refusal'] if refusal != 'other_message' else 'tvm.error.InternalError: something else'
+    """A `compile_error` record like `-001`'s wide case, one traceback per rank.
+
+    `refusal`: 'refused' (the pinned message on every rank), 'other_message' (another message on every rank),
+    'mixed' (rank 1 prints another message) or 'one_rank' (rank 1 ends ok)."""
+    expected = test['expected_refusal']
+    messages = {'other_message': [OTHER, OTHER], 'mixed': [expected, OTHER]}.get(refusal, [expected, expected])
     ranks = ['compile_error'] * test['ranks'] if refusal != 'one_rank' else ['compile_error', 'ok']
     tdir.mkdir(parents=True, exist_ok=True)
-    (tdir / 'stderr.log').write_text(f'Traceback (most recent call last):\n{message}\n', encoding='utf-8')
+    (tdir / 'stderr.log').write_text(''.join(f'Traceback (most recent call last):\n{m}\n' for m in messages), encoding='utf-8')
     plat = platform_record(test)
     plat['nvshmem_transport'] = None
     _dump(tdir / 'meta.json', {
@@ -73,10 +79,27 @@ def write_refusal(tdir, test, refusal):
     })
 
 
-def write_bundle(root, batch, commit, *, override=None, a8_ok=True, refusal='refused'):
+def write_compiled(tdir, test):
+    """A compile-only sweep case that compiled: each rank wrote only its topology, with code 3."""
+    runs, distinct = [], {}
+    for _ in range(test['repeats']):
+        outputs = {}
+        for r in range(test['ranks']):
+            topo = tensorfile.Tensor('int32', (4,), struct.pack('<4i', r, test['ranks'], 1, H['COMPILE_ONLY_CODE']))
+            _store(tdir, f'rank{r}/topology', topo, outputs, distinct)
+        runs.append({'status': 'ok', 'exit_code': 0, 'rank_status': ['ok'] * test['ranks'], 'outputs': outputs})
+    _dump(tdir / 'meta.json', {
+        'status': 'ok', 'launcher': test['launcher'], 'ranks': test['ranks'], 'repeats': test['repeats'],
+        'inputs': {s['name']: {'expected_sha256': s['sha256'], 'sha256': s['sha256'], 'match': True} for s in test['inputs']},
+        'platform': platform_record(test), 'runs': runs, 'distinct': distinct,
+    })
+
+
+def write_bundle(root, batch, commit, *, override=None, a8_ok=True, refusal='refused', sweep='compiled'):
     """Write a bundle whose outputs are the references; `override(test_id, rank, rep, name, t)` may replace them.
 
-    The wide case is refused as predicted unless `refusal` is 'compiled' (it runs and matches the reference)."""
+    The wide case is refused as predicted unless `refusal` is 'compiled' (it runs and matches the reference).
+    Each sweep case compiles unless `sweep` (one mode, or a dict by test id) names a `write_refusal` mode."""
     root = Path(root)
     _dump(root / 'env.json', {
         'gpus': [{'name': 'NVIDIA H800', 'sm': 90, 'free_memory_gib': 60.0}] * 2,
@@ -88,8 +111,12 @@ def write_bundle(root, batch, commit, *, override=None, a8_ok=True, refusal='ref
     for test in batch['tests']:
         tdir = root / test['id']
         status[test['id']] = 'ok'
-        if test.get('expected_refusal') and refusal != 'compiled':
-            write_refusal(tdir, test, refusal)
+        mode = (sweep.get(test['id'], 'compiled') if isinstance(sweep, dict) else sweep) if test.get('prediction') == 'record' else refusal
+        if test.get('prediction') == 'record' and mode == 'compiled':
+            write_compiled(tdir, test)
+            continue
+        if test.get('expected_refusal') and mode != 'compiled':
+            write_refusal(tdir, test, mode)
             status[test['id']] = 'compile_error'
             continue
         negative = test['launch']['variant'] in J['NEGATIVE_VARIANTS']
@@ -175,8 +202,11 @@ class TestK12P2P002(unittest.TestCase):
         rep = self.judge_with()
         self.assertTrue(rep['passed'])
         self.assertEqual({k: v['status'] for k, v in rep['tests'].items()},
-                         {REFUSED: 'expected_refusal', PAIRED: 'pass', NEGATIVE: 'expected_mismatch'})
-        self.assertIn('PASS', J['format_markdown'](rep))
+                         {REFUSED: 'expected_refusal', PAIRED: 'pass', NEGATIVE: 'expected_mismatch',
+                          **dict.fromkeys(SWEEP, 'compiled')})
+        markdown = J['format_markdown'](rep)
+        self.assertIn('PASS', markdown)
+        self.assertEqual(markdown.count('`RECORD`'), len(SWEEP))
 
     def test_judge_fails_a_disagreeing_positive_case(self):
         # Fails if the positive branch always passes (#2822 review follow-up 2).
@@ -207,17 +237,45 @@ class TestK12P2P002(unittest.TestCase):
     def test_judge_fails_a8_violation(self):
         rep = self.judge_with(a8_ok=False)
         self.assertFalse(rep['passed'])
-        self.assertEqual({k: v['status'] for k, v in rep['tests'].items() if k != REFUSED}, {PAIRED: 'a8_violation', NEGATIVE: 'a8_violation'})
+        self.assertEqual({k: v['status'] for k, v in rep['tests'].items() if k in (PAIRED, NEGATIVE)}, {PAIRED: 'a8_violation', NEGATIVE: 'a8_violation'})
 
     def test_wide_case_is_an_expected_refusal_with_the_001_message(self):
         test = _test(REFUSED)
         self.assertEqual(test['expected_refusal'], "tvm.error.InternalError: Can't fetch the lanes of a scalable vector at a compile time.")
         self.assertEqual((test['launch']['M_per_rank'], test['launch']['N']), (32, 1024))
-        self.assertEqual([t['id'] for t in ts_request()['tests'] if t.get('expected_refusal')], [REFUSED])
+        self.assertEqual([t['id'] for t in ts_request()['tests'] if t.get('expected_refusal')], [REFUSED, *SWEEP])
+        self.assertNotIn('prediction', test)
+
+    def test_sweep_cases_are_compile_only_records(self):
+        cases = [_test(tid) for tid in SWEEP]
+        self.assertEqual([(t['launch']['M_per_rank'], t['launch']['N']) for t in cases], [(32, 256), (32, 512), (32, 768), (48, 512)])
+        self.assertEqual({t['launch']['M_per_rank'] * t['launch']['N'] for t in cases} & {16384, 24576}, {16384, 24576})
+        for t in cases:
+            self.assertEqual((t['prediction'], t['launch']['compile_only'], t['repeats']), ('record', True, 1))
+            self.assertEqual([o['name'] for o in t['outputs']], ['topology'])
+            H['check_launch'](0, 2, t['launch'])
+        with self.assertRaises(ValueError):
+            H['check_launch'](0, 2, {**_test(NEGATIVE)['launch'], 'compile_only': True})
+
+    def test_sweep_refusals_are_recorded_and_keep_the_batch_passing(self):
+        rep = self.judge_with(sweep='refused')
+        self.assertTrue(rep['passed'])
+        self.assertEqual({tid: rep['tests'][tid]['status'] for tid in SWEEP}, dict.fromkeys(SWEEP, 'expected_refusal'))
+        rep = self.judge_with(sweep={SWEEP[0]: 'compiled', SWEEP[2]: 'refused'})
+        self.assertTrue(rep['passed'])
+
+    def test_judge_fails_a_sweep_case_refused_with_another_message(self):
+        for mode in ('other_message', 'mixed', 'one_rank'):
+            with self.subTest(mode=mode):
+                rep = self.judge_with(sweep={SWEEP[1]: mode})
+                self.assertFalse(rep['passed'])
+                self.assertEqual([k for k, v in rep['tests'].items() if not v['passed']], [SWEEP[1]])
+                self.assertEqual(rep['tests'][SWEEP[1]]['status'], 'other_compile_error')
 
     def test_judge_fails_a_wide_case_that_compiles_or_is_refused_otherwise(self):
         # Fails if the refusal branch always passes.
         for refusal, status in (('compiled', 'unexpected_compile'), ('other_message', 'other_compile_error'),
+                                ('mixed', 'other_compile_error'),
                                 ('one_rank', 'other_compile_error')):
             with self.subTest(refusal=refusal):
                 rep = self.judge_with(refusal=refusal)

@@ -14,7 +14,11 @@ there is no `--triton-bundle` comparison for this batch.
 
 A test with `expected_refusal` (the wide case, superseding `-001`) passes only as
 `expected_refusal`: status `compile_error` on its single attempt, every rank `compile_error`,
-no outputs, and the exact message on `stderr.log`. If it compiles it is `unexpected_compile`.
+no outputs, and the exact message as a line of `stderr.log` at least once per rank. A refusal
+with fewer such lines is `other_compile_error`; a wide case that compiles is `unexpected_compile`.
+A compile-only sweep case (`prediction: record`) is recorded as `compiled` (every rank wrote its
+topology with code 3) or `expected_refusal`; both keep the batch passing and neither is a verdict.
+Any other outcome of a sweep case fails the batch, because the record would be unusable.
 """
 import argparse
 from array import array
@@ -216,12 +220,36 @@ def classify_test(batch, test, test_dir, status):
     return {**row, 'status': 'pass', 'passed': True}
 
 
+def classify_compiled(test, test_dir, meta):
+    """A compile-only sweep case that compiled: every attempt ok, each rank wrote only its topology."""
+    runs = meta.get('runs')
+    spec = test['outputs'][0]
+    keys = {f'rank{r}/topology' for r in range(test['ranks'])}
+    require(isinstance(runs, list) and len(runs) == test['repeats'], f"{test['id']}: wrong repeat count")
+    counts = {k: Counter() for k in keys}
+    for i, record in enumerate(runs):
+        require(isinstance(record, dict) and record.get('status') == 'ok' and record.get('exit_code') == 0
+                and record.get('rank_status') == ['ok'] * test['ranks']
+                and isinstance(record.get('outputs'), dict) and set(record['outputs']) == keys,
+                f"{test['id']}: incomplete repeat {i}")
+        for r in range(test['ranks']):
+            key = f'rank{r}/topology'
+            digest = record['outputs'][key]
+            counts[key][digest] += 1
+            topo = struct.unpack('<4i', _load_tensor(test_dir, key, digest, spec['dtype'], spec['shape']).data)
+            require(topo[0] == r and topo[1] == test['ranks'] and topo[3] == harness_request.__globals__['COMPILE_ONLY_CODE'],
+                    f"{test['id']}: unexpected topology on rank {r}: {topo}")
+    require(meta.get('distinct') == {k: dict(v) for k, v in counts.items()}, f"{test['id']}: distinct counts disagree with runs")
+    return {'status': 'compiled', 'passed': True, 'record': True}
+
+
 def classify_refusal(test, test_dir, meta, status):
-    """The wide case: predicted to be refused by the pinned compiler with `expected_refusal`."""
+    """The wide case and the sweep: refused by the pinned compiler with `expected_refusal`, or recorded."""
+    record = test.get('prediction') == 'record'
     if status == 'ok':
-        return {'status': 'unexpected_compile', 'passed': False}
+        return classify_compiled(test, test_dir, meta) if record else {'status': 'unexpected_compile', 'passed': False}
     if status != 'compile_error':
-        return {'status': status, 'passed': False}
+        return {'status': status, 'passed': False, 'record': record}
     runs = meta.get('runs')
     require(isinstance(runs, list) and len(runs) == 1 and runs[0].get('status') == 'compile_error'
             and runs[0].get('exit_code') not in (None, 0) and not runs[0].get('outputs')
@@ -231,9 +259,10 @@ def classify_refusal(test, test_dir, meta, status):
         stderr = (test_dir / 'stderr.log').read_text(encoding='utf-8', errors='replace')
     except OSError as err:
         raise BundleError(f"{test['id']}: missing stderr.log: {err}") from err
-    message = test['expected_refusal'] in stderr.splitlines()
-    row = {'rank_status': ranks, 'message_found': message}
-    if ranks == ['compile_error'] * test['ranks'] and message:
+    # stderr.log interleaves the ranks, so the message must appear at least once per rank.
+    found = stderr.splitlines().count(test['expected_refusal'])
+    row = {'rank_status': ranks, 'message_lines': found, 'record': record}
+    if ranks == ['compile_error'] * test['ranks'] and found >= test['ranks']:
         return {**row, 'status': 'expected_refusal', 'passed': True}
     return {**row, 'status': 'other_compile_error', 'passed': False}
 
@@ -258,7 +287,8 @@ def format_markdown(report):
              f"- **Overall verdict:** `{'PASS' if report['passed'] else 'FAIL'}`",
              f"- **Request commit:** `{report['request_commit']}`", '',
              '| Test ID | Status | Verdict |', '| --- | --- | --- |']
-    lines += [f"| `{tid}` | `{row['status']}` | `{'PASS' if row['passed'] else 'FAIL'}` |" for tid, row in report['tests'].items()]
+    lines += [f"| `{tid}` | `{row['status']}` | `{('RECORD' if row.get('record') else 'PASS') if row['passed'] else 'FAIL'}` |"
+              for tid, row in report['tests'].items()]
     lines += [f"| `{pid}` | `{p['status']}` | `{'PASS' if p['passed'] else 'FAIL'}` |"
               for pid, p in report.get('cross_frontend_pairs', {}).items()]
     return '\n'.join(lines + [''])

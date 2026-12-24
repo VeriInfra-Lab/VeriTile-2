@@ -15,6 +15,9 @@ ranks are two logical nodes; TileScale `71e71457` has no inter-node transport.
    refusal: TileScale `71e71457` refused this shape in `-001` (`EXPECTED_REFUSAL`).
 3. `k12_p2p/negative_offset_self`: control. The unmodified kernel runs with `OFFSET = 1`,
    so with two nodes every rank puts into its own output on 5/5 repeats.
+4. `k12_p2p/sweep_m<M>_n<N>` (`SWEEP`): compile only, one attempt, prediction `record`. Each rank
+   compiles the kernel and writes only `topology`; the judge records `compiled` or
+   `expected_refusal` to locate the threshold (#2865, option (b)); neither is a verdict.
 
 Each rank fills its symmetric output with 992.0, synchronizes, launches once and
 synchronizes again; the peer slice must hold the peer's input and the own slice stays 992.0.
@@ -45,6 +48,10 @@ SENTINEL_BF16 = '0x7fcd'
 OUTPUT_INIT_BF16 = 992.0  # exact BF16 0x4478, outside the int8 input range
 ALLOCATOR_BYTES = 2**22
 VARIANT_CODES = {'control': 1, 'offset_self': 2}
+COMPILE_ONLY_CODE = 3  # topology[3] of a compile-only sweep case
+# Compile-only sweep (M_PER_RANK, N): N in {256, 512, 768} at M = 32, and M*N = 24576 at N = 512. M*N = 16384 at
+# N = 512 is (32, 512), already in the first set.
+SWEEP = ((32, 256), (32, 512), (32, 768), (48, 512))
 # The exact lowering error of `tilescale-t06-k12-p2p-001` at M_PER_RANK=32, N=1024 (#2865, verdict 8034127511).
 EXPECTED_REFUSAL = "tvm.error.InternalError: Can't fetch the lanes of a scalable vector at a compile time."
 
@@ -76,7 +83,7 @@ def request():
     mod_sha = sha256((HERE / 'modules.json').read_bytes()).hexdigest()
     entry = f'{HERE.relative_to(ROOT).as_posix()}/harness.py::run'
 
-    def make_case(test_id, variant, m_per_rank, n, offset, seed, refusal=None):
+    def make_case(test_id, variant, m_per_rank, n, offset, seed, refusal=None, record=False):
         case = {
             'id': test_id,
             'frontend': 'tilescale',
@@ -110,6 +117,11 @@ def request():
         }
         if refusal:
             case['expected_refusal'] = refusal
+        if record:
+            case['prediction'] = 'record'
+            case['launch']['compile_only'] = True
+            case['outputs'] = [o for o in case['outputs'] if o['name'] == 'topology']
+            case['repeats'] = 1
         return case
 
     return {
@@ -127,12 +139,15 @@ def request():
             'Rule 10.6 note: Triton-distributed K12 is a stage inside the T06 pipeline (tutorials-repaired-001 records only the final reduce-scatter output), so there is no standalone Triton-distributed K12 output to compare; the judge uses the pure-Python reference reference_inter_node_p2p of the source.',
             'Control k12_p2p/negative_offset_self runs the UNMODIFIED kernel with launch parameter OFFSET=1 (a launch-parameter change): with two nodes, remote_node_id equals node_id, each rank puts into its own output and the peer slice keeps 992.0; predicted deterministic expected_mismatch on 5/5 repeats.',
             'Supersedes tilescale-t06-k12-p2p-001 (#2865): there logical_nodes_wide (M_PER_RANK=32, N=1024) failed to lower on both ranks with the TileScale 71e71457 error in its expected_refusal field. The case is kept unchanged and is now predicted to be refused at compile time.',
-            'Pre-run predictions: logical_nodes -> pass bit for bit (5/5); logical_nodes_wide -> compile_error on its first attempt with the expected_refusal message on stderr; negative_offset_self -> expected_mismatch (5/5; flaky rejected).',
+            'Pre-run predictions: logical_nodes -> pass bit for bit (5/5); logical_nodes_wide -> compile_error on its first attempt with the expected_refusal message on stderr once per rank; negative_offset_self -> expected_mismatch (5/5; flaky rejected).',
+            'Compile-only sweep (#2865, coordinator option (b)): k12_p2p/sweep_m<M>_n<N> at (M_PER_RANK, N) = (32, 256), (32, 512), (32, 768), (48, 512), one attempt each. Each rank compiles the kernel and writes only its topology output; the kernel is not launched. Prediction record: the judge reports compiled or expected_refusal, neither fails the batch, and neither is a verdict; the cases only locate the threshold.',
         ],
         'tests': [
             make_case('k12_p2p/logical_nodes', 'control', 128, 64, 0, 6121),
             make_case('k12_p2p/logical_nodes_wide', 'control', 32, 1024, 0, 6122, refusal=EXPECTED_REFUSAL),
             make_case('k12_p2p/negative_offset_self', 'offset_self', 128, 64, 1, 6121),
+            *(make_case(f'k12_p2p/sweep_m{m}_n{n}', 'control', m, n, 0, 6123 + i, refusal=EXPECTED_REFUSAL, record=True)
+              for i, (m, n) in enumerate(SWEEP)),
         ],
     }
 
@@ -214,6 +229,8 @@ def check_launch(rank, ranks, launch):
         raise ValueError('only the control variant may run the predicted offset')
     if launch.get('output_init') != OUTPUT_INIT_BF16:
         raise ValueError('output_init is fixed')
+    if launch.get('compile_only', False) not in (False, True) or (launch.get('compile_only') and launch['variant'] != 'control'):
+        raise ValueError('compile_only is a flag of control-variant sweep cases')
 
 
 def run(rank, ranks, inputs, outputs, launch):
@@ -240,6 +257,15 @@ def run(rank, ranks, inputs, outputs, launch):
                 LOCAL_WORLD_SIZE=launch['local_world_size'], NNODES=nnodes, M_PER_RANK=m, N=n,
                 OFFSET=launch['offset'], THREADS=launch['threads'], dtype='bfloat16',
             )
+            fullmesh = 1 if topology.has_fullmesh_nvlink() else 0
+            if launch.get('compile_only'):
+                # Sweep case: the compile is the observation; the kernel is not launched.
+                outputs['topology'].copy_(torch.tensor(
+                    [rank, ranks, fullmesh, COMPILE_ONLY_CODE], dtype=torch.int32, device=outputs['topology'].device,
+                ))
+                torch.cuda.synchronize()
+                dist.barrier(group)
+                return
             symm_input = tilelang_mod.tensor((nnodes * m, n), torch.bfloat16, allocator=allocator)
             symm_output = tilelang_mod.tensor((nnodes * m, n), torch.bfloat16, allocator=allocator)
             symm_input.copy_(inputs['x'][rank].to(torch.bfloat16))
@@ -250,7 +276,6 @@ def run(rank, ranks, inputs, outputs, launch):
             torch.cuda.synchronize()
             dist.barrier(group)
             outputs['output'].copy_(symm_output)
-            fullmesh = 1 if topology.has_fullmesh_nvlink() else 0
             outputs['topology'].copy_(torch.tensor(
                 [rank, ranks, fullmesh, VARIANT_CODES[launch['variant']]], dtype=torch.int32,
                 device=outputs['topology'].device,

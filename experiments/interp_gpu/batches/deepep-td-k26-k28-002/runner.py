@@ -92,7 +92,7 @@ def test(case_id, t, h, k, c, cap, chunk, control):
 def build_batch():
     return dict(
         protocol=1, batch_id=BATCH_ID, mode="dist", supersedes="deepep-td-k26-k28-001",
-        requires=dict(sm=90, gpus=RANKS, nodes=1, env="triton-dist"), timeout_s=3600,
+        requires=dict(sm=90, gpus=RANKS, nodes=1, env="triton-dist", free_memory_per_gpu_gib=2), timeout_s=3600,
         notes=[
             "Owner list 79 item 3c, #2597: project-written (\u9879\u76ee\u81ea\u5199) Triton-distributed kernels for "
             "DeepEP K26 (cached dispatch), K27 (cached notify combine) and K28 (combine). Not upstream "
