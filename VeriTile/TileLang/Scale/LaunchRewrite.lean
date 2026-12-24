@@ -25,7 +25,7 @@ each hoist keeps a body whose sites read no memory at the operand it binds (`hoi
 site is refused ("st value reads memory", "wait threshold reads memory", the unhoisted
 `put_warp` index), so these bodies already lower. They are strictly fewer than the bodies that
 lower without the rewrites: a body with a `T.alloc_var` that lowers without the Scoped rewrite
-(K22, patched K24) is refused here and stays on `Nested.threadLaunchAt`. On the bodies that pass
+(K22, patched K24) fails `Nested.preserved` and stays on `Nested.threadLaunchAt`. On the bodies that pass
 `Nested.preserved` the launch is `Nested.threadLaunchAt` itself, so every start, segment and event
 is the same. Where a rewrite fires, no equivalence with the unrewritten body is claimed (DL-160).
  -/
@@ -267,7 +267,7 @@ whole-program allocation pass is not run, so a body with nested non-scalar alloc
 def launchBody (outer : List Name) (body : List Statement) :
     Except String (Option (List Allocation) × List Statement) :=
   if (Params.statementsNames body).contains `T.alloc_var then do
-    let b ← lower .tileScale outer [] Bool.false body
+    let b ← lower .tileScale outer [] Bool.false [] body
     return (some b.allocs, hoists b.code)
   else return (none, hoists body)
 
