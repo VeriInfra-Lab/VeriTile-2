@@ -59,6 +59,20 @@ private def while_ (body : List Statement) : Statement := .whileLoop cond (body 
 #guard result [while_ [.assign (.variable `a) (.call `T.alloc_local [.pos (.list [.integer 1]),
     .pos (.string "int32")])]] == "only scalar allocations inside serial loops"
 
+-- #2804 F17 (DL-161) around a `while`: the pin's `visit_while` (TVM `23bce012` `parser.py:233`)
+-- pops the body's frame, so a scalar declared again in a sibling scope is a new binding.
+private def cond0 : Value := .binary .lt (.ident `tx) (.integer 2)
+#guard (lowered [.branch cond0 [decl, store] [], while_ [decl, store, use]]).toOption.map (·.allocs) ==
+  some [scalar `x, scalar `x]
+#guard (lowered [while_ [decl, store], while_ [decl, store, use]]).toOption.map (·.allocs) ==
+  some [scalar `x, scalar `x]
+#guard (lowered [while_ [decl, store, use], decl, store, use]).toOption.map (·.allocs) ==
+  some [scalar `x, scalar `x]
+-- Each declaration starts unstored, and a use after the `while` that declares it stays refused.
+#guard result [while_ [decl, store], while_ [decl, use]] == s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [while_ [decl, store], decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [while_ [decl, store], while_ [store]] == "allocation shadows or escapes its scope"
+
 /- Refusal: a loop with no count bound. The lowering checks scopes only; the executor's
 counter rule (`Exec.counterShape`, run first by `Exec.runCounter`) refuses a `while` without a
 counter and its final unit increment, so such a loop never runs. -/

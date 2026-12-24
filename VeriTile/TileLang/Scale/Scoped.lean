@@ -81,12 +81,13 @@ private def scalarDecl (mode : Mode) : Statement → Option Name
 mutual
 /-- #2804 F17 (K22 `expert_idx` DL:98/DL:132, `sum` DL:104/DL:148). The names a statement
 mentions, less a scalar's mentions in the arm or loop body that declares it, from its
-declaration on. The pin (TVM `23bce012`) parses each `if` arm and each `for` body under its
-own variable frame and pops it on exit (`parser.py:215`, `:521–531`), so such a name is
-unbound outside that body and a later declaration of it is a new binding. -/
+declaration on. The pin (TVM `23bce012`) parses each `if` arm, each `for` body and each
+`while` under its own variable frame and pops it on exit (`parser.py:215`, `:233`, `:521–531`),
+so such a name is unbound outside that body and a later declaration of it is a new binding. -/
 private def openRefs (mode : Mode) : Statement → List Name
   | .branch c a b => Macro.stmtRefs (.branch c [] []) ++ openRefsList mode a ++ openRefsList mode b
   | .loop bs it args body => Macro.stmtRefs (.loop bs it args []) ++ openRefsList mode body
+  | .whileLoop c body => Macro.stmtRefs (.whileLoop c []) ++ openRefsList mode body
   | s => Macro.stmtRefs s
 private def openRefsList (mode : Mode) : List Statement → List Name
   | [] => []
@@ -164,7 +165,7 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     | .whileLoop cond body =>
       if !Alloc.mentionsAllocation [.branch cond [] []] then
         let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
-        let boundary := Params.valueRefs cond ++ outer ++ Macro.stmtsRefs ss
+        let boundary := Params.valueRefs cond ++ outer ++ openRefsList mode ss
         let inner ← lower mode boundary σ Bool.true base body
         let tail ← lower mode next σ nested base ss
         return ⟨inner.allocs ++ tail.allocs, .whileLoop cond' inner.code :: tail.code⟩
