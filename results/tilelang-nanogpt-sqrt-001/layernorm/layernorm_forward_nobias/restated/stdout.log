@@ -1,0 +1,2 @@
+2026-12-25 01:23:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `layernorm_forward_nobias` with `out_idx=[-1]`
+2026-12-25 01:23:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `layernorm_forward_nobias`

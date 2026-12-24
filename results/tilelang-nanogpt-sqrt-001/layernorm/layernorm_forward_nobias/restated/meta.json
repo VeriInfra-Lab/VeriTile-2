@@ -1,0 +1,36 @@
+{
+  "compile_options": {
+    "tl.enable_fast_math": false
+  },
+  "inputs": {
+    "w": {
+      "expected_sha256": "95b2a7f63802b36d63a7ae6a4a564e953fdebc56910a2cf4ca5c227e7d944883",
+      "match": true,
+      "sha256": "95b2a7f63802b36d63a7ae6a4a564e953fdebc56910a2cf4ca5c227e7d944883"
+    },
+    "x": {
+      "expected_sha256": "c8da5ebbe0d7428b274c320ea7bea60fb915e98a75d52a16f4a5c20f40425224",
+      "match": true,
+      "sha256": "c8da5ebbe0d7428b274c320ea7bea60fb915e98a75d52a16f4a5c20f40425224"
+    }
+  },
+  "outputs": {
+    "out/mean.tensor": "eef1b6d26555ae1bd7957ee9c9404d6bc8bed12da4d109a533cb518ad426c792",
+    "out/rstd.tensor": "cb68077667503bfdb0451e8fd238ebcfb12383714518fe9997aa9e6e44386e06",
+    "out/y.tensor": "b436858910d8694dfd9b8b9d946bceda97a84041ce34a664c67e6db193a7517a",
+    "ref/mean.tensor": "eef1b6d26555ae1bd7957ee9c9404d6bc8bed12da4d109a533cb518ad426c792",
+    "ref/rstd.tensor": "fcb0ba3ee0f00e846718f18f1f0c6afa7b5f65dfe2d939c35c1b839fd34c80ba",
+    "ref/y.tensor": "a822cbed9e146e9e330468c5526e2be95f4f6425f24a279a88420d2ca8f94c4b"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 4.323
+}

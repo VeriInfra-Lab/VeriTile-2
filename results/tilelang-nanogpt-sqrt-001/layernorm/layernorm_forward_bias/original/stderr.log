@@ -1,0 +1,35 @@
+Traceback (most recent call last):
+  File "<repo>/experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py", line 181, in run
+    compiled = jit.compile(*tensors, *sizes)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 471, in compile
+    prim_func = self.get_tir(*args, **kwargs)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/jit/__init__.py", line 392, in get_tir
+    tir = self.func(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1720, in __call__
+    return self.get_tir(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1713, in get_tir
+    return self.p1_cache[bound.p1_key].get_tir(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data0/<user>/workspace/.local/veritile/gpu-node/envs/tilelang/lib/python3.11/site-packages/tilelang/language/eager/builder.py", line 1372, in get_tir
+    self.ir_gen.gen(builder)(**tensor_args, **kwargs)
+  File "<repo>/bench/nanogpt/layernorm/tilelang/kernels.py", line 46, in layernorm_forward_bias
+    rstd = 1.0 / ((var + 1.0e-5) ** 0.5)
+                  ~~~~~~~~~~~~~~~^~~~~~
+TypeError: unsupported operand type(s) for ** or pow(): 'Add' and 'float'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<repo>/scripts/gpurun/run.py", line 273, in child_main
+    body(work)
+  File "<repo>/scripts/gpurun/run.py", line 268, in child
+    call_entry(test, root, entry, inputs, work / kind)
+  File "<repo>/scripts/gpurun/run.py", line 243, in call_entry
+    function(*leading, {name: to_torch(t) for name, t in inputs.items()}, outputs, test.get('launch', {}))
+  File "<repo>/experiments/interp_gpu/batches/tilelang-nanogpt-sqrt-001/runner.py", line 184, in run
+    raise SqrtBatchCompileRejected(f"{TAG}: {kernel}: {pow_rejection(error)}") from error
+gpurun_entry_runner.SqrtBatchCompileRejected: SqrtBatchCompileRejected: layernorm_forward_bias: TypeError: unsupported operand type(s) for ** or pow(): 'Add' and 'float'

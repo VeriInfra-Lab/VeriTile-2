@@ -1,0 +1,24 @@
+{
+  "batch_id": "tilelang-nanogpt-sqrt-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T17:23:15Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "779b292a08ac72f004cf6f7a0e10a17ff51dd02f",
+  "started": "2026-12-24T17:22:29Z",
+  "tests": {
+    "adamw/adamw_coupled_l2_step/original": "compile_error",
+    "adamw/adamw_coupled_l2_step/restated": "ok",
+    "adamw/adamw_step/original": "compile_error",
+    "adamw/adamw_step/restated": "ok",
+    "gelu/gelu_backward/original": "compile_error",
+    "gelu/gelu_backward/restated": "ok",
+    "grad_clip/coefficient/original": "compile_error",
+    "grad_clip/coefficient/restated": "ok",
+    "layernorm/layernorm_forward_bias/original": "compile_error",
+    "layernorm/layernorm_forward_bias/restated": "ok",
+    "layernorm/layernorm_forward_nobias/original": "compile_error",
+    "layernorm/layernorm_forward_nobias/restated": "ok"
+  }
+}
