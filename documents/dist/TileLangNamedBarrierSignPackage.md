@@ -2,7 +2,7 @@
 
 **Status: SIGN PACKAGE PREPARED — UNSIGNED (ZERO TRACKED `Frozen*.tsv` / `PrimitiveSources.md` / `Assumptions.lean` EDITS APPLIED).**
 
-Base commit: `fork/main` `4f887a0fd`. This package implements owner choice **(b)** on `#1557` (Owner List 80 item 2): connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises, add an additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), compute candidate frozen rows read-only, and verify witnesses without modifying any signed or frozen file.
+Base commit: `fork/main` `779b292a0` (merged cleanly from `4f887a0fd`). This package implements owner choice **(b)** on `#1557` (Owner List 80 item 2): connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises, add an additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), compute candidate frozen rows read-only, and verify witnesses without modifying any signed or frozen file.
 
 ## 要你看的地方 / What to look at
 
@@ -792,16 +792,16 @@ NEW_DEFS_COUNT=541
 ### 8.3 `python3 -B scripts/check_frozen_base.py --main fork/main` (exit 0)
 
 ```text
-[ok] frozen tables keep every row of the merge base 4f887a0fd6ef with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
+[ok] frozen tables keep every row of the merge base 779b292a0 with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
 ```
 
-### 8.4 `python3 -B scripts/check_frozen_impact.py --base fork/main` (exit 1 on uncommitted working tree; 0 frozen-closure overlap)
+### 8.4 `python3 -B scripts/check_frozen_impact.py --base fork/main` (`[RUN]`, 0 frozen-closure overlap)
 
 ```text
-[RUN] base is not the pinned main ancestor of a distinct lane head
+[RUN] protected or unknown change: lakefile.toml
 ```
 
-(Exit 1 is expected because the worktree has no commit ahead of `fork/main` `4f887a0fd` yet. Independently, the transitive import closure of all 137 frozen modules in `FrozenStatements.tsv` — 975 modules — contains **none** of `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.Scale.NamedSyncCut`, `tests.lean.dist.TileLangNamedBarrierWitness`, or `tests.lean.TileLangScaleNamedSyncCut`.)
+(`check_frozen_impact.py` returns `[RUN]` whenever `lakefile.toml` changes to register a new test module. Independently, the transitive import closure of all 137 frozen modules in `FrozenStatements.tsv` — 975 modules — contains **none** of `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.Scale.NamedSyncCut`, `tests.lean.dist.TileLangNamedBarrierWitness`, or `tests.lean.TileLangScaleNamedSyncCut`.)
 
 ### 8.5 `python3 -B scripts/check_registry_affected_kernels.py` (exit 0)
 
