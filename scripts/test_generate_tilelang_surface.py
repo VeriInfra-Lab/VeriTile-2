@@ -48,11 +48,11 @@ class TileLangSurfaceTests(unittest.TestCase):
             rows = list(csv.reader(f, delimiter="\t"))[1:]
         admission = json.loads(surface.ADMISSIONS.read_text())
         descriptions = surface.census_descriptions()
-        descriptions["sqrt"] = "1", "invented prose entry"
+        descriptions["tanh"] = "1", "invented prose entry"
         del descriptions["gemm"]
         with mock.patch.object(surface, "census_descriptions", return_value=descriptions):
             matrix = surface.render(rows, admission)[surface.MATRIX].splitlines()
-        self.assertIn(" | unadmitted | ", next(l for l in matrix if "[`T.sqrt`]" in l))
+        self.assertIn(" | unadmitted | ", next(l for l in matrix if "[`T.tanh`]" in l))
         self.assertIn(" | partial | ", next(l for l in matrix if "[`T.gemm`]" in l))
 
 

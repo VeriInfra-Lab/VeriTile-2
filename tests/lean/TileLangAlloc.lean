@@ -179,7 +179,7 @@ example : (⟨.tileLang, [], none, .factory ⟨`outer, [], []⟩ [⟨`work, [], 
     ⟨`inner, [], [launch [.invoke `work []]]⟩ `inner⟩ : Program).accepted = true := by decide +kernel
 example : (⟨.tileLang, [], some [], .direct ⟨`outer, [],
     [empty, alloc `T.alloc_var [.pos one], launch [use], .ret (.ident `Z)]⟩⟩ : Program).accepted = false := by decide +kernel
-example : (direct [alloc `T.alloc_var [.pos (.call `T.sqrt [.pos one])]]).accepted = false := by decide +kernel
+example : (direct [alloc `T.alloc_var [.pos (.call `T.tanh [.pos one])]]).accepted = false := by decide +kernel
 example : (direct [alloc `T.alloc_var [.pos (.call `T.exp2 [.pos one])]]).accepted = true := by decide +kernel
 example : (direct [.assign (.variable `if) (.call `T.alloc_var [.pos one])]).accepted = false := by decide +kernel
 
