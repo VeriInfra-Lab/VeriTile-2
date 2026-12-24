@@ -1232,6 +1232,102 @@ theorem genK24P_frame (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
   · exact .inr ⟨r, tx, hr, htx, how, (segment_access hacc).elim (hr1 p) (hw1 p)⟩
   · exact .inl (he _ _ _ hacc)
 
+/-! ## Piece 3, first half: the only writer of a word -/
+
+/-- **Piece 3, the writer of a word.** In every run of the generated launch, every write to
+`barrier_signal[t]` of rank `r` is the `DD:208` word release of thread `r` of rank `t`, issued by
+that thread as its own actor, and `r < N`, `t < N`. Segments never touch a word
+(`ownCell_not_word`); of the generated events only the word release writes. -/
+theorem genK24P_word_writer (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {z : Occurrence} (hz : z ∈ f.history) {r t : Nat} {kind : AccessKind} {m : VeriTile.Dist.Mode}
+    (hacc : z.access ⟨.global r, ⟨"barrier_signal"⟩, t⟩ kind m) (hw : kind.writes = Bool.true) :
+    t < N ∧ r < N ∧ ∃ x, z = .issued (genAgent t r) x ∧ x.actor = genAgent t r ∧
+      x.event = BlocksCut.wordRelease (barrierView N t).base 1 t r := by
+  obtain ⟨r1, t1, -, -, -, -, c⟩ := genK24P_occ v env hN hσ hcount run hz
+  rcases c with ⟨rd, wr, rfl, hr1, hw1⟩ | ⟨hs, -⟩
+  · exact absurd ((segment_access hacc).elim (hr1 _) (hw1 _)) ownCell_not_word
+  cases z with
+  | segment a rd wr => exact absurd rfl (hs a rd wr)
+  | delivered a tr i =>
+    exact absurd hz ((genK24P_run_no_delivery v env hN hσ hcount run).2 a tr i)
+  | issued a x =>
+    obtain ⟨h, t', k, hpc, hx⟩ := (run_reach run).2 _ hz
+    obtain ⟨pc, hst⟩ := pcReach_started hpc
+    obtain ⟨r', tx', hr', htx', rfl⟩ := genK24P_start_some hst
+    have hm : (kind, (⟨.global r, ⟨"barrier_signal"⟩, t⟩ : Addr), m) ∈ x.event.accesses := hacc
+    cases genK24P_stage v env hr' hN htx' hσ hcount hpc with
+    | arr _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      simp [eArr, Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+    | wait1 _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      simp [eWait1, Event.accesses, BlocksCut.counter] at hm
+    | rel _ =>
+      simp only [List.mem_cons, tRel, List.mem_map] at hx
+      rcases hx with rfl | ⟨d, hd, rfl⟩
+      · simp [eRel, Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+      · have hd' : d = tx' ∧ tx' < N := by
+          by_cases hlt : tx' < N <;> simp [hlt] at hd; exact ⟨hd, hd ▸ hlt⟩
+        obtain ⟨rfl, hlt⟩ := hd'
+        simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+          Prod.mk.injEq, genK24P_word_addr] at hm
+        obtain ⟨-, he, -⟩ := hm
+        cases he
+        exact ⟨hr', hlt, _, rfl, rfl, rfl⟩
+    | wait2 _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      simp [eWait2, Event.accesses, BlocksCut.counter] at hm
+    | ld _ _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      simp only [eLd, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+      obtain ⟨rfl, -, -⟩ := hm
+      cases hw
+    | sync0 _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      unfold eSync SyncCut.half at hm
+      split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+    | sync1 _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      unfold eSync SyncCut.half at hm
+      split at hm <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
+
+/-! ## Pieces 1 and 2: named premises (F19 not landed)
+
+F19 (#2804, a `T.clear`/`T.fill` of a declared signal word writes its counting view, and a fill
+value that is negative or at least `2^32 - 1` is refused by name) has not landed or been pushed,
+so pieces 1 and 2 are stated here as named premises on the state a run starts from. They are
+not discharged. -/
+
+/-- **Premise (piece 1, F19 pending).** Every `barrier_signal` word of the launch is a
+counting-view cell. -/
+def K24WordInitCounting (N : Nat) (σ : DistState) : Prop :=
+  ∀ r t, r < N → t < N → ∃ n : Nat, σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n
+
+/-- **Premise (piece 2, F19 pending).** Every `barrier_signal` word starts below `2^32 - 1`, so
+one release does not reach `2^32` (`genK24P_word_no_wrap`). -/
+def K24WordInitBound (N : Nat) (σ : DistState) : Prop :=
+  ∀ r t (n : Nat), r < N → t < N → σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n → n < 2 ^ 32 - 1
+
+/-- Under both premises, a word that holds its initial value plus one release loads at the
+patched-220 load stage and the thread continues to the finish. What is still missing for the
+run-level claim is that the loaded cell is exactly that value (piece 3, second half). -/
+theorem genK24P_released_word_ok {v C N r tx : Nat} {σ₀ σ : DistState}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k)) (hr : r < N) (htx : tx < N)
+    (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) :
+    ∃ n q, σ.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat n ∧
+      k [some (.of .nat (SignalOp.add.apply n 1))] = .ok q ∧ SF v C N r tx q := by
+  obtain ⟨n, hn⟩ := h1 r tx hr htx
+  have hb := h2 r tx n hr htx hn
+  obtain ⟨q, hq, hS⟩ := genK24P_ld_word_ok h (n := SignalOp.add.apply n 1)
+    (by simp only [SignalOp.apply]; have h3 : (2 : Nat) ^ 32 - 1 + 1 = 2 ^ 32 := by norm_num
+        omega)
+  exact ⟨n, q, hn, hq, hS⟩
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -1285,6 +1381,8 @@ theorem genK24P_frame (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
 #axiomsClean genK24P_occ
 #axiomsClean genK24P_drf
 #axiomsClean genK24P_frame
+#axiomsClean genK24P_word_writer
+#axiomsClean genK24P_released_word_ok
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -1339,5 +1437,7 @@ theorem genK24P_frame (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
 #print axioms genK24P_occ
 #print axioms genK24P_drf
 #print axioms genK24P_frame
+#print axioms genK24P_word_writer
+#print axioms genK24P_released_word_ok
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
