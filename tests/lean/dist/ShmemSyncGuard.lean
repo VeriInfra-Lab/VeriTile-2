@@ -64,6 +64,7 @@ import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.TileLang.Scale.ThreadLaunchAt
 import VeriTile.TileLang.Scale.NestedLaunchAt
+import VeriTile.TileLang.Scale.LaunchRewrite
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.CursorMeta
 import VeriTile.TileLang.Scale.MemCutMeta
