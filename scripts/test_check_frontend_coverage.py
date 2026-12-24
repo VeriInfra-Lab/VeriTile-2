@@ -69,6 +69,24 @@ class CoverageTests(unittest.TestCase):
              patch.object(coverage, 'supplementary', return_value={'Y': (0, 1)} if extra else {}):
             return coverage.check(self.root, self.head + rows + coverage.SUPPLEMENT + '\n' + self.head + extra)
 
+    def test_pinned_tilelang_absence(self):
+        doc = (coverage.ROOT / coverage.TABLE).read_text()
+        for name, replacement in [('adam_update_triton', 'out'),
+                                  ('add_example', 'out — missing'),
+                                  ('fp4_to_bf16', 'out — missing'),
+                                  ('decay_cumsum', 'out — missing'),
+                                  ('relu_triton_kernel', 'out — missing'),
+                                  ('relu_strided_buffer', 'out — missing'),
+                                  ('triton_mul2', 'out — missing'),
+                                  ('add_value', 'out — missing'),
+                                  ('logsumexp_fwd', 'out — missing')]:
+            with self.subTest(name=name):
+                row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
+                cells = row.split('|')
+                cells[3] = f' {replacement} '
+                with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
+                    coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
+
     def test_counts_are_independent(self):
         gap = self.row.replace(' signed |', ' signed — proof on hand model |')
         self.assertEqual(self.run_table(gap)[0]['signed'], 1)
