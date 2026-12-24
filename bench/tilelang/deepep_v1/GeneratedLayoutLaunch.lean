@@ -118,9 +118,18 @@ writes only the thread's own scalar storage and the `k22φ` images of the hand b
 leaves every other cell unchanged. `genK22C_rankSeg_occWrite` gives `OccSim`'s write clause from it,
 given that the hand block holds a store to every hand rank-block store address.
 
-**Not covered:** `OccSim`'s read clause and its other clauses, the hand-block premise of
-`genK22C_rankSeg_occWrite` (that `k22Next` emits the stores of `k22HandRankStores`), and `CurSim`
-for any segment; the frame at the segment start (`K22SegInv`, `k22RankSegFrame`, the offset-0
+**Round 9 (§18).** `Fx.framed_condR`/`Fx.framed_loopR` take a general read bound. A read
+calculus (`valReadsOk`, `stmtReadsOk`, `stmtFx_boundedR`) bounds the reads of the scalar and
+thread-local statements by `k22Extra`, and `genK22_dl140_read` those of `DL:140–145` cell-exactly.
+`genK22C_rankSeg_occRead`: from a frame satisfying `K22SegInv` whose read names
+(`k22SegReadNames`) are bound inside `k22Extra`, every cell the rank segment reads is extra or the
+`k22φ` image of a store of the hand block (relaxation 1). `k22HandRun_stores` proves from
+`k22Next` that the hand rank block (`k22HandBlock`) stores every address of `k22HandRankStores`,
+which discharges the hand-block premise (`k22HandBlock_hys`, `genK22C_rankSeg_occWrite_hand`).
+
+**Not covered:** `OccSim`'s first two clauses (the hand events' agent and store coverage) and
+`CurSim` for any segment; the frame at the segment start (`K22SegInv`, the read premise
+`RegionsIn k22SegReadNames (k22Extra L rank)`, `k22RankSegFrame`, the offset-0
 bases and dense axes of `genK22_dl142_k22φ`/`genK22_dl143_k22φ`); `sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the
 candidate; `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the
 `footprints` field, at thread-scoped cursors (DL-135 (1)). -/
@@ -2929,7 +2938,16 @@ Step 2: `k22HandRun` is the hand thread's emissions from a rank-block PC (`rankT
 `rankShStore`) up to the PC after the block, by `k22Next`; `k22HandRun_stores` shows that from
 `k22StartPC` of a rank CTA it emits a plain store to every address of `k22HandRankStores`, which
 discharges the `hys` premise of `genK22_tokLoop_occWrite`, `genK22C_rankSeg_occWrite` and
-`genK22_dl140_occRead` for the block `k22HandBlock` (`k22HandBlock_hys`). -/
+`genK22_dl140_occRead` for the block `k22HandBlock` (`k22HandBlock_hys`).
+
+Step 1 for the whole segment (§18, last part): the read calculus `stmtFx_boundedR` covers the head
+`DL:122–125` and the token-body prefix `DL:128–138`, and `genK22C_rankSeg_read`/
+`genK22C_rankSeg_occRead` give the read clause of the rank segment. Step 3 is not done: the frame
+premises `K22SegInv` and `RegionsIn k22SegReadNames (k22Extra L rank)` stay named. They hold at the
+frame after the arm's clear barrier, which the launch reaches through the head `DL:78–116`, the
+guard `DL:118` and the arm's allocation and clear `DL:119–120`; deriving them needs that symbolic run
+from the launch's initial frame (the parameter views of `LoweredAllocs`/`k22RankSegFrame`) and the
+cursor step across the clear barrier, which is `CurSim.atClearBarrier`'s step (step 4). -/
 
 /-- A frame-aware bound with a tighter read bound. -/
 theorem Fx.framed_reads {P : Expr.Frame → Prop} {W R R' : Set Addr} {F : Fx}
@@ -2987,24 +3005,21 @@ def k22ReadNames : List Name := [`rank_begin_idx, `rank_end_idx, `is_in_rank]
 /-- UNSIGNED helper. The read facts of `DL:140–145`: `rank_begin_idx`, `rank_end_idx` and
 `is_in_rank` are bound to regions inside `k22Extra`. -/
 def K22Reads (L : LayoutParams) (rank : Rank) (f : Expr.Frame) : Prop :=
-  ∀ n ∈ k22ReadNames, ∃ r, f.names.lookup n = some (.region r) ∧ regionSet r ⊆ k22Extra L rank
+  RegionsIn k22ReadNames (k22Extra L rank) f
 
 theorem K22Reads.stable {L : LayoutParams} {rank : Rank} {f g : Expr.Frame} (h : K22Reads L rank f)
-    (hn : ∀ n ∈ k22ReadNames, g.names.lookup n = f.names.lookup n) : K22Reads L rank g :=
-  fun n hm => by rw [hn n hm]; exact h n hm
+    (hn : g.names = f.names) : K22Reads L rank g :=
+  fun n hm r hr => h n hm r (hn ▸ hr)
 
 /-- `sc n` reads inside the region set of the region bound to `n`. -/
 theorem sc_reads {f : Expr.Frame} {n : Name} {X : Set Addr}
-    (h : ∃ r, f.names.lookup n = some (.region r) ∧ regionSet r ⊆ X) :
+    (h : ∀ r, (n, Expr.Scalar.region r) ∈ f.names → regionSet r ⊆ X) :
     Expr.evalReads f (sc n) ⊆ X := by
-  obtain ⟨r, hl, hX⟩ := h
   intro p hp
   have hp2 : p ∈ Expr.indexCell f n [.atIndex (.integer 0)] := by
     simpa [sc, Expr.evalReads, Expr.indexReads] using hp
   obtain ⟨r', hl', hp'⟩ := indexCell_region hp2
-  rw [hl] at hl'
-  cases hl'
-  exact hX hp'
+  exact h r' (mem_of_lookup hl') hp'
 
 /-- **`DL:142`/`DL:145` read nothing**: the stored value and the subscripts are constants and
 integer scalars. -/
@@ -3015,9 +3030,9 @@ theorem genK22_dl142_read (L : LayoutParams) (rank : Rank) (bx tx t col : Nat) (
       (k22TokW L rank bx t ∪ k22ShW L rank bx tx)
       (k22Extra L rank ∪ (k22TokW L rank bx t ∪ k22ShW L rank bx tx)) (stepFx (dl142Stmt b)) := by
   refine Fx.framed_reads (Fx.framed_extend (genK22_dl142_framed L rank bx tx t col W c ht hcol hV b)
-    fun f g _ hq hg _ => hq.stable fun n _ => ?_) fun f _ p hp => ?_
+    fun f g _ hq hg _ => hq.stable ?_) fun f _ p hp => ?_
   · have hg' : Expr.step f (dl142Stmt b) = .ok g := hg
-    rw [step_store_names hg']
+    exact step_store_names hg'
   · simp [stepFx, Expr.stepReads, dl142Stmt, Expr.evalReads, Expr.indexReads] at hp
 
 /-- **`DL:143` reads `rank_begin_idx[0]` and the cell it writes** (relaxation 1 of `OccSim`). -/
@@ -3028,10 +3043,10 @@ theorem genK22_dl143_read (L : LayoutParams) (rank : Rank) (bx tx t col : Nat) (
       (k22TokW L rank bx t ∪ k22ShW L rank bx tx)
       (k22Extra L rank ∪ (k22TokW L rank bx t ∪ k22ShW L rank bx tx)) (stepFx dl143Stmt) := by
   have hF := genK22_dl143_framed L rank bx tx t col W c htx h8 hcol hV
-  refine Fx.framed_reads (Fx.framed_extend hF fun f g _ hq hg _ => hq.stable fun n _ => ?_)
+  refine Fx.framed_reads (Fx.framed_extend hF fun f g _ hq hg _ => hq.stable ?_)
     fun f hf p hp => ?_
   · have hg' : Expr.step f dl143Stmt = .ok g := hg
-    rw [step_update_names hg']
+    exact step_update_names hg'
   · have hw := (hF f hf.1).1
     have hsc := sc_reads (hf.2 `rank_begin_idx (by simp [k22ReadNames]))
     have key : (stepFx dl143Stmt).reads f ⊆
@@ -3053,10 +3068,7 @@ theorem guard141_reads {L : LayoutParams} {rank : Rank} {f : Expr.Frame} (h : K2
   rcases hp with hp | hp
   · exact sc_reads (h `rank_begin_idx (by simp [k22ReadNames])) hp
   · obtain ⟨r, hl, hs⟩ := indexCell_region hp
-    obtain ⟨r', hl', hX⟩ := h `is_in_rank (by simp [k22ReadNames])
-    rw [hl'] at hl
-    cases hl
-    exact hX hs
+    exact h `is_in_rank (by simp [k22ReadNames]) r (mem_of_lookup hl) hs
 
 /-- **`DL:141`, cell-exact, with its reads.** -/
 theorem genK22_dl141_read (L : LayoutParams) (rank : Rank) (bx tx t col : Nat) (W : Set Addr)
@@ -3118,13 +3130,11 @@ theorem genK22_dl140_read (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : 
     rw [List.mem_range] at hk
     obtain ⟨⟨hb', hi', -⟩, hr'⟩ := hf'
     refine ⟨k, ⟨hk, rfl⟩, ⟨hb'.stable (fun n hn => ?_) rfl (fun _ _ => rfl), ?_, ?_⟩,
-      hr'.stable fun n hn => ?_⟩
+      regionsIn_ints (by simp) hr'⟩
     · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
       rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
     · exact (lookup_cons_ne (by decide)).trans hi'
     · simp
-    · simp only [k22ReadNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-      rcases hn with rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
   · simp only [stmtsFx]
     refine Fx.framed_seq (Fx.framed_exists fun col hc => ?_) (Fx.framed_ok _ _ _)
     exact genK22_dl141_read L rank bx tx t col W c lib ht htx h8 hc.1 hV
@@ -3311,5 +3321,506 @@ theorem genK22C_rankSeg_occWrite_hand (cfg : K22BarrierCfg) (clearCfg : Layout.K
         ∃ q, p = k22φ L q ∧ ∃ y ∈ k22HandBlock L rank cfg bx tx a, y.access q .store .plain :=
   genK22C_rankSeg_occWrite cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 f hf _ cleared seen off
     (k22HandBlock_hys L rank cfg bx tx a hbx)
+
+/-! ### The read clause of the whole rank segment
+
+A read calculus for the scalar and thread-local statements: `valReadsOk Nr` checks that an
+expression reads only through names of `Nr`, `stmtReadsOk Nr` that a statement's expressions,
+loop headers and guards do, and `stmtFx_boundedR` bounds such a statement's reads (and writes) by
+`X` from every frame where the regions bound to names of `Nr` lie in `X` (`RegionsIn Nr X`), for
+every `X ⊇ localCells`. With `Nr = k22SegReadNames` (the thread's scalars, `is_in_rank` and
+`topk_idx`) and `X = k22Extra`, it covers the head `DL:122–125` and the token-body prefix
+`DL:128–138`; `genK22_dl140_read` covers `DL:140–145`. `genK22C_rankSeg_read` assembles them, and
+`genK22C_rankSeg_occRead` is the fifth conjunct of `OccSim` for the rank segment, with the hand
+block `k22HandBlock`. -/
+
+theorem Fx.bounded_reads {P : Expr.Frame → Prop} {W R R' : Set Addr} {F : Fx}
+    (h : Fx.Bounded P W R' F) (hr : ∀ f, P f → F.reads f ⊆ R) : Fx.Bounded P W R F :=
+  fun f hf => ⟨(h f hf).1, hr f hf, (h f hf).2.2⟩
+
+theorem Fx.bounded_condR {α : Type} {P : Expr.Frame → Prop} {W R : Set Addr}
+    {g : Expr.Frame → Except String α} {G : Expr.Frame → Set Addr} {k : α → Fx}
+    (hG : ∀ f, P f → G f ⊆ R)
+    (hk : ∀ f x, P f → g f = .ok x → Fx.Bounded P W R (k x)) :
+    Fx.Bounded P W R (Fx.cond g G k) := by
+  intro f hf
+  cases hg : g f with
+  | error e =>
+    refine ⟨?_, ?_, fun g' h => ?_⟩
+    · simp only [Fx.cond, hg]; exact fun _ h => h.elim
+    · simp only [Fx.cond, hg, Set.union_empty]; exact hG f hf
+    · simp [Fx.cond, hg, bind, Except.bind] at h
+  | ok x =>
+    obtain ⟨hw, hr, hp⟩ := hk f x hf hg f hf
+    refine ⟨?_, ?_, fun g' h => hp g' ?_⟩
+    · simp only [Fx.cond, hg]; exact hw
+    · simp only [Fx.cond, hg]; exact Set.union_subset (hG f hf) hr
+    · simpa [Fx.cond, hg, bind, Except.bind] using h
+
+mutual
+/-- UNSIGNED helper. Every buffer the expression reads through an index is a name of `Nr`. -/
+def valReadsOk (Nr : List Name) : Value → Bool
+  | .index n coords => Nr.contains n && idxReadsOk Nr coords
+  | .neg x => valReadsOk Nr x
+  | .not x => valReadsOk Nr x
+  | .binary _ x y => valReadsOk Nr x && valReadsOk Nr y
+  | .conditional a b c => valReadsOk Nr a && valReadsOk Nr b && valReadsOk Nr c
+  | .call _ args => argReadsOk Nr args
+  | .ident _ | .integer _ | .decimal _ | .string _ | .boolean _ | .tuple _ | .list _
+  | .layout .. | .layoutMap .. => Bool.true
+
+def argReadsOk (Nr : List Name) : List Argument → Bool
+  | [] => Bool.true
+  | .pos v :: as => valReadsOk Nr v && argReadsOk Nr as
+  | .keyword _ v :: as => valReadsOk Nr v && argReadsOk Nr as
+
+def idxReadsOk (Nr : List Name) : List Index → Bool
+  | [] => Bool.true
+  | .atIndex x :: xs => valReadsOk Nr x && idxReadsOk Nr xs
+  | .slice lo hi :: xs => optReadsOk Nr lo && optReadsOk Nr hi && idxReadsOk Nr xs
+
+def optReadsOk (Nr : List Name) : Option Value → Bool
+  | none => Bool.true
+  | some x => valReadsOk Nr x
+end
+
+mutual
+theorem valReads_sub {Nr : List Name} {X : Set Addr} {f : Expr.Frame} (hR : RegionsIn Nr X f) :
+    ∀ v : Value, valReadsOk Nr v = Bool.true → Expr.evalReads f v ⊆ X
+  | .index n coords, h => by
+    simp only [valReadsOk, Bool.and_eq_true, List.contains_iff_mem] at h
+    simp only [Expr.evalReads]
+    refine Set.union_subset (idxReads_sub hR coords h.2) fun p hp => ?_
+    obtain ⟨r, hl, hs⟩ := indexCell_region hp
+    exact hR n h.1 r (mem_of_lookup hl) hs
+  | .neg x, h => by
+    simp only [Expr.evalReads]; exact valReads_sub hR x (by simpa [valReadsOk] using h)
+  | .not x, h => by
+    simp only [Expr.evalReads]; exact valReads_sub hR x (by simpa [valReadsOk] using h)
+  | .binary _ x y, h => by
+    simp only [valReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.evalReads]
+    exact Set.union_subset (valReads_sub hR x h.1) (valReads_sub hR y h.2)
+  | .conditional a b c, h => by
+    simp only [valReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.evalReads]
+    exact Set.union_subset (Set.union_subset (valReads_sub hR a h.1.1) (valReads_sub hR b h.1.2))
+      (valReads_sub hR c h.2)
+  | .call _ args, h => by
+    simp only [Expr.evalReads]; exact argReads_sub hR args (by simpa [valReadsOk] using h)
+  | .ident _, _ | .integer _, _ | .decimal _, _ | .string _, _ | .boolean _, _ | .tuple _, _
+  | .list _, _ | .layout .., _ | .layoutMap .., _ => by simp [Expr.evalReads]
+
+theorem argReads_sub {Nr : List Name} {X : Set Addr} {f : Expr.Frame} (hR : RegionsIn Nr X f) :
+    ∀ as : List Argument, argReadsOk Nr as = Bool.true → Expr.argReads f as ⊆ X
+  | [], _ => by simp [Expr.argReads]
+  | .pos v :: as, h => by
+    simp only [argReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.argReads]
+    exact Set.union_subset (valReads_sub hR v h.1) (argReads_sub hR as h.2)
+  | .keyword _ v :: as, h => by
+    simp only [argReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.argReads]
+    exact Set.union_subset (valReads_sub hR v h.1) (argReads_sub hR as h.2)
+
+theorem idxReads_sub {Nr : List Name} {X : Set Addr} {f : Expr.Frame} (hR : RegionsIn Nr X f) :
+    ∀ cs : List Index, idxReadsOk Nr cs = Bool.true → Expr.indexReads f cs ⊆ X
+  | [], _ => by simp [Expr.indexReads]
+  | .atIndex x :: xs, h => by
+    simp only [idxReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.indexReads]
+    exact Set.union_subset (valReads_sub hR x h.1) (idxReads_sub hR xs h.2)
+  | .slice lo hi :: xs, h => by
+    simp only [idxReadsOk, Bool.and_eq_true] at h
+    simp only [Expr.indexReads]
+    exact Set.union_subset (Set.union_subset (optReads_sub hR lo h.1.1) (optReads_sub hR hi h.1.2))
+      (idxReads_sub hR xs h.2)
+
+theorem optReads_sub {Nr : List Name} {X : Set Addr} {f : Expr.Frame} (hR : RegionsIn Nr X f) :
+    ∀ o : Option Value, optReadsOk Nr o = Bool.true → Expr.optReads f o ⊆ X
+  | none, _ => by simp [Expr.optReads]
+  | some x, h => by
+    simp only [Expr.optReads]; exact valReads_sub hR x (by simpa [optReadsOk] using h)
+end
+
+mutual
+/-- UNSIGNED helper. The statement's expressions, loop headers and guards read only through names
+of `Nr`. -/
+def stmtReadsOk (Nr : List Name) : Statement → Bool
+  | .assign (.index _ coords) x => valReadsOk Nr x && idxReadsOk Nr coords
+  | .assign _ x => valReadsOk Nr x
+  | .update (.index n coords) _ x => valReadsOk Nr x && valReadsOk Nr (.index n coords)
+  | .update _ _ x => valReadsOk Nr x
+  | .loop bs iter args body =>
+    (match (Statement.loop bs iter args body).loopForm with
+      | .ok l => (loopValues l).all (valReadsOk Nr)
+      | .error _ => Bool.true) && stmtsReadsOk Nr body
+  | .branch c y n => valReadsOk Nr c && stmtsReadsOk Nr y && stmtsReadsOk Nr n
+  | _ => Bool.true
+
+def stmtsReadsOk (Nr : List Name) : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => stmtReadsOk Nr s && stmtsReadsOk Nr ss
+end
+
+open private regionOperand from VeriTile.TileLang.Ops.Reduce in
+/-- The per-thread `T.clear(n)` contract reads nothing. -/
+theorem clear_contract_reads (ctx : Worker) (plan : Ops.FillPlan) {f : Expr.Frame} {n : Name}
+    {k : Ops.Contract}
+    (h : contractFor ctx.toContext f (.invoke `T.clear [.pos (.ident n)]) ctx.agent
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan) = .ok k) :
+    ∀ σ, k.reads σ = ∅ := by
+  have ht : ∀ m, (Statement.invoke `T.clear [.pos (.ident n)]).tileOpAt m =
+      .ok ⟨`T.clear, [(`buffer, some (.ident n))]⟩ := by
+    intro m; cases m <;> rfl
+  simp only [contractFor, ht, bind, Except.bind] at h
+  change Ops.threadClearBuilder plan ctx.agent f.names ⟨`T.clear, [(`buffer, some (.ident n))]⟩ =
+    .ok k at h
+  unfold Ops.threadClearBuilder at h
+  obtain ⟨buf, -, h⟩ := Expr.bind_ok h
+  unfold Ops.threadFillFor at h
+  split at h <;> cases h
+  all_goals intro σ; rfl
+
+theorem stmtFx_assignVar_reads (ctx : Worker) (lib : Ops.Library) (n : Name) (x : Value)
+    (f : Expr.Frame) : (stmtFx ctx (.assign (.variable n) x) lib).reads f ⊆ Expr.evalReads f x := by
+  cases x
+  case call callee args =>
+    simp only [stmtFx]
+    split
+    · exact fun _ h => h.elim
+    · exact fun _ h => h
+  all_goals exact fun _ h => h
+
+theorem stmtFx_boundedR_assign {Nr : List Name} {X : Set Addr} (hW : localCells ⊆ X)
+    (ctx : Worker) (lib : Ops.Library) (dst : Place) (x : Value)
+    (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
+    (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
+    Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
+  refine Fx.bounded_reads (stmtFx_bounded_assign hW ctx lib dst x h) fun f hf p hp => ?_
+  rcases dst with n | ⟨n, cs⟩ | _
+  · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) (stmtFx_assignVar_reads ctx lib n x f hp)
+  · simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
+    exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
+  · simp [segOk] at h
+
+theorem Fx.bounded_loopR {Nr : List Name} {X : Set Addr} (ctx : Worker) (lib : Ops.Library)
+    {bs : List Name} {iter : Name} {args : List Argument} {code : List Statement}
+    (hG : (match (Statement.loop bs iter args code).loopForm with
+      | .ok l => (loopValues l).all (valReadsOk Nr) | .error _ => Bool.true) = Bool.true)
+    (hb : Fx.Bounded (RegionsIn Nr X) X X (stmtsFx ctx code lib)) :
+    Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.loop bs iter args code) lib) := by
+  simp only [stmtFx]
+  split
+  · rename_i l hl
+    simp only [hl] at hG
+    refine Fx.bounded_condR (fun f hf p hp => ?_) fun f plan _ hp => ?_
+    · simp only [planReads, Set.mem_setOf_eq] at hp
+      obtain ⟨v, hv, hp⟩ := hp
+      exact valReads_sub hf v (List.all_eq_true.1 hG v hv) hp
+    · exact Fx.bounded_iter plan fun b hb' =>
+        Fx.bounded_scope (fun f σ h => regionsIn_memory f σ h)
+          (fun f hf => regionsIn_ints (loopPlanWith_ints hp b hb') hf) hb
+  · exact Fx.bounded_fail _
+
+theorem Fx.bounded_branchR {Nr : List Name} {X : Set Addr} (ctx : Worker) (lib : Ops.Library)
+    {c : Value} {y n : List Statement} (hc : valReadsOk Nr c = Bool.true)
+    (hy : Fx.Bounded (RegionsIn Nr X) X X (stmtsFx ctx y lib))
+    (hn : Fx.Bounded (RegionsIn Nr X) X X (stmtsFx ctx n lib)) :
+    Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.branch c y n) lib) := by
+  simp only [stmtFx]
+  refine Fx.bounded_condR (fun f hf => valReads_sub hf c hc) fun f x _ hx => ?_
+  clear hx
+  cases x
+  case boolean b => cases b; exact hn; exact hy
+  all_goals exact Fx.bounded_fail _
+
+mutual
+/-- **The read calculus.** Every statement that `segOk` and `stmtReadsOk` accept, run with the
+per-thread library, reads and writes inside `X` and keeps `RegionsIn Nr X`, for every
+`X ⊇ localCells`. -/
+theorem stmtFx_boundedR {Nr : List Name} {X : Set Addr} (hW : localCells ⊆ X) (ctx : Worker)
+    (plan : Ops.FillPlan) : ∀ s : Statement, segOk ctx.allocs Nr s = Bool.true →
+      stmtReadsOk Nr s = Bool.true →
+      Fx.Bounded (RegionsIn Nr X) X X
+        (stmtFx ctx s (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | .assign dst x, h, hr => stmtFx_boundedR_assign hW ctx _ dst x h hr
+  | .update dst op x, h, hr => by
+    rcases dst with n | ⟨n, cs⟩ | _
+    · simp [segOk] at h
+    · simp only [segOk, List.contains_iff_mem] at h
+      simp only [stmtReadsOk, Bool.and_eq_true] at hr
+      refine Fx.bounded_reads (Fx.bounded_regionUpdate h) fun f hf p hp => ?_
+      have hp' : p ∈ Expr.evalReads f x ∪ Expr.evalReads f (.index n cs) := hp
+      exact Set.union_subset (valReads_sub hf x hr.1) (valReads_sub hf _ hr.2) hp'
+    · simp [segOk] at h
+  | .invoke g args, h, _ => by
+    simp only [segOk] at h
+    split at h
+    · rename_i n hc
+      rw [clearTarget?_eq hc]
+      simp only [List.contains_iff_mem] at h
+      refine Fx.bounded_reads (Fx.bounded_clear ctx plan h) fun f _ p hp => ?_
+      simp only [stmtFx, invokeFx] at hp
+      split at hp
+      · rename_i k hk
+        rw [clear_contract_reads ctx plan hk] at hp
+        exact hp.elim
+      · exact hp.elim
+    · cases h
+  | .loop bs iter args code, h, hr => by
+    simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    exact Fx.bounded_loopR ctx _ hr.1
+      (stmtsFx_boundedR hW ctx plan code (by simpa [segOk] using h) hr.2)
+  | .branch c y n, h, hr => by
+    simp only [segOk, Bool.and_eq_true] at h
+    simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    exact Fx.bounded_branchR ctx _ hr.1.1 (stmtsFx_boundedR hW ctx plan y h.1 hr.1.2)
+      (stmtsFx_boundedR hW ctx plan n h.2 hr.2)
+  | .annotate .., h, _ | .ret .., h, _ | .kernel .., h, _ | .role .., h, _ | .assertStatic .., h, _
+  | .breakLoop, h, _ | .continueLoop, h, _ | .whileLoop .., h, _ => by simp [segOk] at h
+
+theorem stmtsFx_boundedR {Nr : List Name} {X : Set Addr} (hW : localCells ⊆ X) (ctx : Worker)
+    (plan : Ops.FillPlan) : ∀ ss : List Statement, segOkL ctx.allocs Nr ss = Bool.true →
+      stmtsReadsOk Nr ss = Bool.true →
+      Fx.Bounded (RegionsIn Nr X) X X
+        (stmtsFx ctx ss (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | [], _, _ => by simp only [stmtsFx]; exact Fx.bounded_ok _ _ _
+  | s :: ss, h, hr => by
+    simp only [segOkL, Bool.and_eq_true] at h
+    simp only [stmtsReadsOk, Bool.and_eq_true] at hr
+    simp only [stmtsFx]
+    exact Fx.bounded_seq (stmtFx_boundedR hW ctx plan s h.1 hr.1)
+      (stmtsFx_boundedR hW ctx plan ss h.2 hr.2)
+end
+
+/-- The names the rank segment reads through an index, besides `DL:143`'s own cell: the thread's
+scalars, `is_in_rank` and `topk_idx`. -/
+def k22SegReadNames : List Name :=
+  [`rank_begin_idx, `rank_end_idx, `expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx,
+    `topk_idx]
+
+theorem tokA_readsOk : ∀ s ∈ tokA, segOk k22Allocs k22SegReadNames s = Bool.true ∧
+    stmtReadsOk k22SegReadNames s = Bool.true := by
+  decide +kernel
+
+theorem rankHead_readsOk : ∀ s ∈ rankHead, segOk k22Allocs k22SegReadNames s = Bool.true ∧
+    stmtReadsOk k22SegReadNames s = Bool.true := by
+  decide +kernel
+
+theorem k22Reads_of_seg {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
+    (h : RegionsIn k22SegReadNames (k22Extra L rank) f) : K22Reads L rank f := by
+  intro n hn
+  apply h n
+  simp only [k22ReadNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl <;> simp [k22SegReadNames]
+
+/-- The token-body prefix `DL:128–138` (`tokA`), statement by statement, with its reads. -/
+theorem genK22_tokA_read (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+    (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (hWL : k22LocalW c.storage ⊆ W) (s : Statement) (hs : s ∈ tokA) :
+    Fx.Framed (fun f => K22BodyInv L rank bx tx t W f ∧
+        RegionsIn k22SegReadNames (k22Extra L rank) f) W (k22Extra L rank ∪ W)
+      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+  have hk := contractsSoundAt_threadLibraryAt c plan
+  have hA := k22LocalW_allocs c.storage hWL
+  have hR := stmtFx_boundedR (Nr := k22SegReadNames) (local_mem_k22Extra L rank) c plan s
+    (by rw [hctx]; exact (tokA_readsOk s hs).1) (tokA_readsOk s hs).2
+  have hseg := tokA_segOk s hs
+  rw [← hctx] at hseg
+  have hb := Fx.framed_of_bounded (stmtFx_boundedL c hA plan s hseg) (stmtFx_sound_lib c hk ha s)
+  have hb' : Fx.Framed (K22BodyInv L rank bx tx t W) W Set.univ
+      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+    refine Fx.framed_swap (Fx.framed_extend hb fun f g _ hq hg hm => ?_)
+    rw [tokA_eq] at hs
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl
+    · have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by
+        rw [hctx]; rfl
+      simp only [stmtFx, hfind] at hg
+      obtain ⟨r, rfl, -⟩ := allocate_eq c f g isInRankAlloc hg
+      refine hq.stable (fun n hn => ?_) ?_ rfl hm
+      · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+        rcases hn with rfl | rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+      · simp [isInRankAlloc]
+    · obtain ⟨hn, hx, hfl⟩ := invoke_fields c _ _ hg
+      exact hq.stable (fun n _ => by rw [hn]) (by rw [hx]) hfl hm
+    · obtain ⟨hn, hx, hfl⟩ := loop_fields c _ hg
+      exact hq.stable (fun n _ => by rw [hn]) (by rw [hx]) hfl hm
+  refine Fx.framed_reads (Fx.framed_extend hb' fun f g _ hq hg _ => (hR f hq).2.2 g hg)
+    fun f hf => ?_
+  exact ((hR f hf.2).2.1).trans Set.subset_union_left
+
+/-- **The token-loop body for token `t`, with its reads**: inside `k22Extra` and `W`. -/
+theorem genK22_tokBody_read (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
+    (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (ht : t < L.numTokens) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hWL : k22LocalW c.storage ⊆ W) (hV : k22TokW L rank bx t ∪ k22ShW L rank bx tx ⊆ W) :
+    Fx.Framed (fun f => K22BodyInv L rank bx tx t W f ∧
+        RegionsIn k22SegReadNames (k22Extra L rank) f) W (k22Extra L rank ∪ W)
+      (stmtsFx c (tokA ++ [dl140Stmt]) (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+  refine Fx.framed_stmts c _ _ fun s hs => ?_
+  rcases List.mem_append.1 hs with hs | hs
+  · exact genK22_tokA_read L rank bx tx t W c plan hctx ha hWL s hs
+  · simp only [List.mem_singleton] at hs
+    subst hs
+    have h140 := Fx.framed_mono hV (Set.union_subset_union_right _ hV)
+      (genK22_dl140_read L rank bx tx t W c (Ops.threadLibraryAt c.mode c.support c.rounding plan)
+        ht htx h8 hV)
+    intro f hf
+    obtain ⟨⟨htok, hRW⟩, hSR⟩ := hf
+    obtain ⟨hw, hrd, hg⟩ := h140 f ⟨htok, k22Reads_of_seg hSR⟩
+    refine ⟨hw, hrd, fun g hgr => ?_⟩
+    obtain ⟨⟨htok', -⟩, hfr⟩ := hg g hgr
+    obtain ⟨hn, -, -⟩ := loop_fields c _ hgr
+    exact ⟨⟨⟨htok', fun n hn' r hm => hRW n hn' r (by rw [hn] at hm; exact hm)⟩,
+      fun n hn' r hm => hSR n hn' r (by rw [hn] at hm; exact hm)⟩, hfr⟩
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The token loop `DL:127`, with its reads.** Besides `genK22_tokLoop_framed`, the loop reads
+only inside `k22Extra` and `k22TokLoopW`; its header reads nothing. -/
+theorem genK22_tokLoop_read (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
+    Fx.Framed (fun f => K22LoopInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f ∧
+        RegionsIn k22SegReadNames (k22Extra L rank) f)
+      (k22TokLoopW L rank bx tx c.storage) (k22Extra L rank ∪ k22TokLoopW L rank bx tx c.storage)
+      (stmtFx c tokLoop (Ops.threadLibraryAt c.mode c.support c.rounding plan)) := by
+  rw [tokLoop_eq]
+  refine Fx.framed_loopR (Q := fun b f => (∃ t : Fin L.numTokens,
+      (t ∈ L.stridedTokens tx ∧ b = [(`i, Expr.Scalar.integer (t.val : Int))]) ∧
+        K22BodyInv L rank bx tx t.val (k22TokLoopW L rank bx tx c.storage) f) ∧
+        RegionsIn k22SegReadNames (k22Extra L rank) f)
+    (l := ⟨.serial, [tokenRange], tokA ++ [dl140Stmt]⟩)
+    c _ rfl (fun f σ hf hm => ?_) (fun f _ p hp => ?_) (fun f pl hf hp b hb f' hf' => ?_)
+    (fun b => ?_)
+  · obtain ⟨⟨h0, h1, h2, h3, h4, h5⟩, hs⟩ := hf
+    exact ⟨⟨h0.stable (fun _ _ => rfl) rfl hm, h1, h2, h3, h4, h5⟩, hs⟩
+  · simp [planReads, loopValues, tokenRange, Expr.evalReads] at hp
+  · obtain ⟨⟨h0, -, hi, -, hN, hT⟩, -⟩ := hf
+    have htxv : intBound f (.ident `tx) = .ok (tx : Int) := by
+      simp [intBound, Expr.eval, h0.tx, bind, Except.bind, pure, Except.pure]
+    have hNv : intBound f (.ident `num_tokens) = .ok (L.numTokens : Int) := by
+      simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
+    have hTv : intBound f (.ident `threads) = .ok 256 := by
+      simp [intBound, Expr.eval, hT, bind, Except.bind, pure, Except.pure]
+    unfold loopPlan at hp
+    rw [genK22_tokenLoop_plan L h256 htx (intBound f) f.fixed hi htxv hNv hTv] at hp
+    cases hp
+    obtain ⟨t, htm, rfl⟩ := List.mem_map.1 hb
+    obtain ⟨⟨h0', hj', hi', hR', -, -⟩, hs'⟩ := hf'
+    refine ⟨⟨t, ⟨htm, rfl⟩, ⟨h0'.stable (fun n hn => ?_) rfl (fun _ _ => rfl), ?_, ?_⟩,
+      regionsIn_ints (by simp) hR'⟩, regionsIn_ints (by simp) hs'⟩
+    · simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+    · simp
+    · simpa [List.contains_cons] using hj'
+  · rintro f ⟨⟨t, ht, hf⟩, hs⟩
+    obtain ⟨hw, hr, hg⟩ := genK22_tokBody_read L rank bx tx t.val _ c plan hctx ha t.isLt htx h8
+      (fun p hp => .inl (.inl hp))
+      (Set.union_subset (fun p hp => .inl (.inr ⟨t, ht.1, hp⟩)) fun p hp => .inr hp) f ⟨hf, hs⟩
+    exact ⟨hw, hr, fun g hgr => ⟨⟨⟨t, ht, (hg g hgr).1.1⟩, (hg g hgr).1.2⟩, (hg g hgr).2⟩⟩
+
+/-- **The whole rank segment `DL:122–145`, with its reads.** From every frame with the carried
+facts (`K22SegInv`) and the segment's read names bound inside `k22Extra`, the segment reads only
+inside `k22Extra` and `k22TokLoopW`, besides `genK22C_rankSeg_framed`'s write bound and frame. -/
+theorem genK22C_rankSeg_read (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) :
+    Fx.Framed (fun f => K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f ∧
+        RegionsIn k22SegReadNames (k22Extra L rank) f)
+      (k22TokLoopW L rank bx tx c.storage) (k22Extra L rank ∪ k22TokLoopW L rank bx tx c.storage)
+      (stmtsFx c (rankSeg cfg clearCfg) (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+  have hk := contractsSoundAt_threadLibraryAt c k22Plan
+  have hA : LocalAllocsIn c.storage rankHeadScalars (k22TokLoopW L rank bx tx c.storage) := by
+    intro n hn p hp hreg
+    refine .inl (.inl ⟨hp, n, ?_, hreg⟩)
+    simp only [rankHeadScalars, List.mem_cons, List.not_mem_nil, or_false] at hn ⊢
+    rcases hn with rfl | rfl <;> simp
+  rw [genK22C_rankSeg_eq cfg clearCfg h hr]
+  refine Fx.framed_stmts c _ _ fun s hs => ?_
+  rcases List.mem_append.1 hs with hs | hs
+  · have hR := stmtFx_boundedR (Nr := k22SegReadNames) (local_mem_k22Extra L rank) c k22Plan s
+      (by rw [hctx]; exact (rankHead_readsOk s hs).1) (rankHead_readsOk s hs).2
+    have hseg := rankHead_segOk s hs
+    rw [← hctx] at hseg
+    have hb := Fx.framed_of_bounded (stmtFx_boundedL c hA k22Plan s hseg)
+      (stmtFx_sound_lib c hk ha s)
+    have hb' : Fx.Framed (K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage))
+        (k22TokLoopW L rank bx tx c.storage) Set.univ
+        (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+      refine Fx.framed_swap (Fx.framed_extend hb fun f g _ hq hg hm => ?_)
+      obtain ⟨h0, h1, h2, h3, h4, h5⟩ := hq
+      simp only [rankHead, List.mem_cons, List.not_mem_nil, or_false] at hs
+      rcases hs with rfl | rfl | rfl | rfl
+      · have hfind : c.allocs.find? (·.name == `expert_begin) =
+            some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+        simp only [stmtFx, hfind] at hg
+        obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_begin, .var (.string "int32") none⟩ hg
+        refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
+          by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+          (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
+        simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+        rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+      · simp only [stmtFx, stepFx] at hg
+        have hn := step_store_names hg
+        obtain ⟨hx, hfl⟩ := step_fields hg
+        exact ⟨h0.stable (fun n _ => by rw [hn]) hfl hm, by rw [hx]; exact h1,
+          by rw [hx]; exact h2, fun m hm' r hmem => h3 m hm' r (by rw [hn] at hmem; exact hmem),
+          by rw [hn]; exact h4, by rw [hn]; exact h5⟩
+      · have hfind : c.allocs.find? (·.name == `expert_end) =
+            some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+        simp only [stmtFx, hfind] at hg
+        obtain ⟨r, rfl, -⟩ := allocate_eq c f g ⟨`expert_end, .var (.string "int32") none⟩ hg
+        refine ⟨h0.stable (fun n hn => ?_) rfl hm, by simpa [List.contains_cons] using h1,
+          by simpa [List.contains_cons] using h2, regionsIn_cons h3 (by decide) _,
+          (lookup_cons_ne (by decide)).trans h4, (lookup_cons_ne (by decide)).trans h5⟩
+        simp only [k22BaseNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+        rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact lookup_cons_ne (by decide)
+      · simp only [stmtFx, stepFx] at hg
+        have hn := step_store_names hg
+        obtain ⟨hx, hfl⟩ := step_fields hg
+        exact ⟨h0.stable (fun n _ => by rw [hn]) hfl hm, by rw [hx]; exact h1,
+          by rw [hx]; exact h2, fun m hm' r hmem => h3 m hm' r (by rw [hn] at hmem; exact hmem),
+          by rw [hn]; exact h4, by rw [hn]; exact h5⟩
+    refine Fx.framed_reads (Fx.framed_extend hb' fun f g _ hq hg _ => (hR f hq).2.2 g hg)
+      fun f hf => ?_
+    exact ((hR f hf.2).2.1).trans Set.subset_union_left
+  · simp only [List.mem_singleton] at hs
+    subst hs
+    intro f hf
+    obtain ⟨⟨hl, hrh⟩, hs⟩ := hf
+    obtain ⟨hw, hrd, hg⟩ := genK22_tokLoop_read L rank bx tx c k22Plan hctx ha h256 htx h8 f ⟨hl, hs⟩
+    refine ⟨hw, hrd, fun g hgr => ?_⟩
+    obtain ⟨⟨hl', hs'⟩, hfr⟩ := hg g hgr
+    obtain ⟨hn, -, -⟩ := loop_fields c _ (by rw [tokLoop_eq] at hgr; exact hgr)
+    exact ⟨⟨⟨hl', fun n hn' r hm => hrh n hn' r (by rw [hn] at hm; exact hm)⟩, hs'⟩, hfr⟩
+
+/-- **`OccSim`'s read clause for the rank segment, with the hand block.** Every cell the generated
+rank segment reads, from a frame satisfying `K22SegInv` with its read names bound inside
+`k22Extra`, is extra or the `k22φ` image of a store of the hand block `k22HandBlock`
+(relaxation 1: `DL:143` reads the cell it writes). -/
+theorem genK22C_rankSeg_occRead (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8) (hbx : L.smBegin ≤ bx)
+    (f : Expr.Frame) (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hs : RegionsIn k22SegReadNames (k22Extra L rank) f) (a : Agent) :
+    ∀ p ∈ (stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).reads f,
+      p ∈ k22Extra L rank ∨ ∃ q, p = k22φ L q ∧ ∃ y ∈ k22HandBlock L rank cfg bx tx a,
+        y.access q .load .plain ∨ y.access q .store .plain := by
+  intro p hp
+  rcases (genK22C_rankSeg_read cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 f
+      ⟨hf, hs⟩).2.1 hp with he | hw
+  · exact .inl he
+  · rcases k22TokLoopW_sub L rank bx tx c.storage hw with he | ⟨q, hq, rfl⟩
+    · exact .inl he
+    · obtain ⟨y, hy, hya⟩ := k22HandBlock_hys L rank cfg bx tx a hbx q hq
+      exact .inr ⟨q, rfl, y, hy, .inr hya⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
