@@ -8,8 +8,9 @@ import bench.tilelang.deepep_v1.intranode.References.CachedNotifyDispatch
 
 The quotation is `cached_notify_dispatch_kernel.cached_notify_dispatch_main` of the pinned
 `dispatch.py` after `notify-barrier-acquire.patch`, the K24 repaired variant of the #2597 K24 plan.
-It is the unpatched `CachedNotifyDispatch` quotation plus the third hunk of that patch: the thread
-binding `tx` (patched line 209) and the exit-acquire block after `DD:208` (patched lines 217–221).
+It is the unpatched `CachedNotifyDispatch` quotation plus the third and fourth hunks of that
+patch: the thread binding `tx` (patched line 209) and the exit-acquire block after `DD:208`
+(patched lines 217–221).
 The first two hunks of the patch are K23's (`NotifyDispatchPatched`).
 `scripts/check_frontend_references.py` applies the patch to the pinned source, checks the patched
 SHA-256 (the value `check_sources.py` records), compares the Python ASTs and checks every pair of
