@@ -32,15 +32,16 @@ def expectRefusal (src expected : String) : Elab.Command.CommandElabM Unit := do
   unless got == some expected do throwError "expected the refusal {expected}, got {got}"
 
 /-! ### Forward factory (fast_layernorm, fused_layernorm_triton, layer_norm_fwd, layer_norm_liger, layer_norm_ops, layer_norm_triton, layer_norm_welfold, layernorm_fwd_triton)
-`examples/norm/layernorm.py:6-58`. One parser refusal and three admission
+`examples/norm/layernorm.py:6-58`. One parser refusal and two admission
 refusals.
 - Parser: `out_idx=[-3, -2, -1]` counts from the end of the parameter list,
   and the parser takes only non-negative numerals. With the same outputs as
   absolute positions, `out_idx=[3, 4, 5]` for six parameters, the text parses.
-- Admission: the expression calls `T.Cast`, `T.rsqrt` and `T.float32` are
-  outside the admitted call set. The control replaces each by its
+- Admission: the expression calls `T.Cast` and `T.float32` are outside the
+  admitted call set. The control replaces each, and `T.rsqrt`, by its
   parenthesized operand (dropping the dtype operand of `T.Cast`) and is
-  admitted. Restoring any one of the three is refused. -/
+  admitted. Restoring `T.Cast` or `T.float32` is refused; restoring `T.rsqrt`,
+  admitted since #2782, is admitted (`fwdKeepRsqrt`). -/
 
 def fwdPinned : String := r#"tilelang {
   @tilelang.jit(out_idx=[-3, -2, -1]) def _layernorm_fwd(N, D, eps=1e-5, blk_m=1, threads=256, in_dtype="bfloat16", out_dtype="bfloat16"): {
@@ -220,7 +221,8 @@ def fwdKeepRsqrt : Program := tilelang {
   }
 }
 
-theorem fwdKeepRsqrt_refused : fwdKeepRsqrt.accepted = false := by decide +kernel
+theorem fwdKeepRsqrt_accepted : fwdKeepRsqrt.accepted = true := by decide +kernel
+#axiomsClean fwdKeepRsqrt_accepted
 
 def fwdKeepFloat32 : Program := tilelang {
   @tilelang.jit(out_idx=[3, 4, 5]) def _layernorm_fwd(N, D, eps=1e-5, blk_m=1, threads=256, in_dtype="bfloat16", out_dtype="bfloat16"): {

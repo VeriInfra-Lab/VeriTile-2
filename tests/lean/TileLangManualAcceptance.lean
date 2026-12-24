@@ -20,6 +20,9 @@ example : (direct [binding (.call `T.exp2 [.pos one])]).accepted = true := by wi
 -- #1296 (owner decision of 2026-12-10, item 14): `T.erf` with one operand, a scope increase of #1296.
 example : (direct [binding (.call `T.erf [.pos one])]).accepted = true := by with_unfolding_all rfl
 example : (direct [binding (.call `T.erf [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
+-- #2782: `T.rsqrt` with one operand (pinned `tilelang/language/tir/ir.py:251`).
+example : (direct [binding (.call `T.rsqrt [.pos one])]).accepted = true := by with_unfolding_all rfl
+example : (direct [binding (.call `T.rsqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one])]).accepted = false := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
