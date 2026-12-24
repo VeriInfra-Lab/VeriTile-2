@@ -37,16 +37,20 @@ theorem statement in `EndToEnd.lean`, `GetDispatchLayoutContract.lean`, `Paramet
      `extendedCombineS4Launch` at `numChannels = 1, hidden = 1` with **arbitrary `chunk ≥ 1`,
      `numRedWarps ≥ 1`, and `cap ≥ chunk + (numRedWarps - 1)`**, discharging `ExtAfterNotifyS4`
      from repaired K27 (`AfterNotifyCombineState`) with zero undischarged notify premises.
-4. **Full multi-channel, multi-hidden, chunked, multi-reduction-warp pipeline (§4):**
+4. **Multi-channel, multi-hidden, chunked, multi-reduction-warp value-level composition (§4):**
    - `deepep_k22_extended_end_to_end` and `deepep_k22_extended_end_to_end_completes` (plus cached
-     `deepep_k22_extended_cached_end_to_end` and `deepep_k22_extended_cached_end_to_end_completes`):
-     composes K22 (all ranks) → extended multi-channel K25/K26 (`ParametricDispatchLink.lean`)
-     **together with** PR `#2775`'s address-bound, field-class-separated, reference-line-verified
-     call-site link and receiver `T.put_warp` pairing (`ParametricDispatchSiteLink.lean`:
-     `K25SiteLowered` / `K26SiteLowered` and `RecvPutWarpHistoryPaired`) → rank-local multi-hidden
-     vector expert evaluation `evalLocalExpertsExt` → extended multi-channel, multi-hidden, chunked,
-     multi-reduction-warp S4 K28 (`ParametricS4Extended.lean`, PR `#2780`: arbitrary `numChannels ≥ 1`,
-     `hidden ≥ 1`, `chunk ≥ 1`, `numRedWarps ≥ 1`, `ranks`, `k28Cap ≥ k28Chunk + (numRedWarps - 1)`).
+     `deepep_k22_extended_cached_end_to_end`): unlike the genuine single-channel state chains in
+     §2 and §3, here K22 is composed **by value only** (through the routing equality
+     `routingOfK22State E.toDispatchParams σ_k22 = E.toDispatchParams.routing`). The extended
+     K25/K26 dispatch start state (`σ_ext25` / `σ_ext26`) is a free variable constrained only by
+     the multi-channel K23/K24 stand-in premise (`AfterNotifyExtDispatchState` /
+     `AfterNotifyExtCachedDispatchState`) and need not come from `σ_k22`; likewise, the extended
+     K28 combine start state (`σ_k28`) is a free variable constrained only by
+     `MultiChannelExtCombineBridge` (the multi-channel K27 stand-in `ExtAfterNotifyS4` plus `x`
+     cells populated from `evalLocalExpertsExt` on `f25.mem` / `f26.mem`). Together with PR `#2775`'s
+     `ParametricDispatchSiteLink.lean` (`K25SiteLowered`/`K26SiteLowered` and
+     `RecvPutWarpHistoryPaired`) and PR `#2780`'s `ParametricS4Extended.lean`, this establishes the
+     extended multi-channel/multi-hidden/chunked/multi-reduction-warp value composition.
 5. **Negative controls (§5) and zero-binder concrete non-vacuity witnesses (§6):**
    - K22 DL-85 dropped barrier controls (`droppedRankBarrierCfg` / `droppedExpertBarrierCfg` break
      `DRF` and K22 output counts), corrupted K22 `is_token_in_rank` breaking `routingOfK22State` and
@@ -71,14 +75,20 @@ theorem statement in `EndToEnd.lean`, `GetDispatchLayoutContract.lean`, `Paramet
      `DL85CompilerBarrier cfg` as a source-to-model record for idealization (a) (own-row `T.clear`
      or post-clear CTA barrier); it has no Lean proof content (`k22Launch` does not take `clearCfg`,
      and callers may discharge it with `{}` / `dl85ClearOrdering_satisfiable`).
-   - Functional vs memory-load routing read in K25/K26: `routingOfK22State P σ_k22` reads K22's
-     `is_token_in_rank` cells directly from `σ_k22` and feeds `repairedK23Launch`, `k25SendHeadLaunch`,
-     and K28 (`parametricCombineS4Launch` / `extendedCombineS4Launch`). In `ParametricDispatchContract.lean`
-     and `ParametricDispatchLink.lean`, K25/K26 (`parametricDispatchLaunch`, `extendedDispatchLaunch`,
-     and cached counterparts) take `P : DispatchParams` / `E : ExtendedDispatchParams` functionally
-     rather than emitting S4 load events from `isTokenInRankAddr` in `f23.mem` (see also DL-92 below);
-     the bridge proves exact equality between `σ_k22`'s K22 output cells (`is_token_in_rank`,
-     `num_tokens_per_rank`) and `P.tokenToRank` / `P.routeLen` / `P.routing`.
+   - **Sequential per-rank K22 execution (`DL-96`):** `K22AllRanksRun` executes the per-rank K22
+     launches sequentially, rank after rank, on one evolving `DistState`; concurrent multi-rank K22
+     execution is not modeled (although writes are rank-disjoint via
+     `not_isK22WrittenAddr_of_global_ne`).
+   - **Functional routing parameter instead of S4 loads in K23, K25/K26, `send_head`, and K28 (`DL-96`):**
+     `routingOfK22State P σ_k22` reads K22's `is_token_in_rank` cells out of `σ_k22` as a Lean
+     value and passes that routing as a launch parameter to K23 (`repairedK23Launch`), K25
+     `send_head` (`k25SendHeadLaunch`), and K28 (`parametricCombineS4Launch` /
+     `extendedCombineS4Launch`); similarly, K25/K26 (`parametricDispatchLaunch`,
+     `extendedDispatchLaunch`, and cached counterparts) take `P` / `E` functionally. None of K23,
+     K25/K26, `send_head`, or K28 emits S4 load events reading `is_token_in_rank` or
+     `num_tokens_per_rank` cells from memory (even though K23 `notify_dispatch` reads those cells
+     in the source); the bridge proves exact value equality between `σ_k22`'s K22 output cells and
+     `P.tokenToRank` / `P.routeLen` / `P.routing`.
 3. **Narrower K28 coordinator schedule (`DC:239–265`) and retirement substitution
    (`ParametricS4.lean:69–78`, `ParametricS4Extended.lean:50–76`):**
    Both `parametricCombineS4Launch` and `extendedCombineS4Launch` model a narrower per-chunk
@@ -90,7 +100,12 @@ theorem statement in `EndToEnd.lean`, `GetDispatchLayoutContract.lean`, `Paramet
 4. **Extended K28 side conditions (`hCap`, `hSentinel`):**
    `extendedCombineS4Launch` requires `hCap : k28Chunk + (numRedWarps - 1) ≤ k28Cap` and
    `hSentinel : T ≤ k27Sentinel` (`2^25`), neither of which is a host assert in `combine.py`.
-5. **Multi-channel notify boundaries (`numChannels > 1`):**
+5. **Multi-channel value-only composition and notify stand-ins (`numChannels > 1`, `DL-96`):**
+   In §4 (`deepep_k22_extended_end_to_end*`, `deepep_k22_extended_cached_end_to_end`), K22 is
+   composed by value only (not as a state chain from `σ_k22`): `σ_ext25` (`σ_ext26`) and `σ_k28`
+   are free start states constrained only by the multi-channel stand-in premises below (whereas the
+   single-channel theorems in §2 and §3 are genuine state chains `σ_k22 → f23.mem → f25.mem →
+   f25sh.mem → f27.mem → σ_k28`).
    `NotifyRepairContract.repairedK23Launch`, `repairedK24Launch`, and
    `NotifyCombineContract.repairedK27Launch` are proved for single-channel geometry (`num_sms = 2`,
    1 channel). For `numChannels = 1`, K23, K24, and K27 are fully discharged (§2 and §3). For
@@ -1791,7 +1806,7 @@ private theorem extDispatch_bridge_discharges_extRowLayoutS4 (E : ExtendedDispat
 
 /-- UNSIGNED (`#2600` Item 1 + Item 2 — HEADLINE MULTI-CHANNEL, MULTI-HIDDEN, CHUNKED,
 MULTI-REDUCTION-WARP END-TO-END THEOREM).
-Composes:
+Combines (with K22 composed **by value only** via routing equality, not as a state chain; see `DL-96`):
 1. **K22 (`GetDispatchLayoutContract.k22Launch`)** across all ranks `s : Fin E.numRanks` (from raw
    `E.topkIdx`, under `DL85CompilerBarrier cfg` and `DL85ClearOrdering clearCfg`), producing `σ_k22`
    and `routingOfK22State E.toDispatchParams σ_k22`;
@@ -1804,12 +1819,21 @@ Composes:
    (`ParametricS4Extended.extendedCombineS4Launch Ec`, PR `#2780`, parameterized by
    `routingOfK22State E.toDispatchParams σ_k22`).
 
-**Explicit Residual Boundaries (named directly in premises):**
-- `hDL85 : DL85CompilerBarrier cfg` & `hClear : DL85ClearOrdering clearCfg` (DL-85);
-- `hAfterExt25 : AfterNotifyExtDispatchState E σ_ext25` (multi-channel K23 notify boundary for
-  `numChannels > 1`; discharged at `numChannels = 1` in §2–§3);
-- `hBridge.afterNotify : ExtAfterNotifyS4 Ec σ_k28` (multi-channel K27 notify boundary for
-  `numChannels > 1`; discharged at `numChannels = 1` in §2–§3);
+**Composition Scope (`DL-96` — value-level, NOT a state chain):**
+Unlike the single-channel state chains in §2 and §3, K22 is composed here **by value only**
+(through the routing equality `routingOfK22State E.toDispatchParams σ_k22 = E.toDispatchParams.routing`):
+`σ_ext25` is a free start state constrained only by the multi-channel K23 stand-in premise
+`hAfterExt25 : AfterNotifyExtDispatchState E σ_ext25` (and need not come from `σ_k22`), and
+`σ_k28` is a free start state constrained only by `hBridge : MultiChannelExtCombineBridge` (the
+multi-channel K27 stand-in `ExtAfterNotifyS4 Ec σ_k28` plus `x` cells from `f25.mem`).
+
+**Explicit Residual Boundaries (named directly in premises / `DL-96`):**
+- `hDL85 : DL85CompilerBarrier cfg` & `hClear : DL85ClearOrdering clearCfg` (DL-85); sequential
+  rank-by-rank `K22AllRanksRun` on one state; functional routing parameter rather than S4 loads;
+- `hAfterExt25 : AfterNotifyExtDispatchState E σ_ext25` (free start state, multi-channel K23
+  stand-in for `numChannels > 1`; discharged as a state chain at `numChannels = 1` in §2–§3);
+- `hBridge.afterNotify : ExtAfterNotifyS4 Ec σ_k28` (free start state, multi-channel K27 stand-in
+  for `numChannels > 1`; discharged as a state chain at `numChannels = 1` in §2–§3);
 - `hCap : k28Chunk + (numRedWarps - 1) ≤ k28Cap` & `hSentinel : E.numTokens ≤ k27Sentinel`;
 - Narrower K28 coordinator schedule (`DC:239–265`) and DL-92 K25/K26 sender local-load / polling
   wait / hand-written model link boundaries. -/
@@ -1913,9 +1937,11 @@ theorem deepep_k22_extended_end_to_end
     exact ⟨hEq, hSum, fun hdiv =>
       hSum.trans (sum_rankExpertContributionExt_eq_topk_sum E hdiv expertFn s t (fun h' => E.payloadH s t h') h)⟩
 
-/-- UNSIGNED (`#2600` Item 1 + Item 2). **Symbolic completeness of the full multi-channel,
-multi-hidden, chunked, multi-reduction-warp composition** (K22 + Extended K25 + PR `#2775` site
-link & `put_warp` pairing + `evalLocalExpertsExt` + Extended K28). -/
+/-- UNSIGNED (`#2600` Item 1 + Item 2). **Symbolic completeness of the multi-channel,
+multi-hidden, chunked, multi-reduction-warp value-level composition** (`DL-96`: K22 composed by
+value via routing equality; extended K25 and K28 start states instantiated via stand-in witnesses
+rather than a multi-channel K23/K27 state chain; includes PR `#2775` site link & `put_warp`
+pairing + `evalLocalExpertsExt` + Extended K28). -/
 theorem deepep_k22_extended_end_to_end_completes
     (E : ExtendedDispatchParams)
     (k28Cap k28Chunk numRedWarps : Nat)
@@ -2008,11 +2034,15 @@ theorem deepep_k22_extended_end_to_end_completes
   exact ⟨hsum, htopk⟩
 
 /-- UNSIGNED (`#2600` Item 1 + Item 2 — CACHED MULTI-CHANNEL, MULTI-HIDDEN, CHUNKED,
-MULTI-REDUCTION-WARP END-TO-END THEOREM).
-Composes K22 (all ranks) → Extended Cached K26 (`extendedCachedDispatchLaunch` + PR `#2775`
-`K26SiteLowered` with zero K25-only top-k sites and `RecvPutWarpHistoryPaired`) →
-`evalLocalExpertsExt` (reading fresh `recv_x` and cached `recv_topk_idx`/`recv_topk_weights`) →
-Extended K28 (`extendedCombineS4Launch`). -/
+MULTI-REDUCTION-WARP VALUE-LEVEL COMPOSITION).
+Unlike the single-channel state chains in §2 and §3, K22 is composed here **by value only** (via
+the routing equality `routingOfK22State = routing`, `DL-96`): `σ_ext26` is a free start state
+constrained only by the multi-channel K24 stand-in `AfterNotifyExtCachedDispatchState` (not tied
+to `σ_k22`), and `σ_k28` is a free start state constrained only by `MultiChannelExtCombineBridge`
+(the multi-channel K27 stand-in `ExtAfterNotifyS4` plus `x` cells from `f26.mem`). Pairs K22 (by
+value), Extended Cached K26 (`extendedCachedDispatchLaunch` + PR `#2775` `K26SiteLowered` with
+zero K25-only top-k sites and `RecvPutWarpHistoryPaired`), `evalLocalExpertsExt`, and Extended K28
+(`extendedCombineS4Launch`). -/
 theorem deepep_k22_extended_cached_end_to_end
     (E : ExtendedDispatchParams)
     (newPayloadH : Fin E.numRanks → Fin E.numTokens → Fin E.hidden → ℝ)
@@ -2289,9 +2319,11 @@ theorem neg_k22_corruptedIsTokenInRank_breaks_k23_to_k25_bridge
     rw [hEqInsert, Finset.card_insert_of_notMem hNotMem] at hCardEq
     omega
 
-/-- UNSIGNED. **Multi-channel K25 negative control (composed):**
-dropping the chunk room wait (`droppedRoomWaitExtVariant`) breaks `DRF` on any wrapping channel
-(`E.ringCap < E.chRouteLen c₀ s₀ d₀`). -/
+/-- UNSIGNED. **Direct re-export of `ParametricDispatchLink.neg_ext_k25_droppedRoomWait_not_drf`:**
+re-exposes the standalone multi-channel K25 dropped chunk-room-wait (`droppedRoomWaitExtVariant`)
+`¬ DRF` control in this namespace (for any wrapping channel `E.ringCap < E.chRouteLen c₀ s₀ d₀`);
+this theorem does not itself compose another stage (its name keeps `_composed` only to preserve the
+existing statement identifier unchanged). -/
 theorem neg_ext_k25_droppedRoomWait_not_drf_composed (E : ExtendedDispatchParams)
     (σ_ext25 : DistState) (hAfter : AfterNotifyExtDispatchState E σ_ext25)
     (c₀ : Fin E.numChannels) (s₀ d₀ : Fin E.numRanks)
