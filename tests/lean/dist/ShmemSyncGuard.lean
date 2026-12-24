@@ -69,13 +69,14 @@ import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.LaunchRewrite
 import VeriTile.TileLang.Scale.SignalFill
+import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.CursorNested
-import VeriTile.TileLang.Scale.WarpShuffle
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
