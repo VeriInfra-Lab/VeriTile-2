@@ -164,4 +164,14 @@ example : (match scaleIntPowBody with
     | _ => none) = some (.assign (.variable `min_head)
         (.binary .sub (.binary .pow (.integer 2) (.integer 31)) (.integer 1))) := rfl
 
+-- Admission guard (DL-99 scope): in TileScale mode a direct program with both integer `**` forms,
+-- `T.alloc_var(T.int32, init=2 ** 25)` and `2 ** 31 - 1`, is admitted. A `**` refusal wired for
+-- TileLang must keep this `true`; that PR adds the TileLang-mode twin with `false`.
+example : ({ direct [
+    .assign (.variable `last_head) (.call `T.alloc_var [.pos (.ident `T.int32),
+      .keyword `init (.binary .pow (.integer 2) (.integer 25))]),
+    .assign (.variable `min_head) (.binary .sub (.binary .pow (.integer 2) (.integer 31)) (.integer 1))]
+    with mode := .tileScale } : Program).accepted = true := by
+  decide +kernel
+
 end TileLangManualAcceptance

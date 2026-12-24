@@ -400,7 +400,7 @@
         "kernel": "gelu_backward",
         "kind": "restated",
         "source_path": "bench/nanogpt/gelu/tilelang/kernels_sqrt.py",
-        "source_sha256": "3f5ac2c58236b2d15b3f16505c16afe17cfe606a5b4d80c633a5c1f88da130af",
+        "source_sha256": "d871f84dfbbb7cf02a411f91a7417b6f226fb4d939fcd3712b59a4aeb1dd9d2a",
         "compile_options": {
           "tl.enable_fast_math": false
         }
@@ -508,7 +508,7 @@
         "kernel": "coefficient",
         "kind": "restated",
         "source_path": "bench/nanogpt/grad_clip/tilelang/kernels_sqrt.py",
-        "source_sha256": "d252263fa0bf910b49098e799d939a02196eb6bb43177f9b592cef196d6fe6d9",
+        "source_sha256": "4d8303a0f4aa20c7019baac716677370c56a8d484ac146c91c72e78f6b98da90",
         "compile_options": {
           "tl.enable_fast_math": false
         },
@@ -602,7 +602,7 @@
         "kernel": "layernorm_forward_bias",
         "kind": "restated",
         "source_path": "bench/nanogpt/layernorm/tilelang/kernels_sqrt.py",
-        "source_sha256": "2d02499af8f0859d9992d3dbe6648903ea2f8d3dc5ac96dff89b6448093377b4",
+        "source_sha256": "499c34561c52a79e65120f2b9952692d261fcd7af7d1e2a20466cf1478322d0d",
         "compile_options": {
           "tl.enable_fast_math": false
         }
@@ -753,7 +753,7 @@
         "kernel": "layernorm_forward_nobias",
         "kind": "restated",
         "source_path": "bench/nanogpt/layernorm/tilelang/kernels_sqrt.py",
-        "source_sha256": "2d02499af8f0859d9992d3dbe6648903ea2f8d3dc5ac96dff89b6448093377b4",
+        "source_sha256": "499c34561c52a79e65120f2b9952692d261fcd7af7d1e2a20466cf1478322d0d",
         "compile_options": {
           "tl.enable_fast_math": false
         }

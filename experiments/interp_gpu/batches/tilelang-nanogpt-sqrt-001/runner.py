@@ -6,8 +6,10 @@ Two kinds of test, one per nanoGPT TileLang kernel that used `**` on a TIR opera
   with a Torch reference of the same arithmetic.
 - `<family>/<kernel>/original` compiles the original kernel (`kernels.py`) and expects pinned
   TileLang to reject it with `TypeError: unsupported operand type(s) for ** or pow()`. It then
-  raises the tagged `SqrtBatchCompileRejected` (exit 3, `compile_error`). Any other outcome is a
-  `runtime_error`: an original that compiles, or one that fails for another reason.
+  raises the tagged `SqrtBatchCompileRejected` (exit 3, `compile_error`). An original that compiles
+  raises `SqrtBatchOriginalCompiled`, whose name contains `compil`, so `gpurun` also records it as a
+  `compile_error`; one that fails for another reason is recorded by its exception class. Either
+  way its stderr lacks the `SqrtBatchCompileRejected` line, and the judge reports FAIL.
 """
 from __future__ import annotations
 
