@@ -63,6 +63,7 @@ import VeriTile.TileLang.Scale.BlockSend
 import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.TileLang.Scale.ThreadLaunchAt
+import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.CursorMeta
 
