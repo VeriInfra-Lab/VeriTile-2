@@ -110,7 +110,8 @@ private theorem region_of_mem {x : Expr.Region} {p : Addr} (hp : p ∈ x.addrs) 
   obtain ⟨_, -, rfl⟩ := List.mem_map.1 hp
   rfl
 
-theorem dd91_admits (tx : Nat) : copyAdmits (thread r tx) (perRank r N) (prefixMatrix r N) = true := by
+theorem dd91_admits (tx : Nat) : copyAdmits (thread r tx) (perRank r N) (prefixMatrix r N) =
+    Bool.true := by
   unfold copyAdmits
   simp only [Bool.and_eq_true, decide_eq_true_eq]
   refine ⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, copyIndices_map_nodup (addrs_nodup_dense2 rfl)⟩
