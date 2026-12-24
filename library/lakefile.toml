@@ -1031,6 +1031,7 @@ globs = [
   "tests.lean.TileLangExecFootprint",
   "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileScaleWarpOps",
+  "tests.lean.TileScaleWarpShuffle",
   "tests.lean.TileLangScaleBlocksCut",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
