@@ -5,7 +5,8 @@ TIR operand at eager IR generation (GPU batch `tilelang-l71-fused-layernorm-001`
 original `kernels.py` beside this file does not compile on the pin. This file repeats the
 kernels of `kernels.py` that use `**` on a TIR operand, with each such `e ** 0.5` written
 `T.sqrt(e)` and nothing else changed. `kernels.py` and its theorems are kept unchanged.
-The new theorems are in `KernelsSqrt.lean` and `CorrectSqrt.lean` (namespace `...TileLang.Sqrt`).
+Its Lean quotation and theorems are not written yet (#2782 follow-up); until then this
+source has GPU evidence only.
 GPU batch `tilelang-nanogpt-sqrt-001` runs these kernels and checks that the pin rejects the
 originals. No claim is made about IEEE-754 rounding or GPU execution.
 """
