@@ -23,6 +23,8 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-131 | In thread semantics, `T.fill`/`T.clear` of a fragment buffer and `T.copy` into shared or global memory are refused by name (`fillPartitionFragmentRefusal`, `threadCopyRefusal`). The per-thread cells follow the inferred fragment layout, or a copy instruction that the pinned lowering chooses by target and operands (bulk TMA, `ldmatrix`/`stmatrix`, or SIMT). The model states neither. | B (stated) | K24 (`DD:91`), K28 | declared, #2804 |
 | DL-132 | The per-thread launch `threadLaunchAt` (F10b, #2804) has no footprint-soundness theorem of its own. `threadLaunch_sound`, `Cursor.program_sound` and `stmtsFx_sound` take `ContractsSound`, which is stated for the default library `libraryAt`; `threadLibraryAt_sound` covers each per-thread builder but is not threaded through that chain. `threadLaunchAt_agrees` gives the same start, segment and next event as `threadLaunch` only at cursors whose remaining statements invoke none of `T.fill`, `T.clear` and `T.copy` at any depth: a syntactic condition that also excludes local-buffer fills, on which the two libraries agree. | B (stated) | K22 (`DL:89`, `DL:120`) | declared, #2804 |
 | DL-133 | In thread semantics (`threadLibraryAt`, `threadLaunchAt`), `T.copy` into a fragment buffer is refused by name (`threadCopyFragmentRefusal`, F10b, #2804). TileLang distributes a fragment over the threads by an inferred layout, so the A5 copy, which writes the whole fragment, would overstate what each thread writes. The model does not state the per-thread part. A copy into a local buffer stays whole. `libraryAt` still admits the copy. | B (stated) | none of the #2597 plan sites (no fragment buffer there) | declared, #2804 |
+| DL-120 | The nested-site cursor `Scale.Nested.program` evaluates each branch condition in the agent's own frame. It does not check that a CTA-collective site under a branch, such as `T.sync_threads()`, is reached by every thread of the CTA. Uniformity of the K22 branches `DL:95` and `DL:118` and of the K28 branch `DC:147` is not proved. | B (stated) | K22, K28, K23–K27 | declared, #2804 |
+| DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -103,3 +105,22 @@ In [EndToEndK22Extended.lean](../bench/tilelang/deepep_v1_combine/EndToEndK22Ext
 3. **Functional routing parameter instead of S4 loads:** K23 (`notify_dispatch`, which reads `is_token_in_rank`/`num_tokens_per_rank` in the source), K25/K26, `send_head`, and K28 take the routing as a launch parameter computed from K22's cells (`routingOfK22State`) rather than emitting S4 load events from those cells.
 4. **Composed stage boundaries:** K28 runs under the narrower coordinator schedule (`DC:239–265`) with `retireWH` substituting for `warp_retired`, plus side conditions `hCap : k28Chunk + (numRedWarps - 1) ≤ k28Cap` and `hSentinel : T ≤ k27Sentinel`; expert evaluation (`evalLocalExperts`/`evalLocalExpertsExt`) is a pure rank-local function over S4 memory rather than an S4 launch; cached single-channel composition starts K24 from `K25DispatchPost`; and K22/K25/K26 retain `DL-85` and `DL-92`.
 
+## DL-120 · Branches around nested sites
+
+[`Scale.Nested.program`](../VeriTile/TileLang/Scale/CursorNested.lean) admits
+communication sites nested under a local branch. This replaces, for branches only,
+the refusal of nested communication recorded in [DL-89](#dl-89); DL-89's text is
+unchanged. The walk evaluates the branch condition in the current frame, adds the
+condition's reads to the segment footprint, and continues with the selected arm. `walk_stmts` states that this is the
+executor's sequential meaning of the source. A grid-binder branch (`if bx == 0`) and a
+thread-index branch (`if tx < n`) are the same case per thread. The model does not check
+that all threads of a CTA take the same arm. A divergent `T.sync_threads()` under a
+thread-dependent branch therefore reaches whatever the barrier cut lowers to; it is not
+refused. Where the local prefix hides no site, `segment_eq` and `next_eq` show that the
+program is `Cursor.program`.
+
+## DL-121 · Sites nested in loops
+
+The same walk still refuses a site nested in a local loop or a `T.ws` role, with the
+named error `nested communication site inside a local loop or role`. That case is F7c of
+#2804.
