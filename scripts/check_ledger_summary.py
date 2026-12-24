@@ -249,7 +249,8 @@ def check_summary(text):
                 errors.append(f'Summary {group!r} `{value}`: states {count[0]}, rows give {len(actual)}'
                               f' ({", ".join(actual) or "none"})')
             named = ids(cell)
-            if named and named != set(actual):
+            # Rows whose label has no K/D/L id (e.g. the TileScale ports) cannot be named by id; the count covers them.
+            if named and named != {a for a in actual if ROW_ID.fullmatch(a)}:
                 errors.append(f'Summary {group!r} `{value}`: names {", ".join(sorted(named, key=natural))},'
                               f' rows give {", ".join(actual) or "none"}')
 
