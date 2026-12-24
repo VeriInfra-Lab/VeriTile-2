@@ -10,16 +10,19 @@ import VeriTile.Dist.Event.Access
 - **ValidWork** (`resolveRendezvous_eq`, `resolveRendezvous_word`, `resolveRendezvous_spec`): a successful cut is
   issued by a CTA or a thread, and its head is event `k` of the signed row
   (`BlocksCut.roundEvent_eq`), where `k` is the agent's rendezvous phase on that tensor.
-  Every group is a singleton (#2804 F21, `resolveRendezvous_singleton`): between the
-  arrival and the return of `T.barrier_blocks`, each word release of DL-140 is its own group,
-  a system-scope release on word `barrier[rank]` of a peer (`resolveRendezvous_word`).
+  Every group is a singleton (#2804 F21, `resolveRendezvous_singleton`): before the
+  arrival of `T.barrier_blocks`, each word release of DL-140 is its own group, a system-scope
+  release on word `barrier[rank]` of a peer (`resolveRendezvous_word`).
 - **Shared key** (`half_counter`, `rendezvous_half_odd`): both rows use the counter of the tensor's
   key, and the return of call `m + 1` waits for `(m + 1) * count` arrivals, whichever of the
   two calls made the earlier rounds.
-- **WorkRuns** (`rendezvous_round`): from an even phase `2 m`, the arrival; then an empty
-  segment that leaves the frame unchanged; for `T.barrier_blocks`, each word release as its own
-  group after an empty segment (`Singles`); then the return; then the statements after the
-  call, at phase `2 m + 2`, with the tensor binding, key and count kept.
+- **WorkRuns** (`rendezvous_round`): from an even phase `2 m`, for `T.barrier_blocks`, each
+  word release as its own group, each followed by an empty segment (`Chain`); then the
+  arrival; then an empty segment that leaves the frame unchanged; then the return; then the
+  statements after the call, at phase `2 m + 2`, with the tensor binding, key and count kept.
+- **Releases before the return** (`releases_before_arrival`): in any interleaving that keeps
+  each agent's order, a prefix that holds an agent's arrival holds all of its releases, so a
+  return that has counted a peer's arrival comes after that peer's releases.
 - **ReadFree** (`rendezvousNext_readFree`, `withWords_readFree`, `wordNext_readFree`).
 - **Word edge** (`wordRelease_syncEdge`): a system-scope acquire load of a released word,
   as in the patched references, has a `SyncEdge` from the release.
@@ -147,7 +150,7 @@ theorem resolveRendezvous_word {q : Cursor} {s : Statement} {a : Agent} {release
 
 /-- **ValidWork, block rendezvous.** A successful cut has passed the site check
 (`rendezvousSite_spec`). It is either the agent's next word release of DL-140 alone (only
-between the arrival and the return of `T.barrier_blocks`), or, when none is left, event `k`
+before the arrival of `T.barrier_blocks`), or, when none is left, event `k`
 of the signed row on the tensor's key alone, where `k` is the agent's phase on the tensor.
 The continuation accepts every result list. -/
 theorem resolveRendezvous_spec {q : Cursor} {s : Statement} {a : Agent} {release : Bool} {n : Name}
@@ -347,41 +350,33 @@ private theorem after_empty {ctx : Worker} {p : Cursor} (hc : p.code = []) (hp :
   have hl : p.localPrefix = .ok [] := by simp [localPrefix, hc, Macro.anyNestedList]
   simp [after, effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind, Except.bind]
 
-/-- #2804 F21. From `p`, the agent issues each emission of `es` as a group of its own, each
-followed by an empty segment that changes nothing, and then `P` holds. -/
-def Singles (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) :
-    List Emission → Cursor → (Cursor → Prop) → Prop
-  | [], p, P => P p
-  | e :: es, p, P => ∀ σ, ∃ k, p.cutAfter ctx layout (p.frame σ) = .ok (.emitGroup e [] k) ∧
+/-- #2804 F21. The cut `r` issues each emission of `es` as a group of its own, each followed by
+an empty segment that changes nothing, and the cut after the last one satisfies `F`. -/
+def Chain (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    List Emission → Except String (Next (Except String Cursor)) →
+      (Except String (Next (Except String Cursor)) → Prop) → Prop
+  | [], r, F => F r
+  | e :: es, r, F => ∃ k, r = .ok (.emitGroup e [] k) ∧
       ∀ vs, ∃ p', k vs = .ok p' ∧ p'.code = [] ∧ (∀ σ, p'.after ctx σ = .ok (p'.frame σ)) ∧
-        Singles ctx layout es p' P
+        ∀ σ, Chain ctx layout es (p'.cutAfter ctx layout (p'.frame σ)) F
 
-theorem Singles.mono {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
-    {P Q : Cursor → Prop} (hPQ : ∀ p, P p → Q p) :
-    ∀ {es : List Emission} {p : Cursor}, Singles ctx layout es p P → Singles ctx layout es p Q
-  | [], _, h => hPQ _ h
-  | _ :: _, _, h => fun σ => by
-    obtain ⟨k, hk, hn⟩ := h σ
+theorem Chain.mono {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {F G : Except String (Next (Except String Cursor)) → Prop} (hFG : ∀ r, F r → G r) :
+    ∀ {es : List Emission} {r}, Chain ctx layout es r F → Chain ctx layout es r G
+  | [], _, h => hFG _ h
+  | _ :: _, _, h => by
+    obtain ⟨k, hk, hn⟩ := h
     exact ⟨k, hk, fun vs => by
       obtain ⟨p', h1, h2, h3, h4⟩ := hn vs
-      exact ⟨p', h1, h2, h3, Singles.mono hPQ h4⟩⟩
-
-/-- The cursor between the arrival and the return of a round, after `j` word releases. -/
-private def Mid (p : Cursor) (f : Expr.Frame) (s : Statement) (ss : List Statement) (n : Name)
-    (view : Expr.Region) (key count m j : Nat) (c : Cursor) : Prop :=
-  c.terminal = none ∧ c.todo = s :: ss ∧ c.signals = p.signals ∧ c.pending = none ∧
-    c.fixed = f.fixed ∧ c.floats = f.floats ∧ c.names.lookup n = some (.region view) ∧
-    BlocksCut.natOf c.names (BlocksCut.keyName n) "key" = .ok key ∧
-    BlocksCut.countOf c.names n = .ok count ∧ BlocksCut.phaseOf c.names n = .ok (2 * m + 1) ∧
-    BlocksCut.wordsOf c.names n = j
+      exact ⟨p', h1, h2, h3, fun σ => Chain.mono hFG (h4 σ)⟩⟩
 
 /-- **WorkRuns, block rendezvous.** At a `T.sync_blocks(n)` or `T.barrier_blocks(n)` cut from
-the even phase `2 m`, the agent issues the arrival alone. Its continuation has an empty segment
-that changes nothing. For `T.barrier_blocks` the agent then issues each word release of
-DL-140 as its own group, each followed by an empty segment (#2804 F21). It then issues the
-return at `(m + 1) * count`, and continues with the statements after the call at phase
-`2 m + 2`, with the same tensor binding, key and count, signals, fixed names and floating
-semantics. -/
+the even phase `2 m` with no word release issued yet, the agent first issues, for
+`T.barrier_blocks`, each word release of DL-140 as its own group, each followed by an empty
+segment (#2804 F21). It then issues the arrival alone, an empty segment that changes nothing,
+the return at `(m + 1) * count`, and continues with the statements after the call at phase
+`2 m + 2` and no release issued, with the same tensor binding, key and count, signals, fixed
+names and floating semantics. -/
 theorem rendezvous_round {ctx : Worker} {p : Cursor}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
     {release : Bool} {n : Name} {view : Expr.Region} {extent stride key count m : Nat}
@@ -391,117 +386,153 @@ theorem rendezvous_round {ctx : Worker} {p : Cursor}
     (hsp : view.base.space = .global ctx.agent.rankOf) (hr : ctx.agent.rankOf < extent)
     (hkey : BlocksCut.natOf f.names (BlocksCut.keyName n) "key" = .ok key)
     (hc : BlocksCut.countOf f.names n = .ok count) (hk : BlocksCut.phaseOf f.names n = .ok (2 * m))
-    (hp : BlocksCut.peers ctx.agent extent = .ok ds) :
-    ∃ k1, p.cutAfter ctx layout f = .ok (.emitGroup
+    (hw : BlocksCut.wordsOf f.names n = 0) (hp : BlocksCut.peers ctx.agent extent = .ok ds) :
+    Chain ctx layout (if release then
+        (BlocksCut.Site.mk view extent stride key count (2 * m) ds).releases ctx.agent else [])
+      (p.cutAfter ctx layout f) fun r => ∃ k1, r = .ok (.emitGroup
         ⟨ctx.agent, .bump ⟨BlocksCut.counter key, .add, 1, BlocksCut.arrivalMode release⟩, .noValue⟩
         [] k1) ∧
       ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
-        Singles ctx layout (if release then
-            (BlocksCut.Site.mk view extent stride key count (2 * m) ds).releases ctx.agent else [])
-          p1 fun p' => ∀ σ, ∃ k2, p'.cutAfter ctx layout (p'.frame σ) = .ok (.emitGroup
+        ∀ σ, ∃ k2, p1.cutAfter ctx layout (p1.frame σ) = .ok (.emitGroup
             ⟨ctx.agent, .wait (BlocksCut.counter key) .ge ((m + 1) * count) .plain, .noValue⟩ [] k2) ∧
           ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
             p2.fixed = f.fixed ∧ p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
             p2.names.lookup n = some (.region view) ∧
             BlocksCut.natOf p2.names (BlocksCut.keyName n) "key" = .ok key ∧
             BlocksCut.countOf p2.names n = .ok count ∧
-            BlocksCut.phaseOf p2.names n = .ok (2 * m + 2) := by
+            BlocksCut.phaseOf p2.names n = .ok (2 * m + 2) ∧ BlocksCut.wordsOf p2.names n = 0 := by
   let s := rendezvousCall release n
   let L := if release then
     (BlocksCut.Site.mk view extent stride key count (2 * m) ds).releases ctx.agent else []
-  have h1 : p.cutAfter ctx layout f = (start f ss p.signals).resolveCut s ctx.agent layout := by
-    simp [cutAfter, hterm, hrest, s]
-  let q := start f ss p.signals
-  have hq : q.names = f.names := rfl
   have hc0 := BlocksCut.countOf_pos hc
-  have hx := rendezvousSite_eq (q := q) (a := ctx.agent) (hq ▸ hv) hax hty h64 hsp hr (hq ▸ hkey)
-    (hq ▸ hc) (hq ▸ hk) hp
   have h2m : (2 * m) % 2 = 0 := by omega
-  have hw0 : (BlocksCut.Site.mk view extent stride key count (2 * m) ds).nextRelease ctx.agent release
-      (BlocksCut.wordsOf q.names n) = none := by
-    simp [BlocksCut.Site.nextRelease, h2m]
-  -- One step between the arrival and the return, from the cursor `c` after `j` releases.
-  have step : ∀ j c, Mid p f s ss n view key count m j c → ∀ σ,
-      let q1 := start (c.frame σ) ss c.signals
-      c.cutAfter ctx layout (c.frame σ) = q1.resolveRendezvous s ctx.agent release n ∧
-        q1.names = c.names ∧
-        q1.rendezvousSite ctx.agent n = .ok ⟨view, extent, stride, key, count, 2 * m + 1, ds⟩ ∧
-        (BlocksCut.Site.mk view extent stride key count (2 * m + 1) ds).nextRelease ctx.agent
-          release (BlocksCut.wordsOf q1.names n) = L[j]? := by
-    rintro j c ⟨ht, htd, hsg, -, -, -, hv1, hkey1, hc1, hk1, hw1⟩ σ
-    have hr1 : c.rest = s :: ss := by simp [rest, htd, hsg, s, site_rendezvousCall]
-    refine ⟨?_, rfl, rendezvousSite_eq hv1 hax hty h64 hsp hr hkey1 hc1 hk1 hp, ?_⟩
-    · simp only [cutAfter, ht, hr1]
-      exact resolveCut_call _ _ _ _ _
-    · have h2m1 : (2 * m + 1) % 2 = 1 := by omega
-      show BlocksCut.Site.nextRelease _ _ _ (BlocksCut.wordsOf c.names n) = _
-      rw [hw1]
-      cases release
-      · simp [BlocksCut.Site.nextRelease, L]
-      · simp [BlocksCut.Site.nextRelease, h2m1, L]
-        rfl
-  have hmid : ∀ d j c, L.length - j = d → j ≤ L.length → Mid p f s ss n view key count m j c →
-      Singles ctx layout (L.drop j) c fun p' => ∀ σ, ∃ k2, p'.cutAfter ctx layout (p'.frame σ) =
-          .ok (.emitGroup ⟨ctx.agent, .wait (BlocksCut.counter key) .ge ((m + 1) * count) .plain,
-            .noValue⟩ [] k2) ∧
-        ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
-          p2.fixed = f.fixed ∧ p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
-          p2.names.lookup n = some (.region view) ∧
-          BlocksCut.natOf p2.names (BlocksCut.keyName n) "key" = .ok key ∧
-          BlocksCut.countOf p2.names n = .ok count ∧
-          BlocksCut.phaseOf p2.names n = .ok (2 * m + 2) := by
+  have hnext : ∀ j, (BlocksCut.Site.mk view extent stride key count (2 * m) ds).nextRelease
+      ctx.agent release j = L[j]? := by
+    intro j
+    cases release
+    · simp [BlocksCut.Site.nextRelease, L]
+    · simp [BlocksCut.Site.nextRelease, h2m, L]
+  -- From a frame `g` at phase `2 m` after `j` releases.
+  have hmid : ∀ d j (g : Expr.Frame), L.length - j = d → j ≤ L.length →
+      g.names.lookup n = some (.region view) →
+      BlocksCut.natOf g.names (BlocksCut.keyName n) "key" = .ok key →
+      BlocksCut.countOf g.names n = .ok count → BlocksCut.phaseOf g.names n = .ok (2 * m) →
+      BlocksCut.wordsOf g.names n = j → g.fixed = f.fixed → g.floats = f.floats →
+      Chain ctx layout (L.drop j) ((start g ss p.signals).resolveRendezvous s ctx.agent release n)
+        fun r => ∃ k1, r = .ok (.emitGroup ⟨ctx.agent, .bump ⟨BlocksCut.counter key, .add, 1,
+            BlocksCut.arrivalMode release⟩, .noValue⟩ [] k1) ∧
+          ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
+            ∀ σ, ∃ k2, p1.cutAfter ctx layout (p1.frame σ) = .ok (.emitGroup
+                ⟨ctx.agent, .wait (BlocksCut.counter key) .ge ((m + 1) * count) .plain, .noValue⟩
+                [] k2) ∧
+              ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
+                p2.fixed = f.fixed ∧ p2.floats = f.floats ∧ p2.pending = none ∧
+                p2.terminal = none ∧ p2.names.lookup n = some (.region view) ∧
+                BlocksCut.natOf p2.names (BlocksCut.keyName n) "key" = .ok key ∧
+                BlocksCut.countOf p2.names n = .ok count ∧
+                BlocksCut.phaseOf p2.names n = .ok (2 * m + 2) ∧
+                BlocksCut.wordsOf p2.names n = 0 := by
     intro d
     induction d with
     | zero =>
-      intro j c hd hj hc'
+      intro j g hd hj hv1 hkey1 hc1 hk1 hw1 hfx hfl
       have hjl : j = L.length := by omega
       subst hjl
       rw [List.drop_length]
-      intro σ
-      obtain ⟨hcut, hqn, hx1, hw1⟩ := step _ c hc' σ
-      rw [List.getElem?_eq_none (by omega)] at hw1
-      rw [hcut, resolveRendezvous_eq hx1 hc0 hw1, rendezvous_half_odd]
-      refine ⟨_, rfl, fun _ => ⟨_, rfl, ?_⟩⟩
-      obtain ⟨ht, htd, hsg, hpd, hfx, hfl, hv1, hkey1, hc1, -, -⟩ := hc'
-      let q1 := start (c.frame σ) ss c.signals
-      obtain ⟨hv2, hkey2, hc2, hk2, -⟩ := lookup_withWords (q1.rendezvousNext s n (2 * m + 1)) n 0
-      obtain ⟨hv3, hkey3, hc3, hk3⟩ := lookup_rendezvousNext q1 s n (2 * m + 1)
-      refine ⟨by simp [withWords, rendezvousNext, start], hsg, hfx, hfl, rfl, rfl,
-        hv2.trans (hv3.trans (hqn ▸ hv1)), hkey2.trans (hkey3.trans (hqn ▸ hkey1)),
-        hc2.trans (hc3.trans (hqn ▸ hc1)), hk2.trans hk3⟩
+      let q := start g ss p.signals
+      have hx := rendezvousSite_eq (q := q) (a := ctx.agent) hv1 hax hty h64 hsp hr hkey1 hc1 hk1 hp
+      have hw0 : (BlocksCut.Site.mk view extent stride key count (2 * m) ds).nextRelease ctx.agent
+          release (BlocksCut.wordsOf q.names n) = none := by
+        show _ = none
+        rw [show BlocksCut.wordsOf q.names n = L.length from hw1, hnext,
+          List.getElem?_eq_none (Nat.le_refl _)]
+      show ∃ k1, q.resolveRendezvous s ctx.agent release n = _ ∧ _
+      rw [resolveRendezvous_eq hx hc0 hw0, rendezvous_half_even]
+      refine ⟨_, rfl, fun _ => ⟨(q.rendezvousNext s n (2 * m)).withWords n 0, rfl, ?_, ?_,
+        fun σ => ?_⟩⟩
+      · simp [code, withWords, rendezvousNext, q, start, s, site_rendezvousCall]
+      · exact after_empty (by simp [code, withWords, rendezvousNext, q, start, s,
+          site_rendezvousCall]) rfl
+      · let p1 := (q.rendezvousNext s n (2 * m)).withWords n 0
+        have hr1 : p1.rest = s :: ss := by
+          simp [p1, rest, withWords, rendezvousNext, q, start, s, site_rendezvousCall]
+        have h2 : p1.cutAfter ctx layout (p1.frame σ) =
+            (start (p1.frame σ) ss p1.signals).resolveCut s ctx.agent layout := by
+          simp only [cutAfter, hr1]
+          rfl
+        let q1 := start (p1.frame σ) ss p1.signals
+        obtain ⟨hv2, hkey2, hc2, hk2, -⟩ := lookup_withWords (q.rendezvousNext s n (2 * m)) n 0
+        obtain ⟨hv3, hkey3, hc3, hk3⟩ := lookup_rendezvousNext q s n (2 * m)
+        have hx1 := rendezvousSite_eq (q := q1) (a := ctx.agent) (hv2.trans (hv3.trans hv1)) hax hty
+          h64 hsp hr (hkey2.trans (hkey3.trans hkey1)) (hc2.trans (hc3.trans hc1)) (hk2.trans hk3) hp
+        have h2m1 : ¬ (2 * m + 1) % 2 = 0 := by omega
+        have hw1' : (BlocksCut.Site.mk view extent stride key count (2 * m + 1) ds).nextRelease
+            ctx.agent release (BlocksCut.wordsOf q1.names n) = none := by
+          simp [BlocksCut.Site.nextRelease]
+        rw [h2, resolveCut_call, resolveRendezvous_eq hx1 hc0 hw1', rendezvous_half_odd]
+        refine ⟨_, rfl, fun _ => ⟨(q1.rendezvousNext s n (2 * m + 1)).withWords n 0, rfl, ?_⟩⟩
+        obtain ⟨hv4, hkey4, hc4, hk4, hw4⟩ := lookup_withWords (q1.rendezvousNext s n (2 * m + 1)) n 0
+        obtain ⟨hv5, hkey5, hc5, hk5⟩ := lookup_rendezvousNext q1 s n (2 * m + 1)
+        exact ⟨by simp only [withWords, rendezvousNext, if_neg h2m1]; rfl, rfl, hfx, hfl, rfl, rfl,
+          hv4.trans (hv5.trans (hv2.trans (hv3.trans hv1))),
+          hkey4.trans (hkey5.trans (hkey2.trans (hkey3.trans hkey1))),
+          hc4.trans (hc5.trans (hc2.trans (hc3.trans hc1))), hk4.trans hk5, hw4⟩
     | succ d ih =>
-      intro j c hd hj hc'
+      intro j g hd hj hv1 hkey1 hc1 hk1 hw1 hfx hfl
       have hjl : j < L.length := by omega
       rw [List.drop_eq_getElem_cons hjl]
-      intro σ
-      obtain ⟨hcut, hqn, hx1, hw1⟩ := step _ c hc' σ
-      rw [List.getElem?_eq_getElem hjl] at hw1
-      rw [hcut, resolveRendezvous_word hx1 hw1]
-      refine ⟨_, rfl, fun _ => ⟨_, rfl, ?_, ?_, ih (j + 1) _ (by omega) (by omega) ?_⟩⟩
-      · obtain ⟨-, htd, hsg, -⟩ := hc'
-        simp [code, wordNext, withWords, start, hsg, s, site_rendezvousCall]
-      · exact after_empty (by simp [code, wordNext, withWords, start, s, site_rendezvousCall]) rfl
-      · obtain ⟨ht, htd, hsg, hpd, hfx, hfl, hv1, hkey1, hc1, hk1, hw⟩ := hc'
-        let q1 := start (c.frame σ) ss c.signals
-        obtain ⟨hv2, hkey2, hc2, hk2, hw2⟩ := lookup_withWords q1 n (BlocksCut.wordsOf q1.names n + 1)
-        refine ⟨rfl, rfl, hsg, rfl, hfx, hfl, hv2.trans (hqn ▸ hv1), hkey2.trans (hqn ▸ hkey1),
-          hc2.trans (hqn ▸ hc1), hk2.trans (hqn ▸ hk1), ?_⟩
-        show BlocksCut.wordsOf (q1.withWords n (BlocksCut.wordsOf q1.names n + 1)).names n = j + 1
-        rw [hw2, hqn, hw]
-  rw [h1, resolveCut_call, resolveRendezvous_eq hx hc0 hw0]
-  simp only [rendezvous_half_even]
-  refine ⟨_, rfl, fun _ => ⟨(q.rendezvousNext s n (2 * m)).withWords n 0, rfl, ?_, ?_, ?_⟩⟩
-  · simp [code, withWords, rendezvousNext, q, start, s, site_rendezvousCall]
-  · exact after_empty (by simp [code, withWords, rendezvousNext, q, start, s, site_rendezvousCall]) rfl
-  · have hM : Mid p f s ss n view key count m 0 ((q.rendezvousNext s n (2 * m)).withWords n 0) := by
-      obtain ⟨hv2, hkey2, hc2, hk2, hw2⟩ := lookup_withWords (q.rendezvousNext s n (2 * m)) n 0
-      obtain ⟨hv3, hkey3, hc3, hk3⟩ := lookup_rendezvousNext q s n (2 * m)
-      exact ⟨rfl, by simp [withWords, rendezvousNext, q, start, h2m], rfl, rfl, rfl, rfl,
-        hv2.trans (hv3.trans (hq ▸ hv)), hkey2.trans (hkey3.trans (hq ▸ hkey)),
-        hc2.trans (hc3.trans (hq ▸ hc)), hk2.trans hk3, hw2⟩
-    have h := hmid L.length 0 _ (Nat.sub_zero _) (Nat.zero_le _) hM
-    rw [List.drop_zero] at h
-    exact h
+      let q := start g ss p.signals
+      have hx := rendezvousSite_eq (q := q) (a := ctx.agent) hv1 hax hty h64 hsp hr hkey1 hc1 hk1 hp
+      have hws : (BlocksCut.Site.mk view extent stride key count (2 * m) ds).nextRelease ctx.agent
+          release (BlocksCut.wordsOf q.names n) = some L[j] := by
+        show _ = _
+        rw [show BlocksCut.wordsOf q.names n = j from hw1, hnext, List.getElem?_eq_getElem hjl]
+      refine ⟨_, resolveRendezvous_word hx hws, fun _ => ⟨q.wordNext s n (BlocksCut.wordsOf q.names n),
+        rfl, ?_, ?_, fun σ => ?_⟩⟩
+      · simp [code, wordNext, withWords, q, start, s, site_rendezvousCall]
+      · exact after_empty (by simp [code, wordNext, withWords, q, start, s, site_rendezvousCall]) rfl
+      · let p' := q.wordNext s n (BlocksCut.wordsOf q.names n)
+        have hr1 : p'.rest = s :: ss := by
+          simp [p', rest, wordNext, withWords, q, start, s, site_rendezvousCall]
+        have h2 : p'.cutAfter ctx layout (p'.frame σ) =
+            (start (p'.frame σ) ss p.signals).resolveRendezvous s ctx.agent release n := by
+          simp only [cutAfter, hr1]
+          exact resolveCut_call _ _ _ _ _
+        rw [h2]
+        obtain ⟨hv2, hkey2, hc2, hk2, hw2⟩ := lookup_withWords q n (BlocksCut.wordsOf q.names n + 1)
+        exact ih (j + 1) (p'.frame σ) (by omega) (by omega) (hv2.trans hv1) (hkey2.trans hkey1)
+          (hc2.trans hc1) (hk2.trans hk1) (hw2.trans (by rw [show BlocksCut.wordsOf q.names n = j from hw1]))
+          hfx hfl
+  have h1 : p.cutAfter ctx layout f = (start f ss p.signals).resolveRendezvous s ctx.agent release n := by
+    simp only [cutAfter, hterm, hrest]
+    exact resolveCut_call _ _ _ _ _
+  rw [h1]
+  have h := hmid L.length 0 f (Nat.sub_zero _) (Nat.zero_le _) hv hkey hc hk hw rfl rfl
+  rw [List.drop_zero] at h
+  exact h
+
+/-- **#2804 F21: releases before the return.** Take an interleaving `tr` in which the events of
+agent `b` follow its round `rels ++ arr :: rest` in order (the round of `rendezvous_round`:
+the word releases, the arrival, then the return and the rest). Every prefix of `tr` that holds
+`b`'s arrival holds each of `b`'s releases. A return that has counted `b`'s arrival is
+therefore after `b`'s releases, as the source exit spin is after every peer's word write. -/
+theorem releases_before_arrival {α β : Type} [DecidableEq α] {tr : List (α × β)} {b : α}
+    {rels rest : List β} {arr : β}
+    (horder : (tr.filter fun x => decide (x.1 = b)).map Prod.snd <+: rels ++ arr :: rest)
+    (hnot : arr ∉ rels) (i : Nat) (harr : (b, arr) ∈ tr.take i) :
+    ∀ e ∈ rels, (b, e) ∈ tr.take i := by
+  have hl : ((tr.take i).filter fun x => decide (x.1 = b)).map Prod.snd <+: rels ++ arr :: rest :=
+    (((List.take_prefix i tr).filter _).map _).trans horder
+  have hmem : arr ∈ ((tr.take i).filter fun x => decide (x.1 = b)).map Prod.snd :=
+    List.mem_map.2 ⟨(b, arr), List.mem_filter.2 ⟨harr, by simp⟩, rfl⟩
+  intro e he
+  rcases List.prefix_or_prefix_of_prefix hl (List.prefix_append rels (arr :: rest)) with h | h
+  · exact absurd (h.subset hmem) hnot
+  · obtain ⟨x, hx, rfl⟩ := List.mem_map.1 (h.subset he)
+    obtain ⟨hx1, hx2⟩ := List.mem_filter.1 hx
+    have : x.1 = b := by simpa using hx2
+    rw [← this]
+    exact hx1
 
 end Cursor
 end VeriTile.TileLang.Scale

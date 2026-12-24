@@ -34,8 +34,10 @@ no memory order.
 `9ba8a605`, lines 163–181) enters with `memory_fence_sys()` and `__syncthreads()`, then has each
 thread `tid < num_ranks` issue two separate system-scope atomics on the words, then spins on
 its own words. The words are not written by the entry, so each word release is its own
-singleton group, issued after the arrival and before the return (`wordsName`,
-`Site.nextRelease`). Every group of the arm is then a singleton, hence a `CASGroup`. -/
+singleton group (`wordsName`, `Site.nextRelease`), and every group of the arm is a singleton,
+hence a `CASGroup`. The releases come before the arrival: the source exits only once its spin
+has seen every peer's write into its own words, and the model's return counts arrivals, so a
+return implies every peer's releases only if each agent releases before it arrives. -/
 
 namespace VeriTile.TileLang.Scale.BlocksCut
 open Lean VeriTile.Dist VeriTile.Dist.Primitive
@@ -149,10 +151,10 @@ structure Site where
 def Site.releases (x : Site) (a : Agent) : List VeriTile.Dist.Emission :=
   x.peers.map fun d => ⟨a, wordRelease x.view.base x.stride a.rankOf d, .noValue⟩
 
-/-- #2804 F21. The next word release of the agent: release `j` of `T.barrier_blocks` between
-its arrival (an even phase) and its return, while one is left. -/
+/-- #2804 F21. The next word release of the agent: release `j` of `T.barrier_blocks` before
+its arrival (an even phase), while one is left. -/
 def Site.nextRelease (x : Site) (a : Agent) (release : Bool) (j : Nat) : Option Emission :=
-  if release && x.phase % 2 == 1 then (x.releases a)[j]? else none
+  if release && x.phase % 2 == 0 then (x.releases a)[j]? else none
 
 theorem phaseOf_cons (names : List (Name × Expr.Scalar)) (n : Name) (k : Nat) :
     phaseOf ((phaseName n, .integer (k + 1)) :: names) n = .ok (k + 1) := by

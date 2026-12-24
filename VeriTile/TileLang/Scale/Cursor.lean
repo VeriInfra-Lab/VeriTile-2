@@ -576,8 +576,8 @@ def wordNext (q : Cursor) (s : Statement) (n : Name) (j : Nat) : Cursor :=
 
 /-- `T.sync_blocks(n)` (`release = false`) and `T.barrier_blocks(n)` (`release = true`).
 The key and the epoch count are per tensor `n`, so both calls on one tensor share them.
-After its arrival, `T.barrier_blocks` releases into the words of `n` (DL-140), one word per
-group (#2804 F21), before its return. -/
+Before its arrival, `T.barrier_blocks` releases into the words of `n` (DL-140), one word per
+group (#2804 F21). -/
 def resolveRendezvous (q : Cursor) (s : Statement) (a : Agent) (release : Bool) (n : Name) :
     Except String (Next (Except String Cursor)) := do
   let x ← q.rendezvousSite a n
