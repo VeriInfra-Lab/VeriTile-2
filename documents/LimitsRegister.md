@@ -13,6 +13,8 @@ These entries record model limitations under [#1709](https://github.com/VeriInfr
 | DL-92 | In K25/K26 (`ParametricDispatchSiteLink.lean`), every reachable S4 event is linked to its field-class S2 lowering (`T.put_warp` for `x`, default `T.st` for `src_idx`/`topk_idx`/`topk_weights`, `nc=True` `T.ld` for `src_idx`, and plain accesses), exact model-schema address, and a verified line in `References.{Dispatch,CachedDispatch}.text`. For the receiver `x` `T.put_warp`, both source (`channel_x_buffers[ch, s, rnd % ringCap, h]`) and destination (`recv_x[baseOff + rnd, h]`) are bound in the statement through the per-channel `baseOff` and round `rnd` with run-level pairing (`RecvPutWarpHistoryPaired` and `rPutWarpStX_binds_slot_uniquely`); however, (i) the pairing binds addresses rather than the specific load event (for example, a round-2 store can pair with an earlier round-0 load at the same ring slot when `ringCap = 2`), (ii) a receiver load event (`rPutWarpLdX`) fixes its destination row only modulo `ringCap`, and (iii) `baseOff` is existential in the run-level theorem statements and is not identified with `rankOffset + chStartOffset`. For the sender, `sPutWarpX` emits only the ring-slot store (no local `x` load event), so its source token index `k` is fixed by the event address only modulo `ringCap` when `chRouteLen > ringCap`; the two sender `nc=True` input loads `T.ld(topk_idx[...], nc=True)` (`DD:382`) and `T.ld(topk_weights[...], nc=True)` (`DD:393`) are also unmodeled as events. Automated AST-to-S4 lowering waits on `#2622`, and `rWaitTail` models the polling `T.ld` loop as one blocking acquire `.wait`. Separately, K28 (`ParametricS4.lean`) currently proves the fixed-parameter slice (`numChannels = 1`, `one sender warp per peer`, `hidden = 1`, `chunk = 1`, `numRedWarps = 1`) until the extended-parameter K28 proof lands. | B (stated) | K25, K26, K28 | declared |
 | DL-93 | The pinned `matmul_dequantize_int4_gptq` wrapper accepts a caller-supplied column-major output (`rows * sr <= sc` via `_tensor_view`), while `matmulDequantizeInt4_structural` covers only row-major outputs (`N * scn <= scm`); caller-supplied column-major outputs have neither a structural theorem nor a named refusal. | B (stated) | `matmul_dequantize_int4` | declared |
 | DL-94 | The pinned `flash_attn` wrapper's `_tensor` check accepts any injective positive-stride layout, and `o = torch.empty_like(q)` follows `q`'s layout, while `flash_attn_structural` covers only the row-major `(batch, head, seq, dim)` nesting of `O` (`0 < sod`, `DIM * sod <= sos`, `SEQLEN * sos <= soh`, `HEAD * soh <= sob`); other permuted layouts get no disjointness or bound from that theorem. | B (stated) | `flash_attn` | declared |
+| DL-120 | The nested-site cursor `Scale.Nested.program` evaluates each branch condition in the agent's own frame. It does not check that a CTA-collective site under a branch, such as `T.sync_threads()`, is reached by every thread of the CTA. Uniformity of the K22 branches `DL:95` and `DL:118` and of the K28 branch `DC:147` is not proved. | B (stated) | K22, K28, K23–K27 | declared, #2804 |
+| DL-121 | The nested-site cursor refuses a communication site nested in a local loop or a role (`T.serial`, `for`, non-signal `while`, `T.ws`) with the named error `nested communication site inside a local loop or role`. | B (stated) | K22–K28 | declared, #2804 |
 
 ## DL-85 · Ordering the shared counts
 
@@ -72,3 +74,23 @@ In [Proofs/K20Repaired.lean](../bench/dist/tutorials/T08/Proofs/K20Repaired.lean
 [Proofs/RingReduceLink.lean](../bench/dist/tutorials/T08/Proofs/RingReduceLink.lean) audits both differences against pinned `RS:608–613` and `RS:638–790`:
 - At `n == nnodes - 1` (`SmsMode.unbounded`), `rs612_unbounded_numReaders_eq_t06`, `rs612_unbounded_owner_eq_t06`, `rs612_unbounded_reads_relabel`, `rs612_unbounded_writes_relabel`, `rs612_unbounded_actor_relabel`, and `rs612_unbounded_readerValues_eq_t06` prove exact structural and BF16 equivalence to `T06.Nodes.Readers` under `transposeRank` and `"scatter" ↦ "p2p"`, `"rs_out" ↦ "output"`.
 - For every `SmsMode` (`unbounded` and `capped sms` for all `0 < sms`, both TMA and non-TMA), `rs612_output_eq_t06_readers` proves exact cell-by-cell BF16 output equality with `T06.Nodes.Readers`, and `rs612_launch_implements_all` proves DRF and completion on the standalone concurrent reader launch `rs612ReaderLaunch` (`reach := .global`).
+
+## DL-120 · Branches around nested sites
+
+[`Scale.Nested.program`](../VeriTile/TileLang/Scale/CursorNested.lean) admits
+communication sites nested under a local branch. This replaces, for branches only,
+the refusal of nested communication recorded in [DL-89](#dl-89); DL-89's text is
+unchanged. The walk evaluates the branch condition in the current frame, adds the
+condition's reads to the segment footprint, and continues with the selected arm. `walk_stmts` states that this is the
+executor's sequential meaning of the source. A grid-binder branch (`if bx == 0`) and a
+thread-index branch (`if tx < n`) are the same case per thread. The model does not check
+that all threads of a CTA take the same arm. A divergent `T.sync_threads()` under a
+thread-dependent branch therefore reaches whatever the barrier cut lowers to; it is not
+refused. Where the local prefix hides no site, `segment_eq` and `next_eq` show that the
+program is `Cursor.program`.
+
+## DL-121 · Sites nested in loops
+
+The same walk still refuses a site nested in a local loop or a `T.ws` role, with the
+named error `nested communication site inside a local loop or role`. That case is F7c of
+#2804.
