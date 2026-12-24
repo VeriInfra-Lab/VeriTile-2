@@ -61,12 +61,24 @@ second round, see its docstring) and `CurSim`, the step-to-run simulation onto
 `genLaunchC` under `DL85CompilerBarrier` and `RankClearBarrier`; `GenK22QuotedNotDRF`, a
 candidate (#1709 vocabulary) on the quoted body.
 
-**Not covered:** the `OccSim`/`CurSim` preservation of the rank segment itself, which still
-needs the frame at the segment start (the names and views the earlier statements bind) and the
-composition of the per-statement write sets through `Fx.iter`/`Fx.scope`; the other segments;
-`sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the candidate;
-`SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the `footprints` field,
-at thread-scoped cursors (DL-135 (1)). -/
+**Stop of step 1 (§13, third round).** `genBody` keeps the raw scalar declarations, and the
+executor has no scalar `T.alloc_var`: `allocVar_init_error` (with `allocate_fixed`,
+`stmtsFx_append_error`) shows that `n = T.alloc_var(…)` followed by `n = x op y` fails for every
+worker, frame and library. Hence `genK22_dl90_error` (`DL:90–91`, the first segment of every
+thread), `genK22C_rankSeg_error` (`DL:122–123`, the head of `rankSeg`) and
+`genK22C_rankSegment_walk_error` (the rank-CTA walk after the clear barrier never reaches the
+DL-85 barrier). `OccSim` and `CurSim` cannot hold for the rank segment of this `genBody`. The
+lowering that rewrites the scalars is `Program.threadBody` (#2657); on this stack it refuses the
+program ("allocation outside a serial or launch scope"), and with F14–F14c it still refuses it
+(the `DL:95` arm's scalars are declared again in the `DL:118` arm; then the non-scalar
+`DL:128` `T.alloc_local` inside the `DL:127` serial loop). `Fx.Bounded` (`Fx.bounded_ok`,
+`Fx.bounded_seq`, `Fx.bounded_iter`, `Fx.bounded_scope`) is the footprint-bound calculus the
+segment proofs will use once `genBody` is the lowered body; it does not mention `OccSim`.
+
+**Not covered:** the `OccSim`/`CurSim` preservation of any segment (blocked as above); the frame
+at the segment start; `sim_run_fwd`; the DRF transfer; the proofs of `GenK22Correct` and of the
+candidate; `SoundLaunch`, of which `Nested.threadLaunchAt_footprints` gives only the
+`footprints` field, at thread-scoped cursors (DL-135 (1)). -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.TileScaleDeepEPV1.Layout
@@ -910,5 +922,174 @@ theorem genK22C_dl140_shape (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
   cases r
   · exact absurd hr Bool.false_ne_true
   cases e <;> rfl
+
+/-! ## 13. The stop of step 1: `genBody` keeps the raw `T.alloc_var` declarations
+
+`genBody` hands the quoted statements to the walk as they are, and the executor has no scalar
+`T.alloc_var`. A declaration `n = T.alloc_var("int32")` followed by its initialization
+`n = x op y` fails for every worker, frame and library (`allocVar_init_error`): either the
+worker has no allocation record named `n`, and the call is no scalar expression; or it has one,
+and the initialization assigns to the buffer name the allocation fixed. The body has such a pair
+at `DL:90–91` (`genK22_dl90_error`, the first segment of every thread) and at `DL:122–123`, the
+head of `rankSeg` (`genK22C_rankSeg_error`), so the rank segment never reaches the DL-85 rank
+barrier (`genK22C_rankSegment_walk_error`). `OccSim` and `CurSim` cannot hold for it as
+`genBody` stands. The scalar lowering that rewrites these declarations into one-cell local
+buffers is `Program.threadBody` (#2657, F14–F14c); `genBody` does not apply it. -/
+
+theorem allocate_fixed {storage : Name → String} {cta : Cta} {f g : Expr.Frame} {a : Allocation}
+    {tid : Option Nat} (h : allocate storage cta f a tid = .ok g) : a.name ∈ g.fixed := by
+  unfold allocate at h
+  simp only at h
+  split at h
+  all_goals try split_ifs at h
+  all_goals first
+    | (cases h; done)
+    | (cases h; exact List.mem_cons_self)
+    | (obtain ⟨_, -, h⟩ := Expr.bind_ok h; obtain ⟨_, -, h⟩ := Expr.bind_ok h; cases h
+       exact List.mem_cons_self)
+    | (split at h
+       · cases h
+       · cases h; exact List.mem_cons_self)
+
+/-- **A raw scalar declaration refuses its initialization.** For every worker, frame and
+library, `n = T.alloc_var(args); n = x op y` does not run. -/
+theorem allocVar_init_error (ctx : Worker) (lib : Ops.Library) (n : Name) (args : List Argument)
+    (op : Binary) (x y : Value) (f g : Expr.Frame) :
+    (stmtsFx ctx [.assign (.variable n) (.call `T.alloc_var args),
+      .assign (.variable n) (.binary op x y)] lib).run f ≠ .ok g := by
+  intro h
+  simp only [stmtsFx, stmtFx, Fx.seq, Fx.ok] at h
+  obtain ⟨g₁, h₁, h⟩ := Expr.bind_ok h
+  obtain ⟨g₂, h₂, -⟩ := Expr.bind_ok h
+  cases hfind : ctx.allocs.find? (·.name == n) with
+  | none =>
+    simp only [hfind, stepFx, Expr.step] at h₁
+    obtain ⟨v, hv, -⟩ := Expr.bind_ok h₁
+    rw [Expr.eval] at hv
+    · exact absurd hv (by simp)
+    all_goals (intros; rename_i heq; simp at heq)
+  | some a =>
+    simp only [hfind, allocFx] at h₁
+    have hn : a.name = n := by simpa using List.find?_some hfind
+    have hmem : n ∈ g₁.fixed := hn ▸ allocate_fixed h₁
+    simp only [stepFx, Expr.step] at h₂
+    obtain ⟨v, -, h₂⟩ := Expr.bind_ok h₂
+    revert h₂
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
+    simp only [hmem, if_true]
+    rintro ⟨⟩
+
+/-- A failing prefix fails the list. -/
+theorem stmtsFx_append_error (ctx : Worker) (lib : Ops.Library) (A B : List Statement)
+    (f : Expr.Frame) (hA : ∀ g, (stmtsFx ctx A lib).run f ≠ .ok g) :
+    ∀ g, (stmtsFx ctx (A ++ B) lib).run f ≠ .ok g := by
+  induction A generalizing f with
+  | nil => exact fun g => absurd (hA f) (by simp [stmtsFx, Fx.ok])
+  | cons s A ih =>
+    intro g h
+    simp only [List.cons_append, stmtsFx, Fx.seq] at h hA
+    obtain ⟨g₁, h₁, h⟩ := Expr.bind_ok h
+    exact ih g₁ (fun g' h' => hA g' (by rw [h₁]; exact h')) g h
+
+
+/-- **`DL:90–91` do not run.** `genBody cfg` holds `expert_begin_idx = T.alloc_var("int32")`
+and `expert_begin_idx = bx * experts_per_sm` at indices 4 and 5, in the first segment of every
+thread, and that pair fails for every worker, frame and library. -/
+theorem genK22_dl90_error (cfg : K22BarrierCfg) (ctx : Worker) (lib : Ops.Library)
+    (f g : Expr.Frame) : (stmtsFx ctx (((genBody cfg).drop 4).take 2) lib).run f ≠ .ok g := by
+  obtain ⟨args, op, x, y, hs⟩ : ∃ args op x y, ((genBody cfg).drop 4).take 2 =
+      [.assign (.variable `expert_begin_idx) (.call `T.alloc_var args),
+        .assign (.variable `expert_begin_idx) (.binary op x y)] := by
+    obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> exact ⟨_, _, _, _, rfl⟩
+  rw [hs]
+  exact allocVar_init_error ctx lib _ args op x y f g
+
+/-- **`rankSeg` does not run.** Its head is `expert_begin = T.alloc_var("int32")`,
+`expert_begin = rank_begin_idx * experts_per_rank` (`DL:122–123`). -/
+theorem genK22C_rankSeg_error (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (lib : Ops.Library) (f g : Expr.Frame) :
+    (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f ≠ .ok g := by
+  obtain ⟨args, op, x, y, rest, hs⟩ : ∃ args op x y rest, rankSeg cfg clearCfg =
+      [.assign (.variable `expert_begin) (.call `T.alloc_var args),
+        .assign (.variable `expert_begin) (.binary op x y)] ++ rest := by
+    have hc := h.inserted
+    simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+    obtain ⟨e, r⟩ := cfg
+    cases r
+    · exact absurd hr Bool.false_ne_true
+    cases e <;> exact ⟨_, _, _, _, _, rfl⟩
+  rw [hs]
+  exact stmtsFx_append_error ctx lib _ rest f
+    (fun g' => allocVar_init_error ctx lib _ args op x y f g') g
+
+/-- **The stop of step 1.** After the clear barrier the walk of a rank-CTA thread never
+reaches the DL-85 rank barrier: for every worker, checker, library, continuation and frame
+the walk of the arm's remaining statements fails. So the `atBarrier` case of `CurSim` is never
+reached from `atClearBarrier`, and no generated segment covers the hand stores of the block. -/
+theorem genK22C_rankSegment_walk_error (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    (after : List Statement) (K : Walk) (f : Expr.Frame) (w : Expr.Frame × List Statement) :
+    (Nested.walkL ctx [] chk ((armOf (dl118C cfg clearCfg)).drop 3) after K lib).run f ≠
+      .ok w := by
+  rw [genK22C_rankSegment_walk cfg clearCfg h hr ctx chk lib after K f]
+  cases hs : (stmtsFx ctx (rankSeg cfg clearCfg) lib).run f with
+  | error e => simp [bind, Except.bind]
+  | ok g => exact absurd hs (genK22C_rankSeg_error cfg clearCfg h hr ctx lib f g)
+
+
+/-! ### A footprint-bound calculus for the segment proofs (behind `OccSim`)
+
+`Fx.Bounded P W R F`: from every frame satisfying `P`, `F` writes inside `W`, reads inside `R`,
+and every successful run ends in a frame satisfying `P`. It composes through `Fx.seq`, `Fx.iter`
+and `Fx.scope` (whose result keeps the names of the frame it started from), so the write and read
+clauses of `OccSim` for a segment reduce to per-statement bounds. None of these lemmas mentions
+`OccSim`, so a revision of `OccSim` touches only the final step. -/
+
+/-- UNSIGNED helper. A frame invariant with write and read bounds. -/
+def Fx.Bounded (P : Expr.Frame → Prop) (W R : Set Addr) (F : Fx) : Prop :=
+  ∀ f, P f → F.writes f ⊆ W ∧ F.reads f ⊆ R ∧ ∀ g, F.run f = .ok g → P g
+
+theorem Fx.bounded_ok (P : Expr.Frame → Prop) (W R : Set Addr) : Fx.Bounded P W R Fx.ok :=
+  fun _ hf => ⟨fun _ h => h.elim, fun _ h => h.elim, fun _ hg => by cases hg; exact hf⟩
+
+theorem Fx.bounded_seq {P : Expr.Frame → Prop} {W R : Set Addr} {a b : Fx}
+    (ha : Fx.Bounded P W R a) (hb : Fx.Bounded P W R b) : Fx.Bounded P W R (Fx.seq a b) := by
+  intro f hf
+  obtain ⟨haw, har, hap⟩ := ha f hf
+  cases hrun : a.run f with
+  | error e =>
+    refine ⟨?_, ?_, fun g hg => ?_⟩
+    · simp only [Fx.seq, hrun, Set.union_empty]; exact haw
+    · simp only [Fx.seq, hrun, Set.union_empty]; exact har
+    · simp [Fx.seq, hrun, bind, Except.bind] at hg
+  | ok g₁ =>
+    obtain ⟨hbw, hbr, hbp⟩ := hb g₁ (hap g₁ hrun)
+    refine ⟨?_, ?_, fun g hg => ?_⟩
+    · simp only [Fx.seq, hrun]; exact Set.union_subset haw hbw
+    · simp only [Fx.seq, hrun]; exact Set.union_subset har hbr
+    · simp only [Fx.seq, hrun] at hg; exact hbp g hg
+
+theorem Fx.bounded_iter {β : Type} {P : Expr.Frame → Prop} {W R : Set Addr} {k : β → Fx} :
+    ∀ xs : List β, (∀ x ∈ xs, Fx.Bounded P W R (k x)) → Fx.Bounded P W R (Fx.iter k xs)
+  | [], _ => Fx.bounded_ok P W R
+  | x :: xs, hk => Fx.bounded_seq (hk x (by simp))
+      (Fx.bounded_iter xs fun y hy => hk y (by simp [hy]))
+
+/-- A loop iteration with bindings `bs`. `P` must not depend on memory, and the extended frame
+must satisfy the body's invariant `Q`; the iteration's result keeps the starting names. -/
+theorem Fx.bounded_scope {P Q : Expr.Frame → Prop} {W R : Set Addr}
+    {bs : List (Name × Expr.Scalar)} {body : Fx} (hP : ∀ f (σ : DistState), P f → P { f with memory := σ })
+    (hQ : ∀ f, P f → Q { f with names := bs ++ f.names, fixed := bs.map Prod.fst ++ f.fixed })
+    (hb : Fx.Bounded Q W R body) : Fx.Bounded P W R (Fx.scope bs body) := by
+  intro f hf
+  obtain ⟨hbw, hbr, -⟩ := hb _ (hQ f hf)
+  refine ⟨hbw, hbr, fun g hg => ?_⟩
+  simp only [Fx.scope, iteration] at hg
+  obtain ⟨after, -, hg⟩ := Expr.bind_ok hg
+  cases hg
+  exact hP f _ hf
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
