@@ -1,0 +1,15 @@
+{
+  "batch_id": "tilescale-t06-k12-p2p-001",
+  "env_mismatch": [],
+  "finished": "2026-12-24T13:03:07Z",
+  "limits_exceeded": [],
+  "mode": "dist",
+  "protocol": 1,
+  "request_commit": "92cfed388dedbecd8876377e45bc3ad4563fc7a3",
+  "started": "2026-12-24T13:01:06Z",
+  "tests": {
+    "k12_p2p/logical_nodes": "ok",
+    "k12_p2p/logical_nodes_wide": "compile_error",
+    "k12_p2p/negative_offset_self": "ok"
+  }
+}
