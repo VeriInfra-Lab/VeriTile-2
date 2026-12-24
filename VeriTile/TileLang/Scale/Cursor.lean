@@ -5,6 +5,7 @@ import VeriTile.TileLang.DSL.Elab
 import VeriTile.TileLang.Scale.SyncCut
 import VeriTile.TileLang.Scale.MemCut
 import VeriTile.TileLang.Scale.WaitCut
+import VeriTile.TileLang.Scale.PutCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -408,6 +409,59 @@ noncomputable def resolveWait (q : Cursor) (a : Agent) (rel : Comm.Relation) (ar
     | throw "unsupported wait scope or semantics"
   return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok q
 
+/-! ## `T.put_warp` cut (#2804 F3) -/
+
+/-- `T.put_warp(src, dst, size, dst_pe=-1, unroll_factor=4, enable_aggressive_vectorize=False)`
+(`tilelang/language/distributed/common.py` at `9ba8a605`): the source range on this rank and the
+destination range, moved to the peer. `size` and `unroll_factor` are template arguments of
+`cp_warp`, so they must be literals; the unroll factor changes only the order (DL-113). The
+vectorized copy is refused. The two ranges must be disjoint. -/
+noncomputable def putPlan (q : Cursor) (a : Agent) (args : List Argument) :
+    Except String PutCut.Plan := do
+  unless (TileSignature.binds ⟨[`src, `dst, `size, `dst_pe, `unroll_factor,
+      `enable_aggressive_vectorize], 3, 6⟩ args) do throw "invalid put_warp arguments"
+  match scaleArg? args `enable_aggressive_vectorize 5 with
+    | none | some (.boolean Bool.false) => pure ()
+    | some (.boolean Bool.true) => throw "vectorized put_warp is not modelled (DL-113)"
+    | some _ => throw "expected a literal enable_aggressive_vectorize"
+  match scaleArg? args `unroll_factor 4 with
+    | none => pure ()
+    | some (.integer u) => unless 0 < u do throw "expected a positive unroll factor"
+    | some _ => throw "expected a literal unroll factor"
+  let some src := scaleArg? args `src 0 | throw "missing put_warp source"
+  let some dst := scaleArg? args `dst 1 | throw "missing put_warp destination"
+  let some (.integer n) := scaleArg? args `size 2 | throw "expected a literal put_warp size"
+  let s ← PutCut.range (q.frame (.single default)) src n
+  let d ← PutCut.range (q.frame (.single default)) dst n
+  unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
+    throw "put_warp source and destination dtypes differ"
+  unless PutCut.supported s.dtype do throw "unsupported put_warp dtype"
+  let s0 ← MemCut.peer a q.names s.base none
+  let peerArg := scaleArg? args `dst_pe 3
+  let pe ← q.peArg peerArg
+  -- `PutOpNode::is_distributed`: only the literal `-1` is local.
+  let literal := match peerArg with | none | some (.neg (.integer 1)) => Bool.true | _ => Bool.false
+  if pe == some (-1) && !literal then throw "non-literal peer -1"
+  let d0 ← MemCut.peer a q.names d.base pe
+  unless PutCut.disjoint s0 d0 n do throw "put_warp ranges are not disjoint"
+  return ⟨s0, d0, n⟩
+
+/-- The call stays at the head, with event `k` next and the pending loaded value `v`. -/
+def putNext (q : Cursor) (s : Statement) (k : Nat) (v : Option Expr.Scalar) : Cursor :=
+  {q with names := PutCut.bind k v (PutCut.clear q.names), todo := s :: q.todo}
+
+/-- After the lane's last store: no reserved binding, and the rest resumes. -/
+def putDone (q : Cursor) : Cursor := {q with names := PutCut.clear q.names}
+
+/-- One event of thread `t`'s pairs, lane `t % 32`. The plan is resolved from the bindings
+without the reserved ones, so it is the same at every event of the call. -/
+noncomputable def resolvePutWarp (q : Cursor) (s : Statement) (a : Agent) (args : List Argument) :
+    Except String (Next (Except String Cursor)) := do
+  let .thread _ _ t := a | throw "put_warp needs a thread agent"
+  let P ← q.putDone.putPlan a args
+  PutCut.step a P (t % 32) (← PutCut.stepOf q.names) (q.names.lookup PutCut.valueName)
+    (q.putNext s) q.putDone
+
 /-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
 arrival, then the return. Between them the same statement stays at the head of
 the continuation, so the return is resolved at that site after an empty segment.
@@ -440,6 +494,7 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.wait_le args => q.resolveWait a .le args layout
   | .invoke `T.wait_gt args => q.resolveWait a .gt args layout
   | .invoke `T.wait_lt args => q.resolveWait a .lt args layout
+  | .invoke `T.put_warp args => q.resolvePutWarp s a args
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
