@@ -1,6 +1,7 @@
 import VeriTile.TileLang.Scale.Scoped
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombine
+import bench.tilelang.deepep_v1.intranode.NcAdmission
 
 /-! #2804 F14: `T.alloc_var` with no immediate store, declared again in the same scope, and
 with `init=`. A read of a scalar with no store on every path since its declaration is
@@ -9,7 +10,7 @@ refused by name (`Scale.scalarReadBeforeStore`). The sites are the K23 patched l
 (`last_head = T.alloc_var("int32", init=2 ** 25)`, `current_head` stored in both arms of
 DC:55–58). -/
 namespace TileLangScaleScopedTests
-open Lean VeriTile.TileLang
+open Lean VeriTile.TileLang VeriTile.Bench.References
 
 private def z : List Index := [.atIndex (.integer 0)]
 
@@ -193,7 +194,6 @@ private def useA : Statement := .assign (.index `out z) (.index `a z)
 #guard result [.branch cond [local1, useA] []] == "accepted"
 #guard result [.branch cond [local1] [], useA] == "allocation shadows or escapes its scope"
 #guard result [.branch cond [local1] [useA]] == "allocation shadows or escapes its scope"
-#guard result [.branch cond [local1] [local1]] == "allocation shadows or escapes its scope"
 #guard result [.branch (.binary .lt (.index `a z) (.integer 1)) [local1] []] ==
   "allocation shadows or escapes its scope"
 #guard result [decl, store, .branch cond [decl] [], use] == "allocation shadows or escapes its scope"
@@ -203,6 +203,80 @@ private def useA : Statement := .assign (.index `out z) (.index `a z)
 #guard result [.branch cond [decl, store, decl, use] []] == s!"{Scale.scalarReadBeforeStore}: x"
 #guard result [loop [.branch cond [local1] []]] == "only scalar allocations inside serial loops"
 #guard result [loop [.branch cond [decl, store, use] []]] == "accepted"
+
+-- #2804 F14c: one name declared in both arms of one `if`; each arm has its own record.
+private def declA : Statement := .assign (.variable `a) (.call `T.alloc_var [.pos (.string "int32")])
+#guard result [.branch cond [local1] [local1]] == "accepted"
+#guard (lowered [.branch cond [decl, store, use] [decl, store, use]]).toOption.map (·.allocs) ==
+  some [scalar `x, scalar `x]
+-- Each arm's cell starts unstored.
+#guard result [.branch cond [decl, store, use] [decl, use]] == s!"{Scale.scalarReadBeforeStore}: x"
+-- Refusals: a use after the `if`, a use in the other arm before its own declaration, two
+-- forms under one name, and a declaration below the other arm's top level (not covered).
+#guard result [.branch cond [decl, store] [decl, store], use] == "allocation shadows or escapes its scope"
+#guard result [.branch cond [decl, store] [use, decl, store]] == "allocation shadows or escapes its scope"
+#guard result [.branch cond [local1] [declA]] == "allocation declared in both arms with different forms"
+#guard result [.branch cond [decl] [.branch cond [decl] []]] == "allocation shadows or escapes its scope"
+-- A block-scoped form in both arms under a `tx` condition: one per-CTA cell in the model, two
+-- buffers in the pin, so refused (likewise a block-scoped form under one name with a scalar).
+private def shared1 : Statement := .assign (.variable `a)
+  (.call `T.alloc_shared [.pos (.list [.integer 1]), .pos (.string "int32")])
+#guard result [.branch cond [shared1, .assign (.index `a z) (.integer 1)] [shared1, useA]] ==
+  "block-scoped allocation declared in both arms"
+#guard result [.branch cond [shared1] [declA]] == "block-scoped allocation declared in both arms"
+
+/-! ## #2804 F14c: K25 `dispatch_main` and K26 `cached_dispatch_main`
+
+`cached_channel_tail_idx = T.alloc_var("int32")` is declared in the sender arm (`bx % 2 == 0`)
+and in the receiver arm of the launch body. -/
+
+private def tail : Name := `cached_channel_tail_idx
+private def isWhile : Statement → Bool | .whileLoop .. => Bool.true | _ => Bool.false
+
+/-- The two arms of the launch body's last statement, `if bx % 2 == 0:`. -/
+private def arms (p : Program) : List Statement × List Statement :=
+  match (kernelBody p).getLast? with
+  | some (.branch _ yes no) => (yes, no)
+  | _ => ([], [])
+
+/-- The launch body with the sender arm up to its `while`, the receiver arm restricted to its two
+`cached_channel_tail_idx` statements (`= T.alloc_var("int32")`, `= 0`), then `after`. -/
+private def sliced (p : Program) (after : List Statement := []) : List Statement :=
+  match (kernelBody p).getLast? with
+  | some (.branch c yes no) =>
+    (kernelBody p).dropLast ++ [.branch c (yes.takeWhile (!isWhile ·))
+      (no.filter fun s => !isWhile s && (Params.statementNames s).contains tail)] ++ after
+  | _ => []
+
+private def refusalOf (p : Program) : String :=
+  match p.threadBody with
+  | .ok _ => "accepted"
+  | .error e => e
+
+private def useTail : Statement := .assign (.index `out z) (.ident tail)
+
+/- Both programs get past "allocation shadows or escapes its scope" and stop next at the
+sender arm's `while token_idx < token_end_idx:` (K25 `DD:332`, K26 `DD:601`), whose
+body declares further scalars: the F7c gap. -/
+#guard refusalOf NcAdmission.k25Original == "allocation outside a serial or launch scope"
+#guard refusalOf NcAdmission.k26Original == "allocation outside a serial or launch scope"
+#guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
+  let (yes, no) := arms p
+  (yes.filter isWhile).length == 1 && (no.filter isWhile).length ≥ 1 &&
+  [yes, no].all (fun arm => arm.contains (.assign (.variable tail) (.call `T.alloc_var [.pos (.string "int32")]))) &&
+  result ((yes.find? isWhile).toList) == "allocation outside a serial or launch scope" &&
+  -- Up to that `while` the sender arm lowers.
+  (lowered (yes.takeWhile (!isWhile ·))).toOption.isSome
+
+/- Each arm has its own `cached_channel_tail_idx` record. -/
+#guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
+  match lowered (sliced p) with
+  | .ok b => (b.allocs.filter (·.name == tail)).length == 2 &&
+      ((arms p).2.filter fun s => !isWhile s && (Params.statementNames s).contains tail).length == 2
+  | .error _ => Bool.false
+/- Refusal: a use of `cached_channel_tail_idx` after the `if`. -/
+#guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
+  result (sliced p [useTail]) == "allocation shadows or escapes its scope"
 
 #print axioms Scale.staticInit_eval
 

@@ -67,6 +67,11 @@ theorem staticInit_eval {i v : Value} (h : staticInit i = .ok v) (f : Expr.Frame
         rfl
       · cases h
 
+/-- The names an arm allocates at its top level. -/
+private def armDecls (arm : List Statement) : List Name := arm.filterMap fun
+  | .assign (.variable n) (.call c _) => if Alloc.isAllocation c then some n else none
+  | _ => none
+
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
 The suffix of the enclosing scope is outside the lifetime of inner names.
@@ -125,13 +130,26 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     -- #2804 F14 (K27 DC:55–58, DC:63–67): stores to a scalar inside branch arms.
     -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
     -- to that arm.
-    -- Its name may not occur in the condition, the other arm, the rest of the scope or after it.
+    -- Its name may not occur in the condition, the other arm, the rest of the scope or after it,
+    -- except in the other arm's own declaration's scope (F14c), which gets its own record.
     | .branch cond yes no =>
       if !Alloc.mentionsAllocation [.branch cond [] []] then
         let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
         let around := Params.valueRefs cond ++ outer ++ Macro.stmtsRefs ss
-        let yes' ← lower mode (around ++ Macro.stmtsRefs no) σ nested σ yes
-        let no' ← lower mode (around ++ Macro.stmtsRefs yes) σ nested σ no
+        -- #2804 F14c (K25/K26 `cached_channel_tail_idx` in both `bx % 2` arms): a name the other
+        -- arm declares at its top level is its own; that arm's lowering refuses a use before it.
+        -- shortcut: top-level declarations only; widen when a source declares one deeper.
+        let other (arm : List Statement) := (Macro.stmtsRefs arm).filter (!(armDecls arm).contains ·)
+        let yes' ← lower mode (around ++ other no) σ nested σ yes
+        let no' ← lower mode (around ++ other yes) σ nested σ no
+        let both := yes'.allocs.filter fun a => no'.allocs.any (·.name == a.name)
+        -- A block-scoped form has one cell per CTA in the model (`Space.shared c`), but the pin
+        -- (TVM `23bce012` `parser.py:521–531`) gives each arm its own buffer: admit only per-thread forms.
+        if both.any (fun a => !(a.form.lifetime matches .thread)) then
+          throw "block-scoped allocation declared in both arms"
+        -- Records are found by name, so the two arms' records of one name must be equal.
+        if both.any (fun a => no'.allocs.any (fun b => b.name == a.name && b != a)) then
+          throw "allocation declared in both arms with different forms"
         let tail ← lower mode next σ nested base ss
         return ⟨yes'.allocs ++ no'.allocs ++ tail.allocs, .branch cond' yes'.code no'.code :: tail.code⟩
     | _ => pure ()
