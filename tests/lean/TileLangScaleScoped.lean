@@ -2,6 +2,7 @@ import VeriTile.TileLang.Scale.Scoped
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombine
 import bench.tilelang.deepep_v1.intranode.NcAdmission
+import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
 
 /-! #2804 F14: `T.alloc_var` with no immediate store, declared again in the same scope, and
 with `init=`. A read of a scalar with no store on every path since its declaration is
@@ -276,6 +277,102 @@ F7d; `TileLangScaleScopedWhile` pins the stops after it. -/
 /- Refusal: a use of `cached_channel_tail_idx` after the `if`. -/
 #guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
   result (sliced p [useTail]) == "allocation shadows or escapes its scope"
+
+/-! ## #2804 F17: a scalar declared again in a later sibling `if` (K22)
+
+The `DL:95` arm declares `expert_idx` (`DL:98`) and `sum` (`DL:104`); the `DL:118` arm
+declares them again (`DL:132`, `DL:148`). Each declaration has its own record and starts its
+own cell unstored; neither name is visible after its arm. -/
+
+private def k22 : Program := VeriTile.Bench.References.GetDispatchLayout.program
+private def isAllocLocal (s : Statement) : Bool := (Params.statementNames s).contains `T.alloc_local
+
+/-- `stmts` with `f` applied to the body of every serial loop, nested ones included. -/
+private partial def mapLoops (f : List Statement → List Statement) : List Statement → List Statement :=
+  List.map fun
+    | .loop bs it args body => .loop bs it args (f (mapLoops f body))
+    | .branch c a b => .branch c (mapLoops f a) (mapLoops f b)
+    | s => s
+
+/-- The K22 launch body without `DL:128` (`is_in_rank = T.alloc_local(...)`, F18). -/
+private def k22NoDl128 : List Statement := mapLoops (·.filter (!isAllocLocal ·)) (kernelBody k22)
+
+#guard mapLoops id (kernelBody k22) == kernelBody k22
+-- Before F17 this stopped at "allocation shadows or escapes its scope".
+#guard match lowered k22NoDl128 with
+  | .ok b => [`expert_idx, `sum].all fun n => (b.allocs.filter (·.name == n)).length == 2
+  | .error _ => Bool.false
+-- Exactly one statement was dropped: the `DL:128` allocation.
+#guard (Params.statementsNames (kernelBody k22)).count `T.alloc_local == 1 &&
+  !(Params.statementsNames k22NoDl128).contains `T.alloc_local
+
+-- The shape on small bodies: two sibling arms, each declaring `x` below its top level.
+private def cond2 : Value := .binary .ge (.ident `tx) (.integer 4)
+#guard (lowered [.branch cond [loop [decl, store, use]] [], .branch cond2 [.branch cond [decl, store, use] []] []]).toOption.map
+  (·.allocs) == some [scalar `x, scalar `x]
+-- Each declaration starts its cell unstored.
+#guard result [.branch cond [decl, store] [], .branch cond2 [decl, use] []] == s!"{Scale.scalarReadBeforeStore}: x"
+-- Refusals: a use after the later arm, a use in the later arm before its declaration, a use
+-- after the loop that declares it, a redeclaration in the arm while the first is in scope.
+#guard result [.branch cond [decl, store] [], .branch cond2 [decl, store] [], use] ==
+  "allocation shadows or escapes its scope"
+#guard result [.branch cond [decl, store] [], .branch cond2 [use, loop [decl, store]] []] ==
+  "allocation shadows or escapes its scope"
+#guard result [.branch cond [decl, store] [], .branch cond2 [loop [decl, store], use] []] ==
+  "allocation shadows or escapes its scope"
+#guard result [.branch cond [decl, store] [], .branch cond2 [decl, store, loop [decl, store]] []] ==
+  "allocation shadows or escapes its scope"
+-- Only `T.alloc_var` scalars: a non-scalar redeclared in a later sibling stays refused, in both orders.
+#guard result [.branch cond [local1, useA] [], .branch cond2 [local1, useA] []] ==
+  "allocation shadows or escapes its scope"
+#guard result [.branch cond [declA] [], .branch cond2 [local1] []] == "allocation shadows or escapes its scope"
+-- Two records under one name must agree.
+private def declT : Statement := .assign (.variable `x) (.call `T.alloc_var [.pos (.ident `T.int32)])
+#guard result [.branch cond [decl, store] [], .branch cond2 [declT, store] []] ==
+  "allocation declared twice with different forms"
+
+/-! ## #2804 F18: a `T.alloc_local` per serial-loop iteration (K22 `DL:128` in `DL:127`)
+
+`is_in_rank = T.alloc_local([ranks_per_sm], "int32")` is followed by `T.clear(is_in_rank)`
+(`DL:129`), so every element is stored before any read in each iteration. It is not visible
+after the loop. -/
+
+#guard match lowered (kernelBody k22) with
+  | .ok b => (b.allocs.filter (·.name == `is_in_rank)).length == 1 &&
+      [`expert_idx, `sum].all fun n => (b.allocs.filter (·.name == n)).length == 2
+  | .error _ => Bool.false
+
+-- `Program.threadBody` admits the quoted program.
+#guard refusalOf k22 == "accepted"
+
+private def isClear (s : Statement) : Bool := s matches .invoke `T.clear [.pos (.ident `is_in_rank)]
+private def useInRank : Statement := .assign (.index `out z) (.index `is_in_rank z)
+
+/-- `stmts` with `after` placed after every serial loop whose body allocates at its top level. -/
+private partial def afterAllocLoops (after : Statement) : List Statement → List Statement :=
+  List.flatMap fun
+    | .loop bs it args body =>
+      let s := Statement.loop bs it args (afterAllocLoops after body)
+      if body.any isAllocLocal then [s, after] else [s]
+    | .branch c a b => [.branch c (afterAllocLoops after a) (afterAllocLoops after b)]
+    | s => [s]
+
+-- Refusals on K22: `is_in_rank` read after the `DL:127` loop, and `DL:128` without its clear.
+#guard result (afterAllocLoops useInRank (kernelBody k22)) == "allocation shadows or escapes its scope"
+#guard result (mapLoops (·.filter (!isClear ·)) (kernelBody k22)) == "only scalar allocations inside serial loops"
+#guard (mapLoops (·.filter (!isClear ·)) (kernelBody k22)).length == (kernelBody k22).length &&
+  (afterAllocLoops useInRank (kernelBody k22)) != kernelBody k22
+
+-- The shape on small bodies.
+private def localN : Statement := .assign (.variable `a)
+  (.call `T.alloc_local [.pos (.list [.ident `n]), .pos (.string "int32")])
+private def clearA : Statement := .invoke `T.clear [.pos (.ident `a)]
+#guard (lowered [loop [localN, clearA, useA]]).toOption.map (·.allocs.map (·.name)) == some [`a]
+#guard result [loop [localN, clearA, useA], useA] == "allocation shadows or escapes its scope"
+#guard result [loop [localN, useA, clearA]] == "only scalar allocations inside serial loops"
+#guard result [loop [localN, .invoke `T.clear [.pos (.ident `b)]]] == "only scalar allocations inside serial loops"
+-- A block-scoped form per iteration stays refused.
+#guard result [loop [shared1, .invoke `T.clear [.pos (.ident `a)]]] == "only scalar allocations inside serial loops"
 
 #print axioms Scale.staticInit_eval
 

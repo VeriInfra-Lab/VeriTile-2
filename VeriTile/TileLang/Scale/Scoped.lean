@@ -72,6 +72,29 @@ private def armDecls (arm : List Statement) : List Name := arm.filterMap fun
   | .assign (.variable n) (.call c _) => if Alloc.isAllocation c then some n else none
   | _ => none
 
+/-- #2804 F17. The name a statement declares as a `T.alloc_var` int32 scalar. -/
+private def scalarDecl (mode : Mode) : Statement → Option Name
+  | .assign (.variable n) (.call c args) =>
+    if Alloc.isAllocation c && (Alloc.form mode c args).toOption.any isScalarVar then some n else none
+  | _ => none
+
+mutual
+/-- #2804 F17 (K22 `expert_idx` DL:98/DL:132, `sum` DL:104/DL:148). The names a statement
+mentions, less a scalar's mentions in the arm or loop body that declares it, from its
+declaration on. The pin (TVM `23bce012`) parses each `if` arm and each `for` body under its
+own variable frame and pops it on exit (`parser.py:215`, `:521–531`), so such a name is
+unbound outside that body and a later declaration of it is a new binding. -/
+private def openRefs (mode : Mode) : Statement → List Name
+  | .branch c a b => Macro.stmtRefs (.branch c [] []) ++ openRefsList mode a ++ openRefsList mode b
+  | .loop bs it args body => Macro.stmtRefs (.loop bs it args []) ++ openRefsList mode body
+  | s => Macro.stmtRefs s
+private def openRefsList (mode : Mode) : List Statement → List Name
+  | [] => []
+  | s :: ss => match scalarDecl mode s with
+    | some n => (Macro.stmtRefs s ++ openRefsList mode ss).filter (· != n)
+    | none => openRefs mode s ++ openRefsList mode ss
+end
+
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
 The suffix of the enclosing scope is outside the lifetime of inner names.
@@ -82,7 +105,8 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     List Statement → Except String ThreadBody
   | [] => .ok ⟨[], []⟩
   | s :: ss => do
-    let next := Macro.stmtRefs s ++ outer
+    -- #2804 F17: a scalar scoped to an earlier arm or loop body is not a name of this scope.
+    let next := openRefs mode s ++ outer
     match s with
     | .assign (.variable n) (.call c args) =>
       if Alloc.isAllocation c then
@@ -112,7 +136,13 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
             pure (.var d none, σs, [.assign (.variable n) (.call c [.pos d]), store])
           | .var .. => throw "expected an uninitialized int32 scalar declaration"
           | _ => do
-            if nested then throw "only scalar allocations inside serial loops"
+            -- #2804 F18 (K22 DL:128–129 in the DL:127 serial loop): a `T.alloc_local` that the next
+            -- statement clears. The pin's `for` body frame (`parser.py:215`) makes a new buffer
+            -- each iteration; the model reuses the cell by name, and the clear stores every
+            -- element before any read, so no value of an earlier iteration is read.
+            -- shortcut: `T.clear` only; widen to `T.fill` when a source needs it.
+            let cleared := form matches .local .. && ss.head? == some (.invoke `T.clear [.pos (.ident n)])
+            if nested && !cleared then throw "only scalar allocations inside serial loops"
             if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
             pure (form, σ, [s])
         let tail ← lower mode next σ' nested base ss
@@ -122,7 +152,7 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
       let binders := bs ++ Params.argumentsNames args ++ Params.argumentsCoords args
       if binders.any (fun n => (σ.lookup n).isSome) then throw "scalar used as a loop binder"
       if Alloc.mentionsAllocation [.invoke `call args] then throw "allocation inside loop bounds"
-      let boundary := bs ++ Params.argumentsRefs args ++ outer ++ Macro.stmtsRefs ss
+      let boundary := bs ++ Params.argumentsRefs args ++ outer ++ openRefsList mode ss
       let inner ← lower mode boundary σ Bool.true base body
       let tail ← lower mode next σ nested base ss
       return ⟨inner.allocs ++ tail.allocs,
@@ -146,7 +176,7 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     | .branch cond yes no =>
       if !Alloc.mentionsAllocation [.branch cond [] []] then
         let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
-        let around := Params.valueRefs cond ++ outer ++ Macro.stmtsRefs ss
+        let around := Params.valueRefs cond ++ outer ++ openRefsList mode ss
         -- #2804 F14c (K25/K26 `cached_channel_tail_idx` in both `bx % 2` arms): a name the other
         -- arm declares at its top level is its own; that arm's lowering refuses a use before it.
         -- shortcut: top-level declarations only; widen when a source declares one deeper.
@@ -218,6 +248,9 @@ private def firstStores (scalars : List Name) (unstored : List Name) :
 def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
     Except String ThreadBody := do
   let b ← lower mode outer [] Bool.false [] body
+  -- #2804 F17: sibling scopes give one name several records; the executor finds one by name.
+  if b.allocs.any fun a => b.allocs.any fun c => c.name == a.name && c != a then
+    throw "allocation declared twice with different forms"
   let scalars := b.allocs.filterMap fun a => if isScalarVar a.form then some a.name else none
   let _ ← firstStores scalars [] b.code
   return b
