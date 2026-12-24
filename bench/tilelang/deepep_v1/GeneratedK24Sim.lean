@@ -324,10 +324,11 @@ theorem genK24P_thread_run_fill (v : Nat) (env : Dist.Launch Unit) {σ₀ : Dist
   refine ⟨p1, hp1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
-  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, hb, hsc⟩ := h3 ws
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, hw, l1, l2, l3, l4, hb, hsc⟩ := h3 ws
   refine ⟨p2, hp2, fun σ2 => ?_⟩
   obtain ⟨f, hf, -⟩ := genK24P_clears_after v C N r tx htx ht hsig hpend (ctrlBound_of C N r hb) σ2
-  exact genK24P_dd208_tail _ C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf hsc
+  exact genK24P_dd208_tail _ C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph hw l1 l2 l3 l4 σ2 f hf
+    hsc
 
 /-- Only the 128 threads of each rank `r < N`, under their own warp index, start. -/
 theorem genK24P_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState}
@@ -455,6 +456,8 @@ def tRel : List Emission := (if tx < N then [tx] else []).map fun d =>
   ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r d, .noValue⟩
 def eWait2 : Emission :=
   ⟨genAgent r tx, .wait (BlocksCut.counter 0) .ge (2 * (128 * N)) .plain, .noValue⟩
+/-- The DL-140 word release of `DD:208`, a group of its own under #2804 F21. -/
+def xRel : Emission := ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r tx, .noValue⟩
 def eLd : Emission :=
   ⟨genAgent r tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire), .noValue⟩
 def eSync (m : Nat) : Emission := ⟨genAgent r tx, SyncCut.half ⟨r, [0]⟩ 128 m, .noValue⟩
@@ -932,6 +935,11 @@ def Q3 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
   .emitGroup (eWait2 N r tx) [] k ∧ K3 v C N r tx k
 def K2' (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
   ∀ vs, ∃ p, k vs = .ok p ∧ SegOwn v C N r tx p ∧ Q3 v C N r tx p
+/-- #2804 F21: the cursor after the word release, whose next group is the arrival alone. -/
+def QA (q : Cursor) : Prop := ∀ σ, ∃ k, (prog v C N r tx).next (.ok q) σ =
+  .emitGroup (eRel r tx) [] k ∧ K2' v C N r tx k
+def KW (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ SegOwn v C N r tx p ∧ QA v C N r tx p
 def Q2 (q : Cursor) : Prop := (∀ σ, Dd208Tail (plan128 v) C N r tx 0 q σ) ∧ SegZero v C N r tx q
 def K2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
   ∀ ws, ∃ p, k ws = .ok p ∧ SegOwn v C N r tx p ∧ Q2 v C N r tx p
@@ -948,7 +956,9 @@ inductive Stage (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Cursor
   | q1 {q} : SegOwn v C N r tx q → Q1 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | wait1 {k} : K2 v C N r tx k → Stage σ₀ (.waiting (eWait1 N r tx) [] k)
   | q2 {q} : SegOwn v C N r tx q → Q2 v C N r tx q → Stage σ₀ (.ready (.ok q))
-  | rel {k} : K2' v C N r tx k → Stage σ₀ (.waiting (eRel r tx) (tRel N r tx) k)
+  | wrel {k} : tx < N → KW v C N r tx k → Stage σ₀ (.waiting (xRel N r tx) [] k)
+  | qa {q} : SegOwn v C N r tx q → QA v C N r tx q → Stage σ₀ (.ready (.ok q))
+  | rel {k} : K2' v C N r tx k → Stage σ₀ (.waiting (eRel r tx) [] k)
   | q3 {q} : SegOwn v C N r tx q → Q3 v C N r tx q → Stage σ₀ (.ready (.ok q))
   | wait2 {k} : K3 v C N r tx k → Stage σ₀ (.waiting (eWait2 N r tx) [] k)
   | q4 {q} : SegOwn v C N r tx q → Q4 v C N r tx q → Stage σ₀ (.ready (.ok q))
@@ -993,6 +1003,34 @@ theorem pcReach_started {P : Type} {l : Launch P} {a : Agent} {c : VeriTile.Dist
   | next _ _ ih => exact ih
   | fire _ _ ih => exact ih
 
+/-- #2804 F21. The `DD:208` arrival alone, with the footprints of the segments after it. -/
+theorem k2'_of_arr {v C N r tx : Nat} {q : Cursor} {σ : DistState}
+    (h : ArrRound (plan128 v) C N r tx (TailP (plan128 v) C N r tx 0) q σ) :
+    ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (eRel r tx) [] k ∧ K2' v C N r tx k := by
+  obtain ⟨k, hk, hK⟩ := h
+  refine ⟨k, hk, fun vs => ?_⟩
+  obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hK vs
+  refine ⟨p3, hp3, segOwn_nil hc3 ha3, fun σ1 => ?_⟩
+  obtain ⟨k2, hk2, h4⟩ := h3 σ1
+  refine ⟨k2, hk2, fun ws => ?_⟩
+  obtain ⟨p4, hp4, ht4, hs4, hpe4, hsc4, h5⟩ := h4 ws
+  refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4 hsc4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
+  obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
+  exact ⟨k', hk', fun cell w hw =>
+    ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx (p4.frame σ2) hw hsc4, (hok cell w hw).2⟩, herr⟩
+
+/-- #2804 F21. At `Q2`, the word release alone if `tx < N`, else the arrival alone. -/
+theorem q2_next {v C N r tx : Nat} {q : Cursor} (hQ : Q2 v C N r tx q) (σ : DistState) :
+    (tx < N → ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (xRel N r tx) [] k ∧
+      KW v C N r tx k) ∧
+    (N ≤ tx → ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (eRel r tx) [] k ∧
+      K2' v C N r tx k) := by
+  refine ⟨fun hlt => ?_, fun hle => k2'_of_arr ((hQ.1 σ).2 hle)⟩
+  obtain ⟨k0, h0, hk0⟩ := (hQ.1 σ).1 hlt
+  refine ⟨k0, h0, fun vs => ?_⟩
+  obtain ⟨p', h1, h2, h3, h4⟩ := hk0 vs
+  exact ⟨p', h1, segOwn_nil h2 h3, fun σ' => k2'_of_arr (h4 σ')⟩
+
 /-- `DD:201` and `DD:208` from the start, with the footprint of every segment on the way. -/
 theorem genK24P_K1 (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
     (hcount : 128 * N < 2 ^ 31) (σ₀ σ : DistState) :
@@ -1004,11 +1042,12 @@ theorem genK24P_K1 (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
   refine ⟨p1, hp1, segOwn_nil hc1 ha1, fun σ1 => ?_⟩
   obtain ⟨k2, e2, h3⟩ := h2 σ1
   refine ⟨k2, e2, fun ws => ?_⟩
-  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, l1, l2, l3, l4, hb, hsc⟩ := h3 ws
+  obtain ⟨p2, hp2, ht, hsig, hpend, hterm, hv, hkey, hc, hph, hw, l1, l2, l3, l4, hb, hsc⟩ := h3 ws
   refine ⟨p2, hp2, segOwn_clears v C N r tx htx ht hsig hpend (ctrlBound_of C N r hb) hsc,
     fun σ2 => ?_, segZero_clears v C N r tx htx ht hsig hpend (ctrlBound_of C N r hb)⟩
   obtain ⟨f, hf, -⟩ := genK24P_clears_after v C N r tx htx ht hsig hpend (ctrlBound_of C N r hb) σ2
-  exact genK24P_dd208_tail _ C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph l1 l2 l3 l4 σ2 f hf hsc
+  exact genK24P_dd208_tail _ C r tx 0 hr p2 ht hsig hpend hterm hv hkey hc hph hw l1 l2 l3 l4 σ2 f hf
+    hsc
 
 /-- **Every reachable program state of a generated thread is a stage**, and every ready stage
 has a segment on the thread's own cells (`SegOwn`). -/
@@ -1032,18 +1071,12 @@ theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
       rw [hk] at hc; rw [cursor_emit hc]; exact .arr hK
     | q1 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
     | q2 _ hQ =>
-      obtain ⟨k, hk, hK⟩ := hQ.1 σ
-      rw [hk] at hc; rw [cursor_emit hc]
-      refine .rel fun vs => ?_
-      obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hK vs
-      refine ⟨p3, hp3, segOwn_nil hc3 ha3, fun σ1 => ?_⟩
-      obtain ⟨k2, hk2, h4⟩ := h3 σ1
-      refine ⟨k2, hk2, fun ws => ?_⟩
-      obtain ⟨p4, hp4, ht4, hs4, hpe4, hsc4, h5⟩ := h4 ws
-      refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4 hsc4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
-      obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
-      exact ⟨k', hk', fun cell w hw =>
-        ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx (p4.frame σ2) hw hsc4, (hok cell w hw).2⟩, herr⟩
+      by_cases hlt : tx < N
+      · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).1 hlt
+        rw [hk] at hc; rw [cursor_emit hc]; exact .wrel hlt hK
+      · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).2 (Nat.le_of_not_lt hlt)
+        rw [hk] at hc; rw [cursor_emit hc]; exact .rel hK
+    | qa _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .rel hK
     | q3 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait2 hK
     | q4 _ hQ =>
       by_cases hlt : tx < N
@@ -1059,6 +1092,7 @@ theorem genK24P_stage (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C 
     cases ih with
     | arr hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q1 hS hQ
     | wait1 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q2 hS hQ
+    | wrel _ hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .qa hS hQ
     | rel hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q3 hS hQ
     | wait2 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q4 hS hQ
     | ld hlt hK =>
@@ -1099,11 +1133,12 @@ theorem genK24P_group_events (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistSta
   | wait1 _ =>
     simp only [List.mem_singleton] at hx; subst hx
     exact ⟨rfl, .inr (.inl ⟨_, rfl⟩)⟩
+  | wrel _ _ =>
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inr (.inr (.inl ⟨r, tx, rfl⟩))⟩
   | rel _ =>
-    simp only [List.mem_cons, tRel, List.mem_map] at hx
-    rcases hx with rfl | ⟨d, -, rfl⟩
-    · exact ⟨rfl, .inl ⟨_, rfl⟩⟩
-    · exact ⟨rfl, .inr (.inr (.inl ⟨r, d, rfl⟩))⟩
+    simp only [List.mem_singleton] at hx; subst hx
+    exact ⟨rfl, .inl ⟨_, rfl⟩⟩
   | wait2 _ =>
     simp only [List.mem_singleton] at hx; subst hx
     exact ⟨rfl, .inr (.inl ⟨_, rfl⟩)⟩
@@ -1409,6 +1444,7 @@ theorem genK24P_run_segments (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistSta
   | start => exact (segOwn_start v C N r tx σ₀).1 m
   | q1 hS _ => exact hS.1 m
   | q2 hS _ => exact hS.1 m
+  | qa hS _ => exact hS.1 m
   | q3 hS _ => exact hS.1 m
   | q4 hS _ => exact hS.1 m
   | sf hS _ => exact hS.1 m
@@ -1594,17 +1630,15 @@ theorem genK24P_word_writer (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistStat
       simp only [List.mem_singleton] at hx; subst hx
       simp [eWait1, Event.accesses, BlocksCut.counter] at hm
     | rel _ =>
-      simp only [List.mem_cons, tRel, List.mem_map] at hx
-      rcases hx with rfl | ⟨d, hd, rfl⟩
-      · simp [eRel, Event.accesses, Bump.accesses, BlocksCut.counter] at hm
-      · have hd' : d = tx' ∧ tx' < N := by
-          by_cases hlt : tx' < N <;> simp [hlt] at hd; exact ⟨hd, hd ▸ hlt⟩
-        obtain ⟨rfl, hlt⟩ := hd'
-        simp only [BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
-          Prod.mk.injEq, genK24P_word_addr] at hm
-        obtain ⟨-, he, -⟩ := hm
-        cases he
-        exact ⟨hr', hlt, _, rfl, rfl, rfl, rfl⟩
+      simp only [List.mem_singleton] at hx; subst hx
+      simp [eRel, Event.accesses, Bump.accesses, BlocksCut.counter] at hm
+    | wrel hlt _ =>
+      simp only [List.mem_singleton] at hx; subst hx
+      simp only [xRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+        Prod.mk.injEq, genK24P_word_addr] at hm
+      obtain ⟨-, he, -⟩ := hm
+      cases he
+      exact ⟨hr', hlt, _, rfl, rfl, rfl, rfl⟩
     | wait2 _ =>
       simp only [List.mem_singleton] at hx; subst hx
       simp [eWait2, Event.accesses, BlocksCut.counter] at hm
@@ -1753,22 +1787,27 @@ theorem genK24P_seg_frame (v C N r tx : Nat) (pc : Except String Cursor) {σ σ'
 section Phases
 variable (v C N r tx : Nat)
 
-/-- The `DD:208` word release of thread `tx` of rank `r`, into rank `tx`. -/
-def xRel : Emission := ⟨genAgent r tx, BlocksCut.wordRelease (barrierView N r).base 1 r tx, .noValue⟩
-
 /-- The word thread `tx` of rank `r` releases into: `barrier_signal[r]` of rank `tx`. -/
 def wordOf : Addr := ⟨.global tx, ⟨"barrier_signal"⟩, r⟩
 
-/-- The stages of `Stage` before the `DD:208` release fires. -/
+/-- The stages of `Stage` before the `DD:208` word release (`tx < N`) or, if `N ≤ tx`, the
+release arrival fires (#2804 F21). -/
 inductive StPre (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | start : StPre σ₀ (.ready (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])))
   | arr {k} : K1 v C N r tx k → StPre σ₀ (.waiting (eArr r tx) [] k)
   | q1 {q} : SegOwn v C N r tx q → Q1 v C N r tx q → StPre σ₀ (.ready (.ok q))
   | wait1 {k} : K2 v C N r tx k → StPre σ₀ (.waiting (eWait1 N r tx) [] k)
   | q2 {q} : SegOwn v C N r tx q → Q2 v C N r tx q → StPre σ₀ (.ready (.ok q))
-  | rel {k} : K2' v C N r tx k → StPre σ₀ (.waiting (eRel r tx) (tRel N r tx) k)
+  | wrel {k} : tx < N → KW v C N r tx k → StPre σ₀ (.waiting (xRel N r tx) [] k)
+  | rel {k} : N ≤ tx → K2' v C N r tx k → StPre σ₀ (.waiting (eRel r tx) [] k)
 
-/-- The stages of `Stage` after the `DD:208` release fired. -/
+/-- #2804 F21. The stages of `Stage` after the word release fired and before the release
+arrival fires (`tx < N`). -/
+inductive StMid : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | qa {q} : tx < N → SegOwn v C N r tx q → QA v C N r tx q → StMid (.ready (.ok q))
+  | rel {k} : tx < N → K2' v C N r tx k → StMid (.waiting (eRel r tx) [] k)
+
+/-- The stages of `Stage` after the `DD:208` release arrival fired. -/
 inductive StPost : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | q3 {q} : SegOwn v C N r tx q → Q3 v C N r tx q → StPost (.ready (.ok q))
   | wait2 {k} : K3 v C N r tx k → StPost (.waiting (eWait2 N r tx) [] k)
@@ -1796,18 +1835,18 @@ theorem stPre_next (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
     rw [hk] at hc; rw [cursor_emit hc]; exact .arr hK
   | q1 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
   | q2 _ hQ =>
-    obtain ⟨k, hk, hK⟩ := hQ.1 σ
-    rw [hk] at hc; rw [cursor_emit hc]
-    refine .rel fun vs => ?_
-    obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hK vs
-    refine ⟨p3, hp3, segOwn_nil hc3 ha3, fun σ1 => ?_⟩
-    obtain ⟨k2, hk2, h4⟩ := h3 σ1
-    refine ⟨k2, hk2, fun ws => ?_⟩
-    obtain ⟨p4, hp4, ht4, hs4, hpe4, hsc4, h5⟩ := h4 ws
-    refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4 hsc4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
-    obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
-    exact ⟨k', hk', fun cell w hw =>
-      ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx (p4.frame σ2) hw hsc4, (hok cell w hw).2⟩, herr⟩
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).1 hlt
+      rw [hk] at hc; rw [cursor_emit hc]; exact .wrel hlt hK
+    · have hle := Nat.le_of_not_lt hlt
+      obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).2 hle
+      rw [hk] at hc; rw [cursor_emit hc]; exact .rel hle hK
+
+theorem stMid_next {v C N r tx : Nat} {σ : DistState} {pc : Except String Cursor}
+    {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : StMid v C N r tx (.ready pc))
+    (hc : ((prog v C N r tx).next pc σ).cursor = some c) : StMid v C N r tx c := by
+  cases h with
+  | qa hlt _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .rel hlt hK
 
 theorem stPost_next (v : Nat) {C N r tx : Nat} {σ : DistState} {pc : Except String Cursor}
     {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : StPost v C N r tx (.ready pc))
@@ -1825,16 +1864,29 @@ theorem stPost_next (v : Nat) {C N r tx : Nat} {σ : DistState} {pc : Except Str
   | fin _ hQ => rw [hQ.2.2.2 σ] at hc; cases hc
   | err => rw [prog, progP_error] at hc; cases hc
 
-/-- A pre-release group: the arrival or the first wait, or the release group itself. -/
+/-- A pre-release group: the arrival or the first wait, or the word release alone (`tx < N`),
+or the release arrival alone (`N ≤ tx`). -/
 theorem stPre_fire {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
     (hs : StPre v C N r tx σ₀ (.waiting h t k)) (vs : List (Option VeriTile.Triton.MemCell)) :
     (t = [] ∧ (h = eArr r tx ∨ h = eWait1 N r tx) ∧ StPre v C N r tx σ₀ (.ready (k vs))) ∨
-    (h = eRel r tx ∧ t = tRel N r tx ∧ StPost v C N r tx (.ready (k vs))) := by
+    (h = xRel N r tx ∧ t = [] ∧ tx < N ∧ StMid v C N r tx (.ready (k vs))) ∨
+    (h = eRel r tx ∧ t = [] ∧ N ≤ tx ∧ StPost v C N r tx (.ready (k vs))) := by
   cases hs with
   | arr hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inl ⟨rfl, .inl rfl, .q1 hS hQ⟩
   | wait1 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inl ⟨rfl, .inr rfl, .q2 hS hQ⟩
-  | rel hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr ⟨rfl, rfl, .q3 hS hQ⟩
+  | wrel hlt hK =>
+    obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr (.inl ⟨rfl, rfl, hlt, .qa hlt hS hQ⟩)
+  | rel hle hK =>
+    obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr (.inr ⟨rfl, rfl, hle, .q3 hS hQ⟩)
+
+/-- #2804 F21. The mid group: the release arrival alone. -/
+theorem stMid_fire {v C N r tx : Nat} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hs : StMid v C N r tx (.waiting h t k)) (vs : List (Option VeriTile.Triton.MemCell)) :
+    h = eRel r tx ∧ t = [] ∧ tx < N ∧ StPost v C N r tx (.ready (k vs)) := by
+  cases hs with
+  | rel hlt hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact ⟨rfl, rfl, hlt, .q3 hS hQ⟩
 
 /-- A post-release group: one non-releasing member, and the next stage. -/
 theorem stPost_fire {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
@@ -1893,7 +1945,8 @@ theorem wordOf_inj {r tx r' tx' : Nat} (h : wordOf r tx = wordOf r' tx') : r = r
 word, as its word release. -/
 theorem group_facts {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
-    (hs : StPre v C N r tx σ₀ (.waiting h t k) ∨ StPost v C N r tx (.waiting h t k)) :
+    (hs : StPre v C N r tx σ₀ (.waiting h t k) ∨ StMid v C N r tx (.waiting h t k) ∨
+      StPost v C N r tx (.waiting h t k)) :
     (∀ x ∈ h :: t, ∀ t', x.event ≠ .initiate t') ∧
     ∀ x ∈ h :: t, ∀ k p m, (k, p, m) ∈ x.event.accesses → k.writes = Bool.true →
       x = xRel N r tx ∧ p = wordOf r tx := by
@@ -1913,52 +1966,55 @@ theorem group_facts {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : L
       x0 = eWait2 N r tx ∨ x0 = eLd r tx ∨ ∃ j, x0 = eSync r tx j) →
       ∀ k p m, (k, p, m) ∈ x0.event.accesses → k.writes = Bool.true → False :=
     fun _ hx _ _ _ hm hw => member_no_write hx hm hw
-  rcases hs with hs | hs <;> cases hs
-  · exact single _ (by simp [eArr]) (nw _ (.inl rfl))
-  · exact single _ (by simp [eWait1]) (nw _ (.inr (.inl rfl)))
-  rotate_left
-  · exact single _ (by simp [eWait2]) (nw _ (.inr (.inr (.inr (.inl rfl)))))
-  · exact single _ (by simp [eLd]) (nw _ (by simp))
-  · exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
-  · exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
-  -- the release group
-  rw [tRel_eq]
-  by_cases hlt : tx < N
-  · simp only [hlt, if_true]
+  have hx0 : (∀ x ∈ [xRel N r tx], ∀ t', x.event ≠ .initiate t') ∧
+      ∀ x ∈ [xRel N r tx], ∀ k p m, (k, p, m) ∈ x.event.accesses → k.writes = Bool.true →
+        x = xRel N r tx ∧ p = wordOf r tx := by
     refine ⟨fun x hx t' => ?_, fun x hx k p m hm hw => ?_⟩ <;>
-      rcases List.mem_cons.1 hx with rfl | hx
-    · simp [eRel]
-    · rw [List.mem_singleton] at hx; subst hx; simp [xRel, BlocksCut.wordRelease]
-    · exact (nw _ (.inr (.inr (.inl rfl))) k p m hm hw).elim
-    · rw [List.mem_singleton] at hx; subst hx; exact ⟨rfl, xRel_writes hm⟩
-  · simp only [hlt, if_false]
-    exact single _ (by simp [eRel]) (nw _ (.inr (.inr (.inl rfl))))
+      simp only [List.mem_singleton] at hx <;> subst hx
+    · simp [xRel, BlocksCut.wordRelease]
+    · exact ⟨rfl, xRel_writes hm⟩
+  rcases hs with hs | hs | hs <;> cases hs
+  all_goals first
+    | exact hx0
+    | exact single _ (by simp [eArr]) (nw _ (.inl rfl))
+    | exact single _ (by simp [eWait1]) (nw _ (.inr (.inl rfl)))
+    | exact single _ (by simp [eRel]) (nw _ (.inr (.inr (.inl rfl))))
+    | exact single _ (by simp [eWait2]) (nw _ (.inr (.inr (.inr (.inl rfl)))))
+    | exact single _ (by simp [eLd]) (nw _ (.inr (.inr (.inr (.inr (.inl rfl))))))
+    | exact single _ (hsync _) (nw _ (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩))))))
 
 /-- Every ready stage writes only the thread's own cells. -/
 theorem ready_writes {v C N r tx : Nat} {σ₀ : DistState} {pc : Except String Cursor}
-    (hs : StPre v C N r tx σ₀ (.ready pc) ∨ StPost v C N r tx (.ready pc)) (m : DistState)
+    (hs : StPre v C N r tx σ₀ (.ready pc) ∨ StMid v C N r tx (.ready pc) ∨
+      StPost v C N r tx (.ready pc)) (m : DistState)
     {p : Addr} (hp : p ∈ ((prog v C N r tx).segment pc).writes m) : OwnCell v C N r tx p := by
-  rcases hs with hs | hs <;> cases hs
+  rcases hs with hs | hs | hs <;> cases hs
   · exact ((segOwn_start v C N r tx σ₀).1 m).2 p hp
   all_goals first
     | (rename_i hS _; exact (hS.1 m).2 p hp)
     | (simp [prog, progP, Nested.program] at hp)
 
-/-- The run invariant of one thread: before its `DD:208` release fires it is at a pre-release
-stage, has issued no word release and its word holds the start value; after, it is at a
-post-release stage, has issued its word release at most once and its word holds the start value
-plus one. -/
+/-- The run invariant of one thread (restated for #2804 F21): before its `DD:208` word release
+and release arrival fire it is at a pre-release stage and, if `tx < N`, its word holds the start
+value; after the word release and before the arrival it is at a mid stage; after the arrival it
+is at a post-release stage and, if `tx < N`, has issued its word release. It issues its word
+release at most once, and once it has, its word holds the start value plus one. -/
 def ThreadInv (v C N : Nat) (σ₀ σ : DistState) (s : Config (Except String Cursor)) (r tx : Nat) :
     Prop :=
   (Occurrence.issued (genAgent r tx) (eRel r tx) ∉ s.history →
+    Occurrence.issued (genAgent r tx) (xRel N r tx) ∉ s.history →
     (∀ c, s.pc (genAgent r tx) = some c → StPre v C N r tx σ₀ c) ∧
-    Occurrence.issued (genAgent r tx) (xRel N r tx) ∉ s.history ∧
     (tx < N → s.mem.cell (wordOf r tx) = σ.cell (wordOf r tx))) ∧
+  (Occurrence.issued (genAgent r tx) (eRel r tx) ∉ s.history →
+    Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history →
+    ∀ c, s.pc (genAgent r tx) = some c → StMid v C N r tx c) ∧
   (Occurrence.issued (genAgent r tx) (eRel r tx) ∈ s.history →
     (∀ c, s.pc (genAgent r tx) = some c → StPost v C N r tx c) ∧
-    AtMostOnce s.history (Occurrence.issued (genAgent r tx) (xRel N r tx)) ∧
-    (tx < N → ∀ n : Nat, σ.cell (wordOf r tx) = .of .nat n →
-      s.mem.cell (wordOf r tx) = .of .nat (SignalOp.add.apply n 1)))
+    (tx < N → Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history)) ∧
+  AtMostOnce s.history (Occurrence.issued (genAgent r tx) (xRel N r tx)) ∧
+  (tx < N → Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history → ∀ n : Nat,
+    σ.cell (wordOf r tx) = .of .nat n →
+      s.mem.cell (wordOf r tx) = .of .nat (SignalOp.add.apply n 1))
 
 /-- The run invariant of the generated launch. -/
 def K24Inv (v C N : Nat) (σ₀ σ : DistState) (s : Config (Except String Cursor)) : Prop :=
@@ -1967,16 +2023,20 @@ def K24Inv (v C N : Nat) (σ₀ σ : DistState) (s : Config (Except String Curso
 
 theorem thread_stage {v C N : Nat} {σ₀ σ : DistState} {s : Config (Except String Cursor)}
     {r tx : Nat} (hi : ThreadInv v C N σ₀ σ s r tx) {c : VeriTile.Dist.Cursor (Except String Cursor)}
-    (hc : s.pc (genAgent r tx) = some c) : StPre v C N r tx σ₀ c ∨ StPost v C N r tx c := by
+    (hc : s.pc (genAgent r tx) = some c) :
+    StPre v C N r tx σ₀ c ∨ StMid v C N r tx c ∨ StPost v C N r tx c := by
   by_cases hm : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ s.history
-  · exact .inr ((hi.2 hm).1 c hc)
-  · exact .inl ((hi.1 hm).1 c hc)
+  · exact .inr (.inr ((hi.2.2.1 hm).1 c hc))
+  · by_cases hx : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history
+    · exact .inr (.inl (hi.2.1 hm hx c hc))
+    · exact .inl ((hi.1 hm hx).1 c hc)
 
 theorem k24Inv_initial (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (σ : DistState) :
     K24Inv v C N σ₀ σ ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) := by
-  refine ⟨rfl, fun a c h => ?_, fun r tx hr htx => ⟨fun _ => ⟨fun c hc => ?_, by simp [Launch.initial],
-    fun _ => rfl⟩, fun h => by simp [Launch.initial] at h⟩⟩
+  refine ⟨rfl, fun a c h => ?_, fun r tx hr htx => ⟨fun _ _ => ⟨fun c hc => ?_, fun _ => rfl⟩,
+    fun _ h => by simp [Launch.initial] at h, fun h => by simp [Launch.initial] at h,
+    fun i j hi => by simp [Launch.initial] at hi, fun _ h => by simp [Launch.initial] at h⟩⟩
   · simp only [Launch.initial, Option.map_eq_some_iff] at h
     obtain ⟨pc, hpc, -⟩ := h
     exact genK24P_start_some hpc
@@ -1986,31 +2046,27 @@ theorem k24Inv_initial (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C
     exact .start
 
 open private bumpMem from VeriTile.Dist.Exec in
-/-- The release group stores the start value plus one into the thread's word. -/
-theorem rel_group_cell {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {N r tx : Nat}
-    (hlt : tx < N) {vs : List (Option VeriTile.Triton.MemCell)}
-    (g : FireGroup l a s (eRel r tx :: tRel N r tx) final vs) {n : Nat}
+/-- #2804 F21. The word release, a group of its own, stores the start value plus one into the
+thread's word. -/
+theorem xrel_group_cell {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {N r tx : Nat}
+    {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup l a s [xRel N r tx] final vs) {n : Nat}
     (hn : s.mem.cell (wordOf r tx) = .of .nat n) :
     final.mem.cell (wordOf r tx) = .of .nat (SignalOp.add.apply n 1) := by
-  rw [tRel_eq, if_pos hlt] at g
   cases g with
-  | cons _ _ _ f1 rest =>
-    have h1 := fire_cell f1 (w := wordOf r tx) fun k p m hm hw =>
-      (member_no_write (N := N) (.inr (.inr (.inl rfl))) hm hw).elim
-    cases rest with
-    | cons _ _ _ f2 rest2 =>
-      cases rest2
-      unfold xRel BlocksCut.wordRelease at f2
-      cases f2 with
-      | bump _ _ old read =>
-        have hw : BlocksCut.wordOn (barrierView N r).base 1 r tx = wordOf r tx := genK24P_word_addr N tx r
-        have hr := read rfl
-        simp only [Machine.count?] at hr
-        rw [hw, h1, hn] at hr
-        simp [VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs] at hr
-        subst hr
-        simp only [bumpMem, hw]
-        exact l.cells.read_same _ _ _
+  | cons _ _ _ f2 rest2 =>
+    cases rest2
+    unfold xRel BlocksCut.wordRelease at f2
+    cases f2 with
+    | bump _ _ old read =>
+      have hw : BlocksCut.wordOn (barrierView N r).base 1 r tx = wordOf r tx := genK24P_word_addr N tx r
+      have hr := read rfl
+      simp only [Machine.count?] at hr
+      rw [hw, hn] at hr
+      simp [VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs] at hr
+      subst hr
+      simp only [bumpMem, hw]
+      exact l.cells.read_same _ _ _
 
 theorem eRel_ne_xRel (N r tx : Nat) : eRel r tx ≠ xRel N r tx := by
   simp [eRel, xRel, BlocksCut.wordRelease, BlocksCut.counter]
@@ -2035,9 +2091,14 @@ theorem threadInv_frame {v C N : Nat} {σ₀ σ : DistState} {s t : Config (Exce
     (hh : t.history = s.history ++ S) (hS1 : Occurrence.issued (genAgent r tx) (eRel r tx) ∉ S)
     (hS2 : Occurrence.issued (genAgent r tx) (xRel N r tx) ∉ S)
     (hc : t.mem.cell (wordOf r tx) = s.mem.cell (wordOf r tx))
-    (hpre : Occurrence.issued (genAgent r tx) (eRel r tx) ∉ s.history → ∀ c,
+    (hpre : Occurrence.issued (genAgent r tx) (eRel r tx) ∉ s.history →
+      Occurrence.issued (genAgent r tx) (xRel N r tx) ∉ s.history → ∀ c,
       t.pc (genAgent r tx) = some c → ∃ c0, s.pc (genAgent r tx) = some c0 ∧
         (StPre v C N r tx σ₀ c0 → StPre v C N r tx σ₀ c))
+    (hmid : Occurrence.issued (genAgent r tx) (eRel r tx) ∉ s.history →
+      Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history → ∀ c,
+      t.pc (genAgent r tx) = some c → ∃ c0, s.pc (genAgent r tx) = some c0 ∧
+        (StMid v C N r tx c0 → StMid v C N r tx c))
     (hpost : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ s.history → ∀ c,
       t.pc (genAgent r tx) = some c → ∃ c0, s.pc (genAgent r tx) = some c0 ∧
         (StPost v C N r tx c0 → StPost v C N r tx c)) :
@@ -2048,18 +2109,30 @@ theorem threadInv_frame {v C N : Nat} {σ₀ σ : DistState} {s t : Config (Exce
   have m2 : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ t.history ↔
       Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history := by
     rw [hh, List.mem_append]; exact ⟨fun h => h.resolve_right hS2, .inl⟩
-  refine ⟨fun hn => ?_, fun hm => ?_⟩
+  refine ⟨fun hn hx => ?_, fun hn hx c hc' => ?_, fun hm => ?_,
+    by rw [hh]; exact atMostOnce_append hI.2.2.2.1 hS2,
+    fun hlt hx n hn => hc.trans (hI.2.2.2.2 hlt (m2.1 hx) n hn)⟩
   · have hn' := mt m1.2 hn
-    obtain ⟨h1, h2, h3⟩ := hI.1 hn'
-    refine ⟨fun c hc' => ?_, mt m2.1 h2, fun hlt => hc.trans (h3 hlt)⟩
-    obtain ⟨c0, e0, f0⟩ := hpre hn' c hc'
+    have hx' := mt m2.2 hx
+    obtain ⟨h1, h3⟩ := hI.1 hn' hx'
+    refine ⟨fun c hc' => ?_, fun hlt => hc.trans (h3 hlt)⟩
+    obtain ⟨c0, e0, f0⟩ := hpre hn' hx' c hc'
     exact f0 (h1 c0 e0)
+  · have hn' := mt m1.2 hn
+    have hx' := m2.1 hx
+    obtain ⟨c0, e0, f0⟩ := hmid hn' hx' c hc'
+    exact f0 (hI.2.1 hn' hx' c0 e0)
   · have hm' := m1.1 hm
-    obtain ⟨h1, h2, h3⟩ := hI.2 hm'
-    refine ⟨fun c hc' => ?_, by rw [hh]; exact atMostOnce_append h2 hS2,
-      fun hlt n hn => hc.trans (h3 hlt n hn)⟩
+    obtain ⟨h1, h2⟩ := hI.2.2.1 hm'
+    refine ⟨fun c hc' => ?_, fun hlt => m2.2 (h2 hlt)⟩
     obtain ⟨c0, e0, f0⟩ := hpost hm' c hc'
     exact f0 (h1 c0 e0)
+
+theorem singleton_once {α : Type} {x o : α} : ∀ i j : Nat, [x][i]? = some o → [x][j]? = some o →
+    i = j
+  | 0, 0, _, _ => rfl
+  | _ + 1, _, hi, _ => by simp at hi
+  | 0, _ + 1, _, hj => by simp at hj
 
 /-- **The run invariant is kept by every step.** -/
 theorem k24Inv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -2083,15 +2156,17 @@ theorem k24Inv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N 
     · by_cases hab : a = genAgent rb tb
       · subst hab; exact ⟨rb, tb, hrb, htb, rfl⟩
       · simp only [Function.update_of_ne hab] at h; exact hthr _ _ h
-    · refine threadInv_frame (hinv r tx hr htx) _ rfl (by simp) (by simp) (hcell r tx) ?_ ?_
+    · refine threadInv_frame (hinv r tx hr htx) _ rfl (by simp) (by simp) (hcell r tx) ?_ ?_ ?_
       all_goals
-        intro hrel c' hc'
+        intros
+        rename_i c' hc'
         by_cases hab : genAgent r tx = genAgent rb tb
         · obtain ⟨rfl, rfl⟩ := genAgent_inj hab
           simp only [Function.update_self] at hc'
           rw [hprog] at hc'
           first
             | exact ⟨_, atPC, fun h0 => stPre_next v hrb htb hcount h0 hc'⟩
+            | exact ⟨_, atPC, fun h0 => stMid_next h0 hc'⟩
             | exact ⟨_, atPC, fun h0 => stPost_next v h0 hc'⟩
         · simp only [Function.update_of_ne hab] at hc'
           exact ⟨c', hc', id⟩
@@ -2107,50 +2182,63 @@ theorem k24Inv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N 
       · simp only [Function.update_of_ne hab] at hc; exact hthr _ _ hc
     · by_cases hab : r = rb ∧ tx = tb
       · obtain ⟨rfl, rfl⟩ := hab
+        have hne' : xRel N r tx ≠ eRel r tx := Ne.symm (eRel_ne_xRel N r tx)
         by_cases hm : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ s.history
-        · -- after the release: one non-releasing member
-          obtain ⟨rfl, hh, hnext⟩ := stPost_fire ((hIb.2 hm).1 _ atPC) events
+        · -- after the release arrival: one non-releasing member
+          obtain ⟨rfl, hh, hnext⟩ := stPost_fire ((hIb.2.2.1 hm).1 _ atPC) events
           have hne := other_ne (N := N) (.inr (.inr hh))
           refine threadInv_frame hIb _ hhist (by simp [Ne.symm hne.1]) (by simp [Ne.symm hne.2])
             (fireGroup_cell events fun x hx k p m hm hw _ => by
               simp only [List.mem_singleton] at hx; subst hx
               exact hne.2 (hwr _ List.mem_cons_self k p m hm hw).1)
-            (fun hn => absurd hm hn) fun _ c hc => ⟨_, atPC, fun _ => ?_⟩
+            (fun hn => absurd hm hn) (fun hn => absurd hm hn) fun _ c hc => ⟨_, atPC, fun _ => ?_⟩
           simp only [Function.update_self, Option.some.injEq] at hc
           subst hc; exact hnext
-        · rcases stPre_fire ((hIb.1 hm).1 _ atPC) values with ⟨rfl, hh, hnext⟩ | ⟨rfl, rfl, hnext⟩
-          · have hne := other_ne (N := N) (hh.elim .inl fun e => .inr (.inl e))
-            refine threadInv_frame hIb _ hhist (by simp [Ne.symm hne.1]) (by simp [Ne.symm hne.2])
-              (fireGroup_cell events fun x hx k p m hm hw _ => by
-                simp only [List.mem_singleton] at hx; subst hx
-                exact hne.2 (hwr _ List.mem_cons_self k p m hm hw).1)
-              (fun _ c hc => ⟨_, atPC, fun _ => ?_⟩) fun hn => absurd hn hm
-            simp only [Function.update_self, Option.some.injEq] at hc
-            subst hc; exact hnext
-          · -- the release group fires
+        · by_cases hx : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ s.history
+          · -- the release arrival alone, after the word release
+            obtain ⟨rfl, rfl, hlt, hnext⟩ := stMid_fire (hIb.2.1 hm hx _ atPC) values
             have hin : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ final.history := by
               rw [hhist]; simp
-            refine ⟨fun hn => absurd hin hn, fun _ => ⟨fun c hc => ?_, ?_, fun hlt n hn => ?_⟩⟩
-            · simp only [Function.update_self, Option.some.injEq] at hc
+            have hcl : final.mem.cell (wordOf r tx) = s.mem.cell (wordOf r tx) :=
+              fireGroup_cell events fun x hx k p m hm hw _ => by
+                simp only [List.mem_singleton] at hx; subst hx
+                exact (member_no_write (N := N) (.inr (.inr (.inl rfl))) hm hw).elim
+            refine ⟨fun hn => absurd hin hn, fun hn => absurd hin hn,
+              fun _ => ⟨fun c hc => ?_, fun _ => by rw [hhist]; exact List.mem_append_left _ hx⟩,
+              by rw [hhist]; exact atMostOnce_append hIb.2.2.2.1 (by simp [hne']),
+              fun _ _ n hn => hcl.trans (hIb.2.2.2.2 hlt hx n hn)⟩
+            simp only [Function.update_self, Option.some.injEq] at hc
+            subst hc; exact hnext
+          · rcases stPre_fire ((hIb.1 hm hx).1 _ atPC) values with
+              ⟨rfl, hh, hnext⟩ | ⟨rfl, rfl, hlt, hnext⟩ | ⟨rfl, rfl, hle, hnext⟩
+            · have hne := other_ne (N := N) (hh.elim .inl fun e => .inr (.inl e))
+              refine threadInv_frame hIb _ hhist (by simp [Ne.symm hne.1]) (by simp [Ne.symm hne.2])
+                (fireGroup_cell events fun x hx k p m hm hw _ => by
+                  simp only [List.mem_singleton] at hx; subst hx
+                  exact hne.2 (hwr _ List.mem_cons_self k p m hm hw).1)
+                (fun _ _ c hc => ⟨_, atPC, fun _ => ?_⟩) (fun _ h => absurd h hx)
+                fun hn => absurd hn hm
+              simp only [Function.update_self, Option.some.injEq] at hc
               subst hc; exact hnext
-            · show AtMostOnce final.history _
-              rw [hhist]
-              refine atMostOnce_new (hIb.1 hm).2.1 fun i j hi hj => ?_
-              rw [tRel_eq] at hi hj
-              have key : ∀ i : Nat, (List.map (Occurrence.issued (genAgent r tx))
-                  (eRel r tx :: if tx < N then [xRel N r tx] else []))[i]? =
-                  some (Occurrence.issued (genAgent r tx) (xRel N r tx)) → i = 1 := by
-                intro i hi
-                split at hi
-                · match i, hi with
-                  | 0, hi => simp [eRel_ne_xRel] at hi
-                  | 1, _ => rfl
-                  | i + 2, hi => simp at hi
-                · match i, hi with
-                  | 0, hi => simp [eRel_ne_xRel] at hi
-                  | i + 1, hi => simp at hi
-              rw [key i hi, key j hj]
-            · exact rel_group_cell hlt events (((hIb.1 hm).2.2 hlt).trans hn)
+            · -- the word release alone fires
+              have hxin : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ final.history := by
+                rw [hhist]; simp
+              have hrn : Occurrence.issued (genAgent r tx) (eRel r tx) ∉ final.history := by
+                rw [hhist]; simp [hm, Ne.symm hne']
+              refine ⟨fun _ hn => absurd hxin hn, fun _ _ c hc => ?_, fun hn => absurd hn hrn,
+                by rw [hhist]; exact atMostOnce_new hx singleton_once,
+                fun _ _ n hn => xrel_group_cell events (((hIb.1 hm hx).2 hlt).trans hn)⟩
+              simp only [Function.update_self, Option.some.injEq] at hc
+              subst hc; exact hnext
+            · -- the release arrival alone fires (`N ≤ tx`, no word release)
+              have hin : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ final.history := by
+                rw [hhist]; simp
+              refine ⟨fun hn => absurd hin hn, fun hn => absurd hin hn,
+                fun _ => ⟨fun c hc => ?_, fun hlt => absurd hlt (by omega)⟩,
+                by rw [hhist]; exact atMostOnce_append hIb.2.2.2.1 (by simp [hne']),
+                fun hlt => absurd hlt (by omega)⟩
+              simp only [Function.update_self, Option.some.injEq] at hc
+              subst hc; exact hnext
       · have hne : genAgent r tx ≠ genAgent rb tb := fun he => hab (genAgent_inj he)
         have hS : ∀ y, Occurrence.issued (genAgent r tx) y ∉
             List.map (Occurrence.issued (genAgent rb tb)) (h :: t') := by
@@ -2160,11 +2248,12 @@ theorem k24Inv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N 
           simp only [Occurrence.issued.injEq] at hx
           exact hne hx.1.symm
         refine threadInv_frame (hinv r tx hr htx) _ hhist (hS _) (hS _)
-          (fireGroup_cell events fun x hx k p m hm hw he => hab ?_) ?_ ?_
+          (fireGroup_cell events fun x hx k p m hm hw he => hab ?_) ?_ ?_ ?_
         · obtain ⟨h1, h2⟩ := wordOf_inj ((hwr x hx k p m hm hw).2.symm.trans he)
           exact ⟨h1.symm, h2.symm⟩
         all_goals
-          intro _ c hc
+          intros
+          rename_i c hc
           simp only [Function.update_of_ne hne] at hc
           exact ⟨c, hc, id⟩
   | deliver outstanding => rw [hpend] at outstanding; simp at outstanding
@@ -2217,42 +2306,57 @@ theorem genK24P_word_once (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
   obtain ⟨ht, hr, rfl⟩ := key hi hy hwy
   obtain ⟨-, -, hz'⟩ := key hj hz hwz
   obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
-  have hT := hinv t r ht hr
-  by_cases hm : Occurrence.issued (genAgent t r) (eRel t r) ∈ f.history
-  · exact (hT.2 hm).2.1 i j hi (hz' ▸ hj)
-  · exact absurd (List.mem_of_getElem? hi) (hT.1 hm).2.1
+  exact (hinv t r ht hr).2.2.2.1 i j hi (hz' ▸ hj)
 
-/-- **The word value over runs.** In every state of every run of the generated launch from `σ`,
-the word `barrier_signal[t]` of rank `r` (`t < N`, `r < min N 128`) holds its start value while
-its writer, thread `r` of rank `t`, has not fired its `DD:208` release, and its start value plus
-one after it has, when it starts as a counting-view cell. -/
+/-- **The word value over runs** (restated for #2804 F21). In every state of every run of the
+generated launch from `σ`, the word `barrier_signal[t]` of rank `r` (`t < N`, `r < min N 128`)
+holds its start value while its writer, thread `r` of rank `t`, has not fired its `DD:208` word
+release, and its start value plus one after it has, when it starts as a counting-view cell. -/
 theorem genK24P_word_value (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
     {sched : Schedule} {f : Config (Except String Cursor)}
     (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
       ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
     {r t : Nat} (ht : t < N) (hr : r < N) (hr' : r < 128) :
-    (Occurrence.issued (genAgent t r) (eRel t r) ∉ f.history →
+    (Occurrence.issued (genAgent t r) (xRel N t r) ∉ f.history →
       f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩) ∧
-    (Occurrence.issued (genAgent t r) (eRel t r) ∈ f.history → ∀ n : Nat,
+    (Occurrence.issued (genAgent t r) (xRel N t r) ∈ f.history → ∀ n : Nat,
       σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n →
       f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat (SignalOp.add.apply n 1)) := by
   obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
-  exact ⟨fun hm => ((hinv t r ht hr').1 hm).2.2 hr, fun hm => ((hinv t r ht hr').2 hm).2.2 hr⟩
+  have hT := hinv t r ht hr'
+  refine ⟨fun hx => ?_, fun hx => hT.2.2.2.2 hr hx⟩
+  by_cases hm : Occurrence.issued (genAgent t r) (eRel t r) ∈ f.history
+  · exact absurd ((hT.2.2.1 hm).2 hr) hx
+  · exact (hT.1 hm hx).2 hr
+
+/-- #2804 F21. Once a thread `tx < N` has fired its release arrival, it has fired its word
+release. -/
+theorem genK24P_rel_xrel (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) (htx : tx < N) (htx' : tx < 128)
+    (hm : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ f.history) :
+    Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ f.history := by
+  obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
+  exact ((hinv r tx hr htx').2.2.1 hm).2 htx
 
 /-- A thread stage waiting on the patched-220 load is the `ld` stage of `Stage`. -/
 theorem stage_ld {v C N r tx : Nat} {σ₀ : DistState}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
-    (h : StPre v C N r tx σ₀ (.waiting (eLd r tx) [] k) ∨ StPost v C N r tx (.waiting (eLd r tx) [] k)) :
+    (h : StPre v C N r tx σ₀ (.waiting (eLd r tx) [] k) ∨ StMid v C N r tx (.waiting (eLd r tx) [] k) ∨
+      StPost v C N r tx (.waiting (eLd r tx) [] k)) :
     Stage v C N r tx σ₀ (.waiting (eLd r tx) [] k) := by
   generalize hc : (VeriTile.Dist.Cursor.waiting (eLd r tx) [] k :
     VeriTile.Dist.Cursor (Except String Cursor)) = c at h
-  rcases h with h | h <;> cases h <;>
+  rcases h with h | h | h <;> cases h <;>
     simp only [VeriTile.Dist.Cursor.waiting.injEq, reduceCtorEq] at hc
   all_goals first
     | (obtain ⟨-, -, rfl⟩ := hc; exact .ld ‹_› ‹_›)
     | (obtain ⟨he, -, -⟩ := hc
-       simp [eLd, eArr, eWait1, eRel, eWait2, eSync, SyncCut.half] at he)
+       simp [eLd, eArr, eWait1, eRel, eWait2, eSync, SyncCut.half, xRel, BlocksCut.wordRelease] at he)
 
 /-- **The cell at the patched-220 load, over runs.** In every state of every run of the generated
 launch from `σ` in which thread `tx` of rank `r` waits at its patched-220 load (the load group
@@ -2275,15 +2379,16 @@ theorem genK24P_load_cell (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
       σ.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat n ∧
       f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = .of .nat (SignalOp.add.apply n 1) ∧
       k [some (f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩)] = .ok q ∧ SF v C N r tx q) ∧
-    (Occurrence.issued (genAgent tx r) (eRel tx r) ∉ f.history →
+    (Occurrence.issued (genAgent tx r) (xRel N tx r) ∉ f.history →
       f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ = σ.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩) := by
   obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
   have hst := stage_ld (thread_stage (hinv r tx hr htx') hpc)
   have hv := genK24P_word_value v env hN hσ hcount run htx hr hr'
   refine ⟨fun hm => ?_, hv.1⟩
+  have hx := genK24P_rel_xrel v env hN hσ hcount run htx hr hr' hm
   obtain ⟨n, q, hn, hq, hS⟩ := genK24P_released_word_ok hst hr htx h1 h2
-  refine ⟨n, q, hn, hv.2 hm n hn, ?_, hS⟩
-  rw [hv.2 hm n hn]; exact hq
+  refine ⟨n, q, hn, hv.2 hx n hn, ?_, hS⟩
+  rw [hv.2 hx n hn]; exact hq
 
 /-! ## Round 8: the barrier count (under the named premise `K24CounterInit`) -/
 
@@ -2386,7 +2491,9 @@ inductive StB : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | q1 {q} : SegOwn v C N r tx q → Q1 v C N r tx q → StB (.ready (.ok q))
   | wait1 {k} : K2 v C N r tx k → StB (.waiting (eWait1 N r tx) [] k)
   | q2 {q} : SegOwn v C N r tx q → Q2 v C N r tx q → StB (.ready (.ok q))
-  | rel {k} : K2' v C N r tx k → StB (.waiting (eRel r tx) (tRel N r tx) k)
+  | wrel {k} : tx < N → KW v C N r tx k → StB (.waiting (xRel N r tx) [] k)
+  | qa {q} : SegOwn v C N r tx q → QA v C N r tx q → StB (.ready (.ok q))
+  | rel {k} : K2' v C N r tx k → StB (.waiting (eRel r tx) [] k)
 
 /-- After the release group, before the second wait fires. -/
 inductive StM : VeriTile.Dist.Cursor (Except String Cursor) → Prop
@@ -2394,21 +2501,6 @@ inductive StM : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | wait2 {k} : K3 v C N r tx k → StM (.waiting (eWait2 N r tx) [] k)
 
 end Phases2
-
-theorem k2'_of_q2 {v C N r tx : Nat} {q : Cursor} (hQ : Q2 v C N r tx q) (σ : DistState) :
-    ∃ k, (prog v C N r tx).next (.ok q) σ = .emitGroup (eRel r tx) (tRel N r tx) k ∧
-      K2' v C N r tx k := by
-  obtain ⟨k, hk, hK⟩ := hQ.1 σ
-  refine ⟨k, hk, fun vs => ?_⟩
-  obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hK vs
-  refine ⟨p3, hp3, segOwn_nil hc3 ha3, fun σ1 => ?_⟩
-  obtain ⟨k2, hk2, h4⟩ := h3 σ1
-  refine ⟨k2, hk2, fun ws => ?_⟩
-  obtain ⟨p4, hp4, ht4, hs4, hpe4, hsc4, h5⟩ := h4 ws
-  refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4 hsc4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
-  obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
-  exact ⟨k', hk', fun cell w hw =>
-    ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx (p4.frame σ2) hw hsc4, (hok cell w hw).2⟩, herr⟩
 
 theorem stA_next (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
     (hcount : 128 * N < 2 ^ 31) {σ₀ σ : DistState} {pc : Except String Cursor}
@@ -2425,7 +2517,12 @@ theorem stB_next {v C N r tx : Nat} {σ : DistState} {pc : Except String Cursor}
   cases h with
   | q1 _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .wait1 hK
   | q2 _ hQ =>
-    obtain ⟨k, hk, hK⟩ := k2'_of_q2 hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .rel hK
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).1 hlt
+      rw [hk] at hc; rw [cursor_emit hc]; exact .wrel hlt hK
+    · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).2 (Nat.le_of_not_lt hlt)
+      rw [hk] at hc; rw [cursor_emit hc]; exact .rel hK
+  | qa _ hQ => obtain ⟨k, hk, hK⟩ := hQ σ; rw [hk] at hc; rw [cursor_emit hc]; exact .rel hK
 
 theorem stM_next {v C N r tx : Nat} {σ : DistState} {pc : Except String Cursor}
     {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : StM v C N r tx (.ready pc))
@@ -2444,10 +2541,12 @@ theorem stB_fire {v C N r tx : Nat} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
     (hs : StB v C N r tx (.waiting h t k)) (vs : List (Option VeriTile.Triton.MemCell)) :
     (h = eWait1 N r tx ∧ t = [] ∧ StB v C N r tx (.ready (k vs))) ∨
-    (h = eRel r tx ∧ t = tRel N r tx ∧ StM v C N r tx (.ready (k vs))) := by
+    (h = xRel N r tx ∧ t = [] ∧ StB v C N r tx (.ready (k vs))) ∨
+    (h = eRel r tx ∧ t = [] ∧ StM v C N r tx (.ready (k vs))) := by
   cases hs with
   | wait1 hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inl ⟨rfl, rfl, .q2 hS hQ⟩
-  | rel hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr ⟨rfl, rfl, .q3 hS hQ⟩
+  | wrel _ hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr (.inl ⟨rfl, rfl, .qa hS hQ⟩)
+  | rel hK => obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .inr (.inr ⟨rfl, rfl, .q3 hS hQ⟩)
 
 theorem stM_fire {v C N r tx : Nat} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
@@ -2464,24 +2563,20 @@ theorem early_not_ld {v C N r tx : Nat} {σ₀ : DistState}
     VeriTile.Dist.Cursor (Except String Cursor)) = c at h
   rcases h with h | h | h <;> cases h <;>
     simp only [VeriTile.Dist.Cursor.waiting.injEq, reduceCtorEq] at hc
-  all_goals (obtain ⟨he, -, -⟩ := hc; simp [eLd, eArr, eWait1, eRel, eWait2] at he)
+  all_goals (obtain ⟨he, -, -⟩ := hc; simp [eLd, eArr, eWait1, eRel, eWait2, xRel,
+    BlocksCut.wordRelease] at he)
 
 /-- Every member of a group of a thread stage is one of the seven generated emissions. -/
 theorem group_members {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
-    (hs : StPre v C N r tx σ₀ (.waiting h t k) ∨ StPost v C N r tx (.waiting h t k)) :
+    (hs : StPre v C N r tx σ₀ (.waiting h t k) ∨ StMid v C N r tx (.waiting h t k) ∨
+      StPost v C N r tx (.waiting h t k)) :
     ∀ x ∈ h :: t, x = eArr r tx ∨ x = eWait1 N r tx ∨ x = eRel r tx ∨ x = xRel N r tx ∨
       x = eWait2 N r tx ∨ x = eLd r tx ∨ ∃ j, x = eSync r tx j := by
   intro x hx
-  rcases hs with hs | hs <;> cases hs <;>
+  rcases hs with hs | hs | hs <;> cases hs <;>
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-  all_goals first
-    | (subst hx; simp)
-    | skip
-  rw [tRel_eq] at hx
-  split at hx <;> simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-  · rcases hx with rfl | rfl <;> simp
-  · subst hx; simp
+  all_goals (subst hx; simp)
 
 /-- Of the seven, only the arrival and the release arrival bump counter 0. -/
 theorem isC0_members {a : Agent} {N r tx : Nat} {x : Emission}
@@ -2683,7 +2778,7 @@ theorem cInv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : 
           · by_cases hW : tokW N r tx ∈ s.history
             · -- after the second wait
               have hR' : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ s.history := hR
-              obtain ⟨rfl, hh, -⟩ := stPost_fire ((hIb.2 hR').1 _ atPC) events
+              obtain ⟨rfl, hh, -⟩ := stPost_fire ((hIb.2.2.1 hR').1 _ atPC) events
               have hne := other_ne (N := N) (.inr (.inr hh))
               have hneA := post_ne_arr hh
               exact pInv_frame hP _ hhist (by simp [tokA, Ne.symm hneA])
@@ -2703,41 +2798,34 @@ theorem cInv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : 
               · change AtMostOnce final.history _; rw [hh']
                 exact atMostOnce_append (hP.2.2.1 hR).1 (by simp [tokR, tokW, eRel, eWait2])
           · rcases stB_fire (((hP.2.1 hA).2 hR).1 _ atPC) values with ⟨rfl, rfl, hnext⟩ |
-              ⟨rfl, rfl, hnext⟩
+              ⟨rfl, rfl, hnext⟩ | ⟨rfl, rfl, hnext⟩
             · refine pInv_frame hP _ hhist (by simp [tokA, eArr, eWait1])
                 (by simp [tokR, eRel, eWait1]) (fun hw => ?_) (fun h => absurd hA h)
                 (fun _ _ c hc => ⟨_, atPC, fun _ => ?_⟩) (fun h => absurd h hR)
               · simp [tokW, eWait1, eWait2] at hw; omega
               · simp only [Function.update_self, Option.some.injEq] at hc; subst hc; exact hnext
-            · -- the release group fires
+            · -- the word release alone fires (#2804 F21)
+              refine pInv_frame hP _ hhist
+                (by simp [tokA, eArr, xRel, BlocksCut.wordRelease, BlocksCut.counter])
+                (by simp [tokR, eRel, xRel, BlocksCut.wordRelease, BlocksCut.counter])
+                (fun hw => ?_) (fun h => absurd hA h)
+                (fun _ _ c hc => ⟨_, atPC, fun _ => ?_⟩) (fun h => absurd h hR)
+              · simp [tokW, xRel, eWait2, BlocksCut.wordRelease] at hw
+              · simp only [Function.update_self, Option.some.injEq] at hc; subst hc; exact hnext
+            · -- the release arrival alone fires
               have hW0 := ((hP.2.1 hA).2 hR).2
-              have hS : final.history = s.history ++
-                  List.map (Occurrence.issued (genAgent r tx)) (eRel r tx :: tRel N r tx) := hhist
-              have hnotW : tokW N r tx ∉
-                  List.map (Occurrence.issued (genAgent r tx)) (eRel r tx :: tRel N r tx) := by
-                rw [tRel_eq]; split <;> simp [tokW, eWait2, eRel, xRel, BlocksCut.wordRelease]
+              have hS : final.history = s.history ++ [tokR r tx] := hhist
               refine ⟨fun hn => absurd (by change _ ∈ final.history; rw [hS]; exact List.mem_append_left _ hA) hn,
-                fun _ => ⟨?_, fun hn => absurd (by change _ ∈ final.history; rw [hS]; simp [tokR]) hn⟩,
+                fun _ => ⟨?_, fun hn => absurd (by change _ ∈ final.history; rw [hS]; simp) hn⟩,
                 fun _ => ⟨?_, fun _ c hc => ?_⟩, fun hm => ?_⟩
               · change AtMostOnce final.history _; rw [hS]
-                refine atMostOnce_append (hP.2.1 hA).1 ?_
-                rw [tRel_eq]; split <;> simp [tokA, eArr, eRel, xRel, BlocksCut.wordRelease, BlocksCut.counter]
+                exact atMostOnce_append (hP.2.1 hA).1 (by simp [tokA, tokR, eArr, eRel, BlocksCut.counter])
               · change AtMostOnce final.history _; rw [hS]
-                have k1 : ∀ i : Nat, (List.map (Occurrence.issued (genAgent r tx))
-                    (eRel r tx :: tRel N r tx))[i]? = some (tokR r tx) → i = 0 := by
-                  intro i hi
-                  cases i with
-                  | zero => rfl
-                  | succ i =>
-                    simp only [List.map_cons, List.getElem?_cons_succ] at hi
-                    have := List.mem_of_getElem? hi
-                    rw [tRel_eq] at this
-                    split at this <;> simp [tokR, xRel, eRel, BlocksCut.wordRelease, BlocksCut.counter] at this
-                exact atMostOnce_new hR fun i j hi hj => by rw [k1 i hi, k1 j hj]
+                exact atMostOnce_new hR singleton_once
               · simp only [Function.update_self, Option.some.injEq] at hc; subst hc; exact hnext
               · change tokW N r tx ∈ final.history at hm
                 rw [hS, List.mem_append] at hm
-                exact (hm.elim (fun h => hW0 h) (fun h => hnotW h)).elim
+                exact (hm.elim (fun h => hW0 h) (fun h => by simp [tokW, tokR, eWait2, eRel] at h)).elim
         · -- the arrival fires
           obtain ⟨hpcA, hR0, hW0⟩ := hP.1 hA
           obtain ⟨rfl, rfl, hnext⟩ := stA_fire (hpcA _ atPC) values
@@ -2858,7 +2946,7 @@ noncomputable def handPC (N : Nat) (s : Config (Except String Cursor)) (r tx : N
     Option K24PC :=
   if s.pc (genAgent r tx) = none then none
   else if tokR r tx ∈ s.history then some .barrierWait
-  else if ∃ k, s.pc (genAgent r tx) = some (.waiting (eRel r tx) (tRel N r tx) k) then
+  else if ∃ k, s.pc (genAgent r tx) = some (.waiting (eRel r tx) [] k) then
     some .barrierArrive
   else some (.zeroCtrl 0 ⟨0, by decide⟩)
 
@@ -2874,10 +2962,11 @@ theorem genK24P_handPC (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C
     {r tx : Nat} (hr : r < N) (htx : tx < 128) :
     (handPC N f r tx = none ↔ f.pc (genAgent r tx) = none) ∧
     (handPC N f r tx = some (.zeroCtrl 0 ⟨0, by decide⟩) → ∃ c, f.pc (genAgent r tx) = some c ∧
-      StPre v C N r tx σ₀ c ∧ tokR r tx ∉ f.history) ∧
+      (StPre v C N r tx σ₀ c ∨ StMid v C N r tx c) ∧ tokR r tx ∉ f.history) ∧
     (handPC N f r tx = some .barrierArrive → ∃ k,
-      f.pc (genAgent r tx) = some (.waiting (eRel r tx) (tRel N r tx) k) ∧
-      StPre v C N r tx σ₀ (.waiting (eRel r tx) (tRel N r tx) k) ∧ tokR r tx ∉ f.history) ∧
+      f.pc (genAgent r tx) = some (.waiting (eRel r tx) [] k) ∧
+      (StPre v C N r tx σ₀ (.waiting (eRel r tx) [] k) ∨ StMid v C N r tx (.waiting (eRel r tx) [] k)) ∧
+      tokR r tx ∉ f.history) ∧
     (handPC N f r tx = some .barrierWait → ∃ c, f.pc (genAgent r tx) = some c ∧
       StPost v C N r tx c ∧ tokR r tx ∈ f.history) := by
   obtain ⟨-, -, hinv⟩ := genK24P_run_inv v env hN hσ hcount run
@@ -2890,15 +2979,21 @@ theorem genK24P_handPC (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C
   · unfold handPC at h
     split_ifs at h with h1 h2 h3 <;> simp at h
     obtain ⟨c, hc⟩ := Option.ne_none_iff_exists'.mp h1
-    exact ⟨c, hc, (hT.1 h2).1 c hc, h2⟩
+    refine ⟨c, hc, ?_, h2⟩
+    by_cases hx : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ f.history
+    · exact .inr (hT.2.1 h2 hx c hc)
+    · exact .inl ((hT.1 h2 hx).1 c hc)
   · unfold handPC at h
     split_ifs at h with h1 h2 h3 <;> simp at h
     obtain ⟨k, hk⟩ := h3
-    exact ⟨k, hk, (hT.1 h2).1 _ hk, h2⟩
+    refine ⟨k, hk, ?_, h2⟩
+    by_cases hx : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ f.history
+    · exact .inr (hT.2.1 h2 hx _ hk)
+    · exact .inl ((hT.1 h2 hx).1 _ hk)
   · unfold handPC at h
     split_ifs at h with h1 h2 <;> simp at h
     obtain ⟨c, hc⟩ := Option.ne_none_iff_exists'.mp h1
-    exact ⟨c, hc, (hT.2 h2).1 c hc, h2⟩
+    exact ⟨c, hc, (hT.2.2.1 h2).1 c hc, h2⟩
 
 /-- **The hand wait, folded** (under `K24CounterInit`). Once a generated thread has fired its
 `DD:208` return, every thread of every rank has fired its `DD:208` release, so every hand rank
@@ -2949,7 +3044,7 @@ theorem genK24P_load_any (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} 
   obtain ⟨n, hn⟩ := h1 r tx hr htx
   have hb := h2 r tx n hr htx hn
   have h3 : (2 : Nat) ^ 32 - 1 + 1 = 2 ^ 32 := by norm_num
-  by_cases hm : Occurrence.issued (genAgent tx r) (eRel tx r) ∈ f.history
+  by_cases hm : Occurrence.issued (genAgent tx r) (xRel N tx r) ∈ f.history
   · have hc := hv.2 hm n hn
     obtain ⟨q, hq, hS⟩ := genK24P_ld_word_ok hst (n := SignalOp.add.apply n 1)
       (by simp only [SignalOp.apply]; omega)
@@ -2959,44 +3054,6 @@ theorem genK24P_load_any (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} 
     exact ⟨n, q, hn, .inl hc, by rw [hc]; exact hq, hS⟩
 
 /-! ### `SoundLaunch` fields -/
-
-/-- The `DD:208` release group of a thread `tx < N` (the arrival and the DL-140 word release, one
-group) is not a `CASGroup`. -/
-theorem rel_not_casGroup {N r tx : Nat} (hlt : tx < N) : ¬ CASGroup (eRel r tx) (tRel N r tx) := by
-  rw [tRel_eq, if_pos hlt]
-  rintro (h | ⟨a, p, e, n, sc, ro, wo, he, -⟩)
-  · cases h
-  · simp [eRel] at he
-
-/-- A release-group cursor of thread `tx` of rank `r`: after `DD:201` and the clears (`Q2`). -/
-theorem genK24P_rel_cursor (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
-    (hcount : 128 * N < 2 ^ 31) (σ₀ σ : DistState) :
-    ∃ q k, Q2 v C N r tx q ∧
-      (prog v C N r tx).next (.ok q) σ = .emitGroup (eRel r tx) (tRel N r tx) k := by
-  obtain ⟨k1, -, hK1⟩ := genK24P_K1 v hr htx hcount σ₀ σ
-  obtain ⟨p1, -, -, hQ1⟩ := hK1 []
-  obtain ⟨k2, -, hK2⟩ := hQ1 σ
-  obtain ⟨p2, -, -, hQ2⟩ := hK2 []
-  obtain ⟨k, hk, -⟩ := k2'_of_q2 hQ2 σ
-  exact ⟨p2, k, hQ2, hk⟩
-
-/-- **`SoundLaunch.groups` fails** (candidate, `N ≥ 1`). The F4 lowering (DL-140) emits the
-`DD:208` arrival and the word release as one group, which is not a `CASGroup`. -/
-theorem genK24P_groups_refuted (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) {C N : Nat}
-    (hN : 0 < N) (hcount : 128 * N < 2 ^ 31) :
-    ¬ ∀ a pc s h t k, ((genK24PLaunch (plan128 v) env σ₀ C N).program a).next pc s =
-      .emitGroup h t k → CASGroup h t := by
-  intro hg
-  obtain ⟨q, k, -, hk⟩ := genK24P_rel_cursor v (C := C) hN (by decide : 0 < 128) hcount σ₀ σ₀
-  have hprog := genK24P_program (plan128 v) env σ₀ (C := C) hN (by decide : 0 < 128)
-  exact rel_not_casGroup hN (hg (genAgent 0 0) (.ok q) σ₀ _ _ k (by rw [hprog]; exact hk))
-
-/-- Hence the generated launch is not a `SoundLaunch` (candidate, `N ≥ 1`). -/
-theorem genK24P_not_soundLaunch (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) {C N : Nat}
-    (hN : 0 < N) (hcount : 128 * N < 2 ^ 31) :
-    ¬ SoundLaunch (genK24PLaunch (plan128 v) env σ₀ C N) :=
-  fun h => genK24P_groups_refuted v env σ₀ hN hcount fun a pc s hh t k hn =>
-    (h.groups a pc s hh t k hn).1
 
 /-- The other half of `groups` holds on every reachable group: each member's actor is the
 thread that emits it. -/
@@ -3008,6 +3065,24 @@ theorem genK24P_groups_within (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistSt
   intro x hx
   obtain ⟨r, tx, -, -, rfl, hact, -⟩ := genK24P_group_events v env hN hσ hcount hpc hx
   rw [hact]; rfl
+
+/-- **`SoundLaunch.groups` at reachable program states** (#2804 F21, UNSIGNED). Every group a
+thread of the generated launch emits at a reachable program state is a singleton, hence a
+`CASGroup`, and its member's actor is the emitting thread. Under F21 the `DD:208` word release
+and the release arrival are separate groups (`q2_next`), which refutes the round-13
+`genK24P_groups_refuted`/`genK24P_not_soundLaunch`; both are removed. `SoundLaunch.groups`
+quantifies over every program state; unreachable ones are not covered here. -/
+theorem genK24P_groups_reach (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {a : Agent}
+    {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : PCReach (genK24PLaunch (plan128 v) env σ₀ C N) a (.waiting h t k)) :
+    t = [] ∧ CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a := by
+  have ht : t = [] := by
+    obtain ⟨pc, hst⟩ := pcReach_started hpc
+    obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hst
+    cases genK24P_stage v env hr hN htx hσ hcount hpc <;> rfl
+  subst ht
+  exact ⟨rfl, .inl rfl, genK24P_groups_within v env hN hσ hcount hpc⟩
 
 theorem within_self (a : Agent) : a.within a := by
   cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
@@ -3134,7 +3209,12 @@ theorem stage_ready_runs (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128
     obtain ⟨k, hk, -⟩ := genK24P_K1 v hr htx hcount σ₀ σ
     exact .inl (seg_some_of_emit hk)
   | q1 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
-  | q2 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := k2'_of_q2 hQ σ; exact .inl (seg_some_of_emit hk)
+  | q2 _ hQ =>
+    cases hc
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, -⟩ := (q2_next hQ σ).1 hlt; exact .inl (seg_some_of_emit hk)
+    · obtain ⟨k, hk, -⟩ := (q2_next hQ σ).2 (Nat.le_of_not_lt hlt); exact .inl (seg_some_of_emit hk)
+  | qa _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
   | q3 _ hQ => cases hc; obtain ⟨k, hk, -⟩ := hQ σ; exact .inl (seg_some_of_emit hk)
   | q4 _ hQ =>
     cases hc
@@ -3182,6 +3262,7 @@ theorem stage_segOwn {v C N r tx : Nat} {σ₀ : DistState} {q : Cursor}
   | start => cases hc; exact segOwn_start v C N r tx σ₀
   | q1 hS _ => cases hc; exact hS
   | q2 hS _ => cases hc; exact hS
+  | qa hS _ => cases hc; exact hS
   | q3 hS _ => cases hc; exact hS
   | q4 hS _ => cases hc; exact hS
   | sf hS _ => cases hc; exact hS
@@ -3323,112 +3404,36 @@ environment, so the `DD:208` word release of thread `tx` of rank `r` into rank `
 accessible. -/
 def K24SignalSymm (env : Dist.Launch Unit) : Prop := env.symm ⟨"barrier_signal"⟩ = Bool.true
 
-/-- **The release group fires.** With the word holding a natural number and the word accessible,
-the `DD:208` arrival and the word release fire as one group. -/
-theorem rel_fires {P : Type} {l : Launch P} {s : Machine} {N r tx : Nat}
+/-- **The release arrival fires** (restated for #2804 F21: the `DD:208` arrival is a group of
+its own). -/
+theorem rel_fires {P : Type} {l : Launch P} {s : Machine} {r tx : Nat} (hpend : s.pending = []) :
+    ∃ final vs, FireGroup l (genAgent r tx) s [eRel r tx] final vs :=
+  single_bump_fires rfl rfl (fun p h => by cases h) hpend
+
+/-- **The word release fires** (#2804 F21: a group of its own). With the word holding a natural
+number and the word accessible, the DL-140 word release fires. -/
+theorem xrel_fires {P : Type} {l : Launch P} {s : Machine} {N r tx : Nat}
     (hpend : s.pending = []) (hfree : ∀ x ∈ s.trace, ∀ t, x.2 ≠ .initiate t)
-    (hsym : tx < N → l.symm ⟨"barrier_signal"⟩ = Bool.true)
-    (hn : tx < N → ∃ n : Nat, s.mem.cell (wordOf r tx) = .of .nat n) :
-    ∃ final vs, FireGroup l (genAgent r tx) s (eRel r tx :: tRel N r tx) final vs := by
-  have hacc0 : ∀ k p m, (k, p, m) ∉ (eRel r tx).event.accesses := by
-    intro k p m hm; simp [eRel, Event.accesses, Bump.accesses, BlocksCut.counter] at hm
-  have hread0 : s.count? l.initialCount (BlocksCut.counter 0) =
-      some (Counter.value l.initialCount s.trace (BlocksCut.counter 0)) := rfl
-  rw [tRel_eq]
-  split_ifs with hlt
-  · obtain ⟨n, hn⟩ := hn hlt
-    have hw : BlocksCut.wordOn (barrierView N r).base 1 r tx = wordOf r tx := genK24P_word_addr N tx r
-    refine ⟨_, _, .cons (fun k p m h => (hacc0 k p m h).elim) (fun k p m h => (hacc0 k p m h).elim)
-      (not_pendingFence_nil hpend _) (Fire.bump (genAgent r tx) _ _ fun _ => hread0)
-      (.cons (fun k p m h => ?_) (fun k p m h => ?_) (not_pendingFence_nil (by exact hpend) _)
-        (Fire.bump (genAgent r tx) _ n fun _ => ?_) (.nil _))⟩
-    · simp only [xRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
-        Prod.mk.injEq] at h
-      obtain ⟨-, rfl, -⟩ := h
-      rw [hw]
-      exact ⟨accessible_global _ _, .inr (hsym hlt)⟩
-    · simp only [xRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
-        Prod.mk.injEq] at h
-      obtain ⟨-, rfl, -⟩ := h
-      refine not_inFlight_noInit (fun y hy t => ?_) _
-      simp only [Machine.trace, List.filterMap_append, List.mem_append] at hy
-      rcases hy with hy | hy
-      · exact hfree y hy t
-      · simp [Occurrence.event?, eRel] at hy; subst hy; simp
-    · simp only [Machine.count?]
-      rw [hw]
-      change (s.mem.cell (wordOf r tx)).readAs .nat = some n
-      rw [hn]; simp [VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs]
-  · exact ⟨_, _, .cons (fun k p m h => (hacc0 k p m h).elim) (fun k p m h => (hacc0 k p m h).elim)
-      (not_pendingFence_nil hpend _) (Fire.bump (genAgent r tx) _ _ fun _ => hread0) (.nil _)⟩
-
-theorem run_snoc {P : Type} {l : Launch P} {s t u : Config P} {xs : Schedule} {c : Choice}
-    (r : Run l s xs t) (st : step l t c u) : Run l s (xs ++ [c]) u := by
-  induction r with
-  | nil => exact .cons st (.nil _)
-  | cons st' _ ih => exact .cons st' (ih st)
-
-/-- Induction over a run, with the run up to each step available. -/
-theorem run_prefix_ind {P : Type} {l : Launch P} {s0 : Config P} (Q : Config P → Prop)
-    (h0 : Q s0) (hs : ∀ pre s c t, Run l s0 pre s → Q s → step l s c t → Q t) {sched : Schedule}
-    {f : Config P} (run : Run l s0 sched f) : Q f := by
-  suffices ∀ pre s, Run l s0 pre s → Q s → ∀ {sched f}, Run l s sched f → Q f from
-    this [] s0 (.nil _) h0 run
-  intro pre s hpre hQ sched f run
-  induction run generalizing pre with
-  | nil => exact hQ
-  | cons st _ ih => exact ih (pre ++ [_]) (run_snoc hpre st) (hs _ _ _ _ hpre hQ st)
-
-/-- **No run reaches the error state** under pieces 1 and 2: the patched-220 load always
-continues (`genK24P_load_any`), and no other step produces an error cursor. -/
-theorem genK24P_no_err (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
-    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hN128 : N ≤ 128)
-    {σ : DistState} (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ)
-    {sched : Schedule} {f : Config (Except String Cursor)}
-    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
-      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (a : Agent) (e : String) :
-    f.pc a ≠ some (.ready (.error e)) := by
-  refine run_prefix_ind (Q := fun s => ∀ a e, s.pc a ≠ some (.ready (.error e))) ?_ ?_ run a e
-  · intro a e h
-    simp only [Launch.initial, Option.map_eq_some_iff] at h
-    obtain ⟨pc, hst, hpc⟩ := h
-    obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hst
-    rw [(genK24P_thread_run_fill v env hr hN htx hσ hcount).1] at hst
-    cases hst; cases hpc
-  · intro pre s c t hpre hQ st a e
-    cases st with
-    | segment atPC code owner access success =>
-      rename_i b pc seg mem
-      by_cases hab : a = b
-      · subst hab
-        simp only [Function.update_self]
-        cases ((genK24PLaunch (plan128 v) env σ₀ C N).program a).next pc s.mem <;>
-          simp [Next.cursor]
-      · simp only [Function.update_of_ne hab]; exact hQ a e
-    | fire atPC owned events =>
-      rename_i b h t' k final values
-      by_cases hab : a = b
-      · subst hab
-        simp only [Function.update_self, ne_eq, Option.some.injEq,
-          VeriTile.Dist.Cursor.ready.injEq]
-        obtain ⟨-, hag, hinv⟩ := genK24P_run_inv v env hN hσ hcount hpre
-        obtain ⟨r, tx, hr, htx, rfl⟩ := hag _ _ atPC
-        rcases thread_stage (hinv r tx hr htx) atPC with hs | hs
-        · cases hs with
-          | arr hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-          | wait1 hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-          | rel hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-        · cases hs with
-          | wait2 hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-          | ld hlt hK =>
-            rw [fireGroup_load rfl rfl events]
-            obtain ⟨n, q, -, -, hq, -⟩ :=
-              genK24P_load_any v env hN hσ hcount hN128 hpre hr hlt atPC h1 h2
-            rw [hq]; simp
-          | sync0 hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-          | sync1 hK => obtain ⟨p, hp, -⟩ := hK values; rw [hp]; simp
-      · simp only [Function.update_of_ne hab]; exact hQ a e
-    | deliver => exact hQ a e
+    (hsym : l.symm ⟨"barrier_signal"⟩ = Bool.true)
+    (hn : ∃ n : Nat, s.mem.cell (wordOf r tx) = .of .nat n) :
+    ∃ final vs, FireGroup l (genAgent r tx) s [xRel N r tx] final vs := by
+  obtain ⟨n, hn⟩ := hn
+  have hw : BlocksCut.wordOn (barrierView N r).base 1 r tx = wordOf r tx := genK24P_word_addr N tx r
+  refine ⟨_, _, .cons (fun k p m h => ?_) (fun k p m h => ?_) (not_pendingFence_nil hpend _)
+    (Fire.bump (genAgent r tx) _ n fun _ => ?_) (.nil _)⟩
+  · simp only [xRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at h
+    obtain ⟨-, rfl, -⟩ := h
+    rw [hw]
+    exact ⟨accessible_global _ _, .inr hsym⟩
+  · simp only [xRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses, List.mem_singleton,
+      Prod.mk.injEq] at h
+    obtain ⟨-, rfl, -⟩ := h
+    exact not_inFlight_noInit hfree _
+  · simp only [Machine.count?]
+    rw [hw]
+    change (s.mem.cell (wordOf r tx)).readAs .nat = some n
+    rw [hn]; simp [VeriTile.Triton.MemCell.of, VeriTile.Triton.MemCell.readAs]
 
 /-- **Every wait fires or is blocked** (and every other group fires). In every run, a generated
 thread waiting on a group either fires it or the group is a `BlockedGroup`. The word release
@@ -3453,7 +3458,7 @@ theorem genK24P_wait_fires_or_blocked (v : Nat) (env : Dist.Launch Unit) {σ₀ 
   have hph : ∀ p, SyncCut.phaseObject ⟨r, [0]⟩ 128 ≠ .word p := by
     intro p h; simp [SyncCut.phaseObject] at h
   by_cases hm : Occurrence.issued (genAgent r tx) (eRel r tx) ∈ f.history
-  · cases ((hinv r tx hr htx).2 hm).1 _ hpc with
+  · cases ((hinv r tx hr htx).2.2.1 hm).1 _ hpc with
     | wait2 _ => exact single_wait rfl rfl hc0 hpend
     | ld hlt _ =>
       refine .inl (single_load rfl rfl ?_ (not_inFlight_noInit hfree _) hpend)
@@ -3464,14 +3469,17 @@ theorem genK24P_wait_fires_or_blocked (v : Nat) (env : Dist.Launch Unit) {σ₀ 
     | sync1 _ =>
       exact single_wait (c := SyncCut.phaseObject ⟨r, [0]⟩ 128) (cmp := .ge) (n := 128)
         (m := .atomic .cta .acquire) (by simp [eSync, SyncCut.half]) rfl hph hpend
-  · obtain ⟨hs, -, hw⟩ := (hinv r tx hr htx).1 hm
-    cases hs _ hpc with
-    | arr _ => exact .inl (single_bump_fires rfl rfl hc0 hpend)
-    | wait1 _ => exact single_wait rfl rfl hc0 hpend
-    | rel _ =>
-      refine .inl (rel_fires hpend hfree (fun _ => hsym) fun hlt => ?_)
-      obtain ⟨n, hn⟩ := h1 tx r hlt hr
-      exact ⟨n, (hw hlt).trans hn⟩
+  · by_cases hx : Occurrence.issued (genAgent r tx) (xRel N r tx) ∈ f.history
+    · cases (hinv r tx hr htx).2.1 hm hx _ hpc with
+      | rel _ _ => exact .inl (rel_fires hpend)
+    · obtain ⟨hs, hw⟩ := (hinv r tx hr htx).1 hm hx
+      cases hs _ hpc with
+      | arr _ => exact .inl (single_bump_fires rfl rfl hc0 hpend)
+      | wait1 _ => exact single_wait rfl rfl hc0 hpend
+      | wrel hlt _ =>
+        obtain ⟨n, hn⟩ := h1 tx r hlt hr
+        exact .inl (xrel_fires hpend hfree hsym ⟨n, (hw hlt).trans hn⟩)
+      | rel _ _ => exact .inl (rel_fires hpend)
 
 /-- **`¬ Fault` over runs.** No state of any run of the generated launch is a fault, under pieces 1
 and 2 (`K24WordInitCounting`, `K24WordInitBound`), the new named premise `K24SignalSymm`, and
@@ -3502,8 +3510,13 @@ theorem genK24P_not_fault (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
 
 /-! ## Round 10: a progress measure and a completing schedule -/
 
-/-- The depth of the patched-221 arrival: after the load and its write-back for `tx < N`. -/
-def sd (N tx : Nat) : Nat := if tx < N then 11 else 9
+/-- The depth of the `DD:208` release arrival: after the word release and its empty segment for
+`tx < N` (#2804 F21). -/
+def rd (N tx : Nat) : Nat := if tx < N then 7 else 5
+
+/-- The depth of the patched-221 arrival: after the word release, the load and its write-back
+for `tx < N`. -/
+def sd (N tx : Nat) : Nat := if tx < N then 13 else 9
 
 section StagesE
 variable (v C N r tx : Nat)
@@ -3515,12 +3528,15 @@ inductive StageE (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Curso
   | q1 {q} : SegOwn v C N r tx q → Q1 v C N r tx q → StageE σ₀ (.ready (.ok q)) 2
   | wait1 {k} : K2 v C N r tx k → StageE σ₀ (.waiting (eWait1 N r tx) [] k) 3
   | q2 {q} : SegOwn v C N r tx q → Q2 v C N r tx q → StageE σ₀ (.ready (.ok q)) 4
-  | rel {k} : K2' v C N r tx k → StageE σ₀ (.waiting (eRel r tx) (tRel N r tx) k) 5
-  | q3 {q} : SegOwn v C N r tx q → Q3 v C N r tx q → StageE σ₀ (.ready (.ok q)) 6
-  | wait2 {k} : K3 v C N r tx k → StageE σ₀ (.waiting (eWait2 N r tx) [] k) 7
-  | q4 {q} : SegOwn v C N r tx q → Q4 v C N r tx q → StageE σ₀ (.ready (.ok q)) 8
-  | ld {k} : tx < N → LdK v C N r tx k → StageE σ₀ (.waiting (eLd r tx) [] k) 9
-  | sf {q} : tx < N → SegOwn v C N r tx q → SF v C N r tx q → StageE σ₀ (.ready (.ok q)) 10
+  | wrel {k} : tx < N → KW v C N r tx k → StageE σ₀ (.waiting (xRel N r tx) [] k) 5
+  | qa {q} : tx < N → SegOwn v C N r tx q → QA v C N r tx q → StageE σ₀ (.ready (.ok q)) 6
+  | rel {k} : K2' v C N r tx k → StageE σ₀ (.waiting (eRel r tx) [] k) (rd N tx)
+  | q3 {q} : SegOwn v C N r tx q → Q3 v C N r tx q → StageE σ₀ (.ready (.ok q)) (rd N tx + 1)
+  | wait2 {k} : K3 v C N r tx k → StageE σ₀ (.waiting (eWait2 N r tx) [] k) (rd N tx + 2)
+  | q4 {q} : SegOwn v C N r tx q → Q4 v C N r tx q → StageE σ₀ (.ready (.ok q)) (rd N tx + 3)
+  | ld {k} : tx < N → LdK v C N r tx k → StageE σ₀ (.waiting (eLd r tx) [] k) (rd N tx + 4)
+  | sf {q} : tx < N → SegOwn v C N r tx q → SF v C N r tx q →
+      StageE σ₀ (.ready (.ok q)) (rd N tx + 5)
   | sync0 {k} : SyncRest (plan128 v) C N r tx 0 k →
       StageE σ₀ (.waiting (eSync r tx (2 * 0)) [] k) (sd N tx)
   | sr1 {q} : SegOwn v C N r tx q → SR1 v C N r tx q → StageE σ₀ (.ready (.ok q)) (sd N tx + 1)
@@ -3538,6 +3554,8 @@ theorem stageE_stage {v C N r tx : Nat} {σ₀ : DistState} {c : VeriTile.Dist.C
   | q1 a b => exact .q1 a b
   | wait1 h => exact .wait1 h
   | q2 a b => exact .q2 a b
+  | wrel a b => exact .wrel a b
+  | qa _ a b => exact .qa a b
   | rel h => exact .rel h
   | q3 a b => exact .q3 a b
   | wait2 h => exact .wait2 h
@@ -3552,11 +3570,10 @@ theorem stageE_stage {v C N r tx : Nat} {σ₀ : DistState} {c : VeriTile.Dist.C
 
 theorem sd_ge (N tx : Nat) : 9 ≤ sd N tx := by unfold sd; split <;> omega
 
-/-- The depth of a live stage is at most `sd + 3 ≤ 14`. -/
+/-- The depth of a live stage is at most `sd + 3 ≤ 16`. -/
 theorem stageE_le {v C N r tx : Nat} {σ₀ : DistState} {c : VeriTile.Dist.Cursor (Except String Cursor)}
     {n : Nat} (h : StageE v C N r tx σ₀ c n) (hc : ∀ e, c ≠ .ready (.error e)) : n ≤ sd N tx + 3 := by
-  have := sd_ge N tx
-  cases h <;> first | omega | exact absurd rfl (hc _)
+  cases h <;> (unfold sd rd; split_ifs <;> first | omega | exact absurd rfl (hc _))
 
 theorem cursor_emit' {P : Type} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → P} {c : VeriTile.Dist.Cursor P}
@@ -3580,20 +3597,19 @@ theorem stageE_next (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
     rw [hk]; exact ⟨fun c hc => by rw [cursor_emit' hc]; exact .wait1 hK, fun h => by simp [Next.cursor] at h⟩
   | q2 _ hQ =>
     cases hc0
-    obtain ⟨k, hk, hK⟩ := hQ.1 σ
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).1 hlt
+      rw [hk]; exact ⟨fun c hc => by rw [cursor_emit' hc]; exact .wrel hlt hK,
+        fun h => by simp [Next.cursor] at h⟩
+    · obtain ⟨k, hk, hK⟩ := (q2_next hQ σ).2 (Nat.le_of_not_lt hlt)
+      rw [hk]
+      have : 4 + 1 = rd N tx := by simp [rd, hlt]
+      exact ⟨fun c hc => by rw [cursor_emit' hc, this]; exact .rel hK, fun h => by simp [Next.cursor] at h⟩
+  | qa hlt _ hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
     rw [hk]
-    refine ⟨fun c hc => ?_, fun h => by simp [Next.cursor] at h⟩
-    rw [cursor_emit' hc]
-    refine .rel fun vs => ?_
-    obtain ⟨p3, hp3, hc3, ha3, h3⟩ := hK vs
-    refine ⟨p3, hp3, segOwn_nil hc3 ha3, fun σ1 => ?_⟩
-    obtain ⟨k2, hk2, h4⟩ := h3 σ1
-    refine ⟨k2, hk2, fun ws => ?_⟩
-    obtain ⟨p4, hp4, ht4, hs4, hpe4, hsc4, h5⟩ := h4 ws
-    refine ⟨p4, hp4, segOwn_tail v C N r tx ht4 hs4 hpe4 hsc4, fun σ2 => ⟨fun hlt => ?_, (h5 σ2).2⟩⟩
-    obtain ⟨k', hk', hok, herr⟩ := (h5 σ2).1 hlt
-    exact ⟨k', hk', fun cell w hw =>
-      ⟨_, (hok cell w hw).1, segOwn_wb v C N r tx (p4.frame σ2) hw hsc4, (hok cell w hw).2⟩, herr⟩
+    have : 6 + 1 = rd N tx := by simp [rd, hlt]
+    exact ⟨fun c hc => by rw [cursor_emit' hc, this]; exact .rel hK, fun h => by simp [Next.cursor] at h⟩
   | q3 _ hQ =>
     cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
     rw [hk]; exact ⟨fun c hc => by rw [cursor_emit' hc]; exact .wait2 hK, fun h => by simp [Next.cursor] at h⟩
@@ -3604,12 +3620,12 @@ theorem stageE_next (v : Nat) {C N r tx : Nat} (hr : r < N) (htx : tx < 128)
       rw [hk]; exact ⟨fun c hc => by rw [cursor_emit' hc]; exact .ld hlt hK, fun h => by simp [Next.cursor] at h⟩
     · obtain ⟨k, hk, hK⟩ := (hQ σ).2 (Nat.le_of_not_lt hlt)
       rw [hk]
-      have : 8 + 1 = sd N tx := by simp [sd, hlt]
+      have : rd N tx + 3 + 1 = sd N tx := by simp [sd, rd, hlt]
       exact ⟨fun c hc => by rw [cursor_emit' hc, this]; exact .sync0 hK, fun h => by simp [Next.cursor] at h⟩
   | sf hlt _ hQ =>
     cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
     rw [hk]
-    have : 10 + 1 = sd N tx := by simp [sd, hlt]
+    have : rd N tx + 5 + 1 = sd N tx := by simp [sd, rd, hlt]
     exact ⟨fun c hc => by rw [cursor_emit' hc, this]; exact .sync0 hK, fun h => by simp [Next.cursor] at h⟩
   | sr1 _ hQ =>
     cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
@@ -3634,6 +3650,7 @@ theorem stageE_fire {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {v
   cases hs with
   | arr hK => cases hc0; obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q1 hS hQ
   | wait1 hK => cases hc0; obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q2 hS hQ
+  | wrel hlt hK => cases hc0; obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .qa hlt hS hQ
   | rel hK => cases hc0; obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q3 hS hQ
   | wait2 hK => cases hc0; obtain ⟨p, hp, hS, hQ⟩ := hK vs; rw [hp]; exact .q4 hS hQ
   | ld hlt hK =>
@@ -3650,39 +3667,19 @@ theorem stageE_fire {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {v
   | _ => cases hc0
 
 theorem stageE_ready_ne {v C N r tx : Nat} {σ₀ : DistState} {q : Cursor} {n : Nat}
-    (h : StageE v C N r tx σ₀ (.ready (.ok q)) n) : n ≠ 1 ∧ n ≠ 5 ∧ n ≠ sd N tx := by
-  have := sd_ge N tx
+    (h : StageE v C N r tx σ₀ (.ready (.ok q)) n) : n ≠ 1 ∧ n ≠ rd N tx ∧ n ≠ sd N tx := by
   generalize hc0 : (VeriTile.Dist.Cursor.ready (Except.ok q) :
     VeriTile.Dist.Cursor (Except String Cursor)) = c0 at h
-  cases h with
-  | sf hlt => cases hc0; simp [sd, hlt]
-  | start => cases hc0; omega
-  | q1 => cases hc0; omega
-  | q2 => cases hc0; omega
-  | q3 => cases hc0; omega
-  | q4 => cases hc0; omega
-  | sr1 => cases hc0; omega
-  | fin => cases hc0; omega
-  | _ => cases hc0
+  cases h <;> (try cases hc0) <;> (unfold sd rd; split_ifs <;> omega)
 
 theorem stageE_waiting_at {v C N r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {n : Nat}
     (hs : StageE v C N r tx σ₀ (.waiting h t k) n) :
-    (n = 1 → h = eArr r tx) ∧ (n = 5 → h = eRel r tx) ∧ (n = sd N tx → h = eSync r tx (2 * 0)) := by
-  have := sd_ge N tx
+    (n = 1 → h = eArr r tx) ∧ (n = rd N tx → h = eRel r tx) ∧
+      (n = sd N tx → h = eSync r tx (2 * 0)) := by
   generalize hc0 : (VeriTile.Dist.Cursor.waiting h t k : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
-  cases hs with
-  | ld hlt =>
-    cases hc0
-    have : sd N tx = 11 := by simp [sd, hlt]
-    refine ⟨?_, ?_, ?_⟩ <;> intro hn <;> omega
-  | arr => cases hc0; refine ⟨fun _ => rfl, ?_, ?_⟩ <;> intro hn <;> omega
-  | rel => cases hc0; refine ⟨?_, fun _ => rfl, ?_⟩ <;> intro hn <;> omega
-  | sync0 => cases hc0; refine ⟨?_, ?_, fun _ => rfl⟩ <;> intro hn <;> omega
-  | wait1 => cases hc0; refine ⟨?_, ?_, ?_⟩ <;> intro hn <;> omega
-  | wait2 => cases hc0; refine ⟨?_, ?_, ?_⟩ <;> intro hn <;> omega
-  | sync1 => cases hc0; refine ⟨?_, ?_, ?_⟩ <;> intro hn <;> omega
-  | _ => cases hc0
+  cases hs <;> (try cases hc0) <;>
+    (unfold sd rd; split_ifs <;> refine ⟨?_, ?_, ?_⟩ <;> intro hn <;> first | rfl | omega)
 
 open Classical in
 /-- The number of steps of agent `a` in a schedule. -/
@@ -3700,13 +3697,13 @@ def tokS (r tx : Nat) : Occurrence := .issued (genAgent r tx) (eSync r tx (2 * 0
 
 /-- **The depth invariant.** Each thread of a run from the start is at the stage of depth equal
 to its number of steps, finishes at depth `sd + 4`, and has issued its arrival from depth 2, its
-release arrival from depth 6 and its patched-221 arrival past depth `sd`. -/
+release arrival from depth `rd + 1` and its patched-221 arrival past depth `sd`. -/
 def EInv (v C N : Nat) (σ₀ : DistState) (pre : Schedule) (s : Config (Except String Cursor)) : Prop :=
   ∀ r tx, r < N → tx < 128 →
     (∀ c, s.pc (genAgent r tx) = some c → StageE v C N r tx σ₀ c (cnt (genAgent r tx) pre)) ∧
     (s.pc (genAgent r tx) = none → cnt (genAgent r tx) pre = sd N tx + 4) ∧
     (2 ≤ cnt (genAgent r tx) pre → tokA r tx ∈ s.history) ∧
-    (6 ≤ cnt (genAgent r tx) pre → tokR r tx ∈ s.history) ∧
+    (rd N tx + 1 ≤ cnt (genAgent r tx) pre → tokR r tx ∈ s.history) ∧
     (sd N tx < cnt (genAgent r tx) pre → tokS r tx ∈ s.history)
 
 theorem eInv_initial (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -3783,7 +3780,7 @@ theorem eInv_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : 
       · by_cases hn : 2 ≤ cnt (genAgent r tx) pre
         · exact hhist _ (e3 hn)
         · rw [w1 (by omega)] at hmine; exact hmine
-      · by_cases hn : 6 ≤ cnt (genAgent r tx) pre
+      · by_cases hn : rd N tx + 1 ≤ cnt (genAgent r tx) pre
         · exact hhist _ (e4 hn)
         · rw [w5 (by omega)] at hmine; exact hmine
       · by_cases hn : sd N tx < cnt (genAgent r tx) pre
@@ -4004,7 +4001,7 @@ theorem genK24P_live (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N
         · exact .inr (.inr ⟨rfl, blocked_singleton hb hpend hx (hph r)⟩)
   have hcnt : ∀ r tx, r < N → tx < 128 → f.pc (genAgent r tx) = none →
       cnt (genAgent r tx) pre = sd N tx + 4 := fun r tx hr htx => (hE r tx hr htx).2.1
-  have hsd : ∀ tx, 9 ≤ sd N tx ∧ sd N tx ≤ 11 := fun tx => by unfold sd; split <;> omega
+  have hsd : ∀ tx, 9 ≤ sd N tx ∧ sd N tx ≤ 13 := fun tx => by unfold sd; split <;> omega
   have hval := value_cnt (genK24PLaunch (plan128 v) env σ₀ C N).initialCount
   -- every thread has arrived: counter 0 reaches `128 N`
   have hA : 128 * N ≤ Counter.value (genK24PLaunch (plan128 v) env σ₀ C N).initialCount f.trace
@@ -5552,11 +5549,8 @@ theorem genK24P_clear_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
 #axiomsClean genK24P_handPC
 #axiomsClean genK24P_hand_wait
 #axiomsClean genK24P_load_any
-#axiomsClean rel_not_casGroup
-#axiomsClean genK24P_rel_cursor
-#axiomsClean genK24P_groups_refuted
-#axiomsClean genK24P_not_soundLaunch
 #axiomsClean genK24P_groups_within
+#axiomsClean genK24P_groups_reach
 #axiomsClean within_self
 #axiomsClean genK24P_program_owner
 #axiomsClean genK24P_nestedPath
@@ -5577,6 +5571,7 @@ theorem genK24P_clear_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
 #axiomsClean single_wait
 #axiomsClean single_load
 #axiomsClean rel_fires
+#axiomsClean xrel_fires
 #axiomsClean run_snoc
 #axiomsClean run_prefix_ind
 #axiomsClean genK24P_no_err
@@ -5788,11 +5783,8 @@ theorem genK24P_clear_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
 #print axioms genK24P_handPC
 #print axioms genK24P_hand_wait
 #print axioms genK24P_load_any
-#print axioms rel_not_casGroup
-#print axioms genK24P_rel_cursor
-#print axioms genK24P_groups_refuted
-#print axioms genK24P_not_soundLaunch
 #print axioms genK24P_groups_within
+#print axioms genK24P_groups_reach
 #print axioms within_self
 #print axioms genK24P_program_owner
 #print axioms genK24P_nestedPath
@@ -5813,6 +5805,7 @@ theorem genK24P_clear_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
 #print axioms single_wait
 #print axioms single_load
 #print axioms rel_fires
+#print axioms xrel_fires
 #print axioms run_snoc
 #print axioms run_prefix_ind
 #print axioms genK24P_no_err
