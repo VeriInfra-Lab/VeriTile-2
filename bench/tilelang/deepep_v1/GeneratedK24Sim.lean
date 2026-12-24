@@ -146,13 +146,34 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   without F21: `genK24P_clear_step` (a thread ready at its clearing cursor can always take that
   step, and is then past its clears with its share at `zeroCell`).
 
-Not proved here: a simulation in the other direction (hand runs onto generated runs); that
-`zeroCell` (an int32 zero) and the hand `.of .nat 0` are the same value (they are different
-cells; `genK24P_post_transfer_c1` relates them by name only); the postcondition for `1 < C`
-(`genK24P_extra_cell`); pieces 1 and 2, `K24SignalSymm`, `K24CounterInit` and
-`K24GridRank` (named premises), `K24Roster` (named premise); the `footprints` field at cursors no
-agent reaches (`SoundLaunch.footprints` quantifies over every cursor). `ImplementsAll` cannot
-hold while `genK24P_not_soundLaunch` stands. -/
+- Round 14. The value map: `natOfIntCell` (a non-negative `int` cell `n` is the hand cell
+  `.of .nat n`, every other cell is itself; `natOfIntCell_zeroCell`, `natOfIntCell_ofNat`), and
+  `zeroCell_ne_nat0` (the two zeros are different cells, and `zeroCell` reads as no `nat`, so the
+  map is needed); `ctrlNat` reads the generated memory through the map on the hand control words.
+  `numRanks` of the final state: the named premise `NumRanksCells` (the environment's cell writes
+  keep `numRanks`; the generated launch takes its `cells` from `env`, and `CellWrites` does not
+  constrain `numRanks`), met by the hand `notifyCellWrites` (`numRanksCells_notify`);
+  `fire_numRanks`, `fireGroup_numRanks`, `genK24P_step_numRanks` (a segment by its `confined`
+  field at a reachable cursor) and **`genK24P_run_numRanks`**. With both:
+  **`genK24P_post_mapped_c1`** (every complete generated run at `C = 1` ends in a memory that,
+  read through the map, meets the signed `AfterNotifyCachedDispatchFrame N σ`) and
+  **`genK24P_post_transfer_mapped_c1`** (that memory has the hand run's `numRanks` and agrees with
+  the hand final memory on every cell outside `barrier_signal` and the thread-local cells).
+  The clearing block of a rank: `step_pc_other`, `pastClears_step_other`,
+  `genK24P_clear_block_k` and **`genK24P_clear_block`** (from a reachable state in which all 128
+  threads of rank `r` are ready at their clearing cursor, their 128 clearing steps run and leave
+  every thread past its clears with its share at `zeroCell`; reaching that state is a premise).
+  CANDIDATE section (prep for owner option (d), no claim): the reachable-cursor wrapper
+  `K24RPC`, `k24WrapLaunch`, `k24Wrap_footprints` (the `footprints` field of the wrapper at every
+  cursor), `k24Wrap_step_sim`, `k24Wrap_run_sim` (every wrapper run is simulated by a generated
+  run with the same machine) and `k24Wrap_post_mapped_c1`.
+
+Not proved here: a simulation in the other direction (hand runs onto generated runs); the
+postcondition for `1 < C` (`genK24P_extra_cell`); pieces 1 and 2, `K24SignalSymm`,
+`K24CounterInit` and `K24GridRank` (named premises), `K24Roster` and `NumRanksCells` (named
+premises); the `footprints` field of the generated launch itself at cursors no agent reaches
+(`SoundLaunch.footprints` quantifies over every cursor; the candidate wrapper meets it instead).
+`ImplementsAll` cannot hold while `genK24P_not_soundLaunch` stands. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -5893,5 +5914,574 @@ theorem genK24P_clear_step (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState
 #print axioms genK24P_post_c1
 #print axioms genK24P_post_transfer_c1
 #print axioms genK24P_clear_step
+
+/-! ## Round 14: the value map and `numRanks` of the final state -/
+
+/-- UNSIGNED (round 14). **The value map from generated cells to hand cells.** A non-negative
+`int` cell `n` is the hand cell `.of .nat n`; every other cell is itself. -/
+def natOfIntCell : VeriTile.Triton.MemCell → VeriTile.Triton.MemCell
+  | ⟨.int, z⟩ => if 0 ≤ (z : Int) then .of .nat (z : Int).toNat else ⟨.int, z⟩
+  | c => c
+
+/-- UNSIGNED (round 14). The map sends the generated int32 zero to the hand zero. -/
+theorem natOfIntCell_zeroCell (C N r : Nat) (region : String) :
+    natOfIntCell (zeroCell C N r region) = .of .nat 0 := rfl
+
+/-- UNSIGNED (round 14). The map sends every non-negative `int` cell to the `nat` cell of the
+same number. -/
+theorem natOfIntCell_ofNat (n : Nat) :
+    natOfIntCell (.of .int (n : Int)) = .of .nat n := by
+  simp [natOfIntCell, VeriTile.Triton.MemCell.of]
+
+/-- UNSIGNED (round 14). The two zeros are different cells, so the map is needed:
+`zeroCell` reads as no `nat`. -/
+theorem zeroCell_ne_nat0 (C N r : Nat) (region : String) :
+    zeroCell C N r region ≠ .of .nat 0 ∧ (zeroCell C N r region).readAs .nat = none := by
+  refine ⟨fun h => ?_, rfl⟩
+  have := congrArg Sigma.fst h
+  simp [zeroCell, ctrlView, VeriTile.Triton.MemCell.of] at this
+
+open Classical in
+/-- UNSIGNED (round 14). The generated memory read through the value map on the hand control
+words, and as it is everywhere else. -/
+noncomputable def ctrlNat (N : Nat) (m : DistState) : DistState :=
+  { m with cell := fun p => if IsChannelCtrlAddr N p then natOfIntCell (m.cell p) else m.cell p }
+
+theorem ctrlNat_off {N : Nat} {m : DistState} {p : Addr} (hp : ¬ IsChannelCtrlAddr N p) :
+    (ctrlNat N m).cell p = m.cell p := by
+  simp [ctrlNat, hp]
+
+theorem ctrlNat_on {N : Nat} {m : DistState} {p : Addr} (hp : IsChannelCtrlAddr N p) :
+    (ctrlNat N m).cell p = natOfIntCell (m.cell p) := by
+  simp [ctrlNat, hp]
+
+/-- UNSIGNED (round 14). **Named premise.** The cell writes of the environment keep `numRanks`.
+The generated launch takes its `cells` from `env`, and `CellWrites` says nothing about
+`numRanks`. -/
+def NumRanksCells (w : CellWrites) : Prop := ∀ s p v, (w.put s p v).numRanks = s.numRanks
+
+/-- UNSIGNED (round 14). The hand cell writes meet `NumRanksCells`. -/
+theorem numRanksCells_notify : NumRanksCells notifyCellWrites := fun _ _ _ => rfl
+
+open private bumpMem from VeriTile.Dist.Exec in
+/-- UNSIGNED (round 14). An event keeps `numRanks` under `NumRanksCells`. -/
+theorem fire_numRanks {P : Type} {l : Launch P} {s : Machine} {x : Emission} {mem : DistState}
+    {pend : List Outstanding} {v : Option VeriTile.Triton.MemCell} (hw : NumRanksCells l.cells)
+    (f : Fire l s x mem pend v) : mem.numRanks = s.mem.numRanks := by
+  cases f with
+  | store => exact hw _ _ _
+  | update => exact hw _ _ _
+  | bump a b old read =>
+    unfold bumpMem
+    split
+    · exact hw _ _ _
+    · rfl
+  | discardAdd => exact hw _ _ _
+  | load => rfl
+  | fence => rfl
+  | wait => rfl
+  | initiate => rfl
+
+/-- UNSIGNED (round 14). A group keeps `numRanks` under `NumRanksCells`. -/
+theorem fireGroup_numRanks {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)} (hw : NumRanksCells l.cells)
+    (g : FireGroup l a s es final vs) : final.mem.numRanks = s.mem.numRanks := by
+  induction g with
+  | nil => rfl
+  | cons _ _ _ fire _ ih => exact ih.trans (fire_numRanks hw fire)
+
+/-- UNSIGNED (round 14). Writing back a view keeps `numRanks`. -/
+theorem setView_numRanks' (σ : DistState) (a : Agent) (b : VeriTile.Triton.BlockState) :
+    (σ.setView a b).numRanks = σ.numRanks := by
+  cases a <;> rfl
+
+/-- UNSIGNED (round 14). One step of the generated launch from a reachable state with no pending
+transfer keeps `numRanks`: a segment by its `confined` footprint field, a group by
+`NumRanksCells`. -/
+theorem genK24P_step_numRanks (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hw : NumRanksCells env.cells) {s t : Config (Except String Cursor)} {c : Choice}
+    (hR : RunReach (genK24PLaunch (plan128 v) env σ₀ C N) s) (hpend : s.pending = [])
+    (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) : t.mem.numRanks = s.mem.numRanks := by
+  cases st with
+  | segment atPC code owner access success =>
+    rename_i a pc seg mem
+    subst code
+    have hFS := genK24P_footprints_reach v env hN hσ hcount (hR.1 _ _ atPC)
+    obtain ⟨⟨b, hb⟩, -⟩ := hFS.confined _ _ success
+    show mem.numRanks = _
+    rw [hb, setView_numRanks']
+  | fire atPC owned events =>
+    exact fireGroup_numRanks (l := genK24PLaunch (plan128 v) env σ₀ C N) hw events
+  | deliver outstanding => rw [hpend] at outstanding; simp at outstanding
+
+/-- UNSIGNED (round 14). **`numRanks` of the final state.** Under `NumRanksCells env.cells`,
+every state of every run of the generated launch from `σ` has `σ.numRanks` ranks. -/
+theorem genK24P_run_numRanks (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hw : NumRanksCells env.cells) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) :
+    f.mem.numRanks = σ.numRanks := by
+  suffices ∀ s, RunReach (genK24PLaunch (plan128 v) env σ₀ C N) s → K24Inv v C N σ₀ σ s →
+      ∀ {sched f}, Run (genK24PLaunch (plan128 v) env σ₀ C N) s sched f →
+        f.mem.numRanks = s.mem.numRanks from
+    this _ (runReach_initial _ σ) (k24Inv_initial v env hN hσ σ) run
+  intro s hR hK sched f run
+  induction run with
+  | nil => rfl
+  | cons st _ ih =>
+    exact (ih (runReach_step hR st) (k24Inv_step v env hcount hK st)).trans
+      (genK24P_step_numRanks v env hN hσ hcount hw hR hK.1 st)
+
+/-- UNSIGNED (round 14). **The postcondition at `C = 1` through the value map.** Under
+`NumRanksCells env.cells` and `σ.numRanks = N`, every complete run of the generated launch from
+`σ` ends in a memory that, read through `natOfIntCell` on the hand control words, meets the signed
+hand postcondition `AfterNotifyCachedDispatchFrame N σ`. -/
+theorem genK24P_post_mapped_c1 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ 1 N)
+      ((genK24PLaunch (plan128 v) env σ₀ 1 N).initial σ) sched f) (hc : Complete f) :
+    AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) := by
+  have h := genK24P_post_c1 v env hN hσ hcount run hc
+  have hz : ∀ s d : Fin N, ∀ slot : Fin 4,
+      (ctrlNat N f.mem).cell (ctrlAddr s.val d.val slot) = .of .nat 0 := fun s d slot => by
+    rw [ctrlNat_on ⟨s, d, slot, rfl⟩, h.1 s d slot]; exact natOfIntCell_zeroCell _ _ _ _
+  refine ⟨(genK24P_run_numRanks v env hN hσ hcount hw run).trans hnum,
+    fun s d => ⟨hz s d 0, hz s d 1, hz s d 2, hz s d 3⟩, fun s d => ?_, fun d row j => ?_,
+    fun d row j => ?_⟩
+  · rw [ctrlNat_off (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_rankPrefixAddr _ _ _ _ slot heq.symm)]
+    exact h.2.2.1 s d
+  · rw [ctrlNat_off (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkIdxAddr _ _ _ _ _ slot heq.symm)]
+    exact h.2.2.2.1 d row j
+  · rw [ctrlNat_off
+      (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkWeightAddr _ _ _ _ _ slot heq.symm)]
+    exact h.2.2.2.2 d row j
+
+/-- UNSIGNED (round 14). **The postcondition transfer at `C = 1` through the value map.** For
+every complete run `f` of the generated launch and every complete run `g` of `repairedK24Launch`
+from the same `σ`, the generated final memory read through the value map has `g`'s number of
+ranks and agrees with `g`'s memory on every cell outside `barrier_signal` and the thread-local
+cells, the hand control words included. -/
+theorem genK24P_post_transfer_mapped_c1 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ 1 N)
+      ((genK24PLaunch (plan128 v) env σ₀ 1 N).initial σ) sched f) (hc : Complete f)
+    {xs : Schedule} {g : Config K24PC}
+    (hrun : Run (repairedK24Launch N repairedNotifyVariant)
+      ((repairedK24Launch N repairedNotifyVariant).initial σ) xs g) (hg : Complete g) :
+    (ctrlNat N f.mem).numRanks = g.mem.numRanks ∧
+    ∀ p, p.region ≠ ⟨"barrier_signal"⟩ → (∀ r tx, p.space ≠ .local ⟨r, [0]⟩ tx) →
+      (ctrlNat N f.mem).cell p = g.mem.cell p := by
+  have hT := genK24P_post_transfer_c1 v env hN hσ hcount hnum run hc hrun hg
+  have hM := genK24P_post_mapped_c1 v env hN hσ hcount hw hnum run hc
+  refine ⟨hM.1.trans hT.1.1.symm, fun p hw' hl => ?_⟩
+  by_cases hp : IsChannelCtrlAddr N p
+  · obtain ⟨s, d, slot, rfl⟩ := hp
+    obtain ⟨h0, h1, h2, h3⟩ := hM.2.1 s d
+    obtain ⟨g0, g1, g2, g3⟩ := hT.1.2.1 s d
+    fin_cases slot
+    exacts [h0.trans g0.symm, h1.trans g1.symm, h2.trans g2.symm, h3.trans g3.symm]
+  · rw [ctrlNat_off hp]; exact hT.2.1 p hp hw' hl
+
+#axiomsClean natOfIntCell_zeroCell
+#axiomsClean natOfIntCell_ofNat
+#axiomsClean zeroCell_ne_nat0
+#axiomsClean ctrlNat_off
+#axiomsClean ctrlNat_on
+#axiomsClean numRanksCells_notify
+#axiomsClean fire_numRanks
+#axiomsClean fireGroup_numRanks
+#axiomsClean setView_numRanks'
+#axiomsClean genK24P_step_numRanks
+#axiomsClean genK24P_run_numRanks
+#axiomsClean genK24P_post_mapped_c1
+#axiomsClean genK24P_post_transfer_mapped_c1
+
+#print axioms natOfIntCell_zeroCell
+#print axioms natOfIntCell_ofNat
+#print axioms zeroCell_ne_nat0
+#print axioms ctrlNat_off
+#print axioms ctrlNat_on
+#print axioms numRanksCells_notify
+#print axioms fire_numRanks
+#print axioms fireGroup_numRanks
+#print axioms setView_numRanks'
+#print axioms genK24P_step_numRanks
+#print axioms genK24P_run_numRanks
+#print axioms genK24P_post_mapped_c1
+#print axioms genK24P_post_transfer_mapped_c1
+
+/-! ## Round 14: the 128-thread clearing block of a rank -/
+
+/-- UNSIGNED (round 14). A step of agent `a` changes no other agent's program state. -/
+theorem step_pc_other {P : Type} {l : Launch P} {s t : Config P} {a b : Agent}
+    (st : step l s (.agent a) t) (hb : b ≠ a) : t.pc b = s.pc b := by
+  cases st with
+  | segment => exact Function.update_of_ne hb _ _
+  | fire => exact Function.update_of_ne hb _ _
+
+/-- UNSIGNED (round 14). A thread past its clears stays past them across a step of another
+agent. -/
+theorem pastClears_step_other {l : Launch (Except String Cursor)}
+    {s t : Config (Except String Cursor)} {a : Agent} {r tx : Nat}
+    (st : step l s (.agent a) t) (hb : genAgent r tx ≠ a) (h : PastClears s r tx) :
+    PastClears t r tx := by
+  rcases h with h | h | h
+  · exact .inl (step_history st _ h)
+  · exact .inr (.inl (by rw [step_pc_other st hb]; exact h))
+  · exact .inr (.inr (by rw [step_pc_other st hb]; exact h))
+
+/-- UNSIGNED (round 14). The first `k` steps of the clearing block: from a reachable state in
+which all 128 threads of rank `r` are ready at their clearing cursor, the threads `0, …, k - 1`
+of rank `r` take their clearing steps in order; they are then past their clears, and the other
+threads of the rank still hold their program states. -/
+theorem genK24P_clear_block_k (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) {r : Nat} (hr : r < N)
+    (hready : ∀ tx < 128, ∃ q, f.pc (genAgent r tx) = some (.ready (.ok q)) ∧ Q2 v C N r tx q) :
+    ∀ k ≤ 128, ∃ u, Run (genK24PLaunch (plan128 v) env σ₀ C N) f
+        ((List.range k).map fun tx => .agent (genAgent r tx)) u ∧
+      (∀ tx < k, PastClears u r tx) ∧
+      ∀ tx, k ≤ tx → tx < 128 → u.pc (genAgent r tx) = f.pc (genAgent r tx) := by
+  intro k
+  induction k with
+  | zero => intro _; exact ⟨f, .nil _, fun _ h => absurd h (Nat.not_lt_zero _), fun _ _ _ => rfl⟩
+  | succ k ih =>
+    intro hk
+    obtain ⟨u, ru, hP, hpc⟩ := ih (by omega)
+    obtain ⟨q, hq, hQ⟩ := hready k (by omega)
+    have hu : u.pc (genAgent r k) = some (.ready (.ok q)) := (hpc k le_rfl (by omega)).trans hq
+    obtain ⟨w, st, hw, -⟩ :=
+      genK24P_clear_step v env hN hσ hcount (run_append run ru) hr (by omega) hu hQ
+    refine ⟨w, ?_, fun tx htx => ?_, fun tx h1 h2 => ?_⟩
+    · simp only [List.range_succ, List.map_append, List.map_cons, List.map_nil]
+      exact run_append ru (.cons st (.nil _))
+    · by_cases he : tx = k
+      · subst he; exact hw
+      · exact pastClears_step_other st (fun h => he (genAgent_inj h).2) (hP tx (by omega))
+    · rw [step_pc_other st (fun h => by have := (genAgent_inj h).2; omega)]
+      exact hpc tx (by omega) h2
+
+/-- UNSIGNED (round 14). **The clearing block of a rank.** From a reachable state of the
+generated launch in which all 128 threads of rank `r` are ready at their clearing cursor (`Q2`),
+the schedule of their 128 clearing steps runs, and afterwards every thread of the rank is past
+its clears with its whole share of the four control tensors at `zeroCell`. This is the generated
+block of the hand `.zeroCtrl` edge of rank `r`; that all 128 threads reach their clearing cursor
+(the `DD:201` group, F21) is a premise here. -/
+theorem genK24P_clear_block (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) {r : Nat} (hr : r < N)
+    (hready : ∀ tx < 128, ∃ q, f.pc (genAgent r tx) = some (.ready (.ok q)) ∧ Q2 v C N r tx q) :
+    ∃ u, Run (genK24PLaunch (plan128 v) env σ₀ C N) f
+        ((List.range 128).map fun tx => .agent (genAgent r tx)) u ∧
+      ∀ tx < 128, PastClears u r tx ∧
+        ∀ p, ClearedBy v C N r tx p → u.mem.cell p = zeroCell C N r "channel_start_offset" := by
+  obtain ⟨u, ru, hP, -⟩ := genK24P_clear_block_k v env hN hσ hcount run hr hready 128 le_rfl
+  have hI := genK24P_run_ctrl v env hN hσ hcount (run_append run ru)
+  exact ⟨u, ru, fun tx htx => ⟨hP tx htx, fun p hp => hI.1 r tx hr htx (hP tx htx) p hp⟩⟩
+
+#axiomsClean step_pc_other
+#axiomsClean pastClears_step_other
+#axiomsClean genK24P_clear_block_k
+#axiomsClean genK24P_clear_block
+
+#print axioms step_pc_other
+#print axioms pastClears_step_other
+#print axioms genK24P_clear_block_k
+#print axioms genK24P_clear_block
+
+/-! ## CANDIDATE (round 14): a reachable-cursor wrapper launch, prep for owner option (d)
+
+CANDIDATE, NO CLAIM. This section ports the K11 technique (`K11LocalState`, `k11LocalLaunch`,
+`k11LocalLaunch_footprints`) to the generated K24 launch. It states no `SoundLaunch` and no
+`ImplementsAll` fact about any launch. It does not change `SoundLaunch` or any frozen row.
+
+- `K24RPC`: a program state of the generated launch with the agent that holds it and a proof that
+  the agent reaches it (`PCReach`).
+- `k24WrapLaunch`: the generated launch over `K24RPC`. A segment of a state that another agent
+  holds never runs; the continuation of a group carries the reachability proof when the values
+  come from a firing of the generated group, and otherwise stays at the state before the
+  segment.
+- `k24Wrap_footprints`: the `footprints` field for the wrapper, at every program state.
+- `k24Wrap_step_sim`, `k24Wrap_run_sim`: every run of the wrapper is simulated by a run of the
+  generated launch with the same machine (memory, history, pending transfers) and related program
+  states; so (`k24Wrap_post_mapped_c1`) generated-launch results transfer to the wrapper. -/
+
+section Candidate
+
+/-- CANDIDATE (round 14). A reachable program state of the generated launch. -/
+structure K24RPC (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat) where
+  owner : Agent
+  pc : Except String Cursor
+  reach : PCReach (genK24PLaunch (plan128 v) env σ₀ C N) owner (.ready pc)
+
+/-- CANDIDATE (round 14). The segment that never runs. -/
+def noRunSeg (a : Agent) : Segment := ⟨a, fun _ => none, fun _ => ∅, fun _ => ∅⟩
+
+theorem noRunSeg_footprintSound (a : Agent) : (noRunSeg a).FootprintSound :=
+  ⟨(fun _ _ h => by cases h), (fun _ _ h => by cases h),
+    (fun _ _ _ _ => ⟨rfl, rfl, fun _ h => by cases h⟩)⟩
+
+open Classical in
+/-- CANDIDATE (round 14). The wrapper program of agent `a`. -/
+noncomputable def k24WrapProg (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat)
+    (a : Agent) : AgentProgram (K24RPC v env σ₀ C N) where
+  segment s := if s.owner = a then
+    ((genK24PLaunch (plan128 v) env σ₀ C N).program a).segment s.pc else noRunSeg a
+  next s σ := if ho : s.owner = a then
+      match hn : ((genK24PLaunch (plan128 v) env σ₀ C N).program a).next s.pc σ with
+      | .finish => .finish
+      | .emitGroup h t k => .emitGroup h t fun vs =>
+          if hf : ∃ m f, FireGroup (genK24PLaunch (plan128 v) env σ₀ C N) a m (h :: t) f vs then
+            ⟨a, k vs, .fire (.next (ho ▸ s.reach) (by rw [hn]; rfl))
+              hf.choose_spec.choose_spec⟩
+          else s
+    else .finish
+
+/-- CANDIDATE (round 14). **The wrapper launch**: the generated launch over `K24RPC`. -/
+noncomputable def k24WrapLaunch (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (C N : Nat) : Launch (K24RPC v env σ₀ C N) where
+  program := k24WrapProg v env σ₀ C N
+  start a := match h : (genK24PLaunch (plan128 v) env σ₀ C N).start a with
+    | some pc => some ⟨a, pc, .start h⟩
+    | none => none
+  symm := (genK24PLaunch (plan128 v) env σ₀ C N).symm
+  reach := (genK24PLaunch (plan128 v) env σ₀ C N).reach
+  gridRank := (genK24PLaunch (plan128 v) env σ₀ C N).gridRank
+  abstractInitial := (genK24PLaunch (plan128 v) env σ₀ C N).abstractInitial
+  roster := (genK24PLaunch (plan128 v) env σ₀ C N).roster
+  cells := (genK24PLaunch (plan128 v) env σ₀ C N).cells
+
+theorem k24Wrap_segment_own {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {a : Agent} {q : K24RPC v env σ₀ C N} (ho : q.owner = a) :
+    ((k24WrapLaunch v env σ₀ C N).program a).segment q =
+      ((genK24PLaunch (plan128 v) env σ₀ C N).program a).segment q.pc := by
+  show (if q.owner = a then _ else _) = _
+  rw [if_pos ho]
+
+theorem k24Wrap_segment_not {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {a : Agent} {q : K24RPC v env σ₀ C N} (ho : ¬ q.owner = a) :
+    ((k24WrapLaunch v env σ₀ C N).program a).segment q = noRunSeg a := by
+  show (if q.owner = a then _ else _) = _
+  rw [if_neg ho]
+
+/-- CANDIDATE (round 14). **The `footprints` field for the wrapper**, at every agent and every
+program state: a state its agent holds is reachable (`genK24P_footprints_reach`); any other
+state has the segment that never runs. -/
+theorem k24Wrap_footprints (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) :
+    ∀ a pc, (((k24WrapLaunch v env σ₀ C N).program a).segment pc).FootprintSound := by
+  intro a s
+  by_cases ho : s.owner = a
+  · rw [k24Wrap_segment_own ho]
+    have h := genK24P_footprints_reach v env hN hσ hcount s.reach
+    rw [ho] at h
+    exact h
+  · rw [k24Wrap_segment_not ho]; exact noRunSeg_footprintSound a
+
+/-- CANDIDATE (round 14). The relation between a wrapper program state and a generated one held
+by agent `a`: the same ready state, or the same group whose continuations agree on every value
+list a firing of the generated group returns. -/
+def K24CurRel (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat) (a : Agent) :
+    VeriTile.Dist.Cursor (K24RPC v env σ₀ C N) → VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready s, .ready p => s.pc = p
+  | .waiting h t k, .waiting h' t' k' => h = h' ∧ t = t' ∧ ∀ vs,
+      (∃ m f, FireGroup (genK24PLaunch (plan128 v) env σ₀ C N) a m (h :: t) f vs) →
+        (k vs).pc = k' vs
+  | _, _ => False
+
+/-- CANDIDATE (round 14). Related configurations: the same machine, and related program states. -/
+def K24CfgRel (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat)
+    (s : Config (K24RPC v env σ₀ C N)) (s' : Config (Except String Cursor)) : Prop :=
+  s.toMachine = s'.toMachine ∧ ∀ a, Option.Rel (K24CurRel v env σ₀ C N a) (s.pc a) (s'.pc a)
+
+theorem k24Wrap_fire {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {s : Machine} {x : Emission} {mem : DistState} {pend : List Outstanding}
+    {w : Option VeriTile.Triton.MemCell} (f : Fire (k24WrapLaunch v env σ₀ C N) s x mem pend w) :
+    Fire (genK24PLaunch (plan128 v) env σ₀ C N) s x mem pend w := by
+  cases f with
+  | load a p m => exact .load a p m
+  | store a p m u => exact .store a p m u
+  | update a p m g => exact .update a p m g
+  | fence a m => exact .fence a m
+  | wait a c cmp n m old read enabled => exact .wait a c cmp n m old read enabled
+  | bump a b old read => exact .bump a b old read
+  | discardAdd a p n m old read => exact .discardAdd a p n m old read
+  | initiate a t sizes => exact .initiate a t sizes
+
+theorem k24Wrap_fireGroup {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {a : Agent} {s final : Machine} {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup (k24WrapLaunch v env σ₀ C N) a s es final vs) :
+    FireGroup (genK24PLaunch (plan128 v) env σ₀ C N) a s es final vs := by
+  induction g with
+  | nil => exact .nil _
+  | cons access available ordered fire _ ih =>
+    exact .cons access available ordered (k24Wrap_fire fire) ih
+
+theorem k24Wrap_next_rel {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {a : Agent} {q : K24RPC v env σ₀ C N} (ho : q.owner = a) (σ : DistState) :
+    Option.Rel (K24CurRel v env σ₀ C N a)
+      (((k24WrapLaunch v env σ₀ C N).program a).next q σ).cursor
+      (((genK24PLaunch (plan128 v) env σ₀ C N).program a).next q.pc σ).cursor := by
+  show Option.Rel _ (Next.cursor (if ho : q.owner = a then _ else _)) _
+  rw [dif_pos ho]
+  split
+  · rename_i hn; rw [hn]; exact .none
+  · rename_i h t k hn
+    simp only [hn, Next.cursor]
+    refine .some ⟨rfl, rfl, fun vs hf => ?_⟩
+    simp only [dif_pos hf]
+
+theorem optionRel_some {α β : Type} {r : α → β → Prop} {x : α} {y : Option β}
+    (h : Option.Rel r (some x) y) : ∃ y', y = some y' ∧ r x y' := by
+  cases h with
+  | some h => exact ⟨_, rfl, h⟩
+
+theorem optionRel_none {α β : Type} {r : α → β → Prop} {y : Option β}
+    (h : Option.Rel r none y) : y = none := by
+  cases h; rfl
+
+/-- CANDIDATE (round 14). **One step of the wrapper is simulated by one step of the generated
+launch** from a related configuration, to a related configuration. -/
+theorem k24Wrap_step_sim {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {s t : Config (K24RPC v env σ₀ C N)} {s' : Config (Except String Cursor)} {c : Choice}
+    (hR : K24CfgRel v env σ₀ C N s s') (st : step (k24WrapLaunch v env σ₀ C N) s c t) :
+    ∃ t', step (genK24PLaunch (plan128 v) env σ₀ C N) s' c t' ∧ K24CfgRel v env σ₀ C N t t' := by
+  obtain ⟨⟨m, hi, pe⟩, pc⟩ := s
+  obtain ⟨⟨m', hi', pe'⟩, pc'⟩ := s'
+  obtain ⟨hm, hpc⟩ := hR
+  simp only [Machine.mk.injEq] at hm
+  obtain ⟨rfl, rfl, rfl⟩ := hm
+  cases st with
+  | segment atPC code owner access success =>
+    rename_i a q seg mem
+    subst code
+    obtain ⟨c', hc', hr⟩ := optionRel_some (atPC ▸ hpc a)
+    cases c' with
+    | waiting => exact hr.elim
+    | ready p =>
+      change q.pc = p at hr
+      subst hr
+      by_cases ho : q.owner = a
+      · rw [k24Wrap_segment_own ho] at owner access success ⊢
+        refine ⟨_, .segment hc' rfl owner access success, ?_, fun b => ?_⟩
+        · rfl
+        · by_cases hb : b = a
+          · subst hb
+            simp only [Function.update_self]
+            exact k24Wrap_next_rel ho m
+          · simp only [Function.update_of_ne hb]
+            exact hpc b
+      · simp only [k24WrapLaunch, k24WrapProg, if_neg ho, noRunSeg] at success
+        cases success
+  | fire atPC owned events =>
+    rename_i a hh tt kW final values
+    obtain ⟨c', hc', hr⟩ := optionRel_some (atPC ▸ hpc a)
+    cases c' with
+    | ready => exact hr.elim
+    | waiting h' t' kL =>
+      obtain ⟨rfl, rfl, hk⟩ := hr
+      have ev := k24Wrap_fireGroup events
+      refine ⟨_, .fire hc' owned ev, rfl, fun b => ?_⟩
+      by_cases hb : b = a
+      · subst hb
+        simp only [Function.update_self]
+        exact .some (hk values ⟨_, _, ev⟩)
+      · simp only [Function.update_of_ne hb]
+        exact hpc b
+  | deliver outstanding bound counter ordered disjointSignal access free =>
+    exact ⟨_, .deliver outstanding bound counter ordered disjointSignal access free, rfl, hpc⟩
+
+/-- CANDIDATE (round 14). The two initial configurations are related. -/
+theorem k24Wrap_initial_rel (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat)
+    (σ : DistState) :
+    K24CfgRel v env σ₀ C N ((k24WrapLaunch v env σ₀ C N).initial σ)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) := by
+  refine ⟨rfl, fun a => ?_⟩
+  simp only [Launch.initial]
+  unfold k24WrapLaunch
+  dsimp only
+  split
+  · rename_i pc h; simp only [h, Option.map_some]; exact .some rfl
+  · rename_i h; simp only [h, Option.map_none]; exact .none
+
+/-- CANDIDATE (round 14). **Every run of the wrapper is simulated by a run of the generated
+launch** with the same schedule, ending in a related configuration. -/
+theorem k24Wrap_run_sim {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {s f : Config (K24RPC v env σ₀ C N)} {s' : Config (Except String Cursor)} {xs : Schedule}
+    (hR : K24CfgRel v env σ₀ C N s s') (run : Run (k24WrapLaunch v env σ₀ C N) s xs f) :
+    ∃ f', Run (genK24PLaunch (plan128 v) env σ₀ C N) s' xs f' ∧ K24CfgRel v env σ₀ C N f f' := by
+  induction run generalizing s' with
+  | nil => exact ⟨_, .nil _, hR⟩
+  | cons st _ ih =>
+    obtain ⟨t', st', hR'⟩ := k24Wrap_step_sim hR st
+    obtain ⟨f', r', hf⟩ := ih hR'
+    exact ⟨f', .cons st' r', hf⟩
+
+/-- CANDIDATE (round 14). A related configuration of a complete one is complete. -/
+theorem k24Wrap_complete {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
+    {f : Config (K24RPC v env σ₀ C N)} {f' : Config (Except String Cursor)}
+    (hR : K24CfgRel v env σ₀ C N f f') (hc : Complete f) : Complete f' := by
+  refine ⟨fun a => ?_, ?_⟩
+  · have h := hR.2 a
+    rw [hc.1 a] at h
+    exact optionRel_none h
+  · have : f'.pending = f.pending := by rw [hR.1]
+    rw [this]; exact hc.2
+
+/-- CANDIDATE (round 14). Example of the transfer: the postcondition through the value map
+(`genK24P_post_mapped_c1`) holds for every complete run of the wrapper. -/
+theorem k24Wrap_post_mapped_c1 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (K24RPC v env σ₀ 1 N)}
+    (run : Run (k24WrapLaunch v env σ₀ 1 N) ((k24WrapLaunch v env σ₀ 1 N).initial σ) sched f)
+    (hc : Complete f) : AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) := by
+  obtain ⟨f', run', hR⟩ := k24Wrap_run_sim (k24Wrap_initial_rel v env σ₀ 1 N σ) run
+  have hm : f.mem = f'.mem := congrArg Machine.mem hR.1
+  rw [hm]
+  exact genK24P_post_mapped_c1 v env hN hσ hcount hw hnum run' (k24Wrap_complete hR hc)
+
+end Candidate
+
+#axiomsClean noRunSeg_footprintSound
+#axiomsClean k24Wrap_footprints
+#axiomsClean k24Wrap_fire
+#axiomsClean k24Wrap_fireGroup
+#axiomsClean k24Wrap_segment_own
+#axiomsClean k24Wrap_next_rel
+#axiomsClean optionRel_some
+#axiomsClean optionRel_none
+#axiomsClean k24Wrap_segment_not
+#axiomsClean k24Wrap_step_sim
+#axiomsClean k24Wrap_initial_rel
+#axiomsClean k24Wrap_run_sim
+#axiomsClean k24Wrap_complete
+#axiomsClean k24Wrap_post_mapped_c1
+
+#print axioms noRunSeg_footprintSound
+#print axioms k24Wrap_footprints
+#print axioms k24Wrap_fire
+#print axioms k24Wrap_fireGroup
+#print axioms k24Wrap_segment_own
+#print axioms k24Wrap_next_rel
+#print axioms optionRel_some
+#print axioms optionRel_none
+#print axioms k24Wrap_segment_not
+#print axioms k24Wrap_step_sim
+#print axioms k24Wrap_initial_rel
+#print axioms k24Wrap_run_sim
+#print axioms k24Wrap_complete
+#print axioms k24Wrap_post_mapped_c1
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
