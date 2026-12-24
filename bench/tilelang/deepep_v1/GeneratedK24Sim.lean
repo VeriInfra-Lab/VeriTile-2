@@ -69,9 +69,26 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   (arrival plus word release) is not a `CASGroup` (`rel_not_casGroup`, `genK24P_rel_cursor`), so
   `SoundLaunch.groups` fails for `N ≥ 1`.
 
-Not proved here: a run-level simulation onto `repairedK24Launch` (only the per-thread image is
-stated), pieces 1 and 2 and `K24CounterInit` (named premises), `Completes`, `¬ Fault` over runs,
-`localNext`, `rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
+- Round 10. The last stage's segment: `FinS` now records an empty cursor with no write-back
+  (`SyncRest` carries `pending = none`), and `fin_seg_run`, `stage_ready_run` (every ready stage
+  runs). The segment step: `stage_segOwn`, `ownCell_accessible`, `genK24P_noInit`,
+  `not_inFlight_noInit`, `genK24P_seg_step`. Each wait fires or is blocked: `single_bump_fires`,
+  `single_wait`, `single_load`, `rel_fires` (under the new named premise `K24SignalSymm`:
+  `barrier_signal` on the symmetric heap), `genK24P_wait_fires_or_blocked`. No error state:
+  `run_snoc`, `run_prefix_ind`, `genK24P_no_err`. `¬ Fault` over runs: `genK24P_not_fault`. The
+  progress measure: `StageE` (the stages with their depth), `stageE_next`, `stageE_fire`, `cnt`,
+  `EInv`, `genK24P_run_einv` (each thread's depth is its number of steps), `value_cnt`,
+  `genK24P_bump_add`, `filter_len_ge`, `blocked_singleton`, `genK24P_word_nat`, `genK24P_live`
+  (deadlock freedom), `run_append` and `genK24P_completes` (`Completes`). All under pieces 1 and 2,
+  `K24SignalSymm` and `N ≤ 128`; none needs `K24CounterInit`. The per-step image:
+  `HandEdge`, `handImg`, `chainPos`, `zero_path`, `chain_path`, `handImg_mono`,
+  `genK24P_step_image` (every step moves each thread's hand image along `k24Next` edges of the
+  hand rank program), `genK24P_run_image`.
+
+Not proved here: a run-level simulation onto `repairedK24Launch` (the image is per thread; the
+hand model has one agent per rank, so the 128 thread images of a rank are not yet folded into
+one hand run), pieces 1 and 2, `K24SignalSymm` and `K24GridRank` (named premises), `localNext`,
+`rosters` and the remaining `footprints` fields. `ImplementsAll` cannot hold while
 `genK24P_not_soundLaunch` stands. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK24Sim
@@ -3866,6 +3883,125 @@ theorem genK24P_completes (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
     obtain ⟨rest, g, hr, hc⟩ := ih _ (hM ▸ hlt) _ _ hrun' rfl
     exact ⟨_ :: rest, g, .cons st hr, hc⟩
 
+/-! ## Round 10: the hand image moves along `k24Next` edges -/
+
+/-- One edge of the hand program of rank `rr` (`repairedK24Launch`, no peer probe). -/
+def HandEdge (N : Nat) (v : NotifyVariant) (rr : Fin N) (p p' : K24PC) : Prop :=
+  ∃ h t k, k24Next N v Bool.false rr p = .emitGroup h t k ∧ ∀ vs, k vs = p'
+
+/-- The hand image of a thread, with a finished thread at `.done`. -/
+noncomputable def handImg (N : Nat) (s : Config (Except String Cursor)) (r tx : Nat) : K24PC :=
+  (handPC N s r tx).getD .done
+
+/-- The position of an image on the hand chain `.zeroCtrl → .barrierArrive → .barrierWait → .done`. -/
+def chainPos : K24PC → Nat
+  | .zeroCtrl .. => 0
+  | .barrierArrive => 1
+  | .barrierWait => 2
+  | .peerProbe => 3
+  | .done => 3
+
+/-- The hand rank program walks from `.zeroCtrl s slot` (`s < N`) to `.barrierArrive`. -/
+theorem zero_path (N : Nat) (v : NotifyVariant) (rr : Fin N) :
+    ∀ d s (slot : Fin 4), 4 * (N - s) - slot.val = d → s < N →
+      Relation.ReflTransGen (HandEdge N v rr) (.zeroCtrl s slot) .barrierArrive := by
+  intro d
+  induction d using Nat.strong_induction_on with
+  | _ d ih =>
+  intro s slot hd hs
+  refine Relation.ReflTransGen.head ⟨_, _, _, rfl, fun _ => rfl⟩ ?_
+  split_ifs with h1 h2
+  · exact ih _ (by show 4 * (N - s) - (slot.val + 1) < d; omega) s _ rfl hs
+  · exact ih _ (by show 4 * (N - (s + 1)) - 0 < d; omega) (s + 1) _ rfl h2
+  · exact .refl
+
+/-- Along the chain, every later image is reached by hand edges. -/
+theorem chain_path (N : Nat) (hN : 0 < N) (v : NotifyVariant) (rr : Fin N) {p p' : K24PC}
+    (hp : p = .zeroCtrl 0 ⟨0, by decide⟩ ∨ p = .barrierArrive ∨ p = .barrierWait ∨ p = .done)
+    (hp' : p' = .zeroCtrl 0 ⟨0, by decide⟩ ∨ p' = .barrierArrive ∨ p' = .barrierWait ∨ p' = .done)
+    (hle : chainPos p ≤ chainPos p') : Relation.ReflTransGen (HandEdge N v rr) p p' := by
+  have zA := zero_path N v rr _ 0 ⟨0, by decide⟩ rfl hN
+  have AW : Relation.ReflTransGen (HandEdge N v rr) .barrierArrive .barrierWait :=
+    .single ⟨_, _, _, rfl, fun _ => rfl⟩
+  have WD : Relation.ReflTransGen (HandEdge N v rr) .barrierWait .done :=
+    .single ⟨_, _, _, rfl, fun _ => rfl⟩
+  rcases hp with rfl | rfl | rfl | rfl <;> rcases hp' with rfl | rfl | rfl | rfl <;>
+    simp only [chainPos] at hle <;>
+    first | omega | exact .refl | exact zA | exact zA.trans AW | exact (zA.trans AW).trans WD |
+      exact AW | exact AW.trans WD
+
+theorem handImg_cases (N : Nat) (s : Config (Except String Cursor)) (r tx : Nat) :
+    handImg N s r tx = .zeroCtrl 0 ⟨0, by decide⟩ ∨ handImg N s r tx = .barrierArrive ∨
+      handImg N s r tx = .barrierWait ∨ handImg N s r tx = .done := by
+  unfold handImg handPC; split_ifs <;> simp
+
+/-- A step only appends to the history. -/
+theorem step_history {P : Type} {l : Launch P} {s t : Config P} {c : Choice} (st : step l s c t) :
+    ∀ o ∈ s.history, o ∈ t.history := by
+  intro o ho
+  cases st with
+  | segment => exact List.mem_append_left _ ho
+  | fire _ _ events => rw [fireGroup_history events]; exact List.mem_append_left _ ho
+  | deliver => exact List.mem_append_left _ ho
+
+/-- **The image never moves back.** Every step of the generated launch keeps each thread's hand
+image or moves it forward on the hand chain. -/
+theorem handImg_mono {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistState}
+    {s t : Config (Except String Cursor)} {c : Choice}
+    (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) (r tx : Nat) :
+    chainPos (handImg N s r tx) ≤ chainPos (handImg N t r tx) := by
+  have hh := step_history st
+  -- the thread's own cursor is unchanged by another agent's step or a delivery
+  have hpc : t.pc (genAgent r tx) = s.pc (genAgent r tx) ∨
+      (∃ pc, s.pc (genAgent r tx) = some (.ready pc)) ∨
+      (∃ h t' k vs, s.pc (genAgent r tx) = some (.waiting h t' k) ∧
+        t.pc (genAgent r tx) = some (.ready (k vs)) ∧
+        ∀ x ∈ h :: t', Occurrence.issued (genAgent r tx) x ∈ t.history) := by
+    cases st with
+    | @segment b pc0 seg mem atPC =>
+      by_cases hb : genAgent r tx = b
+      · subst hb; exact .inr (.inl ⟨_, atPC⟩)
+      · exact .inl (Function.update_of_ne hb _ _)
+    | @fire b h t' k final values atPC _ events =>
+      by_cases hb : genAgent r tx = b
+      · subst hb
+        refine .inr (.inr ⟨h, t', k, values, atPC, Function.update_self .., fun x hx => ?_⟩)
+        show _ ∈ final.history
+        rw [fireGroup_history events]; exact List.mem_append_right _ (List.mem_map.2 ⟨x, hx, rfl⟩)
+      · exact .inl (Function.update_of_ne hb _ _)
+    | deliver => exact .inl rfl
+  unfold handImg handPC
+  rcases hpc with he | ⟨pc, hs⟩ | ⟨h, t', k, vs, hs, ht, hiss⟩
+  · rw [he]
+    split_ifs <;> simp_all [chainPos] <;> first | omega | (exact absurd (hh _ ‹_›) ‹_›)
+  · rw [hs]
+    split_ifs <;> simp_all [chainPos] <;> first | omega | (exact absurd (hh _ ‹_›) ‹_›)
+  · have hR : h = eRel r tx → tokR r tx ∈ t.history := fun he => by
+      subst he; exact hiss _ List.mem_cons_self
+    rw [hs, ht]
+    split_ifs <;> simp_all [chainPos] <;> first | omega | (exact absurd (hh _ ‹_›) ‹_›)
+
+
+/-- **The per-step image lemma.** Every step of the generated launch moves each thread's hand
+image along `k24Next` edges of the hand rank program: it stays, or takes the one edge
+`.barrierArrive → .barrierWait` (the `DD:208` release) or `.barrierWait → .done` (the finish), or
+the `4 N` clear edges `.zeroCtrl 0 0 →* .barrierArrive` (the release group becoming ready). No
+run premise is needed. -/
+theorem genK24P_step_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} (hN1 : 0 < N)
+    (vv : NotifyVariant) (rr : Fin N) {s t : Config (Except String Cursor)} {c : Choice}
+    (st : step (genK24PLaunch (plan128 v) env σ₀ C N) s c t) (r tx : Nat) :
+    Relation.ReflTransGen (HandEdge N vv rr) (handImg N s r tx) (handImg N t r tx) :=
+  chain_path N hN1 vv rr (handImg_cases N s r tx) (handImg_cases N t r tx) (handImg_mono st r tx)
+
+/-- Over a whole run, each thread's image walks a path of the hand rank program. -/
+theorem genK24P_run_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : DistState} (hN1 : 0 < N)
+    (vv : NotifyVariant) (rr : Fin N) {s f : Config (Except String Cursor)} {sched : Schedule}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N) s sched f) (r tx : Nat) :
+    Relation.ReflTransGen (HandEdge N vv rr) (handImg N s r tx) (handImg N f r tx) := by
+  induction run with
+  | nil => exact .refl
+  | cons st _ ih => exact (genK24P_step_image hN1 vv rr st r tx).trans ih
+
 #axiomsClean clear_contract_lookup
 #axiomsClean threadFillOk_ctrl
 #axiomsClean clear_run
@@ -4025,6 +4161,13 @@ theorem genK24P_completes (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
 #axiomsClean genK24P_live
 #axiomsClean run_append
 #axiomsClean genK24P_completes
+#axiomsClean zero_path
+#axiomsClean chain_path
+#axiomsClean handImg_cases
+#axiomsClean step_history
+#axiomsClean handImg_mono
+#axiomsClean genK24P_step_image
+#axiomsClean genK24P_run_image
 
 #print axioms clear_contract_lookup
 #print axioms threadFillOk_ctrl
@@ -4185,5 +4328,12 @@ theorem genK24P_completes (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
 #print axioms genK24P_live
 #print axioms run_append
 #print axioms genK24P_completes
+#print axioms zero_path
+#print axioms chain_path
+#print axioms handImg_cases
+#print axioms step_history
+#print axioms handImg_mono
+#print axioms genK24P_step_image
+#print axioms genK24P_run_image
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
