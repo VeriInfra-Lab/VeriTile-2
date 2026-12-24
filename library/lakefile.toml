@@ -1029,6 +1029,7 @@ globs = [
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangExec",
   "tests.lean.TileLangExecFootprint",
+  "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
