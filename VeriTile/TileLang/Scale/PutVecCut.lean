@@ -9,7 +9,7 @@ pointers to `int4` and runs `cp_warp_impl<sizeof(dtype) * N / 16, U>` (`copy.h:2
 `ld.global.nc.v4` and one `st.global.na.v4`. A chunk holds `chunk d = 16 / sizeof(d)` elements.
 The cut issues, per element of each of its chunks in order, the load and the store of the
 signed row `Rows.TileScale.«put_warp»`, as F3 does per element; only the lane assignment
-(`elem`) and the order change. DL-156: one 16-byte access is modelled as `chunk d` element
+(`elem`) and the order change. DL-157: one 16-byte access is modelled as `chunk d` element
 pairs, and the region bases are assumed 16-byte aligned.
 
 `N_int4` truncates, so the cut requires `size % chunk d = 0` (`sizeof(d) * size % 16 = 0`), and

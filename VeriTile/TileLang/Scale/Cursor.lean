@@ -490,7 +490,7 @@ noncomputable def putSize (q : Cursor) : Option Value → Except String Nat
 
 /-- `putPlan` for `enable_aggressive_vectorize=True` (`cp_warp<N, U, true>`, `copy.h:230–242`):
 the plan and the chunk length `16 / sizeof(dtype)`. The size must be a whole number of chunks
-and both start offsets chunk-aligned; the region bases are assumed 16-byte aligned (DL-156). -/
+and both start offsets chunk-aligned; the region bases are assumed 16-byte aligned (DL-157). -/
 noncomputable def putPlanVec (q : Cursor) (a : Agent) (args : List Argument) :
     Except String (PutCut.Plan × Nat) := do
   unless (TileSignature.binds ⟨[`src, `dst, `size, `dst_pe, `unroll_factor,
