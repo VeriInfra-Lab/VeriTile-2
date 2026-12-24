@@ -13,8 +13,9 @@ Site (plan `documents/deepep-simulation-plan/K23-K24-K27.md`, source `dispatch.p
 Partition parameters `(0, 128, 1)`: the thread range is the CTA's 128 threads. The width is 1
 whenever `num_ranks * num_ranks ≤ 128`, by `ComputePlanCandidate` (`src/op/parallel.cc` L697–699)
 alone: it halves the width while `128 * v` does not divide the loop size and `v > 1`, and DD:91
-has no `coalesced_width` annotation. For `num_ranks * num_ranks < 128` no `v > 1` divides; at
-`num_ranks * num_ranks = 128`, which no integer reaches, it would. This is the DL-134 premise.
+has no `coalesced_width` annotation. A loop size of 128 also halves to width 1, since
+`128 * 2 = 256` does not divide 128, so the width is 1 for every `num_ranks * num_ranks < 256`.
+`num_ranks * num_ranks ≤ 128` is the theorem's premise (DL-134), for thread `tx` to own index `tx`.
 
 Positive: in the launch with the per-thread library, thread `tx` copies exactly the element of
 row-major index `tx`, `rank_prefix_matrix[tx / num_ranks, tx % num_ranks]`, and writes no other
