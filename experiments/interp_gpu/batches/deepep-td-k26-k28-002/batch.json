@@ -1,0 +1,683 @@
+{
+  "protocol": 1,
+  "batch_id": "deepep-td-k26-k28-002",
+  "mode": "dist",
+  "supersedes": "deepep-td-k26-k28-001",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist",
+    "free_memory_per_gpu_gib": 2
+  },
+  "timeout_s": 3600,
+  "notes": [
+    "Owner list 79 item 3c, #2597: project-written (\u9879\u76ee\u81ea\u5199) Triton-distributed kernels for DeepEP K26 (cached dispatch), K27 (cached notify combine) and K28 (combine). Not upstream Triton-distributed kernels: the pinned tree 7908e4e has none for these rows (#2674).",
+    "Two ranks on one NVLink pair, Triton-distributed 7908e4ea, launcher triton-dist, 3 fresh launches per test. Shared occupancy, untimed. Free memory needed per GPU: 2 GiB (tensors under 1 MiB; the rest is CUDA context and NVSHMEM heap).",
+    "Each rank runs K26, then K27, then K28 with the identity as the expert. The judge compares every output with the pure-Python model in runner.py, bit for bit. All values are small integers or quarters, exact in BF16 and FP32.",
+    "Controls: mask_flip gives the kernels a routing mask with token 0 flipped towards the next rank; skip_notify_combine replaces K27 by a host clear, so send_head is not rewritten; zero_combine_input gives K28 zero rows. Each must equal its own model and differ from the reference model. Predicted: all five tests pass.",
+    "Empirical evidence for the named shapes only. No proof covers these kernels; the proof waits for the #2597 approach."
+  ],
+  "tests": [
+    {
+      "id": "two_channel",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/deepep-td-k26-k28-002/runner.py::run",
+      "ledger_rows": [
+        "K26",
+        "K27",
+        "K28"
+      ],
+      "launch": {
+        "case_id": "two_channel",
+        "rows": [
+          "K26",
+          "K27",
+          "K28"
+        ],
+        "tokens": 48,
+        "hidden": 64,
+        "topk": 4,
+        "channels": 2,
+        "ring_slots": 8,
+        "chunk": 4,
+        "control": null,
+        "source_path": "bench/dist/deepep_td/cached_dispatch_combine.py",
+        "source_sha256": "c0f149843c7d90f47220a828b290a1db4348575030af6c0ef01ca5501e2b2618"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            2,
+            48,
+            64
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597260,
+            "low": -60,
+            "high": 60
+          },
+          "sha256": "d092e489c9795448209943df7a74f3624931cc52f4c3d3cbed30f7451ab16bd0"
+        },
+        {
+          "name": "mask",
+          "shape": [
+            2,
+            48,
+            2
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597261,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "1b77a8564f361ccf5b02ad93e3f75332dcc38da9db897165ca2dd1e16bfb0145"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_count",
+          "shape": [
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_x",
+          "shape": [
+            96,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "recv_src_idx",
+          "shape": [
+            96
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_channel_offset",
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_dispatch",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_combine",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "combined_x",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "combined_w",
+          "shape": [
+            48,
+            4
+          ],
+          "dtype": "fp32"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 600
+    },
+    {
+      "id": "one_channel_ring",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/deepep-td-k26-k28-002/runner.py::run",
+      "ledger_rows": [
+        "K26",
+        "K27",
+        "K28"
+      ],
+      "launch": {
+        "case_id": "one_channel_ring",
+        "rows": [
+          "K26",
+          "K27",
+          "K28"
+        ],
+        "tokens": 80,
+        "hidden": 32,
+        "topk": 2,
+        "channels": 1,
+        "ring_slots": 6,
+        "chunk": 3,
+        "control": null,
+        "source_path": "bench/dist/deepep_td/cached_dispatch_combine.py",
+        "source_sha256": "c0f149843c7d90f47220a828b290a1db4348575030af6c0ef01ca5501e2b2618"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            2,
+            80,
+            32
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597260,
+            "low": -60,
+            "high": 60
+          },
+          "sha256": "a0e79439c8a628b89d714590273f6477259ee559d342ef5cb59c145158180eaa"
+        },
+        {
+          "name": "mask",
+          "shape": [
+            2,
+            80,
+            2
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597261,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "9602b259623235798a2a04ab21b1a6085202d23215c9a59b97120335de376e4e"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_count",
+          "shape": [
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_x",
+          "shape": [
+            160,
+            32
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "recv_src_idx",
+          "shape": [
+            160
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_channel_offset",
+          "shape": [
+            2,
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_dispatch",
+          "shape": [
+            80,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_combine",
+          "shape": [
+            80,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "combined_x",
+          "shape": [
+            80,
+            32
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "combined_w",
+          "shape": [
+            80,
+            2
+          ],
+          "dtype": "fp32"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 600
+    },
+    {
+      "id": "two_channel/mask_flip",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/deepep-td-k26-k28-002/runner.py::run",
+      "ledger_rows": [
+        "K26",
+        "K27",
+        "K28"
+      ],
+      "launch": {
+        "case_id": "two_channel/mask_flip",
+        "rows": [
+          "K26",
+          "K27",
+          "K28"
+        ],
+        "tokens": 48,
+        "hidden": 64,
+        "topk": 4,
+        "channels": 2,
+        "ring_slots": 8,
+        "chunk": 4,
+        "control": "mask_flip",
+        "source_path": "bench/dist/deepep_td/cached_dispatch_combine.py",
+        "source_sha256": "c0f149843c7d90f47220a828b290a1db4348575030af6c0ef01ca5501e2b2618"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            2,
+            48,
+            64
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597260,
+            "low": -60,
+            "high": 60
+          },
+          "sha256": "d092e489c9795448209943df7a74f3624931cc52f4c3d3cbed30f7451ab16bd0"
+        },
+        {
+          "name": "mask",
+          "shape": [
+            2,
+            48,
+            2
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597261,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "1b77a8564f361ccf5b02ad93e3f75332dcc38da9db897165ca2dd1e16bfb0145"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_count",
+          "shape": [
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_x",
+          "shape": [
+            96,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "recv_src_idx",
+          "shape": [
+            96
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_channel_offset",
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_dispatch",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_combine",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "combined_x",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "combined_w",
+          "shape": [
+            48,
+            4
+          ],
+          "dtype": "fp32"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 600
+    },
+    {
+      "id": "two_channel/skip_notify_combine",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/deepep-td-k26-k28-002/runner.py::run",
+      "ledger_rows": [
+        "K26",
+        "K27",
+        "K28"
+      ],
+      "launch": {
+        "case_id": "two_channel/skip_notify_combine",
+        "rows": [
+          "K26",
+          "K27",
+          "K28"
+        ],
+        "tokens": 48,
+        "hidden": 64,
+        "topk": 4,
+        "channels": 2,
+        "ring_slots": 8,
+        "chunk": 4,
+        "control": "skip_notify_combine",
+        "source_path": "bench/dist/deepep_td/cached_dispatch_combine.py",
+        "source_sha256": "c0f149843c7d90f47220a828b290a1db4348575030af6c0ef01ca5501e2b2618"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            2,
+            48,
+            64
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597260,
+            "low": -60,
+            "high": 60
+          },
+          "sha256": "d092e489c9795448209943df7a74f3624931cc52f4c3d3cbed30f7451ab16bd0"
+        },
+        {
+          "name": "mask",
+          "shape": [
+            2,
+            48,
+            2
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597261,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "1b77a8564f361ccf5b02ad93e3f75332dcc38da9db897165ca2dd1e16bfb0145"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_count",
+          "shape": [
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_x",
+          "shape": [
+            96,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "recv_src_idx",
+          "shape": [
+            96
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_channel_offset",
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_dispatch",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_combine",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "combined_x",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "combined_w",
+          "shape": [
+            48,
+            4
+          ],
+          "dtype": "fp32"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 600
+    },
+    {
+      "id": "two_channel/zero_combine_input",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/deepep-td-k26-k28-002/runner.py::run",
+      "ledger_rows": [
+        "K26",
+        "K27",
+        "K28"
+      ],
+      "launch": {
+        "case_id": "two_channel/zero_combine_input",
+        "rows": [
+          "K26",
+          "K27",
+          "K28"
+        ],
+        "tokens": 48,
+        "hidden": 64,
+        "topk": 4,
+        "channels": 2,
+        "ring_slots": 8,
+        "chunk": 4,
+        "control": "zero_combine_input",
+        "source_path": "bench/dist/deepep_td/cached_dispatch_combine.py",
+        "source_sha256": "c0f149843c7d90f47220a828b290a1db4348575030af6c0ef01ca5501e2b2618"
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            2,
+            48,
+            64
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597260,
+            "low": -60,
+            "high": 60
+          },
+          "sha256": "d092e489c9795448209943df7a74f3624931cc52f4c3d3cbed30f7451ab16bd0"
+        },
+        {
+          "name": "mask",
+          "shape": [
+            2,
+            48,
+            2
+          ],
+          "dtype": "int8",
+          "gen": {
+            "class": "normal",
+            "seed": 2597261,
+            "low": 0,
+            "high": 1
+          },
+          "sha256": "1b77a8564f361ccf5b02ad93e3f75332dcc38da9db897165ca2dd1e16bfb0145"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "recv_count",
+          "shape": [
+            1
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_x",
+          "shape": [
+            96,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "recv_src_idx",
+          "shape": [
+            96
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "recv_channel_offset",
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_dispatch",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "send_head_combine",
+          "shape": [
+            48,
+            2
+          ],
+          "dtype": "int32"
+        },
+        {
+          "name": "combined_x",
+          "shape": [
+            48,
+            64
+          ],
+          "dtype": "bf16"
+        },
+        {
+          "name": "combined_w",
+          "shape": [
+            48,
+            4
+          ],
+          "dtype": "fp32"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 600
+    }
+  ]
+}
