@@ -133,8 +133,8 @@ the loop reads `tokLoopReads`. -/
 def rvReads (Prob V Req_to_tokens B_req_idx B_Start_Loc B_Seqlen : RegionName)
     (sbr sbs sbl srb srs sph spb svb svh svd kv BD b h : Nat) : RegionName → Nat → Prop :=
   fun r o =>
-    (r = B_Seqlen ∧ o = b * sbl) ∨ (r = B_Start_Loc ∧ o = b * sbs) ∨
-    (r = B_req_idx ∧ o = b * sbr) ∨
+    ((r = B_Seqlen ∧ o = b * sbl) ∨ (r = B_Start_Loc ∧ o = b * sbs) ∨
+      (r = B_req_idx ∧ o = b * sbr)) ∨
     tokLoopReads Prob Req_to_tokens V sph spb srb srs svb svh svd kv BD h r o
 
 /-- Cells of program `idx` of `token_attn_reduceV`: its read footprint and its
@@ -154,18 +154,18 @@ theorem rv_prob_mem (m : Int) :
     rvCells Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen sbr sbs sbl srb srs sph spb
       svb svh svd so sh sd kv BD idx Prob
       ((((idx.toPids 1 * sph : Nat) : Int) + m * spb).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, m, rfl⟩))))
+  Or.inl (Or.inr (Or.inl ⟨rfl, m, rfl⟩))
 
 theorem rv_req_mem (q m : Int) :
     rvCells Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen sbr sbs sbl srb srs sph spb
       svb svh svd so sh sd kv BD idx Req_to_tokens ((q * srb + m * srs).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, q, m, rfl⟩)))))
+  Or.inl (Or.inr (Or.inr (Or.inl ⟨rfl, q, m, rfl⟩)))
 
 theorem rv_v_mem (j : Nat) (hj : j < BD) (v : Int) :
     rvCells Prob V Out Req_to_tokens B_req_idx B_Start_Loc B_Seqlen sbr sbs sbl srb srs sph spb
       svb svh svd so sh sd kv BD idx V
       (((((idx.toPids 1 / kv) * svh + j * svd : Nat) : Int) + v * svb).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, j, v, hj, rfl⟩)))))
+  Or.inl (Or.inr (Or.inr (Or.inr ⟨rfl, j, v, hj, rfl⟩)))
 
 end Mem
 
@@ -363,8 +363,8 @@ loads `B_Seqlen[b·sbl]`, `B_Att_Start_Loc[b·sbas]`, `B_req_idx[b·sbr]`,
 def msReads (Prob V Req_to_tokens B_req_idx B_Seqlen B_Att_Start_Loc B_Att_Seqlen : RegionName)
     (sbr sbl sbas sbal srb srs sph spb svb svh svd kv BD b h : Nat) : RegionName → Nat → Prop :=
   fun r o =>
-    (r = B_Seqlen ∧ o = b * sbl) ∨ (r = B_Att_Start_Loc ∧ o = b * sbas) ∨
-    (r = B_req_idx ∧ o = b * sbr) ∨ (r = B_Att_Seqlen ∧ o = b * sbal) ∨
+    ((r = B_Seqlen ∧ o = b * sbl) ∨ (r = B_Att_Start_Loc ∧ o = b * sbas) ∨
+      (r = B_req_idx ∧ o = b * sbr) ∨ (r = B_Att_Seqlen ∧ o = b * sbal)) ∨
     tokLoopReads Prob Req_to_tokens V sph spb srb srs svb svh svd kv BD h r o
 
 /-- Cells of program `idx` of `token_attn_mistral`: its read footprint and its
@@ -384,18 +384,18 @@ theorem ms_prob_mem (m : Int) :
     msCells Prob V Out Req_to_tokens B_req_idx B_Seqlen B_Att_Start_Loc B_Att_Seqlen sbr sbl sbas sbal srb srs sph spb
       svb svh svd so sh sd kv BD idx Prob
       ((((idx.toPids 1 * sph : Nat) : Int) + m * spb).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, m, rfl⟩)))))
+  Or.inl (Or.inr (Or.inl ⟨rfl, m, rfl⟩))
 
 theorem ms_req_mem (q m : Int) :
     msCells Prob V Out Req_to_tokens B_req_idx B_Seqlen B_Att_Start_Loc B_Att_Seqlen sbr sbl sbas sbal srb srs sph spb
       svb svh svd so sh sd kv BD idx Req_to_tokens ((q * srb + m * srs).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, q, m, rfl⟩))))))
+  Or.inl (Or.inr (Or.inr (Or.inl ⟨rfl, q, m, rfl⟩)))
 
 theorem ms_v_mem (j : Nat) (hj : j < BD) (v : Int) :
     msCells Prob V Out Req_to_tokens B_req_idx B_Seqlen B_Att_Start_Loc B_Att_Seqlen sbr sbl sbas sbal srb srs sph spb
       svb svh svd so sh sd kv BD idx V
       (((((idx.toPids 1 / kv) * svh + j * svd : Nat) : Int) + v * svb).toNat) :=
-  Or.inl (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, j, v, hj, rfl⟩))))))
+  Or.inl (Or.inr (Or.inr (Or.inr ⟨rfl, j, v, hj, rfl⟩)))
 
 end Mem
 
@@ -604,7 +604,7 @@ lanes `d < BD` of kv head `h / kv` of `K` at every integer loaded token index
 `v`. -/
 def l2Reads (BL BS BQ Q K : RegionName) (slb sls sqb sqh sqd skb skh skd kv BD b h : Nat) :
     RegionName → Nat → Prop := fun r o =>
-  (r = BQ ∧ o = b) ∨ (r = BS ∧ o = b) ∨
+  ((r = BQ ∧ o = b) ∨ (r = BS ∧ o = b)) ∨
   (r = Q ∧ ∃ d, d < BD ∧ o = b * sqb + h * sqh + d * sqd) ∨
   (r = BL ∧ ∃ m : Int, o = (((slb * b : Nat) : Int) + sls * m).toNat) ∨
   (r = K ∧ ∃ (d : Nat) (v : Int), d < BD ∧ o = (v * skb + (((h / kv) * skh + d * skd : Nat) : Int)).toNat)
@@ -732,8 +732,8 @@ theorem token_attn_llama2_traceIn (Q K : RegionName) (sc : ℝ) (BL BS BQ AO : R
           · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, hq,
               NumericDType.add]
             intro a _ _
-            exact Or.inl (Or.inr (Or.inr (Or.inl ⟨rfl, a.val, a.isLt,
-              toNat_of_eq_cast (by push_cast; ring)⟩)))
+            exact Or.inl (Or.inr (Or.inl ⟨rfl, a.val, a.isLt,
+              toNat_of_eq_cast (by push_cast; ring)⟩))
           obtain ⟨y1, -, rfl⟩ := assign_inv hu1
           refine Stmt.TraceInList.cons_intro (by simp [Stmt.TraceIn, Op.SafeIn]) fun u2 hu2 => ?_
           obtain ⟨y2, hy2, rfl⟩ := assign_inv hu2
@@ -742,7 +742,7 @@ theorem token_attn_llama2_traceIn (Q K : RegionName) (sc : ℝ) (BL BS BQ AO : R
           · simp [Stmt.TraceIn, Op.SafeIn, MemAccess.ActiveIn, memAccessActiveIn, evalOp, hb,
               NumericDType.add, NumericDType.mul]
             intro a b _
-            exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, y2.data (a, b), by push_cast; ring_nf⟩))))
+            exact Or.inl (Or.inr (Or.inr (Or.inl ⟨rfl, y2.data (a, b), by push_cast; ring_nf⟩)))
           obtain ⟨y3, -, rfl⟩ := assign_inv hu3
           refine Stmt.TraceInList.cons_intro
             (by simp [Stmt.TraceIn, Op.SafeIn.eq_def]) fun u4 hu4 => ?_
@@ -755,11 +755,11 @@ theorem token_attn_llama2_traceIn (Q K : RegionName) (sc : ℝ) (BL BS BQ AO : R
               NumericDType.add, NumericDType.mul]
             refine ⟨by simp [Op.SafeIn.eq_def], ?_⟩
             intro a j _ _
-            exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl,
+            exact Or.inl (Or.inr (Or.inr (Or.inr ⟨rfl,
               (TileShape.dropInsertedIndex [BD] 0 1 (0, j, PUnit.unit)).1,
               y3.data (TileShape.dropInsertedIndex [BN] 1 1 (a, 0, PUnit.unit)),
               (TileShape.dropInsertedIndex [BD] 0 1 (0, j, PUnit.unit)).1.isLt,
-              by congr 1; push_cast; exact Int.add_assoc _ _ _⟩))))
+              by congr 1; push_cast; exact Int.add_assoc _ _ _⟩)))
           obtain ⟨y5, -, rfl⟩ := assign_inv hu5
           refine Stmt.TraceInList.cons_intro
             (by simp [Stmt.TraceIn, Op.SafeIn.eq_def]) fun u6 hu6 => ?_
@@ -835,18 +835,18 @@ theorem witness_reads :
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [rvReads]
   · simp [rvReads, tokLoopReads]
-  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩))))
+  · refine Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩))
   · simp [rvReads, tokLoopReads]
     intro j hj v
     omega
-  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 1, 0, by decide, rfl⟩))))
+  · refine Or.inr (Or.inr (Or.inr ⟨rfl, 1, 0, by decide, rfl⟩))
   · simp [msReads]
   · simp [msReads, tokLoopReads]
-  · exact Or.inr (Or.inr (Or.inl ⟨rfl, 0, by decide, rfl⟩))
+  · exact Or.inr (Or.inl ⟨rfl, 0, by decide, rfl⟩)
   · simp [l2Reads]
     intro d hd
     omega
-  · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩)))
+  · exact Or.inr (Or.inr (Or.inr ⟨rfl, 0, 0, by decide, rfl⟩))
   · simp [l2Reads]
     intro d hd v
     omega
