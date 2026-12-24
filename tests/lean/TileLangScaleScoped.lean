@@ -124,6 +124,12 @@ private def cond : Value := .binary .lt (.ident `tx) (.integer 2)
 #guard result [decl, loop [store, use]] == "accepted"
 #guard result [decl, .update (.variable `x) .add (.integer 1)] ==
   s!"{Scale.scalarReadBeforeStore}: x"
+-- `T.ld(src, y)` stores `y` but reads `src`: an unstored `x` in the source operand is refused.
+private def declY : Statement := .assign (.variable `y) (.call `T.alloc_var [.pos (.string "int32")])
+private def ldY (src : Value) : Statement := .invoke `T.ld [.pos src, .pos (.ident `y)]
+#guard result [decl, declY, ldY (.index `buf [.atIndex (.ident `x)])] ==
+  s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [declY, ldY (.ident `buf), .assign (.index `out z) (.ident `y)] == "accepted"
 -- Declared again: a new, unstored cell under the same name and the same record.
 #guard result [decl, store, decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
 #guard (lowered [decl, store, decl, store, use]).toOption.map (·.allocs) == some [scalar `x]
