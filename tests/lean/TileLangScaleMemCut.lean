@@ -17,8 +17,10 @@ TileScale `9ba8a605` (the DeepEP pin). The defaults of both calls (`scope="gpu"`
   dst_pe=tx)`. `MemCut.hoistStores` moves the memory-reading value into the segment, so the
   cut is the store of the bound value. On rank 1 with 4 ranks, thread 3 stores to
   `per_rank_buffer[1, 3]` on rank 3.
+- **Order.** With `z = 1` after line 220, the load assignment is the head of the rest.
 - **Refusals.** The float load of K25 `DD:395` (DL-111); `DD:66` without the hoist; a peer
-  operand outside the world size; a peer operand without the declared world size.
+  operand outside the world size; a peer operand without the declared world size; a load by
+  a CTA agent; a global load destination; an explicit `None` PE operand.
 - **Mutation.** Dropping `dst_pe` keeps the store on rank 1, which the `DD:66` test rules out. -/
 
 namespace VeriTile.Tests.TileLangScaleMemCut
@@ -77,6 +79,17 @@ theorem ld220_cut :
 example : (match pld.cutAfter ctx layout input with
       | .ok (.emitGroup _ [] k) => (k []).toOption.isNone
       | _ => Bool.false) = Bool.true := by
+  rfl'
+
+/-- A statement after the load: `z = 1`. -/
+def z1 : Statement := .assign (.variable `z) (.integer 1)
+
+/-- The load assignment runs at the head of the rest, before `z = 1`. -/
+theorem ld220_order :
+    (match (Cursor.start input [ld220, z1]).cutAfter ctx layout input with
+      | .ok (.emitGroup _ [] k) => (k [some (.of .int 7)]).toOption.map (·.todo)
+      | _ => none) =
+    some [.assign (.index `barrier_acq [.atIndex (.integer 0)]) (.integer 7), z1] := by
   rfl'
 
 /-! ## K23 `DD:66` -/
@@ -140,6 +153,29 @@ example : (Cursor.start {after66 with names := [(`tx, .integer 3), (MemCut.value
       st66 thread layout = .error "peer access needs the world size" := by
   rfl'
 
+/-- A load by a CTA agent is refused: the result needs a thread. -/
+example : (Cursor.start input []).resolveCut ld220 (.cta cta) layout = .error "ld result needs a thread" := by
+  rfl'
+
+/-- A global load destination is refused. -/
+example : (Cursor.start input []).resolveCut (.invoke `T.ld
+      [.pos (.index `barrier_signal [.atIndex (.ident `tx)]),
+       .pos (.index `num_tokens_per_rank [.atIndex (.integer 0)])]) thread layout =
+    .error "expected a thread-private ld destination" := by
+  rfl'
+
+/-- An explicit `None` PE operand is refused, at either arm. -/
+example :
+    (match (Cursor.start after66 []).resolveCut (.invoke `T.st
+        [.pos (.index `per_rank_buffer [.atIndex (.ident `rank), .atIndex (.ident `tx)]),
+         .pos (.ident MemCut.valueName), .keyword `dst_pe (.ident `None)]) thread layout,
+      (Cursor.start input []).resolveCut (.invoke `T.ld
+        [.pos (.index `barrier_signal [.atIndex (.ident `tx)]),
+         .pos (.index `barrier_acq [.atIndex (.integer 0)]), .keyword `src_pe (.ident `None)]) thread layout with
+      | .error _, .error _ => Bool.true
+      | _, _ => Bool.false) = Bool.true := by
+  rfl'
+
 /-- **Mutation.** Without `dst_pe`, the same store stays on rank 1, so it is not the `DD:66` event. -/
 example :
     (match (Cursor.start after66 []).resolveCut (.invoke `T.st
@@ -165,5 +201,6 @@ example :
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_ld
 #axiomsClean VeriTile.Tests.TileLangScaleMemCut.ld220_cut
 #axiomsClean VeriTile.Tests.TileLangScaleMemCut.dd66_cut
+#axiomsClean VeriTile.Tests.TileLangScaleMemCut.ld220_order
 
 end VeriTile.Tests.TileLangScaleMemCut
