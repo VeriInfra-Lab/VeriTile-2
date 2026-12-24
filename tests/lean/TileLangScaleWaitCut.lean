@@ -232,6 +232,108 @@ example : (match cut input (.invoke `T.wait_ne [.pos headWord, .pos (.integer 0)
       | _ => Bool.false) = Bool.true := by
   rfl'
 
+/-! ## #2804 F2b: thresholds that read the thread's `alloc_var` cell
+
+`WaitCut.hoistThresholds` binds a memory-reading threshold to `WaitCut.thresholdName` in the
+segment just before the wait, so the cut reads the lexical binding. On the launch's actual
+input (after the thread-body rewrite) the `DD:334`, `DD:603` and `DC:175` thresholds read the
+private cell `x[0]`; after the hoist they are admitted. The `DD:603` site of K26 has the text
+of `DD:334`, so `hoisted334` covers it. -/
+
+def hoisted334 : List Statement := WaitCut.hoistThresholds [dd334 (cell `cached_channel_tail_idx)]
+
+def threshold334 : Value :=
+  .binary .sub (.binary .add (.ident `num_max_send_tokens) (cell `cached_channel_tail_idx))
+    (.ident `num_recv_buffer_tokens)
+
+/-- The `DD:334` wait whose whole threshold is the bound name. -/
+def dd334Bound : Statement :=
+  .invoke `T.wait_ge [.pos headWord, .pos (.ident WaitCut.thresholdName), .pos (.ident `responsible_rank)]
+
+/-- The hoist: the threshold is bound first, then the same wait reads the binding. -/
+theorem hoisted334_eq :
+    hoisted334 = [.assign (.variable WaitCut.thresholdName) threshold334, dd334Bound] := by
+  simp only [hoisted334, dd334]
+  rw [WaitCut.hoistThresholds_wait _ (by rfl) (by rfl) (by rfl)]
+  rfl
+
+/-- The binding (which reads `cached_channel_tail_idx[0]`) is the segment, the wait is the cut. -/
+theorem hoisted334_split :
+    (Cursor.start rewritten hoisted334 signals).code = [.assign (.variable WaitCut.thresholdName) threshold334] ∧
+      (Cursor.start rewritten hoisted334 signals).rest = [dd334Bound] := by
+  rw [hoisted334_eq]
+  exact ⟨by rfl', by rfl'⟩
+
+/-- The frame after the segment, with `cached_channel_tail_idx[0] = 10`: `6 + 10 - 8 = 8`. -/
+def after334 : Expr.Frame := {rewritten with names := (WaitCut.thresholdName, .integer 8) :: rewritten.names}
+
+/-- **K25 `DD:334` (and K26 `DD:603`) on the rewritten input.** One system-scope acquire `ge 8`
+wait on the head word of rank 2, as for the pre-rewrite form. -/
+theorem dd334_hoisted_cut :
+    (match (Cursor.start rewritten hoisted334 signals).cutAfter ctx layout after334 with
+      | .ok (.emitGroup ⟨a, e, _⟩ [] k) => some (a, e, (k []).toOption.map (·.todo))
+      | _ => none) =
+    some (thread, .wait (.word ⟨.global 2, ⟨"channel_head_idx"⟩, 5⟩) .ge 8 (.atomic .sys .acquire), some []) := by
+  rfl'
+
+def dc175Rewritten : Statement :=
+  .invoke `T.wait_ge [.pos headWord,
+    .pos (.binary .sub (.binary .add (cell `current_channel_tail_idx) (.ident `num_round_tokens))
+      (.ident `num_recv_buffer_tokens)),
+    .keyword `peer (.ident `send_rank_id)]
+
+/-- **K28 `DC:175` on the rewritten input.** With `current_channel_tail_idx[0] = 10`, the
+same `ge 8` wait; the keyword peer operand is kept by the hoist. -/
+theorem dc175_hoisted_cut :
+    (match WaitCut.hoistThresholds [dc175Rewritten] with
+      | [b, w] => (match (Cursor.start rewritten [b, w] signals).cutAfter ctx layout after334 with
+          | .ok (.emitGroup ⟨a, e, _⟩ [] _) => some (b, a, e)
+          | _ => none)
+      | _ => none) =
+    some (.assign (.variable WaitCut.thresholdName)
+        (.binary .sub (.binary .add (cell `current_channel_tail_idx) (.ident `num_round_tokens))
+          (.ident `num_recv_buffer_tokens)),
+      thread, .wait (.word ⟨.global 2, ⟨"channel_head_idx"⟩, 5⟩) .ge 8 (.atomic .sys .acquire)) := by
+  rfl'
+
+/-- A keyword `expected` threshold is hoisted too. -/
+example : WaitCut.hoistThresholds [.invoke `T.wait_ne [.pos headWord, .keyword `expected (cell `cached_channel_tail_idx)]] =
+    [.assign (.variable WaitCut.thresholdName) (cell `cached_channel_tail_idx),
+     .invoke `T.wait_ne [.pos headWord, .keyword `expected (.ident WaitCut.thresholdName)]] := by rfl
+
+/-- A lexical threshold is left alone. -/
+example : WaitCut.hoistThresholds [dd334 (.ident `cached_channel_tail_idx)] =
+    [dd334 (.ident `cached_channel_tail_idx)] := by rfl
+
+/-! ### F2b refusals -/
+
+/-- The hoisted threshold is still checked: a bound value outside int32 is refused. -/
+example : (match (Cursor.start rewritten hoisted334 signals).cutAfter ctx layout
+      {rewritten with names := (WaitCut.thresholdName, .integer (2^31)) :: rewritten.names} with
+      | .error "wait threshold outside int32" => Bool.true
+      | _ => Bool.false) = Bool.true := by
+  rfl'
+
+/-- A hoisted negative threshold of `wait_eq` is refused, as for a lexical one (DL-112). -/
+example : (match (Cursor.start rewritten (WaitCut.hoistThresholds [.invoke `T.wait_eq
+        [.pos headWord, .pos (cell `cached_channel_tail_idx)]]) signals).cutAfter ctx layout
+      {rewritten with names := (WaitCut.thresholdName, .integer (-3)) :: rewritten.names} with
+      | .error "negative wait threshold never holds" => Bool.true
+      | _ => Bool.false) = Bool.true := by
+  rfl'
+
+/-- A wait nested in a branch is not hoisted (top level only), so the cursor still refuses it. -/
+example : WaitCut.hoistThresholds [.branch (.ident `c) [dd334 (cell `cached_channel_tail_idx)] []] =
+    [.branch (.ident `c) [dd334 (cell `cached_channel_tail_idx)] []] := by rfl
+
+/-- **Mutation guard.** If the binding were placed after the wait, the cut would see an
+unbound threshold name: it is refused, so `hoisted334_eq` fixes the order. -/
+example : (match (Cursor.start rewritten [dd334Bound,
+        .assign (.variable WaitCut.thresholdName) threshold334] signals).cutAfter ctx layout rewritten with
+      | .error _ => Bool.true
+      | _ => Bool.false) = Bool.true := by
+  rfl'
+
 /-! ## Mutation -/
 
 /-- **Mutation.** Without the peer operand, the `DD:334` wait stays on rank 1, which is not the
@@ -261,5 +363,14 @@ example :
 #axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dd431_cut
 #axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dd431_pin
 #axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dc175_cut
+
+#axiomsClean VeriTile.TileLang.Scale.WaitCut.hoistThresholds_wait
+#axiomsClean VeriTile.TileLang.Scale.WaitCut.hoistThresholds_keep
+#axiomsClean VeriTile.TileLang.Scale.WaitCut.expectedOf_setExpected_pos
+#axiomsClean VeriTile.TileLang.Scale.WaitCut.thresholdName_lexical
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.hoisted334_eq
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.hoisted334_split
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dd334_hoisted_cut
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dc175_hoisted_cut
 
 end VeriTile.Tests.TileLangScaleWaitCut
