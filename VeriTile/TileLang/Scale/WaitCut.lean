@@ -72,7 +72,7 @@ def threshold (rel : Comm.Relation) (e : Int) : Except String (Comm.Relation × 
     | _ => .error "negative wait threshold never holds"
 
 /-- **Threshold.** The counting-view wait holds exactly when the source comparison does,
-for every word value. -/
+for every non-negative (counting-view) word value. -/
 theorem threshold_holds {rel r : Comm.Relation} {e : Int} {n : Nat}
     (h : threshold rel e = .ok (r, n)) (v : Nat) : r.cmp.holds v n ↔ Holds rel v e := by
   unfold threshold at h

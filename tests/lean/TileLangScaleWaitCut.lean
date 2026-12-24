@@ -19,9 +19,14 @@ At `9ba8a605` the waits take `(value, expected, peer=-1)` and spin on `ld_volati
 - **Positive, K28 `DC:175–179`.** `T.wait_ge(channel_head_idx[responsible_channel, rank],
   current_channel_tail_idx + num_round_tokens - num_recv_buffer_tokens, peer=send_rank_id)`.
 - **`71e71457`.** `scope="gpu"` gives a GPU-scope acquire; `semantics="volatile"` a plain poll.
-- **Refusals.** A scope keyword at `9ba8a605`; `wait_eq` with a negative threshold (DL-112);
-  a buffer that is not a declared signal; a threshold that reads memory; a word without the
-  `int32` layout; a non-literal peer operand equal to `-1`; an explicit `None` peer operand.
+- **Pre-rewrite only.** The `DD:334` and `DC:175` tests bind the `T.alloc_var` locals
+  `cached_channel_tail_idx` and `current_channel_tail_idx` as names. The thread-body rewrite
+  turns each use into the cell read `x[0]`, and on that form the cut refuses the wait
+  (`dd334_rewritten`, `dc175_rewritten`, DL-112); F2b admits it.
+- **Refusals.** A scope or semantics keyword at `9ba8a605`; `wait_eq` with a negative
+  threshold (DL-112); a threshold outside int32; a buffer that is not a declared signal; a
+  threshold that reads memory; a uint32 or int64 word; a word without the `int32` layout; a
+  non-literal peer operand equal to `-1`; an explicit `None` peer operand.
 - **Mutation.** Dropping the peer operand of `DD:334` keeps the wait on rank 1. -/
 
 namespace VeriTile.Tests.TileLangScaleWaitCut
@@ -83,7 +88,7 @@ def dd334 (tail : Value) : Statement :=
     .pos (.binary .sub (.binary .add (.ident `num_max_send_tokens) tail) (.ident `num_recv_buffer_tokens)),
     .pos (.ident `responsible_rank)]
 
-/-- **K25 `DD:334`, A6.** Thread 3 waits, by a system-scope acquire, until the head word
+/-- **K25 `DD:334`, A6, pre-rewrite form** (the local bound as a name). Thread 3 waits, by a system-scope acquire, until the head word
 `channel_head_idx[1, 1]` of rank 2 is at least `6 + 10 - 8 = 8`, and continues with the rest. -/
 theorem dd334_cut :
     cut input (dd334 (.ident `cached_channel_tail_idx)) = .ok (thread,
@@ -123,10 +128,37 @@ def dc175 : Statement :=
       (.ident `num_recv_buffer_tokens)),
     .keyword `peer (.ident `send_rank_id)]
 
-/-- **K28 `DC:175–179`, A6.** The same head wait, with the peer as a keyword. -/
+/-- **K28 `DC:175–179`, A6, pre-rewrite form.** The same head wait, with the peer as a keyword. -/
 theorem dc175_cut :
     cut input dc175 = .ok (thread,
       .wait (.word ⟨.global 2, ⟨"channel_head_idx"⟩, 5⟩) .ge 8 (.atomic .sys .acquire), some []) := by
+  rfl'
+
+/-! ## The rewritten form -/
+
+private def localCell (name : String) : Expr.Scalar :=
+  .region ⟨⟨.local cta 3, ⟨name⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
+
+/-- The launch's input after the thread-body rewrite: both `T.alloc_var` locals are
+one-cell thread-private buffers. -/
+def rewritten : Expr.Frame :=
+  {input with names := (`cached_channel_tail_idx, localCell "cached_channel_tail_idx") ::
+    (`current_channel_tail_idx, localCell "current_channel_tail_idx") :: input.names}
+
+def cell (n : Name) : Value := .index n [.atIndex (.integer 0)]
+
+/-- **`DD:334` after the rewrite.** The threshold reads `cached_channel_tail_idx[0]`, so the
+wait is refused (DL-112, F2b). -/
+theorem dd334_rewritten :
+    cut rewritten (dd334 (cell `cached_channel_tail_idx)) = .error "wait threshold reads memory" := by
+  rfl'
+
+/-- **`DC:175` after the rewrite.** The same refusal for `current_channel_tail_idx[0]`. -/
+theorem dc175_rewritten :
+    cut rewritten (.invoke `T.wait_ge [.pos headWord,
+      .pos (.binary .sub (.binary .add (cell `current_channel_tail_idx) (.ident `num_round_tokens))
+        (.ident `num_recv_buffer_tokens)),
+      .keyword `peer (.ident `send_rank_id)]) = .error "wait threshold reads memory" := by
   rfl'
 
 /-! ## `71e71457` -/
@@ -167,6 +199,24 @@ example : cut input (.invoke `T.wait_ne [.pos (.index `peer_flag [.atIndex (.int
     .error "expected an int32 signal word" := by
   rfl'
 
+/-- An int64 word is refused. -/
+example : cut {input with names := (`peer_flag,
+      .region ⟨⟨.global 1, ⟨"peer_flag"⟩, 0⟩, Expr.denseAxes [4], .int, Bool.true⟩) :: input.names}
+      (.invoke `T.wait_ne [.pos (.index `peer_flag [.atIndex (.integer 0)]), .pos (.integer 0)]) =
+    .error "expected an int32 signal word" := by
+  rfl'
+
+/-- A threshold outside int32 is refused, already when the lexical value is evaluated;
+`WaitCut.threshold` refuses it again. -/
+example : cut input (.invoke `T.wait_ge [.pos headWord, .pos (.integer (2^31))]) =
+    .error "literal outside signed int32" := by
+  rfl'
+
+/-- A `semantics` keyword is refused at `9ba8a605` as well. -/
+example : cut input (.invoke `T.wait_ge [.pos headWord, .pos (.integer 0),
+      .keyword `semantics (.string "acquire")]) = .error "9ba8a605 waits take no scope or semantics" := by
+  rfl'
+
 /-- The word needs the `int32` signal layout. -/
 example : cut input dd431 (fun _ => none) = .error "signal layout mismatch" := by
   rfl'
@@ -198,6 +248,8 @@ example :
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_spec
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_keeps
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_readFree
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dd334_rewritten
+#axiomsClean VeriTile.Tests.TileLangScaleWaitCut.dc175_rewritten
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_wait_eq
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_wait_ne
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_wait_ge
