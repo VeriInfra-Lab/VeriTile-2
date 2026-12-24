@@ -17,7 +17,7 @@ A peer address keeps the region and offset and moves to `.global pe`. Whether
 the region is on the symmetric heap is not checked here: an event on a
 non-symmetric peer cell is not `AccessibleAt`, so it cannot fire (`FireGroup`).
 `peer_eq_resolvePeAddr` (in `MemCutMeta`) states agreement with
-`ScaleArgs.resolvePeAddr` on symmetric regions.
+`Scale.resolvePeAddr` on symmetric regions.
 
 The arms admit int32 cells only (DL-111). A stored value must not read memory,
 because cut resolution sees no memory. `hoistStores` binds such a value to a
