@@ -9,34 +9,41 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 
 /-! # TileScale Cursor Pilot for `one_shot` AllReduce (`#2595`, sub-step 2.7)
 
-Generates an S4 distributed launch (`oneShotPilotLaunch`) directly from the verbatim
-`oneShotProgram` quotation (`bench/nanogpt/allreduce/tilescale/Kernels.lean`) via:
+Builds a fail-closed S4 distributed launch (`buildOneShotPilotLaunch`) for the single 3-statement
+`one_shot` kernel shape from the verbatim `oneShotProgram` quotation
+(`bench/nanogpt/allreduce/tilescale/Kernels.lean`) via:
 
 1. `Program.bind` (symbolic specialization of `N`, `block_N`, `threads`, default `dtype=T.bfloat16`);
 2. `ScaleArgs.ofSpecializedKernel` (+ canonical storage map `plainName`, matching `Exec.prepare`
    so kernel proofs do not block on `Lean.Name.needsNoEscapeAsciiRest`);
 3. `VeriTile.TileLang.Scale.Cursor` (`Cursor.start`, `Cursor.after`, `Cursor.next`, `Cursor.segment`)
    and all four `#2736` `CursorMeta` metatheorems (`next_frame`, `next_workRuns`, `next_validWork`,
-   `next_readFree` on the pre-copy prefix) instantiated directly on `oneShotProgram`'s CTA body;
+   `next_readFree` on the pre-copy prefix) instantiated directly on `oneShotProgram`'s CTA body,
+   refusing any local prefix statement that is not an allocation-only assignment (`isAllocOnlyStmt`);
 4. `evalRegionOperand` + `ScaleArgs.multimemArgs` + `Scale.Mem.lowerMultimem (.ldReduce op)` +
-   signed A5.2 `Ops.copyAdmits` directly on the extracted AST statements;
+   signed A5.2 `Ops.copyAdmits` directly on the extracted AST statements, failing closed at the
+   whole-launch level (`Except String (Launch PilotPC)`) if any active CTA fails to lower;
 5. Exact lockstep bisimulation (`pilotLaunch_bisim_oneShotLaunch`) with `oneShotLaunch G w`,
    lifting `SoundLaunch`, `NoFault`, `CanCompleteFromEveryPrefix`, `DRF`, `Safe`, `Completes`,
    and `ImplementsAll` for every symbolic geometry satisfying `OneShotPilotValid G threads`.
 
 ## Honest boundaries proved in Lean (see `REPORT.md` and `DL-98` in `documents/LimitsRegister.md`)
-- **Step-2.5 `Cursor.resolveCut` / `Cursor.program` refusal (`oneShot_cursorProgram_refused`):**
+- **Step-2.5 `Cursor.resolveCut` / `Cursor.program` refusal (`oneShot_cursorProgram_refused`),
+  single-shape matcher, and hand-written `pilotStep`:**
   `Cursor.resolveCut` currently handles `T.atom_add` and signal guards only, so `Cursor.resolveCut`
   and `Cursor.cutAfter` return `.error "unsupported communication site"` on `T.multimem_ld_reduce`
-  and `Cursor.program` fails closed (`.run τ = none`). `Cursor.Action` has only `.copy` and `.issue`, so it cannot
-  accumulate `W` loaded replica values. `oneShotPilotLaunch` therefore uses step-2.4/2.6
-  `Cursor.next` for the local allocation prefix (`p0.segment ctx = idleSegment (ctaAgent r bx)`)
-  and lowers the cut `T.multimem_ld_reduce` + `T.copy` tail via `evalRegionOperand`,
-  `ScaleArgs.multimemArgs`, `Scale.Mem.lowerMultimem`, and `Ops.copyAdmits`.
+  and `Cursor.program` fails closed (`.run τ = none`). `Cursor.Action` has only `.copy` and `.issue`,
+  so it cannot accumulate `W` loaded replica values. `buildOneShotPilotLaunch` / `lowerOneShotCta`
+  therefore matches only this single 3-statement kernel shape (allocation-only prefix stepped by
+  `Cursor.next`, `T.multimem_ld_reduce` cut, local `T.copy` tail), extracting the W1 load addresses
+  and destination addresses via `evalRegionOperand`, `ScaleArgs.multimemArgs`,
+  `Scale.Mem.lowerMultimem`, and `Ops.copyAdmits`; the per-element sum accumulation
+  (`acc + cellReal v`) and plain store live in the pilot's hand-written step function `pilotStep`
+  (consistent with `lowerMultimem_ldReduce_nonAdd_none`, which refuses every non-`ADD` op).
 - **`#65` W1 / fragment / dtype boundary:** `T.multimem_ld_reduce` lowers to W1 plain per-replica
   loads only (`lowerMultimemCollective (.ldReduce .add) = none`). Verbatim `oneShotProgram`
   writes into BF16 `.fragment` `acc` and executes a single CTA-local `T.copy` (`Ops.copyContract`,
-  BF16 rounding), whereas `oneShotLaunch` (and `oneShotPilotLaunch`) interleaves per-element
+  BF16 rounding), whereas `oneShotLaunch` (and `pilotLaunchOfGrid`) interleaves per-element
   `W` W1 plain loads accumulated in exact `ℝ` (`cellReal`) with per-element plain S4 stores
   (`MemCell.real`) into `result` and `idleSegment` segments.
 - **No nested communication sites in `oneShotProgram`:** `oneShotProgram` is a flat 3-statement
@@ -697,16 +704,26 @@ def lowerOneShotTail (args : ScaleArgs) (f1 : Expr.Frame)
     let loadAddrs ← extractLoadAddrs lanes
     return ⟨loadAddrs, dstReg.addrAt [j]⟩
 
+/-- Check that a local prefix statement is an allocation-only assignment (`T.alloc_fragment` or
+`T.alloc_shared` bound to a plain variable), which has zero memory reads/writes in `Exec`.
+Any memory-writing or non-allocation statement before the communication site is refused. -/
+def isAllocOnlyStmt : Statement → Bool
+  | .assign (.variable _) (.call callee _) =>
+    callee == `T.alloc_fragment || callee == `T.alloc_shared
+  | _ => Bool.false
+
 /-- Lower one CTA `(r, bx)` of a `one_shot`-style TileScale `Program` directly from its AST:
 1. Specializes `p` via `Program.bind` (`boundOneShot`);
 2. Extracts validated `ScaleArgs` via `ScaleArgs.ofSpecializedKernel` (`pilotScaleArgs`);
-3. Runs step-2.4/2.6 `Scale.Cursor.next` over the local allocation prefix (`acc = T.alloc_fragment`),
-   which rejects any nested communication site (`Cursor.localPrefix`);
-4. Matches the cut site `T.multimem_ld_reduce` (requiring an explicit `reduce_op` that lowers via
+3. Runs step-2.4/2.6 `Scale.Cursor.next` over the local prefix, which rejects any nested
+   communication site (`Cursor.localPrefix`);
+4. Refuses any local prefix statement that is not an allocation-only assignment
+   (`isAllocOnlyStmt`), preventing memory-writing prefixes from being dropped by `idleSegment`;
+5. Matches the cut site `T.multimem_ld_reduce` (requiring an explicit `reduce_op` that lowers via
    `Scale.Mem.lowerMultimem`) and the local `T.copy` tail (`!Cursor.site [] copyStmt`);
-5. Resolves `srcReg`, `accReg`, and `dstReg` via `evalRegionOperand` in the post-prefix frame `f1`,
+6. Resolves `srcReg`, `accReg`, and `dstReg` via `evalRegionOperand` in the post-prefix frame `f1`,
    checks shapes, fragment allocation space, and A5.2 `Ops.copyAdmits`;
-6. Lowers every element `j < len` through `args.multimemArgs` + `Scale.Mem.lowerMultimem (.ldReduce op)`
+7. Lowers every element `j < len` through `args.multimemArgs` + `Scale.Mem.lowerMultimem (.ldReduce op)`
    into `ElemPlan`. -/
 noncomputable def lowerOneShotCta (p : Program) (G : Geom) (threads r bx : Nat) :
     Except String (List ElemPlan) := do
@@ -718,6 +735,8 @@ noncomputable def lowerOneShotCta (p : Program) (G : Geom) (threads r bx : Nat) 
   let c0 := Scale.Cursor.start f0 body []
   let some (cutStmt, c1) ← c0.next (pilotCtaContext args) σ0
     | throw "expected a communication site in one_shot body"
+  unless c0.code.all isAllocOnlyStmt do
+    throw "non-allocation statement in local prefix before communication site"
   let .invoke `T.multimem_ld_reduce cutArgs := cutStmt
     | throw "expected T.multimem_ld_reduce at cut site"
   let [.pos srcExpr, .pos accExpr, opArg] := cutArgs
@@ -736,25 +755,31 @@ noncomputable def lowerOneShotCta (p : Program) (G : Geom) (threads r bx : Nat) 
     throw "T.copy source does not match T.multimem_ld_reduce accumulator"
   lowerOneShotTail args (c1.frame σ0) srcExpr (.ident accName) copyDst reduceOp
 
-/-- Start function for `oneShotPilotLaunch`: invokes `lowerOneShotCta` on `p` for every
-active CTA `(r, bx)` with `r < G.W` and `bx < G.numCtas`. -/
-noncomputable def oneShotPilotStart (p : Program) (G : Geom) (threads : Nat) :
-    Agent → Option PilotPC
+/-- Lower every active CTA `(r, bx)` (`r < G.W`, `bx < G.numCtas`) of `p`. Fails closed at the
+whole-launch level (`.error`) if ANY active CTA fails `lowerOneShotCta`. -/
+noncomputable def lowerOneShotGrid (p : Program) (G : Geom) (threads : Nat) :
+    Except String (List (List (List ElemPlan))) :=
+  (List.range G.W).mapM fun r =>
+    (List.range G.numCtas).mapM fun bx =>
+      lowerOneShotCta p G threads r bx
+
+/-- Start function constructed from a validated full-grid lowering table `grid[r][bx]`. -/
+def pilotStartOfGrid (G : Geom) (grid : List (List (List ElemPlan))) : Agent → Option PilotPC
   | .cta ⟨r, [bx]⟩ =>
     if r < G.W ∧ bx < G.numCtas then
-      match lowerOneShotCta p G threads r bx with
-      | .ok elems => some (.ldReduce elems 0 0 0)
-      | .error _ => none
+      match grid[r]? >>= fun row => row[bx]? with
+      | some elems => some (.ldReduce elems 0 0 0)
+      | none => none
     else none
   | _ => none
 
-/-- S4 distributed launch generated directly from a `one_shot`-style TileScale `Program` via
-`Program.bind` → `ScaleArgs.ofSpecializedKernel` → `Scale.Cursor.next` → `evalRegionOperand` →
-`ScaleArgs.multimemArgs` → `Scale.Mem.lowerMultimem` → `Ops.copyAdmits`. -/
-noncomputable def oneShotPilotLaunch (p : Program) (G : Geom) (threads : Nat) (w : CellWrites) :
-    Launch PilotPC where
+/-- S4 distributed launch built from a validated full-grid lowering table `grid`.
+The per-element exact-`ℝ` sum accumulation and plain store live in the pilot's hand-written
+step function `pilotStep`; `Scale.Mem.lowerMultimem` supplies the W1 load addresses. -/
+noncomputable def pilotLaunchOfGrid (G : Geom) (grid : List (List (List ElemPlan)))
+    (w : CellWrites) : Launch PilotPC where
   program a := ⟨fun _ => idleSegment a, fun pc _ => pilotStep a pc⟩
-  start := oneShotPilotStart p G threads
+  start := pilotStartOfGrid G grid
   symm := isSymm
   reach := .global
   gridRank _ := 1
@@ -762,11 +787,27 @@ noncomputable def oneShotPilotLaunch (p : Program) (G : Geom) (threads : Nat) (w
   roster _ := none
   cells := w
 
+/-- Whole-launch fail-closed generator for the `one_shot` Cursor pilot: lowers every active CTA
+`(r, bx)` (`r < G.W`, `bx < G.numCtas`) via `lowerOneShotCta` and returns `.error` if ANY active
+CTA fails to lower (never silently omitting a refused CTA). Matches only the single 3-statement
+`one_shot` kernel shape (allocation-only prefix / `T.multimem_ld_reduce` cut / local `T.copy` tail),
+with per-element sum accumulation and plain stores supplied by `pilotStep`. -/
+noncomputable def buildOneShotPilotLaunch (p : Program) (G : Geom) (threads : Nat)
+    (w : CellWrites) : Except String (Launch PilotPC) := do
+  let grid ← lowerOneShotGrid p G threads
+  return pilotLaunchOfGrid G grid w
+
 /-- Exact expected `List ElemPlan` for CTA `(r, bx)` of `oneShotProgram`. -/
 def canonicalElems (G : Geom) (r bx : Nat) : List ElemPlan :=
   (List.range G.blockN).map fun j =>
     ⟨(List.range G.W).map fun q => mcastAddr q (oneShotOffset G bx j),
      resultAddr r (oneShotOffset G bx j)⟩
+
+/-- Exact expected full-grid lowering table for `oneShotProgram`. -/
+def canonicalGrid (G : Geom) : List (List (List ElemPlan)) :=
+  (List.range G.W).map fun r =>
+    (List.range G.numCtas).map fun bx =>
+      canonicalElems G r bx
 
 /-! ### Symbolic proof that `lowerOneShotCta oneShotProgram` produces `canonicalElems` -/
 
@@ -1076,6 +1117,71 @@ theorem lowerOneShotCta_oneShotProgram {G : Geom} {threads r bx : Nat}
     rw [List.mapM_cons, hElem j, ih]
     rfl
 
+private theorem mapM_ok_of_forall {α β : Type} {f : α → Except String β} {g : α → β}
+    {xs : List α} (h : ∀ x ∈ xs, f x = .ok (g x)) : xs.mapM f = .ok (xs.map g) := by
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+    rw [List.mapM_cons, h a (List.mem_cons_self ..), ih (fun x hx => h x (List.mem_cons_of_mem _ hx))]
+    rfl
+
+private theorem mapM_error_of_mem_error {α β : Type} {f : α → Except String β} {xs : List α}
+    {x : α} (hx : x ∈ xs) (herr : (f x).toOption = none) : (xs.mapM f).toOption = none := by
+  induction xs with
+  | nil => cases hx
+  | cons a as ih =>
+    simp only [List.mem_cons] at hx
+    rw [List.mapM_cons]
+    cases hfa : f a with
+    | error e => rfl
+    | ok v =>
+      rcases hx with rfl | hmem
+      · rw [hfa] at herr; cases herr
+      · have hrest := ih hmem
+        cases hrest' : as.mapM f with
+        | error e => rfl
+        | ok vs => rw [hrest'] at hrest; cases hrest
+
+/-- Full-grid lowering theorem: for EVERY `OneShotPilotValid G threads`, `lowerOneShotGrid`
+lowers every active CTA `(r, bx)` of verbatim `oneShotProgram` to `canonicalGrid G`. -/
+theorem lowerOneShotGrid_oneShotProgram {G : Geom} {threads : Nat}
+    (hV : OneShotPilotValid G threads) :
+    lowerOneShotGrid oneShotProgram G threads = .ok (canonicalGrid G) := by
+  unfold lowerOneShotGrid canonicalGrid
+  apply mapM_ok_of_forall
+  intro r hr
+  have hr' : r < G.W := List.mem_range.1 hr
+  apply mapM_ok_of_forall
+  intro bx hbx
+  exact lowerOneShotCta_oneShotProgram hV hr' (List.mem_range.1 hbx)
+
+/-- Whole-launch generation theorem: for EVERY `OneShotPilotValid G threads` and `w : CellWrites`,
+`buildOneShotPilotLaunch oneShotProgram G threads w` succeeds and yields
+`pilotLaunchOfGrid G (canonicalGrid G) w`. -/
+theorem buildOneShotPilotLaunch_oneShotProgram {G : Geom} {threads : Nat}
+    (hV : OneShotPilotValid G threads) (w : CellWrites) :
+    buildOneShotPilotLaunch oneShotProgram G threads w =
+      .ok (pilotLaunchOfGrid G (canonicalGrid G) w) := by
+  unfold buildOneShotPilotLaunch
+  rw [lowerOneShotGrid_oneShotProgram hV]
+  rfl
+
+/-- Whole-launch fail-closed theorem: if ANY active CTA `(r, bx)` (`r < G.W`, `bx < G.numCtas`)
+fails to lower, then `buildOneShotPilotLaunch` refuses the entire launch (`.toOption = none`). -/
+theorem buildOneShotPilotLaunch_refuses_if_cta_refused {p : Program} {G : Geom}
+    {threads r bx : Nat} (w : CellWrites) (hr : r < G.W) (hbx : bx < G.numCtas)
+    (herr : (lowerOneShotCta p G threads r bx).toOption = none) :
+    (buildOneShotPilotLaunch p G threads w).toOption = none := by
+  have hrow : (((List.range G.numCtas).mapM fun bx' =>
+      lowerOneShotCta p G threads r bx')).toOption = none :=
+    mapM_error_of_mem_error (List.mem_range.2 hbx) herr
+  have hgrid : (lowerOneShotGrid p G threads).toOption = none :=
+    mapM_error_of_mem_error (List.mem_range.2 hr) hrow
+  unfold buildOneShotPilotLaunch
+  cases h : lowerOneShotGrid p G threads with
+  | error e => rfl
+  | ok g => rw [h] at hgrid; cases hgrid
+
 /-! ## 4. Lockstep Bisimulation & Equivalence with `oneShotLaunch` + Full S4/S7 Correctness Transfer -/
 
 /-- Map an `OneShotPC` to its exact corresponding `PilotPC` for CTA `(r, bx)`. -/
@@ -1104,10 +1210,9 @@ private theorem mapCursor_nextCursor {α β : Type} (f : α → β) (n : Next α
     (mapNext f n).cursor = n.cursor.map (mapCursor f) := by
   cases n <;> rfl
 
-/-- Exact `start` agreement between `oneShotPilotLaunch oneShotProgram` and `oneShotLaunch`. -/
-theorem pilotLaunch_start_eq {G : Geom} {threads : Nat} (hV : OneShotPilotValid G threads)
-    (w : CellWrites) (a : Agent) :
-    (oneShotPilotLaunch oneShotProgram G threads w).start a =
+/-- Exact `start` agreement between `pilotLaunchOfGrid G (canonicalGrid G) w` and `oneShotLaunch`. -/
+theorem pilotLaunch_start_eq (G : Geom) (w : CellWrites) (a : Agent) :
+    (pilotLaunchOfGrid G (canonicalGrid G) w).start a =
       ((oneShotLaunch G w).start a).map (embedPC G) := by
   cases a with
   | cta c =>
@@ -1118,10 +1223,16 @@ theorem pilotLaunch_start_eq {G : Geom} {threads : Nat} (hV : OneShotPilotValid 
       cases rest with
       | cons _ _ => rfl
       | nil =>
-        simp only [oneShotPilotLaunch, oneShotPilotStart, oneShotLaunch, oneShotStart]
+        simp only [pilotLaunchOfGrid, pilotStartOfGrid, oneShotLaunch, oneShotStart]
         by_cases h : r < G.W ∧ bx < G.numCtas
-        · rw [if_pos h, if_pos h, lowerOneShotCta_oneShotProgram hV h.1 h.2]
-          rfl
+        · rw [if_pos h, if_pos h]
+          have hr : (canonicalGrid G)[r]? =
+              some ((List.range G.numCtas).map fun bx' => canonicalElems G r bx') := by
+            simp [canonicalGrid, h.1]
+          have hbx : ((List.range G.numCtas).map fun bx' => canonicalElems G r bx')[bx]? =
+              some (canonicalElems G r bx) := by
+            simp [h.2]
+          simp [hr, hbx, embedPC]
         · rw [if_neg h, if_neg h]; rfl
   | _ => rfl
 
@@ -1161,8 +1272,8 @@ theorem pilotLaunch_step_eq (G : Geom) {r bx : Nat} (hr : r < G.W) (hbx : bx < G
     split <;> rfl
 
 /-- Exact field equality (environment, `symm`, `reach`, `gridRank`, `roster`, `cells`, segments). -/
-theorem pilotLaunch_fields_eq (G : Geom) (threads : Nat) (w : CellWrites) :
-    let pL := oneShotPilotLaunch oneShotProgram G threads w
+theorem pilotLaunch_fields_eq (G : Geom) (w : CellWrites) :
+    let pL := pilotLaunchOfGrid G (canonicalGrid G) w
     let oL := oneShotLaunch G w
     pL.symm = oL.symm ∧ pL.reach = oL.reach ∧ pL.gridRank = oL.gridRank ∧
     pL.abstractInitial = oL.abstractInitial ∧ pL.roster = oL.roster ∧ pL.cells = oL.cells ∧
@@ -1252,15 +1363,14 @@ private theorem oneShotOwned_next {G : Geom} {r bx : Nat} {a : Agent} {pc : OneS
     · simp only [hj1, ↓reduceIte]; exact ⟨rfl, rfl, hj1, G.hW⟩
     · simp only [hj1, ↓reduceIte]; trivial
 
-private theorem configEquiv_initial {G : Geom} {threads : Nat} (hV : OneShotPilotValid G threads)
-    (w : CellWrites) (init : DistState) :
-    ConfigEquiv G ((oneShotPilotLaunch oneShotProgram G threads w).initial init)
+private theorem configEquiv_initial (G : Geom) (w : CellWrites) (init : DistState) :
+    ConfigEquiv G ((pilotLaunchOfGrid G (canonicalGrid G) w).initial init)
       ((oneShotLaunch G w).initial init) where
   mem_eq := rfl
   history_eq := rfl
   pending_eq := rfl
   pc_eq a := by
-    simp only [Launch.initial, pilotLaunch_start_eq hV w a]
+    simp only [Launch.initial, pilotLaunch_start_eq G w a]
     cases (oneShotLaunch G w).start a <;> rfl
   owned a cur hpc := by
     simp only [Launch.initial, oneShotLaunch, oneShotStart] at hpc
@@ -1302,12 +1412,12 @@ private theorem fireGroup_transport {P Q : Type} {lP : Launch P} {lQ : Launch Q}
       | initiate a t sizes => exact .initiate a t sizes
     exact .cons (hsymm ▸ hacc) hfree hord hfire' ih
 
-private theorem step_sim_bwd {G : Geom} {threads : Nat}
+private theorem step_sim_bwd {G : Geom}
     (w : CellWrites) {cP : Config PilotPC} {cO uO : Config OneShotPC} {ch : Choice}
     (heq : ConfigEquiv G cP cO) (mv : step (oneShotLaunch G w) cO ch uO) :
-    ∃ uP, step (oneShotPilotLaunch oneShotProgram G threads w) cP ch uP ∧
+    ∃ uP, step (pilotLaunchOfGrid G (canonicalGrid G) w) cP ch uP ∧
       ConfigEquiv G uP uO := by
-  let pL := oneShotPilotLaunch oneShotProgram G threads w
+  let pL := pilotLaunchOfGrid G (canonicalGrid G) w
   let oL := oneShotLaunch G w
   cases mv with
   | @deliver pre post o b old hold hbound hcnt hord hdisj hacc hfree =>
@@ -1318,7 +1428,7 @@ private theorem step_sim_bwd {G : Geom} {threads : Nat}
     have hord' : ∀ prior ∈ pre ++ post, ¬ FencedBefore cP.toMachine prior o := by
       rw [hM]; exact hord
     refine ⟨_, step.deliver hold' hbound hcnt' hord' hdisj hacc hfree,
-      { mem_eq := by simp [oneShotPilotLaunch, oneShotLaunch, hM]
+      { mem_eq := by simp [pilotLaunchOfGrid, oneShotLaunch, hM]
         history_eq := by simp [heq.history_eq]
         pending_eq := rfl
         pc_eq := heq.pc_eq
@@ -1342,7 +1452,7 @@ private theorem step_sim_bwd {G : Geom} {threads : Nat}
         pc_eq := fun b => by
           by_cases hba : b = ctaAgent r bx
           · subst hba
-            simp only [Function.update_self, oneShotPilotLaunch, oneShotLaunch,
+            simp only [Function.update_self, pilotLaunchOfGrid, oneShotLaunch,
               hstepEq, mapCursor_nextCursor]
           · simp only [Function.update_of_ne hba]; exact heq.pc_eq b
         owned := fun b cur hpc => by
@@ -1383,11 +1493,11 @@ private theorem step_sim_bwd {G : Geom} {threads : Nat}
           · simp only [Function.update_of_ne hba] at hpc
             exact heq.owned b cur hpc }⟩
 
-private theorem step_sim_fwd {G : Geom} {threads : Nat}
+private theorem step_sim_fwd {G : Geom}
     (w : CellWrites) {cP uP : Config PilotPC} {cO : Config OneShotPC} {ch : Choice}
-    (heq : ConfigEquiv G cP cO) (mv : step (oneShotPilotLaunch oneShotProgram G threads w) cP ch uP) :
+    (heq : ConfigEquiv G cP cO) (mv : step (pilotLaunchOfGrid G (canonicalGrid G) w) cP ch uP) :
     ∃ uO, step (oneShotLaunch G w) cO ch uO ∧ ConfigEquiv G uP uO := by
-  let pL := oneShotPilotLaunch oneShotProgram G threads w
+  let pL := pilotLaunchOfGrid G (canonicalGrid G) w
   let oL := oneShotLaunch G w
   cases mv with
   | @deliver pre post o b old hold hbound hcnt hord hdisj hacc hfree =>
@@ -1398,7 +1508,7 @@ private theorem step_sim_fwd {G : Geom} {threads : Nat}
     have hord' : ∀ prior ∈ pre ++ post, ¬ FencedBefore cO.toMachine prior o := by
       rw [← hM]; exact hord
     refine ⟨_, step.deliver hold' hbound hcnt' hord' hdisj hacc hfree,
-      { mem_eq := by simp [oneShotPilotLaunch, oneShotLaunch, hM]
+      { mem_eq := by simp [pilotLaunchOfGrid, oneShotLaunch, hM]
         history_eq := by simp [heq.history_eq]
         pending_eq := rfl
         pc_eq := heq.pc_eq
@@ -1429,7 +1539,7 @@ private theorem step_sim_fwd {G : Geom} {threads : Nat}
             pc_eq := fun b => by
               by_cases hba : b = ctaAgent r bx
               · subst hba
-                simp only [Function.update_self, oneShotPilotLaunch, oneShotLaunch,
+                simp only [Function.update_self, pilotLaunchOfGrid, oneShotLaunch,
                   hstepEq, mapCursor_nextCursor]
               · simp only [Function.update_of_ne hba]; exact heq.pc_eq b
             owned := fun b cur hpc => by
@@ -1478,10 +1588,10 @@ private theorem step_sim_fwd {G : Geom} {threads : Nat}
               · simp only [Function.update_of_ne hba] at hpc
                 exact heq.owned b cur hpc }⟩
 
-private theorem run_sim_fwd {G : Geom} {threads : Nat}
+private theorem run_sim_fwd {G : Geom}
     (w : CellWrites) {cP fP : Config PilotPC} {cO : Config OneShotPC} {sched : Schedule}
     (heq : ConfigEquiv G cP cO)
-    (run : Run (oneShotPilotLaunch oneShotProgram G threads w) cP sched fP) :
+    (run : Run (pilotLaunchOfGrid G (canonicalGrid G) w) cP sched fP) :
     ∃ fO, Run (oneShotLaunch G w) cO sched fO ∧ ConfigEquiv G fP fO := by
   induction run generalizing cO with
   | nil => exact ⟨cO, .nil _, heq⟩
@@ -1490,11 +1600,11 @@ private theorem run_sim_fwd {G : Geom} {threads : Nat}
     obtain ⟨fO, restO, heqF⟩ := ih heq1
     exact ⟨fO, .cons mvO restO, heqF⟩
 
-private theorem run_sim_bwd {G : Geom} {threads : Nat}
+private theorem run_sim_bwd {G : Geom}
     (w : CellWrites) {cP : Config PilotPC} {cO fO : Config OneShotPC} {sched : Schedule}
     (heq : ConfigEquiv G cP cO)
     (run : Run (oneShotLaunch G w) cO sched fO) :
-    ∃ fP, Run (oneShotPilotLaunch oneShotProgram G threads w) cP sched fP ∧ ConfigEquiv G fP fO := by
+    ∃ fP, Run (pilotLaunchOfGrid G (canonicalGrid G) w) cP sched fP ∧ ConfigEquiv G fP fO := by
   induction run generalizing cP with
   | nil => exact ⟨cP, .nil _, heq⟩
   | cons mv _ ih =>
@@ -1502,11 +1612,11 @@ private theorem run_sim_bwd {G : Geom} {threads : Nat}
     obtain ⟨fP, restP, heqF⟩ := ih heq1
     exact ⟨fP, .cons mvP restP, heqF⟩
 
-private theorem blockedGroup_iff {G : Geom} {threads : Nat} (w : CellWrites)
+private theorem blockedGroup_iff {G : Geom} (w : CellWrites)
     (a : Agent) (s : Machine) (es : List Emission) :
-    BlockedGroup (oneShotPilotLaunch oneShotProgram G threads w) a s es ↔
+    BlockedGroup (pilotLaunchOfGrid G (canonicalGrid G) w) a s es ↔
       BlockedGroup (oneShotLaunch G w) a s es := by
-  let pL := oneShotPilotLaunch oneShotProgram G threads w
+  let pL := pilotLaunchOfGrid G (canonicalGrid G) w
   let oL := oneShotLaunch G w
   have hinit : pL.initialCount = oL.initialCount := by funext c; cases c <;> rfl
   constructor <;> rintro ⟨pre, x, post, mid, vs, rfl, fg, hacc, hfree, hwhy⟩
@@ -1521,20 +1631,20 @@ private theorem blockedGroup_iff {G : Geom} {threads : Nat} (w : CellWrites)
          · exact Or.inl hf
          · exact Or.inr ⟨c, cmp, n, m, act, hd, he, hinit.symm ▸ hcnt, hdis⟩⟩
 
-private theorem pendingFault_iff {G : Geom} {threads : Nat} (w : CellWrites)
+private theorem pendingFault_iff {G : Geom} (w : CellWrites)
     {cP : Config PilotPC} {cO : Config OneShotPC} (heq : ConfigEquiv G cP cO) (o : Outstanding) :
-    PendingFault (oneShotPilotLaunch oneShotProgram G threads w) cP o ↔
+    PendingFault (pilotLaunchOfGrid G (canonicalGrid G) w) cP o ↔
       PendingFault (oneShotLaunch G w) cO o := by
-  have hinit : (oneShotPilotLaunch oneShotProgram G threads w).initialCount =
+  have hinit : (pilotLaunchOfGrid G (canonicalGrid G) w).initialCount =
       (oneShotLaunch G w).initialCount := by funext c; cases c <;> rfl
   unfold PendingFault
   rw [heq.running_eq, heq.toMachine_eq, hinit]
   rfl
 
-private theorem configEquiv_fault_iff {G : Geom} {threads : Nat}
+private theorem configEquiv_fault_iff {G : Geom}
     (w : CellWrites) {cP : Config PilotPC} {cO : Config OneShotPC}
     (heq : ConfigEquiv G cP cO) :
-    Fault (oneShotPilotLaunch oneShotProgram G threads w) cP ↔ Fault (oneShotLaunch G w) cO := by
+    Fault (pilotLaunchOfGrid G (canonicalGrid G) w) cP ↔ Fault (oneShotLaunch G w) cO := by
   constructor
   · rintro (⟨a, curP, hpcP, hno, hnw⟩ | ⟨o, ho, hpf⟩)
     · cases hO : cO.pc a with
@@ -1571,19 +1681,22 @@ private theorem configEquiv_fault_iff {G : Geom} {threads : Nat}
           exact (blockedGroup_iff w a cP.toMachine (h :: t)).1 hbg
     · exact Or.inr ⟨o, heq.pending_eq.symm ▸ ho, (pendingFault_iff w heq o).2 hpf⟩
 
-private theorem dataRace_eq_iff {G : Geom} {threads : Nat} (w : CellWrites) (h : History) :
-    DataRace (oneShotPilotLaunch oneShotProgram G threads w) h ↔
+private theorem dataRace_eq_iff {G : Geom} (w : CellWrites) (h : History) :
+    DataRace (pilotLaunchOfGrid G (canonicalGrid G) w) h ↔
       DataRace (oneShotLaunch G w) h :=
   Iff.rfl
 
-/-- **Lockstep bisimulation between `oneShotPilotLaunch oneShotProgram` and `oneShotLaunch`:**
+/-- **Lockstep bisimulation between `buildOneShotPilotLaunch oneShotProgram` and `oneShotLaunch`:**
 for every symbolic `OneShotPilotValid G threads`, `w : CellWrites`, `init : DistState`, and
-`sched : Schedule`, runs of the reference-generated launch and `oneShotLaunch G w` are in exact
-1-to-1 lockstep correspondence with identical `mem`, `history`, `pending`, `Complete`, and `Fault`. -/
+`sched : Schedule`, `buildOneShotPilotLaunch oneShotProgram G threads w` succeeds with
+`pL := pilotLaunchOfGrid G (canonicalGrid G) w`, and runs of `pL` and `oneShotLaunch G w` are in
+exact 1-to-1 lockstep correspondence with identical `mem`, `history`, `pending`, `Complete`, and
+`Fault`. -/
 theorem pilotLaunch_bisim_oneShotLaunch {G : Geom} {threads : Nat}
     (hV : OneShotPilotValid G threads) (w : CellWrites) (init : DistState) (sched : Schedule) :
-    let pL := oneShotPilotLaunch oneShotProgram G threads w
+    let pL := pilotLaunchOfGrid G (canonicalGrid G) w
     let oL := oneShotLaunch G w
+    buildOneShotPilotLaunch oneShotProgram G threads w = .ok pL ∧
     (∀ fP, Run pL (pL.initial init) sched fP →
       ∃ fO, Run oL (oL.initial init) sched fO ∧ ConfigEquiv G fP fO ∧
         (Complete fP ↔ Complete fO) ∧ (Fault pL fP ↔ Fault oL fO)) ∧
@@ -1591,14 +1704,14 @@ theorem pilotLaunch_bisim_oneShotLaunch {G : Geom} {threads : Nat}
       ∃ fP, Run pL (pL.initial init) sched fP ∧ ConfigEquiv G fP fO ∧
         (Complete fP ↔ Complete fO) ∧ (Fault pL fP ↔ Fault oL fO)) := by
   intro pL oL
-  have h0 := configEquiv_initial hV w init
-  refine ⟨fun fP runP => ?_, fun fO runO => ?_⟩
+  have h0 := configEquiv_initial G w init
+  refine ⟨buildOneShotPilotLaunch_oneShotProgram hV w, fun fP runP => ?_, fun fO runO => ?_⟩
   · obtain ⟨fO, runO, heq⟩ := run_sim_fwd w h0 runP
     exact ⟨fO, runO, heq, heq.complete_iff, configEquiv_fault_iff w heq⟩
   · obtain ⟨fP, runP, heq⟩ := run_sim_bwd w h0 runO
     exact ⟨fP, runP, heq, heq.complete_iff, configEquiv_fault_iff w heq⟩
 
-/-- Postcondition for `oneShotPilotLaunch` matching `OneShotPost` on final memory. -/
+/-- Postcondition for `pilotLaunchOfGrid` matching `OneShotPost` on final memory. -/
 def PilotPost (G : Geom) (init : DistState) (final : Config PilotPC) : Prop :=
   (∀ r : Fin G.W, ∀ e : Fin G.nElems,
     final.mem.cell (resultAddr r.val e.val) =
@@ -1612,67 +1725,76 @@ def PilotPost (G : Geom) (init : DistState) (final : Config PilotPC) : Prop :=
   (∀ addr, (∀ r : Fin G.W, ∀ e : Fin G.nElems, addr ≠ resultAddr r.val e.val) →
     final.mem.cell addr = init.cell addr)
 
-/-- `SoundLaunch` holds for `oneShotPilotLaunch p G threads w` for every `p`, `G`, `threads`, `w`. -/
-theorem pilotLaunch_sound (p : Program) (G : Geom) (threads : Nat) (w : CellWrites) :
-    SoundLaunch (oneShotPilotLaunch p G threads w) := by
-  refine plainCtaLaunch_sound pilotStep (oneShotPilotStart p G threads) isSymm w ?_ ?_ ?_
-  · intro a pc h
-    cases a with
-    | cta c => exact ⟨c, rfl⟩
-    | _ => simp [oneShotPilotStart] at h
-  · intro a c hs hc
-    cases a with
-    | cta k =>
-      simp only [Agent.cta?, Option.some.injEq] at hc
-      subst hc
-      cases k with
-      | mk r pid =>
-        cases pid with
-        | nil => simp [oneShotPilotStart] at hs
-        | cons bx rest =>
-          cases rest with
-          | nil => rfl
-          | cons _ _ => simp [oneShotPilotStart] at hs
-    | rank _ => simp [Agent.cta?] at hc
-    | group _ _ => simp [oneShotPilotStart] at hs
-    | thread _ _ _ => simp [oneShotPilotStart] at hs
-  · intro a pc h t k heq
-    cases pc with
-    | done => simp [pilotStep] at heq
-    | ldReduce elems j q acc =>
-      simp only [pilotStep] at heq
-      cases h1 : elems[j]? with
-      | none => simp [h1] at heq
-      | some elem =>
-        rw [h1] at heq
-        dsimp only at heq
-        cases h2 : elem.loadAddrs[q]? with
-        | none => simp [h2] at heq
-        | some addr =>
-          rw [h2] at heq
+/-- `SoundLaunch` holds for every launch `pL` accepted by `buildOneShotPilotLaunch p G threads w`. -/
+theorem pilotLaunch_sound {p : Program} {G : Geom} {threads : Nat} {w : CellWrites}
+    {pL : Launch PilotPC} (hOk : buildOneShotPilotLaunch p G threads w = .ok pL) :
+    SoundLaunch pL := by
+  unfold buildOneShotPilotLaunch at hOk
+  cases hgrid : lowerOneShotGrid p G threads with
+  | error e => rw [hgrid] at hOk; cases hOk
+  | ok grid =>
+    rw [hgrid] at hOk
+    simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hOk
+    subst hOk
+    refine plainCtaLaunch_sound pilotStep (pilotStartOfGrid G grid) isSymm w ?_ ?_ ?_
+    · intro a pc h
+      cases a with
+      | cta c => exact ⟨c, rfl⟩
+      | _ => simp [pilotStartOfGrid] at h
+    · intro a c hs hc
+      cases a with
+      | cta k =>
+        simp only [Agent.cta?, Option.some.injEq] at hc
+        subst hc
+        cases k with
+        | mk r pid =>
+          cases pid with
+          | nil => simp [pilotStartOfGrid] at hs
+          | cons bx rest =>
+            cases rest with
+            | nil => rfl
+            | cons _ _ => simp [pilotStartOfGrid] at hs
+      | rank _ => simp [Agent.cta?] at hc
+      | group _ _ => simp [pilotStartOfGrid] at hs
+      | thread _ _ _ => simp [pilotStartOfGrid] at hs
+    · intro a pc h t k heq
+      cases pc with
+      | done => simp [pilotStep] at heq
+      | ldReduce elems j q acc =>
+        simp only [pilotStep] at heq
+        cases h1 : elems[j]? with
+        | none => simp [h1] at heq
+        | some elem =>
+          rw [h1] at heq
+          dsimp only at heq
+          cases h2 : elem.loadAddrs[q]? with
+          | none => simp [h2] at heq
+          | some addr =>
+            rw [h2] at heq
+            cases heq
+            refine ⟨rfl, rfl, ?_, ?_, ?_⟩
+            · intro b hb; simp [Event.bump?] at hb
+            · intro c cmp n m hw; cases hw
+            · intro tr hi; cases hi
+      | storeResult elems j val =>
+        simp only [pilotStep] at heq
+        cases h1 : elems[j]? with
+        | none => simp [h1] at heq
+        | some elem =>
+          rw [h1] at heq
           cases heq
           refine ⟨rfl, rfl, ?_, ?_, ?_⟩
           · intro b hb; simp [Event.bump?] at hb
           · intro c cmp n m hw; cases hw
           · intro tr hi; cases hi
-    | storeResult elems j val =>
-      simp only [pilotStep] at heq
-      cases h1 : elems[j]? with
-      | none => simp [h1] at heq
-      | some elem =>
-        rw [h1] at heq
-        cases heq
-        refine ⟨rfl, rfl, ?_, ?_, ?_⟩
-        · intro b hb; simp [Event.bump?] at hb
-        · intro c cmp n m hw; cases hw
-        · intro tr hi; cases hi
 
-/-- **Full S4 + S7 correctness of `oneShotPilotLaunch oneShotProgram`**, transferred directly
+/-- **Full S4 + S7 correctness of `buildOneShotPilotLaunch oneShotProgram`**, transferred directly
 from `oneShot_correct` via `pilotLaunch_bisim_oneShotLaunch` for every symbolic geometry
 satisfying `OneShotPilotValid G threads`, arbitrary `w : CellWrites`, and arbitrary `init`. -/
 theorem pilotLaunch_correct {G : Geom} {threads : Nat} (hV : OneShotPilotValid G threads)
     (w : CellWrites) (init : DistState) :
-    let pL := oneShotPilotLaunch oneShotProgram G threads w
+    let pL := pilotLaunchOfGrid G (canonicalGrid G) w
+    buildOneShotPilotLaunch oneShotProgram G threads w = .ok pL ∧
     SoundLaunch pL ∧
     (∀ sched f, Run pL (pL.initial init) sched f → ¬ Fault pL f) ∧
     CanCompleteFromEveryPrefix pL init ∧
@@ -1681,50 +1803,52 @@ theorem pilotLaunch_correct {G : Geom} {threads : Nat} (hV : OneShotPilotValid G
     Completes pL init ∧
     ImplementsAll pL init (PilotPost G init) := by
   intro pL
-  have hsound := pilotLaunch_sound oneShotProgram G threads w
+  have hbuild := buildOneShotPilotLaunch_oneShotProgram hV w
+  have hsound := pilotLaunch_sound hbuild
   obtain ⟨_, hnoF, hcanC, hdrf, _, hcomp, himp⟩ := oneShot_correct G hV.1 w init
   have hnoFP : ∀ sched f, Run pL (pL.initial init) sched f → ¬ Fault pL f := by
     intro sched fP runP hfP
-    obtain ⟨fO, runO, -, -, hfault⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).1 fP runP
+    obtain ⟨fO, runO, -, -, hfault⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).2.1 fP runP
     exact hnoF sched fO runO (hfault.1 hfP)
   have hdrfP : DRF pL init := by
     intro sched fP runP hrace
-    obtain ⟨fO, runO, heq, -, -⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).1 fP runP
+    obtain ⟨fO, runO, heq, -, -⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).2.1 fP runP
     rw [heq.history_eq] at hrace
     exact hdrf sched fO runO ((dataRace_eq_iff w fO.history).1 hrace)
   have hsafeP : Safe pL init := ⟨hsound, hdrfP, hnoFP⟩
   have hcanCP : CanCompleteFromEveryPrefix pL init := by
     intro sched fP runP
-    obtain ⟨fO, runO, heq, -, -⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).1 fP runP
+    obtain ⟨fO, runO, heq, -, -⟩ := (pilotLaunch_bisim_oneShotLaunch hV w init sched).2.1 fP runP
     obtain ⟨ext, finalO, runExtO, hdoneO⟩ := hcanC sched fO runO
     obtain ⟨finalP, runExtP, heqF⟩ := run_sim_bwd w heq runExtO
     exact ⟨ext, finalP, runExtP, heqF.complete_iff.2 hdoneO⟩
   have hcompP : Completes pL init := by
     obtain ⟨sched, finalO, runO, hdoneO, -⟩ := hcomp
     obtain ⟨finalP, runP, heqF, hcompIff, -⟩ :=
-      (pilotLaunch_bisim_oneShotLaunch hV w init sched).2 finalO runO
+      (pilotLaunch_bisim_oneShotLaunch hV w init sched).2.2 finalO runO
     exact ⟨sched, finalP, runP, hcompIff.2 hdoneO, hdrfP sched finalP runP⟩
   have himpP : ImplementsAll pL init (PilotPost G init) := by
     refine ⟨hsafeP, fun sched finalP runP hdoneP => ?_⟩
     obtain ⟨finalO, runO, heqF, hcompIff, -⟩ :=
-      (pilotLaunch_bisim_oneShotLaunch hV w init sched).1 finalP runP
+      (pilotLaunch_bisim_oneShotLaunch hV w init sched).2.1 finalP runP
     have hpostO := himp.2 sched finalO runO (hcompIff.1 hdoneP)
     unfold PilotPost
     rw [heqF.mem_eq]
     exact hpostO
-  exact ⟨hsound, hnoFP, hcanCP, hdrfP, hsafeP, hcompP, himpP⟩
+  exact ⟨hbuild, hsound, hnoFP, hcanCP, hdrfP, hsafeP, hcompP, himpP⟩
 
-/-! ## 5. Concrete Zero-Binder Positive Witness & 4 Machine-Checked Negative Controls -/
+/-! ## 5. Concrete Zero-Binder Positive Witness & 6 Machine-Checked Negative Controls -/
 
 /-- Closed zero-binder positive witness for the `one_shot` Cursor pilot:
 `W = 2, numCtas = 2, blockN = 2, nElems = 4, threads = 32`, inputs `(1, 3)` → sum `4`, DDP mean `2`,
-`mcast_buf` preserved, plus `Cursor.next` cut witness, step-2.5 `Cursor.resolveCut` refusal,
-lockstep bisimulation, `Completes`, and `ImplementsAll`. -/
+`mcast_buf` preserved, plus `buildOneShotPilotLaunch` success, `Cursor.next` cut witness, step-2.5
+`Cursor.resolveCut` refusal, lockstep bisimulation, `Completes`, and `ImplementsAll`. -/
 theorem oneShot_cursorPilot_concrete_witness :
     let G := oneShotWitnessGeom
     let init := twoRankInit 2
-    let pL := oneShotPilotLaunch oneShotProgram G 32 plainCellWrites
+    let pL := pilotLaunchOfGrid G (canonicalGrid G) plainCellWrites
     OneShotPilotValid G 32 ∧
+    buildOneShotPilotLaunch oneShotProgram G 32 plainCellWrites = .ok pL ∧
     lowerOneShotCta oneShotProgram G 32 0 0 = .ok (canonicalElems G 0 0) ∧
     lowerOneShotCta oneShotProgram G 32 1 1 = .ok (canonicalElems G 1 1) ∧
     ((Scale.Cursor.program (pilotCtaContext (canonicalScaleArgs G 32 0 0)) (fun _ => none)).segment
@@ -1741,8 +1865,8 @@ theorem oneShot_cursorPilot_concrete_witness :
   have h00 := lowerOneShotCta_oneShotProgram hV (r := 0) (bx := 0) (by decide) (by decide)
   have h11 := lowerOneShotCta_oneShotProgram hV (r := 1) (bx := 1) (by decide) (by decide)
   have href := (oneShot_cursorProgram_refused G 32 0 0 init init (fun _ => none)).2.2
-  obtain ⟨_, _, _, _, _, hcomp, himp⟩ := pilotLaunch_correct hV plainCellWrites init
-  refine ⟨hV, h00, h11, href, hcomp, himp, fun sched final run done r e => ?_⟩
+  obtain ⟨hbuild, _, _, _, _, _, hcomp, himp⟩ := pilotLaunch_correct hV plainCellWrites init
+  refine ⟨hV, hbuild, h00, h11, href, hcomp, himp, fun sched final run done r e => ?_⟩
   have ⟨hres, hframe⟩ := himp.2 sched final run done
   have h4 : (∑ q : Fin G.W, mcastTensor G.W G.nElems init q e) = 4 := by
     change (∑ q : Fin 2, mcastTensor 2 4 init q e) = 4
@@ -1837,6 +1961,32 @@ def oneShotMutantNested : Program := tilescale {
             reduce_op=T.MultimemReduceOp.ADD
           )
         };
+        T.copy(acc, result[bx * block_N : (bx + 1) * block_N])
+      }
+    };
+    return main
+  }
+}
+
+/-- Mutant 5: local `T.copy` before `T.multimem_ld_reduce` that overwrites the rank's own
+`mcast_buf` slice inside the local prefix (must be refused rather than dropped by `idleSegment`). -/
+def oneShotMutantPrefixWrite : Program := tilescale {
+  def multimem_allreduce_one_shot_kernel(N, block_N, threads, dtype=T.bfloat16): {
+    @T.prim_func def main(
+      mcast_buf: T.Tensor((N,), dtype),
+      result: T.Tensor((N,), dtype)
+    ): {
+      with T.Kernel(T.ceildiv(N, block_N), threads=threads) as bx: {
+        acc = T.alloc_fragment((block_N,), dtype);
+        T.copy(
+          result[bx * block_N : (bx + 1) * block_N],
+          mcast_buf[bx * block_N : (bx + 1) * block_N]
+        );
+        T.multimem_ld_reduce(
+          mcast_buf[bx * block_N : (bx + 1) * block_N],
+          acc,
+          reduce_op=T.MultimemReduceOp.ADD
+        );
         T.copy(acc, result[bx * block_N : (bx + 1) * block_N])
       }
     };
@@ -1957,13 +2107,36 @@ theorem neg_oob_slice_refused :
   rw [hSrcErr]
   rfl
 
-/-- Negative control 4 (`#2596` / `DL-89` boundary): nesting `T.multimem_ld_reduce` inside a local
+/-- Negative control 4: whole-launch fail-closed refusal on `oneShotMutantOobSlice` —
+even though CTA `bx = 0` lowers cleanly, CTA `bx = 1` fails (`neg_oob_slice_refused`), so
+`buildOneShotPilotLaunch` refuses the entire launch (`.toOption = none`). -/
+theorem neg_oob_launch_refused :
+    (buildOneShotPilotLaunch oneShotMutantOobSlice oneShotWitnessGeom 32 plainCellWrites).toOption =
+      none :=
+  buildOneShotPilotLaunch_refuses_if_cta_refused plainCellWrites (r := 0) (bx := 1)
+    (by decide) (by decide) neg_oob_slice_refused
+
+/-- Negative control 5 (`#2596` / `DL-89` boundary): nesting `T.multimem_ld_reduce` inside a local
 `if` branch causes `Cursor.localPrefix` and `lowerOneShotCta` to refuse with the exact error
 `"nested communication site inside local control flow"`. -/
 theorem neg_nested_comm_site_refused :
     lowerOneShotCta oneShotMutantNested oneShotWitnessGeom 32 0 0 =
       .error "nested communication site inside local control flow" := by
   rfl
+
+/-- Negative control 6 (memory-writing prefix): adding a local `T.copy(result[...], mcast_buf[...])`
+before `T.multimem_ld_reduce` causes both `lowerOneShotCta` and whole-launch
+`buildOneShotPilotLaunch` to refuse with the exact error
+`"non-allocation statement in local prefix before communication site"`. -/
+theorem neg_prefix_write_refused :
+    lowerOneShotCta oneShotMutantPrefixWrite oneShotWitnessGeom 32 0 0 =
+      .error "non-allocation statement in local prefix before communication site" ∧
+    (buildOneShotPilotLaunch oneShotMutantPrefixWrite oneShotWitnessGeom 32 plainCellWrites).toOption =
+      none := by
+  have hcta : lowerOneShotCta oneShotMutantPrefixWrite oneShotWitnessGeom 32 0 0 =
+      .error "non-allocation statement in local prefix before communication site" := rfl
+  refine ⟨hcta, buildOneShotPilotLaunch_refuses_if_cta_refused plainCellWrites (r := 0) (bx := 0)
+    (by decide) (by decide) (by rw [hcta]; rfl)⟩
 
 /-! ## 6. Complete Axiom & Trust-Assumption Audit for Every Public Theorem -/
 
@@ -1984,6 +2157,9 @@ theorem neg_nested_comm_site_refused :
 #axiomsClean oneShot_cursorProgram_refused
 #axiomsClean oneShot_copyAdmits_from_ast
 #axiomsClean lowerOneShotCta_oneShotProgram
+#axiomsClean lowerOneShotGrid_oneShotProgram
+#axiomsClean buildOneShotPilotLaunch_oneShotProgram
+#axiomsClean buildOneShotPilotLaunch_refuses_if_cta_refused
 #axiomsClean pilotLaunch_start_eq
 #axiomsClean pilotLaunch_step_eq
 #axiomsClean pilotLaunch_fields_eq
@@ -1997,7 +2173,9 @@ theorem neg_nested_comm_site_refused :
 #axiomsClean neg_mutated_reduceOp_refused
 #axiomsClean neg_nonSymm_mcast_refused
 #axiomsClean neg_oob_slice_refused
+#axiomsClean neg_oob_launch_refused
 #axiomsClean neg_nested_comm_site_refused
+#axiomsClean neg_prefix_write_refused
 
 /--
 info: Trust assumptions used by bindStorage_valid:
@@ -2085,6 +2263,21 @@ info: Trust assumptions used by lowerOneShotCta_oneShotProgram:
 -/
 #guard_msgs in #print_trust_assumptions lowerOneShotCta_oneShotProgram
 /--
+info: Trust assumptions used by lowerOneShotGrid_oneShotProgram:
+  none
+-/
+#guard_msgs in #print_trust_assumptions lowerOneShotGrid_oneShotProgram
+/--
+info: Trust assumptions used by buildOneShotPilotLaunch_oneShotProgram:
+  none
+-/
+#guard_msgs in #print_trust_assumptions buildOneShotPilotLaunch_oneShotProgram
+/--
+info: Trust assumptions used by buildOneShotPilotLaunch_refuses_if_cta_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions buildOneShotPilotLaunch_refuses_if_cta_refused
+/--
 info: Trust assumptions used by pilotLaunch_start_eq:
   none
 -/
@@ -2150,9 +2343,19 @@ info: Trust assumptions used by neg_oob_slice_refused:
 -/
 #guard_msgs in #print_trust_assumptions neg_oob_slice_refused
 /--
+info: Trust assumptions used by neg_oob_launch_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_oob_launch_refused
+/--
 info: Trust assumptions used by neg_nested_comm_site_refused:
   none
 -/
 #guard_msgs in #print_trust_assumptions neg_nested_comm_site_refused
+/--
+info: Trust assumptions used by neg_prefix_write_refused:
+  none
+-/
+#guard_msgs in #print_trust_assumptions neg_prefix_write_refused
 
 end VeriTile.Bench.NanoGPT.AllReduceTileScale.CursorPilot
