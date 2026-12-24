@@ -161,7 +161,7 @@ end Cursor
 /-- UNSIGNED (F10b, #2804). The TileScale thread launch with the per-thread library: `T.fill`
 and `T.clear` on a shared or global buffer build the thread's share of the pinned partition
 (`plan` states `(lo, n, v)` per buffer, DL-130), and `T.copy` into shared or global memory and a
-fill of a fragment buffer are refused by name (DL-131). -/
+fill of a fragment buffer are refused by name (DL-131), and `T.copy` into a fragment (DL-133). -/
 noncomputable def threadLaunchAt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
