@@ -9,10 +9,14 @@ import check_frontend_coverage as coverage
 
 class CoverageTests(unittest.TestCase):
     def test_repository(self):
-        counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        counts = coverage.check(coverage.ROOT, document)
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
-        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30, 27])
+        # Owner list 79 item 3c: a project-written cell turns a no-counterpart exclusion into a gap.
+        projects = [sum(coverage.PROJECT_WRITTEN in line.split('|')[col] for line in document.splitlines()
+                        if line.startswith('| K')) for col in (4, 5)]
+        self.assertEqual([size - c['out'] for c in counts], [30, 33, 30 + projects[0], 27 + projects[1]])
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
@@ -23,8 +27,16 @@ class CoverageTests(unittest.TestCase):
         rows = {line.split('|')[1].strip(): line for line in document.splitlines()
                 if line.startswith('| K')}
         marker = 'out — no counterpart at 7908e4e'
-        self.assertEqual({n for n, row in rows.items() if marker in row},
+        project = {n for n, row in rows.items() if coverage.PROJECT_WRITTEN in row.split('|')[4]}
+        self.assertEqual({n for n, row in rows.items() if marker in row} | project,
                          {f'K{i}' for i in range(22, 29)})
+        self.assertLessEqual({'K22', 'K23', 'K24', 'K25'}, project)
+        k22 = rows['K22'].split('|')[4]
+        # A project-written cell needs the project label and the phrase; otherwise the row expects the marker.
+        for old, new in [(k22, k22.replace('[project](', '[third-party](')),
+                         (k22, k22.replace(coverage.PROJECT_WRITTEN, 'project-written'))]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
         k20 = rows['K20'].split('|')[4]
         for field in ('T08/K20.lean', 'Proofs/K20Suffix.lean', 'partial #1894', 'unsigned'):
             self.assertIn(field, k20)
