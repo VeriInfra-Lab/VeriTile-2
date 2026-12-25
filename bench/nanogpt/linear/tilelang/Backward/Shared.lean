@@ -60,7 +60,7 @@ private def dbFrame (R : RoundingModel) (m n bm bn : Nat) (d : LinearDType) (bx 
 private def dbCtx (R : RoundingModel) (bm bn : Nat) (d : LinearDType) (bx : Nat) : Exec.Context :=
   ⟨.tileLang, R, supportConservative,
     [⟨`dY_shared, .shared (.list [.integer bm, .integer bn]) d.toValue⟩,
-     ⟨`db_local, .fragment (.list [.integer bn]) (.ident `T.float32)⟩], ⟨0,[bx]⟩, (·.toString)⟩
+     ⟨`db_local, .fragment (.list [.integer bn]) (.ident `T.float32)⟩], ⟨0,[bx]⟩, (·.toString), []⟩
 
 private def dbStep (R : RoundingModel) (m n bm bn : Nat) (d : LinearDType) (bx i : Nat)
     (σ : DistState) : Option DistState :=
@@ -219,7 +219,7 @@ private def gemmCtx (R : RoundingModel) (cfg : GemmTileConfig) (bm bn reduction 
     [⟨`A_shared, .shared (.list [.integer bm, .integer bn]) d.toValue⟩,
      ⟨`B_shared, .shared (.list [.integer reduction, .integer cfg.blockN]) d.toValue⟩,
      ⟨`C_local, .fragment (.list [.integer output, .integer cfg.blockN]) (.ident `T.float32)⟩],
-    cfg.cta, (·.toString)⟩
+    cfg.cta, (·.toString), []⟩
 set_option maxHeartbeats 2000000 in
 /-- The common executor runs the quoted dx program on every in-bounds CTA.
 A5.8 relates it to the specialized scheduled run outside shared memory. -/

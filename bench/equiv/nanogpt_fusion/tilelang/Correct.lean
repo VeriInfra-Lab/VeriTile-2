@@ -215,7 +215,7 @@ theorem residual_prepare (M N K : Nat) (hM : 0 < M ∧ M ≤ 2^31) (hN : 0 < N �
 def lad (cta : Cta) (n : Lean.Name) (o : Nat := 0) : Addr := ⟨.local cta 0, ⟨n.toString⟩, o⟩
 
 abbrev ctxC (R : RoundingModel) (cta : Cta) : Exec.Context :=
-  ⟨.tileLang, R, Ops.supportConservative, accAllocs, cta, fun n => n.toString⟩
+  ⟨.tileLang, R, Ops.supportConservative, accAllocs, cta, fun n => n.toString, []⟩
 
 def accRegion (cta : Cta) : Expr.Scalar := .region ⟨lad cta `Acc, [⟨1, 1⟩], .fp32, Bool.false⟩
 
