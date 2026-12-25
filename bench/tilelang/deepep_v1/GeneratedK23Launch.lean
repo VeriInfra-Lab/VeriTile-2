@@ -1102,4 +1102,277 @@ theorem shuffle_elect_eval (g : Expr.Frame) (args : List Argument) :
 #print axioms k23Wrap_implementsAll
 #print axioms k23Wrap_of_gen_run
 
+
+/-! ## Round 3: the scalar premise and the CTA 0 stage analysis (tier A, #2804)
+
+`K23ScalarPin` is a named premise: `DD:57` and `T.ceildiv` (`DD:85`) evaluate as the pin does.
+On the current front end it is refuted by `lanes_step` and `ceildiv_eval`, so a result stated
+under it is vacuous until the scalar front-end step proves it. The stage lemmas are therefore
+stated over an arbitrary site-free `DD:57` statement and proved without the premise; the premise
+enters only where that statement is `lanes` (`pin_lanes`). The CTAs `bx ≥ 1` stay waiting on the
+warp step (`T.truncdiv`, `T.warp_reduce_sum`, `T.shuffle_elect`, row 8 of #2804): nothing here is
+stated for them. -/
+
+/-- `lane_id = t % 32`, the first target of `DD:57` with its value evaluated first. -/
+def laneA (t : Nat) : Statement := .assign (.variable `lane_id) (.integer (t % 32))
+/-- `warp_id = t // 32`, the second target of `DD:57`. -/
+def laneB (t : Nat) : Statement := .assign (.variable `warp_id) (.integer (t / 32))
+
+/-- **Named premise (DD:57 and DD:85 evaluate as the pin does).** UNSIGNED, CANDIDATE.
+(1) `DD:57` `lane_id, warp_id = tx % 32, tx // 32`: in a frame where `tx` is the non-negative
+integer `t`, one `Expr.step` of `lanes` is the step of `lane_id = t % 32` followed by the step of
+`warp_id = t // 32` (Python floor-division and modulo, which on `t ≥ 0` are `Nat` `/` and `%`).
+(2) `T.ceildiv(a, b)` on integers `x`, `y` with `y > 0` evaluates to `(x + y - 1) // y`, the
+ceiling of `x / y`. `DD:85` nests the call in a product, so (2) is stated on `Expr.eval`, through
+which `Expr.step` evaluates every assigned value. The scalar front-end step (tier A, #2804)
+discharges this premise by proving the two equations. -/
+def K23ScalarPin : Prop :=
+  (∀ (g : Expr.Frame) (t : Nat), g.names.lookup `tx = some (.integer (t : Int)) →
+    Expr.step g lanes = (Expr.step g (laneA t) >>= fun g' => Expr.step g' (laneB t))) ∧
+  (∀ (g : Expr.Frame) (a b : Value) (x y : Int),
+    Expr.eval g a = .ok (.integer x) → Expr.eval g b = .ok (.integer y) → 0 < y →
+    Expr.eval g (.call `T.ceildiv [.pos a, .pos b]) = .ok (.integer ((x + y - 1) / y)))
+
+/-- Under `K23ScalarPin`, the effect of `DD:57` is the two assignments. -/
+theorem pin_lanes (hP : K23ScalarPin) (ctx : Worker) (lib : Ops.Library) {g : Expr.Frame} {t : Nat}
+    (ht : g.names.lookup `tx = some (.integer (t : Int))) :
+    (stmtFx ctx lanes lib).run g = (stmtsFx ctx [laneA t, laneB t] lib).run g := by
+  show Expr.step g lanes = _
+  rw [hP.1 g t ht]
+  simp only [stmtsFx, Fx.seq, Fx.ok]
+  show _ = (Expr.step g (laneA t) >>= fun g1 => Expr.step g1 (laneB t) >>= fun g2 => Except.ok g2)
+  cases Expr.step g (laneA t) with
+  | error e => rfl
+  | ok g1 =>
+    show Expr.step g1 (laneB t) = (Expr.step g1 (laneB t) >>= fun g2 => Except.ok g2)
+    cases Expr.step g1 (laneB t) <;> rfl
+
+theorem anyNestedList_append' (p : Statement → Bool) : ∀ (xs ys : List Statement),
+    Macro.anyNestedList p (xs ++ ys) = (Macro.anyNestedList p xs || Macro.anyNestedList p ys)
+  | [], ys => by simp [Macro.anyNestedList]
+  | x :: xs, ys => by simp [Macro.anyNestedList, anyNestedList_append' p xs ys, Bool.or_assoc]
+
+theorem k23Br_nested : Macro.anyNested (Cursor.site []) k23Br = Bool.true := rfl
+
+theorem walkL_bx0 (ctx : Worker) (chk : List Statement → Expr.Frame → Except String Unit)
+    (lib : Ops.Library) (K : Walk) :
+    Nested.walkL ctx [] chk (bx0 Bool.true) [] K lib =
+      Walk.leaf (chk (bx0 Bool.true)) (bx0 Bool.true) := rfl
+
+/-- **Stage 1, the walk (any site-free `DD:57` statement).** From a start cursor on site-free
+statements `xs`, a site-free statement `s` at `DD:57` and the `bx` branch, in a frame where
+`xs ++ [s]` runs to `h` and `h` binds `bx` to `0`, the walk takes the branch `bx == 0` and stops
+before the `DD:61` rendezvous. -/
+theorem walk_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {fr g h : Expr.Frame} {xs : List Statement} {s : Statement}
+    (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
+    (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
+    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run g = .ok h)
+    (hbx : h.names.lookup `bx = some (.integer 0)) :
+    (Nested.walk ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) lib).run g =
+      (fun _ => (h, bx0 Bool.true)) <$>
+        Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true) h := by
+  have hpos : ∀ x ∈ xs, (!Cursor.site [] x) = Bool.true := fun x hx => by
+    rw [site_false_of_anyNested' (anyNested_of_list hxs x hx)]; rfl
+  have hcode : (Cursor.start fr (xs ++ s :: [k23Br]) []).code = xs ++ s :: [k23Br] := by
+    simp only [Cursor.code, Cursor.start]
+    rw [List.takeWhile_append_of_pos hpos,
+      List.takeWhile_cons_of_pos (by rw [site_false_of_anyNested' hs]; rfl)]
+    rfl
+  unfold Nested.walk
+  rw [if_pos (by
+    show Macro.anyNestedList (Cursor.site []) (Cursor.start fr (xs ++ s :: [k23Br]) []).code = Bool.true
+    rw [hcode, anyNestedList_append']
+    simp [Macro.anyNestedList, k23Br_nested])]
+  change (Nested.walkL ctx [] _ (xs ++ s :: [k23Br]) [] _ lib).run g = _
+  rw [walkL_append', walkL_plain' ctx [] _ lib xs _ _ hxs]
+  rw [stmtsFx_run_append] at hrun
+  cases h0 : (stmtsFx ctx xs lib).run g with
+  | error e => rw [h0] at hrun; cases hrun
+  | ok g0 =>
+    rw [h0] at hrun
+    have h1 : (stmtFx ctx s lib).run g0 = .ok h := by
+      have hr : ((stmtFx ctx s lib).run g0 >>= fun f => Except.ok f) = .ok h := hrun
+      cases e : (stmtFx ctx s lib).run g0 with
+      | error _ => rw [e] at hr; cases hr
+      | ok k => rw [e] at hr; exact hr
+    show (Nested.walkS ctx [] _ s ([k23Br] ++ []) (Nested.walkL ctx [] _ [k23Br] [] _ lib) lib).run g0 = _
+    rw [walkS_plain' ctx [] _ lib hs]
+    show (stmtFx ctx s lib).run g0 >>= _ = _
+    rw [h1]
+    show (Nested.walkS ctx [] _ k23Br [] (Nested.walkL ctx [] _ [] [] _ lib) lib).run h = _
+    rw [show k23Br = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest from rfl,
+      Nested.walkS_branch_lib (c := .binary .eq (.ident `bx) (.integer 0)) (yes := bx0 Bool.true)
+        (no := bxRest) ctx [] _ lib rfl rfl]
+    have hc : Expr.eval h (.binary .eq (.ident `bx) (.integer 0)) = .ok (.boolean Bool.true) := by
+      simp [Expr.eval, hbx]; rfl
+    rw [hc]
+    show (Nested.walkL ctx [] (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []))
+      (bx0 Bool.true) [] (Nested.walkL ctx [] (Nested.check ctx layout
+        (Cursor.start fr (xs ++ s :: [k23Br]) [])) [] []
+          (Walk.leaf (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) []) []) lib)
+      lib).run h = _
+    rw [walkL_bx0]
+    rfl
+
+/-- A singleton group whose member is `a`'s own: the shape that `K23CasReach` and `OwnActor`
+need at a waiting state. -/
+def SingleOwn (a : Agent) (y : Next (Except String Cursor)) : Prop :=
+  ∀ e t k, y = .emitGroup e t k → t = [] ∧ e.actor = a
+
+/-- A block rendezvous emits a singleton group of the agent's own (`resolveRendezvous_spec`). -/
+theorem single_rendezvous {q : Cursor} {s : Statement} {a : Agent} {rel : Bool} {n : Name} :
+    SingleOwn a ((q.resolveRendezvous s a rel n).toOption.getD .finish) := by
+  intro e t k hy
+  cases hr : q.resolveRendezvous s a rel n with
+  | error _ => rw [hr] at hy; cases hy
+  | ok y =>
+    rw [hr] at hy
+    simp only [Except.toOption, Option.getD] at hy
+    subst hy
+    obtain ⟨x, -, -, ⟨m, hm, hy⟩ | ⟨-, hy⟩⟩ := Cursor.resolveRendezvous_spec hr
+    · injection hy with h1 h2
+      subst h1 h2
+      refine ⟨rfl, ?_⟩
+      simp only [BlocksCut.Site.nextRelease] at hm
+      split at hm
+      · obtain ⟨d, -, rfl⟩ := List.mem_map.1 (List.mem_of_getElem? hm)
+        rfl
+      · cases hm
+    · injection hy with h1 h2
+      subst h1 h2
+      exact ⟨rfl, rfl⟩
+
+/-- **Stage 1, the next event (any site-free `DD:57` statement).** Under the hypotheses of
+`walk_start_dd61`, the next event is the `DD:61` rendezvous cut at `h`. -/
+theorem next_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {s : Statement} {σ : DistState}
+    (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
+    (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
+    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23Br]) []).frame σ) = .ok h)
+    (hbx : h.names.lookup `bx = some (.integer 0)) :
+    (Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23Br]) [])) σ =
+      ((Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
+        `barrier_signal).toOption.getD .finish := by
+  show ((Nested.walk ctx layout _ lib).run _ >>= fun fr =>
+    (Nested.resume _ fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+  rw [walk_start_dd61 hxs hs hrun hbx]
+  have hcut : (Nested.resume (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true)).cutAfter ctx
+      layout h = (Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
+        `barrier_signal := rfl
+  simp only [Nested.check]
+  rw [hcut]
+  cases hR : (Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
+    `barrier_signal with
+  | error _ => rfl
+  | ok y =>
+    show ((Nested.resume (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true)).cutAfter ctx
+      layout h).toOption.getD .finish = _
+    rw [hcut, hR]
+
+/-- A singleton own group is a `CASGroup` (`tail = []`) whose members have actor `a`. -/
+theorem singleOwn_group {a : Agent} {y : Next (Except String Cursor)} (hy : SingleOwn a y)
+    {e : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (he : y = .emitGroup e t k) : CASGroup e t ∧ ∀ x ∈ e :: t, x.actor = a := by
+  obtain ⟨rfl, ha⟩ := hy e t k he
+  exact ⟨Or.inl rfl, fun x hx => by rw [List.mem_singleton] at hx; rw [hx]; exact ha⟩
+
+/-- **Stage 1 at `DD:61`: CAS shape and own actor (any site-free `DD:57` statement).** Every
+waiting state that the start cursor's next event gives is a singleton group of the thread's own:
+`K23CasReach` and `OwnActor` at the `DD:61` arrival. -/
+theorem start_dd61_single {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {s : Statement} {σ : DistState}
+    (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
+    (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
+    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23Br]) []).frame σ) = .ok h)
+    (hbx : h.names.lookup `bx = some (.integer 0)) :
+    SingleOwn ctx.agent ((Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23Br]) [])) σ) := by
+  rw [next_start_dd61 hxs hs hrun hbx]
+  exact single_rendezvous
+
+/-- **Stage 1 on the generated CTA 0 body, under `K23ScalarPin`.** At the CTA 0 start cursor
+(the lowered facts, `DD:56`, `DD:57` = `lanes`, the `bx` branch), in a frame where the facts and
+`DD:56` run to `h₀` with `tx` bound to `t`, and the two `DD:57` assignments run to `h` with `bx`
+bound to `0`, the next event is the `DD:61` rendezvous cut, a singleton group of the thread's own.
+Vacuous on the current front end (`lanes_step` refutes the premise). -/
+theorem cta0_next_dd61 (hP : K23ScalarPin) {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {lib : Ops.Library}
+    {N E C A T r tx t : Nat} {fr h₀ h : Expr.Frame} {σ : DistState}
+    (h0 : (stmtsFx ctx (factsL N E C A T r ++ [tidL tx]) lib).run
+      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) = .ok h₀)
+    (ht : h₀.names.lookup `tx = some (.integer (t : Int)))
+    (hl : (stmtsFx ctx [laneA t, laneB t] lib).run h₀ = .ok h)
+    (hbx : h.names.lookup `bx = some (.integer 0)) :
+    (Nested.program ctx layout lib).next
+        (.ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [])) σ =
+      ((Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
+        `barrier_signal).toOption.getD .finish ∧
+    SingleOwn ctx.agent ((Nested.program ctx layout lib).next
+        (.ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [])) σ) := by
+  have hrun : (stmtsFx ctx ((factsL N E C A T r ++ [tidL tx]) ++ [lanes]) lib).run
+      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) = .ok h := by
+    rw [stmtsFx_run_append, h0]
+    show ((stmtFx ctx lanes lib).run h₀ >>= fun f => Except.ok f) = _
+    rw [pin_lanes hP ctx lib ht, hl]
+    rfl
+  exact ⟨next_start_dd61 (factsL_tid_plain N E C A T r tx) lanes_plain hrun hbx,
+    start_dd61_single (factsL_tid_plain N E C A T r tx) lanes_plain hrun hbx⟩
+
+/-- A frame that binds `bx` and `tx` to `0`, with `bx` fixed (the CTA binder). -/
+def stageFrame (σ : DistState) : Expr.Frame := ⟨σ, [(`bx, .integer 0), (`tx, .integer 0)], [`bx], none⟩
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+theorem stage_step (σ : DistState) : Expr.step (stageFrame σ) (laneA 0) =
+    .ok ⟨σ, (`lane_id, .integer 0) :: [(`bx, .integer 0), (`tx, .integer 0)], [`bx], none⟩ := by
+  have he : Expr.eval (stageFrame σ) (.integer (0 % 32)) = .ok (.integer 0) := by
+    simp [Expr.eval]; rfl
+  simp only [Expr.step, laneA, bind, Except.bind, he]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
+  have h1 : (`lane_id == `bx) = Bool.false := by rfl
+  have h2 : (`lane_id == `tx) = Bool.false := by rfl
+  simp [stageFrame, List.lookup, pure, Except.pure, bind, Except.bind, h1, h2]
+
+/-- **Non-vacuity of the stage-1 lemmas, without the premise.** Their hypotheses hold together:
+with `xs = []` and the real statement `laneA 0` in place of `DD:57`, the prefix runs and keeps
+`bx = 0`, so `walk_start_dd61` gives a walk that takes `bx == 0` and stops before `DD:61`. This
+says nothing about `lanes`, which the premise covers. -/
+theorem stage1_nonvacuous (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) (σ : DistState) (fr : Expr.Frame) :
+    ∃ h, (stmtsFx ctx ([] ++ [laneA 0]) lib).run (stageFrame σ) = .ok h ∧
+      h.names.lookup `bx = some (.integer 0) ∧
+      (Nested.walk ctx layout (Cursor.start fr ([] ++ laneA 0 :: [k23Br]) []) lib).run (stageFrame σ) =
+        (fun _ => (h, bx0 Bool.true)) <$>
+          Nested.check ctx layout (Cursor.start fr ([] ++ laneA 0 :: [k23Br]) []) (bx0 Bool.true) h := by
+  have hrun : (stmtsFx ctx ([] ++ [laneA 0]) lib).run (stageFrame σ) =
+      .ok ⟨σ, (`lane_id, .integer 0) :: [(`bx, .integer 0), (`tx, .integer 0)], [`bx], none⟩ := by
+    show (Expr.step (stageFrame σ) (laneA 0) >>= fun f => Except.ok f) = _
+    rw [stage_step σ]
+    rfl
+  exact ⟨_, hrun, rfl, walk_start_dd61 rfl rfl hrun rfl⟩
+
+#axiomsClean pin_lanes
+#axiomsClean anyNestedList_append'
+#axiomsClean k23Br_nested
+#axiomsClean walkL_bx0
+#axiomsClean walk_start_dd61
+#axiomsClean single_rendezvous
+#axiomsClean next_start_dd61
+#axiomsClean singleOwn_group
+#axiomsClean start_dd61_single
+#axiomsClean cta0_next_dd61
+#axiomsClean stage_step
+#axiomsClean stage1_nonvacuous
+#print axioms pin_lanes
+#print axioms anyNestedList_append'
+#print axioms k23Br_nested
+#print axioms walkL_bx0
+#print axioms walk_start_dd61
+#print axioms single_rendezvous
+#print axioms next_start_dd61
+#print axioms singleOwn_group
+#print axioms start_dd61_single
+#print axioms cta0_next_dd61
+#print axioms stage_step
+#print axioms stage1_nonvacuous
+
 end VeriTile.Bench.DeepEP.GeneratedK23
