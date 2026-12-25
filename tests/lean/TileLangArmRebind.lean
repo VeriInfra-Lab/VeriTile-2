@@ -25,6 +25,9 @@ private def onC (yes : List Statement) (no : List Statement := []) : Statement :
   s!"{Scale.armRebindRefusal}: a"
 #guard result [set `a 1, onC [.update (.variable `a) .add (.integer 1)]] ==
   s!"{Scale.armRebindRefusal}: a"
+-- A tuple unpack in the arm that names an outer name.
+#guard result [set `a 1, onC [.assign (.unpack [`b, `a]) (.tuple [.integer 2, .integer 3])]] ==
+  s!"{Scale.armRebindRefusal}: a"
 -- A name bound in an arm is outer to an arm nested in it.
 #guard result [onC [set `b 1, onC [set `b 2]]] == s!"{Scale.armRebindRefusal}: b"
 -- A name bound outside the launch body (`outer`) is outer too.
