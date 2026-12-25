@@ -251,14 +251,25 @@ barrier's round resumes to the head run's end frame `g3`: its names are `g3`'s u
 and 2, with `g3`'s fixed names and float layer (`syncThreads_round_names`,
 `genK22C_clearBarrier_resume_lookup`).
 
+**Round 22 (§34): the whole expert `OccSim`, with an expert clear class.** Coordinator decision
+(tier A), a revision of the unsigned candidate parameters: `k22ExpCleared` (every cell of each
+expert CTA's `[256, 4]` counts buffer, the `DL:89` clear) is the expert segment's clear class,
+symmetric with relaxation 3's `k22RankCleared`; `k22Cleared` is their union and
+`OccSim.mono_cleared` moves each segment's `OccSim` to it. `k22HandExpRun_cases` gives the hand
+expert block event by event, hence the agent and load clauses (`genK22_expSeg_occAgent`,
+`genK22_expSeg_occLoad`). Store coverage: a zero count has its image in `k22ExpCleared` with every
+hand store to it storing 0 (`k22HandExpBlock_zero`); a nonzero count is in the segment's write set,
+since the head leaves the cell 0, the segment ends with the count there
+(`genK22_expertSeg_handCounts`) and a sound footprint keeps every cell outside its write set.
+`genK22_expertSeg_occSim` is the expert `OccSim (k22φ L) (k22Extra L rank) (k22ExpCleared L rank)`
+from the head run, all five clauses.
+
 **Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, `K22LoopInv`); the
 frame's binding of the factory constants other than through the candidate premise
 `K22FrameCaptures` (until P9); and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
 `k22RankSegFrame`, the offset-0 bases and dense axes of `genK22_dl142_k22φ`/`genK22_dl143_k22φ`);
-the expert segment's `OccSim` other than its write and read clauses (store coverage of a column
-the thread's tokens never select, whose hand store of 0 has no generated write in the segment, and
-the agent and load clauses); the reductions after the DL-85 barriers; `sim_run_fwd`; the DRF
+the reductions after the DL-85 barriers; `sim_run_fwd`; the DRF
 transfer; the proofs of `GenK22Correct` and of the candidate; `SoundLaunch`, of which
 `Nested.threadLaunchAt_footprints` gives only the `footprints` field, at thread-scoped cursors
 (DL-135 (1)). -/
@@ -812,14 +823,18 @@ issued before the occurrence. Three relaxations against the lockstep form:
    `DL:101`/`DL:143` read the cell they write and the hand model has one store per cell
    (idealization (a));
 2. a segment with no hand counterpart (`ys = []`) **before the clear barrier** (`seen < 2 * off`)
-   may write the clear class `cleared` (pinned to `k22RankCleared`, §14): the rank clear `DL:120`,
-   which the clear barrier orders and no hand event mirrors;
+   may write the clear class `cleared` (pinned to `k22RankCleared`, §14, for the rank segment and,
+   since round 22, to `k22ExpCleared`, §34, for the expert segment; `k22Cleared` joins them): the
+   rank clear `DL:120` and the expert clear `DL:89`, which the clear barrier orders and no hand
+   event mirrors;
 3. a hand store of the block may have its image in `cleared` instead of the write set, **provided
    the hand store stores 0** (an obligation here, not prose). `DL:143` runs only under the
    `DL:141` guard (`genK22C_dl140_shape`), so a thread none of whose tokens selects column `col`
    never writes `[tx, col]` in the rank segment, while the hand thread stores the count 0 there
    (`rankShStore`). The generated cell then holds the 0 of the `DL:120` share of thread
-   `(2 * tx + col / 4) % 256` (`genK22_rankClear_cover`), possibly the thread itself. -/
+   `(2 * tx + col / 4) % 256` (`genK22_rankClear_cover`), possibly the thread itself. The expert
+   segment is symmetric (round 22): `DL:101` runs only when a slot selects the expert, and the
+   cell otherwise keeps the thread's own `DL:89` zero. -/
 def OccSim (φ : Addr → Addr) (extra cleared : Set Addr) (c : Cta) (j off seen : Nat) :
     Occurrence → List Occurrence → Prop
   | .segment a R W, ys =>
@@ -9254,5 +9269,198 @@ theorem genK22_expertSeg_occFp (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
   have hys := k22HandExpBlock_hys L rank cfg bx tx a hsm
   exact ⟨g1, h1, genK22_expSeg_occWrite cfg clearCfg k22Plan H hloc ha hbase hrange _ hys cleared seen off,
     genK22_expSeg_occRead cfg clearCfg k22Plan H hloc ha hbase hrange _ hys⟩
+
+/-! ### Round 22 (§34): the expert clear class and the whole expert `OccSim`
+
+Coordinator decision (tier A) on the round-21 finding: the unsigned `OccSim` parameters get an
+expert clear class `k22ExpCleared` (every cell of each expert CTA's `[256, 4]` counts buffer, the
+`DL:89` clear), symmetric with relaxation 3's rank class `k22RankCleared` (`DL:120`). A hand store
+`.expStore col` of a count 0 has its image in `k22ExpCleared`, where the generated cell keeps the
+head's `DL:89` zero when none of the thread's slots selects the expert. A nonzero count is
+written by the segment: the head leaves the cell 0 (`genK22_lowHead8_ok`), the segment ends with
+the nonzero hand count there (`genK22_expertSeg_handCounts`), and a sound footprint keeps every
+cell outside the write set (`stmtsFx_sound_lib`). `k22HandExpRun_cases` gives the hand block event
+by event (actor, store address and value), hence the agent clause (`genK22_expSeg_occAgent`) and
+the load clause (`genK22_expSeg_occLoad`, the block loads nothing). `genK22_expertSeg_occSim` is
+the expert `OccSim (k22φ L) (k22Extra L rank) (k22ExpCleared L rank)`, all five clauses.
+`k22Cleared` joins the two classes; `OccSim.mono_cleared` moves each segment's `OccSim` to it. -/
+
+/-- UNSIGNED (round 22). The `DL:89` clear class: every cell of each expert CTA's `[256, 4]`
+counts buffer. -/
+def k22ExpCleared (L : LayoutParams) (rank : Rank) : Set Addr :=
+  {p | ∃ bx t col, bx < L.smBegin ∧ t < 256 ∧ col < 4 ∧
+    p = φSh 4 (Layout.shExpertAddr rank bx t col)}
+
+/-- The expert clear class lies in shared space, like `k22RankCleared_shared`. -/
+theorem k22ExpCleared_shared (L : LayoutParams) (rank : Rank) :
+    k22ExpCleared L rank ⊆ {p | ∃ c, p.space = .shared c} := by
+  rintro p ⟨bx, t, col, -, -, -, rfl⟩
+  exact ⟨Layout.layoutCta rank bx, by simp [φSh, Layout.shExpertAddr]⟩
+
+/-- UNSIGNED (round 22). The clear class of the simulation: the rank and the expert classes. -/
+def k22Cleared (L : LayoutParams) (rank : Rank) : Set Addr :=
+  k22RankCleared L rank ∪ k22ExpCleared L rank
+
+/-- `OccSim` is monotone in its clear class. -/
+theorem OccSim.mono_cleared {φ : Addr → Addr} {extra cl cl' : Set Addr} (h : cl ⊆ cl')
+    {c : Cta} {j off seen : Nat} {x : Occurrence} {ys : List Occurrence}
+    (hx : OccSim φ extra cl c j off seen x ys) : OccSim φ extra cl' c j off seen x ys := by
+  cases x
+  case segment a R W =>
+    obtain ⟨h1, h2, h3, h4, h5⟩ := hx
+    exact ⟨h1, fun q hq => (h2 q hq).imp_right fun hc => ⟨h hc.1, hc.2⟩, h3,
+      fun p hp => (h4 p hp).imp_right (Or.imp_left fun hc => ⟨hc.1, hc.2.1, h hc.2.2⟩), h5⟩
+  all_goals exact hx
+
+theorem k22φ_shExp_φSh (L : LayoutParams) (rank : Rank) (bx tx col : Nat) :
+    k22φ L (Layout.shExpertAddr rank bx tx col) = φSh 4 (Layout.shExpertAddr rank bx tx col) := by
+  simp [k22φ, k22Width, φSh, Layout.shExpertAddr]
+
+/-- **The hand expert run, event by event.** Every emission of `k22HandExpRun` from `.expStore col`
+in `n` steps is by the hand thread `layoutThread rank bx tx` and is the plain store of
+`tokens_per_expert_per_thread[tx, c']` for some `col ≤ c' < col + n`, carrying the count
+`threadExpertCount bx tx c'`. -/
+theorem k22HandExpRun_cases (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg) (bx tx : Nat) :
+    ∀ (n col : Nat), ∀ e ∈ k22HandExpRun L rank cfg bx tx n (.expStore col),
+      e.actor = Layout.layoutThread rank bx tx ∧ ∃ c', col ≤ c' ∧ c' < col + n ∧
+        e.event = .access .store (Layout.shExpertAddr rank bx tx c') .plain ∧
+        e.data = .store (.of .nat (L.threadExpertCount bx tx c'))
+  | 0, _, e, he => by simp [k22HandExpRun] at he
+  | n + 1, col, e, he => by
+    simp only [k22HandExpRun, isExpStorePC, if_true, Layout.k22Next] at he
+    rcases List.mem_cons.1 he with rfl | he
+    · exact ⟨rfl, col, le_refl _, by omega, rfl, rfl⟩
+    · split_ifs at he with h1
+      · obtain ⟨ha, c', h2, h3, h4⟩ := k22HandExpRun_cases L rank cfg bx tx n (col + 1) e he
+        exact ⟨ha, c', by omega, by omega, h4⟩
+      all_goals cases n <;> simp [k22HandExpRun, isExpStorePC] at he
+
+theorem k22StartPC_exp (L : LayoutParams) {bx tx : Nat} (hsm : bx < L.smBegin) :
+    k22StartPC L bx tx = .expStore 0 := by
+  simp [k22StartPC, hsm]
+
+/-- **`OccSim`'s agent clause for the expert segment.** Every occurrence of the hand expert block
+of the generated thread `.thread (layoutCta rank bx) w tx` is an event issued by its hand agent
+`simAgent`, with that actor. -/
+theorem genK22_expSeg_occAgent (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
+    (bx tx w : Nat) (hsm : bx < L.smBegin) :
+    ∀ y ∈ k22HandExpBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx)),
+      ∃ e, y = .issued (simAgent (.thread (Layout.layoutCta rank bx) w tx)) e ∧
+        e.actor = simAgent (.thread (Layout.layoutCta rank bx) w tx) := by
+  intro y hy
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  rw [k22StartPC_exp L hsm] at he
+  exact ⟨e, rfl, (k22HandExpRun_cases L rank cfg bx tx _ 0 e he).1⟩
+
+/-- **`OccSim`'s load clause for the expert segment**: the hand expert block loads nothing. -/
+theorem genK22_expSeg_occLoad (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
+    (bx tx : Nat) (a : Agent) (hsm : bx < L.smBegin) (R : Set Addr) :
+    ∀ q, (∃ y ∈ k22HandExpBlock L rank cfg bx tx a, y.access q .load .plain) → q ∈ R := by
+  rintro q ⟨y, hy, hq⟩
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  rw [k22StartPC_exp L hsm] at he
+  obtain ⟨-, c', -, -, hev, -⟩ := k22HandExpRun_cases L rank cfg bx tx _ 0 e he
+  simp [Occurrence.access, hev, Event.accesses] at hq
+
+/-- **Relaxation 3 for the expert block.** A store `tokens_per_expert_per_thread[tx, col]` of the
+hand expert block whose count is 0 has its image in the clear class `k22ExpCleared`, and every
+hand store to that address stores 0. -/
+theorem k22HandExpBlock_zero (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg) (bx tx : Nat)
+    (a : Agent) (hsm : bx < L.smBegin) (htx : tx < 256) {col : Nat} (hc4 : col < 4)
+    (hz : L.threadExpertCount bx tx col = 0) :
+    k22φ L (Layout.shExpertAddr rank bx tx col) ∈ k22ExpCleared L rank ∧
+      ∀ e, Occurrence.issued a e ∈ k22HandExpBlock L rank cfg bx tx a →
+        e.event = .access .store (Layout.shExpertAddr rank bx tx col) .plain →
+        e.data = .store (.of .nat 0) := by
+  refine ⟨⟨bx, tx, col, hsm, htx, hc4, k22φ_shExp_φSh L rank bx tx col⟩, ?_⟩
+  intro e he hev
+  obtain ⟨e', he', hee⟩ := List.mem_map.1 he
+  injection hee with _ hee
+  subst hee
+  rw [k22StartPC_exp L hsm] at he'
+  obtain ⟨-, c', -, -, hev', hd⟩ := k22HandExpRun_cases L rank cfg bx tx _ 0 e' he'
+  rw [hev] at hev'
+  simp only [Layout.shExpertAddr, Event.access.injEq, Addr.mk.injEq, true_and, and_true] at hev'
+  have := (Nat.pair_eq_pair.1 hev').2
+  subst this
+  rw [hd, hz]
+
+/-- **The whole expert `OccSim`** (round 22). For a thread of an expert CTA `bx < smBegin`, under
+the premises of `genK22_expertSeg_handCounts` and `genK22_expertSeg_occFp`: the head `DL:78–93`
+runs to `g1`, and the expert segment `DL:96–101` from `g1`, with its read and write sets, stands
+for the hand expert block `k22HandExpBlock` of the generated thread `.thread (layoutCta rank bx) w
+tx` in the sense of `OccSim (k22φ L) (k22Extra L rank) (k22ExpCleared L rank)`: the agent and load
+clauses, store coverage (a nonzero count is written, a zero count is in the clear class) and the
+write and read clauses. -/
+theorem genK22_expertSeg_occSim (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (bx tx g : Nat) (c : Worker) (htx : tx < 256)
+    (hctx : c.allocs = k22Allocs) (hk : K22Consts c.consts) (hag : c.agent = .thread c.cta g tx)
+    (htid : c.tid.isSome = Bool.true) (ha : AllocsScoped c)
+    (hcta : c.cta = Layout.layoutCta rank bx)
+    (hstor : c.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread")
+    (hst : c.storage `expert_begin_idx ≠ c.storage `expert_end_idx)
+    (hsb : c.storage `expert_begin_idx ≠ c.storage `expert_idx)
+    (hse : c.storage `expert_end_idx ≠ c.storage `expert_idx)
+    (f : Expr.Frame) (hf : K22StartFrame f) {ne : Int}
+    (hbx : f.names.lookup `bx = some (.integer bx))
+    (heps : f.names.lookup `experts_per_sm = some (.integer 4))
+    (hne : f.names.lookup `num_experts = some (.integer ne))
+    (hth : f.names.lookup `threads = some (.integer 256))
+    (hnt : f.names.lookup `num_tokens = some (.integer L.numTokens))
+    (hfi : f.fixed.contains `i = Bool.false) (hfj : f.fixed.contains `j = Bool.false)
+    (htopk : K22TopkInput L rank f) (h256 : L.threads = 256) (hB : K22ExpertCountBound L)
+    (hEPS : L.expertsPerSM = 4) (hNE : (L.numExperts : Int) = ne) (hsm : bx < L.smBegin)
+    (hb : (bx : Int) * 4 + 4 < 2^31) (hner : -2^31 ≤ ne ∧ ne < 2^31) (w j off seen : Nat) :
+    ∃ g1, (stmtsFx c ((k22LowBody cfg clearCfg tx).take 8)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g1 ∧
+      OccSim (k22φ L) (k22Extra L rank) (k22ExpCleared L rank) (Layout.layoutCta rank bx) j off seen
+        (.segment (.thread (Layout.layoutCta rank bx) w tx)
+          ((stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1)
+            (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).reads g1)
+          ((stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1)
+            (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes g1))
+        (k22HandExpBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx))) := by
+  set A := simAgent (.thread (Layout.layoutCta rank bx) w tx)
+  obtain ⟨g1, h1, hw, hr⟩ := genK22_expertSeg_occFp cfg clearCfg L rank bx tx g c htx hctx hk hag
+    htid ha hcta hstor hst hsb hse f hf hbx heps hne hth hnt hfi hfj htopk h256 hEPS hNE hsm hb
+    hner A (k22ExpCleared L rank) seen off
+  obtain ⟨g1', h1', g2, h2, hv⟩ := genK22_expertSeg_handCounts cfg clearCfg L rank bx tx g c htx hctx
+    hk hag htid hst hsb hse f hf hbx heps hne hth hnt hfi hfj htopk h256 hB hEPS hNE hb hner
+  obtain ⟨g1'', h1'', -, -, -, -, -, -, -, -, -, -, hz1, -⟩ :=
+    genK22_lowHead8_ok cfg clearCfg htx c hctx hk hag htid hst f hf hbx heps hne ⟨by omega, hb⟩ hner
+  rw [h1] at h1' h1''
+  cases h1'
+  cases h1''
+  have hz : ∀ e < 4, g1.memory.cell
+      (rowCell (k22View c.storage c.cta c.tid expShAlloc [256, 4]) tx e) = .of .int 0 := hz1
+  have hbase : (k22View c.storage c.cta c.tid expShAlloc [256, 4]).base =
+      ⟨.shared (Layout.layoutCta rank bx), "tokens_per_expert_per_thread", 0⟩ := by
+    simp [k22View, expShAlloc, Allocation.addr, AllocForm.space, hcta, hstor]
+  have hcnt : L.expertCount bx = min (bx * 4 + 4) L.numExperts - bx * 4 := by
+    simp [Layout.LayoutParams.expertCount, Layout.LayoutParams.expertEnd,
+      Layout.LayoutParams.expertBegin, hEPS]
+  have hS := stmtsFx_sound_lib c (contractsSoundAt_threadLibraryAt c k22Plan) ha
+    ((armOf (dl95C cfg clearCfg)).take 1)
+  refine ⟨g1, h1, genK22_expSeg_occAgent L rank cfg bx tx w hsm, ?_,
+    genK22_expSeg_occLoad L rank cfg bx tx A hsm _, hw, hr⟩
+  rintro q ⟨y, hy, hq⟩
+  obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+  rw [k22StartPC_exp L hsm] at he
+  obtain ⟨-, col, -, hc, hev, -⟩ := k22HandExpRun_cases L rank cfg bx tx _ 0 e he
+  simp only [Occurrence.access, hev, Event.accesses, List.mem_singleton, Prod.mk.injEq,
+    true_and, and_true] at hq
+  subst hq
+  rw [Nat.zero_add] at hc
+  have hc4 : col < 4 := by
+    rw [hcnt] at hc
+    have := lt_of_lt_of_le hc (Nat.sub_le_sub_right (min_le_left _ _) _)
+    omega
+  by_cases hzc : L.threadExpertCount bx tx col = 0
+  · exact .inr (k22HandExpBlock_zero L rank cfg bx tx A hsm htx hc4 hzc)
+  · refine .inl (Classical.byContradiction fun hn => hzc ?_)
+    have hfr := hS.frame g1 g2 h2 _ hn
+    rw [← rowCell_shExp hbase L tx col, hv col hc, hz col hc4] at hfr
+    injection hfr with _ hfr
+    exact_mod_cast hfr
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
