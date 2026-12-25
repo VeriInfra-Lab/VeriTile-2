@@ -932,6 +932,7 @@ globs = [
   "tests.lean.TileLangLoops",
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangExec",
+  "tests.lean.TileLangAllocCaptures",
   "tests.lean.TileLangExecFootprint",
   "tests.lean.TileScaleCursorNested",
   "tests.lean.TileScaleNestedLaunchAt",

@@ -406,7 +406,7 @@ private theorem execStmt_copy (R : RoundingModel) (allocs : List Allocation) (ct
       .ok { f with memory := σ' } := by
   unfold execTileLangStmt
   rw [Exec.execStmt]
-  have hc : Exec.contractFor ⟨.tileLang, R, Ops.supportConservative, allocs, cta, (·.toString)⟩ f
+  have hc : Exec.contractFor ⟨.tileLang, R, Ops.supportConservative, allocs, cta, (·.toString), []⟩ f
       (.invoke `T.copy [.pos srcV, .pos dstV]) = .ok (Ops.copyContract R (.cta cta) src dst) := by
     change (do
       let x ← Ops.copySide .tileLang f.names (some srcV) (some dstV)
@@ -460,7 +460,7 @@ private theorem execStmt_parallel (R : RoundingModel) (allocs : List Allocation)
     (f : Expr.Frame) (var : Name) (n : Nat) (hn : n < 2 ^ 31) (loopBody : List Statement)
     (σ' : DistState)
     (fresh : f.fixed.contains var = false)
-    (scalar : ∀ g, Exec.execStmts ⟨.tileLang, R, Ops.supportConservative, allocs, cta, (·.toString)⟩ g loopBody =
+    (scalar : ∀ g, Exec.execStmts ⟨.tileLang, R, Ops.supportConservative, allocs, cta, (·.toString), []⟩ g loopBody =
       loopBody.foldlM Expr.step g)
     (hrun : execParallelLoop var loopBody n f = .ok { f with memory := σ' }) :
     execTileLangStmt R allocs cta f (.loop [var] `T.Parallel [.pos (.integer n)] loopBody) =
