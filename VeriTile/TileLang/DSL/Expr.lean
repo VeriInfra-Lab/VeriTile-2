@@ -385,8 +385,8 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
     unless dst.axes.isEmpty do throw "element assignment requires a single cell"
     let val ← match dst.dtype, v with
       | .int, .integer i => pure (MemCell.of .int (if dst.int64 then i else narrow i))
-      | .int, .int64 i =>
-        if dst.int64 then pure (MemCell.of .int i) else throw "buffer store dtype mismatch"
+      -- TVMScript `BufferStore` casts to the cell dtype (`ir.cc:649`): int64 into int32 truncates (#2804).
+      | .int, .int64 i => pure (MemCell.of .int (if dst.int64 then i else narrow i))
       | .bool, .boolean b => pure (MemCell.of .bool b)
       | t, v => do
         let some d := floatOfTile t | throw "buffer store dtype mismatch"
