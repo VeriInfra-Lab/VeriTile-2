@@ -42,8 +42,9 @@ private def while_ (body : List Statement) : Statement := .whileLoop cond (body 
   [.whileLoop cond [decl, .assign (.index `x z) (.integer 2), .assign (.index `out z) (.index `x z), step]]
 -- Each iteration's cell starts unstored, so a read before the store of the same iteration is refused.
 #guard result [while_ [decl, use, store]] == s!"{Scale.scalarReadBeforeStore}: x"
--- The body may run zero times: its stores do not count after the loop.
-#guard result [decl, while_ [store], use] == s!"{Scale.scalarReadBeforeStore}: x"
+-- The body may run zero times: its stores do not count after the loop; #2804 P1: the read
+-- after it then gets the pinned 0 of a declaration outside every loop.
+#guard result [decl, while_ [store], use] == "accepted"
 -- A scalar declared before the loop and stored in it keeps one cell (`token_idx += 1` in DD:332's body).
 #guard result [decl, store, while_ [store, use], use] == "accepted"
 -- Refusal: a declaration escaping the loop (a use after it).
@@ -70,7 +71,7 @@ private def cond0 : Value := .binary .lt (.ident `tx) (.integer 2)
   some [scalar `x, scalar `x]
 -- Each declaration starts unstored, and a use after the `while` that declares it stays refused.
 #guard result [while_ [decl, store], while_ [decl, use]] == s!"{Scale.scalarReadBeforeStore}: x"
-#guard result [while_ [decl, store], decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [while_ [decl, store], decl, use] == "accepted"
 #guard result [while_ [decl, store], while_ [store]] == "allocation shadows or escapes its scope"
 
 -- #2804 F18 (DL-162) in a `while` body: a `T.alloc_local` that the next statement clears is admitted.
@@ -159,24 +160,26 @@ fields. -/
   varTypesL (senderWhile NcAdmission.k26Original) == ["int32", "int32"]
 
 /- F7d: both programs get past "allocation outside a serial or launch scope" at the sender
-`while`. K26's sender loop lowers; K25's stops inside it at the int64 `idx_value`
-declaration, the next stop (the DL-111 int64/float32 cells). The receiver loops lower in
+`while`. K26's sender loop lowers; K25's stopped inside it at the int64 `idx_value`
+declaration until #2804 P1 admitted the int64/float32 cells. The receiver loops lower in
 both (`DD:451`, `DD:693`). -/
 #guard result (senderWhile NcAdmission.k26Original) == "accepted"
-#guard result (senderWhile NcAdmission.k25Original) == "expected an uninitialized int32 scalar declaration"
+-- #2804 P1: the int64 and float32 scalars are admitted.
+#guard result (senderWhile NcAdmission.k25Original) == "accepted"
 #guard result (int32L (senderWhile NcAdmission.k25Original)) == "accepted"
 #guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
   result (receiverWhile p) == "accepted"
 #guard (lowered (senderWhile NcAdmission.k26Original)).toOption.map (·.allocs.map (·.name)) ==
   some [`chunk_token_idx, `dst_slot_idx]
 
-/- The next stop of each whole launch body. K25: the int64 scalar above. K26, and K25 with
-its int64/float32 scalars read as int32: the receiver arm's `total_offset`, stored only under
-`T.shuffle_elect(32)` and then read by every lane through `T.tvm_warp_shuffle` (row F6b). -/
-#guard refusalOf NcAdmission.k25Original == "expected an uninitialized int32 scalar declaration"
-#guard refusalOf NcAdmission.k26Original == s!"{Scale.scalarReadBeforeStore}: total_offset"
-#guard result (int32L (kernelBody NcAdmission.k25Original)) ==
-  s!"{Scale.scalarReadBeforeStore}: total_offset"
+/- The whole launch bodies. Before #2804 P1, K25 stopped at the int64 scalar above, and K26
+(and K25 with its scalars read as int32) at the receiver arm's `total_offset`, stored only
+under `T.shuffle_elect(32)` and then read by every lane through `T.tvm_warp_shuffle` (row F6b).
+That read now gets the pinned 0 (`Scale.zeroDecls`). -/
+-- #2804 P1: both bodies now lower; `total_offset` gets the pinned 0 on the lanes that skip it.
+#guard refusalOf NcAdmission.k25Original == "accepted"
+#guard refusalOf NcAdmission.k26Original == "accepted"
+#guard result (int32L (kernelBody NcAdmission.k25Original)) == "accepted"
 
 /- The cursor does not unroll these loops yet. None of the four `while` loops of either
 kernel (sender `DD:332`/`DD:343`, receiver `DD:451`/`DD:452`; K26 `DD:601`/`DD:612`/`DD:693`/
