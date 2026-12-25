@@ -21,7 +21,7 @@ holds the rewrite's fresh names `K` (counter and bound), which the executor neve
   `k28_to_rewritten` and every progress theorem of `TokenLoopCounting` apply to executor runs
   (`exec_k25_to_rewritten`, `exec_k25_outer_progress`).
 
-**The receiver round from its text (§21–§22).** `DD:452–514` (K25) and `DD:694–…` (K26) are found
+**The receiver round from its text (§21–§22).** `DD:452–514` (K25) and `DD:694–743` (K26) are found
 in the quoted references. `poll_run`: the poll loop `DD:452` keeps the head and
 `num_tokens_to_recv`, and for thread `recv_thread_id_in_rank == 0` it is left only by its
 `break`, with the tail it read different from the head (`!=` law). `rest_run`: after the poll,
@@ -34,7 +34,7 @@ at least one, so the loop runs at most `num_tokens_to_recv` rounds (`recv_rounds
 hypotheses besides `L` are memory facts about one word and the publish through the named barrier:
 - `hread`: thread 0's last poll of round `r` reads store `pos r`; `hcoh`: `pos` does not
   decrease (read coherence of one word); `hL0`: the word holds `0` first (the launch zeroes it);
-- `hpub`: after the named barrier `DD:457`/`DD:699`, every receiver thread reads back from
+- `hpub`: after the named barrier `DD:461` (K25) / `DD:703` (K26), every receiver thread reads back from
   `shared_channel_tail_idx` the value thread 0 stored there. This is the #1557 named-barrier
   reading (row 12 of the #1557 package, `namedSyncThreads_round_tileScale`, with A4 and A5(b)).
   #1557 is not on main yet, so it stays a hypothesis named `hpub_1557_row12`.
@@ -396,7 +396,7 @@ theorem run_leaf_cons {R : Reading σ} {st : Statement} {ss : List Statement} {s
   | leaf _ hl hr => exact ⟨_, hl, hr⟩
   | _ => simp [plain] at hp
 
-/-- **The poll loop `DD:452`.** It keeps the head, `num_tokens_to_recv` and the thread id; for
+/-- **The poll loop `DD:452–458` (K25) / `DD:694–700` (K26).** It keeps the head, `num_tokens_to_recv` and the thread id; for
 the thread with id `0` it is left only by its `break`, with the tail it read different from the
 head. -/
 theorem poll_run {R : RecvReading σ} {ld pub : Statement} (hpl : plain ld = Bool.true)
@@ -462,7 +462,7 @@ theorem poll_run {R : RecvReading σ} {ld pub : Statement} (hpl : plain ld = Boo
           exact ⟨rfl, by rw [hh₃, hh₂], by rw [hn₃, hn₂], by rw [hr₃, hr₂],
             fun _ => by rw [ht₃, hh₃]; exact fun h => hne' h.symm⟩
 
-/-- **The rest of a receiver round** (`DD:457–514`): the head becomes the tail read back from
+/-- **The rest of a receiver round** (`DD:461–513` in K25, `DD:703–742` in K26): the head becomes the tail read back from
 `shared_channel_tail_idx`, and `num_tokens_to_recv` loses `tail - head`. -/
 theorem rest_run {R : RecvReading σ} {sync rd : Statement} {mid mid2 : List Statement}
     {Am Am2 : Deltas} (hps : plain sync = Bool.true) (hpr : plain rd = Bool.true)
