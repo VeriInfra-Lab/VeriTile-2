@@ -21,7 +21,7 @@ Vacuity labels (owner list 83 item 4d). The four field theorems hold for every t
 the scan threads of CTAs `1..C` they are vacuous past the start state:
 `GeneratedK27Start.genK27_scan_start_fails` shows that a scan thread's start walk selects the scan
 arm and fails, so the thread takes no step (its start segment fails). The initial configuration is
-then a `Fault` for every `N ≥ 1` and `C ≥ 1` (`GeneratedK27Clear.genK27_initial_fault`), and any later K27 `¬ Fault`, `Safe` or
+then a `Fault` for every `N ≥ 1` and `C ≥ 1` (`GeneratedK27Clear.genK27_initial_fault`, a front-end model gap, not a kernel finding), and any later K27 `¬ Fault`, `Safe` or
 `ImplementsAll` claim on this launch is false until the front end admits `DC:47` (`T.ceildiv`,
 #2928) and `DC:45` (`T.thread_return`). For CTA `0` they are not vacuous at the start:
 `GeneratedK27Start.genK27_cta0_steps` shows every CTA-0 thread issues the `DC:36` arrival, and

@@ -1,5 +1,6 @@
 import bench.tilelang.deepep_v1.GeneratedK27Start
 import VeriTile.Dist.Judgment
+import VeriTile.TileLang.Scale.MemCutMeta
 
 /-! # #2597 K27: CTA 0 past the `DC:36` arrival, and the initial `Fault` of the scan arm
 
@@ -7,7 +8,9 @@ UNSIGNED, CANDIDATE, NO CLAIM. No ledger row, signed statement or frozen definit
 
 - `genK27_scan_segment_none`, **`genK27_initial_fault`**: the start segment of a scan thread
   (CTA `b > 0`) never runs, so for every `N ≥ 1` and `C ≥ 1` the initial configuration of
-  `genK27Launch` is a `Fault` (scan thread `(0, 1, 0)` is ready and has no step).
+  `genK27Launch` is a `Fault` (scan thread `(0, 1, 0)` is ready and has no step). This is a model
+  gap, not a kernel finding: it holds only because the front end does not yet admit the scan arm
+  (`DC:47`, fixed by #2928, and `DC:45`).
 - **`genK27_cta0_dc36`**: from its start cursor, every CTA-0 thread issues the `DC:36`
   arrival (a plain `add 1` on the rendezvous counter of key `0`), then, from the arrival's
   continuation, the plain return at `T N * N` arrivals, and reaches a cursor at `DC:37` (the
@@ -23,8 +26,12 @@ The generic lemmas `rendezvous_round_names`, `nested_next_eq_lib`, `after_lib_of
 `invokeFx_names` and `wordsPre` are copies of the K24 lane's (`GeneratedK24Patched`,
 `GeneratedK24Launch`), which has not landed.
 
-Not proved here: the patched-40 to patched-43 steps of CTA 0 (the acquire load, its write-back
-and `T.sync_threads()`) and its finish; the clears' run itself (the DL-130 fill); `rosters`. -/
+- Round 5: the patched 40–43 tail ported from K24 (`genK27_cta0_tail_ld`, `genK27_cta0_tail_skip`,
+  `genK27_cta0_wb_sync`, `genK27_cta0_ld_finish`, `sync_rest` on the `T N`-thread barrier of CTA
+  `0`), `genK27_cta0_dc39_tail` and **`genK27_cta0_finish`**: every CTA-0 thread runs from its start
+  to its finish on `genK27Launch`, once its two clears have run.
+
+Not proved here: the clears' run itself (the DL-130 fill premise); `rosters`. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27Clear
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -55,7 +62,12 @@ theorem genK27_scan_segment_none (plan : Ops.FillPlan) (env : Dist.Launch Unit) 
 /-- UNSIGNED, CANDIDATE. **The initial configuration is a `Fault`** for every `N ≥ 1` and
 `C ≥ 1`, in every start state: scan thread `0` of CTA `1` on rank `0` is ready at its start
 cursor and has no step. So no `¬ Fault`, `Safe` or `ImplementsAll` claim holds on this launch
-until the front end admits the scan arm (`DC:47`, `DC:45`, `DC:52`). -/
+until the front end admits the scan arm.
+
+**This is a model gap, not a kernel finding.** The theorem holds only because the current front end
+does not yet admit the scan arm: `DC:47` (`T.ceildiv`, fixed by #2928) and `DC:45`
+(`T.thread_return` inside a branch), and behind them the `DC:52` loop. It says nothing about the
+DeepEP kernel itself. -/
 theorem genK27_initial_fault (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
     {N C M : Nat} (hN1 : 0 < N) (hC1 : 0 < C) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
     (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31) (σ : DistState) :
@@ -640,6 +652,512 @@ theorem genK27_cta0_to_p40 (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
     σ2 f hf
   exact RelThen.mono (fun q σ h => ArrRound.mono (fun p4 h4 => ⟨h4.1, h4.2.1, h4.2.2.1, h4.2.2.2.1⟩) h) h4
 
+/-! ## Patched 41–43 on the nested program -/
+
+/-- The cell of patched 40, as the executor allocates it for thread `tx` of rank `r`. -/
+def acqView (r tx : Nat) : Expr.Region :=
+  ⟨⟨.local ⟨r, [0]⟩ tx, ⟨Name.toString `barrier_acq⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
+
+/-- The walk of patched 40–43: allocate, evaluate `tx < num_ranks`, and stop at the `T.ld`
+site or at the `T.sync_threads()` site. -/
+theorem tail_walk (ctx : Worker) (chk : List Statement → Expr.Frame → Except String Unit)
+    (K : Walk) (lib : Ops.Library) :
+    Nested.walkL ctx [] chk [acq, if41, sync43] [] K lib =
+      .seq (stmtFx ctx acq lib) (.cond (Expr.eval · (.binary .lt (.ident `tx) (.ident `num_ranks)))
+        (Expr.evalReads · (.binary .lt (.ident `tx) (.ident `num_ranks))) fun
+          | .boolean Bool.true => .leaf (chk [ld42, sync43]) [ld42, sync43]
+          | .boolean Bool.false => .leaf (chk [sync43]) [sync43]
+          | _ => .fail "expected a boolean condition") := by
+  rfl
+
+theorem tail_code (p : Cursor) (ht : p.todo = [acq, if41, sync43]) (hsig : p.signals = []) :
+    Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+  simp only [Cursor.code, ht, hsig]; rfl
+
+/-- A frame with patched 40's binding. -/
+def withAcq (f : Expr.Frame) (r tx : Nat) : Expr.Frame :=
+  {f with names := (`barrier_acq, .region (acqView r tx)) :: f.names, fixed := `barrier_acq :: f.fixed}
+
+/-- Patched 40 binds `barrier_acq` to the thread's own int32 cell. -/
+theorem acq_run (N C M r tx : Nat) (lib : Ops.Library) (f : Expr.Frame) :
+    (stmtFx (genArgs N C M r 0 tx).worker acq lib).run f =
+      .ok (withAcq f r tx) := by
+  simp [acq, stmtFx, k27Allocs, allocFx, allocate, ScaleArgs.worker,
+    ScaleArgs.execContext, Worker.tid, Exec.region, Allocation.addr, genArgs,
+    ScaleArgs.linearThreadIdx, acqView, withAcq, bind, Except.bind, pure, Except.pure, AllocForm.space,
+    Expr.denseAxes]
+
+open private binary intOf from VeriTile.TileLang.DSL.Expr in
+/-- Patched 41's condition is `tx < N`. -/
+theorem eval_cond (f : Expr.Frame) {tx N : Nat} (h1 : f.names.lookup `tx = some (.integer tx))
+    (h2 : f.names.lookup `num_ranks = some (.integer N)) :
+    Expr.eval f (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean (decide (tx < N))) := by
+  simp [Expr.eval, h1, h2, binary, intOf, bind, Except.bind, pure, Except.pure]
+
+/-- The `T.ld` continuation of patched 42: the returned value `v` is assigned to `barrier_acq[0]`
+in the next segment, before the rest. -/
+def ldNext (q : Cursor) (v : Value) : Cursor :=
+  {q with todo := .assign (.index `barrier_acq [.atIndex (.integer 0)]) v :: q.todo}
+
+open private scaleArg? ncDefaultsOK from VeriTile.TileLang.DSL.Accepted in
+open private integer from VeriTile.TileLang.DSL.Expr in
+/-- **Patched 42.** The `T.ld` cut of thread `tx < N` is one load of its own rank's
+`barrier_signal[tx]`, a system-scope acquire under either memory-order pin. -/
+theorem ld_cut (q : Cursor) (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {N r tx : Nat} (htx : tx < N)
+    (hv : q.names.lookup `barrier_signal = some (.region (barrierView N r)))
+    (h1 : q.names.lookup `tx = some (.integer tx))
+    (h3 : q.names.lookup `barrier_acq = some (.region (acqView r tx))) (ha : a = genAgent r 0 tx) :
+    ∃ k, q.resolveCut ld42 a layout = .ok (.emitGroup
+        ⟨a, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire), .noValue⟩ [] k) ∧
+      (∀ cell v, MemCut.loadValue cell = .ok v → k [some cell] = .ok (ldNext q v)) ∧
+      ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e := by
+  rw [ld42, Cursor.resolveCut_ld]
+  subst ha
+  simp [Cursor.resolveLd, Cursor.memCell, scaleArg?, ncDefaultsOK, TileSignature.binds,
+    Cursor.peArg, Expr.subscripts, Expr.eval, integer, MemCut.peer, Params.indicesNames,
+    Params.valueNames, Expr.Region.select, Cursor.frame, Params.attributeBase, Agent.rankOf, htx,
+    hv, h1, h3, barrierView, acqView, genAgent, bind, Except.bind, pure, Except.pure]
+  generalize MemCut.sourceOf q.names = src
+  cases src <;> simp [Mem.lower, MemCut.args] <;>
+    exact ⟨_, rfl, fun cell v hv => by simp [hv, ldNext, bind, Except.bind, pure, Except.pure],
+      fun cell e he => by simp [he, bind, Except.bind]⟩
+
+theorem resume_cut_ld (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hterm : p.terminal = none) (hsig : p.signals = []) (f : Expr.Frame) :
+    (Nested.resume p [ld42, sync43]).cutAfter ctx layout f =
+      (Cursor.start f [sync43] []).resolveCut ld42 ctx.agent layout := by
+  simp only [Cursor.cutAfter, Nested.resume, hterm, Cursor.rest, hsig]
+  rfl
+
+theorem resume_rest_sync (p : Cursor) (hsig : p.signals = []) :
+    (Nested.resume p [sync43]).rest = Cursor.syncThreads :: [] := by
+  simp only [Cursor.rest, Nested.resume, hsig]; rfl
+
+theorem wb_none (ctx : Worker) (f : Expr.Frame) : (LocalWord.writeback ctx none).run f = .ok f := by
+  simp [LocalWord.writeback, Fx.ok]
+
+/-! ## Patched 43's return and the thread's finish -/
+
+/-- After the patched-43 arrival (continuation `k1`): the return half at the odd phase
+`2 j + 1`, and then a cursor with no statement left whose next step is the finish. -/
+def SyncRest (plan : Ops.FillPlan) (N C M r tx j : Nat)
+    (k1 : List (Option MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧
+      (∀ σ, p1.after (genArgs N C M r 0 tx).worker σ = .ok (p1.frame σ)) ∧ ∀ σ1, ∃ k2, (prog plan N C M r tx).next (.ok p1) σ1 =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ (threadsOf N) (2 * j + 1), .noValue⟩ [] k2 ∧
+    ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [] ∧ p2.pending = none ∧ p2.terminal = none ∧
+      ∀ σ2, (prog plan N C M r tx).next (.ok p2) σ2 = .finish
+
+/-- Patched 43 (arrival at `2 j`, return at `2 j + 1` on the `T N`-thread barrier of the
+thread's CTA), then the thread's finish. -/
+def SyncFinish (plan : Ops.FillPlan) (N C M r tx j : Nat) (q : Cursor) (σ : DistState) : Prop :=
+  ∃ k1, (prog plan N C M r tx).next (.ok q) σ =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ (threadsOf N) (2 * j), .noValue⟩ [] k1 ∧
+    SyncRest plan N C M r tx j k1
+
+/-- **Patched 43 and the finish.** A cursor whose remaining sites are exactly patched 43 cuts
+at the arrival; its continuation returns at the odd phase and then finishes. -/
+theorem sync_rest (plan : Ops.FillPlan) (N C M r tx j : Nat) {q : Cursor} {f : Expr.Frame}
+    (hterm : q.terminal = none) (hrest : q.rest = Cursor.syncThreads :: [])
+    (hn : SyncCut.threadsOf f.names = .ok (threadsOf N)) (hk : SyncCut.phaseOf f.names = .ok (2 * j)) :
+    ∃ k1, q.cutAfter (genArgs N C M r 0 tx).worker (genArgs N C M r 0 tx).signalRegion f =
+        .ok (.emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ (threadsOf N) (2 * j), .noValue⟩ [] k1) ∧
+      SyncRest plan N C M r tx j k1 := by
+  have hag := worker0_agent N C M r tx
+  obtain ⟨k1, h1c, hk1⟩ := Cursor.syncThreads_round (ss := [])
+    (layout := (genArgs N C M r 0 tx).signalRegion) (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx) (m := j)
+    hag hterm hrest hn hk
+  rw [hag] at h1c
+  refine ⟨k1, h1c, fun vs => ?_⟩
+  obtain ⟨p1, hp1, hc1, ha1, h2⟩ := hk1 vs
+  refine ⟨p1, hp1, hc1, ha1, fun σ1 => ?_⟩
+  obtain ⟨k2, hk2, hw⟩ := h2 σ1
+  have hn1 : Macro.anyNestedList (Cursor.site p1.signals) p1.code = Bool.false := by rw [hc1]; rfl
+  refine ⟨k2, ?_, fun ws => ?_⟩
+  · unfold prog
+    rw [nested_next_eq_lib _ _ _ hn1]
+    simp only [Cursor.program, after_lib_of_code_nil hc1, ha1, bind, Except.bind, hk2, hag]
+    simp [Except.toOption]
+  obtain ⟨p2, hp2, ht2, -, -, -, hpend2, hterm2, -, -⟩ := hw ws
+  have hc2 : p2.code = [] := by simp [Cursor.code, ht2]
+  have hr2 : p2.rest = [] := by simp [Cursor.rest, ht2]
+  refine ⟨p2, hp2, ht2, hpend2, hterm2, fun σ2 => ?_⟩
+  have hn2 : Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.false := by rw [hc2]; rfl
+  unfold prog
+  rw [nested_next_eq_lib _ _ _ hn2]
+  simp [Cursor.program, after_lib_of_code_nil hc2, after_empty' hc2 hpend2, Cursor.cutAfter,
+    hterm2, hr2, bind, Except.bind, Except.toOption]
+
+private theorem ne1 : (`tx == `barrier_acq) = Bool.false := by decide
+private theorem ne2 : (`num_ranks == `barrier_acq) = Bool.false := by decide
+private theorem ne3 : (`barrier_signal == `barrier_acq) = Bool.false := by decide
+private theorem ne4 : (SyncCut.threadsName == `barrier_acq) = Bool.false := by decide
+private theorem ne5 : (SyncCut.phaseName == `barrier_acq) = Bool.false := by decide
+
+/-- **Patched 41–42.** At a cursor of the post-`DC:39` continuation (patched 40–43) that
+binds `tx`, `num_ranks = N` and `barrier_signal`, a thread with `tx < N` issues, as its next
+event, the patched-42 load of its own rank's `barrier_signal[tx]` (DL-140 wrote that word from
+rank `tx` at `DC:39`). -/
+theorem genK27_cta0_tail_ld (plan : Ops.FillPlan) (N C M r tx : Nat) (htx : tx < N) (p : Cursor)
+    (ht : p.todo = [acq, if41, sync43]) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none)
+    (h1 : p.names.lookup `tx = some (.integer tx))
+    (h2 : p.names.lookup `num_ranks = some (.integer N))
+    (hv : p.names.lookup `barrier_signal = some (.region (barrierView N r))) (σ : DistState) :
+    ∃ k, (Nested.program (genArgs N C M r 0 tx).worker (genArgs N C M r 0 tx).signalRegion
+        (genLib plan N C M r 0 tx)).next (.ok p) σ =
+      .emitGroup ⟨genAgent r 0 tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
+        (.atomic .sys .acquire), .noValue⟩ [] k ∧
+      (∀ cell v, MemCut.loadValue cell = .ok v →
+        k [some cell] = .ok (ldNext (Cursor.start (withAcq (p.frame σ) r tx) [sync43] []) v)) ∧
+      ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e := by
+  have hag := worker0_agent N C M r tx
+  obtain ⟨k, hcut, hkont⟩ := ld_cut (Cursor.start (withAcq (p.frame σ) r tx) [sync43] []) (genArgs N C M r 0 tx).threadAgent
+    (genArgs N C M r 0 tx).signalRegion htx
+    (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne3, hv])
+    (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup, ne1, h1])
+    (by simp [withAcq, Cursor.start, Cursor.frame, List.lookup]) (genArgs_agent N C M r 0 tx)
+  have hc := eval_cond (withAcq (p.frame σ) r tx) (tx := tx) (N := N)
+    (by simp [withAcq, Cursor.frame, List.lookup, ne1, h1])
+    (by simp [withAcq, Cursor.frame, List.lookup, ne2, h2])
+  have hrun : (Nested.walk (genArgs N C M r 0 tx).worker (genArgs N C M r 0 tx).signalRegion p
+      (genLib plan N C M r 0 tx)).run (p.frame σ) = .ok (withAcq (p.frame σ) r tx, [ld42, sync43]) := by
+    rw [walk_nested_lib _ (tail_code p ht hsig)]
+    rw [ht, hsig, hpend, tail_walk]
+    simp only [Walk.seq, Walk.cond, Walk.leaf, wb_none, acq_run, bind, Except.bind]
+    rw [hc]
+    simp [htx, Nested.check, resume_cut_ld _ _ p hterm hsig, hcut]
+  refine ⟨k, ?_, hkont⟩
+  show ((Nested.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
+  rw [hrun]
+  rw [genArgs_agent] at hcut
+  simp [bind, Except.bind, resume_cut_ld _ _ p hterm hsig, genArgs_agent, hcut, Except.toOption]
+
+/-- **Patched 41, 43.** A thread with `N ≤ tx` skips the load: its next event is the
+patched-43 block-barrier arrival (`SyncCut.half` at the even phase `2 * j`, the CTA-scope
+release of the signed D8 row) on the `T N`-thread block barrier of its CTA; then the return and the
+finish (`SyncFinish`). -/
+theorem genK27_cta0_tail_skip (plan : Ops.FillPlan) (N C M r tx j : Nat) (htx : N ≤ tx) (p : Cursor)
+    (ht : p.todo = [acq, if41, sync43]) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none)
+    (h1 : p.names.lookup `tx = some (.integer tx))
+    (h2 : p.names.lookup `num_ranks = some (.integer N))
+    (hn : SyncCut.threadsOf p.names = .ok (threadsOf N)) (hk : SyncCut.phaseOf p.names = .ok (2 * j))
+    (σ : DistState) : SyncFinish plan N C M r tx j p σ := by
+  have hag := worker0_agent N C M r tx
+  have hc := eval_cond (withAcq (p.frame σ) r tx) (tx := tx) (N := N)
+    (by simp [withAcq, Cursor.frame, List.lookup, ne1, h1])
+    (by simp [withAcq, Cursor.frame, List.lookup, ne2, h2])
+  have hn1 : SyncCut.threadsOf (withAcq (p.frame σ) r tx).names = .ok (threadsOf N) := by
+    simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn
+  have hk1 : SyncCut.phaseOf (withAcq (p.frame σ) r tx).names = .ok (2 * j) := by
+    simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk
+  obtain ⟨k1, h1c, hs⟩ := sync_rest plan N C M r tx j (q := Nested.resume p [sync43])
+    (f := withAcq (p.frame σ) r tx) hterm (resume_rest_sync p hsig) hn1 hk1
+  have hnot : ¬ tx < N := by omega
+  have hrun : (Nested.walk (genArgs N C M r 0 tx).worker (genArgs N C M r 0 tx).signalRegion p
+      (genLib plan N C M r 0 tx)).run (p.frame σ) = .ok (withAcq (p.frame σ) r tx, [sync43]) := by
+    rw [walk_nested_lib _ (tail_code p ht hsig)]
+    rw [ht, hsig, hpend, tail_walk]
+    simp only [Walk.seq, Walk.cond, Walk.leaf, wb_none, acq_run, bind, Except.bind]
+    rw [hc]
+    simp [hnot, Nested.check, h1c]
+  refine ⟨k1, ?_, hs⟩
+  show ((Nested.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      (Nested.resume p fr.2).cutAfter _ _ fr.1).toOption.getD .finish = _
+  rw [hrun]
+  simp [bind, Except.bind, h1c, Except.toOption]
+
+/-! ## Patched 42's write-back to `barrier_acq[0]`, then patched 43 -/
+
+/-- The write-back statement of patched 42, with the loaded int32 `i`. -/
+def wb42 (i : Int) : Statement :=
+  .assign (.index `barrier_acq [.atIndex (.integer 0)]) (MemCut.literal i)
+
+theorem wb42_site (signals : List Name) (i : Int) : Cursor.site signals (wb42 i) = Bool.false := by
+  unfold wb42 MemCut.literal; split <;> rfl
+
+open private int32 negate binary signed intOf from VeriTile.TileLang.DSL.Expr in
+/-- The source literal of a loaded int32 evaluates to that integer. -/
+theorem eval_literal (f : Expr.Frame) {i : Int} (hi : -2^31 ≤ i ∧ i < 2^31) :
+    Expr.eval f (MemCut.literal i) = .ok (.integer i) := by
+  unfold MemCut.literal
+  split
+  · rename_i h
+    simp [Expr.eval, bind, Except.bind, pure, Except.pure]
+    rw [if_pos (by omega), max_eq_left h]
+  · rename_i h
+    have h1 : (-i).toNat - 1 < 2147483648 := by omega
+    have h2 : (((-i).toNat - 1 : Nat) : Int) = -i - 1 := by omega
+    simp [Expr.eval, negate, int32, binary, signed, intOf, bind, Except.bind, pure, Except.pure, h1,
+      h2]
+    rw [if_pos ⟨by omega, by omega⟩]
+    simp only
+    rw [if_neg (by decide), if_pos ⟨by omega, by omega⟩]
+    simp only [Except.ok.injEq, Expr.Scalar.integer.injEq]
+    omega
+
+open private assign lookupView integer from VeriTile.TileLang.DSL.Expr in
+/-- The write-back stores one cell, the thread's own `barrier_acq[0]`, and changes no binding. -/
+theorem wb_run (ctx : Worker) (lib : Ops.Library) (g : Expr.Frame) {r tx : Nat} {i : Int}
+    (hi : -2^31 ≤ i ∧ i < 2^31) (h : g.names.lookup `barrier_acq = some (.region (acqView r tx))) :
+    ∃ c, (stmtFx ctx (wb42 i) lib).run g =
+      .ok {g with memory := g.memory.putCell (acqView r tx).base c} := by
+  simp [wb42, stmtFx, stepFx, Expr.step, eval_literal g hi, assign, lookupView, h,
+    Expr.subscripts, Expr.eval, integer, acqView, Expr.Region.select, bind, Except.bind, pure,
+    Except.pure]
+
+/-- **Patched 42's write-back, then patched 43.** At the continuation of the patched-42 load
+(`ldNext`) with the loaded int32 `i`, the segment stores into the thread's own `barrier_acq[0]`
+cell and changes no binding, and the next event is the patched-43 block-barrier arrival
+(`SyncCut.half` at the even phase `2 j`) on the `T N`-thread barrier of the thread's CTA, then the
+return and the finish (`SyncFinish`). -/
+theorem genK27_cta0_wb_sync (plan : Ops.FillPlan) (N C M r tx j : Nat) (g : Expr.Frame) {i : Int}
+    (hi : -2^31 ≤ i ∧ i < 2^31)
+    (h3 : g.names.lookup `barrier_acq = some (.region (acqView r tx)))
+    (hn : SyncCut.threadsOf g.names = .ok (threadsOf N)) (hk : SyncCut.phaseOf g.names = .ok (2 * j))
+    (σ : DistState) :
+    (∃ c, (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).after (genArgs N C M r 0 tx).worker
+        σ (genLib plan N C M r 0 tx) =
+      .ok {(ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).frame σ with
+        memory := σ.putCell (acqView r tx).base c}) ∧
+    SyncFinish plan N C M r tx j (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)) σ := by
+  have hag := worker0_agent N C M r tx
+  have hsync : Cursor.site [] sync43 = Bool.true := rfl
+  have hcode : (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).code = [wb42 i] := by
+    simp only [Cursor.code, ldNext, Cursor.start]
+    rw [show Statement.assign _ (MemCut.literal i) = wb42 i from rfl]
+    simp [List.takeWhile, wb42_site, hsync]
+  have hrest : (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).rest =
+      Cursor.syncThreads :: [] := by
+    simp only [Cursor.rest, ldNext, Cursor.start]
+    rw [show Statement.assign _ (MemCut.literal i) = wb42 i from rfl]
+    simp [List.dropWhile, wb42_site, hsync]; rfl
+  have hnest0 : Macro.anyNestedList (Cursor.site []) [wb42 i] = Bool.false := by
+    show (Macro.anyNested (Cursor.site []) (wb42 i) || Bool.false) = Bool.false
+    rw [show Macro.anyNested (Cursor.site []) (wb42 i) = Cursor.site [] (wb42 i) from rfl,
+      wb42_site]
+    rfl
+  have hnest : Macro.anyNestedList (Cursor.site (ldNext (Cursor.start g [sync43] [])
+      (MemCut.literal i)).signals) (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).code =
+        Bool.false := by
+    rw [hcode]; exact hnest0
+  obtain ⟨c, hc⟩ := wb_run (genArgs N C M r 0 tx).worker (genLib plan N C M r 0 tx)
+    ((ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).frame σ) hi
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using h3)
+  have hafter : (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).after
+      (genArgs N C M r 0 tx).worker σ (genLib plan N C M r 0 tx) =
+      .ok {(ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).frame σ with
+        memory := σ.putCell (acqView r tx).base c} := by
+    have hl : (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).localPrefix = .ok [wb42 i] := by
+      simp only [Cursor.localPrefix, hcode]
+      rw [show (ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).signals = [] from rfl,
+        hnest0]
+      rfl
+    simp only [ldNext, Cursor.start, Cursor.frame] at hc
+    simp only [Cursor.after, Cursor.effect, hl]
+    simp [ldNext, Cursor.start, Cursor.frame, LocalWord.writeback, Fx.seq, Fx.ok, stmtsFx, bind,
+      Except.bind, hc]
+  refine ⟨⟨c, hafter⟩, ?_⟩
+  obtain ⟨k1, h1c, hs⟩ := sync_rest plan N C M r tx j
+    (q := ldNext (Cursor.start g [sync43] []) (MemCut.literal i))
+    (f := {(ldNext (Cursor.start g [sync43] []) (MemCut.literal i)).frame σ with
+      memory := σ.putCell (acqView r tx).base c}) rfl hrest
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using hn)
+    (by simpa [ldNext, Cursor.start, Cursor.frame] using hk)
+  refine ⟨k1, ?_, hs⟩
+  unfold prog
+  rw [nested_next_eq_lib _ _ _ hnest]
+  simp [Cursor.program, hafter, bind, Except.bind, h1c, Except.toOption]
+
+/-- A load result is the source literal of an int32: an `.int` cell in range, or (#2804 F1c) a
+counting-view `.nat` cell below `2^32` read back as the int32 of its 32 bits. -/
+theorem loadValue_int32 {cell : VeriTile.Triton.MemCell} {v : Value}
+    (h : MemCut.loadValue cell = .ok v) : ∃ i : Int, (-2^31 ≤ i ∧ i < 2^31) ∧ v = MemCut.literal i := by
+  unfold MemCut.loadValue at h
+  repeat' split at h
+  all_goals first
+    | (cases h; exact ⟨_, ‹_›, rfl⟩)
+    | (cases h; exact ⟨_, ⟨le_trans (by norm_num) (BitVec.le_toInt _),
+        lt_of_lt_of_le BitVec.toInt_lt (by norm_num)⟩, rfl⟩)
+    | cases h
+
+/-- **Patched 42 to the finish.** At the continuation of a patched-42 load whose cell holds an
+int32 (`MemCut.loadValue`), the segment stores the thread's own `barrier_acq[0]` and changes no
+binding, then patched 43 and the finish. -/
+theorem genK27_cta0_ld_finish (plan : Ops.FillPlan) (N C M r tx j : Nat) (q : Cursor) (σ : DistState)
+    (hn : SyncCut.threadsOf q.names = .ok (threadsOf N)) (hk : SyncCut.phaseOf q.names = .ok (2 * j))
+    (cell : VeriTile.Triton.MemCell) {v : Value} (hv : MemCut.loadValue cell = .ok v)
+    (σ' : DistState) :
+    (∃ c, (ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync43] []) v).after
+        (genArgs N C M r 0 tx).worker σ' (genLib plan N C M r 0 tx) =
+      .ok {(ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync43] []) v).frame σ' with
+        memory := σ'.putCell (acqView r tx).base c}) ∧
+    SyncFinish plan N C M r tx j (ldNext (Cursor.start (withAcq (q.frame σ) r tx) [sync43] []) v) σ' := by
+  obtain ⟨i, hi, rfl⟩ := loadValue_int32 hv
+  exact genK27_cta0_wb_sync plan N C M r tx j _ hi (by simp [withAcq, Cursor.frame])
+    (by simpa [withAcq, Cursor.frame, SyncCut.threadsOf, List.lookup, ne4] using hn)
+    (by simpa [withAcq, Cursor.frame, SyncCut.phaseOf, List.lookup, ne5] using hk) σ'
+
+/-! ## `DC:39` chained to patched 41–43 -/
+
+private theorem nb1 : (`tx == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb2 : (`num_ranks == BlocksCut.phaseName `barrier_signal) = Bool.false := by decide
+private theorem nb3 : (`barrier_signal == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb4 : (SyncCut.threadsName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+private theorem nb5 : (SyncCut.phaseName == BlocksCut.phaseName `barrier_signal) = Bool.false := by
+  decide
+
+private theorem nw1 : (`tx == BlocksCut.wordsName `barrier_signal) = Bool.false := by decide
+private theorem nw2 : (`num_ranks == BlocksCut.wordsName `barrier_signal) = Bool.false := by decide
+private theorem nw3 : (`barrier_signal == BlocksCut.wordsName `barrier_signal) = Bool.false := by
+  decide
+private theorem nw4 : (SyncCut.threadsName == BlocksCut.wordsName `barrier_signal) = Bool.false := by
+  decide
+private theorem nw5 : (SyncCut.phaseName == BlocksCut.wordsName `barrier_signal) = Bool.false := by
+  decide
+
+private theorem nwc : (BlocksCut.countName `barrier_signal == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+private theorem nwk : (BlocksCut.keyName `barrier_signal == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+private theorem nwr1 : (Name.mkSimple "channel_start_offset" == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+private theorem nwr2 : (Name.mkSimple "channel_end_offset" == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+private theorem nwr3 : (Name.mkSimple "channel_head_idx" == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+private theorem nwr4 : (Name.mkSimple "channel_tail_idx" == BlocksCut.wordsName `barrier_signal) =
+    Bool.false := by decide
+
+/-- At the `DC:39` return cursor: either the patched-42 load (`tx < N`), its write-back and
+patched 43, or patched 43 directly (`N ≤ tx`); each ends in the thread's finish. -/
+def TailP (plan : Ops.FillPlan) (N C M r tx j : Nat) (p4 : Cursor) : Prop :=
+  p4.todo = [acq, if41, sync43] ∧ p4.signals = [] ∧
+    p4.pending = none ∧ ∀ σ2,
+    (tx < N → ∃ k, (prog plan N C M r tx).next (.ok p4) σ2 =
+        .emitGroup ⟨genAgent r 0 tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩
+          (.atomic .sys .acquire), .noValue⟩ [] k ∧
+      (∀ cell v, MemCut.loadValue cell = .ok v →
+        k [some cell] = .ok (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync43] []) v) ∧
+        ∀ σ3, SyncFinish plan N C M r tx j
+          (ldNext (Cursor.start (withAcq (p4.frame σ2) r tx) [sync43] []) v) σ3) ∧
+      (∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e)) ∧
+    (N ≤ tx → SyncFinish plan N C M r tx j p4 σ2)
+
+/-- From a `DC:39` cursor, once the two clears have run (`after` gives the frame `f`)
+(restated for #2804 F21): the DL-140 word release alone if `tx < N` (`RelThen`), the release
+arrival alone and the return at `2 * (threadsOf N * N)` (`ArrRound`), then `TailP` at the return
+cursor. -/
+def Dc39Tail (plan : Ops.FillPlan) (N C M r tx j : Nat) (p2 : Cursor) (σ : DistState) : Prop :=
+  RelThen plan N C M r tx (ArrRound plan N C M r tx (TailP plan N C M r tx j)) p2 σ
+
+/-- **`DC:39`, then patched 41–43** (restated for #2804 F21). From a `DC:39` cursor that
+binds `tx`, `num_ranks = N`, the block thread count `T N`, block-barrier phase `2 j` and no
+word release of the round yet, once the two clears have run: the DL-140 word release alone if
+`tx < N`, the release arrival alone, the return at `2 * (threadsOf N * N)`, and then, at the return
+cursor, the patched-42 load of `barrier_signal[tx]` if `tx < N` (its continuation assigns the
+loaded value to `barrier_acq[0]`), or else the patched-43 block-barrier arrival, and in both
+cases patched 43's return and the finish. The return cursor's bindings are no longer premises:
+the round adds only its words and phase bindings (`rendezvous_round_names`). -/
+theorem genK27_cta0_dc39_tail (plan : Ops.FillPlan) (N C M r tx j : Nat) (hr : r < N)
+    (p2 : Cursor) (ht : p2.todo = k27ClearTail) (hsig : p2.signals = []) (hpend : p2.pending = none)
+    (hterm : p2.terminal = none)
+    (hv : p2.names.lookup `barrier_signal = some (.region (barrierView N r)))
+    (hkey : BlocksCut.natOf p2.names (BlocksCut.keyName `barrier_signal) "key" = .ok 0)
+    (hc : BlocksCut.countOf p2.names `barrier_signal = .ok (threadsOf N * N))
+    (hph : BlocksCut.phaseOf p2.names `barrier_signal = .ok 2)
+    (hw : BlocksCut.wordsOf p2.names `barrier_signal = 0)
+    (h1 : p2.names.lookup `tx = some (.integer tx))
+    (h2 : p2.names.lookup `num_ranks = some (.integer N))
+    (hn : SyncCut.threadsOf p2.names = .ok (threadsOf N)) (hk : SyncCut.phaseOf p2.names = .ok (2 * j))
+    (σ : DistState) (f : Expr.Frame)
+    (hf : p2.after (genArgs N C M r 0 tx).worker σ (genLib plan N C M r 0 tx) = .ok f) :
+    Dc39Tail plan N C M r tx j p2 σ := by
+  refine RelThen.mono (fun q σ1 h => ArrRound.mono (fun p4 hp => ?_) h)
+    (genK27_cta0_dc39 plan N C M r tx hr p2 ht hsig hpend hterm hv hkey hc hph hw σ f hf)
+  obtain ⟨ht4, hsig4, hpend4, hterm4, hn4⟩ := hp
+  replace ht4 : p4.todo = [acq, if41, sync43] := ht4
+  have l1 : p4.names.lookup `tx = some (.integer tx) := by
+    rw [hn4]; simp [List.lookup, nb1, nw1, lookup_wordsPre nw1, h1]
+  have l2 : p4.names.lookup `num_ranks = some (.integer N) := by
+    rw [hn4]; simp [List.lookup, nb2, nw2, lookup_wordsPre nw2, h2]
+  have l3 : p4.names.lookup `barrier_signal = some (.region (barrierView N r)) := by
+    rw [hn4]; simp [List.lookup, nb3, nw3, lookup_wordsPre nw3, hv]
+  have l4 : SyncCut.threadsOf p4.names = .ok (threadsOf N) := by
+    rw [hn4]; simpa [SyncCut.threadsOf, List.lookup, nb4, nw4, lookup_wordsPre nw4] using hn
+  have l5 : SyncCut.phaseOf p4.names = .ok (2 * j) := by
+    rw [hn4]; simpa [SyncCut.phaseOf, List.lookup, nb5, nw5, lookup_wordsPre nw5] using hk
+  refine ⟨ht4, hsig4, hpend4,
+    fun σ2 => ⟨fun htx => ?_,
+    fun htx => genK27_cta0_tail_skip plan N C M r tx j htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l4 l5 σ2⟩⟩
+  obtain ⟨k, e, hk', herr⟩ := genK27_cta0_tail_ld plan N C M r tx htx p4 ht4 hsig4 hpend4 hterm4 l1 l2 l3 σ2
+  exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
+    fun σ3 => (genK27_cta0_ld_finish plan N C M r tx j p4 σ2 l4 l5 cell hv σ3).2⟩, herr⟩
+
+/-- UNSIGNED, CANDIDATE. **CTA 0 on `genK27Launch`, from the start to the finish.** Every thread
+`tx < T N` of CTA `0` of rank `r < N` starts at its start cursor and issues the `DC:36` arrival
+and return. Once its two clears have run (the DL-130 fill premise), it runs `Dc39Tail` at
+block-barrier phase `0`: `DC:39` (word release if `tx < N`, release arrival, return at
+`2 (T N * N)`), then the patched-42 acquire load of `barrier_signal[tx]` if `tx < N` (and its
+write-back to `barrier_acq[0]` when the loaded cell is an int32), patched 43's arrival and
+return on the `T N`-thread barrier of its CTA, and the finish. -/
+theorem genK27_cta0_finish (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M r tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31)
+    (hM : M < 2 ^ 31) :
+    (genK27Launch plan env σ₀ N C M).start (genAgent r 0 tx) =
+        some (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) ∧
+    (genK27Launch plan env σ₀ N C M).program (genAgent r 0 tx) = prog plan N C M r tx ∧
+    ∀ σ, ∃ k1, (prog plan N C M r tx).next
+        (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) σ =
+      .emitGroup ⟨genAgent r 0 tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
+    ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (prog plan N C M r tx).next (.ok p1) σ1 =
+        .emitGroup ⟨genAgent r 0 tx, .wait (BlocksCut.counter 0) .ge (threadsOf N * N) .plain,
+          .noValue⟩ [] k2 ∧
+      ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ ∀ σ2 f,
+        p2.after (genArgs N C M r 0 tx).worker σ2 (genLib plan N C M r 0 tx) = .ok f →
+        Dc39Tail plan N C M r tx 0 p2 σ2 := by
+  have hs := genK27_start plan env (M := M) hr hN hC (Nat.zero_le C) htx hσ
+  have hp := genK27_program plan env σ₀ (M := M) hr (Nat.zero_le C) htx
+  unfold int32Limit at hN hC
+  have ht : tx < 2 ^ 31 := by unfold threadsOf at htx; omega
+  refine ⟨hs, hp, fun σ => ?_⟩
+  obtain ⟨k1, e1, h1⟩ := genK27_cta0_dc36 plan (C := C) (M := M) (tx := tx) hr hcount hN (by omega) hM ht σ σ₀
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p1, hp1, -, -, h2⟩ := h1 vs
+  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h3⟩ := h2 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p2, hp2, ht2, hsig, hpend, hterm, hn⟩ := h3 ws
+  refine ⟨p2, hp2, fun σ2 f hf => ?_⟩
+  have hN0 : 0 < N := by omega
+  have hpos : 0 < threadsOf N * N := Nat.mul_pos (by unfold threadsOf; omega) hN0
+  have hTN : ((threadsOf N * N : Nat) : Int).toNat = threadsOf N * N := Int.toNat_natCast _
+  have hI1 : (0 : Int) ≤ (threadsOf N : Int) * (N : Int) := by positivity
+  have hI2 : ((threadsOf N : Int) * (N : Int)).toNat = threadsOf N * N := by
+    rw [← Int.natCast_mul, Int.toNat_natCast]
+  have hT0 : (0 : Int) ≤ (threadsOf N : Int) := by positivity
+  have hTpos : 0 < threadsOf N := by unfold threadsOf; omega
+  exact genK27_cta0_dc39_tail plan N C M r tx 0 hr p2 ht2 hsig hpend hterm
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.natOf, frame1, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.countOf, BlocksCut.natOf, frame1, hpos, hTN, hI1, hI2,
+      List.lookup, name_beq, bind, Except.bind, pure, Except.pure])
+    (by rw [hn]; simp +decide [BlocksCut.phaseOf, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.wordsOf, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [SyncCut.threadsOf, frame1, List.lookup, name_beq, hT0, hTpos,
+      bind, Except.bind, pure, Except.pure])
+    (by rw [hn]; simp +decide [SyncCut.phaseOf, frame1, frame0, tensors, List.lookup, name_beq])
+    σ2 f hf
+
+
 #axiomsClean genK27_scan_segment_none
 #axiomsClean genK27_initial_fault
 #axiomsClean rendezvous_round_names
@@ -650,10 +1168,18 @@ theorem genK27_cta0_to_p40 (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
 #axiomsClean dc39_after_names
 #axiomsClean genK27_cta0_dc39
 #axiomsClean genK27_cta0_to_p40
+#axiomsClean genK27_cta0_tail_ld
+#axiomsClean genK27_cta0_tail_skip
+#axiomsClean genK27_cta0_wb_sync
+#axiomsClean genK27_cta0_ld_finish
+#axiomsClean genK27_cta0_dc39_tail
+#axiomsClean genK27_cta0_finish
 
 #print axioms genK27_initial_fault
 #print axioms genK27_cta0_dc36
 #print axioms genK27_cta0_dc39
 #print axioms genK27_cta0_to_p40
+#print axioms genK27_cta0_dc39_tail
+#print axioms genK27_cta0_finish
 
 end VeriTile.Bench.DeepEP.GeneratedK27Clear

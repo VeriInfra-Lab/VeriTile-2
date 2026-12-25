@@ -11,7 +11,7 @@ UNSIGNED, CANDIDATE, NO CLAIM.
   through the scan arm completes. So a scan thread whose start walk selects the scan arm takes
   no step: its start segment fails (the segment's `run` is `none`). The initial configuration is
   then a `Fault` for every `N ≥ 1` and `C ≥ 1` (proved in Lean as
-  `GeneratedK27Clear.genK27_initial_fault`), and any later K27 `¬ Fault`, `Safe` or
+  `GeneratedK27Clear.genK27_initial_fault`; a model gap of the front end, not a kernel finding), and any later K27 `¬ Fault`, `Safe` or
   `ImplementsAll` claim on this launch is false until the front end admits `DC:47` (`T.ceildiv`,
   #2928) and `DC:45` (`T.thread_return`).
 
