@@ -3,7 +3,7 @@
 UNSIGNED DRAFT. Owner list 80 item 7 chose (b), and item 7b asked for the poll-loop assumption.
 Owner list 81 item 10 returned the first version, which appended a clause (c) to A3, for a change of
 structure. This version makes the same content a new, separately numbered entry, A26. A3 is not touched.
-Base: `fork/main` `c9872e3cac76b3137de4ef4ba2d3a18c6f4a51b9`. This branch changes only this file.
+Base: `fork/main` `d20bb43da8fdde650dd0b9b50a6b5468de63b2a8`. This branch changes only this file.
 The edits in section 4 are applied after signature.
 
 ### 要你看的地方
