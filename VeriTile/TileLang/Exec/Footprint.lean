@@ -70,6 +70,8 @@ end
 /-- UNSIGNED (#2596). The read footprint of one expression statement in `f`. -/
 def stepReads (f : Frame) : Statement → Set Addr
   | .assign (.index _ coords) x => evalReads f x ∪ indexReads f coords
+  -- the components of a tuple assignment (#2804 P7), as call arguments are counted
+  | .assign (.unpack _) (.tuple xs) => argReads f (xs.map .pos)
   | .assign _ x => evalReads f x
   | .update (.index n coords) _ x => evalReads f x ∪ evalReads f (.index n coords)
   | .update _ _ x => evalReads f x
@@ -372,6 +374,37 @@ private theorem indexCell_single {f : Frame} {n : Name} {coords : List Index} {p
   unfold indexCell at h ⊢
   split at h <;> simp_all
 
+/-- A tuple assignment's components evaluate alike in two states that agree on their reads. -/
+private theorem mapM_eval_congr (f : Frame) (σ : DistState) : ∀ xs : List Value,
+    DistState.AgreesOn (argReads f (xs.map .pos)) f.memory σ →
+    xs.mapM (eval { f with memory := σ }) = xs.mapM (eval f)
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [List.map_cons, argReads] at h
+    simp only [List.mapM_cons, (eval_congr f σ x (agree_mono Set.subset_union_left h)).1,
+      mapM_eval_congr f σ xs (agree_mono Set.subset_union_right h)]
+
+/-- The bindings of a tuple assignment: they keep the memory and bind no new region. -/
+private theorem unpack_fold (σ : DistState) : ∀ (ps : List (Name × Scalar)) (f f' : Frame),
+    ps.foldlM (fun g p => assign g (.variable p.1) p.2) f = .ok f' →
+    f'.memory = f.memory ∧ f'.fixed = f.fixed ∧ f'.floats = f.floats ∧
+      (∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names) ∧
+      ps.foldlM (fun g p => assign g (.variable p.1) p.2) { f with memory := σ } =
+        .ok { f' with memory := σ }
+  | [], f, f', h => by
+    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at h
+    subst h
+    exact ⟨rfl, rfl, rfl, fun _ _ h => h, rfl⟩
+  | p :: ps, f, f', h => by
+    simp only [List.foldlM_cons] at h ⊢
+    obtain ⟨g, hg, h⟩ := bind_ok h
+    obtain ⟨hm, hfx, hfl, hn⟩ := assign_variable_shape f p.1 p.2 g hg
+    obtain ⟨hm', hfx', hfl', hn', hσ⟩ := unpack_fold σ ps g f' h
+    refine ⟨hm'.trans hm, hfx'.trans hfx, hfl'.trans hfl, fun n r hr => hn n r (hn' n r hr), ?_⟩
+    rw [assign_variable, hg]
+    simp only [Functor.map, Except.map, bind, Except.bind]
+    exact hσ
+
 /-- UNSIGNED (#2596). The cell a successful expression statement stores to, with its value. -/
 def applyWrite : Option (Addr × VeriTile.Triton.MemCell) → DistState → DistState
   | none, σ => σ
@@ -416,9 +449,27 @@ theorem step_congr (f : Frame) (σ : DistState) (s : Statement)
       refine ⟨f.names, some (p, c), rfl, ?_, indexCell_single hp, fun _ _ h => h⟩
       simp only [Expr.step, hx.1, hv, bind, Except.bind, hσ, applyWrite]
     | unpack ns =>
-      refine ⟨by simp only [stepReads, (eval_congr f σ x h).2], rfl, fun f' hf => ?_⟩
-      obtain ⟨v, -, ha⟩ := bind_ok hf
-      exact absurd ha (assign_unpack f ns v f')
+      cases x with
+      | tuple xs =>
+        have hr := argReads_congr_of f σ (xs.map .pos) (fun y _ hag => (eval_congr f σ y hag).2) h
+        refine ⟨by simp only [stepReads, hr], rfl, fun f' hf => ?_⟩
+        obtain ⟨vs, hvs, hf⟩ := bind_ok hf
+        by_cases hd : ns.Nodup
+        · by_cases hl : ns.length = vs.length
+          · simp only [hd, hl, beq_self_eq_true, if_true, bind, Except.bind, pure,
+              Except.pure] at hf
+            obtain ⟨hm, hfx, hfl, hn, hσ⟩ := unpack_fold σ _ f f' hf
+            refine ⟨f'.names, none, ?_, ?_, rfl, hn⟩
+            · cases f; cases f'; simp_all [applyWrite]
+            · simp only [Expr.step, mapM_eval_congr f σ xs h, hvs, hd, hl, beq_self_eq_true,
+                if_true, bind, Except.bind, pure, Except.pure, hσ, applyWrite]
+              cases f; cases f'; simp_all
+          · simp [hd, hl, bind, Except.bind, pure, Except.pure] at hf
+        · simp [hd, bind, Except.bind] at hf
+      | _ =>
+        refine ⟨by simp only [stepReads, (eval_congr f σ _ h).2], rfl, fun f' hf => ?_⟩
+        obtain ⟨v, -, ha⟩ := bind_ok hf
+        exact absurd ha (assign_unpack f ns v f')
   | update dst op x =>
     cases dst with
     | «variable» id =>
@@ -1415,6 +1466,20 @@ private theorem scaleBuilder_sound {B : Ops.Builder} (hB : BuilderSound B) :
   simp only [scaleBuilder] at h
   split at h <;> exact ok_of_bind_const h
 
+/-- UNSIGNED (#2804 P6). The warp barrier's local contract changes nothing, so it is sound for
+every agent. -/
+theorem syncWarpContract_sound (a : Agent) : (Ops.syncWarpContract a).Sound where
+  frame σ σ' h p _ := by
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h; rfl
+  confined σ σ' h := by
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h
+    exact ⟨⟨σ.view a, (DistState.setView_view σ a).symm⟩, fun _ _ _ => rfl⟩
+  reads_determine σ₁ σ₂ _ hl := by
+    refine ⟨rfl, rfl, fun σ₁' h => ?_⟩
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h
+    exact ⟨σ₂, (Ops.syncWarpContract a).run_eq_some_of_pre trivial,
+      fun _ h => by simp [Ops.Contract.segment, Ops.syncWarpContract] at h, hl⟩
+
 /-- UNSIGNED (#2596). Every entry of the pinned library builds sound contracts. -/
 theorem libraryAt_sound (mode) (support : Ops.GemmSupport) (R)
     (n) (B : Ops.Builder) (h : Ops.libraryAt mode support R n = some B) : BuilderSound B := by
@@ -1438,6 +1503,10 @@ theorem libraryAt_sound (mode) (support : Ops.GemmSupport) (R)
   unfold Ops.libraryAt at h
   split at h
   · cases h; exact copyBuilder_sound mode R
+  · cases h
+    intro a _ _ k hk
+    cases hk
+    exact ⟨syncWarpContract_sound a, rfl⟩
   · cases hb : (Ops.gemmLibrary support n <|> Ops.reduceLibrary n) with
     | none => rw [hb] at h; cases h
     | some G =>

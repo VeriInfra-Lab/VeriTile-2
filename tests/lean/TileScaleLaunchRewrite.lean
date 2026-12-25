@@ -101,9 +101,10 @@ rewrite. -/
   | _ => Bool.false
 
 -- Review 8038474579: the launch runs F14's store-before-read check (`firstStores`), as
--- `Program.threadBody` does, so a read of a scalar before its first store is refused.
-#guard match Nested.launchBody [] [.assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32")]),
-    .assign (.variable `y) (.ident `x)] with
+-- `Program.threadBody` does, so a read of a scalar before its first store in a loop body is
+-- refused (#2804 P1: outside every loop it reads the pinned 0).
+#guard match Nested.launchBody [] [.loop [`i] `T.serial [.pos (.integer 2)]
+    [.assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32")]), .assign (.variable `y) (.ident `x)]] with
   | .error e => e == s!"{scalarReadBeforeStore}: x"
   | .ok _ => Bool.false
 
@@ -260,6 +261,7 @@ section
 #axiomsClean Nested.hoists_id
 #axiomsClean Nested.rewrittenLaunchAt_of_preserved
 #axiomsClean Nested.rewrittenLaunchAt_program
+#axiomsClean Nested.rewrittenLaunchAt_program_nested
 #axiomsClean Nested.rewrittenLaunchAt_start
 #axiomsClean Nested.rewrittenLaunchAt_refused
 #axiomsClean Nested.rewrittenLaunchAt_footprints
