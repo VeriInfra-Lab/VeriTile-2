@@ -1,5 +1,6 @@
 """Exercise the public check on the actual table and on one controlled row."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -174,6 +175,20 @@ class CoverageTests(unittest.TestCase):
         for rows in ('', self.row * 2):
             with self.assertRaises(ValueError):
                 self.run_table(rows)
+
+    def test_gpu_pass_tag(self):
+        # Owner list 81 item 15 (a): the 11 judged GPU PASS cells of #2897 carry gpu-pass; K14 failed and stays no-run.
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        self.assertEqual(len(re.findall(r'\[gpu-pass #', document)), 11)
+        k14 = next(line for line in document.splitlines() if line.startswith('| K14 |')).split('|')[5]
+        self.assertIn(' no-run unsigned — ', k14)
+        project = self.row.replace('[pass #12]', '[gpu-pass #12]').replace(
+            ' signed |', ' unsigned — ' + coverage.PROJECT_WRITTEN + ' |')
+        (self.root / 'documents/dist/FrozenStatements.tsv').write_text('')
+        self.assertEqual(self.run_table(project)[0]['complete'], 1)
+        for old, new in [(coverage.PROJECT_WRITTEN, 'project-written'), ('[project](', '[third-party](')]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, 'gpu-pass needs'):
+                self.run_table(project.replace(old, new, 1))
 
     def test_shared_evidence_is_a_gap(self):
         rows = self.row.replace(' signed |', ' signed — shared |')

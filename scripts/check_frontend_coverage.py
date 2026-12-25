@@ -37,7 +37,8 @@ NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
 TILESCALE_NO_COUNTERPART = set()
 # Owner list 79 item 3c: such a cell may instead carry a project-written source.
 PROJECT_WRITTEN = 'project-written (项目自写)'
-GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
+# Owner list 81 item 15 (a): `gpu-pass` marks a judged GPU PASS of a project-written source.
+GPU = re.compile(r'\[(pass|gpu-pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 
 
@@ -91,10 +92,12 @@ def cell(root, text, signed):
     verdict = GPU.fullmatch(gpu)
     if not verdict and gpu != 'no-run':
         raise ValueError(f'invalid GPU conclusion or ticket: {gpu}')
+    if verdict and verdict[1] == 'gpu-pass' and not (src.startswith('[project](') and PROJECT_WRITTEN in reason):
+        raise ValueError('gpu-pass needs a project-written source')
     files = bool(source and reference and script and module)
     model_only = 'hand model' in reason or 'abstract model (signed)' in reason
     refused = 'refused (#2580)' in reason
-    complete = bool(files and verdict and verdict[1] == 'pass' and not model_only and not refused)
+    complete = bool(files and verdict and verdict[1] in ('pass', 'gpu-pass') and not model_only and not refused)
     if not complete and not reason:
         raise ValueError('gap needs a reason')
     return source, module, files, complete, reason
