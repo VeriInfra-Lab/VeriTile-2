@@ -2894,13 +2894,22 @@ theorem k22_startFrame_phase_binder {a : ScaleArgs} {σ : DistState} {f : Expr.F
   rw [k22_toExecFrame_names h, hb, hp]
   simp [SyncCut.phaseOf]
 
+/-- UNSIGNED candidate premise (coordinator tier-A decision on #2944's review). **No participant's
+grid binder is the reserved barrier-phase name.** `ScaleArgs.valid` admits a binder named
+`SyncCut.phaseName`, and then the thread starts at its block coordinate as phase
+(`k22_startFrame_phase_binder`). A front-end refusal of reserved names as binders would discharge
+it. Only the phase name is needed here: `k22WalkSync_of_walkFacts` already covers the thread-count
+name. -/
+def K22NoReservedBinder (threads : Agent → Option ScaleArgs) : Prop :=
+  ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders
+
 /-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch**, when no participant's grid
 binder is the internal phase name. A refused start (failed cell check, identity mismatch, invalid
 arguments or a failed query) is an `.error` cursor, in `k22WalkG` with an undefined phase. -/
 theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     {c : Cta} {members : List Agent}
-    (hb : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders) :
+    (hb : K22NoReservedBinder threads) :
     K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph
       (k22WalkG cfg clearCfg) := by
   intro a pc hs
@@ -2945,7 +2954,7 @@ theorem genK22C_rankRound_generated (env : Dist.Launch Unit) (σ : DistState)
     (hinit : env.initialCount (k22Phase c) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread c g t → x.threadAgent ∈ members)
-    (hb : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders) :
+    (hb : K22NoReservedBinder threads) :
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_walkG env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
     (genK22C_startPhase env σ threads cfg clearCfg hb)
@@ -2967,7 +2976,7 @@ theorem genK22C_run_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
-    (hbind : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders)
+    (hbind : K22NoReservedBinder threads)
     {tx tx' g g' : Nat} (hb : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256)
     (hne : tx ≠ tx') (cw cw' : Worker)
     (hth : cw.thread = some (g, tx)) (hth' : cw'.thread = some (g', tx'))
@@ -3008,7 +3017,7 @@ theorem genK22C_run1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
     (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
-    (hbind : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders)
+    (hbind : K22NoReservedBinder threads)
     {tx tx' : Nat} (cw cw' : Worker) (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
     {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
     (hy : f.history[j]? = some y) (hpx : x.program? = some cw.agent)
