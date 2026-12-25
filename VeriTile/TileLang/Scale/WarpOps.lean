@@ -144,6 +144,24 @@ theorem lowerV_shuffle {ℓ : Nat} {threads : List Nat} {t : Nat} {c : Name} {ar
   · simp [h]
   · exact hc
 
+/-! ## The same reading on `Expr.eval` (#2804 P4) -/
+
+/-- The block thread count of the warp reading is the binding the barrier cut reads. -/
+theorem blockThreadsName_eq : Expr.blockThreadsName = SyncCut.threadsName := rfl
+
+/-- On a frame that binds the warp reading's names (`Expr.threadIdxName` to `t`,
+`Expr.electLaneName` to `ℓ`, `Expr.blockThreadsName` to a whole number of warps above `t`),
+`Expr.eval` gives `T.shuffle_elect(n)` the value `lowerV` substitutes: `elected n ℓ t`. -/
+theorem eval_shuffle_elect {f : Expr.Frame} {n ℓ t m : Nat} (hn : n = 0 ∨ 32 ≤ n)
+    (ht : f.names.lookup Expr.threadIdxName = some (.integer t))
+    (hl : f.names.lookup Expr.electLaneName = some (.integer ℓ))
+    (hm : f.names.lookup Expr.blockThreadsName = some (.integer m))
+    (hℓ : ℓ < 32) (htm : t < m) (hw : m % 32 = 0) :
+    Expr.eval f (.call `T.shuffle_elect [.pos (.integer n)]) = .ok (.boolean (elected n ℓ t)) := by
+  rw [Expr.eval.eq_def]
+  simp [Expr.shuffleElect, Expr.natBinding, ht, hl, hm, hn, hℓ, htm, hw, elected, bind,
+    Except.bind, pure, Except.pure]
+
 /-! ## Thread launch -/
 
 /-- `Scale.threadLaunch` in which each thread starts on its own lowering of the body, with
