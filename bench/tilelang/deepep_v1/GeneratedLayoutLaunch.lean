@@ -5924,4 +5924,92 @@ theorem genK22_tokA_allocRefused (c : Worker) (lib : Ops.Library) (hctx : c.allo
   simp only [stmtFx, hfind, allocFx, allocate_isInRank_refused] at h1
   cases h1
 
+/-- The walk runs `DL:88` as a plain statement of the segment (no site in it), so its refusal
+`genK22_dl88_refused` is the walk's. -/
+theorem genK22_dl88_plain (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (after : List Statement) (K : Walk)
+    (lib : Ops.Library) :
+    Nested.plain ctx [] chk dl88 after K lib = .seq (stmtFx ctx dl88 lib) K := by
+  unfold Nested.plain
+  rw [if_neg (by decide +kernel), if_neg (by decide +kernel)]
+
+/-! ### Value lemmas for the head run after the allocation fix (prep, `DL:93`, `DL:116`) -/
+
+/-- **`T.min` on two `int32` values** (`DL:93`, `DL:116`). -/
+theorem eval_min_int {f : Expr.Frame} {x y : Value} {a b : Int}
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : -2^31 ≤ a ∧ a < 2^31) (hb : -2^31 ≤ b ∧ b < 2^31) :
+    Expr.eval f (.call `T.min [.pos x, .pos y]) = .ok (.integer (min a b)) := by
+  simp only [Expr.eval, hx, hy, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.extreme
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.intOf
+  simp only [Bool.or_self, Bool.false_eq_true, if_false]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.signed
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.int32
+  simp only [pure, Except.pure, bind, Except.bind]
+  have : -2147483648 ≤ a ∧ -2147483648 ≤ b ∧ (2147483648 ≤ a → b < 2147483648) :=
+    ⟨by omega, by omega, fun _ => by omega⟩
+  simp [this]
+  exact this.2.2
+
+open private binary intOf from VeriTile.TileLang.DSL.Expr in
+theorem eval_le_int {f : Expr.Frame} {x y : Value} {a b : Int}
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b)) :
+    Expr.eval f (.binary .le x y) = .ok (.boolean (decide (a ≤ b))) := by
+  simp only [Expr.eval, hx, hy, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.binary
+  simp only
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.intOf
+  simp [pure, Except.pure]
+
+open private binary signed int32 intOf from VeriTile.TileLang.DSL.Expr in
+/-- Floor division of a nonnegative `int32` value by a positive one (`DL:136`, `DL:101`). -/
+theorem eval_floorDiv_int {f : Expr.Frame} {x y : Value} {a b : Int}
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : 0 ≤ a ∧ a < 2^31) (hb : 0 < b) :
+    Expr.eval f (.binary .floorDiv x y) = .ok (.integer (a / b)) := by
+  simp only [Expr.eval, hx, hy, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.binary
+  simp only
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.intOf
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.signed
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.int32
+  have hq0 : 0 ≤ a / b := Int.ediv_nonneg ha.1 hb.le
+  have hq1 : a / b ≤ a := Int.ediv_le_self b ha.1
+  have hb0 : b ≠ 0 := by omega
+  have hfd : (Binary.floorDiv == Binary.floorDiv) = Bool.true := rfl
+  simp [hb0, hb, hfd, pure, Except.pure, bind, Except.bind]
+  omega
+
+/-- The DL:130 body's guard `DL:135`, `expert_begin <= expert_idx and expert_idx < expert_end`
+(lowered to the `[0]` cells), from the values of the three scalars. -/
+def guard135 : Value := ((topkBody[3]?).map fun s => match s with
+  | .branch c _ _ => c | _ => .boolean Bool.false).getD (.boolean Bool.false)
+
+theorem guard135_eq : guard135 = .binary .and (.binary .le (sc `expert_begin) (sc `expert_idx))
+    (.binary .lt (sc `expert_idx) (sc `expert_end)) := rfl
+
+theorem eval_guard135 {f : Expr.Frame} {eb v ee : Int}
+    (hb : Expr.eval f (sc `expert_begin) = .ok (.integer eb))
+    (hv : Expr.eval f (sc `expert_idx) = .ok (.integer v))
+    (he : Expr.eval f (sc `expert_end) = .ok (.integer ee)) :
+    Expr.eval f guard135 = .ok (.boolean (decide (eb ≤ v) && decide (v < ee))) := by
+  rw [guard135_eq]
+  exact eval_and_bool (eval_le_int hb hv) (eval_lt_int hv he)
+
+/-- **The rank index `DL:136`**: `expert_idx // experts_per_rank - rank_begin_idx` (lowered to the
+`[0]` cells) is the hand model's column `v / experts_per_rank - rank_begin`, for a guarded expert
+`rank_begin * experts_per_rank ≤ v`. -/
+theorem eval_rankIdx136 {f : Expr.Frame} {v e rb : Int}
+    (hv : Expr.eval f (sc `expert_idx) = .ok (.integer v))
+    (he : f.names.lookup `experts_per_rank = some (.integer e))
+    (hr : Expr.eval f (sc `rank_begin_idx) = .ok (.integer rb))
+    (hv0 : 0 ≤ v ∧ v < 2^31) (he0 : 0 < e) (hrb : 0 ≤ rb ∧ rb * e ≤ v) :
+    Expr.eval f (.binary .sub (.binary .floorDiv (sc `expert_idx) (.ident `experts_per_rank))
+        (sc `rank_begin_idx)) = .ok (.integer (v / e - rb)) := by
+  have hq := eval_floorDiv_int hv (eval_ident he) hv0 he0
+  have h1 : rb ≤ v / e := (Int.le_ediv_iff_mul_le he0).2 hrb.2
+  have h2 : v / e ≤ v := Int.ediv_le_self e hv0.1
+  exact eval_sub_int hq hr (by omega)
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
