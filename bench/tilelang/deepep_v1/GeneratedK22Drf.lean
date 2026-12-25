@@ -42,14 +42,37 @@ for the rank CTAs up to the DL-85 rank barrier, from the frames already proved t
 §24 shows the segment has no successful run for `topK > 0`; the footprint facts here do not need a
 successful run).
 
-**Not covered:** thread-local cells. `k22TokLoopW` bounds a thread's local writes by every
-thread-local cell of the storage regions (`k22LocalW`, `LocalAllocsIn` quantifies over every
-`.local c t`), so the frames do not separate two threads' local cells; that needs a thread-scoped
-form of `LocalAllocsIn` (the allocation rule `Fx.bounded_allocLocalL` uses only the worker's own
-`.local` space). Also not covered: the head `DL:78–120` and the expert segment, the reductions after
-the DL-85 barriers, the run-level step (that every generated race has the two occurrences and the
-barrier witnesses used here), the roster and counting clauses of `syncCut_roundEdge` on the
-generated launch's runs, and so `DRF` itself; `SoundLaunch`. -/
+**Round 2 (§§6–8).**
+
+4. **Thread-scoped local bound (§6).** `LocalAllocsAt` is the thread-scoped `LocalAllocsIn`: only
+   the worker's own `.local c.cta (c.tid.getD 0)` cells of each name's storage region must lie in
+   the bound. `ownCells c` (every non-local cell and the worker's own local cells) satisfies it, and
+   the read calculus `stmtFx_boundedRAt` carries it, so `genK22C_rankSeg_own`: the rank segment
+   reads and writes only inside `ownCells c` from a frame scoped to the worker
+   (`regionsIn_ownCells_of_scoped`). Hence `genK22C_rankSeg_disjoint` (full disjointness, a new
+   theorem that strengthens `genK22C_rankSeg_footprint_disjoint`): no cell is written by the rank
+   segment of one rank-CTA thread and read or written by that of another;
+   `genK22C_rankSeg_noConflict_full` is the `DataRace` form.
+5. **Rank-CTA run invariant (§7).** `K22RankRound l h c members` packages, for the block phase
+   object of CTA `c` on a history, the roster, the zero initial count, the counting clauses and the
+   pairing; the round of an arrival is read from its count in the witness `ArriveAt` (every arrival
+   half is the same bump). Under it, `K22RankRound.arrive_lt_return`: a round-`m` arrival precedes every round-`m`
+   return; `K22RankRound.roundEdge`: the barrier witnesses `ArriveAt` and `ReturnAt` form a
+   `RoundEdge`; `K22RankRound.hb`: every occurrence before a thread's round-`m` arrival happens
+   before every occurrence after another thread's round-`m` return (`hb_across_round`).
+6. **Run-level DRF of the rank segment and the clear barrier (§8).** `genK22C_rankRound_noRace`:
+   in one rank CTA, under `K22RankRound`, every conflicting pair of two threads' occurrences in which
+   one is a rank-segment occurrence (`K22SegOcc`, after its round-0 return) and the other a
+   pre-barrier occurrence or a rank-segment occurrence is ordered by `HB`.
+
+**Not covered:** that `K22RankRound` holds on every run of the generated launch (the roster,
+initial count and pairing are environment premises of the launch; `only`, `arrive` and `ret` need
+the per-thread program order of `syncThreads_round` and the counting argument on the enabled waits)
+and that every rank-CTA occurrence of a run is classified as pre-barrier or `K22SegOcc` (this needs
+`sim_run_fwd` or a cursor run invariant); pre-barrier against pre-barrier pairs (the head
+`DL:78–120`, including two threads' `DL:120` clear shares); cross-CTA pairs with a pre-barrier
+occurrence; the expert segment and its barrier; the reductions after the DL-85 barriers; the
+barrier events themselves; the expert CTAs; and so `DRF` itself; `SoundLaunch`. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.TileScaleDeepEPV1.Layout
@@ -588,5 +611,183 @@ theorem genK22C_rankSeg_noConflict_full (cfg : K22BarrierCfg) (clearCfg : Layout
     · exact genK22C_rankSeg_disjoint cfg clearCfg h hr L rank h256 h8 hb' hb htx' htx
         (hne.imp Ne.symm Ne.symm) c' c hth' hth hcta' hcta hctx' hctx ha' ha f' f hf' hf hs
         hsc' hsc hpy ((seg hx).elim (fun h => .inr h.2) (fun h => .inl h.2))
+
+/-! ## 7. The rank-CTA run invariant (round 2, step 2) -/
+
+/-- The arrivals of `who` on the block phase object of CTA `c` among the first `n` occurrences of
+`h`, as `RoundEdge` counts them. -/
+def phaseArrivals (h : History) (c : Cta) (n : Nat) (who : Agent) : Nat :=
+  ((h.take n).filterMap Occurrence.event?).countP
+    (fun ae => decide (ae.1 = who ∧
+      ae.2.bump? = some ⟨SyncCut.phaseObject c 256, .add, 1, .atomic .cta .release⟩))
+
+/-- UNSIGNED. **The rank-CTA run invariant** of CTA `c` on launch `l` and history `h`, for the
+generated `T.sync_threads()` halves (`SyncCut.half c 256`). It supplies what `syncCut_roundEdge`
+needs on every pair of positions: the roster (256 distinct members), the zero initial count, the
+counting clauses (only members bump the phase object, and only with the release add of one; a
+round-`m` return sees `m + 1` arrivals of every member) and the pairing of every member's release
+with every member's acquire. The round of an arrival is not part of the event (every arrival half
+`SyncCut.half c 256 (2 * m)` is the same bump), so it is read from the count in `ArriveAt`. -/
+structure K22RankRound {P : Type} (l : Launch P) (h : History) (c : Cta) (members : List Agent) :
+    Prop where
+  roster : l.roster (SyncCut.phaseObject c 256) = some members
+  length : members.length = 256
+  nodup : members.Nodup
+  init : l.initialCount (SyncCut.phaseObject c 256) = 0
+  only : ∀ x ∈ h, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+    bump.counter = SyncCut.phaseObject c 256 → ae.1 ∈ members ∧
+      ae.2 = .bump ⟨SyncCut.phaseObject c 256, .add, 1, .atomic .cta .release⟩
+  ret : ∀ j b m, (h[j]? >>= Occurrence.event?) = some (b, SyncCut.half c 256 (2 * m + 1)) →
+    ∀ who ∈ members, m + 1 ≤ phaseArrivals h c j who
+  pairs : ∀ p a b, a ∈ members → b ∈ members →
+    Mode.Pairs l.reach p a b (.atomic .cta .release) (.atomic .cta .acquire)
+
+/-- The barrier witness of an arrival: thread `A` issues an arrival on CTA `c`'s block barrier at
+position `a`, and it is its `(m + 1)`-th, so its round-`m` arrival. -/
+def ArriveAt (h : History) (c : Cta) (A : Agent) (m a : Nat) : Prop :=
+  ∃ x, h[a]? = some x ∧ x.program? = some A ∧ x.event? = some (A, SyncCut.half c 256 (2 * m)) ∧
+    phaseArrivals h c (a + 1) A = m + 1
+
+/-- The barrier witness of a return: thread `A` issues its round-`m` return at position `w`. -/
+def ReturnAt (h : History) (c : Cta) (A : Agent) (m w : Nat) : Prop :=
+  ∃ x, h[w]? = some x ∧ x.program? = some A ∧
+    x.event? = some (A, SyncCut.half c 256 (2 * m + 1))
+
+/-- Position `i` comes before thread `A`'s round-`m` arrival. -/
+def BeforeRound (h : History) (c : Cta) (A : Agent) (m i : Nat) : Prop :=
+  ∃ a, i < a ∧ ArriveAt h c A m a
+
+/-- Position `i` comes after thread `A`'s round-`m` return. -/
+def AfterRound (h : History) (c : Cta) (A : Agent) (m i : Nat) : Prop :=
+  ∃ w, w < i ∧ ReturnAt h c A m w
+
+theorem phaseArrivals_mono (h : History) (c : Cta) (who : Agent) {n n' : Nat} (hle : n ≤ n') :
+    phaseArrivals h c n who ≤ phaseArrivals h c n' who := by
+  unfold phaseArrivals
+  rw [show h.take n = (h.take n').take n by rw [List.take_take, Nat.min_eq_left hle]]
+  exact ((List.take_sublist _ _).filterMap _).countP_le
+
+theorem phaseArrivals_arrive {h : History} {c : Cta} {A : Agent} {m a : Nat}
+    (hA : ArriveAt h c A m a) : phaseArrivals h c (a + 1) A = phaseArrivals h c a A + 1 := by
+  obtain ⟨x, hx, -, he, -⟩ := hA
+  unfold phaseArrivals
+  rw [List.take_add_one, hx]
+  simp [List.filterMap_append, List.countP_append, he, Cursor.half_even, Event.bump?]
+
+/-- **The counting clauses order the halves.** Under the run invariant, the round-`m` arrival of a
+member precedes the round-`m` return of every thread. -/
+theorem K22RankRound.arrive_lt_return {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (R : K22RankRound l h c members) {A B : Agent} {m a w : Nat}
+    (hAm : A ∈ members) (hA : ArriveAt h c A m a) (hB : ReturnAt h c B m w) : a < w := by
+  have hs := phaseArrivals_arrive hA
+  obtain ⟨xa, hxa, -, hea, h1⟩ := hA
+  obtain ⟨xw, hxw, -, hew⟩ := hB
+  have h2 := R.ret w B m (by rw [hxw]; exact hew) A hAm
+  refine Nat.lt_of_not_le fun hle => ?_
+  have := phaseArrivals_mono h c A hle
+  omega
+
+/-- UNSIGNED. **The rank-CTA run invariant supplies the round edge.** Under `K22RankRound`, the
+round-`m` arrival of member `A` at `a` and the round-`m` return of member `B` at `w` form a
+`RoundEdge` (`syncCut_roundEdge`, with `a < w` from the counting clauses). -/
+theorem K22RankRound.roundEdge {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (R : K22RankRound l h c members) {A B : Agent} {m a w : Nat} (p : Addr)
+    (hAm : A ∈ members) (hBm : B ∈ members) (hA : ArriveAt h c A m a) (hB : ReturnAt h c B m w) :
+    RoundEdge l h p a w := by
+  have hlt := R.arrive_lt_return hAm hA hB
+  obtain ⟨xa, hxa, -, hea, hcount⟩ := hA
+  obtain ⟨xw, hxw, -, hew⟩ := hB
+  have hi : (h[a]? >>= Occurrence.event?) = some (A, SyncCut.half c 256 (2 * m)) := by
+    rw [hxa]; exact hea
+  have hj : (h[w]? >>= Occurrence.event?) = some (B, SyncCut.half c 256 (2 * m + 1)) := by
+    rw [hxw]; exact hew
+  exact syncCut_roundEdge R.roster R.length R.nodup hAm hBm R.init hlt hi hj
+    (fun x hx => R.only x (List.mem_of_mem_take hx))
+    ⟨hcount, fun who hw => R.ret w B m hj who hw⟩ (R.pairs p A B hAm hBm)
+
+/-- UNSIGNED. **Every pair across one barrier round is ordered.** Under `K22RankRound`, if `x` at
+`i` is an occurrence of member `A` before its round-`m` arrival and `y` at `j` an occurrence of
+member `B` after its round-`m` return, then `x` happens before `y` (`hb_across_round`). -/
+theorem K22RankRound.hb {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (R : K22RankRound l h c members) {A B : Agent} {m i j : Nat}
+    {x y : Occurrence} (p : Addr) (hAm : A ∈ members) (hBm : B ∈ members)
+    (hx : h[i]? = some x) (hpx : x.program? = some A) (hbx : BeforeRound h c A m i)
+    (hy : h[j]? = some y) (hpy : y.program? = some B) (hay : AfterRound h c B m j) :
+    HB l h p i j := by
+  obtain ⟨a, hia, hA⟩ := hbx
+  obtain ⟨w, hwj, hB⟩ := hay
+  have hRE := R.roundEdge p hAm hBm hA hB
+  obtain ⟨xa, hxa, hpa, -⟩ := hA
+  obtain ⟨xw, hxw, hpw, -⟩ := hB
+  exact hb_across_round hia hx hxa hpx hpa hRE hwj hxw hy hpw hpy
+
+/-- **No position is after one member's round-`m` return and before an earlier-or-equal one of
+another member's round-`m` arrival.** -/
+theorem K22RankRound.not_after_before {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (R : K22RankRound l h c members) {A B : Agent} {m i j : Nat}
+    (hBm : B ∈ members) (hai : AfterRound h c A m i) (hbj : BeforeRound h c B m j) (hij : i ≤ j) :
+    False := by
+  obtain ⟨w, hwi, hA⟩ := hai
+  obtain ⟨a, hja, hB⟩ := hbj
+  have := R.arrive_lt_return hBm hB hA
+  omega
+
+/-! ## 8. DRF of the rank segment and its clear barrier, at run level (round 2, step 3) -/
+
+/-- UNSIGNED. A rank-segment occurrence of worker `cw` (thread `tx` of rank CTA `bx`): the
+generated footprint of `rankSeg` from a frame with the segment invariant, the read premise and the
+worker's scope. -/
+def K22SegOcc (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams)
+    (rank : Rank) (bx tx : Nat) (cw : Worker) (x : Occurrence) : Prop :=
+  ∃ f : Expr.Frame, K22SegInv L rank bx tx (k22TokLoopW L rank bx tx cw.storage) f ∧
+    RegionsIn k22SegReadNames (k22Extra L rank) f ∧ Expr.Scoped cw.agent f.names ∧
+    x = .segment cw.agent
+      ((stmtsFx cw (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt cw.mode cw.support cw.rounding k22Plan)).reads f)
+      ((stmtsFx cw (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt cw.mode cw.support cw.rounding k22Plan)).writes f)
+
+/-- UNSIGNED. **Run-level DRF of the rank segment and its clear barrier in one rank CTA.** On a
+history with the rank-CTA run invariant of CTA `layoutCta rank bx`, let `x` at `i < j` and `y` at
+`j` be occurrences of two different threads `tx ≠ tx'` of that CTA (workers `cw`, `cw'`, members
+of the roster) that access one cell `p`, one of them writing it. If the pair is
+
+- a pre-barrier occurrence (before its thread's round-0 arrival, the clear barrier, any footprint)
+  against a rank-segment occurrence after the other thread's round-0 return, or
+- a rank-segment occurrence after its thread's round-0 return against a pre-barrier occurrence, or
+- two rank-segment occurrences,
+
+then it is not a race: `x` happens before `y` (the first class, `K22RankRound.hb` with `m = 0`),
+and the other two classes do not occur (`K22RankRound.not_after_before`,
+`genK22C_rankSeg_noConflict_full`). -/
+theorem genK22C_rankRound_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    {P : Type} {l : Launch P} {hist : History} {members : List Agent} {bx : Nat}
+    (R : K22RankRound l hist (Layout.layoutCta rank bx) members)
+    {tx tx' g g' : Nat} (hb : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256)
+    (hne : tx ≠ tx') (cw cw' : Worker)
+    (hth : cw.thread = some (g, tx)) (hth' : cw'.thread = some (g', tx'))
+    (hcta : cw.cta = Layout.layoutCta rank bx) (hcta' : cw'.cta = Layout.layoutCta rank bx)
+    (hctx : cw.allocs = k22Allocs) (hctx' : cw'.allocs = k22Allocs) (ha : AllocsScoped cw)
+    (ha' : AllocsScoped cw') (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : hist[i]? = some x) (hy : hist[j]? = some y)
+    (hpx : x.program? = some cw.agent) (hpy : y.program? = some cw'.agent)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode} (hax : x.access p k m)
+    (hay : y.access p k' m') (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true)
+    (hcls : (BeforeRound hist (Layout.layoutCta rank bx) cw.agent 0 i ∧
+        AfterRound hist (Layout.layoutCta rank bx) cw'.agent 0 j ∧
+        K22SegOcc cfg clearCfg L rank bx tx' cw' y) ∨
+      (AfterRound hist (Layout.layoutCta rank bx) cw.agent 0 i ∧
+        K22SegOcc cfg clearCfg L rank bx tx cw x ∧
+        BeforeRound hist (Layout.layoutCta rank bx) cw'.agent 0 j) ∨
+      (K22SegOcc cfg clearCfg L rank bx tx cw x ∧ K22SegOcc cfg clearCfg L rank bx tx' cw' y)) :
+    HB l hist p i j := by
+  rcases hcls with ⟨hbx, hay', -⟩ | ⟨hai, -, hbj⟩ | ⟨⟨f, hf, hs, hsc, rfl⟩, ⟨f', hf', hs', hsc', rfl⟩⟩
+  · exact R.hb p hAm hBm hx hpx hbx hy hpy hay'
+  · exact (R.not_after_before hBm hai hbj hij.le).elim
+  · exact (genK22C_rankSeg_noConflict_full cfg clearCfg h hr L rank h256 h8 hb hb htx htx'
+      (.inr hne) cw cw' hth hth' hcta hcta' hctx hctx' ha ha' f f' hf hf' hs hs' hsc hsc'
+      cw.agent cw'.agent hax hay hwr).elim
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
