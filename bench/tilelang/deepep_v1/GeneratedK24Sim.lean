@@ -8317,8 +8317,10 @@ theorem genK24P_fold_converse3 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistS
 A hand edge is two steps of the rank agent: a segment step from `.ready p` to `.waiting h [] k`
 (idle: it changes neither memory nor trace) and the fire step of the group. A hand state with some
 rank agents between the two steps of the edge out of their chain position has the memory and trace
-of the hand state with those agents still ready, so the fold maps it to the same chain
-assignment; `hand_mid_targets` shows the hand model reaches every such state. -/
+of the hand state `g0` with those agents still ready. The fold (`genK24P_fold`) produces only hand
+states with every rank agent ready, so it never produces such a state itself: the state has the
+memory and trace of `g0`, which is the hand state the fold gives for the same chain assignment.
+`hand_mid_targets` shows the hand model reaches every such state. -/
 
 /-- UNSIGNED (round 18). The edge out of chain position `n ≤ 2` is one group with no tail. -/
 theorem posPC_emits (N : Nat) (vv : NotifyVariant) (r : Fin N) {n : Nat} (hn : n ≤ 2) :
