@@ -1003,6 +1003,12 @@ theorem eval_memory_indep (f : Expr.Frame) (σ₁ σ₂ : DistState) (v : Value)
     simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
     rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]; rfl
   · rfl -- `T.shuffle_elect` reads only the reserved bindings (#2804 P4)
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
   · simp [readsMemory] at h
   · rfl
 termination_by sizeOf v
