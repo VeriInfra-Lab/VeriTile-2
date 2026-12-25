@@ -60,6 +60,8 @@ successful run).
    return; `K22RankRound.roundEdge`: the barrier witnesses `ArriveAt` and `ReturnAt` form a
    `RoundEdge`; `K22RankRound.hb`: every occurrence before a thread's round-`m` arrival happens
    before every occurrence after another thread's round-`m` return (`hb_across_round`).
+   `k22RankRound_nonvacuous` (§9): on any launch with the roster `k22Members c` and zero initial
+   counts, a history with one arrival satisfies the invariant and gives a round-0 witness.
 6. **Run-level DRF of the rank segment and the clear barrier (§8).** `genK22C_rankRound_noRace`:
    in one rank CTA, under `K22RankRound`, every conflicting pair of two threads' occurrences in which
    one is a rank-segment occurrence (`K22SegOcc`, after its round-0 return) and the other a
@@ -789,5 +791,43 @@ theorem genK22C_rankRound_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22Cle
   · exact (genK22C_rankSeg_noConflict_full cfg clearCfg h hr L rank h256 h8 hb hb htx htx'
       (.inr hne) cw cw' hth hth' hcta hcta' hctx hctx' ha ha' f f' hf hf' hs hs' hsc hsc'
       cw.agent cw'.agent hax hay hwr).elim
+
+/-! ## 9. The run invariant is satisfiable with an arrival -/
+
+/-- The 256 threads `0 … 255` of group 0 of CTA `c`. -/
+def k22Members (c : Cta) : List Agent := (List.range 256).map fun t => .thread c 0 t
+
+/-- UNSIGNED. **Non-vacuity of `K22RankRound`.** On any launch, once its roster is `k22Members c`
+and its initial counts are zero, the history of one arrival of thread 0 satisfies the run invariant,
+and that arrival is a round-0 witness (`ArriveAt`). -/
+theorem k22RankRound_nonvacuous {P : Type} (l : Launch P) (c : Cta) :
+    K22RankRound { l with roster := fun _ => some (k22Members c), abstractInitial := fun _ => 0 }
+        [.issued (.thread c 0 0) ⟨.thread c 0 0, SyncCut.half c 256 0, .noValue⟩] c
+        (k22Members c) ∧
+      ArriveAt [.issued (.thread c 0 0) ⟨.thread c 0 0, SyncCut.half c 256 0, .noValue⟩] c
+        (.thread c 0 0) 0 0 := by
+  have hmem : ∀ a ∈ k22Members c, ∃ t, a = .thread c 0 t := by
+    intro a ha
+    obtain ⟨t, -, rfl⟩ := List.mem_map.1 ha
+    exact ⟨t, rfl⟩
+  refine ⟨⟨rfl, by simp [k22Members], List.Nodup.map (fun a b e => by injection e)
+      List.nodup_range, by simp [Launch.initialCount, SyncCut.phaseObject], ?_, ?_, ?_⟩, ?_⟩
+  · intro x hx ae hae bump hb _
+    simp only [List.mem_singleton] at hx
+    subst hx
+    simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+    subst hae
+    exact ⟨by simp [k22Members], by simp [SyncCut.half]⟩
+  · intro j b m hj
+    rw [Cursor.half_odd] at hj
+    cases j with
+    | zero => simp [Occurrence.event?, SyncCut.half] at hj
+    | succ j => simp at hj
+  · intro p a b ha hb
+    obtain ⟨t, rfl⟩ := hmem a ha
+    obtain ⟨u, rfl⟩ := hmem b hb
+    simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, Agent.cta?]
+  · exact ⟨_, rfl, rfl, by simp [Occurrence.event?, SyncCut.half],
+      by simp [phaseArrivals, Occurrence.event?, SyncCut.half, Event.bump?]⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
