@@ -87,8 +87,20 @@ successful run).
 9. **Round 1 (§12).** `genK22C_rankRound1_noRace`: the `m = 1` case (the DL-85 rank barrier, the
    second barrier with the clear barrier): a rank-segment occurrence before its thread's round-1
    arrival and an occurrence after another thread's round-1 return are `HB`-ordered.
-10. **Barrier events (§13).** `syncCut_half_noAccess`, `dataRace_not_barrier`: the halves act on
+10. **Generated-agent witness (§14).** Adapted from the delegated review's W1–W3: on a history
+    whose clear-barrier wait fires, with members `.thread c (t / 32) t`, `K22RankRound` holds with
+    a non-vacuous `ret` (`k22w3`) and class 1 of `genK22C_rankRound_noRace` fires (`k22wH3_noRace`).
+    `genK22C_roundEdge_of_run` (§10) derives every clause of the round edge on runs.
+11. **Barrier events (§13).** `syncCut_half_noAccess`, `dataRace_not_barrier`: the halves act on
     a phase counter, not a memory word, so they access no cell and are in no `DataRace` witness.
+
+**Vacuity on the current generated launch.** Every thread of the generated launch refuses at the
+shaped allocation `DL:88` (§25 of the simulation module), before the clear barrier. So on every
+run of the current `genLaunchC` there is no barrier event and no completed rank segment: the
+run-level results (§§8, 10, 12) hold vacuously there, and §§11 and 14 show their premises are
+satisfiable only on abstract histories. The constant-extent front-end change (#2922) lifts the
+refusal but makes §25's `rfl` refusal theorems false (`allocate_int32String_refused`) or unprovable,
+so it cannot be stacked under this module until the simulation module's §25 is restated.
 
 **Not covered:** the discharge of `K22PhaseProgram` on the runs of the generated launch (it needs
 writer 1's head run: no event other than the F5 cut writes or waits on a block phase object, and
@@ -342,7 +354,10 @@ theorem genK22C_rankSeg_cleared_ownRow (cfg : K22BarrierCfg) (clearCfg : Layout.
 roster of the block phase object of CTA `c` has 256 distinct members and whose initial count is 0,
 the arrival `SyncCut.half c 256 (2m)` of `a` at position `i` and the return
 `SyncCut.half c 256 (2m + 1)` of `b` at position `j` form a `RoundEdge` with round `m + 1`, given
-`RoundEdge`'s counting clauses: the return threshold `(m + 1) * 256` is `k * members.length`. -/
+`RoundEdge`'s counting clauses: the return threshold `(m + 1) * 256` is `k * members.length`.
+This RESTATES nine of `RoundEdge`'s clauses for the block phase object (delegated review on #2915);
+its own content is `half_even`/`half_odd` and the threshold. `genK22C_roundEdge_of_run` (§10)
+derives every clause on the runs of the generated launch. -/
 theorem syncCut_roundEdge {P : Type} {l : Launch P} {h : History} {p : Addr} {i j : Nat}
     {c : Cta} {m : Nat} {a b : Agent} {members : List Agent}
     (hros : l.roster (SyncCut.phaseObject c 256) = some members) (hlen : members.length = 256)
@@ -785,7 +800,10 @@ of the roster) that access one cell `p`, one of them writing it. If the pair is
 
 then it is not a race: `x` happens before `y` (the first class, `K22RankRound.hb` with `m = 0`),
 and the other two classes do not occur (`K22RankRound.not_after_before`,
-`genK22C_rankSeg_noConflict_full`). -/
+`genK22C_rankSeg_noConflict_full`). On the runs of the current generated launch this is vacuous:
+every thread refuses at the shaped allocation `DL:88` (§25 of the simulation module) before the
+clear barrier, so no run has an arrival, a return or a completed rank segment. §14 instantiates
+class 1 on an abstract history whose clear-barrier wait fires. -/
 theorem genK22C_rankRound_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
     (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
@@ -821,7 +839,9 @@ theorem genK22C_rankRound_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22Cle
 /-- The 256 threads `0 … 255` of group 0 of CTA `c`. -/
 def k22Members (c : Cta) : List Agent := (List.range 256).map fun t => .thread c 0 t
 
-/-- UNSIGNED. **Non-vacuity of `K22RankRound`.** On any launch, once its roster is `k22Members c`
+/-- UNSIGNED. **Non-vacuity of `K22RankRound`** (weak: no return, so `ret` holds vacuously, and
+warp field 0; §11 and §14 give witnesses with returns and the generated warp field `t / 32`). On
+any launch, once its roster is `k22Members c`
 and its initial counts are zero, the history of one arrival of thread 0 satisfies the run invariant,
 and that arrival is a round-0 witness (`ArriveAt`). -/
 theorem k22RankRound_nonvacuous {P : Type} (l : Launch P) (c : Cta) :
@@ -1223,11 +1243,41 @@ theorem K22PhaseProgram.returnAt {h : History} {c : Cta} {members : List Agent}
   subst hh
   exact ⟨x, hx, hpx, he⟩
 
+/-- UNSIGNED. **The round edge on the runs of the generated launch, with every clause derived.**
+`syncCut_roundEdge` (§5) takes nine of `RoundEdge`'s clauses as hypotheses (it restates them for
+the block phase object). Here none is a hypothesis beyond the environment premises and the
+per-thread premise: on every run of `genLaunchC`, a member's block-barrier event at barrier phase
+`2 m` and a member's at barrier phase `2 m + 1` form a `RoundEdge`; the roster, initial count,
+`only`, both counting clauses and the pairing come from `genK22C_rankRound_of_run`. -/
+theorem genK22C_roundEdge_of_run (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0) (hp : K22PhaseProgram f.trace c members)
+    {A B : Agent} (hAm : A ∈ members) (hBm : B ∈ members) {a w m : Nat} {x y : Occurrence}
+    {e e' : Event} (hx : f.history[a]? = some x) (hpx : x.program? = some A)
+    (he : x.event? = some (A, e)) (hph : IsPhaseEv c e = Bool.true)
+    (hk : phaseCount ((f.history.take a).filterMap Occurrence.event?) c A = 2 * m)
+    (hy : f.history[w]? = some y) (hpy : y.program? = some B)
+    (he' : y.event? = some (B, e')) (hph' : IsPhaseEv c e' = Bool.true)
+    (hk' : phaseCount ((f.history.take w).filterMap Occurrence.event?) c B = 2 * m + 1)
+    (p : Addr) : RoundEdge (genLaunchC env σ threads cfg clearCfg) f.history p a w :=
+  (genK22C_rankRound_of_run env σ threads cfg clearCfg run hros hlen hnd hthr hinit hp).roundEdge p
+    hAm hBm (K22PhaseProgram.arriveAt hp hx hpx he hph hk)
+    (K22PhaseProgram.returnAt hp hy hpy he' hph' hk')
+
 /-! ## 11. The run invariant on a full round of 256 threads (round 3, step 2) -/
 
-/-- The events of `T.sync_threads()` event `k` of threads `0 … n - 1` of group 0 of CTA `c`. -/
+/-- The 256 threads of CTA `c` with the warp field `t / 32` of the generated thread agents. -/
+def k22GenMembers (c : Cta) : List Agent := (List.range 256).map fun t => .thread c (t / 32) t
+
+/-- The events of `T.sync_threads()` event `k` of threads `0 … n - 1` of CTA `c` (warp `t / 32`). -/
 def roundBlock (c : Cta) (k n : Nat) : Trace :=
-  (List.range n).map fun t => (Agent.thread c 0 t, SyncCut.half c 256 k)
+  (List.range n).map fun t => (Agent.thread c (t / 32) t, SyncCut.half c 256 k)
 
 /-- One full round of the 256 threads of CTA `c`: every thread arrives, then every thread returns. -/
 def k22RoundTrace (c : Cta) : Trace := roundBlock c 0 256 ++ roundBlock c 1 256
@@ -1250,7 +1300,7 @@ theorem phaseCount_append (A B : Trace) (c : Cta) (u : Agent) :
     phaseCount (A ++ B) c u = phaseCount A c u + phaseCount B c u := List.countP_append ..
 
 theorem phaseCount_roundBlock (c : Cta) (k u : Nat) : ∀ n,
-    phaseCount (roundBlock c k n) c (.thread c 0 u) = if u < n then 1 else 0
+    phaseCount (roundBlock c k n) c (.thread c (u / 32) u) = if u < n then 1 else 0
   | 0 => by simp [roundBlock, phaseCount]
   | n + 1 => by
     rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, phaseCount_snoc,
@@ -1278,16 +1328,16 @@ private theorem k22_splits_snoc {Q : Trace → Agent × Event → Prop} {tr : Tr
     exact h pre y post' (List.append_inj' e' rfl).1
 
 theorem K22PhaseProgram.append_block {A : Trace} {c : Cta} {k : Nat}
-    (hA : K22PhaseProgram A c (k22Members c))
-    (hk : ∀ u < 256, phaseCount A c (.thread c 0 u) = k) :
-    ∀ n ≤ 256, K22PhaseProgram (A ++ roundBlock c k n) c (k22Members c)
+    (hA : K22PhaseProgram A c (k22GenMembers c))
+    (hk : ∀ u < 256, phaseCount A c (.thread c (u / 32) u) = k) :
+    ∀ n ≤ 256, K22PhaseProgram (A ++ roundBlock c k n) c (k22GenMembers c)
   | 0, _ => by simpa [roundBlock] using hA
   | n + 1, hn => by
     have ih := K22PhaseProgram.append_block hA hk n (by omega)
     rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, ← List.append_assoc,
       ← roundBlock]
     refine k22_splits_snoc ih fun _ => ⟨?_, ?_⟩
-    · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+    · simp only [k22GenMembers, List.mem_map, List.mem_range, Agent.thread.injEq]
       exact ⟨n, by omega, by simp⟩
     · simp only
       rw [phaseCount_append, hk n (by omega), phaseCount_roundBlock]
@@ -1333,29 +1383,29 @@ theorem K22WaitsHeld.append_block {init : Counter → Nat} {A : Trace} {c : Cta}
       simp only [Cmp.holds, hodd, if_false, Nat.add_zero]
       exact hk (by omega)
 
-/-- Launch `l` with the roster `k22Members c` for every counter and zero initial counts. -/
+/-- Launch `l` with the roster `k22GenMembers c` for every counter and zero initial counts. -/
 def k22RoundLaunch {P : Type} (l : Launch P) (c : Cta) : Launch P :=
-  { l with roster := fun _ => some (k22Members c), abstractInitial := fun _ => 0 }
+  { l with roster := fun _ => some (k22GenMembers c), abstractInitial := fun _ => 0 }
 
 /-- UNSIGNED. **Non-vacuity of `K22RankRound` on a full round.** On any launch with the roster
-`k22Members c` and zero initial counts, the history of one full round of all 256 threads (every
+`k22GenMembers c` and zero initial counts, the history of one full round of all 256 threads (every
 thread arrives, then every thread returns) satisfies the per-thread premise `K22PhaseProgram` and
 the enabled-wait condition, hence (`k22RankRound_of_trace`) the run invariant; every thread's
 arrival is its round-0 arrival, every thread's return its round-0 return, and every arrival with
 every return forms a `RoundEdge`. -/
 theorem k22RankRound_fullRound {P : Type} (l : Launch P) (c : Cta) :
-    K22PhaseProgram (k22RoundTrace c) c (k22Members c) ∧
+    K22PhaseProgram (k22RoundTrace c) c (k22GenMembers c) ∧
       K22WaitsHeld (k22RoundLaunch l c).initialCount (k22RoundTrace c) c ∧
       K22RankRound (k22RoundLaunch l c)
-        (k22RoundHistory c) c (k22Members c) ∧
+        (k22RoundHistory c) c (k22GenMembers c) ∧
       ∀ t < 256, ∀ t' < 256,
-        ArriveAt (k22RoundHistory c) c (.thread c 0 t) 0 t ∧
-        ReturnAt (k22RoundHistory c) c (.thread c 0 t') 0 (256 + t') ∧
+        ArriveAt (k22RoundHistory c) c (.thread c (t / 32) t) 0 t ∧
+        ReturnAt (k22RoundHistory c) c (.thread c (t' / 32) t') 0 (256 + t') ∧
         ∀ p, RoundEdge (k22RoundLaunch l c) (k22RoundHistory c) p t (256 + t') := by
-  have h0 : K22PhaseProgram ([] ++ roundBlock c 0 256) c (k22Members c) :=
+  have h0 : K22PhaseProgram ([] ++ roundBlock c 0 256) c (k22GenMembers c) :=
     K22PhaseProgram.append_block (fun pre x post e => by simp at e)
       (fun u _ => by simp [phaseCount]) 256 le_rfl
-  have hp : K22PhaseProgram (k22RoundTrace c) c (k22Members c) :=
+  have hp : K22PhaseProgram (k22RoundTrace c) c (k22GenMembers c) :=
     K22PhaseProgram.append_block (by simpa using h0)
       (fun u hu => by rw [phaseCount_roundBlock]; simp [hu]) 256 le_rfl
   have w0 : K22WaitsHeld (k22RoundLaunch l c).initialCount ([] ++ roundBlock c 0 256) c :=
@@ -1367,37 +1417,37 @@ theorem k22RankRound_fullRound {P : Type} (l : Launch P) (c : Cta) :
     simp [Counter.value, k22RoundLaunch, Launch.initialCount, SyncCut.phaseObject]
   have hw : K22WaitsHeld (k22RoundLaunch l c).initialCount (k22RoundTrace c) c :=
     K22WaitsHeld.append_block (by simpa using w0) hv0 256
-  have hmem : ∀ a ∈ k22Members c, ∃ g t, a = .thread c g t := by
+  have hmem : ∀ a ∈ k22GenMembers c, ∃ g t, a = .thread c g t := by
     intro a ha
     obtain ⟨t, -, rfl⟩ := List.mem_map.1 ha
-    exact ⟨0, t, rfl⟩
-  have hp' : K22PhaseProgram ((k22RoundHistory c).filterMap Occurrence.event?) c (k22Members c) := by
+    exact ⟨t / 32, t, rfl⟩
+  have hp' : K22PhaseProgram ((k22RoundHistory c).filterMap Occurrence.event?) c (k22GenMembers c) := by
     rw [k22RoundHistory_trace]; exact hp
   have R : K22RankRound (k22RoundLaunch l c)
-      (k22RoundHistory c) c (k22Members c) :=
-    k22RankRound_of_trace rfl (by simp [k22Members])
+      (k22RoundHistory c) c (k22GenMembers c) :=
+    k22RankRound_of_trace rfl (by simp [k22GenMembers])
       (List.Nodup.map (fun a b e => by injection e) List.nodup_range) hmem
       (by simp [k22RoundLaunch, Launch.initialCount, SyncCut.phaseObject])
       hp' (by rw [k22RoundHistory_trace]; exact hw)
   refine ⟨hp, hw, R, fun t ht t' ht' => ?_⟩
-  have hA : ArriveAt (k22RoundHistory c) c (.thread c 0 t) 0 t := by
-    refine hp'.arriveAt (x := .issued (.thread c 0 t) ⟨.thread c 0 t, SyncCut.half c 256 0, .noValue⟩)
+  have hA : ArriveAt (k22RoundHistory c) c (.thread c (t / 32) t) 0 t := by
+    refine hp'.arriveAt (x := .issued (.thread c (t / 32) t) ⟨.thread c (t / 32) t, SyncCut.half c 256 0, .noValue⟩)
       ?_ rfl rfl (isPhaseEv_half c 0) ?_
     · simp [k22RoundHistory, k22RoundTrace, roundBlock, List.getElem?_append_left, ht]
     · rw [k22RoundHistory_take, k22RoundTrace, List.take_append_of_le_length (by simp [roundBlock]; omega),
         roundBlock_take, phaseCount_roundBlock]
       simp
-  have hB : ReturnAt (k22RoundHistory c) c (.thread c 0 t') 0 (256 + t') := by
-    refine hp'.returnAt (x := .issued (.thread c 0 t') ⟨.thread c 0 t', SyncCut.half c 256 1, .noValue⟩)
+  have hB : ReturnAt (k22RoundHistory c) c (.thread c (t' / 32) t') 0 (256 + t') := by
+    refine hp'.returnAt (x := .issued (.thread c (t' / 32) t') ⟨.thread c (t' / 32) t', SyncCut.half c 256 1, .noValue⟩)
       ?_ rfl rfl (isPhaseEv_half c 1) ?_
     · simp [k22RoundHistory, k22RoundTrace, roundBlock, List.getElem?_append_right, ht']
     · rw [k22RoundHistory_take, k22RoundTrace, List.take_append, roundBlock_take, roundBlock_take,
         phaseCount_append, phaseCount_roundBlock, phaseCount_roundBlock]
       simp [roundBlock, ht']
   refine ⟨hA, hB, fun p => R.roundEdge p ?_ ?_ hA hB⟩
-  · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+  · simp only [k22GenMembers, List.mem_map, List.mem_range, Agent.thread.injEq]
     exact ⟨t, ht, by simp⟩
-  · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+  · simp only [k22GenMembers, List.mem_map, List.mem_range, Agent.thread.injEq]
     exact ⟨t', ht', by simp⟩
 
 /-! ## 12. The reductions after the DL-85 barrier against the rank segment (round 3, step 3) -/
@@ -1460,5 +1510,252 @@ theorem dataRace_not_barrier {x y : Occurrence} {p : Addr} {k k' : AccessKind} {
       ∀ a c n r, y.event? ≠ some (a, SyncCut.half c n r) :=
   ⟨fun _ _ _ _ he => syncCut_half_noAccess he p k m hax,
     fun _ _ _ _ he => syncCut_half_noAccess he p k' m' hay⟩
+
+/-! ## 14. A generated-agent witness whose clear-barrier wait fires (round 3, review follow-up)
+
+Adapted from the delegated reviewer's witnesses W1, W1′, W2 and W3 (review comment 8059885938 on
+#2915), names prefixed `k22`. Members are the 256 agents `.thread c (t / 32) t`, the warp field of
+the generated thread agents. `k22w3`: on the 259-position history `k22wH3` (thread 1's pre-barrier
+occurrence, the 256 arrivals, thread 0's round-0 return, thread 0's rank-segment occurrence from a
+frame satisfying `K22SegInv`, the read premise and `Expr.Scoped`), `K22RankRound` holds with a
+non-vacuous `ret`. `k22wH3_noRace`: class 1 of `genK22C_rankRound_noRace` fires on it, with only
+the two access facts as hypotheses. `k22w_roundEdge`: `syncCut_roundEdge` with its clauses proved.
+These are abstract histories, not runs of the generated launch (see §15). -/
+
+/-- Witness W1 of the delegated review (comment 8059885938 on #2915): one rank, CTA bx = 0 (smBegin = 0), threads tx = 0 and tx = 1. -/
+
+def k22wL : LayoutParams where
+  numRanks := 2
+  numTokens := 2
+  numExperts := 0
+  topK := 0
+  threads := 256
+  hThreads := by decide
+  hExpertsPerSMLe := by decide
+  hRanksPerSMLe := by decide
+  topkIdx := fun _ j => j.elim0
+
+example : k22wL.smBegin = 0 ∧ k22wL.rankBegin 0 = 0 ∧ k22wL.rankCount 0 = 2 := by decide
+
+def k22wCtx : Context :=
+  { mode := .tileScale, rounding := .triv, support := Ops.supportConservative,
+    allocs := k22Allocs, cta := Layout.layoutCta 0 0,
+    -- the default `n.toString` on these one-component names, in a form the kernel reduces
+    storage := fun | .str .anonymous s => s | _ => "" }
+
+def k22wC (tx : Nat) : Worker := ⟨k22wCtx, some (tx / 32, tx)⟩
+
+def k22wScal (tx : Nat) (name : String) : Expr.Region :=
+  ⟨⟨.local (Layout.layoutCta 0 0) tx, ⟨name⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
+
+def k22wMem : DistState where
+  numRanks := 2
+  cell p := if p.region = (⟨"rei"⟩ : VeriTile.Triton.RegionName) then VeriTile.Triton.MemCell.of .int (2 : Int) else VeriTile.Triton.MemCell.of .int (0 : Int)
+  context _ := ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 1⟩
+
+def k22wTok : Expr.Region := ⟨⟨.global 0, "is_token_in_rank", 0⟩, Expr.denseAxes [2, 2], .bool, Bool.false⟩
+def k22wSh : Expr.Region :=
+  ⟨⟨.shared (Layout.layoutCta 0 0), "tokens_per_rank_per_thread", 0⟩, Expr.denseAxes [256, 8], .int, Bool.false⟩
+
+set_option hygiene false in
+macro "k22wlk" : tactic =>
+  `(tactic| (simp only [k22wF]; (repeat rw [lookup_cons_ne (by decide)]); try simp [List.lookup, k22wL]))
+
+def k22wF (tx : Nat) : Expr.Frame where
+  memory := k22wMem
+  names := [
+    (`is_token_in_rank, .region k22wTok), (`tokens_per_rank_per_thread, .region k22wSh),
+    (`tx, .integer tx), (`rank_begin_idx, .region (k22wScal tx "rbi")),
+    (`rank_end_idx, .region (k22wScal tx "rei")), (`num_tokens, .integer 2), (`threads, .integer 256)]
+
+open private lookupView read narrow from VeriTile.TileLang.DSL.Expr in
+theorem k22wF_eval (tx : Nat) (n : Name) (s : String) (v : Int)
+    (hl : (k22wF tx).names.lookup n = some (.region (k22wScal tx s)))
+    (hv : k22wMem.cell ⟨.local (Layout.layoutCta 0 0) tx, ⟨s⟩, 0⟩ = VeriTile.Triton.MemCell.of .int v)
+    (hr : Int.bmod v Int32.size = v) :
+    Expr.eval (k22wF tx) (sc n) = .ok (.integer v) := by
+  have hs : Expr.subscripts (k22wF tx) [.atIndex (.integer 0)] = .ok [.point 0] := by
+    simp [Expr.subscripts, Expr.eval, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [sc, Expr.eval, lookupView, hl, hs, select_cell0 (k22wScal tx s) rfl, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [k22wScal, k22wF, hv, hr, pure, Except.pure]
+  rfl
+
+theorem k22wNotW (tx : Nat) (s : String)
+    (hs : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+      (⟨s⟩ : VeriTile.Triton.RegionName) ≠ ⟨(k22wC tx).storage n⟩) :
+    ∀ p ∈ regionSet (k22wScal tx s), p ∉ k22TokLoopW k22wL 0 0 tx (k22wC tx).storage := by
+  rintro p ⟨hsp, hreg⟩ ((⟨-, n, hn, hr⟩ | ⟨t, -, col, -, rfl⟩) | ⟨col, -, rfl⟩)
+  · exact hs n hn (hreg.symm.trans hr)
+  · rw [k22φ_tok] at hsp; simp [k22wScal] at hsp
+  · rw [k22φ_shRank, φSh_rank] at hsp; simp [k22wScal] at hsp
+
+theorem k22wHs (tx : Nat) (s : String) (h : s = "rbi" ∨ s = "rei") :
+    ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+      (⟨s⟩ : VeriTile.Triton.RegionName) ≠ ⟨(k22wC tx).storage n⟩ := by
+  intro n hn he
+  have : s = k22wCtx.storage n := by cases he; rfl
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases h with rfl | rfl <;> rcases hn with rfl | rfl | rfl | rfl | rfl <;> revert this <;> decide
+
+theorem k22wF_inv (tx : Nat) :
+    K22SegInv k22wL 0 0 tx (k22TokLoopW k22wL 0 0 tx (k22wC tx).storage) (k22wF tx) := by
+  refine ⟨⟨⟨⟨k22wTok, by k22wlk, rfl, rfl⟩, ⟨k22wSh, by k22wlk, rfl, rfl⟩, by k22wlk,
+      ⟨k22wScal tx "rbi", by k22wlk, k22wNotW tx "rbi" (k22wHs tx _ (by simp)), ?_⟩,
+      ⟨k22wScal tx "rei", by k22wlk, k22wNotW tx "rei" (k22wHs tx _ (by simp)), ?_⟩⟩, by simp [k22wF], by simp [k22wF], ?_,
+      by k22wlk, by k22wlk⟩, ?_⟩
+  · exact k22wF_eval tx _ "rbi" 0 (by k22wlk) (by simp [k22wMem]) (by decide)
+  · exact k22wF_eval tx _ "rei" 2 (by k22wlk) (by simp [k22wMem]) (by decide)
+  all_goals
+    intro n hn r hr
+    simp [k22TokNames, rankHeadScalars] at hn
+    simp [k22wF] at hr
+    rcases hn with rfl | rfl | rfl <;> simp_all
+
+theorem k22wF_read (tx : Nat) : RegionsIn k22SegReadNames (k22Extra k22wL 0) (k22wF tx) := by
+  intro n hn r hr p hp
+  simp only [k22wF, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hr
+  rcases hr with ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩
+  all_goals first
+    | (cases h; exact .inl ⟨Layout.layoutCta 0 0, tx, hp.1⟩)
+    | exact absurd hn (by simp [k22SegReadNames])
+
+/-! Witness 2: `syncCut_roundEdge` with m = 0, 256 threads of one CTA, each arriving once,
+then thread 0 returns. -/
+
+def k22wCta : Cta := Layout.layoutCta 0 0
+def k22wMembers : List Agent := (List.range 256).map fun t => .thread k22wCta (t / 32) t
+def k22wBump : Event := .bump ⟨SyncCut.phaseObject k22wCta 256, .add, 1, .atomic .cta .release⟩
+def k22wH : History :=
+  k22wMembers.map (fun a => .issued a ⟨a, k22wBump, .noValue⟩) ++
+    [.issued (.thread k22wCta 0 0) ⟨.thread k22wCta 0 0, SyncCut.half k22wCta 256 1, .noValue⟩]
+
+def k22wl (env : Launch Unit) : Launch Unit :=
+  { env with roster := fun _ => some k22wMembers, abstractInitial := fun _ => 0 }
+
+theorem k22wH_take : k22wH.take 256 = k22wMembers.map (fun a => .issued a ⟨a, k22wBump, .noValue⟩) := by
+  simp [k22wH, k22wMembers]
+
+/-- For every environment launch, with the roster and initial count set, the arrival of thread 0
+at position 0 and its return at position 256 form the round edge of `syncCut_roundEdge`. -/
+theorem k22w_roundEdge (env : Launch Unit) (p : Addr) : RoundEdge (k22wl env) k22wH p 0 256 := by
+  have ha : Agent.thread k22wCta 0 0 ∈ k22wMembers := List.mem_map.2 ⟨0, by simp, rfl⟩
+  refine syncCut_roundEdge (c := k22wCta) (m := 0) (members := k22wMembers) rfl (by simp [k22wMembers])
+    ((List.nodup_range).map fun x y h => by injection h) ha ha rfl (by decide)
+    (by rfl) (by rfl) ?_ ?_ ?_
+  · intro x hx ae hae bump _ _
+    rw [k22wH_take, List.mem_map] at hx
+    obtain ⟨a, ha, rfl⟩ := hx
+    simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+    subst hae
+    exact ⟨ha, rfl⟩
+  · refine ⟨by decide, fun who hw => ?_⟩
+    dsimp only
+    rw [k22wH_take]
+    refine List.countP_pos_iff.2 ⟨(who, k22wBump), ?_, by simp [k22wBump, Event.bump?]⟩
+    exact List.mem_filterMap.2 ⟨_, List.mem_map.2 ⟨who, hw, rfl⟩, rfl⟩
+  · exact ⟨rfl, rfl, ⟨by simp [Agent.cta?], rfl⟩, ⟨by simp [Agent.cta?], rfl⟩⟩
+
+theorem k22wF_scoped (tx : Nat) : Expr.Scoped (k22wC tx).agent (k22wF tx).names := by
+  intro n r hmem
+  rw [ViewName.visible_iff_accessible]
+  simp only [k22wF, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmem
+  rcases hmem with ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ <;> cases h <;>
+    simp [k22wTok, k22wSh, k22wScal, k22wC, k22wCtx, Worker.agent, Accessible, Agent.within, Agent.cta?]
+
+/-- The rank segment occurrence of thread 0 from `wF 0`. -/
+def k22kSeg0 : Occurrence :=
+  .segment (k22wC 0).agent
+    ((stmtsFx (k22wC 0) (rankSeg {} {})
+      (Ops.threadLibraryAt (k22wC 0).mode (k22wC 0).support (k22wC 0).rounding k22Plan)).reads (k22wF 0))
+    ((stmtsFx (k22wC 0) (rankSeg {} {})
+      (Ops.threadLibraryAt (k22wC 0).mode (k22wC 0).support (k22wC 0).rounding k22Plan)).writes (k22wF 0))
+
+/-- A pre-barrier occurrence of thread 1 at 0, the 256 arrivals at 1 … 256, thread 0's return at
+257 and thread 0's rank segment at 258. -/
+def k22wPre (q : Addr) : History :=
+  .segment (k22wC 1).agent {q} {q} :: k22wMembers.map (fun a => .issued a ⟨a, k22wBump, .noValue⟩)
+def k22wRet : Occurrence := .issued (.thread k22wCta 0 0) ⟨.thread k22wCta 0 0, SyncCut.half k22wCta 256 1, .noValue⟩
+def k22wH3 (q : Addr) : History := k22wPre q ++ [k22wRet, k22kSeg0]
+
+theorem k22wPre_len (q : Addr) : (k22wPre q).length = 257 := by simp [k22wPre, k22wMembers]
+
+theorem k22wPre_noWait (q : Addr) : ∀ x ∈ k22wPre q, ∀ b m,
+    x.event? ≠ some (b, SyncCut.half k22wCta 256 (2 * m + 1)) := by
+  intro x hx b m he
+  rw [Cursor.half_odd] at he
+  simp only [k22wPre, List.mem_cons, List.mem_map] at hx
+  rcases hx with rfl | ⟨a, -, rfl⟩
+  · simp [Occurrence.event?] at he
+  · simp [Occurrence.event?, k22wBump] at he
+
+theorem k22w3 (env : Launch Unit) (q : Addr) : K22RankRound (k22wl env) (k22wH3 q) k22wCta k22wMembers := by
+  refine ⟨rfl, by simp [k22wMembers], (List.nodup_range).map fun x y h => by injection h,
+    by simp [k22wl, Launch.initialCount, SyncCut.phaseObject], ?_, ?_, ?_⟩
+  · intro x hx ae hae bump hb _
+    simp only [k22wH3, k22wPre, List.mem_append, List.mem_cons, List.mem_map, List.not_mem_nil,
+      or_false] at hx
+    rcases hx with (rfl | ⟨a, ha, rfl⟩) | rfl | rfl
+    · simp [Occurrence.event?] at hae
+    · simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+      subst hae
+      exact ⟨ha, rfl⟩
+    · simp only [k22wRet, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+      subst hae
+      simp [SyncCut.half, Event.bump?] at hb
+    · simp [k22kSeg0, Occurrence.event?] at hae
+  · intro j b m hj who hw
+    cases hx : (k22wH3 q)[j]? with
+    | none => simp [hx] at hj
+    | some x =>
+      rw [hx] at hj
+      change x.event? = some (b, SyncCut.half k22wCta 256 (2 * m + 1)) at hj
+      have hjx : 257 ≤ j := by
+        refine Nat.le_of_not_lt fun hlt => ?_
+        rw [k22wH3, List.getElem?_append_left (by rw [k22wPre_len]; exact hlt)] at hx
+        exact k22wPre_noWait q x (List.mem_of_getElem? hx) b m hj
+      have hm : m = 0 := by
+        have hmem : x ∈ [k22wRet, k22kSeg0] := by
+          rw [k22wH3, List.getElem?_append_right (by rw [k22wPre_len]; exact hjx)] at hx
+          exact List.mem_of_getElem? hx
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+        rcases hmem with rfl | rfl
+        · simp only [k22wRet, Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hj
+          have h2 := hj.2
+          rw [show (1 : Nat) = 2 * 0 + 1 from rfl, Cursor.half_odd, Cursor.half_odd] at h2
+          simp only [Event.wait.injEq] at h2
+          omega
+        · simp [k22kSeg0, Occurrence.event?] at hj
+      subst hm
+      refine Nat.le_trans ?_ (phaseArrivals_mono _ _ _ hjx)
+      have ht : (k22wH3 q).take 257 = k22wPre q := by
+        rw [k22wH3, List.take_append_of_le_length (by rw [k22wPre_len]), ← k22wPre_len q, List.take_length]
+      simp only [phaseArrivals, ht]
+      refine List.countP_pos_iff.2 ⟨(who, k22wBump), ?_, by simp [k22wBump, Event.bump?]⟩
+      exact List.mem_filterMap.2 ⟨_, List.mem_cons_of_mem _ (List.mem_map.2 ⟨who, hw, rfl⟩), rfl⟩
+  · intro p a b ha hb
+    obtain ⟨t, -, rfl⟩ := List.mem_map.1 ha
+    obtain ⟨u, -, rfl⟩ := List.mem_map.1 hb
+    simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, Agent.cta?]
+
+/-- Class 1 of `genK22C_rankRound_noRace` on a history whose clear-barrier wait fires: thread 1's
+pre-barrier occurrence at 0 happens before thread 0's rank segment at 258. Only the two access
+facts stay hypotheses. -/
+theorem k22wH3_noRace (env : Launch Unit) {p q : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment (k22wC 1).agent {q} {q}).access p k m) (hay : k22kSeg0.access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : HB (k22wl env) (k22wH3 q) p 0 258 := by
+  have hA : (k22wC 1).agent ∈ k22wMembers := List.mem_map.2 ⟨1, by simp, rfl⟩
+  have hB : (k22wC 0).agent ∈ k22wMembers := List.mem_map.2 ⟨0, by simp, rfl⟩
+  exact genK22C_rankRound_noRace {} {} ⟨rfl⟩ rfl k22wL 0 rfl (by decide) (R := k22w3 env q) (bx := 0)
+    (g := 0) (g' := 0) (by decide) (by decide) (by decide) (by decide) (k22wC 1) (k22wC 0) rfl rfl rfl rfl
+    rfl rfl (thread_allocsScoped k22wCtx 0 1) (thread_allocsScoped k22wCtx 0 0) hA hB (by decide)
+    rfl rfl rfl rfl hax hay hwr
+    (.inl ⟨⟨2, by decide, _, rfl, rfl, by simp [Occurrence.event?, k22wBump, SyncCut.half, k22wC, k22wCtx,
+        Worker.agent, k22wCta], rfl⟩,
+      ⟨257, by decide, _, rfl, rfl, rfl⟩, ⟨k22wF 0, k22wF_inv 0, k22wF_read 0, k22wF_scoped 0, rfl⟩⟩)
+
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
