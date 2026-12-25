@@ -9874,7 +9874,7 @@ theorem generalCombineS4_ctaSharedPlain_not_drf (G : GeneralCombineParams) (hN :
 
 /-- **Single-change isolated `warp_retired` negative control (`warpRetiredPlain := true`):**
 even with `headStoreRelaxed := false` and `ctaSharedPlain := false`, dropping ONLY `warp_retired`
-accesses (`DC:245, 260, 350`) to `.plain` breaks `DRF` (`¬ DRF`). -/
+accesses (`DC:247, 261, 350`) to `.plain` breaks `DRF` (`¬ DRF`). -/
 theorem generalCombineS4_warpRetiredPlain_not_drf (G : GeneralCombineParams) (hN : 0 < G.n)
     (back : Fin G.n → RankTensor G.n (Fin G.T × Fin G.hidden)) (σ₀ : DistState)
     (hCap : G.chunk + (G.numRedWarps - 1) ≤ G.cap)
