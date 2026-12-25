@@ -209,8 +209,37 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   `k24Wrap_implementsAll_candidate`, `ImplementsAll` for the wrapper for every `0 < C` with the
   hand frame read through `ctrlNat`.
 
-Not proved here: hand states with a rank agent at an inner `.zeroCtrl s slot` position (other
-than `.zeroCtrl 0 0`), ready or mid-edge, in the converse of the fold; pieces 1 and 2,
+- Round 19. Hand states with a rank agent at an inner `.zeroCtrl s slot` position, ready or
+  mid-edge: `AtChain` (the hand positions at a chain position), `atChain_pos`, `atChain_emits`,
+  `zero_prefix` (a prefix of `zero_path`), **`hand_inner_targets`** (moved by `hand_path_run`),
+  `hand_mid_of`, `hand_inner_mid_targets` and **`genK24P_fold_converse_inner`** (the converse of
+  the fold at every hand position of a reachable chain assignment; the chain positions match, the
+  memory of the hand state is not matched). The footprint of the value map: `ctrlNat_numRanks`,
+  `ctrlNat_context`, **`ctrlNat_footprint`** (a cell that `ctrlNat` changes is a hand control
+  word holding a non-negative `int`), `natOfIntCell_inj_int`, `natOfIntCell_collide`,
+  **`ctrlNat_inj`** (injective on memories whose control words hold `int` cells), `zeroCell_int`
+  and `genK24P_ctrlNat_inj` (no information lost on complete generated runs). The postcondition
+  without the value map: `genK24P_post_upToZero` and `k24Wrap_post_upToZero`. CANDIDATE,
+  PENDING THE OWNER'S CHOICE (owner option (d), not a ledger claim):
+  `k24Wrap_implementsAll_upToZero_candidate`, which does not mention `ctrlNat`.
+
+Owner-choice dependencies of the candidates (round 19). No hypothesis of
+`k24Wrap_soundLaunch_candidate`, `k24Wrap_implementsAll_candidate` or
+`k24Wrap_implementsAll_upToZero_candidate` encodes a pending owner choice. Each hypothesis (`hN`,
+`hσ`, `hcount`, `hN128`, `hC`, `hg`, `hro`, `hinit`, `hw`, `hnum`, `h1`, `h2`, `hsym`) is a named
+premise of a field or of the postcondition. The three pending choices sit in the conclusions:
+1. Option (d): the launch argument `k24WrapLaunch v env σ₀ C N` of `SoundLaunch` and
+   `ImplementsAll`, in place of the generated launch `genK24PLaunch (plan128 v) env σ₀ C N`.
+2. `footprints` and `groups` at cursors no agent reaches: the program-state type `K24RPC` of the
+   wrapper (each state carries a `PCReach` proof). The fields `footprints := k24Wrap_footprints`
+   and `groups := k24Wrap_groups` of `k24Wrap_soundLaunch_candidate` rely on it, and both
+   `ImplementsAll` candidates take their `Safe` part from that value.
+3. `ctrlNat`: only the postcondition argument
+   `fun f => AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem)` of
+   `k24Wrap_implementsAll_candidate`. `k24Wrap_soundLaunch_candidate` and
+   `k24Wrap_implementsAll_upToZero_candidate` do not mention it.
+
+Not proved here: pieces 1 and 2,
 `K24SignalSymm`, `K24CounterInit` and `K24GridRank` (named premises), `K24Roster` and
 `NumRanksCells` (named premises); the `footprints` field of the generated launch itself at cursors
 no agent reaches (`SoundLaunch.footprints` quantifies over every cursor; the candidate wrapper
@@ -8495,5 +8524,423 @@ theorem k24Wrap_implementsAll_candidate (v : Nat) (env : Dist.Launch Unit) {σ�
 #print axioms genK24P_post_mapped
 #print axioms k24Wrap_post_mapped
 #print axioms k24Wrap_implementsAll_candidate
+
+/-! ## Round 19: hand states with a rank agent at an inner `.zeroCtrl s slot` position (UNSIGNED)
+
+The fold sends each rank to `posPC (rankPos N f r)`, so its hand states have every rank agent at
+`.zeroCtrl 0 0`, `.barrierArrive`, `.barrierWait` or `.done`. The hand model also reaches states
+with a rank agent at an inner `.zeroCtrl s slot` (between its `4 N` clear edges), ready or
+mid-edge. Such an agent is at chain position 0. `AtChain N n q` names the hand positions at chain
+position `n`, and `genK24P_fold_converse_inner` extends the converse of the fold to them: the hand
+model reaches the state, and the generated launch has a run whose fold has the same chain
+positions. The memory of such a hand state differs from the ready state at `.zeroCtrl 0 0` on the
+control words the agent has already cleared; the converse matches chain positions, not memory. -/
+
+/-- UNSIGNED (round 19). A hand position at chain position `n`: `posPC n`, or for `n = 0` any
+`.zeroCtrl s slot` with `s < N`. -/
+def AtChain (N n : Nat) (q : K24PC) : Prop :=
+  q = posPC n ∨ (n = 0 ∧ ∃ s slot, s < N ∧ q = .zeroCtrl s slot)
+
+/-- UNSIGNED (round 19). A hand position at chain position `n ≤ 3` is at chain position `n`. -/
+theorem atChain_pos {N n : Nat} {q : K24PC} (hn : n ≤ 3) (hq : AtChain N n q) : chainPos q = n := by
+  rcases hq with rfl | ⟨rfl, s, slot, -, rfl⟩
+  · rw [chainPos_posPC]; omega
+  · rfl
+
+/-- UNSIGNED (round 19). The edge out of a hand position at chain position `n ≤ 2` is one group
+with no tail. -/
+theorem atChain_emits (N : Nat) (vv : NotifyVariant) (r : Fin N) {n : Nat} {q : K24PC}
+    (hn : n ≤ 2) (hq : AtChain N n q) : ∃ h k, k24Next N vv Bool.false r q = .emitGroup h [] k := by
+  rcases hq with rfl | ⟨-, s, slot, -, rfl⟩
+  · exact posPC_emits N vv r hn
+  · exact ⟨_, _, rfl⟩
+
+/-- UNSIGNED (round 19). **A prefix of `zero_path`.** The hand rank program walks from
+`.zeroCtrl 0 0` to every `.zeroCtrl s slot` with `s < N`. -/
+theorem zero_prefix (N : Nat) (v : NotifyVariant) (rr : Fin N) :
+    ∀ n s (slot : Fin 4), 4 * s + slot.val = n → s < N →
+      Relation.ReflTransGen (HandEdge N v rr) (.zeroCtrl 0 ⟨0, by decide⟩) (.zeroCtrl s slot) := by
+  intro n
+  induction n with
+  | zero =>
+    rintro s ⟨sl, hsl⟩ h _
+    obtain rfl : s = 0 := by simp at h; omega
+    obtain rfl : sl = 0 := by simp at h; omega
+    exact .refl
+  | succ n ih =>
+    rintro s ⟨sl, hsl⟩ h hs
+    simp only at h
+    rcases Nat.eq_zero_or_pos sl with rfl | hpos
+    · obtain ⟨s', rfl⟩ : ∃ s', s = s' + 1 := ⟨s - 1, by omega⟩
+      refine (ih s' ⟨3, by decide⟩ (by simp; omega) (by omega)).tail ⟨_, _, _, rfl, fun _ => ?_⟩
+      simp [hs]
+    · obtain ⟨sl', rfl⟩ : ∃ sl', sl = sl' + 1 := ⟨sl - 1, by omega⟩
+      refine (ih s ⟨sl', by omega⟩ (by simp; omega) hs).tail ⟨_, _, _, rfl, fun _ => ?_⟩
+      simp [hsl]
+
+/-- UNSIGNED (round 19). **Every hand state with rank agents ready at inner `.zeroCtrl`
+positions.** For every chain assignment `T` that `hand_targets` reaches and every choice `Q` of a
+hand position `AtChain N (T r) (Q r)` per rank, the hand model reaches the state with each rank
+agent ready at `Q r`: from the state of `hand_targets`, each rank with an inner position walks
+the prefix `zero_prefix` of its clear edges (`hand_path_run`). -/
+theorem hand_inner_targets {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    (σ : DistState) (T : Fin N → Nat) (hdone : ∀ r, 3 ≤ T r → ∀ r', 2 ≤ T r')
+    (Q : Fin N → K24PC) (hQ : ∀ r, AtChain N (T r) (Q r)) :
+    ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g ∧
+      ∀ r, g.pc (notifyAgent r) = some (.ready (Q r)) := by
+  classical
+  obtain ⟨xs, g0, run0, hg0⟩ := hand_targets hsym σ T hdone
+  have P : ∀ m, ∃ xs g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g ∧
+      ∀ r : Fin N, g.pc (notifyAgent r) =
+        some (.ready (if r.val < m then Q r else posPC (T r))) := by
+    intro m
+    induction m with
+    | zero => exact ⟨xs, g0, run0, fun r => by simpa using hg0 r⟩
+    | succ m ih =>
+      obtain ⟨ys, g, run, hg⟩ := ih
+      by_cases hmN : m < N
+      · rcases hQ ⟨m, hmN⟩ with he | ⟨h0, s, slot, hs, he⟩
+        · refine ⟨ys, g, run, fun r => ?_⟩
+          rw [hg r]
+          by_cases hr : r = ⟨m, hmN⟩
+          · subst hr; simp [he]
+          · have hv : r.val ≠ m := fun e => hr (Fin.ext e)
+            have e : (r.val < m + 1) ↔ (r.val < m) := by omega
+            simp only [e]
+        · have hpath : Relation.ReflTransGen (HandEdge N vv ⟨m, hmN⟩) (posPC (T ⟨m, hmN⟩))
+              (Q ⟨m, hmN⟩) := by
+            rw [h0, he]; exact zero_prefix N vv _ _ s slot rfl hs
+          have hat : g.pc (notifyAgent ⟨m, hmN⟩) = some (.ready (posPC (T ⟨m, hmN⟩))) := by
+            rw [hg]; simp
+          obtain ⟨zs, g', run', hat', hoth⟩ := hand_path_run hsym ⟨m, hmN⟩ hpath run hat
+            (fun h3 => by rw [he] at h3; simp [chainPos] at h3)
+          refine ⟨_, g', Run.trans run run', fun r => ?_⟩
+          by_cases hr : r = ⟨m, hmN⟩
+          · subst hr; simpa using hat'
+          · have hv : r.val ≠ m := fun e => hr (Fin.ext e)
+            have e : (r.val < m + 1) ↔ (r.val < m) := by omega
+            rw [hoth r hr, hg r]; simp only [e]
+      · refine ⟨ys, g, run, fun r => ?_⟩
+        have e : (r.val < m + 1) ↔ (r.val < m) := by have := r.isLt; omega
+        rw [hg r]; simp only [e]
+  obtain ⟨ys, g, run, hg⟩ := P N
+  exact ⟨ys, g, run, fun r => by simpa [r.isLt] using hg r⟩
+
+/-- UNSIGNED (round 19). **Rank agents between the two steps of a hand edge, from any reachable
+ready state.** If the hand model reaches `g0` with each rank agent ready at `Q r`, and the edge
+out of `Q r` is one group with no tail for every agent in `W`, then idle segment steps of the
+agents in `W` reach a state `g` with the memory and trace of `g0` in which each agent in `W` waits
+at that group and every other agent is still ready at `Q r`. -/
+theorem hand_mid_of {N : Nat} {vv : NotifyVariant} {σ : DistState} {xs : Schedule}
+    {g0 : Config K24PC}
+    (run0 : Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g0)
+    (Q : Fin N → K24PC) (hg0 : ∀ r, g0.pc (notifyAgent r) = some (.ready (Q r)))
+    (W : Fin N → Bool)
+    (hW : ∀ r, W r = Bool.true → ∃ h k, k24Next N vv Bool.false r (Q r) = .emitGroup h [] k) :
+    ∃ ys g, Run (repairedK24Launch N vv) g0 ys g ∧ g.mem = g0.mem ∧ g.trace = g0.trace ∧
+      ∀ r, (W r = Bool.true → ∃ h k, k24Next N vv Bool.false r (Q r) = .emitGroup h [] k ∧
+          g.pc (notifyAgent r) = some (.waiting h [] k)) ∧
+        (W r = Bool.false → g.pc (notifyAgent r) = some (.ready (Q r))) := by
+  classical
+  have sl := k24_singleton N vv Bool.false
+  have P : ∀ m, ∃ ys g, Run (repairedK24Launch N vv) g0 ys g ∧ g.mem = g0.mem ∧
+      g.trace = g0.trace ∧ ∀ r : Fin N,
+        ((r.val < m ∧ W r = Bool.true) → ∃ h k,
+          k24Next N vv Bool.false r (Q r) = .emitGroup h [] k ∧
+          g.pc (notifyAgent r) = some (.waiting h [] k)) ∧
+        (¬ (r.val < m ∧ W r = Bool.true) → g.pc (notifyAgent r) = some (.ready (Q r))) := by
+    intro m
+    induction m with
+    | zero => exact ⟨[], g0, .nil _, rfl, rfl, fun r => ⟨fun h => absurd h.1 (Nat.not_lt_zero _),
+        fun _ => hg0 r⟩⟩
+    | succ m ih =>
+      obtain ⟨ys, g, ry, hm, ht, hg⟩ := ih
+      by_cases hw : ∃ hmN : m < N, W ⟨m, hmN⟩ = Bool.true
+      · obtain ⟨hmN, hwm⟩ := hw
+        have hat : g.pc (notifyAgent ⟨m, hmN⟩) = some (.ready (Q ⟨m, hmN⟩)) :=
+          (hg ⟨m, hmN⟩).2 fun h => Nat.lt_irrefl _ h.1
+        obtain ⟨h, k, hnx⟩ := hW _ hwm
+        have hnx' : ((repairedK24Launch N vv).program (notifyAgent ⟨m, hmN⟩)).next
+            (Q ⟨m, hmN⟩) g.mem = .emitGroup h [] k := by
+          simpa [k24Launch] using hnx
+        have st := sl.step_segment (Run.trans run0 ry) hat
+        refine ⟨ys ++ [.agent (notifyAgent ⟨m, hmN⟩)], _, run_append ry (.cons st (.nil _)), ?_,
+          ?_, fun r => ?_⟩
+        · exact hm
+        · rw [← ht]; simp [Machine.trace, Occurrence.event?]
+        · by_cases hr : r = ⟨m, hmN⟩
+          · subst hr
+            exact ⟨fun _ => ⟨h, k, hnx, by simp [hnx', VeriTile.Dist.Next.cursor]⟩,
+              fun hn => absurd ⟨Nat.lt_succ_self m, hwm⟩ hn⟩
+          · have hne : notifyAgent r ≠ notifyAgent ⟨m, hmN⟩ := fun e => hr (notifyAgent_injective e)
+            have hv : r.val ≠ m := fun e => hr (Fin.ext e)
+            have e : (r.val < m + 1 ∧ W r = Bool.true) ↔ (r.val < m ∧ W r = Bool.true) := by
+              constructor <;> rintro ⟨a, b⟩ <;> exact ⟨by omega, b⟩
+            simp only [Function.update_of_ne hne]
+            rw [e]; exact hg r
+      · refine ⟨ys, g, ry, hm, ht, fun r => ?_⟩
+        have e : (r.val < m + 1 ∧ W r = Bool.true) ↔ (r.val < m ∧ W r = Bool.true) := by
+          constructor
+          · rintro ⟨a, b⟩
+            refine ⟨?_, b⟩
+            rcases Nat.lt_succ_iff_lt_or_eq.1 a with a | a
+            · exact a
+            · subst a; exact absurd ⟨r.isLt, by simpa using b⟩ hw
+          · rintro ⟨a, b⟩; exact ⟨by omega, b⟩
+        rw [e]; exact hg r
+  obtain ⟨ys, g, ry, hm, ht, hg⟩ := P N
+  exact ⟨ys, g, ry, hm, ht, fun r =>
+    ⟨fun hw => (hg r).1 ⟨r.isLt, hw⟩, fun hw => (hg r).2 fun h => by simp [hw] at h⟩⟩
+
+/-- UNSIGNED (round 19). **Every hand state with rank agents at inner `.zeroCtrl` positions, ready
+or mid-edge.** `hand_inner_targets` followed by `hand_mid_of`: for every reachable chain
+assignment `T`, every choice `Q` of hand positions with `AtChain N (T r) (Q r)` and every set `W`
+of ranks at positions `≤ 2`, the hand model reaches `g0` with each agent ready at `Q r`, and from
+it a state `g` with the memory and trace of `g0` in which the agents in `W` wait mid-edge. -/
+theorem hand_inner_mid_targets {N : Nat} {vv : NotifyVariant} (hsym : vv.symmetric = Bool.true)
+    (σ : DistState) (T : Fin N → Nat) (hdone : ∀ r, 3 ≤ T r → ∀ r', 2 ≤ T r')
+    (Q : Fin N → K24PC) (hQ : ∀ r, AtChain N (T r) (Q r))
+    (W : Fin N → Bool) (hW : ∀ r, W r = Bool.true → T r ≤ 2) :
+    ∃ xs g0 ys g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ) xs g0 ∧
+      (∀ r, g0.pc (notifyAgent r) = some (.ready (Q r))) ∧
+      Run (repairedK24Launch N vv) g0 ys g ∧ g.mem = g0.mem ∧ g.trace = g0.trace ∧
+      ∀ r, (W r = Bool.true → ∃ h k, k24Next N vv Bool.false r (Q r) = .emitGroup h [] k ∧
+          g.pc (notifyAgent r) = some (.waiting h [] k)) ∧
+        (W r = Bool.false → g.pc (notifyAgent r) = some (.ready (Q r))) := by
+  obtain ⟨xs, g0, run0, hg0⟩ := hand_inner_targets hsym σ T hdone Q hQ
+  obtain ⟨ys, g, ry, hm, ht, hg⟩ :=
+    hand_mid_of run0 Q hg0 W fun r hw => atChain_emits N vv r (hW r hw) (hQ r)
+  exact ⟨xs, g0, ys, g, run0, hg0, ry, hm, ht, hg⟩
+
+/-- UNSIGNED (round 19). **The converse of the fold for every hand position at a reachable chain
+assignment** (under pieces 1 and 2, `K24SignalSymm` and `N ≤ 128`): inner `.zeroCtrl s slot`
+positions and mid-edge agents included. For every reachable chain assignment `T`, every `Q` with
+`AtChain N (T r) (Q r)` and every set `W` of ranks at positions `≤ 2`, the hand model reaches the
+state (`hand_inner_mid_targets`), each `Q r` is at chain position `T r`, and the generated launch
+has a run whose fold is `T` (`genK24P_fold_converse3`). The memory of the hand state is not
+matched. -/
+theorem genK24P_fold_converse_inner (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hN128 : N ≤ 128) {σ : DistState} (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ)
+    (hsym : K24SignalSymm env) {vv : NotifyVariant} (hvv : vv.symmetric = Bool.true)
+    (σ' : DistState) (T : Fin N → Nat) (hT : ∀ r, T r ≤ 3) (hdone : ∀ r, 3 ≤ T r → ∀ r', 2 ≤ T r')
+    (Q : Fin N → K24PC) (hQ : ∀ r, AtChain N (T r) (Q r))
+    (W : Fin N → Bool) (hW : ∀ r, W r = Bool.true → T r ≤ 2) :
+    (∃ xs g0 ys g, Run (repairedK24Launch N vv) ((repairedK24Launch N vv).initial σ') xs g0 ∧
+      (∀ r, g0.pc (notifyAgent r) = some (.ready (Q r))) ∧
+      Run (repairedK24Launch N vv) g0 ys g ∧ g.mem = g0.mem ∧ g.trace = g0.trace ∧
+      ∀ r, (W r = Bool.true → ∃ h k, k24Next N vv Bool.false r (Q r) = .emitGroup h [] k ∧
+          g.pc (notifyAgent r) = some (.waiting h [] k)) ∧
+        (W r = Bool.false → g.pc (notifyAgent r) = some (.ready (Q r)))) ∧
+    (∀ r, chainPos (Q r) = T r) ∧
+    ∃ sched f, Run (genK24PLaunch (plan128 v) env σ₀ C N)
+        ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f ∧
+      ∀ r : Fin N, rankPos N f r.val = T r :=
+  ⟨hand_inner_mid_targets hvv σ' T hdone Q hQ W hW, fun r => atChain_pos (hT r) (hQ r),
+    (genK24P_fold_converse3 v env hN hσ hcount hN128 h1 h2 hsym hvv σ' T hT hdone).2⟩
+
+/-! ## Round 19: the footprint of the value map `ctrlNat` (UNSIGNED)
+
+`ctrlNat N` keeps `numRanks` and `context`, is the identity on every cell that is no hand control
+word, and on a control word changes only a non-negative `int` cell (to the `nat` cell of the same
+number). It is injective on memories whose control words hold `int` cells, which every complete
+generated run's final memory does (`genK24P_ctrlNat_inj`), so reading through it loses nothing. It
+is not injective on arbitrary cells: the `int` and the `nat` zero have the same image
+(`natOfIntCell_collide`). -/
+
+/-- UNSIGNED (round 19). `ctrlNat` keeps `numRanks`. -/
+theorem ctrlNat_numRanks (N : Nat) (m : DistState) : (ctrlNat N m).numRanks = m.numRanks := rfl
+
+/-- UNSIGNED (round 19). `ctrlNat` keeps `context`. -/
+theorem ctrlNat_context (N : Nat) (m : DistState) : (ctrlNat N m).context = m.context := rfl
+
+/-- UNSIGNED (round 19). **The footprint of `ctrlNat`.** A cell that `ctrlNat N` changes is a hand
+control word holding a non-negative `int` cell. So `ctrlNat` is the identity on every non-control
+cell (`ctrlNat_off`) and on every control word that holds no non-negative `int`. -/
+theorem ctrlNat_footprint {N : Nat} {m : DistState} {p : Addr}
+    (h : (ctrlNat N m).cell p ≠ m.cell p) :
+    IsChannelCtrlAddr N p ∧ ∃ z : Int, 0 ≤ z ∧ m.cell p = ⟨.int, z⟩ := by
+  by_cases hp : IsChannelCtrlAddr N p
+  · refine ⟨hp, ?_⟩
+    rw [ctrlNat_on hp] at h
+    generalize m.cell p = c at h ⊢
+    obtain ⟨t, z⟩ := c
+    cases t <;> simp only [natOfIntCell, ne_eq, not_true_eq_false] at h
+    by_cases hz : (0 : Int) ≤ z
+    · exact ⟨z, hz, rfl⟩
+    · simp [hz] at h
+  · exact absurd (ctrlNat_off hp) h
+
+/-- UNSIGNED (round 19). The value map is injective on `int` cells. -/
+theorem natOfIntCell_inj_int {c c' : VeriTile.Triton.MemCell} (hc : c.1 = .int)
+    (hc' : c'.1 = .int) (h : natOfIntCell c = natOfIntCell c') : c = c' := by
+  obtain ⟨t, z⟩ := c
+  obtain ⟨t', z'⟩ := c'
+  simp only at hc hc'
+  subst hc hc'
+  have e : ∀ (a b : Int), (⟨.nat, a.toNat⟩ : VeriTile.Triton.MemCell) ≠ ⟨.int, b⟩ :=
+    fun _ _ h => by have := congrArg Sigma.fst h; simp at this
+  by_cases hz : (0 : Int) ≤ z <;> by_cases hz' : (0 : Int) ≤ z' <;>
+    simp only [natOfIntCell, hz, hz', if_true, if_false, VeriTile.Triton.MemCell.of] at h
+  · have h2 : z.toNat = z'.toNat := by simpa using h
+    have ha : ((z.toNat : Nat) : Int) = z := Int.toNat_of_nonneg hz
+    have hb : ((z'.toNat : Nat) : Int) = z' := Int.toNat_of_nonneg hz'
+    have : z = z' := by rw [← ha, ← hb, h2]
+    rw [this]
+  · exact absurd h (e _ _)
+  · exact absurd h.symm (e _ _)
+  · exact h
+
+/-- UNSIGNED (round 19). Off `int` cells the value map is not injective: the `int` zero and the
+`nat` zero have the same image. -/
+theorem natOfIntCell_collide :
+    natOfIntCell (.of .int (0 : Int)) = natOfIntCell (.of .nat 0) ∧
+      (VeriTile.Triton.MemCell.of .int (0 : Int)) ≠ .of .nat 0 := by
+  refine ⟨by simp [natOfIntCell, VeriTile.Triton.MemCell.of], fun h => ?_⟩
+  have := congrArg Sigma.fst h
+  simp [VeriTile.Triton.MemCell.of] at this
+
+/-- UNSIGNED (round 19). **`ctrlNat` is injective on memories whose control words hold `int`
+cells.** -/
+theorem ctrlNat_inj {N : Nat} {m m' : DistState}
+    (hint : ∀ p, IsChannelCtrlAddr N p → (m.cell p).1 = .int ∧ (m'.cell p).1 = .int)
+    (h : ctrlNat N m = ctrlNat N m') : m = m' := by
+  have hn : (ctrlNat N m).numRanks = (ctrlNat N m').numRanks := congrArg DistState.numRanks h
+  have hx : (ctrlNat N m).context = (ctrlNat N m').context := congrArg DistState.context h
+  rw [ctrlNat_numRanks, ctrlNat_numRanks] at hn
+  rw [ctrlNat_context, ctrlNat_context] at hx
+  have hcell : m.cell = m'.cell := funext fun p => by
+    have e := congrFun (congrArg DistState.cell h) p
+    by_cases hp : IsChannelCtrlAddr N p
+    · rw [ctrlNat_on hp, ctrlNat_on hp] at e
+      exact natOfIntCell_inj_int (hint p hp).1 (hint p hp).2 e
+    · rwa [ctrlNat_off hp, ctrlNat_off hp] at e
+  obtain ⟨a, b, c⟩ := m
+  obtain ⟨a', b', c'⟩ := m'
+  simp only at hn hx hcell
+  subst hn hx hcell
+  rfl
+
+/-- UNSIGNED (round 19). The generated zero is an `int` cell. -/
+theorem zeroCell_int (C N r : Nat) (region : String) : (zeroCell C N r region).1 = .int := rfl
+
+/-- UNSIGNED (round 19). **Reading through `ctrlNat` loses nothing on generated final memories**
+(for `0 < C`): two complete runs of the generated launch whose final memories agree through
+`ctrlNat` have the same final memory. -/
+theorem genK24P_ctrlNat_inj (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    {σ τ : DistState} {sched sched' : Schedule} {f f' : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (hc : Complete f)
+    (run' : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial τ) sched' f') (hc' : Complete f')
+    (h : ctrlNat N f.mem = ctrlNat N f'.mem) : f.mem = f'.mem := by
+  refine ctrlNat_inj (fun p hp => ?_) h
+  obtain ⟨s, d, slot, rfl⟩ := hp
+  rw [(genK24P_post v env hN hσ hcount hC run hc).1 s d slot,
+    (genK24P_post v env hN hσ hcount hC run' hc').1 s d slot]
+  exact ⟨rfl, rfl⟩
+
+/-! ## Round 19: the postcondition without the value map (UNSIGNED), and its candidate
+`ImplementsAll` (CANDIDATE, owner option (d))
+
+The hand frame read through `ctrlNat` says the same as a statement that does not mention the map:
+some memory that meets the hand frame agrees with the generated memory in `numRanks`, `context`
+and every cell other than the hand control words, and each hand control word of the generated
+memory holds the int32 zero. -/
+
+/-- UNSIGNED (round 19). **The postcondition without the value map, for every `0 < C`.** Every
+complete run of the generated launch from `σ` ends in a memory `f.mem` for which some memory `m`
+meets the signed `AfterNotifyCachedDispatchFrame N σ m`, agrees with `f.mem` in `numRanks`,
+`context` and every cell that is no hand control word, and every hand control word of `f.mem`
+holds the int32 zero `zeroCell`. -/
+theorem genK24P_post_upToZero (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (hc : Complete f) :
+    ∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = f.mem.numRanks ∧
+      m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = f.mem.cell p) ∧
+      ∀ s d : Fin N, ∀ slot : Fin 4,
+        f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset" :=
+  ⟨ctrlNat N f.mem, genK24P_post_mapped v env hN hσ hcount hC hw hnum run hc, rfl, rfl,
+    fun _ hp => ctrlNat_off hp, (genK24P_post v env hN hσ hcount hC run hc).1⟩
+
+/-- UNSIGNED (round 19). `genK24P_post_upToZero` for the wrapper. -/
+theorem k24Wrap_post_upToZero (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (K24RPC v env σ₀ C N)}
+    (run : Run (k24WrapLaunch v env σ₀ C N) ((k24WrapLaunch v env σ₀ C N).initial σ) sched f)
+    (hc : Complete f) :
+    ∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = f.mem.numRanks ∧
+      m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = f.mem.cell p) ∧
+      ∀ s d : Fin N, ∀ slot : Fin 4,
+        f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset" := by
+  obtain ⟨f', run', hR⟩ := k24Wrap_run_sim (k24Wrap_initial_rel v env σ₀ C N σ) run
+  have hm : f.mem = f'.mem := congrArg Machine.mem hR.1
+  rw [hm]
+  exact genK24P_post_upToZero v env hN hσ hcount hC hw hnum run' (k24Wrap_complete hR hc)
+
+/-- CANDIDATE, PENDING THE OWNER'S CHOICE (owner option (d)); NOT A LEDGER CLAIM. **`ImplementsAll`
+for the wrapper with a postcondition that does not mention `ctrlNat`**, for every `0 < C`: the
+postcondition of `genK24P_post_upToZero`. Its premises and its `Safe` part are those of
+`k24Wrap_implementsAll_candidate`. Of the three pending choices it depends on option (d) (the
+launch is the wrapper) and on the wrapper's `footprints`/`groups` at unreachable cursors, but not
+on `ctrlNat`. -/
+theorem k24Wrap_implementsAll_upToZero_candidate (v : Nat) (env : Dist.Launch Unit)
+    {σ₀ : DistState} {C N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N)
+    (hcount : 128 * N < 2 ^ 31) (hN128 : N ≤ 128) (hC : 0 < C) (hg : K24GridRank env N)
+    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N)
+    (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) (hsym : K24SignalSymm env) :
+    ImplementsAll (k24WrapLaunch v env σ₀ C N) σ (fun f =>
+      ∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = f.mem.numRanks ∧
+        m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = f.mem.cell p) ∧
+        ∀ s d : Fin N, ∀ slot : Fin 4,
+          f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset") :=
+  ⟨(k24Wrap_implementsAll_candidate v env hN hσ hcount hN128 hC hg hro hinit hw hnum h1 h2
+      hsym).1,
+    fun _ _ run hc => k24Wrap_post_upToZero v env hN hσ hcount hC hw hnum run hc⟩
+
+#axiomsClean atChain_pos
+#axiomsClean atChain_emits
+#axiomsClean zero_prefix
+#axiomsClean hand_inner_targets
+#axiomsClean hand_mid_of
+#axiomsClean hand_inner_mid_targets
+#axiomsClean genK24P_fold_converse_inner
+#axiomsClean ctrlNat_numRanks
+#axiomsClean ctrlNat_context
+#axiomsClean ctrlNat_footprint
+#axiomsClean natOfIntCell_inj_int
+#axiomsClean natOfIntCell_collide
+#axiomsClean ctrlNat_inj
+#axiomsClean zeroCell_int
+#axiomsClean genK24P_ctrlNat_inj
+#axiomsClean genK24P_post_upToZero
+#axiomsClean k24Wrap_post_upToZero
+#axiomsClean k24Wrap_implementsAll_upToZero_candidate
+
+#print axioms atChain_pos
+#print axioms atChain_emits
+#print axioms zero_prefix
+#print axioms hand_inner_targets
+#print axioms hand_mid_of
+#print axioms hand_inner_mid_targets
+#print axioms genK24P_fold_converse_inner
+#print axioms ctrlNat_numRanks
+#print axioms ctrlNat_context
+#print axioms ctrlNat_footprint
+#print axioms natOfIntCell_inj_int
+#print axioms natOfIntCell_collide
+#print axioms ctrlNat_inj
+#print axioms zeroCell_int
+#print axioms genK24P_ctrlNat_inj
+#print axioms genK24P_post_upToZero
+#print axioms k24Wrap_post_upToZero
+#print axioms k24Wrap_implementsAll_upToZero_candidate
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
