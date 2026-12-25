@@ -157,7 +157,9 @@ lowered store `expert_idx[0] = topk_idx[i, j]` of an int64 read into an `int32` 
 `"buffer store dtype mismatch"` (`step_store_int64_refused`), so for `topK > 0` neither `tokA`
 (`genK22_tokA_refused`), nor the token loop of a thread with a token (`genK22_tokLoop_refused`),
 nor the rank segment (`genK22C_rankSeg_refused`, `genK22C_rankSeg_refusedInput`) has a successful
-run. Round 11's `hval` holds only vacuously there and stays a premise.
+run. Round 11's `hval` holds only vacuously there and stays a premise. Value lemmas for the head
+run: `allocate_int32`, `eval_sc_store`, `genK22_scalarInit` (declaration and store of an `int32`
+scalar).
 
 **Not covered:** a non-vacuous discharge of `hval` (it needs the int64-to-int32 narrowing store
 that the front end refuses, or an owner decision on the `topk_idx` view, §24); the symbolic run of
@@ -5615,7 +5617,7 @@ theorem select_dtype_eq {v d : Expr.Region} {subs : List Expr.Subscript} (h : v.
 theorem allocate_int32 (c : Worker) (f g : Expr.Frame) (n : Name)
     (h : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid = .ok g) :
     ∃ r : Expr.Region, g = { f with names := (n, .region r) :: f.names, fixed := n :: f.fixed } ∧
-      r.dtype = .int ∧ r.int64 = Bool.false := by
+      r.dtype = .int ∧ r.int64 = Bool.false ∧ r.axes = [⟨1, 1⟩] := by
   unfold allocate at h
   simp only at h
   split_ifs at h
@@ -5628,7 +5630,7 @@ theorem allocate_int32 (c : Worker) (f g : Expr.Frame) (n : Name)
   unfold region at hr
   simp [bind, Except.bind, pure, Except.pure, List.mapM, List.mapM.loop] at hr
   subst hr
-  exact ⟨rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl⟩
 
 open private lookupView from VeriTile.TileLang.DSL.Expr in
 /-- A read through an int64 integer view is an int64 value. -/
@@ -5737,12 +5739,12 @@ theorem genK22_tokA_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = 
   have hfE : c.allocs.find? (·.name == `expert_idx) =
       some ⟨`expert_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
   simp only [stmtFx, hfE, allocFx] at he1
-  obtain ⟨rE, rfl, hEd, hE64⟩ := allocate_int32 c _ _ _ he1
+  obtain ⟨rE, rfl, hEd, hE64, -⟩ := allocate_int32 c _ _ _ he1
   obtain ⟨e2, he2, ha⟩ := Expr.bind_ok ha
   have hfR : c.allocs.find? (·.name == `rank_idx) =
       some ⟨`rank_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
   simp only [stmtFx, hfR, allocFx] at he2
-  obtain ⟨rR, rfl, -, -⟩ := allocate_int32 c _ _ _ he2
+  obtain ⟨rR, rfl, -, -, -⟩ := allocate_int32 c _ _ _ he2
   obtain ⟨e3, he3, -⟩ := Expr.bind_ok ha
   simp only [stmtFx, stepFx] at he3
   refine step_store_int64_refused (q := q) (r := rE) ?_ hqd hq64 ?_ hEd hE64 he3
@@ -5873,7 +5875,7 @@ theorem genK22C_rankSeg_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
   obtain ⟨g1, h1, hrun⟩ := Expr.bind_ok hrun
   have hs1 := hP _ _ _ (by simp [rankHead]) hf h1
   simp only [stmtFx, hfE, allocFx] at h1
-  obtain ⟨r1, rfl, -, -⟩ := allocate_int32 c _ _ _ h1
+  obtain ⟨r1, rfl, -, -, -⟩ := allocate_int32 c _ _ _ h1
   obtain ⟨g2, h2, hrun⟩ := Expr.bind_ok hrun
   have hs2 := hP _ _ _ (by simp [rankHead]) hs1 h2
   simp only [stmtFx, stepFx] at h2
@@ -5881,7 +5883,7 @@ theorem genK22C_rankSeg_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
   obtain ⟨g3, h3, hrun⟩ := Expr.bind_ok hrun
   have hs3 := hP _ _ _ (by simp [rankHead]) hs2 h3
   simp only [stmtFx, hfF, allocFx] at h3
-  obtain ⟨r3, rfl, -, -⟩ := allocate_int32 c _ _ _ h3
+  obtain ⟨r3, rfl, -, -, -⟩ := allocate_int32 c _ _ _ h3
   obtain ⟨g4, h4, hrun⟩ := Expr.bind_ok hrun
   have hs4 := hP _ _ _ (by simp [rankHead]) hs3 h4
   simp only [stmtFx, stepFx] at h4
@@ -5912,5 +5914,61 @@ theorem genK22C_rankSeg_refusedInput (cfg : K22BarrierCfg) (clearCfg : Layout.K2
   obtain ⟨⟨q, hq, -, -, hd, h64, -⟩, hn⟩ := hin
   exact genK22C_rankSeg_refused cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 hT hK hf hq hd h64
     hn hrun
+
+
+/-! ### Value lemmas for the head run (`DL:78–125`)
+
+Generic over the scalar: `allocate_int32` (above) gives the one-cell `int32` view of
+`n = T.alloc_var("int32")`; `eval_sc_store` reads back a store `n[0] = x` of an `int32` value;
+`genK22_scalarInit` combines them for the head's declaration-and-store pairs. -/
+
+theorem select_cell0 (r : Expr.Region) (hax : r.axes = [⟨1, 1⟩]) :
+    r.select [.point 0] = .ok { r with base := { r.base with offset := r.base.offset + 0 }, axes := [] } := by
+  unfold Expr.Region.select
+  simp [hax, forIn, ForIn.forIn, bind, Except.bind, pure, Except.pure]
+
+theorem narrow_self {v : Int} (hv : -2^31 ≤ v ∧ v < 2^31) : (Int32.ofInt v).toInt = v := by
+  rw [Int32.toInt_ofInt]
+  have hs : Int32.size = 4294967296 := rfl
+  rw [hs, Int.bmod_eq_emod]
+  push_cast
+  split <;> omega
+
+open private assign lookupView from VeriTile.TileLang.DSL.Expr in
+/-- **A scalar store reads back** (`DL:90–93`, `DL:111–116`, `DL:122–125`): storing an `int32`
+value `v` to `n[0]` of a one-cell `int32` view makes `n[0]` evaluate to `v`. -/
+theorem eval_sc_store {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region} {v : Int}
+    (hl : f.names.lookup n = some (.region r)) (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hax : r.axes = [⟨1, 1⟩]) (hx : Expr.eval f x = .ok (.integer v)) (hv : -2^31 ≤ v ∧ v < 2^31)
+    (h : Expr.step f (.assign (.index n [.atIndex (.integer 0)]) x) = .ok g) :
+    g.names = f.names ∧ Expr.eval g (sc n) = .ok (.integer v) := by
+  have hs : ∀ f' : Expr.Frame, Expr.subscripts f' [.atIndex (.integer 0)] = .ok [.point 0] := by
+    intro f'
+    simp [Expr.subscripts, Expr.eval, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [Expr.step, hx, bind, Except.bind] at h
+  simp only [assign, lookupView, hl, hs, select_cell0 r hax, bind, Except.bind] at h
+  simp [hd, h64, pure, Except.pure] at h
+  subst h
+  refine ⟨rfl, ?_⟩
+  simp only [sc, Expr.eval, lookupView, hl, hs, select_cell0 r hax, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, narrow_self hv, pure, Except.pure]
+  rfl
+
+/-- **A scalar declaration and its store** (`n = T.alloc_var("int32"); n = x`, lowered to the
+allocation and `n[0] = x`): afterwards `n` is bound to a fresh one-cell view and `n[0]` evaluates
+to the `int32` value of `x`. -/
+theorem genK22_scalarInit (c : Worker) {f g₁ g : Expr.Frame} {n : Name} {x : Value} {v : Int}
+    (ha : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid = .ok g₁)
+    (hx : Expr.eval g₁ x = .ok (.integer v)) (hv : -2^31 ≤ v ∧ v < 2^31)
+    (h : Expr.step g₁ (.assign (.index n [.atIndex (.integer 0)]) x) = .ok g) :
+    ∃ r : Expr.Region, g.names = (n, .region r) :: f.names ∧ g.fixed = n :: f.fixed ∧
+      Expr.eval g (sc n) = .ok (.integer v) := by
+  obtain ⟨r, rfl, hd, h64, hax⟩ := allocate_int32 c f g₁ n ha
+  obtain ⟨hn, he⟩ := eval_sc_store (by simp [List.lookup]) hd h64 hax hx hv h
+  exact ⟨r, hn, (step_fields h).1, he⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
