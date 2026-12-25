@@ -14,10 +14,14 @@ Covered here:
   and via closed `Cursor.namedSyncThreads_round {}`. Under (c), `responsible_rank = 0` emits on
   `blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128 = Counter.phase cta 8`, while
   `responsible_rank = 1` emits on `Counter.phase cta 1`.
-- **Positive, K28 `DC:216` + `DC:237`:** `T.sync_threads(send_rank_id, threads_per_rank)` at
-  `send_rank_id = 0` shares `blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` with
-  plain `T.sync_threads()` (`DC:237`) when placed in one CTA (`k28_block_aliases_named_id0`),
+- **Positive, owner decision (c) model property & non-zero disjointness:** on a single-CTA model
+  instance (`named = [0, 1]`, `threads = 128`), `NamedSyncCut.half` at `id = 0` and plain
+  `T.sync_threads()` (`blockEventWithNamed`) both emit on
+  `blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` (`k28_block_aliases_named_id0`),
   whereas non-zero `id = 3` (`k28_block_ne_named_id3`) never aliases `blockPhaseObjectWithNamed`.
+  (This is a model property of decision (c): in pinned K28 CUDA, GPU batch `deepep-namedbar-id-001`
+  at `5480b87a5` found `DC:216` only in even sender CTAs and `DC:237` only in odd receiver CTAs,
+  so K28 never mixes both kinds in one CTA.)
 - **Closed candidate `FrozenWitnesses.tsv` witnesses:** `namedEvent_k25_id0`,
   `k28_block_aliases_named_id0`, `k28_block_ne_named_id3`, `resolveNamedBarrier_k25_spec`,
   `dd410_round_id0_tileScale`, plus `namedBarrierNext_readFree_witness` and
@@ -94,10 +98,13 @@ theorem namedEvent_k25_id0 :
         (id := 0) (count := 32) 1 (by decide) (by decide) (by decide)
 
 /-- Closed witness of owner decision (c) at the cursor level (`NamedSyncCut.namedHalf_id0_eq_blockPhaseObject`):
-K28 `DC:216` at `send_rank_id = 0` (`named = [0, 1]`, `threads = 128`) and plain `T.sync_threads()`
-(`DC:237`, via `NamedSyncCut.blockEventWithNamed`) both emit arrival and return wait on the exact
-same counter `blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` when both occur in
-the same CTA (with their separate per-kind thresholds `32` vs `128`). -/
+exhibits the decision (c) model property on one CTA (`named = [0, 1]`, `threads = 128`), where
+named barrier `id = 0` (`NamedSyncCut.half`) and plain `T.sync_threads()`
+(`NamedSyncCut.blockEventWithNamed`) both emit arrival and return wait on the exact same counter
+`blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` (with separate per-kind
+thresholds `32` vs `128`). Note: in pinned K28 CUDA (`deepep-namedbar-id-001`, `5480b87a5`),
+`DC:216` (even sender CTAs) and `DC:237` (odd receiver CTAs) run in disjoint CTAs, so K28 never
+mixes both kinds in one CTA. -/
 theorem k28_block_aliases_named_id0 :
     NamedSyncCut.half [0, 1] cta 128 0 32 0 =
       .bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128, .add, 1, .atomic .cta .release⟩ ∧
@@ -122,9 +129,9 @@ theorem k28_block_ne_named_id3 :
       NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128 :=
   NamedSyncCut.blockPhaseObjectWithNamed_ne_named (by decide) (by decide) cta 128
 
-/-- Concrete K28 counter value under (c): `DC:216` at `send_rank_id = 0` and `DC:237` (plain
-`T.sync_threads()`) both map to `Counter.phase cta 6` when placed in one CTA (`named = [0, 1]`,
-`threads = 128`). -/
+/-- Concrete counter value under decision (c) on one CTA (`named = [0, 1]`, `threads = 128`):
+both `blockPhaseObjectWithNamed` and `phaseObject ... 0` evaluate to `Counter.phase cta 6`
+(model property; in pinned K28 CUDA, `DC:216` and `DC:237` execute in disjoint CTAs). -/
 theorem k28_block_phase_eq_6 :
     NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6 ∧
     NamedSyncCut.phaseObject [0, 1] cta 128 0 = Counter.phase cta 6 := ⟨rfl, rfl⟩

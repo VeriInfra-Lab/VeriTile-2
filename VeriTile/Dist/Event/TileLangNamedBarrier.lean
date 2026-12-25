@@ -36,9 +36,15 @@ Under owner decision (c) (owner list 81 item 11), named barrier `id = 0` is mapp
 `blockPhaseId` and `blockPhaseId_ne_cta` unchanged), while every non-zero `id ≠ 0` uses
 `Counter.phase c id`. This reflects pinned TileLang `35850c06` and TileScale `9ba8a605`, where
 hardware barrier id `0` is `__syncthreads()` (`bar.sync 0`), ids `1–2` are reserved for
-compiler-inserted reduction barriers (to be checked by GPU batch `deepep-namedbar-id-001`), and K25
-(`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`) execute
-`responsible_rank = 0` / `send_rank_id = 0`. Accordingly, `barrierId = 0` is admitted when
+compiler-inserted reduction barriers, and K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and
+K28 (`DC:216`) execute `responsible_rank = 0` / `send_rank_id = 0`. GPU batch
+`deepep-namedbar-id-001` (`#2919`, `gpu-results` commit `5480b87a5`, request `95e8bedf7`, judged
+PASS in `8066764083`; compile-only on `sm_90`, `num_sms = 20`, across K25/K26/K28 ×
+`{r2, r4, r8, r8_h7168}`) found rank-numbered ids `0..R-1`, no collision with compiler-inserted
+ids `1–2` (`collisions: []`, `ids_1_2_collision: false`), and empty `id0_with_ordinary` in all 12
+tests (K25/K26 contain no `__syncthreads()`, and K28 places `DC:216` in even sender CTAs and
+`DC:237` in odd receiver CTAs, so reading (c) is never exercised by two kinds in one CTA in these
+three kernels at these geometries). Accordingly, `barrierId = 0` is admitted when
 `0 ∈ x.named` and shares the plain block barrier counter; for `id ≠ 0` with `id ∈ x.named`,
 `namedPhaseObject` is provably disjoint from `blockPhaseId`, and for every `id ∈ x.named`
 (including `id = 0`) it is provably disjoint from `warpPhaseId x.named w` for every `w < x.warps`.
