@@ -2,9 +2,10 @@ import VeriTile.Dist.Event.TileLangNamedBarrier
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 import VeriTile.TileLang.Scale.SyncCutMeta
 
-/-! UNSIGNED sign-package TileScale cursor connection for #1557 (owner decision (b)):
-connects `T.sync_threads(barrier_id, arrive_count)` to `TileLangNamedBarrier.underReading`
-without modifying `VeriTile/TileLang/Scale/Cursor.lean`, `SyncCut.lean`, or `SyncCutMeta.lean`.
+/-! UNSIGNED sign-package TileScale cursor connection for #1557 (owner decision (b) +
+owner list 81 item 11 decision (c)): connects `T.sync_threads(barrier_id, arrive_count)` to
+`TileLangNamedBarrier.underReading` without modifying `VeriTile/TileLang/Scale/Cursor.lean`,
+`SyncCut.lean`, or `SyncCutMeta.lean`.
 
 Existing `Cursor.resolveCut` stays untouched (keeping DL-110 refusal on named `T.sync_threads`
 until sign-off). Callers that opt into named barriers use `Cursor.resolveCutWithNamed` and
@@ -14,15 +15,17 @@ until sign-off). Callers that opt into named barriers use `Cursor.resolveCutWith
 Launch and per-thread named-barrier state live in the cursor's lexical bindings under names no
 source identifier can spell:
 - `SyncCut.threadsName`: the block's thread count (shared with plain `T.sync_threads()`).
-- `SyncCut.phaseName`: the plain `T.sync_threads()` event count (shared with `SyncCut`).
+- `SyncCut.phaseName`: the plain `T.sync_threads()` per-thread event tally (shared with `SyncCut`).
 - `NamedSyncCut.phaseName id`: how many named-barrier events this thread has issued on barrier
   `id` (even = next event is arrival, odd = next event is return; missing = 0).
 
-When a launch declares `named`, plain `T.sync_threads()` is routed through
-`NamedSyncCut.blockEventWithNamed named`, placing it on
-`Counter.phase c (blockPhaseId named ((threads + 31) / 32))`, which is provably disjoint from
-every `Counter.phase c id` with `id ∈ named` — including `id = 0` (used by K25 `DD:410, 461, 509`,
-K26 `DD:652, 703, 738`, and K28 `DC:216` when `responsible_rank = 0` / `send_rank_id = 0`). -/
+Under owner decision (c) (owner list 81 item 11), plain `T.sync_threads()` stays on
+`blockPhaseObjectWithNamed named c threads` (`Counter.phase c (blockPhaseId named warps)`),
+named barrier `id = 0` shares that exact same counter (`NamedSyncCut.namedHalf_id0_eq_blockPhaseObject`),
+and every non-zero `id ∈ named` (`id ≠ 0`) uses `Counter.phase c id` (provably disjoint from
+`blockPhaseObjectWithNamed` via `blockPhaseObjectWithNamed_ne_named`). Keeping the per-kind
+tallies `SyncCut.phaseName` and `NamedSyncCut.phaseName 0` separate on the shared counter stays
+pending owner decision (as recorded in the sign package). -/
 
 namespace VeriTile.TileLang.Scale
 
@@ -157,10 +160,22 @@ def phaseOf (id : Nat) (names : List (Name × Expr.Scalar)) : Except String Nat 
   | some (.integer k) => if 0 ≤ k then .ok k.toNat else .error "negative named barrier phase"
   | some _ => .error "named barrier phase is not an integer"
 
-/-- Event `k` of a thread's named barrier on `id` in CTA `c`: arrival for even `k`, return for odd `k`. -/
-def half (c : Cta) (id count k : Nat) : Event :=
-  if k % 2 = 0 then .bump ⟨.phase c id, .add, 1, .atomic .cta .release⟩
-  else .wait (.phase c id) .ge ((k / 2 + 1) * count) (.atomic .cta .acquire)
+/-- The phase object of plain `T.sync_threads()` in a launch with declared `named` barrier IDs. -/
+def blockPhaseObjectWithNamed (named : List Nat) (c : Cta) (threads : Nat) : Counter :=
+  .phase c (blockPhaseId named ((threads + 31) / 32))
+
+/-- Phase object of a named barrier `id` in a launch declaring `named` with `threads` threads per
+block (owner decision (c)): `id = 0` shares `blockPhaseObjectWithNamed named c threads`, while
+every `id ≠ 0` uses `Counter.phase c id`. -/
+def phaseObject (named : List Nat) (c : Cta) (threads id : Nat) : Counter :=
+  TileLangNamedBarrier.namedPhaseObject named ((threads + 31) / 32) c id
+
+/-- Event `k` of a thread's named barrier on `id` in CTA `c` (launch declaring `named`, `threads`
+threads per block): arrival for even `k`, return for odd `k`. Under owner decision (c), `id = 0`
+emits on `blockPhaseObjectWithNamed named c threads`. -/
+def half (named : List Nat) (c : Cta) (threads id count k : Nat) : Event :=
+  if k % 2 = 0 then .bump ⟨phaseObject named c threads id, .add, 1, .atomic .cta .release⟩
+  else .wait (phaseObject named c threads id) .ge ((k / 2 + 1) * count) (.atomic .cta .acquire)
 
 /-- `NamedArgs` record for event `k` of a named barrier call on `id`. -/
 def namedArgs (named : List Nat) (a : Agent) (threads id count k : Nat) :
@@ -184,10 +199,6 @@ def namedEvent (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat)
       else .error "named sync_threads has no reading"
     | _ => .error "named sync_threads needs a thread agent"
 
-/-- The phase object of plain `T.sync_threads()` in a launch with declared `named` barrier IDs. -/
-def blockPhaseObjectWithNamed (named : List Nat) (c : Cta) (threads : Nat) : Counter :=
-  .phase c (blockPhaseId named ((threads + 31) / 32))
-
 /-- Event `k` of plain `T.sync_threads()` in a launch with declared `named` barrier IDs. -/
 def blockHalfWithNamed (named : List Nat) (c : Cta) (threads k : Nat) : Event :=
   if k % 2 = 0 then
@@ -210,22 +221,35 @@ def blockEventWithNamed (named : List Nat) (a : Agent) (threads k : Nat) : Excep
 
 /-! ## Event-level characterization and refusal theorems -/
 
-/-- Under valid guards, `namedEvent` emits `half c id count k` (including `id = 0` when
-`0 ∈ named`). -/
+/-- Under valid guards, `namedEvent` emits `half named c threads id count k` (`id = 0` emits on
+`blockPhaseObjectWithNamed named c threads`). -/
 theorem namedEvent_eq (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat)
     {c : Cta} {g t threads id count : Nat} (k : Nat)
     (hmem : id ∈ named) (hc : 0 < count) (hle : count ≤ threads) :
-    namedEvent r named (.thread c g t) threads id count k = .ok (half c id count k) := by
+    namedEvent r named (.thread c g t) threads id count k = .ok (half named c threads id count k) := by
   unfold namedEvent
   rw [TileLangNamedBarrier.namedBarrier_eq r _ _ (namedArgs named (.thread c g t) threads id count k)
     rfl hmem hc hle (Nat.succ_pos _) rfl]
-  by_cases h : k % 2 = 0 <;> simp [half, namedArgs, h]
+  by_cases h : k % 2 = 0 <;> simp [half, phaseObject, namedArgs, h]
 
-/-- Connects `namedEvent` to signed `Instances.tileNamedBarrier` (A4 + A5(b)) under a matching
-CTA participant roster. -/
+/-- Owner decision (c) at the cursor level (owner list 81 item 11): `NamedSyncCut.half` for
+`id = 0` emits on `blockPhaseObjectWithNamed named c threads`, the exact same phase counter as
+plain `T.sync_threads()` (`blockHalfWithNamed`). -/
+theorem namedHalf_id0_eq_blockPhaseObject (named : List Nat) (c : Cta)
+    (threads count k : Nat) :
+    half named c threads 0 count k =
+      if k % 2 = 0 then
+        .bump ⟨blockPhaseObjectWithNamed named c threads, .add, 1, .atomic .cta .release⟩
+      else
+        .wait (blockPhaseObjectWithNamed named c threads) .ge ((k / 2 + 1) * count)
+          (.atomic .cta .acquire) := by
+  simp [half, phaseObject, TileLangNamedBarrier.namedPhaseObject, blockPhaseObjectWithNamed]
+
+/-- Connects `namedEvent` to signed `Instances.tileNamedBarrier` (A4 + A5(b)) for `id ≠ 0` under a
+matching CTA participant roster. -/
 theorem namedEvent_eq_tileNamedBarrier (r : TileLangNamedBarrier.NamedBarrierReading)
     (named : List Nat) {c : Cta} {g t threads id count : Nat} (k : Nat)
-    (roster : List Agent) (hmem : id ∈ named) (hc : 0 < count) (hle : count ≤ threads)
+    (roster : List Agent) (hmem : id ∈ named) (h0 : id ≠ 0) (hc : 0 < count) (hle : count ≤ threads)
     (hlen : count = roster.length) (hnodup : roster.Nodup)
     (hact : .thread c g t ∈ roster)
     (hcta : ∀ a ∈ roster, ∃ g' t', a = .thread c g' t') :
@@ -236,15 +260,16 @@ theorem namedEvent_eq_tileNamedBarrier (r : TileLangNamedBarrier.NamedBarrierRea
         .ok (if k % 2 = 0 then bump else wait) := by
   have htile := TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier r
     (.integer id) (.integer count) (namedArgs named (.thread c g t) threads id count k)
-    roster rfl hmem hc hle (Nat.succ_pos _) rfl hlen hnodup hact hcta
+    roster rfl hmem h0 hc hle (Nat.succ_pos _) rfl hlen hnodup hact hcta
   have heq := TileLangNamedBarrier.namedBarrier_eq r
     (.integer id) (.integer count) (namedArgs named (.thread c g t) threads id count k)
     rfl hmem hc hle (Nat.succ_pos _) rfl
   refine ⟨.bump ⟨.phase c id, .add, 1, .atomic .cta .release⟩,
     .wait (.phase c id) .ge ((k / 2 + 1) * count) (.atomic .cta .acquire),
     Bool.false, ?_, ?_⟩
-  · simpa [namedArgs] using htile.symm.trans heq
-  · rw [namedEvent_eq r named k hmem hc hle]; rfl
+  · simpa [namedArgs, TileLangNamedBarrier.namedPhaseObject, h0] using htile.symm.trans heq
+  · rw [namedEvent_eq r named k hmem hc hle]
+    simp [half, phaseObject, TileLangNamedBarrier.namedPhaseObject, h0]
 
 theorem namedEvent_nonThread (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat)
     {a : Agent} (h : ∀ c g t, a ≠ .thread c g t) (threads id count k : Nat) :
@@ -298,12 +323,14 @@ theorem blockEventWithNamed_nonThread (named : List Nat) {a : Agent}
   | thread c g t => exact absurd rfl (h c g t)
   | _ => rfl
 
-/-- In a launch declaring `named`, plain `T.sync_threads()` never aliases any declared named
-barrier `id ∈ named`, including `id = 0`. -/
+/-- In a launch declaring `named`, plain `T.sync_threads()` never aliases any non-zero declared
+named barrier `id ∈ named` (`id ≠ 0`). Under owner decision (c), `id = 0` shares
+`blockPhaseObjectWithNamed` (`namedHalf_id0_eq_blockPhaseObject`). -/
 theorem blockPhaseObjectWithNamed_ne_named {named : List Nat} {id : Nat} (hmem : id ∈ named)
-    (c : Cta) (threads : Nat) :
-    Counter.phase c id ≠ blockPhaseObjectWithNamed named c threads :=
-  TileLangNamedBarrier.namedPhaseId_ne_blockPhaseId hmem ((threads + 31) / 32)
+    (h0 : id ≠ 0) (c : Cta) (threads : Nat) :
+    phaseObject named c threads id ≠ blockPhaseObjectWithNamed named c threads := by
+  simp only [phaseObject, TileLangNamedBarrier.namedPhaseObject, h0, ↓reduceIte]
+  exact TileLangNamedBarrier.namedPhaseId_ne_blockPhaseId hmem ((threads + 31) / 32)
 
 end NamedSyncCut
 
@@ -403,14 +430,15 @@ theorem resolveCutWithNamed_other (r : TileLangNamedBarrier.NamedBarrierReading)
     · cases args <;> simp [resolveCutWithNamed, hn]
   | _ => rfl
 
-theorem namedHalf_even (c : Cta) (id count m : Nat) :
-    NamedSyncCut.half c id count (2 * m) =
-      .bump ⟨.phase c id, .add, 1, .atomic .cta .release⟩ := by
+theorem namedHalf_even (named : List Nat) (c : Cta) (threads id count m : Nat) :
+    NamedSyncCut.half named c threads id count (2 * m) =
+      .bump ⟨NamedSyncCut.phaseObject named c threads id, .add, 1, .atomic .cta .release⟩ := by
   simp [NamedSyncCut.half]
 
-theorem namedHalf_odd (c : Cta) (id count m : Nat) :
-    NamedSyncCut.half c id count (2 * m + 1) =
-      .wait (.phase c id) .ge ((m + 1) * count) (.atomic .cta .acquire) := by
+theorem namedHalf_odd (named : List Nat) (c : Cta) (threads id count m : Nat) :
+    NamedSyncCut.half named c threads id count (2 * m + 1) =
+      .wait (NamedSyncCut.phaseObject named c threads id) .ge ((m + 1) * count)
+        (.atomic .cta .acquire) := by
   simp only [NamedSyncCut.half]
   rw [if_neg (by omega), show (2 * m + 1) / 2 = m by omega]
 
@@ -426,7 +454,7 @@ theorem resolveNamedBarrier_thread {r : TileLangNamedBarrier.NamedBarrierReading
     (hn : SyncCut.threadsOf q.names = .ok threads)
     (hk : NamedSyncCut.phaseOf id q.names = .ok k) :
     q.resolveNamedBarrier r named s (.thread c g t) =
-      .ok (.emitGroup ⟨.thread c g t, NamedSyncCut.half c id count k, .noValue⟩ []
+      .ok (.emitGroup ⟨.thread c g t, NamedSyncCut.half named c threads id count k, .noValue⟩ []
         fun _ => .ok (q.namedBarrierNext s id k)) := by
   have h0id : (0 : Int) ≤ (id : Int) := Int.natCast_nonneg id
   have hcne : count ≠ 0 := Nat.ne_of_gt hc
@@ -435,7 +463,7 @@ theorem resolveNamedBarrier_thread {r : TileLangNamedBarrier.NamedBarrierReading
 
 /-- **ValidWork, named barrier.** Any `.ok n` from `resolveNamedBarrier` comes from a thread
 `.thread c g t`, parses `s` as `.namedBarrier idExpr countExpr`, evaluates `id ∈ named` and
-`0 < count ≤ threads`, emits `NamedSyncCut.half c id count k`, and continues with
+`0 < count ≤ threads`, emits `NamedSyncCut.half named c threads id count k`, and continues with
 `q.namedBarrierNext s id k`. -/
 theorem resolveNamedBarrier_spec {r : TileLangNamedBarrier.NamedBarrierReading}
     {named : List Nat} {q : Cursor} {s : Statement} {a : Agent}
@@ -450,7 +478,7 @@ theorem resolveNamedBarrier_spec {r : TileLangNamedBarrier.NamedBarrierReading}
       id ∈ named ∧ 0 < count ∧ count ≤ threads ∧
       SyncCut.threadsOf q.names = .ok threads ∧
       NamedSyncCut.phaseOf id q.names = .ok k ∧
-      n = .emitGroup ⟨a, NamedSyncCut.half c id count k, .noValue⟩ []
+      n = .emitGroup ⟨a, NamedSyncCut.half named c threads id count k, .noValue⟩ []
         fun _ => .ok (q.namedBarrierNext s id k) := by
   unfold resolveNamedBarrier at h
   cases hs : s.syncOp with
@@ -618,10 +646,13 @@ private theorem after_empty_named {ctx : Worker} {p : Cursor} (hc : p.code = [])
 /-! ## WorkRuns: one named-barrier round -/
 
 /-- **WorkRuns, named barrier.** At a `T.sync_threads(idExpr, countExpr)` cut from even phase
-`2 * m` on `id ∈ named`, the cursor emits the arrival bump on `Counter.phase c id`, runs an empty
-segment changing nothing, emits the return wait with threshold `(m + 1) * count`, and continues
-with `ss` at phase `2 * m + 2`, preserving `threads`, `signals`, `fixed`, `floats`, plain block
-phase, and `NamedSyncCut.phaseOf id'` for every `id' ≠ id`. -/
+`2 * m` on `id ∈ named`, the cursor emits the arrival bump on
+`NamedSyncCut.phaseObject named c threads id`, runs an empty segment changing nothing, emits the
+return wait with threshold `(m + 1) * count`, and continues with `ss` at phase `2 * m + 2`,
+preserving `threads`, `signals`, `fixed`, `floats`, plain block phase tally (`SyncCut.phaseOf`),
+and `NamedSyncCut.phaseOf id'` for every `id' ≠ id`. Under owner decision (c), for `id = 0` the
+emitted arrival and wait act on the plain block counter `blockPhaseObjectWithNamed named c threads`
+while `SyncCut.phaseOf p2.names = SyncCut.phaseOf f.names` stays true of the plain per-thread tally. -/
 theorem namedSyncThreads_round (r : TileLangNamedBarrier.NamedBarrierReading)
     {named : List Nat} {ctx : Worker} {p : Cursor}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame}
@@ -640,10 +671,10 @@ theorem namedSyncThreads_round (r : TileLangNamedBarrier.NamedBarrierReading)
     (hn : SyncCut.threadsOf f.names = .ok threads)
     (hk : NamedSyncCut.phaseOf id f.names = .ok (2 * m)) :
     ∃ k1, p.cutAfterWithNamed r named ctx layout f =
-        .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half c id count (2 * m), .noValue⟩ [] k1) ∧
+        .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half named c threads id count (2 * m), .noValue⟩ [] k1) ∧
       ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
         ∀ σ, ∃ k2, p1.cutAfterWithNamed r named ctx layout (p1.frame σ) =
-            .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half c id count (2 * m + 1), .noValue⟩ [] k2) ∧
+            .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half named c threads id count (2 * m + 1), .noValue⟩ [] k2) ∧
           ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
             p2.fixed = f.fixed ∧ p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
             NamedSyncCut.phaseOf id p2.names = .ok (2 * m + 2) ∧
@@ -702,7 +733,9 @@ theorem namedSyncThreads_round (r : TileLangNamedBarrier.NamedBarrierReading)
 
 /-- **WorkRuns, TileScale named barrier (A4 + A5(b)).** Specialization of `namedSyncThreads_round`
 carrying the registered TileScale semantic premises `Assumption.sync_threads_group_barrier` (A4)
-and `Assumption.tilescale_barrier_orders_memory` (A5(b)) explicitly. -/
+and `Assumption.tilescale_barrier_orders_memory` (A5(b)) explicitly. For `id = 0` under owner
+decision (c), the round bumps the shared plain block counter `blockPhaseObjectWithNamed` while
+`SyncCut.phaseOf p2.names = SyncCut.phaseOf f.names` stays true of the plain per-thread tally. -/
 theorem namedSyncThreads_round_tileScale
     (hA4 : Assumption.sync_threads_group_barrier)
     (hA5 : Assumption.tilescale_barrier_orders_memory)
@@ -724,12 +757,12 @@ theorem namedSyncThreads_round_tileScale
     (hk : NamedSyncCut.phaseOf id f.names = .ok (2 * m)) :
     ∃ k1, p.cutAfterWithNamed (TileLangNamedBarrier.NamedBarrierReading.ofTileScale hA4 hA5)
           named ctx layout f =
-        .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half c id count (2 * m), .noValue⟩ [] k1) ∧
+        .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half named c threads id count (2 * m), .noValue⟩ [] k1) ∧
       ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
         ∀ σ, ∃ k2, p1.cutAfterWithNamed
               (TileLangNamedBarrier.NamedBarrierReading.ofTileScale hA4 hA5)
               named ctx layout (p1.frame σ) =
-            .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half c id count (2 * m + 1), .noValue⟩ [] k2) ∧
+            .ok (.emitGroup ⟨ctx.agent, NamedSyncCut.half named c threads id count (2 * m + 1), .noValue⟩ [] k2) ∧
           ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = ss ∧ p2.signals = p.signals ∧
             p2.fixed = f.fixed ∧ p2.floats = f.floats ∧ p2.pending = none ∧ p2.terminal = none ∧
             NamedSyncCut.phaseOf id p2.names = .ok (2 * m + 2) ∧
@@ -749,6 +782,13 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_
 -/
 #guard_msgs in
 #print_trust_assumptions VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq
+
+/--
+info: Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject
 
 /--
 info: Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named:
@@ -783,6 +823,7 @@ info: Trust assumptions used by VeriTile.TileLang.Scale.Cursor.namedSyncThreads_
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.phaseName_ne_blockPhaseName
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.phaseName_ne_of_ne
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq
+#axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq_tileNamedBarrier
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_nonThread
 #axiomsClean VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_not_in_named

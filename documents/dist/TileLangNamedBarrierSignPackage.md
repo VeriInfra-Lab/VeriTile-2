@@ -1,19 +1,19 @@
-# Sign Package: TileLang / TileScale Named Barriers (`#1557`, Owner Choice (b))
+# Sign Package: TileLang / TileScale Named Barriers (`#1557`, Owner Decisions (b) + (c))
 
 **Status: SIGN PACKAGE PREPARED — UNSIGNED (ZERO TRACKED `Frozen*.tsv` / `PrimitiveSources.md` / `Assumptions.lean` EDITS APPLIED).**
 
-Base commit: `fork/main` `779b292a0`. This package implements owner choice **(b)** on `#1557` (Owner List 80 item 2): connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises, add an additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), compute candidate frozen rows read-only, and verify witnesses without modifying any signed or frozen file.
+Base commit: `fork/main` `c9872e3ca`. This package implements owner choice **(b)** (Owner List 80 item 2: connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises) and owner choice **(c)** (Owner List 81 item 11: named barrier `id = 0` shares the counter of plain `T.sync_threads()` on signed `blockPhaseId named warps`, leaving signed `#1362` unchanged), adds the additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), computes candidate frozen rows read-only, and verifies all 12 witnesses without modifying any signed or frozen file.
 
 ## 要你看的地方 / What to look at
 
-1. **Scope (10 candidate rows, 0 existing diffs):** 6 rows in `TileLangNamedBarrier` (+14 new definitions) and 4 rows in `NamedSyncCut` (+527 newly reachable definitions; 541 total); 503 overlapping frozen definitions checked with **0 changed** and **0 edits** to signed files. **Signing rows 7–10 freezes 527 TileScale `Cursor`/`Exec`/`Ops`/`Expr` definitions for the first time, so any later change to them requires a re-sign.**
-2. **`barrierId = 0` admitted in the model (C1 owner decision pending):** K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`) pass `responsible_rank = 0` / `send_rank_id = 0`, `E-TL6` (`builtin.py:993`) states `"0-15"`, and signed `Instances.tileNamedBarrier` admits `0`. At pinned TileLang `35850c06` and TileScale `9ba8a605`, hardware barrier id `0` is the same hardware barrier as plain `T.sync_threads()` (`__syncthreads()`) and ids `1–2` are reserved for compiler-inserted reduction barriers, whereas the S2 model keeps `Counter.phase c 0` separate from `blockPhaseId ≥ 1` (recorded as C1 for owner decision before signing).
-3. **Premises (`NamedBarrierReading` vs. A4+A5(b)):** `NamedBarrierReading` holds only `admitted : True` (constructible by `{}`), so **rows 1–9 are unconditional statements carrying no trust-assumption premise** (rows 1–5 and 7–9 print `none` under `#print_trust_assumptions`; row 6 carries signed A19 via `TileLangSync.underReading`), and the trust for rows 1–9 lies in the reading definition the owner signs, not in a premise. Only **row 10** (`namedSyncThreads_round_tileScale`) carries registered opaque **A4** (`sync_threads_group_barrier`) and **A5(b)** (`tilescale_barrier_orders_memory`).
-4. **Owner decision on base TileLang A-number:** No new A-number is reserved here; decide whether to sign only TileScale under existing A4+A5(b) or also register a base-TileLang named assumption (proposed §5.10/§7 text in §5 below) if a base TileLang kernel enters scope.
-5. **Non-intrusive cursor connection:** `Cursor.resolveCutWithNamed` and `Cursor.cutAfterWithNamed` live in additive `NamedSyncCut.lean`, leaving `Cursor.resolveCut` and `SyncCutMeta.resolveCut_namedSync` (DL-110 refusal) untouched until sign-off; plain `T.sync_threads()` in launches with `named` uses `blockPhaseId named warps` (disjoint from every `id ∈ named`, including `0`).
-6. **Unmodelled PTX hardware bounds:** `barrier_id < 16`, `count % 32 == 0`, per-warp vs. per-thread arrival counting, and multi-round one-sided `named_barrier_arrive` under S4 `RosterDiscipline` remain outside the S2 guard (same open decision points as [TileLangNamedBarrierDraft.md](TileLangNamedBarrierDraft.md)).
-7. **Witnesses & must-fail controls:** 10/10 candidate witnesses pass `check_frozen_witnesses.py` dry-run with **0 errors and 0 new `PROP_PREMISE_EXEMPT` entries** (8 closed 0-Prop-binder witnesses + 2 `[trust-premise]` witnesses sharing registered opaque A19 and A4+A5(b)), alongside `arriveOnly_not_safe`, `mismatchId_not_safe`, and 6 cursor refusal controls.
-8. **Verification & mutation:** All 4 modules + `VeriTile.Dist` build with 0 warnings, all theorems are `#axiomsClean`, live RED mutation dropping `x.barrierId ∈ x.named` fails `namedBarrier_not_in_named_none` and `admitted_phase_disjoint` (exit 1), and all static checks pass.
+1. **Scope (12 candidate rows, 0 existing diffs):** 7 rows in `TileLangNamedBarrier` (+15 new definitions) and 5 rows in `NamedSyncCut` (+533 newly reachable definitions; **548** total); 503 overlapping frozen definitions checked with **0 changed** and **0 edits** to signed files. **Signing rows 8–12 freezes 533 TileScale `Cursor`/`Exec`/`Ops`/`Expr` definitions for the first time, so any later change to them requires a re-sign.**
+2. **Owner decision (c) realized on `blockPhaseId` (plain barrier unchanged):** `namedPhaseObject named warps c 0 = Counter.phase c (blockPhaseId named warps)` (rows 7 and 10), leaving signed `#1362` `blockPhaseId` and `blockPhaseId_ne_cta` untouched. Non-zero `id ∈ named` (`id ≠ 0`) stays on `Counter.phase c id` (disjoint from `blockPhaseId`, rows 4 and 9), and every `id ∈ named` (including `0`) is disjoint from `warpPhaseId named w` for every in-launch warp `w < warps` (row 4). Source fact: K25 `dispatch_main` and K26 `cached_dispatch_main` have no plain `T.sync_threads()` (`DD:87`/`DD:114` are in `notify_dispatch_main`); K28 `combine_main` puts `DC:216` in sender CTAs (`bx % 2 == 0`) and `DC:237` in receiver CTAs (`bx % 2 == 1`). A coordinator GPU batch checks whether rank ids `1–2` collide with compiler-inserted reduction barriers and whether compiler-inserted `__syncthreads()` / `bar.sync 0` enters a sender CTA; its result goes into the package.
+3. **Premises (`NamedBarrierReading` vs. A4+A5(b)):** `NamedBarrierReading` holds only `admitted : True` (constructible by `{}`), so **rows 1–5 and 7–11 carry no trust-assumption premise** (printing `none` under `#print_trust_assumptions`); **row 6** carries signed A19 (`tilelang_barrier_phase_reading`); only **row 12** (`namedSyncThreads_round_tileScale`) carries registered opaque **A4** (`sync_threads_group_barrier`) and **A5(b)** (`tilescale_barrier_orders_memory`). For `id = 0`, row 12 bumps the shared plain block counter while `SyncCut.phaseOf p2.names = SyncCut.phaseOf f.names` stays true of the plain per-thread tally.
+4. **Two items pending owner (signed/policy choices left as stated):** (i) updating signed `Instances.tileNamedBarrier` and A4's "Event interface" sentence for `id = 0` (**pending owner**; row 3 is restricted to `x.barrierId ≠ 0` so no signed file is modified here); (ii) keeping per-kind tallies `SyncCut.phaseName` and `NamedSyncCut.phaseName 0` separate on the shared counter with thresholds `(k/2+1)*threads` vs `(k/2+1)*count` (**pending owner**; no completion claim is made for a CTA mixing plain `T.sync_threads()` with named `id = 0`).
+5. **Owner decision on base TileLang A-number:** No new A-number is reserved here; decide whether to sign only TileScale under existing A4+A5(b) or also register a base-TileLang named assumption (proposed §5.10/§7 text in §5 below) if a base TileLang kernel enters scope.
+6. **Non-intrusive cursor connection & unmodelled PTX bounds:** `Cursor.resolveCutWithNamed` and `Cursor.cutAfterWithNamed` live in additive `NamedSyncCut.lean`, leaving `Cursor.resolveCut` and `SyncCutMeta.resolveCut_namedSync` (DL-110 refusal) untouched until sign-off; PTX hardware bounds (`barrier_id < 16`, `count % 32 == 0`, per-warp vs. per-thread arrival counting, and multi-round one-sided `named_barrier_arrive` under S4 `RosterDiscipline`) stay outside the S2 guard.
+7. **Witnesses & must-fail controls:** 12/12 candidate witnesses pass `check_frozen_witnesses.LEAN` dry-run with **0 errors and 0 new `PROP_PREMISE_EXEMPT` entries** (10 closed 0-Prop-binder witnesses + 2 `[trust-premise]` witnesses sharing registered opaque A19 and A4+A5(b)), including aliasing witnesses `phase_aliasing_id0` and `k28_block_aliases_named_id0`, non-zero disjointness witnesses `phase_non_aliasing_id3` and `k28_block_ne_named_id3`, non-zero `tileNamedBarrier` witnesses at `id = 3`, `arriveOnly_not_safe`, `mismatchId_not_safe`, and 6 cursor refusal controls.
+8. **Verification & RED mutation:** All 4 modules build with 0 warnings, all theorems pass `#axiomsClean`, live RED mutation breaking `namedPhaseObject` (`id = 0` → `id = 1`) fails `lake build` (exit 1, reverted), and all targeted static checks pass.
 
 ---
 
@@ -21,93 +21,101 @@ Base commit: `fork/main` `779b292a0`. This package implements owner choice **(b)
 
 | File | Role |
 | --- | --- |
-| [VeriTile/Dist/Event/TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) | Updated S2 reading admitting `barrierId = 0` when `0 ∈ x.named`; added `NamedBarrierReading.ofTileScale`, `namedBarrier_eq_tileNamedBarrier`, `namedBarrier_eq_tileScale`; updated `admitted_phase_disjoint`. |
-| [VeriTile/TileLang/Scale/NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean) | New additive TileScale cursor connection (`NamedSyncCut.phaseName`/`phaseOf`/`half`/`namedEvent`/`blockEventWithNamed`, `Cursor.namedBarrierNext`/`resolveNamedBarrier`/`resolveBlockBarrierWithNamed`/`resolveCutWithNamed`/`cutAfterWithNamed`) + metatheorems (`namedEvent_eq`, `namedEvent_eq_tileNamedBarrier`, `blockPhaseObjectWithNamed_ne_named`, `resolveNamedBarrier_spec`, `namedSyncThreads_round`, `namedSyncThreads_round_tileScale`, `namedBarrierNext_readFree`, `resolveCutWithNamed_other`). |
-| [tests/lean/dist/TileLangNamedBarrierWitness.lean](../../tests/lean/dist/TileLangNamedBarrierWitness.lean) | Replaced `refused_zero_id_*` with positive `barrierId = 0` witnesses and closed 0-Prop-binder candidate witnesses + A19 `[trust-premise]` disjointness witness; retained `splitHandoff_*`, `syncHandoff_*`, `arriveOnly_not_safe`, `mismatchId_not_safe`. |
-| [tests/lean/TileLangScaleNamedSyncCut.lean](../../tests/lean/TileLangScaleNamedSyncCut.lean) | New TileScale cursor witness suite: K25 `DD:410` (`responsible_rank = 0` and `1`) under A4+A5(b) and closed, K28 `DC:216` + `DC:237` phase isolation (`0 ≠ 6`), `resolveNamedBarrier_k25_spec`, `namedBarrierNext_readFree_witness`, `namedEvent_eq_tileNamedBarrier_witness`, and 6 must-fail refusal controls. |
+| [VeriTile/Dist/Event/TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) | S2 reading under owner decision (c): added `namedPhaseObject` mapping `id = 0` to `Counter.phase c (blockPhaseId named warps)` and `id ≠ 0` to `Counter.phase c id`; updated `underReading`, `namedBarrier_eq`, `namedArrive_eq`, `namedBarrier_eq_tileNamedBarrier` (`x.barrierId ≠ 0`), `admitted_phase_disjoint` (`x.barrierId ≠ 0` for block, `w < x.warps` for warps), `namedBarrier_eq_tileScale`; added `namedBarrier_id0_shares_blockBarrier_counter`. |
+| [VeriTile/TileLang/Scale/NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean) | Additive TileScale cursor connection under owner decision (c): added `NamedSyncCut.phaseObject` and `namedHalf_id0_eq_blockPhaseObject`; updated `NamedSyncCut.half` to take `named` and `threads`; updated `namedEvent_eq`, `namedEvent_eq_tileNamedBarrier` (`id ≠ 0`), `blockPhaseObjectWithNamed_ne_named` (`id ≠ 0`), `resolveNamedBarrier_spec`, `namedSyncThreads_round`, and `namedSyncThreads_round_tileScale`. |
+| [tests/lean/dist/TileLangNamedBarrierWitness.lean](../../tests/lean/dist/TileLangNamedBarrierWitness.lean) | Updated `parse_and_read_sync_id0`, `parse_and_read_arrive_id0`, `namedArrive_no_wait_id0` to the shared `blockPhaseId` counter; replaced non-aliasing `id = 0` with `phase_aliasing_id0` (Row 7) + `phase_non_aliasing_id3` (Row 4); moved `tileNamedBarrier` witness to `eq_tileNamedBarrier_id3` (Row 3); retained `splitHandoff_*`, `syncHandoff_*`, `arriveOnly_not_safe`, `mismatchId_not_safe`. |
+| [tests/lean/TileLangScaleNamedSyncCut.lean](../../tests/lean/TileLangScaleNamedSyncCut.lean) | Updated `namedEvent_k25_id0`, `resolveNamedBarrier_k25_spec`, `dd410_round_id0_tileScale`, `dd410_round_id0_closed`, `k28_block_phase_eq_6`, and the `half` distinctness example to owner decision (c); added `k28_block_aliases_named_id0` (Row 10) and `k28_block_ne_named_id3` (Row 9); moved `namedEvent_eq_tileNamedBarrier_witness` to `id = 3`; retained all 6 must-fail refusal controls. |
 | [lakefile.toml](../../lakefile.toml), [library/lakefile.toml](../../library/lakefile.toml), [scripts/local_gate.sh](../../scripts/local_gate.sh) | Registered `tests.lean.TileLangScaleNamedSyncCut` beside `tests.lean.TileLangScaleSyncCut` / `tests.lean.dist.TileLangNamedBarrierWitness`. |
-| [documents/dist/TileLangNamedBarrierDraft.md](TileLangNamedBarrierDraft.md) | Added top pointer to this sign package. |
+| [documents/dist/TileLangNamedBarrierDraft.md](TileLangNamedBarrierDraft.md) | Top pointer to this sign package. |
 
 Signed/frozen files verified untouched: `documents/dist/FrozenStatements.tsv`, `documents/dist/FrozenDefinitions.tsv`, `documents/dist/FrozenWitnesses.tsv`, `documents/dist/PrimitiveSources.md`, `VeriTile/Dist/Assumptions.lean`, `VeriTile/Dist/Event/TileLangSync.lean`, `VeriTile/Dist/Event/Instances.lean`, `VeriTile/TileLang/Scale/Cursor.lean`, `VeriTile/TileLang/Scale/SyncCut.lean`, `VeriTile/TileLang/Scale/SyncCutMeta.lean`.
 
 ---
 
-## 2. Candidate `FrozenStatements.tsv` Rows (10 Rows, Read-Only)
+## 2. Candidate `FrozenStatements.tsv` Rows (12 Rows, Read-Only)
 
-Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `779b292a0`:
+Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `c9872e3ca`:
 
 | # | Statement | Module | Candidate SHA-256 | Summary |
 | --- | --- | --- | --- | --- |
-| 1 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `7a09f56e47c8c56a10fefda29baa88d1de7af7d51cb7ece96fb01d2dbe29a088` | Under explicit NamedBarrierReading, T.sync_threads(id, count) for a thread of CTA c with id in named (0 admitted), 0 < count <= threads, 0 < epoch, warps = ceil(threads/32) reads as a CTA release/acquire barrier round on Counter.phase c id with threshold epoch * count. |
-| 2 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `29b191c6b537af896dc1b814b5f4bb3307519e44d37e4a1fa16be58bfb060068` | Under explicit NamedBarrierReading, T.named_barrier_arrive(id, count) for a thread of CTA c with id in named (0 admitted), 0 < count <= threads, warps = ceil(threads/32) reads as a one-sided CTA release bump on Counter.phase c id. |
-| 3 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `ffdc9dc0fbf78f57df03237e229081b9f3152bb318885049dc160a65164ec18e` | Under valid guards and a duplicate-free CTA roster of length count containing the issuer, underReading (.namedBarrier ..) equals signed Instances.tileNamedBarrier c id count epoch roster actor. |
-| 4 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `60c0e0a1bcef110c92e0c8aac1b6a67b691f26e64af95419e6f62f776ff56b0c` | Every admitted named-barrier call (including barrierId = 0 when 0 in named) uses a phase counter distinct from blockPhaseId and every warpPhaseId. |
+| 1 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `d6cfaaf44c60038d8275e24df2d665c27a8bfe7274d9d55cc21fc77bce69601b` | Under explicit NamedBarrierReading, T.sync_threads(id, count) for a thread of CTA c with id in named, 0 < count <= threads, 0 < epoch, warps = ceil(threads/32) reads as a CTA release/acquire barrier round on namedPhaseObject named warps c id (sharing blockPhaseId when id = 0) with threshold epoch * count. |
+| 2 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `1195c7d383af9ec90dca19b620d250bc5ae0a768018e26fdf4181a374bc310ef` | Under explicit NamedBarrierReading, T.named_barrier_arrive(id, count) for a thread of CTA c with id in named, 0 < count <= threads, warps = ceil(threads/32) reads as a one-sided CTA release bump on namedPhaseObject named warps c id. |
+| 3 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `4ef069a0211d5d8b7a636364eaa95bd346bc4570f858adf315566d02e3359dab` | For x.barrierId != 0 under valid guards and a duplicate-free CTA roster of length count containing the issuer, underReading (.namedBarrier ..) equals signed Instances.tileNamedBarrier c id count epoch roster actor. (id = 0 alignment with signed tileNamedBarrier and A4 Event-interface text is pending owner.) |
+| 4 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `a15802e8542b7669c405ae4be809a98b80293b33f4a030674cb477d0b427caa7` | Every admitted named-barrier call with barrierId != 0 uses a phase counter distinct from blockPhaseId, and every admitted call (including id = 0) uses a counter distinct from warpPhaseId named w for every in-launch warp w < warps. |
 | 5 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `52c161f5e14d4a78b2f180e0e2e1f95ec63d110e1b5f72b742cd5ecf78feb6df` | T.named_barrier_arrive emits no wait event and its release-only arrival bump cannot be the acquiring target of any SyncEdge. |
 | 6 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `ff635a447ee5ec02cb40a38e8a9637debc6f6184a0721e00e11d8c92d30e621c` | On every SyncOp, at most one of signed TileLangSync.underReading (A19) and TileLangNamedBarrier.underReading returns some. |
-| 7 | `VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq` | `VeriTile.TileLang.Scale.NamedSyncCut` | `42af5b55a1c028b991f4822be6ef6f3e6f369181d40e1d7e082bb58b6fec1e33` | For a thread of CTA c with id in named (0 admitted) and 0 < count <= threads, NamedSyncCut.namedEvent emits NamedSyncCut.half c id count k. |
-| 8 | `VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named` | `VeriTile.TileLang.Scale.NamedSyncCut` | `f94c2713084ffbc22b23d0e79ac9215a08376351827a364ffecdd42f373c706f` | In a launch declaring named, plain T.sync_threads() on blockPhaseObjectWithNamed never aliases Counter.phase c id for any id in named, including id = 0. |
-| 9 | `VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec` | `VeriTile.TileLang.Scale.NamedSyncCut` | `6f2114ba86b87f201c6ba334756e6dadd9d23533700865edc5f2ad6e055797e3` | ValidWork: any ok cut of Cursor.resolveNamedBarrier comes from a thread, parses .namedBarrier via Statement.syncOp, evaluates scalar id in named and 0 < count <= threads, emits NamedSyncCut.half c id count k, and continues with namedBarrierNext. |
-| 10 | `VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale` | `VeriTile.TileLang.Scale.NamedSyncCut` | `8cc20c820a9940ee528b479e6fc384b0289c41869b73bdba73f7feebaa2b7655` | WorkRuns (TileScale A4 + A5(b)): under explicit sync_threads_group_barrier and tilescale_barrier_orders_memory, a named T.sync_threads(idExpr, countExpr) cut from even phase 2m emits arrival, runs an empty segment, emits return wait at (m+1)*count, advances to ss at phase 2m+2, and preserves threads, plain phase, and every other named phase. |
+| 7 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter` | `VeriTile.Dist.Event.TileLangNamedBarrier` | `ec26c489fce705e0447527f0b74458ce00524e26139e1fd2864cc7035a9d6fc4` | Owner decision (c), event level: when 0 in named, T.sync_threads(0, count) and T.named_barrier_arrive(0, count) operate on the exact same counter as signed TileLangSync.blockBarrier for the same named and warps. |
+| 8 | `VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq` | `VeriTile.TileLang.Scale.NamedSyncCut` | `5cddfef16b698fd635f1ef27832274897adad902ff306ea6f3c9082fe5ce2b84` | For a thread of CTA c with id in named and 0 < count <= threads, NamedSyncCut.namedEvent emits NamedSyncCut.half named c threads id count k. |
+| 9 | `VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named` | `VeriTile.TileLang.Scale.NamedSyncCut` | `6cd92589993b395ba917b46569a5dff1e6b7b4fd85e6d58d5e76d2188c9fe214` | In a launch declaring named, plain T.sync_threads() on blockPhaseObjectWithNamed never aliases NamedSyncCut.phaseObject for any non-zero id in named (id != 0). |
+| 10 | `VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject` | `VeriTile.TileLang.Scale.NamedSyncCut` | `dc5aae59aa99e3e48f153e433b22e208ba007513e5f6cc12627c70946087fd22` | Owner decision (c), cursor level: NamedSyncCut.half for id = 0 emits arrival and return wait on blockPhaseObjectWithNamed named c threads, the same phase counter as plain T.sync_threads(). |
+| 11 | `VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec` | `VeriTile.TileLang.Scale.NamedSyncCut` | `72d0b581633d55f8c17b745e3e45dc8240a57df5509b237270d27d4851812b93` | ValidWork: any ok cut of Cursor.resolveNamedBarrier comes from a thread, parses .namedBarrier via Statement.syncOp, evaluates scalar id in named and 0 < count <= threads, emits NamedSyncCut.half named c threads id count k, and continues with namedBarrierNext. |
+| 12 | `VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale` | `VeriTile.TileLang.Scale.NamedSyncCut` | `202b56f719cace010a2ca18d6527e4b5ae33d6d12ff1f0ec2b56ee6f2a84e4e3` | WorkRuns (TileScale A4 + A5(b)): under explicit sync_threads_group_barrier and tilescale_barrier_orders_memory, a named T.sync_threads(idExpr, countExpr) cut from even phase 2m emits arrival, runs an empty segment, emits return wait at (m+1)*count, advances to ss at phase 2m+2, and preserves threads, every other named phase, and the plain per-thread tally SyncCut.phaseOf (for id = 0, the emitted arrival and wait bump the shared plain counter while plain phase preserved holds of the tally). |
 
 ### Ready-to-append TSV snippet (not applied)
 
 ```tsv
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Event.TileLangNamedBarrier	7a09f56e47c8c56a10fefda29baa88d1de7af7d51cb7ece96fb01d2dbe29a088	<owner sign-off date & reference>
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Event.TileLangNamedBarrier	29b191c6b537af896dc1b814b5f4bb3307519e44d37e4a1fa16be58bfb060068	<owner sign-off date & reference>
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Event.TileLangNamedBarrier	ffdc9dc0fbf78f57df03237e229081b9f3152bb318885049dc160a65164ec18e	<owner sign-off date & reference>
-VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Event.TileLangNamedBarrier	60c0e0a1bcef110c92e0c8aac1b6a67b691f26e64af95419e6f62f776ff56b0c	<owner sign-off date & reference>
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Event.TileLangNamedBarrier	d6cfaaf44c60038d8275e24df2d665c27a8bfe7274d9d55cc21fc77bce69601b	<owner sign-off date & reference>
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Event.TileLangNamedBarrier	1195c7d383af9ec90dca19b620d250bc5ae0a768018e26fdf4181a374bc310ef	<owner sign-off date & reference>
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Event.TileLangNamedBarrier	4ef069a0211d5d8b7a636364eaa95bd346bc4570f858adf315566d02e3359dab	<owner sign-off date & reference>
+VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Event.TileLangNamedBarrier	a15802e8542b7669c405ae4be809a98b80293b33f4a030674cb477d0b427caa7	<owner sign-off date & reference>
 VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait	VeriTile.Dist.Event.TileLangNamedBarrier	52c161f5e14d4a78b2f180e0e2e1f95ec63d110e1b5f72b742cd5ecf78feb6df	<owner sign-off date & reference>
 VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading	VeriTile.Dist.Event.TileLangNamedBarrier	ff635a447ee5ec02cb40a38e8a9637debc6f6184a0721e00e11d8c92d30e621c	<owner sign-off date & reference>
-VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.TileLang.Scale.NamedSyncCut	42af5b55a1c028b991f4822be6ef6f3e6f369181d40e1d7e082bb58b6fec1e33	<owner sign-off date & reference>
-VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.TileLang.Scale.NamedSyncCut	f94c2713084ffbc22b23d0e79ac9215a08376351827a364ffecdd42f373c706f	<owner sign-off date & reference>
-VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec	VeriTile.TileLang.Scale.NamedSyncCut	6f2114ba86b87f201c6ba334756e6dadd9d23533700865edc5f2ad6e055797e3	<owner sign-off date & reference>
-VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.TileLang.Scale.NamedSyncCut	8cc20c820a9940ee528b479e6fc384b0289c41869b73bdba73f7feebaa2b7655	<owner sign-off date & reference>
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter	VeriTile.Dist.Event.TileLangNamedBarrier	ec26c489fce705e0447527f0b74458ce00524e26139e1fd2864cc7035a9d6fc4	<owner sign-off date & reference>
+VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.TileLang.Scale.NamedSyncCut	5cddfef16b698fd635f1ef27832274897adad902ff306ea6f3c9082fe5ce2b84	<owner sign-off date & reference>
+VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.TileLang.Scale.NamedSyncCut	6cd92589993b395ba917b46569a5dff1e6b7b4fd85e6d58d5e76d2188c9fe214	<owner sign-off date & reference>
+VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject	VeriTile.TileLang.Scale.NamedSyncCut	dc5aae59aa99e3e48f153e433b22e208ba007513e5f6cc12627c70946087fd22	<owner sign-off date & reference>
+VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec	VeriTile.TileLang.Scale.NamedSyncCut	72d0b581633d55f8c17b745e3e45dc8240a57df5509b237270d27d4851812b93	<owner sign-off date & reference>
+VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.TileLang.Scale.NamedSyncCut	202b56f719cace010a2ca18d6527e4b5ae33d6d12ff1f0ec2b56ee6f2a84e4e3	<owner sign-off date & reference>
 ```
 
 ---
 
-## 3. Candidate `FrozenWitnesses.tsv` Rows (10 Rows, Dry-Run Verified)
+## 3. Candidate `FrozenWitnesses.tsv` Rows (12 Rows, Dry-Run Verified)
 
 | # | Statement | Witness Theorem | Module | Note |
 | --- | --- | --- | --- | --- |
-| 1 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | K25/K26/K28 rank-0 named barrier T.sync_threads(0, 32) parsed via Statement.syncOp and read on Counter.phase cta 0 (closed, 0 Prop binders). |
-| 2 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_arrive_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | E-TL6 rank-0 T.named_barrier_arrive(0, 32) parsed via Statement.syncOp and read as one-sided CTA release bump on Counter.phase cta 0 (closed, 0 Prop binders). |
-| 3 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | Two-thread CTA roster [prod, cons] on barrierId = 0 showing underReading agrees with signed Instances.tileNamedBarrier (closed, 0 Prop binders). |
-| 4 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | 128-thread launch with named = [0, 1, 2, 3], warps = 4: Counter.phase cta 0 is distinct from blockPhaseId = 8 and every warpPhaseId w = 4 + w (closed, 0 Prop binders). |
+| 1 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | K25/K26/K28 rank-0 T.sync_threads(0, 32) parsed via Statement.syncOp and read on shared blockPhaseId counter (closed, 0 Prop binders). |
+| 2 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_arrive_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | E-TL6 rank-0 T.named_barrier_arrive(0, 32) parsed via Statement.syncOp and read as release bump on shared blockPhaseId counter (closed, 0 Prop binders). |
+| 3 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id3` | `tests.lean.dist.TileLangNamedBarrierWitness` | Two-thread CTA roster [prod, cons] on non-zero barrierId = 3 showing underReading agrees with signed Instances.tileNamedBarrier (closed, 0 Prop binders). |
+| 4 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id3` | `tests.lean.dist.TileLangNamedBarrierWitness` | 128-thread launch with named = [0, 1, 2, 3], warps = 4, non-zero barrierId = 3: distinct from blockPhaseId = 8 and every warpPhaseId w for w < 4 (closed, 0 Prop binders). |
 | 5 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.namedArrive_no_wait_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | T.named_barrier_arrive(0, 32) emits no wait event and cannot be the acquiring target of any SyncEdge (closed, 0 Prop binders). |
 | 6 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness` | `tests.lean.dist.TileLangNamedBarrierWitness` | Under shared A19 opaque premise tilelang_barrier_phase_reading, signed TileLangSync.underReading and TileLangNamedBarrier.underReading are disjoint on .namedBarrier. |
-| 7 | `VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq` | `VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0` | `tests.lean.TileLangScaleNamedSyncCut` | K25 DD:410 at responsible_rank = 0, count = 32, threads = 128, named = [0, 1, 2, 3]: arrival bump (phase 0) and return wait at 32 (phase 1) (closed, 0 Prop binders). |
-| 8 | `VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named` | `VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id0` | `tests.lean.TileLangScaleNamedSyncCut` | K28 DC:216 (send_rank_id = 0, named = [0, 1]) and DC:237 (plain T.sync_threads(), blockPhaseId [0, 1] 4 = 6) never alias (closed, 0 Prop binders). |
-| 9 | `VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec` | `VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec` | `tests.lean.TileLangScaleNamedSyncCut` | Concrete K25 DD:410 cursor at responsible_rank = 0 witnessing ValidWork extraction via resolveNamedBarrier_spec (closed, 0 Prop binders). |
-| 10 | `VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale` | `VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale` | `tests.lean.TileLangScaleNamedSyncCut` | K25 DD:410 at responsible_rank = 0 under shared signed A4 + A5(b) opaque premises: full arrival + empty segment + return round at threshold 32 preserving phaseOf 1 and threads. |
+| 7 | `VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter` | `VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0` | `tests.lean.dist.TileLangNamedBarrierWitness` | Owner decision (c) event-level witness: barrierId = 0 shares Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4) with signed TileLangSync.blockBarrier (closed, 0 Prop binders). |
+| 8 | `VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq` | `VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0` | `tests.lean.TileLangScaleNamedSyncCut` | K25 DD:410 at responsible_rank = 0, count = 32, threads = 128, named = [0, 1, 2, 3]: arrival bump (phase 0) and return wait at 32 (phase 1) on shared blockPhaseObjectWithNamed (closed, 0 Prop binders). |
+| 9 | `VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named` | `VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3` | `tests.lean.TileLangScaleNamedSyncCut` | Non-zero barrierId = 3 in named = [0, 1, 2, 3] at threads = 128 never aliases blockPhaseObjectWithNamed (closed, 0 Prop binders). |
+| 10 | `VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject` | `VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0` | `tests.lean.TileLangScaleNamedSyncCut` | Owner decision (c) cursor-level witness: K28 DC:216 at send_rank_id = 0 emits on blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6 (closed, 0 Prop binders). |
+| 11 | `VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec` | `VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec` | `tests.lean.TileLangScaleNamedSyncCut` | Concrete K25 DD:410 cursor at responsible_rank = 0 witnessing ValidWork extraction via resolveNamedBarrier_spec (closed, 0 Prop binders). |
+| 12 | `VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale` | `VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale` | `tests.lean.TileLangScaleNamedSyncCut` | K25 DD:410 at responsible_rank = 0 under shared signed A4 + A5(b) opaque premises: full arrival + empty segment + return round at threshold 32 on shared blockPhaseObjectWithNamed preserving phaseOf 1, threads, and plain tally. |
 
 ### Ready-to-append TSV snippet (not applied)
 
 ```tsv
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0	tests.lean.dist.TileLangNamedBarrierWitness	K25/K26/K28 rank-0 named barrier T.sync_threads(0, 32) parsed via Statement.syncOp and read on Counter.phase cta 0 (closed, 0 Prop binders).
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_arrive_id0	tests.lean.dist.TileLangNamedBarrierWitness	E-TL6 rank-0 T.named_barrier_arrive(0, 32) parsed via Statement.syncOp and read as one-sided CTA release bump on Counter.phase cta 0 (closed, 0 Prop binders).
-VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id0	tests.lean.dist.TileLangNamedBarrierWitness	Two-thread CTA roster [prod, cons] on barrierId = 0 showing underReading agrees with signed Instances.tileNamedBarrier (closed, 0 Prop binders).
-VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id0	tests.lean.dist.TileLangNamedBarrierWitness	128-thread launch with named = [0, 1, 2, 3], warps = 4: Counter.phase cta 0 is distinct from blockPhaseId = 8 and every warpPhaseId w = 4 + w (closed, 0 Prop binders).
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0	tests.lean.dist.TileLangNamedBarrierWitness	K25/K26/K28 rank-0 T.sync_threads(0, 32) parsed via Statement.syncOp and read on shared blockPhaseId counter (closed, 0 Prop binders).
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_arrive_id0	tests.lean.dist.TileLangNamedBarrierWitness	E-TL6 rank-0 T.named_barrier_arrive(0, 32) parsed via Statement.syncOp and read as release bump on shared blockPhaseId counter (closed, 0 Prop binders).
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id3	tests.lean.dist.TileLangNamedBarrierWitness	Two-thread CTA roster [prod, cons] on non-zero barrierId = 3 showing underReading agrees with signed Instances.tileNamedBarrier (closed, 0 Prop binders).
+VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id3	tests.lean.dist.TileLangNamedBarrierWitness	128-thread launch with named = [0, 1, 2, 3], warps = 4, non-zero barrierId = 3: distinct from blockPhaseId = 8 and every warpPhaseId w for w < 4 (closed, 0 Prop binders).
 VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.namedArrive_no_wait_id0	tests.lean.dist.TileLangNamedBarrierWitness	T.named_barrier_arrive(0, 32) emits no wait event and cannot be the acquiring target of any SyncEdge (closed, 0 Prop binders).
 VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness	tests.lean.dist.TileLangNamedBarrierWitness	Under shared A19 opaque premise tilelang_barrier_phase_reading, signed TileLangSync.underReading and TileLangNamedBarrier.underReading are disjoint on .namedBarrier.
-VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0	tests.lean.TileLangScaleNamedSyncCut	K25 DD:410 at responsible_rank = 0, count = 32, threads = 128, named = [0, 1, 2, 3]: arrival bump (phase 0) and return wait at 32 (phase 1) (closed, 0 Prop binders).
-VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id0	tests.lean.TileLangScaleNamedSyncCut	K28 DC:216 (send_rank_id = 0, named = [0, 1]) and DC:237 (plain T.sync_threads(), blockPhaseId [0, 1] 4 = 6) never alias (closed, 0 Prop binders).
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter	VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0	tests.lean.dist.TileLangNamedBarrierWitness	Owner decision (c) event-level witness: barrierId = 0 shares Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4) with signed TileLangSync.blockBarrier (closed, 0 Prop binders).
+VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0	tests.lean.TileLangScaleNamedSyncCut	K25 DD:410 at responsible_rank = 0, count = 32, threads = 128, named = [0, 1, 2, 3]: arrival bump (phase 0) and return wait at 32 (phase 1) on shared blockPhaseObjectWithNamed (closed, 0 Prop binders).
+VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3	tests.lean.TileLangScaleNamedSyncCut	Non-zero barrierId = 3 in named = [0, 1, 2, 3] at threads = 128 never aliases blockPhaseObjectWithNamed (closed, 0 Prop binders).
+VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject	VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0	tests.lean.TileLangScaleNamedSyncCut	Owner decision (c) cursor-level witness: K28 DC:216 at send_rank_id = 0 emits on blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6 (closed, 0 Prop binders).
 VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec	VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec	tests.lean.TileLangScaleNamedSyncCut	Concrete K25 DD:410 cursor at responsible_rank = 0 witnessing ValidWork extraction via resolveNamedBarrier_spec (closed, 0 Prop binders).
-VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale	tests.lean.TileLangScaleNamedSyncCut	K25 DD:410 at responsible_rank = 0 under shared signed A4 + A5(b) opaque premises: full arrival + empty segment + return round at threshold 32 preserving phaseOf 1 and threads.
+VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale	tests.lean.TileLangScaleNamedSyncCut	K25 DD:410 at responsible_rank = 0 under shared signed A4 + A5(b) opaque premises: full arrival + empty segment + return round at threshold 32 on shared blockPhaseObjectWithNamed preserving phaseOf 1, threads, and plain tally.
 ```
 
 ---
 
-## 4. Newly Reachable `FrozenDefinitions.tsv` Entries (541 New, 0 Existing Changed)
+## 4. Newly Reachable `FrozenDefinitions.tsv` Entries (548 New, 0 Existing Changed)
 
 - **Existing definitions checked (`old_defs ∩ deps`):** `503`
 - **Existing definitions changed:** **`0`**
-- **Newly reachable definitions (`deps \ old_defs`):** **`541`**
-  - Rows 1–6 (`VeriTile.Dist.Event.TileLangNamedBarrier`): **14** newly reachable definitions (`NamedArgs` and its constructor/projections, `NamedBarrierReading` and `.mk`, `underReading`, `tileNamedBarrier`, `_private._.0.VeriTile.Dist.Primitive.phaseRound`).
-  - Rows 7–10 (`VeriTile.TileLang.Scale.NamedSyncCut`): **527** additional newly reachable definitions (the first-time TileScale `Cursor` / `Exec` / `Ops` / `Scale` / `Expr` closure plus `NamedSyncCut`, `SyncCut`, and registered opaque `Assumption.sync_threads_group_barrier` and `Assumption.tilescale_barrier_orders_memory`).
+- **Newly reachable definitions (`deps \ old_defs`):** **`548`**
+  - Rows 1–7 (`VeriTile.Dist.Event.TileLangNamedBarrier`): **15** newly reachable definitions (`NamedArgs` and its constructor/projections, `NamedBarrierReading` and `.mk`, `namedPhaseObject`, `underReading`, `tileNamedBarrier`, `_private._.0.VeriTile.Dist.Primitive.phaseRound`).
+  - Rows 8–12 (`VeriTile.TileLang.Scale.NamedSyncCut`): **533** additional newly reachable definitions (the first-time TileScale `Cursor` / `Exec` / `Ops` / `Scale` / `Expr` closure at `fork/main` `c9872e3ca` including F21 `BlocksCut`/`Cursor` word helpers, `NamedSyncCut.phaseObject`/`NamedSyncCut`, `SyncCut`, and registered opaque `Assumption.sync_threads_group_barrier` and `Assumption.tilescale_barrier_orders_memory`).
 
 <details>
-<summary>Complete list of all 541 newly reachable candidate <code>FrozenDefinitions.tsv</code> rows (definition &amp; SHA-256)</summary>
+<summary>Complete list of all 548 newly reachable candidate <code>FrozenDefinitions.tsv</code> rows (definition &amp; SHA-256)</summary>
 
 ```tsv
 VeriTile.Dist.Assumption.sync_threads_group_barrier	37361280edf605ea4070418342f337d7989bbfd89a1ce7703b4e2549fe150e16
@@ -238,7 +246,8 @@ VeriTile.Dist.Primitive.TileLangNamedBarrier.NamedArgs.warps	63fc20314259a07a717
 VeriTile.Dist.Primitive.TileLangNamedBarrier.NamedBarrierReading	b0d6a2441b4bb79f150885fe365e8e7c18b33fb2bf28790b322bb4361e293675
 VeriTile.Dist.Primitive.TileLangNamedBarrier.NamedBarrierReading.mk	b478e7cd47d0b5b87915e60429b6ec7e49b4e8822844d0c5004d067b61e0d609
 VeriTile.Dist.Primitive.TileLangNamedBarrier.NamedBarrierReading.ofTileScale	6bba00ca7719a24cebba13587addb67d79f1d2134da3cadde4ef0a05966922d1
-VeriTile.Dist.Primitive.TileLangNamedBarrier.underReading	cbc77427baf7832a1417e685b0b31475aa99bc382b6e88f0ff56152049fb1399
+VeriTile.Dist.Primitive.TileLangNamedBarrier.namedPhaseObject	4eda1455dcd6054d685c01aee7e34440e8b41231d665dad6896128f389d6c4e4
+VeriTile.Dist.Primitive.TileLangNamedBarrier.underReading	657d8a67393a0c88164a4ff59b1b039c9ba8238dc4d958b30babc2b6c8c9c0f0
 VeriTile.Dist.Primitive.instBEqRendezvous	637980c1ab0d9736f8f44bfda5015c940474b93e9c11e71ac99e690c66d30250
 VeriTile.Dist.Primitive.instBEqRendezvous.beq	5e62f900916c79dcb66d8c28d7cc5e7eaab6c258242970becf84b992832142e9
 VeriTile.Dist.Primitive.tileNamedBarrier	a7041d1e19fd433f18db2f272b575aedce4bd447ebd22777fa5096ef10d4fc55
@@ -415,6 +424,7 @@ VeriTile.TileLang.Scale.BlocksCut.Site	2604baae7fb2ae7e6b860d456988c253216602fc6
 VeriTile.TileLang.Scale.BlocksCut.Site.count	2226a13c2f696b22f27e2f66435ec3b33f6e9041766fa88608a56086cef7e23b
 VeriTile.TileLang.Scale.BlocksCut.Site.key	b9d1c155a50dbc99ba2a76ca13d04b151a48e0e04246cb55ccf21dcb5490042d
 VeriTile.TileLang.Scale.BlocksCut.Site.mk	20b2cab08c946c3d41409e30decb58bd883f7dd6d33ba46d1b5154fe18c9e80d
+VeriTile.TileLang.Scale.BlocksCut.Site.nextRelease	6ed6f9558d9b265a64508ba7b624b536d42a341257d5b1da04fba58e80e887f4
 VeriTile.TileLang.Scale.BlocksCut.Site.peers	954387af775e120aa7402194d4065a60a9711f4894e8f291870b405106ba558f
 VeriTile.TileLang.Scale.BlocksCut.Site.phase	66d89dbe9dd7219f199df9f0acfccae25b6fd6bbbb4e8b9f69d7e70409165706
 VeriTile.TileLang.Scale.BlocksCut.Site.releases	c5b4608a124646310753d4c781f0dda716274d09d64ad6bf5b0c65eec67b3be2
@@ -432,6 +442,8 @@ VeriTile.TileLang.Scale.BlocksCut.roundEvent	3bb7e635138894dca4e70c1bab397f13525
 VeriTile.TileLang.Scale.BlocksCut.row	825894b8d41fc21fd120136fc4e94692e1b38092cb7ef7696f37ab167e4f0b8e
 VeriTile.TileLang.Scale.BlocksCut.wordOn	4f417a846d4efc6719387780221727a1aedeab680902d06d03e929c9808c9cd3
 VeriTile.TileLang.Scale.BlocksCut.wordRelease	31dd9e5e847097b5acd8711f33666c25350ecc3e09ea3c23a674b3808de11d61
+VeriTile.TileLang.Scale.BlocksCut.wordsName	76045528f8fc1e8c9d7d9da623d0ad88325490094949f923b28b4dac5f95fb11
+VeriTile.TileLang.Scale.BlocksCut.wordsOf	ba4f4ce6df5d84d1459a9890b5acc2a7e52aa4e9882e26520739491813eddc23
 VeriTile.TileLang.Scale.Comm.Relation	2604baae7fb2ae7e6b860d456988c253216602fc66da7be0cc83985a8e5f8d9e
 VeriTile.TileLang.Scale.Comm.Relation.casesOn	19ea6ebc1448eea0eddbd663432ede4e1340b23fd547146ab88ad2bef4dbe2f8
 VeriTile.TileLang.Scale.Comm.Relation.ctorIdx	94d758ef77bec73cb4767ee0cf6af90ad58aff73a1c6dc9cd5c1eb6803a42ce3
@@ -485,7 +497,7 @@ VeriTile.TileLang.Scale.Cursor.resolveLd	d5e6895ae7b631cb11e3c79e888eb0a90f14b8c
 VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier	05e39775f5bd62b352ec5803e1de4f58f60304ae4c46e6328a74b9d5092b5a41
 VeriTile.TileLang.Scale.Cursor.resolvePutWarp	53ab7f8e76f5977da16ad26969a3cc4d9a34ffdad20c89a820c828280cf77053
 VeriTile.TileLang.Scale.Cursor.resolvePutWarpVec	0260aa42998a1988fced4d7ac40a2936f37977a1ca239bc1a1ee37c9877c9748
-VeriTile.TileLang.Scale.Cursor.resolveRendezvous	334b8fb310fb5313290160e15eb7fb65b98e85e1de68c84e5a53b6e85b1a66a6
+VeriTile.TileLang.Scale.Cursor.resolveRendezvous	681b0fea1085efb4525e5296c6f51393b44670ed9620e9cbc45d0abce915a36f
 VeriTile.TileLang.Scale.Cursor.resolveSt	3280c156ede69d8adcc4554a2b57baca08fb3dc02b5b7d1166b837ab4c375a7b
 VeriTile.TileLang.Scale.Cursor.resolveWait	4bf5a48065c70d03f9663ebd2c500d4f7306fdb878665e0e7f63b627b39a3303
 VeriTile.TileLang.Scale.Cursor.rest	e4c1256af4facebae35258864d9ee3e813274d33fa01c436330ba8f16115d816
@@ -495,6 +507,8 @@ VeriTile.TileLang.Scale.Cursor.site	e17e265c5cd4bf6d8e972f916fa034ac104d4ade1dca
 VeriTile.TileLang.Scale.Cursor.start	cf4886e1bbf3aa2ca852875dfc86714bee690af9465d2ab7d6ee9ea20cd65445
 VeriTile.TileLang.Scale.Cursor.terminal	e2c0ba15baadef3fe4cab858c783821159cb3b43caaee3f488300bf1b7b42e65
 VeriTile.TileLang.Scale.Cursor.todo	fb0b6bc1325d580d3be271eb138f173555e5e7ead555337e592c8646ebe41b82
+VeriTile.TileLang.Scale.Cursor.withWords	78cb01b82687c56b36182467d8f7a937253d061f6a6ef26d340bdb82be4bcb39
+VeriTile.TileLang.Scale.Cursor.wordNext	e39061d4584b8626fe4f2819caa27128e921a44bda8299f2f36faac111a30a01
 VeriTile.TileLang.Scale.CursorEvent.addWord	937282066efb28b6e344744967bc07b1b3c90f71a1aa4d24a8a55d1c2ff7a004
 VeriTile.TileLang.Scale.CursorEvent.atomAdd	ef84be95fb9745ffc7f0b02cfb8f9d735b0aae2b1b67c879b6662376c71c4cd0
 VeriTile.TileLang.Scale.CursorEvent.signalGuard	d6dafb5f0c2ef0bee2abfcf74aa2d70253a27a1fc66ec70fe346e64ad61a068d
@@ -532,10 +546,11 @@ VeriTile.TileLang.Scale.MemCut.storeCell	0d51cd61d3552306c4cf92e5730489fdc00878e
 VeriTile.TileLang.Scale.NamedSyncCut.blockArgsWithNamed	73317cac53a98f1c36929d1542f89b63cba5899abf41ae20639dc943971eb62e
 VeriTile.TileLang.Scale.NamedSyncCut.blockEventWithNamed	f56102e31b5f0d6c42f7301f68b0439fafc8be9e45f768ff6bf9fd978528eacb
 VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed	6f4110a67a7214f65c54d643c9e73f2f20b22e71e3836f32664d86641406d4d8
-VeriTile.TileLang.Scale.NamedSyncCut.half	160ce2165540e1a52845a5ac7ef6bf0338b6a7391895b82fa3bab373a1ef6294
+VeriTile.TileLang.Scale.NamedSyncCut.half	b43f0afa2d92d132349af589e8b8baaa48ba8523860e7b71eb1da5e0e3d54537
 VeriTile.TileLang.Scale.NamedSyncCut.namedArgs	e95e49b8a9e1aae646f23244f7dc30b0fdfb6dff3b63f2976b35b77cefb1b461
 VeriTile.TileLang.Scale.NamedSyncCut.namedEvent	23bb1fcbf543a0f192fdffd43de901e23760e00325ce65aca7d2596996b6505e
 VeriTile.TileLang.Scale.NamedSyncCut.phaseName	e48016e2ffb777597d575d90bd5b943bcf0b6a9f830563e634afd6e00fb673b2
+VeriTile.TileLang.Scale.NamedSyncCut.phaseObject	9582688ffeb33afa43669acd365f05957ff8eb5d4579d873298e7aa23d9290e0
 VeriTile.TileLang.Scale.NamedSyncCut.phaseOf	8f4c0b90fe7719742e0b38da2952e2bd7c5480f6fc6610edd00a3eb16e76b1fd
 VeriTile.TileLang.Scale.PutCut.Plan	2604baae7fb2ae7e6b860d456988c253216602fc66da7be0cc83985a8e5f8d9e
 VeriTile.TileLang.Scale.PutCut.Plan.args	475714129d0854f10763bca01e1155b39fb1f080658b59048654e74663366a22
@@ -669,8 +684,10 @@ CANDIDATES = [
     ("VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint", "VeriTile.Dist.Event.TileLangNamedBarrier", "-", "candidate"),
     ("VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait", "VeriTile.Dist.Event.TileLangNamedBarrier", "-", "candidate"),
     ("VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading", "VeriTile.Dist.Event.TileLangNamedBarrier", "-", "candidate"),
+    ("VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter", "VeriTile.Dist.Event.TileLangNamedBarrier", "-", "candidate"),
     ("VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq", "VeriTile.TileLang.Scale.NamedSyncCut", "-", "candidate"),
     ("VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named", "VeriTile.TileLang.Scale.NamedSyncCut", "-", "candidate"),
+    ("VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject", "VeriTile.TileLang.Scale.NamedSyncCut", "-", "candidate"),
     ("VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec", "VeriTile.TileLang.Scale.NamedSyncCut", "-", "candidate"),
     ("VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale", "VeriTile.TileLang.Scale.NamedSyncCut", "-", "candidate"),
 ]
@@ -689,12 +706,14 @@ print("Statements:", len(stmts), "Overlap:", len(set(old_defs) & set(deps)), "Ne
 
 | Primitive | Pattern | Evidence | Source | Treatment | Note |
 | --- | --- | --- | --- | --- | --- |
-| `sync_threads` (with both operands `barrier_id, arrive_count`) | b | E-TL5, E-TL6 (docstring at `35850c06`); TileScale `9ba8a605`/`71e7145` | TL-INSTR, TL-BUILTIN | TileScale: **A4 + A5(b)**; base TileLang: explicit premise (or `<TBD>` if registered) | Without operands: stays D8 on `blockPhaseId named W`. With both operands (`id ∈ named`, `0` admitted, `0 < count ≤ threads`, `0 < epoch`): one CTA-scope release arrival and CTA-scope acquire wait for `epoch · count` on `Counter.phase c id` (agrees with signed `Instances.tileNamedBarrier`). |
-| `named_barrier_arrive` | b | E-TL6 (docstring at `35850c06`) | TL-BUILTIN | explicit premise (or `<TBD>` if registered) | With `id ∈ named` (`0` admitted), `0 < count ≤ threads`: one-sided CTA-scope release arrival (`add 1`) on `Counter.phase c id`, with no wait and no acquire. |
+| `sync_threads` (with both operands `barrier_id, arrive_count`) | b | E-TL5, E-TL6 (docstring at `35850c06`); TileScale `9ba8a605`/`71e7145` | TL-INSTR, TL-BUILTIN | TileScale: **A4 + A5(b)**; base TileLang: explicit premise (or `<TBD>` if registered) | Without operands: stays D8 on `blockPhaseId named W`. With both operands (`id ∈ named`, `0 < count ≤ threads`, `0 < epoch`): one CTA-scope release arrival and CTA-scope acquire wait for `epoch · count` on `namedPhaseObject named W c id` — sharing `Counter.phase c (blockPhaseId named W)` when `id = 0` (owner decision (c)) and using `Counter.phase c id` when `id ≠ 0` (agrees with signed `Instances.tileNamedBarrier` for `id ≠ 0`). |
+| `named_barrier_arrive` | b | E-TL6 (docstring at `35850c06`) | TL-BUILTIN | explicit premise (or `<TBD>` if registered) | With `id ∈ named`, `0 < count ≤ threads`: one-sided CTA-scope release arrival (`add 1`) on `namedPhaseObject named W c id` (sharing `blockPhaseId` when `id = 0`), with no wait and no acquire. |
 
-### Proposed §7 note (only if owner elects to register a base-TileLang A-number)
+### Open Owner Items (Marked Pending Owner)
 
-For TileScale K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`), **existing registered A4 (`sync_threads_group_barrier`) and A5(b) (`tilescale_barrier_orders_memory`)** already cover `T.sync_threads(id, count)` and are carried explicitly by `Cursor.namedSyncThreads_round_tileScale` and `TileLangNamedBarrier.namedBarrier_eq_tileScale`. If a base TileLang kernel later calls `T.sync_threads(id, count)` or `T.named_barrier_arrive(id, count)`, promote `NamedBarrierReading` to a registered `opaque` assumption in `Assumptions.lean` with the statement updated from `id ≠ 0` to `id ∈ named` (admitting `id = 0` per `E-TL6` `"0-15"`).
+1. **A4 "Event interface" sentence and `Instances.tileNamedBarrier` (pending owner):** Signed `VeriTile/Dist/Event/Instances.lean` (`tileNamedBarrier`) and A4's "Event interface" field in `documents/dist/PrimitiveSources.md` currently place every `id` (including `0`) on `Counter.phase c id`. Both stay unchanged in this PR; row 3 (`namedBarrier_eq_tileNamedBarrier`) is restricted to `x.barrierId ≠ 0` until the owner decides whether to also update `tileNamedBarrier` and A4's Event-interface sentence (the pinned A4 Statement hash covers only the Statement field).
+2. **Per-kind tally and threshold on shared counter `id = 0` (pending owner):** `NamedSyncCut.phaseName 0` (threshold `(k/2 + 1) * count`) and `SyncCut.phaseName` (threshold `(k/2 + 1) * threads`) remain separate per-thread tallies acting on the same shared counter `blockPhaseObjectWithNamed`. Each kind's arrivals can satisfy the other kind's waits (which never adds a spurious ordering), and no completion claim is made for a CTA that mixes plain `T.sync_threads()` with named `id = 0`.
+3. **Base-TileLang A-number (pending owner, only if a base TileLang kernel enters scope):** For TileScale K25 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`), **existing registered A4 (`sync_threads_group_barrier`) and A5(b) (`tilescale_barrier_orders_memory`)** already cover `T.sync_threads(id, count)` and are carried explicitly by `Cursor.namedSyncThreads_round_tileScale` and `TileLangNamedBarrier.namedBarrier_eq_tileScale`.
 
 ---
 
@@ -711,14 +730,20 @@ Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarr
   none
 Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait:
   none
+Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter:
+  none
 Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileScale:
   sync_threads_group_barrier (semantic source)
   tilescale_barrier_orders_memory (semantic source)
 Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0:
   none
+Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0:
+  none
 Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness:
   tilelang_barrier_phase_reading (semantic source)
 Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq:
+  none
+Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject:
   none
 Trust assumptions used by VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named:
   none
@@ -735,6 +760,16 @@ Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_i
 Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id1_tileScale:
   sync_threads_group_barrier (semantic source)
   tilescale_barrier_orders_memory (semantic source)
+Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_closed:
+  none
+Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0:
+  none
+Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0:
+  none
+Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3:
+  none
+Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec:
+  none
 ```
 
 Every theorem in `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.Scale.NamedSyncCut`, `tests.lean.dist.TileLangNamedBarrierWitness`, and `tests.lean.TileLangScaleNamedSyncCut` passes `#axiomsClean` (`⊆ [propext, Quot.sound, Classical.choice]`).
@@ -743,14 +778,19 @@ Every theorem in `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.
 
 ## 7. Verbatim Live RED Mutation Record
 
-Temporary mutation: removed `x.barrierId ∈ x.named ∧` from the `.namedBarrier` guard in `TileLangNamedBarrier.underReading`, ran `lake build VeriTile.Dist.Event.TileLangNamedBarrier` (exit code **1**), then reverted cleanly and rebuilt all 4 modules to green (`Build completed successfully`, exit code **0**):
+Temporary mutation: changed `if id = 0` to `if id = 1` in `TileLangNamedBarrier.namedPhaseObject`, ran `lake build VeriTile.Dist.Event.TileLangNamedBarrier` (exit code **1**), then reverted cleanly and rebuilt all 4 modules to green (`Build completed successfully`, exit code **0**):
 
 ```text
 RED_MUTATION_RC=1
-error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:187:64: unsolved goals
-error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:319:45: Application type mismatch: The argument
-error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:395:0: VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_not_in_named_none: DISALLOWED axioms [sorryAx] (sorryAx ⇒ fake proof)
-error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:408:0: VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint: DISALLOWED axioms [sorryAx] (sorryAx ⇒ fake proof)
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:180:13: Insufficient number of fields for `⟨...⟩` constructor: Constructor `Eq.refl` does not have explicit fields, but 5 were provided
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:181:2: `simp` made no progress
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:219:4: Type mismatch: After simplification, term
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:220:4: Type mismatch: After simplification, term
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:385:8: Type mismatch
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:393:10: Type mismatch
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:475:0: VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier: DISALLOWED axioms [sorryAx] (sorryAx ⇒ fake proof)
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:476:0: VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter: DISALLOWED axioms [sorryAx] (sorryAx ⇒ fake proof)
+error: VeriTile/Dist/Event/TileLangNamedBarrier.lean:491:0: VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint: DISALLOWED axioms [sorryAx] (sorryAx ⇒ fake proof)
 error: Lean exited with code 1
 error: build failed
 POST_REVERT_RC=0
@@ -760,25 +800,27 @@ POST_REVERT_RC=0
 
 ## 8. Verbatim Sign-Package Verification Check Outputs
 
-Note: **no standalone `scripts/check_sign_package.py` exists on `fork/main` `779b292a0`**; the checks below provide the complete sign-package verification output.
-
-### 8.1 Read-only `check_frozen_statements.elaborate` report
+### 8.1 Read-only `check_frozen_statements.elaborate` report (at `fork/main` `c9872e3ca`)
 
 ```text
-CANDIDATE_STATEMENTS=10
-STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Event.TileLangNamedBarrier	7a09f56e47c8c56a10fefda29baa88d1de7af7d51cb7ece96fb01d2dbe29a088
-STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Event.TileLangNamedBarrier	29b191c6b537af896dc1b814b5f4bb3307519e44d37e4a1fa16be58bfb060068
-STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Event.TileLangNamedBarrier	ffdc9dc0fbf78f57df03237e229081b9f3152bb318885049dc160a65164ec18e
-STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Event.TileLangNamedBarrier	60c0e0a1bcef110c92e0c8aac1b6a67b691f26e64af95419e6f62f776ff56b0c
+CANDIDATE_STATEMENTS=12
+STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq	VeriTile.Dist.Event.TileLangNamedBarrier	d6cfaaf44c60038d8275e24df2d665c27a8bfe7274d9d55cc21fc77bce69601b
+STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_eq	VeriTile.Dist.Event.TileLangNamedBarrier	1195c7d383af9ec90dca19b620d250bc5ae0a768018e26fdf4181a374bc310ef
+STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_eq_tileNamedBarrier	VeriTile.Dist.Event.TileLangNamedBarrier	4ef069a0211d5d8b7a636364eaa95bd346bc4570f858adf315566d02e3359dab
+STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.admitted_phase_disjoint	VeriTile.Dist.Event.TileLangNamedBarrier	a15802e8542b7669c405ae4be809a98b80293b33f4a030674cb477d0b427caa7
 STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedArrive_has_no_wait	VeriTile.Dist.Event.TileLangNamedBarrier	52c161f5e14d4a78b2f180e0e2e1f95ec63d110e1b5f72b742cd5ecf78feb6df
 STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading	VeriTile.Dist.Event.TileLangNamedBarrier	ff635a447ee5ec02cb40a38e8a9637debc6f6184a0721e00e11d8c92d30e621c
-STMT	VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.TileLang.Scale.NamedSyncCut	42af5b55a1c028b991f4822be6ef6f3e6f369181d40e1d7e082bb58b6fec1e33
-STMT	VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.TileLang.Scale.NamedSyncCut	f94c2713084ffbc22b23d0e79ac9215a08376351827a364ffecdd42f373c706f
-STMT	VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec	VeriTile.TileLang.Scale.NamedSyncCut	6f2114ba86b87f201c6ba334756e6dadd9d23533700865edc5f2ad6e055797e3
-STMT	VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.TileLang.Scale.NamedSyncCut	8cc20c820a9940ee528b479e6fc384b0289c41869b73bdba73f7feebaa2b7655
+STMT	VeriTile.Dist.Primitive.TileLangNamedBarrier.namedBarrier_id0_shares_blockBarrier_counter	VeriTile.Dist.Event.TileLangNamedBarrier	ec26c489fce705e0447527f0b74458ce00524e26139e1fd2864cc7035a9d6fc4
+STMT	VeriTile.TileLang.Scale.NamedSyncCut.namedEvent_eq	VeriTile.TileLang.Scale.NamedSyncCut	5cddfef16b698fd635f1ef27832274897adad902ff306ea6f3c9082fe5ce2b84
+STMT	VeriTile.TileLang.Scale.NamedSyncCut.blockPhaseObjectWithNamed_ne_named	VeriTile.TileLang.Scale.NamedSyncCut	6cd92589993b395ba917b46569a5dff1e6b7b4fd85e6d58d5e76d2188c9fe214
+STMT	VeriTile.TileLang.Scale.NamedSyncCut.namedHalf_id0_eq_blockPhaseObject	VeriTile.TileLang.Scale.NamedSyncCut	dc5aae59aa99e3e48f153e433b22e208ba007513e5f6cc12627c70946087fd22
+STMT	VeriTile.TileLang.Scale.Cursor.resolveNamedBarrier_spec	VeriTile.TileLang.Scale.NamedSyncCut	72d0b581633d55f8c17b745e3e45dc8240a57df5509b237270d27d4851812b93
+STMT	VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.TileLang.Scale.NamedSyncCut	202b56f719cace010a2ca18d6527e4b5ae33d6d12ff1f0ec2b56ee6f2a84e4e3
 EXISTING_DEFS_CHECKED=503
 EXISTING_DEFS_CHANGED=0
-NEW_DEFS_COUNT=541
+NEW_DEFS_EVENT_ROWS=15
+NEW_DEFS_SCALE_ROWS=533
+NEW_DEFS_TOTAL=548
 ```
 
 ### 8.2 `check_frozen_witnesses.py` dry-run on temporary table copies
@@ -786,22 +828,22 @@ NEW_DEFS_COUNT=541
 ```text
 [trust-premise] VeriTile.Dist.Primitive.TileLangNamedBarrier.disjoint_from_signed_underReading (VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness): shared registered trust assumption(s): r₁ : VeriTile.Dist.Assumption.tilelang_barrier_phase_reading
 [trust-premise] VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale (VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale): shared registered trust assumption(s): hA4 : VeriTile.Dist.Assumption.sync_threads_group_barrier; hA5 : VeriTile.Dist.Assumption.tilescale_barrier_orders_memory
-[ok] dry-run ledger check: 472 total signed statements (10 candidate rows added), 0 ledger errors, 0 new PROP_PREMISE_EXEMPT entries, 10/10 candidate witnesses verified by check_frozen_witnesses.LEAN
+[ok] dry-run ledger check: 474 total signed statements (12 candidate rows added), 0 ledger errors, 0 new PROP_PREMISE_EXEMPT entries, 12/12 candidate witnesses verified by check_frozen_witnesses.LEAN
 ```
 
 ### 8.3 `python3 -B scripts/check_frozen_base.py --main fork/main` (exit 0)
 
 ```text
-[ok] frozen tables keep every row of the merge base 779b292a0 with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
+[ok] frozen tables keep every row of the merge base c9872e3cac76 with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
 ```
 
 ### 8.4 `python3 -B scripts/check_frozen_impact.py --base fork/main` (`[RUN]`, 0 frozen-closure overlap)
 
 ```text
-[RUN] protected or unknown change: lakefile.toml
+[RUN] lane does not contain the pinned main base
 ```
 
-(`check_frozen_impact.py` returns `[RUN]` whenever `lakefile.toml` changes to register a new test module. Independently, the transitive import closure of all 137 frozen modules in `FrozenStatements.tsv` — 975 modules — contains **none** of `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.Scale.NamedSyncCut`, `tests.lean.dist.TileLangNamedBarrierWitness`, or `tests.lean.TileLangScaleNamedSyncCut`.)
+(`check_frozen_impact.py` returns `[RUN]` whenever `lakefile.toml` changes to register a new test module. Independently, the transitive import closure of all frozen modules in `FrozenStatements.tsv` contains **none** of `VeriTile.Dist.Event.TileLangNamedBarrier`, `VeriTile.TileLang.Scale.NamedSyncCut`, `tests.lean.dist.TileLangNamedBarrierWitness`, or `tests.lean.TileLangScaleNamedSyncCut`.)
 
 ### 8.5 `python3 -B scripts/check_registry_affected_kernels.py` (exit 0)
 

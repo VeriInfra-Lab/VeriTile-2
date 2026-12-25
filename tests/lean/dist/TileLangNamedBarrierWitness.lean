@@ -83,7 +83,9 @@ theorem parse_and_read_sync64 (r : NamedBarrierReading) :
         Bool.false) := by
   have hparse : stmtSync64.syncOp.toOption = some (.namedBarrier (.integer 1) (.integer 64)) := rfl
   rw [hparse]; simp only [Option.bind_some]
-  exact namedBarrier_eq r _ _ args64 rfl (by decide) (by decide) (by decide) (by decide) rfl
+  simpa [namedPhaseObject, args64] using
+    namedBarrier_eq r (.integer 1) (.integer 64) args64 rfl (by decide) (by decide) (by decide)
+      (by decide) rfl
 
 /-- End-to-end parse + S2 reading of `T.named_barrier_arrive(1, 64)`. -/
 theorem parse_and_read_arrive64 (r : NamedBarrierReading) :
@@ -91,7 +93,8 @@ theorem parse_and_read_arrive64 (r : NamedBarrierReading) :
       some (.events [.bump ⟨.phase cta 1, .add, 1, .atomic .cta .release⟩]) := by
   have hparse : stmtArrive64.syncOp.toOption = some (.namedArrive (.integer 1) (.integer 64)) := rfl
   rw [hparse]; simp only [Option.bind_some]
-  exact namedArrive_eq r _ _ args64 rfl (by decide) (by decide) (by decide) rfl
+  simpa [namedPhaseObject, args64] using
+    namedArrive_eq r (.integer 1) (.integer 64) args64 rfl (by decide) (by decide) (by decide) rfl
 
 /-- Phase-object non-aliasing witness on the 256-thread launch (`named = [1, 2]`, `warps = 8`). -/
 theorem phase_non_aliasing_64 :
@@ -122,50 +125,86 @@ def argsId0 : NamedArgs where
   threads := 128
   warps := 4
 
-/-- Closed witness of `namedBarrier_eq` on `barrierId = 0` (`T.sync_threads(0, 32)`). -/
+/-- Closed witness of `namedBarrier_eq` on `barrierId = 0` (`T.sync_threads(0, 32)`):
+under owner decision (c), `id = 0` maps onto the plain block barrier counter
+`Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4) = Counter.phase cta 8`. -/
 theorem parse_and_read_sync_id0 :
     stmtSyncId0.syncOp.toOption.bind (fun op => underReading {} op argsId0) =
       some (.barrier
-        (.bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩)
-        (.wait (.phase cta 0) .ge 32 (.atomic .cta .acquire))
+        (.bump ⟨.phase cta (blockPhaseId [0, 1, 2, 3] 4), .add, 1, .atomic .cta .release⟩)
+        (.wait (.phase cta (blockPhaseId [0, 1, 2, 3] 4)) .ge 32 (.atomic .cta .acquire))
         Bool.false) := by
   have hparse : stmtSyncId0.syncOp.toOption = some (.namedBarrier (.integer 0) (.integer 32)) := rfl
   rw [hparse]; simp only [Option.bind_some]
-  exact namedBarrier_eq {} _ _ argsId0 rfl (by decide) (by decide) (by decide) (by decide) rfl
+  simpa [namedPhaseObject, argsId0] using
+    namedBarrier_eq {} (.integer 0) (.integer 32) argsId0 rfl (by decide) (by decide) (by decide)
+      (by decide) rfl
 
-/-- Closed witness of `namedArrive_eq` on `barrierId = 0` (`T.named_barrier_arrive(0, 32)`). -/
+/-- Closed witness of `namedArrive_eq` on `barrierId = 0` (`T.named_barrier_arrive(0, 32)`):
+under owner decision (c), `id = 0` maps onto `Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4)`. -/
 theorem parse_and_read_arrive_id0 :
     stmtArriveId0.syncOp.toOption.bind (fun op => underReading {} op argsId0) =
-      some (.events [.bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩]) := by
+      some (.events
+        [.bump ⟨.phase cta (blockPhaseId [0, 1, 2, 3] 4), .add, 1, .atomic .cta .release⟩]) := by
   have hparse : stmtArriveId0.syncOp.toOption = some (.namedArrive (.integer 0) (.integer 32)) := rfl
   rw [hparse]; simp only [Option.bind_some]
-  exact namedArrive_eq {} _ _ argsId0 rfl (by decide) (by decide) (by decide) rfl
+  simpa [namedPhaseObject, argsId0] using
+    namedArrive_eq {} (.integer 0) (.integer 32) argsId0 rfl (by decide) (by decide) (by decide) rfl
 
-/-- Closed witness of `admitted_phase_disjoint` on `barrierId = 0` (`named = [0, 1, 2, 3]`,
-`warps = 4`): `Counter.phase cta 0` is distinct from `blockPhaseId [0, 1, 2, 3] 4 = 8` and every
-`warpPhaseId [0, 1, 2, 3] w = 4 + w`. -/
-theorem phase_non_aliasing_id0 :
-    Counter.phase cta 0 ≠ Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4) ∧
-    ∀ w, Counter.phase cta 0 ≠ Counter.phase cta (warpPhaseId [0, 1, 2, 3] w) := by
-  have hread : underReading {} (.namedBarrier (.integer 0) (.integer 32)) argsId0 =
+/-- Closed witness of owner decision (c) (`namedBarrier_id0_shares_blockBarrier_counter`) on
+`barrierId = 0` (`named = [0, 1, 2, 3]`, `threads = 128`, `warps = 4`): `T.sync_threads(0, 32)`,
+`T.named_barrier_arrive(0, 32)`, and signed `TileLangSync.blockBarrier` all operate on one shared
+counter (`Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4) = Counter.phase cta 8`). -/
+theorem phase_aliasing_id0 :
+    ∃ counter : Counter,
+      underReading {} (.namedBarrier (.integer 0) (.integer 32)) argsId0 =
+        some (.barrier
+          (.bump ⟨counter, .add, 1, .atomic .cta .release⟩)
+          (.wait counter .ge 32 (.atomic .cta .acquire))
+          Bool.false) ∧
+      underReading {} (.namedArrive (.integer 0) (.integer 32)) argsId0 =
+        some (.events [.bump ⟨counter, .add, 1, .atomic .cta .release⟩]) ∧
+      TileLangSync.blockBarrier
+          { issuer := prod, barrier := ⟨.global 0, "", 0⟩, epoch := 1,
+            named := [0, 1, 2, 3], threads := 128, warps := 4 } =
+        some (.barrier
+          (.bump ⟨counter, .add, 1, .atomic .cta .release⟩)
+          (.wait counter .ge 128 (.atomic .cta .acquire))
+          Bool.false) :=
+  namedBarrier_id0_shares_blockBarrier_counter {} (.integer 0) (.integer 32) argsId0
+    { issuer := prod, barrier := ⟨.global 0, "", 0⟩, epoch := 1,
+      named := [0, 1, 2, 3], threads := 128, warps := 4 }
+    rfl rfl (by decide) (by decide) (by decide) (by decide) rfl rfl (by decide) rfl rfl rfl
+
+/-- Closed witness of `admitted_phase_disjoint` on non-zero `barrierId = 3` (`named = [0, 1, 2, 3]`,
+`warps = 4`): `namedPhaseObject [0, 1, 2, 3] 4 cta 3` (`Counter.phase cta 3`) is distinct from
+`blockPhaseId [0, 1, 2, 3] 4 = 8` and from `warpPhaseId [0, 1, 2, 3] w = 4 + w` for every `w < 4`. -/
+theorem phase_non_aliasing_id3 :
+    (3 ≠ 0 →
+      namedPhaseObject [0, 1, 2, 3] 4 cta 3 ≠ Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4)) ∧
+    ∀ w, w < 4 →
+      namedPhaseObject [0, 1, 2, 3] 4 cta 3 ≠ Counter.phase cta (warpPhaseId [0, 1, 2, 3] w) := by
+  let x3 : NamedArgs := { argsId0 with barrierId := 3 }
+  have hread : underReading {} (.namedBarrier (.integer 3) (.integer 32)) x3 =
       some (.barrier
-        (.bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩)
-        (.wait (.phase cta 0) .ge 32 (.atomic .cta .acquire))
+        (.bump ⟨namedPhaseObject [0, 1, 2, 3] 4 cta 3, .add, 1, .atomic .cta .release⟩)
+        (.wait (namedPhaseObject [0, 1, 2, 3] 4 cta 3) .ge 32 (.atomic .cta .acquire))
         Bool.false) :=
-    namedBarrier_eq {} _ _ argsId0 rfl (by decide) (by decide) (by decide) (by decide) rfl
+    namedBarrier_eq {} (.integer 3) (.integer 32) x3 rfl (by decide) (by decide) (by decide)
+      (by decide) (by decide)
   exact admitted_phase_disjoint hread cta
 
-/-- Closed witness of `namedBarrier_eq_tileNamedBarrier` on `barrierId = 0` with a concrete
-two-thread CTA roster `[prod, cons]`. -/
-theorem eq_tileNamedBarrier_id0 :
-    underReading {} (.namedBarrier (.integer 0) (.integer 2))
-        { issuer := prod, barrierId := 0, count := 2, epoch := 1,
-          named := [0, 1], threads := 2, warps := 1 } =
-      tileNamedBarrier cta 0 2 1 [prod, cons] prod :=
-  namedBarrier_eq_tileNamedBarrier {} (.integer 0) (.integer 2)
-    { issuer := prod, barrierId := 0, count := 2, epoch := 1,
-      named := [0, 1], threads := 2, warps := 1 }
-    [prod, cons] rfl (by decide) (by decide) (by decide) (by decide) rfl rfl
+/-- Closed witness of `namedBarrier_eq_tileNamedBarrier` on non-zero `barrierId = 3` with a
+concrete two-thread CTA roster `[prod, cons]`. -/
+theorem eq_tileNamedBarrier_id3 :
+    underReading {} (.namedBarrier (.integer 3) (.integer 2))
+        { issuer := prod, barrierId := 3, count := 2, epoch := 1,
+          named := [0, 1, 2, 3], threads := 2, warps := 1 } =
+      tileNamedBarrier cta 3 2 1 [prod, cons] prod :=
+  namedBarrier_eq_tileNamedBarrier {} (.integer 3) (.integer 2)
+    { issuer := prod, barrierId := 3, count := 2, epoch := 1,
+      named := [0, 1, 2, 3], threads := 2, warps := 1 }
+    [prod, cons] rfl (by decide) (by decide) (by decide) (by decide) (by decide) rfl rfl
     (by simp [prod_ne_cons]) (by simp [prod])
     (fun a ha => by
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
@@ -173,15 +212,20 @@ theorem eq_tileNamedBarrier_id0 :
       · exact ⟨0, 0, rfl⟩
       · exact ⟨0, 1, rfl⟩)
 
-/-- Closed witness of `namedArrive_has_no_wait` on `barrierId = 0`. -/
+/-- Closed witness of `namedArrive_has_no_wait` on `barrierId = 0` (emits a release-only bump on
+`Counter.phase cta (blockPhaseId [0, 1, 2, 3] 4)` with no wait event). -/
 theorem namedArrive_no_wait_id0 :
     ∃ steps : List Event,
-      Instance.events [.bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩] = .events steps ∧
+      Instance.events
+          [.bump ⟨.phase cta (blockPhaseId [0, 1, 2, 3] 4), .add, 1, .atomic .cta .release⟩] =
+        .events steps ∧
       ∀ e ∈ steps,
         (∀ ctr cmp n m, e ≠ .wait ctr cmp n m) ∧
         (∀ reach p src dst, ¬ SyncEdge reach p src (dst, e)) :=
-  namedArrive_has_no_wait
-    (namedArrive_eq {} (.integer 0) (.integer 32) argsId0 rfl (by decide) (by decide) (by decide) rfl)
+  namedArrive_has_no_wait (by
+    have h := namedArrive_eq {} (.integer 0) (.integer 32) argsId0 rfl (by decide) (by decide)
+      (by decide) rfl
+    simpa [namedPhaseObject, argsId0] using h)
 
 /-- Witness of `disjoint_from_signed_underReading` carrying only the shared registered A19
 trust assumption `Assumption.tilelang_barrier_phase_reading`. -/
@@ -2298,6 +2342,13 @@ info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Wit
 #print_trust_assumptions VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0
 
 /--
+info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0
+
+/--
 info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness:
   tilelang_barrier_phase_reading (semantic source)
 -/
@@ -2309,8 +2360,9 @@ info: Trust assumptions used by VeriTile.Dist.Primitive.TileLangNamedBarrier.Wit
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_64
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_sync_id0
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.parse_and_read_arrive_id0
-#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id0
-#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id0
+#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_aliasing_id0
+#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.phase_non_aliasing_id3
+#axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.eq_tileNamedBarrier_id3
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.namedArrive_no_wait_id0
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.disjoint_signed_witness
 #axiomsClean VeriTile.Dist.Primitive.TileLangNamedBarrier.Witness.refused_undeclared_id_sync

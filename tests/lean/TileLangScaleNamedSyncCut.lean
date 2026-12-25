@@ -4,20 +4,24 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 
 /-! #1557 sign-package witnesses for the additive TileScale named-barrier cursor connection
-(`VeriTile/TileLang/Scale/NamedSyncCut.lean`).
+(`VeriTile/TileLang/Scale/NamedSyncCut.lean`) under owner decision (c) (owner list 81 item 11).
 
 Covered here:
 - **Positive, K25 `DD:410` (`responsible_rank = 0` and `responsible_rank = 1`):**
   `T.sync_threads(responsible_rank, num_threads_per_rank)` with `num_threads_per_rank = 32`,
   `threads = 128`, `named = [0, 1, 2, 3]`. Proves full arrival + empty-segment + return rounds
   via `Cursor.namedSyncThreads_round_tileScale` (carrying signed A4 + A5(b) premises explicitly)
-  and via closed `Cursor.namedSyncThreads_round {}`.
+  and via closed `Cursor.namedSyncThreads_round {}`. Under (c), `responsible_rank = 0` emits on
+  `blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128 = Counter.phase cta 8`, while
+  `responsible_rank = 1` emits on `Counter.phase cta 1`.
 - **Positive, K28 `DC:216` + `DC:237`:** `T.sync_threads(send_rank_id, threads_per_rank)` at
-  `send_rank_id = 0` (`Counter.phase cta 0`) and plain `T.sync_threads()`
-  (`Counter.phase cta (blockPhaseId [0, 1] 4) = Counter.phase cta 6`) never alias.
+  `send_rank_id = 0` shares `blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` with
+  plain `T.sync_threads()` (`DC:237`) when placed in one CTA (`k28_block_aliases_named_id0`),
+  whereas non-zero `id = 3` (`k28_block_ne_named_id3`) never aliases `blockPhaseObjectWithNamed`.
 - **Closed candidate `FrozenWitnesses.tsv` witnesses:** `namedEvent_k25_id0`,
-  `k28_block_ne_named_id0`, `resolveNamedBarrier_k25_spec`, `dd410_round_id0_tileScale`, plus
-  `namedBarrierNext_readFree_witness` and `namedEvent_eq_tileNamedBarrier_witness`.
+  `k28_block_aliases_named_id0`, `k28_block_ne_named_id3`, `resolveNamedBarrier_k25_spec`,
+  `dd410_round_id0_tileScale`, plus `namedBarrierNext_readFree_witness` and
+  `namedEvent_eq_tileNamedBarrier_witness` (at `id = 3 ≠ 0`).
 - **Must-fail refusal checks:** undeclared `id ∉ named`, `count = 0`, `count > threads`,
   non-thread issuer, missing `SyncCut.threadsName`, and unbound variable in
   `T.sync_threads(responsible_rank, num_threads_per_rank)`. -/
@@ -70,25 +74,51 @@ theorem k25Cursor_rest (r : Nat) : (k25Cursor r).rest = [dd410, afterStmt] := rf
 /-! ## 1. Closed candidate witnesses for `FrozenWitnesses.tsv` -/
 
 /-- Closed witness of `NamedSyncCut.namedEvent_eq`: K25 `DD:410` at `responsible_rank = 0`,
-`count = 32`, `threads = 128`, `named = [0, 1, 2, 3]`, arrival (phase 0) and return (phase 1). -/
+`count = 32`, `threads = 128`, `named = [0, 1, 2, 3]`, arrival (phase 0) and return (phase 1)
+on the shared plain block counter `blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128` (= `phase cta 8`). -/
 theorem namedEvent_k25_id0 :
     NamedSyncCut.namedEvent {} [0, 1, 2, 3] thread 128 0 32 0 =
-      .ok (.bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩) ∧
+      .ok (.bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128, .add, 1,
+        .atomic .cta .release⟩) ∧
     NamedSyncCut.namedEvent {} [0, 1, 2, 3] thread 128 0 32 1 =
-      .ok (.wait (.phase cta 0) .ge 32 (.atomic .cta .acquire)) :=
-  ⟨NamedSyncCut.namedEvent_eq {} [0, 1, 2, 3] 0 (by decide) (by decide) (by decide),
-   NamedSyncCut.namedEvent_eq {} [0, 1, 2, 3] 1 (by decide) (by decide) (by decide)⟩
+      .ok (.wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128) .ge 32
+        (.atomic .cta .acquire)) := by
+  refine ⟨?_, ?_⟩
+  · simpa [NamedSyncCut.half, NamedSyncCut.phaseObject, TileLangNamedBarrier.namedPhaseObject,
+      NamedSyncCut.blockPhaseObjectWithNamed] using
+      NamedSyncCut.namedEvent_eq {} [0, 1, 2, 3] (c := cta) (g := 0) (t := 5) (threads := 128)
+        (id := 0) (count := 32) 0 (by decide) (by decide) (by decide)
+  · simpa [NamedSyncCut.half, NamedSyncCut.phaseObject, TileLangNamedBarrier.namedPhaseObject,
+      NamedSyncCut.blockPhaseObjectWithNamed] using
+      NamedSyncCut.namedEvent_eq {} [0, 1, 2, 3] (c := cta) (g := 0) (t := 5) (threads := 128)
+        (id := 0) (count := 32) 1 (by decide) (by decide) (by decide)
 
-/-- Closed witness of `NamedSyncCut.blockPhaseObjectWithNamed_ne_named`: K28 `DC:216`
-(`send_rank_id = 0`, `named = [0, 1]`) and `DC:237` (plain `T.sync_threads()`,
-`blockPhaseId [0, 1] 4 = 6 ≠ 0`) operate on distinct phase counters. -/
-theorem k28_block_ne_named_id0 :
-    Counter.phase cta 0 ≠ NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128 :=
-  NamedSyncCut.blockPhaseObjectWithNamed_ne_named (by decide) cta 128
+/-- Closed witness of owner decision (c) at the cursor level (`NamedSyncCut.namedHalf_id0_eq_blockPhaseObject`):
+K28 `DC:216` at `send_rank_id = 0` (`named = [0, 1]`, `threads = 128`) emits on
+`blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6`, sharing counter `6` with
+plain `T.sync_threads()` (`DC:237`) when both occur in the same CTA. -/
+theorem k28_block_aliases_named_id0 :
+    NamedSyncCut.half [0, 1] cta 128 0 32 0 =
+      .bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128, .add, 1, .atomic .cta .release⟩ ∧
+    NamedSyncCut.half [0, 1] cta 128 0 32 1 =
+      .wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128) .ge 32 (.atomic .cta .acquire) :=
+  ⟨NamedSyncCut.namedHalf_id0_eq_blockPhaseObject [0, 1] cta 128 32 0,
+   NamedSyncCut.namedHalf_id0_eq_blockPhaseObject [0, 1] cta 128 32 1⟩
 
-/-- Concrete K28 `DC:237` plain block-barrier phase value alongside `DC:216` (`0 ≠ 6`). -/
+/-- Closed witness of `NamedSyncCut.blockPhaseObjectWithNamed_ne_named` on non-zero `id = 3`:
+in a launch with `named = [0, 1, 2, 3]` and `threads = 128`, named barrier `id = 3`
+(`Counter.phase cta 3`) never aliases plain `T.sync_threads()` (`blockPhaseId [0, 1, 2, 3] 4 = 8`). -/
+theorem k28_block_ne_named_id3 :
+    NamedSyncCut.phaseObject [0, 1, 2, 3] cta 128 3 ≠
+      NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128 :=
+  NamedSyncCut.blockPhaseObjectWithNamed_ne_named (by decide) (by decide) cta 128
+
+/-- Concrete K28 counter value under (c): `DC:216` at `send_rank_id = 0` and `DC:237` (plain
+`T.sync_threads()`) both map to `Counter.phase cta 6` when placed in one CTA (`named = [0, 1]`,
+`threads = 128`). -/
 theorem k28_block_phase_eq_6 :
-    NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6 := rfl
+    NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6 ∧
+    NamedSyncCut.phaseObject [0, 1] cta 128 0 = Counter.phase cta 6 := ⟨rfl, rfl⟩
 
 private theorem eval_responsible_rank (r : Nat) :
     Expr.eval { k25Frame r with memory := .single default } (.ident `responsible_rank) =
@@ -117,37 +147,41 @@ theorem resolveNamedBarrier_k25_spec :
       id ∈ ([0, 1, 2, 3] : List Nat) ∧ 0 < count ∧ count ≤ threads ∧
       SyncCut.threadsOf (Cursor.start (k25Frame 0) [afterStmt]).names = .ok threads ∧
       NamedSyncCut.phaseOf id (Cursor.start (k25Frame 0) [afterStmt]).names = .ok k ∧
-      Next.emitGroup ⟨thread, NamedSyncCut.half cta 0 32 0, .noValue⟩ []
+      Next.emitGroup ⟨thread, NamedSyncCut.half [0, 1, 2, 3] cta 128 0 32 0, .noValue⟩ []
           (fun _ => (Except.ok ((Cursor.start (k25Frame 0) [afterStmt]).namedBarrierNext dd410 0 0) :
             Except String Cursor)) =
-        .emitGroup ⟨thread, NamedSyncCut.half c id count k, .noValue⟩ []
+        .emitGroup ⟨thread, NamedSyncCut.half [0, 1, 2, 3] c threads id count k, .noValue⟩ []
           fun _ => (Except.ok ((Cursor.start (k25Frame 0) [afterStmt]).namedBarrierNext dd410 id k) :
             Except String Cursor) := by
   have hres :
       (Cursor.start (k25Frame 0) [afterStmt]).resolveNamedBarrier {} [0, 1, 2, 3] dd410 thread =
-        .ok (.emitGroup ⟨thread, NamedSyncCut.half cta 0 32 0, .noValue⟩ []
+        .ok (.emitGroup ⟨thread, NamedSyncCut.half [0, 1, 2, 3] cta 128 0 32 0, .noValue⟩ []
           fun _ => .ok ((Cursor.start (k25Frame 0) [afterStmt]).namedBarrierNext dd410 0 0)) :=
     Cursor.resolveNamedBarrier_thread dd410_syncOp rfl rfl (eval_responsible_rank 0)
       (eval_num_threads_per_rank 0) (by decide) (by decide) (by decide) rfl rfl
   exact Cursor.resolveNamedBarrier_spec hres
 
 /-- **K25 `DD:410` (`responsible_rank = 0`), TileScale A4 + A5(b) witness:** full arrival +
-empty segment + return round at threshold 32 on `Counter.phase cta 0`, advancing to `[afterStmt]`
-at phase 2 while preserving `phaseOf 1 = 0`, `threads = 128`, and plain block phase `0`. -/
+empty segment + return round at threshold 32 on the shared plain block counter
+`blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128` (= `Counter.phase cta 8`), advancing to
+`[afterStmt]` at phase 2 while preserving `phaseOf 1 = 0`, `threads = 128`, and plain per-thread
+tally `SyncCut.phaseOf`. -/
 theorem dd410_round_id0_tileScale
     (hA4 : Assumption.sync_threads_group_barrier)
     (hA5 : Assumption.tilescale_barrier_orders_memory) :
     ∃ k1, (k25Cursor 0).cutAfterWithNamed
           (TileLangNamedBarrier.NamedBarrierReading.ofTileScale hA4 hA5)
           [0, 1, 2, 3] ctx layout (k25Frame 0) =
-        .ok (.emitGroup ⟨thread, .bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩, .noValue⟩
-          [] k1) ∧
+        .ok (.emitGroup ⟨thread,
+          .bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128, .add, 1,
+            .atomic .cta .release⟩, .noValue⟩ [] k1) ∧
       ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ, ∃ k2,
         p1.cutAfterWithNamed
             (TileLangNamedBarrier.NamedBarrierReading.ofTileScale hA4 hA5)
             [0, 1, 2, 3] ctx layout (p1.frame σ) =
-          .ok (.emitGroup ⟨thread, .wait (.phase cta 0) .ge 32 (.atomic .cta .acquire), .noValue⟩
-            [] k2) ∧
+          .ok (.emitGroup ⟨thread,
+            .wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128) .ge 32
+              (.atomic .cta .acquire), .noValue⟩ [] k2) ∧
         ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [afterStmt] ∧
           NamedSyncCut.phaseOf 0 p2.names = .ok 2 ∧
           NamedSyncCut.phaseOf 1 p2.names = .ok 0 ∧
@@ -205,15 +239,17 @@ theorem dd410_round_id1_tileScale
   exact ⟨p2, hp2, htodo, hp1', hother 0 (by decide), hthr⟩
 
 /-- Closed (0-Prop-binder) round witness for `Cursor.namedSyncThreads_round {}` on K25 `DD:410`
-(`responsible_rank = 0`). -/
+(`responsible_rank = 0`, on the shared plain block counter). -/
 theorem dd410_round_id0_closed :
     ∃ k1, (k25Cursor 0).cutAfterWithNamed {} [0, 1, 2, 3] ctx layout (k25Frame 0) =
-        .ok (.emitGroup ⟨thread, .bump ⟨.phase cta 0, .add, 1, .atomic .cta .release⟩, .noValue⟩
-          [] k1) ∧
+        .ok (.emitGroup ⟨thread,
+          .bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128, .add, 1,
+            .atomic .cta .release⟩, .noValue⟩ [] k1) ∧
       ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ, ∃ k2,
         p1.cutAfterWithNamed {} [0, 1, 2, 3] ctx layout (p1.frame σ) =
-          .ok (.emitGroup ⟨thread, .wait (.phase cta 0) .ge 32 (.atomic .cta .acquire), .noValue⟩
-            [] k2) ∧
+          .ok (.emitGroup ⟨thread,
+            .wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1, 2, 3] cta 128) .ge 32
+              (.atomic .cta .acquire), .noValue⟩ [] k2) ∧
         ∀ ws, ∃ p2, k2 ws = .ok p2 ∧ p2.todo = [afterStmt] ∧
           NamedSyncCut.phaseOf 0 p2.names = .ok 2 := by
   obtain ⟨k1, h1, hk1⟩ := Cursor.namedSyncThreads_round {}
@@ -239,14 +275,14 @@ theorem namedBarrierNext_readFree_witness :
   exact .cut (Cursor.site_syncThreads [] _) (fun _ _ _ h => by cases h) (fun _ _ h => by cases h)
     (.stmt rfl (fun f => by simp [stmtFx, stepFx, afterStmt, Expr.stepReads, Expr.evalReads]) .nil)
 
-/-- Closed witness of `NamedSyncCut.namedEvent_eq_tileNamedBarrier` on `id = 0` with a concrete
-2-thread CTA roster `[thread0, thread1]`. -/
+/-- Closed witness of `NamedSyncCut.namedEvent_eq_tileNamedBarrier` on non-zero `id = 3` with a
+concrete 2-thread CTA roster `[thread0, thread1]`. -/
 theorem namedEvent_eq_tileNamedBarrier_witness :
     ∃ bump wait cov,
-      tileNamedBarrier cta 0 2 1 [thread0, thread1] thread0 = some (.barrier bump wait cov) ∧
-      NamedSyncCut.namedEvent {} [0, 1] thread0 128 0 2 0 = .ok bump :=
-  NamedSyncCut.namedEvent_eq_tileNamedBarrier {} [0, 1] 0 [thread0, thread1]
-    (by decide) (by decide) (by decide) rfl (by decide) (by simp [thread0])
+      tileNamedBarrier cta 3 2 1 [thread0, thread1] thread0 = some (.barrier bump wait cov) ∧
+      NamedSyncCut.namedEvent {} [0, 1, 2, 3] thread0 128 3 2 0 = .ok bump :=
+  NamedSyncCut.namedEvent_eq_tileNamedBarrier {} [0, 1, 2, 3] 0 [thread0, thread1]
+    (by decide) (by decide) (by decide) (by decide) rfl (by decide) (by simp [thread0])
     (fun a ha => by
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
       rcases ha with rfl | rfl
@@ -400,7 +436,9 @@ example :
   Cursor.resolveCut_namedSync _ _ _ _ _
 
 /-- Arrival and return events of a named barrier call are distinct. -/
-example : NamedSyncCut.half cta 0 32 0 ≠ NamedSyncCut.half cta 0 32 1 := by decide
+example :
+    NamedSyncCut.half [0, 1, 2, 3] cta 128 0 32 0 ≠
+      NamedSyncCut.half [0, 1, 2, 3] cta 128 0 32 1 := by decide
 
 end VeriTile.Tests.TileLangScaleNamedSyncCut
 
@@ -437,11 +475,18 @@ info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.namedEv
 #print_trust_assumptions VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0
 
 /--
-info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id0:
+info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0:
   none
 -/
 #guard_msgs in
-#print_trust_assumptions VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id0
+#print_trust_assumptions VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0
+
+/--
+info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3
 
 /--
 info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec:
@@ -451,7 +496,9 @@ info: Trust assumptions used by VeriTile.Tests.TileLangScaleNamedSyncCut.resolve
 #print_trust_assumptions VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec
 
 #axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.namedEvent_k25_id0
-#axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id0
+#axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_aliases_named_id0
+#axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_ne_named_id3
+#axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.k28_block_phase_eq_6
 #axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.resolveNamedBarrier_k25_spec
 #axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id0_tileScale
 #axiomsClean VeriTile.Tests.TileLangScaleNamedSyncCut.dd410_round_id1_tileScale
