@@ -1446,4 +1446,304 @@ theorem k23Wrap_soundLaunch_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit)
 #print axioms genK23_ownActor_all
 #print axioms k23Wrap_soundLaunch_reach
 
+/-! ## Round 4: the lowering of the `bx` branch and the launch-fact lookups
+
+Generic lookup lemmas for frames after variable assignments: `Name` inequalities are closed by
+`rfl` (`Name.beq` reduces in the kernel), and a list of assignments is checked by `varNot`. -/
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- A variable assignment keeps the binding of every other name. -/
+theorem step_var_lookup {f g : Expr.Frame} {n x : Name} {v : Value}
+    (h : Expr.step f (.assign (.variable n) v) = .ok g) (hx : (x == n) = Bool.false) :
+    g.names.lookup x = f.names.lookup x := by
+  simp only [Expr.step, bind, Except.bind] at h
+  split at h
+  · cases h
+  unfold assign at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' (first | (cases h; done) | split at h)
+  all_goals (cases h)
+  all_goals simp [List.lookup, hx]
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- A variable assignment of an int32 literal binds it. -/
+theorem step_int_lookup {f g : Expr.Frame} {n : Name} {i : Nat}
+    (h : Expr.step f (.assign (.variable n) (.integer i)) = .ok g) :
+    g.names.lookup n = some (.integer (i : Int)) := by
+  simp only [Expr.step, bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i w hw
+  have hw' : w = .integer (i : Int) := by
+    simp only [Expr.eval] at hw
+    split at hw <;> simp_all [pure, Except.pure]
+    all_goals (cases hw <;> rfl)
+  subst hw'
+  unfold assign at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' (first | (cases h; done) | split at h)
+  all_goals (cases h)
+  all_goals simp [List.lookup]
+
+/-- `s` assigns a variable other than `x`, with a value that is not a call. -/
+def varNot (x : Name) : Statement → Bool
+  | .assign (.variable _) (.call ..) => Bool.false
+  | .assign (.variable n) _ => x != n
+  | _ => Bool.false
+
+theorem varNot_spec {ctx : Worker} {lib : Ops.Library} {x : Name} {s : Statement} (h : varNot x s = Bool.true) :
+    ∃ n v, s = .assign (.variable n) v ∧ (x == n) = Bool.false ∧
+      ∀ f, (stmtFx ctx s lib).run f = Expr.step f s := by
+  match s, h with
+  | .assign (.variable n) v, h =>
+    refine ⟨n, v, rfl, ?_, ?_⟩
+    · cases v <;> simp_all [varNot]
+    · intro f; cases v <;> first | rfl | simp [varNot] at h
+
+/-- **Lookup through launch facts.** Variable assignments of names other than `x`, with values
+that are not calls, keep the binding of `x`. -/
+theorem stmtsFx_lookup {ctx : Worker} {lib : Ops.Library} (x : Name) :
+    ∀ (ss : List Statement) (g h : Expr.Frame), ss.all (varNot x) = Bool.true →
+      (stmtsFx ctx ss lib).run g = .ok h → h.names.lookup x = g.names.lookup x
+  | [], g, h, _, hr => by cases hr; rfl
+  | s :: ss, g, h, hs, hr => by
+    simp only [List.all_cons, Bool.and_eq_true] at hs
+    obtain ⟨n, v, rfl, hn, hfx⟩ := varNot_spec (ctx := ctx) (lib := lib) hs.1
+    simp only [stmtsFx, Fx.seq] at hr
+    rw [hfx] at hr
+    cases h1 : Expr.step g (.assign (.variable n) v) with
+    | error e => rw [h1] at hr; cases hr
+    | ok g1 =>
+      rw [h1] at hr
+      rw [stmtsFx_lookup x ss g1 h hs.2 hr, step_var_lookup h1 hn]
+
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- The `bx` branch has no scale query, so the query lowering keeps it. -/
+theorem lower_k23Br (a : ScaleArgs) : lowerStmt a k23Br = .ok k23Br := by
+  simp [k23Br, bx0, bxRest, chanLoop, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
+    clearCall, dd61, dd70, stValue, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
+    lowerStmt, lowerBody, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
+    bind, Except.bind, pure, Except.pure]
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+/-- **The lowered start body, exactly.** -/
+theorem genK23_lowered_eq {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int32Limit)
+    (htx : tx < 128) {ys : List Statement}
+    (h : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) = .ok ys) :
+    ys = factsL N E C A T r ++ tidL tx :: lanes :: [k23Br] := by
+  have h32 : tx < int32Limit := by unfold int32Limit; omega
+  rw [genBody_split] at h
+  have hb := lower_k23Br (genArgs N E C T r bx tx)
+  simp only [genArgs] at hb
+  simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+    MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
+    bind, Except.bind, pure, Except.pure, hb] at h
+  rw [← h]; rfl
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- **The start cursor, exactly.** -/
+theorem genK23_start_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    ∃ fr, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧
+      p = Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [] := by
+  rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
+  simp only [ScaleArgs.initialCursor, bind, Except.bind] at h
+  cases hf : (genArgs N E C T r bx tx).toExecFrame σ₀ none with
+  | error e => rw [hf] at h; cases h
+  | ok fr =>
+    rw [hf] at h
+    simp only at h
+    cases hl : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) with
+    | error e => rw [hl] at h; cases h
+    | ok ys =>
+      rw [hl] at h
+      cases h
+      rw [genK23_lowered_eq hr (Nat.lt_trans hr hN) htx hl]
+      exact ⟨fr, rfl, by simp [List.append_assoc]⟩
+
+/-- **Stage 1 on the generated launch, under `K23ScalarPin`.** For thread `tx` of CTA `0` on rank
+`r`, at its start cursor: if the launch facts and `DD:56` run (to `h₀`) and the two `DD:57`
+assignments run (to `h`), the next event is the `DD:61` rendezvous cut at `h`, a singleton group
+of the thread's own. The `tx` and `bx` bindings are proved here (`stmtsFx_lookup`,
+`step_int_lookup`); only the success of the fact assignments stays a hypothesis. Vacuous on the
+current front end (`lanes_step` refutes the premise). -/
+theorem genK23_cta0_dd61 (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (σ₀ : DistState) {N E C A T r tx : Nat} (hN : N < int32Limit) (hr : r < N) (htx : tx < 128)
+    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (σ : DistState) {h₀ h : Expr.Frame}
+    (h0 : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r ++ [tidL tx])
+      (genLib plan N E C T r 0 tx)).run (p.frame σ) = .ok h₀)
+    (hl : (stmtsFx (genArgs N E C T r 0 tx).worker [laneA tx, laneB tx]
+      (genLib plan N E C T r 0 tx)).run h₀ = .ok h) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok p) σ =
+      ((Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 (genAgent r 0 tx) Bool.false
+        `barrier_signal).toOption.getD .finish ∧
+    SingleOwn (genAgent r 0 tx)
+      (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok p) σ) := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr (Nat.succ_pos N) htx hs
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx]
+  have hfr : fr.names.lookup `bx = some (.integer 0) := by rw [toExecFrame_names hf]; rfl
+  rw [stmtsFx_run_append] at h0
+  cases e1 : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r)
+      (genLib plan N E C T r 0 tx)).run
+      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) with
+  | error e => rw [e1] at h0; cases h0
+  | ok h1 =>
+    rw [e1] at h0
+    have h0' : (Expr.step h1 (tidL tx) >>= fun f => Except.ok f) = .ok h₀ := h0
+    have hstep : Expr.step h1 (tidL tx) = .ok h₀ := by
+      cases e : Expr.step h1 (tidL tx) with
+      | error _ => rw [e] at h0'; cases h0'
+      | ok k => rw [e] at h0'; exact h0'
+    have ht : h₀.names.lookup `tx = some (.integer (tx : Int)) := step_int_lookup hstep
+    have hb1 : h₀.names.lookup `bx = some (.integer 0) := by
+      rw [step_var_lookup hstep rfl,
+        stmtsFx_lookup `bx (factsL N E C A T r) _ h1 rfl e1]
+      exact hfr
+    have hb2 : h.names.lookup `bx = some (.integer 0) := by
+      rw [stmtsFx_lookup `bx [laneA tx, laneB tx] h₀ h rfl hl]; exact hb1
+    have hfull : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r ++ [tidL tx])
+        (genLib plan N E C T r 0 tx)).run
+        ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) =
+          .ok h₀ := by
+      rw [stmtsFx_run_append, e1]; exact h0
+    exact cta0_next_dd61 hP hfull ht hl hb2
+
+#axiomsClean step_var_lookup
+#axiomsClean step_int_lookup
+#axiomsClean varNot_spec
+#axiomsClean stmtsFx_lookup
+#axiomsClean lower_k23Br
+#axiomsClean genK23_lowered_eq
+#axiomsClean genK23_start_eq
+#axiomsClean genK23_cta0_dd61
+#print axioms step_var_lookup
+#print axioms step_int_lookup
+#print axioms varNot_spec
+#print axioms stmtsFx_lookup
+#print axioms lower_k23Br
+#print axioms genK23_lowered_eq
+#print axioms genK23_start_eq
+#print axioms genK23_cta0_dd61
+
+/-! ## Round 4: the stage after `DD:61` (any cursor of the right shape, no premise) -/
+
+/-- **A cursor at a site.** When the cursor's next statement is a site, its walk runs nothing and
+its next event is the cut of that site in the cursor's own frame. This covers the `DD:61` wait
+half and the `DD:70` halves. -/
+theorem next_at_site {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor} {s : Statement} {rest : List Statement} (σ : DistState)
+    (ht : p.todo = s :: rest) (hs : Cursor.site p.signals s = Bool.true)
+    (hp : p.pending = none) (hterm : p.terminal = none) :
+    (Nested.program ctx layout lib).next (.ok p) σ =
+      ((Cursor.start (p.frame σ) rest p.signals).resolveCut s ctx.agent layout).toOption.getD .finish := by
+  have hcode : p.code = [] := by simp [Cursor.code, ht, hs]
+  have hrest : p.rest = s :: rest := by simp [Cursor.rest, ht, hs]
+  have hcut : ∀ f, p.cutAfter ctx layout f =
+      (Cursor.start f rest p.signals).resolveCut s ctx.agent layout := by
+    intro f; simp only [Cursor.cutAfter, hterm, hrest]
+  have hcut' : ∀ f, (Nested.resume p (s :: rest)).cutAfter ctx layout f =
+      (Cursor.start f rest p.signals).resolveCut s ctx.agent layout := by
+    intro f
+    simp only [Cursor.cutAfter, Nested.resume, hterm, Cursor.rest, List.dropWhile_cons, hs]
+    rfl
+  have hw : (Nested.walk ctx layout p lib).run (p.frame σ) =
+      (fun _ => (p.frame σ, s :: rest)) <$>
+        (Cursor.start (p.frame σ) rest p.signals).resolveCut s ctx.agent layout := by
+    unfold Nested.walk
+    rw [if_neg (by rw [hcode]; simp [Macro.anyNestedList])]
+    simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, Cursor.localPrefix, hcode, hp,
+      Macro.anyNestedList, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond, hcut, hrest]
+    show (fun x => (x, s :: rest)) <$> ((Cursor.start (p.frame σ) rest p.signals).resolveCut s
+      ctx.agent layout >>= fun _ => Except.ok (p.frame σ)) = _
+    cases (Cursor.start (p.frame σ) rest p.signals).resolveCut s ctx.agent layout <;> rfl
+  show ((Nested.walk ctx layout p lib).run (p.frame σ) >>= fun fr =>
+    (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+  rw [hw]
+  cases hR : (Cursor.start (p.frame σ) rest p.signals).resolveCut s ctx.agent layout with
+  | error _ => rfl
+  | ok y =>
+    show ((Nested.resume p (s :: rest)).cutAfter ctx layout (p.frame σ)).toOption.getD .finish = _
+    rw [hcut', hR]
+
+/-- `DD:66`'s hoisted value. -/
+def v66 : Value := rd `num_tokens_per_rank [vi `tx]
+/-- `DD:67`–`DD:68`, the loop of hoisted stores. -/
+def loop68 : Statement :=
+  .loop [`i] `T.serial [.pos (vi `num_local_experts)]
+    [stValue (rd `num_tokens_per_expert [bin .add (bin .mul (vi `tx) (vi `num_local_experts)) (vi `i)]), st68]
+
+theorem if65_true : if65 Bool.true =
+    .branch (.binary .lt (.ident `tx) (.ident `num_ranks)) [stValue v66, st66, loop68] [] := rfl
+
+/-- **After `DD:61`: the segment to the `DD:66` store** (`tx < num_ranks`). At a cursor whose code
+starts with the `DD:65` branch, if the condition holds and the hoist of the `DD:66` value runs to
+`g`, the walk stops before the `DD:66` `T.st`. -/
+theorem walk_if65_lt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {q : Cursor} {rest : List Statement} {f g : Expr.Frame}
+    (ht : q.todo = if65 Bool.true :: rest) (hsig : q.signals = []) (hp : q.pending = none)
+    (hc : Expr.eval f (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean Bool.true))
+    (hv : (stmtFx ctx (stValue v66) lib).run f = .ok g) :
+    (Nested.walk ctx layout q lib).run f =
+      (fun _ => (g, st66 :: loop68 :: rest)) <$>
+        Nested.check ctx layout q (st66 :: loop68 :: rest) g := by
+  have hn : Macro.anyNestedList (Cursor.site q.signals) q.code = Bool.true := by
+    rw [hsig]
+    simp only [Cursor.code, ht, hsig]
+    rw [List.takeWhile_cons_of_pos (by rfl)]
+    simp only [Macro.anyNestedList, Bool.or_eq_true]
+    exact .inl rfl
+  unfold Nested.walk
+  rw [if_pos hn, ht, hsig, hp]
+  change (Nested.walkS ctx [] _ (if65 Bool.true) (rest ++ []) (Nested.walkL ctx [] _ rest [] _ lib) lib).run f = _
+  rw [if65_true, Nested.walkS_branch_lib ctx [] _ lib rfl rfl, hc]
+  simp only [List.append_nil]
+  show (Nested.walkL ctx [] (Nested.check ctx layout q) [stValue v66, st66, loop68] rest
+    (Nested.walkL ctx [] (Nested.check ctx layout q) rest [] (Walk.leaf (Nested.check ctx layout q []) [])
+      lib) lib).run f = _
+  rw [Nested.walkL, walkS_plain' ctx [] _ lib rfl]
+  show (stmtFx ctx (stValue v66) lib).run f >>= _ = _
+  rw [hv]
+  rfl
+
+/-- **After `DD:61`: the `DD:70` arrival** (`tx ≥ num_ranks`). If the condition fails, the walk
+runs nothing and stops before `DD:70`. -/
+theorem walk_if65_ge {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {q : Cursor} {more : List Statement} {f : Expr.Frame}
+    (ht : q.todo = if65 Bool.true :: dd70 :: more) (hsig : q.signals = []) (hp : q.pending = none)
+    (hc : Expr.eval f (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean Bool.false)) :
+    (Nested.walk ctx layout q lib).run f =
+      (fun _ => (f, dd70 :: more)) <$> Nested.check ctx layout q (dd70 :: more) f := by
+  have hn : Macro.anyNestedList (Cursor.site q.signals) q.code = Bool.true := by
+    rw [hsig]
+    simp only [Cursor.code, ht, hsig]
+    rw [List.takeWhile_cons_of_pos (by rfl)]
+    simp only [Macro.anyNestedList, Bool.or_eq_true]
+    exact .inl rfl
+  unfold Nested.walk
+  rw [if_pos hn, ht, hsig, hp]
+  change (Nested.walkS ctx [] _ (if65 Bool.true) ((dd70 :: more) ++ [])
+    (Nested.walkL ctx [] _ (dd70 :: more) [] _ lib) lib).run f = _
+  rw [if65_true, Nested.walkS_branch_lib ctx [] _ lib rfl rfl, hc]
+  show (Nested.walkL ctx [] (Nested.check ctx layout q) (dd70 :: more) []
+    (Walk.leaf (Nested.check ctx layout q []) []) lib).run f = _
+  rw [Nested.walkL]
+  simp only [List.append_nil]
+  rfl
+
+#axiomsClean next_at_site
+#axiomsClean if65_true
+#axiomsClean walk_if65_lt
+#axiomsClean walk_if65_ge
+#print axioms next_at_site
+#print axioms if65_true
+#print axioms walk_if65_lt
+#print axioms walk_if65_ge
+
 end VeriTile.Bench.DeepEP.GeneratedK23
