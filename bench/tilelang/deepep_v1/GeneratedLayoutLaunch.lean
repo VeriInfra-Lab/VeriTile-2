@@ -68,7 +68,7 @@ stays a named premise, registered the DL-85 way.
   one `stmtsFx` segment with the per-thread library and stops at the DL-85 rank barrier, via
   `walkS_plain`, `walkL_plain`, `walkL_append`); `genK22_tokenLoop_plan` (the symbolic run of
   the `DL:127` header `T.serial(tx, num_tokens, threads)`: the plan visits `stridedTokens`, in
-  order, via `serialRangeAux_ints`) and `serialPlan_unit` (`DL:130`, `DL:140`);
+  order, via `serialRangeAux_ints`) and `serialPlan_unit` (`DL:131`, `DL:140`);
   `genK22C_rankSeg_stores`, `genK22_dl143_write`, `genK22_dl142_write` (the generated cells of
   `DL:142–145` are the images of the hand cells under `φSh 8` and `φView`, via `select_two`,
   `indexCell_two`), with `φSh_rank`, `φSh_rank_inj`, `φView_inj`; `genK22C_dl140_shape`
@@ -152,25 +152,32 @@ scalars. §23: an expert CTA thread, `genK22C_expertBarrier_curSim` (`CurSim.atB
 expert barrier) with the hand side `k22ExpEnd_expBarArrive`.
 
 **Round 12 (§24).** The named input premise `K22TopkInput` (the `int64` view of `topk_idx`, its
-cells `L.topkIdx`, `num_topk = topK`; round 13 adds the range `[-1, numExperts)` and
-`numExperts < 2^31`). Value lemmas for the head run: `allocate_int32`, `eval_sc_store`,
-`genK22_scalarInit` (declaration and store of an `int32` scalar). Round 12's refusal at `DL:133`
+cells `L.topkIdx`, `num_topk = topK`; round 13 added the range `[-1, numExperts)`, which round 14
+weakens to the `int32` range). Value lemmas for the head run: `allocate_int32`, `eval_sc_store`,
+`genK22_scalarInit` (declaration and store of an `int32` scalar). Round 12's refusal at `DL:134`
 (the int64-into-int32 store) is gone: #2910 models the pin's truncating cast, and its unsigned
 refusal theorems are deleted.
 
-**Round 13 (§24–§25).** `eval_topk_read`, `eval_sc_store64`, `genK22_dl133_value`: under
-`K22TopkInput` the `DL:133` store puts `L.topkIdx t j` in `expert_idx[0]`. §25: the lowering's
-records of the three shaped buffers (`DL:88`, `DL:119`, `DL:128`) keep the closure-constant extents
-and the dtype string `"int32"`, which `Exec.region` refuses (`allocate_expSh_refused`,
-`allocate_rankSh_refused`, `allocate_isInRank_refused`, `allocate_int32String_refused`); hence
-`genK22_dl88_refused` (with `genK22_dl88_plain`, the walk's statement), `genK22C_head_refused`
-(the head run hypothesis `h1` of the two `CurSim` theorems is unsatisfiable) and
-`genK22_tokA_allocRefused` (`hval` holds only vacuously). Prep for after a fix: `eval_min_int`,
+**Round 13 (§24).** `eval_topk_read`, `eval_sc_store64`, `genK22_dl133_value`: under
+`K22TopkInput` the `DL:134` store puts `L.topkIdx t j` in `expert_idx[0]`. Prep: `eval_min_int`,
 `eval_le_int`, `eval_floorDiv_int`, `eval_guard135`, `eval_rankIdx136`.
 
-**Not covered:** a non-vacuous discharge of `hval` and the head run: every thread's run refuses at
-the shaped allocation `DL:88` (§25), which needs a front-end row; the symbolic run of
-`DL:78–120` from the launch's initial frame, which would discharge the head hypotheses of
+**Round 14 (§25–§26).** `K22TopkInput` asks only the `int32` range of `L.topkIdx`. §25: with #2922
+(merged in, in review) the three shaped records (`DL:88`, `DL:119`, `DL:128`) allocate dense `int32`
+views from the frame's closure constants (`K22Consts`; `allocate_expSh_ok`, `allocate_rankSh_ok`,
+`allocate_isInRank_ok`, `genK22_dl88_ok`, `genK22_dl128_ok`); round 13's six refusal theorems are
+deleted. §26, non-vacuity at the start: a thread's start cursor holds the query-lowered body
+`k22LowBody` (`genLaunchC_start_lowered`, through `K22Lowering.initialCursor_txHead`), and on it the
+first three statements, through `DL:88`, run from every `K22StartFrame` (`genK22_lowHead3_ok`). The
+unlowered `tx = T.get_thread_binding()` refuses (`genK22_txStmt_refused`), so the head hypothesis
+`h1` of the two `CurSim` theorems is still unsatisfiable (`genK22C_head_refused`, now at statement
+1) and their `htodo` premise fails at a start cursor (`k22LowBody_ne`): both stay vacuous until they
+are restated on `k22LowBody`.
+
+**Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, the storage
+distinctness of the local scalars, `K22LoopInv`); the shared `T.clear` success at `DL:89` and
+`DL:120` (`ThreadFillOk`); the two `CurSim` theorems restated on `k22LowBody`; the symbolic run of
+`DL:78–120` from the launch's initial frame past `DL:88`, which would discharge the head hypotheses of
 `genK22C_clearBarrier_curSim` and `genK22C_expertBarrier_curSim` (the run hypotheses, the scalar
 values behind `eval_expertGuard`/`eval_rankGuard`, the phase lookups) and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
@@ -868,7 +875,7 @@ index 8) is `rankSeg`, `DL:122–145`. `genK22C_rankSegment_walk` shows that the
 one segment, `stmtsFx` of `rankSeg` with the per-thread library, and stops at the DL-85 barrier.
 `genK22_tokenLoop_plan` is the symbolic run of its `T.serial(tx, num_tokens, threads)` header:
 the iterations the executor visits are the hand model's `stridedTokens`, in order;
-`serialPlan_unit` does the same for the unit-step headers `T.serial(num_topk)` (`DL:130`) and
+`serialPlan_unit` does the same for the unit-step headers `T.serial(num_topk)` (`DL:131`) and
 `T.serial(rank_begin_idx, rank_end_idx)` (`DL:140`). `φSh` is the shared-buffer part of the
 address map `φ` (plan §4 rows 1–2): `Nat.pair` to row-major, one-to-one on in-range columns. -/
 
@@ -1042,7 +1049,7 @@ theorem genK22_tokenLoop_plan (L : LayoutParams) (h256 : L.threads = 256) {tx : 
   rw [key, List.map_map]
   rfl
 
-/-- **The unit-step headers** (`DL:130` `T.serial(num_topk)`, `DL:140`
+/-- **The unit-step headers** (`DL:131` `T.serial(num_topk)`, `DL:140`
 `T.serial(rank_begin_idx, rank_end_idx)`): the plan binds `b` to `lo, lo + 1, …, hi - 1`. -/
 theorem serialPlan_unit (ib : Value → Except String Int) (fixed : List Name) (b : Name)
     (start stop : Value) (lo hi : Int) (hb : fixed.contains b = Bool.false)
@@ -2659,7 +2666,7 @@ theorem k22LocalW_allocs (storage : Name → String) {W : Set Addr} (hW : k22Loc
 def tokLoop : Statement := ((rankSeg ⟨Bool.true, Bool.true⟩ {})[4]?).getD .breakLoop
 
 /-- The body of `DL:127` before `DL:140`: the `is_in_rank` allocation, its `T.clear` and the
-`DL:130` loop. -/
+`DL:131` loop. -/
 def tokA : List Statement := (loopBody tokLoop).take 3
 
 theorem tokLoop_eq : tokLoop = .loop [`i] `T.serial
@@ -2679,7 +2686,7 @@ theorem genK22C_rankSeg_tokLoop (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
 theorem tokA_segOk : ∀ s ∈ tokA, segOk k22Allocs k22TokNames s = Bool.true := by
   decide +kernel
 
-/-- The `DL:130` loop's statements. -/
+/-- The `DL:131` loop's statements. -/
 def topkBody : List Statement := loopBody ((tokA[2]?).getD .breakLoop)
 
 /-- The allocation record of `is_in_rank`. -/
@@ -2703,7 +2710,7 @@ def K22BodyInv (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr) (
   K22TokInv L rank bx tx t W f ∧ RegionsIn k22TokNames W f
 
 /-- **The token-loop body for token `t`, cell-exact.** The `is_in_rank` allocation, its `T.clear`
-and the `DL:130` loop write only the storage regions of the thread's scalars and local buffer
+and the `DL:131` loop write only the storage regions of the thread's scalars and local buffer
 (`k22LocalW`); `DL:140` writes only the images of token `t`'s hand stores. Every other cell is
 unchanged, and the carried facts survive. -/
 theorem genK22_tokBody_framedEach (L : LayoutParams) (rank : Rank) (bx tx t : Nat) (W : Set Addr)
@@ -4739,9 +4746,9 @@ float layer and the cells of its region), `eval_gt_int`, and `eval_guard141` (wi
 `OccSim` for the rank segment without it.
 
 **The premise left named.** `hval`, for every strided token `t`: every successful run of `tokA`
-(the `is_in_rank` allocation, its `T.clear` and the `DL:130` loop, `DL:128–138`) from a
+(the `is_in_rank` allocation, its `T.clear` and the `DL:131` loop, `DL:128–138`) from a
 `K22BodyInv` frame ends in a frame with `K22InRankPos`. Proving it needs the value run of the
-`DL:130` loop over the `topk_idx` cells, tied to `L.topkIdx` by a premise on the launch memory. -/
+`DL:131` loop over the `topk_idx` cells, tied to `L.topkIdx` by a premise on the launch memory. -/
 
 open private lookupView read from VeriTile.TileLang.DSL.Expr in
 /-- `n[c]` evaluates alike in a frame with the same binding of `n`, memory and float layer. -/
@@ -4994,7 +5001,7 @@ theorem Fx.must_stmts_post {P Q : Expr.Frame → Prop} {W R M : Set Addr} (ctx :
 
 /-- **The token-loop body for token `t` writes the shared store of every column with a positive
 hand count**, given the value obligation `hval` of `DL:128–138`: every successful run of the
-`is_in_rank` allocation, its clear and the `DL:130` loop (`tokA`) ends in a frame with the
+`is_in_rank` allocation, its clear and the `DL:131` loop (`tokA`) ends in a frame with the
 `is_in_rank` values `K22InRankPos`. -/
 theorem genK22_tokBody_mustSh (L : LayoutParams) (rank : Rank) (bx tx : Nat) (t : Fin L.numTokens)
     (W : Set Addr) (c : Worker) (plan : Ops.FillPlan) (hctx : c.allocs = k22Allocs)
@@ -5582,13 +5589,13 @@ theorem genK22C_expertBarrier_curSim (cfg : K22BarrierCfg) (clearCfg : Layout.K2
     obtain ⟨p2, hp2, ht2, hs2, -, -, hpe2, hte2, hph2, hth2⟩ := hr2 ws
     exact ⟨p2, hp2, ht2, hs2.trans hsig, hpe2, hte2, hph2, hth2⟩
 
-/-! ## 24. Rounds 12–13: the `topk_idx` input premise and the `DL:133` value (plan §6 step 3)
+/-! ## 24. Rounds 12–13: the `topk_idx` input premise and the `DL:134` value (plan §6 step 3)
 
 Under `RankClearBarrier` (the barrier-inserted version). `K22TopkInput` is the named input premise
 on `topk_idx` (plan §4 row 5): the rank's offset-0 dense `[numTokens, topK]` view of the `int64`
 tensor (the reference's parameter dtype `"int64"`), with cell `[t, j]` holding `L.topkIdx t j`,
 `num_topk = topK`, and (round 13) every value in `[-1, numExperts)` with `numExperts < 2^31`.
-Round 12 found that `DL:133`, `expert_idx = topk_idx[i, j]`, lowered to
+Round 12 found that `DL:134`, `expert_idx = topk_idx[i, j]`, lowered to
 `expert_idx[0] = topk_idx[i, j]`, was refused (`"buffer store dtype mismatch"`). After #2910 the
 store narrows as the pin's `BufferStore` cast does, and round 13 proves its value
 (`eval_topk_read`, `eval_sc_store64`, `genK22_dl133_value`); round 12's refusal theorems were
@@ -5670,10 +5677,14 @@ theorem stmtsFx_append_ok (c : Worker) (lib : Ops.Library) :
 /-- UNSIGNED. **The named input premise on `topk_idx`** (plan §4 row 5, the D4
 `CompiledGemmValidInit` pattern): the name is bound to the rank's offset-0 dense
 `[numTokens, topK]` view of the `int64` tensor `topk_idx` (the reference's parameter dtype), whose
-cell `[t, j]` holds `L.topkIdx t j`, and `num_topk` is `L.topK`. Round 13 adds the value range
-(DeepEP's `topk_idx` holds an expert index or `-1`): every `L.topkIdx t j` lies in
-`[-1, numExperts)`, and `numExperts` is an `int32` value (the generated code holds it as an `int32`
-literal). Under it the pin's truncating cast at `DL:133`/`DL:98` (#2910) is the identity. -/
+cell `[t, j]` holds `L.topkIdx t j`, and `num_topk` is `L.topK`, and (round 14, the weakest form
+that works) every `L.topkIdx t j` is an `int32` value. Under it the pin's truncating cast at
+`DL:134`/`DL:99` (#2910) is the identity. Round 13's range `[-1, numExperts)` is not needed: the
+guards `DL:100` and `DL:135` skip every value outside the CTA's expert range, as the hand model's
+guards on `L.topkIdx` do (`GetDispatchLayoutContract`), so an `int32` value outside
+`[-1, numExperts)` acts as `-1` does. A value outside the `int32` range is not covered: the cast
+would wrap it, possibly into the guarded range, where the hand model reads the unwrapped value.
+The pinned host code checks neither range (DL-172, draft). -/
 def K22TopkInput (L : LayoutParams) (rank : Rank) (f : Expr.Frame) : Prop :=
   (∃ r : Expr.Region, f.names.lookup `topk_idx = some (.region r) ∧
     r.base = ⟨.global rank, "topk_idx", 0⟩ ∧ r.axes = Expr.denseAxes [L.numTokens, L.topK] ∧
@@ -5681,19 +5692,15 @@ def K22TopkInput (L : LayoutParams) (rank : Rank) (f : Expr.Frame) : Prop :=
     ∀ (t : Fin L.numTokens) (j : Fin L.topK),
       f.memory.cell ⟨.global rank, "topk_idx", t.val * L.topK + j.val⟩ = .of .int (L.topkIdx t j)) ∧
   f.names.lookup `num_topk = some (.integer L.topK) ∧
-  (∀ (t : Fin L.numTokens) (j : Fin L.topK), -1 ≤ L.topkIdx t j ∧ L.topkIdx t j < L.numExperts) ∧
-  L.numExperts < 2^31
+  ∀ (t : Fin L.numTokens) (j : Fin L.topK), -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31
 
 theorem K22TopkInput.int32 {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
     (h : K22TopkInput L rank f) (t : Fin L.numTokens) (j : Fin L.topK) :
-    -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31 := by
-  obtain ⟨-, -, hv, hE⟩ := h
-  have := hv t j
-  have hE' : (L.numExperts : Int) < 2^31 := by exact_mod_cast hE
-  omega
+    -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31 :=
+  h.2.2 t j
 
 open private lookupView from VeriTile.TileLang.DSL.Expr in
-/-- **The `DL:133` read** (`topk_idx[i, j]`): under the input premise, with `i` bound to token `t`
+/-- **The `DL:134` read** (`topk_idx[i, j]`): under the input premise, with `i` bound to token `t`
 and `j` to `j`, the read through the int64 view is the int64 value `L.topkIdx t j`. -/
 theorem eval_topk_read {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
     (hin : K22TopkInput L rank f) (t : Fin L.numTokens) (j : Fin L.topK)
@@ -5701,7 +5708,7 @@ theorem eval_topk_read {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
     Expr.eval f (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)]) =
       .ok (.int64 (L.topkIdx t j)) := by
   have h32 := hin.int32 t j
-  obtain ⟨⟨r, hl, hb, hax, hd, h64, hc⟩, -, -, -⟩ := hin
+  obtain ⟨⟨r, hl, hb, hax, hd, h64, hc⟩, -, -⟩ := hin
   have hs : Expr.subscripts f [.atIndex (.ident `i), .atIndex (.ident `j)] =
       .ok [.point t.val, .point j.val] := by
     simp [Expr.subscripts, Expr.eval, hi, hj, bind, Except.bind, pure, Except.pure]
@@ -5772,7 +5779,7 @@ theorem eval_sc_store {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region
   rfl
 
 open private assign lookupView from VeriTile.TileLang.DSL.Expr in
-/-- **The narrowing store reads back** (`DL:133`, `DL:98`, after #2910): storing an int64 value
+/-- **The narrowing store reads back** (`DL:134`, `DL:99`, after #2910): storing an int64 value
 `v` in `int32` range to `n[0]` of a one-cell `int32` view makes `n[0]` evaluate to the `int32`
 value `v` (the pin's truncating cast is the identity there). -/
 theorem eval_sc_store64 {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region} {v : Int}
@@ -5796,7 +5803,7 @@ theorem eval_sc_store64 {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Regi
   simp [hd, h64, narrow_self hv, pure, Except.pure]
   rfl
 
-/-- **The `DL:133` store under the input premise**: `expert_idx[0] = topk_idx[i, j]` on the
+/-- **The `DL:134` store under the input premise**: `expert_idx[0] = topk_idx[i, j]` on the
 one-cell `int32` view of `expert_idx` stores `L.topkIdx t j`, which `expert_idx[0]` then reads
 (the int64 read `eval_topk_read`, narrowed by #2910's cast, `eval_sc_store64`). This replaces
 round 12's refusal `step_store_int64_refused`, which no longer holds. -/
@@ -5823,21 +5830,21 @@ theorem genK22_scalarInit (c : Worker) {f g₁ g : Expr.Frame} {n : Name} {x : V
   obtain ⟨hn, he⟩ := eval_sc_store (by simp [List.lookup]) hd h64 hax hx hv h
   exact ⟨r, hn, (step_fields h).1, he⟩
 
-/-! ## 25. Round 13: the shaped allocation records refuse (`DL:88`, `DL:119`, `DL:128`)
+/-! ## 25. Round 14: the shaped allocation records allocate (`DL:88`, `DL:119`, `DL:128`, #2922)
 
 Under `LoweredAllocs` the per-thread run of a statement `n = T.alloc_shared(...)` or
 `n = T.alloc_local(...)` runs `allocate` on the lowering's record (`allocFx`). The records of the
 three shaped buffers keep the reference's closure-constant extents (`threads`, `experts_per_sm`,
-`ranks_per_sm`) and the dtype string `"int32"`. `Exec.region` admits only literal extents (or a sum
-of two literals) and the dtypes `T.int32`, `T.int64`, ..., `"uint32"`, so all three refuse with
-`"shape needs specialization"` (`allocate_expSh_refused`, `allocate_rankSh_refused`,
-`allocate_isInRank_refused`), and with literal extents still with `"unsupported tensor dtype"`
-(`allocate_int32String_refused`). The pin specializes both (the shapes are Python integers; TVM's
-`T.alloc_shared`/`T.alloc_local` take the dtype string). Hence `genK22_dl88_refused`: `DL:88`, the
-third statement of every thread's body, has no successful run, and `genK22C_head_refused`: the
-head run hypothesis `h1` of `genK22C_clearBarrier_curSim` and `genK22C_expertBarrier_curSim` is
-unsatisfiable, and `genK22_tokA_allocRefused`: `DL:128` refuses, so round 11's `hval` holds only
-vacuously (now at the allocation, not at the `DL:133` store, which #2910 cleared). -/
+`ranks_per_sm`) and the dtype string `"int32"`. Round 13 found that `Exec.region` refused both.
+#2922 (in review, merged into this branch) maps an extent that names a non-negative integer of the
+frame to that integer, and the dtype string `"int32"` to `T.int32`, as the pin does. Round 13's
+refusal theorems (`allocate_expSh_refused`, `allocate_rankSh_refused`, `allocate_isInRank_refused`,
+`allocate_int32String_refused`, `genK22_dl88_refused`, `genK22_tokA_allocRefused`) no longer hold;
+they were unsigned and are deleted. In their place: with the closure constants bound in the frame
+(`K22Consts`, the launch's `ScaleArgs.tensors` binding of `DL:69–71`), the three records allocate
+the dense `int32` views `[256, 4]`, `[256, 8]` and `[8]` (`allocate_expSh_ok`,
+`allocate_rankSh_ok`, `allocate_isInRank_ok`), and `DL:88` and `DL:128` run
+(`genK22_dl88_ok`, `genK22_dl128_ok`). -/
 
 /-- The allocation record of `tokens_per_expert_per_thread` (`DL:88`). -/
 def expShAlloc : Allocation :=
@@ -5852,25 +5859,47 @@ def rankShAlloc : Allocation :=
 theorem k22Allocs_shaped : k22Allocs[0]? = some expShAlloc ∧ k22Allocs[8]? = some rankShAlloc ∧
     k22Allocs[11]? = some isInRankAlloc := ⟨rfl, rfl, rfl⟩
 
-theorem allocate_expSh_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) :
-    allocate storage cta f expShAlloc tid = .error "shape needs specialization" := rfl
+/-- UNSIGNED helper. The frame binds the closure constants of `DL:69–71` (`threads = 256`,
+`experts_per_sm = 4`, `ranks_per_sm = 8`, the values `FactoryBinding` states for `L`). -/
+def K22Consts (f : Expr.Frame) : Prop :=
+  f.names.lookup `threads = some (.integer 256) ∧ f.names.lookup `experts_per_sm = some (.integer 4) ∧
+    f.names.lookup `ranks_per_sm = some (.integer 8)
 
-theorem allocate_rankSh_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) :
-    allocate storage cta f rankShAlloc tid = .error "shape needs specialization" := rfl
+/-- The view an allocation record gets: the record's address for the worker, a dense `int32`
+view of extents `ns`. -/
+def k22View (storage : Name → String) (cta : Cta) (tid : Option Nat) (a : Allocation)
+    (ns : List Nat) : Expr.Region :=
+  ⟨{ a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ }, Expr.denseAxes ns, .int, Bool.false⟩
 
-theorem allocate_isInRank_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) :
-    allocate storage cta f isInRankAlloc tid = .error "shape needs specialization" := rfl
+/-- **`DL:88` allocates** (#2922): `[threads, experts_per_sm]` is `[256, 4]` and `"int32"` is
+`T.int32`. -/
+theorem allocate_expSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) (hk : K22Consts f) :
+    allocate storage cta f expShAlloc tid = .ok { f with
+      names := (expShAlloc.name, .region (k22View storage cta tid expShAlloc [256, 4])) :: f.names,
+      fixed := expShAlloc.name :: f.fixed } := by
+  obtain ⟨h1, h2, -⟩ := hk
+  unfold allocate region
+  simp [expShAlloc, k22View, h1, h2, bind, Except.bind, pure, Except.pure, List.mapM_cons]
 
-/-- With the extents specialized to literals, the dtype string `"int32"` still refuses. -/
-theorem allocate_int32String_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) (n : Name) :
-    allocate storage cta f ⟨n, .shared (.list [.integer 256, .integer 4]) (.string "int32")⟩ tid =
-        .error "unsupported tensor dtype" ∧
-      allocate storage cta f ⟨n, .local (.list [.integer 8]) (.string "int32")⟩ tid =
-        .error "unsupported tensor dtype" := ⟨rfl, rfl⟩
+/-- **`DL:119` allocates** (#2922): `[threads, ranks_per_sm]` is `[256, 8]`. -/
+theorem allocate_rankSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) (hk : K22Consts f) :
+    allocate storage cta f rankShAlloc tid = .ok { f with
+      names := (rankShAlloc.name, .region (k22View storage cta tid rankShAlloc [256, 8])) :: f.names,
+      fixed := rankShAlloc.name :: f.fixed } := by
+  obtain ⟨h1, -, h3⟩ := hk
+  unfold allocate region
+  simp [rankShAlloc, k22View, h1, h3, bind, Except.bind, pure, Except.pure, List.mapM_cons]
+
+/-- **`DL:128` allocates** (#2922): `[ranks_per_sm]` is `[8]`. -/
+theorem allocate_isInRank_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) (h8 : f.names.lookup `ranks_per_sm = some (.integer 8)) :
+    allocate storage cta f isInRankAlloc tid = .ok { f with
+      names := (isInRankAlloc.name, .region (k22View storage cta tid isInRankAlloc [8])) :: f.names,
+      fixed := isInRankAlloc.name :: f.fixed } := by
+  unfold allocate region
+  simp [isInRankAlloc, k22View, h8, bind, Except.bind, pure, Except.pure, List.mapM_cons]
 
 /-- `DL:88`, `tokens_per_expert_per_thread = T.alloc_shared([threads, experts_per_sm], "int32")`. -/
 def dl88 : Statement := (genBody {})[2]?.getD .breakLoop
@@ -5879,14 +5908,31 @@ theorem dl88_eq : dl88 = .assign (.variable `tokens_per_expert_per_thread)
     (.call `T.alloc_shared [.pos (.list [.ident `threads, .ident `experts_per_sm]),
       .pos (.string "int32")]) := rfl
 
-/-- **`DL:88` refuses** for every worker with the lowering's records. -/
-theorem genK22_dl88_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    (f : Expr.Frame) : (stmtFx c dl88 lib).run f = .error "shape needs specialization" := by
+/-- **`DL:88` runs** for every worker with the lowering's records, at every frame that binds the
+closure constants. -/
+theorem genK22_dl88_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (f : Expr.Frame) (hk : K22Consts f) :
+    (stmtFx c dl88 lib).run f = .ok { f with
+      names := (expShAlloc.name, .region (k22View c.storage c.cta c.tid expShAlloc [256, 4])) :: f.names,
+      fixed := expShAlloc.name :: f.fixed } := by
   have hfind : c.allocs.find? (·.name == `tokens_per_expert_per_thread) = some expShAlloc := by
     rw [hctx]; rfl
   rw [dl88_eq]
   simp only [stmtFx, hfind, allocFx]
-  exact allocate_expSh_refused _ _ _ _
+  exact allocate_expSh_ok _ _ _ _ hk
+
+/-- **`DL:128` runs**: the first statement of `tokA` succeeds at every frame binding
+`ranks_per_sm`, so round 11's `hval` is no longer vacuous at the allocation. -/
+theorem genK22_dl128_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (f : Expr.Frame) (h8 : f.names.lookup `ranks_per_sm = some (.integer 8)) :
+    ∃ s ss, tokA = s :: ss ∧ (stmtFx c s lib).run f = .ok { f with
+      names := (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) ::
+        f.names,
+      fixed := isInRankAlloc.name :: f.fixed } := by
+  have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
+  refine ⟨_, _, tokA_eq, ?_⟩
+  simp only [stmtFx, hfind, allocFx]
+  exact allocate_isInRank_ok _ _ _ _ h8
 
 theorem genBodyC_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     (genBodyC cfg clearCfg).take 3 = [SyncCut.declareThreads 256,
@@ -5895,9 +5941,49 @@ theorem genBodyC_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
   unfold genBodyC
   split <;> cases e <;> cases r <;> rfl
 
-/-- **The head has no successful run** (with the lowering's records): the head run hypothesis
-`h1` of `genK22C_clearBarrier_curSim` and of `genK22C_expertBarrier_curSim` is unsatisfiable,
-because `DL:88` refuses (`genK22_dl88_refused`). -/
+/-- The walk runs `DL:88` as a plain statement of the segment (no site in it). -/
+theorem genK22_dl88_plain (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (after : List Statement) (K : Walk)
+    (lib : Ops.Library) :
+    Nested.plain ctx [] chk dl88 after K lib = .seq (stmtFx ctx dl88 lib) K := by
+  unfold Nested.plain
+  rw [if_neg (by decide +kernel), if_neg (by decide +kernel)]
+
+/-! ## 26. Round 14: non-vacuity at the start (owner list 83 item 4d)
+
+**Finding.** The launch does not run `genBodyC` itself. `ScaleArgs.initialCursor` lowers the
+TileScale scalar queries first, so a thread's start cursor holds `k22LowBody cfg clearCfg tx`:
+`DL:85`, `tx = T.get_thread_binding()`, becomes `tx = <tx>` with the thread's coordinate
+(`genLaunchC_start_lowered`). The executor has no step for the unlowered query
+(`genK22_txStmt_refused`, `"unsupported scalar expression"`), so the head run hypothesis `h1` of
+`genK22C_clearBarrier_curSim` and of `genK22C_expertBarrier_curSim`, which runs
+`(genBodyC cfg clearCfg).take 8`, still has no successful run after #2922
+(`genK22C_head_refused`, now refusing at statement 1, not at `DL:88`), and their premise
+`p.todo = genBodyC cfg clearCfg` does not hold at a start cursor (`k22LowBody_ne`). Both
+theorems stay true and remain vacuous; the next round restates them on `k22LowBody`.
+
+**What runs on the lowered body**, from every frame that binds the closure constants and leaves
+the two assigned names free (`K22StartFrame`), for a thread of either class (rank or expert CTA;
+the first three statements do not depend on `bx`): the block thread count, `tx = <tx>` and
+`DL:88` all succeed, with `tx` bound to the coordinate and `tokens_per_expert_per_thread` to the
+dense `[256, 4]` view (`genK22_lowHead3_ok`). `DL:119` and `DL:128` allocate at every frame that
+binds the constants (§25). -/
+
+/-- `DL:85` as quoted, `tx = T.get_thread_binding()`. -/
+def txStmt : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+
+/-- **The unlowered thread query refuses**: the executor evaluates no TileScale query; the front
+end lowers it at the start cursor (`genLaunchC_start_lowered`). -/
+theorem genK22_txStmt_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (f : Expr.Frame) : (stmtFx c txStmt lib).run f = .error "unsupported scalar expression" := by
+  have hfind : c.allocs.find? (·.name == `tx) = none := by rw [hctx]; rfl
+  simp only [txStmt, stmtFx, hfind, stepFx, Expr.step]
+  rw [Expr.eval.eq_def]
+  first | rfl | simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+/-- **The head as stated has no successful run** (round 14: at statement 1, the unlowered query;
+round 13's reason, the allocation at `DL:88`, is gone with #2922): the head run hypothesis `h1`
+of `genK22C_clearBarrier_curSim` and of `genK22C_expertBarrier_curSim` is unsatisfiable. -/
 theorem genK22C_head_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (c : Worker)
     (lib : Ops.Library) (hctx : c.allocs = k22Allocs) {f g : Expr.Frame}
     (h : (stmtsFx c ((genBodyC cfg clearCfg).take 8) lib).run f = .ok g) : False := by
@@ -5910,30 +5996,250 @@ theorem genK22C_head_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCf
   rw [genBodyC_take3] at h'
   simp only [stmtsFx, Fx.seq] at h'
   obtain ⟨g1, -, h'⟩ := Expr.bind_ok h'
-  obtain ⟨g2, -, h'⟩ := Expr.bind_ok h'
-  obtain ⟨g3, h3, -⟩ := Expr.bind_ok h'
-  rw [genK22_dl88_refused c lib hctx] at h3
-  cases h3
+  obtain ⟨g2, h2, -⟩ := Expr.bind_ok h'
+  rw [show Statement.assign (.variable `tx) (.call `T.get_thread_binding []) = txStmt from rfl,
+    genK22_txStmt_refused c lib hctx] at h2
+  cases h2
 
-/-- **`DL:128` refuses**: no run of `tokA` succeeds with the lowering's records, so round 11's
-`hval` holds only vacuously. -/
-theorem genK22_tokA_allocRefused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    {f g : Expr.Frame} (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
-  rw [tokA_eq] at h
-  simp only [stmtsFx, Fx.seq] at h
-  obtain ⟨g1, h1, -⟩ := Expr.bind_ok h
-  have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
-  simp only [stmtFx, hfind, allocFx, allocate_isInRank_refused] at h1
-  cases h1
+/-- UNSIGNED. The body a thread's start cursor holds: `genBodyC` with `DL:85` lowered to the
+thread's coordinate `tx`. -/
+def k22LowBody (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) : List Statement :=
+  SyncCut.declareThreads 256 :: .assign (.variable `tx) (.integer tx) :: (genBodyC cfg clearCfg).drop 2
 
-/-- The walk runs `DL:88` as a plain statement of the segment (no site in it), so its refusal
-`genK22_dl88_refused` is the walk's. -/
-theorem genK22_dl88_plain (ctx : Worker)
-    (chk : List Statement → Expr.Frame → Except String Unit) (after : List Statement) (K : Walk)
-    (lib : Ops.Library) :
-    Nested.plain ctx [] chk dl88 after K lib = .seq (stmtFx ctx dl88 lib) K := by
-  unfold Nested.plain
-  rw [if_neg (by decide +kernel), if_neg (by decide +kernel)]
+theorem genBodyC_cons (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    genBodyC cfg clearCfg = SyncCut.declareThreads 256 :: txStmt :: (genBodyC cfg clearCfg).drop 2 := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> rfl
+
+/-- The start cursor's body is not `genBodyC`, so the `htodo` premise of the two `CurSim`
+theorems fails there. -/
+theorem k22LowBody_ne (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    k22LowBody cfg clearCfg tx ≠ genBodyC cfg clearCfg := by
+  intro h
+  rw [genBodyC_cons] at h
+  simp [k22LowBody, txStmt] at h
+
+end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
+
+/-! The start cursor's query lowering (`ScaleArgs.initialCursor`) is private to `ThreadLaunch`. A
+sibling namespace keeps this module's own `lowerStmt` (the DL-85 insertion map) out of the way. -/
+namespace VeriTile.Bench.TileScaleDeepEPV1.K22Lowering
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch
+
+/-- A place holds no TileScale query. -/
+def placeNoQuery : Place → Bool
+  | .index _ cs => !indicesHaveScaleQuery cs
+  | _ => Bool.true
+
+mutual
+/-- No TileScale scalar or tuple query in a statement (so the start cursor's lowering keeps it). -/
+def stmtNoQuery : Statement → Bool
+  | .assign p v | .update p _ v => placeNoQuery p && !hasScaleQuery v
+  | .annotate _ s d => !hasScaleQuery s && !hasScaleQuery d
+  | .invoke _ vs => !argsHaveScaleQuery vs
+  | .ret v | .assertStatic v _ => !hasScaleQuery v
+  | .branch c t e => !hasScaleQuery c && stmtsNoQuery t && stmtsNoQuery e
+  | .loop _ _ vs body => !argsHaveScaleQuery vs && stmtsNoQuery body
+  | .kernel .. => Bool.false
+  | .role n body | .whileLoop n body => !hasScaleQuery n && stmtsNoQuery body
+  | .breakLoop | .continueLoop => Bool.true
+
+/-- No TileScale query in a statement list. -/
+def stmtsNoQuery : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => stmtNoQuery s && stmtsNoQuery ss
+end
+
+
+theorem lowerPlace_pure (a : ScaleArgs) (p : Place) (h : placeNoQuery p = Bool.true) :
+    lowerPlace a p = .ok p := by
+  cases p with
+  | index b cs =>
+    simp only [placeNoQuery, Bool.not_eq_true'] at h
+    simp [lowerPlace, lowerScaleQueriesIndices_pure _ _ _ h, bind, Except.bind, pure, Except.pure]
+  | «variable» n => simp [lowerPlace]
+  | unpack ns => simp [lowerPlace]
+
+mutual
+theorem lowerStmt_pure (a : ScaleArgs) : (s : Statement) → stmtNoQuery s = Bool.true →
+    lowerStmt a s = .ok s
+  | .assign p v, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerPlace_pure a p h.1, lowerScaleQueries_pure _ _ v h.2, bind, Except.bind,
+      pure, Except.pure]
+  | .update p op v, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerPlace_pure a p h.1, lowerScaleQueries_pure _ _ v h.2, bind, Except.bind,
+      pure, Except.pure]
+  | .annotate n x y, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ x h.1, lowerScaleQueries_pure _ _ y h.2, bind,
+      Except.bind, pure, Except.pure]
+  | .invoke n vs, h => by
+    simp only [stmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueriesArgs_pure _ _ vs h, bind, Except.bind, pure, Except.pure]
+  | .ret v, h => by
+    simp only [stmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ v h, bind, Except.bind, pure, Except.pure]
+  | .assertStatic v m, h => by
+    simp only [stmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ v h, bind, Except.bind, pure, Except.pure]
+  | .branch c t e, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ c h.1.1, lowerBody_pure a t h.1.2,
+      lowerBody_pure a e h.2, bind, Except.bind, pure, Except.pure]
+  | .loop bs it vs body, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueriesArgs_pure _ _ vs h.1, lowerBody_pure a body h.2, bind,
+      Except.bind, pure, Except.pure]
+  | .kernel .., h => by simp [stmtNoQuery] at h
+  | .role n body, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ n h.1, lowerBody_pure a body h.2, bind,
+      Except.bind, pure, Except.pure]
+  | .whileLoop n body, h => by
+    simp only [stmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ n h.1, lowerBody_pure a body h.2, bind,
+      Except.bind, pure, Except.pure]
+  | .breakLoop, _ => by simp [lowerStmt]
+  | .continueLoop, _ => by simp [lowerStmt]
+
+theorem lowerBody_pure (a : ScaleArgs) : (b : List Statement) → stmtsNoQuery b = Bool.true →
+    lowerBody a b = .ok b
+  | [], _ => by simp [lowerBody]
+  | s :: ss, h => by
+    simp only [stmtsNoQuery, Bool.and_eq_true] at h
+    simp [lowerBody, lowerStmt_pure a s h.1, lowerBody_pure a ss h.2, bind, Except.bind, pure,
+      Except.pure]
+end
+
+/-- **The start cursor's lowering of a body that begins with the block thread count and
+`tx = T.get_thread_binding()`, with no other query**: the query becomes the coordinate. -/
+theorem initialCursor_txHead (a : ScaleArgs) (σ : DistState) (n : Nat) (rest : List Statement)
+    (hrest : stmtsNoQuery rest = Bool.true) {tx : Nat}
+    (htx : evalQueryNat a `T.get_thread_binding none = .ok tx) :
+    a.initialCursor σ (SyncCut.declareThreads n ::
+        .assign (.variable `tx) (.call `T.get_thread_binding []) :: rest) [] none =
+      (fun f => Cursor.start f (SyncCut.declareThreads n :: .assign (.variable `tx) (.integer tx) ::
+        rest) []) <$> a.toExecFrame σ none := by
+  have h0 : stmtNoQuery (SyncCut.declareThreads n) = Bool.true := by
+    simp [stmtNoQuery, SyncCut.declareThreads, placeNoQuery, hasScaleQuery]
+  have hb : lowerBody a (SyncCut.declareThreads n ::
+      .assign (.variable `tx) (.call `T.get_thread_binding []) :: rest) =
+      .ok (SyncCut.declareThreads n :: .assign (.variable `tx) (.integer tx) :: rest) := by
+    simp only [lowerBody, lowerStmt_pure a _ h0, lowerBody_pure a _ hrest, lowerStmt,
+      lowerPlace_pure a (.variable `tx) rfl]
+    rw [lowerScaleQueries.eq_def]
+    simp [isScaleScalarQuery, htx, bind, Except.bind, pure, Except.pure]
+  unfold ScaleArgs.initialCursor
+  cases a.toExecFrame σ none <;> simp_all [bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+
+end VeriTile.Bench.TileScaleDeepEPV1.K22Lowering
+
+namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+open VeriTile.Bench.TileScaleDeepEPV1.Layout
+  (K22BarrierCfg LayoutParams K22PC k22StartPC DL85CompilerBarrier)
+open VeriTile.Bench.TileScaleDeepEPV1.DL85Insertion
+  (insertedBody quotedBody barrier isExpertRead isRankRead beforeList)
+open VeriTile.Bench.TileScaleDeepEPV1.K22Lowering (stmtsNoQuery initialCursor_txHead)
+
+theorem genBodyC_rest_noQuery (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    stmtsNoQuery ((genBodyC cfg clearCfg).drop 2) = Bool.true := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> decide +kernel
+
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+/-- **`T.get_thread_binding()` at a thread of a `[256, 1, 1]` block** is its `x` coordinate. -/
+theorem evalQueryNat_tx (a : ScaleArgs) {tx ty tz : Nat} (hth : a.threads = [256, 1, 1])
+    (hc : a.threadCoord = [tx, ty, tz]) (htx : tx < 256) :
+    evalQueryNat a `T.get_thread_binding none = .ok tx := by
+  have hl : tx < int32Limit := by unfold int32Limit; omega
+  simp [evalQueryNat, hth, hc, htx, checkedNat, hl]
+
+/-- **The launch starts every participant on the lowered body** (`DL:85` lowered to its
+coordinate; replaces the reading of `genLaunchC_start` that the cursor holds `genBodyC`). -/
+theorem genLaunchC_start_lowered (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (hc : LoweredAllocs cfg) {a : ScaleArgs} (h : threads a.threadAgent = some a) {tx : Nat}
+    (htx : evalQueryNat a `T.get_thread_binding none = .ok tx) :
+    (genLaunchC env σ threads cfg clearCfg).start a.threadAgent =
+      some ((fun f => Cursor.start f (k22LowBody cfg clearCfg tx) []) <$> a.toExecFrame σ none) := by
+  rw [genLaunchC_start env σ threads cfg clearCfg hc h, genBodyC_cons]
+  exact congrArg some (initialCursor_txHead a σ 256 _ (genBodyC_rest_noQuery cfg clearCfg) htx)
+
+/-- UNSIGNED helper. A start frame of K22: the closure constants are bound, and the two names the
+first statements assign (the block thread count and `tx`) are free. -/
+def K22StartFrame (f : Expr.Frame) : Prop :=
+  K22Consts f ∧ SyncCut.threadsName ∉ f.fixed ∧ `tx ∉ f.fixed ∧
+    f.names.lookup SyncCut.threadsName = none ∧ f.names.lookup `tx = none
+
+theorem k22LowBody_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    (k22LowBody cfg clearCfg tx).take 3 =
+      [SyncCut.declareThreads 256, .assign (.variable `tx) (.integer tx), dl88] := by
+  obtain ⟨e, r⟩ := cfg
+  unfold k22LowBody genBodyC
+  split <;> cases e <;> cases r <;> rfl
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+theorem step_assign_fresh {f : Expr.Frame} {n : Name} {v : Nat} (hv : v < 2^31)
+    (hfx : n ∉ f.fixed) (hl : f.names.lookup n = none) :
+    Expr.step f (.assign (.variable n) (.integer v)) =
+      .ok { f with names := (n, .integer (v : Int)) :: f.names } := by
+  have hv' : v < 2147483648 := hv
+  simp [Expr.step, Expr.eval, assign, hv', hfx, hl, bind, Except.bind, pure, Except.pure]
+
+theorem K22Consts.cons {f : Expr.Frame} (h : K22Consts f) {n : Name} (x : Expr.Scalar)
+    (hn : n ∉ [`threads, `experts_per_sm, `ranks_per_sm]) :
+    K22Consts { f with names := (n, x) :: f.names } := by
+  obtain ⟨h1, h2, h3⟩ := h
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hn
+  refine ⟨?_, ?_, ?_⟩ <;> simp only [List.lookup] <;> split <;> simp_all
+
+/-- **Non-vacuity at the start (owner list 83 item 4d)**: on the lowered body, for a thread of
+either class (the first three statements do not depend on `bx`), the block thread count,
+`tx = <tx>` and `DL:88` succeed from every start frame; afterwards `tx` holds the coordinate and
+`tokens_per_expert_per_thread` the dense `int32` view `[256, 4]`. -/
+theorem genK22_lowHead3_ok (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {tx : Nat}
+    (htx : tx < 256) (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (f : Expr.Frame) (hf : K22StartFrame f) :
+    ∃ g, (stmtsFx c ((k22LowBody cfg clearCfg tx).take 3) lib).run f = .ok g ∧
+      g.names.lookup `tx = some (.integer tx) ∧
+      g.names.lookup expShAlloc.name =
+        some (.region (k22View c.storage c.cta c.tid expShAlloc [256, 4])) := by
+  obtain ⟨hk, hf1, hf2, hl1, hl2⟩ := hf
+  let f1 : Expr.Frame := ⟨f.memory, (SyncCut.threadsName, .integer ((256 : Nat) : Int)) :: f.names,
+    f.fixed, f.floats⟩
+  let f2 : Expr.Frame := ⟨f.memory, (`tx, .integer (tx : Int)) :: f1.names, f.fixed, f.floats⟩
+  have h0 : Expr.step f (SyncCut.declareThreads 256) = .ok f1 :=
+    step_assign_fresh (v := 256) (by norm_num) hf1 hl1
+  have hl2' : f1.names.lookup `tx = none := by
+    simp only [f1, List.lookup]
+    rw [show (`tx == SyncCut.threadsName) = Bool.false from by decide]
+    exact hl2
+  have h1 : Expr.step f1 (.assign (.variable `tx) (.integer tx)) = .ok f2 :=
+    step_assign_fresh (v := tx) (by omega) (f := f1) hf2 hl2'
+  have hk1 : K22Consts f1 := hk.cons _ (by decide)
+  have hk2 : K22Consts f2 := hk1.cons (f := f1) _ (by decide)
+  have h2 := genK22_dl88_ok c lib hctx f2 hk2
+  have e0 : (stmtFx c (SyncCut.declareThreads 256) lib).run f = .ok f1 := by
+    simp only [SyncCut.declareThreads, stmtFx, stepFx]
+    exact h0
+  have e1 : (stmtFx c (.assign (.variable `tx) (.integer tx)) lib).run f1 = .ok f2 := by
+    simp only [stmtFx, stepFx]
+    exact h1
+  refine ⟨⟨f2.memory, (expShAlloc.name, .region (k22View c.storage c.cta c.tid expShAlloc [256, 4])) ::
+      f2.names, expShAlloc.name :: f2.fixed, f2.floats⟩, ?_, ?_, ?_⟩
+  · rw [k22LowBody_take3]
+    simp only [stmtsFx, Fx.seq]
+    simp only [e0, e1, h2, bind, Except.bind]
+    rfl
+  · have hne : (`tx == `tokens_per_expert_per_thread) = Bool.false := by decide
+    simp [List.lookup, expShAlloc, f2, hne]
+  · simp [List.lookup, expShAlloc]
 
 /-! ### Value lemmas for the head run after the allocation fix (prep, `DL:93`, `DL:116`) -/
 
@@ -5983,7 +6289,7 @@ theorem eval_floorDiv_int {f : Expr.Frame} {x y : Value} {a b : Int}
   simp [hb0, hb, hfd, pure, Except.pure, bind, Except.bind]
   omega
 
-/-- The DL:130 body's guard `DL:135`, `expert_begin <= expert_idx and expert_idx < expert_end`
+/-- The DL:131 body's guard `DL:135`, `expert_begin <= expert_idx and expert_idx < expert_end`
 (lowered to the `[0]` cells), from the values of the three scalars. -/
 def guard135 : Value := ((topkBody[3]?).map fun s => match s with
   | .branch c _ _ => c | _ => .boolean Bool.false).getD (.boolean Bool.false)
