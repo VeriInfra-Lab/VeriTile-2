@@ -2042,6 +2042,51 @@ theorem genK22C_local_frame (env : Dist.Launch Unit) (σ : DistState)
   run_local_frame r (genK22C_segFrame env σ threads cfg clearCfg) hnt
     (Allocation.addr_space_thread hl c t off)
 
+/-- UNSIGNED. **The local-cells fact across the thread's own barrier events** (round 5, for
+writer 1's `K22SegInv`). `genK22C_local_frame` with its premise relaxed: thread `t` of CTA `c`
+may own occurrences in the stretch, provided each is an issued half `SyncCut.half c 256 k` of a
+block barrier. Those halves access no cell (`syncCut_half_noAccess`), so `run_cell_frame` applies
+directly. -/
+theorem genK22C_local_frame_barrier (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u) {c : Cta} {g t : Nat}
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread c g' t) ∨
+        ∃ e k, o = .issued (.thread c g t) e ∧ e.event = SyncCut.half c 256 k)
+    {a : Allocation} (hl : a.form.lifetime = .thread) (off : Nat) :
+    u.mem.cell (a.addr c t off) = s.mem.cell (a.addr c t off) := by
+  obtain ⟨ext', he', hacc'⟩ := run_appended_accessible r
+  refine run_cell_frame r (genK22C_segFrame env σ threads cfg clearCfg) fun ext he o ho k m hacc => ?_
+  have : ext = ext' := List.append_cancel_left (he.symm.trans he')
+  subst this
+  rcases hnt _ he o ho with hno | ⟨e, k', rfl, hev⟩
+  · obtain ⟨g', hg⟩ := accessibleAt_local (Allocation.addr_space_thread hl c t off)
+      (hacc' o ho _ k m hacc)
+    exact hno g' hg
+  · exact syncCut_half_noAccess (x := .issued (.thread c g t) e) (a := e.actor) (c := c) (n := 256)
+      (k := k') (by simp [Occurrence.event?, hev]) _ k m hacc
+
+/-- UNSIGNED. **The form writer 1 joins**: the `int32` scalar cell `k22Var w n` (offset 0) of a
+worker of thread `t` of CTA `c` whose storage region of `n` is `n.toString`, across the thread's
+own barrier halves. -/
+theorem genK22C_var_frame_barrier (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u) {w : Worker} {g t : Nat}
+    (htid : w.tid = some t)
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread w.cta g' t) ∨
+        ∃ e k, o = .issued (.thread w.cta g t) e ∧ e.event = SyncCut.half w.cta 256 k)
+    {n : Name} (hst : w.storage n = n.toString) :
+    u.mem.cell { (k22Var w n).base with offset := 0 } =
+      s.mem.cell { (k22Var w n).base with offset := 0 } := by
+  have he : ({ (k22Var w n).base with offset := 0 } : Addr) =
+      (⟨n, .var (.string "int32") none⟩ : Allocation).addr w.cta t 0 := by
+    simp [k22Var, Allocation.addr, htid, hst]
+  rw [he]
+  exact genK22C_local_frame_barrier env σ threads cfg clearCfg r hnt rfl 0
+
 /-! ## 16. The phase-object premise on runs, from a configuration invariant (round 4, step 2)
 
 `K22PhaseProgram` is a statement about a whole trace. A step appends to the trace only the
