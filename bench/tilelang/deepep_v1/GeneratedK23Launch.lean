@@ -485,6 +485,559 @@ theorem k23Wrap_of_gen_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
       CfgRel (genK23Launch plan env σ₀ N E C A T) f f' :=
   wrap_run_rev_initial run
 
+/-! ## CANDIDATE, round 2 (#2597, owner list 81 item 6a): `K23Uniform` for every parameter
+
+The check sees the launch facts only through their names: `facts_checkL`, `facts_stmtsRefs`,
+`facts_writtenList` and `facts_hasExitL` hold for every value of `N E C A T`, and
+`cells_uniformCheck_congr` reduces `K23Uniform N E C A T` to the closed instance
+`genK23_uniform_at`. -/
+
+theorem cells_checkL_append (c u : List Name) (uni : Bool) (xs ys : List Statement) :
+    Nested.Cells.checkL c u uni (xs ++ ys) =
+      (do let a ← Nested.Cells.checkL c u uni xs
+          let b ← Nested.Cells.checkL c a.1 uni ys
+          return (b.1, a.2 ++ b.2)) := by
+  induction xs generalizing u with
+  | nil =>
+    simp only [List.nil_append, Nested.Cells.checkL]
+    cases h : Nested.Cells.checkL c u uni ys <;> simp [bind, Except.bind, pure, Except.pure, h]
+  | cons s ss ih =>
+    simp only [List.cons_append, Nested.Cells.checkL, ih]
+    cases h1 : Nested.Cells.checkS c u uni s with
+    | error e => rfl
+    | ok a =>
+      cases h2 : Nested.Cells.checkL c a.1 uni ss with
+      | error e => simp [bind, Except.bind, h2]
+      | ok b =>
+        cases h3 : Nested.Cells.checkL c b.1 uni ys <;>
+          simp [bind, Except.bind, pure, Except.pure, h2, h3, List.append_assoc]
+
+theorem cells_hasExitL_append (xs ys : List Statement) :
+    Nested.Cells.hasExitL (xs ++ ys) = (Nested.Cells.hasExitL xs || Nested.Cells.hasExitL ys) := by
+  induction xs with
+  | nil => rfl
+  | cons s ss ih => simp only [List.cons_append, Nested.Cells.hasExitL, ih, Bool.or_assoc]
+
+theorem stmtsRefs_append (xs ys : List Statement) :
+    Macro.stmtsRefs (xs ++ ys) = Macro.stmtsRefs xs ++ Macro.stmtsRefs ys := by
+  induction xs with
+  | nil => rfl
+  | cons s ss ih => simp only [List.cons_append, Macro.stmtsRefs, ih, List.append_assoc]
+
+theorem writtenList_append (xs ys : List Statement) :
+    Params.writtenList (xs ++ ys) = Params.writtenList xs ++ Params.writtenList ys := by
+  induction xs with
+  | nil => rfl
+  | cons s ss ih => simp only [List.cons_append, Params.writtenList, ih, List.append_assoc]
+
+theorem cells_fix_congr {b₁ b₂ : List Statement}
+    (h : ∀ c, Nested.Cells.checkL c (Nested.Cells.start b₁) Bool.true b₁ =
+      Nested.Cells.checkL c (Nested.Cells.start b₂) Bool.true b₂) :
+    ∀ k c, Nested.Cells.fix b₁ k c = Nested.Cells.fix b₂ k c := by
+  intro k
+  induction k with
+  | zero => intro c; rfl
+  | succ k ih => intro c; simp only [Nested.Cells.fix, h, ih]
+
+theorem cells_uniformCheck_congr (cells : List Name) {b₁ b₂ : List Statement}
+    (hx : Nested.Cells.hasExitL b₁ = Nested.Cells.hasExitL b₂)
+    (h : ∀ c, Nested.Cells.checkL c (Nested.Cells.start b₁) Bool.true b₁ =
+      Nested.Cells.checkL c (Nested.Cells.start b₂) Bool.true b₂) :
+    Nested.Cells.uniformCheck cells b₁ = Nested.Cells.uniformCheck cells b₂ := by
+  simp only [Nested.Cells.uniformCheck, Nested.Cells.uniformCells, hx, cells_fix_congr h, h]
+
+theorem facts_hasExitL (N E C A T : Nat) : Nested.Cells.hasExitL (facts N E C A T) = Bool.false := by
+  rfl
+
+theorem facts_stmtsRefs (N E C A T : Nat) :
+    Macro.stmtsRefs (facts N E C A T) = Macro.stmtsRefs (facts 8 256 12 128 4096) := by
+  rfl
+
+theorem facts_writtenList (N E C A T : Nat) :
+    Params.writtenList (facts N E C A T) = Params.writtenList (facts 8 256 12 128 4096) := by
+  rfl
+
+theorem facts_checkL (c u : List Name) (uni : Bool) (N E C A T : Nat) :
+    Nested.Cells.checkL c u uni (facts N E C A T) =
+      Nested.Cells.checkL c u uni (facts 8 256 12 128 4096) := by
+  rfl
+
+theorem genK23_uniform (N E C A T : Nat) : K23Uniform N E C A T := by
+  have hs : Nested.Cells.start (genBody N E C A T) = Nested.Cells.start (genBody 8 256 12 128 4096) := by
+    unfold Nested.Cells.start genBody
+    rw [stmtsRefs_append, stmtsRefs_append, writtenList_append, writtenList_append,
+      facts_stmtsRefs, facts_writtenList]
+  refine (cells_uniformCheck_congr _ ?_ ?_).trans genK23_uniform_at
+  · simp only [genBody, cells_hasExitL_append, facts_hasExitL]
+  · intro c
+    rw [hs]
+    simp only [genBody, cells_checkL_append, facts_checkL]
+
+
+
+/-! ## CANDIDATE, round 2: the stages of the generated K23 launch
+
+**Finding (candidate, front end).** `DD:57` `lane_id, warp_id = tx % 32, tx // 32` is an assignment
+of a tuple to an unpacked place. `Expr.eval` has no case for `.tuple`, so `Expr.step` refuses it
+with "unsupported scalar expression" in every frame (`lanes_step`). It precedes the `bx` branch,
+so it is in the first segment of every thread, for CTA `bx = 0` (before the `DD:61` rendezvous)
+and for the CTAs `bx ≥ 1` (before the `DD:114` barrier) alike. The segment never succeeds, and
+`Nested.program` maps the failed walk to the finish (`genK23_start_stuck`). Hence every reachable
+program state is a start cursor (`genK23_reach`), every run is empty (`genK23_run_nil`), and the
+initial configuration is a `Fault` (`genK23_initial_fault`). The four open obligations of round 1
+and DRF are discharged on this launch (`genK23_footReach`, `genK23_casReach`, `genK23_ownActor`,
+`genK23_rosters`, `genK23_drf`, assembled in `k23Wrap_soundLaunch_sym`), but vacuously: no thread
+reaches `DD:61` or `DD:66`. Lowering the tuple assignment (for instance to one assignment per
+target) clears the site; the stage analysis past `DD:57` waits for it. -/
+
+/-- The `DD:58` branch on `bx` (`DD:59`–`DD:118`). -/
+def k23Br : Statement := .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest
+
+theorem genBody_split (N E C A T : Nat) :
+    genBody N E C A T = facts N E C A T ++ [tid, lanes, k23Br] := rfl
+
+/-- `DD:56` after the query lowering. -/
+def tidL (tx : Nat) : Statement := .assign (.variable `tx) (.integer tx)
+
+/-- The launch facts after the query lowering: P1′ becomes `rank = r`. -/
+def factsL (N E C A T r : Nat) : List Statement :=
+  [.assign (.variable `num_ranks) (.integer N), .assign (.variable `num_experts) (.integer E),
+   .assign (.variable `num_channels) (.integer C), .assign (.variable `expert_alignment) (.integer A)] ++
+  factoryFacts T ++
+  [.assign (.variable `rank) (.integer r), SyncCut.declareThreads 128, MemCut.declareRanks N,
+   MemCut.declareDeepEP] ++
+  BlocksCut.declare `barrier_signal 0 (128 * N)
+
+/-- **`DD:57` has no expression-kernel step.** The tuple value of `lane_id, warp_id = tx % 32,
+tx // 32` is not a scalar expression, so `Expr.step` refuses it in every frame. -/
+theorem lanes_step (g : Expr.Frame) :
+    Expr.step g lanes = .error "unsupported scalar expression" := by
+  simp [Expr.step, lanes, Expr.eval]; rfl
+
+theorem lanes_stmtFx (ctx : Worker) (lib : Ops.Library) (g : Expr.Frame) :
+    (stmtFx ctx lanes lib).run g = .error "unsupported scalar expression" := by
+  exact lanes_step g
+
+theorem site_false_of_anyNested' {p : Statement → Bool} {s : Statement}
+    (h : Macro.anyNested p s = Bool.false) : p s = Bool.false := by
+  cases s <;> simp_all [Macro.anyNested]
+
+theorem walkS_plain' (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    {s : Statement} {after : List Statement} {K : Walk}
+    (h : Macro.anyNested (Cursor.site sig) s = Bool.false) :
+    Nested.walkS ctx sig chk s after K lib = Walk.seq (stmtFx ctx s lib) K := by
+  have hs := site_false_of_anyNested' h
+  cases s <;> simp_all [Nested.walkS, Nested.plain, Macro.anyNested]
+
+theorem walkL_plain' (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ (ss after : List Statement) (K : Walk),
+      Macro.anyNestedList (Cursor.site sig) ss = Bool.false → ∀ f,
+      (Nested.walkL ctx sig chk ss after K lib).run f = (stmtsFx ctx ss lib).run f >>= K.run
+  | [], after, K, _, f => by
+    simp only [Nested.walkL, stmtsFx, Fx.ok]
+    rfl
+  | s :: ss, after, K, h, f => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h
+    rw [Nested.walkL, walkS_plain' ctx sig chk lib h.1]
+    simp only [Walk.seq, stmtsFx, Fx.seq]
+    cases (stmtFx ctx s lib).run f with
+    | error e => rfl
+    | ok g => exact walkL_plain' ctx sig chk lib ss after K h.2 g
+
+theorem walkL_append' (ctx : Worker) (sig : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ (A B after : List Statement) (K : Walk),
+      Nested.walkL ctx sig chk (A ++ B) after K lib =
+        Nested.walkL ctx sig chk A (B ++ after) (Nested.walkL ctx sig chk B after K lib) lib
+  | [], B, after, K => by simp only [List.nil_append, Nested.walkL]
+  | s :: A, B, after, K => by
+    rw [List.cons_append, Nested.walkL, Nested.walkL, walkL_append' ctx sig chk lib A B after K,
+      List.append_assoc]
+
+theorem stmtsFx_run_append (ctx : Worker) (lib : Ops.Library) :
+    ∀ (A B : List Statement) (g : Expr.Frame),
+      (stmtsFx ctx (A ++ B) lib).run g = (stmtsFx ctx A lib).run g >>= (stmtsFx ctx B lib).run
+  | [], B, g => by simp only [List.nil_append, stmtsFx, Fx.ok]; rfl
+  | s :: A, B, g => by
+    simp only [List.cons_append, stmtsFx, Fx.seq]
+    cases (stmtFx ctx s lib).run g with
+    | error e => rfl
+    | ok h => exact stmtsFx_run_append ctx lib A B h
+
+theorem anyNested_of_list {p : Statement → Bool} :
+    ∀ {xs : List Statement}, Macro.anyNestedList p xs = Bool.false → ∀ x ∈ xs, Macro.anyNested p x = Bool.false
+  | [], _, x, hx => by cases hx
+  | s :: ss, h, x, hx => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h
+    rcases List.mem_cons.1 hx with rfl | hx
+    · exact h.1
+    · exact anyNested_of_list h.2 x hx
+
+/-- A cursor whose statements start with site-free statements and then a statement that fails in
+every frame fails its walk, whichever form the walk takes. -/
+theorem walk_error_at {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {fr : Expr.Frame} {xs rest : List Statement} {s : Statement}
+    (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
+    (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
+    (herr : ∀ g, ∃ e, (stmtFx ctx s lib).run g = .error e) (g : Expr.Frame) :
+    ∃ e, (Nested.walk ctx layout (Cursor.start fr (xs ++ s :: rest) []) lib).run g = .error e := by
+  unfold Nested.walk
+  split
+  · change ∃ e, (Nested.walkL ctx [] _ (xs ++ s :: rest) [] _ lib).run g = .error e
+    rw [walkL_append', walkL_plain' ctx [] _ lib xs _ _ hxs]
+    cases (stmtsFx ctx xs lib).run g with
+    | error e => exact ⟨e, rfl⟩
+    | ok h =>
+      rw [Nested.walkL, walkS_plain' ctx [] _ lib hs]
+      obtain ⟨e, he⟩ := herr h
+      exact ⟨e, by show (stmtFx ctx s lib).run h >>= _ = _; rw [he]; rfl⟩
+  · rename_i hn
+    have hpos : ∀ x ∈ xs, (!Cursor.site [] x) = Bool.true := fun x hx => by
+      rw [site_false_of_anyNested' (anyNested_of_list hxs x hx)]; rfl
+    have hcode : (Cursor.start fr (xs ++ s :: rest) []).code =
+        xs ++ s :: (rest.takeWhile fun x => !Cursor.site [] x) := by
+      simp only [Cursor.code, Cursor.start]
+      rw [List.takeWhile_append_of_pos hpos, List.takeWhile_cons_of_pos (by rw [site_false_of_anyNested' hs]; rfl)]
+    have he : ∃ e, ((Cursor.start fr (xs ++ s :: rest) []).effect ctx lib).run g = .error e := by
+      unfold Cursor.effect Cursor.localPrefix
+      rw [if_neg hn, hcode]
+      change ∃ e, (stmtsFx ctx (xs ++ s :: List.takeWhile (fun x => !Cursor.site [] x) rest) lib).run g = .error e
+      rw [stmtsFx_run_append]
+      cases (stmtsFx ctx xs lib).run g with
+      | error e => exact ⟨e, rfl⟩
+      | ok h =>
+        obtain ⟨e, he⟩ := herr h
+        exact ⟨e, by show (stmtFx ctx s lib).run h >>= _ = _; rw [he]; rfl⟩
+    obtain ⟨e, he⟩ := he
+    exact ⟨e, by simp only [Nested.flat, Cursor.checkedEffect, Fx.seq, he]; rfl⟩
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+/-- **The lowered start body.** The query lowering turns P1′ into `rank = r` and `DD:56` into
+`tx = <thread index>`, keeps `DD:57`, and leaves the `bx` branch in some lowered form. -/
+theorem genK23_lowered {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int32Limit)
+    (htx : tx < 128) {ys : List Statement}
+    (h : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) = .ok ys) :
+    ∃ b, ys = factsL N E C A T r ++ tidL tx :: lanes :: [b] := by
+  have h32 : tx < int32Limit := by unfold int32Limit; omega
+  rw [genBody_split] at h
+  cases hb : lowerStmt (genArgs N E C T r bx tx) k23Br with
+  | error e =>
+    simp only [genArgs] at hb
+    simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+      MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+      lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+      isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
+      bind, Except.bind, pure, Except.pure, hb] at h
+  | ok b =>
+    simp only [genArgs] at hb
+    simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+      MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+      lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+      isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
+      bind, Except.bind, pure, Except.pure, hb] at h
+    exact ⟨b, by rw [← h]; rfl⟩
+
+/-- `genK23_start` with the DL-120 check discharged (`genK23_uniform`). -/
+theorem genK23_start_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) :
+    (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
+      some ((genArgs N E C T r bx tx).initialCursor σ₀ (genBody N E C A T) [] none) :=
+  genK23_start plan env σ₀ (genK23_uniform N E C A T) hr hbx htx
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- **The start cursor.** A thread starts in an error state, or at a cursor on the lowered body:
+the lowered launch facts, `DD:56`, `DD:57`, then the `bx` branch. -/
+theorem genK23_start_shape (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {pc : Except String Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some pc) :
+    (∃ e, pc = .error e) ∨
+      ∃ fr b, pc = .ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [b]) []) := by
+  rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
+  subst h
+  simp only [ScaleArgs.initialCursor, bind, Except.bind]
+  cases (genArgs N E C T r bx tx).toExecFrame σ₀ none with
+  | error e => exact Or.inl ⟨e, rfl⟩
+  | ok fr =>
+    simp only
+    cases hl : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) with
+    | error e => exact Or.inl ⟨e, rfl⟩
+    | ok ys =>
+      obtain ⟨b, rfl⟩ := genK23_lowered hr (Nat.lt_trans hr hN) htx hl
+      exact Or.inr ⟨fr, b, by simp [pure, Except.pure, List.append_assoc]⟩
+
+theorem factsL_tid_plain (N E C A T r tx : Nat) :
+    Macro.anyNestedList (Cursor.site []) (factsL N E C A T r ++ [tidL tx]) = Bool.false := by
+  rfl
+
+theorem lanes_plain : Macro.anyNested (Cursor.site []) lanes = Bool.false := rfl
+
+/-- **Every thread is stuck at its start.** At every start cursor of the generated K23 launch the
+segment never succeeds and the next step is the finish: the walk reaches `DD:57` and fails there
+(`lanes_step`), or the start cursor is an error state. -/
+theorem genK23_start_stuck (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {a : Agent} {pc : Except String Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start a = some pc) :
+    (∀ σ, (((genK23Launch plan env σ₀ N E C A T).program a).segment pc).run σ = none) ∧
+      ∀ σ, ((genK23Launch plan env σ₀ N E C A T).program a).next pc σ = .finish := by
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some h
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  rcases genK23_start_shape plan env σ₀ hN hr hbx htx h with ⟨e, rfl⟩ | ⟨fr, b, rfl⟩
+  · exact ⟨fun _ => rfl, fun _ => rfl⟩
+  · have hw := fun g => walk_error_at (ctx := (genArgs N E C T r bx tx).worker)
+      (layout := (genArgs N E C T r bx tx).signalRegion) (lib := genLib plan N E C T r bx tx)
+      (fr := fr) (rest := [b]) (factsL_tid_plain N E C A T r tx) lanes_plain
+      (fun g => ⟨_, lanes_stmtFx _ _ g⟩) g
+    refine ⟨fun σ => ?_, fun σ => ?_⟩
+    · obtain ⟨e, he⟩ := hw ({(Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [b]) []).frame
+        (.single default) with memory := σ})
+      simp only [Nested.program, Fx.segment, Walk.fx, he]
+      rfl
+    · obtain ⟨e, he⟩ := hw ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [b]) []).frame σ)
+      simp only [Nested.program, bind, Except.bind, he]
+      rfl
+
+/-- **Reachable program states.** Every reachable program state of the generated K23 launch is
+the agent's start cursor. -/
+theorem genK23_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {a : Agent} {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) a c) :
+    ∃ pc, (genK23Launch plan env σ₀ N E C A T).start a = some pc ∧ c = .ready pc := by
+  induction h with
+  | start h => exact ⟨_, h, rfl⟩
+  | @next pc σ c _ hc ih =>
+    obtain ⟨pc0, hs, he⟩ := ih
+    cases he
+    rw [(genK23_start_stuck plan env σ₀ hN hs).2 σ] at hc
+    cases hc
+  | fire _ _ ih =>
+    obtain ⟨pc0, -, he⟩ := ih
+    cases he
+
+/-- `K23CasReach`, discharged: no reachable program state is waiting. -/
+theorem genK23_casReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : K23CasReach (genK23Launch plan env σ₀ N E C A T) := by
+  intro a h t k hr
+  obtain ⟨pc, -, he⟩ := genK23_reach plan env σ₀ hN hr
+  cases he
+
+/-- `OwnActor`, discharged: no reachable program state is waiting. -/
+theorem genK23_ownActor (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : OwnActor (genK23Launch plan env σ₀ N E C A T) := by
+  intro a h t k hr
+  obtain ⟨pc, -, he⟩ := genK23_reach plan env σ₀ hN hr
+  cases he
+
+/-- No step leaves the initial configuration. -/
+theorem genK23_no_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {c : Choice} {t : Config (Except String Cursor)}
+    (st : step (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) c t) :
+    False := by
+  cases st with
+  | segment atPC code owner access success =>
+    simp only [Launch.initial, Option.map_eq_some_iff] at atPC
+    obtain ⟨pc, hpc, he⟩ := atPC
+    injection he with he
+    subst he code
+    rw [(genK23_start_stuck plan env σ₀ hN hpc).1] at success
+    cases success
+  | fire atPC owned events =>
+    simp only [Launch.initial, Option.map_eq_some_iff] at atPC
+    obtain ⟨pc, -, he⟩ := atPC
+    cases he
+  | deliver outstanding => simp [Launch.initial] at outstanding
+
+/-- **Every run of the generated K23 launch is empty.** -/
+theorem genK23_run_nil (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    sched = [] ∧ f = (genK23Launch plan env σ₀ N E C A T).initial σ := by
+  cases run with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons st _ => exact (genK23_no_step plan env σ₀ σ hN st).elim
+
+/-- The `rosters` field, discharged: every trace of a run is empty. -/
+theorem genK23_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) :
+    ∀ s sched f, Run (genK23Launch plan env σ₀ N E C A T)
+      ((genK23Launch plan env σ₀ N E C A T).initial s) sched f →
+      RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace := by
+  intro s sched f run
+  obtain ⟨-, rfl⟩ := genK23_run_nil plan env σ₀ s hN run
+  intro pre x post e
+  simp [Launch.initial, Machine.trace] at e
+
+/-- DRF holds, because every run is empty. -/
+theorem genK23_drf (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : DRF (genK23Launch plan env σ₀ N E C A T) σ := by
+  intro sched f run
+  obtain ⟨-, rfl⟩ := genK23_run_nil plan env σ₀ σ hN run
+  rintro ⟨i, j, x, y, p, k, k', m, m', -, hx, -⟩
+  simp [Launch.initial] at hx
+
+/-- **The generated K23 launch faults at its initial configuration** (`0 < N`): thread `0` of CTA
+`0` on rank `0` is ready and has no step. -/
+theorem genK23_initial_fault (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hN0 : 0 < N) :
+    Fault (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) := by
+  left
+  refine ⟨genAgent 0 0 0,
+    .ready ((genArgs N E C T 0 0 0).initialCursor σ₀ (genBody N E C A T) [] none), ?_,
+    fun ⟨t, st⟩ => genK23_no_step plan env σ₀ σ hN st, trivial⟩
+  simp only [Launch.initial, genK23_start_sym plan env σ₀ hN0 (Nat.succ_pos N) (by decide : 0 < 128),
+    Option.map_some]
+
+theorem toExecFrame_names {args : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
+    {fr : Expr.Frame} (h : args.toExecFrame s fl = .ok fr) :
+    fr.names = args.binders.zip (args.cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
+      args.tensors := by
+  unfold ScaleArgs.toExecFrame at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; rfl
+
+/-- The start names bind only global tensors and the CTA binder. -/
+theorem genK23_start_scoped (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    Expr.Scoped (genAgent r bx tx) p.names := by
+  rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
+  simp only [ScaleArgs.initialCursor, bind, Except.bind] at h
+  cases hf : (genArgs N E C T r bx tx).toExecFrame σ₀ none with
+  | error e => rw [hf] at h; cases h
+  | ok fr =>
+    rw [hf] at h
+    simp only at h
+    split at h
+    · cases h
+    · simp only [pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      intro n reg hm
+      rw [show (Cursor.start fr _ []).names = fr.names from rfl, toExecFrame_names hf] at hm
+      simp only [genArgs, tensors, view, List.map_cons, List.map_nil, List.zip_cons_cons,
+        List.zip_nil_right, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
+        or_false, Prod.mk.injEq, reduceCtorEq, and_false, false_or, Expr.Scalar.region.injEq] at hm
+      rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ |
+        ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;>
+        exact ViewName.visible_global _ _ _ _
+
+/-- `K23FootReach`, discharged: every reachable program state is a start cursor, whose names are
+scoped, so `Nested.threadLaunch_footprints_lib` applies. -/
+theorem genK23_footReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : K23FootReach (genK23Launch plan env σ₀ N E C A T) := by
+  intro a pc hreach
+  obtain ⟨pc0, hs, he⟩ := genK23_reach plan env σ₀ hN hreach
+  cases he
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  have hs' := hs
+  rw [genK23Launch, Nested.threadLaunchAtCells_program]
+  simp only [Nested.threadLaunchAt]
+  apply Nested.threadLaunch_footprints_lib
+  · intro a _
+    exact contractsSoundAt_threadLibraryAt _ plan
+  · intro args p hargs hp
+    subst hp
+    have hg := genThreads_args (E := E) (C := C) (T := T) hr hbx htx
+    rw [genArgs_agent] at hg
+    rw [hg] at hargs
+    cases hargs
+    rw [genArgs_agent]
+    exact genK23_start_scoped plan env σ₀ hr hbx htx hs'
+
+/-- CANDIDATE, NO CLAIM. **The K23 wrapper's `SoundLaunch` with every K23 obligation
+discharged**, under the named grid premise `K23GridRank` and `N < 2^31`. Vacuous in substance: the
+generated launch never leaves its start cursors (`genK23_start_stuck`). -/
+theorem k23Wrap_soundLaunch_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hg : K23GridRank env N) (hN : N < int32Limit) :
+    SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
+  k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach plan env σ₀ hN) (genK23_casReach plan env σ₀ hN)
+    (genK23_ownActor plan env σ₀ hN) (genK23_rosters plan env σ₀ hN)
+
+#axiomsClean cells_checkL_append
+#axiomsClean cells_hasExitL_append
+#axiomsClean stmtsRefs_append
+#axiomsClean writtenList_append
+#axiomsClean cells_fix_congr
+#axiomsClean cells_uniformCheck_congr
+#axiomsClean facts_hasExitL
+#axiomsClean facts_stmtsRefs
+#axiomsClean facts_writtenList
+#axiomsClean facts_checkL
+#axiomsClean genK23_uniform
+#axiomsClean genBody_split
+#axiomsClean lanes_step
+#axiomsClean lanes_stmtFx
+#axiomsClean site_false_of_anyNested'
+#axiomsClean walkS_plain'
+#axiomsClean walkL_plain'
+#axiomsClean walkL_append'
+#axiomsClean stmtsFx_run_append
+#axiomsClean anyNested_of_list
+#axiomsClean walk_error_at
+#axiomsClean genK23_lowered
+#axiomsClean genK23_start_sym
+#axiomsClean genK23_start_shape
+#axiomsClean factsL_tid_plain
+#axiomsClean lanes_plain
+#axiomsClean genK23_start_stuck
+#axiomsClean genK23_reach
+#axiomsClean genK23_casReach
+#axiomsClean genK23_ownActor
+#axiomsClean genK23_no_step
+#axiomsClean genK23_run_nil
+#axiomsClean genK23_rosters
+#axiomsClean genK23_drf
+#axiomsClean genK23_initial_fault
+#axiomsClean toExecFrame_names
+#axiomsClean genK23_start_scoped
+#axiomsClean genK23_footReach
+#axiomsClean k23Wrap_soundLaunch_sym
+
+#print axioms cells_checkL_append
+#print axioms cells_hasExitL_append
+#print axioms stmtsRefs_append
+#print axioms writtenList_append
+#print axioms cells_fix_congr
+#print axioms cells_uniformCheck_congr
+#print axioms facts_hasExitL
+#print axioms facts_stmtsRefs
+#print axioms facts_writtenList
+#print axioms facts_checkL
+#print axioms genK23_uniform
+#print axioms genBody_split
+#print axioms lanes_step
+#print axioms lanes_stmtFx
+#print axioms site_false_of_anyNested'
+#print axioms walkS_plain'
+#print axioms walkL_plain'
+#print axioms walkL_append'
+#print axioms stmtsFx_run_append
+#print axioms anyNested_of_list
+#print axioms walk_error_at
+#print axioms genK23_lowered
+#print axioms genK23_start_sym
+#print axioms genK23_start_shape
+#print axioms factsL_tid_plain
+#print axioms lanes_plain
+#print axioms genK23_start_stuck
+#print axioms genK23_reach
+#print axioms genK23_casReach
+#print axioms genK23_ownActor
+#print axioms genK23_no_step
+#print axioms genK23_run_nil
+#print axioms genK23_rosters
+#print axioms genK23_drf
+#print axioms genK23_initial_fault
+#print axioms toExecFrame_names
+#print axioms genK23_start_scoped
+#print axioms genK23_footReach
+#print axioms k23Wrap_soundLaunch_sym
+
 #axiomsClean genArgs_agent
 #axiomsClean genThreads_args
 #axiomsClean genThreads_some
