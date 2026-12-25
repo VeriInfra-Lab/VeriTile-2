@@ -151,8 +151,16 @@ reaches `rankBarArrive` (`k22HandEnd_rankBarArrive`) and returns to `afterWaitPC
 scalars. §23: an expert CTA thread, `genK22C_expertBarrier_curSim` (`CurSim.atBarrier` at the DL-85
 expert barrier) with the hand side `k22ExpEnd_expBarArrive`.
 
-**Not covered:** the value obligation `hval` of `genK22C_rankSeg_occSimVal` (the value run of
-`DL:128–138`, with a premise tying the `topk_idx` cells to `L.topkIdx`); the symbolic run of
+**Round 12 (§24).** The named input premise `K22TopkInput` (the `int64` view of `topk_idx`, its
+cells `L.topkIdx`, `num_topk = topK`). Under it the `DL:130` value run refuses at `DL:133`: the
+lowered store `expert_idx[0] = topk_idx[i, j]` of an int64 read into an `int32` cell is
+`"buffer store dtype mismatch"` (`step_store_int64_refused`), so for `topK > 0` neither `tokA`
+(`genK22_tokA_refused`), nor the token loop of a thread with a token (`genK22_tokLoop_refused`),
+nor the rank segment (`genK22C_rankSeg_refused`, `genK22C_rankSeg_refusedInput`) has a successful
+run. Round 11's `hval` holds only vacuously there and stays a premise.
+
+**Not covered:** a non-vacuous discharge of `hval` (it needs the int64-to-int32 narrowing store
+that the front end refuses, or an owner decision on the `topk_idx` view, §24); the symbolic run of
 `DL:78–120` from the launch's initial frame, which would discharge the head hypotheses of
 `genK22C_clearBarrier_curSim` and `genK22C_expertBarrier_curSim` (the run hypotheses, the scalar
 values behind `eval_expertGuard`/`eval_rankGuard`, the phase lookups) and the frame at the segment
@@ -5564,5 +5572,345 @@ theorem genK22C_expertBarrier_curSim (cfg : K22BarrierCfg) (clearCfg : Layout.K2
     refine ⟨k2, hk2, fun ws => ?_⟩
     obtain ⟨p2, hp2, ht2, hs2, -, -, hpe2, hte2, hph2, hth2⟩ := hr2 ws
     exact ⟨p2, hp2, ht2, hs2.trans hsig, hpe2, hte2, hph2, hth2⟩
+
+/-! ## 24. Round 12: the `topk_idx` input premise, and the refusal at `DL:133` (plan §6 step 3)
+
+Under `RankClearBarrier` (the barrier-inserted version). `K22TopkInput` is the named input premise
+on `topk_idx` (plan §4 row 5): the rank's offset-0 dense `[numTokens, topK]` view of the `int64`
+tensor (the reference's parameter dtype `"int64"`), with cell `[t, j]` holding `L.topkIdx t j`, and
+`num_topk = topK`. The `DL:130` value run that was to discharge round 11's `hval` from it stops at
+its first statement with a value: `DL:133`, `expert_idx = topk_idx[i, j]`, lowered to
+`expert_idx[0] = topk_idx[i, j]`, stores an int64 read (`eval_index_int64`) into the `int32` scalar
+cell of `expert_idx` (`allocate_int32`), and the expression layer refuses that store with
+`"buffer store dtype mismatch"` (`step_store_int64_refused`; the front end's own test `narrowing`
+in `tests/lean/TileLangExpr.lean` shows the same refusal). Hence `genK22_tokA_refused`,
+`genK22_tokA_refusedInput`, `genK22_tokLoop_refused`, `genK22C_rankSeg_refused` and
+`genK22C_rankSeg_refusedInput`: for `topK > 0` and a thread with a token, the rank segment has no
+successful run. Round 11's `hval` then holds only vacuously, so it is not discharged here: the
+plan's idealization (b) ("the narrowing is not modelled") does not match the executor, which
+refuses the narrowing. The expert segment's `DL:98` is the same store. -/
+
+theorem topkLoop_loopForm : ((tokA[2]?).getD Statement.breakLoop).loopForm =
+    .ok ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], topkBody⟩ := rfl
+
+theorem topkBody_eq : topkBody =
+    [.assign (.variable `expert_idx) (.call `T.alloc_var [.pos (.string "int32")]),
+     .assign (.variable `rank_idx) (.call `T.alloc_var [.pos (.string "int32")]),
+     .assign (.index `expert_idx [.atIndex (.integer 0)])
+       (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)])] ++ topkBody.drop 3 := rfl
+
+/-- A selected view keeps the dtype and the int64 flag. -/
+theorem select_dtype_eq {v d : Expr.Region} {subs : List Expr.Subscript} (h : v.select subs = .ok d) :
+    d.dtype = v.dtype ∧ d.int64 = v.int64 := by
+  unfold Expr.Region.select at h
+  simp only [pure_bind] at h
+  split at h
+  · obtain ⟨r, -, h⟩ := Expr.bind_ok h
+    simp only [pure, Except.pure, Except.ok.injEq] at h
+    subst h
+    exact ⟨rfl, rfl⟩
+  · cases h
+
+/-- An `int32` scalar allocation binds its name to an `int32` (not int64) integer view. -/
+theorem allocate_int32 (c : Worker) (f g : Expr.Frame) (n : Name)
+    (h : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid = .ok g) :
+    ∃ r : Expr.Region, g = { f with names := (n, .region r) :: f.names, fixed := n :: f.fixed } ∧
+      r.dtype = .int ∧ r.int64 = Bool.false := by
+  unfold allocate at h
+  simp only at h
+  split_ifs at h
+  swap
+  · simp [bind, Except.bind] at h
+  simp only [pure_bind] at h
+  obtain ⟨r, hr, h⟩ := Expr.bind_ok h
+  cases h
+  refine ⟨r, rfl, ?_⟩
+  unfold region at hr
+  simp [bind, Except.bind, pure, Except.pure, List.mapM, List.mapM.loop] at hr
+  subst hr
+  exact ⟨rfl, rfl⟩
+
+open private lookupView from VeriTile.TileLang.DSL.Expr in
+/-- A read through an int64 integer view is an int64 value. -/
+theorem eval_index_int64 {f : Expr.Frame} {m : Name} {cs : List Index} {q : Expr.Region}
+    {v : Expr.Scalar} (hq : f.names.lookup m = some (.region q)) (hqd : q.dtype = .int)
+    (hq64 : q.int64 = Bool.true) (hv : Expr.eval f (.index m cs) = .ok v) : ∃ i, v = .int64 i := by
+  simp only [Expr.eval] at hv
+  obtain ⟨view, hview, hv⟩ := Expr.bind_ok hv
+  simp only [lookupView, hq] at hview
+  cases hview
+  obtain ⟨subs, -, hv⟩ := Expr.bind_ok hv
+  obtain ⟨sel, hsel, hv⟩ := Expr.bind_ok hv
+  obtain ⟨hsd, hs64⟩ := select_dtype_eq hsel
+  revert hv
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  intro hv
+  simp only [hsd, hs64, hqd, hq64] at hv
+  by_cases ha : sel.axes.isEmpty <;> cases hc : (f.memory.cell sel.base).readAs Triton.TileDType.int <;>
+    simp_all [throw, throwThe, MonadExceptOf.throw, pure, Except.pure, bind, Except.bind]
+  all_goals exact ⟨_, hv.symm⟩
+
+open private assign lookupView from VeriTile.TileLang.DSL.Expr in
+/-- **The narrowing store refuses.** A store of a read through an int64 integer view into an
+`int32` integer view fails (`"buffer store dtype mismatch"`, or an earlier error). -/
+theorem step_store_int64_refused {f g : Expr.Frame} {n m : Name} {cs ds : List Index}
+    {r q : Expr.Region} (hq : f.names.lookup m = some (.region q)) (hqd : q.dtype = .int)
+    (hq64 : q.int64 = Bool.true) (hr : f.names.lookup n = some (.region r)) (hrd : r.dtype = .int)
+    (hr64 : r.int64 = Bool.false)
+    (h : Expr.step f (.assign (.index n ds) (.index m cs)) = .ok g) : False := by
+  simp only [Expr.step] at h
+  obtain ⟨v, hv, h⟩ := Expr.bind_ok h
+  obtain ⟨i, rfl⟩ := eval_index_int64 hq hqd hq64 hv
+  simp only [assign] at h
+  obtain ⟨view, hview, h⟩ := Expr.bind_ok h
+  simp only [lookupView, hr] at hview
+  cases hview
+  obtain ⟨subs, -, h⟩ := Expr.bind_ok h
+  obtain ⟨dst, hdst, h⟩ := Expr.bind_ok h
+  obtain ⟨hdd, hd64⟩ := select_dtype_eq hdst
+  rw [hrd] at hdd
+  rw [hr64] at hd64
+  split at h
+  · simp only [hdd, hd64, pure_bind] at h
+    simp [bind, Except.bind] at h
+  · simp [bind, Except.bind] at h
+
+theorem topkLoop_form : (Statement.loop [`j] `T.serial [.pos (.ident `num_topk)] topkBody).loopForm =
+    .ok ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], topkBody⟩ := rfl
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **`DL:128–138` refuses at `DL:133` under an int64 `topk_idx` view.** If `topk_idx` is bound to
+an int64 integer view and `num_topk` is positive, no run of `tokA` succeeds: the first `DL:130`
+iteration stores the int64 read `topk_idx[i, j]` into the `int32` scalar `expert_idx[0]`, which the
+expression layer refuses (`"buffer store dtype mismatch"`), unless an earlier statement fails. -/
+theorem genK22_tokA_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    {f g : Expr.Frame} {q : Expr.Region} {n : Nat}
+    (hq : f.names.lookup `topk_idx = some (.region q)) (hqd : q.dtype = .int)
+    (hq64 : q.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer n)) (hpos : 0 < n)
+    (hj : f.fixed.contains `j = Bool.false)
+    (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
+  rw [tokA_eq] at h
+  simp only [stmtsFx, Fx.seq] at h
+  obtain ⟨g1, h1, h⟩ := Expr.bind_ok h
+  have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
+  simp only [stmtFx, hfind] at h1
+  obtain ⟨r1, rfl, -⟩ := allocate_eq c f g1 isInRankAlloc h1
+  obtain ⟨g2, h2, h⟩ := Expr.bind_ok h
+  simp only [stmtFx] at h2
+  obtain ⟨hn2, hx2, -⟩ := invoke_fields c _ lib h2
+  obtain ⟨g3, h3, -⟩ := Expr.bind_ok h
+  rw [stmtFx] at h3
+  split at h3
+  swap
+  · rename_i e he; rw [topkLoop_form] at he; cases he
+  rename_i l hl
+  rw [topkLoop_form] at hl
+  cases hl
+  simp only [Fx.cond] at h3
+  obtain ⟨plan, hp, h3⟩ := Expr.bind_ok h3
+  have hj2 : g2.fixed.contains `j = Bool.false := by
+    rw [hx2]; simpa [isInRankAlloc, List.contains_cons] using hj
+  have hN : g2.names.lookup `num_topk = some (.integer n) := by
+    rw [hn2, lookup_cons_ne (by decide)]; exact hn
+  have h0 : intBound g2 (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hNv : intBound g2 (.ident `num_topk) = .ok (n : Int) := by
+    simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
+  have h1' : intBound g2 (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  unfold loopPlan at hp
+  rw [serialPlan_unit _ _ _ _ _ _ _ hj2 h0 hNv h1' topkBody] at hp
+  cases hp
+  obtain ⟨k, hk⟩ : ∃ k, ((n : Int) - 0).toNat = k + 1 := ⟨n - 1, by omega⟩
+  rw [hk, List.range_succ_eq_map] at h3
+  simp only [bind, pure, List.flatMap_cons, List.map_cons, List.cons_append, List.nil_append,
+    Fx.iter, Fx.seq] at h3
+  cases h4 : (Fx.scope [(`j, Expr.Scalar.integer (0 + ((0 : Nat) : Int)))]
+      (stmtsFx c topkBody lib)).run g2 with
+  | error e => rw [h4] at h3; cases h3
+  | ok g4 => ?_
+  simp only [Fx.scope, iteration] at h4
+  obtain ⟨after, ha, -⟩ := Expr.bind_ok h4
+  rw [topkBody_eq] at ha
+  simp only [List.cons_append, stmtsFx, Fx.seq] at ha
+  obtain ⟨e1, he1, ha⟩ := Expr.bind_ok ha
+  have hfE : c.allocs.find? (·.name == `expert_idx) =
+      some ⟨`expert_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+  simp only [stmtFx, hfE, allocFx] at he1
+  obtain ⟨rE, rfl, hEd, hE64⟩ := allocate_int32 c _ _ _ he1
+  obtain ⟨e2, he2, ha⟩ := Expr.bind_ok ha
+  have hfR : c.allocs.find? (·.name == `rank_idx) =
+      some ⟨`rank_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+  simp only [stmtFx, hfR, allocFx] at he2
+  obtain ⟨rR, rfl, -, -⟩ := allocate_int32 c _ _ _ he2
+  obtain ⟨e3, he3, -⟩ := Expr.bind_ok ha
+  simp only [stmtFx, stepFx] at he3
+  refine step_store_int64_refused (q := q) (r := rE) ?_ hqd hq64 ?_ hEd hE64 he3
+  · simp only [List.nil_append, hn2]
+    rw [lookup_cons_ne (by decide), lookup_cons_ne (by decide), lookup_cons_ne (by decide),
+      lookup_cons_ne (by decide)]
+    exact hq
+  · simp only [List.nil_append]
+    rw [lookup_cons_ne (by decide)]
+    simp [List.lookup]
+
+theorem stmtsFx_append_ok (c : Worker) (lib : Ops.Library) :
+    ∀ (A B : List Statement) (f g : Expr.Frame), (stmtsFx c (A ++ B) lib).run f = .ok g →
+      ∃ g', (stmtsFx c A lib).run f = .ok g'
+  | [], _, f, _, _ => ⟨f, rfl⟩
+  | s :: A, B, f, g, h => by
+    simp only [List.cons_append, stmtsFx, Fx.seq] at h ⊢
+    obtain ⟨g1, h1, h⟩ := Expr.bind_ok h
+    obtain ⟨g', hg'⟩ := stmtsFx_append_ok c lib A B g1 g h
+    exact ⟨g', by rw [h1]; exact hg'⟩
+
+/-- UNSIGNED. **The named input premise on `topk_idx`** (plan §4 row 5, the D4
+`CompiledGemmValidInit` pattern): the name is bound to the rank's offset-0 dense
+`[numTokens, topK]` view of the `int64` tensor `topk_idx` (the reference's parameter dtype), whose
+cell `[t, j]` holds `L.topkIdx t j`, and `num_topk` is `L.topK`. -/
+def K22TopkInput (L : LayoutParams) (rank : Rank) (f : Expr.Frame) : Prop :=
+  (∃ r : Expr.Region, f.names.lookup `topk_idx = some (.region r) ∧
+    r.base = ⟨.global rank, "topk_idx", 0⟩ ∧ r.axes = Expr.denseAxes [L.numTokens, L.topK] ∧
+    r.dtype = .int ∧ r.int64 = Bool.true ∧
+    ∀ (t : Fin L.numTokens) (j : Fin L.topK),
+      f.memory.cell ⟨.global rank, "topk_idx", t.val * L.topK + j.val⟩ = .of .int (L.topkIdx t j)) ∧
+  f.names.lookup `num_topk = some (.integer L.topK)
+
+/-- **Under the input premise, `DL:128–138` has no successful run when `topK > 0`** (the
+refusal at `DL:133`, `genK22_tokA_refused`). -/
+theorem genK22_tokA_refusedInput (L : LayoutParams) (rank : Rank) (c : Worker) (lib : Ops.Library)
+    (hctx : c.allocs = k22Allocs) (hK : 0 < L.topK) {f g : Expr.Frame}
+    (hin : K22TopkInput L rank f) (hj : f.fixed.contains `j = Bool.false)
+    (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
+  obtain ⟨⟨r, hl, -, -, hd, h64, -⟩, hn⟩ := hin
+  exact genK22_tokA_refused c lib hctx hl hd h64 hn hK hj h
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The token loop `DL:127` has no successful run** for a thread with a token (`tx <
+numTokens`), from a frame with the token loop's invariant where `topk_idx` is bound to an int64
+integer view and `num_topk = topK > 0`: its first iteration runs `tokA`, which refuses at `DL:133`. -/
+theorem genK22_tokLoop_refused (L : LayoutParams) (rank : Rank) (bx tx : Nat) (W : Set Addr)
+    (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs) (h256 : L.threads = 256)
+    (htx : tx < 256) (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame}
+    (hf : K22LoopInv L rank bx tx W f) {r : Expr.Region}
+    (hl : f.names.lookup `topk_idx = some (.region r)) (hd : r.dtype = .int)
+    (h64 : r.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer L.topK))
+    (h : (stmtFx c tokLoop lib).run f = .ok g) : False := by
+  obtain ⟨h0, hj, hi, -, hN, hTh⟩ := hf
+  rw [tokLoop_eq, stmtFx] at h
+  split at h
+  swap
+  · rename_i e he; cases he
+  rename_i l hl'
+  cases hl'
+  simp only [Fx.cond] at h
+  obtain ⟨plan, hp, h⟩ := Expr.bind_ok h
+  have htxv : intBound f (.ident `tx) = .ok (tx : Int) := by
+    simp [intBound, Expr.eval, h0.tx, bind, Except.bind, pure, Except.pure]
+  have hNv : intBound f (.ident `num_tokens) = .ok (L.numTokens : Int) := by
+    simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
+  have hTv : intBound f (.ident `threads) = .ok 256 := by
+    simp [intBound, Expr.eval, hTh, bind, Except.bind, pure, Except.pure]
+  have hpl := genK22_tokenLoop_plan L h256 htx (intBound f) f.fixed hi htxv hNv hTv
+    (tokA ++ [dl140Stmt])
+  unfold tokenRange at hpl
+  unfold loopPlan at hp
+  rw [hpl] at hp
+  cases hp
+  have hmem : (⟨tx, hT⟩ : Fin L.numTokens) ∈ L.stridedTokens tx :=
+    (L.mem_stridedTokens tx _).2 (by simp only [h256]; exact Nat.mod_eq_of_lt htx)
+  obtain ⟨t, rest, hrest⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem hmem)
+  rw [hrest] at h
+  simp only [List.map_cons, Fx.iter, Fx.seq] at h
+  obtain ⟨g1, h1, -⟩ := Expr.bind_ok h
+  simp only [Fx.scope, iteration] at h1
+  obtain ⟨after, ha, -⟩ := Expr.bind_ok h1
+  obtain ⟨g', hg'⟩ := stmtsFx_append_ok c lib tokA [dl140Stmt] _ _ ha
+  refine genK22_tokA_refused c lib hctx (q := r) (n := L.topK) ?_ hd h64 ?_ hK ?_ hg'
+  · simp only [List.cons_append, List.nil_append]
+    rw [lookup_cons_ne (by decide)]; exact hl
+  · simp only [List.cons_append, List.nil_append]
+    rw [lookup_cons_ne (by decide)]; exact hn
+  · simpa [List.contains_cons] using hj
+
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- An indexed store keeps the names. -/
+theorem step_assign_index_names {f g : Expr.Frame} {n : Name} {cs : List Index} {x : Value}
+    (h : Expr.step f (.assign (.index n cs) x) = .ok g) : g.names = f.names := by
+  simp only [Expr.step] at h
+  repeat' (first | (obtain ⟨_, -, h⟩ := Expr.bind_ok h) | split at h)
+  all_goals (try simp only at h)
+  all_goals (try cases h)
+  all_goals rfl
+
+/-- **The rank segment `DL:122–145` has no successful run** for a rank-CTA thread with a token,
+from a `K22SegInv` frame where `topk_idx` is bound to an int64 integer view and
+`num_topk = topK > 0`, under `RankClearBarrier` (the barrier-inserted version): the head keeps
+those bindings and the token loop refuses (`genK22_tokLoop_refused`). -/
+theorem genK22C_rankSeg_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame} {q : Expr.Region}
+    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hq : f.names.lookup `topk_idx = some (.region q)) (hqd : q.dtype = .int)
+    (hq64 : q.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer L.topK))
+    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g) : False := by
+  rw [genK22C_rankSeg_eq cfg clearCfg h hr] at hrun
+  simp only [rankHead, List.cons_append, List.nil_append, stmtsFx, Fx.seq] at hrun
+  have hE := genK22C_rankSeg_framedEach L rank bx tx c hctx ha h256 htx h8
+  have hP : ∀ (s : Statement) (f₁ g₁ : Expr.Frame), s ∈ rankHead ++ [tokLoop] →
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f₁ →
+      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f₁ = .ok g₁ →
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) g₁ :=
+    fun s f₁ g₁ hs hf₁ hg₁ => ((hE s hs f₁ hf₁).2.2 g₁ hg₁).1
+  have hfE : c.allocs.find? (·.name == `expert_begin) =
+      some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+  have hfF : c.allocs.find? (·.name == `expert_end) =
+      some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
+  obtain ⟨g1, h1, hrun⟩ := Expr.bind_ok hrun
+  have hs1 := hP _ _ _ (by simp [rankHead]) hf h1
+  simp only [stmtFx, hfE, allocFx] at h1
+  obtain ⟨r1, rfl, -, -⟩ := allocate_int32 c _ _ _ h1
+  obtain ⟨g2, h2, hrun⟩ := Expr.bind_ok hrun
+  have hs2 := hP _ _ _ (by simp [rankHead]) hs1 h2
+  simp only [stmtFx, stepFx] at h2
+  have hn2 := step_assign_index_names h2
+  obtain ⟨g3, h3, hrun⟩ := Expr.bind_ok hrun
+  have hs3 := hP _ _ _ (by simp [rankHead]) hs2 h3
+  simp only [stmtFx, hfF, allocFx] at h3
+  obtain ⟨r3, rfl, -, -⟩ := allocate_int32 c _ _ _ h3
+  obtain ⟨g4, h4, hrun⟩ := Expr.bind_ok hrun
+  have hs4 := hP _ _ _ (by simp [rankHead]) hs3 h4
+  simp only [stmtFx, stepFx] at h4
+  have hn4 := step_assign_index_names h4
+  obtain ⟨g5, h5, -⟩ := Expr.bind_ok hrun
+  refine genK22_tokLoop_refused L rank bx tx _ c _ hctx h256 htx hT hK hs4.1 (r := q) ?_ hqd hq64
+    ?_ h5
+  · rw [hn4]; simp only
+    rw [lookup_cons_ne (by decide), hn2]; simp only
+    rw [lookup_cons_ne (by decide)]; exact hq
+  · rw [hn4]; simp only
+    rw [lookup_cons_ne (by decide), hn2]; simp only
+    rw [lookup_cons_ne (by decide)]; exact hn
+
+/-- **The rank segment refuses under the input premise** (`genK22C_rankSeg_refused` with
+`K22TopkInput`): for a rank-CTA thread with a token and `topK > 0`, no run of `DL:122–145` from a
+`K22SegInv` frame succeeds. -/
+theorem genK22C_rankSeg_refusedInput (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
+    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame}
+    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hin : K22TopkInput L rank f)
+    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g) : False := by
+  obtain ⟨⟨q, hq, -, -, hd, h64, -⟩, hn⟩ := hin
+  exact genK22C_rankSeg_refused cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 hT hK hf hq hd h64
+    hn hrun
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
