@@ -5821,4 +5821,107 @@ theorem genK22_scalarInit (c : Worker) {f g₁ g : Expr.Frame} {n : Name} {x : V
   obtain ⟨hn, he⟩ := eval_sc_store (by simp [List.lookup]) hd h64 hax hx hv h
   exact ⟨r, hn, (step_fields h).1, he⟩
 
+/-! ## 25. Round 13: the shaped allocation records refuse (`DL:88`, `DL:119`, `DL:128`)
+
+Under `LoweredAllocs` the per-thread run of a statement `n = T.alloc_shared(...)` or
+`n = T.alloc_local(...)` runs `allocate` on the lowering's record (`allocFx`). The records of the
+three shaped buffers keep the reference's closure-constant extents (`threads`, `experts_per_sm`,
+`ranks_per_sm`) and the dtype string `"int32"`. `Exec.region` admits only literal extents (or a sum
+of two literals) and the dtypes `T.int32`, `T.int64`, ..., `"uint32"`, so all three refuse with
+`"shape needs specialization"` (`allocate_expSh_refused`, `allocate_rankSh_refused`,
+`allocate_isInRank_refused`), and with literal extents still with `"unsupported tensor dtype"`
+(`allocate_int32String_refused`). The pin specializes both (the shapes are Python integers; TVM's
+`T.alloc_shared`/`T.alloc_local` take the dtype string). Hence `genK22_dl88_refused`: `DL:88`, the
+third statement of every thread's body, has no successful run, and `genK22C_head_refused`: the
+head run hypothesis `h1` of `genK22C_clearBarrier_curSim` and `genK22C_expertBarrier_curSim` is
+unsatisfiable, and `genK22_tokA_allocRefused`: `DL:128` refuses, so round 11's `hval` holds only
+vacuously (now at the allocation, not at the `DL:133` store, which #2910 cleared). -/
+
+/-- The allocation record of `tokens_per_expert_per_thread` (`DL:88`). -/
+def expShAlloc : Allocation :=
+  ⟨`tokens_per_expert_per_thread,
+    .shared (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32")⟩
+
+/-- The allocation record of `tokens_per_rank_per_thread` (`DL:119`). -/
+def rankShAlloc : Allocation :=
+  ⟨`tokens_per_rank_per_thread,
+    .shared (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32")⟩
+
+theorem k22Allocs_shaped : k22Allocs[0]? = some expShAlloc ∧ k22Allocs[8]? = some rankShAlloc ∧
+    k22Allocs[11]? = some isInRankAlloc := ⟨rfl, rfl, rfl⟩
+
+theorem allocate_expSh_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) :
+    allocate storage cta f expShAlloc tid = .error "shape needs specialization" := rfl
+
+theorem allocate_rankSh_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) :
+    allocate storage cta f rankShAlloc tid = .error "shape needs specialization" := rfl
+
+theorem allocate_isInRank_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) :
+    allocate storage cta f isInRankAlloc tid = .error "shape needs specialization" := rfl
+
+/-- With the extents specialized to literals, the dtype string `"int32"` still refuses. -/
+theorem allocate_int32String_refused (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (tid : Option Nat) (n : Name) :
+    allocate storage cta f ⟨n, .shared (.list [.integer 256, .integer 4]) (.string "int32")⟩ tid =
+        .error "unsupported tensor dtype" ∧
+      allocate storage cta f ⟨n, .local (.list [.integer 8]) (.string "int32")⟩ tid =
+        .error "unsupported tensor dtype" := ⟨rfl, rfl⟩
+
+/-- `DL:88`, `tokens_per_expert_per_thread = T.alloc_shared([threads, experts_per_sm], "int32")`. -/
+def dl88 : Statement := (genBody {})[2]?.getD .breakLoop
+
+theorem dl88_eq : dl88 = .assign (.variable `tokens_per_expert_per_thread)
+    (.call `T.alloc_shared [.pos (.list [.ident `threads, .ident `experts_per_sm]),
+      .pos (.string "int32")]) := rfl
+
+/-- **`DL:88` refuses** for every worker with the lowering's records. -/
+theorem genK22_dl88_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (f : Expr.Frame) : (stmtFx c dl88 lib).run f = .error "shape needs specialization" := by
+  have hfind : c.allocs.find? (·.name == `tokens_per_expert_per_thread) = some expShAlloc := by
+    rw [hctx]; rfl
+  rw [dl88_eq]
+  simp only [stmtFx, hfind, allocFx]
+  exact allocate_expSh_refused _ _ _ _
+
+theorem genBodyC_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    (genBodyC cfg clearCfg).take 3 = [SyncCut.declareThreads 256,
+      .assign (.variable `tx) (.call `T.get_thread_binding []), dl88] := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> rfl
+
+/-- **The head has no successful run** (with the lowering's records): the head run hypothesis
+`h1` of `genK22C_clearBarrier_curSim` and of `genK22C_expertBarrier_curSim` is unsatisfiable,
+because `DL:88` refuses (`genK22_dl88_refused`). -/
+theorem genK22C_head_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (c : Worker)
+    (lib : Ops.Library) (hctx : c.allocs = k22Allocs) {f g : Expr.Frame}
+    (h : (stmtsFx c ((genBodyC cfg clearCfg).take 8) lib).run f = .ok g) : False := by
+  have hs : (genBodyC cfg clearCfg).take 8 =
+      (genBodyC cfg clearCfg).take 3 ++ ((genBodyC cfg clearCfg).take 8).drop 3 := by
+    have h3 := (List.take_append_drop 3 ((genBodyC cfg clearCfg).take 8)).symm
+    rwa [List.take_take, show min 3 8 = 3 from rfl] at h3
+  rw [hs] at h
+  obtain ⟨g', h'⟩ := stmtsFx_append_ok c lib _ _ f g h
+  rw [genBodyC_take3] at h'
+  simp only [stmtsFx, Fx.seq] at h'
+  obtain ⟨g1, -, h'⟩ := Expr.bind_ok h'
+  obtain ⟨g2, -, h'⟩ := Expr.bind_ok h'
+  obtain ⟨g3, h3, -⟩ := Expr.bind_ok h'
+  rw [genK22_dl88_refused c lib hctx] at h3
+  cases h3
+
+/-- **`DL:128` refuses**: no run of `tokA` succeeds with the lowering's records, so round 11's
+`hval` holds only vacuously. -/
+theorem genK22_tokA_allocRefused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    {f g : Expr.Frame} (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
+  rw [tokA_eq] at h
+  simp only [stmtsFx, Fx.seq] at h
+  obtain ⟨g1, h1, -⟩ := Expr.bind_ok h
+  have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
+  simp only [stmtFx, hfind, allocFx, allocate_isInRank_refused] at h1
+  cases h1
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
