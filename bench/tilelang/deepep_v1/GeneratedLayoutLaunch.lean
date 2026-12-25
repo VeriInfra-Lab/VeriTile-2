@@ -307,14 +307,36 @@ the two initial configurations, and `genK22C_clearHalf_localStep` discharges `Lo
 half of the clear barrier, where the hand thread stutters, as does `genK22C_emptySeg_localStep` at
 the empty segment between the two halves (`Nested.program_segment_nil`, `Nested.program_next_nil`).
 
+**Round 26 (§37, §38): the relation pins `seen`, the head `LocalStep`, the rank occurrence.** The
+relation is history-aware: `Occ` judges each occurrence with the history before it (`HistRel`)
+and `TR` sees the whole generated history (`TRFrame`: other threads' occurrences do not change it).
+`K22Occ` pins `seen` to the number of events the thread issued before the occurrence (`seenOf`),
+so a segment with no hand counterpart writes the clear class only before the clear barrier's
+second half, and `K22ThreadSim` adds the count pin `K22Seen`: with the hand thread at its start
+PC, a ready generated cursor holds `k22LowBody` at count 0 and, on a rank CTA, `k22RankRest` at
+count 2, and a waiting one waits at clear-barrier half `n` at count `n < 2 · k22J`. The clear-half,
+empty-segment and start lemmas are restated on it. §38: `genK22C_head_localStep` discharges
+`LocalStep` at the head segment `DL:78–120` of a rank-CTA thread (the hand thread stutters, the
+head is an `OccSim` of the empty block at `seen = 0`, the thread goes to `atClearBarrier` at half
+0), under the head's footprint bound `hfp` (writes in `k22Extra ∪ k22Cleared`, reads in
+`k22Extra`) and its cut `hnext` (`genK22C_clearBarrier_curSim_frame`). `Nested.program_segment_flat`
+gives a segment without a nested site the footprint of its prefix's `stmtsFx`; on a `k22RankRest`
+cursor that prefix is `rankSeg` (`genK22C_rankRest_code`, `genK22C_rankSeg_segFp`), so
+`genK22C_rankSeg_k22Occ` makes the generated rank-segment occurrence a `K22Occ` of the hand rank
+block `k22HandBlock` from `genK22C_rankSeg_occSimT`, after any history.
+
 **Not covered:** the `topk_idx` cells kept along the run from the start configuration to the rank
 segment start (the premise `hcells` of `genK22C_segExtra_start`); the
 frame's binding of the factory constants other than through the candidate premise
 `K22FrameCaptures` (until P9); and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
 `k22RankSegFrame`, the offset-0 bases and dense axes of `genK22_dl142_k22φ`/`genK22_dl143_k22φ`);
-the reductions after the DL-85 barriers; `LocalStep` at the segments and at the DL-85
-barriers (so `sim_run_fwd` holds only under that premise); the DRF
+the reductions after the DL-85 barriers; `LocalStep` at the segments beyond round 26 (the head's
+footprint bound `hfp`; the hand run of `k22HandBlock` as a `Run` of `k22Launch` for the rank
+segment; the expert segment's occurrence, whose `DL:89` writes are part of the generated segment
+but not of `genK22_expertSeg_occSim`'s footprint) and at the DL-85 barriers (so `sim_run_fwd`
+holds only under that premise); the counts at a start state other than 0 and 2 (the
+empty-segment and clear-half lemmas take the count as `hseen`); the DRF
 transfer; the proofs of `GenK22Correct` and of the candidate; `SoundLaunch`, of which
 `Nested.threadLaunchAt_footprints` gives only the `footprints` field, at thread-scoped cursors
 (DL-135 (1)). -/
@@ -11542,5 +11564,183 @@ theorem genK22C_emptySeg_localStep (env : Dist.Launch Unit) (σ : DistState)
           Nat.add_zero]
         exact hS
 
+
+/-! ### Round 26 (§38): `LocalStep` at the head segment, and the flat segment's footprint
+
+`genK22C_head_localStep` discharges `LocalStep` at the head segment `DL:78–120` of a rank-CTA
+thread, where the hand thread stutters: the head is a segment with no hand counterpart before the
+clear barrier (`seen = 0`), so relaxation 2 lets it write the clear class, and its `OccSim`
+against the empty block is the footprint bound `hfp` (writes in `k22Extra` or `k22Cleared`, reads
+in `k22Extra`), a named premise. `Nested.program_segment_flat` gives the footprint of a segment
+whose local prefix holds no nested site as its prefix's `stmtsFx` footprint; on the cursor where
+the clear barrier's round resumes the prefix is `rankSeg` (`genK22C_rankRest_code`), so the
+generated rank-segment occurrence is the one `genK22C_rankSeg_occSimT` judges
+(`genK22C_rankSeg_segFp`, `genK22C_rankSeg_k22Occ`). -/
+
+theorem seenOf_single_segment (b a : Agent) (R W : Set Addr) :
+    seenOf [.segment b R W] a = 0 := by simp [seenOf, issuedBy]
+
+/-- UNSIGNED helper (round 26). **The head segment stutters** (discharges `LocalStep` there). A
+launch thread of rank CTA `bx` (`k22J L bx = 1`) at a ready cursor `p` that has issued no event,
+whose hand thread is still at its start PC, whose next cut is the clear-barrier half `0`
+(`genK22C_clearBarrier_curSim_frame` gives `hnext` at the start cursor) and whose segment writes
+only inside `k22Extra L rank ∪ k22Cleared L rank` and reads only inside `k22Extra L rank` (`hfp`),
+runs that segment: the hand launch does not move, the head occurrence is an `OccSim` of the empty
+block with `seen = 0`, and the thread's `CurSim` becomes `atClearBarrier` at half `0`. -/
+theorem genK22C_head_localStep (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs} {p : Cursor}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)))
+    (hrk : k22J L bx = 1)
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
+    (hnext : ∃ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok p) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1)
+    (hfp : ((Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).segment
+          (.ok p)).writes s.mem ⊆ k22Extra L rank ∪ k22Cleared L rank ∧
+      ((Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).segment
+          (.ok p)).reads s.mem ⊆ k22Extra L rank)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hprog := genLaunchC_program (env := env) (σ := σ) (cfg := cfg) (clearCfg := clearCfg) hth
+  rw [hagt] at hprog
+  cases hst with
+  | fire atPC => rw [hpc] at atPC; cases atPC
+  | segment atPC code _ _ _ =>
+    rw [hpc] at atPC
+    cases atPC
+    subst code
+    obtain ⟨k1, hk1⟩ := hnext
+    obtain ⟨hw, hr'⟩ := hfp
+    have hS : K22Seen cfg clearCfg L (Layout.layoutCta rank bx) bx tx 0
+        (some (.waiting ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩
+          [] k1)) (some (.ready (k22StartPC L bx tx))) := by
+      refine ⟨fun _ hq _ => (by cases hq), fun _ _ hq _ => ?_⟩
+      cases hq
+      exact ⟨by rw [hrk]; omega, rfl⟩
+    refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl,
+      by simp [Occurrence.program?], by simp, ?_, ?_, hR.pendG, hR.pendU⟩
+    · refine ⟨⟨bx, tx / 32, tx, rfl, ?_⟩, trivial⟩
+      rw [hprog, hseen, hrk]
+      refine ⟨(fun _ h => by cases h), (fun _ ⟨_, h, _⟩ => by cases h),
+        (fun _ ⟨_, h, _⟩ => by cases h), fun q hq => ?_, fun q hq => .inl (hr' hq)⟩
+      rcases hw hq with h1 | h1
+      · exact .inl h1
+      · exact .inr (.inl ⟨rfl, by omega, h1⟩)
+    · refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
+      · simp only [Function.update_self, hhand, hprog, hk1, Next.cursor]
+        exact .atClearBarrier _ k1 0 (by rw [hrk]; omega) rfl
+      · simp only [Function.update_self, hhand, hprog, hk1, Next.cursor, seenOf_append, hseen,
+          seenOf_single_segment, Nat.add_zero]
+        exact hS
+
+/-- The segment of a cursor whose local prefix holds no nested site and that has no pending
+result has its prefix's `stmtsFx` footprint from the cursor's frame. -/
+theorem Nested.program_segment_flat (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) {p : Cursor}
+    (hc : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) (hp : p.pending = none)
+    (σ : DistState) :
+    ((Nested.program ctx layout lib).segment (.ok p)).reads σ =
+        (stmtsFx ctx p.code lib).reads (p.frame σ) ∧
+      ((Nested.program ctx layout lib).segment (.ok p)).writes σ =
+        (stmtsFx ctx p.code lib).writes (p.frame σ) := by
+  have hl : p.localPrefix = .ok p.code := by simp [Cursor.localPrefix, hc]
+  have hw : Nested.walk ctx layout p lib = Nested.flat ctx layout p lib := by
+    simp only [Nested.walk, hc, Bool.false_eq_true, if_false]
+  have key : ∀ f, (Nested.flat ctx layout p lib).reads f = (stmtsFx ctx p.code lib).reads f ∧
+      (Nested.flat ctx layout p lib).writes f = (stmtsFx ctx p.code lib).writes f := by
+    intro f
+    simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, hl, hp, LocalWord.writeback,
+      Fx.seq, Fx.ok, Fx.cond]
+    constructor
+    all_goals
+      simp only [Set.empty_union, Set.union_eq_left]
+      intro x hx
+      repeat' split at hx
+      all_goals simp at hx
+  show (Nested.walk ctx layout p lib).reads (p.frame σ) = _ ∧
+    (Nested.walk ctx layout p lib).writes (p.frame σ) = _
+  rw [hw]
+  exact key _
+
+/-- On a cursor holding `k22RankRest`, the local prefix is `rankSeg`, which holds no site. -/
+theorem genK22C_rankRest_code (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) {p : Cursor}
+    (htodo : p.todo = k22RankRest cfg clearCfg) (hsig : p.signals = []) :
+    p.code = rankSeg cfg clearCfg ∧
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false := by
+  obtain ⟨hsplit, hfree, hsite, -⟩ := genK22C_rankSeg cfg clearCfg h hr
+  obtain ⟨hcode, -⟩ := takeWhile_site (sig := []) (rankSeg cfg clearCfg) barrier
+    ((armOf (dl118C cfg clearCfg)).drop 9 ++ (genBodyC cfg clearCfg).drop 16) hfree hsite
+  have hcode' : p.code = rankSeg cfg clearCfg := by
+    simp only [Cursor.code, htodo, k22RankRest, hsplit, hsig, List.append_assoc, List.cons_append]
+    exact hcode
+  exact ⟨hcode', by rw [hcode', hsig]; exact hfree⟩
+
+/-- UNSIGNED helper (round 26). **The generated rank-segment occurrence's footprint**: from a
+cursor holding `k22RankRest` (where the clear barrier's round resumes), with no signal and no
+pending result, the segment reads and writes what `rankSeg`'s `stmtsFx` reads and writes from the
+cursor's frame. -/
+theorem genK22C_rankSeg_segFp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) {p : Cursor}
+    (htodo : p.todo = k22RankRest cfg clearCfg) (hsig : p.signals = []) (hp : p.pending = none)
+    (σ : DistState) :
+    ((Nested.program ctx layout lib).segment (.ok p)).reads σ =
+        (stmtsFx ctx (rankSeg cfg clearCfg) lib).reads (p.frame σ) ∧
+      ((Nested.program ctx layout lib).segment (.ok p)).writes σ =
+        (stmtsFx ctx (rankSeg cfg clearCfg) lib).writes (p.frame σ) := by
+  obtain ⟨hcode, hfree⟩ := genK22C_rankRest_code cfg clearCfg h hr htodo hsig
+  rw [← hcode]
+  exact Nested.program_segment_flat ctx layout lib hfree hp σ
+
+/-- UNSIGNED helper (round 26). **The rank-segment occurrence is a `K22Occ` of the hand rank
+block**, after any history: for a thread `(layoutCta rank bx, w, tx)` of a rank CTA at a cursor
+holding `k22RankRest`, under the premises of `genK22C_rankSeg_occSimT` on the cursor's frame at
+memory `σ`, the occurrence the segment step appends is related by `K22Occ` to
+`k22HandBlock` of the thread, with `seen` the thread's count in `pre`. -/
+theorem genK22C_rankSeg_k22Occ (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (bx tx w : Nat) (c : Worker) {g0 t0 : Nat}
+    (hag : c.agent = .thread c.cta g0 t0) (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
+    (hk8 : c.consts.lookup `ranks_per_sm = some (.integer 8))
+    (hst : c.storage `is_in_rank ≠ c.storage `expert_idx ∧ c.storage `is_in_rank ≠ c.storage `rank_idx)
+    (hsb : ∀ n ∈ k22TokNames, c.storage `expert_begin ≠ c.storage n)
+    (hse : ∀ n ∈ k22TokNames, c.storage `expert_end ≠ c.storage n)
+    (hbe : c.storage `expert_begin ≠ c.storage `expert_end)
+    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
+    (hbx : L.smBegin ≤ bx) (hb : bx < L.numSMs)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (htodo : p.todo = k22RankRest cfg clearCfg) (hsig : p.signals = []) (hp : p.pending = none)
+    (σ : DistState) {g : Expr.Frame}
+    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) (p.frame σ))
+    (hX : K22SegExtra L rank bx tx c.storage (p.frame σ))
+    (hs : RegionsIn k22SegReadNames (k22Extra L rank) (p.frame σ))
+    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run (p.frame σ) = .ok g)
+    (pre : List Occurrence) :
+    K22Occ L rank pre
+      (.segment (.thread (Layout.layoutCta rank bx) w tx)
+        (((Nested.program c layout (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).segment
+          (.ok p)).reads σ)
+        (((Nested.program c layout (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).segment
+          (.ok p)).writes σ))
+      (k22HandBlock L rank cfg bx tx (simAgent (.thread (Layout.layoutCta rank bx) w tx))) := by
+  obtain ⟨hrd, hwr⟩ := genK22C_rankSeg_segFp cfg clearCfg h hr c layout
+    (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan) htodo hsig hp σ
+  refine ⟨bx, w, tx, rfl, ?_⟩
+  rw [hrd, hwr]
+  exact OccSim.mono_cleared Set.subset_union_left
+    (genK22C_rankSeg_occSimT cfg clearCfg h hr L rank bx tx w c hag hctx ha hk8 hst hsb hse hbe h256
+      htx h8 hbx hb (p.frame σ) g hf hX hs hrun _ _ _)
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
