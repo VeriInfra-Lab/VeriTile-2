@@ -7066,20 +7066,26 @@ theorem genProgram_factory (cfg : K22BarrierCfg) : ∃ f m prim ret,
 
 /-- **`K22Consts` from the captures** (round 17, step 3). For every factory argument list `args`,
 successful captures of `genProgram cfg` bind `threads = 256`, `experts_per_sm = 4` and
-`ranks_per_sm = 8`: `DL:69–71` bind the literals, and `DL:72–74` assign other names. -/
+`ranks_per_sm = 8`: `DL:69–71` bind the literals, and `DL:72–74` assign other names. Since the
+#2922 re-review `captures` runs `Program.bind` first; a successful run passes it. -/
 theorem k22Consts_of_captures (cfg : K22BarrierCfg) (args : Bindings)
     {cs : List (Name × Expr.Scalar)} (h : Exec.captures (genProgram cfg) args = .ok cs) :
     K22Consts cs := by
   obtain ⟨f, m, prim, ret, hdef, hbody, hrest⟩ := genProgram_factory cfg
-  simp only [Exec.captures, hdef] at h
+  unfold Exec.captures at h
+  -- #2922 re-review: `captures` runs `Program.bind` first; its result is discarded.
+  cases hbind : (genProgram cfg).bind args with
+  | error e => simp [hbind, bind, Except.bind] at h
+  | ok _ =>
+  simp only [hbind, hdef, bind, Except.bind] at h
   cases ho : Params.outer args f.params with
-  | error e => simp [ho, bind, Except.bind] at h
+  | error e => simp [ho] at h
   | ok σ₀ =>
     cases hp : Params.prelude σ₀ f.body with
-    | error e => simp [ho, hp, bind, Except.bind] at h
+    | error e => simp [ho, hp] at h
     | ok y =>
       obtain ⟨σ, kept⟩ := y
-      simp [ho, hp, bind, Except.bind, pure, Except.pure] at h
+      simp [ho, hp, pure, Except.pure] at h
       subst h
       rw [hbody] at hp
       obtain ⟨σ₁, k₁, k₁', e1, hp⟩ := prelude_cons_ok hp
