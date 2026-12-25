@@ -86,7 +86,7 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   `genK24P_step_image` (every step moves each thread's hand image along `k24Next` edges of the
   hand rank program), `genK24P_run_image`.
 
-- Round 11. The fold onto the signed hand model. Hand side: `posPC`, `posPC_chain`,
+- Round 11. The fold onto the hand model (unsigned). Hand side: `posPC`, `posPC_chain`,
   `chainPos_posPC`, `chainPos_le`, `edge_mono`, `path_mono`, `hand_initial_pc`, `hand_arrived`,
   `hand_edge_run` (one hand edge is a two-step hand run), `hand_path_run`, `hand_move` and
   `hand_targets` (every chain assignment of the rank agents in which a rank at `.done` has every
@@ -98,7 +98,7 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   to a state of a `repairedK24Launch` run with each rank agent ready at its folded image) and
   `genK24P_rank_step_image` (each step moves each folded image along hand edges).
   **`genK24P_completes_fold`**: the completing race-free generated run folds to a hand run with
-  every rank at `.done`, which completes race-free by the signed `k24_canCompleteFromEveryPrefix`
+  every rank at `.done`, which completes race-free by the hand-model `k24_canCompleteFromEveryPrefix`
   and `repairedK24_drf`. `localNext`: `sameLocal_symm'`, `nested_nextLocal` (from
   `Nested.next_determine_lib`, and a failing walk fails in every agreeing state),
   `genThreadsP_some`, **`genK24P_localNext`** (the `localNext` field, every fill plan).
@@ -157,7 +157,7 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   `fire_numRanks`, `fireGroup_numRanks`, `genK24P_step_numRanks` (a segment by its `confined`
   field at a reachable cursor) and **`genK24P_run_numRanks`**. With both:
   **`genK24P_post_mapped_c1`** (every complete generated run at `C = 1` ends in a memory that,
-  read through the map, meets the signed `AfterNotifyCachedDispatchFrame N σ`) and
+  read through the map, meets the unsigned hand-model `AfterNotifyCachedDispatchFrame N σ`) and
   **`genK24P_post_transfer_mapped_c1`** (that memory has the hand run's `numRanks` and agrees with
   the hand final memory on every cell outside `barrier_signal` and the thread-local cells).
   The clearing block of a rank: `step_pc_other`, `pastClears_step_other`,
@@ -3240,7 +3240,7 @@ theorem genK24P_pidLength (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState)
 
 
 /-- **The frame, the three kinds of written cells** (owner list 80 item 6, option (a); UNSIGNED,
-the signed hand frame is unchanged). In every run of the generated launch every write goes to
+the hand frame is unchanged). In every run of the generated launch every write goes to
 one of: (1) a `barrier_signal` word (the `DD:208` word release); (2) a cell of one of the four
 channel control tensors `channel_start_offset`, `channel_end_offset`, `channel_head_idx`,
 `channel_tail_idx` of the writer's own rank (the `DD:203`–`DD:206` clears); (3) a thread-local
@@ -4806,7 +4806,7 @@ theorem img_ge2 {N : Nat} {s : Config (Except String Cursor)} {r tx : Nat}
     (h : tokR r tx ∈ s.history) : 2 ≤ chainPos (handImg N s r tx) := by
   unfold handImg handPC; split_ifs <;> simp_all [chainPos]
 
-/-- **The step-to-run map onto the signed hand model** (under `K24CounterInit`). For every state
+/-- **The step-to-run map onto the hand model** (unsigned) (under `K24CounterInit`). For every state
 of every run of the generated launch there is a run of `repairedK24Launch` in which the agent of
 each rank `r` is ready at the folded image `posPC (rankPos N f r)` of its 128 threads. -/
 theorem genK24P_fold (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -4838,7 +4838,7 @@ theorem genK24P_rank_step_image {v C N : Nat} {env : Dist.Launch Unit} {σ₀ : 
 /-- **`Completes` across the fold** (under pieces 1 and 2, `K24SignalSymm`, `K24CounterInit` and
 `N ≤ 128`). The completing race-free run of the generated launch (`genK24P_completes`) folds to a
 run of `repairedK24Launch` with every rank agent at `.done`, and that hand run continues to a
-complete race-free hand state (the signed `k24_canCompleteFromEveryPrefix` and
+complete race-free hand state (the hand-model `k24_canCompleteFromEveryPrefix` and
 `repairedK24_drf`). -/
 theorem genK24P_completes_fold (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hN128 : N ≤ 128)
@@ -5598,7 +5598,7 @@ theorem genK24P_post_c1 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {
 
 /-- UNSIGNED (round 13). **The postcondition transfer at `C = 1`.** For every complete run `f` of
 the generated launch and every complete run `g` of `repairedK24Launch` from the same `σ`: `g`
-meets the signed hand postcondition `AfterNotifyCachedDispatchFrame` (`repairedK24_implementsAll_frame`),
+meets the unsigned hand postcondition `AfterNotifyCachedDispatchFrame` (`repairedK24_implementsAll_frame`),
 the two final memories agree on every cell outside the hand control words, `barrier_signal` and
 the thread-local cells, and on each hand control word the hand zero `.of .nat 0` is the generated
 `zeroCell`. -/
@@ -6266,7 +6266,7 @@ theorem genK24P_run_numRanks (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistSta
 
 /-- UNSIGNED (round 14). **The postcondition at `C = 1` through the value map.** Under
 `NumRanksCells env.cells` and `σ.numRanks = N`, every complete run of the generated launch from
-`σ` ends in a memory that, read through `natOfIntCell` on the hand control words, meets the signed
+`σ` ends in a memory that, read through `natOfIntCell` on the hand control words, meets the unsigned
 hand postcondition `AfterNotifyCachedDispatchFrame N σ`. -/
 theorem genK24P_post_mapped_c1 (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
@@ -7695,7 +7695,7 @@ theorem genK24P_unfold (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C
     omega
 
 /-- UNSIGNED (round 17). **The fold and its converse, for chain positions `≤ 2`.** For every
-assignment `T` of chain positions `≤ 2` to the ranks, the signed hand model `repairedK24Launch`
+assignment `T` of chain positions `≤ 2` to the ranks, the hand model `repairedK24Launch`
 reaches the state with rank agent `r` ready at `posPC (T r)` (`hand_targets`), and the generated
 launch has a run whose fold is `T` (`genK24P_unfold`); by `genK24P_fold` every generated run folds
 to such a hand state. -/
@@ -7777,7 +7777,7 @@ theorem genK24P_post (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N
 
 /-- UNSIGNED (round 17). **The postcondition transfer for every `0 < C`.** For every complete run
 `f` of the generated launch and every complete run `g` of `repairedK24Launch` from the same `σ`:
-`g` meets the signed hand postcondition `AfterNotifyCachedDispatchFrame`; the two final memories
+`g` meets the unsigned hand postcondition `AfterNotifyCachedDispatchFrame`; the two final memories
 agree on every cell `p` that is no hand control word (`¬ IsChannelCtrlAddr N p`), is in no
 thread's cleared share (`¬ ClearedBy v C N r tx p` for every `r < N`, `tx < 128`), is not in the
 region `barrier_signal` (on any rank) and is in no thread-local space `.local ⟨r, [0]⟩ tx`; on each
@@ -8438,7 +8438,7 @@ theorem genK24P_fold_converse_mid (v : Nat) (env : Dist.Launch Unit) {σ₀ : Di
 
 /-! ## Round 18: the value-map bridge for every `0 < C` (UNSIGNED)
 
-The signed `RingChannelZero` cells of `AfterNotifyCachedDispatchFrame` are exactly the hand control
+The `RingChannelZero` cells of `AfterNotifyCachedDispatchFrame` are exactly the hand control
 words, and the frame names only `rank_prefix_matrix`, `recv_topk_idx` and `recv_topk_weights`. The
 extra cleared cells of `1 < C` are none of these, so the bridge through `ctrlNat` holds for every
 `0 < C`. -/
@@ -8446,7 +8446,9 @@ extra cleared cells of `1 < C` are none of these, so the bridge through `ctrlNat
 /-- UNSIGNED (round 18). **The postcondition through the value map, for every `0 < C`** (the
 round-14 `genK24P_post_mapped_c1` at `C = 1`). Under `NumRanksCells env.cells` and
 `σ.numRanks = N`, every complete run of the generated launch from `σ` ends in a memory that, read
-through `ctrlNat` on the hand control words, meets the signed `AfterNotifyCachedDispatchFrame N σ`.
+through `ctrlNat` on the hand control words, meets the hand-model frame predicate `AfterNotifyCachedDispatchFrame N σ`
+(unsigned; signing this theorem freezes it and the other 10 `NotifyRepairContract` definitions of
+its closure for the first time).
 The predicate says nothing about the extra cleared cells of `1 < C`. -/
 theorem genK24P_post_mapped (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
@@ -8872,7 +8874,7 @@ memory holds the int32 zero. -/
 
 /-- UNSIGNED (round 19). **The postcondition without the value map, for every `0 < C`.** Every
 complete run of the generated launch from `σ` ends in a memory `f.mem` for which some memory `m`
-meets the signed `AfterNotifyCachedDispatchFrame N σ m`, agrees with `f.mem` in `numRanks`,
+meets the unsigned hand-model `AfterNotifyCachedDispatchFrame N σ m`, agrees with `f.mem` in `numRanks`,
 `context` and every cell that is no hand control word, and every hand control word of `f.mem`
 holds the int32 zero `zeroCell`. -/
 theorem genK24P_post_upToZero (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -9023,7 +9025,7 @@ launch shape), under the four named environment premises (`K24SignalSymm`, `K24G
 `K24WordInitCounting` and `K24WordInitBound` on the start state `σ` with `σ.numRanks = N`):
 - `ImplementsAll`: the wrapper launch is `Safe` (`SoundLaunch`, `DRF`, no `Fault`), and every
   complete run ends in a memory that, read through `ctrlNat` on the hand control words, meets the
-  signed `AfterNotifyCachedDispatchFrame N σ`, and whose extra cleared cells of `1 < C`
+  unsigned hand-model `AfterNotifyCachedDispatchFrame N σ`, and whose extra cleared cells of `1 < C`
   (`K24ExtraCleared`) hold the int32 zero;
 - `Completes`: some run is complete and race-free.
 Generated runs map to wrapper runs by `k24Gen_to_wrap_sim`. -/
@@ -9074,7 +9076,7 @@ theorem zeroCell_region (C N r : Nat) (a b : String) : zeroCell C N r a = zeroCe
 /-- UNSIGNED (round 20), COMPANION OF `k24_wrap_claim` (same premises, not a ledger claim).
 `ImplementsAll` for the wrapper with the up-to-zero postcondition of `k24Wrap_post_upToZero` in
 place of the reading through `ctrlNat`: the final memory agrees with some memory meeting the
-signed `AfterNotifyCachedDispatchFrame N σ` in `numRanks`, in `context` and off the hand control
+unsigned hand-model `AfterNotifyCachedDispatchFrame N σ` in `numRanks`, in `context` and off the hand control
 words, and every hand control word holds the int32 zero; plus `K24ExtraCleared` and
 `Completes`. -/
 theorem k24_wrap_claim_upToZero (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -9168,5 +9170,138 @@ end Round20Witness
 
 #print axioms k24WitnessEnv_roster
 #print axioms k24_wrap_claim_witness
+
+/-! ## Round 21: a dirty closed instance of `k24_wrap_claim` (UNSIGNED)
+
+The pre-review witness `w20`: three ranks, three channels, vector width 4, a start memory `σ`
+different from `σ₀` with dirty control words and `barrier_signal` words at the top of the allowed
+range, and an environment that is symmetric only on `barrier_signal` and has grid 1 only on the
+three ranks. The start memory fails both conjuncts of the postcondition, a complete run reaches
+it, and the final memory differs from the start memory. -/
+
+section Round21Witness
+
+/-- UNSIGNED (round 21). The dirty start cells: `barrier_signal` word `t` holds `2^32 - 2 - t`,
+`channel_tail_idx` holds int 42, `channel_head_idx` holds nat 7, `rank_prefix_matrix` holds
+`offset + 3`, `recv_topk_idx` holds int `-5`, every other cell nat 0. -/
+def k24W20Cell (p : Addr) : VeriTile.Triton.MemCell :=
+  if p.region = ⟨"barrier_signal"⟩ then .of .nat (2 ^ 32 - 2 - p.offset)
+  else if p.region = ⟨"channel_tail_idx"⟩ then .of .int ((42 : Nat) : Int)
+  else if p.region = ⟨"channel_head_idx"⟩ then .of .nat 7
+  else if p.region = ⟨"rank_prefix_matrix"⟩ then .of .nat (p.offset + 3)
+  else if p.region = ⟨"recv_topk_idx"⟩ then .of .int (-5)
+  else .of .nat 0
+
+/-- UNSIGNED (round 21). The dirty start state, three ranks. -/
+def k24W20State : DistState := mkNotifyState 3 k24W20Cell
+
+/-- UNSIGNED (round 21). The witness environment with only `barrier_signal` symmetric and grid 1
+only on ranks `< 3` (grid 7 elsewhere). -/
+def k24W20Env : Dist.Launch Unit :=
+  { k24WitnessEnv 3 with
+    symm := fun x => decide (x = ⟨"barrier_signal"⟩)
+    gridRank := fun r => if r < 3 then 1 else 7 }
+
+theorem k24W20Env_roster (v : Nat) (σ₀ : DistState) (C : Nat) :
+    K24Roster 3 (genK24PLaunch (plan128 v) k24W20Env σ₀ C 3) ∧
+    K24CounterInit (genK24PLaunch (plan128 v) k24W20Env σ₀ C 3) :=
+  k24WitnessEnv_roster v σ₀ C 3
+
+theorem k24W20State_bs (r t : Nat) :
+    k24W20State.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat (2 ^ 32 - 2 - t) := by
+  simp [k24W20State, mkNotifyState, k24W20Cell]
+
+/-- UNSIGNED (round 21). **Every premise of `k24_wrap_claim` holds at the dirty instance** `N = 3`,
+`C = 3`, `v = 4`, `σ₀ = mkNotifyState 3 ≠ σ = k24W20State`, and so the claim's conclusion holds. -/
+theorem k24_wrap_claim_witness_w20 :
+    ImplementsAll (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3) k24W20State
+      (fun f => AfterNotifyCachedDispatchFrame 3 k24W20State (ctrlNat 3 f.mem) ∧
+        K24ExtraCleared 3 3 f.mem) ∧
+    Completes (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3) k24W20State :=
+  k24_wrap_claim 4 k24W20Env (by decide) rfl (by decide) (by decide) (by decide)
+    (by simp [K24SignalSymm, k24W20Env])
+    (fun r hr => by simp [k24W20Env, show r < 3 from hr]) (k24W20Env_roster 4 (mkNotifyState 3) 3).1
+    numRanksCells_notify (k24W20Env_roster 4 (mkNotifyState 3) 3).2 rfl
+    (fun r t _ _ => ⟨2 ^ 32 - 2 - t, k24W20State_bs r t⟩)
+    (fun r t n _ _ h => by
+      rw [k24W20State_bs] at h
+      have h3 : (some (2 ^ 32 - 2 - t) : Option Nat) = some n :=
+        congrArg (fun c : VeriTile.Triton.MemCell => c.readAs .nat) h
+      have := Option.some.inj h3
+      omega)
+
+/-- UNSIGNED (round 21). The start memory fails the `ctrlNat`-read frame (int 42 in a tail word). -/
+theorem k24W20_start_not_post :
+    ¬ AfterNotifyCachedDispatchFrame 3 k24W20State (ctrlNat 3 k24W20State) := by
+  intro h
+  have h0 := (h.2.1 ⟨0, by decide⟩ ⟨0, by decide⟩).2.2.2
+  have hp : IsChannelCtrlAddr 3 (tailAddr 0 0) := ⟨⟨0, by decide⟩, ⟨0, by decide⟩, ⟨3, by decide⟩, rfl⟩
+  rw [ctrlNat_on hp] at h0
+  have hc : k24W20State.cell (tailAddr 0 0) = .of .int ((42 : Nat) : Int) := by
+    simp [k24W20State, mkNotifyState, k24W20Cell, tailAddr]
+  rw [hc, natOfIntCell_ofNat] at h0
+  have h4 : (some 42 : Option Nat) = some 0 :=
+    congrArg (fun c : VeriTile.Triton.MemCell => c.readAs .nat) h0
+  exact absurd (Option.some.inj h4) (by decide)
+
+/-- UNSIGNED (round 21). The start memory fails `K24ExtraCleared`. -/
+theorem k24W20_start_not_extra : ¬ K24ExtraCleared 3 3 k24W20State := by
+  intro h
+  have h1 := h 0 1 0 (by decide) (by decide) (by decide) (by decide) ⟨0, by decide⟩
+  have hc : k24W20State.cell ⟨.global 0, ⟨slotRegion ⟨0, by decide⟩⟩, 1 * 3 + 0⟩ = .of .nat 0 := by
+    simp [k24W20State, mkNotifyState, k24W20Cell, slotRegion]
+  rw [hc] at h1
+  exact (zeroCell_ne_nat0 3 3 0 "channel_start_offset").1 h1.symm
+
+/-- UNSIGNED (round 21). A complete run from the dirty start exists and meets both conjuncts. -/
+theorem k24W20_reached : ∃ sched f, Run (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3)
+    ((k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3).initial k24W20State) sched f ∧ Complete f ∧
+    AfterNotifyCachedDispatchFrame 3 k24W20State (ctrlNat 3 f.mem) ∧ K24ExtraCleared 3 3 f.mem := by
+  obtain ⟨sched, f, run, hc, -⟩ := k24_wrap_claim_witness_w20.2
+  exact ⟨sched, f, run, hc, k24_wrap_claim_witness_w20.1.2 sched f run hc⟩
+
+/-- UNSIGNED (round 21). **Start ≠ final**: on that run the final memory differs from the start
+memory at the extra cell `[1, 0]` of `channel_start_offset` on rank 0. -/
+theorem k24W20_moves : ∃ sched f, Run (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3)
+    ((k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3).initial k24W20State) sched f ∧ Complete f ∧
+    f.mem.cell ⟨.global 0, ⟨slotRegion ⟨0, by decide⟩⟩, 1 * 3 + 0⟩ ≠
+      k24W20State.cell ⟨.global 0, ⟨slotRegion ⟨0, by decide⟩⟩, 1 * 3 + 0⟩ := by
+  obtain ⟨sched, f, run, hc, -, hx⟩ := k24W20_reached
+  refine ⟨sched, f, run, hc, fun he => ?_⟩
+  have h1 := hx 0 1 0 (by decide) (by decide) (by decide) (by decide) ⟨0, by decide⟩
+  have hc' : k24W20State.cell ⟨.global 0, ⟨slotRegion ⟨0, by decide⟩⟩, 1 * 3 + 0⟩ = .of .nat 0 := by
+    simp [k24W20State, mkNotifyState, k24W20Cell, slotRegion]
+  rw [he, hc'] at h1
+  exact (zeroCell_ne_nat0 3 3 0 "channel_start_offset").1 h1.symm
+
+/-- UNSIGNED (round 21). Row 463's cached after-notify state from the frame: the frame together
+with `CachedDispatchMetadata` on `σ` gives `AfterNotifyCachedDispatchState` for the memory that
+meets the frame. For `k24_wrap_claim` that memory is `ctrlNat N f.mem`, not `f.mem`. -/
+theorem k24_cachedState_of_frame {N T K : Nat} {R : MoERouting N T}
+    {ci : ∀ s d : Fin N, ∀ k, k < count R s d → Fin K → Int}
+    {cw : ∀ s d : Fin N, ∀ k, k < count R s d → Fin K → ℝ} {σ m : DistState}
+    (hc : CachedDispatchMetadata N T K R ci cw σ) (hf : AfterNotifyCachedDispatchFrame N σ m) :
+    AfterNotifyCachedDispatchState N T K R ci cw m :=
+  ⟨hf.1, hf.2.1, fun s d => (hf.2.2.1 s d).trans (hc.1 s d),
+    fun s d k hk j => (hf.2.2.2.1 d _ _).trans (hc.2.1 s d k hk j),
+    fun s d k hk j => (hf.2.2.2.2 d _ _).trans (hc.2.2 s d k hk j)⟩
+
+end Round21Witness
+
+#axiomsClean k24W20Env_roster
+#axiomsClean k24W20State_bs
+#axiomsClean k24_wrap_claim_witness_w20
+#axiomsClean k24W20_start_not_post
+#axiomsClean k24W20_start_not_extra
+#axiomsClean k24W20_reached
+#axiomsClean k24W20_moves
+#axiomsClean k24_cachedState_of_frame
+
+#print axioms k24_wrap_claim_witness_w20
+#print axioms k24W20_start_not_post
+#print axioms k24W20_start_not_extra
+#print axioms k24W20_reached
+#print axioms k24W20_moves
+#print axioms k24_cachedState_of_frame
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
