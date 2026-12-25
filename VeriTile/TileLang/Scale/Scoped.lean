@@ -32,9 +32,15 @@ private def rewriteLeaf (σ : Bindings) (s : Statement) : Except String Statemen
   if (Macro.rebinds s).any (fun n => (σ.lookup n).isSome) then throw "scalar used as a binder"
   return Params.statement σ s
 
+/-- #2804 P1 (K25 DD:382 `"int64"`, K28 DC:206/DC:332 `"float32"`). The pinned `alloc_var` takes
+any dtype string and makes a one-element `local.var` buffer of it (TileScale `9ba8a605`
+`allocate.py:94`, `:142`); the model knows the dtypes of `Params.dtypeNamed`. -/
 private def isScalarVar : AllocForm → Bool
-  | .var (.string "int32") _ | .var (.ident `T.int32) _ => Bool.true
+  | .var d _ => (Params.dtypeOf d).toOption.isSome
   | _ => Bool.false
+
+/-- #2804 F14. The refusal of a scalar read on a path with no store since its declaration. -/
+def scalarReadBeforeStore : String := "scalar read before its first store"
 
 /-- #2804 F14. A closed initializer, folded as CPython folds it before the pinned
 `alloc_var` sees it (`2 ** 25` at K27 DC:51), so `Expr.eval` never meets `**`.
@@ -86,7 +92,9 @@ declaration on. The pin (TVM `23bce012`) parses each `if` arm, each `for` body a
 so such a name is unbound outside that body and a later declaration of it is a new binding. -/
 private def openRefs (mode : Mode) : Statement → List Name
   | .branch c a b => Macro.stmtRefs (.branch c [] []) ++ openRefsList mode a ++ openRefsList mode b
-  | .loop bs it args body => Macro.stmtRefs (.loop bs it args []) ++ openRefsList mode body
+  -- #2804 P1 (K28 DC:276 `for token_idx` beside the sender's scalar `token_idx`): the binders
+  -- are bound in the loop's own frame too (`tir/parser.py:215`).
+  | .loop bs it args body => (Macro.stmtRefs (.loop [] it args []) ++ openRefsList mode body).filter (!bs.contains ·)
   | .whileLoop c body => Macro.stmtRefs (.whileLoop c []) ++ openRefsList mode body
   | s => Macro.stmtRefs s
 private def openRefsList (mode : Mode) : List Statement → List Name
@@ -123,13 +131,16 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
         let form ← Alloc.form mode c args
         let σs := (n, Value.index n zero) :: σ
         let (form, σ', code) ← match form with
-          -- #2804 F14: no immediate store is needed; `firstStores` refuses a read before the first.
-          | .var (.string "int32") none | .var (.ident `T.int32) none => pure (form, σs, [s])
+          -- #2804 F14: no immediate store is needed; a read before the first gets the pinned 0
+          -- outside every loop (`zeroDecls`, P1) and is refused inside one (`firstStores`).
+          | .var d none => do let _ ← Params.dtypeOf d; pure (form, σs, [s])
           | .var d@(.string "int32") (some i) | .var d@(.ident `T.int32) (some i) => do
             -- #2804 F14 (K27 DC:51). The pin stores a constant at the lowered allocation and any
             -- other initializer at the call. Outside a loop the name is fresh, so both are a store here.
             unless mode == .tileScale do throw "expected an uninitialized int32 scalar declaration"
             if nested then throw "scalar initializer inside a serial loop"
+            -- The pin evaluates the initializer before it binds the name (`parser.py:274`).
+            if (Params.valueRefs i).contains n then throw s!"{scalarReadBeforeStore}: {n}"
             let i ← match Params.evalStatic i with
               | .ok _ => staticInit i
               | .error _ => pure i
@@ -180,8 +191,10 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
         let around := Params.valueRefs cond ++ outer ++ openRefsList mode ss
         -- #2804 F14c (K25/K26 `cached_channel_tail_idx` in both `bx % 2` arms): a name the other
         -- arm declares at its top level is its own; that arm's lowering refuses a use before it.
-        -- shortcut: top-level declarations only; widen when a source declares one deeper.
-        let other (arm : List Statement) := (Macro.stmtsRefs arm).filter (!(armDecls arm).contains ·)
+        -- #2804 P1 (K28 `weight`, DC:206 in the sender arm, DC:332 in a receiver loop): a scalar the
+        -- other arm declares deeper is bound only in its own frame (F17 `openRefsList`).
+        -- shortcut: non-scalar allocations at the top level only; widen when a source declares one deeper.
+        let other (arm : List Statement) := (openRefsList mode arm).filter (!(armDecls arm).contains ·)
         let yes' ← lower mode (around ++ other no) σ nested σ yes
         let no' ← lower mode (around ++ other yes) σ nested σ no
         let both := yes'.allocs.filter fun a => no'.allocs.any (·.name == a.name)
@@ -200,52 +213,83 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     let tail ← lower mode next σ nested base ss
     return ⟨tail.allocs, head :: tail.code⟩
 
-/-- #2804 F14. The refusal of a scalar read on a path with no store since its declaration. -/
-def scalarReadBeforeStore : String := "scalar read before its first store"
-
 /-- #2804 F14. The pinned CUDA codegen writes 0 into a `local.var` cell where the lowered
-`Allocate` sits, and the model starts the cell with whatever memory holds. Neither value is
-used: on the lowered code, a read of a scalar is refused unless every path from its
-declaration stores it first. `unstored` holds the scalars not yet stored on every path.
+`Allocate` sits, and the model starts the cell with whatever memory holds. On the lowered
+code, a read of a scalar is refused unless every path from its declaration stores it first.
+`unstored` holds the scalars not yet stored on every path.
 A loop body may run zero times, so its stores do not count after the loop; its first
 iteration starts with the most unstored names, so checking it covers every iteration.
-A `T.ld` result operand (`T.ld(src, x)`, F1) is a store. -/
-private def firstStores (scalars : List Name) (unstored : List Name) :
-    List Statement → Except String (List Name)
-  | [] => .ok unstored
+A `T.ld` result operand (`T.ld(src, x)`, F1) is a store.
+#2804 P1: with `pin`, a declaration outside every loop puts its scalar in `pinned` instead,
+where `zeroDecls` adds the pin's 0 store: a read of it outside every loop is admitted, but a
+read inside a `for` or `while` (bounds and condition included) that does not contain the declaration
+is refused. The pin may move the allocation into that body (`PlanAndUpdateBufferAllocationLocation`
+places it at the lowest common ancestor of its uses), and then writes 0 every iteration. -/
+private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : List Name) :
+    List Statement → Except String (List Name × List Name)
+  | [] => .ok (unstored, pinned)
   | s :: ss => do
-    let check (refs : List Name) : Except String Unit :=
-      match refs.find? unstored.contains with
+    let checkIn (live refs : List Name) : Except String Unit :=
+      match refs.find? live.contains with
       | some x => .error s!"{scalarReadBeforeStore}: {x}"
       | none => .ok ()
+    let check := checkIn unstored
+    let stored (n : Name) : List Name × List Name :=
+      if scalars.contains n then (unstored.filter (· != n), pinned.filter (· != n)) else (unstored, pinned)
     let after ← match s with
       | .assign (.variable n) (.call c _) =>
-        if Alloc.isAllocation c && scalars.contains n then pure (n :: unstored)
-        else do check (Macro.stmtRefs s); pure unstored
+        if Alloc.isAllocation c && scalars.contains n then
+          pure (if pin then (unstored.filter (· != n), n :: pinned) else (n :: unstored, pinned))
+        else do check (Macro.stmtRefs s); pure (unstored, pinned)
       | .assign (.index n [.atIndex (.integer 0)]) v => do
         check (Params.valueRefs v)
-        pure (if scalars.contains n then unstored.filter (· != n) else unstored)
+        pure (stored n)
       | .invoke `T.ld (.pos src :: .pos (.index n [.atIndex (.integer 0)]) :: rest) => do
         check (Params.argumentsRefs (.pos src :: rest))
-        pure (if scalars.contains n then unstored.filter (· != n) else unstored)
+        pure (stored n)
       | .branch cond yes no => do
         check (Params.valueRefs cond)
-        let a ← firstStores scalars unstored yes
-        let b ← firstStores scalars unstored no
-        pure (a ++ b.filter (!a.contains ·))
+        let (ua, pa) ← firstStores scalars pin unstored pinned yes
+        let (ub, pb) ← firstStores scalars pin unstored pinned no
+        pure (ua ++ ub.filter (!ua.contains ·), pa ++ pb.filter (!pa.contains ·))
       | .loop _ _ args body => do
-        check (Params.argumentsRefs args)
-        let _ ← firstStores scalars unstored body
-        pure unstored
+        -- The bounds are accesses of the loop too (review 8065488963), so a pinned scalar is
+        -- refused there as in a `while` condition.
+        checkIn (unstored ++ pinned) (Params.argumentsRefs args)
+        let _ ← firstStores scalars Bool.false (unstored ++ pinned) [] body
+        pure (unstored, pinned)
       -- #2804 F7d: a `while` body is checked like a loop body; it may run zero times.
       | .whileLoop cond body => do
-        check (Params.valueRefs cond)
-        let _ ← firstStores scalars unstored body
-        pure unstored
-      | s => do check (Macro.stmtRefs s); pure unstored
-    firstStores scalars after ss
+        checkIn (unstored ++ pinned) (Params.valueRefs cond)
+        let _ ← firstStores scalars Bool.false (unstored ++ pinned) [] body
+        pure (unstored, pinned)
+      | s => do check (Macro.stmtRefs s); pure (unstored, pinned)
+    let (u, p) := after
+    firstStores scalars pin u p ss
 
-/-- Scalar lowering of a launch body, then the F14 store-before-read check. -/
+/-- #2804 P1 (K26 DD:682 `total_offset`, read on the lanes that `T.shuffle_elect(32)` skips).
+The pinned CUDA codegen starts a `local.var` cell at 0 (TileScale `9ba8a605`
+`codegen_cuda.cc:3024–3036`) where the lowered `Allocate` sits. Without warp specialization
+`PlanAndUpdateBufferAllocationLocation` (`phase.py:214–216`) puts it at the lowest common ancestor
+of the accesses, a `Block` or `For` (`plan_update_buffer_allocation_location.cc:221–240`, TVM
+`23bce012` `buffer_access_lca_detector.cc:37–40`), so a loop whose body holds every access
+writes 0 each iteration. `firstStores` with `pin` therefore admits a read before the first store
+only outside every loop, where a store of 0 right after the declaration (which runs at most once
+per thread) is the pinned value. Loop and `while` bodies are not entered here. -/
+private def zeroDecls (scalars : List Name) : List Statement → List Statement
+  | [] => []
+  | .branch c yes no :: ss => .branch c (zeroDecls scalars yes) (zeroDecls scalars no) :: zeroDecls scalars ss
+  | s :: ss => match s with
+    | .assign (.variable n) (.call c (.pos d :: _)) =>
+      if Alloc.isAllocation c && scalars.contains n then
+        let z : Value := if d matches .string "bool" | .ident `T.bool then .boolean Bool.false else .integer 0
+        s :: .assign (.index n zero) z :: zeroDecls scalars ss
+      else s :: zeroDecls scalars ss
+    | _ => s :: zeroDecls scalars ss
+
+/-- Scalar lowering of a launch body, then the F14 store-before-read check. A body that reads
+a scalar before storing it, only outside every loop, gets the pin's zero stores (`zeroDecls`);
+a body that stores first keeps its code. -/
 def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
     Except String ThreadBody := do
   let b ← lower mode outer [] Bool.false [] body
@@ -253,8 +297,9 @@ def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
   if b.allocs.any fun a => b.allocs.any fun c => c.name == a.name && c != a then
     throw "allocation declared twice with different forms"
   let scalars := b.allocs.filterMap fun a => if isScalarVar a.form then some a.name else none
-  let _ ← firstStores scalars [] b.code
-  return b
+  if (firstStores scalars Bool.false [] [] b.code).toOption.isSome then return b
+  let _ ← firstStores scalars Bool.true [] [] b.code
+  return {b with code := zeroDecls scalars b.code}
 
 end Scale
 
