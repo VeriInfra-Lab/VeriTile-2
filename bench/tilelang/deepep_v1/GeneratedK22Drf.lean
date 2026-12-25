@@ -2220,4 +2220,257 @@ theorem genK22C_rankRound_of_inv (env : Dist.Launch Unit) (σ : DistState)
     (k22PhaseProgram_of_run_inv run J hJ hready hJ0 (by
       simpa [Launch.initial, Machine.trace] using k22PhaseProgram_nil c members))
 
+/-! ## 17. The configuration invariant from a per-cut premise (round 5)
+
+`K22PhaseReady` is discharged on every run by the configuration invariant `K22PhaseInv`: each
+member's program state carries a barrier phase `ph pc` (for the cursor, `SyncCut.phaseOf` of its
+names), and that phase, when defined, is the member's block-barrier count on the trace
+(`phaseCount`); each waiting group satisfies `K22GroupPhase` at the phase of the state it was cut
+from; and no pending transfer completes on the phase object. The invariant holds initially
+(`k22PhaseInv_initial`, under `K22StartPhase`) and every step keeps it (`k22PhaseInv_step`, under
+`K22CutPhase`). `K22CutPhase` is the per-cut premise of a launch: every group a program state emits
+satisfies `K22GroupPhase`, which is the three facts of the brief stated on one cut:
+
+1. a block-barrier event of CTA `c` in the group is the group's only member, it is issued by the
+   program's own agent, a member, and it is `SyncCut.half c 256 j` at the state's phase `j` (the F5
+   cut is the only cut that emits one, `Cursor.resolveBlockBarrier_spec`);
+2. the continuation's phase is `j + 1` after a barrier half and, for a member, unchanged after any
+   other group (or undefined, for a refused continuation): so `phaseOf` follows `phaseCount`;
+3. no transfer the group initiates completes on the phase object. -/
+
+/-- Appending events whose block-barrier events of CTA `c` are not `A`'s keeps `A`'s count. -/
+theorem phaseCount_append_of {tr ev : Trace} {c : Cta} {A : Agent}
+    (h : ∀ x ∈ ev, IsPhaseEv c x.2 = Bool.true → x.1 ≠ A) :
+    phaseCount (tr ++ ev) c A = phaseCount tr c A := by
+  unfold phaseCount
+  rw [List.countP_append]
+  have hz : ev.countP (fun x => decide (x.1 = A) && IsPhaseEv c x.2) = 0 :=
+    List.countP_eq_zero.2 fun x hx => by
+      by_cases hp : IsPhaseEv c x.2 = Bool.true
+      · simp [h x hx hp]
+      · simp [hp]
+  omega
+
+/-- UNSIGNED. **What one cut may emit**, for program agent `a` cut from a state with barrier phase
+`o`: facts 1–3 of the section note. -/
+def K22GroupPhase {P : Type} (c : Cta) (members : List Agent) (ph : P → Option Nat) (a : Agent)
+    (o : Option Nat) (h : Emission) (t : List Emission) (k : List (Option VeriTile.Triton.MemCell) → P) : Prop :=
+  (∀ x ∈ h :: t, ∀ tf, x.event = .initiate tf → IsPhaseEv c (.complete tf) = Bool.false) ∧
+  (∀ x ∈ h :: t, IsPhaseEv c x.event = Bool.true → ∃ j, o = some j ∧ t = [] ∧ x.actor = a ∧
+    a ∈ members ∧ x.event = SyncCut.half c 256 j ∧
+    ∀ vs, ph (k vs) = some (j + 1) ∨ ph (k vs) = none) ∧
+  (a ∈ members → (∀ x ∈ h :: t, IsPhaseEv c x.event = Bool.false) →
+    ∀ vs, ph (k vs) = o ∨ ph (k vs) = none)
+
+/-- UNSIGNED. **The per-cut premise of a launch**: every group that a program state in `G` emits
+satisfies `K22GroupPhase` at that state's phase, and its continuations are in `G`. (`G` is the
+cursor invariant; over all states the premise would be false, since a cursor at a put site may
+emit anything.) -/
+def K22CutPhase {P : Type} (l : Launch P) (c : Cta) (members : List Agent) (ph : P → Option Nat)
+    (G : P → Prop) : Prop :=
+  ∀ a pc σ h t k, G pc → (l.program a).next pc σ = .emitGroup h t k →
+    K22GroupPhase c members ph a (ph pc) h t k ∧ ∀ vs, G (k vs)
+
+/-- UNSIGNED. Every start state is in `G`, and a member starts at barrier phase 0 (or an
+undefined phase). -/
+def K22StartPhase {P : Type} (l : Launch P) (_c : Cta) (members : List Agent)
+    (ph : P → Option Nat) (G : P → Prop) : Prop :=
+  ∀ a pc, l.start a = some pc → G pc ∧ (a ∈ members → ph pc = some 0 ∨ ph pc = none)
+
+/-- A member's phase `o`, when defined, is its block-barrier count on `tr`. -/
+def PhaseAt (c : Cta) (members : List Agent) (tr : Trace) (a : Agent) (o : Option Nat) : Prop :=
+  a ∈ members → ∀ j, o = some j → j = phaseCount tr c a
+
+/-- The invariant of one agent's program counter. -/
+def K22AgentPhase {P : Type} (c : Cta) (members : List Agent) (ph : P → Option Nat)
+    (G : P → Prop) (tr : Trace) (a : Agent) : Option (Dist.Cursor P) → Prop
+  | some (.ready pc) => G pc ∧ PhaseAt c members tr a (ph pc)
+  | some (.waiting h t k) => ∃ o, PhaseAt c members tr a o ∧ K22GroupPhase c members ph a o h t k ∧
+      ∀ vs, G (k vs)
+  | none => True
+
+/-- UNSIGNED. **The configuration invariant.** -/
+def K22PhaseInv {P : Type} (c : Cta) (members : List Agent) (ph : P → Option Nat) (G : P → Prop)
+    (s : Config P) : Prop :=
+  (∀ a, K22AgentPhase c members ph G s.trace a (s.pc a)) ∧
+  ∀ o ∈ s.pending, IsPhaseEv c (.complete o.transfer) = Bool.false
+
+theorem K22AgentPhase.congr {P : Type} {c : Cta} {members : List Agent} {ph : P → Option Nat}
+    {G : P → Prop} {tr tr' : Trace} {a : Agent} {q : Option (Dist.Cursor P)}
+    (h : phaseCount tr' c a = phaseCount tr c a) (hq : K22AgentPhase c members ph G tr a q) :
+    K22AgentPhase c members ph G tr' a q := by
+  rcases q with _ | ⟨pc⟩ | ⟨h', t, k⟩
+  · trivial
+  · simpa [K22AgentPhase, PhaseAt, h] using hq
+  · simpa [K22AgentPhase, PhaseAt, h] using hq
+
+/-- **The invariant gives the configuration premise.** -/
+theorem k22PhaseInv_ready {P : Type} {c : Cta} {members : List Agent} {ph : P → Option Nat}
+    {G : P → Prop} {s : Config P} (hi : K22PhaseInv c members ph G s) : K22PhaseReady c members s := by
+  refine ⟨fun a h t k hpc x hx hph => ?_, hi.2⟩
+  have ha := hi.1 a
+  rw [hpc] at ha
+  obtain ⟨o, hat, ⟨-, hg, -⟩, -⟩ := ha
+  obtain ⟨j, rfl, ht, hact, hm, hev, -⟩ := hg x hx hph
+  refine ⟨ht, hact ▸ hm, ?_⟩
+  rw [hev, hact, ← hat hm j rfl]
+
+/-- **The invariant holds at the start**, when every member starts at phase 0. -/
+theorem k22PhaseInv_initial {P : Type} (l : Launch P) (σ : DistState) {c : Cta}
+    {members : List Agent} {ph : P → Option Nat} {G : P → Prop}
+    (hs : K22StartPhase l c members ph G) : K22PhaseInv c members ph G (l.initial σ) := by
+  refine ⟨fun a => ?_, fun o ho => by simp [Launch.initial] at ho⟩
+  cases e : l.start a with
+  | none => simp [Launch.initial, e, K22AgentPhase]
+  | some p =>
+    simp only [Launch.initial, e, Option.map_some, K22AgentPhase]
+    refine ⟨(hs a p e).1, fun hm j hj => ?_⟩
+    rcases (hs a p e).2 hm with h0 | h0 <;> rw [h0] at hj <;> cases hj
+    simp [phaseCount, Machine.trace]
+
+/-- A fired group adds to the pending list only the transfers it initiates. -/
+theorem fireGroup_pending {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)} (g : FireGroup l a s es final vs) :
+    ∀ o ∈ final.pending, o ∈ s.pending ∨ ∃ x ∈ es, x.event = .initiate o.transfer := by
+  induction g with
+  | nil => exact fun o ho => .inl ho
+  | @cons s x mem pending v xs final vs _ _ _ fire _ ih =>
+    intro o ho
+    rcases ih o ho with h | ⟨y, hy, he⟩
+    · change o ∈ pending at h
+      cases fire with
+      | initiate b tf _ =>
+        rcases List.mem_cons.1 h with rfl | h
+        · exact .inr ⟨_, List.mem_cons_self, rfl⟩
+        · exact .inl h
+      | _ => exact .inl h
+    · exact .inr ⟨y, List.mem_cons_of_mem _ hy, he⟩
+
+/-- **Every step keeps the invariant**, under the per-cut premise. -/
+theorem k22PhaseInv_step {P : Type} {l : Launch P} {s u : Config P} {ch : Choice}
+    (mv : step l s ch u) {c : Cta} {members : List Agent} {ph : P → Option Nat} {G : P → Prop}
+    (hcut : K22CutPhase l c members ph G) (hi : K22PhaseInv c members ph G s) :
+    K22PhaseInv c members ph G u := by
+  obtain ⟨hA, hP⟩ := hi
+  cases mv with
+  | @segment a pc seg mem atPC code _ _ _ =>
+    have ht : Machine.trace ⟨mem, s.history ++ [.segment a (seg.reads s.mem) (seg.writes s.mem)],
+        s.pending⟩ = s.trace := by
+      simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+    refine ⟨fun b => ?_, hP⟩
+    show K22AgentPhase c members ph G (Machine.trace ⟨mem, _, s.pending⟩) b
+      (Function.update s.pc a (((l.program a).next pc s.mem).cursor) b)
+    rw [ht]
+    by_cases hb : b = a
+    · subst hb
+      have ha := hA b
+      rw [atPC] at ha
+      rw [Function.update_self]
+      cases e : (l.program b).next pc s.mem with
+      | finish => simp [Next.cursor, K22AgentPhase]
+      | emitGroup h t k =>
+        simp only [Next.cursor, K22AgentPhase]
+        obtain ⟨hgp, hk⟩ := hcut b pc s.mem h t k ha.1 e
+        exact ⟨ph pc, ha.2, hgp, hk⟩
+    · rw [Function.update_of_ne hb]; exact hA b
+  | @fire a h t k final values atPC _ events =>
+    have ht : final.trace = s.trace ++ (h :: t).map fun x => (x.actor, x.event) := by
+      simp only [Machine.trace, fireGroup_history_eq events, List.filterMap_append,
+        List.filterMap_map]
+      congr 1
+      generalize h :: t = L
+      induction L with
+      | nil => rfl
+      | cons y ys ih =>
+        simp only [List.filterMap_cons, List.map_cons, Function.comp, Occurrence.event?] at ih ⊢
+        rw [ih]
+    have ha := hA a
+    rw [atPC] at ha
+    obtain ⟨o, hat, ⟨hinit, hph, hnph⟩, hG⟩ := ha
+    have hother : ∀ b, b ≠ a → phaseCount final.trace c b = phaseCount s.trace c b := by
+      intro b hb
+      rw [ht]
+      refine phaseCount_append_of fun x hx hx' => ?_
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+      obtain ⟨-, -, -, hact, -⟩ := hph y hy hx'
+      exact hact ▸ Ne.symm hb
+    refine ⟨fun b => ?_, fun o' ho' => ?_⟩
+    · show K22AgentPhase c members ph G final.trace b (Function.update s.pc a _ b)
+      by_cases hb : b = a
+      · subst hb
+        simp only [Function.update_self, K22AgentPhase]
+        refine ⟨hG values, fun hm j' hj' => ?_⟩
+        by_cases hex : ∃ x ∈ h :: t, IsPhaseEv c x.event = Bool.true
+        · obtain ⟨x, hx, hx'⟩ := hex
+          obtain ⟨j, rfl, rfl, hact, -, hev, hk⟩ := hph x hx hx'
+          have hxh : x = h := by simpa using hx
+          subst hxh
+          have hc : phaseCount final.trace c x.actor = phaseCount s.trace c x.actor + 1 := by
+            rw [ht]
+            simpa [hx'] using phaseCount_snoc s.trace (x.actor, x.event) c x.actor
+          rcases hk values with h1 | h1 <;> rw [h1] at hj' <;> cases hj'
+          rw [← hact, hc, hact]
+          have := hat hm j rfl
+          omega
+        · have hall : ∀ x ∈ h :: t, IsPhaseEv c x.event = Bool.false := fun x hx => by
+            simpa using fun h' => hex ⟨x, hx, h'⟩
+          have hc : phaseCount final.trace c b = phaseCount s.trace c b := by
+            rw [ht]
+            refine phaseCount_append_of fun x hx hx' => ?_
+            obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+            simp [hall y hy] at hx'
+          rcases hnph hm hall values with h1 | h1 <;> rw [h1] at hj'
+          · rw [hc]; exact hat hm j' hj'
+          · cases hj'
+      · rw [Function.update_of_ne hb]
+        exact (hA b).congr (hother b hb)
+    · rcases fireGroup_pending events o' ho' with h1 | ⟨x, hx, he⟩
+      · exact hP o' h1
+      · exact hinit x hx _ he
+  | @deliver pre post o b old outstanding =>
+    have ho : o ∈ s.pending := by rw [outstanding]; simp
+    have ht : ∀ m : DistState,
+        Machine.trace ⟨m, s.history ++ [.delivered o.owner o.transfer o.start], pre ++ post⟩ =
+          s.trace ++ [(o.owner, .complete o.transfer)] := fun m => by
+      simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+    refine ⟨fun a => ?_, fun o' ho' => hP o' (by rw [outstanding]; simp at ho' ⊢; tauto)⟩
+    show K22AgentPhase c members ph G (Machine.trace ⟨_, _, pre ++ post⟩) a (s.pc a)
+    rw [ht]
+    refine (hA a).congr (phaseCount_append_of fun x hx hx' => ?_)
+    simp only [List.mem_singleton] at hx
+    subst hx
+    simp [hP o ho] at hx'
+
+/-- UNSIGNED. **`K22PhaseProgram` on every run from the per-cut premise.** -/
+theorem k22PhaseProgram_of_cut {P : Type} {l : Launch P} {σ : DistState} {cs : Schedule}
+    {u : Config P} (r : Run l (l.initial σ) cs u) {c : Cta} {members : List Agent}
+    {ph : P → Option Nat} {G : P → Prop} (hstart : K22StartPhase l c members ph G)
+    (hcut : K22CutPhase l c members ph G) : K22PhaseProgram u.trace c members :=
+  k22PhaseProgram_of_run_inv r (K22PhaseInv c members ph G) (fun hs st => k22PhaseInv_step st hcut hs)
+    (fun _ hs => k22PhaseInv_ready hs) (k22PhaseInv_initial l σ hstart)
+    (by simpa [Launch.initial, Machine.trace] using k22PhaseProgram_nil c members)
+
+/-- The cursor's barrier phase: `SyncCut.phaseOf` of its names; a refused state has none. -/
+def k22Ph : Except String Cursor → Option Nat
+  | .ok p => (SyncCut.phaseOf p.names).toOption
+  | .error _ => none
+
+/-- UNSIGNED. **`K22RankRound` on every run of the generated launch from the per-cut premise.**
+`genK22C_rankRound_of_inv` with `J := K22PhaseInv`; the named premises are now `K22StartPhase` and
+`K22CutPhase` of `genLaunchC` at the cursor phase `k22Ph`, plus the environment premises. -/
+theorem genK22C_rankRound_of_cut (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0)
+    (G : Except String Cursor → Prop)
+    (hstart : K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph G)
+    (hcut : K22CutPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph G) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  genK22C_rankRound_of_run env σ threads cfg clearCfg run hros hlen hnd hthr hinit
+    (k22PhaseProgram_of_cut run hstart hcut)
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
