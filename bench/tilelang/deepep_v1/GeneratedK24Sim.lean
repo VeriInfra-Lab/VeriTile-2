@@ -9396,16 +9396,41 @@ theorem k24_upToZero_not_k26ChannelZero {C N : Nat} {fm : DistState} (hN : 0 < N
   (zeroCell_ne_nat0 C N 0 "channel_start_offset").1
     ((hz ⟨0, hN⟩ ⟨0, hN⟩ ⟨0, by decide⟩).symm.trans (h.startOffZero ⟨0, hN⟩ ⟨0, hN⟩))
 
+/-- UNSIGNED (round 22). **The dirty instance of `k24_wrap_claim_witness_w20` for the up-to-zero
+companion**: the same premises, so `k24_wrap_claim_upToZero` holds at `N = 3`, `C = 3`, `v = 4`
+from the dirty start `k24W20State`. -/
+theorem k24_wrap_claim_upToZero_witness_w20 :
+    ImplementsAll (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3) k24W20State (fun f =>
+      (∃ m, AfterNotifyCachedDispatchFrame 3 k24W20State m ∧ m.numRanks = f.mem.numRanks ∧
+        m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr 3 p → m.cell p = f.mem.cell p) ∧
+        ∀ s d : Fin 3, ∀ slot : Fin 4,
+          f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell 3 3 d.val "channel_start_offset") ∧
+      K24ExtraCleared 3 3 f.mem) ∧
+    Completes (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3) k24W20State :=
+  k24_wrap_claim_upToZero 4 k24W20Env (by decide) rfl (by decide) (by decide) (by decide)
+    (by simp [K24SignalSymm, k24W20Env])
+    (fun r hr => by simp [k24W20Env, show r < 3 from hr]) (k24W20Env_roster 4 (mkNotifyState 3) 3).1
+    numRanksCells_notify (k24W20Env_roster 4 (mkNotifyState 3) 3).2 rfl
+    (fun r t _ _ => ⟨2 ^ 32 - 2 - t, k24W20State_bs r t⟩)
+    (fun r t n _ _ h => by
+      rw [k24W20State_bs] at h
+      have h3 : (some (2 ^ 32 - 2 - t) : Option Nat) = some n :=
+        congrArg (fun c : VeriTile.Triton.MemCell => c.readAs .nat) h
+      have := Option.some.inj h3
+      omega)
+
 end Round22
 
 #axiomsClean upToZero_ctrlNat
 #axiomsClean k24_wrap_claim_upToZero_implies
 #axiomsClean k24_upToZero_strict
 #axiomsClean k24_upToZero_not_k26ChannelZero
+#axiomsClean k24_wrap_claim_upToZero_witness_w20
 
 #print axioms upToZero_ctrlNat
 #print axioms k24_wrap_claim_upToZero_implies
 #print axioms k24_upToZero_strict
 #print axioms k24_upToZero_not_k26ChannelZero
+#print axioms k24_wrap_claim_upToZero_witness_w20
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
