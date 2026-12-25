@@ -3362,4 +3362,326 @@ theorem genK22C_topk_hcells (env : Dist.Launch Unit) (σ : DistState)
     rw [k22_toExecFrame_memory hf0]
     exact run_cell_keep run hstart (genK22C_cellKeepCut env σ threads cfg clearCfg hw (hk o))
 
+
+/-! ## 22. `K22WalkKeeps` and `K22WalkSync` for a cursor invariant with a names frame (round 7)
+
+The cursor invariant `k22TopkG p` refines `k22WalkG` for a global cell `p`: the cursor has no
+pending write-back, its statements pass `segOkTL k22WriteNames` (writes only to the regions bound
+to the body's write targets `k22WriteNames`; `topk_idx` is not one), and every region its names
+bind to a write target misses `p`. `segOkT` is the write rule `segOk` widened by the two statement
+kinds of the K22 body that `segOk` refuses: any allocation (no allocation form is in global space,
+so its region misses `p`) and `T.sync_threads()` (which has no tile contract, so its effect fails).
+By the bound calculus (`stmtsFx_boundedT`) and `Fx.Sound.frame`, a walk from a cursor in
+`k22TopkG p` keeps `p` and the names frame (`walked_keepT`), so `K22WalkKeeps` and `K22WalkSync`
+hold for `k22TopkG p`. The start cursors are in it under one named candidate premise on the launch
+arguments, `K22TensorsAvoid`: no write target is bound by `ScaleArgs.tensors` to a region holding
+`p`. `genK22C_topk_hcells_generated` is `hcells` on every run with only that premise. -/
+
+/-- The write targets of the K22 body (indexed stores, updates and clears). -/
+def k22WriteNames : List Name :=
+  [`tokens_per_expert_per_thread, `expert_begin_idx, `expert_end_idx, `expert_idx, `sum,
+    `num_tokens_per_expert, `sm_begin, `rank_begin_idx, `rank_end_idx, `tokens_per_rank_per_thread,
+    `expert_begin, `expert_end, `is_in_rank, `rank_idx, `is_token_in_rank, `num_tokens_per_rank]
+
+mutual
+/-- The write rule `segOk` with allocations of every form and `T.sync_threads()` admitted. -/
+def segOkT (Ns : List Name) : Statement → Bool
+  | .assign (.variable _) _ => Bool.true
+  | .assign (.index n _) _ => Ns.contains n
+  | .update (.index n _) _ _ => Ns.contains n
+  | .invoke f args =>
+    match clearTarget? (.invoke f args) with
+    | some n => Ns.contains n
+    | none => isSyncS (.invoke f args)
+  | .loop _ _ _ body => segOkTL Ns body
+  | .branch _ y n => segOkTL Ns y && segOkTL Ns n
+  | _ => Bool.false
+
+def segOkTL (Ns : List Name) : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => segOkT Ns s && segOkTL Ns ss
+end
+
+theorem segOkTL_append (Ns : List Name) :
+    ∀ a b : List Statement, segOkTL Ns (a ++ b) = (segOkTL Ns a && segOkTL Ns b)
+  | [], b => by simp [segOkTL]
+  | s :: a, b => by simp [segOkTL, segOkTL_append Ns a b, Bool.and_assoc]
+
+/-- An allocation binds a region outside global space, so it misses a global cell `p`. -/
+theorem Fx.bounded_allocT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space = .global rank)
+    (c : Worker) (a : Allocation) :
+    Fx.Bounded (RegionsIn Ns {q | q ≠ p}) {q | q ≠ p} Set.univ (allocFx c a) := by
+  intro f hf
+  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
+  obtain ⟨r, rfl, hb⟩ := allocate_eq c f g a hg
+  intro m hm r' hmem
+  rcases List.mem_cons.1 hmem with he | hmem
+  · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    intro q hq' hq
+    obtain ⟨hs, -⟩ := hq'
+    subst hq
+    rw [hb, hp] at hs
+    obtain ⟨n, form⟩ := a
+    cases form <;> simp [Allocation.addr, AllocForm.space] at hs
+  · exact hf m hm r' hmem
+
+/-- `T.sync_threads()` has no tile contract, so its effect fails and writes nothing. -/
+theorem Fx.bounded_syncT {P : Expr.Frame → Prop} {W : Set Addr} (ctx : Worker) (lib : Ops.Library) :
+    Fx.Bounded P W Set.univ (stmtFx ctx (.invoke `T.sync_threads []) lib) := by
+  obtain ⟨e, he⟩ : ∃ e, (Statement.invoke `T.sync_threads []).tileOpAt ctx.mode = .error e := by
+    cases ctx.mode <;> exact ⟨_, rfl⟩
+  have hc : ∀ f, contractFor ctx.toContext f (.invoke `T.sync_threads []) ctx.agent lib = .error e :=
+    fun f => by unfold contractFor; rw [he]; rfl
+  intro f _
+  refine ⟨fun q hq => ?_, fun _ _ => trivial, fun g hg => ?_⟩
+  · simp only [stmtFx, invokeFx, hc] at hq
+    exact hq.elim
+  · simp [stmtFx, invokeFx, hc, bind, Except.bind] at hg
+
+mutual
+/-- UNSIGNED helper. **The bound calculus for `segOkT`**: a statement that passes `segOkT Ns`
+writes only inside `{q | q ≠ p}` and keeps `RegionsIn Ns {q | q ≠ p}`, for a global cell `p`. -/
+theorem stmtFx_boundedT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space = .global rank)
+    (ctx : Worker) (plan : Ops.FillPlan) : ∀ s : Statement, segOkT Ns s = Bool.true →
+      Fx.Bounded (RegionsIn Ns {q | q ≠ p}) {q | q ≠ p} Set.univ
+        (stmtFx ctx s (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | .assign dst x, h => by
+    rcases dst with n | ⟨n, cs⟩ | _
+    · cases x
+      case call callee args =>
+        simp only [stmtFx]
+        split
+        · rename_i a _
+          exact Fx.bounded_allocT hp ctx a
+        · exact Fx.bounded_assignVar
+      all_goals exact Fx.bounded_assignVar
+    · simp only [segOkT, List.contains_iff_mem] at h
+      exact Fx.bounded_regionStore h
+    · simp [segOkT] at h
+  | .update dst op x, h => by
+    rcases dst with n | ⟨n, cs⟩ | _
+    · simp [segOkT] at h
+    · simp only [segOkT, List.contains_iff_mem] at h
+      exact Fx.bounded_regionUpdate h
+    · simp [segOkT] at h
+  | .invoke g args, h => by
+    simp only [segOkT] at h
+    split at h
+    · rename_i n hc
+      rw [clearTarget?_eq hc]
+      simp only [List.contains_iff_mem] at h
+      exact Fx.bounded_clear ctx plan h
+    · cases args with
+      | nil =>
+        simp only [isSyncS, beq_iff_eq] at h
+        subst h
+        exact Fx.bounded_syncT ctx _
+      | cons => simp [isSyncS] at h
+  | .loop bs iter args code, h =>
+    Fx.bounded_loop ctx _ (stmtsFx_boundedT hp ctx plan code (by simpa [segOkT] using h))
+  | .branch c y n, h => by
+    simp only [segOkT, Bool.and_eq_true] at h
+    exact Fx.bounded_branch ctx _ (stmtsFx_boundedT hp ctx plan y h.1)
+      (stmtsFx_boundedT hp ctx plan n h.2)
+  | .annotate .., h | .ret .., h | .kernel .., h | .role .., h | .assertStatic .., h
+  | .breakLoop, h | .continueLoop, h | .whileLoop .., h => by simp [segOkT] at h
+
+theorem stmtsFx_boundedT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space = .global rank)
+    (ctx : Worker) (plan : Ops.FillPlan) : ∀ ss : List Statement, segOkTL Ns ss = Bool.true →
+      Fx.Bounded (RegionsIn Ns {q | q ≠ p}) {q | q ≠ p} Set.univ
+        (stmtsFx ctx ss (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | [], _ => by simp only [stmtsFx]; exact Fx.bounded_ok _ _ _
+  | s :: ss, h => by
+    simp only [segOkTL, Bool.and_eq_true] at h
+    simp only [stmtsFx]
+    exact Fx.bounded_seq (stmtFx_boundedT hp ctx plan s h.1) (stmtsFx_boundedT hp ctx plan ss h.2)
+end
+
+/-- UNSIGNED helper. **A walk path keeps a global cell and the names frame**, from statements that
+pass `segOkTL`; the statements it leaves pass it too. -/
+theorem walked_keepT {Ns : List Name} {p : Addr} {rank : Rank} (hp : p.space = .global rank)
+    {ctx : Worker} {plan : Ops.FillPlan} (hk : ContractsSoundAt ctx
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan)) (ha : AllocsScoped ctx)
+    {l r : List Statement} {f g : Expr.Frame}
+    (hw : Walked ctx (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan) l f r g) :
+    segOkTL Ns l = Bool.true → RegionsIn Ns {q | q ≠ p} f →
+      g.memory.cell p = f.memory.cell p ∧ RegionsIn Ns {q | q ≠ p} g ∧ segOkTL Ns r = Bool.true := by
+  induction hw with
+  | stop => exact fun hl hf => ⟨rfl, hf, hl⟩
+  | @step s ss r f f' g h1 _ ih =>
+    intro hl hf
+    simp only [segOkTL, Bool.and_eq_true] at hl
+    obtain ⟨hW, -, hP⟩ := stmtFx_boundedT hp ctx plan s hl.1 f hf
+    obtain ⟨e, hg, hr⟩ := ih hl.2 (hP f' h1)
+    exact ⟨e.trans ((stmtFx_sound_lib ctx hk ha s).frame f f' h1 p fun hm => hW hm rfl), hg, hr⟩
+  | @branch c yes no ss r f g b _ _ ih =>
+    intro hl hf
+    simp only [segOkTL, segOkT, Bool.and_eq_true] at hl
+    refine ih ?_ hf
+    rw [segOkTL_append, hl.2, Bool.and_true]
+    cases b
+    · exact hl.1.2
+    · exact hl.1.1
+
+/-- UNSIGNED. **The cursor invariant with a names frame** for a global cell `p`. -/
+def k22TopkG (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (p : Addr) :
+    Except String Cursor → Prop
+  | .ok q => k22WalkG cfg clearCfg (.ok q) ∧ q.pending = none ∧
+      segOkTL k22WriteNames q.todo = Bool.true ∧ ∀ σ', RegionsIn k22WriteNames {a | a ≠ p} (q.frame σ')
+  | .error _ => True
+
+/-- The walk of a participant from a cursor in `k22TopkG p` keeps `p` and the names frame. -/
+theorem k22_walk_keepT (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {p : Addr} {rank : Rank}
+    (hp : p.space = .global rank) (x : ScaleArgs) {q : Cursor} {σ' : DistState} {g : Expr.Frame}
+    {r : List Statement} (hG : k22TopkG cfg clearCfg p (.ok q))
+    (hw : (Nested.walk x.worker x.signalRegion q
+      (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+        (q.frame σ') = .ok (g, r)) :
+    g.memory.cell p = σ'.cell p ∧ RegionsIn k22WriteNames {a | a ≠ p} g ∧
+      segOkTL k22WriteNames r = Bool.true := by
+  obtain ⟨-, hpend, hok, hreg⟩ := hG
+  obtain ⟨f₀, h₀, hwk⟩ := Nested.walk_walked hw
+  rw [hpend] at h₀
+  have h₀' : (Except.ok (q.frame σ') : Except String Expr.Frame) = .ok f₀ := h₀
+  cases h₀'
+  exact walked_keepT hp (contractsSoundAt_threadLibraryAt x.worker _) (thread_allocsScoped _ _ _)
+    hwk hok (hreg σ')
+
+/-- UNSIGNED. **`K22WalkKeeps` for `k22TopkG p`.** -/
+theorem k22WalkKeeps_topkG (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) {p : Addr} {rank : Rank} (hp : p.space = .global rank) :
+    K22WalkKeeps threads (k22TopkG cfg clearCfg p) p :=
+  fun x _ _ _ _ _ hG hw => (k22_walk_keepT cfg clearCfg hp x hG hw).1
+
+/-- UNSIGNED. **`K22WalkSync` for `k22TopkG p`.** -/
+theorem k22WalkSync_topkG (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) {p : Addr} {rank : Rank} (hp : p.space = .global rank) :
+    K22WalkSync threads (k22TopkG cfg clearCfg p) := by
+  intro x hx q σ' g r hG hw
+  obtain ⟨hterm, hph, hsync⟩ := k22WalkSync_of_walkFacts threads cfg clearCfg x hx q σ' g r hG.1 hw
+  obtain ⟨-, hreg, hok⟩ := k22_walk_keepT cfg clearCfg hp x hG hw
+  refine ⟨hterm, hph, fun s ss hr => ?_⟩
+  obtain ⟨hs, hth, hG'⟩ := hsync s ss hr
+  subst hr
+  refine ⟨hs, hth, fun j => ⟨hG' j, rfl, ?_, fun σ'' n hn r' hmem => ?_⟩⟩
+  · show segOkTL k22WriteNames (if j % 2 = 0 then s :: ss else ss) = Bool.true
+    simp only [segOkTL, Bool.and_eq_true] at hok
+    split
+    · simp only [segOkTL, Bool.and_eq_true]; exact hok
+    · exact hok.2
+  · change (n, Expr.Scalar.region r') ∈ (SyncCut.phaseName, Expr.Scalar.integer (j + 1)) :: g.names
+      at hmem
+    rcases List.mem_cons.1 hmem with he | hmem
+    · simp at he
+    · exact hreg n hn r' hmem
+
+/-- UNSIGNED candidate premise. **No write target of the K22 body is bound by the launch
+arguments to a region holding `p`.** (The output tensors do not alias the cell.) -/
+def K22TensorsAvoid (threads : Agent → Option ScaleArgs) (p : Addr) : Prop :=
+  ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ n ∈ k22WriteNames, ∀ r : Expr.Region,
+    (n, Expr.Scalar.region r) ∈ x.tensors → p ∉ regionSet r
+
+theorem k22Low_segOkT (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    segOkTL k22WriteNames (k22LowBody cfg clearCfg tx) = Bool.true := by
+  have h : segOkTL k22WriteNames ((genBodyC cfg clearCfg).drop 2) = Bool.true := by
+    obtain ⟨e, r⟩ := cfg
+    unfold genBodyC
+    split <;> cases e <;> cases r <;> decide +kernel
+  simp only [k22LowBody, segOkTL, h, Bool.and_true]
+  rfl
+
+/-- UNSIGNED. **Every start state of `genLaunchC` is in `k22TopkG p`**, under `K22TensorsAvoid`. -/
+theorem genK22C_topkG_start (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {p : Addr} (hav : K22TensorsAvoid threads p) :
+    ∀ a pc, (genLaunchC env σ threads cfg clearCfg).start a = some pc → k22TopkG cfg clearCfg p pc := by
+  intro a pc hs
+  simp only [genLaunchC, Nested.threadLaunchAtCells] at hs
+  split at hs
+  · cases hx : threads a with
+    | none => simp [Scale.threadLaunchAt, Scale.threadLaunch, hx] at hs
+    | some x =>
+      simp only [Scale.threadLaunchAt, Scale.threadLaunch, hx, Option.map_some,
+        Option.some.injEq] at hs
+      subst hs
+      split
+      · next hax =>
+        subst hax
+        cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
+        | error e => trivial
+        | ok q =>
+          obtain ⟨f, tx, hf, rfl⟩ := K22Lowering.k22_initialCursor_ok x σ cfg clearCfg hi
+          refine ⟨⟨rfl, rfl, tx, .inl rfl⟩, rfl, k22Low_segOkT cfg clearCfg tx,
+            fun σ' n hn r hmem => ?_⟩
+          change (n, Expr.Scalar.region r) ∈ f.names at hmem
+          rw [k22_toExecFrame_names hf] at hmem
+          rcases List.mem_append.1 hmem with hz | ht
+          · obtain ⟨y, hy, he⟩ := List.mem_map.1 (List.of_mem_zip hz).2
+            have := (List.of_mem_zip hz).2
+            simp only [List.mem_map] at this
+            obtain ⟨i, -, hi'⟩ := this
+            exact absurd hi' (by simp)
+          · intro q hq hqp
+            subst hqp
+            exact hav x hx n hn r ht hq
+      · trivial
+  · cases hx : threads a with
+    | none => simp [hx] at hs
+    | some x =>
+      simp only [hx, Option.map_some, Option.some.injEq] at hs
+      subst hs
+      trivial
+
+/-- UNSIGNED. **`hcells` on every run of the generated launch, with the per-cursor premises
+discharged.** On a run of `genLaunchC` from `σ` to `u`, if no write target of the K22 body is bound
+by the launch arguments to a region holding a `topk_idx` cell of rank `rank` (`K22TensorsAvoid`),
+the `topk_idx` cells of `u.mem` are those of every start frame `f0` of `ScaleArgs.toExecFrame σ`:
+the premise `hcells` of `genK22C_segExtra_launch` at `u.mem`. -/
+theorem genK22C_topk_hcells_generated (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {u : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched u) (rank : Rank)
+    (hav : ∀ o, K22TensorsAvoid threads ⟨.global rank, "topk_idx", o⟩)
+    {a : ScaleArgs} {f0 : Expr.Frame} (hf0 : a.toExecFrame σ none = .ok f0) :
+    ∀ o, u.mem.cell ⟨.global rank, "topk_idx", o⟩ = f0.memory.cell ⟨.global rank, "topk_idx", o⟩ :=
+  fun o => by
+    rw [k22_toExecFrame_memory hf0]
+    exact run_cell_keep run (genK22C_topkG_start env σ threads cfg clearCfg (hav o))
+      (genK22C_cellKeepCut env σ threads cfg clearCfg (k22WalkSync_topkG threads cfg clearCfg rfl)
+        (k22WalkKeeps_topkG threads cfg clearCfg rfl))
+
+/-- UNSIGNED. **Writer 1's `genK22C_segExtra_launch` on a run, with `hcells` discharged**: on a run
+of `genLaunchC` from `σ` to `u`, `K22SegExtra` holds at the resumed cursor `p2` in the run's memory
+`u.mem`, for the start frame `f0` of `ScaleArgs.toExecFrame σ`, under `K22TensorsAvoid` at the
+`topk_idx` cells in place of `hcells`. -/
+theorem genK22C_segExtra_run (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {u : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched u)
+    (h : RankClearBarrier clearCfg) (L : LayoutParams) (rank : Rank) (bx : Nat) {tx g : Nat}
+    (htx : tx < 256) (a : ScaleArgs) (hctx : a.worker.allocs = k22Allocs) (hk : K22Consts a.consts)
+    (hag : a.worker.agent = .thread a.worker.cta g tx) (htid : a.worker.tid.isSome = Bool.true)
+    {f0 : Expr.Frame} (hf0 : a.toExecFrame σ none = .ok f0)
+    (hbs : a.binders = [`bx]) (hf : K22StartFrame f0) {g1 g2 g3 : Expr.Frame}
+    (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run f0 = .ok g1)
+    (h2 : (stmtsFx a.worker (((genBodyC cfg clearCfg).drop 9).take 6)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 = .ok g2)
+    (h3 : (stmtsFx a.worker ((armOf (dl118C cfg clearCfg)).take 2)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g2 = .ok g3)
+    {p2 : Cursor}
+    (hnames : p2.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: g3.names)
+    (htopk : K22TopkInput L rank f0)
+    (hav : ∀ o, K22TensorsAvoid threads ⟨.global rank, "topk_idx", o⟩)
+    (hepr : a.tensors.lookup `experts_per_rank = some (.integer L.expertsPerRank))
+    (hfree : ∀ m ∈ k22TokNames, a.tensors.lookup m = none)
+    (hbound : L.topK < 2^31) (hrange : (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31) :
+    K22SegExtra L rank bx tx a.worker.storage (p2.frame u.mem) :=
+  genK22C_segExtra_launch cfg clearCfg h L rank bx htx a hctx hk hag htid hf0 hbs hf h1 h2 h3 hnames
+    u.mem htopk (genK22C_topk_hcells_generated env σ threads cfg clearCfg run rank hav hf0) hepr hfree
+    hbound hrange
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
