@@ -94,16 +94,25 @@ theorem namedEvent_k25_id0 :
         (id := 0) (count := 32) 1 (by decide) (by decide) (by decide)
 
 /-- Closed witness of owner decision (c) at the cursor level (`NamedSyncCut.namedHalf_id0_eq_blockPhaseObject`):
-K28 `DC:216` at `send_rank_id = 0` (`named = [0, 1]`, `threads = 128`) emits on
-`blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6`, sharing counter `6` with
-plain `T.sync_threads()` (`DC:237`) when both occur in the same CTA. -/
+K28 `DC:216` at `send_rank_id = 0` (`named = [0, 1]`, `threads = 128`) and plain `T.sync_threads()`
+(`DC:237`, via `NamedSyncCut.blockEventWithNamed`) both emit arrival and return wait on the exact
+same counter `blockPhaseObjectWithNamed [0, 1] cta 128 = Counter.phase cta 6` when both occur in
+the same CTA (with their separate per-kind thresholds `32` vs `128`). -/
 theorem k28_block_aliases_named_id0 :
     NamedSyncCut.half [0, 1] cta 128 0 32 0 =
       .bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128, .add, 1, .atomic .cta .release⟩ ∧
     NamedSyncCut.half [0, 1] cta 128 0 32 1 =
-      .wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128) .ge 32 (.atomic .cta .acquire) :=
+      .wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128) .ge 32 (.atomic .cta .acquire) ∧
+    NamedSyncCut.blockEventWithNamed [0, 1] thread 128 0 =
+      .ok (.bump ⟨NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128, .add, 1, .atomic .cta .release⟩) ∧
+    NamedSyncCut.blockEventWithNamed [0, 1] thread 128 1 =
+      .ok (.wait (NamedSyncCut.blockPhaseObjectWithNamed [0, 1] cta 128) .ge 128 (.atomic .cta .acquire)) :=
   ⟨NamedSyncCut.namedHalf_id0_eq_blockPhaseObject [0, 1] cta 128 32 0,
-   NamedSyncCut.namedHalf_id0_eq_blockPhaseObject [0, 1] cta 128 32 1⟩
+   NamedSyncCut.namedHalf_id0_eq_blockPhaseObject [0, 1] cta 128 32 1,
+   by simpa [NamedSyncCut.blockHalfWithNamed] using
+        NamedSyncCut.blockEventWithNamed_eq [0, 1] (c := cta) (g := 0) (t := 5) (threads := 128) 0 (by decide),
+   by simpa [NamedSyncCut.blockHalfWithNamed] using
+        NamedSyncCut.blockEventWithNamed_eq [0, 1] (c := cta) (g := 0) (t := 5) (threads := 128) 1 (by decide)⟩
 
 /-- Closed witness of `NamedSyncCut.blockPhaseObjectWithNamed_ne_named` on non-zero `id = 3`:
 in a launch with `named = [0, 1, 2, 3]` and `threads = 128`, named barrier `id = 3`

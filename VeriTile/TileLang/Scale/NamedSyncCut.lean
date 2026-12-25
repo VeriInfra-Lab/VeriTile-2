@@ -23,9 +23,11 @@ Under owner decision (c) (owner list 81 item 11), plain `T.sync_threads()` stays
 `blockPhaseObjectWithNamed named c threads` (`Counter.phase c (blockPhaseId named warps)`),
 named barrier `id = 0` shares that exact same counter (`NamedSyncCut.namedHalf_id0_eq_blockPhaseObject`),
 and every non-zero `id ∈ named` (`id ≠ 0`) uses `Counter.phase c id` (provably disjoint from
-`blockPhaseObjectWithNamed` via `blockPhaseObjectWithNamed_ne_named`). Keeping the per-kind
-tallies `SyncCut.phaseName` and `NamedSyncCut.phaseName 0` separate on the shared counter stays
-pending owner decision (as recorded in the sign package). -/
+`blockPhaseObjectWithNamed` via `blockPhaseObjectWithNamed_ne_named`). Per owner list 82 item 5
+(answered (a)), the per-kind tallies `SyncCut.phaseName` and `NamedSyncCut.phaseName 0` stay
+separate on the shared id-0 counter (`T.sync_threads()` waits for `(k / 2 + 1) * threads` and
+`T.sync_threads(0, n)` waits for `(k / 2 + 1) * n`, each on its own per-thread tally), and no
+completion claim is made for a CTA that uses both (draft limits row in the sign package). -/
 
 namespace VeriTile.TileLang.Scale
 

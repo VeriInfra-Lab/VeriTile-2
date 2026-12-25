@@ -36,7 +36,7 @@ Under owner decision (c) (owner list 81 item 11), named barrier `id = 0` is mapp
 `blockPhaseId` and `blockPhaseId_ne_cta` unchanged), while every non-zero `id ≠ 0` uses
 `Counter.phase c id`. This reflects pinned TileLang `35850c06` and TileScale `9ba8a605`, where
 hardware barrier id `0` is `__syncthreads()` (`bar.sync 0`), ids `1–2` are reserved for
-compiler-inserted reduction barriers (checked by a coordinator GPU batch), and K25
+compiler-inserted reduction barriers (to be checked by GPU batch `deepep-namedbar-id-001`), and K25
 (`DD:410, 461, 509`), K26 (`DD:652, 703, 738`), and K28 (`DC:216`) execute
 `responsible_rank = 0` / `send_rank_id = 0`. Accordingly, `barrierId = 0` is admitted when
 `0 ∈ x.named` and shares the plain block barrier counter; for `id ≠ 0` with `id ∈ x.named`,
@@ -50,9 +50,14 @@ This module enforces the structural S2 guards:
 - `x.warps = (x.threads + 31) / 32`;
 - and `0 < x.epoch` for `.namedBarrier`.
 
-Two follow-up points stay pending owner decision (leaving signed files unchanged here): updating
-signed `Instances.tileNamedBarrier` and A4's "Event interface" sentence for `id = 0`, and the
-per-kind threshold on a shared counter when a CTA mixes plain `T.sync_threads()` with named `id = 0`.
+Owner list 82 item 5 answered (a) on both follow-up points (leaving signed files unchanged):
+(1) `namedBarrier_eq_tileNamedBarrier` keeps `x.barrierId ≠ 0` and signed `Instances.tileNamedBarrier`
+and A4's "Event interface" sentence stay unchanged — at `id = 0`, placing the event on
+`Counter.phase c (blockPhaseId named warps)` instead of `Counter.phase c 0` is a disclosed
+deliberate deviation from A4's unchanged Event-interface text under owner decision (c);
+(2) on the shared id-0 counter, `T.sync_threads()` waits for `(k / 2 + 1) * threads` and
+`T.sync_threads(0, n)` waits for `(k / 2 + 1) * n`, each on its own per-thread tally, and no
+completion claim is made for a CTA that uses both (draft limits row in the sign package).
 Whether to also guard PTX hardware bounds (`barrierId < 16` or `count % 32 = 0`) in `underReading`
 or in a separate hardware-admission layer remains an explicit owner decision point.
 
@@ -160,8 +165,10 @@ theorem namedArrive_eq (r : NamedBarrierReading) (idExpr countExpr : TileLang.Va
 /-- Agreement with signed `Instances.tileNamedBarrier` (A4 + A5(b)) for `x.barrierId ≠ 0`: whenever
 `x` satisfies the structural guards with `x.barrierId ≠ 0` and `roster` is a duplicate-free list of
 `x.count` threads in CTA `c` containing the issuer, `underReading` produces the exact same
-`Option Instance` as `tileNamedBarrier`. (At `x.barrierId = 0`, under owner decision (c)
-`underReading` uses `blockPhaseId` while signed `Instances.tileNamedBarrier` stays pending owner.) -/
+`Option Instance` as `tileNamedBarrier`. (Answered (a), owner list 82 item 5: row 3 keeps
+`x.barrierId ≠ 0` and signed `Instances.tileNamedBarrier` and A4's "Event interface" text stay
+unchanged; at `x.barrierId = 0`, `underReading` places the event on `blockPhaseId` as a disclosed
+deliberate deviation under owner decision (c).) -/
 theorem namedBarrier_eq_tileNamedBarrier (r : NamedBarrierReading)
     (idExpr countExpr : TileLang.Value) (x : NamedArgs) {c : Cta} {g t : Nat}
     (roster : List Agent) (hi : x.issuer = .thread c g t)
@@ -221,7 +228,10 @@ theorem namedBarrier_id0_shares_blockBarrier_counter
   · simpa [hyn, hyw] using TileLangSync.blockBarrier_eq y hyi hye hytpos hyw'
 
 /-- TileScale specialization of `namedBarrier_eq` carrying the registered signed premises A4 and
-A5(b) explicitly. -/
+A5(b) explicitly. Note (disclosed deliberate deviation under owner decision (c); A4's
+"Event interface" text stays unchanged per owner list 82 item 5 (a)): at `x.barrierId = 0`,
+`namedPhaseObject` places the event on `Counter.phase c (blockPhaseId x.named x.warps)` rather
+than `Counter.phase c 0`. -/
 theorem namedBarrier_eq_tileScale
     (hA4 : Assumption.sync_threads_group_barrier)
     (hA5 : Assumption.tilescale_barrier_orders_memory)
