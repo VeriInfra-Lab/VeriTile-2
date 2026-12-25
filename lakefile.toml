@@ -971,6 +971,7 @@ globs = [
   "tests.lean.TileScaleUniformCells",
   "tests.lean.TileLangScaleSyncCut",
   "tests.lean.TileScaleCursorLoop",
+  "tests.lean.TileScaleCursorLoopDynamic",
   "tests.lean.TileLangScaleBlocksCut",
   "tests.lean.TileLangScaleMemCut",
   "tests.lean.TileLangScaleSignalFill",
