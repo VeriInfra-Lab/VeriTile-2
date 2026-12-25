@@ -372,7 +372,13 @@ theorem reach_good {l : Launch (Except String Cursor)} {a : Agent} {ctx : Worker
   | fire _ _ ih => exact fun p hp => ih.2.2 _ _ hp
 
 /-- Every started agent of `l` runs a nested-site program of a worker acting as itself, with a
-sound library, from a start whose names are scoped. -/
+sound library, from a start whose names are scoped.
+
+Reuse caveat: this fails for a launch whose thread map also starts agents under the wrong warp
+index (for example the unpatched K24 `genThreads`, which admits `.thread ⟨r, [0]⟩ _ tx`): such an
+agent starts at a TileScale thread-identity error and runs the blocked program, not
+`Nested.program`. Launches built with `Nested.threadLaunchAtCells` meet it by `rfl`; launches
+built with `WarpOps.threadLaunch` need their own `program` equation. -/
 def NestedStarts (l : Launch (Except String Cursor)) : Prop :=
   ∀ a pc, l.start a = some pc → (∀ p, pc = .ok p → Expr.Scoped a p.names) ∧
     ∃ ctx layout lib, l.program a = Nested.program ctx layout lib ∧ ctx.agent = a ∧

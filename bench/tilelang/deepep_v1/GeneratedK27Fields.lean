@@ -17,12 +17,15 @@ covers every started thread: the clear arm of CTA `0` and the scan arm of CTAs `
 - `k27Wrap_soundLaunch_of_rosters`: `SoundLaunch` of the wrapper under `K27GridRank` and the
   `rosters` field, the one obligation left.
 
-Vacuity labels (owner list 83 item 4d). The four field theorems hold for every thread class, but
-for the scan threads of CTAs `1..C` they are expected to be vacuous past the start state:
-`GeneratedK27Start.scan_walk_fails` shows that the walk of the scan arm fails in every frame, so a
-scan thread whose start walk selects the scan arm issues no event. That a scan CTA's start walk
-selects the scan arm is not proved, and neither is a first step of a CTA-0 thread, so
-non-vacuity for the clear arm is open.
+Vacuity labels (owner list 83 item 4d). The four field theorems hold for every thread class. For
+the scan threads of CTAs `1..C` they are vacuous past the start state:
+`GeneratedK27Start.genK27_scan_start_fails` shows that a scan thread's start walk selects the scan
+arm and fails, so the thread takes no step (its start segment fails). The initial configuration is
+then a `Fault` for every `N ≥ 1` and `C ≥ 1`, and any later K27 `¬ Fault`, `Safe` or
+`ImplementsAll` claim on this launch is false until the front end admits `DC:47` (`T.ceildiv`,
+#2928) and `DC:45` (`T.thread_return`). For CTA `0` they are not vacuous at the start:
+`GeneratedK27Start.genK27_cta0_steps` shows every CTA-0 thread issues the `DC:36` arrival. Steps
+past that arrival are not shown.
 
 Not proved here: `rosters` (it needs the roster of every counter and phase object the threads
 use, as `K24Roster` does for K24), any event of the scan arm past the `DC:52` refusal, and any
