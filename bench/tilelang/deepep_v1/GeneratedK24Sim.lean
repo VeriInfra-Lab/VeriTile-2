@@ -222,12 +222,31 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   without the value map: `genK24P_post_upToZero` and `k24Wrap_post_upToZero`. CANDIDATE,
   PENDING THE OWNER'S CHOICE (owner option (d), not a ledger claim):
   `k24Wrap_implementsAll_upToZero_candidate`, which does not mention `ctrlNat`.
+- Round 20 (owner list 81 items 12–14: option (d), `ctrlNat` as a definition, the four
+  environment premises named). `K24ExtraCleared` (the extra cleared cells of `1 < C`),
+  `genK24P_extraCleared`, **`k24Gen_to_wrap_sim`** (every generated run is matched by a wrapper
+  run with the same schedule and final machine; complete when the generated run is) and
+  **`k24_wrap_claim`**, the sign-package candidate: `ImplementsAll` for the wrapper with the hand
+  frame read through `ctrlNat` and the extra cells at the int32 zero, and `Completes`. The
+  stronger companion `k24_wrap_claim_upToZero` (the up-to-zero postcondition in place of
+  `ctrlNat`, vacuity review 8056356864) and `zeroCell_region` (`zeroCell` is the same int32 zero
+  for all four slots). The closed witness `k24_wrap_claim_witness` (`k24WitnessEnv`,
+  `k24WitnessEnv_roster`: two ranks, two channels, the all-zero state). UNSIGNED, not a ledger
+  claim.
 
 Owner-choice dependencies of the candidates (round 19). No hypothesis of
 `k24Wrap_soundLaunch_candidate`, `k24Wrap_implementsAll_candidate` or
 `k24Wrap_implementsAll_upToZero_candidate` encodes a pending owner choice. Each hypothesis (`hN`,
 `hσ`, `hcount`, `hN128`, `hC`, `hg`, `hro`, `hinit`, `hw`, `hnum`, `h1`, `h2`, `hsym`) is a named
-premise of a field or of the postcondition. The three pending choices sit in the conclusions:
+premise of a field or of the postcondition, so none of them encodes one of the three pending
+choices below (option (d), `footprints`/`groups`, `ctrlNat`). Seven of them are environment or
+start-state premises, which owner list 81 item 12 (option (a)) and owner list 80 item 8 keep as
+named premises, each with a draft limits row in the K24 sign package (round 20): `hsym` is
+`K24SignalSymm` (draft DL-168), `hg` is `K24GridRank` (draft DL-169), `hro` is `K24Roster` (draft
+DL-170), `hw` is `NumRanksCells` (draft DL-171), and `hinit`, `h1` and `h2` are `K24CounterInit`,
+`K24WordInitCounting` and `K24WordInitBound` (DL-167, declared). The others (`hN`, `hσ`,
+`hcount`, `hN128`, `hC`, `hnum`) fix the launch shape. The three pending choices sit in the
+conclusions:
 1. Option (d): the launch argument `k24WrapLaunch v env σ₀ C N` of `SoundLaunch` and
    `ImplementsAll`, in place of the generated launch `genK24PLaunch (plan128 v) env σ₀ C N`.
 2. `footprints` and `groups` at cursors no agent reaches: the program-state type `K24RPC` of the
@@ -8944,5 +8963,210 @@ theorem k24Wrap_implementsAll_upToZero_candidate (v : Nat) (env : Dist.Launch Un
 #print axioms genK24P_post_upToZero
 #print axioms k24Wrap_post_upToZero
 #print axioms k24Wrap_implementsAll_upToZero_candidate
+
+/-! ## Round 20: the K24 sign-package candidate (owner list 81 items 12–14)
+
+UNSIGNED, a sign-package candidate, not a ledger claim. The owner chose option (d) (item 14): the
+claim is proved for the wrapper launch `k24WrapLaunch`, and `k24Gen_to_wrap_sim` maps every run
+of the generated launch to a wrapper run. The hand frame is read through the definition
+`ctrlNat` (item 13). The environment premises `K24SignalSymm`, `K24GridRank`, `K24Roster` and
+`NumRanksCells` are named premises (item 12, option (a)); `K24CounterInit`, `K24WordInitCounting`
+and `K24WordInitBound` are the named premises of DL-167. No signed statement or frozen definition
+changes. -/
+
+section Round20
+
+/-- UNSIGNED (round 20). **The extra cleared cells of `1 < C`**: on every rank `r < N`, cell
+`[c, s]` of each of the four control tensors with `0 < c < C` and `s < N` (offset `c * N + s`)
+holds the int32 zero `zeroCell`. These cells are no hand control word (`genK24P_extra_cell`), so
+`ctrlNat` leaves them as they are and `AfterNotifyCachedDispatchFrame` says nothing about them. -/
+def K24ExtraCleared (C N : Nat) (m : DistState) : Prop :=
+  ∀ r c s : Nat, r < N → 0 < c → c < C → s < N → ∀ slot : Fin 4,
+    m.cell ⟨.global r, ⟨slotRegion slot⟩, c * N + s⟩ = zeroCell C N r "channel_start_offset"
+
+/-- UNSIGNED (round 20). Every complete run of the generated launch ends with the extra cleared
+cells at the int32 zero: each such cell is in the cleared share of thread
+`(c * N + s) / v % 128` of its rank (`genK24P_mem_clearShare`), and `genK24P_post` zeroes every
+cleared share. -/
+theorem genK24P_extraCleared (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (hc : Complete f) :
+    K24ExtraCleared C N f.mem := by
+  intro r c s hr _ hcC hs slot
+  refine (genK24P_post v env hN hσ hcount hC run hc).2.1 r ((c * N + s) / v % 128) _ hr
+    (Nat.mod_lt _ (by decide)) ⟨slotRegion slot, ?_, ?_⟩
+  · fin_cases slot <;> simp [slotRegion, ctrlRegions]
+  · rw [genK24P_mem_clearShare]
+    exact ⟨c, hcC, s, hs, rfl, genK24P_ctrl_addrAt C N r c s slot⟩
+
+/-- UNSIGNED (round 20). **The simulation from generated runs to wrapper runs** (owner list 81
+item 14). Every run of the generated launch from the initial configuration of `σ` is matched by a
+run of the wrapper launch from its initial configuration of `σ`, with the same schedule and the
+same final memory, history and pending transfers; the wrapper run is complete when the generated
+run is. The other direction is `k24Wrap_run_sim`. -/
+theorem k24Gen_to_wrap_sim (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat)
+    {σ : DistState} {sched : Schedule} {f' : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f') :
+    ∃ f, Run (k24WrapLaunch v env σ₀ C N) ((k24WrapLaunch v env σ₀ C N).initial σ) sched f ∧
+      f.toMachine = f'.toMachine ∧ (Complete f' → Complete f) := by
+  obtain ⟨f, r, hR⟩ := k24Wrap_run_rev_initial v env σ₀ C N run
+  exact ⟨f, r, hR.1, k24Wrap_complete_rev hR⟩
+
+/-- SIGN-PACKAGE CANDIDATE (round 20, owner list 81 items 12–14); UNSIGNED, NOT A LEDGER CLAIM.
+**The K24 claim, for the wrapper launch, read through `ctrlNat`.** For every vector width `v`,
+environment `env`, channel count `0 < C` and rank count `N ≤ 128` (with the int32 bounds of the
+launch shape), under the four named environment premises (`K24SignalSymm`, `K24GridRank`,
+`K24Roster`, `NumRanksCells`) and the DL-167 premises (`K24CounterInit` on the launch,
+`K24WordInitCounting` and `K24WordInitBound` on the start state `σ` with `σ.numRanks = N`):
+- `ImplementsAll`: the wrapper launch is `Safe` (`SoundLaunch`, `DRF`, no `Fault`), and every
+  complete run ends in a memory that, read through `ctrlNat` on the hand control words, meets the
+  signed `AfterNotifyCachedDispatchFrame N σ`, and whose extra cleared cells of `1 < C`
+  (`K24ExtraCleared`) hold the int32 zero;
+- `Completes`: some run is complete and race-free.
+Generated runs map to wrapper runs by `k24Gen_to_wrap_sim`. -/
+theorem k24_wrap_claim (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hN128 : N ≤ 128) (hC : 0 < C)
+    (hsym : K24SignalSymm env) (hg : K24GridRank env N)
+    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hw : NumRanksCells env.cells)
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
+    {σ : DistState} (hnum : σ.numRanks = N)
+    (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) :
+    ImplementsAll (k24WrapLaunch v env σ₀ C N) σ
+      (fun f => AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) ∧
+        K24ExtraCleared C N f.mem) ∧
+    Completes (k24WrapLaunch v env σ₀ C N) σ := by
+  refine ⟨⟨(k24Wrap_implementsAll_candidate v env hN hσ hcount hN128 hC hg hro hinit hw hnum
+      h1 h2 hsym).1, fun _ _ run hc => ⟨k24Wrap_post_mapped v env hN hσ hcount hC hw hnum run hc,
+      ?_⟩⟩, k24Wrap_completes v env hN hσ hcount hN128 h1 h2 hsym⟩
+  obtain ⟨f', run', hR⟩ := k24Wrap_run_sim (k24Wrap_initial_rel v env σ₀ C N σ) run
+  rw [show _ = f'.mem from congrArg Machine.mem hR.1]
+  exact genK24P_extraCleared v env hN hσ hcount hC run' (k24Wrap_complete hR hc)
+
+end Round20
+
+#axiomsClean genK24P_extraCleared
+#axiomsClean k24Gen_to_wrap_sim
+#axiomsClean k24_wrap_claim
+
+#print axioms genK24P_extraCleared
+#print axioms k24Gen_to_wrap_sim
+#print axioms k24_wrap_claim
+
+/-! ## Round 20: a stronger companion of `k24_wrap_claim` without the value map (UNSIGNED)
+
+Vacuity review 8056356864 item 1: the up-to-zero postcondition states the final memory directly
+(the hand frame off the control words, and the int32 zero on every hand control word), so it is
+stronger than the reading through `ctrlNat`. The claim stays `k24_wrap_claim` (owner list 81
+item 13); this companion is for the owner's comparison. -/
+
+section Round20Companion
+
+/-- UNSIGNED (round 20). `zeroCell` does not depend on its region argument: all four control
+tensors have dtype `int`, so `zeroCell C N r "channel_start_offset"` is the int32 zero of every
+slot. -/
+theorem zeroCell_region (C N r : Nat) (a b : String) : zeroCell C N r a = zeroCell C N r b := rfl
+
+/-- UNSIGNED (round 20), COMPANION OF `k24_wrap_claim` (same premises, not a ledger claim).
+`ImplementsAll` for the wrapper with the up-to-zero postcondition of `k24Wrap_post_upToZero` in
+place of the reading through `ctrlNat`: the final memory agrees with some memory meeting the
+signed `AfterNotifyCachedDispatchFrame N σ` in `numRanks`, in `context` and off the hand control
+words, and every hand control word holds the int32 zero; plus `K24ExtraCleared` and
+`Completes`. -/
+theorem k24_wrap_claim_upToZero (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hN128 : N ≤ 128) (hC : 0 < C)
+    (hsym : K24SignalSymm env) (hg : K24GridRank env N)
+    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hw : NumRanksCells env.cells)
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
+    {σ : DistState} (hnum : σ.numRanks = N)
+    (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) :
+    ImplementsAll (k24WrapLaunch v env σ₀ C N) σ (fun f =>
+      (∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = f.mem.numRanks ∧
+        m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = f.mem.cell p) ∧
+        ∀ s d : Fin N, ∀ slot : Fin 4,
+          f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset") ∧
+      K24ExtraCleared C N f.mem) ∧
+    Completes (k24WrapLaunch v env σ₀ C N) σ := by
+  have h := k24_wrap_claim v env hN hσ hcount hN128 hC hsym hg hro hw hinit hnum h1 h2
+  exact ⟨⟨h.1.1, fun _ _ run hc =>
+    ⟨k24Wrap_post_upToZero v env hN hσ hcount hC hw hnum run hc, (h.1.2 _ _ run hc).2⟩⟩, h.2⟩
+
+end Round20Companion
+
+#axiomsClean zeroCell_region
+#axiomsClean k24_wrap_claim_upToZero
+
+#print axioms zeroCell_region
+#print axioms k24_wrap_claim_upToZero
+
+/-! ## Round 20: a closed instance of every premise of `k24_wrap_claim` (UNSIGNED) -/
+
+section Round20Witness
+
+/-- UNSIGNED (round 20). The witness roster: every rendezvous counter lists the `128 N` generated
+threads (thread `i % 128` of rank `i / 128`), and every block phase object of a CTA on rank `r`
+lists the 128 threads of rank `r`. -/
+def k24WitnessRoster (N : Nat) : Counter → Option (List Agent)
+  | .rendezvous _ => some ((List.range (128 * N)).map fun i => genAgent (i / 128) (i % 128))
+  | .phase c _ => some ((List.range 128).map (genAgent c.rank))
+  | _ => none
+
+/-- UNSIGNED (round 20). The witness environment: every region symmetric, one grid dimension on
+every rank, every abstract counter starting at `0`, the witness roster and the hand cell writes
+`notifyCellWrites`; it runs no program of its own. -/
+def k24WitnessEnv (N : Nat) : Dist.Launch Unit where
+  program a := ⟨fun _ => noRunSeg a, fun _ _ => .finish⟩
+  start _ := none
+  symm _ := Bool.true
+  reach := (repairedK24Launch N repairedNotifyVariant).reach
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster := k24WitnessRoster N
+  cells := notifyCellWrites
+
+/-- UNSIGNED (round 20). The witness environment meets `K24Roster` and `K24CounterInit` for the
+generated launch, for every `v`, `σ₀`, `C` and `N`. -/
+theorem k24WitnessEnv_roster (v : Nat) (σ₀ : DistState) (C N : Nat) :
+    K24Roster N (genK24PLaunch (plan128 v) (k24WitnessEnv N) σ₀ C N) ∧
+    K24CounterInit (genK24PLaunch (plan128 v) (k24WitnessEnv N) σ₀ C N) := by
+  refine ⟨⟨⟨_, rfl, ?_, by simp, fun r tx hr htx => ?_⟩, fun r _ => ⟨_, rfl, ?_, by simp, rfl,
+    fun tx htx => List.mem_map.2 ⟨tx, List.mem_range.2 htx, rfl⟩⟩⟩, rfl⟩
+  · refine List.Nodup.map_on (fun i _ j _ h => ?_) List.nodup_range
+    obtain ⟨h1, h2⟩ := genAgent_inj h
+    omega
+  · exact List.mem_map.2 ⟨128 * r + tx, List.mem_range.2 (by omega), by
+      rw [show (128 * r + tx) / 128 = r by omega, show (128 * r + tx) % 128 = tx by omega]⟩
+  · exact List.Nodup.map (fun _ _ h => (genAgent_inj h).2) List.nodup_range
+
+/-- UNSIGNED (round 20). **Every premise of `k24_wrap_claim` holds at a closed instance**: two
+ranks, two channels (so the extra cleared cells exist), vector width 1, the witness environment
+and the all-zero `nat` state `mkNotifyState 2`, and so the claim's conclusion holds there. -/
+theorem k24_wrap_claim_witness :
+    ImplementsAll (k24WrapLaunch 1 (k24WitnessEnv 2) (mkNotifyState 2) 2 2) (mkNotifyState 2)
+      (fun f => AfterNotifyCachedDispatchFrame 2 (mkNotifyState 2) (ctrlNat 2 f.mem) ∧
+        K24ExtraCleared 2 2 f.mem) ∧
+    Completes (k24WrapLaunch 1 (k24WitnessEnv 2) (mkNotifyState 2) 2 2) (mkNotifyState 2) :=
+  k24_wrap_claim 1 (k24WitnessEnv 2) (by decide) rfl (by decide) (by decide) (by decide) rfl
+    (fun _ _ => rfl) (k24WitnessEnv_roster 1 (mkNotifyState 2) 2 2).1 numRanksCells_notify
+    (k24WitnessEnv_roster 1 (mkNotifyState 2) 2 2).2 rfl (fun _ _ _ _ => ⟨0, rfl⟩)
+    (fun _ _ n _ _ h => by
+      have h3 : (some 0 : Option Nat) = some n :=
+        congrArg (fun c : VeriTile.Triton.MemCell => c.readAs .nat) h
+      have := Option.some.inj h3
+      omega)
+
+end Round20Witness
+
+#axiomsClean k24WitnessEnv_roster
+#axiomsClean k24_wrap_claim_witness
+
+#print axioms k24WitnessEnv_roster
+#print axioms k24_wrap_claim_witness
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
