@@ -2045,14 +2045,14 @@ theorem genK22C_segFrame (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (actor : Agent) (pc : Except String Cursor) :
     SegFrame (((genLaunchC env σ threads cfg clearCfg).program actor).segment pc) := by
-  simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt, Nested.threadLaunch]
+  simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt, Unroll.threadLaunchLib]
   split
   · next a _ =>
     split
     · cases pc with
-      | error _ => intro σ σ' h; simp [Nested.program] at h
+      | error _ => intro σ σ' h; simp [Unroll.program] at h
       | ok p =>
-        exact fxSound_segFrame (Nested.walk_sound_lib
+        exact fxSound_segFrame (Unroll.walk_sound_lib
           (contractsSoundAt_threadLibraryAt a.worker _) (thread_allocsScoped _ _ _) _ p).fx _
     · intro σ σ' h; exact nomatch h
   · intro σ σ' h; exact nomatch h
@@ -2576,11 +2576,17 @@ def K22WalkSync (threads : Agent → Option ScaleArgs) (G : Except String Cursor
       (∀ th, SyncCut.threadsOf g.names = .ok th → th = 256) ∧
       ∀ j, G (.ok ((Cursor.start g ss p.signals).barrierNext s j))
 
+/-- UNSIGNED candidate premise (round 8, after #2946). **No cursor in `G` holds a loop that hides a
+site**, so a participant of `genLaunchC` (stated with `Unroll.program`) has the segment and next
+event of `Nested.program` there (`genLaunchC_program_nested`). -/
+def K22NoLoopHide (G : Except String Cursor → Prop) : Prop :=
+  ∀ p, G (.ok p) → TileLang.Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false
+
 /-- UNSIGNED. **The per-cut premise of `genLaunchC` from the walk premise.** -/
 theorem genK22C_cutPhase (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     {c : Cta} {members : List Agent} {G : Except String Cursor → Prop}
-    (hw : K22WalkSync threads G)
+    (hw : K22WalkSync threads G) (hl : K22NoLoopHide G)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread c g t → x.threadAgent ∈ members)
     (hc : ∀ a ∈ members, ∃ g t, a = .thread c g t) :
@@ -2588,10 +2594,12 @@ theorem genK22C_cutPhase (env : Dist.Launch Unit) (σ : DistState)
   intro a pc σ' h t k hG hnext
   by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
   · obtain ⟨x, hx, rfl⟩ := hpart
-    rw [genLaunchC_program hx] at hnext
     cases pc with
-    | error e => simp [Nested.program, bind, Except.bind, Except.toOption] at hnext
+    | error e =>
+      rw [genLaunchC_program hx] at hnext
+      simp [Unroll.program, bind, Except.bind, Except.toOption] at hnext
     | ok p =>
+      rw [(genLaunchC_program_nested hx (.inl (hl p hG))).2] at hnext
       simp only [Nested.program, bind, Except.bind] at hnext
       cases hwr : (Nested.walk x.worker x.signalRegion p
           (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
@@ -2628,7 +2636,7 @@ theorem genK22C_cutPhase (env : Dist.Launch Unit) (σ : DistState)
               rw [hkv]
               exact hG' j
   · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
-      Nested.threadLaunch] at hnext
+      Unroll.threadLaunchLib] at hnext
     split at hnext
     · next x hx =>
       split at hnext
@@ -2652,10 +2660,10 @@ theorem genK22C_rankRound_of_walk (env : Dist.Launch Unit) (σ : DistState)
       x.threadAgent = .thread c g t → x.threadAgent ∈ members)
     (G : Except String Cursor → Prop)
     (hstart : K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph G)
-    (hw : K22WalkSync threads G) :
+    (hw : K22WalkSync threads G) (hl : K22NoLoopHide G) :
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_cut env σ threads cfg clearCfg run hros hlen hnd hthr hinit G hstart
-    (genK22C_cutPhase env σ threads cfg clearCfg hw hm hthr)
+    (genK22C_cutPhase env σ threads cfg clearCfg hw hl hm hthr)
 
 /-! ## 19. Both run-level premises discharged on the generated launch (round 6)
 
@@ -2706,6 +2714,31 @@ theorem k22Low_noOther (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx
   have := k22D_noOther cfg clearCfg
   simp only [k22LowBody, TileLang.Macro.anyNestedList, TileLang.Macro.anyNested, this]
   rfl
+
+theorem k22D_noLoopHide (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    TileLang.Macro.anyNestedList (Unroll.loopHides []) ((genBodyC cfg clearCfg).drop 2) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> decide +kernel
+
+/-- UNSIGNED (round 8). The start cursor's body holds no loop that hides a site. -/
+theorem k22Low_noLoopHide (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    TileLang.Macro.anyNestedList (Unroll.loopHides []) (k22LowBody cfg clearCfg tx) = Bool.false := by
+  have := k22D_noLoopHide cfg clearCfg
+  simp only [k22LowBody, TileLang.Macro.anyNestedList, TileLang.Macro.anyNested, this]
+  rfl
+
+/-- UNSIGNED (round 8). **`K22NoLoopHide` for `k22WalkG`**: what a cursor in `k22WalkG` holds is
+left from the lowered body (`Leaves`), which hides no site in a loop. -/
+theorem k22WalkG_noLoopHide (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    K22NoLoopHide (k22WalkG cfg clearCfg) := by
+  rintro p ⟨-, hsig, tx, hp⟩
+  rw [hsig]
+  rcases hp with hp | ⟨hl, -⟩
+  · rw [hp]; exact k22Low_noLoopHide cfg clearCfg tx
+  · have h0 : Leaves (k22LowBody cfg clearCfg tx) ((k22LowBody cfg clearCfg tx).drop 1) :=
+      .drop (.refl _)
+    exact (h0.trans hl).anyNestedList (k22Low_noLoopHide cfg clearCfg tx)
 
 theorem k22Low_rebinds (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
     TileLang.Macro.rebindsList (k22LowBody cfg clearCfg tx) =
@@ -2798,6 +2831,7 @@ theorem genK22C_rankRound_of_walkG (env : Dist.Launch Unit) (σ : DistState)
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_walk env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
     (k22WalkG cfg clearCfg) hstart (k22WalkSync_of_walkFacts threads cfg clearCfg)
+    (k22WalkG_noLoopHide cfg clearCfg)
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
 namespace VeriTile.Bench.TileScaleDeepEPV1.K22Lowering
@@ -3084,7 +3118,7 @@ theorem genK22C_seg_scalar_join_run (env : Dist.Launch Unit) (σ : DistState)
     simp [k22Var, Allocation.addr]
   have hs : s.mem = g3.memory :=
     genK22C_clearBarrier_segMem env σ threads cfg clearCfg h he hr hth hpc htodo hsig hpend hterm
-      hag h1 hg1 h2 hg2 h3 hn hk hstep
+      hag (by rw [hsig, htodo]; exact k22Low_noLoopHide cfg clearCfg tx) h1 hg1 h2 hg2 h3 hn hk hstep
   refine eval_sc_cell0 hl rfl ?_ hfl ?_
   · show p2.names.lookup n = _
     rw [hnames, lookup_cons_ne hnp, lookup_cons_ne hnp]
@@ -3241,15 +3275,17 @@ def K22WalkKeeps (threads : Agent → Option ScaleArgs) (G : Except String Curso
 theorem genK22C_seg_keep (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     {G : Except String Cursor → Prop} {p : Addr} (hk : K22WalkKeeps threads G p)
-    (a : Agent) (pc : Except String Cursor) (σ1 σ2 : DistState) (hG : G pc)
+    (hl : K22NoLoopHide G) (a : Agent) (pc : Except String Cursor) (σ1 σ2 : DistState) (hG : G pc)
     (hrun : (((genLaunchC env σ threads cfg clearCfg).program a).segment pc).run σ1 = some σ2) :
     σ2.cell p = σ1.cell p := by
   by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
   · obtain ⟨x, hx, rfl⟩ := hpart
-    rw [genLaunchC_program hx] at hrun
     cases pc with
-    | error e => simp [Nested.program] at hrun
+    | error e =>
+      rw [genLaunchC_program hx] at hrun
+      simp [Unroll.program] at hrun
     | ok q =>
+      rw [(genLaunchC_program_nested hx (.inl (hl q hG))).1] at hrun
       simp only [Nested.program, Fx.segment, Walk.fx] at hrun
       change (Prod.fst <$> (Nested.walk x.worker x.signalRegion q
         (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
@@ -3265,7 +3301,7 @@ theorem genK22C_seg_keep (env : Dist.Launch Unit) (σ : DistState)
         subst hrun
         exact hk x hx q σ1 fr.1 fr.2 hG hwr
   · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
-      Nested.threadLaunch] at hrun
+      Unroll.threadLaunchLib] at hrun
     split at hrun
     · next x hx =>
       split at hrun
@@ -3278,16 +3314,19 @@ and `K22WalkKeeps`. -/
 theorem genK22C_cellKeepCut (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     {G : Except String Cursor → Prop} (hw : K22WalkSync threads G) {p : Addr}
-    (hk : K22WalkKeeps threads G p) :
+    (hk : K22WalkKeeps threads G p) (hl : K22NoLoopHide G) :
     CellKeepCut (genLaunchC env σ threads cfg clearCfg) p G := by
-  refine ⟨fun a pc σ1 σ2 hG hrun => genK22C_seg_keep env σ threads cfg clearCfg hk a pc σ1 σ2 hG hrun,
+  refine ⟨fun a pc σ1 σ2 hG hrun =>
+    genK22C_seg_keep env σ threads cfg clearCfg hk hl a pc σ1 σ2 hG hrun,
     fun a pc σ' h t k hG hnext => ?_⟩
   by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
   · obtain ⟨x, hx, rfl⟩ := hpart
-    rw [genLaunchC_program hx] at hnext
     cases pc with
-    | error e => simp [Nested.program, bind, Except.bind, Except.toOption] at hnext
+    | error e =>
+      rw [genLaunchC_program hx] at hnext
+      simp [Unroll.program, bind, Except.bind, Except.toOption] at hnext
     | ok q =>
+      rw [(genLaunchC_program_nested hx (.inl (hl q hG))).2] at hnext
       simp only [Nested.program, bind, Except.bind] at hnext
       cases hwr : (Nested.walk x.worker x.signalRegion q
           (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
@@ -3325,7 +3364,7 @@ theorem genK22C_cellKeepCut (env : Dist.Launch Unit) (σ : DistState)
             unfold SyncCut.half
             split <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject]
   · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
-      Nested.threadLaunch] at hnext
+      Unroll.threadLaunchLib] at hnext
     split at hnext
     · next x hx =>
       split at hnext
@@ -3354,13 +3393,13 @@ theorem genK22C_topk_hcells (env : Dist.Launch Unit) (σ : DistState)
       ((genLaunchC env σ threads cfg clearCfg).initial σ) sched u)
     {G : Except String Cursor → Prop}
     (hstart : ∀ a pc, (genLaunchC env σ threads cfg clearCfg).start a = some pc → G pc)
-    (hw : K22WalkSync threads G) (rank : Rank)
+    (hw : K22WalkSync threads G) (hl : K22NoLoopHide G) (rank : Rank)
     (hk : ∀ o, K22WalkKeeps threads G ⟨.global rank, "topk_idx", o⟩)
     {a : ScaleArgs} {f0 : Expr.Frame} (hf0 : a.toExecFrame σ none = .ok f0) :
     ∀ o, u.mem.cell ⟨.global rank, "topk_idx", o⟩ = f0.memory.cell ⟨.global rank, "topk_idx", o⟩ :=
   fun o => by
     rw [k22_toExecFrame_memory hf0]
-    exact run_cell_keep run hstart (genK22C_cellKeepCut env σ threads cfg clearCfg hw (hk o))
+    exact run_cell_keep run hstart (genK22C_cellKeepCut env σ threads cfg clearCfg hw (hk o) hl)
 
 
 /-! ## 22. `K22WalkKeeps` and `K22WalkSync` for a cursor invariant with a names frame (round 7)
@@ -3650,7 +3689,8 @@ theorem genK22C_topk_hcells_generated (env : Dist.Launch Unit) (σ : DistState)
     rw [k22_toExecFrame_memory hf0]
     exact run_cell_keep run (genK22C_topkG_start env σ threads cfg clearCfg (hav o))
       (genK22C_cellKeepCut env σ threads cfg clearCfg (k22WalkSync_topkG threads cfg clearCfg rfl)
-        (k22WalkKeeps_topkG threads cfg clearCfg rfl))
+        (k22WalkKeeps_topkG threads cfg clearCfg rfl)
+        (fun q hq => k22WalkG_noLoopHide cfg clearCfg q hq.1))
 
 /-- UNSIGNED. **Writer 1's `genK22C_segExtra_launch` on a run, with `hcells` discharged**: on a run
 of `genLaunchC` from `σ` to `u`, `K22SegExtra` holds at the resumed cursor `p2` in the run's memory
