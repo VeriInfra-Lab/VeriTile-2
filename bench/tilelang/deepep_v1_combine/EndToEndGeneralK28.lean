@@ -1413,6 +1413,95 @@ theorem deepep_general_k28_threeRank_state_chain_concrete_witness :
     (hOut ⟨1, by decide⟩ ⟨2, by decide⟩ ⟨0, by decide⟩).2 hdiv |>.trans h1,
     (hOut ⟨2, by decide⟩ ⟨3, by decide⟩ ⟨1, by decide⟩).2 hdiv |>.trans h2⟩
 
+/-- **Zero-binder concrete witness 3 (Positive Ring-Reuse Chain Ending in `generalCombineS4Launch`):**
+Instantiates `concreteExtWitnessParams` with `k28Cap = 2`, `k28Chunk = 1`, `numRedWarps = 2` so
+that `k28Cap = 2 < 3 = E.chRouteLen 0 0 1` while `hCap : 1 + (2 - 1) ≤ 2` holds. Proves
+`2 < E.chRouteLen ⟨0, _⟩ ⟨0, _⟩ ⟨1, _⟩` and constructs a complete, race-free, fault-free unbroken
+S4 chain ending in `generalCombineS4Launch` where the third token's `channel_head_idx ≥ 1` wait
+(published only by the non-blocking coordinator `genCoordNext`) fires, producing exact concrete
+outputs `(5, 7)` at channel 0 token 0 and `(343/2, 175)` at channel 1 token 3. -/
+theorem deepep_general_k28_ring_reuse_concrete_witness :
+    let E := concreteExtWitnessParams
+    2 < E.chRouteLen ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ ∧
+    (∃ (sched22 : Schedule) (f22 : Config K22PC)
+       (sched23 : Schedule) (f23 : Config ExtK23PC)
+       (sched25 : Schedule) (f25 : Config ExtPC)
+       (baseOff : Fin 2 → Fin 2 → Fin 2 → Nat)
+       (sched27 : Schedule) (f27 : Config ExtK27PC)
+       (sched28 : Schedule) (f28 : Config GenCombinePC),
+       let G := genCombineParamsOfDispatch E (routingOfK22State E.toDispatchParams f22.mem)
+         2 1 2 (by decide) (by decide) (by decide) (by decide)
+       Run (k22MultiRankLaunch E.toDispatchParams 256 4 8
+           (by decide) (by decide) (by decide) (by decide) (by decide) {})
+         ((k22MultiRankLaunch E.toDispatchParams 256 4 8
+           (by decide) (by decide) (by decide) (by decide) (by decide) {}).initial
+           (mkGarbageSendHeadState 2)) sched22 f22 ∧ Complete f22 ∧
+       ¬ DataRace (k22MultiRankLaunch E.toDispatchParams 256 4 8
+           (by decide) (by decide) (by decide) (by decide) (by decide) {}) f22.history ∧
+       Run (repairedExtK23Launch 2 2 6 (routingOfK22State E.toDispatchParams f22.mem))
+         ((repairedExtK23Launch 2 2 6 (routingOfK22State E.toDispatchParams f22.mem)).initial f22.mem)
+         sched23 f23 ∧ Complete f23 ∧
+       Run (extendedDispatchLaunch E repairedExtVariant)
+         ((extendedDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧ Complete f25 ∧
+       RecvPutWarpHistoryPaired E baseOff f25.history ∧
+       Run (repairedExtK27Launch 2 2 6)
+         ((repairedExtK27Launch 2 2 6).initial
+           (applyLocalExpertsExt E (witnessVecExpert2H 4) f25.mem)) sched27 f27 ∧ Complete f27 ∧
+       Run (generalCombineS4Launch G) ((generalCombineS4Launch G).initial f27.mem) sched28 f28 ∧
+       Complete f28 ∧
+       ¬ DataRace (generalCombineS4Launch G) f28.history ∧
+       ¬ Fault (generalCombineS4Launch G) f28 ∧
+       combineOfGenS4State G f28.mem ⟨0, Nat.zero_lt_two⟩ (⟨0, Nat.zero_lt_succ 5⟩, ⟨0, Nat.zero_lt_two⟩) = 5 ∧
+       combineOfGenS4State G f28.mem ⟨0, Nat.zero_lt_two⟩ (⟨0, Nat.zero_lt_succ 5⟩, ⟨1, Nat.one_lt_two⟩) = 7 ∧
+       combineOfGenS4State G f28.mem ⟨0, Nat.zero_lt_two⟩ (⟨3, gk28_lt_3_6⟩, ⟨0, Nat.zero_lt_two⟩) = (343 : ℝ) / 2 ∧
+       combineOfGenS4State G f28.mem ⟨0, Nat.zero_lt_two⟩ (⟨3, gk28_lt_3_6⟩, ⟨1, Nat.one_lt_two⟩) = 175) := by
+  intro E
+  have hReuse01 : 2 < E.chRouteLen ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ := by
+    have hLen : E.chRouteLen ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩ = 3 := by
+      simp only [ExtendedDispatchParams.chRouteLen, ExtendedDispatchParams.chRouteTokens,
+        ExtendedDispatchParams.chSliceTokens, ExtendedDispatchParams.tokenStart,
+        ExtendedDispatchParams.tokenEnd, ExtendedDispatchParams.tokensPerChannel,
+        VeriTile.Bench.TileScaleDeepEPV1.Parametric.DispatchParams.tokenToRank,
+        VeriTile.Bench.TileScaleDeepEPV1.Parametric.DispatchParams.ownsExpert,
+        VeriTile.Bench.TileScaleDeepEPV1.Parametric.DispatchParams.numLocalExperts,
+        ExtendedDispatchParams.toDispatchParams, E, concreteExtWitnessParams]
+      decide
+    omega
+  have hStart0 : GenStartS4 (genCombineParamsOfDispatch E E.toDispatchParams.routing
+      2 1 2 (by decide) (by decide) (by decide) (by decide)) (mkGarbageSendHeadState 2) :=
+    ⟨fun _ _ _ => by simp [mkGarbageSendHeadState, VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.mkNotifyState, extSharedTail],
+     fun _ _ _ _ => by simp [mkGarbageSendHeadState, VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.mkNotifyState, extWarpHead],
+     fun _ _ _ => by simp [mkGarbageSendHeadState, VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.mkNotifyState, extWarpRetired]⟩
+  have hdiv : E.numRanks ∣ E.numExperts := by decide
+  obtain ⟨s22, f22, s23, f23, s25, f25, baseOff, s27, f27, s28, f28,
+    r22, c22, d22, r23, c23, -, r25, c25, -, -, hPaired, r27, c27, -, r28, c28, d28, nf28, hOut⟩ :=
+    deepep_general_k28_state_chain_completes E 2 1 2 (by decide) (by decide) (by decide) (by decide)
+      (witnessVecExpert2H 4) 256 4 8 (by decide) (by decide) (by decide) (by decide) (by decide)
+      {} dl85CompilerBarrier_satisfiable {} dl85ClearOrdering_satisfiable
+      (mkGarbageSendHeadState 2) rfl hStart0
+  have h00 : topkExpertEvalExt E (witnessVecExpert2H 4) ⟨0, by decide⟩ ⟨0, by decide⟩
+      (fun h' => E.payloadH ⟨0, by decide⟩ ⟨0, by decide⟩ h') ⟨0, by decide⟩ = 5 := by
+    unfold topkExpertEvalExt; rw [sum_fin2_gk28 (show E.topK = 2 from rfl)]
+    simp only [E, concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  have h01 : topkExpertEvalExt E (witnessVecExpert2H 4) ⟨0, by decide⟩ ⟨0, by decide⟩
+      (fun h' => E.payloadH ⟨0, by decide⟩ ⟨0, by decide⟩ h') ⟨1, by decide⟩ = 7 := by
+    unfold topkExpertEvalExt; rw [sum_fin2_gk28 (show E.topK = 2 from rfl)]
+    simp only [E, concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  have h30 : topkExpertEvalExt E (witnessVecExpert2H 4) ⟨0, by decide⟩ ⟨3, by decide⟩
+      (fun h' => E.payloadH ⟨0, by decide⟩ ⟨3, by decide⟩ h') ⟨0, by decide⟩ = (343 : ℝ) / 2 := by
+    unfold topkExpertEvalExt; rw [sum_fin2_gk28 (show E.topK = 2 from rfl)]
+    simp only [E, concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  have h31 : topkExpertEvalExt E (witnessVecExpert2H 4) ⟨0, by decide⟩ ⟨3, by decide⟩
+      (fun h' => E.payloadH ⟨0, by decide⟩ ⟨3, by decide⟩ h') ⟨1, by decide⟩ = 175 := by
+    unfold topkExpertEvalExt; rw [sum_fin2_gk28 (show E.topK = 2 from rfl)]
+    simp only [E, concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  exact ⟨hReuse01, s22, f22, s23, f23, s25, f25, baseOff, s27, f27, s28, f28,
+    r22, c22, d22, r23, c23, r25, c25, hPaired, r27, c27, r28, c28, d28, nf28,
+    (hOut ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩).2 hdiv |>.trans h00,
+    (hOut ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨1, by decide⟩).2 hdiv |>.trans h01,
+    (hOut ⟨0, by decide⟩ ⟨3, by decide⟩ ⟨0, by decide⟩).2 hdiv |>.trans h30,
+    (hOut ⟨0, by decide⟩ ⟨3, by decide⟩ ⟨1, by decide⟩).2 hdiv |>.trans h31⟩
+
 /-- Initial S4 state for the concrete `hCap` sharpness deadlock instance
 (`chunk = 1, numRedWarps = 2, cap = 1, T = 2`, all tokens routed to rank 0 with payload 0). -/
 private def mkSharpConcreteState : DistState :=
@@ -1421,7 +1510,7 @@ private def mkSharpConcreteState : DistState :=
     else if p.region.name = "x" then MemCell.real 0
     else .of .nat 0
 
-/-- **Zero-binder concrete witness 3 (Sharpness Deadlock + Composed General-K28 Negative Controls):**
+/-- **Zero-binder concrete witness 4 (Sharpness Deadlock + Composed General-K28 Negative Controls):**
 1. Concrete `hCap` sharpness deadlock (`chunk = 1, numRedWarps = 2, cap = 1, T = 2`):
    `Safe ∧ ImplementsAll ∧ ¬ Completes` on `mkSharpConcreteState`.
 2. Composed single-change negative controls directly on a reachable post-`K22 → ExtK23 → ExtK25 →
@@ -1524,6 +1613,7 @@ end ConcreteWitnesses
 #axiomsClean neg_general_k28_controls_composed
 #axiomsClean deepep_general_k28_state_chain_concrete_witness
 #axiomsClean deepep_general_k28_threeRank_state_chain_concrete_witness
+#axiomsClean deepep_general_k28_ring_reuse_concrete_witness
 #axiomsClean deepep_general_k28_negative_controls_concrete_witness
 
 /--
@@ -1573,6 +1663,12 @@ info: Trust assumptions used by deepep_general_k28_threeRank_state_chain_concret
   none
 -/
 #guard_msgs in #print_trust_assumptions deepep_general_k28_threeRank_state_chain_concrete_witness
+
+/--
+info: Trust assumptions used by deepep_general_k28_ring_reuse_concrete_witness:
+  none
+-/
+#guard_msgs in #print_trust_assumptions deepep_general_k28_ring_reuse_concrete_witness
 
 /--
 info: Trust assumptions used by deepep_general_k28_negative_controls_concrete_witness:
