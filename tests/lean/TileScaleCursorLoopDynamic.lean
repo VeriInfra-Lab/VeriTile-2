@@ -58,19 +58,20 @@ private def dc52 : Option Statement :=
   | some s => (Unroll.plan? [] s).isNone && (Unroll.dynamic? [] s).isSome
   | none => Bool.false
 -- In the rewritten launch (`Nested.rewrittenLaunchAt`) the store hoist binds the memory-reading
--- `DD:68` value first (`MemCut.hoistStores`), so the body has two statements and the loop is
--- refused by name: a site after a local prefix in the iteration needs a scoped walk.
+-- `DD:68` value first (`MemCut.hoistStores`), so the body has two statements: a site after a
+-- local prefix. Since #2804 P5b the walk enters the iteration's scope, so the loop is admitted.
 #guard match dd67 with
   | some (.loop bs it args body) =>
     (MemCut.hoistStores body).length == 2 &&
-      (Unroll.dynamic? [] (.loop bs it args (MemCut.hoistStores body))).isNone
+      (Unroll.dynamic? [] (.loop bs it args (MemCut.hoistStores body))).isSome
   | _ => Bool.false
--- K27 `DC:52`: the header evaluates (step `-32` is a literal, no buffer is read), but the body
--- has seven statements, so `dynamic?` refuses it and the walk keeps the DL-121 refusal.
+-- K27 `DC:52`: the header evaluates (step `-32` is a literal, no buffer is read), and since
+-- #2804 P5b its body of seven statements, with the `DC:56` `T.ld` under a branch, is walked in
+-- the iteration's scope.
 #guard match dc52 with
   | some s@(.loop _ _ _ body) => match s.loopForm with
     | .ok l => body.length == 7 && !valuesReadMemory (loopValues l) &&
-        l.ranges.all (Unroll.literalStep ·.step) && (Unroll.dynamic? [] s).isNone
+        l.ranges.all (Unroll.literalStep ·.step) && (Unroll.dynamic? [] s).isSome
     | .error _ => Bool.false
   | _ => Bool.false
 
@@ -97,7 +98,7 @@ example : walk [loop [.ident `n], site] (frame [(`n, .integer 1)]) = .ok (units 
 /-- The unit iterations have the loop's meaning wherever the header evaluates (`dynamic_run`). -/
 theorem dynamic_meaning (f : Expr.Frame) (vs : List Nat)
     (hp : Unroll.dynPlan ⟨.serial, [⟨`i, .integer 0, .ident `n, .integer 1⟩], [site]⟩ `i f = .ok vs) :
-    (stmtFx w (loop [.ident `n])).run f = (stmtsFx w (Unroll.units `i site vs)).run f :=
+    (stmtFx w (loop [.ident `n])).run f = (stmtsFx w (Unroll.units `i [site] vs)).run f :=
   Unroll.dynamic_run w (signals := []) (by rfl') hp
 
 /-! ## Refused -/
@@ -107,10 +108,10 @@ theorem dynamic_meaning (f : Expr.Frame) (vs : List Nat)
 example : walk [loop [idx `n [.integer 0]]] (frame []) = .error Nested.loopRefusal := by rfl'
 -- A non-literal step (the pin's "undefined behavior" path).
 #guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .ident `k])).isNone
--- A body of two statements, and a body that binds a name.
-#guard (Unroll.dynamic? [] (loop [.ident `n] [site, site])).isNone
-#guard (Unroll.dynamic? [] (loop [.ident `n]
-  [.assign (.variable `old) (.call `T.atom_add [.pos (idx `out [.integer 0]), .pos (.integer 1)])])).isNone
+-- A site that binds a name: the walk cannot leave the iteration's scope after it (DL-121).
+example : walk [loop [.ident `n]
+    [.assign (.variable `old) (.call `T.atom_add [.pos (idx `out [.integer 0]), .pos (.integer 1)])]]
+    (frame [(`n, .integer 2)]) = .error Nested.loopRefusal := by rfl'
 -- A `T.vectorized` loop and a `while` loop around a site.
 #guard (Unroll.dynamic? [] (.loop [`i] `T.vectorized [.pos (.ident `n)] [site])).isNone
 example : walk [.whileLoop (.binary .lt (.ident `i) (.ident `n)) [site]] (frame []) =
@@ -124,5 +125,58 @@ example : walk [loop [.ident `n]] (frame [(`n, .integer 2)] [`i]) =
 example : (walk [loop [.ident `n]] (frame [])).toOption = none := by rfl'
 example : walk [loop [.integer 0, .ident `n, .integer 0]] (frame [(`n, .integer 2)]) =
     .error "zero loop step" := by rfl'
+
+/-! ## #2804 P5b: a site after a local prefix in the iteration's scope -/
+
+-- The hoisted `DD:67` shape: the iteration binds `x` (here `i + 1`; in K23 the `DD:68` load),
+-- then stores. The walk enters iteration 0's scope, runs the prefix and stops at the site; it
+-- has left the scope (only memory escapes, `Exec.iteration`), and the next segment is the unit
+-- iteration that rebinds `x` to its value before the site, then the remaining iterations.
+private def bindX : Statement := .assign (.variable `x) (.binary .add (.ident `i) (.integer 1))
+private def stX : Statement :=
+  .invoke `T.st [.pos (idx `out [.ident `i]), .pos (.ident `x), .keyword `dst_pe (.integer 0)]
+example : walk [loop [.ident `n] [bindX, stX]] (frame [(`n, .integer 2)]) =
+    .ok [Unroll.unit `i 0 [.assign (.variable `x) (.integer 1), stX], Unroll.unit `i 1 [bindX, stX]] := by
+  rfl'
+-- The rebuilt unit iteration is a stop: its prefix is replayable and its site binds nothing.
+#guard Unroll.stop [] (Unroll.unit `i 0 [.assign (.variable `x) (.integer 1), stX])
+-- An iteration that reaches no site (here the branch is not taken) leaves the scope and the
+-- walk goes on with the next iteration, which stops at the site.
+private def onOne : Statement := .branch (.binary .eq (.ident `i) (.integer 1)) [site] []
+example : walk [loop [.ident `n] [onOne]] (frame [(`n, .integer 2)]) =
+    .ok [Unroll.unit `i 1 [site]] := by rfl'
+-- The K27 `DC:52` shape: a prefix, the site under a branch, and a rest of the iteration. The
+-- walk stops at the site; the rest runs in the next segment, in the rebuilt scope.
+private def restY : Statement := .assign (.variable `y) (.ident `x)
+example : walk [loop [.ident `n] [bindX, .branch (.boolean Bool.true) [stX] [], restY]]
+    (frame [(`n, .integer 1)]) =
+    .ok [Unroll.unit `i 0 [.assign (.variable `x) (.integer 1), stX, restY]] := by rfl'
+-- With a negative prefix value the rebinding is a negated literal.
+private def bindM : Statement := .assign (.variable `x) (.binary .sub (.ident `i) (.integer 1))
+example : walk [loop [.ident `n] [bindM, stX]] (frame [(`n, .integer 1)]) =
+    .ok [Unroll.unit `i 0 [.assign (.variable `x) (.neg (.integer 1)), stX]] := by rfl'
+-- An iteration binding that no literal rebuilds (here an int64 value) is refused at the stop.
+private def bindW : Statement := .assign (.variable `x) (.binary .add (.ident `w) (.integer 1))
+example : walk [loop [.ident `n] [bindW, stX]] (frame [(`n, .integer 1), (`w, .int64 3)]) =
+    .error Unroll.replayRefusal := by rfl'
+
+-- The bridge to `Nested.program` (`Unroll.program_eq_nested`) applies to statements with no loop
+-- hiding a site, at any depth.
+#guard !Macro.anyNestedList (Unroll.loopHides []) [site, .branch (.boolean Bool.true) [site] []]
+#guard Macro.anyNestedList (Unroll.loopHides []) [.branch (.boolean Bool.true) [loop [.ident `n]] []]
+
+/-! ## #2943 review follow-up: CTA uniformity (DL-120) of an evaluated header -/
+
+-- A CTA barrier inside an evaluated-header loop whose bound depends on the thread is refused
+-- by `uniformCheck`; with a bound that every thread shares, the same loop passes.
+private def tid : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+private def syncIn (bound : Value) : Statement := .loop [`i] `T.serial [.pos bound] [.invoke `T.sync_threads []]
+#guard (Unroll.dynamic? [] (syncIn (.ident `tx))).isSome
+#guard match Nested.uniformCheck [tid, syncIn (.ident `tx)] with
+  | .error e => e == Nested.divergentRefusal
+  | .ok _ => Bool.false
+#guard match Nested.uniformCheck [tid, syncIn (.ident `n)] with
+  | .ok _ => Bool.true
+  | .error _ => Bool.false
 
 end TileScaleCursorLoopDynamicTests

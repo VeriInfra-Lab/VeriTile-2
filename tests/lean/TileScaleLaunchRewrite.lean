@@ -261,6 +261,7 @@ section
 #axiomsClean Nested.hoists_id
 #axiomsClean Nested.rewrittenLaunchAt_of_preserved
 #axiomsClean Nested.rewrittenLaunchAt_program
+#axiomsClean Nested.rewrittenLaunchAt_program_nested
 #axiomsClean Nested.rewrittenLaunchAt_start
 #axiomsClean Nested.rewrittenLaunchAt_refused
 #axiomsClean Nested.rewrittenLaunchAt_footprints

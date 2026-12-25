@@ -7,7 +7,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 import bench.tilelang.deepep_v1_combine.EndToEndGeneralK28
 
 /-!
-# DeepEP v1 Memory-Routed K23 / K25 / K26 & Chain-Wide Row-Major Address-Map Bridge (`#2600` Gap 5)
+# DeepEP v1 Memory-Routed K23 / K25 / K26 & Two-Stage Row-Major Address-Map Bridge (`#2600` Gap 5)
 
 UNSIGNED. Additive module closing the H-layer Gap 5 boundaries without modifying any existing Lean
 file or any signed/frozen artifact:
@@ -19,9 +19,14 @@ file or any signed/frozen artifact:
      launch, parameterized ONLY by `(numRanks, numChannels, numTokens)` and control knobs
      `(droppedExitAcquire, droppedChBarrier)`.
    - Block `0` emits real S4 `.plain` loads of K22's `num_tokens_per_rank` (`numTokensPerRankAddr`),
-     stores `per_rank_buffer`, runs `T.barrier_blocks` round 1 (`DD:70`), computes inclusive prefix
-     sums into `rank_prefix_matrix` (`DD:74–75, 91`), clears all `4 * numChannels * numRanks`
-     channel control slots (`DD:94–97`), and runs `T.barrier_blocks` round 2 (`DD:99`).
+     stores `per_rank_buffer`, runs `T.barrier_blocks` round 1 (`DD:70`), loads, accumulates, and
+     stores inclusive prefix sums into `rank_prefix_matrix` (modelling `DD:74–75, 91`), clears all
+     `4 * numChannels * numRanks` channel control slots (`DD:94–97`), and runs `T.barrier_blocks`
+     round 2 (`DD:99`). Model abstractions vs pinned source (`DL-97`): block `0` omits the initial
+     `T.sync_blocks` (`DD:61`), the `per_expert_buffer` / `moe_recv_*` path (`DD:67–68`,
+     `DD:76–86`), the `T.sync_threads()` at `DD:87`, and the in-place prefix with `T.copy`
+     (`DD:74–75`, `DD:91`); blocks `bx >= 1` use one agent per channel rather than the source's
+     warp-strided channel loop with `T.warp_reduce_sum` / `T.shuffle_elect` (`DD:101–113`).
    - Blocks `bx = 1..numRanks` emit real S4 `.plain` loads of K22's `is_token_in_rank`
      (`isTokenInRankAddr`, `DD:110`), count per-channel routed tokens into `channel_prefix_matrix`
      (`chPrefixAddr`, `DD:113`), execute CTA barrier `T.sync_threads()` (`DD:114`, `.atomic .cta
@@ -33,8 +38,8 @@ file or any signed/frozen artifact:
      `is_token_in_rank` / `num_tokens_per_rank` cells failing `AfterNotifyExtDispatchWithChPrefix`
      directly through S4 loads).
 
-2. **Memory-Routed K25 & K26 (`dispatch_main` `DD:313–316, 346–360` & `cached_dispatch_main`
-   `DD:583–586, 615–629`):**
+2. **Memory-Routed K25 & K26 (`dispatch_main` `DD:313–316, 348/352` & `cached_dispatch_main`
+   `DD:583–586, 617/621`):**
    - `memRoutedExtDispatchLaunch` and `memRoutedExtCachedDispatchLaunch` emit genuine S4 `.plain`
      loads of `channel_prefix_matrix[d, c - 1]` (for `c > 0`), `channel_prefix_matrix[d, c]`, and
      `is_token_in_rank[t, d]` from memory and genuinely consume the loaded values to publish
@@ -43,17 +48,23 @@ file or any signed/frozen artifact:
      the sender transitions).
    - Proves `SoundLaunch`, `NoFault`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,
      `ImplementsAll`, and frame preservation of `channel_prefix_matrix` and `is_token_in_rank` via
-     a stuttering simulation to `extRingLaunch`, plus single-change negative controls showing that
-     corrupting ONE `channel_prefix_matrix` cell before K25 or K26 causes every complete run to
-     publish the wrong channel offset and fail the dispatch postcondition.
+     a stuttering simulation to `extRingLaunch`, plus single-change hang negative controls showing
+     that inflating ONE `channel_prefix_matrix` cell (`E.chEndOffset c s d < v`) before K25 or K26
+     makes the launch hang (`¬ Completes`, no complete run exists: the receiver waits indefinitely
+     on `channel_tail_idx ≥ v - chStartOffset > chRouteLen` while the sender's tail stops at
+     `chRouteLen` from unchanged `is_token_in_rank`).
 
-3. **Chain-Wide Row-Major Address-Map Bridge (`deepepChainAddrMap`):**
-   - Unifies H's `Nat.pair` / split-region addresses with G's dense row-major layout across all 5
-     cross-kernel interfaces (`is_token_in_rank [T, N]`, `channel_prefix_matrix [N, C]`, channel
-     control words `[C, N]`, `rank_prefix_matrix [N, N]`, and `send_head [T, N]`), proving
-     injectivity on the in-bounds domain (`deepepChainAddrMap_injOn`), exact left-inverse
-     round-trip, and `MemViewUnderMap` transport equivalences for `K22MultiRankPost`,
-     `AfterNotifyExtDispatchWithChPrefix`, post-dispatch `send_head`, and `GenAfterNotifyS4`.
+3. **Two-Stage Row-Major Address-Map Bridge (`deepepChainAddrMap` & `deepepCombineAddrMap`):**
+   - Two stage maps that differ on `send_head` (one unified map awaits item 6, in-place `send_head`
+     in K27): `deepepChainAddrMap` (K22/K23 stage) maps `is_token_in_rank [T, N]`,
+     `channel_prefix_matrix [N, C]`, channel control words `[C, N]`, `rank_prefix_matrix [N, N]`,
+     and `chSendHeadAddr` (`Nat.pair t d → t * N + d`) to dense row-major offsets;
+     `deepepCombineAddrMap` (K27 stage) agrees on channel control words and is the identity on
+     already-dense `extSendHeadAddr`.
+   - Proves injectivity on the in-bounds domain (`deepepChainAddrMap_injOn`,
+     `deepepCombineAddrMap_injOn`), exact left-inverse round-trips, and `MemViewUnderMap` transport
+     equivalences for `K22MultiRankPost`, `AfterNotifyExtDispatchWithChPrefix`, post-dispatch
+     `send_head`, and `GenAfterNotifyS4`.
 -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.MemoryRoutedK23K25
@@ -5753,12 +5764,12 @@ theorem neg_memRoutedExtK23_corruptedNumTokensPerRank_fails_post (E : ExtendedDi
 
 end MemRoutedK23
 
-/-! ## 2. Memory-Routed K25 (`dispatch_main`, `DD:313–316, 337`) & K26 (`cached_dispatch_main`, `DD:583–586, 606`)
+/-! ## 2. Memory-Routed K25 (`dispatch_main`, `DD:313–316, 348/352`) & K26 (`cached_dispatch_main`, `DD:583–586, 617/621`)
 
 Each channel sender warp group `extSenderGroup c s d` emits genuine S4 `.plain` loads of:
 - `channel_prefix_matrix[d, c - 1]` (for `c > 0`; `0` when `c = 0`, matching `DD:313, 583`),
 - `channel_prefix_matrix[d, c]` (matching `DD:314, 584`), and
-- `is_token_in_rank[t, d]` for each token `t` in channel `c`'s slice (matching `DD:337, 606`),
+- `is_token_in_rank[t, d]` for each token `t` in channel `c`'s slice (matching `DD:348/352, 617/621`),
 and genuinely consumes the loaded values to publish `channel_start_offset`/`channel_end_offset`,
 write `send_head[t, d]`, select routed tokens, write slot payloads, and advance `channel_tail_idx`.
 The sender transitions take ZERO precomputed channel offsets or routing lists. -/
@@ -5843,7 +5854,7 @@ def memExtSenderEnterChunk (S : MemExtRingSchema) (v : ExtVariant)
     .done
 
 /-- Memory-routed sender transitions: loads `channel_prefix_matrix` (`DD:313–314, 583–584`) and
-`is_token_in_rank` (`DD:337, 606`) via S4 `.plain` loads and uses the loaded values for every
+`is_token_in_rank` (`DD:348/352, 617/621`) via S4 `.plain` loads and uses the loaded values for every
 offset publication, `send_head` store, token selection, payload write, and tail release. -/
 def memExtSenderNext (S : MemExtRingSchema) (v : ExtVariant) (c : Fin S.numChannels)
     (s d : Fin S.numRanks) (a : Agent) : MemExtPC S.numTokens → Next (MemExtPC S.numTokens)
@@ -8207,12 +8218,12 @@ noncomputable def memExtK26Schema (E : ExtendedDispatchParams) : MemExtRingSchem
     unfold extK26Schema extK26OutAddr; dsimp only
     split_ifs <;> simp [extRecvXAddr, recvSrcIdxAddr, isTokenInRankAddr]
 
-/-- UNSIGNED. **Memory-routed extended K25 (`dispatch_main`, `DD:313–316, 337`) S4 launch.** -/
+/-- UNSIGNED. **Memory-routed extended K25 (`dispatch_main`, `DD:313–316, 348/352`) S4 launch.** -/
 noncomputable def memRoutedExtDispatchLaunch (E : ExtendedDispatchParams)
     (v : ExtVariant := repairedExtVariant) : Launch (MemExtPC E.numTokens) :=
   memExtRingLaunch (memExtK25Schema E) v
 
-/-- UNSIGNED. **Memory-routed extended K26 (`cached_dispatch_main`, `DD:583–586, 606`) S4 launch.** -/
+/-- UNSIGNED. **Memory-routed extended K26 (`cached_dispatch_main`, `DD:583–586, 617/621`) S4 launch.** -/
 noncomputable def memRoutedExtCachedDispatchLaunch (E : ExtendedDispatchParams)
     (v : ExtVariant := repairedExtVariant) : Launch (MemExtPC E.numTokens) :=
   memExtRingLaunch (memExtK26Schema E) v
@@ -9611,278 +9622,780 @@ private theorem memExtRingLaunch_channel_uncond_inv (S : MemExtRingSchema) (hFie
             exact hRecvPres _ st0.mem mem h1 h2 h3 h4 hR
     | deliver hout _ _ _ _ _ _ => rw [hInv0.1] at hout; simp at hout
 
-private theorem memExtRingLaunch_reads_chPrefix_uncond (S : MemExtRingSchema) (hFields : 0 < S.numFields)
-    (σ₀ : DistState)
-    (c0 : Fin S.numChannels) (s0 d0 : Fin S.numRanks)
+private theorem memExtRingLaunch_emit_tail_tok_owner (S : MemExtRingSchema) (a : Agent)
+    (pc : MemExtPC S.numTokens) (σ : DistState) (h : Emission) (k : List (Option MemCell) → MemExtPC S.numTokens)
+    (hnx : ((memExtRingLaunch S repairedExtVariant).program a).next pc σ = .emitGroup h [] k)
+    (p : Addr) (ak : AccessKind) (m : Mode) (hacc : (ak, p, m) ∈ h.event.accesses) (hwr : ak.writes = Bool.true) :
+    p.region.name ≠ "is_token_in_rank" ∧
+    (∀ c s d, p = chTailAddr c s d → a = extSenderGroup c s d) := by
+  dsimp [memExtRingLaunch, memExtRingProgram] at hnx
+  cases a with
+  | rank _ | cta _ | thread _ _ _ => simp at hnx
+  | group ct g =>
+    rcases ct with ⟨r, pid⟩
+    cases pid with
+    | nil => simp at hnx
+    | cons bx xs =>
+      cases xs with
+      | cons _ _ => simp at hnx
+      | nil =>
+        dsimp only at hnx
+        by_cases hCh : bx / 2 < S.numChannels
+        · simp only [dif_pos hCh] at hnx
+          by_cases hEv : bx % 2 = 0
+          · simp only [if_pos hEv] at hnx
+            by_cases hr : r < S.numRanks
+            · simp only [dif_pos hr] at hnx
+              by_cases hg : g < S.numRanks
+              · simp only [dif_pos hg] at hnx
+                have hBx : 2 * (bx / 2) = bx := by omega
+                cases pc with
+                | sStStartOff _ =>
+                  simp only [memExtSenderNext, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                  simp only [mStNat, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                  rcases hacc with ⟨rfl, rfl, -⟩
+                  exact ⟨by simp [chStartOff], fun _ _ _ heq => by simp [chStartOff, chTailAddr] at heq⟩
+                | sStEndOff _ _ =>
+                  simp only [memExtSenderNext, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                  simp only [mStNat, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                  rcases hacc with ⟨rfl, rfl, -⟩
+                  exact ⟨by simp [chEndOff], fun _ _ _ heq => by simp [chEndOff, chTailAddr] at heq⟩
+                | sSendHead idx _ _ =>
+                  simp only [memExtSenderNext] at hnx
+                  by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens ⟨bx / 2, hCh⟩).length
+                  · rw [dif_pos hIdx] at hnx
+                    simp only [Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                    simp only [mStInt, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                    rcases hacc with ⟨rfl, rfl, -⟩
+                    exact ⟨by simp [chSendHeadAddr], fun _ _ _ heq => by simp [chSendHeadAddr, chTailAddr] at heq⟩
+                  · rw [dif_neg hIdx] at hnx; cases hnx
+                | sWriteField routed _ k0 f0 =>
+                  simp only [memExtSenderNext] at hnx
+                  by_cases hf : f0 < S.numFields
+                  · rw [dif_pos hf] at hnx
+                    by_cases hk : k0 < routed.length
+                    · rw [dif_pos hk] at hnx
+                      simp only [Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                      simp only [mStCell, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                      rcases hacc with ⟨rfl, rfl, -⟩
+                      refine ⟨fun hEq => by
+                          have hSp := S.slotAddr_space (bx / 2) r g (k0 % S.ringCap) ⟨f0, hf⟩
+                          cases hP : S.slotAddr (bx / 2) r g (k0 % S.ringCap) ⟨f0, hf⟩ with
+                          | mk sp reg off =>
+                            rw [hP] at hSp hEq; dsimp only at hSp hEq; subst hSp
+                            exact S.slotAddr_ne_isTok (bx / 2) r g (k0 % S.ringCap) ⟨f0, hf⟩ g
+                              (Nat.unpair off).1 (Nat.unpair off).2 (by
+                                rw [hP, isTokenInRankAddr]; congr 1
+                                · cases reg; dsimp only at hEq; subst hEq; rfl
+                                · exact (Nat.pair_unpair off).symm),
+                        fun c s d heq => False.elim (S.slotAddr_not_meta (bx / 2) r g (k0 % S.ringCap) ⟨f0, hf⟩
+                          (by rw [heq]; exact Or.inr (Or.inr (Or.inl rfl))))⟩
+                    · rw [dif_neg hk] at hnx; cases hnx
+                  · rw [dif_neg hf] at hnx; cases hnx
+                | sTail _ _ =>
+                  simp only [memExtSenderNext, repairedExtVariant] at hnx
+                  obtain ⟨rfl, -, -⟩ := hnx
+                  simp only [mStNat, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                  rcases hacc with ⟨rfl, rfl, -⟩
+                  refine ⟨by simp [chTailAddr], fun c s d heq => ?_⟩
+                  obtain ⟨hc, hs, hd⟩ := chTailAddr_inj heq
+                  simp [extSenderGroup, ← hc, ← hs, ← hd, hBx]
+                | sLdChStart | sLdChEnd _ =>
+                  simp only [memExtSenderNext, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                  simp only [mLdCell, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                  rcases hacc with ⟨rfl, -, -⟩; simp [AccessKind.writes] at hwr
+                | sScanTok idx _ =>
+                  simp only [memExtSenderNext] at hnx
+                  by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens ⟨bx / 2, hCh⟩).length
+                  · rw [dif_pos hIdx] at hnx
+                    simp only [Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                    simp only [mLdCell, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                    rcases hacc with ⟨rfl, -, -⟩; simp [AccessKind.writes] at hwr
+                  · rw [dif_neg hIdx] at hnx; cases hnx
+                | sWaitHead _ _ =>
+                  simp only [memExtSenderNext, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                  simp only [mWaitGe, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
+                  rcases hacc with ⟨rfl, -, -⟩; simp [AccessKind.writes] at hwr
+                | rExt _ | done => simp [memExtSenderNext] at hnx
+              · simp only [dif_neg hg] at hnx; cases hnx
+            · simp only [dif_neg hr] at hnx; cases hnx
+          · simp only [if_neg hEv] at hnx
+            by_cases hr : r < S.numRanks
+            · simp only [dif_pos hr] at hnx
+              by_cases hg : g < S.numRanks
+              · simp only [dif_pos hg] at hnx
+                cases pc with
+                | rExt rpc =>
+                  cases rpc with
+                  | rStRecvChOff _ _ =>
+                    simp only [extRecvNext, mapNextExt, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                    cases hacc with
+                    | tail _ h' => cases h'
+                    | head =>
+                      exact ⟨by simp [chRecvOffsetAddr], fun _ _ _ heq => by simp [chRecvOffsetAddr, chTailAddr] at heq⟩
+                  | rStOut baseOff _ _ k0 f0 _ =>
+                    simp only [extRecvNext] at hnx
+                    by_cases hf : f0 < S.toExtRingSchema.numFields
+                    · rw [dif_pos hf] at hnx
+                      simp only [mapNextExt, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                      cases hacc with
+                      | tail _ h' => cases h'
+                      | head =>
+                        refine ⟨fun hEq => by
+                            have hSp := S.outAddr_space r (baseOff + k0) ⟨f0, hf⟩
+                            cases hP : S.outAddr r (baseOff + k0) ⟨f0, hf⟩ with
+                            | mk sp reg off =>
+                              rw [hP] at hSp hEq; dsimp only at hSp hEq; subst hSp
+                              exact S.outAddr_ne_isTok r (baseOff + k0) ⟨f0, hf⟩ r
+                                (Nat.unpair off).1 (Nat.unpair off).2 (by
+                                  rw [hP, isTokenInRankAddr]; congr 1
+                                  · cases reg; dsimp only at hEq; subst hEq; rfl
+                                  · exact (Nat.pair_unpair off).symm),
+                          fun c s d heq => False.elim (S.outAddr_not_meta r (baseOff + k0) ⟨f0, hf⟩
+                            (by rw [heq]; exact Or.inr (Or.inr (Or.inl rfl))))⟩
+                    · rw [dif_neg hf] at hnx; simp [mapNextExt] at hnx
+                  | rStHead _ _ _ =>
+                    simp only [extRecvNext, mapNextExt, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                    cases hacc with
+                    | tail _ h' => cases h'
+                    | head =>
+                      exact ⟨by simp [chHeadAddr], fun _ _ _ heq => by simp [chHeadAddr, chTailAddr] at heq⟩
+                  | rLdField _ _ _ _ _ =>
+                    simp only [extRecvNext] at hnx; split_ifs at hnx
+                    · simp only [mapNextExt, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                      cases hacc with
+                      | tail _ h' => cases h'
+                      | head => simp [AccessKind.writes] at hwr
+                    · simp [mapNextExt] at hnx
+                  | rLdRankPrefix | rLdStart _ | rLdEnd _ _ | rWaitStart _ | rWaitEnd _ _ | rWaitTail _ _ _ =>
+                    simp only [extRecvNext, mapNextExt, Next.emitGroup.injEq] at hnx; obtain ⟨rfl, -, -⟩ := hnx
+                    cases hacc with
+                    | tail _ h' => cases h'
+                    | head => simp [AccessKind.writes] at hwr
+                  | _ => simp [extRecvNext, mapNextExt] at hnx
+                | _ => cases hnx
+              · simp only [dif_neg hg] at hnx; cases hnx
+            · simp only [dif_neg hr] at hnx; cases hnx
+        · simp only [dif_neg hCh] at hnx; cases hnx
+
+/-- Upward-corrupted `channel_prefix_matrix` hang lemma: if channel `(c, s, d)` starts with
+zeroed `chStartOff`/`chEndOff`/`chTailAddr`, valid `is_token_in_rank` cells on `(s, d)`, and
+`S.chRouteLen c s d < vEnd - vStart`, then `memExtRingLaunch S repairedExtVariant` admits NO
+complete run from `σ₀`: the sender's `channel_tail_idx` never exceeds `S.chRouteLen c s d`
+(computed from the unchanged `is_token_in_rank`), while the receiver drains `rem = vEnd - vStart`
+and blocks indefinitely on `channel_tail_idx ≥ chunkEnd rem b` before reaching `.done`. -/
+private theorem memExtRingLaunch_upwardChPrefix_not_complete (S : MemExtRingSchema)
+    (hFields : 0 < S.numFields) (σ₀ : DistState)
+    (c : Fin S.numChannels) (s d : Fin S.numRanks)
+    (hStZ : σ₀.cell (chStartOff c.val s.val d.val) = .of .nat 0)
+    (hEnZ : σ₀.cell (chEndOff c.val s.val d.val) = .of .nat 0)
+    (hTailZ : σ₀.cell (chTailAddr c.val s.val d.val) = .of .nat 0)
+    (hHdZ : σ₀.cell (chHeadAddr c.val s.val d.val) = .of .nat 0)
+    (hIsTok : ∀ t : Fin S.numTokens,
+      σ₀.cell (isTokenInRankAddr s.val t.val d.val) = .of .bool (S.tokenToRank s t d))
+    (hRemGt : S.chRouteLen c s d <
+      ((σ₀.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 -
+      (if 0 < c.val then ((σ₀.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0))
     {sched : Schedule} {f : Config (MemExtPC S.numTokens)}
     (hRun : Run (memExtRingLaunch S repairedExtVariant)
-      ((memExtRingLaunch S repairedExtVariant).initial σ₀) sched f)
-    (hComp : Complete f) :
-    let vEnd := ((σ₀.cell (chPrefixAddr s0.val d0.val c0.val)).readAs .nat).getD 0
-    f.mem.cell (chEndOff c0.val s0.val d0.val) = .of .nat (encodeOffset vEnd) ∧
-    (c0.val + 1 < S.numChannels →
-      f.mem.cell (chStartOff (c0.val + 1) s0.val d0.val) = .of .nat (encodeOffset vEnd) ∧
-      (σ₀.cell (chStartOff (c0.val + 1) s0.val d0.val) = .of .nat 0 →
-        f.mem.cell (chRecvOffsetAddr (c0.val + 1) s0.val d0.val) = .of .nat vEnd)) := by
-  intro vEnd
-  have hInv0 := memExtRingLaunch_channel_uncond_inv S hFields σ₀ c0 s0 d0 hRun
-  have hDoneS0 := hComp.1 (extSenderGroup c0.val s0.val d0.val)
-  have hS0 := hInv0.2.2.1
-  rw [hDoneS0] at hS0
-  refine ⟨hS0.2, fun hc1 => ?_⟩
-  let c1 : Fin S.numChannels := ⟨c0.val + 1, hc1⟩
-  have hInv1 := memExtRingLaunch_channel_uncond_inv S hFields σ₀ c1 s0 d0 hRun
-  have hDoneS1 := hComp.1 (extSenderGroup c1.val s0.val d0.val)
-  have hDoneR1 := hComp.1 (extRecvGroup c1.val d0.val s0.val)
-  have hS1 := hInv1.2.2.1; rw [hDoneS1] at hS1
-  have hR1 := hInv1.2.2.2; rw [hDoneR1] at hR1
-  have hVStartEq : (if 0 < c1.val then ((σ₀.cell (chPrefixAddr s0.val d0.val (c1.val - 1))).readAs .nat).getD 0 else 0) = vEnd := by
-    simp [c1, vEnd]
-  rw [hVStartEq] at hS1 hR1
-  exact ⟨hS1.1, fun hZ => (hR1 hZ).1⟩
+      ((memExtRingLaunch S repairedExtVariant).initial σ₀) sched f) :
+    ¬ Complete f := by
+  let lM := memExtRingLaunch S repairedExtVariant
+  have slM := memExtRing_singleton S repairedExtVariant
+  let aS := extSenderGroup c.val s.val d.val
+  let aR := extRecvGroup c.val d.val s.val
+  let vStart := if 0 < c.val then ((σ₀.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0
+  let vEnd := ((σ₀.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0
+  have hSNext : ∀ pc σ, ((memExtRingLaunch S repairedExtVariant).program aS).next pc σ =
+      memExtSenderNext S repairedExtVariant c s d aS pc := by
+    intro pc σ
+    have hDiv : (2 * c.val) / 2 = c.val := by omega
+    have hMod : (2 * c.val) % 2 = 0 := by omega
+    have hCh' : (2 * c.val) / 2 < S.numChannels := by rw [hDiv]; exact c.isLt
+    simp only [memExtRingLaunch, memExtRingProgram, aS, extSenderGroup,
+      dif_pos hCh', if_pos hMod, dif_pos s.isLt, dif_pos d.isLt]
+    congr 1; exact Fin.ext hDiv
+  have hRNext : ∀ rpc σ, ((memExtRingLaunch S repairedExtVariant).program aR).next (.rExt rpc) σ =
+      mapNextExt (extRecvNext S.toExtRingSchema repairedExtVariant c s d aR rpc) := by
+    intro rpc σ
+    have hDiv : (2 * c.val + 1) / 2 = c.val := by omega
+    have hMod : ¬ ((2 * c.val + 1) % 2 = 0) := by omega
+    have hCh' : (2 * c.val + 1) / 2 < S.numChannels := by rw [hDiv]; exact c.isLt
+    simp only [memExtRingLaunch, memExtRingProgram, aR, extRecvGroup,
+      dif_pos hCh', if_neg hMod, dif_pos d.isLt, dif_pos s.isLt]
+    congr 1; congr 1; exact Fin.ext hDiv
+  let SenderBoundPC : MemExtPC S.numTokens → Prop
+    | .sScanTok idx routed =>
+      routed = ((S.chSliceTokens c).take idx).filter (fun t => S.tokenToRank s t d)
+    | .sSendHead idx routed _ =>
+      routed = ((S.chSliceTokens c).take (idx + 1)).filter (fun t => S.tokenToRank s t d)
+    | .sWaitHead routed _ | .sWriteField routed _ _ _ | .sTail routed _ =>
+      routed.length ≤ S.chRouteLen c s d
+    | _ => True
+  let SenderBound : Option (Cursor (MemExtPC S.numTokens)) → Prop
+    | none => True
+    | some (.ready pc) => SenderBoundPC pc
+    | some (.waiting h t k) =>
+      t = [] ∧ ∃ pc, memExtSenderNext S repairedExtVariant c s d aS pc = .emitGroup h [] k ∧
+        SenderBoundPC pc
+  let RecvBlockedPC : ExtPC → DistState → Prop
+    | .rLdRankPrefix, mem | .rWaitStart _, mem | .rLdStart _, mem
+    | .rStRecvChOff _ _, mem | .rWaitEnd _ _, mem | .rLdEnd _ _, mem =>
+      mem.cell (chHeadAddr c.val s.val d.val) = .of .nat 0
+    | .rWaitTail _ _ _, _ => True
+    | .rLdField _ rem b _ f0, _ | .rStOut _ rem b _ f0 _, _ =>
+      f0 < S.numFields ∧ rem = vEnd - vStart ∧ S.toExtRingSchema.chunkEnd rem b ≤ S.chRouteLen c s d
+    | .rStHead _ rem b, _ =>
+      rem = vEnd - vStart ∧ S.toExtRingSchema.chunkEnd rem b ≤ S.chRouteLen c s d
+    | .done, _ => False
+    | _, _ => False
+  let RecvBlocked : Option (Cursor (MemExtPC S.numTokens)) → DistState → Prop
+    | none, _ => False
+    | some (.ready pc), mem => ∃ rpc, pc = .rExt rpc ∧ RecvBlockedPC rpc mem
+    | some (.waiting h t k), mem =>
+      t = [] ∧ ∃ rpc kE, k = (fun vs => .rExt (kE vs)) ∧
+        extRecvNext S.toExtRingSchema repairedExtVariant c s d aR rpc = .emitGroup h [] kE ∧
+        RecvBlockedPC rpc mem
+  have hRecvBlockedPres : ∀ cur mem₁ mem₂,
+      mem₂.cell (chHeadAddr c.val s.val d.val) = mem₁.cell (chHeadAddr c.val s.val d.val) →
+      RecvBlocked cur mem₁ → RecvBlocked cur mem₂ := by
+    intro cur mem₁ mem₂ hHd hRB
+    cases cur with
+    | none => exact False.elim hRB
+    | some c0 =>
+      cases c0 with
+      | ready pc =>
+        rcases hRB with ⟨rpc, rfl, hP⟩
+        refine ⟨rpc, rfl, ?_⟩
+        cases rpc <;> dsimp only [RecvBlockedPC] at hP ⊢
+        all_goals first | exact hHd.trans hP | exact hP
+      | waiting h t k =>
+        rcases hRB with ⟨rfl, rpc, kE, rfl, hnx, hP⟩
+        refine ⟨rfl, rpc, kE, rfl, hnx, ?_⟩
+        cases rpc <;> dsimp only [RecvBlockedPC] at hP ⊢
+        all_goals first | exact hHd.trans hP | exact hP
+  have hInv :
+      (∀ t : Fin S.numTokens, f.mem.cell (isTokenInRankAddr s.val t.val d.val) = .of .bool (S.tokenToRank s t d)) ∧
+      (∃ n, n ≤ S.chRouteLen c s d ∧ f.mem.cell (chTailAddr c.val s.val d.val) = .of .nat n) ∧
+      SenderBound (f.pc aS) ∧
+      RecvBlocked (f.pc aR) f.mem := by
+    refine Run.induction_snoc (fun st =>
+      (∀ t : Fin S.numTokens, st.mem.cell (isTokenInRankAddr s.val t.val d.val) = .of .bool (S.tokenToRank s t d)) ∧
+      (∃ n, n ≤ S.chRouteLen c s d ∧ st.mem.cell (chTailAddr c.val s.val d.val) = .of .nat n) ∧
+      SenderBound (st.pc aS) ∧
+      RecvBlocked (st.pc aR) st.mem) ?_ ?_ hRun
+    · refine ⟨hIsTok, ⟨0, Nat.zero_le _, hTailZ⟩, ?_, ?_⟩
+      · dsimp only [SenderBound, SenderBoundPC, Launch.initial, memExtRingLaunch, aS, extSenderGroup]
+        have hDiv : (2 * c.val) / 2 = c.val := by omega
+        have hMod : (2 * c.val) % 2 = 0 := by omega
+        simp only [hDiv, hMod, c.isLt, s.isLt, d.isLt, and_self, ↓reduceIte, Option.map_some]
+        split_ifs <;> trivial
+      · dsimp only [RecvBlocked, RecvBlockedPC, Launch.initial, memExtRingLaunch, aR, extRecvGroup]
+        have hDiv : (2 * c.val + 1) / 2 = c.val := by omega
+        have hMod : ¬ ((2 * c.val + 1) % 2 = 0) := by omega
+        simp only [hDiv, hMod, c.isLt, s.isLt, d.isLt, and_self, ↓reduceIte, Option.map_some]
+        refine ⟨_, rfl, ?_⟩
+        split_ifs <;> exact hHdZ
+    · intro _ st0 st1 _ prev ⟨hTok, hTail, hSB, hRB⟩ mv
+      have hInv0 := slM.run_invariants prev
+      have hUncond := memExtRingLaunch_channel_uncond_inv S hFields σ₀ c s d prev
+      have hUncond1 := memExtRingLaunch_channel_uncond_inv S hFields σ₀ c s d (Run.trans prev (Run.cons mv (.nil _)))
+      cases mv with
+      | @segment a pc seg mem atPC hcode _ _ hsucc =>
+        rw [slM.seg] at hcode; subst hcode; simp [idleSegment] at hsucc; subst hsucc
+        refine ⟨hTok, hTail, ?_, ?_⟩
+        · by_cases ha : a = aS
+          · subst ha
+            dsimp only [SenderBound] at hSB ⊢
+            rw [atPC] at hSB
+            simp only [Function.update_self, hSNext]
+            cases hnx : memExtSenderNext S repairedExtVariant c s d aS pc with
+            | finish => simp [Next.cursor]
+            | emitGroup h t k =>
+              have ht : t = [] := (slM.singleton aS pc st0.mem h t k (by rw [hSNext]; exact hnx)).2.1
+              subst ht
+              simp only [Next.cursor]
+              exact ⟨by simp, pc, hnx, hSB⟩
+          · simp only [Function.update_of_ne (Ne.symm ha)]; exact hSB
+        · by_cases ha : a = aR
+          · subst ha
+            dsimp only [RecvBlocked] at hRB ⊢
+            rw [atPC] at hRB
+            rcases hRB with ⟨rpc, rfl, hRP⟩
+            simp only [Function.update_self, hRNext]
+            cases hnx : extRecvNext S.toExtRingSchema repairedExtVariant c s d aR rpc with
+            | finish =>
+              cases rpc <;> simp [extRecvNext] at hnx
+              all_goals first | exact False.elim hRP | exact absurd hRP.1 (by omega)
+            | emitGroup h t kE =>
+              have ht : t = [] := (extRingProgram_emit_props S repairedExtVariant aR rpc st0.mem h t kE (by
+                have hDiv : (2 * c.val + 1) / 2 = c.val := by omega
+                have hMod : ¬ ((2 * c.val + 1) % 2 = 0) := by omega
+                have hChE : (2 * c.val + 1) / 2 < S.toExtRingSchema.numChannels := by rw [hDiv]; exact c.isLt
+                simp only [extRingLaunch, extRingProgram, aR, extRecvGroup, dif_pos hChE, if_neg hMod,
+                  dif_pos d.isLt, dif_pos s.isLt]
+                simpa [hDiv] using hnx)).1
+              subst ht
+              simp only [mapNextExt, Next.cursor]
+              exact ⟨by simp, rpc, kE, rfl, hnx, hRP⟩
+          · simp only [Function.update_of_ne (Ne.symm ha)]; exact hRB
+      | @fire a h t k final vals atPC _ hevs =>
+        obtain ⟨rfl, pc_a, hnx_a⟩ := hUncond.2.1 a h t k atPC
+        obtain ⟨-, -, hni⟩ := hInv0.2.2.2 a h [] k atPC
+        cases hevs with
+        | @cons _ _ mem pend v_f _ _ _ _ _ _ hfire hrest =>
+          cases hrest
+          have hWriteOwn : ∀ p, mem.cell p ≠ st0.mem.cell p →
+              p.region.name ≠ "is_token_in_rank" ∧
+              (∀ c' s' d', p = chTailAddr c' s' d' → a = extSenderGroup c' s' d') ∧
+              (∀ c' s' d', p = chHeadAddr c' s' d' → a = extRecvGroup c' d' s') := by
+            intro p hne
+            cases hfire with
+            | load => exact absurd rfl hne
+            | wait => exact absurd rfl hne
+            | fence => exact absurd rfl hne
+            | store _ q m _ =>
+              have hq : p = q := by
+                by_contra hneq
+                exact hne (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell, Function.update_of_ne hneq])
+              subst hq
+              have h1 := memExtRingLaunch_emit_tail_tok_owner S a pc_a st0.mem _ k hnx_a p .store m (by simp [Event.accesses]) rfl
+              have h2 := memExtRingLaunch_emit_write_owner S a pc_a st0.mem _ k hnx_a p .store m (by simp [Event.accesses]) rfl
+              exact ⟨h1.1, h1.2, h2.2.2.2.2⟩
+            | update _ q m _ =>
+              have hq : p = q := by
+                by_contra hneq
+                exact hne (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell, Function.update_of_ne hneq])
+              subst hq
+              have h1 := memExtRingLaunch_emit_tail_tok_owner S a pc_a st0.mem _ k hnx_a p .update m (by simp [Event.accesses]) rfl
+              have h2 := memExtRingLaunch_emit_write_owner S a pc_a st0.mem _ k hnx_a p .update m (by simp [Event.accesses]) rfl
+              exact ⟨h1.1, h1.2, h2.2.2.2.2⟩
+            | bump _ b _ _ =>
+              exact False.elim (memExtRingProgram_no_bump S a pc_a st0.mem _ [] k hnx_a b rfl)
+            | discardAdd _ _ _ _ _ _ =>
+              exact False.elim (memExtRingProgram_no_bump S a pc_a st0.mem _ [] k hnx_a _ rfl)
+            | initiate => exact absurd rfl (hni _)
+          have hTok' : ∀ t' : Fin S.numTokens,
+              mem.cell (isTokenInRankAddr s.val t'.val d.val) = .of .bool (S.tokenToRank s t' d) := by
+            intro t'
+            by_cases hEq : mem.cell (isTokenInRankAddr s.val t'.val d.val) = st0.mem.cell (isTokenInRankAddr s.val t'.val d.val)
+            · exact hEq.trans (hTok t')
+            · exact absurd rfl (hWriteOwn _ hEq).1
+          have hTail' : ∃ n, n ≤ S.chRouteLen c s d ∧ mem.cell (chTailAddr c.val s.val d.val) = .of .nat n := by
+            by_cases hEq : mem.cell (chTailAddr c.val s.val d.val) = st0.mem.cell (chTailAddr c.val s.val d.val)
+            · rcases hTail with ⟨n, hn, hnc⟩; exact ⟨n, hn, hEq.trans hnc⟩
+            · have haS : a = aS := (hWriteOwn _ hEq).2.1 c.val s.val d.val rfl
+              subst haS
+              dsimp only [SenderBound] at hSB; rw [atPC] at hSB
+              rcases hSB with ⟨-, pcS, hnxS, hPS⟩
+              cases pcS with
+              | sTail routed b =>
+                simp only [memExtSenderNext, repairedExtVariant] at hnxS
+                obtain ⟨rfl, -, rfl⟩ := hnxS
+                cases hfire with
+                | store _ _ _ _ =>
+                  refine ⟨S.toExtRingSchema.chunkEnd routed.length b, ?_, by
+                    simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell]⟩
+                  unfold ExtRingSchema.chunkEnd
+                  exact le_trans (Nat.min_le_right _ _) hPS
+              | sStStartOff _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                cases hfire with
+                | store _ _ _ _ =>
+                  have hne : chTailAddr c.val s.val d.val ≠ chStartOff c.val s.val d.val := by
+                    simp [chTailAddr, chStartOff]
+                  exact absurd (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell,
+                    Function.update_of_ne hne]) hEq
+              | sStEndOff _ _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                cases hfire with
+                | store _ _ _ _ =>
+                  have hne : chTailAddr c.val s.val d.val ≠ chEndOff c.val s.val d.val := by
+                    simp [chTailAddr, chEndOff]
+                  exact absurd (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell,
+                    Function.update_of_ne hne]) hEq
+              | sSendHead idx _ _ =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens c).length
+                · rw [dif_pos hIdx] at hnxS
+                  simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                  cases hfire with
+                  | store _ _ _ _ =>
+                    have hne : chTailAddr c.val s.val d.val ≠ chSendHeadAddr s.val
+                        ((S.toExtRingSchema.chSliceTokens c)[idx]'hIdx).val d.val := by
+                      simp [chTailAddr, chSendHeadAddr]
+                    exact absurd (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell,
+                      Function.update_of_ne hne]) hEq
+                · rw [dif_neg hIdx] at hnxS; cases hnxS
+              | sWriteField routed _ k0 f0 =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hf : f0 < S.numFields
+                · rw [dif_pos hf] at hnxS
+                  by_cases hk : k0 < routed.length
+                  · rw [dif_pos hk] at hnxS
+                    simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                    cases hfire with
+                    | store _ _ _ _ =>
+                      have hne : chTailAddr c.val s.val d.val ≠ S.slotAddr c.val s.val d.val (k0 % S.ringCap) ⟨f0, hf⟩ :=
+                        fun heq => S.slotAddr_not_meta c.val s.val d.val (k0 % S.ringCap) ⟨f0, hf⟩
+                          (by rw [← heq]; exact Or.inr (Or.inr (Or.inl rfl)))
+                      exact absurd (by simp [memExtRingLaunch, canonicalCellWrites, DistState.putCell,
+                        Function.update_of_ne hne]) hEq
+                  · rw [dif_neg hk] at hnxS; cases hnxS
+                · rw [dif_neg hf] at hnxS; cases hnxS
+              | sLdChStart | sLdChEnd _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                cases hfire with | load _ _ _ => exact absurd rfl hEq
+              | sScanTok idx _ =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens c).length
+                · rw [dif_pos hIdx] at hnxS
+                  simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                  cases hfire with | load _ _ _ => exact absurd rfl hEq
+                · rw [dif_neg hIdx] at hnxS; cases hnxS
+              | sWaitHead _ _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                cases hfire with | wait _ _ _ _ _ _ _ => exact absurd rfl hEq
+              | rExt _ | done => simp [memExtSenderNext] at hnxS
+          refine ⟨hTok', hTail', ?_, ?_⟩
+          · by_cases ha : a = aS
+            · subst ha
+              dsimp only [SenderBound] at hSB ⊢; rw [atPC] at hSB
+              rcases hSB with ⟨-, pcS, hnxS, hPS⟩
+              simp only [Function.update_self]
+              cases pcS with
+              | sLdChStart | sStStartOff _ | sLdChEnd _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                trivial
+              | sStEndOff _ _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                dsimp only
+                split_ifs
+                · dsimp only [SenderBoundPC]; simp
+                · unfold memExtSenderEnterChunk; split_ifs <;> simp [SenderBoundPC]
+              | sScanTok idx routed =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens c).length
+                · rw [dif_pos hIdx] at hnxS
+                  simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                  cases hfire with
+                  | load _ _ _ =>
+                    let tok := (S.toExtRingSchema.chSliceTokens c)[idx]'hIdx
+                    have hTakeSucc : ((S.chSliceTokens c).take (idx + 1)).filter (fun t => S.tokenToRank s t d) =
+                        routed ++ (if S.tokenToRank s tok d then [tok] else []) := by
+                      rw [List.take_succ_eq_append_getElem hIdx, List.filter_append, ← hPS]
+                      dsimp only [tok]
+                      cases hb : S.tokenToRank s ((S.toExtRingSchema.chSliceTokens c)[idx]'hIdx) d <;> simp [hb]
+                    dsimp only
+                    rw [hTok tok, readBoolLoad_of_bool]
+                    cases hb : S.tokenToRank s tok d
+                    · simp only [Bool.false_eq_true, ↓reduceIte, SenderBoundPC]
+                      simpa [hb] using hTakeSucc.symm
+                    · simp only [↓reduceIte, SenderBoundPC]
+                      simpa [hb] using hTakeSucc.symm
+                · rw [dif_neg hIdx] at hnxS; cases hnxS
+              | sSendHead idx routed _ =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hIdx : idx < (S.toExtRingSchema.chSliceTokens c).length
+                · rw [dif_pos hIdx] at hnxS
+                  simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                  dsimp only
+                  by_cases hNext : idx + 1 < (S.toExtRingSchema.chSliceTokens c).length
+                  · rw [if_pos hNext]; exact hPS
+                  · rw [if_neg hNext]
+                    have hFull : (S.chSliceTokens c).take (idx + 1) = S.chSliceTokens c :=
+                      List.take_of_length_le (by omega)
+                    have hLen : routed.length ≤ S.chRouteLen c s d := by
+                      rw [hPS, hFull, S.chRouteLen_eq_filter]
+                    unfold memExtSenderEnterChunk
+                    split_ifs <;> simp [SenderBoundPC, hLen]
+                · rw [dif_neg hIdx] at hnxS; cases hnxS
+              | sWaitHead routed _ =>
+                simp only [memExtSenderNext, Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                dsimp only; rw [if_pos hFields]; exact hPS
+              | sWriteField routed _ k0 f0 =>
+                simp only [memExtSenderNext] at hnxS
+                by_cases hf : f0 < S.numFields
+                · rw [dif_pos hf] at hnxS
+                  by_cases hk : k0 < routed.length
+                  · rw [dif_pos hk] at hnxS
+                    simp only [Next.emitGroup.injEq] at hnxS; obtain ⟨rfl, -, rfl⟩ := hnxS
+                    dsimp only; split_ifs <;> exact hPS
+                  · rw [dif_neg hk] at hnxS; cases hnxS
+                · rw [dif_neg hf] at hnxS; cases hnxS
+              | sTail routed _ =>
+                simp only [memExtSenderNext, repairedExtVariant] at hnxS
+                obtain ⟨rfl, -, rfl⟩ := hnxS
+                dsimp only; unfold memExtSenderEnterChunk
+                split_ifs <;> simp [SenderBoundPC, hPS]
+              | rExt _ | done => simp [memExtSenderNext] at hnxS
+            · simp only [Function.update_of_ne (Ne.symm ha)]; exact hSB
+          · by_cases ha : a = aR
+            · subst ha
+              dsimp only [RecvBlocked] at hRB ⊢; rw [atPC] at hRB
+              rcases hRB with ⟨-, rpc, kE, rfl, hnxR, hRP⟩
+              have hR1 := hUncond1.2.2.2 hStZ
+              simp only [Function.update_self] at hR1 ⊢
+              refine ⟨kE [v_f], rfl, ?_⟩
+              cases rpc with
+              | rLdRankPrefix =>
+                simp only [extRecvNext, repairedExtVariant, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with | load _ _ _ => exact hRP
+              | rWaitStart _ =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with | wait _ _ _ _ _ _ _ => exact hRP
+              | rLdStart _ =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with | load _ _ _ => exact hRP
+              | rStRecvChOff _ _ =>
+                simp only [extRecvNext, repairedExtVariant, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with
+                | store _ _ _ _ =>
+                  have hne : chHeadAddr c.val s.val d.val ≠ chRecvOffsetAddr c.val s.val d.val := by
+                    simp [chHeadAddr, chRecvOffsetAddr]
+                  dsimp only
+                  split_ifs <;> simp only [RecvBlockedPC, memExtRingLaunch, canonicalCellWrites,
+                    DistState.putCell, Function.update_of_ne hne, hRP]
+              | rWaitEnd _ _ =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with | wait _ _ _ _ _ _ _ => exact hRP
+              | rLdEnd rOff chSt =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with
+                | load _ _ _ =>
+                  dsimp only [aR] at hR1 ⊢
+                  rw [Function.update_self] at hR1
+                  split_ifs with hrem
+                  · trivial
+                  · rw [if_neg hrem] at hR1
+                    rcases hR1 with ⟨rpc1, hEq1, hRP1⟩
+                    cases hEq1
+                    have hHdEq := hRP1.2 hEnZ hHdZ
+                    rw [hRP] at hHdEq
+                    have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hHdEq
+                    simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
+                    have hZero : ((σ₀.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 -
+                        (if 0 < c.val then ((σ₀.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) = 0 :=
+                      hVal.symm
+                    rw [hZero] at hRemGt
+                    exact Nat.not_lt_zero _ hRemGt
+              | rWaitTail baseOff rem b =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                cases hfire with
+                | wait _ _ _ _ _ old hRead hEn =>
+                  rcases hTail with ⟨n, hnLe, hTailCell⟩
+                  have hOldEq : old = n := by
+                    simp only [Machine.count?, hTailCell, MemCell.readAs_of_same, Option.some.injEq] at hRead
+                    exact hRead.symm
+                  have hChunkLe : S.toExtRingSchema.chunkEnd rem b ≤ S.chRouteLen c s d := by
+                    simp only [Cmp.holds] at hEn
+                    omega
+                  dsimp only [aR] at hR1 ⊢
+                  rw [Function.update_self, if_pos hFields] at hR1
+                  rw [if_pos hFields]
+                  rcases hR1 with ⟨rpc1, hEq1, hRP1⟩
+                  cases hEq1
+                  exact ⟨hFields, hRP1.2.2 hEnZ, hChunkLe⟩
+              | rLdField baseOff rem b k0 f0 =>
+                simp only [extRecvNext] at hnxR
+                by_cases hf : f0 < S.toExtRingSchema.numFields
+                · rw [dif_pos hf] at hnxR
+                  simp only [Next.emitGroup.injEq] at hnxR; obtain ⟨rfl, -, rfl⟩ := hnxR
+                  exact hRP
+                · rw [dif_neg hf] at hnxR; cases hnxR
+              | rStOut baseOff rem b k0 f0 val =>
+                simp only [extRecvNext] at hnxR
+                by_cases hf : f0 < S.toExtRingSchema.numFields
+                · rw [dif_pos hf] at hnxR
+                  simp only [Next.emitGroup.injEq] at hnxR; obtain ⟨rfl, -, rfl⟩ := hnxR
+                  dsimp only
+                  split_ifs with hf1 hk1
+                  · exact ⟨hf1, hRP.2.1, hRP.2.2⟩
+                  · exact ⟨hFields, hRP.2.1, hRP.2.2⟩
+                  · exact ⟨hRP.2.1, hRP.2.2⟩
+                · rw [dif_neg hf] at hnxR; cases hnxR
+              | rStHead baseOff rem b =>
+                simp only [extRecvNext, Next.emitGroup.injEq] at hnxR
+                obtain ⟨rfl, -, rfl⟩ := hnxR
+                have hLtRem : S.toExtRingSchema.chunkEnd rem b < rem :=
+                  lt_of_le_of_lt hRP.2 (by rw [hRP.1]; exact hRemGt)
+                have hMore : (b + 1) * S.chunk < rem := by
+                  unfold ExtRingSchema.chunkEnd at hLtRem
+                  omega
+                dsimp only
+                rw [if_pos hMore]
+                trivial
+              | _ => simp [extRecvNext] at hnxR
+            · simp only [Function.update_of_ne (Ne.symm ha)]
+              have hHdPres : mem.cell (chHeadAddr c.val s.val d.val) = st0.mem.cell (chHeadAddr c.val s.val d.val) := by
+                by_contra hdiff; exact ha ((hWriteOwn _ hdiff).2.2 c.val s.val d.val rfl)
+              exact hRecvBlockedPres _ _ _ hHdPres hRB
+      | deliver hout _ _ _ _ _ _ => rw [hInv0.1] at hout; simp at hout
+  intro hComp
+  have hDoneR := hComp.1 aR
+  have hRB := hInv.2.2.2
+  rw [hDoneR] at hRB
+  exact hRB
 
-private theorem memExtRingLaunch_head_eq_decoded_diff (S : MemExtRingSchema) (hFields : 0 < S.numFields)
-    (σ₀ : DistState)
-    (c0 : Fin S.numChannels) (s0 d0 : Fin S.numRanks)
-    (hStZ : σ₀.cell (chStartOff c0.val s0.val d0.val) = .of .nat 0)
-    (hEnZ : σ₀.cell (chEndOff c0.val s0.val d0.val) = .of .nat 0)
-    (hHdZ : σ₀.cell (chHeadAddr c0.val s0.val d0.val) = .of .nat 0)
-    {sched : Schedule} {f : Config (MemExtPC S.numTokens)}
-    (hRun : Run (memExtRingLaunch S repairedExtVariant)
-      ((memExtRingLaunch S repairedExtVariant).initial σ₀) sched f)
-    (hComp : Complete f) :
-    let vStart := if 0 < c0.val then ((σ₀.cell (chPrefixAddr s0.val d0.val (c0.val - 1))).readAs .nat).getD 0 else 0
-    let vEnd := ((σ₀.cell (chPrefixAddr s0.val d0.val c0.val)).readAs .nat).getD 0
-    f.mem.cell (chHeadAddr c0.val s0.val d0.val) = .of .nat (vEnd - vStart) := by
-  have hInv := memExtRingLaunch_channel_uncond_inv S hFields σ₀ c0 s0 d0 hRun
-  have hDoneR := hComp.1 (extRecvGroup c0.val d0.val s0.val)
-  have hR := hInv.2.2.2 hStZ
-  rw [hDoneR] at hR
-  exact hR.2 hEnZ hHdZ
-
-/-- UNSIGNED. **Negative Control 5 (corrupted `channel_prefix_matrix` before memory-routed K25):**
-corrupting a SINGLE `channel_prefix_matrix[s, d, c]` cell to `v ≠ E.chEndOffset c s d` before
-`memRoutedExtDispatchLaunch E` causes EVERY complete run to publish the wrong `chEndOff c s d`
-(`encodeOffset v ≠ encodeOffset (E.chEndOffset c s d)`) AND (whenever `E.chStartOffset c s d ≤ v`,
-or `0 < E.chRouteLen c s d`, or `c.val + 1 < E.numChannels`) fail `MemExtK25DispatchPost`! -/
-theorem neg_memRoutedExtDispatch_corruptedChPrefix_fails_post (E : ExtendedDispatchParams)
+/-- UNSIGNED. **Negative Control 5 (inflated `channel_prefix_matrix` before memory-routed K25 →
+hang / `¬ Completes`):**
+inflating a SINGLE `channel_prefix_matrix[s, d, c]` cell to `v > E.chEndOffset c s d` before
+`memRoutedExtDispatchLaunch E` causes the launch to hang (`¬ Completes`, no complete run exists):
+the receiver reads `rem = v - E.chStartOffset c s d > E.chRouteLen c s d` from S4 memory and waits
+indefinitely on `channel_tail_idx ≥ chunkEnd rem b`, while the sender's tail stops at
+`E.chRouteLen c s d` computed from the unchanged `is_token_in_rank`. -/
+theorem neg_memRoutedExtDispatch_corruptedChPrefix_not_completes (E : ExtendedDispatchParams)
     (σ_good : DistState) (hAfter : AfterNotifyExtDispatchWithChPrefix E σ_good)
-    (c : Fin E.numChannels) (s d : Fin E.numRanks) (v : Nat) (hv : v ≠ E.chEndOffset c s d) :
+    (c : Fin E.numChannels) (s d : Fin E.numRanks) (v : Nat) (hv : E.chEndOffset c s d < v) :
     let σ_bad : DistState :=
       { σ_good with
         cell := Function.update σ_good.cell (chPrefixAddr s.val d.val c.val) (.of .nat v) }
-    ∀ sched f25,
+    (∀ sched f25,
       Run (memRoutedExtDispatchLaunch E repairedExtVariant)
         ((memRoutedExtDispatchLaunch E repairedExtVariant).initial σ_bad) sched f25 →
-      Complete f25 →
-      f25.mem.cell (chEndOff c.val s.val d.val) = .of .nat (encodeOffset v) ∧
-      f25.mem.cell (chEndOff c.val s.val d.val) ≠ .of .nat (encodeOffset (E.chEndOffset c s d)) ∧
-      ((E.chStartOffset c s d ≤ v ∨ 0 < E.chRouteLen c s d ∨ c.val + 1 < E.numChannels) →
-        ¬ MemExtK25DispatchPost E σ_bad f25) := by
-  intro σ_bad sched f25 hRun hComp
-  have hBadCell : ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 = v := by
-    simp [σ_bad, MemCell.readAs_of_same]
-  have hFields : 0 < (memExtK25Schema E).numFields := by
-    dsimp [memExtK25Schema, extK25Schema]; omega
-  obtain ⟨hEndEq, hNext⟩ := memExtRingLaunch_reads_chPrefix_uncond (memExtK25Schema E) hFields σ_bad c s d hRun hComp
-  rw [hBadCell] at hEndEq hNext
-  refine ⟨hEndEq, ?_, ?_⟩
-  · rw [hEndEq]
-    intro hEq
-    have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hEq
-    simp only [MemCell.readAs_of_same, Option.getD_some, encodeOffset] at hVal
-    change v + 1 = E.chEndOffset c s d + 1 at hVal
-    exact hv (by omega)
-  · intro hCond hPost
-    rcases hCond with hGe | hPos | hc1
-    · -- `chHeadAddr c s d = .of .nat (v - E.chStartOffset c s d) ≠ .of .nat (E.chRouteLen c s d)`!
-      have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero c s d]
-      have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.endOffZero c s d]
-      have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.headZero c s d]
-      have hHd := memExtRingLaunch_head_eq_decoded_diff (memExtK25Schema E) hFields σ_bad c s d hStZ hEnZ hHdZ hRun hComp
-      have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
-          E.chStartOffset c s d := by
-        split_ifs with hcp
-        · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
-            fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
-          simp only [σ_bad, Function.update_of_ne hne,
-            hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
-          exact (extDispatch_chStartOffset_succ E c hcp s d).symm
-        · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
-          rw [hZ, extDispatch_chStartOffset_zero]
-      rw [hBadCell, hStartEq] at hHd
-      have hExp := (hPost.2.2.2.2.2.2.2.2.1 c s d).2
-      rw [hHd] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v - E.chStartOffset c s d = E.chRouteLen c s d at hVal
+      ¬ Complete f25) ∧
+    ¬ Completes (memRoutedExtDispatchLaunch E repairedExtVariant) σ_bad := by
+  intro σ_bad
+  have hNoComp : ∀ sched f25,
+      Run (memRoutedExtDispatchLaunch E repairedExtVariant)
+        ((memRoutedExtDispatchLaunch E repairedExtVariant).initial σ_bad) sched f25 →
+      ¬ Complete f25 := by
+    intro sched f25 hRun
+    have hFields : 0 < (memExtK25Schema E).numFields := by
+      dsimp [memExtK25Schema, extK25Schema]; omega
+    have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.startOffZero c s d]
+    have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.endOffZero c s d]
+    have hTailZ : σ_bad.cell (chTailAddr c.val s.val d.val) = .of .nat 0 := by
+      have hne : chTailAddr c.val s.val d.val ≠ chPrefixAddr s.val d.val c.val := by
+        simp [chTailAddr, chPrefixAddr]
+      simp [σ_bad, Function.update_of_ne hne, hAfter.base.ringInit.tailZero c s d]
+    have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.headZero c s d]
+    have hIsTok : ∀ t : Fin (memExtK25Schema E).numTokens,
+        σ_bad.cell (isTokenInRankAddr s.val t.val d.val) = .of .bool ((memExtK25Schema E).tokenToRank s t d) := by
+      intro t
+      have hne : isTokenInRankAddr s.val t.val d.val ≠ chPrefixAddr s.val d.val c.val := by
+        simp [isTokenInRankAddr, chPrefixAddr]
+      simp [σ_bad, Function.update_of_ne hne, hAfter.isTokenInRank s t d, memExtK25Schema]
+    have hBadCell : ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 = v := by
+      simp [σ_bad, MemCell.readAs_of_same]
+    have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
+        E.chStartOffset c s d := by
+      split_ifs with hcp
+      · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
+          fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
+        simp only [σ_bad, Function.update_of_ne hne,
+          hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
+        exact (extDispatch_chStartOffset_succ E c hcp s d).symm
+      · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
+        rw [hZ, extDispatch_chStartOffset_zero]
+    have hRemGt : (memExtK25Schema E).chRouteLen c s d <
+        ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 -
+        (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) := by
+      rw [hBadCell, hStartEq]
+      change E.chRouteLen c s d < v - E.chStartOffset c s d
       unfold ExtendedDispatchParams.chEndOffset at hv
       omega
-    · have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero c s d]
-      have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.endOffZero c s d]
-      have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.headZero c s d]
-      have hHd := memExtRingLaunch_head_eq_decoded_diff (memExtK25Schema E) hFields σ_bad c s d hStZ hEnZ hHdZ hRun hComp
-      have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
-          E.chStartOffset c s d := by
-        split_ifs with hcp
-        · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
-            fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
-          simp only [σ_bad, Function.update_of_ne hne,
-            hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
-          exact (extDispatch_chStartOffset_succ E c hcp s d).symm
-        · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
-          rw [hZ, extDispatch_chStartOffset_zero]
-      rw [hBadCell, hStartEq] at hHd
-      have hExp := (hPost.2.2.2.2.2.2.2.2.1 c s d).2
-      rw [hHd] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v - E.chStartOffset c s d = E.chRouteLen c s d at hVal
-      unfold ExtendedDispatchParams.chEndOffset at hv
-      omega
-    · have hStZ1 : σ_bad.cell (chStartOff (c.val + 1) s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr (c.val + 1) s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero ⟨c.val + 1, hc1⟩ s d]
-      have hRCO := (hNext hc1).2 hStZ1
-      have hExp := hPost.2.2.2.2.2.1 ⟨c.val + 1, hc1⟩ s d
-      rw [hRCO] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v = E.chStartOffset ⟨c.val + 1, hc1⟩ s d at hVal
-      rw [extDispatch_chStartOffset_succ E ⟨c.val + 1, hc1⟩ (Nat.succ_pos c.val) s d] at hVal
-      exact hv hVal
+    exact memExtRingLaunch_upwardChPrefix_not_complete (memExtK25Schema E) hFields σ_bad c s d
+      hStZ hEnZ hTailZ hHdZ hIsTok hRemGt hRun
+  exact ⟨hNoComp, fun ⟨sched, f25, hRun, hComp, _⟩ => hNoComp sched f25 hRun hComp⟩
 
-/-- UNSIGNED. **Negative Control 6 (corrupted `channel_prefix_matrix` before memory-routed K26):**
-corrupting a SINGLE `channel_prefix_matrix[s, d, c]` cell to `v ≠ E.chEndOffset c s d` before
-`memRoutedExtCachedDispatchLaunch E` causes EVERY complete run to publish the wrong `chEndOff c s d`
-AND (whenever `E.chStartOffset c s d ≤ v`, `0 < E.chRouteLen c s d`, or `c.val + 1 < E.numChannels`)
-fail `MemExtK26CachedDispatchPost`! -/
-theorem neg_memRoutedExtCachedDispatch_corruptedChPrefix_fails_post (E : ExtendedDispatchParams)
+/-- UNSIGNED. **Negative Control 6 (inflated `channel_prefix_matrix` before memory-routed K26 →
+hang / `¬ Completes`):**
+inflating a SINGLE `channel_prefix_matrix[s, d, c]` cell to `v > E.chEndOffset c s d` before
+`memRoutedExtCachedDispatchLaunch E` causes the launch to hang (`¬ Completes`, no complete run
+exists): the receiver reads `rem = v - E.chStartOffset c s d > E.chRouteLen c s d` from S4 memory
+and waits indefinitely on `channel_tail_idx ≥ chunkEnd rem b`, while the sender's tail stops at
+`E.chRouteLen c s d` computed from the unchanged `is_token_in_rank`. -/
+theorem neg_memRoutedExtCachedDispatch_corruptedChPrefix_not_completes (E : ExtendedDispatchParams)
     (σ_good : DistState) (hAfter : AfterNotifyExtCachedDispatchWithChPrefix E σ_good)
-    (c : Fin E.numChannels) (s d : Fin E.numRanks) (v : Nat) (hv : v ≠ E.chEndOffset c s d) :
+    (c : Fin E.numChannels) (s d : Fin E.numRanks) (v : Nat) (hv : E.chEndOffset c s d < v) :
     let σ_bad : DistState :=
       { σ_good with
         cell := Function.update σ_good.cell (chPrefixAddr s.val d.val c.val) (.of .nat v) }
-    ∀ sched f26,
+    (∀ sched f26,
       Run (memRoutedExtCachedDispatchLaunch E repairedExtVariant)
         ((memRoutedExtCachedDispatchLaunch E repairedExtVariant).initial σ_bad) sched f26 →
-      Complete f26 →
-      f26.mem.cell (chEndOff c.val s.val d.val) = .of .nat (encodeOffset v) ∧
-      f26.mem.cell (chEndOff c.val s.val d.val) ≠ .of .nat (encodeOffset (E.chEndOffset c s d)) ∧
-      ((E.chStartOffset c s d ≤ v ∨ 0 < E.chRouteLen c s d ∨ c.val + 1 < E.numChannels) →
-        ¬ MemExtK26CachedDispatchPost E σ_bad f26) := by
-  intro σ_bad sched f26 hRun hComp
-  have hBadCell : ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 = v := by
-    simp [σ_bad, MemCell.readAs_of_same]
-  have hFields : 0 < (memExtK26Schema E).numFields := by
-    dsimp [memExtK26Schema, extK26Schema]; omega
-  obtain ⟨hEndEq, hNext⟩ := memExtRingLaunch_reads_chPrefix_uncond (memExtK26Schema E) hFields σ_bad c s d hRun hComp
-  rw [hBadCell] at hEndEq hNext
-  refine ⟨hEndEq, ?_, ?_⟩
-  · rw [hEndEq]
-    intro hEq
-    have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hEq
-    simp only [MemCell.readAs_of_same, Option.getD_some, encodeOffset] at hVal
-    change v + 1 = E.chEndOffset c s d + 1 at hVal
-    exact hv (by omega)
-  · intro hCond hPost
-    rcases hCond with hGe | hPos | hc1
-    · have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero c s d]
-      have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.endOffZero c s d]
-      have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.headZero c s d]
-      have hHd := memExtRingLaunch_head_eq_decoded_diff (memExtK26Schema E) hFields σ_bad c s d hStZ hEnZ hHdZ hRun hComp
-      have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
-          E.chStartOffset c s d := by
-        split_ifs with hcp
-        · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
-            fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
-          simp only [σ_bad, Function.update_of_ne hne,
-            hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
-          exact (extDispatch_chStartOffset_succ E c hcp s d).symm
-        · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
-          rw [hZ, extDispatch_chStartOffset_zero]
-      rw [hBadCell, hStartEq] at hHd
-      have hExp := (hPost.2.2.2.2.2.2.2.2.1 c s d).2
-      rw [hHd] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v - E.chStartOffset c s d = E.chRouteLen c s d at hVal
+      ¬ Complete f26) ∧
+    ¬ Completes (memRoutedExtCachedDispatchLaunch E repairedExtVariant) σ_bad := by
+  intro σ_bad
+  have hNoComp : ∀ sched f26,
+      Run (memRoutedExtCachedDispatchLaunch E repairedExtVariant)
+        ((memRoutedExtCachedDispatchLaunch E repairedExtVariant).initial σ_bad) sched f26 →
+      ¬ Complete f26 := by
+    intro sched f26 hRun
+    have hFields : 0 < (memExtK26Schema E).numFields := by
+      dsimp [memExtK26Schema, extK26Schema]; omega
+    have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.startOffZero c s d]
+    have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.endOffZero c s d]
+    have hTailZ : σ_bad.cell (chTailAddr c.val s.val d.val) = .of .nat 0 := by
+      have hne : chTailAddr c.val s.val d.val ≠ chPrefixAddr s.val d.val c.val := by
+        simp [chTailAddr, chPrefixAddr]
+      simp [σ_bad, Function.update_of_ne hne, hAfter.base.ringInit.tailZero c s d]
+    have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
+      simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
+        hAfter.base.ringInit.headZero c s d]
+    have hIsTok : ∀ t : Fin (memExtK26Schema E).numTokens,
+        σ_bad.cell (isTokenInRankAddr s.val t.val d.val) = .of .bool ((memExtK26Schema E).tokenToRank s t d) := by
+      intro t
+      have hne : isTokenInRankAddr s.val t.val d.val ≠ chPrefixAddr s.val d.val c.val := by
+        simp [isTokenInRankAddr, chPrefixAddr]
+      simp [σ_bad, Function.update_of_ne hne, hAfter.isTokenInRank s t d, memExtK26Schema]
+    have hBadCell : ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 = v := by
+      simp [σ_bad, MemCell.readAs_of_same]
+    have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
+        E.chStartOffset c s d := by
+      split_ifs with hcp
+      · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
+          fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
+        simp only [σ_bad, Function.update_of_ne hne,
+          hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
+        exact (extDispatch_chStartOffset_succ E c hcp s d).symm
+      · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
+        rw [hZ, extDispatch_chStartOffset_zero]
+    have hRemGt : (memExtK26Schema E).chRouteLen c s d <
+        ((σ_bad.cell (chPrefixAddr s.val d.val c.val)).readAs .nat).getD 0 -
+        (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) := by
+      rw [hBadCell, hStartEq]
+      change E.chRouteLen c s d < v - E.chStartOffset c s d
       unfold ExtendedDispatchParams.chEndOffset at hv
       omega
-    · have hStZ : σ_bad.cell (chStartOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero c s d]
-      have hEnZ : σ_bad.cell (chEndOff c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chEndOff_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.endOffZero c s d]
-      have hHdZ : σ_bad.cell (chHeadAddr c.val s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chHeadAddr_ne_chPrefixAddr c.val s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.headZero c s d]
-      have hHd := memExtRingLaunch_head_eq_decoded_diff (memExtK26Schema E) hFields σ_bad c s d hStZ hEnZ hHdZ hRun hComp
-      have hStartEq : (if 0 < c.val then ((σ_bad.cell (chPrefixAddr s.val d.val (c.val - 1))).readAs .nat).getD 0 else 0) =
-          E.chStartOffset c s d := by
-        split_ifs with hcp
-        · have hne : chPrefixAddr s.val d.val (c.val - 1) ≠ chPrefixAddr s.val d.val c.val :=
-            fun heq => by have := (chPrefixAddr_inj heq).2.2; omega
-          simp only [σ_bad, Function.update_of_ne hne,
-            hAfter.chPrefix ⟨c.val - 1, by omega⟩ s d, MemCell.readAs_of_same, Option.getD_some]
-          exact (extDispatch_chStartOffset_succ E c hcp s d).symm
-        · have hZ : c = ⟨0, E.hChannels⟩ := Fin.ext (Nat.eq_zero_of_not_pos hcp)
-          rw [hZ, extDispatch_chStartOffset_zero]
-      rw [hBadCell, hStartEq] at hHd
-      have hExp := (hPost.2.2.2.2.2.2.2.2.1 c s d).2
-      rw [hHd] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v - E.chStartOffset c s d = E.chRouteLen c s d at hVal
-      unfold ExtendedDispatchParams.chEndOffset at hv
-      omega
-    · have hStZ1 : σ_bad.cell (chStartOff (c.val + 1) s.val d.val) = .of .nat 0 := by
-        simp [σ_bad, Function.update_of_ne (chStartOff_ne_chPrefixAddr (c.val + 1) s.val d.val s.val d.val c.val),
-          hAfter.base.ringInit.startOffZero ⟨c.val + 1, hc1⟩ s d]
-      have hRCO := (hNext hc1).2 hStZ1
-      have hExp := hPost.2.2.2.2.2.1 ⟨c.val + 1, hc1⟩ s d
-      rw [hRCO] at hExp
-      have hVal := congrArg (fun x => (x.readAs .nat).getD 0) hExp
-      simp only [MemCell.readAs_of_same, Option.getD_some] at hVal
-      change v = E.chStartOffset ⟨c.val + 1, hc1⟩ s d at hVal
-      rw [extDispatch_chStartOffset_succ E ⟨c.val + 1, hc1⟩ (Nat.succ_pos c.val) s d] at hVal
-      exact hv hVal
+    exact memExtRingLaunch_upwardChPrefix_not_complete (memExtK26Schema E) hFields σ_bad c s d
+      hStZ hEnZ hTailZ hHdZ hIsTok hRemGt hRun
+  exact ⟨hNoComp, fun ⟨sched, f26, hRun, hComp, _⟩ => hNoComp sched f26 hRun hComp⟩
 
 end MemRoutedK25K26
 
-/-! ## 3. Chain-Wide Row-Major Address-Map Bridge (`deepepChainAddrMap`, `8059652563` §5 item 2)
+/-! ## 3. Two-Stage Row-Major Address-Map Bridge (`deepepChainAddrMap` & `deepepCombineAddrMap`, `8059652563` §5 item 2)
 
-Unifies H's `Nat.pair` / split-region addresses with G's dense row-major layout across all 5
-cross-kernel interfaces:
+Provides two stage maps that differ on `send_head` (one unified map awaits item 6, in-place
+`send_head` in K27), translating H's `Nat.pair` / split-region addresses to G's dense row-major
+layout across all 5 cross-kernel interfaces:
 1. `is_token_in_rank [T, N]`: `Nat.pair t d` ↔ `t * N + d`
 2. `channel_prefix_matrix [N, C]`: `Nat.pair d c` ↔ `d * C + c`
 3. channel control words `[C, N]` (`channel_start_offset`, `channel_end_offset`,
    `channel_head_idx`, `channel_tail_idx`): `Nat.pair c s` ↔ `c * N + s`
 4. `rank_prefix_matrix [N, N]`: per-`(s, d)` offset `s` on `.global d` ↔ `s * N + d` on `.global d`
-5. `send_head [T, N]`: `chSendHeadAddr` (`Nat.pair t d`) ↔ dense `extSendHeadAddr` (`t * N + d`)
-
-Also defines `deepepCombineAddrMap N` (equal to `deepepChainAddrMap` on channel control words and
-identity on already-dense `extSendHeadAddr`), bridging `GenAfterNotifyS4` cleanly to its row-major
-counterpart! -/
+5. `send_head [T, N]`: `deepepChainAddrMap` (K22/K23 stage) maps `chSendHeadAddr` (`Nat.pair t d`)
+   to dense `t * N + d`, while `deepepCombineAddrMap` (K27 stage) agrees on channel control words
+   and is the identity on already-dense `extSendHeadAddr` (`t * N + d`), bridging `GenAfterNotifyS4`
+   to its row-major counterpart! -/
 
 section ChainAddrMapBridge
 
@@ -9902,8 +10415,9 @@ def rowMajorChCtrlAddr (N : Nat) (reg : VeriTile.Triton.RegionName) (r c peer : 
 def rowMajorRankPrefixAddr (N s d : Nat) : Addr :=
   ⟨.global d, "rank_prefix_matrix", s * N + d⟩
 
-/-- Chain-wide address translation mapping H's `Nat.pair`/split-region layout to G's dense
-row-major layout across all 5 cross-kernel regions. -/
+/-- K22/K23-stage row-major address translation mapping H's `Nat.pair`/split-region layout to G's
+dense row-major layout across the 5 cross-kernel regions (paired with `deepepCombineAddrMap` at
+the K27 stage, which differs on `send_head`; one unified map awaits item 6, in-place `send_head`). -/
 def deepepChainAddrMap (N C : Nat) (p : Addr) : Addr :=
   match p.space with
   | .global r =>
@@ -10391,10 +10905,10 @@ end ChainAddrMapBridge
 #axiomsClean memRoutedExtCachedDispatch_canComplete
 #axiomsClean memRoutedExtCachedDispatch_completes
 #axiomsClean memRoutedExtCachedDispatch_implementsAll
-#axiomsClean neg_memRoutedExtDispatch_corruptedChPrefix_fails_post
-#axiomsClean neg_memRoutedExtCachedDispatch_corruptedChPrefix_fails_post
+#axiomsClean neg_memRoutedExtDispatch_corruptedChPrefix_not_completes
+#axiomsClean neg_memRoutedExtCachedDispatch_corruptedChPrefix_not_completes
 
--- Section 3 (Chain-Wide Row-Major Address-Map Bridge)
+-- Section 3 (Two-Stage Row-Major Address-Map Bridge)
 #axiomsClean deepepChainAddrMap_leftInvOn
 #axiomsClean deepepChainAddrMap_injOn
 #axiomsClean deepepCombineAddrMap_leftInvOn
@@ -10439,8 +10953,12 @@ end ChainAddrMapBridge
   none -/
 #guard_msgs in #print_trust_assumptions neg_memRoutedExtK23_droppedChBarrier_not_drf
 
-/-- info: Trust assumptions used by neg_memRoutedExtDispatch_corruptedChPrefix_fails_post:
+/-- info: Trust assumptions used by neg_memRoutedExtDispatch_corruptedChPrefix_not_completes:
   none -/
-#guard_msgs in #print_trust_assumptions neg_memRoutedExtDispatch_corruptedChPrefix_fails_post
+#guard_msgs in #print_trust_assumptions neg_memRoutedExtDispatch_corruptedChPrefix_not_completes
+
+/-- info: Trust assumptions used by neg_memRoutedExtCachedDispatch_corruptedChPrefix_not_completes:
+  none -/
+#guard_msgs in #print_trust_assumptions neg_memRoutedExtCachedDispatch_corruptedChPrefix_not_completes
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.MemoryRoutedK23K25

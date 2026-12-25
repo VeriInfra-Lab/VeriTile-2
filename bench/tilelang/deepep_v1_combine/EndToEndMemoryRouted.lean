@@ -9,8 +9,10 @@ import bench.tilelang.deepep_v1_combine.MemoryRoutedK23K25
 /-!
 # DeepEP v1 Memory-Routed End-to-End S4 State Chains & Concrete Witnesses (`#2600` Gap 5)
 
-UNSIGNED. Composes the memory-routed K23 / K25 / K26 kernels and the chain-wide row-major
-address-map bridge from `MemoryRoutedK23K25.lean` into unbroken single-iteration and two-iteration
+UNSIGNED. Composes the memory-routed K23 / K25 / K26 kernels and the two-stage row-major
+address-map bridge from `MemoryRoutedK23K25.lean` (`deepepChainAddrMap` for K22/K23 and
+`deepepCombineAddrMap` for K27, which differ on `send_head`; one unified map awaits item 6,
+in-place `send_head`) into unbroken single-iteration and two-iteration
 S4 state chains ending in `generalCombineS4Launch`:
 
 1. **Single-Iteration Memory-Routed Unbroken S4 State Chain:**
@@ -34,11 +36,14 @@ S4 state chains ending in `generalCombineS4Launch`:
 
 3. **Zero-Binder Concrete Witnesses:**
    - 2-rank two-iteration cached memory-routed chain (`numRanks = 2, numChannels = 2, hidden = 2`)
-     with row-major `MemViewUnderMap` transport at K22, K23, K25, and K27.
+     with row-major `MemViewUnderMap` transport at K22, K23, and K27 (two stage maps differing on
+     `send_head`; one map awaits item 6).
    - 3-rank single-iteration memory-routed chain (`numRanks = 3, numChannels = 2, hidden = 2`).
-   - Negative-control witness on reachable post-K22/post-K23/post-K24 states instantiating dropped
+   - Negative-control witness on reachable post-K22 and post-K23 states instantiating dropped
      `DD:70` exit acquire, dropped `DD:114` CTA barrier, corrupted K22 `is_token_in_rank` and
-     `num_tokens_per_rank` cells, and corrupted `channel_prefix_matrix` before K25 and K26.
+     `num_tokens_per_rank` cells, and inflated `channel_prefix_matrix` causing memory-routed K25
+     to hang (`¬ Completes`; the corresponding K26 hang theorem is proved parametrically in
+     `MemoryRoutedK23K25.lean`).
 -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.EndToEndMemoryRouted
@@ -315,8 +320,9 @@ theorem repairedExtK24_discharges_extCachedDispatchWithChPrefix (E : ExtendedDis
 Composes `k22MultiRankLaunch → memRoutedExtK23Launch (ZERO R!) → memRoutedExtDispatchLaunch →
 applyLocalExpertsExt → repairedExtK27Launch → generalCombineS4Launch` with zero free intermediate
 states, proving `SoundLaunch`/`Safe`/`DRF`/`¬ Fault`/`ImplementsAll`, exact `moeCombine` &
-`topkExpertEvalExt` outputs across ALL S4 schedules, and row-major `MemViewUnderMap` transports at
-K22, K23, K25, and K27. -/
+`topkExpertEvalExt` outputs across ALL S4 schedules, and two-stage row-major `MemViewUnderMap`
+transports at K22, K23 (`deepepChainAddrMap`), and K27 (`deepepCombineAddrMap`; the two stage maps
+differ on `send_head`, and one unified map awaits item 6, in-place `send_head`). -/
 theorem deepep_mem_routed_state_chain_repaired
     (E : ExtendedDispatchParams)
     (k28Cap k28Chunk numRedWarps : Nat)
@@ -1273,9 +1279,8 @@ On the reachable post-K22 (`f22.mem`) and post-K23 (`f23.mem`) states of `concre
 4. Corrupting ONE K22 `num_tokens_per_rank` cell in `f22.mem` causes every complete
    `memRoutedExtK23Launch` run to fail `AfterNotifyExtDispatchWithChPrefix` (and a complete run
    exists).
-5. Corrupting ONE `channel_prefix_matrix` cell in `f23.mem` causes every complete
-   `memRoutedExtDispatchLaunch` run to publish the wrong `chEndOff` and fail
-   `MemExtK25DispatchPost`. -/
+5. Inflating ONE `channel_prefix_matrix` cell (`chEndOffset + 1`) in `f23.mem` causes
+   `memRoutedExtDispatchLaunch` to hang (`¬ Completes`, no complete run exists). -/
 theorem deepep_mem_routed_negative_controls_concrete_witness :
     let E := concreteExtWitnessParams
     ∃ (sched22 : Schedule) (f22 : Config K22PC)
@@ -1307,12 +1312,10 @@ theorem deepep_mem_routed_negative_controls_concrete_witness :
           { f23.mem with
             cell := Function.update f23.mem.cell (chPrefixAddr 0 0 0)
               (.of .nat (E.chEndOffset ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩ + 1)) };
-        ∀ s f25, Run (memRoutedExtDispatchLaunch E repairedExtVariant)
+        (∀ s f25, Run (memRoutedExtDispatchLaunch E repairedExtVariant)
             ((memRoutedExtDispatchLaunch E repairedExtVariant).initial σ_badCh) s f25 →
-          Complete f25 →
-          f25.mem.cell (chEndOff 0 0 0) ≠
-            .of .nat (encodeOffset (E.chEndOffset ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩)) ∧
-          ¬ MemExtK25DispatchPost E σ_badCh f25) := by
+          ¬ Complete f25) ∧
+        ¬ Completes (memRoutedExtDispatchLaunch E repairedExtVariant) σ_badCh) := by
   intro E
   obtain ⟨s22, f22, r22, c22, -⟩ :=
     k22MultiRank_completes E.toDispatchParams 256 4 8
@@ -1325,10 +1328,10 @@ theorem deepep_mem_routed_negative_controls_concrete_witness :
   have hAfter23 := memRoutedExtK23_discharges_of_k22MultiRankPost E 256 4 8
     (by decide) (by decide) (by decide) (by decide) (by decide) (mkGarbageSendHeadState 2) rfl
     hPost22 r23 c23
-  have hNegCh := neg_memRoutedExtDispatch_corruptedChPrefix_fails_post E f23.mem hAfter23
+  have hNegCh := neg_memRoutedExtDispatch_corruptedChPrefix_not_completes E f23.mem hAfter23
     ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩
     (E.chEndOffset ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩ + 1) (by omega)
-  refine ⟨s22, f22, s23, f23, r22, c22, r23, c23,
+  exact ⟨s22, f22, s23, f23, r22, c22, r23, c23,
     neg_memRoutedExtK23_droppedExitAcquire_not_drf 2 2 6 (by decide) f22.mem,
     neg_memRoutedExtK23_droppedChBarrier_not_drf 2 2 6 (by decide) (by decide) f22.mem,
     neg_memRoutedExtK23_corruptedIsTokenInRank_fails_post E f22.mem
@@ -1336,9 +1339,7 @@ theorem deepep_mem_routed_negative_controls_concrete_witness :
     neg_memRoutedExtK23_corruptedNumTokensPerRank_fails_post E f22.mem
       (fun s d => (hPost22.2.1 s d).1) ⟨0, by decide⟩ ⟨0, by decide⟩
       (E.toDispatchParams.routeLen ⟨0, by decide⟩ ⟨0, by decide⟩ + 1) (Nat.succ_ne_self _),
-    fun s f25 r25 c25 => ?_⟩
-  have hRes := hNegCh s f25 r25 c25
-  exact ⟨hRes.2.1, hRes.2.2 (Or.inr (Or.inr (by decide)))⟩
+    hNegCh⟩
 
 /-! ## 4. Axiom Footprint & Trust-Assumption Audits -/
 
