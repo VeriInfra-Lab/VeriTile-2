@@ -408,7 +408,7 @@ theorem genK23_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
   · intro _ _ _ _ _; rfl
 
 /-- **Launch premise (grid), named.** The environment gives every rank a one-dimensional grid; the
-generated launch takes `gridRank` from it. Source: `DD:54` `T.Kernel(num_ranks + 1, …)` has one
+generated launch takes `gridRank` from it. Source: `DD:55` `T.Kernel(num_ranks + 1, …)` has one
 grid extent; no pinned host line sets the grid rank of the model's environment. -/
 def K23GridRank (env : Dist.Launch Unit) (N : Nat) : Prop := ∀ r, r < N → env.gridRank r = 1
 
