@@ -204,8 +204,9 @@ UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its feature
   assignment the hand model reaches, mixing positions 2 and 3. Hand states with a rank agent
   between the two steps of a hand edge: `posPC_emits`, **`hand_mid_targets`** (the hand model
   reaches them, with the memory and trace of the ready state) and `genK24P_fold_converse_mid`.
+  The value-map bridge for every `0 < C`: `genK24P_post_mapped` and `k24Wrap_post_mapped`.
   CANDIDATE, PENDING THE OWNER'S CHOICE (owner option (d), not a ledger claim):
-  `k24Wrap_implementsAll_c1_candidate`, `ImplementsAll` for the wrapper at `C = 1` with the
+  `k24Wrap_implementsAll_candidate`, `ImplementsAll` for the wrapper for every `0 < C` with the
   hand frame read through `ctrlNat`.
 
 Not proved here: hand states with a rank agent at an inner `.zeroCtrl s slot` position (other
@@ -214,7 +215,7 @@ than `.zeroCtrl 0 0`), ready or mid-edge, in the converse of the fold; pieces 1 
 `NumRanksCells` (named premises); the `footprints` field of the generated launch itself at cursors
 no agent reaches (`SoundLaunch.footprints` quantifies over every cursor; the candidate wrapper
 meets it instead); `ImplementsAll` for the wrapper with the literal hand frame (the generated
-zero cell is an int32 cell) or for `1 < C` (the extra cleared cells, `genK24P_post_transfer`). No
+zero cell is an int32 cell). No
 `SoundLaunch` or `ImplementsAll` statement is claimed: the candidate wrapper values wait for the
 owner's choice. -/
 
@@ -7681,9 +7682,11 @@ theorem not_clearedBy_region {v C N : Nat} {p : Addr}
 /-- UNSIGNED (round 17). **The postcondition of the generated launch for every `0 < C`.** Every
 complete run of the generated launch from `σ` ends with every hand channel control word
 `ctrlAddr s d slot` at the generated zero `zeroCell`, every cell of every thread's cleared share
-(for `1 < C` this includes cells that are no hand control word) at `zeroCell`, every cell outside
-the cleared shares, `barrier_signal` and the thread-local cells at its value in `σ`, and so the
-three frame clauses of `AfterNotifyCachedDispatchFrame`. -/
+(for `1 < C` this includes cells that are no hand control word) at `zeroCell`, every cell `p`
+that is in no thread's cleared share (`¬ ClearedBy v C N r tx p` for every `r < N`, `tx < 128`),
+is not in the region `barrier_signal` (on any rank) and is in no thread-local space
+`.local ⟨r, [0]⟩ tx` at its value in `σ`, and so the three frame clauses of
+`AfterNotifyCachedDispatchFrame`. -/
 theorem genK24P_post (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
     (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
     {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
@@ -7727,8 +7730,10 @@ theorem genK24P_post (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N
 /-- UNSIGNED (round 17). **The postcondition transfer for every `0 < C`.** For every complete run
 `f` of the generated launch and every complete run `g` of `repairedK24Launch` from the same `σ`:
 `g` meets the signed hand postcondition `AfterNotifyCachedDispatchFrame`; the two final memories
-agree on every cell outside the hand control words, the generated cleared shares,
-`barrier_signal` and the thread-local cells; on each hand control word the hand zero `.of .nat 0`
+agree on every cell `p` that is no hand control word (`¬ IsChannelCtrlAddr N p`), is in no
+thread's cleared share (`¬ ClearedBy v C N r tx p` for every `r < N`, `tx < 128`), is not in the
+region `barrier_signal` (on any rank) and is in no thread-local space `.local ⟨r, [0]⟩ tx`; on each
+hand control word the hand zero `.of .nat 0`
 is the generated `zeroCell`; and on a cleared cell that is no hand control word (an extra cell,
 `1 < C`) the generated memory holds `zeroCell` while the hand memory keeps the value in `σ`. -/
 theorem genK24P_post_transfer (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -8381,28 +8386,75 @@ theorem genK24P_fold_converse_mid (v : Nat) (env : Dist.Launch Unit) {σ₀ : Di
   ⟨hand_mid_targets hvv σ' T hdone W hW,
     (genK24P_fold_converse3 v env hN hσ hcount hN128 h1 h2 hsym hvv σ' T hT hdone).2⟩
 
-/-! ## CANDIDATE (round 18, owner option (d)): an `ImplementsAll` for the wrapper at `C = 1`
+/-! ## Round 18: the value-map bridge for every `0 < C` (UNSIGNED)
+
+The signed `RingChannelZero` cells of `AfterNotifyCachedDispatchFrame` are exactly the hand control
+words, and the frame names only `rank_prefix_matrix`, `recv_topk_idx` and `recv_topk_weights`. The
+extra cleared cells of `1 < C` are none of these, so the bridge through `ctrlNat` holds for every
+`0 < C`. -/
+
+/-- UNSIGNED (round 18). **The postcondition through the value map, for every `0 < C`** (the
+round-14 `genK24P_post_mapped_c1` at `C = 1`). Under `NumRanksCells env.cells` and
+`σ.numRanks = N`, every complete run of the generated launch from `σ` ends in a memory that, read
+through `ctrlNat` on the hand control words, meets the signed `AfterNotifyCachedDispatchFrame N σ`.
+The predicate says nothing about the extra cleared cells of `1 < C`. -/
+theorem genK24P_post_mapped (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
+      ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f) (hc : Complete f) :
+    AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) := by
+  have h := genK24P_post v env hN hσ hcount hC run hc
+  have hz : ∀ s d : Fin N, ∀ slot : Fin 4,
+      (ctrlNat N f.mem).cell (ctrlAddr s.val d.val slot) = .of .nat 0 := fun s d slot => by
+    rw [ctrlNat_on ⟨s, d, slot, rfl⟩, h.1 s d slot]; exact natOfIntCell_zeroCell _ _ _ _
+  refine ⟨(genK24P_run_numRanks v env hN hσ hcount hw run).trans hnum,
+    fun s d => ⟨hz s d 0, hz s d 1, hz s d 2, hz s d 3⟩, fun s d => ?_, fun d row j => ?_,
+    fun d row j => ?_⟩
+  · rw [ctrlNat_off (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_rankPrefixAddr _ _ _ _ slot heq.symm)]
+    exact h.2.2.2.1 s d
+  · rw [ctrlNat_off (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkIdxAddr _ _ _ _ _ slot heq.symm)]
+    exact h.2.2.2.2.1 d row j
+  · rw [ctrlNat_off
+      (fun ⟨_, _, slot, heq⟩ => ctrlAddr_ne_recvTopkWeightAddr _ _ _ _ _ slot heq.symm)]
+    exact h.2.2.2.2.2 d row j
+
+/-- UNSIGNED (round 18). The wrapper's complete runs meet the postcondition through the value map,
+for every `0 < C`. -/
+theorem k24Wrap_post_mapped (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31) (hC : 0 < C)
+    (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N) {sched : Schedule}
+    {f : Config (K24RPC v env σ₀ C N)}
+    (run : Run (k24WrapLaunch v env σ₀ C N) ((k24WrapLaunch v env σ₀ C N).initial σ) sched f)
+    (hc : Complete f) : AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) := by
+  obtain ⟨f', run', hR⟩ := k24Wrap_run_sim (k24Wrap_initial_rel v env σ₀ C N σ) run
+  have hm : f.mem = f'.mem := congrArg Machine.mem hR.1
+  rw [hm]
+  exact genK24P_post_mapped v env hN hσ hcount hC hw hnum run' (k24Wrap_complete hR hc)
+
+/-! ## CANDIDATE (round 18, owner option (d)): an `ImplementsAll` for the wrapper
 
 CANDIDATE, PENDING THE OWNER'S CHOICE (owner option (d)), NO CLAIM. -/
 
 /-- CANDIDATE, PENDING THE OWNER'S CHOICE (owner option (d)); NOT A LEDGER CLAIM. **`ImplementsAll`
-for the wrapper at `C = 1`**, with the hand frame read through the value map `ctrlNat` (the
+for the wrapper, for every `0 < C`**, with the hand frame read through the value map `ctrlNat` (the
 generated clears write the int32 zero cell, the hand model the natural number 0,
 `zeroCell_ne_nat0`). `Safe` is the candidate `SoundLaunch` value, `k24Wrap_drf` and
-`k24Wrap_not_fault`; the postcondition is `k24Wrap_post_mapped_c1`. -/
-theorem k24Wrap_implementsAll_c1_candidate (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
-    {N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
-    (hN128 : N ≤ 128) (hg : K24GridRank env N)
-    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ 1 N))
-    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ 1 N))
+`k24Wrap_not_fault`; the postcondition is `k24Wrap_post_mapped`. -/
+theorem k24Wrap_implementsAll_candidate (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) (hcount : 128 * N < 2 ^ 31)
+    (hN128 : N ≤ 128) (hC : 0 < C) (hg : K24GridRank env N)
+    (hro : K24Roster N (genK24PLaunch (plan128 v) env σ₀ C N))
+    (hinit : K24CounterInit (genK24PLaunch (plan128 v) env σ₀ C N))
     (hw : NumRanksCells env.cells) {σ : DistState} (hnum : σ.numRanks = N)
     (h1 : K24WordInitCounting N σ) (h2 : K24WordInitBound N σ) (hsym : K24SignalSymm env) :
-    ImplementsAll (k24WrapLaunch v env σ₀ 1 N) σ
+    ImplementsAll (k24WrapLaunch v env σ₀ C N) σ
       (fun f => AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem)) :=
   ⟨⟨k24Wrap_soundLaunch_candidate v env hN hσ hcount hg hro hinit,
       k24Wrap_drf v env hN hσ hcount σ,
       fun _ _ run => k24Wrap_not_fault v env hN hσ hcount hN128 h1 h2 hsym run⟩,
-    fun _ _ run hc => k24Wrap_post_mapped_c1 v env hN hσ hcount hw hnum run hc⟩
+    fun _ _ run hc => k24Wrap_post_mapped v env hN hσ hcount hC hw hnum run hc⟩
 
 #axiomsClean run_hist
 #axiomsClean genK24P_c0_ge2
@@ -8420,7 +8472,9 @@ theorem k24Wrap_implementsAll_c1_candidate (v : Nat) (env : Dist.Launch Unit) {�
 #axiomsClean posPC_emits
 #axiomsClean hand_mid_targets
 #axiomsClean genK24P_fold_converse_mid
-#axiomsClean k24Wrap_implementsAll_c1_candidate
+#axiomsClean genK24P_post_mapped
+#axiomsClean k24Wrap_post_mapped
+#axiomsClean k24Wrap_implementsAll_candidate
 
 #print axioms run_hist
 #print axioms genK24P_c0_ge2
@@ -8438,6 +8492,8 @@ theorem k24Wrap_implementsAll_c1_candidate (v : Nat) (env : Dist.Launch Unit) {�
 #print axioms posPC_emits
 #print axioms hand_mid_targets
 #print axioms genK24P_fold_converse_mid
-#print axioms k24Wrap_implementsAll_c1_candidate
+#print axioms genK24P_post_mapped
+#print axioms k24Wrap_post_mapped
+#print axioms k24Wrap_implementsAll_candidate
 
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
