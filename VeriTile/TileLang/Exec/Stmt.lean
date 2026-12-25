@@ -16,11 +16,25 @@ structure Context where
   cta : Cta
   /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
   storage : Name → String := fun n => n.toString
+  /-- #2804. The factory captures the pin reads as Python ints (`captures`), the only names an
+  allocation extent may use. No grid, thread or loop binder, body scalar, `prim_func` parameter
+  or `T.dynamic` name: at the pin each of these is a `tir.Var`. -/
+  consts : List (Name × Expr.Scalar) := []
+
+/-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
+parameters and straight-line prelude), keeping each value that folds to an integer as CPython
+folds it. TVMScript reads these names as the Python ints they hold (TileLang/tvm `23bce012`
+`python/tvm/script/parser/core/utils.py` L49–66). A direct kernel has none. -/
+def captures (p : Program) (args : Bindings) : Except String (List (Name × Expr.Scalar)) := do
+  let .factory f _ _ _ := p.definition | return []
+  let (σ, _) ← Params.prelude (← Params.outer args f.params) f.body
+  return σ.filterMap fun (n, v) => match Params.evalStatic v with
+    | .ok (.int c) => some (n, .integer c)
+    | _ => none
 
 /-- A concrete tensor declaration including uint32 word storage for the Scale cursor.
-`consts` are the frame's bindings: an extent that names a non-negative integer there is that
-integer (#2804, K22 `DL:88`, `DL:119`, `DL:128`), as the pin's closure constant is a Python int
-when TVMScript parses the body (TileLang/tvm `23bce012` `parser/core/utils.py` L49–66). A dtype
+An extent that names a non-negative integer of `consts`, the launch's factory captures
+(`Context.consts`), is that integer (#2804, K22 `DL:88`, `DL:119`, `DL:128`). A dtype
 string is the `T.<dtype>` of the same name, as `T.alloc_buffer` takes it (`ir_builder/tir/ir.py`
 L472–474; TileScale `9ba8a605` `tilelang/language/allocate.py` L40–69). -/
 def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar) := []) :
@@ -30,8 +44,6 @@ def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar)
         | .integer n => pure n
         -- shortcut: one sum of two bound constants (`S + N`); fold deeper sums when a source needs them.
         | .binary .add (.integer m) (.integer n) => pure (m + n)
-        -- shortcut: any integer name of the frame, a loop or thread binder too, though the pin
-        -- needs a parse-time int; restrict to launch constants when a source allocates with a binder.
         | .ident n => match consts.lookup n with
           | some (.integer (.ofNat k)) => pure k
           | _ => throw "shape needs specialization"
@@ -49,14 +61,15 @@ def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar)
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
 /-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
-def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) : Except String Expr.Frame := do
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
+    (consts : List (Name × Expr.Scalar) := []) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
     | .var (.string "int32") none | .var (.ident `T.int32) none =>
       if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
       else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype f.names
+  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype consts
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition.
@@ -195,7 +208,7 @@ private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
     Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocate ctx.storage ctx.cta f a
+    | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
@@ -236,7 +249,7 @@ theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Valu
       (match dst, v with
        | .variable n, .call .. =>
          match ctx.allocs.find? (·.name == n) with
-         | some a => allocate ctx.storage ctx.cta f a
+         | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
          | none => Expr.step f (.assign dst v)
        | _, _ => Expr.step f (.assign dst v)) := by
   unfold execStmt

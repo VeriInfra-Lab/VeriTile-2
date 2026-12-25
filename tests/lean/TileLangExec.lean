@@ -202,7 +202,7 @@ private def below : Value := .binary .lt (.ident `i) (.ident `n)
 private noncomputable def counterRun (cond : Value) (ss : List Statement) : Except String Expr.Scalar :=
   do
     let f := {loopFrame with names := (`n, Expr.Scalar.integer 3) :: loopFrame.names}
-    let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString)⟩ f
+    let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString), []⟩ f
       (.whileLoop cond ss)
     let some v := out.names.lookup `i | throw "lost counter"
     return v
@@ -219,7 +219,7 @@ example : counterRun below [inc, inc] = .error "expected a final unit counter in
 
 -- The shared walker executes exactly the selected arm and propagates errors.
 private noncomputable def branchRun (cond : Value) : Except String Expr.Scalar := do
-  let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString)⟩ loopFrame
+  let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString), []⟩ loopFrame
     (.branch cond [inc] [inc, inc])
   let some v := out.names.lookup `i | throw "lost counter"
   return v
@@ -247,10 +247,11 @@ closure constant such as `threads` as the Python int it holds (TileLang/tvm `23b
 `python/tvm/script/parser/core/utils.py` L49–66, `inspect_function_capture`), and
 `T.alloc_shared`/`T.alloc_local` hand the dtype string to `T.alloc_buffer` (TileScale `9ba8a605`
 `tilelang/language/allocate.py` L40–55, L58–69; TVM `python/tvm/script/ir_builder/tir/ir.py`
-L472–474, `dtype: str`). The executor reads an extent from the launch's bound constants and the
-string `"int32"` as `T.int32`. -/
+L472–474, `dtype: str`). The executor reads an extent from the launch's factory captures
+(`Context.consts`), never from the runtime frame, and the string `"int32"` as `T.int32`. -/
 
--- The launch's bound constants of K22 (`DL:2–4`, `FactoryBinding`).
+-- The factory captures of K22 (`DL:2–4`, `FactoryBinding`), and one view to show that a view is
+-- never an extent.
 private def k22Consts : List (Name × Expr.Scalar) :=
   [(`threads, .integer 256), (`experts_per_sm, .integer 4), (`ranks_per_sm, .integer 8),
    (`cell, buf (.local cta 0) "cell" [1] .int)]
@@ -264,10 +265,11 @@ private def rankSh : Allocation :=
     .shared (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32")⟩
 private def isInRank : Allocation := ⟨`is_in_rank, .local (.list [.ident `ranks_per_sm]) (.string "int32")⟩
 
--- The view a record binds: its first name after `Exec.allocate` in a frame with `k22Consts`.
-private def viewOf (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) :
-    Except String (Option (Name × Expr.Scalar)) :=
-  (·.names.head?) <$> Exec.allocate (fun n => n.toString) cta { f with names := k22Consts } a tid
+-- The view a record binds: its first name after `Exec.allocate` with the captures `consts`,
+-- in any frame.
+private def viewOf (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
+    (consts : List (Name × Expr.Scalar) := k22Consts) : Except String (Option (Name × Expr.Scalar)) :=
+  (·.names.head?) <$> Exec.allocate (fun n => n.toString) cta f a tid consts
 
 -- Each K22 shape allocates literal extents with the `T.int32` cell type (`.int`, not int64).
 example (f : Expr.Frame) : viewOf f expSh = .ok (some (`tokens_per_expert_per_thread,
@@ -297,7 +299,9 @@ example (f : Expr.Frame) :
     viewOf f ⟨`x, .local (.list [.binary .mul (.ident `threads) (.integer 2)]) (.string "int32")⟩ =
       .error "shape needs specialization" := by rfl
 
--- A dtype string the pin's TVM has but the executor does not model still refuses.
+-- A dtype string outside the six the executor models still refuses: `"int8"`, `"float8_e4m3"`
+-- and `"int16"` are TVM dtypes with no cell type here (false refusals against the pin, #2804);
+-- `"Int32"` is no TVM dtype string, refused for its case.
 private def dtypeOf (ty : Value) : Except String (TileDType × Bool) :=
   (fun r => (r.dtype, r.int64)) <$> Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.integer 8]) ty
 
@@ -309,4 +313,18 @@ example : dtypeOf (.string "float8_e4m3") = .error "unsupported tensor dtype" :=
 example : dtypeOf (.string "Int32") = .error "unsupported tensor dtype" := by rfl
 example (f : Expr.Frame) : viewOf f ⟨`x, .local (.list [.ident `ranks_per_sm]) (.string "int16")⟩ =
     .error "unsupported tensor dtype" := by rfl
+
+-- The runtime frame is never read for an extent: a loop binder `i`, the thread index `tx`, a grid
+-- binder `bx` and even a capture's name bound only in the frame refuse when `consts` is empty.
+private def binderFrame (f : Expr.Frame) : Expr.Frame :=
+  { f with names := [(`i, .integer 2), (`tx, .integer 3), (`bx, .integer 0), (`threads, .integer 256)] }
+
+example (f : Expr.Frame) (n : Name) (h : n ∈ [`i, `tx, `bx, `threads]) :
+    viewOf (binderFrame f) ⟨`b, .local (.list [.ident n]) (.string "int32")⟩ none [] =
+      .error "shape needs specialization" := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl <;> rfl
+-- With the captures the same allocation in the same frame succeeds.
+example (f : Expr.Frame) :
+    (viewOf (binderFrame f) ⟨`b, .local (.list [.ident `threads]) (.string "int32")⟩).isOk = true := by rfl
 end TileLangExecTests
