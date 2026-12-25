@@ -1123,16 +1123,19 @@ def laneB (t : Nat) : Statement := .assign (.variable `warp_id) (.integer (t / 3
 (1) `DD:57` `lane_id, warp_id = tx % 32, tx // 32`: in a frame where `tx` is the non-negative
 integer `t`, one `Expr.step` of `lanes` is the step of `lane_id = t % 32` followed by the step of
 `warp_id = t // 32` (Python floor-division and modulo, which on `t ≥ 0` are `Nat` `/` and `%`).
-(2) `T.ceildiv(a, b)` on integers `x`, `y` with `y > 0` evaluates to `(x + y - 1) // y`, the
-ceiling of `x / y`. `DD:85` nests the call in a product, so (2) is stated on `Expr.eval`, through
-which `Expr.step` evaluates every assigned value. The scalar front-end step (tier A, #2804)
-discharges this premise by proving the two equations. -/
+(2) `T.ceildiv(a, b)` on integers `x`, `y` with `y > 0` evaluates to `FloorDiv(x + y - 1, y)`,
+the ceiling of `x / y`, under the pin's int32 guards on `x + y - 1` and on the quotient (round 4:
+the scalar step `coordinator/fe-k23-scalar` guards both, so without the bounds (2) would be false
+there). `DD:85` nests the call in a product, so (2) is stated on `Expr.eval`, through which
+`Expr.step` evaluates every assigned value. The scalar front-end step (tier A, #2804) discharges
+this premise by proving the two equations. -/
 def K23ScalarPin : Prop :=
   (∀ (g : Expr.Frame) (t : Nat), g.names.lookup `tx = some (.integer (t : Int)) →
     Expr.step g lanes = (Expr.step g (laneA t) >>= fun g' => Expr.step g' (laneB t))) ∧
   (∀ (g : Expr.Frame) (a b : Value) (x y : Int),
     Expr.eval g a = .ok (.integer x) → Expr.eval g b = .ok (.integer y) → 0 < y →
-    Expr.eval g (.call `T.ceildiv [.pos a, .pos b]) = .ok (.integer ((x + y - 1) / y)))
+    -2^31 ≤ x + y - 1 → x + y - 1 < 2^31 → -2^31 ≤ (x + y - 1).fdiv y → (x + y - 1).fdiv y < 2^31 →
+    Expr.eval g (.call `T.ceildiv [.pos a, .pos b]) = .ok (.integer ((x + y - 1).fdiv y)))
 
 /-- Under `K23ScalarPin`, the effect of `DD:57` is the two assignments. -/
 theorem pin_lanes (hP : K23ScalarPin) (ctx : Worker) (lib : Ops.Library) {g : Expr.Frame} {t : Nat}
