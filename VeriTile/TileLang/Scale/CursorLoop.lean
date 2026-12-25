@@ -22,7 +22,8 @@ site. Its cut `cutIn` resolves the site with the unchanged `Cursor.resolveCut` i
 iteration's scope, the frame `runLoop` gives the body, and its continuation leaves that scope:
 it restores the frame's names, fixed names and floats and runs the rest of the iteration as a
 unit iteration again (`exit_run`). `exitChecked` lets a continuation leave only if it kept the
-scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cursor.lean` and `CursorNested.lean` are unchanged.
+scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cursor.lean` and
+`CursorNested.lean` are unchanged.
 
 - `program_sound`: every segment has sound footprints.
 - `segment_eq`, `next_eq`: where `localPrefix` succeeds, the program is `Cursor.program`.
@@ -48,6 +49,18 @@ increasing `v`; TileLang/tvm `23bce012` `script/ir_builder/tir/ir.py` L741–747
 start 0). The pin's C loop re-tests `v < min + extent` before each iteration
 (`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry value
 there, since TIR variables are immutable.
+
+**Scoped walk (#2804 P5b).** The evaluated-header arm admits any body that reaches a site
+binding no name (`stop`). The walk runs each iteration in its scope (`scopeW`, as
+`Exec.iteration`: `enter`, then only memory escapes). At a site after a local prefix it leaves
+the scope and stops before `unit i v (Rb ++ site :: rest)`, where `Rb` rebinds the iteration's
+scalars to their values at the stop with literals and `T.alloc_var` declarations
+(`replayable`); `scopeStop` checks that replaying `Rb` from the iteration's entry gives the
+stop frame's names, fixed names and floats, and refuses the stop otherwise (`replayRefusal`).
+`cutIn` replays `Rb` before it resolves the site; with `Rb = []` it is the F7c cut. The `_lib`
+theorems (`walk_sound_lib`, `program_sound_lib`, `next_determine_lib`, and the library-general
+`walk_stmts`, `walk_cut`, `program_run`) carry a per-thread library, and `threadLaunchLib` is
+`Nested.threadLaunch` with this program; `Nested.threadLaunchAt` runs it.
 
 Every other loop, a `while` loop and a role keep the refusal `Nested.loopRefusal` (DL-121).
 The admitted class is DL-122; the run-time check of `exit_run`'s premise is DL-123. -/
@@ -1609,8 +1622,11 @@ def unrollStart (c : Cursor) : Cursor := { c with todo := unrollL c.signals c.to
 /-- `Nested.threadLaunch` with each start cursor unrolled and this module's program. The
 starts are `Nested.threadLaunch`'s, so a body that fails `Nested.uniformCheck` (DL-120),
 including a CTA barrier in an admitted loop under a thread-divergent branch, starts no
-participant. The check runs on the body before unrolling; an admitted loop's literal
-header is uniform, so its iterations sit in the loop's own control context. -/
+participant. The check runs on the body before unrolling. `unrollL` unrolls only literal
+headers, which are uniform; the walk evaluates the other admitted headers (#2804 P5,
+`dynamic?`), and `uniformCheck` treats them as it treats any loop: a header that reads a
+non-uniform name, such as `T.serial(tx)`, makes its body thread-divergent, so a CTA barrier
+inside is refused (`TileScaleCursorLoopDynamic`). -/
 noncomputable def threadLaunch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
@@ -1652,6 +1668,50 @@ theorem threadLaunch_sound {env : Dist.Launch Unit} {σ : DistState}
     (((threadLaunch env σ threads body signals floats).program a.threadAgent).segment pc).FootprintSound := by
   simp only [threadLaunch, h, if_true]
   exact program_sound ha a.signalRegion pc hs
+
+/-- UNSIGNED (#2804 P5b). `Nested.threadLaunch` with this module's program and the per-thread
+library `lib`. The starts are `Nested.threadLaunch`'s, not unrolled: the walk itself takes every
+admitted serial loop iteration by iteration (`dynamic?`), literal headers included. -/
+noncomputable def threadLaunchLib (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats) (lib : ScaleArgs → Ops.Library) :
+    Dist.Launch (Except String Cursor) :=
+  { Nested.threadLaunch env σ threads body signals floats lib with
+    program := fun actor => match threads actor with
+      | some a => if actor = a.threadAgent then program a.worker a.signalRegion (lib a)
+        else blocked actor
+      | none => blocked actor }
+
+theorem threadLaunchLib_program {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) :
+    (threadLaunchLib env σ threads body signals floats lib).program a.threadAgent =
+      program a.worker a.signalRegion (lib a) := by
+  simp only [threadLaunchLib, h, if_true]
+
+/-- UNSIGNED (#2804 P5b). The `footprints` field of `SoundLaunch` for every actor of
+`threadLaunchLib`, for a per-thread library whose contracts are sound, at cursors whose names
+are scoped. A blocked actor has the empty segment. -/
+theorem threadLaunchLib_footprints {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} (actor : Agent)
+    (pc : Except String Cursor)
+    (hk : ∀ a, threads actor = some a → ContractsSoundAt a.worker (lib a))
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((threadLaunchLib env σ threads body signals floats lib).program actor).segment
+      pc).FootprintSound := by
+  simp only [threadLaunchLib]
+  cases h : threads actor with
+  | none => constructor <;> simp [blocked]
+  | some a =>
+    simp only
+    split
+    · rename_i he
+      subst he
+      exact program_sound_lib (hk a h) (thread_allocsScoped _ _ _) a.signalRegion pc
+        fun p hp => hs a p h hp
+    · constructor <;> simp [blocked]
 
 end Unroll
 end VeriTile.TileLang.Scale

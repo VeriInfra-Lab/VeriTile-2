@@ -339,7 +339,7 @@ theorem rewrittenLaunchAt_of_preserved {plan : Ops.FillPlan} {env : Dist.Launch 
 
 /-! ### Where the rewrites fire -/
 
-/-- Each participating thread runs the nested-site program with the per-thread library and the
+/-- Each participating thread runs the loop-walk program `Unroll.program` (#2804 P5b) with the per-thread library and the
 rewritten body's allocations. -/
 theorem rewrittenLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
@@ -347,7 +347,7 @@ theorem rewrittenLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).program a.threadAgent =
-      program (entry allocs a).worker a.signalRegion
+      Unroll.program (entry allocs a).worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
   simp only [rewrittenLaunchAt, hb]
   rw [← entry_agent allocs a, threadLaunchAt_program (withAllocs_entry h)]

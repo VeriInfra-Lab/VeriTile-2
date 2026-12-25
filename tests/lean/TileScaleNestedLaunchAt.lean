@@ -113,10 +113,11 @@ theorem k22_start (v : Nat) (env : Launch Unit) (σ₀ : DistState) (tx : Nat) :
       (threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).start :=
   Nested.threadLaunchAt_start k22_uniform
 
-/-- Thread `tx` runs the nested-site program with its per-thread library. -/
+/-- Thread `tx` runs the loop-walk program (`Unroll.program`, #2804 P5b) with its per-thread
+library. -/
 theorem k22_program (v : Nat) (env : Launch Unit) (σ₀ : DistState) (tx : Nat) :
     (Nested.threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).program (thread tx) =
-      Nested.program (args tx).worker (args tx).signalRegion (lib v tx) := by
+      Scale.Unroll.program (args tx).worker (args tx).signalRegion (lib v tx) := by
   rw [← args_agent]
   exact Nested.threadLaunchAt_program (threads_self tx)
 
@@ -301,6 +302,18 @@ section
 #axiomsClean Scale.Nested.program_run_lib
 #axiomsClean Scale.Nested.next_determine_lib
 #axiomsClean Scale.Nested.threadLaunchAt_program
+#axiomsClean Scale.Unroll.walk_sound_lib
+#axiomsClean Scale.Unroll.program_sound_lib
+#axiomsClean Scale.Unroll.walk_stmts
+#axiomsClean Scale.Unroll.walk_cut
+#axiomsClean Scale.Unroll.program_run
+#axiomsClean Scale.Unroll.next_determine_lib
+#axiomsClean Scale.Unroll.scopeW_sound
+#axiomsClean Scale.Unroll.replay_run
+#axiomsClean Scale.Unroll.cutIn_memory
+#axiomsClean Scale.Unroll.cutIn_unit
+#axiomsClean Scale.Unroll.exitAt_run
+#axiomsClean Scale.Unroll.threadLaunchLib_footprints
 #axiomsClean Scale.Nested.threadLaunchAt_start
 #axiomsClean Scale.Nested.threadLaunchAt_refused
 #axiomsClean Scale.Nested.threadLaunchAt_sound
