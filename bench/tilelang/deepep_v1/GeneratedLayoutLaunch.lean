@@ -304,7 +304,8 @@ another thread's cursor (`step_pc_frame`, `run_pc_frame`) and a delivery cannot 
 `sim_run_fwd` follows. The K22 instance `K22SimRel` uses `CurSim` per thread (`K22ThreadSim`, at
 phase and offset `k22J`) and `OccSim` per occurrence (`K22Occ`); `genK22C_simRel_init` relates
 the two initial configurations, and `genK22C_clearHalf_localStep` discharges `LocalStep` at each
-half of the clear barrier, where the hand thread stutters.
+half of the clear barrier, where the hand thread stutters, as does `genK22C_emptySeg_localStep` at
+the empty segment between the two halves (`Nested.program_segment_nil`, `Nested.program_next_nil`).
 
 **Not covered:** the `topk_idx` cells kept along the run from the start configuration to the rank
 segment start (the premise `hcells` of `genK22C_segExtra_start`); the
@@ -11331,6 +11332,96 @@ theorem genK22C_simRel_init (env : Dist.Launch Unit) (σ : DistState)
     exact Or.inr ⟨bx, p.todo, rfl, .start p rfl⟩
   · rw [k22Launch_start_none L rank {} c tx h, hout c tx h]
     exact Or.inl ⟨rfl, rfl⟩
+
+
+/-! ### Round 25 (§37, continued): the empty segment between the clear-barrier halves -/
+
+/-- An empty local prefix leaves the whole `todo` as the rest. -/
+theorem Cursor.rest_of_code_nil {p : Cursor} (hc : p.code = []) : p.rest = p.todo := by
+  unfold Cursor.code at hc; unfold Cursor.rest
+  cases h : p.todo with
+  | nil => rfl
+  | cons s ss =>
+    rw [h] at hc
+    by_cases hs : (!Cursor.site p.signals s) = Bool.true
+    · simp [List.takeWhile, hs] at hc
+    · simp only [Bool.not_eq_true] at hs; simp [List.dropWhile, hs]
+
+/-- The segment of a cursor with an empty local prefix and no pending result reads and writes
+nothing. -/
+theorem Nested.program_segment_nil (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor} (hc : p.code = []) (hp : p.pending = none) (σ : DistState) :
+    ((Nested.program ctx layout lib).segment (.ok p)).reads σ = ∅ ∧
+      ((Nested.program ctx layout lib).segment (.ok p)).writes σ = ∅ := by
+  have hl : p.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  simp [Nested.program, Nested.walk, hc, Macro.anyNestedList, Nested.flat, Walk.fx, Fx.segment,
+    Cursor.checkedEffect, Cursor.effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond, stmtsFx,
+    bind, Except.bind]
+  split <;> rfl
+
+/-- The continuation of such a cursor is its cut at the current frame. -/
+theorem Nested.program_next_nil (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor} (hc : p.code = []) (hp : p.pending = none) (σ : DistState)
+    {n : Next (Except String Cursor)} (hcut : p.cutAfter ctx layout (p.frame σ) = .ok n) :
+    (Nested.program ctx layout lib).next (.ok p) σ = n := by
+  have hl : p.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  have hr : Nested.resume p p.rest = p := by
+    rw [Cursor.rest_of_code_nil hc]; cases p; simp_all [Nested.resume]
+  simp [Nested.program, Nested.walk, hc, Macro.anyNestedList, Nested.flat, Cursor.checkedEffect,
+    Cursor.effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond, stmtsFx, hcut, bind,
+    Except.bind, Functor.map, Except.map, hr, Except.toOption]
+
+/-- UNSIGNED helper (round 25). **The empty segment before a clear-barrier half stutters**
+(discharges `LocalStep` there). A launch thread of K22 CTA `bx` at a ready cursor `p` with an
+empty local prefix and no pending result, whose cut is the clear-barrier half `k`
+(`k / 2 < k22J L bx`) and whose hand thread is still at its start PC, runs an empty segment: the
+hand launch does not move, the empty occurrence is an `OccSim` of the empty block, and the
+thread's `CurSim` becomes `atClearBarrier` at half `k`. The resumed cursor `p1` of the clear
+barrier's first half is such a cursor (`genK22C_clearBarrier_curSim_frame`: `p1.code = []` and
+the cut of `p1` is half `1`). -/
+theorem genK22C_emptySeg_localStep (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx k : Nat} {a : ScaleArgs} {p : Cursor}
+    (hR : K22SimRel L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)))
+    (hc : p.code = []) (hp : p.pending = none) (hk : k / 2 < k22J L bx)
+    (hcut : ∀ σ, ∃ k2, p.cutAfter a.worker a.signalRegion (p.frame σ) =
+      .ok (.emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 k, .noValue⟩ [] k2))
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    ∃ cs u' new bs, Run (Layout.k22Launch L rank {}) u cs u' ∧
+      (∀ x ∈ cs, x = .agent (.thread (Layout.layoutCta rank bx) 0 tx)) ∧
+      s'.history = s.history ++ new ∧ handEvents u'.history = handEvents u.history ++ bs.flatten ∧
+      List.Forall₂ (K22Occ L rank) new bs ∧
+      K22ThreadSim L rank (Layout.layoutCta rank bx) tx
+        (s'.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx))
+        (u'.pc (.thread (Layout.layoutCta rank bx) 0 tx)) ∧
+      s'.pending = [] ∧ u'.pending = [] := by
+  have hprog := genLaunchC_program (env := env) (σ := σ) (cfg := cfg) (clearCfg := clearCfg) hth
+  rw [hagt] at hprog
+  cases hst with
+  | fire atPC => rw [hpc] at atPC; cases atPC
+  | segment atPC code _ _ _ =>
+    rw [hpc] at atPC
+    cases atPC
+    subst code
+    obtain ⟨hrd, hwr⟩ := Nested.program_segment_nil a.worker a.signalRegion
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc hp s.mem
+    obtain ⟨k2, hk2⟩ := hcut s.mem
+    have hnext := Nested.program_next_nil a.worker a.signalRegion
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc hp s.mem hk2
+    refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl, by simp, ?_, ?_, hR.pendG,
+      hR.pendU⟩
+    · refine .cons ⟨bx, tx / 32, tx, 0, rfl, ?_⟩ .nil
+      rw [hprog, hrd, hwr]
+      refine ⟨(fun _ h => by cases h), (fun _ ⟨_, h, _⟩ => by cases h),
+        (fun _ ⟨_, h, _⟩ => by cases h), (fun _ h => by cases h), (fun _ h => by cases h)⟩
+    · refine Or.inr ⟨bx, p.todo, rfl, ?_⟩
+      simp only [Function.update_self, hhand, hprog, hnext, Next.cursor]
+      exact .atClearBarrier _ k2 k hk rfl
 
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
