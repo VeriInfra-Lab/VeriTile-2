@@ -61,10 +61,17 @@ TileScale checkout, `deepep_utils.py`, the four TileScale modules of #2902 and t
 | `compiler-reduce` | `tl::AllReduce<R, t, ...>::run_hopper` / `::run` | 1 and 2 / 0, when `t >= 64` |
 | `inline`, `cutlass` | inline PTX `bar`/`barrier` `.sync`/`.arrive`/`.red`, `cutlass::arch::NamedBarrier` | the literal id |
 
-A **collision** is an id used both by a rank-numbered barrier and by a `compiler-*`, `inline` or `cutlass` barrier
-of the same kernel. The check is kernel-wide: it does not separate sender CTAs from receiver CTAs, so it can only
-over-report. Id 0 shared with `__syncthreads()` is reported apart (`id0_with_ordinary`). Owner list 81 item 11 (c)
-builds id 0 and the ordinary barrier as one counter.
+Each barrier carries its thread count (`count`: the second argument, the `all_threads` template argument of
+`run_hopper`, or "all threads of the CTA") and the CTAs (`blockIdx.x` < 20) it can run in. The CTAs come from the
+enclosing `if` / `else if` / `else` conditions that read only `blockIdx.x`, such as the sender/receiver split
+`bx % 2`; any other condition restricts nothing, so the CTA sets can only over-approximate.
+
+A **collision** is an id used in the same CTA both by a rank-numbered barrier and by a `compiler-*`, `inline` or
+`cutlass` barrier. Id 0 shared in the same CTA with `__syncthreads()` (`bar.sync 0`) is reported apart
+(`id0_with_ordinary`), with line, count and shared CTAs. Owner list 81 item 11 (c) builds id 0 and the ordinary
+barrier as one counter. The #2887 pre-review found no plain `T.sync_threads()` in the source of K25 and K26, so every
+`__syncthreads()` there is compiler-inserted. K28's `DC:216` (sender CTAs) and `DC:237` (receiver CTAs) run in
+different CTAs. An id used only in other CTAs is listed in `same_id_other_ctas`.
 
 | Class | Meaning |
 | --- | --- |
@@ -80,7 +87,8 @@ bundle.
 ## Prediction
 
 Every test is `reported`. There is no collision at ids 1 and 2, because the three kernels emit no `AllReduce`. The
-rank-numbered ids are `0..num_ranks-1`, and id 0 meets `__syncthreads()` wherever the kernel has one. No
+rank-numbered ids are `0..num_ranks-1`. Id 0 meets `__syncthreads()` in the same CTA wherever the compiler inserts
+one there; K28's own `DC:237` lands in `same_id_other_ctas`. Which kernels get such an insert is not predicted. No
 `compiler-partial` barrier is expected; if the rewriter allocates one, ids from 3 can collide at `r4` and `r8`. All
 of this is an inference from the TileScale sources, not an observation. No generated K25, K26 or K28 source has been
 seen; the self-tests use synthetic sources.

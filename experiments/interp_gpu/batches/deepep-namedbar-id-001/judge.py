@@ -15,9 +15,13 @@ with its barrier id and line in the generated source:
 - `inline`: inline PTX `bar`/`barrier` `.sync`/`.arrive`/`.red` with a literal id; `cutlass`:
   `cutlass::arch::NamedBarrier::sync`/`arrive` with a literal id.
 
-A collision is an id used by a rank-numbered barrier and by a `compiler-*`, `inline` or `cutlass` barrier.
-Id 0 shared with `ordinary` is listed apart (`id0_with_ordinary`): owner list 81 item 11 (c) builds id 0
-and the ordinary barrier as one counter.
+Each barrier carries its thread count (`count`) and the CTAs (`blockIdx.x`) it can run in, from the enclosing
+`if` / `else if` / `else` conditions that read only `blockIdx.x` (any other condition restricts nothing, so the
+CTA sets over-approximate). A collision is an id used, in the same CTA, by a rank-numbered barrier and by a
+`compiler-*`, `inline` or `cutlass` barrier. Id 0 shared in the same CTA with `__syncthreads()` is listed apart
+(`id0_with_ordinary`), with line, count and shared CTAs: K25 and K26 have no plain `T.sync_threads()` in their
+source, so every `__syncthreads()` there is compiler-inserted; owner list 81 item 11 (c) builds id 0 and the ordinary
+barrier as one counter. The same id used only in other CTAs is listed in `same_id_other_ctas`.
 
 Classes: `reported` (every barrier classified, every rank-numbered id evaluated, one rank-numbered
 barrier per source site); `unrecognized` (kernel not found, conditional preprocessor directive, a barrier
@@ -48,7 +52,7 @@ COMMENT_RE = re.compile(r'/\*.*?\*/|//[^\n]*', re.S)
 BARRIER_TOKEN_RE = re.compile(r'__syncthreads|__sync_thread_partial|AllReduce|NamedBarrier|\bbar(?:rier)?\.(?:sync|arrive|red)\b|\btl::gemm')
 PARTIAL_RE = re.compile(r'^tl::__sync_thread_partial\s*\((.*)\)$')
 ALLREDUCE_RE = re.compile(r'tl::AllReduce\s*<')
-INLINE_RE = re.compile(r'^asm\s+volatile\s*\(\s*"\s*(bar(?:rier)?\.(?:sync|arrive|red)\S*)\s+([^,;"]+)')
+INLINE_RE = re.compile(r'^asm\s+volatile\s*\(\s*"\s*(bar(?:rier)?\.(?:sync|arrive|red)\S*)\s+([^,;"]+)(?:,\s*([^;"]+))?')
 CUTLASS_RE = re.compile(r'^cutlass::arch::NamedBarrier::(sync|arrive)\s*\((.*)\)$')
 LHS_RE = re.compile(r'^(?:const\s+)?(?:(?:signed|unsigned)\s+)?(?:[A-Za-z_][\w:]*\s+)?([A-Za-z_]\w*)$')
 CAST_RE = re.compile(r'\(\s*(?:const\s+)?(?:(?:signed|unsigned)\s+)?(?:int|long|long long|short|char|int64_t|int32_t|uint32_t|uint64_t)\s*\)')
@@ -82,8 +86,13 @@ def kernel_span(source, name):
 
 
 def statements(source, start, end):
-    """(text, line) for each statement or block header in source[start:end], split at `;`, `{`, `}` outside parentheses."""
+    """(text, line, guards) for each statement or block header in source[start:end].
+
+    Split at `;`, `{`, `}` outside parentheses. `guards` is the list of `(condition, truth)` of the
+    enclosing `if` / `else if` / `else` blocks, so a statement runs only where every condition has its truth.
+    """
     out, paren, begin, quote = [], 0, start, None
+    stack, closed = [], None  # stack: one (guards, chain) per open block; closed: if-chain that just ended
     for i in range(start, end):
         ch = source[i]
         if quote:
@@ -98,9 +107,25 @@ def statements(source, start, end):
         elif paren == 0 and ch in ';{}':
             text = ' '.join(line for line in source[begin:i].split('\n') if not line.lstrip().startswith('#'))
             text = ' '.join(text.split())
+            guards = [g for frame in stack for g in frame[0]]
             if text:
                 lead = len(source[begin:i]) - len(source[begin:i].lstrip())
-                out.append((text, source.count('\n', 0, begin + lead) + 1))
+                out.append((text, source.count('\n', 0, begin + lead) + 1, guards))
+            if ch == '{':
+                cond = re.fullmatch(r'(else\s+)?if\s*\((.*)\)', text)
+                prev = closed if (cond and cond.group(1)) or text == 'else' else None
+                if cond and (cond.group(1) is None or prev is not None):
+                    own = [(c, False) for c in (prev or [])] + [(cond.group(2), True)]
+                    stack.append((own, (prev or []) + [cond.group(2)]))
+                elif text == 'else' and prev is not None:
+                    stack.append(([(c, False) for c in prev], None))
+                else:
+                    stack.append(([], None))  # else without a known if-chain: no restriction (over-approximates)
+                closed = None
+            elif ch == '}':
+                closed = stack.pop()[1] if stack else None
+            elif text:
+                closed = None
             begin = i + 1
     return out
 
@@ -152,6 +177,16 @@ def c_eval(node, env):
         return node.value
     if isinstance(node, ast.Name):
         return env(node.id)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return int(not c_eval(node.operand, env))
+    if isinstance(node, ast.BoolOp):
+        values = (c_eval(v, env) for v in node.values)
+        return int(all(values) if isinstance(node.op, ast.And) else any(values))
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        a, b = c_eval(node.left, env), c_eval(node.comparators[0], env)
+        cmp = {ast.Eq: a == b, ast.NotEq: a != b, ast.Lt: a < b, ast.LtE: a <= b, ast.Gt: a > b, ast.GtE: a >= b}
+        if type(node.ops[0]) in cmp:
+            return int(cmp[type(node.ops[0])])
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         value = c_eval(node.operand, env)
         return -value if isinstance(node.op, ast.USub) else value
@@ -178,33 +213,69 @@ def parse_c(expr):
     text = re.sub(r'\bthreadIdx\.x\b', 'tx', text)
     text = re.sub(r'\bblockIdx\.x\b', 'bx', text)
     text = re.sub(r'\b(?:threadIdx|blockIdx)\.[yz]\b', '0', text)  # K25, K26 and K28 launch 1-D grids and blocks
+    text = text.replace('&&', ' and ').replace('||', ' or ')
+    text = re.sub(r'!(?!=)', ' not ', text)
+    text = re.sub(r'\b(true|false)\b', lambda m: '1' if m.group(1) == 'true' else '0', text)
     try:
         return ast.parse(text.strip(), mode='eval')
     except SyntaxError as err:
         raise Unresolved(f'cannot parse {expr!r}') from err
 
 
-def id_values(expr, assigns, threads, ctas):
-    """Every value of `expr` over threadIdx.x in [0, threads) and blockIdx.x in [0, ctas)."""
-    parsed = {}
+class Evaluator:
+    """Evaluates C expressions of the kernel body, resolving single-assignment locals."""
 
-    def tree(text):
-        if text not in parsed:
-            parsed[text] = parse_c(text)
-        return parsed[text]
+    def __init__(self, assigns):
+        self.assigns, self.parsed = assigns, {}
 
-    values = set()
-    for bx in range(ctas):
-        for tx in range(threads):
-            def env(name, depth=0, tx=tx, bx=bx):
-                if name in ('tx', 'bx'):
-                    return {'tx': tx, 'bx': bx}[name]
-                rhs = assigns.get(name)
-                if rhs is None or len(rhs) != 1 or depth > 8:
-                    raise Unresolved(f'{name} is not a single-assignment local')
-                return c_eval(tree(rhs[0]), lambda n: env(n, depth + 1))
-            values.add(c_eval(tree(expr), env))
-    return sorted(values)
+    def tree(self, text):
+        if text not in self.parsed:
+            self.parsed[text] = parse_c(text)
+        return self.parsed[text]
+
+    def value(self, expr, tx, bx, depth=0):
+        """`tx` None means the expression must not read threadIdx.x."""
+        def env(name):
+            if name == 'bx':
+                return bx
+            if name == 'tx':
+                if tx is None:
+                    raise Unresolved('reads threadIdx.x')
+                return tx
+            rhs = self.assigns.get(name)
+            if rhs is None or len(rhs) != 1 or depth > 8:
+                raise Unresolved(f'{name} is not a single-assignment local')
+            return self.value(rhs[0], tx, bx, depth + 1)
+        return c_eval(self.tree(expr), env)
+
+    def ctas(self, guards, ctas):
+        """The blockIdx.x values in [0, ctas) where every guard that reads only blockIdx.x holds."""
+        keep = []
+        for bx in range(ctas):
+            ok = True
+            for cond, truth in guards:
+                try:
+                    ok = ok and bool(self.value(cond, None, bx)) == truth
+                except Unresolved:
+                    pass  # depends on threads or memory: no restriction (over-approximates)
+            if ok:
+                keep.append(bx)
+        return keep
+
+    def ids_by_cta(self, expr, threads, ctas):
+        """{blockIdx.x: sorted ids} of `expr` over threadIdx.x in [0, threads) for each CTA in `ctas`."""
+        return {bx: sorted({self.value(expr, tx, bx) for tx in range(threads)}) for bx in ctas}
+
+
+def ranges(values):
+    """Compact `a-b` text of sorted integers."""
+    out, values = [], sorted(values)
+    for v in values:
+        if out and v == out[-1][1] + 1:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return ','.join(f'{a}' if a == b else f'{a}-{b}' for a, b in out)
 
 
 def classify(stmt):
@@ -213,10 +284,10 @@ def classify(stmt):
     if partial:
         args = split_args(partial.group(1))
         literal = int_literal(args[0])
-        detail = {'id_expr': args[0], 'count': args[1] if len(args) > 1 else None}
+        detail = {'id_expr': args[0], 'count': args[1] if len(args) > 1 else '0 (bar.sync without a count: all threads)'}
         return ('compiler-partial', [literal], detail) if literal is not None else ('rank-numbered', None, detail)
     if re.fullmatch(r'__syncthreads\s*\(\s*\)', stmt):
-        return 'ordinary', [0], {}
+        return 'ordinary', [0], {'count': 'all threads of the CTA'}
     reduce = ALLREDUCE_RE.search(stmt)
     if reduce:
         targs, rest = template_args(stmt, reduce.end())
@@ -225,20 +296,21 @@ def classify(stmt):
         if method is None or threads is None:
             return 'unmatched', None, {'reason': 'AllReduce call not parsed'}
         ids = ([1, 2] if method.group(1) == 'run_hopper' else [0]) if threads >= 64 else []
-        return 'compiler-reduce', ids, {'method': method.group(1), 'threads': threads}
+        count = targs[4] if method.group(1) == 'run_hopper' and len(targs) >= 5 else 'all threads of the CTA'
+        return 'compiler-reduce', ids, {'method': method.group(1), 'threads': threads, 'count': count}
     inline = INLINE_RE.match(stmt)
     if inline:
         literal = int_literal(inline.group(2))
         if literal is None:
             return 'unmatched', None, {'reason': 'inline barrier id is not a literal'}
-        return 'inline', [literal], {'op': inline.group(1)}
+        return 'inline', [literal], {'op': inline.group(1), 'count': (inline.group(3) or '').strip() or 'all threads of the CTA'}
     cutlass = CUTLASS_RE.match(stmt)
     if cutlass:
         args = split_args(cutlass.group(2))
         literal = int_literal(args[1]) if len(args) > 1 else None
         if literal is None:
             return 'unmatched', None, {'reason': 'NamedBarrier id is not a literal'}
-        return 'cutlass', [literal], {'op': cutlass.group(1)}
+        return 'cutlass', [literal], {'op': cutlass.group(1), 'count': args[0]}
     if BARRIER_TOKEN_RE.search(stmt):
         return 'unmatched', None, {'reason': 'barrier token not matched'}
     return None
@@ -257,53 +329,68 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
     outside = [m.group(0) for part in (source[:start], source[end:]) for m in BARRIER_TOKEN_RE.finditer(part)]
     stmts = statements(source, start, end)
     assigns = {}
-    for text, _ in stmts:
+    for text, _, _ in stmts:
         parts = split_assign(text)
         lhs = parts and LHS_RE.match(parts[0])
         if lhs:
             assigns.setdefault(lhs.group(1), []).append(parts[1])
+    ev = Evaluator(assigns)
     barriers, reasons = [], []
-    for text, line in stmts:
+    for text, line, guards in stmts:
         found = classify(text)
         if found is None:
             continue
         kind, ids, detail = found
-        entry = {'line': line, 'kind': kind, 'stmt': text, **detail}
+        where = ev.ctas(guards, ctas)
+        entry = {'line': line, 'kind': kind, 'stmt': text, **detail, 'ctas': ranges(where)}
+        by_cta = {}
         if kind == 'rank-numbered':
             try:
-                ids = id_values(detail['id_expr'], assigns, threads, ctas)
+                by_cta = ev.ids_by_cta(detail['id_expr'], threads, where)
+                ids = sorted({i for v in by_cta.values() for i in v})
             except Unresolved as err:
                 reasons.append(f'line {line}: id not evaluated ({err})')
+            entry['ids_by_cta'] = {ranges([bx for bx in by_cta if by_cta[bx] == v]): v
+                                   for v in map(list, {tuple(v) for v in by_cta.values()})}
         elif kind == 'unmatched':
             reasons.append(f"line {line}: {detail['reason']}")
+        else:
+            by_cta = {bx: ids for bx in where}
         entry['ids'] = ids
-        barriers.append(entry)
-    ranked = [b for b in barriers if b['kind'] == 'rank-numbered']
+        barriers.append((entry, by_cta))
+    ranked = [(b, c) for b, c in barriers if b['kind'] == 'rank-numbered']
     if len(ranked) == len(sites):
-        for barrier, site in zip(ranked, sites):
+        for (barrier, _), site in zip(ranked, sites):
             barrier['site'] = site
     else:
         reasons.append(f'{len(ranked)} rank-numbered barriers for {len(sites)} source sites')
     if outside:
         reasons.append(f'barrier tokens outside the kernel body: {sorted(set(outside))}')
-    rank_ids = sorted({i for b in ranked for i in (b['ids'] or [])})
-    collisions = []
+    rank_ids = sorted({i for b, _ in ranked for i in (b['ids'] or [])})
+    collisions, other_cta, id0 = [], [], []
     for ident in rank_ids:
-        others = [{'line': b['line'], 'kind': b['kind'], 'stmt': b['stmt']} for b in barriers
-                  if b['kind'] not in ('rank-numbered', 'ordinary', 'unmatched') and ident in (b['ids'] or [])]
-        if others:
-            collisions.append({'id': ident, 'rank_sites': [b.get('site') for b in ranked if ident in (b['ids'] or [])],
-                               'compiler_barriers': others})
-    ordinary = [b['line'] for b in barriers if b['kind'] == 'ordinary']
+        rank_ctas = {bx for _, c in ranked for bx, v in c.items() if ident in v}
+        sites_with = [b.get('site') for b, c in ranked if any(ident in v for v in c.values())]
+        for entry, c in barriers:
+            if entry['kind'] in ('rank-numbered', 'unmatched') or ident not in (entry['ids'] or []):
+                continue
+            shared = sorted(rank_ctas & {bx for bx, v in c.items() if ident in v})
+            item = {'id': ident, 'rank_sites': sites_with, 'line': entry['line'], 'kind': entry['kind'],
+                    'stmt': entry['stmt'], 'count': entry.get('count'), 'shared_ctas': ranges(shared)}
+            if ident == 0 and entry['kind'] == 'ordinary':
+                (id0 if shared else other_cta).append(item)
+            else:
+                (collisions if shared else other_cta).append(item)
     return {
         'class': 'unrecognized' if reasons else 'reported',
         'reasons': reasons,
         'rank_numbered_ids': rank_ids,
-        'compiler_ids': sorted({i for b in barriers if b['kind'].startswith('compiler') or b['kind'] in ('inline', 'cutlass')
+        'compiler_ids': sorted({i for b, _ in barriers if b['kind'].startswith('compiler') or b['kind'] in ('inline', 'cutlass')
                                 for i in b['ids'] or []}),
         'collisions': collisions,
-        'id0_with_ordinary': {'shared': 0 in rank_ids and bool(ordinary), 'ordinary_lines': ordinary},
-        'barriers': barriers,
+        'id0_with_ordinary': id0,
+        'same_id_other_ctas': other_cta,
+        'barriers': [b for b, _ in barriers],
     }
 
 

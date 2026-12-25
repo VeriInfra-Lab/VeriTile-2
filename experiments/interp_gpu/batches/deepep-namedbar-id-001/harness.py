@@ -103,8 +103,8 @@ def request():
         'notes': [
             'Owner list 81 item 11c, #1557: compile DeepEP K25 (dispatch_kernel), K26 (cached_dispatch_kernel) and K28 (combine_kernel), unmodified copies of TileScale 9ba8a605 examples/distributed/deepseek_deepep/intranode/dispatch.py and combine.py, with the pinned TileScale 9ba8a605 JIT at 2, 4 and 8 ranks, and export the generated CUDA. Compile only: no kernel is launched.',
             'One H800 (sm_90), env tilescale-deepep, shared occupancy, untimed. Free memory needed per GPU: 1 GiB (CUDA context only; no tensors beyond the 256 KiB source buffer).',
-            'judge.py lists every barrier of each generated kernel with its id and line: rank-numbered named barriers (tl::__sync_thread_partial with a non-constant id; ids evaluated over every threadIdx.x and blockIdx.x), the ordinary barrier (__syncthreads, id 0), compiler-allocated partial barriers (constant ids, from 3), tl::AllReduce run_hopper (ids 1 and 2), inline PTX bar/barrier and cutlass NamedBarrier. It flags every id used both by a rank-numbered barrier and by a compiler-inserted barrier. PASS means every test compiled and every barrier was classified; the collision list is the finding, not a failure.',
-            'Pre-run prediction: every test reported; no collision at ids 1 and 2 (K25, K26 and K28 call no T.reduce_* or T.cumsum, so no AllReduce is emitted); rank-numbered ids are 0..num_ranks-1, so id 0 meets __syncthreads wherever the kernel has one (owner list 81 item 11 (c) models them as one counter). The prediction is an inference from the TileScale 9ba8a605 sources, not an observation.',
+            'judge.py lists every barrier of each generated kernel with its id and line: rank-numbered named barriers (tl::__sync_thread_partial with a non-constant id; ids evaluated over every threadIdx.x and blockIdx.x), the ordinary barrier (__syncthreads, id 0), compiler-allocated partial barriers (constant ids, from 3), tl::AllReduce run_hopper (ids 1 and 2), inline PTX bar/barrier and cutlass NamedBarrier. Each barrier has its thread count and the CTAs (blockIdx.x) it can run in. It flags every id used in the same CTA both by a rank-numbered barrier and by a compiler-inserted barrier, and lists every __syncthreads (bar.sync 0) in the same CTA as a rank-numbered barrier with id 0. PASS means every test compiled and every barrier was classified; the collision list is the finding, not a failure.',
+            'Pre-run prediction: every test reported; no collision at ids 1 and 2 (K25, K26 and K28 call no T.reduce_* or T.cumsum, so no AllReduce is emitted); rank-numbered ids are 0..num_ranks-1, so id 0 meets __syncthreads in the same CTA wherever the compiler inserts one there (owner list 81 item 11 (c) models them as one counter); K28 DC:237 runs in other CTAs than DC:216. Which kernels get such an insert is not predicted. The prediction is an inference from the TileScale 9ba8a605 sources, not an observation.',
             'Evidence for the named geometries and the pinned compiler only. No ledger row or limits row changes until the result is judged; the result goes into the #1557 sign package.',
         ],
         'tests': tests,
@@ -127,7 +127,9 @@ def runtime():
     names = ('tilelang', 'tilelang.jit', 'tilelang.language', 'tilelang.language.builtin')
     if set(names) != set(pins['modules']):
         raise ValueError('TileScale module pin inventory drift')
-    modules = {name: importlib.import_module(name) for name in names}
+    loaded = (importlib.import_module('tilelang'), importlib.import_module('tilelang.jit'),
+              importlib.import_module('tilelang.language'), importlib.import_module('tilelang.language.builtin'))
+    modules = dict(zip(names, loaded))
     for name, module in modules.items():
         verify_file(getattr(module, '__file__', '') or '/nonexistent', pins['modules'][name], name)
     checkout = Path(modules['tilelang'].__file__).resolve().parents[1]

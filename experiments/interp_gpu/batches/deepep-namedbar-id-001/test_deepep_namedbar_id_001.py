@@ -107,7 +107,11 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual([b['site'] for b in report['barriers'] if b['kind'] == 'rank-numbered'],
                          ['DD:410', 'DD:461', 'DD:509'])
         self.assertEqual(report['collisions'], [])
-        self.assertTrue(report['id0_with_ordinary']['shared'])
+        self.assertEqual([(i['line'], i['shared_ctas']) for i in report['id0_with_ordinary']],
+                         [(10, '1,3,5,7,9,11,13,15,17,19')])
+        self.assertEqual({b['kind']: b['count'] for b in report['barriers']},
+                         {'rank-numbered': '96', 'ordinary': 'all threads of the CTA'})
+        self.assertEqual(report['barriers'][0]['ctas'], '0,2,4,6,8,10,12,14,16,18')
         self.assertEqual(analyze(synth(26, ranks=2), 26)['rank_numbered_ids'], [0, 1])
 
     def test_combine_shift_expression(self):
@@ -116,6 +120,11 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(report['rank_numbered_ids'], [0, 1, 2, 3])
         self.assertEqual(report['barriers'][0]['site'], 'DC:216')
         self.assertEqual(report['barriers'][0]['count'], '192')
+        # DC:216 runs in sender CTAs (even blockIdx.x), the plain barrier in receiver CTAs: not the same CTA.
+        self.assertEqual(report['id0_with_ordinary'], [])
+        self.assertEqual([(i['id'], i['kind'], i['shared_ctas']) for i in report['same_id_other_ctas']],
+                         [(0, 'ordinary', '')])
+        self.assertEqual(report['barriers'][0]['ids_by_cta']['0,2,4,6,8,10,12,14,16,18'], [0, 1, 2, 3])
 
     def test_hopper_reduce_collides_at_ids_1_and_2(self):
         report = analyze(synth(25, extra='  x[0] = tl::AllReduce<tl::SumOp, 128, 1, 0, 768>::run_hopper(x[0], red_buf);\n'))
@@ -132,9 +141,24 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in analyze(synth(25, extra=partial))['collisions']], [3])
         self.assertEqual(analyze(synth(25, ranks=2, extra=partial))['collisions'], [])
         inline = analyze(synth(25, extra='  asm volatile("bar.sync 2, 128;" ::: "memory");\n'))
-        self.assertEqual([(c['id'], c['compiler_barriers'][0]['kind']) for c in inline['collisions']], [(2, 'inline')])
+        self.assertEqual([(c['id'], c['kind'], c['count']) for c in inline['collisions']], [(2, 'inline', '128')])
         cutlass = analyze(synth(25, extra='  cutlass::arch::NamedBarrier::sync(256, 1);\n'))
         self.assertEqual([c['id'] for c in cutlass['collisions']], [1])
+
+    def test_collision_needs_the_same_cta(self):
+        receiver_only = synth(28).replace('    __syncthreads();\n', '    __syncthreads();\n    tl::__sync_thread_partial(3, 128);\n')
+        report = analyze(receiver_only, 28)
+        self.assertEqual(report['collisions'], [])
+        self.assertEqual([(i['id'], i['kind']) for i in report['same_id_other_ctas']], [(0, 'ordinary'), (3, 'compiler-partial')])
+
+    def test_guards_else_if_and_thread_conditions(self):
+        extra = ('  if ((((int)blockIdx.x) < 4)) {\n    x[0] = 1;\n  } else if (((int)blockIdx.x) < 8) {\n'
+                 '    tl::__sync_thread_partial(4, 96);\n  } else {\n    tl::__sync_thread_partial(5, 96);\n  }\n'
+                 '  if (((int)threadIdx.x) < 32 && !(((int)blockIdx.x) == 9)) {\n    tl::__sync_thread_partial(6, 32);\n  }\n')
+        ctas = {b['stmt']: b['ctas'] for b in analyze(synth(25, extra=extra))['barriers']}
+        self.assertEqual(ctas['tl::__sync_thread_partial(4, 96)'], '4-7')
+        self.assertEqual(ctas['tl::__sync_thread_partial(5, 96)'], '8-19')
+        self.assertEqual(ctas['tl::__sync_thread_partial(6, 32)'], '0-19')  # a thread condition restricts no CTA
 
     def test_lines_point_into_the_source(self):
         source = synth(25, extra='  tl::__sync_thread_partial(3, 128);\n')
