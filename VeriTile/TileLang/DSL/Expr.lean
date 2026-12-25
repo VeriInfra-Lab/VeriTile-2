@@ -334,6 +334,18 @@ def eval (f : Frame) : Value → Except String Scalar
   | .call `T.exp2 [.pos x] => do unary f Floats.exp2 (← eval f x)
   | .call `T.log2 [.pos x] => do unary f Floats.log2 (← eval f x)
   | .call `T.erf [.pos x] => do unary f Floats.erf (← eval f x)
+  -- #2782: `T.rsqrt` (pinned `tilelang/language/tir/ir.py:251`) is `1 / x ** 0.5` on this layer,
+  -- which on a finite `x` is `1 / √x`, the value of Triton's `tl.rsqrt` (`WithBot.realRsqrt`).
+  -- For `x ≤ 0` Lean gives 0 (the same convention as `WithBot.realRsqrt`), where hardware
+  -- gives `+inf` or NaN.
+  | .call `T.rsqrt [.pos x] => do
+    unary f (fun F v => F.div (some (F.ofScientific 1 false 0)) (F.pow v (some (F.ofScientific 5 true 1))))
+      (← eval f x)
+  -- #2782 (owner decision (a)): `T.sqrt` (pinned `tilelang/language/tir/ir.py:257`) is `x ** 0.5` on
+  -- this layer, which is `WithBot.realSqrt x` on every input (`Floats.real_pow_half`). For `x < 0`
+  -- Lean gives 0 (`eval_sqrt_of_neg`) and `⊥` stays `⊥`, where hardware gives NaN.
+  | .call `T.sqrt [.pos x] => do
+    unary f (fun F v => F.pow v (some (F.ofScientific 5 true 1))) (← eval f x)
   | .call `T.max [.pos x, .pos y] => do extreme f true (← eval f x) (← eval f y)
   | .call `T.min [.pos x, .pos y] => do extreme f false (← eval f x) (← eval f y)
   | .index n indices => do
@@ -373,8 +385,8 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
     unless dst.axes.isEmpty do throw "element assignment requires a single cell"
     let val ← match dst.dtype, v with
       | .int, .integer i => pure (MemCell.of .int (if dst.int64 then i else narrow i))
-      | .int, .int64 i =>
-        if dst.int64 then pure (MemCell.of .int i) else throw "buffer store dtype mismatch"
+      -- TVMScript `BufferStore` casts to the cell dtype (`ir.cc:649`): int64 into int32 truncates (#2804).
+      | .int, .int64 i => pure (MemCell.of .int (if dst.int64 then i else narrow i))
       | .bool, .boolean b => pure (MemCell.of .bool b)
       | t, v => do
         let some d := floatOfTile t | throw "buffer store dtype mismatch"
@@ -439,6 +451,72 @@ private def deviceStep (allocs : List Allocation) (cta : Cta) (thread : Nat)
       let region ← region (a.addr cta thread 0) shape ty
       return {f with names := (name, region) :: f.names, fixed := name :: f.fixed}
   step f stmt
+
+/-- #2782: `x ** 0.5` on the real layer is `WithBot.realSqrt x` on every input: `√x` on a finite
+`x` (Mathlib's `√x = 0` for `x < 0`), and `⊥` on `⊥`. -/
+theorem Floats.real_pow_half (R : RoundingModel) (v : WithBot ℝ) :
+    (Floats.real R).pow v (some ((Floats.real R).ofScientific 5 true 1)) = WithBot.realSqrt v := by
+  cases v with
+  | bot => rfl
+  | coe x =>
+    show some (Real.rpow x (OfScientific.ofScientific 5 true 1)) = some (Real.sqrt x)
+    rw [show (OfScientific.ofScientific 5 true 1 : ℝ) = 1 / 2 by norm_num, Real.sqrt_eq_rpow]
+    rfl
+
+/-- #2782: `T.sqrt x` evaluates to `WithBot.realSqrt` of `x`'s value, at `x`'s dtype (a literal
+operand is `float32`), on every floating operand. -/
+theorem eval_sqrt (R : RoundingModel) (f : Frame) (hf : f.floats = some (Floats.real R))
+    (x : Value) (d : FloatDType) (v : WithBot ℝ) (hx : eval f x = .ok (.float d v)) :
+    eval f (.call `T.sqrt [.pos x]) =
+      .ok (.float (if d == .real then .fp32 else d) (WithBot.realSqrt v)) := by
+  rw [eval.eq_def]
+  simp only [hx, Bind.bind, Except.bind, unary, floats, hf, Pure.pure, Except.pure]
+  rw [Floats.real_pow_half]
+
+/-- #2782: on a negative finite operand `T.sqrt` gives 0 on this layer; hardware gives NaN. -/
+theorem eval_sqrt_of_neg (R : RoundingModel) (f : Frame) (hf : f.floats = some (Floats.real R))
+    (x : Value) (d : FloatDType) (r : ℝ) (hr : r < 0) (hx : eval f x = .ok (.float d (some r))) :
+    eval f (.call `T.sqrt [.pos x]) = .ok (.float (if d == .real then .fp32 else d) (some 0)) := by
+  rw [eval_sqrt R f hf x d _ hx]
+  simp [WithBot.realSqrt, Real.sqrt_eq_zero'.mpr hr.le]
+
+/-- #2782: on a `float32` operand, `T.sqrt x` and `x ** 0.5` evaluate alike, in every frame and on
+every floating layer. -/
+theorem eval_sqrt_eq_pow_half (f : Frame) (x : Value) (v : WithBot ℝ)
+    (hx : eval f x = .ok (.float .fp32 v)) :
+    eval f (.call `T.sqrt [.pos x]) = eval f (.binary .pow x (.decimal "0.5")) := by
+  have hsci : scientific "0.5" = some (5, true, 1) := by decide
+  cases hfl : f.floats with
+  | none =>
+    have hl : eval f (.call `T.sqrt [.pos x]) = .error floatLayer := by
+      rw [eval.eq_def]
+      simp only [hx, Bind.bind, Except.bind, unary, floats, hfl]
+      all_goals rfl
+    have hr : eval f (.binary .pow x (.decimal "0.5")) = .error floatLayer := by
+      rw [eval]
+      · rw [hx, eval]
+        simp only [floats, hfl, Bind.bind, Except.bind]
+        all_goals rfl
+      all_goals intro h; cases h
+    rw [hl, hr]
+  | some F =>
+    have hl : eval f (.call `T.sqrt [.pos x]) =
+        .ok (.float .fp32 (F.pow v (some (F.ofScientific 5 true 1)))) := by
+      rw [eval.eq_def]
+      simp only [hx, Bind.bind, Except.bind, unary, floats, hfl, Pure.pure, Except.pure]
+      all_goals rfl
+    have hd : eval f (.decimal "0.5") = .ok (.float .real (some (F.ofScientific 5 true 1))) := by
+      rw [eval]
+      simp only [floats, hfl, hsci, Bind.bind, Except.bind, Pure.pure, Except.pure]
+      all_goals rfl
+    have hr : eval f (.binary .pow x (.decimal "0.5")) =
+        .ok (.float .fp32 (F.pow v (some (F.ofScientific 5 true 1)))) := by
+      rw [eval]
+      · rw [hx, hd]
+        simp only [hfl, Bind.bind, Except.bind]
+        with_unfolding_all rfl
+      all_goals intro h; cases h
+    rw [hl, hr]
 
 end Expr
 

@@ -1,0 +1,205 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-t04-k5-ceil-div-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2587 Part 3B: project-authored single-GPU TileLang port of T04 K5 (`ceil_div`, `04-deepseek-infer-all2all.py:78-79`); no upstream TileLang counterpart exists at 35850c0.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Expected-to-fail negative control `k5_ceil_div/ceil_div_neg_off_by_one/normal` drops `- 1` and emits the positive `ceil_div` reference so the judge verifies both expected disagreement and mutated-kernel fidelity.",
+    "Exact signed 32-bit integer arithmetic (`a >= 0`, `b > 0`, `a + b < 2^31`); no floating-point claim."
+  ],
+  "tests": [
+    {
+      "id": "k5_ceil_div/ceil_div_kernel/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::run",
+      "launch": {
+        "case_id": "k5_ceil_div/ceil_div_kernel/normal",
+        "op": "ceil_div_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k5_ceil_div.py",
+        "source_sha256": "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258701,
+            "low": 0,
+            "high": 200
+          },
+          "sha256": "b889d6406b10f8e47e3cc4e5a993942366f23b72ed1588a7cec436b6f86eb568"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258702,
+            "low": 1,
+            "high": 16
+          },
+          "sha256": "07413e819b63391736e7664b1d28edf2aaa5c3df67b382dbe140e94170dbfa4d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k5_ceil_div/ceil_div_kernel/boundary",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::run",
+      "launch": {
+        "case_id": "k5_ceil_div/ceil_div_kernel/boundary",
+        "op": "ceil_div_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k5_ceil_div.py",
+        "source_sha256": "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 100
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "int32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258703,
+            "low": 0,
+            "high": 512
+          },
+          "sha256": "1bcbdb1c11c2fb619f87e0a362e35f7adb9e682a633aefe64eda3d814b6617c4"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            100
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258704,
+            "low": 1,
+            "high": 16
+          },
+          "sha256": "013299bfd0a079f8e8f6905810e5d657ee4afc71a0496c26d9d1aae55a867489"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "int32",
+          "shape": [
+            100
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k5_ceil_div/ceil_div_neg_off_by_one/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::run",
+      "launch": {
+        "case_id": "k5_ceil_div/ceil_div_neg_off_by_one/normal",
+        "op": "ceil_div_neg_off_by_one",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k5_ceil_div.py",
+        "source_sha256": "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "n": 256
+      },
+      "inputs": [
+        {
+          "name": "a",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258701,
+            "low": 0,
+            "high": 200
+          },
+          "sha256": "b889d6406b10f8e47e3cc4e5a993942366f23b72ed1588a7cec436b6f86eb568"
+        },
+        {
+          "name": "b",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258702,
+            "low": 1,
+            "high": 16
+          },
+          "sha256": "07413e819b63391736e7664b1d28edf2aaa5c3df67b382dbe140e94170dbfa4d"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "int32",
+          "shape": [
+            256
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}

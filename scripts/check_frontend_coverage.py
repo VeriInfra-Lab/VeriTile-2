@@ -13,23 +13,30 @@ SUPPLEMENT = '## Supplemental examples'
 BIDIRECTIONAL = {'nanoGPT attention', 'nanoGPT embedding', 'nanoGPT linear'}
 # #2687, TileLang 35850c068. A partial match is still an applicable cell.
 NO_TILELANG = frozenset("""
-adam_update_triton add_value apply_penalty attention_score bgmv_expand_slice bgmv_shrink_kernel
+adam_update_triton apply_penalty attention_score bgmv_expand_slice bgmv_shrink_kernel
 bmm_chunk_bwd bmm_chunk_fwd cache_transform_triton chunk_bwd_dqkg chunk_gate_recurrence
-chunk_gated_attention cross_entropy1 cross_entropy2 cross_entropy_ops decay_cumsum
+chunk_gated_attention cross_entropy1 cross_entropy2 cross_entropy_ops
 dequantize_rowwise destindex_copy destindex_copy_kv1 destindex_copy_kv2 diag_ssm_triton
 dropout_triton embedding_triton_kernel fast_ce_loss fast_rope_embedding
-fifth_order_sph_harmonics fp4_to_bf16 fused_activation fused_recurrent_delta
+fifth_order_sph_harmonics fused_activation fused_recurrent_delta
 fused_recurrent_hgrn fused_recurrent_retention fused_rotary_embedding fused_rwkv6_kernel
 geglu_tanh_triton index_select_bwd index_select_cat kcache_copy_triton kldiv_compute kldiv_ops
 kldiv_triton kv_cache_copy kv_cache_filling l2_norm_bwd l2_norm_triton1 l2_norm_triton2
-lightning_attention log_softmax logsumexp_fwd lora_expand_gemv masked_add_cuda masked_select
+lightning_attention log_softmax lora_expand_gemv masked_add_cuda masked_select
 nested_loops_processing parallel_attention quantize_kv_copy quantize_kv_transform
-rbe_triton_transform relu_strided_buffer relu_triton_kernel rms_rbe_matmul
+rbe_triton_transform rms_rbe_matmul
 rope_backward_transform rope_embedding rope_transform rotary_emb rotary_emb_nopad
 rotary_transform_ops seeded_dropout sgmv_expand_slice softmax_reducev spinning_lock_reduction
 square_matrix swiglu_backward token_attn_llama2 token_attn_mistral token_attn_reduceV
-token_softmax_bloom token_softmax_llama triton_mul2 uniform_sampling var_len_copy
+token_softmax_bloom token_softmax_llama uniform_sampling var_len_copy
 """.split())
+# #2674 checked these seven DeepEP rows against the pinned Triton-distributed tree.
+NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
+# #2683 checked seven rows (K12, K14-K16, K18, K20, K21) against both pinned TileScale trees
+# (71e71457 / 9ba8a605); owner list 79 item 3c gave all seven project-written sources (#2587).
+TILESCALE_NO_COUNTERPART = set()
+# Owner list 79 item 3c: such a cell may instead carry a project-written source.
+PROJECT_WRITTEN = 'project-written (项目自写)'
 GPU = re.compile(r'\[(pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
 
@@ -125,12 +132,22 @@ def check_table(root, document, expected, signed):
         applies = expected.pop(name)
         for i, text in enumerate(cells[2:-1]):
             where = f'{name} / {COLUMNS[i]}'
-            if i not in applies:
+            project = text.startswith('[project](') and PROJECT_WRITTEN in text
+            absent_td = i == 2 and name in NO_COUNTERPART and not project
+            absent_tilescale = i == 3 and name in TILESCALE_NO_COUNTERPART and not project
+            if i not in applies or absent_td or absent_tilescale:
                 if (i == 1 and name in NO_TILELANG) or (i == 0 and name == 'quantize_kv_copy'):
                     if not re.fullmatch(r'out — \S.*', text):
                         raise ValueError(f'{where}: expected out with a reason')
-                elif text != 'out':
-                    raise ValueError(f'{where}: expected out')
+                else:
+                    if absent_td:
+                        marker = 'out — no counterpart at 7908e4e'
+                    elif absent_tilescale:
+                        marker = 'out — no counterpart at 71e71457 / 9ba8a605'
+                    else:
+                        marker = 'out'
+                    if text != marker:
+                        raise ValueError(f'{where}: expected {marker}')
                 counts[i]['out'] += 1
                 continue
             try:

@@ -1,0 +1,1198 @@
+{
+  "protocol": 1,
+  "batch_id": "td-deepep-dispatch-001",
+  "mode": "dist",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "triton-dist",
+    "free_memory_per_gpu_gib": 2
+  },
+  "timeout_s": 3000,
+  "notes": [
+    "#2597, owner list 79 item 3c: project-written (\u9879\u76ee\u81ea\u5199) Triton-distributed kernels for the DeepEP v1 intranode cells K22-K25 (bench/dist/deepep_v1/). Not upstream Triton-distributed kernels: the pinned tree 7908e4ea has none (#2674).",
+    "Two ranks on one NVLink pair. Each test runs K22 get_dispatch_layout, K23 notify_dispatch, K25 dispatch, K24 cached_notify_dispatch and a second K25 dispatch of x_round2, and writes every stage into fixed-size outputs.",
+    "judge.py compares every output bit for bit with a pure-Python reference. dispatch/* must agree. A control/* test launches one kernel with one input changed while the reference keeps the original; its named output must disagree.",
+    "All payloads are copies: no floating-point arithmetic is claimed."
+  ],
+  "tests": [
+    {
+      "id": "dispatch/ragged",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "ragged",
+        "control": null,
+        "T": 37,
+        "H": 96,
+        "K": 4,
+        "E": 8,
+        "C": 2,
+        "max_send": 3,
+        "buffer": 5,
+        "align": 4,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259700,
+            "low": -1,
+            "high": 7
+          },
+          "sha256": "ddb548fa6ed005a810afdf95beb2c7b4fb57c1d428320141c1fe397629a65e55"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259701
+          },
+          "sha256": "5376b5c98600afdd079bef070278719770f2bd4798547c12588c99cb0872acd5"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259702
+          },
+          "sha256": "4b500ff13afd3887d114e221dc55d33b8df169132366f0dd7f8e79e6f37f778e"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259703
+          },
+          "sha256": "a6c2abcb91e904af9bd712f579e0dc2df2d87c7172c5fb48dad5b57371a38bd8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            84
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            13
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "dispatch/wide",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "wide",
+        "control": null,
+        "T": 128,
+        "H": 256,
+        "K": 8,
+        "E": 16,
+        "C": 4,
+        "max_send": 6,
+        "buffer": 16,
+        "align": 8,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259710,
+            "low": -1,
+            "high": 15
+          },
+          "sha256": "7323bcdd72516b71e40793883ec139ee27b1cc99b31fcf333780b82e641877a5"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259711
+          },
+          "sha256": "388ee9e7b8065e97542deb6b59594b8cee01d6b272a203e16572e27bdbe907c1"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            128,
+            8
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259712
+          },
+          "sha256": "c8c8d4bc9c0d8f6c6aefdcb4128c5fd867511915ae352f56873711f4525857e9"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            128,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259713
+          },
+          "sha256": "43f71bd2d063f5529b47e856613dcdcc5679590586ac3c37900e199239620ed7"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            274
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            21
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            32
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            256
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            256,
+            8
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            256,
+            8
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            520
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            32
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            256,
+            256
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            520
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "dispatch/sparse",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "sparse",
+        "control": null,
+        "T": 5,
+        "H": 64,
+        "K": 2,
+        "E": 4,
+        "C": 4,
+        "max_send": 1,
+        "buffer": 2,
+        "align": 1,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            5,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259720,
+            "low": -1,
+            "high": 3
+          },
+          "sha256": "797721cb3eae1be5479f51e6e6a296686c11cf9a17dc144afc24cd7d7b0fc56a"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            5,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259721
+          },
+          "sha256": "119af021cc352b201205e0713564fa4e6e0b757c17fbb1655c8b2aea45455d2d"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            5,
+            2
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259722
+          },
+          "sha256": "7c32e571358f417fc0900688795d051bfe5ecc825db4f181f6ca4f11198f2466"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            5,
+            64
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259723
+          },
+          "sha256": "faae3c1764ead56ddf147f406ebf3066b9b54112b4f74244e1015b8fde9bf6cc"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            15
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            32
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            10,
+            64
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            10,
+            2
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            10,
+            2
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            28
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            32
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            10,
+            64
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            28
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "control/layout_clamp",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "ragged",
+        "control": "layout_clamp",
+        "T": 37,
+        "H": 96,
+        "K": 4,
+        "E": 8,
+        "C": 2,
+        "max_send": 3,
+        "buffer": 5,
+        "align": 4,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259700,
+            "low": -1,
+            "high": 7
+          },
+          "sha256": "ddb548fa6ed005a810afdf95beb2c7b4fb57c1d428320141c1fe397629a65e55"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259701
+          },
+          "sha256": "5376b5c98600afdd079bef070278719770f2bd4798547c12588c99cb0872acd5"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259702
+          },
+          "sha256": "4b500ff13afd3887d114e221dc55d33b8df169132366f0dd7f8e79e6f37f778e"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259703
+          },
+          "sha256": "a6c2abcb91e904af9bd712f579e0dc2df2d87c7172c5fb48dad5b57371a38bd8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            84
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            13
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "control/zero_expert_counts",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "ragged",
+        "control": "zero_expert_counts",
+        "T": 37,
+        "H": 96,
+        "K": 4,
+        "E": 8,
+        "C": 2,
+        "max_send": 3,
+        "buffer": 5,
+        "align": 4,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259700,
+            "low": -1,
+            "high": 7
+          },
+          "sha256": "ddb548fa6ed005a810afdf95beb2c7b4fb57c1d428320141c1fe397629a65e55"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259701
+          },
+          "sha256": "5376b5c98600afdd079bef070278719770f2bd4798547c12588c99cb0872acd5"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259702
+          },
+          "sha256": "4b500ff13afd3887d114e221dc55d33b8df169132366f0dd7f8e79e6f37f778e"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259703
+          },
+          "sha256": "a6c2abcb91e904af9bd712f579e0dc2df2d87c7172c5fb48dad5b57371a38bd8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            84
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            13
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "control/zero_x",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "ragged",
+        "control": "zero_x",
+        "T": 37,
+        "H": 96,
+        "K": 4,
+        "E": 8,
+        "C": 2,
+        "max_send": 3,
+        "buffer": 5,
+        "align": 4,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259700,
+            "low": -1,
+            "high": 7
+          },
+          "sha256": "ddb548fa6ed005a810afdf95beb2c7b4fb57c1d428320141c1fe397629a65e55"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259701
+          },
+          "sha256": "5376b5c98600afdd079bef070278719770f2bd4798547c12588c99cb0872acd5"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259702
+          },
+          "sha256": "4b500ff13afd3887d114e221dc55d33b8df169132366f0dd7f8e79e6f37f778e"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259703
+          },
+          "sha256": "a6c2abcb91e904af9bd712f579e0dc2df2d87c7172c5fb48dad5b57371a38bd8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            84
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            13
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    },
+    {
+      "id": "control/skip_cached_notify",
+      "frontend": "triton-dist",
+      "entry": "experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py::run",
+      "launch": {
+        "case": "ragged",
+        "control": "skip_cached_notify",
+        "T": 37,
+        "H": 96,
+        "K": 4,
+        "E": 8,
+        "C": 2,
+        "max_send": 3,
+        "buffer": 5,
+        "align": 4,
+        "triton_dist": "7908e4ea9010bb2238f9f05b28c904fd4b71c60a",
+        "source_dir": "bench/dist/deepep_v1",
+        "source_sha256": {
+          "get_dispatch_layout.py": "14b87aa541dc67a753398a99a33b5cff817b08cd11a41dff412c9a11c654c70d",
+          "notify_dispatch.py": "b56f30f59c67a5dd1a0f21f77b755d0cef37ac47c61479181cc501056a74067f",
+          "cached_notify_dispatch.py": "985a3867359bf70b5070688cf892709468d712d11dc88f8171fff9100081295e",
+          "dispatch.py": "e075471aa877ed5afaf9418578901824e68cb516898776548ae92031cf88d28d"
+        }
+      },
+      "inputs": [
+        {
+          "name": "topk_idx",
+          "dtype": "int64",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259700,
+            "low": -1,
+            "high": 7
+          },
+          "sha256": "ddb548fa6ed005a810afdf95beb2c7b4fb57c1d428320141c1fe397629a65e55"
+        },
+        {
+          "name": "x",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259701
+          },
+          "sha256": "5376b5c98600afdd079bef070278719770f2bd4798547c12588c99cb0872acd5"
+        },
+        {
+          "name": "topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            2,
+            37,
+            4
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259702
+          },
+          "sha256": "4b500ff13afd3887d114e221dc55d33b8df169132366f0dd7f8e79e6f37f778e"
+        },
+        {
+          "name": "x_round2",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            37,
+            96
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 259703
+          },
+          "sha256": "a6c2abcb91e904af9bd712f579e0dc2df2d87c7172c5fb48dad5b57371a38bd8"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "layout",
+          "dtype": "int32",
+          "shape": [
+            84
+          ]
+        },
+        {
+          "name": "notify",
+          "dtype": "int32",
+          "shape": [
+            13
+          ]
+        },
+        {
+          "name": "notify_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "recv_topk_idx",
+          "dtype": "int64",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "recv_topk_weights",
+          "dtype": "fp32",
+          "shape": [
+            74,
+            4
+          ]
+        },
+        {
+          "name": "dispatch_meta",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        },
+        {
+          "name": "cached_cells",
+          "dtype": "int32",
+          "shape": [
+            16
+          ]
+        },
+        {
+          "name": "recv_x_round2",
+          "dtype": "bf16",
+          "shape": [
+            74,
+            96
+          ]
+        },
+        {
+          "name": "dispatch_meta_round2",
+          "dtype": "int32",
+          "shape": [
+            152
+          ]
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "triton-dist",
+      "repeats": 3,
+      "timeout_s": 300
+    }
+  ]
+}

@@ -20,7 +20,11 @@ example : (direct [binding (.call `T.exp2 [.pos one])]).accepted = true := by wi
 -- #1296 (owner decision of 2026-12-10, item 14): `T.erf` with one operand, a scope increase of #1296.
 example : (direct [binding (.call `T.erf [.pos one])]).accepted = true := by with_unfolding_all rfl
 example : (direct [binding (.call `T.erf [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
-example : (direct [binding (.call `T.sqrt [.pos one])]).accepted = false := by with_unfolding_all rfl
+-- #2782: `T.rsqrt` with one operand (pinned `tilelang/language/tir/ir.py:251`).
+example : (direct [binding (.call `T.rsqrt [.pos one])]).accepted = true := by with_unfolding_all rfl
+example : (direct [binding (.call `T.rsqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
+-- #2782 (owner decision (a)): `T.sqrt` with one operand (pinned `tilelang/language/tir/ir.py:257`).
+example : (direct [binding (.call `T.sqrt [.pos one])]).accepted = true := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : (direct [binding (.call `T.sqrt [.pos one, .pos one, .pos one])]).accepted = false := by with_unfolding_all rfl
 example : ({ factory `outer with layouts := [helper] } : Program).accepted = true := by with_unfolding_all rfl
@@ -133,5 +137,41 @@ example : (returning [empty `Z, .branch (.binary .eq one (.integer 2)) [.assign 
   decide +kernel  -- narrowing: the frontend skips a branch that is not taken
 example : (returning [empty `Z, .assign (.variable `W) z] w).accepted = false := by
   decide +kernel  -- narrowing: the frontend accepts the alias `W = Z; return W`
+
+/-! #2782 scope: `**` on integer literals in TileScale mode, as in the K28 reference
+(`min_head = 2 ** 31 - 1`) and the K27 reference (`T.alloc_var("int32", init=2 ** 25)`), is not
+touched by `T.sqrt` or by the `**` gap of DL-99. This program still elaborates in TileScale mode. -/
+private def scaleIntPow : Program := tilescale {
+  @tilelang.jit def int_pow(X: T.Tensor((1,), "int32")): {
+    with T.Kernel(1, threads=1) as bx: {
+      last_head = T.alloc_var("int32", init=2 ** 25);
+      min_head = T.alloc_var("int32");
+      min_head = 2 ** 31 - 1;
+      X[0] = min_head - last_head
+    }
+  }
+}
+
+private def scaleIntPowBody : List Statement :=
+  match scaleIntPow.definition with
+  | .direct p => p.body
+  | _ => []
+
+example : scaleIntPow.mode = .tileScale := rfl
+-- The integer `**` reaches the AST unchanged.
+example : (match scaleIntPowBody with
+    | [.kernel _ _ (_ :: _ :: s :: _)] => some s
+    | _ => none) = some (.assign (.variable `min_head)
+        (.binary .sub (.binary .pow (.integer 2) (.integer 31)) (.integer 1))) := rfl
+
+-- Admission guard (DL-99 scope): in TileScale mode a direct program with both integer `**` forms,
+-- `T.alloc_var(T.int32, init=2 ** 25)` and `2 ** 31 - 1`, is admitted. A `**` refusal wired for
+-- TileLang must keep this `true`; that PR adds the TileLang-mode twin with `false`.
+example : ({ direct [
+    .assign (.variable `last_head) (.call `T.alloc_var [.pos (.ident `T.int32),
+      .keyword `init (.binary .pow (.integer 2) (.integer 25))]),
+    .assign (.variable `min_head) (.binary .sub (.binary .pow (.integer 2) (.integer 31)) (.integer 1))]
+    with mode := .tileScale } : Program).accepted = true := by
+  decide +kernel
 
 end TileLangManualAcceptance

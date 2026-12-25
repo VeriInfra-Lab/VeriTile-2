@@ -52,11 +52,31 @@ import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.Transfer
-import VeriTile.TileLang.Exec.Footprint
 import VeriTile.TileLang.Scale.Mem
 import VeriTile.TileLang.Scale.Comm
 import VeriTile.TileLang.Scale.Args
 import VeriTile.TileLang.Scale.Cursor
+import VeriTile.TileLang.Scale.CursorMeta
+import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.BlockSend
+import VeriTile.TileLang.Scale.ThreadLaunch
+import VeriTile.TileLang.Scale.TileLangLaunch
+import VeriTile.TileLang.Scale.ThreadLaunchAt
+import VeriTile.TileLang.Scale.MemCutMeta
+import VeriTile.TileLang.Scale.WaitCutMeta
+import VeriTile.TileLang.Scale.PutCutMeta
+import VeriTile.TileLang.Scale.PutVecCutMeta
+import VeriTile.TileLang.Scale.NestedLaunchAt
+import VeriTile.TileLang.Scale.LaunchRewrite
+import VeriTile.TileLang.Scale.SignalFill
+import VeriTile.TileLang.Scale.UniformCells
+import VeriTile.TileLang.Scale.SyncCutMeta
+import VeriTile.TileLang.Scale.BlocksCutMeta
+import VeriTile.TileLang.Scale.CursorLoop
+import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.WarpShuffle
+import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.CursorNested
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
@@ -66,8 +86,10 @@ M6 recognizes a PE-barrier arrival by its event alone (`PendingArrival`: a shmem
 gives the `sync` rows (`Rendezvous.shmemSync`; E-NV14: `sync` does not complete remote
 updates) exactly that event, so a front end that lowered `sync` through the table would
 get the completion premise and the `BarrierCompletionEdge` that `sync` does not have. No
-front end does today: `Row.instantiate` has one definition calling it outside the table,
-`TileLang/Scale/Mem.lean`, which selects only TileScale access rows (the theorem
+front end does today: `Row.instantiate` has two definitions calling it outside the table,
+`TileLang/Scale/Mem.lean`, which selects only TileScale access rows, and `BlocksCut.roundEvent`
+(`TileLang/Scale/BlocksCut.lean`), which selects only the TileScale `sync_blocks` and
+`barrier_blocks` rows (the theorem
 `IssuerQuiet.from_signed_row` of tutorial 04 also calls it, on the `quiet` row), and the TritonDist
 syntax refuses every `sync` name (`tests/lean/dist/TritonDistSyntax.lean`, `excluded`).
 

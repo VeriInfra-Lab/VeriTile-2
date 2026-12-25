@@ -446,4 +446,337 @@ theorem layerNormNoBetaBound_allocations (M N S : Nat) :
 #axiomsClean fusedLayerNormKernel_bind
 #axiomsClean layerNormNoBetaKernel_bind
 
+/-! ### 4. `T.rsqrt` restatement (#2782)
+
+Pinned TileLang `35850c06875bcc84751417982bf7b4d662bafdbc` rejects the `** 0.5` line of
+the three kernels above at eager IR generation: the eager `IRGenerator`
+(`tilelang/language/eager/ast.py`) has no `visit_BinOp`, so Python evaluates `left**right`
+directly, and TVM's `ExprOp` (`python/tvm/tirx/expr.py:68-225` at
+`0215a96cba91eabac903afa4ec1e42c99257e4c3`) defines no `__pow__` or `__rpow__`, so
+`(var + Eps[0]) ** 0.5` raises `TypeError` (GPU batch `tilelang-l71-fused-layernorm-001`).
+The kernels below are those of GPU batch `tilelang-l71-fused-layernorm-002`
+(`experiments/interp_gpu/batches/tilelang-l71-fused-layernorm-002/kernels.py`), which write
+`rstd = T.rsqrt(var + Eps[0])` (`tilelang/language/tir/ir.py:251`) and are otherwise the
+kernels above. The `** 0.5` statements above are kept. -/
+
+def twoPassLayerNormRsqrtKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def two_pass_layernorm(X, Gamma, Beta, Eps, M, N, S): {
+    X: T.Tensor([M, S], T.float32);
+    Gamma: T.Tensor([N], T.float32);
+    Beta: T.Tensor([N], T.float32);
+    Eps: T.Tensor([1], T.float32);
+    Y = T.empty([M, S], T.bfloat16);
+    with T.Kernel(M, threads=128) as row: {
+      x_frag = T.alloc_fragment([N], T.float32);
+      sum_x = T.alloc_fragment([1], T.float32);
+      diff_sq = T.alloc_fragment([N], T.float32);
+      sum_sq = T.alloc_fragment([1], T.float32);
+      T.copy(X[row, 0:N], x_frag);
+      T.reduce_sum(x_frag, sum_x, dim=0, clear=True);
+      mu = sum_x[0] / N;
+      for j in T.Parallel(N): {
+        d = x_frag[j] - mu;
+        diff_sq[j] = d * d
+      };
+      T.reduce_sum(diff_sq, sum_sq, dim=0, clear=True);
+      var = sum_sq[0] / N;
+      rstd = T.rsqrt(var + Eps[0]);
+      for j in T.Parallel(N): {
+        Y[row, j] = (x_frag[j] - mu) * rstd * Gamma[j] + Beta[j]
+      }
+    };
+    return Y
+  }
+}
+
+def fusedLayerNormRsqrtKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def fused_layernorm(X, Gamma, Beta, Eps, M, N, S): {
+    X: T.Tensor([M, S], T.float32);
+    Gamma: T.Tensor([N], T.float32);
+    Beta: T.Tensor([N], T.float32);
+    Eps: T.Tensor([1], T.float32);
+    Y = T.empty([M, S], T.bfloat16);
+    with T.Kernel(M, threads=128) as row: {
+      x_frag = T.alloc_fragment([N], T.float32);
+      cnt_f = T.alloc_fragment([1], T.float32);
+      mean_f = T.alloc_fragment([1], T.float32);
+      m2_f = T.alloc_fragment([1], T.float32);
+      T.copy(X[row, 0:N], x_frag);
+      T.clear(cnt_f);
+      T.clear(mean_f);
+      T.clear(m2_f);
+      for i in T.Serial(N): {
+        cnt_f[0] = cnt_f[0] + 1.0;
+        delta = x_frag[i] - mean_f[0];
+        mean_f[0] = mean_f[0] + delta / cnt_f[0];
+        delta2 = x_frag[i] - mean_f[0];
+        m2_f[0] = m2_f[0] + delta * delta2
+      };
+      mu = mean_f[0];
+      var = m2_f[0] / cnt_f[0];
+      rstd = T.rsqrt(var + Eps[0]);
+      for j in T.Parallel(N): {
+        Y[row, j] = (x_frag[j] - mu) * rstd * Gamma[j] + Beta[j]
+      }
+    };
+    return Y
+  }
+}
+
+def layerNormNoBetaRsqrtKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def layernorm_no_beta(X, Gamma, Beta, Eps, M, N, S): {
+    X: T.Tensor([M, S], T.float32);
+    Gamma: T.Tensor([N], T.float32);
+    Beta: T.Tensor([N], T.float32);
+    Eps: T.Tensor([1], T.float32);
+    Y = T.empty([M, S], T.bfloat16);
+    with T.Kernel(M, threads=128) as row: {
+      x_frag = T.alloc_fragment([N], T.float32);
+      sum_x = T.alloc_fragment([1], T.float32);
+      diff_sq = T.alloc_fragment([N], T.float32);
+      sum_sq = T.alloc_fragment([1], T.float32);
+      T.copy(X[row, 0:N], x_frag);
+      T.reduce_sum(x_frag, sum_x, dim=0, clear=True);
+      mu = sum_x[0] / N;
+      for j in T.Parallel(N): {
+        d = x_frag[j] - mu;
+        diff_sq[j] = d * d
+      };
+      T.reduce_sum(diff_sq, sum_sq, dim=0, clear=True);
+      var = sum_sq[0] / N;
+      rstd = T.rsqrt(var + Eps[0]);
+      for j in T.Parallel(N): {
+        Y[row, j] = (x_frag[j] - mu) * rstd * Gamma[j]
+      }
+    };
+    return Y
+  }
+}
+
+#guard twoPassLayerNormRsqrtKernel.accepted == true
+#guard fusedLayerNormRsqrtKernel.accepted == true
+#guard layerNormNoBetaRsqrtKernel.accepted == true
+#guard twoPassLayerNormRsqrtKernel.fastMath == some false
+#guard fusedLayerNormRsqrtKernel.fastMath == some false
+#guard layerNormNoBetaRsqrtKernel.fastMath == some false
+
+theorem twoPassLayerNormRsqrtKernel_accepted : twoPassLayerNormRsqrtKernel.accepted = true := by decide +kernel
+theorem fusedLayerNormRsqrtKernel_accepted : fusedLayerNormRsqrtKernel.accepted = true := by decide +kernel
+theorem layerNormNoBetaRsqrtKernel_accepted : layerNormNoBetaRsqrtKernel.accepted = true := by decide +kernel
+
+theorem twoPassLayerNormRsqrtKernel_fastMath : twoPassLayerNormRsqrtKernel.fastMath = some false := rfl
+theorem fusedLayerNormRsqrtKernel_fastMath : fusedLayerNormRsqrtKernel.fastMath = some false := rfl
+theorem layerNormNoBetaRsqrtKernel_fastMath : layerNormNoBetaRsqrtKernel.fastMath = some false := rfl
+
+def twoPassLayerNormRsqrtBody (N : Nat) : List Statement :=
+  [ .assign (.variable `x_frag) (.call `T.alloc_fragment [.pos (.list [.integer N]), .pos (.ident `T.float32)]),
+    .assign (.variable `sum_x) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .assign (.variable `diff_sq) (.call `T.alloc_fragment [.pos (.list [.integer N]), .pos (.ident `T.float32)]),
+    .assign (.variable `sum_sq) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .invoke `T.copy [.pos (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]),
+      .pos (.ident `x_frag)],
+    .invoke `T.reduce_sum [.pos (.ident `x_frag), .pos (.ident `sum_x),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+    .assign (.variable `mu) (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer N)),
+    .loop [`j] `T.Parallel [.pos (.integer N)] [
+      .assign (.variable `d) (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)),
+      .assign (.index `diff_sq [.atIndex (.ident `j)]) (.binary .mul (.ident `d) (.ident `d))
+    ],
+    .invoke `T.reduce_sum [.pos (.ident `diff_sq), .pos (.ident `sum_sq),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+    .assign (.variable `var) (.binary .div (.index `sum_sq [.atIndex (.integer 0)]) (.integer N)),
+    .assign (.variable `rstd)
+      (.call `T.rsqrt [.pos (.binary .add (.ident `var) (.index `Eps [.atIndex (.integer 0)]))]),
+    .loop [`j] `T.Parallel [.pos (.integer N)] [
+      .assign (.index `Y [.atIndex (.ident `row), .atIndex (.ident `j)])
+        (.binary .add
+          (.binary .mul
+            (.binary .mul (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)) (.ident `rstd))
+            (.index `Gamma [.atIndex (.ident `j)]))
+          (.index `Beta [.atIndex (.ident `j)]))
+    ] ]
+
+def fusedLayerNormRsqrtBody (N : Nat) : List Statement :=
+  [ .assign (.variable `x_frag) (.call `T.alloc_fragment [.pos (.list [.integer N]), .pos (.ident `T.float32)]),
+    .assign (.variable `cnt_f) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .assign (.variable `mean_f) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .assign (.variable `m2_f) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .invoke `T.copy [.pos (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]),
+      .pos (.ident `x_frag)],
+    .invoke `T.clear [.pos (.ident `cnt_f)],
+    .invoke `T.clear [.pos (.ident `mean_f)],
+    .invoke `T.clear [.pos (.ident `m2_f)],
+    .loop [`i] `T.Serial [.pos (.integer N)] [
+      .assign (.index `cnt_f [.atIndex (.integer 0)]) (.binary .add (.index `cnt_f [.atIndex (.integer 0)]) (.decimal "1.0")),
+      .assign (.variable `delta) (.binary .sub (.index `x_frag [.atIndex (.ident `i)]) (.index `mean_f [.atIndex (.integer 0)])),
+      .assign (.index `mean_f [.atIndex (.integer 0)])
+        (.binary .add (.index `mean_f [.atIndex (.integer 0)]) (.binary .div (.ident `delta) (.index `cnt_f [.atIndex (.integer 0)]))),
+      .assign (.variable `delta2) (.binary .sub (.index `x_frag [.atIndex (.ident `i)]) (.index `mean_f [.atIndex (.integer 0)])),
+      .assign (.index `m2_f [.atIndex (.integer 0)])
+        (.binary .add (.index `m2_f [.atIndex (.integer 0)]) (.binary .mul (.ident `delta) (.ident `delta2)))
+    ],
+    .assign (.variable `mu) (.index `mean_f [.atIndex (.integer 0)]),
+    .assign (.variable `var) (.binary .div (.index `m2_f [.atIndex (.integer 0)]) (.index `cnt_f [.atIndex (.integer 0)])),
+    .assign (.variable `rstd)
+      (.call `T.rsqrt [.pos (.binary .add (.ident `var) (.index `Eps [.atIndex (.integer 0)]))]),
+    .loop [`j] `T.Parallel [.pos (.integer N)] [
+      .assign (.index `Y [.atIndex (.ident `row), .atIndex (.ident `j)])
+        (.binary .add
+          (.binary .mul
+            (.binary .mul (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)) (.ident `rstd))
+            (.index `Gamma [.atIndex (.ident `j)]))
+          (.index `Beta [.atIndex (.ident `j)]))
+    ] ]
+
+def layerNormNoBetaRsqrtBody (N : Nat) : List Statement :=
+  [ .assign (.variable `x_frag) (.call `T.alloc_fragment [.pos (.list [.integer N]), .pos (.ident `T.float32)]),
+    .assign (.variable `sum_x) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .assign (.variable `diff_sq) (.call `T.alloc_fragment [.pos (.list [.integer N]), .pos (.ident `T.float32)]),
+    .assign (.variable `sum_sq) (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+    .invoke `T.copy [.pos (.index `X [.atIndex (.ident `row), .slice (some (.integer 0)) (some (.integer N))]),
+      .pos (.ident `x_frag)],
+    .invoke `T.reduce_sum [.pos (.ident `x_frag), .pos (.ident `sum_x),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+    .assign (.variable `mu) (.binary .div (.index `sum_x [.atIndex (.integer 0)]) (.integer N)),
+    .loop [`j] `T.Parallel [.pos (.integer N)] [
+      .assign (.variable `d) (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)),
+      .assign (.index `diff_sq [.atIndex (.ident `j)]) (.binary .mul (.ident `d) (.ident `d))
+    ],
+    .invoke `T.reduce_sum [.pos (.ident `diff_sq), .pos (.ident `sum_sq),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+    .assign (.variable `var) (.binary .div (.index `sum_sq [.atIndex (.integer 0)]) (.integer N)),
+    .assign (.variable `rstd)
+      (.call `T.rsqrt [.pos (.binary .add (.ident `var) (.index `Eps [.atIndex (.integer 0)]))]),
+    .loop [`j] `T.Parallel [.pos (.integer N)] [
+      .assign (.index `Y [.atIndex (.ident `row), .atIndex (.ident `j)])
+        (.binary .mul
+          (.binary .mul (.binary .sub (.index `x_frag [.atIndex (.ident `j)]) (.ident `mu)) (.ident `rstd))
+          (.index `Gamma [.atIndex (.ident `j)]))
+    ] ]
+
+def twoPassLayerNormRsqrtBound (M N S : Nat) : Program :=
+  mkLayerNormProgram `two_pass_layernorm M N S (twoPassLayerNormRsqrtBody N)
+
+def fusedLayerNormRsqrtBound (M N S : Nat) : Program :=
+  mkLayerNormProgram `fused_layernorm M N S (fusedLayerNormRsqrtBody N)
+
+def layerNormNoBetaRsqrtBound (M N S : Nat) : Program :=
+  mkLayerNormProgram `layernorm_no_beta M N S (layerNormNoBetaRsqrtBody N)
+
+theorem twoPassLayerNormRsqrtKernel_bind (M N S : Nat) :
+    twoPassLayerNormRsqrtKernel.bind [(`M, .integer M), (`N, .integer N), (`S, .integer S)] =
+      .ok (twoPassLayerNormRsqrtBound M N S) := rfl
+
+theorem fusedLayerNormRsqrtKernel_bind (M N S : Nat) :
+    fusedLayerNormRsqrtKernel.bind [(`M, .integer M), (`N, .integer N), (`S, .integer S)] =
+      .ok (fusedLayerNormRsqrtBound M N S) := rfl
+
+theorem layerNormNoBetaRsqrtKernel_bind (M N S : Nat) :
+    layerNormNoBetaRsqrtKernel.bind [(`M, .integer M), (`N, .integer N), (`S, .integer S)] =
+      .ok (layerNormNoBetaRsqrtBound M N S) := rfl
+
+section AcceptedProofsRsqrt
+open private Context Context.prelude Context.expression Context.statement Context.iterator
+    callAllowed fits directOK launchOK staticOK statementOK topAllocationOK placeOK valueOK
+    argOK indexOK stmtCallsEmpty callsEmpty argCallsEmpty indexCallsEmpty optionsOK parametersOK
+    from VeriTile.TileLang.DSL.Accepted
+open private checkProcedure hasCopy from VeriTile.TileLang.DSL.Transfer
+
+theorem twoPassLayerNormRsqrtBound_accepted (M N S : Nat) : (twoPassLayerNormRsqrtBound M N S).accepted = true := by
+  apply mkLayerNormProgram_accepted `two_pass_layernorm (by decide) M N S (twoPassLayerNormRsqrtBody N) false
+  · simp [twoPassLayerNormRsqrtBody, hasCopy]
+  · apply launchOK_of_body M _ (by simp [twoPassLayerNormRsqrtBody])
+    simp only [twoPassLayerNormRsqrtBody, statementOK, topAllocationOK, placeOK, valueOK, argOK, indexOK,
+      callAllowed_allocFrag_fp32, callAllowed_copy_slice, callAllowed_par, loopBinders_par,
+      List.length, List.all, List.attach, List.attachWith, List.pmap,
+      Bool.and_true, Bool.true_and, Bool.false_or]
+    with_unfolding_all rfl
+  · simp [twoPassLayerNormRsqrtBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  · simp [twoPassLayerNormRsqrtBody, assignedNames]
+
+theorem fusedLayerNormRsqrtBound_accepted (M N S : Nat) : (fusedLayerNormRsqrtBound M N S).accepted = true := by
+  apply mkLayerNormProgram_accepted `fused_layernorm (by decide) M N S (fusedLayerNormRsqrtBody N) false
+  · simp [fusedLayerNormRsqrtBody, hasCopy]
+  · apply launchOK_of_body M _ (by simp [fusedLayerNormRsqrtBody])
+    simp only [fusedLayerNormRsqrtBody, statementOK, topAllocationOK, placeOK, valueOK, argOK, indexOK,
+      callAllowed_allocFrag_fp32, callAllowed_copy_slice, callAllowed_par, loopBinders_par,
+      callAllowed_ser, loopBinders_ser,
+      List.length, List.all, List.attach, List.attachWith, List.pmap,
+      Bool.and_true, Bool.true_and, Bool.false_or]
+    with_unfolding_all rfl
+  · simp [fusedLayerNormRsqrtBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  · simp [fusedLayerNormRsqrtBody, assignedNames]
+
+theorem layerNormNoBetaRsqrtBound_accepted (M N S : Nat) : (layerNormNoBetaRsqrtBound M N S).accepted = true := by
+  apply mkLayerNormProgram_accepted `layernorm_no_beta (by decide) M N S (layerNormNoBetaRsqrtBody N) false
+  · simp [layerNormNoBetaRsqrtBody, hasCopy]
+  · apply launchOK_of_body M _ (by simp [layerNormNoBetaRsqrtBody])
+    simp only [layerNormNoBetaRsqrtBody, statementOK, topAllocationOK, placeOK, valueOK, argOK, indexOK,
+      callAllowed_allocFrag_fp32, callAllowed_copy_slice, callAllowed_par, loopBinders_par,
+      List.length, List.all, List.attach, List.attachWith, List.pmap,
+      Bool.and_true, Bool.true_and, Bool.false_or]
+    with_unfolding_all rfl
+  · simp [layerNormNoBetaRsqrtBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  · simp [layerNormNoBetaRsqrtBody, assignedNames]
+
+end AcceptedProofsRsqrt
+
+theorem twoPassLayerNormRsqrtBound_allocations (M N S : Nat) :
+    (twoPassLayerNormRsqrtBound M N S).allocations = .ok [
+      ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+      ⟨`sum_x, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+      ⟨`diff_sq, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+      ⟨`sum_sq, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+    ] := rfl
+
+theorem fusedLayerNormRsqrtBound_allocations (M N S : Nat) :
+    (fusedLayerNormRsqrtBound M N S).allocations = .ok [
+      ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+      ⟨`cnt_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+      ⟨`mean_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+      ⟨`m2_f, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+    ] := rfl
+
+theorem layerNormNoBetaRsqrtBound_allocations (M N S : Nat) :
+    (layerNormNoBetaRsqrtBound M N S).allocations = .ok [
+      ⟨`x_frag, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+      ⟨`sum_x, .fragment (.list [.integer 1]) (.ident `T.float32)⟩,
+      ⟨`diff_sq, .fragment (.list [.integer N]) (.ident `T.float32)⟩,
+      ⟨`sum_sq, .fragment (.list [.integer 1]) (.ident `T.float32)⟩
+    ] := rfl
+
+#axiomsClean twoPassLayerNormRsqrtKernel_accepted
+#axiomsClean fusedLayerNormRsqrtKernel_accepted
+#axiomsClean layerNormNoBetaRsqrtKernel_accepted
+#axiomsClean twoPassLayerNormRsqrtKernel_bind
+#axiomsClean fusedLayerNormRsqrtKernel_bind
+#axiomsClean layerNormNoBetaRsqrtKernel_bind
+#axiomsClean twoPassLayerNormRsqrtBound_accepted
+#axiomsClean fusedLayerNormRsqrtBound_accepted
+#axiomsClean layerNormNoBetaRsqrtBound_accepted
+
+/-! ### 5. The `**` refusal (#2782, DL-99)
+
+`Program.powRefusal?` refuses the `** 0.5` line of the four original kernels, as pinned TileLang
+does, and passes the `T.rsqrt` restatements. Admission is unchanged: the originals stay accepted
+and their theorems above stand. -/
+
+theorem twoPassLayerNormKernel_powRefused :
+    twoPassLayerNormKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem fusedLayerNormKernel_powRefused :
+    fusedLayerNormKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem layerNormNoBetaKernel_powRefused :
+    layerNormNoBetaKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem twoPassFastMathKernel_powRefused :
+    twoPassFastMathKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem twoPassLayerNormRsqrtKernel_powFree :
+    twoPassLayerNormRsqrtKernel.powRefusal? = none := by decide +kernel
+theorem fusedLayerNormRsqrtKernel_powFree :
+    fusedLayerNormRsqrtKernel.powRefusal? = none := by decide +kernel
+theorem layerNormNoBetaRsqrtKernel_powFree :
+    layerNormNoBetaRsqrtKernel.powRefusal? = none := by decide +kernel
+
+#guard fusedLayerNormKernel.accepted && fusedLayerNormKernel.powRefusal?.isSome
+#guard fusedLayerNormRsqrtKernel.accepted && fusedLayerNormRsqrtKernel.powRefusal?.isNone
+
 end VeriTile.Bench.TileLang.Examples.FusedLayerNorm

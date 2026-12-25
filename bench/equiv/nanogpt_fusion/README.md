@@ -87,13 +87,29 @@ axioms only) and `#guard_msgs in #print_trust_assumptions` (`none`).
 - **Dropout scope:** Pair 2 covers residual addition at `dropout = 0.0` (the
   `train.py` default in nanoGPT, where dropout is identity). Stochastic dropout
   with `p > 0` is out of scope.
-- **Proof-only scope:** Hardware GPU agreement execution (V3.12) is tracked
-  separately and is not part of this PR.
+- **Device comparison.** The [batch](../../../experiments/interp_gpu/batches/v3-nanogpt-fusion-001/kernels_triton.py)
+  passed its eight positive pairs and three controls in [#2518](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2518).
+  The [checker](../check_fusion_sources.py) compares the four JIT definitions
+  with seven specializations in [Kernels.lean](Kernels.lean). It reconstructs
+  the unbiased GELU aliases and hoists the independent residual read before
+  the bias branch, as in the batch. It does not check compiler scheduling.
+  Both sides are Triton.
+- **TileLang side (project-written, 项目自写).** TileLang `35850c06` has no fused
+  linear+GELU or linear+residual entry, so [tilelang/kernels.py](tilelang/kernels.py)
+  holds two kernels written for this project (#2673, owner list 78 item 5d (b)).
+  They are not upstream TileLang kernels. [tilelang/check_source.py](tilelang/check_source.py)
+  compares them with [tilelang/Kernels.lean](tilelang/Kernels.lean), and
+  [tilelang/Correct.lean](tilelang/Correct.lean) proves that each CTA writes the
+  rounded `linearGeluSpec` or `linearResidualSpec` cell on the shared executor and
+  states it next to the fused Triton launch at exact reals. The GPU batch
+  [tilelang-nanogpt-fusion-001](../../../experiments/interp_gpu/batches/tilelang-nanogpt-fusion-001/README.md)
+  has not run yet.
 
 ## Reproduction
 
 ```bash
 lake build EquivNanoGPTFusion
+python3 -B bench/equiv/check_fusion_sources.py
 python3 -B bench/equiv/nanogpt_fusion/test_agreement.py
 python3 -B scripts/check_test_sorry.py --compiled \
   bench.equiv.nanogpt_fusion.Kernels \

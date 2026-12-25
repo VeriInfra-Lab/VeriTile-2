@@ -10,6 +10,7 @@ This target contains no `sorry` and imports nothing from `VeriTile/Staging/`.
 
 import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.DSL.NoncoherentCheck
+import VeriTile.TileLang.DSL.PowRefusal
 import VeriTile.TileLang.DSL.Lower
 import VeriTile.TileLang.DSL.Params
 import VeriTile.TileLang.DSL.Alloc
@@ -31,6 +32,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.Ops.GemmSupportSm90
 import VeriTile.TileLang.Ops.Write
 import VeriTile.TileLang.Ops.Reduce
+import VeriTile.TileLang.Ops.FillPartition
 import VeriTile.TileLang.Ops.Atomic
 import VeriTile.TileLang.Ops.Reducer
 import VeriTile.TileLang.Parallel

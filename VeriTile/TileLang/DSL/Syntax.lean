@@ -96,6 +96,9 @@ syntax (name := namePlace) tlName : tlPlace
 syntax (name := indexedTarget) tlName noWs "[" tlIndex,+,? "]" : tlPlace
 syntax (name := placeTarget) tlPlace : tlTarget
 syntax (name := tupleTarget) tlName "," tlName,+ : tlTarget
+-- #2804 F9: the parenthesised spelling of the same unpacking target, as the quotation spells
+-- DD:57 (the pinned DD:57 has no parentheses).
+syntax (name := parenTupleTarget) "(" tlName "," tlName,+ ")" : tlTarget
 syntax (name := requiredParam) tlName : tlParam
 syntax (name := defaultParam) tlName "=" tlExpr : tlParam
 syntax (name := tensorAnnotation) tlName ":" &"T.Tensor" "(" tlExpr "," tlExpr ")" : tlTensor
@@ -195,6 +198,7 @@ private partial def readPlace (s : Syntax) : Read Place := do
   if s.isOfKind ``namePlace then return .variable s[0].getId
   if s.isOfKind ``indexedTarget then return .index s[0].getId (← s[2].getSepArgs.toList.mapM readIndex)
   if s.isOfKind ``tupleTarget then return .unpack (s[0].getId :: names s[2])
+  if s.isOfKind ``parenTupleTarget then return .unpack (s[1].getId :: names s[3])
   reject s
 
 private def readParam (s : Syntax) : Read Parameter := do

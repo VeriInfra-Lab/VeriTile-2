@@ -1,0 +1,287 @@
+import VeriTile.TileLang.Scale.Cursor
+
+/-! UNSIGNED (#2657). Lexically scoped scalar allocations for thread execution.
+The ordinary allocation pass remains the entry for programs without scalar cells. -/
+
+namespace VeriTile.TileLang
+open Lean VeriTile.Dist
+open private Alloc.isAllocation Alloc.mentionsAllocation from VeriTile.TileLang.DSL.Alloc
+
+namespace Scale
+
+structure ThreadBody where
+  allocs : List Allocation
+  code : List Statement
+  deriving Repr, BEq
+
+private def zero : List Index := [.atIndex (.integer 0)]
+
+/-- The same cell backs a read, assignment and augmented assignment. A bare
+scalar cannot also be a tensor, callee, binder or unpacking destination. -/
+private def rewriteLeaf (σ : Bindings) (s : Statement) : Except String Statement := do
+  let uses := match s with
+    | .assign (.variable _) v | .update (.variable _) _ v => Params.valueNames v
+    | _ => Params.statementNames s
+  if uses.any (fun n => (σ.lookup n).isSome) then throw "scalar used as a tensor or callee"
+  let s := match s with
+    | .assign (.variable n) v =>
+      if (σ.lookup n).isSome then .assign (.index n zero) v else s
+    | .update (.variable n) op v =>
+      if (σ.lookup n).isSome then .update (.index n zero) op v else s
+    | _ => s
+  if (Macro.rebinds s).any (fun n => (σ.lookup n).isSome) then throw "scalar used as a binder"
+  return Params.statement σ s
+
+private def isScalarVar : AllocForm → Bool
+  | .var (.string "int32") _ | .var (.ident `T.int32) _ => Bool.true
+  | _ => Bool.false
+
+/-- #2804 F14. A closed initializer, folded as CPython folds it before the pinned
+`alloc_var` sees it (`2 ** 25` at K27 DC:51), so `Expr.eval` never meets `**`.
+shortcut: non-negative int32 only; widen when a source needs a negative constant. -/
+def staticInit (i : Value) : Except String Value := do
+  let .int c ← Params.evalStatic i | throw "expected an integer scalar initializer"
+  unless 0 ≤ c && c < 2^31 do throw "scalar initializer outside non-negative int32"
+  return .integer c.toNat
+
+/-- #2804 F14. The folded initializer evaluates, in every frame, to the integer that CPython
+gives the source expression. -/
+theorem staticInit_eval {i v : Value} (h : staticInit i = .ok v) (f : Expr.Frame) :
+    ∃ c, Params.evalStatic i = .ok (.int c) ∧ Expr.eval f v = .ok (.integer c) := by
+  unfold staticInit at h
+  cases he : Params.evalStatic i with
+  | error e => simp [he] at h; cases h
+  | ok r =>
+    cases r with
+    | bool b => simp [he] at h; cases h
+    | int c =>
+      simp only [he, bind, Except.bind] at h
+      split at h
+      · rename_i hc
+        simp only [pure, Except.pure] at h
+        cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        refine ⟨c, rfl, ?_⟩
+        have hn : c < 2147483648 := by omega
+        simp [Expr.eval, Int.toNat_of_nonneg hc.1, if_pos hn, pure, Except.pure]
+        rfl
+      · cases h
+
+/-- The names an arm allocates at its top level. -/
+private def armDecls (arm : List Statement) : List Name := arm.filterMap fun
+  | .assign (.variable n) (.call c _) => if Alloc.isAllocation c then some n else none
+  | _ => none
+
+/-- #2804 F17. The name a statement declares as a `T.alloc_var` int32 scalar. -/
+private def scalarDecl (mode : Mode) : Statement → Option Name
+  | .assign (.variable n) (.call c args) =>
+    if Alloc.isAllocation c && (Alloc.form mode c args).toOption.any isScalarVar then some n else none
+  | _ => none
+
+mutual
+/-- #2804 F17 (K22 `expert_idx` DL:98/DL:132, `sum` DL:104/DL:148). The names a statement
+mentions, less a scalar's mentions in the arm or loop body that declares it, from its
+declaration on. The pin (TVM `23bce012`) parses each `if` arm, each `for` body and each
+`while` under its own variable frame and pops it on exit (`parser.py:215`, `:233`, `:521–531`),
+so such a name is unbound outside that body and a later declaration of it is a new binding. -/
+private def openRefs (mode : Mode) : Statement → List Name
+  | .branch c a b => Macro.stmtRefs (.branch c [] []) ++ openRefsList mode a ++ openRefsList mode b
+  | .loop bs it args body => Macro.stmtRefs (.loop bs it args []) ++ openRefsList mode body
+  | .whileLoop c body => Macro.stmtRefs (.whileLoop c []) ++ openRefsList mode body
+  | s => Macro.stmtRefs s
+private def openRefsList (mode : Mode) : List Statement → List Name
+  | [] => []
+  | s :: ss => match scalarDecl mode s with
+    | some n => (Macro.stmtRefs s ++ openRefsList mode ss).filter (· != n)
+    | none => openRefs mode s ++ openRefsList mode ss
+end
+
+/-- Re-entering the loop creates a new binding. The physical slot can be
+reused: admission requires a full store before any read of the new cell.
+The suffix of the enclosing scope is outside the lifetime of inner names.
+`base` holds the bindings at the entry of the current branch arm (`[]` at the launch body).
+Allocations in an arm live only in that arm (#2804 F14b); a name `base` binds belongs to an
+enclosing scope. -/
+private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bool) (base : Bindings) :
+    List Statement → Except String ThreadBody
+  | [] => .ok ⟨[], []⟩
+  | s :: ss => do
+    -- #2804 F17: a scalar scoped to an earlier arm or loop body is not a name of this scope.
+    let next := openRefs mode s ++ outer
+    match s with
+    | .assign (.variable n) (.call c args) =>
+      if Alloc.isAllocation c then
+        -- #2804 F14 (K23 patched lines 71/104, both in the `bx == 0` arm): a scalar declared
+        -- again in the scope of its first declaration is a new buffer under the same name. It
+        -- reuses the cell, which `firstStores` treats as unstored. The first declaration already
+        -- passed the escape check. Shadowing a name of an enclosing scope (`base`) stays refused.
+        let again := !nested && (σ.lookup n).isSome && (base.lookup n).isNone &&
+          (Alloc.form mode c args).toOption.any isScalarVar
+        if !again && (outer.contains n || (σ.lookup n).isSome) then
+          throw "allocation shadows or escapes its scope"
+        if Alloc.mentionsAllocation [.invoke `call args] then throw "allocation inside allocation operands"
+        let form ← Alloc.form mode c args
+        let σs := (n, Value.index n zero) :: σ
+        let (form, σ', code) ← match form with
+          -- #2804 F14: no immediate store is needed; `firstStores` refuses a read before the first.
+          | .var (.string "int32") none | .var (.ident `T.int32) none => pure (form, σs, [s])
+          | .var d@(.string "int32") (some i) | .var d@(.ident `T.int32) (some i) => do
+            -- #2804 F14 (K27 DC:51). The pin stores a constant at the lowered allocation and any
+            -- other initializer at the call. Outside a loop the name is fresh, so both are a store here.
+            unless mode == .tileScale do throw "expected an uninitialized int32 scalar declaration"
+            if nested then throw "scalar initializer inside a serial loop"
+            let i ← match Params.evalStatic i with
+              | .ok _ => staticInit i
+              | .error _ => pure i
+            let store ← rewriteLeaf σs (.assign (.variable n) i)
+            pure (.var d none, σs, [.assign (.variable n) (.call c [.pos d]), store])
+          | .var .. => throw "expected an uninitialized int32 scalar declaration"
+          | _ => do
+            -- #2804 F18 (K22 DL:128–129 in the DL:127 serial loop): a `T.alloc_local` that the next
+            -- statement clears. The pin's `for` body frame (`parser.py:215`) makes a new buffer
+            -- each iteration; the model reuses the cell by name, and the clear stores every
+            -- element before any read, so no value of an earlier iteration is read.
+            -- shortcut: `T.clear` only; widen to `T.fill` when a source needs it.
+            let cleared := form matches .local .. && ss.head? == some (.invoke `T.clear [.pos (.ident n)])
+            if nested && !cleared then throw "only scalar allocations inside serial loops"
+            if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
+            pure (form, σ, [s])
+        let tail ← lower mode next σ' nested base ss
+        let allocs := if again then tail.allocs else ⟨n, form⟩ :: tail.allocs
+        return ⟨allocs, code ++ tail.code⟩
+    | .loop bs `T.serial args body =>
+      let binders := bs ++ Params.argumentsNames args ++ Params.argumentsCoords args
+      if binders.any (fun n => (σ.lookup n).isSome) then throw "scalar used as a loop binder"
+      if Alloc.mentionsAllocation [.invoke `call args] then throw "allocation inside loop bounds"
+      let boundary := bs ++ Params.argumentsRefs args ++ outer ++ openRefsList mode ss
+      let inner ← lower mode boundary σ Bool.true base body
+      let tail ← lower mode next σ nested base ss
+      return ⟨inner.allocs ++ tail.allocs,
+        .loop bs `T.serial (Params.arguments σ args) inner.code :: tail.code⟩
+    -- #2804 F7d (K25 DD:332, K26 DD:601): a `while` body is a scope entered once per iteration,
+    -- as a serial loop body is. Its declarations are fresh in every iteration and may not occur
+    -- in the condition, the rest of the scope or after it. Termination is the executor's
+    -- counter rule (`Exec.counterShape`), not checked here.
+    | .whileLoop cond body =>
+      if !Alloc.mentionsAllocation [.branch cond [] []] then
+        let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
+        let boundary := Params.valueRefs cond ++ outer ++ openRefsList mode ss
+        let inner ← lower mode boundary σ Bool.true base body
+        let tail ← lower mode next σ nested base ss
+        return ⟨inner.allocs ++ tail.allocs, .whileLoop cond' inner.code :: tail.code⟩
+    -- #2804 F14 (K27 DC:55–58, DC:63–67): stores to a scalar inside branch arms.
+    -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
+    -- to that arm.
+    -- Its name may not occur in the condition, the other arm, the rest of the scope or after it,
+    -- except in the other arm's own declaration's scope (F14c), which gets its own record.
+    | .branch cond yes no =>
+      if !Alloc.mentionsAllocation [.branch cond [] []] then
+        let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
+        let around := Params.valueRefs cond ++ outer ++ openRefsList mode ss
+        -- #2804 F14c (K25/K26 `cached_channel_tail_idx` in both `bx % 2` arms): a name the other
+        -- arm declares at its top level is its own; that arm's lowering refuses a use before it.
+        -- shortcut: top-level declarations only; widen when a source declares one deeper.
+        let other (arm : List Statement) := (Macro.stmtsRefs arm).filter (!(armDecls arm).contains ·)
+        let yes' ← lower mode (around ++ other no) σ nested σ yes
+        let no' ← lower mode (around ++ other yes) σ nested σ no
+        let both := yes'.allocs.filter fun a => no'.allocs.any (·.name == a.name)
+        -- A block-scoped form has one cell per CTA in the model (`Space.shared c`), but the pin
+        -- (TVM `23bce012` `parser.py:521–531`) gives each arm its own buffer: admit only per-thread forms.
+        if both.any (fun a => !(a.form.lifetime matches .thread)) then
+          throw "block-scoped allocation declared in both arms"
+        -- Records are found by name, so the two arms' records of one name must be equal.
+        if both.any (fun a => no'.allocs.any (fun b => b.name == a.name && b != a)) then
+          throw "allocation declared in both arms with different forms"
+        let tail ← lower mode next σ nested base ss
+        return ⟨yes'.allocs ++ no'.allocs ++ tail.allocs, .branch cond' yes'.code no'.code :: tail.code⟩
+    | _ => pure ()
+    if Alloc.mentionsAllocation [s] then throw "allocation outside a serial or launch scope"
+    let head ← rewriteLeaf σ s
+    let tail ← lower mode next σ nested base ss
+    return ⟨tail.allocs, head :: tail.code⟩
+
+/-- #2804 F14. The refusal of a scalar read on a path with no store since its declaration. -/
+def scalarReadBeforeStore : String := "scalar read before its first store"
+
+/-- #2804 F14. The pinned CUDA codegen writes 0 into a `local.var` cell where the lowered
+`Allocate` sits, and the model starts the cell with whatever memory holds. Neither value is
+used: on the lowered code, a read of a scalar is refused unless every path from its
+declaration stores it first. `unstored` holds the scalars not yet stored on every path.
+A loop body may run zero times, so its stores do not count after the loop; its first
+iteration starts with the most unstored names, so checking it covers every iteration.
+A `T.ld` result operand (`T.ld(src, x)`, F1) is a store. -/
+private def firstStores (scalars : List Name) (unstored : List Name) :
+    List Statement → Except String (List Name)
+  | [] => .ok unstored
+  | s :: ss => do
+    let check (refs : List Name) : Except String Unit :=
+      match refs.find? unstored.contains with
+      | some x => .error s!"{scalarReadBeforeStore}: {x}"
+      | none => .ok ()
+    let after ← match s with
+      | .assign (.variable n) (.call c _) =>
+        if Alloc.isAllocation c && scalars.contains n then pure (n :: unstored)
+        else do check (Macro.stmtRefs s); pure unstored
+      | .assign (.index n [.atIndex (.integer 0)]) v => do
+        check (Params.valueRefs v)
+        pure (if scalars.contains n then unstored.filter (· != n) else unstored)
+      | .invoke `T.ld (.pos src :: .pos (.index n [.atIndex (.integer 0)]) :: rest) => do
+        check (Params.argumentsRefs (.pos src :: rest))
+        pure (if scalars.contains n then unstored.filter (· != n) else unstored)
+      | .branch cond yes no => do
+        check (Params.valueRefs cond)
+        let a ← firstStores scalars unstored yes
+        let b ← firstStores scalars unstored no
+        pure (a ++ b.filter (!a.contains ·))
+      | .loop _ _ args body => do
+        check (Params.argumentsRefs args)
+        let _ ← firstStores scalars unstored body
+        pure unstored
+      -- #2804 F7d: a `while` body is checked like a loop body; it may run zero times.
+      | .whileLoop cond body => do
+        check (Params.valueRefs cond)
+        let _ ← firstStores scalars unstored body
+        pure unstored
+      | s => do check (Macro.stmtRefs s); pure unstored
+    firstStores scalars after ss
+
+/-- Scalar lowering of a launch body, then the F14 store-before-read check. -/
+def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
+    Except String ThreadBody := do
+  let b ← lower mode outer [] Bool.false [] body
+  -- #2804 F17: sibling scopes give one name several records; the executor finds one by name.
+  if b.allocs.any fun a => b.allocs.any fun c => c.name == a.name && c != a then
+    throw "allocation declared twice with different forms"
+  let scalars := b.allocs.filterMap fun a => if isScalarVar a.form then some a.name else none
+  let _ ← firstStores scalars [] b.code
+  return b
+
+end Scale
+
+/-- Thread-specific allocation admission returns the rewritten code together
+with its bindings. Do not run the original scalar syntax with the new bindings. -/
+def Program.threadBody (p : Program) : Except String Scale.ThreadBody := do
+  let parts ← Alloc.parts p
+  if !(Params.statementsNames parts.body).contains `T.alloc_var then
+    return ⟨← p.allocations, parts.body⟩
+  if Alloc.mentionsAllocation parts.outside then throw "an allocation outside the launch body"
+  Scale.scopedBody p.mode (parts.host ++ parts.binders ++ Macro.stmtsRefs parts.outside) parts.body
+
+namespace Scale.ThreadBody
+open Exec
+
+def worker (b : ThreadBody) (ctx : Context) (g t : Nat) : Worker :=
+  ⟨{ctx with allocs := b.allocs}, some (g, t)⟩
+
+theorem footprint (b : ThreadBody) (ctx : Context) (g t : Nat) (f : Expr.Frame)
+    (hs : Expr.Scoped (.thread ctx.cta g t) f.names) :
+    (Segment.ofTileStmts (b.worker ctx g t) f b.code).FootprintSound :=
+  thread_footprintSound _ _ _ _ _ hs
+
+theorem cursor (b : ThreadBody) (ctx : Context) (g t : Nat) (f : Expr.Frame) (signals : List Name)
+    (hs : Expr.Scoped (.thread ctx.cta g t) f.names) :
+    ((Cursor.start f b.code signals).segment (b.worker ctx g t)).FootprintSound :=
+  Cursor.segment_sound (thread_allocsScoped _ _ _) hs
+
+end Scale.ThreadBody
+end VeriTile.TileLang

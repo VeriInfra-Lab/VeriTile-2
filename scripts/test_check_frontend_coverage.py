@@ -9,14 +9,61 @@ import check_frontend_coverage as coverage
 
 class CoverageTests(unittest.TestCase):
     def test_repository(self):
-        counts = coverage.check(coverage.ROOT, (coverage.ROOT / coverage.TABLE).read_text())
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        counts = coverage.check(coverage.ROOT, document)
         size = len(coverage.roster(coverage.ROOT))
         self.assertEqual(size, 67)
+        # Owner list 79 item 3c: project-written cells turn the 7 + 7 no-counterpart exclusions into gaps.
         self.assertEqual([size - c['out'] for c in counts], [30, 33, 37, 34])
+        projects = [sum(coverage.PROJECT_WRITTEN in line.split('|')[col] for line in document.splitlines()
+                        if line.startswith('| K')) for col in (4, 5)]
+        self.assertEqual([30 + projects[0], 27 + projects[1]], [37, 34])  # cross-check against the cells
         for col in counts:
             self.assertEqual(col['complete'] + col['gap'] + col['out'], size)
             self.assertLessEqual(col['complete'], col['files'])
             self.assertLessEqual(col['signed'], size - col['out'])
+
+    def test_deepep_exclusions_and_k20_suffix(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        rows = {line.split('|')[1].strip(): line for line in document.splitlines()
+                if line.startswith('| K')}
+        marker = 'out — no counterpart at 7908e4e'
+        project = {n for n, row in rows.items() if coverage.PROJECT_WRITTEN in row.split('|')[4]}
+        self.assertEqual({n for n, row in rows.items() if marker in row}, set())
+        self.assertEqual(project, {f'K{i}' for i in range(22, 29)})
+        k22 = rows['K22'].split('|')[4]
+        # A project-written cell needs the project label and the phrase; otherwise the row expects the marker.
+        for old, new in [(k22, k22.replace('[project](', '[third-party](')),
+                         (k22, k22.replace(coverage.PROJECT_WRITTEN, 'project-written'))]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
+        k20 = rows['K20'].split('|')[4]
+        for field in ('T08/K20.lean', 'Proofs/K20Suffix.lean', 'partial #1894', 'unsigned'):
+            self.assertIn(field, k20)
+        # Without a project-written source, K22 falls back to the exact exclusion marker.
+        for old, new in [(k22, ' out '), (k22, ' ' + marker.replace('7908e4e', 'other') + ' '),
+                         (k20, f' {marker} ')]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
+
+    def test_tilescale_no_counterpart_exclusions(self):
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        rows = {line.split('|')[1].strip(): line for line in document.splitlines()
+                if line.startswith('| K')}
+        marker = 'out — no counterpart at 71e71457 / 9ba8a605'
+        # Owner list 79 item 3c: all seven #2683 exclusions now hold project-written sources.
+        self.assertEqual(coverage.TILESCALE_NO_COUNTERPART, set())
+        self.assertEqual({n for n, row in rows.items() if marker in row}, set())
+        for name in ('K12', 'K14', 'K15', 'K16', 'K18', 'K20', 'K21'):
+            cell = rows[name].split('|')[5]
+            self.assertTrue(cell.strip().startswith('[project]('), name)
+            self.assertIn('project-written (项目自写)', cell)
+        k12_tilescale = rows['K12'].split('|')[5]
+        k13_tilescale = rows['K13'].split('|')[5]
+        for old, new in [(k12_tilescale, f' {marker} '), (k12_tilescale, ' out '),
+                         (k13_tilescale, f' {marker} ')]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                coverage.check(coverage.ROOT, document.replace(old, new, 1))
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -42,7 +89,14 @@ class CoverageTests(unittest.TestCase):
     def test_pinned_tilelang_absence(self):
         doc = (coverage.ROOT / coverage.TABLE).read_text()
         for name, replacement in [('adam_update_triton', 'out'),
-                                  ('add_example', 'out — missing')]:
+                                  ('add_example', 'out — missing'),
+                                  ('fp4_to_bf16', 'out — missing'),
+                                  ('decay_cumsum', 'out — missing'),
+                                  ('relu_triton_kernel', 'out — missing'),
+                                  ('relu_strided_buffer', 'out — missing'),
+                                  ('triton_mul2', 'out — missing'),
+                                  ('add_value', 'out — missing'),
+                                  ('logsumexp_fwd', 'out — missing')]:
             with self.subTest(name=name):
                 row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
                 cells = row.split('|')
