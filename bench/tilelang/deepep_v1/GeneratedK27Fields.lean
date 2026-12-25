@@ -1,0 +1,116 @@
+import bench.tilelang.deepep_v1.GeneratedK27Wrap
+import bench.tilelang.deepep_v1.NestedScopedReach
+
+/-! # #2597 K27: the `SoundLaunch` fields of the generated launch at reachable states
+
+UNSIGNED, CANDIDATE, NO CLAIM. No ledger row, signed statement or frozen definition changes.
+
+`NestedScopedReach` proves, for every launch whose started agents run the nested-site program of
+a worker acting as themselves, that every reachable program state has scoped names and that every
+group it issues is a singleton of its own agent. This module applies it to `genK27Launch`. It
+covers every started thread: the clear arm of CTA `0` and the scan arm of CTAs `1..C`.
+
+- `scoped_frame0`, `genK27_nestedStarts`: every thread of every CTA starts on scoped names.
+- `genK27_footprints_reach`, `genK27_groups_reach`: the `footprints` and `groups` fields at
+  every reachable program state.
+- `genK27_nestedPath`, `genK27_uniqueThreadPath`: the two run fields.
+- `k27Wrap_soundLaunch_of_rosters`: `SoundLaunch` of the wrapper under `K27GridRank` and the
+  `rosters` field, the one obligation left.
+
+Not proved here: `rosters` (it needs the roster of every counter and phase object the threads
+use, as `K24Roster` does for K24), any event of the scan arm past the `DC:52` refusal, and any
+simulation onto a hand model. -/
+
+namespace VeriTile.Bench.DeepEP.GeneratedK27Fields
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+open VeriTile.Bench.DeepEP.GeneratedK27 VeriTile.Bench.DeepEP.GeneratedK27Wrap
+open VeriTile.Bench.DeepEP.ReachWrap VeriTile.Bench.DeepEP.NestedScopedReach
+
+/-- UNSIGNED. The launch frame of a CTA binds only global tensors and the CTA index. -/
+theorem scoped_frame0 (N C M r b tx : Nat) (σ : DistState) :
+    Expr.Scoped (genAgent r b tx) (frame0 N C M r b σ).names := by
+  intro n reg h
+  simp only [frame0, tensors, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
+    or_false, Prod.mk.injEq, reduceCtorEq, and_false, false_or, Expr.Scalar.region.injEq] at h
+  rcases h with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;>
+    exact ViewName.visible_global _ _ _ _
+
+/-- UNSIGNED. Every started thread of `genK27Launch` runs its nested-site program from scoped
+names. -/
+theorem genK27_nestedStarts (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) :
+    NestedStarts (genK27Launch plan env σ₀ N C M) := by
+  intro a pc hs
+  obtain ⟨r, b, tx, hr, hb, htx, rfl⟩ := genK27_start_some hs
+  rw [genK27_start plan env hr hN hC hb htx hσ] at hs
+  cases hs
+  refine ⟨fun p hp => ?_, _, _, _, genK27_program plan env σ₀ hr hb htx,
+    by rw [ScaleArgs.worker_agent, genArgs_agent], ?_, thread_allocsScoped _ _ _⟩
+  · cases hp
+    exact scoped_frame0 N C M r b tx σ₀
+  · unfold genLib
+    exact contractsSoundAt_threadLibraryAt _ plan
+
+/-- UNSIGNED, CANDIDATE. **`footprints` at every reachable program state** of `genK27Launch`. -/
+theorem genK27_footprints_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) :
+    ∀ a pc, PCReach (genK27Launch plan env σ₀ N C M) a (.ready pc) →
+      (((genK27Launch plan env σ₀ N C M).program a).segment pc).FootprintSound :=
+  nested_footprints (genK27_nestedStarts plan env hN hC hσ)
+
+/-- UNSIGNED, CANDIDATE. **`groups` at every reachable program state** of `genK27Launch`: every
+group is a singleton of the waiting thread. -/
+theorem genK27_groups_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) :
+    ∀ a h t k, PCReach (genK27Launch plan env σ₀ N C M) a (.waiting h t k) →
+      CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a :=
+  nested_groups (genK27_nestedStarts plan env hN hC hσ)
+
+/-- UNSIGNED, CANDIDATE. **`nestedPath`** for `genK27Launch`. -/
+theorem genK27_nestedPath (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) :
+    ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner :=
+  nested_nestedPath (genK27_nestedStarts plan env hN hC hσ)
+
+/-- UNSIGNED, CANDIDATE. **`uniqueThreadPath`** for `genK27Launch`. -/
+theorem genK27_uniqueThreadPath (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) :
+    ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b :=
+  nested_uniqueThreadPath (genK27_nestedStarts plan env hN hC hσ)
+
+/-- UNSIGNED, CANDIDATE, PENDING THE OWNER'S CHOICE (option (d), no claim). **`SoundLaunch` of
+the K27 wrapper** under `K27GridRank`, the launch shape, and the `rosters` field of the
+generated launch, the one obligation left. -/
+theorem k27Wrap_soundLaunch_of_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {σ₀ : DistState} {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hσ : σ₀.numRanks = N) (hg : K27GridRank env N)
+    (hr : ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      RosterDiscipline (genK27Launch plan env σ₀ N C M) f.trace) :
+    SoundLaunch (k27WrapLaunch plan env σ₀ N C M) :=
+  k27Wrap_soundLaunch_of plan env σ₀ hg (genK27_footprints_reach plan env hN hC hσ)
+    (genK27_groups_reach plan env hN hC hσ) (genK27_nestedPath plan env hN hC hσ)
+    (genK27_uniqueThreadPath plan env hN hC hσ) hr
+
+#axiomsClean scoped_frame0
+#axiomsClean genK27_nestedStarts
+#axiomsClean genK27_footprints_reach
+#axiomsClean genK27_groups_reach
+#axiomsClean genK27_nestedPath
+#axiomsClean genK27_uniqueThreadPath
+#axiomsClean k27Wrap_soundLaunch_of_rosters
+
+#print axioms genK27_nestedStarts
+#print axioms genK27_footprints_reach
+#print axioms genK27_groups_reach
+#print axioms genK27_nestedPath
+#print axioms genK27_uniqueThreadPath
+#print axioms k27Wrap_soundLaunch_of_rosters
+
+end VeriTile.Bench.DeepEP.GeneratedK27Fields
