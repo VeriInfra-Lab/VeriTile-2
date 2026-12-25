@@ -51,13 +51,24 @@ token loop in agreement stay in agreement (`k26_uniform_rounds`). `k26_recv_prog
 the memory lemma (`hkeep`, `hread_only`) and the loop-entry agreement `hentry` in place of
 `huniform`; the earlier statement is kept as `k26_recv_progress_of_uniform`.
 
+**Round 5 (section 25).** Both premises are proved for the executor reading:
+`k26_read_only_read` (no constructor premise is needed) and `k26_sender_keep`, on the leaves of the
+sender round, under the input requirement `K26DistinctViews` (the storage map gives `send_head`
+and `is_token_in_rank` different labels). The calls of the sender round
+have no local contract, so the executor refuses them (`exec_invoke_refused`). The same section
+shows that the executor reading has no run of the sender round (`exec_k26_no_sender_round`:
+no test of `T.shuffle_elect(32)` holds), so on it `hsend` forces `Rounds = 0`
+(`exec_k26_rounds_zero`) and `exec_k26_uniform_rounds_proved` says something only at round 0.
+
 **Not proved.**
-- The memory lemma for the executor reading: `K26ReadOnlyKeep` is not given by the model
-  (no-alias of the launch views, contract write sets inside their buffer arguments), and
-  `K26ReadOnlyRead` needs a names congruence for `Expr.eval` that is not written (section 24).
+- `K26ReadOnlyKeep` as stated in section 24 (every statement that does not name
+  `is_token_in_rank`) is not proved and is false in general: a frame may bind another name to the
+  region of `V`. Section 25 proves the restricted form `k26_sender_keep` instead.
+- A reading on which the sender round runs: on `execReading` it has no run (section 25), so the
+  executor-reading theorems for the sender round hold only at round 0.
 - `hentry`: the sender threads of one channel enter the token loop with the same token range,
   `num_max_send_tokens`, `cached_channel_tail_idx` and `responsible_rank`; the prefix before the
-  loop is not run here.
+  loop is not run here (and has no run on `execReading` either, section 25).
 - `hread`, `hcoh`, `hL0`, `horder` are the per-location memory model of one word; they are not
   discharged from a signed model here.
 - `LawStep` is checked per step, not proved for the executor's `=`, `+=` and `-=` steps.
@@ -863,11 +874,12 @@ theorem rleaves_cons_plain {st : Statement} {ss : List Statement} (hp : plain st
     rleavesL (st :: ss) = st :: rleavesL ss := by
   cases st <;> simp_all [plain, rleavesL, rleavesS]
 
-/-- A run keeps `Inv` when every leaf it can step keeps it. -/
-theorem run_keeps {R : Reading σ} {Inv : σ → Prop} {n : Name}
-    (hkeep : ∀ s st s', noWriteTo n st = Bool.true → R.leaf s st s' → Inv s → Inv s')
+/-- A run keeps `Inv` when every leaf it can step keeps it (round 5: any leaf predicate `ok`;
+round 4 used `noWriteTo n`). -/
+theorem run_keeps {R : Reading σ} {Inv : σ → Prop} {ok : Statement → Bool}
+    (hkeep : ∀ s st s', ok st = Bool.true → R.leaf s st s' → Inv s → Inv s')
     {s s' : σ} {l : List Statement} {e : Exit} (h : Run R s l s' e)
-    (hl : (rleavesL l).all (noWriteTo n) = Bool.true) (hs : Inv s) : Inv s' := by
+    (hl : (rleavesL l).all ok = Bool.true) (hs : Inv s) : Inv s' := by
   induction h with
   | nil => exact hs
   | leaf hp hl' _ ih =>
@@ -998,10 +1010,10 @@ theorem leaf_agree {R : Reading σ} {U : List Name} {st : Statement} {s t s₁ t
         rw [R.frame _ _ _ _ h₁ hxw, R.frame _ _ _ _ h₂ hxw]
         exact ha x hx
 
-theorem arm_all {n : Name} {yes no : List Statement}
-    (hy : (rleavesL yes).all (noWriteTo n) = Bool.true)
-    (hn : (rleavesL no).all (noWriteTo n) = Bool.true) (b : Bool) :
-    (rleavesL (if b then yes else no)).all (noWriteTo n) = Bool.true := by
+theorem arm_all {ok : Statement → Bool} {yes no : List Statement}
+    (hy : (rleavesL yes).all ok = Bool.true)
+    (hn : (rleavesL no).all ok = Bool.true) (b : Bool) :
+    (rleavesL (if b then yes else no)).all ok = Bool.true := by
   cases b <;> first | exact hn | exact hy
 
 theorem arm_uni {U : List Name} {pm : Value → Bool} {yes no : List Statement}
@@ -1031,13 +1043,13 @@ theorem arm_normal {R : Reading σ} {yes no : List Statement} {s s₁ : σ} {e :
 `uniL` accepts the list, every leaf keeps `Inv`, and the conditions `pm` selects are read alike
 under `Inv` (`hmem`). -/
 theorem run_uniform {R : Reading σ} {U : List Name} {pm : Value → Bool} {Inv : σ → Prop}
-    {nb : Name}
+    {ok : Statement → Bool}
     (hmem : ∀ c s t b b', pm c = Bool.true → Inv s → Inv t → Agree R U s t → R.test s c b →
       R.test t c b' → b = b')
-    (hkeep : ∀ s st s', noWriteTo nb st = Bool.true → R.leaf s st s' → Inv s → Inv s')
+    (hkeep : ∀ s st s', ok st = Bool.true → R.leaf s st s' → Inv s → Inv s')
     {s s' : σ} {l : List Statement} {e : Exit} (h : Run R s l s' e) :
     ∀ {t t' : σ} {e' : Exit}, Run R t l t' e' → uniL U pm l = Bool.true →
-      (rleavesL l).all (noWriteTo nb) = Bool.true → Inv s → Inv t → Agree R U s t →
+      (rleavesL l).all ok = Bool.true → Inv s → Inv t → Agree R U s t →
       Agree R U s' t' ∧ e = e' := by
   induction h with
   | nil =>
@@ -1189,6 +1201,29 @@ theorem k26_uniform_checks :
     (rleavesL (.whileLoop innerC k26Inner :: k26Outer.drop 5)).all
       (noWriteTo `is_token_in_rank) = Bool.true := by decide +kernel
 
+theorem rleavesL_append (a b : List Statement) : rleavesL (a ++ b) = rleavesL a ++ rleavesL b := by
+  induction a with
+  | nil => rfl
+  | cons s a ih => simp [rleavesL, ih]
+
+/-- A predicate on the leaves of the sender round holds on each of its three parts. -/
+theorem k26_ok_split {ok : Statement → Bool} (hok : (rleavesL k26Outer).all ok = Bool.true) :
+    (rleavesL (k26Outer.take 3)).all ok = Bool.true ∧
+    ok (.assign (.variable `chunk_token_idx) (.integer 0)) = Bool.true ∧
+    (rleavesL (.whileLoop innerC k26Inner :: k26Outer.drop 5)).all ok = Bool.true := by
+  have h := hok
+  rw [k26Outer_split, rleavesL_append] at h
+  simp only [List.all_append, Bool.and_eq_true] at h
+  refine ⟨h.1, ?_, ?_⟩
+  · have h2 := h.2
+    simp only [rleavesL, rleavesS, List.all_append, List.all_cons, List.all_nil, Bool.and_true,
+      Bool.and_eq_true] at h2
+    exact h2.1
+  · have h2 := h.2
+    simp only [rleavesL, rleavesS, List.all_append, List.all_cons, List.all_nil, Bool.and_true,
+      Bool.and_eq_true] at h2 ⊢
+    exact h2.2
+
 theorem k26U_of {x : Name} (hx : x ∈ k26U) (hc : x ≠ `chunk_token_idx) : x ∈ k26U' := by
   simp only [k26U, k26U', List.mem_cons, List.not_mem_nil, or_false] at hx ⊢
   rcases hx with h | h | h | h | h | h <;> simp_all
@@ -1198,17 +1233,19 @@ theorem k26U'_sub {x : Name} (hx : x ∈ k26U') : x ∈ k26U := by
   rcases hx with h | h | h | h | h <;> simp [h]
 
 /-- **One K26 sender round from two `k26U'`-agreeing states ends `k26U'`-agreeing**, given the
-memory lemma (`hkeep`, `hread_only`). -/
-theorem k26_round_uniform {R : Reading σ} {Inv : σ → Prop}
+memory lemma (`hkeep`, `hread_only`) for the leaves `ok` accepts (round 5: any predicate that
+accepts every leaf of the round, `hok`). -/
+theorem k26_round_uniform {R : Reading σ} {Inv : σ → Prop} {ok : Statement → Bool}
+    (hok : (rleavesL k26Outer).all ok = Bool.true)
     (hread_only : ∀ s t b b', Inv s → Inv t → Agree R k26U s t → R.test s memC b →
       R.test t memC b' → b = b')
-    (hkeep : ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → R.leaf s st s' →
-      Inv s → Inv s')
+    (hkeep : ∀ s st s', ok st = Bool.true → R.leaf s st s' → Inv s → Inv s')
     {s t s' t' : σ} {e e' : Exit} (hs : Run R s k26Outer s' e) (ht : Run R t k26Outer t' e')
     (i₁ : Inv s) (i₂ : Inv t) (ha : Agree R k26U' s t) :
     Agree R k26U' s' t' ∧ Inv s' ∧ Inv t' := by
-  obtain ⟨c₁, c₂, c₃, c₄, c₅, c₆, c₇⟩ := k26_uniform_checks
-  obtain ⟨_, c₈⟩ := k26_is_token_in_rank_read_only
+  obtain ⟨c₁, c₂, c₃, c₄, -, -, -⟩ := k26_uniform_checks
+  obtain ⟨c₆, c₅, c₇⟩ := k26_ok_split hok
+  have c₈ := hok
   refine ⟨?_, run_keeps hkeep hs c₈ i₁, run_keeps hkeep ht c₈ i₂⟩
   have hm : ∀ c s t b b', isMemC c = Bool.true → Inv s → Inv t → Agree R k26U s t →
       R.test s c b → R.test t c b' → b = b' := fun c s t b b' hc => by
@@ -1246,11 +1283,11 @@ theorem k26_round_uniform {R : Reading σ} {Inv : σ → Prop}
 /-- **`huniform` from the read-only input.** Sender threads `w a` that start the token loop
 agreeing on `k26U'` agree on it at every round end, so the writers of one tail word store the same
 values. -/
-theorem k26_uniform_rounds {R : Reading σ} {Inv : σ → Prop}
+theorem k26_uniform_rounds {R : Reading σ} {Inv : σ → Prop} {ok : Statement → Bool}
+    (hok : (rleavesL k26Outer).all ok = Bool.true)
     (hread_only : ∀ s t b b', Inv s → Inv t → Agree R k26U s t → R.test s memC b →
       R.test t memC b' → b = b')
-    (hkeep : ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → R.leaf s st s' →
-      Inv s → Inv s')
+    (hkeep : ∀ s st s', ok st = Bool.true → R.leaf s st s' → Inv s → Inv s')
     (Rounds : Nat) (w : Nat → Nat → σ)
     (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run R (w a k) k26Outer (w a (k + 1)) e)
     (hInv0 : ∀ a, Inv (w a 0)) (hentry : ∀ a b, Agree R k26U' (w a 0) (w b 0)) :
@@ -1264,7 +1301,7 @@ theorem k26_uniform_rounds {R : Reading σ} {Inv : σ → Prop}
       obtain ⟨ha, i₁, i₂⟩ := ih (by omega)
       obtain ⟨e₁, h₁⟩ := hsend a k (by omega)
       obtain ⟨e₂, h₂⟩ := hsend b k (by omega)
-      exact k26_round_uniform hread_only hkeep h₁ h₂ i₁ i₂ ha
+      exact k26_round_uniform hok hread_only hkeep h₁ h₂ i₁ i₂ ha
   intro a b k hk
   exact (key a b k hk).1 _ (by simp [k26U'])
 
@@ -1299,7 +1336,8 @@ theorem k26_recv_progress (R : RecvReading σ) {σ' : Type} (R' : Reading σ')
     ∀ r < N, R.val (u (r + 1)) numN ≤ R.val (u r) numN - 1 :=
   k26_recv_progress_of_uniform R R' N M u0 p0 u h0 hj hrid0 hhead0 hheadj Rounds w hsend hw0
     writer rnd hrnd L hL0 hstore hround_1557_row1
-    (k26_uniform_rounds hread_only hkeep Rounds w hsend hInv0 hentry)
+    (k26_uniform_rounds k26_is_token_in_rank_read_only.2 hread_only hkeep Rounds w hsend hInv0
+      hentry)
     pos hcoh hposM hread hpub_1557_row12
 
 
@@ -1318,6 +1356,9 @@ is bound to the view `V` and every cell of `V`'s region holds its launch value i
   `memC` alike. It needs a names congruence for `Expr.eval` (the existing `eval_congr` covers
   memory only), and `k26U` agreement on `ival` is on `Int`, so it also needs the two threads to
   bind `token_idx` and `responsible_rank` with the same `Scalar` constructor.
+
+Round 5 (section 25) proves (b) without the constructor premise and replaces (a) by
+`k26_sender_keep`.
 -/
 
 def K26TokenInv (V : Expr.Region) (σ₀ : VeriTile.Dist.DistState)
@@ -1326,13 +1367,15 @@ def K26TokenInv (V : Expr.Region) (σ₀ : VeriTile.Dist.DistState)
     ∀ p : VeriTile.Dist.Addr, p.space = V.base.space → p.region = V.base.region →
       s.1.memory.cell p = σ₀.cell p
 
-/-- **Open premise (a), not in the model.** -/
+/-- **Premise (a) as stated in round 4.** Round 5: false in general (a frame may bind another
+name to the region of `V`, and an index store through it changes `V`'s cells); section 25 proves
+the form the sender round needs, `k26_sender_keep`. -/
 def K26ReadOnlyKeep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
     (σ₀ : VeriTile.Dist.DistState) : Prop :=
   ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → (execReading ctx K).leaf s st s' →
     K26TokenInv V σ₀ s → K26TokenInv V σ₀ s'
 
-/-- **Open premise (b), in the model but not proved here.** -/
+/-- **Premise (b).** Proved in round 5 (`k26_read_only_read`, section 25). -/
 def K26ReadOnlyRead (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
     (σ₀ : VeriTile.Dist.DistState) : Prop :=
   ∀ s t b b', K26TokenInv V σ₀ s → K26TokenInv V σ₀ t →
@@ -1349,6 +1392,412 @@ theorem exec_k26_uniform_rounds (ctx : Exec.Context) (K : List Name) (V : Expr.R
     (hentry : ∀ a b, Agree (execReading ctx K).toReading k26U' (w a 0) (w b 0)) :
     ∀ a b, ∀ k ≤ Rounds, (execReading ctx K).val (w a k) `cached_channel_tail_idx =
       (execReading ctx K).val (w b k) `cached_channel_tail_idx :=
-  k26_uniform_rounds hread_only hkeep Rounds w hsend hInv0 hentry
+  k26_uniform_rounds k26_is_token_in_rank_read_only.2 hread_only hkeep Rounds w hsend hInv0 hentry
+
+/-! ## 25. The memory lemma in the executor reading (round 5)
+
+Round 5 proves the two premises that round 4 left open, and finds that the executor reading has
+no run of the K26 sender round.
+
+- **`K26ReadOnlyRead` is proved** (`k26_read_only_read`) for every fresh-name list that leaves out
+  `token_idx` and `responsible_rank` (`k26Fresh` does, `k26Fresh_off`). No constructor premise is
+  needed: `memC` reads only when both indices evaluate to `.integer` or `.int64`, and then the
+  index is the integer view `ival` (`memC_ok`). The cell it reads lies in the space and region of
+  `V` (`k26_select_base`), where the invariant fixes it to its launch value.
+- **The memory side, restricted to the leaves of the sender round** (`k26_sender_keep`). Every
+  leaf of `k26Outer` is a call with no local contract, a scalar write to a name other than
+  `is_token_in_rank` and `send_head`, or the store `send_head[...] = ...` (`k26_leaves_ok`).
+  - (ii) A call: the local library (`Ops.libraryAt`: copy, gemm, reductions, cumsum, fill, clear)
+    has no contract for `T.wait_ge`, `T.sync_warp`, `T.put_warp`, `T.st` or `T.sync_threads`,
+    and neither signature table lists them, so the executor refuses each of them
+    (`exec_invoke_refused`). Their write sets lie in their buffer arguments vacuously: in this
+    reading no such call steps.
+  - (i) The store through `send_head` writes one cell of the view `send_head` is bound to. The
+    invariant `K26SenderInv` adds that this view has another space or region label than `V`.
+    At launch both are global tensors with labels `storage send_head` and
+    `storage is_token_in_rank`, so the clause is the input requirement `K26DistinctViews`
+    (`k26_distinct_clause`). The executor's default map is `Name.toString`, which gives the labels
+    `"send_head"` and `"is_token_in_rank"`; that step is not evaluated in the kernel here
+    (reduction stops in `Name.escapePart`), so for the default map it is checked by reading, not
+    proved.
+- **The executor reading has no run of the sender round** (`exec_k26_no_sender_round`): its
+  first statement branches on `T.shuffle_elect(32)`, which `Expr.eval` does not evaluate, so no
+  test of it holds. Independently, the unconditional `T.sync_warp()` is refused. Hence
+  `exec_k26_rounds_zero`: on `execReading`, `hsend` forces `Rounds = 0`, and
+  `exec_k26_uniform_rounds_proved` is true only at round 0. The same holds for the prefix before
+  the loop (its first condition contains `T.shuffle_elect(32)`), so `hentry` cannot be derived
+  from the text on this reading either. The premises proved here are about the leaf and test
+  relations; they carry over to a reading in which the calls step by their cut-site semantics,
+  where (ii) is a real obligation for the `T.st` and `T.put_warp` steps.
+-/
+
+open private lookupView read integer boolean assign from VeriTile.TileLang.DSL.Expr
+open private assign_index from VeriTile.TileLang.Exec.Footprint
+
+theorem k26_select_base {v d : Expr.Region} {subs : List Expr.Subscript}
+    (h : v.select subs = .ok d) : d.base.space = v.base.space ∧ d.base.region = v.base.region := by
+  unfold Expr.Region.select at h
+  simp only [pure_bind] at h
+  split at h
+  · obtain ⟨r, -, h⟩ := Expr.bind_ok h
+    simp only [pure, Except.pure, Except.ok.injEq] at h
+    subst h
+    exact ⟨rfl, rfl⟩
+  · cases h
+
+theorem read_ok_bool {f : Expr.Frame} {r : Expr.Region} {c : Bool}
+    (h : read f r = Except.ok (Expr.Scalar.boolean c)) :
+    r.dtype = .bool ∧ r.axes = [] ∧ (f.memory.cell r.base).readAs .bool = some c := by
+  revert h
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  by_cases ha : r.axes = []
+  · cases hd : r.dtype <;> simp [ha, bind, Except.bind, pure, Except.pure] <;>
+      (try split) <;> (try split) <;> (try split) <;> simp_all
+  · simp [ha, bind, Except.bind]
+
+/-- `memC` reads the cell of `V` at the integer views of `token_idx` and `responsible_rank`. -/
+theorem memC_ok {f : Expr.Frame} {V : Expr.Region}
+    (hV : f.names.lookup `is_token_in_rank = some (.region V)) {b : Bool}
+    (h : Expr.eval f memC = .ok (.boolean b)) :
+    ∃ r, V.select [.point (ival f `token_idx), .point (ival f `responsible_rank)] = .ok r ∧
+      r.dtype = .bool ∧ r.axes = [] ∧ (f.memory.cell r.base).readAs .bool = some (!b) := by
+  unfold memC at h
+  simp only [Expr.eval, Expr.subscripts, lookupView, hV] at h
+  rcases hx : f.names.lookup `token_idx with _ | (_ | _ | _ | _ | _) <;>
+  rcases hy : f.names.lookup `responsible_rank with _ | (_ | _ | _ | _ | _) <;>
+  simp [hx, hy, integer, bind, Except.bind, pure, Except.pure] at h
+  all_goals
+    rename_i i j
+    have ex : ival f `token_idx = i := by simp [ival, hx]
+    have ey : ival f `responsible_rank = j := by simp [ival, hy]
+    rw [ex, ey]
+    cases hs : V.select [.point i, .point j] with
+    | error e => simp [hs] at h
+    | ok r =>
+      simp only [hs] at h
+      refine ⟨r, rfl, ?_⟩
+      have hr : read f r = Except.ok (Expr.Scalar.boolean !b) := by
+        generalize read f r = X at h ⊢
+        rcases X with _ | (_ | _ | _ | _ | _) <;> simp [boolean] at h ⊢
+        simp [← h]
+      obtain ⟨h1, h2, h3⟩ := read_ok_bool hr
+      exact ⟨h1, h2, by simpa using h3⟩
+
+theorem frameTest_some {f : Expr.Frame} {c : Value} {b : Bool} (h : frameTest f c = some b) :
+    Expr.eval f c = .ok (.boolean b) := by
+  unfold frameTest at h
+  split at h <;> simp_all
+
+theorem test_memC {ctx : Exec.Context} {K : List Name} {s : Expr.Frame × (Name → Int)} {b : Bool}
+    (h : (execReading ctx K).test s memC b) : Expr.eval s.1 memC = .ok (.boolean b) := by
+  have h' : frameTest s.1 memC = some b := by simpa [execReading, memC, itestG] using h
+  exact frameTest_some h'
+
+/-- **`K26ReadOnlyRead` holds** for every fresh-name list without `token_idx` and
+`responsible_rank`. -/
+theorem k26_read_only_read (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) (hK : `token_idx ∉ K) (hK' : `responsible_rank ∉ K) :
+    K26ReadOnlyRead ctx K V σ₀ := by
+  intro s t b b' i₁ i₂ ha hs ht
+  obtain ⟨r, hr, -, -, hc⟩ := memC_ok i₁.1 (test_memC hs)
+  obtain ⟨r', hr', -, -, hc'⟩ := memC_ok i₂.1 (test_memC ht)
+  have e₁ : ival s.1 `token_idx = ival t.1 `token_idx := by
+    have := ha `token_idx (by simp [k26U])
+    simpa [execReading, valP, hK] using this
+  have e₂ : ival s.1 `responsible_rank = ival t.1 `responsible_rank := by
+    have := ha `responsible_rank (by simp [k26U])
+    simpa [execReading, valP, hK'] using this
+  rw [e₁, e₂, hr'] at hr
+  cases hr
+  obtain ⟨hsp, hrg⟩ := k26_select_base hr'
+  rw [i₁.2 _ hsp hrg] at hc
+  rw [i₂.2 _ hsp hrg] at hc'
+  rw [hc] at hc'
+  simpa using hc'
+
+theorem k26Fresh_off : `token_idx ∉ k26Fresh ∧ `responsible_rank ∉ k26Fresh := by decide
+
+/-! ### Calls with no local contract -/
+
+/-- The calls of the K26 sender round. -/
+def k26CommCalls : List Name := [`T.wait_ge, `T.sync_warp, `T.put_warp, `T.st, `T.sync_threads]
+
+theorem k26CommCalls_unlisted :
+    ∀ n ∈ k26CommCalls, tileSignature? n = none ∧ tileSignatureAt .tileScale n = none := by
+  intro n hn
+  simp only [k26CommCalls, List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
+
+/-- **The executor refuses a call that neither signature table lists**, in both modes. -/
+theorem exec_invoke_refused (ctx : Exec.Context) (f f' : Expr.Frame) (n : Name)
+    (args : List Argument) (h₁ : tileSignature? n = none)
+    (h₂ : tileSignatureAt .tileScale n = none) :
+    Exec.execStmt ctx f (.invoke n args) ≠ .ok f' := by
+  rw [Exec.execStmt_invoke]
+  intro h
+  obtain ⟨k, hk, -⟩ := Expr.bind_ok h
+  revert hk
+  obtain ⟨mode, _, _, _, _, _⟩ := ctx
+  cases mode <;>
+    simp [Exec.contractFor, Statement.tileOpAt, Statement.tileOp, h₁, h₂, bind, Except.bind,
+      pure, Except.pure, throw, throwThe, MonadExceptOf.throw,
+      show (Mode.tileLang == Mode.tileLang) = Bool.true from rfl,
+      show (Mode.tileScale == Mode.tileLang) = Bool.false from rfl]
+
+theorem exec_comm_no_leaf (ctx : Exec.Context) (K : List Name) {s s' : Expr.Frame × (Name → Int)}
+    {n : Name} {args : List Argument} (hn : n ∈ k26CommCalls) :
+    ¬ (execReading ctx K).leaf s (.invoke n args) s' := by
+  intro hl
+  cases hl with
+  | step _ hs =>
+    obtain ⟨h₁, h₂⟩ := k26CommCalls_unlisted n hn
+    exact exec_invoke_refused ctx _ _ n args h₁ h₂ hs.1
+
+/-! ### No run of the sender round on the executor reading -/
+
+theorem k26Outer_head : ∃ yes no ss, k26Outer =
+    .branch (.call `T.shuffle_elect [.pos (.integer 32)]) yes no :: ss := ⟨_, _, _, rfl⟩
+
+theorem shuffle_test_none (f : Expr.Frame) (n : Nat) :
+    frameTest f (.call `T.shuffle_elect [.pos (.integer n)]) = none := by
+  simp [frameTest, Expr.eval]
+
+/-- **The executor reading has no run of the K26 sender round**: no test of
+`T.shuffle_elect(32)` holds on it. -/
+theorem exec_k26_no_sender_round (ctx : Exec.Context) (K : List Name)
+    {s s' : Expr.Frame × (Name → Int)} {e : Exit} :
+    ¬ Run (execReading ctx K).toReading s k26Outer s' e := by
+  intro h
+  obtain ⟨yes, no, ss, hk⟩ := k26Outer_head
+  rw [hk] at h
+  have ht : ∀ b, ¬ (execReading ctx K).test s (.call `T.shuffle_elect [.pos (.integer 32)]) b := by
+    intro b hb
+    have h' : frameTest s.1 (.call `T.shuffle_elect [.pos (.integer 32)]) = some b := by
+      simpa [execReading, itestG] using hb
+    rw [shuffle_test_none] at h'
+    cases h'
+  cases h with
+  | leaf hp => simp [plain] at hp
+  | branch b hb => exact ht b hb
+  | branchJump b hb => exact ht b hb
+
+/-- On the executor reading, `hsend` holds only for `Rounds = 0`. -/
+theorem exec_k26_rounds_zero (ctx : Exec.Context) (K : List Name) (Rounds : Nat)
+    (w : Nat → Nat → Expr.Frame × (Name → Int))
+    (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run (execReading ctx K).toReading (w a k) k26Outer (w a (k + 1)) e)
+    (a : Nat) : Rounds = 0 := by
+  rcases Nat.eq_zero_or_pos Rounds with h | h
+  · exact h
+  · obtain ⟨e, he⟩ := hsend a 0 h
+    exact absurd he (exec_k26_no_sender_round ctx K)
+
+/-! ### The memory side on the leaves of the sender round -/
+
+/-- The leaves of the sender round: a call with no local contract, a scalar write to a name other
+than `is_token_in_rank` and `send_head`, or a store through `send_head`. -/
+def k26LeafOk : Statement → Bool
+  | .invoke n _ => k26CommCalls.contains n
+  | .assign (.variable x) _ => !([`is_token_in_rank, `send_head].contains x)
+  | .update (.variable x) _ _ => !([`is_token_in_rank, `send_head].contains x)
+  | .assign (.index n _) _ => n == `send_head
+  | _ => Bool.false
+
+theorem k26_leaves_ok : (rleavesL k26Outer).all k26LeafOk = Bool.true := by decide +kernel
+
+/-- `K26TokenInv`, and the view bound to `send_head` has another space or region label than `V`. -/
+def K26SenderInv (V : Expr.Region) (σ₀ : VeriTile.Dist.DistState)
+    (s : Expr.Frame × (Name → Int)) : Prop :=
+  K26TokenInv V σ₀ s ∧ ∀ W : Expr.Region, s.1.names.lookup `send_head = some (.region W) →
+    W.base.space ≠ V.base.space ∨ W.base.region ≠ V.base.region
+
+/-- **Input requirement `K26DistinctViews`**: the storage map gives `send_head` and
+`is_token_in_rank` different region labels. -/
+def K26DistinctViews (storage : Name → String) : Prop :=
+  storage `send_head ≠ storage `is_token_in_rank
+
+/-- Launch-form views (region label `storage n`) satisfy the `send_head` clause under
+`K26DistinctViews`. -/
+theorem k26_distinct_clause {storage : Name → String} (hd : K26DistinctViews storage)
+    {V W : Expr.Region} (hV : V.base.region = ⟨storage `is_token_in_rank⟩)
+    (hW : W.base.region = ⟨storage `send_head⟩) :
+    W.base.space ≠ V.base.space ∨ W.base.region ≠ V.base.region := by
+  refine .inr fun h => hd ?_
+  rw [hV, hW] at h
+  exact congrArg (·.name) h
+
+theorem assign_lookup {f g : Expr.Frame} {dst : Place} {v : Expr.Scalar} {n : Name}
+    (h : assign f dst v = .ok g) (hx : ∀ x, dst = .variable x → x ≠ n) :
+    g.names.lookup n = f.names.lookup n := by
+  cases dst with
+  | «variable» x =>
+    have hne := hx x rfl
+    revert h
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
+    simp only
+    intro h
+    repeat' split at h
+    all_goals simp_all [bind, Except.bind, pure, Except.pure]
+    all_goals
+      subst_vars
+      have hb : (n == x) = Bool.false := by simpa using Ne.symm hne
+      simp only [List.lookup, hb]
+  | index m cs =>
+    obtain ⟨p, c, rfl, -, -⟩ := assign_index f f.memory m cs v rfl g h
+    rfl
+  | unpack _ =>
+    revert h
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
+    simp [throw, throwThe, MonadExceptOf.throw]
+
+theorem step_lookup {f f' : Expr.Frame} {st : Statement} {n : Name}
+    (h : Expr.step f st = .ok f') (hv : ∀ v, st ≠ .assign (.variable n) v)
+    (hu : ∀ o v, st ≠ .update (.variable n) o v) : f'.names.lookup n = f.names.lookup n := by
+  cases st with
+  | assign dst x =>
+    simp only [Expr.step] at h
+    obtain ⟨sv, -, h⟩ := Expr.bind_ok h
+    exact assign_lookup h fun y hy hyn => hv x (by rw [hy, hyn])
+  | update dst o x =>
+    cases dst with
+    | «variable» y =>
+      simp only [Expr.step] at h
+      obtain ⟨old, -, h⟩ := Expr.bind_ok h
+      obtain ⟨xv, -, h⟩ := Expr.bind_ok h
+      obtain ⟨nv, -, h⟩ := Expr.bind_ok h
+      exact assign_lookup h fun z hz hzn => hu o x (by cases hz; rw [hzn])
+    | index m cs =>
+      simp only [Expr.step] at h
+      obtain ⟨old, -, h⟩ := Expr.bind_ok h
+      obtain ⟨xv, -, h⟩ := Expr.bind_ok h
+      obtain ⟨nv, -, h⟩ := Expr.bind_ok h
+      exact assign_lookup h fun z hz => by cases hz
+    | unpack _ => simp [Expr.step, bind, Except.bind] at h
+  | _ => simp [Expr.step, throw, throwThe, MonadExceptOf.throw] at h
+
+theorem alloc_shape {storage : Name → String} {cta : VeriTile.Dist.Cta} {f f' : Expr.Frame}
+    {a : Allocation} {tid : Option Nat} (h : Exec.allocate storage cta f a tid = .ok f') :
+    f'.memory = f.memory ∧ ∃ r, f'.names = (a.name, .region r) :: f.names := by
+  unfold Exec.allocate at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (injection h with h; subst h; exact ⟨rfl, _, rfl⟩)
+
+theorem lookupView_ok' {f : Expr.Frame} {n : Name} {r : Expr.Region} :
+    lookupView f n = .ok r → f.names.lookup n = some (.region r) := by
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.lookupView
+  split <;> intro h <;> cases h; assumption
+
+/-- A store through `send_head` misses every cell of `V` when the two views have different
+labels. -/
+theorem send_head_cell {f : Expr.Frame} {V : Expr.Region} {cs : List Index} {p : VeriTile.Dist.Addr}
+    (hW : ∀ W : Expr.Region, f.names.lookup `send_head = some (.region W) →
+      W.base.space ≠ V.base.space ∨ W.base.region ≠ V.base.region)
+    (hsp : p.space = V.base.space) (hrg : p.region = V.base.region) :
+    p ∉ Expr.indexCell f `send_head cs := by
+  intro hp
+  unfold Expr.indexCell at hp
+  split at hp
+  · rename_i d hd
+    simp only [Set.mem_singleton_iff] at hp
+    subst hp
+    obtain ⟨view, hv, hd⟩ := Expr.bind_ok hd
+    obtain ⟨subs, -, hd⟩ := Expr.bind_ok hd
+    obtain ⟨e₁, e₂⟩ := k26_select_base hd
+    rcases hW view (lookupView_ok' hv) with h | h
+    · exact h (e₁ ▸ hsp)
+    · exact h (e₂ ▸ hrg)
+  · simp at hp
+
+/-- **The memory lemma on the leaves of the sender round.** -/
+theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) :
+    ∀ s st s', k26LeafOk st = Bool.true → (execReading ctx K).leaf s st s' →
+      K26SenderInv V σ₀ s → K26SenderInv V σ₀ s' := by
+  intro s st s' hok hl hi
+  cases hl with
+  | ownSet _ _ => exact hi
+  | ownInc _ => exact hi
+  | @step f f' c _ _ hs =>
+    obtain ⟨⟨hV, hcell⟩, hW⟩ := hi
+    have hx := hs.1
+    -- the names `is_token_in_rank` and `send_head` keep their bindings
+    have keepN : ∀ n ∈ [`is_token_in_rank, `send_head], f'.names.lookup n = f.names.lookup n ∧
+        ∀ p : VeriTile.Dist.Addr, p.space = V.base.space → p.region = V.base.region →
+          f'.memory.cell p = f.memory.cell p := by
+      intro n hn
+      cases st with
+      | invoke m args =>
+        obtain ⟨h₁, h₂⟩ := k26CommCalls_unlisted m (by simpa [k26LeafOk] using hok)
+        exact absurd hx (exec_invoke_refused ctx f f' m args h₁ h₂)
+      | assign dst v =>
+        cases dst with
+        | «variable» y =>
+          have hy : y ∉ [`is_token_in_rank, `send_head] := by simpa [k26LeafOk] using hok
+          have hne : y ≠ n := fun h => hy (h ▸ hn)
+          rw [Exec.execStmt_assign] at hx
+          have viaStep : Expr.step f (.assign (.variable y) v) = .ok f' →
+              f'.names.lookup n = f.names.lookup n ∧
+              ∀ p : VeriTile.Dist.Addr, p.space = V.base.space → p.region = V.base.region →
+                f'.memory.cell p = f.memory.cell p := fun h =>
+            ⟨step_lookup h (fun _ h' => by cases h'; exact hne rfl) (fun _ _ h' => by cases h'),
+             fun p _ _ => (Exec.stepFx_sound (ctx : Exec.Worker) (.assign (.variable y) v)).frame
+               f f' h p (by simp [Exec.stepFx, Expr.stepWrites])⟩
+          cases v with
+          | call g gargs =>
+            simp only at hx
+            split at hx
+            · rename_i a ha
+              obtain ⟨hm, r, hn'⟩ := alloc_shape hx
+              have han : a.name = y := by
+                have := List.find?_some ha
+                simpa using this
+              refine ⟨?_, fun p _ _ => by rw [hm]⟩
+              rw [hn', han]
+              have hb : (n == y) = Bool.false := by simpa using Ne.symm hne
+              simp only [List.lookup, hb]
+            · exact viaStep hx
+          | _ => exact viaStep hx
+        | index m cs =>
+          have hm : m = `send_head := by simpa [k26LeafOk] using hok
+          subst hm
+          rw [Exec.execStmt_assign] at hx
+          change Expr.step f (.assign (.index `send_head cs) v) = .ok f' at hx
+          refine ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h'),
+            fun p hsp hrg => (Exec.stepFx_sound (ctx : Exec.Worker)
+              (.assign (.index `send_head cs) v)).frame f f' hx p ?_⟩
+          simpa [Exec.stepFx, Expr.stepWrites] using send_head_cell hW hsp hrg
+        | unpack _ => simp [k26LeafOk] at hok
+      | update dst o v =>
+        cases dst with
+        | «variable» y =>
+          have hy : y ∉ [`is_token_in_rank, `send_head] := by simpa [k26LeafOk] using hok
+          have hne : y ≠ n := fun h => hy (h ▸ hn)
+          rw [Exec.execStmt_update] at hx
+          exact ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h'; exact hne rfl),
+            fun p _ _ => (Exec.stepFx_sound (ctx : Exec.Worker) (.update (.variable y) o v)).frame
+              f f' hx p (by simp [Exec.stepFx, Expr.stepWrites])⟩
+        | _ => simp [k26LeafOk] at hok
+      | _ => simp [k26LeafOk] at hok
+    obtain ⟨h₁, hm⟩ := keepN `is_token_in_rank (by simp)
+    obtain ⟨h₂, -⟩ := keepN `send_head (by simp)
+    refine ⟨⟨by rw [h₁]; exact hV, fun p hsp hrg => by rw [hm p hsp hrg]; exact hcell p hsp hrg⟩,
+      fun W hw => hW W (by rw [← h₂]; exact hw)⟩
+
+/-- **`huniform` in the executor reading with both premises proved**: from `K26SenderInv` at
+loop entry and the entry agreement. By `exec_k26_rounds_zero` its `hsend` holds only for
+`Rounds = 0` on this reading. -/
+theorem exec_k26_uniform_rounds_proved (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) (hK : `token_idx ∉ K) (hK' : `responsible_rank ∉ K)
+    (Rounds : Nat) (w : Nat → Nat → Expr.Frame × (Name → Int))
+    (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run (execReading ctx K).toReading (w a k) k26Outer (w a (k + 1)) e)
+    (hInv0 : ∀ a, K26SenderInv V σ₀ (w a 0))
+    (hentry : ∀ a b, Agree (execReading ctx K).toReading k26U' (w a 0) (w b 0)) :
+    ∀ a b, ∀ k ≤ Rounds, (execReading ctx K).val (w a k) `cached_channel_tail_idx =
+      (execReading ctx K).val (w b k) `cached_channel_tail_idx :=
+  k26_uniform_rounds k26_leaves_ok
+    (fun s t b b' i₁ i₂ => k26_read_only_read ctx K V σ₀ hK hK' s t b b' i₁.1 i₂.1)
+    (k26_sender_keep ctx K V σ₀) Rounds w hsend hInv0 hentry
 
 end VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
