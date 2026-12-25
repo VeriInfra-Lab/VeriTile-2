@@ -203,9 +203,22 @@ for a rank-CTA thread. The frame's constants come from the named candidate premi
 P9 (generated launches lower the bound program) lands. The begin store is pin line 91 (`dl91`;
 round 17's text called it `DL:90`, its declaration).
 
+**Round 19 (§30): the expert segment's loop `DL:96–101` runs.** `genK22_expSeg_ok`: from a start
+frame with the facts of `K22ExpLoopFrame` (the loop-header names `tx`, `num_tokens`, `threads`,
+`K22TopkInput`, the range scalars and their cells, the counts view) and counts with room for every
+increment (`ExpMem`), the `DL:96` loop succeeds; afterwards only memory changed, memory outside the
+written cells is the start frame's, and every count is an `int32` value. `genK22_expSeg_ok_zero`
+takes zero counts and the named candidate premise `K22ExpertCountBound` (`numTokens · topK < 2^31`)
+instead. The proof is an invariant over the iterations (`Fx.iter_ok_inv`, new: no while/for
+success lemma exists in the module, in `Scale`, or on the K24 and K25–K28 branches) with one
+iteration of `DL:98–101` (`genK22_expBody_ok`): the narrowing store (`step_sc_store64_ok`), the
+guard (`stmtFx_branch_run`) and the checked increment (`step_inc_ok`). The loop header reads
+`threads`, `num_tokens` and `num_topk` as frame identifiers, as the head reads `experts_per_sm`.
+
 **Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, `K22LoopInv`); the
 frame's binding of the factory constants other than through the candidate premise
-`K22FrameCaptures` (until P9); the symbolic run of the expert segment (the expert class's `h2`);
+`K22FrameCaptures` (until P9); the discharge of `K22ExpLoopFrame` and of the zero counts from the head run, so the expert
+`CurSim` theorems still take `h2` (§30 proves it from those facts);
 and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
 `k22RankSegFrame`, the offset-0 bases and dense axes of `genK22_dl142_k22φ`/`genK22_dl143_k22φ`);
@@ -7515,5 +7528,453 @@ theorem genK22C_expertBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Lay
   exact genK22C_expertBarrier_curSim_head cfg clearCfg h he hr L rank bx tx g a.worker layout p rfl rfl
     rfl rfl hcta hag σ htx hctx (by rw [k22Worker_consts]; exact hk) htid (k22Worker_storage_ne a) hf
     hph hbx heps (hne'.trans hne) hb hner hexp body
+
+/-! ### Round 19 (§30): the expert segment `DL:96–101` runs -/
+
+/-- `DL:101`, `tokens_per_expert_per_thread[tx, expert_idx - expert_begin_idx] += 1`, lowered. -/
+def dl101 : Statement :=
+  .update (.index `tokens_per_expert_per_thread
+    [.atIndex (.ident `tx), .atIndex (.binary .sub (sc `expert_idx) (sc `expert_begin_idx))])
+    .add (.integer 1)
+
+/-- The guard `DL:100`, lowered. -/
+def guard100 : Value :=
+  .binary .and (.binary .le (sc `expert_begin_idx) (sc `expert_idx))
+    (.binary .lt (sc `expert_idx) (sc `expert_end_idx))
+
+/-- The body of the `DL:97` loop: `DL:98–101`. -/
+def expBody : List Statement :=
+  [.assign (.variable `expert_idx) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `expert_idx [.atIndex (.integer 0)])
+     (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)]),
+   .branch guard100 [dl101] []]
+
+/-- The `DL:97` loop `T.serial(num_topk)`. -/
+def expTopk : Statement := .loop [`j] `T.serial [.pos (.ident `num_topk)] expBody
+
+/-- The `DL:96` loop `T.serial(tx, num_tokens, threads)`. -/
+def expLoop : Statement :=
+  .loop [`i] `T.serial [.pos (.ident `tx), .pos (.ident `num_tokens), .pos (.ident `threads)] [expTopk]
+
+theorem dl95C_take1_eq (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    (armOf (dl95C cfg clearCfg)).take 1 = [expLoop] := by
+  obtain ⟨e, r⟩ := cfg
+  unfold dl95C genBodyC
+  split <;> cases e <;> cases r <;> rfl
+
+/-- A run of iterations succeeds when every step on an element with `P`, at an index below `M`,
+keeps an indexed invariant. -/
+theorem Fx.iter_ok_inv {β : Type} (k : β → Fx) (I : Nat → Expr.Frame → Prop) (P : β → Prop) (M : Nat)
+    (hk : ∀ x, P x → ∀ m f, m < M → I m f → ∃ g, (k x).run f = .ok g ∧ I (m + 1) g) :
+    ∀ (xs : List β), (∀ x ∈ xs, P x) → ∀ (m : Nat) (f : Expr.Frame), m + xs.length ≤ M → I m f →
+      ∃ g, (Fx.iter k xs).run f = .ok g ∧ I (m + xs.length) g
+  | [], _, m, f, _, hf => ⟨f, rfl, by simpa using hf⟩
+  | x :: xs, hP, m, f, hm, hf => by
+    simp only [List.length_cons] at hm
+    obtain ⟨g, hg, hI⟩ := hk x (hP x (by simp)) m f (by omega) hf
+    obtain ⟨g', hg', hI'⟩ :=
+      Fx.iter_ok_inv k I P M hk xs (fun y hy => hP y (by simp [hy])) (m + 1) g (by omega) hI
+    refine ⟨g', ?_, ?_⟩
+    · simp only [Fx.iter, Fx.seq, bind, Except.bind, hg]
+      exact hg'
+    · have e : m + (x :: xs).length = m + 1 + xs.length := by simp; omega
+      rw [e]; exact hI'
+
+theorem bind_ok_eq {ε α β : Type} (a : α) (k : α → Except ε β) : ((.ok a : Except ε α) >>= k) = k a := rfl
+
+/-- A branch runs the arm its guard selects. -/
+theorem stmtFx_branch_run (c : Worker) (lib : Ops.Library) {cond : Value} {yes no : List Statement}
+    {f : Expr.Frame} {b : Bool} (h : Expr.eval f cond = .ok (.boolean b)) :
+    (stmtFx c (.branch cond yes no) lib).run f =
+      (if b then stmtsFx c yes lib else stmtsFx c no lib).run f := by
+  simp only [stmtFx, Fx.cond, h, bind, Except.bind]
+
+/-- The input premise depends on the frame only through two names and the `topk_idx` cells. -/
+theorem K22TopkInput.congr {L : LayoutParams} {rank : Rank} {f g : Expr.Frame}
+    (h : K22TopkInput L rank f) (h1 : g.names.lookup `topk_idx = f.names.lookup `topk_idx)
+    (h2 : g.names.lookup `num_topk = f.names.lookup `num_topk)
+    (hm : ∀ o, g.memory.cell ⟨.global rank, "topk_idx", o⟩ = f.memory.cell ⟨.global rank, "topk_idx", o⟩) :
+    K22TopkInput L rank g := by
+  obtain ⟨⟨r, hl, hb, hax, hd, h64, hc⟩, hk, hr⟩ := h
+  exact ⟨⟨r, h1.trans hl, hb, hax, hd, h64, fun t j => (hm _).trans (hc t j)⟩, h2.trans hk, hr⟩
+
+open private assign lookupView from VeriTile.TileLang.DSL.Expr in
+/-- A narrowing store `n[0] = x` of an int64 value to a one-cell `int32` view runs. -/
+theorem step_sc_store64_ok {f : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region} {v : Int}
+    (hl : f.names.lookup n = some (.region r)) (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hax : r.axes = [⟨1, 1⟩]) (hx : Expr.eval f x = .ok (.int64 v)) :
+    ∃ g, Expr.step f (.assign (.index n [.atIndex (.integer 0)]) x) = .ok g := by
+  have hs : ∀ f' : Expr.Frame, Expr.subscripts f' [.atIndex (.integer 0)] = .ok [.point 0] := by
+    intro f'
+    simp [Expr.subscripts, Expr.eval, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [Expr.step, hx, bind, Except.bind]
+  simp only [assign, lookupView, hl, hs, select_cell0 r hax, bind, Except.bind]
+  simp [hd, h64, pure, Except.pure]
+
+open private assign lookupView read narrow binary signed int32 intOf integer from VeriTile.TileLang.DSL.Expr in
+/-- **The increment `n[x, y] += 1` runs** on a dense `[R, C]` `int32` view whose cell holds an
+`int32` value `v` with `v + 1` in range: it writes `v + 1` to that cell and changes nothing else. -/
+theorem step_inc_ok {f : Expr.Frame} {n : Name} {x y : Value} {r : Expr.Region} {R C a b : Nat}
+    {v : Int} (hl : f.names.lookup n = some (.region r)) (hax : r.axes = Expr.denseAxes [R, C])
+    (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : a < R) (hb : b < C)
+    (hc : f.memory.cell { r.base with offset := r.base.offset + a * C + b } = .of .int v)
+    (hv : -2^31 ≤ v ∧ v + 1 < 2^31) :
+    Expr.step f (.update (.index n [.atIndex x, .atIndex y]) .add (.integer 1)) =
+      .ok { f with memory := (f.memory.putCell ({ r.base with offset := r.base.offset + a * C + b })
+        (.of .int (v + 1))) } := by
+  have hs : Expr.subscripts f [.atIndex x, .atIndex y] = .ok [.point a, .point b] := by
+    simp [Expr.subscripts, hx, hy, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  have h1 : Expr.eval f (.integer 1) = .ok (.integer 1) := by
+    simp [Expr.eval, pure, Except.pure]
+    rfl
+  have hn0 : (Int32.ofInt v).toInt = v := narrow_self ⟨hv.1, by omega⟩
+  have hn1 : (Int32.ofInt (v + 1)).toInt = v + 1 := narrow_self ⟨by omega, hv.2⟩
+  rw [Int32.toInt_ofInt] at hn0 hn1
+  have hrd : Expr.eval f (.index n [.atIndex x, .atIndex y]) = .ok (.integer v) := by
+    simp only [Expr.eval, lookupView, hl, hs, select_two r R C a b hax ha hb, bind, Except.bind]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+    simp [hd, h64, hc, VeriTile.Triton.MemCell.readAs_of_same, hn0, pure, Except.pure]
+    rfl
+  have key : ∀ X Y : Value, Expr.eval f X = .ok (.integer v) → Expr.eval f Y = .ok (.integer 1) →
+      binary f.floats .add (.integer v) (.integer 1) = .ok (.integer (v + 1)) := by
+    intro X Y hX hY
+    have h := eval_add_int hX hY ⟨by omega, hv.2⟩
+    simp only [Expr.eval, hX, hY, bind, Except.bind] at h
+    exact h
+  have hadd := key _ _ hrd h1
+  simp only [Expr.step, hrd, h1, hadd, bind, Except.bind]
+  simp only [assign, lookupView, hl, hs, select_two r R C a b hax ha hb, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, hn1, pure, Except.pure]
+
+
+/-- A serial loop statement runs its plan's iterations. -/
+theorem stmtFx_loop_run (c : Worker) (lib : Ops.Library) {bs : List Name} {it : Name}
+    {args : List Argument} {code : List Statement} {l : LoopForm}
+    (hl : (Statement.loop bs it args code).loopForm = .ok l) (f : Expr.Frame) :
+    (stmtFx c (.loop bs it args code) lib).run f =
+      (loopPlan f l >>= fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx c code lib)) plan).run f) := by
+  simp only [stmtFx, hl]
+  rfl
+
+/-- The frame of the expert segment at a loop depth: the segment's start frame `g1` with memory
+`σ` and the loop bindings `bs` in front. -/
+def expFrame (g1 : Expr.Frame) (σ : DistState) (bs : List (Name × Expr.Scalar)) : Expr.Frame :=
+  { g1 with memory := σ, names := bs ++ g1.names, fixed := bs.map Prod.fst ++ g1.fixed }
+
+theorem scope_expFrame (body : Fx) (g1 : Expr.Frame) (σ : DistState) (b bs : List (Name × Expr.Scalar)) :
+    (Fx.scope b body).run (expFrame g1 σ bs) =
+      ((body.run (expFrame g1 σ (b ++ bs))) >>= fun g => .ok (expFrame g1 g.memory bs)) := by
+  simp only [Fx.scope, iteration, expFrame, List.append_assoc, List.map_append, bind, Except.bind,
+    pure, Except.pure]
+
+/-- The cell `[tx, e]` of the expert counts view `rsh`. -/
+def rowCell (rsh : Expr.Region) (tx e : Nat) : Addr :=
+  { rsh.base with offset := rsh.base.offset + tx * 4 + e }
+
+/-- The cells the expert segment writes: the counts buffer and the `expert_idx` cell. -/
+def k22ExpW (c : Worker) (rsh : Expr.Region) : Set Addr :=
+  regionSet rsh ∪ regionSet (k22Var c `expert_idx)
+
+/-- UNSIGNED helper. The memory invariant of the expert segment after `m` of its `M` inner
+iterations: outside the written cells memory is `g1`'s, and every count `[tx, e]` holds an
+`int32` value with room for the `M - m` increments left. -/
+def ExpMem (c : Worker) (g1 : Expr.Frame) (rsh : Expr.Region) (tx M m : Nat) (σ : DistState) : Prop :=
+  (∀ p, p ∉ k22ExpW c rsh → σ.cell p = g1.memory.cell p) ∧
+  ∀ e < 4, ∃ v : Int, σ.cell (rowCell rsh tx e) = .of .int v ∧ -2^31 ≤ v ∧ v + ((M - m : Nat) : Int) < 2^31
+
+/-- UNSIGNED helper. What the expert segment `DL:96–101` reads from its start frame `g1` (the
+frame after the head `DL:78–93`): the loop-header names, the `topk_idx` input premise, the two
+range scalars and their cells (outside the written cells), the counts view `rsh`, and that the
+`topk_idx` cells and the counts lie outside the written `expert_idx` cell. -/
+structure K22ExpLoopFrame (c : Worker) (L : LayoutParams) (rank : Rank) (tx : Nat) (g1 : Expr.Frame)
+    (bv ev : Int) (rsh : Expr.Region) : Prop where
+  h256 : L.threads = 256
+  htx : tx < 256
+  ltx : g1.names.lookup `tx = some (.integer tx)
+  nt : g1.names.lookup `num_tokens = some (.integer L.numTokens)
+  th : g1.names.lookup `threads = some (.integer 256)
+  fi : g1.fixed.contains `i = Bool.false
+  fj : g1.fixed.contains `j = Bool.false
+  topk : K22TopkInput L rank g1
+  alloc : c.allocs.find? (·.name == `expert_idx) = some ⟨`expert_idx, .var (.string "int32") none⟩
+  tid : c.tid.isSome = Bool.true
+  vb : Expr.eval g1 (sc `expert_begin_idx) = .ok (.integer bv)
+  ve : Expr.eval g1 (sc `expert_end_idx) = .ok (.integer ev)
+  lbeg : ∃ rb, g1.names.lookup `expert_begin_idx = some (.region rb) ∧ ∀ p ∈ regionSet rb, p ∉ k22ExpW c rsh
+  lend : ∃ re, g1.names.lookup `expert_end_idx = some (.region re) ∧ ∀ p ∈ regionSet re, p ∉ k22ExpW c rsh
+  sh : g1.names.lookup `tokens_per_expert_per_thread = some (.region rsh)
+  shax : rsh.axes = Expr.denseAxes [256, 4]
+  shd : rsh.dtype = .int
+  sh64 : rsh.int64 = Bool.false
+  topkOut : ∀ o, (⟨.global rank, "topk_idx", o⟩ : Addr) ∉ k22ExpW c rsh
+  rowOut : ∀ e, rowCell rsh tx e ∉ regionSet (k22Var c `expert_idx)
+  range : ev ≤ bv + 4
+
+theorem rowCell_mem (rsh : Expr.Region) (tx e : Nat) : rowCell rsh tx e ∈ regionSet rsh := ⟨rfl, rfl⟩
+
+theorem rowCell_ne {rsh : Expr.Region} {tx e e' : Nat} (h : e ≠ e') :
+    rowCell rsh tx e ≠ rowCell rsh tx e' := by
+  intro hc
+  have := congrArg Addr.offset hc
+  simp [rowCell] at this
+  omega
+
+/-- **One iteration of the `DL:97` body runs** (`DL:98–101`), for token `t` and slot `j`, from a
+frame with `m < M` increments done: the read of `topk_idx[t, j]`, the guard and, when it holds,
+the increment of count `[tx, topk - expert_begin]`. -/
+theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {rank : Rank}
+    {tx : Nat} {g1 : Expr.Frame} {bv ev : Int} {rsh : Expr.Region}
+    (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh) {M m : Nat} (hm : m < M)
+    (t : Fin L.numTokens) (j : Fin L.topK) {σ : DistState} (hσ : ExpMem c g1 rsh tx M m σ) :
+    ∃ g, (stmtsFx c expBody lib).run
+        (expFrame g1 σ [(`j, .integer j.val), (`i, .integer t.val)]) = .ok g ∧
+      ExpMem c g1 rsh tx M (m + 1) g.memory := by
+  let f0 := expFrame g1 σ [(`j, .integer j.val), (`i, .integer t.val)]
+  obtain ⟨f1, e1, hn1, hm1, hfl1⟩ := stmtFx_var_ok c lib H.tid `expert_idx H.alloc f0
+  have hl1 : f1.names.lookup `expert_idx = some (.region (k22Var c `expert_idx)) := by
+    rw [hn1]; simp [List.lookup]
+  have hg : ∀ n, (n == `expert_idx) = Bool.false → (n == `j) = Bool.false → (n == `i) = Bool.false →
+      f1.names.lookup n = g1.names.lookup n := by
+    intro n h1 h2 h3
+    rw [hn1, lookup_cons_ne h1]
+    show ((`j, _) :: (`i, _) :: g1.names).lookup n = _
+    rw [lookup_cons_ne h2, lookup_cons_ne h3]
+  have hin : K22TopkInput L rank f1 :=
+    H.topk.congr (hg _ (by decide) (by decide) (by decide)) (hg _ (by decide) (by decide) (by decide))
+      (fun o => by rw [hm1]; exact hσ.1 _ (H.topkOut o))
+  have hi : f1.names.lookup `i = some (.integer t.val) := by
+    rw [hn1, lookup_cons_ne (by decide)]
+    show ((`j, _) :: (`i, _) :: g1.names).lookup `i = _
+    rw [lookup_cons_ne (by decide)]; simp [List.lookup]
+  have hj : f1.names.lookup `j = some (.integer j.val) := by
+    rw [hn1, lookup_cons_ne (by decide)]
+    show ((`j, _) :: (`i, _) :: g1.names).lookup `j = _
+    simp [List.lookup]
+  obtain ⟨f2, e2s⟩ := step_sc_store64_ok hl1 rfl rfl rfl (eval_topk_read hin t j hi hj)
+  obtain ⟨hn2, hv2⟩ := genK22_dl133_value hin t j hi hj hl1 rfl rfl rfl e2s
+  have mem2 := step_store_frame hl1 e2s
+  have hfl2 : f2.floats = g1.floats := by rw [(step_fields e2s).2, hfl1]; rfl
+  have hout2 : ∀ p, p ∉ k22ExpW c rsh → f2.memory.cell p = g1.memory.cell p := by
+    intro p hp
+    rw [mem2 p (fun h => hp (Or.inr h)), hm1]
+    exact hσ.1 p hp
+  have hb2 : Expr.eval f2 (sc `expert_begin_idx) = .ok (.integer bv) := by
+    obtain ⟨rb, hlb, hWb⟩ := H.lbeg
+    rw [eval_sc_stable hlb hWb (by rw [hn2]; exact hg _ (by decide) (by decide) (by decide)) hfl2 hout2]
+    exact H.vb
+  have he2 : Expr.eval f2 (sc `expert_end_idx) = .ok (.integer ev) := by
+    obtain ⟨re, hle, hWe⟩ := H.lend
+    rw [eval_sc_stable hle hWe (by rw [hn2]; exact hg _ (by decide) (by decide) (by decide)) hfl2 hout2]
+    exact H.ve
+  have hgd := eval_and_bool (eval_le_int hb2 hv2) (eval_lt_int hv2 he2)
+  have e2 : (stmtFx c (.assign (.index `expert_idx [.atIndex (.integer 0)])
+      (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)])) lib).run f1 = .ok f2 := by
+    simp only [stmtFx, stepFx]; exact e2s
+  have hrow2 : ∀ e, f2.memory.cell (rowCell rsh tx e) = σ.cell (rowCell rsh tx e) := by
+    intro e; rw [mem2 _ (H.rowOut e), hm1]; rfl
+  set V := L.topkIdx t j
+  by_cases hG : bv ≤ V ∧ V < ev
+  · -- the increment runs
+    have hcol : Expr.eval f2 (.binary .sub (sc `expert_idx) (sc `expert_begin_idx)) =
+        .ok (.integer ((V - bv).toNat : Nat)) := by
+      rw [Int.toNat_of_nonneg (by omega)]
+      exact eval_sub_int hv2 hb2 ⟨by omega, by have := H.range; omega⟩
+    have hcol4 : (V - bv).toNat < 4 := by have := H.range; omega
+    obtain ⟨v, hv, hv1, hv2'⟩ := hσ.2 _ hcol4
+    have hsh2 : f2.names.lookup `tokens_per_expert_per_thread = some (.region rsh) := by
+      rw [hn2, hg _ (by decide) (by decide) (by decide)]; exact H.sh
+    have htx2 : Expr.eval f2 (.ident `tx) = .ok (.integer tx) := by
+      apply eval_ident; rw [hn2, hg _ (by decide) (by decide) (by decide)]; exact H.ltx
+    have hMm : (1 : Int) ≤ ((M - m : Nat) : Int) := by omega
+    have e3 := step_inc_ok hsh2 H.shax H.shd H.sh64 htx2 hcol H.htx hcol4 ((hrow2 _).trans hv)
+      ⟨hv1, by omega⟩
+    let W : Expr.Frame := { f2 with memory := (f2.memory.putCell (rowCell rsh tx (V - bv).toNat)
+      (.of .int (v + 1))) }
+    have e3s : (stmtFx c dl101 lib).run f2 = .ok W := by
+      simp only [dl101, stmtFx, stepFx]; exact e3
+    have e3b : (stmtFx c (.branch guard100 [dl101] []) lib).run f2 = .ok W := by
+      rw [stmtFx_branch_run (cond := guard100) c lib hgd,
+        show (decide (bv ≤ V) && decide (V < ev)) = Bool.true by simp [hG.1, hG.2]]
+      show ((stmtFx c dl101 lib).run f2 >>= (stmtsFx c [] lib).run) = _
+      rw [e3s]; rfl
+    refine ⟨W, ?_, ?_⟩
+    · show (stmtsFx c [_, _, _] lib).run f0 = _
+      rw [stmtsFx_cons_ok c lib e1, stmtsFx_cons_ok c lib e2, stmtsFx_cons_ok c lib e3b]
+      rfl
+    · refine ⟨fun p hp => ?_, fun e he => ?_⟩
+      · show (f2.memory.putCell _ _).cell p = _
+        rw [DistState.cell_putCell_ne _ (fun h => hp (Or.inl (by rw [h]; exact rowCell_mem rsh tx _))),
+          hout2 p hp]
+      · by_cases hee : e = (V - bv).toNat
+        · subst hee
+          exact ⟨v + 1, by simp [W], by omega, by omega⟩
+        · obtain ⟨w, hw, hw1, hw2⟩ := hσ.2 e he
+          refine ⟨w, ?_, hw1, by omega⟩
+          show (f2.memory.putCell _ _).cell _ = _
+          rw [DistState.cell_putCell_ne _ (rowCell_ne hee), hrow2 e]
+          exact hw
+  · -- the guard fails
+    have hF : (decide (bv ≤ V) && decide (V < ev)) = Bool.false := by
+      by_cases h1 : bv ≤ V
+      · have h2 : ¬ V < ev := fun h2 => hG ⟨h1, h2⟩
+        simp [h1, h2]
+      · simp [h1]
+    have e3b : (stmtFx c (.branch guard100 [dl101] []) lib).run f2 = .ok f2 := by
+      rw [stmtFx_branch_run (cond := guard100) c lib hgd, hF]; rfl
+    refine ⟨f2, ?_, ?_⟩
+    · show (stmtsFx c [_, _, _] lib).run f0 = _
+      rw [stmtsFx_cons_ok c lib e1, stmtsFx_cons_ok c lib e2, stmtsFx_cons_ok c lib e3b]
+      rfl
+    · refine ⟨hout2, fun e he => ?_⟩
+      rw [hrow2 e]
+      obtain ⟨w, hw, hw1, hw2⟩ := hσ.2 e he
+      exact ⟨w, hw, hw1, by omega⟩
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The `DL:97` loop runs** for token `t`, from a frame with `k · topK` increments done, when
+`(k + 1) · topK ≤ M`. -/
+theorem genK22_expTopk_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {rank : Rank}
+    {tx : Nat} {g1 : Expr.Frame} {bv ev : Int} {rsh : Expr.Region}
+    (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh) {M k : Nat} (hk : (k + 1) * L.topK ≤ M)
+    (t : Fin L.numTokens) {σ : DistState} (hσ : ExpMem c g1 rsh tx M (k * L.topK) σ) :
+    ∃ σ', (stmtFx c expTopk lib).run (expFrame g1 σ [(`i, .integer t.val)]) =
+        .ok (expFrame g1 σ' [(`i, .integer t.val)]) ∧
+      ExpMem c g1 rsh tx M ((k + 1) * L.topK) σ' := by
+  set f := expFrame g1 σ [(`i, Expr.Scalar.integer t.val)] with hfdef
+  have hK : f.names.lookup `num_topk = some (.integer L.topK) := by
+    show ((`i, _) :: g1.names).lookup _ = _
+    rw [lookup_cons_ne (by decide)]; exact H.topk.2.1
+  have h0 : intBound f (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hKb : intBound f (.ident `num_topk) = .ok L.topK := by
+    simp [intBound, eval_ident hK, bind, Except.bind, pure, Except.pure]
+  have h1 : intBound f (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hjf : f.fixed.contains `j = Bool.false := by
+    show (`i :: g1.fixed).contains `j = _
+    simpa using H.fj
+  have hplan : loopPlan f ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], expBody⟩ =
+      .ok ((List.range L.topK).map fun (k : Nat) => [(`j, Expr.Scalar.integer ((0 : Int) + k))]) := by
+    unfold loopPlan
+    rw [serialPlan_unit _ _ _ _ _ _ _ hjf h0 hKb h1 expBody]
+    have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+        List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+    simp [key]
+  have hL : (stmtFx c expTopk lib).run f =
+      (loopPlan f ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], expBody⟩ >>= fun plan =>
+        (Fx.iter (fun b => Fx.scope b (stmtsFx c expBody lib)) plan).run f) :=
+    stmtFx_loop_run c lib rfl f
+  rw [hL, hplan, bind_ok_eq]
+  obtain ⟨g, hg, hI⟩ := Fx.iter_ok_inv (fun b => Fx.scope b (stmtsFx c expBody lib))
+    (fun n g => ∃ σ', g = expFrame g1 σ' [(`i, .integer t.val)] ∧
+      ExpMem c g1 rsh tx M (k * L.topK + n) σ')
+    (fun b => ∃ jj : Fin L.topK, b = [(`j, Expr.Scalar.integer ((0 : Int) + jj.val))]) L.topK
+    (fun x hx n g hn hg => by
+      obtain ⟨jj, rfl⟩ := hx
+      obtain ⟨σ', rfl, hσ'⟩ := hg
+      have hmM : k * L.topK + n < M := by
+        have : (k + 1) * L.topK = k * L.topK + L.topK := Nat.succ_mul k L.topK
+        omega
+      obtain ⟨g', hg', hI'⟩ := genK22_expBody_ok (lib := lib) H hmM t jj hσ'
+      refine ⟨_, ?_, g'.memory, rfl, by simpa [Nat.add_assoc] using hI'⟩
+      rw [scope_expFrame]
+      simp only [zero_add, List.cons_append, List.nil_append]
+      rw [hg', bind_ok_eq]
+      try rfl)
+    ((List.range L.topK).map fun (k : Nat) => [(`j, Expr.Scalar.integer ((0 : Int) + k))]) (fun b hb => by
+      obtain ⟨jj, hjj, rfl⟩ := List.mem_map.1 hb
+      exact ⟨⟨jj, List.mem_range.1 hjj⟩, rfl⟩) 0 f (by simp) ⟨σ, rfl, by simpa using hσ⟩
+  obtain ⟨σ', rfl, hσ'⟩ := hI
+  refine ⟨σ', hg, ?_⟩
+  have : (k + 1) * L.topK = k * L.topK + (0 + ((List.range L.topK).map fun (k : Nat) =>
+      [(`j, Expr.Scalar.integer ((0 : Int) + k))]).length) := by
+    simp [Nat.succ_mul]
+  rw [this]; exact hσ'
+
+theorem stridedTokens_length_le (L : LayoutParams) (tx : Nat) :
+    (L.stridedTokens tx).length ≤ L.numTokens := by
+  simpa using (L.stridedTokens_nodup tx).length_le_card
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The expert segment `DL:96–101` runs** (`h2` of the expert `CurSim` theorems): from a start
+frame with the facts of `K22ExpLoopFrame` and counts with room for `M` increments, where `M` is the
+thread's token count times `num_topk`, the `DL:96` loop succeeds, and afterwards memory outside the
+written cells is the start frame's and every count is an `int32` value. -/
+theorem genK22_expSeg_ok (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {c : Worker}
+    {lib : Ops.Library} {L : LayoutParams} {rank : Rank} {tx : Nat} {g1 : Expr.Frame} {bv ev : Int}
+    {rsh : Expr.Region} (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh)
+    (h0 : ExpMem c g1 rsh tx ((L.stridedTokens tx).length * L.topK) 0 g1.memory) :
+    ∃ g2, (stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1) lib).run g1 = .ok g2 ∧
+      g2 = { g1 with memory := g2.memory } ∧
+      ExpMem c g1 rsh tx ((L.stridedTokens tx).length * L.topK)
+        ((L.stridedTokens tx).length * L.topK) g2.memory := by
+  set M := (L.stridedTokens tx).length * L.topK
+  have hplan := genK22_tokenLoop_plan L H.h256 H.htx (intBound g1) g1.fixed H.fi
+    (by simp [intBound, eval_ident H.ltx, bind, Except.bind, pure, Except.pure])
+    (by simp [intBound, eval_ident H.nt, bind, Except.bind, pure, Except.pure])
+    (by simp [intBound, eval_ident H.th, bind, Except.bind, pure, Except.pure]) [expTopk]
+  have hg1 : g1 = expFrame g1 g1.memory [] := rfl
+  have hL : (stmtFx c expLoop lib).run g1 =
+      (loopPlan g1 ⟨.serial, [tokenRange], [expTopk]⟩ >>= fun plan =>
+        (Fx.iter (fun b => Fx.scope b (stmtsFx c [expTopk] lib)) plan).run g1) :=
+    stmtFx_loop_run c lib rfl g1
+  have hp : loopPlan g1 ⟨.serial, [tokenRange], [expTopk]⟩ = _ := hplan
+  have h1 : ∀ (s : Statement) (f : Expr.Frame),
+      (stmtsFx c [s] lib).run f = ((stmtFx c s lib).run f >>= fun g => .ok g) := fun _ _ => rfl
+  rw [dl95C_take1_eq, h1, hL, hp, bind_ok_eq]
+  obtain ⟨g, hg, hI⟩ := Fx.iter_ok_inv (fun b => Fx.scope b (stmtsFx c [expTopk] lib))
+    (fun n g => ∃ σ', g = expFrame g1 σ' [] ∧ ExpMem c g1 rsh tx M (n * L.topK) σ')
+    (fun b => ∃ t : Fin L.numTokens, b = [(`i, Expr.Scalar.integer t.val)])
+    (L.stridedTokens tx).length
+    (fun x hx n g hn hg => by
+      obtain ⟨t, rfl⟩ := hx
+      obtain ⟨σ', rfl, hσ'⟩ := hg
+      obtain ⟨σ'', hr, hI'⟩ := genK22_expTopk_ok (lib := lib) H (k := n)
+        (Nat.mul_le_mul_right _ hn) t hσ'
+      refine ⟨_, ?_, σ'', rfl, hI'⟩
+      rw [scope_expFrame, List.append_nil, h1, hr, bind_ok_eq, bind_ok_eq]
+      try rfl)
+    ((L.stridedTokens tx).map fun t => [(`i, Expr.Scalar.integer t.val)]) (fun b hb => by
+      obtain ⟨t, -, rfl⟩ := List.mem_map.1 hb
+      exact ⟨t, rfl⟩) 0 g1 (by simp) ⟨g1.memory, hg1, by simpa using h0⟩
+  obtain ⟨σ', rfl, hσ'⟩ := hI
+  refine ⟨expFrame g1 σ' [], ?_, ?_, ?_⟩
+  · rw [hg, bind_ok_eq]
+  · rfl
+  · simpa using hσ'
+
+/-- UNSIGNED named candidate premise (round 19): the `int32` counts of `DL:101` cannot overflow,
+because the tokens times `num_topk` stay below `2^31`. Every count `[tx, e]` is incremented at
+most once per pair `(i, j)` the thread visits, at most `numTokens · topK` times; the pin keeps the
+counts in `int32` (`DL:88`) and its `+= 1` is checked against signed overflow here (#971). The
+pinned host code does not check this bound. -/
+def K22ExpertCountBound (L : LayoutParams) : Prop := L.numTokens * L.topK < 2^31
+
+/-- From zero counts, under the count bound, the counts have room for every increment. -/
+theorem expMem_zero {c : Worker} {g1 : Expr.Frame} {rsh : Expr.Region} {L : LayoutParams} {tx : Nat}
+    (hz : ∀ e < 4, g1.memory.cell (rowCell rsh tx e) = .of .int 0) (hB : K22ExpertCountBound L) :
+    ExpMem c g1 rsh tx ((L.stridedTokens tx).length * L.topK) 0 g1.memory := by
+  refine ⟨fun _ _ => rfl, fun e he => ⟨0, hz e he, by norm_num, ?_⟩⟩
+  have hl := Nat.mul_le_mul_right L.topK (stridedTokens_length_le L tx)
+  unfold K22ExpertCountBound at hB
+  push_cast
+  omega
+
+/-- **The expert segment runs from zero counts** under `K22ExpertCountBound` (round 19). -/
+theorem genK22_expSeg_ok_zero (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {c : Worker}
+    {lib : Ops.Library} {L : LayoutParams} {rank : Rank} {tx : Nat} {g1 : Expr.Frame} {bv ev : Int}
+    {rsh : Expr.Region} (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh)
+    (hz : ∀ e < 4, g1.memory.cell (rowCell rsh tx e) = .of .int 0) (hB : K22ExpertCountBound L) :
+    ∃ g2, (stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1) lib).run g1 = .ok g2 :=
+  let ⟨g2, h, _⟩ := genK22_expSeg_ok cfg clearCfg H (expMem_zero hz hB)
+  ⟨g2, h⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
