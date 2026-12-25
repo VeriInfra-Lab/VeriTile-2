@@ -3033,4 +3033,103 @@ theorem genK22C_run1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
     (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm hbind)
     cw cw' hAm hBm hij hx hy hpx hpy p hcls
 
+
+/-! ## 20. The head scalars carried to the rank segment (round 7, writer 1's join)
+
+Writer 1's join (#2597 comment 8074795895), landed here with its `genK22C_var_frame_barrier`
+hypothesis discharged: thread `a`'s first step from its start cursor runs the head segment
+`DL:78–120` (`genK22C_clearBarrier_segMem`); along a later stretch in which `a` owns only its
+barrier halves, a head scalar bound to its `int32` cell reads in the later memory as in the head
+walk's end frame `g3`. `genK22C_seg_scalar_join_rank` instantiates it at `rank_begin_idx` and
+`rank_end_idx`. -/
+
+/-- UNSIGNED. **The join, from the start cursor** (writer 1 round 24). Thread `a`'s first step
+`hstep` from its start cursor `p` in `s0` (the head segment `DL:78–120`) ends in `s`. Along a
+later stretch `r` from `s` to `u` the thread owns only its barrier halves. At the resumed cursor
+`p2` of the clear barrier (`genK22C_clearBarrier_resume_names`), a head scalar `n` (bound in `g3`
+to its `int32` cell, with storage `n.toString`) read in `u.mem` evaluates as in `g3`. -/
+theorem genK22C_seg_scalar_join_run (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {s0 s u : Config (Except String Cursor)} {cs : Schedule} {p : Cursor}
+    (hpc : s0.pc a.threadAgent = some (.ready (.ok p))) {g t tx : Nat}
+    (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (hag : a.worker.agent = .thread a.worker.cta g t) {g1 g2 g3 : Expr.Frame}
+    (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        (p.frame s0.mem) = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.false))
+    (h2 : (stmtsFx a.worker (((genBodyC cfg clearCfg).drop 9).take 6)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 = .ok g2)
+    (hg2 : Expr.eval g2 rankGuard = .ok (.boolean Bool.true))
+    (h3 : (stmtsFx a.worker ((armOf (dl118C cfg clearCfg)).take 2)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g2 = .ok g3)
+    (hn : SyncCut.threadsOf g3.names = .ok 256) (hk : SyncCut.phaseOf g3.names = .ok 0)
+    (hstep : step (genLaunchC env σ threads cfg clearCfg) s0 (.agent a.threadAgent) s)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u)
+    (htid : a.worker.tid = some t)
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread a.worker.cta g' t) ∨
+        ∃ e k, o = .issued (.thread a.worker.cta g t) e ∧ e.event = SyncCut.half a.worker.cta 256 k)
+    {n : Name} (hstn : a.worker.storage n = n.toString) (hnp : (n == SyncCut.phaseName) = Bool.false)
+    {p2 : Cursor}
+    (hnames : p2.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: g3.names)
+    (hfl : p2.floats = g3.floats)
+    (hl : g3.names.lookup n = some (.region (k22Var a.worker n))) :
+    Expr.eval (p2.frame u.mem) (sc n) = Expr.eval g3 (sc n) := by
+  have e0 : ({ (k22Var a.worker n).base with offset := (k22Var a.worker n).base.offset + 0 } : Addr) =
+      { (k22Var a.worker n).base with offset := 0 } := by
+    simp [k22Var, Allocation.addr]
+  have hs : s.mem = g3.memory :=
+    genK22C_clearBarrier_segMem env σ threads cfg clearCfg h he hr hth hpc htodo hsig hpend hterm
+      hag h1 hg1 h2 hg2 h3 hn hk hstep
+  refine eval_sc_cell0 hl rfl ?_ hfl ?_
+  · show p2.names.lookup n = _
+    rw [hnames, lookup_cons_ne hnp, lookup_cons_ne hnp]
+  · rw [e0, hs.symm]
+    exact genK22C_var_frame_barrier env σ threads cfg clearCfg r htid hnt hstn
+
+/-- UNSIGNED. **The join at the two rank-range scalars**: `genK22C_seg_scalar_join_run` at
+`rank_begin_idx` and `rank_end_idx`; neither is the reserved phase name. -/
+theorem genK22C_seg_scalar_join_rank (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {s0 s u : Config (Except String Cursor)} {cs : Schedule} {p : Cursor}
+    (hpc : s0.pc a.threadAgent = some (.ready (.ok p))) {g t tx : Nat}
+    (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (hag : a.worker.agent = .thread a.worker.cta g t) {g1 g2 g3 : Expr.Frame}
+    (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        (p.frame s0.mem) = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.false))
+    (h2 : (stmtsFx a.worker (((genBodyC cfg clearCfg).drop 9).take 6)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 = .ok g2)
+    (hg2 : Expr.eval g2 rankGuard = .ok (.boolean Bool.true))
+    (h3 : (stmtsFx a.worker ((armOf (dl118C cfg clearCfg)).take 2)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g2 = .ok g3)
+    (hn : SyncCut.threadsOf g3.names = .ok 256) (hk : SyncCut.phaseOf g3.names = .ok 0)
+    (hstep : step (genLaunchC env σ threads cfg clearCfg) s0 (.agent a.threadAgent) s)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u)
+    (htid : a.worker.tid = some t)
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread a.worker.cta g' t) ∨
+        ∃ e k, o = .issued (.thread a.worker.cta g t) e ∧ e.event = SyncCut.half a.worker.cta 256 k)
+    (hsb : a.worker.storage `rank_begin_idx = (`rank_begin_idx : Name).toString)
+    (hse : a.worker.storage `rank_end_idx = (`rank_end_idx : Name).toString)
+    {p2 : Cursor}
+    (hnames : p2.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: g3.names)
+    (hfl : p2.floats = g3.floats)
+    (hlb : g3.names.lookup `rank_begin_idx = some (.region (k22Var a.worker `rank_begin_idx)))
+    (hle : g3.names.lookup `rank_end_idx = some (.region (k22Var a.worker `rank_end_idx))) :
+    Expr.eval (p2.frame u.mem) (sc `rank_begin_idx) = Expr.eval g3 (sc `rank_begin_idx) ∧
+      Expr.eval (p2.frame u.mem) (sc `rank_end_idx) = Expr.eval g3 (sc `rank_end_idx) :=
+  ⟨genK22C_seg_scalar_join_run env σ threads cfg clearCfg h he hr hth hpc htodo hsig hpend hterm
+      hag h1 hg1 h2 hg2 h3 hn hk hstep r htid hnt hsb (by decide) hnames hfl hlb,
+    genK22C_seg_scalar_join_run env σ threads cfg clearCfg h he hr hth hpc htodo hsig hpend hterm
+      hag h1 hg1 h2 hg2 h3 hn hk hstep r htid hnt hse (by decide) hnames hfl hle⟩
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
