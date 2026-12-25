@@ -1849,7 +1849,7 @@ theorem rs612_readerValues_of_slices {N L : Nat} {tma : Bool} {rows cols pid : N
   refine ⟨_, rfl, fun v hv => ?_⟩
   simp [rs612Output, hout v hv]
 
-/-- Signed (#2621, owner list 80 item 9, 2026-12-24; FrozenStatements row 504, a tutorial row
+/-- Signed (#2621, owner list 81 item 8, 2026-12-25; FrozenStatements row 504, a tutorial row
 outside the main result).
 **Exact BF16 output equivalence between `RS:612` and `T06.Nodes.Readers`:**
 for ALL `N, L`, `tma : Bool`, `rows, cols`, ANY valid `SmsMode` (both final
@@ -2472,7 +2472,7 @@ theorem rs612_launch_completes {N L : Nat} {tma : Bool} {rows cols : Nat} {mode 
   obtain ⟨cs, f, run, done⟩ := rs612_launch_can_complete hvalid hinit [] _ (.nil _)
   exact ⟨cs, f, run, done, rs612_launch_drf hvalid hinit cs f run⟩
 
-/-- Signed (#2621, owner list 80 item 9, 2026-12-24; FrozenStatements row 505, a tutorial row
+/-- Signed (#2621, owner list 81 item 8, 2026-12-25; FrozenStatements row 505, a tutorial row
 outside the main result).
 **Concurrent all-CTA `RS:612` reader judgment (`ImplementsAll` + `CanCompleteFromEveryPrefix`
 + `Completes`):** for ALL `N, L`, `tma : Bool`, `rows, cols`, ANY valid `SmsMode`

@@ -875,7 +875,7 @@ theorem exists_handoff_state {N L rows cols : Nat}
 
 /-! ### Part 4: Main symbolic theorem (`ComposedIntraNode` discharged) -/
 
-/-- Signed (#2621, owner list 80 item 9, 2026-12-24; FrozenStatements row 503, a tutorial row
+/-- Signed (#2621, owner list 81 item 8, 2026-12-25; FrozenStatements row 503, a tutorial row
 outside the main result).
 **Main #2621 theorem (option (ii), fully symbolic in `N ≥ 2`, `L ≥ 2`,
 `rows × cols`, `tma : Bool`):** on the repaired 3-change T08 full-mesh variant
