@@ -8,6 +8,7 @@ import VeriTile.TileLang.Scale.MemCut
 import VeriTile.TileLang.Scale.WaitCut
 import VeriTile.TileLang.Scale.PutCut
 import VeriTile.TileLang.Scale.PutVecCut
+import VeriTile.TileLang.Scale.PutBlockCut
 
 /-! UNSIGNED (#2637). CTA or thread cursor for a specialized TileScale statement stream.
 A cut retains the source site for lowering, not an event inferred from its name.
@@ -527,6 +528,50 @@ noncomputable def resolvePutWarpVec (q : Cursor) (s : Statement) (a : Agent) (ar
   PutVec.step a P c (t % 32) (← PutCut.stepOf q.names) (q.names.lookup PutCut.valueName)
     (q.putNext s) q.putDone
 
+/-! ## `T.put_block` cut (#2774) -/
+
+/-- `T.put_block(src, dst, size, dst_pe=-1)` (`tilelang/language/distributed/common.py` at
+`71e71457`, lowered to `tl::cp_block<size>`): the source range on this rank, the destination
+range moved to the peer, and the chunk length `16 / sizeof(dtype)`. `size` is a template
+argument, so it is a literal or a launch-bound natural, and positive. Both start offsets must
+be chunk-aligned (the bases are assumed 16-byte aligned, `PutBlockCut`), and the two ranges
+disjoint. -/
+noncomputable def putBlockPlan (q : Cursor) (a : Agent) (args : List Argument) :
+    Except String (PutCut.Plan × Nat) := do
+  unless (TileSignature.binds ⟨[`src, `dst, `size, `dst_pe], 3, 4⟩ args) do
+    throw "invalid put_block arguments"
+  let some src := scaleArg? args `src 0 | throw "missing put_block source"
+  let some dst := scaleArg? args `dst 1 | throw "missing put_block destination"
+  let n ← q.putSize (scaleArg? args `size 2)
+  unless 0 < n do throw "put_block size must be positive"
+  let s ← PutCut.range (q.frame (.single default)) src n
+  let d ← PutCut.range (q.frame (.single default)) dst n
+  unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do
+    throw "put_block source and destination dtypes differ"
+  let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported put_block dtype"
+  let s0 ← MemCut.peer a q.names s.base none
+  let peerArg := scaleArg? args `dst_pe 3
+  let pe ← q.peArg peerArg
+  -- `PutOpNode::is_distributed`: only the literal `-1` is local.
+  let literal := match peerArg with | none | some (.neg (.integer 1)) => Bool.true | _ => Bool.false
+  if pe == some (-1) && !literal then throw "non-literal peer -1"
+  let d0 ← MemCut.peer a q.names d.base pe
+  unless s0.offset % c = 0 && d0.offset % c = 0 do throw "put_block range is not 16-byte aligned"
+  unless PutCut.disjoint s0 d0 n do throw "put_block ranges are not disjoint"
+  return (⟨s0, d0, n⟩, c)
+
+/-- One event of thread `t`'s elements (`PutBlockCut.owner`) in a block of
+`SyncCut.threadsOf` threads. The reserved bindings and the resumption are those of
+`resolvePutWarp`. -/
+noncomputable def resolvePutBlock (q : Cursor) (s : Statement) (a : Agent) (args : List Argument) :
+    Except String (Next (Except String Cursor)) := do
+  let .thread _ _ t := a | throw "put_block needs a thread agent"
+  let B ← SyncCut.threadsOf q.names
+  unless t < B do throw "put_block thread outside the block"
+  let (P, c) ← q.putDone.putBlockPlan a args
+  PutBlockCut.step a P (PutBlockCut.elems B c P.size t) (← PutCut.stepOf q.names)
+    (q.names.lookup PutCut.valueName) (q.putNext s) q.putDone
+
 /-- #2804 F5. `T.sync_threads()` is the two events of the signed D8 row: the
 arrival, then the return. Between them the same statement stays at the head of
 the continuation, so the return is resolved at that site after an empty segment.
@@ -608,6 +653,7 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.put_warp args =>
     if PutVec.vectorized (scaleArg? args `enable_aggressive_vectorize 5) then q.resolvePutWarpVec s a args
     else q.resolvePutWarp s a args
+  | .invoke `T.put_block args => q.resolvePutBlock s a args
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
