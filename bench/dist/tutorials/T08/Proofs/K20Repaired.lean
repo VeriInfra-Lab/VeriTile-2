@@ -875,7 +875,9 @@ theorem exists_handoff_state {N L rows cols : Nat}
 
 /-! ### Part 4: Main symbolic theorem (`ComposedIntraNode` discharged) -/
 
-/-- **Main #2621 theorem (option (ii), fully symbolic in `N ≥ 2`, `L ≥ 2`,
+/-- Signed (#2621, owner list 80 item 9, 2026-12-24; FrozenStatements row 503, a tutorial row
+outside the main result).
+**Main #2621 theorem (option (ii), fully symbolic in `N ≥ 2`, `L ≥ 2`,
 `rows × cols`, `tma : Bool`):** on the repaired 3-change T08 full-mesh variant
 (`reduce_scatter_mesh_put_fixed.py`), `ComposedIntraNode` is **discharged**
 (no longer a premise).
@@ -1213,3 +1215,35 @@ info: Trust assumptions used by k20_repaired_nonvacuity_witness:
 #print_trust_assumptions k20_repaired_nonvacuity_witness
 
 end VeriTile.Bench.T08.K20Repaired
+
+#stmtSurfaceSubset VeriTile.Bench.T08.K20Repaired.k20_repaired_full_s7 ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T05.BF16.addWords,
+   VeriTile.Bench.T06.Nodes.Grid.GlobalValues, VeriTile.Bench.T06.Nodes.Grid.GlobalWords,
+   VeriTile.Bench.T06.Nodes.Grid.LocalExact, VeriTile.Bench.T06.Nodes.Grid.NodeExact,
+   VeriTile.Bench.T06.Nodes.Grid.call, VeriTile.Bench.T06.Nodes.Grid.issued,
+   VeriTile.Bench.T06.Nodes.Grid.launch, VeriTile.Bench.T06.Nodes.Grid.marker,
+   VeriTile.Bench.T06.Nodes.Grid.observation, VeriTile.Bench.T06.Nodes.Grid.readerOcc,
+   VeriTile.Bench.T06.Nodes.Grid.reference, VeriTile.Bench.T06.Nodes.Grid.world,
+   VeriTile.Bench.T06.Nodes.Readers.output, VeriTile.Bench.T06.Nodes.dest,
+   VeriTile.Bench.T06.Nodes.node, VeriTile.Bench.T06.Nodes.packet, VeriTile.Bench.T06.Nodes.sender,
+   VeriTile.Bench.T06.ShardReaders.index, VeriTile.Bench.T06.ShardReaders.offset,
+   VeriTile.Bench.T06.WorldBarrier.round, VeriTile.Bench.T06.readBF16,
+   VeriTile.Bench.T08.K20Repaired.IntraToInterHandoff,
+   VeriTile.Bench.T08.K20Repaired.IntraValidInit, VeriTile.Bench.T08.K20Repaired.intraPacket,
+   VeriTile.Bench.T08.K20Repaired.intraSourceCut, VeriTile.Bench.T08.K20Repaired.intraWords,
+   VeriTile.Bench.T08.K20Repaired.relabelTransfer, VeriTile.Bench.T08.K20Repaired.rs608Call,
+   VeriTile.Bench.T08.K20Repaired.rs608Issued, VeriTile.Bench.T08.K20Repaired.rs608World,
+   VeriTile.Bench.T08.K20Repaired.rs609JoinUse, VeriTile.Bench.T08.K20Repaired.transposeRank,
+   VeriTile.Bench.T08.K20Suffix.sourceCut, VeriTile.Dist.Addr, VeriTile.Dist.Addr.space,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Complete,
+   VeriTile.Dist.Completes, VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine,
+   VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell, VeriTile.Dist.Event,
+   VeriTile.Dist.Event.initiate, VeriTile.Dist.HB, VeriTile.Dist.HostBarrier.Call,
+   VeriTile.Dist.HostBarrier.Call.RunAdmitted, VeriTile.Dist.HostBarrier.Call.joins,
+   VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch, VeriTile.Dist.Launch.initial,
+   VeriTile.Dist.Machine.history, VeriTile.Dist.Machine.mem, VeriTile.Dist.Occurrence,
+   VeriTile.Dist.Occurrence.delivered, VeriTile.Dist.Run, VeriTile.Dist.Schedule,
+   VeriTile.Dist.Space, VeriTile.Dist.Space.global, VeriTile.Dist.StreamJoinOrder.Use,
+   VeriTile.Dist.StreamJoinOrder.Use.Admitted, VeriTile.Dist.StreamJoinOrder.ordered,
+   VeriTile.Dist.Transfer, VeriTile.Tests.T05Pilot.Coordinate, VeriTile.Tests.T05Pilot.senders,
+   VeriTile.Triton.FP.Format.bf16, VeriTile.Triton.FP.Value.toRat?, VeriTile.Triton.MemCell]

@@ -65,6 +65,9 @@ class SourceTrust(unittest.TestCase):
     def test_d3_signed_scope(self):
         self.reject(0, "D3\t315-322\t", "D3\t-\t", "D3: invalid signed scope")
 
+    def test_k20_outside_census(self):
+        self.reject(1, "\n503\t", "\n506\t", "not every trust print is assigned")
+
     def test_stale_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
