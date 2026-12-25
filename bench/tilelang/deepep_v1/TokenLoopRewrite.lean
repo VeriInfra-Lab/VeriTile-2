@@ -29,8 +29,9 @@ inner loop is placed inside the outer body, and `k25_to_rewritten`, `k26_to_rewr
 of `k25Rewritten`, `k26Rewritten` and `k28Rewritten` with the same values off the fresh names.
 
 **Not proved.** The converse (every run of the rewritten loop is a source run) is not stated here.
-`FreshNames` and the two hypotheses of `runCounter_sound` are not instantiated for the executor's
-own frames (`Expr.Frame` with `Exec.execStmts`): no reading on `Expr.Frame` is built.
+The two hypotheses of `runCounter_sound` are not instantiated for the executor's own frames.
+`TokenLoopReceiverRound` (round 3) builds a reading and a `FreshNames` on executor frames, with
+the fresh names kept beside the frame (`execReading`, `execFresh`).
 
 **`Reading.frame` (round 3).** The frame law now counts `T.ld` result operands as written
 (`writes` in `TokenLoopCounting`); the round-2 caveat that a faithful `T.ld` reading did not
