@@ -33,6 +33,9 @@ def tileSignatureAt : Mode → Name → Option TileSignature
     | `T.atomic_max | `T.atomic_min => some ⟨[`dst, `value, `memory_order, `return_prev], 2, 2⟩
     | `T.use_swizzle => some ⟨[`panel_size, `order, `enable], 1, 3⟩
     | `T.annotate_layout => some ⟨[`layout_map], 1, 1⟩
+    -- #2804 P6. builtin.py:1082-1084 at 9ba8a605: no operand (`tl.sync_warp`, builtin.cc:389,
+    -- `set_num_inputs(0)`), printed as `__syncwarp()` (codegen_cuda.cc:2752-2753).
+    | `T.sync_warp => some ⟨[], 0, 0⟩
     | _ => none
 
 /-- Bind source operands without assigning defaults. The local copy builder
