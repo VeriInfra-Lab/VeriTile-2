@@ -79,6 +79,16 @@ private def shuffle (n : Name) : Statement := .assign (.variable n)
 #guard result [loop [.branch cond [declD `x "int32", use `x] []]] == readBefore `x
 #guard result [.whileLoop cond [declD `x "int32", use `x, .update (.variable `k) .add (.integer 1)]] ==
   readBefore `x
+-- Review 8064038569: a first read inside a loop that does not hold the declaration stays refused;
+-- without warp specialization the pin allocates the cell in that loop body and writes 0 each iteration.
+#guard result [declD `x "int32", loop [use `x, .assign (.variable `x) (.integer 5)]] == readBefore `x
+#guard result [declD `x "int32", loop [.whileLoop cond [use `x, .assign (.variable `x) (.integer 5)]]] ==
+  readBefore `x
+#guard result [declD `x "int32", .whileLoop (.binary .lt (.ident `x) (.integer 2)) [.assign (.variable `x) (.integer 5)]] ==
+  readBefore `x
+-- A read after the loop, or inside it after a store outside it, is not affected.
+#guard result [declD `x "int32", loop [.assign (.variable `x) (.integer 5)], use `x] == "accepted"
+#guard result [declD `x "int32", .assign (.variable `x) (.integer 1), loop [use `x]] == "accepted"
 #guard result [.assign (.variable `x) (.call `T.alloc_var [.pos (.string "int32"),
     .keyword `init (.binary .add (.ident `x) (.integer 1))])] == readBefore `x
 
