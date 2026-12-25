@@ -10,7 +10,8 @@ UNSIGNED, CANDIDATE, NO CLAIM.
   it refuses with `Nested.loopRefusal` (`genK27_dc52_refused`). Whichever happens, no walk
   through the scan arm completes. So a scan thread whose start walk selects the scan arm takes
   no step: its start segment fails (the segment's `run` is `none`). The initial configuration is
-  then a `Fault` for every `N ≥ 1` and `C ≥ 1`, and any later K27 `¬ Fault`, `Safe` or
+  then a `Fault` for every `N ≥ 1` and `C ≥ 1` (proved in Lean as
+  `GeneratedK27Clear.genK27_initial_fault`), and any later K27 `¬ Fault`, `Safe` or
   `ImplementsAll` claim on this launch is false until the front end admits `DC:47` (`T.ceildiv`,
   #2928) and `DC:45` (`T.thread_return`).
 
@@ -21,7 +22,7 @@ UNSIGNED, CANDIDATE, NO CLAIM.
   `DC:36` arrival, a singleton group of the thread (`BlocksCut.half` at phase `0`, key `0`,
   `T N` arrivals). `name_beq` turns the `Name` tests of the frame lookups into decisions.
 
-Not proved here: any CTA-0 step past the `DC:36` arrival, and where in the scan-arm prefix each
+Not proved here (`GeneratedK27Clear` proves the CTA-0 steps from the `DC:36` return to patched 40): where in the scan-arm prefix each
 scan thread's walk fails. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27Start
