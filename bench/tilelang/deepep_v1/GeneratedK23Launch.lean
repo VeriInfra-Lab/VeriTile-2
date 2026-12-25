@@ -1,4 +1,5 @@
 import bench.tilelang.deepep_v1.ReachWrap
+import bench.tilelang.deepep_v1.NestedScopedReach
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
@@ -1374,5 +1375,75 @@ theorem stage1_nonvacuous (ctx : Worker) (layout : Addr → Option Frontend.Sign
 #print axioms cta0_next_dd61
 #print axioms stage_step
 #print axioms stage1_nonvacuous
+
+/-! ## Round 4: the obligations at every reachable state (`NestedScopedReach`, from #2917)
+
+`NestedScopedReach.reach_good` shows that every reachable state of a nested-site program keeps
+scoped names and waits only on singleton groups of its own agent, for any front end that the
+resolvers cover. The generated K23 launch satisfies its hypothesis `NestedStarts`, so
+`K23FootReach`, `K23CasReach` and `OwnActor` hold at every reachable state, without the scalar
+premise and without using that the threads are stuck. -/
+
+/-- The thread worker acts as its own agent. -/
+theorem worker_agent (N E C T r bx tx : Nat) :
+    (genArgs N E C T r bx tx).worker.agent = genAgent r bx tx := rfl
+
+/-- **`NestedStarts` for the generated K23 launch.** Every started thread runs the nested-site
+program of its own worker with the sound per-thread library, from a start with scoped names. -/
+theorem genK23_nestedStarts (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (N E C A T : Nat) : NestedScopedReach.NestedStarts (genK23Launch plan env σ₀ N E C A T) := by
+  intro a pc hs
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  refine ⟨fun p hp => ?_, (genArgs N E C T r bx tx).worker, (genArgs N E C T r bx tx).signalRegion,
+    genLib plan N E C T r bx tx, genK23_program plan env σ₀ hr hbx htx, worker_agent N E C T r bx tx,
+    contractsSoundAt_threadLibraryAt _ plan, thread_allocsScoped _ _ _⟩
+  subst hp
+  exact genK23_start_scoped plan env σ₀ hr hbx htx hs
+
+/-- **`K23FootReach` at every reachable state** (not vacuous: it does not use `genK23_start_stuck`). -/
+theorem genK23_footReach_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (N E C A T : Nat) : K23FootReach (genK23Launch plan env σ₀ N E C A T) :=
+  NestedScopedReach.nested_footprints (genK23_nestedStarts plan env σ₀ N E C A T)
+
+/-- **`K23CasReach` at every reachable state**: every group is a singleton. -/
+theorem genK23_casReach_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (N E C A T : Nat) : K23CasReach (genK23Launch plan env σ₀ N E C A T) :=
+  fun a h t k hr => (NestedScopedReach.nested_groups (genK23_nestedStarts plan env σ₀ N E C A T) a h t k hr).1
+
+/-- **`OwnActor` at every reachable state**: the member of every group is the waiting thread. -/
+theorem genK23_ownActor_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (N E C A T : Nat) : OwnActor (genK23Launch plan env σ₀ N E C A T) := by
+  intro a h t k hr x hx
+  obtain ⟨h1, h2, -⟩ := NestedScopedReach.nested_reach_good (genK23_nestedStarts plan env σ₀ N E C A T) hr
+  subst h1
+  rw [List.mem_singleton] at hx
+  subst hx
+  exact h2
+
+/-- CANDIDATE, NO CLAIM. **The K23 wrapper's `SoundLaunch` with `footprints`, the group shape and
+`OwnActor` discharged at every reachable state**, under `K23GridRank`; only `rosters` stays a
+hypothesis. Unlike `k23Wrap_soundLaunch_sym`, it uses neither `N < 2^31` nor that the threads are
+stuck, so it stays true when the scalar and warp steps land. -/
+theorem k23Wrap_soundLaunch_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hg : K23GridRank env N)
+    (hros : ∀ s sched f, Run (genK23Launch plan env σ₀ N E C A T)
+      ((genK23Launch plan env σ₀ N E C A T).initial s) sched f →
+      RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace) :
+    SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
+  k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach_all plan env σ₀ N E C A T)
+    (genK23_casReach_all plan env σ₀ N E C A T) (genK23_ownActor_all plan env σ₀ N E C A T) hros
+
+#axiomsClean worker_agent
+#axiomsClean genK23_nestedStarts
+#axiomsClean genK23_footReach_all
+#axiomsClean genK23_casReach_all
+#axiomsClean genK23_ownActor_all
+#axiomsClean k23Wrap_soundLaunch_reach
+#print axioms worker_agent
+#print axioms genK23_nestedStarts
+#print axioms genK23_footReach_all
+#print axioms genK23_casReach_all
+#print axioms genK23_ownActor_all
+#print axioms k23Wrap_soundLaunch_reach
 
 end VeriTile.Bench.DeepEP.GeneratedK23
