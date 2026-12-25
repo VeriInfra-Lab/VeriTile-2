@@ -400,6 +400,19 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
 
 /-- Execute one expression statement; an error returns no partially updated frame. -/
 def step (f : Frame) : Statement → Except String Frame
+  -- #2804 P7 (K23 DD:57): `a, b = x, y` as the pin (TVM 23bce012). The whole right side is
+  -- evaluated before any binding (`tir/parser.py:274`), so the assignment is simultaneous;
+  -- duplicate targets are refused (`core/parser.py:562-563`); Python unpacking needs equal arity
+  -- (`core/evaluator.py:566–607`); each name is then bound as a single-name assignment.
+  -- A component that is not a scalar (a nested tuple, a buffer) is refused.
+  | .assign (.unpack ns) (.tuple xs) => do
+    let vs ← xs.mapM (eval f)
+    unless ns.Nodup do throw "duplicate unpacking target"
+    unless ns.length == vs.length do throw "unpacking arity differs from the tuple"
+    (ns.zip vs).foldlM (fun g p => assign g (.variable p.1) p.2) f
+  -- One arm per target kind, so that these equations carry no hypothesis excluding a tuple.
+  | .assign (.variable n) x => do assign f (.variable n) (← eval f x)
+  | .assign (.index n cs) x => do assign f (.index n cs) (← eval f x)
   | .assign dst x => do assign f dst (← eval f x)
   | .update dst op x => do
     let old ← match dst with

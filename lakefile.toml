@@ -959,6 +959,7 @@ globs = [
   "tests.lean.TileLangAlloc",
   "tests.lean.TileLangExpr",
   "tests.lean.TileLangScalarPaths",
+  "tests.lean.TileLangTuplePin",
   "tests.lean.TileLangLoops",
   "tests.lean.TileLangTileOps",
   "tests.lean.TileLangExec",
