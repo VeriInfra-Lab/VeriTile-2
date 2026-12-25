@@ -1611,6 +1611,209 @@ theorem exitChecked_run (ctx : Worker) {f : Expr.Frame} {i : Name} {v : Nat}
     exact exit_run ctx hv hi ss c hc.1 hc.2.1 hc.2.2 σ
   · cases he
 
+/-! ## Bridge to `Nested.program` (#2804 P5b)
+
+On a cursor whose statements hold no loop that hides a site (`loopHides`), at any depth, this
+module's walk is `Nested.walk` and its program has `Nested.program`'s segment and next event. -/
+
+/-- A loop whose body hides a site: the only statement the two walks treat differently. -/
+def loopHides (signals : List Name) : Statement → Bool
+  | .loop _ _ _ body => Macro.anyNestedList (Cursor.site signals) body
+  | _ => Bool.false
+
+private theorem anyNested_self {p : Statement → Bool} {s : Statement} (h : p s = Bool.true) :
+    Macro.anyNested p s = Bool.true := by
+  cases s <;> simp [Macro.anyNested, h]
+
+private theorem anyNestedList_of_mem {p : Statement → Bool} {s : Statement} :
+    ∀ {l : List Statement}, s ∈ l → Macro.anyNested p s = Bool.true →
+      Macro.anyNestedList p l = Bool.true
+  | _ :: ss, .head _, h => by simp [Macro.anyNestedList, h]
+  | _ :: ss, .tail _ hm, h => by simp [Macro.anyNestedList, anyNestedList_of_mem hm h]
+
+private theorem unitHead_hides {signals : List Name} {s : Statement}
+    {x : Name × Nat × List Statement × Statement × List Statement}
+    (h : unitHead? signals s = some x) :
+    ∃ bs it args body, s = .loop bs it args body ∧
+      Macro.anyNestedList (Cursor.site signals) body = Bool.true := by
+  unfold unitHead? at h
+  split at h
+  · rename_i i v w body
+    split at h
+    · rename_i t S hd
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true] at hc
+        refine ⟨_, _, _, body, rfl, ?_⟩
+        have ht : t ∈ body := by
+          rw [← List.takeWhile_append_dropWhile (p := replayable) (l := body), hd]; simp
+        exact anyNestedList_of_mem ht (anyNested_self hc.1.2)
+      · cases h
+    · cases h
+  · cases h
+
+mutual
+/-- A unit iteration hides a site, so hiding a stop is hiding a site. -/
+theorem anyNested_stop (signals : List Name) :
+    ∀ s, Macro.anyNested (stop signals) s = Macro.anyNested (Cursor.site signals) s
+  | .branch c yes no => by
+    simp only [Macro.anyNested, stop, unitHead?, Option.isSome_none, Bool.or_false,
+      anyNestedList_stop signals yes, anyNestedList_stop signals no]
+  | .loop bs it args body => by
+    simp only [Macro.anyNested, stop, anyNestedList_stop signals body]
+    cases hu : unitHead? signals (.loop bs it args body) with
+    | none => simp
+    | some x =>
+      obtain ⟨_, _, _, _, he, hb⟩ := unitHead_hides hu
+      cases he
+      simp [hb]
+  | .whileLoop c body => by
+    simp only [Macro.anyNested, stop, unitHead?, Option.isSome_none, Bool.or_false,
+      anyNestedList_stop signals body]
+  | .kernel n ps body => by
+    simp only [Macro.anyNested, stop, unitHead?, Option.isSome_none, Bool.or_false,
+      anyNestedList_stop signals body]
+  | .role n body => by
+    simp only [Macro.anyNested, stop, unitHead?, Option.isSome_none, Bool.or_false,
+      anyNestedList_stop signals body]
+  | .assign .. | .annotate .. | .update .. | .invoke .. | .ret .. | .assertStatic ..
+  | .breakLoop | .continueLoop => by simp [Macro.anyNested, stop, unitHead?]
+
+theorem anyNestedList_stop (signals : List Name) :
+    ∀ l, Macro.anyNestedList (stop signals) l = Macro.anyNestedList (Cursor.site signals) l
+  | [] => rfl
+  | s :: ss => by
+    simp only [Macro.anyNestedList, anyNested_stop signals s, anyNestedList_stop signals ss]
+end
+
+private theorem plain_nested (ctx : Worker) (signals : List Name)
+    (chk₁ chk₂ : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    (hc : ∀ s r, Cursor.site signals s = Bool.true → chk₁ (s :: r) = chk₂ (s :: r))
+    (s : Statement) (after : List Statement) (K Wb : Walk)
+    (hu : unitHead? signals s = none) (hd : dynamic? signals s = none) :
+    plain ctx signals chk₁ s after K lib Wb = Nested.plain ctx signals chk₂ s after K lib := by
+  have hs : stop signals s = Cursor.site signals s := by simp [stop, hu]
+  unfold plain Nested.plain
+  rw [hs, hd, anyNested_stop]
+  by_cases h : Cursor.site signals s = Bool.true
+  · simp only [h, if_true, hc s after h]
+  · rw [if_neg h, if_neg h]
+
+/-- On statements with no loop hiding a site, the walk is `Nested.walk`'s. -/
+theorem walkL_nested (ctx : Worker) (signals : List Name)
+    (chk₁ chk₂ : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    (hc : ∀ s r, Cursor.site signals s = Bool.true → chk₁ (s :: r) = chk₂ (s :: r)) :
+    ∀ l after K, Macro.anyNestedList (loopHides signals) l = Bool.false →
+      walkL ctx signals chk₁ l after K lib = Nested.walkL ctx signals chk₂ l after K lib := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl
+  cases l with
+  | nil => rfl
+  | cons s ss =>
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at hl
+    have hss := ih (sizeOf ss) (by subst hn; simp only [List.cons.sizeOf_spec]; omega) ss rfl
+      after K hl.2
+    show walkS ctx signals chk₁ s (ss ++ after) (walkL ctx signals chk₁ ss after K lib) lib =
+      Nested.walkS ctx signals chk₂ s (ss ++ after) (Nested.walkL ctx signals chk₂ ss after K lib) lib
+    rw [hss]
+    have h1 := hl.1
+    cases s
+    case branch c yes no =>
+      simp only [Macro.anyNested, loopHides, Bool.false_or, Bool.or_eq_false_iff] at h1
+      have hy := ih (sizeOf yes) (by subst hn; simp only [List.cons.sizeOf_spec,
+        Statement.branch.sizeOf_spec]; omega) yes rfl (ss ++ after)
+        (Nested.walkL ctx signals chk₂ ss after K lib) h1.1
+      have hno := ih (sizeOf no) (by subst hn; simp only [List.cons.sizeOf_spec,
+        Statement.branch.sizeOf_spec]; omega) no rfl (ss ++ after)
+        (Nested.walkL ctx signals chk₂ ss after K lib) h1.2
+      have hb : stop signals (.branch c yes no) = Cursor.site signals (.branch c yes no) := by
+        simp [stop, unitHead?]
+      simp only [walkS, Nested.walkS, hb, anyNestedList_stop, hy, hno]
+      by_cases h : Cursor.site signals (.branch c yes no) = Bool.true
+      · simp only [h, if_true, hc _ _ h]
+      · rw [if_neg h, if_neg h]
+        congr 1
+    case loop bs it args body =>
+      simp only [Macro.anyNested, loopHides, Bool.or_eq_false_iff] at h1
+      have hu : unitHead? signals (.loop bs it args body) = none := by
+        cases hx : unitHead? signals (.loop bs it args body) with
+        | none => rfl
+        | some x =>
+          obtain ⟨_, _, _, _, he, hb⟩ := unitHead_hides hx
+          cases he
+          rw [h1.1] at hb
+          cases hb
+      have hd : dynamic? signals (.loop bs it args body) = none := by
+        unfold dynamic?
+        simp only [anyNestedList_stop, h1.1, Bool.false_and]
+        split <;> try rfl
+        split <;> rfl
+      simp only [walkS, Nested.walkS]
+      exact plain_nested ctx signals chk₁ chk₂ lib hc _ _ _ _ hu hd
+    all_goals
+      simp only [walkS, Nested.walkS]
+      exact plain_nested ctx signals chk₁ chk₂ lib hc _ _ _ _ rfl rfl
+
+/-- At a remainder that is empty or starts at a site, the cut is `Cursor.cutAfter`. -/
+theorem cutIn_resume (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (r : List Statement)
+    (hr : ∀ s ss, r = s :: ss → Cursor.site p.signals s = Bool.true) (f : Expr.Frame) :
+    cutIn ctx layout (Nested.resume p r) f = (Nested.resume p r).cutAfter ctx layout f := by
+  unfold cutIn
+  split
+  · rename_i s ss _ hs
+    have hu : unitHead? (Nested.resume p r).signals s = none := unitHead_site (hr s ss hs)
+    rw [hu]
+  · rfl
+
+private theorem check_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (r : List Statement)
+    (hr : ∀ s ss, r = s :: ss → Cursor.site p.signals s = Bool.true) :
+    check ctx layout p r = Nested.check ctx layout p r := by
+  funext f
+  simp only [check, Nested.check, cutIn_resume ctx layout p r hr]
+
+/-- UNSIGNED (#2804 P5b). On a cursor with no loop hiding a site, the walk is `Nested.walk`. -/
+theorem walk_eq_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor}
+    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false) :
+    walk ctx layout p lib = Nested.walk ctx layout p lib := by
+  unfold walk Nested.walk
+  split
+  · rw [check_nested ctx layout p [] (fun _ _ h => by cases h),
+      walkL_nested ctx p.signals (check ctx layout p) (Nested.check ctx layout p) lib
+        (fun s r hs => check_nested ctx layout p (s :: r) fun _ _ he => by
+          cases he; exact hs) p.todo [] _ h]
+  · rfl
+
+/-- UNSIGNED (#2804 P5b). The bridge: on a cursor with no loop hiding a site, at any depth,
+`program` has `Nested.program`'s segment and next event, for every library. -/
+theorem program_eq_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor}
+    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false) :
+    (program ctx layout lib).segment (.ok p) = (Nested.program ctx layout lib).segment (.ok p) ∧
+      ∀ σ, (program ctx layout lib).next (.ok p) σ =
+        (Nested.program ctx layout lib).next (.ok p) σ := by
+  refine ⟨?_, fun σ => ?_⟩
+  · show (walk ctx layout p lib).fx.segment ctx (p.frame (.single default)) =
+      (Nested.walk ctx layout p lib).fx.segment ctx (p.frame (.single default))
+    rw [walk_eq_nested ctx layout lib h]
+  · show ((walk ctx layout p lib).run (p.frame σ) >>= fun fr =>
+        cutIn ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish =
+      ((Nested.walk ctx layout p lib).run (p.frame σ) >>= fun fr =>
+        (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish
+    rw [walk_eq_nested ctx layout lib h]
+    cases hw : (Nested.walk ctx layout p lib).run (p.frame σ) with
+    | error => rfl
+    | ok fr =>
+      obtain ⟨g, r⟩ := fr
+      show (cutIn ctx layout (Nested.resume p r) g).toOption.getD _ =
+        ((Nested.resume p r).cutAfter ctx layout g).toOption.getD _
+      rw [cutIn_resume ctx layout p r fun s ss he => by
+        subst he; exact Nested.walk_rest_site_lib hw]
+
 /-! ## Thread launch -/
 
 private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=

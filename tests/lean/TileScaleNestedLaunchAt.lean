@@ -314,6 +314,12 @@ section
 #axiomsClean Scale.Unroll.cutIn_unit
 #axiomsClean Scale.Unroll.exitAt_run
 #axiomsClean Scale.Unroll.threadLaunchLib_footprints
+#axiomsClean Scale.Unroll.anyNestedList_stop
+#axiomsClean Scale.Unroll.walkL_nested
+#axiomsClean Scale.Unroll.cutIn_resume
+#axiomsClean Scale.Unroll.walk_eq_nested
+#axiomsClean Scale.Unroll.program_eq_nested
+#axiomsClean Scale.Nested.threadLaunchAt_program_nested
 #axiomsClean Scale.Nested.threadLaunchAt_start
 #axiomsClean Scale.Nested.threadLaunchAt_refused
 #axiomsClean Scale.Nested.threadLaunchAt_sound

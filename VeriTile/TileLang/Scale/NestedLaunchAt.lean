@@ -61,6 +61,25 @@ theorem threadLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {�
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) :=
   Unroll.threadLaunchLib_program h
 
+/-- UNSIGNED (#2804 P5b). The bridge to the F15 definition: at a cursor with no loop hiding a
+site (`Unroll.loopHides`), a participating thread has the segment and next event of
+`Nested.program` with its per-thread library. -/
+theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) {p : Cursor}
+    (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false) :
+    ((threadLaunchAt plan env σ threads body signals floats).program a.threadAgent).segment
+        (.ok p) = (program a.worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)).segment
+        (.ok p) ∧
+      ∀ τ, ((threadLaunchAt plan env σ threads body signals floats).program a.threadAgent).next
+          (.ok p) τ = (program a.worker a.signalRegion
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)).next
+          (.ok p) τ := by
+  rw [threadLaunchAt_program h]
+  exact Unroll.program_eq_nested _ _ _ hp
+
 /-- UNSIGNED (F15, #2804). A body that passes `uniformCheck` starts as `Scale.threadLaunchAt`
 does. -/
 theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}

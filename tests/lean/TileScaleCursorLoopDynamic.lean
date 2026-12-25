@@ -160,6 +160,11 @@ private def bindW : Statement := .assign (.variable `x) (.binary .add (.ident `w
 example : walk [loop [.ident `n] [bindW, stX]] (frame [(`n, .integer 1), (`w, .int64 3)]) =
     .error Unroll.replayRefusal := by rfl'
 
+-- The bridge to `Nested.program` (`Unroll.program_eq_nested`) applies to statements with no loop
+-- hiding a site, at any depth.
+#guard !Macro.anyNestedList (Unroll.loopHides []) [site, .branch (.boolean Bool.true) [site] []]
+#guard Macro.anyNestedList (Unroll.loopHides []) [.branch (.boolean Bool.true) [loop [.ident `n]] []]
+
 /-! ## #2943 review follow-up: CTA uniformity (DL-120) of an evaluated header -/
 
 -- A CTA barrier inside an evaluated-header loop whose bound depends on the thread is refused
