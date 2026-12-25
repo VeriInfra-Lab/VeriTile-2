@@ -1758,4 +1758,273 @@ theorem k22wH3_noRace (env : Launch Unit) {p q : Addr} {k k' : AccessKind} {m m'
       ⟨257, by decide, _, rfl, rfl, rfl⟩, ⟨k22wF 0, k22wF_inv 0, k22wF_read 0, k22wF_scoped 0, rfl⟩⟩)
 
 
+/-! ## 15. Thread-local cells along every run (round 4, step 1)
+
+Every step checks that its agent may make each access it records (`step.segment`'s `access`,
+`FireGroup.cons`'s `access`, `step.deliver`'s `access`), and a cell of the local space
+`.local c t` is accessible only to thread `t` of CTA `c` (`accessible_local_iff`). So on every
+run, an occurrence that reads or writes a thread's local cell is owned by that thread
+(`run_appended_accessible`, `genK22C_local_private`). When every segment changes only its writes
+(`SegFrame`, which `genK22C_segFrame` proves for every program state of the generated launch), a
+cell that no appended occurrence accesses keeps its value (`run_cell_frame`); together, a stretch of a run
+in which thread `t` of CTA `c` owns no occurrence leaves every local cell of that thread as it was
+(`run_local_frame`, `genK22C_local_frame`). -/
+
+open private bumpMem deliverMemory from VeriTile.Dist.Exec
+
+/-- Occurrence `o` accesses only cells that its owner may access. -/
+def OccAccessible (symm : VeriTile.Triton.RegionName → Bool) (o : Occurrence) : Prop :=
+  ∀ p k m, o.access p k m → AccessibleAt symm o.owner p
+
+theorem occAccessible_segment {symm : VeriTile.Triton.RegionName → Bool} {a : Agent}
+    {R W : Set Addr} (h : ∀ p, p ∈ R ∪ W → AccessibleAt symm a p) :
+    OccAccessible symm (.segment a R W) := by
+  intro p k m hp
+  cases k <;> cases m <;> simp only [Occurrence.access] at hp
+  · exact h p (.inl hp)
+  · exact h p (.inr hp)
+
+/-- A fired group appends exactly its emissions, each under the program that fires it. -/
+theorem fireGroup_history_eq {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {xs : List Emission} {vs : List (Option VeriTile.Triton.MemCell)} (g : FireGroup l a s xs final vs) :
+    final.history = s.history ++ xs.map (Occurrence.issued a) := by
+  induction g with
+  | nil => simp
+  | cons _ _ _ _ _ ih => rw [ih]; simp
+
+theorem fireGroup_appended_accessible {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {xs : List Emission} {vs : List (Option VeriTile.Triton.MemCell)} (g : FireGroup l a s xs final vs) :
+    ∀ o ∈ xs.map (Occurrence.issued a), OccAccessible l.symm o := by
+  induction g with
+  | nil => simp
+  | cons access _ _ _ _ ih =>
+    intro o ho
+    rcases List.mem_cons.1 ho with rfl | ho
+    · intro p k m hp; exact access k p m hp
+    · exact ih o ho
+
+/-- **One step.** Every occurrence a step appends accesses only cells its owner may access. -/
+theorem step_appended_accessible {P : Type} {l : Launch P} {s u : Config P} {c : Choice}
+    (mv : step l s c u) :
+    ∃ ext, u.history = s.history ++ ext ∧ ∀ o ∈ ext, OccAccessible l.symm o := by
+  cases mv with
+  | segment _ _ _ access _ =>
+    refine ⟨_, rfl, fun o ho => ?_⟩
+    obtain rfl := List.mem_singleton.1 ho
+    exact occAccessible_segment fun p hp => (access p hp).1
+  | fire _ _ events => exact ⟨_, fireGroup_history_eq events, fireGroup_appended_accessible events⟩
+  | deliver _ _ _ _ _ access _ =>
+    refine ⟨_, rfl, fun o ho => ?_⟩
+    obtain rfl := List.mem_singleton.1 ho
+    intro p k m hp; exact access k p m hp
+
+/-- **Every run.** Every occurrence a run appends accesses only cells its owner may access. -/
+theorem run_appended_accessible {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) :
+    ∃ ext, u.history = s.history ++ ext ∧ ∀ o ∈ ext, OccAccessible l.symm o := by
+  induction r with
+  | nil => exact ⟨[], by simp, by simp⟩
+  | cons first _ ih =>
+    obtain ⟨e1, h1, a1⟩ := step_appended_accessible first
+    obtain ⟨e2, h2, a2⟩ := ih
+    refine ⟨e1 ++ e2, by rw [h2, h1, List.append_assoc], fun o ho => ?_⟩
+    rcases List.mem_append.1 ho with ho | ho
+    exacts [a1 o ho, a2 o ho]
+
+/-- From the initial configuration, every occurrence of the history. -/
+theorem run_history_accessible {P : Type} {l : Launch P} {σ : DistState} {sched : Schedule}
+    {f : Config P} (run : Run l (l.initial σ) sched f) :
+    ∀ o ∈ f.history, OccAccessible l.symm o := by
+  obtain ⟨ext, he, ha⟩ := run_appended_accessible run
+  intro o ho
+  rw [he] at ho
+  simp only [Launch.initial, List.nil_append] at ho
+  exact ha o ho
+
+theorem accessibleAt_local {symm : VeriTile.Triton.RegionName → Bool} {a : Agent} {p : Addr}
+    {c : Cta} {t : Nat} (hs : p.space = .local c t) (h : AccessibleAt symm a p) :
+    ∃ g, a = .thread c g t :=
+  accessible_local_iff.1 (hs ▸ h.1)
+
+/-- The cell `off` of a thread-lifetime allocation for thread `t` of CTA `c` is in `.local c t`. -/
+theorem Allocation.addr_space_thread {a : Allocation} (hl : a.form.lifetime = .thread) (c : Cta)
+    (t off : Nat) : (a.addr c t off).space = .local c t := by
+  cases h : a.form <;> simp [AllocForm.lifetime, h] at hl <;>
+    simp [Allocation.addr, AllocForm.space, h]
+
+/-- UNSIGNED. **Thread-local cells are private on every run of the generated launch.** On every
+run of `genLaunchC`, an occurrence that reads or writes cell `off` of a thread-lifetime allocation
+of thread `t` of CTA `c` (the cell `Allocation.addr` gives it) is owned by thread `t` of CTA `c`:
+no other thread reads or writes it. -/
+theorem genK22C_local_private (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {o : Occurrence} (ho : o ∈ f.history) {a : Allocation} (hl : a.form.lifetime = .thread)
+    {c : Cta} {t off : Nat} {k : AccessKind} {m : Dist.Mode} (hacc : o.access (a.addr c t off) k m) :
+    ∃ g, o.owner = .thread c g t :=
+  accessibleAt_local (Allocation.addr_space_thread hl c t off) (run_history_accessible run o ho _ k m hacc)
+
+/-! ### The memory frame -/
+
+theorem fire_cell_frame {P : Type} {l : Launch P} {s : Machine} {x : Emission} {mem : DistState}
+    {pending : List Outstanding} {v : Option VeriTile.Triton.MemCell} (fi : Fire l s x mem pending v) {p : Addr}
+    (hp : ∀ k m, (k, p, m) ∉ x.event.accesses) : mem.cell p = s.mem.cell p := by
+  cases fi with
+  | load => rfl
+  | fence => rfl
+  | wait => rfl
+  | initiate => rfl
+  | store a q m w =>
+    exact l.cells.read_other _ _ _ _ (by rintro rfl; exact hp .store m (by simp [Event.accesses]))
+  | update a q m g =>
+    exact l.cells.read_other _ _ _ _ (by rintro rfl; exact hp .update m (by simp [Event.accesses]))
+  | discardAdd a q n m old _ =>
+    exact l.cells.read_other _ _ _ _
+      (by rintro rfl; exact hp SignalOp.add.kind m (by simp [Event.accesses, Bump.accesses]))
+  | bump a b old _ =>
+    unfold bumpMem
+    split
+    · next q hq =>
+      exact l.cells.read_other _ _ _ _
+        (by rintro rfl; exact hp b.op.kind b.mode (by simp [Event.accesses, Bump.accesses, hq]))
+    · rfl
+
+theorem fireGroup_cell_frame {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {xs : List Emission} {vs : List (Option VeriTile.Triton.MemCell)} (g : FireGroup l a s xs final vs) {p : Addr} :
+    (∀ x ∈ xs, ∀ k m, (k, p, m) ∉ x.event.accesses) → final.mem.cell p = s.mem.cell p := by
+  induction g with
+  | nil => intro _; rfl
+  | cons _ _ _ fi _ ih =>
+    intro hp
+    exact (ih fun x hx => hp x (List.mem_cons_of_mem _ hx)).trans
+      (fire_cell_frame fi (hp _ List.mem_cons_self))
+
+theorem foldl_put_cell (w : CellWrites) {p : Addr} :
+    ∀ (L : List (Addr × VeriTile.Triton.MemCell)) (σ : DistState), p ∉ L.map Prod.fst →
+      (L.foldl (fun acc (q, v) => w.put acc q v) σ).cell p = σ.cell p
+  | [], _, _ => rfl
+  | (q, v) :: L, σ, h => by
+    simp only [List.map_cons, List.mem_cons, not_or] at h
+    simp only [List.foldl_cons]
+    rw [foldl_put_cell w L _ h.2]
+    exact w.read_other _ _ _ _ h.1
+
+theorem deliverMemory_cell (w : CellWrites) (s : Machine) (o : Outstanding) (b : Bump) (old : Nat)
+    {p : Addr} (hdst : p ∉ o.transfer.dst) (hb : ∀ q, b.counter = .word q → q ≠ p) :
+    (deliverMemory w s o b old).cell p = s.mem.cell p := by
+  have hz : p ∉ (o.transfer.dst.zip (o.values.getD (o.transfer.src.map s.mem.cell))).map Prod.fst := by
+    intro hm
+    obtain ⟨⟨q, v⟩, hq, rfl⟩ := List.mem_map.1 hm
+    exact hdst (List.of_mem_zip hq).1
+  unfold deliverMemory bumpMem
+  simp only
+  split
+  · next q hq =>
+    rw [w.read_other _ _ _ _ (fun e => hb q hq e.symm)]
+    exact foldl_put_cell w _ _ hz
+  · exact foldl_put_cell w _ _ hz
+
+/-- A segment changes no cell outside its write footprint: the `frame` field of
+`Segment.FootprintSound` alone, which needs no scoping of the cursor's names. -/
+def SegFrame (seg : Segment) : Prop :=
+  ∀ σ σ', seg.run σ = some σ' → ∀ p, p ∉ seg.writes σ → σ'.cell p = σ.cell p
+
+/-- **One step keeps an unaccessed cell**, when the launch's segments change only their writes. -/
+theorem step_cell_frame {P : Type} {l : Launch P} {s u : Config P} {c : Choice} (mv : step l s c u)
+    (hfs : ∀ a pc, SegFrame ((l.program a).segment pc))
+    {p : Addr} (hno : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext, ∀ k m, ¬ o.access p k m) :
+    u.mem.cell p = s.mem.cell p := by
+  cases mv with
+  | @segment a pc seg mem atPC code _ _ success =>
+    subst code
+    exact hfs a pc _ _ success p (hno _ rfl _ List.mem_cons_self .store .plain)
+  | fire _ _ events =>
+    exact fireGroup_cell_frame events fun x hx k m hk =>
+      hno _ (fireGroup_history_eq events) _ (List.mem_map_of_mem hx) k m hk
+  | @deliver pre post o b old _ bound _ _ _ _ _ =>
+    have hn := hno _ rfl _ List.mem_cons_self
+    refine deliverMemory_cell _ _ _ _ _ (fun hd => hn .store .plain ?_) (fun q hq e => ?_)
+    · simp [Occurrence.access, Event.accesses, hd]
+    · subst e
+      exact hn b.op.kind b.mode (by simp [Occurrence.access, Event.accesses, bound, Bump.accesses, hq])
+
+/-- **Every run keeps an unaccessed cell**, when the launch's segments change only their writes. -/
+theorem run_cell_frame {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) (hfs : ∀ a pc, SegFrame ((l.program a).segment pc)) {p : Addr} :
+    (∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext, ∀ k m, ¬ o.access p k m) →
+      u.mem.cell p = s.mem.cell p := by
+  induction r with
+  | nil => intro _; rfl
+  | @cons s t u c cs first rest ih =>
+    intro hno
+    obtain ⟨e1, h1⟩ := first.keeps.1
+    obtain ⟨e2, h2⟩ := rest.history_ext
+    have hu : u.history = s.history ++ (e1 ++ e2) := by rw [h2, h1, List.append_assoc]
+    refine (ih fun ext he o ho => ?_).trans (step_cell_frame first hfs ?_)
+    · have : ext = e2 := List.append_cancel_left (he.symm.trans h2)
+      subst this
+      exact hno _ hu o (List.mem_append_right _ ho)
+    · intro ext he o ho
+      have : ext = e1 := List.append_cancel_left (he.symm.trans h1)
+      subst this
+      exact hno _ hu o (List.mem_append_left _ ho)
+
+/-- **A stretch of a run without thread `t` keeps its local cells.** If no occurrence that the
+run appends is owned by thread `t` of CTA `c`, every cell of `.local c t` keeps its value. -/
+theorem run_local_frame {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) (hfs : ∀ a pc, SegFrame ((l.program a).segment pc)) {c : Cta} {t : Nat}
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext, ∀ g, o.owner ≠ .thread c g t)
+    {p : Addr} (hp : p.space = .local c t) : u.mem.cell p = s.mem.cell p := by
+  obtain ⟨ext', he', hacc'⟩ := run_appended_accessible r
+  refine run_cell_frame r hfs fun ext he o ho k m hacc => ?_
+  have : ext = ext' := List.append_cancel_left (he.symm.trans he')
+  subst this
+  obtain ⟨g, hg⟩ := accessibleAt_local hp (hacc' o ho p k m hacc)
+  exact hnt _ he o ho g hg
+
+theorem fxSound_segFrame {F : Fx} {ctx : Worker} (hF : F.Sound ctx) (f : Expr.Frame) :
+    SegFrame (F.segment ctx f) := by
+  intro σ σ' h p hp
+  simp only [Fx.segment] at h hp
+  cases hr : F.run { f with memory := σ } with
+  | error e => simp [hr, Except.toOption] at h
+  | ok g =>
+    simp only [hr, Except.toOption, Option.map_some, Option.some.injEq] at h
+    subst h
+    exact hF.frame _ g hr p hp
+
+/-- UNSIGNED. **Every segment of the generated launch changes only its writes**, at every program
+state of every actor (no scoping of the cursor's names is needed for this field). -/
+theorem genK22C_segFrame (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (actor : Agent) (pc : Except String Cursor) :
+    SegFrame (((genLaunchC env σ threads cfg clearCfg).program actor).segment pc) := by
+  simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt, Nested.threadLaunch]
+  split
+  · next a _ =>
+    split
+    · cases pc with
+      | error _ => intro σ σ' h; simp [Nested.program] at h
+      | ok p =>
+        exact fxSound_segFrame (Nested.walk_sound_lib
+          (contractsSoundAt_threadLibraryAt a.worker _) (thread_allocsScoped _ _ _) _ p).fx _
+    · intro σ σ' h; exact nomatch h
+  · intro σ σ' h; exact nomatch h
+
+/-- UNSIGNED. **The local-cells fact on the generated launch.** Along any stretch of a run of
+`genLaunchC` in which thread `t` of CTA `c` owns no occurrence, every cell that the allocation
+layout gives thread `t` (cell `off` of a thread-lifetime allocation, in `.local c t`) keeps its
+value: no other thread writes it. No premise beyond the run. -/
+theorem genK22C_local_frame (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u) {c : Cta} {t : Nat}
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext, ∀ g, o.owner ≠ .thread c g t)
+    {a : Allocation} (hl : a.form.lifetime = .thread) (off : Nat) :
+    u.mem.cell (a.addr c t off) = s.mem.cell (a.addr c t off) :=
+  run_local_frame r (genK22C_segFrame env σ threads cfg clearCfg) hnt
+    (Allocation.addr_space_thread hl c t off)
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
