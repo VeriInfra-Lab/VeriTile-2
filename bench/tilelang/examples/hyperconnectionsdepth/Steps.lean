@@ -248,7 +248,7 @@ end ExprEvalHelpers
 
 /-- The statement context of `Program.execCta` for CTA `b`. -/
 abbrev ctxOf (R : RoundingModel) (b : Nat) : Exec.Context :=
-  ⟨.tileLang, R, Ops.supportConservative, [], ⟨0, [b]⟩, fun n => n.toString⟩
+  ⟨.tileLang, R, Ops.supportConservative, [], ⟨0, [b]⟩, fun n => n.toString, []⟩
 
 open private directOK staticOK launchOK statementOK topAllocationOK valueOK argOK indexOK placeOK
   callsEmpty argCallsEmpty indexCallsEmpty stmtCallsEmpty optionsOK parametersOK
