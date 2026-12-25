@@ -92,7 +92,8 @@ private def k23ReadAfter : List Statement := k23Slice.flatMap fun s =>
     [s, .assign (.index `moe_recv_counter_mapped z) (.ident `barrier_acq)]
   else [s]
 
-#guard result k23ReadAfter == s!"{Scale.scalarReadBeforeStore}: barrier_acq"
+-- #2804 P1: outside every loop such a read gets the pinned 0 (`Scale.zeroDecls`); refused before P1.
+#guard result k23ReadAfter == "accepted"
 
 /-! ## K27: the scan arm (`bx ≠ 0`) of `cached_notify_combine_main` -/
 
@@ -147,21 +148,20 @@ private def cond : Value := .binary .lt (.ident `tx) (.integer 2)
 
 #guard result [decl] == "accepted"
 #guard result [decl, store, use] == "accepted"
-#guard result [decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
+-- #2804 P1: a read before any store outside every loop reads the pinned 0.
+#guard result [decl, use] == "accepted"
 #guard result [decl, .branch cond [store] [store], use] == "accepted"
-#guard result [decl, .branch cond [store] [], use] == s!"{Scale.scalarReadBeforeStore}: x"
-#guard result [decl, loop [store], use] == s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [decl, .branch cond [store] [], use] == "accepted"
+#guard result [decl, loop [store], use] == "accepted"
 #guard result [decl, loop [store, use]] == "accepted"
-#guard result [decl, .update (.variable `x) .add (.integer 1)] ==
-  s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [decl, .update (.variable `x) .add (.integer 1)] == "accepted"
 -- `T.ld(src, y)` stores `y` but reads `src`: an unstored `x` in the source operand is refused.
 private def declY : Statement := .assign (.variable `y) (.call `T.alloc_var [.pos (.string "int32")])
 private def ldY (src : Value) : Statement := .invoke `T.ld [.pos src, .pos (.ident `y)]
-#guard result [decl, declY, ldY (.index `buf [.atIndex (.ident `x)])] ==
-  s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [decl, declY, ldY (.index `buf [.atIndex (.ident `x)])] == "accepted"
 #guard result [declY, ldY (.ident `buf), .assign (.index `out z) (.ident `y)] == "accepted"
--- Declared again: a new, unstored cell under the same name and the same record.
-#guard result [decl, store, decl, use] == s!"{Scale.scalarReadBeforeStore}: x"
+-- Declared again: a new cell under the same name and the same record, at the pinned 0.
+#guard result [decl, store, decl, use] == "accepted"
 #guard (lowered [decl, store, decl, store, use]).toOption.map (·.allocs) == some [scalar `x]
 #guard result [loop [decl, store, decl]] == "allocation shadows or escapes its scope"
 -- `init=`: folded constants, other initializers stored at the declaration.
@@ -191,8 +191,7 @@ private def useA : Statement := .assign (.index `out z) (.index `a z)
   some [scalar `value]
 #guard result [.branch elect dd581 [], .assign (.index `out z) (.ident `value)] ==
   "allocation shadows or escapes its scope"
-#guard result [.branch elect [value, .assign (.index `out z) (.ident `value)] []] ==
-  s!"{Scale.scalarReadBeforeStore}: value"
+#guard result [.branch elect [value, .assign (.index `out z) (.ident `value)] []] == "accepted"
 #guard result [.branch cond [local1, useA] []] == "accepted"
 #guard result [.branch cond [local1] [], useA] == "allocation shadows or escapes its scope"
 #guard result [.branch cond [local1] [useA]] == "allocation shadows or escapes its scope"
@@ -202,7 +201,7 @@ private def useA : Statement := .assign (.index `out z) (.index `a z)
 -- Declared again in the arm of its first declaration (K23 lines 71/104): one cell, one record.
 #guard (lowered [.branch cond [decl, store, decl, store, use] []]).toOption.map (·.allocs) ==
   some [scalar `x]
-#guard result [.branch cond [decl, store, decl, use] []] == s!"{Scale.scalarReadBeforeStore}: x"
+#guard result [.branch cond [decl, store, decl, use] []] == "accepted"
 #guard result [loop [.branch cond [local1] []]] == "only scalar allocations inside serial loops"
 #guard result [loop [.branch cond [decl, store, use] []]] == "accepted"
 
@@ -211,14 +210,15 @@ private def declA : Statement := .assign (.variable `a) (.call `T.alloc_var [.po
 #guard result [.branch cond [local1] [local1]] == "accepted"
 #guard (lowered [.branch cond [decl, store, use] [decl, store, use]]).toOption.map (·.allocs) ==
   some [scalar `x, scalar `x]
--- Each arm's cell starts unstored.
-#guard result [.branch cond [decl, store, use] [decl, use]] == s!"{Scale.scalarReadBeforeStore}: x"
+-- Each arm's cell starts at the pinned 0.
+#guard result [.branch cond [decl, store, use] [decl, use]] == "accepted"
 -- Refusals: a use after the `if`, a use in the other arm before its own declaration, two
--- forms under one name, and a declaration below the other arm's top level (not covered).
+-- forms under one name. #2804 P1: a scalar declared below the other arm's top level is that
+-- scope's own (K28 `weight`), refused before P1.
 #guard result [.branch cond [decl, store] [decl, store], use] == "allocation shadows or escapes its scope"
 #guard result [.branch cond [decl, store] [use, decl, store]] == "allocation shadows or escapes its scope"
 #guard result [.branch cond [local1] [declA]] == "allocation declared in both arms with different forms"
-#guard result [.branch cond [decl] [.branch cond [decl] []]] == "allocation shadows or escapes its scope"
+#guard result [.branch cond [decl] [.branch cond [decl] []]] == "accepted"
 -- A block-scoped form in both arms under a `tx` condition: one per-CTA cell in the model, two
 -- buffers in the pin, so refused (likewise a block-scoped form under one name with a scalar).
 private def shared1 : Statement := .assign (.variable `a)
@@ -311,8 +311,8 @@ private def k22NoDl128 : List Statement := mapLoops (·.filter (!isAllocLocal ·
 private def cond2 : Value := .binary .ge (.ident `tx) (.integer 4)
 #guard (lowered [.branch cond [loop [decl, store, use]] [], .branch cond2 [.branch cond [decl, store, use] []] []]).toOption.map
   (·.allocs) == some [scalar `x, scalar `x]
--- Each declaration starts its cell unstored.
-#guard result [.branch cond [decl, store] [], .branch cond2 [decl, use] []] == s!"{Scale.scalarReadBeforeStore}: x"
+-- Each declaration starts its cell at the pinned 0.
+#guard result [.branch cond [decl, store] [], .branch cond2 [decl, use] []] == "accepted"
 -- Refusals: a use after the later arm, a use in the later arm before its declaration, a use
 -- after the loop that declares it, a redeclaration in the arm while the first is in scope.
 #guard result [.branch cond [decl, store] [], .branch cond2 [decl, store] [], use] ==
