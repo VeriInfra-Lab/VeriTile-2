@@ -1,6 +1,7 @@
 import bench.tilelang.deepep_v1.GeneratedK27Start
 import VeriTile.Dist.Judgment
 import VeriTile.TileLang.Scale.MemCutMeta
+import VeriTile.Dist.Roster
 
 /-! # #2597 K27: CTA 0 past the `DC:36` arrival, and the initial `Fault` of the scan arm
 
@@ -1158,6 +1159,101 @@ theorem genK27_cta0_finish (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
     σ2 f hf
 
 
+
+/-! ## Round 5: `rosters`, the trace half (under the named premise `K27Roster`) -/
+
+section Own
+variable (N r tx : Nat)
+
+/-- The events of thread `tx` of CTA `0` on rank `r`, in program order (`genK27_cta0_finish`). -/
+def eArr : Emission := ⟨genAgent r 0 tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩
+def eWait1 : Emission :=
+  ⟨genAgent r 0 tx, .wait (BlocksCut.counter 0) .ge (threadsOf N * N) .plain, .noValue⟩
+def xRel : Emission :=
+  ⟨genAgent r 0 tx, BlocksCut.wordRelease (barrierView N r).base 1 r tx, .noValue⟩
+def eRel : Emission :=
+  ⟨genAgent r 0 tx, .bump ⟨BlocksCut.counter 0, .add, 1, .atomic .sys .release⟩, .noValue⟩
+def eWait2 : Emission :=
+  ⟨genAgent r 0 tx, .wait (BlocksCut.counter 0) .ge (2 * (threadsOf N * N)) .plain, .noValue⟩
+def eLd : Emission :=
+  ⟨genAgent r 0 tx, .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire),
+    .noValue⟩
+def eSync (m : Nat) : Emission := ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ (threadsOf N) m, .noValue⟩
+
+/-- The whole own trace of a CTA-0 thread, from its start to its finish. -/
+def ownTrace : Trace :=
+  ([eArr r tx, eWait1 N r tx] ++ (if tx < N then [xRel N r tx] else []) ++
+    [eRel r tx, eWait2 N r tx] ++ (if tx < N then [eLd r tx] else []) ++
+    [eSync N r tx 0, eSync N r tx 1]).map fun x => (x.actor, x.event)
+
+end Own
+
+/-- UNSIGNED, CANDIDATE PREMISE (named, not proved; `env.roster`, modeled on `K24Roster`). The
+rendezvous counter of key `0` has the `T N * N` CTA-0 threads as its roster, and the block phase
+object of CTA `0` of each rank has its `T N` threads, starting at `0`. -/
+def K27Roster {P : Type} (N : Nat) (l : Launch P) : Prop :=
+  (∃ L, l.roster (BlocksCut.counter 0) = some L ∧ L.Nodup ∧ L.length = threadsOf N * N ∧
+    ∀ r tx, r < N → tx < threadsOf N → genAgent r 0 tx ∈ L) ∧
+  ∀ r, r < N → ∃ L, l.roster (SyncCut.phaseObject ⟨r, [0]⟩ (threadsOf N)) = some L ∧ L.Nodup ∧
+    L.length = threadsOf N ∧ l.initialCount (SyncCut.phaseObject ⟨r, [0]⟩ (threadsOf N)) = 0 ∧
+    ∀ tx, tx < threadsOf N → genAgent r 0 tx ∈ L
+
+/-- UNSIGNED, CANDIDATE PREMISE (named, not proved): the rendezvous counter of key `0` starts at
+`0` (the generated launch takes it from the environment), as `K24CounterInit`. -/
+def K27CounterInit {P : Type} (l : Launch P) : Prop := l.initialCount (BlocksCut.counter 0) = 0
+
+/-- UNSIGNED, CANDIDATE. **A CTA-0 thread's own trace keeps the roster discipline**, under
+`K27Roster` and `K27CounterInit`. -/
+theorem own_disc {P : Type} {l : Launch P} {N r tx : Nat} (hr : r < N) (htx : tx < threadsOf N)
+    (hro : K27Roster N l) (hinit : K27CounterInit l) :
+    RosterDiscipline l (ownTrace N r tx) := by
+  obtain ⟨⟨L0, h0, l0, n0, m0⟩, hph⟩ := hro
+  obtain ⟨L1, h1, l1, n1, i1, m1⟩ := hph r hr
+  have a0 := m0 r tx hr htx
+  have a1 := m1 tx htx
+  unfold K27CounterInit at hinit
+  unfold ownTrace
+  by_cases htn : tx < N
+  all_goals
+    simp only [htn, if_true, if_false, List.map, List.cons_append, List.nil_append,
+      List.append_nil]
+    apply RosterDiscipline.of_entries
+    intro i hi c hc
+    simp at hi
+    interval_cases i
+  all_goals
+    simp [eArr, eWait1, eRel, xRel, eWait2, eLd, eSync, SyncCut.half, BlocksCut.wordRelease,
+      Event.bump?, Trace.arrivals]
+  all_goals
+    intros
+    subst_vars
+    simp_all [BlocksCut.counter, SyncCut.phaseObject, Counter.IsBarrier]
+
+/-- UNSIGNED, CANDIDATE. **`rosters` from the own traces.** Under `K27Roster` and
+`K27CounterInit`, a trace keeps the roster discipline once every entry is a CTA-0 thread's and
+each CTA-0 thread's entries are a prefix of its own trace. For a run of `genK27Launch`, that
+last fact is the run invariant (the K24 `OInv` analogue), which is not proved here. -/
+theorem genK27_rosters_of_own {P : Type} {l : Launch P} {N : Nat} (hro : K27Roster N l)
+    (hinit : K27CounterInit l) {tr : Trace}
+    (hown : ∀ r tx, r < N → tx < threadsOf N →
+      tr.filter (fun y => decide (y.1 = genAgent r 0 tx)) <+: ownTrace N r tx)
+    (hall : ∀ y ∈ tr, ∃ r tx, r < N ∧ tx < threadsOf N ∧ y.1 = genAgent r 0 tx) :
+    RosterDiscipline l tr := by
+  apply RosterDiscipline.of_actors
+  intro x
+  by_cases hx : ∃ r tx, r < N ∧ tx < threadsOf N ∧ x = genAgent r 0 tx
+  · obtain ⟨r, tx, hr, htx, rfl⟩ := hx
+    exact (own_disc hr htx hro hinit).of_prefix (hown r tx hr htx)
+  · have hnil : tr.filter (fun y => decide (y.1 = x)) = [] :=
+      List.filter_eq_nil_iff.2 fun y hy => by
+        obtain ⟨r, tx, hr, htx, he⟩ := hall y hy
+        simp only [decide_eq_true_eq]
+        intro hyx
+        exact hx ⟨r, tx, hr, htx, by rw [← hyx]; exact he⟩
+    rw [hnil]
+    exact RosterDiscipline.of_quiet (by simp)
+
+
 #axiomsClean genK27_scan_segment_none
 #axiomsClean genK27_initial_fault
 #axiomsClean rendezvous_round_names
@@ -1174,6 +1270,8 @@ theorem genK27_cta0_finish (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
 #axiomsClean genK27_cta0_ld_finish
 #axiomsClean genK27_cta0_dc39_tail
 #axiomsClean genK27_cta0_finish
+#axiomsClean own_disc
+#axiomsClean genK27_rosters_of_own
 
 #print axioms genK27_initial_fault
 #print axioms genK27_cta0_dc36
@@ -1181,5 +1279,7 @@ theorem genK27_cta0_finish (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
 #print axioms genK27_cta0_to_p40
 #print axioms genK27_cta0_dc39_tail
 #print axioms genK27_cta0_finish
+#print axioms own_disc
+#print axioms genK27_rosters_of_own
 
 end VeriTile.Bench.DeepEP.GeneratedK27Clear
