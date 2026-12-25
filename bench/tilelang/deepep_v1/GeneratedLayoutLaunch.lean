@@ -164,7 +164,7 @@ refusal theorems are deleted.
 
 **Round 14 (§25–§26).** `K22TopkInput` asks only the `int32` range of `L.topkIdx`. §25: with #2922
 (merged in, in review) the three shaped records (`DL:88`, `DL:119`, `DL:128`) allocate dense `int32`
-views from the frame's closure constants (`K22Consts`; `allocate_expSh_ok`, `allocate_rankSh_ok`,
+views from the factory captures (`K22Consts c.consts`, #2922 after review; `allocate_expSh_ok`, `allocate_rankSh_ok`,
 `allocate_isInRank_ok`, `genK22_dl88_ok`, `genK22_dl128_ok`); round 13's six refusal theorems are
 deleted. §26, non-vacuity at the start: a thread's start cursor holds the query-lowered body
 `k22LowBody` (`genLaunchC_start_lowered`, through `K22Lowering.initialCursor_txHead`), and on it the
@@ -2488,7 +2488,7 @@ open private region_base from VeriTile.TileLang.Exec.Footprint in
 /-- A successful allocation prepends one binding, of the allocated name to a region at its
 storage address. -/
 theorem allocate_eq (c : Worker) (f g : Expr.Frame) (a : Allocation)
-    (h : allocate c.storage c.cta f a c.tid = .ok g) :
+    (h : allocate c.storage c.cta f a c.tid c.consts = .ok g) :
     ∃ r, g = { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed } ∧
       r.base = { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ } := by
   unfold allocate at h
@@ -5624,7 +5624,7 @@ theorem select_dtype_eq {v d : Expr.Region} {subs : List Expr.Subscript} (h : v.
 
 /-- An `int32` scalar allocation binds its name to an `int32` (not int64) integer view. -/
 theorem allocate_int32 (c : Worker) (f g : Expr.Frame) (n : Name)
-    (h : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid = .ok g) :
+    (h : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid c.consts = .ok g) :
     ∃ r : Expr.Region, g = { f with names := (n, .region r) :: f.names, fixed := n :: f.fixed } ∧
       r.dtype = .int ∧ r.int64 = Bool.false ∧ r.axes = [⟨1, 1⟩] := by
   unfold allocate at h
@@ -5821,7 +5821,7 @@ theorem genK22_dl133_value {L : LayoutParams} {rank : Rank} {f g : Expr.Frame} {
 allocation and `n[0] = x`): afterwards `n` is bound to a fresh one-cell view and `n[0]` evaluates
 to the `int32` value of `x`. -/
 theorem genK22_scalarInit (c : Worker) {f g₁ g : Expr.Frame} {n : Name} {x : Value} {v : Int}
-    (ha : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid = .ok g₁)
+    (ha : allocate c.storage c.cta f ⟨n, .var (.string "int32") none⟩ c.tid c.consts = .ok g₁)
     (hx : Expr.eval g₁ x = .ok (.integer v)) (hv : -2^31 ≤ v ∧ v < 2^31)
     (h : Expr.step g₁ (.assign (.index n [.atIndex (.integer 0)]) x) = .ok g) :
     ∃ r : Expr.Region, g.names = (n, .region r) :: f.names ∧ g.fixed = n :: f.fixed ∧
@@ -5840,8 +5840,9 @@ three shaped buffers keep the reference's closure-constant extents (`threads`, `
 frame to that integer, and the dtype string `"int32"` to `T.int32`, as the pin does. Round 13's
 refusal theorems (`allocate_expSh_refused`, `allocate_rankSh_refused`, `allocate_isInRank_refused`,
 `allocate_int32String_refused`, `genK22_dl88_refused`, `genK22_tokA_allocRefused`) no longer hold;
-they were unsigned and are deleted. In their place: with the closure constants bound in the frame
-(`K22Consts`, the launch's `ScaleArgs.tensors` binding of `DL:69–71`), the three records allocate
+they were unsigned and are deleted. In their place: with the closure constants of `DL:69–71` in the
+worker's factory captures (`K22Consts c.consts`; after review 8060554710 #2922 reads extents from
+`Exec.Context.consts`, set from `ScaleArgs.consts`, not from the frame), the three records allocate
 the dense `int32` views `[256, 4]`, `[256, 8]` and `[8]` (`allocate_expSh_ok`,
 `allocate_rankSh_ok`, `allocate_isInRank_ok`), and `DL:88` and `DL:128` run
 (`genK22_dl88_ok`, `genK22_dl128_ok`). -/
@@ -5859,11 +5860,13 @@ def rankShAlloc : Allocation :=
 theorem k22Allocs_shaped : k22Allocs[0]? = some expShAlloc ∧ k22Allocs[8]? = some rankShAlloc ∧
     k22Allocs[11]? = some isInRankAlloc := ⟨rfl, rfl, rfl⟩
 
-/-- UNSIGNED helper. The frame binds the closure constants of `DL:69–71` (`threads = 256`,
-`experts_per_sm = 4`, `ranks_per_sm = 8`, the values `FactoryBinding` states for `L`). -/
-def K22Consts (f : Expr.Frame) : Prop :=
-  f.names.lookup `threads = some (.integer 256) ∧ f.names.lookup `experts_per_sm = some (.integer 4) ∧
-    f.names.lookup `ranks_per_sm = some (.integer 8)
+/-- UNSIGNED helper. The factory captures `cs` (`Exec.Context.consts`, from `ScaleArgs.consts`,
+the `σ` of `Program.bind`; #2922 after review 8060554710) hold the closure constants of `DL:69–71`:
+`threads = 256`, `experts_per_sm = 4`, `ranks_per_sm = 8`, the values `FactoryBinding` states for
+`L`. Allocation extents read only these, not the frame. -/
+def K22Consts (cs : List (Name × Expr.Scalar)) : Prop :=
+  cs.lookup `threads = some (.integer 256) ∧ cs.lookup `experts_per_sm = some (.integer 4) ∧
+    cs.lookup `ranks_per_sm = some (.integer 8)
 
 /-- The view an allocation record gets: the record's address for the worker, a dense `int32`
 view of extents `ns`. -/
@@ -5874,8 +5877,8 @@ def k22View (storage : Name → String) (cta : Cta) (tid : Option Nat) (a : Allo
 /-- **`DL:88` allocates** (#2922): `[threads, experts_per_sm]` is `[256, 4]` and `"int32"` is
 `T.int32`. -/
 theorem allocate_expSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) (hk : K22Consts f) :
-    allocate storage cta f expShAlloc tid = .ok { f with
+    (tid : Option Nat) (cs : List (Name × Expr.Scalar)) (hk : K22Consts cs) :
+    allocate storage cta f expShAlloc tid cs = .ok { f with
       names := (expShAlloc.name, .region (k22View storage cta tid expShAlloc [256, 4])) :: f.names,
       fixed := expShAlloc.name :: f.fixed } := by
   obtain ⟨h1, h2, -⟩ := hk
@@ -5884,8 +5887,8 @@ theorem allocate_expSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Fram
 
 /-- **`DL:119` allocates** (#2922): `[threads, ranks_per_sm]` is `[256, 8]`. -/
 theorem allocate_rankSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) (hk : K22Consts f) :
-    allocate storage cta f rankShAlloc tid = .ok { f with
+    (tid : Option Nat) (cs : List (Name × Expr.Scalar)) (hk : K22Consts cs) :
+    allocate storage cta f rankShAlloc tid cs = .ok { f with
       names := (rankShAlloc.name, .region (k22View storage cta tid rankShAlloc [256, 8])) :: f.names,
       fixed := rankShAlloc.name :: f.fixed } := by
   obtain ⟨h1, -, h3⟩ := hk
@@ -5894,8 +5897,9 @@ theorem allocate_rankSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Fra
 
 /-- **`DL:128` allocates** (#2922): `[ranks_per_sm]` is `[8]`. -/
 theorem allocate_isInRank_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
-    (tid : Option Nat) (h8 : f.names.lookup `ranks_per_sm = some (.integer 8)) :
-    allocate storage cta f isInRankAlloc tid = .ok { f with
+    (tid : Option Nat) (cs : List (Name × Expr.Scalar))
+    (h8 : cs.lookup `ranks_per_sm = some (.integer 8)) :
+    allocate storage cta f isInRankAlloc tid cs = .ok { f with
       names := (isInRankAlloc.name, .region (k22View storage cta tid isInRankAlloc [8])) :: f.names,
       fixed := isInRankAlloc.name :: f.fixed } := by
   unfold allocate region
@@ -5911,7 +5915,7 @@ theorem dl88_eq : dl88 = .assign (.variable `tokens_per_expert_per_thread)
 /-- **`DL:88` runs** for every worker with the lowering's records, at every frame that binds the
 closure constants. -/
 theorem genK22_dl88_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    (f : Expr.Frame) (hk : K22Consts f) :
+    (f : Expr.Frame) (hk : K22Consts c.consts) :
     (stmtFx c dl88 lib).run f = .ok { f with
       names := (expShAlloc.name, .region (k22View c.storage c.cta c.tid expShAlloc [256, 4])) :: f.names,
       fixed := expShAlloc.name :: f.fixed } := by
@@ -5919,12 +5923,12 @@ theorem genK22_dl88_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Al
     rw [hctx]; rfl
   rw [dl88_eq]
   simp only [stmtFx, hfind, allocFx]
-  exact allocate_expSh_ok _ _ _ _ hk
+  exact allocate_expSh_ok _ _ _ _ _ hk
 
 /-- **`DL:128` runs**: the first statement of `tokA` succeeds at every frame binding
 `ranks_per_sm`, so round 11's `hval` is no longer vacuous at the allocation. -/
 theorem genK22_dl128_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    (f : Expr.Frame) (h8 : f.names.lookup `ranks_per_sm = some (.integer 8)) :
+    (f : Expr.Frame) (h8 : c.consts.lookup `ranks_per_sm = some (.integer 8)) :
     ∃ s ss, tokA = s :: ss ∧ (stmtFx c s lib).run f = .ok { f with
       names := (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) ::
         f.names,
@@ -5932,7 +5936,7 @@ theorem genK22_dl128_ok (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22A
   have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
   refine ⟨_, _, tokA_eq, ?_⟩
   simp only [stmtFx, hfind, allocFx]
-  exact allocate_isInRank_ok _ _ _ _ h8
+  exact allocate_isInRank_ok _ _ _ _ _ h8
 
 theorem genBodyC_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     (genBodyC cfg clearCfg).take 3 = [SyncCut.declareThreads 256,
@@ -5962,12 +5966,12 @@ TileScale scalar queries first, so a thread's start cursor holds `k22LowBody cfg
 `p.todo = genBodyC cfg clearCfg` does not hold at a start cursor (`k22LowBody_ne`). Both
 theorems stay true and remain vacuous; the next round restates them on `k22LowBody`.
 
-**What runs on the lowered body**, from every frame that binds the closure constants and leaves
-the two assigned names free (`K22StartFrame`), for a thread of either class (rank or expert CTA;
+**What runs on the lowered body**, for a worker whose captures hold the closure constants, from
+every frame that leaves the two assigned names free (`K22StartFrame`), for a thread of either class (rank or expert CTA;
 the first three statements do not depend on `bx`): the block thread count, `tx = <tx>` and
 `DL:88` all succeed, with `tx` bound to the coordinate and `tokens_per_expert_per_thread` to the
-dense `[256, 4]` view (`genK22_lowHead3_ok`). `DL:119` and `DL:128` allocate at every frame that
-binds the constants (§25). -/
+dense `[256, 4]` view (`genK22_lowHead3_ok`). `DL:119` and `DL:128` allocate at every frame for such
+a worker (§25). -/
 
 /-- `DL:85` as quoted, `tx = T.get_thread_binding()`. -/
 def txStmt : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
@@ -6171,10 +6175,10 @@ theorem genLaunchC_start_lowered (env : Dist.Launch Unit) (σ : DistState)
   rw [genLaunchC_start env σ threads cfg clearCfg hc h, genBodyC_cons]
   exact congrArg some (initialCursor_txHead a σ 256 _ (genBodyC_rest_noQuery cfg clearCfg) htx)
 
-/-- UNSIGNED helper. A start frame of K22: the closure constants are bound, and the two names the
-first statements assign (the block thread count and `tx`) are free. -/
+/-- UNSIGNED helper. A start frame of K22: the two names the first statements assign (the block
+thread count and `tx`) are free. -/
 def K22StartFrame (f : Expr.Frame) : Prop :=
-  K22Consts f ∧ SyncCut.threadsName ∉ f.fixed ∧ `tx ∉ f.fixed ∧
+  SyncCut.threadsName ∉ f.fixed ∧ `tx ∉ f.fixed ∧
     f.names.lookup SyncCut.threadsName = none ∧ f.names.lookup `tx = none
 
 theorem k22LowBody_take3 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
@@ -6192,25 +6196,18 @@ theorem step_assign_fresh {f : Expr.Frame} {n : Name} {v : Nat} (hv : v < 2^31)
   have hv' : v < 2147483648 := hv
   simp [Expr.step, Expr.eval, assign, hv', hfx, hl, bind, Except.bind, pure, Except.pure]
 
-theorem K22Consts.cons {f : Expr.Frame} (h : K22Consts f) {n : Name} (x : Expr.Scalar)
-    (hn : n ∉ [`threads, `experts_per_sm, `ranks_per_sm]) :
-    K22Consts { f with names := (n, x) :: f.names } := by
-  obtain ⟨h1, h2, h3⟩ := h
-  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hn
-  refine ⟨?_, ?_, ?_⟩ <;> simp only [List.lookup] <;> split <;> simp_all
-
 /-- **Non-vacuity at the start (owner list 83 item 4d)**: on the lowered body, for a thread of
 either class (the first three statements do not depend on `bx`), the block thread count,
 `tx = <tx>` and `DL:88` succeed from every start frame; afterwards `tx` holds the coordinate and
 `tokens_per_expert_per_thread` the dense `int32` view `[256, 4]`. -/
 theorem genK22_lowHead3_ok (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {tx : Nat}
     (htx : tx < 256) (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    (f : Expr.Frame) (hf : K22StartFrame f) :
+    (hk : K22Consts c.consts) (f : Expr.Frame) (hf : K22StartFrame f) :
     ∃ g, (stmtsFx c ((k22LowBody cfg clearCfg tx).take 3) lib).run f = .ok g ∧
       g.names.lookup `tx = some (.integer tx) ∧
       g.names.lookup expShAlloc.name =
         some (.region (k22View c.storage c.cta c.tid expShAlloc [256, 4])) := by
-  obtain ⟨hk, hf1, hf2, hl1, hl2⟩ := hf
+  obtain ⟨hf1, hf2, hl1, hl2⟩ := hf
   let f1 : Expr.Frame := ⟨f.memory, (SyncCut.threadsName, .integer ((256 : Nat) : Int)) :: f.names,
     f.fixed, f.floats⟩
   let f2 : Expr.Frame := ⟨f.memory, (`tx, .integer (tx : Int)) :: f1.names, f.fixed, f.floats⟩
@@ -6222,9 +6219,7 @@ theorem genK22_lowHead3_ok (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     exact hl2
   have h1 : Expr.step f1 (.assign (.variable `tx) (.integer tx)) = .ok f2 :=
     step_assign_fresh (v := tx) (by omega) (f := f1) hf2 hl2'
-  have hk1 : K22Consts f1 := hk.cons _ (by decide)
-  have hk2 : K22Consts f2 := hk1.cons (f := f1) _ (by decide)
-  have h2 := genK22_dl88_ok c lib hctx f2 hk2
+  have h2 := genK22_dl88_ok c lib hctx f2 hk
   have e0 : (stmtFx c (SyncCut.declareThreads 256) lib).run f = .ok f1 := by
     simp only [SyncCut.declareThreads, stmtFx, stepFx]
     exact h0
