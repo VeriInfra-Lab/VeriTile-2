@@ -1,3 +1,4 @@
+import VeriTile.TileLang
 import VeriTile.TileLang.Exec.Stmt
 import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
@@ -58,5 +59,46 @@ private def int? (cs : List (Name × Expr.Scalar)) (n : Name) : Option Int :=
 #guard (alloc k28 [.integer 8] (.string "float32")).toOption == some ([8], .fp32)
 -- Still refused: K28 DC:305 passes the factory parameter `dtype` (default `"bfloat16"`) as a name.
 #guard alloc k28 [.ident `num_ranks, .integer 8] (.ident `dtype) matches .error "unsupported tensor dtype"
+
+-- All four references bind with the probe arguments, so `Exec.captures` (which runs
+-- `Program.bind` first) gives their captures.
+#guard [k22, k25, k26, k28].all (!·.isEmpty)
+
+-- A body that rebinds a capture (`threads = A[0]` before `T.alloc_local([threads])`) is refused
+-- as `Program.bind` refuses it: at the pin the extent would be the body's `A[0]`.
+private def rebound : Program := tilescale {
+  def k(n): {
+    threads = 4;
+    @T.prim_func def main(A: T.Tensor([n], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        tx = T.get_thread_binding();
+        threads = A[0];
+        b = T.alloc_local([threads], "int32");
+        T.clear(b);
+        A[tx] = b[0]
+      }
+    };
+    return main
+  }
+}
+
+#guard (Exec.captures rebound [(`n, .integer 4)]) matches .error _
+-- The same factory without the rebinding binds, with `threads` captured.
+private def plain : Program := tilescale {
+  def k(n): {
+    threads = 4;
+    @T.prim_func def main(A: T.Tensor([n], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        tx = T.get_thread_binding();
+        b = T.alloc_local([threads], "int32");
+        T.clear(b);
+        A[tx] = b[0]
+      }
+    };
+    return main
+  }
+}
+
+#guard int? ((Exec.captures plain [(`n, .integer 4)]).toOption.getD []) `threads == some 4
 
 end TileLangAllocCapturesTests
