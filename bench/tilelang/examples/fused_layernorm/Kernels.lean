@@ -755,4 +755,28 @@ theorem layerNormNoBetaRsqrtBound_allocations (M N S : Nat) :
 #axiomsClean fusedLayerNormRsqrtBound_accepted
 #axiomsClean layerNormNoBetaRsqrtBound_accepted
 
+/-! ### 5. The `**` refusal (#2782, DL-99)
+
+`Program.powRefusal?` refuses the `** 0.5` line of the four original kernels, as pinned TileLang
+does, and passes the `T.rsqrt` restatements. Admission is unchanged: the originals stay accepted
+and their theorems above stand. -/
+
+theorem twoPassLayerNormKernel_powRefused :
+    twoPassLayerNormKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem fusedLayerNormKernel_powRefused :
+    fusedLayerNormKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem layerNormNoBetaKernel_powRefused :
+    layerNormNoBetaKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem twoPassFastMathKernel_powRefused :
+    twoPassFastMathKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem twoPassLayerNormRsqrtKernel_powFree :
+    twoPassLayerNormRsqrtKernel.powRefusal? = none := by decide +kernel
+theorem fusedLayerNormRsqrtKernel_powFree :
+    fusedLayerNormRsqrtKernel.powRefusal? = none := by decide +kernel
+theorem layerNormNoBetaRsqrtKernel_powFree :
+    layerNormNoBetaRsqrtKernel.powRefusal? = none := by decide +kernel
+
+#guard fusedLayerNormKernel.accepted && fusedLayerNormKernel.powRefusal?.isSome
+#guard fusedLayerNormRsqrtKernel.accepted && fusedLayerNormRsqrtKernel.powRefusal?.isNone
+
 end VeriTile.Bench.TileLang.Examples.FusedLayerNorm

@@ -274,8 +274,13 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k12-p2p-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-002 -p test_*.py")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k14-ring-nontma-003 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k15-barrier-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-t06-k16-barrier-once-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-k22-clear-barrier-001/harness.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-k22-clear-barrier-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-elect-lane-litmus-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
@@ -293,6 +298,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-l71-triton-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/t08-k20-put-scatter-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-k20-put-scatter-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/t08-k20-put-scatter-002/runner.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/t08-k20-put-scatter-002 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/td-deepep-dispatch-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/td-deepep-dispatch-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k5-ceil-div-001/runner.py --check")
@@ -545,6 +552,8 @@ else
              "lake build tests.lean.TileScaleCursorLoop"
              "lake build tests.lean.TileScaleWarpOps"
              "lake build tests.lean.TileScaleThreadReturn"
+             "lake build tests.lean.TileScaleLaunchRewrite"
+             "lake build tests.lean.TileScaleWarpShuffle"
              "lake build tests.lean.TileScaleArgs"
              "lake build tests.lean.TileLangSync"
              "lake build tests.lean.tilelang.PinnedCounterparts2"
@@ -925,6 +934,8 @@ else
            "lake env lean tests/lean/TileScaleCursorLoop.lean"
            "lake env lean tests/lean/TileScaleWarpOps.lean"
            "lake env lean tests/lean/TileScaleThreadReturn.lean"
+           "lake env lean tests/lean/TileScaleLaunchRewrite.lean"
+           "lake env lean tests/lean/TileScaleWarpShuffle.lean"
            "lake env lean tests/lean/TileScaleArgs.lean"
            "lake env lean tests/lean/TileLangSync.lean"
            "lake env lean tests/lean/TileLangMacro.lean"
