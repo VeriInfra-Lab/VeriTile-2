@@ -1,9 +1,10 @@
-# A5 (a) affected kernels: add K22, K24 and K27 (draft for signature)
+# A5 (a) affected kernels: add K22, K24 and K27 (signed)
 
-UNSIGNED DRAFT. Owner list 80 item 3 chose (a): widen the affected-kernel list of A5 (a)
+SIGNED by the owner on 2026-12-25 (owner list 81 item 9: "#2881（A5 (a) 扩到 K22/K24/K27）：[签]"). Owner list 80 item 3 chose (a): widen the affected-kernel list of A5 (a)
 `tilescale_barrier_orders_memory` to K22, K24 and K27, with a one-page before/after for
 pre-review and signature. Base: `fork/main` `4f887a0fd6efca254ae8e69324f02a35e54af1cc`.
-This branch changes only this file. The edits listed in section 3 are applied after signature.
+The signing commit applies the three registry blocks of section 3 verbatim and the DL-24 ledger cell.
+The `Assumptions.lean` list and the label test need a Lean build and follow in a separate change.
 
 ## 1. What changes and what does not
 
