@@ -11,7 +11,7 @@ COLUMNS = ('Triton', 'TileLang', 'Triton-distributed', 'TileScale')
 HEADER = '| Example | ' + ' | '.join(COLUMNS) + ' |'
 SUPPLEMENT = '## Supplemental examples'
 BIDIRECTIONAL = {'nanoGPT attention', 'nanoGPT embedding', 'nanoGPT linear'}
-# #2687, TileLang 35850c068. A partial match is still an applicable cell.
+# #2687, TileLang 35850c068. A partial match is still an applicable cell unless listed below.
 NO_TILELANG = frozenset("""
 adam_update_triton apply_penalty attention_score bgmv_expand_slice bgmv_shrink_kernel
 bmm_chunk_bwd bmm_chunk_fwd cache_transform_triton chunk_bwd_dqkg chunk_gate_recurrence
@@ -30,6 +30,12 @@ rotary_transform_ops seeded_dropout sgmv_expand_slice softmax_reducev spinning_l
 square_matrix swiglu_backward token_attn_llama2 token_attn_mistral token_attn_reduceV
 token_softmax_bloom token_softmax_llama uniform_sampling var_len_copy
 """.split())
+# #2687 step 1, owner list 83 item 11 (c): partial matches recorded as gaps, out with a reason.
+TILELANG_GAPS = frozenset("""
+matmul_triton_autotune bmm_optimized block_sparse_attn flash_decode2_llama flash_decode2_phi
+chunk_delta_fwd chunk_gla_fwd decay_cumsum
+""".split())
+NO_TILELANG |= TILELANG_GAPS
 # #2674 checked these seven DeepEP rows against the pinned Triton-distributed tree.
 NO_COUNTERPART = {f'K{i}' for i in range(22, 29)}
 # #2683 checked seven rows (K12, K14-K16, K18, K20, K21) against both pinned TileScale trees
