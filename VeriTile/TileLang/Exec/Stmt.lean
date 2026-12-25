@@ -247,4 +247,12 @@ theorem execStmt_loopForm (ctx : Context) (f : Expr.Frame) (ns n args code) :
 
 attribute [eqns execStmt_invoke execStmt_assign execStmt_update execStmt_loopForm] execStmt
 
+/-- #2804 P6. In TileScale mode `T.sync_warp()` steps on the executor and leaves the frame as it was
+(`Ops.syncWarpContract`). -/
+theorem execStmt_sync_warp (ctx : Context) (h : ctx.mode = .tileScale) (f : Expr.Frame) :
+    execStmt ctx f (.invoke `T.sync_warp []) = .ok f := by
+  rw [execStmt_invoke]
+  simp only [contractFor, Statement.tileOpAt, h]
+  rfl
+
 end VeriTile.TileLang.Exec

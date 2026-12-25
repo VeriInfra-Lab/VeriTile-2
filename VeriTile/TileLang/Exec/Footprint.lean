@@ -1415,6 +1415,20 @@ private theorem scaleBuilder_sound {B : Ops.Builder} (hB : BuilderSound B) :
   simp only [scaleBuilder] at h
   split at h <;> exact ok_of_bind_const h
 
+/-- UNSIGNED (#2804 P6). The warp barrier's local contract changes nothing, so it is sound for
+every agent. -/
+theorem syncWarpContract_sound (a : Agent) : (Ops.syncWarpContract a).Sound where
+  frame σ σ' h p _ := by
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h; rfl
+  confined σ σ' h := by
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h
+    exact ⟨⟨σ.view a, (DistState.setView_view σ a).symm⟩, fun _ _ _ => rfl⟩
+  reads_determine σ₁ σ₂ _ hl := by
+    refine ⟨rfl, rfl, fun σ₁' h => ?_⟩
+    obtain ⟨-, rfl⟩ := (Ops.syncWarpContract a).run_eq_some_iff.1 h
+    exact ⟨σ₂, (Ops.syncWarpContract a).run_eq_some_of_pre trivial,
+      fun _ h => by simp [Ops.Contract.segment, Ops.syncWarpContract] at h, hl⟩
+
 /-- UNSIGNED (#2596). Every entry of the pinned library builds sound contracts. -/
 theorem libraryAt_sound (mode) (support : Ops.GemmSupport) (R)
     (n) (B : Ops.Builder) (h : Ops.libraryAt mode support R n = some B) : BuilderSound B := by
@@ -1438,6 +1452,10 @@ theorem libraryAt_sound (mode) (support : Ops.GemmSupport) (R)
   unfold Ops.libraryAt at h
   split at h
   · cases h; exact copyBuilder_sound mode R
+  · cases h
+    intro a _ _ k hk
+    cases hk
+    exact ⟨syncWarpContract_sound a, rfl⟩
   · cases hb : (Ops.gemmLibrary support n <|> Ops.reduceLibrary n) with
     | none => rw [hb] at h; cases h
     | some G =>
