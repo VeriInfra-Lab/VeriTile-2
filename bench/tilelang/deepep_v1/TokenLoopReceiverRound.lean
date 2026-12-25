@@ -45,12 +45,19 @@ non-decreasing (`horder`: one thread's stores to one word are in coherence order
 `k26_recv_progress` (`DD:693`) has several writers (`k26_two_writers`); the store order across
 rounds is the named barrier `DD:652` (`hround_1557_row1`), and it needs one more fact, stated as
 `huniform`: the writers of one word hold the same `cached_channel_tail_idx` at the end of each
-round. That fact is not barrier semantics (see "Not proved").
+round. Round 4 derives `huniform` (section 24): `is_token_in_rank` is read-only in K26
+(`k26_is_token_in_rank_read_only`), and `run_uniform` shows that two sender threads starting the
+token loop in agreement stay in agreement (`k26_uniform_rounds`). `k26_recv_progress` now takes
+the memory lemma (`hkeep`, `hread_only`) and the loop-entry agreement `hentry` in place of
+`huniform`; the earlier statement is kept as `k26_recv_progress_of_uniform`.
 
 **Not proved.**
-- `huniform` for K26: it follows from the text only together with a memory fact (all sender
-  threads of one channel read the same `is_token_in_rank` values, a read-only input). It is beyond
-  the #1557 barrier semantics, so per the coordinator's tier-A decision it goes to the owner.
+- The memory lemma for the executor reading: `K26ReadOnlyKeep` is not given by the model
+  (no-alias of the launch views, contract write sets inside their buffer arguments), and
+  `K26ReadOnlyRead` needs a names congruence for `Expr.eval` that is not written (section 24).
+- `hentry`: the sender threads of one channel enter the token loop with the same token range,
+  `num_max_send_tokens`, `cached_channel_tail_idx` and `responsible_rank`; the prefix before the
+  loop is not run here.
 - `hread`, `hcoh`, `hL0`, `horder` are the per-location memory model of one word; they are not
   discharged from a signed model here.
 - `LawStep` is checked per step, not proved for the executor's `=`, `+=` and `-=` steps.
@@ -742,7 +749,7 @@ coherence order (`hround_1557_row1`, from the #1557 release/acquire reading of
 `T.sync_threads(id, n)`, row 1 `namedBarrier_eq`). With `huniform` (all writers hold the same
 `cached_channel_tail_idx` at the end of each round), which is **not** barrier semantics and is
 not proved, every receiver round decreases `num_tokens_to_recv` by at least one. -/
-theorem k26_recv_progress (R : RecvReading σ) {σ' : Type} (R' : Reading σ')
+theorem k26_recv_progress_of_uniform (R : RecvReading σ) {σ' : Type} (R' : Reading σ')
     (N M : Nat) (u0 p0 u : Nat → σ)
     (h0 : ∀ r < N, Run R.toReading (u0 r) [k26Recv.headD .breakLoop] (p0 r) .normal ∧
       ∃ e, Run R.toReading (p0 r) (k26Recv.drop 1) (u0 (r + 1)) e)
@@ -799,5 +806,549 @@ theorem k26_recv_progress (R : RecvReading σ) {σ' : Type} (R' : Reading σ')
   exact recv_progress R (pb := [pollLd k26Recv, .branch neC [pollPub k26Recv, .breakLoop] []])
     (fun h => poll_run c₁ c₂ c₃ cb h) (fun h => rest_run c₄ c₅ c₆ ⟨a₁, b₁, a₂, b₂⟩ c₉ h)
     N M u0 p0 u h0 hj hrid0 hhead0 hheadj L hmono hL0 pos hcoh hposM hread hpub_1557_row12
+
+/-! ## 24. `huniform` from the read-only input (round 4)
+
+`is_token_in_rank` is read-only in K26: no statement of `cached_dispatch_main` writes it or
+passes it to a call (`k26_is_token_in_rank_read_only`, the footprint lemma). The sender threads of
+one channel then run the same token rounds: `run_uniform` is a relational analysis over two runs
+of one list, and `k26_round_uniform` / `k26_uniform_rounds` apply it to the sender round, so the
+writers of one tail word hold the same `cached_channel_tail_idx` at every round end.
+
+What the reading must give is stated as two premises (the memory lemma, not proved here):
+- `hkeep`: a step that neither writes `is_token_in_rank` nor passes it to a call keeps the
+  invariant `Inv` (the buffer holds its launch value);
+- `hread_only`: under `Inv`, two states that agree on the token-round scalars read
+  `not is_token_in_rank[token_idx, responsible_rank]` alike.
+-/
+
+mutual
+/-- The names passed to a call, at any depth. -/
+def callRefsS : Statement → List Name
+  | .invoke _ args => Params.argumentsRefs args
+  | .branch _ a b => callRefsL a ++ callRefsL b
+  | .loop _ _ _ b | .kernel _ _ b | .role _ b | .whileLoop _ b => callRefsL b
+  | _ => []
+def callRefsL : List Statement → List Name
+  | [] => []
+  | s :: ss => callRefsS s ++ callRefsL ss
+end
+
+/-- `n` is neither written by `st` (at any depth, `T.ld` result operands included) nor passed to
+a call in it. -/
+def noWriteTo (n : Name) (st : Statement) : Bool :=
+  !(writes st).contains n && !(callRefsS st).contains n
+
+mutual
+/-- The leaves a `Run` steps: it descends into `if` and `while`, not into `for`. -/
+def rleavesS : Statement → List Statement
+  | .branch _ a b => rleavesL a ++ rleavesL b
+  | .whileLoop _ b => rleavesL b
+  | .continueLoop => []
+  | .breakLoop => []
+  | st => [st]
+def rleavesL : List Statement → List Statement
+  | [] => []
+  | s :: ss => rleavesS s ++ rleavesL ss
+end
+
+/-- **Footprint lemma (K26).** No statement of `cached_dispatch_main` writes `is_token_in_rank`
+or passes it to a call, and neither does any leaf of the sender round. -/
+theorem k26_is_token_in_rank_read_only :
+    (leavesL (primBody VeriTile.Bench.References.CachedDispatchPatched.programP1)).all
+      (noWriteTo `is_token_in_rank) = Bool.true ∧
+    (rleavesL k26Outer).all (noWriteTo `is_token_in_rank) = Bool.true := by decide +kernel
+
+theorem rleaves_cons_plain {st : Statement} {ss : List Statement} (hp : plain st = Bool.true) :
+    rleavesL (st :: ss) = st :: rleavesL ss := by
+  cases st <;> simp_all [plain, rleavesL, rleavesS]
+
+/-- A run keeps `Inv` when every leaf it can step keeps it. -/
+theorem run_keeps {R : Reading σ} {Inv : σ → Prop} {n : Name}
+    (hkeep : ∀ s st s', noWriteTo n st = Bool.true → R.leaf s st s' → Inv s → Inv s')
+    {s s' : σ} {l : List Statement} {e : Exit} (h : Run R s l s' e)
+    (hl : (rleavesL l).all (noWriteTo n) = Bool.true) (hs : Inv s) : Inv s' := by
+  induction h with
+  | nil => exact hs
+  | leaf hp hl' _ ih =>
+    rw [rleaves_cons_plain hp] at hl
+    simp only [List.all_cons, Bool.and_eq_true] at hl
+    exact ih hl.2 (hkeep _ _ _ hl.1 hl' hs)
+  | branch b _ _ _ ih₁ ih₂ =>
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hl
+    exact ih₂ hl.2 (ih₁ (by cases b <;> simp [hl.1.1, hl.1.2]) hs)
+  | branchJump b _ _ _ ih =>
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hl
+    exact ih (by cases b <;> simp [hl.1.1, hl.1.2]) hs
+  | cont => exact hs
+  | brk => exact hs
+  | whileDone _ _ ih =>
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hl
+    exact ih hl.2 hs
+  | whileRound _ _ _ _ ih₁ ih₂ =>
+    have hl' := hl
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hl'
+    exact ih₂ hl (ih₁ hl'.1 hs)
+  | whileBreak _ _ _ ih₁ ih₂ =>
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hl
+    exact ih₂ hl.2 (ih₁ hl.1 hs)
+
+/-- Two states agree on the names `U`. -/
+def Agree (R : Reading σ) (U : List Name) (s t : σ) : Prop := ∀ x ∈ U, R.val s x = R.val t x
+
+/-- Conditions two `U`-agreeing states read alike: `a < b` on names of `U`, `and` of such, or a
+condition `pm` selects. -/
+def uniC (U : List Name) (pm : Value → Bool) : Value → Bool
+  | .binary .lt (.ident a) (.ident b) => U.contains a && U.contains b
+  | .binary .and p q => uniC U pm p && uniC U pm q
+  | c => pm c
+
+/-- `x += n` or `x = n` with a literal `n`. -/
+def litWrite : Statement → Bool
+  | .update (.variable _) .add (.integer _) => Bool.true
+  | .assign (.variable _) (.integer _) => Bool.true
+  | _ => Bool.false
+
+def uniLeaf (U : List Name) (st : Statement) : Bool :=
+  U.all (fun x => !(writes st).contains x) || litWrite st
+
+/-- A name nothing here writes, for the `normalOnly` checks of `uniS`. -/
+def probeN : Name := `uniform_probe
+
+mutual
+/-- Two runs of the statement from `U`-agreeing states end `U`-agreeing: its writes to `U` are
+literal, and each `if` either has a condition read alike or writes no name of `U` and has no
+`break` or `continue`. -/
+def uniS (U : List Name) (pm : Value → Bool) : Statement → Bool
+  | .branch c yes no =>
+    (uniC U pm c && uniL U pm yes && uniL U pm no) ||
+    (U.all (fun x => !(writesL yes).contains x && !(writesL no).contains x) &&
+      decide ((deltasL probeN yes).map normalOnly = some Bool.true) &&
+      decide ((deltasL probeN no).map normalOnly = some Bool.true))
+  | .whileLoop c b => uniC U pm c && uniL U pm b
+  | .continueLoop => Bool.true
+  | .breakLoop => Bool.true
+  | st => uniLeaf U st
+def uniL (U : List Name) (pm : Value → Bool) : List Statement → Bool
+  | [] => Bool.true
+  | st :: ss => uniS U pm st && uniL U pm ss
+end
+
+theorem uniC_det {R : Reading σ} {U : List Name} {pm : Value → Bool} {Inv : σ → Prop}
+    (hmem : ∀ c s t b b', pm c = Bool.true → Inv s → Inv t → Agree R U s t → R.test s c b →
+      R.test t c b' → b = b')
+    (c : Value) : uniC U pm c = Bool.true → ∀ s t b b', Inv s → Inv t → Agree R U s t →
+      R.test s c b → R.test t c b' → b = b' := by
+  fun_induction uniC U pm c with
+  | case1 a x =>
+    intro h s t b b' _ _ ha hs ht
+    simp at h
+    rw [test_lt_ident] at hs ht
+    rw [hs, ht, ha a h.1, ha x h.2]
+  | case2 p q ihp ihq =>
+    intro h s t b b' i₁ i₂ ha hs ht
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨bp, bq, hp, hq, rfl⟩ := (R.test_and _ _ _ _).mp hs
+    obtain ⟨bp', bq', hp', hq', rfl⟩ := (R.test_and _ _ _ _).mp ht
+    rw [ihp h.1 s t bp bp' i₁ i₂ ha hp hp', ihq h.2 s t bq bq' i₁ i₂ ha hq hq']
+  | case3 c =>
+    intro h s t b b' i₁ i₂ ha hs ht
+    exact hmem c s t b b' h i₁ i₂ ha hs ht
+
+theorem uniS_plain {U : List Name} {pm : Value → Bool} {st : Statement}
+    (hp : plain st = Bool.true) : uniS U pm st = uniLeaf U st := by
+  cases st <;> simp_all [plain, uniS]
+
+theorem litWrite_cases {st : Statement} (h : litWrite st = Bool.true) :
+    (∃ y n, st = .update (.variable y) .add (.integer n)) ∨
+      (∃ y n, st = .assign (.variable y) (.integer n)) := by
+  unfold litWrite at h
+  split at h
+  · exact .inl ⟨_, _, rfl⟩
+  · exact .inr ⟨_, _, rfl⟩
+  · cases h
+
+theorem leaf_agree {R : Reading σ} {U : List Name} {st : Statement} {s t s₁ t₁ : σ}
+    (hu : uniLeaf U st = Bool.true) (h₁ : R.leaf s st s₁) (h₂ : R.leaf t st t₁)
+    (ha : Agree R U s t) : Agree R U s₁ t₁ := by
+  intro x hx
+  unfold uniLeaf at hu
+  simp only [Bool.or_eq_true] at hu
+  rcases hu with hw | hw
+  · have hxw : x ∉ writes st := by
+      have := List.all_eq_true.mp hw x hx
+      simpa using this
+    rw [R.frame _ _ _ _ h₁ hxw, R.frame _ _ _ _ h₂ hxw]
+    exact ha x hx
+  · rcases litWrite_cases hw with ⟨y, n, rfl⟩ | ⟨y, n, rfl⟩
+    · by_cases hxy : x = y
+      · subst hxy
+        rw [R.add _ _ _ _ _ h₁ (R.eval_int _ _), R.add _ _ _ _ _ h₂ (R.eval_int _ _), ha x hx]
+      · have hxw : x ∉ writes (.update (.variable y) .add (.integer n)) := by
+          simp [writes, Params.writtenNames, ldS, Params.placeTargets, Params.placeCoords,
+            Params.valueCoords, hxy]
+        rw [R.frame _ _ _ _ h₁ hxw, R.frame _ _ _ _ h₂ hxw]
+        exact ha x hx
+    · by_cases hxy : x = y
+      · subst hxy
+        rw [R.assign _ _ _ _ _ h₁ (R.eval_int _ _), R.assign _ _ _ _ _ h₂ (R.eval_int _ _)]
+      · have hxw : x ∉ writes (.assign (.variable y) (.integer n)) := by
+          simp [writes, Params.writtenNames, ldS, Params.placeTargets, Params.placeCoords,
+            Params.valueCoords, hxy]
+        rw [R.frame _ _ _ _ h₁ hxw, R.frame _ _ _ _ h₂ hxw]
+        exact ha x hx
+
+theorem arm_all {n : Name} {yes no : List Statement}
+    (hy : (rleavesL yes).all (noWriteTo n) = Bool.true)
+    (hn : (rleavesL no).all (noWriteTo n) = Bool.true) (b : Bool) :
+    (rleavesL (if b then yes else no)).all (noWriteTo n) = Bool.true := by
+  cases b <;> first | exact hn | exact hy
+
+theorem arm_uni {U : List Name} {pm : Value → Bool} {yes no : List Statement}
+    (hy : uniL U pm yes = Bool.true) (hn : uniL U pm no = Bool.true) (b : Bool) :
+    uniL U pm (if b then yes else no) = Bool.true := by
+  cases b <;> first | exact hn | exact hy
+
+theorem arm_frame {R : Reading σ} {U : List Name} {yes no : List Statement} {s s₁ : σ} {e : Exit}
+    (hU : U.all (fun x => !(writesL yes).contains x && !(writesL no).contains x) = Bool.true)
+    (b : Bool) (h : Run R s (if b then yes else no) s₁ e) : ∀ x ∈ U, R.val s₁ x = R.val s x := by
+  intro x hx
+  have := List.all_eq_true.mp hU x hx
+  simp at this
+  cases b
+  · exact run_frame h this.2
+  · exact run_frame h this.1
+
+theorem arm_normal {R : Reading σ} {yes no : List Statement} {s s₁ : σ} {e : Exit}
+    (hy : (deltasL probeN yes).map normalOnly = some Bool.true)
+    (hn : (deltasL probeN no).map normalOnly = some Bool.true)
+    (b : Bool) (h : Run R s (if b then yes else no) s₁ e) : e = .normal := by
+  cases b
+  · obtain ⟨A, hA, hnA⟩ := exists_of_map hn; exact run_normal (by simpa using h) hA hnA
+  · obtain ⟨A, hA, hnA⟩ := exists_of_map hy; exact run_normal (by simpa using h) hA hnA
+
+/-- **Two runs of one list from `U`-agreeing states end `U`-agreeing, with the same exit**, when
+`uniL` accepts the list, every leaf keeps `Inv`, and the conditions `pm` selects are read alike
+under `Inv` (`hmem`). -/
+theorem run_uniform {R : Reading σ} {U : List Name} {pm : Value → Bool} {Inv : σ → Prop}
+    {nb : Name}
+    (hmem : ∀ c s t b b', pm c = Bool.true → Inv s → Inv t → Agree R U s t → R.test s c b →
+      R.test t c b' → b = b')
+    (hkeep : ∀ s st s', noWriteTo nb st = Bool.true → R.leaf s st s' → Inv s → Inv s')
+    {s s' : σ} {l : List Statement} {e : Exit} (h : Run R s l s' e) :
+    ∀ {t t' : σ} {e' : Exit}, Run R t l t' e' → uniL U pm l = Bool.true →
+      (rleavesL l).all (noWriteTo nb) = Bool.true → Inv s → Inv t → Agree R U s t →
+      Agree R U s' t' ∧ e = e' := by
+  induction h with
+  | nil =>
+    intro t t' e' h₂ _ _ _ _ ha
+    cases h₂ with
+    | nil => exact ⟨ha, rfl⟩
+  | leaf hp hl hr ih =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    obtain ⟨t₁, hl₂, hr₂⟩ := run_leaf_cons hp h₂
+    simp only [uniL, Bool.and_eq_true] at hu
+    rw [rleaves_cons_plain hp] at hw
+    simp only [List.all_cons, Bool.and_eq_true] at hw
+    exact ih hr₂ hu.2 hw.2 (hkeep _ _ _ hw.1 hl i₁) (hkeep _ _ _ hw.1 hl₂ i₂)
+      (leaf_agree (by rw [← uniS_plain hp]; exact hu.1) hl hl₂ ha)
+  | @branch s₀ s₁ s₂ c yes no ss e b ht ha₁ hr ih₁ ih₂ =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    simp only [uniL, uniS, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hu
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hw
+    obtain ⟨⟨hwy, hwn⟩, hws⟩ := hw
+    obtain ⟨hu₁, hus⟩ := hu
+    have j₁ := run_keeps hkeep ha₁ (arm_all hwy hwn b) i₁
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | @branch _ t₁ _ _ _ _ _ _ b' ht' ha₂ hr₂ =>
+      have j₂ := run_keeps hkeep ha₂ (arm_all hwy hwn b') i₂
+      rcases hu₁ with ⟨⟨hc, hy⟩, hn⟩ | ⟨⟨hU, hny⟩, hnn⟩
+      · have hb := uniC_det hmem c hc _ _ _ _ i₁ i₂ ha ht ht'
+        subst hb
+        obtain ⟨ha₃, -⟩ := ih₁ ha₂ (arm_uni hy hn b) (arm_all hwy hwn b) i₁ i₂ ha
+        exact ih₂ hr₂ hus hws j₁ j₂ ha₃
+      · have ha₃ : Agree R U s₁ t₁ := fun x hx => by
+          rw [arm_frame hU b ha₁ x hx, arm_frame hU b' ha₂ x hx]; exact ha x hx
+        exact ih₂ hr₂ hus hws j₁ j₂ ha₃
+    | branchJump b' ht' ha₂ hne' =>
+      rcases hu₁ with ⟨⟨hc, hy⟩, hn⟩ | ⟨⟨hU, hny⟩, hnn⟩
+      · have hb := uniC_det hmem c hc _ _ _ _ i₁ i₂ ha ht ht'
+        subst hb
+        exact absurd (ih₁ ha₂ (arm_uni hy hn b) (arm_all hwy hwn b) i₁ i₂ ha).2.symm hne'
+      · exact absurd (arm_normal hny hnn b' ha₂) hne'
+  | @branchJump s₀ s₂ c yes no ss e b ht ha₁ hne ih =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    simp only [uniL, uniS, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hu
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hw
+    obtain ⟨⟨hwy, hwn⟩, hws⟩ := hw
+    obtain ⟨hu₁, hus⟩ := hu
+    rcases hu₁ with ⟨⟨hc, hy⟩, hn⟩ | ⟨⟨hU, hny⟩, hnn⟩
+    · cases h₂ with
+      | leaf hp' => simp [plain] at hp'
+      | branch b' ht' ha₂ hr₂ =>
+        have hb := uniC_det hmem c hc _ _ _ _ i₁ i₂ ha ht ht'
+        subst hb
+        exact absurd (ih ha₂ (arm_uni hy hn b) (arm_all hwy hwn b) i₁ i₂ ha).2 hne
+      | branchJump b' ht' ha₂ hne' =>
+        have hb := uniC_det hmem c hc _ _ _ _ i₁ i₂ ha ht ht'
+        subst hb
+        exact ih ha₂ (arm_uni hy hn b) (arm_all hwy hwn b) i₁ i₂ ha
+    · exact absurd (arm_normal hny hnn b ha₁) hne
+  | cont =>
+    intro t t' e' h₂ _ _ _ _ ha
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | cont => exact ⟨ha, rfl⟩
+  | brk =>
+    intro t t' e' h₂ _ _ _ _ ha
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | brk => exact ⟨ha, rfl⟩
+  | @whileDone s₀ s₂ c b ss e ht hr ih =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    have hu' := hu
+    simp only [uniL, uniS, Bool.and_eq_true] at hu'
+    have hw' := hw
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hw'
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | whileDone ht' hr₂ => exact ih hr₂ hu'.2 hw'.2 i₁ i₂ ha
+    | whileRound ht' =>
+      exact absurd (uniC_det hmem c hu'.1.1 _ _ _ _ i₁ i₂ ha ht ht') (by decide)
+    | whileBreak ht' =>
+      exact absurd (uniC_det hmem c hu'.1.1 _ _ _ _ i₁ i₂ ha ht ht') (by decide)
+  | @whileRound s₀ s₁ s₂ c b ss e e₁ ht hb hne hr ih₁ ih₂ =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    have hu' := hu
+    simp only [uniL, uniS, Bool.and_eq_true] at hu'
+    have hw' := hw
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hw'
+    have j₁ := run_keeps hkeep hb hw'.1 i₁
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | whileDone ht' =>
+      exact absurd (uniC_det hmem c hu'.1.1 _ _ _ _ i₁ i₂ ha ht ht') (by decide)
+    | whileRound ht' hb₂ hne' hr₂ =>
+      obtain ⟨ha₃, _⟩ := ih₁ hb₂ hu'.1.2 hw'.1 i₁ i₂ ha
+      exact ih₂ hr₂ hu hw j₁ (run_keeps hkeep hb₂ hw'.1 i₂) ha₃
+    | whileBreak ht' hb₂ hr₂ =>
+      exact absurd (ih₁ hb₂ hu'.1.2 hw'.1 i₁ i₂ ha).2 hne
+  | @whileBreak s₀ s₁ s₂ c b ss e ht hb hr ih₁ ih₂ =>
+    intro t t' e' h₂ hu hw i₁ i₂ ha
+    have hu' := hu
+    simp only [uniL, uniS, Bool.and_eq_true] at hu'
+    have hw' := hw
+    simp only [rleavesL, rleavesS, List.all_append, Bool.and_eq_true] at hw'
+    have j₁ := run_keeps hkeep hb hw'.1 i₁
+    cases h₂ with
+    | leaf hp' => simp [plain] at hp'
+    | whileDone ht' =>
+      exact absurd (uniC_det hmem c hu'.1.1 _ _ _ _ i₁ i₂ ha ht ht') (by decide)
+    | whileRound ht' hb₂ hne' =>
+      exact absurd (ih₁ hb₂ hu'.1.2 hw'.1 i₁ i₂ ha).2.symm hne'
+    | whileBreak ht' hb₂ hr₂ =>
+      obtain ⟨ha₃, _⟩ := ih₁ hb₂ hu'.1.2 hw'.1 i₁ i₂ ha
+      exact ih₂ hr₂ hu'.2 hw'.2 j₁ (run_keeps hkeep hb₂ hw'.1 i₂) ha₃
+
+/-! ### K26: the writers of one word run the same token rounds -/
+
+/-- The scalars of the token rounds. -/
+def k26U : List Name :=
+  [`token_idx, `token_end_idx, `num_max_send_tokens, `chunk_token_idx, `cached_channel_tail_idx,
+   `responsible_rank]
+/-- The same without `chunk_token_idx`, which each round allocates and sets to `0`. -/
+def k26U' : List Name :=
+  [`token_idx, `token_end_idx, `num_max_send_tokens, `cached_channel_tail_idx, `responsible_rank]
+
+/-- `not is_token_in_rank[token_idx, responsible_rank]` (`DD:616`). -/
+def memC : Value :=
+  .not (.index `is_token_in_rank [.atIndex (.ident `token_idx), .atIndex (.ident `responsible_rank)])
+
+def isMemC : Value → Bool
+  | .not (.index n [.atIndex (.ident a), .atIndex (.ident b)]) =>
+    decide (n = `is_token_in_rank) && decide (a = `token_idx) && decide (b = `responsible_rank)
+  | _ => Bool.false
+
+theorem isMemC_eq {c : Value} (h : isMemC c = Bool.true) : c = memC := by
+  unfold isMemC at h
+  split at h
+  · simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    rfl
+  · cases h
+
+theorem k26_uniform_checks :
+    uniL k26U' (fun _ => Bool.false) (k26Outer.take 3) = Bool.true ∧
+    uniL k26U isMemC (.whileLoop innerC k26Inner :: k26Outer.drop 5) = Bool.true ∧
+    (deltasL probeN (k26Outer.take 3)).map normalOnly = some Bool.true ∧
+    k26U'.all (fun x => !(writes (.assign (.variable `chunk_token_idx) (.integer 0))).contains x)
+      = Bool.true ∧
+    noWriteTo `is_token_in_rank (.assign (.variable `chunk_token_idx) (.integer 0)) = Bool.true ∧
+    (rleavesL (k26Outer.take 3)).all (noWriteTo `is_token_in_rank) = Bool.true ∧
+    (rleavesL (.whileLoop innerC k26Inner :: k26Outer.drop 5)).all
+      (noWriteTo `is_token_in_rank) = Bool.true := by decide +kernel
+
+theorem k26U_of {x : Name} (hx : x ∈ k26U) (hc : x ≠ `chunk_token_idx) : x ∈ k26U' := by
+  simp only [k26U, k26U', List.mem_cons, List.not_mem_nil, or_false] at hx ⊢
+  rcases hx with h | h | h | h | h | h <;> simp_all
+
+theorem k26U'_sub {x : Name} (hx : x ∈ k26U') : x ∈ k26U := by
+  simp only [k26U, k26U', List.mem_cons, List.not_mem_nil, or_false] at hx ⊢
+  rcases hx with h | h | h | h | h <;> simp [h]
+
+/-- **One K26 sender round from two `k26U'`-agreeing states ends `k26U'`-agreeing**, given the
+memory lemma (`hkeep`, `hread_only`). -/
+theorem k26_round_uniform {R : Reading σ} {Inv : σ → Prop}
+    (hread_only : ∀ s t b b', Inv s → Inv t → Agree R k26U s t → R.test s memC b →
+      R.test t memC b' → b = b')
+    (hkeep : ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → R.leaf s st s' →
+      Inv s → Inv s')
+    {s t s' t' : σ} {e e' : Exit} (hs : Run R s k26Outer s' e) (ht : Run R t k26Outer t' e')
+    (i₁ : Inv s) (i₂ : Inv t) (ha : Agree R k26U' s t) :
+    Agree R k26U' s' t' ∧ Inv s' ∧ Inv t' := by
+  obtain ⟨c₁, c₂, c₃, c₄, c₅, c₆, c₇⟩ := k26_uniform_checks
+  obtain ⟨_, c₈⟩ := k26_is_token_in_rank_read_only
+  refine ⟨?_, run_keeps hkeep hs c₈ i₁, run_keeps hkeep ht c₈ i₂⟩
+  have hm : ∀ c s t b b', isMemC c = Bool.true → Inv s → Inv t → Agree R k26U s t →
+      R.test s c b → R.test t c b' → b = b' := fun c s t b b' hc => by
+    rw [isMemC_eq hc]; exact hread_only s t b b'
+  have hm₀ : ∀ c s t b b', (fun _ => Bool.false) c = Bool.true → Inv s → Inv t →
+      Agree R k26U' s t → R.test s c b → R.test t c b' → b = b' := fun _ _ _ _ _ h => by
+    cases h
+  obtain ⟨A, hA, hnA⟩ := exists_of_map c₃
+  rw [k26Outer_split] at hs ht
+  rcases run_append hs with ⟨s₁, hs₁, hs₂⟩ | ⟨hs₁, hne⟩
+  · rcases run_append ht with ⟨t₁, ht₁, ht₂⟩ | ⟨ht₁, hne⟩
+    · have ha₁ := (run_uniform hm₀ hkeep hs₁ ht₁ c₁ c₆ i₁ i₂ ha).1
+      have j₁ := run_keeps hkeep hs₁ c₆ i₁
+      have j₂ := run_keeps hkeep ht₁ c₆ i₂
+      obtain ⟨s₂, l₁, r₁⟩ := run_leaf_cons rfl hs₂
+      obtain ⟨t₂, l₂, r₂⟩ := run_leaf_cons rfl ht₂
+      have ha₂ : Agree R k26U s₂ t₂ := by
+        intro x hx
+        by_cases hxc : x = `chunk_token_idx
+        · subst hxc
+          rw [R.assign _ _ _ _ _ l₁ (R.eval_int _ _), R.assign _ _ _ _ _ l₂ (R.eval_int _ _)]
+        · have hx' : x ∈ k26U' := k26U_of hx hxc
+          have hw := List.all_eq_true.mp c₄ x hx'
+          have hxw : x ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) := by
+            simpa using hw
+          rw [R.frame _ _ _ _ l₁ hxw, R.frame _ _ _ _ l₂ hxw]
+          exact ha₁ x hx'
+      have ha₃ := (run_uniform hm hkeep r₁ r₂ c₂ c₇ (hkeep _ _ _ c₅ l₁ j₁) (hkeep _ _ _ c₅ l₂ j₂)
+        ha₂).1
+      intro x hx
+      exact ha₃ x (k26U'_sub hx)
+    · exact absurd (run_normal ht₁ hA hnA) hne
+  · exact absurd (run_normal hs₁ hA hnA) hne
+
+/-- **`huniform` from the read-only input.** Sender threads `w a` that start the token loop
+agreeing on `k26U'` agree on it at every round end, so the writers of one tail word store the same
+values. -/
+theorem k26_uniform_rounds {R : Reading σ} {Inv : σ → Prop}
+    (hread_only : ∀ s t b b', Inv s → Inv t → Agree R k26U s t → R.test s memC b →
+      R.test t memC b' → b = b')
+    (hkeep : ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → R.leaf s st s' →
+      Inv s → Inv s')
+    (Rounds : Nat) (w : Nat → Nat → σ)
+    (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run R (w a k) k26Outer (w a (k + 1)) e)
+    (hInv0 : ∀ a, Inv (w a 0)) (hentry : ∀ a b, Agree R k26U' (w a 0) (w b 0)) :
+    ∀ a b, ∀ k ≤ Rounds, R.val (w a k) `cached_channel_tail_idx =
+      R.val (w b k) `cached_channel_tail_idx := by
+  have key : ∀ a b, ∀ k ≤ Rounds, Agree R k26U' (w a k) (w b k) ∧ Inv (w a k) ∧ Inv (w b k) := by
+    intro a b k hk
+    induction k with
+    | zero => exact ⟨hentry a b, hInv0 a, hInv0 b⟩
+    | succ k ih =>
+      obtain ⟨ha, i₁, i₂⟩ := ih (by omega)
+      obtain ⟨e₁, h₁⟩ := hsend a k (by omega)
+      obtain ⟨e₂, h₂⟩ := hsend b k (by omega)
+      exact k26_round_uniform hread_only hkeep h₁ h₂ i₁ i₂ ha
+  intro a b k hk
+  exact (key a b k hk).1 _ (by simp [k26U'])
+
+/-- **`DD:693` progress, K26 (round 4).** As `k26_recv_progress_of_uniform`, with `huniform`
+derived (`k26_uniform_rounds`) from the read-only `is_token_in_rank` (footprint lemma
+`k26_is_token_in_rank_read_only`), the sender text, the loop-entry agreement `hentry`, and the
+memory lemma stated as `hkeep` and `hread_only`. -/
+theorem k26_recv_progress (R : RecvReading σ) {σ' : Type} (R' : Reading σ')
+    (N M : Nat) (u0 p0 u : Nat → σ)
+    (h0 : ∀ r < N, Run R.toReading (u0 r) [k26Recv.headD .breakLoop] (p0 r) .normal ∧
+      ∃ e, Run R.toReading (p0 r) (k26Recv.drop 1) (u0 (r + 1)) e)
+    (hj : ∀ r < N, ∃ e, Run R.toReading (u r) k26Recv (u (r + 1)) e)
+    (hrid0 : R.val (u0 0) ridN = 0) (hhead0 : R.val (u0 0) headN = 0)
+    (hheadj : R.val (u 0) headN = 0)
+    (Rounds : Nat) (w : Nat → Nat → σ')
+    (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run R' (w a k) k26Outer (w a (k + 1)) e)
+    (hw0 : ∀ a, R'.val (w a 0) tailN = 0)
+    (writer rnd : Nat → Nat) (hrnd : ∀ i < M, rnd i < Rounds)
+    (L : Nat → Int) (hL0 : L 0 = 0)
+    (hstore : ∀ i < M, L (i + 1) = R'.val (w (writer i) (rnd i + 1)) tailN)
+    (hround_1557_row1 : ∀ i j, i ≤ j → j < M → rnd i ≤ rnd j)
+    (Inv : σ' → Prop) (hInv0 : ∀ a, Inv (w a 0))
+    (hentry : ∀ a b, Agree R' k26U' (w a 0) (w b 0))
+    (hkeep : ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → R'.leaf s st s' →
+      Inv s → Inv s')
+    (hread_only : ∀ s t b b', Inv s → Inv t → Agree R' k26U s t → R'.test s memC b →
+      R'.test t memC b' → b = b')
+    (pos : Nat → Nat) (hcoh : Monotone pos) (hposM : ∀ r, pos r ≤ M)
+    (hread : ∀ r < N, R.val (p0 r) tailN = L (pos r))
+    (hpub_1557_row12 : ∀ r < N, R.val (u0 (r + 1)) tailN = R.val (p0 r) tailN ∧
+      R.val (u (r + 1)) tailN = R.val (p0 r) tailN) :
+    ∀ r < N, R.val (u (r + 1)) numN ≤ R.val (u r) numN - 1 :=
+  k26_recv_progress_of_uniform R R' N M u0 p0 u h0 hj hrid0 hhead0 hheadj Rounds w hsend hw0
+    writer rnd hrnd L hL0 hstore hround_1557_row1
+    (k26_uniform_rounds hread_only hkeep Rounds w hsend hInv0 hentry)
+    pos hcoh hposM hread hpub_1557_row12
+
+
+/-! ### The memory lemma in the executor reading: the open premises
+
+The executor does not give the two facts below; they are the premises `hkeep` and `hread_only`
+of `k26_uniform_rounds` for `execReading`. `K26TokenInv V σ₀` says the name `is_token_in_rank`
+is bound to the view `V` and every cell of `V`'s region holds its launch value in `σ₀`.
+- `K26ReadOnlyKeep` (not in the model): a step that neither writes `is_token_in_rank` by name
+  nor passes it to a call keeps those cells. The model gives the cell frame only for a step's own
+  write set (`Fx.Sound.frame`); it does not say that another view's index store, or the write set
+  of a call's contract, avoids `V`'s region. That is a no-alias fact about the launch frame (the
+  tensors bound at entry occupy distinct regions) and a fact that contract write sets lie in the
+  regions of their buffer arguments.
+- `K26ReadOnlyRead` (in the model, not proved here): two such states that agree on `k26U` read
+  `memC` alike. It needs a names congruence for `Expr.eval` (the existing `eval_congr` covers
+  memory only), and `k26U` agreement on `ival` is on `Int`, so it also needs the two threads to
+  bind `token_idx` and `responsible_rank` with the same `Scalar` constructor.
+-/
+
+def K26TokenInv (V : Expr.Region) (σ₀ : VeriTile.Dist.DistState)
+    (s : Expr.Frame × (Name → Int)) : Prop :=
+  s.1.names.lookup `is_token_in_rank = some (.region V) ∧
+    ∀ p : VeriTile.Dist.Addr, p.space = V.base.space → p.region = V.base.region →
+      s.1.memory.cell p = σ₀.cell p
+
+/-- **Open premise (a), not in the model.** -/
+def K26ReadOnlyKeep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) : Prop :=
+  ∀ s st s', noWriteTo `is_token_in_rank st = Bool.true → (execReading ctx K).leaf s st s' →
+    K26TokenInv V σ₀ s → K26TokenInv V σ₀ s'
+
+/-- **Open premise (b), in the model but not proved here.** -/
+def K26ReadOnlyRead (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) : Prop :=
+  ∀ s t b b', K26TokenInv V σ₀ s → K26TokenInv V σ₀ t →
+    Agree (execReading ctx K).toReading k26U s t → (execReading ctx K).test s memC b →
+    (execReading ctx K).test t memC b' → b = b'
+
+/-- `huniform` in the executor reading, from the two open premises. -/
+theorem exec_k26_uniform_rounds (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
+    (σ₀ : VeriTile.Dist.DistState) (hkeep : K26ReadOnlyKeep ctx K V σ₀)
+    (hread_only : K26ReadOnlyRead ctx K V σ₀)
+    (Rounds : Nat) (w : Nat → Nat → Expr.Frame × (Name → Int))
+    (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run (execReading ctx K).toReading (w a k) k26Outer (w a (k + 1)) e)
+    (hInv0 : ∀ a, K26TokenInv V σ₀ (w a 0))
+    (hentry : ∀ a b, Agree (execReading ctx K).toReading k26U' (w a 0) (w b 0)) :
+    ∀ a b, ∀ k ≤ Rounds, (execReading ctx K).val (w a k) `cached_channel_tail_idx =
+      (execReading ctx K).val (w b k) `cached_channel_tail_idx :=
+  k26_uniform_rounds hread_only hkeep Rounds w hsend hInv0 hentry
 
 end VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
