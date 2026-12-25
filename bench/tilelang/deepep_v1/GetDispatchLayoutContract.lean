@@ -885,7 +885,11 @@ Evidence for one geometry (`gpu-results` `3c42cd52`,
 top_k=2`): the generated CUDA inserts a `__syncthreads()` after each clear (separate from the
 two reduction barriers named by `DL85CompilerBarrier`). The expert clear (`DL:89`) is one own-row
 `int4` store by thread `tx`. The rank clear (`DL:120`) is two `int4` stores per thread that cross
-into other threads' rows, so in that build only the barrier disjunct holds for it. **No Lean proof content:** unlike `DL85CompilerBarrier` (which selects
+into other threads' rows, so in that build only the barrier disjunct holds for it. The compile-only
+batch `deepep-k22-clear-barrier-001` (#2902, judged PASS, issue comment 8046499618) found an
+unconditional CTA barrier between the rank clear (`DL:120`) and `DL:143` (`rankClearBarrier`) in
+all 5 geometries it compiled with the pinned TileScale `9ba8a605` JIT; that is evidence for those
+geometries only, not a proof for symbolic ones. **No Lean proof content:** unlike `DL85CompilerBarrier` (which selects
 the barrier-enabled `k22Launch` configuration `cfg`), `k22Launch` does not take `clearCfg` — the
 model already fixes own-row stores (idealization (a)) and the proofs of `k22_correct` and
 `k22_correct_for_dispatchParams` do not use `DL85ClearOrdering` (callers can discharge it with
