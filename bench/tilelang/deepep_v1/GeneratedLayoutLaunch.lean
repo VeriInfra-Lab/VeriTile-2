@@ -5652,109 +5652,8 @@ theorem eval_index_int64 {f : Expr.Frame} {m : Name} {cs : List Index} {q : Expr
     simp_all [throw, throwThe, MonadExceptOf.throw, pure, Except.pure, bind, Except.bind]
   all_goals exact ⟨_, hv.symm⟩
 
-open private assign lookupView from VeriTile.TileLang.DSL.Expr in
-/-- **The narrowing store refuses.** A store of a read through an int64 integer view into an
-`int32` integer view fails (`"buffer store dtype mismatch"`, or an earlier error). -/
-theorem step_store_int64_refused {f g : Expr.Frame} {n m : Name} {cs ds : List Index}
-    {r q : Expr.Region} (hq : f.names.lookup m = some (.region q)) (hqd : q.dtype = .int)
-    (hq64 : q.int64 = Bool.true) (hr : f.names.lookup n = some (.region r)) (hrd : r.dtype = .int)
-    (hr64 : r.int64 = Bool.false)
-    (h : Expr.step f (.assign (.index n ds) (.index m cs)) = .ok g) : False := by
-  simp only [Expr.step] at h
-  obtain ⟨v, hv, h⟩ := Expr.bind_ok h
-  obtain ⟨i, rfl⟩ := eval_index_int64 hq hqd hq64 hv
-  simp only [assign] at h
-  obtain ⟨view, hview, h⟩ := Expr.bind_ok h
-  simp only [lookupView, hr] at hview
-  cases hview
-  obtain ⟨subs, -, h⟩ := Expr.bind_ok h
-  obtain ⟨dst, hdst, h⟩ := Expr.bind_ok h
-  obtain ⟨hdd, hd64⟩ := select_dtype_eq hdst
-  rw [hrd] at hdd
-  rw [hr64] at hd64
-  split at h
-  · simp only [hdd, hd64, pure_bind] at h
-    simp [bind, Except.bind] at h
-  · simp [bind, Except.bind] at h
-
 theorem topkLoop_form : (Statement.loop [`j] `T.serial [.pos (.ident `num_topk)] topkBody).loopForm =
     .ok ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], topkBody⟩ := rfl
-
-open private intBound from VeriTile.TileLang.Exec.Stmt in
-/-- **`DL:128–138` refuses at `DL:133` under an int64 `topk_idx` view.** If `topk_idx` is bound to
-an int64 integer view and `num_topk` is positive, no run of `tokA` succeeds: the first `DL:130`
-iteration stores the int64 read `topk_idx[i, j]` into the `int32` scalar `expert_idx[0]`, which the
-expression layer refuses (`"buffer store dtype mismatch"`), unless an earlier statement fails. -/
-theorem genK22_tokA_refused (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
-    {f g : Expr.Frame} {q : Expr.Region} {n : Nat}
-    (hq : f.names.lookup `topk_idx = some (.region q)) (hqd : q.dtype = .int)
-    (hq64 : q.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer n)) (hpos : 0 < n)
-    (hj : f.fixed.contains `j = Bool.false)
-    (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
-  rw [tokA_eq] at h
-  simp only [stmtsFx, Fx.seq] at h
-  obtain ⟨g1, h1, h⟩ := Expr.bind_ok h
-  have hfind : c.allocs.find? (·.name == `is_in_rank) = some isInRankAlloc := by rw [hctx]; rfl
-  simp only [stmtFx, hfind] at h1
-  obtain ⟨r1, rfl, -⟩ := allocate_eq c f g1 isInRankAlloc h1
-  obtain ⟨g2, h2, h⟩ := Expr.bind_ok h
-  simp only [stmtFx] at h2
-  obtain ⟨hn2, hx2, -⟩ := invoke_fields c _ lib h2
-  obtain ⟨g3, h3, -⟩ := Expr.bind_ok h
-  rw [stmtFx] at h3
-  split at h3
-  swap
-  · rename_i e he; rw [topkLoop_form] at he; cases he
-  rename_i l hl
-  rw [topkLoop_form] at hl
-  cases hl
-  simp only [Fx.cond] at h3
-  obtain ⟨plan, hp, h3⟩ := Expr.bind_ok h3
-  have hj2 : g2.fixed.contains `j = Bool.false := by
-    rw [hx2]; simpa [isInRankAlloc, List.contains_cons] using hj
-  have hN : g2.names.lookup `num_topk = some (.integer n) := by
-    rw [hn2, lookup_cons_ne (by decide)]; exact hn
-  have h0 : intBound g2 (.integer 0) = .ok 0 := by
-    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
-  have hNv : intBound g2 (.ident `num_topk) = .ok (n : Int) := by
-    simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
-  have h1' : intBound g2 (.integer 1) = .ok 1 := by
-    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
-  unfold loopPlan at hp
-  rw [serialPlan_unit _ _ _ _ _ _ _ hj2 h0 hNv h1' topkBody] at hp
-  cases hp
-  obtain ⟨k, hk⟩ : ∃ k, ((n : Int) - 0).toNat = k + 1 := ⟨n - 1, by omega⟩
-  rw [hk, List.range_succ_eq_map] at h3
-  simp only [bind, pure, List.flatMap_cons, List.map_cons, List.cons_append, List.nil_append,
-    Fx.iter, Fx.seq] at h3
-  cases h4 : (Fx.scope [(`j, Expr.Scalar.integer (0 + ((0 : Nat) : Int)))]
-      (stmtsFx c topkBody lib)).run g2 with
-  | error e => rw [h4] at h3; cases h3
-  | ok g4 => ?_
-  simp only [Fx.scope, iteration] at h4
-  obtain ⟨after, ha, -⟩ := Expr.bind_ok h4
-  rw [topkBody_eq] at ha
-  simp only [List.cons_append, stmtsFx, Fx.seq] at ha
-  obtain ⟨e1, he1, ha⟩ := Expr.bind_ok ha
-  have hfE : c.allocs.find? (·.name == `expert_idx) =
-      some ⟨`expert_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
-  simp only [stmtFx, hfE, allocFx] at he1
-  obtain ⟨rE, rfl, hEd, hE64, -⟩ := allocate_int32 c _ _ _ he1
-  obtain ⟨e2, he2, ha⟩ := Expr.bind_ok ha
-  have hfR : c.allocs.find? (·.name == `rank_idx) =
-      some ⟨`rank_idx, .var (.string "int32") none⟩ := by rw [hctx]; rfl
-  simp only [stmtFx, hfR, allocFx] at he2
-  obtain ⟨rR, rfl, -, -, -⟩ := allocate_int32 c _ _ _ he2
-  obtain ⟨e3, he3, -⟩ := Expr.bind_ok ha
-  simp only [stmtFx, stepFx] at he3
-  refine step_store_int64_refused (q := q) (r := rE) ?_ hqd hq64 ?_ hEd hE64 he3
-  · simp only [List.nil_append, hn2]
-    rw [lookup_cons_ne (by decide), lookup_cons_ne (by decide), lookup_cons_ne (by decide),
-      lookup_cons_ne (by decide)]
-    exact hq
-  · simp only [List.nil_append]
-    rw [lookup_cons_ne (by decide)]
-    simp [List.lookup]
 
 theorem stmtsFx_append_ok (c : Worker) (lib : Ops.Library) :
     ∀ (A B : List Statement) (f g : Expr.Frame), (stmtsFx c (A ++ B) lib).run f = .ok g →
@@ -5769,71 +5668,53 @@ theorem stmtsFx_append_ok (c : Worker) (lib : Ops.Library) :
 /-- UNSIGNED. **The named input premise on `topk_idx`** (plan §4 row 5, the D4
 `CompiledGemmValidInit` pattern): the name is bound to the rank's offset-0 dense
 `[numTokens, topK]` view of the `int64` tensor `topk_idx` (the reference's parameter dtype), whose
-cell `[t, j]` holds `L.topkIdx t j`, and `num_topk` is `L.topK`. -/
+cell `[t, j]` holds `L.topkIdx t j`, and `num_topk` is `L.topK`. Round 13 adds the value range
+(DeepEP's `topk_idx` holds an expert index or `-1`): every `L.topkIdx t j` lies in
+`[-1, numExperts)`, and `numExperts` is an `int32` value (the generated code holds it as an `int32`
+literal). Under it the pin's truncating cast at `DL:133`/`DL:98` (#2910) is the identity. -/
 def K22TopkInput (L : LayoutParams) (rank : Rank) (f : Expr.Frame) : Prop :=
   (∃ r : Expr.Region, f.names.lookup `topk_idx = some (.region r) ∧
     r.base = ⟨.global rank, "topk_idx", 0⟩ ∧ r.axes = Expr.denseAxes [L.numTokens, L.topK] ∧
     r.dtype = .int ∧ r.int64 = Bool.true ∧
     ∀ (t : Fin L.numTokens) (j : Fin L.topK),
       f.memory.cell ⟨.global rank, "topk_idx", t.val * L.topK + j.val⟩ = .of .int (L.topkIdx t j)) ∧
-  f.names.lookup `num_topk = some (.integer L.topK)
+  f.names.lookup `num_topk = some (.integer L.topK) ∧
+  (∀ (t : Fin L.numTokens) (j : Fin L.topK), -1 ≤ L.topkIdx t j ∧ L.topkIdx t j < L.numExperts) ∧
+  L.numExperts < 2^31
 
-/-- **Under the input premise, `DL:128–138` has no successful run when `topK > 0`** (the
-refusal at `DL:133`, `genK22_tokA_refused`). -/
-theorem genK22_tokA_refusedInput (L : LayoutParams) (rank : Rank) (c : Worker) (lib : Ops.Library)
-    (hctx : c.allocs = k22Allocs) (hK : 0 < L.topK) {f g : Expr.Frame}
-    (hin : K22TopkInput L rank f) (hj : f.fixed.contains `j = Bool.false)
-    (h : (stmtsFx c tokA lib).run f = .ok g) : False := by
-  obtain ⟨⟨r, hl, -, -, hd, h64, -⟩, hn⟩ := hin
-  exact genK22_tokA_refused c lib hctx hl hd h64 hn hK hj h
+theorem K22TopkInput.int32 {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
+    (h : K22TopkInput L rank f) (t : Fin L.numTokens) (j : Fin L.topK) :
+    -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31 := by
+  obtain ⟨-, -, hv, hE⟩ := h
+  have := hv t j
+  have hE' : (L.numExperts : Int) < 2^31 := by exact_mod_cast hE
+  omega
 
-open private intBound from VeriTile.TileLang.Exec.Stmt in
-/-- **The token loop `DL:127` has no successful run** for a thread with a token (`tx <
-numTokens`), from a frame with the token loop's invariant where `topk_idx` is bound to an int64
-integer view and `num_topk = topK > 0`: its first iteration runs `tokA`, which refuses at `DL:133`. -/
-theorem genK22_tokLoop_refused (L : LayoutParams) (rank : Rank) (bx tx : Nat) (W : Set Addr)
-    (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs) (h256 : L.threads = 256)
-    (htx : tx < 256) (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame}
-    (hf : K22LoopInv L rank bx tx W f) {r : Expr.Region}
-    (hl : f.names.lookup `topk_idx = some (.region r)) (hd : r.dtype = .int)
-    (h64 : r.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer L.topK))
-    (h : (stmtFx c tokLoop lib).run f = .ok g) : False := by
-  obtain ⟨h0, hj, hi, -, hN, hTh⟩ := hf
-  rw [tokLoop_eq, stmtFx] at h
-  split at h
-  swap
-  · rename_i e he; cases he
-  rename_i l hl'
-  cases hl'
-  simp only [Fx.cond] at h
-  obtain ⟨plan, hp, h⟩ := Expr.bind_ok h
-  have htxv : intBound f (.ident `tx) = .ok (tx : Int) := by
-    simp [intBound, Expr.eval, h0.tx, bind, Except.bind, pure, Except.pure]
-  have hNv : intBound f (.ident `num_tokens) = .ok (L.numTokens : Int) := by
-    simp [intBound, Expr.eval, hN, bind, Except.bind, pure, Except.pure]
-  have hTv : intBound f (.ident `threads) = .ok 256 := by
-    simp [intBound, Expr.eval, hTh, bind, Except.bind, pure, Except.pure]
-  have hpl := genK22_tokenLoop_plan L h256 htx (intBound f) f.fixed hi htxv hNv hTv
-    (tokA ++ [dl140Stmt])
-  unfold tokenRange at hpl
-  unfold loopPlan at hp
-  rw [hpl] at hp
-  cases hp
-  have hmem : (⟨tx, hT⟩ : Fin L.numTokens) ∈ L.stridedTokens tx :=
-    (L.mem_stridedTokens tx _).2 (by simp only [h256]; exact Nat.mod_eq_of_lt htx)
-  obtain ⟨t, rest, hrest⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem hmem)
-  rw [hrest] at h
-  simp only [List.map_cons, Fx.iter, Fx.seq] at h
-  obtain ⟨g1, h1, -⟩ := Expr.bind_ok h
-  simp only [Fx.scope, iteration] at h1
-  obtain ⟨after, ha, -⟩ := Expr.bind_ok h1
-  obtain ⟨g', hg'⟩ := stmtsFx_append_ok c lib tokA [dl140Stmt] _ _ ha
-  refine genK22_tokA_refused c lib hctx (q := r) (n := L.topK) ?_ hd h64 ?_ hK ?_ hg'
-  · simp only [List.cons_append, List.nil_append]
-    rw [lookup_cons_ne (by decide)]; exact hl
-  · simp only [List.cons_append, List.nil_append]
-    rw [lookup_cons_ne (by decide)]; exact hn
-  · simpa [List.contains_cons] using hj
+open private lookupView from VeriTile.TileLang.DSL.Expr in
+/-- **The `DL:133` read** (`topk_idx[i, j]`): under the input premise, with `i` bound to token `t`
+and `j` to `j`, the read through the int64 view is the int64 value `L.topkIdx t j`. -/
+theorem eval_topk_read {L : LayoutParams} {rank : Rank} {f : Expr.Frame}
+    (hin : K22TopkInput L rank f) (t : Fin L.numTokens) (j : Fin L.topK)
+    (hi : f.names.lookup `i = some (.integer t.val)) (hj : f.names.lookup `j = some (.integer j.val)) :
+    Expr.eval f (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)]) =
+      .ok (.int64 (L.topkIdx t j)) := by
+  have h32 := hin.int32 t j
+  obtain ⟨⟨r, hl, hb, hax, hd, h64, hc⟩, -, -, -⟩ := hin
+  have hs : Expr.subscripts f [.atIndex (.ident `i), .atIndex (.ident `j)] =
+      .ok [.point t.val, .point j.val] := by
+    simp [Expr.subscripts, Expr.eval, hi, hj, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [Expr.eval, lookupView, hl, hs, select_two r L.numTokens L.topK t.val j.val hax t.isLt j.isLt,
+    bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  simp only [hb, Nat.zero_add] at *
+  have hs64 : Int64.size = 18446744073709551616 := rfl
+  have hbm : (L.topkIdx t j).bmod Int64.size = L.topkIdx t j := by
+    rw [hs64, Int.bmod_eq_emod]
+    push_cast
+    split <;> omega
+  simp [hd, h64, hc t j, hbm, pure, Except.pure, bind, Except.bind]
 
 open private assign from VeriTile.TileLang.DSL.Expr in
 /-- An indexed store keeps the names. -/
@@ -5844,76 +5725,6 @@ theorem step_assign_index_names {f g : Expr.Frame} {n : Name} {cs : List Index} 
   all_goals (try simp only at h)
   all_goals (try cases h)
   all_goals rfl
-
-/-- **The rank segment `DL:122–145` has no successful run** for a rank-CTA thread with a token,
-from a `K22SegInv` frame where `topk_idx` is bound to an int64 integer view and
-`num_topk = topK > 0`, under `RankClearBarrier` (the barrier-inserted version): the head keeps
-those bindings and the token loop refuses (`genK22_tokLoop_refused`). -/
-theorem genK22C_rankSeg_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
-    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
-    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
-    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
-    (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame} {q : Expr.Region}
-    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
-    (hq : f.names.lookup `topk_idx = some (.region q)) (hqd : q.dtype = .int)
-    (hq64 : q.int64 = Bool.true) (hn : f.names.lookup `num_topk = some (.integer L.topK))
-    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
-      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g) : False := by
-  rw [genK22C_rankSeg_eq cfg clearCfg h hr] at hrun
-  simp only [rankHead, List.cons_append, List.nil_append, stmtsFx, Fx.seq] at hrun
-  have hE := genK22C_rankSeg_framedEach L rank bx tx c hctx ha h256 htx h8
-  have hP : ∀ (s : Statement) (f₁ g₁ : Expr.Frame), s ∈ rankHead ++ [tokLoop] →
-      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f₁ →
-      (stmtFx c s (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f₁ = .ok g₁ →
-      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) g₁ :=
-    fun s f₁ g₁ hs hf₁ hg₁ => ((hE s hs f₁ hf₁).2.2 g₁ hg₁).1
-  have hfE : c.allocs.find? (·.name == `expert_begin) =
-      some ⟨`expert_begin, .var (.string "int32") none⟩ := by rw [hctx]; rfl
-  have hfF : c.allocs.find? (·.name == `expert_end) =
-      some ⟨`expert_end, .var (.string "int32") none⟩ := by rw [hctx]; rfl
-  obtain ⟨g1, h1, hrun⟩ := Expr.bind_ok hrun
-  have hs1 := hP _ _ _ (by simp [rankHead]) hf h1
-  simp only [stmtFx, hfE, allocFx] at h1
-  obtain ⟨r1, rfl, -, -, -⟩ := allocate_int32 c _ _ _ h1
-  obtain ⟨g2, h2, hrun⟩ := Expr.bind_ok hrun
-  have hs2 := hP _ _ _ (by simp [rankHead]) hs1 h2
-  simp only [stmtFx, stepFx] at h2
-  have hn2 := step_assign_index_names h2
-  obtain ⟨g3, h3, hrun⟩ := Expr.bind_ok hrun
-  have hs3 := hP _ _ _ (by simp [rankHead]) hs2 h3
-  simp only [stmtFx, hfF, allocFx] at h3
-  obtain ⟨r3, rfl, -, -, -⟩ := allocate_int32 c _ _ _ h3
-  obtain ⟨g4, h4, hrun⟩ := Expr.bind_ok hrun
-  have hs4 := hP _ _ _ (by simp [rankHead]) hs3 h4
-  simp only [stmtFx, stepFx] at h4
-  have hn4 := step_assign_index_names h4
-  obtain ⟨g5, h5, -⟩ := Expr.bind_ok hrun
-  refine genK22_tokLoop_refused L rank bx tx _ c _ hctx h256 htx hT hK hs4.1 (r := q) ?_ hqd hq64
-    ?_ h5
-  · rw [hn4]; simp only
-    rw [lookup_cons_ne (by decide), hn2]; simp only
-    rw [lookup_cons_ne (by decide)]; exact hq
-  · rw [hn4]; simp only
-    rw [lookup_cons_ne (by decide), hn2]; simp only
-    rw [lookup_cons_ne (by decide)]; exact hn
-
-/-- **The rank segment refuses under the input premise** (`genK22C_rankSeg_refused` with
-`K22TopkInput`): for a rank-CTA thread with a token and `topK > 0`, no run of `DL:122–145` from a
-`K22SegInv` frame succeeds. -/
-theorem genK22C_rankSeg_refusedInput (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
-    (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker)
-    (hctx : c.allocs = k22Allocs) (ha : AllocsScoped c)
-    (h256 : L.threads = 256) (htx : tx < 256) (h8 : L.ranksPerSM ≤ 8)
-    (hT : tx < L.numTokens) (hK : 0 < L.topK) {f g : Expr.Frame}
-    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
-    (hin : K22TopkInput L rank f)
-    (hrun : (stmtsFx c (rankSeg cfg clearCfg)
-      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g) : False := by
-  obtain ⟨⟨q, hq, -, -, hd, h64, -⟩, hn⟩ := hin
-  exact genK22C_rankSeg_refused cfg clearCfg h hr L rank bx tx c hctx ha h256 htx h8 hT hK hf hq hd h64
-    hn hrun
 
 
 /-! ### Value lemmas for the head run (`DL:78–125`)
@@ -5957,6 +5768,45 @@ theorem eval_sc_store {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region
   unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
   simp [hd, h64, narrow_self hv, pure, Except.pure]
   rfl
+
+open private assign lookupView from VeriTile.TileLang.DSL.Expr in
+/-- **The narrowing store reads back** (`DL:133`, `DL:98`, after #2910): storing an int64 value
+`v` in `int32` range to `n[0]` of a one-cell `int32` view makes `n[0]` evaluate to the `int32`
+value `v` (the pin's truncating cast is the identity there). -/
+theorem eval_sc_store64 {f g : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region} {v : Int}
+    (hl : f.names.lookup n = some (.region r)) (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hax : r.axes = [⟨1, 1⟩]) (hx : Expr.eval f x = .ok (.int64 v)) (hv : -2^31 ≤ v ∧ v < 2^31)
+    (h : Expr.step f (.assign (.index n [.atIndex (.integer 0)]) x) = .ok g) :
+    g.names = f.names ∧ Expr.eval g (sc n) = .ok (.integer v) := by
+  have hs : ∀ f' : Expr.Frame, Expr.subscripts f' [.atIndex (.integer 0)] = .ok [.point 0] := by
+    intro f'
+    simp [Expr.subscripts, Expr.eval, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [Expr.step, hx, bind, Except.bind] at h
+  simp only [assign, lookupView, hl, hs, select_cell0 r hax, bind, Except.bind] at h
+  simp [hd, h64, pure, Except.pure] at h
+  subst h
+  refine ⟨rfl, ?_⟩
+  simp only [sc, Expr.eval, lookupView, hl, hs, select_cell0 r hax, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, narrow_self hv, pure, Except.pure]
+  rfl
+
+/-- **The `DL:133` store under the input premise**: `expert_idx[0] = topk_idx[i, j]` on the
+one-cell `int32` view of `expert_idx` stores `L.topkIdx t j`, which `expert_idx[0]` then reads
+(the int64 read `eval_topk_read`, narrowed by #2910's cast, `eval_sc_store64`). This replaces
+round 12's refusal `step_store_int64_refused`, which no longer holds. -/
+theorem genK22_dl133_value {L : LayoutParams} {rank : Rank} {f g : Expr.Frame} {r : Expr.Region}
+    (hin : K22TopkInput L rank f) (t : Fin L.numTokens) (j : Fin L.topK)
+    (hi : f.names.lookup `i = some (.integer t.val)) (hj : f.names.lookup `j = some (.integer j.val))
+    (hl : f.names.lookup `expert_idx = some (.region r)) (hd : r.dtype = .int)
+    (h64 : r.int64 = Bool.false) (hax : r.axes = [⟨1, 1⟩])
+    (h : Expr.step f (.assign (.index `expert_idx [.atIndex (.integer 0)])
+      (.index `topk_idx [.atIndex (.ident `i), .atIndex (.ident `j)])) = .ok g) :
+    g.names = f.names ∧ Expr.eval g (sc `expert_idx) = .ok (.integer (L.topkIdx t j)) :=
+  eval_sc_store64 hl hd h64 hax (eval_topk_read hin t j hi hj) (hin.int32 t j) h
 
 /-- **A scalar declaration and its store** (`n = T.alloc_var("int32"); n = x`, lowered to the
 allocation and `n[0] = x`): afterwards `n` is bound to a fresh one-cell view and `n[0]` evaluates
