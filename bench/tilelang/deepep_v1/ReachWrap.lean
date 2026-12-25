@@ -1,29 +1,41 @@
+import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.Dist.Judgment
 import VeriTile.Meta.StatementAudit
 
-/-! # #2597: the reachable-state wrapper of a launch (owner option (d), generic)
+/-! # #2597: the reachable-state wrapper of a launch, for any launch (owner list 81 item 14, (d))
 
-UNSIGNED, CANDIDATE, NO CLAIM. The construction of the #2597 K24 rounds 14 and 16
-(`k24WrapLaunch`, owner list 81 item 14, option (d)), stated for every launch `L`. It changes no
-signed definition: `SoundLaunch` and `Launch` are untouched.
+UNSIGNED, CANDIDATE, NO CLAIM. Owner list 81 item 14 chose option (d) for the `footprints` and
+`groups` fields of `SoundLaunch`: a wrapper launch plus a simulation, with no change to a signed
+definition (`SoundLaunch` and `Launch` are untouched). This module states the construction of the
+#2597 K24 rounds 14 and 16 (`k24WrapLaunch`) once, for every launch `L`, so that each DeepEP
+kernel (K23, K27, ...) needs to prove only its own facts at reachable program states.
 
-- `PCReach`, `RunReach`, `run_reach`: the program states an agent reaches from its start, and
-  every program state and occurrence of a run comes from them.
+- `PCReach`, `OccReach`, `RunReach`, `run_reach`, `pcReach_started`: the program states an agent
+  reaches from its start; every program state and every occurrence of a run comes from them.
+- `OwnActor L` (every member of a reachable group of agent `a` has actor `a`), `program_owner`,
+  `nestedPath_of_ownActor`, `uniqueThreadPath_of_ownActor`: the `nestedPath` and
+  `uniqueThreadPath` facts of `L` from `OwnActor L`.
 - `RPC L`, `wrapLaunch L`: `L` over reachable program states. A segment of a state that another
   agent holds never runs; a group's continuation carries the reachability proof when its values
   come from a firing of the group in `L`, and otherwise stays at the state before.
 - Forward simulation (`wrap_step_sim`, `wrap_run_sim`, `wrap_initial_rel`): every wrapper run
-  is a run of `L` with the same machine and related program states.
+  is a run of `L` with the same schedule and machine, and related program states.
 - Reverse simulation (`wrap_step_rev`, `wrap_run_rev`, `wrap_run_rev_initial`, under the
   ownership invariant `Own`): every run of `L` is a wrapper run with the same schedule.
 - Field transfers: `wrap_footprints` and `wrap_groups` need the field of `L` only at reachable
-  states; `wrap_localNext`, `wrap_pidLength`, `wrap_nestedPath`, `wrap_uniqueThreadPath`,
-  `wrap_rosters`, `wrap_drf`, `wrap_not_fault` and `wrap_completes` take the fact of `L`.
+  states; `wrap_localNext`, `wrap_pidLength`, `wrap_nestedPath`, `wrap_uniqueThreadPath` and
+  `wrap_rosters` take the field of `L`; `wrap_soundLaunch` assembles them, and
+  `wrap_soundLaunch_ownActor` replaces `nestedPath`, `uniqueThreadPath` and the actor half of
+  `groups` by `OwnActor L`.
+- The judgments: `wrap_drf`, `wrap_not_fault`, `wrap_completes`, `wrap_implementsAll` (and its
+  memory form `wrap_implementsAll_mem`) from those of `L`, through the two simulations.
+
+Nothing here mentions a kernel, a ledger row or a signed statement.
 -/
 
 namespace VeriTile.Bench.DeepEP.ReachWrap
-open Lean VeriTile.Dist
+open VeriTile.Dist
 
 section Reach
 variable {P : Type}
@@ -121,6 +133,45 @@ theorem pcReach_started {P : Type} {l : Launch P} {a : Agent} {c : VeriTile.Dist
   | start h => exact ⟨_, h⟩
   | next _ _ ih => exact ih
   | fire _ _ ih => exact ih
+
+/-- Every member of a reachable group of agent `a` has actor `a`. -/
+def OwnActor (l : Launch P) : Prop :=
+  ∀ a h t k, PCReach l a (.waiting h t k) → ∀ x ∈ h :: t, x.actor = a
+
+theorem within_self' (a : Agent) : a.within a := by
+  cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]
+
+/-- Under `OwnActor`, every occurrence of a run is owned by the agent whose program left it. -/
+theorem program_owner {l : Launch P} (hact : OwnActor l) {σ : DistState} {sched : Schedule}
+    {f : Config P} (run : Run l (l.initial σ) sched f) {o : Occurrence} (ho : o ∈ f.history)
+    {a : Agent} (ha : o.program? = some a) : a = o.owner := by
+  cases o with
+  | segment b rd wr =>
+    simp only [Occurrence.program?, Option.some.injEq] at ha
+    exact ha.symm
+  | issued b x =>
+    simp only [Occurrence.program?, Option.some.injEq] at ha
+    subst ha
+    obtain ⟨h, t, k, hr, hx⟩ := (run_reach run).2 _ ho
+    exact (hact _ _ _ _ hr x hx).symm
+  | delivered => simp [Occurrence.program?] at ha
+
+/-- The `nestedPath` fact of `l`, from `OwnActor l`. -/
+theorem nestedPath_of_ownActor {l : Launch P} (hact : OwnActor l) :
+    ∀ s sched f, Run l (l.initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner := by
+  intro s sched f run x hx y hy a h1 h2
+  rw [← program_owner hact run hx h1, ← program_owner hact run hy h2]
+  exact .inl (within_self' a)
+
+/-- The `uniqueThreadPath` fact of `l`, from `OwnActor l`. -/
+theorem uniqueThreadPath_of_ownActor {l : Launch P} (hact : OwnActor l) :
+    ∀ s sched f, Run l (l.initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b := by
+  intro s sched f run x hx y hy c g t hxo hyo a b h1 h2
+  rw [program_owner hact run hx h1, program_owner hact run hy h2, hxo, hyo]
 
 end Reach
 
@@ -707,6 +758,34 @@ theorem wrap_soundLaunch {L : Launch PC} (hl : ∀ a, (L.program a).NextLocal)
   ⟨wrap_localNext hl, wrap_footprints hfp, wrap_pidLength hp, wrap_groups hg,
     wrap_nestedPath hn, wrap_uniqueThreadPath hu, wrap_rosters hr⟩
 
+/-- **`nestedPath` for the wrapper**, from `OwnActor L`. -/
+theorem wrap_nestedPath_ownActor {L : Launch PC} (hact : OwnActor L) :
+    ∀ s sched f, Run (wrapLaunch L) ((wrapLaunch L).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner :=
+  wrap_nestedPath (nestedPath_of_ownActor hact)
+
+/-- **`uniqueThreadPath` for the wrapper**, from `OwnActor L`. -/
+theorem wrap_uniqueThreadPath_ownActor {L : Launch PC} (hact : OwnActor L) :
+    ∀ s sched f, Run (wrapLaunch L) ((wrapLaunch L).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b :=
+  wrap_uniqueThreadPath (uniqueThreadPath_of_ownActor hact)
+
+/-- **`SoundLaunch` for the wrapper** from the fields of `L`, with `footprints` and `groups`
+needed only at reachable states, and `nestedPath`, `uniqueThreadPath` and the actor half of
+`groups` replaced by `OwnActor L`. -/
+theorem wrap_soundLaunch_ownActor {L : Launch PC} (hloc : ∀ a, (L.program a).NextLocal)
+    (hfp : ∀ a pc, PCReach L a (.ready pc) → ((L.program a).segment pc).FootprintSound)
+    (hpid : ∀ a c, (L.start a).isSome → a.cta? = some c → c.pid.length = L.gridRank c.rank)
+    (hcas : ∀ a h t k, PCReach L a (.waiting h t k) → CASGroup h t)
+    (hact : OwnActor L)
+    (hros : ∀ s sched f, Run L (L.initial s) sched f → RosterDiscipline L f.trace) :
+    SoundLaunch (wrapLaunch L) :=
+  wrap_soundLaunch hloc hfp hpid
+    (fun a h t k hr => ⟨hcas a h t k hr, fun x hx => (hact a h t k hr x hx) ▸ within_self' x.actor⟩)
+    (nestedPath_of_ownActor hact) (uniqueThreadPath_of_ownActor hact) hros
+
 /-- **`DRF` for the wrapper**, from `DRF` of `L`. -/
 theorem wrap_drf {L : Launch PC} {σ : DistState} (h : DRF L σ) : DRF (wrapLaunch L) σ := by
   intro sched f run hrace
@@ -731,25 +810,41 @@ theorem wrap_completes {L : Launch PC} {σ : DistState} (h : Completes L σ) :
   rw [show f.history = f'.history from congrArg Machine.history hR.1]
   exact hdr
 
-/-- **`ImplementsAll` for the wrapper** of a memory postcondition: from the `SoundLaunch` of the
-wrapper, `DRF` and no fault of `L`, and the postcondition on every complete run of `L`. -/
-theorem wrap_implementsAll {L : Launch PC} {σ : DistState} {Q : DistState → Prop}
+/-- **`ImplementsAll` for the wrapper**, for a specification of the final machine: from the
+`SoundLaunch` of the wrapper, `DRF` and no fault of `L`, and the specification on every complete
+run of `L`. -/
+theorem wrap_implementsAll {L : Launch PC} {σ : DistState} {spec : Machine → Prop}
+    (hs : SoundLaunch (wrapLaunch L)) (hd : DRF L σ)
+    (hf : ∀ sched f, Run L (L.initial σ) sched f → ¬ Fault L f)
+    (hp : ∀ sched f, Run L (L.initial σ) sched f → Complete f → spec f.toMachine) :
+    ImplementsAll (wrapLaunch L) σ (fun f => spec f.toMachine) := by
+  refine ⟨⟨hs, wrap_drf hd, wrap_not_fault hf⟩, fun sched f run hc => ?_⟩
+  obtain ⟨f', run', hR⟩ := wrap_run_sim (wrap_initial_rel L σ) run
+  rw [hR.1]
+  exact hp sched f' run' (wrap_complete hR hc)
+
+/-- **`ImplementsAll` for the wrapper** of a memory postcondition (`wrap_implementsAll` with
+`spec := fun m => Q m.mem`). -/
+theorem wrap_implementsAll_mem {L : Launch PC} {σ : DistState} {Q : DistState → Prop}
     (hs : SoundLaunch (wrapLaunch L)) (hd : DRF L σ)
     (hf : ∀ sched f, Run L (L.initial σ) sched f → ¬ Fault L f)
     (hq : ∀ sched f, Run L (L.initial σ) sched f → Complete f → Q f.mem) :
-    ImplementsAll (wrapLaunch L) σ (fun f => Q f.mem) := by
-  refine ⟨⟨hs, wrap_drf hd, wrap_not_fault hf⟩, fun sched f run hc => ?_⟩
-  obtain ⟨f', run', hR⟩ := wrap_run_sim (wrap_initial_rel L σ) run
-  rw [show f.mem = f'.mem from congrArg Machine.mem hR.1]
-  exact hq sched f' run' (wrap_complete hR hc)
+    ImplementsAll (wrapLaunch L) σ (fun f => Q f.mem) :=
+  wrap_implementsAll (spec := fun m => Q m.mem) hs hd hf hq
 
 #axiomsClean run_reach
+#axiomsClean program_owner
+#axiomsClean nestedPath_of_ownActor
+#axiomsClean uniqueThreadPath_of_ownActor
 #axiomsClean wrap_step_sim
 #axiomsClean wrap_run_sim
 #axiomsClean wrap_initial_rel
+#axiomsClean wrap_complete
+#axiomsClean wrap_step_own
 #axiomsClean wrap_step_rev
 #axiomsClean wrap_run_rev
 #axiomsClean wrap_run_rev_initial
+#axiomsClean wrap_complete_rev
 #axiomsClean wrap_fault_transfer
 #axiomsClean wrap_footprints
 #axiomsClean wrap_groups
@@ -759,14 +854,67 @@ theorem wrap_implementsAll {L : Launch PC} {σ : DistState} {Q : DistState → P
 #axiomsClean wrap_uniqueThreadPath
 #axiomsClean wrap_rosters
 #axiomsClean wrap_soundLaunch
+#axiomsClean wrap_nestedPath_ownActor
+#axiomsClean wrap_uniqueThreadPath_ownActor
+#axiomsClean wrap_soundLaunch_ownActor
 #axiomsClean wrap_drf
 #axiomsClean wrap_not_fault
 #axiomsClean wrap_completes
 #axiomsClean wrap_implementsAll
+#axiomsClean wrap_implementsAll_mem
 
+#print axioms fireGroup_history
+#print axioms runReach_initial
+#print axioms runReach_step
+#print axioms run_reach
+#print axioms pcReach_started
+#print axioms within_self'
+#print axioms program_owner
+#print axioms nestedPath_of_ownActor
+#print axioms uniqueThreadPath_of_ownActor
+#print axioms noRunSeg_footprintSound
+#print axioms wrap_segment_own
+#print axioms wrap_segment_not
+#print axioms wrap_fire
+#print axioms wrap_fireGroup
+#print axioms wrap_next_rel
+#print axioms optionRel_some
+#print axioms optionRel_none
+#print axioms wrap_step_sim
+#print axioms wrap_initial_rel
+#print axioms wrap_run_sim
+#print axioms wrap_complete
+#print axioms wrap_next_own
+#print axioms wrap_initial_own
+#print axioms wrap_step_own
+#print axioms wrap_run_own
+#print axioms wrap_start_isSome
+#print axioms gen_fire
+#print axioms gen_fireGroup
+#print axioms optionRel_some_r
+#print axioms optionRel_none_iff
+#print axioms wrap_step_rev
+#print axioms wrap_run_rev
 #print axioms wrap_run_rev_initial
+#print axioms wrap_complete_rev
+#print axioms wrap_running
+#print axioms wrap_fault_transfer
+#print axioms wrap_footprints
+#print axioms wrap_groups
+#print axioms wrap_localNext
+#print axioms wrap_pidLength
+#print axioms wrap_nestedPath
+#print axioms wrap_uniqueThreadPath
+#print axioms wrap_rosters
 #print axioms wrap_soundLaunch
+#print axioms wrap_nestedPath_ownActor
+#print axioms wrap_uniqueThreadPath_ownActor
+#print axioms wrap_soundLaunch_ownActor
+#print axioms wrap_drf
+#print axioms wrap_not_fault
+#print axioms wrap_completes
 #print axioms wrap_implementsAll
+#print axioms wrap_implementsAll_mem
 
 end Wrap
 
