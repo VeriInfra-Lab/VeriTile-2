@@ -1,4 +1,5 @@
 import bench.tilelang.deepep_v1.GeneratedLayoutLaunch
+import VeriTile.TileLang.Scale.WalkFacts
 
 /-! # K22: data-race freedom of the generated launch, the rank segment (#2597, writer 2)
 
@@ -137,11 +138,18 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    no terminal resolver, and sees thread count 256 at the cut) and two roster premises.
    `genK22C_rankRound_of_walk`: `K22RankRound` on every run from them and `K22StartPhase`.
 
-**Not covered:** `K22WalkSync` and `K22StartPhase` for a concrete cursor invariant `G` of
-`genLaunchC` (§18 reduces `K22PhaseReady` to them; they need a names frame of the cursor walk for
-the two internal names `SyncCut.phaseName` and `SyncCut.threadsName`, which no source statement can
-bind, and a stream invariant that every site left in the cursor's statements is
-`T.sync_threads()`), and that every rank-CTA occurrence
+**Round 6 (§19, stacked on the walk facts of #2944).**
+
+18. **Both run-level premises for the cursor invariant `k22WalkG` (§19).**
+   `k22WalkSync_of_walkFacts`: `K22WalkSync` holds for `k22WalkG` (a start cursor of the lowered
+   body, or statements left over from it after `declareThreads 256` with thread count 256), with no
+   premise on the participants. `genK22C_startPhase`: `K22StartPhase` holds for `k22WalkG` when no
+   participant's grid binder is `SyncCut.phaseName`; `k22_startFrame_phase_binder` is the
+   counter-statement without that premise (such a binder sets the start phase to the block
+   coordinate). `genK22C_rankRound_generated`: `K22RankRound` on every run of `genLaunchC` with
+   only the roster, environment and binder premises.
+
+**Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
 `sim_run_fwd` or a cursor run invariant); the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
@@ -2648,4 +2656,298 @@ theorem genK22C_rankRound_of_walk (env : Dist.Launch Unit) (σ : DistState)
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_cut env σ threads cfg clearCfg run hros hlen hnd hthr hinit G hstart
     (genK22C_cutPhase env σ threads cfg clearCfg hw hm hthr)
+
+/-! ## 19. Both run-level premises discharged on the generated launch (round 6)
+
+`K22WalkSync` holds for the cursor invariant `k22WalkG` (after the derivation of #2597 comment
+8072653762, from the walk facts of `Scale.WalkFacts`): a cursor is a start cursor of the lowered
+body, or holds statements left over from the body after `declareThreads 256` with thread count 256.
+`K22StartPhase` holds for `k22WalkG` when no participant's grid binder is the internal phase name
+(`genK22C_startPhase`); without that premise the phase-0 clause fails
+(`k22_startFrame_phase_binder`: a binder named `SyncCut.phaseName` sets the start phase to the
+block coordinate). `genK22C_rankRound_generated` is `K22RankRound` on every run with only roster,
+environment and binder premises. -/
+
+def isSyncS : Statement → Bool
+  | .invoke n [] => n == `T.sync_threads
+  | _ => Bool.false
+
+/-- A site of the K22 launch (no signals) other than `T.sync_threads()`. -/
+def k22OtherSite (s : Statement) : Bool := Cursor.site [] s && !isSyncS s
+
+/-- UNSIGNED. **The cursor invariant**: a start cursor of the lowered body, or a cursor whose
+statements are left from the body after `declareThreads 256` and whose thread count is 256. -/
+def k22WalkG (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : Except String Cursor → Prop
+  | .ok p => p.terminal = none ∧ p.signals = [] ∧ ∃ tx : Nat,
+      p.todo = k22LowBody cfg clearCfg tx ∨
+      (Leaves ((k22LowBody cfg clearCfg tx).drop 1) p.todo ∧ SyncCut.threadsOf p.names = .ok 256)
+  | .error _ => True
+
+theorem k22D_noOther (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    TileLang.Macro.anyNestedList k22OtherSite ((genBodyC cfg clearCfg).drop 2) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> decide +kernel
+
+theorem k22D_noPhase (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    SyncCut.phaseName ∉ TileLang.Macro.rebindsList ((genBodyC cfg clearCfg).drop 2) := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> decide +kernel
+
+theorem k22D_noThreads (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    SyncCut.threadsName ∉ TileLang.Macro.rebindsList ((genBodyC cfg clearCfg).drop 2) := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> decide +kernel
+
+theorem k22Low_noOther (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    TileLang.Macro.anyNestedList k22OtherSite (k22LowBody cfg clearCfg tx) = Bool.false := by
+  have := k22D_noOther cfg clearCfg
+  simp only [k22LowBody, TileLang.Macro.anyNestedList, TileLang.Macro.anyNested, this]
+  rfl
+
+theorem k22Low_rebinds (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    TileLang.Macro.rebindsList (k22LowBody cfg clearCfg tx) =
+      SyncCut.threadsName :: `tx :: TileLang.Macro.rebindsList ((genBodyC cfg clearCfg).drop 2) := rfl
+
+theorem k22Low1_rebinds (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    TileLang.Macro.rebindsList ((k22LowBody cfg clearCfg tx).drop 1) =
+      `tx :: TileLang.Macro.rebindsList ((genBodyC cfg clearCfg).drop 2) := rfl
+
+theorem k22Low_noPhase (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    SyncCut.phaseName ∉ TileLang.Macro.rebindsList (k22LowBody cfg clearCfg tx) := by
+  rw [k22Low_rebinds]
+  simp only [List.mem_cons, not_or]
+  exact ⟨by decide, by decide, k22D_noPhase cfg clearCfg⟩
+
+theorem k22Low1_noThreads (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (tx : Nat) :
+    SyncCut.threadsName ∉ TileLang.Macro.rebindsList ((k22LowBody cfg clearCfg tx).drop 1) := by
+  rw [k22Low1_rebinds]
+  simp only [List.mem_cons, not_or]
+  exact ⟨by decide, k22D_noThreads cfg clearCfg⟩
+
+/-- UNSIGNED. **`K22WalkSync` from the walk facts and the K22 cursor shapes**, for the invariant
+`k22WalkG`, with no premise on the participants. -/
+theorem k22WalkSync_of_walkFacts (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) : K22WalkSync threads (k22WalkG cfg clearCfg) := by
+  intro x hx p σ' g r hG hw
+  obtain ⟨hterm, hsig, tx, hcase⟩ := hG
+  have hcons : k22LowBody cfg clearCfg tx =
+      SyncCut.declareThreads 256 :: (k22LowBody cfg clearCfg tx).drop 1 := rfl
+  have hL : Leaves (k22LowBody cfg clearCfg tx) p.todo := by
+    rcases hcase with h | ⟨h, -⟩
+    · rw [h]; exact .refl _
+    · rw [hcons]; exact .drop h
+  have hph : SyncCut.phaseName ∉ TileLang.Macro.rebindsList p.todo :=
+    fun hm => k22Low_noPhase cfg clearCfg tx (hL.rebindsList _ hm)
+  refine ⟨hterm, Nested.walk_phaseOf hw hph, fun s ss hr => ?_⟩
+  subst hr
+  obtain ⟨hq, hsite⟩ := Nested.walk_head hw (q := k22OtherSite)
+    (hL.anyNestedList (k22Low_noOther cfg clearCfg tx))
+  rw [hsig] at hsite
+  have key : SyncCut.threadsOf g.names = .ok 256 ∧
+      Leaves ((k22LowBody cfg clearCfg tx).drop 1) (s :: ss) := by
+    rcases hcase with h | ⟨h, hth⟩
+    · obtain ⟨f₀, -, hwk⟩ := Nested.walk_walked hw
+      rw [h, hcons] at hwk
+      cases hwk with
+      | stop => simp [Cursor.site, SyncCut.declareThreads] at hsite
+      | step h1 h2 =>
+        refine ⟨?_, h2.leaves⟩
+        have hl := stmtFx_assign_integer h1
+        have hk := h2.names.lookup (k22Low1_noThreads cfg clearCfg tx)
+        simp only [SyncCut.threadsOf, hk, hl]
+        rfl
+    · refine ⟨?_, h.trans (Nested.walk_leaves hw)⟩
+      rw [Nested.walk_threadsOf hw fun hm => k22Low1_noThreads cfg clearCfg tx (h.rebindsList _ hm)]
+      exact hth
+  have hs : s = Cursor.syncThreads := by
+    simp only [k22OtherSite, hsite, Bool.true_and, Bool.not_eq_eq_eq_not, Bool.not_false] at hq
+    cases s <;> simp [isSyncS] at hq
+    rename_i n args
+    cases args with
+    | nil => simp at hq; subst hq; rfl
+    | cons => simp at hq
+  refine ⟨hs, fun th hth => ?_, fun j => ?_⟩
+  · rw [key.1] at hth; cases hth; rfl
+  · refine ⟨rfl, hsig, tx, .inr ⟨?_, ?_⟩⟩
+    · show Leaves _ (if j % 2 = 0 then s :: ss else ss)
+      split
+      · exact key.2
+      · exact key.2.trans (.drop (.refl _))
+    · show SyncCut.threadsOf ((SyncCut.phaseName, _) :: g.names) = _
+      rw [Cursor.threadsOf_cons]
+      exact key.1
+
+/-- UNSIGNED. **`K22RankRound` on every run with the walk premise discharged**: the named premises
+are `K22StartPhase` for `k22WalkG`, the two roster premises and the environment premises. -/
+theorem genK22C_rankRound_of_walkG (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
+    (hstart : K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph
+      (k22WalkG cfg clearCfg)) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  genK22C_rankRound_of_walk env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
+    (k22WalkG cfg clearCfg) hstart (k22WalkSync_of_walkFacts threads cfg clearCfg)
+
+end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
+namespace VeriTile.Bench.TileScaleDeepEPV1.K22Lowering
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch
+open VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout (genBodyC genBodyC_cons txStmt k22LowBody
+  genBodyC_rest_noQuery)
+open VeriTile.Bench.TileScaleDeepEPV1.Layout (K22BarrierCfg)
+
+/-- **Every successful start cursor of `genLaunchC`'s body** is `Cursor.start` of the frame on the
+lowered body at some coordinate `tx` (a failing `T.get_thread_binding()` refuses the start). -/
+theorem k22_initialCursor_ok (a : ScaleArgs) (σ : DistState) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) {p : Cursor}
+    (h : a.initialCursor σ (genBodyC cfg clearCfg) [] none = .ok p) :
+    ∃ f tx, a.toExecFrame σ none = .ok f ∧ p = Cursor.start f (k22LowBody cfg clearCfg tx) [] := by
+  cases hq : evalQueryNat a `T.get_thread_binding none with
+  | ok tx =>
+    rw [genBodyC_cons, txStmt, initialCursor_txHead a σ 256 _ (genBodyC_rest_noQuery cfg clearCfg) hq] at h
+    cases hf : a.toExecFrame σ none with
+    | error e => simp [hf, Functor.map, Except.map] at h
+    | ok f =>
+      simp only [hf, Functor.map, Except.map, Except.ok.injEq] at h
+      exact ⟨f, tx, rfl, h.symm⟩
+  | error e =>
+    have h0 : stmtNoQuery (SyncCut.declareThreads 256) = Bool.true := by
+      simp [stmtNoQuery, SyncCut.declareThreads, placeNoQuery, hasScaleQuery]
+    have hb : ∃ e', lowerBody a (genBodyC cfg clearCfg) = .error e' := by
+      rw [genBodyC_cons]
+      simp only [lowerBody, lowerStmt_pure a _ h0, txStmt, lowerStmt,
+        lowerPlace_pure a (.variable `tx) rfl]
+      rw [lowerScaleQueries.eq_def]
+      simp [isScaleScalarQuery, hq, bind, Except.bind]
+    obtain ⟨e', he'⟩ := hb
+    unfold ScaleArgs.initialCursor at h
+    rw [he'] at h
+    cases hf : a.toExecFrame σ none <;> simp [hf, bind, Except.bind] at h
+end VeriTile.Bench.TileScaleDeepEPV1.K22Lowering
+
+namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+open VeriTile.Bench.TileScaleDeepEPV1.Layout
+
+theorem k22_toExecFrame_names {a : ScaleArgs} {σ : DistState} {fl : Option Expr.Floats}
+    {f : Expr.Frame} (h : a.toExecFrame σ fl = .ok f) :
+    f.names = a.binders.zip (a.cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
+      a.tensors := by
+  unfold ScaleArgs.toExecFrame at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; rfl
+
+theorem k22_lookup_mem {l : List (Name × Expr.Scalar)} {n : Name} {v : Expr.Scalar}
+    (h : l.lookup n = some v) : (n, v) ∈ l := by
+  induction l with
+  | nil => simp at h
+  | cons q qs ih =>
+    obtain ⟨m, w⟩ := q
+    by_cases hm : n = m
+    · subst hm
+      simp [List.lookup] at h
+      subst h
+      exact List.mem_cons_self
+    · have hne : (n == m) = Bool.false := beq_false_of_ne hm
+      simp only [List.lookup, hne] at h
+      exact List.mem_cons_of_mem _ (ih h)
+
+/-- **The start phase is 0 or undefined** when no grid binder is the phase name: the coordinates
+then miss it, and a tensor binding is a region. -/
+theorem k22_startFrame_phase {a : ScaleArgs} {σ : DistState} {f : Expr.Frame}
+    (h : a.toExecFrame σ none = .ok f) (hb : SyncCut.phaseName ∉ a.binders) :
+    (SyncCut.phaseOf f.names).toOption = some 0 ∨ (SyncCut.phaseOf f.names).toOption = none := by
+  cases hl : f.names.lookup SyncCut.phaseName with
+  | none => left; simp [SyncCut.phaseOf, hl, Except.toOption]
+  | some v =>
+    right
+    have hm := k22_lookup_mem hl
+    rw [k22_toExecFrame_names h, List.mem_append] at hm
+    rcases hm with hz | ht
+    · exact absurd (List.of_mem_zip hz).1 hb
+    · have hr := (ScaleArgs.toExecFrame_spec h).1.tensors_regions _ ht
+      cases v <;>
+        first
+        | (simp [ScaleArgs.isRegionEntry] at hr; done)
+        | simp [SyncCut.phaseOf, hl, Except.toOption]
+
+/-- UNSIGNED. **Counter-statement to the phase-0 clause without the binder premise**: a grid
+binder named `SyncCut.phaseName` sets the start phase to the block coordinate `k`, so for `k ≠ 0`
+a member starts at a defined phase other than 0. -/
+theorem k22_startFrame_phase_binder {a : ScaleArgs} {σ : DistState} {f : Expr.Frame}
+    (h : a.toExecFrame σ none = .ok f) (hb : a.binders = [SyncCut.phaseName]) {k : Nat}
+    (hp : a.cta.pid = [k]) : SyncCut.phaseOf f.names = .ok k := by
+  rw [k22_toExecFrame_names h, hb, hp]
+  simp [SyncCut.phaseOf]
+
+/-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch**, when no participant's grid
+binder is the internal phase name. A refused start (failed cell check, identity mismatch, invalid
+arguments or a failed query) is an `.error` cursor, in `k22WalkG` with an undefined phase. -/
+theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {c : Cta} {members : List Agent}
+    (hb : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders) :
+    K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph
+      (k22WalkG cfg clearCfg) := by
+  intro a pc hs
+  have herr : ∀ e : String, k22WalkG cfg clearCfg (.error e) ∧
+      (a ∈ members → k22Ph (.error e) = some 0 ∨ k22Ph (.error e) = none) :=
+    fun _ => ⟨trivial, fun _ => .inr rfl⟩
+  simp only [genLaunchC, Nested.threadLaunchAtCells] at hs
+  split at hs
+  · cases hx : threads a with
+    | none => simp [Scale.threadLaunchAt, Scale.threadLaunch, hx] at hs
+    | some x =>
+      simp only [Scale.threadLaunchAt, Scale.threadLaunch, hx, Option.map_some,
+        Option.some.injEq] at hs
+      subst hs
+      split
+      · next hax =>
+        subst hax
+        cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
+        | error e => exact herr e
+        | ok p =>
+          obtain ⟨f, tx, hf, rfl⟩ := K22Lowering.k22_initialCursor_ok x σ cfg clearCfg hi
+          exact ⟨⟨rfl, rfl, tx, .inl rfl⟩, fun _ => k22_startFrame_phase hf (hb x hx)⟩
+      · exact herr _
+  · cases hx : threads a with
+    | none => simp [hx] at hs
+    | some x =>
+      simp only [hx, Option.map_some, Option.some.injEq] at hs
+      subst hs
+      exact herr _
+
+/-- UNSIGNED. **`K22RankRound` on every run of the generated launch, with both run-level premises
+discharged.** The remaining premises are the roster, the environment and that no participant's
+grid binder is the internal phase name. -/
+theorem genK22C_rankRound_generated (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
+    (hb : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  genK22C_rankRound_of_walkG env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
+    (genK22C_startPhase env σ threads cfg clearCfg hb)
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
