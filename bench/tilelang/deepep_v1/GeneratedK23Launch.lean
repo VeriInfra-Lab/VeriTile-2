@@ -750,28 +750,16 @@ open private checkedNat from VeriTile.TileLang.Scale.Args in
 /-- Round 5. **A rank outside int32 has no lowered body**: P1′ lowers `T.get_rank()` through the
 int32 check, so the start cursor is an error state. With it the stuck analysis needs no bound
 on `N`. -/
-theorem genK23_lowered_big {N E C A T r bx tx : Nat} (hr32 : ¬ r < int32Limit) (htx : tx < 128)
+theorem genK23_lowered_big {N E C A T r bx tx : Nat} (hr32 : ¬ r < int32Limit)
     (ys : List Statement) : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) ≠ .ok ys := by
   intro h
-  have h32 : tx < int32Limit := by unfold int32Limit; omega
   rw [genBody_split] at h
-  cases hb : lowerStmt (genArgs N E C T r bx tx) k23Br with
-  | error e =>
-    simp only [genArgs] at hb
-    by_cases hrN : r < N <;>
-    simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
-      MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
-      lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
-      isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr32, h32, htx, hrN,
-      bind, Except.bind, pure, Except.pure, hb] at h
-  | ok b =>
-    simp only [genArgs] at hb
-    by_cases hrN : r < N <;>
-    simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
-      MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
-      lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
-      isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr32, h32, htx, hrN,
-      bind, Except.bind, pure, Except.pure, hb] at h
+  by_cases hrN : r < N <;>
+  simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+    MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries,
+    isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr32, hrN,
+    bind, Except.bind, pure, Except.pure] at h
 
 /-- `genK23_start` with the DL-120 check discharged (`genK23_uniform`). -/
 theorem genK23_start_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -802,7 +790,7 @@ theorem genK23_start_shape (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
       by_cases hr32 : r < int32Limit
       · obtain ⟨b, rfl⟩ := genK23_lowered hr hr32 htx hl
         exact Or.inr ⟨fr, b, by simp [pure, Except.pure, List.append_assoc]⟩
-      · exact absurd hl (genK23_lowered_big hr32 htx ys)
+      · exact absurd hl (genK23_lowered_big hr32 ys)
 
 theorem factsL_tid_plain (N E C A T r tx : Nat) :
     Macro.anyNestedList (Cursor.site []) (factsL N E C A T r ++ [tidL tx]) = Bool.false := by
@@ -1784,7 +1772,7 @@ theorem walk_if65_ge {ctx : Worker} {layout : Addr → Option Frontend.SignalReg
 `genK23_facts_run` discharges the fact hypothesis of `genK23_cta0_dd61` under the named input
 premise `K23Sizes`. `genK23_cta0_chain` joins the start cursor, the `DD:61` arrival and return,
 and the `DD:65` branch into one chain; `q65_walk_lt` and `q65_walk_ge` then run `walk_if65_lt`
-and `walk_if65_ge` on that cursor. The chain is under `K23ScalarPin`, which the current front end
+and `walk_if65_ge` on that cursor, and `q65_next_ge` gives the `DD:70` arrival for `tx ≥ N`. The chain is under `K23ScalarPin`, which the current front end
 refutes (`lanes_step`), so it is vacuous until the `DD:57` step (#2922) lands. -/
 
 theorem toExecFrame_eq {args : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
@@ -1838,7 +1826,7 @@ theorem step_bool {f : Expr.Frame} {x : Name} {b : Bool} (hm : decide (x ∈ f.f
     Expr.step f (.assign (.variable x) (.boolean b)) =
       .ok {f with names := (x, .boolean b) :: f.names} := by
   have he : Expr.eval f (.boolean b) = .ok (.boolean b) := by
-    first | (simp [Expr.eval]; done) | (simp [Expr.eval]; rfl) | rfl
+    simp [Expr.eval]; rfl
   simp only [Expr.step, he, ok_bind']
   exact assign_bool hm hl
 
@@ -1847,15 +1835,14 @@ theorem binary_floorDiv {fl : Option Expr.Floats} {i j : Nat} (hj : 0 < j) (hi :
     binary fl .floorDiv (.integer (i : Int)) (.integer (j : Int)) =
       .ok (.integer ((i / j : Nat) : Int)) := by
   have hq : ((i : Int) / (j : Int)) = ((i / j : Nat) : Int) := by
-    first | exact (Int.natCast_div i j).symm | exact (Int.ofNat_div i j).symm | norm_cast | simp
+    exact (Int.natCast_div i j).symm
   have hle : i / j ≤ i := Nat.div_le_self i j
   have hj' : ((j : Int) == 0) = Bool.false := by simp; omega
-  have hj'' : (0 : Int) < (j : Int) := by omega
   generalize hq' : i / j = q at hq hle
   have b1 : (-2147483648 : Int) ≤ (q : Int) := by omega
   have b2 : (q : Int) < 2147483648 := by omega
   have hbq : (Binary.floorDiv == Binary.floorDiv) = Bool.true := rfl
-  simp [binary, intOf, signed, int32, hj, hj', hj'', hq, hbq, b1, b2, pure, Except.pure, bind, Except.bind]
+  simp [binary, intOf, signed, int32, hj, hj', hq, hbq, b1, b2, pure, Except.pure, bind, Except.bind]
 
 /-- `x = a // b` for two int32 names. -/
 theorem step_div_ii {f : Expr.Frame} {x a b : Name} {i j : Nat}
@@ -1951,7 +1938,7 @@ theorem k23_countOf {names : List (Name × Expr.Scalar)} {N : Nat} (h0 : 0 < N)
   have hp : 0 < 128 * N := by omega
   simp [BlocksCut.countOf, BlocksCut.natOf, hc, bind, Except.bind, pure, Except.pure]
   rw [if_pos h0]
-  all_goals (first | (congr 1; done) | (congr 1; omega))
+  all_goals congr 1
 
 theorem k23_site {q : Cursor} {N r tx k : Nat} (hr : r < N)
     (hv : q.names.lookup `barrier_signal = some (.region (view r "barrier_signal" [N])))
@@ -2057,6 +2044,48 @@ theorem q65_walk_lt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegi
         Nested.check ctx layout (q65 (factFrame N E C A T r tx σ none) σ') (st66 :: loop68 :: (bx0 Bool.true).tail.tail) g :=
   walk_if65_lt rfl rfl rfl (by rw [q65_eval]; simp; omega) hv
 
+/-- CANDIDATE. **`DD:65`, `tx ≥ num_ranks`: the next event is the `DD:70` arrival.** On the
+cursor after `DD:61`, for a thread with `tx ≥ N` (no peer word to release), the next event of
+the nested program is the `T.barrier_blocks` arrival `half true 0 (128 N) 2`, a singleton group of
+the thread's own. With `genK23_cta0_chain` this runs CTA 0 from its start cursor to `DD:70`. -/
+theorem q65_next_ge {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {N E C A T r tx : Nat} (ha : ctx.agent = genAgent r 0 tx) (hr : r < N)
+    (hN0 : 0 < N) (hge : N ≤ tx) (σ σ' σ'' : DistState) :
+    (Nested.program ctx layout lib).next (.ok (q65 (factFrame N E C A T r tx σ none) σ')) σ'' =
+      .emitGroup ⟨genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2, .noValue⟩ []
+        (fun _ => .ok (((Cursor.start ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'')
+          (bx0 Bool.true).tail.tail.tail []).rendezvousNext dd70 `barrier_signal 2).withWords
+            `barrier_signal 0)) := by
+  have hlt : ¬ tx < N := by omega
+  have hdd : dd70 = Cursor.rendezvousCall Bool.true `barrier_signal := rfl
+  have hrest : (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ')
+      (dd70 :: (bx0 Bool.true).tail.tail.tail)).rest = dd70 :: (bx0 Bool.true).tail.tail.tail := by
+    simp only [Cursor.rest, Nested.resume, List.dropWhile_cons]
+    rw [show Cursor.site (q65 (factFrame N E C A T r tx σ none) σ').signals dd70 = Bool.true from
+      Cursor.site_rendezvousCall _ Bool.true `barrier_signal]
+    rfl
+  have hcut : (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ')
+      (dd70 :: (bx0 Bool.true).tail.tail.tail)).cutAfter ctx layout
+        ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'') =
+      .ok (.emitGroup ⟨genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2, .noValue⟩ []
+        (fun _ => .ok (((Cursor.start ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'')
+          (bx0 Bool.true).tail.tail.tail []).rendezvousNext dd70 `barrier_signal 2).withWords
+            `barrier_signal 0))) := by
+    simp only [Cursor.cutAfter, hrest]
+    show (Cursor.start ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'')
+      (bx0 Bool.true).tail.tail.tail []).resolveCut dd70 ctx.agent layout = _
+    rw [ha, hdd, Cursor.resolveCut_call,
+      Cursor.resolveRendezvous_eq (k23_site hr rfl rfl (k23_countOf hN0 rfl) rfl)
+        (show 0 < 128 * N by omega)
+        (by simp [BlocksCut.Site.nextRelease, BlocksCut.Site.releases, hlt])]
+    rfl
+  show ((Nested.walk ctx layout (q65 (factFrame N E C A T r tx σ none) σ') lib).run
+      ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'') >>= fun fr =>
+        (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ') fr.2).cutAfter ctx layout fr.1).toOption.getD
+      .finish = _
+  rw [q65_walk_ge hge σ σ' σ'']
+  simp only [Nested.check, hcut, Functor.map, Except.map, bind, Except.bind]
+  all_goals rfl
 /-- CANDIDATE. **The K23 wrapper's `SoundLaunch` under `K23GridRank` alone.** `footprints`, the
 group shape and `OwnActor` come from `k23Wrap_soundLaunch_reach` (every reachable state, not
 vacuous). `rosters` comes from `genK23_rosters`, which holds because every run of the generated
@@ -2090,6 +2119,7 @@ theorem k23Wrap_soundLaunch_grid (plan : Ops.FillPlan) (env : Dist.Launch Unit) 
 #axiomsClean q65_walk_ge
 #axiomsClean q65_walk_lt
 #axiomsClean k23Wrap_soundLaunch_grid
+#axiomsClean q65_next_ge
 #print axioms genK23_lowered_big
 #print axioms toExecFrame_eq
 #print axioms ok_bind'
@@ -2112,5 +2142,6 @@ theorem k23Wrap_soundLaunch_grid (plan : Ops.FillPlan) (env : Dist.Launch Unit) 
 #print axioms q65_walk_ge
 #print axioms q65_walk_lt
 #print axioms k23Wrap_soundLaunch_grid
+#print axioms q65_next_ge
 
 end VeriTile.Bench.DeepEP.GeneratedK23
