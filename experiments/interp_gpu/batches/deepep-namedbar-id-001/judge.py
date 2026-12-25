@@ -356,7 +356,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         step = re.fullmatch(r'(\w+)\s*(\+\+|--)|(\+\+|--)\s*(\w+)|(\w+)\s*([-+])=\s*(.+)', text)
         if step:
             name = step.group(1) or step.group(4) or step.group(5)
-            op, rhs = (step.group(2) or step.group(3) or '+')[0], step.group(7) or '1'
+            op, rhs = (step.group(2) or step.group(3) or step.group(6))[0], step.group(7) or '1'
             assigns.setdefault(name, []).append((pos, block, f'{name} {op} ({rhs})', True))
             continue
         # any other compound assignment or increment makes its target unknown

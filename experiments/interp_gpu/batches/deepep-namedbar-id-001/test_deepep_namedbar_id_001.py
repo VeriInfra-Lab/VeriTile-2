@@ -193,9 +193,10 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(analyze(source)['class'], 'unrecognized')
 
     def test_updated_local_is_evaluated(self):
-        for step in ('r += 1;', 'r++;'):  # the #2920 review probes: true ids [1, 2], not [0, 1]
+        # the #2920 review probes: true ids [1, 2] (not [0, 1] for += and ++, not [3, 4] for -=)
+        for step, base in (('r += 1;', 0), ('r++;', 0), ('++r;', 0), ('r -= 1;', 2), ('r--;', 2), ('--r;', 2)):
             source = (f'extern "C" __global__ void __launch_bounds__(768) {NAMES[25]}(int* __restrict__ x) {{\n'
-                      f'  int r = (((int)threadIdx.x) / 384);\n  {step}\n'
+                      f'  int r = ((((int)threadIdx.x) / 384) + {base});\n  {step}\n'
                       + '  tl::__sync_thread_partial(r, 384);\n' * 3 + '}\n')
             report = analyze(source)
             self.assertEqual((report['class'], report['rank_numbered_ids']), ('reported', [1, 2]), step)
