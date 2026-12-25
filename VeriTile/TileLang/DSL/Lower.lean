@@ -1,5 +1,6 @@
 import VeriTile.TileLang.DSL.Accepted
 import VeriTile.TileLang.DSL.Macro
+import VeriTile.TileLang.DSL.PowRefusal
 import VeriTile.Triton.Core.SignedCast
 
 /-! Executable A3.1 lowering for single-thread, one-dimensional int32 kernels.
@@ -172,6 +173,8 @@ private def entry (name : Name) (f : Procedure) (buffers : List (Name × Nat)) (
 prim_func and single JIT output index determine its core entry and output. -/
 private def lower (p : Program) : Except String Lowered := do
   unless p.accepted do throw "program is outside its mode's accepted TileLang subset"
+  -- #2782 (DL-99): the named refusal, kept out of `accepted` so the original `**` theorems stand.
+  if let some m := p.powRefusal? then throw m
   unless p.mode == .tileLang && p.layouts.isEmpty do throw "mode or layout helper requires a lowering contract"
   match p.definition with
   | .direct f =>
