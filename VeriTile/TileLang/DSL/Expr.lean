@@ -232,9 +232,11 @@ private def divOperands (x y : Scalar) : Except String (Bool × Int × Int) := d
 `tilelang/language/tir/ir.py:195`), which is `FloorDiv(a + b - 1, b)` (pinned TVM `23bce012`,
 `src/tir/op/op.cc:586-592`). For `b > 0` this is the ceiling of `a / b`; for `b < 0` it is
 not the mathematical ceiling (`ceildiv(7, -2) = floordiv(4, -2) = -2`, not `-3`), and this
-follows the pin. The intermediate `a + b - 1` is guarded like every other operation. -/
+follows the pin. TIR builds `Add(a, b)` before subtracting 1, so both intermediates `a + b` and
+`a + b - 1` are guarded like every other operation (#971). -/
 private def tirCeilDiv (x y : Scalar) : Except String Scalar := do
   let (w, a, b) ← divOperands x y
+  let _ ← signed w (a + b)
   let s ← integer (← signed w (a + b - 1))
   signed w (s.fdiv b)
 

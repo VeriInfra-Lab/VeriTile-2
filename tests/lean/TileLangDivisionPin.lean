@@ -52,12 +52,16 @@ private def run (n : Lean.Name) (a b : Int) : Except String Int :=
 -- An int64 operand promotes the result to int64.
 #guard decide (ints (call `T.truncdiv (.ident `w) (.integer 2)) = .ok (true, -3))
 #guard decide (ints (call `T.ceildiv (.ident `w) (.integer 2)) = .ok (true, -3))
+-- An int64 divisor promotes too.
+#guard decide (ints (call `T.truncdiv (.integer 7) (.ident `w)) = .ok (true, -1))
 
 -- Refusals kept: zero divisor, int32 overflow (also of `a + b - 1`), booleans, other arities.
 #guard decide (run `T.ceildiv 1 0 = .error "integer division by zero")
 #guard decide (run `T.truncdiv 1 0 = .error "integer division by zero")
 #guard decide (ints (call `T.truncdiv (.ident `m) (lit (-1))) = .error "signed int32 overflow")
 #guard decide (run `T.ceildiv (2^31 - 1) 2 = .error "signed int32 overflow")
+-- `a + b = 2^31` overflows at the pin's int32 `Add(a, b)`, before the `- 1`.
+#guard decide (run `T.ceildiv (2^31 - 1) 1 = .error "signed int32 overflow")
 #guard decide (ints (call `T.truncdiv (.boolean true) (.integer 1)) =
   .error "integer division needs integer operands")
 #guard decide (ints (.call `T.ceildiv [.pos (.integer 1)]) = .error "unsupported scalar expression")
