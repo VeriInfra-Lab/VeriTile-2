@@ -9836,8 +9836,7 @@ def inHit (L : LayoutParams) (bx : Nat) (t : Fin L.numTokens) (j : Fin L.topK) (
 theorem localIsInRank_hit {L : LayoutParams} {bx : Nat} {t : Fin L.numTokens} {col : Nat}
     (h : 0 < L.localIsInRank bx t col) : ∃ j, inHit L bx t j col := by
   by_contra hne
-  push_neg at hne
-  simp only [inHit] at hne
+  simp only [not_exists, inHit] at hne
   unfold LayoutParams.localIsInRank at h
   rw [Finset.sum_eq_zero (fun j _ => if_neg (hne j))] at h
   exact lt_irrefl 0 h
