@@ -264,7 +264,7 @@ Counts over 15 entries:
 | A1 | `undocumented_scope_order_vocabulary` | clause (d): T08 `kernel_gemm_rs_producer_persistent` (K19) | No Lean declaration cites it. The registry's DL-10 boundary says the theorems for K11, K19, K21 and D4 rely on A1 or N5′ | yes, as a reading (DL-10) | relied on by main rows as a model reading, no Lean premise |
 | A2 | `notify_atomic_release` | T08 `kernel_gemm_rs_producer_persistent` (K19) | No Lean declaration cites it outside the trust-assumption printer tests (`tests/lean/dist/TrustAssumptions.lean`, `TrustAssumptionImports.lean`, `FrozenDist.lean`). The registry's DL-11 boundary says the `dl.notify` theorems for K1 and K19 hold only under A2 | yes, as a reading (DL-11) | relied on by main rows as a model reading, no Lean premise |
 | A4 | `sync_threads_group_barrier` | K25, K26, K28 | none | no | unused |
-| A5 | `tilescale_barrier_orders_memory` | K23, K25, K26, K28 | none | no | unused |
+| A5 | `tilescale_barrier_orders_memory` | K22, K23, K24, K25, K26, K27, K28 | none | no | unused |
 | A6 | `deepep_v1_wait_scope_order` | K25, K26, K28 | none | no | unused |
 | A7 | `deepep_v1_volatile_load_relaxed` | K25, K26 | ledger row K25 (stated boundary, ML2 note); no Lean declaration | no | cited only by a non-main row |
 | A8 | `p2p_native_atomic_supported` | K25, K26, K28 | Lean premise of row 166 `VeriTile.Bench.T05.BF16.source_ordered_launch` and row 378 `VeriTile.Bench.T05.BF16.OwnRank.source_ordered_launch` (T05, K10/K11). Also named in the signed text of rows 242–246 (T06 whole grid) | yes (T05, T06) | cited by a main row |

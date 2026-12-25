@@ -2,7 +2,9 @@
 
 Protocol-1 distributed GPU batch for Issue `#2621` (owner list 73 item 5, option (ii)) exercising the 3-change repaired Tutorial 08 full-mesh variant ([08-overlapping-gemm-reduce-scatter-put-fixed.py](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-put-fixed.py) + [reduce_scatter_mesh_put_fixed.py](../../../../bench/dist/tutorials/T08/reduce_scatter_mesh_put_fixed.py)), where peer `cudaMemcpyAsync` at `RS:573–579` is replaced by same-stream NVSHMEM `kernel_intra_node_p2p_put` (`libshmem_device.putmem_block`).
 
-**No GPU request issue is opened here; no GPU result is attached.**
+**Result:** judged PASS in [#2906](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2906#issuecomment-8049165364) (exact and normal mode pass on 3/3 repeats; the negative control fails as expected).
+
+**TMA dispatch:** `ring_reduce` in [reduce_scatter_mesh_put_fixed.py](../../../../bench/dist/tutorials/T08/reduce_scatter_mesh_put_fixed.py) (line 816) calls `ring_reduce_tma` when `has_tma()` is true, which it is on `sm_90`. This batch therefore runs the TMA kernel (K13) only. The non-TMA kernel (K14) is run directly by [t06-ring-nontma-002](../t06-ring-nontma-002/README.md).
 
 ## Why -002 exists (#2708)
 

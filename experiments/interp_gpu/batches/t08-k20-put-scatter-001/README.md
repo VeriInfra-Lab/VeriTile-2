@@ -2,7 +2,7 @@
 
 Protocol-1 distributed GPU batch for Issue `#2621` (owner list 73 item 5, option (ii)) exercising the 3-change repaired Tutorial 08 full-mesh variant ([08-overlapping-gemm-reduce-scatter-put-fixed.py](../../../../bench/dist/tutorials/T08/08-overlapping-gemm-reduce-scatter-put-fixed.py) + [reduce_scatter_mesh_put_fixed.py](../../../../bench/dist/tutorials/T08/reduce_scatter_mesh_put_fixed.py)), where peer `cudaMemcpyAsync` at `RS:573–579` is replaced by same-stream NVSHMEM `kernel_intra_node_p2p_put` (`libshmem_device.putmem_block`).
 
-**No GPU request issue is opened here; no GPU result is attached.**
+**Result:** judged FAIL in [#2708](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2708) because of the judge's single-rounding reference, not the kernel; superseded by [t08-k20-put-scatter-002](../t08-k20-put-scatter-002/README.md), judged PASS in [#2906](https://github.com/VeriInfra-Lab/VeriTile-2/issues/2906#issuecomment-8049165364).
 
 ## Execution geometry
 
