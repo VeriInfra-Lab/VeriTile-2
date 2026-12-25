@@ -102,9 +102,27 @@ satisfiable only on abstract histories. The constant-extent front-end change (#2
 refusal but makes §25's `rfl` refusal theorems false (`allocate_int32String_refused`) or unprovable,
 so it cannot be stacked under this module until the simulation module's §25 is restated.
 
-**Not covered:** the discharge of `K22PhaseProgram` on the runs of the generated launch (it needs
-writer 1's head run: no event other than the F5 cut writes or waits on a block phase object, and
-the cursor's barrier phase counts the thread's barrier events), and that every rank-CTA occurrence
+**Round 4 (§§15–16).**
+
+13. **Thread-local cells on runs (§15).** Every step checks that its agent may make each access
+   it records, and `.local c t` is accessible only to thread `t` of `c`. So on every run of
+   `genLaunchC`, an occurrence that reads or writes a cell the allocation layout gives thread `t`
+   is owned by thread `t` (`genK22C_local_private`, no premise). Every segment of `genLaunchC`
+   changes only its writes at every program state (`genK22C_segFrame`, from `Fx.Sound.frame`,
+   which needs no scoping), so a stretch of a run in which thread `t` owns no occurrence keeps
+   every local cell of `t` (`genK22C_local_frame`, no premise beyond the run). The generic steps
+   are `run_appended_accessible`, `run_cell_frame` and `run_local_frame`.
+14. **The phase-object premise from a configuration invariant (§16).** `K22PhaseReady`: every
+   waiting group that holds a block-barrier event of `c` is that one event, by a member, at the
+   member's barrier phase on the trace; no pending transfer completes on the phase object.
+   `k22PhaseProgram_of_run_inv`: an invariant kept by steps that implies `K22PhaseReady` gives
+   `K22PhaseProgram` on every run; `genK22C_rankRound_of_inv` is `genK22C_rankRound_of_run` with
+   that invariant in place of the trace premise. `k22PhaseReady_initial`: it holds at the start.
+
+**Not covered:** the discharge of `K22PhaseReady` along the runs of the generated launch (§16
+reduces `K22PhaseProgram` to it; it needs a cursor invariant: the F5 cut is the only cut that emits
+a block-barrier event, the cursor's barrier phase equals the thread's block-barrier events on the
+trace, and no transfer completes on the phase object), and that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
 `sim_run_fwd` or a cursor run invariant); the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
@@ -2026,5 +2044,138 @@ theorem genK22C_local_frame (env : Dist.Launch Unit) (σ : DistState)
     u.mem.cell (a.addr c t off) = s.mem.cell (a.addr c t off) :=
   run_local_frame r (genK22C_segFrame env σ threads cfg clearCfg) hnt
     (Allocation.addr_space_thread hl c t off)
+
+/-! ## 16. The phase-object premise on runs, from a configuration invariant (round 4, step 2)
+
+`K22PhaseProgram` is a statement about a whole trace. A step appends to the trace only the
+events of the group it fires (a segment appends none, a delivery one completion), so the premise
+holds on every run once each reachable configuration satisfies `K22PhaseReady`: every waiting
+group that holds a block-barrier event of CTA `c` is that one event, issued by a member, and it is
+`SyncCut.half c 256` at the member's current barrier phase (its block-barrier events so far on the
+trace); and no pending transfer completes on the phase object. This is what the F5 cut gives one
+thread at a time (`Cursor.syncThreads_round`: one group of one member, event `k` at barrier phase
+`k`), stated on the configuration, so that a cursor invariant of the generated launch can
+discharge it. -/
+
+/-- `K22PhaseProgram` extends by entries that each satisfy it against the whole trace before. -/
+theorem K22PhaseProgram.append_of {A B : Trace} {c : Cta} {members : List Agent}
+    (hA : K22PhaseProgram A c members)
+    (hB : ∀ pre x post, B = pre ++ x :: post → IsPhaseEv c x.2 = Bool.true →
+      x.1 ∈ members ∧ x.2 = SyncCut.half c 256 (phaseCount (A ++ pre) c x.1)) :
+    K22PhaseProgram (A ++ B) c members := by
+  intro pre x post e hph
+  rcases List.append_eq_append_iff.1 e with ⟨a', rfl, hb⟩ | ⟨c', ha, hx⟩
+  · exact hB a' x post hb hph
+  · cases c' with
+    | nil =>
+      simp only [List.append_nil] at ha
+      subst ha
+      simpa using hB [] x post (by simpa using hx.symm) hph
+    | cons y c'' =>
+      simp only [List.cons_append, List.cons.injEq] at hx
+      obtain ⟨rfl, -⟩ := hx
+      exact hA pre x c'' ha hph
+
+/-- UNSIGNED. **The configuration premise.** Every waiting group of configuration `s` that holds a
+block-barrier event of CTA `c` is that one event, issued by a member, at the member's barrier phase
+on the trace of `s`; and no pending transfer of `s` completes on the phase object. -/
+def K22PhaseReady {P : Type} (c : Cta) (members : List Agent) (s : Config P) : Prop :=
+  (∀ a h t k, s.pc a = some (.waiting h t k) → ∀ x ∈ h :: t, IsPhaseEv c x.event = Bool.true →
+    t = [] ∧ x.actor ∈ members ∧ x.event = SyncCut.half c 256 (phaseCount s.trace c x.actor)) ∧
+  ∀ o ∈ s.pending, IsPhaseEv c (.complete o.transfer) = Bool.false
+
+/-- One step keeps `K22PhaseProgram` on the trace, from a configuration that satisfies
+`K22PhaseReady`. -/
+theorem k22PhaseProgram_step {P : Type} {l : Launch P} {s u : Config P} {ch : Choice}
+    (mv : step l s ch u) {c : Cta} {members : List Agent} (hr : K22PhaseReady c members s)
+    (hp : K22PhaseProgram s.trace c members) : K22PhaseProgram u.trace c members := by
+  cases mv with
+  | segment =>
+    simpa [Machine.trace, List.filterMap_append, Occurrence.event?] using hp
+  | @fire a h t k final values atPC _ events =>
+    have ht : final.trace = s.trace ++ (h :: t).map fun x => (x.actor, x.event) := by
+      simp only [Machine.trace, fireGroup_history_eq events, List.filterMap_append,
+        List.filterMap_map]
+      congr 1
+      generalize h :: t = L
+      induction L with
+      | nil => rfl
+      | cons y ys ih =>
+        simp only [List.filterMap_cons, List.map_cons, Function.comp, Occurrence.event?] at ih ⊢
+        rw [ih]
+    show K22PhaseProgram final.trace c members
+    rw [ht]
+    refine K22PhaseProgram.append_of hp fun pre x post e hph => ?_
+    obtain ⟨y, hy, rfl⟩ : ∃ y ∈ h :: t, (y.actor, y.event) = x := by
+      rw [← List.mem_map, e]; simp
+    obtain ⟨rfl, hm, hev⟩ := hr.1 a h t k atPC y hy hph
+    have hpre : pre = [] := by
+      have := congrArg List.length e
+      simp only [List.map_cons, List.map_nil, List.length_cons, List.length_nil, List.length_append]
+        at this
+      exact List.eq_nil_of_length_eq_zero (by omega)
+    subst hpre
+    simpa using ⟨hm, hev⟩
+  | @deliver pre post o b old outstanding =>
+    have ho : o ∈ s.pending := by rw [outstanding]; simp
+    have ht : ∀ m : DistState,
+        Machine.trace ⟨m, s.history ++ [.delivered o.owner o.transfer o.start], pre ++ post⟩ =
+          s.trace ++ [(o.owner, .complete o.transfer)] := fun m => by
+      simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+    show K22PhaseProgram
+      (Machine.trace ⟨_, s.history ++ [.delivered o.owner o.transfer o.start], pre ++ post⟩) c members
+    rw [ht]
+    refine K22PhaseProgram.append_of hp fun pre' x post' e hph => ?_
+    have hx : x = (o.owner, .complete o.transfer) := by
+      have : x ∈ [(o.owner, Event.complete o.transfer)] := by rw [e]; simp
+      simpa using this
+    subst hx
+    simp [hr.2 o ho] at hph
+
+/-- UNSIGNED. **`K22PhaseProgram` on every run, from an invariant.** If an invariant `J` of the
+configurations is kept by every step and implies `K22PhaseReady`, then every run from a
+configuration that satisfies `J` and `K22PhaseProgram` ends with `K22PhaseProgram` on its trace. -/
+theorem k22PhaseProgram_of_run_inv {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) {c : Cta} {members : List Agent} (J : Config P → Prop)
+    (hJ : ∀ {s t : Config P} {ch}, J s → step l s ch t → J t)
+    (hready : ∀ s, J s → K22PhaseReady c members s) :
+    J s → K22PhaseProgram s.trace c members → K22PhaseProgram u.trace c members := by
+  induction r with
+  | nil => exact fun _ h => h
+  | cons first _ ih =>
+    exact fun hs hp => ih (hJ hs first) (k22PhaseProgram_step first (hready _ hs) hp)
+
+/-- `K22PhaseReady` holds at the start of every launch: no cursor waits and nothing is pending. -/
+theorem k22PhaseReady_initial {P : Type} (l : Launch P) (σ : DistState) (c : Cta)
+    (members : List Agent) : K22PhaseReady c members (l.initial σ) :=
+  ⟨fun a h t k hpc => by cases e : l.start a <;> simp [Launch.initial, e] at hpc,
+    fun o ho => by simp [Launch.initial] at ho⟩
+
+theorem k22PhaseProgram_nil (c : Cta) (members : List Agent) : K22PhaseProgram [] c members := by
+  intro pre x post e
+  simp at e
+
+/-- UNSIGNED. **`K22RankRound` on the runs of the generated launch, from a configuration
+invariant.** `genK22C_rankRound_of_run` with its trace premise `K22PhaseProgram` replaced by an
+invariant `J` of the configurations of `genLaunchC` that holds initially, is kept by every step and
+implies `K22PhaseReady` (named premises `hJ0`, `hJ`, `hready`). -/
+theorem genK22C_rankRound_of_inv (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0)
+    (J : Config (Except String Cursor) → Prop)
+    (hJ0 : J ((genLaunchC env σ threads cfg clearCfg).initial σ))
+    (hJ : ∀ {s t : Config (Except String Cursor)} {ch}, J s →
+      step (genLaunchC env σ threads cfg clearCfg) s ch t → J t)
+    (hready : ∀ s, J s → K22PhaseReady c members s) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  genK22C_rankRound_of_run env σ threads cfg clearCfg run hros hlen hnd hthr hinit
+    (k22PhaseProgram_of_run_inv run J hJ hready hJ0 (by
+      simpa [Launch.initial, Machine.trace] using k22PhaseProgram_nil c members))
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
