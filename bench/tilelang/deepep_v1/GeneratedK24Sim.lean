@@ -9304,4 +9304,108 @@ end Round21Witness
 #print axioms k24W20_moves
 #print axioms k24_cachedState_of_frame
 
+/-! ## Round 22: the up-to-zero companion against the `ctrlNat` reading (UNSIGNED)
+
+Prep for the owner's choice between `k24_wrap_claim` and `k24_wrap_claim_upToZero`: the
+companion's postcondition implies the `ctrlNat` reading (`upToZero_ctrlNat`, lifted to the claims
+by `k24_wrap_claim_upToZero_implies`), the converse fails (`k24_upToZero_strict`), and on the raw
+final memory the companion's control words refute `#2613`'s K26 `RingChannelZero` premise
+(`k24_upToZero_not_k26ChannelZero`). -/
+
+section Round22
+
+/-- UNSIGNED (round 22). **The up-to-zero postcondition implies the `ctrlNat` reading.** If some
+memory `m` meets the hand frame and agrees with `fm` in `numRanks` and off the hand control
+words, and every hand control word of `fm` is the int32 zero, then `ctrlNat N fm` meets the hand
+frame. -/
+theorem upToZero_ctrlNat {C N : Nat} {σ fm : DistState}
+    (h : ∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = fm.numRanks ∧
+      m.context = fm.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = fm.cell p) ∧
+      ∀ s d : Fin N, ∀ slot : Fin 4,
+        fm.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset") :
+    AfterNotifyCachedDispatchFrame N σ (ctrlNat N fm) := by
+  obtain ⟨m, hf, hn, -, hoff, hz⟩ := h
+  have hcell : ∀ p, (ctrlNat N fm).cell p = m.cell p := by
+    intro p
+    by_cases hp : IsChannelCtrlAddr N p
+    · obtain ⟨s, d, slot, rfl⟩ := hp
+      rw [ctrlNat_on ⟨s, d, slot, rfl⟩, hz s d slot, natOfIntCell_zeroCell]
+      have h0 := hf.2.1 s d
+      fin_cases slot
+      exacts [h0.1.symm, h0.2.1.symm, h0.2.2.1.symm, h0.2.2.2.symm]
+    · rw [ctrlNat_off hp, hoff p hp]
+  refine ⟨by rw [ctrlNat_numRanks, ← hn]; exact hf.1, ?_, fun s d => (hcell _).trans (hf.2.2.1 s d),
+    fun d row j => (hcell _).trans (hf.2.2.2.1 d row j),
+    fun d row j => (hcell _).trans (hf.2.2.2.2 d row j)⟩
+  intro s d
+  exact ⟨(hcell _).trans (hf.2.1 s d).1, (hcell _).trans (hf.2.1 s d).2.1,
+    (hcell _).trans (hf.2.1 s d).2.2.1, (hcell _).trans (hf.2.1 s d).2.2.2⟩
+
+/-- UNSIGNED (round 22). **`k24_wrap_claim_upToZero` implies `k24_wrap_claim`'s conclusion**, for
+the same launch and start state: the up-to-zero claim is at least as strong as the claim read
+through `ctrlNat`. -/
+theorem k24_wrap_claim_upToZero_implies {v : Nat} {env : Dist.Launch Unit} {σ₀ : DistState}
+    {C N : Nat} {σ : DistState}
+    (h : ImplementsAll (k24WrapLaunch v env σ₀ C N) σ (fun f =>
+      (∃ m, AfterNotifyCachedDispatchFrame N σ m ∧ m.numRanks = f.mem.numRanks ∧
+        m.context = f.mem.context ∧ (∀ p, ¬ IsChannelCtrlAddr N p → m.cell p = f.mem.cell p) ∧
+        ∀ s d : Fin N, ∀ slot : Fin 4,
+          f.mem.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset") ∧
+      K24ExtraCleared C N f.mem) ∧
+    Completes (k24WrapLaunch v env σ₀ C N) σ) :
+    ImplementsAll (k24WrapLaunch v env σ₀ C N) σ
+      (fun f => AfterNotifyCachedDispatchFrame N σ (ctrlNat N f.mem) ∧
+        K24ExtraCleared C N f.mem) ∧
+    Completes (k24WrapLaunch v env σ₀ C N) σ :=
+  ⟨⟨h.1.1, fun _ _ run hc => ⟨upToZero_ctrlNat (h.1.2 _ _ run hc).1, (h.1.2 _ _ run hc).2⟩⟩, h.2⟩
+
+/-- UNSIGNED (round 22). **Strictness**: at `N = C = 2` the all-`nat`-zero memory
+`mkNotifyState 2` meets the `ctrlNat` reading (against itself as the start state) but not the
+up-to-zero postcondition, because its control words hold the hand zero `.of .nat 0`, not the
+int32 zero. So the converse of `upToZero_ctrlNat` fails. -/
+theorem k24_upToZero_strict :
+    AfterNotifyCachedDispatchFrame 2 (mkNotifyState 2) (ctrlNat 2 (mkNotifyState 2)) ∧
+    ¬ ∃ m, AfterNotifyCachedDispatchFrame 2 (mkNotifyState 2) m ∧
+      m.numRanks = (mkNotifyState 2).numRanks ∧ m.context = (mkNotifyState 2).context ∧
+      (∀ p, ¬ IsChannelCtrlAddr 2 p → m.cell p = (mkNotifyState 2).cell p) ∧
+      ∀ s d : Fin 2, ∀ slot : Fin 4,
+        (mkNotifyState 2).cell (ctrlAddr s.val d.val slot) = zeroCell 2 2 d.val "channel_start_offset" := by
+  have hc : ∀ p, (ctrlNat 2 (mkNotifyState 2)).cell p = .of .nat 0 := by
+    intro p
+    by_cases hp : IsChannelCtrlAddr 2 p
+    · rw [ctrlNat_on hp]; rfl
+    · rw [ctrlNat_off hp]; rfl
+  refine ⟨⟨rfl, ?_, fun s d => (hc _).trans rfl, fun d row j => (hc _).trans rfl,
+    fun d row j => (hc _).trans rfl⟩, ?_⟩
+  · intro s d
+    exact ⟨hc _, hc _, hc _, hc _⟩
+  · rintro ⟨m, -, -, -, -, hz⟩
+    have h0 := hz ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, by decide⟩
+    rw [show (mkNotifyState 2).cell (ctrlAddr 0 0 ⟨0, by decide⟩) = .of .nat 0 from rfl] at h0
+    exact (zeroCell_ne_nat0 2 2 0 "channel_start_offset").1 h0.symm
+
+/-- UNSIGNED (round 22). **The up-to-zero control words refute K26's raw premise.** For `0 < N`,
+a memory whose hand control words hold the int32 zero fails `#2613`'s K26
+`Parametric.RingChannelZero N` (the `channelZero` field of `Parametric.AfterNotifyCachedDispatchState`),
+which asks for `.of .nat 0`. So `k24_wrap_claim_upToZero` gives that premise only for the frame
+witness `m` (that is, `ctrlNat N f.mem`), not for the raw `f.mem`. -/
+theorem k24_upToZero_not_k26ChannelZero {C N : Nat} {fm : DistState} (hN : 0 < N)
+    (hz : ∀ s d : Fin N, ∀ slot : Fin 4,
+      fm.cell (ctrlAddr s.val d.val slot) = zeroCell C N d.val "channel_start_offset") :
+    ¬ VeriTile.Bench.TileScaleDeepEPV1.Parametric.RingChannelZero N fm := fun h =>
+  (zeroCell_ne_nat0 C N 0 "channel_start_offset").1
+    ((hz ⟨0, hN⟩ ⟨0, hN⟩ ⟨0, by decide⟩).symm.trans (h.startOffZero ⟨0, hN⟩ ⟨0, hN⟩))
+
+end Round22
+
+#axiomsClean upToZero_ctrlNat
+#axiomsClean k24_wrap_claim_upToZero_implies
+#axiomsClean k24_upToZero_strict
+#axiomsClean k24_upToZero_not_k26ChannelZero
+
+#print axioms upToZero_ctrlNat
+#print axioms k24_wrap_claim_upToZero_implies
+#print axioms k24_upToZero_strict
+#print axioms k24_upToZero_not_k26ChannelZero
+
 end VeriTile.Bench.DeepEP.GeneratedK24Sim
