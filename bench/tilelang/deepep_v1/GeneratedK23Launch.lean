@@ -5,6 +5,7 @@ import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.MemCutMeta
 import VeriTile.TileLang.Ops.GemmSupportConservative
+import VeriTile.Dist.Roster
 
 /-! # #2597 K23: the generated per-thread launch of `notify_dispatch_main`, and its wrapper
 
@@ -591,9 +592,10 @@ and DRF are discharged on this launch (`genK23_footReach`, `genK23_casReach`, `g
 reaches `DD:61` or `DD:66`. Every K23 wrapper theorem is vacuous until the #2804 K23 steps land.
 
 **Refusal witnesses** (the targets the #2804 K23 steps must flip): `genK23_initial_fault` with
-`lanes_step` (`DD:57`); `ceildiv_eval` (`DD:85`, CTA `bx = 0`); `truncdiv_eval` (`DD:103`),
-`warp_reduce_sum_eval` (`DD:111`) and `shuffle_elect_eval` (`DD:112`, CTAs `bx ≥ 1`). Each
-callee has no `Expr.eval` case, for any arguments and in any frame. -/
+`lanes_step` (`DD:57`); `warp_reduce_sum_eval` (`DD:111`) and `shuffle_elect_eval` (`DD:112`,
+CTAs `bx ≥ 1`). Each callee has no `Expr.eval` case, for any arguments and in any frame. Round 6:
+`ceildiv_eval` (`DD:85`) and `truncdiv_eval` (`DD:103`) are flipped by the stacked candidate
+scalar step (#2928). -/
 
 /-- The `DD:58` branch on `bx` (`DD:59`–`DD:118`). -/
 def k23Br : Statement := .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest
@@ -882,7 +884,8 @@ theorem genK23_run_nil (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ 
   | nil => exact ⟨rfl, rfl⟩
   | cons st _ => exact (genK23_no_step plan env σ₀ σ st).elim
 
-/-- The `rosters` field, discharged: every trace of a run is empty. -/
+/-- The `rosters` field, discharged: every trace of a run is empty.
+**VACUOUS (round 6 label).** It holds because every run of the generated launch is empty (`genK23_run_nil`): `DD:57` has no `.tuple` step (`lanes_step`), also with the candidate steps #2928 and #2922 stacked. It waits on the `.tuple` assignment step of #2804 (row 1 of the K23 steps), and then on the whole per-thread event sequence under `K23Roster`. -/
 theorem genK23_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} :
     ∀ s sched f, Run (genK23Launch plan env σ₀ N E C A T)
@@ -893,7 +896,8 @@ theorem genK23_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : D
   intro pre x post e
   simp [Launch.initial, Machine.trace] at e
 
-/-- DRF holds, because every run is empty. -/
+/-- DRF holds, because every run is empty.
+**VACUOUS (round 6 label).** It holds because every run of the generated launch is empty (`genK23_run_nil`): `DD:57` has no `.tuple` step (`lanes_step`), also with the candidate steps #2928 and #2922 stacked. It waits on the `.tuple` assignment step of #2804 (row 1 of the K23 steps), and then on the whole per-thread event sequence under `K23Roster`. -/
 theorem genK23_drf (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
     {N E C A T : Nat} : DRF (genK23Launch plan env σ₀ N E C A T) σ := by
   intro sched f run
@@ -974,22 +978,44 @@ theorem genK23_footReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
 
 /-- CANDIDATE, NO CLAIM. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). **The K23 wrapper's `SoundLaunch` with every K23 obligation
 discharged**, under the named grid premise `K23GridRank` and `N < 2^31`. Vacuous in substance: the
-generated launch never leaves its start cursors (`genK23_start_stuck`). -/
+generated launch never leaves its start cursors (`genK23_start_stuck`).
+**VACUOUS (round 6 label).** It holds because every run of the generated launch is empty (`genK23_run_nil`): `DD:57` has no `.tuple` step (`lanes_step`), also with the candidate steps #2928 and #2922 stacked. It waits on the `.tuple` assignment step of #2804 (row 1 of the K23 steps), and then on the whole per-thread event sequence under `K23Roster`. -/
 theorem k23Wrap_soundLaunch_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} (hg : K23GridRank env N) :
     SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
   k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach plan env σ₀) (genK23_casReach plan env σ₀)
     (genK23_ownActor plan env σ₀) (genK23_rosters plan env σ₀)
 
-/-- Refusal witness: `T.ceildiv` has no `Expr.eval` case. -/
-theorem ceildiv_eval (g : Expr.Frame) (args : List Argument) :
-    Expr.eval g (.call `T.ceildiv args) = .error "unsupported scalar expression" := by
-  simp [Expr.eval]; rfl
+open private tirCeilDiv tirTruncDiv divOperands signed int32 integer intOf
+  from VeriTile.TileLang.DSL.Expr in
+/-- **Flipped by the stacked scalar step** (round 6, candidate #2928 at `52c750a3b`): on int32
+operands with `y > 0` and the int32 guards on `x + y`, `x + y - 1` and the quotient,
+`T.ceildiv(a, b)` evaluates to `FloorDiv(a + b - 1, b)`. Rounds 2 to 5 stated a refusal here. -/
+theorem ceildiv_eval {g : Expr.Frame} {a b : Value} {x y : Int}
+    (ha : Expr.eval g a = .ok (.integer x)) (hb : Expr.eval g b = .ok (.integer y)) (hy : 0 < y)
+    (h0 : x + y < 2^31) (h1 : -2^31 ≤ x + y - 1)
+    (h3 : -2^31 ≤ (x + y - 1).fdiv y) (h4 : (x + y - 1).fdiv y < 2^31) :
+    Expr.eval g (.call `T.ceildiv [.pos a, .pos b]) = .ok (.integer ((x + y - 1).fdiv y)) := by
+  have hy0 : (y == 0) = Bool.false := by simp; omega
+  have c1 : -2147483648 ≤ x + y ∧ x + y < 2147483648 := by omega
+  have c2 : -2147483648 < x + y ∧ x + y ≤ 2147483648 := by omega
+  have c3 : -2147483648 ≤ (x + y - 1).fdiv y ∧ (x + y - 1).fdiv y < 2147483648 := by omega
+  simp [Expr.eval, ha, hb, tirCeilDiv, divOperands, intOf, signed, int32, integer, hy0, c1, c2, c3,
+    bind, Except.bind, pure, Except.pure]
 
-/-- Refusal witness: `T.truncdiv` has no `Expr.eval` case. -/
-theorem truncdiv_eval (g : Expr.Frame) (args : List Argument) :
-    Expr.eval g (.call `T.truncdiv args) = .error "unsupported scalar expression" := by
-  simp [Expr.eval]; rfl
+open private tirCeilDiv tirTruncDiv divOperands signed int32 integer intOf
+  from VeriTile.TileLang.DSL.Expr in
+/-- **Flipped by the stacked scalar step**: on int32 operands with `y ≠ 0` and an int32 quotient,
+`T.truncdiv(a, b)` evaluates to the quotient truncated toward zero. Rounds 2 to 5 stated a
+refusal. -/
+theorem truncdiv_eval {g : Expr.Frame} {a b : Value} {x y : Int}
+    (ha : Expr.eval g a = .ok (.integer x)) (hb : Expr.eval g b = .ok (.integer y)) (hy : y ≠ 0)
+    (h3 : -2^31 ≤ x.tdiv y) (h4 : x.tdiv y < 2^31) :
+    Expr.eval g (.call `T.truncdiv [.pos a, .pos b]) = .ok (.integer (x.tdiv y)) := by
+  have hy0 : (y == 0) = Bool.false := by simpa using hy
+  simp [Expr.eval, ha, hb, tirTruncDiv, divOperands, intOf, signed, int32, hy0,
+    bind, Except.bind, pure, Except.pure]
+  exact ⟨by omega, by omega⟩
 
 /-- Refusal witness: `T.warp_reduce_sum` has no `Expr.eval` case. -/
 theorem warp_reduce_sum_eval (g : Expr.Frame) (args : List Argument) :
@@ -1125,8 +1151,10 @@ theorem shuffle_elect_eval (g : Expr.Frame) (args : List Argument) :
 /-! ## Round 3: the scalar premise and the CTA 0 stage analysis (tier A, #2804)
 
 `K23ScalarPin` is a named premise: `DD:57` and `T.ceildiv` (`DD:85`) evaluate as the pin does.
-On the current front end it is refuted by `lanes_step` and `ceildiv_eval`, so a result stated
-under it is vacuous until the scalar front-end step proves it. The stage lemmas are therefore
+Its `DD:57` part (1) is refuted by `lanes_step`, on the current front end and with the
+candidate steps #2928 and #2922 stacked, so a result stated under it is vacuous until a `.tuple`
+assignment step lands; its `T.ceildiv` part (2) is proved on the stacked scalar step
+(`ceildiv_eval`, `scalarPin_of_tuple`). The stage lemmas are therefore
 stated over an arbitrary site-free `DD:57` statement and proved without the premise; the premise
 enters only where that statement is `lanes` (`pin_lanes`). The CTAs `bx ≥ 1` stay waiting on the
 warp step (`T.truncdiv`, `T.warp_reduce_sum`, `T.shuffle_elect`, row 8 of #2804): nothing here is
@@ -1142,9 +1170,9 @@ def laneB (t : Nat) : Statement := .assign (.variable `warp_id) (.integer (t / 3
 integer `t`, one `Expr.step` of `lanes` is the step of `lane_id = t % 32` followed by the step of
 `warp_id = t // 32` (Python floor-division and modulo, which on `t ≥ 0` are `Nat` `/` and `%`).
 (2) `T.ceildiv(a, b)` on integers `x`, `y` with `y > 0` evaluates to `FloorDiv(x + y - 1, y)`,
-the ceiling of `x / y`, under the pin's int32 guards on `x + y - 1` and on the quotient (round 4:
-the scalar step `coordinator/fe-k23-scalar` guards both, so without the bounds (2) would be false
-there). `DD:85` nests the call in a product, so (2) is stated on `Expr.eval`, through which
+the ceiling of `x / y`, under the pin's int32 guards on `x + y`, `x + y - 1` and on the quotient (round 4:
+the scalar step guards `x + y - 1` and the quotient; round 6: its head `52c750a3b` also guards the
+intermediate `x + y`, so without that bound (2) would be false at `x + y - 1 = 2^31 - 1`). `DD:85` nests the call in a product, so (2) is stated on `Expr.eval`, through which
 `Expr.step` evaluates every assigned value. The scalar front-end step (tier A, #2804) discharges
 this premise by proving the two equations. -/
 def K23ScalarPin : Prop :=
@@ -1152,8 +1180,16 @@ def K23ScalarPin : Prop :=
     Expr.step g lanes = (Expr.step g (laneA t) >>= fun g' => Expr.step g' (laneB t))) ∧
   (∀ (g : Expr.Frame) (a b : Value) (x y : Int),
     Expr.eval g a = .ok (.integer x) → Expr.eval g b = .ok (.integer y) → 0 < y →
-    -2^31 ≤ x + y - 1 → x + y - 1 < 2^31 → -2^31 ≤ (x + y - 1).fdiv y → (x + y - 1).fdiv y < 2^31 →
+    x + y < 2^31 → -2^31 ≤ x + y - 1 → x + y - 1 < 2^31 → -2^31 ≤ (x + y - 1).fdiv y →
+    (x + y - 1).fdiv y < 2^31 →
     Expr.eval g (.call `T.ceildiv [.pos a, .pos b]) = .ok (.integer ((x + y - 1).fdiv y)))
+
+/-- On the stacked scalar step, `K23ScalarPin` reduces to its `DD:57` part (1). -/
+theorem scalarPin_of_tuple
+    (h : ∀ (g : Expr.Frame) (t : Nat), g.names.lookup `tx = some (.integer (t : Int)) →
+      Expr.step g lanes = (Expr.step g (laneA t) >>= fun g' => Expr.step g' (laneB t))) :
+    K23ScalarPin :=
+  ⟨h, fun _ _ _ _ _ ha hb hy h0 h1 _ h3 h4 => ceildiv_eval ha hb hy h0 h1 h3 h4⟩
 
 /-- Under `K23ScalarPin`, the effect of `DD:57` is the two assignments. -/
 theorem pin_lanes (hP : K23ScalarPin) (ctx : Worker) (lib : Ops.Library) {g : Expr.Frame} {t : Nat}
@@ -1316,7 +1352,8 @@ theorem start_dd61_single {ctx : Worker} {layout : Addr → Option Frontend.Sign
 (the lowered facts, `DD:56`, `DD:57` = `lanes`, the `bx` branch), in a frame where the facts and
 `DD:56` run to `h₀` with `tx` bound to `t`, and the two `DD:57` assignments run to `h` with `bx`
 bound to `0`, the next event is the `DD:61` rendezvous cut, a singleton group of the thread's own.
-Vacuous on the current front end (`lanes_step` refutes the premise). -/
+Vacuous on the current front end (`lanes_step` refutes the premise).
+**VACUOUS (round 6 label).** Its hypothesis `K23ScalarPin` is false on the current front end and on the stacked candidates #2928 and #2922 (`not_scalarPin`, from `lanes_step`). It waits on the `.tuple` assignment step of #2804 for `DD:57`. -/
 theorem cta0_next_dd61 (hP : K23ScalarPin) {ctx : Worker}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {lib : Ops.Library}
     {N E C A T r tx t : Nat} {fr h₀ h : Expr.Frame} {σ : DistState}
@@ -1373,6 +1410,7 @@ theorem stage1_nonvacuous (ctx : Worker) (layout : Addr → Option Frontend.Sign
   exact ⟨_, hrun, rfl, walk_start_dd61 rfl rfl hrun rfl⟩
 
 #axiomsClean pin_lanes
+#axiomsClean scalarPin_of_tuple
 #axiomsClean anyNestedList_append'
 #axiomsClean k23Br_nested
 #axiomsClean walkL_bx0
@@ -1385,6 +1423,7 @@ theorem stage1_nonvacuous (ctx : Worker) (layout : Addr → Option Frontend.Sign
 #axiomsClean stage_step
 #axiomsClean stage1_nonvacuous
 #print axioms pin_lanes
+#print axioms scalarPin_of_tuple
 #print axioms anyNestedList_append'
 #print axioms k23Br_nested
 #print axioms walkL_bx0
@@ -1593,7 +1632,8 @@ theorem genK23_start_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 assignments run (to `h`), the next event is the `DD:61` rendezvous cut at `h`, a singleton group
 of the thread's own. The `tx` and `bx` bindings are proved here (`stmtsFx_lookup`,
 `step_int_lookup`); only the success of the fact assignments stays a hypothesis. Vacuous on the
-current front end (`lanes_step` refutes the premise). -/
+current front end (`lanes_step` refutes the premise).
+**VACUOUS (round 6 label).** Its hypothesis `K23ScalarPin` is false on the current front end and on the stacked candidates #2928 and #2922 (`not_scalarPin`, from `lanes_step`). It waits on the `.tuple` assignment step of #2804 for `DD:57`. -/
 theorem genK23_cta0_dd61 (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (σ₀ : DistState) {N E C A T r tx : Nat} (hN : N < int32Limit) (hr : r < N) (htx : tx < 128)
     {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
@@ -1968,7 +2008,8 @@ def q65 (H : Expr.Frame) (σ : DistState) : Cursor :=
 `K23Sizes`. The first event is the `DD:61` arrival `half false 0 (128 N) 0`; the next event of its
 continuation is the `DD:61` return `half false 0 (128 N) 1`; its continuation has the `DD:65`
 branch at the head, no signals and no pending write, and evaluates `tx < num_ranks` to the
-comparison of the thread index with `N`. So `walk_if65_lt` and `walk_if65_ge` apply to it. -/
+comparison of the thread index with `N`. So `walk_if65_lt` and `walk_if65_ge` apply to it.
+**VACUOUS (round 6 label).** Its hypothesis `K23ScalarPin` is false on the current front end and on the stacked candidates #2928 and #2922 (`not_scalarPin`, from `lanes_step`). It waits on the `.tuple` assignment step of #2804 for `DD:57`. -/
 theorem genK23_cta0_chain (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (σ₀ : DistState) {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128)
     {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
@@ -2092,7 +2133,12 @@ vacuous). `rosters` comes from `genK23_rosters`, which holds because every run o
 launch is empty on the current front end (`lanes_step`, `genK23_run_nil`): that field is vacuous
 until the `DD:57` step (#2922) lands. A non-vacuous `rosters` needs a named roster premise on
 `env.roster` (as `K24Roster` is for K24), because `RosterDiscipline` asks every write of the
-`DD:61`/`DD:70` rendezvous counter and of the block phase object for an environment roster. -/
+`DD:61`/`DD:70` rendezvous counter and of the block phase object for an environment roster.
+**VACUOUS in its `rosters` field (round 6 label):** that field is `genK23_rosters`, which holds only
+because every run is empty (`genK23_run_nil`, from `lanes_step`; also with #2928 and #2922
+stacked). It waits on the `.tuple` assignment step of #2804 for `DD:57`, and then on a
+non-vacuous `rosters` under the candidate premise `K23Roster` (round 6). The other fields are
+not vacuous. -/
 theorem k23Wrap_soundLaunch_grid (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} (hg : K23GridRank env N) : SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
   k23Wrap_soundLaunch_reach plan env σ₀ hg (genK23_rosters plan env σ₀)
@@ -2143,5 +2189,136 @@ theorem k23Wrap_soundLaunch_grid (plan : Ops.FillPlan) (env : Dist.Launch Unit) 
 #print axioms q65_walk_lt
 #print axioms k23Wrap_soundLaunch_grid
 #print axioms q65_next_ge
+
+
+/-! ## Round 6: the stacked scalar step, `tx < N` to the `DD:66` store, and `K23Roster`
+
+Stacked candidates (owner list 83 item 4c): #2928 (`52c750a3b`, `T.ceildiv`/`T.truncdiv`) and
+#2922 (`adac39d34`, constant allocation extents). Neither adds a `.tuple` step, so `DD:57` is
+still refused (`lanes_step`) and `K23ScalarPin` is false (`not_scalarPin`): every result under it
+stays vacuous. The next refusal on the generated launch is that `.tuple` assignment. -/
+
+/-- **Round 6: `K23ScalarPin` is refuted on the stacked front end.** Its part (1) fails in a
+frame where `tx` is `0`: `DD:57` has no `.tuple` step (`lanes_step`), while the two assignments
+`laneA 0` and `laneB 0` succeed there. -/
+theorem not_scalarPin : ¬ K23ScalarPin := by
+  intro hP
+  have h := hP.1 ⟨.single default, [(`tx, .integer 0)], [], none⟩ 0 rfl
+  simp only [laneA, laneB] at h
+  rw [lanes_step, step_lit (by decide) rfl rfl, ok_bind', step_lit (by decide) rfl rfl] at h
+  cases h
+
+/-- The arguments of the hoisted `DD:66` store. -/
+def st66Args : List Argument := [.pos (rd `per_rank_buffer [vi `rank, vi `tx]),
+  .pos (vi MemCut.valueName), .keyword `dst_pe (vi `tx)]
+
+theorem st66_eq : st66 = .invoke `T.st st66Args := rfl
+
+/-- The cursor that the `DD:66` cut resolves on: frame `g`, after the store the `DD:67` loop. -/
+def q66 (q : Cursor) (g : Expr.Frame) : Cursor :=
+  Cursor.start g (loop68 :: (bx0 Bool.true).tail.tail) q.signals
+
+/-- CANDIDATE. **`DD:65`, `tx < num_ranks`: the next event is the `DD:66` store cut.** On the
+cursor after `DD:61`, for a thread with `tx < N`, if the hoisted `DD:66` read runs (to `g`, the
+hypothesis `hv`), the next event of the nested program is the `T.st` cut `resolveSt` on
+`per_rank_buffer[rank, tx]`, resolved at `g`; a refused cut finishes the thread. -/
+theorem q65_next_lt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {N E C A T r tx : Nat} (ha : ctx.agent = genAgent r 0 tx) (hlt : tx < N)
+    (σ σ' σ'' : DistState) {g : Expr.Frame}
+    (hv : (stmtFx ctx (stValue v66) lib).run ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'') = .ok g) :
+    (Nested.program ctx layout lib).next (.ok (q65 (factFrame N E C A T r tx σ none) σ')) σ'' =
+      ((q66 (q65 (factFrame N E C A T r tx σ none) σ') g).resolveSt (genAgent r 0 tx)
+        st66Args).toOption.getD .finish := by
+  have hrest : (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ')
+      (st66 :: loop68 :: (bx0 Bool.true).tail.tail)).rest = st66 :: loop68 :: (bx0 Bool.true).tail.tail := by
+    simp only [Cursor.rest, Nested.resume, List.dropWhile_cons]
+    rfl
+  have hcut : (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ')
+      (st66 :: loop68 :: (bx0 Bool.true).tail.tail)).cutAfter ctx layout g =
+      (q66 (q65 (factFrame N E C A T r tx σ none) σ') g).resolveSt (genAgent r 0 tx) st66Args := by
+    simp only [Cursor.cutAfter, hrest]
+    show (Cursor.start g (loop68 :: (bx0 Bool.true).tail.tail) _).resolveCut st66 ctx.agent layout = _
+    rw [ha, st66_eq, Cursor.resolveCut_st]
+    rfl
+  show ((Nested.walk ctx layout (q65 (factFrame N E C A T r tx σ none) σ') lib).run
+      ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'') >>= fun fr =>
+        (Nested.resume (q65 (factFrame N E C A T r tx σ none) σ') fr.2).cutAfter ctx layout fr.1).toOption.getD
+      .finish = _
+  rw [q65_walk_lt hlt σ σ' σ'' hv]
+  simp only [Nested.check, hcut]
+  rcases hres : (q66 (q65 (factFrame N E C A T r tx σ none) σ') g).resolveSt (genAgent r 0 tx) st66Args
+    with e | n
+  · rfl
+  · simp only [Functor.map, Except.map, bind, Except.bind]
+    rw [hcut, hres]
+
+/-- CANDIDATE. **`tx < N`: if the `DD:66` cut resolves, the next event is one store by the
+thread**, of some cell moved to some peer, continuing on `q66`, the cursor before the `DD:67` loop
+(`resolveSt_spec`). The success of the cut (`hc`) and the hoisted read (`hv`) stay hypotheses:
+both are evaluations at the abstract frame `g`. -/
+theorem q65_next_lt_store {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {N E C A T r tx : Nat} (ha : ctx.agent = genAgent r 0 tx) (hlt : tx < N)
+    (σ σ' σ'' : DistState) {g : Expr.Frame} {n : Next (Except String Cursor)}
+    (hv : (stmtFx ctx (stValue v66) lib).run ((q65 (factFrame N E C A T r tx σ none) σ').frame σ'') = .ok g)
+    (hc : (q66 (q65 (factFrame N E C A T r tx σ none) σ') g).resolveSt (genAgent r 0 tx) st66Args = .ok n) :
+    (Nested.program ctx layout lib).next (.ok (q65 (factFrame N E C A T r tx σ none) σ')) σ'' = n ∧
+      ∃ p m cell, n = .emitGroup ⟨genAgent r 0 tx, .access .store p m, .store cell⟩ []
+        (fun _ => .ok (q66 (q65 (factFrame N E C A T r tx σ none) σ') g)) := by
+  refine ⟨by rw [q65_next_lt ha hlt σ σ' σ'' hv, hc]; rfl, ?_⟩
+  obtain ⟨-, -, -, p, m, cell, -, -, -, hn⟩ := Cursor.resolveSt_spec hc
+  exact ⟨p, m, cell, hn⟩
+
+/-- **Named candidate premise `K23Roster`** (`env.roster`, UNSIGNED, CANDIDATE; for the sign
+package; mirrors `K24Roster` together with `K24CounterInit`). (1) The rendezvous counter of
+`DD:61`/`DD:70` (`BlocksCut.counter 0`, the key of `barrier_signal`) has as roster a duplicate-free
+list of the `128 N` CTA 0 threads and starts at `0`. (2) The block phase object of each CTA
+`bx ≤ N` of each rank `r < N` has as roster a duplicate-free list of its 128 threads and starts
+at `0`. -/
+def K23Roster {P : Type} (N : Nat) (l : Launch P) : Prop :=
+  (∃ L, l.roster (BlocksCut.counter 0) = some L ∧ L.Nodup ∧ L.length = 128 * N ∧
+    l.initialCount (BlocksCut.counter 0) = 0 ∧ ∀ r tx, r < N → tx < 128 → genAgent r 0 tx ∈ L) ∧
+  ∀ r bx, r < N → bx < N + 1 → ∃ L, l.roster (SyncCut.phaseObject ⟨r, [bx]⟩ 128) = some L ∧
+    L.Nodup ∧ L.length = 128 ∧ l.initialCount (SyncCut.phaseObject ⟨r, [bx]⟩ 128) = 0 ∧
+    ∀ tx, tx < 128 → genAgent r bx tx ∈ L
+
+/-- The rendezvous events that `genK23_cta0_chain` and `q65_next_ge` give a CTA 0 thread: the
+`DD:61` arrival and return, then the `DD:70` arrival (for `tx < N`, the `DD:66` store comes
+between the return and the arrival; it is not a counter event). -/
+def k23Prefix (N r tx : Nat) : Trace :=
+  [(genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0),
+   (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1),
+   (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2)]
+
+/-- CANDIDATE, NOT VACUOUS. **Under `K23Roster`, the thread's own rendezvous prefix keeps the
+roster discipline**: each arrival is by a roster member with `+1`, the `DD:70` arrival follows
+the `DD:61` return at threshold `1 · 128 N`, and the return waits for exactly that. This is a
+per-thread statement on the events proved above; the `rosters` field itself also needs the whole
+interleaved trace of a run, which the current front end does not reach (`genK23_rosters` stays
+vacuous). -/
+theorem k23Prefix_disc {P : Type} {l : Launch P} {N r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hro : K23Roster N l) : RosterDiscipline l (k23Prefix N r tx) := by
+  obtain ⟨⟨L0, h0, l0, n0, i0, m0⟩, -⟩ := hro
+  have a0 := m0 r tx hr htx
+  apply RosterDiscipline.of_entries
+  intro i hi c hc
+  simp [k23Prefix] at hi
+  interval_cases i
+  all_goals
+    simp [k23Prefix, BlocksCut.half, Event.bump?, Trace.arrivals]
+  all_goals
+    intros
+    subst_vars
+    simp_all [BlocksCut.counter, Counter.IsBarrier]
+
+#axiomsClean not_scalarPin
+#axiomsClean st66_eq
+#axiomsClean q65_next_lt
+#axiomsClean q65_next_lt_store
+#axiomsClean k23Prefix_disc
+#print axioms not_scalarPin
+#print axioms st66_eq
+#print axioms q65_next_lt
+#print axioms q65_next_lt_store
+#print axioms k23Prefix_disc
 
 end VeriTile.Bench.DeepEP.GeneratedK23
