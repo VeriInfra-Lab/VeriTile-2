@@ -35,6 +35,20 @@ scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cur
   passes `exitChecked`, and one that passes has the meaning of the rest of the iteration in
   scope, then the statements after it.
 
+**Evaluated headers (#2804 P5).** A serial loop that `unrollL` leaves in place, around one site
+that binds nothing, with a literal step and a header that reads no buffer (`dynamic?`), is
+planned by the walk in the frame that reaches it (`dynPlan`): `loopPlan` evaluates start, stop
+and step once and gives the iterations `runLoop` visits. The walk continues with no iteration
+or stops before the first unit iteration `units`; an iteration value outside `0 ≤ v < 2^31 - 1`
+is refused (`valueRefusal`). `dynamic_run` gives the unit iterations the loop's meaning. This is
+the pin's `T.serial` (TileScale `9ba8a605` `tilelang/language/loop.py` L123–132 and
+`language/v2/builder.py` L296–323: trip count `ceildiv(stop - start, step)`, or
+`ceildiv(start - stop, -step)` for a negative constant step, values `start + v * step` in
+increasing `v`; TileLang/tvm `23bce012` `script/ir_builder/tir/ir.py` L741–747 for the default
+start 0). The pin's C loop re-tests `v < min + extent` before each iteration
+(`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry value
+there, since TIR variables are immutable.
+
 Every other loop, a `while` loop and a role keep the refusal `Nested.loopRefusal` (DL-121).
 The admitted class is DL-122; the run-time check of `exit_run`'s premise is DL-123. -/
 
@@ -289,15 +303,172 @@ theorem unitHead_site {signals : List Name} {s : Statement} (h : Cursor.site sig
   case loop => simp [Cursor.site] at h
   all_goals rfl
 
+/-! ## Loops with an evaluated header (#2804 P5) -/
+
+/-- #2804 P5. An integer literal, possibly negated: the constant step of the pin's
+`SerialForWithStep` path (a non-constant step is "undefined behavior" there). -/
+def literalStep : Value → Bool
+  | .integer _ | .neg (.integer _) => Bool.true
+  | _ => Bool.false
+
+/-- #2804 P5. A serial loop around one site that binds nothing, whose header is evaluated in
+the frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`): its loop form,
+binder and site. The step is a literal (`literalStep`). The header may read no buffer
+(`valuesReadMemory`), so the pin's C loop, which re-tests `i < min + extent` before every
+iteration, sees the value of the entry frame: TIR variables are immutable and the site binds
+no name. -/
+def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × Statement)
+  | s@(.loop _ _ _ [t]) =>
+    match s.loopForm with
+    | .ok l => match l.schedule, l.ranges with
+      | .serial, [r] =>
+        if Cursor.site signals t && (Macro.rebinds t).isEmpty &&
+            !valuesReadMemory (loopValues l) && literalStep r.step
+        then some (l, r.binder, t) else none
+      | _, _ => none
+    | .error _ => none
+  | _ => none
+
+/-- #2804 P5. The refusal of an iteration value outside the unit iterations' range. -/
+def valueRefusal : String := "loop iteration value outside 0 ≤ v < 2^31 - 1"
+
+/-- The values of a plan of binder `i`, when each lies in the range of `unitHead?`. -/
+def natValues (i : Name) : List (List (Name × Expr.Scalar)) → Option (List Nat)
+  | [] => some []
+  | b :: bs => match b with
+    | [(j, .integer z)] =>
+      if j == i && 0 ≤ z && z + 1 < 2^31 then (z.toNat :: ·) <$> natValues i bs else none
+    | _ => none
+
+theorem natValues_spec (i : Name) : ∀ (plan : List (List (Name × Expr.Scalar))) (vs : List Nat),
+    natValues i plan = some vs →
+      plan = vs.map (fun (v : Nat) => [(i, Expr.Scalar.integer (v : Int))]) ∧ ∀ v ∈ vs, v + 1 < 2^31
+  | [], vs, h => by cases h; exact ⟨rfl, by simp⟩
+  | b :: bs, vs, h => by
+    unfold natValues at h
+    split at h
+    · rename_i j z
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+        obtain ⟨⟨rfl, h0⟩, h1⟩ := hc
+        cases hn : natValues j bs with
+        | none => rw [hn] at h; cases h
+        | some ws =>
+          rw [hn] at h
+          cases h
+          obtain ⟨rfl, hw⟩ := natValues_spec j bs ws hn
+          refine ⟨by simp [Int.toNat_of_nonneg h0], fun v hv => ?_⟩
+          simp only [List.mem_cons] at hv
+          rcases hv with rfl | hv
+          · omega
+          · exact hw v hv
+      · cases h
+    · cases h
+
+/-- The iterations the walk continues with: one unit iteration per value. -/
+def units (i : Name) (t : Statement) (vs : List Nat) : List Statement := vs.map fun v => unit i v [t]
+
+/-- #2804 P5. The header evaluated once, at loop entry, as `runLoop` does: the plan, the binder
+check, and the values in range. -/
+noncomputable def dynPlan (l : LoopForm) (i : Name) (f : Expr.Frame) : Except String (List Nat) := do
+  let plan ← loopPlan f l
+  if f.fixed.contains i then throw "duplicate or shadowed loop binder"
+  let some vs := natValues i plan | throw valueRefusal
+  return vs
+
+theorem dynPlan_congr (l : LoopForm) (i : Name) (f : Expr.Frame) (σ : DistState)
+    (h : DistState.AgreesOn (planReads f l) f.memory σ) :
+    planReads { f with memory := σ } l = planReads f l ∧
+      dynPlan l i { f with memory := σ } = dynPlan l i f := by
+  refine ⟨(loopPlan_congr f σ l h).1, ?_⟩
+  simp only [dynPlan, (loopPlan_congr f σ l h).2]
+
+theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name} {t : Statement}
+    (h : dynamic? signals s = some (l, i, t)) :
+    (∃ bs it args, s = .loop bs it args [t] ∧ s.loopForm = .ok l) ∧
+      Cursor.site signals t = Bool.true ∧ (Macro.rebinds t).isEmpty = Bool.true := by
+  unfold dynamic? at h
+  split at h
+  · rename_i bs it args t'
+    split at h
+    · rename_i l' hl
+      split at h
+      · split at h
+        · rename_i hc
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
+          cases h
+          exact ⟨⟨bs, it, args, rfl, hl⟩, hc.1.1.1, hc.1.1.2⟩
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- What a successful `dynPlan` gives: the plan, a free binder and values in range. -/
+theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
+    (hp : dynPlan l i f = .ok vs) :
+    loopPlan f l = .ok (vs.map fun (v : Nat) => [(i, Expr.Scalar.integer (v : Int))]) ∧
+      f.fixed.contains i = Bool.false ∧ ∀ v ∈ vs, v + 1 < 2^31 := by
+  unfold dynPlan at hp
+  cases hpl : loopPlan f l with
+  | error => rw [hpl] at hp; cases hp
+  | ok plan =>
+    rw [hpl] at hp
+    cases hi : f.fixed.contains i
+    · simp only [hi, bind, Except.bind, Bool.false_eq_true, if_false] at hp
+      cases hn : natValues i plan with
+      | none => rw [hn] at hp; cases hp
+      | some ws =>
+        rw [hn] at hp
+        have hw : ws = vs := by cases hp; rfl
+        subst hw
+        obtain ⟨rfl, hw⟩ := natValues_spec i plan ws hn
+        exact ⟨rfl, rfl, hw⟩
+    · simp only [hi, bind, Except.bind, if_true] at hp
+      cases hp
+
+/-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
+theorem dynamic_run (ctx : Worker) {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {t : Statement} (h : dynamic? signals s = some (l, i, t)) {f : Expr.Frame} {vs : List Nat}
+    (hp : dynPlan l i f = .ok vs) :
+    (stmtFx ctx s).run f = (stmtsFx ctx (units i t vs)).run f := by
+  obtain ⟨⟨bs, it, args, rfl, hl⟩, -, -⟩ := dynamic_shape h
+  obtain ⟨hpl, hi, hw⟩ := dynPlan_ok hp
+  show (match (Statement.loop bs it args [t]).loopForm with
+    | .ok l => Fx.cond (loopPlan · l) (planReads · l) fun plan =>
+        Fx.iter (fun b => Fx.scope b (stmtsFx ctx [t])) plan
+    | .error e => Fx.fail e).run f = _
+  rw [hl]
+  simp only [Fx.cond, hpl, bind, Except.bind]
+  exact (units_run ctx i [t] vs hw f hi).symm
+
+theorem units_stop {signals : List Name} {i : Name} {t : Statement} {v : Nat}
+    (hv : v + 1 < 2^31) (ht : Cursor.site signals t = Bool.true)
+    (hr : (Macro.rebinds t).isEmpty = Bool.true) : stop signals (unit i v [t]) = Bool.true := by
+  have hu : unitHead? signals (unit i v [t]) = some (i, v, t) := by
+    have hv' : v < 2147483647 := by omega
+    simp [unitHead?, unit, hv', ht, hr]
+  simp [stop, hu]
+
 section
 variable (ctx : Worker) (signals : List Name) (chk : List Statement → Expr.Frame → Except String Unit)
 
-/-- A statement other than a branch: a stop ends the walk, a hidden site is refused, and
+/-- #2804 P5. After `dynPlan`: no iteration continues with `K`; otherwise the walk stops before
+the first unit iteration. -/
+def dynK (i : Name) (t : Statement) (after : List Statement) (K : Walk) : List Nat → Walk
+  | [] => K
+  | v :: vs => .leaf (chk (units i t (v :: vs) ++ after)) (units i t (v :: vs) ++ after)
+
+/-- A statement other than a branch: a stop ends the walk, a loop with an evaluated header
+around one site continues with its iterations (#2804 P5), a hidden site is refused, and
 anything else runs in the segment. -/
 noncomputable def plain (s : Statement) (after : List Statement) (K : Walk) : Walk :=
   if stop signals s then .leaf (chk (s :: after)) (s :: after)
-  else if Macro.anyNested (stop signals) s then .fail Nested.loopRefusal
-  else .seq (stmtFx ctx s) K
+  else match dynamic? signals s with
+    | some (l, i, t) => .cond (dynPlan l i) (planReads · l) (dynK chk i t after K)
+    | none =>
+      if Macro.anyNested (stop signals) s then .fail Nested.loopRefusal
+      else .seq (stmtFx ctx s) K
 
 mutual
 /-- `Nested.walkS` with the unit iterations as stops. -/
@@ -335,7 +506,9 @@ theorem walkL_rec (P : Walk → List Statement → Prop)
       (∀ v, (∀ b : Bool, v ≠ .boolean b) → k v = .fail "expected a boolean condition") →
       (∀ b : Bool, P (walkL ctx signals chk (if b then yes else no) after K)
         ((if b then yes else no) ++ after)) →
-      P (.cond (Expr.eval · c) (Expr.evalReads · c) k) (.branch c yes no :: after)) :
+      P (.cond (Expr.eval · c) (Expr.evalReads · c) k) (.branch c yes no :: after))
+    (loop : ∀ s after K l i t, dynamic? signals s = some (l, i, t) → P K after →
+      P (.cond (dynPlan l i) (planReads · l) (dynK chk i t after K)) (s :: after)) :
     ∀ l after K, P K after → P (walkL ctx signals chk l after K) (l ++ after) := by
   intro l
   induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
@@ -371,6 +544,9 @@ theorem walkL_rec (P : Walk → List Statement → Prop)
       simp only [walkS, plain]
       split
       · exact leaf _ _ (by assumption)
+      split
+      · rename_i hd
+        exact loop _ _ _ _ _ _ hd hss
       split
       · exact fail _ _
       · exact step _ _ _ hss
@@ -540,7 +716,10 @@ theorem walk_sound {ctx : Worker} (ha : AllocsScoped ctx)
       (fun s after _ => Walk.leaf_sound (check_memory ctx layout p _) _)
       (fun e _ => Walk.fail_sound _ e)
       (fun s _ _ hK => Walk.seq_sound (stmtFx_sound ctx (contractsSound ctx) ha s) hK)
-      (fun c _ _ _ _ k hb hv hP => ?_) p.todo [] _
+      (fun c _ _ _ _ k hb hv hP => ?_)
+      (fun _ _ _ l i _ _ hK => Walk.cond_sound (fun f σ h => dynPlan_congr l i f σ h) fun
+        | [] => hK
+        | _ :: _ => Walk.leaf_sound (check_memory ctx layout p _) _) p.todo [] _
       (Walk.leaf_sound (check_memory ctx layout p _) _)
     refine Walk.cond_sound
       (fun f σ h => ⟨(Expr.eval_congr f σ c h).2, (Expr.eval_congr f σ c h).1⟩) fun v => ?_
@@ -653,6 +832,15 @@ theorem walk_stmts {ctx : Worker} {layout : Addr → Option Frontend.SignalRegio
         show (stmtFx ctx (.branch c yes no)).run f >>= (stmtsFx ctx after).run = _
         simp only [stmtFx, Fx.cond, hv₁, bind, Except.bind]
         cases b <;> rfl)
+      (fun s after K l i t hd hK f g r h => by
+        obtain ⟨vs, hvs, h⟩ := Expr.bind_ok h
+        show (stmtFx ctx s).run f >>= (stmtsFx ctx after).run = _
+        rw [dynamic_run ctx hd hvs]
+        cases vs with
+        | nil => exact hK f g r h
+        | cons v vs =>
+          obtain ⟨-, rfl, rfl⟩ := leaf_ok h
+          rw [stmtsFx_append])
       p.todo [] (.leaf (check ctx layout p []) [])
       (fun f g r h => by
         obtain ⟨-, rfl, rfl⟩ := leaf_ok h
@@ -702,6 +890,18 @@ theorem walk_cut {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
         obtain ⟨b, -, h⟩ := cond_ok hv h
         rw [hb] at h
         exact hP b f g r h)
+      (fun s after K l i t hd hK f g r h => by
+        obtain ⟨vs, hvs, h⟩ := Expr.bind_ok h
+        cases vs with
+        | nil => exact hK f g r h
+        | cons v vs =>
+          obtain ⟨⟨u, hu⟩, rfl, rfl⟩ := leaf_ok h
+          obtain ⟨e, he, -⟩ := Walk.map_ok hu
+          refine ⟨⟨e, he⟩, fun s' ss h => ?_⟩
+          simp only [units, List.map_cons, List.cons_append, List.cons.injEq] at h
+          obtain ⟨rfl, -⟩ := h
+          obtain ⟨-, ht, hr⟩ := dynamic_shape hd
+          exact units_stop ((dynPlan_ok hvs).2.2 v (by simp)) ht hr)
       p.todo [] (.leaf (check ctx layout p []) [])
       (fun f g r h => by
         obtain ⟨⟨u, hu⟩, rfl, rfl⟩ := leaf_ok h
