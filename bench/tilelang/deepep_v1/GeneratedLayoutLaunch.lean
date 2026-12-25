@@ -181,10 +181,20 @@ the shared `T.clear` at `DL:89` (`genK22_sharedClear_ok`, `ThreadFillOk` for `k2
 `.thread c (t / 32) t` (`k22_threadAgent`). `LoweredConsts` is the candidate premise on the factory
 captures; `K22Consts` stays named.
 
-**Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, the storage
-distinctness of the local scalars, `K22LoopInv`); the derivation of `K22Consts` from
-`LoweredConsts`; the symbolic run of `DL:110–120` (the rank class's `h2`, `hg2`, `h3`) and of the
-expert segment (the expert class's `h2`), the phase lookups at the barriers, and the frame at the segment
+**Round 17 (§28).** Frame vs captures: the launch body is the thread lowering of the unbound
+factory, so `DL:91` and `DL:93` read `experts_per_sm` (and `num_experts`) as frame identifiers, and
+the start frame binds only `bx` and `ScaleArgs.tensors` (`k22Frame_lookup`); `Program.bind` would
+substitute the prelude bindings that `Exec.captures` filters (the `#guard`s of §28). The
+distinct-storage premise holds for every launch worker (`k22Worker_storage_ne`). `K22Consts` follows
+from `LoweredConsts` (`k22Consts_of_captures`, `K22Consts_of_lowered`). The expert `CurSim` has its
+head, guard, thread count and phase discharged (`genK22C_expertBarrier_curSim_head`). The rank head
+`DL:111–116` refuses at `DL:112`, `T.ceildiv` (`genK22_rankHead_refused`, candidate): the rank
+`CurSim` is vacuous, and both classes stop there before `Completes`.
+
+**Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, `K22LoopInv`); the
+frame's binding of the factory constants (round 17); everything after `DL:112`, which refuses (the
+rank class's `h2`, `hg2`, `h3`); the symbolic run of the expert segment (the expert class's `h2`);
+the phase lookup at the clear barrier, and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
 `k22RankSegFrame`, the offset-0 bases and dense axes of `genK22_dl142_k22φ`/`genK22_dl143_k22φ`);
 the expert segment's `OccSim`; the reductions after the DL-85 barriers; `sim_run_fwd`; the DRF
@@ -6764,5 +6774,345 @@ theorem genK22C_expertBarrier_curSim (cfg : K22BarrierCfg) (clearCfg : Layout.K2
     refine ⟨k2, hk2, fun ws => ?_⟩
     obtain ⟨p2, hp2, ht2, hs2, -, -, hpe2, hte2, hph2, hth2⟩ := hr2 ws
     exact ⟨p2, hp2, ht2, hs2.trans hsig, hpe2, hte2, hph2, hth2⟩
+
+
+/-! ### Round 17 (§28): frame vs captures, the rank head's refusal, the expert head, `K22Consts` -/
+
+/-- Concrete factory arguments for the `#guard`s below. -/
+def k22BindArgs : Bindings := [(`num_topk, .integer 8), (`num_experts, .integer 64), (`num_ranks, .integer 8)]
+/- Frame vs captures (round 17): the unbound launch body reads `experts_per_sm` at `DL:91` as an
+identifier, which the start frame must bind; `Program.bind` substitutes the prelude bindings (the
+same `σ` that `Exec.captures` filters), so the bound body reads `bx * 4`. The `DL:112` call stays a
+call after binding. -/
+#guard (genCode {})[4]? == some (.assign (.index `expert_begin_idx [.atIndex (.integer 0)])
+    (.binary .mul (.ident `bx) (.ident `experts_per_sm)))
+#guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
+    { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
+  match (genProgram cfg).bind k22BindArgs >>= Program.threadBody with
+  | .ok b => b.code[4]? == some (.assign (.index `expert_begin_idx [.atIndex (.integer 0)])
+        (.binary .mul (.ident `bx) (.integer 4))) &&
+      b.code[9]? == some (.assign (.index `sm_begin [.atIndex (.integer 0)])
+        (.call `T.ceildiv [.pos (.integer 64), .pos (.integer 4)]))
+  | .error _ => Bool.false
+#guard (genCode {})[9]? == some (.assign (.index `sm_begin [.atIndex (.integer 0)])
+    (.call `T.ceildiv [.pos (.ident `num_experts), .pos (.ident `experts_per_sm)]))
+
+/-- `Expr.eval` has no `T.ceildiv` case: every call of it is "unsupported scalar expression". -/
+theorem eval_ceildiv_refused (f : Expr.Frame) (args : List Argument) :
+    Expr.eval f (.call `T.ceildiv args) = .error "unsupported scalar expression" := by
+  unfold Expr.eval; rfl
+
+/-- **The distinct-storage premise is an artifact of an arbitrary worker.** A launch thread's
+worker `ScaleArgs.worker` keeps `Exec.Context`'s default storage map `Name.toString`, which
+separates the two scalars of `DL:90–93`; so `genK22_lowHead8_ok`'s `hst` holds for every
+generated thread. -/
+theorem k22Worker_storage_ne (a : ScaleArgs) :
+    a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_end_idx := by
+  show (`expert_begin_idx : Name).toString ≠ (`expert_end_idx : Name).toString
+  exact DSL.atomicName_toString_ne
+
+/-- **What binds a name of the start frame** (round 17, frame vs captures). With the grid binder
+`bx`, every other name of `ScaleArgs.toExecFrame` is `ScaleArgs.tensors`' binding. So the frame
+premises `heps` and `hne` of `genK22_lowHead8_ok` are premises on the environment's
+`ScaleArgs.tensors`: nothing in the generated launch binds the factory captures there. -/
+theorem k22Frame_lookup {a : ScaleArgs} {s : DistState} {fl : Option Expr.Floats} {f : Expr.Frame}
+    (h : a.toExecFrame s fl = .ok f) (hb : a.binders = [`bx]) {n : Name} (hn : n ≠ `bx) :
+    f.names.lookup n = a.tensors.lookup n := by
+  obtain ⟨hv, hnr, -, -, -⟩ := ScaleArgs.toExecFrame_spec h
+  have hvB : a.valid = Bool.true := (ScaleArgs.valid_iff a).2 hv
+  have hnB : (a.numRanks == s.numRanks) = Bool.true := beq_iff_eq.2 hnr
+  unfold ScaleArgs.toExecFrame at h
+  simp only [hvB, bne, hnB, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq] at h
+  subst h
+  rw [hb]
+  cases a.cta.pid with
+  | nil => rfl
+  | cons p ps =>
+    simp [List.lookup]
+    rw [beq_false_of_ne hn]
+
+/-- A run of loop iterations keeps the frame's names (only memory escapes an iteration). -/
+theorem fxIterScope_names (body : Fx) : ∀ (plan : List (List (Name × Expr.Scalar))) (f g : Expr.Frame),
+    (Fx.iter (fun b => Fx.scope b body) plan).run f = .ok g → g.names = f.names
+  | [], f, g, h => by simp only [Fx.iter, Fx.ok] at h; cases h; rfl
+  | x :: xs, f, g, h => by
+    simp only [Fx.iter, Fx.seq, bind, Except.bind] at h
+    split at h
+    · cases h
+    · rename_i f' hf'
+      rw [fxIterScope_names body xs f' g h]
+      simp only [Fx.scope, iteration, bind, Except.bind, pure, Except.pure] at hf'
+      split at hf' <;> cases hf'
+      rfl
+
+/-- A serial loop keeps the frame's names. -/
+theorem stmtFx_loop_names (c : Worker) (lib : Ops.Library) {bs : List Name} {it : Name}
+    {args : List Argument} {code : List Statement} {f g : Expr.Frame}
+    (h : (stmtFx c (.loop bs it args code) lib).run f = .ok g) : g.names = f.names := by
+  simp only [stmtFx] at h
+  split at h
+  · simp only [Fx.cond, bind, Except.bind] at h
+    split at h
+    · cases h
+    · exact fxIterScope_names _ _ f g h
+  · simp [Fx.fail] at h
+
+/-- The `DL:95` arm's first statement is the `DL:96` loop. -/
+theorem dl95C_take1_loop (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ∃ bs it args code, (armOf (dl95C cfg clearCfg)).take 1 = [.loop bs it args code] := by
+  obtain ⟨e, r⟩ := cfg
+  unfold dl95C genBodyC
+  split <;> cases e <;> cases r <;> exact ⟨_, _, _, _, rfl⟩
+
+/-- A store of a `T.ceildiv` value refuses from every frame. -/
+theorem stmtFx_ceildiv_refused (c : Worker) (lib : Ops.Library) (n : Name) (cs : List Index)
+    (args : List Argument) (g : Expr.Frame) :
+    (stmtFx c (.assign (.index n cs) (.call `T.ceildiv args)) lib).run g =
+      .error "unsupported scalar expression" := by
+  simp only [stmtFx, stepFx, Expr.step, eval_ceildiv_refused, bind, Except.bind]
+
+/-- The head `DL:111–116` holds the store `sm_begin[0] = T.ceildiv(..)` (`DL:112`) second. -/
+theorem genK22_rankHead_split (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ∃ a args rest, ((genBodyC cfg clearCfg).drop 9).take 6 =
+      a :: .assign (.index `sm_begin [.atIndex (.integer 0)]) (.call `T.ceildiv args) :: rest := by
+  obtain ⟨e, r⟩ := cfg
+  unfold genBodyC
+  split <;> cases e <;> cases r <;> exact ⟨_, _, _, rfl⟩
+
+/-- **First refusal of the rank head (round 17, candidate).** On the generated body, the head
+`DL:111–116` refuses from every frame, at `DL:112` `sm_begin = T.ceildiv(num_experts,
+experts_per_sm)`: `Expr.eval` has no `T.ceildiv` case. So the hypothesis `h2` of
+`genK22C_clearBarrier_curSim` is unsatisfiable: that theorem is true and vacuous. Every thread of
+an expert CTA runs the same head after its `DL:95` arm (the body after the expert barrier ends with
+`(genBodyC cfg clearCfg).drop 9`), so `Completes` is blocked for both classes here. Binding the
+factory does not help: `Program.bind` substitutes `T.ceildiv(64, 4)` (the `#guard`s above), still a
+call. -/
+theorem genK22_rankHead_refused (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (c : Worker)
+    (lib : Ops.Library) (f g : Expr.Frame) :
+    (stmtsFx c (((genBodyC cfg clearCfg).drop 9).take 6) lib).run f ≠ .ok g := by
+  obtain ⟨a, args, rest, hs⟩ := genK22_rankHead_split cfg clearCfg
+  rw [hs]
+  simp only [stmtsFx, Fx.seq, bind, Except.bind]
+  intro h
+  split at h
+  · cases h
+  · rw [stmtFx_ceildiv_refused] at h
+    simp at h
+
+/-- **The expert `CurSim` with its head discharged** (round 17). For a thread of an expert CTA
+(`4·bx < num_experts`) starting at its lowered body from a `K22StartFrame` that binds `bx`,
+`experts_per_sm = 4` and `num_experts`, with no barrier phase bound: the head `DL:78–93` runs
+(`genK22_lowHead8_ok`), and for every run of the expert segment `DL:96` (`h2`, still a premise)
+the conclusion of `genK22C_expertBarrier_curSim` holds. Its `hg1`, `hn` and `hk` are discharged:
+the guard from the head's values, and the thread count and phase because the loop keeps the
+frame's names. -/
+theorem genK22C_expertBarrier_curSim_head (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx tx g : Nat)
+    (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none) (hcta : ctx.cta = Layout.layoutCta rank bx)
+    (hag : ctx.agent = .thread (Layout.layoutCta rank bx) g tx) (σ : DistState)
+    (htx : tx < 256) (hctx : ctx.allocs = k22Allocs) (hk : K22Consts ctx.consts)
+    (htid : ctx.tid.isSome = Bool.true)
+    (hst : ctx.storage `expert_begin_idx ≠ ctx.storage `expert_end_idx)
+    (hf : K22StartFrame (p.frame σ)) (hph : (p.frame σ).names.lookup SyncCut.phaseName = none)
+    {ne : Int} (hbx : (p.frame σ).names.lookup `bx = some (.integer bx))
+    (heps : (p.frame σ).names.lookup `experts_per_sm = some (.integer 4))
+    (hne : (p.frame σ).names.lookup `num_experts = some (.integer ne))
+    (hb : (bx : Int) * 4 + 4 < 2^31) (hner : -2^31 ≤ ne ∧ ne < 2^31) (hexp : (bx : Int) * 4 < ne)
+    (body : List Statement) :
+    ∃ g1, (stmtsFx ctx ((k22LowBody cfg clearCfg tx).take 8)
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run (p.frame σ) = .ok g1 ∧
+      ∀ g2, (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).take 1)
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run g1 = .ok g2 →
+    ∃ k1, (Nested.program ctx layout
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).next (.ok p) σ =
+        .emitGroup ⟨ctx.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 ∧
+      CurSim L bx tx body (Layout.layoutCta rank bx) 0 0
+        (some (.waiting ⟨ctx.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1))
+        (some (.waiting ⟨Layout.layoutThread rank bx tx,
+          .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+          (fun _ => .expBarWait))) ∧
+      ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ p1.code = [] ∧ (∀ σ, p1.after ctx σ = .ok (p1.frame σ)) ∧
+        ∀ σ, ∃ k2, p1.cutAfter ctx layout (p1.frame σ) =
+            .ok (.emitGroup ⟨ctx.agent, SyncCut.half (Layout.layoutCta rank bx) 256 1, .noValue⟩ []
+              k2) ∧
+          ∀ ws, ∃ p2, k2 ws = .ok p2 ∧
+            p2.todo = (armOf (dl95C cfg clearCfg)).drop 2 ++ (genBodyC cfg clearCfg).drop 9 ∧
+            p2.signals = [] ∧ p2.pending = none ∧ p2.terminal = none ∧
+            SyncCut.phaseOf p2.names = .ok 2 ∧ SyncCut.threadsOf p2.names = .ok 256 := by
+  have hag' : ctx.agent = .thread ctx.cta g tx := by rw [hcta]; exact hag
+  obtain ⟨g1, h1, hb1, he1, hn1, hk1⟩ := genK22_lowHead8_ok cfg clearCfg htx ctx hctx hk hag' htid hst
+    (p.frame σ) hf hbx heps hne ⟨by omega, hb⟩ hner
+  refine ⟨g1, h1, fun g2 h2 => ?_⟩
+  have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true) := by
+    rw [eval_expertGuard hb1 he1, decide_eq_true (lt_min (by omega) hexp)]
+  have hnames : g2.names = g1.names := by
+    obtain ⟨bs, it, args, code, hl⟩ := dl95C_take1_loop cfg clearCfg
+    rw [hl] at h2
+    simp only [stmtsFx, Fx.seq, Fx.ok, bind, Except.bind] at h2
+    split at h2
+    · cases h2
+    · rename_i v hv
+      cases h2
+      exact stmtFx_loop_names ctx _ hv
+  have hn : SyncCut.threadsOf g2.names = .ok 256 := by rw [hnames]; exact hn1
+  have hk0 : SyncCut.phaseOf g2.names = .ok 0 := by
+    rw [hnames, hk1]; simp [SyncCut.phaseOf, hph]
+  exact genK22C_expertBarrier_curSim cfg clearCfg h he hr L rank bx tx g ctx layout p htodo hsig hpend
+    hterm hag σ h1 hg1 h2 hn hk0 body
+
+/-- A prelude statement `n = v` with `n` not among `S`. -/
+def otherAssign (S : List Name) : Statement → Bool
+  | .assign (.variable n) _ => !S.contains n
+  | _ => Bool.false
+
+open private reassigned from VeriTile.TileLang.DSL.Params in
+
+/-- A prelude assignment to a name outside `S` leaves the bindings of `S`. -/
+theorem preludeStatement_other {S : List Name} {σ σ' : Bindings} {s : Statement}
+    {kept : List Statement} (hs : otherAssign S s = Bool.true)
+    (h : Params.preludeStatement σ s = .ok (σ', kept)) : ∀ m ∈ S, σ'.lookup m = σ.lookup m := by
+  match s, hs with
+  | .assign (.variable n) v, hs =>
+    intro m hm
+    have hnm : m ≠ n := by rintro rfl; simp [otherAssign, hm] at hs
+    simp only [Params.preludeStatement] at h
+    split at h
+    · simp [reassigned] at h
+    · split at h
+      · cases h; rfl
+      · cases h; simp [List.lookup, beq_false_of_ne hnm]
+
+open private reassigned from VeriTile.TileLang.DSL.Params in
+
+/-- A prelude assignment of a literal binds it. -/
+theorem preludeStatement_lit {σ σ' : Bindings} {n : Name} {k : Nat} {kept : List Statement}
+    (h : Params.preludeStatement σ (.assign (.variable n) (.integer k)) = .ok (σ', kept)) :
+    σ' = (n, .integer k) :: σ := by
+  simp only [Params.preludeStatement] at h
+  split at h
+  · simp [reassigned] at h
+  · simp [Params.creates, Params.value] at h
+    exact h.1.symm
+
+/-- A successful prelude run splits at its first statement. -/
+theorem prelude_cons_ok {σ σ' : Bindings} {s : Statement} {b kept : List Statement}
+    (h : Params.prelude σ (s :: b) = .ok (σ', kept)) :
+    ∃ σ₁ k₁ k₂, Params.preludeStatement σ s = .ok (σ₁, k₁) ∧ Params.prelude σ₁ b = .ok (σ', k₂) := by
+  simp only [Params.prelude] at h
+  cases hx : Params.preludeStatement σ s with
+  | error e => rw [hx] at h; cases h
+  | ok x =>
+    obtain ⟨σ₁, k₁⟩ := x
+    rw [hx] at h
+    cases hy : Params.prelude σ₁ b with
+    | error e => simp [hy, bind, Except.bind] at h
+    | ok y =>
+      obtain ⟨σ₂, k₂⟩ := y
+      simp [hy, bind, Except.bind, pure, Except.pure] at h
+      obtain ⟨rfl, -⟩ := h
+      exact ⟨σ₁, k₁, k₂, rfl, hy⟩
+
+/-- Prelude assignments to names outside `S` leave the bindings of `S`. -/
+theorem prelude_other {S : List Name} : ∀ {σ σ' : Bindings} {b kept : List Statement},
+    b.all (otherAssign S) = Bool.true → Params.prelude σ b = .ok (σ', kept) →
+      ∀ m ∈ S, σ'.lookup m = σ.lookup m
+  | σ, σ', [], kept, _, h => by simp only [Params.prelude] at h; cases h; intro _ _; rfl
+  | σ, σ', s :: b, kept, hb, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at hb
+    obtain ⟨σ₁, k₁, k₂, hx, hy⟩ := prelude_cons_ok h
+    intro m hm
+    rw [prelude_other hb.2 hy m hm, preludeStatement_other hb.1 hx m hm]
+
+/-- A name-preserving `filterMap` keeps a lookup it maps to `some`. -/
+theorem lookup_filterMap {F : Name × Value → Option (Name × Expr.Scalar)} {m : Name}
+    {k : Expr.Scalar} (hname : ∀ x p, F x = some p → p.1 = x.1) :
+    ∀ {σ : Bindings} {v : Value}, σ.lookup m = some v → F (m, v) = some (m, k) →
+      (σ.filterMap F).lookup m = some k
+  | [], _, h, _ => by cases h
+  | (n, w) :: σ, v, h, hk => by
+    by_cases hnm : m = n
+    · subst hnm
+      simp only [List.lookup, beq_self_eq_true, Option.some.injEq] at h
+      subst h
+      simp [hk]
+    · have h' : σ.lookup m = some v := by simpa [List.lookup, beq_false_of_ne hnm] using h
+      rw [List.filterMap_cons]
+      cases hF : F (n, w) with
+      | none => exact lookup_filterMap hname h' hk
+      | some p =>
+        have hp := hname _ _ hF
+        obtain ⟨p1, p2⟩ := p
+        simp only at hp
+        subst hp
+        simp only [List.lookup, beq_false_of_ne hnm]
+        exact lookup_filterMap hname h' hk
+
+/-- The three closure constants of `DL:69–71`. -/
+def k22ConstNames : List Name := [`threads, `experts_per_sm, `ranks_per_sm]
+
+/-- The factory prelude of `genProgram cfg` starts with `DL:69–71` and assigns none of their
+names again (`DL:72–74`). -/
+theorem genProgram_factory (cfg : K22BarrierCfg) : ∃ f m prim ret,
+    (genProgram cfg).definition = .factory f m prim ret ∧
+    f.body = .assign (.variable `threads) (.integer 256) ::
+      .assign (.variable `experts_per_sm) (.integer 4) ::
+      .assign (.variable `ranks_per_sm) (.integer 8) :: f.body.drop 3 ∧
+    (f.body.drop 3).all (otherAssign k22ConstNames) = Bool.true := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> exact ⟨_, _, _, _, rfl, rfl, by decide +kernel⟩
+
+/-- **`K22Consts` from the captures** (round 17, step 3). For every factory argument list `args`,
+successful captures of `genProgram cfg` bind `threads = 256`, `experts_per_sm = 4` and
+`ranks_per_sm = 8`: `DL:69–71` bind the literals, and `DL:72–74` assign other names. -/
+theorem k22Consts_of_captures (cfg : K22BarrierCfg) (args : Bindings)
+    {cs : List (Name × Expr.Scalar)} (h : Exec.captures (genProgram cfg) args = .ok cs) :
+    K22Consts cs := by
+  obtain ⟨f, m, prim, ret, hdef, hbody, hrest⟩ := genProgram_factory cfg
+  simp only [Exec.captures, hdef] at h
+  cases ho : Params.outer args f.params with
+  | error e => simp [ho, bind, Except.bind] at h
+  | ok σ₀ =>
+    cases hp : Params.prelude σ₀ f.body with
+    | error e => simp [ho, hp, bind, Except.bind] at h
+    | ok y =>
+      obtain ⟨σ, kept⟩ := y
+      simp [ho, hp, bind, Except.bind, pure, Except.pure] at h
+      subst h
+      rw [hbody] at hp
+      obtain ⟨σ₁, k₁, k₁', e1, hp⟩ := prelude_cons_ok hp
+      obtain rfl := preludeStatement_lit e1
+      obtain ⟨σ₂, k₂, k₂', e2, hp⟩ := prelude_cons_ok hp
+      obtain rfl := preludeStatement_lit e2
+      obtain ⟨σ₃, k₃, k₃', e3, hp⟩ := prelude_cons_ok hp
+      obtain rfl := preludeStatement_lit e3
+      have hσ := prelude_other hrest hp
+      have hname : ∀ (x : Name × Value) p, (match x with
+          | (n, v) => match Params.evalStatic v with
+            | .ok (.int c) => some (n, Expr.Scalar.integer c)
+            | _ => none) = some p → p.1 = x.1 := by
+        intro ⟨n, v⟩ p hF
+        dsimp only at hF
+        split at hF
+        · cases hF; rfl
+        · cases hF
+      refine ⟨lookup_filterMap hname (v := .integer 256) ?_ rfl,
+        lookup_filterMap hname (v := .integer 4) ?_ rfl, lookup_filterMap hname (v := .integer 8) ?_ rfl⟩
+      · rw [hσ _ (by simp [k22ConstNames])]
+        have e1 : (`threads == `ranks_per_sm) = Bool.false := by decide
+        have e2 : (`threads == `experts_per_sm) = Bool.false := by decide
+        simp [List.lookup, e1, e2]
+      · rw [hσ _ (by simp [k22ConstNames])]
+        have e1 : (`experts_per_sm == `ranks_per_sm) = Bool.false := by decide
+        simp [List.lookup, e1]
+      · rw [hσ _ (by simp [k22ConstNames])]; simp [List.lookup]
+
+/-- So `LoweredConsts` gives every launch thread `K22Consts` (no longer a separate premise). -/
+theorem K22Consts_of_lowered {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg}
+    {args : Bindings} (h : LoweredConsts threads cfg args) {a : Agent} {sa : ScaleArgs}
+    (ha : threads a = some sa) : K22Consts sa.consts :=
+  k22Consts_of_captures cfg args (h a sa ha)
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
