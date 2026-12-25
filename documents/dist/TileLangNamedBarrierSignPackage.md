@@ -2,7 +2,7 @@
 
 **Status: SIGN PACKAGE PREPARED — UNSIGNED (ZERO TRACKED `Frozen*.tsv` / `PrimitiveSources.md` / `Assumptions.lean` EDITS APPLIED).**
 
-Base commit: `fork/main` `c9872e3ca`. This package implements owner choice **(b)** (Owner List 80 item 2: connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises) and owner choice **(c)** (Owner List 81 item 11: named barrier `id = 0` shares the counter of plain `T.sync_threads()` on signed `blockPhaseId named warps`, leaving signed `#1362` unchanged), adds the additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), computes candidate frozen rows read-only, and verifies all 12 witnesses without modifying any signed or frozen file.
+Base commit: `fork/main` `d20bb43da`. This package implements owner choice **(b)** (Owner List 80 item 2: connect `T.sync_threads(id, n)` following [TileLangNamedBarrier.lean](../../VeriTile/Dist/Event/TileLangNamedBarrier.lean) with explicit premises) and owner choice **(c)** (Owner List 81 item 11: named barrier `id = 0` shares the counter of plain `T.sync_threads()` on signed `blockPhaseId named warps`, leaving signed `#1362` unchanged), adds the additive TileScale cursor connection in [NamedSyncCut.lean](../../VeriTile/TileLang/Scale/NamedSyncCut.lean), computes candidate frozen rows read-only, and verifies all 12 witnesses without modifying any signed or frozen file.
 
 ## 要你看的地方 / What to look at
 
@@ -34,7 +34,7 @@ Signed/frozen files verified untouched: `documents/dist/FrozenStatements.tsv`, `
 
 ## 2. Candidate `FrozenStatements.tsv` Rows (12 Rows, Read-Only)
 
-Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `c9872e3ca`:
+Computed read-only via `check_frozen_statements.elaborate(...)` against `fork/main` `d20bb43da`:
 
 | # | Statement | Module | Candidate SHA-256 | Summary |
 | --- | --- | --- | --- | --- |
@@ -112,7 +112,7 @@ VeriTile.TileLang.Scale.Cursor.namedSyncThreads_round_tileScale	VeriTile.Tests.T
 - **Existing definitions changed:** **`0`**
 - **Newly reachable definitions (`deps \ old_defs`):** **`548`**
   - Rows 1–7 (`VeriTile.Dist.Event.TileLangNamedBarrier`): **15** newly reachable definitions (`NamedArgs` and its constructor/projections, `NamedBarrierReading` and `.mk`, `namedPhaseObject`, `underReading`, `tileNamedBarrier`, `_private._.0.VeriTile.Dist.Primitive.phaseRound`).
-  - Rows 8–12 (`VeriTile.TileLang.Scale.NamedSyncCut`): **533** additional newly reachable definitions (the first-time TileScale `Cursor` / `Exec` / `Ops` / `Scale` / `Expr` closure at `fork/main` `c9872e3ca` including F21 `BlocksCut`/`Cursor` word helpers, `NamedSyncCut.phaseObject`/`NamedSyncCut`, `SyncCut`, and registered opaque `Assumption.sync_threads_group_barrier` and `Assumption.tilescale_barrier_orders_memory`).
+  - Rows 8–12 (`VeriTile.TileLang.Scale.NamedSyncCut`): **533** additional newly reachable definitions (the first-time TileScale `Cursor` / `Exec` / `Ops` / `Scale` / `Expr` closure at `fork/main` `d20bb43da` including F21 `BlocksCut`/`Cursor` word helpers, `NamedSyncCut.phaseObject`/`NamedSyncCut`, `SyncCut`, and registered opaque `Assumption.sync_threads_group_barrier` and `Assumption.tilescale_barrier_orders_memory`).
 
 <details>
 <summary>Complete list of all 548 newly reachable candidate <code>FrozenDefinitions.tsv</code> rows (definition &amp; SHA-256)</summary>
@@ -619,7 +619,7 @@ _private._.0.VeriTile.Dist.Primitive.instantiateResolved	517a2411817a13ee501eb46
 _private._.0.VeriTile.Dist.Primitive.instantiateRound	a615e8d4cb361f743bf47ca047c162a56ddd1d2a997ac2c0cffc94b180b56ffe
 _private._.0.VeriTile.Dist.Primitive.phaseRound	6ebab9b0178a185a1f5df27129f385bbcc67d4e282cf14f67fec33b71718a138
 _private._.0.VeriTile.TileLang.Exec.intBound	5a8af24c49d25d45521b21ab0c1b50a815a321539cfd9dca66b3047081f4c43d
-_private._.0.VeriTile.TileLang.Expr.assign	c8484a1f8753914e42990bd51617ea20b9403c926a1d26444840ee35c6d5428d
+_private._.0.VeriTile.TileLang.Expr.assign	56eaed1a6497158feff8eb61b2421c70004adc63a8b97979682129f2eb39a3d0
 _private._.0.VeriTile.TileLang.Expr.binary	e15736d8c559ba8576b2e06e324a7ff7e59a01d8b41bd9036b3de1c2ae7c1823
 _private._.0.VeriTile.TileLang.Expr.boolean	711879ba00e806a49076c5238870a8ae59252509524d2548ff993d7a0fb9573d
 _private._.0.VeriTile.TileLang.Expr.castTo	1ad025fe587b9fbe1646c4990178bd1167d68d2b92cdc51cefa69c60e113c14e
@@ -800,7 +800,7 @@ POST_REVERT_RC=0
 
 ## 8. Verbatim Sign-Package Verification Check Outputs
 
-### 8.1 Read-only `check_frozen_statements.elaborate` report (at `fork/main` `c9872e3ca`)
+### 8.1 Read-only `check_frozen_statements.elaborate` report (at `fork/main` `d20bb43da`)
 
 ```text
 CANDIDATE_STATEMENTS=12
@@ -834,7 +834,7 @@ NEW_DEFS_TOTAL=548
 ### 8.3 `python3 -B scripts/check_frozen_base.py --main fork/main` (exit 0)
 
 ```text
-[ok] frozen tables keep every row of the merge base c9872e3cac76 with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
+[ok] frozen tables keep every row of the merge base d20bb43da8fd with fork/main (462 FrozenStatements.tsv row(s), 0 new; 6542 FrozenDefinitions.tsv row(s), 0 new; 0 PENDING name(s), 0 new; 3 SELF_WITNESSED name(s), 0 new; 17 PROP_PREMISE_EXEMPT entry(s), 0 new; 0 hosted-skip module(s), 0 new)
 ```
 
 ### 8.4 `python3 -B scripts/check_frozen_impact.py --base fork/main` (`[RUN]`, 0 frozen-closure overlap)
