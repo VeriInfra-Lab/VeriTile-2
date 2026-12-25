@@ -40,6 +40,8 @@ PROJECT_WRITTEN = 'project-written (项目自写)'
 # Owner list 81 item 15 (a): `gpu-pass` marks a judged GPU PASS of a project-written source.
 GPU = re.compile(r'\[(pass|gpu-pass|partial|rejected|inconclusive|mismatch) #([1-9]\d*)\]'
                  r'\(https://github.com/VeriInfra-Lab/VeriTile-2/issues/\2\)')
+# Judged GPU PASS tickets (judge comment on each); `gpu-pass` must cite one of them.
+GPU_PASS = {2867, 2868, 2888, 2889, 2891, 2892}  # shortcut: hand-kept PASS list, upgrade to reading gpu:judged results when more batches land
 
 
 def roster(root):
@@ -94,6 +96,8 @@ def cell(root, text, signed):
         raise ValueError(f'invalid GPU conclusion or ticket: {gpu}')
     if verdict and verdict[1] == 'gpu-pass' and not (src.startswith('[project](') and PROJECT_WRITTEN in reason):
         raise ValueError('gpu-pass needs a project-written source')
+    if verdict and verdict[1] == 'gpu-pass' and int(verdict[2]) not in GPU_PASS:
+        raise ValueError(f'gpu-pass cites no judged GPU PASS ticket: #{verdict[2]}')
     files = bool(source and reference and script and module)
     model_only = 'hand model' in reason or 'abstract model (signed)' in reason
     refused = 'refused (#2580)' in reason

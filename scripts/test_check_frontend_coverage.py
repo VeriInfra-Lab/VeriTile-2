@@ -182,13 +182,17 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r'\[gpu-pass #', document)), 11)
         k14 = next(line for line in document.splitlines() if line.startswith('| K14 |')).split('|')[5]
         self.assertIn(' no-run unsigned — ', k14)
-        project = self.row.replace('[pass #12]', '[gpu-pass #12]').replace(
+        project = self.row.replace('pass #12', 'gpu-pass #2889').replace('issues/12', 'issues/2889').replace(
             ' signed |', ' unsigned — ' + coverage.PROJECT_WRITTEN + ' |')
         (self.root / 'documents/dist/FrozenStatements.tsv').write_text('')
         self.assertEqual(self.run_table(project)[0]['complete'], 1)
         for old, new in [(coverage.PROJECT_WRITTEN, 'project-written'), ('[project](', '[third-party](')]:
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, 'gpu-pass needs'):
                 self.run_table(project.replace(old, new, 1))
+        with self.subTest('non-PASS ticket'), self.assertRaisesRegex(ValueError, 'no judged GPU PASS'):
+            self.run_table(project.replace('2889', '2865'))
+        with self.subTest('malformed'), self.assertRaisesRegex(ValueError, 'invalid GPU conclusion'):
+            self.run_table(project.replace('issues/2889', 'issues/2888'))
 
     def test_shared_evidence_is_a_gap(self):
         rows = self.row.replace(' signed |', ' signed — shared |')
