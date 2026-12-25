@@ -104,8 +104,9 @@ example : (Unroll.cutIn w layout (Cursor.start (frame [(`tx, .integer 0)]) [Unro
 /-! ## Refusals -/
 
 -- A bound that is not a literal, a body that binds its result, a body of two statements and
--- a zero-iteration loop are not unrolled. The walk refuses the body of two statements as
--- before; a name bound is evaluated by the walk since #2804 P5 (`TileScaleCursorLoopDynamic`).
+-- a zero-iteration loop are not unrolled. A name bound is evaluated by the walk since #2804 P5,
+-- and since #2804 P5b the walk takes a body of two sites iteration by iteration
+-- (`TileScaleCursorLoopDynamic`).
 private def dyn : Statement := .loop [`i] `T.serial [.pos (.ident `n)] [inc]
 private def binds : Statement := .loop [`i] `T.serial [.pos (.integer 2)]
   [.assign (.variable `old) (.call `T.atom_add [.pos (.index `flag [.atIndex (.integer 0)]), .pos (.integer 1)])]
@@ -113,7 +114,7 @@ private def two : Statement := .loop [`i] `T.serial [.pos (.integer 2)] [inc, in
 private def none0 : Statement := .loop [`i] `T.serial [.pos (.integer 0)] [inc]
 #guard [dyn, binds, two, none0].all fun s => Unroll.unrollL [`flag] [s] == [s]
 example : ((Unroll.walkL w [`flag] okChk [two] [] (.leaf (okChk []) [])).run (frame [])).map Prod.snd =
-    .error Nested.loopRefusal := by rfl'
+    .ok [Unroll.unit `i 0 [inc, inc], Unroll.unit `i 1 [inc, inc]] := by rfl'
 
 /-! ## CTA uniformity (DL-120) applies to admitted loops -/
 

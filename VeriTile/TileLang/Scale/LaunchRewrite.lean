@@ -339,7 +339,7 @@ theorem rewrittenLaunchAt_of_preserved {plan : Ops.FillPlan} {env : Dist.Launch 
 
 /-! ### Where the rewrites fire -/
 
-/-- Each participating thread runs the nested-site program with the per-thread library and the
+/-- Each participating thread runs the loop-walk program `Unroll.program` (#2804 P5b) with the per-thread library and the
 rewritten body's allocations. -/
 theorem rewrittenLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
@@ -347,11 +347,32 @@ theorem rewrittenLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).program a.threadAgent =
-      program (entry allocs a).worker a.signalRegion
+      Unroll.program (entry allocs a).worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
   simp only [rewrittenLaunchAt, hb]
   rw [← entry_agent allocs a, threadLaunchAt_program (withAllocs_entry h)]
   cases allocs <;> rfl
+
+/-- UNSIGNED (#2804 P5b). The bridge to the F16 definition: at a cursor with no loop hiding a
+site (`Unroll.loopHides`), or whose local prefix hides no site, a participating thread has the segment and next event of
+`Nested.program` on the rewritten body's allocations. -/
+theorem rewrittenLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    {p : Cursor} (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
+    ((rewrittenLaunchAt plan env σ threads outer body signals floats).program
+        a.threadAgent).segment (.ok p) = (program (entry allocs a).worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)).segment
+        (.ok p) ∧
+      ∀ τ, ((rewrittenLaunchAt plan env σ threads outer body signals floats).program
+          a.threadAgent).next (.ok p) τ = (program (entry allocs a).worker a.signalRegion
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)).next
+          (.ok p) τ := by
+  rw [rewrittenLaunchAt_program hb h]
+  exact Unroll.program_eq_nested _ _ _ hp
 
 /-- A rewritten body that passes `uniformCheck` starts each thread at the rewritten code. -/
 theorem rewrittenLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
