@@ -456,7 +456,11 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
     if mentions isVote v then throw voteRefusal
     let (d, ps) ← classify (.binary .add (.ident n) v)
     assignTo cx n (d, ps)
-  | .assign _ v => do if mentions isVote v then throw voteRefusal
+  -- #2804 P7: every name an unpacking binds gets the class of the whole tuple (conservative).
+  | .assign (.unpack ns) v => do
+    if mentions isVote v then throw voteRefusal
+    let d ← classify v
+    ns.forM fun n => assignTo cx n d
   | .ret v => do
     if mentions isVote v then throw voteRefusal
     if cx.isNone then modify fun s => {s with gone := Bool.true}
