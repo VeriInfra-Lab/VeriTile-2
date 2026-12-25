@@ -1,0 +1,651 @@
+{
+  "protocol": 1,
+  "batch_id": "deepep-namedbar-id-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilescale-deepep",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 7200,
+  "notes": [
+    "Owner list 81 item 11c, #1557: compile DeepEP K25 (dispatch_kernel), K26 (cached_dispatch_kernel) and K28 (combine_kernel), unmodified copies of TileScale 9ba8a605 examples/distributed/deepseek_deepep/intranode/dispatch.py and combine.py, with the pinned TileScale 9ba8a605 JIT at 2, 4 and 8 ranks, and export the generated CUDA. Compile only: no kernel is launched.",
+    "One H800 (sm_90), env tilescale-deepep, shared occupancy, untimed. Free memory needed per GPU: 1 GiB (CUDA context only; no tensors beyond the 256 KiB source buffer).",
+    "judge.py lists every barrier of each generated kernel with its id and line: rank-numbered named barriers (tl::__sync_thread_partial with a non-constant id; ids evaluated over every threadIdx.x and blockIdx.x), the ordinary barrier (__syncthreads, id 0), compiler-allocated partial barriers (constant ids, from 3), tl::AllReduce run_hopper (ids 1 and 2), inline PTX bar/barrier and cutlass NamedBarrier. It flags every id used both by a rank-numbered barrier and by a compiler-inserted barrier. PASS means every test compiled and every barrier was classified; the collision list is the finding, not a failure.",
+    "Pre-run prediction: every test reported; no collision at ids 1 and 2 (K25, K26 and K28 call no T.reduce_* or T.cumsum, so no AllReduce is emitted); rank-numbered ids are 0..num_ranks-1, so id 0 meets __syncthreads wherever the kernel has one (owner list 81 item 11 (c) models them as one counter). The prediction is an inference from the TileScale 9ba8a605 sources, not an observation.",
+    "Evidence for the named geometries and the pinned compiler only. No ledger row or limits row changes until the result is judged; the result goes into the #1557 sign package."
+  ],
+  "tests": [
+    {
+      "id": "k25/r2",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K25"
+      ],
+      "launch": {
+        "kernel": 25,
+        "factory": "dispatch_kernel",
+        "num_ranks": 2,
+        "hidden": 64,
+        "num_topk": 2,
+        "num_experts": 8,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 24,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:410",
+          "DD:461",
+          "DD:509"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k25/r4",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K25"
+      ],
+      "launch": {
+        "kernel": 25,
+        "factory": "dispatch_kernel",
+        "num_ranks": 4,
+        "hidden": 64,
+        "num_topk": 4,
+        "num_experts": 16,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:410",
+          "DD:461",
+          "DD:509"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k25/r8",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K25"
+      ],
+      "launch": {
+        "kernel": 25,
+        "factory": "dispatch_kernel",
+        "num_ranks": 8,
+        "hidden": 64,
+        "num_topk": 8,
+        "num_experts": 64,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:410",
+          "DD:461",
+          "DD:509"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k25/r8_h7168",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K25"
+      ],
+      "launch": {
+        "kernel": 25,
+        "factory": "dispatch_kernel",
+        "num_ranks": 8,
+        "hidden": 7168,
+        "num_topk": 8,
+        "num_experts": 256,
+        "num_tokens": 4096,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:410",
+          "DD:461",
+          "DD:509"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k26/r2",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K26"
+      ],
+      "launch": {
+        "kernel": 26,
+        "factory": "cached_dispatch_kernel",
+        "num_ranks": 2,
+        "hidden": 64,
+        "num_topk": 2,
+        "num_experts": 8,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 24,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:652",
+          "DD:703",
+          "DD:738"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k26/r4",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K26"
+      ],
+      "launch": {
+        "kernel": 26,
+        "factory": "cached_dispatch_kernel",
+        "num_ranks": 4,
+        "hidden": 64,
+        "num_topk": 4,
+        "num_experts": 16,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:652",
+          "DD:703",
+          "DD:738"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k26/r8",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K26"
+      ],
+      "launch": {
+        "kernel": 26,
+        "factory": "cached_dispatch_kernel",
+        "num_ranks": 8,
+        "hidden": 64,
+        "num_topk": 8,
+        "num_experts": 64,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:652",
+          "DD:703",
+          "DD:738"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k26/r8_h7168",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K26"
+      ],
+      "launch": {
+        "kernel": 26,
+        "factory": "cached_dispatch_kernel",
+        "num_ranks": 8,
+        "hidden": 7168,
+        "num_topk": 8,
+        "num_experts": 256,
+        "num_tokens": 4096,
+        "num_sms": 20,
+        "num_max_send_tokens": 6,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DD:652",
+          "DD:703",
+          "DD:738"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/dispatch.py",
+        "source_sha256": "39d35f641ecda641d75827edace3d0498c4a8788e78a614965aa586e992f2abb",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k28/r2",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K28"
+      ],
+      "launch": {
+        "kernel": 28,
+        "factory": "combine_kernel",
+        "num_ranks": 2,
+        "hidden": 64,
+        "num_topk": 2,
+        "num_experts": 8,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 10,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DC:216"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/combine.py",
+        "source_sha256": "3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k28/r4",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K28"
+      ],
+      "launch": {
+        "kernel": 28,
+        "factory": "combine_kernel",
+        "num_ranks": 4,
+        "hidden": 64,
+        "num_topk": 4,
+        "num_experts": 16,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 9,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DC:216"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/combine.py",
+        "source_sha256": "3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k28/r8",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K28"
+      ],
+      "launch": {
+        "kernel": 28,
+        "factory": "combine_kernel",
+        "num_ranks": 8,
+        "hidden": 64,
+        "num_topk": 8,
+        "num_experts": 64,
+        "num_tokens": 40,
+        "num_sms": 20,
+        "num_max_send_tokens": 4,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DC:216"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/combine.py",
+        "source_sha256": "3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    },
+    {
+      "id": "k28/r8_h7168",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py::run",
+      "ledger_rows": [
+        "K28"
+      ],
+      "launch": {
+        "kernel": 28,
+        "factory": "combine_kernel",
+        "num_ranks": 8,
+        "hidden": 7168,
+        "num_topk": 8,
+        "num_experts": 256,
+        "num_tokens": 4096,
+        "num_sms": 20,
+        "num_max_send_tokens": 4,
+        "num_recv_buffer_tokens": 256,
+        "threads": 768,
+        "rank_sites": [
+          "DC:216"
+        ],
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "source_path": "bench/tilelang/deepep_v1/intranode/combine.py",
+        "source_sha256": "3b8c8125c4522df4b0a8ad062f03e372382bcca457be2eb89acc8998b995d768",
+        "modules_sha256": "c998cf81b3c0c725f49e915e8c28f0f9345c4433feb9ba0c4d255ae24e0ebb34"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            262144
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 900
+    }
+  ]
+}
