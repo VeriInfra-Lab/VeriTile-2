@@ -307,7 +307,7 @@ Limits rows that apply to K22–K28, from [LimitsRegister.md](LimitsRegister.md)
 | DL-110 | K25, K26, K28 | the cursor refuses the named barrier `T.sync_threads(id, n)` |
 | DL-111, DL-112, DL-113, DL-155, DL-156, DL-157 | K23–K28 (per site) | `T.ld`/`T.st`, `T.wait_*` and `T.put_warp` cut arms: int32 cells only, hoisted thresholds, the per-thread `cp_warp` model |
 | DL-120, DL-121 | K22–K28 | CTA-uniformity of collective sites; sites nested in loops are refused |
-| DL-122 | K23, K25–K28 | loop sites only in `T.serial` with literal bounds |
+| DL-122 | K23, K25–K28 | loop sites only in `T.serial` around one site (literal bounds, or a header evaluated at entry since #2804 P5) |
 | DL-123 | K23 | unit-iteration resolution |
 | DL-130 | K22, K24, K28 | per-thread `T.fill`/`T.clear` partition |
 | DL-131 | K28 | fragment fills and `T.copy` in thread semantics |
