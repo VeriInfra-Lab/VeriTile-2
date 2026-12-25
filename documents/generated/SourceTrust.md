@@ -3,7 +3,7 @@
 
 The [census](../dist/SourceTrust.tsv) records source conditions and limits. The [print snapshot](../dist/SourceTrustPrints.tsv) maps IDs to declarations and records the pin. Shared launches recur across rows. Only the indicated IDs print the listed names. All other signed IDs print `none`. This checks dependencies of a Lean term. It does not certify the representation of the source.
 
-Registry and decision IDs refer to [PrimitiveSources](../dist/PrimitiveSources.md) §§7 and 6. H denotes §5.9. B3(b) C and J denote current-stream and stream-join order. ML1 is a [model limitation](../dist/ModelLimitations.md). Text-only entries include limits and source handoffs outside the theorem. Contrast entries are mentions only. K20 reuses a T06 stage and has no separate result here.
+Registry and decision IDs refer to [PrimitiveSources](../dist/PrimitiveSources.md) §§7 and 6. H denotes §5.9. B3(b) C and J denote current-stream and stream-join order. ML1 is a [model limitation](../dist/ModelLimitations.md). Text-only entries include limits and source handoffs outside the theorem. Contrast entries are mentions only. K20 (IDs 503–505) is a signed tutorial row outside this census.
 
 | Ledger row | Signed IDs | In trust print | In text only | Contrast only | Scope |
 | --- | --- | --- | --- | --- | --- |

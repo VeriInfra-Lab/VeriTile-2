@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check DL-09's ledger census and generate the paper table (#1697).
 
-The default static check compares with the versioned 201-print snapshot.
+The default static check compares with the versioned 204-print snapshot.
 After building the signed clients, independently replay the actual prints:
   python3 scripts/check_source_trust.py --probe > /tmp/source-trust.lean
   lake env lean /tmp/source-trust.lean > /tmp/source-trust.log
@@ -15,6 +15,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = [f"K{i}" for i in (*range(1, 20), 21)] + [f"D{i}" for i in range(1, 7)]
+# Signed tutorial rows outside the 26-row census: K20 (owner list 80 item 9 (1)).
+OUTSIDE = {503, 504, 505}
 EXPORT = "documents/generated/SourceTrust.md"
 TABLE = "documents/dist/SourceTrust.tsv"
 SNAPSHOT = "documents/dist/SourceTrustPrints.tsv"
@@ -108,8 +110,8 @@ def check(table, snapshot, frozen, ledger, document, log=None):
             raise ValueError(f"duplicate snapshot entry {number} {name}")
         by_name[name] = names
         prints[int(number)] = set() if names == "none" else {alias[x] for x in names.split(",")}
-    if len(prints) != 201 or by_name.keys() != clients(frozen).keys():
-        raise ValueError("snapshot does not cover the 201 signed distributed clients")
+    if len(prints) != 204 or by_name.keys() != clients(frozen).keys():
+        raise ValueError("snapshot does not cover the 204 signed distributed clients")
     if log is not None:
         actual = raw_prints(log)
         diff = sorted(n for n in by_name.keys() | actual.keys() if by_name.get(n) != actual.get(n))
@@ -153,7 +155,7 @@ def check(table, snapshot, frozen, ledger, document, log=None):
         missing = ledger_ids(bodies[key], alias) - listed
         if missing:
             raise ValueError(f"{key}: unlisted ledger references {sorted(missing)}")
-    if covered != prints.keys():
+    if covered & OUTSIDE or covered | OUTSIDE != prints.keys():
         raise ValueError("not every trust print is assigned to a row")
     return entries
 
@@ -171,7 +173,7 @@ def render(entries):
         "H denotes §5.9. B3(b) C and J denote current-stream and stream-join order. "
         "ML1 is a [model limitation](../dist/ModelLimitations.md). "
         "Text-only entries include limits and source handoffs outside the theorem. "
-        "Contrast entries are mentions only. K20 reuses a T06 stage and has no separate result here.", "",
+        "Contrast entries are mentions only. K20 (IDs 503–505) is a signed tutorial row outside this census.", "",
         "| Ledger row | Signed IDs | In trust print | In text only | Contrast only | Scope |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
@@ -200,7 +202,7 @@ def main(root=ROOT, argv=None):
         (root / EXPORT).write_text(result)
     elif (root / EXPORT).read_text() != result:
         raise ValueError(f"stale {EXPORT}, run {parser.prog} --write")
-    print("Source trust: 26 ledger rows, 201 signed clients, paper table current")
+    print("Source trust: 26 ledger rows, 204 signed clients, paper table current")
 
 
 if __name__ == "__main__":

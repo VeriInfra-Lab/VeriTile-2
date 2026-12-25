@@ -1849,7 +1849,9 @@ theorem rs612_readerValues_of_slices {N L : Nat} {tma : Bool} {rows cols pid : N
   refine ⟨_, rfl, fun v hv => ?_⟩
   simp [rs612Output, hout v hv]
 
-/-- **Exact BF16 output equivalence between `RS:612` and `T06.Nodes.Readers`:**
+/-- Signed (#2621, owner list 81 item 8, 2026-12-25; FrozenStatements row 504, a tutorial row
+outside the main result).
+**Exact BF16 output equivalence between `RS:612` and `T06.Nodes.Readers`:**
 for ALL `N, L`, `tma : Bool`, `rows, cols`, ANY valid `SmsMode` (both final
 `num_sms = -1` AND non-final `num_sms = ctx.num_reduction_sms > 0`), rank
 `r : Fin (N * L)`, and coordinate `v`, whenever `s` holds physical `"scatter"`
@@ -2470,7 +2472,9 @@ theorem rs612_launch_completes {N L : Nat} {tma : Bool} {rows cols : Nat} {mode 
   obtain ⟨cs, f, run, done⟩ := rs612_launch_can_complete hvalid hinit [] _ (.nil _)
   exact ⟨cs, f, run, done, rs612_launch_drf hvalid hinit cs f run⟩
 
-/-- **Concurrent all-CTA `RS:612` reader judgment (`ImplementsAll` + `CanCompleteFromEveryPrefix`
+/-- Signed (#2621, owner list 81 item 8, 2026-12-25; FrozenStatements row 505, a tutorial row
+outside the main result).
+**Concurrent all-CTA `RS:612` reader judgment (`ImplementsAll` + `CanCompleteFromEveryPrefix`
 + `Completes`):** for ALL `N, L`, `tma : Bool`, `rows, cols`, ANY valid `SmsMode`
 (`unbounded` for `step = N - 1`, or `capped sms` with `0 < sms` for `step < N - 1`,
 including default `15`), `rs612ReaderLaunch` is sound, race-free, fault-free,
@@ -2680,3 +2684,28 @@ info: Trust assumptions used by rs612_link_nonvacuity_witness:
 #print_trust_assumptions rs612_link_nonvacuity_witness
 
 end VeriTile.Bench.T08.RingReduceLink
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingReduceLink.rs612_output_eq_t06_readers ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T06.Nodes.Readers.output,
+   VeriTile.Bench.T06.Nodes.Readers.readerValues, VeriTile.Bench.T06.Nodes.Readers.slot,
+   VeriTile.Bench.T06.ShardReaders.offset, VeriTile.Bench.T06.ShardReaders.owner,
+   VeriTile.Bench.T06.readBF16, VeriTile.Bench.T08.RingReduceLink.SmsMode,
+   VeriTile.Bench.T08.RingReduceLink.SmsMode.Valid, VeriTile.Bench.T08.RingReduceLink.rs612Output,
+   VeriTile.Bench.T08.RingReduceLink.rs612Owner,
+   VeriTile.Bench.T08.RingReduceLink.rs612ReaderValues,
+   VeriTile.Bench.T08.RingReduceLink.rs612Slot, VeriTile.Bench.T08.RingReduceLink.transposeRank,
+   VeriTile.Dist.Addr, VeriTile.Dist.DistState, VeriTile.Dist.DistState.cell,
+   VeriTile.Tests.T05Pilot.Coordinate, VeriTile.Triton.MemCell]
+
+#stmtSurfaceSubset VeriTile.Bench.T08.RingReduceLink.rs612_launch_implements_all ⊆
+  [VeriTile.Bench.T05.BF16.Word, VeriTile.Bench.T05.BF16.addWords,
+   VeriTile.Bench.T06.Nodes.localRank, VeriTile.Bench.T06.ShardReaders.index,
+   VeriTile.Bench.T06.ShardReaders.offset, VeriTile.Bench.T06.readBF16,
+   VeriTile.Bench.T08.RingReduceLink.RS612ValidInit, VeriTile.Bench.T08.RingReduceLink.SmsMode,
+   VeriTile.Bench.T08.RingReduceLink.SmsMode.Valid, VeriTile.Bench.T08.RingReduceLink.rs612Output,
+   VeriTile.Bench.T08.RingReduceLink.rs612ReaderLaunch, VeriTile.Dist.Addr,
+   VeriTile.Dist.CanCompleteFromEveryPrefix, VeriTile.Dist.CellWrites, VeriTile.Dist.Completes,
+   VeriTile.Dist.Config, VeriTile.Dist.Config.toMachine, VeriTile.Dist.DistState,
+   VeriTile.Dist.DistState.cell, VeriTile.Dist.ImplementsAll, VeriTile.Dist.Launch,
+   VeriTile.Dist.Machine.mem, VeriTile.Tests.T05Pilot.Coordinate, VeriTile.Tests.T05Pilot.senders,
+   VeriTile.Triton.MemCell]
