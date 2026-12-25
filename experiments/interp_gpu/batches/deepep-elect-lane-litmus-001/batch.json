@@ -1,0 +1,371 @@
+{
+  "protocol": 1,
+  "batch_id": "deepep-elect-lane-litmus-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilescale-deepep",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 3600,
+  "notes": [
+    "Owner list 80 item 5, DL-152: litmus that records which lane elect.sync elects. T.shuffle_elect(n) of the pinned TileScale 9ba8a605 (n = 32, 96, 0; the forms K25/K26 use are 32 and 96) and inline-PTX elect.sync with member masks that include and exclude lane 0, on different warps and blocks, 32 fresh launches per test in one process.",
+    "One H800 (sm_90), env tilescale-deepep, shared occupancy, untimed. Free memory needed per GPU: 1 GiB (CUDA context; outputs under 2 MiB).",
+    "Prediction: record. The documentation found says only that one leader is elected from the member mask and its lane number is returned; it does not say which lane. Lane 0 is not predicted. The judge records the elected lane per mask and checks only well-formedness: exactly one elected lane per participating warp (per DL-152 group for shuffle_elect), leader lane equal on every member lane and equal to the elected lane, nothing written outside the mask.",
+    "Evidence for this GPU, driver and pinned compiler only. A result that always elects lane 0 does not show that lane 0 is guaranteed. No ledger row or limits row changes until the result is judged; DL-152 stays a declared limit and the K25/K26 lane-0 reading stays a candidate (owner list 80 item 5)."
+  ],
+  "tests": [
+    {
+      "id": "shuffle_elect/n32_t128",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "shuffle_elect",
+        "blocks": 16,
+        "threads": 128,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "n": 32
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            128
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "shuffle_elect/n96_t384",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "shuffle_elect",
+        "blocks": 8,
+        "threads": 384,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "n": 96
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            8,
+            384
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "shuffle_elect/n0_t256",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "shuffle_elect",
+        "blocks": 16,
+        "threads": 256,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "n": 0
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "elect_sync/full",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "elect_sync",
+        "blocks": 16,
+        "threads": 256,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "masks": [
+          4294967295
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "leader",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "elect_sync/no_lane0",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "elect_sync",
+        "blocks": 16,
+        "threads": 256,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "masks": [
+          4294967294
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "leader",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "elect_sync/mixed",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/deepep-elect-lane-litmus-001/harness.py::run",
+      "ledger_rows": [
+        "K25",
+        "K26"
+      ],
+      "launch": {
+        "kind": "elect_sync",
+        "blocks": 16,
+        "threads": 256,
+        "trials": 32,
+        "tilescale_commit": "9ba8a605d347f600a95d0275e2639cb00122c084",
+        "modules_sha256": "a2a341d44982f269f49727fbe9ecf433310111474a0bab6e6ee8f3d81666714c",
+        "masks": [
+          4294967295,
+          4294967294,
+          4294901760,
+          2863311530,
+          2147483648,
+          65280,
+          2147483646,
+          65537
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "elected",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "leader",
+          "dtype": "int32",
+          "shape": [
+            32,
+            16,
+            256
+          ],
+          "sentinel": "0x80000000"
+        },
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            1
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    }
+  ]
+}

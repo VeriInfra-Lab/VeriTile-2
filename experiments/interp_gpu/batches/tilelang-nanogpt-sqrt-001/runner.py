@@ -107,7 +107,7 @@ def build_batch():
             tests.append(test)
     return {
         "protocol": 1, "batch_id": BATCH_ID, "mode": "compare", "supersedes": None,
-        "requires": {"sm": 90, "gpus": 1, "nodes": 1, "env": "tilelang"}, "timeout_s": 900,
+        "requires": {"sm": 90, "gpus": 1, "nodes": 1, "env": "tilelang", "free_memory_per_gpu_gib": 1}, "timeout_s": 900,
         "notes": [
             "#2782 owner decision (a): runs the T.sqrt restatements of the nanoGPT TileLang kernels "
             "that used `**` on a TIR operand, and confirms that pinned TileLang 35850c0 rejects the "

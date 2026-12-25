@@ -262,4 +262,15 @@ def statements (p : Program) : List Statement :=
 #guard statements adamwKernel == adamwBody
 #guard statements coupledL2Kernel == coupledL2Body
 
+/-! ### The `**` refusal (#2782, DL-99): the originals are refused, the restatements pass. -/
+
+theorem original_adamwKernel_powRefused :
+    VeriTile.Bench.NanoGPT.AdamW.TileLang.adamwKernel.powRefusal? = some powRefusal := by decide +kernel
+theorem original_coupledL2Kernel_powRefused :
+    VeriTile.Bench.NanoGPT.AdamW.TileLang.coupledL2Kernel.powRefusal? = some powRefusal := by
+  decide +kernel
+theorem adamwKernel_powFree : adamwKernel.powRefusal? = none := by decide +kernel
+theorem coupledL2Kernel_powFree : coupledL2Kernel.powRefusal? = none := by decide +kernel
+#guard (adamwBound 37).powRefusal?.isNone && (coupledL2Bound 37).powRefusal?.isNone
+
 end VeriTile.Bench.NanoGPT.AdamW.TileLang.Sqrt
