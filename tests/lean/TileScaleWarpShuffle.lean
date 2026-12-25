@@ -141,6 +141,11 @@ private def under (c : Value) : List Statement := tx :: xDecl ++ [.branch c [sit
   (under (.binary .lt (.binary .mod (.ident `tx) (.integer 32)) (.integer 16)))) == WarpShuffle.divergentRefusal
 #guard errorOf (WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 48)))) ==
   WarpShuffle.divergentRefusal
+-- #2804 P7: a name bound by unpacking keeps its class: `lane, warp = tx % 32, tx // 32`.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.assign (.unpack [`lane, `warp]) (.tuple [.binary .mod (.ident `tx) (.integer 32),
+    .binary .floorDiv (.ident `tx) (.integer 32)]),
+   .branch (.binary .lt (.ident `lane) (.integer 16)) [site] []])) == WarpShuffle.divergentRefusal
 -- Whole warps: `tx < 64` is checked, and `tx // K == 0` holds on whole warps under the returned
 -- launch premise `32 ∣ K ∧ 0 < K`.
 #guard WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 64))) matches .ok (1, [])
