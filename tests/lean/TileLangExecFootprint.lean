@@ -554,9 +554,11 @@ private def refusal (p : Program) : String :=
 #guard refusal (prog [loop [decl, init, .ret (.index `x [.atIndex (.integer 0)])]]) ==
     "scalar used as a tensor or callee"
 
+-- #2804 F17: the later `x` is a new scalar, outside the loop body's frame, so the loop body's
+-- non-scalar allocation is refused first.
 #guard refusal (prog [loop [.assign (.variable `x) (.call `T.alloc_local
     [.pos (.list [.integer 1]), .pos (.ident `T.int32)])], decl, init]) ==
-    "allocation shadows or escapes its scope"
+    "only scalar allocations inside serial loops"
 
 #guard refusal (prog [decl, init, loop [.assign (.variable `a) (.call `T.alloc_shared
     [.pos (.list [.integer 1]), .pos (.ident `T.int32)])]]) ==

@@ -565,15 +565,28 @@ def rendezvousSite (q : Cursor) (a : Agent) (n : Name) : Except String BlocksCut
     | _, _, _ => .error "expected a one-dimensional int32 rendezvous barrier"
   | _ => .error "unbound rendezvous barrier"
 
+/-- #2804 F21. Binds the number of word releases issued on `n` in the current round. -/
+def withWords (q : Cursor) (n : Name) (j : Nat) : Cursor :=
+  {q with names := (BlocksCut.wordsName n, .integer j) :: q.names}
+
+/-- #2804 F21. After word release `j` the same statement stays at the head of the
+continuation, at the same phase. -/
+def wordNext (q : Cursor) (s : Statement) (n : Name) (j : Nat) : Cursor :=
+  {q.withWords n (j + 1) with todo := s :: q.todo}
+
 /-- `T.sync_blocks(n)` (`release = false`) and `T.barrier_blocks(n)` (`release = true`).
 The key and the epoch count are per tensor `n`, so both calls on one tensor share them.
-The arrival of `T.barrier_blocks` also releases into the words of `n` (DL-140). -/
+Before its arrival, `T.barrier_blocks` releases into the words of `n` (DL-140), one word per
+group (#2804 F21). -/
 def resolveRendezvous (q : Cursor) (s : Statement) (a : Agent) (release : Bool) (n : Name) :
     Except String (Next (Except String Cursor)) := do
   let x ← q.rendezvousSite a n
-  let e ← BlocksCut.roundEvent release a x.view.base x.key x.count x.phase
-  return .emitGroup ⟨a, e, .noValue⟩ (if release && x.phase % 2 = 0 then x.releases a else [])
-    fun _ => .ok (q.rendezvousNext s n x.phase)
+  let j := BlocksCut.wordsOf q.names n
+  match x.nextRelease a release j with
+  | some m => return .emitGroup m [] fun _ => .ok (q.wordNext s n j)
+  | none =>
+    let e ← BlocksCut.roundEvent release a x.view.base x.key x.count x.phase
+    return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok ((q.rendezvousNext s n x.phase).withWords n 0)
 
 /-- The caller supplies the physical layout and actor only. The source and
 lexical continuation determine the word, delta, scope and order. -/

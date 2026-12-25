@@ -114,4 +114,16 @@ theorem backwardBound_fastMath (n : Nat) : (backwardBound n).fastMath = some fal
 #guard backwardKernel.fastMath == some false
 #guard statements backwardKernel == backwardBody
 
+/-! ### The `**` refusal (#2782, DL-99)
+
+The original backward kernel is refused; the restatement passes, and so does `2.0 ** 0.5` on two
+Python numbers, in the forward kernel and in the restatement. -/
+
+theorem original_backwardKernel_powRefused :
+    VeriTile.Bench.NanoGPT.GELU.TileLang.backwardKernel.powRefusal? = some powRefusal := by
+  decide +kernel
+theorem original_forwardKernel_powFree :
+    VeriTile.Bench.NanoGPT.GELU.TileLang.forwardKernel.powRefusal? = none := by decide +kernel
+theorem backwardKernel_powFree : backwardKernel.powRefusal? = none := by decide +kernel
+
 end VeriTile.Bench.NanoGPT.GELU.TileLang.Sqrt

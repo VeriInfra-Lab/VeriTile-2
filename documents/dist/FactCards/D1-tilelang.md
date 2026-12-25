@@ -74,7 +74,7 @@ theorem triton_tilescale_all_to_all_equiv_bundle
 
 From the [#1](https://github.com/VeriInfra-Lab/VeriTile-2/issues/1) limits register:
 
-- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — no proved multi-GPU row in TileLang or TileScale).
+- **TileScale-named row:** `DL-40` (`Rows`: `L1, TileScale ports` — one TileScale multi-GPU row proved on an abstract model (the D6 port, hand-written model); none in TileLang).
 - **D1-named rows in `#1`:** `DL-04`, `DL-09`, `DL-14`, `DL-16`, `DL-22` (`D1 two-call`), `DL-28`, `DL-30` (`D1–D6`), `DL-34`, `DL-46`, `DL-51` (`D1–D6`), `DL-59`, `DL-76` (ticket column names `D1 HostBounds`).
 - **All-rows / payload-rows in `#1`:** `DL-01`, `DL-06`, `DL-25`, `DL-27`, `DL-35`, `DL-36`, `DL-42`, `DL-43`, `DL-45`, `DL-52`, `DL-62`, `DL-65`.
 - **Additional covering `DL-` rows in `#1`:** `DL-44` (counter/signal words unbounded), `DL-56` (all signed rows), `DL-57` (ledger; card cites `TargetLedger.md`), `DL-58` (all findings (`D1` carries a model counterexample in `TargetLedger.md`)), `DL-72` (`bench/dist/moe/all_to_all_single_2d/Proofs/SourceBridge.lean` imports `VeriTile.Interp` / `FP.Structural`).
