@@ -2950,4 +2950,78 @@ theorem genK22C_rankRound_generated (env : Dist.Launch Unit) (σ : DistState)
   genK22C_rankRound_of_walkG env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
     (genK22C_startPhase env σ threads cfg clearCfg hb)
 
+/-- UNSIGNED. **Run-level DRF of the rank segment and its clear barrier on the generated launch**:
+`genK22C_rankRound_noRace` on the history of every run of `genLaunchC`, with `K22RankRound`
+discharged by `genK22C_rankRound_generated`. The class of the pair (`hcls`) is still a premise. -/
+theorem genK22C_run_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hbind : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders)
+    {tx tx' g g' : Nat} (hb : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256)
+    (hne : tx ≠ tx') (cw cw' : Worker)
+    (hth : cw.thread = some (g, tx)) (hth' : cw'.thread = some (g', tx'))
+    (hcta : cw.cta = Layout.layoutCta rank bx) (hcta' : cw'.cta = Layout.layoutCta rank bx)
+    (hctx : cw.allocs = k22Allocs) (hctx' : cw'.allocs = k22Allocs) (ha : AllocsScoped cw)
+    (ha' : AllocsScoped cw') (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
+    (hy : f.history[j]? = some y)
+    (hpx : x.program? = some cw.agent) (hpy : y.program? = some cw'.agent)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode} (hax : x.access p k m)
+    (hay : y.access p k' m') (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true)
+    (hcls : (BeforeRound f.history (Layout.layoutCta rank bx) cw.agent 0 i ∧
+        AfterRound f.history (Layout.layoutCta rank bx) cw'.agent 0 j ∧
+        K22SegOcc cfg clearCfg L rank bx tx' cw' y) ∨
+      (AfterRound f.history (Layout.layoutCta rank bx) cw.agent 0 i ∧
+        K22SegOcc cfg clearCfg L rank bx tx cw x ∧
+        BeforeRound f.history (Layout.layoutCta rank bx) cw'.agent 0 j) ∨
+      (K22SegOcc cfg clearCfg L rank bx tx cw x ∧ K22SegOcc cfg clearCfg L rank bx tx' cw' y)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
+  genK22C_rankRound_noRace cfg clearCfg h hr L rank h256 h8
+    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm hbind)
+    hb htx htx' hne cw cw' hth hth' hcta hcta' hctx hctx' ha ha' hAm hBm hij hx hy hpx hpy hax hay
+    hwr hcls
+
+/-- UNSIGNED. **The DL-85 rank barrier orders the rank segment and the reductions after it, on the
+generated launch**: `genK22C_rankRound1_noRace` on the history of every run of `genLaunchC`, with
+`K22RankRound` discharged. The class of the pair is still a premise. -/
+theorem genK22C_run1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hbind : ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders)
+    {tx tx' : Nat} (cw cw' : Worker) (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
+    (hy : f.history[j]? = some y) (hpx : x.program? = some cw.agent)
+    (hpy : y.program? = some cw'.agent) (p : Addr)
+    (hcls : (K22SegOcc cfg clearCfg L rank bx tx cw x ∧
+        BeforeRound f.history (Layout.layoutCta rank bx) cw.agent 1 i ∧
+        AfterRound f.history (Layout.layoutCta rank bx) cw'.agent 1 j) ∨
+      (AfterRound f.history (Layout.layoutCta rank bx) cw.agent 1 i ∧
+        K22SegOcc cfg clearCfg L rank bx tx' cw' y ∧
+        BeforeRound f.history (Layout.layoutCta rank bx) cw'.agent 1 j)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
+  genK22C_rankRound1_noRace cfg clearCfg L rank
+    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm hbind)
+    cw cw' hAm hBm hij hx hy hpx hpy p hcls
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
