@@ -463,7 +463,7 @@ end ExprEvalHelpers
 
 /-- The statement context of `Program.execCta` for row `i`. -/
 abbrev ctxOf (R : RoundingModel) (i : Nat) : Exec.Context :=
-  ⟨.tileLang, R, Ops.supportConservative, [], ⟨0, [i]⟩, fun n => n.toString⟩
+  ⟨.tileLang, R, Ops.supportConservative, [], ⟨0, [i]⟩, fun n => n.toString, []⟩
 
 /-- The frame in which the launch body starts. -/
 def frame0 (R : RoundingModel) (M B i : Nat) (s : DistState) : Expr.Frame :=
