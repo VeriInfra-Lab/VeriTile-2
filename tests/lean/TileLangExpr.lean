@@ -197,7 +197,10 @@ private def narrowing : Program := tilelang {
     with T.Kernel(1, threads=1) as b: { Z[b] = X[b] }; return Z
   }
 }
-#guard decide (observe narrowing 0 0 = .error "buffer store dtype mismatch")
+/-! #2804: the pinned TVMScript `BufferStore` casts the int64 value to the int32 cell dtype
+(TVM `src/script/ir_builder/tir/ir.cc:649` at TileScale `9ba8a605`); GPU batch #2902's generated
+CUDA prints it as an `(int)` cast. -/
+#guard decide (observe narrowing 0 0 = .ok [some 5, some 6, some 7, some 8, some 1])
 
 private def checked64 (v : Value) : Except String Int := do
   let .int64 n ← Expr.eval ⟨initial, [(`big, .int64 (2^63-1)), (`small, .int64 (-2^63))], [], none⟩ v
@@ -349,6 +352,20 @@ example (R : RoundingModel) :
       { frame (.real R) with names := (`I, view (.global 0) "I" 1 .int) :: (frame (.real R)).names }).map
       (fun _ => ()) = .error "buffer store dtype mismatch" := by
   with_unfolding_all rfl
+
+/-- #2804 (K22 `DL:98`, `DL:133`): an int64 value stored into an int32 cell keeps its low 32 bits,
+two's complement, as the pinned TVMScript `BufferStore` cast (TVM `src/script/ir_builder/tir/ir.cc:649`
+at TileScale `9ba8a605`) and the `(int)` cast in GPU batch #2902's generated CUDA do. -/
+private def store64 (i : Int) : Except String (Option Int) := do
+  let f ← Expr.step ⟨initial, [(`v, .int64 i), (`Z, view (.global 0) "Z" 1 .int)], [], none⟩
+    (.assign (at0 `Z) (.ident `v))
+  return (f.memory.cell ⟨.global 0, "Z", 0⟩).readAs .int
+-- a value that fits is unchanged
+#guard decide (store64 7 = .ok (some 7))
+-- 2^31 wraps to -2^31
+#guard decide (store64 (2^31) = .ok (some (-2^31)))
+-- a negative int64 stays negative
+#guard decide (store64 (-1) = .ok (some (-1)))
 
 /-! #1296 review A1–A3, A5: the casts of TVM's `BinaryOpMatchTypes` and `BufferStore`. -/
 private def g16 : Addr → MemCell := fun a =>
