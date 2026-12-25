@@ -94,13 +94,11 @@ successful run).
 11. **Barrier events (§13).** `syncCut_half_noAccess`, `dataRace_not_barrier`: the halves act on
     a phase counter, not a memory word, so they access no cell and are in no `DataRace` witness.
 
-**Vacuity on the current generated launch.** Every thread of the generated launch refuses at the
-shaped allocation `DL:88` (§25 of the simulation module), before the clear barrier. So on every
-run of the current `genLaunchC` there is no barrier event and no completed rank segment: the
-run-level results (§§8, 10, 12) hold vacuously there, and §§11 and 14 show their premises are
-satisfiable only on abstract histories. The constant-extent front-end change (#2922) lifts the
-refusal but makes §25's `rfl` refusal theorems false (`allocate_int32String_refused`) or unprovable,
-so it cannot be stacked under this module until the simulation module's §25 is restated.
+**Vacuity (round 3 note, out of date since round 4).** Round 3 found every thread refusing at the
+shaped allocation `DL:88`. With #2922 and #2928 in the stack, the shaped records allocate and a
+rank-CTA thread's head runs through `DL:120` to the clear barrier (§§25–29 of the simulation
+module, per thread from a start frame). This module does not yet show a whole generated run that
+meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable on abstract histories.
 
 **Round 4 (§§15–16).**
 
@@ -818,10 +816,9 @@ of the roster) that access one cell `p`, one of them writing it. If the pair is
 
 then it is not a race: `x` happens before `y` (the first class, `K22RankRound.hb` with `m = 0`),
 and the other two classes do not occur (`K22RankRound.not_after_before`,
-`genK22C_rankSeg_noConflict_full`). On the runs of the current generated launch this is vacuous:
-every thread refuses at the shaped allocation `DL:88` (§25 of the simulation module) before the
-clear barrier, so no run has an arrival, a return or a completed rank segment. §14 instantiates
-class 1 on an abstract history whose clear-barrier wait fires. -/
+`genK22C_rankSeg_noConflict_full`). No whole generated run is yet shown to meet
+its premises (see the module's vacuity note). §14 instantiates class 1 on an abstract history
+whose clear-barrier wait fires. -/
 theorem genK22C_rankRound_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
     (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
