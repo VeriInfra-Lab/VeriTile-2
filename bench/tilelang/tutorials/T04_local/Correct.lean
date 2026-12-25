@@ -595,7 +595,7 @@ private theorem runK7LikeExec (p : Program) (fname : Lean.Name) (body : List Sta
         .ret (.ident `GatherIndex)] })
     (halloc : p.allocations = .ok []) :
     p.execCta R support ⟨0, [offset.val]⟩ s =
-      (do let f ← Exec.execStmts ⟨.tileLang, R, support, [], ⟨0, [offset.val]⟩, fun n => n.toString⟩
+      (do let f ← Exec.execStmts ⟨.tileLang, R, support, [], ⟨0, [offset.val]⟩, fun n => n.toString, []⟩
             (k7Frame R total outLen offset.val s) body
           pure f.memory : Except String DistState) := by
   have hctx : p.kernelContext = .ok ⟨[.integer total], [`offset], [.integer 1, .integer 1, .integer 1]⟩ := by

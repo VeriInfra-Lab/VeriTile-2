@@ -222,6 +222,30 @@ private def unary (f : Frame) (g : Floats → WithBot ℝ → WithBot ℝ) (x : 
   let .float d v := x | throw "expected a floating operand"
   return .float (if d == .real then .fp32 else d) (g F v)
 
+private def divOperands (x y : Scalar) : Except String (Bool × Int × Int) := do
+  let some (w, a) := intOf x | throw "integer division needs integer operands"
+  let some (w', b) := intOf y | throw "integer division needs integer operands"
+  if b == 0 then throw "integer division by zero"
+  return (w || w', a, b)
+
+/-- #2804 (K23): `T.ceildiv` is TVM `ceildiv` (pinned TileScale `9ba8a605`,
+`tilelang/language/tir/ir.py:195`), which is `FloorDiv(a + b - 1, b)` (pinned TVM `23bce012`,
+`src/tir/op/op.cc:586-592`). For `b > 0` this is the ceiling of `a / b`; for `b < 0` it is
+not the mathematical ceiling (`ceildiv(7, -2) = floordiv(4, -2) = -2`, not `-3`), and this
+follows the pin. TIR builds `Add(a, b)` before subtracting 1, so both intermediates `a + b` and
+`a + b - 1` are guarded like every other operation (#971). -/
+private def tirCeilDiv (x y : Scalar) : Except String Scalar := do
+  let (w, a, b) ← divOperands x y
+  let _ ← signed w (a + b)
+  let s ← integer (← signed w (a + b - 1))
+  signed w (s.fdiv b)
+
+/-- #2804 (K23): `T.truncdiv` (pinned `tilelang/language/tir/ir.py:233`) is TVM `truncdiv`, which
+is `div`, a `tir::Div` (`src/tir/op/op.cc:540-550`): integer division truncating toward zero. -/
+private def tirTruncDiv (x y : Scalar) : Except String Scalar := do
+  let (w, a, b) ← divOperands x y
+  signed w (a.tdiv b)
+
 /-- `T.max` and `T.min` on integers or on floats (where `⊥` is the least value). -/
 private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Scalar :=
   match intOf x, intOf y with
@@ -348,6 +372,8 @@ def eval (f : Frame) : Value → Except String Scalar
     unary f (fun F v => F.pow v (some (F.ofScientific 5 true 1))) (← eval f x)
   | .call `T.max [.pos x, .pos y] => do extreme f true (← eval f x) (← eval f y)
   | .call `T.min [.pos x, .pos y] => do extreme f false (← eval f x) (← eval f y)
+  | .call `T.ceildiv [.pos x, .pos y] => do tirCeilDiv (← eval f x) (← eval f y)
+  | .call `T.truncdiv [.pos x, .pos y] => do tirTruncDiv (← eval f x) (← eval f y)
   | .index n indices => do
     let view ← lookupView f n
     read f (← view.select (← subscripts f indices))

@@ -75,6 +75,8 @@ structure ScaleArgs where
   rounding : RoundingModel := .triv
   /-- Hardware GEMM support table for local `T.gemm` contracts. -/
   support : Ops.GemmSupport
+  /-- #2804. The factory captures that allocation extents may name (`Exec.captures`). -/
+  consts : List (Name × Expr.Scalar) := []
 
 namespace ScaleArgs
 
@@ -84,7 +86,7 @@ def mode (_ : ScaleArgs) : Mode := .tileScale
 /-- Projection to step 1's local `Exec.Context`. -/
 def execContext (args : ScaleArgs) : Exec.Context :=
   { mode := .tileScale, rounding := args.rounding, support := args.support,
-    allocs := args.allocs, cta := args.cta }
+    allocs := args.allocs, cta := args.cta, consts := args.consts }
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
@@ -1002,6 +1004,12 @@ theorem eval_memory_indep (f : Expr.Frame) (σ₁ σ₂ : DistState) (v : Value)
   · rename_i x y
     simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
     rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]; rfl
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
   · simp [readsMemory] at h
   · rfl
 termination_by sizeOf v
