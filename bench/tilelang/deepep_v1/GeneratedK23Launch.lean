@@ -451,7 +451,7 @@ theorem k23Wrap_soundLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
       ((genK23Launch plan env σ₀ N E C A T).initial s) sched f →
       RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace) :
     SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
-  wrap_soundLaunch (genK23_localNext plan env σ₀ N E C A T) hfp (genK23_pidLength plan env σ₀ hg)
+  wrap_soundLaunch_ownActor (genK23_localNext plan env σ₀ N E C A T) hfp (genK23_pidLength plan env σ₀ hg)
     hcas hact hros
 
 /-- CANDIDATE, NO CLAIM. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). Its hypothesis `hf` is false on this launch (`genK23_initial_fault`). **The K23 wrapper's `ImplementsAll`** for a specification of the final
@@ -483,7 +483,7 @@ theorem k23Wrap_of_gen_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
     ∃ f, Run (k23WrapLaunch plan env σ₀ N E C A T)
       ((k23WrapLaunch plan env σ₀ N E C A T).initial σ) xs f ∧
       CfgRel (genK23Launch plan env σ₀ N E C A T) f f' :=
-  wrap_run_rev_initial run
+  wrap_run_rev_initial _ run
 
 /-! ## CANDIDATE, round 2 (#2597, owner list 81 item 6a): `K23Uniform` for every parameter
 
