@@ -1,0 +1,24 @@
+{
+  "batch_id": "deepep-namedbar-id-001",
+  "env_mismatch": [],
+  "finished": "2026-12-25T11:01:14Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "95e8bedf7306b8580da95eb80c7dce4d1857eaeb",
+  "started": "2026-12-25T10:59:39Z",
+  "tests": {
+    "k25/r2": "ok",
+    "k25/r4": "ok",
+    "k25/r8": "ok",
+    "k25/r8_h7168": "ok",
+    "k26/r2": "ok",
+    "k26/r4": "ok",
+    "k26/r8": "ok",
+    "k26/r8_h7168": "ok",
+    "k28/r2": "ok",
+    "k28/r4": "ok",
+    "k28/r8": "ok",
+    "k28/r8_h7168": "ok"
+  }
+}

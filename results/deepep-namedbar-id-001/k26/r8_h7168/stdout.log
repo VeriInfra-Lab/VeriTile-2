@@ -1,0 +1,207 @@
+2026-12-25 19:00:39  [TileLang:tilelang.env:WARNING]: Loading tilelang libs from dev root: /data0/<user>/workspace/.local/veritile/gpu-node/src/tilescale-deepep/build
+2026-12-25 19:00:40  [TileLang:tilelang.jit.kernel:INFO]: TileLang begins to compile kernel `cached_dispatch_main` with `out_idx=None`
+2026-12-25 19:00:44  [TileLang:tilelang.jit.kernel:INFO]: TileLang completes to compile kernel `cached_dispatch_main`
+#include <tl_templates/cuda/gemm.h>
+#include <tl_templates/cuda/copy.h>
+#include <tl_templates/cuda/reduce.h>
+#include <tl_templates/cuda/ldsm.h>
+#include <tl_templates/cuda/threadblock_swizzle.h>
+#include <tl_templates/cuda/debug.h>
+#include <tl_templates/cuda/intrin.h>
+#include <tl_templates/cuda/distributed.h>
+#include <tl_templates/cuda/sync.h>
+#include <tl_templates/cuda/ldst.h>
+extern "C" __constant__ uint64_t meta_data[1024];
+#ifdef ENABLE_BF16
+#include <tl_templates/cuda/cuda_bf16_fallbacks.cuh>
+#endif
+
+extern "C" __global__ void cached_dispatch_main_kernel(int* __restrict__ channel_end_offset, int* __restrict__ channel_head_idx, const int* __restrict__ channel_prefix_matrix, int* __restrict__ channel_src_idx_buffers, int* __restrict__ channel_start_offset, int* __restrict__ channel_tail_idx, bfloat16_t* __restrict__ channel_x_buffers, const signed char* __restrict__ is_token_in_rank, const int* __restrict__ rank_prefix_matrix, int* __restrict__ recv_channel_offset, int* __restrict__ recv_src_idx, bfloat16_t* __restrict__ recv_x, int* __restrict__ send_head, bfloat16_t* __restrict__ x, int num_recv_tokens, int rank);
+extern "C" __global__ void __launch_bounds__(768, 1) cached_dispatch_main_kernel(int* __restrict__ channel_end_offset, int* __restrict__ channel_head_idx, const int* __restrict__ channel_prefix_matrix, int* __restrict__ channel_src_idx_buffers, int* __restrict__ channel_start_offset, int* __restrict__ channel_tail_idx, bfloat16_t* __restrict__ channel_x_buffers, const signed char* __restrict__ is_token_in_rank, const int* __restrict__ rank_prefix_matrix, int* __restrict__ recv_channel_offset, int* __restrict__ recv_src_idx, bfloat16_t* __restrict__ recv_x, int* __restrict__ send_head, bfloat16_t* __restrict__ x, int num_recv_tokens, int rank) {
+  int value = 0;
+  int num_tokens_per_channel = 410;
+  int token_start_idx = 0;
+  int token_end_idx = 0;
+  int cached_channel_tail_idx = 0;
+  int token_idx = 0;
+  int chunk_token_idx = 0;
+  int dst_slot_idx = 0;
+  int total_offset = 0;
+  int num_tokens_to_recv = 0;
+  int cached_channel_head_idx = 0;
+  int cached_channel_tail_idx_1 = 0;
+  extern __shared__ __align__(1024) int shared_channel_tail_idx[];
+  int local_src_idx = 0;
+  if ((((int)blockIdx.x) % 2) == 0) {
+    if ((((((int)threadIdx.x) % 96) >> 5) == 0) && tl::tl_shuffle_elect<32>()) {
+      int condval;
+      if ((1 < ((int)blockIdx.x))) {
+        condval = channel_prefix_matrix[((((((int)threadIdx.x) / 96) * 10) + (((int)blockIdx.x) >> 1)) - 1)];
+      } else {
+        condval = 0;
+      }
+      value = condval;
+      if (0 <= rank) {
+        if (rank < 8) {
+          tl::st<Semantic::RELAXED, Scope::SYS, false>((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_start_offset[(((((int)blockIdx.x) >> 1) * 8) + rank)]))) - tl::get_remote_base_ptr(tl::get_rank()))), ((0 - value) - 1));
+        }
+      }
+      value = channel_prefix_matrix[(((((int)threadIdx.x) / 96) * 10) + (((int)blockIdx.x) >> 1))];
+      if (0 <= rank) {
+        if (rank < 8) {
+          tl::st<Semantic::RELAXED, Scope::SYS, false>((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_end_offset[(((((int)blockIdx.x) >> 1) * 8) + rank)]))) - tl::get_remote_base_ptr(tl::get_rank()))), ((0 - value) - 1));
+        }
+      }
+    }
+    __syncwarp();
+    token_start_idx = min((num_tokens_per_channel * (((int)blockIdx.x) >> 1)), 4096);
+    token_end_idx = min((token_start_idx + num_tokens_per_channel), 4096);
+    cached_channel_tail_idx = 0;
+    token_idx = token_start_idx;
+    while (1) {
+      if (!((token_idx < token_end_idx))) { break; }
+      if (tl::tl_shuffle_elect<32>()) {
+        if (0 <= rank) {
+          if (rank < 8) {
+            tl::wait_ge((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_head_idx[(((((int)blockIdx.x) >> 1) * 8) + rank)]))) - tl::get_remote_base_ptr(tl::get_rank()))), (cached_channel_tail_idx - 250));
+          }
+        }
+      }
+      __syncwarp();
+      chunk_token_idx = 0;
+      while (1) {
+        if (!(((chunk_token_idx < 6) && (token_idx < token_end_idx)))) { break; }
+        if ((((3 & ((token_idx % 3) >> 31)) + (token_idx % 3)) == ((((int)threadIdx.x) % 96) >> 5)) && tl::tl_shuffle_elect<32>()) {
+          if (0 <= token_idx) {
+            if (token_idx < 4096) {
+              int condval_1;
+              if (((bool)is_token_in_rank[((token_idx * 8) + (((int)threadIdx.x) / 96))])) {
+                condval_1 = cached_channel_tail_idx;
+              } else {
+                condval_1 = -1;
+              }
+              send_head[((token_idx * 8) + (((int)threadIdx.x) / 96))] = condval_1;
+            }
+          }
+        }
+        bool condval_2;
+        if (((0 <= token_idx) && (token_idx < 4096))) {
+          condval_2 = ((bool)is_token_in_rank[((((int64_t)token_idx) * (int64_t)8) + (((int64_t)((int)threadIdx.x)) / (int64_t)96))]);
+        } else {
+          condval_2 = (bool)0;
+        }
+        if (!condval_2) {
+          token_idx = (token_idx + 1);
+          continue;;
+        }
+        dst_slot_idx = (cached_channel_tail_idx & 255);
+        cached_channel_tail_idx = (cached_channel_tail_idx + 1);
+        if (((3 & ((cached_channel_tail_idx % 3) >> 31)) + (cached_channel_tail_idx % 3)) == ((((int)threadIdx.x) % 96) >> 5)) {
+          if (0 <= token_idx) {
+            if (token_idx < 4096) {
+              if (0 <= dst_slot_idx) {
+                if (dst_slot_idx < 256) {
+                  if (0 <= rank) {
+                    if (rank < 8) {
+                      tl::cp_warp<7168, 4, true>((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_x_buffers[((((((int)blockIdx.x) >> 1) * 14680064) + (rank * 1835008)) + (dst_slot_idx * 7168))]))) - tl::get_remote_base_ptr(tl::get_rank()))), (&(x[(token_idx * 7168)])));
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (tl::tl_shuffle_elect<32>()) {
+            if (0 <= dst_slot_idx) {
+              if (dst_slot_idx < 256) {
+                if (0 <= rank) {
+                  if (rank < 8) {
+                    tl::st<Semantic::WEAK, Scope::GPU, false>((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_src_idx_buffers[((((((int)blockIdx.x) >> 1) * 2048) + (rank * 256)) + dst_slot_idx)]))) - tl::get_remote_base_ptr(tl::get_rank()))), token_idx);
+                  }
+                }
+              }
+            }
+          }
+        }
+        chunk_token_idx = (chunk_token_idx + 1);
+        token_idx = (token_idx + 1);
+      }
+      tl::__sync_thread_partial((((int)threadIdx.x) / 96), 96);
+      if (tl::tl_shuffle_elect<96>()) {
+        if (0 <= rank) {
+          if (rank < 8) {
+            tl::st<Semantic::RELEASE, Scope::SYS, false>((tl::get_remote_base_ptr((((int)threadIdx.x) / 96)) + (tl::get_uintptr_t((&(channel_tail_idx[(((((int)blockIdx.x) >> 1) * 8) + rank)]))) - tl::get_remote_base_ptr(tl::get_rank()))), cached_channel_tail_idx);
+          }
+        }
+      }
+    }
+  } else {
+    int condval_3;
+    if ((((95 < ((int)threadIdx.x)) && (0 <= rank)) && (rank < 8))) {
+      condval_3 = rank_prefix_matrix[((((((int64_t)((int)threadIdx.x)) / (int64_t)96) * (int64_t)8) + ((int64_t)rank)) - (int64_t)8)];
+    } else {
+      condval_3 = 0;
+    }
+    int rank_offset = condval_3;
+    if (tl::tl_shuffle_elect<32>()) {
+      tl::wait_ne((&(channel_start_offset[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), 0);
+      tl::ld<Semantic::VOLATILE, Scope::GPU, false, false>((&(channel_start_offset[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), total_offset);
+      tl::wait_ne((&(channel_end_offset[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), 0);
+      tl::ld<Semantic::VOLATILE, Scope::GPU, false, false>((&(channel_end_offset[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), num_tokens_to_recv);
+      total_offset = ((0 - total_offset) - 1);
+      num_tokens_to_recv = ((0 - num_tokens_to_recv) - 1);
+      if (((((int)threadIdx.x) % 96) >> 5) == 0) {
+        recv_channel_offset[(((((int)threadIdx.x) / 96) * 10) + (((int)blockIdx.x) >> 1))] = total_offset;
+      }
+      num_tokens_to_recv = (num_tokens_to_recv - total_offset);
+    }
+    total_offset = __shfl_sync(-1, total_offset, 0, 32);
+    total_offset = (total_offset + rank_offset);
+    num_tokens_to_recv = __shfl_sync(-1, num_tokens_to_recv, 0, 32);
+    cached_channel_head_idx = 0;
+    cached_channel_tail_idx_1 = 0;
+    while (1) {
+      if (!((0 < num_tokens_to_recv))) { break; }
+      while (1) {
+        if (!(((((int)threadIdx.x) % 96) == 0))) { break; }
+        tl::ld<Semantic::ACQUIRE, Scope::SYS, false, false>((&(channel_tail_idx[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), cached_channel_tail_idx_1);
+        if (cached_channel_head_idx != cached_channel_tail_idx_1) {
+          shared_channel_tail_idx[(((int)threadIdx.x) / 96)] = cached_channel_tail_idx_1;
+          break;;
+        }
+      }
+      tl::__sync_thread_partial((((int)threadIdx.x) / 96), 96);
+      cached_channel_tail_idx_1 = shared_channel_tail_idx[(((int)threadIdx.x) / 96)];
+      int num_cur_recv_tokens = (cached_channel_tail_idx_1 - cached_channel_head_idx);
+      for (int _tmp = 0; _tmp < ((((num_cur_recv_tokens + 2) - ((((int)threadIdx.x) % 96) >> 5)) / 3) + ((((num_cur_recv_tokens + 2) - ((((int)threadIdx.x) % 96) >> 5)) % 3) >> 31)); ++_tmp) {
+        int token_idx_in_buffer = ((((_tmp * 3) + ((((int)threadIdx.x) % 96) >> 5)) + cached_channel_head_idx) & 255);
+        if (0 <= token_idx_in_buffer) {
+          if (token_idx_in_buffer < 256) {
+            if (0 <= (((_tmp * 3) + ((((int)threadIdx.x) % 96) >> 5)) + total_offset)) {
+              if ((((_tmp * 3) + ((((int)threadIdx.x) % 96) >> 5)) + total_offset) < num_recv_tokens) {
+                tl::cp_warp<7168, 5, true>((&(recv_x[(((((int64_t)_tmp) * (int64_t)21504) + (((((int64_t)((int)threadIdx.x)) % (int64_t)96) >> (int64_t)5) * (int64_t)7168)) + (((int64_t)total_offset) * (int64_t)7168))])), (&(channel_x_buffers[((((((int)blockIdx.x) >> 1) * 14680064) + ((((int)threadIdx.x) / 96) * 1835008)) + (token_idx_in_buffer * 7168))])));
+              }
+            }
+          }
+        }
+      }
+      for (int _tmp_1 = 0; _tmp_1 < (((((cached_channel_tail_idx_1 + 95) - cached_channel_head_idx) - (((int)threadIdx.x) % 96)) / 96) + (((((cached_channel_tail_idx_1 + 95) - cached_channel_head_idx) - (((int)threadIdx.x) % 96)) % 96) >> 31)); ++_tmp_1) {
+        int chunk_idx = (((_tmp_1 * 96) + cached_channel_head_idx) + (((int)threadIdx.x) % 96));
+        tl::ld<Semantic::WEAK, Scope::GPU, true, false>((&(channel_src_idx_buffers[((((((int)blockIdx.x) >> 1) * 2048) + ((((int)threadIdx.x) / 96) * 256)) + (chunk_idx & 255))])), local_src_idx);
+        if (0 <= ((total_offset + chunk_idx) - cached_channel_head_idx)) {
+          if (((total_offset + chunk_idx) - cached_channel_head_idx) < num_recv_tokens) {
+            recv_src_idx[((((int64_t)total_offset) + ((int64_t)chunk_idx)) - ((int64_t)cached_channel_head_idx))] = local_src_idx;
+          }
+        }
+      }
+      cached_channel_head_idx = (cached_channel_head_idx + num_cur_recv_tokens);
+      total_offset = (total_offset + num_cur_recv_tokens);
+      tl::__sync_thread_partial((((int)threadIdx.x) / 96), 96);
+      if (tl::tl_shuffle_elect<96>()) {
+        tl::st<Semantic::RELAXED, Scope::SYS, false>((&(channel_head_idx[(((((int)blockIdx.x) >> 1) * 8) + (((int)threadIdx.x) / 96))])), cached_channel_head_idx);
+      }
+      num_tokens_to_recv = (num_tokens_to_recv - num_cur_recv_tokens);
+    }
+  }
+}
+
+
