@@ -152,17 +152,24 @@ scalars. §23: an expert CTA thread, `genK22C_expertBarrier_curSim` (`CurSim.atB
 expert barrier) with the hand side `k22ExpEnd_expBarArrive`.
 
 **Round 12 (§24).** The named input premise `K22TopkInput` (the `int64` view of `topk_idx`, its
-cells `L.topkIdx`, `num_topk = topK`). Under it the `DL:130` value run refuses at `DL:133`: the
-lowered store `expert_idx[0] = topk_idx[i, j]` of an int64 read into an `int32` cell is
-`"buffer store dtype mismatch"` (`step_store_int64_refused`), so for `topK > 0` neither `tokA`
-(`genK22_tokA_refused`), nor the token loop of a thread with a token (`genK22_tokLoop_refused`),
-nor the rank segment (`genK22C_rankSeg_refused`, `genK22C_rankSeg_refusedInput`) has a successful
-run. Round 11's `hval` holds only vacuously there and stays a premise. Value lemmas for the head
-run: `allocate_int32`, `eval_sc_store`, `genK22_scalarInit` (declaration and store of an `int32`
-scalar).
+cells `L.topkIdx`, `num_topk = topK`; round 13 adds the range `[-1, numExperts)` and
+`numExperts < 2^31`). Value lemmas for the head run: `allocate_int32`, `eval_sc_store`,
+`genK22_scalarInit` (declaration and store of an `int32` scalar). Round 12's refusal at `DL:133`
+(the int64-into-int32 store) is gone: #2910 models the pin's truncating cast, and its unsigned
+refusal theorems are deleted.
 
-**Not covered:** a non-vacuous discharge of `hval` (it needs the int64-to-int32 narrowing store
-that the front end refuses, or an owner decision on the `topk_idx` view, §24); the symbolic run of
+**Round 13 (§24–§25).** `eval_topk_read`, `eval_sc_store64`, `genK22_dl133_value`: under
+`K22TopkInput` the `DL:133` store puts `L.topkIdx t j` in `expert_idx[0]`. §25: the lowering's
+records of the three shaped buffers (`DL:88`, `DL:119`, `DL:128`) keep the closure-constant extents
+and the dtype string `"int32"`, which `Exec.region` refuses (`allocate_expSh_refused`,
+`allocate_rankSh_refused`, `allocate_isInRank_refused`, `allocate_int32String_refused`); hence
+`genK22_dl88_refused` (with `genK22_dl88_plain`, the walk's statement), `genK22C_head_refused`
+(the head run hypothesis `h1` of the two `CurSim` theorems is unsatisfiable) and
+`genK22_tokA_allocRefused` (`hval` holds only vacuously). Prep for after a fix: `eval_min_int`,
+`eval_le_int`, `eval_floorDiv_int`, `eval_guard135`, `eval_rankIdx136`.
+
+**Not covered:** a non-vacuous discharge of `hval` and the head run: every thread's run refuses at
+the shaped allocation `DL:88` (§25), which needs a front-end row; the symbolic run of
 `DL:78–120` from the launch's initial frame, which would discharge the head hypotheses of
 `genK22C_clearBarrier_curSim` and `genK22C_expertBarrier_curSim` (the run hypotheses, the scalar
 values behind `eval_expertGuard`/`eval_rankGuard`, the phase lookups) and the frame at the segment
@@ -5575,22 +5582,17 @@ theorem genK22C_expertBarrier_curSim (cfg : K22BarrierCfg) (clearCfg : Layout.K2
     obtain ⟨p2, hp2, ht2, hs2, -, -, hpe2, hte2, hph2, hth2⟩ := hr2 ws
     exact ⟨p2, hp2, ht2, hs2.trans hsig, hpe2, hte2, hph2, hth2⟩
 
-/-! ## 24. Round 12: the `topk_idx` input premise, and the refusal at `DL:133` (plan §6 step 3)
+/-! ## 24. Rounds 12–13: the `topk_idx` input premise and the `DL:133` value (plan §6 step 3)
 
 Under `RankClearBarrier` (the barrier-inserted version). `K22TopkInput` is the named input premise
 on `topk_idx` (plan §4 row 5): the rank's offset-0 dense `[numTokens, topK]` view of the `int64`
-tensor (the reference's parameter dtype `"int64"`), with cell `[t, j]` holding `L.topkIdx t j`, and
-`num_topk = topK`. The `DL:130` value run that was to discharge round 11's `hval` from it stops at
-its first statement with a value: `DL:133`, `expert_idx = topk_idx[i, j]`, lowered to
-`expert_idx[0] = topk_idx[i, j]`, stores an int64 read (`eval_index_int64`) into the `int32` scalar
-cell of `expert_idx` (`allocate_int32`), and the expression layer refuses that store with
-`"buffer store dtype mismatch"` (`step_store_int64_refused`; the front end's own test `narrowing`
-in `tests/lean/TileLangExpr.lean` shows the same refusal). Hence `genK22_tokA_refused`,
-`genK22_tokA_refusedInput`, `genK22_tokLoop_refused`, `genK22C_rankSeg_refused` and
-`genK22C_rankSeg_refusedInput`: for `topK > 0` and a thread with a token, the rank segment has no
-successful run. Round 11's `hval` then holds only vacuously, so it is not discharged here: the
-plan's idealization (b) ("the narrowing is not modelled") does not match the executor, which
-refuses the narrowing. The expert segment's `DL:98` is the same store. -/
+tensor (the reference's parameter dtype `"int64"`), with cell `[t, j]` holding `L.topkIdx t j`,
+`num_topk = topK`, and (round 13) every value in `[-1, numExperts)` with `numExperts < 2^31`.
+Round 12 found that `DL:133`, `expert_idx = topk_idx[i, j]`, lowered to
+`expert_idx[0] = topk_idx[i, j]`, was refused (`"buffer store dtype mismatch"`). After #2910 the
+store narrows as the pin's `BufferStore` cast does, and round 13 proves its value
+(`eval_topk_read`, `eval_sc_store64`, `genK22_dl133_value`); round 12's refusal theorems were
+unsigned and are deleted. -/
 
 theorem topkLoop_loopForm : ((tokA[2]?).getD Statement.breakLoop).loopForm =
     .ok ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], topkBody⟩ := rfl
