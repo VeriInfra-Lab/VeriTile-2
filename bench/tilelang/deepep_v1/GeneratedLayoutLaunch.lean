@@ -262,9 +262,14 @@ hand store to it storing 0 (`k22HandExpBlock_zero`); a nonzero count is in the s
 since the head leaves the cell 0, the segment ends with the count there
 (`genK22_expertSeg_handCounts`) and a sound footprint keeps every cell outside its write set.
 `genK22_expertSeg_occSim` is the expert `OccSim (k22φ L) (k22Extra L rank) (k22ExpCleared L rank)`
-from the head run, all five clauses.
+from the head run, all five clauses. Toward `hval`: the local `T.clear` `DL:129` is the whole A5.5
+fill on the thread's own buffer (`genK22_localClear_contract`, `genK22_localClear_ok`,
+`genK22_localClear_cells`), and `DL:128–129` run from every frame with every `is_in_rank` cell 0
+afterwards (`genK22_tokA2_ok`).
 
-**Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, `K22LoopInv`); the
+**Not covered:** a non-vacuous discharge of `hval` (the `DL:131` loop's `is_in_rank` values, and
+the facts its frames need beyond `K22BodyInv`: the `topk_idx` input, `experts_per_rank` and the
+rank head's expert range; `K22LoopInv`); the
 frame's binding of the factory constants other than through the candidate premise
 `K22FrameCaptures` (until P9); and the frame at the segment
 start (`K22SegInv`, the read premise `RegionsIn k22SegReadNames (k22Extra L rank)`,
@@ -9462,5 +9467,126 @@ theorem genK22_expertSeg_occSim (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
     rw [← rowCell_shExp hbase L tx col, hv col hc, hz col hc4] at hfr
     injection hfr with _ hfr
     exact_mod_cast hfr
+
+/-! ### Round 22 (§34, continued): the local `T.clear` `DL:129` and its value
+
+Toward a non-vacuous `hval`: the `is_in_rank` buffer is cleared before the `DL:131` loop counts
+into it. On a local buffer the per-thread `T.clear` is the whole A5.5 fill (`threadFillFor`'s
+local arm), so the thread writes the `int32` zero into every cell of its own buffer
+(`genK22_localClear_ok`, `genK22_localClear_cells`), and `DL:128–129` run from every frame
+(`genK22_tokA2_ok`): afterwards `is_in_rank` is bound to the thread's `[8]` local view, every cell
+of it holds 0, and every other cell keeps its value. -/
+
+/-- The worker's thread index is the agent's. -/
+theorem worker_tid_of_agent {c : Worker} {g t : Nat} (hag : c.agent = .thread c.cta g t) :
+    c.tid = some t := by
+  unfold Worker.agent at hag
+  unfold Worker.tid
+  split at hag
+  · cases hag
+  · rename_i g' t' h
+    cases hag
+    simp [h]
+
+open private regionOperand from VeriTile.TileLang.Ops.Reduce in
+/-- **The local `T.clear` contract** (`invokeFx` → `contractFor` → `threadLibraryAt` `T.clear` =
+`threadClearBuilder k22Plan` → `threadFillFor` on a local base): the A5.5 fill with the zero. -/
+theorem genK22_localClear_contract (c : Worker) (a : Allocation) (ns : List Nat) (f : Expr.Frame)
+    (hl : f.names.lookup a.name = some (.region (k22View c.storage c.cta c.tid a ns)))
+    {sh ty : Value} (ha : a.form = .local sh ty) :
+    contractFor c.toContext f (.invoke `T.clear [.pos (.ident a.name)]) c.agent
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan) =
+      .ok (Ops.fillContract c.agent (k22View c.storage c.cta c.tid a ns)
+        (VeriTile.Triton.MemCell.of .int (VeriTile.Triton.BlockState.defaultCarrier .int))) := by
+  have ht : ∀ m, (Statement.invoke `T.clear [.pos (.ident a.name)]).tileOpAt m =
+      .ok ⟨`T.clear, [(`buffer, some (.ident a.name))]⟩ := by
+    intro m; cases m <;> rfl
+  have hs : (k22View c.storage c.cta c.tid a ns).base.space = .local c.cta (c.tid.getD 0) := by
+    simp [k22View, Allocation.addr, ha, AllocForm.space]
+  simp only [contractFor, ht, bind, Except.bind]
+  change Ops.threadClearBuilder k22Plan c.agent f.names ⟨`T.clear, [(`buffer, some (.ident a.name))]⟩ = _
+  unfold Ops.threadClearBuilder
+  have hro : regionOperand f.names (some (.ident a.name)) = .ok (k22View c.storage c.cta c.tid a ns) := by
+    unfold regionOperand; simp only [hl]
+  change (regionOperand f.names (some (.ident a.name)) >>= fun buffer => _) = _
+  rw [hro]
+  simp only [bind, Except.bind, Ops.threadFillFor, hs]
+  rfl
+
+/-- **The local `T.clear` succeeds** for the thread that owns the buffer, and ends in the fill's
+effect. -/
+theorem genK22_localClear_ok (c : Worker) {g t : Nat} (hag : c.agent = .thread c.cta g t)
+    (a : Allocation) (ns : List Nat) (f : Expr.Frame)
+    (hl : f.names.lookup a.name = some (.region (k22View c.storage c.cta c.tid a ns)))
+    {sh ty : Value} (ha : a.form = .local sh ty) :
+    ∃ σ', (Ops.fillContract c.agent (k22View c.storage c.cta c.tid a ns)
+        (VeriTile.Triton.MemCell.of .int (VeriTile.Triton.BlockState.defaultCarrier .int))).run
+          f.memory = some σ' ∧
+      (stmtFx c (.invoke `T.clear [.pos (.ident a.name)])
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f =
+        .ok { f with memory := σ' } := by
+  have htid := worker_tid_of_agent hag
+  have hs : (k22View c.storage c.cta c.tid a ns).base.space = .local c.cta t := by
+    simp [k22View, Allocation.addr, ha, AllocForm.space, htid]
+  have hpre : Ops.FillOk c.agent (k22View c.storage c.cta c.tid a ns)
+      (VeriTile.Triton.MemCell.of .int (VeriTile.Triton.BlockState.defaultCarrier .int)) := by
+    refine ⟨rfl, by rw [hag]; rfl, ?_⟩
+    show ViewName.Visible _ _
+    unfold ViewName.Visible
+    rw [hs, hag]; rfl
+  have hrun := Ops.Contract.run_eq_some_of_pre (Ops.fillContract c.agent
+    (k22View c.storage c.cta c.tid a ns)
+    (VeriTile.Triton.MemCell.of .int (VeriTile.Triton.BlockState.defaultCarrier .int)))
+    (σ := f.memory) hpre
+  refine ⟨_, hrun, ?_⟩
+  simp only [stmtFx, invokeFx, genK22_localClear_contract c a ns f hl ha, bind, Except.bind,
+    applyContract, hrun]
+  rfl
+
+/-- **The local `T.clear`'s cells**: every cell of the buffer holds the `int32` zero, and every
+other cell keeps its value. -/
+theorem genK22_localClear_cells (c : Worker) (a : Allocation) (ns : List Nat) {σ σ' : DistState}
+    (h : (Ops.fillContract c.agent (k22View c.storage c.cta c.tid a ns)
+      (VeriTile.Triton.MemCell.of .int (VeriTile.Triton.BlockState.defaultCarrier .int))).run σ =
+        some σ') :
+    (∀ p ∈ (k22View c.storage c.cta c.tid a ns).cells, σ'.cell p = .of .int 0) ∧
+      ∀ p, p ∉ (k22View c.storage c.cta c.tid a ns).cells → σ'.cell p = σ.cell p :=
+  ⟨fun _ hp => Ops.fillContract_read c.agent h hp,
+    fun _ hp => (Ops.fillContract_sound c.agent _ _).frame h hp⟩
+
+/-- **`DL:128–129` run** (`is_in_rank = T.alloc_local([ranks_per_sm], "int32")` and its
+`T.clear`) for the thread at every frame: afterwards `is_in_rank` is bound to the thread's `[8]`
+local view, every cell of it holds the `int32` zero, every other cell keeps its value, and the
+other names, fixed names and floats are the frame's under the new binding. -/
+theorem genK22_tokA2_ok (c : Worker) {g t : Nat} (hag : c.agent = .thread c.cta g t)
+    (hctx : c.allocs = k22Allocs) (h8 : c.consts.lookup `ranks_per_sm = some (.integer 8))
+    (f : Expr.Frame) :
+    ∃ g2, (stmtsFx c (tokA.take 2) (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f =
+        .ok g2 ∧
+      g2.names = (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) ::
+        f.names ∧
+      g2.fixed = isInRankAlloc.name :: f.fixed ∧ g2.floats = f.floats ∧
+      (∀ p ∈ (k22View c.storage c.cta c.tid isInRankAlloc [8]).cells, g2.memory.cell p = .of .int 0) ∧
+      ∀ p, p ∉ (k22View c.storage c.cta c.tid isInRankAlloc [8]).cells →
+        g2.memory.cell p = f.memory.cell p := by
+  set lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+  obtain ⟨s, ss, hs, h1⟩ := genK22_dl128_ok c lib hctx f h8
+  set f1 : Expr.Frame := { f with
+    names := (isInRankAlloc.name, .region (k22View c.storage c.cta c.tid isInRankAlloc [8])) :: f.names,
+    fixed := isInRankAlloc.name :: f.fixed }
+  have hl : f1.names.lookup isInRankAlloc.name =
+      some (.region (k22View c.storage c.cta c.tid isInRankAlloc [8])) := by
+    simp [f1, List.lookup]
+  obtain ⟨σ', hσ, h2⟩ := genK22_localClear_ok c hag isInRankAlloc [8] f1 hl (sh := .list [.ident `ranks_per_sm])
+    (ty := .string "int32") rfl
+  obtain ⟨hz, hk⟩ := genK22_localClear_cells c isInRankAlloc [8] hσ
+  refine ⟨{ f1 with memory := σ' }, ?_, rfl, rfl, rfl, hz, hk⟩
+  rw [tokA_eq] at hs ⊢
+  simp only [List.cons.injEq] at hs
+  obtain ⟨rfl, -⟩ := hs
+  have h2' : (stmtFx c (.invoke `T.clear [.pos (.ident `is_in_rank)]) lib).run f1 =
+      .ok { f1 with memory := σ' } := h2
+  simp only [List.take, stmtsFx, Fx.seq, Fx.ok, bind, Except.bind, h1]
+  rw [h2']
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
