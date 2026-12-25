@@ -334,4 +334,259 @@ theorem hb_across_round {P : Type} {l : Launch P} {h : History} {p : Addr} {i a 
   exact Relation.TransGen.trans (.single ⟨x, xa, hx, hxa, hia, Or.inl ⟨A, hpx, hpa⟩⟩)
     (Relation.TransGen.trans hround (.single ⟨xw, y, hxw, hy, hwj, Or.inl ⟨B, hpw, hpy⟩⟩))
 
+/-! ## 6. The thread-scoped local bound (round 2, step 1) -/
+
+/-- UNSIGNED. The cells worker `c` may touch: every cell that is not thread-local, and the
+thread-local cells of `c`'s own thread. Two threads' sets meet only outside thread-local cells. -/
+def ownCells (c : Worker) : Set Addr :=
+  {p | ∀ cta t, p.space = .local cta t → cta = c.cta ∧ t = c.tid.getD 0}
+
+/-- UNSIGNED. **The thread-scoped form of `LocalAllocsIn`.** Only the thread-local cells of `c`'s
+own thread (`.local c.cta (c.tid.getD 0)`) in each name's storage region must lie in `W`; the
+allocation rule `Fx.bounded_allocLocalAt` needs no more. -/
+def LocalAllocsAt (c : Worker) (Ns : List Name) (W : Set Addr) : Prop :=
+  ∀ n ∈ Ns, ∀ p : Addr, p.space = .local c.cta (c.tid.getD 0) → p.region = ⟨c.storage n⟩ → p ∈ W
+
+theorem localAllocsAt_ownCells (c : Worker) (Ns : List Name) :
+    LocalAllocsAt c Ns (ownCells c) := by
+  intro n _ p hp _ cta t h
+  rw [hp] at h
+  injection h with h1 h2
+  exact ⟨h1.symm, h2.symm⟩
+
+/-- A thread-local allocation binds a region in its own thread's storage (`Fx.bounded_allocLocalL`
+with the thread-scoped premise). -/
+theorem Fx.bounded_allocLocalAt {Ns : List Name} {W : Set Addr} (c : Worker)
+    (hW : LocalAllocsAt c Ns W) (a : Allocation) (ha : threadLocalForm a.form = Bool.true) :
+    Fx.Bounded (RegionsIn Ns W) W Set.univ (allocFx c a) := by
+  intro f hf
+  refine ⟨fun _ h => h.elim, fun _ _ => trivial, fun g hg => ?_⟩
+  obtain ⟨r, rfl, hb⟩ := allocate_eq c f g a hg
+  intro m hm r' hmem
+  rcases List.mem_cons.1 hmem with he | hmem
+  · simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    intro p ⟨hs, hreg⟩
+    rw [hb] at hs hreg
+    refine hW _ hm p ?_ hreg
+    rw [hs]
+    obtain ⟨n, form⟩ := a
+    cases form <;> simp_all [threadLocalForm, Allocation.addr, AllocForm.space]
+  · exact hf m hm r' hmem
+
+theorem stmtFx_boundedAt_assign {Nr : List Name} {X : Set Addr} (ctx : Worker)
+    (hW : LocalAllocsAt ctx Nr X) (lib : Ops.Library) (dst : Place) (x : Value)
+    (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
+    (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
+    Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
+  refine Fx.bounded_reads (R' := Set.univ) ?_ fun f hf p hp => ?_
+  · rcases dst with n | ⟨n, cs⟩ | _
+    · cases x
+      case call callee args =>
+        simp only [segOk] at h
+        simp only [stmtFx]
+        split
+        · rename_i a ha
+          rw [ha] at h
+          exact Fx.bounded_allocLocalAt ctx hW a h
+        · exact Fx.bounded_assignVar
+      all_goals exact Fx.bounded_assignVar
+    · simp only [segOk, List.contains_iff_mem] at h
+      exact Fx.bounded_regionStore h
+    · simp [segOk] at h
+  · rcases dst with n | ⟨n, cs⟩ | _
+    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr)
+        (stmtFx_assignVar_reads ctx lib n x f hp)
+    · simp only [stmtReadsOk, Bool.and_eq_true] at hr
+      have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
+      exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
+    · simp [segOk] at h
+
+mutual
+/-- UNSIGNED helper. **The read calculus with the thread-scoped premise** (`stmtFx_boundedR` with
+`LocalAllocsAt` for `localCells ⊆ X`). -/
+theorem stmtFx_boundedRAt {Nr : List Name} {X : Set Addr} (ctx : Worker)
+    (hW : LocalAllocsAt ctx Nr X) (plan : Ops.FillPlan) : ∀ s : Statement,
+      segOk ctx.allocs Nr s = Bool.true → stmtReadsOk Nr s = Bool.true →
+      Fx.Bounded (RegionsIn Nr X) X X
+        (stmtFx ctx s (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | .assign dst x, h, hr => stmtFx_boundedAt_assign ctx hW _ dst x h hr
+  | .update dst op x, h, hr => by
+    rcases dst with n | ⟨n, cs⟩ | _
+    · simp [segOk] at h
+    · simp only [segOk, List.contains_iff_mem] at h
+      simp only [stmtReadsOk, Bool.and_eq_true] at hr
+      refine Fx.bounded_reads (Fx.bounded_regionUpdate h) fun f hf p hp => ?_
+      have hp' : p ∈ Expr.evalReads f x ∪ Expr.evalReads f (.index n cs) := hp
+      exact Set.union_subset (valReads_sub hf x hr.1) (valReads_sub hf _ hr.2) hp'
+    · simp [segOk] at h
+  | .invoke g args, h, _ => by
+    simp only [segOk] at h
+    split at h
+    · rename_i n hc
+      rw [clearTarget?_eq hc]
+      simp only [List.contains_iff_mem] at h
+      refine Fx.bounded_reads (Fx.bounded_clear ctx plan h) fun f _ p hp => ?_
+      simp only [stmtFx, invokeFx] at hp
+      split at hp
+      · rename_i k hk
+        rw [clear_contract_reads ctx plan hk] at hp
+        exact hp.elim
+      · exact hp.elim
+    · cases h
+  | .loop bs iter args code, h, hr => by
+    simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    exact Fx.bounded_loopR ctx _ hr.1
+      (stmtsFx_boundedRAt ctx hW plan code (by simpa [segOk] using h) hr.2)
+  | .branch c y n, h, hr => by
+    simp only [segOk, Bool.and_eq_true] at h
+    simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    exact Fx.bounded_branchR ctx _ hr.1.1 (stmtsFx_boundedRAt ctx hW plan y h.1 hr.1.2)
+      (stmtsFx_boundedRAt ctx hW plan n h.2 hr.2)
+  | .annotate .., h, _ | .ret .., h, _ | .kernel .., h, _ | .role .., h, _ | .assertStatic .., h, _
+  | .breakLoop, h, _ | .continueLoop, h, _ | .whileLoop .., h, _ => by simp [segOk] at h
+
+theorem stmtsFx_boundedRAt {Nr : List Name} {X : Set Addr} (ctx : Worker)
+    (hW : LocalAllocsAt ctx Nr X) (plan : Ops.FillPlan) : ∀ ss : List Statement,
+      segOkL ctx.allocs Nr ss = Bool.true → stmtsReadsOk Nr ss = Bool.true →
+      Fx.Bounded (RegionsIn Nr X) X X
+        (stmtsFx ctx ss (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding plan))
+  | [], _, _ => by simp only [stmtsFx]; exact Fx.bounded_ok _ _ _
+  | s :: ss, h, hr => by
+    simp only [segOkL, Bool.and_eq_true] at h
+    simp only [stmtsReadsOk, Bool.and_eq_true] at hr
+    simp only [stmtsFx]
+    exact Fx.bounded_seq (stmtFx_boundedRAt ctx hW plan s h.1 hr.1)
+      (stmtsFx_boundedRAt ctx hW plan ss h.2 hr.2)
+end
+
+/-- The names the rank segment writes, allocates or reads through an index. -/
+def k22SegAllNames : List Name := rankSegNames ++ k22SegReadNames
+
+/-- `rankSeg` is covered by the write and the read rules on `k22SegAllNames` (kernel `decide`). -/
+theorem genK22C_rankSeg_okAll (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) :
+    segOkL k22Allocs k22SegAllNames (rankSeg cfg clearCfg) = Bool.true ∧
+      stmtsReadsOk k22SegAllNames (rankSeg cfg clearCfg) = Bool.true := by
+  have hc := h.inserted
+  simp only [rankSeg, dl118C, genBodyC, hc, if_true]
+  obtain ⟨e, r⟩ := cfg
+  cases r
+  · exact absurd hr Bool.false_ne_true
+  cases e <;> decide +kernel
+
+/-- UNSIGNED. **The rank segment stays in its own thread.** Under `RankClearBarrier`, with the
+lowering's records, from every frame whose regions bound to the segment's names lie in
+`ownCells c`, the rank segment reads and writes only inside `ownCells c`. -/
+theorem genK22C_rankSeg_own (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (c : Worker)
+    (hctx : c.allocs = k22Allocs) :
+    Fx.Bounded (RegionsIn k22SegAllNames (ownCells c)) (ownCells c) (ownCells c)
+      (stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)) := by
+  obtain ⟨h1, h2⟩ := genK22C_rankSeg_okAll cfg clearCfg h hr
+  exact stmtsFx_boundedRAt c (localAllocsAt_ownCells c _) k22Plan _ (by rw [hctx]; exact h1) h2
+
+/-- A frame scoped to a thread agent binds no region of another thread's local space. -/
+theorem regionsIn_ownCells_of_scoped {c : Worker} {g t : Nat} (hth : c.thread = some (g, t))
+    {f : Expr.Frame} (hs : Expr.Scoped c.agent f.names) (Ns : List Name) :
+    RegionsIn Ns (ownCells c) f := by
+  intro n _ r hmem p hp cta u hl
+  have hsp := hp.1
+  have hv := hs n r hmem
+  rw [ViewName.visible_iff_accessible, ← hsp, hl] at hv
+  simp only [Worker.agent, hth, Accessible] at hv
+  simp only [Worker.tid, hth, Option.map_some, Option.getD_some]
+  exact ⟨hv.1.symm, hv.2.symm⟩
+
+/-- UNSIGNED. **Full footprint disjointness of the rank segment between threads** (strengthens
+`genK22C_rankSeg_footprint_disjoint`). Let workers `c` and `c'` be threads `tx` and `tx'` of rank
+CTAs `bx` and `bx'` (`bx ≠ bx' ∨ tx ≠ tx'`), each starting the rank segment from a frame with the
+segment invariant, scoped to its own agent (and, for the second, the read premise). No cell is
+written by the first and read or written by the second. -/
+theorem genK22C_rankSeg_disjoint (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    {bx tx bx' tx' g g' : Nat} (hb : L.smBegin ≤ bx) (hb' : L.smBegin ≤ bx') (htx : tx < 256)
+    (htx' : tx' < 256) (hne : bx ≠ bx' ∨ tx ≠ tx') (c c' : Worker)
+    (hth : c.thread = some (g, tx)) (hth' : c'.thread = some (g', tx'))
+    (hcta : c.cta = Layout.layoutCta rank bx) (hcta' : c'.cta = Layout.layoutCta rank bx')
+    (hctx : c.allocs = k22Allocs) (hctx' : c'.allocs = k22Allocs) (ha : AllocsScoped c)
+    (ha' : AllocsScoped c') (f f' : Expr.Frame)
+    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hf' : K22SegInv L rank bx' tx' (k22TokLoopW L rank bx' tx' c'.storage) f')
+    (hs' : RegionsIn k22SegReadNames (k22Extra L rank) f')
+    (hsc : Expr.Scoped c.agent f.names) (hsc' : Expr.Scoped c'.agent f'.names) {p : Addr}
+    (hw : p ∈ (stmtsFx c (rankSeg cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f)
+    (hw' : p ∈ (stmtsFx c' (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c'.mode c'.support c'.rounding k22Plan)).writes f' ∨
+      p ∈ (stmtsFx c' (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c'.mode c'.support c'.rounding k22Plan)).reads f') : False := by
+  obtain ⟨cta, t, hl⟩ := genK22C_rankSeg_footprint_disjoint cfg clearCfg h hr L rank h256 h8 hb hb'
+    htx htx' hne c c' hctx hctx' ha ha' f f' hf hf' hs' hw hw'
+  have ho := (genK22C_rankSeg_own cfg clearCfg h hr c hctx f
+    (regionsIn_ownCells_of_scoped hth hsc _)).1 hw cta t hl
+  have hB := genK22C_rankSeg_own cfg clearCfg h hr c' hctx' f'
+    (regionsIn_ownCells_of_scoped hth' hsc' _)
+  have ho' : p ∈ ownCells c' := hw'.elim (fun h => hB.1 h) (fun h => hB.2.1 h)
+  obtain ⟨e1, e2⟩ := ho
+  obtain ⟨e1', e2'⟩ := ho' cta t hl
+  simp only [Worker.tid, hth, hth', Option.map_some, Option.getD_some] at e2 e2'
+  rw [hcta] at e1
+  rw [hcta'] at e1'
+  have hbx : bx = bx' := by
+    have := e1.symm.trans e1'
+    simp only [Layout.layoutCta, Cta.mk.injEq, List.cons.injEq, and_true, true_and] at this
+    exact this
+  rcases hne with hne | hne
+  · exact hne hbx
+  · exact hne (e2.symm.trans e2')
+
+/-- UNSIGNED. **`genK22C_rankSeg_disjoint` in the vocabulary of `DataRace`**: two segment
+occurrences of the rank segments of two different rank-CTA threads never conflict. -/
+theorem genK22C_rankSeg_noConflict_full (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    {bx tx bx' tx' g g' : Nat} (hb : L.smBegin ≤ bx) (hb' : L.smBegin ≤ bx') (htx : tx < 256)
+    (htx' : tx' < 256) (hne : bx ≠ bx' ∨ tx ≠ tx') (c c' : Worker)
+    (hth : c.thread = some (g, tx)) (hth' : c'.thread = some (g', tx'))
+    (hcta : c.cta = Layout.layoutCta rank bx) (hcta' : c'.cta = Layout.layoutCta rank bx')
+    (hctx : c.allocs = k22Allocs) (hctx' : c'.allocs = k22Allocs) (ha : AllocsScoped c)
+    (ha' : AllocsScoped c') (f f' : Expr.Frame)
+    (hf : K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) f)
+    (hf' : K22SegInv L rank bx' tx' (k22TokLoopW L rank bx' tx' c'.storage) f')
+    (hs : RegionsIn k22SegReadNames (k22Extra L rank) f)
+    (hs' : RegionsIn k22SegReadNames (k22Extra L rank) f')
+    (hsc : Expr.Scoped c.agent f.names) (hsc' : Expr.Scoped c'.agent f'.names) (a a' : Agent)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hx : (Occurrence.segment a
+      ((stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).reads f)
+      ((stmtsFx c (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).writes f)).access p k m)
+    (hy : (Occurrence.segment a'
+      ((stmtsFx c' (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c'.mode c'.support c'.rounding k22Plan)).reads f')
+      ((stmtsFx c' (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt c'.mode c'.support c'.rounding k22Plan)).writes f')).access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False := by
+  have seg : ∀ {R W : Set Addr} {b : Agent} {k : AccessKind} {m : Dist.Mode},
+      (Occurrence.segment b R W).access p k m → (k = .load ∧ p ∈ R) ∨ (k = .store ∧ p ∈ W) := by
+    intro R W b k m hacc
+    cases k <;> cases m <;> simp only [Occurrence.access] at hacc
+    · exact .inl ⟨rfl, hacc⟩
+    · exact .inr ⟨rfl, hacc⟩
+  rcases hwr with hk | hk
+  · rcases seg hx with ⟨rfl, -⟩ | ⟨-, hpx⟩
+    · simp [AccessKind.writes] at hk
+    · exact genK22C_rankSeg_disjoint cfg clearCfg h hr L rank h256 h8 hb hb' htx htx' hne c c'
+        hth hth' hcta hcta' hctx hctx' ha ha' f f' hf hf' hs' hsc hsc' hpx
+        ((seg hy).elim (fun h => .inr h.2) (fun h => .inl h.2))
+  · rcases seg hy with ⟨rfl, -⟩ | ⟨-, hpy⟩
+    · simp [AccessKind.writes] at hk
+    · exact genK22C_rankSeg_disjoint cfg clearCfg h hr L rank h256 h8 hb' hb htx' htx
+        (hne.imp Ne.symm Ne.symm) c' c hth' hth hcta' hcta hctx' hctx ha' ha f' f hf' hf hs
+        hsc' hsc hpy ((seg hx).elim (fun h => .inr h.2) (fun h => .inl h.2))
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
