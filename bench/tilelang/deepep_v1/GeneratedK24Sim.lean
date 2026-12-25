@@ -3438,7 +3438,9 @@ theorem rel_fires {P : Type} {l : Launch P} {s : Machine} {r tx : Nat} (hpend : 
   single_bump_fires rfl rfl (fun p h => by cases h) hpend
 
 /-- **The word release fires** (#2804 F21: a group of its own). With the word holding a natural
-number and the word accessible, the DL-140 word release fires. -/
+number and `barrier_signal` on the symmetric heap (the premise `hsym`, which is stronger than the
+word being accessible: the word on the thread's own rank is accessible without it), the DL-140 word
+release fires. -/
 theorem xrel_fires {P : Type} {l : Launch P} {s : Machine} {N r tx : Nat}
     (hpend : s.pending = []) (hfree : ∀ x ∈ s.trace, ∀ t, x.2 ≠ .initiate t)
     (hsym : l.symm ⟨"barrier_signal"⟩ = Bool.true)
