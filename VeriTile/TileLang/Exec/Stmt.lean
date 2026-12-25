@@ -17,23 +17,34 @@ structure Context where
   /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
   storage : Name → String := fun n => n.toString
 
-/-- A concrete tensor declaration including uint32 word storage for the Scale cursor. -/
-def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
+/-- A concrete tensor declaration including uint32 word storage for the Scale cursor.
+`consts` are the frame's bindings: an extent that names a non-negative integer there is that
+integer (#2804, K22 `DL:88`, `DL:119`, `DL:128`), as the pin's closure constant is a Python int
+when TVMScript parses the body (TileLang/tvm `23bce012` `parser/core/utils.py` L49–66). A dtype
+string is the `T.<dtype>` of the same name, as `T.alloc_buffer` takes it (`ir_builder/tir/ir.py`
+L472–474; TileScale `9ba8a605` `tilelang/language/allocate.py` L40–69). -/
+def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar) := []) :
+    Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
         | .integer n => pure n
         -- shortcut: one sum of two bound constants (`S + N`); fold deeper sums when a source needs them.
         | .binary .add (.integer m) (.integer n) => pure (m + n)
+        -- shortcut: any integer name of the frame, a loop or thread binder too, though the pin
+        -- needs a parse-time int; restrict to launch constants when a source allocates with a binder.
+        | .ident n => match consts.lookup n with
+          | some (.integer (.ofNat k)) => pure k
+          | _ => throw "shape needs specialization"
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
     | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
-    | .ident `T.int32 => pure (TileDType.int, false)
-    | .ident `T.int64 => pure (.int, true)
-    | .ident `T.bool => pure (.bool, false)
-    | .ident `T.float32 => pure (.fp32, false)
-    | .ident `T.float16 => pure (.fp16, false)
-    | .ident `T.bfloat16 => pure (.bf16, false)
+    | .ident `T.int32 | .string "int32" => pure (TileDType.int, false)
+    | .ident `T.int64 | .string "int64" => pure (.int, true)
+    | .ident `T.bool | .string "bool" => pure (.bool, false)
+    | .ident `T.float32 | .string "float32" => pure (.fp32, false)
+    | .ident `T.float16 | .string "float16" => pure (.fp16, false)
+    | .ident `T.bfloat16 | .string "bfloat16" => pure (.bf16, false)
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
@@ -45,7 +56,7 @@ def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Alloc
       if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
       else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype
+  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype f.names
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition.

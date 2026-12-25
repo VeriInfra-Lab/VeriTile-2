@@ -794,8 +794,8 @@ private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Al
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
   all_goals (repeat' split) <;> simp_all
 
-private theorem region_base {base : Addr} {sh ty : Value} {r : Region}
-    (h : region base sh ty = .ok r) : r.base = base := by
+private theorem region_base {base : Addr} {sh ty : Value} {cs : List (Name × Scalar)} {r : Region}
+    (h : region base sh ty cs = .ok r) : r.base = base := by
   unfold region at h
   simp only at h
   repeat' (first | (obtain ⟨_, -, h⟩ := bind_ok h) | split at h)

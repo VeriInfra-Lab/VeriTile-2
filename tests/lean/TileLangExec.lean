@@ -241,4 +241,72 @@ example : shapeOf [.binary .mul (.integer 3) (.integer 4)] = .error "shape needs
 example : shapeOf [.binary .sub (.integer 4) (.integer 3)] = .error "shape needs specialization" := by rfl
 example : shapeOf [.binary .add (.binary .add (.integer 1) (.integer 2)) (.integer 3)] =
     .error "shape needs specialization" := by rfl
+
+/-! #2804 (K22 `DL:88`, `DL:119`, `DL:128`). The pin compiles these allocations: TVMScript reads a
+closure constant such as `threads` as the Python int it holds (TileLang/tvm `23bce012`
+`python/tvm/script/parser/core/utils.py` L49–66, `inspect_function_capture`), and
+`T.alloc_shared`/`T.alloc_local` hand the dtype string to `T.alloc_buffer` (TileScale `9ba8a605`
+`tilelang/language/allocate.py` L40–55, L58–69; TVM `python/tvm/script/ir_builder/tir/ir.py`
+L472–474, `dtype: str`). The executor reads an extent from the launch's bound constants and the
+string `"int32"` as `T.int32`. -/
+
+-- The launch's bound constants of K22 (`DL:2–4`, `FactoryBinding`).
+private def k22Consts : List (Name × Expr.Scalar) :=
+  [(`threads, .integer 256), (`experts_per_sm, .integer 4), (`ranks_per_sm, .integer 8),
+   (`cell, buf (.local cta 0) "cell" [1] .int)]
+
+-- The three shaped records of the K22 lowering, as `Program.threadBody` gives them.
+private def expSh : Allocation :=
+  ⟨`tokens_per_expert_per_thread,
+    .shared (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32")⟩
+private def rankSh : Allocation :=
+  ⟨`tokens_per_rank_per_thread,
+    .shared (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32")⟩
+private def isInRank : Allocation := ⟨`is_in_rank, .local (.list [.ident `ranks_per_sm]) (.string "int32")⟩
+
+-- The view a record binds: its first name after `Exec.allocate` in a frame with `k22Consts`.
+private def viewOf (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) :
+    Except String (Option (Name × Expr.Scalar)) :=
+  (·.names.head?) <$> Exec.allocate (fun n => n.toString) cta { f with names := k22Consts } a tid
+
+-- Each K22 shape allocates literal extents with the `T.int32` cell type (`.int`, not int64).
+example (f : Expr.Frame) : viewOf f expSh = .ok (some (`tokens_per_expert_per_thread,
+    .region ⟨⟨.shared cta, ⟨(`tokens_per_expert_per_thread).toString⟩, 0⟩, Expr.denseAxes [256, 4], .int, false⟩)) :=
+  by rfl
+example (f : Expr.Frame) : viewOf f rankSh = .ok (some (`tokens_per_rank_per_thread,
+    .region ⟨⟨.shared cta, ⟨(`tokens_per_rank_per_thread).toString⟩, 0⟩, Expr.denseAxes [256, 8], .int, false⟩)) :=
+  by rfl
+example (f : Expr.Frame) : viewOf f isInRank (some 3) = .ok (some (`is_in_rank,
+    .region ⟨⟨.local cta 3, ⟨(`is_in_rank).toString⟩, 0⟩, Expr.denseAxes [8], .int, false⟩)) := by rfl
+-- The string and the ident give the same region.
+example : Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `threads]) (.string "int32") k22Consts =
+    Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.integer 256]) (.ident `T.int32) := by rfl
+
+-- A data-dependent extent still refuses: a cell read, a name bound to a view, an unbound name,
+-- a negative integer, and a constant outside the frame (the region default binds none).
+private def extentOf (dims : List Value) (consts : List (Name × Expr.Scalar) := k22Consts) :
+    Except String (List Expr.Axis) :=
+  (·.axes) <$> Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list dims) (.ident `T.int32) consts
+
+example : extentOf [.index `cell [.atIndex (.integer 0)]] = .error "shape needs specialization" := by rfl
+example : extentOf [.ident `cell] = .error "shape needs specialization" := by rfl
+example : extentOf [.ident `num_tokens] = .error "shape needs specialization" := by rfl
+example : extentOf [.ident `neg] [(`neg, .integer (-1))] = .error "shape needs specialization" := by rfl
+example : extentOf [.ident `threads] [] = .error "shape needs specialization" := by rfl
+example (f : Expr.Frame) :
+    viewOf f ⟨`x, .local (.list [.binary .mul (.ident `threads) (.integer 2)]) (.string "int32")⟩ =
+      .error "shape needs specialization" := by rfl
+
+-- A dtype string the pin's TVM has but the executor does not model still refuses.
+private def dtypeOf (ty : Value) : Except String (TileDType × Bool) :=
+  (fun r => (r.dtype, r.int64)) <$> Exec.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.integer 8]) ty
+
+example : dtypeOf (.string "int32") = .ok (.int, false) := by rfl
+example : dtypeOf (.string "int64") = .ok (.int, true) := by rfl
+example : dtypeOf (.string "float16") = .ok (.fp16, false) := by rfl
+example : dtypeOf (.string "int8") = .error "unsupported tensor dtype" := by rfl
+example : dtypeOf (.string "float8_e4m3") = .error "unsupported tensor dtype" := by rfl
+example : dtypeOf (.string "Int32") = .error "unsupported tensor dtype" := by rfl
+example (f : Expr.Frame) : viewOf f ⟨`x, .local (.list [.ident `ranks_per_sm]) (.string "int16")⟩ =
+    .error "unsupported tensor dtype" := by rfl
 end TileLangExecTests
