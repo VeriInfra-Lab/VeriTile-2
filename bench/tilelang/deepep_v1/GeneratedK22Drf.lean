@@ -67,14 +67,38 @@ successful run).
    one is a rank-segment occurrence (`K22SegOcc`, after its round-0 return) and the other a
    pre-barrier occurrence or a rank-segment occurrence is ordered by `HB`.
 
-**Not covered:** that `K22RankRound` holds on every run of the generated launch (the roster,
-initial count and pairing are environment premises of the launch; `only`, `arrive` and `ret` need
-the per-thread program order of `syncThreads_round` and the counting argument on the enabled waits)
-and that every rank-CTA occurrence of a run is classified as pre-barrier or `K22SegOcc` (this needs
-`sim_run_fwd` or a cursor run invariant); pre-barrier against pre-barrier pairs (the head
-`DL:78–120`, including two threads' `DL:120` clear shares); cross-CTA pairs with a pre-barrier
-occurrence; the expert segment and its barrier; the reductions after the DL-85 barriers; the
-barrier events themselves; the expert CTAs; and so `DRF` itself; `SoundLaunch`. -/
+**Round 3 (§§10–13).**
+
+7. **`K22RankRound` on runs (§10).** The named per-thread premise `K22PhaseProgram tr c members`:
+   every block-barrier event of CTA `c` on the trace is a member's, and a member's event after `k`
+   earlier ones of its own is `SyncCut.half c 256 k` (what `Cursor.syncThreads_round` gives one
+   thread at a time; writer 1's head run is to discharge it). From it, `K22PhaseProgram.bump`
+   (`only`), `K22PhaseProgram.arrivals` (a member's arrivals are its barrier phase halved, rounded
+   up), `K22PhaseProgram.arriveAt` / `.returnAt` (barrier phase `2 m` is the round-`m` arrival,
+   `2 m + 1` the round-`m` return) and, with the enabled waits of every run
+   (`k22WaitsHeld_of_run`, from `Run.waits_held`), the counting argument
+   `K22PhaseProgram.no_lag` (`ret`). Hence `k22RankRound_of_trace`, `k22RankRound_of_run` and
+   `genK22C_rankRound_of_run`: on every run of `genLaunchC`, `K22RankRound` holds under the
+   environment premises (roster of 256 distinct threads of `c`, initial count 0; `genLaunchC`
+   copies both from the environment) and `K22PhaseProgram` on the run's trace.
+8. **A full round (§11).** `k22RankRound_fullRound`: the 512-event history in which all 256
+   threads arrive and then all return satisfies `K22PhaseProgram` and the enabled-wait condition,
+   so `K22RankRound`, and every arrival with every return forms a `RoundEdge`.
+9. **Round 1 (§12).** `genK22C_rankRound1_noRace`: the `m = 1` case (the DL-85 rank barrier, the
+   second barrier with the clear barrier): a rank-segment occurrence before its thread's round-1
+   arrival and an occurrence after another thread's round-1 return are `HB`-ordered.
+10. **Barrier events (§13).** `syncCut_half_noAccess`, `dataRace_not_barrier`: the halves act on
+    a phase counter, not a memory word, so they access no cell and are in no `DataRace` witness.
+
+**Not covered:** the discharge of `K22PhaseProgram` on the runs of the generated launch (it needs
+writer 1's head run: no event other than the F5 cut writes or waits on a block phase object, and
+the cursor's barrier phase counts the thread's barrier events), and that every rank-CTA occurrence
+of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
+`sim_run_fwd` or a cursor run invariant); the footprint of the reductions after the DL-85 barrier
+(§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
+pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
+cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
+CTAs; and so `DRF` itself; `SoundLaunch`. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.TileScaleDeepEPV1.Layout
@@ -829,5 +853,612 @@ theorem k22RankRound_nonvacuous {P : Type} (l : Launch P) (c : Cta) :
     simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, Agent.cta?]
   · exact ⟨_, rfl, rfl, by simp [Occurrence.event?, SyncCut.half],
       by simp [phaseArrivals, Occurrence.event?, SyncCut.half, Event.bump?]⟩
+
+/-! ## 10. The rank-CTA run invariant on runs (round 3, step 1) -/
+
+/-- The block phase object of CTA `c` (`T.sync_threads()` with 256 threads). -/
+abbrev k22Phase (c : Cta) : Counter := SyncCut.phaseObject c 256
+
+/-- Event `e` is a block-barrier event of CTA `c`: a write of its phase object or a wait on it. -/
+def IsPhaseEv (c : Cta) : Event → Bool
+  | .wait o _ _ _ => decide (o = k22Phase c)
+  | e => decide (e.bump?.map Bump.counter = some (k22Phase c))
+
+/-- The block-barrier events of CTA `c` that `A` issued in `tr`: the barrier phase of the F5 cut. -/
+def phaseCount (tr : Trace) (c : Cta) (A : Agent) : Nat :=
+  tr.countP fun x => decide (x.1 = A) && IsPhaseEv c x.2
+
+/-- UNSIGNED. **The per-thread program-order premise of the block barrier.** On the trace `tr`,
+every block-barrier event of CTA `c` is issued by a member, and a member's event after `k` earlier
+block-barrier events of its own is `SyncCut.half c 256 k`. This is what `Cursor.syncThreads_round`
+says one thread at a time (the F5 cut issues event `k` at barrier phase `k`; the phase is 0 at the
+start and grows by one per event), stated on the trace so that a run invariant of the head run of
+writer 1 can discharge it. -/
+def K22PhaseProgram (tr : Trace) (c : Cta) (members : List Agent) : Prop :=
+  ∀ pre x post, tr = pre ++ x :: post → IsPhaseEv c x.2 = Bool.true →
+    x.1 ∈ members ∧ x.2 = SyncCut.half c 256 (phaseCount pre c x.1)
+
+/-- Every wait on the block phase object of CTA `c` in `tr` held on the count before it. -/
+def K22WaitsHeld (init : Counter → Nat) (tr : Trace) (c : Cta) : Prop :=
+  ∀ pre x post, tr = pre ++ x :: post → ∀ cmp n m, x.2 = .wait (k22Phase c) cmp n m →
+    cmp.holds (Counter.value init pre (k22Phase c)) n
+
+/-- The premise checked entry by entry, each against the entries before it. -/
+theorem K22PhaseProgram.of_entries {tr : Trace} {c : Cta} {members : List Agent}
+    (each : ∀ i (hi : i < tr.length), IsPhaseEv c tr[i].2 = Bool.true →
+      tr[i].1 ∈ members ∧ tr[i].2 = SyncCut.half c 256 (phaseCount (tr.take i) c tr[i].1)) :
+    K22PhaseProgram tr c members := by
+  intro pre x post e
+  subst e
+  have lt : pre.length < (pre ++ x :: post).length := by simp
+  have hx : (pre ++ x :: post)[pre.length] = x := by simp
+  have ht : (pre ++ x :: post).take pre.length = pre := by simp
+  simpa only [hx, ht] using each pre.length lt
+
+/-- **Enabled waits.** On every run of a launch, every wait on a block phase object held. -/
+theorem k22WaitsHeld_of_run {P : Type} {l : Launch P} {σ : DistState} {sched : Schedule}
+    {f : Config P} (run : Run l (l.initial σ) sched f) (c : Cta) :
+    K22WaitsHeld l.initialCount f.trace c := by
+  intro pre x post e cmp n m hw
+  obtain ⟨a, ev⟩ := x
+  simp only at hw
+  subst hw
+  exact Run.waits_held run e (by intro p h; simp [SyncCut.phaseObject] at h)
+
+theorem isPhaseEv_half (c : Cta) (k : Nat) : IsPhaseEv c (SyncCut.half c 256 k) = Bool.true := by
+  unfold SyncCut.half; split <;> simp [IsPhaseEv, Event.bump?]
+
+theorem isPhaseEv_of_bump {c : Cta} {e : Event} {b : Bump} (hb : e.bump? = some b)
+    (hc : b.counter = k22Phase c) : IsPhaseEv c e = Bool.true := by
+  cases e <;> simp_all [IsPhaseEv, Event.bump?]
+
+theorem half_bump_counter (c : Cta) (k : Nat) :
+    (SyncCut.half c 256 k).bump?.map Bump.counter =
+      if k % 2 = 0 then some (k22Phase c) else none := by
+  by_cases hk : k % 2 = 0 <;> simp [SyncCut.half, hk, Event.bump?]
+
+/-- Under the premise, every write of the phase object in `tr` is a member's arrival half. -/
+theorem K22PhaseProgram.bump {tr : Trace} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram tr c members) {x : Agent × Event} (hx : x ∈ tr) {b : Bump}
+    (hb : x.2.bump? = some b) (hc : b.counter = k22Phase c) :
+    x.1 ∈ members ∧ x.2 = .bump ⟨k22Phase c, .add, 1, .atomic .cta .release⟩ := by
+  obtain ⟨pre, post, e⟩ := List.append_of_mem hx
+  obtain ⟨hm, hh⟩ := hp pre x post e (isPhaseEv_of_bump hb hc)
+  refine ⟨hm, ?_⟩
+  rw [hh] at hb ⊢
+  unfold SyncCut.half at hb ⊢
+  split
+  · rfl
+  · rename_i hk; simp [hk, Event.bump?] at hb
+
+theorem K22PhaseProgram.prefix {tr pre rest : Trace} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram tr c members) (e : tr = pre ++ rest) : K22PhaseProgram pre c members := by
+  intro p x q e' hx
+  exact hp p x (q ++ rest) (by simp [e, e']) hx
+
+private theorem countP_snoc' (tr : Trace) (x : Agent × Event) (q : Agent × Event → Bool) :
+    (tr ++ [x]).countP q = tr.countP q + if q x then 1 else 0 := by
+  simp [List.countP_append]
+
+private theorem k22_arrivals_snoc (tr : Trace) (x : Agent × Event) (who : Agent) (c : Counter) :
+    Trace.arrivals (tr ++ [x]) who c = Trace.arrivals tr who c +
+      if x.1 = who ∧ x.2.bump?.map Bump.counter = some c then 1 else 0 := by
+  simp [Trace.arrivals, List.countP_append]
+
+theorem phaseCount_snoc (tr : Trace) (x : Agent × Event) (c : Cta) (A : Agent) :
+    phaseCount (tr ++ [x]) c A = phaseCount tr c A +
+      if (decide (x.1 = A) && IsPhaseEv c x.2) then 1 else 0 :=
+  countP_snoc' tr x _
+
+/-- **Arrival counts from the barrier phase.** Under the premise, a member's arrivals on the phase
+object in a prefix are half its barrier phase, rounded up. -/
+theorem K22PhaseProgram.arrivals {tr : Trace} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram tr c members) (A : Agent) :
+    Trace.arrivals tr A (k22Phase c) = (phaseCount tr c A + 1) / 2 := by
+  induction tr using List.reverseRecOn with
+  | nil => simp [Trace.arrivals, phaseCount]
+  | append_singleton tr x ih =>
+    have ih' := ih (hp.prefix rfl)
+    rw [k22_arrivals_snoc, phaseCount_snoc, ih']
+    by_cases hA : x.1 = A
+    · by_cases hph : IsPhaseEv c x.2 = Bool.true
+      · obtain ⟨-, hh⟩ := hp tr x [] rfl hph
+        rw [hA] at hh
+        rw [hh, half_bump_counter, isPhaseEv_half]
+        generalize phaseCount tr c A = k
+        by_cases hk : k % 2 = 0 <;> simp [hA, hk] <;> omega
+      · have hn : x.2.bump?.map Bump.counter ≠ some (k22Phase c) := by
+          intro h
+          obtain ⟨b, hb, hc⟩ := Option.map_eq_some_iff.1 h
+          exact hph (isPhaseEv_of_bump hb hc)
+        simp [hA, hph, hn]
+    · simp [hA]
+
+/-- A member's block-barrier event after `k` earlier ones of its own. -/
+theorem phaseCount_nth {tr : Trace} {c : Cta} {A : Agent} {k : Nat}
+    (more : k < phaseCount tr c A) :
+    ∃ p1 x p2, tr = p1 ++ x :: p2 ∧ x.1 = A ∧ IsPhaseEv c x.2 = Bool.true ∧
+      phaseCount p1 c A = k := by
+  induction tr using List.reverseRecOn with
+  | nil => simp [phaseCount] at more
+  | append_singleton tr x ih =>
+    rw [phaseCount_snoc] at more
+    by_cases lt : k < phaseCount tr c A
+    · obtain ⟨p1, y, p2, rfl, h⟩ := ih lt
+      exact ⟨p1, y, p2 ++ [x], by simp, h⟩
+    · split at more
+      · rename_i hx
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hx
+        exact ⟨tr, x, [], by simp, hx.1, hx.2, by omega⟩
+      · omega
+
+private theorem k22_sum_indicator {members : List Agent} (nodup : members.Nodup) {a : Agent}
+    (mem : a ∈ members) : (members.map fun z => if a = z then 1 else 0).sum = 1 := by
+  induction members with
+  | nil => cases mem
+  | cons z zs ih =>
+    rw [List.nodup_cons] at nodup
+    simp only [List.map_cons, List.sum_cons]
+    by_cases az : a = z
+    · subst az
+      have : (zs.map fun z => if a = z then 1 else 0).sum = 0 := by
+        rw [List.sum_eq_zero_iff]; intro k hk
+        obtain ⟨z, hz, rfl⟩ := List.mem_map.1 hk
+        rw [if_neg (fun e => nodup.1 (by rw [e]; exact hz))]
+      simp [this]
+    · rw [if_neg az, ih nodup.2 ((List.mem_cons.1 mem).resolve_left az)]
+
+/-- On a trace in which every write of `c` is an `add 1` by a member, the count of `c` is its
+initial count plus the members' arrivals (a copy of a private lemma of `Dist/Roster.lean`). -/
+private theorem k22_value_eq_sum {init : Counter → Nat} {c : Counter} {members : List Agent}
+    (nodup : members.Nodup) {tr : Trace}
+    (adds : ∀ x ∈ tr, ∀ b, x.2.bump? = some b → b.counter = c →
+      x.1 ∈ members ∧ b.op = .add ∧ b.amount = 1) :
+    Counter.value init tr c = init c + (members.map fun z => Trace.arrivals tr z c).sum := by
+  induction tr using List.reverseRecOn with
+  | nil => simp [Counter.value, Trace.arrivals]
+  | append_singleton tr x ih =>
+    have ih' := ih (fun y hy => adds y (by simp [hy]))
+    have hv : Counter.value init (tr ++ [x]) c =
+        match x.2.bump? with
+        | some b => if b.counter = c then b.op.apply (Counter.value init tr c) b.amount
+          else Counter.value init tr c
+        | none => Counter.value init tr c := by
+      unfold Counter.value; rw [List.foldl_append]; rfl
+    rw [hv]
+    simp only [k22_arrivals_snoc, List.sum_map_add]
+    cases hb : x.2.bump? with
+    | none => simp [ih']
+    | some b =>
+      by_cases hc : b.counter = c
+      · obtain ⟨mem, op, amount⟩ := adds x (by simp) b hb hc
+        simp only [hc, if_true, Option.map_some, and_true, op, amount, SignalOp.apply]
+        rw [k22_sum_indicator nodup mem, ih']
+        exact Nat.add_assoc _ _ _
+      · simp [hc, ih']
+
+private theorem k22_sum_le {members : List Agent} {f : Agent → Nat} {k : Nat}
+    (le : ∀ z ∈ members, f z ≤ k) : (members.map f).sum ≤ k * members.length := by
+  induction members with
+  | nil => simp
+  | cons z zs ih =>
+    simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.mul_succ]
+    have := ih (fun u hu => le u (.tail _ hu)); have := le z (.head _); omega
+
+private theorem k22_sum_lt {members : List Agent} {f : Agent → Nat} {k : Nat} {y : Agent}
+    (le : ∀ z ∈ members, f z ≤ k) (mem : y ∈ members) (lt : f y < k) :
+    (members.map f).sum < k * members.length := by
+  induction members with
+  | nil => cases mem
+  | cons z zs ih =>
+    simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.mul_succ]
+    have hz := le z (.head _)
+    have rest := k22_sum_le (fun u hu => le u (List.mem_cons_of_mem z hu))
+    rcases List.mem_cons.1 mem with rfl | hy
+    · omega
+    · have := ih (fun u hu => le u (.tail _ hu)) hy; omega
+
+/-- UNSIGNED. **The counting argument on the enabled waits.** Under the per-thread premise, with
+256 distinct members, initial count 0 and every block-phase wait held: when any thread issues a
+round-`m` return, every member has made at least `m + 1` arrivals. A member that ran ahead passed
+its own round-`m` return earlier, and there (by induction) nobody was behind. -/
+theorem K22PhaseProgram.no_lag {init : Counter → Nat} {tr : Trace} {c : Cta}
+    {members : List Agent} (hp : K22PhaseProgram tr c members) (hw : K22WaitsHeld init tr c)
+    (hlen : members.length = 256) (hnd : members.Nodup) (hinit : init (k22Phase c) = 0) :
+    ∀ pre x post (m : Nat), tr = pre ++ x :: post → x.2 = SyncCut.half c 256 (2 * m + 1) →
+      ∀ y ∈ members, m + 1 ≤ Trace.arrivals pre y (k22Phase c) := by
+  intro pre
+  induction h : pre.length using Nat.strong_induction_on generalizing pre with
+  | _ len ih =>
+  intro x post m e hx y hy
+  have held := hw pre x post e .ge _ _ (by rw [hx, Cursor.half_odd])
+  have adds : ∀ z ∈ pre, ∀ b, z.2.bump? = some b → b.counter = k22Phase c →
+      z.1 ∈ members ∧ b.op = .add ∧ b.amount = 1 := by
+    intro z hz b hb hc
+    obtain ⟨hm, hh⟩ := hp.bump (by rw [e]; exact List.mem_append_left _ hz) hb hc
+    rw [hh] at hb; cases hb
+    exact ⟨hm, rfl, rfl⟩
+  simp only [Cmp.holds] at held
+  rw [k22_value_eq_sum hnd adds, hinit, Nat.zero_add] at held
+  by_contra lag
+  have lt : Trace.arrivals pre y (k22Phase c) < m + 1 := Nat.lt_of_not_le lag
+  obtain ⟨z, hz, ahead⟩ : ∃ z ∈ members, m + 1 < Trace.arrivals pre z (k22Phase c) := by
+    by_contra none
+    simp only [not_exists, not_and, Nat.not_lt] at none
+    have := k22_sum_lt none hy lt
+    rw [hlen] at this
+    omega
+  have hpre := hp.prefix (rest := x :: post) e
+  rw [hpre.arrivals] at ahead
+  obtain ⟨p1, x', p2, e1, hx1, hph, hcount⟩ :=
+    phaseCount_nth (tr := pre) (c := c) (A := z) (k := 2 * m + 1) (by omega)
+  have e' : tr = p1 ++ x' :: (p2 ++ x :: post) := by simp [e, e1]
+  obtain ⟨-, hh⟩ := hp p1 x' _ e' hph
+  rw [hx1, hcount] at hh
+  have shorter : p1.length < len := by
+    rw [← h, e1]; simp only [List.length_append, List.length_cons]; omega
+  have caught := ih p1.length shorter p1 rfl x' _ m e' hh y hy
+  have mono : Trace.arrivals p1 y (k22Phase c) ≤ Trace.arrivals pre y (k22Phase c) :=
+    (List.IsPrefix.sublist ⟨x' :: p2, e1.symm⟩).countP_le
+  omega
+
+/-- Under `only`, the arrivals as `RoundEdge` counts them are the arrivals as the roster
+discipline counts them. -/
+theorem phaseArrivals_eq_arrivals {h : History} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) (n : Nat) (who : Agent) :
+    phaseArrivals h c n who =
+      Trace.arrivals ((h.take n).filterMap Occurrence.event?) who (k22Phase c) := by
+  unfold phaseArrivals Trace.arrivals
+  apply List.countP_congr
+  intro ae hae
+  have hmem : ae ∈ h.filterMap Occurrence.event? := by
+    obtain ⟨x, hx, he⟩ := List.mem_filterMap.1 hae
+    exact List.mem_filterMap.2 ⟨x, List.mem_of_mem_take hx, he⟩
+  simp only [decide_eq_true_eq]
+  constructor
+  · rintro ⟨h1, h2⟩; exact ⟨h1, by rw [h2]; rfl⟩
+  · rintro ⟨h1, h2⟩
+    obtain ⟨b, hb, hc⟩ := Option.map_eq_some_iff.1 h2
+    obtain ⟨-, hh⟩ := hp.bump hmem hb hc
+    exact ⟨h1, by rw [hh]; rfl⟩
+
+/-- The trace of a history splits at a position with an event. -/
+theorem filterMap_split {h : History} {j : Nat} {ae : Agent × Event}
+    (hj : (h[j]? >>= Occurrence.event?) = some ae) :
+    h.filterMap Occurrence.event? = (h.take j).filterMap Occurrence.event? ++ ae ::
+      (h.drop (j + 1)).filterMap Occurrence.event? := by
+  cases hx : h[j]? with
+  | none => rw [hx] at hj; cases hj
+  | some x =>
+    rw [hx] at hj
+    obtain ⟨hlt, rfl⟩ := List.getElem?_eq_some_iff.1 hx
+    have hj' : h[j].event? = some ae := hj
+    conv_lhs => rw [← List.take_append_drop j h, ← List.getElem_cons_drop hlt]
+    rw [List.filterMap_append, List.filterMap_cons_some hj']
+
+/-- UNSIGNED. **`K22RankRound` from the per-thread premise and the enabled waits.** On a history
+whose trace satisfies the per-thread premise `K22PhaseProgram` and whose block-phase waits held,
+the run invariant holds once the launch's roster of the phase object has 256 distinct threads of
+CTA `c` and its initial count is 0 (the environment premises). `only` comes from the premise,
+`ret` from the counting argument `K22PhaseProgram.no_lag`, `pairs` from the threads' CTA scope. -/
+theorem k22RankRound_of_trace {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (hros : l.roster (k22Phase c) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t) (hinit : l.initialCount (k22Phase c) = 0)
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members)
+    (hw : K22WaitsHeld l.initialCount (h.filterMap Occurrence.event?) c) :
+    K22RankRound l h c members := by
+  refine ⟨hros, hlen, hnd, hinit, ?_, ?_, ?_⟩
+  · intro x hx ae hae b hb hc
+    exact hp.bump (List.mem_filterMap.2 ⟨x, hx, hae⟩) hb hc
+  · intro j b m hj who hwho
+    rw [phaseArrivals_eq_arrivals hp]
+    exact hp.no_lag hw hlen hnd hinit _ _ _ m (filterMap_split hj) rfl who hwho
+  · intro p a b ha hb
+    obtain ⟨g, t, rfl⟩ := hthr a ha
+    obtain ⟨g', t', rfl⟩ := hthr b hb
+    simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, Agent.cta?]
+
+/-- UNSIGNED. **`K22RankRound` on every run.** On every run of any launch whose roster of CTA `c`'s
+block phase object has 256 distinct threads of `c` and whose initial count is 0, the run invariant
+holds on the final history, given the per-thread premise `K22PhaseProgram` on its trace. -/
+theorem k22RankRound_of_run {P : Type} {l : Launch P} {σ : DistState} {sched : Schedule}
+    {f : Config P} (run : Run l (l.initial σ) sched f) {c : Cta} {members : List Agent}
+    (hros : l.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : l.initialCount (k22Phase c) = 0) (hp : K22PhaseProgram f.trace c members) :
+    K22RankRound l f.history c members :=
+  k22RankRound_of_trace hros hlen hnd hthr hinit hp (k22WaitsHeld_of_run run c)
+
+/-- UNSIGNED. **`K22RankRound` on the runs of the generated launch.** `genLaunchC` copies the
+environment's roster and initial counts (`Scale.threadLaunch`), so on every run of it the run
+invariant of rank CTA `c` holds under the environment premises and the per-thread premise. -/
+theorem genK22C_rankRound_of_run (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0) (hp : K22PhaseProgram f.trace c members) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  k22RankRound_of_run run hros hlen hnd hthr hinit hp
+
+/-- UNSIGNED. **The round of an arrival from the barrier phase.** Under the premise, a block-barrier
+event of thread `A` at position `a` whose barrier phase (its earlier block-barrier events) is `2 m`
+is its round-`m` arrival (`ArriveAt`). -/
+theorem K22PhaseProgram.arriveAt {h : History} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) {A : Agent} {a m : Nat}
+    {x : Occurrence} (hx : h[a]? = some x) (hpx : x.program? = some A) {e : Event}
+    (he : x.event? = some (A, e)) (hph : IsPhaseEv c e = Bool.true)
+    (hk : phaseCount ((h.take a).filterMap Occurrence.event?) c A = 2 * m) :
+    ArriveAt h c A m a := by
+  have hj : (h[a]? >>= Occurrence.event?) = some (A, e) := by rw [hx]; exact he
+  have hs := filterMap_split hj
+  obtain ⟨-, hh⟩ := hp _ _ _ hs hph
+  simp only at hh
+  rw [hk] at hh
+  subst hh
+  refine ⟨x, hx, hpx, he, ?_⟩
+  rw [phaseArrivals_eq_arrivals hp, List.take_add_one, hx]
+  simp only [Option.toList_some, List.filterMap_append, List.filterMap_cons, he,
+    List.filterMap_nil]
+  rw [k22_arrivals_snoc, (hp.prefix hs).arrivals, hk, Cursor.half_even]
+  simp [Event.bump?]
+  omega
+
+/-- UNSIGNED. **The round of a return from the barrier phase.** Under the premise, a block-barrier
+event of thread `A` at position `w` whose barrier phase is `2 m + 1` is its round-`m` return. -/
+theorem K22PhaseProgram.returnAt {h : History} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) {A : Agent} {w m : Nat}
+    {x : Occurrence} (hx : h[w]? = some x) (hpx : x.program? = some A) {e : Event}
+    (he : x.event? = some (A, e)) (hph : IsPhaseEv c e = Bool.true)
+    (hk : phaseCount ((h.take w).filterMap Occurrence.event?) c A = 2 * m + 1) :
+    ReturnAt h c A m w := by
+  have hj : (h[w]? >>= Occurrence.event?) = some (A, e) := by rw [hx]; exact he
+  obtain ⟨-, hh⟩ := hp _ _ _ (filterMap_split hj) hph
+  simp only at hh
+  rw [hk] at hh
+  subst hh
+  exact ⟨x, hx, hpx, he⟩
+
+/-! ## 11. The run invariant on a full round of 256 threads (round 3, step 2) -/
+
+/-- The events of `T.sync_threads()` event `k` of threads `0 … n - 1` of group 0 of CTA `c`. -/
+def roundBlock (c : Cta) (k n : Nat) : Trace :=
+  (List.range n).map fun t => (Agent.thread c 0 t, SyncCut.half c 256 k)
+
+/-- One full round of the 256 threads of CTA `c`: every thread arrives, then every thread returns. -/
+def k22RoundTrace (c : Cta) : Trace := roundBlock c 0 256 ++ roundBlock c 1 256
+
+/-- The history issuing that trace, one program occurrence per event. -/
+def k22RoundHistory (c : Cta) : History :=
+  (k22RoundTrace c).map fun ae => .issued ae.1 ⟨ae.1, ae.2, .noValue⟩
+
+theorem k22RoundHistory_take (c : Cta) (n : Nat) :
+    ((k22RoundHistory c).take n).filterMap Occurrence.event? = (k22RoundTrace c).take n := by
+  simp [k22RoundHistory, ← List.map_take, List.filterMap_map, Occurrence.event?]
+
+theorem k22RoundHistory_trace (c : Cta) :
+    (k22RoundHistory c).filterMap Occurrence.event? = k22RoundTrace c := by
+  have := k22RoundHistory_take c (k22RoundHistory c).length
+  rwa [List.take_length, show (k22RoundHistory c).length = (k22RoundTrace c).length by
+    simp [k22RoundHistory], List.take_length] at this
+
+theorem phaseCount_append (A B : Trace) (c : Cta) (u : Agent) :
+    phaseCount (A ++ B) c u = phaseCount A c u + phaseCount B c u := List.countP_append ..
+
+theorem phaseCount_roundBlock (c : Cta) (k u : Nat) : ∀ n,
+    phaseCount (roundBlock c k n) c (.thread c 0 u) = if u < n then 1 else 0
+  | 0 => by simp [roundBlock, phaseCount]
+  | n + 1 => by
+    rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, phaseCount_snoc,
+      ← roundBlock, phaseCount_roundBlock c k u n, isPhaseEv_half]
+    by_cases h1 : u < n
+    · have : n ≠ u := by omega
+      simp [h1, this, show u < n + 1 by omega]
+    · by_cases h2 : u = n
+      · subst h2; simp
+      · simp [h1, Ne.symm h2, show ¬ u < n + 1 by omega]
+
+theorem roundBlock_take (c : Cta) (k n t : Nat) :
+    (roundBlock c k n).take t = roundBlock c k (min t n) := by
+  simp [roundBlock, ← List.map_take, List.take_range]
+
+private theorem k22_splits_snoc {Q : Trace → Agent × Event → Prop} {tr : Trace}
+    {x : Agent × Event} (h : ∀ pre y post, tr = pre ++ y :: post → Q pre y) (hx : Q tr x) :
+    ∀ pre y post, tr ++ [x] = pre ++ y :: post → Q pre y := by
+  intro pre y post e
+  rcases List.eq_nil_or_concat post with rfl | ⟨post', w, rfl⟩
+  · obtain ⟨e1, e2⟩ := List.append_inj' e rfl
+    simp only [List.cons.injEq, and_true] at e2
+    subst e1; subst e2; exact hx
+  · have e' : tr ++ [x] = (pre ++ y :: post') ++ [w] := by simpa using e
+    exact h pre y post' (List.append_inj' e' rfl).1
+
+theorem K22PhaseProgram.append_block {A : Trace} {c : Cta} {k : Nat}
+    (hA : K22PhaseProgram A c (k22Members c))
+    (hk : ∀ u < 256, phaseCount A c (.thread c 0 u) = k) :
+    ∀ n ≤ 256, K22PhaseProgram (A ++ roundBlock c k n) c (k22Members c)
+  | 0, _ => by simpa [roundBlock] using hA
+  | n + 1, hn => by
+    have ih := K22PhaseProgram.append_block hA hk n (by omega)
+    rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, ← List.append_assoc,
+      ← roundBlock]
+    refine k22_splits_snoc ih fun _ => ⟨?_, ?_⟩
+    · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+      exact ⟨n, by omega, by simp⟩
+    · simp only
+      rw [phaseCount_append, hk n (by omega), phaseCount_roundBlock]
+      simp
+
+/-- `Counter.value` after a block. -/
+theorem value_roundBlock (init : Counter → Nat) (A : Trace) (c : Cta) (k : Nat) : ∀ n,
+    Counter.value init (A ++ roundBlock c k n) (k22Phase c) =
+      Counter.value init A (k22Phase c) + if k % 2 = 0 then n else 0
+  | 0 => by simp [roundBlock]
+  | n + 1 => by
+    rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, ← List.append_assoc,
+      ← roundBlock]
+    have hv : ∀ (tr : Trace) (x : Agent × Event), Counter.value init (tr ++ [x]) (k22Phase c) =
+        match x.2.bump? with
+        | some b => if b.counter = k22Phase c then
+            b.op.apply (Counter.value init tr (k22Phase c)) b.amount
+          else Counter.value init tr (k22Phase c)
+        | none => Counter.value init tr (k22Phase c) := by
+      intro tr x; unfold Counter.value; rw [List.foldl_append]; rfl
+    rw [hv, value_roundBlock init A c k n]
+    by_cases hk : k % 2 = 0 <;> simp [SyncCut.half, hk, Event.bump?, SignalOp.apply]
+    all_goals rfl
+
+theorem K22WaitsHeld.append_block {init : Counter → Nat} {A : Trace} {c : Cta} {k : Nat}
+    (hA : K22WaitsHeld init A c)
+    (hk : k % 2 = 1 → (k / 2 + 1) * 256 ≤ Counter.value init A (k22Phase c)) :
+    ∀ n, K22WaitsHeld init (A ++ roundBlock c k n) c
+  | 0 => by simpa [roundBlock] using hA
+  | n + 1 => by
+    have ih := K22WaitsHeld.append_block hA hk n
+    rw [roundBlock, List.range_succ, List.map_append, List.map_singleton, ← List.append_assoc,
+      ← roundBlock]
+    refine k22_splits_snoc ih fun cmp n' m hw => ?_
+    rw [value_roundBlock]
+    simp only at hw
+    unfold SyncCut.half at hw
+    split at hw
+    · cases hw
+    · rename_i hodd
+      simp only [Event.wait.injEq] at hw
+      obtain ⟨-, rfl, rfl, -⟩ := hw
+      simp only [Cmp.holds, hodd, if_false, Nat.add_zero]
+      exact hk (by omega)
+
+/-- Launch `l` with the roster `k22Members c` for every counter and zero initial counts. -/
+def k22RoundLaunch {P : Type} (l : Launch P) (c : Cta) : Launch P :=
+  { l with roster := fun _ => some (k22Members c), abstractInitial := fun _ => 0 }
+
+/-- UNSIGNED. **Non-vacuity of `K22RankRound` on a full round.** On any launch with the roster
+`k22Members c` and zero initial counts, the history of one full round of all 256 threads (every
+thread arrives, then every thread returns) satisfies the per-thread premise `K22PhaseProgram` and
+the enabled-wait condition, hence (`k22RankRound_of_trace`) the run invariant; every thread's
+arrival is its round-0 arrival, every thread's return its round-0 return, and every arrival with
+every return forms a `RoundEdge`. -/
+theorem k22RankRound_fullRound {P : Type} (l : Launch P) (c : Cta) :
+    K22PhaseProgram (k22RoundTrace c) c (k22Members c) ∧
+      K22WaitsHeld (k22RoundLaunch l c).initialCount (k22RoundTrace c) c ∧
+      K22RankRound (k22RoundLaunch l c)
+        (k22RoundHistory c) c (k22Members c) ∧
+      ∀ t < 256, ∀ t' < 256,
+        ArriveAt (k22RoundHistory c) c (.thread c 0 t) 0 t ∧
+        ReturnAt (k22RoundHistory c) c (.thread c 0 t') 0 (256 + t') ∧
+        ∀ p, RoundEdge (k22RoundLaunch l c) (k22RoundHistory c) p t (256 + t') := by
+  have h0 : K22PhaseProgram ([] ++ roundBlock c 0 256) c (k22Members c) :=
+    K22PhaseProgram.append_block (fun pre x post e => by simp at e)
+      (fun u _ => by simp [phaseCount]) 256 le_rfl
+  have hp : K22PhaseProgram (k22RoundTrace c) c (k22Members c) :=
+    K22PhaseProgram.append_block (by simpa using h0)
+      (fun u hu => by rw [phaseCount_roundBlock]; simp [hu]) 256 le_rfl
+  have w0 : K22WaitsHeld (k22RoundLaunch l c).initialCount ([] ++ roundBlock c 0 256) c :=
+    K22WaitsHeld.append_block (fun pre x post e => by simp at e) (by simp) 256
+  have hv0 : 1 % 2 = 1 → (1 / 2 + 1) * 256 ≤
+      Counter.value (k22RoundLaunch l c).initialCount (roundBlock c 0 256) (k22Phase c) := by
+    intro _
+    rw [← List.nil_append (roundBlock c 0 256), value_roundBlock]
+    simp [Counter.value, k22RoundLaunch, Launch.initialCount, SyncCut.phaseObject]
+  have hw : K22WaitsHeld (k22RoundLaunch l c).initialCount (k22RoundTrace c) c :=
+    K22WaitsHeld.append_block (by simpa using w0) hv0 256
+  have hmem : ∀ a ∈ k22Members c, ∃ g t, a = .thread c g t := by
+    intro a ha
+    obtain ⟨t, -, rfl⟩ := List.mem_map.1 ha
+    exact ⟨0, t, rfl⟩
+  have hp' : K22PhaseProgram ((k22RoundHistory c).filterMap Occurrence.event?) c (k22Members c) := by
+    rw [k22RoundHistory_trace]; exact hp
+  have R : K22RankRound (k22RoundLaunch l c)
+      (k22RoundHistory c) c (k22Members c) :=
+    k22RankRound_of_trace rfl (by simp [k22Members])
+      (List.Nodup.map (fun a b e => by injection e) List.nodup_range) hmem
+      (by simp [k22RoundLaunch, Launch.initialCount, SyncCut.phaseObject])
+      hp' (by rw [k22RoundHistory_trace]; exact hw)
+  refine ⟨hp, hw, R, fun t ht t' ht' => ?_⟩
+  have hA : ArriveAt (k22RoundHistory c) c (.thread c 0 t) 0 t := by
+    refine hp'.arriveAt (x := .issued (.thread c 0 t) ⟨.thread c 0 t, SyncCut.half c 256 0, .noValue⟩)
+      ?_ rfl rfl (isPhaseEv_half c 0) ?_
+    · simp [k22RoundHistory, k22RoundTrace, roundBlock, List.getElem?_append_left, ht]
+    · rw [k22RoundHistory_take, k22RoundTrace, List.take_append_of_le_length (by simp [roundBlock]; omega),
+        roundBlock_take, phaseCount_roundBlock]
+      simp
+  have hB : ReturnAt (k22RoundHistory c) c (.thread c 0 t') 0 (256 + t') := by
+    refine hp'.returnAt (x := .issued (.thread c 0 t') ⟨.thread c 0 t', SyncCut.half c 256 1, .noValue⟩)
+      ?_ rfl rfl (isPhaseEv_half c 1) ?_
+    · simp [k22RoundHistory, k22RoundTrace, roundBlock, List.getElem?_append_right, ht']
+    · rw [k22RoundHistory_take, k22RoundTrace, List.take_append, roundBlock_take, roundBlock_take,
+        phaseCount_append, phaseCount_roundBlock, phaseCount_roundBlock]
+      simp [roundBlock, ht']
+  refine ⟨hA, hB, fun p => R.roundEdge p ?_ ?_ hA hB⟩
+  · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+    exact ⟨t, ht, by simp⟩
+  · simp only [k22Members, List.mem_map, List.mem_range, Agent.thread.injEq]
+    exact ⟨t', ht', by simp⟩
+
+/-! ## 12. The reductions after the DL-85 barrier against the rank segment (round 3, step 3) -/
+
+/-- UNSIGNED. **The DL-85 rank barrier orders the rank segment and the reductions after it.** With
+the clear barrier, the DL-85 rank barrier is a rank-CTA thread's second barrier (phases 2 and 3,
+`genK22C_rank_barrier_events`), so round 1 of the block phase object. Under `K22RankRound`, let
+`x` at `i < j` and `y` at `j` be occurrences of members `cw`, `cw'` of rank CTA `layoutCta rank bx`,
+one a rank-segment occurrence (`K22SegOcc`) before its thread's round-1 arrival and the other an
+occurrence after its thread's round-1 return (any access of the reductions after the DL-85
+barrier). Then `x` happens before `y` at every cell: the rank segment first is
+`K22RankRound.hb` with `m = 1`; the other order cannot happen (`K22RankRound.not_after_before`).
+The class of the reduction occurrence is a premise; it is not derived from the run here. -/
+theorem genK22C_rankRound1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) {P : Type} {l : Launch P} {hist : History}
+    {members : List Agent} {bx : Nat} (R : K22RankRound l hist (Layout.layoutCta rank bx) members)
+    {tx tx' : Nat} (cw cw' : Worker) (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : hist[i]? = some x)
+    (hy : hist[j]? = some y) (hpx : x.program? = some cw.agent)
+    (hpy : y.program? = some cw'.agent) (p : Addr)
+    (hcls : (K22SegOcc cfg clearCfg L rank bx tx cw x ∧
+        BeforeRound hist (Layout.layoutCta rank bx) cw.agent 1 i ∧
+        AfterRound hist (Layout.layoutCta rank bx) cw'.agent 1 j) ∨
+      (AfterRound hist (Layout.layoutCta rank bx) cw.agent 1 i ∧
+        K22SegOcc cfg clearCfg L rank bx tx' cw' y ∧
+        BeforeRound hist (Layout.layoutCta rank bx) cw'.agent 1 j)) :
+    HB l hist p i j := by
+  rcases hcls with ⟨-, hbx, hay⟩ | ⟨hai, -, hbj⟩
+  · exact R.hb p hAm hBm hx hpx hbx hy hpy hay
+  · exact (R.not_after_before hBm hai hbj hij.le).elim
+
+/-! ## 13. The barrier events are not data races (round 3, step 4) -/
+
+/-- UNSIGNED. **A block-barrier event accesses no cell.** Both halves of the generated
+`T.sync_threads()` act on the block phase object, a phase counter and not a memory word, so their
+`Event.accesses` are empty (the atomic release add and the atomic acquire wait are synchronization,
+not memory accesses): an occurrence whose event is a half of the barrier is no access of any cell
+in any kind and mode. -/
+theorem syncCut_half_noAccess {x : Occurrence} {a : Agent} {c : Cta} {n k : Nat}
+    (hx : x.event? = some (a, SyncCut.half c n k)) (p : Addr) (kind : AccessKind)
+    (m : Dist.Mode) : ¬ x.access p kind m := by
+  cases x with
+  | segment => simp [Occurrence.event?] at hx
+  | issued b e =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hx
+    simp only [Occurrence.access, hx.2]
+    unfold SyncCut.half
+    split <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject]
+  | delivered o t s =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hx
+    obtain ⟨-, he⟩ := hx
+    unfold SyncCut.half at he
+    split at he <;> cases he
+
+/-- UNSIGNED. **No data race involves a barrier event.** In every `DataRace` witness of every
+launch and history, neither occurrence is a half of a generated `T.sync_threads()` barrier. -/
+theorem dataRace_not_barrier {x y : Occurrence} {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : x.access p k m) (hay : y.access p k' m') :
+    (∀ a c n r, x.event? ≠ some (a, SyncCut.half c n r)) ∧
+      ∀ a c n r, y.event? ≠ some (a, SyncCut.half c n r) :=
+  ⟨fun _ _ _ _ he => syncCut_half_noAccess he p k m hax,
+    fun _ _ _ _ he => syncCut_half_noAccess he p k' m' hay⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
