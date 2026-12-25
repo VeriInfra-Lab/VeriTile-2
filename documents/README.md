@@ -44,6 +44,9 @@ The end-to-end project plan and roadmap live in the repo root:
 
 ## Paper Preparation
 
+- [DeepEP running example](DeepEPRunningExample.md) — the K22–K28 chain with
+  source lines, Lean references, theorems, assumptions, candidate findings with
+  GPU evidence, and per-kernel status (working material, unsigned).
 - [MLSys 2027 submission plan](MLSys2027Plan.md) — paper positioning,
   evidence gaps, ordered tasks, evaluation design, and proposed schedule
   (in Chinese). This planning document is separate from the semantic contracts
