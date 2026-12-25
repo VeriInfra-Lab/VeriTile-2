@@ -11,18 +11,19 @@ The edits in section 4 are applied after signature.
 1. 新编号 A26 `deepep_v1_poll_loop_bounded`，是 §7 里下一个空号（现有 A1–A25）。A3 一个字不改。
 2. A3 的 Statement 哈希改前改后都是 `1433c77c…7dda`；整个 A3 小节（含 Affected kernels、Status、DL-12）也是同一份字节。
 3. 第 166、378 行的字节不变，它们引用的 `spin_wait_one_blocking_event`（FrozenDefinitions 第 2741 行）也不变。
-4. A26 的 Statement 就是原来的 (c)，只改指代：“clause”→“entry”（3 处），“unlike (a) and (b)”→“unlike A3”，删掉“under (c)”“by (c)”（3 处）。新哈希 `8fe8c042…b846`（全文见第 3 节）。
+4. A26 的 Statement 就是原来的 (c)，除第 10 条的措辞外只改指代：“clause”→“entry”（3 处），“unlike (a) and (b)”→“unlike A3”，删掉“under (c)”“by (c)”（3 处）。新哈希 `28753abf…9b5d`（全文见第 3 节）。
 5. 新加了一句：A26 不改也不扩 A3；A3 只读空循环体，A26 点名的循环不归 A3 读。这是结构说明，不是新内容。
 6. 四个轮询循环都在（含 `DC:242–265`），`N` 是定理参数，结论只覆盖“对端在 `N` 步内有进展的运行”，不声称硬件公平。
 7. 原来写进 A3 的 DL-12 追加句，改成 A26 自己的 Claim boundary 段落；A3 的 DL-12 不动。#1 限制表的新行号由协调者在落地时给。
 8. token 循环照旧不在内（第 80 批第 7a 条），要从循环体证。
 9. 签字后的跟进（第 4 节）是新增 Lean `opaque`；A3 在 `Assumptions.lean` 的 `["K11", "K15", "K16"]` 不变。
+10. 按 #2911（#2879 可行性说明）的建议改了措辞：删掉“is read as a loop of at most `N` rounds”，只写成对运行的限制，`N` 仍是定理参数；内容不变，同时适合今后通用的 `while` 读法。Beyond documentation 和 Event interface 两格跟着改了“`N` 圈读法”的说法。
 
 ## 1. What changes
 
 - **A new registry entry, A26.** It is appended to §7 of `documents/dist/PrimitiveSources.md` after A25,
   with its own Statement, Affected kernels and claim boundary (section 3). Its Statement SHA-256 is
-  `8fe8c042d24ac29ffa65fb6bab078c1780c90bbf740f88aed364171814ebb846` (UTF-8, no trailing LF), computed from the text in section 3.
+  `28753abf939e6228011f357fa44c815f24f59109db18fade3b1186e461e49b5d` (UTF-8, no trailing LF), computed from the text in section 3.
 - **A3 is unchanged.** The Statement of A3 `spin_wait_one_blocking_event` keeps its bytes and its SHA-256
   `1433c77ce98d17b03f54c3b5004e251bffe04216254f36f52b4957afb85d7dda`, and so do its other cells and its
   DL-12 claim boundary. Its Affected kernels cell keeps "DeepEP version 1 port: none" and "these forms
@@ -59,13 +60,13 @@ This section is inserted in `documents/dist/PrimitiveSources.md` after the A25 s
 **Name.** `deepep_v1_poll_loop_bounded`. **Class.** semantic source.
 
 **Status.** "Signed by the owner on <date> (owner list <n>; drafted under #2882, owner list 80 item 7b,
-restructured as a separate entry by owner list 81 item 10). Statement SHA-256 `8fe8c042d24ac29ffa65fb6bab078c1780c90bbf740f88aed364171814ebb846` (pinned by
+restructured as a separate entry by owner list 81 item 10). Statement SHA-256 `28753abf939e6228011f357fa44c815f24f59109db18fade3b1186e461e49b5d` (pinned by
 `scripts/check_registry_affected_kernels.py`)."
 
 **Statement** (the signed text, the cell's bytes):
 
 ```text
-Poll loop, bounded. Only for the poll loops that the Affected kernels cell of this entry names, all in kernel code of the DeepEP version 1 port (TileScale at `9ba8a605`, directory `examples/distributed/deepseek_deepep/intranode/`): a `while` loop whose leave test, by its condition or by a `break`, becomes true only through a store of another agent, a peer rank or another warp of the same block, is read as a loop of at most `N` rounds, `N` being a parameter of the theorem that uses this entry. Each of these rounds runs the loop body with the semantics of its statements; unlike A3, no round is merged with another and a failed round keeps its effects. A theorem that uses this entry states its conclusion only for runs in which the peer makes progress within `N` steps: at every execution of such a loop, the store that the leave test needs is read by the polling thread in one of the first `N` rounds, so that the loop leaves within `N` rounds. Runs in which some execution of such a loop has not left after `N` rounds are outside the conclusion, and for them nothing is claimed, neither a result nor a hang. That the peer makes progress within `N` steps is this restriction of the runs and is not claimed of any platform. The entry adds no atomicity, scope, order or visibility: each access of the body has the mode that the row of its primitive gives it (D5, A1, A6, A7, A11, or W1). This entry neither changes nor extends A3: A3 reads only loops with an empty body, and a loop that this entry names is not read by A3. Not covered: any loop that the Affected kernels cell does not name, and every loop whose leave test its own body makes true, such as a loop that counts tokens; its progress is proved from the loop body and is not assumed here
+Poll loop, bounded. Scope: only the poll loops that the Affected kernels cell of this entry names, all in kernel code of the DeepEP version 1 port (TileScale at `9ba8a605`, directory `examples/distributed/deepseek_deepep/intranode/`); each is a `while` loop whose leave test, by its condition or by a `break`, becomes true only through a store of another agent, a peer rank or another warp of the same block. `N` is a parameter of the theorem that uses this entry. Each round of such a loop runs the loop body with the semantics of its statements; unlike A3, no round is merged with another and a failed round keeps its effects. A theorem that uses this entry states its conclusion only for runs in which the peer makes progress within `N` steps: at every execution of such a loop, the store that the leave test needs is read by the polling thread in one of the first `N` rounds, so that the loop leaves within `N` rounds. Runs in which some execution of such a loop has not left after `N` rounds are outside the conclusion, and for them nothing is claimed, neither a result nor a hang. That the peer makes progress within `N` steps is this restriction of the runs and is not claimed of any platform. The entry adds no atomicity, scope, order or visibility: each access of the body has the mode that the row of its primitive gives it (D5, A1, A6, A7, A11, or W1). This entry neither changes nor extends A3: A3 reads only loops with an empty body, and a loop that this entry names is not read by A3. Not covered: any loop that the Affected kernels cell does not name, and every loop whose leave test its own body makes true, such as a loop that counts tokens; its progress is proved from the loop body and is not assumed here
 ```
 
 **Source or rationale.** "Owner list 80 item 7b and owner list 81 item 10. TileScale documents no
@@ -80,11 +81,11 @@ item 7a): the token loops `DD:332`, `DD:343`, `DD:451`, `DD:601`, `DD:612`, `DD:
 K22, K23, K24 and K27 have no `while`."
 
 **Beyond documentation.** "Nothing beyond the run restriction. On a run in which the loop leaves within
-`N` rounds, the `N`-round reading is the loop itself. No document says that every run is such a run
+`N` rounds, the conclusion is about the loop itself: no round is merged with another or dropped. No document says that every run is such a run
 (forward progress, #20)."
 
-**Event interface.** "No constructor. Each round is the events of its body statements, and `N` bounds
-the rounds."
+**Event interface.** "No constructor. Each round is the events of its body statements; `N` appears only
+in the run restriction."
 
 **Claim boundary** (a paragraph under the table, as A3 has DL-12). "Theorems relying on A26 (the K25, K26
 and K28 poll loops named in the Affected kernels cell) hold only for runs in which the peer makes
@@ -94,7 +95,7 @@ They claim nothing for other runs, and they do not prove that the peer makes pro
 
 ## 4. Follow-up edits after signature (no signed text)
 
-- `scripts/check_registry_affected_kernels.py`: add the A26 pin `8fe8c042…b846` to `STATEMENT_HASHES`.
+- `scripts/check_registry_affected_kernels.py`: add the A26 pin `28753abf…9b5d` to `STATEMENT_HASHES`.
   The A3 pin stays `1433c77c…7dda`.
 - `VeriTile/Dist/Assumptions.lean`: a new `opaque deepep_v1_poll_loop_bounded : Prop` with an "A26" doc
   comment, a `TrustAssumption` registration `semantic … "PrimitiveSources.md §7 A26" ["K25", "K26", "K28"]`,
