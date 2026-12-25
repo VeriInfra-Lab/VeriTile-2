@@ -225,6 +225,15 @@ for the worker (`k22Worker_storage_exp`), so `genK22C_expertBarrier_curSim_head`
 `K22ExpertCountBound`, with `threads` now among the `K22FrameCaptures` names (coordinator
 decision).
 
+**Round 20 (§32): the expert counts.** The iterations carry the exact counts (`Fx.iter_ok_pre`, an
+invariant on the processed prefix; `genK22_expBody_ok` now also states each count's increment
+`expHit`): `genK22_expSeg_count` gives count `[tx, e]` after the segment from zero counts, and
+`expHit_sum_threadExpertCount` identifies it, for every column of the CTA's expert range, with
+`L.threadExpertCount bx tx col`, the value the hand thread stores at `.expStore col`.
+`genK22_expertSeg_handCounts` composes the head, the segment and this identity (with
+`experts_per_sm = 4` and `num_experts` of `L`). This is the store-value clause of the expert
+segment's simulation; its `OccSim` (the footprint clauses) is still open.
+
 **Not covered:** a non-vacuous discharge of `hval` (the local `T.clear` value, `K22LoopInv`); the
 frame's binding of the factory constants other than through the candidate premise
 `K22FrameCaptures` (until P9); and the frame at the segment
@@ -7713,16 +7722,24 @@ theorem rowCell_ne {rsh : Expr.Region} {tx e e' : Nat} (h : e ≠ e') :
   simp [rowCell] at this
   omega
 
+/-- UNSIGNED helper. Whether slot `j` of token `t` increments count `e` of the expert segment
+with range `[bv, ev)` (the guard `DL:100` and the column `DL:101`). -/
+def expHit (L : LayoutParams) (bv ev : Int) (t : Fin L.numTokens) (j : Fin L.topK) (e : Nat) : Int :=
+  if L.topkIdx t j = bv + e ∧ L.topkIdx t j < ev then 1 else 0
+
 /-- **One iteration of the `DL:97` body runs** (`DL:98–101`), for token `t` and slot `j`, from a
 frame with `m < M` increments done: the read of `topk_idx[t, j]`, the guard and, when it holds,
-the increment of count `[tx, topk - expert_begin]`. -/
+the increment of count `[tx, topk - expert_begin]`. Round 20: each count `e` grows by exactly
+`expHit … e` (one when the slot's expert is `bv + e` inside `[bv, ev)`). -/
 theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {rank : Rank}
     {tx : Nat} {g1 : Expr.Frame} {bv ev : Int} {rsh : Expr.Region}
     (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh) {M m : Nat} (hm : m < M)
     (t : Fin L.numTokens) (j : Fin L.topK) {σ : DistState} (hσ : ExpMem c g1 rsh tx M m σ) :
     ∃ g, (stmtsFx c expBody lib).run
         (expFrame g1 σ [(`j, .integer j.val), (`i, .integer t.val)]) = .ok g ∧
-      ExpMem c g1 rsh tx M (m + 1) g.memory := by
+      ExpMem c g1 rsh tx M (m + 1) g.memory ∧
+      ∀ e < 4, ∀ w : Int, σ.cell (rowCell rsh tx e) = .of .int w →
+        g.memory.cell (rowCell rsh tx e) = .of .int (w + expHit L bv ev t j e) := by
   let f0 := expFrame g1 σ [(`j, .integer j.val), (`i, .integer t.val)]
   obtain ⟨f1, e1, hn1, hm1, hfl1⟩ := stmtFx_var_ok c lib H.tid `expert_idx H.alloc f0
   have hl1 : f1.names.lookup `expert_idx = some (.region (k22Var c `expert_idx)) := by
@@ -7767,6 +7784,7 @@ theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
   have hrow2 : ∀ e, f2.memory.cell (rowCell rsh tx e) = σ.cell (rowCell rsh tx e) := by
     intro e; rw [mem2 _ (H.rowOut e), hm1]; rfl
   set V := L.topkIdx t j
+  have hVd : L.topkIdx t j = V := rfl
   by_cases hG : bv ≤ V ∧ V < ev
   · -- the increment runs
     have hcol : Expr.eval f2 (.binary .sub (sc `expert_idx) (sc `expert_begin_idx)) =
@@ -7791,7 +7809,7 @@ theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
         show (decide (bv ≤ V) && decide (V < ev)) = Bool.true by simp [hG.1, hG.2]]
       show ((stmtFx c dl101 lib).run f2 >>= (stmtsFx c [] lib).run) = _
       rw [e3s]; rfl
-    refine ⟨W, ?_, ?_⟩
+    refine ⟨W, ?_, ?_, ?_⟩
     · show (stmtsFx c [_, _, _] lib).run f0 = _
       rw [stmtsFx_cons_ok c lib e1, stmtsFx_cons_ok c lib e2, stmtsFx_cons_ok c lib e3b]
       rfl
@@ -7807,6 +7825,20 @@ theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
           show (f2.memory.putCell _ _).cell _ = _
           rw [DistState.cell_putCell_ne _ (rowCell_ne hee), hrow2 e]
           exact hw
+    · intro e he w hw
+      by_cases hee : e = (V - bv).toNat
+      · subst hee
+        have hvw : v = w := by
+          have := hv.symm.trans hw
+          simpa [VeriTile.Triton.MemCell.of] using this
+        have h1 : expHit L bv ev t j (V - bv).toNat = 1 := by
+          unfold expHit; rw [hVd, if_pos ⟨by omega, hG.2⟩]
+        rw [h1, ← hvw]
+        simp [W]
+      · have h0 : expHit L bv ev t j e = 0 := by
+          unfold expHit; rw [hVd, if_neg (fun h => hee (by omega))]
+        show (f2.memory.putCell _ _).cell _ = _
+        rw [h0, DistState.cell_putCell_ne _ (rowCell_ne hee), hrow2 e, hw, add_zero]
   · -- the guard fails
     have hF : (decide (bv ≤ V) && decide (V < ev)) = Bool.false := by
       by_cases h1 : bv ≤ V
@@ -7815,7 +7847,7 @@ theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
       · simp [h1]
     have e3b : (stmtFx c (.branch guard100 [dl101] []) lib).run f2 = .ok f2 := by
       rw [stmtFx_branch_run (cond := guard100) c lib hgd, hF]; rfl
-    refine ⟨f2, ?_, ?_⟩
+    refine ⟨f2, ?_, ?_, ?_⟩
     · show (stmtsFx c [_, _, _] lib).run f0 = _
       rw [stmtsFx_cons_ok c lib e1, stmtsFx_cons_ok c lib e2, stmtsFx_cons_ok c lib e3b]
       rfl
@@ -7823,6 +7855,10 @@ theorem genK22_expBody_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
       rw [hrow2 e]
       obtain ⟨w, hw, hw1, hw2⟩ := hσ.2 e he
       exact ⟨w, hw, hw1, by omega⟩
+    · intro e he w hw
+      have h0 : expHit L bv ev t j e = 0 := by
+        unfold expHit; rw [hVd, if_neg (fun h => hG ⟨by omega, h.2⟩)]
+      rw [h0, hrow2 e, hw, add_zero]
 
 open private intBound from VeriTile.TileLang.Exec.Stmt in
 /-- **The `DL:97` loop runs** for token `t`, from a frame with `k · topK` increments done, when
@@ -7869,7 +7905,7 @@ theorem genK22_expTopk_ok {c : Worker} {lib : Ops.Library} {L : LayoutParams} {r
       have hmM : k * L.topK + n < M := by
         have : (k + 1) * L.topK = k * L.topK + L.topK := Nat.succ_mul k L.topK
         omega
-      obtain ⟨g', hg', hI'⟩ := genK22_expBody_ok (lib := lib) H hmM t jj hσ'
+      obtain ⟨g', hg', hI', -⟩ := genK22_expBody_ok (lib := lib) H hmM t jj hσ'
       refine ⟨_, ?_, g'.memory, rfl, by simpa [Nat.add_assoc] using hI'⟩
       rw [scope_expFrame]
       simp only [zero_add, List.cons_append, List.nil_append]
@@ -8175,5 +8211,260 @@ theorem genK22C_expertBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Lay
     rfl rfl hcta hag σ htx hctx (by rw [k22Worker_consts]; exact hk) htid (k22Worker_storage_ne a)
     (k22Worker_storage_exp a).1 (k22Worker_storage_exp a).2 hf
     hph hbx heps (hne'.trans hne) hth hnt hfi hfj htopk h256 hB hb hner hexp body
+
+/-! ### Round 20 (§32): the expert segment's counts are the hand model's (`.expStore` values) -/
+
+/-- A run of iterations succeeds under an invariant on the processed prefix. -/
+theorem Fx.iter_ok_pre {β : Type} (k : β → Fx) (I : List β → Expr.Frame → Prop) :
+    ∀ (xs pre : List β) (f : Expr.Frame),
+      (∀ x ∈ xs, ∀ (q : List β) (g : Expr.Frame), q.length < pre.length + xs.length → I q g →
+        ∃ g', (k x).run g = .ok g' ∧ I (q ++ [x]) g') →
+      I pre f → ∃ g, (Fx.iter k xs).run f = .ok g ∧ I (pre ++ xs) g
+  | [], pre, f, _, h => ⟨f, rfl, by simpa using h⟩
+  | x :: xs, pre, f, hk, h => by
+    obtain ⟨g, hg, hI⟩ := hk x (by simp) pre f (by simp) h
+    obtain ⟨g', hg', hI'⟩ := Fx.iter_ok_pre k I xs (pre ++ [x]) g
+      (fun y hy q g0 hq hI0 => hk y (by simp [hy]) q g0 (by simp at hq ⊢; omega) hI0) hI
+    refine ⟨g', ?_, by simpa using hI'⟩
+    simp only [Fx.iter, Fx.seq, bind, Except.bind, hg]
+    exact hg'
+
+/-- UNSIGNED helper. The increment of count `e` by a `DL:97` iteration with binding `b`. -/
+def expHitJ (L : LayoutParams) (bv ev : Int) (t : Fin L.numTokens) (e : Nat) :
+    List (Name × Expr.Scalar) → Int
+  | [(_, .integer jv)] => if h : jv.toNat < L.topK then expHit L bv ev t ⟨jv.toNat, h⟩ e else 0
+  | _ => 0
+
+/-- The hits of the `DL:97` plan sum over the slots. -/
+theorem expHitJ_sum (L : LayoutParams) (bv ev : Int) (t : Fin L.numTokens) (e : Nat) :
+    (((List.range L.topK).map fun (k : Nat) => [(`j, Expr.Scalar.integer ((0 : Int) + k))]).map
+      (expHitJ L bv ev t e)).sum = ∑ j : Fin L.topK, expHit L bv ev t j e := by
+  rw [Fin.sum_univ_def, ← List.map_coe_finRange_eq_range, List.map_map, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro j _
+  simp [expHitJ, j.isLt]
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The `DL:97` loop with its counts** (round 20): `genK22_expTopk_ok`, and each count `e` grows
+by `∑ j, expHit … t j e`. -/
+theorem genK22_expTopk_val {c : Worker} {lib : Ops.Library} {L : LayoutParams} {rank : Rank}
+    {tx : Nat} {g1 : Expr.Frame} {bv ev : Int} {rsh : Expr.Region}
+    (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh) {M k : Nat} (hk : (k + 1) * L.topK ≤ M)
+    (t : Fin L.numTokens) {σ : DistState} (hσ : ExpMem c g1 rsh tx M (k * L.topK) σ) :
+    ∃ σ', (stmtFx c expTopk lib).run (expFrame g1 σ [(`i, .integer t.val)]) =
+        .ok (expFrame g1 σ' [(`i, .integer t.val)]) ∧
+      ExpMem c g1 rsh tx M ((k + 1) * L.topK) σ' ∧
+      ∀ e < 4, ∀ w : Int, σ.cell (rowCell rsh tx e) = .of .int w →
+        σ'.cell (rowCell rsh tx e) = .of .int (w + ∑ j : Fin L.topK, expHit L bv ev t j e) := by
+  set f := expFrame g1 σ [(`i, Expr.Scalar.integer t.val)] with hfdef
+  have hK : f.names.lookup `num_topk = some (.integer L.topK) := by
+    show ((`i, _) :: g1.names).lookup _ = _
+    rw [lookup_cons_ne (by decide)]; exact H.topk.2.1
+  have h0 : intBound f (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hKb : intBound f (.ident `num_topk) = .ok L.topK := by
+    simp [intBound, eval_ident hK, bind, Except.bind, pure, Except.pure]
+  have h1 : intBound f (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hjf : f.fixed.contains `j = Bool.false := by
+    show (`i :: g1.fixed).contains `j = _
+    simpa using H.fj
+  have hplan : loopPlan f ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], expBody⟩ =
+      .ok ((List.range L.topK).map fun (k : Nat) => [(`j, Expr.Scalar.integer ((0 : Int) + k))]) := by
+    unfold loopPlan
+    rw [serialPlan_unit _ _ _ _ _ _ _ hjf h0 hKb h1 expBody]
+    have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+        List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+    simp [key]
+  have hL : (stmtFx c expTopk lib).run f =
+      (loopPlan f ⟨.serial, [⟨`j, .integer 0, .ident `num_topk, .integer 1⟩], expBody⟩ >>= fun plan =>
+        (Fx.iter (fun b => Fx.scope b (stmtsFx c expBody lib)) plan).run f) :=
+    stmtFx_loop_run c lib rfl f
+  rw [hL, hplan, bind_ok_eq]
+  obtain ⟨g, hg, hI⟩ := Fx.iter_ok_pre (fun b => Fx.scope b (stmtsFx c expBody lib))
+    (fun q g => ∃ σ', g = expFrame g1 σ' [(`i, .integer t.val)] ∧
+      ExpMem c g1 rsh tx M (k * L.topK + q.length) σ' ∧
+      ∀ e < 4, ∀ w : Int, σ.cell (rowCell rsh tx e) = .of .int w →
+        σ'.cell (rowCell rsh tx e) = .of .int (w + (q.map (expHitJ L bv ev t e)).sum))
+    ((List.range L.topK).map fun (k : Nat) => [(`j, Expr.Scalar.integer ((0 : Int) + k))]) [] f
+    (fun x hx q g hq hg => by
+      obtain ⟨jj, hjj, rfl⟩ := List.mem_map.1 hx
+      obtain ⟨σ', rfl, hσ', hv'⟩ := hg
+      have hjl : jj < L.topK := List.mem_range.1 hjj
+      have hmM : k * L.topK + q.length < M := by
+        simp only [List.length_nil, List.length_map, List.length_range, zero_add] at hq
+        have : (k + 1) * L.topK = k * L.topK + L.topK := Nat.succ_mul k L.topK
+        omega
+      obtain ⟨g', hg', hI', hV'⟩ := genK22_expBody_ok (lib := lib) H hmM t ⟨jj, hjl⟩ hσ'
+      refine ⟨_, ?_, g'.memory, rfl, by simpa [Nat.add_assoc] using hI', fun e he w hw => ?_⟩
+      · rw [scope_expFrame]
+        simp only [zero_add, List.cons_append, List.nil_append]
+        rw [hg', bind_ok_eq]
+        try rfl
+      · have hx1 : expHitJ L bv ev t e [(`j, Expr.Scalar.integer ((0 : Int) + jj))] =
+            expHit L bv ev t ⟨jj, hjl⟩ e := by
+          simp [expHitJ, hjl]
+        rw [hV' e he _ (hv' e he w hw), List.map_append, List.sum_append, List.map_singleton,
+          List.sum_singleton, hx1, add_assoc])
+    ⟨σ, rfl, by simpa using hσ, fun e he w hw => by simpa using hw⟩
+  obtain ⟨σ', rfl, hσ', hv'⟩ := hI
+  refine ⟨σ', hg, ?_, fun e he w hw => ?_⟩
+  · have : (k + 1) * L.topK = k * L.topK + ([] ++ ((List.range L.topK).map fun (k : Nat) =>
+        [(`j, Expr.Scalar.integer ((0 : Int) + k))])).length := by
+      simp [Nat.succ_mul]
+    rw [this]; exact hσ'
+  · rw [hv' e he w hw, List.nil_append, expHitJ_sum]
+
+/-- UNSIGNED helper. The increment of count `e` by a `DL:96` iteration with binding `b`. -/
+def expHitI (L : LayoutParams) (bv ev : Int) (e : Nat) : List (Name × Expr.Scalar) → Int
+  | [(_, .integer tv)] =>
+    if h : tv.toNat < L.numTokens then ∑ j : Fin L.topK, expHit L bv ev ⟨tv.toNat, h⟩ j e else 0
+  | _ => 0
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- **The expert segment with its counts** (round 20): `genK22_expSeg_ok`, and each count `e` grows
+by the hits of every token the thread visits. -/
+theorem genK22_expSeg_val (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {c : Worker}
+    {lib : Ops.Library} {L : LayoutParams} {rank : Rank} {tx : Nat} {g1 : Expr.Frame} {bv ev : Int}
+    {rsh : Expr.Region} (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh)
+    (h0 : ExpMem c g1 rsh tx ((L.stridedTokens tx).length * L.topK) 0 g1.memory) :
+    ∃ g2, (stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1) lib).run g1 = .ok g2 ∧
+      g2 = { g1 with memory := g2.memory } ∧
+      ExpMem c g1 rsh tx ((L.stridedTokens tx).length * L.topK)
+        ((L.stridedTokens tx).length * L.topK) g2.memory ∧
+      ∀ e < 4, ∀ w : Int, g1.memory.cell (rowCell rsh tx e) = .of .int w →
+        g2.memory.cell (rowCell rsh tx e) =
+          .of .int (w + ((L.stridedTokens tx).map fun t => ∑ j : Fin L.topK, expHit L bv ev t j e).sum) := by
+  set M := (L.stridedTokens tx).length * L.topK
+  have hplan := genK22_tokenLoop_plan L H.h256 H.htx (intBound g1) g1.fixed H.fi
+    (by simp [intBound, eval_ident H.ltx, bind, Except.bind, pure, Except.pure])
+    (by simp [intBound, eval_ident H.nt, bind, Except.bind, pure, Except.pure])
+    (by simp [intBound, eval_ident H.th, bind, Except.bind, pure, Except.pure]) [expTopk]
+  have hg1 : g1 = expFrame g1 g1.memory [] := rfl
+  have hL : (stmtFx c expLoop lib).run g1 =
+      (loopPlan g1 ⟨.serial, [tokenRange], [expTopk]⟩ >>= fun plan =>
+        (Fx.iter (fun b => Fx.scope b (stmtsFx c [expTopk] lib)) plan).run g1) :=
+    stmtFx_loop_run c lib rfl g1
+  have hp : loopPlan g1 ⟨.serial, [tokenRange], [expTopk]⟩ = _ := hplan
+  have h1 : ∀ (s : Statement) (f : Expr.Frame),
+      (stmtsFx c [s] lib).run f = ((stmtFx c s lib).run f >>= fun g => .ok g) := fun _ _ => rfl
+  rw [dl95C_take1_eq, h1, hL, hp, bind_ok_eq]
+  obtain ⟨g, hg, hI⟩ := Fx.iter_ok_pre (fun b => Fx.scope b (stmtsFx c [expTopk] lib))
+    (fun q g => ∃ σ', g = expFrame g1 σ' [] ∧ ExpMem c g1 rsh tx M (q.length * L.topK) σ' ∧
+      ∀ e < 4, ∀ w : Int, g1.memory.cell (rowCell rsh tx e) = .of .int w →
+        σ'.cell (rowCell rsh tx e) = .of .int (w + (q.map (expHitI L bv ev e)).sum))
+    ((L.stridedTokens tx).map fun t => [(`i, Expr.Scalar.integer t.val)]) [] g1
+    (fun x hx q g hq hg => by
+      obtain ⟨t, -, rfl⟩ := List.mem_map.1 hx
+      obtain ⟨σ', rfl, hσ', hv'⟩ := hg
+      simp only [List.length_nil, List.length_map, zero_add] at hq
+      obtain ⟨σ'', hr, hI', hV'⟩ := genK22_expTopk_val (lib := lib) H (k := q.length)
+        (Nat.mul_le_mul_right _ hq) t hσ'
+      refine ⟨_, ?_, σ'', rfl, by simpa using hI', fun e he w hw => ?_⟩
+      · rw [scope_expFrame, List.append_nil, h1, hr, bind_ok_eq, bind_ok_eq]
+        try rfl
+      · have hx1 : expHitI L bv ev e [(`i, Expr.Scalar.integer t.val)] =
+            ∑ j : Fin L.topK, expHit L bv ev t j e := by
+          simp [expHitI, t.isLt]
+        rw [hV' e he _ (hv' e he w hw), List.map_append, List.sum_append, List.map_singleton,
+          List.sum_singleton, hx1, add_assoc])
+    ⟨g1.memory, hg1, by simpa using h0, fun e he w hw => by simpa using hw⟩
+  obtain ⟨σ', rfl, hσ', hv'⟩ := hI
+  refine ⟨expFrame g1 σ' [], ?_, ?_, ?_, fun e he w hw => ?_⟩
+  · rw [hg, bind_ok_eq]
+  · rfl
+  · simpa using hσ'
+  · show σ'.cell _ = _
+    rw [hv' e he w hw, List.nil_append, List.map_map]
+    congr 3
+    apply List.map_congr_left
+    intro t _
+    simp [expHitI, t.isLt]
+
+/-- **The counts after the expert segment** (round 20): from zero counts, under
+`K22ExpertCountBound`, count `[tx, e]` is the number of slots `(t, j)` of the thread's tokens
+whose expert is `bv + e` inside `[bv, ev)`. -/
+theorem genK22_expSeg_count (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {c : Worker}
+    {lib : Ops.Library} {L : LayoutParams} {rank : Rank} {tx : Nat} {g1 : Expr.Frame} {bv ev : Int}
+    {rsh : Expr.Region} (H : K22ExpLoopFrame c L rank tx g1 bv ev rsh)
+    (hz : ∀ e < 4, g1.memory.cell (rowCell rsh tx e) = .of .int 0) (hB : K22ExpertCountBound L) :
+    ∃ g2, (stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1) lib).run g1 = .ok g2 ∧
+      ∀ e < 4, g2.memory.cell (rowCell rsh tx e) =
+        .of .int ((L.stridedTokens tx).map fun t => ∑ j : Fin L.topK, expHit L bv ev t j e).sum := by
+  obtain ⟨g2, h, -, -, hv⟩ := genK22_expSeg_val cfg clearCfg H (expMem_zero hz hB)
+  exact ⟨g2, h, fun e he => by rw [hv e he 0 (hz e he), zero_add]⟩
+
+/-- **The generated counts are the hand model's stored values** (round 20): for a column inside
+the CTA's expert range, the count of `genK22_expSeg_count` is `L.threadExpertCount bx tx col`, the
+value the hand thread stores at `.expStore col` (`k22Next`). -/
+theorem expHit_sum_threadExpertCount (L : LayoutParams) (bx tx col : Nat) {ev : Int}
+    (hcol : ((L.expertBegin bx + col : Nat) : Int) < ev) :
+    ((L.stridedTokens tx).map fun t => ∑ j : Fin L.topK, expHit L (L.expertBegin bx) ev t j col).sum =
+      (L.threadExpertCount bx tx col : Int) := by
+  rw [Layout.LayoutParams.threadExpertCount, Nat.cast_list_sum, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro t _
+  simp only [Function.comp, Nat.cast_sum]
+  apply Finset.sum_congr rfl
+  intro j _
+  unfold expHit
+  by_cases hh : L.topkIdx t j = ((L.expertBegin bx + col : Nat) : Int)
+  · rw [if_pos hh, if_pos ⟨by push_cast at hh; exact hh, by omega⟩]; simp
+  · rw [if_neg hh, if_neg (fun h' => hh (by push_cast; exact h'.1))]; simp
+
+/-- **The expert segment ends in the hand model's counts** (round 20). For a thread of an expert
+CTA, from a `K22StartFrame` with the frame facts of `genK22C_expertBarrier_curSim_head`, when `L`
+has `experts_per_sm = 4` and `num_experts = ne`: the head and the segment `DL:96–101` run, and
+afterwards count `[tx, col]` holds `L.threadExpertCount bx tx col` for every column of the CTA's
+expert range, the value the hand thread stores at `.expStore col`. -/
+theorem genK22_expertSeg_handCounts (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (bx tx g : Nat) (c : Worker) (htx : tx < 256)
+    (hctx : c.allocs = k22Allocs) (hk : K22Consts c.consts) (hag : c.agent = .thread c.cta g tx)
+    (htid : c.tid.isSome = Bool.true)
+    (hst : c.storage `expert_begin_idx ≠ c.storage `expert_end_idx)
+    (hsb : c.storage `expert_begin_idx ≠ c.storage `expert_idx)
+    (hse : c.storage `expert_end_idx ≠ c.storage `expert_idx)
+    (f : Expr.Frame) (hf : K22StartFrame f) {ne : Int}
+    (hbx : f.names.lookup `bx = some (.integer bx))
+    (heps : f.names.lookup `experts_per_sm = some (.integer 4))
+    (hne : f.names.lookup `num_experts = some (.integer ne))
+    (hth : f.names.lookup `threads = some (.integer 256))
+    (hnt : f.names.lookup `num_tokens = some (.integer L.numTokens))
+    (hfi : f.fixed.contains `i = Bool.false) (hfj : f.fixed.contains `j = Bool.false)
+    (htopk : K22TopkInput L rank f) (h256 : L.threads = 256) (hB : K22ExpertCountBound L)
+    (hEPS : L.expertsPerSM = 4) (hNE : (L.numExperts : Int) = ne)
+    (hb : (bx : Int) * 4 + 4 < 2^31) (hner : -2^31 ≤ ne ∧ ne < 2^31) :
+    ∃ g1, (stmtsFx c ((k22LowBody cfg clearCfg tx).take 8)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g1 ∧
+      ∃ g2, (stmtsFx c ((armOf (dl95C cfg clearCfg)).take 1)
+        (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run g1 = .ok g2 ∧
+      ∀ col < L.expertCount bx,
+        g2.memory.cell (rowCell (k22View c.storage c.cta c.tid expShAlloc [256, 4]) tx col) =
+          .of .int (L.threadExpertCount bx tx col) := by
+  obtain ⟨g1, h1, hb1, he1, -, -, hl1, hfx1, htx1, hsh1, hlb1, hle1, hz1, hm1⟩ :=
+    genK22_lowHead8_ok cfg clearCfg htx c hctx hk hag htid hst f hf hbx heps hne ⟨by omega, hb⟩ hner
+  have H := k22ExpLoopFrame_of_head (rank := rank) h256 htx hctx htid hsb hse hnt hth hfi hfj htopk
+    hb1 he1 hl1 hfx1 htx1 hsh1 hlb1 hle1 hm1
+  obtain ⟨g2, h2, hv⟩ := genK22_expSeg_count cfg clearCfg
+    (lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan) H hz1 hB
+  refine ⟨g1, h1, g2, h2, fun col hcol => ?_⟩
+  have hbeg : ((L.expertBegin bx : Nat) : Int) = (bx : Int) * 4 := by
+    simp [Layout.LayoutParams.expertBegin, hEPS]
+  have hcnt : L.expertCount bx = min (bx * 4 + 4) L.numExperts - bx * 4 := by
+    simp [Layout.LayoutParams.expertCount, Layout.LayoutParams.expertEnd,
+      Layout.LayoutParams.expertBegin, hEPS]
+  rw [hcnt] at hcol
+  have hc4 : col < 4 := by
+    have := lt_of_lt_of_le hcol (Nat.sub_le_sub_right (min_le_left _ _) _)
+    omega
+  have hcn : bx * 4 + col < L.numExperts := by
+    have := lt_of_lt_of_le hcol (Nat.sub_le_sub_right (min_le_right _ _) _)
+    omega
+  have hlt : ((L.expertBegin bx + col : Nat) : Int) < min ((L.expertBegin bx : Int) + 4) ne := by
+    rw [hbeg]; push_cast; rw [hbeg]
+    exact lt_min (by omega) (by omega)
+  rw [hv col hc4, ← hbeg, expHit_sum_threadExpertCount L bx tx col hlt]
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
