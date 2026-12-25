@@ -86,6 +86,7 @@ private def shuffle (n : Name) : Statement := .assign (.variable n)
   readBefore `x
 #guard result [declD `x "int32", .whileLoop (.binary .lt (.ident `x) (.integer 2)) [.assign (.variable `x) (.integer 5)]] ==
   readBefore `x
+#guard result [declD `x "int32", .loop [`i] `T.serial [.pos (.ident `x)] []] == readBefore `x
 -- A read after the loop, or inside it after a store outside it, is not affected.
 #guard result [declD `x "int32", loop [.assign (.variable `x) (.integer 5)], use `x] == "accepted"
 #guard result [declD `x "int32", .assign (.variable `x) (.integer 1), loop [use `x]] == "accepted"

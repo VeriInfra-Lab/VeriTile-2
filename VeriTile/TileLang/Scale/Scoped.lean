@@ -222,7 +222,7 @@ iteration starts with the most unstored names, so checking it covers every itera
 A `T.ld` result operand (`T.ld(src, x)`, F1) is a store.
 #2804 P1: with `pin`, a declaration outside every loop puts its scalar in `pinned` instead,
 where `zeroDecls` adds the pin's 0 store: a read of it outside every loop is admitted, but a
-read inside a `for` or `while` (condition included) that does not contain the declaration
+read inside a `for` or `while` (bounds and condition included) that does not contain the declaration
 is refused. The pin may move the allocation into that body (`PlanAndUpdateBufferAllocationLocation`
 places it at the lowest common ancestor of its uses), and then writes 0 every iteration. -/
 private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : List Name) :
@@ -253,7 +253,9 @@ private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : Li
         let (ub, pb) ← firstStores scalars pin unstored pinned no
         pure (ua ++ ub.filter (!ua.contains ·), pa ++ pb.filter (!pa.contains ·))
       | .loop _ _ args body => do
-        check (Params.argumentsRefs args)
+        -- The bounds are accesses of the loop too (review 8065488963), so a pinned scalar is
+        -- refused there as in a `while` condition.
+        checkIn (unstored ++ pinned) (Params.argumentsRefs args)
         let _ ← firstStores scalars Bool.false (unstored ++ pinned) [] body
         pure (unstored, pinned)
       -- #2804 F7d: a `while` body is checked like a loop body; it may run zero times.
