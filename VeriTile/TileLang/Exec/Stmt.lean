@@ -24,8 +24,11 @@ structure Context where
 /-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
 parameters and straight-line prelude), keeping each value that folds to an integer as CPython
 folds it. TVMScript reads these names as the Python ints they hold (TileLang/tvm `23bce012`
-`python/tvm/script/parser/core/utils.py` L49–66). A direct kernel has none. -/
+`python/tvm/script/parser/core/utils.py` L49–66). A direct kernel has none. `Program.bind` runs
+first, so a program that rebinds or writes a capture in its body (where the pin's extent would be
+the body's value) and arguments it does not declare are refused. -/
 def captures (p : Program) (args : Bindings) : Except String (List (Name × Expr.Scalar)) := do
+  let _ ← p.bind args
   let .factory f _ _ _ := p.definition | return []
   let (σ, _) ← Params.prelude (← Params.outer args f.params) f.body
   return σ.filterMap fun (n, v) => match Params.evalStatic v with
