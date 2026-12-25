@@ -55,7 +55,7 @@ TileScale checkout, `deepep_utils.py`, the four TileScale modules of #2902 and t
 
 | Kind | Generated code | Ids |
 | --- | --- | --- |
-| `rank-numbered` | `tl::__sync_thread_partial(e, n)`, `e` not a constant | values of `e` over every `threadIdx.x` < 768 and `blockIdx.x` < 20, with single-assignment locals resolved; mapped in order to the source sites |
+| `rank-numbered` | `tl::__sync_thread_partial(e, n)`, `e` not a constant | values of `e` over every `threadIdx.x` < 768 and `blockIdx.x` < 20, with single-assignment locals and straight-line `+=`, `-=`, `++`, `--` updates resolved (any other write: id not evaluated); mapped in order to the source sites |
 | `ordinary` | `__syncthreads()` | 0 |
 | `compiler-partial` | `tl::__sync_thread_partial(K, n)`, `K` constant | `K` |
 | `compiler-reduce` | `tl::AllReduce<R, t, ...>::run_hopper` / `::run` | 1 and 2 / 0, when `t >= 64` |

@@ -6,7 +6,8 @@ with its barrier id and line in the generated source:
 - `rank-numbered`: `tl::__sync_thread_partial(id, n)` with a non-constant `id`, the lowering of
   `T.sync_threads(rank, n)` (TileScale `9ba8a605` `codegen_cuda.cc` `PrintStorageSync`). Its ids are
   evaluated over every `threadIdx.x` in `[0, threads)` and `blockIdx.x` in `[0, num_sms)`, resolving
-  single-assignment locals. They map in source order to the sites in the test's `rank_sites`.
+  single-assignment locals and straight-line `+=`, `-=`, `++`, `--` updates (any other write leaves the
+  id unevaluated). They map in source order to the sites in the test's `rank_sites`.
 - `ordinary`: `__syncthreads()`, id 0.
 - `compiler-partial`: `tl::__sync_thread_partial(K, n)` with a constant `K`, allocated by
   `ThreadPartialSyncRewriter` from `kFirstUsedBarrier = 3` (`thread_storage_sync.cc`, `thread_sync_types.h`).
@@ -86,13 +87,14 @@ def kernel_span(source, name):
 
 
 def statements(source, start, end):
-    """(text, line, guards) for each statement or block header in source[start:end].
+    """(text, line, guards, block) for each statement or block header in source[start:end].
 
     Split at `;`, `{`, `}` outside parentheses. `guards` is the list of `(condition, truth)` of the
     enclosing `if` / `else if` / `else` blocks, so a statement runs only where every condition has its truth.
+    `block` is the tuple of ids of the enclosing blocks (any `{`), innermost last.
     """
     out, paren, begin, quote = [], 0, start, None
-    stack, closed = [], None  # stack: one (guards, chain) per open block; closed: if-chain that just ended
+    stack, closed = [], None  # stack: one (guards, chain, id) per open block; closed: if-chain that just ended
     for i in range(start, end):
         ch = source[i]
         if quote:
@@ -110,17 +112,17 @@ def statements(source, start, end):
             guards = [g for frame in stack for g in frame[0]]
             if text:
                 lead = len(source[begin:i]) - len(source[begin:i].lstrip())
-                out.append((text, source.count('\n', 0, begin + lead) + 1, guards))
+                out.append((text, source.count('\n', 0, begin + lead) + 1, guards, tuple(f[2] for f in stack)))
             if ch == '{':
                 cond = re.fullmatch(r'(else\s+)?if\s*\((.*)\)', text)
                 prev = closed if (cond and cond.group(1)) or text == 'else' else None
                 if cond and (cond.group(1) is None or prev is not None):
                     own = [(c, False) for c in (prev or [])] + [(cond.group(2), True)]
-                    stack.append((own, (prev or []) + [cond.group(2)]))
+                    stack.append((own, (prev or []) + [cond.group(2)], i))
                 elif text == 'else' and prev is not None:
-                    stack.append(([(c, False) for c in prev], None))
+                    stack.append(([(c, False) for c in prev], None, i))
                 else:
-                    stack.append(([], None))  # else without a known if-chain: no restriction (over-approximates)
+                    stack.append(([], None, i))  # else without a known if-chain: no restriction (over-approximates)
                 closed = None
             elif ch == '}':
                 closed = stack.pop()[1] if stack else None
@@ -223,18 +225,39 @@ def parse_c(expr):
 
 
 class Evaluator:
-    """Evaluates C expressions of the kernel body, resolving single-assignment locals."""
+    """Evaluates C expressions of the kernel body, resolving locals.
+
+    `assigns` maps a name to its writes `(pos, block, rhs, update)` in source order, or to None when some write
+    is not understood. One plain `=` resolves anywhere. A plain `=` followed by `+=`, `-=`, `++` or `--` updates
+    in the same block resolves only at a known statement `at = (pos, block)` inside that block, to the last write
+    before `pos`; anything else is Unresolved.
+    """
 
     def __init__(self, assigns):
         self.assigns, self.parsed = assigns, {}
+
+    def write(self, name, at):
+        writes = self.assigns.get(name)
+        if not writes:
+            raise Unresolved(f'{name} is not a resolvable local')
+        if len(writes) == 1 and not writes[0][3]:
+            return writes[0]
+        block = writes[0][1]
+        if at is None or writes[0][3] or any(not w[3] or w[1] != block for w in writes[1:]) \
+                or at[1][:len(block)] != block:
+            raise Unresolved(f'{name} is not a resolvable local')
+        before = [w for w in writes if w[0] < at[0]]
+        if not before:
+            raise Unresolved(f'{name} is read before its assignment')
+        return before[-1]
 
     def tree(self, text):
         if text not in self.parsed:
             self.parsed[text] = parse_c(text)
         return self.parsed[text]
 
-    def value(self, expr, tx, bx, depth=0):
-        """`tx` None means the expression must not read threadIdx.x."""
+    def value(self, expr, tx, bx, at=None, depth=0):
+        """`tx` None means the expression must not read threadIdx.x; `at` is the reading statement's (pos, block)."""
         def env(name):
             if name == 'bx':
                 return bx
@@ -242,10 +265,10 @@ class Evaluator:
                 if tx is None:
                     raise Unresolved('reads threadIdx.x')
                 return tx
-            rhs = self.assigns.get(name)
-            if rhs is None or len(rhs) != 1 or depth > 8:
-                raise Unresolved(f'{name} is not a single-assignment local')
-            return self.value(rhs[0], tx, bx, depth + 1)
+            if depth > 64:
+                raise Unresolved(f'{name}: resolution too deep')
+            pos, block, rhs, _ = self.write(name, at)
+            return self.value(rhs, tx, bx, (pos, block), depth + 1)
         return c_eval(self.tree(expr), env)
 
     def ctas(self, guards, ctas):
@@ -257,14 +280,14 @@ class Evaluator:
                 try:
                     ok = ok and bool(self.value(cond, None, bx)) == truth
                 except Unresolved:
-                    pass  # depends on threads or memory: no restriction (over-approximates)
+                    pass  # depends on threads, memory or an updated local: no restriction (over-approximates)
             if ok:
                 keep.append(bx)
         return keep
 
-    def ids_by_cta(self, expr, threads, ctas):
+    def ids_by_cta(self, expr, threads, ctas, at=None):
         """{blockIdx.x: sorted ids} of `expr` over threadIdx.x in [0, threads) for each CTA in `ctas`."""
-        return {bx: sorted({self.value(expr, tx, bx) for tx in range(threads)}) for bx in ctas}
+        return {bx: sorted({self.value(expr, tx, bx, at) for tx in range(threads)}) for bx in ctas}
 
 
 def ranges(values):
@@ -328,15 +351,26 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         return {'class': 'unrecognized', 'reason': 'conditional preprocessor directive in the kernel body'}
     outside = [m.group(0) for part in (source[:start], source[end:]) for m in BARRIER_TOKEN_RE.finditer(part)]
     stmts = statements(source, start, end)
-    assigns = {}
-    for text, _, _ in stmts:
+    assigns, unknown = {}, set()
+    for pos, (text, _, _, block) in enumerate(stmts):
+        step = re.fullmatch(r'(\w+)\s*(\+\+|--)|(\+\+|--)\s*(\w+)|(\w+)\s*([-+])=\s*(.+)', text)
+        if step:
+            name = step.group(1) or step.group(4) or step.group(5)
+            op, rhs = (step.group(2) or step.group(3) or '+')[0], step.group(7) or '1'
+            assigns.setdefault(name, []).append((pos, block, f'{name} {op} ({rhs})', True))
+            continue
+        # any other compound assignment or increment makes its target unknown
+        unknown.update(m.group(1) or m.group(2) or m.group(3) for m in
+                       re.finditer(r'\b(\w+)\s*(?:[-+*/%&|^]|<<|>>)=(?!=)|(?:\+\+|--)\s*(\w+)|(\w+)\s*(?:\+\+|--)', text))
         parts = split_assign(text)
         lhs = parts and LHS_RE.match(parts[0])
         if lhs:
-            assigns.setdefault(lhs.group(1), []).append(parts[1])
+            assigns.setdefault(lhs.group(1), []).append((pos, block, parts[1], False))
+    for name in unknown:
+        assigns[name] = None
     ev = Evaluator(assigns)
     barriers, reasons = [], []
-    for text, line, guards in stmts:
+    for pos, (text, line, guards, block) in enumerate(stmts):
         found = classify(text)
         if found is None:
             continue
@@ -346,7 +380,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         by_cta = {}
         if kind == 'rank-numbered':
             try:
-                by_cta = ev.ids_by_cta(detail['id_expr'], threads, where)
+                by_cta = ev.ids_by_cta(detail['id_expr'], threads, where, (pos, block))
                 ids = sorted({i for v in by_cta.values() for i in v})
             except Unresolved as err:
                 reasons.append(f'line {line}: id not evaluated ({err})')
