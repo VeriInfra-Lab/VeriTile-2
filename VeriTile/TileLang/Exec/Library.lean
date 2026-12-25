@@ -89,10 +89,20 @@ private def scaleBuilder (build : Builder) : Builder := fun agent names c => do
   | _ => pure ()
   build agent names c
 
+/-- #2804 P6. `T.sync_warp()` on one thread: `__syncwarp()` (TileScale `9ba8a605`,
+`src/target/codegen_cuda.cc:2752-2753`), whose mask is the default full warp `0xffffffff`. It makes
+the thread wait until every lane of its warp has reached a `__syncwarp()`, and orders memory among
+them; it reads and writes nothing. So on the thread's own executor it always succeeds and changes
+nothing. The wait and the ordering between lanes are not this contract's: the TileScale cursor cuts
+at the call (`Cursor.site`) and refuses it, since there is no warp-barrier event. -/
+def syncWarpContract (a : Agent) : Contract :=
+  { agent := a, pre := fun _ => True, reads := fun _ => ∅, writes := fun _ => ∅, effect := id }
+
 /-- Resolve a call from `Statement.tileOpAt` to the pinned local A5 library.
 The arithmetic parameters are explicit. No unrecognised call is a skip. -/
 noncomputable def libraryAt (mode : Mode) (support : GemmSupport) (R : RoundingModel) : Library
   | `T.copy => some (copyBuilder mode R)
+  | `T.sync_warp => some fun a _ _ => .ok (syncWarpContract a)
   | n => do
     let build ← gemmLibrary support n <|> reduceLibrary n
     return if mode == .tileScale then scaleBuilder build else build
