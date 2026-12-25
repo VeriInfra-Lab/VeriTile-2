@@ -751,4 +751,27 @@ end Wrap
 #print axioms wrap_completes
 #print axioms wrap_implementsAll
 
+#print axioms fireGroup_history
+#print axioms gen_fire
+#print axioms gen_fireGroup
+#print axioms noRunSeg_footprintSound
+#print axioms optionRel_none
+#print axioms optionRel_none_iff
+#print axioms optionRel_some
+#print axioms optionRel_some_r
+#print axioms runReach_initial
+#print axioms runReach_step
+#print axioms within_self'
+#print axioms wrap_fire
+#print axioms wrap_fireGroup
+#print axioms wrap_initial_own
+#print axioms wrap_initial_rel
+#print axioms wrap_next_own
+#print axioms wrap_next_rel
+#print axioms wrap_run_own
+#print axioms wrap_running
+#print axioms wrap_segment_not
+#print axioms wrap_segment_own
+#print axioms wrap_start_isSome
+
 end VeriTile.Bench.DeepEP.ReachWrap
