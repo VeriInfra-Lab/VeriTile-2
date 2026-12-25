@@ -91,7 +91,7 @@ class CoverageTests(unittest.TestCase):
         for name, replacement in [('adam_update_triton', 'out'),
                                   ('add_example', 'out — missing'),
                                   ('fp4_to_bf16', 'out — missing'),
-                                  ('decay_cumsum', 'out — missing'),
+                                  ('chunk_retention', 'out — missing'),
                                   ('relu_triton_kernel', 'out — missing'),
                                   ('relu_strided_buffer', 'out — missing'),
                                   ('triton_mul2', 'out — missing'),
@@ -103,6 +103,21 @@ class CoverageTests(unittest.TestCase):
                 cells[3] = f' {replacement} '
                 with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
                     coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
+
+    def test_recorded_tilelang_gaps(self):
+        doc = (coverage.ROOT / coverage.TABLE).read_text()
+        self.assertEqual(len(coverage.TILELANG_GAPS), 8)
+        self.assertLessEqual(coverage.TILELANG_GAPS, coverage.NO_TILELANG)
+        for name in sorted(coverage.TILELANG_GAPS):
+            with self.subTest(name=name):
+                row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
+                cells = row.split('|')
+                self.assertRegex(cells[3], r'^ out — \S')
+                # out needs a reason, and the partial cell it replaced is no longer accepted.
+                for replacement in ('out', 'no-source no-ref no-check no-proof no-run unsigned — partial'):
+                    cells[3] = f' {replacement} '
+                    with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
+                        coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
 
     def test_counts_are_independent(self):
         gap = self.row.replace(' signed |', ' signed — proof on hand model |')
