@@ -983,6 +983,7 @@ globs = [
   "tests.lean.TileScaleWarpOps",
   "tests.lean.TileScaleWarpShuffle",
   "tests.lean.TileScaleWalkFacts",
+  "tests.lean.TileScaleWarpExec",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
