@@ -426,7 +426,7 @@ theorem genK23_pidLength (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
 
 /-! ## CANDIDATE (owner list 81 item 14, option (d)): the K23 wrapper -/
 
-/-- CANDIDATE. **The K23 wrapper launch** (`ReachWrap.wrapLaunch`). -/
+/-- CANDIDATE. **The K23 wrapper launch** (`ReachWrap.wrapLaunch`). **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). -/
 noncomputable def k23WrapLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     (N E C A T : Nat) : Dist.Launch (RPC (genK23Launch plan env σ₀ N E C A T)) :=
   wrapLaunch (genK23Launch plan env σ₀ N E C A T)
@@ -439,7 +439,7 @@ def K23FootReach (l : Dist.Launch (Except String Cursor)) : Prop :=
 def K23CasReach (l : Dist.Launch (Except String Cursor)) : Prop :=
   ∀ a h t k, PCReach l a (.waiting h t k) → CASGroup h t
 
-/-- CANDIDATE, NO CLAIM. **The K23 wrapper's `SoundLaunch`**, with `localNext` and `pidLength`
+/-- CANDIDATE, NO CLAIM. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). **The K23 wrapper's `SoundLaunch`**, with `localNext` and `pidLength`
 discharged (`genK23_localNext`, `genK23_pidLength` under `K23GridRank`); the hypotheses are the
 open K23 obligations, at reachable program states only. -/
 theorem k23Wrap_soundLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -454,7 +454,7 @@ theorem k23Wrap_soundLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
   wrap_soundLaunch (genK23_localNext plan env σ₀ N E C A T) hfp (genK23_pidLength plan env σ₀ hg)
     hcas hact hros
 
-/-- CANDIDATE, NO CLAIM. **The K23 wrapper's `ImplementsAll`** for a specification of the final
+/-- CANDIDATE, NO CLAIM. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). Its hypothesis `hf` is false on this launch (`genK23_initial_fault`). **The K23 wrapper's `ImplementsAll`** for a specification of the final
 machine, from the open obligations of `k23Wrap_soundLaunch` and the judgments of the generated
 launch. -/
 theorem k23Wrap_implementsAll (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -474,7 +474,7 @@ theorem k23Wrap_implementsAll (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
     ImplementsAll (k23WrapLaunch plan env σ₀ N E C A T) σ (fun f => spec f.toMachine) :=
   wrap_implementsAll (k23Wrap_soundLaunch plan env σ₀ hg hfp hcas hact hros) hd hf hp
 
-/-- CANDIDATE. **Generated runs are wrapper runs** (the simulation from generated runs to wrapper
+/-- CANDIDATE. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). **Generated runs are wrapper runs** (the simulation from generated runs to wrapper
 runs, `ReachWrap.wrap_run_rev_initial`, at the K23 launch). -/
 theorem k23Wrap_of_gen_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} {σ : DistState} {xs : Schedule} {f' : Config (Except String Cursor)}
@@ -587,8 +587,12 @@ program state is a start cursor (`genK23_reach`), every run is empty (`genK23_ru
 initial configuration is a `Fault` (`genK23_initial_fault`). The four open obligations of round 1
 and DRF are discharged on this launch (`genK23_footReach`, `genK23_casReach`, `genK23_ownActor`,
 `genK23_rosters`, `genK23_drf`, assembled in `k23Wrap_soundLaunch_sym`), but vacuously: no thread
-reaches `DD:61` or `DD:66`. Lowering the tuple assignment (for instance to one assignment per
-target) clears the site; the stage analysis past `DD:57` waits for it. -/
+reaches `DD:61` or `DD:66`. Every K23 wrapper theorem is vacuous until the #2804 K23 steps land.
+
+**Refusal witnesses** (the targets the #2804 K23 steps must flip): `genK23_initial_fault` with
+`lanes_step` (`DD:57`); `ceildiv_eval` (`DD:85`, CTA `bx = 0`); `truncdiv_eval` (`DD:103`),
+`warp_reduce_sum_eval` (`DD:111`) and `shuffle_elect_eval` (`DD:112`, CTAs `bx ≥ 1`). Each
+callee has no `Expr.eval` case, for any arguments and in any frame. -/
 
 /-- The `DD:58` branch on `bx` (`DD:59`–`DD:118`). -/
 def k23Br : Statement := .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest
@@ -949,7 +953,7 @@ theorem genK23_footReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
     rw [genArgs_agent]
     exact genK23_start_scoped plan env σ₀ hr hbx htx hs'
 
-/-- CANDIDATE, NO CLAIM. **The K23 wrapper's `SoundLaunch` with every K23 obligation
+/-- CANDIDATE, NO CLAIM. **Vacuous until the #2804 K23 steps land** (tier A, #2804): every thread of the generated launch is stuck at its start (`genK23_start_stuck`). **The K23 wrapper's `SoundLaunch` with every K23 obligation
 discharged**, under the named grid premise `K23GridRank` and `N < 2^31`. Vacuous in substance: the
 generated launch never leaves its start cursors (`genK23_start_stuck`). -/
 theorem k23Wrap_soundLaunch_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -958,6 +962,30 @@ theorem k23Wrap_soundLaunch_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
   k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach plan env σ₀ hN) (genK23_casReach plan env σ₀ hN)
     (genK23_ownActor plan env σ₀ hN) (genK23_rosters plan env σ₀ hN)
 
+/-- Refusal witness: `T.ceildiv` has no `Expr.eval` case. -/
+theorem ceildiv_eval (g : Expr.Frame) (args : List Argument) :
+    Expr.eval g (.call `T.ceildiv args) = .error "unsupported scalar expression" := by
+  simp [Expr.eval]; rfl
+
+/-- Refusal witness: `T.truncdiv` has no `Expr.eval` case. -/
+theorem truncdiv_eval (g : Expr.Frame) (args : List Argument) :
+    Expr.eval g (.call `T.truncdiv args) = .error "unsupported scalar expression" := by
+  simp [Expr.eval]; rfl
+
+/-- Refusal witness: `T.warp_reduce_sum` has no `Expr.eval` case. -/
+theorem warp_reduce_sum_eval (g : Expr.Frame) (args : List Argument) :
+    Expr.eval g (.call `T.warp_reduce_sum args) = .error "unsupported scalar expression" := by
+  simp [Expr.eval]; rfl
+
+/-- Refusal witness: `T.shuffle_elect` has no `Expr.eval` case. -/
+theorem shuffle_elect_eval (g : Expr.Frame) (args : List Argument) :
+    Expr.eval g (.call `T.shuffle_elect args) = .error "unsupported scalar expression" := by
+  simp [Expr.eval]; rfl
+
+#axiomsClean ceildiv_eval
+#axiomsClean truncdiv_eval
+#axiomsClean warp_reduce_sum_eval
+#axiomsClean shuffle_elect_eval
 #axiomsClean cells_checkL_append
 #axiomsClean cells_hasExitL_append
 #axiomsClean stmtsRefs_append
@@ -998,6 +1026,10 @@ theorem k23Wrap_soundLaunch_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
 #axiomsClean genK23_footReach
 #axiomsClean k23Wrap_soundLaunch_sym
 
+#print axioms ceildiv_eval
+#print axioms truncdiv_eval
+#print axioms warp_reduce_sum_eval
+#print axioms shuffle_elect_eval
 #print axioms cells_checkL_append
 #print axioms cells_hasExitL_append
 #print axioms stmtsRefs_append
