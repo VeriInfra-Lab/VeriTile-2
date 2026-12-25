@@ -2473,4 +2473,158 @@ theorem genK22C_rankRound_of_cut (env : Dist.Launch Unit) (σ : DistState)
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_run env σ threads cfg clearCfg run hros hlen hnd hthr hinit
     (k22PhaseProgram_of_cut run hstart hcut)
+
+/-! ## 18. The per-cut premise of the generated launch from a per-cursor walk premise (round 5)
+
+`K22CutPhase` of `genLaunchC` at the cursor phase `k22Ph` is reduced to one named per-cursor
+premise, `K22WalkSync`, plus two environment premises (the roster holds every participating thread
+of CTA `c`, and only threads of `c`). The F5 part is proved here: `k22GroupPhase_barrier` shows that
+a `T.sync_threads()` cut whose thread count is 256 satisfies all three facts (its one half is
+`SyncCut.half c 256 j` at the cursor's phase `j`, its continuation is at phase `j + 1`, and it
+initiates no transfer). `K22WalkSync` says what remains, for every cursor of the invariant `G`:
+
+- (fact 1) the walk stops only at a `T.sync_threads()` site, and the cursor has no terminal
+  resolver, so no other cut arm (`resolveAtom`, `resolveWait`, the put cuts, `resolveRendezvous`,
+  `emitActions`) is reached (the K22 body has no other site, and `genLaunchC` passes no signals);
+- (fact 2) the walk keeps `SyncCut.phaseOf` of the names, and the thread count at the cut is 256
+  (`declareThreads 256` heads the lowered body, `k22LowBody_take8`);
+- `G` holds at the barrier continuation.
+
+Fact 3 needs no premise: with only the F5 cut reached, no transfer is ever initiated. -/
+
+theorem isPhaseEv_half_cta {c c' : Cta} {j : Nat}
+    (h : IsPhaseEv c (SyncCut.half c' 256 j) = Bool.true) : c' = c := by
+  unfold SyncCut.half at h
+  split at h <;> simp [IsPhaseEv, Event.bump?, SyncCut.phaseObject] at h <;>
+    exact h
+
+theorem half_not_initiate {c : Cta} {n j : Nat} {tf : Transfer} :
+    SyncCut.half c n j ≠ .initiate tf := by
+  unfold SyncCut.half; split <;> simp
+
+/-- UNSIGNED. **The F5 cut satisfies the per-cut facts**, at thread count 256, when the roster
+holds the issuing thread if it is a thread of `c` and holds only threads of `c`. -/
+theorem k22GroupPhase_barrier {q : Cursor} {s : Statement} {ag : Agent} {c : Cta}
+    {members : List Agent} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hr : q.resolveBlockBarrier s ag = .ok (.emitGroup h t k))
+    (hn : ∀ th, SyncCut.threadsOf q.names = .ok th → th = 256)
+    (hm : ∀ g t', ag = .thread c g t' → ag ∈ members)
+    (hc : ag ∈ members → ∃ g t', ag = .thread c g t') :
+    K22GroupPhase c members k22Ph ag (SyncCut.phaseOf q.names).toOption h t k ∧
+      ∀ vs, ∃ j, SyncCut.phaseOf q.names = .ok j ∧ k vs = .ok (q.barrierNext s j) := by
+  obtain ⟨c', g, t', th, j, rfl, -, hth, hj, he⟩ := Cursor.resolveBlockBarrier_spec hr
+  cases he
+  obtain rfl := hn th hth
+  have hk : k22Ph (.ok (q.barrierNext s j)) = some (j + 1) := by
+    show (SyncCut.phaseOf (q.barrierNext s j).names).toOption = _
+    rw [(Cursor.barrierNext_keeps q s j).2.2.2.2.2.1, Cursor.phaseOf_cons]
+    rfl
+  rw [hj]
+  refine ⟨⟨fun x hx tf he => ?_, fun x hx hph => ?_, fun hmem hall _ => ?_⟩,
+    fun _ => ⟨j, rfl, rfl⟩⟩
+  · simp only [List.mem_singleton] at hx; subst hx
+    exact absurd he half_not_initiate
+  · simp only [List.mem_singleton] at hx; subst hx
+    obtain rfl := isPhaseEv_half_cta hph
+    exact ⟨j, rfl, rfl, rfl, hm g t' rfl, rfl, fun _ => .inl hk⟩
+  · obtain ⟨g', t'', he⟩ := hc hmem
+    cases he
+    have := hall _ List.mem_cons_self
+    simp [isPhaseEv_half] at this
+
+/-- UNSIGNED candidate premise. **The per-cursor walk premise of the generated launch**, for the
+cursor invariant `G`: from every cursor in `G`, the walk of a participant (with its library) keeps
+the barrier phase, the cursor has no terminal resolver, and the walk stops only at a
+`T.sync_threads()` site with thread count 256, whose continuation is again in `G`. -/
+def K22WalkSync (threads : Agent → Option ScaleArgs) (G : Except String Cursor → Prop) : Prop :=
+  ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ p σ' g r, G (.ok p) →
+    (Nested.walk x.worker x.signalRegion p
+      (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+        (p.frame σ') = .ok (g, r) →
+    p.terminal = none ∧ SyncCut.phaseOf g.names = SyncCut.phaseOf p.names ∧
+    ∀ s ss, r = s :: ss → s = Cursor.syncThreads ∧
+      (∀ th, SyncCut.threadsOf g.names = .ok th → th = 256) ∧
+      ∀ j, G (.ok ((Cursor.start g ss p.signals).barrierNext s j))
+
+/-- UNSIGNED. **The per-cut premise of `genLaunchC` from the walk premise.** -/
+theorem genK22C_cutPhase (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {c : Cta} {members : List Agent} {G : Except String Cursor → Prop}
+    (hw : K22WalkSync threads G)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
+    (hc : ∀ a ∈ members, ∃ g t, a = .thread c g t) :
+    K22CutPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph G := by
+  intro a pc σ' h t k hG hnext
+  by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
+  · obtain ⟨x, hx, rfl⟩ := hpart
+    rw [genLaunchC_program hx] at hnext
+    cases pc with
+    | error e => simp [Nested.program, bind, Except.bind, Except.toOption] at hnext
+    | ok p =>
+      simp only [Nested.program, bind, Except.bind] at hnext
+      cases hwr : (Nested.walk x.worker x.signalRegion p
+          (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+            (p.frame σ') with
+      | error e => simp [hwr, Except.toOption] at hnext
+      | ok fr =>
+        obtain ⟨g, r⟩ := fr
+        rw [hwr] at hnext
+        obtain ⟨hterm, hph, hsync⟩ := hw x hx p σ' g r hG hwr
+        have hrest : (Nested.resume p r).rest = r := by
+          cases r with
+          | nil => rfl
+          | cons s ss =>
+            simp [Cursor.rest, Nested.resume, Nested.walk_rest_site_lib hwr]
+        cases hcut : (Nested.resume p r).cutAfter x.worker x.signalRegion g with
+        | error e => simp [hcut, Except.toOption] at hnext
+        | ok n =>
+          simp only [hcut, Except.toOption, Option.getD_some] at hnext
+          subst hnext
+          have hterm' : (Nested.resume p r).terminal = none := hterm
+          unfold Cursor.cutAfter at hcut
+          rw [hterm', hrest] at hcut
+          cases r with
+          | nil => cases hcut
+          | cons s ss =>
+            obtain ⟨rfl, hn, hG'⟩ := hsync s ss rfl
+            simp only at hcut
+            rw [Cursor.resolveCut_syncThreads] at hcut
+            obtain ⟨hgp, hk⟩ := k22GroupPhase_barrier (q := Cursor.start g ss p.signals)
+              (members := members) hcut hn (hm x hx) (hc _)
+            refine ⟨?_, fun vs => ?_⟩
+            · simpa [k22Ph, hph, Cursor.start] using hgp
+            · obtain ⟨j, -, hkv⟩ := hk vs
+              rw [hkv]
+              exact hG' j
+  · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
+      Nested.threadLaunch] at hnext
+    split at hnext
+    · next x hx =>
+      split at hnext
+      · next hax => exact absurd ⟨x, hx, hax⟩ hpart
+      · exact nomatch hnext
+    · exact nomatch hnext
+
+/-- UNSIGNED. **`K22RankRound` on every run of the generated launch from the walk premise.**
+The named premises are the cursor invariant `G` with `K22StartPhase` and `K22WalkSync`, the two
+roster premises, and the environment premises of `genK22C_rankRound_of_run`. -/
+theorem genK22C_rankRound_of_walk (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent}
+    (hros : env.roster (k22Phase c) = some members) (hlen : members.length = 256)
+    (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    (hinit : env.initialCount (k22Phase c) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
+    (G : Except String Cursor → Prop)
+    (hstart : K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph G)
+    (hw : K22WalkSync threads G) :
+    K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
+  genK22C_rankRound_of_cut env σ threads cfg clearCfg run hros hlen hnd hthr hinit G hstart
+    (genK22C_cutPhase env σ threads cfg clearCfg hw hm hthr)
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
