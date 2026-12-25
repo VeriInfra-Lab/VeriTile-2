@@ -1775,24 +1775,30 @@ private theorem check_nested (ctx : Worker) (layout : Addr → Option Frontend.S
   funext f
   simp only [check, Nested.check, cutIn_resume ctx layout p r hr]
 
-/-- UNSIGNED (#2804 P5b). On a cursor with no loop hiding a site, the walk is `Nested.walk`. -/
+/-- UNSIGNED (#2804 P5b). On a cursor with no loop hiding a site, or whose local prefix hides
+no site, the walk is `Nested.walk`. -/
 theorem walk_eq_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library) {p : Cursor}
-    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false) :
+    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
     walk ctx layout p lib = Nested.walk ctx layout p lib := by
   unfold walk Nested.walk
   split
-  · rw [check_nested ctx layout p [] (fun _ _ h => by cases h),
+  · rename_i hs
+    have h := h.resolve_right (by rw [hs]; decide)
+    rw [check_nested ctx layout p [] (fun _ _ h => by cases h),
       walkL_nested ctx p.signals (check ctx layout p) (Nested.check ctx layout p) lib
         (fun s r hs => check_nested ctx layout p (s :: r) fun _ _ he => by
           cases he; exact hs) p.todo [] _ h]
   · rfl
 
-/-- UNSIGNED (#2804 P5b). The bridge: on a cursor with no loop hiding a site, at any depth,
-`program` has `Nested.program`'s segment and next event, for every library. -/
+/-- UNSIGNED (#2804 P5b). The bridge: on a cursor with no loop hiding a site, at any depth, or
+whose local prefix hides no site, `program` has `Nested.program`'s segment and next event, for
+every library. -/
 theorem program_eq_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (lib : Ops.Library) {p : Cursor}
-    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false) :
+    (h : Macro.anyNestedList (loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
     (program ctx layout lib).segment (.ok p) = (Nested.program ctx layout lib).segment (.ok p) ∧
       ∀ σ, (program ctx layout lib).next (.ok p) σ =
         (Nested.program ctx layout lib).next (.ok p) σ := by

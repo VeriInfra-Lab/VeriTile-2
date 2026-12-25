@@ -62,13 +62,14 @@ theorem threadLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {�
   Unroll.threadLaunchLib_program h
 
 /-- UNSIGNED (#2804 P5b). The bridge to the F15 definition: at a cursor with no loop hiding a
-site (`Unroll.loopHides`), a participating thread has the segment and next event of
+site (`Unroll.loopHides`), or whose local prefix hides no site, a participating thread has the segment and next event of
 `Nested.program` with its per-thread library. -/
 theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
     (h : threads a.threadAgent = some a) {p : Cursor}
-    (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false) :
+    (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
     ((threadLaunchAt plan env σ threads body signals floats).program a.threadAgent).segment
         (.ok p) = (program a.worker a.signalRegion
           (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)).segment
