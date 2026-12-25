@@ -590,7 +590,7 @@ def laddr (b : Nat) (n : Lean.Name) (o : Nat := 0) : Addr := ⟨.local ⟨0, [b]
 
 /-- The executor context of CTA `b` with local allocations `allocs`. -/
 abbrev ctxL (R : RoundingModel) (b : Nat) (allocs : List Allocation) : Exec.Context :=
-  ⟨.tileLang, R, Ops.supportConservative, allocs, ⟨0, [b]⟩, fun n => n.toString⟩
+  ⟨.tileLang, R, Ops.supportConservative, allocs, ⟨0, [b]⟩, fun n => n.toString, []⟩
 
 /-- The executor context of CTA `b`. -/
 abbrev ctxM (R : RoundingModel) (b N S : Nat) : Exec.Context := ctxL R b (matrixAllocs N S)

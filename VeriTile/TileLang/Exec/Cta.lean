@@ -71,7 +71,7 @@ private noncomputable def runCta (mode : Mode) (R : RoundingModel) (support : Op
       (cta.pid.zip l.grid).all (fun (i,n) => i < n) do throw "CTA outside launch"
   let coords := l.binders.zip (cta.pid.map fun i => Expr.Scalar.integer i)
   let init := Expr.Frame.mk s (coords ++ l.tensors) (l.tensors.map Prod.fst ++ l.binders) (some (.real R))
-  return (← execStmts ⟨mode, R, support, l.allocs, cta, storage⟩ init l.body).memory
+  return (← execStmts ⟨mode, R, support, l.allocs, cta, storage, []⟩ init l.body).memory
 
 end Exec
 

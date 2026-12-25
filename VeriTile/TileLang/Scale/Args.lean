@@ -75,6 +75,8 @@ structure ScaleArgs where
   rounding : RoundingModel := .triv
   /-- Hardware GEMM support table for local `T.gemm` contracts. -/
   support : Ops.GemmSupport
+  /-- #2804. The factory captures that allocation extents may name (`Exec.captures`). -/
+  consts : List (Name × Expr.Scalar) := []
 
 namespace ScaleArgs
 
@@ -84,7 +86,7 @@ def mode (_ : ScaleArgs) : Mode := .tileScale
 /-- Projection to step 1's local `Exec.Context`. -/
 def execContext (args : ScaleArgs) : Exec.Context :=
   { mode := .tileScale, rounding := args.rounding, support := args.support,
-    allocs := args.allocs, cta := args.cta }
+    allocs := args.allocs, cta := args.cta, consts := args.consts }
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
