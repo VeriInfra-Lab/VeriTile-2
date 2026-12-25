@@ -474,7 +474,7 @@ theorem genLaunch_program {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg} {a : ScaleArgs}
     (h : threads a.threadAgent = some a) :
     (genLaunch env σ threads cfg).program a.threadAgent =
-      Nested.program a.worker a.signalRegion
+      Unroll.program a.worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) := by
   rw [genLaunch, Nested.threadLaunchAtCells_program]
   exact Nested.threadLaunchAt_program h
@@ -806,10 +806,29 @@ theorem genLaunchC_program {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
     {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (genLaunchC env σ threads cfg clearCfg).program a.threadAgent =
-      Nested.program a.worker a.signalRegion
+      Unroll.program a.worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) := by
   rw [genLaunchC, Nested.threadLaunchAtCells_program]
   exact Nested.threadLaunchAt_program h
+
+/-- UNSIGNED helper (round 27, after #2946). The bridge to `Nested.program`: at a cursor with no
+loop hiding a site, or whose local prefix hides no site, a launch thread has the segment and the
+next event of `Nested.program` with its per-thread library. -/
+theorem genLaunchC_program_nested {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
+    {a : ScaleArgs} (h : threads a.threadAgent = some a) {p : Cursor}
+    (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
+    ((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).segment (.ok p) =
+        (Nested.program a.worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).segment
+          (.ok p) ∧
+      ∀ τ, ((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).next (.ok p) τ =
+        (Nested.program a.worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok p) τ := by
+  rw [genLaunchC, Nested.threadLaunchAtCells_program]
+  exact Nested.threadLaunchAt_program_nested h hp
 
 theorem genBodyC_of_not (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : clearCfg.rankClearBarrier = Bool.false) : genBodyC cfg clearCfg = genBody cfg := by
@@ -10977,6 +10996,7 @@ theorem genK22C_clearBarrier_segMem (env : Dist.Launch Unit) (σL : DistState)
     (hpc : s.pc a.threadAgent = some (.ready (.ok p))) {c : Cta} {g t tx : Nat}
     (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
     (hpend : p.pending = none) (hterm : p.terminal = none) (hag : a.worker.agent = .thread c g t)
+    (hloop : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false)
     {g1 g2 g3 : Expr.Frame}
     (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
       (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
@@ -10997,7 +11017,7 @@ theorem genK22C_clearBarrier_segMem (env : Dist.Launch Unit) (σL : DistState)
     subst code
     have hw := genK22C_clearBarrier_walkRun cfg clearCfg h he hr a.worker a.signalRegion p htodo hsig
       hpend hterm hag s.mem h1 hg1 h2 hg2 h3 hn hk
-    rw [genLaunchC_program hth] at success
+    rw [(genLaunchC_program_nested hth (.inl hloop)).1] at success
     simp only [Nested.program, Fx.segment, Walk.fx] at success
     change (Prod.fst <$> (Nested.walk a.worker a.signalRegion p _).run (p.frame s.mem)).toOption.map
       (·.memory) = _ at success
@@ -11543,8 +11563,9 @@ theorem genK22C_emptySeg_localStep (env : Dist.Launch Unit) (σ : DistState)
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
     LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
       s s' u (Layout.layoutCta rank bx) tx := by
-  have hprog := genLaunchC_program (env := env) (σ := σ) (cfg := cfg) (clearCfg := clearCfg) hth
-  rw [hagt] at hprog
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+    (clearCfg := clearCfg) hth (p := p) (.inr (by simp [hc, Macro.anyNestedList]))
+  rw [hagt] at hseg hnx
   cases hst with
   | fire atPC => rw [hpc] at atPC; cases atPC
   | segment atPC code _ _ _ =>
@@ -11565,13 +11586,13 @@ theorem genK22C_emptySeg_localStep (env : Dist.Launch Unit) (σ : DistState)
     refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl,
       by simp [Occurrence.program?], by simp, ?_, ?_, hR.pendG, hR.pendU⟩
     · refine ⟨⟨bx, tx / 32, tx, rfl, ?_⟩, trivial⟩
-      rw [hprog, hrd, hwr]
+      rw [hseg, hrd, hwr]
       refine ⟨(fun _ h => by cases h), (fun _ ⟨_, h, _⟩ => by cases h),
         (fun _ ⟨_, h, _⟩ => by cases h), (fun _ h => by cases h), (fun _ h => by cases h)⟩
     · refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
-      · simp only [Function.update_self, hhand, hprog, hnext, Next.cursor]
+      · simp only [Function.update_self, hhand, hnx, hnext, Next.cursor]
         exact .atClearBarrier _ k2 k hk rfl
-      · simp only [Function.update_self, hhand, hprog, hnext, Next.cursor, seenOf_append, hseen]
+      · simp only [Function.update_self, hhand, hseg, hnx, hnext, Next.cursor, seenOf_append, hseen]
         rw [show seenOf [Occurrence.segment (.thread (Layout.layoutCta rank bx) (tx / 32) tx) _ _]
           (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0 by simp [seenOf, issuedBy],
           Nat.add_zero]
@@ -11609,6 +11630,7 @@ theorem genK22C_head_localStep (env : Dist.Launch Unit) (σ : DistState)
     (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
     (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)))
     (hrk : k22J L bx = 1)
+    (hloop : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false)
     (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
     (hnext : ∃ k1, (Nested.program a.worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
@@ -11624,8 +11646,9 @@ theorem genK22C_head_localStep (env : Dist.Launch Unit) (σ : DistState)
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
     LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
       s s' u (Layout.layoutCta rank bx) tx := by
-  have hprog := genLaunchC_program (env := env) (σ := σ) (cfg := cfg) (clearCfg := clearCfg) hth
-  rw [hagt] at hprog
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+    (clearCfg := clearCfg) hth (p := p) (.inl hloop)
+  rw [hagt] at hseg hnx
   cases hst with
   | fire atPC => rw [hpc] at atPC; cases atPC
   | segment atPC code _ _ _ =>
@@ -11643,16 +11666,16 @@ theorem genK22C_head_localStep (env : Dist.Launch Unit) (σ : DistState)
     refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl,
       by simp [Occurrence.program?], by simp, ?_, ?_, hR.pendG, hR.pendU⟩
     · refine ⟨⟨bx, tx / 32, tx, rfl, ?_⟩, trivial⟩
-      rw [hprog, hseen, hrk]
+      rw [hseg, hseen, hrk]
       refine ⟨(fun _ h => by cases h), (fun _ ⟨_, h, _⟩ => by cases h),
         (fun _ ⟨_, h, _⟩ => by cases h), fun q hq => ?_, fun q hq => .inl (hr' hq)⟩
       rcases hw hq with h1 | h1
       · exact .inl h1
       · exact .inr (.inl ⟨rfl, by omega, h1⟩)
     · refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
-      · simp only [Function.update_self, hhand, hprog, hk1, Next.cursor]
+      · simp only [Function.update_self, hhand, hnx, hk1, Next.cursor]
         exact .atClearBarrier _ k1 0 (by rw [hrk]; omega) rfl
-      · simp only [Function.update_self, hhand, hprog, hk1, Next.cursor, seenOf_append, hseen,
+      · simp only [Function.update_self, hhand, hseg, hnx, hk1, Next.cursor, seenOf_append, hseen,
           seenOf_single_segment, Nat.add_zero]
         exact hS
 
@@ -12134,8 +12157,9 @@ theorem genK22C_rankSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
     LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
       s s' u (Layout.layoutCta rank bx) tx := by
-  have hprog := genLaunchC_program (env := env) (σ := σ) (cfg := cfg) (clearCfg := clearCfg) hth
-  rw [hagt] at hprog
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+    (clearCfg := clearCfg) hth (p := p) (.inr (genK22C_rankRest_code cfg clearCfg h hr htodo hsig).2)
+  rw [hagt] at hseg hnx
   obtain ⟨cs0, hRun0⟩ := hR.handRun
   obtain ⟨csH, uH, hrH, hcsH, hevH, hpcH, hpH⟩ := k22Launch_handBlock_run L rank {} initH
     (bx := bx) (tx := tx) rfl hbx hb (by omega) hRun0 hR.pendU hhand
@@ -12157,7 +12181,7 @@ theorem genK22C_rankSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
       hR.pendG, hpH⟩
     · rw [hevH, hblk, List.flatten_singleton]
     · refine ⟨?_, trivial⟩
-      rw [hprog]
+      rw [hseg]
       exact genK22C_rankSeg_k22Occ cfg clearCfg h hr L rank bx tx (tx / 32) a.worker hag hctx ha hk8
         hst hsb hse hbe h256 htx h8 hbx hb a.signalRegion htodo hsig hpend s.mem hf hX hs hrun
         s.history
@@ -12170,7 +12194,7 @@ theorem genK22C_rankSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
       refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
       · have hk22 : k22J L bx = 1 := by simp [k22J, Nat.not_lt.2 hbx]
         rw [hH, hk22]
-        simp only [Function.update_self, hprog, hk1, Next.cursor]
+        simp only [Function.update_self, hnx, hk1, Next.cursor]
         exact hcur
       · rw [hH]
         exact ⟨fun _ _ hq => (by cases hq), fun _ _ _ hq => (by cases hq)⟩
