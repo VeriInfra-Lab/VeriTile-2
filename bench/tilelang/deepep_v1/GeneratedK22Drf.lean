@@ -3132,4 +3132,234 @@ theorem genK22C_seg_scalar_join_rank (env : Dist.Launch Unit) (σ : DistState)
     genK22C_seg_scalar_join_run env σ threads cfg clearCfg h he hr hth hpc htodo hsig hpend hterm
       hag h1 hg1 h2 hg2 h3 hn hk hstep r htid hnt hse (by decide) hnames hfl hle⟩
 
+
+/-! ## 21. A cell kept along every run, from a per-cursor premise (round 7, `hcells`)
+
+The premise `hcells` of writer 1's `genK22C_segExtra_launch` says that the `topk_idx` cells at
+the rank segment start are those of the start frame. On a run of `genLaunchC` from `σ`, the start
+frame of `ScaleArgs.toExecFrame σ` has memory `σ`, so `hcells` is "the `topk_idx` cells are
+unchanged along the run". `run_cell_keep` gives this for any launch and cell `p` from a cursor
+invariant `G` (`CellKeepCut`): every segment from a state in `G` keeps `p`, every group a state in
+`G` emits accesses no cell and initiates no transfer, and its continuations are in `G`. Then no
+transfer is ever pending, so no delivery happens. For `genLaunchC` (`genK22C_cellKeepCut`), the
+group part follows from `K22WalkSync` (the only cut is the F5 barrier, whose half accesses no
+cell), and the segment part is the named per-cursor premise `K22WalkKeeps`: the walk of a
+participant from a cursor in `G` keeps `p`. `genK22C_topk_hcells` is `hcells` on every run. -/
+
+/-- The cell-frame invariant of one agent's program counter. -/
+def KeepAgent {P : Type} (G : P → Prop) : Option (Dist.Cursor P) → Prop
+  | some (.ready pc) => G pc
+  | some (.waiting h t k) => (∀ x ∈ h :: t, (∀ kd q m, (kd, q, m) ∉ x.event.accesses) ∧
+      ∀ tf, x.event ≠ .initiate tf) ∧ ∀ vs, G (k vs)
+  | none => True
+
+/-- The cell-frame configuration invariant: nothing pending, every agent in `KeepAgent G`. -/
+def KeepInv {P : Type} (G : P → Prop) (s : Config P) : Prop :=
+  s.pending = [] ∧ ∀ a, KeepAgent G (s.pc a)
+
+/-- UNSIGNED. **The per-state premise of the cell frame** for cell `p` and cursor invariant `G`. -/
+def CellKeepCut {P : Type} (l : Launch P) (p : Addr) (G : P → Prop) : Prop :=
+  (∀ a pc σ σ', G pc → ((l.program a).segment pc).run σ = some σ' → σ'.cell p = σ.cell p) ∧
+  ∀ a pc σ h t k, G pc → (l.program a).next pc σ = .emitGroup h t k →
+    (∀ x ∈ h :: t, (∀ kd q m, (kd, q, m) ∉ x.event.accesses) ∧ ∀ tf, x.event ≠ .initiate tf) ∧
+      ∀ vs, G (k vs)
+
+theorem keepInv_step {P : Type} {l : Launch P} {s u : Config P} {ch : Choice} (mv : step l s ch u)
+    {p : Addr} {G : P → Prop} (hc : CellKeepCut l p G) (hi : KeepInv G s) :
+    KeepInv G u ∧ u.mem.cell p = s.mem.cell p := by
+  obtain ⟨hP, hA⟩ := hi
+  cases mv with
+  | @segment a pc seg mem atPC code _ _ success =>
+    have ha := hA a
+    rw [atPC] at ha
+    refine ⟨⟨hP, fun b => ?_⟩, ?_⟩
+    · show KeepAgent G (Function.update s.pc a (((l.program a).next pc s.mem).cursor) b)
+      by_cases hb : b = a
+      · subst hb
+        rw [Function.update_self]
+        cases e : (l.program b).next pc s.mem with
+        | finish => simp [Next.cursor, KeepAgent]
+        | emitGroup h t k => exact hc.2 b pc s.mem h t k ha e
+      · rw [Function.update_of_ne hb]; exact hA b
+    · subst code; exact hc.1 a pc _ _ ha success
+  | @fire a h t k final values atPC _ events =>
+    have ha := hA a
+    rw [atPC] at ha
+    obtain ⟨hx, hG⟩ := ha
+    refine ⟨⟨List.eq_nil_iff_forall_not_mem.2 fun o ho => ?_, fun b => ?_⟩, ?_⟩
+    · rcases fireGroup_pending events o ho with h1 | ⟨x, hx', he⟩
+      · change o ∈ s.pending at h1
+        rw [hP] at h1
+        cases h1
+      · exact (hx x hx').2 _ he
+    · show KeepAgent G (Function.update s.pc a _ b)
+      by_cases hb : b = a
+      · subst hb; simp only [Function.update_self, KeepAgent]; exact hG values
+      · rw [Function.update_of_ne hb]; exact hA b
+    · exact fireGroup_cell_frame events fun x hx' kd m hk => (hx x hx').1 kd p m hk
+  | deliver outstanding =>
+    rw [hP] at outstanding
+    simp at outstanding
+
+theorem keepInv_run {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule} (r : Run l s cs u)
+    {p : Addr} {G : P → Prop} (hc : CellKeepCut l p G) :
+    KeepInv G s → KeepInv G u ∧ u.mem.cell p = s.mem.cell p := by
+  induction r with
+  | nil => exact fun hi => ⟨hi, rfl⟩
+  | cons first _ ih =>
+    intro hi
+    obtain ⟨h1, e1⟩ := keepInv_step first hc hi
+    obtain ⟨h2, e2⟩ := ih h1
+    exact ⟨h2, e2.trans e1⟩
+
+theorem keepInv_initial {P : Type} (l : Launch P) (σ : DistState) {G : P → Prop}
+    (hs : ∀ a pc, l.start a = some pc → G pc) : KeepInv G (l.initial σ) := by
+  refine ⟨by simp [Launch.initial], fun a => ?_⟩
+  cases e : l.start a with
+  | none => simp [Launch.initial, e, KeepAgent]
+  | some pc =>
+    simp only [Launch.initial, e, Option.map_some, KeepAgent]
+    exact hs a pc e
+
+/-- UNSIGNED. **A cell kept along every run** of any launch, from the per-state premise. -/
+theorem run_cell_keep {P : Type} {l : Launch P} {σ : DistState} {cs : Schedule} {u : Config P}
+    (r : Run l (l.initial σ) cs u) {p : Addr} {G : P → Prop}
+    (hs : ∀ a pc, l.start a = some pc → G pc) (hc : CellKeepCut l p G) :
+    u.mem.cell p = σ.cell p :=
+  (keepInv_run r hc (keepInv_initial l σ hs)).2
+
+/-- UNSIGNED candidate premise. **The per-cursor cell premise**: from every cursor in `G`, the walk
+of a participant (with its library) ends in a frame whose memory keeps cell `p`. -/
+def K22WalkKeeps (threads : Agent → Option ScaleArgs) (G : Except String Cursor → Prop) (p : Addr) :
+    Prop :=
+  ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ q σ' g r, G (.ok q) →
+    (Nested.walk x.worker x.signalRegion q
+      (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+        (q.frame σ') = .ok (g, r) → g.memory.cell p = σ'.cell p
+
+/-- A segment of `genLaunchC` from a cursor in `G` keeps `p`, under `K22WalkKeeps`. -/
+theorem genK22C_seg_keep (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {G : Except String Cursor → Prop} {p : Addr} (hk : K22WalkKeeps threads G p)
+    (a : Agent) (pc : Except String Cursor) (σ1 σ2 : DistState) (hG : G pc)
+    (hrun : (((genLaunchC env σ threads cfg clearCfg).program a).segment pc).run σ1 = some σ2) :
+    σ2.cell p = σ1.cell p := by
+  by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
+  · obtain ⟨x, hx, rfl⟩ := hpart
+    rw [genLaunchC_program hx] at hrun
+    cases pc with
+    | error e => simp [Nested.program] at hrun
+    | ok q =>
+      simp only [Nested.program, Fx.segment, Walk.fx] at hrun
+      change (Prod.fst <$> (Nested.walk x.worker x.signalRegion q
+        (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+          (q.frame σ1)).toOption.map (·.memory) = _ at hrun
+      cases hwr : (Nested.walk x.worker x.signalRegion q
+          (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+            (q.frame σ1) with
+      | error e => simp [hwr, Functor.map, Except.map, Except.toOption] at hrun
+      | ok fr =>
+        rw [hwr] at hrun
+        simp only [Functor.map, Except.map, Except.toOption, Option.map_some,
+          Option.some.injEq] at hrun
+        subst hrun
+        exact hk x hx q σ1 fr.1 fr.2 hG hwr
+  · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
+      Nested.threadLaunch] at hrun
+    split at hrun
+    · next x hx =>
+      split at hrun
+      · next hax => exact absurd ⟨x, hx, hax⟩ hpart
+      · exact nomatch hrun
+    · exact nomatch hrun
+
+/-- UNSIGNED. **The per-state premise of the cell frame on `genLaunchC`**, from `K22WalkSync`
+and `K22WalkKeeps`. -/
+theorem genK22C_cellKeepCut (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {G : Except String Cursor → Prop} (hw : K22WalkSync threads G) {p : Addr}
+    (hk : K22WalkKeeps threads G p) :
+    CellKeepCut (genLaunchC env σ threads cfg clearCfg) p G := by
+  refine ⟨fun a pc σ1 σ2 hG hrun => genK22C_seg_keep env σ threads cfg clearCfg hk a pc σ1 σ2 hG hrun,
+    fun a pc σ' h t k hG hnext => ?_⟩
+  by_cases hpart : ∃ x, threads a = some x ∧ a = x.threadAgent
+  · obtain ⟨x, hx, rfl⟩ := hpart
+    rw [genLaunchC_program hx] at hnext
+    cases pc with
+    | error e => simp [Nested.program, bind, Except.bind, Except.toOption] at hnext
+    | ok q =>
+      simp only [Nested.program, bind, Except.bind] at hnext
+      cases hwr : (Nested.walk x.worker x.signalRegion q
+          (Ops.threadLibraryAt x.worker.mode x.worker.support x.worker.rounding k22Plan)).run
+            (q.frame σ') with
+      | error e => simp [hwr, Except.toOption] at hnext
+      | ok fr =>
+        obtain ⟨g, r⟩ := fr
+        rw [hwr] at hnext
+        obtain ⟨hterm, -, hsync⟩ := hw x hx q σ' g r hG hwr
+        have hrest : (Nested.resume q r).rest = r := by
+          cases r with
+          | nil => rfl
+          | cons s ss =>
+            simp [Cursor.rest, Nested.resume, Nested.walk_rest_site_lib hwr]
+        cases hcut : (Nested.resume q r).cutAfter x.worker x.signalRegion g with
+        | error e => simp [hcut, Except.toOption] at hnext
+        | ok n =>
+          simp only [hcut, Except.toOption, Option.getD_some] at hnext
+          subst hnext
+          have hterm' : (Nested.resume q r).terminal = none := hterm
+          unfold Cursor.cutAfter at hcut
+          rw [hterm', hrest] at hcut
+          cases r with
+          | nil => cases hcut
+          | cons s ss =>
+            obtain ⟨rfl, -, hG'⟩ := hsync s ss rfl
+            simp only at hcut
+            rw [Cursor.resolveCut_syncThreads] at hcut
+            obtain ⟨c', g', t', th, j, -, -, -, -, he⟩ := Cursor.resolveBlockBarrier_spec hcut
+            cases he
+            refine ⟨fun y hy => ?_, fun _ => hG' j⟩
+            simp only [List.mem_singleton] at hy
+            subst hy
+            refine ⟨fun kd q' m => ?_, fun tf => half_not_initiate⟩
+            unfold SyncCut.half
+            split <;> simp [Event.accesses, Bump.accesses, SyncCut.phaseObject]
+  · simp only [genLaunchC, Nested.threadLaunchAtCells, Nested.threadLaunchAt,
+      Nested.threadLaunch] at hnext
+    split at hnext
+    · next x hx =>
+      split at hnext
+      · next hax => exact absurd ⟨x, hx, hax⟩ hpart
+      · exact nomatch hnext
+    · exact nomatch hnext
+
+theorem k22_toExecFrame_memory {a : ScaleArgs} {σ : DistState} {fl : Option Expr.Floats}
+    {f : Expr.Frame} (h : a.toExecFrame σ fl = .ok f) : f.memory = σ := by
+  unfold ScaleArgs.toExecFrame at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; rfl
+
+/-- UNSIGNED. **`hcells` on every run of the generated launch.** On a run of `genLaunchC` from
+`σ` to `u`, for a cursor invariant `G` that holds at every start state, under `K22WalkSync` and
+`K22WalkKeeps` at every `topk_idx` cell of rank `rank`: the `topk_idx` cells of `u.mem` are those
+of any start frame `f0` of `ScaleArgs.toExecFrame σ`. This is the premise `hcells` of
+`genK22C_segExtra_launch` at the memory `u.mem`. -/
+theorem genK22C_topk_hcells (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {sched : Schedule} {u : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched u)
+    {G : Except String Cursor → Prop}
+    (hstart : ∀ a pc, (genLaunchC env σ threads cfg clearCfg).start a = some pc → G pc)
+    (hw : K22WalkSync threads G) (rank : Rank)
+    (hk : ∀ o, K22WalkKeeps threads G ⟨.global rank, "topk_idx", o⟩)
+    {a : ScaleArgs} {f0 : Expr.Frame} (hf0 : a.toExecFrame σ none = .ok f0) :
+    ∀ o, u.mem.cell ⟨.global rank, "topk_idx", o⟩ = f0.memory.cell ⟨.global rank, "topk_idx", o⟩ :=
+  fun o => by
+    rw [k22_toExecFrame_memory hf0]
+    exact run_cell_keep run hstart (genK22C_cellKeepCut env σ threads cfg clearCfg hw (hk o))
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
