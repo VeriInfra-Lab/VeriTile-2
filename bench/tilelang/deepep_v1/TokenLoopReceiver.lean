@@ -45,11 +45,9 @@ text gives, and keeps the rest as named hypotheses of `tail_ahead`.
 `tail_ahead` concludes `tail - head > 0` for every round, so each round of `DD:451`/`DD:693`
 decreases `num_tokens_to_recv` by at least one.
 
-**Caveat inherited from `TokenLoopCounting`.** `Reading.frame` uses `Params.writtenNames`, which
-for a call is only its layout coordinates. `T.ld(src, value)` writes `value`, so a reading that
-models `T.ld` faithfully does not satisfy `frame`. Facts 1 and 2 do not use a `T.ld`
-destination (`cached_channel_tail_idx` is not one in the sender), but a `Reading` instance for
-the executor needs the frame law to include `T.ld` destinations first.
+**`Reading.frame` (round 3).** `growsL` and the frame law now count `T.ld` result operands as
+written (`writes`); `sender_no_tail_load` and `token_loops_no_counter_load` stay as checks that no
+followed scalar is such an operand.
 -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
 open Lean VeriTile.TileLang
@@ -64,16 +62,16 @@ def growsS (x : Name) : Statement → Bool
   | .branch _ yes no => growsL x yes && growsL x no
   | .whileLoop _ b => growsL x b
   | .continueLoop | .breakLoop => Bool.true
-  | .assign p v => !(Params.writtenNames (.assign p v)).contains x
-  | .annotate n sh d => !(Params.writtenNames (.annotate n sh d)).contains x
-  | .update p o v => !(Params.writtenNames (.update p o v)).contains x ||
+  | .assign p v => !(writes (.assign p v)).contains x
+  | .annotate n sh d => !(writes (.annotate n sh d)).contains x
+  | .update p o v => !(writes (.update p o v)).contains x ||
       (incOf x (.update p o v)).isSome
-  | .invoke f as => !(Params.writtenNames (.invoke f as)).contains x
-  | .ret v => !(Params.writtenNames (.ret v)).contains x
-  | .loop bs it as b => !(Params.writtenNames (.loop bs it as b)).contains x
-  | .kernel g bs b => !(Params.writtenNames (.kernel g bs b)).contains x
-  | .role n b => !(Params.writtenNames (.role n b)).contains x
-  | .assertStatic c m => !(Params.writtenNames (.assertStatic c m)).contains x
+  | .invoke f as => !(writes (.invoke f as)).contains x
+  | .ret v => !(writes (.ret v)).contains x
+  | .loop bs it as b => !(writes (.loop bs it as b)).contains x
+  | .kernel g bs b => !(writes (.kernel g bs b)).contains x
+  | .role n b => !(writes (.role n b)).contains x
+  | .assertStatic c m => !(writes (.assertStatic c m)).contains x
 def growsL (x : Name) : List Statement → Bool
   | [] => Bool.true
   | st :: ss => growsS x st && growsL x ss
@@ -82,7 +80,7 @@ end
 theorem growsS_plain {R : Reading σ} {x : Name} {st : Statement} {s s₁ : σ}
     (hp : plain st = Bool.true) (hg : growsS x st = Bool.true) (hl : R.leaf s st s₁) :
     R.val s x ≤ R.val s₁ x := by
-  have key : (x ∉ Params.writtenNames st) ∨ (incOf x st).isSome = Bool.true := by
+  have key : (x ∉ writes st) ∨ (incOf x st).isSome = Bool.true := by
     cases st <;> simp_all [plain, growsS]
   rcases key with hx | hi
   · rw [R.frame _ _ _ _ hl hx]

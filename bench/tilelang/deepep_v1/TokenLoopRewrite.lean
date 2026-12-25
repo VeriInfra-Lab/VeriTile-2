@@ -32,12 +32,9 @@ of `k25Rewritten`, `k26Rewritten` and `k28Rewritten` with the same values off th
 `FreshNames` and the two hypotheses of `runCounter_sound` are not instantiated for the executor's
 own frames (`Expr.Frame` with `Exec.execStmts`): no reading on `Expr.Frame` is built.
 
-**Caveat on `Reading.frame` (from `TokenLoopCounting`).** The frame law uses
-`Params.writtenNames`, which for a call is only its layout coordinates, but `T.ld(src, value)`
-writes `value` (`Cursor.resolveLd`). A reading that models `T.ld` faithfully therefore does not
-satisfy `frame` (the inner bodies load into `idx_value` and `weight_value`, `DD:383`, `DD:395`).
-The fix is to count `T.ld` destinations as written in `frame` and in the path analyses;
-`token_loops_no_counter_load` checks that no tracked scalar is such a destination.
+**`Reading.frame` (round 3).** The frame law now counts `T.ld` result operands as written
+(`writes` in `TokenLoopCounting`); the round-2 caveat that a faithful `T.ld` reading did not
+satisfy `frame` no longer applies.
 -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
 open Lean VeriTile.TileLang
@@ -167,12 +164,12 @@ theorem run_sim {R : Reading σ} {K : List Name} (F : FreshNames R K) {s s' : σ
 /-! ## 11. The counting form is a run of the rewritten loop -/
 
 theorem written_inc {k y : Name} (h : y ≠ k) :
-    y ∉ Params.writtenNames (.update (.variable k) .add (.integer 1)) := by
-  simp [Params.writtenNames, Params.placeTargets, Params.placeCoords, Params.valueCoords, h]
+    y ∉ writes (.update (.variable k) .add (.integer 1)) := by
+  simp [writes, Params.writtenNames, ldS, Params.placeTargets, Params.placeCoords, Params.valueCoords, h]
 
 theorem written_set0 {k y : Name} (h : y ≠ k) :
-    y ∉ Params.writtenNames (.assign (.variable k) (.integer 0)) := by
-  simp [Params.writtenNames, Params.placeTargets, Params.placeCoords, Params.valueCoords, h]
+    y ∉ writes (.assign (.variable k) (.integer 0)) := by
+  simp [writes, Params.writtenNames, ldS, Params.placeTargets, Params.placeCoords, Params.valueCoords, h]
 
 /-- The counter loop of `countForm`. -/
 def counterLoop (k n : Name) (c : Value) (b : List Statement) : Statement :=
@@ -182,7 +179,7 @@ def counterLoop (k n : Name) (c : Value) (b : List Statement) : Statement :=
 related `u` with `(n - k).toNat = m`, by a normal run of the counter loop over `b'`. -/
 theorem count_to_counter {R : Reading σ} {K : List Name} (F : FreshNames R K) {k n : Name}
     {c : Value} {b b' : List Statement} (hk : k ∈ K) (hcK : FreeV K c)
-    (hkw : k ∉ Params.writtenList b') (hnw : n ∉ Params.writtenList b') (hnk : n ≠ k)
+    (hkw : k ∉ writesL b') (hnw : n ∉ writesL b') (hnk : n ≠ k)
     (hsim : ∀ {v u v' : σ} {e : Exit}, F.eqv v u → Run R v b v' e → e ≠ .brk →
       ∃ u', Run R u b' u' .normal ∧ F.eqv v' u')
     {m : Nat} {v v' : σ} (h : CountRun R c b m v v') :
@@ -223,7 +220,7 @@ theorem count_to_counter {R : Reading σ} {K : List Name} (F : FreshNames R K) {
 theorem count_to_countForm {R : Reading σ} {K : List Name} (F : FreshNames R K)
     {k n x E : Name} {c : Value} {b b' : List Statement} (hk : k ∈ K) (hn : n ∈ K)
     (hxK : x ∉ K) (hEK : E ∉ K) (hcK : FreeV K c)
-    (hkw : k ∉ Params.writtenList b') (hnw : n ∉ Params.writtenList b') (hnk : n ≠ k)
+    (hkw : k ∉ writesL b') (hnw : n ∉ writesL b') (hnk : n ≠ k)
     (hsim : ∀ {v u v' : σ} {e : Exit}, F.eqv v u → Run R v b v' e → e ≠ .brk →
       ∃ u', Run R u b' u' .normal ∧ F.eqv v' u')
     {v v' : σ} (h : CountRun R c b (R.val v E - R.val v x).toNat v v') {u : σ}
@@ -247,7 +244,7 @@ matched by a run of its rewrite, with the same values off the fresh names. -/
 theorem while_to_countForm {R : Reading σ} {K : List Name} (F : FreshNames R K) {I : σ → Prop}
     {k n x E : Name} {c : Value} {b b' : List Statement} (hk : k ∈ K) (hn : n ∈ K)
     (hxK : x ∉ K) (hEK : E ∉ K) (hcK : FreeV K c)
-    (hkw : k ∉ Params.writtenList b') (hnw : n ∉ Params.writtenList b') (hnk : n ≠ k)
+    (hkw : k ∉ writesL b') (hnw : n ∉ writesL b') (hnk : n ≠ k)
     (hsim : ∀ {v u v' : σ} {e : Exit}, F.eqv v u → Run R v b v' e → e ≠ .brk →
       ∃ u', Run R u b' u' .normal ∧ F.eqv v' u')
     (hA : Advances R I c b x E) (hG : Guards R c x E) {s s' : σ}
@@ -383,7 +380,7 @@ theorem seq_sim {R : Reading σ} {K : List Name} (F : FreshNames R K)
 theorem inner_to_countForm {R : Reading σ} {K : List Name} (F : FreshNames R K) {k n : Name}
     {ib : List Statement} (hk : k ∈ K) (hn : n ∈ K)
     (hxK : `token_idx ∉ K) (hEK : `token_end_idx ∉ K) (hcK : FreeV K innerC)
-    (hkw : k ∉ Params.writtenList (elimCont ib)) (hnw : n ∉ Params.writtenList (elimCont ib))
+    (hkw : k ∉ writesL (elimCont ib)) (hnw : n ∉ writesL (elimCont ib))
     (hnk : n ≠ k) (hfree : Free K (elimCont ib))
     (hel : ∀ {s s' : σ} {e : Exit}, Run R s ib s' e → e ≠ .brk ∧ Run R s (elimCont ib) s' .normal)
     (hA : Advances R (fun _ => True) innerC ib `token_idx `token_end_idx)
@@ -425,26 +422,26 @@ theorem k25_fresh_checks :
     `token_idx ∉ k25Fresh ∧ `token_end_idx ∉ k25Fresh ∧ FreeV k25Fresh innerC ∧
     FreeV k25Fresh outerC ∧ Free k25Fresh (elimCont k25Inner) ∧ Free k25Fresh (k25Outer.take 4) ∧
     Free k25Fresh (k25Outer.drop 5) ∧
-    `k25_chunk_round ∉ Params.writtenList (elimCont k25Inner) ∧
-    `k25_chunk_rounds ∉ Params.writtenList (elimCont k25Inner) ∧
-    `k25_send_round ∉ Params.writtenList k25OuterBody ∧
-    `k25_send_rounds ∉ Params.writtenList k25OuterBody ∧
+    `k25_chunk_round ∉ writesL (elimCont k25Inner) ∧
+    `k25_chunk_rounds ∉ writesL (elimCont k25Inner) ∧
+    `k25_send_round ∉ writesL k25OuterBody ∧
+    `k25_send_rounds ∉ writesL k25OuterBody ∧
     (deltasL `k25_send_round k25Outer).map normalOnly = some true := by decide +kernel
 
 theorem k26_fresh_checks :
     `token_idx ∉ k26Fresh ∧ `token_end_idx ∉ k26Fresh ∧ FreeV k26Fresh innerC ∧
     FreeV k26Fresh outerC ∧ Free k26Fresh (elimCont k26Inner) ∧ Free k26Fresh (k26Outer.take 4) ∧
     Free k26Fresh (k26Outer.drop 5) ∧
-    `k26_chunk_round ∉ Params.writtenList (elimCont k26Inner) ∧
-    `k26_chunk_rounds ∉ Params.writtenList (elimCont k26Inner) ∧
-    `k26_send_round ∉ Params.writtenList k26OuterBody ∧
-    `k26_send_rounds ∉ Params.writtenList k26OuterBody ∧
+    `k26_chunk_round ∉ writesL (elimCont k26Inner) ∧
+    `k26_chunk_rounds ∉ writesL (elimCont k26Inner) ∧
+    `k26_send_round ∉ writesL k26OuterBody ∧
+    `k26_send_rounds ∉ writesL k26OuterBody ∧
     (deltasL `k26_send_round k26Outer).map normalOnly = some true := by decide +kernel
 
 theorem k28_fresh_checks :
     `token_idx ∉ k28Fresh ∧ `token_end_idx ∉ k28Fresh ∧ FreeV k28Fresh outerC ∧
     Free k28Fresh k28Loop ∧
-    `k28_send_round ∉ Params.writtenList k28Loop ∧ `k28_send_rounds ∉ Params.writtenList k28Loop ∧
+    `k28_send_round ∉ writesL k28Loop ∧ `k28_send_rounds ∉ writesL k28Loop ∧
     (deltasL `k28_send_round k28Loop).map normalOnly = some true := by decide +kernel
 
 /-- **K25 (`DD:332` with `DD:343` inside): every run of the source loop is matched by a run of

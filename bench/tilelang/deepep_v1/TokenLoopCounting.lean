@@ -21,7 +21,11 @@ are not here: see "Not proved" below.
 view `val` of each scalar, an evaluator for the integer expressions the loops use, a condition
 relation and a leaf relation. Its fields are the meaning of `<`, `and`, `-`, `T.min`, `=` and
 `+=` on scalars, determinism of conditions, and the frame rule: a leaf statement whose written
-names do not include `x` leaves `x` unchanged. Every communication call, `T.sync_warp`, the named
+names (`writes`: `Params.writtenNames` and, since round 3, every `T.ld` result operand at any
+depth, the store #2804 F1 and `Cursor.resolveLd` give it) do not include `x` leaves `x`
+unchanged. The arithmetic of `-`, `T.min` and `+=` is over unbounded `Int`: a reading that wraps
+at int32 is not a `Reading` (`cached_channel_tail_idx += 1` breaks `add` at the wrap), while a
+reading that refuses on overflow, as the executor's `Expr.eval` does, is one. Every communication call, `T.sync_warp`, the named
 barrier `T.sync_threads(id, n)`, `T.shuffle_elect` and every nested `for` loop is a leaf, so the
 proofs do not depend on the reading of any of them; in particular they hold for each of the
 named-barrier readings (a), (b) and (c) of #1557, and for any lane `T.shuffle_elect` elects
@@ -57,6 +61,11 @@ need it; with 0 the source loops never end). It is a launch argument, not a body
 - No connection to the generated launch: the cursor still refuses a site inside a `while`
   (DL-121), so neither the source loops nor their counting forms run on `Nested.threadLaunch`.
 - The poll loops (A3 clause (c), #2882) are not touched.
+- `countForm` and `k25Rewritten`, `k26Rewritten`, `k28Rewritten` are only shape-checked here:
+  no theorem in this module links a `CountRun` to a `Run` of the `countForm` statement (with its
+  fresh counter and bound), and none nests the rewritten inner loop inside the outer body. Both
+  steps are in `TokenLoopRewrite` (`count_to_countForm`, `seq_sim`, `k25_to_rewritten`, …), in
+  the source-to-rewritten direction only.
 -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
 open Lean VeriTile.TileLang
@@ -66,6 +75,36 @@ open Lean VeriTile.TileLang
 inductive Exit where
   | normal | cont | brk
   deriving DecidableEq, Repr
+
+/-- The name a `T.ld` result operand writes: `x` or the buffer of `x[..]`. -/
+def placeOf : Value → List Name
+  | .ident n | .index n _ => [n]
+  | _ => []
+
+/-- The `value` operand of `T.ld(src, value, ..)`, positional or by keyword. -/
+def ldOut : List Argument → List Name
+  | .pos _ :: .pos v :: _ => placeOf v
+  | args => args.flatMap fun
+    | .keyword `value v => placeOf v
+    | _ => []
+
+mutual
+/-- The `T.ld` result operands of a statement, at any depth (#2804 F1: a `T.ld` result operand
+is a store, `Cursor.resolveLd`). -/
+def ldS : Statement → List Name
+  | .invoke `T.ld args => ldOut args
+  | .branch _ a b => ldL a ++ ldL b
+  | .loop _ _ _ b | .kernel _ _ b | .role _ b | .whileLoop _ b => ldL b
+  | _ => []
+def ldL : List Statement → List Name
+  | [] => []
+  | s :: ss => ldS s ++ ldL ss
+end
+
+/-- The names a statement may change: `Params.writtenNames` and the `T.ld` result operands. -/
+def writes (st : Statement) : List Name := Params.writtenNames st ++ ldS st
+
+def writesL (l : List Statement) : List Name := Params.writtenList l ++ ldL l
 
 /-- Any source reading of the scalars (see the module comment). -/
 structure Reading (σ : Type) where
@@ -84,7 +123,7 @@ structure Reading (σ : Type) where
   test_and : ∀ s p q b, test s (.binary .and p q) b ↔
     ∃ bp bq, test s p bp ∧ test s q bq ∧ b = (bp && bq)
   test_det : ∀ s c b b', test s c b → test s c b' → b = b'
-  frame : ∀ s st s' x, leaf s st s' → x ∉ Params.writtenNames st → val s' x = val s x
+  frame : ∀ s st s' x, leaf s st s' → x ∉ writes st → val s' x = val s x
   assign : ∀ s s' x v i, leaf s (.assign (.variable x) v) s' → eval s v = some i → val s' x = i
   add : ∀ s s' x v i, leaf s (.update (.variable x) .add v) s' → eval s v = some i →
     val s' x = val s x + i
@@ -120,51 +159,42 @@ inductive Run (R : Reading σ) : σ → List Statement → σ → Exit → Prop
 
 /-! ## 2. Frame and the per-path change of one scalar -/
 
-theorem writtenList_cons (st : Statement) (ss : List Statement) :
-    Params.writtenList (st :: ss) = Params.writtenNames st ++ Params.writtenList ss := by
-  simp [Params.writtenList]
+theorem notin_writesL_cons {x : Name} {st : Statement} {ss : List Statement} :
+    x ∉ writesL (st :: ss) ↔ x ∉ writes st ∧ x ∉ writesL ss := by
+  simp only [writesL, writes, Params.writtenList, ldL, List.mem_append, not_or]; tauto
 
-theorem writtenNames_branch (c : Value) (yes no : List Statement) :
-    Params.writtenNames (.branch c yes no) =
-      Params.valueCoords c ++ Params.writtenList yes ++ Params.writtenList no := by
-  simp [Params.writtenNames]
+theorem notin_writes_branch {x : Name} {c : Value} {yes no : List Statement}
+    (h : x ∉ writes (.branch c yes no)) : x ∉ writesL yes ∧ x ∉ writesL no := by
+  simp only [writes, writesL, Params.writtenNames, ldS, List.mem_append, not_or] at h ⊢; tauto
 
-theorem writtenNames_while (c : Value) (b : List Statement) :
-    Params.writtenNames (.whileLoop c b) = Params.valueCoords c ++ Params.writtenList b := by
-  simp [Params.writtenNames]
+theorem notin_writes_while {x : Name} {c : Value} {b : List Statement}
+    (h : x ∉ writes (.whileLoop c b)) : x ∉ writesL b := by
+  simp only [writes, writesL, Params.writtenNames, ldS, List.mem_append, not_or] at h ⊢; tauto
 
 /-- A list that writes no `x` keeps `x`, however it is left. -/
 theorem run_frame {R : Reading σ} {x : Name} {s s' : σ} {l : List Statement} {e : Exit}
-    (h : Run R s l s' e) (hx : x ∉ Params.writtenList l) : R.val s' x = R.val s x := by
+    (h : Run R s l s' e) (hx : x ∉ writesL l) : R.val s' x = R.val s x := by
   induction h with
   | nil => rfl
   | leaf _ hl _ ih =>
-    rw [writtenList_cons] at hx
-    simp only [List.mem_append, not_or] at hx
-    rw [ih hx.2, R.frame _ _ _ _ hl hx.1]
+    obtain ⟨h₁, h₂⟩ := notin_writesL_cons.mp hx
+    rw [ih h₂, R.frame _ _ _ _ hl h₁]
   | branch b _ _ _ ih₁ ih₂ =>
-    rw [writtenList_cons, writtenNames_branch] at hx
-    simp only [List.mem_append, not_or] at hx
-    rw [ih₂ hx.2, ih₁ (by cases b <;> simp [hx.1.1.2, hx.1.2])]
+    obtain ⟨h₁, h₂⟩ := notin_writesL_cons.mp hx
+    obtain ⟨hy, hn⟩ := notin_writes_branch h₁
+    rw [ih₂ h₂, ih₁ (by cases b <;> simpa)]
   | branchJump b _ _ _ ih =>
-    rw [writtenList_cons, writtenNames_branch] at hx
-    simp only [List.mem_append, not_or] at hx
-    exact ih (by cases b <;> simp [hx.1.1.2, hx.1.2])
+    obtain ⟨h₁, _⟩ := notin_writesL_cons.mp hx
+    obtain ⟨hy, hn⟩ := notin_writes_branch h₁
+    exact ih (by cases b <;> simpa)
   | cont => rfl
   | brk => rfl
-  | whileDone _ _ ih =>
-    rw [writtenList_cons] at hx
-    simp only [List.mem_append, not_or] at hx
-    exact ih hx.2
+  | whileDone _ _ ih => exact ih (notin_writesL_cons.mp hx).2
   | whileRound _ _ _ _ ih₁ ih₂ =>
-    have hx' := hx
-    rw [writtenList_cons, writtenNames_while] at hx'
-    simp only [List.mem_append, not_or] at hx'
-    rw [ih₂ hx, ih₁ hx'.1.2]
+    rw [ih₂ hx, ih₁ (notin_writes_while (notin_writesL_cons.mp hx).1)]
   | whileBreak _ _ _ ih₁ ih₂ =>
-    rw [writtenList_cons, writtenNames_while] at hx
-    simp only [List.mem_append, not_or] at hx
-    rw [ih₂ hx.2, ih₁ hx.1.2]
+    obtain ⟨h₁, h₂⟩ := notin_writesL_cons.mp hx
+    rw [ih₂ h₂, ih₁ (notin_writes_while h₁)]
 
 
 /-- `(exit, change)` pairs: one per path. -/
@@ -183,7 +213,7 @@ def incOf (x : Name) : Statement → Option Int
 
 /-- A plain statement: no change to `x` unless it writes `x`, and then only as `x += c`. -/
 def deltasPlain (x : Name) (st : Statement) : Option Deltas :=
-  if x ∈ Params.writtenNames st then (incOf x st).map fun c => [(.normal, c)]
+  if x ∈ writes st then (incOf x st).map fun c => [(.normal, c)]
   else some [(.normal, 0)]
 
 mutual
@@ -283,15 +313,13 @@ theorem deltasS_plain {R : Reading σ} {x : Name} {st : Statement} {a : Deltas} 
 
 theorem deltasS_while {x : Name} {c : Value} {b : List Statement} {a : Deltas}
     (h : deltasS x (.whileLoop c b) = some a) :
-    x ∉ Params.writtenList b ∧ a = [(.normal, 0)] := by
+    x ∉ writesL b ∧ a = [(.normal, 0)] := by
   simp only [deltasS, deltasPlain] at h
   split at h
   · obtain ⟨_, hc, _⟩ := Option.map_eq_some_iff.mp h
     simp [incOf] at hc
   · rename_i hx
-    rw [writtenNames_while] at hx
-    simp only [List.mem_append, not_or] at hx
-    exact ⟨hx.2, by cases h; rfl⟩
+    exact ⟨notin_writes_while hx, by cases h; rfl⟩
 
 /-- **Soundness of the path analysis**, for every reading: the exit of a run and its change to
 `x` are one of the computed pairs. -/
@@ -575,7 +603,7 @@ theorem total_and_lt {R : Reading σ} {a b x E : Name} (s : σ) :
 /-- Inner loops (`DD:343`, `DD:612`): every path adds exactly one to `x`. -/
 theorem advances_of_unit {R : Reading σ} {c : Value} {b : List Statement} {x E : Name}
     {A : Deltas} (hA : deltasL x b = some A) (hu : unitPaths A = true)
-    (hE : E ∉ Params.writtenList b) : Advances R (fun _ => True) c b x E :=
+    (hE : E ∉ writesL b) : Advances R (fun _ => True) c b x E :=
   fun _ _ _ _ _ hr => by
     obtain ⟨hne, hx⟩ := run_unit hr hA hu
     exact ⟨hne, by omega, run_frame hr hE, trivial⟩
@@ -591,14 +619,14 @@ theorem outer_advances {R : Reading σ} {x E M ch : Name} {pre ib post : List St
     (hpre : deltasL x pre = some Apre) (hspre : stays Apre = true)
     (hib : deltasL x ib = some Aib) (huib : unitPaths Aib = true)
     (hpost : deltasL x post = some Apost) (hspost : stays Apost = true)
-    (hEpre : E ∉ Params.writtenList pre) (hMpre : M ∉ Params.writtenList pre)
-    (hxa : x ∉ Params.writtenNames (.assign (.variable ch) (.integer 0)))
-    (hEa : E ∉ Params.writtenNames (.assign (.variable ch) (.integer 0)))
-    (hMa : M ∉ Params.writtenNames (.assign (.variable ch) (.integer 0)))
-    (hEib : E ∉ Params.writtenList ib)
-    (hEw : E ∉ Params.writtenList [.whileLoop (innerCond ch M x E) ib])
-    (hMw : M ∉ Params.writtenList [.whileLoop (innerCond ch M x E) ib])
-    (hEpost : E ∉ Params.writtenList post) (hMpost : M ∉ Params.writtenList post) :
+    (hEpre : E ∉ writesL pre) (hMpre : M ∉ writesL pre)
+    (hxa : x ∉ writes (.assign (.variable ch) (.integer 0)))
+    (hEa : E ∉ writes (.assign (.variable ch) (.integer 0)))
+    (hMa : M ∉ writes (.assign (.variable ch) (.integer 0)))
+    (hEib : E ∉ writesL ib)
+    (hEw : E ∉ writesL [.whileLoop (innerCond ch M x E) ib])
+    (hMw : M ∉ writesL [.whileLoop (innerCond ch M x E) ib])
+    (hEpost : E ∉ writesL post) (hMpost : M ∉ writesL post) :
     Advances R (fun s => 1 ≤ R.val s M) (.binary .lt (.ident x) (.ident E))
       (pre ++ .assign (.variable ch) (.integer 0) :: .whileLoop (innerCond ch M x E) ib :: post)
       x E := by
@@ -643,14 +671,14 @@ theorem minRound_advances {R : Reading σ} {x E M n : Name} {mid post : List Sta
     {Amid Apost : Deltas}
     (hmid : deltasL x mid = some Amid) (hsmid : stays Amid = true)
     (hpost : deltasL x post = some Apost) (hspost : stays Apost = true)
-    (hxa : x ∉ Params.writtenNames (roundMin n M x E))
-    (hEa : E ∉ Params.writtenNames (roundMin n M x E))
-    (hMa : M ∉ Params.writtenNames (roundMin n M x E))
-    (hnmid : n ∉ Params.writtenList mid) (hEmid : E ∉ Params.writtenList mid)
-    (hMmid : M ∉ Params.writtenList mid)
-    (hEu : E ∉ Params.writtenNames (.update (.variable x) .add (.ident n)))
-    (hMu : M ∉ Params.writtenNames (.update (.variable x) .add (.ident n)))
-    (hEpost : E ∉ Params.writtenList post) (hMpost : M ∉ Params.writtenList post) :
+    (hxa : x ∉ writes (roundMin n M x E))
+    (hEa : E ∉ writes (roundMin n M x E))
+    (hMa : M ∉ writes (roundMin n M x E))
+    (hnmid : n ∉ writesL mid) (hEmid : E ∉ writesL mid)
+    (hMmid : M ∉ writesL mid)
+    (hEu : E ∉ writes (.update (.variable x) .add (.ident n)))
+    (hMu : M ∉ writes (.update (.variable x) .add (.ident n)))
+    (hEpost : E ∉ writesL post) (hMpost : M ∉ writesL post) :
     Advances R (fun s => 1 ≤ R.val s M) (.binary .lt (.ident x) (.ident E))
       (roundMin n M x E :: (mid ++ .update (.variable x) .add (.ident n) :: post)) x E := by
   intro s s₁ e hM ht hr
@@ -767,7 +795,7 @@ theorem exists_of_map {f : Deltas → Bool} {o : Option Deltas} (h : o.map f = s
   cases o <;> simp_all
 
 theorem k25_inner_unit : (deltasL `token_idx k25Inner).map unitPaths = some true ∧
-    `token_end_idx ∉ Params.writtenList k25Inner := by decide +kernel
+    `token_end_idx ∉ writesL k25Inner := by decide +kernel
 
 /-- **`DD:343` progress from the body**: every round adds exactly one to `token_idx`. -/
 theorem k25_inner_progress (R : Reading σ) :
@@ -784,16 +812,16 @@ theorem k25_outer_checks :
     (deltasL `token_idx (k25Outer.take 3)).map stays = some true ∧
     (deltasL `token_idx k25Inner).map unitPaths = some true ∧
     (deltasL `token_idx (k25Outer.drop 5)).map stays = some true ∧
-    `token_end_idx ∉ Params.writtenList (k25Outer.take 3) ∧
-    `num_max_send_tokens ∉ Params.writtenList (k25Outer.take 3) ∧
-    `token_idx ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `token_end_idx ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `num_max_send_tokens ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `token_end_idx ∉ Params.writtenList k25Inner ∧
-    `token_end_idx ∉ Params.writtenList [.whileLoop innerC k25Inner] ∧
-    `num_max_send_tokens ∉ Params.writtenList [.whileLoop innerC k25Inner] ∧
-    `token_end_idx ∉ Params.writtenList (k25Outer.drop 5) ∧
-    `num_max_send_tokens ∉ Params.writtenList (k25Outer.drop 5) := by decide +kernel
+    `token_end_idx ∉ writesL (k25Outer.take 3) ∧
+    `num_max_send_tokens ∉ writesL (k25Outer.take 3) ∧
+    `token_idx ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `token_end_idx ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `num_max_send_tokens ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `token_end_idx ∉ writesL k25Inner ∧
+    `token_end_idx ∉ writesL [.whileLoop innerC k25Inner] ∧
+    `num_max_send_tokens ∉ writesL [.whileLoop innerC k25Inner] ∧
+    `token_end_idx ∉ writesL (k25Outer.drop 5) ∧
+    `num_max_send_tokens ∉ writesL (k25Outer.drop 5) := by decide +kernel
 
 /-- **`DD:332` progress from the body**: with `num_max_send_tokens ≥ 1`, every round adds at least
 one to `token_idx` and keeps `token_end_idx` and `num_max_send_tokens`. -/
@@ -822,7 +850,7 @@ theorem k25_inner_counting (R : Reading σ) {s s' : σ} :
 /-! ### K26 -/
 
 theorem k26_inner_unit : (deltasL `token_idx k26Inner).map unitPaths = some true ∧
-    `token_end_idx ∉ Params.writtenList k26Inner := by decide +kernel
+    `token_end_idx ∉ writesL k26Inner := by decide +kernel
 
 /-- **`DD:612` progress from the body.** -/
 theorem k26_inner_progress (R : Reading σ) :
@@ -838,16 +866,16 @@ theorem k26_outer_checks :
     (deltasL `token_idx (k26Outer.take 3)).map stays = some true ∧
     (deltasL `token_idx k26Inner).map unitPaths = some true ∧
     (deltasL `token_idx (k26Outer.drop 5)).map stays = some true ∧
-    `token_end_idx ∉ Params.writtenList (k26Outer.take 3) ∧
-    `num_max_send_tokens ∉ Params.writtenList (k26Outer.take 3) ∧
-    `token_idx ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `token_end_idx ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `num_max_send_tokens ∉ Params.writtenNames (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
-    `token_end_idx ∉ Params.writtenList k26Inner ∧
-    `token_end_idx ∉ Params.writtenList [.whileLoop innerC k26Inner] ∧
-    `num_max_send_tokens ∉ Params.writtenList [.whileLoop innerC k26Inner] ∧
-    `token_end_idx ∉ Params.writtenList (k26Outer.drop 5) ∧
-    `num_max_send_tokens ∉ Params.writtenList (k26Outer.drop 5) := by decide +kernel
+    `token_end_idx ∉ writesL (k26Outer.take 3) ∧
+    `num_max_send_tokens ∉ writesL (k26Outer.take 3) ∧
+    `token_idx ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `token_end_idx ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `num_max_send_tokens ∉ writes (.assign (.variable `chunk_token_idx) (.integer 0)) ∧
+    `token_end_idx ∉ writesL k26Inner ∧
+    `token_end_idx ∉ writesL [.whileLoop innerC k26Inner] ∧
+    `num_max_send_tokens ∉ writesL [.whileLoop innerC k26Inner] ∧
+    `token_end_idx ∉ writesL (k26Outer.drop 5) ∧
+    `num_max_send_tokens ∉ writesL (k26Outer.drop 5) := by decide +kernel
 
 /-- **`DD:601` progress from the body.** -/
 theorem k26_outer_progress (R : Reading σ) :
@@ -879,21 +907,21 @@ theorem k28Loop_split :
 theorem k28_checks :
     (deltasL `token_idx ((k28Loop.drop 1).take 3)).map stays = some true ∧
     (deltasL `token_idx (k28Loop.drop 5)).map stays = some true ∧
-    `token_idx ∉ Params.writtenNames
+    `token_idx ∉ writes
       (roundMin `num_round_tokens `num_max_send_tokens `token_idx `token_end_idx) ∧
-    `token_end_idx ∉ Params.writtenNames
+    `token_end_idx ∉ writes
       (roundMin `num_round_tokens `num_max_send_tokens `token_idx `token_end_idx) ∧
-    `num_max_send_tokens ∉ Params.writtenNames
+    `num_max_send_tokens ∉ writes
       (roundMin `num_round_tokens `num_max_send_tokens `token_idx `token_end_idx) ∧
-    `num_round_tokens ∉ Params.writtenList ((k28Loop.drop 1).take 3) ∧
-    `token_end_idx ∉ Params.writtenList ((k28Loop.drop 1).take 3) ∧
-    `num_max_send_tokens ∉ Params.writtenList ((k28Loop.drop 1).take 3) ∧
-    `token_end_idx ∉ Params.writtenNames
+    `num_round_tokens ∉ writesL ((k28Loop.drop 1).take 3) ∧
+    `token_end_idx ∉ writesL ((k28Loop.drop 1).take 3) ∧
+    `num_max_send_tokens ∉ writesL ((k28Loop.drop 1).take 3) ∧
+    `token_end_idx ∉ writes
       (.update (.variable `token_idx) .add (.ident `num_round_tokens)) ∧
-    `num_max_send_tokens ∉ Params.writtenNames
+    `num_max_send_tokens ∉ writes
       (.update (.variable `token_idx) .add (.ident `num_round_tokens)) ∧
-    `token_end_idx ∉ Params.writtenList (k28Loop.drop 5) ∧
-    `num_max_send_tokens ∉ Params.writtenList (k28Loop.drop 5) := by decide +kernel
+    `token_end_idx ∉ writesL (k28Loop.drop 5) ∧
+    `num_max_send_tokens ∉ writesL (k28Loop.drop 5) := by decide +kernel
 
 /-- **`DC:171` progress from the body**: with `num_max_send_tokens ≥ 1`, every round adds
 `T.min(num_max_send_tokens, token_end_idx - token_idx) ≥ 1` to `token_idx`. -/
