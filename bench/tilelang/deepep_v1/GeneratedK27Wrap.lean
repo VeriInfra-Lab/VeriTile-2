@@ -13,8 +13,10 @@ is claimed here.
 - `k27Wrap_run_sim`, `k27Wrap_run_rev_initial`: the simulation in both directions between runs
   of the wrapper and runs of `genK27Launch` from the initial configurations.
 - `genK27_localNext`, `k27Wrap_localNext`: the `localNext` field, for every fill plan.
-- `genK27_start_some`, `genK27_pidLength`, `k27Wrap_pidLength`: the `pidLength` field, under the
-  environment premise `K27GridRank` (each rank's grid has one dimension).
+- `genK27_start_some`, `genK27_pidLength`, `k27Wrap_pidLength_field`: the `pidLength` field,
+  under the environment premise `K27GridRank` (each rank's grid has one dimension).
+- `k27Wrap_soundLaunch_of`: `SoundLaunch` of the wrapper from the five remaining obligations on
+  the generated launch (`footprints` and `groups` at reachable states, and the three run fields).
 
 Open for the remaining fields (`footprints` and `groups` at reachable states, `nestedPath`,
 `uniqueThreadPath`, `rosters`): the clear-arm thread run (the K24 `genK24P_thread_run` analogue),
@@ -169,6 +171,31 @@ theorem k27Wrap_pidLength_field (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
   rw [k27Wrap_gridRank]
   exact k27Wrap_pidLength plan env σ₀ hg
 
+/-- CANDIDATE. **What remains for `SoundLaunch` of the K27 wrapper.** Under `K27GridRank`, the
+wrapper is a `SoundLaunch` once the generated launch has sound footprints and singleton groups at
+its reachable states and the three run fields; `localNext` and `pidLength` are discharged. -/
+theorem k27Wrap_soundLaunch_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N C M : Nat} (hg : K27GridRank env N)
+    (hfp : ∀ a pc, PCReach (genK27Launch plan env σ₀ N C M) a (.ready pc) →
+      (((genK27Launch plan env σ₀ N C M).program a).segment pc).FootprintSound)
+    (hgr : ∀ a h t k, PCReach (genK27Launch plan env σ₀ N C M) a (.waiting h t k) →
+      CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a)
+    (hn : ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ a, x.program? = some a → y.program? = some a →
+        x.owner.within y.owner ∨ y.owner.within x.owner)
+    (hu : ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      ∀ x ∈ f.history, ∀ y ∈ f.history, ∀ c g t, x.owner = .thread c g t →
+        y.owner = .thread c g t → ∀ a b, x.program? = some a → y.program? = some b → a = b)
+    (hr : ∀ s sched f, Run (genK27Launch plan env σ₀ N C M)
+        ((genK27Launch plan env σ₀ N C M).initial s) sched f →
+      RosterDiscipline (genK27Launch plan env σ₀ N C M) f.trace) :
+    SoundLaunch (k27WrapLaunch plan env σ₀ N C M) :=
+  ⟨wrap_localNext (L := genK27Launch plan env σ₀ N C M) (genK27_localNext plan env σ₀ N C M),
+    wrap_footprints hfp, k27Wrap_pidLength_field plan env σ₀ hg, wrap_groups hgr,
+    wrap_nestedPath hn, wrap_uniqueThreadPath hu, wrap_rosters hr⟩
+
 #axiomsClean nested_nextLocal
 #axiomsClean genK27_start_some
 #axiomsClean genK27_localNext
@@ -179,10 +206,12 @@ theorem k27Wrap_pidLength_field (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
 #axiomsClean k27Wrap_pidLength
 #axiomsClean k27Wrap_gridRank
 #axiomsClean k27Wrap_pidLength_field
+#axiomsClean k27Wrap_soundLaunch_of
 
 #print axioms k27Wrap_run_rev_initial
 #print axioms k27Wrap_run_sim
 #print axioms k27Wrap_localNext
 #print axioms k27Wrap_pidLength
+#print axioms k27Wrap_soundLaunch_of
 
 end VeriTile.Bench.DeepEP.GeneratedK27Wrap
