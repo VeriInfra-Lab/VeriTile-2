@@ -2,6 +2,7 @@ import bench.tilelang.deepep_v1.GeneratedK27Start
 import VeriTile.Dist.Judgment
 import VeriTile.TileLang.Scale.MemCutMeta
 import VeriTile.Dist.Roster
+import bench.tilelang.deepep_v1.GeneratedK27Wrap
 
 /-! # #2597 K27: CTA 0 past the `DC:36` arrival, and the initial `Fault` of the scan arm
 
@@ -32,7 +33,18 @@ The generic lemmas `rendezvous_round_names`, `nested_next_eq_lib`, `after_lib_of
   `0`), `genK27_cta0_dc39_tail` and **`genK27_cta0_finish`**: every CTA-0 thread runs from its start
   to its finish on `genK27Launch`, once its two clears have run.
 
-Not proved here: the clears' run itself (the DL-130 fill premise); `rosters`. -/
+- Round 6: K24's round-10/11 run invariant ported onto CTA 0. `StageE` (the stages of a CTA-0
+  thread with their depth, from `genK27_cta0_finish`'s chain via `genK27_cta0_k1`; at `DC:37` the
+  clears either fail and the thread finishes, or `Dc39Tail` follows), `stageE_next`,
+  `stageE_fire`, `EInv` (nothing pending, only generated threads hold a cursor, every scan thread
+  keeps its start cursor), `OInv` (each CTA-0 thread's trace entries are its own trace up to its
+  depth; every entry is a CTA-0 thread's), `oinv_step`, `genK27_run_oinv` and **`genK27_rosters`**:
+  the `rosters` field for every fill plan, under the candidate premises `K27Roster` and
+  `K27CounterInit`. For the scan threads this rests on their taking no step (the front-end model
+  gap of `genK27_initial_fault`), so it says nothing about the scan arm.
+
+Not proved here: the clears' run itself for a general fill plan (the DL-130 fill premise; a
+failing clear finishes the thread). -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27Clear
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -1254,6 +1266,508 @@ theorem genK27_rosters_of_own {P : Type} {l : Launch P} {N : Nat} (hro : K27Rost
     exact RosterDiscipline.of_quiet (by simp)
 
 
+/-! ## Round 6: the run invariant and `rosters` (K24 round 10/11 ported onto CTA 0)
+
+`StageE` (the stages of a CTA-0 thread with their depth, built from `genK27_cta0_finish`),
+`stageE_next`, `stageE_fire`, `grp`, `ownL`, `EInv` (nothing pending, only generated threads hold
+a cursor, the scan threads never leave their start cursor), `OInv` (each CTA-0 thread's entries
+of the trace are its own trace up to its depth, and every entry is a CTA-0 thread's),
+`oinv_step`, `genK27_run_oinv` and **`genK27_rosters`**. -/
+
+/-- A thread `tx < N` issues its word release at depth 5 and its release arrival at depth 7;
+other threads issue the release arrival at depth 5. -/
+def rd (N tx : Nat) : Nat := if tx < N then 7 else 5
+
+/-- The depth of the patched-43 arrival. -/
+def sd (N tx : Nat) : Nat := if tx < N then 13 else 9
+
+section StagesK27
+variable (plan : Ops.FillPlan) (N C M r tx : Nat)
+
+def FinS (q : Cursor) : Prop := q.todo = [] ∧ q.pending = none ∧ q.terminal = none ∧
+  ∀ σ, (prog plan N C M r tx).next (.ok q) σ = .finish
+def SR2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ FinS plan N C M r tx p
+def SR1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog plan N C M r tx).next (.ok q) σ =
+  .emitGroup (eSync N r tx (2 * 0 + 1)) [] k ∧ SR2 plan N C M r tx k
+def SF (q : Cursor) : Prop := ∀ σ, SyncFinish plan N C M r tx 0 q σ
+def LdK (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  (∀ cell w, MemCut.loadValue cell = .ok w → ∃ q, k [some cell] = .ok q ∧ SF plan N C M r tx q) ∧
+  ∀ cell e, MemCut.loadValue cell = .error e → k [some cell] = .error e
+def K3 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ TailP plan N C M r tx 0 p
+def Q3 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog plan N C M r tx).next (.ok q) σ =
+  .emitGroup (eWait2 N r tx) [] k ∧ K3 plan N C M r tx k
+def K2' (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ Q3 plan N C M r tx p
+def QA (q : Cursor) : Prop := ∀ σ, ArrRound plan N C M r tx (TailP plan N C M r tx 0) q σ
+def KW (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ QA plan N C M r tx p
+/-- `DC:37`: the clears either fail (the thread finishes) or run, and `Dc39Tail` follows. -/
+def Q2 (q : Cursor) : Prop := ∀ σ, (prog plan N C M r tx).next (.ok q) σ = .finish ∨
+  Dc39Tail plan N C M r tx 0 q σ
+def K2 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ ws, ∃ p, k ws = .ok p ∧ Q2 plan N C M r tx p
+def Q1 (q : Cursor) : Prop := ∀ σ, ∃ k, (prog plan N C M r tx).next (.ok q) σ =
+  .emitGroup (eWait1 N r tx) [] k ∧ K2 plan N C M r tx k
+def K1 (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  ∀ vs, ∃ p, k vs = .ok p ∧ Q1 plan N C M r tx p
+
+/-- **The stages of a CTA-0 thread with their depth** (the number of its own steps before
+it), with the error state of a load whose cell is not an int32. -/
+inductive StageE (σ₀ : DistState) : VeriTile.Dist.Cursor (Except String Cursor) → Nat → Prop
+  | start : StageE σ₀ (.ready (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) []))) 0
+  | arr {k} : K1 plan N C M r tx k → StageE σ₀ (.waiting (eArr r tx) [] k) 1
+  | q1 {q} : Q1 plan N C M r tx q → StageE σ₀ (.ready (.ok q)) 2
+  | wait1 {k} : K2 plan N C M r tx k → StageE σ₀ (.waiting (eWait1 N r tx) [] k) 3
+  | q2 {q} : Q2 plan N C M r tx q → StageE σ₀ (.ready (.ok q)) 4
+  | wrel {k} : tx < N → KW plan N C M r tx k → StageE σ₀ (.waiting (xRel N r tx) [] k) 5
+  | qa {q} : tx < N → QA plan N C M r tx q → StageE σ₀ (.ready (.ok q)) 6
+  | rel {k} : K2' plan N C M r tx k → StageE σ₀ (.waiting (eRel r tx) [] k) (rd N tx)
+  | q3 {q} : Q3 plan N C M r tx q → StageE σ₀ (.ready (.ok q)) (rd N tx + 1)
+  | wait2 {k} : K3 plan N C M r tx k → StageE σ₀ (.waiting (eWait2 N r tx) [] k) (rd N tx + 2)
+  | q4 {q} : TailP plan N C M r tx 0 q → StageE σ₀ (.ready (.ok q)) (rd N tx + 3)
+  | ld {k} : tx < N → LdK plan N C M r tx k → StageE σ₀ (.waiting (eLd r tx) [] k) (rd N tx + 4)
+  | sf {q} : tx < N → SF plan N C M r tx q → StageE σ₀ (.ready (.ok q)) (rd N tx + 5)
+  | sync0 {k} : SyncRest plan N C M r tx 0 k →
+      StageE σ₀ (.waiting (eSync N r tx (2 * 0)) [] k) (sd N tx)
+  | sr1 {q} : SR1 plan N C M r tx q → StageE σ₀ (.ready (.ok q)) (sd N tx + 1)
+  | sync1 {k} : SR2 plan N C M r tx k →
+      StageE σ₀ (.waiting (eSync N r tx (2 * 0 + 1)) [] k) (sd N tx + 2)
+  | fin {q} : FinS plan N C M r tx q → StageE σ₀ (.ready (.ok q)) (sd N tx + 3)
+  | err {e n} : StageE σ₀ (.ready (.error e)) n
+
+end StagesK27
+
+/-- UNSIGNED, CANDIDATE. **The start stage of a CTA-0 thread**, from `genK27_cta0_finish`'s
+chain: the `DC:36` arrival, its return, and at the `DC:37` cursor either the clears fail (the
+thread finishes) or `Dc39Tail` follows. -/
+theorem genK27_cta0_k1 (plan : Ops.FillPlan) {σ₀ : DistState}
+    {N C M r tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (htx : tx < threadsOf N) (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31)
+    (σ : DistState) :
+    ∃ k, (prog plan N C M r tx).next
+      (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) σ =
+        .emitGroup (eArr r tx) [] k ∧ K1 plan N C M r tx k := by
+  unfold int32Limit at hN hC
+  have ht : tx < 2 ^ 31 := by unfold threadsOf at htx; omega
+  obtain ⟨k1, e1, h1⟩ := genK27_cta0_dc36 plan (C := C) (M := M) (tx := tx) hr hcount hN (by omega) hM ht σ σ₀
+  refine ⟨k1, e1, fun vs => ?_⟩
+  obtain ⟨p1, hp1, -, -, h2⟩ := h1 vs
+  refine ⟨p1, hp1, fun σ1 => ?_⟩
+  obtain ⟨k2, e2, h3⟩ := h2 σ1
+  refine ⟨k2, e2, fun ws => ?_⟩
+  obtain ⟨p2, hp2, ht2, hsig, hpend, hterm, hn⟩ := h3 ws
+  refine ⟨p2, hp2, fun σ2 => ?_⟩
+  cases hf : p2.after (genArgs N C M r 0 tx).worker σ2 (genLib plan N C M r 0 tx) with
+  | error e =>
+    left
+    have hcode : Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.false := by
+      simp only [Cursor.code, ht2, hsig]; rfl
+    unfold prog
+    rw [nested_next_eq_lib _ _ _ hcode]
+    simp [Cursor.program, hf, bind, Except.bind, Except.toOption]
+  | ok f =>
+  right
+  have hN0 : 0 < N := by omega
+  have hpos : 0 < threadsOf N * N := Nat.mul_pos (by unfold threadsOf; omega) hN0
+  have hTN : ((threadsOf N * N : Nat) : Int).toNat = threadsOf N * N := Int.toNat_natCast _
+  have hI1 : (0 : Int) ≤ (threadsOf N : Int) * (N : Int) := by positivity
+  have hI2 : ((threadsOf N : Int) * (N : Int)).toNat = threadsOf N * N := by
+    rw [← Int.natCast_mul, Int.toNat_natCast]
+  have hT0 : (0 : Int) ≤ (threadsOf N : Int) := by positivity
+  have hTpos : 0 < threadsOf N := by unfold threadsOf; omega
+  exact genK27_cta0_dc39_tail plan N C M r tx 0 hr p2 ht2 hsig hpend hterm
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.natOf, frame1, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.countOf, BlocksCut.natOf, frame1, hpos, hTN, hI1, hI2,
+      List.lookup, name_beq, bind, Except.bind, pure, Except.pure])
+    (by rw [hn]; simp +decide [BlocksCut.phaseOf, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [BlocksCut.wordsOf, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [frame1, frame0, tensors, List.lookup, name_beq])
+    (by rw [hn]; simp +decide [SyncCut.threadsOf, frame1, List.lookup, name_beq, hT0, hTpos,
+      bind, Except.bind, pure, Except.pure])
+    (by rw [hn]; simp +decide [SyncCut.phaseOf, frame1, frame0, tensors, List.lookup, name_beq])
+    σ2 f hf
+
+theorem cursor_emit' {P : Type} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → P} {c : VeriTile.Dist.Cursor P}
+    (hc : (Next.emitGroup h t k).cursor = some c) : c = .waiting h t k := by
+  simp only [Next.cursor, Option.some.injEq] at hc; exact hc.symm
+
+/-- A segment step moves a stage one depth further (or the thread finishes). -/
+theorem stageE_next {plan : Ops.FillPlan} {N C M r tx : Nat} {σ₀ : DistState}
+    (h0 : ∀ σ, ∃ k, (prog plan N C M r tx).next
+      (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) σ =
+        .emitGroup (eArr r tx) [] k ∧ K1 plan N C M r tx k)
+    {σ : DistState} {pc : Except String Cursor} {n : Nat}
+    (h : StageE plan N C M r tx σ₀ (.ready pc) n) :
+    ∀ c, ((prog plan N C M r tx).next pc σ).cursor = some c →
+      StageE plan N C M r tx σ₀ c (n + 1) := by
+  intro c hc
+  generalize hc0 : (VeriTile.Dist.Cursor.ready pc : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at h
+  cases h with
+  | start =>
+    cases hc0
+    obtain ⟨k, hk, hK⟩ := h0 σ
+    rw [hk] at hc; rw [cursor_emit' hc]; exact .arr hK
+  | q1 hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
+    rw [hk] at hc; rw [cursor_emit' hc]; exact .wait1 hK
+  | q2 hQ =>
+    cases hc0
+    rcases hQ σ with hf | hD
+    · rw [hf] at hc; simp [Next.cursor] at hc
+    · unfold Dc39Tail RelThen at hD
+      by_cases hlt : tx < N
+      · obtain ⟨k, hk, hK⟩ := hD.1 hlt
+        rw [hk] at hc; rw [cursor_emit' hc]
+        exact .wrel hlt fun vs => by
+          obtain ⟨p, hp, -, -, hF⟩ := hK vs; exact ⟨p, hp, hF⟩
+      · obtain ⟨k, hk, hK⟩ := hD.2 (Nat.le_of_not_lt hlt)
+        rw [hk] at hc; rw [cursor_emit' hc]
+        have : 4 + 1 = rd N tx := by simp [rd, hlt]
+        rw [this]
+        exact .rel fun vs => by
+          obtain ⟨p, hp, -, -, hF⟩ := hK vs; exact ⟨p, hp, hF⟩
+  | qa hlt hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
+    rw [hk] at hc; rw [cursor_emit' hc]
+    have : 6 + 1 = rd N tx := by simp [rd, hlt]
+    rw [this]
+    exact .rel fun vs => by obtain ⟨p, hp, -, -, hF⟩ := hK vs; exact ⟨p, hp, hF⟩
+  | q3 hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
+    rw [hk] at hc; rw [cursor_emit' hc]; exact .wait2 hK
+  | q4 hQ =>
+    cases hc0
+    obtain ⟨-, -, -, hT⟩ := hQ
+    by_cases hlt : tx < N
+    · obtain ⟨k, hk, hK1, hK2⟩ := (hT σ).1 hlt
+      rw [hk] at hc; rw [cursor_emit' hc]
+      exact .ld hlt ⟨fun cell w hw => ⟨_, (hK1 cell w hw).1, (hK1 cell w hw).2⟩, hK2⟩
+    · obtain ⟨k, hk, hK⟩ := (hT σ).2 (Nat.le_of_not_lt hlt)
+      rw [hk] at hc; rw [cursor_emit' hc]
+      have : rd N tx + 3 + 1 = sd N tx := by simp [sd, rd, hlt]
+      rw [this]; exact .sync0 hK
+  | sf hlt hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
+    rw [hk] at hc; rw [cursor_emit' hc]
+    have : rd N tx + 5 + 1 = sd N tx := by simp [sd, rd, hlt]
+    rw [this]; exact .sync0 hK
+  | sr1 hQ =>
+    cases hc0; obtain ⟨k, hk, hK⟩ := hQ σ
+    rw [hk] at hc; rw [cursor_emit' hc]; exact .sync1 hK
+  | fin hQ => cases hc0; rw [hQ.2.2.2 σ] at hc; simp [Next.cursor] at hc
+  | err =>
+    cases hc0
+    simp [show ∀ e, (prog plan N C M r tx).next (.error e) σ = .finish from fun _ => rfl,
+      Next.cursor] at hc
+  | _ => cases hc0
+
+/-- A load group fires with the loaded cell (copy of the K24 lane's). -/
+theorem fireGroup_load {P : Type} {l : Launch P} {a : Agent} {s final : Machine} {x : Emission}
+    {vs : List (Option VeriTile.Triton.MemCell)} {p : Addr} {m : VeriTile.Dist.Mode}
+    (hx : x.event = .access .load p m) (hd : x.data = .noValue)
+    (g : FireGroup l a s [x] final vs) : vs = [some (s.mem.cell p)] := by
+  cases g with
+  | cons _ _ _ fire rest =>
+    cases rest
+    obtain ⟨act, ev, dat⟩ := x
+    simp only at hx hd
+    subst hx hd
+    cases fire
+    rfl
+
+/-- A group that fires moves a stage one depth further (the error state of a refused load). -/
+theorem stageE_fire {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {plan : Ops.FillPlan} {N C M r tx : Nat} {σ₀ : DistState} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {vs : List (Option VeriTile.Triton.MemCell)} {n : Nat}
+    (hs : StageE plan N C M r tx σ₀ (.waiting h t k) n) (g : FireGroup l a s (h :: t) final vs) :
+    StageE plan N C M r tx σ₀ (.ready (k vs)) (n + 1) := by
+  generalize hc0 : (VeriTile.Dist.Cursor.waiting h t k : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  cases hs with
+  | arr hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q1 hQ
+  | wait1 hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q2 hQ
+  | wrel hlt hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .qa hlt hQ
+  | rel hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q3 hQ
+  | wait2 hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .q4 hQ
+  | ld hlt hK =>
+    cases hc0
+    rw [fireGroup_load rfl rfl g]
+    cases hv : MemCut.loadValue (s.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, tx⟩) with
+    | ok w => obtain ⟨q, hq, hQ⟩ := hK.1 _ w hv; rw [hq]; exact .sf hlt hQ
+    | error e => rw [hK.2 _ e hv]; exact .err
+  | sync0 hK => cases hc0; obtain ⟨p, hp, -, -, hQ⟩ := hK vs; rw [hp]; exact .sr1 hQ
+  | sync1 hK => cases hc0; obtain ⟨p, hp, hQ⟩ := hK vs; rw [hp]; exact .fin hQ
+  | _ => cases hc0
+
+/-- The group a CTA-0 thread fires at the waiting stage of depth `n` (empty at every other depth). -/
+def grp (N r tx n : Nat) : List Emission :=
+  if n = 1 then [eArr r tx] else if n = 3 then [eWait1 N r tx]
+  else if tx < N ∧ n = 5 then [xRel N r tx] else if n = rd N tx then [eRel r tx]
+  else if n = rd N tx + 2 then [eWait2 N r tx] else if tx < N ∧ n = rd N tx + 4 then [eLd r tx]
+  else if n = sd N tx then [eSync N r tx 0] else if n = sd N tx + 2 then [eSync N r tx 1]
+  else []
+
+/-- The own trace of a CTA-0 thread after `d` steps. -/
+def ownL (N r tx d : Nat) : Trace :=
+  ((List.range d).flatMap (grp N r tx)).map fun x => (x.actor, x.event)
+
+theorem ownL_succ (N r tx d : Nat) :
+    ownL N r tx (d + 1) = ownL N r tx d ++ (grp N r tx d).map fun x => (x.actor, x.event) := by
+  simp [ownL, List.range_succ, List.flatMap_append]
+
+theorem grp_actor {N r tx n : Nat} : ∀ x ∈ grp N r tx n, x.actor = genAgent r 0 tx := by
+  unfold grp; split_ifs <;> simp [eArr, eWait1, eRel, xRel, eWait2, eLd, eSync]
+
+theorem grp_noInit {N r tx n : Nat} : ∀ x ∈ grp N r tx n, ∀ t, x.event ≠ .initiate t := by
+  unfold grp; split_ifs <;>
+    simp [eArr, eWait1, eRel, xRel, eWait2, eLd, eSync, SyncCut.half, BlocksCut.wordRelease]
+
+theorem grp_ready {plan : Ops.FillPlan} {N C M r tx : Nat} {σ₀ : DistState} {q : Cursor} {d : Nat}
+    (hs : StageE plan N C M r tx σ₀ (.ready (.ok q)) d) : grp N r tx d = [] := by
+  generalize hc0 : (VeriTile.Dist.Cursor.ready (.ok q) : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  cases hs <;> first | (cases hc0; done) |
+    (by_cases htn : tx < N <;> simp [grp, sd, rd, htn])
+
+theorem grp_wait {plan : Ops.FillPlan} {N C M r tx : Nat} {σ₀ : DistState} {h : Emission}
+    {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {d : Nat}
+    (hs : StageE plan N C M r tx σ₀ (.waiting h t k) d) : h :: t = grp N r tx d := by
+  generalize hc0 : (VeriTile.Dist.Cursor.waiting h t k : VeriTile.Dist.Cursor (Except String Cursor)) = c0 at hs
+  cases hs <;> first | (cases hc0; done) |
+    (cases hc0; by_cases htn : tx < N <;> first | (simp [grp, sd, rd, htn]; done) | omega)
+
+theorem grp_late {N r tx n : Nat} (hn : 16 ≤ n) : grp N r tx n = [] := by
+  have : sd N tx ≤ 13 := by unfold sd; split <;> omega
+  have : rd N tx ≤ 7 := by unfold rd; split <;> omega
+  unfold grp; split_ifs <;> first | omega | rfl
+
+/-- The full own trace is `ownTrace`. -/
+theorem ownL16_eq (N r tx : Nat) : ownL N r tx 16 = ownTrace N r tx := by
+  unfold ownL ownTrace
+  by_cases htn : tx < N
+  · have hsd : sd N tx = 13 := by simp [sd, htn]
+    have hrd : rd N tx = 7 := by simp [rd, htn]
+    simp [List.range_succ, grp, hsd, hrd, htn]
+  · have hsd : sd N tx = 9 := by simp [sd, htn]
+    have hrd : rd N tx = 5 := by simp [rd, htn]
+    simp [List.range_succ, grp, hsd, hrd, htn]
+
+theorem ownL_prefix (N r tx d : Nat) : ownL N r tx d <+: ownTrace N r tx := by
+  rw [← ownL16_eq]
+  have hp : ∀ d m, ownL N r tx d <+: ownL N r tx (d + m) := by
+    intro d m
+    induction m with
+    | zero => exact List.prefix_refl _
+    | succ m ih => rw [← Nat.add_assoc, ownL_succ]; exact ih.trans (List.prefix_append _ _)
+  have he : ∀ m, ownL N r tx (16 + m) = ownL N r tx 16 := by
+    intro m
+    induction m with
+    | zero => rfl
+    | succ m ih => rw [← Nat.add_assoc, ownL_succ, grp_late (by omega), ih]; simp
+  by_cases hd : d ≤ 16
+  · have := hp d (16 - d); rwa [show d + (16 - d) = 16 by omega] at this
+  · have := he (d - 16); rw [show 16 + (d - 16) = d by omega] at this; rw [this]
+
+theorem genAgent_inj' {r b tx r' b' tx' : Nat} (h : genAgent r b tx = genAgent r' b' tx') :
+    r = r' ∧ b = b' ∧ tx = tx' := by
+  simp only [genAgent, Agent.thread.injEq, Cta.mk.injEq, List.cons.injEq] at h
+  exact ⟨h.1.1, h.1.2.1, h.2.2⟩
+
+/-- A group of non-initiation events leaves the pending transfers unchanged (copy of the K24
+lane's). -/
+theorem fireGroup_pending {P : Type} {l : Launch P} {a : Agent} {s final : Machine}
+    {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup l a s es final vs) (hes : ∀ x ∈ es, ∀ t, x.event ≠ .initiate t) :
+    final.pending = s.pending := by
+  induction g with
+  | nil => rfl
+  | @cons _ x _ _ _ _ _ _ _ _ _ fire _ ih =>
+    rw [ih (fun x hx => hes x (List.mem_cons_of_mem _ hx))]
+    have h0 := hes x List.mem_cons_self
+    cases fire <;> first | rfl | exact absurd rfl (h0 _)
+
+/-- **The run invariant, part 1**: nothing is pending, only generated threads hold a cursor, and
+every scan thread (CTA `b > 0`) still holds its start cursor. -/
+def EInv (N C M : Nat) (σ₀ : DistState) (s : Config (Except String Cursor)) : Prop :=
+  s.pending = [] ∧
+  (∀ a c, s.pc a = some c → ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx) ∧
+  ∀ r b tx c, 0 < b → s.pc (genAgent r b tx) = some c →
+    c = .ready (.ok (Cursor.start (frame0 N C M r b σ₀) (genBodyL N C M tx) []))
+
+/-- **The run invariant, part 2 (the own-trace invariant)**: each CTA-0 thread is at the stage of
+some depth `d` and its entries of the trace are its own trace after `d` steps, and every entry
+of the trace is a CTA-0 thread's. -/
+def OInv (plan : Ops.FillPlan) (N C M : Nat) (σ₀ : DistState) (s : Config (Except String Cursor)) :
+    Prop :=
+  (∀ r tx, r < N → tx < threadsOf N → ∃ d,
+    s.trace.filter (fun y => decide (y.1 = genAgent r 0 tx)) = ownL N r tx d ∧
+    ∀ c, s.pc (genAgent r 0 tx) = some c → StageE plan N C M r tx σ₀ c d) ∧
+  ∀ y ∈ s.trace, ∃ r tx, r < N ∧ tx < threadsOf N ∧ y.1 = genAgent r 0 tx
+
+theorem oinv_initial (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState} {N C M : Nat}
+    (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) (σ : DistState) :
+    EInv N C M σ₀ ((genK27Launch plan env σ₀ N C M).initial σ) ∧
+      OInv plan N C M σ₀ ((genK27Launch plan env σ₀ N C M).initial σ) := by
+  refine ⟨⟨rfl, fun a c hc => ?_, fun r b tx c hb hc => ?_⟩,
+    fun r tx hr htx => ⟨0, by simp [Launch.initial, Machine.trace, ownL], fun c hc => ?_⟩,
+    fun y hy => by simp [Launch.initial, Machine.trace] at hy⟩
+  · simp only [Launch.initial, Option.map_eq_some_iff] at hc
+    obtain ⟨pc, hpc, -⟩ := hc
+    exact VeriTile.Bench.DeepEP.GeneratedK27Wrap.genK27_start_some hpc
+  · simp only [Launch.initial, Option.map_eq_some_iff] at hc
+    obtain ⟨pc, hpc, rfl⟩ := hc
+    obtain ⟨r', b', tx', hr', hb', htx', he⟩ :=
+      VeriTile.Bench.DeepEP.GeneratedK27Wrap.genK27_start_some hpc
+    obtain ⟨rfl, rfl, rfl⟩ := genAgent_inj' he
+    rw [genK27_start plan env hr' hN hC hb' htx' hσ] at hpc
+    simp only [Option.some.injEq] at hpc
+    subst hpc; rfl
+  · simp only [Launch.initial, genK27_start plan env hr hN hC (Nat.zero_le C) htx hσ,
+      Option.map_some, Option.some.injEq] at hc
+    subst hc; exact .start
+
+/-- UNSIGNED, CANDIDATE. **One step keeps the run invariant** (`EInv` and `OInv`). -/
+theorem oinv_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState} {N C M : Nat}
+    (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hcount : threadsOf N * N < 2 ^ 31)
+    (hM : M < 2 ^ 31) {s t : Config (Except String Cursor)} {c : Choice}
+    (hE : EInv N C M σ₀ s) (hO : OInv plan N C M σ₀ s)
+    (st : step (genK27Launch plan env σ₀ N C M) s c t) :
+    EInv N C M σ₀ t ∧ OInv plan N C M σ₀ t := by
+  obtain ⟨hpend, hag, hscan⟩ := hE
+  obtain ⟨hO1, hO2⟩ := hO
+  have hN' := hN
+  have hC' := hC
+  unfold int32Limit at hN' hC'
+  cases st with
+  | segment atPC code owner access success =>
+    rename_i a pc seg mem
+    obtain ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩ := hag _ _ atPC
+    have htr : (s.history ++ [Occurrence.segment (genAgent rb bb tb) (seg.reads s.mem)
+        (seg.writes s.mem)]).filterMap Occurrence.event? = s.trace := by
+      simp [Machine.trace, Occurrence.event?]
+    have hb0 : bb = 0 := by
+      by_contra hne
+      have hc := hscan rb bb tb _ (Nat.pos_of_ne_zero hne) atPC
+      simp only [VeriTile.Dist.Cursor.ready.injEq] at hc
+      subst hc code
+      rw [genK27_scan_segment_none plan env σ₀ hrb (Nat.pos_of_ne_zero hne) hbb htb hcount
+        (by omega) (by omega) hM] at success
+      cases success
+    subst hb0
+    have hprog := genK27_program plan env σ₀ (M := M) hrb hbb htb
+    refine ⟨⟨hpend, fun a c' hc => ?_, fun r b tx c' hb hc => ?_⟩, fun r tx hr htx => ?_,
+      fun y hy => hO2 y (by rw [← htr]; exact hy)⟩
+    · by_cases hab : a = genAgent rb 0 tb
+      · subst hab; exact ⟨rb, 0, tb, hrb, hbb, htb, rfl⟩
+      · simp only [Function.update_of_ne hab] at hc; exact hag _ _ hc
+    · have hne : genAgent r b tx ≠ genAgent rb 0 tb := fun he => by
+        have := (genAgent_inj' he).2.1; omega
+      simp only [Function.update_of_ne hne] at hc; exact hscan r b tx c' hb hc
+    · obtain ⟨d, hd, hst⟩ := hO1 r tx hr htx
+      by_cases hab : genAgent r 0 tx = genAgent rb 0 tb
+      · obtain ⟨rfl, -, rfl⟩ := genAgent_inj' hab
+        have hs0 := hst _ atPC
+        cases pc with
+        | error e =>
+          subst code; rw [hprog] at success
+          simp [Nested.program] at success
+        | ok q =>
+          refine ⟨d + 1, ?_, fun c' hc => ?_⟩
+          · show (List.filterMap Occurrence.event? _).filter _ = _
+            rw [htr, hd, ownL_succ, grp_ready hs0]; simp
+          · simp only [Function.update_self] at hc
+            rw [hprog] at hc
+            exact stageE_next (fun σ => genK27_cta0_k1 plan hr hN hC htx hcount hM σ) hs0 _ hc
+      · refine ⟨d, ?_, fun c' hc => ?_⟩
+        · show (List.filterMap Occurrence.event? _).filter _ = _
+          rw [htr, hd]
+        · simp only [Function.update_of_ne hab] at hc; exact hst _ hc
+  | fire atPC owned events =>
+    rename_i a h t' k final values
+    obtain ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩ := hag _ _ atPC
+    have hb0 : bb = 0 := by
+      by_contra hne
+      have hc := hscan rb bb tb _ (Nat.pos_of_ne_zero hne) atPC
+      cases hc
+    subst hb0
+    obtain ⟨d, hd, hst⟩ := hO1 rb tb hrb htb
+    have hs0 := hst _ atPC
+    have hgb := grp_wait hs0
+    have htr : final.trace = s.trace ++ (h :: t').map fun x => (x.actor, x.event) := by
+      simp [Machine.trace, VeriTile.Bench.DeepEP.ReachWrap.fireGroup_history events,
+        List.filterMap_map, Occurrence.event?]
+    have hact : ∀ x ∈ h :: t', x.actor = genAgent rb 0 tb := by rw [hgb]; exact grp_actor
+    refine ⟨⟨(fireGroup_pending events (by rw [hgb]; exact grp_noInit)).trans hpend,
+      fun a c' hc => ?_, fun r b tx c' hb hc => ?_⟩, fun r tx hr htx => ?_, fun y hy => ?_⟩
+    · by_cases hab : a = genAgent rb 0 tb
+      · subst hab; exact ⟨rb, 0, tb, hrb, hbb, htb, rfl⟩
+      · simp only [Function.update_of_ne hab] at hc; exact hag _ _ hc
+    · have hne : genAgent r b tx ≠ genAgent rb 0 tb := fun he => by
+        have := (genAgent_inj' he).2.1; omega
+      simp only [Function.update_of_ne hne] at hc; exact hscan r b tx c' hb hc
+    · by_cases hab : genAgent r 0 tx = genAgent rb 0 tb
+      · obtain ⟨rfl, -, rfl⟩ := genAgent_inj' hab
+        refine ⟨d + 1, ?_, fun c' hc => ?_⟩
+        · show final.trace.filter _ = _
+          rw [htr, List.filter_append, hd, ownL_succ, ← hgb, List.filter_eq_self.2]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx]
+        · simp only [Function.update_self, Option.some.injEq] at hc
+          subst hc; exact stageE_fire hs0 events
+      · obtain ⟨d', hd', hst'⟩ := hO1 r tx hr htx
+        refine ⟨d', ?_, fun c' hc => ?_⟩
+        · show final.trace.filter _ = _
+          rw [htr, List.filter_append, hd', List.filter_eq_nil_iff.2, List.append_nil]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx, Ne.symm hab]
+        · simp only [Function.update_of_ne hab] at hc; exact hst' _ hc
+    · change y ∈ final.trace at hy
+      rw [htr, List.mem_append] at hy
+      rcases hy with hy | hy
+      · exact hO2 y hy
+      · obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+        exact ⟨rb, tb, hrb, htb, hact x hx⟩
+  | deliver outstanding =>
+    rw [hpend] at outstanding; simp at outstanding
+
+/-- UNSIGNED, CANDIDATE. **The run invariant over runs**: every state of every run of
+`genK27Launch` from any state satisfies `EInv` and `OInv`. -/
+theorem genK27_run_oinv (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N)
+    (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK27Launch plan env σ₀ N C M) ((genK27Launch plan env σ₀ N C M).initial σ) sched f) :
+    EInv N C M σ₀ f ∧ OInv plan N C M σ₀ f := by
+  suffices ∀ s, EInv N C M σ₀ s ∧ OInv plan N C M σ₀ s → ∀ {sched f},
+      Run (genK27Launch plan env σ₀ N C M) s sched f → EInv N C M σ₀ f ∧ OInv plan N C M σ₀ f from
+    this _ (oinv_initial plan env hN hC hσ σ) run
+  intro s hs sched f run
+  induction run with
+  | nil => exact hs
+  | cons st _ ih => exact ih (oinv_step plan env hN hC hcount hM hs.1 hs.2 st)
+
+/-- UNSIGNED, CANDIDATE. **The `rosters` field of `SoundLaunch` for `genK27Launch`**, for every
+fill plan, under the candidate premises `K27Roster` and `K27CounterInit` and the launch shape. -/
+theorem genK27_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N)
+    (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31)
+    (hro : K27Roster N (genK27Launch plan env σ₀ N C M))
+    (hinit : K27CounterInit (genK27Launch plan env σ₀ N C M)) :
+    ∀ σ sched f, Run (genK27Launch plan env σ₀ N C M)
+      ((genK27Launch plan env σ₀ N C M).initial σ) sched f →
+      RosterDiscipline (genK27Launch plan env σ₀ N C M) f.trace := by
+  intro σ sched f run
+  obtain ⟨-, hO1, hO2⟩ := genK27_run_oinv plan env hN hC hσ hcount hM run
+  refine genK27_rosters_of_own hro hinit (fun r tx hr htx => ?_) hO2
+  obtain ⟨d, hd, -⟩ := hO1 r tx hr htx
+  rw [hd]; exact ownL_prefix N r tx d
+
+
 #axiomsClean genK27_scan_segment_none
 #axiomsClean genK27_initial_fault
 #axiomsClean rendezvous_round_names
@@ -1281,5 +1795,15 @@ theorem genK27_rosters_of_own {P : Type} {l : Launch P} {N : Nat} (hro : K27Rost
 #print axioms genK27_cta0_finish
 #print axioms own_disc
 #print axioms genK27_rosters_of_own
+#axiomsClean genK27_cta0_k1
+#axiomsClean stageE_next
+#axiomsClean stageE_fire
+#axiomsClean oinv_initial
+#axiomsClean oinv_step
+#axiomsClean genK27_run_oinv
+#axiomsClean genK27_rosters
+#print axioms oinv_step
+#print axioms genK27_run_oinv
+#print axioms genK27_rosters
 
 end VeriTile.Bench.DeepEP.GeneratedK27Clear

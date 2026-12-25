@@ -1,5 +1,6 @@
 import bench.tilelang.deepep_v1.GeneratedK27Wrap
 import bench.tilelang.deepep_v1.NestedScopedReach
+import bench.tilelang.deepep_v1.GeneratedK27Clear
 
 /-! # #2597 K27: the `SoundLaunch` fields of the generated launch at reachable states
 
@@ -15,7 +16,10 @@ covers every started thread: the clear arm of CTA `0` and the scan arm of CTAs `
   every reachable program state.
 - `genK27_nestedPath`, `genK27_uniqueThreadPath`: the two run fields.
 - `k27Wrap_soundLaunch_of_rosters`: `SoundLaunch` of the wrapper under `K27GridRank` and the
-  `rosters` field, the one obligation left.
+  `rosters` field.
+- `k27Wrap_soundLaunch` (round 6): `SoundLaunch` of the wrapper for every fill plan, under
+  `K27GridRank`, the launch shape and the candidate premises `K27Roster` and `K27CounterInit`
+  (`rosters` from `GeneratedK27Clear.genK27_rosters`).
 
 Vacuity labels (owner list 83 item 4d). The four field theorems hold for every thread class. For
 the scan threads of CTAs `1..C` they are vacuous past the start state:
@@ -27,8 +31,7 @@ then a `Fault` for every `N ≥ 1` and `C ≥ 1` (`GeneratedK27Clear.genK27_init
 `GeneratedK27Start.genK27_cta0_steps` shows every CTA-0 thread issues the `DC:36` arrival, and
 `GeneratedK27Clear.genK27_cta0_to_p40` carries it to the patched-40 cursor.
 
-Not proved here: `rosters` (it needs the roster of every counter and phase object the threads
-use, as `K24Roster` does for K24), any event of the scan arm past the `DC:52` refusal, and any
+Not proved here: the candidate premises `K27Roster` and `K27CounterInit` themselves, any event of the scan arm past the `DC:52` refusal, and any
 simulation onto a hand model. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27Fields
@@ -108,6 +111,20 @@ theorem k27Wrap_soundLaunch_of_rosters (plan : Ops.FillPlan) (env : Dist.Launch 
     (genK27_groups_reach plan env hN hC hσ) (genK27_nestedPath plan env hN hC hσ)
     (genK27_uniqueThreadPath plan env hN hC hσ) hr
 
+/-- UNSIGNED, CANDIDATE, PENDING THE OWNER'S CHOICE (option (d), no claim). **`SoundLaunch` of
+the K27 wrapper** for every fill plan, under `K27GridRank`, the launch shape and the candidate
+roster premises `K27Roster` and `K27CounterInit` (round 6: `rosters` is
+`GeneratedK27Clear.genK27_rosters`). -/
+theorem k27Wrap_soundLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {σ₀ : DistState} {N C M : Nat} (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31)
+    (hg : K27GridRank env N)
+    (hro : GeneratedK27Clear.K27Roster N (genK27Launch plan env σ₀ N C M))
+    (hinit : GeneratedK27Clear.K27CounterInit (genK27Launch plan env σ₀ N C M)) :
+    SoundLaunch (k27WrapLaunch plan env σ₀ N C M) :=
+  k27Wrap_soundLaunch_of_rosters plan env hN hC hσ hg
+    (GeneratedK27Clear.genK27_rosters plan env hN hC hσ hcount hM hro hinit)
+
 #axiomsClean scoped_frame0
 #axiomsClean genK27_nestedStarts
 #axiomsClean genK27_footprints_reach
@@ -122,5 +139,7 @@ theorem k27Wrap_soundLaunch_of_rosters (plan : Ops.FillPlan) (env : Dist.Launch 
 #print axioms genK27_nestedPath
 #print axioms genK27_uniqueThreadPath
 #print axioms k27Wrap_soundLaunch_of_rosters
+#axiomsClean k27Wrap_soundLaunch
+#print axioms k27Wrap_soundLaunch
 
 end VeriTile.Bench.DeepEP.GeneratedK27Fields
