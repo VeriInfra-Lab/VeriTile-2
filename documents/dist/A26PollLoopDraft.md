@@ -1,22 +1,36 @@
-# A3 clause (c): bounded poll loops of K25, K26 and K28 (draft for signature)
+# A26 `deepep_v1_poll_loop_bounded`: bounded poll loops of K25, K26 and K28 (draft for signature)
 
-UNSIGNED DRAFT. Owner list 80 item 7 chose (b). Item 7b asks for the poll-loop fairness
-assumption as an extension of A3 `spin_wait_one_blocking_event`, written as a before/after for
-pre-review and signature. Conclusions read "runs where the peer makes progress within N steps".
-Base: `fork/main` `4f887a0fd6efca254ae8e69324f02a35e54af1cc`. This branch changes only this file.
-The edits in section 3 are applied after signature.
+UNSIGNED DRAFT. Owner list 80 item 7 chose (b), and item 7b asked for the poll-loop assumption.
+Owner list 81 item 10 returned the first version, which appended a clause (c) to A3, for a change of
+structure. This version makes the same content a new, separately numbered entry, A26. A3 is not touched.
+Base: `fork/main` `c9872e3cac76b3137de4ef4ba2d3a18c6f4a51b9`. This branch changes only this file.
+The edits in section 4 are applied after signature.
+
+### 要你看的地方
+
+1. 新编号 A26 `deepep_v1_poll_loop_bounded`，是 §7 里下一个空号（现有 A1–A25）。A3 一个字不改。
+2. A3 的 Statement 哈希改前改后都是 `1433c77c…7dda`；整个 A3 小节（含 Affected kernels、Status、DL-12）也是同一份字节。
+3. 第 166、378 行的字节不变，它们引用的 `spin_wait_one_blocking_event`（FrozenDefinitions 第 2741 行）也不变。
+4. A26 的 Statement 就是原来的 (c)，只改指代：“clause”→“entry”（3 处），“unlike (a) and (b)”→“unlike A3”，删掉“under (c)”“by (c)”（3 处）。新哈希 `8fe8c042…b846`（全文见第 3 节）。
+5. 新加了一句：A26 不改也不扩 A3；A3 只读空循环体，A26 点名的循环不归 A3 读。这是结构说明，不是新内容。
+6. 四个轮询循环都在（含 `DC:242–265`），`N` 是定理参数，结论只覆盖“对端在 `N` 步内有进展的运行”，不声称硬件公平。
+7. 原来写进 A3 的 DL-12 追加句，改成 A26 自己的 Claim boundary 段落；A3 的 DL-12 不动。#1 限制表的新行号由协调者在落地时给。
+8. token 循环照旧不在内（第 80 批第 7a 条），要从循环体证。
+9. 签字后的跟进（第 4 节）是新增 Lean `opaque`；A3 在 `Assumptions.lean` 的 `["K11", "K15", "K16"]` 不变。
 
 ## 1. What changes
 
-- **The signed A3 Statement changes.** Its SHA-256 goes from
-  `1433c77ce98d17b03f54c3b5004e251bffe04216254f36f52b4957afb85d7dda` to
-  `8e139afd2dbceaf160bbbb252145c25639bdd05459442ae01de54509113022a5` (UTF-8, no trailing LF). The
-  edit makes two narrowing word changes and appends clause (c). Clauses (a) and (b) keep their text.
+- **A new registry entry, A26.** It is appended to §7 of `documents/dist/PrimitiveSources.md` after A25,
+  with its own Statement, Affected kernels and claim boundary (section 3). Its Statement SHA-256 is
+  `8fe8c042d24ac29ffa65fb6bab078c1780c90bbf740f88aed364171814ebb846` (UTF-8, no trailing LF), computed from the text in section 3.
+- **A3 is unchanged.** The Statement of A3 `spin_wait_one_blocking_event` keeps its bytes and its SHA-256
+  `1433c77ce98d17b03f54c3b5004e251bffe04216254f36f52b4957afb85d7dda`, and so do its other cells and its
+  DL-12 claim boundary. Its Affected kernels cell keeps "DeepEP version 1 port: none" and "these forms
+  are not covered by A3". Both stay true, because the poll loops are read by A26, not by A3.
 - **Frozen rows.** No statement text and no frozen definition hash changes. The opaque
-  `VeriTile.Dist.Assumption.spin_wait_one_blocking_event` (`FrozenDefinitions.tsv` line 2741) stays
-  as it is. Two signed rows take it as a Lean premise: row 166 `T05.BF16.source_ordered_launch` and
-  row 378 `T05.BF16.OwnRank.source_ordered_launch` (K11). After the edit their premise names an
-  entry that also has clause (c), which no T05 kernel reaches. Their statements are the same bytes.
+  `VeriTile.Dist.Assumption.spin_wait_one_blocking_event` (`FrozenDefinitions.tsv` line 2741) stays as it
+  is. Rows 166 `T05.BF16.source_ordered_launch` and 378 `T05.BF16.OwnRank.source_ordered_launch` (K11)
+  take it as a Lean premise. The entry they name stays A3 with the same text, so nothing they cite changes.
 - **Not covered: token loops (owner list 80 item 7a).** Their progress must be proved from the loop
   body, and is not registered here (section 2).
 
@@ -25,7 +39,7 @@ The edits in section 3 are applied after signature.
 All lines are pin lines of the vendored `bench/tilelang/deepep_v1/intranode/` (TileScale `9ba8a605`).
 K22, K23, K24 and K27 have no `while`.
 
-| Kernel | Poll loop covered by (c) | Leaves when | Peer whose progress the run needs |
+| Kernel | Poll loop covered by A26 | Leaves when | Peer whose progress the run needs |
 | --- | --- | --- | --- |
 | K25 `dispatch_main` | `DD:452–458`, `while recv_thread_id_in_rank == 0` (receiver) | `break` at `DD:458` once the tail loaded at `DD:453` (`sys`, `acquire`) differs from the cached head (`DD:456`) | the sender group on rank `responsible_rank`, tail store `DD:412–418` |
 | K26 `cached_dispatch_main` | `DD:694–700`, the same form | `break` at `DD:700` (load `DD:695`, test `DD:698`) | sender tail store `DD:654–660` |
@@ -37,49 +51,67 @@ and `DC:171` (K28). Their bodies advance their own counter: `token_idx += 1` at 
 and `DD:622`/`DD:648`, `token_idx += num_round_tokens` at `DC:212`, and
 `num_tokens_to_recv -= num_cur_recv_tokens` at `DD:514`/`DD:743`.
 
-## 3. Before and after
+## 3. The new entry
 
-**A3 Statement (`documents/dist/PrimitiveSources.md` line 1575).** Two in-place edits:
+This section is inserted in `documents/dist/PrimitiveSources.md` after the A25 section and before
+`## 8. Counts`, as `### A26 ` followed by the backticked name.
 
-| Before | After |
-| --- | --- |
-| `Not covered: a loop whose body does anything` | `Not covered by (a) or (b): a loop whose body does anything` |
-| `Nothing is assumed about termination: that the event ever fires is the forward-progress assumption of ticket #20` | `For (a) and (b) nothing is assumed about termination: that the event ever fires is the forward-progress assumption of ticket #20` |
+**Name.** `deepep_v1_poll_loop_bounded`. **Class.** semantic source.
 
-The rest of the Statement keeps its text. This is appended at its end (the cell has no final period):
+**Status.** "Signed by the owner on <date> (owner list <n>; drafted under #2882, owner list 80 item 7b,
+restructured as a separate entry by owner list 81 item 10). Statement SHA-256 `8fe8c042d24ac29ffa65fb6bab078c1780c90bbf740f88aed364171814ebb846` (pinned by
+`scripts/check_registry_affected_kernels.py`)."
 
-```text
-. (c) Poll loop, bounded. Only for the poll loops that the Affected kernels cell of this entry names under clause (c), all in kernel code of the DeepEP version 1 port (TileScale at `9ba8a605`, directory `examples/distributed/deepseek_deepep/intranode/`): a `while` loop whose leave test, by its condition or by a `break`, becomes true only through a store of another agent, a peer rank or another warp of the same block, is read as a loop of at most `N` rounds, `N` being a parameter of the theorem that uses this clause. Each of these rounds runs the loop body with the semantics of its statements; unlike (a) and (b), no round is merged with another and a failed round keeps its effects. A theorem that uses this clause states its conclusion only for runs in which the peer makes progress within `N` steps: at every execution of such a loop, the store that the leave test needs is read by the polling thread in one of the first `N` rounds, so that the loop leaves within `N` rounds. Runs in which some execution of such a loop has not left after `N` rounds are outside the conclusion, and for them nothing is claimed, neither a result nor a hang. That the peer makes progress within `N` steps is this restriction of the runs and is not claimed of any platform. The clause adds no atomicity, scope, order or visibility: each access of the body has the mode that the row of its primitive gives it (D5, A1, A6, A7, A11, or W1). Not covered by (c): any loop that the Affected kernels cell does not name under (c), and every loop whose leave test its own body makes true, such as a loop that counts tokens; its progress is proved from the loop body and is not assumed here
-```
-
-**A3 `Affected kernels` cell (line 1577).** Before, verbatim (the DeepEP sentences):
+**Statement** (the signed text, the cell's bytes):
 
 ```text
-DeepEP version 1 port: none. Its three spin forms have a body: in `DD:452–458` and `DD:694–700` the `T.ld` is a statement of the body and the leaving branch stores to CTA-shared memory before `break`; in `DC:285–287` the body repeats the `T.ld` and the condition is the warp vote `T.warp_any`. Decision of 2026-11-21: these forms are not covered by A3 and are left to the per-agent continuation of the segment interface.
+Poll loop, bounded. Only for the poll loops that the Affected kernels cell of this entry names, all in kernel code of the DeepEP version 1 port (TileScale at `9ba8a605`, directory `examples/distributed/deepseek_deepep/intranode/`): a `while` loop whose leave test, by its condition or by a `break`, becomes true only through a store of another agent, a peer rank or another warp of the same block, is read as a loop of at most `N` rounds, `N` being a parameter of the theorem that uses this entry. Each of these rounds runs the loop body with the semantics of its statements; unlike A3, no round is merged with another and a failed round keeps its effects. A theorem that uses this entry states its conclusion only for runs in which the peer makes progress within `N` steps: at every execution of such a loop, the store that the leave test needs is read by the polling thread in one of the first `N` rounds, so that the loop leaves within `N` rounds. Runs in which some execution of such a loop has not left after `N` rounds are outside the conclusion, and for them nothing is claimed, neither a result nor a hang. That the peer makes progress within `N` steps is this restriction of the runs and is not claimed of any platform. The entry adds no atomicity, scope, order or visibility: each access of the body has the mode that the row of its primitive gives it (D5, A1, A6, A7, A11, or W1). This entry neither changes nor extends A3: A3 reads only loops with an empty body, and a loop that this entry names is not read by A3. Not covered: any loop that the Affected kernels cell does not name, and every loop whose leave test its own body makes true, such as a loop that counts tokens; its progress is proved from the loop body and is not assumed here
 ```
 
-After:
+**Source or rationale.** "Owner list 80 item 7b and owner list 81 item 10. TileScale documents no
+progress of a peer rank or of another warp, and no document bounds the rounds of a poll loop (forward
+progress, #20). The entry restricts the runs instead of assuming a platform property."
 
-```text
-DeepEP version 1 port: none under (a) or (b). Its three spin forms have a body: in `DD:452–458` and `DD:694–700` the `T.ld` is a statement of the body and the leaving branch stores to CTA-shared memory before `break`; in `DC:285–287` the body repeats the `T.ld` and the condition is the warp vote `T.warp_any`. Decision of 2026-11-21: these forms are not covered by (a) or (b). Clause (c), by the owner's decision of 2026-12-24 (owner list 80 item 7b), covers these four poll loops and no other: K25 `dispatch_main`, `DD:452–458` (peer store `DD:412–418`); K26 `cached_dispatch_main`, `DD:694–700` (peer store `DD:654–660`); K28 `combine_main`, `DC:285–287` (peer store `DC:255`) and `DC:242–265` (peers: the `warp_retired` stores `DC:350` of the reduction warps). Not covered by (c), whose progress is proved from the loop body (owner list 80 item 7a): the token loops `DD:332`, `DD:343`, `DD:451`, `DD:601`, `DD:612`, `DD:693` and `DC:171`. K22, K23, K24 and K27 have no `while`.
-```
+**Affected kernels.** "DeepEP version 1 port, these four poll loops and no other: K25 `dispatch_main`,
+`DD:452–458` (peer store `DD:412–418`); K26 `cached_dispatch_main`, `DD:694–700` (peer store `DD:654–660`);
+K28 `combine_main`, `DC:285–287` (peer store `DC:255`) and `DC:242–265` (peers: the `warp_retired` stores
+`DC:350` of the reduction warps). Not covered, whose progress is proved from the loop body (owner list 80
+item 7a): the token loops `DD:332`, `DD:343`, `DD:451`, `DD:601`, `DD:612`, `DD:693` and `DC:171`.
+K22, K23, K24 and K27 have no `while`."
 
-**Other cells of A3.**
+**Beyond documentation.** "Nothing beyond the run restriction. On a run in which the loop leaves within
+`N` rounds, the `N`-round reading is the loop itself. No document says that every run is such a run
+(forward progress, #20)."
 
-- `Status`: replace the SHA with `8e139afd…22a5` and append "Clause (c) added by the owner's decision of 2026-12-24 (owner list 80 item 7b)."
-- `Beyond documentation`: append "(c): nothing beyond the run restriction. On a run in which the loop leaves within `N` rounds, the `N`-round reading is the loop itself. No document says that every run is such a run (forward progress, #20)."
-- `Event interface`: append "(c) No constructor. Each round is the events of its body statements, and `N` bounds the rounds."
-- Claim boundary DL-12 (line 1590): append "Theorems relying on A3 (c) (the K25, K26 and K28 poll loops named in the Affected kernels cell) hold only for runs in which the peer makes progress within `N` steps, that is, every execution of each named poll loop leaves within `N` rounds. They claim nothing for other runs, and they do not prove that the peer makes progress or that such an `N` exists on hardware."
+**Event interface.** "No constructor. Each round is the events of its body statements, and `N` bounds
+the rounds."
 
-**Follow-up edits after signature (no signed text):** `STATEMENT_HASHES["A3"]` in
-`scripts/check_registry_affected_kernels.py`. In `VeriTile/Dist/Assumptions.lean`, the list
-`["K11", "K15", "K16"]` gains K25, K26 and K28, and the same row of `scripts/test_trust_kernel_labels.py`
-changes (51 to 54 labels). This is a Lean change and needs a build. In the `documents/TargetLedger.md`
-DL-24 table, A3 is no longer excluded and gets a row: kernels K25, K26 and K28 (clause (c)); cited by
-rows 166 and 378 (T05); class "cited by a main row". The counts go to 16 entries, 4 of them cited by a main row.
+**Claim boundary** (a paragraph under the table, as A3 has DL-12). "Theorems relying on A26 (the K25, K26
+and K28 poll loops named in the Affected kernels cell) hold only for runs in which the peer makes
+progress within `N` steps, that is, every execution of each named poll loop leaves within `N` rounds.
+They claim nothing for other runs, and they do not prove that the peer makes progress or that such an
+`N` exists on hardware." The coordinator gives it a new DL number in the #1 limits table when it lands.
 
-## 4. What this does not do
+## 4. Follow-up edits after signature (no signed text)
+
+- `scripts/check_registry_affected_kernels.py`: add the A26 pin `8fe8c042…b846` to `STATEMENT_HASHES`.
+  The A3 pin stays `1433c77c…7dda`.
+- `VeriTile/Dist/Assumptions.lean`: a new `opaque deepep_v1_poll_loop_bounded : Prop` with an "A26" doc
+  comment, a `TrustAssumption` registration `semantic … "PrimitiveSources.md §7 A26" ["K25", "K26", "K28"]`,
+  and a new pair in `builtinTrustAssumptionDeclarations`. The A3 registration and its
+  `["K11", "K15", "K16"]` stay as they are. This is a Lean change and needs a build; the trust-print pins
+  in `tests/lean/dist/` gain the entry.
+- `scripts/test_trust_kernel_labels.py`: a new row `["K25", "K26", "K28"]`, 51 to 54 labels.
+- `documents/TargetLedger.md` DL-24 table: A3 stays excluded. A26 gets a row: kernels K25, K26 and K28;
+  no landed row cites it; class "unused" until a K25, K26 or K28 theorem takes it as a premise. The counts
+  go to 16 entries, 6 of them unused.
+- No Lean statement cites A3 (c): the first version was never applied, and no Lean file on `fork/main`
+  or on the 120 most recently updated fork branches names it. So no statement moves from A3 to A26. The
+  K25, K26 and K28 theorems that need the poll loops take `Assumption.deepep_v1_poll_loop_bounded` as a
+  premise and `N` as a parameter.
+
+## 5. What this does not do
 
 It proves nothing and changes no ledger result. It does not make `Exec` read a general `while`
 (owner list 80 item 7c is Codex's feasibility note). It does not read the three pure polls as one wait
-(the #2804 F8 wording). It assumes no fairness of the hardware: N is a parameter of the conclusion.
+(the #2804 F8 wording). It assumes no fairness of the hardware: `N` is a parameter of the conclusion.
