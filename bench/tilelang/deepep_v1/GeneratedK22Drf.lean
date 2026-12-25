@@ -117,10 +117,31 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `K22PhaseProgram` on every run; `genK22C_rankRound_of_inv` is `genK22C_rankRound_of_run` with
    that invariant in place of the trace premise. `k22PhaseReady_initial`: it holds at the start.
 
-**Not covered:** the discharge of `K22PhaseReady` along the runs of the generated launch (§16
-reduces `K22PhaseProgram` to it; it needs a cursor invariant: the F5 cut is the only cut that emits
-a block-barrier event, the cursor's barrier phase equals the thread's block-barrier events on the
-trace, and no transfer completes on the phase object), and that every rank-CTA occurrence
+**Round 5 (§15 addition, §§17–18).**
+
+15. **Local cells across the thread's own barrier halves (§15).** `genK22C_local_frame_barrier`:
+   `genK22C_local_frame` with thread `t` allowed to own issued halves `SyncCut.half c 256 k` in
+   the stretch (they access no cell); `genK22C_var_frame_barrier` is its form on the `int32` scalar
+   cell `k22Var w n` when `w.storage n = n.toString` (for writer 1's `K22SegInv`).
+16. **The configuration invariant (§17).** `K22PhaseInv c members ph G`: every member's program
+   state is in the cursor invariant `G` and its barrier phase `ph`, when defined, is its
+   `phaseCount` on the trace; every waiting group satisfies `K22GroupPhase` (the three facts on
+   one cut) at the phase it was cut from; no pending transfer completes on the phase object.
+   `k22PhaseInv_initial` (under `K22StartPhase`), `k22PhaseInv_step` (under the per-cut premise
+   `K22CutPhase`), `k22PhaseInv_ready` (it implies `K22PhaseReady`). Hence
+   `k22PhaseProgram_of_cut` and `genK22C_rankRound_of_cut`.
+17. **The per-cut premise of `genLaunchC` (§18).** `k22GroupPhase_barrier`: the F5 cut satisfies
+   the three facts at thread count 256. `genK22C_cutPhase`: `K22CutPhase` of `genLaunchC` at the
+   cursor phase `k22Ph` (`SyncCut.phaseOf` of the names) follows from the candidate per-cursor
+   premise `K22WalkSync` (the walk stops only at `T.sync_threads()`, keeps the barrier phase, has
+   no terminal resolver, and sees thread count 256 at the cut) and two roster premises.
+   `genK22C_rankRound_of_walk`: `K22RankRound` on every run from them and `K22StartPhase`.
+
+**Not covered:** `K22WalkSync` and `K22StartPhase` for a concrete cursor invariant `G` of
+`genLaunchC` (§18 reduces `K22PhaseReady` to them; they need a names frame of the cursor walk for
+the two internal names `SyncCut.phaseName` and `SyncCut.threadsName`, which no source statement can
+bind, and a stream invariant that every site left in the cursor's statements is
+`T.sync_threads()`), and that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
 `sim_run_fwd` or a cursor run invariant); the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
