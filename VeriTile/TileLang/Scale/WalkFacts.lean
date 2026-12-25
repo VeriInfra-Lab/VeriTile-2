@@ -112,13 +112,41 @@ private theorem assign_names {f g : Expr.Frame} {dst : Place} {v : Expr.Scalar} 
   | index b cs => exact .refl (assign_index_names h)
   | unpack ns => exact absurd h assign_unpack
 
-/-- An expression statement binds only the names it rebinds. -/
+open private assign from VeriTile.TileLang.DSL.Expr in
+/-- Binding the pairs of `ps` one by one as single names binds only their names. -/
+private theorem fold_names {ns : List Name} :
+    ∀ (ps : List (Name × Expr.Scalar)) (f g : Expr.Frame), (∀ p ∈ ps, p.1 ∈ ns) →
+      ps.foldlM (fun g p => assign g (.variable p.1) p.2) f = .ok g → NamesFrom ns f g
+  | [], f, g, _, h => by cases h; exact .refl rfl
+  | p :: ps, f, g, hp, h => by
+    simp only [List.foldlM_cons] at h
+    obtain ⟨f₁, h₁, h⟩ := Expr.bind_ok h
+    exact NamesFrom.trans (⟨[(p.1, assignedValue p.2)], assign_variable_names h₁,
+      by simpa using hp p List.mem_cons_self⟩ : NamesFrom ns f f₁)
+      (fold_names ps f₁ g (fun q hq => hp q (List.mem_cons_of_mem _ hq)) h)
+
+/-- An expression statement binds only the names it rebinds. A tuple assignment
+`a, b = x, y` binds each of its targets. -/
 theorem step_names {f g : Expr.Frame} {s : Statement} (h : Expr.step f s = .ok g) :
     NamesFrom (Macro.rebinds s) f g := by
   cases s with
   | assign dst x =>
-    obtain ⟨v, -, h⟩ := Expr.bind_ok h
-    exact assign_names h
+    cases dst with
+    | unpack ns =>
+      cases x
+      case tuple xs =>
+        obtain ⟨vs, -, h⟩ := Expr.bind_ok h
+        repeat' split at h
+        all_goals first
+          | exact (fold_names (ns := ns) (ns.zip vs) f g (fun p hp => (List.of_mem_zip hp).1)
+              h).mono fun n hn => by simp [Macro.rebinds, hn]
+          | cases h
+      all_goals
+        obtain ⟨v, -, h⟩ := Expr.bind_ok h
+        exact assign_names h
+    | _ =>
+      obtain ⟨v, -, h⟩ := Expr.bind_ok h
+      exact assign_names h
   | update dst op x =>
     simp only [Expr.step] at h
     have hr : Macro.rebinds (.update dst op x) = Macro.rebinds (.assign dst x) := rfl

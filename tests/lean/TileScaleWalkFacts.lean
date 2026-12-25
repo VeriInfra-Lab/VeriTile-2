@@ -59,6 +59,12 @@ example (hp : p.todo = [Statement.assign (Place.variable `y) (Value.integer 2), 
     g.names.lookup SyncCut.threadsName = f.names.lookup SyncCut.threadsName :=
   Nested.walk_lookup_internal h (by rw [hp]; decide +kernel) sourceIdentifier_threadsName
 
+/-- A tuple assignment binds only its targets, so the barrier phase is kept. -/
+example (h : Expr.step f (Statement.assign (Place.unpack [`a, `b])
+    (Value.tuple [Value.integer 1, Value.integer 2])) = .ok g) :
+    g.names.lookup SyncCut.phaseName = f.names.lookup SyncCut.phaseName :=
+  (step_names h).lookup (by decide +kernel)
+
 /-- The thread-count declaration binds 256. -/
 example (h : (stmtFx ctx (SyncCut.declareThreads 256) lib).run f = .ok g) :
     SyncCut.threadsOf g.names = .ok 256 := by
