@@ -117,6 +117,13 @@ PROP_PREMISE_EXEMPT = types.MappingProxyType({
         'The exemption covers only that B3(b) order premise. VeriTile.Bench.T06.Nodes.Grid.world_join_admission '
         'proves the Admitted half for every N and L; ordered is opaque, so Lean has no closed instance '
         '(owner list 46 item 1, option (a), basis list 43 item 7, 2026-12-18).',
+    ('VeriTile.Bench.T08.K20Repaired.k20_repaired_full_s7', 'VeriTile.Bench.T08.K20Repaired.k20_repaired_nonvacuity_witness'):
+        'k20_repaired_nonvacuity_witness takes the premise order: StreamJoinOrder.ordered, the opaque order half of B3(b) '
+        'same_rank_stream_join_order, on every join use of Nodes.Grid.world 2 2 false 1 1 (the T06 Nodes host joins '
+        'T06:424, T06:390, T06:346 and T06:376), exactly the order premise of k20_repaired_full_s7 at that instance. '
+        'The exemption covers only that B3(b) order premise. VeriTile.Bench.T06.Nodes.Grid.world_join_admission '
+        'proves the Admitted half for every N and L; ordered is opaque, so Lean has no closed instance '
+        '(owner list 80 item 9 (2), approved as for row 395, 2026-12-24).',
     ('VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.routing_stream_handoff_launch', 'VeriTile.Bench.MoeAGGroupGemm.StreamHandoff.demo_routing_stream_handoff'):
         'demo_routing_stream_handoff takes the premises order12 and order23: B3(b) same_rank_current_stream_order, a '
         'registered semantic trust assumption (Admitted and the opaque ordered), on the two K1 to K2 uses '
