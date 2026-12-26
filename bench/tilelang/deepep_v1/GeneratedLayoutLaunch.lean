@@ -943,10 +943,24 @@ def afterWaitPC (L : LayoutParams) (bx tx : Nat) : K22PC :=
   if bx < L.smBegin then (if tx < L.expertCount bx then .expRedLoad 0 0 else .done)
   else (if tx < L.rankCount bx then .rankRedLoad 0 0 else .done)
 
+/-- UNSIGNED helper (round 31, coordinator decision tier A). The hand thread `(c, 0, tx)` between
+the two events of its DL-85 expert barrier: ready at `.expBarWait`, or waiting on that PC's
+return event on phase `j`. -/
+def K22MidHand (c : Cta) (j tx : Nat) (hc : Option (VeriTile.Dist.Cursor K22PC)) : Prop :=
+  hc = some (.ready .expBarWait) ∨ ∃ e' hk, hc = some (.waiting e' [] hk) ∧
+    e'.actor = .thread c 0 tx ∧ e'.event = .wait (.phase c j) .ge (1 * 256) (.atomic .cta .acquire)
+
 /-- Cursor correspondence at segment boundaries for thread `(bx, tx)` running `body`: both at
 the start; the generated thread at a clear barrier while the hand thread has not moved; both at
-the same DL-85 barrier event; both past the DL-85 barrier with no site left in the generated
-statements; both finished. -/
+the same DL-85 barrier event; between the two halves of the DL-85 barrier (round 31); both past
+the DL-85 barrier with no site left in the generated statements; both finished.
+
+Round 31 (`betweenHalves`, coordinator decision tier A, unsigned): the generated thread is ready
+at the cursor its barrier's arrival resumes with (empty local prefix, no pending word or terminal,
+the `T.sync_threads()` call left, thread count 256), and the hand thread is at `.expBarWait`
+(`K22MidHand`). The counter field `hph` ties the generated phase to the hand phase `j`: the
+generated arrival and return of hand phase `j` are halves `2 · j` and `2 · j + 1`, so between them
+the generated phase binding is `2 · j + 1`. -/
 inductive CurSim (L : LayoutParams) (bx tx : Nat) (body : List Statement) (c : Cta) (j off : Nat) :
     Option (VeriTile.Dist.Cursor (Except String Cursor)) → Option (VeriTile.Dist.Cursor K22PC) → Prop
   | start (p : Cursor) (hp : p.todo = body) :
@@ -958,6 +972,11 @@ inductive CurSim (L : LayoutParams) (bx tx : Nat) (body : List Statement) (c : C
       (hk : List (Option VeriTile.Triton.MemCell) → K22PC) (ha : e'.actor = simAgent e.actor)
       (hev : EventSim c j off e'.event e.event) :
       CurSim L bx tx body c j off (some (.waiting e [] gk)) (some (.waiting e' [] hk))
+  | betweenHalves (p : Cursor) (hu : Option (VeriTile.Dist.Cursor K22PC)) (hc : p.code = [])
+      (hpend : p.pending = none) (hterm : p.terminal = none)
+      (hrest : ∃ ss, p.rest = Cursor.syncThreads :: ss) (hn : SyncCut.threadsOf p.names = .ok 256)
+      (hph : SyncCut.phaseOf p.names = .ok (2 * j + 1)) (hh : K22MidHand c j tx hu) :
+      CurSim L bx tx body c j off (some (.ready (.ok p))) hu
   | afterBarrier (p : Cursor) (hp : Macro.anyNestedList (Cursor.site []) p.todo = Bool.false) :
       CurSim L bx tx body c j off (some (.ready (.ok p))) (some (.ready (afterWaitPC L bx tx)))
   | finished : CurSim L bx tx body c j off none none
@@ -11291,7 +11310,10 @@ def k22RankRest (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Sta
 /-- UNSIGNED helper (round 26). The count pin of thread `tx` of CTA `bx` (in `c`) that has issued
 `n` events, while its hand thread is still at its start PC: a ready generated cursor holds the
 whole lowered body when `n = 0` and, on a rank CTA, the statements after the clear barrier when
-`n = 2`; a waiting one waits at the clear-barrier half `n`, so `n < 2 · k22J L bx`. -/
+`n = 2`; a waiting one waits at the clear-barrier half `n`, so `n < 2 · k22J L bx`. Round 31
+(past count 2, with `CurSim.betweenHalves`): a ready generated cursor whose hand thread is at
+`.expBarWait` (`K22MidHand`) has issued the arrival of hand phase `k22J L bx` and nothing after,
+so `n = 2 · k22J L bx + 1`. -/
 def K22Seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (c : Cta)
     (bx tx n : Nat) (gc : Option (VeriTile.Dist.Cursor (Except String Cursor)))
     (hc : Option (VeriTile.Dist.Cursor K22PC)) : Prop :=
@@ -11299,7 +11321,23 @@ def K22Seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutPar
     (n = 0 → p.todo = k22LowBody cfg clearCfg tx) ∧
     (n = 2 → k22J L bx = 1 → p.todo = k22RankRest cfg clearCfg)) ∧
   (∀ e kont, gc = some (.waiting e [] kont) → hc = some (.ready (k22StartPC L bx tx)) →
-    n < 2 * k22J L bx ∧ e.event = SyncCut.half c 256 n)
+    n < 2 * k22J L bx ∧ e.event = SyncCut.half c 256 n) ∧
+  (∀ p, gc = some (.ready (.ok p)) → K22MidHand c (k22J L bx) tx hc → n = 2 * k22J L bx + 1)
+
+/-- A hand thread at its start PC is not between the halves of its DL-85 expert barrier. -/
+theorem k22MidHand_start (L : LayoutParams) (c : Cta) (j bx tx : Nat) :
+    ¬ K22MidHand c j tx (some (.ready (k22StartPC L bx tx))) := by
+  rintro (h | ⟨_, _, h, -⟩)
+  · unfold k22StartPC at h; split_ifs at h <;> cases h
+  · cases h
+
+/-- A hand thread waiting on a bump is not between the halves of its DL-85 expert barrier. -/
+theorem k22MidHand_bump {c : Cta} {j tx : Nat} {a : Agent} {b : Bump} {d : AccessValue}
+    {k : List (Option VeriTile.Triton.MemCell) → K22PC} :
+    ¬ K22MidHand c j tx (some (.waiting ⟨a, .bump b, d⟩ [] k)) := by
+  rintro (h | ⟨_, _, h, -, hw⟩)
+  · cases h
+  · cases h; cases hw
 
 /-- UNSIGNED helper (round 25; round 26: the count pin). The K22 per-thread relation on the
 generated history `h`: no cursor on either side, or the thread is in a K22 CTA `bx`, its cursors
@@ -11427,7 +11465,8 @@ theorem genK22C_clearHalf_localStep (env : Dist.Launch Unit) (σ : DistState)
       rw [hh, seenOf_append, hseen]; simp [seenOf, issuedBy]
     have hS : K22Seen cfg clearCfg L (Layout.layoutCta rank bx) bx tx (k + 1)
         (some (.ready (.ok p))) (some (.ready (k22StartPC L bx tx))) := by
-      refine ⟨fun q hq _ => ?_, fun _ _ hq _ => by cases hq⟩
+      refine ⟨fun q hq _ => ?_, fun _ _ hq _ => (by cases hq),
+        fun _ _ hm => absurd hm (k22MidHand_start L _ _ bx tx)⟩
       cases hq
       exact ⟨fun h0 => absurd h0 (by omega), fun h2 _ => hrest (by omega)⟩
     refine ⟨[], u, [.issued (.thread (Layout.layoutCta rank bx) (tx / 32) tx) e], [[]], .nil _,
@@ -11494,7 +11533,8 @@ theorem genK22C_simRel_init (env : Dist.Launch Unit) (σ : DistState)
   · obtain ⟨bx, rfl, hb, ht⟩ := h
     obtain ⟨p, hp, hpt⟩ := hin bx tx hb ht
     rw [k22Launch_start_cta L rank {} bx tx hb ht, hp]
-    refine Or.inr ⟨bx, p.todo, rfl, .start p rfl, fun q hq _ => ?_, fun _ _ hq _ => by cases hq⟩
+    refine Or.inr ⟨bx, p.todo, rfl, .start p rfl, fun q hq _ => ?_, fun _ _ hq _ => (by cases hq),
+      fun _ _ hm => absurd hm (k22MidHand_start L _ _ bx tx)⟩
     cases hq
     exact ⟨fun _ => hpt, fun h2 => by simp [seenOf] at h2⟩
   · rw [k22Launch_start_none L rank {} c tx h, hout c tx h]
@@ -11580,7 +11620,7 @@ theorem genK22C_emptySeg_localStep (env : Dist.Launch Unit) (σ : DistState)
     have hS : K22Seen cfg clearCfg L (Layout.layoutCta rank bx) bx tx k
         (some (.waiting ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 k, .noValue⟩
           [] k2)) (some (.ready (k22StartPC L bx tx))) := by
-      refine ⟨fun _ hq _ => (by cases hq), fun _ _ hq _ => ?_⟩
+      refine ⟨fun _ hq _ => (by cases hq), fun _ _ hq _ => ?_, fun _ hq _ => (by cases hq)⟩
       cases hq
       exact ⟨by omega, rfl⟩
     refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl,
@@ -11660,7 +11700,7 @@ theorem genK22C_head_localStep (env : Dist.Launch Unit) (σ : DistState)
     have hS : K22Seen cfg clearCfg L (Layout.layoutCta rank bx) bx tx 0
         (some (.waiting ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩
           [] k1)) (some (.ready (k22StartPC L bx tx))) := by
-      refine ⟨fun _ hq _ => (by cases hq), fun _ _ hq _ => ?_⟩
+      refine ⟨fun _ hq _ => (by cases hq), fun _ _ hq _ => ?_, fun _ hq _ => (by cases hq)⟩
       cases hq
       exact ⟨by rw [hrk]; omega, rfl⟩
     refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl,
@@ -12197,7 +12237,8 @@ theorem genK22C_rankSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
         simp only [Function.update_self, hnx, hk1, Next.cursor]
         exact hcur
       · rw [hH]
-        exact ⟨fun _ _ hq => (by cases hq), fun _ _ _ hq => (by cases hq)⟩
+        exact ⟨fun _ _ hq => (by cases hq), fun _ _ _ hq => (by cases hq),
+          fun _ _ hm => absurd hm k22MidHand_bump⟩
 
 /-! ### Round 27 (§41): the expert occurrence with the head's `DL:89` clear
 
@@ -12974,7 +13015,8 @@ theorem genK22C_expSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
         simp only [Function.update_self, hnx, hk1, Next.cursor]
         exact hcurS
       · rw [hH]
-        exact ⟨fun _ _ hq => (by cases hq), fun _ _ _ hq => (by cases hq)⟩
+        exact ⟨fun _ _ hq => (by cases hq), fun _ _ _ hq => (by cases hq),
+          fun _ _ hm => absurd hm k22MidHand_bump⟩
 
 /-! ### Round 28 (§44): the expert head's footprint `hW0`/`hR0`
 
@@ -14325,5 +14367,353 @@ theorem k22Worker_storage_sum (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `sum := by
   show (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString
   exact DSL.atomicName_toString_ne
+
+/-! ### Round 31 (§52): between the halves of the DL-85 expert barrier (coordinator decision, tier A)
+
+`CurSim.betweenHalves` (unsigned, new in this round) relates the generated thread ready at the
+cursor its expert barrier's arrival resumes with to the hand thread at `.expBarWait`
+(`K22MidHand`), and `K22Seen` pins the count there to `2 · k22J L bx + 1`. The step lemmas:
+- `genK22C_expBarArrive_localStep`: the generated arrival (half 0) fires, matched by the hand
+  arrival on phase 0; the pair lands in `betweenHalves` at count 1;
+- `genK22C_expBetween_localStep`: from `betweenHalves`, the generated empty segment issues the
+  cut at half 1, matched by the hand thread's segment to its wait (or by no hand step when the hand
+  thread already waits); the pair lands in `atBarrier` at half 1.
+
+Non-vacuity: `genK22C_expertBarrier_mid` shows that every resumed cursor of the generated expert
+barrier's arrival, from the start cursor of `genK22C_expertBarrier_curSim`, has the fields of
+`betweenHalves`, and `genK22C_expertBarrier_betweenHalves` relates it to the hand thread at
+`.expBarWait`. The return (half 1 against the hand wait) is not stepped here: it needs the hand
+phase-0 count, which the relation does not carry. -/
+
+/-- The resumed cursor of a block-barrier arrival: empty local prefix, no pending word or terminal,
+the call left, the thread count kept, phase `2 m + 1`. -/
+theorem syncThreads_round_mid {ctx : Worker} {p : Cursor}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
+    {c : Cta} {g t threads m : Nat} (hag : ctx.agent = .thread c g t) (hterm : p.terminal = none)
+    (hrest : p.rest = Cursor.syncThreads :: ss) (hn : SyncCut.threadsOf f.names = .ok threads)
+    (hk : SyncCut.phaseOf f.names = .ok (2 * m))
+    {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h1 : p.cutAfter ctx layout f =
+      .ok (.emitGroup ⟨ctx.agent, SyncCut.half c threads (2 * m), .noValue⟩ [] k1))
+    {vs : List (Option VeriTile.Triton.MemCell)} {p1 : Cursor} (hp1 : k1 vs = .ok p1) :
+    p1.code = [] ∧ p1.pending = none ∧ p1.terminal = none ∧ p1.rest = Cursor.syncThreads :: ss ∧
+      SyncCut.threadsOf p1.names = .ok threads ∧ SyncCut.phaseOf p1.names = .ok (2 * m + 1) := by
+  let q := Cursor.start f ss p.signals
+  have e1 : p.cutAfter ctx layout f = .ok (.emitGroup ⟨ctx.agent, SyncCut.half c threads (2 * m),
+      .noValue⟩ [] fun _ => .ok (q.barrierNext Cursor.syncThreads (2 * m))) := by
+    have : p.cutAfter ctx layout f = q.resolveCut Cursor.syncThreads ctx.agent layout := by
+      simp [Cursor.cutAfter, hterm, hrest, q]
+    rw [this, Cursor.resolveCut_syncThreads, hag,
+      Cursor.resolveBlockBarrier_thread (q := q) hn hk, ← hag]
+  rw [e1] at h1
+  injection h1 with h1
+  injection h1 with _ _ h1
+  subst h1
+  injection hp1 with hp1
+  subst hp1
+  refine ⟨?_, rfl, rfl, ?_, ?_, Cursor.phaseOf_cons f.names (2 * m)⟩
+  · simp [Cursor.code, Cursor.barrierNext, q, Cursor.start]
+  · simp [Cursor.rest, Cursor.barrierNext, q, Cursor.start]
+  · change SyncCut.threadsOf ((SyncCut.phaseName, _) :: f.names) = _
+    rw [Cursor.threadsOf_cons, hn]
+
+/-- The cut of a `betweenHalves` cursor is the block-barrier half of its phase. -/
+theorem Cursor.cut_mid {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {ss : List Statement} {c : Cta} {g t k : Nat} (hag : ctx.agent = .thread c g t)
+    (hterm : p.terminal = none) (hrest : p.rest = Cursor.syncThreads :: ss)
+    (hn : SyncCut.threadsOf p.names = .ok 256) (hk : SyncCut.phaseOf p.names = .ok k)
+    (σ : DistState) :
+    ∃ k2, p.cutAfter ctx layout (p.frame σ) =
+      .ok (.emitGroup ⟨ctx.agent, SyncCut.half c 256 k, .noValue⟩ [] k2) := by
+  let q := Cursor.start (p.frame σ) ss p.signals
+  have : p.cutAfter ctx layout (p.frame σ) = q.resolveCut Cursor.syncThreads ctx.agent layout := by
+    simp [Cursor.cutAfter, hterm, hrest, q]
+  rw [this, Cursor.resolveCut_syncThreads, hag, Cursor.resolveBlockBarrier_thread (q := q) hn hk,
+    ← hag]
+  exact ⟨_, rfl⟩
+
+/-- UNSIGNED helper (round 31). **A bump of the hand launch fires** from every reachable
+configuration with no pending transfer, appending exactly its event. -/
+theorem k22Launch_bumpFire (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
+    (initH : DistState) {cs : Schedule} {u : Config K22PC}
+    (hRun : Run (Layout.k22Launch L rank cfg) ((Layout.k22Launch L rank cfg).initial initH) cs u)
+    (hpend : u.pending = []) {a : Agent} {b : Bump}
+    {k : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hpc : u.pc a = some (.waiting ⟨a, .bump b, .noValue⟩ [] k)) :
+    ∃ u', step (Layout.k22Launch L rank cfg) u (.agent a) u' ∧
+      u'.history = u.history ++ [.issued a ⟨a, .bump b, .noValue⟩] ∧
+      (∃ vs, u'.pc = Function.update u.pc a (some (.ready (k vs)))) ∧ u'.pending = [] := by
+  have hex : ∃ u', step (Layout.k22Launch L rank cfg) u (.agent a) u' := by
+    by_contra hne
+    refine Layout.k22_noFault L rank cfg initH cs u hRun (.inl ⟨a, _, hpc, hne, ?_⟩)
+    rintro ⟨-, pre, x, post, mid, vs, heq, hfg, hbm⟩
+    cases pre with
+    | nil =>
+      simp only [List.nil_append, List.cons.injEq] at heq
+      obtain ⟨rfl, -⟩ := heq
+      cases hfg
+      obtain ⟨-, -, hb⟩ := hbm
+      rcases hb with (⟨old, ho, -⟩ | ⟨-, old, ho, -⟩) | ⟨_, _, _, _, _, -, hw, -⟩
+      · rw [hpend] at ho; cases ho
+      · rw [hpend] at ho; cases ho
+      · cases hw
+    | cons y pre => simp at heq
+  obtain ⟨u', hst⟩ := hex
+  refine ⟨u', hst, ?_⟩
+  cases hst with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | fire atPC owned events =>
+    rw [hpc] at atPC
+    cases atPC
+    cases events with
+    | cons _ _ _ fire rest =>
+      cases fire
+      cases rest
+      exact ⟨rfl, ⟨_, rfl⟩, hpend⟩
+
+/-- UNSIGNED helper (round 31). **The resumed cursor of the expert arrival has the
+`betweenHalves` fields.** Under the premises of `genK22C_expertBarrier_resume_names`, every cursor
+the DL-85 expert barrier's arrival resumes with has an empty local prefix, no pending word or
+terminal, the `T.sync_threads()` call left, thread count 256 and phase 1. -/
+theorem genK22C_expertBarrier_mid (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {c : Cta} {g t : Nat}
+    {tx : Nat} (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none) (hag : ctx.agent = .thread c g t)
+    (σ : DistState) {g1 g2 : Expr.Frame}
+    (h1 : (stmtsFx ctx ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run (p.frame σ) = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true))
+    (h2 : (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).take 1)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run g1 = .ok g2)
+    (hn : SyncCut.threadsOf g2.names = .ok 256) (hk : SyncCut.phaseOf g2.names = .ok 0)
+    {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hnext : (Nested.program ctx layout
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).next (.ok p) σ =
+        .emitGroup ⟨ctx.agent, SyncCut.half c 256 0, .noValue⟩ [] k1)
+    {vs : List (Option VeriTile.Triton.MemCell)} {p1 : Cursor} (hp1 : k1 vs = .ok p1) :
+    p1.code = [] ∧ p1.pending = none ∧ p1.terminal = none ∧
+      (∃ ss, p1.rest = Cursor.syncThreads :: ss) ∧ SyncCut.threadsOf p1.names = .ok 256 ∧
+      SyncCut.phaseOf p1.names = .ok 1 := by
+  obtain ⟨-, -, -, -, -, -, hsite⟩ := genK22C_expertArm_split cfg clearCfg h he hr
+  have hnest : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+    rw [Cursor.code, htodo, hsig]
+    exact k22LowBody_nested cfg clearCfg h he tx
+  let rest := (armOf (dl95C cfg clearCfg)).drop 2 ++ (genBodyC cfg clearCfg).drop 9
+  have hres : (Nested.resume p (barrier :: rest)).rest = Cursor.syncThreads :: rest := by
+    show (barrier :: rest).dropWhile (fun x => !Cursor.site p.signals x) = _
+    rw [hsig]
+    exact (takeWhile_site [] _ _ rfl hsite).2
+  have hk0 : SyncCut.phaseOf g2.names = .ok (2 * 0) := hk
+  have hterm' : (Nested.resume p (barrier :: rest)).terminal = none := by
+    simp [Nested.resume, hterm]
+  obtain ⟨k1', hk1, -⟩ := Cursor.syncThreads_round (p := Nested.resume p (barrier :: rest))
+    (layout := layout) hag hterm' hres hn hk0
+  have hnext' : (Nested.program ctx layout
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).next (.ok p) σ =
+      .emitGroup ⟨ctx.agent, SyncCut.half c 256 0, .noValue⟩ [] k1' := by
+    have hw : Nested.walk ctx layout p (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan) =
+        .seq (LocalWord.writeback ctx p.pending)
+          (Nested.walkL ctx p.signals (Nested.check ctx layout p) p.todo []
+            (.leaf (Nested.check ctx layout p []) [])
+            (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)) := by
+      unfold Nested.walk
+      rw [if_pos hnest]
+    have hwalk := genK22C_expertBarrier_walk cfg clearCfg h he hr ctx (Nested.check ctx layout p)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)
+      (.leaf (Nested.check ctx layout p []) []) _ _ (k22LowBody_split cfg clearCfg tx)
+      (k22LowBody_head_free cfg clearCfg tx) h1 hg1 h2
+    have hchk : Nested.check ctx layout p (barrier :: rest) g2 = .ok () := by
+      simp only [Nested.check, hk1]
+      rfl
+    show ((Except.ok p : Except String Cursor) >>= fun p => (Nested.walk ctx layout p _).run (p.frame σ) >>=
+      fun fr => (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+    simp only [bind, Except.bind]
+    rw [hw]
+    simp only [Walk.seq, hpend, LocalWord.writeback, Fx.ok]
+    have hb1 : ∀ (x : Expr.Frame) (k : Expr.Frame → Except String (Expr.Frame × List Statement)),
+        (Except.ok x >>= k) = k x := fun _ _ => rfl
+    rw [hb1, htodo, hsig]
+    erw [hwalk]
+    simp only [Functor.map, Except.map]
+    erw [hchk]
+    show ((Cursor.cutAfter ctx (Nested.resume p (barrier :: rest)) layout g2).toOption.getD .finish) = _
+    rw [hk1]
+    rfl
+  rw [hnext'] at hnext
+  injection hnext with _ _ hkk
+  subst hkk
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := syncThreads_round_mid (m := 0) hag hterm' hres hn hk0 hk1 hp1
+  exact ⟨h1, h2, h3, ⟨_, h4⟩, h5, h6⟩
+
+/-- UNSIGNED helper (round 31). **Non-vacuity of `CurSim.betweenHalves`.** Under the premises of
+`genK22C_expertBarrier_resume_names` (the generated expert-CTA thread at its start cursor, whose
+next step is the arrival `SyncCut.half c 256 0` of the DL-85 expert barrier), every resumed cursor
+of that arrival is related by `CurSim.betweenHalves` to the hand thread at `.expBarWait`. -/
+theorem genK22C_expertBarrier_betweenHalves (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {c : Cta} {g t : Nat}
+    {tx : Nat} (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none) (hag : ctx.agent = .thread c g t)
+    (σ : DistState) {g1 g2 : Expr.Frame}
+    (h1 : (stmtsFx ctx ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run (p.frame σ) = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true))
+    (h2 : (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).take 1)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run g1 = .ok g2)
+    (hn : SyncCut.threadsOf g2.names = .ok 256) (hk : SyncCut.phaseOf g2.names = .ok 0)
+    {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hnext : (Nested.program ctx layout
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).next (.ok p) σ =
+        .emitGroup ⟨ctx.agent, SyncCut.half c 256 0, .noValue⟩ [] k1)
+    {vs : List (Option VeriTile.Triton.MemCell)} {p1 : Cursor} (hp1 : k1 vs = .ok p1)
+    (L : LayoutParams) (bx : Nat) (body : List Statement) (off : Nat) :
+    CurSim L bx tx body c 0 off (some (.ready (.ok p1))) (some (.ready .expBarWait)) := by
+  obtain ⟨hc, hpe, hte, hre, hth, hph⟩ := genK22C_expertBarrier_mid cfg clearCfg h he hr ctx layout
+    p htodo hsig hpend hterm hag σ h1 hg1 h2 hn hk hnext hp1
+  exact .betweenHalves p1 _ hc hpe hte hre hth hph (.inl rfl)
+
+/-- UNSIGNED helper (round 31). **The DL-85 expert arrival** (discharges `LocalStep` there). A
+generated thread of expert CTA `bx` waiting at the arrival `SyncCut.half c 256 0`, having issued
+no event before (`hseen`), whose hand thread waits on its phase-0 arrival, fires the arrival; the
+hand thread fires its arrival (`k22Launch_bumpFire`) and goes to `.expBarWait`, the two issued
+arrivals are an `OccSim` pair (`EventSim` at half 0), and the thread's `CurSim` becomes
+`betweenHalves` at count 1, from the resumed cursor's fields (`hkont`, which
+`genK22C_expertBarrier_mid` provides). -/
+theorem genK22C_expBarArrive_localStep (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {e : Emission}
+    {kont : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hsm : bx < L.smBegin)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] kont))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
+      some (.waiting ⟨Layout.layoutThread rank bx tx,
+        .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+        (fun _ => .expBarWait)))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 0)
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
+    (hkont : ∀ vs, ∃ p, kont vs = .ok p ∧ p.code = [] ∧ p.pending = none ∧ p.terminal = none ∧
+      (∃ ss, p.rest = Cursor.syncThreads :: ss) ∧ SyncCut.threadsOf p.names = .ok 256 ∧
+      SyncCut.phaseOf p.names = .ok 1)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  obtain ⟨cs0, hRun0⟩ := hR.handRun
+  obtain ⟨uH, hstH, hhH, ⟨vsH, hpcH⟩, hpH⟩ := k22Launch_bumpFire L rank {} initH hRun0 hR.pendU hhand
+  cases hst with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | @fire _ h t k' final values atPC _ events =>
+    rw [hpc] at atPC
+    cases atPC
+    have hsync : (∃ b, e.event = .bump b) ∨ ∃ c cmp n md, e.event = .wait c cmp n md := by
+      rw [he]; exact half_sync _ _ _
+    obtain ⟨hh, hp⟩ := fireGroup_single_sync hsync events
+    obtain ⟨p, hp', hc, hpend, hterm, hrest, hn, hph⟩ := hkont values
+    have hn1 : seenOf final.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 1 := by
+      rw [hh, seenOf_append, hseen]; simp [seenOf, issuedBy]
+    have hH : uH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready .expBarWait) := by
+      rw [hpcH]; exact Function.update_self ..
+    refine ⟨[.agent (Layout.layoutThread rank bx tx)], uH,
+      [.issued (.thread (Layout.layoutCta rank bx) (tx / 32) tx) e],
+      [[.issued (Layout.layoutThread rank bx tx) ⟨Layout.layoutThread rank bx tx,
+        .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩]],
+      .cons hstH (.nil _), (fun x hx => by rw [List.mem_singleton.1 hx]; rfl), hh,
+      by simp [Occurrence.program?], ?_, ?_, ?_, hp.trans hR.pendG, hpH⟩
+    · rw [hhH]; simp [handEvents, occIsSeg, Layout.layoutThread]
+    · refine ⟨⟨bx, tx / 32, tx, rfl, Or.inr ⟨_, rfl, rfl, ?_⟩⟩, trivial⟩
+      rw [hk0]
+      exact ⟨0, rfl, he, by simp⟩
+    · refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
+      · simp only [Function.update_self, hp', hH]
+        exact .betweenHalves p _ hc hpend hterm hrest hn (by rw [hk0]; exact hph) (.inl rfl)
+      · simp only [Function.update_self, hp', hH, hn1]
+        refine ⟨fun _ _ hq => ?_, fun _ _ hq _ => (by cases hq), fun _ _ _ => (by rw [hk0])⟩
+        rw [k22StartPC, if_pos hsm] at hq
+        cases hq
+
+/-- UNSIGNED helper (round 31). **From between the halves to the return** (discharges
+`LocalStep` at `CurSim.betweenHalves`). A launch thread of expert CTA `bx` at a ready cursor `p`
+with the fields of `betweenHalves` at phase `2 · k22J L bx + 1 = 1`, whose hand thread is at
+`.expBarWait` (`K22MidHand`), runs an empty segment that issues nothing; its cut is the return
+`SyncCut.half c 256 1` (`Cursor.cut_mid`). The hand thread runs its empty segment to its wait
+when ready, and does not move when it already waits. The empty occurrence is an `OccSim` of the
+empty block, and the thread's `CurSim` becomes `atBarrier` at half 1 (`EventSim` against the hand
+wait on phase 0 with threshold `1 · 256`). -/
+theorem genK22C_expBetween_localStep (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs} {p : Cursor}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hsm : bx < L.smBegin) (hb : bx < L.numSMs) (htx : tx < L.threads) (h256 : L.threads = 256)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hc : p.code = []) (hpend : p.pending = none) (hterm : p.terminal = none)
+    (hrest : ∃ ss, p.rest = Cursor.syncThreads :: ss) (hn : SyncCut.threadsOf p.names = .ok 256)
+    (hph : SyncCut.phaseOf p.names = .ok (2 * k22J L bx + 1))
+    (hmid : K22MidHand (Layout.layoutCta rank bx) (k22J L bx) tx
+      (u.pc (.thread (Layout.layoutCta rank bx) 0 tx)))
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  rw [hk0] at hph hmid
+  obtain ⟨ss, hss⟩ := hrest
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+    (clearCfg := clearCfg) hth (p := p) (.inr (by simp [hc, Macro.anyNestedList]))
+  rw [hagt] at hseg hnx
+  cases hst with
+  | fire atPC => rw [hpc] at atPC; cases atPC
+  | segment atPC code _ _ _ =>
+    rw [hpc] at atPC
+    cases atPC
+    subst code
+    obtain ⟨hrd, hwr⟩ := Nested.program_segment_nil a.worker a.signalRegion
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc hpend s.mem
+    obtain ⟨k2, hk2⟩ := Cursor.cut_mid (layout := a.signalRegion) (ctx := a.worker) hagt hterm hss
+      hn hph s.mem
+    have hnext := Nested.program_next_nil a.worker a.signalRegion
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc hpend s.mem hk2
+    have hocc : HistRel (K22Occ L rank) s.history
+        [.segment (.thread (Layout.layoutCta rank bx) (tx / 32) tx)
+          (((Nested.program a.worker a.signalRegion
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).segment
+              (.ok p)).reads s.mem)
+          (((Nested.program a.worker a.signalRegion
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).segment
+              (.ok p)).writes s.mem)] [[]] := by
+      refine ⟨⟨bx, tx / 32, tx, rfl, ?_⟩, trivial⟩
+      rw [hrd, hwr]
+      exact ⟨(fun _ h => by cases h), (fun _ ⟨_, h, _⟩ => by cases h),
+        (fun _ ⟨_, h, _⟩ => by cases h), (fun _ h => by cases h), (fun _ h => by cases h)⟩
+    have hev : ∀ e' : Emission, e'.event = .wait (.phase (Layout.layoutCta rank bx) 0) .ge (1 * 256)
+        (.atomic .cta .acquire) → EventSim (Layout.layoutCta rank bx) (k22J L bx) (k22J L bx)
+          e'.event (SyncCut.half (Layout.layoutCta rank bx) 256 1) := fun e' he' => by
+      rw [hk0, he']
+      exact ⟨1, rfl, rfl, by simp⟩
+    rcases hmid with hrdy | ⟨e', hk', hw, hact, hwe⟩
+    · have hstH := k22Launch_segStep L rank {} hb htx hrdy
+      refine ⟨[.agent (Layout.layoutThread rank bx tx)], _, _, [[]], .cons hstH (.nil _),
+        (fun x hx => by rw [List.mem_singleton.1 hx]; rfl), rfl, by simp [Occurrence.program?],
+        by simp [handEvents, occIsSeg], by rw [hseg]; exact hocc, ?_, hR.pendG, hR.pendU⟩
+      refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
+      · simp only [Function.update_self, hnx, hnext, Next.cursor, Layout.layoutThread]
+        exact .atBarrier _ _ k2 _ (by rw [ScaleArgs.worker_agent, hagt]; rfl)
+          (hev ⟨_, _, _⟩ (by simp [h256]))
+      · simp only [Function.update_self, hnx, hnext, Next.cursor, Layout.layoutThread]
+        exact ⟨fun _ hq _ => (by cases hq), fun _ _ _ hq => (by cases hq), fun _ hq _ => (by cases hq)⟩
+    · refine ⟨[], u, _, [[]], .nil _, (fun _ hx => by cases hx), rfl, by simp [Occurrence.program?],
+        by simp, by rw [hseg]; exact hocc, ?_, hR.pendG, hR.pendU⟩
+      refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
+      · simp only [Function.update_self, hnx, hnext, Next.cursor, hw]
+        exact .atBarrier _ _ k2 _ (by rw [hact, ScaleArgs.worker_agent, hagt]; rfl) (hev e' hwe)
+      · simp only [Function.update_self, hnx, hnext, Next.cursor, hw]
+        exact ⟨fun _ hq _ => (by cases hq), fun _ _ _ hq => (by cases hq), fun _ hq _ => (by cases hq)⟩
+
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
