@@ -48,8 +48,8 @@ example : WarpSyncCut.half [] cta 0 3 =
   "negative warp barrier phase"
 #guard refusal ((cur ((WarpSyncCut.phaseName, .boolean Bool.true) :: blk 64)).resolveWarpBarrier [] sw (.thread cta 0 0)) ==
   "warp barrier phase is not an integer"
-example (base) (q : Cursor) (a : Agent) (layout) :
-    q.resolveCutWithWarp [] base (.invoke `T.sync_warp [.pos (.integer (2 ^ 32 - 1))]) a layout =
+example (q : Cursor) (a : Agent) (layout) :
+    q.resolveCutWithWarp (.invoke `T.sync_warp [.pos (.integer (2 ^ 32 - 1))]) a layout =
       .error "sync_warp with a mask has no reading" := rfl
 -- The base cut keeps its own refusal; the additive cut is opt-in.
 example (q : Cursor) (a : Agent) (layout) :
@@ -70,6 +70,10 @@ example (id : Nat) (h : id ∈ List.range 8) : WarpSyncCut.phaseObject (List.ran
 -- #1557 decision (c) also puts on the block counter: the reuse aliases, so it is not taken.
 #guard Primitive.warpPhaseId (List.range 8) 0 == 8
 #guard (List.range 8).contains 0 && !(List.range 8).contains (Primitive.warpPhaseId (List.range 8) 0)
+-- Why the exposed cut fixes `named = []` (pre-review item 1): with a non-empty list against
+-- `resolveCut`'s block counter, warp 1 of `List.range 8` IS the `T.sync_threads()` counter of a
+-- 256-thread block (both `.phase cta 9`). The isolation facts hold only for one list on both sides.
+example : WarpSyncCut.phaseObject (List.range 8) cta 1 = SyncCut.phaseObject cta 256 := rfl
 
 /-! ## The K25 and K26 sender rounds (`DD:333-339`, `DD:602-608`) -/
 

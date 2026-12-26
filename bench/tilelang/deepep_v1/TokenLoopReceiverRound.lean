@@ -1634,6 +1634,13 @@ theorem exec_k26_elected_no_round (ctx : Exec.Context) (K : List Name)
   | branch b htest hr _ => cases hb b htest; exact hw hr
   | branchJump b htest hr _ => cases hb b htest; exact hw hr
 
+/-- The election hypothesis of `exec_k26_elected_no_round` holds (pre-review item 5): thread 0 of a
+256-thread block with elected lane 0. -/
+example : frameTest ⟨VeriTile.Dist.DistState.single default,
+    [(Expr.threadIdxName, .integer 0), (Expr.electLaneName, .integer 0),
+     (Expr.blockThreadsName, .integer 256)], [], none⟩ k26ElectCond = some Bool.true := by
+  first | rfl | decide
+
 /-- On the executor reading, `hsend` holds only for `Rounds = 0` when some thread starts round 0
 as the elected lane. -/
 theorem exec_k26_rounds_zero (ctx : Exec.Context) (K : List Name) (Rounds : Nat)
