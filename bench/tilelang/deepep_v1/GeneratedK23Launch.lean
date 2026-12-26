@@ -9,6 +9,7 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Dist.Roster
 import VeriTile.TileLang.Scale.WalkFootprint
 import VeriTile.TileLang.Scale.BuilderHome
+import VeriTile.TileLang.Scale.WriteFootprint
 
 /-! # #2597 K23: the generated per-thread launch of `notify_dispatch_main`, and its wrapper
 
@@ -148,6 +149,21 @@ static set does not separate the `num_tokens_*` cells: every own-rank global cel
 `hSeg` does not follow from these lemmas; it needs a name-level write footprint of the walk and an
 event-level footprint of the cuts, which are not on the fork. `hSeg` and `hG` stay open, and the
 "possibly vacuous" marks of round 17 stay.
+
+**Round 19 (#2985 P17).** P17's name-level write footprint and event frames give the frame of the
+`num_tokens_*` input columns that parts 1 and 2 of `K23SegPre` read. The start code stores to no
+`num_tokens_*` name (`k23StartTodo_noNT`, by `decide`), so the start segment of every thread of every
+CTA, including `bx ≥ 1`, writes no `num_tokens_*` cell (`genK23_start_segment_notNT`, from
+`Unroll.walk_stores`), and a `T.st` cut whose operands name no such buffer writes none
+(`genK23_st_notNT`, from `resolveSt_writes`). In every run these cells keep their initial values
+under two obligations at the reachable states, `K23SegNT` (segments) and `K23GrpNT` (groups: no
+such write cell and no `initiate`, so no transfer is ever pending, `genK23_pending_nil`)
+(`genK23_nt_frame`). Under them and the input premise `K23NTIn`, `hSeg` reduces to its part 3
+(`genK23_hSeg_of`, `genK23_cta0_rosters5_nt`). `K23SegNT` follows from the cursor invariant
+`K23NTInv` at the reachable cursors (`genK23_segNT_of_inv`), which holds at every start cursor
+(`genK23_start_inv`). Open: the invariant through `next` and `K23GrpNT`, which need the walk's
+residual store names and the write cells and continuations of the rendezvous, word-release and
+block-barrier cuts, not on the fork; part 3, which reads columns other ranks store to.
 
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
@@ -8400,5 +8416,341 @@ theorem genK23_segment_remote_frame (plan : Ops.FillPlan) (env : Dist.Launch Uni
 #print axioms k23N2_zeroMem_G4
 #print axioms genK23_cta0_rosters5_N2
 #print axioms genK23_cta0_rosters5Y_N2
+
+/-! ### Round 19: the `num_tokens_*` columns are framed (#2985 P17)
+
+`K23SegPre` (parts 1 and 2) reads the `num_tokens_per_rank` and `num_tokens_per_expert` cells of
+the thread's own rank. These are input columns. P17's name-level write footprint
+(`Unroll.walk_stores`, `program_segment_writes_thread`) bounds the writes of a segment by the
+buffers bound to the names its remaining code stores to, and its event frames (`step_cell_frame`,
+`FireGroup.cell_frame`, `deliver_cell_frame`, `resolveSt_writes`) bound the other steps. Here:
+the start segment of every thread of every CTA writes no `num_tokens_*` cell; a `T.st` cut whose
+operand buffers avoid those regions writes none either; and, in every run, the `num_tokens_*`
+cells keep their initial values if every reachable segment and every reachable group avoids
+them and no group initiates a transfer. Under that frame and a premise on the input, parts 1 and 2 of
+`K23SegPre` hold at every reachable memory, so `hSeg` reduces to its part 3 (`K23SumsInt` before
+the `DD:87` arrival) and the two frame obligations, of which the start segment is discharged. -/
+
+/-- Round 19. The two input regions `K23SegPre` reads (parts 1 and 2). -/
+def k23NT : List VeriTile.Triton.RegionName := [⟨"num_tokens_per_rank"⟩, ⟨"num_tokens_per_expert"⟩]
+
+/-- Round 19. A cell that is not a global cell of a `num_tokens_*` region. -/
+def NotNT (p : Addr) : Prop := (∀ q, p.space ≠ .global q) ∨ p.region ∉ k23NT
+
+theorem notNT_baseClosed : BaseClosed NotNT := by
+  rintro p q hs hr (h | h)
+  · exact .inl fun q' => hs ▸ h q'
+  · exact .inr (hr ▸ h)
+
+theorem notNT_local (p : Addr) (h : ∀ q, p.space ≠ .global q) : NotNT p := .inl h
+
+/-- Round 19. A global `num_tokens_*` cell is not `NotNT`. -/
+theorem not_notNT_rank (r i : Nat) : ¬ NotNT ⟨.global r, ⟨"num_tokens_per_rank"⟩, i⟩ := by
+  rintro (h | h)
+  · exact h r rfl
+  · exact h (by simp [k23NT])
+
+theorem not_notNT_expert (r i : Nat) : ¬ NotNT ⟨.global r, ⟨"num_tokens_per_expert"⟩, i⟩ := by
+  rintro (h | h)
+  · exact h r rfl
+  · exact h (by simp [k23NT])
+
+/-- Round 19. The code of a K23 start cursor (`genK23_start_eq`). -/
+def k23StartTodo (N E C A T r tx : Nat) : List Statement :=
+  ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]
+
+/-- Round 19. The store names of the start code do not depend on the sizes, the rank or the
+thread. -/
+theorem k23StartTodo_storeNames (N E C A T r tx : Nat) :
+    Statement.storeNamesL (k23StartTodo N E C A T r tx) =
+      Statement.storeNamesL (k23StartTodo 0 0 0 0 0 0 0) := rfl
+
+/-- CANDIDATE (round 19). **The start code stores to no `num_tokens_*` name** (by `decide`). -/
+theorem k23StartTodo_noNT (N E C A T r tx : Nat) :
+    `num_tokens_per_rank ∉ Statement.storeNamesL (k23StartTodo N E C A T r tx) ∧
+      `num_tokens_per_expert ∉ Statement.storeNamesL (k23StartTodo N E C A T r tx) := by
+  rw [k23StartTodo_storeNames]
+  decide +kernel
+
+/-- Round 19. The buffers of a K23 start frame bound to names the start code stores to are not
+`num_tokens_*` buffers: the exchange cells are local, the scalars bind no region, and the only
+tensors in `num_tokens_*` regions are bound to the two `num_tokens_*` names. -/
+theorem genK23_start_storeHome {N E C A T r bx tx : Nat} {σ₀ : DistState} {fr : Expr.Frame}
+    (h : (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr) :
+    StoreHome (Statement.storeNamesL (k23StartTodo N E C A T r tx)) NotNT (wFrame r bx tx fr).names := by
+  intro n reg hm hn
+  obtain ⟨h1, h2⟩ := k23StartTodo_noNT N E C A T r tx
+  rcases List.mem_append.1 hm with hm | hm
+  · simp only [wxs, WarpShuffle.bindings, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+      List.not_mem_nil, or_false] at hm
+    rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> exact .inl (by simp)
+  · unfold ScaleArgs.toExecFrame at h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    cases h
+    rcases List.mem_append.1 hm with hm | hm
+    · have := (List.of_mem_zip hm).2
+      simp at this
+    · simp only [genArgs, tensors, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+        List.not_mem_nil, or_false] at hm
+      rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+          ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+          ⟨rfl, rfl⟩
+      · exact absurd hn h1
+      · exact absurd hn h2
+      all_goals exact .inr (by simp [view, k23NT])
+
+/-- CANDIDATE (round 19). **A segment whose stored buffers avoid the `num_tokens_*` regions
+writes no `num_tokens_*` cell**, in every state: `Unroll.walk_stores` (#2985 P17) with
+`threadLibraryAt_contractsStore`, at any cursor of any thread whose remaining code stores only to
+names in `L`, bound to buffers outside those regions. -/
+theorem genK23_segment_notNT (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {L : List Name} (p : Cursor)
+    (hN : Statement.storeNamesL p.todo ⊆ L) (hs : StoreHome L NotNT p.names) (σ : DistState) :
+    ∀ q ∈ ((Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).segment (.ok p)).writes σ, NotNT q := by
+  intro q hq
+  exact (Unroll.walk_stores notNT_baseClosed notNT_local
+    (threadLibraryAt_contractsStore notNT_baseClosed _ _ _ _ plan) _ p hN).writes
+    { p.frame (.single default) with memory := σ } hs q hq
+
+/-- CANDIDATE (round 19). **The start segment of every thread writes no `num_tokens_*` cell.** For
+every thread of every CTA `bx ≤ N` on every rank `r < N`, including the CTAs `bx ≥ 1`, which are
+not walked, in every state. The start code's store names are computed by `decide`
+(`k23StartTodo_noNT`). -/
+theorem genK23_start_segment_notNT (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p))
+    (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      NotNT q := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  exact genK23_segment_notNT plan N E C T r bx tx _ (fun _ h => h) (genK23_start_storeHome hf) σ
+
+/-- CANDIDATE (round 19). **A `T.st` cut writes no `num_tokens_*` cell** when the buffers its
+operands name are not in a `num_tokens_*` region: `resolveSt_writes` (#2985 P17). For K23 the
+operands of `DD:66` and `DD:68` name `per_rank_buffer` and `per_expert_buffer`. -/
+theorem genK23_st_notNT {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Dist.Next (Except String Cursor)} (h : q.resolveSt a args = .ok n)
+    (hs : StoreHome (argHeadNames args) (fun p => p.region ∉ k23NT) q.names) :
+    ∃ x, n = .emitGroup x [] (fun _ => .ok q) ∧ ∀ p ∈ x.event.writeCells, NotNT p := by
+  obtain ⟨x, rfl, hx⟩ := resolveSt_writes h
+  refine ⟨x, rfl, fun p hp => ?_⟩
+  obtain ⟨m, hm, r, hr, he⟩ := hx p hp
+  exact .inr (he ▸ hs m r hr hm)
+
+/-- Round 19. **The cursor invariant** that gives the segment obligation: the remaining code
+stores only to names in `L`, and the names bind those to buffers outside the `num_tokens_*`
+regions. -/
+def K23NTInv (L : List Name) (p : Cursor) : Prop :=
+  Statement.storeNamesL p.todo ⊆ L ∧ StoreHome L NotNT p.names
+
+/-- Round 19. The store names of the K23 start code. -/
+def k23StartNames : List Name := Statement.storeNamesL (k23StartTodo 0 0 0 0 0 0 0)
+
+/-- CANDIDATE (round 19). **The invariant holds at every start cursor** of every thread of every
+CTA. -/
+theorem genK23_start_inv (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    K23NTInv k23StartNames p := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  have e := k23StartTodo_storeNames N E C A T r tx
+  refine ⟨fun x h => ?_, ?_⟩
+  · change x ∈ Statement.storeNamesL (k23StartTodo N E C A T r tx) at h
+    rw [e] at h; exact h
+  · have h2 := genK23_start_storeHome (A := A) hf
+    rw [e] at h2; exact h2
+
+/-- Round 19. **The segment obligation**: no reachable segment writes a `num_tokens_*` cell. -/
+def K23SegNT (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ a pc, PCReach l a (.ready pc) → ∀ m, ∀ q ∈ ((l.program a).segment pc).writes m, NotNT q
+
+/-- Round 19. **The group obligation**: no member of a reachable group writes a `num_tokens_*`
+cell or initiates a transfer. -/
+def K23GrpNT (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ a h t k, PCReach l a (.waiting h t k) → ∀ x ∈ h :: t,
+    (∀ q ∈ x.event.writeCells, NotNT q) ∧ ∀ tr, x.event ≠ .initiate tr
+
+/-- CANDIDATE (round 19). **The segment obligation from the cursor invariant**: if every
+reachable ready cursor of every thread satisfies `K23NTInv L`, no reachable segment writes a
+`num_tokens_*` cell (an error cursor writes nothing). The invariant holds at the start
+(`genK23_start_inv`); its preservation through `next` is not proved here. -/
+theorem genK23_segNT_of_inv (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {L : List Name}
+    (hinv : ∀ a p, PCReach (genK23Launch plan env σ₀ N E C A T) a (.ready (.ok p)) → K23NTInv L p) :
+    K23SegNT (genK23Launch plan env σ₀ N E C A T) := by
+  intro a pc h m q hq
+  obtain ⟨pc0, hs⟩ := pcReach_started h
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  rw [genK23_program plan env σ₀ hr hbx htx] at hq
+  cases pc with
+  | error e => simp [Unroll.program] at hq
+  | ok p =>
+    have hi := hinv _ p h
+    exact genK23_segment_notNT plan N E C T r bx tx p hi.1 hi.2 m q hq
+
+/-- Round 19. A fired member that is not an `initiate` keeps the pending transfers. -/
+theorem k23_fire_pending {P : Type} {l : Launch P} {s : Machine} {x : Emission} {mem : DistState}
+    {pending : List Outstanding} {v : Option VeriTile.Triton.MemCell} (hf : Fire l s x mem pending v)
+    (h : ∀ tr, x.event ≠ .initiate tr) : pending = s.pending := by
+  cases hf <;> first | rfl | exact absurd rfl (h _)
+
+/-- Round 19. A group with no `initiate` member keeps the pending transfers. -/
+theorem k23_fireGroup_pending {P : Type} {l : Launch P} {a : Agent} {s : Machine} {es : List Emission}
+    {final : Machine} {vs : List (Option VeriTile.Triton.MemCell)} (hf : FireGroup l a s es final vs)
+    (h : ∀ x ∈ es, ∀ tr, x.event ≠ .initiate tr) : final.pending = s.pending := by
+  induction hf with
+  | nil => rfl
+  | cons _ _ _ fire _ ih =>
+    exact (ih fun y hy => h y (by simp [hy])).trans (k23_fire_pending fire (h _ (by simp)))
+
+/-- CANDIDATE (round 19). **No transfer is ever pending**, under the group obligation: in every
+run, the pending list is empty, so no delivery step is enabled. -/
+theorem genK23_pending_nil (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    f.pending = [] := by
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → RunReach (genK23Launch plan env σ₀ N E C A T) s →
+      s.pending = [] → f.pending = [] := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ h => h
+    | cons st _ ih =>
+      intro hR h0
+      refine ih (runReach_step hR st) ?_
+      cases st with
+      | segment => exact h0
+      | fire atPC _ events =>
+        exact (k23_fireGroup_pending events fun x hx => (hgrp _ _ _ _ (hR.1 _ _ atPC) x hx).2).trans h0
+      | deliver outstanding => rw [h0] at outstanding; simp at outstanding
+  exact H run (runReach_initial _ σ) rfl
+
+/-- Round 19. One step keeps the `num_tokens_*` cells, under the two obligations. -/
+theorem genK23_step_nt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} (hseg : K23SegNT (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    {xs : Schedule} {s t : Config (Except String Cursor)} {c : Choice}
+    (r0 : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s)
+    (st : step (genK23Launch plan env σ₀ N E C A T) s c t) {q : Addr} (hq : ¬ NotNT q) :
+    t.mem.cell q = s.mem.cell q := by
+  have hR := run_reach r0
+  cases st with
+  | segment atPC code owner access success =>
+    subst code
+    exact (genK23_footReach_all plan env σ₀ N E C A T _ _ (hR.1 _ _ atPC)).frame _ _ success q
+      (fun hw => hq (hseg _ _ (hR.1 _ _ atPC) _ q hw))
+  | fire atPC _ events =>
+    exact events.cell_frame (fun x hx hw => hq ((hgrp _ _ _ _ (hR.1 _ _ atPC) x hx).1 q hw))
+  | deliver outstanding =>
+    rw [genK23_pending_nil plan env σ₀ hgrp r0] at outstanding; simp at outstanding
+
+/-- CANDIDATE (round 19). **The `num_tokens_*` frame.** In every run, every global
+`num_tokens_*` cell keeps its initial value, under the segment obligation `K23SegNT` and the group
+obligation `K23GrpNT`. The segment obligation holds at every start cursor
+(`genK23_start_segment_notNT`); beyond the start it follows from the cursor invariant
+(`genK23_segNT_of_inv`), whose preservation is not proved here. -/
+theorem genK23_nt_frame (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} (hseg : K23SegNT (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {q : Addr} (hq : ¬ NotNT q) : f.mem.cell q = σ.cell q := by
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      s.mem.cell q = σ.cell q → f.mem.cell q = σ.cell q := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih =>
+      exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st)
+        ((genK23_step_nt plan env σ₀ hseg hgrp r0 st hq).trans h0)
+  exact H run [] (.nil _) rfl
+
+/-- Round 19. **The input premise of parts 1 and 2 of `K23SegPre`** (CANDIDATE, named): the
+`DD:66` cell holds an integer and each `DD:68` cell an integer whose int32 truncation is not
+`-2^31`, in the initial memory. It is a premise on the input, not on the runs. -/
+def K23NTIn (N E r tx : Nat) (σ : DistState) : Prop :=
+  (tx < N → ∃ z, (σ.cell ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩).readAs .int = some z) ∧
+  (∀ v < E / N, tx < N →
+     ∃ z, (σ.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩).readAs .int = some z ∧
+       -2^31 < (Int32.ofInt z).toInt)
+
+/-- CANDIDATE (round 19). **`hSeg` reduced to its part 3 and the frame.** Under the two frame
+obligations of `genK23_nt_frame`, the input premise `K23NTIn` and part 3 (`K23SumsInt` where the
+thread is ready to run the segment before its `DD:87` arrival), `hSeg` of `genK23_cta0_rosters5Y`
+holds. Possibly vacuous (part 3): part 3 is still a premise on the runs of the launch; it reads
+the `per_rank_buffer` and `per_expert_buffer` columns other ranks store to, which a frame cannot
+give (step 4 of round 18). -/
+theorem genK23_hSeg_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState}
+    (hseg : K23SegNT (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (h87 : ∀ r tx, r < N → tx < 128 → ∀ sched c,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ownOf (genAgent r 0 tx) c.trace ++ [(genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2)] <+: k23Own5 N E r tx →
+      K23SumsInt N E A r tx c.mem) :
+    ∀ r tx, r < N → tx < 128 → ∀ sched c,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ∀ y, ownOf (genAgent r 0 tx) c.trace ++ [y] <+: k23Own5 N E r tx → K23SegPre N E A r tx y c.mem := by
+  intro r tx hr htx sched c run pc hpc y hy
+  have fr := fun q hq => genK23_nt_frame plan env σ₀ hseg hgrp run (q := q) hq
+  refine ⟨fun _ hlt => ?_, fun v hv _ hlt => ?_, fun e => h87 r tx hr htx sched c run pc hpc (by subst e; exact hy)⟩
+  · rw [fr _ (not_notNT_rank r tx)]; exact (hin r tx hr htx).1 hlt
+  · rw [fr _ (not_notNT_expert r _)]; exact (hin r tx hr htx).2 v hv hlt
+
+/-- CANDIDATE (round 19). **The CTA 0 rosters under the frame**: `genK23_cta0_rosters5Y` with
+`hSeg` given by `genK23_hSeg_of`. Possibly vacuous (part 3, `hseg` beyond the start segment, `hgrp`): these stay premises on the runs or the reachable states of the launch. Not covered: the
+CTAs `bx ≥ 1` (`K23BxRestRoster`, held for #2887). -/
+theorem genK23_cta0_rosters5_nt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hseg : K23SegNT (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (h87 : ∀ r tx, r < N → tx < 128 → ∀ sched c,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ownOf (genAgent r 0 tx) c.trace ++ [(genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2)] <+: k23Own5 N E r tx →
+      K23SumsInt N E A r tx c.mem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5Y plan env σ₀ hS hP hNE hro (genK23_hSeg_of plan env σ₀ hseg hgrp hin h87) run
+
+#axiomsClean notNT_baseClosed
+#axiomsClean notNT_local
+#axiomsClean not_notNT_rank
+#axiomsClean not_notNT_expert
+#axiomsClean k23StartTodo_storeNames
+#axiomsClean k23StartTodo_noNT
+#axiomsClean genK23_start_storeHome
+#axiomsClean genK23_segment_notNT
+#axiomsClean genK23_start_segment_notNT
+#axiomsClean genK23_st_notNT
+#axiomsClean genK23_start_inv
+#axiomsClean genK23_segNT_of_inv
+#axiomsClean k23_fire_pending
+#axiomsClean k23_fireGroup_pending
+#axiomsClean genK23_pending_nil
+#axiomsClean genK23_step_nt
+#axiomsClean genK23_nt_frame
+#axiomsClean genK23_hSeg_of
+#axiomsClean genK23_cta0_rosters5_nt
+#print axioms k23StartTodo_noNT
+#print axioms genK23_start_segment_notNT
+#print axioms genK23_st_notNT
+#print axioms genK23_start_inv
+#print axioms genK23_segNT_of_inv
+#print axioms genK23_pending_nil
+#print axioms genK23_nt_frame
+#print axioms genK23_hSeg_of
+#print axioms genK23_cta0_rosters5_nt
 
 end VeriTile.Bench.DeepEP.GeneratedK23
