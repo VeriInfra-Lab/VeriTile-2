@@ -18362,10 +18362,18 @@ theorem genK22C_expPost_segWrites (env : Dist.Launch Unit) (σL : DistState)
 /-- UNSIGNED (round 38). The facts of a start segment of thread `t` of expert CTA `bx` at a
 configuration with memory `σ`: the premises of `genK22C_expStart_writes`.
 
-Round 39: on the launch as generated today this kind is expected to hold for no start cursor of
+Round 39: on the launch as generated then, this kind was expected to hold for no start cursor of
 the launch, because its frame binds `experts_per_sm`, `num_experts`, `threads` and `num_tokens` to
 integers, and a start frame of `ScaleArgs.toExecFrame` binds only the grid binders and tensor
-regions (the argument of `k22Count2Prem_false`). Not proved here; it needs #2804 P9. -/
+regions (the argument of `k22Count2Prem_false`).
+
+Round 40 (#2804 P9): the start frame is now `ScaleArgs.toExecFrameBound`, which binds
+`experts_per_sm`, `num_experts` and `threads` to their captures (`k22Frame_of_captures`,
+`k22Bound_witness_expert`). `num_tokens` is still unbound there: it is a `T.dynamic` dimension,
+not a capture (`k22WCaps_eq`, `k22Bound_num_tokens_unbound`). So this kind is still expected to
+hold for no start cursor of the generated launch until the launch binds `num_tokens`; with a
+`num_tokens` capture its frame fields hold (`k22Bound_witness_num_tokens`). Not proved for the
+tensor field `K22TopkInput`. -/
 def K22ExpStartAt (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams)
     (rank : Rank) (threads : Agent → Option ScaleArgs) (bx t : Nat) (σ : DistState) (actor : Agent)
     (pc : Except String Cursor) : Prop :=
@@ -19520,5 +19528,91 @@ theorem genK22C_rankReturn_localStep_seen (env : Dist.Launch Unit) (σ : DistSta
   rw [hpc, hhand, hseen] at hS
   exact genK22C_rankReturn_localStep_hand env σ threads cfg clearCfg L rank initH hR hsm h256 hpc
     hhand he he' hhand1 hseen (hS.2.2.2.2.2.2.2 hk1 _ _ _ _ rfl rfl rfl) hst
+
+/-! ### Round 40 (§63, continued): the hand half of `hhand1`
+
+The hand launch's own run invariant (`K22BaseInv` of the contract, private there and opened here)
+counts each rank-CTA thread's arrival on `.phase c 1` once it is past `rankBarArrive`, and the
+counter is the sum of those arrivals. So once every hand thread of the CTA is past its arrival,
+the hand count reaches `L.threads`: `k22Hand_phase1_ge`. `genK22C_rankReturn_localStep_arrived`
+is the rank return with `hhand1` replaced by that premise on the hand threads. What remains for
+`hhand1` is the generated half: at the return, every hand thread of the CTA is past its arrival. -/
+
+/-- UNSIGNED (round 40). The hand PCs after `rankBarArrive` (the contract's `rankArrivedPC`). -/
+def k22RankArrivedPC : K22PC → Bool
+  | .rankTokStore _ _ | .rankShStore _ | .rankBarArrive => Bool.false
+  | _ => Bool.true
+
+/-- UNSIGNED (round 40). A hand thread `tx` of CTA `bx` is past its DL-85 rank arrival: finished,
+ready at a PC after `rankBarArrive`, or waiting on an event that `k22Next` emits only from such
+PCs. -/
+def K22HandArrived (L : LayoutParams) (rank : Rank) (bx tx : Nat) :
+    Option (VeriTile.Dist.Cursor K22PC) → Prop
+  | none => True
+  | some (.ready pc) => k22RankArrivedPC pc = Bool.true
+  | some (.waiting h t k) =>
+      ∀ pc, Layout.k22Next L rank {} bx tx pc = .emitGroup h t k → k22RankArrivedPC pc = Bool.true
+
+open private Layout.K22BaseInv Layout.K22BaseInv.rankArrCount Layout.k22BaseInv_run
+  Layout.counterValue_phase_eq_sum Layout.cursorPred Layout.rankArrivedPC
+  from bench.tilelang.deepep_v1.GetDispatchLayoutContract in
+/-- UNSIGNED helper (round 40). **The hand count of `.phase c 1` from the hand threads' arrivals.**
+Along a run of the hand launch from its initial configuration, if every hand thread of rank CTA
+`bx` is past its arrival (`K22HandArrived`), the counter `.phase (layoutCta rank bx) 1` is at least
+`L.threads`. -/
+theorem k22Hand_phase1_ge {L : LayoutParams} {rank : Rank} {initH : DistState} {cs : Schedule}
+    {u : Config K22PC}
+    (hRun : Run (Layout.k22Launch L rank {}) ((Layout.k22Launch L rank {}).initial initH) cs u)
+    {bx : Nat} (hsm : L.smBegin ≤ bx) (hb : bx < L.numSMs)
+    (harr : ∀ tx < L.threads, K22HandArrived L rank bx tx (u.pc (Layout.layoutThread rank bx tx))) :
+    L.threads ≤ Counter.value (Layout.k22Launch L rank {}).initialCount u.trace
+      (.phase (Layout.layoutCta rank bx) 1) := by
+  have hB := Layout.k22BaseInv_run L rank {} hRun
+  have hpc : ∀ pc : K22PC, k22RankArrivedPC pc = Layout.rankArrivedPC pc := by
+    intro pc; cases pc <;> rfl
+  have h1 : ∀ tx : Fin L.threads, Trace.arrivals u.trace (Layout.layoutThread rank bx tx.val)
+      (.phase (Layout.layoutCta rank bx) 1) = 1 := by
+    intro tx
+    rw [Layout.K22BaseInv.rankArrCount hB bx tx hsm hb tx.isLt, if_pos]
+    · rfl
+    · have ha := harr tx tx.isLt
+      revert ha
+      cases u.pc (Layout.layoutThread rank bx tx) with
+      | none => intro _; trivial
+      | some c =>
+        cases c with
+        | ready pc => intro ha; show Layout.rankArrivedPC pc = Bool.true; rw [← hpc]; exact ha
+        | waiting h t k =>
+          intro ha pc _ hn
+          show Layout.rankArrivedPC pc = Bool.true
+          rw [← hpc]; exact ha pc hn
+  rw [Layout.counterValue_phase_eq_sum L rank {} hB (Or.inr ⟨rfl, hsm, hb⟩)]
+  simp [h1]
+
+/-- UNSIGNED helper (round 40). **The rank return with `hhand1` from the hand threads**:
+`genK22C_rankReturn_localStep_seen` with `hhand1` from `k22Hand_phase1_ge`, under the named premise
+`harr` that every hand thread of the CTA is past its arrival. -/
+theorem genK22C_rankReturn_localStep_arrived (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {e e' : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {hk : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hsm : L.smBegin ≤ bx) (hb : bx < L.numSMs)
+    (h256 : L.threads = 256)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (he' : e'.event = .wait (.phase (Layout.layoutCta rank bx) 1) .ge (1 * 256)
+      (.atomic .cta .acquire))
+    (harr : ∀ t < L.threads, K22HandArrived L rank bx t (u.pc (Layout.layoutThread rank bx t)))
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 3)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  obtain ⟨cs0, hRun0⟩ := hR.handRun
+  exact genK22C_rankReturn_localStep_seen env σ threads cfg clearCfg L rank initH hR hsm h256 hpc hhand
+    he he' (h256 ▸ k22Hand_phase1_ge hRun0 hsm hb harr) hseen hst
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
