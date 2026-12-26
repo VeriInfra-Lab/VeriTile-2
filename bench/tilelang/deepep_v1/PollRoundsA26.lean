@@ -26,8 +26,11 @@ A witness: `valReading` is a concrete reading on valuations on which `T.ld` step
 `k25_poll_witness` is a K25 poll run with one failed round and then the `break` that meets `hA26`
 (`k25_poll_witness_A26`), while the old every-decomposition form is false on it.
 
-Not covered: a simulation to `rWaitTail`; the Lean `opaque` of A26, which lands
-with #2882 (review item 10). -/
+The same run is a K26 poll (`pollBody k26Recv = pollBody k25Recv` by `rfl`): `k26_poll_witness`,
+`k26_poll_witness_A26`, `k26_poll_witness_applies`.
+
+Not covered: a simulation to `rWaitTail`; executions of the loop that do not finish (`Run` is
+big-step). -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
 open Lean VeriTile.TileLang
@@ -76,7 +79,7 @@ theorem run_of_whileRounds {R : Reading σ} {c : Value} {b : List Statement} {s 
 
 /-- **A26 on the poll form `DD:452–458` / `DD:694–700` (candidate).** For every `N`, on a run of
 `while recv_thread_id_in_rank == 0: [ld; if tail != head: pub; break]` whose execution is `n ≤ N`
-rounds (A26's restriction, `hA26`): the loop ran `n ≤ N` rounds; it ran at least one exactly when the
+rounds (A26's restriction, `hA26`): some round decomposition of this run has `n ≤ N` rounds; it ran at least one exactly when the
 thread id is `0`; and `poll_run`'s conclusions hold. The only consequence taken from A26 is `n ≤ N`;
 the round-count equivalence and `poll_run`'s conclusions hold without it. `hA26reg` is the A26 opaque,
 which registers the reliance; `hA26` is the bound. -/
@@ -313,6 +316,30 @@ theorem k25_poll_witness_applies (hA26reg : VeriTile.Dist.Assumption.deepep_v1_p
   k25_poll_rounds_A26 valReading 2 (run_of_whileRounds k25_poll_witness) hA26reg
     ⟨2, Nat.le_refl _, k25_poll_witness⟩
 
+theorem k26_pollBody_eq : pollBody k26Recv = pollBody k25Recv := rfl
+
+/-- **A K26 poll run with one failed round and then the `break` (candidate witness)**: the K25 run. -/
+theorem k26_poll_witness :
+    WhileRounds valReading.toReading pollC (pollBody k26Recv) wit0 2 wit1 := by
+  rw [k26_pollBody_eq]; exact k25_poll_witness
+
+/-- **The K26 witness meets `hA26` (candidate)**, while the old form fails on it for every `N`. -/
+theorem k26_poll_witness_A26 :
+    (∃ n, n ≤ 2 ∧ WhileRounds valReading.toReading pollC (pollBody k26Recv) wit0 n wit1) ∧
+    (∀ N, ¬ ∀ m, WhileRounds valReading.toReading pollC (pollBody k26Recv) wit0 m wit1 → m ≤ N) := by
+  rw [k26_pollBody_eq]; exact k25_poll_witness_A26
+
+/-- **`k26_poll_rounds_A26` applies to the witness (candidate)**, under the A26 opaque. -/
+theorem k26_poll_witness_applies (hA26reg : VeriTile.Dist.Assumption.deepep_v1_poll_loop_bounded) :
+    ∃ n, n ≤ 2 ∧ WhileRounds valReading.toReading pollC (pollBody k26Recv) wit0 n wit1 ∧
+      (valReading.val wit0 ridN = 0 ↔ 1 ≤ n) ∧
+      Exit.normal = .normal ∧ valReading.val wit1 headN = valReading.val wit0 headN ∧
+      valReading.val wit1 numN = valReading.val wit0 numN ∧
+      valReading.val wit1 ridN = valReading.val wit0 ridN ∧
+      (valReading.val wit0 ridN = 0 → valReading.val wit1 tailN ≠ valReading.val wit1 headN) :=
+  k26_poll_rounds_A26 valReading 2 (run_of_whileRounds k26_poll_witness) hA26reg
+    ⟨2, Nat.le_refl _, k26_poll_witness⟩
+
 /--
 info: Trust assumptions used by k25_poll_rounds_A26:
   deepep_v1_poll_loop_bounded (semantic source)
@@ -341,7 +368,19 @@ along `h`; a fact of `Exec.step` under sound segment footprints, not proved here
 footprint `hOnly` (only thread 0's publishes write the cell, in increasing order `hmono`), the publish
 link (`vT (pub r + 1)` is thread 0's tail at its poll exit), the `LeafLink`s, and the two `RoundEdge`s
 of each round (their roster and counting conditions are what #1557 row 12 and A4 give on a run; no
-generated launch is connected here, DL-121). -/
+generated launch is connected here, DL-121).
+
+Open items (pre-review 8095886356, not blocking):
+- O1: the memory content uses `HB` only through history order (`hb_lt`): `read_value_of_hb` needs
+  only `pub r < ld < pub (r + 1)`. That a load returns the history-latest write is in `CellTrace` and
+  `LeafLink`, which the interleaved history of the event model is meant to justify.
+- O2: `LeafLink` cannot hold on `valReading`, whose read leaf may set any value: `RecvReading` has no
+  memory part, so the value clause needs a reading whose read leaf is pinned to the cell, the `Exec`
+  link (DL-121).
+- O3: in the last round `r = N - 1`, `hP` and `hB₂` ask for `ProgAt h a₀ (pub N)` after thread 0's
+  `DD:509` / `DD:738` return. There is no publish after the last round, so `pub N` must be a later
+  program occurrence of thread 0 (`hOnly` lets it not write `T`); without one the last round is out
+  of reach. -/
 
 section ValueFact
 open VeriTile.Dist (HB DirectHB RoundEdge History Occurrence AccessKind)
