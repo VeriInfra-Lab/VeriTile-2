@@ -13,7 +13,7 @@ Verifies three properties of ``documents/dist/PrimitiveSources.md``:
    match the live AST trace byte for byte.
 2. **SHA-256 hash pins for every signed assumption Statement in §7:**
    Discovers every ``### `` assumption entry in ``## 7. Named assumptions``
-   (A1–A25, both B3(b) entries, and N5'), verifies that every entry has a pinned
+   (A1–A26, both B3(b) entries, and N5'), verifies that every entry has a pinned
    SHA-256 digest matching its unmodified Statement text, verifies that the
    digest recorded in the entry's metadata (``Status``, ``Text identity``, or
    header line, never inside ``Statement``) matches the pinned digest, and
@@ -142,6 +142,8 @@ STATEMENT_HASHES: dict[str, str] = {
     "A24": "356a3d1878436de0295e602c558980ec6d029b0813534ad5bea20b02ab9a1249",
     # K6 (#1799 / #2034): owner list 45 item 14 (甲) covers the text and both definitions.
     "A25": "700bea6366f4fec0d90ee257f50fe48e7d97112bc278e14e0938fe1dd1487938",
+    # K25/K26/K28 poll loops (#2882): signed by the owner on 2026-12-26 (owner list 84 item 2).
+    "A26": "9f41b713873f7e868e2ec264b659c57cb3f48124fb8b8eb320460d25266b384b",
 }
 
 A14_SUBCLAUSES: tuple[tuple[str, str, str], ...] = (
