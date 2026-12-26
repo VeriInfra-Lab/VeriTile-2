@@ -1030,7 +1030,7 @@ segment never succeeds and the next step is the finish: the walk reaches `DD:57`
 (`lanes_step`), or the start cursor is an error state. -/
 theorem genK23_start_stuck (hL : LanesRefused) (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} {a : Agent} {pc : Except String Cursor}
-    (h : (genK23Launch plan env σ₀ N E C A T).start a = some pc) :
+    (_h : (genK23Launch plan env σ₀ N E C A T).start a = some pc) :
     (∀ σ, (((genK23Launch plan env σ₀ N E C A T).program a).segment pc).run σ = none) ∧
       ∀ σ, ((genK23Launch plan env σ₀ N E C A T).program a).next pc σ = .finish := by
   exact (not_lanesRefused hL).elim
@@ -2620,7 +2620,7 @@ theorem lanes_run {g : Expr.Frame} {t : Nat} (ht : g.names.lookup `tx = some (.i
   simp only [lanes, laneA, laneB, Expr.step, List.mapM_cons, List.mapM_nil, e1, e2, a1, a2]
   simp only [hnd, bind, Except.bind, pure, Except.pure, List.zip_cons_cons, List.zip_nil_right,
     List.foldlM_cons, List.foldlM_nil, List.length_cons, List.length_nil, beq_self_eq_true,
-    if_false, ite_true, Bool.not_true, Bool.false_eq_true]
+    ite_true]
   generalize assign g (Place.variable `lane_id) (Expr.Scalar.integer ((t % 32 : Nat) : Int)) = r1
   cases r1 with
   | error e => rfl
@@ -2748,9 +2748,10 @@ word release into peer `tx`, and `genK23_dd70_arrive_lt` gives the arrival after
 reduces the hoisted `DD:66` read (`hv`) to a cell premise, and `genK23_cta0_dd66_cell` is
 `genK23_cta0_dd66_lt` without `hv`.
 
-Still hypotheses: the success of the `DD:66` and `DD:68` `T.st` cuts (`resolveSt`), the hoisted
-`DD:68` read and the scope rebuild in each iteration (`hG`, `hS`, `hH`), and the header plan of
-`DD:67` (`hp`, the values `0, …, E / N - 1`). -/
+Still hypotheses here: the success of the `DD:66` and `DD:68` `T.st` cuts (`resolveSt`), the
+hoisted `DD:68` read and the scope rebuild in each iteration (`hG`, `hS`, `hH`), and the header
+plan of `DD:67` (`hp`, the values `0, …, E / N - 1`). Round 9 discharges all but the cuts
+(`genK23_cta0_dd67_cell`, `genK23_dd68_next_cell`, `genK23_dd68_last_lt`). -/
 
 /-- `DD:68`'s hoisted value. -/
 def v68 : Value := .index `num_tokens_per_expert
@@ -3283,6 +3284,319 @@ theorem genK23_dd70_arrive_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
         Cursor.wordNext, Cursor.withWords, Cursor.frame])]
   rfl
 
+/-! ### Round 9: the `DD:67` header plan, the hoisted `DD:68` read and the scope rebuild
+
+`dynPlan68` is the header plan `hp` (`List.range (E / N)`). `v68_run` reduces the hoisted
+`DD:68` read `hG` to a cell premise on `num_tokens_per_expert[tx * (E / N) + v]`, as `v66_run`
+does for `DD:66`. `scope68` is the scope rebuild `hS`: the iteration rebinds only the hoisted
+value, by the literal `rb68 w`, whose run `rb68_run` is also the per-iteration hypothesis `hH`.
+The rebuild needs `w ≠ -2^31`: the replay of `-2^31` is `-(2^31)`, whose literal is outside
+int32, so `Unroll.scopeStop` refuses it (a candidate completeness edge of the P5b walk: a
+refusal, not an unsound step). `genK23_cta0_dd67_cell`, `genK23_dd68_next_cell` and
+`genK23_dd68_last_lt` are the generated-launch steps of round 8 with these discharged; the last
+also resolves the `DD:70` cut by `dd70_word_lt`. The `DD:66` and `DD:68` `T.st` cuts
+(`resolveSt`) stay named hypotheses. -/
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+theorem loopPlan68 {F : Expr.Frame} {k : Nat}
+    (hk : F.names.lookup `num_local_experts = some (.integer (k : Int)))
+    (hi : F.fixed.contains `i = Bool.false) :
+    loopPlan F l68 = .ok ((List.range k).map fun (j : Nat) => [(`i, Expr.Scalar.integer (j : Int))]) := by
+  have h0 : intBound F (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have h1 : intBound F (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hs : intBound F (.ident `num_local_experts) = .ok k := by
+    simp [intBound, Expr.eval, hk, bind, Except.bind, pure, Except.pure]
+  have hn : ¬ `i ∈ F.fixed := by simpa using hi
+  have hfm : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [(a : Int)]) l = l.map (fun (a : Nat) => (a : Int)) := by
+    intro l; induction l <;> simp_all
+  simp [loopPlan, loopPlanWith, l68, h0, h1, hs, hn, hfm, bind, Except.bind, pure, Except.pure]
+
+theorem natValues_range : ∀ (l : List Nat), (∀ v ∈ l, v + 1 < 2^31) →
+    Unroll.natValues `i (l.map fun (j : Nat) => [(`i, Expr.Scalar.integer (j : Int))]) = some l
+  | [], _ => rfl
+  | v :: l, h => by
+    have hv : ((v : Int) + 1) < 2147483648 := by have := h v (List.mem_cons_self ..); omega
+    have ih := natValues_range l (fun w hw => h w (List.mem_cons_of_mem _ hw))
+    simp [Unroll.natValues, hv, ih]
+
+theorem dynPlan68 {F : Expr.Frame} {k : Nat}
+    (hk : F.names.lookup `num_local_experts = some (.integer (k : Int))) (hk' : k < 2^31)
+    (hi : F.fixed.contains `i = Bool.false) :
+    Unroll.dynPlan l68 `i F = .ok (List.range k) :=
+  dynPlan_of (loopPlan68 hk hi) hi (natValues_range _ fun v hv => by simp at hv; omega)
+
+theorem lookup_i {n : Name} {s : Expr.Scalar} {l : List (Name × Expr.Scalar)} (h : (n == `i) = Bool.false) :
+    List.lookup n ((`i, s) :: l) = List.lookup n l := by simp [List.lookup, h]
+
+open private binary signed int32 intOf from VeriTile.TileLang.DSL.Expr in
+theorem binary_mul {fl : Option Expr.Floats} {a b : Int} (h1 : -2147483648 ≤ a * b) (h2 : a * b < 2147483648) :
+    binary fl .mul (.integer a) (.integer b) = .ok (.integer (a * b)) := by
+  simp [binary, intOf, signed, int32, h1, h2, pure, Except.pure, bind, Except.bind]
+
+open private binary signed int32 intOf from VeriTile.TileLang.DSL.Expr in
+theorem binary_add {fl : Option Expr.Floats} {a b : Int} (h1 : -2147483648 ≤ a + b) (h2 : a + b < 2147483648) :
+    binary fl .add (.integer a) (.integer b) = .ok (.integer (a + b)) := by
+  simp [binary, intOf, signed, int32, h1, h2, pure, Except.pure, bind, Except.bind]
+
+open private binary from VeriTile.TileLang.DSL.Expr in
+theorem eval_add {f : Expr.Frame} {x y : Value} :
+    Expr.eval f (.binary .add x y) = (Expr.eval f x >>= fun a => Expr.eval f y >>= fun b => binary f.floats .add a b) := by
+  rw [Expr.eval]
+  all_goals (intro h; cases h)
+
+open private binary from VeriTile.TileLang.DSL.Expr in
+theorem eval_mul {f : Expr.Frame} {x y : Value} :
+    Expr.eval f (.binary .mul x y) = (Expr.eval f x >>= fun a => Expr.eval f y >>= fun b => binary f.floats .mul a b) := by
+  rw [Expr.eval]
+  all_goals (intro h; cases h)
+
+theorem idx68 {F : Expr.Frame} {tx k v : Nat}
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hk : F.names.lookup `num_local_experts = some (.integer (k : Int))) (h31 : tx * k + v < 2^31) :
+    Expr.eval (Unroll.enter F `i v) (.binary .add (.binary .mul (.ident `tx) (.ident `num_local_experts)) (.ident `i)) =
+      .ok (.integer ((tx * k + v : Nat) : Int)) := by
+  have m1 : (-2147483648 : Int) ≤ (tx : Int) * k ∧ (tx : Int) * k < 2147483648 := by
+    have : tx * k < 2147483648 := by omega
+    have h0 : (0 : Int) ≤ (tx : Int) * k := by positivity
+    exact ⟨by omega, by exact_mod_cast this⟩
+  have m2 : (-2147483648 : Int) ≤ (tx : Int) * k + v ∧ (tx : Int) * k + v < 2147483648 := by
+    have : tx * k + v < 2147483648 := by omega
+    have h0 : (0 : Int) ≤ (tx : Int) * k := by positivity
+    exact ⟨by omega, by exact_mod_cast this⟩
+  have ht' : (Unroll.enter F `i v).names.lookup `tx = some (.integer (tx : Int)) :=
+    (lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans ht
+  have hk' : (Unroll.enter F `i v).names.lookup `num_local_experts = some (.integer (k : Int)) :=
+    (lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans hk
+  have hi' : (Unroll.enter F `i v).names.lookup `i = some (.integer (v : Int)) := by
+    simp [Unroll.enter]
+  rw [eval_add, eval_mul, eval_ident ht', eval_ident hk', eval_ident hi', ok_bind', ok_bind',
+    binary_mul m1.1 m1.2, ok_bind', ok_bind', binary_add m2.1 m2.2]
+  push_cast; rfl
+
+open private Expr.read Expr.lookupView Expr.integer Expr.assign Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem v68_eval {F : Expr.Frame} {E r tx k v : Nat} {z : Int}
+    (hb : F.names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hk : F.names.lookup `num_local_experts = some (.integer (k : Int)))
+    (hlt : tx * k + v < E) (hE : E < 2^31)
+    (hz : (F.memory.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * k + v⟩).readAs .int = some z) :
+    Expr.eval (Unroll.enter F `i v) v68 = .ok (.integer (Int32.ofInt z).toInt) := by
+  have hi := idx68 (v := v) ht hk (by omega)
+  have hb' : (Unroll.enter F `i v).names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])) :=
+    (lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans hb
+  have hlt' : (tx : Int) * k + v < E := by exact_mod_cast hlt
+  have hnn : (0 : Int) ≤ (tx : Int) * k + v := by positivity
+  have htn : ((tx : Int) * k + v).toNat = tx * k + v := by
+    have : (tx : Int) * k + v = ((tx * k + v : Nat) : Int) := by push_cast; rfl
+    rw [this, Int.toNat_natCast]
+  rw [v68, Expr.eval, Expr.subscripts, hi]
+  simp [Expr.lookupView, hb', Expr.subscripts, Expr.integer, Expr.Region.select, view, Expr.denseAxes, hlt', hnn, htn,
+    bind, Except.bind, pure, Except.pure]
+  unfold Expr.read
+  simp [Unroll.enter, hz, Expr.narrow, bind, Except.bind, pure, Except.pure]
+
+open private Expr.read Expr.lookupView Expr.integer Expr.assign Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem v68_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {E r tx k v : Nat} {z w0 : Int}
+    (hb : F.names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hk : F.names.lookup `num_local_experts = some (.integer (k : Int)))
+    (hlt : tx * k + v < E) (hE : E < 2^31)
+    (hfix : MemCut.valueName ∉ F.fixed) (hold : F.names.lookup MemCut.valueName = some (.integer w0))
+    (hz : (F.memory.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * k + v⟩).readAs .int = some z) :
+    (stmtFx ctx (stValue v68) lib).run (Unroll.enter F `i v) =
+      .ok { Unroll.enter F `i v with
+        names := (MemCut.valueName, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names } := by
+  have he := v68_eval hb ht hk hlt hE hz
+  have ho' := (lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans hold
+  have hne : ¬ MemCut.valueName = `i := by simp [MemCut.valueName]
+  show Expr.step (Unroll.enter F `i v) (.assign (.variable MemCut.valueName) v68) = _
+  rw [Expr.step, he]
+  simp [Expr.assign, hfix, hne, Unroll.enter, ho', bind, Except.bind, pure, Except.pure]
+
+/-- The replay of the hoisted `DD:68` value `w` (`Unroll.replay?` on one integer binding). -/
+def rb68 (w : Int) : Statement :=
+  .assign (.variable MemCut.valueName) (if 0 ≤ w then .integer w.toNat else .neg (.integer w.natAbs))
+
+theorem replay68 (w : Int) : Unroll.replay? [(MemCut.valueName, .integer w)] = some [rb68 w] := rfl
+
+theorem rb68_replayable (w : Int) : Unroll.replayable (rb68 w) = Bool.true := by
+  unfold rb68; split <;> rfl
+
+open private negate int32 from VeriTile.TileLang.DSL.Expr in
+theorem eval_rb68 {f : Expr.Frame} {w : Int} (hw1 : -2^31 < w) (hw2 : w < 2^31) :
+    Expr.eval f (if 0 ≤ w then .integer w.toNat else .neg (.integer w.natAbs)) = .ok (.integer w) := by
+  by_cases h0 : 0 ≤ w
+  · rw [if_pos h0, eval_int (by omega), Int.toNat_of_nonneg h0]
+  · rw [if_neg h0, Expr.eval, eval_int (by omega)]
+    · have hn : -(w.natAbs : Int) = w := by omega
+      have b1 : (-2147483648 : Int) ≤ -(w.natAbs : Int) := by omega
+      have b2 : -(w.natAbs : Int) < 2147483648 := by omega
+      have ha : |w| = -w := abs_of_neg (by omega)
+      have c1 : -w ≤ 2147483648 := by omega
+      have c2 : w < 2147483648 := by omega
+      have c3 : -2147483648 ≤ w := by omega
+      show (Except.ok _ >>= fun x => negate x) = _
+      simp [negate, int32, ha, c2, c3, pure, Except.pure, bind, Except.bind]
+    all_goals (intros; contradiction)
+
+open private Expr.assign from VeriTile.TileLang.DSL.Expr in
+theorem rb68_run {ctx : Worker} {lib : Ops.Library} {H : Expr.Frame} {w w0 : Int}
+    (hw1 : -2^31 < w) (hw2 : w < 2^31)
+    (hfix : MemCut.valueName ∉ H.fixed) (hold : H.names.lookup MemCut.valueName = some (.integer w0)) :
+    (stmtsFx ctx [rb68 w] lib).run H = .ok { H with names := (MemCut.valueName, .integer w) :: H.names } := by
+  have he := eval_rb68 (f := H) hw1 hw2
+  unfold rb68
+  split
+  · rename_i h0
+    rw [if_pos h0] at he
+    show Expr.step H (.assign (.variable MemCut.valueName) (.integer w.toNat)) >>= (stmtsFx ctx [] lib).run = _
+    rw [Expr.step, he]
+    simp [Expr.assign, hfix, hold, bind, Except.bind, pure, Except.pure]
+    rfl
+  · rename_i h0
+    rw [if_neg h0] at he
+    show Expr.step H (.assign (.variable MemCut.valueName) (.neg (.integer w.natAbs))) >>= (stmtsFx ctx [] lib).run = _
+    rw [Expr.step, he]
+    simp [Expr.assign, hfix, hold, bind, Except.bind, pure, Except.pure]
+    rfl
+
+theorem enter_fixed {F : Expr.Frame} {v : Nat} (hfix : MemCut.valueName ∉ F.fixed) :
+    MemCut.valueName ∉ (Unroll.enter F `i v).fixed := by
+  simp only [Unroll.enter, List.mem_cons, not_or]
+  exact ⟨by simp [MemCut.valueName], hfix⟩
+
+theorem scope68 {ctx : Worker} {F : Expr.Frame} {v : Nat} {w w0 : Int}
+    (hw1 : -2^31 < w) (hw2 : w < 2^31)
+    (hfix : MemCut.valueName ∉ F.fixed) (hold : F.names.lookup MemCut.valueName = some (.integer w0)) :
+    Unroll.scopeStop ctx `i v F
+      { Unroll.enter F `i v with names := (MemCut.valueName, .integer w) :: (Unroll.enter F `i v).names } [st68] =
+      .ok [rb68 w, st68] := by
+  have ht : ((MemCut.valueName, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).take
+      (((MemCut.valueName, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).length - (F.names.length + 1)) =
+      [(MemCut.valueName, .integer w)] := by
+    simp [Unroll.enter]
+  unfold Unroll.scopeStop
+  dsimp only
+  rw [ht, replay68]
+  dsimp only
+  rw [if_pos (by simp [rb68_replayable]), rb68_run hw1 hw2 (enter_fixed (v := v) hfix)
+    ((lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans hold)]
+  dsimp only
+  rw [if_pos ⟨rfl, rfl, rfl⟩]
+  rfl
+
+/-- The frame of the `DD:67` iterations: the names after the `DD:66` hoist (`g66`), in state `σ`. -/
+def F67 (H : Expr.Frame) (σ' σ'' : DistState) (z : Int) (σ : DistState) : Expr.Frame :=
+  ⟨σ, (g66 H σ' σ'' z).names, (g66 H σ' σ'' z).fixed, (g66 H σ' σ'' z).floats⟩
+
+/-- The frame of iteration `v` after its hoisted `DD:68` read of `z`. -/
+def G68 (F : Expr.Frame) (v : Nat) (z : Int) : Expr.Frame :=
+  { Unroll.enter F `i v with names := (MemCut.valueName, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names }
+
+theorem F67_facts (N E C A T r tx : Nat) (σ σ' σ'' σ₁ : DistState) (z : Int) :
+    let F := F67 (factFrame N E C A T r tx σ none) σ' σ'' z σ₁
+    F.names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])) ∧
+    F.names.lookup `tx = some (.integer (tx : Int)) ∧
+    F.names.lookup `num_local_experts = some (.integer ((E / N : Nat) : Int)) ∧
+    F.names.lookup MemCut.valueName = some (.integer (Int32.ofInt z).toInt) ∧
+    MemCut.valueName ∉ F.fixed ∧ F.fixed.contains `i = Bool.false := by
+  refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
+  · show MemCut.valueName ∉ fixed0 N E C T r; simp [fixed0, tensors, MemCut.valueName]
+  · show (fixed0 N E C T r).contains `i = Bool.false; simp [fixed0, tensors]
+
+theorem idx_lt {N E tx v : Nat} (hlt : tx < N) (hv : v < E / N) : tx * (E / N) + v < E := by
+  have h1 : tx * (E / N) + v < (tx + 1) * (E / N) := by rw [Nat.succ_mul]; omega
+  have h2 : (tx + 1) * (E / N) ≤ N * (E / N) := Nat.mul_le_mul_right _ hlt
+  have h3 : N * (E / N) ≤ E := by rw [Nat.mul_comm]; exact Nat.div_mul_le_self E N
+  omega
+
+theorem range_cons {k : Nat} (hk : 0 < k) : List.range k = 0 :: (List.range k).tail := by
+  obtain ⟨j, rfl⟩ : ∃ j, k = j + 1 := ⟨k - 1, by omega⟩
+  rw [List.range_succ_eq_map]; rfl
+
+/-- CANDIDATE. **`DD:67`, the first iteration, with `hp`, `hG` and `hS` discharged** (CTA 0,
+`tx < N`, `N ≤ E`). -/
+theorem genK23_cta0_dd67_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hNE : N ≤ E) (hE : E < 2^31)
+    (q : Cursor) (hq : q.signals = []) (σ σ' σ'' σ₁ : DistState) {z66 z : Int}
+    (hz : (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N)⟩).readAs .int = some z)
+    (hw : -2^31 < (Int32.ofInt z).toInt) {n : Next (Except String Cursor)}
+    (hn : (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) 0 z) [] []).resolveSt
+      (genAgent r 0 tx) st68Args = .ok n) :
+    ∃ p m cell,
+      ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+          (.ok (q66 q (g66 (factFrame N E C A T r tx σ none) σ' σ'' z66))) σ₁ =
+        .emitGroup ⟨genAgent r 0 tx, .access .store p m, .store cell⟩ []
+          (fun _ => .ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) 0
+            [rb68 (Int32.ofInt z).toInt] (List.range (E / N)).tail (bx0 Bool.true).tail.tail)) := by
+  obtain ⟨hb, ht, hk, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σ₁ z66
+  have hN0 : 0 < N := by omega
+  have hk0 : 0 < E / N := Nat.div_pos hNE hN0
+  have hk' : E / N < 2^31 := lt_of_le_of_lt (Nat.div_le_self E N) hE
+  have hp := dynPlan68 hk hk' hi
+  rw [range_cons hk0] at hp
+  have hG := v68_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    hb ht hk (idx_lt hlt hk0) hE hf ho hz
+  have hS := scope68 (ctx := (genArgs N E C T r 0 tx).worker) (v := 0) hw (Int32.toInt_lt _) hf ho
+  obtain ⟨Rb, p, m, cell, h1, -, h3⟩ :=
+    genK23_cta0_dd67 plan env σ₀ hr htx q hq (g := g66 (factFrame N E C A T r tx σ none) σ' σ'' z66)
+      (σ := σ₁) hp hG hS hn
+  have hRb : Rb = [rb68 (Int32.ofInt z).toInt] :=
+    List.append_cancel_right (h1.symm.trans (rfl : _ = [rb68 (Int32.ofInt z).toInt] ++ [st68]))
+  subst hRb
+  exact ⟨p, m, cell, h3⟩
+
+/-- CANDIDATE. **`DD:67`, iteration `v'` after iteration `v`, with `hH`, `hG` and `hS`
+discharged** (CTA 0, `tx < N`). -/
+theorem genK23_dd68_next_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' σa σ₁ : DistState) {z66 w z : Int} {v v' : Nat} {vs : List Nat} {R : List Statement}
+    (hv : v < E / N) (hv' : v' < E / N) (hw0 : -2^31 < w) (hw1 : w < 2^31)
+    (hz : (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v'⟩).readAs .int = some z)
+    (hw : -2^31 < (Int32.ofInt z).toInt) {n : Next (Except String Cursor)}
+    (hn : (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v' z) [] []).resolveSt
+      (genAgent r 0 tx) st68Args = .ok n) :
+    ∃ p m cell,
+      ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+          (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] (v' :: vs) R)) σ₁ =
+        .emitGroup ⟨genAgent r 0 tx, .access .store p m, .store cell⟩ []
+          (fun _ => .ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v'
+            [rb68 (Int32.ofInt z).toInt] vs R)) := by
+  obtain ⟨hb, ht, hk, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σ₁ z66
+  have hk' : E / N < 2^31 := lt_of_le_of_lt (Nat.div_le_self E N) hE
+  have hG := v68_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    hb ht hk (idx_lt hlt hv') hE hf ho hz
+  have hS := scope68 (ctx := (genArgs N E C T r 0 tx).worker) (v := v') hw (Int32.toInt_lt _) hf ho
+  obtain ⟨Rb, p, m, cell, h1, -, h3⟩ :=
+    genK23_dd68_next plan env σ₀ hr htx (F := F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa)
+      (σ := σ₁) (by simp [rb68_replayable]) (by omega) (by omega) hi
+      (rb68_run hw0 hw1 (enter_fixed (v := v) hf) ((lookup_i (s := .integer (v : Int)) (l := _) rfl).trans ho))
+      hG hS hn
+  have hRb : Rb = [rb68 (Int32.ofInt z).toInt] :=
+    List.append_cancel_right (h1.symm.trans (rfl : _ = [rb68 (Int32.ofInt z).toInt] ++ [st68]))
+  subst hRb
+  exact ⟨p, m, cell, h3⟩
+
+/-- CANDIDATE. **After the last `DD:67` iteration, `tx < N`: the `DD:70` word release**, with
+`hH` and the `DD:70` cut discharged (`cIt_last` and `dd70_word_lt`); `genK23_dd70_arrive_lt`
+gives the arrival after it. -/
+theorem genK23_dd68_last_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' σa σ₁ : DistState) {z66 w : Int} {v : Nat}
+    (hv : v < E / N) (hw0 : -2^31 < w) (hw1 : w < 2^31) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] [] (bx0 Bool.true).tail.tail)) σ₁ =
+      .emitGroup ⟨genAgent r 0 tx, BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r tx, .noValue⟩ []
+        fun _ => .ok ((Cursor.start (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa)
+          (bx0 Bool.true).tail.tail.tail []).wordNext dd70 `barrier_signal 0) := by
+  obtain ⟨-, -, -, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σa z66
+  have hk' : E / N < 2^31 := lt_of_le_of_lt (Nat.div_le_self E N) hE
+  exact genK23_dd68_last plan env σ₀ hr htx (by simp [rb68_replayable]) (by omega) hi
+    (rb68_run hw0 hw1 (enter_fixed (v := v) hf) ((lookup_i (s := .integer (v : Int)) (l := _) rfl).trans ho))
+    (dd70_word_lt hr (by omega) hlt σ σ' σa (.integer (Int32.ofInt z66).toInt) _)
+
 #axiomsClean loop68_eq
 #axiomsClean loopForm68
 #axiomsClean dynamic_loop68
@@ -3337,5 +3651,51 @@ theorem genK23_dd70_arrive_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
 #print axioms v66_run
 #print axioms genK23_cta0_dd66_cell
 #print axioms genK23_dd70_arrive_lt
+#axiomsClean loopPlan68
+#axiomsClean natValues_range
+#axiomsClean dynPlan68
+#axiomsClean lookup_i
+#axiomsClean binary_mul
+#axiomsClean binary_add
+#axiomsClean eval_add
+#axiomsClean eval_mul
+#axiomsClean idx68
+#axiomsClean v68_eval
+#axiomsClean v68_run
+#axiomsClean replay68
+#axiomsClean rb68_replayable
+#axiomsClean eval_rb68
+#axiomsClean rb68_run
+#axiomsClean enter_fixed
+#axiomsClean scope68
+#axiomsClean F67_facts
+#axiomsClean idx_lt
+#axiomsClean range_cons
+#axiomsClean genK23_cta0_dd67_cell
+#axiomsClean genK23_dd68_next_cell
+#axiomsClean genK23_dd68_last_lt
+#print axioms loopPlan68
+#print axioms natValues_range
+#print axioms dynPlan68
+#print axioms lookup_i
+#print axioms binary_mul
+#print axioms binary_add
+#print axioms eval_add
+#print axioms eval_mul
+#print axioms idx68
+#print axioms v68_eval
+#print axioms v68_run
+#print axioms replay68
+#print axioms rb68_replayable
+#print axioms eval_rb68
+#print axioms rb68_run
+#print axioms enter_fixed
+#print axioms scope68
+#print axioms F67_facts
+#print axioms idx_lt
+#print axioms range_cons
+#print axioms genK23_cta0_dd67_cell
+#print axioms genK23_dd68_next_cell
+#print axioms genK23_dd68_last_lt
 
 end VeriTile.Bench.DeepEP.GeneratedK23
