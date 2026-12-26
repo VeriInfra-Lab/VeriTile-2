@@ -73,6 +73,19 @@ acquire load of patched `72`–`73` for `tx < N` and the rest of patched `74`–
 not-past premise of `genK23_cta0_rosters`; and the CTAs `bx ≥ 1` (`K23BxRestRoster`, held until
 #2887 lands).
 
+**Round 14.** Patched `71`–`74` for `tx < N`. The `barrier_acq` region of patched `71` is one int32
+cell in the thread's `local` space (`acqFrame_eq`), so the patched `73` load cut resolves: one
+acquire, system-scope load of `barrier_signal[tx]` on the thread's own rank (`ld72_ok`,
+`genK23_ld72_next`). Its continuation either fails, which finishes the thread, or assigns the
+returned int32 to `barrier_acq[0]` (`k72_spec`); the `T.sync_threads()` arrival and return of
+patched `74` follow (`genK23_sync74_arrive_lt`, `genK23_sync74_return_lt`). The walk of every
+CTA 0 thread now reaches the patched `74` return (`genK23_uwalk3`, trace `k23Own3`), with the link
+`genK23_cta0_link3`, the discipline `k23Own3_disc` and `genK23_cta0_rosters3`, whose not-past
+hypothesis now allows every CTA 0 thread to run through patched `74`. Open: the rest of the
+branch (`prefix73`, `expert80`, the second `T.sync_threads()`, `copy91`, the clears, `DD:99` and
+patched `104`–`107`), whose segments read memory (int32 overflow checks), and which would remove
+that hypothesis.
+
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -5016,25 +5029,31 @@ theorem genK23_uwalk_iters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
       exact genK23_uwalk_iters plan env σ₀ hr htx hlt hE σ σ' σ'' z66 hk vs v' _ σ₁ hv' hw (Int32.toInt_lt _)
         (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
 
-/-- CANDIDATE (round 13). **CTA 0, `tx < N`: the uniform walk from the start cursor through the
-`DD:70` return**, with trace `k23Own N r tx (k23Mid N E r tx)`, under the memory premise
-`K23CellsInt` (and `K23Sizes`, `N ≤ E`). -/
-theorem genK23_uwalk_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+/-- The cursor of a CTA 0 thread with `tx < N` after the `DD:70` return, before patched `71`. -/
+def q71lt (H : Expr.Frame) (σ' σ₂ σ₃ : DistState) (x : Expr.Scalar) (σ₄ : DistState) : Cursor :=
+  ((Cursor.start ((q70lt H σ' σ₂ σ₃ x).frame σ₄) (bx0 Bool.true).tail.tail.tail []).rendezvousNext dd70
+    `barrier_signal 3).withWords `barrier_signal 0
+
+/-- Round 14. **`genK23_uwalk_lt` with a continuation**: the walk through the `DD:70` return,
+followed by any walk `tl` of the cursor `q71lt` before patched `71`. -/
+theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
     (hNE : N ≤ E) {p : Cursor}
-    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p)) :
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (tl : Trace) (hk : ∀ σ σ' σ₂ σ₃ σ₄ x, UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx)
+      (K23CellsInt N E r tx) (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) tl) :
     UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
-      (k23Own N r tx (k23Mid N E r tx)) := by
+      (k23Own N r tx (k23Mid N E r tx) ++ tl) := by
   have hE : E < 2^31 := hS.2.2.1
   have hk0 : 0 < E / N := Nat.div_pos hNE hS.1
-  have e : k23Own N r tx (k23Mid N E r tx) =
+  have e : k23Own N r tx (k23Mid N E r tx) ++ tl =
       (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0) ::
       (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1) ::
       (genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain) ::
       st68Tr N E r tx 0 :: ((List.range (E / N)).tail.map (st68Tr N E r tx) ++
-        [(genAgent r 0 tx, BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r tx),
-         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2),
-         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3)]) := by
+        ((genAgent r 0 tx, BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r tx) ::
+         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2) ::
+         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: tl)) := by
     rw [k23Own, k23Mid, if_pos hlt, range_cons hk0]
     simp
   rw [e]
@@ -5079,7 +5098,19 @@ theorem genK23_uwalk_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
   have h7 := fun σb => genK23_dd70_return_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx σ σ' σl σa σb
     (.integer (Int32.ofInt z66).toInt)
   exact .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σb _ => ⟨_, _, h7 σb, rfl, rfl⟩)
-    (fun _ _ _ _ _ _ => .nil _)
+    (fun σb e k _ _ hn => by cases hn.symm.trans (h7 σb); exact hk σ σ' σl σa σb _)
+
+/-- CANDIDATE (round 13). **CTA 0, `tx < N`: the uniform walk from the start cursor through the
+`DD:70` return**, with trace `k23Own N r tx (k23Mid N E r tx)`, under the memory premise
+`K23CellsInt` (and `K23Sizes`, `N ≤ E`). -/
+theorem genK23_uwalk_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (hNE : N ≤ E) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p)) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
+      (k23Own N r tx (k23Mid N E r tx)) := by
+  have h := genK23_uwalk_lt_tl plan env σ₀ hS hr htx hlt hNE hs [] (fun _ _ _ _ _ _ => .nil _)
+  rwa [List.append_nil] at h
 
 /-- CANDIDATE (round 13). **CTA 0, `tx ≥ N`: the uniform walk from the start cursor through the
 patched `74` return** (`k23Mid` is empty): the `DD:61` and `DD:70` rendezvous events, then the
@@ -5198,6 +5229,532 @@ theorem genK23_cta0_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
       rw [if_neg (by simp [e])]
       exact RosterDiscipline.of_quiet (by simp)
 
+/-! ## Round 14: patched `71`–`74` for `tx < N`, and the walk through patched `74` -/
+
+def acqRegion (N E C T r tx : Nat) : Expr.Region :=
+  { base := ⟨.local ⟨r, [0]⟩ tx, ⟨(genArgs N E C T r 0 tx).worker.storage `barrier_acq⟩, 0⟩,
+    axes := Expr.denseAxes [1], dtype := .int, int64 := Bool.false }
+
+/-- Round 14. **The region of `barrier_acq` is thread-private**: the patched `71` allocation
+binds `barrier_acq` to one int32 cell in the `local` space of the thread (CTA `⟨r, [0]⟩`, thread
+`tx`), the region that `acq_run` left existential. -/
+theorem acqFrame_eq {N E C T r tx : Nat} (lib : Ops.Library) (F : Expr.Frame) :
+    acqFrame (genArgs N E C T r 0 tx).worker lib F =
+      ⟨F.memory, (`barrier_acq, .region (acqRegion N E C T r tx)) :: F.names, `barrier_acq :: F.fixed, F.floats⟩ := rfl
+
+def ld72Args : List Argument := [.pos (.index `barrier_signal [.atIndex (.ident `tx)]),
+  .pos (.index `barrier_acq [.atIndex (.integer 0)]),
+  .keyword `sem (.string "acquire"), .keyword `scope (.string "sys")]
+def ld72 : Statement := .invoke `T.ld ld72Args
+theorem ldAcq_eq : ldAcq = .branch (.binary .lt (.ident `tx) (.ident `num_ranks)) [ld72] [] := rfl
+
+theorem select_dense1 {v : Expr.Region} {N : Nat} {i : Int} (ha : v.axes = Expr.denseAxes [N])
+    (hi0 : 0 ≤ i) (hi : i < N) :
+    v.select [.point i] = .ok {v with base := {v.base with offset := v.base.offset + i.toNat}, axes := []} := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at ha
+  subst ha
+  simp [Expr.Region.select, Expr.denseAxes, hi0, hi, bind, Except.bind, pure, Except.pure]
+
+open private scaleArg? ncDefaultsOK from VeriTile.TileLang.DSL.Accepted in
+/-- `T.ld(src, dst[…], sem="acquire", scope="sys")` with a resolved source, a thread-private
+destination and a resolved own-rank source address. -/
+theorem resolveLd_acq_eq {q : Cursor} {c : Cta} {w t : Nat} {sn dn : Name} {scs dcs : List Index}
+    {rs rd : Expr.Region} {p : Addr} {e : Event}
+    (hd : q.memCell (.index dn dcs) = .ok rd) (hds : rd.base.space = .local c t)
+    (hs : q.memCell (.index sn scs) = .ok rs) (hp : MemCut.peer (.thread c w t) q.names rs.base none = .ok p)
+    (hl : Mem.lower (MemCut.sourceOf q.names) (.ld Bool.false) "sys" "acquire" (MemCut.args (.thread c w t) p) =
+      some (.lanes [[e]])) :
+    q.resolveLd (.thread c w t) [.pos (.index sn scs), .pos (.index dn dcs), .keyword `sem (.string "acquire"),
+        .keyword `scope (.string "sys")] =
+      .ok (.emitGroup ⟨.thread c w t, e, .noValue⟩ [] fun
+        | [some cell] => do
+          let v ← MemCut.loadValue cell
+          return {q with todo := .assign (.index dn dcs) v :: q.todo}
+        | _ => .error "expected a single ld result") := by
+  let args : List Argument := [.pos (.index sn scs), .pos (.index dn dcs), .keyword `sem (.string "acquire"),
+    .keyword `scope (.string "sys")]
+  have hb : (TileSignature.binds ⟨[`src, `value, `scope, `sem, `na, `nc, `src_pe], 2, 7⟩ args &&
+      ncDefaultsOK args) = Bool.true := rfl
+  have h0 : scaleArg? args `src 0 = some (.index sn scs) := rfl
+  have h1 : scaleArg? args `value 1 = some (.index dn dcs) := rfl
+  have h2 : scaleArg? args `scope 2 = some (.string "sys") := rfl
+  have h3 : scaleArg? args `sem 3 = some (.string "acquire") := rfl
+  have h4 : scaleArg? args `na 4 = none := rfl
+  have h5 : scaleArg? args `nc 5 = none := rfl
+  have h6 : scaleArg? args `src_pe 6 = none := rfl
+  have hsp : (rd.base.space == .local c t) = Bool.true := by rw [hds]; simp
+  unfold Cursor.resolveLd
+  simp only [args] at hb h0 h1 h2 h3 h4 h5 h6
+  simp only [hb, h0, h1, h2, h3, h4, h5, h6, Option.getD_some, MemCut.naLiteral, hd, hs, hsp, hp, hl,
+    Cursor.peArg, bind, Except.bind, pure, Except.pure, if_true]
+  rfl
+
+/-- The patched `73` acquire load event of thread `(r, tx)`, `tx < N`. -/
+def ld72Ev (r tx : Nat) : Event := .access .load ⟨.global r, ⟨"barrier_signal"⟩, tx⟩ (.atomic .sys .acquire)
+
+open private integer from VeriTile.TileLang.DSL.Expr in
+theorem subscripts_zero (f : Expr.Frame) : Expr.subscripts f [.atIndex (.integer 0)] = .ok [.point 0] := by
+  rw [Expr.subscripts]
+  simp [Expr.eval, integer, Cursor.subscripts_nil, bind, Except.bind, pure, Except.pure]
+
+/-- CANDIDATE (round 14). **The patched `73` load cut resolves** (`tx < N`): one acquire, system
+scope load of `barrier_signal[tx]` on the thread's own rank, whose continuation assigns the
+returned int32 to the thread-private cell `barrier_acq[0]`, or fails. -/
+theorem ld72_ok {N E C A T r tx : Nat} (hlt : tx < N) (lib : Ops.Library) (σ σ' σ₂ σ₃ σ₄ σ₅ : DistState)
+    (x : Expr.Scalar) (rest : List Statement) :
+    (Cursor.start (acqFrame (genArgs N E C T r 0 tx).worker lib
+        ((q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).frame σ₅)) rest []).resolveLd
+        (genAgent r 0 tx) ld72Args =
+      .ok (.emitGroup ⟨genAgent r 0 tx, ld72Ev r tx, .noValue⟩ [] fun
+        | [some cell] => do
+          let v ← MemCut.loadValue cell
+          return {(Cursor.start (acqFrame (genArgs N E C T r 0 tx).worker lib
+            ((q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).frame σ₅)) rest []) with
+            todo := .assign (.index `barrier_acq [.atIndex (.integer 0)]) v :: rest}
+        | _ => .error "expected a single ld result") := by
+  rw [acqFrame_eq]
+  refine (resolveLd_acq_eq
+    (rd := {(acqRegion N E C T r tx) with base := {(acqRegion N E C T r tx).base with
+      offset := (acqRegion N E C T r tx).base.offset + (0 : Int).toNat}, axes := []})
+    (rs := {(view r "barrier_signal" [N]) with base := {(view r "barrier_signal" [N]).base with
+      offset := (view r "barrier_signal" [N]).base.offset + (tx : Int).toNat}, axes := []})
+    (Cursor.memCell_eq (by simp) rfl rfl
+      (subscripts_zero _)
+      (select_dense1 (N := 1) rfl (by omega) (by omega)) rfl rfl rfl) rfl
+    (Cursor.memCell_eq (by simp) rfl rfl (Cursor.subscripts_ident rfl (Cursor.subscripts_nil _))
+      (select_dense1 (N := N) rfl (by omega) (by omega)) rfl rfl rfl)
+    (p := {(view r "barrier_signal" [N]).base with offset := (view r "barrier_signal" [N]).base.offset + (tx : Int).toNat})
+    (by simp [MemCut.peer, view, Agent.rankOf]) rfl).trans ?_
+  simp only [view, Nat.zero_add]
+  rfl
+
+/-- Round 14. **Patched `71`–`72`, `tx < N`**: the allocation runs, the branch is taken, and the
+walk stops before the `T.ld` acquire of patched `73`. -/
+theorem walk71_lt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {q : Cursor} {more : List Statement} {f g : Expr.Frame}
+    (ht : q.todo = acq :: ldAcq :: sync :: more) (hsig : q.signals = []) (hp : q.pending = none)
+    (ha : (stmtFx ctx acq lib).run f = .ok g)
+    (hc : Expr.eval g (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean Bool.true)) :
+    (Nested.walk ctx layout q lib).run f =
+      (fun _ => (g, ld72 :: sync :: more)) <$> Nested.check ctx layout q (ld72 :: sync :: more) g := by
+  have hn : Macro.anyNestedList (Cursor.site q.signals) q.code = Bool.true := by
+    rw [hsig]
+    simp only [Cursor.code, ht, hsig]
+    rfl
+  unfold Nested.walk
+  rw [if_pos hn, ht, hsig, hp]
+  change (Nested.walkS ctx [] (Nested.check ctx layout q) acq ((ldAcq :: sync :: more) ++ [])
+    (Nested.walkL ctx [] (Nested.check ctx layout q) (ldAcq :: sync :: more) []
+      (Walk.leaf (Nested.check ctx layout q []) []) lib) lib).run f = _
+  rw [walkS_plain' ctx [] _ lib rfl]
+  show (stmtFx ctx acq lib).run f >>= _ = _
+  rw [ha]
+  show (Nested.walkS ctx [] (Nested.check ctx layout q) ldAcq ((sync :: more) ++ [])
+    (Nested.walkL ctx [] (Nested.check ctx layout q) (sync :: more) []
+      (Walk.leaf (Nested.check ctx layout q []) []) lib) lib).run g = _
+  rw [ldAcq, Nested.walkS_branch_lib ctx [] _ lib rfl rfl, hc]
+  show (Nested.walkL ctx [] (Nested.check ctx layout q) [ld72] ((sync :: more) ++ [])
+    (Nested.walkL ctx [] (Nested.check ctx layout q) (sync :: more) []
+      (Walk.leaf (Nested.check ctx layout q []) []) lib) lib).run g = _
+  simp only [Nested.walkL, List.append_nil, List.nil_append]
+  show (Nested.walkS ctx [] (Nested.check ctx layout q) (.invoke `T.ld ld72Args) (sync :: more) _ lib).run g = _
+  simp only [Nested.walkS, Nested.plain]
+  rw [if_pos (show Cursor.site [] (Statement.invoke `T.ld ld72Args) = Bool.true from rfl)]
+  rfl
+
+/-- The next event after the patched `71` allocation for `tx < N`: the patched `73` load cut. -/
+theorem next72_lt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {q : Cursor} {more : List Statement} {g : Expr.Frame} (σ : DistState)
+    (ht : q.todo = acq :: ldAcq :: sync :: more) (hsig : q.signals = []) (hp : q.pending = none)
+    (hterm : q.terminal = none)
+    (ha : (stmtFx ctx acq lib).run (q.frame σ) = .ok g)
+    (hc : Expr.eval g (.binary .lt (.ident `tx) (.ident `num_ranks)) = .ok (.boolean Bool.true)) :
+    (Nested.program ctx layout lib).next (.ok q) σ =
+      ((Cursor.start g (sync :: more) []).resolveLd ctx.agent ld72Args).toOption.getD .finish := by
+  have hcut : (Nested.resume q (ld72 :: sync :: more)).cutAfter ctx layout g =
+      (Cursor.start g (sync :: more) []).resolveLd ctx.agent ld72Args := by
+    simp only [Cursor.cutAfter, Nested.resume, hterm, Cursor.rest, hsig]
+    show (Cursor.start g (sync :: more) []).resolveCut ld72 ctx.agent layout = _
+    exact Cursor.resolveCut_ld _ _ _ _
+  show ((Nested.walk ctx layout q lib).run (q.frame σ) >>= fun fr =>
+      (Nested.resume q fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+  rw [walk71_lt ht hsig hp ha hc]
+  simp only [Nested.check, hcut]
+  rcases hres : (Cursor.start g (sync :: more) []).resolveLd ctx.agent ld72Args with e | n
+  · rfl
+  · simp only [Functor.map, Except.map, bind, Except.bind]
+    rw [hcut, hres]
+
+open private binary negate int32 signed intOf from VeriTile.TileLang.DSL.Expr in
+theorem eval_literal {f : Expr.Frame} {i : Int} (h0 : -2^31 ≤ i) (h1 : i < 2^31) :
+    Expr.eval f (MemCut.literal i) = .ok (.integer i) := by
+  unfold MemCut.literal
+  split
+  · rename_i hi
+    rw [eval_int (by omega), Int.toNat_of_nonneg hi]
+  · rename_i hi
+    generalize hm : (-i - 1).toNat = m
+    have hmi : (m : Int) = -i - 1 := by rw [← hm]; exact Int.toNat_of_nonneg (by omega)
+    have d0 : m < 2147483648 := by omega
+    have e1 : (m : Int) ≤ 2147483648 := by omega
+    have e2 : -(m : Int) < 2147483648 := by omega
+    have e5 : -(m : Int) - 1 = i := by omega
+    simp only [Expr.eval]
+    simp [d0, e1, e2, e5, negate, int32, binary, signed, intOf, bind, Except.bind, pure, Except.pure]
+    all_goals omega
+
+/-- The patched `73` result assignment. -/
+def asg73 (v : Value) : Statement := .assign (.index `barrier_acq [.atIndex (.integer 0)]) v
+
+open private Expr.assign Expr.lookupView Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem asg73_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N E C T r tx : Nat} {i : Int}
+    (h0 : -2^31 ≤ i) (h1 : i < 2^31)
+    (hl : F.names.lookup `barrier_acq = some (.region (acqRegion N E C T r tx))) :
+    ∃ m, (stmtsFx ctx [asg73 (MemCut.literal i)] lib).run F = .ok {F with memory := m} := by
+  have he : Expr.eval F (MemCut.literal i) = .ok (.integer i) := eval_literal h0 h1
+  have hs : stmtFx ctx (asg73 (MemCut.literal i)) lib = stepFx (asg73 (MemCut.literal i)) := by
+    unfold asg73 MemCut.literal; split <;> rfl
+  rw [show (stmtsFx ctx [asg73 (MemCut.literal i)] lib).run F =
+      ((stmtFx ctx (asg73 (MemCut.literal i)) lib).run F >>= (stmtsFx ctx [] lib).run) from rfl, hs,
+    show (stepFx (asg73 (MemCut.literal i))).run F = Expr.step F (asg73 (MemCut.literal i)) from rfl]
+  rw [asg73, Expr.step, he]
+  simp [Expr.assign, Expr.lookupView, hl, Expr.subscripts, Expr.eval, acqRegion, Expr.Region.select,
+    Expr.denseAxes, bind, Except.bind, pure, Except.pure]
+  exact ⟨_, rfl⟩
+
+/-- Round 14. The next event of a cursor whose local prefix has no nested site: run the prefix,
+then resolve the site after it. -/
+theorem next_flat {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor} {code rest : List Statement} {s : Statement} (σ : DistState)
+    {H : Expr.Frame}
+    (hcode : p.code = code) (hrest : p.rest = s :: rest) (hs : Cursor.site p.signals s = Bool.true)
+    (hn : Macro.anyNestedList (Cursor.site p.signals) code = Bool.false)
+    (hp : p.pending = none) (hterm : p.terminal = none)
+    (hH : (stmtsFx ctx code lib).run (p.frame σ) = .ok H) :
+    (Nested.program ctx layout lib).next (.ok p) σ =
+      ((Cursor.start H rest p.signals).resolveCut s ctx.agent layout).toOption.getD .finish := by
+  have hcut : ∀ f, p.cutAfter ctx layout f = (Cursor.start f rest p.signals).resolveCut s ctx.agent layout := by
+    intro f; simp only [Cursor.cutAfter, hterm, hrest]
+  have hcut' : (Nested.resume p (s :: rest)).cutAfter ctx layout H =
+      (Cursor.start H rest p.signals).resolveCut s ctx.agent layout := by
+    simp only [Cursor.cutAfter, Nested.resume, hterm, Cursor.rest, List.dropWhile_cons, hs]
+    rfl
+  have hw : (Nested.walk ctx layout p lib).run (p.frame σ) =
+      (fun _ => (H, s :: rest)) <$> (Cursor.start H rest p.signals).resolveCut s ctx.agent layout := by
+    unfold Nested.walk
+    rw [if_neg (by rw [hcode, hn]; decide)]
+    simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, Cursor.localPrefix, hcode, hn, hp,
+      Bool.false_eq_true, if_false, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond]
+    simp only [bind, Except.bind]
+    rw [hH]
+    simp only [hcut, hrest]
+    cases (Cursor.start H rest p.signals).resolveCut s ctx.agent layout <;> rfl
+  show ((Nested.walk ctx layout p lib).run (p.frame σ) >>= fun fr =>
+    (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+  rw [hw]
+  cases hR : (Cursor.start H rest p.signals).resolveCut s ctx.agent layout with
+  | error _ => rfl
+  | ok y =>
+    show ((Nested.resume p (s :: rest)).cutAfter ctx layout H).toOption.getD .finish = _
+    rw [hcut', hR]
+
+/-- The cursor the patched `73` load cut resolves on (`tx < N`). -/
+noncomputable def q72 (N E C T r tx : Nat) (lib : Ops.Library) (H : Expr.Frame) (σ' σ₂ σ₃ : DistState)
+    (x : Expr.Scalar) (σ₄ σ₅ : DistState) : Cursor :=
+  Cursor.start (acqFrame (genArgs N E C T r 0 tx).worker lib ((q71lt H σ' σ₂ σ₃ x σ₄).frame σ₅))
+    (sync :: (bx0 Bool.true).drop 6) []
+
+/-- The continuation of the patched `73` load cut. -/
+def k72 (q : Cursor) : List (Option VeriTile.Triton.MemCell) → Except String Cursor
+  | [some cell] => do
+    let v ← MemCut.loadValue cell
+    return {q with todo := .assign (.index `barrier_acq [.atIndex (.integer 0)]) v :: q.todo}
+  | _ => .error "expected a single ld result"
+
+/-- CANDIDATE (round 14). **Patched `71`–`73`, `tx < N`: the next event after the `DD:70` return is
+the acquire load** `ld72Ev r tx`, a singleton group of the thread's own, with continuation `k72`. -/
+theorem genK23_ld72_next (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (σ σ' σ₂ σ₃ σ₄ σ₅ : DistState) (x : Expr.Scalar) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) σ₅ =
+      .emitGroup ⟨genAgent r 0 tx, ld72Ev r tx, .noValue⟩ []
+        (k72 (q72 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅)) := by
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).signals Bool.false
+      (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).todo = Bool.false)).2 σ₅]
+  obtain ⟨ha, -⟩ := acq_run (N := N) (E := E) (C := C) (T := T) (r := r) (tx := tx) (genLib plan N E C T r 0 tx)
+    ((q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).frame σ₅)
+  have hc := acq_eval (N := N) (E := E) (C := C) (T := T) (r := r) (tx := tx) (genLib plan N E C T r 0 tx)
+    ((q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄).frame σ₅) (t := tx) (n := N) rfl rfl
+  rw [decide_eq_true hlt] at hc
+  rw [next72_lt (more := (bx0 Bool.true).drop 6) σ₅ rfl rfl rfl rfl ha hc, worker_agent,
+    ld72_ok hlt _ σ σ' σ₂ σ₃ σ₄ σ₅ x (sync :: (bx0 Bool.true).drop 6)]
+  rfl
+
+/-- The cursor after the patched `73` load returned `v`. -/
+noncomputable def q73 (N E C T r tx : Nat) (lib : Ops.Library) (H : Expr.Frame) (σ' σ₂ σ₃ : DistState)
+    (x : Expr.Scalar) (σ₄ σ₅ : DistState) (v : Value) : Cursor :=
+  {q72 N E C T r tx lib H σ' σ₂ σ₃ x σ₄ σ₅ with todo := asg73 v :: sync :: (bx0 Bool.true).drop 6}
+
+theorem bv32_range (x : BitVec 32) : -2^31 ≤ x.toInt ∧ x.toInt < 2^31 :=
+  ⟨by have := x.le_toInt; simpa using this, by have := x.toInt_lt; simpa using this⟩
+
+theorem loadValue_range {cell : VeriTile.Triton.MemCell} {v : Value} (h : MemCut.loadValue cell = .ok v) :
+    ∃ i, -2^31 ≤ i ∧ i < 2^31 ∧ v = MemCut.literal i := by
+  unfold MemCut.loadValue at h
+  repeat' split at h
+  all_goals first
+    | (cases h; rename_i hh; exact ⟨_, hh.1, hh.2, rfl⟩)
+    | (cases h; exact ⟨_, (bv32_range _).1, (bv32_range _).2, rfl⟩)
+    | cases h
+
+/-- Round 14. **The load continuation either fails or assigns an int32**: a failed continuation
+finishes the thread (`UWalk.stop`); otherwise the cursor has the assignment of `barrier_acq[0]`
+in front of patched `74`. -/
+theorem k72_spec (q : Cursor) (vs : List (Option VeriTile.Triton.MemCell)) :
+    (∃ e, k72 q vs = .error e) ∨
+      ∃ i, -2^31 ≤ i ∧ i < 2^31 ∧ k72 q vs = .ok {q with todo := asg73 (MemCut.literal i) :: q.todo} := by
+  match vs with
+  | [some cell] =>
+    cases hv : MemCut.loadValue cell with
+    | error e => exact .inl ⟨e, by simp only [k72, hv]; rfl⟩
+    | ok v =>
+      obtain ⟨i, h0, h1, rfl⟩ := loadValue_range hv
+      exact .inr ⟨i, h0, h1, by simp only [k72, hv]; rfl⟩
+  | [] => exact .inl ⟨_, rfl⟩
+  | none :: _ => exact .inl ⟨_, rfl⟩
+  | some _ :: _ :: _ => exact .inl ⟨_, rfl⟩
+
+/-- The cursor after the patched `74` arrival (`tx < N`). -/
+noncomputable def q74lt (N E C T r tx : Nat) (lib : Ops.Library) (H : Expr.Frame) (σ' σ₂ σ₃ : DistState)
+    (x : Expr.Scalar) (σ₄ σ₅ : DistState) : Cursor :=
+  (Cursor.start (acqFrame (genArgs N E C T r 0 tx).worker lib ((q71lt H σ' σ₂ σ₃ x σ₄).frame σ₅))
+    ((bx0 Bool.true).drop 6) []).barrierNext sync 0
+
+theorem asg73_site (i : Int) : Cursor.site [] (asg73 (MemCut.literal i)) = Bool.false := by
+  unfold asg73 MemCut.literal; split <;> rfl
+
+theorem asg73_nested (i : Int) : Macro.anyNestedList (Cursor.site []) [asg73 (MemCut.literal i)] = Bool.false := by
+  unfold asg73 MemCut.literal; split <;> rfl
+
+/-- CANDIDATE (round 14). **Patched `73`–`74`, `tx < N`: after the load returned an int32, the
+assignment of `barrier_acq[0]` runs and the next event is the `T.sync_threads()` arrival**
+`SyncCut.half ⟨r, [0]⟩ 128 0`. -/
+theorem genK23_sync74_arrive_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (σ σ' σ₂ σ₃ σ₄ σ₅ σ₆ : DistState) (x : Expr.Scalar)
+    {i : Int} (h0 : -2^31 ≤ i) (h1 : i < 2^31) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅
+          (MemCut.literal i))) σ₆ =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 0, .noValue⟩ []
+        (fun _ => .ok (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅)) := by
+  have hcode : (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅
+      (MemCut.literal i)).code = [asg73 (MemCut.literal i)] := by
+    show List.takeWhile (fun s => !Cursor.site [] s) (asg73 (MemCut.literal i) :: sync :: (bx0 Bool.true).drop 6) = _
+    rw [List.takeWhile_cons_of_pos (by rw [asg73_site]; rfl),
+      List.takeWhile_cons_of_neg (by simp [show Cursor.site [] sync = Bool.true from rfl])]
+  have hrest : (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅
+      (MemCut.literal i)).rest = sync :: (bx0 Bool.true).drop 6 := by
+    show List.dropWhile (fun s => !Cursor.site [] s) (asg73 (MemCut.literal i) :: sync :: (bx0 Bool.true).drop 6) = _
+    rw [List.dropWhile_cons_of_pos (by rw [asg73_site]; rfl),
+      List.dropWhile_cons_of_neg (by simp [show Cursor.site [] sync = Bool.true from rfl])]
+  obtain ⟨m, hm⟩ := asg73_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    (F := (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅
+      (MemCut.literal i)).frame σ₆) (N := N) (E := E) (C := C) (T := T) (r := r) (tx := tx) h0 h1
+    (by unfold q73 q72; rw [acqFrame_eq]; rfl)
+  have hh : hidesL (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).signals Bool.false (q73 N E C T r tx (genLib plan N E C T r 0 tx)
+      (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).todo = Bool.false := by
+    show hidesL [] Bool.false (asg73 (MemCut.literal i) :: sync :: (bx0 Bool.true).drop 6) = Bool.false
+    unfold asg73 MemCut.literal; split <;> rfl
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx,
+    (program_eq_hides _ _ _ hh).2 σ₆,
+    next_flat σ₆ hcode hrest rfl (asg73_nested i) rfl rfl hm]
+  have hn : SyncCut.threadsOf (Cursor.start ⟨m, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).names, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).fixed, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).floats⟩ ((bx0 Bool.true).drop 6) []).names = .ok 128 := by
+    unfold q73 q72; rw [acqFrame_eq]; rfl
+  have hk : SyncCut.phaseOf (Cursor.start ⟨m, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).names, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).fixed, ((q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅ (MemCut.literal i)).frame σ₆).floats⟩ ((bx0 Bool.true).drop 6) []).names = .ok 0 := by
+    unfold q73 q72; rw [acqFrame_eq]; rfl
+  simp only [show (q73 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅
+    (MemCut.literal i)).signals = [] from rfl]
+  rw [show sync = Cursor.syncThreads from rfl, Cursor.resolveCut_syncThreads, worker_agent, genAgent,
+    Cursor.resolveBlockBarrier_thread hn hk]
+  rfl
+
+/-- CANDIDATE (round 14). **Patched `74`, `tx < N`: the return of `T.sync_threads()`**
+`SyncCut.half ⟨r, [0]⟩ 128 1`; its continuation is before `DD:73` (`prefix73`). -/
+theorem genK23_sync74_return_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (σ σ' σ₂ σ₃ σ₄ σ₅ σ₆ : DistState) (x : Expr.Scalar) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅)) σ₆ =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 1, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start ((q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+          σ' σ₂ σ₃ x σ₄ σ₅).frame σ₆) ((bx0 Bool.true).drop 6) []).barrierNext sync 1)) := by
+  have hn : SyncCut.threadsOf (Cursor.start ((q74lt N E C T r tx (genLib plan N E C T r 0 tx)
+      (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅).frame σ₆) ((bx0 Bool.true).drop 6)
+      (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅).signals).names =
+      .ok 128 := by
+    unfold q74lt; rw [acqFrame_eq]; rfl
+  have hk : SyncCut.phaseOf (Cursor.start ((q74lt N E C T r tx (genLib plan N E C T r 0 tx)
+      (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅).frame σ₆) ((bx0 Bool.true).drop 6)
+      (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅).signals).names =
+      .ok 1 := rfl
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅).signals Bool.false (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅).todo = Bool.false)).2 σ₆,
+    next_at_site (rest := (bx0 Bool.true).drop 6) σ₆ (rfl : (q74lt N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+      σ' σ₂ σ₃ x σ₄ σ₅).todo = sync :: (bx0 Bool.true).drop 6) rfl rfl rfl,
+    show sync = Cursor.syncThreads from rfl, Cursor.resolveCut_syncThreads, worker_agent, genAgent,
+    Cursor.resolveBlockBarrier_thread hn hk]
+  rfl
+/-- Round 14. The patched `72`–`74` events of a CTA 0 thread: for `tx < N` the acquire load of
+patched `73`, then the `T.sync_threads()` arrival and return of patched `74`. -/
+def k23Sync3 (N r tx : Nat) : Trace :=
+  (if tx < N then [(genAgent r 0 tx, ld72Ev r tx)] else []) ++
+    [(genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 0), (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 1)]
+
+/-- Round 14. The walked trace of a CTA 0 thread through the patched `74` return. -/
+def k23Own3 (N E r tx : Nat) : Trace := k23Own N r tx (k23Mid N E r tx) ++ k23Sync3 N r tx
+
+theorem k23Own3_ge {N E r tx : Nat} (hge : N ≤ tx) : k23Own3 N E r tx = k23Own2 N E r tx := by
+  rw [k23Own3, k23Own2, k23Sync3, k23Sync, if_neg (by omega), if_neg (by omega)]
+  rfl
+
+/-- CANDIDATE (round 14). **CTA 0, `tx < N`: the uniform walk from the `DD:70` return through the
+patched `74` return**, at every memory: the load, then (unless the load continuation fails) the
+`T.sync_threads()` arrival and return. -/
+theorem genK23_uwalk71_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) {G : DistState → Prop}
+    (σ σ' σ₂ σ₃ σ₄ : DistState) (x : Expr.Scalar) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G
+      (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) (k23Sync3 N r tx) := by
+  rw [k23Sync3, if_pos hlt]
+  have h1 := fun σ₅ => genK23_ld72_next plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σ₂ σ₃ σ₄ σ₅ x
+  refine .cons (fun _ h => by simp [ld72Ev] at h) (fun σ₅ _ => ⟨_, _, h1 σ₅, rfl, rfl⟩) (fun σ₅ e k vs _ hn => ?_)
+  cases hn.symm.trans (h1 σ₅)
+  rcases k72_spec (q72 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅) vs
+    with ⟨e, he⟩ | ⟨i, h0, h1', he⟩
+  · rw [he]; exact .stop fun σ₆ _ => genK23_next_error plan env σ₀ hr htx e σ₆
+  · rw [he]
+    have h2 := fun σ₆ => genK23_sync74_arrive_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₆ x h0 h1'
+    refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₆ _ => ⟨_, _, h2 σ₆, rfl, rfl⟩)
+      (fun σ₆ e k vs _ hn => ?_)
+    cases hn.symm.trans (h2 σ₆)
+    have h3 := fun σ₇ => genK23_sync74_return_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₇ x
+    exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₇ _ => ⟨_, _, h3 σ₇, rfl, rfl⟩)
+      (fun _ _ _ _ _ _ => .nil _)
+
+/-- CANDIDATE (round 14). Every start of a CTA 0 thread walks `k23Own3 N E r tx` (through the
+patched `74` return, for every `tx`), under `K23CellsInt`. -/
+theorem genK23_uwalk3 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hNE : N ≤ E)
+    (pc : Except String Cursor)
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some pc) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) pc
+      (k23Own3 N E r tx) := by
+  cases pc with
+  | error e => exact .stop fun σ _ => genK23_next_error plan env σ₀ hr htx e σ
+  | ok p =>
+    by_cases hlt : tx < N
+    · exact genK23_uwalk_lt_tl plan env σ₀ hS hr htx hlt hNE hs (k23Sync3 N r tx)
+        (fun σ σ' σ₂ σ₃ σ₄ x => genK23_uwalk71_lt plan env σ₀ hr htx hlt σ σ' σ₂ σ₃ σ₄ x)
+    · rw [k23Own3_ge (by omega)]
+      exact genK23_uwalk_ge plan env σ₀ hS hr htx (by omega) hs
+
+/-- CANDIDATE (round 14). **`k23Own3` keeps the discipline under `K23Roster`**: the load is quiet,
+and the patched `74` arrival and return are as in `k23Own2_disc`. -/
+theorem k23Own3_disc {P : Type} {l : Launch P} {N E r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hro : K23Roster N l) : RosterDiscipline l (k23Own3 N E r tx) := by
+  apply RosterDiscipline.of_count
+  have hf : (k23Own3 N E r tx).filter k23Count =
+      [(genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0),
+       (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1),
+       (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2),
+       (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3),
+       (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 0), (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 1)] := by
+    rw [k23Own3, k23Own, List.filter_append, List.filter_append, List.filter_append,
+      show (k23Mid N E r tx).filter k23Count = [] from
+        List.filter_eq_nil_iff.2 (fun y hy => by simp [k23Mid_quiet N E r tx y hy])]
+    unfold k23Sync3
+    split <;> rfl
+  rw [hf]
+  obtain ⟨⟨L0, h0, l0, n0, i0, m0⟩, hb⟩ := hro
+  obtain ⟨L1, h1, l1, n1, i1, m1⟩ := hb r 0 hr (Nat.succ_pos N)
+  have a0 := m0 r tx hr htx
+  have a1 := m1 tx htx
+  apply RosterDiscipline.of_entries
+  intro i hi c hc
+  simp at hi
+  interval_cases i
+  all_goals
+    simp [BlocksCut.half, SyncCut.half, Event.bump?, Trace.arrivals]
+  all_goals
+    intros
+    subst_vars
+    simp_all [BlocksCut.counter, SyncCut.phaseObject, Counter.IsBarrier]
+
+/-- CANDIDATE (round 14). **The run-to-trace link for CTA 0 through the patched `74` return**:
+`genK23_cta0_link` with `k23Own3`. -/
+theorem genK23_cta0_link3 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hNE : N ≤ E)
+    {σ : DistState}
+    (hG : ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      K23CellsInt N E r tx c.mem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ownOf (genAgent r 0 tx) f.trace <+: k23Own3 N E r tx ∨
+      k23Own3 N E r tx <+: ownOf (genAgent r 0 tx) f.trace :=
+  (Run.k23_ownWalk (genK23_threads plan env σ₀ N E C A T)
+    (fun pc hs => genK23_uwalk3 plan env σ₀ hS hr htx hNE pc hs) hG run).1
+
+/-- CANDIDATE (round 14). **`genK23_cta0_rosters` with `k23Own3`**: the not-past hypothesis `hin` now
+allows every CTA 0 thread to run through the patched `74` return. Not covered: runs in which a
+CTA 0 thread ran past it (`prefix73` and after), and the CTAs `bx ≥ 1` (`K23BxRestRoster`). -/
+theorem genK23_cta0_rosters3 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hin : ∀ r tx, r < N → tx < 128 →
+      ownOf (genAgent r 0 tx) f.trace <+: k23Own3 N E r tx) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) := by
+  apply RosterDiscipline.of_actors
+  intro a
+  have hff : (f.trace.filter fun y => cta0Agent y.1).filter (fun y => decide (y.1 = a)) =
+      if cta0Agent a then ownOf a f.trace else [] := by
+    rw [List.filter_filter]
+    split
+    · exact List.filter_congr (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+    · exact List.filter_eq_nil_iff.2 (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+  rw [hff]
+  cases hs : (genK23Launch plan env σ₀ N E C A T).start a with
+  | none =>
+    have := (Run.k23_ownWalk (G := fun _ => True) (tr := []) (genK23_threads plan env σ₀ N E C A T)
+      (fun pc h => by rw [hs] at h; cases h) (fun _ _ _ => trivial) run).2 hs
+    split
+    · rw [this]; exact RosterDiscipline.of_quiet (by simp)
+    · exact RosterDiscipline.of_quiet (by simp)
+  | some pc =>
+    obtain ⟨r, bx, tx, hr, -, htx, rfl⟩ := genK23_start_some hs
+    cases bx with
+    | zero =>
+      have e : cta0Agent (genAgent r 0 tx) = Bool.true := rfl
+      rw [if_pos e]
+      exact (k23Own3_disc hr htx hro).of_prefix (hin r tx hr htx)
+    | succ b =>
+      have e : cta0Agent (genAgent r (b + 1) tx) = Bool.false := rfl
+      rw [if_neg (by simp [e])]
+      exact RosterDiscipline.of_quiet (by simp)
+
 #axiomsClean k23Run_snoc
 #axiomsClean FireGroup.k23Shape
 #axiomsClean ownOf_append
@@ -5229,4 +5786,36 @@ theorem genK23_cta0_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 #print axioms genK23_cta0_link
 #print axioms genK23_cta0_rosters
 
+#axiomsClean acqFrame_eq
+#axiomsClean ldAcq_eq
+#axiomsClean select_dense1
+#axiomsClean resolveLd_acq_eq
+#axiomsClean subscripts_zero
+#axiomsClean ld72_ok
+#axiomsClean walk71_lt
+#axiomsClean next72_lt
+#axiomsClean eval_literal
+#axiomsClean asg73_run
+#axiomsClean next_flat
+#axiomsClean genK23_ld72_next
+#axiomsClean bv32_range
+#axiomsClean loadValue_range
+#axiomsClean k72_spec
+#axiomsClean asg73_site
+#axiomsClean asg73_nested
+#axiomsClean genK23_sync74_arrive_lt
+#axiomsClean genK23_sync74_return_lt
+#axiomsClean genK23_uwalk_lt_tl
+#axiomsClean k23Own3_ge
+#axiomsClean genK23_uwalk71_lt
+#axiomsClean genK23_uwalk3
+#axiomsClean k23Own3_disc
+#axiomsClean genK23_cta0_link3
+#axiomsClean genK23_cta0_rosters3
+#print axioms genK23_ld72_next
+#print axioms genK23_sync74_arrive_lt
+#print axioms genK23_uwalk3
+#print axioms k23Own3_disc
+#print axioms genK23_cta0_link3
+#print axioms genK23_cta0_rosters3
 end VeriTile.Bench.DeepEP.GeneratedK23
