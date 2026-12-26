@@ -3051,20 +3051,20 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
   have hStepStay : ∀ {u w : Nat}, DirectHB L s10.history p0 u w → u < 4 → w < 4 := by
     intro u w d hu
     obtain ⟨x, y, hxu, hyw, _, hCase⟩ := d
-    have hInfo : x.program? = some a0 ∧ (∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none) ∧
+    have hInfo : x.program? = some a0 ∧ (∀ e, x.event? = some e → (∀ c m, e.2.releaseOf? = some (c, m) → m = .plain) ∧ e.2.bump? = none) ∧
         (∀ a t st, x ≠ .delivered a t st) ∧ (∀ a t, x.event? ≠ some (a, .initiate t)) := by
       rcases (show u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 by omega) with rfl | rfl | rfl | rfl
       · simp [hHist] at hxu; subst hxu
         exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
       · simp [hHist] at hxu; subst hxu
-        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; rcases he with rfl; simp [e0L, Event.releaseOf?, Event.bump?],
+        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; subst he; exact ⟨fun c m hR => by simp [e0L, Event.releaseOf?] at hR, by decide⟩,
           fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0L] at h⟩
       · simp [hHist] at hxu; subst hxu
         exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
       · simp [hHist] at hxu; subst hxu
-        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; rcases he with rfl; simp [e0S, Event.releaseOf?, Event.bump?],
+        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; subst he; exact ⟨fun c m hR => by simp [e0S, Event.releaseOf?] at hR; exact hR.2.symm, by decide⟩,
           fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0S] at h⟩
-    rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
+    rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, hSync⟩ | hRest
     · rw [hInfo.1] at hxa; cases hxa
       by_contra hw
       have hw' : w = 4 ∨ w = 5 ∨ w = 6 ∨ w = 7 ∨ w = 8 ∨ w = 9 := by
@@ -3079,7 +3079,9 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       have hB := (hInfo.2.1 _ hSrc').2
       simp [Event.bump?] at hB
     · exact absurd hxi (hInfo.2.2.2 a t)
-    · exact absurd hRel (by rw [(hInfo.2.1 _ hxa).1]; simp)
+    · rcases hSync with ⟨c', m1, m2, hR1, _, hP⟩
+      have hm1 : m1 = .plain := (hInfo.2.1 _ hxa).1 c' m1 hR1
+      subst hm1; cases m2 <;> simp [Mode.Pairs] at hP
     · rcases hRest with hCount | hBar | hQuiet
       · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
         rw [hxu] at hSrc
@@ -4152,15 +4154,15 @@ theorem deepep_inplace_k27_negative_controls_witness :
     ¬ Completes (inPlaceExtK27Launch 2 2 2)
       ((mkGarbageSendHeadState 2).putCell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ (.of .int 0)) ∧
     ¬ AfterNotifyExtCachedDispatchWithChPrefix concreteExtWitnessParams
-      ((mkGarbageSendHeadState 2).putCell (chStartOffAddr 0 0 0) (.of .int 0)) ∧
+      ((mkGarbageSendHeadState 2).putCell (chStartOff 0 0 0) (.of .int 0)) ∧
     ¬ AfterNotifyExtCachedDispatchWithChPrefix concreteExtWitnessParams
       (k24CtrlToExtState 2 2 ((mkGarbageSendHeadState 2).putCell ⟨.global 0, ⟨"channel_head_idx"⟩, 2⟩ (.of .int 7))) ∧
     ¬ K24BarrierBound1 2
       ((mkGarbageSendHeadState 2).putCell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ (.of .nat (2 ^ 32 - 1))) :=
   ⟨neg_inPlaceExtK27_overlapChannel_not_drf (mkGarbageSendHeadState 2),
    neg_inPlaceExtK27_nonNatBarrier_not_completes 2 2 2 (by decide) _ (by simp [DistState.putCell]),
-   (neg_k26_raw_int32_ctrl_without_ctrlNat concreteExtWitnessParams _ (by simp [DistState.putCell])).1,
-   neg_k24_missing_extraCleared_ch1 concreteExtWitnessParams (by decide) _ (by simp [DistState.putCell]),
+   (neg_k26_raw_int32_ctrl_without_ctrlNat concreteExtWitnessParams (by decide) _ (by simp [DistState.putCell])).1,
+   neg_k24_missing_extraCleared_ch1 concreteExtWitnessParams (by decide) (by decide) _ (by simp [DistState.putCell]),
    (neg_barrier_signal_exhausted_headroom (N := 2) (by decide) _ (by simp [DistState.putCell])).1⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1Combine.InPlaceK27AndUnifiedChain

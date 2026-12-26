@@ -56,7 +56,7 @@ open VeriTile.Triton (MemCell RegionName BlockState)
 open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
 open VeriTile.Bench.TileScaleDeepEPV1.ParametricLink
 open VeriTile.Bench.TileScaleDeepEPV1.Layout
-open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame isCtrlRegionName)
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame IsChannelCtrlAddr ctrlAddr startOff endOff headAddr tailAddr)
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
@@ -311,14 +311,17 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
     have hStepNoCross : ∀ {u v : Nat}, DirectHB L s4.history g4TargetAddr u v → u < 2 → v < 2 := by
       intro u v d hu
       obtain ⟨x, y, hxu, hyv, huv, hCase⟩ := d
-      have hRank0 : x.program? = some (.rank 0) ∧ ∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none := by
+      have hRank0 : x.program? = some (.rank 0) ∧
+          ∀ e, x.event? = some e → (∀ c m, e.2.releaseOf? = some (c, m) → m = .plain) ∧ e.2.bump? = none := by
         rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
         · simp [hHist] at hxu; subst hxu; simp [Occurrence.program?, Occurrence.event?]
         · simp [hHist] at hxu; subst hxu
           refine ⟨by simp [Occurrence.program?], fun e he => ?_⟩
           simp only [Occurrence.event?, Option.some.injEq] at he
-          rcases he with rfl
-          simp [Event.releaseOf?, Event.bump?]
+          subst he
+          refine ⟨fun c m hR => ?_, by decide⟩
+          simp [Event.releaseOf?] at hR
+          exact hR.2.symm
       have hNoDeliv : ∀ a t st, x ≠ .delivered a t st := by
         rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
         · simp [hHist] at hxu; subst hxu; intro a t st h; cases h
@@ -327,7 +330,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
         rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
         · simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
         · simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
-      rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
+      rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, hSync⟩ | hRest
       · rw [hRank0.1] at hxa; cases hxa
         by_contra hv
         have hlt : v < s4.history.length := by
@@ -344,7 +347,9 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
         have hB := (hRank0.2 _ hSrc').2
         simp [Event.bump?] at hB
       · exact absurd hxi (hNoInit a t)
-      · exact absurd hRel (by rw [(hRank0.2 _ hxa).1]; simp)
+      · rcases hSync with ⟨c', m1, m2, hR1, _, hP⟩
+        have hm1 : m1 = .plain := (hRank0.2 _ hxa).1 c' m1 hR1
+        subst hm1; cases m2 <;> simp [Mode.Pairs] at hP
       · rcases hRest with hCount | hBar | hQuiet
         · obtain ⟨a, ev, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
           rw [hxu] at hSrc
@@ -820,7 +825,7 @@ private theorem renameLaunchAddrs_count? {PC : Type} (φ : AddrBij) (L : Launch 
     exact counter_value_map φ (renameLaunchAddrs φ L).initialCount m.trace (.delivered a)
       (fun c' => by cases c' <;> rfl)
 
-private theorem renameLaunchAddrs_pendingFence {PC : Type} (φ : AddrBij) (m : Machine) (x : Emission) :
+private theorem renameLaunchAddrs_pendingFence (φ : AddrBij) (m : Machine) (x : Emission) :
     PendingFence (φ.mapMachine m) (φ.mapEmission x) ↔ PendingFence m x := by
   unfold PendingFence PendingArrival
   simp only [AddrBij.mapMachine, AddrBij.mapEmission, List.mem_map, List.getElem?_map]
@@ -1084,7 +1089,7 @@ private theorem renameLaunchAddrs_fireGroup_fwd {PC : Type} (φ : AddrBij) (L : 
       rw [AddrBij.machine_trace_map, φ.inFlight_iff]
       exact hFree k0 p0 m0 hmem0
     have hNoFence' : ¬ PendingFence (φ.mapMachine m') (φ.mapEmission x) := by
-      rw [renameLaunchAddrs_pendingFence (PC := PC)]; exact hNoFence
+      rw [renameLaunchAddrs_pendingFence]; exact hNoFence
     have hFire' := renameLaunchAddrs_fire_fwd φ L hCells hFire
     have hStep : FireGroup (renameLaunchAddrs φ L) a
         { mem := φ.mapState mem'
@@ -1265,9 +1270,9 @@ private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch
               | none => rfl
               | some u =>
                 simp only [Option.map_some, Option.some.injEq, Function.comp_def,
-                  AddrBij.mapState, transportStateUnderMap, Equiv.symm_symm, Equiv.apply_symm_apply]
+                  AddrBij.mapState, transportStateUnderMap, Equiv.symm_symm]
                 cases u with | mk nr cell ctx =>
-                rfl
+                congr 1; funext q; simp [Equiv.symm_apply_apply]
             · funext σ
               have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv.symm (φ.equiv q)), context := σ.context } : DistState) = σ := by
                 cases σ; simp
@@ -1738,7 +1743,7 @@ theorem renameLaunchAddrs_noFault {PC : Type} (φ : AddrBij) (L : Launch PC)
     refine ⟨o, ho, ?_⟩
     have hRunEq : (φ.mapConfig f0).Running = f0.Running := by
       ext ct
-      simp only [Config.Running, AddrBij.mapConfig, Option.isSome_map]
+      simp only [Config.Running, AddrBij.mapConfig, ne_eq, Option.map_eq_none_iff]
     rcases hPF with hNoAcc | ⟨k, q, m, hmem, hNotLive⟩ | ⟨b', hComp, hOp, hNone⟩ | ⟨b', q, hComp, hBC, hIn⟩
     · exact Or.inl (fun hA => hNoAcc ((φ.accessibleBy_iff L.symm o.owner (.complete o.transfer)).mpr hA))
     · right; left
@@ -1892,23 +1897,26 @@ private theorem mapState_setSubView_of_cta (φ : AddrBij) (σ : DistState) {a : 
       have hSL : DistState.SameLocal y ((φ.symm.mapState σ).setSubView y b) (σ.setSubView y b') := by
         cases y with
         | rank r => exact absurd rfl (hnr r)
-        | cta _ | group _ _ | thread _ _ _ =>
-          change { (((φ.symm.mapState σ).setSubView _ b).subView _) with mem := ((σ.setSubView _ b').subView _).mem } =
-            (σ.setSubView _ b').subView _
-          rw [h1, h2]
-          rfl
+        | cta c =>
+          simp only [DistState.SameLocal, DistState.view, DistState.block_eq_subView, h1, h2]; rfl
+        | group c g =>
+          simp only [DistState.SameLocal, DistState.view, h1, h2]; rfl
+        | thread c g t =>
+          simp only [DistState.SameLocal, DistState.view, h1, h2]; rfl
       exact context_of_sameLocal_ne_rank hSL hnr
     · rw [DistState.context_setSubView_ne _ hy, DistState.context_setSubView_ne _ hy]
       rfl
-  cases hl : φ.mapState ((φ.symm.mapState σ).setSubView a b)
-  cases hr : σ.setSubView a b'
-  rw [hl, hr] at hNR hCell hCtx
-  simp only at hNR hCell hCtx
-  subst hNR
-  have hCE : cell = cell_1 := funext hCell
-  have hXE : context = context_1 := funext hCtx
-  subst hCE hXE
-  rfl
+  cases hl : φ.mapState ((φ.symm.mapState σ).setSubView a b) with
+  | mk nr1 c1 x1 =>
+    cases hr : σ.setSubView a b' with
+    | mk nr2 c2 x2 =>
+      rw [hl, hr] at hNR hCell hCtx
+      simp only at hNR hCell hCtx
+      subst hNR
+      have hCE : c1 = c2 := funext hCell
+      have hXE : x1 = x2 := funext hCtx
+      subst hCE hXE
+      rfl
 
 private theorem mapState_setView (φ : AddrBij) (σ : DistState) (a : Agent) (b : BlockState) :
     ∃ b' : BlockState, φ.mapState ((φ.symm.mapState σ).setView a b) = σ.setView a b' := by
@@ -2450,7 +2458,8 @@ theorem rowMajorSHDispatch_implementsAll (E : ExtendedDispatchParams) (σ₀ : D
   have hRecvEq : extRecvXOfState E.numRanks E.hidden f.mem =
       extRecvXOfState E.numRanks E.hidden (φ.symm.mapConfig f).mem := by
     funext d i
-    simp only [extRecvXOfState, hNe _ (by simp [extRecvXAddr])]
+    simp only [extRecvXOfState]
+    rw [hNe (extRecvXAddr d.val i.1 i.2.val) (by simp [extRecvXAddr])]
   have hRun0 := renameLaunchAddrs_run_bwd φ (memRoutedExtDispatchLaunch E repairedExtVariant) rfl rfl hRun
   have hComp0 : Dist.Complete (φ.symm.mapConfig f) := by
     have hEq : f = φ.mapConfig (φ.symm.mapConfig f) := by
@@ -2530,7 +2539,8 @@ theorem rowMajorSHCachedDispatch_implementsAll (E : ExtendedDispatchParams) (σ�
   have hRecvEq : extRecvXOfState E.numRanks E.hidden f.mem =
       extRecvXOfState E.numRanks E.hidden (φ.symm.mapConfig f).mem := by
     funext d i
-    simp only [extRecvXOfState, hNe _ (by simp [extRecvXAddr])]
+    simp only [extRecvXOfState]
+    rw [hNe (extRecvXAddr d.val i.1 i.2.val) (by simp [extRecvXAddr])]
   have hRun0 := renameLaunchAddrs_run_bwd φ (memRoutedExtCachedDispatchLaunch E repairedExtVariant) rfl rfl hRun
   have hComp0 : Dist.Complete (φ.symm.mapConfig f) := by
     have hEq : f = φ.mapConfig (φ.symm.mapConfig f) := by
@@ -2667,15 +2677,15 @@ theorem deepepUnifiedAddrMap_leftInv (N C : Nat) {p : Addr} (hp : DeepepUnifiedH
       unfold deepepUnifiedAddrMap deepepUnifiedAddrMapInv
       dsimp only at hp ⊢
       split_ifs at hp ⊢ with h1 h2 h3 h4
-      · obtain ⟨hd, hm⟩ := unified_div_mod hp
-        simp [hd, hm]
-      · obtain ⟨hd, hm⟩ := unified_div_mod hp
-        simp [hd, hm]
-      · obtain ⟨hd, hm⟩ := unified_div_mod hp
-        simp [hd, hm]
-      · obtain ⟨hd, _⟩ := unified_div_mod hp
-        simp [hd]
-      · rfl
+      · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
+        simp [h1, hd, hm, Nat.pair_unpair]
+      · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
+        simp [h1, h2, hd, hm, Nat.pair_unpair]
+      · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
+        simp [h1, h2, h3, hd, hm, Nat.pair_unpair]
+      · obtain ⟨hd, _⟩ := unified_div_mod (a := off) hp
+        simp [h1, h2, h3, h4, hd]
+      · simp [h1, h2, h3, h4]
 
 theorem deepepUnifiedAddrMap_inj (N C : Nat) {p₁ p₂ : Addr}
     (h1 : DeepepUnifiedHLayoutDom N C p₁) (h2 : DeepepUnifiedHLayoutDom N C p₂)
@@ -2685,15 +2695,16 @@ theorem deepepUnifiedAddrMap_inj (N C : Nat) {p₁ p₂ : Addr}
 
 /-- `deepepUnifiedAddrMap` agrees identically with `k22RowMajorAddrMap` on K22's global outputs. -/
 theorem deepepUnifiedAddrMap_eq_k22RowMajorAddrMap (N C : Nat) (p : Addr)
+    (hGlob : ∃ r, p.space = .global r)
     (hp : p.region.name = "is_token_in_rank" ∨ p.region.name = "num_tokens_per_rank" ∨
           p.region.name = "num_tokens_per_expert") :
     deepepUnifiedAddrMap N C p = k22RowMajorAddrMap N p := by
+  obtain ⟨r, hr⟩ := hGlob
   cases p with
   | mk sp reg off =>
-    cases sp with
-    | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
-    | global r =>
-      rcases hp with h | h | h <;> simp [deepepUnifiedAddrMap, k22RowMajorAddrMap, h]
+    simp only at hr hp
+    subst hr
+    rcases hp with h | h | h <;> simp [deepepUnifiedAddrMap, k22RowMajorAddrMap, h]
 
 /-- `deepepUnifiedAddrMap` agrees identically with `deepepChainAddrMap` on every non-`send_head` address. -/
 theorem deepepUnifiedAddrMap_eq_chain_off_sendHead (N C : Nat) (p : Addr)
@@ -2706,8 +2717,7 @@ theorem deepepUnifiedAddrMap_eq_chain_off_sendHead (N C : Nat) (p : Addr)
     | global r =>
       unfold deepepUnifiedAddrMap deepepChainAddrMap
       dsimp only
-      split_ifs <;> try rfl
-      exact absurd ‹_› hp
+      split_ifs <;> rfl
 
 /-- `deepepUnifiedAddrMap` agrees identically with `deepepCombineAddrMap` on combine control,
 `send_head`, `x`, `recv_x`, and `barrier_signal` cells! -/
@@ -2721,6 +2731,7 @@ theorem deepepUnifiedAddrMap_eq_combine_on_combineRegions (N C : Nat) (p : Addr)
     cases sp with
     | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
     | global r =>
+      dsimp only at hp
       rcases hp with h | h | h | h | h | h <;>
         simp [deepepUnifiedAddrMap, deepepCombineAddrMap, h]
 
@@ -2738,8 +2749,8 @@ theorem k24NatOfIntCell_nat (n : Nat) : k24NatOfIntCell (.of .nat n) = .of .nat 
 
 /-- Exact mirror of `#2834`'s `ctrlNat N m`: applies `k24NatOfIntCell` on channel-0 hand control
 words (`IsChannelCtrlAddr N`) and leaves every other cell untouched. -/
-open Classical in
 noncomputable def k24CtrlNat (N : Nat) (m : DistState) : DistState :=
+  letI := Classical.propDecidable
   { m with cell := fun p => if IsChannelCtrlAddr N p then k24NatOfIntCell (m.cell p) else m.cell p }
 
 /-- Helper returning the channel control region name for slot `0..3` (matching `#2834`'s `slotRegion`). -/
@@ -2797,21 +2808,29 @@ def k24CtrlToExtState (N C : Nat) (m : DistState) : DistState where
     if isCtrlRegionName p.region.name then k24NatOfIntCell (m.cell q) else m.cell q
   context := m.context
 
+/-- Helper returning the H-layout multi-channel control address for `(s, d, c, slot)`. -/
+def k24ExtCtrlAddr (s d c : Nat) : Fin 4 → Addr
+  | ⟨0, _⟩ => chStartOff c s d
+  | ⟨1, _⟩ => chEndOff c s d
+  | ⟨2, _⟩ => chHeadAddr c s d
+  | ⟨3, _⟩ => chTailAddr c s d
+
 theorem k24CtrlToExtState_ch0_eq_ctrlNat (N C : Nat) (m : DistState) (s d : Fin N) (slot : Fin 4) :
-    (k24CtrlToExtState N C m).cell (extCtrlAddr s.val d.val 0 slot) =
+    (k24CtrlToExtState N C m).cell (k24ExtCtrlAddr s.val d.val 0 slot) =
     (k24CtrlNat N m).cell (ctrlAddr s.val d.val slot) := by
-  have hIs : IsChannelCtrlAddr N (ctrlAddr s.val d.val slot) := ⟨s, d, slot, rfl⟩
-  fin_cases slot <;>
-  · simp [k24CtrlToExtState, k24CtrlNat, hIs, extCtrlAddr, ctrlAddr,
-      chStartOffAddr, chEndOffAddr, chHeadAddr, chTailAddr,
-      startOff, endOff, headAddr, tailAddr,
-      deepepUnifiedAddrMap, isCtrlRegionName]
-where
-  extCtrlAddr (s d c : Nat) : Fin 4 → Addr
-    | ⟨0, _⟩ => chStartOffAddr c s d
-    | ⟨1, _⟩ => chEndOffAddr c s d
-    | ⟨2, _⟩ => chHeadAddr c s d
-    | ⟨3, _⟩ => chTailAddr c s d
+  fin_cases slot
+  · have hIs : IsChannelCtrlAddr N ⟨.global d.val, "channel_start_offset", s.val⟩ := ⟨s, d, ⟨0, by decide⟩, rfl⟩
+    simp [k24CtrlToExtState, k24CtrlNat, k24ExtCtrlAddr, ctrlAddr, chStartOff, startOff,
+      deepepUnifiedAddrMap, isCtrlRegionName, hIs]
+  · have hIs : IsChannelCtrlAddr N ⟨.global d.val, "channel_end_offset", s.val⟩ := ⟨s, d, ⟨1, by decide⟩, rfl⟩
+    simp [k24CtrlToExtState, k24CtrlNat, k24ExtCtrlAddr, ctrlAddr, chEndOff, endOff,
+      deepepUnifiedAddrMap, isCtrlRegionName, hIs]
+  · have hIs : IsChannelCtrlAddr N ⟨.global d.val, "channel_head_idx", s.val⟩ := ⟨s, d, ⟨2, by decide⟩, rfl⟩
+    simp [k24CtrlToExtState, k24CtrlNat, k24ExtCtrlAddr, ctrlAddr, chHeadAddr, headAddr,
+      deepepUnifiedAddrMap, isCtrlRegionName, hIs]
+  · have hIs : IsChannelCtrlAddr N ⟨.global d.val, "channel_tail_idx", s.val⟩ := ⟨s, d, ⟨3, by decide⟩, rfl⟩
+    simp [k24CtrlToExtState, k24CtrlNat, k24ExtCtrlAddr, ctrlAddr, chTailAddr, tailAddr,
+      deepepUnifiedAddrMap, isCtrlRegionName, hIs]
 
 /-- UNSIGNED. **Named K24 Option (a) Wrapper Postcondition Contract (`K24WrapPostContract`):**
 captures `#2834`'s `k24_wrap_claim` postcondition (`AfterNotifyCachedDispatchFrame N σ (k24CtrlNat N m) ∧
@@ -2884,7 +2903,7 @@ theorem k24WrapPost_discharges_afterNotifyExtCachedDispatchWithChPrefix
   have hNum : m_post.numRanks = E.numRanks := hK24.frameCtrlNat.1
   have hRing0 := hK24.frameCtrlNat.2.1
   have hCtrlCell : ∀ (slot : Fin 4) (c : Fin E.numChannels) (s d : Fin E.numRanks),
-      k24NatOfIntCell (m_post.cell ⟨.global s.val, ⟨k24CtrlSlotRegion slot⟩, c.val * E.numRanks + d.val⟩) =
+      k24NatOfIntCell (m_post.cell ⟨.global d.val, ⟨k24CtrlSlotRegion slot⟩, c.val * E.numRanks + s.val⟩) =
         .of .nat 0 := by
     intro slot c s d
     by_cases hc0 : c.val = 0
@@ -2894,30 +2913,30 @@ theorem k24WrapPost_discharges_afterNotifyExtCachedDispatchWithChPrefix
         simp [k24CtrlNat, hIs]
       rw [hc0, Nat.zero_mul, Nat.zero_add]
       fin_cases slot
-      · simpa [ctrlAddr, startOff, k24CtrlSlotRegion] using hOn.symm.trans (hRing0.startZero s d)
-      · simpa [ctrlAddr, endOff, k24CtrlSlotRegion] using hOn.symm.trans (hRing0.endZero s d)
-      · simpa [ctrlAddr, headAddr, k24CtrlSlotRegion] using hOn.symm.trans (hRing0.headZero s d)
-      · simpa [ctrlAddr, tailAddr, k24CtrlSlotRegion] using hOn.symm.trans (hRing0.tailZero s d)
+      · simpa [ctrlAddr, startOff, k24CtrlSlotRegion] using hOn.symm.trans (hRing0 s d).1
+      · simpa [ctrlAddr, endOff, k24CtrlSlotRegion] using hOn.symm.trans (hRing0 s d).2.1
+      · simpa [ctrlAddr, headAddr, k24CtrlSlotRegion] using hOn.symm.trans (hRing0 s d).2.2.1
+      · simpa [ctrlAddr, tailAddr, k24CtrlSlotRegion] using hOn.symm.trans (hRing0 s d).2.2.2
     · have hcPos : 0 < c.val := Nat.pos_of_ne_zero hc0
-      rw [hK24.extraCleared s.val c.val d.val s.isLt hcPos c.isLt d.isLt slot]
+      rw [hK24.extraCleared d.val c.val s.val d.isLt hcPos c.isLt s.isLt slot]
       rfl
   refine ⟨⟨hNum,
     ⟨fun c s d => by
-      simpa [k24CtrlToExtState, chStartOffAddr, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
+      simpa [k24CtrlToExtState, chStartOff, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
         using hCtrlCell ⟨0, by decide⟩ c s d,
      fun c s d => by
-      simpa [k24CtrlToExtState, chEndOffAddr, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
+      simpa [k24CtrlToExtState, chEndOff, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
         using hCtrlCell ⟨1, by decide⟩ c s d,
+     fun c s d => by
+      simpa [k24CtrlToExtState, chTailAddr, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
+        using hCtrlCell ⟨3, by decide⟩ c s d,
      fun c s d => by
       simpa [k24CtrlToExtState, chHeadAddr, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
         using hCtrlCell ⟨2, by decide⟩ c s d,
-     fun c s d => by
-      simpa [k24CtrlToExtState, chTailAddr, deepepUnifiedAddrMap, isCtrlRegionName, k24CtrlSlotRegion]
-        using hCtrlCell ⟨3, by decide⟩ c s d⟩,
-    fun s d => by
+     fun s d => by
       have hPres := hK24.preserveMeta (deepepUnifiedAddrMap E.numRanks E.numChannels (rankPrefixAddr s.val d.val))
         (by simp [deepepUnifiedAddrMap, rankPrefixAddr])
-      simpa [k24CtrlToExtState, rankPrefixAddr, isCtrlRegionName] using hPres.trans (hMeta.rankPrefix s d),
+      simpa [k24CtrlToExtState, rankPrefixAddr, isCtrlRegionName] using hPres.trans (hMeta.rankPrefix s d)⟩,
     fun ch s d k hk j => by
       have hPres := hK24.preserveMeta (recvTopkIdxAddr d.val (E.rankOffset s d + E.chStartOffset ch s d + k) j.val)
         (by simp [recvTopkIdxAddr])
@@ -2966,12 +2985,12 @@ theorem k24WrapPost_runs_rowMajorSHCachedDispatch (E : ExtendedDispatchParams) {
 /-- UNSIGNED (Single-change negative control 1). Omitting `ctrlNat` (feeding raw `.of .int 0` on
 channel-0 control words directly into `.nat`-expecting `AfterNotifyExtCachedDispatchWithChPrefix`)
 refutes `AfterNotifyExtCachedDispatchWithChPrefix` AND causes `readAs .nat = none`! -/
-theorem neg_k26_raw_int32_ctrl_without_ctrlNat (E : ExtendedDispatchParams) (σ : DistState)
-    (hRaw : σ.cell (chStartOffAddr 0 0 0) = .of .int 0) :
+theorem neg_k26_raw_int32_ctrl_without_ctrlNat (E : ExtendedDispatchParams) (hN : 0 < E.numRanks) (σ : DistState)
+    (hRaw : σ.cell (chStartOff 0 0 0) = .of .int 0) :
     ¬ AfterNotifyExtCachedDispatchWithChPrefix E σ ∧
-    (σ.cell (chStartOffAddr 0 0 0)).readAs .nat = none := by
+    (σ.cell (chStartOff 0 0 0)).readAs .nat = none := by
   refine ⟨fun hAfter => ?_, by rw [hRaw]; rfl⟩
-  have hZero := hAfter.base.ringZero.startZero ⟨0, E.hChannels⟩ ⟨0, E.toDispatchParams.hRanks⟩ ⟨0, E.toDispatchParams.hRanks⟩
+  have hZero := hAfter.base.ringInit.startOffZero ⟨0, E.hChannels⟩ ⟨0, hN⟩ ⟨0, hN⟩
   rw [hRaw] at hZero
   have hTag := congrArg Sigma.fst hZero
   simp [MemCell.of] at hTag
@@ -2979,15 +2998,14 @@ theorem neg_k26_raw_int32_ctrl_without_ctrlNat (E : ExtendedDispatchParams) (σ 
 /-- UNSIGNED (Single-change negative control 2). Omitting `K24ExtraCleared` on channel 1
 (leaving channel-1 `channel_head_idx` at dirty `.of .int 7` when `2 ≤ E.numChannels`) refutes
 `AfterNotifyExtCachedDispatchWithChPrefix` even AFTER applying `k24CtrlToExtState`! -/
-theorem neg_k24_missing_extraCleared_ch1 (E : ExtendedDispatchParams) (hC2 : 2 ≤ E.numChannels)
+theorem neg_k24_missing_extraCleared_ch1 (E : ExtendedDispatchParams) (hN : 0 < E.numRanks) (hC2 : 2 ≤ E.numChannels)
     (m_post : DistState)
     (hDirty : m_post.cell ⟨.global 0, ⟨"channel_head_idx"⟩, E.numRanks⟩ = .of .int 7) :
     ¬ AfterNotifyExtCachedDispatchWithChPrefix E (k24CtrlToExtState E.numRanks E.numChannels m_post) := by
   intro hAfter
-  have hZero := hAfter.base.ringZero.headZero ⟨1, by omega⟩ ⟨0, E.toDispatchParams.hRanks⟩ ⟨0, E.toDispatchParams.hRanks⟩
-  simp only [k24CtrlToExtState, chHeadAddr, deepepUnifiedAddrMap, Nat.unpair_pair,
-    Nat.one_mul, Nat.add_zero, isCtrlRegionName, beq_self_eq_true, Bool.or_true, Bool.true_or,
-    ↓reduceIte, hDirty, k24NatOfIntCell] at hZero
+  have hZero := hAfter.base.ringInit.headZero
+    ⟨1, by change 1 < E.numChannels; omega⟩ ⟨0, hN⟩ ⟨0, hN⟩
+  simp [k24CtrlToExtState, chHeadAddr, deepepUnifiedAddrMap, isCtrlRegionName, hDirty, k24NatOfIntCell] at hZero
   have hVal := congrArg (fun c => c.readAs .nat) hZero
   simp [MemCell.readAs, MemCell.of] at hVal
 
