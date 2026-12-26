@@ -558,9 +558,24 @@ theorem p18_k27_m1_walk_reduces : p18IsErr p18Walk = Bool.false := by
   unfold p18Walk
   decide +kernel
 
+-- K22 storage premises (`hstX` / `hstE` / `hstR`, #2597 comment 8104945378): on every `ScaleArgs`,
+-- the worker's storage label of a literal K22 buffer name now reduces to its string literal by `rfl`.
+theorem p18_k22_storage_expert (a : ScaleArgs) :
+    a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread" := rfl
+
+theorem p18_k22_storage_rank (a : ScaleArgs) :
+    a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread" := rfl
+
+theorem p18_k22_storage_is_in_rank (a : ScaleArgs) :
+    a.worker.storage `is_in_rank = "is_in_rank" := rfl
+
 #axiomsClean p18_execContext_default_unchanged
 #axiomsClean p18_scaleArgs_execContext_storage
 #axiomsClean p18_k27_m1_walk_reduces
+#axiomsClean p18_k22_storage_expert
+#axiomsClean p18_k22_storage_rank
+#axiomsClean p18_k22_storage_is_in_rank
 #print axioms p18_k27_m1_walk_reduces
+#print axioms p18_k22_storage_expert
 
 end VeriTile.Tests.TileScaleArgs
