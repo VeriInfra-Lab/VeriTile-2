@@ -676,12 +676,17 @@ theorem k27_check_110_divergent_refused :
     WarpShuffle.check 0 [128, 1, 1] 0 k27GenBody110Divergent = .error WarpShuffle.divergentRefusal :=
   checkErrEq_eq (by decide +kernel)
 
+#axiomsClean WarpShuffle.valueEq_iff
+#axiomsClean WarpShuffle.valueListEq_iff
+#axiomsClean WarpShuffle.argListEq_iff
+#axiomsClean WarpShuffle.indexListEq_iff
 #axiomsClean WarpShuffle.check_indep_of_ok
 #axiomsClean k27_check_110_tx0
 #axiomsClean k27_threadIndep_110
 #axiomsClean k27_check_110_kernel
 #axiomsClean k27_check_110_divergent_refused
 
+#print axioms WarpShuffle.valueEq_iff
 #print axioms WarpShuffle.check_indep_of_ok
 #print axioms k27_check_110_tx0
 #print axioms k27_check_110_kernel

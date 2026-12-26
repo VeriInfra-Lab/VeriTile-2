@@ -261,6 +261,134 @@ def indexListEq : List Index → List Index → Bool
   | _, _ => Bool.false
 end
 
+private theorem binary_beq_iff (a b : Binary) : (a == b) = Bool.true ↔ a = b := by
+  cases a <;> cases b <;> constructor <;> intro h <;> first | rfl | cases h
+
+mutual
+/-- `valueEq` is exact structural equality on `Value` (#2975 review follow-up). -/
+theorem valueEq_iff : ∀ a b : Value, valueEq a b = Bool.true ↔ a = b
+  | .ident a, .ident b => by simp [valueEq]
+  | .integer a, .integer b => by simp [valueEq]
+  | .decimal a, .decimal b => by simp [valueEq]
+  | .string a, .string b => by simp [valueEq]
+  | .boolean a, .boolean b => by simp [valueEq]
+  | .tuple xs, .tuple ys => by simp [valueEq, valueListEq_iff xs ys]
+  | .list xs, .list ys => by simp [valueEq, valueListEq_iff xs ys]
+  | .index b1 c1, .index b2 c2 => by simp [valueEq, indexListEq_iff c1 c2]
+  | .neg x, .neg y => by simp [valueEq, valueEq_iff x y]
+  | .not x, .not y => by simp [valueEq, valueEq_iff x y]
+  | .binary o1 x1 y1, .binary o2 x2 y2 => by
+    simp [valueEq, binary_beq_iff o1 o2, valueEq_iff x1 x2, valueEq_iff y1 y2, and_assoc]
+  | .conditional a1 b1 c1, .conditional a2 b2 c2 => by
+    simp [valueEq, valueEq_iff a1 a2, valueEq_iff b1 b2, valueEq_iff c1 c2, and_assoc]
+  | .call c1 a1, .call c2 a2 => by simp [valueEq, argListEq_iff a1 a2]
+  | .layout s1 cs1 m1, .layout s2 cs2 m2 => by
+    simp [valueEq, valueEq_iff s1 s2, valueEq_iff m1 m2, and_assoc]
+  | .layoutMap b1 l1, .layoutMap b2 l2 => by simp [valueEq, valueEq_iff l1 l2]
+  | .ident _, .integer _ | .ident _, .decimal _ | .ident _, .string _ | .ident _, .boolean _
+  | .ident _, .tuple _ | .ident _, .list _ | .ident _, .index _ _ | .ident _, .neg _
+  | .ident _, .not _ | .ident _, .binary _ _ _ | .ident _, .conditional _ _ _
+  | .ident _, .call _ _ | .ident _, .layout _ _ _ | .ident _, .layoutMap _ _
+  | .integer _, .ident _ | .integer _, .decimal _ | .integer _, .string _ | .integer _, .boolean _
+  | .integer _, .tuple _ | .integer _, .list _ | .integer _, .index _ _ | .integer _, .neg _
+  | .integer _, .not _ | .integer _, .binary _ _ _ | .integer _, .conditional _ _ _
+  | .integer _, .call _ _ | .integer _, .layout _ _ _ | .integer _, .layoutMap _ _
+  | .decimal _, .ident _ | .decimal _, .integer _ | .decimal _, .string _ | .decimal _, .boolean _
+  | .decimal _, .tuple _ | .decimal _, .list _ | .decimal _, .index _ _ | .decimal _, .neg _
+  | .decimal _, .not _ | .decimal _, .binary _ _ _ | .decimal _, .conditional _ _ _
+  | .decimal _, .call _ _ | .decimal _, .layout _ _ _ | .decimal _, .layoutMap _ _
+  | .string _, .ident _ | .string _, .integer _ | .string _, .decimal _ | .string _, .boolean _
+  | .string _, .tuple _ | .string _, .list _ | .string _, .index _ _ | .string _, .neg _
+  | .string _, .not _ | .string _, .binary _ _ _ | .string _, .conditional _ _ _
+  | .string _, .call _ _ | .string _, .layout _ _ _ | .string _, .layoutMap _ _
+  | .boolean _, .ident _ | .boolean _, .integer _ | .boolean _, .decimal _ | .boolean _, .string _
+  | .boolean _, .tuple _ | .boolean _, .list _ | .boolean _, .index _ _ | .boolean _, .neg _
+  | .boolean _, .not _ | .boolean _, .binary _ _ _ | .boolean _, .conditional _ _ _
+  | .boolean _, .call _ _ | .boolean _, .layout _ _ _ | .boolean _, .layoutMap _ _
+  | .tuple _, .ident _ | .tuple _, .integer _ | .tuple _, .decimal _ | .tuple _, .string _
+  | .tuple _, .boolean _ | .tuple _, .list _ | .tuple _, .index _ _ | .tuple _, .neg _
+  | .tuple _, .not _ | .tuple _, .binary _ _ _ | .tuple _, .conditional _ _ _
+  | .tuple _, .call _ _ | .tuple _, .layout _ _ _ | .tuple _, .layoutMap _ _
+  | .list _, .ident _ | .list _, .integer _ | .list _, .decimal _ | .list _, .string _
+  | .list _, .boolean _ | .list _, .tuple _ | .list _, .index _ _ | .list _, .neg _
+  | .list _, .not _ | .list _, .binary _ _ _ | .list _, .conditional _ _ _
+  | .list _, .call _ _ | .list _, .layout _ _ _ | .list _, .layoutMap _ _
+  | .index _ _, .ident _ | .index _ _, .integer _ | .index _ _, .decimal _ | .index _ _, .string _
+  | .index _ _, .boolean _ | .index _ _, .tuple _ | .index _ _, .list _ | .index _ _, .neg _
+  | .index _ _, .not _ | .index _ _, .binary _ _ _ | .index _ _, .conditional _ _ _
+  | .index _ _, .call _ _ | .index _ _, .layout _ _ _ | .index _ _, .layoutMap _ _
+  | .neg _, .ident _ | .neg _, .integer _ | .neg _, .decimal _ | .neg _, .string _
+  | .neg _, .boolean _ | .neg _, .tuple _ | .neg _, .list _ | .neg _, .index _ _
+  | .neg _, .not _ | .neg _, .binary _ _ _ | .neg _, .conditional _ _ _
+  | .neg _, .call _ _ | .neg _, .layout _ _ _ | .neg _, .layoutMap _ _
+  | .not _, .ident _ | .not _, .integer _ | .not _, .decimal _ | .not _, .string _
+  | .not _, .boolean _ | .not _, .tuple _ | .not _, .list _ | .not _, .index _ _
+  | .not _, .neg _ | .not _, .binary _ _ _ | .not _, .conditional _ _ _
+  | .not _, .call _ _ | .not _, .layout _ _ _ | .not _, .layoutMap _ _
+  | .binary _ _ _, .ident _ | .binary _ _ _, .integer _ | .binary _ _ _, .decimal _ | .binary _ _ _, .string _
+  | .binary _ _ _, .boolean _ | .binary _ _ _, .tuple _ | .binary _ _ _, .list _ | .binary _ _ _, .index _ _
+  | .binary _ _ _, .neg _ | .binary _ _ _, .not _ | .binary _ _ _, .conditional _ _ _
+  | .binary _ _ _, .call _ _ | .binary _ _ _, .layout _ _ _ | .binary _ _ _, .layoutMap _ _
+  | .conditional _ _ _, .ident _ | .conditional _ _ _, .integer _ | .conditional _ _ _, .decimal _ | .conditional _ _ _, .string _
+  | .conditional _ _ _, .boolean _ | .conditional _ _ _, .tuple _ | .conditional _ _ _, .list _ | .conditional _ _ _, .index _ _
+  | .conditional _ _ _, .neg _ | .conditional _ _ _, .not _ | .conditional _ _ _, .binary _ _ _
+  | .conditional _ _ _, .call _ _ | .conditional _ _ _, .layout _ _ _ | .conditional _ _ _, .layoutMap _ _
+  | .call _ _, .ident _ | .call _ _, .integer _ | .call _ _, .decimal _ | .call _ _, .string _
+  | .call _ _, .boolean _ | .call _ _, .tuple _ | .call _ _, .list _ | .call _ _, .index _ _
+  | .call _ _, .neg _ | .call _ _, .not _ | .call _ _, .binary _ _ _ | .call _ _, .conditional _ _ _
+  | .call _ _, .layout _ _ _ | .call _ _, .layoutMap _ _
+  | .layout _ _ _, .ident _ | .layout _ _ _, .integer _ | .layout _ _ _, .decimal _ | .layout _ _ _, .string _
+  | .layout _ _ _, .boolean _ | .layout _ _ _, .tuple _ | .layout _ _ _, .list _ | .layout _ _ _, .index _ _
+  | .layout _ _ _, .neg _ | .layout _ _ _, .not _ | .layout _ _ _, .binary _ _ _ | .layout _ _ _, .conditional _ _ _
+  | .layout _ _ _, .call _ _ | .layout _ _ _, .layoutMap _ _
+  | .layoutMap _ _, .ident _ | .layoutMap _ _, .integer _ | .layoutMap _ _, .decimal _ | .layoutMap _ _, .string _
+  | .layoutMap _ _, .boolean _ | .layoutMap _ _, .tuple _ | .layoutMap _ _, .list _ | .layoutMap _ _, .index _ _
+  | .layoutMap _ _, .neg _ | .layoutMap _ _, .not _ | .layoutMap _ _, .binary _ _ _ | .layoutMap _ _, .conditional _ _ _
+  | .layoutMap _ _, .call _ _ | .layoutMap _ _, .layout _ _ _ => by simp [valueEq]
+
+theorem valueListEq_iff : ∀ xs ys : List Value, valueListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [valueListEq]
+  | x :: xs, y :: ys => by simp [valueListEq, valueEq_iff x y, valueListEq_iff xs ys]
+  | [], _ :: _ | _ :: _, [] => by simp [valueListEq]
+
+theorem argListEq_iff : ∀ xs ys : List Argument, argListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [argListEq]
+  | .pos x :: xs, .pos y :: ys => by simp [argListEq, valueEq_iff x y, argListEq_iff xs ys]
+  | .keyword k1 x :: xs, .keyword k2 y :: ys => by
+    simp [argListEq, valueEq_iff x y, argListEq_iff xs ys, and_assoc]
+  | [], _ :: _ | _ :: _, []
+  | .pos _ :: _, .keyword _ _ :: _ | .keyword _ _ :: _, .pos _ :: _ => by simp [argListEq]
+
+theorem indexListEq_iff : ∀ xs ys : List Index, indexListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [indexListEq]
+  | .atIndex x :: xs, .atIndex y :: ys => by simp [indexListEq, valueEq_iff x y, indexListEq_iff xs ys]
+  | .slice a1 b1 :: xs, .slice a2 b2 :: ys => by
+    cases a1 with
+    | none =>
+      cases a2 with
+      | none =>
+        cases b1 with
+        | none => cases b2 <;> simp [indexListEq, indexListEq_iff xs ys]
+        | some u =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some v => simp [indexListEq, valueEq_iff u v, indexListEq_iff xs ys]
+      | some _ => unfold indexListEq; simp
+    | some x =>
+      cases a2 with
+      | none => unfold indexListEq; simp
+      | some y =>
+        cases b1 with
+        | none => cases b2 <;> simp [indexListEq, valueEq_iff x y, indexListEq_iff xs ys]
+        | some u =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some v =>
+            simp [indexListEq, valueEq_iff x y, valueEq_iff u v, indexListEq_iff xs ys, and_assoc]
+  | [], _ :: _ | _ :: _, []
+  | .atIndex _ :: _, .slice _ _ :: _ | .slice _ _ :: _, .atIndex _ :: _ => by simp [indexListEq]
+end
+
 def optValueEq : Option Value → Option Value → Bool
   | none, none => Bool.true
   | some x, some y => valueEq x y
