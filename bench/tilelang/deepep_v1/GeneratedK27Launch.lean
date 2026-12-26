@@ -716,7 +716,8 @@ theorem rewrite_body (N C M : Nat) :
   have h0 := rewrite_clear
   rw [genBody_eq]
   simp only [WarpShuffle.rewrite, factsOf, fact, SyncCut.declareThreads, BlocksCut.declare, k27Code,
-    List.cons_append, List.nil_append, WarpShuffle.rewriteL, WarpShuffle.rewriteS, tid, WarpOps.isShuffle] at h h0 ⊢
+    List.cons_append, List.nil_append, WarpShuffle.rewriteL, WarpShuffle.rewriteS, tid, WarpOps.isShuffle,
+    WarpShuffle.isReduce] at h h0 ⊢
   simp_all [StateT.run, bind, StateT.bind, pure, StateT.pure]
 
 /-- The convergence check of `generatedStart` (DL-159) at thread `tx`, with elected lane `0`
