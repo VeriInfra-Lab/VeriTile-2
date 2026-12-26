@@ -1,5 +1,6 @@
 import bench.tilelang.deepep_v1.ReachWrap
 import bench.tilelang.deepep_v1.NestedScopedReach
+import bench.tilelang.deepep_v1.UnrollScopedReach
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
@@ -1648,24 +1649,40 @@ theorem stage1_nonvacuous (ctx : Worker) (layout : Addr → Option Frontend.Sign
 #print axioms stage_step
 #print axioms stage1_nonvacuous
 
-/-! ## Round 4: the obligations at every reachable state (`NestedScopedReach`, from #2917)
+/-! ## The obligations at every reachable state (`UnrollScopedReach`, #2957)
 
-`NestedScopedReach.reach_good` shows that every reachable state of a nested-site program keeps
-scoped names and waits only on singleton groups of its own agent, for any front end that the
-resolvers cover. The generated K23 launch satisfies its hypothesis `NestedStarts`, so
-`K23FootReach`, `K23CasReach` and `OwnActor` hold at every reachable state, without the scalar
-premise and without using that the threads are stuck. -/
+`UnrollScopedReach.reach_good` shows that every reachable state of a loop-walk program
+(`Unroll.program`) keeps scoped names and waits only on singleton groups of its own agent, for any
+front end that the resolvers cover, including the states inside the `DD:67` loop. The generated K23
+launch satisfies its hypothesis `UnrollStarts` (`genK23_unrollStarts`, the #2957 reviewer's trial),
+so `K23FootReach`, `K23CasReach` and `OwnActor` hold at every reachable state, without the scalar
+premise and without using that the threads are stuck. Round 10 replaces the round-4 route through
+`NestedScopedReach.NestedStarts`, which needed the hypothesis `K23UnrollIsNested`; that route is
+retired (round 7) and kept below, unused. -/
 
 /-- The thread worker acts as its own agent. -/
 theorem worker_agent (N E C T r bx tx : Nat) :
     (genArgs N E C T r bx tx).worker.agent = genAgent r bx tx := rfl
 
+/-- **`UnrollStarts` for the generated K23 launch.** Every started thread runs the loop-walk
+program of its own worker with the sound per-thread library, from a start with scoped names. -/
+theorem genK23_unrollStarts (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (N E C A T : Nat) : UnrollScopedReach.UnrollStarts (genK23Launch plan env σ₀ N E C A T) := by
+  intro a pc hs
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  refine ⟨fun p hp => ?_, (genArgs N E C T r bx tx).worker, (genArgs N E C T r bx tx).signalRegion,
+    genLib plan N E C T r bx tx, genK23_program plan env σ₀ hr hbx htx,
+    worker_agent N E C T r bx tx,
+    contractsSoundAt_threadLibraryAt _ plan, thread_allocsScoped _ _ _⟩
+  subst hp
+  exact genK23_start_scoped plan env σ₀ hr hbx htx hs
+
 /-- **RETIRED (round 7) hypothesis.** Each K23 thread's `Unroll.program` is its `Nested.program`.
 Since #2946 the generated launch runs `Unroll.program` (`genK23_program`), and `NestedStarts` of
-`NestedScopedReach` (not a file of this PR) still names `Nested.program`. The two programs agree on
+`NestedScopedReach` still names `Nested.program`. The two programs agree on
 the K23 cursors before the `DD:67` loop (`program_eq_hides`) but not at that loop, so this is not
 expected to hold; it waits on an `Unroll` port of `NestedScopedReach` (the #2946 follow-up that
-restates the draft simulations). -/
+restates the draft simulations). Unused since round 10: `genK23_unrollStarts` replaces it. -/
 def K23UnrollIsNested (plan : Ops.FillPlan) (N E C T : Nat) : Prop :=
   ∀ r bx tx, r < N → bx < N + 1 → tx < 128 →
     Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
@@ -1675,7 +1692,8 @@ def K23UnrollIsNested (plan : Ops.FillPlan) (N E C T : Nat) : Prop :=
 
 /-- **`NestedStarts` for the generated K23 launch.** Every started thread runs the nested-site
 program of its own worker with the sound per-thread library, from a start with scoped names.
-**RETIRED (round 7):** under the hypothesis `K23UnrollIsNested`, which #2946 makes unexpected. -/
+**RETIRED (round 7):** under the hypothesis `K23UnrollIsNested`, which #2946 makes unexpected.
+Superseded in round 10 by `genK23_unrollStarts`, which needs no hypothesis. -/
 theorem genK23_nestedStarts (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     (N E C A T : Nat) (hU : K23UnrollIsNested plan N E C T) :
     NestedScopedReach.NestedStarts (genK23Launch plan env σ₀ N E C A T) := by
@@ -1690,19 +1708,19 @@ theorem genK23_nestedStarts (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 
 /-- **`K23FootReach` at every reachable state** (not vacuous: it does not use `genK23_start_stuck`). -/
 theorem genK23_footReach_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    (N E C A T : Nat) (hU : K23UnrollIsNested plan N E C T) : K23FootReach (genK23Launch plan env σ₀ N E C A T) :=
-  NestedScopedReach.nested_footprints (genK23_nestedStarts plan env σ₀ N E C A T hU)
+    (N E C A T : Nat) : K23FootReach (genK23Launch plan env σ₀ N E C A T) :=
+  UnrollScopedReach.unroll_footprints (genK23_unrollStarts plan env σ₀ N E C A T)
 
 /-- **`K23CasReach` at every reachable state**: every group is a singleton. -/
 theorem genK23_casReach_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    (N E C A T : Nat) (hU : K23UnrollIsNested plan N E C T) : K23CasReach (genK23Launch plan env σ₀ N E C A T) :=
-  fun a h t k hr => (NestedScopedReach.nested_groups (genK23_nestedStarts plan env σ₀ N E C A T hU) a h t k hr).1
+    (N E C A T : Nat) : K23CasReach (genK23Launch plan env σ₀ N E C A T) :=
+  fun a h t k hr => (UnrollScopedReach.unroll_groups (genK23_unrollStarts plan env σ₀ N E C A T) a h t k hr).1
 
 /-- **`OwnActor` at every reachable state**: the member of every group is the waiting thread. -/
 theorem genK23_ownActor_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    (N E C A T : Nat) (hU : K23UnrollIsNested plan N E C T) : OwnActor (genK23Launch plan env σ₀ N E C A T) := by
+    (N E C A T : Nat) : OwnActor (genK23Launch plan env σ₀ N E C A T) := by
   intro a h t k hr x hx
-  obtain ⟨h1, h2, -⟩ := NestedScopedReach.nested_reach_good (genK23_nestedStarts plan env σ₀ N E C A T hU) hr
+  obtain ⟨h1, h2, -⟩ := UnrollScopedReach.unroll_reach_good (genK23_unrollStarts plan env σ₀ N E C A T) hr
   subst h1
   rw [List.mem_singleton] at hx
   subst hx
@@ -1711,23 +1729,25 @@ theorem genK23_ownActor_all (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 /-- CANDIDATE, NO CLAIM. **The K23 wrapper's `SoundLaunch` with `footprints`, the group shape and
 `OwnActor` discharged at every reachable state**, under `K23GridRank`; only `rosters` stays a
 hypothesis. Unlike `k23Wrap_soundLaunch_sym`, it does not use that the threads are stuck, so it stays
-true when the scalar and warp steps land. **RETIRED (round 7):** under `K23UnrollIsNested`. -/
+true when the scalar and warp steps land. -/
 theorem k23Wrap_soundLaunch_reach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T : Nat} (hg : K23GridRank env N) (hU : K23UnrollIsNested plan N E C T)
+    {N E C A T : Nat} (hg : K23GridRank env N)
     (hros : ∀ s sched f, Run (genK23Launch plan env σ₀ N E C A T)
       ((genK23Launch plan env σ₀ N E C A T).initial s) sched f →
       RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace) :
     SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
-  k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach_all plan env σ₀ N E C A T hU)
-    (genK23_casReach_all plan env σ₀ N E C A T hU) (genK23_ownActor_all plan env σ₀ N E C A T hU) hros
+  k23Wrap_soundLaunch plan env σ₀ hg (genK23_footReach_all plan env σ₀ N E C A T)
+    (genK23_casReach_all plan env σ₀ N E C A T) (genK23_ownActor_all plan env σ₀ N E C A T) hros
 
 #axiomsClean worker_agent
+#axiomsClean genK23_unrollStarts
 #axiomsClean genK23_nestedStarts
 #axiomsClean genK23_footReach_all
 #axiomsClean genK23_casReach_all
 #axiomsClean genK23_ownActor_all
 #axiomsClean k23Wrap_soundLaunch_reach
 #print axioms worker_agent
+#print axioms genK23_unrollStarts
 #print axioms genK23_nestedStarts
 #print axioms genK23_footReach_all
 #print axioms genK23_casReach_all
@@ -2383,9 +2403,9 @@ stacked). It waits on the `.tuple` assignment step of #2804 for `DD:57`, and the
 non-vacuous `rosters` under the candidate premise `K23Roster` (round 6). The other fields are
 not vacuous. -/
 theorem k23Wrap_soundLaunch_grid (hL : LanesRefused) (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T : Nat} (hg : K23GridRank env N) (hU : K23UnrollIsNested plan N E C T) :
+    {N E C A T : Nat} (hg : K23GridRank env N) :
     SoundLaunch (k23WrapLaunch plan env σ₀ N E C A T) :=
-  k23Wrap_soundLaunch_reach plan env σ₀ hg hU (genK23_rosters hL plan env σ₀)
+  k23Wrap_soundLaunch_reach plan env σ₀ hg (genK23_rosters hL plan env σ₀)
 
 #axiomsClean genK23_lowered_big
 #axiomsClean toExecFrame_eq
@@ -3548,37 +3568,6 @@ theorem genK23_cta0_dd67_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
   subst hRb
   exact ⟨p, m, cell, h3⟩
 
-/-- CANDIDATE. **`DD:67`, iteration `v'` after iteration `v`, with `hH`, `hG` and `hS`
-discharged** (CTA 0, `tx < N`). -/
-theorem genK23_dd68_next_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
-    (σ σ' σ'' σa σ₁ : DistState) {z66 w z : Int} {v v' : Nat} {vs : List Nat} {R : List Statement}
-    (hv : v < E / N) (hv' : v' < E / N) (hw0 : -2^31 < w) (hw1 : w < 2^31)
-    (hz : (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v'⟩).readAs .int = some z)
-    (hw : -2^31 < (Int32.ofInt z).toInt) {n : Next (Except String Cursor)}
-    (hn : (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v' z) [] []).resolveSt
-      (genAgent r 0 tx) st68Args = .ok n) :
-    ∃ p m cell,
-      ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
-          (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] (v' :: vs) R)) σ₁ =
-        .emitGroup ⟨genAgent r 0 tx, .access .store p m, .store cell⟩ []
-          (fun _ => .ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v'
-            [rb68 (Int32.ofInt z).toInt] vs R)) := by
-  obtain ⟨hb, ht, hk, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σ₁ z66
-  have hk' : E / N < 2^31 := lt_of_le_of_lt (Nat.div_le_self E N) hE
-  have hG := v68_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
-    hb ht hk (idx_lt hlt hv') hE hf ho hz
-  have hS := scope68 (ctx := (genArgs N E C T r 0 tx).worker) (v := v') hw (Int32.toInt_lt _) hf ho
-  obtain ⟨Rb, p, m, cell, h1, -, h3⟩ :=
-    genK23_dd68_next plan env σ₀ hr htx (F := F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa)
-      (σ := σ₁) (by simp [rb68_replayable]) (by omega) (by omega) hi
-      (rb68_run hw0 hw1 (enter_fixed (v := v) hf) ((lookup_i (s := .integer (v : Int)) (l := _) rfl).trans ho))
-      hG hS hn
-  have hRb : Rb = [rb68 (Int32.ofInt z).toInt] :=
-    List.append_cancel_right (h1.symm.trans (rfl : _ = [rb68 (Int32.ofInt z).toInt] ++ [st68]))
-  subst hRb
-  exact ⟨p, m, cell, h3⟩
-
 /-- CANDIDATE. **After the last `DD:67` iteration, `tx < N`: the `DD:70` word release**, with
 `hH` and the `DD:70` cut discharged (`cIt_last` and `dd70_word_lt`); `genK23_dd70_arrive_lt`
 gives the arrival after it. -/
@@ -3596,6 +3585,145 @@ theorem genK23_dd68_last_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
   exact genK23_dd68_last plan env σ₀ hr htx (by simp [rb68_replayable]) (by omega) hi
     (rb68_run hw0 hw1 (enter_fixed (v := v) hf) ((lookup_i (s := .integer (v : Int)) (l := _) rfl).trans ho))
     (dd70_word_lt hr (by omega) hlt σ σ' σa (.integer (Int32.ofInt z66).toInt) _)
+
+/-! ### Rounds 9 and 10, with #2958 (P15): the `DD:66` and `DD:68` store cuts
+
+`st66_ok` and `genK23_dd66_next` are the P15 writer's probe (`Cursor.resolveSt_dstPe_eq`):
+the `DD:66` cut is one plain store of the int32 truncation of `z` into `per_rank_buffer[r, tx]`
+of peer `tx`. `st68_ok` is the same call for `DD:68` in iteration `v`'s scope, into
+`per_expert_buffer[r, v]` of peer `tx`; `genK23_cta0_dd67_st` (iteration 0) and `genK23_dd68_next_cell`
+(iteration `v'` after `v`, round 10) are the iteration steps with that cut discharged. -/
+
+theorem st66_ok {N E C A T r tx : Nat} (hr : r < N) (hlt : tx < N) (σ σ' σ'' : DistState) (z : Int) :
+    (q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z)).resolveSt
+        (genAgent r 0 tx) st66Args =
+      .ok (.emitGroup ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain,
+          .store (.of .int (Int32.ofInt z).toInt)⟩ [] fun _ =>
+            .ok (q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z))) := by
+  have hm := Cursor.memCell_eq
+    (q := q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z))
+    (n := `per_rank_buffer) (cs := [.atIndex (.ident `rank), .atIndex (.ident `tx)]) (by simp) rfl rfl
+    (Cursor.subscripts_ident rfl (Cursor.subscripts_ident rfl (Cursor.subscripts_nil _)))
+    (Cursor.select_dense2 (N := N) (M := N) rfl (by omega) (by omega) (by omega) (by omega)) rfl rfl rfl
+  have hp := Cursor.peer_some_eq (a := genAgent r 0 tx)
+    (names := (q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z)).names)
+    (p := {(view r "per_rank_buffer" [N, N]).base with
+      offset := (view r "per_rank_buffer" [N, N]).base.offset + (r : Int).toNat * N + (tx : Int).toNat})
+    (Cursor.ranksOf_eq rfl (by omega)) hlt rfl
+  have hs := Cursor.resolveSt_dstPe_eq (a := genAgent r 0 tx) (value := .ident MemCut.valueName) hm
+    (Cursor.peArg_ident (x := `tx) rfl rfl) hp rfl rfl (eval_ident rfl)
+    (Cursor.storeCell_integer (Int32.le_toInt (Int32.ofInt z)) (Int32.toInt_lt (Int32.ofInt z)))
+  refine (show st66Args = [.pos (.index `per_rank_buffer [.atIndex (.ident `rank), .atIndex (.ident `tx)]),
+    .pos (.ident MemCut.valueName), .keyword `dst_pe (.ident `tx)] from rfl) ▸ hs.trans ?_
+  simp [view]
+
+/-- CANDIDATE. **`DD:66` from the cell premise alone** (CTA 0, `tx < N`; #2958 P15): the next
+event after the `DD:61` return is one plain store of the int32 truncation of
+`num_tokens_per_rank[tx]` into `per_rank_buffer[r, tx]` of peer `tx`. -/
+theorem genK23_dd66_next (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (σ σ' σ'' : DistState) {z : Int}
+    (hz : (σ''.cell ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩).readAs .int = some z) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (q65 (factFrame N E C A T r tx σ none) σ')) σ'' =
+      .emitGroup ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain,
+          .store (.of .int (Int32.ofInt z).toInt)⟩ [] fun _ =>
+            .ok (q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z)) := by
+  rw [genK23_cta0_dd66_cell plan env σ₀ hr htx hlt σ σ' σ'' hz, st66_ok hr hlt]
+  rfl
+
+theorem st68_ok {N E C A T r tx : Nat} (hr : r < N) (hlt : tx < N) {v : Nat} (hv : v < E / N)
+    (σ σ' σ'' σ₁ : DistState) (z66 z : Int) :
+    (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v z) [] []).resolveSt
+        (genAgent r 0 tx) st68Args =
+      .ok (.emitGroup ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_expert_buffer"⟩, r * (E / N) + v⟩ .plain,
+          .store (.of .int (Int32.ofInt z).toInt)⟩ [] fun _ =>
+            .ok (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v z) [] [])) := by
+  have hm := Cursor.memCell_eq
+    (q := Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v z) [] [])
+    (n := `per_expert_buffer) (cs := [.atIndex (.ident `rank), .atIndex (.ident `i)]) (by simp) rfl rfl
+    (Cursor.subscripts_ident rfl (Cursor.subscripts_ident rfl (Cursor.subscripts_nil _)))
+    (Cursor.select_dense2 (N := N) (M := E / N) rfl (by omega) (by omega) (by omega) (by omega)) rfl rfl rfl
+  have hp := Cursor.peer_some_eq (a := genAgent r 0 tx)
+    (names := (Cursor.start (G68 (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v z) [] []).names)
+    (p := {(view r "per_expert_buffer" [N, E / N]).base with
+      offset := (view r "per_expert_buffer" [N, E / N]).base.offset + (r : Int).toNat * (E / N) + (v : Int).toNat})
+    (Cursor.ranksOf_eq rfl (by omega)) hlt rfl
+  have hs := Cursor.resolveSt_dstPe_eq (a := genAgent r 0 tx) (value := .ident MemCut.valueName) hm
+    (Cursor.peArg_ident (x := `tx) rfl rfl) hp rfl rfl (eval_ident rfl)
+    (Cursor.storeCell_integer (Int32.le_toInt (Int32.ofInt z)) (Int32.toInt_lt (Int32.ofInt z)))
+  refine (show st68Args = [.pos (.index `per_expert_buffer [.atIndex (.ident `rank), .atIndex (.ident `i)]),
+    .pos (.ident MemCut.valueName), .keyword `dst_pe (.ident `tx)] from rfl) ▸ hs.trans ?_
+  simp [view]
+
+/-- CANDIDATE. **`DD:67`, iteration `v'` after iteration `v`, with `hH`, `hG`, `hS` and the
+`DD:68` cut discharged** (CTA 0, `tx < N`; the cut by `st68_ok`, #2958 P15): the next event is
+one plain store of the int32 truncation of `num_tokens_per_expert[tx * (E / N) + v']` into
+`per_expert_buffer[r, v']` of peer `tx`. -/
+theorem genK23_dd68_next_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' σa σ₁ : DistState) {z66 w z : Int} {v v' : Nat} {vs : List Nat} {R : List Statement}
+    (hv : v < E / N) (hv' : v' < E / N) (hw0 : -2^31 < w) (hw1 : w < 2^31)
+    (hz : (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v'⟩).readAs .int = some z)
+    (hw : -2^31 < (Int32.ofInt z).toInt) :
+      ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+          (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] (v' :: vs) R)) σ₁ =
+        .emitGroup ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_expert_buffer"⟩, r * (E / N) + v'⟩ .plain,
+            .store (.of .int (Int32.ofInt z).toInt)⟩ []
+          (fun _ => .ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) v'
+            [rb68 (Int32.ofInt z).toInt] vs R)) := by
+  obtain ⟨hb, ht, hk, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σ₁ z66
+  have hk' : E / N < 2^31 := lt_of_le_of_lt (Nat.div_le_self E N) hE
+  have hG := v68_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    hb ht hk (idx_lt hlt hv') hE hf ho hz
+  have hS := scope68 (ctx := (genArgs N E C T r 0 tx).worker) (v := v') hw (Int32.toInt_lt _) hf ho
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx]
+  obtain ⟨Rb, p, m, cell, h1, -, hn, h4⟩ :=
+    cIt_next (layout := (genArgs N E C T r 0 tx).signalRegion)
+      (F := F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) (σ := σ₁)
+      (by simp [rb68_replayable]) (by omega) (by omega) hi
+      (rb68_run hw0 hw1 (enter_fixed (v := v) hf) ((lookup_i (s := .integer (v : Int)) (l := _) rfl).trans ho))
+      hG hS (st68_ok hr hlt hv' σ σ' σ'' σ₁ z66 z)
+  have hRb : Rb = [rb68 (Int32.ofInt z).toInt] :=
+    List.append_cancel_right (h1.symm.trans (rfl : _ = [rb68 (Int32.ofInt z).toInt] ++ [st68]))
+  subst hRb
+  rw [h4]
+  cases hn
+  rfl
+
+/-- CANDIDATE. **`DD:67`, iteration 0, with the `DD:68` cut discharged** (#2958 P15): the next
+event is one plain store of the int32 truncation of `num_tokens_per_expert[tx * (E / N)]` into
+`per_expert_buffer[r, 0]` of peer `tx`. -/
+theorem genK23_cta0_dd67_st (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hNE : N ≤ E) (hE : E < 2^31)
+    (q : Cursor) (hq : q.signals = []) (σ σ' σ'' σ₁ : DistState) {z66 z : Int}
+    (hz : (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N)⟩).readAs .int = some z)
+    (hw : -2^31 < (Int32.ofInt z).toInt) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next
+        (.ok (q66 q (g66 (factFrame N E C A T r tx σ none) σ' σ'' z66))) σ₁ =
+      .emitGroup ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_expert_buffer"⟩, r * (E / N) + 0⟩ .plain,
+          .store (.of .int (Int32.ofInt z).toInt)⟩ []
+        (fun _ => .ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σ₁) 0
+          [rb68 (Int32.ofInt z).toInt] (List.range (E / N)).tail (bx0 Bool.true).tail.tail)) := by
+  obtain ⟨hb, ht, hk, ho, hf, hi⟩ := F67_facts N E C A T r tx σ σ' σ'' σ₁ z66
+  have hk0 : 0 < E / N := Nat.div_pos hNE (by omega)
+  have hp := dynPlan68 hk (lt_of_le_of_lt (Nat.div_le_self E N) hE) hi
+  rw [range_cons hk0] at hp
+  have hG := v68_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    hb ht hk (idx_lt hlt hk0) hE hf ho hz
+  have hS := scope68 (ctx := (genArgs N E C T r 0 tx).worker) (v := 0) hw (Int32.toInt_lt _) hf ho
+  rw [q66_eq q _ hq, genK23_program plan env σ₀ hr (Nat.succ_pos N) htx]
+  obtain ⟨Rb, p, m, cell, h1, _, hn, h4⟩ :=
+    c67_next (layout := (genArgs N E C T r 0 tx).signalRegion) (R := (bx0 Bool.true).tail.tail)
+      (g := g66 (factFrame N E C A T r tx σ none) σ' σ'' z66) (σ := σ₁) hp hG hS
+      (st68_ok hr hlt hk0 σ σ' σ'' σ₁ z66 z)
+  have hRb : Rb = [rb68 (Int32.ofInt z).toInt] :=
+    List.append_cancel_right (h1.symm.trans (rfl : _ = [rb68 (Int32.ofInt z).toInt] ++ [st68]))
+  subst hRb
+  rw [h4]
+  cases hn
+  rfl
+
 
 #axiomsClean loop68_eq
 #axiomsClean loopForm68
@@ -3697,5 +3825,13 @@ theorem genK23_dd68_last_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 #print axioms genK23_cta0_dd67_cell
 #print axioms genK23_dd68_next_cell
 #print axioms genK23_dd68_last_lt
+#axiomsClean st66_ok
+#axiomsClean genK23_dd66_next
+#axiomsClean st68_ok
+#axiomsClean genK23_cta0_dd67_st
+#print axioms st66_ok
+#print axioms genK23_dd66_next
+#print axioms st68_ok
+#print axioms genK23_cta0_dd67_st
 
 end VeriTile.Bench.DeepEP.GeneratedK23
