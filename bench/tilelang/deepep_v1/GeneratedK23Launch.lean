@@ -46,6 +46,13 @@ rank's index as `rank`) is what makes `rank = T.get_rank()` the source's value.
 `genK23_start_some`, `genK23_localNext` (the `localNext` field of `SoundLaunch`) and
 `genK23_pidLength` (the `pidLength` field, under the named premise `K23GridRank`).
 
+**Round 11 (#2961 P14).** The body has one warp exchange site, `DD:111` (`rewrite_genBody`), so
+every thread starts at `WarpShuffle.generatedStart` (`genK23_start`, by the landed
+`Nested.threadLaunchAtCells_start_warp`): the site-0 counter store `occ0` comes first and the
+exchange cells `wxs` are bound in front of the start names (`genK23_start_eq`). CTA 0 runs from
+its start cursor to the `DD:70` arrival as one run of its own events (`genK23_cta0_run_lt`,
+`genK23_cta0_run_ge`); the CTAs `bx ≥ 1` meet the refusal `dd110_refused` at `DD:110`.
+
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -327,14 +334,18 @@ theorem genK23_program (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : D
   rw [genK23Launch, Nested.threadLaunchAtCells_program]
   exact this
 
-/-- **Start.** Every participating thread starts at the initial cursor of the launch body. -/
+/-- **Start (round 11, #2961 P14).** Every participating thread starts at
+`WarpShuffle.generatedStart` of the launch body. The body has one warp exchange site, `DD:111`
+(`rewrite_genBody`), so this is the landed `Nested.threadLaunchAtCells_start_warp`. Rounds 1 to 10
+stated the start as `initialCursor` of the body through `Nested.threadLaunchAtCells_start`, which
+since #2961 takes a body with no site. -/
 theorem genK23_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r bx tx : Nat} (hu : K23Uniform N E C A T) (hr : r < N) (hbx : bx < N + 1)
     (htx : tx < 128) :
     (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
-      some ((genArgs N E C T r bx tx).initialCursor σ₀ (genBody N E C A T) [] none) := by
-  rw [genK23Launch, Nested.threadLaunchAtCells_start hu, ← genArgs_agent N E C T r bx tx]
-  simp [Scale.threadLaunchAt, Scale.threadLaunch, genThreads_args (E := E) (C := C) (T := T) hr hbx htx]
+      some (WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBody N E C A T) [] none) := by
+  rw [← genArgs_agent N E C T r bx tx, genK23Launch]
+  exact Nested.threadLaunchAtCells_start_warp (genThreads_args (E := E) (C := C) (T := T) hr hbx htx) hu
 
 /-- Only the participating threads start. -/
 theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState}
@@ -344,8 +355,7 @@ theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ 
   rw [genK23Launch] at h
   cases hu : Nested.Cells.uniformCheck (Nested.Cells.scalarCells k23Allocs) (genBody N E C A T) with
   | ok u =>
-    rw [Nested.threadLaunchAtCells_start hu] at h
-    simp only [Scale.threadLaunchAt, Scale.threadLaunch, Option.map_eq_some_iff] at h
+    simp only [Nested.threadLaunchAtCells, hu, Option.map_eq_some_iff] at h
     obtain ⟨x, hx, -⟩ := h
     obtain ⟨r, bx, tx, h1, h2, h3, rfl, -⟩ := genThreads_some hx
     exact ⟨r, bx, tx, h1, h2, h3, rfl⟩
@@ -809,8 +819,12 @@ CTAs `bx ≥ 1`). Each callee has no `Expr.eval` case, for any arguments and in 
 `ceildiv_eval` (`DD:85`) and `truncdiv_eval` (`DD:103`) are flipped by the stacked candidate
 scalar step (#2928). -/
 
+/-- Round 11. The `DD:58` branch on `bx` with else arm `R`. -/
+def k23BrOf (R : List Statement) : Statement :=
+  .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) R
+
 /-- The `DD:58` branch on `bx` (`DD:59`–`DD:118`). -/
-def k23Br : Statement := .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest
+def k23Br : Statement := k23BrOf bxRest
 
 theorem genBody_split (N E C A T : Nat) :
     genBody N E C A T = facts N E C A T ++ [tid, lanes, k23Br] := rfl
@@ -826,6 +840,160 @@ def factsL (N E C A T r : Nat) : List Statement :=
   [.assign (.variable `rank) (.integer r), SyncCut.declareThreads 128, MemCut.declareRanks N,
    MemCut.declareDeepEP] ++
   BlocksCut.declare `barrier_signal 0 (128 * N)
+
+
+/-! ## Round 11 (#2961 P14): the generated start with the `DD:111` warp exchange site -/
+
+/-- Round 11 (#2961 P14). `chanLoop` after `WarpShuffle.rewrite`: the `DD:111` reduction
+`cnt[0] = T.warp_reduce_sum(cnt[0])` reads this thread's exchange cell of site 0 and advances
+the site's occurrence counter. -/
+def chanLoopW : Statement :=
+  .loop [`channel_id] `T.serial [.pos (vi `warp_id), .pos (vi `num_channels), .pos (vi `num_warps)]
+    [.assign (.variable `num_tokens_per_channel) (.call `T.truncdiv
+        [.pos (bin .sub (bin .add (vi `num_tokens) (vi `num_channels)) (vz 1)), .pos (vi `num_channels)]),
+     .assign (.variable `token_start_idx) (.call `T.min
+        [.pos (bin .mul (vi `num_tokens_per_channel) (vi `channel_id)), .pos (vi `num_tokens)]),
+     .assign (.variable `token_end_idx) (.call `T.min
+        [.pos (bin .add (vi `token_start_idx) (vi `num_tokens_per_channel)), .pos (vi `num_tokens)]),
+     .assign (.variable `cnt) (.call `T.alloc_var [.pos (.string "int32")]),
+     .assign (wr `cnt [vz 0]) (vz 0),
+     .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
+        .pos (vz 32)]
+       [.update (wr `cnt [vz 0]) .add (rd `is_token_in_rank [vi `i, vi `dst_rank])],
+     .assign (wr `cnt [vz 0]) (WarpShuffle.received 0), WarpShuffle.advance 0,
+     .branch (.call `T.shuffle_elect [.pos (vz 32)])
+       [.assign (wr `channel_prefix_matrix [vi `dst_rank, vi `channel_id]) (rd `cnt [vz 0])] []]
+
+/-- Round 11. `bxRest` after `WarpShuffle.rewrite`. -/
+def bxRestW : List Statement :=
+  [.assign (.variable `dst_rank) (bin .sub (vi `bx) (vz 1)), chanLoopW, sync,
+   .branch (bin .eq (vi `tx) (vz 0))
+     [.loop [`i] `T.serial [.pos (vz 1), .pos (vi `num_channels)]
+       [.update (wr `channel_prefix_matrix [vi `dst_rank, vi `i]) .add
+          (rd `channel_prefix_matrix [vi `dst_rank, bin .sub (vi `i) (vz 1)])]] []]
+
+/-- Round 11. The `bx` branch after `WarpShuffle.rewrite`. -/
+def k23BrW : Statement := k23BrOf bxRestW
+
+/-- Round 11. The occurrence counter of site 0 starts at 0 (`WarpShuffle.generatedStart`). -/
+def occ0 : Statement := .assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)
+
+/-- Round 11. The exchange cells of thread `tx` of CTA `bx` on rank `r`: one site. -/
+def wxs (r bx tx : Nat) : List (Name × Expr.Scalar) :=
+  WarpShuffle.bindings ⟨r, [bx]⟩ tx 1 WarpShuffle.occurrenceBound
+
+/-- Round 11. A start frame with the exchange cells of `wxs` bound and fixed in front. -/
+def wFrame (r bx tx : Nat) (fr : Expr.Frame) : Expr.Frame :=
+  ⟨fr.memory, wxs r bx tx ++ fr.names, (wxs r bx tx).map Prod.fst ++ fr.fixed, fr.floats⟩
+
+/-- Round 11. The state after the `occ0` store of thread `tx` of CTA `0` on rank `r`. -/
+def occW (r tx : Nat) (σ : DistState) : DistState :=
+  σ.putCell ⟨.«local» ⟨r, [0]⟩ tx, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+
+/-- Round 11 (#2961 P14). **The generated body has one warp exchange site**, `DD:111` in the
+CTAs `bx ≥ 1`, and `WarpShuffle.rewrite` changes nothing else. -/
+theorem rewrite_genBody (N E C A T : Nat) :
+    WarpShuffle.rewrite (genBody N E C A T) = (facts N E C A T ++ [tid, lanes, k23BrW], 1) := rfl
+
+theorem genArgs_lin (N E C T r bx tx : Nat) : (genArgs N E C T r bx tx).linearThreadIdx = tx := by
+  simp [ScaleArgs.linearThreadIdx, genArgs]
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- Round 11. An `.ok` start of `WarpShuffle.generatedStart` on a body with a site: the start
+frame, the lowered body (the occurrence counters, then the rewritten body), and the exchange
+cells bound in front. -/
+theorem generatedStart_ok {a : ScaleArgs} {σ : DistState} {body : List Statement}
+    {fl : Option Expr.Floats} {p : Cursor} (hn : (WarpShuffle.rewrite body).2 ≠ 0)
+    (h : WarpShuffle.generatedStart a σ body [] fl = .ok p) :
+    ∃ fr ys, a.toExecFrame σ fl = .ok fr ∧
+      lowerBody a ((List.range (WarpShuffle.rewrite body).2).map (fun i =>
+        Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer i)]) (.integer 0)) ++
+        (WarpShuffle.rewrite body).1) = .ok ys ∧
+      p = Cursor.start ⟨fr.memory, WarpShuffle.bindings a.cta a.linearThreadIdx (WarpShuffle.rewrite body).2
+          WarpShuffle.occurrenceBound ++ fr.names,
+        (WarpShuffle.bindings a.cta a.linearThreadIdx (WarpShuffle.rewrite body).2
+          WarpShuffle.occurrenceBound).map (·.1) ++ fr.fixed, fr.floats⟩ ys [] := by
+  unfold WarpShuffle.generatedStart at h
+  rw [if_neg hn] at h
+  cases hf : a.toExecFrame σ fl with
+  | error e => simp [hf, bind, Except.bind] at h
+  | ok fr =>
+    simp only [hf, bind, Except.bind] at h
+    split at h
+    · cases h
+    · split at h
+      · simp only [ScaleArgs.initialCursor, hf, bind, Except.bind, pure, Except.pure] at h
+        cases hl : lowerBody a ((List.range (WarpShuffle.rewrite body).2).map (fun i =>
+            Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer i)]) (.integer 0)) ++
+            (WarpShuffle.rewrite body).1) with
+        | error e => simp [hl] at h
+        | ok ys =>
+          simp only [hl, Except.ok.injEq] at h
+          exact ⟨fr, ys, rfl, rfl, h.symm⟩
+      · cases h
+
+theorem eval_zero (f : Expr.Frame) : Expr.eval f (.integer 0) = .ok (.integer 0) := by
+  first | rfl | (simp [Expr.eval]; done) | (simp [Expr.eval]; rfl) | (simp [Expr.eval]; rw [if_pos (by decide)]; rfl)
+
+open private integer from VeriTile.TileLang.DSL.Expr in
+theorem subs_zero (f : Expr.Frame) : Expr.subscripts f [.atIndex (.integer 0)] = .ok [.point 0] := by
+  first | (simp [Expr.subscripts, eval_zero, integer, bind, Except.bind, pure, Except.pure]; done) | (simp [Expr.subscripts, eval_zero, integer, bind, Except.bind, pure, Except.pure]; rfl)
+
+theorem lookup_occ (r tx : Nat) (ns : List (Name × Expr.Scalar)) :
+    (wxs r 0 tx ++ ns).lookup WarpShuffle.occurrenceName = some (.region ⟨⟨.«local» ⟨r, [0]⟩ tx,
+      ⟨"#warp_occurrence"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩) := rfl
+
+open private assign lookupView narrow from VeriTile.TileLang.DSL.Expr in
+/-- Round 11. The `occ0` store in a frame whose names start with the exchange cells of CTA 0:
+it writes the int32 `0` into cell 0 of `#warp_occurrence` in the thread's local space. -/
+theorem occ0_step (r tx : Nat) (σ : DistState) (ns : List (Name × Expr.Scalar)) (fx : List Name)
+    (fl : Option Expr.Floats) :
+    Expr.step ⟨σ, wxs r 0 tx ++ ns, fx, fl⟩ occ0 = .ok ⟨occW r tx σ, wxs r 0 tx ++ ns, fx, fl⟩ := by
+  simp only [Expr.step, occ0, eval_zero, bind, Except.bind]
+  unfold assign
+  simp only [lookupView, lookup_occ, subs_zero]
+  first | rfl | (simp [narrow, occW]; done) | (simp [narrow, occW]; rfl) | (simp [narrow, occW, Expr.Region.select]; rfl)
+
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+theorem lower_k23BrW (a : ScaleArgs) : lowerStmt a k23BrW = .ok k23BrW := by
+  simp [k23BrW, k23BrOf, bx0, bxRestW, chanLoopW, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
+    clearCall, dd61, dd70, stValue, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
+    WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence,
+    lowerStmt, lowerBody, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
+    bind, Except.bind, pure, Except.pure]
+
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+theorem lower_occ0 (a : ScaleArgs) : lowerStmt a occ0 = .ok occ0 := by
+  simp [occ0, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
+    bind, Except.bind, pure, Except.pure]
+
+theorem occStart_eq : ((List.range 1).map fun i =>
+    Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer i)]) (.integer 0)) = [occ0] := rfl
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+/-- Round 11. **The lowered generated start body, exactly**: `occ0`, the lowered facts, `DD:56`,
+`DD:57`, and the rewritten `bx` branch. -/
+theorem genK23_loweredW_eq {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int32Limit)
+    (htx : tx < 128) {ys : List Statement}
+    (h : lowerBody (genArgs N E C T r bx tx) ([occ0] ++ (facts N E C A T ++ [tid, lanes, k23BrW])) = .ok ys) :
+    ys = occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrW]) := by
+  have h32 : tx < int32Limit := by unfold int32Limit; omega
+  have hb := lower_k23BrW (genArgs N E C T r bx tx)
+  have ho := lower_occ0 (genArgs N E C T r bx tx)
+  simp only [genArgs] at hb ho
+  simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+    MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
+    bind, Except.bind, pure, Except.pure, hb, ho] at h
+  rw [← h]; rfl
+
+theorem factsL_tid_plainW (N E C A T r tx : Nat) :
+    Macro.anyNestedList (Cursor.site []) ((occ0 :: factsL N E C A T r) ++ [tidL tx]) = Bool.false := by
+  rfl
 
 /-- **RETIRED (round 7).** The front end of rounds 2 to 6: `DD:57` has no expression-kernel step,
 so `Expr.step` refuses `lane_id, warp_id = tx % 32, tx // 32` in every frame. #2804 P7 (landed in
@@ -993,32 +1161,27 @@ theorem genK23_lowered_big {N E C A T r bx tx : Nat} (hr32 : ¬ r < int32Limit)
 theorem genK23_start_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) :
     (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
-      some ((genArgs N E C T r bx tx).initialCursor σ₀ (genBody N E C A T) [] none) :=
+      some (WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBody N E C A T) [] none) :=
   genK23_start plan env σ₀ (genK23_uniform N E C A T) hr hbx htx
 
 open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
 /-- **The start cursor.** A thread starts in an error state, or at a cursor on the lowered body:
-the lowered launch facts, `DD:56`, `DD:57`, then the `bx` branch. -/
+round 11 (#2961 P14), the site-0 occurrence counter store `occ0`, then the lowered launch facts,
+`DD:56`, `DD:57` and the `bx` branch. Restated in round 11 from the body without `occ0`, with the
+hypothesis `hN` added. -/
 theorem genK23_start_shape (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1)
     (htx : tx < 128) {pc : Except String Cursor}
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some pc) :
     (∃ e, pc = .error e) ∨
-      ∃ fr b, pc = .ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [b]) []) := by
-  rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  subst h
-  simp only [ScaleArgs.initialCursor, bind, Except.bind]
-  cases (genArgs N E C T r bx tx).toExecFrame σ₀ none with
+      ∃ fr b, pc = .ok (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [b]) []) := by
+  cases pc with
   | error e => exact Or.inl ⟨e, rfl⟩
-  | ok fr =>
-    simp only
-    cases hl : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) with
-    | error e => exact Or.inl ⟨e, rfl⟩
-    | ok ys =>
-      by_cases hr32 : r < int32Limit
-      · obtain ⟨b, rfl⟩ := genK23_lowered hr hr32 htx hl
-        exact Or.inr ⟨fr, b, by simp [pure, Except.pure, List.append_assoc]⟩
-      · exact absurd hl (genK23_lowered_big hr32 ys)
+  | ok p =>
+    rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
+    obtain ⟨fr, ys, -, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+    rw [rewrite_genBody, occStart_eq] at hl
+    exact Or.inr ⟨_, k23BrW, by rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]; rfl⟩
 
 theorem factsL_tid_plain (N E C A T r tx : Nat) :
     Macro.anyNestedList (Cursor.site []) (factsL N E C A T r ++ [tidL tx]) = Bool.false := by
@@ -1121,12 +1284,8 @@ theorem genK23_drf (hL : LanesRefused) (plan : Ops.FillPlan) (env : Dist.Launch 
 theorem genK23_initial_fault (hL : LanesRefused) (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ σ : DistState)
     {N E C A T : Nat} (hN0 : 0 < N) :
     Fault (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) := by
-  left
-  refine ⟨genAgent 0 0 0,
-    .ready ((genArgs N E C T 0 0 0).initialCursor σ₀ (genBody N E C A T) [] none), ?_,
-    fun ⟨t, st⟩ => genK23_no_step hL plan env σ₀ σ st, trivial⟩
-  simp only [Launch.initial, genK23_start_sym plan env σ₀ hN0 (Nat.succ_pos N) (by decide : 0 < 128),
-    Option.map_some]
+  -- Round 11: the start is `generatedStart` (#2961); the retired hypothesis `hL` is refuted.
+  exact (not_lanesRefused hL).elim
 
 theorem toExecFrame_names {args : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
     {fr : Expr.Frame} (h : args.toExecFrame s fl = .ok fr) :
@@ -1145,24 +1304,20 @@ theorem genK23_start_scoped (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
     Expr.Scoped (genAgent r bx tx) p.names := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  simp only [ScaleArgs.initialCursor, bind, Except.bind] at h
-  cases hf : (genArgs N E C T r bx tx).toExecFrame σ₀ none with
-  | error e => rw [hf] at h; cases h
-  | ok fr =>
-    rw [hf] at h
-    simp only at h
-    split at h
-    · cases h
-    · simp only [pure, Except.pure, Except.ok.injEq] at h
-      subst h
-      intro n reg hm
-      rw [show (Cursor.start fr _ []).names = fr.names from rfl, toExecFrame_names hf] at hm
-      simp only [genArgs, tensors, view, List.map_cons, List.map_nil, List.zip_cons_cons,
+  obtain ⟨fr, ys, hf, -, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+  intro n reg hm
+  rw [show (Cursor.start _ ys []).names = _ ++ fr.names from rfl, List.mem_append] at hm
+  rcases hm with hm | hm
+  · -- Round 11: the exchange cells are in the thread's own local space.
+    exact WarpShuffle.bindings_scoped ⟨r, [bx]⟩ (tx / 32) tx 1 WarpShuffle.occurrenceBound n reg
+      (by simpa only [genArgs_lin, rewrite_genBody] using hm)
+  · rw [toExecFrame_names hf] at hm
+    simp only [genArgs, tensors, view, List.map_cons, List.map_nil, List.zip_cons_cons,
         List.zip_nil_right, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
         or_false, Prod.mk.injEq, reduceCtorEq, and_false, false_or, Expr.Scalar.region.injEq] at hm
-      rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ |
-        ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;>
-        exact ViewName.visible_global _ _ _ _
+    rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ |
+      ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;>
+      exact ViewName.visible_global _ _ _ _
 
 /-- `K23FootReach`, discharged: every reachable program state is a start cursor, whose names are
 scoped, so `Nested.threadLaunch_footprints_lib` applies. -/
@@ -1228,7 +1383,13 @@ theorem truncdiv_eval {g : Expr.Frame} {a b : Value} {x y : Int}
     bind, Except.bind, pure, Except.pure]
   exact ⟨by omega, by omega⟩
 
-/-- Refusal witness: `T.warp_reduce_sum` has no `Expr.eval` case. -/
+/-- Refusal witness: `T.warp_reduce_sum` has no `Expr.eval` case.
+**RETIRED (round 11):** no longer the `DD:111` refusal of the generated launch. Since #2961 (#2804
+P14) the generated start rewrites `DD:111` into a read of the thread's exchange cell of site 0
+(`rewrite_genBody`, `chanLoopW`), through the landed `Nested.threadLaunchAtCells_start_warp`, so
+`Expr.eval` never meets the call on the generated body. The value read is the warp sum under the
+landed named premise `WarpShuffle.SumUniform` (`WarpShuffle.faithful_sum`, DL-172). The statement
+stays true of `Expr.eval` and is kept unused. -/
 theorem warp_reduce_sum_eval (g : Expr.Frame) (args : List Argument) :
     Expr.eval g (.call `T.warp_reduce_sum args) = .error "unsupported scalar expression" := by
   simp [Expr.eval]; rfl
@@ -1425,6 +1586,9 @@ theorem anyNestedList_append' (p : Statement → Bool) : ∀ (xs ys : List State
 
 theorem k23Br_nested : Macro.anyNested (Cursor.site []) k23Br = Bool.true := rfl
 
+/-- Round 11. Any else arm. -/
+theorem k23BrOf_nested (R : List Statement) : Macro.anyNested (Cursor.site []) (k23BrOf R) = Bool.true := rfl
+
 theorem walkL_bx0 (ctx : Worker) (chk : List Statement → Expr.Frame → Except String Unit)
     (lib : Ops.Library) (K : Walk) :
     Nested.walkL ctx [] chk (bx0 Bool.true) [] K lib =
@@ -1435,27 +1599,27 @@ statements `xs`, a site-free statement `s` at `DD:57` and the `bx` branch, in a 
 `xs ++ [s]` runs to `h` and `h` binds `bx` to `0`, the walk takes the branch `bx == 0` and stops
 before the `DD:61` rendezvous. -/
 theorem walk_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
-    {lib : Ops.Library} {fr g h : Expr.Frame} {xs : List Statement} {s : Statement}
+    {lib : Ops.Library} {fr g h : Expr.Frame} {xs : List Statement} {R : List Statement} {s : Statement}
     (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
     (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
     (hrun : (stmtsFx ctx (xs ++ [s]) lib).run g = .ok h)
     (hbx : h.names.lookup `bx = some (.integer 0)) :
-    (Nested.walk ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) lib).run g =
+    (Nested.walk ctx layout (Cursor.start fr (xs ++ s :: [k23BrOf R]) []) lib).run g =
       (fun _ => (h, bx0 Bool.true)) <$>
-        Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true) h := by
+        Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23BrOf R]) []) (bx0 Bool.true) h := by
   have hpos : ∀ x ∈ xs, (!Cursor.site [] x) = Bool.true := fun x hx => by
     rw [site_false_of_anyNested' (anyNested_of_list hxs x hx)]; rfl
-  have hcode : (Cursor.start fr (xs ++ s :: [k23Br]) []).code = xs ++ s :: [k23Br] := by
+  have hcode : (Cursor.start fr (xs ++ s :: [k23BrOf R]) []).code = xs ++ s :: [k23BrOf R] := by
     simp only [Cursor.code, Cursor.start]
     rw [List.takeWhile_append_of_pos hpos,
       List.takeWhile_cons_of_pos (by rw [site_false_of_anyNested' hs]; rfl)]
     rfl
   unfold Nested.walk
   rw [if_pos (by
-    show Macro.anyNestedList (Cursor.site []) (Cursor.start fr (xs ++ s :: [k23Br]) []).code = Bool.true
+    show Macro.anyNestedList (Cursor.site []) (Cursor.start fr (xs ++ s :: [k23BrOf R]) []).code = Bool.true
     rw [hcode, anyNestedList_append']
-    simp [Macro.anyNestedList, k23Br_nested])]
-  change (Nested.walkL ctx [] _ (xs ++ s :: [k23Br]) [] _ lib).run g = _
+    simp [Macro.anyNestedList, k23BrOf_nested R])]
+  change (Nested.walkL ctx [] _ (xs ++ s :: [k23BrOf R]) [] _ lib).run g = _
   rw [walkL_append', walkL_plain' ctx [] _ lib xs _ _ hxs]
   rw [stmtsFx_run_append] at hrun
   cases h0 : (stmtsFx ctx xs lib).run g with
@@ -1467,21 +1631,21 @@ theorem walk_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.Signal
       cases e : (stmtFx ctx s lib).run g0 with
       | error _ => rw [e] at hr; cases hr
       | ok k => rw [e] at hr; exact hr
-    show (Nested.walkS ctx [] _ s ([k23Br] ++ []) (Nested.walkL ctx [] _ [k23Br] [] _ lib) lib).run g0 = _
+    show (Nested.walkS ctx [] _ s ([k23BrOf R] ++ []) (Nested.walkL ctx [] _ [k23BrOf R] [] _ lib) lib).run g0 = _
     rw [walkS_plain' ctx [] _ lib hs]
     show (stmtFx ctx s lib).run g0 >>= _ = _
     rw [h1]
-    show (Nested.walkS ctx [] _ k23Br [] (Nested.walkL ctx [] _ [] [] _ lib) lib).run h = _
-    rw [show k23Br = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRest from rfl,
+    show (Nested.walkS ctx [] _ (k23BrOf R) [] (Nested.walkL ctx [] _ [] [] _ lib) lib).run h = _
+    rw [show k23BrOf R = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) R from rfl,
       Nested.walkS_branch_lib (c := .binary .eq (.ident `bx) (.integer 0)) (yes := bx0 Bool.true)
-        (no := bxRest) ctx [] _ lib rfl rfl]
+        (no := R) ctx [] _ lib rfl rfl]
     have hc : Expr.eval h (.binary .eq (.ident `bx) (.integer 0)) = .ok (.boolean Bool.true) := by
       simp [Expr.eval, hbx]; rfl
     rw [hc]
-    show (Nested.walkL ctx [] (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []))
+    show (Nested.walkL ctx [] (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23BrOf R]) []))
       (bx0 Bool.true) [] (Nested.walkL ctx [] (Nested.check ctx layout
-        (Cursor.start fr (xs ++ s :: [k23Br]) [])) [] []
-          (Walk.leaf (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23Br]) []) []) []) lib)
+        (Cursor.start fr (xs ++ s :: [k23BrOf R]) [])) [] []
+          (Walk.leaf (Nested.check ctx layout (Cursor.start fr (xs ++ s :: [k23BrOf R]) []) []) []) lib)
       lib).run h = _
     rw [walkL_bx0]
     rfl
@@ -1517,18 +1681,18 @@ theorem single_rendezvous {q : Cursor} {s : Statement} {a : Agent} {rel : Bool} 
 /-- **Stage 1, the next event (any site-free `DD:57` statement).** Under the hypotheses of
 `walk_start_dd61`, the next event is the `DD:61` rendezvous cut at `h`. -/
 theorem next_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
-    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {s : Statement} {σ : DistState}
+    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {R : List Statement} {s : Statement} {σ : DistState}
     (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
     (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
-    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23Br]) []).frame σ) = .ok h)
+    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23BrOf R]) []).frame σ) = .ok h)
     (hbx : h.names.lookup `bx = some (.integer 0)) :
-    (Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23Br]) [])) σ =
+    (Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23BrOf R]) [])) σ =
       ((Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
         `barrier_signal).toOption.getD .finish := by
   show ((Nested.walk ctx layout _ lib).run _ >>= fun fr =>
     (Nested.resume _ fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
   rw [walk_start_dd61 hxs hs hrun hbx]
-  have hcut : (Nested.resume (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true)).cutAfter ctx
+  have hcut : (Nested.resume (Cursor.start fr (xs ++ s :: [k23BrOf R]) []) (bx0 Bool.true)).cutAfter ctx
       layout h = (Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
         `barrier_signal := rfl
   simp only [Nested.check]
@@ -1537,7 +1701,7 @@ theorem next_start_dd61 {ctx : Worker} {layout : Addr → Option Frontend.Signal
     `barrier_signal with
   | error _ => rfl
   | ok y =>
-    show ((Nested.resume (Cursor.start fr (xs ++ s :: [k23Br]) []) (bx0 Bool.true)).cutAfter ctx
+    show ((Nested.resume (Cursor.start fr (xs ++ s :: [k23BrOf R]) []) (bx0 Bool.true)).cutAfter ctx
       layout h).toOption.getD .finish = _
     rw [hcut, hR]
 
@@ -1552,12 +1716,12 @@ theorem singleOwn_group {a : Agent} {y : Next (Except String Cursor)} (hy : Sing
 waiting state that the start cursor's next event gives is a singleton group of the thread's own:
 `K23CasReach` and `OwnActor` at the `DD:61` arrival. -/
 theorem start_dd61_single {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
-    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {s : Statement} {σ : DistState}
+    {lib : Ops.Library} {fr h : Expr.Frame} {xs : List Statement} {R : List Statement} {s : Statement} {σ : DistState}
     (hxs : Macro.anyNestedList (Cursor.site []) xs = Bool.false)
     (hs : Macro.anyNested (Cursor.site []) s = Bool.false)
-    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23Br]) []).frame σ) = .ok h)
+    (hrun : (stmtsFx ctx (xs ++ [s]) lib).run ((Cursor.start fr (xs ++ s :: [k23BrOf R]) []).frame σ) = .ok h)
     (hbx : h.names.lookup `bx = some (.integer 0)) :
-    SingleOwn ctx.agent ((Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23Br]) [])) σ) := by
+    SingleOwn ctx.agent ((Nested.program ctx layout lib).next (.ok (Cursor.start fr (xs ++ s :: [k23BrOf R]) [])) σ) := by
   rw [next_start_dd61 hxs hs hrun hbx]
   exact single_rendezvous
 
@@ -1569,26 +1733,27 @@ Vacuous on the current front end (`lanes_step` refutes the premise).
 **VACUOUS (round 6 label).** Its hypothesis `K23ScalarPin` is false on the current front end and on the stacked candidates #2928 and #2922 (`not_scalarPin`, from `lanes_step`). It waits on the `.tuple` assignment step of #2804 for `DD:57`. -/
 theorem cta0_next_dd61 (hP : K23ScalarPin) {ctx : Worker}
     {layout : Addr → Option Frontend.SignalRegion.Reading} {lib : Ops.Library}
-    {N E C A T r tx t : Nat} {fr h₀ h : Expr.Frame} {σ : DistState}
-    (h0 : (stmtsFx ctx (factsL N E C A T r ++ [tidL tx]) lib).run
-      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) = .ok h₀)
+    {t : Nat} {X R : List Statement} {fr h₀ h : Expr.Frame} {σ : DistState}
+    (hX : Macro.anyNestedList (Cursor.site []) X = Bool.false)
+    (h0 : (stmtsFx ctx X lib).run
+      ((Cursor.start fr (X ++ lanes :: [k23BrOf R]) []).frame σ) = .ok h₀)
     (ht : h₀.names.lookup `tx = some (.integer (t : Int))) (h31 : t < 2^31)
     (hl : (stmtsFx ctx [laneA t, laneB t] lib).run h₀ = .ok h)
     (hbx : h.names.lookup `bx = some (.integer 0)) :
     (Nested.program ctx layout lib).next
-        (.ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [])) σ =
+        (.ok (Cursor.start fr (X ++ lanes :: [k23BrOf R]) [])) σ =
       ((Cursor.start h (bx0 Bool.true).tail []).resolveRendezvous dd61 ctx.agent Bool.false
         `barrier_signal).toOption.getD .finish ∧
     SingleOwn ctx.agent ((Nested.program ctx layout lib).next
-        (.ok (Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [])) σ) := by
-  have hrun : (stmtsFx ctx ((factsL N E C A T r ++ [tidL tx]) ++ [lanes]) lib).run
-      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) = .ok h := by
+        (.ok (Cursor.start fr (X ++ lanes :: [k23BrOf R]) [])) σ) := by
+  have hrun : (stmtsFx ctx (X ++ [lanes]) lib).run
+      ((Cursor.start fr (X ++ lanes :: [k23BrOf R]) []).frame σ) = .ok h := by
     rw [stmtsFx_run_append, h0]
     show ((stmtFx ctx lanes lib).run h₀ >>= fun f => Except.ok f) = _
     rw [pin_lanes hP ctx lib ht h31, hl]
     rfl
-  exact ⟨next_start_dd61 (factsL_tid_plain N E C A T r tx) lanes_plain hrun hbx,
-    start_dd61_single (factsL_tid_plain N E C A T r tx) lanes_plain hrun hbx⟩
+  exact ⟨next_start_dd61 (hX) lanes_plain hrun hbx,
+    start_dd61_single (hX) lanes_plain hrun hbx⟩
 
 /-- A frame that binds `bx` and `tx` to `0`, with `bx` fixed (the CTA binder). -/
 def stageFrame (σ : DistState) : Expr.Frame := ⟨σ, [(`bx, .integer 0), (`tx, .integer 0)], [`bx], none⟩
@@ -1828,7 +1993,7 @@ theorem stmtsFx_lookup {ctx : Worker} {lib : Ops.Library} (x : Name) :
 open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
 /-- The `bx` branch has no scale query, so the query lowering keeps it. -/
 theorem lower_k23Br (a : ScaleArgs) : lowerStmt a k23Br = .ok k23Br := by
-  simp [k23Br, bx0, bxRest, chanLoop, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
+  simp [k23Br, k23BrOf, bx0, bxRest, chanLoop, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
     clearCall, dd61, dd70, stValue, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
     lowerStmt, lowerBody, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
     lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
@@ -1852,28 +2017,23 @@ theorem genK23_lowered_eq {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int
     bind, Except.bind, pure, Except.pure, hb] at h
   rw [← h]; rfl
 
-open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
-/-- **The start cursor, exactly.** -/
+/-- **The start cursor, exactly** (round 11, #2961 P14): the frame of `toExecFrame` with the
+exchange cells `wxs` bound and fixed in front (`wFrame`), on `occ0`, the lowered facts, `DD:56`,
+`DD:57` and the rewritten `bx` branch `k23BrW`. Restated in round 11 from `initialCursor` of the
+body. -/
 theorem genK23_start_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1)
     (htx : tx < 128) {p : Cursor}
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
     ∃ fr, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧
-      p = Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) [] := by
+      p = Cursor.start (wFrame r bx tx fr) (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  simp only [ScaleArgs.initialCursor, bind, Except.bind] at h
-  cases hf : (genArgs N E C T r bx tx).toExecFrame σ₀ none with
-  | error e => rw [hf] at h; cases h
-  | ok fr =>
-    rw [hf] at h
-    simp only at h
-    cases hl : lowerBody (genArgs N E C T r bx tx) (genBody N E C A T) with
-    | error e => rw [hl] at h; cases h
-    | ok ys =>
-      rw [hl] at h
-      cases h
-      rw [genK23_lowered_eq hr (Nat.lt_trans hr hN) htx hl]
-      exact ⟨fr, rfl, by simp [List.append_assoc]⟩
+  obtain ⟨fr, ys, hf, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+  rw [rewrite_genBody, occStart_eq] at hl
+  refine ⟨fr, hf, ?_⟩
+  rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]
+  simp only [rewrite_genBody, genArgs_lin]
+  rfl
 
 /-- Round 7: the K23 start cursor meets the condition of `program_eq_hides`: its walk stops at
 `DD:61` on the `bx == 0` path, and the `bx ≥ 1` path hides no site in a loop. -/
@@ -1884,6 +2044,41 @@ theorem start_hides (N E C A T r tx : Nat) (fr : Expr.Frame) :
   show hidesL [] Bool.false ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) = Bool.false
   rw [hidesL_append, hidesL_plain [] _ _ (factsL_tid_plain N E C A T r tx)]
   rfl
+
+/-- Round 11: `start_hides` on the generated start of `genK23_start_eq`. -/
+theorem start_hidesW (N E C A T r tx : Nat) (fr : Expr.Frame) :
+    hidesL (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) []).signals
+      Bool.false (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) []).todo =
+      Bool.false := by
+  show hidesL [] Bool.false (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) = Bool.false
+  rw [hidesL_append, hidesL_plain [] _ _ (factsL_tid_plainW N E C A T r tx)]
+  rfl
+
+/-- Round 11. The `occ0` store as a one-statement segment. -/
+theorem occ0_run {ctx : Worker} {lib : Ops.Library} (r tx : Nat) (σ : DistState)
+    (ns : List (Name × Expr.Scalar)) (fx : List Name) (fl : Option Expr.Floats) :
+    (stmtsFx ctx [occ0] lib).run ⟨σ, wxs r 0 tx ++ ns, fx, fl⟩ = .ok ⟨occW r tx σ, wxs r 0 tx ++ ns, fx, fl⟩ := by
+  show (Expr.step _ occ0 >>= fun f => Except.ok f) = _
+  rw [occ0_step]
+  rfl
+
+/-- The start names of thread `tx` of CTA `0` on rank `r`. -/
+def names0 (N E C T r : Nat) : List (Name × Expr.Scalar) :=
+  [(`bx, .integer (Int.ofNat 0))] ++ tensors N E C T r
+
+/-- The fixed names of every thread. -/
+def fixed0 (N E C T r : Nat) : List Name := (tensors N E C T r).map Prod.fst ++ [`bx]
+
+theorem toExecFrame_eq {args : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
+    {fr : Expr.Frame} (h : args.toExecFrame s fl = .ok fr) :
+    fr = ⟨s, args.binders.zip (args.cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
+      args.tensors, args.tensors.map Prod.fst ++ args.binders, fl⟩ := by
+  unfold ScaleArgs.toExecFrame at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h; rfl
 
 /-- **Stage 1 on the generated launch, under `K23ScalarPin`.** For thread `tx` of CTA `0` on rank
 `r`, at its start cursor: if the launch facts and `DD:56` run (to `h₀`) and the two `DD:57`
@@ -1897,7 +2092,8 @@ theorem genK23_cta0_dd61 (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.L
     {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
     (σ : DistState) {h₀ h : Expr.Frame}
     (h0 : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r ++ [tidL tx])
-      (genLib plan N E C T r 0 tx)).run (p.frame σ) = .ok h₀)
+      (genLib plan N E C T r 0 tx)).run
+        ⟨occW r tx σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, none⟩ = .ok h₀)
     (hl : (stmtsFx (genArgs N E C T r 0 tx).worker [laneA tx, laneB tx]
       (genLib plan N E C T r 0 tx)).run h₀ = .ok h) :
     ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok p) σ =
@@ -1906,13 +2102,14 @@ theorem genK23_cta0_dd61 (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.L
     SingleOwn (genAgent r 0 tx)
       (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok p) σ) := by
   obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr (Nat.succ_pos N) htx hs
+  have hfr := toExecFrame_eq hf
+  subst hfr
   rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx,
-    (program_eq_hides _ _ _ (start_hides N E C A T r tx fr)).2 σ]
-  have hfr : fr.names.lookup `bx = some (.integer 0) := by rw [toExecFrame_names hf]; rfl
+    (program_eq_hides _ _ _ (start_hidesW N E C A T r tx _)).2 σ]
   rw [stmtsFx_run_append] at h0
   cases e1 : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r)
       (genLib plan N E C T r 0 tx)).run
-      ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) with
+      ⟨occW r tx σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, none⟩ with
   | error e => rw [e1] at h0; cases h0
   | ok h1 =>
     rw [e1] at h0
@@ -1925,15 +2122,16 @@ theorem genK23_cta0_dd61 (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.L
     have hb1 : h₀.names.lookup `bx = some (.integer 0) := by
       rw [step_var_lookup hstep rfl,
         stmtsFx_lookup `bx (factsL N E C A T r) _ h1 rfl e1]
-      exact hfr
+      rfl
     have hb2 : h.names.lookup `bx = some (.integer 0) := by
       rw [stmtsFx_lookup `bx [laneA tx, laneB tx] h₀ h rfl hl]; exact hb1
-    have hfull : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r ++ [tidL tx])
-        (genLib plan N E C T r 0 tx)).run
-        ((Cursor.start fr ((factsL N E C A T r ++ [tidL tx]) ++ lanes :: [k23Br]) []).frame σ) =
-          .ok h₀ := by
-      rw [stmtsFx_run_append, e1]; exact h0
-    exact cta0_next_dd61 hP hfull ht (by omega) hl hb2
+    refine cta0_next_dd61 hP (factsL_tid_plainW N E C A T r tx) ?_ ht (by omega) hl hb2
+    rw [show (occ0 :: factsL N E C A T r) ++ [tidL tx] = [occ0] ++ (factsL N E C A T r ++ [tidL tx]) from rfl,
+      stmtsFx_run_append]
+    show ((stmtsFx _ [occ0] _).run ⟨σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, none⟩ >>= _) = _
+    rw [occ0_run]
+    show (stmtsFx _ (factsL N E C A T r ++ [tidL tx]) _).run _ = _
+    rw [stmtsFx_run_append, e1]; exact h0
 
 #axiomsClean step_var_lookup
 #axiomsClean step_int_lookup
@@ -2074,17 +2272,6 @@ and the `DD:65` branch into one chain; `q65_walk_lt` and `q65_walk_ge` then run 
 and `walk_if65_ge` on that cursor, and `q65_next_ge` gives the `DD:70` arrival for `tx ≥ N`. The chain is under `K23ScalarPin`, which the current front end
 refutes (`lanes_step`), so it is vacuous until the `DD:57` step (#2922) lands. -/
 
-theorem toExecFrame_eq {args : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
-    {fr : Expr.Frame} (h : args.toExecFrame s fl = .ok fr) :
-    fr = ⟨s, args.binders.zip (args.cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
-      args.tensors, args.tensors.map Prod.fst ++ args.binders, fl⟩ := by
-  unfold ScaleArgs.toExecFrame at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · cases h; rfl
-
 theorem ok_bind' {ε α β : Type} (a : α) (k : α → Except ε β) : (Except.ok a >>= k) = k a := rfl
 
 theorem eval_int {f : Expr.Frame} {n : Nat} (hn : n < 2^31) :
@@ -2191,16 +2378,12 @@ particular `num_experts // num_ranks` divides by a positive int32. -/
 def K23Sizes (N E C A T : Nat) : Prop :=
   0 < N ∧ 128 * N < 2^31 ∧ E < 2^31 ∧ C < 2^31 ∧ A < 2^31 ∧ T < 2^31
 
-/-- The start names of thread `tx` of CTA `0` on rank `r`. -/
-def names0 (N E C T r : Nat) : List (Name × Expr.Scalar) :=
-  [(`bx, .integer (Int.ofNat 0))] ++ tensors N E C T r
-
-/-- The fixed names of every thread. -/
-def fixed0 (N E C T r : Nat) : List Name := (tensors N E C T r).map Prod.fst ++ [`bx]
-
-/-- The frame after the launch facts, `DD:56` and the two `DD:57` assignments. -/
+/-- The frame after the launch facts, `DD:56` and the two `DD:57` assignments. Round 11
+(#2961 P14): the segment from the generated start runs the site-0 counter store `occ0` first, so
+the memory is `occW r tx σ` for the state `σ` at the start of the segment, and the exchange cells
+`wxs r 0 tx` are bound and fixed in front of the start names. -/
 def factFrame (N E C A T r tx : Nat) (σ : DistState) (fl : Option Expr.Floats) : Expr.Frame :=
-  ⟨σ, [(`warp_id, .integer ((tx / 32 : Nat) : Int)), (`lane_id, .integer ((tx % 32 : Nat) : Int)),
+  ⟨occW r tx σ, [(`warp_id, .integer ((tx / 32 : Nat) : Int)), (`lane_id, .integer ((tx % 32 : Nat) : Int)),
     (`tx, .integer (tx : Int)),
     (BlocksCut.countName `barrier_signal, .integer ((128 * N : Nat) : Int)),
     (BlocksCut.keyName `barrier_signal, .integer ((0 : Nat) : Int)),
@@ -2209,16 +2392,18 @@ def factFrame (N E C A T r tx : Nat) (σ : DistState) (fl : Option Expr.Floats) 
     (`num_tokens, .integer (T : Int)), (`num_warps, .integer ((128 / 32 : Nat) : Int)),
     (`num_local_experts, .integer ((E / N : Nat) : Int)), (`threads, .integer ((128 : Nat) : Int)),
     (`expert_alignment, .integer (A : Int)), (`num_channels, .integer (C : Int)),
-    (`num_experts, .integer (E : Int)), (`num_ranks, .integer (N : Int))] ++ names0 N E C T r,
-    fixed0 N E C T r, fl⟩
+    (`num_experts, .integer (E : Int)), (`num_ranks, .integer (N : Int))] ++ wxs r 0 tx ++ names0 N E C T r,
+    (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, fl⟩
 
-/-- CANDIDATE. **The launch facts run.** Under `K23Sizes`, for thread `tx < 128` of CTA `0` on
-rank `r < N`, the lowered launch facts, `DD:56` and the two `DD:57` assignments run from the
-start names to `factFrame` (the frame is explicit, so later stages read it by `rfl`). -/
-theorem genK23_facts_run {ctx : Worker} {lib : Ops.Library} {N E C A T r tx : Nat}
+/-- CANDIDATE. **The launch facts run** (round 11: from the frame after `occ0`). Under `K23Sizes`,
+for thread `tx < 128` of CTA `0` on rank `r < N`, the lowered launch facts, `DD:56` and the two
+`DD:57` assignments run from the start names after the counter store to `factFrame` (the frame
+is explicit, so later stages read it by `rfl`). -/
+theorem genK23_facts_run_occ {ctx : Worker} {lib : Ops.Library} {N E C A T r tx : Nat}
     (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (σ : DistState) (fl : Option Expr.Floats) :
     (stmtsFx ctx ((factsL N E C A T r ++ [tidL tx]) ++ [laneA tx, laneB tx]) lib).run
-      ⟨σ, names0 N E C T r, fixed0 N E C T r, fl⟩ = .ok (factFrame N E C A T r tx σ fl) := by
+      ⟨occW r tx σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, fl⟩ =
+        .ok (factFrame N E C A T r tx σ fl) := by
   obtain ⟨hN0, h128, hE, hC, hA, hT⟩ := hS
   rw [stmtsFx_foldlM `«#k23none» _ _ rfl]
   simp only [factsL, factoryFacts, SyncCut.declareThreads, MemCut.declareRanks, MemCut.declareDeepEP,
@@ -2229,6 +2414,19 @@ theorem genK23_facts_run {ctx : Worker} {lib : Ops.Library} {N E C A T r tx : Na
     | (rw [step_div_ii (i := E) (j := N)]; simp only [ok_bind'])
     | (rw [step_div_il (i := 128) (j := 32)]; simp only [ok_bind']))
   all_goals (try first | rfl | decide | omega)
+
+/-- CANDIDATE. **The start segment runs** (restated in round 11, #2961 P14): from the generated
+start names, `occ0`, the lowered launch facts, `DD:56` and the two `DD:57` assignments run to
+`factFrame`. -/
+theorem genK23_facts_run {ctx : Worker} {lib : Ops.Library} {N E C A T r tx : Nat}
+    (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (σ : DistState) (fl : Option Expr.Floats) :
+    (stmtsFx ctx (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ [laneA tx, laneB tx]) lib).run
+      ⟨σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, fl⟩ =
+        .ok (factFrame N E C A T r tx σ fl) := by
+  rw [show ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ [laneA tx, laneB tx] =
+      [occ0] ++ ((factsL N E C A T r ++ [tidL tx]) ++ [laneA tx, laneB tx]) from rfl,
+    stmtsFx_run_append, occ0_run, ok_bind']
+  exact genK23_facts_run_occ hS hr htx σ fl
 
 /-- The `DD:61`/`DD:70` site check on the names of CTA 0 after the facts. -/
 theorem k23_countOf {names : List (Name × Expr.Scalar)} {N : Nat} (h0 : 0 < N)
@@ -2294,11 +2492,12 @@ theorem genK23_cta0_chain (hP : K23ScalarPin) (plan : Ops.FillPlan) (env : Dist.
   obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr (Nat.succ_pos N) htx hs
   have hfr := toExecFrame_eq hf
   subst hfr
-  have hrun := genK23_facts_run (ctx := (genArgs N E C T r 0 tx).worker)
+  have hrun := genK23_facts_run_occ (ctx := (genArgs N E C T r 0 tx).worker)
     (lib := genLib plan N E C T r 0 tx) hS hr htx σ none
   rw [stmtsFx_run_append] at hrun
   cases e0 : (stmtsFx (genArgs N E C T r 0 tx).worker (factsL N E C A T r ++ [tidL tx])
-      (genLib plan N E C T r 0 tx)).run ⟨σ, names0 N E C T r, fixed0 N E C T r, none⟩ with
+      (genLib plan N E C T r 0 tx)).run
+      ⟨occW r tx σ, wxs r 0 tx ++ names0 N E C T r, (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r, none⟩ with
   | error e => rw [e0] at hrun; cases hrun
   | ok h₀ =>
     rw [e0] at hrun
@@ -3275,7 +3474,7 @@ theorem genK23_cta0_dd66_cell (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
       ((q66 (q65 (factFrame N E C A T r tx σ none) σ') (g66 (factFrame N E C A T r tx σ none) σ' σ'' z)).resolveSt
         (genAgent r 0 tx) st66Args).toOption.getD .finish :=
   genK23_cta0_dd66_lt plan env σ₀ hr htx hlt σ σ' σ''
-    (v66_run (N := N) (r := r) (tx := tx) rfl rfl hlt (by show MemCut.valueName ∉ fixed0 N E C T r; simp [fixed0, tensors, MemCut.valueName]) rfl hz)
+    (v66_run (N := N) (r := r) (tx := tx) rfl rfl hlt (by show MemCut.valueName ∉ (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors, MemCut.valueName]) rfl hz)
 
 
 /-- CANDIDATE. **`DD:70` for `tx < N`: the arrival after the word release.** At the continuation
@@ -3523,8 +3722,8 @@ theorem F67_facts (N E C A T r tx : Nat) (σ σ' σ'' σ₁ : DistState) (z : In
     F.names.lookup MemCut.valueName = some (.integer (Int32.ofInt z).toInt) ∧
     MemCut.valueName ∉ F.fixed ∧ F.fixed.contains `i = Bool.false := by
   refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
-  · show MemCut.valueName ∉ fixed0 N E C T r; simp [fixed0, tensors, MemCut.valueName]
-  · show (fixed0 N E C T r).contains `i = Bool.false; simp [fixed0, tensors]
+  · show MemCut.valueName ∉ (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors, MemCut.valueName]
+  · show ((wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r).contains `i = Bool.false; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors]
 
 theorem idx_lt {N E tx v : Nat} (hlt : tx < N) (hv : v < E / N) : tx * (E / N) + v < E := by
   have h1 : tx * (E / N) + v < (tx + 1) * (E / N) := by rw [Nat.succ_mul]; omega
@@ -3833,5 +4032,200 @@ theorem genK23_cta0_dd67_st (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 #print axioms genK23_dd66_next
 #print axioms st68_ok
 #print axioms genK23_cta0_dd67_st
+
+/-! ## Round 11: the CTA 0 chain as one run, and the `bx ≥ 1` arm -/
+
+/-- Round 11. **A run of one thread's own events.** At each state of the list, the program's next
+event at the current cursor is a singleton group whose member is the thread's own, and the run
+continues at its continuation, whatever values the group reads. -/
+inductive OwnPath (l : Launch (Except String Cursor)) (a : Agent) :
+    Except String Cursor → List (DistState × Emission) → Except String Cursor → Prop
+  | nil (pc : Except String Cursor) : OwnPath l a pc [] pc
+  | cons {pc pc' pc'' : Except String Cursor} {σ : DistState} {e : Emission}
+      {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {rest : List (DistState × Emission)}
+      (h : (l.program a).next pc σ = .emitGroup e [] k) (hk : ∀ vs, k vs = pc') (he : e.actor = a)
+      (tail : OwnPath l a pc' rest pc'') : OwnPath l a pc ((σ, e) :: rest) pc''
+
+theorem OwnPath.append {l : Launch (Except String Cursor)} {a : Agent} {pc pc' pc'' : Except String Cursor}
+    {xs ys : List (DistState × Emission)} (h1 : OwnPath l a pc xs pc') (h2 : OwnPath l a pc' ys pc'') :
+    OwnPath l a pc (xs ++ ys) pc'' := by
+  induction h1 with
+  | nil => exact h2
+  | cons h hk he _ ih => exact .cons h hk he (ih h2)
+
+/-- The `DD:68` store event of iteration `v`, with the value `z` read. -/
+def st68Ev (N E r tx v : Nat) (z : Int) : Emission :=
+  ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_expert_buffer"⟩, r * (E / N) + v⟩ .plain,
+    .store (.of .int (Int32.ofInt z).toInt)⟩
+
+/-- Round 11. **The `DD:67` iterations after the first, as one run** (CTA 0, `tx < N`): from the
+cursor after iteration `v`'s store, the iterations `vs` emit their `DD:68` stores, iteration `v'`
+at state `σi v'` with the value `zs v'` its cell holds, and the run ends after the last iteration's
+store with no iteration left. -/
+theorem genK23_dd68_iters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' : DistState) (z66 : Int) (σi : Nat → DistState) (zs : Nat → Int) {R : List Statement}
+    (hz : ∀ v < E / N, ((σi v).cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩).readAs .int = some (zs v))
+    (hw : ∀ v < E / N, -2^31 < (Int32.ofInt (zs v)).toInt) :
+    ∀ (vs : List Nat) (v : Nat) (w : Int) (σa : DistState), v < E / N → -2^31 < w → w < 2^31 →
+      (∀ v' ∈ vs, v' < E / N) →
+      ∃ vl wl σl, vl < E / N ∧ -2^31 < wl ∧ wl < 2^31 ∧
+        OwnPath (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx)
+          (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] vs R))
+          (vs.map fun v' => (σi v', st68Ev N E r tx v' (zs v')))
+          (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σl) vl [rb68 wl] [] R))
+  | [], v, w, σa, hv, hw0, hw1, _ => ⟨v, w, σa, hv, hw0, hw1, .nil _⟩
+  | v' :: vs, v, w, σa, hv, hw0, hw1, hvs => by
+    have hv' : v' < E / N := hvs v' (List.mem_cons_self ..)
+    obtain ⟨vl, wl, σl, h1, h2, h3, hp⟩ :=
+      genK23_dd68_iters plan env σ₀ hr htx hlt hE σ σ' σ'' z66 σi zs hz hw vs v'
+        (Int32.ofInt (zs v')).toInt (σi v') hv' (hw v' hv') (Int32.toInt_lt _)
+        (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
+    exact ⟨vl, wl, σl, h1, h2, h3, .cons (genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ''
+      σa (σi v') hv hv' hw0 hw1 (hz v' hv') (hw v' hv')) (fun _ => rfl) rfl hp⟩
+
+/-- Round 11. The `DD:70` word release and arrival events of thread `tx < N` of CTA 0. -/
+def rel70Ev (N r tx : Nat) : Emission :=
+  ⟨genAgent r 0 tx, BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r tx, .noValue⟩
+
+def arr70Ev (N r tx : Nat) : Emission := ⟨genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2, .noValue⟩
+
+/-- CANDIDATE (round 11, #2961 P14). **CTA 0, `tx < N`: the generated launch from its start
+cursor to the `DD:70` arrival, as one run of the thread's own events.** At states `σ`, `σ'`,
+`σ''`, `σi v` (one per `DD:67` iteration `v < E / N`), `σr` and `σa`, the events are, in order:
+the `DD:61` arrival and return, the `DD:66` store, the `DD:68` store of every iteration, the
+`DD:70` word release into `barrier_signal[r]` of peer `tx`, and the `DD:70` arrival. The only
+hypotheses are the named input premise `K23Sizes`, `N ≤ E`, the cell premises (`hz66`, `hz`: the
+cells read hold integers) and `-2^31 < w` on each truncated `DD:68` value (`hw`). This composes
+`genK23_cta0_chain`, `genK23_dd66_next`, `genK23_cta0_dd67_st`, `genK23_dd68_iters`,
+`genK23_dd68_last_lt` and `genK23_dd70_arrive_lt`. -/
+theorem genK23_cta0_run_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (hNE : N ≤ E) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (σ σ' σ'' σr σa : DistState) (σi : Nat → DistState) {z66 : Int} (zs : Nat → Int)
+    (hz66 : (σ''.cell ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩).readAs .int = some z66)
+    (hz : ∀ v < E / N, ((σi v).cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩).readAs .int = some (zs v))
+    (hw : ∀ v < E / N, -2^31 < (Int32.ofInt (zs v)).toInt) :
+    ∃ pc', OwnPath (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (.ok p)
+      ([(σ, ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0, .noValue⟩),
+        (σ', ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1, .noValue⟩),
+        (σ'', ⟨genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain,
+          .store (.of .int (Int32.ofInt z66).toInt)⟩)] ++
+       (List.range (E / N)).map (fun v => (σi v, st68Ev N E r tx v (zs v))) ++
+       [(σr, rel70Ev N r tx), (σa, arr70Ev N r tx)]) pc' := by
+  have hE : E < 2^31 := hS.2.2.1
+  have hk0 : 0 < E / N := Nat.div_pos hNE hS.1
+  obtain ⟨h1, h2, -⟩ := genK23_cta0_chain k23ScalarPin plan env σ₀ hS hr htx hs σ σ' σ''
+  have h3 := genK23_dd66_next plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σ'' hz66
+  have h4 := genK23_cta0_dd67_st plan env σ₀ (C := C) (A := A) (T := T) (z66 := z66) hr htx hlt hNE hE
+    (q65 (factFrame N E C A T r tx σ none) σ') rfl σ σ' σ'' (σi 0) (hz 0 hk0) (hw 0 hk0)
+  obtain ⟨vl, wl, σl, hvl, hwl0, hwl1, hp⟩ :=
+    genK23_dd68_iters plan env σ₀ (C := C) (A := A) (T := T) (R := (bx0 Bool.true).tail.tail) hr htx hlt hE
+      σ σ' σ'' z66 σi zs hz hw (List.range (E / N)).tail 0 (Int32.ofInt (zs 0)).toInt (σi 0) hk0
+      (hw 0 hk0) (Int32.toInt_lt _)
+      (fun x hx => List.mem_range.1 (List.mem_of_mem_tail hx))
+  have h5 := genK23_dd68_last_lt plan env σ₀ (C := C) (A := A) (T := T) hr htx hlt hE σ σ' σ'' σl σr hvl hwl0 hwl1
+    (z66 := z66)
+  have h6 := genK23_dd70_arrive_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σl σa
+    (.integer (Int32.ofInt z66).toInt) (bx0 Bool.true).tail.tail.tail
+  rw [range_cons hk0, List.map_cons]
+  exact ⟨_, .cons h1 (fun _ => rfl) rfl (.cons h2 (fun _ => rfl) rfl (.cons h3 (fun _ => rfl) rfl
+    (.cons h4 (fun _ => rfl) rfl (OwnPath.append hp
+      (.cons h5 (fun _ => rfl) rfl (.cons h6 (fun _ => rfl) rfl (.nil _)))))))⟩
+
+/-- CANDIDATE (round 11). **CTA 0, `tx ≥ N`: from the start cursor to the `DD:70` arrival, as one
+run** (`genK23_cta0_dd70_ge`), under `K23Sizes` only. -/
+theorem genK23_cta0_run_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
+    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (σ σ' σ'' : DistState) :
+    ∃ pc', OwnPath (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (.ok p)
+      [(σ, ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0, .noValue⟩),
+       (σ', ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1, .noValue⟩),
+       (σ'', arr70Ev N r tx)] pc' := by
+  obtain ⟨h1, h2, h3⟩ := genK23_cta0_dd70_ge plan env σ₀ hS hr htx hge hs σ σ' σ''
+  exact ⟨_, .cons h1 (fun _ => rfl) rfl (.cons h2 (fun _ => rfl) rfl (.cons h3 (fun _ => rfl) rfl (.nil _)))⟩
+
+/-- `DD:110`, the lane loop body of a CTA `bx ≥ 1`: `cnt[0] += is_token_in_rank[i, dst_rank]`. -/
+def dd110 : Statement := .update (wr `cnt [vz 0]) .add (rd `is_token_in_rank [vi `i, vi `dst_rank])
+
+/-- The lane loop `DD:109`–`DD:110`. -/
+def lane110 : Statement :=
+  .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
+    .pos (vz 32)] [dd110]
+
+/-- The lane loop is statement 5 of the rewritten channel loop `chanLoopW`. -/
+theorem chanLoopW_dd110 : ∃ bs it args body, chanLoopW = .loop bs it args body ∧ body[5]? = some lane110 :=
+  ⟨_, _, _, _, rfl, rfl⟩
+
+open private assign binary from VeriTile.TileLang.DSL.Expr in
+/-- CANDIDATE, refusal witness (round 11). **`DD:110` is refused when it runs**: `cnt` is an int32
+`alloc_var` cell and `is_token_in_rank` a bool tensor (`tensors`), and `Expr.step` adds an integer
+and a boolean only through `binary`, which refuses the pair. In the source the bool is promoted to
+int32 (TVM `BinaryOpMatchTypes`); no front-end step reads that promotion. This is the next refusal
+of the CTAs `bx ≥ 1` after #2961 (inventory row K23.7 of #2804). That the walk of such a thread
+reaches `DD:110` (through `DD:100`–`DD:109`) is not proved here. -/
+theorem dd110_refused {g : Expr.Frame} {x : Int} {b : Bool}
+    (hc : Expr.eval g (.index `cnt [.atIndex (.integer 0)]) = .ok (.integer x))
+    (hb : Expr.eval g (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `dst_rank)]) =
+      .ok (.boolean b)) :
+    Expr.step g dd110 = .error "incompatible scalar operands" := by
+  have e : Expr.step g dd110 = (do
+      let old ← Expr.eval g (.index `cnt [.atIndex (.integer 0)])
+      assign g (.index `cnt [.atIndex (.integer 0)]) (← binary g.floats .add old
+        (← Expr.eval g (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `dst_rank)])))) := rfl
+  rw [e, hc, hb]
+  rfl
+
+#axiomsClean rewrite_genBody
+#axiomsClean genArgs_lin
+#axiomsClean generatedStart_ok
+#axiomsClean occ0_step
+#axiomsClean eval_zero
+#axiomsClean subs_zero
+#axiomsClean lookup_occ
+#axiomsClean lower_k23BrW
+#axiomsClean lower_occ0
+#axiomsClean occStart_eq
+#axiomsClean genK23_loweredW_eq
+#axiomsClean factsL_tid_plainW
+#axiomsClean start_hidesW
+#axiomsClean occ0_run
+#axiomsClean k23BrOf_nested
+#axiomsClean genK23_start
+#axiomsClean genK23_start_sym
+#axiomsClean genK23_start_some
+#axiomsClean genK23_start_shape
+#axiomsClean genK23_start_scoped
+#axiomsClean genK23_start_eq
+#axiomsClean genK23_unrollStarts
+#axiomsClean walk_start_dd61
+#axiomsClean next_start_dd61
+#axiomsClean start_dd61_single
+#axiomsClean cta0_next_dd61
+#axiomsClean genK23_facts_run_occ
+#axiomsClean genK23_facts_run
+#axiomsClean genK23_cta0_chain
+#axiomsClean genK23_cta0_dd70_ge
+#axiomsClean OwnPath.append
+#axiomsClean genK23_dd68_iters
+#axiomsClean genK23_cta0_run_lt
+#axiomsClean genK23_cta0_run_ge
+#axiomsClean chanLoopW_dd110
+#axiomsClean dd110_refused
+#print axioms rewrite_genBody
+#print axioms generatedStart_ok
+#print axioms occ0_step
+#print axioms genK23_start
+#print axioms genK23_start_eq
+#print axioms genK23_start_scoped
+#print axioms genK23_unrollStarts
+#print axioms genK23_facts_run
+#print axioms genK23_cta0_chain
+#print axioms genK23_dd68_iters
+#print axioms genK23_cta0_run_lt
+#print axioms genK23_cta0_run_ge
+#print axioms dd110_refused
 
 end VeriTile.Bench.DeepEP.GeneratedK23
