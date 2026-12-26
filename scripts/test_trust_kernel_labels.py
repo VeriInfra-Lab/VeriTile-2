@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from check_trust_kernel_labels import REGISTRY, ROOT, check_registry, documented_labels
 
 
-# The 51 label occurrences on the ten nonempty production registrations in #550.
+# The 54 label occurrences on the eleven nonempty production registrations (#550; A26, #2882).
 # Keep this independent of both the document parser and the live Lean registry.
 EXPECTED = [
     ["Triton-distributed reduce_scatter.py", "Triton-distributed allgather_gemm.py",
@@ -27,13 +27,14 @@ EXPECTED = [
      "D3 all_to_all_v_2d_inter_node_kernel", "D4 reduce_topk_reduce_scatter_a2a_intra_node_kernel",
      "D5 reduce_topk_allreduce_kernel", "D6 _copy_and_reset_and_barrier_all_kernel"],
     ["K23", "K24", "K25", "K26", "K27", "K28"],
+    ["K25", "K26", "K28"],
 ]
 
 
 class DocumentedLabels(unittest.TestCase):
     def test_registered_labels(self):
         known = documented_labels()
-        self.assertEqual(sum(len(row) for row in EXPECTED), 51)
+        self.assertEqual(sum(len(row) for row in EXPECTED), 54)
         for row in EXPECTED:
             for label in row:
                 with self.subTest(label=label):

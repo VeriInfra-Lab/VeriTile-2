@@ -157,6 +157,11 @@ warp-scope calls complete only once every thread of that warp has called `quiet`
 NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged. -/
 opaque warp_quiet_completes_warp_calls : Prop
 
+/-- A26 (signed 2026-12-26, owner list 84 item 2). The poll loops of DeepEP v1's intranode TileScale port
+that PrimitiveSources.md §7 A26 names (K25, K26, K28): a theorem that takes this premise states its
+conclusion only for runs in which the peer makes progress within `N` steps, `N` a theorem parameter. -/
+opaque deepep_v1_poll_loop_bounded : Prop
+
 end Assumption
 
 namespace TrustAssumptions
@@ -381,6 +386,11 @@ def warp_quiet_completes_warp_calls : TrustAssumption :=
      "warp has called quiet. NVSHMEM 3.6.5 does not contain this sentence; D7 is unchanged.")
     ["D3 all_to_all_v_2d_inter_node_kernel"]
 
+def deepep_v1_poll_loop_bounded : TrustAssumption :=
+  semantic `deepep_v1_poll_loop_bounded Assumption.deepep_v1_poll_loop_bounded
+    "PrimitiveSources.md §7 A26"
+    ["K25", "K26", "K28"]
+
 /-- The built-in registry entries, pairing each statement and its metadata. -/
 def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
   #[(``Assumption.undocumented_scope_order_vocabulary, ``undocumented_scope_order_vocabulary),
@@ -412,7 +422,8 @@ def builtinTrustAssumptionDeclarations : Array (Name × Name) :=
       (``Assumption.d4_ring_signal_wait_acquire, ``d4_ring_signal_wait_acquire),
       (``Assumption.d3_signal_wait_acquire, ``d3_signal_wait_acquire),
       (``Assumption.t08_ring_wait_acquire, ``t08_ring_wait_acquire),
-      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls)]
+      (``Assumption.warp_quiet_completes_warp_calls, ``warp_quiet_completes_warp_calls),
+      (``Assumption.deepep_v1_poll_loop_bounded, ``deepep_v1_poll_loop_bounded)]
 
 /-- Opaque components of built-in named premises, not additional assumptions.
 A dependency on a component is reported under its owner's registered name
