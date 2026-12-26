@@ -1894,39 +1894,42 @@ noncomputable def threadLaunchLib (env : Dist.Launch Unit) (σ : DistState)
       | some a => if actor = a.threadAgent then program a.worker a.signalRegion (lib a)
         else blocked actor
       | none => blocked actor
-    start := fun actor => match Nested.uniformCheck body with
+    start := fun actor => match ThreadReturn.uniformCheck body with
       | .ok _ => (threads actor).map fun a =>
         if actor = a.threadAgent then WarpShuffle.generatedStart a σ body signals floats
         else .error "TileScale thread identity mismatch"
       | .error e => (threads actor).map fun _ => .error e }
 
-/-- UNSIGNED (#2804 P12). A body with no warp exchange site starts as `Nested.threadLaunch`. -/
+/-- UNSIGNED (#2804 P12 / F11). A body with no `T.thread_return()` and no warp exchange site
+starts as `Nested.threadLaunch`. -/
 theorem threadLaunchLib_start {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library}
+    (hr : ThreadReturn.hasReturn body = Bool.false)
     (hw : (WarpShuffle.rewrite body).2 = 0) :
     (threadLaunchLib env σ threads body signals floats lib).start =
       (Nested.threadLaunch env σ threads body signals floats lib).start := by
   funext actor
   simp only [threadLaunchLib, Nested.threadLaunch, Scale.threadLaunch,
-    WarpShuffle.generatedStart_none hw]
+    ThreadReturn.uniformCheck_of_not_hasReturn hr, WarpShuffle.generatedStart_none hr hw]
   rfl
 
-/-- UNSIGNED (#2804 P12). A participating thread of a body that passes `uniformCheck` starts at
-`WarpShuffle.generatedStart`. -/
+/-- UNSIGNED (#2804 P12 / F11). A participating thread of a body that passes
+`ThreadReturn.uniformCheck` starts at `WarpShuffle.generatedStart`. -/
 theorem threadLaunchLib_start_warp {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
-    (h : threads a.threadAgent = some a) (hu : Nested.uniformCheck body = .ok ()) :
+    (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ()) :
     (threadLaunchLib env σ threads body signals floats lib).start a.threadAgent =
       some (WarpShuffle.generatedStart a σ body signals floats) := by
   simp [threadLaunchLib, h, hu]
 
-/-- UNSIGNED (#2804 P12). A body that fails `uniformCheck` starts no participant. -/
+/-- UNSIGNED (#2804 P12 / F11). A body that fails `ThreadReturn.uniformCheck` starts no
+participant. -/
 theorem threadLaunchLib_refused {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} {e : String}
-    (h : Nested.uniformCheck body = .error e) (actor : Agent) :
+    (h : ThreadReturn.uniformCheck body = .error e) (actor : Agent) :
     (threadLaunchLib env σ threads body signals floats lib).start actor =
       (threads actor).map fun _ => .error e := by
   simp only [threadLaunchLib, h]
