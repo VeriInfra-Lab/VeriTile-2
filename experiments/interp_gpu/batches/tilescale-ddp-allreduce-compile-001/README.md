@@ -25,6 +25,8 @@ in-scope TileScale multimem allreduce kernels from the pinned source
 
 ### Held run-batch design invariants (for future NVSwitch execution)
 
+- **Distributed run fields:** When NVSwitch hardware is available, the held run batch uses `mode: "dist"`,
+  `ranks: 2`, `launcher: "tilescale"`, and `repeats: 5` (matching the design note for multi-rank execution).
 - **Input classes:** Integer inputs in the held run batch use `dtype: "int32"` with
   `gen: { "class": "normal", "seed": <k>, "low": -32, "high": 32 }` (or `low: -16, high: 16` for `bf16`),
   matching `scripts/interp/gen_inputs.py` (`CLASSES = ('normal', 'boundary', 'special')`).
