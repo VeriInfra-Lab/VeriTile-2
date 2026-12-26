@@ -14175,8 +14175,8 @@ the phases 2 and 1 over the expert segment's end frame `g2`, with `g2`'s fixed n
 layer, and `g2` has `g1`'s (`dl95C_take1_fields`). So the resumed frame binds every name the
 reduction uses as the head run's end frame `g1` does, and `genK22C_expRed_post_fp` gives the
 reduction's footprint there in hand terms. Its memory premises `hmb`, `hme` (the two range cells
-after the barrier are `g1`'s) are what the DL-85 barrier relation's memory field must supply; that
-field is not yet proved. The post-barrier `OccSim` also needs the converse inclusions (every hand
+after the barrier are `g1`'s) are what the DL-85 barrier relation's memory field must supply; round
+31 derives them in §53 (`genK22C_expBarrier_rangeCells`). The post-barrier `OccSim` also needs the converse inclusions (every hand
 load and the hand store are generated accesses, which needs the reduction to run) and the tail
 `DL:110–116` on expert CTAs: not yet proved. -/
 
@@ -14286,8 +14286,8 @@ from the head run's end frame `g1` (the facts of `genK22_lowHead8_ok` on the sta
 expert segment `g1 → g2` and the resumed cursor `p2` of the barrier round
 (`genK22C_expertBarrier_resume_names`), the frame `p2.frame σ'` binds every name the reduction
 `DL:103–108` uses as `g1` does, and `num_tokens_per_expert` as the launch does (`K22NtpeInput`).
-With the two range cells of `σ'` equal to `g1`'s (`hmb`, `hme`, the memory field the DL-85 barrier
-relation does not yet carry), the reduction there writes only the cells of `sum` and the `k22φ`
+With the two range cells of `σ'` equal to `g1`'s (`hmb`, `hme`, the memory field of the DL-85
+barrier, which `genK22C_expBarrier_rangeCells` of round 31 derives), the reduction there writes only the cells of `sum` and the `k22φ`
 image of the hand `expGlobalStore` cell, and reads only thread-local cells and the `k22φ` images of
 the hand `expRedLoad` cells, both only when `tx < L.expertCount bx`. -/
 theorem genK22C_expRed_post_fp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
