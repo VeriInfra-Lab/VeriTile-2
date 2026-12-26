@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.CursorNested
+import VeriTile.TileLang.Scale.WarpShuffle
 
 /-! UNSIGNED (#2804 F7c). Communication sites in static serial loops.
 
@@ -1879,8 +1880,11 @@ theorem threadLaunch_sound {env : Dist.Launch Unit} {σ : DistState}
   exact program_sound ha a.signalRegion pc hs
 
 /-- UNSIGNED (#2804 P5b). `Nested.threadLaunch` with this module's program and the per-thread
-library `lib`. The starts are `Nested.threadLaunch`'s, not unrolled: the walk itself takes every
-admitted serial loop iteration by iteration (`dynamic?`), literal headers included. -/
+library `lib`. The starts are not unrolled: the walk itself takes every admitted serial loop
+iteration by iteration (`dynamic?`), literal headers included. Since #2804 P12 a participating
+thread starts at `WarpShuffle.generatedStart`: a body with no warp exchange site starts as in
+`Nested.threadLaunch` (`threadLaunchLib_start`), and a body with one reads each site from the
+thread's exchange cells under the named premise `WarpShuffle.Faithful` (DL-158, DL-159). -/
 noncomputable def threadLaunchLib (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats) (lib : ScaleArgs → Ops.Library) :
@@ -1889,7 +1893,43 @@ noncomputable def threadLaunchLib (env : Dist.Launch Unit) (σ : DistState)
     program := fun actor => match threads actor with
       | some a => if actor = a.threadAgent then program a.worker a.signalRegion (lib a)
         else blocked actor
-      | none => blocked actor }
+      | none => blocked actor
+    start := fun actor => match Nested.uniformCheck body with
+      | .ok _ => (threads actor).map fun a =>
+        if actor = a.threadAgent then WarpShuffle.generatedStart a σ body signals floats
+        else .error "TileScale thread identity mismatch"
+      | .error e => (threads actor).map fun _ => .error e }
+
+/-- UNSIGNED (#2804 P12). A body with no warp exchange site starts as `Nested.threadLaunch`. -/
+theorem threadLaunchLib_start {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library}
+    (hw : (WarpShuffle.rewrite body).2 = 0) :
+    (threadLaunchLib env σ threads body signals floats lib).start =
+      (Nested.threadLaunch env σ threads body signals floats lib).start := by
+  funext actor
+  simp only [threadLaunchLib, Nested.threadLaunch, Scale.threadLaunch,
+    WarpShuffle.generatedStart_none hw]
+  rfl
+
+/-- UNSIGNED (#2804 P12). A participating thread of a body that passes `uniformCheck` starts at
+`WarpShuffle.generatedStart`. -/
+theorem threadLaunchLib_start_warp {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) (hu : Nested.uniformCheck body = .ok ()) :
+    (threadLaunchLib env σ threads body signals floats lib).start a.threadAgent =
+      some (WarpShuffle.generatedStart a σ body signals floats) := by
+  simp [threadLaunchLib, h, hu]
+
+/-- UNSIGNED (#2804 P12). A body that fails `uniformCheck` starts no participant. -/
+theorem threadLaunchLib_refused {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {lib : ScaleArgs → Ops.Library} {e : String}
+    (h : Nested.uniformCheck body = .error e) (actor : Agent) :
+    (threadLaunchLib env σ threads body signals floats lib).start actor =
+      (threads actor).map fun _ => .error e := by
+  simp only [threadLaunchLib, h]
 
 theorem threadLaunchLib_program {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
