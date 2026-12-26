@@ -45,6 +45,15 @@ def int32Limit : Nat := 2^31
 
 /-! ## 1. `ScaleArgs` structure and validation -/
 
+/-- #2804 P11. A name the lowering reserves for its own state: one of its components begins
+with `#`. This covers every internal name the TileScale lowering introduces (`SyncCut.phaseName`,
+`SyncCut.threadsName`, `BlocksCut.keyName n`, `PutVecCut.cellName x`, `WarpShuffle.exchangeName`,
+...). No Python identifier contains `#`, so no source binder is refused. -/
+def isLoweringName : Name → Bool
+  | .anonymous => Bool.false
+  | .str p s => s.toList.head? == some '#' || isLoweringName p
+  | .num p _ => isLoweringName p
+
 /-- Per-agent launch and execution arguments for the TileScale front end (#2595, §2.2).
 Extends the local `Exec.Context` parameters with rank/world geometry, 3D thread
 coordinates, symmetric-heap membership, and signal-region metadata. -/
@@ -75,6 +84,8 @@ structure ScaleArgs where
   rounding : RoundingModel := .triv
   /-- Hardware GEMM support table for local `T.gemm` contracts. -/
   support : Ops.GemmSupport
+  /-- #2804. The factory captures that allocation extents may name (`Exec.captures`). -/
+  consts : List (Name × Expr.Scalar) := []
 
 namespace ScaleArgs
 
@@ -84,7 +95,7 @@ def mode (_ : ScaleArgs) : Mode := .tileScale
 /-- Projection to step 1's local `Exec.Context`. -/
 def execContext (args : ScaleArgs) : Exec.Context :=
   { mode := .tileScale, rounding := args.rounding, support := args.support,
-    allocs := args.allocs, cta := args.cta }
+    allocs := args.allocs, cta := args.cta, consts := args.consts }
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
@@ -144,7 +155,8 @@ def valid (args : ScaleArgs) : Bool :=
   decide (args.threads.prod < int32Limit) &&
   Expr.inBounds args.threadCoord args.threads &&
   decide (args.tensors.map Prod.fst ++ args.binders).Nodup &&
-  args.tensors.all isRegionEntry
+  args.tensors.all isRegionEntry &&
+  args.binders.all (fun b => !isLoweringName b)
 
 /-- Propositional validity of `ScaleArgs`. -/
 structure Valid (args : ScaleArgs) : Prop where
@@ -164,18 +176,26 @@ structure Valid (args : ScaleArgs) : Prop where
   threadCoord_inBounds : Expr.inBounds args.threadCoord args.threads = Bool.true
   names_nodup : (args.tensors.map Prod.fst ++ args.binders).Nodup
   tensors_regions : ∀ e ∈ args.tensors, isRegionEntry e = Bool.true
+  /-- #2804 P11. No grid binder is a reserved internal name. -/
+  binders_unreserved : ∀ b ∈ args.binders, isLoweringName b = Bool.false
 
 theorem valid_iff (args : ScaleArgs) : args.valid = Bool.true ↔ args.Valid := by
   unfold valid
-  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true,
+    Bool.not_eq_true']
   constructor
-  · rintro ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩
+  · rintro ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
   · intro h
-    exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h.rank_lt, h.numRanks_lt⟩, h.cta_rank⟩, ⟨h.grid_len_lo, h.grid_len_hi⟩⟩,
+    exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h.rank_lt, h.numRanks_lt⟩, h.cta_rank⟩, ⟨h.grid_len_lo, h.grid_len_hi⟩⟩,
       h.pid_len⟩, h.binders_len⟩, h.grid_bounds⟩, h.pid_inBounds⟩, h.threads_len⟩,
       h.threadCoord_len⟩, h.threads_bounds⟩, h.threads_prod_lt⟩, h.threadCoord_inBounds⟩,
-      h.names_nodup⟩, h.tensors_regions⟩
+      h.names_nodup⟩, h.tensors_regions⟩, h.binders_unreserved⟩
+
+/-- #2804 P11. A valid `ScaleArgs` binds no reserved internal name as a grid binder. -/
+theorem not_mem_binders_of_reserved {args : ScaleArgs} (hv : args.Valid) {n : Name}
+    (hn : isLoweringName n = Bool.true) : n ∉ args.binders := fun hm => by
+  simp [hv.binders_unreserved n hm] at hn
 
 theorem laneIdx_lt_warpSize (args : ScaleArgs) : args.laneIdx < warpSize :=
   Nat.mod_lt _ (by decide)
@@ -386,6 +406,21 @@ theorem toExecFrame_lookup_tensor {args : ScaleArgs} {s : DistState} {fl : Optio
   rw [lookup_append_right hnotB]
   exact lookup_of_nodup_mem hndT hmem
 
+/-- Admit `args` when `valid`. A reserved internal name as a grid binder gets its own message
+(#2804 P11). -/
+private def validateArgs (args : ScaleArgs) : Except String ScaleArgs :=
+  if args.binders.any isLoweringName then .error "grid binder uses a reserved internal name"
+  else if args.valid then .ok args else .error "invalid TileScale launch arguments"
+
+private theorem validateArgs_valid {args out : ScaleArgs}
+    (h : validateArgs args = .ok out) : out.Valid := by
+  unfold validateArgs at h
+  split at h
+  · cases h
+  · cases hv : args.valid with
+    | «false» => simp [hv] at h
+    | «true» => simp [hv] at h; subst h; exact (valid_iff args).1 hv
+
 /-- Construct validated `ScaleArgs` from step 1's `Exec.Launch`. -/
 def fromLaunch (l : Exec.Launch) (rank numRanks : Nat) (cta : Cta)
     (threads threadCoord : List Nat) (symmetric : RegionName → Bool)
@@ -402,7 +437,7 @@ def fromLaunch (l : Exec.Launch) (rank numRanks : Nat) (cta : Cta)
     allocs := l.allocs,
     rounding, support
   }
-  if args.valid then .ok args else .error "invalid TileScale launch arguments"
+  validateArgs args
 
 /-- Evaluate a static specialized dimension expression (including `T.ceildiv`, `//`, `*`, `+`). -/
 private def evalStaticDim (v : Value) : Except String Nat := do
@@ -448,16 +483,6 @@ private def scaleTensorsAt (rank : Rank) (params : List Parameter) (pre : List S
     else
       (inputs ++ decls.created).mapM fun (n, sh, ty) => do
         return (n, .region (← scaleRegion ⟨.global rank, ⟨n.toString⟩, 0⟩ sh ty))
-
-private def validateArgs (args : ScaleArgs) : Except String ScaleArgs :=
-  if args.valid then .ok args else .error "invalid TileScale launch arguments"
-
-private theorem validateArgs_valid {args out : ScaleArgs}
-    (h : validateArgs args = .ok out) : out.Valid := by
-  unfold validateArgs at h
-  cases hv : args.valid with
-  | «false» => simp [hv] at h
-  | «true» => simp [hv] at h; subst h; exact (valid_iff args).1 hv
 
 private def extractLaunchParams (p : Program) :
     Except String (List Parameter × List Statement) :=
@@ -552,7 +577,7 @@ theorem fromLaunch_valid {l : Exec.Launch} {rank numRanks : Nat} {cta : Cta}
     (h : fromLaunch l rank numRanks cta threads threadCoord symm sigReg R sup = .ok args) :
     args.Valid := by
   unfold fromLaunch at h
-  exact validateArgs_valid (by simpa [validateArgs] using h)
+  exact validateArgs_valid h
 
 end ScaleArgs
 
@@ -1002,6 +1027,13 @@ theorem eval_memory_indep (f : Expr.Frame) (σ₁ σ₂ : DistState) (v : Value)
   · rename_i x y
     simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
     rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]; rfl
+  · rfl -- `T.shuffle_elect` reads only the reserved bindings (#2804 P4)
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
+  · rename_i x y
+    simp only [readsMemory, argsReadMemory, Bool.or_eq_false_iff] at h
+    rw [eval_memory_indep f σ₁ σ₂ x h.1, eval_memory_indep f σ₁ σ₂ y h.2.1]
   · simp [readsMemory] at h
   · rfl
 termination_by sizeOf v

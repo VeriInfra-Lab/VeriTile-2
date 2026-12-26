@@ -202,7 +202,7 @@ declared signals. -/
 noncomputable def threadLaunchSig (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
-  threadLaunch env σ threads body signals floats fun a =>
+  Unroll.threadLaunchLib env σ threads body signals floats fun a =>
     Ops.threadLibrarySig signals a.worker.mode a.worker.support a.worker.rounding plan
 
 /-- UNSIGNED (F19). With no declared signal, `threadLaunchSig` is `threadLaunchAt`. -/
@@ -211,15 +211,15 @@ theorem threadLaunchSig_nil {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ :
     threadLaunchSig plan env σ threads body [] floats = threadLaunchAt plan env σ threads body [] floats := by
   simp only [threadLaunchSig, threadLaunchAt, Ops.threadLibrarySig_nil]
 
-/-- UNSIGNED (F19). Each participating thread runs the nested-site program with
+/-- UNSIGNED (F19). Each participating thread runs the loop-walk program `Unroll.program` (#2804 P5b) with
 `threadLibrarySig`. -/
 theorem threadLaunchSig_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (threadLaunchSig plan env σ threads body signals floats).program a.threadAgent =
-      program a.worker a.signalRegion
-        (Ops.threadLibrarySig signals a.worker.mode a.worker.support a.worker.rounding plan) := by
-  simp only [threadLaunchSig, threadLaunch, h, if_true]
+      Unroll.program a.worker a.signalRegion
+        (Ops.threadLibrarySig signals a.worker.mode a.worker.support a.worker.rounding plan) :=
+  Unroll.threadLaunchLib_program h
 
 /-- UNSIGNED (F19). The library does not enter the start: it is `threadLaunchAt`'s. -/
 theorem threadLaunchSig_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
@@ -235,9 +235,10 @@ theorem threadLaunchSig_sound {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ
     (h : threads a.threadAgent = some a)
     (hs : ∀ p, pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchSig plan env σ threads body signals floats).program a.threadAgent).segment
-      pc).FootprintSound :=
-  threadLaunch_sound_lib h (contractsSoundAt_threadLibrarySig a.worker signals plan)
-    (thread_allocsScoped _ _ _) hs
+      pc).FootprintSound := by
+  rw [threadLaunchSig_program h]
+  exact Unroll.program_sound_lib (contractsSoundAt_threadLibrarySig a.worker signals plan)
+    (thread_allocsScoped _ _ _) a.signalRegion pc hs
 
 /-- UNSIGNED (F19). The `footprints` field of `SoundLaunch` for `threadLaunchSig`, at cursors
 whose names are scoped. -/
@@ -247,7 +248,7 @@ theorem threadLaunchSig_footprints {plan : Ops.FillPlan} {env : Dist.Launch Unit
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchSig plan env σ threads body signals floats).program actor).segment
       pc).FootprintSound :=
-  threadLaunch_footprints_lib actor pc
+  Unroll.threadLaunchLib_footprints actor pc
     (fun a _ => contractsSoundAt_threadLibrarySig a.worker signals plan) hs
 
 end VeriTile.TileLang.Scale.Nested

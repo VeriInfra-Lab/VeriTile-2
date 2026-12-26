@@ -16,36 +16,63 @@ structure Context where
   cta : Cta
   /-- Region labels in the caller's memory. The default is Allocation.addr's convention. -/
   storage : Name → String := fun n => n.toString
+  /-- #2804. The factory captures the pin reads as Python ints (`captures`), the only names an
+  allocation extent may use. No grid, thread or loop binder, body scalar, `prim_func` parameter
+  or `T.dynamic` name: at the pin each of these is a `tir.Var`. -/
+  consts : List (Name × Expr.Scalar) := []
 
-/-- A concrete tensor declaration including uint32 word storage for the Scale cursor. -/
-def region (base : Addr) (shape ty : Value) : Except String Expr.Region := do
+/-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
+parameters and straight-line prelude), keeping each value that folds to an integer as CPython
+folds it. TVMScript reads these names as the Python ints they hold (TileLang/tvm `23bce012`
+`python/tvm/script/parser/core/utils.py` L49–66). A direct kernel has none. `Program.bind` runs
+first, so a program that rebinds or writes a capture in its body (where the pin's extent would be
+the body's value) and arguments it does not declare are refused. -/
+def captures (p : Program) (args : Bindings) : Except String (List (Name × Expr.Scalar)) := do
+  let _ ← p.bind args
+  let .factory f _ _ _ := p.definition | return []
+  let (σ, _) ← Params.prelude (← Params.outer args f.params) f.body
+  return σ.filterMap fun (n, v) => match Params.evalStatic v with
+    | .ok (.int c) => some (n, .integer c)
+    | _ => none
+
+/-- A concrete tensor declaration including uint32 word storage for the Scale cursor.
+An extent that names a non-negative integer of `consts`, the launch's factory captures
+(`Context.consts`), is that integer (#2804, K22 `DL:88`, `DL:119`, `DL:128`). A dtype
+string is the `T.<dtype>` of the same name, as `T.alloc_buffer` takes it (`ir_builder/tir/ir.py`
+L472–474; TileScale `9ba8a605` `tilelang/language/allocate.py` L40–69). -/
+def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar) := []) :
+    Except String Expr.Region := do
   let ns ← match shape with
     | .list xs | .tuple xs => xs.mapM fun
         | .integer n => pure n
         -- shortcut: one sum of two bound constants (`S + N`); fold deeper sums when a source needs them.
         | .binary .add (.integer m) (.integer n) => pure (m + n)
+        | .ident n => match consts.lookup n with
+          | some (.integer (.ofNat k)) => pure k
+          | _ => throw "shape needs specialization"
         | _ => throw "shape needs specialization"
     | _ => throw "expected a tensor shape"
   let (dtype, int64) ← match ty with
     | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
-    | .ident `T.int32 => pure (TileDType.int, false)
-    | .ident `T.int64 => pure (.int, true)
-    | .ident `T.bool => pure (.bool, false)
-    | .ident `T.float32 => pure (.fp32, false)
-    | .ident `T.float16 => pure (.fp16, false)
-    | .ident `T.bfloat16 => pure (.bf16, false)
+    | .ident `T.int32 | .string "int32" => pure (TileDType.int, false)
+    | .ident `T.int64 | .string "int64" => pure (.int, true)
+    | .ident `T.bool | .string "bool" => pure (.bool, false)
+    | .ident `T.float32 | .string "float32" => pure (.fp32, false)
+    | .ident `T.float16 | .string "float16" => pure (.fp16, false)
+    | .ident `T.bfloat16 | .string "bfloat16" => pure (.bf16, false)
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
 /-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
-def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none) : Except String Expr.Frame := do
+def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
+    (consts : List (Name × Expr.Scalar) := []) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
     | .var (.string "int32") none | .var (.ident `T.int32) none =>
       if tid.isSome then pure (.list [.integer 1], .ident `T.int32)
       else throw "expected a shaped element allocation"
     | _ => throw "expected a shaped element allocation"
-  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype
+  let r ← region { a.addr cta (tid.getD 0) 0 with region := ⟨storage a.name⟩ } shape dtype consts
   return { f with names := (a.name, .region r) :: f.names, fixed := a.name :: f.fixed }
 
 /-- Shared with the segment bridge. Failure to build is distinct from a failed precondition.
@@ -184,7 +211,7 @@ private noncomputable def localLeaf (ctx : Context) (f : Expr.Frame) :
     Statement → Except String Expr.Frame
   | s@(.assign (.variable n) (.call _ _)) =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocate ctx.storage ctx.cta f a
+    | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
     | none => Expr.step f s
   | s@(.invoke ..) => do
     let k ← contractFor ctx f s
@@ -225,7 +252,7 @@ theorem execStmt_assign (ctx : Context) (f : Expr.Frame) (dst : Place) (v : Valu
       (match dst, v with
        | .variable n, .call .. =>
          match ctx.allocs.find? (·.name == n) with
-         | some a => allocate ctx.storage ctx.cta f a
+         | some a => allocate ctx.storage ctx.cta f a (consts := ctx.consts)
          | none => Expr.step f (.assign dst v)
        | _, _ => Expr.step f (.assign dst v)) := by
   unfold execStmt
@@ -246,5 +273,13 @@ theorem execStmt_loopForm (ctx : Context) (f : Expr.Frame) (ns n args code) :
   rfl
 
 attribute [eqns execStmt_invoke execStmt_assign execStmt_update execStmt_loopForm] execStmt
+
+/-- #2804 P6. In TileScale mode `T.sync_warp()` steps on the executor and leaves the frame as it was
+(`Ops.syncWarpContract`). -/
+theorem execStmt_sync_warp (ctx : Context) (h : ctx.mode = .tileScale) (f : Expr.Frame) :
+    execStmt ctx f (.invoke `T.sync_warp []) = .ok f := by
+  rw [execStmt_invoke]
+  simp only [contractFor, Statement.tileOpAt, h]
+  rfl
 
 end VeriTile.TileLang.Exec
