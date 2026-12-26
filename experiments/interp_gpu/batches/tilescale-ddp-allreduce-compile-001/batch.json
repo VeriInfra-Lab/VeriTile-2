@@ -1,0 +1,274 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-ddp-allreduce-compile-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 1800,
+  "notes": [
+    "Refs #2601 (K-N.24, TileScale DDP gradient allreduce): compile-only batch for pinned bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py (tile-ai/tilescale@71e71457d40ed6e6a2dad297936bfdbff21d104b, blob 42acdb1167c584848622fe168c0d4acaceb6b6d2). Compiles multimem_allreduce_one_shot_kernel (lines 48-63; compile_group/initialize at lines 193-194) and multimem_allreduce_two_shot_kernel (lines 73-91; compile_group/initialize at lines 197-198) and exports generated CUDA via get_kernel_source() without launching any device kernel.",
+    "One H800 (sm_90), env tilescale (71e71457), mode compare with reference.kind=none on every test, shared occupancy, untimed, 1 GiB free memory per GPU. Hardware note: documents/GpuExchangeProtocol.md section 9 describes H800 GPUs (sm_90), NVLink-connected in pairs; PCIe / without NVSwitch comes from bench/nanogpt/allreduce/triton_dist/Proofs/Launch.lean:13.",
+    "Fallback note: if TileScale 71e71457 distributed JIT requires an initialized process group even for get_kernel_source(), a superseding two-rank compile batch must switch to mode dist with requires.gpus=2, ranks=2, launcher=tilescale (not mode compare).",
+    "Compile-only evidence does not establish runtime execution of OneShotPost (Correct.lean:115-126) or TwoShotPost (Correct.lean:812-823). The execution batch is held pending NVSwitch multicast hardware."
+  ],
+  "tests": [
+    {
+      "id": "one_shot/w2_n4096_b512_bf16",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "one_shot",
+        "kernel": "multimem_allreduce_one_shot_kernel",
+        "W": 2,
+        "N": 4096,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "bf16",
+        "expected_grid_x": 8,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "one_shot/w2_n4096_b512_fp32",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "one_shot",
+        "kernel": "multimem_allreduce_one_shot_kernel",
+        "W": 2,
+        "N": 4096,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "fp32",
+        "expected_grid_x": 8,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "one_shot/w4_n8192_b512_bf16",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "one_shot",
+        "kernel": "multimem_allreduce_one_shot_kernel",
+        "W": 4,
+        "N": 8192,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "bf16",
+        "expected_grid_x": 16,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "two_shot/w2_n4096_b512_bf16",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "two_shot",
+        "kernel": "multimem_allreduce_two_shot_kernel",
+        "W": 2,
+        "N": 4096,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "bf16",
+        "expected_grid_x": 4,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "two_shot/w2_n4096_b512_fp32",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "two_shot",
+        "kernel": "multimem_allreduce_two_shot_kernel",
+        "W": 2,
+        "N": 4096,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "fp32",
+        "expected_grid_x": 4,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    },
+    {
+      "id": "two_shot/w4_n8192_b512_bf16",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-ddp-allreduce-compile-001/harness.py::run",
+      "launch": {
+        "strategy": "two_shot",
+        "kernel": "multimem_allreduce_two_shot_kernel",
+        "W": 4,
+        "N": 8192,
+        "block_N": 512,
+        "threads": 256,
+        "dtype": "bf16",
+        "expected_grid_x": 4,
+        "tilescale_commit": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_path": "bench/nanogpt/allreduce/tilescale/example_multimem_allreduce.py",
+        "source_sha256": "5b5db69fc13ad18cf5e796164e842e282a42db09636ec29701808141bb763c7a",
+        "modules_sha256": "3f33ce3503f0c965c30c847317b8d9127fbb7efa7fd14013eda88af86cdced36"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "cuda_source",
+          "dtype": "uint8",
+          "shape": [
+            65536
+          ],
+          "sentinel": "0xad"
+        },
+        {
+          "name": "meta",
+          "dtype": "int32",
+          "shape": [
+            8
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "timeout_s": 600
+    }
+  ]
+}
