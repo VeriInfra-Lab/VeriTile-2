@@ -256,8 +256,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
   have hstep2 : step L s1 (.agent (.rank 0)) s2 :=
     step.fire hs1_r0 (fun x hx => by simp at hx; subst hx; rfl) hfg0
   have hs2_r1 : s2.pc (.rank 1) = some (.ready .doStore) := by
-    have hne : (Agent.rank 1) ≠ Agent.rank 0 := by decide
-    simp [s2, s1, Function.update_of_ne hne, hs0_r1]
+    simp [s2, s1, hs0_r1]
   let s3 : Config CrossRankPC :=
     { s2 with
       history := s2.history ++ [.segment (.rank 1) ∅ ∅]
@@ -560,7 +559,7 @@ theorem mapConfig_symm_eq {PC : Type} (φ : AddrBij) (cfg : Config PC) :
           | waiting hd tl k =>
             simp only [Option.map_some, mapCursor, mapEmission_symm, List.map_map, Function.comp_def]
             congr 2
-            induction tl <;> simp [mapEmission_symm, *]
+            induction tl <;> simp [*]
 
 theorem accessibleAt_iff (φ : AddrBij) (symmFn : RegionName → Bool) (a : Agent) (p : Addr) :
     AccessibleAt symmFn a (φ.equiv p) ↔ AccessibleAt symmFn a p := by
@@ -609,14 +608,13 @@ theorem event_bump?_map (φ : AddrBij) (e : Event) :
   cases e with
   | access | fence | wait | initiate => rfl
   | bump b => rfl
-  | complete t => cases t; simp [mapEvent, mapTransfer, Event.bump?, Option.map_map]
+  | complete t => cases t; simp [mapEvent, mapTransfer, Event.bump?]
 
 theorem event_releaseOf?_map (φ : AddrBij) (e : Event) :
     (φ.mapEvent e).releaseOf? = e.releaseOf?.map (fun (c, m) => (φ.mapCounter c, m)) := by
   cases e with
   | access k p m =>
-    cases k <;> simp [mapEvent, Event.releaseOf?, mapCounter] <;>
-      (try (split_ifs <;> rfl))
+    cases k <;> simp [mapEvent, Event.releaseOf?, mapCounter]
   | fence m => rfl
   | bump b =>
     cases b; simp [mapEvent, mapBump, Event.releaseOf?]
@@ -633,8 +631,7 @@ theorem event_acquireOf?_map (φ : AddrBij) (e : Event) :
     (φ.mapEvent e).acquireOf? = e.acquireOf?.map (fun (c, m) => (φ.mapCounter c, m)) := by
   cases e with
   | access k p m =>
-    cases k <;> simp [mapEvent, Event.acquireOf?, mapCounter] <;>
-      (try (split_ifs <;> rfl))
+    cases k <;> simp [mapEvent, Event.acquireOf?, mapCounter]
   | fence m => rfl
   | bump b => cases b; simp [mapEvent, mapBump, Event.acquireOf?]
   | wait c cmp n m =>
@@ -658,7 +655,7 @@ theorem occurrence_access_iff (φ : AddrBij) (o : Occurrence) (p : Addr) (k : Ac
     (φ.mapOccurrence o).access (φ.equiv p) k m ↔ o.access p k m := by
   cases o with
   | segment a rs ws =>
-    cases k <;> cases m <;> simp [mapOccurrence, Occurrence.access, Set.mem_image]
+    cases k <;> cases m <;> simp [mapOccurrence, Occurrence.access]
   | issued a x =>
     simp only [mapOccurrence, Occurrence.access, mapEmission, event_accesses_map, List.mem_map]
     constructor
@@ -730,9 +727,9 @@ theorem inFlight_iff (φ : AddrBij) (tr : Trace) (p : Addr) :
       cases comp with
       | none => rfl
       | some b =>
-        simp only [Option.map_some, Option.some.injEq]
+        simp only [Option.map_some]
         cases b with | mk c op amt md =>
-        cases c <;> simp [mapBump, mapCounter, symm]
+        cases c <;> simp [mapBump, mapCounter]
     rw [← ht, transfer_pending_map] at hPend
     rw [← ht] at hDst
     simp only [mapTransfer, List.mem_map] at hDst
@@ -1262,7 +1259,7 @@ private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch
             congr 1
             · funext σ
               simp only [AddrBij.symm, Equiv.symm_symm, AddrBij.mapState, transportStateUnderMap,
-                Equiv.apply_symm_apply, Option.map_map]
+                Option.map_map]
               have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv.symm (φ.equiv q)), context := σ.context } : DistState) = σ := by
                 cases σ; simp
               rw [hEqσ]
@@ -1295,7 +1292,7 @@ private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch
           | emitGroup hd tl k =>
             simp only [AddrBij.mapNext, AddrBij.mapEmission_symm, List.map_map, Function.comp_def]
             congr 1
-            induction tl <;> simp [AddrBij.mapEmission_symm, *]
+            induction tl <;> simp [*]
     · funext c
       have hEq : φ.symm.mapCounter (φ.symm.symm.mapCounter c) = c := by
         cases c <;> simp [AddrBij.mapCounter, AddrBij.symm]
@@ -2271,12 +2268,12 @@ noncomputable def sendHeadToRowMajorEquiv (N T : Nat) : AddrBij where
         cases p with
         | mk sp reg off =>
           cases sp <;> simp only []
-          split_ifs with h <;> simp [h]
+          split_ifs <;> simp
       right_inv := fun q => by
         cases q with
         | mk sp reg off =>
           cases sp <;> simp only []
-          split_ifs with h <;> simp [h] }
+          split_ifs <;> simp }
   space_eq p := by cases p with | mk sp reg off => cases sp <;> simp; split_ifs <;> rfl
   region_eq p := by cases p with | mk sp reg off => cases sp <;> simp; split_ifs <;> rfl
 
@@ -2426,11 +2423,10 @@ private theorem memExtRingLaunch_noBumpNoTransfer (S : MemExtRingSchema) (v : Ex
           | rExt rpc =>
             cases rpc <;> simp only [extRecvNext, mapNextExt] at hNext
             all_goals (try split_ifs at hNext) <;> cases hNext
-            all_goals exact ⟨⟨by simp [eStNat, eStInt, eStCell, eLdCell, eWaitNeZero, eWaitGe, Event.bump?],
-              by intro t h; simp [eStNat, eStInt, eStCell, eLdCell, eWaitNeZero, eWaitGe] at h⟩, by simp⟩
+            all_goals exact ⟨⟨by simp [eStNat, eStCell, eLdCell, eWaitNeZero, eWaitGe, Event.bump?],
+              by intro t h; simp [eStNat, eStCell, eLdCell, eWaitNeZero, eWaitGe] at h⟩, by simp⟩
           | sLdChStart | sStStartOff _ | sLdChEnd _ | sStEndOff _ _
           | sScanTok _ _ | sSendHead _ _ _ | sWaitHead _ _ | sWriteField _ _ _ _ | sTail _ _ | done => cases hNext
-        all_goals cases hNext
 
 /-- UNSIGNED. `rowMajorSHDispatchLaunch E` satisfies `ImplementsAll` with `send_head` written
 directly at row-major `extSendHeadAddr E.numRanks s t d`, and `Completes` under
@@ -2676,16 +2672,16 @@ theorem deepepUnifiedAddrMap_leftInv (N C : Nat) {p : Addr} (hp : DeepepUnifiedH
       unfold DeepepUnifiedHLayoutDom at hp
       unfold deepepUnifiedAddrMap deepepUnifiedAddrMapInv
       dsimp only at hp ⊢
-      split_ifs at hp ⊢ with h1 h2 h3 h4
+      split_ifs at hp ⊢
       · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
-        simp [h1, hd, hm, Nat.pair_unpair]
+        simp [hd, hm, Nat.pair_unpair]
       · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
-        simp [h1, h2, hd, hm, Nat.pair_unpair]
+        simp [hd, hm, Nat.pair_unpair]
       · obtain ⟨hd, hm⟩ := unified_div_mod (a := (Nat.unpair off).1) hp
-        simp [h1, h2, h3, hd, hm, Nat.pair_unpair]
+        simp [hd, hm, Nat.pair_unpair]
       · obtain ⟨hd, _⟩ := unified_div_mod (a := off) hp
-        simp [h1, h2, h3, h4, hd]
-      · simp [h1, h2, h3, h4]
+        simp [hd]
+      · simp
 
 theorem deepepUnifiedAddrMap_inj (N C : Nat) {p₁ p₂ : Addr}
     (h1 : DeepepUnifiedHLayoutDom N C p₁) (h2 : DeepepUnifiedHLayoutDom N C p₂)
