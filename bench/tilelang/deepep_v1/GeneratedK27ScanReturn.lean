@@ -109,8 +109,8 @@ theorem genK27_start_cases (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
     lowerBody, lowerStmt, lowerPlace, lowerScaleQueries,
     lowerScaleQueriesIndices, evalQueryNat, isScaleScalarQuery,
     checkedNat, h32, bind, Except.bind, pure, Except.pure, htx]
-  have hl : List.lookup Expr.electLaneName ((`bx, Expr.Scalar.integer (b : Int)) :: tensors N C M r) = none := by
-    first | rfl | (simp [tensors, Expr.electLaneName]; done) | decide
+  have hl : List.lookup Expr.electLaneName ((`bx, Expr.Scalar.integer (b : Int)) :: tensors N C M r) = none :=
+    rfl
   simp only [hl]
   rcases hc : WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBody N C M) with e | ⟨n, _ | ⟨q, qs⟩⟩ <;>
     simp [Cursor.start, frameW, bindW, frame0, genBodyW, occ0, tidL, fact, SyncCut.declareThreads,
