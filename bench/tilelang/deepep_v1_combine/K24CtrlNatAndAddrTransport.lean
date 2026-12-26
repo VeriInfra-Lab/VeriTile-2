@@ -321,7 +321,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
           subst he
           refine ⟨fun c m hR => ?_, by decide⟩
           simp [Event.releaseOf?] at hR
-          exact hR.2.symm
+          exact hR.2.2.symm
       have hNoDeliv : ∀ a t st, x ≠ .delivered a t st := by
         rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
         · simp [hHist] at hxu; subst hxu; intro a t st h; cases h

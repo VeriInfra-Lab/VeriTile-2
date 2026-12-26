@@ -61,7 +61,7 @@ open VeriTile.Dist
 open VeriTile.Dist.Protocol
 open VeriTile.Triton (MemCell RegionName)
 open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
-open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame isCtrlRegionName)
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame notifyBarrierCounter notifyRoster)
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
@@ -257,7 +257,7 @@ private theorem extChToken_disjoint {C T c₁ c₂ t : Nat}
     (h1Lo : extChTokenStart C T c₁ ≤ t) (h1Hi : t < extChTokenEnd C T c₁)
     (h2Lo : extChTokenStart C T c₂ ≤ t) (h2Hi : t < extChTokenEnd C T c₂) :
     c₁ = c₂ := by
-  unfold extChTokenStart extChTokenEnd at h1Lo h1Hi h2Lo h2Hi
+  simp only [extChTokenStart, extChTokenEnd] at h1Lo h1Hi h2Lo h2Hi
   set p := extTokensPerChannel C T
   have h1a : p * c₁ ≤ t := by omega
   have h1b : t < p * c₁ + p := by omega
@@ -287,7 +287,8 @@ private theorem extChToken_cover {C T t : Nat} (hC : 0 < C) (ht : t < T) :
     unfold extTokensPerChannel
     have hdiv := Nat.div_add_mod (T + C - 1) C
     have hmod := Nat.mod_lt (T + C - 1) hC
-    nlinarith
+    have hcomm : C * ((T + C - 1) / C) = (T + C - 1) / C * C := Nat.mul_comm _ _
+    omega
   have hcLt : t / extTokensPerChannel C T < C := by
     rw [Nat.div_lt_iff_lt_mul hp]
     rw [Nat.mul_comm]; exact Nat.lt_of_lt_of_le ht hMul
@@ -304,7 +305,7 @@ private theorem extSendHeadAddr_inj_inPlace {N r₁ t₁ d₁ r₂ t₂ d₂ : N
     (hd₁ : d₁ < N) (hd₂ : d₂ < N)
     (hEq : extSendHeadAddr N r₁ t₁ d₁ = extSendHeadAddr N r₂ t₂ d₂) :
     r₁ = r₂ ∧ t₁ = t₂ ∧ d₁ = d₂ := by
-  simp only [extSendHeadAddr, Addr.mk.injEq, Space.global.injEq, and_true] at hEq
+  simp only [extSendHeadAddr, Addr.mk.injEq, Space.global.injEq, true_and, and_true] at hEq
   obtain ⟨rfl, hoff⟩ := hEq
   have hN : 0 < N := Nat.lt_of_le_of_lt (Nat.zero_le _) hd₁
   have h1 := Nat.div_add_mod (t₁ * N + d₁) N
@@ -341,7 +342,7 @@ private theorem inPlaceOwner_unique {N C T : Nat} {a₁ a₂ : Agent} {p : Addr}
       | nil => exact False.elim h1
       | cons bx1 tl1 =>
         cases tl1 with
-        | cons _ _ => exact False.elim h1
+        | cons _ _ => simp [InPlaceOwnerOk] at h1
         | nil =>
           cases a₂ with
           | rank _ | cta _ | thread _ _ _ => exact False.elim h2
@@ -352,7 +353,7 @@ private theorem inPlaceOwner_unique {N C T : Nat} {a₁ a₂ : Agent} {p : Addr}
               | nil => exact False.elim h2
               | cons bx2 tl2 =>
                 cases tl2 with
-                | cons _ _ => exact False.elim h2
+                | cons _ _ => simp [InPlaceOwnerOk] at h2
                 | nil =>
                   cases bx1 with
                   | zero =>
@@ -405,7 +406,7 @@ private def InPlaceScanStateOk (N C T r c d : Nat) (σ₀ m : DistState) (rem lh
     m.cell (extSendHeadAddr N r t d) = σ₀.cell (extSendHeadAddr N r t d)) ∧
   (∀ t, lo + rem ≤ t → t < hi →
     m.cell (extSendHeadAddr N r t d) =
-      .of .int (extK27ChannelScanGo lo (hi - lo) k27Sentinel sh0).2 t) ∧
+      .of .int ((extK27ChannelScanGo lo (hi - lo) k27Sentinel sh0).2 t)) ∧
   (∀ t, lo ≤ t → t < lo + rem →
     (extK27ChannelScanGo lo rem lh sh0).2 t =
       (extK27ChannelScanGo lo (hi - lo) k27Sentinel sh0).2 t)
@@ -456,7 +457,7 @@ private theorem scanGo_step_inv {lo k lh : Nat} {sh : Nat → Int} :
               (fun y hy1 hy2 => by rw [Function.update_of_ne (by omega), Function.update_of_ne (by omega)]; exact hfg y hy1 (by omega))
               x hx1 (by omega)
     exact hLocal k lh sh (Function.update sh (lo + k) (-(lh : Int) - 1))
-      (fun x _ hx2 => (Function.update_of_ne (by omega)).symm) t' h1 h2
+      (fun x _ hx2 => by rw [Function.update_of_ne (by omega)]) t' h1 h2
 
 open private bumpMem from VeriTile.Dist.Exec
 
@@ -562,7 +563,7 @@ private structure InPlaceK27Inv (N C T : Nat) (σ₀ : DistState) (s : Config In
       ((∃ k lh, h = ⟨a, .access .load (extSendHeadAddr N r (lo + k) d) .plain, .noValue⟩ ∧
          cont = (fun vs => .scanStore k lh (readIntCellOpt vs.head?.join)) ∧
          InPlaceScanStateOk N C T r c d σ₀ s.mem (k + 1) lh) ∨
-       (∃ k lh val,
+       (∃ (k lh : Nat) (val : Int),
          let outVal : Int := if 0 ≤ val then val else -(lh : Int) - 1
          let nextLH : Nat := if 0 ≤ val then val.toNat else lh
          h = ⟨a, .access .store (extSendHeadAddr N r (lo + k) d) .plain, .store (.of .int outVal)⟩ ∧
@@ -625,7 +626,7 @@ private theorem inPlaceK27_inv_init (N C T : Nat) (σ₀ : DistState) :
         | nil => rfl
         | cons bx tl =>
           cases tl with
-          | cons _ _ => rfl
+          | cons _ _ => simp [inPlaceExtK27Launch]
           | nil =>
             cases bx with
             | zero =>
@@ -643,8 +644,8 @@ private theorem inPlaceK27_inv_init (N C T : Nat) (σ₀ : DistState) :
     simp only [Launch.initial, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte,
       Option.map_some, Machine.trace, List.filterMap_nil, Trace.arrivals, List.countP_nil]
     split_ifs with h1 h2
-    · exact ⟨h1, rfl, fun _ hj => absurd hj (Nat.not_lt_zero _), fun _ _ => rfl⟩
-    · refine ⟨hr, rfl, fun c hc d hd => ?_, fun _ ht => absurd ht (Nat.not_lt_zero _), fun _ _ _ => rfl⟩
+    · exact ⟨h1, trivial, fun _ hj => absurd hj (Nat.not_lt_zero _), fun _ _ => rfl⟩
+    · refine ⟨Nat.lt_of_le_of_lt (Nat.zero_le _) hr, trivial, fun c hc d hd => ?_, fun _ ht => absurd ht (Nat.not_lt_zero _), fun _ _ _ => rfl⟩
       have : 0 < 2 * C * N := by
         have : 0 < C := Nat.lt_of_le_of_lt (Nat.zero_le _) hc
         have : 0 < N := Nat.lt_of_le_of_lt (Nat.zero_le _) hd
@@ -694,12 +695,13 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
         · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
         · simp [Occurrence.event?] at hEv
       · intro b hBN hBS
-        rw [Function.update_of_ne (hBN r hr)]
+        simp only [Function.update_of_ne (hBN r hr)]
         exact hInv.pc_inactive b hBN hBS
       · intro r' hr'
-        have hTrEq : ({ s with history := s.history ++ [.segment (inPlaceK27NotifyAgent r) ∅ ∅],
-            pc := Function.update s.pc (inPlaceK27NotifyAgent r) _ } : Config InPlaceK27PC).trace = s.trace := by
-          simp [Machine.trace]
+        have hTrEq : ∀ p', (Config.mk { mem := s.mem,
+            history := s.history ++ [.segment (inPlaceK27NotifyAgent r) ∅ ∅],
+            pending := s.pending } p').trace = s.trace :=
+          fun _ => by simp [Machine.trace]
         by_cases hrr : r' = r
         · subst hrr
           simp only [Function.update_self, hTrEq]
@@ -748,12 +750,13 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
           · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
           · simp [Occurrence.event?] at hEv
         · intro b hBN hBS
-          rw [Function.update_of_ne (hBS r c d hr hc hd)]
+          simp only [Function.update_of_ne (hBS r c d hr hc hd)]
           exact hInv.pc_inactive b hBN hBS
         · intro r' hr'
-          have hTrEq : ({ s with history := s.history ++ [.segment (inPlaceK27ScanAgent r c d) ∅ ∅],
-              pc := Function.update s.pc (inPlaceK27ScanAgent r c d) _ } : Config InPlaceK27PC).trace = s.trace := by
-            simp [Machine.trace]
+          have hTrEq : ∀ p', (Config.mk { mem := s.mem,
+              history := s.history ++ [.segment (inPlaceK27ScanAgent r c d) ∅ ∅],
+              pending := s.pending } p').trace = s.trace :=
+            fun _ => by simp [Machine.trace]
           have hne : inPlaceK27NotifyAgent r' ≠ inPlaceK27ScanAgent r c d := inPlaceK27_agent_disjoint
           simpa only [Function.update_of_ne hne, hTrEq] using hInv.notify_ok r' hr'
         · intro r' c' d' hr' hc' hd'
@@ -818,8 +821,8 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                 intro r' t'; dsimp only [addr0]; split_ifs <;> simp [extChannelHead, extChannelTail]
               have hAddrNeOther : ∀ r' c' d', r' ≠ r → addr0 ≠ extChannelHead c' r' d' ∧ addr0 ≠ extChannelTail c' r' d' := by
                 intro r' c' d' hne; dsimp only [addr0]; split_ifs <;> simp [extChannelHead, extChannelTail, Ne.symm hne]
-              have hTrArr : ∀ a', ({ mem := canonicalCellWrites.put s.mem addr0 (.of .nat 0),
-                  pending := s.pending, history := s.history ++ [.issued (inPlaceK27NotifyAgent r) _] } : Machine).trace.arrivals a' notifyBarrierCounter =
+              have hTrArr : ∀ a', (Machine.mk (canonicalCellWrites.put s.mem addr0 (.of .nat 0))
+                  (s.history ++ [.issued (inPlaceK27NotifyAgent r) ⟨inPlaceK27NotifyAgent r, .access .store addr0 .plain, .store (.of .nat 0)⟩]) s.pending).trace.arrivals a' notifyBarrierCounter =
                   s.trace.arrivals a' notifyBarrierCounter := by
                 intro a'; simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?]
               refine ⟨hInv.numRanks_eq, hInv.pending_nil, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -846,7 +849,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                 · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
                 · simp [Occurrence.event?] at hEv
               · intro b hBN hBS
-                rw [Function.update_of_ne (hBN r hr)]
+                simp only [Function.update_of_ne (hBN r hr)]
                 exact hInv.pc_inactive b hBN hBS
               · intro r' hr'
                 by_cases hrr : r' = r
@@ -995,8 +998,8 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                   subst hRead; rfl
               have hAddrOwn : InPlaceOwnerOk N C T (inPlaceK27NotifyAgent r) addr0 :=
                 ⟨hr, Or.inr ⟨t0, ht0, rfl⟩⟩
-              have hTrArr : ∀ a', ({ mem := canonicalCellWrites.put s.mem addr0 (.of .nat (old + 1)),
-                  pending := s.pending, history := s.history ++ [.issued (inPlaceK27NotifyAgent r) _] } : Machine).trace.arrivals a' notifyBarrierCounter =
+              have hTrArr : ∀ a', (Machine.mk (canonicalCellWrites.put s.mem addr0 (.of .nat (old + 1)))
+                  (s.history ++ [.issued (inPlaceK27NotifyAgent r) ⟨inPlaceK27NotifyAgent r, .bump ⟨.word addr0, .add, 1, .atomic .sys .relaxed⟩, .discardAddResult⟩]) s.pending).trace.arrivals a' notifyBarrierCounter =
                   s.trace.arrivals a' notifyBarrierCounter := by
                 intro a'; simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?, notifyBarrierCounter]
               refine ⟨hInv.numRanks_eq, hInv.pending_nil, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1024,7 +1027,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                 · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
                 · simp [Occurrence.event?] at hEv
               · intro b hBN hBS
-                rw [Function.update_of_ne (hBN r hr)]
+                simp only [Function.update_of_ne (hBN r hr)]
                 exact hInv.pc_inactive b hBN hBS
               · intro r' hr'
                 by_cases hrr : r' = r
@@ -1158,13 +1161,13 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
             cases hFire with
             | bump _ _ old _ =>
               have hMemSame : bumpMem canonicalCellWrites s.mem ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩ old = s.mem := rfl
-              have hTrArrSelf : ({ mem := s.mem, pending := s.pending,
-                  history := s.history ++ [.issued (inPlaceK27NotifyAgent r) _] } : Machine).trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter =
+              have hTrArrSelf : (Machine.mk s.mem
+                  (s.history ++ [.issued (inPlaceK27NotifyAgent r) ⟨inPlaceK27NotifyAgent r, .bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩, .noValue⟩]) s.pending).trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter =
                   s.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter + 1 := by
                 simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?]
               have hTrArrOther : ∀ r', r' ≠ r →
-                  ({ mem := s.mem, pending := s.pending,
-                     history := s.history ++ [.issued (inPlaceK27NotifyAgent r) _] } : Machine).trace.arrivals (inPlaceK27NotifyAgent r') notifyBarrierCounter =
+                  (Machine.mk s.mem
+                    (s.history ++ [.issued (inPlaceK27NotifyAgent r) ⟨inPlaceK27NotifyAgent r, .bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩, .noValue⟩]) s.pending).trace.arrivals (inPlaceK27NotifyAgent r') notifyBarrierCounter =
                   s.trace.arrivals (inPlaceK27NotifyAgent r') notifyBarrierCounter := by
                 intro r' hne
                 have hneA : inPlaceK27NotifyAgent r ≠ inPlaceK27NotifyAgent r' := fun h => hne (inPlaceK27_notify_inj h).symm
@@ -1188,7 +1191,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                 · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
                 · simp [Occurrence.event?] at hEv
               · intro b hBN hBS
-                rw [Function.update_of_ne (hBN r hr)]
+                simp only [Function.update_of_ne (hBN r hr)]
                 exact hInv.pc_inactive b hBN hBS
               · intro r' hr'
                 by_cases hrr : r' = r
@@ -1206,8 +1209,8 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
             obtain ⟨rfl, _, rfl⟩ := hNext
             cases hFire with
             | wait =>
-              have hTrArr : ∀ a', ({ mem := s.mem, pending := s.pending,
-                  history := s.history ++ [.issued (inPlaceK27NotifyAgent r) _] } : Machine).trace.arrivals a' notifyBarrierCounter =
+              have hTrArr : ∀ a', (Machine.mk s.mem
+                  (s.history ++ [.issued (inPlaceK27NotifyAgent r) ⟨inPlaceK27NotifyAgent r, .wait notifyBarrierCounter .ge N (.atomic .sys .acquire), .noValue⟩]) s.pending).trace.arrivals a' notifyBarrierCounter =
                   s.trace.arrivals a' notifyBarrierCounter := by
                 intro a'; simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?]
               refine ⟨hInv.numRanks_eq, hInv.pending_nil, hInv.frame_other, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1229,7 +1232,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                   obtain ⟨rfl, rfl, rfl, rfl, _⟩ := hEv
                   exact ⟨rfl, rfl, rfl, r, hr, rfl⟩
               · intro b hBN hBS
-                rw [Function.update_of_ne (hBN r hr)]
+                simp only [Function.update_of_ne (hBN r hr)]
                 exact hInv.pc_inactive b hBN hBS
               · intro r' hr'
                 by_cases hrr : r' = r
@@ -1266,8 +1269,8 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                 have hValEq : readIntCellOpt (some (s.mem.cell (extSendHeadAddr N r (lo + k) d))) =
                     ParametricS4.readIntCell (σ₀.cell (extSendHeadAddr N r (lo + k) d)) := by
                   rw [hCellEq]; rfl
-                have hTrArr : ∀ a', ({ mem := s.mem, pending := s.pending,
-                    history := s.history ++ [.issued (inPlaceK27ScanAgent r c d) _] } : Machine).trace.arrivals a' notifyBarrierCounter =
+                have hTrArr : ∀ a', (Machine.mk s.mem
+                    (s.history ++ [.issued (inPlaceK27ScanAgent r c d) ⟨inPlaceK27ScanAgent r c d, .access .load (extSendHeadAddr N r (lo + k) d) .plain, .noValue⟩]) s.pending).trace.arrivals a' notifyBarrierCounter =
                     s.trace.arrivals a' notifyBarrierCounter := by
                   intro a'; simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?]
                 refine ⟨hInv.numRanks_eq, hInv.pending_nil, hInv.frame_other, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1289,7 +1292,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                   · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
                   · simp [Occurrence.event?] at hEv
                 · intro b hBN hBS
-                  rw [Function.update_of_ne (hBS r c d hr hc hd)]
+                  simp only [Function.update_of_ne (hBS r c d hr hc hd)]
                   exact hInv.pc_inactive b hBN hBS
                 · intro r' hr'
                   have hne : inPlaceK27NotifyAgent r' ≠ inPlaceK27ScanAgent r c d := inPlaceK27_agent_disjoint
@@ -1342,8 +1345,8 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                         (extK27ChannelScanGo lo (k + 1) lh sh0).2 t1 := by
                       simpa [nextLH, hV, sh0] using hStepSpec.2 t1 h1 h2
                     exact hStep2.trans (hS.2.2.2 t1 h1 (by omega))
-                have hTrArr : ∀ a', ({ mem := canonicalCellWrites.put s.mem addr0 (.of .int outVal),
-                    pending := s.pending, history := s.history ++ [.issued (inPlaceK27ScanAgent r c d) _] } : Machine).trace.arrivals a' notifyBarrierCounter =
+                have hTrArr : ∀ a', (Machine.mk (canonicalCellWrites.put s.mem addr0 (.of .int outVal))
+                    (s.history ++ [.issued (inPlaceK27ScanAgent r c d) ⟨inPlaceK27ScanAgent r c d, .access .store addr0 .plain, .store (.of .int outVal)⟩]) s.pending).trace.arrivals a' notifyBarrierCounter =
                     s.trace.arrivals a' notifyBarrierCounter := by
                   intro a'; simp [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?]
                 refine ⟨hInv.numRanks_eq, hInv.pending_nil, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1369,7 +1372,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
                   · exact hInv.hist_bar_wait o ho a' c' cmp n m hEv
                   · simp [Occurrence.event?] at hEv
                 · intro b hBN hBS
-                  rw [Function.update_of_ne (hBS r c d hr hc hd)]
+                  simp only [Function.update_of_ne (hBS r c d hr hc hd)]
                   exact hInv.pc_inactive b hBN hBS
                 · intro r' hr'
                   have hne : inPlaceK27NotifyAgent r' ≠ inPlaceK27ScanAgent r c d := inPlaceK27_agent_disjoint
@@ -1514,11 +1517,30 @@ theorem inPlaceExtK27_drf (N C T : Nat) (σ₀ : DistState) :
   subst hEq
   exact hNoHB (.single ⟨x, y, hxi, hyj, hij, Or.inl ⟨ax, hpx, hpy⟩⟩)
 
+private theorem inPlaceIdleSegment_sound (a : Agent) : (idleSegment a).FootprintSound where
+  frame σ σ' hRun p _ := by
+    simp only [idleSegment, Option.some.injEq] at hRun
+    subst hRun; rfl
+  confined σ σ' hRun := by
+    simp only [idleSegment, Option.some.injEq] at hRun
+    subst hRun
+    refine ⟨⟨σ.view a, ?_⟩, fun _ _ _ => rfl⟩
+    cases a with
+    | rank _ => rfl
+    | cta c => exact (DistState.setBlock_block σ c.rank c.pid).symm
+    | group c g => exact (DistState.setSubView_subView σ (.group c g)).symm
+    | thread c g t => exact (DistState.setSubView_subView σ (.thread c g t)).symm
+  reads_determine σ₁ σ₂ _ hLoc :=
+    ⟨rfl, rfl, fun σ₁' h1 => by
+      simp only [idleSegment, Option.some.injEq] at h1
+      subst h1
+      exact ⟨σ₂, rfl, ⟨fun _ hp => nomatch hp, hLoc⟩⟩⟩
+
 /-- UNSIGNED. Concurrent multi-CTA in-place K27 satisfies `SoundLaunch` unconditionally. -/
 theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
     SoundLaunch (inPlaceExtK27Launch N C T) where
-  localNext _ _ _ _ _ := rfl
-  footprints a _ := Protocol.idleSegment_sound a
+  localNext _ _ _ _ _ _ := rfl
+  footprints a _ := inPlaceIdleSegment_sound a
   pidLength a cta hStart hCta := by
     cases a with
     | rank _ | cta _ | thread _ _ _ => simp [inPlaceExtK27Launch] at hStart
@@ -1560,10 +1582,9 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
                     exact ⟨Or.inl rfl, fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩⟩
                 | notifyBarrierWord t0 =>
                   simp only [inPlaceK27NotifyNext] at hNext
-                  split_ifs at hNext
-                  simp only [Next.emitGroup.injEq] at hNext
-                  obtain ⟨rfl, rfl, rfl⟩ := hNext
-                  exact ⟨Or.inl rfl, fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩⟩
+                  split_ifs at hNext <;> simp only [Next.emitGroup.injEq] at hNext <;>
+                    obtain ⟨rfl, rfl, rfl⟩ := hNext <;>
+                    exact ⟨Or.inl rfl, fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩⟩
                 | notifyBarArrive =>
                   simp only [inPlaceK27NotifyNext, Next.emitGroup.injEq] at hNext
                   obtain ⟨rfl, rfl, rfl⟩ := hNext
@@ -1623,31 +1644,37 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
                   cases b with
                   | rank _ | cta _ | thread _ _ _ => simp [inPlaceExtK27Launch] at hn
                   | group cg gg =>
-                    cases cg with | mk r pid =>
-                    cases pid with | nil => simp [inPlaceExtK27Launch] at hn
-                    | cons bx tl0 =>
-                    cases tl0 with | cons _ _ => simp [inPlaceExtK27Launch] at hn
-                    | nil =>
-                      cases bx with
-                      | zero =>
-                        cases gg with
-                        | succ _ => simp [inPlaceExtK27Launch] at hn
-                        | zero =>
-                          simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
-                          cases pc' <;> simp [inPlaceK27NotifyNext] at hn <;> try split_ifs at hn <;>
-                            (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩))
-                      | succ c0 =>
-                        simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
-                        split_ifs at hn
-                        cases pc' with
-                        | scanLoad rem lh =>
-                          cases rem <;> simp [inPlaceK27ScanNext] at hn
-                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
-                        | scanStore k0 lh val =>
-                          simp [inPlaceK27ScanNext] at hn
-                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
-                        | _ => simp [inPlaceK27ScanNext] at hn
-              · rw [Function.update_of_ne hba] at hpc'; exact hW b h' t' k' hpc'
+                    cases cg with
+                    | mk r pid =>
+                      cases pid with
+                      | nil => simp [inPlaceExtK27Launch] at hn
+                      | cons bx tl0 =>
+                        cases tl0 with
+                        | cons _ _ => simp [inPlaceExtK27Launch] at hn
+                        | nil =>
+                          cases bx with
+                          | zero =>
+                            cases gg with
+                            | succ _ => simp [inPlaceExtK27Launch] at hn
+                            | zero =>
+                              simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
+                              cases pc' <;> simp only [inPlaceK27NotifyNext] at hn <;>
+                                (try split_ifs at hn) <;>
+                                (try simp only [Next.emitGroup.injEq] at hn) <;>
+                                (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩)) <;>
+                                (try cases hn)
+                          | succ c0 =>
+                            simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
+                            split_ifs at hn
+                            cases pc' with
+                            | scanLoad rem lh =>
+                              cases rem <;> simp [inPlaceK27ScanNext] at hn
+                              obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
+                            | scanStore k0 lh val =>
+                              simp [inPlaceK27ScanNext] at hn
+                              obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
+                            | _ => simp [inPlaceK27ScanNext] at hn
+              · simp only [Function.update_of_ne hba] at hpc'; exact hW b h' t' k' hpc'
           | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
             obtain ⟨hAct, rfl⟩ := hW a' h' t' k' atPC'
             cases hFG' with
@@ -1663,7 +1690,7 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
                 · intro b h2 t2 k2 hpc2
                   by_cases hba : b = a'
                   · subst hba; simp [Function.update_self] at hpc2
-                  · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+                  · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
           | @deliver pre post o b old hOut _ _ _ _ _ _ =>
             -- Never happens since `pending = []`
             exact ih (fun o' ho' b' hb' => by
@@ -1702,7 +1729,7 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
               rcases ho with ho | rfl
               · exact hO o ho b' hb'
               · simp [Occurrence.program?] at hb'; subst hb'; exact ⟨rfl, haNT⟩
-            · intro c1 g1 t1; rw [Function.update_of_ne (Ne.symm (haNT c1 g1 t1))]; exact hNT c1 g1 t1
+            · intro c1 g1 t1; simp only [Function.update_of_ne (Ne.symm (haNT c1 g1 t1))]; exact hNT c1 g1 t1
             · intro b h2 t2 k2 hpc2
               by_cases hba : b = a'
               · subst hba
@@ -1715,31 +1742,37 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
                   cases b with
                   | rank _ | cta _ | thread _ _ _ => simp [inPlaceExtK27Launch] at hn
                   | group cg gg =>
-                    cases cg with | mk r pid =>
-                    cases pid with | nil => simp [inPlaceExtK27Launch] at hn
-                    | cons bx tl0 =>
-                    cases tl0 with | cons _ _ => simp [inPlaceExtK27Launch] at hn
-                    | nil =>
-                      cases bx with
-                      | zero =>
-                        cases gg with
-                        | succ _ => simp [inPlaceExtK27Launch] at hn
-                        | zero =>
-                          simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
-                          cases pc' <;> simp [inPlaceK27NotifyNext] at hn <;> try split_ifs at hn <;>
-                            (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩))
-                      | succ c0 =>
-                        simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
-                        split_ifs at hn
-                        cases pc' with
-                        | scanLoad rem lh =>
-                          cases rem <;> simp [inPlaceK27ScanNext] at hn
-                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
-                        | scanStore k0 lh val =>
-                          simp [inPlaceK27ScanNext] at hn
-                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
-                        | _ => simp [inPlaceK27ScanNext] at hn
-              · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+                    cases cg with
+                    | mk r pid =>
+                      cases pid with
+                      | nil => simp [inPlaceExtK27Launch] at hn
+                      | cons bx tl0 =>
+                        cases tl0 with
+                        | cons _ _ => simp [inPlaceExtK27Launch] at hn
+                        | nil =>
+                          cases bx with
+                          | zero =>
+                            cases gg with
+                            | succ _ => simp [inPlaceExtK27Launch] at hn
+                            | zero =>
+                              simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
+                              cases pc' <;> simp only [inPlaceK27NotifyNext] at hn <;>
+                                (try split_ifs at hn) <;>
+                                (try simp only [Next.emitGroup.injEq] at hn) <;>
+                                (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩)) <;>
+                                (try cases hn)
+                          | succ c0 =>
+                            simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
+                            split_ifs at hn
+                            cases pc' with
+                            | scanLoad rem lh =>
+                              cases rem <;> simp [inPlaceK27ScanNext] at hn
+                              obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
+                            | scanStore k0 lh val =>
+                              simp [inPlaceK27ScanNext] at hn
+                              obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl, rfl⟩
+                            | _ => simp [inPlaceK27ScanNext] at hn
+              · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
           | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
             have haNT : ∀ c1 g1 t1, a' ≠ .thread c1 g1 t1 := fun c1 g1 t1 hEq => by
               rw [hEq, hNT] at atPC'; cases atPC'
@@ -1754,11 +1787,11 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
                   rcases ho with ho | rfl
                   · exact hO o ho b' hb'
                   · simp [Occurrence.program?] at hb'; subst hb'; exact ⟨hAct, haNT⟩
-                · intro c1 g1 t1; rw [Function.update_of_ne (Ne.symm (haNT c1 g1 t1))]; exact hNT c1 g1 t1
+                · intro c1 g1 t1; simp only [Function.update_of_ne (Ne.symm (haNT c1 g1 t1))]; exact hNT c1 g1 t1
                 · intro b h2 t2 k2 hpc2
                   by_cases hba : b = a'
                   · subst hba; simp [Function.update_self] at hpc2
-                  · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+                  · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
           | @deliver _ _ _ _ _ _ _ _ _ _ _ _ =>
             exact ih (fun o' ho' b' hb' => by
               simp only [List.mem_append, List.mem_singleton] at ho'
@@ -1779,18 +1812,19 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
       · obtain ⟨r, hr, rfl⟩ := hNot
         have hNok := hInv.notify_ok r hr
         cases hpc : f.pc (inPlaceK27NotifyAgent r) with
-        | none => rw [hpc] at hNok; omega
+        | none => simp only [hpc] at hNok; omega
         | some cur =>
-          rw [hpc] at hNok
+          simp only [hpc] at hNok
           cases cur with
-          | ready pcr => cases pcr <;> try (exact False.elim hNok)
+          | ready pcr =>
+            cases pcr <;> try (exact False.elim hNok)
             all_goals omega
           | waiting hw tlw kw =>
             obtain ⟨rfl, pcw, _, hSw⟩ := hNok
             cases pcw <;> try (exact False.elim hSw)
             all_goals omega
       · -- Non-notify agents never arrive at `notifyBarrierCounter`!
-        have hZero : f.trace.arrivals a' notifyBarrierCounter = 0 := by
+        have hZero : Trace.arrivals f.trace a' notifyBarrierCounter = 0 := by
           unfold Trace.arrivals
           rw [List.countP_eq_zero]
           intro ⟨ag, ev⟩ hmem
@@ -1802,54 +1836,140 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
           | none => rw [hb] at hBump; cases hBump
           | some b =>
             rw [hb] at hBump; simp only [Option.map_some, Option.some.injEq] at hBump
-            have hBar : b.counter.IsBarrier := by rw [hBump]; rfl
+            have hBar : b.counter.IsBarrier := by rw [hBump]; trivial
             have hEqB : ev = .bump b := by
               cases ev <;> simp [Event.bump?] at hb
               · subst hb; rfl
-              · -- `complete` never occurs in `inPlaceExtK27Launch`
-                cases o with
-                | segment => simp [Occurrence.event?] at hEv
+              · cases o with
+                | segment _ _ _ => simp [Occurrence.event?] at hEv
                 | issued _ _ => simp [Occurrence.event?] at hEv
                 | delivered _ _ _ =>
-                  have := hInv.hist_bar o ho ag b (by simp [hEv]) hBar
-                  exact False.elim (by cases hEv)
+                  have := hInv.hist_bar (.delivered _ _ _) ho ag b
+                  simp [Occurrence.event?] at hEv
             obtain ⟨_, r, hr, hEqA⟩ := hInv.hist_bar o ho ag b (by rwa [← hEqB]) hBar
             exact hNot ⟨r, hr, hEqA⟩
         omega
-    intro i a e hget
-    -- Extract the corresponding occurrence in `f.history`
-    have hMemTr : (a, e) ∈ f.trace := List.mem_of_getElem? hget
+    -- Every `.wait` in `f.trace` occurs strictly after that notify agent's arrival (arrivals in prefix = 1)!
+    have hWaitPref : ∀ pre a c cmp n m post, f.trace = pre ++ (a, .wait c cmp n m) :: post →
+        Trace.arrivals pre a notifyBarrierCounter = 1 := by
+      have hAuxW : ∀ {u v : Config InPlaceK27PC} {sc : Schedule},
+          Run (inPlaceExtK27Launch N C T) u sc v →
+          InPlaceK27Inv N C T s u →
+          (∀ pre a c cmp n m post, u.trace = pre ++ (a, .wait c cmp n m) :: post →
+            Trace.arrivals pre a notifyBarrierCounter = 1) →
+          (∀ pre a c cmp n m post, v.trace = pre ++ (a, .wait c cmp n m) :: post →
+            Trace.arrivals pre a notifyBarrierCounter = 1) := by
+        intro u v sc hr
+        induction hr with
+        | nil => intro _ hP; exact hP
+        | @cons u' v' w' ch' cs' hSt _ ih =>
+          intro hInv' hP
+          apply ih (inPlaceK27_inv_step hInv' hSt)
+          cases hSt with
+          | @segment a' pc' seg' mem' atPC' _ _ _ _ =>
+            intro pre a c cmp n m post hEq
+            have hTr : (Config.mk { mem := mem',
+                history := u'.history ++ [.segment a' (seg'.reads u'.mem) (seg'.writes u'.mem)],
+                pending := u'.pending }
+                (Function.update u'.pc a' (((inPlaceExtK27Launch N C T).program a').next pc' u'.mem).cursor)).trace = u'.trace := by
+              simp [Machine.trace]
+            rw [hTr] at hEq
+            exact hP pre a c cmp n m post hEq
+          | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
+            intro pre a c cmp n m post hEq
+            have hTrPre : ∀ {m1 m2 : Machine} {es : List Emission} {vs : List (Option MemCell)},
+                FireGroup (inPlaceExtK27Launch N C T) a' m1 es m2 vs →
+                (es = [h'] → m2.trace = m1.trace ++ [(h'.actor, h'.event)]) := by
+              intro m1 m2 es vs hfg hes; subst hes
+              cases hfg with
+              | cons _ _ _ _ hRest =>
+                cases hRest with
+                | nil => simp [Machine.trace, Occurrence.event?]
+            by_cases hN' : ∃ r < N, a' = inPlaceK27NotifyAgent r
+            · obtain ⟨r, hr', rfl⟩ := hN'
+              have hNok' := hInv'.notify_ok r hr'
+              simp only [atPC'] at hNok'
+              obtain ⟨rfl, pc', hNext', hSw'⟩ := hNok'
+              have hTrEq : final'.trace = u'.trace ++ [(h'.actor, h'.event)] := hTrPre hFG' rfl
+              change final'.trace = pre ++ (a, .wait c cmp n m) :: post at hEq
+              rw [hTrEq] at hEq
+              cases post with
+              | nil =>
+                have hLast := List.append_inj_right' hEq rfl
+                simp only [List.cons.injEq, Prod.mk.injEq, and_true] at hLast
+                have hPreEq : pre = u'.trace := List.append_inj_left' hEq rfl
+                rw [hPreEq]
+                obtain ⟨hAEq, hEvEq⟩ := hLast
+                cases pc' with
+                | notifyZero k0 =>
+                  simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, hSw'.1, Next.emitGroup.injEq] at hNext'
+                  obtain ⟨rfl, _, _⟩ := hNext'; cases hEvEq
+                | notifyBarrierWord t0 =>
+                  simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, hSw'.1, Next.emitGroup.injEq] at hNext'
+                  obtain ⟨rfl, _, _⟩ := hNext'; cases hEvEq
+                | notifyBarArrive =>
+                  simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, Next.emitGroup.injEq] at hNext'
+                  obtain ⟨rfl, _, _⟩ := hNext'; cases hEvEq
+                | notifyBarWait =>
+                  simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, Next.emitGroup.injEq] at hNext'
+                  obtain ⟨rfl, _, _⟩ := hNext'; subst hAEq; exact hSw'.1
+                | _ => exact False.elim hSw'
+              | cons y ys =>
+                have hne : (y :: ys) ≠ [] := by simp
+                have hEq2 : u'.trace ++ [(h'.actor, h'.event)] = (pre ++ (a, .wait c cmp n m) :: (y :: ys).dropLast) ++ [(y :: ys).getLast hne] := by
+                  rw [hEq, List.append_assoc, List.cons_append, List.dropLast_append_getLast hne]
+                exact hP pre a c cmp n m (y :: ys).dropLast (List.append_inj_left' hEq2 rfl)
+            · by_cases hS' : ∃ r c' d', r < N ∧ c' < C ∧ d' < N ∧ a' = inPlaceK27ScanAgent r c' d'
+              · obtain ⟨r, c', d', hr', hc', hd', rfl⟩ := hS'
+                have hSok' := hInv'.scan_ok r c' d' hr' hc' hd'
+                simp only [atPC'] at hSok'
+                obtain ⟨rfl, hDisj'⟩ := hSok'
+                have hTrEq : final'.trace = u'.trace ++ [(h'.actor, h'.event)] := hTrPre hFG' rfl
+                change final'.trace = pre ++ (a, .wait c cmp n m) :: post at hEq
+                rw [hTrEq] at hEq
+                cases post with
+                | nil =>
+                  have hLast := List.append_inj_right' hEq rfl
+                  simp only [List.cons.injEq, Prod.mk.injEq, and_true] at hLast
+                  rcases hDisj' with ⟨_, _, rfl, _, _⟩ | ⟨_, _, _, rfl, _, _, _⟩ <;> cases hLast.2
+                | cons y ys =>
+                  have hne : (y :: ys) ≠ [] := by simp
+                  have hEq2 : u'.trace ++ [(h'.actor, h'.event)] = (pre ++ (a, .wait c cmp n m) :: (y :: ys).dropLast) ++ [(y :: ys).getLast hne] := by
+                    rw [hEq, List.append_assoc, List.cons_append, List.dropLast_append_getLast hne]
+                  exact hP pre a c cmp n m (y :: ys).dropLast (List.append_inj_left' hEq2 rfl)
+              · have hIn := hInv'.pc_inactive a' (fun r hr' h => hN' ⟨r, hr', h⟩) (fun r c' d' hr' hc' hd' h => hS' ⟨r, c', d', hr', hc', hd', h⟩)
+                rw [hIn] at atPC'; cases atPC'
+          | @deliver pre0 post0 o0 _ _ hOut =>
+            rw [hInv'.pending_nil] at hOut; cases pre0 <;> cases hOut
+      exact hAuxW hRun (inPlaceK27_inv_init N C T s) (fun _ _ _ _ _ _ _ hEq => by simp [Launch.initial, Machine.trace] at hEq)
+    intro pre x post hSplit c hBar
+    have hMemTr : x ∈ f.trace := by rw [hSplit]; simp
     simp only [Machine.trace, List.mem_filterMap] at hMemTr
     obtain ⟨o, ho, hEv⟩ := hMemTr
     refine ⟨?_, ?_⟩
-    · intro b hBump hBar
-      have hIsBump : e = .bump b := by
-        cases e <;> simp [Event.bump?] at hBump
+    · intro b hBump hBC
+      subst hBC
+      have hIsBump : x.2 = .bump b := by
+        cases hx2 : x.2 <;> simp [hx2, Event.bump?] at hBump
         · subst hBump; rfl
-        · cases o <;> simp [Occurrence.event?] at hEv
-      obtain ⟨rfl, r, hr, rfl⟩ := hInv.hist_bar o ho a b (by rwa [← hIsBump]) hBar
-      refine ⟨notifyRoster N, by simp [inPlaceExtK27Launch], notifyRoster_nodup N, rfl,
-        notifyRoster_mem hr, rfl, rfl, ?_⟩
-      intro hPos
-      -- `arrivals` in prefix `take i` plus the arrival at index `i` would be ≥ 2, contradicting `hArrLe1`!
-      have hSplit : f.trace = f.trace.take i ++ (a, e) :: f.trace.drop (i + 1) := by
-        have hlt : i < f.trace.length := by
-          by_contra hge; rw [List.getElem?_eq_none (by omega)] at hget; cases hget
-        have hEq : f.trace[i] = (a, e) := by
-          rw [List.getElem?_eq_getElem hlt] at hget; exact Option.some.inj hget
-        rw [← hEq]; exact (List.take_append_getElem_append_drop hlt).symm
-      have hTot := hArrLe1 (inPlaceK27NotifyAgent r)
-      conv_lhs at hTot => rw [hSplit]
+        · cases o <;> simp [Occurrence.event?, hx2] at hEv
+      obtain ⟨rfl, r, hr, hEqX1⟩ := hInv.hist_bar o ho x.1 b (by rw [← hIsBump]; exact hEv) hBar
+      refine ⟨notifyRoster N, .atomic .sys .release, by simp [inPlaceExtK27Launch], notifyRoster_nodup N, rfl,
+        by rw [hEqX1]; exact notifyRoster_mem hr, rfl, Or.inl ?_⟩
+      have hTot := hArrLe1 x.1
+      rw [hSplit] at hTot
       simp only [Trace.arrivals, List.countP_append, List.countP_cons, hBump, Option.map_some,
         decide_true, Bool.true_eq_true, ↓reduceIte] at hTot
-      change (f.trace.take i).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter > 0 at hPos
-      unfold Trace.arrivals at hPos
+      unfold Trace.arrivals
       omega
-    · intro c cmp n m rfl members hRost
-      obtain ⟨rfl, _, _, r, hr, rfl⟩ := hInv.hist_bar_wait o ho a c cmp n m hEv
+    · intro cmp n m members hWait hRost
+      obtain ⟨rfl, rfl, rfl, r, hr, hEqX1⟩ := hInv.hist_bar_wait o ho x.1 c cmp n m (by rw [← hWait]; exact hEv)
       simp only [inPlaceExtK27Launch, ↓reduceIte, Option.some.injEq] at hRost
       subst hRost
-      exact notifyRoster_mem hr
+      have hArr1 : Trace.arrivals pre x.1 notifyBarrierCounter = 1 :=
+        hWaitPref pre x.1 notifyBarrierCounter .ge N m post (by simpa [hWait] using hSplit)
+      refine ⟨by rw [hEqX1]; exact notifyRoster_mem hr, rfl, by omega, ?_⟩
+      rw [hArr1, Nat.one_mul, notifyRoster_length]
 
 private theorem inPlaceK27_no_initiate {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f) :
@@ -1884,31 +2004,37 @@ private theorem inPlaceK27_no_initiate {N C T : Nat} {σ₀ : DistState} {sched 
               cases b with
               | rank _ | cta _ | thread _ _ _ => simp [inPlaceExtK27Launch] at hn
               | group cg gg =>
-                cases cg with | mk r pid =>
-                cases pid with | nil => simp [inPlaceExtK27Launch] at hn
-                | cons bx tl0 =>
-                cases tl0 with | cons _ _ => simp [inPlaceExtK27Launch] at hn
-                | nil =>
-                  cases bx with
-                  | zero =>
-                    cases gg with
-                    | succ _ => simp [inPlaceExtK27Launch] at hn
-                    | zero =>
-                      simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
-                      cases pc' <;> simp [inPlaceK27NotifyNext] at hn <;> try split_ifs at hn <;>
-                        (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => by cases h, rfl⟩))
-                  | succ c0 =>
-                    simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
-                    split_ifs at hn
-                    cases pc' with
-                    | scanLoad rem lh =>
-                      cases rem <;> simp [inPlaceK27ScanNext] at hn
-                      obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => by cases h, rfl⟩
-                    | scanStore k0 lh val =>
-                      simp [inPlaceK27ScanNext] at hn
-                      obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => by cases h, rfl⟩
-                    | _ => simp [inPlaceK27ScanNext] at hn
-          · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+                cases cg with
+                | mk r pid =>
+                  cases pid with
+                  | nil => simp [inPlaceExtK27Launch] at hn
+                  | cons bx tl0 =>
+                    cases tl0 with
+                    | cons _ _ => simp [inPlaceExtK27Launch] at hn
+                    | nil =>
+                      cases bx with
+                      | zero =>
+                        cases gg with
+                        | succ _ => simp [inPlaceExtK27Launch] at hn
+                        | zero =>
+                          simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
+                          cases pc' <;> simp only [inPlaceK27NotifyNext] at hn <;>
+                            (try split_ifs at hn) <;>
+                            (try simp only [Next.emitGroup.injEq] at hn) <;>
+                            (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩)) <;>
+                            (try cases hn)
+                      | succ c0 =>
+                        simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
+                        split_ifs at hn
+                        cases pc' with
+                        | scanLoad rem lh =>
+                          cases rem <;> simp [inPlaceK27ScanNext] at hn
+                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩
+                        | scanStore k0 lh val =>
+                          simp [inPlaceK27ScanNext] at hn
+                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩
+                        | _ => simp [inPlaceK27ScanNext] at hn
+          · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
       | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
         obtain ⟨hNI, rfl⟩ := hW a' h' t' k' atPC'
         cases hFG' with
@@ -1925,7 +2051,7 @@ private theorem inPlaceK27_no_initiate {N C T : Nat} {σ₀ : DistState} {sched 
             · intro b h2 t2 k2 hpc2
               by_cases hba : b = a'
               · subst hba; simp [Function.update_self] at hpc2
-              · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+              · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
       | @deliver _ _ _ _ _ _ _ _ _ _ _ _ =>
         exact ih (fun o' ho' a tr hEv => by
           simp only [List.mem_append, List.mem_singleton] at ho'
@@ -1955,7 +2081,7 @@ private theorem inPlaceK27_step_ready {N C T : Nat} {σ₀ : DistState} {sched :
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f)
     {a : Agent} {pc : InPlaceK27PC} (atPC : f.pc a = some (.ready pc)) :
     ∃ next, step (inPlaceExtK27Launch N C T) f (.agent a) next :=
-  ⟨_, step.segment atPC rfl rfl (fun _ hp => by simp [idleSegment] at hp) rfl⟩
+  ⟨_, step.segment (l := inPlaceExtK27Launch N C T) atPC rfl rfl (fun _ hp => by simp [inPlaceExtK27Launch, idleSegment] at hp) rfl⟩
 
 /-- UNSIGNED. Concurrent multi-CTA in-place K27 never faults under `K24BarrierCounting N σ₀`! -/
 theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24BarrierCounting N σ₀) :
@@ -1964,88 +2090,86 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
   intro sched f hRun hFault
   have hInv := inPlaceK27_inv_run hRun
   have hNoIF := inPlaceK27_no_inFlight hRun
-  rcases hFault with ⟨a, hAct, hNoStep, hNoBlock⟩ | ⟨o, ho, _, _⟩
-  · cases hpc : f.pc a with
-    | none => rw [hpc] at hAct; simp at hAct
-    | some cur =>
-      cases cur with
-      | ready pc =>
-        obtain ⟨next, hSt⟩ := inPlaceK27_step_ready hRun hpc
-        exact hNoStep next hSt
-      | waiting h tl cont =>
-        have hNoPF : ∀ x, ¬ PendingFence f.toMachine x := fun x hPF => by
-          unfold PendingFence at hPF
-          cases x.event <;> simp [hInv.pending_nil] at hPF
-        have hAccAll : ∀ x : Emission, x.event.AccessibleBy (inPlaceExtK27Launch N C T).symm x.actor := by
-          intro x k p m _
-          cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch]
-        by_cases hNot : ∃ r < N, a = inPlaceK27NotifyAgent r
-        · obtain ⟨r, hr, rfl⟩ := hNot
-          have hNok := hInv.notify_ok r hr
-          rw [hpc] at hNok
-          obtain ⟨rfl, pc, hNext, hState⟩ := hNok
-          cases pc with
-          | notifyZero k0 =>
-            have hk0 : k0 < 2 * C * N := hState.1
-            simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
-              hk0, Next.emitGroup.injEq] at hNext
-            obtain ⟨rfl, _, rfl⟩ := hNext
-            exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+  rcases hFault with ⟨a, cur, hpc, hNoStep, hNoBlock⟩ | ⟨o, ho, _⟩
+  · cases cur with
+    | ready pc =>
+      obtain ⟨next, hSt⟩ := inPlaceK27_step_ready hRun hpc
+      exact hNoStep ⟨next, hSt⟩
+    | waiting h tl cont =>
+      have hNoPF : ∀ x, ¬ PendingFence f.toMachine x := fun x hPF => by
+        unfold PendingFence PendingArrival at hPF
+        simp [hInv.pending_nil] at hPF
+      have hAccAll : ∀ x : Emission, x.event.AccessibleBy (inPlaceExtK27Launch N C T).symm x.actor := by
+        intro x k p m _
+        cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch]
+      by_cases hNot : ∃ r < N, a = inPlaceK27NotifyAgent r
+      · obtain ⟨r, hr, rfl⟩ := hNot
+        have hNok := hInv.notify_ok r hr
+        simp only [hpc] at hNok
+        obtain ⟨rfl, pc, hNext, hState⟩ := hNok
+        cases pc with
+        | notifyZero k0 =>
+          have hk0 : k0 < 2 * C * N := hState.1
+          simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
+            hk0, Next.emitGroup.injEq] at hNext
+          obtain ⟨rfl, _, rfl⟩ := hNext
+          exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (Fire.store _ _ _ _) (FireGroup.nil _))⟩
+        | notifyBarrierWord t0 =>
+          have ht0 : t0 < N := hState.1
+          simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
+            ht0, Next.emitGroup.injEq] at hNext
+          obtain ⟨rfl, _, rfl⟩ := hNext
+          obtain ⟨n0, hn0⟩ := hCnt r t0 hr ht0
+          have hCell : f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t0⟩ = .of .nat n0 :=
+            (hState.2.2.2.2 t0 (Nat.le_refl _) ht0).trans hn0
+          have hRead : f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount
+              (.word ⟨.global r, ⟨"barrier_signal"⟩, t0⟩) = some n0 := by
+            simp [Machine.count?, hCell, MemCell.readAs, MemCell.of]
+          exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (Fire.discardAdd _ _ _ _ n0 hRead) (FireGroup.nil _))⟩
+        | notifyBarArrive =>
+          simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
+            Next.emitGroup.injEq] at hNext
+          obtain ⟨rfl, _, rfl⟩ := hNext
+          have hRead : SignalOp.add = .add →
+              f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount notifyBarrierCounter =
+              some (Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter) :=
+            fun _ => rfl
+          exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (Fire.bump _ _ _ hRead) (FireGroup.nil _))⟩
+        | notifyBarWait =>
+          simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
+            Next.emitGroup.injEq] at hNext
+          obtain ⟨rfl, _, rfl⟩ := hNext
+          let curVal := Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter
+          by_cases hEn : Cmp.ge.holds curVal N
+          · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
               (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                (Fire.store _ _ _ _) (FireGroup.nil _)))
-          | notifyBarrierWord t0 =>
-            have ht0 : t0 < N := hState.1
-            simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
-              ht0, Next.emitGroup.injEq] at hNext
-            obtain ⟨rfl, _, rfl⟩ := hNext
-            obtain ⟨n0, hn0⟩ := hCnt r t0 hr ht0
-            have hCell : f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t0⟩ = .of .nat n0 :=
-              (hState.2.2.2.2 t0 (Nat.le_refl _) ht0).trans hn0
-            have hRead : f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount
-                (.word ⟨.global r, ⟨"barrier_signal"⟩, t0⟩) = some n0 := by
-              simp [Machine.count?, hCell, MemCell.readAs, MemCell.of]
-            exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+                (Fire.wait _ _ _ _ _ curVal rfl hEn) (FireGroup.nil _))⟩
+          · exact hNoBlock ⟨fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩,
+              [], _, [], f.toMachine, [], rfl, FireGroup.nil _,
+              ⟨hAccAll _, fun _ p _ _ => hNoIF p,
+                Or.inr ⟨notifyBarrierCounter, .ge, N, .atomic .sys .acquire, curVal, rfl, rfl, rfl, hEn⟩⟩⟩
+        | _ => exact False.elim hState
+      · by_cases hSc : ∃ r c d, r < N ∧ c < C ∧ d < N ∧ a = inPlaceK27ScanAgent r c d
+        · obtain ⟨r, c, d, hr, hc, hd, rfl⟩ := hSc
+          have hSok := hInv.scan_ok r c d hr hc hd
+          simp only [hpc] at hSok
+          obtain ⟨rfl, hDisj⟩ := hSok
+          rcases hDisj with ⟨k, lh, rfl, rfl, _⟩ | ⟨k, lh, val, rfl, rfl, _, _⟩
+          · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
               (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                (Fire.discardAdd _ _ _ _ n0 hRead) (FireGroup.nil _)))
-          | notifyBarArrive =>
-            simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
-              Next.emitGroup.injEq] at hNext
-            obtain ⟨rfl, _, rfl⟩ := hNext
-            have hRead : SignalOp.add = .add →
-                f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount notifyBarrierCounter =
-                some (Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter) :=
-              fun _ => rfl
-            exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+                (Fire.load _ _ _) (FireGroup.nil _))⟩
+          · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
               (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                (Fire.bump _ _ _ hRead) (FireGroup.nil _)))
-          | notifyBarWait =>
-            simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
-              Next.emitGroup.injEq] at hNext
-            obtain ⟨rfl, _, rfl⟩ := hNext
-            let curVal := Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter
-            by_cases hEn : Cmp.ge.holds curVal N
-            · exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-                (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                  (Fire.wait _ _ _ _ _ curVal rfl hEn) (FireGroup.nil _)))
-            · exact hNoBlock _ [] _ hpc ⟨[], _, [], f.toMachine, [], rfl, FireGroup.nil _,
-                ⟨hAccAll _, fun _ p _ _ => hNoIF p,
-                  Or.inr ⟨notifyBarrierCounter, .ge, N, .atomic .sys .acquire, curVal, rfl, rfl, rfl, hEn⟩⟩⟩
-          | _ => exact False.elim hState
-        · by_cases hSc : ∃ r c d, r < N ∧ c < C ∧ d < N ∧ a = inPlaceK27ScanAgent r c d
-          · obtain ⟨r, c, d, hr, hc, hd, rfl⟩ := hSc
-            have hSok := hInv.scan_ok r c d hr hc hd
-            rw [hpc] at hSok
-            obtain ⟨rfl, hDisj⟩ := hSok
-            rcases hDisj with ⟨k, lh, rfl, rfl, _⟩ | ⟨k, lh, val, rfl, rfl, _, _⟩
-            · exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-                (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                  (Fire.load _ _ _) (FireGroup.nil _)))
-            · exact hNoStep _ (step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-                (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
-                  (Fire.store _ _ _ _) (FireGroup.nil _)))
-          · have hInact := hInv.pc_inactive a (fun r hr hEq => hNot ⟨r, hr, hEq⟩)
-              (fun r c d hr hc hd hEq => hSc ⟨r, c, d, hr, hc, hd, hEq⟩)
-            rw [hInact] at hpc; cases hpc
+                (Fire.store _ _ _ _) (FireGroup.nil _))⟩
+        · have hInact := hInv.pc_inactive a (fun r hr hEq => hNot ⟨r, hr, hEq⟩)
+            (fun r c d hr hc hd hEq => hSc ⟨r, c, d, hr, hc, hd, hEq⟩)
+          rw [hInact] at hpc; cases hpc
   · rw [hInv.pending_nil] at ho; cases ho
 
 /-- UNSIGNED. Concurrent multi-CTA in-place K27 satisfies `Safe` under `K24BarrierCounting N σ₀`. -/
@@ -2065,13 +2189,13 @@ theorem inPlaceExtK27_implementsAll (N C T : Nat) (hC : 0 < C) (σ₀ : DistStat
   refine ⟨hInv.numRanks_eq, ?_, ?_, ?_, hInv.frame_other⟩
   · intro c s d
     have hNok := hInv.notify_ok s.val s.isLt
-    rw [hComp.1 (inPlaceK27NotifyAgent s.val)] at hNok
+    simp only [hComp.1 (inPlaceK27NotifyAgent s.val)] at hNok
     exact hNok.2.1 c.val c.isLt d.val d.isLt
   · intro s t d
     obtain ⟨hcLt, hLo, hHi⟩ := extChToken_cover hC t.isLt
     let c := t.val / extTokensPerChannel C T
     have hSok := hInv.scan_ok s.val c d.val s.isLt hcLt d.isLt
-    rw [hComp.1 (inPlaceK27ScanAgent s.val c d.val)] at hSok
+    simp only [hComp.1 (inPlaceK27ScanAgent s.val c d.val)] at hSok
     have hCell := hSok.2.2.1 t.val (by omega) hHi
     have hP : 0 < extTokensPerChannel C T := by
       unfold extTokensPerChannel
@@ -2080,7 +2204,7 @@ theorem inPlaceExtK27_implementsAll (N C T : Nat) (hC : 0 < C) (σ₀ : DistStat
     simpa [extK27PureScan, hC, hP, c] using hCell
   · intro r t n hr ht hn
     have hNok := hInv.notify_ok r hr
-    rw [hComp.1 (inPlaceK27NotifyAgent r)] at hNok
+    simp only [hComp.1 (inPlaceK27NotifyAgent r)] at hNok
     exact hNok.2.2 t ht n hn
 
 /-! ### 1.3 `CanCompleteFromEveryPrefix` & `Completes` for `inPlaceExtK27Launch` -/
@@ -2099,7 +2223,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
   induction tr using List.reverseRecOn with
   | nil =>
     have hZ : ∀ (xs : List Nat) (acc : Nat),
-        xs.foldl (fun a r => a + ([] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter) acc = acc := by
+        xs.foldl (fun a r => a + Trace.arrivals ([] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) acc = acc := by
       intro xs; induction xs with
       | nil => intro _; rfl
       | cons x xs ih => intro acc; simpa [Trace.arrivals] using ih acc
@@ -2127,9 +2251,9 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
             rw [ihl (k + h y) h, ihl (h y) h]; omega
         rw [h1, hShift rs (acc + f r) f, hShift rs (g r) g, hShift rs (acc + (f r + g r)) f]
         omega
-    have hArrStep : ∀ r, (xs ++ [(a, e)]).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter =
-        xs.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter +
-        ([(a, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter := by
+    have hArrStep : ∀ r, Trace.arrivals (xs ++ [(a, e)]) (inPlaceK27NotifyAgent r) notifyBarrierCounter =
+        Trace.arrivals xs (inPlaceK27NotifyAgent r) notifyBarrierCounter +
+        Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter := by
       intro r; simp [Trace.arrivals, List.countP_append]
     simp_rw [hArrStep]
     rw [hFoldAdd]
@@ -2137,8 +2261,8 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
     rw [hPrev]
     cases hb : e.bump? with
     | none =>
-      have hZero : (List.range N).foldl (fun acc r => acc + ([(a, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 0 := by
-        have hEach : ∀ r, ([(a, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 0 := fun r => by
+      have hZero : (List.range N).foldl (fun acc r => acc + Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 0 := by
+        have hEach : ∀ r, Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter = 0 := fun r => by
           simp [Trace.arrivals, hb]
         simp_rw [hEach]
         clear hEach
@@ -2150,8 +2274,8 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
       by_cases hC : b.counter = notifyBarrierCounter
       · obtain ⟨hop, hamt, r0, hr0, rfl⟩ := hBar a e (List.mem_append_right _ List.mem_cons_self) b hb hC
         simp only [hC, ↓reduceIte, hop, hamt, SignalOp.apply]
-        have hOne : (List.range N).foldl (fun acc r => acc + ([(inPlaceK27NotifyAgent r0, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 1 := by
-          have hEach : ∀ r, ([(inPlaceK27NotifyAgent r0, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter =
+        have hOne : (List.range N).foldl (fun acc r => acc + Trace.arrivals ([(inPlaceK27NotifyAgent r0, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 1 := by
+          have hEach : ∀ r, Trace.arrivals ([(inPlaceK27NotifyAgent r0, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter =
               if r = r0 then 1 else 0 := by
             intro r
             by_cases hEq : r = r0
@@ -2176,8 +2300,8 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
           rw [hFoldDelta (List.range N) 0 List.nodup_range, if_pos hMem]
         rw [hOne]
       · simp only [hC, ↓reduceIte]
-        have hZero : (List.range N).foldl (fun acc r => acc + ([(a, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 0 := by
-          have hEach : ∀ r, ([(a, e)] : Trace).arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 0 := fun r => by
+        have hZero : (List.range N).foldl (fun acc r => acc + Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 0 := by
+          have hEach : ∀ r, Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter = 0 := fun r => by
             simp [Trace.arrivals, hb, hC]
           simp_rw [hEach]
           clear hEach
@@ -3062,7 +3186,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       · simp [hHist] at hxu; subst hxu
         exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
       · simp [hHist] at hxu; subst hxu
-        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; subst he; exact ⟨fun c m hR => by simp [e0S, Event.releaseOf?] at hR; exact hR.2.symm, by decide⟩,
+        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; subst he; exact ⟨fun c m hR => by simp [e0S, Event.releaseOf?] at hR; exact hR.2.2.symm, by decide⟩,
           fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0S] at h⟩
     rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, hSync⟩ | hRest
     · rw [hInfo.1] at hxa; cases hxa
