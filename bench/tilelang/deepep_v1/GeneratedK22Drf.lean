@@ -3900,7 +3900,7 @@ theorem genK22C_segOcc_position (env : Dist.Launch Unit) (σ : DistState)
     generalize u.pc (.thread (Layout.layoutCta rank bx') 0 tx) = hcur at hcs hseen
     cases hcs with
     | start p _ =>
-      exact ⟨s, p, hreach, hh, hpc, hR', hW', .inl ⟨hseen.1 p rfl rfl, hseen.2.2.2.2.2 p rfl rfl⟩⟩
+      exact ⟨s, p, hreach, hh, hpc, hR', hW', .inl ⟨hseen.1 p rfl rfl, hseen.2.2.2.2.2.1 p rfl rfl⟩⟩
     | betweenHalves p hu hcode hpend _ _ _ _ hmid =>
       have h3 := hseen.2.2.1 p rfl hmid
       exact ⟨s, p, hreach, hh, hpc, hR', hW',
