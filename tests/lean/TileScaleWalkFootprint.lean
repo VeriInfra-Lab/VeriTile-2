@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.WalkFootprint
+import VeriTile.TileLang.Scale.BuilderHome
 import VeriTile.TileLang.Ops.GemmSupportConservative
 
 /-! #2804 (for K27, #2597). The footprint-scoping lemmas on K27's scan thread at `N = 1`,
@@ -15,9 +16,10 @@ frame).
 - (a) `k27_start_home` and `k27_segment_home`: the start frame's names are `Home`, so every
   footprint cell of the `Unroll.program` segment at the start cursor, for any start body
   (in particular `genBodyW 1 1 0 0`), is `AccessibleAt symm`, in every state.
-- **Gap.** `k27_segment_home` keeps `ContractsHome symm w lib` as a premise. For K27's
-  library `genLib` (`Ops.threadLibraryAt`) it needs `BuilderHome` for each of its builders
-  (`contractsHome_of_builders`); none is proved. -/
+- `k27_segment_home` keeps `ContractsHome symm w lib` as a premise, for any library `lib`.
+  `k27_segment_home_genLib` drops it for K27's library `genLib` (`Ops.threadLibraryAt` at this
+  thread's mode, GEMM support and rounding model, for every fill plan), by
+  `threadLibraryAt_contractsHome` (`BuilderHome` for every entry, module `BuilderHome`). -/
 
 namespace TileScaleWalkFootprintTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -97,7 +99,33 @@ theorem k27_segment_home (symm : VeriTile.Triton.RegionName → Bool) (ctx : Con
   exact Unroll.program_segment_home hk (thread_allocsScoped ctx 0 0) layout _
     (by rw [hw]; exact k27_start_home symm h) σ
 
+/-- `GeneratedK27Launch.genLib` at this thread, for the fill plan `plan`. -/
+noncomputable def lib110 (plan : Ops.FillPlan) : Ops.Library :=
+  Ops.threadLibraryAt args110.worker.mode args110.worker.support args110.worker.rounding plan
+
+/-- (a) at K27's start cursor with K27's library: every footprint cell of the program segment
+is accessible, for every start body, fill plan and state, with no `ContractsHome` premise. -/
+theorem k27_segment_home_genLib (symm : VeriTile.Triton.RegionName → Bool) (ctx : Context)
+    (hc : ctx.cta = ⟨0, [1]⟩) (plan : Ops.FillPlan)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) {σ₀ : DistState} {f : Expr.Frame}
+    (h : args110.toExecFrame σ₀ = .ok f) (body : List Statement) (σ : DistState) :
+    ∀ q ∈ ((Unroll.program (worker110 ctx) layout (lib110 plan)).segment
+          (.ok (Cursor.start (frameW110 f) body []))).reads σ ∪
+        ((Unroll.program (worker110 ctx) layout (lib110 plan)).segment
+          (.ok (Cursor.start (frameW110 f) body []))).writes σ,
+      AccessibleAt symm agent110 q :=
+  k27_segment_home symm ctx hc (threadLibraryAt_contractsHome symm _ _ _ _ plan) layout h body σ
+
 /-! Negative cases: the premises are needed. -/
+
+/-- A builder that writes a fixed cell of a remote, non-symmetric buffer, whatever its operands,
+is not `BuilderHome`: the property is not vacuous. -/
+noncomputable def remoteWriter : Ops.Builder := fun a _ _ =>
+  .ok (Ops.writeContract a True ∅ {(denseView 1 "send_head" [0, 1]).base} fun f p => f p)
+
+example (σ : DistState) : ¬ BuilderHome (fun _ => Bool.false) agent110 remoteWriter := fun h =>
+  not_accessibleAt_of_remote_not_symm (p := (denseView 1 "send_head" [0, 1]).base) rfl
+    (by decide) rfl (h [] default _ (fun _ _ hm => by simp at hm) rfl σ _ (Or.inr rfl))
 
 /-- A tensor on another rank, outside the symmetric heap, fails `tensorsHomeB`. -/
 example : (({ args110 with tensors := tensors 1 1 0 1 } : ScaleArgs).tensorsHomeB
