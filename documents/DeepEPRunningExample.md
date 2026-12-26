@@ -307,7 +307,7 @@ Limits rows that apply to K22–K28, from [LimitsRegister.md](LimitsRegister.md)
 | DL-110 | K25, K26, K28 | the cursor refuses the named barrier `T.sync_threads(id, n)` |
 | DL-111, DL-112, DL-113, DL-155, DL-156, DL-157 | K23–K28 (per site) | `T.ld`/`T.st`, `T.wait_*` and `T.put_warp` cut arms: int32 cells only, hoisted thresholds, the per-thread `cp_warp` model |
 | DL-120, DL-121 | K22–K28 | CTA-uniformity of collective sites; sites nested in loops are refused |
-| DL-122 | K23, K25–K28 | loop sites only in `T.serial` with literal bounds |
+| DL-122 | K23, K25–K28 | loop sites only in `T.serial` around one site (literal bounds, or a header evaluated at entry since #2804 P5) |
 | DL-123 | K23 | unit-iteration resolution |
 | DL-130 | K22, K24, K28 | per-thread `T.fill`/`T.clear` partition |
 | DL-131 | K28 | fragment fills and `T.copy` in thread semantics |
@@ -398,7 +398,7 @@ The "starts" column is the non-empty check of owner list 83 item 4d: can every t
 | K24 | `repairedK24_correct` (#2640) | #2834 (round 20, head `6d4ec26cc`): `k24_wrap_claim` (read through `ctrlNat`) and `k24Gen_to_wrap_sim`, proposed as two rows, both about the wrapper `k24WrapLaunch`; `Completes` (some run completes) only, `CanCompleteFromEveryPrefix` not proved; K26's premise is met by `ctrlNat N f.mem`, not by `f.mem`, and multi-channel does not match (interface table L3) | **Yes.** `k24_wrap_claim_witness` (2 ranks, 2 channels) | sign package prepared; pre-review pending; signing order #1557 first, then K24 |
 | K25 | `parametricDispatch_correct` (#2613); `extendedDispatch_correct` (#2775) | none; token loops and receiver progress in #2916 (head `72c218a96`) | not applicable (no generated launch); the #2804 refusal inventory (owner list 83 item 4a) starts with K25, K26 and K28 | none; after #1557 is signed |
 | K26 | `parametricCachedDispatch_correct` (#2613); `extendedCachedDispatch_correct` (#2775) | none; token loops in #2916 | not applicable | none; after #1557 |
-| K27 | `repairedK27_correct` (#2640); `repairedExtK27_drf` (#2895) | #2917 (round 2, head `fb2bb5e04`): launch, uniformity, start, wrapper simulations | **Partly.** CTA 0 starts. The scan CTAs refuse at `DC:52` (`genK27_dc52_refused`). No clear-arm event past the start is proved | none |
+| K27 | `repairedK27_correct` (#2640); `repairedExtK27_drf` (#2895) | #2917 (round 2, head `fb2bb5e04`): launch, uniformity, start, wrapper simulations | **Partly.** CTA 0 starts. The scan CTAs refuse at `DC:52` (`genK27_dc52_refused`, #2917); since #2804 P5b the generated launch walks `DC:52` in the iteration's scope, so that theorem needs restating, and the next refusal was `DC:62` `T.tvm_warp_shuffle` (P4/P6, #2934). Since #2804 P12 the start reads `DC:62` from the thread's exchange cell (DL-158) and every thread of both CTAs starts (`TileScaleWarpShuffle`); the next step, the `DC:56` load cut, is not evaluated. No clear-arm event past the start is proved | none |
 | K28 | `parametricCombineS4_implementsAll` (#2670), `extendedCombineS4_implementsAll` (#2780), `parametricCombine_correct` (#2607) | none; the sender token loop in #2916 | not applicable | none; after #1557 |
 | End-to-end | `deepep_end_to_end_repaired_general` (#2662, via #2760); K22 chain (#2799, via #2808); multi-channel state chain (#2895) | none | not applicable | none; the composition rows are proposed after #2597 (#2600 comment of 12-24 04:44) |
 
