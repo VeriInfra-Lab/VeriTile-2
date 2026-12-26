@@ -310,4 +310,55 @@ theorem genK27_scan_first_step_110 (env : Dist.Launch Unit) (hck : K27Check 1 1 
 #print axioms genK27_first_step
 #print axioms genK27_scan_first_step_110
 
+
+/-! ## Round 14: `K27Check 1 1 0` in the kernel (#2975)
+
+With #2975's kernel-reducible equality in `WarpShuffle`, the convergence check at thread `0` of the
+`N = 1`, `C = 1`, `M = 0` launch is decided by the kernel, and `WarpShuffle.check_indep_of_ok`
+moves it to every thread (proof from the #2975 review). The round-9 and round-13 theorems that
+took `K27Check 1 1 0` as a premise get versions without it; the old ones stay. -/
+
+def okOne : Except String (Nat × List Value) → Bool
+  | .ok (1, []) => Bool.true
+  | _ => Bool.false
+
+theorem okOne_eq {x : Except String (Nat × List Value)} (h : okOne x = Bool.true) :
+    x = .ok (1, []) := by
+  match x, h with
+  | .ok (1, []), _ => rfl
+
+/-- UNSIGNED. **`K27Check 1 1 0`**, by the kernel at thread `0` and `check_indep_of_ok`. -/
+theorem k27Check_110 : K27Check 1 1 0 := by
+  intro tx _
+  have h0 : WarpShuffle.check 0 [threadsOf 1, 1, 1] 0 (genBody 1 1 0) = .ok (1, []) :=
+    okOne_eq (by decide +kernel)
+  exact WarpShuffle.check_indep_of_ok (by decide +kernel) h0
+
+/-- UNSIGNED, CANDIDATE. `GeneratedK27Clear.genK27_scan_segment_runs` with no premise. -/
+theorem genK27_scan_segment_runs_free (env : Dist.Launch Unit) :
+    (genK27Launch plan0 env σ1 1 1 0).start (genAgent 0 1 0) =
+        some (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) [])) ∧
+      ((((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1).isSome =
+        Bool.true :=
+  genK27_scan_segment_runs env k27Check_110
+
+/-- UNSIGNED, CANDIDATE. **`genK27_scan_first_step_110` with no premise**: at the `N = 1`,
+`C = 1`, `M = 0` launch from `σ1`, the initial configuration has a one-step `Run` in which scan
+thread `0` of CTA `1` on rank `0` takes its start segment and then has finished. -/
+theorem genK27_scan_first_step_110_free (env : Dist.Launch Unit) :
+    ∃ f, Run (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1)
+      [.agent (genAgent 0 1 0)] f ∧
+      (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1 = some f.mem ∧
+      f.pc (genAgent 0 1 0) = none :=
+  genK27_scan_first_step_110 env k27Check_110
+
+#axiomsClean okOne_eq
+#axiomsClean k27Check_110
+#axiomsClean genK27_scan_segment_runs_free
+#axiomsClean genK27_scan_first_step_110_free
+#print axioms k27Check_110
+#print axioms genK27_scan_first_step_110_free
+
 end VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
