@@ -75,6 +75,7 @@ import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.WarpOps
 import VeriTile.TileLang.Scale.WarpShuffle
+import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.CursorNested
 import VeriTile.TileLang.Scale.WalkFacts
