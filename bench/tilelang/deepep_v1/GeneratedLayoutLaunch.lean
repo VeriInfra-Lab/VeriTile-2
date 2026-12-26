@@ -504,7 +504,9 @@ theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
     {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (genLaunch env σ threads cfg).start a.threadAgent =
       some (a.initialCursor σ (genBody cfg) [] none) := by
-  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)]
+  -- #2804 P14: the lowered body has no warp exchange site
+  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)
+    (by obtain ⟨e, r⟩ := cfg; cases e <;> cases r <;> decide +kernel)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -797,7 +799,8 @@ theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
     (genLaunchC env σ threads cfg clearCfg).start a.threadAgent =
       some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
   rw [genLaunchC,
-    Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)]
+    Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)
+      (by unfold genBodyC; split <;> (obtain ⟨e, r⟩ := cfg; cases e <;> cases r <;> decide +kernel))]
   exact Scale.threadLaunch_start (env := env) h
 
 /-- Each participating thread of `genLaunchC` runs the nested-site program with the per-thread
