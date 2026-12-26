@@ -54,11 +54,12 @@ the memory lemma (`hkeep`, `hread_only`) and the loop-entry agreement `hentry` i
 **Round 5 (section 25).** Both premises are proved for the executor reading:
 `k26_read_only_read` (no constructor premise is needed) and `k26_sender_keep`, on the leaves of the
 sender round, under the input requirement `K26DistinctViews` (the storage map gives `send_head`
-and `is_token_in_rank` different labels). The calls of the sender round
-have no local contract, so the executor refuses them (`exec_invoke_refused`). The same section
-shows that the executor reading has no run of the sender round (`exec_k26_no_sender_round`:
-no test of `T.shuffle_elect(32)` holds), so on it `hsend` forces `Rounds = 0`
-(`exec_k26_rounds_zero`) and `exec_k26_uniform_rounds_proved` says something only at round 0.
+and `is_token_in_rank` different labels). Four calls of the sender round
+have no local contract, so the executor refuses them (`exec_invoke_refused`); since #2934
+`T.sync_warp()` steps as a no-op (`exec_sync_warp_frame`). The same section shows that the
+executor reading has no run of the sender round from the elected lane
+(`exec_k26_elected_no_round`: its branch enters the refused `T.wait_ge`), so `hsend` forces
+`Rounds = 0` once some thread starts as the elected lane (`exec_k26_rounds_zero`).
 
 **Not proved.**
 - `K26ReadOnlyKeep` as stated in section 24 (every statement that does not name
@@ -1420,12 +1421,14 @@ no run of the K26 sender round.
     `"send_head"` and `"is_token_in_rank"`; that step is not evaluated in the kernel here
     (reduction stops in `Name.escapePart`), so for the default map it is checked by reading, not
     proved.
-- **The executor reading has no run of the sender round** (`exec_k26_no_sender_round`): its
-  first statement branches on `T.shuffle_elect(32)`, which `Expr.eval` does not evaluate, so no
-  test of it holds. Independently, the unconditional `T.sync_warp()` is refused. Hence
-  `exec_k26_rounds_zero`: on `execReading`, `hsend` forces `Rounds = 0`, and
-  `exec_k26_uniform_rounds_proved` is true only at round 0. The same holds for the prefix before
-  the loop (its first condition contains `T.shuffle_elect(32)`), so `hentry` cannot be derived
+- **The executor reading has no run of the sender round from the elected lane**
+  (`exec_k26_elected_no_round`; round 6 replaces round 5's `exec_k26_no_sender_round`, which
+  #2934 made false: `T.shuffle_elect(32)` now evaluates and `T.sync_warp()` is a no-op step).
+  The elected lane's branch enters `T.wait_ge`, which the executor refuses. Hence
+  `exec_k26_rounds_zero`: on `execReading`, `hsend` forces `Rounds = 0` once some thread starts
+  as the elected lane, and then `exec_k26_uniform_rounds_proved` is true only at round 0. The
+  prefix before the loop has the same obstacle (the elected lane of warp 0 enters the refused
+  `T.st`), so `hentry` cannot be derived
   from the text on this reading either. The premises proved here are about the leaf and test
   relations; they carry over to a reading in which the calls step by their cut-site semantics,
   where (ii) is a real obligation for the `T.st` and `T.put_warp` steps.
@@ -1522,11 +1525,50 @@ theorem k26Fresh_off : `token_idx ∉ k26Fresh ∧ `responsible_rank ∉ k26Fres
 /-- The calls of the K26 sender round. -/
 def k26CommCalls : List Name := [`T.wait_ge, `T.sync_warp, `T.put_warp, `T.st, `T.sync_threads]
 
-theorem k26CommCalls_unlisted :
-    ∀ n ∈ k26CommCalls, tileSignature? n = none ∧ tileSignatureAt .tileScale n = none := by
+/-- The calls of the sender round that neither signature table lists. Since #2934,
+`T.sync_warp` is listed in TileScale mode with the no-op contract `Ops.syncWarpContract`. -/
+def k26Refused : List Name := [`T.wait_ge, `T.put_warp, `T.st, `T.sync_threads]
+
+theorem k26Refused_unlisted :
+    ∀ n ∈ k26Refused, tileSignature? n = none ∧ tileSignatureAt .tileScale n = none := by
   intro n hn
-  simp only [k26CommCalls, List.mem_cons, List.not_mem_nil, or_false] at hn
-  rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
+  simp only [k26Refused, List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
+
+theorem k26CommCalls_split {n : Name} (h : n ∈ k26CommCalls) : n = `T.sync_warp ∨ n ∈ k26Refused := by
+  simp only [k26CommCalls, k26Refused, List.mem_cons, List.not_mem_nil, or_false] at h ⊢
+  tauto
+
+/-- Binding `T.sync_warp` names the contract `T.sync_warp`, whatever the operands. -/
+theorem sync_warp_call {mode : Mode} {args : List Argument} {call : TileOpCall}
+    (h : (Statement.invoke `T.sync_warp args).tileOpAt mode = .ok call) :
+    call.contract = `T.sync_warp := by
+  cases mode with
+  | tileLang =>
+    have h₁ : tileSignature? `T.sync_warp = none := rfl
+    simp [Statement.tileOpAt, Statement.tileOp, h₁, bind, Except.bind, pure, Except.pure, throw,
+      throwThe, MonadExceptOf.throw, show (Mode.tileLang == Mode.tileLang) = Bool.true from rfl] at h
+  | tileScale =>
+    simp only [Statement.tileOpAt, show (Mode.tileScale == Mode.tileLang) = Bool.false from rfl,
+      tileSignatureAt, bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first | (cases h; done) | (injection h with h; subst h; rfl) | simp_all
+
+/-- **A successful `T.sync_warp` step leaves the frame unchanged**, in both modes and for any
+operands: the only contract it can bind is `Ops.syncWarpContract` (identity effect). -/
+theorem exec_sync_warp_frame (ctx : Exec.Context) {f f' : Expr.Frame} {args : List Argument}
+    (h : Exec.execStmt ctx f (.invoke `T.sync_warp args) = .ok f') : f' = f := by
+  rw [Exec.execStmt_invoke] at h
+  obtain ⟨k, hk, h⟩ := Expr.bind_ok h
+  unfold Exec.contractFor at hk
+  obtain ⟨call, hc, hk⟩ := Expr.bind_ok hk
+  rw [sync_warp_call hc] at hk
+  simp only [Ops.libraryAt] at hk
+  cases hk
+  simp [Ops.Contract.run, Ops.syncWarpContract, pure, Except.pure] at h
+  cases h
+  rfl
 
 /-- **The executor refuses a call that neither signature table lists**, in both modes. -/
 theorem exec_invoke_refused (ctx : Exec.Context) (f f' : Expr.Frame) (n : Name)
@@ -1545,51 +1587,63 @@ theorem exec_invoke_refused (ctx : Exec.Context) (f f' : Expr.Frame) (n : Name)
       show (Mode.tileScale == Mode.tileLang) = Bool.false from rfl]
 
 theorem exec_comm_no_leaf (ctx : Exec.Context) (K : List Name) {s s' : Expr.Frame × (Name → Int)}
-    {n : Name} {args : List Argument} (hn : n ∈ k26CommCalls) :
+    {n : Name} {args : List Argument} (hn : n ∈ k26Refused) :
     ¬ (execReading ctx K).leaf s (.invoke n args) s' := by
   intro hl
   cases hl with
   | step _ hs =>
-    obtain ⟨h₁, h₂⟩ := k26CommCalls_unlisted n hn
+    obtain ⟨h₁, h₂⟩ := k26Refused_unlisted n hn
     exact exec_invoke_refused ctx _ _ n args h₁ h₂ hs.1
 
-/-! ### No run of the sender round on the executor reading -/
+/-! ### No run of the sender round for the elected lane on the executor reading
 
-theorem k26Outer_head : ∃ yes no ss, k26Outer =
-    .branch (.call `T.shuffle_elect [.pos (.integer 32)]) yes no :: ss := ⟨_, _, _, rfl⟩
+Since #2934, `T.shuffle_elect(32)` evaluates on `Expr.eval` (from the reserved bindings
+`#thread_idx_x`, `#elect_lane` and `#block_threads`) and `T.sync_warp()` steps as a no-op. The
+round-5 statement "no run for any thread" is therefore withdrawn. What remains: the elected lane
+enters `T.wait_ge`, which no signature table lists, so it has no run on this local reading. The
+wait belongs to the cursor. -/
 
-theorem shuffle_test_none (f : Expr.Frame) (n : Nat) :
-    frameTest f (.call `T.shuffle_elect [.pos (.integer n)]) = none := by
-  simp [frameTest, Expr.eval]
+def k26ElectCond : Value := .call `T.shuffle_elect [.pos (.integer 32)]
 
-/-- **The executor reading has no run of the K26 sender round**: no test of
-`T.shuffle_elect(32)` holds on it. -/
-theorem exec_k26_no_sender_round (ctx : Exec.Context) (K : List Name)
-    {s s' : Expr.Frame × (Name → Int)} {e : Exit} :
+theorem k26Outer_head : ∃ args ss, k26Outer =
+    .branch k26ElectCond [.invoke `T.wait_ge args] [] :: ss := ⟨_, _, rfl⟩
+
+/-- **The executor reading has no run of the K26 sender round from a frame whose thread is the
+elected lane** (`T.shuffle_elect(32)` evaluates to `True`): the branch enters `T.wait_ge`, which
+the executor refuses. -/
+theorem exec_k26_elected_no_round (ctx : Exec.Context) (K : List Name)
+    {s s' : Expr.Frame × (Name → Int)} {e : Exit}
+    (helect : frameTest s.1 k26ElectCond = some Bool.true) :
     ¬ Run (execReading ctx K).toReading s k26Outer s' e := by
   intro h
-  obtain ⟨yes, no, ss, hk⟩ := k26Outer_head
+  obtain ⟨args, ss, hk⟩ := k26Outer_head
   rw [hk] at h
-  have ht : ∀ b, ¬ (execReading ctx K).test s (.call `T.shuffle_elect [.pos (.integer 32)]) b := by
+  have hb : ∀ b, (execReading ctx K).test s k26ElectCond b → b = Bool.true := by
     intro b hb
-    have h' : frameTest s.1 (.call `T.shuffle_elect [.pos (.integer 32)]) = some b := by
-      simpa [execReading, itestG] using hb
-    rw [shuffle_test_none] at h'
-    cases h'
+    have h' : frameTest s.1 k26ElectCond = some b := by
+      simpa [execReading, itestG, k26ElectCond] using hb
+    rw [helect] at h'
+    exact (Option.some.inj h').symm
+  have hw : ∀ {s₁ : Expr.Frame × (Name → Int)} {e₁ : Exit},
+      ¬ Run (execReading ctx K).toReading s [.invoke `T.wait_ge args] s₁ e₁ := by
+    intro s₁ e₁ hr
+    cases hr with
+    | leaf _ hl _ => exact exec_comm_no_leaf ctx K (by simp [k26Refused]) hl
   cases h with
   | leaf hp => simp [plain] at hp
-  | branch b hb => exact ht b hb
-  | branchJump b hb => exact ht b hb
+  | branch b htest hr _ => cases hb b htest; exact hw hr
+  | branchJump b htest hr _ => cases hb b htest; exact hw hr
 
-/-- On the executor reading, `hsend` holds only for `Rounds = 0`. -/
+/-- On the executor reading, `hsend` holds only for `Rounds = 0` when some thread starts round 0
+as the elected lane. -/
 theorem exec_k26_rounds_zero (ctx : Exec.Context) (K : List Name) (Rounds : Nat)
     (w : Nat → Nat → Expr.Frame × (Name → Int))
     (hsend : ∀ a, ∀ k < Rounds, ∃ e, Run (execReading ctx K).toReading (w a k) k26Outer (w a (k + 1)) e)
-    (a : Nat) : Rounds = 0 := by
+    (a : Nat) (helect : frameTest (w a 0).1 k26ElectCond = some Bool.true) : Rounds = 0 := by
   rcases Nat.eq_zero_or_pos Rounds with h | h
   · exact h
   · obtain ⟨e, he⟩ := hsend a 0 h
-    exact absurd he (exec_k26_no_sender_round ctx K)
+    exact absurd he (exec_k26_elected_no_round ctx K helect)
 
 /-! ### The memory side on the leaves of the sender round -/
 
@@ -1651,12 +1705,20 @@ theorem assign_lookup {f g : Expr.Frame} {dst : Place} {v : Expr.Scalar} {n : Na
 
 theorem step_lookup {f f' : Expr.Frame} {st : Statement} {n : Name}
     (h : Expr.step f st = .ok f') (hv : ∀ v, st ≠ .assign (.variable n) v)
-    (hu : ∀ o v, st ≠ .update (.variable n) o v) : f'.names.lookup n = f.names.lookup n := by
+    (hu : ∀ o v, st ≠ .update (.variable n) o v) (hp : ∀ ns v, st ≠ .assign (.unpack ns) v) :
+    f'.names.lookup n = f.names.lookup n := by
   cases st with
   | assign dst x =>
-    simp only [Expr.step] at h
-    obtain ⟨sv, -, h⟩ := Expr.bind_ok h
-    exact assign_lookup h fun y hy hyn => hv x (by rw [hy, hyn])
+    cases dst with
+    | unpack ns => exact absurd rfl (hp ns x)
+    | «variable» y =>
+      simp only [Expr.step] at h
+      obtain ⟨sv, -, h⟩ := Expr.bind_ok h
+      exact assign_lookup h fun z hz hzn => hv x (by cases hz; rw [hzn])
+    | index m cs =>
+      simp only [Expr.step] at h
+      obtain ⟨sv, -, h⟩ := Expr.bind_ok h
+      exact assign_lookup h fun z hz => by cases hz
   | update dst o x =>
     cases dst with
     | «variable» y =>
@@ -1675,7 +1737,8 @@ theorem step_lookup {f f' : Expr.Frame} {st : Statement} {n : Name}
   | _ => simp [Expr.step, throw, throwThe, MonadExceptOf.throw] at h
 
 theorem alloc_shape {storage : Name → String} {cta : VeriTile.Dist.Cta} {f f' : Expr.Frame}
-    {a : Allocation} {tid : Option Nat} (h : Exec.allocate storage cta f a tid = .ok f') :
+    {a : Allocation} {tid : Option Nat} {consts : List (Name × Expr.Scalar)}
+    (h : Exec.allocate storage cta f a tid consts = .ok f') :
     f'.memory = f.memory ∧ ∃ r, f'.names = (a.name, .region r) :: f.names := by
   unfold Exec.allocate at h
   simp only [bind, Except.bind, pure, Except.pure] at h
@@ -1729,8 +1792,10 @@ theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
       intro n hn
       cases st with
       | invoke m args =>
-        obtain ⟨h₁, h₂⟩ := k26CommCalls_unlisted m (by simpa [k26LeafOk] using hok)
-        exact absurd hx (exec_invoke_refused ctx f f' m args h₁ h₂)
+        rcases k26CommCalls_split (by simpa [k26LeafOk] using hok) with rfl | hr
+        · rw [exec_sync_warp_frame ctx hx]; exact ⟨rfl, fun _ _ _ => rfl⟩
+        · obtain ⟨h₁, h₂⟩ := k26Refused_unlisted m hr
+          exact absurd hx (exec_invoke_refused ctx f f' m args h₁ h₂)
       | assign dst v =>
         cases dst with
         | «variable» y =>
@@ -1741,7 +1806,8 @@ theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
               f'.names.lookup n = f.names.lookup n ∧
               ∀ p : VeriTile.Dist.Addr, p.space = V.base.space → p.region = V.base.region →
                 f'.memory.cell p = f.memory.cell p := fun h =>
-            ⟨step_lookup h (fun _ h' => by cases h'; exact hne rfl) (fun _ _ h' => by cases h'),
+            ⟨step_lookup h (fun _ h' => by cases h'; exact hne rfl) (fun _ _ h' => by cases h')
+              (fun _ _ h' => by cases h'),
              fun p _ _ => (Exec.stepFx_sound (ctx : Exec.Worker) (.assign (.variable y) v)).frame
                f f' h p (by simp [Exec.stepFx, Expr.stepWrites])⟩
           cases v with
@@ -1764,7 +1830,8 @@ theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
           subst hm
           rw [Exec.execStmt_assign] at hx
           change Expr.step f (.assign (.index `send_head cs) v) = .ok f' at hx
-          refine ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h'),
+          refine ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h')
+            (fun _ _ h' => by cases h'),
             fun p hsp hrg => (Exec.stepFx_sound (ctx : Exec.Worker)
               (.assign (.index `send_head cs) v)).frame f f' hx p ?_⟩
           simpa [Exec.stepFx, Expr.stepWrites] using send_head_cell hW hsp hrg
@@ -1775,7 +1842,8 @@ theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
           have hy : y ∉ [`is_token_in_rank, `send_head] := by simpa [k26LeafOk] using hok
           have hne : y ≠ n := fun h => hy (h ▸ hn)
           rw [Exec.execStmt_update] at hx
-          exact ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h'; exact hne rfl),
+          exact ⟨step_lookup hx (fun _ h' => by cases h') (fun _ _ h' => by cases h'; exact hne rfl)
+            (fun _ _ h' => by cases h'),
             fun p _ _ => (Exec.stepFx_sound (ctx : Exec.Worker) (.update (.variable y) o v)).frame
               f f' hx p (by simp [Exec.stepFx, Expr.stepWrites])⟩
         | _ => simp [k26LeafOk] at hok
@@ -1787,7 +1855,7 @@ theorem k26_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
 
 /-- **`huniform` in the executor reading with both premises proved**: from `K26SenderInv` at
 loop entry and the entry agreement. By `exec_k26_rounds_zero` its `hsend` holds only for
-`Rounds = 0` on this reading. -/
+`Rounds = 0` on this reading when some thread starts as the elected lane. -/
 theorem exec_k26_uniform_rounds_proved (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
     (σ₀ : VeriTile.Dist.DistState) (hK : `token_idx ∉ K) (hK' : `responsible_rank ∉ K)
     (Rounds : Nat) (w : Nat → Nat → Expr.Frame × (Name → Int))
