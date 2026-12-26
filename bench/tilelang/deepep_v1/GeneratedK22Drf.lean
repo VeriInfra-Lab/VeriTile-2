@@ -183,11 +183,26 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `genK22C_hfr_of_frame`: the signal clause of `hfr` holds on every run (`genK22C_run_walkG`:
    every ready cursor meets `k22WalkG`), so `hfr` reduces to its frame clauses `hfrF`.
 
+**Round 11 (§§23, 26, on #2833 round 32).**
+
+22. **The count pins (§23).** `genK22C_segOcc_position` takes the six-part `K22Seen` and the
+   `CurSim` cases `betweenHalves` and `afterExpBarrier`: a ready cursor at count 1 has an empty
+   local prefix and no pending word (clause 6, and the `betweenHalves` fields), and a cursor past
+   the DL-85 barrier is at count `2 · k22J L bx + 2` (clause 5). So the round-9 count premise
+   `hpin` is derived and dropped from `genK22C_segOcc_rank2`, `genK22C_run_seg2_noConflict`,
+   `genK22C_run_noRace_seen` and `genK22C_run1_noRace_seen`.
+23. **`K22SegInv` from the head walk (§26).** `genK22C_segInv_head`: the end frame `g3` of the
+   head walk `DL:78–120` from a start frame meets `K22SegInv` at `k22TokLoopW` (the rank head's
+   range scalars, `genK22_rankHead6_frame` and `genK22_rankHead6_values`; the shared view of
+   `DL:119–120`, `genK22_rankArm2_frame`). `k22SegInv_resume` carries it to the resumed cursor
+   `p2` of the clear barrier when the two range scalars read as in `g3` (writer 1's join).
+
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
-the classes from the counts under `LocalStep`, the frame premise `hfr` and the count premise
-`hpin`; still open are the frame clauses `hfrF` of `hfr` on runs, `hpin` and the count-1 segment between the clear-barrier
-halves (`K22Seen` pins neither); the footprint of the reductions after the DL-85 barrier
+the classes from the counts under `LocalStep` and the frame premise `hfr`; still open in
+`hfrF` is the per-thread run relation that a reachable ready cursor holding `k22RankRest` is the
+clear barrier's resumed cursor `p2` of the thread's head walk (§26 proves `K22SegInv` there);
+the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
 pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
 cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
@@ -4649,5 +4664,258 @@ theorem genK22C_hfr_of_frame (env : Dist.Launch Unit) (σ : DistState)
       Expr.Scoped a.worker.agent (p.frame s.mem).names :=
   fun s p cs' r hpc ht =>
     ⟨(genK22C_run_walkG env σ threads cfg clearCfg hm hthr r hpc).2, hfrF s p cs' r hpc ht⟩
+
+/-! ## 26. `K22SegInv` from the head walk (round 11)
+
+The frame premise `hfrF` asks `K22SegInv` at the rank-segment start. The clear barrier's round
+resumes at a cursor `p2` whose names are the head walk's end frame `g3`'s under the two phase
+bindings (`genK22C_clearBarrier_resume_names`). Here `K22SegInv` is proved at `g3` from the head
+walk `DL:78–120`: the rank head `DL:111–116` binds `rank_begin_idx` and `rank_end_idx` to their
+one-cell views (`genK22_rankHead6_frame`), and `DL:119–120` binds the shared view of
+`tokens_per_rank_per_thread` and writes only shared cells of the CTA (`genK22_rankArm2_frame`). -/
+
+/-- A thread clear writes only cells in its buffer's space. -/
+theorem threadClear_effect_cell {a : Agent} {r : Expr.Region} {lo n v : Nat} {σ : DistState}
+    {p : Addr} (hp : p.space ≠ r.base.space) :
+    ((Ops.threadClearContract a r lo n v).effect σ).cell p = σ.cell p := by
+  apply Ops.overlay_cell_of_not_mem
+  intro h
+  exact hp (Expr.Region.space_of_mem_cells (Ops.fillShare_subset_cells h))
+
+/-- UNSIGNED helper. **The rank head `DL:111–116` binds its two range scalars** to their one-cell
+views, adds the three fixed names, and binds nothing else. -/
+theorem genK22_rankHead6_frame (c : Worker) (lib : Ops.Library) (hctx : c.allocs = k22Allocs)
+    (htid : c.tid.isSome = Bool.true) {f g : Expr.Frame}
+    (h : (stmtsFx c [dl111, dl112, dl113, dl114, dl115, dl116] lib).run f = .ok g) :
+    g.names.lookup `rank_begin_idx = some (.region (k22Var c `rank_begin_idx)) ∧
+      g.names.lookup `rank_end_idx = some (.region (k22Var c `rank_end_idx)) ∧
+      g.fixed = `rank_end_idx :: `rank_begin_idx :: `sm_begin :: f.fixed ∧
+      g.floats = f.floats ∧ NamesExt k22RankHeadNames f g := by
+  obtain ⟨g1, e1, h⟩ := stmtsFx_cons_inv c lib h
+  obtain ⟨g2, e2, h⟩ := stmtsFx_cons_inv c lib h
+  obtain ⟨g3, e3, h⟩ := stmtsFx_cons_inv c lib h
+  obtain ⟨g4, e4, h⟩ := stmtsFx_cons_inv c lib h
+  obtain ⟨g5, e5, h⟩ := stmtsFx_cons_inv c lib h
+  obtain ⟨g6, e6, h⟩ := stmtsFx_cons_inv c lib h
+  obtain rfl : g6 = g := Except.ok.inj h
+  obtain ⟨_, v1, n1, -, fl1⟩ := stmtFx_var_ok c lib htid `sm_begin (by rw [hctx]; rfl) f
+  obtain rfl := Except.ok.inj (v1.symm.trans e1)
+  obtain ⟨_, v3, n3, -, fl3⟩ := stmtFx_var_ok c lib htid `rank_begin_idx (by rw [hctx]; rfl) g2
+  obtain rfl := Except.ok.inj (v3.symm.trans e3)
+  obtain ⟨_, v5, n5, -, fl5⟩ := stmtFx_var_ok c lib htid `rank_end_idx (by rw [hctx]; rfl) g4
+  obtain rfl := Except.ok.inj (v5.symm.trans e5)
+  have x1 := stmtFx_var_fixed c lib htid `sm_begin (by rw [hctx]; rfl) e1
+  have x3 := stmtFx_var_fixed c lib htid `rank_begin_idx (by rw [hctx]; rfl) e3
+  have x5 := stmtFx_var_fixed c lib htid `rank_end_idx (by rw [hctx]; rfl) e5
+  simp only [dl112, dl114, dl116, stmtFx, stepFx] at e2 e4 e6
+  have n2 := step_assign_index_names e2
+  have n4 := step_assign_index_names e4
+  have n6 := step_assign_index_names e6
+  have y2 := step_fields e2
+  have y4 := step_fields e4
+  have y6 := step_fields e6
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [n6, n5, lookup_cons_ne (by decide), n4, n3]; simp [List.lookup]
+  · rw [n6, n5]; simp [List.lookup]
+  · rw [y6.1, x5, y4.1, x3, y2.1, x1]
+  · rw [y6.2, fl5, y4.2, fl3, y2.2, fl1]
+  · exact ⟨[(`rank_end_idx, .region (k22Var c `rank_end_idx)),
+      (`rank_begin_idx, .region (k22Var c `rank_begin_idx)), (`sm_begin, .region (k22Var c `sm_begin))],
+      by rw [n6, n5, n4, n3, n2, n1]; rfl, by
+        intro x hx
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+        rcases hx with rfl | rfl | rfl <;> simp [k22RankHeadNames]⟩
+
+/-- UNSIGNED helper. **`DL:119–120` binds the shared view of `tokens_per_rank_per_thread`** and
+writes only shared cells of the worker's CTA. -/
+theorem genK22_rankArm2_frame (c : Worker) {g t : Nat} (hag : c.agent = .thread c.cta g t)
+    (ht : t < 256) (hctx : c.allocs = k22Allocs) (hk : K22Consts c.consts) {f f' : Expr.Frame}
+    (h : (stmtsFx c [dl119, dl120Stmt]
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok f') :
+    f'.names = (rankShAlloc.name, .region (k22View c.storage c.cta c.tid rankShAlloc [256, 8])) ::
+        f.names ∧ f'.fixed = rankShAlloc.name :: f.fixed ∧ f'.floats = f.floats ∧
+      ∀ p, p.space ≠ .shared c.cta → f'.memory.cell p = f.memory.cell p := by
+  have hfind : c.allocs.find? (·.name == `tokens_per_rank_per_thread) = some rankShAlloc := by
+    rw [hctx]; rfl
+  obtain ⟨g1, e1, h⟩ := stmtsFx_cons_inv c _ h
+  obtain ⟨g2, e2, h⟩ := stmtsFx_cons_inv c _ h
+  obtain rfl : g2 = f' := Except.ok.inj h
+  have v1 : (stmtFx c dl119 (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f =
+      .ok { f with
+        names := (rankShAlloc.name, .region (k22View c.storage c.cta c.tid rankShAlloc [256, 8])) ::
+          f.names,
+        fixed := rankShAlloc.name :: f.fixed } := by
+    simp only [dl119, stmtFx, hfind, allocFx]
+    exact allocate_rankSh_ok _ _ _ _ _ hk
+  obtain rfl := Except.ok.inj (v1.symm.trans e1)
+  have v2 := genK22_sharedClear_ok c hag ht rankShAlloc [256, 8] { f with
+    names := (rankShAlloc.name, .region (k22View c.storage c.cta c.tid rankShAlloc [256, 8])) :: f.names,
+    fixed := rankShAlloc.name :: f.fixed } (by simp [List.lookup, rankShAlloc]) rfl
+  obtain rfl := Except.ok.inj (v2.symm.trans e2)
+  refine ⟨rfl, rfl, rfl, fun p hp => threadClear_effect_cell ?_⟩
+  simpa [k22View, Allocation.addr, rankShAlloc, AllocForm.space] using hp
+
+/-- A thread-local scalar of storage other than the token loop's local names lies outside
+`k22TokLoopW`. -/
+theorem k22Var_notW (L : LayoutParams) (rank : Rank) (bx tx : Nat) (c : Worker) {m : Name}
+    (hm : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+      c.storage m ≠ c.storage n) :
+    ∀ p ∈ regionSet (k22Var c m), p ∉ k22TokLoopW L rank bx tx c.storage := by
+  rintro p ⟨hs, hr⟩ ((⟨-, n, hn, hr'⟩ | ⟨t, -, col, -, rfl⟩) | ⟨col, -, rfl⟩)
+  · rw [hr] at hr'
+    simp [k22Var] at hr'
+    exact hm n hn hr'
+  · rw [(k22φ_space_region L _).1] at hs
+    simp [k22Var, Allocation.addr, AllocForm.space, Layout.isTokenInRankAddr] at hs
+  · rw [(k22φ_space_region L _).1] at hs
+    simp [k22Var, Allocation.addr, AllocForm.space, Layout.shRankAddr] at hs
+
+/-- UNSIGNED helper. **The rank head's two range values** in the hand model's terms: on a rank CTA
+(`L.smBegin ≤ bx`) with the closure constants 4 and 8, `DL:111–116` stores `L.rankBegin bx` in
+`rank_begin_idx` and `L.rankBegin bx + L.rankCount bx` in `rank_end_idx` (when the rank range is
+not empty, `L.rankBegin bx < L.numRanks`). -/
+theorem genK22_rankHead6_values (L : LayoutParams) (bx : Nat) (c : Worker) (lib : Ops.Library)
+    (hctx : c.allocs = k22Allocs) (htid : c.tid.isSome = Bool.true)
+    (hst : c.storage `rank_begin_idx ≠ c.storage `rank_end_idx) {f g : Expr.Frame}
+    (h : (stmtsFx c [dl111, dl112, dl113, dl114, dl115, dl116] lib).run f = .ok g)
+    (hbx : f.names.lookup `bx = some (.integer bx))
+    (heps : f.names.lookup `experts_per_sm = some (.integer 4))
+    (hne : f.names.lookup `num_experts = some (.integer L.numExperts))
+    (hrps : f.names.lookup `ranks_per_sm = some (.integer 8))
+    (hnr : f.names.lookup `num_ranks = some (.integer L.numRanks))
+    (h4 : L.expertsPerSM = 4) (h8 : L.ranksPerSM = 8) (hsm : L.smBegin ≤ bx)
+    (hlt : L.rankBegin bx < L.numRanks) (hner : L.numExperts + 4 < 2^31)
+    (hnrr : L.numRanks < 2^31) (hrb8 : L.rankBegin bx + 8 < 2^31) :
+    Expr.eval g (sc `rank_begin_idx) = .ok (.integer (L.rankBegin bx)) ∧
+      Expr.eval g (sc `rank_end_idx) = .ok (.integer (L.rankBegin bx + L.rankCount bx)) := by
+  have hsm' : (L.numExperts + 4 - 1) / 4 ≤ bx := by
+    simpa [LayoutParams.smBegin, h4] using hsm
+  have key : ((bx : Int) - ((L.numExperts : Int) + 3) / 4) * 8 = (L.rankBegin bx : Int) := by
+    simp only [LayoutParams.rankBegin, LayoutParams.smBegin, h4, h8]
+    omega
+  have hlt' : (L.rankBegin bx : Int) < L.numRanks := by exact_mod_cast hlt
+  obtain ⟨g', e, hb, he, -⟩ := genK22_rankHead6_ok c lib hctx htid hst f hbx heps hne hrps hnr
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ ⟨by rw [key]; omega, by rw [key]; exact_mod_cast hrb8⟩
+  obtain rfl := Except.ok.inj (e.symm.trans h)
+  rw [key] at hb he
+  refine ⟨hb, he.trans ?_⟩
+  congr 2
+  simp only [LayoutParams.rankCount, LayoutParams.rankEnd, h8]
+  omega
+
+/-- UNSIGNED. **`K22SegInv` at the end frame of the head walk** (round 11, `hfrF`). For the head
+runs `h1`, `h2`, `h3` of `genK22C_clearBarrier_curSim` (`DL:78–120`) from a `K22StartFrame` `f0`
+of a thread worker of rank CTA `bx` (`c.cta = layoutCta rank bx`), the end frame `g3` meets
+`K22SegInv` at `k22TokLoopW`, when `f0` binds the `is_token_in_rank` input view, `num_tokens`,
+`threads`, the closure constants and the two counts, leaves `i` and `j` free and binds none of the
+token loop's or the rank head's local names, and the storage of the two range scalars differs from
+the token loop's local names (every launch thread: storage is the name). -/
+theorem genK22C_segInv_head (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (L : LayoutParams) (rank : Rank) (bx : Nat) {tx g : Nat}
+    (htx : tx < 256) (c : Worker) (hctx : c.allocs = k22Allocs) (hk : K22Consts c.consts)
+    (hag : c.agent = .thread c.cta g tx) (htid : c.tid.isSome = Bool.true)
+    (hcta : c.cta = Layout.layoutCta rank bx)
+    (hstR : c.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread")
+    (hstE : c.storage `expert_begin_idx ≠ c.storage `expert_end_idx)
+    (hst : c.storage `rank_begin_idx ≠ c.storage `rank_end_idx)
+    (hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+      c.storage `rank_begin_idx ≠ c.storage n)
+    (hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+      c.storage `rank_end_idx ≠ c.storage n)
+    (f0 : Expr.Frame) (hf : K22StartFrame f0) {g1 g2 g3 : Expr.Frame}
+    (h1 : (stmtsFx c ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f0 = .ok g1)
+    (h2 : (stmtsFx c (((genBodyC cfg clearCfg).drop 9).take 6)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run g1 = .ok g2)
+    (h3 : (stmtsFx c ((armOf (dl118C cfg clearCfg)).take 2)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run g2 = .ok g3)
+    (hbx : f0.names.lookup `bx = some (.integer bx))
+    (heps : f0.names.lookup `experts_per_sm = some (.integer 4))
+    (hne : f0.names.lookup `num_experts = some (.integer L.numExperts))
+    (hrps : f0.names.lookup `ranks_per_sm = some (.integer 8))
+    (hnr : f0.names.lookup `num_ranks = some (.integer L.numRanks))
+    (htok : ∃ r, f0.names.lookup `is_token_in_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "is_token_in_rank", 0⟩ ∧
+      r.axes = Expr.denseAxes [L.numTokens, L.numRanks])
+    (hnt : f0.names.lookup `num_tokens = some (.integer L.numTokens))
+    (hth : f0.names.lookup `threads = some (.integer 256))
+    (hfi : f0.fixed.contains `i = Bool.false) (hfj : f0.fixed.contains `j = Bool.false)
+    (hfree : ∀ m ∈ k22TokNames ++ rankHeadScalars, f0.names.lookup m = none)
+    (h4 : L.expertsPerSM = 4) (h8 : L.ranksPerSM = 8) (hsm : L.smBegin ≤ bx)
+    (hlt : L.rankBegin bx < L.numRanks) (hb : bx * 4 + 4 < 2^31) (hner : L.numExperts + 4 < 2^31)
+    (hnrr : L.numRanks < 2^31) (hrb8 : L.rankBegin bx + 8 < 2^31) :
+    K22SegInv L rank bx tx (k22TokLoopW L rank bx tx c.storage) g3 := by
+  obtain ⟨g1', e1, -, -, -, -, hl1, hfx1, htx1, -⟩ := genK22_lowHead8_ok cfg clearCfg htx c hctx hk
+    hag htid hstE f0 hf hbx heps hne ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  obtain rfl := Except.ok.inj (e1.symm.trans h1)
+  have hX := genK22_head_namesExt cfg clearCfg h htx c hctx hk hag htid f0 hf h1 h2 h3
+  rw [k22RankHead_eq] at h2
+  obtain ⟨hlb, hle, hfx2, -, hX2⟩ := genK22_rankHead6_frame c _ hctx htid h2
+  obtain ⟨hvb, hve⟩ := genK22_rankHead6_values L bx c _ hctx htid hst h2
+    ((hl1 _ (by decide)).trans hbx) ((hl1 _ (by decide)).trans heps)
+    ((hl1 _ (by decide)).trans hne) ((hl1 _ (by decide)).trans hrps)
+    ((hl1 _ (by decide)).trans hnr) h4 h8 hsm hlt hner hnrr hrb8
+  rw [k22RankArm_take2 cfg clearCfg h] at h3
+  obtain ⟨hn3, hfx3, hfl3, hm3⟩ := genK22_rankArm2_frame c hag htx hctx hk h3
+  have hl3 : ∀ n, (n == rankShAlloc.name) = Bool.false → g3.names.lookup n = g2.names.lookup n :=
+    fun n hn => by rw [hn3]; exact lookup_cons_ne hn
+  have hev : ∀ n, (n == rankShAlloc.name) = Bool.false →
+      g2.names.lookup n = some (.region (k22Var c n)) →
+      Expr.eval g3 (sc n) = Expr.eval g2 (sc n) := fun n hn hl =>
+    eval_sc_cell0 hl rfl (hl3 n hn) hfl3 (hm3 _ (by simp [k22Var, Allocation.addr, AllocForm.space]))
+  have hfree' : ∀ m ∈ k22TokNames ++ rankHeadScalars, ∀ r, (m, Expr.Scalar.region r) ∉ g3.names := by
+    intro m hm r hmem
+    have hmH : m ∉ k22HeadNames := by
+      simp only [k22TokNames, rankHeadScalars, List.mem_append, List.mem_cons, List.not_mem_nil,
+        or_false] at hm
+      rcases hm with (rfl | rfl | rfl) | (rfl | rfl) <;> decide
+    exact absurd (hfree m hm) (lookup_ne_none_of_mem (hX.mem hmH hmem))
+  obtain ⟨r, hr, hrb, hra⟩ := htok
+  refine ⟨⟨⟨⟨r, (hX.lookup (by decide)).trans hr, hrb, hra⟩, ⟨k22View c.storage c.cta c.tid rankShAlloc [256, 8], ?_, ?_, rfl⟩, ?_,
+      ⟨_, (hl3 _ (by decide)).trans hlb, k22Var_notW L rank bx tx c hsb,
+        (hev _ (by decide) hlb).trans hvb⟩,
+      ⟨_, (hl3 _ (by decide)).trans hle, k22Var_notW L rank bx tx c hse,
+        (hev _ (by decide) hle).trans hve⟩⟩, ?_, ?_,
+      fun m hm r hmem _ => absurd hmem (hfree' m (List.mem_append_left _ hm) r),
+      (hX.lookup (by decide)).trans hnt, (hX.lookup (by decide)).trans hth⟩,
+    fun m hm r hmem _ => absurd hmem (hfree' m (List.mem_append_right _ hm) r)⟩
+  · rw [hn3]; simp [List.lookup, rankShAlloc]
+  · simp [k22View, Allocation.addr, rankShAlloc, AllocForm.space, hcta, hstR]
+  · rw [hl3 _ (by decide), hX2.lookup (by decide)]; exact htx1
+  · rw [hfx3, hfx2, hfx1]; simpa [rankShAlloc, expShAlloc] using hfj
+  · rw [hfx3, hfx2, hfx1]; simpa [rankShAlloc, expShAlloc] using hfi
+
+/-- UNSIGNED. **`K22SegInv` carried to the resumed cursor.** If the head walk's end frame `g3`
+meets `K22SegInv`, so does the frame of a cursor `p2` whose names are `g3`'s under the two phase
+bindings and whose fixed names are `g3`'s (`genK22C_clearBarrier_resume_names`), in any memory `σ`
+where the two range scalars read as in `g3` (`genK22C_seg_scalar_join_rank` on runs). -/
+theorem k22SegInv_resume {L : LayoutParams} {rank : Rank} {bx tx : Nat} {W : Set Addr}
+    {g3 : Expr.Frame} {p2 : Cursor} {σ : DistState} (hS : K22SegInv L rank bx tx W g3)
+    (hnames : p2.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: g3.names)
+    (hfx : p2.fixed = g3.fixed)
+    (hb : Expr.eval (p2.frame σ) (sc `rank_begin_idx) = Expr.eval g3 (sc `rank_begin_idx))
+    (he : Expr.eval (p2.frame σ) (sc `rank_end_idx) = Expr.eval g3 (sc `rank_end_idx)) :
+    K22SegInv L rank bx tx W (p2.frame σ) := by
+  have hl : ∀ n, (n == SyncCut.phaseName) = Bool.false →
+      (p2.frame σ).names.lookup n = g3.names.lookup n := fun n hn => by
+    show p2.names.lookup n = _
+    rw [hnames, lookup_cons_ne hn, lookup_cons_ne hn]
+  have hR : ∀ {Ns : List Name}, RegionsIn Ns W g3 → RegionsIn Ns W (p2.frame σ) := by
+    intro Ns h m hm r hmem
+    change (m, Expr.Scalar.region r) ∈ p2.names at hmem
+    rw [hnames] at hmem
+    rcases List.mem_cons.1 hmem with hq | hmem
+    · cases hq
+    rcases List.mem_cons.1 hmem with hq | hmem
+    · cases hq
+    exact h m hm r hmem
+  have hfx' : (p2.frame σ).fixed = g3.fixed := hfx
+  obtain ⟨⟨⟨⟨r1, h1, h1'⟩, ⟨r2, h2, h2'⟩, h3, ⟨r4, h4, h4w, h4e⟩, ⟨r5, h5, h5w, h5e⟩⟩, hj, hi, hT,
+    hnt, hth⟩, hH⟩ := hS
+  exact ⟨⟨⟨⟨r1, (hl _ (by decide)).trans h1, h1'⟩, ⟨r2, (hl _ (by decide)).trans h2, h2'⟩,
+      (hl _ (by decide)).trans h3, ⟨r4, (hl _ (by decide)).trans h4, h4w, hb.trans h4e⟩,
+      ⟨r5, (hl _ (by decide)).trans h5, h5w, he.trans h5e⟩⟩, by rw [hfx']; exact hj,
+      by rw [hfx']; exact hi, hR hT, (hl _ (by decide)).trans hnt, (hl _ (by decide)).trans hth⟩,
+    hR hH⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
