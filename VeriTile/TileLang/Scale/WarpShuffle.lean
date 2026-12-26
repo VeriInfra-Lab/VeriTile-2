@@ -468,6 +468,8 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
     if mentionsArgs isVote args then throw voteRefusal
     match args with
     | _ :: .pos (.ident n) :: _ => assignTo cx n (.var, [])
+    -- #2804 P12: the F14 cell form `x[0]` of an alloc_var scalar `x` (the generated body).
+    | _ :: .pos (.index n [.atIndex (.integer 0)]) :: _ => assignTo cx n (.var, [])
     | _ => pure ()
   | .invoke `T.thread_return _ => do if cx.isNone then modify fun s => {s with gone := Bool.true}
   | .invoke _ args => do if mentionsArgs isVote args then throw voteRefusal
@@ -635,6 +637,44 @@ theorem threadLaunch_refused {ℓ bound : Nat} {env : Dist.Launch Unit} {σ : Di
     (hb : lower ℓ a.threads a.linearThreadIdx body = .error e) :
     (threadLaunch ℓ bound env σ threads body signals floats).start a.threadAgent = some (.error e) := by
   simp [threadLaunch, h, hb, bind, Except.bind]
+
+/-! ## The generated launch (#2804 P12) -/
+
+/-- Every occurrence an int32 counter `#warp_occurrence[i]` numbers. -/
+def occurrenceBound : Nat := 2 ^ 31
+
+/-- #2804 P12. The generated launch has no launch premise: a site whose convergence rests on
+`32 ∣ K ∧ 0 < K` for a non-literal `K` (DL-159) is refused. -/
+def premiseRefusal : String := "warp exchange needs a launch premise 32 ∣ K ∧ 0 < K the generated launch does not state"
+
+/-- #2804 P12 (DL-158, DL-159). The start of a thread of the generated launch
+(`Unroll.threadLaunchLib`). A body with no exchange site starts at `initialCursor` as before.
+Otherwise `check` runs and must return no launch premise (`premiseRefusal`), each site reads this thread's exchange cells (`rewrite`), the counters
+start at 0, and the cells of `bindings` are bound, as in `threadLaunch`. `T.shuffle_elect` is not
+lowered here: it evaluates on `Expr.eval` (#2804 P4). A shuffle that is not a site is kept, and
+`Expr.eval` refuses it ("unsupported scalar expression"). -/
+def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) : Except String Cursor :=
+  if (rewrite body).2 = 0 then a.initialCursor σ body signals floats else do
+    let f ← a.toExecFrame σ floats
+    -- With `#elect_lane` unbound every `T.shuffle_elect` fails on `Expr.eval`, so `ℓ = 0` decides no reached arm.
+    let ℓ := match f.names.lookup Expr.electLaneName with
+      | some (.integer i) => i.toNat
+      | _ => 0
+    let (_, ps) ← check ℓ a.threads a.linearThreadIdx body
+    unless ps.isEmpty do throw premiseRefusal
+    let (b, n) := rewrite body
+    let start := (List.range n).map fun i =>
+      Statement.assign (.index occurrenceName [.atIndex (.integer i)]) (.integer 0)
+    let p ← a.initialCursor σ (start ++ b) signals floats
+    let xs := bindings a.cta a.linearThreadIdx n occurrenceBound
+    return {p with names := xs ++ p.names, fixed := xs.map (·.1) ++ p.fixed}
+
+/-- A body with no exchange site starts as before. -/
+theorem generatedStart_none {a : ScaleArgs} {σ : DistState} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} (h : (rewrite body).2 = 0) :
+    generatedStart a σ body signals floats = a.initialCursor σ body signals floats := by
+  simp [generatedStart, h]
 
 /-- The exchange cells are in the thread's own local space. -/
 theorem bindings_scoped (c : Cta) (g t sites bound : Nat) :
