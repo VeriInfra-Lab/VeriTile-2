@@ -151,9 +151,28 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    discharged, because a start frame exists only for valid arguments and `ScaleArgs.valid` refuses
    reserved names as grid binders (`k22_phase_not_binder`).
 
+**Round 9 (§§23–24).**
+
+19. **The statement position at every segment occurrence (§23).** `run_segment_origin`: on a run,
+   a segment occurrence at position `i` was appended at a configuration whose history is the first
+   `i` occurrences, from a ready cursor, with that cursor's segment footprint; any step invariant
+   holds there. With writer 1's `K22SimRel` as the invariant (under its named premise
+   `LocalStep`), `genK22C_segOcc_position` reads the cursor's position from `CurSim` and `K22Seen`:
+   the lowered body at issued-event count 0, `k22RankRest` at count 2 on a rank CTA, no site left
+   past the DL-85 barrier. `genK22C_segOcc_classify` makes the count-2 occurrence a `K22SegOcc`
+   under the frame facts at the rank-segment start (`hfr`); `genK22C_segOcc_rank2` does so for
+   every count-2 occurrence under the count premise `hpin` (a cursor past the DL-85 barrier has
+   issued more than two events), and `genK22C_run_seg2_noConflict` discharges class 3 of
+   `genK22C_run_noRace` on runs.
+20. **`K22TensorsAvoid` (§24).** It reads on the tensor list (`k22TensorsAvoid_topk_iff`) and does
+   not follow from valid launch arguments (`k22TensorsAvoid_not_of_valid`), so it stays a named
+   premise: the output tensors do not alias the `topk_idx` input.
+
 **Not covered:** that every rank-CTA occurrence
-of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
-`sim_run_fwd` or a cursor run invariant); the footprint of the reductions after the DL-85 barrier
+of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §23 gives the
+statement position under `LocalStep`, the frame premise `hfr` and the count premise `hpin`; still
+open are `hpin` and the count-1 segment between the clear-barrier halves (`K22Seen` pins neither),
+and the link from issued-event counts to `BeforeRound`/`AfterRound`; the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
 pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
 cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
@@ -3742,5 +3761,342 @@ theorem genK22C_segExtra_run (env : Dist.Launch Unit) (σ : DistState)
   genK22C_segExtra_launch cfg clearCfg h L rank bx htx a hctx hk hag htid hf0 hbs hf h1 h2 h3 hnames
     u.mem htopk (genK22C_topk_hcells_generated env σ threads cfg clearCfg run rank hav hf0) hepr hfree
     hbound hrange
+
+/-! ## 23. The statement position at every segment occurrence of a run (round 9)
+
+A segment occurrence enters the history only through a `step.segment` of its own agent, so on a
+run every segment occurrence at position `i` was appended at a configuration `s` whose history is
+the first `i` occurrences, with the agent ready at a cursor `pc` and the occurrence the footprint of
+`pc`'s segment in `s.mem` (`run_segment_origin`, for any step invariant). With writer 1's
+simulation relation `K22SimRel` as the invariant (preserved under the named premise `LocalStep`,
+`genK22C_sim_step_fwd`), the cursor's statement position follows from `CurSim` and the count pin
+`K22Seen` (`genK22C_segOcc_position`): on a rank CTA, at count 0 the cursor holds the lowered body
+(the head `DL:78–120`), at count 2 it holds `k22RankRest` (the rank segment `DL:122–145`), and a
+cursor past its DL-85 barrier holds no site. At count 2 the occurrence is a `K22SegOcc` under the
+frame facts at the rank-segment start (`genK22C_segOcc_classify`). -/
+
+/-- A run only extends the history. -/
+theorem run_history_ext {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) : ∃ ext, u.history = s.history ++ ext :=
+  let ⟨ext, he, _⟩ := run_appended_accessible r
+  ⟨ext, he⟩
+
+/-- UNSIGNED. **The origin of a segment occurrence on a run.** For any invariant `Inv` that every
+step keeps, a segment occurrence of agent `A` at position `i` (at or after the run's start history)
+was appended at a configuration `t` with `Inv t`, whose history is the first `i` occurrences, at
+which `A` was ready at `pc`; its reads and writes are those of `pc`'s segment in `t.mem`. -/
+theorem run_segment_origin {P : Type} {l : Launch P} (Inv : Config P → Prop)
+    (hinv : ∀ s ch t, Inv s → step l s ch t → Inv t)
+    {s f : Config P} {cs : Schedule} (r : Run l s cs f) (hs : Inv s)
+    {i : Nat} {A : Agent} {R W : Set Addr} (hi : s.history.length ≤ i)
+    (hx : f.history[i]? = some (.segment A R W)) :
+    ∃ t pc, Inv t ∧ t.history = f.history.take i ∧ t.pc A = some (.ready pc) ∧
+      R = ((l.program A).segment pc).reads t.mem ∧
+      W = ((l.program A).segment pc).writes t.mem := by
+  induction r with
+  | nil =>
+    have := (List.getElem?_eq_some_iff.1 hx).1
+    omega
+  | @cons s t u c cs st r' ih =>
+    obtain ⟨ext, he⟩ := run_history_ext r'
+    by_cases hlt : t.history.length ≤ i
+    · exact ih (hinv _ _ _ hs st) hlt hx
+    · rw [he, List.getElem?_append_left (by omega)] at hx
+      cases st with
+      | @segment a pc seg mem atPC code _ _ _ =>
+        simp only [List.length_append, List.length_singleton] at hlt
+        obtain rfl : i = s.history.length := by omega
+        rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at hx
+        simp only [List.getElem?_cons_zero, Option.some.injEq, Occurrence.segment.injEq] at hx
+        obtain ⟨rfl, rfl, rfl⟩ := hx
+        refine ⟨s, pc, hs, ?_, atPC, by rw [code], by rw [code]⟩
+        rw [he]
+        simp
+      | fire _ _ events =>
+        rw [fireGroup_history_eq events, List.getElem?_append_right hi] at hx
+        generalize i - s.history.length = k at hx
+        cases k <;> simp [List.getElem?_map] at hx
+      | deliver =>
+        rw [List.getElem?_append_right hi] at hx
+        generalize i - s.history.length = k at hx
+        cases k <;> simp at hx
+
+/-- UNSIGNED. **The statement position of every segment occurrence on a run of the generated
+launch**, under writer 1's `LocalStep` premise. On a run of `genLaunchC` from a configuration
+related by `K22SimRel` (for instance the initial pair, `genK22C_simRel_init`), a segment
+occurrence of thread `(layoutCta rank bx, tx / 32, tx)` at position `i` was appended at a
+configuration `s` reachable on the run, with history the first `i` occurrences, at which the thread
+was ready at a cursor `p` whose segment has the occurrence's footprint in `s.mem`, and either
+
+- the hand thread is at its start PC, and the cursor holds the lowered body when the thread has
+  issued no event before `i`, and `k22RankRest` when it has issued two on a rank CTA, or
+- the cursor is past its DL-85 barrier and holds no site. -/
+theorem genK22C_segOcc_position (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 f : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hR : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs f)
+    {i bx tx : Nat} {R W : Set Addr} (hi : s0.history.length ≤ i)
+    (hx : f.history[i]? = some (.segment (.thread (Layout.layoutCta rank bx) (tx / 32) tx) R W)) :
+    ∃ s p, (∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s) ∧
+      s.history = f.history.take i ∧
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) ∧
+      R = (((genLaunchC env σ threads cfg clearCfg).program
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx)).segment (.ok p)).reads s.mem ∧
+      W = (((genLaunchC env σ threads cfg clearCfg).program
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx)).segment (.ok p)).writes s.mem ∧
+      (((seenOf (f.history.take i) (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0 →
+            p.todo = k22LowBody cfg clearCfg tx) ∧
+          (seenOf (f.history.take i) (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+            k22J L bx = 1 → p.todo = k22RankRest cfg clearCfg)) ∨
+        TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false) := by
+  obtain ⟨s, pc, ⟨⟨u, hRs⟩, hreach⟩, hh, hpc, hR', hW'⟩ := run_segment_origin
+    (fun s => (∃ u, K22SimRel cfg clearCfg L rank initH s u) ∧
+      ∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s)
+    (fun _ _ _ ⟨⟨_, hu⟩, cs', hr⟩ st =>
+      let ⟨_, u', _, hu'⟩ := genK22C_sim_step_fwd env σ threads cfg clearCfg L rank initH hloc hu st
+      ⟨⟨u', hu'⟩, cs' ++ [_], run_append' hr (.cons st (.nil _))⟩)
+    r ⟨⟨u0, hR⟩, [], .nil _⟩ hi hx
+  have hT := hRs.pcSim (Layout.layoutCta rank bx) tx
+  rw [hpc] at hT
+  rcases hT with ⟨h0, -⟩ | ⟨bx', body, hc, hcs, hseen⟩
+  · cases h0
+  · obtain rfl : bx' = bx := by
+      simp only [Layout.layoutCta, Cta.mk.injEq, List.cons.injEq, and_true, true_and] at hc
+      exact hc.symm
+    rw [hh] at hseen
+    generalize u.pc (.thread (Layout.layoutCta rank bx') 0 tx) = hcur at hcs hseen
+    cases hcs with
+    | start p _ => exact ⟨s, p, hreach, hh, hpc, hR', hW', .inl (hseen.1 p rfl rfl)⟩
+    | afterBarrier p hp => exact ⟨s, p, hreach, hh, hpc, hR', hW', .inr hp⟩
+
+/-- UNSIGNED. **The occurrence classification on a rank CTA of the generated launch**, under
+writer 1's `LocalStep` premise and the frame facts at the rank-segment start. On a run of
+`genLaunchC` from a configuration related by `K22SimRel`, let thread `(layoutCta rank bx, tx / 32,
+tx)` of a rank CTA (`L.smBegin ≤ bx`) be the agent of participant `a`. If at every configuration
+reachable on the run at which the thread is ready at a cursor holding `k22RankRest` that cursor has
+no signals and no pending resolver and its frame meets `K22SegInv`, the read premise and the
+worker's scope (`hfr`, a candidate premise), then each segment occurrence of the thread at position
+`i` is
+
+- a rank-segment occurrence `K22SegOcc` (two events issued before `i`), or
+- the segment of a cursor holding the lowered body (no event issued before `i`, the head
+  `DL:78–120`) or of a cursor with no site left (past the DL-85 barrier), or
+- at an issued-event count other than 0 and 2 that `K22Seen` does not pin (count 1 is the empty
+  segment between the clear-barrier halves). -/
+theorem genK22C_segOcc_classify (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 f : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hR : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs f)
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a) {bx tx : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hbx : L.smBegin ≤ bx)
+    (hfr : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names)
+    {i : Nat} {R W : Set Addr} (hi : s0.history.length ≤ i)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W)) :
+    (seenOf (f.history.take i) a.threadAgent = 2 ∧
+        K22SegOcc cfg clearCfg L rank bx tx a.worker (.segment a.threadAgent R W)) ∨
+      (∃ (s : Config (Except String Cursor)) (p : Cursor),
+        (∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s) ∧ s.history = f.history.take i ∧
+        s.pc a.threadAgent = some (.ready (.ok p)) ∧
+        R = (((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).segment
+          (.ok p)).reads s.mem ∧
+        W = (((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).segment
+          (.ok p)).writes s.mem ∧
+        ((seenOf (f.history.take i) a.threadAgent = 0 ∧ p.todo = k22LowBody cfg clearCfg tx) ∨
+          TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false)) ∨
+      (seenOf (f.history.take i) a.threadAgent ≠ 0 ∧
+        seenOf (f.history.take i) a.threadAgent ≠ 2) := by
+  rw [hagt] at hx hfr ⊢
+  obtain ⟨s, p, hreach, hh, hpc, hR', hW', hpos⟩ :=
+    genK22C_segOcc_position env σ threads cfg clearCfg L rank initH hloc hR r hi hx
+  rcases hpos with ⟨h0, h2⟩ | hno
+  · by_cases hs2 : seenOf (f.history.take i)
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2
+    · have htodo := h2 hs2 (by simp [k22J, Nat.not_lt.2 hbx])
+      have ⟨cs', hrun⟩ := hreach
+      obtain ⟨hsig, hpend, hf, hs, hsc⟩ := hfr s p cs' hrun hpc htodo
+      obtain ⟨hseg, -⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+        (clearCfg := clearCfg) hth (p := p) (.inr (genK22C_rankRest_code cfg clearCfg h hr htodo hsig).2)
+      rw [hagt] at hseg
+      obtain ⟨hrd, hwr⟩ := genK22C_rankSeg_segFp cfg clearCfg h hr a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) htodo hsig
+        hpend s.mem
+      refine .inl ⟨hs2, p.frame s.mem, hf, hs, hsc, ?_⟩
+      rw [hR', hW', hseg, hrd, hwr, hwag]
+    · by_cases hs0 : seenOf (f.history.take i)
+          (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0
+      · exact .inr (.inl ⟨s, p, hreach, hh, hpc, hR', hW', .inl ⟨hs0, h0 hs0⟩⟩)
+      · exact .inr (.inr ⟨hs0, hs2⟩)
+  · exact .inr (.inl ⟨s, p, hreach, hh, hpc, hR', hW', .inr hno⟩)
+
+/-- UNSIGNED. **Count 2 is the rank segment**, when a cursor past the DL-85 barrier has issued
+more than two events (`hpin`, a candidate premise: `K22Seen` pins no count at `CurSim.afterBarrier`;
+the thread has then issued both clear-barrier halves and both DL-85 rank-barrier halves). Under the
+premises of `genK22C_segOcc_classify`, a segment occurrence of the thread at position `i`, with two
+events issued before `i`, is a `K22SegOcc`. -/
+theorem genK22C_segOcc_rank2 (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 f : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hR : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs f)
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a) {bx tx : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hbx : L.smBegin ≤ bx)
+    (hfr : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names)
+    (hpin : ∀ s p, s.pc a.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s) →
+      2 < seenOf s.history a.threadAgent)
+    {i : Nat} {R W : Set Addr} (hi : s0.history.length ≤ i)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (h2 : seenOf (f.history.take i) a.threadAgent = 2) :
+    K22SegOcc cfg clearCfg L rank bx tx a.worker (.segment a.threadAgent R W) := by
+  rcases genK22C_segOcc_classify env σ threads cfg clearCfg h hr L rank initH hloc hR r hth hagt
+    hwag hbx hfr hi hx with ⟨-, hocc⟩ | ⟨s, p, hreach, hh, hpc, -, -, ⟨h0, -⟩ | hno⟩ | ⟨-, h2'⟩
+  · exact hocc
+  · omega
+  · have := hpin s p hpc hno hreach
+    rw [hh] at this
+    omega
+  · exact absurd h2 h2'
+
+/-- UNSIGNED. **Two rank-segment occurrences on a run do not conflict** (class 3 of
+`genK22C_run_noRace`, on runs): on a run of `genLaunchC` from a configuration related by
+`K22SimRel`, under `LocalStep`, segment occurrences of two different threads `tx ≠ tx'` of rank CTA
+`bx`, each with two events issued before it, never access one cell with one of them writing it,
+under the frame premise `hfr` and the count premise `hpin` of each thread
+(`genK22C_segOcc_rank2`, `genK22C_rankSeg_noConflict_full`). -/
+theorem genK22C_run_seg2_noConflict (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 f : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hR : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs f)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {bx tx tx' g g' : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hbx : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256) (hne : tx ≠ tx')
+    (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    (hcta : a.worker.cta = Layout.layoutCta rank bx) (hcta' : a'.worker.cta = Layout.layoutCta rank bx)
+    (hctx : a.worker.allocs = k22Allocs) (hctx' : a'.worker.allocs = k22Allocs)
+    (ha : AllocsScoped a.worker) (ha' : AllocsScoped a'.worker)
+    (hfr : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names)
+    (hfr' : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s →
+      s.pc a'.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx' (k22TokLoopW L rank bx tx' a'.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a'.worker.agent (p.frame s.mem).names)
+    (hpin : ∀ s p, s.pc a.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s) →
+      2 < seenOf s.history a.threadAgent)
+    (hpin' : ∀ s p, s.pc a'.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg) s0 cs' s) →
+      2 < seenOf s.history a'.threadAgent)
+    {i j : Nat} {R W R' W' : Set Addr} (hi : s0.history.length ≤ i) (hj : s0.history.length ≤ j)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (h2 : seenOf (f.history.take i) a.threadAgent = 2)
+    (h2' : seenOf (f.history.take j) a'.threadAgent = 2)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False := by
+  obtain ⟨f1, hf1, hs1, hsc1, he1⟩ := genK22C_segOcc_rank2 env σ threads cfg clearCfg h hr L rank
+    initH hloc hR r hth hagt hwag hbx hfr hpin hi hx h2
+  obtain ⟨f2, hf2, hs2, hsc2, he2⟩ := genK22C_segOcc_rank2 env σ threads cfg clearCfg h hr L rank
+    initH hloc hR r hth' hagt' hwag' hbx hfr' hpin' hj hy h2'
+  rw [he1] at hax
+  rw [he2] at hay
+  exact genK22C_rankSeg_noConflict_full cfg clearCfg h hr L rank h256 h8 hbx hbx htx htx' (.inr hne)
+    a.worker a'.worker hwt hwt' hcta hcta' hctx hctx' ha ha' f1 f2 hf1 hf2 hs1 hs2 hsc1 hsc2 _ _
+    hax hay hwr
+
+/-! ## 24. `K22TensorsAvoid` and the launch arguments (round 9)
+
+At a `topk_idx` cell of rank `rank`, `K22TensorsAvoid` says that no participant binds a write name
+of the K22 body (`k22WriteNames`) as a tensor to the `topk_idx` region of `rank`
+(`k22TensorsAvoid_topk_iff`; it does not depend on the offset, and names bound by allocations are
+not tensors). It does not follow from the validity of the launch arguments: `ScaleArgs.Valid` asks
+the tensor names to be distinct and bound to regions, but says nothing about which regions they
+are, so a valid participant may bind `num_tokens_per_rank` to `topk_idx`
+(`k22TensorsAvoid_not_of_valid`). It stays a named premise on the launch arguments: the output
+tensors do not alias the `topk_idx` input. -/
+
+/-- UNSIGNED. `K22TensorsAvoid` at a `topk_idx` cell, read on the tensor list. -/
+theorem k22TensorsAvoid_topk_iff (threads : Agent → Option ScaleArgs) (rank : Rank) (o : Nat) :
+    K22TensorsAvoid threads ⟨.global rank, "topk_idx", o⟩ ↔
+      ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ n ∈ k22WriteNames, ∀ r : Expr.Region,
+        (n, Expr.Scalar.region r) ∈ x.tensors →
+          ¬ (r.base.space = .global rank ∧ r.base.region = "topk_idx") := by
+  unfold K22TensorsAvoid regionSet
+  simp only [Set.mem_setOf_eq]
+  constructor
+  · intro H x hx n hn r hr ⟨h1, h2⟩
+    exact H x hx n hn r hr ⟨h1.symm, h2.symm⟩
+  · intro H x hx n hn r hr ⟨h1, h2⟩
+    exact H x hx n hn r hr ⟨h1.symm, h2.symm⟩
+
+/-- The `topk_idx` region of rank 0. -/
+def k22AliasRegion : Expr.Region := { base := ⟨.global 0, "topk_idx", 0⟩, axes := [], dtype := .fp32 }
+
+/-- A participant whose `num_tokens_per_rank` tensor is the `topk_idx` region of rank 0. -/
+def k22AliasArgs : ScaleArgs :=
+  { rank := 0, numRanks := 1, cta := ⟨0, [0]⟩, grid := [1], binders := [`bx],
+    threads := [256, 1, 1], threadCoord := [0, 0, 0],
+    tensors := [(`num_tokens_per_rank, .region k22AliasRegion)],
+    support := Ops.supportConservative }
+
+theorem k22AliasArgs_valid : k22AliasArgs.Valid :=
+  (ScaleArgs.valid_iff _).1 (by decide +kernel)
+
+/-- UNSIGNED. **`K22TensorsAvoid` does not follow from valid launch arguments**: with the valid
+participant `k22AliasArgs` alone, it fails at the first `topk_idx` cell of rank 0. -/
+theorem k22TensorsAvoid_not_of_valid :
+    k22AliasArgs.Valid ∧
+      ¬ K22TensorsAvoid (fun b => if b = k22AliasArgs.threadAgent then some k22AliasArgs else none)
+        ⟨.global 0, "topk_idx", 0⟩ := by
+  refine ⟨k22AliasArgs_valid, fun H => ?_⟩
+  exact H k22AliasArgs (by simp) `num_tokens_per_rank (by simp [k22WriteNames])
+    k22AliasRegion (by simp [k22AliasArgs]) ⟨rfl, rfl⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
