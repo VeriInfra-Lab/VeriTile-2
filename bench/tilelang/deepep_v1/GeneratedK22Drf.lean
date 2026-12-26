@@ -255,6 +255,12 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `k22TailInv_of_segInv` under the bundle `K22Count2Prem` and the named premises `ha`, `hL`,
    `hsum`, `hout` and `hown`. `genK22C_run_seg4_frameW` and `genK22C_run_seg4_noConflictW` are the
    round-18 statements without `hfr4`; the round-18 statements stay.
+31. **A witness with the four tensors (round 20, §37).** `k22WArgsT 8 2` is writer 1's witness
+   launch with the four kernel parameters as rank 0's global tensors for two tokens.
+   `k22Bound_witness_tensors` shows on its bound start frame, at a memory holding the `topk_idx`
+   values, `K22TopkInput` (`htopk` of `genK22C_segExtra_launchBound`), `hept` and `hfree` there,
+   `htok` of `K22Count2Prem`, `hout` of `genK22C_run_hfr4` and `K22PinnedTensors` (so `hTr` and
+   `hTs`). `hnt` stays open (`num_tokens` is not bound, #2804 P16).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -8988,5 +8994,67 @@ theorem genK22C_run_seg4_noConflictW (env : Dist.Launch Unit) (σ : DistState)
     (genK22C_run_hfr4 env σ threads cfg clearCfg h he hr L rank bx hth' hA' hag' P' ha' hL hsum' hout'
       σI hown')
     r hx hy h4 h4' hax hay hwr
+
+/-! ## 37. A witness with the four tensors (round 20)
+
+`k22Bound_witness_segExtra` and `k22Bound_witness_count2` use writer 1's witness launch, which has
+no tensors. `k22WArgsT bx nt` adds the four kernel parameters (`DL:78`) as rank 0's global tensors
+with the reference shapes for `nt` tokens: `topk_idx` (`[nt, 8]`, int64), `is_token_in_rank`
+(`[nt, 8]`), `num_tokens_per_rank` (`[8]`) and `num_tokens_per_expert` (`[32]`). On a memory
+`k22WMem v` with any cells `v`, `k22Bound_witness_tensors` shows the tensor premises together on
+its bound start frame, for two tokens: `K22TopkInput` (`htopk` of `genK22C_segExtra_launchBound`,
+when `v` holds the `topk_idx` values), the tensor fields `hept` and `hfree` there, the field `htok`
+of `K22Count2Prem`, the premise `hout` of `genK22C_run_hfr4`, and `K22PinnedTensors` (hence
+`hTr` and `hTs`, `k22TensorsRead_of_pinned`, `k22TensorsScoped_of_pinned`). -/
+
+/-- The four kernel parameters as rank 0's global tensors, for `nt` tokens. -/
+def k22WTensorsT (nt : Nat) : List (Name × Expr.Scalar) :=
+  [(`topk_idx, .region ⟨⟨.global 0, "topk_idx", 0⟩, Expr.denseAxes [nt, 8], .int, Bool.true⟩),
+   (`is_token_in_rank,
+     .region ⟨⟨.global 0, "is_token_in_rank", 0⟩, Expr.denseAxes [nt, 8], .int, Bool.false⟩),
+   (`num_tokens_per_rank,
+     .region ⟨⟨.global 0, "num_tokens_per_rank", 0⟩, Expr.denseAxes [8], .int, Bool.false⟩),
+   (`num_tokens_per_expert,
+     .region ⟨⟨.global 0, "num_tokens_per_expert", 0⟩, Expr.denseAxes [32], .int, Bool.false⟩)]
+
+/-- Writer 1's witness arguments `k22WArgs bx k22WCaps` with the four tensors for `nt` tokens. -/
+def k22WArgsT (bx nt : Nat) : ScaleArgs := { k22WArgs bx k22WCaps with tensors := k22WTensorsT nt }
+
+/-- A one-rank memory with cells `v`. -/
+def k22WMem (v : Addr → VeriTile.Triton.MemCell) : DistState :=
+  { DistState.single default with cell := v }
+
+/-- UNSIGNED (round 20). **The tensor premises hold together on a witness launch with tensors**:
+on rank CTA 8 of `k22WArgsT 8 2` (two tokens) and the memory `k22WMem v`, for every `L` with two
+tokens, `topK = 8` and eight ranks whose `topk_idx` values are 32-bit and held by `v`. Not covered:
+`hnt` (`num_tokens` is not bound, #2804 P16) and `hcells` (a memory fact along the run). -/
+theorem k22Bound_witness_tensors (L : LayoutParams) (hT : L.numTokens = 2) (hK : L.topK = 8)
+    (hR : L.numRanks = 8) (v : Addr → VeriTile.Triton.MemCell)
+    (hv : ∀ (t : Fin L.numTokens) (j : Fin L.topK),
+      v ⟨.global 0, "topk_idx", t.val * L.topK + j.val⟩ = .of .int (L.topkIdx t j))
+    (hrng : ∀ (t : Fin L.numTokens) (j : Fin L.topK), -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31) :
+    ∃ g0, (k22WArgsT 8 2).toExecFrameBound (k22WMem v) none = .ok g0 ∧
+      K22TopkInput L 0 g0 ∧
+      (∃ r, g0.names.lookup `is_token_in_rank = some (.region r) ∧
+        r.base = ⟨.global 0, "is_token_in_rank", 0⟩ ∧
+        r.axes = Expr.denseAxes [L.numTokens, L.numRanks]) ∧
+      (∃ r, g0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+        r.base = ⟨.global 0, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks]) ∧
+      (k22WArgsT 8 2).tensors.lookup `experts_per_rank = none ∧
+      (∀ m ∈ k22TokNames, (k22WArgsT 8 2).tensors.lookup m = none ∧
+        (k22WArgsT 8 2).consts.lookup m = none) ∧
+      K22PinnedTensors 0 (k22WArgsT 8 2) ∧
+      g0.names.lookup `threads = some (.integer 256) ∧
+      g0.names.lookup `experts_per_rank = some (.integer 4) := by
+  refine ⟨_, rfl, ⟨⟨_, rfl, rfl, by rw [hT, hK], rfl, rfl, fun t j => hv t j⟩, by rw [hK]; rfl,
+    hrng⟩, ⟨_, rfl, rfl, by rw [hT, hR]⟩, ⟨_, rfl, rfl, by rw [hR]⟩, rfl, ?_,
+    ?_, rfl, rfl⟩
+  intro m hm
+  simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
+  intro n r hm
+  simp only [k22WArgsT, k22WTensorsT, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq,
+    Expr.Scalar.region.injEq] at hm
+  rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact ⟨rfl, by decide⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
