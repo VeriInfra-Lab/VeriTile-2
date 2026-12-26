@@ -487,7 +487,8 @@ def step (f : Frame) : Statement → Except String Frame
     assign f dst (← binary f.floats op old (← eval f x))
   | _ => throw "expected an assignment in the expression kernel"
 
-def dims (consts : List (Name × Scalar) := []) : Value → Except String (List Nat)
+private def dims (shape : Value) (consts : List (Name × Scalar) := []) : Except String (List Nat) :=
+  match shape with
   | .list xs | .tuple xs => xs.mapM fun
     | .integer n => pure n
     | .binary .add (.integer m) (.integer n) => pure (m + n)
@@ -499,9 +500,9 @@ def dims (consts : List (Name × Scalar) := []) : Value → Except String (List 
 
 /-- Align with `Exec.region` (#2804): resolve integer factory captures from `consts` (and one
 literal sum `m + n`) and accept both `T.<dtype>` identifiers and TVM dtype strings. -/
-def region (base : Addr) (shape ty : Value) (consts : List (Name × Scalar) := []) :
+private def region (base : Addr) (shape ty : Value) (consts : List (Name × Scalar) := []) :
     Except String Scalar := do
-  let axes := denseAxes (← dims consts shape)
+  let axes := denseAxes (← dims shape consts)
   let (dtype, int64) ← match ty with
     | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
     | .ident `T.int32 | .string "int32" => pure (TileDType.int, false)
@@ -528,8 +529,18 @@ private def parameter (rank : Nat) (declarations : List (Name × (Value × Value
   globalTensor rank (n, shape, ty)
 
 private def deviceStep (allocs : List Allocation) (cta : Cta) (thread : Nat)
-    (consts : List (Name × Scalar) := [])
     (f : Frame) (stmt : Statement) : Except String Frame := do
+  if let .assign (.variable name) (.call _ _) := stmt then
+    if let some a := allocs.find? (·.name == name) then
+      let (shape, ty) ← match a.form with
+        | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
+        | _ => throw "expected a shaped element allocation"
+      let region ← region (a.addr cta thread 0) shape ty
+      return {f with names := (name, region) :: f.names, fixed := name :: f.fixed}
+  step f stmt
+
+private def deviceStepWith (allocs : List Allocation) (cta : Cta) (thread : Nat)
+    (consts : List (Name × Scalar)) (f : Frame) (stmt : Statement) : Except String Frame := do
   if let .assign (.variable name) (.call _ _) := stmt then
     if let some a := allocs.find? (·.name == name) then
       let (shape, ty) ← match a.form with
@@ -647,7 +658,9 @@ def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
     let .integer extent := e | throw "grid needs specialization"
     unless i < extent && extent ≤ 2^31 do throw "CTA outside int32 grid"
     names := (b,.integer i) :: names
-  return (← body.foldlM (Expr.deviceStep allocs cta thread consts) ⟨s,names,fixed,floats⟩).memory
+  return (← body.foldlM (match consts with
+    | [] => Expr.deviceStep allocs cta thread
+    | _ => Expr.deviceStepWith allocs cta thread consts) ⟨s,names,fixed,floats⟩).memory
 
 /-- The evaluator with floating scalars under the rounding model `R` (#1296): real-number
 semantics, rounding abstracted at cast and store, no claim about IEEE or GPU behaviour.

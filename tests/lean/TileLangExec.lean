@@ -331,12 +331,16 @@ example (f : Expr.Frame) :
 /-! #2804 item 4: `Expr.region` aligns with `Exec.region` on string dtypes and factory captures,
 including K22 `DL:88`, `DL:119`, and `DL:128`. -/
 
+section ExprRegionAlign
+
+open private Expr.dims Expr.region from VeriTile.TileLang.DSL.Expr
+
 private theorem except_map_bind {α β γ : Type} (g : β → γ) (x : Except String α)
     (f : α → Except String β) :
     g <$> (x >>= f) = x >>= fun a => g <$> f a := by
   cases x <;> rfl
 
-theorem expr_region_eq_exec_region (base : Addr) (shape ty : Value)
+private theorem expr_region_eq_exec_region (base : Addr) (shape ty : Value)
     (consts : List (Name × Expr.Scalar)) :
     Expr.region base shape ty consts = Expr.Scalar.region <$> Exec.region base shape ty consts := by
   unfold Expr.region Expr.dims Exec.region
@@ -393,5 +397,7 @@ example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `threads]) (.
     .error "shape needs specialization" := by rfl
 example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `neg]) (.string "int32") [(`neg, .integer (-1))] =
     .error "shape needs specialization" := by rfl
+
+end ExprRegionAlign
 
 end TileLangExecTests
