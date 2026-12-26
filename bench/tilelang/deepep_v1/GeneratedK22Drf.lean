@@ -7316,4 +7316,56 @@ theorem genK22C_run_count4 (env : Dist.Launch Unit) (σ : DistState)
   (genK22C_run_chainInv4 env σ threads cfg clearCfg h he hr L hc hth hA hag htxq hf0 hctx hhead σI
     hown r).2 h4 p hpc
 
+/-! ## 33. The start-frame constants are not in the generated launch's start frame (round 17)
+
+Toward concrete K22 launch arguments. `ScaleArgs.toExecFrame` binds only the grid binders and
+`ScaleArgs.tensors`, and valid arguments hold only regions in `tensors`
+(`ScaleArgs.Valid.tensors_regions`). So no start frame of valid arguments binds a closure constant
+to an integer unless that constant is a grid binder. Two consequences, stated as candidates:
+`K22FrameCaptures` together with `K22Consts` holds for no valid arguments
+(`k22FrameCaptures_false`), and `K22Count2Prem` (whose `hth'` asks `threads = 256` in the start
+frame) holds for no arguments with the reference's one grid binder `bx` (`k22Count2Prem_false`).
+The theorems that take either premise are therefore vacuous on the K22 launch as generated today;
+they become usable when the closure constants reach the start frame (#2804 P9, generated launches
+lower the bound program). -/
+
+/-- A lookup in a list of region entries gives a region. -/
+theorem k22_lookup_region {ts : List (Name × Expr.Scalar)}
+    (h : ∀ e ∈ ts, ScaleArgs.isRegionEntry e = Bool.true) {n : Name} {v : Expr.Scalar}
+    (hl : ts.lookup n = some v) : ∃ r, v = .region r := by
+  induction ts with
+  | nil => simp at hl
+  | cons p ps ih =>
+    obtain ⟨m, w⟩ := p
+    simp only [List.lookup] at hl
+    cases hk : (n == m)
+    · simp only [hk] at hl
+      exact ih (fun e he => h e (List.mem_cons_of_mem _ he)) hl
+    · simp only [hk, Option.some.injEq] at hl
+      subst hl
+      have hw := h (m, w) (by simp)
+      cases w <;> simp_all [ScaleArgs.isRegionEntry]
+
+/-- UNSIGNED (round 17, candidate). **`K22FrameCaptures` and `K22Consts` exclude each other on
+valid arguments.** If `a.toExecFrame` succeeds, `a.tensors` holds only regions, so it cannot bind
+`threads` to the integer `256` that `K22Consts` gives the captures. -/
+theorem k22FrameCaptures_false {a : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
+    {f : Expr.Frame} (h : a.toExecFrame s fl = .ok f) (hfc : K22FrameCaptures a)
+    (hk : K22Consts a.consts) : False := by
+  obtain ⟨hv, -⟩ := ScaleArgs.toExecFrame_spec h
+  obtain ⟨r, hr⟩ := k22_lookup_region hv.tensors_regions
+    ((hfc `threads (by simp [k22FrameNames])).trans hk.1)
+  cases hr
+
+/-- UNSIGNED (round 17, candidate). **`K22Count2Prem` holds for no arguments with the grid binder
+`bx` alone.** Its start frame is `a.toExecFrame σ none`, which binds `threads` only through
+`a.tensors` (`k22Frame_lookup`), and there only to a region, so `hth'` fails. -/
+theorem k22Count2Prem_false {σ : DistState} {cfg : K22BarrierCfg} {L : LayoutParams} {rank : Rank}
+    {bx : Nat} {a : ScaleArgs} {tx : Nat} {f0 : Expr.Frame}
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) (hb : a.binders = [`bx]) : False := by
+  obtain ⟨hv, -⟩ := ScaleArgs.toExecFrame_spec P.hf0
+  obtain ⟨r, hr⟩ := k22_lookup_region hv.tensors_regions
+    ((k22Frame_lookup P.hf0 hb (by decide)).symm.trans P.hth')
+  cases hr
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
