@@ -75,7 +75,7 @@ theorem genK27_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ 
     {N C M : Nat} {a : Agent} {pc : Except String Cursor}
     (h : (genK27Launch plan env σ₀ N C M).start a = some pc) :
     ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx := by
-  simp only [genK27Launch, Nested.threadLaunchAt, Unroll.threadLaunchLib, genK27_uniform,
+  simp only [genK27Launch, Nested.threadLaunchAt, Unroll.threadLaunchLib, genK27_uniformE,
     Option.map_eq_some_iff] at h
   obtain ⟨x, hx, -⟩ := h
   obtain ⟨r, b, tx, hr, hb, htx, rfl, -⟩ := genThreads_some hx

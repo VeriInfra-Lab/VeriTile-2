@@ -22,7 +22,7 @@ The argument is a code-shape invariant over the cursors of `Unroll.program`, in 
   access (`ScanE`) and every continuation is `Quiet`.
 - `scan_start_walk`, `scan_start_next`: the start cursor of a scan thread (CTA `b ≠ 0`) is not
   `Quiet` (its code still holds the clear arm), but its walk runs the launch facts and `DC:31`,
-  `DC:35` selects the scan arm, and the walk goes on in `k27ScanW`, which is `NoBad` (`#guard`
+  `DC:35` selects the scan arm, and the walk goes on in `k27ScanE`, which is `NoBad` (`#guard`
   and `decide`).
 - `scan_reach`: every program state a scan thread reaches is its start, a `Quiet` ready cursor,
   or a waiting plain access with `Quiet` continuations.
@@ -144,6 +144,10 @@ theorem k27ScanW_noBad : NoBad k27ScanW := by
 
 #guard Macro.anyNestedList bad k27ScanW == Bool.false
 #guard Macro.anyNestedList bad k27Clear == Bool.true
+
+/-- Round 14 (#2974): the scan arm after `ThreadReturn.elim` has no `bad` site either. -/
+theorem k27ScanE_noBad : NoBad k27ScanE := by
+  unfold NoBad k27ScanE; decide
 
 /-! ## The cut of a `T.ld` or `T.st` -/
 
@@ -379,7 +383,7 @@ abbrev P0 (N C M r b tx : Nat) (σ : DistState) : Cursor :=
 
 open private assign binary intOf lookupView integer narrow from VeriTile.TileLang.DSL.Expr in
 /-- UNSIGNED. **The start walk of a scan thread** (CTA `b ≠ 0`): the counter start, the launch
-facts and `DC:31` run, `DC:35` selects the scan arm, and the walk goes on in `k27ScanW`. -/
+facts and `DC:31` run, `DC:35` selects the scan arm, and the walk goes on in `k27ScanE`. -/
 theorem scan_start_walk (plan : Ops.FillPlan) {N C M r b tx : Nat} (hr : r < N) (hb : b ≠ 0)
     (hcount : threadsOf N * N < 2 ^ 31) (hN : 32 * N < 2 ^ 31) (hC : C < 2 ^ 31)
     (hM : M < 2 ^ 31) (hb2 : b < 2 ^ 31) (htx : tx < 2 ^ 31) (σ σ' : DistState) :
@@ -387,7 +391,7 @@ theorem scan_start_walk (plan : Ops.FillPlan) {N C M r b tx : Nat} (hr : r < N) 
       (P0 N C M r b tx σ') (genLib plan N C M r b tx)).run ((P0 N C M r b tx σ').frame σ) =
       (Unroll.walkL (genArgs N C M r b tx).worker []
         (Unroll.check (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
-          (P0 N C M r b tx σ')) k27ScanW []
+          (P0 N C M r b tx σ')) k27ScanE []
         (.leaf (Unroll.check (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
           (P0 N C M r b tx σ') []) []) (genLib plan N C M r b tx)).run f := by
   have hT : threadsOf N < 2 ^ 31 := by unfold threadsOf; omega
@@ -436,14 +440,14 @@ theorem scan_start_next (plan : Ops.FillPlan) {N C M r b tx : Nat} (hr : r < N) 
   rw [hf]
   cases hw : (Unroll.walkL (genArgs N C M r b tx).worker []
         (Unroll.check (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
-          (P0 N C M r b tx σ')) k27ScanW []
+          (P0 N C M r b tx σ')) k27ScanE []
         (.leaf (Unroll.check (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
           (P0 N C M r b tx σ') []) []) (genLib plan N C M r b tx)).run f with
   | error e => exact goodQ_finish
   | ok fr =>
     obtain ⟨g, r'⟩ := fr
-    have hq : NoBad r' := walkL_quiet _ _ _ k27ScanW [] _
-      (fun _ _ _ h => by rw [leaf_run h]; exact noBad_nil) (by simpa using k27ScanW_noBad) f g r' hw
+    have hq : NoBad r' := walkL_quiet _ _ _ k27ScanE [] _
+      (fun _ _ _ h => by rw [leaf_run h]; exact noBad_nil) (by simpa using k27ScanE_noBad) f g r' hw
     show GoodQ ((Unroll.cutIn (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
         (Nested.resume (P0 N C M r b tx σ') r') g).toOption.getD .finish)
     cases hc : Unroll.cutIn (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
@@ -626,6 +630,7 @@ theorem genK27_rosters_scan (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
     (genK27_scanQuiet plan env hck hN hC hσ hcount hM)
 
 #axiomsClean k27ScanW_noBad
+#axiomsClean k27ScanE_noBad
 #axiomsClean cutIn_quiet
 #axiomsClean walkL_quiet
 #axiomsClean walk_quiet

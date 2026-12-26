@@ -21,21 +21,30 @@ So the walk fails at `DC:45` (patched 49): the generated launch (`Nested.threadL
 executor as a tile call. That is a front-end gap (candidate #2804 item), not a kernel finding.
 The error text is not decided: the kernel does not reduce the interpolated message.
 
-Round 13 (last section): the `Run` to a scan thread's first segment step, on #2971 and #2973.
+Round 13: the `Run` to a scan thread's first segment step, on #2971 and #2973.
+
+Round 14 (#2975, #2974): `k27Check_110` proves `K27Check 1 1 0` in the kernel, so the round-9
+and round-13 theorems at that launch get premise-free versions. #2974 (F11) makes the generated
+start apply `ThreadReturn.elim`: `genBodyW` is now the eliminated body (`genBodyE`), the round-11
+location theorem `genK27_fault_at_dc45` is false (`genK27_fault_at_dc45_false`), and thread `32`
+takes its start segment and finishes (`genK27_scan32_first_step_110`). The walks of rounds 9–11 on
+the body with `T.thread_return` still in it are kept on `genBodyR`.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.DeepEP.GeneratedK27 VeriTile.Bench.DeepEP.GeneratedK27Clear
 
-/-- F11's reading of a top-level `if c: T.thread_return()` with no else arm: the arm becomes
-empty and every later statement moves into the else arm. -/
-def elimTop : List Statement → List Statement
-  | [] => []
-  | .branch c [.invoke `T.thread_return _] [] :: rest => [.branch c [] (elimTop rest)]
-  | s :: rest => s :: elimTop rest
+/-- `elimTop` (now in `GeneratedK27Launch`, round 14) is F11's reading of a top-level
+`if c: T.thread_return()` with no else arm.
 
-/-- `genBodyW` with the scan arm read through `elimTop`. -/
+The start body before #2974 (rounds 8–13): `DC:45` still in the scan arm. -/
+def genBodyR (N C M tx : Nat) : List Statement :=
+  occ0 :: fact `num_ranks N :: fact `num_channels C :: fact `num_recv_tokens M ::
+    SyncCut.declareThreads (threadsOf N) ::
+    (BlocksCut.declare `barrier_signal 0 (threadsOf N * N) ++ [tidL tx, .branch bx0 k27Clear k27ScanW])
+
+/-- `genBodyR` with the scan arm read through `elimTop`; since round 14 it is `genBodyW`. -/
 def genBodyE (N C M tx : Nat) : List Statement :=
   occ0 :: fact `num_ranks N :: fact `num_channels C :: fact `num_recv_tokens M ::
     SyncCut.declareThreads (threadsOf N) ::
@@ -62,8 +71,9 @@ theorem elimTop_eq : ThreadReturn.elim k27ScanW [] = .ok (elimTop k27ScanW) := b
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 4000000 in
-/-- UNSIGNED. The round-9 witness: the start walk of thread `32` on the generated body fails. -/
-theorem scan32_walk_fails_110 : isErr (walk110 32 (genBodyW 1 1 0 32)) = Bool.true := by
+/-- UNSIGNED. The round-9 witness: the start walk of thread `32` on the start body before #2974
+fails. -/
+theorem scan32_walk_fails_110 : isErr (walk110 32 (genBodyR 1 1 0 32)) = Bool.true := by
   unfold walk110; decide +kernel
 
 set_option maxRecDepth 200000 in
@@ -72,20 +82,24 @@ set_option maxHeartbeats 4000000 in
 theorem scan32_walk_runs_elim_110 : isErr (walk110 32 (genBodyE 1 1 0 32)) = Bool.false := by
   unfold walk110; decide +kernel
 
-/-- UNSIGNED, CANDIDATE. **The round-9 `Fault` is located at `DC:45`** (under `K27Check 1 1 0`,
-the `#guard`-checked premise of the start): the initial configuration is a `Fault`, the start
-walk of thread `32` on the generated body fails, and on the body with `DC:45` read by F11's
-`ThreadReturn.elim` it runs. -/
-theorem genK27_fault_at_dc45 (env : Dist.Launch Unit) (hck : K27Check 1 1 0) :
-    Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) ∧
+theorem genBodyW_eq_E (N C M tx : Nat) : genBodyW N C M tx = genBodyE N C M tx := rfl
+
+/-- UNSIGNED. **Round 14 (#2974): the round-11 statement `genK27_fault_at_dc45` is now false.**
+Its second conjunct fails: with `DC:45` eliminated, the start walk of thread `32` on the start body
+runs. The same proposition was `genK27_fault_at_dc45_free`; both are withdrawn. -/
+theorem genK27_fault_at_dc45_false (env : Dist.Launch Unit) :
+    ¬ (Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) ∧
       isErr (walk110 32 (genBodyW 1 1 0 32)) = Bool.true ∧
       ThreadReturn.elim k27ScanW [] = .ok (elimTop k27ScanW) ∧
-      isErr (walk110 32 (genBodyE 1 1 0 32)) = Bool.false :=
-  ⟨genK27_initial_fault_110 env hck, scan32_walk_fails_110, elimTop_eq, scan32_walk_runs_elim_110⟩
+      isErr (walk110 32 (genBodyE 1 1 0 32)) = Bool.false) := by
+  rintro ⟨-, h, -⟩
+  rw [genBodyW_eq_E, scan32_walk_runs_elim_110] at h
+  cases h
 
 /-! ## Round 12: the `Fault` statement does not depend on `K27Check`
 
-`genK27_initial_fault_110` and `genK27_fault_at_dc45` take `K27Check 1 1 0` only for their proof
+(Round 14: the two `Fault` theorems of this section are withdrawn, see above; `genK27_start_cases`
+and `fault_of_stuck` stay.) `genK27_initial_fault_110` and `genK27_fault_at_dc45` took `K27Check 1 1 0` only for their proof
 route: the start of thread `32` is `generatedStart`, which either passes its convergence check with
 no premise (then it is the start cursor `genK27_start` names) or returns an error cursor, whose
 segment never runs. Either way the configuration is a `Fault`. -/
@@ -104,9 +118,11 @@ theorem genK27_start_cases (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
   have hv := genArgs_valid (M := M) hr hN hC hb htx
   have h32 : tx < int32Limit := by unfold threadsOf int32Limit at *; omega
   obtain ⟨h1, -, h3⟩ := lower_arms (genArgs N C M r b tx)
-  obtain ⟨h4, -⟩ := lower_scanW (genArgs N C M r b tx)
+  have h4 := lower_scanE (genArgs N C M r b tx)
   simp only [genArgs] at h1 h3 h4
-  simp only [WarpShuffle.generatedStart, rewrite_body, ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
+  rw [generatedStart_elim (elim_genBody N C M) (hasReturn_genBodyEl N C M),
+    generatedStart_noReturn (hasReturn_genBodyEl N C M)]
+  simp only [rewrite_bodyE, ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
   simp only [Bool.not_true, Bool.false_eq_true, if_false, genArgs, hσ, bne_self_eq_false]
   simp [tid, fact, SyncCut.declareThreads, BlocksCut.declare,
     h1, h3, h4, factsOf, ScaleArgs.linearThreadIdx,
@@ -116,7 +132,7 @@ theorem genK27_start_cases (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
   have hl : List.lookup Expr.electLaneName ((`bx, Expr.Scalar.integer (b : Int)) :: tensors N C M r) = none :=
     rfl
   simp only [hl]
-  rcases hc : WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBody N C M) with e | ⟨n, _ | ⟨q, qs⟩⟩ <;>
+  rcases hc : WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBodyEl N C M) with e | ⟨n, _ | ⟨q, qs⟩⟩ <;>
     simp [Cursor.start, frameW, bindW, frame0, genBodyW, occ0, tidL, fact, SyncCut.declareThreads,
       BlocksCut.declare]
 
@@ -137,37 +153,14 @@ theorem fault_of_stuck {P : Type} {l : Dist.Launch P} {σ : DistState} {a : Agen
     exact absurd (success.symm.trans hseg) (by simp)
   | fire atPC => simp [Launch.initial, hs] at atPC
 
-/-- UNSIGNED, CANDIDATE. **`genK27_initial_fault_110` without `K27Check 1 1 0`**: the initial
-configuration of the `N = 1`, `C = 1`, `M = 0` launch from `σ1` is a `Fault`, with no premise.
-Thread `32` of CTA `1` on rank `0` is stuck on either start (`genK27_start_cases`). -/
-theorem genK27_initial_fault_110_free (env : Dist.Launch Unit) :
-    Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) := by
-  have hp := genK27_program plan0 env σ1 (N := 1) (C := 1) (M := 0) (r := 0) (b := 1) (tx := 32)
-    (by decide) (by decide) (by decide)
-  rcases genK27_start_cases plan0 env (σ₀ := σ1) (N := 1) (C := 1) (M := 0) (r := 0) (b := 1)
-    (tx := 32) (by decide) (by decide) (by decide) (by decide) (by decide) rfl with hs | ⟨e, hs⟩
-  · exact fault_of_stuck hs (by rw [hp]; exact scan32_segment_fails_110)
-  · exact fault_of_stuck hs (by rw [hp]; rfl)
-
-/-- UNSIGNED, CANDIDATE. `genK27_fault_at_dc45` with no premise. -/
-theorem genK27_fault_at_dc45_free (env : Dist.Launch Unit) :
-    Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) ∧
-      isErr (walk110 32 (genBodyW 1 1 0 32)) = Bool.true ∧
-      ThreadReturn.elim k27ScanW [] = .ok (elimTop k27ScanW) ∧
-      isErr (walk110 32 (genBodyE 1 1 0 32)) = Bool.false :=
-  ⟨genK27_initial_fault_110_free env, scan32_walk_fails_110, elimTop_eq, scan32_walk_runs_elim_110⟩
-
 #axiomsClean elimTop_eq
 #axiomsClean scan32_walk_fails_110
 #axiomsClean scan32_walk_runs_elim_110
-#axiomsClean genK27_fault_at_dc45
-#print axioms genK27_fault_at_dc45
+#axiomsClean genBodyW_eq_E
+#axiomsClean genK27_fault_at_dc45_false
+#print axioms genK27_fault_at_dc45_false
 #axiomsClean genK27_start_cases
 #axiomsClean fault_of_stuck
-#axiomsClean genK27_initial_fault_110_free
-#axiomsClean genK27_fault_at_dc45_free
-#print axioms genK27_initial_fault_110_free
-#print axioms genK27_fault_at_dc45_free
 
 open VeriTile.TileLang.Expr (Home)
 
@@ -327,10 +320,11 @@ theorem okOne_eq {x : Except String (Nat × List Value)} (h : okOne x = Bool.tru
   match x, h with
   | .ok (1, []), _ => rfl
 
+set_option maxHeartbeats 4000000 in
 /-- UNSIGNED. **`K27Check 1 1 0`**, by the kernel at thread `0` and `check_indep_of_ok`. -/
 theorem k27Check_110 : K27Check 1 1 0 := by
   intro tx _
-  have h0 : WarpShuffle.check 0 [threadsOf 1, 1, 1] 0 (genBody 1 1 0) = .ok (1, []) :=
+  have h0 : WarpShuffle.check 0 [threadsOf 1, 1, 1] 0 (genBodyEl 1 1 0) = .ok (1, []) :=
     okOne_eq (by decide +kernel)
   exact WarpShuffle.check_indep_of_ok (by decide +kernel) h0
 
@@ -360,5 +354,44 @@ theorem genK27_scan_first_step_110_free (env : Dist.Launch Unit) :
 #axiomsClean genK27_scan_first_step_110_free
 #print axioms k27Check_110
 #print axioms genK27_scan_first_step_110_free
+
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. Thread `32`'s next event after its start segment is `finish` (kernel). -/
+theorem scan32_next_finish_110 :
+    (((Unroll.program (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
+      (genLib plan0 1 1 0 0 1 32)).next
+        (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) [])) σ1).cursor).isNone =
+      Bool.true := by
+  decide +kernel
+
+/-- UNSIGNED, CANDIDATE. **Round 14, the run on past `DC:45`** (#2974): at the `N = 1`, `C = 1`,
+`M = 0` launch from `σ1`, with no premise, the initial configuration has a one-step `Run` in which
+thread `32` of CTA `1` on rank `0` (`rank_id = 1 ≥ N`, the round-9 `Fault` witness) takes its
+start segment and then has finished, as a returned thread does. -/
+theorem genK27_scan32_first_step_110 (env : Dist.Launch Unit) :
+    ∃ f, Run (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1)
+      [.agent (genAgent 0 1 32)] f ∧
+      (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 32)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1 = some f.mem ∧
+      f.pc (genAgent 0 1 32) = none := by
+  have hp := genK27_program plan0 env σ1 (N := 1) (C := 1) (M := 0) (r := 0) (b := 1) (tx := 32)
+    (by decide) (by decide) (by decide)
+  obtain ⟨mem, hm⟩ := Option.isSome_iff_exists.1 scan32_segment_runs_110
+  have hrun : (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 32)).segment
+      (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1 = some mem := by
+    rw [hp]; exact hm
+  obtain ⟨f, hf, hmem, hpc⟩ := genK27_first_step plan0 env (N := 1) (C := 1) (M := 0) (r := 0)
+    (b := 1) (tx := 32) (by decide) (by decide) (by decide)
+    (by decide) (by decide) rfl
+    (genK27_start plan0 env k27Check_110 (by decide) (by decide) (by decide) (by decide) (by decide) rfl) hrun
+  refine ⟨f, hf, hmem ▸ hrun, ?_⟩
+  rw [hpc, hp]
+  exact Option.isNone_iff_eq_none.1 scan32_next_finish_110
+
+#axiomsClean scan32_next_finish_110
+#axiomsClean genK27_scan32_first_step_110
+#print axioms genK27_scan32_first_step_110
 
 end VeriTile.Bench.DeepEP.GeneratedK27ScanReturn

@@ -32,6 +32,10 @@ What is proved here, symbolically in `N`, `C`, `M`, the rank `r`, the CTA `b` an
   the `DC:56` load (patched 60) and is not a branch the walk splices. F7c (`Unroll`) admits only
   literal bounds with a one-site body, and `Nested.threadLaunchAt` does not unroll.
 
+Round 14 (#2974, F11): the start applies `ThreadReturn.elim` first. `genK27_start` and
+`genK27_start_gen` are restated through `elim_genBody`, `genK27_uniformE` and
+`generatedStart_noReturn`; `genBodyW` and `K27Check` are now on the eliminated body.
+
 Not proved here: any event of the clear arm past the start, any `SoundLaunch` field, and any
 simulation onto a hand model. -/
 
@@ -690,6 +694,106 @@ theorem lower_arms (a : ScaleArgs) : lowerBody a k27Clear = .ok k27Clear ∧
     lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
     lowerScaleQueriesIndices, isScaleScalarQuery, bind, Except.bind, pure, Except.pure]
 
+/-! ### Round 14: #2974 (F11) eliminates `DC:45` before the start
+
+`WarpShuffle.generatedStart` and `Nested.threadLaunchAt` now run `ThreadReturn.elim` on the body
+first. The scan arm's top-level `if rank_id >= num_ranks: T.thread_return()` (`DC:44`–`DC:45`)
+becomes an empty arm with the rest of the scan arm in its else arm (`elimTop`); the clear arm has
+no return. -/
+
+/-- F11's reading of a top-level `if c: T.thread_return()` with no else arm: the arm becomes
+empty and every later statement moves into the else arm. -/
+def elimTop : List Statement → List Statement
+  | [] => []
+  | .branch c [.invoke `T.thread_return _] [] :: rest => [.branch c [] (elimTop rest)]
+  | s :: rest => s :: elimTop rest
+
+/-- The scan arm after `ThreadReturn.elim`, before the exchange rewrite. -/
+def k27ScanE0 : List Statement := elimTop k27Scan
+
+/-- The scan arm after `ThreadReturn.elim` and the exchange rewrite. -/
+def k27ScanE : List Statement := elimTop k27ScanW
+
+/-- The generated body after `ThreadReturn.elim`. -/
+def genBodyEl (N C M : Nat) : List Statement :=
+  factsOf N C M ++ [tid, .branch bx0 k27Clear k27ScanE0]
+
+theorem elim_k27Code : ThreadReturn.elim k27Code [] = .ok [tid, .branch bx0 k27Clear k27ScanE0] := by
+  simp +decide [ThreadReturn.elim, k27Code, tid, k27Clear, k27Scan, k27ScanE0, elimTop, acq, if41, ld42,
+    sync43, clearCall, Cursor.rendezvousCall, bind, Except.bind, pure, Except.pure]
+
+/-- `ThreadReturn.elim` keeps the launch facts, in front of any tail. -/
+theorem elim_facts (N C M : Nat) (ys k : List Statement) :
+    ThreadReturn.elim (factsOf N C M ++ ys) k = (factsOf N C M ++ ·) <$> ThreadReturn.elim ys k := by
+  rcases h : ThreadReturn.elim ys k with e | b <;>
+  simp [factsOf, fact, SyncCut.declareThreads, BlocksCut.declare, ThreadReturn.elim,
+    ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, h, bind,
+    Except.bind, pure, Except.pure, Functor.map, Except.map]
+
+/-- `ThreadReturn.elim` on the generated body: the launch facts stay, the scan arm is eliminated. -/
+theorem elim_genBody (N C M : Nat) : ThreadReturn.elim (genBody N C M) [] = .ok (genBodyEl N C M) := by
+  rw [genBody_eq, elim_facts, elim_k27Code]
+  rfl
+
+theorem hasReturn_code : ThreadReturn.hasReturn [tid, .branch bx0 k27Clear k27ScanE0] = Bool.false := by
+  decide +kernel
+
+theorem hasReturn_genBodyEl (N C M : Nat) : ThreadReturn.hasReturn (genBodyEl N C M) = Bool.false := by
+  have h := hasReturn_code
+  simp only [ThreadReturn.hasReturn] at h ⊢
+  simp [genBodyEl, factsOf, fact, SyncCut.declareThreads, BlocksCut.declare, Macro.anyNestedList,
+    Macro.anyNested, ThreadReturn.isReturn] at h ⊢
+  exact h
+
+/-- `generatedStart` on a body whose elimination has no return is `generatedStart` on that. -/
+theorem generatedStart_elim {a : ScaleArgs} {σ : DistState} {body b : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} (he : ThreadReturn.elim body [] = .ok b)
+    (hb : ThreadReturn.hasReturn b = Bool.false) :
+    WarpShuffle.generatedStart a σ body signals floats = WarpShuffle.generatedStart a σ b signals floats := by
+  have h2 := ThreadReturn.elim_of_not_hasReturn b [] hb
+  simp only [List.append_nil] at h2
+  simp only [WarpShuffle.generatedStart, he, h2, bind, Except.bind]
+
+/-- `generatedStart` on a body with no return, as it read before #2974 (stated for a variable body,
+so the kernel never evaluates the rewrite of a concrete one). -/
+theorem generatedStart_noReturn {a : ScaleArgs} {σ : DistState} {b : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} (hb : ThreadReturn.hasReturn b = Bool.false) :
+    WarpShuffle.generatedStart a σ b signals floats =
+      (if (WarpShuffle.rewrite b).2 = 0 then a.initialCursor σ b signals floats else do
+        let f ← a.toExecFrame σ floats
+        let ℓ := match f.names.lookup Expr.electLaneName with
+          | some (.integer i) => i.toNat
+          | _ => 0
+        let (_, ps) ← WarpShuffle.check ℓ a.threads a.linearThreadIdx b
+        unless ps.isEmpty do throw WarpShuffle.premiseRefusal
+        let (b', n) := WarpShuffle.rewrite b
+        let start := (List.range n).map fun i =>
+          Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer i)]) (.integer 0)
+        let p ← a.initialCursor σ (start ++ b') signals floats
+        let xs := WarpShuffle.bindings a.cta a.linearThreadIdx n WarpShuffle.occurrenceBound
+        return {p with names := xs ++ p.names, fixed := xs.map (·.1) ++ p.fixed}) := by
+  have h2 := ThreadReturn.elim_of_not_hasReturn b [] hb
+  simp only [List.append_nil] at h2
+  rw [WarpShuffle.generatedStart, h2]
+  rfl
+
+theorem uniformCheck_of_elim {body b : List Statement} (he : ThreadReturn.elim body [] = .ok b) :
+    ThreadReturn.uniformCheck body = Nested.uniformCheck b := by
+  simp [ThreadReturn.uniformCheck, he, bind, Except.bind]
+
+/-- #2974: the start's check is `ThreadReturn.uniformCheck`, `Nested.uniformCheck` on the
+eliminated body. As for `genK27_uniform`, it reduces to the closed instance. -/
+theorem genK27_uniformEl (N C M : Nat) : Nested.uniformCheck (genBodyEl N C M) = .ok () := by
+  have h0 : Nested.uniformCheck (genBodyEl 0 0 0) = .ok () := by decide +kernel
+  unfold genBodyEl at h0 ⊢
+  unfold Nested.uniformCheck at h0 ⊢
+  rw [stmtsRefs_append, writtenList_append, checkL_append] at h0 ⊢
+  rw [facts_refs N C M, facts_written N C M, facts_check N C M]
+  exact h0
+
+theorem genK27_uniformE (N C M : Nat) : ThreadReturn.uniformCheck (genBody N C M) = .ok () :=
+  (uniformCheck_of_elim (elim_genBody N C M)).trans (genK27_uniformEl N C M)
+
 /-- #2804 P12. Every thread starts at `WarpShuffle.generatedStart` of the generated body, since
 `DC:62` is a warp exchange site (`T.tvm_warp_shuffle`). -/
 theorem genK27_start_gen (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -698,7 +802,7 @@ theorem genK27_start_gen (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
       some (WarpShuffle.generatedStart (genArgs N C M r b tx) σ₀ (genBody N C M) []) := by
   have := Nested.threadLaunchAt_start_warp (plan := plan) (env := env) (σ := σ₀)
     (body := genBody N C M) (signals := []) (floats := none) (genThreads_self (M := M) hr hb htx)
-    (genK27_uniform N C M)
+    (genK27_uniformE N C M)
   rw [genArgs_agent] at this
   rw [genK27Launch]
   exact this
@@ -720,16 +824,30 @@ theorem rewrite_body (N C M : Nat) :
     WarpShuffle.isReduce] at h h0 ⊢
   simp_all [StateT.run, bind, StateT.bind, pure, StateT.pure]
 
+theorem rewrite_scanE : (WarpShuffle.rewriteL k27ScanE0).run 0 = (k27ScanE, 1) := by
+  rfl
+
+/-- The rewrite of the eliminated body (round 14): only `DC:62` changes. -/
+theorem rewrite_bodyE (N C M : Nat) :
+    WarpShuffle.rewrite (genBodyEl N C M) = (factsOf N C M ++ [tid, .branch bx0 k27Clear k27ScanE], 1) := by
+  have h := rewrite_scanE
+  have h0 := rewrite_clear
+  simp only [genBodyEl, WarpShuffle.rewrite, factsOf, fact, SyncCut.declareThreads, BlocksCut.declare,
+    List.cons_append, List.nil_append, WarpShuffle.rewriteL, WarpShuffle.rewriteS, tid, WarpOps.isShuffle,
+    WarpShuffle.isReduce] at h h0 ⊢
+  simp_all [StateT.run, bind, StateT.bind, pure, StateT.pure]
+
 /-- The convergence check of `generatedStart` (DL-159) at thread `tx`, with elected lane `0`
 (the launch frame binds no `#elect_lane`): one site and no launch premise. `DC:62` is under
-`bx == 0` false and `lane_id`-free control, and its argument `j` is warp-uniform. -/
+`bx == 0` false and `lane_id`-free control, and its argument `j` is warp-uniform. Round 14 (#2974): the check runs
+on the body after `ThreadReturn.elim`, `genBodyEl`. -/
 def K27Check (N C M : Nat) : Prop :=
-  ∀ tx, tx < threadsOf N → WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBody N C M) = .ok (1, [])
+  ∀ tx, tx < threadsOf N → WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBodyEl N C M) = .ok (1, [])
 
 -- `K27Check` is a named premise: its symbolic proof is not done (a `rfl` over the walk times out).
 -- It holds at every thread of the `2 × 128` launch (`N = 1`, `C = 1`) and of an `N = 8` launch.
-#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBody 1 1 4) matches .ok (1, [])
-#guard (List.range 256).all fun tx => WarpShuffle.check 0 [threadsOf 8, 1, 1] tx (genBody 8 3 7) matches .ok (1, [])
+#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBodyEl 1 1 4) matches .ok (1, [])
+#guard (List.range 256).all fun tx => WarpShuffle.check 0 [threadsOf 8, 1, 1] tx (genBodyEl 8 3 7) matches .ok (1, [])
 -- `DC:52` now has an evaluated header (#2804 P5): the loop walk takes it iteration by iteration.
 #guard (Unroll.dynamic? [] (k27ScanW.getLast!)).isSome
 -- The clear arm holds no loop that hides a site, so the `Nested.program` bridge applies there.
@@ -747,12 +865,12 @@ def frameW (N C M r b tx : Nat) (σ : DistState) : Expr.Frame :=
   ⟨σ, bindW r b tx ++ (frame0 N C M r b σ).names, (bindW r b tx).map (·.1) ++ (frame0 N C M r b σ).fixed,
     none⟩
 
-/-- The start body of thread `tx`: the counter start, then `genBody` with `DC:31` lowered and
-`DC:62` rewritten. -/
+/-- The start body of thread `tx`: the counter start, then `genBody` with `DC:45` eliminated
+(round 14, #2974), `DC:31` lowered and `DC:62` rewritten. -/
 def genBodyW (N C M tx : Nat) : List Statement :=
   occ0 :: fact `num_ranks N :: fact `num_channels C :: fact `num_recv_tokens M ::
     SyncCut.declareThreads (threadsOf N) ::
-    (BlocksCut.declare `barrier_signal 0 (threadsOf N * N) ++ [tidL tx, .branch bx0 k27Clear k27ScanW])
+    (BlocksCut.declare `barrier_signal 0 (threadsOf N * N) ++ [tidL tx, .branch bx0 k27Clear k27ScanE])
 
 open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
 open private queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
@@ -760,6 +878,12 @@ theorem lower_scanW (a : ScaleArgs) : lowerBody a k27ScanW = .ok k27ScanW ∧
     lowerStmt a occ0 = .ok occ0 := by
   refine ⟨?_, ?_⟩ <;>
   simp [k27ScanW, occ0, WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
+    lowerScaleQueriesIndices, isScaleScalarQuery, bind, Except.bind, pure, Except.pure]
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+theorem lower_scanE (a : ScaleArgs) : lowerBody a k27ScanE = .ok k27ScanE := by
+  simp [k27ScanE, elimTop, k27ScanW, WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence,
     lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
     lowerScaleQueriesIndices, isScaleScalarQuery, bind, Except.bind, pure, Except.pure]
 
@@ -778,9 +902,12 @@ theorem genK27_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : Dis
   have h32 : tx < int32Limit := by unfold threadsOf int32Limit at *; omega
   have hc := hck tx htx
   obtain ⟨h1, h2, h3⟩ := lower_arms (genArgs N C M r b tx)
-  obtain ⟨h4, h5⟩ := lower_scanW (genArgs N C M r b tx)
+  obtain ⟨-, h5⟩ := lower_scanW (genArgs N C M r b tx)
+  have h4 := lower_scanE (genArgs N C M r b tx)
   simp only [genArgs] at h1 h2 h3 h4 h5
-  simp only [WarpShuffle.generatedStart, rewrite_body, ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
+  rw [generatedStart_elim (elim_genBody N C M) (hasReturn_genBodyEl N C M),
+    generatedStart_noReturn (hasReturn_genBodyEl N C M)]
+  simp only [rewrite_bodyE, ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
   simp only [Bool.not_true, Bool.false_eq_true, if_false, genArgs, hσ, bne_self_eq_false]
   simp [k27Code, tid, tidL, fact, SyncCut.declareThreads, BlocksCut.declare,
     h1, h2, h3, h4, h5, factsOf, ScaleArgs.linearThreadIdx,
@@ -828,6 +955,19 @@ theorem genK27_dc52_refused (ctx : Worker) (chk : List Statement → Expr.Frame 
 #axiomsClean rewrite_body
 #axiomsClean lower_scanW
 #axiomsClean genK27_start
+#axiomsClean elim_k27Code
+#axiomsClean elim_facts
+#axiomsClean elim_genBody
+#axiomsClean hasReturn_code
+#axiomsClean hasReturn_genBodyEl
+#axiomsClean generatedStart_elim
+#axiomsClean generatedStart_noReturn
+#axiomsClean uniformCheck_of_elim
+#axiomsClean genK27_uniformEl
+#axiomsClean genK27_uniformE
+#axiomsClean rewrite_scanE
+#axiomsClean rewrite_bodyE
+#axiomsClean lower_scanE
 #axiomsClean dc52_hides_site
 #axiomsClean genK27_dc52_refused
 

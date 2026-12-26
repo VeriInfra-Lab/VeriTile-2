@@ -58,7 +58,8 @@ The generic lemmas `rendezvous_round_names`, `nested_next_eq_lib`, `after_lib_of
   `decide +kernel`): `genK27_scan_segment_runs`, the start segment of scan thread `(0, 1, 0)`
   runs, which refutes there the restatement of `genK27_scan_segment_none` on the generated start;
   `genK27_initial_fault_110`, the initial configuration is still a `Fault`, with witness thread
-  `(0, 1, 32)` (`DC:45`, a front-end model gap). Round 9 (b): `RInv`, `rinv_step`,
+  `(0, 1, 32)` (`DC:45`, a front-end model gap; withdrawn in round 14, after #2974 eliminates
+  `DC:45`: that thread's start segment now runs, `scan32_segment_runs_110`). Round 9 (b): `RInv`, `rinv_step`,
   `genK27_run_rinv` (a run invariant on CTA-0 threads only) and **`genK27_rosters_quiet`**, under
   the new named candidate premise `K27ScanQuiet` (no thread outside CTA 0 writes or waits on a
   barrier counter), which stands for the scan-arm stage invariant (not built).
@@ -1856,7 +1857,7 @@ def plan0 : Ops.FillPlan := fun _ => (0, 0, 0)
 
 -- `K27Check 1 1 0` holds at every thread (compiled check, as for the two launches of
 -- `GeneratedK27Launch`; a kernel proof of it ran out of memory).
-#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBody 1 1 0) matches .ok (1, [])
+#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBodyEl 1 1 0) matches .ok (1, [])
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 4000000 in
@@ -1902,56 +1903,22 @@ theorem genK27_scan_segment_runs (env : Dist.Launch Unit) (hck : K27Check 1 1 0)
 
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 4000000 in
-/-- UNSIGNED. The start segment of thread `32` of CTA `1` on rank `0` of the same launch does not
-run from `σ1`: its walk fails (decided by the kernel, `decide +kernel`). Here `rank_id = 1 ≥ N`,
-so by the statement list the walk takes `DC:45`'s `T.thread_return` arm; the error string is not
-decided. -/
-theorem scan32_segment_fails_110 :
+/-- UNSIGNED. Round 14 (#2974): the start segment of thread `32` of CTA `1` on rank `0` of the
+same launch now runs from `σ1` (decided by the kernel, `decide +kernel`). Here `rank_id = 1 ≥ N`,
+and with `DC:45` eliminated the walk takes the empty arm of `DC:44` and ends. Round 9's
+`scan32_segment_fails_110` and `genK27_initial_fault_110` (the `Fault` with this thread as its
+witness) held for the start before #2974 and are withdrawn: their walk was on the body with
+`T.thread_return` still in it. -/
+theorem scan32_segment_runs_110 :
     (((Unroll.program (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
       (genLib plan0 1 1 0 0 1 32)).segment
-        (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1) = none := by
-  have h : ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
-      (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
-      ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
-        (·.memory)).isSome = Bool.false := by
-    decide +kernel
+        (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1).isSome =
+      Bool.true := by
   change ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
       (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
       ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
-        (·.memory)) = none
-  revert h
-  cases ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
-      (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
-      ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
-        (·.memory)) <;> simp
-
-/-- UNSIGNED, CANDIDATE. **`genK27_initial_fault` restated on the generated start, at one launch**
-(round 9 (a)): the initial configuration of the `N = 1`, `C = 1`, `M = 0` launch from `σ1` is a
-`Fault`, under `K27Check 1 1 0`. The witness is now thread `32` of CTA `1` on rank `0` (not thread
-`0`, whose start segment runs: `genK27_scan_segment_runs`). Like the round-6 theorem this is a
-model gap of the front end (`DC:45` `T.thread_return` without F11's `ThreadReturn.elim`, by the
-statement list), not a kernel finding. For `N ≥ 4` no thread has `tx / 32 ≥ N`, and nothing is
-decided there. -/
-theorem genK27_initial_fault_110 (env : Dist.Launch Unit) (hck : K27Check 1 1 0) :
-    Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) := by
-  have hs := genK27_start plan0 env hck (σ₀ := σ1) (r := 0) (b := 1) (tx := 32) (by decide) (by decide)
-    (by decide) (by decide) (by decide) rfl
-  have hseg : (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 32)).segment
-      (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1 = none := by
-    rw [genK27_program plan0 env σ1 (by decide) (by decide) (by decide)]
-    exact scan32_segment_fails_110
-  left
-  refine ⟨genAgent 0 1 32, .ready (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) [])),
-    by simp [Launch.initial, hs], ?_, trivial⟩
-  rintro ⟨next, st⟩
-  cases st with
-  | segment atPC code owner access success =>
-    simp only [Launch.initial, hs, Option.map_some, Option.some.injEq,
-      VeriTile.Dist.Cursor.ready.injEq] at atPC
-    subst atPC
-    subst code
-    exact absurd (success.symm.trans hseg) (by simp)
-  | fire atPC => simp [Launch.initial, hs] at atPC
+        (·.memory)).isSome = Bool.true
+  decide +kernel
 
 /-- A CTA-0 thread of the launch. -/
 def Cta0 (N : Nat) (a : Agent) : Prop := ∃ r tx, r < N ∧ tx < threadsOf N ∧ a = genAgent r 0 tx
@@ -2188,9 +2155,7 @@ theorem genK27_rosters_quiet (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ�
 #axiomsClean stageE_fire
 #axiomsClean scan_segment_runs_110
 #axiomsClean genK27_scan_segment_runs
-#axiomsClean scan32_segment_fails_110
-#axiomsClean genK27_initial_fault_110
-#print axioms genK27_initial_fault_110
+#axiomsClean scan32_segment_runs_110
 #axiomsClean fireGroup_pending_from
 #axiomsClean rinv_initial
 #axiomsClean rinv_step
