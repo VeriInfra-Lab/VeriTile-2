@@ -1,0 +1,24 @@
+{
+  "batch_id": "deepep-syncwarp-001",
+  "env_mismatch": [],
+  "finished": "2026-12-26T12:41:19Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "97db5eee43d43e52b12ab6576ea11e4324fe68e2",
+  "started": "2026-12-26T12:40:19Z",
+  "tests": {
+    "k25/r2": "ok",
+    "k25/r4": "ok",
+    "k25/r8": "ok",
+    "k25/r8_h7168": "ok",
+    "k26/r2": "ok",
+    "k26/r4": "ok",
+    "k26/r8": "ok",
+    "k26/r8_h7168": "ok",
+    "k28/r2": "ok",
+    "k28/r4": "ok",
+    "k28/r8": "ok",
+    "k28/r8_h7168": "ok"
+  }
+}

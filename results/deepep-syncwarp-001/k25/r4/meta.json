@@ -1,0 +1,18 @@
+{
+  "inputs": {},
+  "outputs": {
+    "out/cuda_source.tensor": "0450428974bbe31ec264d13437a9a23a1bbcd517fcc81463f1d81d0ec6c9c480",
+    "out/meta.tensor": "8f53796868fd5dc552f9841b678044cd0efc09205fe81e70a83ed192efaa3a68"
+  },
+  "platform": {
+    "cudaDevP2PAttrNativeAtomicSupported": {},
+    "devices": [
+      0
+    ],
+    "nvlink": {},
+    "nvshmem_transport": null
+  },
+  "repeats": 1,
+  "status": "ok",
+  "wall_time_s": 3.922
+}
