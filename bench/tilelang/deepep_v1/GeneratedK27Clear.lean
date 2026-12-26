@@ -54,8 +54,18 @@ The generic lemmas `rendezvous_round_names`, `nested_next_eq_lib`, `after_lib_of
   `genK27_rosters`. They rest on scan threads never stepping, which the loop walk no longer gives;
   neither a proof nor a Lean counterexample exists this round. Their text is kept in comments.
 
+- Round 9 (a), at the concrete launch `N = 1`, `C = 1`, `M = 0` from `σ1` (kernel decisions,
+  `decide +kernel`): `genK27_scan_segment_runs`, the start segment of scan thread `(0, 1, 0)`
+  runs, which refutes there the restatement of `genK27_scan_segment_none` on the generated start;
+  `genK27_initial_fault_110`, the initial configuration is still a `Fault`, with witness thread
+  `(0, 1, 32)` (`DC:45`, a front-end model gap). Round 9 (b): `RInv`, `rinv_step`,
+  `genK27_run_rinv` (a run invariant on CTA-0 threads only) and **`genK27_rosters_quiet`**, under
+  the new named candidate premise `K27ScanQuiet` (no thread outside CTA 0 writes or waits on a
+  barrier counter), which stands for the scan-arm stage invariant (not built).
+
 Not proved here: the clears' run itself for a general fill plan (the DL-130 fill premise; a
-failing clear finishes the thread), and any step of a scan thread. -/
+failing clear finishes the thread), the scan-arm stage invariant (`K27ScanQuiet`), and any scan
+step at `M > 0`. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27Clear
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -68,8 +78,13 @@ open private walk_flat_lib walk_nested_lib resume_cut from VeriTile.TileLang.Sca
 scan thread failing (`GeneratedK27Start.genK27_scan_start_fails`, on the pre-#2956 Nested cursor).
 Since #2946/#2956 the launch runs `Unroll.program` from `WarpShuffle.generatedStart`, and `DC:52`
 has an evaluated header, so the loop walk takes it iteration by iteration. Whether a scan thread's
-start segment now runs (and so whether the initial configuration is still a `Fault`) is not
-decided in Lean: no proof and no counterexample. The text is kept verbatim for the re-proof.
+start segment now runs (and so whether the initial configuration is still a `Fault`) was not
+decided in round 8. Round 9 (a): at the `N = 1`, `C = 1`, `M = 0` launch the start segment of
+scan thread `(0, 1, 0)` on the generated start runs (`genK27_scan_segment_runs`, below), so the
+restatement of `genK27_scan_segment_none` on the generated start is refuted there. The literal
+text (on the pre-P12 cursor `frame0`/`genBodyL`, where the launch no longer starts) is not decided.
+`genK27_initial_fault` loses its witness; whether another thread faults (for `N ≤ 3` the threads
+with `tx / 32 ≥ N` reach `DC:45`, `T.thread_return`) is not decided. The text is kept verbatim.
 
 /-- UNSIGNED, CANDIDATE. **The start segment of a scan thread never runs**: its walk fails
 (`genK27_scan_start_fails`), so the segment's `run` is `none` in every state. -/
@@ -1642,8 +1657,14 @@ every scan thread (CTA `b > 0`) keeps its start cursor, and `OInv` says every tr
 CTA-0 thread's. `oinv_step` discharges scan-thread steps by `genK27_scan_segment_none`, which is
 withdrawn above. With the loop walk of #2946 a scan thread may step (its walk takes `DC:52`
 iteration by iteration and may issue the `DC:56` load), so these clauses need a scan-arm stage
-invariant. Not re-proved and not refuted in Lean this round. `genK27_rosters` (and, in
-`GeneratedK27Fields`, `k27Wrap_soundLaunch`) rest on them. The text is kept verbatim.
+invariant. `genK27_rosters` (and, in `GeneratedK27Fields`, `k27Wrap_soundLaunch`) rest on them.
+Round 9: `oinv_step`'s scan case rested on `genK27_scan_segment_none`, whose restatement on the
+generated start is refuted at one launch (`genK27_scan_segment_runs`). So the `EInv` scan clause
+has no proof, and it fails at the first segment step of that thread wherever the step's access
+premise holds (a Lean `Run` reaching it is not built). Whether a scan thread issues the `DC:56`
+load (`M > 0`, against `OInv`'s second clause) is not decided: the kernel reduction of that walk
+is stuck. They are replaced by `RInv`, `rinv_step`, `genK27_run_rinv` and `genK27_rosters_quiet`
+(round 9, below), which need the named premise `K27ScanQuiet`. The text is kept verbatim.
 
 /-- **The run invariant, part 1**: nothing is pending, only generated threads hold a cursor, and
 every scan thread (CTA `b > 0`) still holds its start cursor. -/
@@ -1824,6 +1845,318 @@ theorem genK27_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : D
   rw [hd]; exact ownL_prefix N r tx d
 -/
 
+
+/-! ## Round 9 (a): one scan thread walked at one concrete launch -/
+
+/-- The concrete start state of round 9 (a): one rank, every cell the default. -/
+noncomputable def σ1 : DistState := .single default
+
+/-- The concrete fill plan of round 9 (a). -/
+def plan0 : Ops.FillPlan := fun _ => (0, 0, 0)
+
+-- `K27Check 1 1 0` holds at every thread (compiled check, as for the two launches of
+-- `GeneratedK27Launch`; a kernel proof of it ran out of memory).
+#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBody 1 1 0) matches .ok (1, [])
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. The start segment of thread `0` of CTA `1` on rank `0` of the `N = 1`, `C = 1`,
+`M = 0` launch runs from `σ1`: its walk takes the launch facts, the scan arm's prefix
+(`DC:41`–`DC:51`, with `rank_id = 0 < N`) and the `DC:52` loop with no iteration (`M = 0`),
+and stops at the end. Decided by the kernel (`decide +kernel`). -/
+theorem scan_segment_runs_110 :
+    (((Unroll.program (genArgs 1 1 0 0 1 0).worker (genArgs 1 1 0 0 1 0).signalRegion
+      (genLib plan0 1 1 0 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1).isSome =
+      Bool.true := by
+  change ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 0).worker (genArgs 1 1 0 0 1 0).signalRegion
+      (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []) (genLib plan0 1 1 0 0 1 0)).run
+      ((Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []).frame σ1)).toOption.map
+        (·.memory)).isSome = Bool.true
+  decide +kernel
+
+/-! ## Round 9: the run invariant without a scan-thread clause, and `rosters` under `K27ScanQuiet`
+
+Round 9 (a) refutes, at one concrete launch, the round-6 premise that scan threads never step:
+`genK27_scan_segment_runs` shows that thread `(0, 1, 0)` of the `N = 1`, `C = 1`, `M = 0` launch
+starts on the generated start cursor and its start segment runs. So the withdrawn `EInv` (its
+scan clause) and `OInv` (its clause that every trace entry is a CTA-0 thread's) cannot be kept.
+`RInv` below drops both: it constrains only CTA-0 threads, and keeps "no pending transfer is a
+CTA-0 thread's" in place of "nothing is pending". `rosters` then needs, for the scan threads, only
+that they touch no barrier counter. That is the named candidate premise `K27ScanQuiet`, the
+consequence the scan-arm stage invariant must give; that invariant is not built. -/
+
+/-- UNSIGNED, CANDIDATE. **Counterexample (round 9 (a)) to "a scan thread's start segment never
+runs"** on the generated start: at the `N = 1`, `C = 1`, `M = 0` launch, thread `0` of CTA `1`
+on rank `0` starts on `frameW`/`genBodyW` (under `K27Check 1 1 0`, the named premise of the start,
+`#guard`-checked above), and its start segment runs (`scan_segment_runs_110`). -/
+theorem genK27_scan_segment_runs (env : Dist.Launch Unit) (hck : K27Check 1 1 0) :
+    (genK27Launch plan0 env σ1 1 1 0).start (genAgent 0 1 0) =
+        some (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) [])) ∧
+      ((((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1).isSome =
+        Bool.true :=
+  ⟨genK27_start plan0 env hck (by decide) (by decide) (by decide) (by decide) (by decide) rfl, by
+    rw [genK27_program plan0 env σ1 (by decide) (by decide) (by decide)]
+    exact scan_segment_runs_110⟩
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. The start segment of thread `32` of CTA `1` on rank `0` of the same launch does not
+run from `σ1`: its walk fails (decided by the kernel, `decide +kernel`). Here `rank_id = 1 ≥ N`,
+so by the statement list the walk takes `DC:45`'s `T.thread_return` arm; the error string is not
+decided. -/
+theorem scan32_segment_fails_110 :
+    (((Unroll.program (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
+      (genLib plan0 1 1 0 0 1 32)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1) = none := by
+  have h : ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
+      (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
+      ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
+        (·.memory)).isSome = Bool.false := by
+    decide +kernel
+  change ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
+      (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
+      ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
+        (·.memory)) = none
+  revert h
+  cases ((Prod.fst <$> (Unroll.walk (genArgs 1 1 0 0 1 32).worker (genArgs 1 1 0 0 1 32).signalRegion
+      (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []) (genLib plan0 1 1 0 0 1 32)).run
+      ((Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []).frame σ1)).toOption.map
+        (·.memory)) <;> simp
+
+/-- UNSIGNED, CANDIDATE. **`genK27_initial_fault` restated on the generated start, at one launch**
+(round 9 (a)): the initial configuration of the `N = 1`, `C = 1`, `M = 0` launch from `σ1` is a
+`Fault`, under `K27Check 1 1 0`. The witness is now thread `32` of CTA `1` on rank `0` (not thread
+`0`, whose start segment runs: `genK27_scan_segment_runs`). Like the round-6 theorem this is a
+model gap of the front end (`DC:45` `T.thread_return` without F11's `ThreadReturn.elim`, by the
+statement list), not a kernel finding. For `N ≥ 4` no thread has `tx / 32 ≥ N`, and nothing is
+decided there. -/
+theorem genK27_initial_fault_110 (env : Dist.Launch Unit) (hck : K27Check 1 1 0) :
+    Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) := by
+  have hs := genK27_start plan0 env hck (σ₀ := σ1) (r := 0) (b := 1) (tx := 32) (by decide) (by decide)
+    (by decide) (by decide) (by decide) rfl
+  have hseg : (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 32)).segment
+      (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) []))).run σ1 = none := by
+    rw [genK27_program plan0 env σ1 (by decide) (by decide) (by decide)]
+    exact scan32_segment_fails_110
+  left
+  refine ⟨genAgent 0 1 32, .ready (.ok (Cursor.start (frameW 1 1 0 0 1 32 σ1) (genBodyW 1 1 0 32) [])),
+    by simp [Launch.initial, hs], ?_, trivial⟩
+  rintro ⟨next, st⟩
+  cases st with
+  | segment atPC code owner access success =>
+    simp only [Launch.initial, hs, Option.map_some, Option.some.injEq,
+      VeriTile.Dist.Cursor.ready.injEq] at atPC
+    subst atPC
+    subst code
+    exact absurd (success.symm.trans hseg) (by simp)
+  | fire atPC => simp [Launch.initial, hs] at atPC
+
+/-- A CTA-0 thread of the launch. -/
+def Cta0 (N : Nat) (a : Agent) : Prop := ∃ r tx, r < N ∧ tx < threadsOf N ∧ a = genAgent r 0 tx
+
+/-- A pending transfer of a group came from one of its initiations (copy of `Judgment`'s
+private `FireGroup.pending_from`). -/
+theorem fireGroup_pending_from {P : Type} {l : Launch P} {a : Agent} {m final : Machine} {xs vs}
+    (g : FireGroup l a m xs final vs) :
+    ∀ o ∈ final.pending, o ∈ m.pending ∨
+      ∃ x ∈ xs, x.actor = o.owner ∧ x.event = .initiate o.transfer := by
+  induction g with
+  | nil => exact fun o ho => .inl ho
+  | cons _ _ _ fire _ ih =>
+    intro o ho
+    rcases ih o ho with h | ⟨y, hy, e⟩
+    · cases fire with
+      | initiate b t _ =>
+        rcases List.mem_cons.mp h with rfl | h
+        · exact .inr ⟨_, List.mem_cons_self .., rfl, rfl⟩
+        · exact .inl h
+      | _ => exact .inl h
+    · exact .inr ⟨y, List.mem_cons_of_mem _ hy, e⟩
+
+/-- **The run invariant (round 9)**: only generated threads hold a cursor, no pending transfer is
+a CTA-0 thread's, and each CTA-0 thread is at the stage of some depth `d` with its entries of the
+trace its own trace after `d` steps. It says nothing about the scan threads. -/
+def RInv (plan : Ops.FillPlan) (N C M : Nat) (σ₀ : DistState) (s : Config (Except String Cursor)) :
+    Prop :=
+  (∀ a c, s.pc a = some c → ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx) ∧
+  (∀ o ∈ s.pending, ¬ Cta0 N o.owner) ∧
+  ∀ r tx, r < N → tx < threadsOf N → ∃ d,
+    s.trace.filter (fun y => decide (y.1 = genAgent r 0 tx)) = ownL N r tx d ∧
+    ∀ c, s.pc (genAgent r 0 tx) = some c → StageE plan N C M r tx σ₀ c d
+
+theorem rinv_initial (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState} {N C M : Nat}
+    (hck : K27Check N C M) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hσ : σ₀.numRanks = N) (σ : DistState) :
+    RInv plan N C M σ₀ ((genK27Launch plan env σ₀ N C M).initial σ) := by
+  refine ⟨fun a c hc => ?_, fun o ho => by simp [Launch.initial] at ho,
+    fun r tx hr htx => ⟨0, by simp [Launch.initial, Machine.trace, ownL], fun c hc => ?_⟩⟩
+  · simp only [Launch.initial, Option.map_eq_some_iff] at hc
+    obtain ⟨pc, hpc, -⟩ := hc
+    exact VeriTile.Bench.DeepEP.GeneratedK27Wrap.genK27_start_some hpc
+  · simp only [Launch.initial, genK27_start plan env hck hr hN hC (Nat.zero_le C) htx hσ,
+      Option.map_some, Option.some.injEq] at hc
+    subst hc; exact .start
+
+/-- UNSIGNED, CANDIDATE. **One step keeps `RInv`**, whichever thread moves. -/
+theorem rinv_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState} {N C M : Nat}
+    (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hcount : threadsOf N * N < 2 ^ 31)
+    (hM : M < 2 ^ 31) {s t : Config (Except String Cursor)} {c : Choice}
+    (hI : RInv plan N C M σ₀ s) (st : step (genK27Launch plan env σ₀ N C M) s c t) :
+    RInv plan N C M σ₀ t := by
+  obtain ⟨hag, hpend, hO1⟩ := hI
+  cases st with
+  | segment atPC code owner access success =>
+    rename_i a pc seg mem
+    obtain ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩ := hag _ _ atPC
+    have htr : (s.history ++ [Occurrence.segment (genAgent rb bb tb) (seg.reads s.mem)
+        (seg.writes s.mem)]).filterMap Occurrence.event? = s.trace := by
+      simp [Machine.trace, Occurrence.event?]
+    have hprog := genK27_program plan env σ₀ (M := M) hrb hbb htb
+    refine ⟨fun a c' hc => ?_, hpend, fun r tx hr htx => ?_⟩
+    · by_cases hab : a = genAgent rb bb tb
+      · subst hab; exact ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩
+      · simp only [Function.update_of_ne hab] at hc; exact hag _ _ hc
+    · obtain ⟨d, hd, hst⟩ := hO1 r tx hr htx
+      by_cases hab : genAgent r 0 tx = genAgent rb bb tb
+      · obtain ⟨rfl, rfl, rfl⟩ := genAgent_inj' hab
+        have hs0 := hst _ atPC
+        cases pc with
+        | error e =>
+          subst code; rw [hprog] at success
+          simp [Unroll.program] at success
+        | ok q =>
+          refine ⟨d + 1, ?_, fun c' hc => ?_⟩
+          · show (List.filterMap Occurrence.event? _).filter _ = _
+            rw [htr, hd, ownL_succ, grp_ready hs0]; simp
+          · simp only [Function.update_self] at hc
+            rw [hprog] at hc
+            exact stageE_next (fun σ => genK27_cta0_k1 plan hr hN hC htx hcount hM σ) hs0 _ hc
+      · refine ⟨d, ?_, fun c' hc => ?_⟩
+        · show (List.filterMap Occurrence.event? _).filter _ = _
+          rw [htr, hd]
+        · simp only [Function.update_of_ne hab] at hc; exact hst _ hc
+  | fire atPC owned events =>
+    rename_i a h t' k final values
+    obtain ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩ := hag _ _ atPC
+    have htr : final.trace = s.trace ++ (h :: t').map fun x => (x.actor, x.event) := by
+      simp [Machine.trace, VeriTile.Bench.DeepEP.ReachWrap.fireGroup_history events,
+        List.filterMap_map, Occurrence.event?]
+    have hact : ∀ x ∈ h :: t', x.actor = genAgent rb bb tb := fun x hx => owned x hx
+    refine ⟨fun a c' hc => ?_, fun o ho => ?_, fun r tx hr htx => ?_⟩
+    · by_cases hab : a = genAgent rb bb tb
+      · subst hab; exact ⟨rb, bb, tb, hrb, hbb, htb, rfl⟩
+      · simp only [Function.update_of_ne hab] at hc; exact hag _ _ hc
+    · rcases fireGroup_pending_from events o ho with h0 | ⟨x, hx, hxo, hxe⟩
+      · exact hpend o h0
+      · by_cases hb0 : bb = 0
+        · subst hb0
+          obtain ⟨d, -, hst⟩ := hO1 rb tb hrb htb
+          have hgb := grp_wait (hst _ atPC)
+          rw [hgb] at hx
+          exact absurd hxe (grp_noInit x hx _)
+        · rintro ⟨r', tx', -, -, he⟩
+          rw [← hxo, hact x hx] at he
+          have := (genAgent_inj' he).2.1; omega
+    · obtain ⟨d', hd', hst'⟩ := hO1 r tx hr htx
+      by_cases hab : genAgent r 0 tx = genAgent rb bb tb
+      · obtain ⟨rfl, rfl, rfl⟩ := genAgent_inj' hab
+        have hs0 := hst' _ atPC
+        have hgb := grp_wait hs0
+        refine ⟨d' + 1, ?_, fun c' hc => ?_⟩
+        · show final.trace.filter _ = _
+          rw [htr, List.filter_append, hd', ownL_succ, ← hgb, List.filter_eq_self.2]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx]
+        · simp only [Function.update_self, Option.some.injEq] at hc
+          subst hc; exact stageE_fire hs0 events
+      · refine ⟨d', ?_, fun c' hc => ?_⟩
+        · show final.trace.filter _ = _
+          rw [htr, List.filter_append, hd', List.filter_eq_nil_iff.2, List.append_nil]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx, Ne.symm hab]
+        · simp only [Function.update_of_ne hab] at hc; exact hst' _ hc
+  | deliver outstanding bound counter ordered disjointSignal access free =>
+    rename_i pre post o b old
+    have hno := hpend o (by rw [outstanding]; simp)
+    refine ⟨hag, fun o' ho' => hpend o' (by rw [outstanding]; simp at ho' ⊢; tauto),
+      fun r tx hr htx => ?_⟩
+    obtain ⟨d, hd, hst⟩ := hO1 r tx hr htx
+    refine ⟨d, ?_, hst⟩
+    have hne : o.owner ≠ genAgent r 0 tx := fun he => hno ⟨r, tx, hr, htx, he⟩
+    show (List.filterMap Occurrence.event? (s.history ++ [.delivered o.owner o.transfer o.start])).filter _ = _
+    rw [List.filterMap_append, List.filter_append]
+    have hd0 : (List.filterMap Occurrence.event? s.history).filter
+        (fun y => decide (y.1 = genAgent r 0 tx)) = ownL N r tx d := hd
+    rw [hd0]
+    simp [Occurrence.event?, hne]
+
+/-- UNSIGNED, CANDIDATE. **`RInv` over runs**: every state of every run of `genK27Launch` from
+its initial configuration satisfies `RInv`. -/
+theorem genK27_run_rinv (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hck : K27Check N C M) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31) {σ : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK27Launch plan env σ₀ N C M) ((genK27Launch plan env σ₀ N C M).initial σ) sched f) :
+    RInv plan N C M σ₀ f := by
+  suffices ∀ s, RInv plan N C M σ₀ s → ∀ {sched f},
+      Run (genK27Launch plan env σ₀ N C M) s sched f → RInv plan N C M σ₀ f from
+    this _ (rinv_initial plan env hck hN hC hσ σ) run
+  intro s hs sched f run
+  induction run with
+  | nil => exact hs
+  | cons st _ ih => exact ih (rinv_step plan env hN hC hcount hM hs st)
+
+/-- UNSIGNED, CANDIDATE PREMISE (named, not proved; round 9). **The threads outside CTA 0 touch no
+barrier counter**: in every trace of every run of `l` from its initial configuration, an entry
+whose actor is not a CTA-0 thread neither writes nor waits on a barrier counter. It is the part
+of the (not built) scan-arm stage invariant that `rosters` needs. -/
+def K27ScanQuiet {P : Type} (N : Nat) (l : Launch P) : Prop :=
+  ∀ σ sched f, Run l (l.initial σ) sched f → ∀ y ∈ f.trace, ¬ Cta0 N y.1 →
+    (∀ b, y.2.bump? = some b → ¬ b.counter.IsBarrier) ∧
+    ∀ c cmp n m, y.2 = .wait c cmp n m → ¬ c.IsBarrier
+
+/-- UNSIGNED, CANDIDATE. **`rosters` from the CTA-0 own traces and quiet other actors.** -/
+theorem genK27_rosters_of_quiet {P : Type} {l : Launch P} {N : Nat} (hro : K27Roster N l)
+    (hinit : K27CounterInit l) {tr : Trace}
+    (hown : ∀ r tx, r < N → tx < threadsOf N →
+      tr.filter (fun y => decide (y.1 = genAgent r 0 tx)) <+: ownTrace N r tx)
+    (hq : ∀ y ∈ tr, ¬ Cta0 N y.1 → (∀ b, y.2.bump? = some b → ¬ b.counter.IsBarrier) ∧
+      ∀ c cmp n m, y.2 = .wait c cmp n m → ¬ c.IsBarrier) :
+    RosterDiscipline l tr := by
+  apply RosterDiscipline.of_actors
+  intro x
+  by_cases hx : Cta0 N x
+  · obtain ⟨r, tx, hr, htx, rfl⟩ := hx
+    exact (own_disc hr htx hro hinit).of_prefix (hown r tx hr htx)
+  · apply RosterDiscipline.of_quiet
+    intro y hy
+    obtain ⟨hy, hyx⟩ := List.mem_filter.1 hy
+    have hyx' : y.1 = x := by simpa using hyx
+    exact hq y hy (by rw [hyx']; exact hx)
+
+/-- UNSIGNED, CANDIDATE (round 9; replaces the withdrawn `genK27_rosters`, whose run invariant
+assumed scan threads never step). **The `rosters` field of `SoundLaunch` for `genK27Launch`**, for
+every fill plan, under the convergence check `K27Check`, the candidate premises `K27Roster`,
+`K27CounterInit` and `K27ScanQuiet`, and the launch shape. -/
+theorem genK27_rosters_quiet (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M : Nat} (hck : K27Check N C M) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31) (hM : M < 2 ^ 31)
+    (hro : K27Roster N (genK27Launch plan env σ₀ N C M))
+    (hinit : K27CounterInit (genK27Launch plan env σ₀ N C M))
+    (hq : K27ScanQuiet N (genK27Launch plan env σ₀ N C M)) :
+    ∀ σ sched f, Run (genK27Launch plan env σ₀ N C M)
+      ((genK27Launch plan env σ₀ N C M).initial σ) sched f →
+      RosterDiscipline (genK27Launch plan env σ₀ N C M) f.trace := by
+  intro σ sched f run
+  obtain ⟨-, -, hO1⟩ := genK27_run_rinv plan env hck hN hC hσ hcount hM run
+  refine genK27_rosters_of_quiet hro hinit (fun r tx hr htx => ?_) (hq σ sched f run)
+  obtain ⟨d, hd, -⟩ := hO1 r tx hr htx
+  rw [hd]; exact ownL_prefix N r tx d
+
 #axiomsClean rendezvous_round_names
 #axiomsClean nested_next_eq_lib
 #axiomsClean unroll_next_eq_lib
@@ -1853,5 +2186,19 @@ theorem genK27_rosters (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : D
 #axiomsClean genK27_cta0_k1
 #axiomsClean stageE_next
 #axiomsClean stageE_fire
+#axiomsClean scan_segment_runs_110
+#axiomsClean genK27_scan_segment_runs
+#axiomsClean scan32_segment_fails_110
+#axiomsClean genK27_initial_fault_110
+#print axioms genK27_initial_fault_110
+#axiomsClean fireGroup_pending_from
+#axiomsClean rinv_initial
+#axiomsClean rinv_step
+#axiomsClean genK27_run_rinv
+#axiomsClean genK27_rosters_of_quiet
+#axiomsClean genK27_rosters_quiet
+#print axioms genK27_scan_segment_runs
+#print axioms genK27_run_rinv
+#print axioms genK27_rosters_quiet
 
 end VeriTile.Bench.DeepEP.GeneratedK27Clear
