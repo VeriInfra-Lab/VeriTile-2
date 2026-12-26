@@ -11321,18 +11321,52 @@ the `DL:95` branch (the head `DL:110–116`, the `DL:118` rank branch and the re
 def k22ExpPost (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Statement :=
   (armOf (dl95C cfg clearCfg)).drop 2 ++ (genBodyC cfg clearCfg).drop 9
 
-/-- UNSIGNED (round 33). The pin of a cursor between the halves of the DL-85 expert barrier: the
-call left before `k22ExpPost`, no signal names, and the phase binding `1` on top of the names. -/
-def K22MidPin (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (p : Cursor) : Prop :=
-  p.rest = Cursor.syncThreads :: k22ExpPost cfg clearCfg ∧ p.signals = [] ∧
-    ∃ ns, p.names = (SyncCut.phaseName, .integer 1) :: ns
+/-- UNSIGNED (round 35). **The post-barrier frame facts** of thread `tx` of expert CTA `bx` in `c`:
+the facts of the names `ns` under the two phase bindings and of the fixed names `fx` that the
+reduction `DL:103–108` (`genK22C_expRed_writes_hand`, `genK22C_expRed_reads_hand`,
+`genK22C_expRed_hits_hand`) and the tail `DL:110–116` (`genK22C_expPost_tail`,
+`genK22C_expPost_fin`) need, in a form free of the worker: the loop scalars, the counts view
+(shared, at CTA `c`), the output view (global, at `c`'s rank), the two range scalars (thread-local,
+not the reduction's `sum`), the rank-head integers with their `int32` guards and no region bound
+to a rank-head name. They do not depend on memory. -/
+def K22PostNames (L : LayoutParams) (c : Cta) (bx tx : Nat) (ns : List (Name × Expr.Scalar))
+    (fx : List Name) : Prop :=
+  ns.lookup `tx = some (.integer tx) ∧ ns.lookup `threads = some (.integer 256) ∧
+    fx.contains `i = Bool.false ∧
+    (∃ rsh : Expr.Region, ns.lookup `tokens_per_expert_per_thread = some (.region rsh) ∧
+      rsh.axes = Expr.denseAxes [256, 4] ∧ rsh.dtype = .int ∧ rsh.int64 = Bool.false ∧
+      rsh.base = ⟨.shared c, "tokens_per_expert_per_thread", 0⟩) ∧
+    (∃ rout : Expr.Region, ns.lookup `num_tokens_per_expert = some (.region rout) ∧
+      rout.axes = Expr.denseAxes [L.numExperts] ∧
+      rout.base = ⟨.global c.rank, "num_tokens_per_expert", 0⟩) ∧
+    (∃ rb re : Expr.Region, ns.lookup `expert_begin_idx = some (.region rb) ∧
+      ns.lookup `expert_end_idx = some (.region re) ∧ regionSet rb ⊆ localCells ∧
+      regionSet re ⊆ localCells ∧ rb.base.region ≠ ⟨(`sum : Name).toString⟩) ∧
+    (∃ ne nr : Int, ns.lookup `bx = some (.integer bx) ∧
+      ns.lookup `experts_per_sm = some (.integer 4) ∧ ns.lookup `num_experts = some (.integer ne) ∧
+      ns.lookup `ranks_per_sm = some (.integer 8) ∧ ns.lookup `num_ranks = some (.integer nr) ∧
+      (-2^31 ≤ ne ∧ ne + 4 < 2^31) ∧ (-2^31 ≤ nr ∧ nr < 2^31) ∧
+      (-2^31 ≤ ((bx : Int) - (ne + 3) / 4) * 8 ∧ ((bx : Int) - (ne + 3) / 4) * 8 + 8 < 2^31) ∧
+      (bx : Int) < (ne + 3) / 4 ∧ (L.numExperts : Int) = ne ∧ (bx : Int) * 4 + tx < 2^31) ∧
+    ∀ n ∈ k22RankHeadNames, ∀ r : Expr.Region, (n, Expr.Scalar.region r) ∉ ns
 
-/-- UNSIGNED (round 33). The pin of the cursor the return of the DL-85 expert barrier resumes
-with: `k22ExpPost` to run, no signal names, and the phase bindings `2` and `1` on top of the
-names. -/
-def K22PostPin (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (p : Cursor) : Prop :=
-  p.todo = k22ExpPost cfg clearCfg ∧ p.signals = [] ∧
-    ∃ ns, p.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: ns
+/-- UNSIGNED (round 33; round 35: the frame facts). The pin of a cursor between the halves of the
+DL-85 expert barrier of thread `tx` of expert CTA `bx` in `c`: the call left before `k22ExpPost`,
+no signal names, and the phase binding `1` on top of names with `K22PostNames`. -/
+def K22MidPin (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (c : Cta)
+    (bx tx : Nat) (p : Cursor) : Prop :=
+  p.rest = Cursor.syncThreads :: k22ExpPost cfg clearCfg ∧ p.signals = [] ∧
+    ∃ ns, p.names = (SyncCut.phaseName, .integer 1) :: ns ∧ K22PostNames L c bx tx ns p.fixed
+
+/-- UNSIGNED (round 33; round 35: the frame facts). The pin of the cursor the return of the DL-85
+expert barrier resumes with: `k22ExpPost` to run, no signal names, no pending result, no terminal
+action, and the phase bindings `2` and `1` on top of names with `K22PostNames` (the head run's
+frames, carried from the arrival's continuation, `hpin0`). -/
+def K22PostPin (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (c : Cta)
+    (bx tx : Nat) (p : Cursor) : Prop :=
+  p.todo = k22ExpPost cfg clearCfg ∧ p.signals = [] ∧ p.pending = none ∧ p.terminal = none ∧
+    ∃ ns, p.names = (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: ns ∧
+      K22PostNames L c bx tx ns p.fixed
 
 /-- UNSIGNED helper (round 26). The count pin of thread `tx` of CTA `bx` (in `c`) that has issued
 `n` events, while its hand thread is still at its start PC: a ready generated cursor holds the
@@ -11368,12 +11402,12 @@ def K22Seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutPar
     p.code = [] ∧ p.pending = none) ∧
   (k22J L bx = 0 →
     (∀ e kont e' hk, gc = some (.waiting e [] kont) → hc = some (.waiting e' [] hk) → n = 0 →
-      ∀ vs p, kont vs = .ok p → K22MidPin cfg clearCfg p) ∧
-    (∀ p, gc = some (.ready (.ok p)) → K22MidHand c 0 tx hc → K22MidPin cfg clearCfg p) ∧
+      ∀ vs p, kont vs = .ok p → K22MidPin cfg clearCfg L c bx tx p) ∧
+    (∀ p, gc = some (.ready (.ok p)) → K22MidHand c 0 tx hc → K22MidPin cfg clearCfg L c bx tx p) ∧
     (∀ e kont e' hk, gc = some (.waiting e [] kont) → hc = some (.waiting e' [] hk) → n = 1 →
-      ∀ vs p, kont vs = .ok p → K22PostPin cfg clearCfg p) ∧
+      ∀ vs p, kont vs = .ok p → K22PostPin cfg clearCfg L c bx tx p) ∧
     (∀ p, gc = some (.ready (.ok p)) → hc = some (.ready (afterWaitPC L bx tx)) →
-      K22PostPin cfg clearCfg p))
+      K22PostPin cfg clearCfg L c bx tx p))
 
 /-- UNSIGNED helper (round 32). A generated segment occurrence leaves every count unchanged. -/
 theorem seenOf_seg (h : List Occurrence) (a b : Agent) (R W : Set Addr) :
@@ -13073,7 +13107,7 @@ theorem genK22C_expSeg_localStep (env : Dist.Launch Unit) (σ : DistState)
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
           (.ok p) s.mem =
         .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
-      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg p')
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
     (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
     (hstep : step (genLaunchC env σ threads cfg clearCfg) s
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
@@ -13365,7 +13399,7 @@ theorem genK22C_expSeg_localStep_head (env : Dist.Launch Unit) (σ : DistState)
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
           (.ok p) s.mem =
         .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
-      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg p')
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
     (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
     (hstep : step (genLaunchC env σ threads cfg clearCfg) s
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
@@ -13581,7 +13615,7 @@ theorem genK22C_expSeg_localStep_launch (env : Dist.Launch Unit) (σ : DistState
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
           (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
         .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
-      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg p')
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
     (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
     (hstep : step (genLaunchC env σ threads cfg clearCfg) s
       (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
@@ -14564,6 +14598,51 @@ theorem Cursor.cut_mid {ctx : Worker} {layout : Addr → Option Frontend.SignalR
     ← hag]
   exact ⟨_, rfl⟩
 
+/-- UNSIGNED helper (round 35). The cursor a block-barrier arrival resumes with keeps the fixed
+names of the frame it was cut at (`syncThreads_round_mid`). -/
+theorem syncThreads_round_mid_fixed {ctx : Worker} {p : Cursor}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Expr.Frame} {ss : List Statement}
+    {c : Cta} {g t threads m : Nat} (hag : ctx.agent = .thread c g t) (hterm : p.terminal = none)
+    (hrest : p.rest = Cursor.syncThreads :: ss) (hn : SyncCut.threadsOf f.names = .ok threads)
+    (hk : SyncCut.phaseOf f.names = .ok (2 * m))
+    {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h1 : p.cutAfter ctx layout f =
+      .ok (.emitGroup ⟨ctx.agent, SyncCut.half c threads (2 * m), .noValue⟩ [] k1))
+    {vs : List (Option VeriTile.Triton.MemCell)} {p1 : Cursor} (hp1 : k1 vs = .ok p1) :
+    p1.fixed = f.fixed := by
+  let q := Cursor.start f ss p.signals
+  have e1 : p.cutAfter ctx layout f = q.resolveCut Cursor.syncThreads ctx.agent layout := by
+    simp [Cursor.cutAfter, hterm, hrest, q]
+  rw [e1, Cursor.resolveCut_syncThreads, hag, Cursor.resolveBlockBarrier_thread (q := q) hn hk] at h1
+  injection h1 with h1
+  injection h1 with _ _ h1
+  subst h1
+  injection hp1 with hp1
+  subst hp1
+  simp [Cursor.barrierNext, q, Cursor.start]
+
+/-- UNSIGNED helper (round 35). The cursor the cut of a `betweenHalves` cursor resumes with keeps
+its fixed names (`Cursor.cut_mid_resume`). -/
+theorem Cursor.cut_mid_fixed {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {ss : List Statement} {c : Cta} {g t k : Nat} (hag : ctx.agent = .thread c g t)
+    (hterm : p.terminal = none) (hrest : p.rest = Cursor.syncThreads :: ss)
+    (hn : SyncCut.threadsOf p.names = .ok 256) (hk : SyncCut.phaseOf p.names = .ok k)
+    (σ : DistState) {e : Emission} {k2 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : p.cutAfter ctx layout (p.frame σ) = .ok (.emitGroup e [] k2))
+    {vs : List (Option VeriTile.Triton.MemCell)} {p2 : Cursor} (hp2 : k2 vs = .ok p2) :
+    p2.fixed = p.fixed := by
+  let q := Cursor.start (p.frame σ) ss p.signals
+  have e1 : p.cutAfter ctx layout (p.frame σ) = q.resolveCut Cursor.syncThreads ctx.agent layout := by
+    simp [Cursor.cutAfter, hterm, hrest, q]
+  rw [e1, Cursor.resolveCut_syncThreads, hag, Cursor.resolveBlockBarrier_thread (q := q) hn hk] at h
+  injection h with h
+  injection h with _ _ h
+  subst h
+  injection hp2 with hp2
+  subst hp2
+  simp [Cursor.barrierNext, q, Cursor.start]
+  rfl
+
 /-- The return cut of a `betweenHalves` cursor resumes, after the call, with no pending word or
 terminal and the phase binding `k + 1`. -/
 theorem Cursor.cut_mid_resume {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -14647,7 +14726,9 @@ theorem genK22C_expertBarrier_mid (cfg : K22BarrierCfg) (clearCfg : Layout.K22Cl
     {vs : List (Option VeriTile.Triton.MemCell)} {p1 : Cursor} (hp1 : k1 vs = .ok p1) :
     p1.code = [] ∧ p1.pending = none ∧ p1.terminal = none ∧
       (∃ ss, p1.rest = Cursor.syncThreads :: ss) ∧ SyncCut.threadsOf p1.names = .ok 256 ∧
-      SyncCut.phaseOf p1.names = .ok 1 ∧ K22MidPin cfg clearCfg p1 := by
+      SyncCut.phaseOf p1.names = .ok 1 ∧
+      ∀ (L : LayoutParams) (bx : Nat), K22PostNames L c bx tx g2.names g2.fixed →
+        K22MidPin cfg clearCfg L c bx tx p1 := by
   obtain ⟨-, -, -, -, -, -, hsite⟩ := genK22C_expertArm_split cfg clearCfg h he hr
   have hnest : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
     rw [Cursor.code, htodo, hsig]
@@ -14697,7 +14778,8 @@ theorem genK22C_expertBarrier_mid (cfg : K22BarrierCfg) (clearCfg : Layout.K22Cl
   injection hnext with _ _ hkk
   subst hkk
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := syncThreads_round_mid (m := 0) hag hterm' hres hn hk0 hk1 hp1
-  exact ⟨h1, h2, h3, ⟨_, h4⟩, h5, h6, h4, by rw [h7]; exact hsig, _, h8⟩
+  have h9 := syncThreads_round_mid_fixed (m := 0) hag hterm' hres hn hk0 hk1 hp1
+  exact ⟨h1, h2, h3, ⟨_, h4⟩, h5, h6, fun _ _ hN => ⟨h4, by rw [h7]; exact hsig, _, h8, by rw [h9]; exact hN⟩⟩
 
 /-- UNSIGNED helper (round 31). **Non-vacuity of `CurSim.betweenHalves`.** Under the premises of
 `genK22C_expertBarrier_resume_names` (the generated expert-CTA thread at its start cursor, whose
@@ -14757,7 +14839,7 @@ theorem genK22C_expBarArrive_localStep (env : Dist.Launch Unit) (σ : DistState)
   have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
   obtain ⟨cs0, hRun0⟩ := hR.handRun
   obtain ⟨uH, hstH, hhH, ⟨vsH, hpcH⟩, hpH⟩ := k22Launch_bumpFire L rank {} initH hRun0 hR.pendU hhand
-  have hmid0 : ∀ vs p, kont vs = .ok p → K22MidPin cfg clearCfg p := by
+  have hmid0 : ∀ vs p, kont vs = .ok p → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p := by
     have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
     rw [hpc, hhand] at hS
     exact (hS.2.2.2.2.2.2 hk0).1 _ _ _ _ rfl rfl hseen
@@ -14844,16 +14926,19 @@ theorem genK22C_expBetween_localStep (env : Dist.Launch Unit) (σ : DistState)
       (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc hpend s.mem
     obtain ⟨k2, hk2, hres2⟩ := Cursor.cut_mid_resume (layout := a.signalRegion) (ctx := a.worker) hagt hterm hss
       hn hph (by decide) s.mem
-    have hpost : ∀ vs p2, k2 vs = .ok p2 → K22PostPin cfg clearCfg p2 := by
+    have hpost : ∀ vs p2, k2 vs = .ok p2 →
+        K22PostPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p2 := by
       have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
       rw [hpc] at hS
-      obtain ⟨hrP, hsP, ns, hnsP⟩ := (hS.2.2.2.2.2.2 hk0).2.1 p rfl hmid
+      obtain ⟨hrP, hsP, ns, hnsP, hN⟩ := (hS.2.2.2.2.2.2 hk0).2.1 p rfl hmid
       intro vs p2 hp2
-      obtain ⟨p2', hp2', ht, -, -, -, hsg, hnm⟩ := hres2 vs
+      have hfx := Cursor.cut_mid_fixed (layout := a.signalRegion) (ctx := a.worker) hagt hterm hss hn
+        hph s.mem hk2 hp2
+      obtain ⟨p2', hp2', ht, hpd, htm, -, hsg, hnm⟩ := hres2 vs
       rw [hp2] at hp2'
       cases hp2'
       rw [hrP] at hss
-      refine ⟨ht.trans (List.cons.inj hss).2.symm, hsg.trans hsP, ns, ?_⟩
+      refine ⟨ht.trans (List.cons.inj hss).2.symm, hsg.trans hsP, hpd, htm, ns, ?_, by rw [hfx]; exact hN⟩
       rw [hnm, hnsP]
       rfl
     have hnext := Nested.program_next_nil a.worker a.signalRegion
@@ -15593,7 +15678,7 @@ theorem genK22C_expReturn_localStep (env : Dist.Launch Unit) (σ : DistState)
   have hw1 : SyncCut.half (Layout.layoutCta rank bx) 256 1 =
       .wait (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) .ge 256 (.atomic .cta .acquire) := by
     simp [SyncCut.half]
-  have hpost0 : ∀ vs p, gk vs = .ok p → K22PostPin cfg clearCfg p := by
+  have hpost0 : ∀ vs p, gk vs = .ok p → K22PostPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p := by
     have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
     rw [hpc, hhand] at hS
     exact (hS.2.2.2.2.2.2 hk0).2.2.1 _ _ _ _ rfl rfl hseen
@@ -16041,5 +16126,1160 @@ theorem genK22C_expPost_localStep (env : Dist.Launch Unit) (σ : DistState)
       exact hocc _ acc
     · refine Or.inl ⟨?_, hpcH⟩
       simp only [Function.update_self, hnx, hfin, Next.cursor]
+
+/-! ### Round 34 (§57): the reduction runs, and the converse inclusions after the DL-85 expert barrier
+
+`genK22C_expPost_localStep` (§56) takes the post-barrier `OccSim` as the named premise `hocc`. Its
+forward inclusions for the reduction `DL:103–108` are `genK22C_expRed_post_fp` (§51). The converse
+inclusions need the reduction to run: every hand `expRedLoad` cell `[i, tx]` is read by iteration
+`i` of `DL:106`, which the generated thread reaches only when the iterations before it succeed, and
+the hand store `DL:108` is the write of the store statement, which follows the whole loop. The
+iterations add `int32` values, so they run exactly when every partial sum is in `int32` range. That
+is the named tensor-value premise `K22RedSums` (in the style of `K22NtpeInput`): the column-`tx`
+cells of the counts view hold `int32` values whose partial sums stay in range. `genK22C_expRed_hits`
+proves the converse inclusions under it: the reduction reads every cell `[i, tx]`, `i < 256`, and
+writes the cell `num_tokens_per_expert[bv + tx]`; `genK22C_expRed_hits_hand` states them in hand
+terms. The rest of the post-barrier walk is `genK22C_expPost_tail`: the head `DL:111–116` touches
+only extra cells, its `rank_begin_idx` is negative on an expert CTA, so the `DL:118` guard is false,
+and nothing follows (`genBodyC_drop16`). `genK22C_expPost_segFp` splits the segment's footprint
+into the reduction branch and the rest of the walk, `k22RedBlock_occSim` assembles the five
+clauses, and `genK22C_expPost_occSim` is `hocc`. `genK22C_expPost_localStep_fp` is
+`genK22C_expPost_localStep` with `hocc` replaced by these footprint premises at the cursor's frame,
+and `genK22C_expPost_fin` proves `hfin` from the tail's frame facts (`K22RankHeadIn`). -/
+
+/-- UNSIGNED named tensor-value premise (round 34), in the style of `K22NtpeInput`: the column-`tx`
+cells `[i, tx]`, `i < 256`, of the counts view `rsh` hold `int32` values in memory `σ`, and every
+partial sum of the first `i ≤ 256` of them is in `int32` range. -/
+def K22RedSums (rsh : Expr.Region) (tx : Nat) (σ : DistState) : Prop :=
+  ∃ v : Nat → Int, (∀ i < 256, σ.cell (rowCell rsh i tx) = .of .int (v i) ∧
+      -2^31 ≤ v i ∧ v i < 2^31) ∧
+    ∀ i ≤ 256, -2^31 ≤ ((List.range i).map v).sum ∧ ((List.range i).map v).sum < 2^31
+
+/-- The reads of an iteration over `range' m n` contain the read `Q j` of iteration `j` when the
+iterations before it succeed. -/
+theorem Fx.iter_range'_reads {β : Type} (g : Nat → β) (k : β → Fx) (I : Nat → Expr.Frame → Prop)
+    (Q : Nat → Addr) (M : Nat)
+    (hk : ∀ m f, m < M → I m f → Q m ∈ (k (g m)).reads f ∧ ∃ f', (k (g m)).run f = .ok f' ∧ I (m + 1) f') :
+    ∀ (n m : Nat) (f : Expr.Frame), m + n ≤ M → I m f → ∀ j, m ≤ j → j < m + n →
+      Q j ∈ (Fx.iter k ((List.range' m n).map g)).reads f
+  | 0, m, f, _, _, j, h1, h2 => absurd h2 (by omega)
+  | n + 1, m, f, hm, hf, j, h1, h2 => by
+    obtain ⟨hq, f1, e1, hI1⟩ := hk m f (by omega) hf
+    simp only [List.range'_succ, List.map_cons, Fx.iter, Fx.seq, e1]
+    rcases Nat.eq_or_lt_of_le h1 with rfl | hlt
+    · exact .inl hq
+    · exact .inr (Fx.iter_range'_reads g k I Q M hk n (m + 1) f1 (by omega) hI1 j (by omega) (by omega))
+
+open private lookupView read narrow from VeriTile.TileLang.DSL.Expr in
+/-- A cell `n[x, y]` of a dense `[R, C]` `int32` view holding an `int32` value reads as it. -/
+theorem eval_index2 {f : Expr.Frame} {n : Name} {x y : Value} {r : Expr.Region} {R C a b : Nat}
+    {v : Int} (hl : f.names.lookup n = some (.region r)) (hax : r.axes = Expr.denseAxes [R, C])
+    (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : a < R) (hb : b < C)
+    (hc : f.memory.cell { r.base with offset := r.base.offset + a * C + b } = .of .int v)
+    (hv : -2^31 ≤ v ∧ v < 2^31) :
+    Expr.eval f (.index n [.atIndex x, .atIndex y]) = .ok (.integer v) := by
+  have hs : Expr.subscripts f [.atIndex x, .atIndex y] = .ok [.point a, .point b] := by
+    simp [Expr.subscripts, hx, hy, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  have hn0 : (Int32.ofInt v).toInt = v := narrow_self hv
+  rw [Int32.toInt_ofInt] at hn0
+  simp only [Expr.eval, lookupView, hl, hs, select_two r R C a b hax ha hb, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, hc, VeriTile.Triton.MemCell.readAs_of_same, hn0, pure, Except.pure]
+  rfl
+
+open private assign lookupView read narrow binary from VeriTile.TileLang.DSL.Expr in
+/-- **The accumulation `n[0] += x` runs** on a one-cell `int32` view holding `s` when `x` is the
+`int32` integer `v` and `s + v` is in range, and `n[0]` then reads `s + v`. -/
+theorem step_add_sc_ok {f : Expr.Frame} {n : Name} {x : Value} {r : Expr.Region} {s v : Int}
+    (hl : f.names.lookup n = some (.region r)) (hd : r.dtype = .int) (h64 : r.int64 = Bool.false)
+    (hax : r.axes = [⟨1, 1⟩]) (hs : Expr.eval f (sc n) = .ok (.integer s))
+    (hx : Expr.eval f x = .ok (.integer v)) (hsv : -2^31 ≤ s + v ∧ s + v < 2^31) :
+    ∃ g, Expr.step f (.update (.index n [.atIndex (.integer 0)]) .add x) = .ok g ∧
+      g.names = f.names ∧ g.floats = f.floats ∧ Expr.eval g (sc n) = .ok (.integer (s + v)) := by
+  have hsub : ∀ f' : Expr.Frame, Expr.subscripts f' [.atIndex (.integer 0)] = .ok [.point 0] := by
+    intro f'
+    simp [Expr.subscripts, Expr.eval, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  have hs' : Expr.eval f (.index n [.atIndex (.integer 0)]) = .ok (.integer s) := hs
+  have key : binary f.floats .add (.integer s) (.integer v) = .ok (.integer (s + v)) := by
+    have h := eval_add_int hs hx hsv
+    simp only [sc, Expr.eval, hs', hx, bind, Except.bind] at h
+    exact h
+  have hn1 : (Int32.ofInt (s + v)).toInt = s + v := narrow_self hsv
+  rw [Int32.toInt_ofInt] at hn1
+  simp only [Expr.step, hs', hx, key, bind, Except.bind]
+  simp only [assign, lookupView, hl, hsub, select_cell0 r hax, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, hn1, pure, Except.pure]
+  simp only [sc, Expr.eval, lookupView, hl, hsub, select_cell0 r hax, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, hn1, pure, Except.pure]
+  rfl
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- UNSIGNED helper (round 34). **The reduction's converse inclusions** (`DL:103–108`). From a
+frame binding `tx < 4`, `threads = 256`, the counts view `rsh` (`[256, 4]`, `int32`), the output
+view `rout` and the range scalars with values `bv`, `ev` and the guard `bv + tx < ev` true, under
+the tensor-value premise `K22RedSums` on the frame's memory: every iteration of `DL:106` runs, so
+the reduction reads every column-`tx` cell `[i, tx]`, `i < 256`, and the store `DL:108` writes the
+cell `bv + tx` of `rout`. -/
+theorem genK22C_expRed_hits (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (he : cfg.expertBarrier = Bool.true) (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true) {f : Expr.Frame} {tx N : Nat}
+    {bv ev : Int} {rsh rb rout : Expr.Region}
+    (hltx : f.names.lookup `tx = some (.integer tx))
+    (hth : f.names.lookup `threads = some (.integer 256)) (hfi : f.fixed.contains `i = Bool.false)
+    (hsh : f.names.lookup `tokens_per_expert_per_thread = some (.region rsh))
+    (hshax : rsh.axes = Expr.denseAxes [256, 4]) (hshd : rsh.dtype = .int)
+    (hsh64 : rsh.int64 = Bool.false)
+    (hshs : ∀ i, rowCell rsh i tx ∉ regionSet (k22Var ctx `sum))
+    (hout : f.names.lookup `num_tokens_per_expert = some (.region rout))
+    (hoax : rout.axes = Expr.denseAxes [N])
+    (hlb : f.names.lookup `expert_begin_idx = some (.region rb))
+    (hrbs : ∀ p ∈ regionSet rb, p ∉ regionSet (k22Var ctx `sum))
+    (hvb : Expr.eval f (sc `expert_begin_idx) = .ok (.integer bv))
+    (hve : Expr.eval f (sc `expert_end_idx) = .ok (.integer ev))
+    (hbt : -2^31 ≤ bv + tx ∧ bv + tx < 2^31) (hbv0 : 0 ≤ bv) (hevN : ev ≤ N)
+    (hG : bv + tx < ev) (htx4 : tx < 4) (hin : K22RedSums rsh tx f.memory) :
+    (∀ i < 256, rowCell rsh i tx ∈ (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2)
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).reads f) ∧
+      inCell rout (bv + tx).toNat ∈ (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2)
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).writes f := by
+  set lib := Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan
+  obtain ⟨v, hcv, hsum⟩ := hin
+  have hloc : ∀ {g : Expr.Frame} {n : Name} {r : Expr.Region} {cs : List Index} {p : Addr},
+      g.names.lookup n = some (.region r) → p ∈ Expr.indexCell g n cs → p ∈ regionSet r :=
+    fun hl hp => by
+    obtain ⟨r', hl', hp'⟩ := indexCell_region hp
+    rw [hl] at hl'
+    cases hl'
+    exact hp'
+  rw [dl95C_drop2 cfg clearCfg he, (stmtsFx_single_fp ctx lib _ f).1,
+    (stmtsFx_single_fp ctx lib _ f).2]
+  have hgv : Expr.eval f redGuard = .ok (.boolean (decide (bv + tx < ev))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt) hve
+  rw [(stmtFx_branch_fp ctx lib hgv).1, (stmtFx_branch_fp ctx lib hgv).2, decide_eq_true hG,
+    if_pos rfl]
+  have hfs : ctx.allocs.find? (·.name == `sum) = some ⟨`sum, .var (.string "int32") none⟩ := by
+    rw [hctx]; rfl
+  obtain ⟨f1, e1, hn1, hm1, hfl1⟩ := stmtFx_var_ok ctx lib htid `sum hfs f
+  have hfx1 := stmtFx_var_fixed ctx lib htid `sum hfs e1
+  have e1' : (stmtFx ctx redAlloc lib).run f = .ok f1 := e1
+  rw [(stmtsFx_cons_fp ctx lib e1').1, (stmtsFx_cons_fp ctx lib e1').2]
+  have hs1 : f1.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+    rw [hn1]; simp [List.lookup]
+  have hl1 : ∀ n, (n == `sum) = Bool.false → f1.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn1, lookup_cons_ne h]
+  have h0 : Expr.eval f1 (.integer 0) = .ok (.integer 0) := by
+    simp [Expr.eval, pure, Except.pure]
+    rfl
+  obtain ⟨f2, h2''⟩ := step_sc_store_ok (x := .integer 0) hs1 rfl rfl rfl h0
+  have h2 : (stmtFx ctx redInit lib).run f1 = .ok f2 := by
+    simpa only [redInit, stmtFx, stepFx] using h2''
+  obtain ⟨hn2, hsum2⟩ := eval_sc_store hs1 rfl rfl rfl h0 (by norm_num) h2''
+  have hfx2 : f2.fixed = f1.fixed := (step_fields h2'').1
+  have hfl2 : f2.floats = f1.floats := (step_fields h2'').2
+  have hfr2 : ∀ p, p ∉ regionSet (k22Var ctx `sum) → f2.memory.cell p = f.memory.cell p :=
+    fun p hp => ((stepFx_sound ctx redInit).frame f1 f2 h2'' p fun h => hp (hloc hs1 h)).trans
+      (by rw [hm1])
+  rw [(stmtsFx_cons_fp ctx lib h2).1, (stmtsFx_cons_fp ctx lib h2).2]
+  have hl2 : ∀ n, (n == `sum) = Bool.false → f2.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn2]; exact hl1 n h
+  have hs2 : f2.names.lookup `sum = some (.region (k22Var ctx `sum)) := by rw [hn2]; exact hs1
+  have hif : f2.fixed.contains `i = Bool.false := by
+    rw [hfx2, hfx1]; simpa using hfi
+  have hth2 : f2.names.lookup `threads = some (.integer 256) := (hl2 _ (by decide)).trans hth
+  have hz : intBound f2 (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hTb : intBound f2 (.ident `threads) = .ok 256 := by
+    simp [intBound, eval_ident hth2, bind, Except.bind, pure, Except.pure]
+  have h1b : intBound f2 (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hplan : loopPlan f2 ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩ =
+      .ok ((List.range 256).map fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))]) := by
+    unfold loopPlan
+    rw [serialPlan_unit _ _ _ _ _ _ _ hif hz hTb h1b [redAdd]]
+    have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+        List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+    simp [key]
+  have hrun3 := stmtFx_loop_run ctx lib (args := [.pos (.ident `threads)]) (bs := [`i])
+    (it := `T.serial) (code := [redAdd])
+    (l := ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩) rfl f2
+  obtain ⟨-, hLr⟩ := stmtFx_loop_fp ctx lib (args := [.pos (.ident `threads)]) (bs := [`i])
+    (it := `T.serial) (code := [redAdd]) rfl hplan
+  rw [hplan] at hrun3
+  set gI : Nat → List (Name × Expr.Scalar) :=
+    fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))] with hgI
+  set kI : List (Name × Expr.Scalar) → Fx := fun b => Fx.scope b (stmtsFx ctx [redAdd] lib) with hkI
+  set S : Nat → Int := fun m => ((List.range m).map v).sum with hSdef
+  let I : Nat → Expr.Frame → Prop := fun m F => ∃ σ, F = expFrame f2 σ [] ∧
+    Expr.eval F (sc `sum) = .ok (.integer (S m)) ∧
+    ∀ p, p ∉ regionSet (k22Var ctx `sum) → σ.cell p = f.memory.cell p
+  have hk : ∀ m F, m < 256 → I m F → rowCell rsh m tx ∈ (kI (gI m)).reads F ∧
+      ∃ F', (kI (gI m)).run F = .ok F' ∧ I (m + 1) F' := by
+    rintro m F hm ⟨σ, rfl, hsS, hσ⟩
+    set F' := expFrame f2 σ (gI m ++ []) with hF'
+    have hFn : ∀ n, (n == `i) = Bool.false → F'.names.lookup n = f2.names.lookup n := fun n h => by
+      show ((`i, _) :: f2.names).lookup n = _
+      rw [lookup_cons_ne h]
+    have hshF : F'.names.lookup `tokens_per_expert_per_thread = some (.region rsh) := by
+      rw [hFn _ (by decide), hl2 _ (by decide)]; exact hsh
+    have hiF : Expr.eval F' (.ident `i) = .ok (.integer (m : Nat)) := by
+      apply eval_ident; show ((`i, _) :: f2.names).lookup `i = _; simp [List.lookup]
+    have htxF : Expr.eval F' (.ident `tx) = .ok (.integer tx) := by
+      apply eval_ident; rw [hFn _ (by decide), hl2 _ (by decide)]; exact hltx
+    have hsF : F'.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+      rw [hFn _ (by decide)]; exact hs2
+    refine ⟨?_, ?_⟩
+    · show rowCell rsh m tx ∈ (Fx.scope (gI m) (stmtsFx ctx [redAdd] lib)).reads (expFrame f2 σ [])
+      rw [(scope_expFrame_fp (stmtsFx ctx [redAdd] lib) f2 σ (gI m) []).2,
+        (stmtsFx_single_fp ctx lib _ _).2]
+      simp only [redAdd, stmtFx, stepFx, Expr.stepReads, Expr.evalReads, Expr.indexReads,
+        Set.union_empty, Set.empty_union]
+      apply Or.inl
+      rw [indexCell_two F' _ _ _ rsh 256 4 m tx hshF hshax hiF htxF hm htx4]
+      exact Set.mem_singleton _
+    · have hsS' : Expr.eval F' (sc `sum) = .ok (.integer (S m)) := by
+        rw [eval_sc_congr (f := expFrame f2 σ []) (hFn _ (by decide)) rfl rfl]; exact hsS
+      have hcF : F'.memory.cell { rsh.base with offset := rsh.base.offset + m * 4 + tx } =
+          .of .int (v m) := (hσ _ (hshs m)).trans (hcv m hm).1
+      have hxF := eval_index2 hshF hshax hshd hsh64 hiF htxF hm htx4 hcF (hcv m hm).2
+      have hSm : S (m + 1) = S m + v m := by
+        simp only [hSdef, List.range_succ, List.map_append, List.sum_append, List.map_cons,
+          List.map_nil, List.sum_cons, List.sum_nil, add_zero]
+      obtain ⟨g, hg, hgn, hgf, hgs⟩ := step_add_sc_ok hsF rfl rfl rfl hsS' hxF
+        (by rw [← hSm]; exact hsum (m + 1) (by omega))
+      have hg' : (stmtFx ctx redAdd lib).run F' = .ok g := by
+        simpa only [redAdd, stmtFx, stepFx] using hg
+      refine ⟨expFrame f2 g.memory [], ?_, g.memory, rfl, ?_, fun p hp => ?_⟩
+      · show (Fx.scope (gI m) (stmtsFx ctx [redAdd] lib)).run (expFrame f2 σ []) = _
+        rw [scope_expFrame]
+        simp only [stmtsFx, Fx.seq, Fx.ok]
+        rw [show (stmtFx ctx redAdd lib).run (expFrame f2 σ (gI m ++ [])) = .ok g from hg']
+        rfl
+      · rw [hSm, ← hgs]
+        refine eval_sc_congr ?_ rfl hgf.symm
+        show f2.names.lookup `sum = g.names.lookup `sum
+        rw [hgn, hsF, hs2]
+      · refine ((stepFx_sound ctx redAdd).frame F' g hg p fun h => hp ?_).trans (hσ p hp)
+        exact hloc hsF (by simpa only [redAdd, stepFx, Expr.stepWrites] using h)
+  have hI0 : I 0 f2 := ⟨f2.memory, rfl, by simpa [hSdef] using hsum2, hfr2⟩
+  obtain ⟨f3, e3, σ3, rfl, -, hσ3⟩ := Fx.iter_range'_ok gI kI I 256
+    (fun m F hm hF => (hk m F hm hF).2) 256 0 f2 (by omega) hI0
+  have h3 : (stmtFx ctx redLoop lib).run f2 = .ok (expFrame f2 σ3 []) := by
+    show (stmtFx ctx (.loop [`i] `T.serial [.pos (.ident `threads)] [redAdd]) lib).run f2 = _
+    rw [hrun3]
+    simp only [bind, Except.bind]
+    rw [List.range_eq_range']
+    exact e3
+  rw [(stmtsFx_cons_fp ctx lib h3).1, (stmtsFx_cons_fp ctx lib h3).2]
+  refine ⟨fun i hi => Or.inr (Or.inr (Or.inr (Or.inl ?_))), Or.inr (Or.inr (Or.inr ?_))⟩
+  · show rowCell rsh i tx ∈
+      (stmtFx ctx (.loop [`i] `T.serial [.pos (.ident `threads)] [redAdd]) lib).reads f2
+    rw [hLr]
+    refine Or.inr ?_
+    rw [List.range_eq_range']
+    exact Fx.iter_range'_reads gI kI I (fun m => rowCell rsh m tx) 256 hk 256 0 f2 (by omega) hI0 i
+      (by omega) (by omega)
+  · have hl3 : ∀ n, (n == `sum) = Bool.false →
+        (expFrame f2 σ3 []).names.lookup n = f.names.lookup n := fun n h => hl2 n h
+    have heb3 : Expr.eval (expFrame f2 σ3 []) (sc `expert_begin_idx) = .ok (.integer bv) := by
+      rw [eval_sc_stable hlb hrbs (hl3 _ (by decide))
+        (by show f2.floats = _; rw [hfl2, hfl1]) hσ3]
+      exact hvb
+    have hix : Expr.eval (expFrame f2 σ3 []) (.binary .add (sc `expert_begin_idx) (.ident `tx)) =
+        .ok (.integer (((bv + tx).toNat : Nat) : Int)) := by
+      rw [Int.toNat_of_nonneg (by omega)]
+      exact eval_add_int heb3 (eval_ident ((hl3 _ (by decide)).trans hltx)) hbt
+    rw [(stmtsFx_single_fp ctx lib _ _).1]
+    simp only [redStore, stmtFx, stepFx, Expr.stepWrites]
+    rw [indexCell_one (expFrame f2 σ3 []) _ _ rout N _ ((hl3 _ (by decide)).trans hout) hoax hix
+      (by omega)]
+    exact Set.mem_singleton _
+
+/-- UNSIGNED helper (round 34). **The converse inclusions in hand terms.** On the offset-0 counts
+view and output view of expert CTA `bx` of `rank`, with the head's values `bv = 4·bx` and
+`ev = min (4·bx + 4) num_experts`, when `tx < L.expertCount bx` and under `K22RedSums`: the
+reduction reads the `k22φ` image of every hand `expRedLoad` cell `shExpertAddr rank bx i tx`,
+`i < 256`, and writes the `k22φ` image of the hand `expGlobalStore` cell. -/
+theorem genK22C_expRed_hits_hand (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (he : cfg.expertBarrier = Bool.true) (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true) (L : LayoutParams) (rank : Rank) {bx : Nat}
+    {f : Expr.Frame} {tx : Nat} {ne : Int} {rsh rb rout : Expr.Region}
+    (hltx : f.names.lookup `tx = some (.integer tx))
+    (hth : f.names.lookup `threads = some (.integer 256)) (hfi : f.fixed.contains `i = Bool.false)
+    (hsh : f.names.lookup `tokens_per_expert_per_thread = some (.region rsh))
+    (hshax : rsh.axes = Expr.denseAxes [256, 4]) (hshd : rsh.dtype = .int)
+    (hsh64 : rsh.int64 = Bool.false)
+    (hbase : rsh.base = ⟨.shared (Layout.layoutCta rank bx), "tokens_per_expert_per_thread", 0⟩)
+    (hout : f.names.lookup `num_tokens_per_expert = some (.region rout))
+    (hoax : rout.axes = Expr.denseAxes [L.numExperts])
+    (hobase : rout.base = ⟨.global rank, "num_tokens_per_expert", 0⟩)
+    (hlb : f.names.lookup `expert_begin_idx = some (.region rb))
+    (hrbs : ∀ p ∈ regionSet rb, p ∉ regionSet (k22Var ctx `sum))
+    (hvb : Expr.eval f (sc `expert_begin_idx) = .ok (.integer (bx * 4)))
+    (hve : Expr.eval f (sc `expert_end_idx) = .ok (.integer (min (bx * 4 + 4) ne)))
+    (hbt : (bx : Int) * 4 + tx < 2^31) (hEPS : L.expertsPerSM = 4)
+    (hNE : (L.numExperts : Int) = ne) (hc : tx < L.expertCount bx)
+    (hin : K22RedSums rsh tx f.memory) :
+    (∀ i < 256, k22φ L (Layout.shExpertAddr rank bx i tx) ∈
+        (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2)
+          (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).reads f) ∧
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈
+        (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2)
+          (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).writes f := by
+  have hcnt : L.expertCount bx = min (bx * 4 + 4) L.numExperts - bx * 4 := by
+    simp [Layout.LayoutParams.expertCount, Layout.LayoutParams.expertEnd,
+      Layout.LayoutParams.expertBegin, hEPS]
+  have hm1 := Nat.min_le_left (bx * 4 + 4) L.numExperts
+  have hm2 := Nat.min_le_right (bx * 4 + 4) L.numExperts
+  rw [hcnt] at hc
+  generalize min (bx * 4 + 4) L.numExperts = m at hc hm1 hm2
+  have htx4 : tx < 4 := by omega
+  have hlt : bx * 4 + tx < L.numExperts := by omega
+  have hG : (bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne := by
+    rw [lt_min_iff, ← hNE]
+    exact ⟨by omega, by omega⟩
+  have hshs : ∀ i, rowCell rsh i tx ∉ regionSet (k22Var ctx `sum) := fun i h => by
+    obtain ⟨c, t, hsp⟩ := k22Var_local ctx _ h
+    simp [rowCell, hbase] at hsp
+  obtain ⟨hR, hW⟩ := genK22C_expRed_hits cfg clearCfg he ctx hctx htid hltx hth hfi hsh hshax hshd
+    hsh64 hshs hout hoax hlb hrbs hvb hve ⟨by omega, hbt⟩ (by omega)
+    (by rw [hNE]; exact min_le_right _ _) hG htx4 hin
+  refine ⟨fun i hi => ?_, ?_⟩
+  · rw [← rowCell_shExp hbase L i tx]
+    exact hR i hi
+  · have hn : ((bx : Int) * 4 + tx).toNat = bx * 4 + tx := by omega
+    have heq : inCell rout ((bx : Int) * 4 + tx).toNat =
+        k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) := by
+      rw [hn]
+      simp [inCell, hobase, k22φ, k22Width, Layout.numTokensPerExpertAddr,
+        Layout.LayoutParams.expertBegin, hEPS]
+    rw [← heq]
+    exact hW
+
+/-- UNSIGNED helper (round 34). **The post-barrier `OccSim` from the footprint.** A segment of
+thread `(layoutCta rank bx, tx / 32, tx)` is related to the hand reduction block `k22RedBlock` (for
+every `seen` and accumulator) when, for `tx < L.expertCount bx`, it reads the `k22φ` image of every
+hand load and writes that of the hand store (the converse inclusions,
+`genK22C_expRed_hits_hand`), and every other cell it writes or reads is extra (the forward
+inclusions, `hWf`, `hRf`). -/
+theorem k22RedBlock_occSim (L : LayoutParams) (rank : Rank) {bx tx acc : Nat} {R W cl : Set Addr}
+    {c : Cta} {j off seen : Nat}
+    (hR : tx < L.expertCount bx → ∀ i < L.threads, k22φ L (Layout.shExpertAddr rank bx i tx) ∈ R)
+    (hW : tx < L.expertCount bx →
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈ W)
+    (hWf : ∀ p ∈ W, p ∈ k22Extra L rank ∨ (tx < L.expertCount bx ∧
+      p = k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx))))
+    (hRf : ∀ p ∈ R, p ∈ k22Extra L rank ∨ ∃ i : Nat, i < L.threads ∧ tx < L.expertCount bx ∧
+      p = k22φ L (Layout.shExpertAddr rank bx i tx)) :
+    OccSim (k22φ L) (k22Extra L rank) cl c j off seen
+      (.segment (.thread (Layout.layoutCta rank bx) (tx / 32) tx) R W) (k22RedBlock L rank bx tx acc) := by
+  have hA : simAgent (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = Layout.layoutThread rank bx tx :=
+    rfl
+  by_cases hc : tx < L.expertCount bx
+  swap
+  · have hy : k22RedBlock L rank bx tx acc = [] := by simp [k22RedBlock, hc]
+    rw [hy]
+    refine ⟨by simp, by simp, by simp, fun p hp => ?_, fun p hp => ?_⟩
+    · rcases hWf p hp with h | ⟨h, -⟩
+      · exact .inl h
+      · exact absurd h hc
+    · rcases hRf p hp with h | ⟨_, _, h, -⟩
+      · exact .inl h
+      · exact absurd h hc
+  have hy : k22RedBlock L rank bx tx acc =
+      (k22RedEvents L rank bx tx 0 acc).map (Occurrence.issued (Layout.layoutThread rank bx tx)) := by
+    simp [k22RedBlock, hc]
+  rw [hy]
+  have hst : (Occurrence.issued (Layout.layoutThread rank bx tx)
+      ⟨Layout.layoutThread rank bx tx,
+        .access .store (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) .plain,
+        .store (.of .nat acc)⟩) ∈
+      (k22RedEvents L rank bx tx 0 acc).map (Occurrence.issued (Layout.layoutThread rank bx tx)) := by
+    simp [k22RedEvents]
+  have hld : ∀ i < L.threads, (Occurrence.issued (Layout.layoutThread rank bx tx)
+      ⟨Layout.layoutThread rank bx tx, .access .load (Layout.shExpertAddr rank bx i tx) .plain,
+        .noValue⟩) ∈
+      (k22RedEvents L rank bx tx 0 acc).map (Occurrence.issued (Layout.layoutThread rank bx tx)) :=
+    fun i hi => by simp [k22RedEvents]; exact ⟨i, hi, rfl⟩
+  refine ⟨fun y hy => ?_, fun q ⟨y, hy, hq⟩ => ?_, fun q ⟨y, hy, hq⟩ => ?_, fun p hp => ?_,
+    fun p hp => ?_⟩
+  · obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+    refine ⟨e, rfl, ?_⟩
+    simp only [k22RedEvents, List.mem_append, List.mem_map, List.mem_singleton] at he
+    rcases he with ⟨r, -, rfl⟩ | rfl <;> rfl
+  · obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+    simp only [k22RedEvents, List.mem_append, List.mem_map, List.mem_singleton] at he
+    rcases he with ⟨r, -, rfl⟩ | rfl
+    · simp [Occurrence.access, Event.accesses] at hq
+    · simp [Occurrence.access, Event.accesses] at hq
+      subst hq
+      exact .inl (hW hc)
+  · obtain ⟨e, he, rfl⟩ := List.mem_map.1 hy
+    simp only [k22RedEvents, List.mem_append, List.mem_map, List.mem_singleton] at he
+    rcases he with ⟨r, hr, rfl⟩ | rfl
+    · simp [Occurrence.access, Event.accesses] at hq
+      subst hq
+      rw [List.mem_range'_1] at hr
+      exact hR hc r (by omega)
+    · simp [Occurrence.access, Event.accesses] at hq
+  · rcases hWf p hp with h | ⟨-, rfl⟩
+    · exact .inl h
+    · exact .inr (.inr ⟨_, rfl, _, hst, by simp [Occurrence.access, Event.accesses]⟩)
+  · rcases hRf p hp with h | ⟨i, hi, -, rfl⟩
+    · exact .inl h
+    · exact .inr ⟨_, rfl, _, hld i hi, .inl (by simp [Occurrence.access, Event.accesses])⟩
+
+/-- The post-barrier statements hide a site under the clear-barrier premise (the `DL:118` arm). -/
+theorem k22ExpPost_nested (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true) :
+    Macro.anyNestedList (Cursor.site []) ((k22ExpPost cfg clearCfg).takeWhile
+      fun s => !Cursor.site [] s) = Bool.true := by
+  have hc := h.inserted
+  obtain ⟨e, r⟩ := cfg
+  simp only at he
+  subst he
+  unfold k22ExpPost dl95C genBodyC
+  simp only [hc, if_true]
+  cases r <;> decide +kernel
+
+/-- A walk step's own footprint is part of the walk's footprint. -/
+theorem walk_seq_sup (A : Fx) (K : Walk) (f : Expr.Frame) :
+    A.reads f ⊆ (Walk.seq A K).reads f ∧ A.writes f ⊆ (Walk.seq A K).writes f := by
+  cases h : A.run f with
+  | error e =>
+    constructor <;> intro x hx <;> simp only [Walk.seq, Fx.seq, Walk.fx, h, Set.union_empty] <;>
+      exact hx
+  | ok g =>
+    constructor <;> intro x hx <;> simp only [Walk.seq, Fx.seq, Walk.fx, h] <;> exact Or.inl hx
+
+/-- After a step that succeeds, the continuation's footprint is part of the walk's. -/
+theorem walk_seq_sup2 {A : Fx} {K : Walk} {f g : Expr.Frame} (h : A.run f = .ok g) :
+    K.reads g ⊆ (Walk.seq A K).reads f ∧ K.writes g ⊆ (Walk.seq A K).writes f := by
+  constructor <;> intro x hx <;> simp only [Walk.seq, Fx.seq, Walk.fx, h] <;> exact Or.inr hx
+
+/-- The statements after the reduction `DL:103–108` in `k22ExpPost`. -/
+theorem k22ExpPost_eq (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (he : cfg.expertBarrier = Bool.true) :
+    k22ExpPost cfg clearCfg = .branch redGuard [redAlloc, redInit, redLoop, redStore] [] ::
+      (genBodyC cfg clearCfg).drop 9 := by
+  rw [k22ExpPost, dl95C_drop2 cfg clearCfg he]
+  rfl
+
+/-- UNSIGNED helper (round 34). **The post-barrier segment's footprint in two parts.** At a cursor
+holding `k22ExpPost` with no signal and no pending result, the segment (a nested walk, since the
+`DL:118` arm hides a site) contains the footprint of the reduction branch `DL:103–108` at the
+cursor's frame (`sup`), and lies in `W ∪ W'`, `R ∪ R'` when the reduction branch lies in `W`, `R`
+and the rest of the walk, from every frame the branch ends in, lies in `W'`, `R'` (`sub`). -/
+theorem genK22C_expPost_segFp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) {p : Cursor}
+    (htodo : p.todo = k22ExpPost cfg clearCfg) (hsig : p.signals = []) (hpend : p.pending = none)
+    (σ : DistState) :
+    ((stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame σ) ⊆
+        ((Nested.program ctx layout lib).segment (.ok p)).reads σ ∧
+      (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame σ) ⊆
+        ((Nested.program ctx layout lib).segment (.ok p)).writes σ) ∧
+    ∀ (W R W' R' : Set Addr),
+      (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame σ) ⊆ W →
+      (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame σ) ⊆ R →
+      (∀ g, (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+          (p.frame σ) = .ok g →
+        WalkAt (Nested.walkL ctx [] (Nested.check ctx layout p) ((genBodyC cfg clearCfg).drop 9) []
+          (.leaf (Nested.check ctx layout p []) []) lib) g W' R') →
+      ((Nested.program ctx layout lib).segment (.ok p)).writes σ ⊆ W ∪ W' ∧
+        ((Nested.program ctx layout lib).segment (.ok p)).reads σ ⊆ R ∪ R' := by
+  have hnest : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+    rw [Cursor.code, htodo, hsig]
+    exact k22ExpPost_nested cfg clearCfg h he
+  have hw : Nested.walk ctx layout p lib =
+      .seq (LocalWord.writeback ctx p.pending)
+        (Nested.walkL ctx p.signals (Nested.check ctx layout p) p.todo []
+          (.leaf (Nested.check ctx layout p []) []) lib) := by
+    unfold Nested.walk
+    rw [if_pos hnest]
+  have hwb : (LocalWord.writeback ctx none).run (p.frame σ) = .ok (p.frame σ) := by
+    simp [LocalWord.writeback, Fx.ok]
+  show ((_ ⊆ (Nested.walk ctx layout p lib).reads (p.frame σ)) ∧
+      (_ ⊆ (Nested.walk ctx layout p lib).writes (p.frame σ))) ∧ ∀ W R W' R', _ → _ → _ →
+      WalkAt (Nested.walk ctx layout p lib) (p.frame σ) (W ∪ W') (R ∪ R')
+  rw [hw, hpend, hsig, htodo, k22ExpPost_eq cfg clearCfg he, Nested.walkL,
+    walkS_plain ctx [] _ lib (by decide +kernel), dl95C_drop2 cfg clearCfg he,
+    (stmtsFx_single_fp ctx lib _ _).1, (stmtsFx_single_fp ctx lib _ _).2]
+  obtain ⟨r2, w2⟩ := walk_seq_sup2 (K := Walk.seq (stmtFx ctx
+    (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib)
+    (Nested.walkL ctx [] (Nested.check ctx layout p) ((genBodyC cfg clearCfg).drop 9) []
+      (.leaf (Nested.check ctx layout p []) []) lib)) hwb
+  obtain ⟨r1, w1⟩ := walk_seq_sup (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] [])
+    lib) (Nested.walkL ctx [] (Nested.check ctx layout p) ((genBodyC cfg clearCfg).drop 9) []
+      (.leaf (Nested.check ctx layout p []) []) lib) (p.frame σ)
+  refine ⟨⟨r1.trans r2, w1.trans w2⟩, fun W R W' R' hW hR hK => ?_⟩
+  refine walkAt_seq (by simp [LocalWord.writeback, Fx.ok]) (by simp [LocalWord.writeback, Fx.ok])
+    fun f hf => ?_
+  rw [hwb] at hf
+  cases hf
+  refine walkAt_seq (hW.trans Set.subset_union_left) (hR.trans Set.subset_union_left) fun g hg => ?_
+  obtain ⟨hw', hr'⟩ := hK g hg
+  exact ⟨hw'.trans Set.subset_union_right, hr'.trans Set.subset_union_right⟩
+
+/-- UNSIGNED helper (round 34). **The post-barrier `OccSim` (`hocc` of
+`genK22C_expPost_localStep`) from the reduction and the tail.** At a cursor holding `k22ExpPost`
+(no signal, no pending result) of thread `(layoutCta rank bx, tx / 32, tx)`: if the reduction
+branch at the cursor's frame has the hand footprint (forward, `hfw`/`hfr`, the form of
+`genK22C_expRed_post_fp`; converse, `hhit`, the form of `genK22C_expRed_hits_hand`) and the rest
+of the walk (`DL:110–116`, the `DL:118` branch and after) touches only extra cells (`htail`), then
+the segment is related to the hand reduction block for every `seen` and accumulator. -/
+theorem genK22C_expPost_occSim (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) (L : LayoutParams)
+    (rank : Rank) {bx tx : Nat} {p : Cursor}
+    (htodo : p.todo = k22ExpPost cfg clearCfg) (hsig : p.signals = []) (hpend : p.pending = none)
+    (σ : DistState)
+    (hfw : (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame σ) ⊆
+      {q | tx < L.expertCount bx ∧ (q ∈ regionSet (k22Var ctx `sum) ∨
+        q = k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)))})
+    (hfr : (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame σ) ⊆
+      localCells ∪ {q | ∃ i : Nat, i < L.threads ∧ tx < L.expertCount bx ∧
+        q = k22φ L (Layout.shExpertAddr rank bx i tx)})
+    (hhit : tx < L.expertCount bx →
+      (∀ i < L.threads, k22φ L (Layout.shExpertAddr rank bx i tx) ∈
+        (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame σ)) ∧
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈
+        (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame σ))
+    (htail : ∀ g, (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+        (p.frame σ) = .ok g →
+      WalkAt (Nested.walkL ctx [] (Nested.check ctx layout p) ((genBodyC cfg clearCfg).drop 9) []
+        (.leaf (Nested.check ctx layout p []) []) lib) g (k22Extra L rank) (k22Extra L rank))
+    {cl : Set Addr} {c : Cta} {j off : Nat} :
+    ∀ seen acc, OccSim (k22φ L) (k22Extra L rank) cl c j off seen
+      (.segment (.thread (Layout.layoutCta rank bx) (tx / 32) tx)
+        (((Nested.program ctx layout lib).segment (.ok p)).reads σ)
+        (((Nested.program ctx layout lib).segment (.ok p)).writes σ))
+      (k22RedBlock L rank bx tx acc) := by
+  intro seen acc
+  obtain ⟨⟨hsr, hsw⟩, hsub⟩ := genK22C_expPost_segFp cfg clearCfg h he ctx layout lib htodo hsig
+    hpend σ
+  obtain ⟨hW, hR⟩ := hsub _ _ _ _ hfw hfr htail
+  have hX := local_mem_k22Extra L rank
+  refine k22RedBlock_occSim L rank (fun hc i hi => hsr ((hhit hc).1 i hi))
+    (fun hc => hsw (hhit hc).2) (fun q hq => ?_) (fun q hq => ?_)
+  · rcases hW hq with ⟨hc, hq' | hq'⟩ | hq'
+    · exact .inl (hX (k22Var_local ctx _ hq'))
+    · exact .inr ⟨hc, hq'⟩
+    · exact .inl hq'
+  · rcases hR hq with (hq' | hq') | hq'
+    · exact .inl (hX hq')
+    · exact .inr hq'
+    · exact .inl hq'
+
+/-- The statements after the `DL:95` branch: the head `DL:111–116`, the `DL:118` branch and the
+rest. -/
+theorem genBodyC_drop9 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) :
+    (genBodyC cfg clearCfg).drop 9 = [dl111, dl112, dl113, dl114, dl115, dl116] ++
+      .branch rankGuard (armOf (dl118C cfg clearCfg)) [] :: (genBodyC cfg clearCfg).drop 16 := by
+  have hc := h.inserted
+  obtain ⟨e, r⟩ := cfg
+  simp only [dl118C, genBodyC, hc, if_true]
+  cases e <;> cases r <;> rfl
+
+/-- Nothing follows the `DL:118` branch. -/
+theorem genBodyC_drop16 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) : (genBodyC cfg clearCfg).drop 16 = [] := by
+  have hc := h.inserted
+  obtain ⟨e, r⟩ := cfg
+  simp only [genBodyC, hc, if_true]
+  cases e <;> cases r <;> rfl
+
+/-- The head `DL:111–116` in the bound calculus of its three scalars. -/
+theorem k22RankHeadStmts_readsOk :
+    ∀ s ∈ [dl111, dl112, dl113, dl114, dl115, dl116], segOk k22Allocs k22RankHeadNames s = Bool.true ∧
+      stmtReadsOk k22RankHeadNames s = Bool.true := by
+  decide +kernel
+
+/-- UNSIGNED helper (round 34). **The tail after the reduction on an expert CTA** (`DL:110–116`,
+the `DL:118` branch and after). From a frame `g` that binds none of the three rank-head scalars to a
+region outside `k22Extra` (`hP`) and binds `bx`, `experts_per_sm = 4`, `num_experts`,
+`ranks_per_sm = 8` and `num_ranks` with the `int32` guards of `genK22_rankHead6_ok`: the head
+`DL:111–116` runs and touches only extra cells, and on an expert CTA (`bx < ceildiv(num_experts,
+4)`) its `rank_begin_idx` is negative, so the `DL:118` guard is false and the arm is skipped;
+nothing follows the branch (`genBodyC_drop16`). -/
+theorem genK22C_expPost_tail (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (ctx : Worker)
+    (hctx : ctx.allocs = k22Allocs) (htid : ctx.tid.isSome = Bool.true)
+    (hst : ctx.storage `rank_begin_idx ≠ ctx.storage `rank_end_idx)
+    (chk : List Statement → Expr.Frame → Except String Unit) {g : Expr.Frame} {bx ne nr : Int}
+    (hP : RegionsIn k22RankHeadNames (k22Extra L rank) g)
+    (hbx : g.names.lookup `bx = some (.integer bx))
+    (heps : g.names.lookup `experts_per_sm = some (.integer 4))
+    (hne : g.names.lookup `num_experts = some (.integer ne))
+    (hrps : g.names.lookup `ranks_per_sm = some (.integer 8))
+    (hnr : g.names.lookup `num_ranks = some (.integer nr))
+    (hner : -2^31 ≤ ne ∧ ne + 4 < 2^31) (hnrr : -2^31 ≤ nr ∧ nr < 2^31)
+    (hrb : -2^31 ≤ (bx - (ne + 3) / 4) * 8 ∧ (bx - (ne + 3) / 4) * 8 + 8 < 2^31)
+    (hexp : bx < (ne + 3) / 4) :
+    WalkAt (Nested.walkL ctx [] chk ((genBodyC cfg clearCfg).drop 9) [] (.leaf (chk []) [])
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)) g (k22Extra L rank)
+      (k22Extra L rank) := by
+  set lib := Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan
+  have hX := local_mem_k22Extra L rank
+  obtain ⟨-, -, -, -, -, -, hb118, -, hs118, -⟩ := genK22C_body_split cfg clearCfg h he hr
+  rw [genBodyC_drop9 cfg clearCfg h, walkL_append]
+  refine walkAt_plain ctx [] chk lib _ _ _ g (by decide +kernel)
+    (fun s hs => stmtFx_boundedR hX ctx k22Plan s (by rw [hctx]; exact (k22RankHeadStmts_readsOk s hs).1)
+      (k22RankHeadStmts_readsOk s hs).2) hP fun g' hg' hP' => ?_
+  obtain ⟨g'', e'', hrb'', hre'', -⟩ := genK22_rankHead6_ok ctx lib hctx htid hst g hbx heps hne hrps
+    hnr hner hnrr hrb
+  rw [e''] at hg'
+  cases hg'
+  rw [Nested.walkL]
+  refine walkAt_branch ctx [] chk lib hs118 hb118 (valReads_sub hP' rankGuard (by decide +kernel))
+    fun b hb' => ?_
+  rw [eval_rankGuard hrb'' hre''] at hb'
+  have hneg : ¬ ((bx - (ne + 3) / 4) * 8 ≥ 0) := by omega
+  have hb0 : b = Bool.false := by
+    injection hb' with h1
+    injection h1 with h2
+    rw [← h2, decide_eq_false hneg, Bool.false_and]
+  subst hb0
+  show WalkAt (Nested.walkL ctx [] chk [] _ _ lib) g' _ _
+  rw [Nested.walkL, genBodyC_drop16 cfg clearCfg h, Nested.walkL]
+  exact walkAt_leaf _ _ _ _ _
+
+/-- UNSIGNED helper (round 34). **`LocalStep` after the DL-85 expert barrier with `hocc`
+discharged** down to the reduction's and the tail's footprint at the cursor's frame:
+`genK22C_expPost_localStep` with `hocc` from `genK22C_expPost_occSim` (the cursor's `todo` and
+signals from the relation's `K22PostPin`). Named premises: `hfin`, `hpend` (the resumed cursor has
+no pending result), the reduction's forward footprint `hfw`/`hfr` (`genK22C_expRed_post_fp`), its
+converse inclusions `hhit` (`genK22C_expRed_hits_hand`, under `K22RedSums`) and the tail `htail`
+(`genK22C_expPost_tail`). -/
+theorem genK22C_expPost_localStep_fp (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s s' : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+    {p : Cursor} (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hsm : bx < L.smBegin) (hb : bx < L.numSMs) (htx : tx < L.threads)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)))
+    (hfin : (Nested.program a.worker a.signalRegion
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+        (.ok p) s.mem = .finish)
+    (hpend : p.pending = none)
+    (hfw : (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2)
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).writes
+          (p.frame s.mem) ⊆
+      {q | tx < L.expertCount bx ∧ (q ∈ regionSet (k22Var a.worker `sum) ∨
+        q = k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)))})
+    (hfr : (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2)
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).reads
+          (p.frame s.mem) ⊆
+      localCells ∪ {q | ∃ i : Nat, i < L.threads ∧ tx < L.expertCount bx ∧
+        q = k22φ L (Layout.shExpertAddr rank bx i tx)})
+    (hhit : tx < L.expertCount bx →
+      (∀ i < L.threads, k22φ L (Layout.shExpertAddr rank bx i tx) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2)
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).reads
+            (p.frame s.mem)) ∧
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2)
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).writes
+            (p.frame s.mem))
+    (htail : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] [])
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+          (p.frame s.mem) = .ok g →
+      WalkAt (Nested.walkL a.worker [] (Nested.check a.worker a.signalRegion p)
+        ((genBodyC cfg clearCfg).drop 9) []
+        (.leaf (Nested.check a.worker a.signalRegion p []) [])
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)) g
+        (k22Extra L rank) (k22Extra L rank))
+    (hstep : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
+  rw [hpc, hhand] at hS
+  obtain ⟨htodo, hsig, -⟩ := (hS.2.2.2.2.2.2 hk0).2.2.2 p rfl rfl
+  exact genK22C_expPost_localStep env σ threads cfg clearCfg L rank initH hR hth hagt hsm hb htx hpc
+    hhand hfin (genK22C_expPost_occSim cfg clearCfg h he a.worker a.signalRegion _ L rank htodo hsig
+      hpend s.mem hfw hfr hhit htail) hstep
+
+/-- UNSIGNED (round 34). The frame facts the head `DL:111–116` needs on an expert CTA (the
+premises of `genK22_rankHead6_ok` and `bx < ceildiv(num_experts, 4)`). -/
+def K22RankHeadIn (g : Expr.Frame) (bx ne nr : Int) : Prop :=
+  g.names.lookup `bx = some (.integer bx) ∧ g.names.lookup `experts_per_sm = some (.integer 4) ∧
+    g.names.lookup `num_experts = some (.integer ne) ∧
+    g.names.lookup `ranks_per_sm = some (.integer 8) ∧ g.names.lookup `num_ranks = some (.integer nr) ∧
+    (-2^31 ≤ ne ∧ ne + 4 < 2^31) ∧ (-2^31 ≤ nr ∧ nr < 2^31) ∧
+    (-2^31 ≤ (bx - (ne + 3) / 4) * 8 ∧ (bx - (ne + 3) / 4) * 8 + 8 < 2^31) ∧ bx < (ne + 3) / 4
+
+/-- UNSIGNED helper (round 34). **`hfin`: the cut after `k22ExpPost` is `.finish`.** At a cursor
+holding `k22ExpPost` (no signal, no pending result, no terminal action), if every frame the
+reduction branch ends in has `K22RankHeadIn`, then the walk either fails (and the program finishes)
+or runs the reduction, the head `DL:111–116` and the skipped `DL:118` branch to the end of the body
+with nothing left, so the next event is `.finish`. -/
+theorem genK22C_expPost_fin (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true)
+    (hst : ctx.storage `rank_begin_idx ≠ ctx.storage `rank_end_idx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) {p : Cursor}
+    (htodo : p.todo = k22ExpPost cfg clearCfg) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none) (σ : DistState)
+    (hg : ∀ g, (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame σ) = .ok g → ∃ bx ne nr : Int, K22RankHeadIn g bx ne nr) :
+    (Nested.program ctx layout lib).next (.ok p) σ = .finish := by
+  have hnest : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+    rw [Cursor.code, htodo, hsig]
+    exact k22ExpPost_nested cfg clearCfg h he
+  have hw : Nested.walk ctx layout p lib =
+      .seq (LocalWord.writeback ctx p.pending)
+        (Nested.walkL ctx p.signals (Nested.check ctx layout p) p.todo []
+          (.leaf (Nested.check ctx layout p []) []) lib) := by
+    unfold Nested.walk
+    rw [if_pos hnest]
+  have hwb : (LocalWord.writeback ctx none).run (p.frame σ) = .ok (p.frame σ) := by
+    simp [LocalWord.writeback, Fx.ok]
+  obtain ⟨-, -, -, -, -, -, hb118, -, hs118, -⟩ := genK22C_body_split cfg clearCfg h he hr
+  have key : ∀ fr, (Nested.walk ctx layout p lib).run (p.frame σ) = .ok fr → fr.2 = [] := by
+    intro fr hfr
+    rw [hw, hpend, hsig, htodo, k22ExpPost_eq cfg clearCfg he, Nested.walkL,
+      walkS_plain ctx [] _ lib (by decide +kernel)] at hfr
+    obtain ⟨f0, hf0, hfr⟩ := Expr.bind_ok hfr
+    rw [hwb] at hf0
+    cases hf0
+    obtain ⟨g, hgr, hfr⟩ := Expr.bind_ok hfr
+    obtain ⟨bx, ne, nr, hbx, heps, hne, hrps, hnr, hner, hnrr, hrb, hexp⟩ := hg g hgr
+    rw [genBodyC_drop9 cfg clearCfg h, walkL_append, walkL_plain ctx [] _ lib _ _ _ (by decide +kernel)]
+      at hfr
+    obtain ⟨g'', e'', hrb'', hre'', -⟩ := genK22_rankHead6_ok ctx lib hctx htid hst g hbx heps hne hrps
+      hnr hner hnrr hrb
+    obtain ⟨g3, hg3, hfr⟩ := Expr.bind_ok hfr
+    rw [e''] at hg3
+    cases hg3
+    have hneg : ¬ ((bx - (ne + 3) / 4) * 8 ≥ 0) := by omega
+    rw [Nested.walkL, Nested.walkS, if_neg (by rw [hs118]; decide), if_pos hb118] at hfr
+    obtain ⟨x, hx, hfr⟩ := Expr.bind_ok hfr
+    change Expr.eval g'' rankGuard = .ok x at hx
+    rw [eval_rankGuard hrb'' hre'', decide_eq_false hneg, Bool.false_and] at hx
+    cases hx
+    rw [genBodyC_drop16 cfg clearCfg h] at hfr
+    simp only [Nested.walkL, Walk.leaf, Functor.map, Except.map] at hfr
+    split at hfr
+    · cases hfr
+    · cases hfr
+      rfl
+  show ((Except.ok p : Except String Cursor) >>= fun p => (Nested.walk ctx layout p lib).run (p.frame σ) >>=
+    fun fr => (Nested.resume p fr.2).cutAfter ctx layout fr.1).toOption.getD .finish = _
+  simp only [bind, Except.bind]
+  cases hrun : (Nested.walk ctx layout p lib).run (p.frame σ) with
+  | error e => rfl
+  | ok fr =>
+    have hfr := key fr hrun
+    obtain ⟨g, r⟩ := fr
+    simp only at hfr
+    subst hfr
+    simp [Cursor.cutAfter, Nested.resume, Cursor.rest, hterm]
+    rfl
+
+/-! ### Round 35 (§58): the post-barrier frame from the pin, and `K22RedSums` from the hand counts
+
+Round 34 left the premises of `genK22C_expPost_localStep_fp` and `genK22C_expPost_fin` at the
+post-barrier cursor's frame: the reduction's footprint, `K22RankHeadIn` and the rank-head
+`RegionsIn` at the frame after the reduction, and no pending result and no terminal action. Round 35
+strengthens the two DL-85 pins (`K22MidPin`, `K22PostPin`, now indexed by `L`, the CTA, `bx` and
+`tx`) to carry `K22PostNames`, the worker-free frame facts of the head run's names, from the
+arrival's continuation (`hpin0`) through the return (`Cursor.cut_mid_fixed`: the fixed names are
+kept), and `K22PostPin` also carries `pending = none` and `terminal = none`. Every frame fact then
+comes from the relation: `genK22C_expPost_localStep_pin` reads the pin off `K22SimRel` and
+discharges `hfin`, `hpend`, `hfw`, `hfr`, `hhit` and `htail`. The reduction only binds `sum`
+(`genK22C_expRed_namesExt`), so the rank-head facts carry over to the frame after it. `K22RedSums`
+follows from the hand counts (`K22RedSums_of_counts`): every prefix of the column sums of
+`threadExpertCount` is at most `numTokens · topK` (`threadExpertCount_prefix_le`), which is below
+`2^31` by the launch premise `K22ExpertCountBound` (not derivable: it bounds the parameters).
+Named premises left: the two range scalars' values at the frame (`hvb`, `hve`, from
+`genK22C_expBarrier_rangeCells_inv`) and the column-`tx` counts cells holding the hand counts
+(`hcnt`, the other threads' rows after the barrier). -/
+
+/-- UNSIGNED helper (round 35). The reduction branch `DL:103–108` only adds a binding of `sum`. -/
+theorem genK22C_expRed_namesExt (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true) (lib : Ops.Library) {f g : Expr.Frame} {b : Bool}
+    (hgv : Expr.eval f redGuard = .ok (.boolean b))
+    (h : (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run f = .ok g) :
+    NamesExt [`sum] f g := by
+  rw [stmtFx_branch_run ctx lib hgv] at h
+  cases b
+  · have e : (stmtsFx ctx [] lib).run f = .ok f := rfl
+    simp only [Bool.false_eq_true, if_false] at h
+    rw [e] at h
+    cases h
+    exact NamesExt.of_eq rfl
+  · simp only [if_true] at h
+    refine stmtsFx_namesExt ctx lib [`sum] _ ?_ f g h
+    intro s hs f' g' e
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl | rfl
+    · have hfs : ctx.allocs.find? (·.name == `sum) = some ⟨`sum, .var (.string "int32") none⟩ := by
+        rw [hctx]; rfl
+      exact stmtFx_var_namesExt ctx lib htid [`sum] hfs (by simp) f' g' e
+    · exact stmtFx_index_namesExt ctx lib [`sum] f' g' e
+    · exact NamesExt.of_eq (stmtFx_loop_names ctx lib e)
+    · exact stmtFx_index_namesExt ctx lib [`sum] f' g' e
+
+/-- The prefix sums of a natural-valued function over `List.range` are monotone. -/
+theorem range_map_sum_mono (g : Nat → Nat) {n m : Nat} (h : n ≤ m) :
+    ((List.range n).map g).sum ≤ ((List.range m).map g).sum := by
+  induction h with
+  | refl => exact le_rfl
+  | step _ ih => rw [List.range_succ, List.map_append, List.sum_append]; simp only [List.map_cons,
+      List.map_nil, List.sum_cons, List.sum_nil, add_zero]; omega
+
+theorem range_map_sum_eq (g : Nat → Nat) (n : Nat) :
+    ((List.range n).map g).sum = ∑ i : Fin n, g i := by
+  rw [Fin.sum_univ_eq_sum_range]
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [List.range_succ, List.map_append, List.sum_append, ih, Finset.sum_range_succ]; simp
+
+/-- UNSIGNED helper (round 35). **The column sums of the hand counts are bounded by the routing
+slots**: every prefix over threads `i < n ≤ threads` of `threadExpertCount bx i col` is at most
+`numTokens · topK` (`sum_over_threads_strided`). -/
+theorem threadExpertCount_prefix_le (L : LayoutParams) (bx col : Nat) {n : Nat}
+    (hn : n ≤ L.threads) :
+    ((List.range n).map fun i => L.threadExpertCount bx i col).sum ≤ L.numTokens * L.topK := by
+  refine (range_map_sum_mono _ hn).trans ?_
+  rw [range_map_sum_eq]
+  unfold Layout.LayoutParams.threadExpertCount
+  rw [L.sum_over_threads_strided]
+  calc ∑ t : Fin L.numTokens, ∑ j : Fin L.topK,
+        (if L.topkIdx t j = ((L.expertBegin bx + col : Nat) : Int) then 1 else 0)
+      ≤ ∑ _t : Fin L.numTokens, ∑ _j : Fin L.topK, 1 :=
+        Finset.sum_le_sum fun t _ => Finset.sum_le_sum fun j _ => by split <;> omega
+    _ = L.numTokens * L.topK := by simp
+
+/-- UNSIGNED helper (round 35). **`K22RedSums` from the hand counts.** If the column-`tx` cells
+`[i, tx]`, `i < 256`, of the counts view hold the hand model's counts `threadExpertCount bx i tx`
+(the value thread `i` stores at `.expStore tx`, `expHit_sum_threadExpertCount`), then under
+`K22ExpertCountBound` (`numTokens · topK < 2^31`, a named launch premise) every count and every
+partial sum is in `int32` range. -/
+theorem K22RedSums_of_counts (L : LayoutParams) (hB : K22ExpertCountBound L)
+    (h256 : L.threads = 256) {rsh : Expr.Region} {bx tx : Nat} {σ : DistState}
+    (hc : ∀ i < 256, σ.cell (rowCell rsh i tx) = .of .int (L.threadExpertCount bx i tx)) :
+    K22RedSums rsh tx σ := by
+  unfold K22ExpertCountBound at hB
+  have hP : ∀ n ≤ 256, ((List.range n).map fun i => L.threadExpertCount bx i tx).sum < 2^31 :=
+    fun n hn => (threadExpertCount_prefix_le L bx tx (by omega)).trans_lt hB
+  refine ⟨fun i => (L.threadExpertCount bx i tx : Int), fun i hi => ⟨hc i hi, by beta_reduce; omega, ?_⟩,
+    fun i hi => ?_⟩
+  · beta_reduce
+    have h1 := hP (i + 1) (by omega)
+    rw [List.range_succ, List.map_append, List.sum_append] at h1
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, add_zero] at h1
+    omega
+  · have h1 := hP i hi
+    have e : ((List.range i).map fun j => (L.threadExpertCount bx j tx : Int)).sum =
+        (((List.range i).map fun j => L.threadExpertCount bx j tx).sum : Int) := by
+      rw [Nat.cast_list_sum, List.map_map]; rfl
+    rw [e]
+    omega
+
+/-- UNSIGNED helper (round 35). **`LocalStep` after the DL-85 expert barrier from the pin.** The
+premises of `genK22C_expPost_localStep_fp` at the cursor's frame, discharged from the post-barrier
+pin the relation gives (`K22Seen`, `K22PostPin`: no pending result, no terminal action, and `K22PostNames` under the two phase
+bindings): `hpend`, the reduction's footprint `hfw`/`hfr` (`genK22C_expRed_writes_hand`,
+`genK22C_expRed_reads_hand`), its converse inclusions `hhit` (`genK22C_expRed_hits_hand`, with
+`K22RedSums` from the hand counts, `K22RedSums_of_counts`), the tail `htail`
+(`genK22C_expPost_tail`, the reduction only binds `sum`: `genK22C_expRed_namesExt`) and `hfin`
+(`genK22C_expPost_fin`). Named premises left: the two range scalars' values at the frame
+(`hvb`, `hve`, the DL-85 memory field, `genK22C_expBarrier_rangeCells_inv`), the counts cells of
+column `tx` holding the hand counts (`hcnt`, the other threads' rows after the barrier) and the
+launch premise `K22ExpertCountBound`. -/
+theorem genK22C_expPost_localStep_pin (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s s' : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+    {p : Cursor} (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hsm : bx < L.smBegin) (hb : bx < L.numSMs) (htx : tx < L.threads)
+    (hctx : a.worker.allocs = k22Allocs) (htid : a.worker.tid.isSome = Bool.true)
+    (ha : AllocsScoped a.worker) (h256 : L.threads = 256) (hEPS : L.expertsPerSM = 4)
+    (hB : K22ExpertCountBound L)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)))
+    (hvb : Expr.eval (p.frame s.mem) (sc `expert_begin_idx) = .ok (.integer (bx * 4)))
+    (hve : Expr.eval (p.frame s.mem) (sc `expert_end_idx) =
+      .ok (.integer (min (bx * 4 + 4) (L.numExperts : Int))))
+    (hcnt : ∀ rsh, (p.frame s.mem).names.lookup `tokens_per_expert_per_thread = some (.region rsh) →
+      ∀ i < 256, s.mem.cell (rowCell rsh i tx) = .of .int (L.threadExpertCount bx i tx))
+    (hstep : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
+  rw [hpc, hhand] at hS
+  obtain ⟨htodo, hsig, hpend, hterm, ns, hns, htx1, hth1, hfi1, ⟨rsh, hsh1, hshax, hshd, hsh64, hbase⟩,
+    ⟨rout, hout1, hoax, hobase⟩, ⟨rb, re, hlb1, hle1, hrbL, hreL, hrbS⟩,
+    ⟨ne, nr, hbx1, heps1, hne1, hrps1, hnr1, hner, hnrr, hrb, hexp, hNE, hbt⟩, hfree⟩ := (hS.2.2.2.2.2.2 hk0).2.2.2 p rfl rfl
+  set lib := Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan
+  have hF : ∀ n, (n == SyncCut.phaseName) = Bool.false →
+      (p.frame s.mem).names.lookup n = ns.lookup n := fun n hn => by
+    show p.names.lookup n = _
+    rw [hns, lookup_cons_ne hn, lookup_cons_ne hn]
+  have hltx := (hF `tx (by decide)).trans htx1
+  have hthF := (hF `threads (by decide)).trans hth1
+  have hshF := (hF `tokens_per_expert_per_thread (by decide)).trans hsh1
+  have houtF := (hF `num_tokens_per_expert (by decide)).trans hout1
+  have hlbF := (hF `expert_begin_idx (by decide)).trans hlb1
+  have hleF := (hF `expert_end_idx (by decide)).trans hle1
+  have hfiF : (p.frame s.mem).fixed.contains `i = Bool.false := hfi1
+  have hve' : Expr.eval (p.frame s.mem) (sc `expert_end_idx) = .ok (.integer (min (bx * 4 + 4) ne)) := by
+    rw [← hNE]; exact hve
+  have hrbs : ∀ q ∈ regionSet rb, q ∉ regionSet (k22Var a.worker `sum) :=
+    fun q hq hq' => hrbS (hq.2.symm.trans hq'.2)
+  have hfw := genK22C_expRed_writes_hand cfg clearCfg he a.worker hctx htid ha L rank hltx hthF hfiF
+    houtF hoax hobase hlbF hrbs hvb hve' hbt hEPS hNE
+  have hfr := genK22C_expRed_reads_hand cfg clearCfg he a.worker hctx htid L rank hltx hthF hfiF
+    hshF hshax hbase hlbF hrbL hleF hreL hvb hve' hbt h256 hEPS hNE
+  have hhit : tx < L.expertCount bx →
+      (∀ i < L.threads, k22φ L (Layout.shExpertAddr rank bx i tx) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame s.mem)) ∧
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame s.mem) := by
+    intro hc
+    rw [h256]
+    exact genK22C_expRed_hits_hand cfg clearCfg he a.worker hctx htid L rank hltx hthF hfiF hshF
+      hshax hshd hsh64 hbase houtF hoax hobase hlbF hrbs hvb hve' hbt hEPS hNE hc
+      (K22RedSums_of_counts L hB h256 (hcnt rsh hshF))
+  have hbt' : -2^31 ≤ (bx : Int) * 4 + tx ∧ (bx : Int) * 4 + tx < 2^31 := ⟨by omega, hbt⟩
+  have hgv : Expr.eval (p.frame s.mem) redGuard =
+      .ok (.boolean (decide ((bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
+  have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
+    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
+    exact DSL.atomicName_toString_ne
+  have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
+        g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
+    ((genK22C_expRed_namesExt a.worker hctx htid lib hgv hg).lookup (by simpa using hn)).trans (hF n hn')
+  have hP : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g → RegionsIn k22RankHeadNames (k22Extra L rank) g := by
+    intro g hg n hn r hmem
+    have hns' : n ≠ `sum := by
+      simp only [k22RankHeadNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl <;> decide
+    have hm := (genK22C_expRed_namesExt a.worker hctx htid lib hgv hg).mem (by simpa using hns') hmem
+    change (n, Expr.Scalar.region r) ∈ p.names at hm
+    rw [hns] at hm
+    simp only [List.mem_cons, Prod.mk.injEq, reduceCtorEq, and_false, false_or] at hm
+    exact absurd hm (hfree n hn r)
+  have hfin := genK22C_expPost_fin cfg clearCfg h he hr a.worker hctx htid hst a.signalRegion lib htodo
+    hsig hpend hterm s.mem fun g hg =>
+      ⟨bx, ne, nr, (hG g hg `bx (by decide) (by decide)).trans hbx1,
+        (hG g hg `experts_per_sm (by decide) (by decide)).trans heps1,
+        (hG g hg `num_experts (by decide) (by decide)).trans hne1,
+        (hG g hg `ranks_per_sm (by decide) (by decide)).trans hrps1,
+        (hG g hg `num_ranks (by decide) (by decide)).trans hnr1, hner, hnrr, hrb, hexp⟩
+  have htail : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g →
+      WalkAt (Nested.walkL a.worker [] (Nested.check a.worker a.signalRegion p)
+        ((genBodyC cfg clearCfg).drop 9) [] (.leaf (Nested.check a.worker a.signalRegion p []) []) lib) g
+        (k22Extra L rank) (k22Extra L rank) := fun g hg =>
+    genK22C_expPost_tail cfg clearCfg h he hr L rank a.worker hctx htid hst _ (hP g hg)
+      ((hG g hg `bx (by decide) (by decide)).trans hbx1)
+      ((hG g hg `experts_per_sm (by decide) (by decide)).trans heps1)
+      ((hG g hg `num_experts (by decide) (by decide)).trans hne1)
+      ((hG g hg `ranks_per_sm (by decide) (by decide)).trans hrps1)
+      ((hG g hg `num_ranks (by decide) (by decide)).trans hnr1) hner hnrr hrb hexp
+  exact genK22C_expPost_localStep_fp env σ threads cfg clearCfg h he L rank initH hR hth hagt hsm hb htx
+    hpc hhand hfin hpend hfw hfr hhit htail hstep
+
+/-- UNSIGNED helper (round 35). The head `DL:78–93` only adds bindings named in `k22Head8Names`
+(the first two steps of `genK22_head_namesExt`). -/
+theorem genK22_lowHead8_namesExt (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) {tx : Nat}
+    (htx : tx < 256) (c : Worker) (hctx : c.allocs = k22Allocs) (hk : K22Consts c.consts)
+    (htid : c.tid.isSome = Bool.true) (f : Expr.Frame) (hf : K22StartFrame f) {g1 : Expr.Frame}
+    (h1 : (stmtsFx c ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run f = .ok g1) :
+    NamesExt k22Head8Names f g1 := by
+  let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+  obtain ⟨f3, e3, hn3, -⟩ := genK22_lowHead3_frame cfg clearCfg htx c lib hctx hk f hf
+  rw [k22LowBody_take8_split, stmtsFx_append_run, e3] at h1
+  change (stmtsFx c [dl89, dl90a, dl91, dl93a, dl93] lib).run f3 = .ok g1 at h1
+  have x3 : NamesExt k22Head8Names f f3 := by
+    refine ⟨[(expShAlloc.name, .region (k22View c.storage c.cta c.tid expShAlloc [256, 4])),
+      (`tx, .integer (tx : Int)), (SyncCut.threadsName, .integer ((256 : Nat) : Int))], hn3, ?_⟩
+    intro x hx
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl <;> dsimp only <;> decide
+  have x1 : NamesExt k22Head8Names f3 g1 := by
+    refine stmtsFx_namesExt c lib _ _ (fun s hs f' g' hg => ?_) f3 g1 h1
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl | rfl | rfl
+    · rw [dl89_eq] at hg; exact NamesExt.of_eq (invoke_fields c _ _ hg).1
+    · exact stmtFx_var_namesExt c lib htid _ (by rw [hctx]; rfl) (by decide) f' g' hg
+    · exact stmtFx_index_namesExt c lib _ f' g' hg
+    · exact stmtFx_var_namesExt c lib htid _ (by rw [hctx]; rfl) (by decide) f' g' hg
+    · exact stmtFx_index_namesExt c lib _ f' g' hg
+  exact x3.trans x1
+
+/-- UNSIGNED helper (round 35). **`hpin0` of `genK22C_expSeg_localStep_launch`**: the continuation of
+the DL-85 expert barrier's arrival from the launch's start cursor has `K22MidPin`. The cursor
+(`genK22C_expertBarrier_mid`) binds the phase `1` over the expert segment's end frame `g2`, whose
+names and fixed names are the head run's end frame `g1`'s (`dl95C_take1_fields`); `g1` has the
+frame facts of `K22PostNames` from `genK22_lowHead8_ok`, the start frame (`k22Frame_of_captures`,
+the launch's `num_tokens_per_expert` binding `K22NtpeInput`) and `K22HeadNamesFree` (no region is
+bound to a rank-head name; the head binds only `k22Head8Names`, `genK22_lowHead8_namesExt`). -/
+theorem genK22C_expSeg_pin0 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) {bx tx : Nat} {a : ScaleArgs}
+    {σ0 σ : DistState} {f0 : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hf0 : a.toExecFrame σ0 none = .ok f0) (hbs : a.binders = [`bx])
+    (hfc : K22FrameCaptures a) (hk : K22Consts a.consts) (hfree : K22HeadNamesFree a)
+    (hctx : a.worker.allocs = k22Allocs) (hcta : a.worker.cta = Layout.layoutCta rank bx)
+    (hstE : a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread")
+    (h256 : L.threads = 256) (htx : tx < L.threads)
+    (hf : K22StartFrame ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σ))
+    (hph : f0.names.lookup SyncCut.phaseName = none)
+    {ne nr : Int} (hbx : f0.names.lookup `bx = some (.integer bx))
+    (hne : a.consts.lookup `num_experts = some (.integer ne))
+    (hnr : a.consts.lookup `num_ranks = some (.integer nr))
+    (hfi : f0.fixed.contains `i = Bool.false)
+    (hntpe : K22NtpeInput L rank f0) (hNE : (L.numExperts : Int) = ne)
+    (hb31 : (bx : Int) * 4 + 4 < 2^31) (hner : -2^31 ≤ ne ∧ ne + 4 < 2^31)
+    (hnrr : -2^31 ≤ nr ∧ nr < 2^31)
+    (hrb : -2^31 ≤ ((bx : Int) - (ne + 3) / 4) * 8 ∧ ((bx : Int) - (ne + 3) / 4) * 8 + 8 < 2^31)
+    (hexp : (bx : Int) < (ne + 3) / 4) (hbt : (bx : Int) * 4 + tx < 2^31)
+    {g1 g2 : Expr.Frame}
+    (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σ) = .ok g1)
+    (h2 : (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).take 1)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 = .ok g2) :
+    ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) σ =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p' := by
+  intro k1 hnext vs p' hp'
+  have htx256 : tx < 256 := h256 ▸ htx
+  have hag : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt, hcta]
+  have hag' : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt]
+  obtain ⟨heps, hrps, hne', hnr', hth'⟩ := k22Frame_of_captures hf0 hbs hfc hk
+  obtain ⟨g1', h1', hb1, he1, hth1, hph1, hl1, hfx1, htx1, hsh1, hlb1, hle1, -⟩ :=
+    genK22_lowHead8_ok cfg clearCfg htx256 a.worker hctx
+      (by rw [k22Worker_consts]; exact hk) hag (k22Worker_tid a) (k22Worker_storage_ne a) _ hf hbx heps
+      (hne'.trans hne) ⟨by omega, hb31⟩ ⟨hner.1, by omega⟩
+  cases h1.symm.trans h1'
+  have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true) := by
+    rw [eval_expertGuard hb1 he1, decide_eq_true (lt_min (by omega) (by omega))]
+  obtain ⟨hn2, hfx2, -⟩ := dl95C_take1_fields cfg clearCfg a.worker _ h2
+  have hX := genK22_lowHead8_namesExt cfg clearCfg htx256 a.worker hctx
+    (by rw [k22Worker_consts]; exact hk) (k22Worker_tid a) _ hf h1
+  have hS : ∀ n, n ∉ k22Head8Names → g2.names.lookup n = f0.names.lookup n := fun n hn => by
+    rw [hn2]; exact hl1 n hn
+  have hthr : SyncCut.threadsOf g2.names = .ok 256 := by rw [hn2]; exact hth1
+  have hk0 : SyncCut.phaseOf g2.names = .ok 0 := by
+    rw [hn2, hph1]
+    show SyncCut.phaseOf f0.names = _
+    simp [SyncCut.phaseOf, hph]
+  obtain ⟨-, -, -, -, -, -, hmid⟩ := genK22C_expertBarrier_mid cfg clearCfg h he hr a.worker a.signalRegion
+    _ rfl rfl rfl rfl hag' σ h1 hg1 h2 hthr hk0 hnext hp'
+  refine hmid L bx ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hn2]; exact htx1
+  · exact (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hth'
+  · rw [hfx2, hfx1]; simpa [expShAlloc] using hfi
+  · refine ⟨_, by rw [hn2]; exact hsh1, rfl, rfl, rfl, ?_⟩
+    simp [k22View, expShAlloc, Allocation.addr, AllocForm.space, hcta, hstE]
+  · obtain ⟨rout, hlo, hobase, hoax⟩ := hntpe
+    exact ⟨rout, (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hlo, hoax, hobase⟩
+  · refine ⟨_, _, by rw [hn2]; exact hlb1, by rw [hn2]; exact hle1, k22Var_local _ _,
+      k22Var_local _ _, fun h' => ?_⟩
+    have e : (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString := DSL.atomicName_toString_ne
+    exact e (by injection h')
+  · refine ⟨ne, nr, (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hbx,
+      (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans heps,
+      (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans (hne'.trans hne),
+      (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hrps,
+      (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans (hnr'.trans hnr),
+      hner, hnrr, hrb, hexp, hNE, hbt⟩
+  · intro n hn r hm
+    have hn8 : n ∉ k22Head8Names := by
+      simp only [k22RankHeadNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl <;> simp [k22Head8Names, SyncCut.threadsName]
+    rw [hn2] at hm
+    have hm0 := hX.mem hn8 hm
+    have hR0 := k22_regionsIn_start_free (Ns := k22RankHeadNames) hf0 hfree
+      (by simp [k22RankHeadNames, k22HeadFpNames]) ∅ (k22LowBody cfg clearCfg tx) σ
+    exact hR0 n hn r hm0 ⟨rfl, rfl⟩
+
+/-- UNSIGNED helper (round 35). **`LocalStep` at the expert start segment with `hpin0`
+discharged**: `genK22C_expSeg_localStep_launch` with `hpin0` from `genK22C_expSeg_pin0` on the head
+and expert-segment runs of `genK22C_expertBarrier_curSim_frame`. In place of `hpin0` it asks the
+launch facts `K22PostNames` reads: the `num_ranks` capture with its range, the launch binding of
+`num_tokens_per_expert` (`K22NtpeInput`), the expert-CTA bound `bx < ceildiv(num_experts, 4)` with
+the rank head's `int32` guards, and `bx · 4 + tx < 2^31`. -/
+theorem genK22C_expSeg_localStep_launch_pin (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s s' : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+    {σ0 : DistState} {f0 : Expr.Frame}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+      some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)))
+    (hf0 : a.toExecFrame σ0 none = .ok f0) (hbs : a.binders = [`bx])
+    (hfc : K22FrameCaptures a) (hk : K22Consts a.consts) (hfree : K22HeadNamesFree a)
+    (hctx : a.worker.allocs = k22Allocs) (hcta : a.worker.cta = Layout.layoutCta rank bx)
+    (hstE : a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread")
+    (hsm : bx < L.smBegin) (hb : bx < L.numSMs) (h256 : L.threads = 256) (htx : tx < L.threads)
+    (hf : K22StartFrame ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem))
+    (hph : f0.names.lookup SyncCut.phaseName = none)
+    {ne nr : Int} (hbx : f0.names.lookup `bx = some (.integer bx))
+    (hne : a.consts.lookup `num_experts = some (.integer ne))
+    (hnr : a.consts.lookup `num_ranks = some (.integer nr))
+    (hnt : f0.names.lookup `num_tokens = some (.integer L.numTokens))
+    (hfi : f0.fixed.contains `i = Bool.false) (hfj : f0.fixed.contains `j = Bool.false)
+    (htopk : K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem))
+    (hntpe : K22NtpeInput L rank f0)
+    (hB : K22ExpertCountBound L) (hEPS : L.expertsPerSM = 4) (hNE : (L.numExperts : Int) = ne)
+    (hb31 : (bx : Int) * 4 + 4 < 2^31) (hner : -2^31 ≤ ne ∧ ne + 4 < 2^31)
+    (hnrr : -2^31 ≤ nr ∧ nr < 2^31)
+    (hrb : -2^31 ≤ ((bx : Int) - (ne + 3) / 4) * 8 ∧ ((bx : Int) - (ne + 3) / 4) * 8 + 8 < 2^31)
+    (hexp : (bx : Int) < (ne + 3) / 4) (hbt : (bx : Int) * 4 + tx < 2^31)
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0)
+    (hstep : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hag' : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt]
+  have hner' : -2^31 ≤ ne ∧ ne < 2^31 := ⟨hner.1, by omega⟩
+  have hexp' : (bx : Int) * 4 < ne := by omega
+  obtain ⟨g1, h1, g2, h2, -⟩ := genK22C_expertBarrier_curSim_frame cfg clearCfg h he hr L rank bx
+    tx (tx / 32) a a.signalRegion σ0 s.mem hf0 hbs hfc hk hcta hag' (h256 ▸ htx) hctx (k22Worker_tid a) hf
+    hph hbx hne hnt hfi hfj htopk h256 hB hb31 hner' hexp' (k22LowBody cfg clearCfg tx)
+  exact genK22C_expSeg_localStep_launch env σ threads cfg clearCfg h he hr L rank initH hR hth hagt hpc
+    hhand hf0 hbs hfc hk hfree hctx hcta hstE hsm hb h256 htx hf hph hbx hne hnt hfi hfj htopk hB hEPS
+    hNE hb31 hner' hexp'
+    (genK22C_expSeg_pin0 cfg clearCfg h he hr L rank hagt hf0 hbs hfc hk hfree hctx hcta hstE h256 htx
+      hf hph hbx hne hnr hfi hntpe hNE hb31 hner hnrr hrb hexp hbt h1 h2) hseen hstep
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
