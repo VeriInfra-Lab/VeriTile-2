@@ -127,4 +127,72 @@ theorem recv_poll_heads :
     k25Recv.headD .breakLoop = .whileLoop pollC (pollBody k25Recv) ∧
     k26Recv.headD .breakLoop = .whileLoop pollC (pollBody k26Recv) := ⟨rfl, rfl⟩
 
+
+/-! ## `hpub_1557_row12` reduced to the read after the named barrier
+
+#1557 row 12 (`Cursor.namedSyncThreads_round_tileScale`, #2887 package, not on main) is a cursor
+fact: the cut of a named `T.sync_threads` emits an arrival and a return wait and keeps the frame. It
+names no state of the text reading `R` and no memory value, so as a hypothesis it does not give
+`hpub_1557_row12`. What the receiver round needs is one value fact per thread and round, on the read
+`cached_channel_tail_idx = shared_channel_tail_idx[..]` right after the barrier (`DD:462` / `DD:704`).
+`k25_hpub_of_read` / `k26_hpub_of_read` show that this fact gives `hpub_1557_row12`; the rest of the
+round does not write the tail. -/
+
+/-- After `sync :: rd :: tl` with `tl` not writing the tail, the tail is what `rd` left. -/
+theorem rest_tail_of_read {R : RecvReading σ} {sync rd : Statement} {tl : List Statement}
+    (hps : plain sync = Bool.true) (hpr : plain rd = Bool.true) (htl : tailN ∉ writesL tl)
+    {p s' : σ} {e : Exit} (h : Run R.toReading p (sync :: rd :: tl) s' e) :
+    ∃ q q', R.leaf p sync q ∧ R.leaf q rd q' ∧ R.val s' tailN = R.val q' tailN := by
+  obtain ⟨q₁, l₁, r₁⟩ := run_leaf_cons hps h
+  obtain ⟨q₂, l₂, r₂⟩ := run_leaf_cons hpr r₁
+  exact ⟨q₁, q₂, l₁, l₂, run_frame r₂ htl⟩
+
+/-- **`hpub_1557_row12` for K25 from the read at `DD:462` (candidate).** Thread 0 (`u0`, poll exit
+`p0`) and a receiver thread (`u`, poll exit `pj`) of one `responsible_rank` run `N` rounds. If in
+round `r` the read after the named barrier `DD:461` returns thread 0's published tail
+`R.val (p0 r) tailN` (`hrd0`, `hrdj`: the missing value fact), then `hpub_1557_row12` holds. -/
+theorem k25_hpub_of_read (R : RecvReading σ) (N : Nat) (u0 p0 u pj : Nat → σ)
+    (h0 : ∀ r < N, ∃ e, Run R.toReading (p0 r) (k25Recv.drop 1) (u0 (r + 1)) e)
+    (hj : ∀ r < N, ∃ e, Run R.toReading (pj r) (k25Recv.drop 1) (u (r + 1)) e)
+    (hrd0 : ∀ r < N, ∀ q q', R.leaf (p0 r) ((k25Recv.drop 1).headD .breakLoop) q →
+      R.leaf q ((k25Recv.drop 2).headD .breakLoop) q' → R.val q' tailN = R.val (p0 r) tailN)
+    (hrdj : ∀ r < N, ∀ q q', R.leaf (pj r) ((k25Recv.drop 1).headD .breakLoop) q →
+      R.leaf q ((k25Recv.drop 2).headD .breakLoop) q' → R.val q' tailN = R.val (p0 r) tailN) :
+    ∀ r < N, R.val (u0 (r + 1)) tailN = R.val (p0 r) tailN ∧
+      R.val (u (r + 1)) tailN = R.val (p0 r) tailN := by
+  have hc := k25_recv_checks
+  have hdr : k25Recv.drop 1 = (k25Recv.drop 1).headD .breakLoop ::
+      (k25Recv.drop 2).headD .breakLoop :: k25Recv.drop 3 := by rfl
+  have htl : tailN ∉ writesL (k25Recv.drop 3) := by decide +kernel
+  intro r hr
+  obtain ⟨e₀, r₀⟩ := h0 r hr
+  obtain ⟨e₁, r₁⟩ := hj r hr
+  rw [hdr] at r₀ r₁
+  obtain ⟨q, q', l, l', ht⟩ := rest_tail_of_read hc.2.2.2.2.1 hc.2.2.2.2.2.1 htl r₀
+  obtain ⟨w, w', m, m', hu⟩ := rest_tail_of_read hc.2.2.2.2.1 hc.2.2.2.2.2.1 htl r₁
+  exact ⟨ht.trans (hrd0 r hr q q' l l'), hu.trans (hrdj r hr w w' m m')⟩
+
+/-- **`hpub_1557_row12` for K26 from the read at `DD:704` (candidate)**, as `k25_hpub_of_read`, after the
+named barrier `DD:703`. -/
+theorem k26_hpub_of_read (R : RecvReading σ) (N : Nat) (u0 p0 u pj : Nat → σ)
+    (h0 : ∀ r < N, ∃ e, Run R.toReading (p0 r) (k26Recv.drop 1) (u0 (r + 1)) e)
+    (hj : ∀ r < N, ∃ e, Run R.toReading (pj r) (k26Recv.drop 1) (u (r + 1)) e)
+    (hrd0 : ∀ r < N, ∀ q q', R.leaf (p0 r) ((k26Recv.drop 1).headD .breakLoop) q →
+      R.leaf q ((k26Recv.drop 2).headD .breakLoop) q' → R.val q' tailN = R.val (p0 r) tailN)
+    (hrdj : ∀ r < N, ∀ q q', R.leaf (pj r) ((k26Recv.drop 1).headD .breakLoop) q →
+      R.leaf q ((k26Recv.drop 2).headD .breakLoop) q' → R.val q' tailN = R.val (p0 r) tailN) :
+    ∀ r < N, R.val (u0 (r + 1)) tailN = R.val (p0 r) tailN ∧
+      R.val (u (r + 1)) tailN = R.val (p0 r) tailN := by
+  have hc := k26_recv_checks
+  have hdr : k26Recv.drop 1 = (k26Recv.drop 1).headD .breakLoop ::
+      (k26Recv.drop 2).headD .breakLoop :: k26Recv.drop 3 := by rfl
+  have htl : tailN ∉ writesL (k26Recv.drop 3) := by decide +kernel
+  intro r hr
+  obtain ⟨e₀, r₀⟩ := h0 r hr
+  obtain ⟨e₁, r₁⟩ := hj r hr
+  rw [hdr] at r₀ r₁
+  obtain ⟨q, q', l, l', ht⟩ := rest_tail_of_read hc.2.2.2.2.1 hc.2.2.2.2.2.1 htl r₀
+  obtain ⟨w, w', m, m', hu⟩ := rest_tail_of_read hc.2.2.2.2.1 hc.2.2.2.2.2.1 htl r₁
+  exact ⟨ht.trans (hrd0 r hr q q' l l'), hu.trans (hrdj r hr w w' m m')⟩
+
 end VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
