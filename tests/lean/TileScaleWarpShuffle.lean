@@ -4,11 +4,13 @@ import bench.tilelang.deepep_v1.intranode.NcAdmission
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.Scoped
+import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 
 /-! #2804 F6b. Warp exchanges on the DeepEP sites, taken from the quoted references:
 `T.tvm_warp_shuffle` at K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K27 `DC:62` and K28
 `DC:297`, and `T.warp_any` at K28 `DC:285`. The last part (#2804 P12) takes the K27 body that the
-generated launch runs. -/
+generated launch runs. The part after it (#2804 P14) takes the K23 body and its `T.warp_reduce_sum`
+at `DD:111`. -/
 namespace TileScaleWarpShuffleTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 
@@ -387,6 +389,129 @@ private def inExpr : Value := .binary .add (dc62With `T.tvm_warp_shuffle (.neg (
     | .error e => e == "unsupported scalar expression"
     | .ok _ => Bool.false
   | .error _ => Bool.false
+
+/-! ## `T.warp_reduce_sum` in the generated launch (#2804 P14, K23 `DD:111`) -/
+
+/-- The K23 body the generated launch runs (`Program.threadBody`, F14): `cnt` is the cell
+`cnt[0]`, so `DD:111` is `cnt[0] = T.warp_reduce_sum(cnt[0])`. -/
+private def k23Gen : Scale.ThreadBody :=
+  match VeriTile.Bench.References.NotifyDispatchPatched.programP1.threadBody with
+  | .ok b => b
+  | .error _ => ⟨[], []⟩
+
+private def cnt0 : Value := .index `cnt [.atIndex (.integer 0)]
+private def dd111 : Statement := .assign (.index `cnt [.atIndex (.integer 0)]) (.call `T.warp_reduce_sum [.pos cnt0])
+
+/-- One rank, two channels (so CTA 1 has one dst rank), four tokens: the factory parameters and
+statements, P1′ as `rank = 0`, then the generated code. -/
+private def k23Body (code : List Statement) : List Statement :=
+  [fact `num_ranks 1, fact `num_experts 2, fact `num_channels 2, fact `expert_alignment 1,
+   fact `threads 128, fact `num_local_experts 2, fact `num_warps 4, fact `num_tokens 4, fact `rank 0] ++ code
+
+private def boolTensor : Expr.Scalar :=
+  .region { base := ⟨.global 0, ⟨"is_token_in_rank"⟩, 0⟩, axes := Expr.denseAxes [4, 1], dtype := .bool }
+
+/-- Thread `tx` of CTA `b` of `T.Kernel(num_ranks + 1, threads=threads)` on rank 0 of 1. -/
+private def k23Args (b tx : Nat) : ScaleArgs where
+  rank := 0
+  numRanks := 1
+  cta := ⟨0, [b]⟩
+  grid := [2]
+  binders := [`bx]
+  threads := [128, 1, 1]
+  threadCoord := [tx, 0, 0]
+  tensors := [(`num_tokens_per_rank, dense "num_tokens_per_rank" [1]),
+    (`num_tokens_per_expert, dense "num_tokens_per_expert" [2]),
+    (`is_token_in_rank, boolTensor),
+    (`moe_recv_counter_mapped, dense "moe_recv_counter_mapped" [1]),
+    (`moe_recv_expert_counter_mapped, dense "moe_recv_expert_counter_mapped" [2]),
+    (`per_rank_buffer, dense "per_rank_buffer" [1, 1]), (`per_expert_buffer, dense "per_expert_buffer" [1, 2]),
+    (`barrier_signal, dense "barrier_signal" [1]), (`rank_prefix_matrix, dense "rank_prefix_matrix" [1, 1]),
+    (`channel_prefix_matrix, dense "channel_prefix_matrix" [1, 2]),
+    (`channel_start_offset, dense "channel_start_offset" [2, 1]), (`channel_end_offset, dense "channel_end_offset" [2, 1]),
+    (`channel_head_idx, dense "channel_head_idx" [2, 1]), (`channel_tail_idx, dense "channel_tail_idx" [2, 1])]
+  allocs := k23Gen.allocs
+  support := Ops.supportConservative
+
+private def k23Start (code : List Statement) (b tx : Nat) : Except String Cursor :=
+  WarpShuffle.generatedStart (k23Args b tx) σ1 (k23Body code) []
+private def k23Err (code : List Statement) : String := errorOf (k23Start code 1 0)
+
+-- `DD:111` is the one site of the generated K23 body, in its cell form.
+#guard (find (· == dd111) k23Gen.code).isSome
+#guard (WarpShuffle.rewrite k23Gen.code).2 == 1
+-- Before #2804 P14 the start was `initialCursor` on the unrewritten body, and `DD:111`'s value
+-- has no `Expr.eval` reading.
+#guard match (k23Args 1 0).toExecFrame σ1 with
+  | .ok f => match Expr.eval f (.call `T.warp_reduce_sum [.pos (.integer 0)]) with
+    | .error e => e == "unsupported scalar expression"
+    | .ok _ => Bool.false
+  | .error _ => Bool.false
+-- The convergence and source-lane check passes at every thread with no launch premise: the
+-- `DD:57` unpacking now classifies `warp_id = tx // 32` as warp-uniform on its own, the
+-- `DD:102` channel loop starts at `warp_id`, and `cnt` is stored at `DD:108` before the lane
+-- loop of `DD:109`.
+#guard (List.range 128).all fun tx => WarpShuffle.check 0 [128, 1, 1] tx (k23Body k23Gen.code) matches .ok (1, [])
+-- Every thread of both CTAs starts: `DD:111` reads this thread's cell
+-- `#warp_exchange[0, #warp_occurrence[0]]`, the counter starts at 0, and no reduction is left.
+#guard [0, 1].all fun b => (List.range 128).all fun tx => match k23Start k23Gen.code b tx with
+  | .ok p => p.todo.head? == some (.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)) &&
+      (find (· == .assign (.index `cnt [.atIndex (.integer 0)]) (WarpShuffle.received 0)) p.todo).isSome &&
+      !calls `T.warp_reduce_sum p.todo &&
+      (p.names.lookup WarpShuffle.exchangeName).isSome && (p.names.lookup WarpShuffle.occurrenceName).isSome
+  | .error _ => Bool.false
+-- In the start frame the cell read of `DD:111` evaluates.
+#guard match k23Start k23Gen.code 1 0 with
+  | .ok p => (Expr.eval (p.frame σ1) (WarpShuffle.received 0)).toBool
+  | .error _ => Bool.false
+
+/-! ### Refusals of `T.warp_reduce_sum` -/
+
+private def setDd111 (v : Value) : Statement → Statement
+  | s => if s == dd111 then .assign (.index `cnt [.atIndex (.integer 0)]) v else s
+
+-- The four other reductions have no reading.
+#guard [`T.warp_reduce_max, `T.warp_reduce_min, `T.warp_reduce_bitand, `T.warp_reduce_bitor].all fun c =>
+  k23Err (mapS (setDd111 (.call c [.pos cnt0])) k23Gen.code) == WarpShuffle.reduceKindRefusal
+-- The pinned call takes one value; the `value=` keyword is that value.
+#guard k23Err (mapS (setDd111 (.call `T.warp_reduce_sum [.pos cnt0, .pos (.integer 1)])) k23Gen.code) ==
+  WarpShuffle.reduceArgsRefusal
+#guard k23Err (mapS (setDd111 (.call `T.warp_reduce_sum [.keyword `val cnt0])) k23Gen.code) ==
+  WarpShuffle.reduceArgsRefusal
+#guard k23Err (mapS (setDd111 (.call `T.warp_reduce_sum [.keyword `value cnt0])) k23Gen.code) == ""
+/-- Put `DD:111` under the condition `c`, in the loop body that holds it. -/
+private def under111 (c : Value) : Statement → Statement
+  | s@(.loop bs it a body) => if body.contains dd111 then
+      .loop bs it a (body.map fun x => if x == dd111 then .branch c [dd111] [] else x) else s
+  | s => s
+-- `DD:111` under the lane-divergent `lane_id < 16`.
+#guard k23Err (mapS (under111 (.binary .lt (.ident `lane_id) (.integer 16))) k23Gen.code) ==
+  WarpShuffle.divergentRefusal
+-- Under `tx < num_tokens` it needs the launch premise `32 ∣ num_tokens ∧ 0 < num_tokens`, which
+-- the generated launch does not state.
+#guard k23Err (mapS (under111 (.binary .lt (.ident `tx) (.ident `num_tokens))) k23Gen.code) ==
+  WarpShuffle.premiseRefusal
+-- Without the `DD:108` store `cnt = 0`, a lane reads `cnt` before its first store.
+private def dropInit : Statement → Statement
+  | .loop bs it a body => .loop bs it a (body.filter (· != .assign (.index `cnt [.atIndex (.integer 0)]) (.integer 0)))
+  | s => s
+#guard k23Err (mapS dropInit k23Gen.code) == "warp exchange source lane 0 reads cnt before its first store"
+-- A reduction that is not the whole value of an assignment is refused by the check; with no
+-- other site in the body the start keeps it, and `Expr.eval` has no reading for it.
+private def plusOne : Value := .binary .add (.call `T.warp_reduce_sum [.pos cnt0]) (.integer 1)
+#guard errorOf (WarpShuffle.check 0 [128, 1, 1] 0 (k23Body (mapS (setDd111 plusOne) k23Gen.code))) ==
+  WarpShuffle.reduceShapeRefusal
+#guard (WarpShuffle.rewrite (mapS (setDd111 plusOne) k23Gen.code)).2 == 0
+-- With a second site (a warp sum into a name) the start refuses it by name.
+#guard k23Err (mapS (setDd111 plusOne) k23Gen.code ++
+  [.assign (.variable `y) (.call `T.warp_reduce_sum [.pos (.integer 1)])]) == WarpShuffle.reduceShapeRefusal
+
+-- The reading: every lane receives the sum of the 32 operands.
+example (vals : Fin 32 → Int) (l l' : Fin 32) :
+    WarpShuffle.receive .sum vals 0 l = WarpShuffle.receive .sum vals 5 l' := rfl
+
+#print axioms WarpShuffle.receive_sum
+#print axioms WarpShuffle.faithful_sum
 
 #print axioms WarpShuffle.generatedStart_none
 #print axioms Unroll.threadLaunchLib_start
