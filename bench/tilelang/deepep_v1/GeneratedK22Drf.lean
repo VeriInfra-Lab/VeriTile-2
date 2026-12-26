@@ -295,6 +295,10 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    step writer 1's `hloc` inventory found missing: a rank-CTA thread after the DL-85 rank barrier,
    against the hand reduction `DL:147–152` and the `num_tokens_per_rank` store
    (`k22Launch_rankRedRun`), with the named premises `hnest`, `hfin` and `hocc`.
+37. **`hfree0` on a witness; `hstX` (round 22, §42).** `k22Dyn_witness_hfree0` shows `hfree0` on
+   writer 1's four-tensor witness. The literal storage premises (`hstX`, `hstR`, `hstE`) are not
+   provable on any launch, since the kernel cannot evaluate `Name.toString`;
+   `genK22C_run_rankCta_noConflictD` drops `hstX`.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -303,8 +307,8 @@ at count 2 under `LocalStep`, the start-frame premises and two named launch prem
 arguments; segments after count 4 (§40 stops at count 4);
 the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
-pre-barrier pairs of one rank CTA beyond the named premises of §§39–40 (`hfree0`, the default
-counts-buffer name);
+pre-barrier pairs of one rank CTA beyond the named premises of §§39–40 (`hfree0`, shown on a
+witness in §42, and the literal storage premise `hstR` of `K22Count2Prem`);
 cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
 CTAs; and so `DRF` itself; `SoundLaunch`. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
@@ -10103,5 +10107,167 @@ theorem genK22C_rankPost_localStep (env : Dist.Launch Unit) (σ : DistState)
       exact hocc _ acc
     · refine Or.inl ⟨?_, hpcH⟩
       simp only [Function.update_self, hnx, hfin, Next.cursor]
+
+/-! ## 42. `hfree0` and `hstX` on a launch (round 22)
+
+`k22Dyn_witness_hfree0`: on writer 1's witness arguments with the four tensors (`k22WArgsTen bx`,
+expert CTA 1 and rank CTA 8, launch values `k22WVals`), the dynamic start frame binds no name of
+`k22HeadTNames` (`hfree0`), for every configuration and every memory.
+
+`hstX` as stated (`storage n = "…"` with a string literal) is not provable on any launch:
+`ScaleArgs.worker` keeps the default storage map `fun n => n.toString` (`k22_storage_default`), and
+the kernel cannot evaluate `Name.toString` on a literal, since `Name.escapePart` calls a `partial`
+function (see `VeriTile.TileLang.DSL.RegionName`). The same holds for the literal storage premises
+`hstR` (a field of `K22Count2Prem`) and writer 1's `hstE`/`hstR`. What the proofs use is that two
+workers' storage maps agree, and that the two shared buffers have different storage names; both
+hold on every launch. `genK22C_run_seg0_noConflictD` and `genK22C_run_rankCta_noConflictD` are the
+round-21 theorems without the literal storage premises of their own (`hstE`, `hstR` and their
+primed copies; `hstX` and `hstX'`). `genK22C_run_rankCta_noConflictD` still takes `K22Count2Prem`,
+whose field `hstR` is a literal storage premise. -/
+
+/-- UNSIGNED (round 22). **The default storage map**: `ScaleArgs.worker` names every allocation by
+`Name.toString`. -/
+theorem k22_storage_default (a : ScaleArgs) (n : Name) : a.worker.storage n = n.toString := rfl
+
+/-- UNSIGNED (round 22). **`hfree0` on the witness launch with the four tensors.** For the expert
+CTA `1` and the rank CTA `8` of writer 1's witness grid, every configuration and every memory `v`:
+the dynamic start frame of `k22WArgsTen bx` with the launch values `k22WVals` exists and binds no
+name of `k22HeadTNames`. -/
+theorem k22Dyn_witness_hfree0 {bx : Nat} (hbx : bx = 1 ∨ bx = 8) (cfg : K22BarrierCfg)
+    (v : Addr → VeriTile.Triton.MemCell) :
+    ∃ g0, (k22WArgsTen bx).toExecFrameDyn ((genProgram cfg).launchDims k22WVals) (k22WMemV v)
+        none = .ok g0 ∧ ∀ m ∈ k22HeadTNames, g0.names.lookup m = none := by
+  rw [k22WDims_eq]
+  rcases hbx with rfl | rfl <;>
+  exact ⟨_, rfl, fun m hm => by
+    simp only [k22HeadTNames, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with rfl | rfl | rfl | rfl | rfl <;> rfl⟩
+
+/-- UNSIGNED (round 22). **`genK22C_run_seg0_noConflictT` without the literal storage premises.** The
+two workers' storage maps are the default (`k22_storage_default`), so their head views agree, and
+the two shared buffers' storage names differ (`atomicName_toString_ne`). -/
+theorem genK22C_run_seg0_noConflictD (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (hc : LoweredAllocs cfg) (σI : DistState)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {g t tx g' t' tx' : Nat} {f0 f0' : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g t) (hag : a.worker.agent = .thread a.worker.cta g t)
+    (hA' : a'.threadAgent = .thread a'.worker.cta g' t')
+    (hag' : a'.worker.agent = .thread a'.worker.cta g' t') (hne : t ≠ t')
+    (hcta : a'.worker.cta = a.worker.cta)
+    (hctx : a.worker.allocs = k22Allocs) (hk : K22Consts a.worker.consts)
+    (hctx' : a'.worker.allocs = k22Allocs) (hk' : K22Consts a'.worker.consts)
+    (htxq : evalQueryNat a `T.get_thread_binding none = .ok tx)
+    (htxq' : evalQueryNat a' `T.get_thread_binding none = .ok tx')
+    (hf0 : a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ none = .ok f0) (hf0' : a'.toExecFrameDyn ((genProgram cfg).launchDims vals) σ none = .ok f0')
+    (hfree0 : ∀ m ∈ k22HeadTNames, f0.names.lookup m = none)
+    (hfree0' : ∀ m ∈ k22HeadTNames, f0'.names.lookup m = none)
+    (hhead : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3)
+    (hhead' : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a'.worker tx' ((k22P0 cfg clearCfg f0' tx').frame σ') g1 g2 g3)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads vals cfg clearCfg)
+        ((genLaunchC env σ threads vals cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' t)
+    (hown' : ∀ x ch y cs', Run (genLaunchC env σ threads vals cfg clearCfg)
+        ((genLaunchC env σ threads vals cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y →
+      ch ≠ .agent a'.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g'', o.owner ≠ .thread a'.worker.cta g'' t')
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads vals cfg clearCfg)
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σI) cs f)
+    {i j : Nat} {R W R' W' : Set Addr}
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (h0 : seenOf (f.history.take i) a.threadAgent = 0)
+    (h0' : seenOf (f.history.take j) a'.threadAgent = 0)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False :=
+  genK22C_run_seg0_noConflict env σ threads (vals := vals) cfg clearCfg h he hr L hc σI hth hth' hA hag hA' hag' hne
+    (k22HeadViews_eq hcta rfl rfl)
+    (by rw [show expShAlloc.name = `tokens_per_expert_per_thread from rfl,
+      show rankShAlloc.name = `tokens_per_rank_per_thread from rfl, k22_storage_default,
+      k22_storage_default]
+        exact VeriTile.TileLang.DSL.atomicName_toString_ne)
+    htxq htxq' hf0 hf0' hhead hhead' hown hown'
+    (genK22C_headFp_of env σ threads (vals := vals) cfg clearCfg h he hr hth hag hctx hk hfree0 hhead)
+    (genK22C_headFp_of env σ threads (vals := vals) cfg clearCfg h he hr hth' hag' hctx' hk' hfree0' hhead')
+    r hx hy h0 h0' hax hay hwr
+
+/-- UNSIGNED (round 22). **`genK22C_run_rankCta_noConflict` without `hstX` and `hstX'`**, by
+`genK22C_run_seg0_noConflictD` at count 0. The other premises are those of the round-21 theorem. -/
+theorem genK22C_run_rankCta_noConflictD (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat)
+    (h256 : L.threads = 256) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ) u0)
+    (hb31 : L.rankBegin bx + 256 < 2^31) (hc8 : L.rankCount bx ≤ 8)
+    (hcN : L.rankBegin bx + L.rankCount bx ≤ L.numRanks)
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads vals cfg clearCfg)
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ) cs f)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' g g' : Nat} {f0 f0' : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hne : tx ≠ tx') (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (P : K22Count2Prem σ cfg vals L rank bx a tx f0) (P' : K22Count2Prem σ cfg vals L rank bx a' tx' f0')
+    (hfree0 : ∀ m ∈ k22HeadTNames, f0.names.lookup m = none)
+    (hfree0' : ∀ m ∈ k22HeadTNames, f0'.names.lookup m = none)
+    (ha : AllocsScoped a.worker) (ha' : AllocsScoped a'.worker)
+    (hsum : a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum)
+    (hsum' : a'.worker.storage `rank_begin_idx ≠ a'.worker.storage `sum)
+    (hout : ∃ r, f0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (hout' : ∃ r, f0'.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    {i j c : Nat} {R W R' W' : Set Addr} (hc4 : c ≤ 4)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (hi : seenOf (f.history.take i) a.threadAgent = c)
+    (hj : seenOf (f.history.take j) a'.threadAgent = c)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False := by
+  have hA : a.threadAgent = .thread a.worker.cta (tx / 32) tx := by rw [hagt, P.hcta]
+  have hA' : a'.threadAgent = .thread a'.worker.cta (tx' / 32) tx' := by rw [hagt', P'.hcta]
+  have hag : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by rw [hwag, P.hcta]
+  have hag' : a'.worker.agent = .thread a'.worker.cta (tx' / 32) tx' := by rw [hwag', P'.hcta]
+  have hown := genK22C_hown_sim env σ threads (vals := vals) cfg clearCfg L rank initH hloc hR (A := a.threadAgent)
+    (c := a.worker.cta) (t := tx) hA
+  have hown' := genK22C_hown_sim env σ threads (vals := vals) cfg clearCfg L rank initH hloc hR
+    (A := a'.threadAgent) (c := a'.worker.cta) (t := tx') hA'
+  have hh := k22Count2Prem_hhead h hag P
+  have hh' := k22Count2Prem_hhead h hag' P'
+  interval_cases c
+  · exact genK22C_run_seg0_noConflictD env σ threads (vals := vals) cfg clearCfg h he hr L P.hc σ hth hth' hA hag
+      hA' hag' hne (P'.hcta.trans P.hcta.symm) P.hctx P.hk P'.hctx P'.hk
+      P.htxq P'.htxq P.hf0 P'.hf0 hfree0 hfree0' hh hh' hown hown' r hx hy hi hj hax hay hwr
+  · exact genK22C_run_seg1_noAccess env σ threads (vals := vals) cfg clearCfg h he hr L P.hc hth hA hag P.htxq P.hf0
+      hh σ hown r hx hi hax
+  · exact genK22C_run_seg2_noConflict_init env σ threads (vals := vals) cfg clearCfg h he hr L rank h256 initH hloc
+      hR r hth hth' hagt hagt' hwag hwag' hne hwt hwt' hm hthr P P' hx hy hi hj hax hay hwr
+  · exact genK22C_run_seg3_noAccess env σ threads (vals := vals) cfg clearCfg h he hr L P.hc hth hA hag P.htxq P.hf0
+      P.hctx hh σ hown r hx hi hax
+  · exact genK22C_run_seg4_noConflictW env σ threads (vals := vals) cfg clearCfg h he hr L rank bx hb31 hc8 hcN h256
+      σ hth hth' hA hag hA' hag' hne P P' ha ha' hsum hsum' hout hout' hown hown' r hx hy hi hj hax
+      hay hwr
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
