@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.ThreadReturn
 
 /-! UNSIGNED (#2804 F6b). Warp exchanges in a TileScale thread body: `T.tvm_warp_shuffle`, its
 `_up`/`_down` forms, `T.warp_any`, and (#2804 P14) `T.warp_reduce_sum`.
@@ -1300,7 +1301,8 @@ lowered here: it evaluates on `Expr.eval` (#2804 P4). A shuffle that is not a si
 (`SumUniform`); in any other position it is refused by `check` (`reduceShapeRefusal`) when the
 body has a site, and by `Expr.eval` otherwise. -/
 def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) : Except String Cursor :=
+    (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let body ← ThreadReturn.elim body []
   if (rewrite body).2 = 0 then a.initialCursor σ body signals floats else do
     let f ← a.toExecFrame σ floats
     -- With `#elect_lane` unbound every `T.shuffle_elect` fails on `Expr.eval`, so `ℓ = 0` decides no reached arm.
@@ -1316,11 +1318,19 @@ def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (sig
     let xs := bindings a.cta a.linearThreadIdx n occurrenceBound
     return {p with names := xs ++ p.names, fixed := xs.map (·.1) ++ p.fixed}
 
-/-- A body with no exchange site starts as before. -/
+/-- A body with no `T.thread_return()` and no exchange site starts as before. -/
 theorem generatedStart_none {a : ScaleArgs} {σ : DistState} {body : List Statement}
-    {signals : List Name} {floats : Option Expr.Floats} (h : (rewrite body).2 = 0) :
+    {signals : List Name} {floats : Option Expr.Floats}
+    (hr : ThreadReturn.hasReturn body = Bool.false) (h : (rewrite body).2 = 0) :
     generatedStart a σ body signals floats = a.initialCursor σ body signals floats := by
-  simp [generatedStart, h]
+  simp [generatedStart, ThreadReturn.elim_of_not_hasReturn body [] hr, h, bind, Except.bind]
+
+/-- A body with an eliminated body `b` and no exchange site starts at `b`. -/
+theorem generatedStart_elim_none {a : ScaleArgs} {σ : DistState} {body b : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats}
+    (he : ThreadReturn.elim body [] = .ok b) (h : (rewrite b).2 = 0) :
+    generatedStart a σ body signals floats = a.initialCursor σ b signals floats := by
+  simp [generatedStart, he, h, bind, Except.bind]
 
 /-- The exchange cells are in the thread's own local space. -/
 theorem bindings_scoped (c : Cta) (g t sites bound : Nat) :
