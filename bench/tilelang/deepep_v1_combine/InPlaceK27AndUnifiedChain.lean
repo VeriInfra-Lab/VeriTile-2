@@ -60,8 +60,10 @@ namespace VeriTile.Bench.TileScaleDeepEPV1Combine.InPlaceK27AndUnifiedChain
 open VeriTile.Dist
 open VeriTile.Dist.Protocol
 open VeriTile.Triton (MemCell RegionName)
-open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
-open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame notifyBarrierCounter notifyRoster)
+open VeriTile.Bench.TileScaleDeepEPV1.Parametric (DispatchParams canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
+open VeriTile.Bench.TileScaleDeepEPV1.ParametricLink
+open VeriTile.Bench.TileScaleDeepEPV1.Layout
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame notifyBarrierCounter notifyRoster mkGarbageSendHeadState mkNotifyState agent_within_self IsChannelCtrlAddr ctrlAddr startOff endOff headAddr tailAddr ctrlAddr_ne_rankPrefixAddr ctrlAddr_ne_recvTopkIdxAddr ctrlAddr_ne_recvTopkWeightAddr)
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
@@ -100,8 +102,25 @@ inductive InPlaceK27PC where
   | scanDone
   deriving DecidableEq
 
-/-- Notify block-0 agent on rank `r` (identical to `notifyAgent r = .group ⟨r, [0]⟩ 0`). -/
+/-- Notify block-0 agent on rank `r` (`.group ⟨r, [0]⟩ 0`). -/
 def inPlaceK27NotifyAgent (r : Nat) : Agent := .group ⟨r, [0]⟩ 0
+
+/-- Barrier roster for `inPlaceExtK27Launch`: the `numRanks` notify agents `inPlaceK27NotifyAgent r`. -/
+def inPlaceK27NotifyRoster (numRanks : Nat) : List Agent :=
+  (List.range numRanks).map inPlaceK27NotifyAgent
+
+private theorem inPlaceK27NotifyRoster_nodup (numRanks : Nat) :
+    (inPlaceK27NotifyRoster numRanks).Nodup := by
+  unfold inPlaceK27NotifyRoster
+  exact List.nodup_range.map (fun _ _ h => by simp [inPlaceK27NotifyAgent] at h; exact h)
+
+private theorem inPlaceK27NotifyRoster_length (numRanks : Nat) :
+    (inPlaceK27NotifyRoster numRanks).length = numRanks := by
+  simp [inPlaceK27NotifyRoster]
+
+private theorem mem_inPlaceK27NotifyRoster {numRanks r : Nat} (hr : r < numRanks) :
+    inPlaceK27NotifyAgent r ∈ inPlaceK27NotifyRoster numRanks := by
+  simp [inPlaceK27NotifyRoster, List.mem_range, hr]
 
 /-- Channel scan CTA agent for rank `r`, channel `c` (`bx = c + 1`), destination `d`. -/
 def inPlaceK27ScanAgent (r c d : Nat) : Agent := .group ⟨r, [c + 1]⟩ d
@@ -222,7 +241,7 @@ def inPlaceExtK27Launch (numRanks numChannels numTokens : Nat)
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
-  roster c := if c = notifyBarrierCounter then some (notifyRoster numRanks) else none
+  roster c := if c = notifyBarrierCounter then some (inPlaceK27NotifyRoster numRanks) else none
   cells := canonicalCellWrites
 
 /-- Regions modified by `inPlaceExtK27Launch`. -/
@@ -644,8 +663,8 @@ private theorem inPlaceK27_inv_init (N C T : Nat) (σ₀ : DistState) :
     simp only [Launch.initial, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte,
       Option.map_some, Machine.trace, List.filterMap_nil, Trace.arrivals, List.countP_nil]
     split_ifs with h1 h2
-    · exact ⟨h1, trivial, fun _ hj => absurd hj (Nat.not_lt_zero _), fun _ _ => rfl⟩
-    · refine ⟨Nat.lt_of_le_of_lt (Nat.zero_le _) hr, trivial, fun c hc d hd => ?_, fun _ ht => absurd ht (Nat.not_lt_zero _), fun _ _ _ => rfl⟩
+    · exact ⟨h1, trivial, fun _ hj => absurd hj (Nat.not_lt_zero _), fun _ _ => trivial⟩
+    · refine ⟨Nat.lt_of_le_of_lt (Nat.zero_le _) hr, trivial, fun c hc d hd => ?_, fun _ ht => absurd ht (Nat.not_lt_zero _), fun _ _ _ => trivial⟩
       have : 0 < 2 * C * N := by
         have : 0 < C := Nat.lt_of_le_of_lt (Nat.zero_le _) hc
         have : 0 < N := Nat.lt_of_le_of_lt (Nat.zero_le _) hd
@@ -683,7 +702,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
         simp only [List.mem_append, List.mem_singleton] at ho
         rcases ho with ho | rfl
         · exact hInv.hist_owner o ho p k m hAcc
-        · simp [Occurrence.access, idleSegment] at hAcc
+        · cases k <;> cases m <;> simp [Occurrence.access, idleSegment] at hAcc
       · intro o ho a' b hEv hBar
         simp only [List.mem_append, List.mem_singleton] at ho
         rcases ho with ho | rfl
@@ -698,10 +717,10 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
         simp only [Function.update_of_ne (hBN r hr)]
         exact hInv.pc_inactive b hBN hBS
       · intro r' hr'
-        have hTrEq : ∀ p', (Config.mk { mem := s.mem,
-            history := s.history ++ [.segment (inPlaceK27NotifyAgent r) ∅ ∅],
-            pending := s.pending } p').trace = s.trace :=
-          fun _ => by simp [Machine.trace]
+        have hTrEq : ∀ p', (Config.mk (Machine.mk s.mem
+            (s.history ++ [.segment (inPlaceK27NotifyAgent r) ∅ ∅])
+            s.pending) p').trace = s.trace :=
+          fun _ => by simp [Machine.trace, List.filterMap_append, Occurrence.event?]
         by_cases hrr : r' = r
         · subst hrr
           simp only [Function.update_self, hTrEq]
@@ -738,7 +757,7 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
           simp only [List.mem_append, List.mem_singleton] at ho
           rcases ho with ho | rfl
           · exact hInv.hist_owner o ho p k m hAcc
-          · simp [Occurrence.access, idleSegment] at hAcc
+          · cases k <;> cases m <;> simp [Occurrence.access, idleSegment] at hAcc
         · intro o ho a' b hEv hBar
           simp only [List.mem_append, List.mem_singleton] at ho
           rcases ho with ho | rfl
@@ -753,10 +772,10 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
           simp only [Function.update_of_ne (hBS r c d hr hc hd)]
           exact hInv.pc_inactive b hBN hBS
         · intro r' hr'
-          have hTrEq : ∀ p', (Config.mk { mem := s.mem,
-              history := s.history ++ [.segment (inPlaceK27ScanAgent r c d) ∅ ∅],
-              pending := s.pending } p').trace = s.trace :=
-            fun _ => by simp [Machine.trace]
+          have hTrEq : ∀ p', (Config.mk (Machine.mk s.mem
+              (s.history ++ [.segment (inPlaceK27ScanAgent r c d) ∅ ∅])
+              s.pending) p').trace = s.trace :=
+            fun _ => by simp [Machine.trace, List.filterMap_append, Occurrence.event?]
           have hne : inPlaceK27NotifyAgent r' ≠ inPlaceK27ScanAgent r c d := inPlaceK27_agent_disjoint
           simpa only [Function.update_of_ne hne, hTrEq] using hInv.notify_ok r' hr'
         · intro r' c' d' hr' hc' hd'
@@ -1534,7 +1553,95 @@ private theorem inPlaceIdleSegment_sound (a : Agent) : (idleSegment a).Footprint
     ⟨rfl, rfl, fun σ₁' h1 => by
       simp only [idleSegment, Option.some.injEq] at h1
       subst h1
-      exact ⟨σ₂, rfl, ⟨fun _ hp => nomatch hp, hLoc⟩⟩⟩
+      exact ⟨σ₂, rfl, fun _ hp => nomatch hp, hLoc⟩⟩
+
+private theorem inPlaceK27_no_complete {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
+    (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f) :
+    ∀ o ∈ f.history, ∀ a tr, o.event? ≠ some (a, .complete tr) := by
+  have hAux : ∀ {u v : Config InPlaceK27PC} {sc : Schedule},
+      Run (inPlaceExtK27Launch N C T) u sc v →
+      InPlaceK27Inv N C T σ₀ u →
+      (∀ o ∈ u.history, ∀ a tr, o.event? ≠ some (a, .complete tr)) →
+      (∀ a' h' t' k', u.pc a' = some (.waiting h' t' k') → (∀ tr, h'.event ≠ .complete tr) ∧ t' = []) →
+      (∀ o ∈ v.history, ∀ a tr, o.event? ≠ some (a, .complete tr)) := by
+    intro u v sc hr
+    induction hr with
+    | nil => intro _ hO _; exact hO
+    | @cons u' v' w' c' cs' hst _ ih =>
+      intro hIu hO hW
+      have hIv := inPlaceK27_inv_step hIu hst
+      cases hst with
+      | @segment a' pc' seg' mem' atPC' _ _ _ _ =>
+        apply ih hIv
+        · intro o ho a tr hEv
+          simp only [List.mem_append, List.mem_singleton] at ho
+          rcases ho with ho | rfl
+          · exact hO o ho a tr hEv
+          · simp [Occurrence.event?] at hEv
+        · intro b h2 t2 k2 hpc2
+          by_cases hba : b = a'
+          · subst hba
+            simp only [Function.update_self] at hpc2
+            cases hn : ((inPlaceExtK27Launch N C T).program b).next pc' u'.mem with
+            | finish => rw [hn] at hpc2; cases hpc2
+            | emitGroup hd tl kt =>
+              rw [hn] at hpc2; simp only [Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hpc2
+              obtain ⟨rfl, rfl, _⟩ := hpc2
+              cases b with
+              | rank _ | cta _ | thread _ _ _ => simp [inPlaceExtK27Launch] at hn
+              | group cg gg =>
+                cases cg with
+                | mk r pid =>
+                  cases pid with
+                  | nil => simp [inPlaceExtK27Launch] at hn
+                  | cons bx tl0 =>
+                    cases tl0 with
+                    | cons _ _ => simp [inPlaceExtK27Launch] at hn
+                    | nil =>
+                      cases bx with
+                      | zero =>
+                        cases gg with
+                        | succ _ => simp [inPlaceExtK27Launch] at hn
+                        | zero =>
+                          simp only [inPlaceExtK27Launch] at hn; split_ifs at hn
+                          cases pc' <;> simp only [inPlaceK27NotifyNext] at hn <;>
+                            (try split_ifs at hn) <;>
+                            (try simp only [Next.emitGroup.injEq] at hn) <;>
+                            (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩)) <;>
+                            (try cases hn)
+                      | succ c0 =>
+                        simp only [inPlaceExtK27Launch, Nat.succ_pos, ↓reduceIte, Nat.add_sub_cancel] at hn
+                        split_ifs at hn
+                        cases pc' with
+                        | scanLoad rem lh =>
+                          cases rem <;> simp [inPlaceK27ScanNext] at hn
+                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩
+                        | scanStore k0 lh val =>
+                          simp [inPlaceK27ScanNext] at hn
+                          obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨fun _ h => (by cases h), rfl⟩
+                        | _ => simp [inPlaceK27ScanNext] at hn
+          · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+      | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
+        obtain ⟨hNC, rfl⟩ := hW a' h' t' k' atPC'
+        cases hFG' with
+        | cons _ _ _ _ hRest' =>
+          cases hRest' with
+          | nil =>
+            apply ih hIv
+            · intro o ho a tr hEv
+              simp only [List.mem_append, List.mem_singleton] at ho
+              rcases ho with ho | rfl
+              · exact hO o ho a tr hEv
+              · simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hEv
+                exact hNC tr hEv.2
+            · intro b h2 t2 k2 hpc2
+              by_cases hba : b = a'
+              · subst hba; simp [Function.update_self] at hpc2
+              · simp only [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
+      | @deliver pre post o b old hOut _ _ _ _ _ _ =>
+        rw [hIu.pending_nil] at hOut; cases pre <;> cases hOut
+  exact hAux hRun (inPlaceK27_inv_init N C T σ₀) (fun _ ho => nomatch ho)
+    (fun a' h' t' k' hpc' => by simp [Launch.initial] at hpc')
 
 /-- UNSIGNED. Concurrent multi-CTA in-place K27 satisfies `SoundLaunch` unconditionally. -/
 theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
@@ -1699,11 +1806,11 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
               · exact hO o' ho' b' hb'
               · simp [Occurrence.program?] at hb') (fun b' h2 t2 k2 hpc2 => hW b' h2 t2 k2 hpc2)
       exact hAux hRun (fun _ ho => nomatch ho) (fun a' h' t' k' hpc' => by
-        simp [Launch.initial] at hpc'; cases (inPlaceExtK27Launch N C T).start a' <;> simp at hpc')
+        simp [Launch.initial] at hpc')
     have h1 := hEqOwner x hx a hxa
     have h2 := hEqOwner y hy a hya
-    rw [h1, h2]; left
-    cases a <;> simp [Agent.within]
+    rw [h1, h2]
+    exact Or.inl (agent_within_self a)
   uniqueThreadPath s sched f hRun x hx y hy cta g t hxo hyo a b hxa hyb := by
     -- No thread agents exist in `inPlaceExtK27Launch`!
     have hNoThread : ∀ o ∈ f.history, ∀ a', o.program? = some a' → o.owner = a' ∧ ∀ c' g' t', a' ≠ .thread c' g' t' := by
@@ -1800,7 +1907,7 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
               · simp [Occurrence.program?] at hb') hNT hW
       exact hAux hRun (fun _ ho => nomatch ho)
         (fun c' g' t' => by simp [Launch.initial, inPlaceExtK27Launch])
-        (fun a' h' t' k' hpc' => by simp [Launch.initial] at hpc'; cases (inPlaceExtK27Launch N C T).start a' <;> simp at hpc')
+        (fun a' h' t' k' hpc' => by simp [Launch.initial] at hpc')
     have h1 := hNoThread x hx a hxa
     exact absurd (h1.1.symm.trans hxo) (h1.2 cta g t)
   rosters s sched f hRun := by
@@ -1840,12 +1947,7 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
             have hEqB : ev = .bump b := by
               cases ev <;> simp [Event.bump?] at hb
               · subst hb; rfl
-              · cases o with
-                | segment _ _ _ => simp [Occurrence.event?] at hEv
-                | issued _ _ => simp [Occurrence.event?] at hEv
-                | delivered _ _ _ =>
-                  have := hInv.hist_bar (.delivered _ _ _) ho ag b
-                  simp [Occurrence.event?] at hEv
+              · exact absurd hEv (inPlaceK27_no_complete hRun o ho ag _)
             obtain ⟨_, r, hr, hEqA⟩ := hInv.hist_bar o ho ag b (by rwa [← hEqB]) hBar
             exact hNot ⟨r, hr, hEqA⟩
         omega
@@ -1868,11 +1970,11 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
           cases hSt with
           | @segment a' pc' seg' mem' atPC' _ _ _ _ =>
             intro pre a c cmp n m post hEq
-            have hTr : (Config.mk { mem := mem',
-                history := u'.history ++ [.segment a' (seg'.reads u'.mem) (seg'.writes u'.mem)],
-                pending := u'.pending }
+            have hTr : (Config.mk (Machine.mk mem'
+                (u'.history ++ [.segment a' (seg'.reads u'.mem) (seg'.writes u'.mem)])
+                u'.pending)
                 (Function.update u'.pc a' (((inPlaceExtK27Launch N C T).program a').next pc' u'.mem).cursor)).trace = u'.trace := by
-              simp [Machine.trace]
+              simp [Machine.trace, List.filterMap_append, Occurrence.event?]
             rw [hTr] at hEq
             exact hP pre a c cmp n m post hEq
           | @fire a' h' t' k' final' vals' atPC' _ hFG' =>
@@ -1897,7 +1999,7 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
               | nil =>
                 have hLast := List.append_inj_right' hEq rfl
                 simp only [List.cons.injEq, Prod.mk.injEq, and_true] at hLast
-                have hPreEq : pre = u'.trace := List.append_inj_left' hEq rfl
+                have hPreEq : pre = u'.trace := (List.append_inj_left' hEq rfl).symm
                 rw [hPreEq]
                 obtain ⟨hAEq, hEvEq⟩ := hLast
                 cases pc' with
@@ -1952,14 +2054,14 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
       have hIsBump : x.2 = .bump b := by
         cases hx2 : x.2 <;> simp [hx2, Event.bump?] at hBump
         · subst hBump; rfl
-        · cases o <;> simp [Occurrence.event?, hx2] at hEv
+        · exact absurd (by simpa [hx2] using hEv) (inPlaceK27_no_complete hRun o ho x.1 _)
       obtain ⟨rfl, r, hr, hEqX1⟩ := hInv.hist_bar o ho x.1 b (by rw [← hIsBump]; exact hEv) hBar
-      refine ⟨notifyRoster N, .atomic .sys .release, by simp [inPlaceExtK27Launch], notifyRoster_nodup N, rfl,
-        by rw [hEqX1]; exact notifyRoster_mem hr, rfl, Or.inl ?_⟩
+      refine ⟨inPlaceK27NotifyRoster N, .atomic .sys .release, by simp [inPlaceExtK27Launch], inPlaceK27NotifyRoster_nodup N, rfl,
+        by rw [hEqX1]; exact mem_inPlaceK27NotifyRoster hr, rfl, Or.inl ?_⟩
       have hTot := hArrLe1 x.1
       rw [hSplit] at hTot
       simp only [Trace.arrivals, List.countP_append, List.countP_cons, hBump, Option.map_some,
-        decide_true, Bool.true_eq_true, ↓reduceIte] at hTot
+        decide_true, ↓reduceIte] at hTot
       unfold Trace.arrivals
       omega
     · intro cmp n m members hWait hRost
@@ -1968,8 +2070,8 @@ theorem inPlaceExtK27_soundLaunch (N C T : Nat) :
       subst hRost
       have hArr1 : Trace.arrivals pre x.1 notifyBarrierCounter = 1 :=
         hWaitPref pre x.1 notifyBarrierCounter .ge N m post (by simpa [hWait] using hSplit)
-      refine ⟨by rw [hEqX1]; exact notifyRoster_mem hr, rfl, by omega, ?_⟩
-      rw [hArr1, Nat.one_mul, notifyRoster_length]
+      refine ⟨by rw [hEqX1]; exact mem_inPlaceK27NotifyRoster hr, rfl, by omega, ?_⟩
+      rw [hArr1, Nat.one_mul, inPlaceK27NotifyRoster_length]
 
 private theorem inPlaceK27_no_initiate {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f) :
@@ -2059,7 +2161,7 @@ private theorem inPlaceK27_no_initiate {N C T : Nat} {σ₀ : DistState} {sched 
           · exact hO o' ho' a tr hEv
           · simp [Occurrence.event?] at hEv) hW
   exact hAux hRun (fun _ ho => nomatch ho) (fun a' h' t' k' hpc' => by
-    simp [Launch.initial] at hpc'; cases (inPlaceExtK27Launch N C T).start a' <;> simp at hpc')
+    simp [Launch.initial] at hpc')
 
 private theorem inPlaceK27_no_inFlight {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f) (p : Addr) :
@@ -2077,11 +2179,33 @@ private theorem inPlaceK27_no_inFlight {N C T : Nat} {σ₀ : DistState} {sched 
   simp only [Transfer.pending, hZ, Nat.zero_sub] at hPend
   exact Nat.lt_irrefl 0 hPend
 
+private theorem inPlaceK27_ev_acc_global {N C T : Nat} {v : InPlaceK27Variant}
+    {a : Agent} {e : Event}
+    (h : ∀ k p m, (k, p, m) ∈ e.accesses → ∃ r, p.space = .global r) :
+    e.AccessibleBy (inPlaceExtK27Launch N C T v).symm a := fun k p m hA => by
+  obtain ⟨r, hr⟩ := h k p m hA
+  cases p with
+  | mk sp reg off =>
+    subst hr
+    exact ⟨trivial, Or.inr rfl⟩
+
+private def inPlaceK27StepReadyCfg (N C T : Nat) (s : Config InPlaceK27PC)
+    (a : Agent) (pc : InPlaceK27PC) : Config InPlaceK27PC :=
+  Config.mk (Machine.mk s.mem (s.history ++ [.segment a ∅ ∅]) s.pending)
+    (Function.update s.pc a (((inPlaceExtK27Launch N C T).program a).next pc s.mem).cursor)
+
+private theorem inPlaceK27_step_ready_cfg {N C T : Nat} {s : Config InPlaceK27PC}
+    {a : Agent} {pc : InPlaceK27PC} (atPC : s.pc a = some (.ready pc)) :
+    step (inPlaceExtK27Launch N C T) s (.agent a) (inPlaceK27StepReadyCfg N C T s a pc) := by
+  have h := step.segment (l := inPlaceExtK27Launch N C T) atPC rfl rfl
+    (fun _ hp => by simp [inPlaceExtK27Launch, idleSegment] at hp) rfl
+  simpa [inPlaceK27StepReadyCfg, inPlaceExtK27Launch, idleSegment] using h
+
 private theorem inPlaceK27_step_ready {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
-    (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f)
+    (_hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f)
     {a : Agent} {pc : InPlaceK27PC} (atPC : f.pc a = some (.ready pc)) :
     ∃ next, step (inPlaceExtK27Launch N C T) f (.agent a) next :=
-  ⟨_, step.segment (l := inPlaceExtK27Launch N C T) atPC rfl rfl (fun _ hp => by simp [inPlaceExtK27Launch, idleSegment] at hp) rfl⟩
+  ⟨inPlaceK27StepReadyCfg N C T f a pc, inPlaceK27_step_ready_cfg atPC⟩
 
 /-- UNSIGNED. Concurrent multi-CTA in-place K27 never faults under `K24BarrierCounting N σ₀`! -/
 theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24BarrierCounting N σ₀) :
@@ -2099,9 +2223,6 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
       have hNoPF : ∀ x, ¬ PendingFence f.toMachine x := fun x hPF => by
         unfold PendingFence PendingArrival at hPF
         simp [hInv.pending_nil] at hPF
-      have hAccAll : ∀ x : Emission, x.event.AccessibleBy (inPlaceExtK27Launch N C T).symm x.actor := by
-        intro x k p m _
-        cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch]
       by_cases hNot : ∃ r < N, a = inPlaceK27NotifyAgent r
       · obtain ⟨r, hr, rfl⟩ := hNot
         have hNok := hInv.notify_ok r hr
@@ -2113,8 +2234,13 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
           simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
             hk0, Next.emitGroup.injEq] at hNext
           obtain ⟨rfl, _, rfl⟩ := hNext
+          have hAcc : (Event.access .store (if k0 % 2 = 0 then extChannelHead (k0 / 2 / N) r (k0 / 2 % N) else extChannelTail (k0 / 2 / N) r (k0 / 2 % N)) .plain).AccessibleBy
+              (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+            inPlaceK27_ev_acc_global (fun _ p _ hA => by
+              simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hA; obtain ⟨_, rfl, _⟩ := hA
+              split_ifs <;> exact ⟨_, rfl⟩)
           exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
               (Fire.store _ _ _ _) (FireGroup.nil _))⟩
         | notifyBarrierWord t0 =>
           have ht0 : t0 < N := hState.1
@@ -2126,9 +2252,13 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
             (hState.2.2.2.2 t0 (Nat.le_refl _) ht0).trans hn0
           have hRead : f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount
               (.word ⟨.global r, ⟨"barrier_signal"⟩, t0⟩) = some n0 := by
-            simp [Machine.count?, hCell, MemCell.readAs, MemCell.of]
+            change (f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t0⟩).readAs .nat = some n0
+            rw [hCell]; rfl
+          have hAcc : (Event.bump ⟨.word ⟨.global r, ⟨"barrier_signal"⟩, t0⟩, .add, 1, .atomic .sys .release⟩).AccessibleBy
+              (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+            inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, Bump.accesses] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
           exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
               (Fire.discardAdd _ _ _ _ n0 hRead) (FireGroup.nil _))⟩
         | notifyBarArrive =>
           simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
@@ -2138,21 +2268,27 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
               f.toMachine.count? (inPlaceExtK27Launch N C T).initialCount notifyBarrierCounter =
               some (Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter) :=
             fun _ => rfl
+          have hAcc : (Event.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩).AccessibleBy
+              (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+            inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
           exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
               (Fire.bump _ _ _ hRead) (FireGroup.nil _))⟩
         | notifyBarWait =>
           simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext,
             Next.emitGroup.injEq] at hNext
           obtain ⟨rfl, _, rfl⟩ := hNext
+          have hAcc : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
+              (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+            inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
           let curVal := Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter
           by_cases hEn : Cmp.ge.holds curVal N
           · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-              (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
                 (Fire.wait _ _ _ _ _ curVal rfl hEn) (FireGroup.nil _))⟩
           · exact hNoBlock ⟨fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩,
               [], _, [], f.toMachine, [], rfl, FireGroup.nil _,
-              ⟨hAccAll _, fun _ p _ _ => hNoIF p,
+              ⟨hAcc, fun _ p _ _ => hNoIF p,
                 Or.inr ⟨notifyBarrierCounter, .ge, N, .atomic .sys .acquire, curVal, rfl, rfl, rfl, hEn⟩⟩⟩
         | _ => exact False.elim hState
       · by_cases hSc : ∃ r c d, r < N ∧ c < C ∧ d < N ∧ a = inPlaceK27ScanAgent r c d
@@ -2161,11 +2297,17 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
           simp only [hpc] at hSok
           obtain ⟨rfl, hDisj⟩ := hSok
           rcases hDisj with ⟨k, lh, rfl, rfl, _⟩ | ⟨k, lh, val, rfl, rfl, _, _⟩
-          · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-              (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+          · have hAcc : (Event.access .load (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+                (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+              inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
+            exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+              (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
                 (Fire.load _ _ _) (FireGroup.nil _))⟩
-          · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-              (FireGroup.cons (hAccAll _) (fun _ p _ _ => hNoIF p) (hNoPF _)
+          · have hAcc : (Event.access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+                (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+              inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
+            exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
+              (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
                 (Fire.store _ _ _ _) (FireGroup.nil _))⟩
         · have hInact := hInv.pc_inactive a (fun r hr hEq => hNot ⟨r, hr, hEq⟩)
             (fun r c d hr hc hd hEq => hSc ⟨r, c, d, hr, hc, hd, hEq⟩)
@@ -2258,9 +2400,11 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
     simp_rw [hArrStep]
     rw [hFoldAdd]
     simp only [Counter.value, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    unfold Counter.value at hPrev
     rw [hPrev]
     cases hb : e.bump? with
     | none =>
+      simp only [hb]
       have hZero : (List.range N).foldl (fun acc r => acc + Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) 0 = 0 := by
         have hEach : ∀ r, Trace.arrivals ([(a, e)] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter = 0 := fun r => by
           simp [Trace.arrivals, hb]
@@ -2271,6 +2415,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
         | cons _ _ ih0 => simpa using ih0
       omega
     | some b =>
+      simp only [hb]
       by_cases hC : b.counter = notifyBarrierCounter
       · obtain ⟨hop, hamt, r0, hr0, rfl⟩ := hBar a e (List.mem_append_right _ List.mem_cons_self) b hb hC
         simp only [hC, ↓reduceIte, hop, hamt, SignalOp.apply]
@@ -2293,7 +2438,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
               simp only [List.foldl_cons, List.mem_cons]
               rw [ihl _ hnd']
               by_cases hxr : x = r0
-              · subst hxr; simp [hxNot]; omega
+              · subst hxr; simp [hxNot]
               · have hne : r0 ≠ x := Ne.symm hxr
                 simp [hxr, hne]
           have hMem : r0 ∈ List.range N := List.mem_range.mpr hr0
@@ -2334,42 +2479,28 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
          g.pc (inPlaceK27NotifyAgent r) = some (.ready .notifyBarWait) ∨
          ∃ h tl k, g.pc (inPlaceK27NotifyAgent r) = some (.waiting h tl k) ∧
            g.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 1) := by
-  -- Use explicit fuel `2 * (2 * C * N + N + 2)` since each step of agent `r` advances monotonically
-  have hFuel : ∀ (fuel : Nat) {sc0 : Schedule} {s : Config InPlaceK27PC},
-      Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sc0 s →
-      (match s.pc (inPlaceK27NotifyAgent r) with
-       | none | some (.ready .notifyDone) | some (.ready .notifyBarWait) => 0
-       | some (.ready .notifyBarArrive) => 2
-       | some (.ready (.notifyBarrierWord t)) => 2 * (N - t) + 2
-       | some (.ready (.notifyZero k)) => 2 * (2 * C * N - k) + 2 * N + 2
-       | some (.waiting _ _ _) =>
-         if s.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 1 then 0
-         else match (inPlaceK27_inv_run ‹_›).notify_ok r hr with | _ => fuel
-       | some (.ready _) => 0) ≤ fuel →
-      True := fun _ _ _ _ _ => trivial
-  -- Direct step-by-step helper per phase (much cleaner than nested match!):
+  -- Direct step-by-step helper per phase:
   have hFromArrive : ∀ {sc0 : Schedule} {s : Config InPlaceK27PC},
       Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sc0 s →
       s.pc (inPlaceK27NotifyAgent r) = some (.ready .notifyBarArrive) →
       ∃ rest g, Run (inPlaceExtK27Launch N C T) s rest g ∧
         g.pc (inPlaceK27NotifyAgent r) = some (.ready .notifyBarWait) := by
     intro sc0 s hRun hpc
-    have hNoIF := inPlaceK27_no_inFlight hRun
-    have hInv := inPlaceK27_inv_run hRun
-    obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+    let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27NotifyAgent r) .notifyBarArrive
+    have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) s1 :=
+      inPlaceK27_step_ready_cfg hpc
     have hpc1 : s1.pc (inPlaceK27NotifyAgent r) =
         some (.waiting ⟨inPlaceK27NotifyAgent r, .bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩, .noValue⟩
           [] (fun _ => .notifyBarWait)) := by
-      cases hSt1 with
-      | segment _ _ _ _ _ =>
-        simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, Next.cursor]
+      simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, Next.cursor]
     have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt1 (Run.nil _))
     have hNoIF1 := inPlaceK27_no_inFlight hRun1
-    have hInv1 := inPlaceK27_inv_run hRun1
+    have hAcc1 : (Event.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩).AccessibleBy
+        (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+      inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
     have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27NotifyAgent r)) _ :=
       step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-        (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-          (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+        (FireGroup.cons hAcc1 (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
           (Fire.bump _ _ _ (fun _ => rfl)) (FireGroup.nil _))
     exact ⟨[_, _], _, Run.cons hSt1 (Run.cons hSt2 (Run.nil _)), by simp [Function.update_self]⟩
   have hFromBW : ∀ (rem : Nat) {sc0 : Schedule} {s : Config InPlaceK27PC},
@@ -2383,35 +2514,33 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
     | zero => intro _ _ _ t ht hEq; omega
     | succ rem ih =>
       intro sc0 s hRun t ht hEq hpc
-      obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+      let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27NotifyAgent r) (.notifyBarrierWord t)
+      have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) s1 :=
+        inPlaceK27_step_ready_cfg hpc
       have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt1 (Run.nil _))
-      have hInv1 := inPlaceK27_inv_run hRun1
       have hNoIF1 := inPlaceK27_no_inFlight hRun1
       have hpc1 : s1.pc (inPlaceK27NotifyAgent r) =
           some (.waiting ⟨inPlaceK27NotifyAgent r,
               .bump ⟨.word ⟨.global r, ⟨"barrier_signal"⟩, t⟩, .add, 1, .atomic .sys .release⟩, .discardAddResult⟩
             [] (fun _ => if t + 1 < N then .notifyBarrierWord (t + 1) else .notifyBarArrive)) := by
-        cases hSt1 with
-        | segment _ _ _ _ _ =>
-          simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, ht, Next.cursor]
-      have hNok1 := hInv1.notify_ok r hr
-      rw [hpc1] at hNok1
-      obtain ⟨_, pc1, hNx1, hSt1'⟩ := hNok1
-      -- Extract `s1.mem.cell barrier = .of .nat n0`
+        simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, ht, Next.cursor]
       obtain ⟨n0, hn0⟩ := hCnt r t hr ht
       have hInv0 := inPlaceK27_inv_run hRun
       have hNok0 := hInv0.notify_ok r hr
+      dsimp only at hNok0
       rw [hpc] at hNok0
-      have hMemEq : s1.mem = s.mem := by cases hSt1 with | segment _ hc _ _ hs => rw [hc] at hs; simpa [idleSegment] using hs.symm
-      have hCell1 : s1.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n0 := by
-        rw [hMemEq]; exact (hNok0.2.2.2.2 t (Nat.le_refl _) ht).trans hn0
+      have hCell1 : s1.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n0 :=
+        (hNok0.2.2.2.2 t (Nat.le_refl _) ht).trans hn0
       have hRead1 : s1.toMachine.count? (inPlaceExtK27Launch N C T).initialCount
           (.word ⟨.global r, ⟨"barrier_signal"⟩, t⟩) = some n0 := by
-        simp [Machine.count?, hCell1, MemCell.readAs, MemCell.of]
+        change (s1.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩).readAs .nat = some n0
+        rw [hCell1]; rfl
+      have hAcc1 : (Event.bump ⟨.word ⟨.global r, ⟨"barrier_signal"⟩, t⟩, .add, 1, .atomic .sys .release⟩).AccessibleBy
+          (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+        inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, Bump.accesses] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
       have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27NotifyAgent r)) _ :=
         step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-          (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-            (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+          (FireGroup.cons hAcc1 (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
             (Fire.discardAdd _ _ _ _ n0 hRead1) (FireGroup.nil _))
       have hRun2 := inPlaceK27_run_trans hRun1 (Run.cons hSt2 (Run.nil _))
       by_cases hNextT : t + 1 < N
@@ -2430,7 +2559,9 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
     | zero => intro _ _ _ k hk hEq; omega
     | succ rem ih =>
       intro sc0 s hRun k hk hEq hpc
-      obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+      let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27NotifyAgent r) (.notifyZero k)
+      have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) s1 :=
+        inPlaceK27_step_ready_cfg hpc
       have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt1 (Run.nil _))
       have hNoIF1 := inPlaceK27_no_inFlight hRun1
       let pair := k / 2; let c0 := pair / N; let d0 := pair % N
@@ -2439,13 +2570,15 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
           some (.waiting ⟨inPlaceK27NotifyAgent r, .access .store addr0 .plain, .store (.of .nat 0)⟩
             [] (fun _ => if k + 1 < 2 * C * N then .notifyZero (k + 1)
                          else if 0 < N then .notifyBarrierWord 0 else .notifyBarArrive)) := by
-        cases hSt1 with
-        | segment _ _ _ _ _ =>
-          simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, hk, Next.cursor, addr0, pair, c0, d0]
+        simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, inPlaceK27NotifyNext, hk, Next.cursor, addr0, pair, c0, d0]
+      have hAcc1 : (Event.access .store addr0 .plain).AccessibleBy
+          (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+        inPlaceK27_ev_acc_global (fun _ p _ hA => by
+          simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hA; obtain ⟨_, rfl, _⟩ := hA
+          dsimp only [addr0]; split_ifs <;> exact ⟨_, rfl⟩)
       have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27NotifyAgent r)) _ :=
         step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-          (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-            (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+          (FireGroup.cons hAcc1 (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
             (Fire.store _ _ _ _) (FireGroup.nil _))
       have hRun2 := inPlaceK27_run_trans hRun1 (Run.cons hSt2 (Run.nil _))
       by_cases hNextK : k + 1 < 2 * C * N
@@ -2458,6 +2591,7 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
   have hInv := inPlaceK27_inv_run hRun
   have hNoIF := inPlaceK27_no_inFlight hRun
   have hNok := hInv.notify_ok r hr
+  dsimp only at hNok
   cases hpc : s.pc (inPlaceK27NotifyAgent r) with
   | none => exact ⟨[], s, Run.nil _, Or.inl hpc⟩
   | some cur =>
@@ -2485,10 +2619,12 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
       | notifyBarArrive =>
         simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext, Next.emitGroup.injEq] at hNext
         obtain ⟨rfl, _, rfl⟩ := hNext
+        have hAcc : (Event.bump ⟨notifyBarrierCounter, .add, 1, .atomic .sys .release⟩).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+          inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
         have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) _ :=
           step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.bump _ _ _ (fun _ => rfl)) (FireGroup.nil _))
         exact ⟨[_], _, Run.cons hSt (Run.nil _), Or.inr (Or.inr (Or.inl (by simp [Function.update_self])))⟩
       | notifyBarrierWord t =>
@@ -2500,11 +2636,14 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
           (hState.2.2.2.2 t (Nat.le_refl _) ht).trans hn0
         have hRead : s.toMachine.count? (inPlaceExtK27Launch N C T).initialCount
             (.word ⟨.global r, ⟨"barrier_signal"⟩, t⟩) = some n0 := by
-          simp [Machine.count?, hCell, MemCell.readAs, MemCell.of]
+          change (s.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩).readAs .nat = some n0
+          rw [hCell]; rfl
+        have hAcc : (Event.bump ⟨.word ⟨.global r, ⟨"barrier_signal"⟩, t⟩, .add, 1, .atomic .sys .release⟩).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, Bump.accesses] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
         have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) _ :=
           step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.discardAdd _ _ _ _ n0 hRead) (FireGroup.nil _))
         have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt (Run.nil _))
         by_cases hNextT : t + 1 < N
@@ -2516,10 +2655,14 @@ private theorem inPlaceK27_advance_notify_to_wait {N C T : Nat} {σ₀ : DistSta
         have hk := hState.1
         simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr, ↓reduceIte, inPlaceK27NotifyNext, hk, Next.emitGroup.injEq] at hNext
         obtain ⟨rfl, _, rfl⟩ := hNext
+        have hAcc : (Event.access .store (if k % 2 = 0 then extChannelHead (k / 2 / N) r (k / 2 % N) else extChannelTail (k / 2 / N) r (k / 2 % N)) .plain).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by
+            simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hA; obtain ⟨_, rfl, _⟩ := hA
+            split_ifs <;> exact ⟨_, rfl⟩)
         have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent r)) _ :=
           step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.store _ _ _ _) (FireGroup.nil _))
         have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt (Run.nil _))
         by_cases hNextK : k + 1 < 2 * C * N
@@ -2544,12 +2687,13 @@ private theorem inPlaceK27_finish_scan {N C T : Nat} {σ₀ : DistState}
       ∃ rest g, Run (inPlaceExtK27Launch N C T) s rest g ∧
         g.pc (inPlaceK27ScanAgent r c d) = none ∧
         ∀ b, b ≠ inPlaceK27ScanAgent r c d → g.pc b = s.pc b := by
-    intro sc0 s hRun hpc
-    obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+    intro sc0 s _ hpc
+    let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27ScanAgent r c d) .scanDone
+    have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) s1 :=
+      inPlaceK27_step_ready_cfg hpc
     refine ⟨[_], s1, Run.cons hSt1 (Run.nil _), ?_, ?_⟩
-    · cases hSt1 with | segment _ _ _ _ _ =>
-        simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd, inPlaceK27ScanNext, Next.cursor]
-    · intro b hb; cases hSt1 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
+    · simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd, inPlaceK27ScanNext, Next.cursor]
+    · intro b hb; simp [s1, inPlaceK27StepReadyCfg, Function.update_of_ne hb]
   have hFromLoad : ∀ (rem : Nat) {sc0 : Schedule} {s : Config InPlaceK27PC},
       Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sc0 s →
       ∀ lh, s.pc (inPlaceK27ScanAgent r c d) = some (.ready (.scanLoad rem lh)) →
@@ -2562,48 +2706,52 @@ private theorem inPlaceK27_finish_scan {N C T : Nat} {σ₀ : DistState}
       intro sc0 s hRun lh hpc
       have hInv := inPlaceK27_inv_run hRun
       have hSok := hInv.scan_ok r c d hr hc hd
+      dsimp only at hSok
       rw [hpc] at hSok; exact absurd hSok.1 (Nat.lt_irrefl 0)
     | succ k ih =>
       intro sc0 s hRun lh hpc
       -- 4 steps: segment (load) → fire (load) → segment (store) → fire (store)
-      obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+      let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27ScanAgent r c d) (.scanLoad (k + 1) lh)
+      have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) s1 :=
+        inPlaceK27_step_ready_cfg hpc
       have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt1 (Run.nil _))
       have hNoIF1 := inPlaceK27_no_inFlight hRun1
       have hpc1 : s1.pc (inPlaceK27ScanAgent r c d) =
           some (.waiting ⟨inPlaceK27ScanAgent r c d, .access .load (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain, .noValue⟩
             [] (fun vs => .scanStore k lh (readIntCellOpt vs.head?.join))) := by
-        cases hSt1 with | segment _ _ _ _ _ =>
-          simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
-            inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+        simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
+          inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+      have hAccL : (Event.access .load (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+          (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+        inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
       have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27ScanAgent r c d)) _ :=
         step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-          (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-            (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+          (FireGroup.cons hAccL (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
             (Fire.load _ _ _) (FireGroup.nil _))
       have hRun2 := inPlaceK27_run_trans hRun1 (Run.cons hSt2 (Run.nil _))
       let v0 := readIntCellOpt (some (s1.mem.cell (extSendHeadAddr N r (extChTokenStart C T c + k) d)))
       have hpc2 : _ = some (.ready (.scanStore k lh v0)) := by simp [Function.update_self, v0]
-      obtain ⟨s3, hSt3⟩ := inPlaceK27_step_ready hRun2 hpc2
+      let s3 := inPlaceK27StepReadyCfg N C T _ (inPlaceK27ScanAgent r c d) (.scanStore k lh v0)
+      have hSt3 : step (inPlaceExtK27Launch N C T) _ (.agent (inPlaceK27ScanAgent r c d)) s3 :=
+        inPlaceK27_step_ready_cfg hpc2
       have hRun3 := inPlaceK27_run_trans hRun2 (Run.cons hSt3 (Run.nil _))
       have hNoIF3 := inPlaceK27_no_inFlight hRun3
       have hpc3 : s3.pc (inPlaceK27ScanAgent r c d) =
           some (.waiting ⟨inPlaceK27ScanAgent r c d, .access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain,
               .store (.of .int (if 0 ≤ v0 then v0 else -(lh : Int) - 1))⟩
             [] (fun _ => if k = 0 then .scanDone else .scanLoad k (if 0 ≤ v0 then v0.toNat else lh))) := by
-        cases hSt3 with | segment _ _ _ _ _ =>
-          simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
-            inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+        simp [s3, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
+          inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+      have hAccS : (Event.access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+          (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+        inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
       have hSt4 : step (inPlaceExtK27Launch N C T) s3 (.agent (inPlaceK27ScanAgent r c d)) _ :=
         step.fire hpc3 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-          (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-            (fun _ p _ _ => hNoIF3 p) (fun hPF => by simp [PendingFence] at hPF)
+          (FireGroup.cons hAccS (fun _ p _ _ => hNoIF3 p) (fun hPF => by simp [PendingFence] at hPF)
             (Fire.store _ _ _ _) (FireGroup.nil _))
       have hRun4 := inPlaceK27_run_trans hRun3 (Run.cons hSt4 (Run.nil _))
-      have hOther4 : ∀ b, b ≠ inPlaceK27ScanAgent r c d → _ = s.pc b := by
-        intro b hb
-        have h1 : s1.pc b = s.pc b := by cases hSt1 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
-        have h3 : s3.pc b = s1.pc b := by cases hSt3 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
-        simp only [Function.update_of_ne hb, h3, h1]
+      have hOther4 : ∀ b, b ≠ inPlaceK27ScanAgent r c d → _ = s.pc b := fun b hb => by
+        simp [s3, s1, inPlaceK27StepReadyCfg, Function.update_of_ne hb]
       by_cases hk0 : k = 0
       · obtain ⟨rest, g, hR, hNone, hO⟩ := hFromDone hRun4 (by simp [Function.update_self, hk0])
         exact ⟨_ :: _ :: _ :: _ :: rest, g, Run.cons hSt1 (Run.cons hSt2 (Run.cons hSt3 (Run.cons hSt4 hR))),
@@ -2615,6 +2763,7 @@ private theorem inPlaceK27_finish_scan {N C T : Nat} {σ₀ : DistState}
   have hInv := inPlaceK27_inv_run hRun
   have hNoIF := inPlaceK27_no_inFlight hRun
   have hSok := hInv.scan_ok r c d hr hc hd
+  dsimp only at hSok
   cases hpc : s.pc (inPlaceK27ScanAgent r c d) with
   | none => exact ⟨[], s, Run.nil _, hpc, fun _ _ => rfl⟩
   | some cur =>
@@ -2625,25 +2774,27 @@ private theorem inPlaceK27_finish_scan {N C T : Nat} {σ₀ : DistState}
       | scanDone => exact hFromDone hRun hpc
       | scanLoad rem lh => exact hFromLoad rem hRun lh hpc
       | scanStore k lh val =>
-        obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hRun hpc
+        let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27ScanAgent r c d) (.scanStore k lh val)
+        have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) s1 :=
+          inPlaceK27_step_ready_cfg hpc
         have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt1 (Run.nil _))
         have hNoIF1 := inPlaceK27_no_inFlight hRun1
         have hpc1 : s1.pc (inPlaceK27ScanAgent r c d) =
             some (.waiting ⟨inPlaceK27ScanAgent r c d, .access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain,
                 .store (.of .int (if 0 ≤ val then val else -(lh : Int) - 1))⟩
               [] (fun _ => if k = 0 then .scanDone else .scanLoad k (if 0 ≤ val then val.toNat else lh))) := by
-          cases hSt1 with | segment _ _ _ _ _ =>
-            simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
-              inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+          simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
+            inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+        have hAccS : (Event.access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
         have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27ScanAgent r c d)) _ :=
           step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAccS (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.store _ _ _ _) (FireGroup.nil _))
         have hRun2 := inPlaceK27_run_trans hRun1 (Run.cons hSt2 (Run.nil _))
         have hO2 : ∀ b, b ≠ inPlaceK27ScanAgent r c d → _ = s.pc b := fun b hb => by
-          have h1 : s1.pc b = s.pc b := by cases hSt1 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
-          simp [Function.update_of_ne hb, h1]
+          simp [s1, inPlaceK27StepReadyCfg, Function.update_of_ne hb]
         by_cases hk0 : k = 0
         · obtain ⟨rest, g, hR, hNone, hO⟩ := hFromDone hRun2 (by simp [Function.update_self, hk0])
           exact ⟨_ :: _ :: rest, g, Run.cons hSt1 (Run.cons hSt2 hR), hNone, fun b hb => (hO b hb).trans (hO2 b hb)⟩
@@ -2653,43 +2804,48 @@ private theorem inPlaceK27_finish_scan {N C T : Nat} {σ₀ : DistState}
     | waiting h tl cont =>
       obtain ⟨rfl, hDisj⟩ := hSok
       rcases hDisj with ⟨k, lh, rfl, rfl, _⟩ | ⟨k, lh, val, rfl, rfl, _, _⟩
-      · have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) _ :=
+      · have hAccL : (Event.access .load (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
+        have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) _ :=
           step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAccL (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.load _ _ _) (FireGroup.nil _))
         have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt (Run.nil _))
         let v0 := readIntCellOpt (some (s.mem.cell (extSendHeadAddr N r (extChTokenStart C T c + k) d)))
-        -- Now at `ready (.scanStore k lh v0)` — run 2 steps then recurse!
         have hpc1 : _ = some (.ready (.scanStore k lh v0)) := by simp [Function.update_self, v0]
-        obtain ⟨s2, hSt2⟩ := inPlaceK27_step_ready hRun1 hpc1
+        let s2 := inPlaceK27StepReadyCfg N C T _ (inPlaceK27ScanAgent r c d) (.scanStore k lh v0)
+        have hSt2 : step (inPlaceExtK27Launch N C T) _ (.agent (inPlaceK27ScanAgent r c d)) s2 :=
+          inPlaceK27_step_ready_cfg hpc1
         have hRun2 := inPlaceK27_run_trans hRun1 (Run.cons hSt2 (Run.nil _))
         have hNoIF2 := inPlaceK27_no_inFlight hRun2
         have hpc2 : s2.pc (inPlaceK27ScanAgent r c d) =
             some (.waiting ⟨inPlaceK27ScanAgent r c d, .access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain,
                 .store (.of .int (if 0 ≤ v0 then v0 else -(lh : Int) - 1))⟩
               [] (fun _ => if k = 0 then .scanDone else .scanLoad k (if 0 ≤ v0 then v0.toNat else lh))) := by
-          cases hSt2 with | segment _ _ _ _ _ =>
-            simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
-              inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+          simp [s2, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27ScanAgent, hr, hc, hd,
+            inPlaceK27ScanNext, inPlaceScanLo, repairedInPlaceK27Variant, Next.cursor]
+        have hAccS : (Event.access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
         have hSt3 : step (inPlaceExtK27Launch N C T) s2 (.agent (inPlaceK27ScanAgent r c d)) _ :=
           step.fire hpc2 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF2 p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAccS (fun _ p _ _ => hNoIF2 p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.store _ _ _ _) (FireGroup.nil _))
         have hRun3 := inPlaceK27_run_trans hRun2 (Run.cons hSt3 (Run.nil _))
         have hO3 : ∀ b, b ≠ inPlaceK27ScanAgent r c d → _ = s.pc b := fun b hb => by
-          have h2 : s2.pc b = s.pc b := by cases hSt2 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
-          simp [Function.update_of_ne hb, h2]
+          simp [s2, inPlaceK27StepReadyCfg, Function.update_of_ne hb]
         by_cases hk0 : k = 0
         · obtain ⟨rest, g, hR, hNone, hO⟩ := hFromDone hRun3 (by simp [Function.update_self, hk0])
           exact ⟨_ :: _ :: _ :: rest, g, Run.cons hSt (Run.cons hSt2 (Run.cons hSt3 hR)), hNone, fun b hb => (hO b hb).trans (hO3 b hb)⟩
         · obtain ⟨rest, g, hR, hNone, hO⟩ := hFromLoad k hRun3 (if 0 ≤ v0 then v0.toNat else lh) (by simp [Function.update_self, hk0])
           exact ⟨_ :: _ :: _ :: rest, g, Run.cons hSt (Run.cons hSt2 (Run.cons hSt3 hR)), hNone, fun b hb => (hO b hb).trans (hO3 b hb)⟩
-      · have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) _ :=
+      · have hAccS : (Event.access .store (extSendHeadAddr N r (extChTokenStart C T c + k) d) .plain).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27ScanAgent r c d) :=
+          inPlaceK27_ev_acc_global (fun _ p _ hA => by simp [Event.accesses, extSendHeadAddr] at hA; obtain ⟨_, rfl, _⟩ := hA; exact ⟨r, rfl⟩)
+        have hSt : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27ScanAgent r c d)) _ :=
           step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAccS (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.store _ _ _ _) (FireGroup.nil _))
         have hRun1 := inPlaceK27_run_trans hRun (Run.cons hSt (Run.nil _))
         by_cases hk0 : k = 0
@@ -2753,6 +2909,7 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
           by_cases hEqr : r = k0
           · subst hEqr
             have hNok := hInvG1.notify_ok r hk0
+            dsimp only at hNok
             rcases hG1 with hNone | hDone | hWait | ⟨_, _, _, _, hArr⟩
             · rw [hNone] at hNok; exact hNok.1
             · rw [hDone] at hNok; exact hNok.1
@@ -2762,17 +2919,17 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
             have hGe : 1 ≤ g1.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter := by
               rw [← hPrev r hlt]; exact hMono _
             have hNok := hInvG1.notify_ok r (by omega)
+            dsimp only at hNok
             cases hpc : g1.pc (inPlaceK27NotifyAgent r) with
             | none => rw [hpc] at hNok; exact hNok.1
             | some cur =>
               rw [hpc] at hNok
               cases cur with
-              | ready pcr => cases pcr <;> try (exact False.elim hNok)
-                all_goals omega
+              | ready pcr =>
+                cases pcr <;> first | exact False.elim hNok | omega
               | waiting _ _ _ =>
                 obtain ⟨rfl, pcw, _, hSw⟩ := hNok
-                cases pcw <;> try (exact False.elim hSw)
-                all_goals omega
+                cases pcw <;> first | exact False.elim hSw | omega
         obtain ⟨rest2, g2, hR2, hAll2⟩ := ih (k0 + 1) (by omega) hRunG1 hAllK1
         exact ⟨rest1 ++ rest2, g2, inPlaceK27_run_trans hR1 hR2, hAll2⟩
     exact hRem (N - k) k (by omega)
@@ -2810,7 +2967,7 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
           have hIsBump : e = .bump b := by
             cases e <;> simp [Event.bump?] at hb
             · subst hb; rfl
-            · cases o <;> simp [Occurrence.event?] at hEv
+            · exact absurd hEv (inPlaceK27_no_complete hR o ho a _)
           have hBarB : b.counter.IsBarrier := by rw [hC]; rfl
           obtain ⟨rfl, r, hr, rfl⟩ := hInv.hist_bar o ho a b (by rwa [← hIsBump]) hBarB
           exact ⟨rfl, rfl, r, hr, rfl⟩
@@ -2824,34 +2981,36 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
             (∀ b, b ≠ inPlaceK27NotifyAgent k0 → g.pc b = s'.pc b) ∧
             (∀ r < N, g.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 1) := by
         intro sc' s' hR' hArr' hBC' hpc'
-        obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hR' hpc'
+        let s1 := inPlaceK27StepReadyCfg N C T s' (inPlaceK27NotifyAgent k0) .notifyBarWait
+        have hSt1 : step (inPlaceExtK27Launch N C T) s' (.agent (inPlaceK27NotifyAgent k0)) s1 :=
+          inPlaceK27_step_ready_cfg hpc'
         have hR1' := inPlaceK27_run_trans hR' (Run.cons hSt1 (Run.nil _))
         have hNoIF1 := inPlaceK27_no_inFlight hR1'
         have hpc1 : s1.pc (inPlaceK27NotifyAgent k0) =
             some (.waiting ⟨inPlaceK27NotifyAgent k0, .wait notifyBarrierCounter .ge N (.atomic .sys .acquire), .noValue⟩
               [] (fun _ => .notifyDone)) := by
-          cases hSt1 with | segment _ _ _ _ _ =>
-            simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
-        have hTr1 : s1.trace = s'.trace := by cases hSt1 with | segment _ _ _ _ _ => simp [Machine.trace]
+          simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
+        have hTr1 : s1.trace = s'.trace := by simp [s1, inPlaceK27StepReadyCfg, Machine.trace]
+        have hAccW : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
+            (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent k0) :=
+          inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
         have hSt2 : step (inPlaceExtK27Launch N C T) s1 (.agent (inPlaceK27NotifyAgent k0)) _ :=
           step.fire hpc1 (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-            (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-              (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
+            (FireGroup.cons hAccW (fun _ p _ _ => hNoIF1 p) (fun hPF => by simp [PendingFence] at hPF)
               (Fire.wait _ _ _ _ _ N (by change some (Counter.value _ s1.trace _) = some N; rw [hTr1, hBC']) (Nat.le_refl N))
               (FireGroup.nil _))
-        have hR2' := inPlaceK27_run_trans hR1' (Run.cons hSt2 (Run.nil _))
-        obtain ⟨s3, hSt3⟩ := inPlaceK27_step_ready hR2' (by simp [Function.update_self] : _ = some (.ready .notifyDone))
+        let s3 := inPlaceK27StepReadyCfg N C T _ (inPlaceK27NotifyAgent k0) .notifyDone
+        have hSt3 : step (inPlaceExtK27Launch N C T) _ (.agent (inPlaceK27NotifyAgent k0)) s3 :=
+          inPlaceK27_step_ready_cfg (by simp [Function.update_self] : _ = some (.ready .notifyDone))
         refine ⟨[_, _, _], s3, Run.cons hSt1 (Run.cons hSt2 (Run.cons hSt3 (Run.nil _))), ?_, ?_, ?_⟩
-        · cases hSt3 with | segment _ _ _ _ _ =>
-            simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
-        · intro b hb
-          have h1 : s1.pc b = s'.pc b := by cases hSt1 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb]
-          cases hSt3 with | segment _ _ _ _ _ => simp [Function.update_of_ne hb, h1]
+        · simp [s3, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
+        · intro b hb; simp [s3, s1, inPlaceK27StepReadyCfg, Function.update_of_ne hb]
         · intro r hr
           have hTr3 : s3.trace = s'.trace ++ [(inPlaceK27NotifyAgent k0, .wait notifyBarrierCounter .ge N (.atomic .sys .acquire))] := by
-            cases hSt3 with | segment _ _ _ _ _ => simp [Machine.trace, hTr1]
+            simp [s3, inPlaceK27StepReadyCfg, Machine.trace, hTr1]
           rw [hTr3]; simpa [Trace.arrivals, List.countP_append, Event.bump?] using hArr' r hr
       have hNok := hInv.notify_ok k0 hk0
+      dsimp only at hNok
       cases hpc : s.pc (inPlaceK27NotifyAgent k0) with
       | none =>
         refine ih (k0 + 1) (by omega) hR hArr (fun r hr => if h : r = k0 then h ▸ hpc else hPrev r (by omega))
@@ -2861,19 +3020,20 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
         | ready pc =>
           cases pc with
           | notifyDone =>
-            obtain ⟨s1, hSt1⟩ := inPlaceK27_step_ready hR hpc
+            let s1 := inPlaceK27StepReadyCfg N C T s (inPlaceK27NotifyAgent k0) .notifyDone
+            have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent k0)) s1 :=
+              inPlaceK27_step_ready_cfg hpc
             have hR1' := inPlaceK27_run_trans hR (Run.cons hSt1 (Run.nil _))
             have hNone1 : s1.pc (inPlaceK27NotifyAgent k0) = none := by
-              cases hSt1 with | segment _ _ _ _ _ =>
-                simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
+              simp [s1, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
             have hArr1' : ∀ r < N, s1.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 1 := by
-              intro r hr; cases hSt1 with | segment _ _ _ _ _ => simpa [Machine.trace] using hArr r hr
+              intro r hr; simpa [s1, inPlaceK27StepReadyCfg, Machine.trace] using hArr r hr
             have hPrev1 : ∀ r < k0 + 1, s1.pc (inPlaceK27NotifyAgent r) = none := by
               intro r hr
               by_cases hEqr : r = k0
               · subst hEqr; exact hNone1
               · have hne : inPlaceK27NotifyAgent r ≠ inPlaceK27NotifyAgent k0 := fun h => hEqr (inPlaceK27_notify_inj h)
-                cases hSt1 with | segment _ _ _ _ _ => simp [Function.update_of_ne hne, hPrev r (by omega)]
+                simp [s1, inPlaceK27StepReadyCfg, Function.update_of_ne hne, hPrev r (by omega)]
             obtain ⟨rest, g, hRest, hAll⟩ := ih (k0 + 1) (by omega) hR1' hArr1' hPrev1
             exact ⟨_ :: rest, g, Run.cons hSt1 hRest, hAll⟩
           | notifyBarWait =>
@@ -2896,28 +3056,30 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
           | notifyBarWait =>
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, ↓reduceIte, inPlaceK27NotifyNext, Next.emitGroup.injEq] at hNext
             obtain ⟨rfl, _, rfl⟩ := hNext
+            have hAccW : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
+                (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent k0) :=
+              inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
             have hSt1 : step (inPlaceExtK27Launch N C T) s (.agent (inPlaceK27NotifyAgent k0)) _ :=
               step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-                (FireGroup.cons (fun _ p _ _ => by cases p.space <;> simp [AccessibleAt, inPlaceExtK27Launch])
-                  (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
+                (FireGroup.cons hAccW (fun _ p _ _ => hNoIF p) (fun hPF => by simp [PendingFence] at hPF)
                   (Fire.wait _ _ _ _ _ N (by change some (Counter.value _ s.trace _) = some N; rw [hBarCount]) (Nat.le_refl N))
                   (FireGroup.nil _))
             have hR1' := inPlaceK27_run_trans hR (Run.cons hSt1 (Run.nil _))
-            obtain ⟨s2, hSt2⟩ := inPlaceK27_step_ready hR1' (by simp [Function.update_self] : _ = some (.ready .notifyDone))
+            let s2 := inPlaceK27StepReadyCfg N C T _ (inPlaceK27NotifyAgent k0) .notifyDone
+            have hSt2 : step (inPlaceExtK27Launch N C T) _ (.agent (inPlaceK27NotifyAgent k0)) s2 :=
+              inPlaceK27_step_ready_cfg (by simp [Function.update_self] : _ = some (.ready .notifyDone))
             have hR2' := inPlaceK27_run_trans hR1' (Run.cons hSt2 (Run.nil _))
             have hNone2 : s2.pc (inPlaceK27NotifyAgent k0) = none := by
-              cases hSt2 with | segment _ _ _ _ _ =>
-                simp [Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
+              simp [s2, inPlaceK27StepReadyCfg, Function.update_self, inPlaceExtK27Launch, inPlaceK27NotifyAgent, hk0, inPlaceK27NotifyNext, Next.cursor]
             have hArr2' : ∀ r < N, s2.trace.arrivals (inPlaceK27NotifyAgent r) notifyBarrierCounter = 1 := by
               intro r hr
-              cases hSt2 with | segment _ _ _ _ _ =>
-                simpa [Machine.trace, Trace.arrivals, List.countP_append, Event.bump?] using hArr r hr
+              simpa [s2, inPlaceK27StepReadyCfg, Machine.trace, Trace.arrivals, List.countP_append, Event.bump?] using hArr r hr
             have hPrev2 : ∀ r < k0 + 1, s2.pc (inPlaceK27NotifyAgent r) = none := by
               intro r hr
               by_cases hEqr : r = k0
               · subst hEqr; exact hNone2
               · have hne : inPlaceK27NotifyAgent r ≠ inPlaceK27NotifyAgent k0 := fun h => hEqr (inPlaceK27_notify_inj h)
-                cases hSt2 with | segment _ _ _ _ _ => simp [Function.update_of_ne hne, hPrev r (by omega)]
+                simp [s2, inPlaceK27StepReadyCfg, Function.update_of_ne hne, hPrev r (by omega)]
             obtain ⟨rest, g, hRest, hAll⟩ := ih (k0 + 1) (by omega) hR2' hArr2' hPrev2
             exact ⟨_ :: _ :: rest, g, Run.cons hSt1 (Run.cons hSt2 hRest), hAll⟩
           | notifyZero _ | notifyBarrierWord _ | notifyBarArrive =>
@@ -3014,7 +3176,7 @@ theorem inPlaceExtK27_discharges_generalCombine (E : ExtendedDispatchParams)
       f27.mem.cell (extSendHeadAddr G.n s.val t.val d.val) = .of .int (G.chSendHead c s t d) := by
     intro c s t d hLo hHi
     let Ec : ExtendedCombineParams :=
-      { n := G.n, hn := G.hn, T := G.T, hidden := G.hidden, hHidden := G.hHidden,
+      { n := G.n, T := G.T, hidden := G.hidden, hHidden := G.hHidden,
         numChannels := G.numChannels, hChannels := G.hChannels,
         R := G.R, off := G.off,
         cap := G.cap + G.numRedWarps, chunk := G.chunk, numRedWarps := G.numRedWarps,
@@ -3025,6 +3187,7 @@ theorem inPlaceExtK27_discharges_generalCombine (E : ExtendedDispatchParams)
       (fun t' d' => ParametricS4.readIntCell (σ₀.cell (extSendHeadAddr E.numRanks s.val t' d')))
       (fun t' => by
         have hCell := hSH s d t'
+        dsimp only
         rw [hCell]
         simp only [ParametricS4.readIntCell, MemCell.readAs, MemCell.of, Option.getD_some]
         exact ⟨fun hd => by simp [ExtendedDispatchParams.sendHeadVal, hd]; rfl,
@@ -3067,41 +3230,42 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
   have ha1 : s0.pc a1 = some (.ready (.scanLoad 2 k27Sentinel)) := by
     simp [s0, L, Launch.initial, inPlaceExtK27Launch, a1, inPlaceK27ScanAgent, inPlaceScanLo, inPlaceScanHi, v,
       extChTokenStart, extChTokenEnd, extTokensPerChannel]
-  -- Helper to execute one agent segment + fire cleanly on a known state
-  have hAcc : ∀ x : Emission, x.event.AccessibleBy L.symm x.actor := fun x _ p _ _ => by
-    cases p.space <;> simp [AccessibleAt, L, inPlaceExtK27Launch]
+  -- Helper to prove `AccessibleBy` for global accesses on `L`
+  have hAccG : ∀ (a : Agent) (k : AccessKind) (p : Addr) (m : Mode), (∃ r, p.space = .global r) →
+      (Event.access k p m).AccessibleBy L.symm a := fun a k p m hp =>
+    inPlaceK27_ev_acc_global (fun _ q _ hA => by simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hA; obtain ⟨_, rfl, _⟩ := hA; exact hp)
   -- Run CTA 0: load token 0, store token 0 (writes `p0` with `.plain`)
   let e0L : Emission := ⟨a0, .access .load p0 .plain, .noValue⟩
   let s1 : Config InPlaceK27PC :=
-    { s0 with history := s0.history ++ [.segment a0 ∅ ∅],
-      pc := Function.update s0.pc a0 (some (.waiting e0L [] (fun vs => .scanStore 0 k27Sentinel (readIntCellOpt vs.head?.join)))) }
+    Config.mk (Machine.mk s0.mem (s0.history ++ [.segment a0 ∅ ∅]) s0.pending)
+      (Function.update s0.pc a0 (some (.waiting e0L [] (fun vs => .scanStore 0 k27Sentinel (readIntCellOpt vs.head?.join)))))
   have hst1 : step L s0 (.agent a0) s1 := by
     have h := step.segment (l := L) (s := s0) ha0 rfl rfl (fun _ hp => by simp [L, inPlaceExtK27Launch, idleSegment] at hp) rfl
     simpa [s1, e0L, L, inPlaceExtK27Launch, a0, inPlaceK27ScanAgent, inPlaceK27ScanNext,
       inPlaceScanLo, v, extChTokenStart, extTokensPerChannel, p0, idleSegment, Next.cursor] using h
   let v0 := readIntCellOpt (some (s0.mem.cell p0))
   let s2 : Config InPlaceK27PC :=
-    { mem := s0.mem, pending := [], history := s1.history ++ [.issued a0 e0L],
-      pc := Function.update s1.pc a0 (some (.ready (.scanStore 0 k27Sentinel v0))) }
+    Config.mk (Machine.mk s0.mem (s1.history ++ [.issued a0 e0L]) [])
+      (Function.update s1.pc a0 (some (.ready (.scanStore 0 k27Sentinel v0))))
   have hst2 : step L s1 (.agent a0) s2 :=
     step.fire (by simp [s1]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hPend)
+      (FireGroup.cons (hAccG a0 .load p0 .plain ⟨0, rfl⟩) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hPend)
         (by simp [PendingFence, e0L]) (Fire.load a0 p0 .plain) (FireGroup.nil _))
   let out0 : Int := if 0 ≤ v0 then v0 else -(k27Sentinel : Int) - 1
   let e0S : Emission := ⟨a0, .access .store p0 .plain, .store (.of .int out0)⟩
   let s3 : Config InPlaceK27PC :=
-    { s2 with history := s2.history ++ [.segment a0 ∅ ∅],
-      pc := Function.update s2.pc a0 (some (.waiting e0S [] (fun _ => .scanDone))) }
+    Config.mk (Machine.mk s2.mem (s2.history ++ [.segment a0 ∅ ∅]) s2.pending)
+      (Function.update s2.pc a0 (some (.waiting e0S [] (fun _ => .scanDone))))
   have hst3 : step L s2 (.agent a0) s3 := by
     have h := step.segment (l := L) (s := s2) (by simp [s2]) rfl rfl (fun _ hp => by simp [L, inPlaceExtK27Launch, idleSegment] at hp) rfl
     simpa [s3, e0S, out0, L, inPlaceExtK27Launch, a0, inPlaceK27ScanAgent, inPlaceK27ScanNext,
       inPlaceScanLo, v, extChTokenStart, extTokensPerChannel, p0, idleSegment, Next.cursor] using h
   let s4 : Config InPlaceK27PC :=
-    { mem := L.cells.put s2.mem p0 (.of .int out0), pending := [], history := s3.history ++ [.issued a0 e0S],
-      pc := Function.update s3.pc a0 (some (.ready .scanDone)) }
+    Config.mk (Machine.mk (L.cells.put s2.mem p0 (.of .int out0)) (s3.history ++ [.issued a0 e0S]) [])
+      (Function.update s3.pc a0 (some (.ready .scanDone)))
   have hst4 : step L s3 (.agent a0) s4 :=
     step.fire (by simp [s3]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L] at hPend)
+      (FireGroup.cons (hAccG a0 .store p0 .plain ⟨0, rfl⟩) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L] at hPend)
         (by simp [PendingFence, e0S]) (Fire.store a0 p0 .plain (.of .int out0)) (FireGroup.nil _))
   -- Now run CTA 1: load token 1, store token 1, load token 0 (races with CTA 0's `.plain` store at `p0`!)
   have hne : a1 ≠ a0 := by intro h; simp [a0, a1, inPlaceK27ScanAgent] at h
@@ -3110,51 +3274,51 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
   let p1 := extSendHeadAddr 2 0 1 0
   let e1L1 : Emission := ⟨a1, .access .load p1 .plain, .noValue⟩
   let s5 : Config InPlaceK27PC :=
-    { s4 with history := s4.history ++ [.segment a1 ∅ ∅],
-      pc := Function.update s4.pc a1 (some (.waiting e1L1 [] (fun vs => .scanStore 1 k27Sentinel (readIntCellOpt vs.head?.join)))) }
+    Config.mk (Machine.mk s4.mem (s4.history ++ [.segment a1 ∅ ∅]) s4.pending)
+      (Function.update s4.pc a1 (some (.waiting e1L1 [] (fun vs => .scanStore 1 k27Sentinel (readIntCellOpt vs.head?.join)))))
   have hst5 : step L s4 (.agent a1) s5 := by
     have h := step.segment (l := L) (s := s4) hs4_a1 rfl rfl (fun _ hp => by simp [L, inPlaceExtK27Launch, idleSegment] at hp) rfl
     simpa [s5, e1L1, L, inPlaceExtK27Launch, a1, inPlaceK27ScanAgent, inPlaceK27ScanNext,
       inPlaceScanLo, v, p1, idleSegment, Next.cursor] using h
   let v1 := readIntCellOpt (some (s4.mem.cell p1))
   let s6 : Config InPlaceK27PC :=
-    { mem := s4.mem, pending := [], history := s5.history ++ [.issued a1 e1L1],
-      pc := Function.update s5.pc a1 (some (.ready (.scanStore 1 k27Sentinel v1))) }
+    Config.mk (Machine.mk s4.mem (s5.history ++ [.issued a1 e1L1]) [])
+      (Function.update s5.pc a1 (some (.ready (.scanStore 1 k27Sentinel v1))))
   have hst6 : step L s5 (.agent a1) s6 :=
     step.fire (by simp [s5]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S] at hPend)
+      (FireGroup.cons (hAccG a1 .load p1 .plain ⟨0, rfl⟩) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S] at hPend)
         (by simp [PendingFence, e1L1]) (Fire.load a1 p1 .plain) (FireGroup.nil _))
   let out1 : Int := if 0 ≤ v1 then v1 else -(k27Sentinel : Int) - 1
   let lh1 : Nat := if 0 ≤ v1 then v1.toNat else k27Sentinel
   let e1S1 : Emission := ⟨a1, .access .store p1 .plain, .store (.of .int out1)⟩
   let s7 : Config InPlaceK27PC :=
-    { s6 with history := s6.history ++ [.segment a1 ∅ ∅],
-      pc := Function.update s6.pc a1 (some (.waiting e1S1 [] (fun _ => .scanLoad 1 lh1))) }
+    Config.mk (Machine.mk s6.mem (s6.history ++ [.segment a1 ∅ ∅]) s6.pending)
+      (Function.update s6.pc a1 (some (.waiting e1S1 [] (fun _ => .scanLoad 1 lh1))))
   have hst7 : step L s6 (.agent a1) s7 := by
     have h := step.segment (l := L) (s := s6) (by simp [s6]) rfl rfl (fun _ hp => by simp [L, inPlaceExtK27Launch, idleSegment] at hp) rfl
     simpa [s7, e1S1, out1, lh1, L, inPlaceExtK27Launch, a1, inPlaceK27ScanAgent, inPlaceK27ScanNext,
       inPlaceScanLo, v, p1, idleSegment, Next.cursor] using h
   let s8 : Config InPlaceK27PC :=
-    { mem := L.cells.put s6.mem p1 (.of .int out1), pending := [], history := s7.history ++ [.issued a1 e1S1],
-      pc := Function.update s7.pc a1 (some (.ready (.scanLoad 1 lh1))) }
+    Config.mk (Machine.mk (L.cells.put s6.mem p1 (.of .int out1)) (s7.history ++ [.issued a1 e1S1]) [])
+      (Function.update s7.pc a1 (some (.ready (.scanLoad 1 lh1))))
   have hst8 : step L s7 (.agent a1) s8 :=
     step.fire (by simp [s7]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1] at hPend)
+      (FireGroup.cons (hAccG a1 .store p1 .plain ⟨0, rfl⟩) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1] at hPend)
         (by simp [PendingFence, e1S1]) (Fire.store a1 p1 .plain (.of .int out1)) (FireGroup.nil _))
   let e1L0 : Emission := ⟨a1, .access .load p0 .plain, .noValue⟩
   let s9 : Config InPlaceK27PC :=
-    { s8 with history := s8.history ++ [.segment a1 ∅ ∅],
-      pc := Function.update s8.pc a1 (some (.waiting e1L0 [] (fun vs => .scanStore 0 lh1 (readIntCellOpt vs.head?.join)))) }
+    Config.mk (Machine.mk s8.mem (s8.history ++ [.segment a1 ∅ ∅]) s8.pending)
+      (Function.update s8.pc a1 (some (.waiting e1L0 [] (fun vs => .scanStore 0 lh1 (readIntCellOpt vs.head?.join)))))
   have hst9 : step L s8 (.agent a1) s9 := by
     have h := step.segment (l := L) (s := s8) (by simp [s8]) rfl rfl (fun _ hp => by simp [L, inPlaceExtK27Launch, idleSegment] at hp) rfl
     simpa [s9, e1L0, L, inPlaceExtK27Launch, a1, inPlaceK27ScanAgent, inPlaceK27ScanNext,
       inPlaceScanLo, v, p0, idleSegment, Next.cursor] using h
   let s10 : Config InPlaceK27PC :=
-    { mem := s8.mem, pending := [], history := s9.history ++ [.issued a1 e1L0],
-      pc := Function.update s9.pc a1 (some (.ready (.scanStore 0 lh1 (readIntCellOpt (some (s8.mem.cell p0)))))) }
+    Config.mk (Machine.mk s8.mem (s9.history ++ [.issued a1 e1L0]) [])
+      (Function.update s9.pc a1 (some (.ready (.scanStore 0 lh1 (readIntCellOpt (some (s8.mem.cell p0)))))))
   have hst10 : step L s9 (.agent a1) s10 :=
     step.fire (by simp [s9]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1, e1S1] at hPend)
+      (FireGroup.cons (hAccG a1 .load p0 .plain ⟨0, rfl⟩) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1, e1S1] at hPend)
         (by simp [PendingFence, e1L0]) (Fire.load a1 p0 .plain) (FireGroup.nil _))
   have hRun : Run L s0 [.agent a0, .agent a0, .agent a0, .agent a0, .agent a1, .agent a1, .agent a1, .agent a1, .agent a1, .agent a1] s10 :=
     Run.cons hst1 (Run.cons hst2 (Run.cons hst3 (Run.cons hst4 (Run.cons hst5
@@ -3253,7 +3417,10 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
           v'.mem.cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 := by
         cases hst with
         | @segment a pc seg mem atPC hCode _ _ hSuc =>
-          have hmeq : mem = u'.mem := by rw [hCode] at hSuc; simpa [idleSegment] using hSuc.symm
+          have hmeq : mem = u'.mem := by
+            rw [hCode] at hSuc
+            simp only [inPlaceExtK27Launch, idleSegment, Option.some.injEq] at hSuc
+            exact hSuc.symm
           subst hmeq
           refine ⟨?_, hmu⟩
           by_cases ha : a = inPlaceK27NotifyAgent 0
@@ -3261,6 +3428,7 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
             rw [atPC] at hstu
             simp only [Function.update_self]
             have hNok := hIu.notify_ok 0 hN
+            dsimp only at hNok
             rw [atPC] at hNok
             cases pc with
             | notifyZero k0 =>
@@ -3291,10 +3459,7 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
                   | store =>
                     refine ⟨?_, ?_⟩
                     · simp only [Function.update_self]
-                      split_ifs with h1 h2
-                      · exact trivial
-                      · exact trivial
-                      · exact absurd hN h2
+                      split_ifs with h1 <;> exact trivial
                     · have hne : (⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ : Addr) ≠
                           (if k0 % 2 = 0 then extChannelHead (k0 / 2 / N) 0 (k0 / 2 % N) else extChannelTail (k0 / 2 / N) 0 (k0 / 2 % N)) := by
                         split_ifs <;> simp [extChannelHead, extChannelTail]
@@ -3310,9 +3475,8 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
             have hStayMem : final.mem.cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 := by
               have hNok := hIv.notify_ok 0 hN
               -- Directly use `hIu.notify_ok` or `hIv.notify_ok`: `v'.pc (notify 0) = u'.pc (notify 0)`!
-              have hpcEq : ({ final with pc := Function.update u'.pc a (some (.ready (cont vals))) } : Config InPlaceK27PC).pc (inPlaceK27NotifyAgent 0) =
-                  u'.pc (inPlaceK27NotifyAgent 0) := by simp [Function.update_of_ne (Ne.symm ha)]
-              rw [hpcEq] at hNok
+              dsimp only at hNok
+              rw [Function.update_of_ne (Ne.symm ha)] at hNok
               cases hpc0 : u'.pc (inPlaceK27NotifyAgent 0) with
               | none => rw [hpc0] at hstu; exact False.elim hstu
               | some cur =>
@@ -3365,7 +3529,32 @@ private theorem k22MultiRank_preserves_barrier_signal (P : DispatchParams)
   have hPost := (k22MultiRank_correct P threads expertsPerSM ranksPerSM hThreads
     hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear σ₀).2.2.2.2.2.2
     sched f22 run22 comp22
-  exact hPost.2.2.2.2.2 ⟨.global r, ⟨"barrier_signal"⟩, t⟩ (by simp [IsK22WrittenRegion])
+  exact hPost.2.2.2.2.2 ⟨.global r, ⟨"barrier_signal"⟩, t⟩ (by
+    rintro ⟨s, hW⟩
+    simp [IsK22WrittenAddr, numTokensPerRankAddr, numTokensPerExpertAddr, isTokenInRankAddr, shExpertAddr, shRankAddr] at hW)
+
+/-- Helper: `k22MultiRankLaunch` preserves `GenStartS4` verbatim. -/
+private theorem k22MultiRank_preserves_genStart (P : DispatchParams)
+    (threads expertsPerSM ranksPerSM : Nat)
+    (hThreads : 0 < threads) (hExpertsPerSM : 0 < expertsPerSM) (hExpertsPerSMLe : expertsPerSM ≤ threads)
+    (hRanksPerSM : 0 < ranksPerSM) (hRanksPerSMLe : ranksPerSM ≤ threads)
+    (cfg : K22BarrierCfg) (hDL85 : DL85CompilerBarrier cfg)
+    (clearCfg : K22ClearCfg) (hClear : DL85ClearOrdering clearCfg)
+    (G : GeneralCombineParams) (σ₀ : DistState) (hStart : GenStartS4 G σ₀)
+    {sched : Schedule} {f22 : Config K22PC}
+    (run22 : Run (k22MultiRankLaunch P threads expertsPerSM ranksPerSM hThreads
+        hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg)
+      ((k22MultiRankLaunch P threads expertsPerSM ranksPerSM hThreads
+        hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg).initial σ₀) sched f22)
+    (comp22 : Dist.Complete f22) :
+    GenStartS4 G f22.mem := by
+  have hPost := (k22MultiRank_correct P threads expertsPerSM ranksPerSM hThreads
+    hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear σ₀).2.2.2.2.2.2
+    sched f22 run22 comp22
+  have hFr := hPost.2.2.2.2.2
+  refine ⟨fun c s d => (hFr _ (by rintro ⟨r, hW⟩; simp [IsK22WrittenAddr, extSharedTail, numTokensPerRankAddr, numTokensPerExpertAddr, isTokenInRankAddr, shExpertAddr, shRankAddr] at hW)).trans (hStart.sharedTail c s d),
+    fun c s d w => (hFr _ (by rintro ⟨r, hW⟩; simp [IsK22WrittenAddr, extWarpHead, numTokensPerRankAddr, numTokensPerExpertAddr, isTokenInRankAddr, shExpertAddr, shRankAddr] at hW)).trans (hStart.warpHead c s d w),
+    fun c s w => (hFr _ (by rintro ⟨r, hW⟩; simp [IsK22WrittenAddr, extWarpRetired, numTokensPerRankAddr, numTokensPerExpertAddr, isTokenInRankAddr, shExpertAddr, shRankAddr] at hW)).trans (hStart.warpRetired c s w)⟩
 
 /-- Helper: `memRoutedExtK23Launch` preserves `barrier_signal` cells verbatim. -/
 private theorem memRoutedExtK23_preserves_barrier_signal (N C T : Nat) (σ₀ : DistState)
@@ -3386,7 +3575,7 @@ private theorem evalLocalExpertsExt_eq_of_rowMajorSHK25 (E : ExtendedDispatchPar
       rankExpertContributionExt E expertFn s t d (fun h' => E.payloadH s t h') h := by
   obtain ⟨ch, k, hk, rfl, hTokEq⟩ := E.rows_eq_some_ch d row s t hRow
   have hRecv : ∀ h' : Fin E.hidden,
-      extRecvXOfState E.numRanks E.hidden f25.mem d (E.rankOffset s d + E.chStartOffset ch s d + k) h' =
+      extRecvXOfState E.numRanks E.hidden f25.mem d (E.rankOffset s d + E.chStartOffset ch s d + k, h') =
         E.payloadH s t h' := fun h' => by
     simpa [ExtendedDispatchParams.tokensH] using hPost.2.1.2 d _ s t hRow h'
   have hTopkIdx : ∀ j : Fin E.topK,
@@ -3418,31 +3607,9 @@ private theorem k22RowMajorCorePost_of_unified (P : DispatchParams) (C : Nat)
     (hPost : K22MultiRankPost P threads expertsPerSM ranksPerSM hThreads hExpertsPerSM hExpertsPerSMLe
       hRanksPerSM hRanksPerSMLe σ₀ f22) :
     K22RowMajorCorePost P (transportStateUnderMap (deepepUnifiedAddrMapInv P.numRanks C) f22.mem) := by
-  have hView : MemViewUnderMap (deepepChainAddrMap P.numRanks C) f22.mem
-      (transportStateUnderMap (deepepUnifiedAddrMapInv P.numRanks C) f22.mem)
-      (fun p => DeepepChainHLayoutDom P.numRanks C P.numTokens p ∧ p.region.name ≠ "send_head") := by
-    refine ⟨rfl, fun p hp => ?_⟩
-    have hU : DeepepUnifiedHLayoutDom P.numRanks C p := by
-      cases p with | mk sp reg off =>
-        cases sp with
-        | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => trivial
-        | global r =>
-          have hC := hp.1
-          unfold DeepepChainHLayoutDom at hC
-          unfold DeepepUnifiedHLayoutDom
-          dsimp only at hC ⊢
-          split_ifs at hC ⊢ with h1 h2 h3 h4
-          · exact hC.2
-          · exact hC.2
-          · exact hC.2
-          · exact hC
-          · trivial
-    simp only [transportStateUnderMap]
-    rw [← deepepUnifiedAddrMap_eq_chain_off_sendHead P.numRanks C p hp.2, deepepUnifiedAddrMap_leftInv P.numRanks C hU]
-  -- Directly verify the 3 K22 clauses using `deepepUnifiedAddrMap_leftInv`!
   refine ⟨hPost.1.trans hNR, fun s d => ?_, fun s t d => ?_⟩
   · simp only [transportStateUnderMap, deepepUnifiedAddrMapInv, numTokensPerRankAddr]
-    exact hPost.2.1 s d
+    exact (hPost.2.1 s d).1
   · have hEq : deepepUnifiedAddrMapInv P.numRanks C ⟨.global s.val, ⟨"is_token_in_rank"⟩, t.val * P.numRanks + d.val⟩ =
         isTokenInRankAddr s.val t.val d.val := by
       have hU : DeepepUnifiedHLayoutDom P.numRanks C (isTokenInRankAddr s.val t.val d.val) := by
@@ -3451,8 +3618,8 @@ private theorem k22RowMajorCorePost_of_unified (P : DispatchParams) (C : Nat)
           ⟨.global s.val, ⟨"is_token_in_rank"⟩, t.val * P.numRanks + d.val⟩ := by
         simp [deepepUnifiedAddrMap, isTokenInRankAddr]
       rw [← hApp]; exact deepepUnifiedAddrMap_leftInv P.numRanks C hU
-    simp only [transportStateUnderMap, hEq]
-    exact hPost.2.2.2.1 s t d
+    simp only [transportStateUnderMap, rowMajorIsTokenInRankAddr, hEq]
+    exact (hPost.2.2.1 s t d).1
 
 private theorem afterNotifyK23RowMajor_of_unified (E : ExtendedDispatchParams) (σ : DistState)
     (hAfter : AfterNotifyExtDispatchWithChPrefix E σ) :
@@ -3462,28 +3629,28 @@ private theorem afterNotifyK23RowMajor_of_unified (E : ExtendedDispatchParams) (
       (transportStateUnderMap (deepepUnifiedAddrMapInv E.numRanks E.numChannels) σ).cell
         (deepepUnifiedAddrMap E.numRanks E.numChannels p) = σ.cell p := fun p hp => by
     simp [transportStateUnderMap, deepepUnifiedAddrMap_leftInv E.numRanks E.numChannels hp]
-  refine ⟨hAfter.base.numRanks_eq,
-    fun c s d => by
-      have h := hInv (chStartOffAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chStartOffAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, chStartOffAddr] using h.trans (hAfter.base.ringZero.startZero c s d),
-    fun c s d => by
-      have h := hInv (chEndOffAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chEndOffAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, chEndOffAddr] using h.trans (hAfter.base.ringZero.endZero c s d),
-    fun c s d => by
-      have h := hInv (chHeadAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chHeadAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, chHeadAddr] using h.trans (hAfter.base.ringZero.headZero c s d),
-    fun c s d => by
-      have h := hInv (chTailAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chTailAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, chTailAddr] using h.trans (hAfter.base.ringZero.tailZero c s d),
+  refine ⟨hAfter.base.numRanksEq,
+    fun c s d => ⟨by
+      have h := hInv (chStartOff c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chStartOff, s.isLt])
+      simpa [deepepUnifiedAddrMap, chStartOff, rowMajorChCtrlAddr] using h.trans (hAfter.base.ringInit.startOffZero c s d),
+      by
+      have h := hInv (chEndOff c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chEndOff, s.isLt])
+      simpa [deepepUnifiedAddrMap, chEndOff, rowMajorChCtrlAddr] using h.trans (hAfter.base.ringInit.endOffZero c s d),
+      by
+      have h := hInv (chTailAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chTailAddr, s.isLt])
+      simpa [deepepUnifiedAddrMap, chTailAddr, rowMajorChCtrlAddr] using h.trans (hAfter.base.ringInit.tailZero c s d),
+      by
+      have h := hInv (chHeadAddr c.val s.val d.val) (by simp [DeepepUnifiedHLayoutDom, chHeadAddr, s.isLt])
+      simpa [deepepUnifiedAddrMap, chHeadAddr, rowMajorChCtrlAddr] using h.trans (hAfter.base.ringInit.headZero c s d)⟩,
     fun s d => by
       have h := hInv (rankPrefixAddr s.val d.val) (by simp [DeepepUnifiedHLayoutDom, rankPrefixAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, rankPrefixAddr] using h.trans (hAfter.base.rankPrefix s d),
+      simpa [deepepUnifiedAddrMap, rankPrefixAddr, rowMajorRankPrefixAddr] using h.trans (hAfter.base.ringInit.rankPrefix s d),
     fun c s d => by
       have h := hInv (chPrefixAddr s.val d.val c.val) (by simp [DeepepUnifiedHLayoutDom, chPrefixAddr, c.isLt])
-      simpa [deepepUnifiedAddrMap, chPrefixAddr] using h.trans (hAfter.chPrefix c s d),
+      simpa [deepepUnifiedAddrMap, chPrefixAddr, rowMajorChPrefixAddr] using h.trans (hAfter.chPrefix c s d),
     fun s t d => by
       have h := hInv (isTokenInRankAddr s.val t.val d.val) (by simp [DeepepUnifiedHLayoutDom, isTokenInRankAddr, d.isLt])
-      simpa [deepepUnifiedAddrMap, isTokenInRankAddr] using h.trans (hAfter.isTokenInRank s t d)⟩
+      simpa [deepepUnifiedAddrMap, isTokenInRankAddr, rowMajorIsTokenInRankAddr] using h.trans (hAfter.isTokenInRank s t d)⟩
 
 private theorem genAfterNotifyRowMajor_of_unified (G : GeneralCombineParams) (σ : DistState)
     (hAN : GenAfterNotifyS4 G σ) :
@@ -3519,7 +3686,7 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
       u.mem.cell p = σ₀.cell p →
       (∀ a h tl k, u.pc a = some (.waiting h tl k) → tl = [] ∧
         (∀ q val m, h.event = .access .store q m → h.data = .store val → q ≠ p) ∧
-        (∀ q m f, h.event ≠ .access .update q m) ∧
+        (∀ q m, h.event ≠ .access .update q m) ∧
         (∀ b, h.event ≠ .bump b) ∧
         (∀ tr, h.event ≠ .initiate tr)) →
       u.pending = [] →
@@ -3559,7 +3726,7 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
                     (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl,
                       fun q val md hEv _ hq => by
                         subst hq; simp [extChannelSlot, extChannelTail] at hEv; try exact hp.1 rfl; try exact hp.2.1 rfl,
-                      fun _ _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
+                      fun _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
                 | coord _ | red _ => simp [generalCombineS4Launch, generalCombineS4LaunchWith, generalCombineProgram] at hn
             | thread ct g d =>
               cases ct with | mk s pid =>
@@ -3578,7 +3745,7 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
                       (try (obtain ⟨rfl, rfl, _⟩ := hn; exact ⟨rfl,
                         fun q val md hEv _ hq => by
                           subst hq; simp [extSharedTail, extChannelHead] at hEv; try exact hp.2.2.2.1 rfl; try exact hp.2.2.1 rfl,
-                        fun _ _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
+                        fun _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
                 | red ph =>
                   simp only [generalCombineS4Launch, generalCombineS4LaunchWith, generalCombineProgram] at hn
                   split_ifs at hn
@@ -3587,7 +3754,7 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
                       fun q val md hEv _ hq => by
                         subst hq; simp [extRecvOut, extWarpHead, extWarpRetired] at hEv;
                           try exact hp.2.2.2.2.2.2 rfl; try exact hp.2.2.2.2.1 rfl; try exact hp.2.2.2.2.2.1 rfl,
-                      fun _ _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
+                      fun _ _ h => by cases h, fun _ h => by cases h, fun _ h => by cases h⟩))
                 | sender _ => simp [generalCombineS4Launch, generalCombineS4LaunchWith, generalCombineProgram] at hn
         · rw [Function.update_of_ne hba] at hpc2; exact hW b h2 t2 k2 hpc2
       | @fire a h tl cont final vals atPC _ hFG =>
@@ -3598,7 +3765,7 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
           | nil =>
             have hNextW : ∀ b h2 t2 k2, (Function.update u'.pc a (some (.ready (cont vals)))) b = some (.waiting h2 t2 k2) →
                 t2 = [] ∧ (∀ q val md, h2.event = .access .store q md → h2.data = .store val → q ≠ p) ∧
-                (∀ q m f, h2.event ≠ .access .update q m) ∧ (∀ b, h2.event ≠ .bump b) ∧ (∀ tr, h2.event ≠ .initiate tr) := by
+                (∀ q m, h2.event ≠ .access .update q m) ∧ (∀ b, h2.event ≠ .bump b) ∧ (∀ tr, h2.event ≠ .initiate tr) := by
               intro b h2 t2 k2 hpc2
               by_cases hba : b = a
               · subst hba; simp [Function.update_self] at hpc2
@@ -3608,13 +3775,13 @@ private theorem genCombineS4_preserves_cell_outside (G : GeneralCombineParams) (
             | store _ q md val =>
               have hq := hNe q val md rfl rfl
               exact ih (by simpa [generalCombineS4Launch, generalCombineS4LaunchWith, Protocol.Examples.writes, DistState.putCell, Function.update_of_ne (Ne.symm hq)] using hm) hNextW hPend
-            | update _ q md f => exact absurd rfl (hNoU q md f)
+            | update _ q md _ => exact absurd rfl (hNoU q md)
             | bump _ b _ _ => exact absurd rfl (hNoB b)
             | discardAdd _ q n md _ _ => exact absurd rfl (hNoB ⟨.word q, .add, n, md⟩)
             | initiate _ tr _ => exact absurd rfl (hNoI tr)
       | @deliver pre post o b old hOut _ _ _ _ _ _ =>
         rw [hPend] at hOut; cases pre <;> cases hOut
-  exact hAux run28 rfl (fun a h tl k hpc => by simp [Launch.initial] at hpc; cases (generalCombineS4Launch G).start a <;> simp at hpc) rfl
+  exact hAux run28 rfl (fun a h tl k hpc => by simp [Launch.initial] at hpc) rfl
 
 /-- UNSIGNED (`#2600` Gap 5 + §5 items 2, 6, 8). **Unbroken 6-Stage Unified-Map Fresh End-to-End S4 Chain:**
 composes:
@@ -3700,7 +3867,7 @@ theorem deepep_unified_fresh_chain_repaired
   have hReq : routingOfK22State E.toDispatchParams f22.mem = E.toDispatchParams.routing :=
     hPost22.2.2.2.2.1
   have hStart22 := k22MultiRank_preserves_genStart E.toDispatchParams threads expertsPerSM ranksPerSM
-    hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 _ σ₀ hStart0 run22 comp22
+    hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear _ σ₀ hStart0 run22 comp22
   have hAfter23 : AfterNotifyExtDispatchWithChPrefix E f23.mem :=
     memRoutedExtK23_discharges_of_k22MultiRankPost E threads expertsPerSM ranksPerSM
       hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe σ₀ hNR hPost22 run23 comp23
@@ -3899,7 +4066,7 @@ theorem deepep_unified_twoIter_k24_ctrlNat_chain_completes
   have hChunkLeCap : k28Chunk ≤ k28Cap := by omega
   have hK22_all := k22MultiRank_correct E.toDispatchParams threads expertsPerSM ranksPerSM hThreads
     hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear σ₀
-  obtain ⟨sched22, f22, run22, comp22, _⟩ := hK22_all.2.2.2.1
+  obtain ⟨sched22, f22, run22, comp22, _⟩ := hK22_all.2.2.2.2.1
   have hPost22 := hK22_all.2.2.2.2.2.2 sched22 f22 run22 comp22
   have hReq := hPost22.2.2.2.2.1
   obtain ⟨sched23, f23, run23, comp23, _⟩ := memRoutedExtK23_completes E.numRanks E.numChannels E.numTokens f22.mem
@@ -3924,7 +4091,7 @@ theorem deepep_unified_twoIter_k24_ctrlNat_chain_completes
     inPlaceExtK27_completes E.numRanks E.numChannels E.numTokens (applyLocalExpertsExt E expertFn f25.mem) hCnt_exp
   -- Discharge K28 preconditions for Iteration 1
   have hStart22 := k22MultiRank_preserves_genStart E.toDispatchParams threads expertsPerSM ranksPerSM
-    hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 _ σ₀ hStart0 run22 comp22
+    hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear _ σ₀ hStart0 run22 comp22
   have hPost23 := (memRoutedExtK23_implementsAll E.numRanks E.numChannels E.numTokens f22.mem).2 sched23 f23 run23 comp23
   have hStart23 : GenStartS4 (genCombineParamsOfDispatch E E.toDispatchParams.routing
       k28Cap k28Chunk numRedWarps hChunk hRedWarps hChunkLeCap hSentinel) f23.mem :=
