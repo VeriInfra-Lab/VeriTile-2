@@ -1,5 +1,7 @@
 import bench.tilelang.deepep_v1.GeneratedK27Clear
 import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.WalkFootprint
+import VeriTile.TileLang.Scale.BuilderHome
 
 /-! # #2597 K27 round 11: the round-9 `Fault` sits at `DC:45` `T.thread_return`
 
@@ -18,6 +20,8 @@ So the walk fails at `DC:45` (patched 49): the generated launch (`Nested.threadL
 `WarpShuffle.generatedStart`) does not apply `ThreadReturn.elim`, so `T.thread_return()` reaches the
 executor as a tile call. That is a front-end gap (candidate #2804 item), not a kernel finding.
 The error text is not decided: the kernel does not reduce the interpolated message.
+
+Round 13 (last section): the `Run` to a scan thread's first segment step, on #2971 and #2973.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
@@ -164,5 +168,146 @@ theorem genK27_fault_at_dc45_free (env : Dist.Launch Unit) :
 #axiomsClean genK27_fault_at_dc45_free
 #print axioms genK27_initial_fault_110_free
 #print axioms genK27_fault_at_dc45_free
+
+open VeriTile.TileLang.Expr (Home)
+
+/-! ## Round 13: the `Run` to a scan thread's first segment step
+
+With #2971 (`Unroll.program_segment_home`, `ScaleArgs.toExecFrame_home`, `bindings_home`) and
+#2973 (`threadLibraryAt_contractsHome`), the `AccessibleAt` half of `step.segment`'s `access`
+premise holds at every thread's generated start cursor with no premise (`genK27_start_access`).
+The `¬ InFlight` half holds at the initial configuration, whose trace has no pending transfer.
+So a thread whose start segment runs has a one-step `Run` (`genK27_first_step`); at the
+`N = 1`, `C = 1`, `M = 0` launch, scan thread `0` of CTA `1` takes it and finishes
+(`genK27_scan_first_step_110`). -/
+
+/-- UNSIGNED. The launch frame of a participating thread is `frame0` of its CTA. -/
+theorem genArgs_toExecFrame {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit)
+    (hC : C + 1 < int32Limit) (hb : b ≤ C) (htx : tx < threadsOf N) {σ : DistState}
+    (hσ : σ.numRanks = N) :
+    (genArgs N C M r b tx).toExecFrame σ = .ok (frame0 N C M r b σ) := by
+  have hv := genArgs_valid (M := M) hr hN hC hb htx
+  simp only [ScaleArgs.toExecFrame, hv]
+  simp [genArgs, hσ, frame0]
+
+/-- UNSIGNED. K27's four tensors are global regions on the thread's own rank, for every
+symmetric-heap predicate (#2971 `tensorsHomeB`). -/
+theorem genArgs_tensorsHome (symm : VeriTile.Triton.RegionName → Bool) (N C M r b tx : Nat) :
+    (genArgs N C M r b tx).TensorsHome symm :=
+  ScaleArgs.tensorsHome_of_B (by simp [ScaleArgs.tensorsHomeB, genArgs, tensors, denseView, barrierView])
+
+/-- UNSIGNED. **The start frame is `Home`**: every region named in `frameW` is
+`AccessibleAt symm` for the thread (its exchange cells by `bindings_home`, the launch frame by
+`toExecFrame_home`). -/
+theorem genK27_start_home (symm : VeriTile.Triton.RegionName → Bool) {N C M r b tx : Nat}
+    (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit) (hb : b ≤ C)
+    (htx : tx < threadsOf N) {σ : DistState} (hσ : σ.numRanks = N) :
+    Home symm (genAgent r b tx) (frameW N C M r b tx σ).names :=
+  Expr.home_append (bindings_home symm _ _ _ _ _)
+    (ScaleArgs.toExecFrame_home (genArgs_toExecFrame hr hN hC hb htx hσ)
+      (genArgs_tensorsHome symm N C M r b tx) rfl)
+
+/-- UNSIGNED. **The `AccessibleAt` half of `step.segment`'s `access` premise** at every
+thread's generated start cursor, for every fill plan, environment and state, with no premise
+beyond the launch shape: `Unroll.program_segment_home` (#2971) with K27's library
+(`threadLibraryAt_contractsHome`, #2973) and the start frame (`genK27_start_home`). -/
+theorem genK27_start_access (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hb : b ≤ C) (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N) (σ : DistState) :
+    ∀ p ∈ (((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).segment
+          (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) []))).reads σ ∪
+        (((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).segment
+          (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) []))).writes σ,
+      AccessibleAt (genK27Launch plan env σ₀ N C M).symm (genAgent r b tx) p := by
+  rw [genK27_program plan env σ₀ hr hb htx]
+  have hw : (genArgs N C M r b tx).worker.agent = genAgent r b tx := genArgs_agent N C M r b tx
+  have h := Unroll.program_segment_home (symm := env.symm) (lib := genLib plan N C M r b tx)
+    (threadLibraryAt_contractsHome env.symm (genArgs N C M r b tx).worker
+      (genArgs N C M r b tx).worker.mode (genArgs N C M r b tx).worker.support
+      (genArgs N C M r b tx).worker.rounding plan)
+    (thread_allocsScoped _ _ _) (genArgs N C M r b tx).signalRegion
+    (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) [])
+    (by rw [hw]; exact genK27_start_home env.symm hr hN hC hb htx hσ) σ
+  rw [hw] at h
+  exact h
+
+/-- UNSIGNED. Every segment of a participating thread is owned by that thread. -/
+theorem genK27_segment_agent (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N C M r b tx : Nat} (hr : r < N) (hb : b ≤ C) (htx : tx < threadsOf N)
+    (pc : Except String Cursor) :
+    (((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).segment pc).agent =
+      genAgent r b tx := by
+  rw [genK27_program plan env σ₀ hr hb htx, ← genArgs_agent N C M r b tx]
+  cases pc <;> rfl
+
+/-- UNSIGNED. **The `Run` to a thread's first segment step**, symbolic: a thread that starts
+on the generated start cursor and whose start segment runs from `σ` to `mem` has a one-step
+`Run` from the initial configuration at `σ`. `¬ InFlight` holds because the initial trace has no
+pending transfer. The step leaves the thread at the cursor of its next event. -/
+theorem genK27_first_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
+    (hb : b ≤ C) (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N)
+    (hs : (genK27Launch plan env σ₀ N C M).start (genAgent r b tx) =
+      some (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) [])))
+    {σ mem : DistState}
+    (hrun : (((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).segment
+      (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) []))).run σ = some mem) :
+    ∃ f, Run (genK27Launch plan env σ₀ N C M) ((genK27Launch plan env σ₀ N C M).initial σ)
+      [.agent (genAgent r b tx)] f ∧ f.mem = mem ∧
+      f.pc (genAgent r b tx) = (((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).next
+        (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) [])) σ).cursor :=
+  ⟨_, .cons (step.segment (by simp [Launch.initial, hs]) rfl
+      (genK27_segment_agent plan env σ₀ hr hb htx _)
+      (fun p hp => ⟨genK27_start_access plan env hr hN hC hb htx hσ σ p hp,
+        by simp [Launch.initial, Machine.trace, InFlight, Transfer.pending]⟩) hrun) (.nil _), rfl, by simp [Launch.initial]⟩
+
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. The next event after the start segment of thread `0` of CTA `1` on rank `0` of the
+`N = 1`, `C = 1`, `M = 0` launch from `σ1` is `finish`: its walk reaches the end of the body
+(decided by the kernel). -/
+theorem scan_next_finish_110 :
+    (((Unroll.program (genArgs 1 1 0 0 1 0).worker (genArgs 1 1 0 0 1 0).signalRegion
+      (genLib plan0 1 1 0 0 1 0)).next
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) [])) σ1).cursor).isNone =
+      Bool.true := by
+  decide +kernel
+
+/-- UNSIGNED, CANDIDATE. **The `Run` to scan thread `0` of CTA `1` on rank `0`'s first
+segment step** at the `N = 1`, `C = 1`, `M = 0` launch from `σ1`, under `K27Check 1 1 0` (the
+named premise of the start, `#guard`-checked; its kernel proof at thread `0` alone passes 16 GB):
+the segment runs (`scan_segment_runs_110`) and, its next event being `finish`
+(`scan_next_finish_110`), the thread has finished. -/
+theorem genK27_scan_first_step_110 (env : Dist.Launch Unit) (hck : K27Check 1 1 0) :
+    ∃ f, Run (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1)
+      [.agent (genAgent 0 1 0)] f ∧
+      (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1 = some f.mem ∧
+      f.pc (genAgent 0 1 0) = none := by
+  have hp := genK27_program plan0 env σ1 (N := 1) (C := 1) (M := 0) (r := 0) (b := 1) (tx := 0)
+    (by decide) (by decide) (by decide)
+  obtain ⟨mem, hm⟩ := Option.isSome_iff_exists.1 scan_segment_runs_110
+  have hrun : (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 1 0)).segment
+      (.ok (Cursor.start (frameW 1 1 0 0 1 0 σ1) (genBodyW 1 1 0 0) []))).run σ1 = some mem := by
+    rw [hp]; exact hm
+  obtain ⟨f, hf, hmem, hpc⟩ := genK27_first_step plan0 env (N := 1) (C := 1) (M := 0) (r := 0)
+    (b := 1) (tx := 0) (by decide) (by decide) (by decide)
+    (by decide) (by decide) rfl
+    (genK27_start plan0 env hck (by decide) (by decide) (by decide) (by decide) (by decide) rfl) hrun
+  refine ⟨f, hf, hmem ▸ hrun, ?_⟩
+  rw [hpc, hp]
+  exact Option.isNone_iff_eq_none.1 scan_next_finish_110
+
+#axiomsClean genArgs_toExecFrame
+#axiomsClean genArgs_tensorsHome
+#axiomsClean genK27_start_home
+#axiomsClean genK27_start_access
+#axiomsClean genK27_segment_agent
+#axiomsClean genK27_first_step
+#axiomsClean scan_next_finish_110
+#axiomsClean genK27_scan_first_step_110
+#print axioms genK27_first_step
+#print axioms genK27_scan_first_step_110
 
 end VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
