@@ -18672,7 +18672,12 @@ most `256` (`hclr`, named), and the hand wait fires (`k22Launch_waitFire`), retu
 `afterWaitPC` (`k22Launch_waiting`, `k22Next_wait_phase1`). The two issued returns are an `OccSim`
 pair (`EventSim` at half 3), and the thread's `CurSim` becomes `afterExpBarrier` at the resumed
 cursor (phase binding `4`), whose fields `hkont` gives. `hinit` is a named premise, as in
-`genK22C_expReturn_localStep`. -/
+`genK22C_expReturn_localStep`.
+
+Round 39: this statement is vacuous. The even halves of `SyncCut.half` are one event, so
+`clearArrivals` counts every bump of the phase object, and at the return it is at least `512`
+(`genK22C_rankReturn_clr_ge`); `hclr` never holds there. `genK22C_rankReturn_localStep_hand` is
+the return with the hand count named instead. -/
 theorem genK22C_rankReturn_localStep (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
@@ -18757,5 +18762,513 @@ theorem genK22C_rankReturn_localStep (env : Dist.Launch Unit) (σ : DistState)
         · rw [afterWaitPC, if_neg (Nat.not_lt.2 hsm)] at hm
           split_ifs at hm <;> cases hm
         · cases hm
+
+/-! ### Round 39 (§62): `hclr` is unsatisfiable at the rank return; the return with the hand
+count named; the per-thread order of issued halves
+
+`SyncCut.half c 256 k` does not depend on `k` for an even `k`: the clear-barrier arrival (half `0`)
+and the arrival of the rank barrier (half `2`) are the same event. So `clearArrivals` (§61) counts
+every bump of the block phase object of `c`, not only the clear-barrier ones, and along
+`HistRel (K22Occ L rank)` it is at least the generated count of that object
+(`bumpsOn_le_clearArrivals`). At the return of the rank barrier the generated count is at least
+`512`, so the premise `hclr` (`clearArrivals ≤ 256`) of `genK22C_rankReturn_localStep` cannot hold
+there (`genK22C_rankReturn_clr_ge`), and that theorem says nothing. `genK22C_rankReturn_localStep_hand`
+is the return with the hand count of `.phase c 1` named instead (`hhand1`), which is what the hand
+wait needs. Toward discharging `hhand1`, `genK22C_fire_half` reads off `K22Seen` that a generated
+thread fires exactly one event, the half of its CTA whose index is its count of issued events, below
+`2 · k22J L bx + 2`, and that it is a thread `tx < L.threads` of a CTA `bx < L.numSMs`;
+`K22HalvesH` is that fact for every issued occurrence of a history, kept along every run
+(`k22HalvesH_run`). -/
+
+/-- Every occurrence of a `HistRel` history is related by `Occ` to some block. -/
+theorem k22HistRel_mem {Occ : List Occurrence → Occurrence → List Occurrence → Prop} :
+    ∀ {pre xs : List Occurrence} {bs : List (List Occurrence)}, HistRel Occ pre xs bs →
+      ∀ x ∈ xs, ∃ pre' b, Occ pre' x b
+  | _, [], [], _ => by simp
+  | _, [], _ :: _, h => h.elim
+  | _, _ :: _, [], h => h.elim
+  | pre, x :: xs, b :: bs, ⟨hx, hr⟩ => by
+    intro y hy
+    rcases List.mem_cons.1 hy with rfl | hy
+    · exact ⟨pre, b, hx⟩
+    · exact k22HistRel_mem hr y hy
+
+/-- An even half of the block barrier is the half `0` event. -/
+theorem k22Half_even {c : Cta} {threads k : Nat} (hk : k % 2 = 0) :
+    SyncCut.half c threads k = SyncCut.half c threads 0 := by
+  simp [SyncCut.half, hk]
+
+/-- UNSIGNED helper (round 39). **`clearArrivals` counts every phase-object bump.** Along
+`HistRel (K22Occ L rank)`, every generated bump of the block phase object of CTA `bx` is the event
+`SyncCut.half c 256 0`, so the bump count is at most `clearArrivals`. -/
+theorem bumpsOn_le_clearArrivals (L : LayoutParams) (rank : Rank) (bx : Nat)
+    {pre xs : List Occurrence} {bs : List (List Occurrence)} (h : HistRel (K22Occ L rank) pre xs bs) :
+    bumpsOn (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) (xs.filterMap Occurrence.event?) ≤
+      clearArrivals (Layout.layoutCta rank bx) (xs.filterMap Occurrence.event?) := by
+  apply List.countP_mono_left
+  intro y hy hb
+  obtain ⟨x, hx, hxy⟩ := List.mem_filterMap.1 hy
+  obtain ⟨pre', b, bx', g, tx, hpx, hocc⟩ := k22HistRel_mem h x hx
+  cases x with
+  | segment => simp [Occurrence.event?] at hxy
+  | delivered => simp [Occurrence.program?] at hpx
+  | issued a e =>
+    simp only [Occurrence.event?, Option.some.injEq] at hxy
+    subst hxy
+    have hall : ∃ k, e.event = SyncCut.half (Layout.layoutCta rank bx') 256 k := by
+      rcases hocc with ⟨-, k, -, hk⟩ | ⟨e', -, -, k, -, hk, -⟩
+      · exact ⟨k, hk⟩
+      · exact ⟨k, hk⟩
+    obtain ⟨k, hk⟩ := hall
+    simp only [bumpOnB] at hb
+    rw [hk] at hb
+    split at hb
+    · rename_i bb hbb
+      obtain ⟨hk2, rfl⟩ := half_bump hbb
+      have hc : bx' = bx := by simpa [SyncCut.phaseObject, Layout.layoutCta] using hb
+      subst hc
+      simpa [hk] using k22Half_even (c := Layout.layoutCta rank bx') (threads := 256) hk2
+    · cases hb
+
+/-- UNSIGNED helper (round 39). **`hclr` fails at the rank return.** Under the premises of
+`genK22C_rankReturn_localStep` other than `hclr`, `hseen` and `hkont`, the return's step makes
+`clearArrivals` at least `512`: the generated count of the phase object has reached `2 · 256`, and
+every bump of it is counted by `clearArrivals` (`bumpsOn_le_clearArrivals`). So no step satisfies
+the premises of `genK22C_rankReturn_localStep`. -/
+theorem genK22C_rankReturn_clr_ge (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {e : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hsm : L.smBegin ≤ bx)
+    (hinit : (genLaunchC env σ threads cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    512 ≤ clearArrivals (Layout.layoutCta rank bx) s.trace := by
+  have hw3 : SyncCut.half (Layout.layoutCta rank bx) 256 3 =
+      .wait (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) .ge 512 (.atomic .cta .acquire) := by
+    simp [SyncCut.half]
+  have hgen : 512 ≤ Counter.value (genLaunchC env σ threads cfg clearCfg).initialCount s.trace
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) := by
+    cases hst with
+    | segment atPC => rw [hpc] at atPC; cases atPC
+    | @fire _ h t k' final values atPC _ events =>
+      rw [hpc] at atPC
+      cases atPC
+      obtain ⟨act, ev, dat⟩ := e
+      simp only [hw3] at he
+      subst he
+      cases events with
+      | cons _ _ _ fire _ =>
+        cases fire with
+        | wait _ _ _ _ _ old read enabled =>
+          simp only [SyncCut.phaseObject, Machine.count?, Option.some.injEq] at read
+          simp only [SyncCut.phaseObject]
+          rw [read]
+          exact enabled
+  obtain ⟨bs, -, hrel⟩ := hR.histSim
+  obtain ⟨h1, -⟩ := histRel_k22_bumps_rank L rank hsm hrel
+  rw [counterValue_unitBumps (tr := s.trace) h1, hinit] at hgen
+  have hle := bumpsOn_le_clearArrivals L rank bx hrel
+  have e : s.trace = s.history.filterMap Occurrence.event? := rfl
+  rw [e] at hgen ⊢
+  omega
+
+/-- UNSIGNED helper (round 39). **The return of the rank barrier at `.rankBarWait`, with the hand
+count named** (replaces `genK22C_rankReturn_localStep`, whose premise `hclr` fails at every return,
+`genK22C_rankReturn_clr_ge`). The hand count of `.phase c 1` reaching `256` (`hhand1`, named) lets
+the hand wait fire (`k22Launch_waitFire`); the rest is the proof of `genK22C_rankReturn_localStep`.
+`hkont` stays named. -/
+theorem genK22C_rankReturn_localStep_hand (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {e e' : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {hk : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hsm : L.smBegin ≤ bx) (h256 : L.threads = 256)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (he' : e'.event = .wait (.phase (Layout.layoutCta rank bx) 1) .ge (1 * 256)
+      (.atomic .cta .acquire))
+    (hhand1 : 256 ≤ Counter.value (Layout.k22Launch L rank {}).initialCount u.trace
+      (.phase (Layout.layoutCta rank bx) 1))
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 3)
+    (hkont : ∀ vs, ∃ p, gk vs = .ok p ∧ p.pending = none ∧ p.terminal = none ∧
+      SyncCut.phaseOf p.names = .ok 4)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk1 : k22J L bx = 1 := by simp [k22J, Nat.not_lt.2 hsm]
+  obtain ⟨cs0, hRun0⟩ := hR.handRun
+  obtain ⟨bx', tx', pc, hag, hnx⟩ := k22Launch_waiting L rank {} initH hRun0 hhand
+  simp [Layout.layoutThread, Layout.layoutCta] at hag
+  obtain ⟨rfl, rfl⟩ := hag
+  obtain ⟨rfl, -, rfl⟩ := k22Next_wait_phase1 hsm hnx he'
+  cases hst with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | @fire _ h t k' final values atPC _ events =>
+    rw [hpc] at atPC
+    cases atPC
+    have hsync : (∃ b, e.event = .bump b) ∨ ∃ c cmp n md, e.event = .wait c cmp n md := by
+      rw [he]; exact half_sync _ _ _
+    obtain ⟨hh, hp⟩ := fireGroup_single_sync hsync events
+    obtain ⟨uH, hstH, hhH, ⟨vsH, hpcH⟩, hpH⟩ := k22Launch_waitFire L rank {} initH hRun0 hR.pendU
+      (a := Layout.layoutThread rank bx tx) hhand (by rw [h256]; omega)
+    obtain ⟨p, hp', hpe, hte, hph⟩ := hkont values
+    have hn4 : seenOf final.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 4 := by
+      rw [hh, seenOf_append, hseen]; simp [seenOf, issuedBy]
+    have hH : uH.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
+        some (.ready (afterWaitPC L bx tx)) := by
+      rw [hpcH]; exact Function.update_self ..
+    refine ⟨[.agent (Layout.layoutThread rank bx tx)], uH,
+      [.issued (.thread (Layout.layoutCta rank bx) (tx / 32) tx) e],
+      [[.issued (Layout.layoutThread rank bx tx) ⟨Layout.layoutThread rank bx tx,
+        .wait (.phase (Layout.layoutCta rank bx) 1) .ge (1 * L.threads) (.atomic .cta .acquire),
+        .noValue⟩]],
+      .cons hstH (.nil _), (fun x hx => by rw [List.mem_singleton.1 hx]; rfl), hh,
+      by simp [Occurrence.program?], ?_, ?_, ?_, hp.trans hR.pendG, hpH⟩
+    · rw [hhH]; simp [handEvents, occIsSeg, Layout.layoutThread]
+    · refine ⟨⟨bx, tx / 32, tx, rfl, Or.inr ⟨_, rfl, rfl, ?_⟩⟩, trivial⟩
+      rw [hk1]
+      exact ⟨3, rfl, he, by simp [h256]⟩
+    · refine Or.inr ⟨bx, p.todo, rfl, ?_, ?_⟩
+      · simp only [Function.update_self, hp', hH]
+        exact .afterExpBarrier p hpe hte (by rw [hk1]; exact hph)
+      · simp only [Function.update_self, hp', hH, hn4]
+        refine ⟨fun _ _ hq => absurd hq.symm (k22StartPC_ne_after L bx tx),
+          fun _ _ hq _ => (by cases hq), fun _ _ hm => ?_, fun _ _ _ _ hq _ => (by cases hq),
+          fun _ _ _ => by rw [hk1], fun _ _ hq _ => absurd hq.symm (k22StartPC_ne_after L bx tx),
+          fun h0 => absurd (hk1.symm.trans h0) one_ne_zero⟩
+        rcases hm with hm | ⟨_, _, hm, -⟩
+        · rw [afterWaitPC, if_neg (Nat.not_lt.2 hsm)] at hm
+          split_ifs at hm <;> cases hm
+        · cases hm
+
+/-- A hand thread with a cursor in a reachable hand configuration is a thread `tx < L.threads` of
+a CTA `bx < L.numSMs`. -/
+theorem k22Hand_pc_dom {L : LayoutParams} {rank : Rank} {initH : DistState} {u : Config K22PC}
+    {cs : Schedule}
+    (hRun : Run (Layout.k22Launch L rank {}) ((Layout.k22Launch L rank {}).initial initH) cs u)
+    {c : Cta} {tx : Nat} (hs : (u.pc (.thread c 0 tx)).isSome) :
+    ∃ bx, c = Layout.layoutCta rank bx ∧ bx < L.numSMs ∧ tx < L.threads := by
+  by_contra hn
+  have h0 : ((Layout.k22Launch L rank {}).initial initH).pc (.thread c 0 tx) = none := by
+    simp [Launch.initial, k22Launch_start_none L rank {} c tx hn]
+  rw [run_pc_none hRun h0] at hs
+  cases hs
+
+/-- UNSIGNED helper (round 39). **A generated fire is the thread's next half.** From a pair related
+by `K22SimRel`, a fire step of a generated agent `a` is a thread `tx < L.threads` of a CTA
+`bx < L.numSMs`, appends the one occurrence `.issued a e`, and `e` is the half of that CTA whose
+index is the number of events `a` has issued, which is below `2 · k22J L bx + 2` (`K22Seen` at a
+waiting cursor, `CurSim.atClearBarrier` and `CurSim.atBarrier`). -/
+theorem genK22C_fire_half (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} (hR : K22SimRel cfg clearCfg L rank initH s u) {a : Agent} {e : Emission}
+    {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : s.pc a = some (.waiting e t k))
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s (.agent a) s') :
+    ∃ bx tx, a = .thread (Layout.layoutCta rank bx) (tx / 32) tx ∧ bx < L.numSMs ∧
+      tx < L.threads ∧ s'.history = s.history ++ [.issued a e] ∧
+      e.event = SyncCut.half (Layout.layoutCta rank bx) 256 (seenOf s.history a) ∧
+      seenOf s.history a < 2 * k22J L bx + 2 := by
+  obtain ⟨c, tx, rfl⟩ := hR.pcDomG _ (by rw [hpc]; rfl)
+  obtain ⟨cs0, hRun⟩ := hR.handRun
+  rcases hR.pcSim c tx with ⟨h0, -⟩ | ⟨bx, body, rfl, hcs, hS⟩
+  · rw [hpc] at h0; cases h0
+  rw [hpc] at hcs hS
+  have key : t = [] ∧ e.event = SyncCut.half (Layout.layoutCta rank bx) 256
+        (seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) ∧
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) < 2 * k22J L bx + 2 ∧
+      (u.pc (.thread (Layout.layoutCta rank bx) 0 tx)).isSome := by
+    generalize u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = hc at hcs hS ⊢
+    cases hcs with
+    | atClearBarrier _ _ kk hk he' =>
+      obtain ⟨h1, h2⟩ := hS.2.1 e k rfl rfl
+      exact ⟨rfl, h2, by omega, rfl⟩
+    | atBarrier _ e' _ hk' ha hev =>
+      obtain ⟨h1, h2⟩ := hS.2.2.2.1 e k e' hk' rfl rfl
+      exact ⟨rfl, h2, by omega, rfl⟩
+  obtain ⟨rfl, hev, hlt, hsome⟩ := key
+  obtain ⟨bx', hc', hb, ht⟩ := k22Hand_pc_dom hRun hsome
+  have : bx' = bx := by simp [Layout.layoutCta] at hc'; omega
+  subst this
+  refine ⟨bx', tx, rfl, hb, ht, ?_, hev, hlt⟩
+  cases hst with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | fire atPC _ events =>
+    rw [hpc] at atPC
+    cases atPC
+    exact fireGroup_history_k22 events
+
+/-- UNSIGNED (round 39). **The per-thread order of issued halves.** Every issued occurrence of the
+history `H`, with the history `pre` before it, is issued by a thread `tx < L.threads` of a CTA
+`bx < L.numSMs`, and is the half of that CTA whose index is the number of events the thread issued
+in `pre`, below `2 · k22J L bx + 2`. -/
+def K22HalvesH (L : LayoutParams) (rank : Rank) (H : List Occurrence) : Prop :=
+  ∀ pre a e post, H = pre ++ .issued a e :: post → ∃ bx tx,
+    a = .thread (Layout.layoutCta rank bx) (tx / 32) tx ∧ bx < L.numSMs ∧ tx < L.threads ∧
+    e.event = SyncCut.half (Layout.layoutCta rank bx) 256 (seenOf pre a) ∧
+    seenOf pre a < 2 * k22J L bx + 2
+
+theorem k22HalvesH_nil (L : LayoutParams) (rank : Rank) : K22HalvesH L rank [] :=
+  fun pre a e post h => by simp at h
+
+theorem k22HalvesH_snoc {L : LayoutParams} {rank : Rank} {H : List Occurrence} {x : Occurrence}
+    (hH : K22HalvesH L rank H)
+    (hx : ∀ a e, x = .issued a e → ∃ bx tx,
+      a = .thread (Layout.layoutCta rank bx) (tx / 32) tx ∧ bx < L.numSMs ∧ tx < L.threads ∧
+      e.event = SyncCut.half (Layout.layoutCta rank bx) 256 (seenOf H a) ∧
+      seenOf H a < 2 * k22J L bx + 2) :
+    K22HalvesH L rank (H ++ [x]) := by
+  intro pre a e post h
+  rcases List.eq_nil_or_concat' post with rfl | ⟨post', z, rfl⟩
+  · obtain ⟨rfl, hx'⟩ := List.append_inj' h rfl
+    exact hx a e (by simpa using hx')
+  · have h' : H ++ [x] = (pre ++ .issued a e :: post') ++ [z] := by rw [h]; simp
+    obtain ⟨h1, -⟩ := List.append_inj' h' rfl
+    exact hH pre a e post' h1
+
+theorem k22HalvesH_prefix {L : LayoutParams} {rank : Rank} {H : List Occurrence} {x : Occurrence}
+    (hH : K22HalvesH L rank (H ++ [x])) : K22HalvesH L rank H :=
+  fun pre a e post h => hH pre a e (post ++ [x]) (by rw [h]; simp)
+
+/-- UNSIGNED helper (round 39). `K22HalvesH` is kept by every step from a pair related by
+`K22SimRel` (`genK22C_fire_half`; a segment step appends no issued occurrence, and no delivery
+step occurs). -/
+theorem k22HalvesH_step (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {ch : Choice} (hR : K22SimRel cfg clearCfg L rank initH s u)
+    (hH : K22HalvesH L rank s.history)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s ch s') : K22HalvesH L rank s'.history := by
+  cases ch with
+  | delivery i =>
+    cases hst with
+    | deliver hout => rw [hR.pendG] at hout; exact absurd hout (by simp)
+  | agent a =>
+    have hst' := hst
+    cases hst with
+    | segment atPC => exact k22HalvesH_snoc hH (fun _ _ hq => by cases hq)
+    | fire atPC _ _ =>
+      obtain ⟨bx, tx, ha, hb, ht, hh, hev, hlt⟩ :=
+        genK22C_fire_half env σ threads cfg clearCfg L rank initH hR atPC hst'
+      rw [hh]
+      exact k22HalvesH_snoc hH (fun a' e' hq => by cases hq; exact ⟨bx, tx, ha, hb, ht, hev, hlt⟩)
+
+/-- UNSIGNED helper (round 39). **`K22HalvesH` along every run** from a pair related by
+`K22SimRel`, under `LocalStep` (which carries the relation, `genK22C_sim_step_fwd`). -/
+theorem k22HalvesH_run (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s s' : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs s') :
+    ∀ {u : Config K22PC}, K22SimRel cfg clearCfg L rank initH s u → K22HalvesH L rank s.history →
+      K22HalvesH L rank s'.history := by
+  induction r with
+  | nil => intro _ _ h; exact h
+  | cons st _ ih =>
+    intro u hR hH
+    obtain ⟨-, u', -, hR'⟩ := genK22C_sim_step_fwd env σ threads cfg clearCfg L rank initH hloc hR st
+    exact ih hR' (k22HalvesH_step env σ threads cfg clearCfg L rank initH hR hH st)
+
+/-- UNSIGNED helper (round 39). **The generated count of a rank CTA's phase object at its return.**
+A thread of rank CTA `bx` that fires the return `SyncCut.half c 256 3` from `s` finds at least
+`2 · 256` bumps of the block phase object in `s.trace` (`hinit`, named, as in
+`genK22C_rankReturn_localStep`). -/
+theorem genK22C_rankReturn_bumps (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) {s s' : Config (Except String Cursor)}
+    {u : Config K22PC} {bx tx : Nat} {e : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) (hsm : L.smBegin ≤ bx)
+    (hinit : (genLaunchC env σ threads cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    512 ≤ bumpsOn (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) s.trace := by
+  have hw3 : SyncCut.half (Layout.layoutCta rank bx) 256 3 =
+      .wait (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) .ge 512 (.atomic .cta .acquire) := by
+    simp [SyncCut.half]
+  have hgen : 512 ≤ Counter.value (genLaunchC env σ threads cfg clearCfg).initialCount s.trace
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) := by
+    cases hst with
+    | segment atPC => rw [hpc] at atPC; cases atPC
+    | @fire _ h t k' final values atPC _ events =>
+      rw [hpc] at atPC
+      cases atPC
+      obtain ⟨act, ev, dat⟩ := e
+      simp only [hw3] at he
+      subst he
+      cases events with
+      | cons _ _ _ fire _ =>
+        cases fire with
+        | wait _ _ _ _ _ old read enabled =>
+          simp only [SyncCut.phaseObject, Machine.count?, Option.some.injEq] at read
+          simp only [SyncCut.phaseObject]
+          rw [read]
+          exact enabled
+  obtain ⟨bs, -, hrel⟩ := hR.histSim
+  obtain ⟨h1, -⟩ := histRel_k22_bumps_rank L rank hsm hrel
+  rw [counterValue_unitBumps (tr := s.trace) h1, hinit] at hgen
+  omega
+
+/-- The number of events thread `(c, t / 32, t)` issued after `H ++ [x]`. -/
+theorem seenOf_snoc_issued (H : List Occurrence) (a b : Agent) (e : Emission) :
+    seenOf (H ++ [.issued a e]) b = seenOf H b + if a = b then 1 else 0 := by
+  rw [seenOf_append]; simp [seenOf, issuedBy]
+
+/-- UNSIGNED helper (round 39). **Each thread's count stays below `2 · k22J L bx + 2`** on a history
+with `K22HalvesH`. -/
+theorem k22HalvesH_seen_le {L : LayoutParams} {rank : Rank} (bx : Nat) :
+    ∀ {H : List Occurrence}, K22HalvesH L rank H → ∀ t,
+      seenOf H (.thread (Layout.layoutCta rank bx) (t / 32) t) ≤ 2 * k22J L bx + 2 := by
+  intro H
+  induction H using List.reverseRecOn with
+  | nil => intro _ t; simp [seenOf]
+  | append_singleton H x ih =>
+    intro hH t
+    have hI := ih (k22HalvesH_prefix hH) t
+    cases x with
+    | issued a e =>
+      obtain ⟨bx', tx', rfl, -, -, -, hlt⟩ := hH H a e [] rfl
+      rw [seenOf_snoc_issued]
+      split
+      · rename_i heq
+        simp only [Agent.thread.injEq] at heq
+        obtain ⟨hc, -, rfl⟩ := heq
+        have : bx' = bx := by simp [Layout.layoutCta] at hc; omega
+        subst this
+        omega
+      · omega
+    | segment => rw [seenOf_append]; simp [seenOf, issuedBy]; exact hI
+    | delivered => rw [seenOf_append]; simp [seenOf, issuedBy]; exact hI
+
+/-- UNSIGNED helper (round 39). **The phase-object bumps, thread by thread.** On a history with
+`K22HalvesH` and no delivery, the bumps of the block phase object of CTA `bx` are at most the sum,
+over the threads `t < 256`, of the number of even indices below the thread's count of issued
+events: a bump is an even half, issued at the thread's own count (`K22HalvesH`). -/
+theorem k22HalvesH_bumps_le {L : LayoutParams} {rank : Rank} (bx : Nat) (h256 : L.threads = 256) :
+    ∀ {H : List Occurrence}, K22HalvesH L rank H → (∀ o tr st, Occurrence.delivered o tr st ∉ H) →
+      bumpsOn (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) (H.filterMap Occurrence.event?) ≤
+        ∑ t ∈ Finset.range 256,
+          (seenOf H (.thread (Layout.layoutCta rank bx) (t / 32) t) + 1) / 2 := by
+  intro H
+  induction H using List.reverseRecOn with
+  | nil => intro _ _; simp [bumpsOn]
+  | append_singleton H x ih =>
+    intro hH hd
+    have hI := ih (k22HalvesH_prefix hH) (fun o tr st h => hd o tr st (List.mem_append_left _ h))
+    have hmono : ∀ t ∈ Finset.range 256,
+        (seenOf H (.thread (Layout.layoutCta rank bx) (t / 32) t) + 1) / 2 ≤
+          (seenOf (H ++ [x]) (.thread (Layout.layoutCta rank bx) (t / 32) t) + 1) / 2 := by
+      intro t _
+      rw [seenOf_append]
+      omega
+    rw [List.filterMap_append, bumpsOn_append]
+    cases x with
+    | segment =>
+      simp only [List.filterMap_cons, Occurrence.event?, List.filterMap_nil, bumpsOn,
+        List.countP_nil, add_zero] at hI ⊢
+      exact hI.trans (Finset.sum_le_sum hmono)
+    | delivered o tr st => exact absurd (List.mem_append_right _ (List.mem_singleton_self _)) (hd o tr st)
+    | issued a e =>
+      obtain ⟨bx', tx', rfl, -, htx', hev, -⟩ := hH H a e [] rfl
+      simp only [List.filterMap_cons, Occurrence.event?, List.filterMap_nil, bumpsOn,
+        List.countP_singleton] at hI ⊢
+      split
+      · rename_i hb
+        simp only [bumpOnB] at hb
+        rw [hev] at hb
+        split at hb
+        · rename_i bb hbb
+          obtain ⟨hk2, rfl⟩ := half_bump hbb
+          have hc : bx' = bx := by simpa [SyncCut.phaseObject, Layout.layoutCta] using hb
+          subst hc
+          have hlt : ∑ t ∈ Finset.range 256,
+                (seenOf H (.thread (Layout.layoutCta rank bx') (t / 32) t) + 1) / 2 <
+              ∑ t ∈ Finset.range 256,
+                (seenOf (H ++ [.issued (.thread (Layout.layoutCta rank bx') (tx' / 32) tx') e])
+                  (.thread (Layout.layoutCta rank bx') (t / 32) t) + 1) / 2 := by
+            refine Finset.sum_lt_sum hmono ⟨tx', Finset.mem_range.2 (by omega), ?_⟩
+            rw [seenOf_snoc_issued, if_pos rfl]
+            omega
+          omega
+        · cases hb
+      · exact (Nat.add_zero _).symm ▸ hI.trans (Finset.sum_le_sum hmono)
+
+/-- UNSIGNED helper (round 39). **At `2 · 256` bumps every thread of a rank CTA has issued its
+rank-barrier arrival.** On a history with `K22HalvesH` and no delivery, if the block phase object
+of rank CTA `bx` has at least `512` bumps, then every thread `t < 256` of the CTA has issued at
+least `3` events: each thread bumps at most twice (`k22HalvesH_seen_le`, count at most `4`), so
+all `256` threads bump twice, and the second bump is half `2`. -/
+theorem k22HalvesH_allArrived {L : LayoutParams} {rank : Rank} {bx : Nat} (hsm : L.smBegin ≤ bx)
+    (h256 : L.threads = 256) {H : List Occurrence} (hH : K22HalvesH L rank H)
+    (hd : ∀ o tr st, Occurrence.delivered o tr st ∉ H)
+    (hge : 512 ≤ bumpsOn (SyncCut.phaseObject (Layout.layoutCta rank bx) 256)
+      (H.filterMap Occurrence.event?)) :
+    ∀ t < 256, 3 ≤ seenOf H (.thread (Layout.layoutCta rank bx) (t / 32) t) := by
+  have hk1 : k22J L bx = 1 := by simp [k22J, Nat.not_lt.2 hsm]
+  have hle := k22HalvesH_bumps_le bx h256 hH hd
+  have hs := k22HalvesH_seen_le (L := L) (rank := rank) bx hH
+  rw [hk1] at hs
+  intro t ht
+  by_contra hlt
+  have hsum : ∑ t ∈ Finset.range 256,
+        (seenOf H (.thread (Layout.layoutCta rank bx) (t / 32) t) + 1) / 2 <
+      ∑ _t ∈ Finset.range 256, 2 := by
+    refine Finset.sum_lt_sum (fun i _ => by have := hs i; omega)
+      ⟨t, Finset.mem_range.2 ht, by omega⟩
+  simp at hsum
+  omega
+
+/-- UNSIGNED helper (round 39). **No delivery in a related generated history**: every occurrence
+of the history is related by `K22Occ`, which needs a program agent. -/
+theorem k22SimRel_noDelivered {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
+    {L : LayoutParams} {rank : Rank} {initH : DistState} {s : Config (Except String Cursor)}
+    {u : Config K22PC} (hR : K22SimRel cfg clearCfg L rank initH s u) :
+    ∀ o tr st, Occurrence.delivered o tr st ∉ s.history := by
+  intro o tr st hm
+  obtain ⟨bs, -, hrel⟩ := hR.histSim
+  obtain ⟨-, -, bx, g, tx, hpx, -⟩ := k22HistRel_mem hrel _ hm
+  simp [Occurrence.program?] at hpx
+
+/-- UNSIGNED helper (round 39). **At the rank return every thread of the CTA has arrived.** On a
+run from a related pair whose history is empty, when a thread of rank CTA `bx` fires the return
+`SyncCut.half c 256 3`, every thread `t < 256` of the CTA has issued at least `3` events, so its
+rank-barrier arrival (half `2`) is in the history. This is the generated half of `hhand1`; the
+hand half (a hand thread past its arrival has bumped `.phase c 1`) is not proved here. -/
+theorem genK22C_rankReturn_allArrived (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 s s' : Config (Except String Cursor)} {u0 u : Config K22PC} {cs : Schedule}
+    (hR0 : K22SimRel cfg clearCfg L rank initH s0 u0) (hh0 : s0.history = [])
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs s)
+    (hR : K22SimRel cfg clearCfg L rank initH s u) {bx tx : Nat} {e : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hsm : L.smBegin ≤ bx) (h256 : L.threads = 256)
+    (hinit : (genLaunchC env σ threads cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (hst : step (genLaunchC env σ threads cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    ∀ t < 256, 3 ≤ seenOf s.history (.thread (Layout.layoutCta rank bx) (t / 32) t) := by
+  have hH := k22HalvesH_run env σ threads cfg clearCfg L rank initH hloc r hR0
+    (by rw [hh0]; exact k22HalvesH_nil L rank)
+  exact k22HalvesH_allArrived hsm h256 hH (k22SimRel_noDelivered hR)
+    (genK22C_rankReturn_bumps env σ threads cfg clearCfg L rank initH hR hsm hinit hpc he hst)
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
