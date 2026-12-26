@@ -449,6 +449,19 @@ info: Trust assumptions used by usingDeepEPCtaScope:
 #guard_msgs in
 #print_trust_assumptions usingDeepEPCtaScope
 
+example : VeriTile.Dist.TrustAssumptions.deepep_v1_poll_loop_bounded.affectedKernels =
+    ["K25", "K26", "K28"] := rfl
+
+theorem usingDeepEPPollLoop (h : Assumption.deepep_v1_poll_loop_bounded) :
+    Assumption.deepep_v1_poll_loop_bounded := h
+
+/--
+info: Trust assumptions used by usingDeepEPPollLoop:
+  deepep_v1_poll_loop_bounded (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions usingDeepEPPollLoop
+
 theorem usingUnregistered (h : Assumption.unregisteredFixture) : True := h
 
 /-- error: unregistered trust assumption 'VeriTile.Dist.Assumption.unregisteredFixture' -/
