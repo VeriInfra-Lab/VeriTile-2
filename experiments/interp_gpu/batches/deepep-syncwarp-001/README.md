@@ -52,7 +52,7 @@ condition is classified:
 | Class | Meaning |
 | --- | --- |
 | `lane-dependent` | calls `tl_shuffle_elect`, or names a lane id, `threadIdx.x % 32` or `& 31` (in its text or, transitively, in a write of a local it reads), or takes two values in one warp when evaluated over every lane of every warp of every CTA where the call can run |
-| `warp-uniform` | one value per warp under that evaluation, or (the rule) it reads, transitively, `threadIdx.x` only as a whole parenthesized warp index `(T >> k)`, `k >= 5`, or `(T / m)`, `32 | m`, memory only through `const` pointer arguments of the kernel, no non-`const` pointer argument, no shared or local array, no local with several writes or a write under a guard or in a loop header, and no call other than `min` / `max` |
+| `warp-uniform` | one value per warp under that evaluation, or (the rule) it reads, transitively, `threadIdx.x` only as a whole parenthesized warp index `(T >> k)`, `k >= 5`, or `(T / m)`, `32 | m`, memory only through `const` pointer arguments of the kernel, no non-`const` pointer argument, no shared or local array, no local with several writes, a write under a guard or in a loop header, a bare-argument pass to a call (such as the output of `tl::ld`) or its address taken, and no call other than `min` / `max` |
 | `not evaluated` | anything else; it is also a `not-evaluated` finding, so it is read by hand and never hidden behind an empty findings list |
 
 The transitive reading takes every write of a local and ignores the control around the writes, so it does not see

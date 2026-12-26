@@ -79,6 +79,8 @@ WARP_INDEX_RE = re.compile(r'\(\s*(?:\(\s*\(int64_t\)\s*\(\s*\(int\)\s*threadIdx
                            r'\s*(>>|/)\s*(?:\(int64_t\)\s*)?(\d+)\s*\)')
 CONST_ARG_RE = r'const\s+[\w:]+\s*\*\s*(?:__restrict__\s+)?(\w+)'
 POINTER_ARG_RE = r'[\w:]+\s*\*\s*(?:__restrict__\s+)?(\w+)'
+ADDRESS_RE = re.compile(r'(?:^|[(,=])\s*&(?!&)\s*\(*\s*([A-Za-z_]\w*)')
+KEYWORDS = {'if', 'while', 'for', 'switch', 'sizeof', 'min', 'max'}
 ARRAY_DECL_RE = re.compile(r'^(?:extern\s+)?(?:__shared__\s+)?(?:__align__\(\d+\)\s+)?(?:const\s+)?[\w:]+\s+(\w+)\s*\[')
 
 
@@ -110,6 +112,27 @@ def locals_of(stmts):
                 if target and '[' not in split[0]:
                     opaque.add(target.group(1))
     return writes, opaque, guarded
+
+
+def escaped(text):
+    """Names a statement may write other than by `=`, `op=`, `++` or `--`: a bare identifier passed to a call (such
+    as the output operand of `tl::ld`), and a name whose address is taken (a pointer alias)."""
+    out = {m.group(1) for m in ADDRESS_RE.finditer(text)}
+    for i, ch in enumerate(text):
+        if ch != '(':
+            continue
+        head = text[:i].rstrip()
+        callee = re.search(r'([A-Za-z_][\w:]*)$', head)
+        template = head.endswith('>') and not head.endswith(('>>', '->'))  # `tl::ld<...>(`, not a shift or `->`
+        if not (template or (callee and callee.group(1) not in KEYWORDS)):
+            continue
+        depth = 0
+        for j in range(i, len(text)):
+            depth += {'(': 1, ')': -1}.get(text[j], 0)
+            if depth == 0:
+                out.update(a for a in nb.split_args(text[i + 1:j]) if re.fullmatch(r'[A-Za-z_]\w*', a))
+                break
+    return out
 
 
 def expansion(text, writes, depth=8):
@@ -208,6 +231,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         if inner[:-1] == stmts[k][3] and LOOP_RE.match(stmts[k][0]):
             headers[inner[-1]] = stmts[k][0]
     writes, opaque, guarded = locals_of(stmts)
+    opaque |= {n for text, _, _, _ in stmts for n in escaped(text)}
     arrays = {m.group(1) for text, _, _, _ in stmts for m in [ARRAY_DECL_RE.match(text)] if m}
     rewritten = {n for n, rhs in writes.items() if len(rhs) > 1} | guarded
     banned = frozenset((pointer_args - const_args) | arrays | rewritten)

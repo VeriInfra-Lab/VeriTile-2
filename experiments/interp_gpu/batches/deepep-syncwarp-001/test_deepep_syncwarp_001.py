@@ -171,6 +171,17 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(self._const_case('((c[0] + vv) == 0)', prelude), ['not evaluated'])
         self.assertEqual(self._const_case('((c[0] + vv) == 0)', '  int vv = (((int)blockIdx.x) >> 1);\n'), ['warp-uniform'])
 
+    def test_call_output_or_aliased_local_is_not_evaluated(self):
+        # delta review mJ: a local written only through the output operand of tl::ld
+        ld = '  int zz = 0;\n  tl::ld<Semantic::WEAK, Scope::GPU, true, false>((&(x[((int)threadIdx.x)])), zz);\n'
+        self.assertEqual(self._const_case('((c[0] + zz) > 0)', ld), ['not evaluated'])
+        # delta review mL: a local written through a pointer alias under a lane-dependent guard
+        alias = '  int cc = 0;\n  int* pc = &cc;\n  if ((((int)threadIdx.x) & 1)) {\n    *pc = 1;\n  }\n'
+        self.assertEqual(self._const_case('((c[0] + cc) == 0)', alias), ['not evaluated'])
+        # min / max do not write their operands
+        self.assertEqual(self._const_case('((c[0] + min(vv, 4)) == 0)', '  int vv = (((int)blockIdx.x) >> 1);\n'),
+                         ['warp-uniform'])
+
     def test_early_exit_is_unrecognized(self):
         # pre-review m3: a lane-dependent early return before the calls
         exit_ = analyze(synth(28).replace('  int token_idx = 0;\n', '  int token_idx = 0;\n  if (((((int)threadIdx.x) >> 4) & 1)) { return; }\n'), 28)
