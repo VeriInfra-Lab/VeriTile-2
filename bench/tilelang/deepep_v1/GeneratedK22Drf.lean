@@ -261,6 +261,14 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    values, `K22TopkInput` (`htopk` of `genK22C_segExtra_launchBound`), `hept` and `hfree` there,
    `htok` of `K22Count2Prem`, `hout` of `genK22C_run_hfr4` and `K22PinnedTensors` (so `hTr` and
    `hTs`). `hnt` stays open (`num_tokens` is not bound, #2804 P16).
+32. **Count 0 against count 0, under a named footprint premise (round 20, §38).** Writer 1's
+   `genK22C_head_fp` bounds the head segment by `k22Extra ∪ k22Cleared`, which holds every
+   thread's clear share, so it does not separate two threads. `K22HeadFp` is the thread-precise
+   bound, a named premise not derived here: thread-local cells and the thread's shares of the two
+   views `k22HeadViews` written, thread-local and global cells read. `genK22C_run_seg0_fp` reads it
+   at every count-0 segment occurrence, and `genK22C_run_seg0_noConflict` excludes a conflict
+   between two threads' count-0 segments: local cells by accessibility, shares by
+   `Ops.fillShare_disjoint` and by region name (`k22HeadViews_share_disjoint`).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -9056,5 +9064,206 @@ theorem k22Bound_witness_tensors (L : LayoutParams) (hT : L.numTokens = 2) (hK :
   simp only [k22WArgsT, k22WTensorsT, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq,
     Expr.Scalar.region.injEq] at hm
   rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact ⟨rfl, by decide⟩
+
+/-! ## 38. Count 0 against count 0 under the head's thread footprint (round 20)
+
+The head segment (count 0, `DL:78–120`) of a rank-CTA thread writes thread-local scalars and its
+own shares of the two shared clears (`DL:89`, `DL:120`). Writer 1's `genK22C_head_fp` bounds its
+footprint by `k22Extra ∪ k22Cleared`, which holds every thread's share, so it does not separate two
+threads. `K22HeadFp` is the thread-precise form, a named premise: at every memory the start
+cursor's segment writes only thread-local cells and the thread's shares of the two views
+`k22HeadViews`, and reads only thread-local and global cells. Under it, `genK22C_run_seg0_noConflict`
+orders nothing: two threads `t ≠ t'` never conflict in their count-0 segments. Local cells are
+excluded by accessibility (`run_appended_accessible`, `accessibleAt_local`), the shares by
+`Ops.fillShare_disjoint` within one view and by region name across the two views. -/
+
+/-- The two shared views of the head of worker `c`: the counts buffer (`DL:88`) and the rank
+buffer (`DL:119`). -/
+def k22HeadViews (c : Worker) : List Expr.Region :=
+  [k22View c.storage c.cta c.tid expShAlloc [256, 4], k22View c.storage c.cta c.tid rankShAlloc [256, 8]]
+
+/-- UNSIGNED named premise (round 20). **The head's thread footprint** of launch thread `a`
+(share index `t`): at every memory, the segment at the start cursor writes only thread-local cells
+and `a`'s shares of the two views `k22HeadViews`, and reads only thread-local and global cells. -/
+def K22HeadFp (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (a : ScaleArgs) (t tx : Nat)
+    (f0 : Expr.Frame) : Prop :=
+  ∀ τ, (∀ q ∈ (((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).segment
+        (.ok (k22P0 cfg clearCfg f0 tx))).writes τ,
+      (∃ c u, q.space = .local c u) ∨ ∃ v ∈ k22HeadViews a.worker, q ∈ Ops.fillShare v 0 256 4 t) ∧
+    (∀ q ∈ (((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).segment
+        (.ok (k22P0 cfg clearCfg f0 tx))).reads τ,
+      (∃ c u, q.space = .local c u) ∨ ∃ r, q.space = .global r)
+
+/-- A share cell of a head view lies in the worker's shared space, under the view's region. -/
+theorem k22HeadViews_share {c : Worker} {v : Expr.Region} (hv : v ∈ k22HeadViews c) {t : Nat}
+    {p : Addr} (h : p ∈ Ops.fillShare v 0 256 4 t) :
+    p.space = .shared c.cta ∧ p.region = v.base.region := by
+  have hc := Ops.fillShare_subset_cells h
+  refine ⟨?_, ?_⟩
+  · rw [Expr.Region.space_of_mem_cells hc]
+    simp only [k22HeadViews, List.mem_cons, List.not_mem_nil, or_false] at hv
+    rcases hv with rfl | rfl <;> rfl
+  · obtain ⟨_, _, hs, rfl⟩ := hc
+    exact (Expr.Region.select_base hs).2.1
+
+/-- UNSIGNED helper (round 20). **Two threads' head shares are disjoint**: a cell in thread `t`'s
+share of one head view and in thread `t'`'s share of one head view of the same worker data forces
+`t = t'`, when the two views' storage names differ. -/
+theorem k22HeadViews_share_disjoint {c : Worker}
+    (hsv : c.storage expShAlloc.name ≠ c.storage rankShAlloc.name) {t t' : Nat} {p : Addr}
+    {v v' : Expr.Region} (hv : v ∈ k22HeadViews c) (hv' : v' ∈ k22HeadViews c)
+    (h : p ∈ Ops.fillShare v 0 256 4 t) (h' : p ∈ Ops.fillShare v' 0 256 4 t') : t = t' := by
+  by_contra hne
+  have e := (k22HeadViews_share hv h).2.symm.trans (k22HeadViews_share hv' h').2
+  simp only [k22HeadViews, List.mem_cons, List.not_mem_nil, or_false] at hv hv'
+  rcases hv with rfl | rfl <;> rcases hv' with rfl | rfl
+  · exact Ops.fillShare_disjoint (Ops.addrs_nodup_dense2 rfl) hne h h'
+  · exact hsv (by simpa [k22View] using e)
+  · exact hsv (by simpa [k22View] using e.symm)
+  · exact Ops.fillShare_disjoint (Ops.addrs_nodup_dense2 rfl) hne h h'
+
+/-- UNSIGNED (round 20). **A count-0 segment occurrence has the head's thread footprint**: on
+every run of the generated launch from its initial configuration, under the premises of
+`genK22C_run_chainInv` and `K22HeadFp`, a segment occurrence of launch thread `a` issued before
+any of its events was appended at its start cursor. -/
+theorem genK22C_run_seg0_fp (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (hc : LoweredAllocs cfg) {a : ScaleArgs}
+    (hth : threads a.threadAgent = some a) {g t tx : Nat} {f0 : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g t) (hag : a.worker.agent = .thread a.worker.cta g t)
+    (htxq : evalQueryNat a `T.get_thread_binding none = .ok tx)
+    (hf0 : a.toExecFrameBound σ none = .ok f0)
+    (hhead : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3)
+    (σI : DistState)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' t)
+    (hfp : K22HeadFp env σ threads cfg clearCfg a t tx f0)
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs f)
+    {i : Nat} {R W : Set Addr} (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (h0 : seenOf (f.history.take i) a.threadAgent = 0) :
+    (∀ q ∈ W, (∃ c u, q.space = .local c u) ∨
+        ∃ v ∈ k22HeadViews a.worker, q ∈ Ops.fillShare v 0 256 4 t) ∧
+      (∀ q ∈ R, (∃ c u, q.space = .local c u) ∨ ∃ r, q.space = .global r) := by
+  obtain ⟨s, pc, ⟨⟨cs', rs⟩, -⟩, hh, hpc, hR', hW'⟩ := run_segment_origin
+    (fun s => (∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' s) ∧ True)
+    (fun _ _ _ ⟨⟨cs', rx⟩, _⟩ st => ⟨⟨cs' ++ [_], run_append' rx (.cons st (.nil _))⟩, trivial⟩)
+    r ⟨⟨[], .nil _⟩, trivial⟩ (by simp [Launch.initial]) hx
+  have h0' : seenOf s.history a.threadAgent = 0 := by rw [hh]; exact h0
+  rcases (genK22C_run_chainInv env σ threads cfg clearCfg h he hr L hc hth hA hag htxq hf0 hhead σI
+      hown rs).1 h0' with hp | ⟨_, _, -, hw⟩
+  · rw [hpc] at hp
+    injection hp with hp
+    injection hp with hp
+    subst hp
+    obtain ⟨hw, hrd⟩ := hfp s.mem
+    exact ⟨by rw [hW']; exact hw, by rw [hR']; exact hrd⟩
+  · rw [hpc] at hw
+    cases hw
+
+/-- UNSIGNED (round 20). **Count 0 against count 0, under the head's thread footprint.** On every
+run of the generated launch from its initial configuration, count-0 segment occurrences of two
+threads `t ≠ t'` whose workers have the same head views (`hviews`, for instance one rank CTA with
+the default storage names) never access one cell with one of them writing it, under the premises
+of `genK22C_run_seg0_fp` for each thread (with the named premise `K22HeadFp`) and `hsv` (the two
+views' storage names differ). -/
+theorem genK22C_run_seg0_noConflict (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (hc : LoweredAllocs cfg) (σI : DistState)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {g t tx g' t' tx' : Nat} {f0 f0' : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g t) (hag : a.worker.agent = .thread a.worker.cta g t)
+    (hA' : a'.threadAgent = .thread a'.worker.cta g' t')
+    (hag' : a'.worker.agent = .thread a'.worker.cta g' t') (hne : t ≠ t')
+    (hviews : k22HeadViews a'.worker = k22HeadViews a.worker)
+    (hsv : a.worker.storage expShAlloc.name ≠ a.worker.storage rankShAlloc.name)
+    (htxq : evalQueryNat a `T.get_thread_binding none = .ok tx)
+    (htxq' : evalQueryNat a' `T.get_thread_binding none = .ok tx')
+    (hf0 : a.toExecFrameBound σ none = .ok f0) (hf0' : a'.toExecFrameBound σ none = .ok f0')
+    (hhead : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3)
+    (hhead' : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a'.worker tx' ((k22P0 cfg clearCfg f0' tx').frame σ') g1 g2 g3)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' t)
+    (hown' : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a'.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g'', o.owner ≠ .thread a'.worker.cta g'' t')
+    (hfp : K22HeadFp env σ threads cfg clearCfg a t tx f0)
+    (hfp' : K22HeadFp env σ threads cfg clearCfg a' t' tx' f0')
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs f)
+    {i j : Nat} {R W R' W' : Set Addr}
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (h0 : seenOf (f.history.take i) a.threadAgent = 0)
+    (h0' : seenOf (f.history.take j) a'.threadAgent = 0)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False := by
+  have hacc : ∀ {A : Agent} {R W : Set Addr} {k : AccessKind} {m : Dist.Mode},
+      (Occurrence.segment A R W).access p k m → (k.writes = Bool.true → p ∈ W) ∧ (p ∈ R ∨ p ∈ W) := by
+    intro A R W k m hacc
+    cases k <;> cases m <;> simp only [Occurrence.access] at hacc <;>
+      simp [AccessKind.writes, hacc]
+  obtain ⟨hW, hR⟩ := genK22C_run_seg0_fp env σ threads cfg clearCfg h he hr L hc hth hA hag htxq hf0
+    hhead σI hown hfp r hx h0
+  obtain ⟨hW', hR'⟩ := genK22C_run_seg0_fp env σ threads cfg clearCfg h he hr L hc hth' hA' hag'
+    htxq' hf0' hhead' σI hown' hfp' r hy h0'
+  rw [hviews] at hW'
+  -- a local cell is accessible to one thread only
+  obtain ⟨ext, hext, hacc'⟩ := run_appended_accessible r
+  have hext' : ext = f.history := by simpa [Launch.initial] using hext.symm
+  subst hext'
+  have hloc : ∀ c u, p.space = .local c u → False := fun c u hp => by
+    obtain ⟨g1, e1⟩ := accessibleAt_local hp
+      (hacc' _ (List.mem_iff_getElem?.2 ⟨i, hx⟩) p k m hax)
+    obtain ⟨g2, e2⟩ := accessibleAt_local hp
+      (hacc' _ (List.mem_iff_getElem?.2 ⟨j, hy⟩) p k' m' hay)
+    simp only [Occurrence.owner] at e1 e2
+    rw [hA] at e1
+    rw [hA'] at e2
+    injection e1 with _ _ e1
+    injection e2 with _ _ e2
+    exact hne (e1.trans e2.symm)
+  have hsh : ∀ {v : Expr.Region} {u : Nat}, v ∈ k22HeadViews a.worker →
+      p ∈ Ops.fillShare v 0 256 4 u → ∀ r, p.space = .global r → False := fun hv hs r hg => by
+    rw [(k22HeadViews_share hv hs).1] at hg
+    cases hg
+  rcases hwr with hk | hk
+  · rcases hW p ((hacc hax).1 hk) with ⟨c, u, hl⟩ | ⟨v, hv, hs⟩
+    · exact hloc c u hl
+    rcases (hacc hay).2 with hp | hp
+    · rcases hR' p hp with ⟨c, u, hl⟩ | ⟨r, hg⟩
+      · exact hloc c u hl
+      · exact hsh hv hs r hg
+    · rcases hW' p hp with ⟨c, u, hl⟩ | ⟨v', hv', hs'⟩
+      · exact hloc c u hl
+      · exact hne (k22HeadViews_share_disjoint hsv hv hv' hs hs')
+  · rcases hW' p ((hacc hay).1 hk) with ⟨c, u, hl⟩ | ⟨v', hv', hs'⟩
+    · exact hloc c u hl
+    rcases (hacc hax).2 with hp | hp
+    · rcases hR p hp with ⟨c, u, hl⟩ | ⟨r, hg⟩
+      · exact hloc c u hl
+      · exact hsh hv' hs' r hg
+    · rcases hW p hp with ⟨c, u, hl⟩ | ⟨v, hv, hs⟩
+      · exact hloc c u hl
+      · exact hne (k22HeadViews_share_disjoint hsv hv hv' hs hs')
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
