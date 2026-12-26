@@ -381,11 +381,12 @@ theorem rewrittenLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {
     {signals : List Name} {floats : Option Expr.Floats} {allocs : Option (List Allocation)}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
-    (hu : uniformCheck code = .ok ()) (hw : (WarpShuffle.rewrite code).2 = 0) :
+    (hu : uniformCheck code = .ok ()) (hr : ThreadReturn.hasReturn code = Bool.false)
+    (hw : (WarpShuffle.rewrite code).2 = 0) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAt, hb]
-  rw [threadLaunchAt_start hu hw, ← entry_agent allocs a]
+  rw [threadLaunchAt_start hu hr hw, ← entry_agent allocs a]
   exact Scale.threadLaunch_start (env := env) (withAllocs_entry h)
 
 /-- A body the Scoped rewrite refuses starts no participant. -/
