@@ -374,17 +374,18 @@ theorem rewrittenLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launc
   rw [rewrittenLaunchAt_program hb h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- A rewritten body that passes `uniformCheck` starts each thread at the rewritten code. -/
+/-- A rewritten body that passes `uniformCheck` and has no warp exchange site (#2804 P12) starts
+each thread at the rewritten code. -/
 theorem rewrittenLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {allocs : Option (List Allocation)}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
-    (hu : uniformCheck code = .ok ()) :
+    (hu : uniformCheck code = .ok ()) (hw : (WarpShuffle.rewrite code).2 = 0) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAt, hb]
-  rw [threadLaunchAt_start hu, ← entry_agent allocs a]
+  rw [threadLaunchAt_start hu hw, ← entry_agent allocs a]
   exact Scale.threadLaunch_start (env := env) (withAllocs_entry h)
 
 /-- A body the Scoped rewrite refuses starts no participant. -/

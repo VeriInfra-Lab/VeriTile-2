@@ -81,14 +81,25 @@ theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch U
   rw [threadLaunchAt_program h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- UNSIGNED (F15, #2804). A body that passes `uniformCheck` starts as `Scale.threadLaunchAt`
-does. -/
+/-- UNSIGNED (F15, #2804). A body that passes `uniformCheck` and has no warp exchange site
+(#2804 P12) starts as `Scale.threadLaunchAt` does. -/
 theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
-    {floats : Option Expr.Floats} (h : uniformCheck body = .ok ()) :
+    {floats : Option Expr.Floats} (h : uniformCheck body = .ok ())
+    (hw : (WarpShuffle.rewrite body).2 = 0) :
     (threadLaunchAt plan env σ threads body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start :=
-  threadLaunch_start h
+  (Unroll.threadLaunchLib_start hw).trans (threadLaunch_start h)
+
+/-- UNSIGNED (#2804 P12). With a warp exchange site, a participating thread starts at
+`WarpShuffle.generatedStart` (DL-158, DL-159). -/
+theorem threadLaunchAt_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) (hu : uniformCheck body = .ok ()) :
+    (threadLaunchAt plan env σ threads body signals floats).start a.threadAgent =
+      some (WarpShuffle.generatedStart a σ body signals floats) :=
+  Unroll.threadLaunchLib_start_warp h hu
 
 /-- UNSIGNED (F15, #2804). The `uniformCheck` of `Nested.threadLaunch` is kept: a divergent
 collective site starts no participant (DL-120). -/
@@ -98,7 +109,7 @@ theorem threadLaunchAt_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit} {�
     (actor : Agent) :
     (threadLaunchAt plan env σ threads body signals floats).start actor =
       (threads actor).map fun _ => .error e :=
-  threadLaunch_refused h actor
+  Unroll.threadLaunchLib_refused h actor
 
 /-- UNSIGNED (F15, #2804). Footprint soundness of `Nested.threadLaunchAt` (DL-132). -/
 theorem threadLaunchAt_sound {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
