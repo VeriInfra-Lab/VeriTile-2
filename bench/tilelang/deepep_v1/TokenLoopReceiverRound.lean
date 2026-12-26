@@ -1634,6 +1634,17 @@ theorem exec_k26_elected_no_round (ctx : Exec.Context) (K : List Name)
   | branch b htest hr _ => cases hb b htest; exact hw hr
   | branchJump b htest hr _ => cases hb b htest; exact hw hr
 
+/-- A frame for the election hypothesis of `exec_k26_elected_no_round`: thread 0 of a 256-thread block
+whose elected lane is 0. -/
+def k26ElectWitness : Expr.Frame :=
+  ⟨VeriTile.Dist.DistState.single default,
+    [(Expr.threadIdxName, .integer 0), (Expr.electLaneName, .integer 0),
+     (Expr.blockThreadsName, .integer 256)], [], none⟩
+
+-- The hypothesis `helect` holds on that frame (pre-review item 5). This is an executable check of the
+-- compiled `frameTest`, not a kernel proof: `decide` is stuck on `Expr.eval`'s instance.
+#guard frameTest k26ElectWitness k26ElectCond == some Bool.true
+
 /-- On the executor reading, `hsend` holds only for `Rounds = 0` when some thread starts round 0
 as the elected lane. -/
 theorem exec_k26_rounds_zero (ctx : Exec.Context) (K : List Name) (Rounds : Nat)

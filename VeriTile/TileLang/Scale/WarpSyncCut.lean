@@ -25,10 +25,34 @@ Per-thread state lives in a cursor binding no source identifier can spell:
 
 The rendezvous is the docstring "Synchronize all threads in a warp." (E-TS18). The memory order
 across it is A5 (c) (`tilescale_barrier_orders_memory`); a kernel theorem built on this cut must
-declare A5 (c). Not covered: `T.sync_warp` with a mask, a block that is not whole warps, and
+declare A5 (c). Not covered: `T.sync_warp` with a mask, a block that is not whole warps,
 lanes of one warp that reach different `T.sync_warp` statements (the counter does not tell
 statements apart, so such lanes rendezvous with each other, as `__syncwarp` does on SM 70 and
-later). -/
+later), and **exited lanes**: CUDA's `__syncwarp` waits only for the lanes of the mask that have not
+exited, while this reading always waits for 32 arrivals, so a warp with a lane that has left the
+kernel rendezvous on hardware but deadlocks here, and every conclusion after that barrier is
+vacuous. (A live lane that skips the call is outside the CUDA contract, which requires every
+non-exited lane of the mask to execute a matching `__syncwarp`: undefined on hardware, a deadlock in
+the model.) The cut sees one thread's cursor only, so it
+cannot refuse that case; it is a limits row, not a refusal.
+
+**Coupling of the lists.** The only exposed resolver is `Cursor.resolveCutWithWarp`, whose base is
+`Cursor.resolveCut` and whose warp objects use `named = []`, the list of `resolveCut`'s block
+counter `SyncCut.phaseObject` (`blockPhaseId []`). With a non-empty list against that base the
+objects alias: warp 1 of `List.range 8` is `SyncCut.phaseObject c 256` (both `.phase c 9`, see the
+test). The `named`-parametric form waits for #1557's `resolveCutWithNamed` and an isolation lemma
+against its `blockPhaseObjectWithNamed named`.
+
+**Reach.** No launch path calls `resolveCutWithWarp` / `cutAfterWithWarp` yet, and no generated
+launch binds `SyncCut.threadsName` (DL-110): the reading runs only on hand-built cursors, and no
+kernel theorem uses it.
+
+**Refusals.** Eight distinct strings: six cursor refusals (no thread count, non-positive count,
+not whole warps, warp index outside the block, not a thread agent, a mask), two phase refusals
+(negative, not an integer), and the fallback "sync_warp has no warp-barrier instance", which is
+unreachable: `tileWarpBarrier` returns `some` for a thread agent with no mask, epoch at least 1 and
+width 32. "Warp index outside" and "mask" are defensive: `threadAgent` never builds the first, and
+the pin's `sync_warp()` has no operand. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -73,7 +97,7 @@ def warpEvent (named : List Nat) (a : Agent) (threads k : Nat) : Except String E
   unless w < threads / width do throw "sync_warp: warp index outside the block"
   match Primitive.tileWarpBarrier named a none (k / 2 + 1) width with
   | some (.barrier bump wait _) => .ok (if k % 2 = 0 then bump else wait)
-  | _ => throw "sync_warp has no warp-barrier instance"
+  | _ => throw "sync_warp has no warp-barrier instance" -- unreachable, see the module docstring
 
 /-- The two halves are those of `tileWarpBarrier` on the per-warp object, with the return
 threshold `(k / 2 + 1) * 32`. -/
@@ -144,39 +168,32 @@ def resolveWarpBarrier (named : List Nat) (q : Cursor) (s : Statement) (a : Agen
   let e ← WarpSyncCut.warpEvent named a threads k
   return .emitGroup ⟨a, e, .noValue⟩ [] fun _ => .ok (q.warpBarrierNext s k)
 
-/-- Additive resolver: `T.sync_warp()` gets the warp reading, a masked `T.sync_warp` is refused
-by name, and every other statement goes to `base` (`Cursor.resolveCut`, or #1557's
-`resolveCutWithNamed` once it lands; `named` is then that launch's list). -/
-noncomputable def resolveCutWithWarp (named : List Nat)
-    (base : Cursor → Statement → Agent → (Addr → Option Frontend.SignalRegion.Reading) →
-      Except String (Next (Except String Cursor)))
-    (q : Cursor) (s : Statement) (a : Agent)
+/-- Additive resolver: `T.sync_warp()` gets the warp reading on the counters of `named = []`, a
+masked `T.sync_warp` is refused by name, and every other statement goes to `Cursor.resolveCut`,
+whose block counter uses the same empty list (`phaseObject_ne_syncCut`). -/
+noncomputable def resolveCutWithWarp (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) :
     Except String (Next (Except String Cursor)) :=
   match s with
-  | .invoke `T.sync_warp [] => q.resolveWarpBarrier named s a
+  | .invoke `T.sync_warp [] => q.resolveWarpBarrier [] s a
   | .invoke `T.sync_warp (_ :: _) => .error "sync_warp with a mask has no reading"
-  | _ => base q s a layout
+  | _ => q.resolveCut s a layout
 
 /-- `cutAfter` with `resolveCutWithWarp`. -/
-noncomputable def cutAfterWithWarp (named : List Nat)
-    (base : Cursor → Statement → Agent → (Addr → Option Frontend.SignalRegion.Reading) →
-      Except String (Next (Except String Cursor)))
-    (ctx : Worker) (p : Cursor) (layout : Addr → Option Frontend.SignalRegion.Reading)
+noncomputable def cutAfterWithWarp (ctx : Worker) (p : Cursor) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (f : Expr.Frame) : Except String (Next (Except String Cursor)) :=
   match p.terminal, p.rest with
   | none, [] => .ok .finish
-  | none, s :: ss => (start f ss p.signals).resolveCutWithWarp named base s ctx.agent layout
+  | none, s :: ss => (start f ss p.signals).resolveCutWithWarp s ctx.agent layout
   | some _, _ :: _ => .error "terminal actions require a local prefix"
   | some resolve, [] => do
     let ops ← resolve { f with memory := .single default }
     return emitActions ctx.agent ops
 
-/-- With `base := resolveCut`, the additive cut agrees with `cutAfter` at every site but
-`T.sync_warp`. -/
-theorem resolveCutWithWarp_other (named : List Nat) (q : Cursor) (s : Statement) (a : Agent)
+/-- The additive cut agrees with `resolveCut` at every site but `T.sync_warp`. -/
+theorem resolveCutWithWarp_other (q : Cursor) (s : Statement) (a : Agent)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (h : ∀ args, s ≠ .invoke `T.sync_warp args) :
-    q.resolveCutWithWarp named resolveCut s a layout = q.resolveCut s a layout := by
+    q.resolveCutWithWarp s a layout = q.resolveCut s a layout := by
   unfold resolveCutWithWarp
   split
   · exact absurd rfl (h _)
@@ -194,13 +211,13 @@ theorem resolveWarpBarrier_spec (named : List Nat) (q : Cursor) (s : Statement)
   simp [resolveWarpBarrier, ht, hk, WarpSyncCut.warpEvent_eq named k hd hw, bind, Except.bind,
     pure, Except.pure]
 
-theorem resolveCutWithWarp_sync_warp (named : List Nat) (base) (q : Cursor) (a : Agent) (layout) :
-    q.resolveCutWithWarp named base (.invoke `T.sync_warp []) a layout =
-      q.resolveWarpBarrier named (.invoke `T.sync_warp []) a := rfl
+theorem resolveCutWithWarp_sync_warp (q : Cursor) (a : Agent) (layout) :
+    q.resolveCutWithWarp (.invoke `T.sync_warp []) a layout =
+      q.resolveWarpBarrier [] (.invoke `T.sync_warp []) a := rfl
 
-theorem resolveCutWithWarp_mask (named : List Nat) (base) (q : Cursor) (a : Agent) (layout)
+theorem resolveCutWithWarp_mask (q : Cursor) (a : Agent) (layout)
     (x : Argument) (xs : List Argument) :
-    q.resolveCutWithWarp named base (.invoke `T.sync_warp (x :: xs)) a layout =
+    q.resolveCutWithWarp (.invoke `T.sync_warp (x :: xs)) a layout =
       .error "sync_warp with a mask has no reading" := rfl
 
 end Cursor
