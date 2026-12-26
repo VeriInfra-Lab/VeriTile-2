@@ -1,6 +1,7 @@
 import bench.tilelang.deepep_v1.GeneratedK27Wrap
 import bench.tilelang.deepep_v1.UnrollScopedReach
 import bench.tilelang.deepep_v1.GeneratedK27Clear
+import bench.tilelang.deepep_v1.GeneratedK27ScanQuiet
 
 /-! # #2597 K27: the `SoundLaunch` fields of the generated launch at reachable states
 
@@ -24,6 +25,10 @@ covers every started thread: the clear arm of CTA `0` and the scan arm of CTAs `
 - `k27Wrap_soundLaunch_quiet` (round 9): `SoundLaunch` of the wrapper on the run invariant
   `RInv`, which constrains only CTA-0 threads, with the new named candidate premise
   `K27ScanQuiet` (no thread outside CTA 0 writes or waits on a barrier counter).
+- `k27Wrap_soundLaunch_scan` (round 10): `k27Wrap_soundLaunch_quiet` with `K27ScanQuiet`
+  discharged by `GeneratedK27ScanQuiet.genK27_scanQuiet` (a code-shape invariant over the scan
+  threads' loop-walk cursors). The premises left are `K27GridRank`, `K27Check`, the candidate
+  roster premises `K27Roster` and `K27CounterInit`, and the launch shape.
 
 Vacuity labels (owner list 83 item 4d). The four field theorems hold for every thread class.
 Round 8: they now hold on the loop-walk program, which walks the scan arm's `DC:52` iteration by
@@ -186,5 +191,24 @@ theorem k27Wrap_soundLaunch_quiet (plan : Ops.FillPlan) (env : Dist.Launch Unit)
 #print axioms k27Wrap_soundLaunch_of_rosters
 #axiomsClean k27Wrap_soundLaunch_quiet
 #print axioms k27Wrap_soundLaunch_quiet
+
+/-- UNSIGNED, CANDIDATE, PENDING THE OWNER'S CHOICE (option (d), no claim). Round 10.
+**`SoundLaunch` of the K27 wrapper** for every fill plan, under `K27GridRank`, the convergence
+check `K27Check`, the launch shape, and the candidate premises `K27Roster` and `K27CounterInit`:
+`k27Wrap_soundLaunch_quiet` with `K27ScanQuiet` discharged by
+`GeneratedK27ScanQuiet.genK27_scanQuiet`. Compared with the withdrawn round-6
+`k27Wrap_soundLaunch`, the one added premise is `K27Check`. -/
+theorem k27Wrap_soundLaunch_scan (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {σ₀ : DistState} {N C M : Nat} (hck : K27Check N C M) (hN : 32 * N < int32Limit)
+    (hC : C + 1 < int32Limit) (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31)
+    (hM : M < 2 ^ 31) (hg : K27GridRank env N)
+    (hro : GeneratedK27Clear.K27Roster N (genK27Launch plan env σ₀ N C M))
+    (hinit : GeneratedK27Clear.K27CounterInit (genK27Launch plan env σ₀ N C M)) :
+    SoundLaunch (k27WrapLaunch plan env σ₀ N C M) :=
+  k27Wrap_soundLaunch_quiet plan env hck hN hC hσ hcount hM hg hro hinit
+    (GeneratedK27ScanQuiet.genK27_scanQuiet plan env hck hN hC hσ hcount hM)
+
+#axiomsClean k27Wrap_soundLaunch_scan
+#print axioms k27Wrap_soundLaunch_scan
 
 end VeriTile.Bench.DeepEP.GeneratedK27Fields
