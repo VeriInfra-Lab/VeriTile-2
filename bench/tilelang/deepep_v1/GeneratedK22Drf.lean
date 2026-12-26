@@ -278,15 +278,19 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `k22HeadTNames` bound) and the head runs. `k22View_shared_congr` (a shared view does not depend
    on the thread id) gives `hviews` for two threads of one CTA (`k22HeadViews_eq`).
    `genK22C_run_seg0_noConflictT` is §38's statement without `K22HeadFp`, `hviews` and `hsv`.
+34. **Same-count pairs over a whole run (round 21, §40).** `genK22C_run_rankCta_noConflict`
+   composes the count-0, count-1, count-2, count-3 and count-4 pair statements for two threads of one
+   rank CTA, with `hown` from `LocalStep` and `K22SimRel` (`genK22C_hown_sim`).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
 the classes from the counts under `LocalStep` and the frame premise `hfr`, which §28 discharges
 at count 2 under `LocalStep`, the start-frame premises and two named launch premises on the tensor
-arguments; pairs at counts other than 0 and 2 (count 1, count 3);
+arguments; segments after count 4 (§40 stops at count 4);
 the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
-pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
+pre-barrier pairs of one rank CTA beyond the named premises of §§39–40 (`hfree0`, the default
+counts-buffer name);
 cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
 CTAs; and so `DRF` itself; `SoundLaunch`. -/
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
@@ -9686,5 +9690,94 @@ theorem genK22C_run_seg0_noConflictT (env : Dist.Launch Unit) (σ : DistState)
     (genK22C_headFp_of env σ threads cfg clearCfg h he hr hth hag hctx hk hfree0 hhead)
     (genK22C_headFp_of env σ threads cfg clearCfg h he hr hth' hag' hctx' hk' hfree0' hhead')
     r hx hy h0 h0' hax hay hwr
+
+
+/-! ## 40. Same-count pairs of one rank CTA over a whole run (round 21)
+
+`genK22C_run_rankCta_noConflict` composes the same-count pair statements for two threads
+`tx ≠ tx'` of rank CTA `bx`: count 0 (`genK22C_run_seg0_noConflictT`), counts 1 and 3 (empty
+segments, `genK22C_run_seg1_noAccess`, `genK22C_run_seg3_noAccess`), count 2
+(`genK22C_run_seg2_noConflict_init`) and count 4 (`genK22C_run_seg4_noConflictW`). `hown` for each
+thread comes from `LocalStep` and `K22SimRel` (`genK22C_hown_sim`), and the head runs from the
+bundle (`k22Count2Prem_hhead`). -/
+
+/-- UNSIGNED (round 21). **No same-count conflict in a rank CTA's run.** On every run of the
+generated launch from its initial configuration, segment occurrences of two threads `tx ≠ tx'` of
+rank CTA `bx`, issued after the same number `c ≤ 4` of their events, never access one cell with
+one of them writing it. The named premises are `LocalStep` and `K22SimRel` at the initial
+configuration (`hloc`, `hR`), the CTA's roster facts (`hm`, `hthr`), each thread's bundle
+`K22Count2Prem`, the default storage name of the counts buffer (`hstX`), the start-frame premise
+`hfree0` of count 0, and the count-4 premises of `genK22C_run_seg4_noConflictW` (`hb31`, `hc8`,
+`hcN`, `ha`, `hsum`, `hout`). Not covered: pairs at different counts (ordered by `HB`,
+`genK22C_run_rounds_noRace_seen`) and segments after count 4. -/
+theorem genK22C_run_rankCta_noConflict (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat)
+    (h256 : L.threads = 256) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    (hb31 : L.rankBegin bx + 256 < 2^31) (hc8 : L.rankCount bx ≤ 8)
+    (hcN : L.rankBegin bx + L.rankCount bx ≤ L.numRanks)
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) cs f)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' g g' : Nat} {f0 f0' : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hne : tx ≠ tx') (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) (P' : K22Count2Prem σ cfg L rank bx a' tx' f0')
+    (hstX : a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread")
+    (hstX' : a'.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread")
+    (hfree0 : ∀ m ∈ k22HeadTNames, f0.names.lookup m = none)
+    (hfree0' : ∀ m ∈ k22HeadTNames, f0'.names.lookup m = none)
+    (ha : AllocsScoped a.worker) (ha' : AllocsScoped a'.worker)
+    (hsum : a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum)
+    (hsum' : a'.worker.storage `rank_begin_idx ≠ a'.worker.storage `sum)
+    (hout : ∃ r, f0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (hout' : ∃ r, f0'.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    {i j c : Nat} {R W R' W' : Set Addr} (hc4 : c ≤ 4)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (hi : seenOf (f.history.take i) a.threadAgent = c)
+    (hj : seenOf (f.history.take j) a'.threadAgent = c)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False := by
+  have hA : a.threadAgent = .thread a.worker.cta (tx / 32) tx := by rw [hagt, P.hcta]
+  have hA' : a'.threadAgent = .thread a'.worker.cta (tx' / 32) tx' := by rw [hagt', P'.hcta]
+  have hag : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by rw [hwag, P.hcta]
+  have hag' : a'.worker.agent = .thread a'.worker.cta (tx' / 32) tx' := by rw [hwag', P'.hcta]
+  have hown := genK22C_hown_sim env σ threads cfg clearCfg L rank initH hloc hR (A := a.threadAgent)
+    (c := a.worker.cta) (t := tx) hA
+  have hown' := genK22C_hown_sim env σ threads cfg clearCfg L rank initH hloc hR
+    (A := a'.threadAgent) (c := a'.worker.cta) (t := tx') hA'
+  have hh := k22Count2Prem_hhead h hag P
+  have hh' := k22Count2Prem_hhead h hag' P'
+  interval_cases c
+  · exact genK22C_run_seg0_noConflictT env σ threads cfg clearCfg h he hr L P.hc σ hth hth' hA hag
+      hA' hag' hne (P'.hcta.trans P.hcta.symm) hstX P.hstR hstX' P'.hstR P.hctx P.hk P'.hctx P'.hk
+      P.htxq P'.htxq P.hf0 P'.hf0 hfree0 hfree0' hh hh' hown hown' r hx hy hi hj hax hay hwr
+  · exact genK22C_run_seg1_noAccess env σ threads cfg clearCfg h he hr L P.hc hth hA hag P.htxq P.hf0
+      hh σ hown r hx hi hax
+  · exact genK22C_run_seg2_noConflict_init env σ threads cfg clearCfg h he hr L rank h256 initH hloc
+      hR r hth hth' hagt hagt' hwag hwag' hne hwt hwt' hm hthr P P' hx hy hi hj hax hay hwr
+  · exact genK22C_run_seg3_noAccess env σ threads cfg clearCfg h he hr L P.hc hth hA hag P.htxq P.hf0
+      P.hctx hh σ hown r hx hi hax
+  · exact genK22C_run_seg4_noConflictW env σ threads cfg clearCfg h he hr L rank bx hb31 hc8 hcN h256
+      σ hth hth' hA hag hA' hag' hne P P' ha ha' hsum hsum' hout hout' hown hown' r hx hy hi hj hax
+      hay hwr
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
