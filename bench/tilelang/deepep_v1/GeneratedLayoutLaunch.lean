@@ -20220,16 +20220,20 @@ step lemmas are:
   `genK22C_clearHalf_localStep`; `start` count 1 `genK22C_emptySeg_localStep`; `start` count 2
   `genK22C_rankSeg_localStep`; `atBarrier` half 2 `genK22C_rankBarArrive_localStep`;
   `betweenHalves` `genK22C_rankBetween_localStep_mid`; `atBarrier` half 3
-  `genK22C_rankReturn_localStep_gen`;
-- **missing: the rank post-barrier segment** (`afterBarrier`/`afterExpBarrier` on a rank CTA at
-  count 4: the `DL:147–152` reduction over the shared counts and the global store of
-  `num_tokens_per_rank`, hand PCs `rankRedLoad`/`rankGlobalStore`). No `LocalStep` lemma covers it.
+  `genK22C_rankReturn_localStep_gen` (round 43: `genK22C_rankReturn_localStep_genR`, on a
+  `SimReach` pair, without `hloc`);
+- rank CTA, `afterBarrier`/`afterExpBarrier` at count 4 (the rank post-barrier segment: the
+  `DL:147–152` reduction over the shared counts and the global store of `num_tokens_per_rank`,
+  hand PCs `rankRedLoad`/`rankGlobalStore`): **writer 2, round 22** (not in this file's writer-1
+  sections).
 
 Two further obstacles stand between the existing lemmas and `hloc`: (1) `LocalStep` quantifies over
 every related pair, while the two returns' lemmas read counts off a run from a related pair with
 empty history (`genK22C_rankReturn_localStep_gen` takes `hloc` itself, through
 `k22HalvesH_run`; the expert post lemmas take it through `K22RunInv`), so composing them needs a
-`LocalStep` restricted to reachable pairs and an induction on the run; (2) the step lemmas keep
+`LocalStep` restricted to reachable pairs and an induction on the run (round 43: `LocalStepR`,
+`SimReach` and `sim_run_fwdR`; the rank return is restated on it, the expert post lemmas are not
+yet); (2) the step lemmas keep
 named premises that the relation does not give: the resumed cursors' fields `hkont` at both
 arrivals and the expert return, `hinit`, the storage premises `hstE`/`hstR`, and the frame and
 segment-run facts of `genK22C_rankSeg_localStep`. -/
@@ -20425,5 +20429,279 @@ theorem k22Dyn_witness_tensors (L : LayoutParams) (hT : L.numTokens = 64) (hK : 
     ⟨_, rfl, rfl, by rw [hE]⟩, rfl, ⟨_, rfl, rfl, by rw [hT, hR]⟩, ⟨_, rfl, rfl, by rw [hR]⟩,
     by unfold K22FrameFree; decide, by unfold K22HeadNamesFree; decide, ⟨rfl, rfl, rfl⟩,
     ⟨by dsimp only; decide, by dsimp only; decide, rfl, rfl⟩, rfl⟩
+
+/-! ### Round 43 (§66): the per-thread obligation on reachable pairs, the rank return without `hloc`
+
+`LocalStep` asks for a `LocalResult` at every related pair, while the return lemmas read counts off
+a run from the start, which they could only get from `LocalStep` itself (`k22HalvesH_run` takes
+`hloc`). `LocalStepR` asks for it only at the pairs `SimReach`-reachable from a related start pair
+`(s0, u0)`: pairs joined to `(s0, u0)` by a chain of generated steps, each matched by a hand run and
+each ending in a related pair. Such a chain carries every invariant that the steps from related
+pairs keep (`simReach_inv`), so `K22HalvesH` holds at a reachable pair from the chain alone
+(`k22HalvesH_reach`), with no obligation. `sim_run_fwdR` is `sim_run_fwd` for `LocalStepR`, by
+induction on the run: each step of the run is taken from a reachable pair, where `LocalStepR`
+applies, and leads to a reachable pair. `LocalStep` implies `LocalStepR` at every start
+(`localStepR_of_localStep`).
+
+The rank return lemmas, restated on a reachable pair (`genK22C_rankReturn_allArrivedR`,
+`genK22C_rankReturn_handArrivedR`, `genK22C_rankReturn_localStep_genR`), take the chain `hreach`
+in place of `hloc`, the run and the relation; a proof of `LocalStepR` can call them at its
+reachable pair. The round 39–41 statements are kept. -/
+
+/-- UNSIGNED helper (round 43). **Pairs reachable from `(s0, u0)` through related pairs**: the
+start pair, related, and every pair reached from a reachable pair by one generated step, matched by
+a run of the hand launch, ending in a related pair. -/
+inductive SimReach {P Q : Type} (lg : Launch P) (lh : Launch Q) (initH : DistState)
+    (TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop)
+    (Occ : List Occurrence → Occurrence → List Occurrence → Prop) (s0 : Config P) (u0 : Config Q) :
+    Config P → Config Q → Prop
+  | init : SimRelT lh initH TR Occ s0 u0 → SimReach lg lh initH TR Occ s0 u0 s0 u0
+  | next {s s' : Config P} {u u' : Config Q} {ch : Choice} {cs : Schedule} :
+      SimReach lg lh initH TR Occ s0 u0 s u → step lg s ch s' → Run lh u cs u' →
+      SimRelT lh initH TR Occ s' u' → SimReach lg lh initH TR Occ s0 u0 s' u'
+
+section Reach
+variable {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+  {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+    Option (VeriTile.Dist.Cursor Q) → Prop}
+  {Occ : List Occurrence → Occurrence → List Occurrence → Prop} {s0 : Config P} {u0 : Config Q}
+
+/-- A reachable pair is related. -/
+theorem simReach_rel {s : Config P} {u : Config Q}
+    (h : SimReach lg lh initH TR Occ s0 u0 s u) : SimRelT lh initH TR Occ s u := by
+  cases h with
+  | init h => exact h
+  | next _ _ _ h => exact h
+
+/-- A reachable pair is reachable on both sides: a generated run from `s0` and a hand run from
+`u0`. -/
+theorem simReach_runs {s : Config P} {u : Config Q} (h : SimReach lg lh initH TR Occ s0 u0 s u) :
+    (∃ cs, Run lg s0 cs s) ∧ ∃ cs, Run lh u0 cs u := by
+  induction h with
+  | init => exact ⟨⟨[], .nil _⟩, ⟨[], .nil _⟩⟩
+  | next _ st hr _ ih =>
+    obtain ⟨⟨cs, r⟩, ⟨cu, ru⟩⟩ := ih
+    exact ⟨⟨_, run_append' r (.cons st (.nil _))⟩, ⟨_, run_append' ru hr⟩⟩
+
+/-- UNSIGNED helper (round 43). **An invariant along a chain**: a property of the generated
+configuration that holds at `s0` and is kept by every step from a related pair holds at every
+reachable pair. -/
+theorem simReach_inv (I : Config P → Prop)
+    (hI : ∀ {s s' : Config P} {u : Config Q} {ch : Choice}, SimRelT lh initH TR Occ s u → I s →
+      step lg s ch s' → I s')
+    (h0 : I s0) {s : Config P} {u : Config Q} (h : SimReach lg lh initH TR Occ s0 u0 s u) : I s := by
+  induction h with
+  | init => exact h0
+  | next hr st _ _ ih => exact hI (simReach_rel hr) ih st
+
+end Reach
+
+/-- UNSIGNED helper (round 43). **`LocalStepR`**: the per-thread obligation `LocalStep` restricted to
+the pairs reachable from `(s0, u0)` (`SimReach`). -/
+def LocalStepR {P Q : Type} (lg : Launch P) (lh : Launch Q) (initH : DistState)
+    (TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop)
+    (Occ : List Occurrence → Occurrence → List Occurrence → Prop) (s0 : Config P) (u0 : Config Q) :
+    Prop :=
+  ∀ {s : Config P} {u : Config Q} {c : Cta} {tx : Nat} {s' : Config P},
+    SimReach lg lh initH TR Occ s0 u0 s u → step lg s (.agent (.thread c (tx / 32) tx)) s' →
+    LocalResult lh TR Occ s s' u c tx
+
+/-- UNSIGNED helper (round 43). `LocalStep` gives `LocalStepR` from every start pair. -/
+theorem localStepR_of_localStep {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop}
+    (h : LocalStep lg lh initH TR Occ) (s0 : Config P) (u0 : Config Q) :
+    LocalStepR lg lh initH TR Occ s0 u0 :=
+  fun hr hst => h (simReach_rel hr) hst
+
+/-- UNSIGNED helper (round 43). `sim_step_fwd` from the `LocalResult`s of the one step taken (in
+place of `LocalStep`). -/
+theorem sim_step_fwd_res {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop}
+    (hfr : TRFrame TR) {s s' : Config P} {u : Config Q} {ch : Choice}
+    (hR : SimRelT lh initH TR Occ s u) (hst : step lg s ch s')
+    (hres : ∀ {c : Cta} {tx : Nat}, step lg s (.agent (.thread c (tx / 32) tx)) s' →
+      LocalResult lh TR Occ s s' u c tx) :
+    ∃ cs u', Run lh u cs u' ∧ SimRelT lh initH TR Occ s' u' := by
+  cases ch with
+  | delivery i =>
+    cases hst with
+    | deliver hout => rw [hR.pendG] at hout; exact absurd hout (by simp)
+  | agent a =>
+    have hsome : (s.pc a).isSome := by
+      cases hst with
+      | segment atPC => rw [atPC]; rfl
+      | fire atPC => rw [atPC]; rfl
+    obtain ⟨c, tx, rfl⟩ := hR.pcDomG a hsome
+    obtain ⟨cs, u', new, bs, hrun, hcs, hhs, hown, hhu, hocc, htr, hpg, hpu⟩ := hres hst
+    have fG := step_pc_frame hst
+    have fH := run_pc_frame hrun hcs
+    obtain ⟨cs0, hrun0⟩ := hR.handRun
+    obtain ⟨bs0, hb0, hf0⟩ := hR.histSim
+    refine ⟨cs, u', hrun, ⟨⟨cs0 ++ cs, run_append' hrun0 hrun⟩, ?_, ?_, ?_,
+      ⟨bs0 ++ bs, by rw [hhu, hb0, List.flatten_append],
+        by rw [hhs]; exact histRel_append hf0 (by simpa using hocc)⟩,
+      hpg, hpu⟩⟩
+    · intro b hb
+      by_cases hba : b = .thread c (tx / 32) tx
+      · exact ⟨c, tx, hba⟩
+      · rw [fG b hba] at hb; exact hR.pcDomG b hb
+    · intro b hb
+      by_cases hba : b = .thread c 0 tx
+      · exact ⟨c, tx, hba⟩
+      · rw [fH b hba] at hb; exact hR.pcDomH b hb
+    · intro c' tx'
+      by_cases hct : c' = c ∧ tx' = tx
+      · obtain ⟨rfl, rfl⟩ := hct; exact htr
+      · have h1 : Agent.thread c' (tx' / 32) tx' ≠ .thread c (tx / 32) tx := by
+          intro h; simp only [Agent.thread.injEq] at h; exact hct ⟨h.1, h.2.2⟩
+        have h2 : Agent.thread c' 0 tx' ≠ .thread c 0 tx := by
+          intro h; simp only [Agent.thread.injEq] at h; exact hct ⟨h.1, h.2.2⟩
+        rw [fG _ h1, fH _ h2, hhs]
+        exact hfr _ _ _ _ _ _ (fun x hx h => h1 (Option.some.inj ((hown x hx).symm.trans h)).symm)
+          (hR.pcSim c' tx')
+
+/-- UNSIGNED helper (round 43). The run form of `sim_run_fwdR`: a run of the generated launch from a
+reachable pair is matched by a hand run to a reachable pair. By induction on the run. -/
+theorem sim_run_fwdR_from {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop} {s0 : Config P} {u0 : Config Q}
+    (hloc : LocalStepR lg lh initH TR Occ s0 u0) (hfr : TRFrame TR) {s s' : Config P} {cs : Schedule}
+    (r : Run lg s cs s') :
+    ∀ {u : Config Q}, SimReach lg lh initH TR Occ s0 u0 s u →
+      ∃ cs' u', Run lh u cs' u' ∧ SimReach lg lh initH TR Occ s0 u0 s' u' := by
+  induction r with
+  | nil => intro u h; exact ⟨[], u, .nil _, h⟩
+  | cons st _ ih =>
+    intro u h
+    obtain ⟨cs1, u1, hr1, hR1⟩ := sim_step_fwd_res hfr (simReach_rel h) st (fun hst => hloc h hst)
+    obtain ⟨cs2, u2, hr2, h2⟩ := ih (.next h st hr1 hR1)
+    exact ⟨cs1 ++ cs2, u2, run_append' hr1 hr2, h2⟩
+
+/-- UNSIGNED helper (round 43). **`sim_run_fwdR`**: under `LocalStepR` from a related start pair
+`(s0, u0)`, every run of the generated launch from `s0` is matched by a hand run from `u0` to a
+related, reachable pair. -/
+theorem sim_run_fwdR {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop} {s0 : Config P} {u0 : Config Q}
+    (hloc : LocalStepR lg lh initH TR Occ s0 u0) (hfr : TRFrame TR)
+    (hR0 : SimRelT lh initH TR Occ s0 u0) {s : Config P} {cs : Schedule} (r : Run lg s0 cs s) :
+    ∃ cs' u, Run lh u0 cs' u ∧ SimRelT lh initH TR Occ s u ∧ SimReach lg lh initH TR Occ s0 u0 s u := by
+  obtain ⟨cs', u, hr, h⟩ := sim_run_fwdR_from hloc hfr r (.init hR0)
+  exact ⟨cs', u, hr, simReach_rel h, h⟩
+
+/-- UNSIGNED helper (round 43). **`genK22C_sim_run_fwdR`**: `sim_run_fwdR` for K22: under
+`LocalStepR` from a related start pair, every run of `genLaunchC` from `s0` is matched by a run of
+`k22Launch L rank {}` from `u0` to a related, reachable pair. -/
+theorem genK22C_sim_run_fwdR (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s0 s : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hloc : LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0)
+    (hR0 : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads vals cfg clearCfg) s0 cs s) :
+    ∃ cs' u, Run (Layout.k22Launch L rank {}) u0 cs' u ∧ K22SimRel cfg clearCfg L rank initH s u ∧
+      SimReach (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+        (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0 s u :=
+  sim_run_fwdR hloc (k22ThreadSim_frame cfg clearCfg L rank) hR0 r
+
+/-- UNSIGNED helper (round 43). **`K22HalvesH` at a reachable pair**, from a start pair with empty
+history, with no obligation: the chain's steps are taken from related pairs, where
+`k22HalvesH_step` keeps it. -/
+theorem k22HalvesH_reach (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s0 s : Config (Except String Cursor)} {u0 u : Config K22PC} (hh0 : s0.history = [])
+    (hreach : SimReach (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0 s u) :
+    K22HalvesH L rank s.history :=
+  simReach_inv (fun x => K22HalvesH L rank x.history)
+    (fun hR hH st => k22HalvesH_step env σ threads cfg clearCfg L rank initH hR hH st)
+    (show K22HalvesH L rank s0.history by rw [hh0]; exact k22HalvesH_nil L rank) hreach
+
+/-- UNSIGNED helper (round 43). **`genK22C_rankReturn_allArrived` on a reachable pair.** At a pair
+reachable from a related start pair with empty history, when a thread of rank CTA `bx` fires the
+return `SyncCut.half c 256 3`, every thread `t < 256` of the CTA has issued at least `3` events.
+The premises `hloc`, the run and the relation of round 39 become the chain `hreach`. -/
+theorem genK22C_rankReturn_allArrivedR (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s0 s s' : Config (Except String Cursor)} {u0 u : Config K22PC} (hh0 : s0.history = [])
+    (hreach : SimReach (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0 s u)
+    {bx tx : Nat} {e : Emission} {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hsm : L.smBegin ≤ bx) (h256 : L.threads = 256)
+    (hinit : (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (hst : step (genLaunchC env σ threads vals cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    ∀ t < 256, 3 ≤ seenOf s.history (.thread (Layout.layoutCta rank bx) (t / 32) t) := by
+  have hR := simReach_rel hreach
+  exact k22HalvesH_allArrived hsm h256 (k22HalvesH_reach env σ threads cfg clearCfg L rank initH hh0 hreach)
+    (k22SimRel_noDelivered hR)
+    (genK22C_rankReturn_bumps env σ threads cfg clearCfg L rank initH hR hsm hinit hpc he hst)
+
+/-- UNSIGNED helper (round 43). **`genK22C_rankReturn_handArrived` on a reachable pair**: every hand
+thread of the CTA is past its arrival, from `genK22C_rankReturn_allArrivedR`. -/
+theorem genK22C_rankReturn_handArrivedR (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s0 s s' : Config (Except String Cursor)} {u0 u : Config K22PC} (hh0 : s0.history = [])
+    (hreach : SimReach (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0 s u)
+    {bx tx : Nat} {e : Emission} {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hsm : L.smBegin ≤ bx) (h256 : L.threads = 256)
+    (hinit : (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (hst : step (genLaunchC env σ threads vals cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    ∀ t < L.threads, K22HandArrived L rank bx t (u.pc (Layout.layoutThread rank bx t)) := by
+  intro t ht
+  exact k22ThreadSim_handArrived hsm ((simReach_rel hreach).pcSim _ t)
+    (genK22C_rankReturn_allArrivedR env σ threads cfg clearCfg L rank initH hh0 hreach hsm h256
+      hinit hpc he hst t (h256 ▸ ht))
+
+/-- UNSIGNED helper (round 43). **The rank return on a reachable pair** (discharges `LocalStepR`
+there): `genK22C_rankReturn_localStep_gen` with the chain `hreach` in place of `hloc`, the run and
+the relation. The other premises are those of round 41: `hpc`, `hhand`, `he`, `he'`, `hseen`,
+`hinit`. -/
+theorem genK22C_rankReturn_localStep_genR (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s0 s s' : Config (Except String Cursor)} {u0 u : Config K22PC} (hh0 : s0.history = [])
+    (hreach : SimReach (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) s0 u0 s u)
+    {bx tx : Nat} {e e' : Emission}
+    {gk : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {hk : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hsm : L.smBegin ≤ bx) (hb : bx < L.numSMs) (h256 : L.threads = 256)
+    (hinit : (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.waiting e [] gk))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk))
+    (he : e.event = SyncCut.half (Layout.layoutCta rank bx) 256 3)
+    (he' : e'.event = .wait (.phase (Layout.layoutCta rank bx) 1) .ge (1 * 256)
+      (.atomic .cta .acquire))
+    (hseen : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 3)
+    (hst : step (genLaunchC env σ threads vals cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx :=
+  genK22C_rankReturn_localStep_arrived env σ threads cfg clearCfg L rank initH (simReach_rel hreach)
+    hsm hb h256 hpc hhand he he'
+    (genK22C_rankReturn_handArrivedR env σ threads cfg clearCfg L rank initH hh0 hreach hsm h256
+      hinit hpc he hst) hseen hst
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
