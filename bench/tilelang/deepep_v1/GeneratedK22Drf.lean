@@ -168,11 +168,24 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    not follow from valid launch arguments (`k22TensorsAvoid_not_of_valid`), so it stays a named
    premise: the output tensors do not alias the `topk_idx` input.
 
+**Round 10 (§25).**
+
+21. **Issued events and the barrier rounds on runs (§25).** `run_issued_origin`: on a run, an
+   issued occurrence at position `w` came from a fired group at a configuration with any step
+   invariant, at which its agent waited at that group. With `K22SimRel` as the invariant,
+   `genK22C_issued_half`: every issued event of a run is a barrier half `SyncCut.half c 256 k` of
+   its own thread (`CurSim.atClearBarrier`, or `CurSim.atBarrier` through `EventSim`). Hence
+   `genK22C_seen_eq_phaseCount`: `seenOf` is `phaseCount` on every prefix. The counts give the
+   rounds (`k22_afterRound_of_seen`, `k22_seen_of_return`, `k22_beforeRound_of_seen`), and
+   `genK22C_run_noRace_seen` and `genK22C_run1_noRace_seen` replace `hcls` of
+   `genK22C_run_noRace` and `genK22C_run1_noRace` by the issued-event counts of the two
+   occurrences (classes 1 to 3, and both round-1 classes), under `LocalStep`, `hfr` and `hpin`.
+
 **Not covered:** that every rank-CTA occurrence
-of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §23 gives the
-statement position under `LocalStep`, the frame premise `hfr` and the count premise `hpin`; still
-open are `hpin` and the count-1 segment between the clear-barrier halves (`K22Seen` pins neither),
-and the link from issued-event counts to `BeforeRound`/`AfterRound`; the footprint of the reductions after the DL-85 barrier
+of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
+the classes from the counts under `LocalStep`, the frame premise `hfr` and the count premise
+`hpin`; still open are `hfr` on runs, `hpin` and the count-1 segment between the clear-barrier
+halves (`K22Seen` pins neither); the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
 pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
 cross-CTA pairs with a pre-barrier occurrence; the expert segment and its barrier; the expert
@@ -4098,5 +4111,500 @@ theorem k22TensorsAvoid_not_of_valid :
   refine ⟨k22AliasArgs_valid, fun H => ?_⟩
   exact H k22AliasArgs (by simp) `num_tokens_per_rank (by simp [k22WriteNames])
     k22AliasRegion (by simp [k22AliasArgs]) ⟨rfl, rfl⟩
+
+
+/-! ## 25. Issued events on a run, and the classes of the run-level DRF from the counts (round 10)
+
+An issued event enters the history only through a `step.fire` of its own program agent, so on a
+run every issued occurrence at position `w` came from a fired group at a configuration `t` with
+any step invariant, whose history is a prefix of the run's and at which the agent was waiting at
+that group (`run_issued_origin`). With writer 1's `K22SimRel` as the invariant (under `LocalStep`),
+`CurSim` puts a waiting generated cursor at a clear-barrier half or at a DL-85 half, a single
+emission `SyncCut.half c 256 k` of the thread itself (`genK22C_issued_half`). So on every run from
+the initial configuration the issued-event count `seenOf` (the count `K22Seen` reads) is the
+barrier phase `phaseCount` (the count `K22PhaseProgram` reads, `genK22C_seen_eq_phaseCount`), and
+the counts give the barrier rounds: a thread that has issued more than `2 m + 1` events is past
+its round-`m` return (`k22_afterRound_of_seen`); at a return every member has issued more than
+`2 m` events (`k22_seen_of_return`); a segment at count at most `2 m` of a thread that issues more
+than `2 m` events is before its round-`m` arrival (`k22_beforeRound_of_seen`). Hence the classes of
+`genK22C_run_noRace` (`genK22C_run_noRace_seen`) and `genK22C_run1_noRace`
+(`genK22C_run1_noRace_seen`) follow from the counts of the two occurrences. -/
+
+/-- UNSIGNED. **The origin of an issued event on a run.** For any invariant `Inv` that every step
+keeps, an issued occurrence of program agent `A` at position `w` (at or after the run's start
+history) was appended by a fired group at a configuration `t` with `Inv t`, whose history is a
+prefix of the final one and no longer than `w`, at which `A` was waiting at that group; every
+member of the group has an actor within `A`, and the occurrence is member `w - |t.history|`. -/
+theorem run_issued_origin {P : Type} {l : Launch P} (Inv : Config P → Prop)
+    (hinv : ∀ s ch t, Inv s → step l s ch t → Inv t)
+    {s f : Config P} {cs : Schedule} (r : Run l s cs f) (hs : Inv s)
+    {w : Nat} {A : Agent} {x : Emission} (hw : s.history.length ≤ w)
+    (hx : f.history[w]? = some (.issued A x)) :
+    ∃ (t : Config P) (e0 : Emission) (tl : List Emission)
+      (kont : List (Option VeriTile.Triton.MemCell) → P),
+      Inv t ∧ t.history.length ≤ w ∧ t.history <+: f.history ∧
+      t.pc A = some (.waiting e0 tl kont) ∧ (∀ y ∈ e0 :: tl, y.actor.within A) ∧
+      (e0 :: tl)[w - t.history.length]? = some x := by
+  induction r with
+  | nil =>
+    have := (List.getElem?_eq_some_iff.1 hx).1
+    omega
+  | @cons s t u c cs st r' ih =>
+    obtain ⟨ext, he⟩ := run_history_ext r'
+    by_cases hlt : t.history.length ≤ w
+    · exact ih (hinv _ _ _ hs st) hlt hx
+    · rw [he, List.getElem?_append_left (by omega)] at hx
+      cases st with
+      | segment =>
+        simp only [List.length_append, List.length_singleton] at hlt
+        obtain rfl : w = s.history.length := by omega
+        rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self] at hx
+        simp at hx
+      | @fire a e0 tl kont final values atPC owned events =>
+        have hfh := fireGroup_history_eq events
+        rw [hfh, List.getElem?_append_right hw, List.getElem?_map] at hx
+        obtain ⟨y, hy, hyx⟩ := Option.map_eq_some_iff.1 hx
+        simp only [Occurrence.issued.injEq] at hyx
+        obtain ⟨rfl, rfl⟩ := hyx
+        refine ⟨s, e0, tl, kont, hs, hw, ⟨(e0 :: tl).map (Occurrence.issued a) ++ ext, ?_⟩, atPC,
+          owned, hy⟩
+        rw [he]
+        show s.history ++ _ = final.history ++ ext
+        rw [hfh, List.append_assoc]
+      | deliver =>
+        rw [List.getElem?_append_right hw] at hx
+        generalize w - s.history.length = k at hx
+        cases k <;> simp at hx
+
+/-- UNSIGNED. **Every issued event of a run of the generated launch is a barrier half of its own
+thread**, under writer 1's `LocalStep` premise. On a run of `genLaunchC` from a configuration
+related by `K22SimRel`, an issued occurrence `.issued a e` at position `w` has actor `a`, `a` is a
+thread `(c, tx / 32, tx)` and `e.event` is `SyncCut.half c 256 k` for some `k`: the firing cursor
+is waiting at a clear-barrier half (`CurSim.atClearBarrier`) or at a DL-85 half
+(`CurSim.atBarrier`, through `EventSim`), each a single emission. -/
+theorem genK22C_issued_half (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {s0 f : Config (Except String Cursor)} {u0 : Config K22PC} {cs : Schedule}
+    (hR : K22SimRel cfg clearCfg L rank initH s0 u0)
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s0 cs f)
+    {w : Nat} {a : Agent} {e : Emission} (hw : s0.history.length ≤ w)
+    (hx : f.history[w]? = some (.issued a e)) :
+    e.actor = a ∧ ∃ c tx k, a = .thread c (tx / 32) tx ∧ e.event = SyncCut.half c 256 k := by
+  obtain ⟨t, e0, tl, kont, ⟨u, hRt⟩, -, -, hpc, hown, hix⟩ := run_issued_origin
+    (fun s => ∃ u, K22SimRel cfg clearCfg L rank initH s u)
+    (fun _ _ _ ⟨_, hu⟩ st =>
+      let ⟨_, u', _, hu'⟩ := genK22C_sim_step_fwd env σ threads cfg clearCfg L rank initH hloc hu st
+      ⟨u', hu'⟩)
+    r ⟨u0, hR⟩ hw hx
+  obtain ⟨c, tx, rfl⟩ := hRt.pcDomG _ (by rw [hpc]; rfl)
+  have hT := hRt.pcSim c tx
+  rw [hpc] at hT
+  rcases hT with ⟨h0, -⟩ | ⟨bx, body, -, hcs, -⟩
+  · cases h0
+  · generalize u.pc (.thread c 0 tx) = hcur at hcs
+    have key : tl = [] ∧ ∃ k, e0.event = SyncCut.half c 256 k := by
+      cases hcs with
+      | atClearBarrier _ _ k _ he => exact ⟨rfl, k, he⟩
+      | atBarrier _ _ _ _ _ hev =>
+        obtain ⟨k, -, hk, -⟩ := hev
+        exact ⟨rfl, k, hk⟩
+    obtain ⟨rfl, k, hk⟩ := key
+    have h0 : w - t.history.length = 0 := by
+      cases hw' : w - t.history.length with
+      | zero => rfl
+      | succ n => rw [hw'] at hix; simp at hix
+    rw [h0] at hix
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hix
+    subst hix
+    have ho := hown _ (List.mem_cons_self ..)
+    exact ⟨by simpa [Agent.within] using ho, c, tx, k, rfl, hk⟩
+
+theorem seenOf_take_mono (h : History) (A : Agent) {n n' : Nat} (hle : n ≤ n') :
+    seenOf (h.take n) A ≤ seenOf (h.take n') A := by
+  unfold seenOf
+  rw [show h.take n = (h.take n').take n by rw [List.take_take, Nat.min_eq_left hle]]
+  exact (List.take_sublist _ _).countP_le
+
+theorem seenOf_take_succ {h : History} {A : Agent} {w : Nat} {x : Occurrence}
+    (hx : h[w]? = some x) :
+    seenOf (h.take (w + 1)) A = seenOf (h.take w) A + if issuedBy A x then 1 else 0 := by
+  rw [List.take_add_one, hx, seenOf_append]
+  simp [seenOf, List.countP_cons]
+
+/-- **The position of the `n`-th event.** If `A` issued more than `n` events among the first `j`
+occurrences, it issued one at some `w < j` after exactly `n` earlier ones. -/
+theorem seenOf_reach {h : History} {A : Agent} {n : Nat} :
+    ∀ {j : Nat}, n < seenOf (h.take j) A →
+      ∃ w e, w < j ∧ h[w]? = some (.issued A e) ∧ seenOf (h.take w) A = n
+  | 0, hj => by simp [seenOf] at hj
+  | j + 1, hj => by
+    by_cases hlt : n < seenOf (h.take j) A
+    · obtain ⟨w, e, hw, hx, hs⟩ := seenOf_reach hlt
+      exact ⟨w, e, by omega, hx, hs⟩
+    · cases hx : h[j]? with
+      | none =>
+        rw [List.take_add_one, hx] at hj
+        simp at hj
+        omega
+      | some x =>
+        rw [seenOf_take_succ hx] at hj
+        cases x with
+        | issued b e =>
+          by_cases hb : b = A
+          · subst hb
+            simp [issuedBy] at hj
+            exact ⟨j, e, by omega, hx, by omega⟩
+          · simp [issuedBy, hb] at hj; omega
+        | segment => simp [issuedBy] at hj; omega
+        | delivered => simp [issuedBy] at hj; omega
+
+/-- **The issued-event count is the barrier phase** on a list of occurrences whose issued events
+have their program agent as actor and, for `A`, are block-barrier events of CTA `c`, and whose
+deliveries complete on no phase object of `c`. -/
+theorem seenOf_eq_phaseCount {c : Cta} {A : Agent} :
+    ∀ {l : List Occurrence},
+      (∀ a e, Occurrence.issued a e ∈ l → e.actor = a ∧ (a = A → IsPhaseEv c e.event = Bool.true)) →
+      (∀ o tf st, Occurrence.delivered o tf st ∈ l → IsPhaseEv c (.complete tf) = Bool.false) →
+      seenOf l A = phaseCount (l.filterMap Occurrence.event?) c A
+  | [], _, _ => rfl
+  | x :: l, hi, hd => by
+    have ih := seenOf_eq_phaseCount (l := l) (fun a e h => hi a e (List.mem_cons_of_mem _ h))
+      (fun o tf st h => hd o tf st (List.mem_cons_of_mem _ h))
+    unfold seenOf phaseCount at ih ⊢
+    cases x with
+    | segment b R W => simpa [issuedBy, Occurrence.event?] using ih
+    | issued b e =>
+      obtain ⟨hact, hph⟩ := hi b e (List.mem_cons_self ..)
+      simp only [List.countP_cons, List.filterMap_cons, Occurrence.event?, issuedBy, ih, hact]
+      by_cases hb : b = A
+      · subst hb; simp [hph rfl]
+      · simp [hb]
+    | delivered o tf st =>
+      have := hd o tf st (List.mem_cons_self ..)
+      simp [issuedBy, Occurrence.event?, ih, this]
+
+/-- UNSIGNED. **`seenOf` is `phaseCount` on every run of the generated launch**, under
+`LocalStep`: on a run of `genLaunchC` from its initial configuration related by `K22SimRel`, whose
+trace meets `K22PhaseProgram` for CTA `c` (`k22PhaseProgram_of_cut`, discharged on the generated
+launch since round 6), the events thread `(c, g, t)` issued among the first `n` occurrences are its
+block-barrier events there (`genK22C_issued_half`; a delivery is never a block-barrier event, by
+`K22PhaseProgram`). -/
+theorem genK22C_seen_eq_phaseCount (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC} {sched : Schedule} {f : Config (Except String Cursor)}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent} (hp : K22PhaseProgram f.trace c members) (g t n : Nat) :
+    seenOf (f.history.take n) (.thread c g t) =
+      phaseCount ((f.history.take n).filterMap Occurrence.event?) c (.thread c g t) := by
+  apply seenOf_eq_phaseCount
+  · intro a e hmem
+    obtain ⟨w, hw⟩ := List.mem_iff_getElem?.1 (List.mem_of_mem_take hmem)
+    obtain ⟨hact, c', tx, k, rfl, hk⟩ := genK22C_issued_half env σ threads cfg clearCfg L rank
+      initH hloc hR run (by simp [Launch.initial]) hw
+    refine ⟨hact, fun hA => ?_⟩
+    simp only [Agent.thread.injEq] at hA
+    obtain ⟨rfl, -, -⟩ := hA
+    rw [hk]
+    exact isPhaseEv_half _ _
+  · intro o tf st hmem
+    by_contra hph
+    have hmem' : (o, Event.complete tf) ∈ f.history.filterMap Occurrence.event? :=
+      List.mem_filterMap.2 ⟨_, List.mem_of_mem_take hmem, rfl⟩
+    obtain ⟨pre, post, e⟩ := List.append_of_mem hmem'
+    have hh := (hp pre _ post e (by simpa using hph)).2
+    simp only at hh
+    unfold SyncCut.half at hh
+    split at hh <;> cases hh
+
+/-- **A thread past `2 m + 1` events is past its round-`m` return.** -/
+theorem k22_afterRound_of_seen {h : History} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) {A : Agent}
+    (hiss : ∀ (w : Nat) (e : Emission), h[w]? = some (.issued A e) → e.actor = A ∧ IsPhaseEv c e.event = Bool.true)
+    (hlink : ∀ n, seenOf (h.take n) A = phaseCount ((h.take n).filterMap Occurrence.event?) c A)
+    {m j : Nat} (hj : 2 * m + 1 < seenOf (h.take j) A) : AfterRound h c A m j := by
+  obtain ⟨w, e, hw, hx, hs⟩ := seenOf_reach hj
+  obtain ⟨hact, hph⟩ := hiss w e hx
+  exact ⟨w, hw, K22PhaseProgram.returnAt hp hx rfl (by simp [Occurrence.event?, hact]) hph
+    (by rw [← hlink, hs])⟩
+
+/-- **At a round-`m` return every member has issued more than `2 m` events.** -/
+theorem k22_seen_of_return {P : Type} {l : Launch P} {h : History} {c : Cta}
+    {members : List Agent} (R : K22RankRound l h c members)
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) {A B : Agent}
+    (hlink : ∀ n, seenOf (h.take n) A = phaseCount ((h.take n).filterMap Occurrence.event?) c A)
+    {m w : Nat} (hB : ReturnAt h c B m w) (hA : A ∈ members) : 2 * m < seenOf (h.take w) A := by
+  obtain ⟨x, hx, -, he⟩ := hB
+  have hret := R.ret w B m (by rw [hx]; exact he) A hA
+  have hsplit : h.filterMap Occurrence.event? =
+      (h.take w).filterMap Occurrence.event? ++ (h.drop w).filterMap Occurrence.event? := by
+    rw [← List.filterMap_append, List.take_append_drop]
+  rw [phaseArrivals_eq_arrivals hp, (hp.prefix hsplit).arrivals] at hret
+  rw [hlink]
+  omega
+
+/-- **A segment at count at most `2 m` of a thread that issues more than `2 m` events comes before
+its round-`m` arrival.** -/
+theorem k22_beforeRound_of_seen {h : History} {c : Cta} {members : List Agent}
+    (hp : K22PhaseProgram (h.filterMap Occurrence.event?) c members) {A : Agent}
+    (hiss : ∀ (w : Nat) (e : Emission), h[w]? = some (.issued A e) → e.actor = A ∧ IsPhaseEv c e.event = Bool.true)
+    (hlink : ∀ n, seenOf (h.take n) A = phaseCount ((h.take n).filterMap Occurrence.event?) c A)
+    {m i n : Nat} {R W : Set Addr} (hxi : h[i]? = some (.segment A R W))
+    (hi : seenOf (h.take i) A ≤ 2 * m) (hn : 2 * m < seenOf (h.take n) A) :
+    BeforeRound h c A m i := by
+  obtain ⟨a, e, -, hx, hs⟩ := seenOf_reach hn
+  obtain ⟨hact, hph⟩ := hiss a e hx
+  refine ⟨a, ?_, K22PhaseProgram.arriveAt hp hx rfl (by simp [Occurrence.event?, hact]) hph
+    (by rw [← hlink, hs])⟩
+  rcases Nat.lt_trichotomy i a with hlt | rfl | hgt
+  · exact hlt
+  · rw [hxi] at hx; cases hx
+  · have h1 := seenOf_take_mono h A (show a + 1 ≤ i by omega)
+    rw [seenOf_take_succ hx] at h1
+    simp [issuedBy] at h1
+    omega
+
+/-- The per-thread facts of `k22_afterRound_of_seen` and friends for a participant thread of the
+generated launch, on a run from the initial configuration related by `K22SimRel`. -/
+theorem genK22C_thread_counts (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC} {sched : Schedule} {f : Config (Except String Cursor)}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {c : Cta} {members : List Agent} (hp : K22PhaseProgram f.trace c members)
+    {A : Agent} {g t : Nat} (hA : A = .thread c g t) :
+    (∀ (w : Nat) (e : Emission), f.history[w]? = some (.issued A e) → e.actor = A ∧ IsPhaseEv c e.event = Bool.true) ∧
+      ∀ n, seenOf (f.history.take n) A =
+        phaseCount ((f.history.take n).filterMap Occurrence.event?) c A := by
+  subst hA
+  refine ⟨fun w e hx => ?_, genK22C_seen_eq_phaseCount env σ threads cfg clearCfg L rank initH hloc
+    hR run hp g t⟩
+  obtain ⟨hact, c', tx, k, he, hk⟩ := genK22C_issued_half env σ threads cfg clearCfg L rank initH
+    hloc hR run (by simp [Launch.initial]) hx
+  simp only [Agent.thread.injEq] at he
+  obtain ⟨rfl, -, -⟩ := he
+  exact ⟨hact, by rw [hk]; exact isPhaseEv_half _ _⟩
+
+/-- UNSIGNED. **Run-level DRF of the rank segment and its clear barrier on the generated launch,
+with the classes from the counts.** `genK22C_run_noRace` with `hcls` replaced by the issued-event
+counts of the two segment occurrences, under writer 1's `LocalStep`, the frame premise `hfr` and
+the count premise `hpin` of each thread (both candidate premises, as in
+`genK22C_run_seg2_noConflict`). On a run of `genLaunchC` from its initial configuration related by
+`K22SimRel`, let `x` at `i < j` and `y` at `j` be segment occurrences of two different threads
+`tx ≠ tx'` of rank CTA `bx` that access one cell, one of them writing it. If the first thread had
+issued no event before `i` (the head `DL:78–120`) and the second two before `j` (the rank segment
+`DL:122–145`), then `x` happens before `y` (class 1: `x` is before the first thread's clear-barrier
+arrival and `y` after the second's return, from the counts). The other two orders do not occur:
+count 2 then count 0 contradicts the counting clause at the first thread's return (class 2), and
+two count-2 segments do not conflict (class 3, `genK22C_run_seg2_noConflict`). -/
+theorem genK22C_run_noRace_seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' g g' : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hbx : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256) (hne : tx ≠ tx')
+    (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    (hcta : a.worker.cta = Layout.layoutCta rank bx) (hcta' : a'.worker.cta = Layout.layoutCta rank bx)
+    (hctx : a.worker.allocs = k22Allocs) (hctx' : a'.worker.allocs = k22Allocs)
+    (ha : AllocsScoped a.worker) (ha' : AllocsScoped a'.worker)
+    (hfr : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names)
+    (hfr' : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a'.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx' (k22TokLoopW L rank bx tx' a'.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a'.worker.agent (p.frame s.mem).names)
+    (hpin : ∀ s p, s.pc a.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s) →
+      2 < seenOf s.history a.threadAgent)
+    (hpin' : ∀ s p, s.pc a'.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s) →
+      2 < seenOf s.history a'.threadAgent)
+    {i j : Nat} {R W R' W' : Set Addr} (hij : i < j)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true)
+    (hcnt : (seenOf (f.history.take i) a.threadAgent = 0 ∧
+        seenOf (f.history.take j) a'.threadAgent = 2) ∨
+      (seenOf (f.history.take i) a.threadAgent = 2 ∧
+        seenOf (f.history.take j) a'.threadAgent = 0) ∨
+      (seenOf (f.history.take i) a.threadAgent = 2 ∧
+        seenOf (f.history.take j) a'.threadAgent = 2)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j := by
+  have Rr := genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
+  have hp : K22PhaseProgram (f.history.filterMap Occurrence.event?) (Layout.layoutCta rank bx)
+      members :=
+    k22PhaseProgram_of_cut run (genK22C_startPhase env σ threads cfg clearCfg)
+      (genK22C_cutPhase env σ threads cfg clearCfg (k22WalkSync_of_walkFacts threads cfg clearCfg)
+        (k22WalkG_noLoopHide cfg clearCfg) hm hthr)
+  obtain ⟨hissA, hlA⟩ := genK22C_thread_counts env σ threads cfg clearCfg L rank initH hloc hR run
+    hp hagt
+  obtain ⟨hissB, hlB⟩ := genK22C_thread_counts env σ threads cfg clearCfg L rank initH hloc hR run
+    hp hagt'
+  have hAm := hm a hth _ _ hagt
+  have hBm := hm a' hth' _ _ hagt'
+  have hAW : a.worker.agent = a.threadAgent := hwag.trans hagt.symm
+  have hBW : a'.worker.agent = a'.threadAgent := hwag'.trans hagt'.symm
+  have h0 : ((genLaunchC env σ threads cfg clearCfg).initial σ).history.length ≤ i := by
+    simp [Launch.initial]
+  have h0' : ((genLaunchC env σ threads cfg clearCfg).initial σ).history.length ≤ j := by
+    simp [Launch.initial]
+  rcases hcnt with ⟨hi0, hj2⟩ | ⟨hi2, hj0⟩ | ⟨hi2, hj2⟩
+  · -- class 1
+    have hAft := k22_afterRound_of_seen hp hissB hlB (m := 0) (j := j) (by omega)
+    obtain ⟨w, -, hret⟩ := hAft
+    have hn := k22_seen_of_return Rr hp hlA hret hAm
+    have hBef := k22_beforeRound_of_seen hp hissA hlA (m := 0) hx (by omega) hn
+    have hseg := genK22C_segOcc_rank2 env σ threads cfg clearCfg h hr L rank initH hloc hR run hth'
+      hagt' hwag' hbx hfr' hpin' h0' hy hj2
+    refine genK22C_run_noRace cfg clearCfg h hr L rank h256 h8 env σ threads run hros hlen hnd hthr
+      hinit hm hbx htx htx' hne a.worker a'.worker hwt hwt' hcta hcta' hctx hctx' ha ha'
+      (by rw [hAW]; exact hAm) (by rw [hBW]; exact hBm) hij hx hy (by rw [hAW]; rfl)
+      (by rw [hBW]; rfl) hax hay hwr (.inl ⟨?_, ?_, hseg⟩)
+    · rw [hAW]; exact hBef
+    · rw [hBW]; exact k22_afterRound_of_seen hp hissB hlB (by omega)
+  · -- class 2: the first thread's return at `w < i` saw an arrival of the second
+    exfalso
+    obtain ⟨w, hw, hret⟩ := k22_afterRound_of_seen hp hissA hlA (m := 0) (j := i) (by omega)
+    have hn := k22_seen_of_return Rr hp hlB hret hBm
+    have := seenOf_take_mono f.history a'.threadAgent (show w ≤ j by omega)
+    omega
+  · -- class 3
+    exact (genK22C_run_seg2_noConflict env σ threads cfg clearCfg h hr L rank h256 h8 initH hloc hR
+      run hth hth' hagt hagt' hwag hwag' hbx htx htx' hne hwt hwt' hcta hcta' hctx hctx' ha ha' hfr
+      hfr' hpin hpin' h0 h0' hx hy hi2 hj2 hax hay hwr).elim
+
+/-- UNSIGNED. **The DL-85 rank barrier orders the rank segment and the reductions after it, on the
+generated launch, with the classes from the counts.** `genK22C_run1_noRace` with `hcls` replaced
+by the issued-event counts, under writer 1's `LocalStep` and the premises `hfr` and `hpin` of the
+first thread. On a run of `genLaunchC` from its initial configuration related by `K22SimRel`, let
+`x` at `i < j` be an occurrence of thread `tx` of rank CTA `bx` and `y` at `j` one of thread `tx'`
+of that CTA. If `x` is a segment at count 2 (the rank segment) and the second thread had issued at
+least four events before `j` (past its DL-85 return), then `x` happens before `y` at every cell.
+The other order, count at least 4 then count 2, does not occur (the counting clause at the first
+thread's DL-85 return). -/
+theorem genK22C_run1_noRace_seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true)
+    (L : LayoutParams) (rank : Rank)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hbx : L.smBegin ≤ bx)
+    (hfr : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names)
+    (hpin : ∀ s p, s.pc a.threadAgent = some (.ready (.ok p)) →
+      TileLang.Macro.anyNestedList (Cursor.site []) p.todo = Bool.false →
+      (∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s) →
+      2 < seenOf s.history a.threadAgent)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
+    (hy : f.history[j]? = some y) (hpy : y.program? = some a'.threadAgent) (p : Addr)
+    (hcnt : ((∃ R W, x = .segment a.threadAgent R W) ∧
+        seenOf (f.history.take i) a.threadAgent = 2 ∧
+        4 ≤ seenOf (f.history.take j) a'.threadAgent) ∨
+      (4 ≤ seenOf (f.history.take i) a.threadAgent ∧
+        seenOf (f.history.take j) a'.threadAgent = 2)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j := by
+  have Rr := genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
+  have hp : K22PhaseProgram (f.history.filterMap Occurrence.event?) (Layout.layoutCta rank bx)
+      members :=
+    k22PhaseProgram_of_cut run (genK22C_startPhase env σ threads cfg clearCfg)
+      (genK22C_cutPhase env σ threads cfg clearCfg (k22WalkSync_of_walkFacts threads cfg clearCfg)
+        (k22WalkG_noLoopHide cfg clearCfg) hm hthr)
+  obtain ⟨hissA, hlA⟩ := genK22C_thread_counts env σ threads cfg clearCfg L rank initH hloc hR run
+    hp hagt
+  obtain ⟨hissB, hlB⟩ := genK22C_thread_counts env σ threads cfg clearCfg L rank initH hloc hR run
+    hp hagt'
+  have hAm := hm a hth _ _ hagt
+  have hBm := hm a' hth' _ _ hagt'
+  have hAW : a.worker.agent = a.threadAgent := hwag.trans hagt.symm
+  have hBW : a'.worker.agent = a'.threadAgent := hwag'.trans hagt'.symm
+  rcases hcnt with ⟨⟨R, W, rfl⟩, hi2, hj4⟩ | ⟨hi4, hj2⟩
+  · -- class 1
+    obtain ⟨w, hw, hret⟩ := k22_afterRound_of_seen hp hissB hlB (m := 1) (j := j) (by omega)
+    have hn := k22_seen_of_return Rr hp hlA hret hAm
+    have hBef := k22_beforeRound_of_seen hp hissA hlA (m := 1) hx (by omega) hn
+    have hseg := genK22C_segOcc_rank2 env σ threads cfg clearCfg h hr L rank initH hloc hR run hth
+      hagt hwag hbx hfr hpin (by simp [Launch.initial]) hx hi2
+    refine genK22C_run1_noRace cfg clearCfg L rank env σ threads run hros hlen hnd hthr hinit hm
+      (tx := tx) (tx' := tx') a.worker a'.worker (by rw [hAW]; exact hAm) (by rw [hBW]; exact hBm)
+      hij hx hy (by rw [hAW]; rfl) (by rw [hBW]; exact hpy) p (.inl ⟨hseg, ?_, ?_⟩)
+    · rw [hAW]; exact hBef
+    · rw [hBW]; exact ⟨w, hw, hret⟩
+  · -- class 2: the first thread's DL-85 return at `w < i` saw two arrivals of the second
+    exfalso
+    obtain ⟨w, hw, hret⟩ := k22_afterRound_of_seen hp hissA hlA (m := 1) (j := i) (by omega)
+    have hn := k22_seen_of_return Rr hp hlB hret hBm
+    have := seenOf_take_mono f.history a'.threadAgent (show w ≤ j by omega)
+    omega
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
