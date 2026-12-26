@@ -232,8 +232,8 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    addresses are visible to every agent) and `K22TensorsRead` (`k22TensorsRead_of_pinned`: of the
    read names only `topk_idx` is a parameter, and its region is in `k22Extra`).
    `k22PinTensors_pinned` shows the shape for the four-parameter list followed by integer
-   captures. `genBodyC_noWarp` discharges the no-site premise #2804 P14 added to
-   `threadLaunchAtCells_start`, where §§19 and 22 read the launch's start.
+   captures. `genBodyC_noWarp` (writer 1's, in the layout module) discharges the no-site premise
+   #2804 P14 added to `threadLaunchAtCells_start`, where §§19 and 22 read the launch's start.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -3040,12 +3040,6 @@ theorem k22NoReservedBinder_of_valid {threads : Agent → Option ScaleArgs}
     (hv : ∀ x : ScaleArgs, threads x.threadAgent = some x → x.valid = Bool.true) :
     K22NoReservedBinder threads :=
   noReservedBinder_of_valid hv
-
-/-- UNSIGNED helper (round 14). The lowered body with the clear barrier has no warp exchange site,
-so its participants start at `ScaleArgs.initialCursor` (#2804 P14, `WarpShuffle.generatedStart_none`). -/
-theorem genBodyC_noWarp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
-    (WarpShuffle.rewrite (genBodyC cfg clearCfg)).2 = 0 := by
-  unfold genBodyC; split <;> (obtain ⟨e, r⟩ := cfg; cases e <;> cases r <;> decide +kernel)
 
 /-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch.** Since round 8 it needs no
 binder premise: a participant's start frame exists only for valid arguments, whose grid binders
