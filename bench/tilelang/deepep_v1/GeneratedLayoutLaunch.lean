@@ -496,6 +496,12 @@ theorem genBody_uniformCells (cfg : K22BarrierCfg) :
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;> decide +kernel
 
+/-- The generated body has no warp exchange site (#2804 P14), so the cell-aware launch starts as
+`Scale.threadLaunchAt` does (`threadLaunchAtCells_start`). -/
+theorem genBody_noWarp (cfg : K22BarrierCfg) : (WarpShuffle.rewrite (genBody cfg)).2 = 0 := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
+
 /-- **The generated launch starts every participant** (replaces round 5's `genLaunch_refused`):
 under `LoweredAllocs cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
 `genBody cfg`, in every configuration. -/
@@ -504,7 +510,8 @@ theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
     {a : ScaleArgs} (h : threads a.threadAgent = some a) :
     (genLaunch env σ threads cfg).start a.threadAgent =
       some (a.initialCursor σ (genBody cfg) [] none) := by
-  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)]
+  rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)
+    (genBody_noWarp cfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -790,6 +797,15 @@ theorem genBodyC_uniformCells (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearC
     cases e <;> cases r <;> decide +kernel
   · exact genBody_uniformCells cfg
 
+/-- The body with the clear barrier has no warp exchange site (#2804 P14). -/
+theorem genBodyC_noWarp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    (WarpShuffle.rewrite (genBodyC cfg clearCfg)).2 = 0 := by
+  unfold genBodyC
+  split
+  · obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_noWarp cfg
+
 /-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`. -/
 theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
@@ -797,7 +813,8 @@ theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
     (genLaunchC env σ threads cfg clearCfg).start a.threadAgent =
       some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
   rw [genLaunchC,
-    Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)]
+    Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)
+      (genBodyC_noWarp cfg clearCfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-- Each participating thread of `genLaunchC` runs the nested-site program with the per-thread
