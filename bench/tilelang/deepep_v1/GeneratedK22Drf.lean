@@ -147,7 +147,9 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    participant's grid binder is `SyncCut.phaseName`; `k22_startFrame_phase_binder` is the
    counter-statement without that premise (such a binder sets the start phase to the block
    coordinate). `genK22C_rankRound_generated`: `K22RankRound` on every run of `genLaunchC` with
-   only the roster, environment and binder premises.
+   only the roster and environment premises. Round 8 (after #2955, #2804 P11): the binder premise is
+   discharged, because a start frame exists only for valid arguments and `ScaleArgs.valid` refuses
+   reserved names as grid binders (`k22_phase_not_binder`).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return (this needs
@@ -2673,8 +2675,9 @@ body, or holds statements left over from the body after `declareThreads 256` wit
 `K22StartPhase` holds for `k22WalkG` when no participant's grid binder is the internal phase name
 (`genK22C_startPhase`); without that premise the phase-0 clause fails
 (`k22_startFrame_phase_binder`: a binder named `SyncCut.phaseName` sets the start phase to the
-block coordinate). `genK22C_rankRound_generated` is `K22RankRound` on every run with only roster,
-environment and binder premises. -/
+block coordinate). `genK22C_rankRound_generated` is `K22RankRound` on every run with only roster
+and environment premises: since round 8 (#2955, #2804 P11) a start frame exists only for valid
+arguments, which refuse the phase name as a binder (`k22_phase_not_binder`). -/
 
 def isSyncS : Statement → Bool
   | .invoke n [] => n == `T.sync_threads
@@ -2937,13 +2940,32 @@ name. -/
 def K22NoReservedBinder (threads : Agent → Option ScaleArgs) : Prop :=
   ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders
 
-/-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch**, when no participant's grid
-binder is the internal phase name. A refused start (failed cell check, identity mismatch, invalid
+/-- UNSIGNED (round 8, after #2955). **A start frame excludes the reserved binder**: a frame
+exists only for valid arguments, and (#2804 P11) `ScaleArgs.valid` refuses reserved internal names,
+`SyncCut.phaseName` among them, as grid binders. -/
+theorem k22_phase_not_binder {a : ScaleArgs} {σ : DistState} {fl : Option Expr.Floats}
+    {f : Expr.Frame} (h : a.toExecFrame σ fl = .ok f) : SyncCut.phaseName ∉ a.binders := by
+  have hv : a.valid = Bool.true := by
+    cases hv : a.valid with
+    | «false» => simp [ScaleArgs.toExecFrame, hv] at h
+    | «true» => rfl
+  exact ScaleArgs.not_mem_binders_of_reserved ((ScaleArgs.valid_iff a).1 hv)
+    phaseName_isLoweringName
+
+/-- UNSIGNED (round 8). `K22NoReservedBinder` from valid participant arguments
+(`noReservedBinder_of_valid`, #2955). The run-level theorems no longer need it. -/
+theorem k22NoReservedBinder_of_valid {threads : Agent → Option ScaleArgs}
+    (hv : ∀ x : ScaleArgs, threads x.threadAgent = some x → x.valid = Bool.true) :
+    K22NoReservedBinder threads :=
+  noReservedBinder_of_valid hv
+
+/-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch.** Since round 8 it needs no
+binder premise: a participant's start frame exists only for valid arguments, whose grid binders
+avoid the internal phase name (`k22_phase_not_binder`). A refused start (failed cell check, identity mismatch, invalid
 arguments or a failed query) is an `.error` cursor, in `k22WalkG` with an undefined phase. -/
 theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
-    {c : Cta} {members : List Agent}
-    (hb : K22NoReservedBinder threads) :
+    {c : Cta} {members : List Agent} :
     K22StartPhase (genLaunchC env σ threads cfg clearCfg) c members k22Ph
       (k22WalkG cfg clearCfg) := by
   intro a pc hs
@@ -2965,7 +2987,7 @@ theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
         | error e => exact herr e
         | ok p =>
           obtain ⟨f, tx, hf, rfl⟩ := K22Lowering.k22_initialCursor_ok x σ cfg clearCfg hi
-          exact ⟨⟨rfl, rfl, tx, .inl rfl⟩, fun _ => k22_startFrame_phase hf (hb x hx)⟩
+          exact ⟨⟨rfl, rfl, tx, .inl rfl⟩, fun _ => k22_startFrame_phase hf (k22_phase_not_binder hf)⟩
       · exact herr _
   · cases hx : threads a with
     | none => simp [hx] at hs
@@ -2975,8 +2997,8 @@ theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
       exact herr _
 
 /-- UNSIGNED. **`K22RankRound` on every run of the generated launch, with both run-level premises
-discharged.** The remaining premises are the roster, the environment and that no participant's
-grid binder is the internal phase name. -/
+discharged.** The remaining premises are the roster and the environment (the binder premise is
+discharged by `k22_phase_not_binder` since round 8). -/
 theorem genK22C_rankRound_generated (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     {sched : Schedule} {f : Config (Except String Cursor)}
@@ -2987,11 +3009,10 @@ theorem genK22C_rankRound_generated (env : Dist.Launch Unit) (σ : DistState)
     (hnd : members.Nodup) (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
     (hinit : env.initialCount (k22Phase c) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
-      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
-    (hb : K22NoReservedBinder threads) :
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members) :
     K22RankRound (genLaunchC env σ threads cfg clearCfg) f.history c members :=
   genK22C_rankRound_of_walkG env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm
-    (genK22C_startPhase env σ threads cfg clearCfg hb)
+    (genK22C_startPhase env σ threads cfg clearCfg)
 
 /-- UNSIGNED. **Run-level DRF of the rank segment and its clear barrier on the generated launch**:
 `genK22C_rankRound_noRace` on the history of every run of `genLaunchC`, with `K22RankRound`
@@ -3010,7 +3031,6 @@ theorem genK22C_run_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
-    (hbind : K22NoReservedBinder threads)
     {tx tx' g g' : Nat} (hb : L.smBegin ≤ bx) (htx : tx < 256) (htx' : tx' < 256)
     (hne : tx ≠ tx') (cw cw' : Worker)
     (hth : cw.thread = some (g, tx)) (hth' : cw'.thread = some (g', tx'))
@@ -3031,7 +3051,7 @@ theorem genK22C_run_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
       (K22SegOcc cfg clearCfg L rank bx tx cw x ∧ K22SegOcc cfg clearCfg L rank bx tx' cw' y)) :
     HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
   genK22C_rankRound_noRace cfg clearCfg h hr L rank h256 h8
-    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm hbind)
+    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm)
     hb htx htx' hne cw cw' hth hth' hcta hcta' hctx hctx' ha ha' hAm hBm hij hx hy hpx hpy hax hay
     hwr hcls
 
@@ -3051,7 +3071,6 @@ theorem genK22C_run1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
     (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
     (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
       x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
-    (hbind : K22NoReservedBinder threads)
     {tx tx' : Nat} (cw cw' : Worker) (hAm : cw.agent ∈ members) (hBm : cw'.agent ∈ members)
     {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
     (hy : f.history[j]? = some y) (hpx : x.program? = some cw.agent)
@@ -3064,7 +3083,7 @@ theorem genK22C_run1_noRace (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
         BeforeRound f.history (Layout.layoutCta rank bx) cw'.agent 1 j)) :
     HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
   genK22C_rankRound1_noRace cfg clearCfg L rank
-    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm hbind)
+    (genK22C_rankRound_generated env σ threads cfg clearCfg run hros hlen hnd hthr hinit hm)
     cw cw' hAm hBm hij hx hy hpx hpy p hcls
 
 
