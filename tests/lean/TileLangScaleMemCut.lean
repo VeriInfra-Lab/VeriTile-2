@@ -346,6 +346,16 @@ example : MemCut.loadValue (.of .nat (2^32)) = .error "ld result outside int32" 
 #axiomsClean VeriTile.TileLang.Scale.Cursor.peer_eq_resolvePeAddr
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_st
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_ld
+#axiomsClean VeriTile.TileLang.Scale.Cursor.subscripts_nil
+#axiomsClean VeriTile.TileLang.Scale.Cursor.subscripts_ident
+#axiomsClean VeriTile.TileLang.Scale.Cursor.select_dense2
+#axiomsClean VeriTile.TileLang.Scale.Cursor.memCell_eq
+#axiomsClean VeriTile.TileLang.Scale.Cursor.peArg_ident
+#axiomsClean VeriTile.TileLang.Scale.Cursor.ranksOf_eq
+#axiomsClean VeriTile.TileLang.Scale.Cursor.peer_some_eq
+#axiomsClean VeriTile.TileLang.Scale.Cursor.storeCell_integer
+#axiomsClean VeriTile.TileLang.Scale.Cursor.lower_st_gpu_weak
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveSt_dstPe_eq
 #axiomsClean VeriTile.Tests.TileLangScaleMemCut.ld220_cut
 #axiomsClean VeriTile.Tests.TileLangScaleMemCut.dd66_cut
 #axiomsClean VeriTile.Tests.TileLangScaleMemCut.ld220_order
