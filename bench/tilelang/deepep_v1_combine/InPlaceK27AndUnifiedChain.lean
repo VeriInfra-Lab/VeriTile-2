@@ -325,7 +325,7 @@ private theorem extSendHeadAddr_inj_inPlace {N r₁ t₁ d₁ r₂ t₂ d₂ : N
     (hd₁ : d₁ < N) (hd₂ : d₂ < N)
     (hEq : extSendHeadAddr N r₁ t₁ d₁ = extSendHeadAddr N r₂ t₂ d₂) :
     r₁ = r₂ ∧ t₁ = t₂ ∧ d₁ = d₂ := by
-  simp only [extSendHeadAddr, Addr.mk.injEq, Space.global.injEq, true_and, and_true] at hEq
+  simp only [extSendHeadAddr, Addr.mk.injEq, Space.global.injEq, true_and] at hEq
   obtain ⟨rfl, hoff⟩ := hEq
   have hN : 0 < N := Nat.lt_of_le_of_lt (Nat.zero_le _) hd₁
   have h1 := Nat.div_add_mod (t₁ * N + d₁) N
@@ -494,7 +494,7 @@ private structure InPlaceK27Inv (N C T : Nat) (σ₀ : DistState) (s : Config In
     c = notifyBarrierCounter ∧ cmp = .ge ∧ n = N ∧ ∃ r < N, a = inPlaceK27NotifyAgent r
   pc_inactive : ∀ a, (∀ r < N, a ≠ inPlaceK27NotifyAgent r) →
     (∀ r c d, r < N → c < C → d < N → a ≠ inPlaceK27ScanAgent r c d) → s.pc a = none
-  notify_ok : ∀ r (hr : r < N),
+  notify_ok : ∀ r (_ : r < N),
     let a := inPlaceK27NotifyAgent r
     let tr := s.trace
     match s.pc a with
@@ -569,7 +569,6 @@ private structure InPlaceK27Inv (N C T : Nat) (σ₀ : DistState) (s : Config In
   scan_ok : ∀ r c d, r < N → c < C → d < N →
     let a := inPlaceK27ScanAgent r c d
     let lo := extChTokenStart C T c
-    let hi := extChTokenEnd C T c
     match s.pc a with
     | none => InPlaceScanStateOk N C T r c d σ₀ s.mem 0 0
     | some (.ready .scanDone) => InPlaceScanStateOk N C T r c d σ₀ s.mem 0 0
@@ -646,7 +645,7 @@ private theorem inPlaceK27_inv_init (N C T : Nat) (σ₀ : DistState) :
         | nil => rfl
         | cons bx tl =>
           cases tl with
-          | cons _ _ => simp [inPlaceExtK27Launch]
+          | cons _ _ => simp
           | nil =>
             cases bx with
             | zero =>
@@ -755,20 +754,20 @@ private theorem inPlaceK27_inv_step {N C T : Nat} {σ₀ : DistState} {s t : Con
             dsimp only at hNok
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext,
               hNok.1, Next.cursor]
-            exact ⟨trivial, .notifyZero k0, by simp [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', inPlaceK27NotifyNext, hNok.1], hNok⟩
+            exact ⟨trivial, .notifyZero k0, by simp [hNok.1], hNok⟩
           | notifyBarrierWord t0 =>
             dsimp only at hNok
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext,
               hNok.1, Next.cursor]
-            exact ⟨trivial, .notifyBarrierWord t0, by simp [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', inPlaceK27NotifyNext, hNok.1], hNok⟩
+            exact ⟨trivial, .notifyBarrierWord t0, by simp [hNok.1], hNok⟩
           | notifyBarArrive =>
             dsimp only at hNok
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, Next.cursor]
-            exact ⟨trivial, .notifyBarArrive, by simp [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', inPlaceK27NotifyNext], hNok⟩
+            exact ⟨trivial, .notifyBarArrive, by simp, hNok⟩
           | notifyBarWait =>
             dsimp only at hNok
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, Next.cursor]
-            exact ⟨trivial, .notifyBarWait, by simp [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', inPlaceK27NotifyNext], hNok⟩
+            exact ⟨trivial, .notifyBarWait, by simp, hNok⟩
           | notifyDone =>
             dsimp only at hNok
             simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hr', ↓reduceIte, inPlaceK27NotifyNext, Next.cursor]
@@ -2385,7 +2384,7 @@ theorem inPlaceExtK27_noFault (N C T : Nat) (σ₀ : DistState) (hCnt : K24Barri
           obtain ⟨rfl, _, rfl⟩ := hNext
           have hAcc : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
               (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent r) :=
-            inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
+            inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, notifyBarrierCounter] at hA)
           let curVal := Counter.value (inPlaceExtK27Launch N C T).initialCount f.trace notifyBarrierCounter
           by_cases hEn : Cmp.ge.holds curVal N
           · exact hNoStep ⟨_, step.fire hpc (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
@@ -2473,7 +2472,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
         xs.foldl (fun a r => a + Trace.arrivals ([] : Trace) (inPlaceK27NotifyAgent r) notifyBarrierCounter) acc = acc := by
       intro xs; induction xs with
       | nil => intro _; rfl
-      | cons x xs ih => intro acc; simpa [Trace.arrivals] using ih acc
+      | cons _ _ _ => intro acc; simp [Trace.arrivals]
     simpa [Counter.value, inPlaceExtK27Launch, Launch.initialCount] using (hZ (List.range N) 0).symm
   | append_singleton xs ae ih =>
     rcases ae with ⟨a, e⟩
@@ -2517,7 +2516,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
         clear hEach
         induction List.range N with
         | nil => rfl
-        | cons _ _ ih0 => simpa using ih0
+        | cons _ _ _ => simp
       omega
     | some b =>
       by_cases hC : b.counter = notifyBarrierCounter
@@ -2556,7 +2555,7 @@ private theorem counter_value_notify_eq_sum_arrivals (N C T : Nat) (tr : Trace)
           clear hEach
           induction List.range N with
           | nil => rfl
-          | cons _ _ ih0 => simpa using ih0
+          | cons _ _ _ => simp
         omega
 
 /-- Remaining pre-barrier steps for notify agent `r` (0 once at `notifyBarWait`/`notifyDone`/`none`). -/
@@ -3097,7 +3096,7 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
         have hTr1 : s1.trace = s'.trace := by simp [s1, inPlaceK27StepReadyCfg, Machine.trace, List.filterMap_append, Occurrence.event?]
         have hAccW : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
             (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent k0) :=
-          inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
+          inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, notifyBarrierCounter] at hA)
         let s2 : Config InPlaceK27PC :=
           Config.mk (Machine.mk s1.mem (s1.history ++ [.issued (inPlaceK27NotifyAgent k0) ⟨inPlaceK27NotifyAgent k0, .wait notifyBarrierCounter .ge N (.atomic .sys .acquire), .noValue⟩]) s1.pending)
             (Function.update s1.pc (inPlaceK27NotifyAgent k0) (some (.ready .notifyDone)))
@@ -3165,7 +3164,7 @@ theorem inPlaceExtK27_canCompleteFromEveryPrefix (N C T : Nat) (σ₀ : DistStat
             obtain ⟨rfl, _, rfl⟩ := hNext
             have hAccW : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
                 (inPlaceExtK27Launch N C T).symm (inPlaceK27NotifyAgent k0) :=
-              inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hA)
+              inPlaceK27_ev_acc_global (fun _ _ _ hA => by simp [Event.accesses, notifyBarrierCounter] at hA)
             let s1 : Config InPlaceK27PC :=
               Config.mk (Machine.mk s.mem (s.history ++ [.issued (inPlaceK27NotifyAgent k0) ⟨.group ⟨k0, [0]⟩ 0, .wait notifyBarrierCounter .ge N (.atomic .sys .acquire), .noValue⟩]) s.pending)
                 (Function.update s.pc (inPlaceK27NotifyAgent k0) (some (.ready .notifyDone)))
@@ -3553,7 +3552,7 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
             | notifyBarrierWord t0 =>
               cases t0 with
               | zero =>
-                simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hN, ↓reduceIte, inPlaceK27NotifyNext, hN, Next.cursor]
+                simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, ↓reduceIte, inPlaceK27NotifyNext, hN, Next.cursor]
                 exact ⟨rfl, Or.inr (by simp [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hN, inPlaceK27NotifyNext])⟩
               | succ _ => exact False.elim hstu
             | _ => exact False.elim hstu
@@ -3580,7 +3579,7 @@ theorem neg_inPlaceExtK27_nonNatBarrier_not_completes (N C T : Nat) (hN : 0 < N)
                           (if k0 % 2 = 0 then extChannelHead (k0 / 2 / N) 0 (k0 / 2 % N) else extChannelTail (k0 / 2 / N) 0 (k0 / 2 % N)) := by
                         split_ifs <;> simp [extChannelHead, extChannelTail]
                       simpa [inPlaceExtK27Launch, canonicalCellWrites, DistState.putCell, Function.update_of_ne hne] using hmu
-                · simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, hN, ↓reduceIte, inPlaceK27NotifyNext,
+                · simp only [inPlaceExtK27Launch, inPlaceK27NotifyAgent, ↓reduceIte, inPlaceK27NotifyNext,
                     hN, Next.emitGroup.injEq] at hNext
                   obtain ⟨rfl, _, rfl⟩ := hNext
                   cases hFire with
@@ -3764,7 +3763,7 @@ private theorem evalLocalExpertsExt_eq_of_rowMajorSHK25 (E : ExtendedDispatchPar
      fun ch s' d' => by simp [fDummy, σDummy, chTailAddr, chHeadAddr, Nat.unpair_pair, ch.isLt, s'.isLt, d'.isLt]⟩
   exact evalLocalExpertsExt_eq_of_extK25 E expertFn σ₀ hExt d row s t hRow h
 
-private theorem memView_unified_to_chain {N C T : Nat} (σ : DistState) :
+private theorem memView_unified_to_chain {N C : Nat} (σ : DistState) :
     MemViewUnderMap (deepepChainAddrMap N C) σ (transportStateUnderMap (deepepUnifiedAddrMapInv N C) σ)
       (fun p => DeepepUnifiedHLayoutDom N C p ∧ p.region.name ≠ "send_head") := by
   refine ⟨rfl, fun p hp => ?_⟩
