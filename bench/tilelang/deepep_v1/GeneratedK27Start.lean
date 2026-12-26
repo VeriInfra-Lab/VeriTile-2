@@ -10,10 +10,12 @@ UNSIGNED, CANDIDATE, NO CLAIM.
   it refuses with `Nested.loopRefusal` (`genK27_dc52_refused`). Whichever happens, no walk
   through the scan arm completes. So a scan thread whose start walk selects the scan arm takes
   no step: its start segment fails (the segment's `run` is `none`). The initial configuration is
-  then a `Fault` for every `N ≥ 1` and `C ≥ 1` (proved in Lean as
-  `GeneratedK27Clear.genK27_initial_fault`; a model gap of the front end, not a kernel finding), and any later K27 `¬ Fault`, `Safe` or
-  `ImplementsAll` claim on this launch is false until the front end admits `DC:47` (`T.ceildiv`,
-  #2928) and `DC:45` (`T.thread_return`).
+  then a `Fault` for every `N ≥ 1` and `C ≥ 1` (round 6 proved this as
+  `GeneratedK27Clear.genK27_initial_fault`, a model gap of the front end, not a kernel finding).
+  Round 8: these Nested-cursor theorems still hold, but since #2946/#2956 the launch runs
+  `Unroll.program` from `frameW`/`genBodyW` and walks `DC:52` iteration by iteration, so they no
+  longer describe the launch's scan threads, and `genK27_initial_fault` is withdrawn from the build
+  (not refuted).
 
 - `genK27_scan_start_fails`: from the start cursor of a scan CTA (`b > 0`), the launch facts run,
   `DC:35` selects the scan arm, and the walk fails, so a scan thread takes no step.
