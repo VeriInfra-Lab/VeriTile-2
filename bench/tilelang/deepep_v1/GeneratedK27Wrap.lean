@@ -34,39 +34,39 @@ theorem sameLocal_symm' {a : Agent} {σ τ : DistState} (h : DistState.SameLocal
   unfold DistState.SameLocal at *
   rw [← h]
 
-/-- **`localNext` of the nested-site program** (`Nested.next_determine_lib`, with the failing walk
+/-- **`localNext` of the loop-walk program** (`Unroll.next_determine_lib`, with the failing walk
 failing in every state that agrees on its reads). -/
-theorem nested_nextLocal {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt ctx lib)
+theorem unroll_nextLocal {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt ctx lib)
     (ha : AllocsScoped ctx) (layout : Addr → Option Frontend.SignalRegion.Reading) :
-    (Nested.program ctx layout lib).NextLocal := by
+    (Unroll.program ctx layout lib).NextLocal := by
   intro pc σ τ hag hl
   cases pc with
   | error e => rfl
   | ok p =>
-    have hag' : DistState.AgreesOn ((Nested.walk ctx layout p lib).reads (p.frame σ)) σ τ := hag
+    have hag' : DistState.AgreesOn ((Unroll.walk ctx layout p lib).reads (p.frame σ)) σ τ := hag
     have hl' : DistState.SameLocal ctx.agent σ τ := hl
-    cases hr : (Nested.walk ctx layout p lib).run (p.frame σ) with
+    cases hr : (Unroll.walk ctx layout p lib).run (p.frame σ) with
     | ok fr =>
       obtain ⟨f, r⟩ := fr
-      exact (Nested.next_determine_lib hk ha hag' hl' hr).symm
+      exact (Unroll.next_determine_lib hk ha hag' hl' hr).symm
     | error e =>
-      have hτ : ∀ g, (Nested.walk ctx layout p lib).run (p.frame τ) ≠ .ok g := by
+      have hτ : ∀ g, (Unroll.walk ctx layout p lib).run (p.frame τ) ≠ .ok g := by
         intro g hg
-        have hS := (Nested.walk_sound_lib hk ha layout p).fx
+        have hS := (Unroll.walk_sound_lib hk ha layout p).fx
         have hr' := (hS.determine (p.frame σ) τ hag' hl').1
         obtain ⟨-, -, hrun⟩ := hS.determine (p.frame τ) σ (fun q hq => by
-            have hq' : q ∈ (Nested.walk ctx layout p lib).fx.reads (p.frame σ) := by
+            have hq' : q ∈ (Unroll.walk ctx layout p lib).fx.reads (p.frame σ) := by
               rw [← hr']; exact hq
             exact (hag' q hq').symm) (sameLocal_symm' hl')
         obtain ⟨υ, hυ, -⟩ := hrun g.1 (by show Prod.fst <$> _ = _; rw [hg]; rfl)
-        change Prod.fst <$> (Nested.walk ctx layout p lib).run (p.frame σ) = _ at hυ
+        change Prod.fst <$> (Unroll.walk ctx layout p lib).run (p.frame σ) = _ at hυ
         rw [hr] at hυ
         cases hυ
-      cases hτr : (Nested.walk ctx layout p lib).run (p.frame τ) with
+      cases hτr : (Unroll.walk ctx layout p lib).run (p.frame τ) with
       | ok g => exact absurd hτr (hτ g)
       | error e' =>
-        show ((Nested.walk ctx layout p lib).run (p.frame σ) >>= _).toOption.getD VeriTile.Dist.Next.finish =
-          ((Nested.walk ctx layout p lib).run (p.frame τ) >>= _).toOption.getD VeriTile.Dist.Next.finish
+        show ((Unroll.walk ctx layout p lib).run (p.frame σ) >>= _).toOption.getD VeriTile.Dist.Next.finish =
+          ((Unroll.walk ctx layout p lib).run (p.frame τ) >>= _).toOption.getD VeriTile.Dist.Next.finish
         rw [hr, hτr]; rfl
 
 /-- Only the `T` threads of each of the `C + 1` CTAs of each rank, under their own warp index,
@@ -75,8 +75,8 @@ theorem genK27_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ 
     {N C M : Nat} {a : Agent} {pc : Except String Cursor}
     (h : (genK27Launch plan env σ₀ N C M).start a = some pc) :
     ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx := by
-  rw [genK27Launch, Nested.threadLaunchAt_start (genK27_uniform N C M)] at h
-  simp only [Scale.threadLaunchAt, threadLaunch, Option.map_eq_some_iff] at h
+  simp only [genK27Launch, Nested.threadLaunchAt, Unroll.threadLaunchLib, genK27_uniform,
+    Option.map_eq_some_iff] at h
   obtain ⟨x, hx, -⟩ := h
   obtain ⟨r, b, tx, hr, hb, htx, rfl, -⟩ := genThreads_some hx
   exact ⟨r, b, tx, hr, hb, htx, rfl⟩
@@ -85,12 +85,12 @@ theorem genK27_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ 
 theorem genK27_localNext (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     (N C M : Nat) : ∀ a, ((genK27Launch plan env σ₀ N C M).program a).NextLocal := by
   intro a
-  simp only [genK27Launch, Nested.threadLaunchAt, Nested.threadLaunch]
+  simp only [genK27Launch, Nested.threadLaunchAt, Unroll.threadLaunchLib]
   split
   · rename_i args hargs
     split
     · obtain ⟨r, b, tx, -, -, -, rfl, rfl⟩ := genThreads_some hargs
-      exact nested_nextLocal (contractsSoundAt_threadLibraryAt _ plan) (thread_allocsScoped _ _ _) _
+      exact unroll_nextLocal (contractsSoundAt_threadLibraryAt _ plan) (thread_allocsScoped _ _ _) _
     · intro _ _ _ _ _; rfl
   · intro _ _ _ _ _; rfl
 
@@ -196,7 +196,7 @@ theorem k27Wrap_soundLaunch_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (�
     wrap_footprints hfp, k27Wrap_pidLength_field plan env σ₀ hg, wrap_groups hgr,
     wrap_nestedPath hn, wrap_uniqueThreadPath hu, wrap_rosters hr⟩
 
-#axiomsClean nested_nextLocal
+#axiomsClean unroll_nextLocal
 #axiomsClean genK27_start_some
 #axiomsClean genK27_localNext
 #axiomsClean genK27_pidLength

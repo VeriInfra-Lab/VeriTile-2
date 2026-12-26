@@ -119,26 +119,71 @@ theorem genK27_cta0_first_event (plan : Ops.FillPlan) {N C M r tx : Nat} (hr : r
     hr, hpos, Cursor.start, h1, h2, BlocksCut.roundEvent_eq _ _ _ _ _ hpos]
   exact ⟨_, rfl⟩
 
+open private assign binary intOf lookupView integer narrow from VeriTile.TileLang.DSL.Expr in
+/-- UNSIGNED, CANDIDATE. **A CTA-0 thread takes its first step on the generated start** (#2804 P12, loop-walk program): from the start cursor
+(exchange cells bound, counter start `occ0`), the
+launch facts run, `DC:35` selects the clear arm, and the next event is the `DC:36` arrival
+(`BlocksCut.half` at phase `0`, key `0`, `T N` arrivals), a singleton group of the thread. -/
+theorem genK27_cta0_first_eventW (plan : Ops.FillPlan) {N C M r tx : Nat} (hr : r < N)
+    (hcount : threadsOf N * N < 2 ^ 31)
+    (hN : 32 * N < 2 ^ 31) (hC : C < 2 ^ 31) (hM : M < 2 ^ 31) (htx : tx < 2 ^ 31) (σ σ' : DistState) :
+    ∃ k, (Unroll.program (genArgs N C M r 0 tx).worker (genArgs N C M r 0 tx).signalRegion
+      (genLib plan N C M r 0 tx)).next (.ok (Cursor.start (frameW N C M r 0 tx σ') (genBodyW N C M tx) [])) σ =
+        .emitGroup ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (threadsOf N * N) 0, .noValue⟩ [] k := by
+  have hT : threadsOf N < 2 ^ 31 := by unfold threadsOf; omega
+  have hN' : N < 2147483648 := by omega
+  have hC' : C < 2147483648 := by omega
+  have hM' : M < 2147483648 := by omega
+  have ht' : tx < 2147483648 := by omega
+  have hT' : threadsOf N < 2147483648 := by omega
+  have hc' : threadsOf N * N < 2147483648 := by omega
+  have hpos : 0 < threadsOf N * N := Nat.mul_pos (by unfold threadsOf; omega) (by omega)
+  have h1 : (0 : Int) ≤ (threadsOf N : Int) * (N : Int) := by positivity
+  have h2 : ((threadsOf N : Int) * (N : Int)).toNat = threadsOf N * N := by
+    rw [← Int.natCast_mul, Int.toNat_natCast]
+  have hag : (genArgs N C M r 0 tx).worker.agent = genAgent r 0 tx := by
+    rw [ScaleArgs.worker_agent, genArgs_agent]
+  show ∃ k, (((Unroll.walk _ _ _ _).run _ >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume _ fr.2) fr.1).toOption.getD .finish) = _
+  unfold Unroll.walk
+  rw [if_pos (by rfl)]
+  simp only [Cursor.start, genBodyW, occ0, fact, SyncCut.declareThreads, BlocksCut.declare, tidL,
+    List.cons_append, List.nil_append, Unroll.walkL, Unroll.walkS, Unroll.plain, k27Clear,
+    Cursor.rendezvousCall]
+  simp +decide only [Unroll.stop, Unroll.unitHead?, Unroll.dynamic?, Cursor.site, Macro.anyNested, Macro.anyNestedList, if_false, if_true,
+    Bool.false_eq_true, Bool.or_false, Bool.or_true, Bool.true_or]
+  simp +decide [Walk.seq, Walk.cond, Walk.leaf, LocalWord.writeback, Exec.stmtFx, Exec.stepFx, Fx.seq, Fx.ok,
+    Expr.step, Expr.eval, assign, lookupView, integer, narrow, Expr.subscripts, Expr.Region.select,
+    Expr.denseAxes, WarpShuffle.occurrenceName, WarpShuffle.exchangeName, Cursor.frame, frameW, bindW, WarpShuffle.bindings, frame0, tensors, bind, Except.bind, pure,
+    Except.pure, List.lookup, bx0, hN', hC', hM', ht', hT', hc', name_beq,
+    BlocksCut.countName, BlocksCut.keyName, SyncCut.threadsName, binary, intOf, Unroll.check, Unroll.cutIn, Unroll.unitHead?,
+    Nested.resume, Cursor.cutAfter, Cursor.rest, Cursor.resolveCut, Cursor.resolveRendezvous,
+    Cursor.rendezvousSite, hag, genAgent, barrierView, BlocksCut.natOf, BlocksCut.countOf,
+    BlocksCut.phaseOf, BlocksCut.peers, BlocksCut.Site.nextRelease, BlocksCut.wordsOf, Agent.rankOf,
+    hr, hpos, Cursor.start, h1, h2, BlocksCut.roundEvent_eq _ _ _ _ _ hpos]
+  exact ⟨_, rfl⟩
+
 /-- UNSIGNED, CANDIDATE. **Non-vacuity for CTA 0 on `genK27Launch` itself**: every thread of
 CTA `0` of every rank starts, and from its start cursor its next event, in every state, is the
 `DC:36` arrival. -/
 theorem genK27_cta0_steps (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
     {N C M r tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
     (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N) (hcount : threadsOf N * N < 2 ^ 31)
-    (hM : M < 2 ^ 31) :
+    (hM : M < 2 ^ 31) (hck : K27Check N C M) :
     (genK27Launch plan env σ₀ N C M).start (genAgent r 0 tx) =
-        some (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) ∧
+        some (.ok (Cursor.start (frameW N C M r 0 tx σ₀) (genBodyW N C M tx) [])) ∧
     ∀ σ, ∃ k, ((genK27Launch plan env σ₀ N C M).program (genAgent r 0 tx)).next
-        (.ok (Cursor.start (frame0 N C M r 0 σ₀) (genBodyL N C M tx) [])) σ =
+        (.ok (Cursor.start (frameW N C M r 0 tx σ₀) (genBodyW N C M tx) [])) σ =
       .emitGroup ⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (threadsOf N * N) 0, .noValue⟩ [] k := by
-  refine ⟨genK27_start plan env hr hN hC (Nat.zero_le _) htx hσ, fun σ => ?_⟩
+  refine ⟨genK27_start plan env hck hr hN hC (Nat.zero_le _) htx hσ, fun σ => ?_⟩
   rw [genK27_program plan env σ₀ hr (Nat.zero_le _) htx]
   unfold int32Limit at hN hC
   have ht : tx < 2 ^ 31 := by unfold threadsOf at htx; omega
-  exact genK27_cta0_first_event plan hr hcount hN (by omega) hM ht σ σ₀
+  exact genK27_cta0_first_eventW plan hr hcount hN (by omega) hM ht σ σ₀
 
 #axiomsClean genK27_scan_start_fails
 #axiomsClean genK27_cta0_first_event
+#axiomsClean genK27_cta0_first_eventW
 #axiomsClean genK27_cta0_steps
 #print axioms genK27_scan_start_fails
 #print axioms genK27_cta0_steps

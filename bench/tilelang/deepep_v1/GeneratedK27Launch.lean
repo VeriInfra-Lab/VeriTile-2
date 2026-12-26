@@ -262,6 +262,192 @@ def k27Scan : List Statement :=
              [Index.atIndex (Value.integer 0)])]
         []]]
 
+/-- #2804 P12. The scan arm with its one warp exchange site `DC:62` read from this thread's
+exchange cell (`WarpShuffle.rewrite`). -/
+def k27ScanW : List Statement :=
+  [Statement.assign
+     (Place.variable `channel_id)
+     (Value.binary
+       (Binary.sub)
+       (Value.ident `bx)
+       (Value.integer 1)),
+   Statement.assign
+     (Place.variable `rank_id)
+     (Value.binary
+       (Binary.floorDiv)
+       (Value.ident `tx)
+       (Value.integer 32)),
+   Statement.assign
+     (Place.variable `lane_id)
+     (Value.binary
+       (Binary.mod)
+       (Value.ident `tx)
+       (Value.integer 32)),
+   Statement.branch
+     (Value.binary
+       (Binary.ge)
+       (Value.ident `rank_id)
+       (Value.ident `num_ranks))
+     [Statement.invoke `T.thread_return []]
+     [],
+   Statement.assign
+     (Place.variable `tokens_per_channel)
+     (Value.call
+       `T.ceildiv
+       [Argument.pos (Value.ident `num_recv_tokens),
+        Argument.pos (Value.ident `num_channels)]),
+   Statement.assign
+     (Place.variable `token_start_idx)
+     (Value.call
+       `T.min
+       [Argument.pos
+          (Value.binary
+            (Binary.mul)
+            (Value.ident `tokens_per_channel)
+            (Value.ident `channel_id)),
+        Argument.pos (Value.ident `num_recv_tokens)]),
+   Statement.assign
+     (Place.variable `token_end_idx)
+     (Value.call
+       `T.min
+       [Argument.pos
+          (Value.binary
+            (Binary.add)
+            (Value.ident `token_start_idx)
+            (Value.ident `tokens_per_channel)),
+        Argument.pos (Value.ident `num_recv_tokens)]),
+   Statement.assign
+     (Place.variable `last_head)
+     (Value.call
+       `T.alloc_var
+       [Argument.pos (Value.string "int32")]),
+   Statement.assign
+     (Place.index `last_head [Index.atIndex (Value.integer 0)])
+     (Value.integer 33554432),
+   Statement.loop
+     [`token_idx_tail]
+     `T.serial
+     [Argument.pos
+        (Value.binary
+          (Binary.sub)
+          (Value.ident `token_end_idx)
+          (Value.integer 1)),
+      Argument.pos
+        (Value.binary
+          (Binary.sub)
+          (Value.ident `token_start_idx)
+          (Value.integer 1)),
+      Argument.pos (Value.neg (Value.integer 32))]
+     [Statement.assign
+        (Place.variable `token_idx)
+        (Value.binary
+          (Binary.sub)
+          (Value.ident `token_idx_tail)
+          (Value.ident `lane_id)),
+      Statement.assign
+        (Place.variable `current_head)
+        (Value.call
+          `T.alloc_var
+          [Argument.pos (Value.string "int32")]),
+      Statement.branch
+        (Value.binary
+          (Binary.ge)
+          (Value.ident `token_idx)
+          (Value.ident `token_start_idx))
+        [Statement.invoke
+           `T.ld
+           [Argument.pos
+              (Value.index
+                `send_head
+                [Index.atIndex (Value.ident `token_idx),
+                 Index.atIndex (Value.ident `rank_id)]),
+            Argument.pos
+              (Value.index
+                `current_head
+                [Index.atIndex (Value.integer 0)]),
+            Argument.keyword `nc (Value.boolean Bool.true)]]
+        [Statement.assign
+           (Place.index
+             `current_head
+             [Index.atIndex (Value.integer 0)])
+           (Value.neg (Value.integer 1))],
+      Statement.assign
+        (Place.variable `expected_head)
+        (Value.call
+          `T.alloc_var
+          [Argument.pos (Value.string "int32")]),
+      Statement.assign
+        (Place.index
+          `expected_head
+          [Index.atIndex (Value.integer 0)])
+        (Value.integer 0),
+      Statement.loop
+        [`j]
+        `T.serial
+        [Argument.pos
+           (Value.call
+             `T.min
+             [Argument.pos (Value.integer 32),
+              Argument.pos
+                (Value.binary
+                  (Binary.add)
+                  (Value.binary
+                    (Binary.sub)
+                    (Value.ident `token_idx_tail)
+                    (Value.ident `token_start_idx))
+                  (Value.integer 1))])]
+        [Statement.assign (Place.variable `head) (WarpShuffle.received 0),
+         WarpShuffle.advance 0,
+         Statement.branch
+           (Value.binary
+             (Binary.lt)
+             (Value.ident `head)
+             (Value.integer 0))
+           [Statement.branch
+              (Value.binary
+                (Binary.eq)
+                (Value.ident `lane_id)
+                (Value.ident `j))
+              [Statement.assign
+                 (Place.index
+                   `expected_head
+                   [Index.atIndex (Value.integer 0)])
+                 (Value.binary
+                   (Binary.sub)
+                   (Value.neg
+                     (Value.index
+                       `last_head
+                       [Index.atIndex (Value.integer 0)]))
+                   (Value.integer 1))]
+              []]
+           [Statement.assign
+              (Place.index
+                `last_head
+                [Index.atIndex (Value.integer 0)])
+              (Value.ident `head)]],
+      Statement.branch
+        (Value.binary
+          (Binary.and)
+          (Value.binary
+            (Binary.lt)
+            (Value.index
+              `current_head
+              [Index.atIndex (Value.integer 0)])
+            (Value.integer 0))
+          (Value.binary
+            (Binary.ge)
+            (Value.ident `token_idx)
+            (Value.ident `token_start_idx)))
+        [Statement.assign
+           (Place.index
+             `send_head
+             [Index.atIndex (Value.ident `token_idx),
+              Index.atIndex (Value.ident `rank_id)])
+           (Value.index
+             `expected_head
+             [Index.atIndex (Value.integer 0)])]
+        []]]
+
 /-- `DC:35`, the CTA test. -/
 def bx0 : Value := .binary .eq (.ident `bx) (.integer 0)
 
@@ -380,7 +566,7 @@ theorem genArgs_valid {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limi
     first | decide | simp [tensors]
   rw [ScaleArgs.valid_iff]
   refine ⟨hr, ?_, rfl, by simp [genArgs], by simp [genArgs], rfl,
-    rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, hnd, ?_⟩
+    rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, hnd, ?_, ?_⟩
   · show N < int32Limit; unfold int32Limit at *; omega
   · intro n hn; simp only [genArgs, List.mem_singleton] at hn; subst hn; omega
   · simp [genArgs, Expr.inBounds]; omega
@@ -391,6 +577,8 @@ theorem genArgs_valid {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limi
   · show [threadsOf N, 1, 1].prod < int32Limit; simpa using hT
   · simp [genArgs, Expr.inBounds, htx]
   · intro e he; simp [genArgs, tensors] at he; rcases he with rfl | rfl | rfl | rfl <;> rfl
+  · -- #2804 P11: the one grid binder `bx` is not a reserved name.
+    intro n hn; simp only [genArgs, List.mem_singleton] at hn; subst hn; decide
 
 /-! ## Program and start -/
 
@@ -450,16 +638,36 @@ theorem genK27_uniform (N C M : Nat) : Nested.uniformCheck (genBody N C M) = .ok
   rw [facts_refs N C M, facts_written N C M, facts_check N C M]
   exact h0
 
-/-- Each thread runs the nested-site program with its per-thread library. -/
+theorem genThreads_self {N C M r b tx : Nat} (hr : r < N) (hb : b ≤ C) (htx : tx < threadsOf N) :
+    genThreads N C M (genArgs N C M r b tx).threadAgent = some (genArgs N C M r b tx) := by
+  rw [genArgs_agent]; simp [genThreads, genAgent, hr, hb, htx]
+
+/-- Each thread runs the loop-walk program `Unroll.program` (#2804 P5b) with its per-thread
+library. -/
 theorem genK27_program (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N C M r b tx : Nat} (hr : r < N) (hb : b ≤ C) (htx : tx < threadsOf N) :
     (genK27Launch plan env σ₀ N C M).program (genAgent r b tx) =
-      Nested.program (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
+      Unroll.program (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
         (genLib plan N C M r b tx) := by
-  have h : genThreads N C M (genArgs N C M r b tx).threadAgent = some (genArgs N C M r b tx) := by
-    rw [genArgs_agent]; simp [genThreads, genAgent, hr, hb, htx]
   have := Nested.threadLaunchAt_program (plan := plan) (env := env) (σ := σ₀)
-    (body := genBody N C M) (signals := []) (floats := none) h
+    (body := genBody N C M) (signals := []) (floats := none) (genThreads_self (M := M) hr hb htx)
+  rw [genArgs_agent] at this
+  exact this
+
+/-- At a cursor where no loop hides a site, a thread has the segment and next event of the
+nested-site program `Nested.program` (`Nested.threadLaunchAt_program_nested`). -/
+theorem genK27_program_nested (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N C M r b tx : Nat} (hr : r < N) (hb : b ≤ C) (htx : tx < threadsOf N) {p : Cursor}
+    (hp : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) :
+    ((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).segment (.ok p) =
+        (Nested.program (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
+          (genLib plan N C M r b tx)).segment (.ok p) ∧
+      ∀ τ, ((genK27Launch plan env σ₀ N C M).program (genAgent r b tx)).next (.ok p) τ =
+        (Nested.program (genArgs N C M r b tx).worker (genArgs N C M r b tx).signalRegion
+          (genLib plan N C M r b tx)).next (.ok p) τ := by
+  have := Nested.threadLaunchAt_program_nested (plan := plan) (env := env) (σ := σ₀)
+    (body := genBody N C M) (signals := []) (floats := none) (genThreads_self (M := M) hr hb htx) hp
   rw [genArgs_agent] at this
   exact this
 
@@ -482,32 +690,107 @@ theorem lower_arms (a : ScaleArgs) : lowerBody a k27Clear = .ok k27Clear ∧
     lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
     lowerScaleQueriesIndices, isScaleScalarQuery, bind, Except.bind, pure, Except.pure]
 
+/-- #2804 P12. Every thread starts at `WarpShuffle.generatedStart` of the generated body, since
+`DC:62` is a warp exchange site (`T.tvm_warp_shuffle`). -/
+theorem genK27_start_gen (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N C M r b tx : Nat} (hr : r < N) (hb : b ≤ C) (htx : tx < threadsOf N) :
+    (genK27Launch plan env σ₀ N C M).start (genAgent r b tx) =
+      some (WarpShuffle.generatedStart (genArgs N C M r b tx) σ₀ (genBody N C M) []) := by
+  have := Nested.threadLaunchAt_start_warp (plan := plan) (env := env) (σ := σ₀)
+    (body := genBody N C M) (signals := []) (floats := none) (genThreads_self (M := M) hr hb htx)
+    (genK27_uniform N C M)
+  rw [genArgs_agent] at this
+  rw [genK27Launch]
+  exact this
+
+/-- The rewrite of the body: only `DC:62` changes, and the body has one site. -/
+theorem rewrite_scan : (WarpShuffle.rewriteL k27Scan).run 0 = (k27ScanW, 1) := by
+  rfl
+
+theorem rewrite_clear : (WarpShuffle.rewriteL k27Clear).run 0 = (k27Clear, 0) := by
+  rfl
+
+theorem rewrite_body (N C M : Nat) :
+    WarpShuffle.rewrite (genBody N C M) = (factsOf N C M ++ [tid, .branch bx0 k27Clear k27ScanW], 1) := by
+  have h := rewrite_scan
+  have h0 := rewrite_clear
+  rw [genBody_eq]
+  simp only [WarpShuffle.rewrite, factsOf, fact, SyncCut.declareThreads, BlocksCut.declare, k27Code,
+    List.cons_append, List.nil_append, WarpShuffle.rewriteL, WarpShuffle.rewriteS, tid, WarpOps.isShuffle] at h h0 ⊢
+  simp_all [StateT.run, bind, StateT.bind, pure, StateT.pure]
+
+/-- The convergence check of `generatedStart` (DL-159) at thread `tx`, with elected lane `0`
+(the launch frame binds no `#elect_lane`): one site and no launch premise. `DC:62` is under
+`bx == 0` false and `lane_id`-free control, and its argument `j` is warp-uniform. -/
+def K27Check (N C M : Nat) : Prop :=
+  ∀ tx, tx < threadsOf N → WarpShuffle.check 0 [threadsOf N, 1, 1] tx (genBody N C M) = .ok (1, [])
+
+-- `K27Check` is a named premise: its symbolic proof is not done (a `rfl` over the walk times out).
+-- It holds at every thread of the `2 × 128` launch (`N = 1`, `C = 1`) and of an `N = 8` launch.
+#guard (List.range 128).all fun tx => WarpShuffle.check 0 [threadsOf 1, 1, 1] tx (genBody 1 1 4) matches .ok (1, [])
+#guard (List.range 256).all fun tx => WarpShuffle.check 0 [threadsOf 8, 1, 1] tx (genBody 8 3 7) matches .ok (1, [])
+-- `DC:52` now has an evaluated header (#2804 P5): the loop walk takes it iteration by iteration.
+#guard (Unroll.dynamic? [] (k27ScanW.getLast!)).isSome
+-- The clear arm holds no loop that hides a site, so the `Nested.program` bridge applies there.
+#guard !Macro.anyNestedList (Unroll.loopHides []) k27Clear
+
+/-- `#warp_occurrence[0] = 0`, the counter start of `generatedStart`. -/
+def occ0 : Statement := .assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)
+
+/-- The exchange cells of thread `tx` of CTA `b` on rank `r`. -/
+def bindW (r b tx : Nat) : List (Name × Expr.Scalar) :=
+  WarpShuffle.bindings ⟨r, [b]⟩ tx 1 WarpShuffle.occurrenceBound
+
+/-- The start frame: the launch frame of CTA `b` with the exchange cells bound first. -/
+def frameW (N C M r b tx : Nat) (σ : DistState) : Expr.Frame :=
+  ⟨σ, bindW r b tx ++ (frame0 N C M r b σ).names, (bindW r b tx).map (·.1) ++ (frame0 N C M r b σ).fixed,
+    none⟩
+
+/-- The start body of thread `tx`: the counter start, then `genBody` with `DC:31` lowered and
+`DC:62` rewritten. -/
+def genBodyW (N C M tx : Nat) : List Statement :=
+  occ0 :: fact `num_ranks N :: fact `num_channels C :: fact `num_recv_tokens M ::
+    SyncCut.declareThreads (threadsOf N) ::
+    (BlocksCut.declare `barrier_signal 0 (threadsOf N * N) ++ [tidL tx, .branch bx0 k27Clear k27ScanW])
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
+theorem lower_scanW (a : ScaleArgs) : lowerBody a k27ScanW = .ok k27ScanW ∧
+    lowerStmt a occ0 = .ok occ0 := by
+  refine ⟨?_, ?_⟩ <;>
+  simp [k27ScanW, occ0, WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
+    lowerScaleQueriesIndices, isScaleScalarQuery, bind, Except.bind, pure, Except.pure]
+
 open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
 open private checkedNat from VeriTile.TileLang.Scale.Args in
-/-- **The start.** Every thread of every CTA starts on the launch frame of its CTA and the body
-with `DC:31` lowered to `tx = <its index>`. -/
+/-- **The start** (#2804 P12), under the convergence check `K27Check`. Every thread of every CTA
+starts on the launch frame of its CTA with its exchange cells bound, and on the body with the
+counter start, `DC:31` lowered to `tx = <its index>` and `DC:62` read from its cell. -/
 theorem genK27_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
-    {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limit) (hC : C + 1 < int32Limit)
-    (hb : b ≤ C) (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N) :
+    {N C M r b tx : Nat} (hck : K27Check N C M) (hr : r < N) (hN : 32 * N < int32Limit)
+    (hC : C + 1 < int32Limit) (hb : b ≤ C) (htx : tx < threadsOf N) (hσ : σ₀.numRanks = N) :
     (genK27Launch plan env σ₀ N C M).start (genAgent r b tx) =
-      some (.ok (Cursor.start (frame0 N C M r b σ₀) (genBodyL N C M tx) [])) := by
-  have ha := (genArgs_agent N C M r b tx).symm
-  rw [genK27Launch, Nested.threadLaunchAt_start (genK27_uniform N C M)]
-  simp only [Scale.threadLaunchAt, threadLaunch, genThreads, genAgent, hr, hb, htx, and_self,
-    true_and, if_true, Option.map_some, Option.some.injEq]
-  split
-  swap
-  · rename_i h; exact absurd ha h
+      some (.ok (Cursor.start (frameW N C M r b tx σ₀) (genBodyW N C M tx) [])) := by
+  rw [genK27_start_gen plan env σ₀ hr hb htx]
   have hv := genArgs_valid (M := M) hr hN hC hb htx
   have h32 : tx < int32Limit := by unfold threadsOf int32Limit at *; omega
-  simp only [ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
-  simp only [Bool.not_true, Bool.false_eq_true, if_false, genArgs, hσ, bne_self_eq_false]
+  have hc := hck tx htx
   obtain ⟨h1, h2, h3⟩ := lower_arms (genArgs N C M r b tx)
-  simp only [genArgs] at h1 h2 h3
-  simp [genBody, genBodyL, k27Code, tid, tidL, fact, SyncCut.declareThreads, BlocksCut.declare, h1, h2, h3,
+  obtain ⟨h4, h5⟩ := lower_scanW (genArgs N C M r b tx)
+  simp only [genArgs] at h1 h2 h3 h4 h5
+  simp only [WarpShuffle.generatedStart, rewrite_body, ScaleArgs.initialCursor, ScaleArgs.toExecFrame, hv]
+  simp only [Bool.not_true, Bool.false_eq_true, if_false, genArgs, hσ, bne_self_eq_false]
+  simp [k27Code, tid, tidL, fact, SyncCut.declareThreads, BlocksCut.declare,
+    h1, h2, h3, h4, h5, factsOf, ScaleArgs.linearThreadIdx,
     lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesArgs,
     lowerScaleQueriesIndices, evalQueryNat, isScaleScalarQuery,
-    checkedNat, h32, bind, Except.bind, pure, Except.pure, frame0, htx]
+    checkedNat, h32, bind, Except.bind, pure, Except.pure, htx]
+  have hl : List.lookup Expr.electLaneName ((`bx, Expr.Scalar.integer (b : Int)) :: tensors N C M r) = none := by
+    first | rfl | (simp [tensors, Expr.electLaneName]; done) | decide
+  simp only [hl, hc]
+  simp [Cursor.start, frameW, bindW, frame0, genBodyW, occ0, tidL, fact, SyncCut.declareThreads,
+    BlocksCut.declare]
 
 /-! ## The first refusal on a scan CTA -/
 
@@ -535,12 +818,20 @@ theorem genK27_dc52_refused (ctx : Worker) (chk : List Statement → Expr.Frame 
 #axiomsClean checkL_append
 #axiomsClean facts_check
 #axiomsClean genK27_uniform
+#axiomsClean genThreads_self
 #axiomsClean genK27_program
+#axiomsClean genK27_program_nested
+#axiomsClean genK27_start_gen
+#axiomsClean rewrite_scan
+#axiomsClean rewrite_clear
+#axiomsClean rewrite_body
+#axiomsClean lower_scanW
 #axiomsClean genK27_start
 #axiomsClean dc52_hides_site
 #axiomsClean genK27_dc52_refused
 
 #print axioms genK27_program
+#print axioms genK27_start_gen
 #print axioms genK27_start
 #print axioms genK27_dc52_refused
 
