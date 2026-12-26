@@ -51,17 +51,21 @@ existing Lean file, `GeneratedK22*`, `GeneratedLayoutLaunch`, or any signed/froz
      resetK28GeneralSharedMem → generalCombineS4Launch`.
 
 4. **Zero-Binder Concrete Non-Vacuity Witnesses & Non-Vacuous Single-Change Negative Controls:**
-   - Instantiates `RankLocalLaunch`, `MultiRankCompat`, and `GenK22CorrectOf` with the real per-rank
-     `k22Launch` from `GetDispatchLayoutContract.lean` at `N = 2` and `N = 3`, proving zero vacuity.
-   - Instantiates the G-layout `K22RowMajorInt32EntryForK23` → `transportStateUnderAddrValMap` →
-     `memRoutedExtK23Launch` → `AfterNotifyExtDispatchWithChPrefix` bridge at `N = 2` and `N = 3`.
+   - Instantiates `RankLocalLaunch`, `MultiRankCompat`, and `GenK22CorrectOf` with BOTH:
+     - the real per-rank `k22Launch` from `GetDispatchLayoutContract.lean` at `φ = id, ψ = id`
+       (`N = 2` and `N = 3`), AND
+     - a minimal reference rank-local launch `k22RowMajorInt32Launch` writing `.of .int` counts and
+       row-major `t * N + d` `is_token_in_rank` booleans at `φ = k22RowMajorAddrMap, ψ = k22Int32ValMap`,
+       exercising the FULL 6-stage chain `deepep_genK22_to_k23_and_chain_completes` from a real
+       concurrent `multiRankDisjointLaunch` run at `N = 2` and `N = 3` (proving non-vacuity of the
+       G-layout chain premises; proving `RankLocalLaunch`, `MultiRankCompat`, and `GenK22CorrectOf`
+       for `#2833`'s generated `genLaunchC` itself remains open).
    - Proves three non-vacuous single-change negative controls:
      1. Concurrent cross-rank write to one shared global cell (`numTokensPerRankAddr 0 0`) breaks `DRF`.
      2. Running `memRoutedExtK23Launch` on `K22RowMajorInt32EntryForK23` **without** the `nat ↔ int32`
         value map completes (`Completes`) and fails `AfterNotifyExtDispatchWithChPrefix`.
      3. Running `memRoutedExtK23Launch` on row-major `is_token_in_rank` **without** the `k22φ` address
-        map completes (`Completes`) and fails `AfterNotifyExtDispatchWithChPrefix`.
--/
+        map completes (`Completes`) and fails `AfterNotifyExtDispatchWithChPrefix`. -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1Combine.MultiRankGenK22Bridge
 
@@ -147,12 +151,12 @@ theorem AgreeOnRank.trans {r : Rank} {σ₁ σ₂ σ₃ : DistState}
    fun p hp => (h12.cell p hp).trans (h23.cell p hp),
    fun a ha => (h12.context a ha).trans (h23.context a ha)⟩
 
-/-- Rank-locality contract for one rank's S4 launch `lr : Launch PC` on rank `r : Rank`:
+/-- Rank-locality structural premise for one rank's S4 launch `lr : Launch PC` on rank `r : Rank`:
 only rank-`r` agents start, non-rank-`r` agents finish immediately, segments and emitted event groups
 stay inside rank `r` (cells, local contexts, actors, barrier counters `b.counter.IsBarrier`) with
-zero asynchronous transfers, and `lr.cells.put` modifies only the targeted cell. Satisfied by both
-hand `k22Launch` and generated rank-local thread launches (`Nested.threadLaunchAtCells` on a single
-rank using CTA barriers `T.sync_threads()`). -/
+zero asynchronous transfers, and `lr.cells.put` modifies only the targeted cell. Proved in §4 for
+hand `k22Launch` and the minimal reference row-major/int32 launch `k22RowMajorInt32Launch`; proving
+this premise for `#2833`'s generated `genLaunchC` remains an open obligation. -/
 structure RankLocalLaunch {PC : Type} (r : Rank) (lr : Launch PC) : Prop where
   start_rank : ∀ a, (lr.start a).isSome → a.rankOf = r
   next_other : ∀ a pc σ, a.rankOf ≠ r → (lr.program a).next pc σ = .finish
@@ -2909,90 +2913,845 @@ theorem mkGenK22OutputState_satisfies_entry (P : DispatchParams) (σ₀ : DistSt
       rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt d.isLt]
     simp [mkGenK22OutputState, rowMajorIsTokenInRankAddr, s.isLt, hDiv, hMod, t.isLt]
 
+/-! ### 4.1 Minimal Reference Row-Major/Int32 K22 Launch (Non-Vacuity at `(k22RowMajorAddrMap, k22Int32ValMap)`) -/
+
+/-- Ordered list of global output writes performed by the minimal reference row-major/int32 K22
+launch on rank `rank`: `.of .int` counts on `num_tokens_per_expert` and `num_tokens_per_rank`, and
+`.of .bool` flags at row-major offset `t * L.numRanks + d` on `is_token_in_rank`. -/
+private noncomputable def k22RowMajorInt32Stores (L : LayoutParams) (rank : Rank) :
+    List (Addr × MemCell) :=
+  (List.finRange L.numExperts).map (fun e =>
+    (numTokensPerExpertAddr rank e.val, .of .int (Int.ofNat (L.specNumTokensPerExpert e)))) ++
+  (List.finRange L.numRanks).map (fun d =>
+    (numTokensPerRankAddr rank d.val, .of .int (Int.ofNat (L.specNumTokensPerRank d)))) ++
+  ((List.finRange L.numTokens).flatMap (fun t =>
+    (List.finRange L.numRanks).map (fun d =>
+      (rowMajorIsTokenInRankAddr L.numRanks rank t.val d.val, .of .bool (L.specIsTokenInRank t d)))))
+
+private def applyStores (σ : DistState) (xs : List (Addr × MemCell)) : DistState :=
+  xs.foldl (fun s pv => canonicalCellWrites.put s pv.1 pv.2) σ
+
+private theorem applyStores_append (σ : DistState) (xs ys : List (Addr × MemCell)) :
+    applyStores σ (xs ++ ys) = applyStores (applyStores σ xs) ys := by
+  simp [applyStores, List.foldl_append]
+
+private theorem applyStores_cell_of_not_mem (σ : DistState) (xs : List (Addr × MemCell))
+    (p : Addr) (hNot : ∀ v, (p, v) ∉ xs) :
+    (applyStores σ xs).cell p = σ.cell p := by
+  induction xs generalizing σ with
+  | nil => rfl
+  | cons pv rest ih =>
+    have hne : p ≠ pv.1 := fun heq => hNot pv.2 (by rw [heq]; exact List.mem_cons_self)
+    have hNotRest : ∀ v, (p, v) ∉ rest := fun v hv => hNot v (List.mem_cons_of_mem _ hv)
+    have h1 := ih (canonicalCellWrites.put σ pv.1 pv.2) hNotRest
+    have h2 : (canonicalCellWrites.put σ pv.1 pv.2).cell p = σ.cell p := by
+      simp [canonicalCellWrites, DistState.putCell, hne]
+    exact h1.trans h2
+
+private theorem applyStores_cell_of_mem (σ : DistState) (xs : List (Addr × MemCell))
+    (hUniq : ∀ pv₁ ∈ xs, ∀ pv₂ ∈ xs, pv₁.1 = pv₂.1 → pv₁.2 = pv₂.2)
+    {p : Addr} {v : MemCell} (hMem : (p, v) ∈ xs) :
+    (applyStores σ xs).cell p = v := by
+  induction xs generalizing σ with
+  | nil => cases hMem
+  | cons pv rest ih =>
+    have hUniqRest : ∀ a ∈ rest, ∀ b ∈ rest, a.1 = b.1 → a.2 = b.2 :=
+      fun a ha b hb => hUniq a (List.mem_cons_of_mem _ ha) b (List.mem_cons_of_mem _ hb)
+    rcases List.mem_cons.mp hMem with hEq | hInRest
+    · subst hEq
+      by_cases hLater : ∃ v', (p, v') ∈ rest
+      · obtain ⟨v', hv'⟩ := hLater
+        have hvEq : v = v' :=
+          hUniq (p, v) List.mem_cons_self (p, v') (List.mem_cons_of_mem _ hv') rfl
+        subst hvEq
+        exact ih (canonicalCellWrites.put σ p v) hUniqRest hv'
+      · push Not at hLater
+        have hKeep := applyStores_cell_of_not_mem (canonicalCellWrites.put σ p v) rest p hLater
+        have hPut : (canonicalCellWrites.put σ p v).cell p = v := by
+          simp [canonicalCellWrites, DistState.putCell]
+        exact hKeep.trans hPut
+    · exact ih (canonicalCellWrites.put σ pv.1 pv.2) hUniqRest hInRest
+
+private theorem k22RowMajorInt32Stores_space (L : LayoutParams) (rank : Rank)
+    {pv : Addr × MemCell} (hMem : pv ∈ k22RowMajorInt32Stores L rank) :
+    pv.1.space = .global rank := by
+  unfold k22RowMajorInt32Stores at hMem
+  rcases List.mem_append.mp hMem with h12 | h3
+  · rcases List.mem_append.mp h12 with h1 | h2
+    · obtain ⟨e, -, rfl⟩ := List.mem_map.mp h1; rfl
+    · obtain ⟨d, -, rfl⟩ := List.mem_map.mp h2; rfl
+  · obtain ⟨t, -, ht⟩ := List.mem_flatMap.mp h3
+    obtain ⟨d, -, rfl⟩ := List.mem_map.mp ht; rfl
+
+private theorem k22RowMajorInt32Stores_written (L : LayoutParams) (rank : Rank)
+    {pv : Addr × MemCell} (hMem : pv ∈ k22RowMajorInt32Stores L rank) :
+    ∃ q, IsK22WrittenAddr L rank q ∧ pv.1 = k22RowMajorAddrMap L.numRanks q := by
+  unfold k22RowMajorInt32Stores at hMem
+  rcases List.mem_append.mp hMem with h12 | h3
+  · rcases List.mem_append.mp h12 with h1 | h2
+    · obtain ⟨e, -, rfl⟩ := List.mem_map.mp h1
+      exact ⟨numTokensPerExpertAddr rank e.val, Or.inr (Or.inr (Or.inl ⟨e.val, e.isLt, rfl⟩)),
+        by simp [k22RowMajorAddrMap, numTokensPerExpertAddr]⟩
+    · obtain ⟨d, -, rfl⟩ := List.mem_map.mp h2
+      exact ⟨numTokensPerRankAddr rank d.val, Or.inr (Or.inr (Or.inr (Or.inl ⟨d.val, d.isLt, rfl⟩))),
+        by simp [k22RowMajorAddrMap, numTokensPerRankAddr]⟩
+  · obtain ⟨t, -, ht⟩ := List.mem_flatMap.mp h3
+    obtain ⟨d, -, rfl⟩ := List.mem_map.mp ht
+    have hTail : (∃ r, r < L.numRanks ∧ isTokenInRankAddr rank t.val d.val = numTokensPerRankAddr rank r) ∨
+        (∃ t' r, t' < L.numTokens ∧ r < L.numRanks ∧
+          isTokenInRankAddr rank t.val d.val = isTokenInRankAddr rank t' r) :=
+      Or.inr ⟨t.val, d.val, t.isLt, d.isLt, rfl⟩
+    exact ⟨isTokenInRankAddr rank t.val d.val, Or.inr (Or.inr (Or.inr hTail)),
+      (k22RowMajorAddrMap_isTokenInRank L.numRanks rank t.val d.val).symm⟩
+
+private theorem k22RowMajorInt32Stores_unique (L : LayoutParams) (rank : Rank) :
+    ∀ pv₁ ∈ k22RowMajorInt32Stores L rank, ∀ pv₂ ∈ k22RowMajorInt32Stores L rank,
+      pv₁.1 = pv₂.1 → pv₁.2 = pv₂.2 := by
+  intro pv₁ h1 pv₂ h2 hAddr
+  unfold k22RowMajorInt32Stores at h1 h2
+  rcases List.mem_append.mp h1 with h1ab | h1c
+  · rcases List.mem_append.mp h1ab with h1a | h1b
+    · obtain ⟨e₁, -, rfl⟩ := List.mem_map.mp h1a
+      rcases List.mem_append.mp h2 with h2ab | h2c
+      · rcases List.mem_append.mp h2ab with h2a | h2b
+        · obtain ⟨e₂, -, rfl⟩ := List.mem_map.mp h2a
+          have hOff : e₁.val = e₂.val := by simpa [numTokensPerExpertAddr] using congrArg Addr.offset hAddr
+          cases Fin.ext hOff; rfl
+        · obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp h2b
+          have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+          simp [numTokensPerExpertAddr, numTokensPerRankAddr] at hReg
+      · obtain ⟨t₂, -, ht₂⟩ := List.mem_flatMap.mp h2c
+        obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp ht₂
+        have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+        simp [numTokensPerExpertAddr, rowMajorIsTokenInRankAddr] at hReg
+    · obtain ⟨d₁, -, rfl⟩ := List.mem_map.mp h1b
+      rcases List.mem_append.mp h2 with h2ab | h2c
+      · rcases List.mem_append.mp h2ab with h2a | h2b
+        · obtain ⟨e₂, -, rfl⟩ := List.mem_map.mp h2a
+          have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+          simp [numTokensPerRankAddr, numTokensPerExpertAddr] at hReg
+        · obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp h2b
+          have hOff : d₁.val = d₂.val := by simpa [numTokensPerRankAddr] using congrArg Addr.offset hAddr
+          cases Fin.ext hOff; rfl
+      · obtain ⟨t₂, -, ht₂⟩ := List.mem_flatMap.mp h2c
+        obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp ht₂
+        have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+        simp [numTokensPerRankAddr, rowMajorIsTokenInRankAddr] at hReg
+  · obtain ⟨t₁, -, ht₁⟩ := List.mem_flatMap.mp h1c
+    obtain ⟨d₁, -, rfl⟩ := List.mem_map.mp ht₁
+    rcases List.mem_append.mp h2 with h2ab | h2c
+    · rcases List.mem_append.mp h2ab with h2a | h2b
+      · obtain ⟨e₂, -, rfl⟩ := List.mem_map.mp h2a
+        have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+        simp [rowMajorIsTokenInRankAddr, numTokensPerExpertAddr] at hReg
+      · obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp h2b
+        have hReg := congrArg (fun a : Addr => a.region.name) hAddr
+        simp [rowMajorIsTokenInRankAddr, numTokensPerRankAddr] at hReg
+    · obtain ⟨t₂, -, ht₂⟩ := List.mem_flatMap.mp h2c
+      obtain ⟨d₂, -, rfl⟩ := List.mem_map.mp ht₂
+      have hOff : t₁.val * L.numRanks + d₁.val = t₂.val * L.numRanks + d₂.val := by
+        simpa [rowMajorIsTokenInRankAddr] using congrArg Addr.offset hAddr
+      have hN : 0 < L.numRanks := Nat.lt_of_le_of_lt (Nat.zero_le _) d₁.isLt
+      have htEq : t₁.val = t₂.val := by
+        have h1d : (t₁.val * L.numRanks + d₁.val) / L.numRanks = t₁.val := by
+          rw [Nat.mul_comm, Nat.mul_add_div hN, Nat.div_eq_of_lt d₁.isLt, Nat.add_zero]
+        have h2d : (t₂.val * L.numRanks + d₂.val) / L.numRanks = t₂.val := by
+          rw [Nat.mul_comm, Nat.mul_add_div hN, Nat.div_eq_of_lt d₂.isLt, Nat.add_zero]
+        rw [← h1d, ← h2d, hOff]
+      have hdEq : d₁.val = d₂.val := by
+        have h1m : (t₁.val * L.numRanks + d₁.val) % L.numRanks = d₁.val := by
+          rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt d₁.isLt]
+        have h2m : (t₂.val * L.numRanks + d₂.val) % L.numRanks = d₂.val := by
+          rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt d₂.isLt]
+        rw [← h1m, ← h2m, hOff]
+      cases Fin.ext htEq; cases Fin.ext hdEq; rfl
+
+/-- Minimal reference rank-local S4 launch on rank `rank` writing K22's global outputs at the
+row-major/int32 layout (`k22RowMajorAddrMap L.numRanks`, `k22Int32ValMap`). Used solely to prove
+non-vacuity of `RankLocalLaunch`, `MultiRankCompat`, `GenK22CorrectOf`, and
+`deepep_genK22_to_k23_and_chain_completes` at those maps; instantiating the same premises for
+`#2833`'s generated `genLaunchC` remains open. -/
+noncomputable def k22RowMajorInt32Launch (L : LayoutParams) (rank : Rank) : Launch Nat where
+  program a :=
+    if a = .rank rank then
+      { segment := fun _ => k22EmptySeg (.rank rank)
+        next := fun pc _ =>
+          match (k22RowMajorInt32Stores L rank)[pc]? with
+          | some (p, v) =>
+            .emitGroup ⟨.rank rank, .access .store p .plain, .store v⟩ [] (fun _ => pc + 1)
+          | none => .finish }
+    else idleAgentProgram Nat a
+  start a := if a = .rank rank then some 0 else none
+  symm _ := Bool.false
+  reach := .global
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster _ := none
+  cells := canonicalCellWrites
+
+private theorem emptySeg_footprintSound (a : Agent) :
+    ({ agent := a, run := some, reads := fun _ => ∅, writes := fun _ => ∅ } : Segment).FootprintSound where
+  frame _ _ h _ _ := by cases h; rfl
+  confined σ _ h := by cases h; exact ⟨⟨σ.view a, (σ.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+  reads_determine _ σ₂ _ hLoc := ⟨rfl, rfl, fun _ h => by cases h; exact ⟨σ₂, rfl, fun _ hp => hp.elim, hLoc⟩⟩
+
+private def k22RefInv (L : LayoutParams) (rank : Rank) (σ₀ : DistState) (f : Config Nat) : Prop :=
+  let stores := k22RowMajorInt32Stores L rank
+  f.pending = [] ∧
+  (∀ o ∈ f.history,
+    o.program? = some (.rank rank) ∧
+    o.owner = .rank rank ∧
+    (∀ a tr, o.event? ≠ some (a, .initiate tr)) ∧
+    (∀ a e b, o.event? = some (a, e) → e.bump? ≠ some b) ∧
+    (∀ a c cmp n m, o.event? ≠ some (a, .wait c cmp n m))) ∧
+  (∀ a, a ≠ .rank rank → f.pc a = none) ∧
+  ∃ k ≤ stores.length,
+    f.mem = applyStores σ₀ (stores.take k) ∧
+    (f.pc (.rank rank) = some (.ready k) ∨
+     (∃ hk : k < stores.length,
+       f.pc (.rank rank) = some (.waiting
+         ⟨.rank rank, .access .store (stores[k]'hk).1 .plain, .store (stores[k]'hk).2⟩
+         [] (fun _ => k + 1))) ∨
+     (k = stores.length ∧ f.pc (.rank rank) = none))
+
+private theorem k22RowMajorInt32Launch_inv (L : LayoutParams) (rank : Rank) (σ₀ : DistState)
+    {sched : Schedule} {f : Config Nat}
+    (hRun : Run (k22RowMajorInt32Launch L rank) ((k22RowMajorInt32Launch L rank).initial σ₀) sched f) :
+    k22RefInv L rank σ₀ f := by
+  refine Run.induction_snoc (k22RefInv L rank σ₀) ?_ ?_ hRun
+  · refine ⟨rfl, (fun _ h => by cases h),
+      (fun a ha => by simp [Launch.initial, k22RowMajorInt32Launch, ha]),
+      0, Nat.zero_le _, rfl, Or.inl (by simp [Launch.initial, k22RowMajorInt32Launch])⟩
+  · intro _ st0 st1 _ _ ⟨hPend, hHist, hOther, k, hkLe, hMem, hPC⟩ mv
+    cases mv with
+    | @segment a pc seg mem atPC hcode _ _ hsucc =>
+      have haEq : a = .rank rank := by
+        by_contra hne; rw [hOther a hne] at atPC; cases atPC
+      subst haEq
+      have hpcEq : pc = k := by
+        rcases hPC with hR | ⟨_, hW⟩ | ⟨_, hN⟩
+        · rw [hR] at atPC; injection atPC with h1; injection h1 with h2; exact h2.symm
+        · rw [hW] at atPC; cases atPC
+        · rw [hN] at atPC; cases atPC
+      rcases hpcEq with rfl
+      have hMemEq : mem = st0.mem := by
+        simp only [k22RowMajorInt32Launch, ↓reduceIte, k22EmptySeg] at hcode
+        rw [hcode] at hsucc; injection hsucc with h1; exact h1.symm
+      subst hMemEq
+      refine ⟨hPend, ?_, ?_, pc, hkLe, hMem, ?_⟩
+      · intro o ho
+        rcases List.mem_append.mp ho with h1 | h2
+        · exact hHist o h1
+        · simp only [List.mem_singleton] at h2; subst h2
+          exact ⟨rfl, rfl, (fun _ _ h => by cases h), (fun _ _ _ h => by cases h), (fun _ _ _ _ _ h => by cases h)⟩
+      · intro b hb
+        simp only [Function.update_of_ne hb]; exact hOther b hb
+      · by_cases hkLt : pc < (k22RowMajorInt32Stores L rank).length
+        · right; left
+          refine ⟨hkLt, ?_⟩
+          simp only [Function.update_self, k22RowMajorInt32Launch, ↓reduceIte,
+            List.getElem?_eq_getElem hkLt, Next.cursor]
+          rfl
+        · right; right
+          have hkEq : pc = (k22RowMajorInt32Stores L rank).length :=
+            Nat.le_antisymm hkLe (Nat.not_lt.mp hkLt)
+          refine ⟨hkEq, ?_⟩
+          simp only [Function.update_self, k22RowMajorInt32Launch, ↓reduceIte,
+            List.getElem?_eq_none (Nat.le_of_eq hkEq.symm), Next.cursor]
+    | @fire a h t cont final vals atPC _ hFG =>
+      have haEq : a = .rank rank := by
+        by_contra hne; rw [hOther a hne] at atPC; cases atPC
+      subst haEq
+      have hWait : ∃ hk : k < (k22RowMajorInt32Stores L rank).length,
+          h = ⟨.rank rank, .access .store ((k22RowMajorInt32Stores L rank)[k]'hk).1 .plain,
+            .store ((k22RowMajorInt32Stores L rank)[k]'hk).2⟩ ∧
+          t = [] ∧ cont = fun _ => k + 1 := by
+        rcases hPC with hR | ⟨hk, hW⟩ | ⟨_, hN⟩
+        · rw [hR] at atPC; cases atPC
+        · rw [hW] at atPC; injection atPC with h1; injection h1 with h2 h3 h4
+          exact ⟨hk, h2.symm, h3.symm, h4.symm⟩
+        · rw [hN] at atPC; cases atPC
+      obtain ⟨hk, rfl, rfl, rfl⟩ := hWait
+      cases hFG with
+      | cons _ _ _ hFire hRest =>
+        cases hRest with
+        | nil _ =>
+          cases hFire with
+          | store _ _ _ _ =>
+            refine ⟨hPend, ?_, ?_, k + 1, Nat.succ_le_of_lt hk, ?_, Or.inl (by simp)⟩
+            · intro o ho
+              rcases List.mem_append.mp ho with h1 | h2
+              · exact hHist o h1
+              · simp only [List.mem_singleton] at h2; subst h2
+                exact ⟨rfl, rfl,
+                  (fun _ _ he => by simp [Occurrence.event?] at he),
+                  (fun _ _ _ he hb => by
+                    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at he
+                    rcases he with ⟨-, rfl⟩; simp [Event.bump?] at hb),
+                  (fun _ _ _ _ _ he => by simp [Occurrence.event?] at he)⟩
+            · intro b hb
+              simp only [Function.update_of_ne hb]; exact hOther b hb
+            · change canonicalCellWrites.put st0.mem ((k22RowMajorInt32Stores L rank)[k]'hk).1
+                ((k22RowMajorInt32Stores L rank)[k]'hk).2 =
+                applyStores σ₀ ((k22RowMajorInt32Stores L rank).take (k + 1))
+              rw [hMem, List.take_succ_eq_append_getElem hk, applyStores_append]
+              rfl
+    | deliver hout _ _ _ _ _ _ =>
+      rw [hPend] at hout; simp at hout
+
+private theorem k22RowMajorInt32Launch_soundLaunch (L : LayoutParams) (rank : Rank) :
+    SoundLaunch (k22RowMajorInt32Launch L rank) where
+  localNext a pc _ _ _ _ := by
+    simp only [k22RowMajorInt32Launch]
+    split_ifs <;> rfl
+  footprints a pc := by
+    simp only [k22RowMajorInt32Launch]
+    split_ifs
+    · exact emptySeg_footprintSound (.rank rank)
+    · exact emptySeg_footprintSound a
+  pidLength a c hStart hCta := by
+    simp only [k22RowMajorInt32Launch] at hStart
+    split_ifs at hStart with ha
+    · subst ha; simp [Agent.cta?] at hCta
+    · simp at hStart
+  groups a pc s h t k hnx := by
+    simp only [k22RowMajorInt32Launch] at hnx
+    split_ifs at hnx with ha
+    · subst ha
+      dsimp only at hnx
+      cases hm : (k22RowMajorInt32Stores L rank)[pc]? with
+      | none => simp [hm] at hnx
+      | some pv =>
+        simp only [hm, Next.emitGroup.injEq] at hnx
+        obtain ⟨rfl, rfl, -⟩ := hnx
+        exact ⟨Or.inl rfl, fun x hx => by
+          have hx' : x = _ := List.mem_singleton.mp hx
+          subst hx'; exact rfl⟩
+    · simp [idleAgentProgram] at hnx
+  nestedPath σ₀ sched f hRun x hx y hy a _ _ := by
+    have hInv := k22RowMajorInt32Launch_inv L rank σ₀ hRun
+    rw [(hInv.2.1 x hx).2.1, (hInv.2.1 y hy).2.1]
+    exact Or.inl rfl
+  uniqueThreadPath σ₀ sched f hRun x hx _ _ _ _ _ hOwn := by
+    have hInv := k22RowMajorInt32Launch_inv L rank σ₀ hRun
+    rw [(hInv.2.1 x hx).2.1] at hOwn; cases hOwn
+  rosters σ₀ sched f hRun pre x post hSplit c _ := by
+    have hInv := k22RowMajorInt32Launch_inv L rank σ₀ hRun
+    have hxMem : x ∈ f.trace := by rw [hSplit]; simp
+    obtain ⟨o, hoMem, hoEv⟩ := List.mem_filterMap.mp hxMem
+    have ho := hInv.2.1 o hoMem
+    refine ⟨fun b hb _ => False.elim (ho.2.2.2.1 x.1 x.2 b hoEv hb),
+      fun cmp n m _ hw _ => False.elim (ho.2.2.2.2 x.1 c cmp n m (by rw [← hw]; exact hoEv))⟩
+
+private theorem k22RowMajorInt32Launch_step_ready (L : LayoutParams) (rank : Rank)
+    (f : Config Nat) {k : Nat} (hR : f.pc (.rank rank) = some (.ready k)) :
+    step (k22RowMajorInt32Launch L rank) f (.agent (.rank rank))
+      { f with
+        history := f.history ++ [Occurrence.segment (.rank rank) ∅ ∅]
+        pc := Function.update f.pc (.rank rank)
+          (((k22RowMajorInt32Launch L rank).program (.rank rank) |>.next k f.mem).cursor) } := by
+  have hcode : k22EmptySeg (.rank rank) = ((k22RowMajorInt32Launch L rank).program (.rank rank)).segment k := by
+    simp [k22RowMajorInt32Launch]
+  have hRaw := step.segment (l := k22RowMajorInt32Launch L rank) (s := f) (a := .rank rank) (pc := k)
+    (seg := k22EmptySeg (.rank rank)) (mem := f.mem) hR hcode rfl
+    (fun _ hp => by simp [k22EmptySeg] at hp) rfl
+  simpa [k22EmptySeg] using hRaw
+
+private theorem k22RowMajorInt32Launch_step_wait (L : LayoutParams) (rank : Rank) (σ₀ : DistState)
+    (f : Config Nat) (hInv : k22RefInv L rank σ₀ f) {k : Nat}
+    (hk : k < (k22RowMajorInt32Stores L rank).length)
+    (hW : f.pc (.rank rank) = some (.waiting
+      ⟨.rank rank, .access .store ((k22RowMajorInt32Stores L rank)[k]'hk).1 .plain,
+        .store ((k22RowMajorInt32Stores L rank)[k]'hk).2⟩ [] (fun _ => k + 1))) :
+    let em : Emission := ⟨.rank rank, .access .store ((k22RowMajorInt32Stores L rank)[k]'hk).1 .plain,
+      .store ((k22RowMajorInt32Stores L rank)[k]'hk).2⟩
+    step (k22RowMajorInt32Launch L rank) f (.agent (.rank rank))
+      { f with
+        mem := canonicalCellWrites.put f.mem ((k22RowMajorInt32Stores L rank)[k]'hk).1
+          ((k22RowMajorInt32Stores L rank)[k]'hk).2
+        history := f.history ++ [Occurrence.issued (.rank rank) em]
+        pc := Function.update f.pc (.rank rank) (some (.ready (k + 1))) } := by
+  intro em
+  have hPend := hInv.1
+  have hHist := hInv.2.1
+  have hNoInit : NoInitiateHist f.history := fun o ho ag tr heq => (hHist o ho).2.2.1 ag tr heq
+  let f2 : Config Nat := { f with
+    mem := canonicalCellWrites.put f.mem ((k22RowMajorInt32Stores L rank)[k]'hk).1
+      ((k22RowMajorInt32Stores L rank)[k]'hk).2
+    history := f.history ++ [Occurrence.issued (.rank rank) em]
+    pc := Function.update f.pc (.rank rank) (some (.ready (k + 1))) }
+  have hFG : FireGroup (k22RowMajorInt32Launch L rank) (.rank rank) f.toMachine [em] f2.toMachine [none] := by
+    refine FireGroup.cons ?_ ?_ (not_pendingFence_of_nil (s := f.toMachine) hPend _) (Fire.store _ _ _ _) (.nil _)
+    · intro kind p mode hm
+      simp only [em, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+      rcases hm with ⟨rfl, rfl, rfl⟩
+      have hSp := k22RowMajorInt32Stores_space L rank (List.getElem_mem hk)
+      simp [em, AccessibleAt, Accessible, Agent.rankOf, hSp]
+    · intro _ p _ _; exact not_inFlight_of_noInitiate hNoInit p
+  exact step.fire hW (fun x hx => by
+    have hx' : x = em := List.mem_singleton.mp hx; subst hx'; rfl) hFG
+
+private theorem k22RowMajorInt32Launch_canComplete_from (L : LayoutParams) (rank : Rank)
+    (σ₀ : DistState) :
+    ∀ n (f : Config Nat), k22RefInv L rank σ₀ f →
+      (∀ k, f.pc (.rank rank) = some (.ready k) → (k22RowMajorInt32Stores L rank).length - k ≤ n) →
+      (∀ k (_ : k < (k22RowMajorInt32Stores L rank).length) em cont,
+        f.pc (.rank rank) = some (.waiting em [] cont) →
+        (k22RowMajorInt32Stores L rank).length - k ≤ n) →
+      ∃ sched final, Run (k22RowMajorInt32Launch L rank) f sched final ∧ Complete final := by
+  intro n
+  induction n with
+  | zero =>
+    intro f hInv hReady hWait
+    obtain ⟨hPend, _, hOther, k, hkLe, _, hPC⟩ := hInv
+    rcases hPC with hR | ⟨hk, hW⟩ | ⟨_, hN⟩
+    · have hkGe : (k22RowMajorInt32Stores L rank).length ≤ k :=
+        Nat.sub_eq_zero_iff_le.mp (Nat.le_zero.mp (hReady k hR))
+      have hkEq : k = (k22RowMajorInt32Stores L rank).length := Nat.le_antisymm hkLe hkGe
+      subst hkEq
+      have hStep := k22RowMajorInt32Launch_step_ready L rank f hR
+      refine ⟨[.agent (.rank rank)], _, .cons hStep (.nil _), ⟨fun a => ?_, fun o ho => by rw [hPend] at ho; cases ho⟩⟩
+      by_cases ha : a = .rank rank
+      · subst ha
+        simp [k22RowMajorInt32Launch, Next.cursor]
+      · simp only [Function.update_of_ne ha]; exact hOther a ha
+    · have hB := hWait k hk _ _ hW; omega
+    · refine ⟨[], f, .nil _, ⟨fun a => ?_, fun o ho => by rw [hPend] at ho; cases ho⟩⟩
+      by_cases ha : a = .rank rank
+      · subst ha; exact hN
+      · exact hOther a ha
+  | succ n' ih =>
+    intro f hInv hReady hWait
+    obtain ⟨hPend, hHist, hOther, k, hkLe, hMem, hPC⟩ := hInv
+    rcases hPC with hR | ⟨hk, hW⟩ | ⟨_, hN⟩
+    · by_cases hkLt : k < (k22RowMajorInt32Stores L rank).length
+      · have hStep1 := k22RowMajorInt32Launch_step_ready L rank f hR
+        let em : Emission := ⟨.rank rank, .access .store ((k22RowMajorInt32Stores L rank)[k]'hkLt).1 .plain,
+          .store ((k22RowMajorInt32Stores L rank)[k]'hkLt).2⟩
+        let f1 : Config Nat := { f with
+          history := f.history ++ [Occurrence.segment (.rank rank) ∅ ∅]
+          pc := Function.update f.pc (.rank rank)
+            (((k22RowMajorInt32Launch L rank).program (.rank rank) |>.next k f.mem).cursor) }
+        have hW1 : f1.pc (.rank rank) = some (.waiting em [] (fun _ => k + 1)) := by
+          simp [f1, em, k22RowMajorInt32Launch, List.getElem?_eq_getElem hkLt, Next.cursor]
+        have hInv1 : k22RefInv L rank σ₀ f1 := by
+          refine ⟨hPend, ?_, (fun a ha => by simp [f1, Function.update_of_ne ha]; exact hOther a ha),
+            k, hkLe, hMem, Or.inr (Or.inl ⟨hkLt, hW1⟩)⟩
+          intro o ho
+          rcases List.mem_append.mp ho with h1 | h2
+          · exact hHist o h1
+          · simp only [List.mem_singleton] at h2; subst h2
+            exact ⟨rfl, rfl, (fun _ _ h => by cases h), (fun _ _ _ h => by cases h), (fun _ _ _ _ _ h => by cases h)⟩
+        have hStep2 := k22RowMajorInt32Launch_step_wait L rank σ₀ f1 hInv1 hkLt hW1
+        let f2 : Config Nat := { f1 with
+          mem := canonicalCellWrites.put f1.mem ((k22RowMajorInt32Stores L rank)[k]'hkLt).1
+            ((k22RowMajorInt32Stores L rank)[k]'hkLt).2
+          history := f1.history ++ [Occurrence.issued (.rank rank) em]
+          pc := Function.update f1.pc (.rank rank) (some (.ready (k + 1))) }
+        have hInv2 : k22RefInv L rank σ₀ f2 := by
+          refine ⟨hPend, ?_, (fun a ha => by simp [f2, f1, Function.update_of_ne ha]; exact hOther a ha),
+            k + 1, Nat.succ_le_of_lt hkLt, ?_, Or.inl (by simp [f2])⟩
+          · intro o ho
+            rcases List.mem_append.mp ho with h1 | h2
+            · exact hInv1.2.1 o h1
+            · simp only [List.mem_singleton] at h2; subst h2
+              exact ⟨rfl, rfl, (fun _ _ h => by simp [Occurrence.event?, em] at h),
+                (fun _ _ _ he hb => by
+                  simp only [Occurrence.event?, em, Option.some.injEq, Prod.mk.injEq] at he
+                  rcases he with ⟨-, rfl⟩; simp [Event.bump?] at hb),
+                (fun _ _ _ _ _ h => by simp [Occurrence.event?, em] at h)⟩
+          · change canonicalCellWrites.put f.mem ((k22RowMajorInt32Stores L rank)[k]'hkLt).1
+              ((k22RowMajorInt32Stores L rank)[k]'hkLt).2 =
+              applyStores σ₀ ((k22RowMajorInt32Stores L rank).take (k + 1))
+            rw [hMem, List.take_succ_eq_append_getElem hkLt, applyStores_append]; rfl
+        have hBound : (k22RowMajorInt32Stores L rank).length - k ≤ n' + 1 := hReady k hR
+        obtain ⟨sched', final, hRun', hComp'⟩ := ih f2 hInv2
+          (fun k' hk' => by
+            simp only [f2, Function.update_self, Option.some.injEq, Cursor.ready.injEq] at hk'
+            subst hk'; omega)
+          (fun _ _ _ _ hw => by simp [f2] at hw)
+        exact ⟨.agent (.rank rank) :: .agent (.rank rank) :: sched', final,
+          .cons hStep1 (.cons hStep2 hRun'), hComp'⟩
+      · have hkEq : k = (k22RowMajorInt32Stores L rank).length :=
+          Nat.le_antisymm hkLe (Nat.not_lt.mp hkLt)
+        subst hkEq
+        have hStep := k22RowMajorInt32Launch_step_ready L rank f hR
+        refine ⟨[.agent (.rank rank)], _, .cons hStep (.nil _), ⟨fun a => ?_, fun o ho => by rw [hPend] at ho; cases ho⟩⟩
+        by_cases ha : a = .rank rank
+        · subst ha
+          simp [k22RowMajorInt32Launch, Next.cursor]
+        · simp only [Function.update_of_ne ha]; exact hOther a ha
+    · have hInvOrig : k22RefInv L rank σ₀ f := ⟨hPend, hHist, hOther, k, hkLe, hMem, Or.inr (Or.inl ⟨hk, hW⟩)⟩
+      have hStep2 := k22RowMajorInt32Launch_step_wait L rank σ₀ f hInvOrig hk hW
+      let em : Emission := ⟨.rank rank, .access .store ((k22RowMajorInt32Stores L rank)[k]'hk).1 .plain,
+        .store ((k22RowMajorInt32Stores L rank)[k]'hk).2⟩
+      let f2 : Config Nat := { f with
+        mem := canonicalCellWrites.put f.mem ((k22RowMajorInt32Stores L rank)[k]'hk).1
+          ((k22RowMajorInt32Stores L rank)[k]'hk).2
+        history := f.history ++ [Occurrence.issued (.rank rank) em]
+        pc := Function.update f.pc (.rank rank) (some (.ready (k + 1))) }
+      have hInv2 : k22RefInv L rank σ₀ f2 := by
+        refine ⟨hPend, ?_, (fun a ha => by simp [f2, Function.update_of_ne ha]; exact hOther a ha),
+          k + 1, Nat.succ_le_of_lt hk, ?_, Or.inl (by simp [f2])⟩
+        · intro o ho
+          rcases List.mem_append.mp ho with h1 | h2
+          · exact hHist o h1
+          · simp only [List.mem_singleton] at h2; subst h2
+            exact ⟨rfl, rfl, (fun _ _ h => by simp [Occurrence.event?, em] at h),
+              (fun _ _ _ he hb => by
+                simp only [Occurrence.event?, em, Option.some.injEq, Prod.mk.injEq] at he
+                rcases he with ⟨-, rfl⟩; simp [Event.bump?] at hb),
+              (fun _ _ _ _ _ h => by simp [Occurrence.event?, em] at h)⟩
+        · change canonicalCellWrites.put f.mem ((k22RowMajorInt32Stores L rank)[k]'hk).1
+            ((k22RowMajorInt32Stores L rank)[k]'hk).2 =
+            applyStores σ₀ ((k22RowMajorInt32Stores L rank).take (k + 1))
+          rw [hMem, List.take_succ_eq_append_getElem hk, applyStores_append]; rfl
+      have hBound : (k22RowMajorInt32Stores L rank).length - k ≤ n' + 1 := hWait k hk _ _ hW
+      obtain ⟨sched', final, hRun', hComp'⟩ := ih f2 hInv2
+        (fun k' hk' => by
+          simp only [f2, Function.update_self, Option.some.injEq, Cursor.ready.injEq] at hk'
+          subst hk'; omega)
+        (fun _ _ _ _ hw => by simp [f2] at hw)
+      exact ⟨.agent (.rank rank) :: sched', final, .cons hStep2 hRun', hComp'⟩
+    · refine ⟨[], f, .nil _, ⟨fun a => ?_, fun o ho => by rw [hPend] at ho; cases ho⟩⟩
+      by_cases ha : a = .rank rank
+      · subst ha; exact hN
+      · exact hOther a ha
+
+/-- Reference row-major/int32 launch satisfies `RankLocalLaunch rank`. -/
+theorem k22RowMajorInt32Launch_rankLocalLaunch (L : LayoutParams) (rank : Rank) :
+    RankLocalLaunch rank (k22RowMajorInt32Launch L rank) where
+  start_rank a hs := by
+    simp only [k22RowMajorInt32Launch] at hs
+    split_ifs at hs with ha
+    · subst ha; rfl
+    · simp at hs
+  next_other a _ _ ha := by
+    have hne : a ≠ .rank rank := fun heq => ha (by rw [heq]; rfl)
+    simp only [k22RowMajorInt32Launch, if_neg hne]; rfl
+  cells_local σ₁ σ₂ p v _ := by
+    refine ⟨rfl, (fun q hq => by simp [k22RowMajorInt32Launch, canonicalCellWrites, DistState.putCell, hq]),
+      (fun _ => rfl), by simp [k22RowMajorInt32Launch, canonicalCellWrites, DistState.putCell]⟩
+  seg_reads_rank a _ _ _ _ hp := by
+    simp only [k22RowMajorInt32Launch] at hp; split_ifs at hp <;> simp [k22EmptySeg, idleAgentProgram] at hp
+  seg_writes_rank a _ _ _ _ hp := by
+    simp only [k22RowMajorInt32Launch] at hp; split_ifs at hp <;> simp [k22EmptySeg, idleAgentProgram] at hp
+  seg_reads_agree a _ _ _ _ _ := by
+    simp only [k22RowMajorInt32Launch]; split_ifs <;> rfl
+  seg_writes_agree a _ _ _ _ _ := by
+    simp only [k22RowMajorInt32Launch]; split_ifs <;> rfl
+  seg_run_local a _ σ₁ σ₂ m₁ _ hAgree hrun := by
+    simp only [k22RowMajorInt32Launch] at hrun
+    split_ifs at hrun with ha
+    · simp only [k22EmptySeg, Option.some.injEq] at hrun; subst hrun
+      exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, σ₂, by simp [k22RowMajorInt32Launch, ha, k22EmptySeg], hAgree⟩
+    · simp only [idleAgentProgram, Option.some.injEq] at hrun; subst hrun
+      exact ⟨fun _ _ => rfl, fun _ _ => rfl, rfl, σ₂, by simp [k22RowMajorInt32Launch, ha, idleAgentProgram], hAgree⟩
+  next_agree a _ _ _ _ _ := by
+    simp only [k22RowMajorInt32Launch]; split_ifs <;> rfl
+  emit_rank a pc _ h t _ _ hnx x hx := by
+    simp only [k22RowMajorInt32Launch] at hnx
+    split_ifs at hnx with ha
+    · subst ha
+      dsimp only at hnx
+      cases hm : (k22RowMajorInt32Stores L rank)[pc]? with
+      | none => simp [hm] at hnx
+      | some pv =>
+        simp only [hm, Next.emitGroup.injEq] at hnx
+        obtain ⟨rfl, rfl, -⟩ := hnx
+        have hx' : x = _ := List.mem_singleton.mp hx
+        subst hx'
+        have hSp := k22RowMajorInt32Stores_space L rank (List.mem_of_getElem? hm)
+        refine ⟨rfl, (fun _ hc => by cases hc),
+          (fun ak p m hm' => by
+            simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hm'
+            rcases hm' with ⟨-, rfl, -⟩; simp [addrRank, spaceRank, hSp]),
+          (fun _ hb => by simp [Event.bump?] at hb),
+          (fun _ _ _ _ hw => by cases hw)⟩
+    · simp [idleAgentProgram] at hnx
+
+/-- Family of reference row-major/int32 launches satisfies `MultiRankCompat`. -/
+noncomputable def k22RowMajorInt32Launch_multiRankCompat (P : DispatchParams)
+    (threads expertsPerSM ranksPerSM : Nat)
+    (hThreads : 0 < threads)
+    (hExpertsPerSM : 0 < expertsPerSM) (hExpertsPerSMLe : expertsPerSM ≤ threads)
+    (hRanksPerSM : 0 < ranksPerSM) (hRanksPerSMLe : ranksPerSM ≤ threads) :
+    MultiRankCompat P.numRanks (fun r : Fin P.numRanks =>
+      k22RowMajorInt32Launch (k22RankLayout P r threads expertsPerSM ranksPerSM
+        hThreads hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe) r.val) where
+  symm _ := Bool.false
+  reach := .global
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster _ := none
+  cells := canonicalCellWrites
+  symm_eq _ := rfl
+  reach_eq _ := rfl
+  gridRank_eq _ := rfl
+  abstractInitial_eq _ _ _ := rfl
+  roster_eq _ _ _ := rfl
+  cells_eq _ := rfl
+
+/-- UNSIGNED. **Non-Vacuity of `GenK22CorrectOf` at `(k22RowMajorAddrMap, k22Int32ValMap)`:**
+the minimal reference rank-local launch `k22RowMajorInt32Launch L r` inhabits `GenK22CorrectOf`
+at the exact row-major address map and int32 value map used by the G-layout K22→K23 bridge and
+6-stage chain. -/
+theorem k22RowMajorInt32Launch_satisfies_genK22CorrectOf (L : LayoutParams) (r : Rank)
+    (cfg : K22BarrierCfg) (clearCfg : K22ClearCfg) (σ₀ : DistState) :
+    GenK22CorrectOf (k22RowMajorInt32Launch L r) L r cfg clearCfg
+      (k22RowMajorAddrMap L.numRanks) k22Int32ValMap σ₀ := by
+  intro _ _
+  let l := k22RowMajorInt32Launch L r
+  let stores := k22RowMajorInt32Stores L r
+  have hDRF : DRF l σ₀ := by
+    intro sched f hRun hRace
+    have hInv := k22RowMajorInt32Launch_inv L r σ₀ hRun
+    rcases hRace with ⟨i, j, x, y, p, k, k', m, m', hij, hxi, hyj, _, _, _, _, hNoHB⟩
+    have hxMem : x ∈ f.history := List.mem_of_getElem? hxi
+    have hyMem : y ∈ f.history := List.mem_of_getElem? hyj
+    exact hNoHB (.single ⟨x, y, hxi, hyj, hij,
+      Or.inl ⟨.rank r, (hInv.2.1 x hxMem).1, (hInv.2.1 y hyMem).1⟩⟩)
+  have hNoFault : ∀ sched f, Run l (l.initial σ₀) sched f → ¬ Fault l f := by
+    intro sched f hRun hF
+    have hInv := k22RowMajorInt32Launch_inv L r σ₀ hRun
+    have ⟨hPend, _, hOther, k, _, _, hPC⟩ := hInv
+    rcases hF with ⟨a, cursor, hAtPC, hNoStep, _⟩ | ⟨o, ho, _⟩
+    · have haEq : a = .rank r := by
+        by_contra hne; rw [hOther a hne] at hAtPC; cases hAtPC
+      subst haEq
+      rcases hPC with hR | ⟨hk, hW⟩ | ⟨_, hN⟩
+      · exact hNoStep ⟨_, k22RowMajorInt32Launch_step_ready L r f hR⟩
+      · exact hNoStep ⟨_, k22RowMajorInt32Launch_step_wait L r σ₀ f hInv hk hW⟩
+      · rw [hN] at hAtPC; cases hAtPC
+    · rw [hPend] at ho; cases ho
+  have hCanComp : CanCompleteFromEveryPrefix l σ₀ := by
+    intro sched f hRun
+    exact k22RowMajorInt32Launch_canComplete_from L r σ₀ stores.length f
+      (k22RowMajorInt32Launch_inv L r σ₀ hRun) (fun _ _ => Nat.sub_le _ _) (fun _ _ _ _ _ => Nat.sub_le _ _)
+  have hComp : Completes l σ₀ := by
+    obtain ⟨sched, final, hRun, hC⟩ := hCanComp [] (l.initial σ₀) (.nil _)
+    exact ⟨sched, final, hRun, hC, hDRF sched final hRun⟩
+  refine ⟨hDRF, hNoFault, hCanComp, hComp,
+    ⟨⟨k22RowMajorInt32Launch_soundLaunch L r, hDRF, hNoFault⟩, fun sched f hRun hC => ?_⟩⟩
+  have hInv := k22RowMajorInt32Launch_inv L r σ₀ hRun
+  obtain ⟨_, _, _, k, hkLe, hMem, hPC⟩ := hInv
+  have hkEq : k = stores.length := by
+    rcases hPC with hR | ⟨_, hW⟩ | ⟨heq, _⟩
+    · rw [hC.1 (.rank r)] at hR; cases hR
+    · rw [hC.1 (.rank r)] at hW; cases hW
+    · exact heq
+  subst hkEq
+  rw [List.take_length] at hMem
+  have hUniq := k22RowMajorInt32Stores_unique L r
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro e
+    rw [hMem, show k22RowMajorAddrMap L.numRanks (numTokensPerExpertAddr r e.val) =
+      numTokensPerExpertAddr r e.val by simp [k22RowMajorAddrMap, numTokensPerExpertAddr]]
+    exact applyStores_cell_of_mem σ₀ stores hUniq
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_map.mpr ⟨e, List.mem_finRange e, rfl⟩)))
+  · intro d
+    rw [hMem, show k22RowMajorAddrMap L.numRanks (numTokensPerRankAddr r d.val) =
+      numTokensPerRankAddr r d.val by simp [k22RowMajorAddrMap, numTokensPerRankAddr]]
+    exact applyStores_cell_of_mem σ₀ stores hUniq
+      (List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨d, List.mem_finRange d, rfl⟩)))
+  · intro t d
+    rw [hMem, k22RowMajorAddrMap_isTokenInRank]
+    exact applyStores_cell_of_mem σ₀ stores hUniq
+      (List.mem_append_right _ (List.mem_flatMap.mpr
+        ⟨t, List.mem_finRange t, List.mem_map.mpr ⟨d, List.mem_finRange d, rfl⟩⟩))
+  · intro p hNotWr
+    left
+    rw [hMem]
+    refine applyStores_cell_of_not_mem σ₀ stores p (fun v hv => ?_)
+    obtain ⟨q, hqWr, hqEq⟩ := k22RowMajorInt32Stores_written L r hv
+    exact hNotWr q hqWr hqEq
+
+private theorem witness_h256 : 0 < 256 := by decide
+private theorem witness_h4 : 0 < 4 := by decide
+private theorem witness_h4le : 4 ≤ 256 := by decide
+private theorem witness_h8 : 0 < 8 := by decide
+private theorem witness_h8le : 8 ≤ 256 := by decide
+private theorem witness_h2 : 0 < 2 := by decide
+private theorem witness_h2le3 : 2 ≤ 3 := by decide
+private theorem witness_hCap3 : 2 + (2 - 1) ≤ 3 := by decide
+private theorem witness_hSent2 :
+    concreteExtWitnessParams.numTokens ≤ VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric.k27Sentinel := by
+  norm_num [concreteExtWitnessParams, VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric.k27Sentinel]
+private theorem witness_hSent3 :
+    threeRankExtWitnessParams.numTokens ≤ VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric.k27Sentinel := by
+  norm_num [threeRankExtWitnessParams, VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric.k27Sentinel]
+
 /-- UNSIGNED. **Zero-Binder Concrete Non-Vacuity Witness 1 (2-Rank & 3-Rank Generic Combinator +
-L1 Row-Major/Int32 → K23 Entry Bridge):**
-1. Instantiates `multiRankGenK22_correct` with the real per-rank `k22Launch` family on both
-   `concreteExtWitnessParams` (`N = 2`) and `threeRankExtWitnessParams` (`N = 3`), exhibiting
+Full 6-Stage Row-Major/Int32 Concurrent Launch Run):**
+1. Instantiates `multiRankGenK22_correct` with the real per-rank `k22Launch` family (`φ = id, ψ = id`)
+   on both `concreteExtWitnessParams` (`N = 2`) and `threeRankExtWitnessParams` (`N = 3`), exhibiting
    complete, race-free, fault-free concurrent multi-rank K22 runs discharging `memRoutedExtK23Launch`
    → `AfterNotifyExtDispatchWithChPrefix`.
-2. Instantiates the G-layout `K22RowMajorInt32EntryForK23` → `transportStateUnderAddrValMap` →
-   `memRoutedExtK23Launch` → `AfterNotifyExtDispatchWithChPrefix` + `AfterNotifyExtDispatchWithChPrefixRowMajor`
-   bridge on both `concreteExtWitnessParams` (`N = 2`) and `threeRankExtWitnessParams` (`N = 3`). -/
+2. Instantiates `deepep_genK22_to_k23_and_chain_completes` (ALL 6 stages: concurrent
+   `multiRankDisjointLaunch` → `transportStateUnderAddrValMap` → `memRoutedExtK23Launch` →
+   `memRoutedExtDispatchLaunch` → `applyLocalExpertsExt` → `repairedExtK27Launch` →
+   `resetK28GeneralSharedMem` → `generalCombineS4Launch`) on the minimal reference row-major/int32
+   launch `k22RowMajorInt32Launch` (`φ = k22RowMajorAddrMap, ψ = k22Int32ValMap`) at BOTH `N = 2`
+   and `N = 3`, proving non-vacuity of the full G-layout chain from a real concurrent S4 launch run. -/
 theorem deepep_gap6_multirank_genK22_concrete_witness :
     let E2 := concreteExtWitnessParams
     let E3 := threeRankExtWitnessParams
     let l2 := fun r : Fin E2.numRanks =>
       k22Launch (k22RankLayout E2.toDispatchParams r 256 4 8
-        (by decide) (by decide) (by decide) (by decide) (by decide)) r.val {}
+        witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le) r.val {}
     let c2 := k22Launch_multiRankCompat E2.toDispatchParams 256 4 8
-      (by decide) (by decide) (by decide) (by decide) (by decide) {}
+      witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le {}
     let l3 := fun r : Fin E3.numRanks =>
       k22Launch (k22RankLayout E3.toDispatchParams r 256 4 8
-        (by decide) (by decide) (by decide) (by decide) (by decide)) r.val {}
+        witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le) r.val {}
     let c3 := k22Launch_multiRankCompat E3.toDispatchParams 256 4 8
-      (by decide) (by decide) (by decide) (by decide) (by decide) {}
+      witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le {}
+    let l2G := fun r : Fin E2.numRanks =>
+      k22RowMajorInt32Launch (k22RankLayout E2.toDispatchParams r 256 4 8
+        witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le) r.val
+    let c2G := k22RowMajorInt32Launch_multiRankCompat E2.toDispatchParams 256 4 8
+      witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
+    let l3G := fun r : Fin E3.numRanks =>
+      k22RowMajorInt32Launch (k22RankLayout E3.toDispatchParams r 256 4 8
+        witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le) r.val
+    let c3G := k22RowMajorInt32Launch_multiRankCompat E3.toDispatchParams 256 4 8
+      witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
+    let G2 := genCombineParamsOfDispatch E2 E2.toDispatchParams.routing 3 2 2
+      witness_h2 witness_h2 witness_h2le3 witness_hSent2
+    let G3 := genCombineParamsOfDispatch E3 E3.toDispatchParams.routing 3 2 2
+      witness_h2 witness_h2 witness_h2le3 witness_hSent3
     (∃ s22 f22 s23 f23,
       Run (multiRankDisjointLaunch E2.numRanks l2 c2)
         ((multiRankDisjointLaunch E2.numRanks l2 c2).initial (mkGarbageSendHeadState 2)) s22 f22 ∧
       Complete f22 ∧ ¬ DataRace (multiRankDisjointLaunch E2.numRanks l2 c2) f22.history ∧
-      Run (memRoutedExtK23Launch 2 2 6) ((memRoutedExtK23Launch 2 2 6).initial f22.mem) s23 f23 ∧
+      Run (memRoutedExtK23Launch E2.numRanks E2.numChannels E2.numTokens)
+        ((memRoutedExtK23Launch E2.numRanks E2.numChannels E2.numTokens).initial f22.mem) s23 f23 ∧
       Complete f23 ∧ AfterNotifyExtDispatchWithChPrefix E2 f23.mem) ∧
     (∃ s22 f22 s23 f23,
       Run (multiRankDisjointLaunch E3.numRanks l3 c3)
         ((multiRankDisjointLaunch E3.numRanks l3 c3).initial (mkGarbageSendHeadState 3)) s22 f22 ∧
       Complete f22 ∧ ¬ DataRace (multiRankDisjointLaunch E3.numRanks l3 c3) f22.history ∧
-      Run (memRoutedExtK23Launch 3 2 4) ((memRoutedExtK23Launch 3 2 4).initial f22.mem) s23 f23 ∧
+      Run (memRoutedExtK23Launch E3.numRanks E3.numChannels E3.numTokens)
+        ((memRoutedExtK23Launch E3.numRanks E3.numChannels E3.numTokens).initial f22.mem) s23 f23 ∧
       Complete f23 ∧ AfterNotifyExtDispatchWithChPrefix E3 f23.mem) ∧
-    (let σ2G := mkGenK22OutputState E2.toDispatchParams (mkGarbageSendHeadState 2);
-     let σ2H := transportStateUnderAddrValMap (k22RowMajorAddrMap 2) k22RegionValMapInv σ2G;
-     ∃ s23 f23,
-       Run (memRoutedExtK23Launch 2 2 6) ((memRoutedExtK23Launch 2 2 6).initial σ2H) s23 f23 ∧
-       Complete f23 ∧ AfterNotifyExtDispatchWithChPrefix E2 f23.mem ∧
-       AfterNotifyExtDispatchWithChPrefixRowMajor E2
-         (transportStateUnderMap (deepepChainAddrMapInv 2 2) f23.mem)) ∧
-    (let σ3G := mkGenK22OutputState E3.toDispatchParams (mkGarbageSendHeadState 3);
-     let σ3H := transportStateUnderAddrValMap (k22RowMajorAddrMap 3) k22RegionValMapInv σ3G;
-     ∃ s23 f23,
-       Run (memRoutedExtK23Launch 3 2 4) ((memRoutedExtK23Launch 3 2 4).initial σ3H) s23 f23 ∧
-       Complete f23 ∧ AfterNotifyExtDispatchWithChPrefix E3 f23.mem ∧
-       AfterNotifyExtDispatchWithChPrefixRowMajor E3
-         (transportStateUnderMap (deepepChainAddrMapInv 3 2) f23.mem)) := by
-  intro E2 E3 l2 c2 l3 c3
+    (∃ s22 f22 s23 f23 s25 f25 s27 f27 s28 f28,
+      Run (multiRankDisjointLaunch E2.numRanks l2G c2G)
+        ((multiRankDisjointLaunch E2.numRanks l2G c2G).initial (mkGarbageSendHeadState 2)) s22 f22 ∧
+      Complete f22 ∧ ¬ DataRace (multiRankDisjointLaunch E2.numRanks l2G c2G) f22.history ∧
+      K22RowMajorInt32EntryForK23 E2.toDispatchParams f22.mem ∧
+      Run (memRoutedExtK23Launch E2.numRanks E2.numChannels E2.numTokens)
+        ((memRoutedExtK23Launch E2.numRanks E2.numChannels E2.numTokens).initial
+          (transportStateUnderAddrValMap (k22RowMajorAddrMap E2.numRanks) k22RegionValMapInv f22.mem))
+        s23 f23 ∧ Complete f23 ∧
+      ¬ DataRace (memRoutedExtK23Launch E2.numRanks E2.numChannels E2.numTokens) f23.history ∧
+      Run (memRoutedExtDispatchLaunch E2 repairedExtVariant)
+        ((memRoutedExtDispatchLaunch E2 repairedExtVariant).initial f23.mem) s25 f25 ∧
+      Complete f25 ∧ ¬ DataRace (memRoutedExtDispatchLaunch E2 repairedExtVariant) f25.history ∧
+      Run (repairedExtK27Launch E2.numRanks E2.numChannels E2.numTokens)
+        ((repairedExtK27Launch E2.numRanks E2.numChannels E2.numTokens).initial
+          (applyLocalExpertsExt E2 (witnessVecExpert2H 4) f25.mem)) s27 f27 ∧
+      Complete f27 ∧
+      ¬ DataRace (repairedExtK27Launch E2.numRanks E2.numChannels E2.numTokens) f27.history ∧
+      Run (generalCombineS4Launch G2)
+        ((generalCombineS4Launch G2).initial (resetK28GeneralSharedMem f27.mem)) s28 f28 ∧
+      Complete f28 ∧ ¬ DataRace (generalCombineS4Launch G2) f28.history ∧
+      ¬ Fault (generalCombineS4Launch G2) f28 ∧
+      combineOfGenS4State G2 f28.mem ⟨0, witness_h2⟩ (⟨0, by decide⟩, ⟨0, witness_h2⟩) = 5 ∧
+      combineOfGenS4State G2 f28.mem ⟨0, witness_h2⟩ (⟨3, by decide⟩, ⟨0, witness_h2⟩) = 343 / 2) ∧
+    (∃ s22 f22 s23 f23 s25 f25 s27 f27 s28 f28,
+      Run (multiRankDisjointLaunch E3.numRanks l3G c3G)
+        ((multiRankDisjointLaunch E3.numRanks l3G c3G).initial (mkGarbageSendHeadState 3)) s22 f22 ∧
+      Complete f22 ∧ ¬ DataRace (multiRankDisjointLaunch E3.numRanks l3G c3G) f22.history ∧
+      K22RowMajorInt32EntryForK23 E3.toDispatchParams f22.mem ∧
+      Run (memRoutedExtK23Launch E3.numRanks E3.numChannels E3.numTokens)
+        ((memRoutedExtK23Launch E3.numRanks E3.numChannels E3.numTokens).initial
+          (transportStateUnderAddrValMap (k22RowMajorAddrMap E3.numRanks) k22RegionValMapInv f22.mem))
+        s23 f23 ∧ Complete f23 ∧
+      ¬ DataRace (memRoutedExtK23Launch E3.numRanks E3.numChannels E3.numTokens) f23.history ∧
+      Run (memRoutedExtDispatchLaunch E3 repairedExtVariant)
+        ((memRoutedExtDispatchLaunch E3 repairedExtVariant).initial f23.mem) s25 f25 ∧
+      Complete f25 ∧ ¬ DataRace (memRoutedExtDispatchLaunch E3 repairedExtVariant) f25.history ∧
+      Run (repairedExtK27Launch E3.numRanks E3.numChannels E3.numTokens)
+        ((repairedExtK27Launch E3.numRanks E3.numChannels E3.numTokens).initial
+          (applyLocalExpertsExt E3 (witnessVecExpert2H 6) f25.mem)) s27 f27 ∧
+      Complete f27 ∧
+      ¬ DataRace (repairedExtK27Launch E3.numRanks E3.numChannels E3.numTokens) f27.history ∧
+      Run (generalCombineS4Launch G3)
+        ((generalCombineS4Launch G3).initial (resetK28GeneralSharedMem f27.mem)) s28 f28 ∧
+      Complete f28 ∧ ¬ DataRace (generalCombineS4Launch G3) f28.history ∧
+      ¬ Fault (generalCombineS4Launch G3) f28 ∧
+      combineOfGenS4State G3 f28.mem ⟨0, by decide⟩ (⟨0, by decide⟩, ⟨0, witness_h2⟩) = 6 ∧
+      combineOfGenS4State G3 f28.mem ⟨2, by decide⟩ (⟨3, by decide⟩, ⟨1, by decide⟩) = 139) := by
+  intro E2 E3 l2 c2 l3 c3 l2G c2G l3G c3G G2 G3
   have h2 := multiRankGenK22_correct E2.toDispatchParams 256 4 8
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
     {} dl85CompilerBarrier_satisfiable {} genRankClearBarrier_default
     l2 c2 (fun r => k22Launch_rankLocalLaunch _ r.val {}) (fun _ => id) id (fun _ _ => rfl)
     (mkGarbageSendHeadState 2) (fun r => k22Launch_satisfies_genK22CorrectOf _ r.val {} {} _)
   obtain ⟨s22_2, f22_2, r22_2, comp22_2, drf22_2⟩ := h2.2.2.2.2.1
   have hP22_2 := h2.2.2.2.2.2.2 s22_2 f22_2 r22_2 comp22_2
-  obtain ⟨s23_2, f23_2, r23_2, comp23_2, -⟩ := memRoutedExtK23_completes 2 2 6 f22_2.mem
+  obtain ⟨s23_2, f23_2, r23_2, comp23_2, -⟩ :=
+    memRoutedExtK23_completes E2.numRanks E2.numChannels E2.numTokens f22_2.mem
   have hA23_2 := memRoutedExtK23_discharges_extDispatchWithChPrefix E2 f22_2.mem hP22_2.1
     hP22_2.2.2.1 hP22_2.2.2.2.1 r23_2 comp23_2
   have h3 := multiRankGenK22_correct E3.toDispatchParams 256 4 8
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
     {} dl85CompilerBarrier_satisfiable {} genRankClearBarrier_default
     l3 c3 (fun r => k22Launch_rankLocalLaunch _ r.val {}) (fun _ => id) id (fun _ _ => rfl)
     (mkGarbageSendHeadState 3) (fun r => k22Launch_satisfies_genK22CorrectOf _ r.val {} {} _)
   obtain ⟨s22_3, f22_3, r22_3, comp22_3, drf22_3⟩ := h3.2.2.2.2.1
   have hP22_3 := h3.2.2.2.2.2.2 s22_3 f22_3 r22_3 comp22_3
-  obtain ⟨s23_3, f23_3, r23_3, comp23_3, -⟩ := memRoutedExtK23_completes 3 2 4 f22_3.mem
+  obtain ⟨s23_3, f23_3, r23_3, comp23_3, -⟩ :=
+    memRoutedExtK23_completes E3.numRanks E3.numChannels E3.numTokens f22_3.mem
   have hA23_3 := memRoutedExtK23_discharges_extDispatchWithChPrefix E3 f22_3.mem hP22_3.1
     hP22_3.2.2.1 hP22_3.2.2.2.1 r23_3 comp23_3
-  -- G-layout row-major int32 -> K23 at N=2 and N=3
-  let σ2G := mkGenK22OutputState E2.toDispatchParams (mkGarbageSendHeadState 2)
-  let σ2H := transportStateUnderAddrValMap (k22RowMajorAddrMap 2) k22RegionValMapInv σ2G
-  obtain ⟨s23_2g, f23_2g, r23_2g, comp23_2g, -⟩ := memRoutedExtK23_completes 2 2 6 σ2H
-  have hB2 := (k22RowMajorInt32Entry_transport_discharges_memRoutedExtK23 E2 σ2G
-    (mkGenK22OutputState_satisfies_entry E2.toDispatchParams _)).2.2.2.2.2 s23_2g f23_2g r23_2g comp23_2g
-  let σ3G := mkGenK22OutputState E3.toDispatchParams (mkGarbageSendHeadState 3)
-  let σ3H := transportStateUnderAddrValMap (k22RowMajorAddrMap 3) k22RegionValMapInv σ3G
-  obtain ⟨s23_3g, f23_3g, r23_3g, comp23_3g, -⟩ := memRoutedExtK23_completes 3 2 4 σ3H
-  have hB3 := (k22RowMajorInt32Entry_transport_discharges_memRoutedExtK23 E3 σ3G
-    (mkGenK22OutputState_satisfies_entry E3.toDispatchParams _)).2.2.2.2.2 s23_3g f23_3g r23_3g comp23_3g
+  -- Full 6-stage row-major/int32 concurrent launch run at N=2 and N=3
+  obtain ⟨s22_2g, f22_2g, s23_2g, f23_2g, s25_2g, f25_2g, s27_2g, f27_2g, s28_2g, f28_2g,
+    r22_2g, c22_2g, d22_2g, e22_2g, r23_2g, c23_2g, d23_2g, r25_2g, c25_2g, d25_2g,
+    r27_2g, c27_2g, d27_2g, r28_2g, c28_2g, d28_2g, nf28_2g, hOut2⟩ :=
+    deepep_genK22_to_k23_and_chain_completes E2 3 2 2 witness_h2 witness_h2 witness_hCap3 witness_hSent2
+      (witnessVecExpert2H 4) 256 4 8 witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
+      {} dl85CompilerBarrier_satisfiable {} genRankClearBarrier_default
+      l2G c2G (fun r => k22RowMajorInt32Launch_rankLocalLaunch _ r.val)
+      (mkGarbageSendHeadState 2) rfl
+      (fun r => k22RowMajorInt32Launch_satisfies_genK22CorrectOf _ r.val {} {} _)
+  have hOut2_00 : combineOfGenS4State G2 f28_2g.mem ⟨0, witness_h2⟩ (⟨0, by decide⟩, ⟨0, witness_h2⟩) = 5 := by
+    refine ((hOut2 ⟨0, witness_h2⟩ ⟨0, by decide⟩ ⟨0, witness_h2⟩).2 (by decide)).trans ?_
+    dsimp only [E2]; unfold topkExpertEvalExt
+    change ∑ j : Fin 2, _ = _
+    rw [Fin.sum_univ_two]; simp only [concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  have hOut2_03 : combineOfGenS4State G2 f28_2g.mem ⟨0, witness_h2⟩ (⟨3, by decide⟩, ⟨0, witness_h2⟩) = 343 / 2 := by
+    refine ((hOut2 ⟨0, witness_h2⟩ ⟨3, by decide⟩ ⟨0, witness_h2⟩).2 (by decide)).trans ?_
+    dsimp only [E2]; unfold topkExpertEvalExt
+    change ∑ j : Fin 2, _ = _
+    rw [Fin.sum_univ_two]; simp only [concreteExtWitnessParams, witnessVecExpert2H]; norm_num
+  obtain ⟨s22_3g, f22_3g, s23_3g, f23_3g, s25_3g, f25_3g, s27_3g, f27_3g, s28_3g, f28_3g,
+    r22_3g, c22_3g, d22_3g, e22_3g, r23_3g, c23_3g, d23_3g, r25_3g, c25_3g, d25_3g,
+    r27_3g, c27_3g, d27_3g, r28_3g, c28_3g, d28_3g, nf28_3g, hOut3⟩ :=
+    deepep_genK22_to_k23_and_chain_completes E3 3 2 2 witness_h2 witness_h2 witness_hCap3 witness_hSent3
+      (witnessVecExpert2H 6) 256 4 8 witness_h256 witness_h4 witness_h4le witness_h8 witness_h8le
+      {} dl85CompilerBarrier_satisfiable {} genRankClearBarrier_default
+      l3G c3G (fun r => k22RowMajorInt32Launch_rankLocalLaunch _ r.val)
+      (mkGarbageSendHeadState 3) rfl
+      (fun r => k22RowMajorInt32Launch_satisfies_genK22CorrectOf _ r.val {} {} _)
+  have hOut3_00 : combineOfGenS4State G3 f28_3g.mem ⟨0, by decide⟩ (⟨0, by decide⟩, ⟨0, witness_h2⟩) = 6 := by
+    refine ((hOut3 ⟨0, by decide⟩ ⟨0, by decide⟩ ⟨0, witness_h2⟩).2 (by decide)).trans ?_
+    dsimp only [E3]; unfold topkExpertEvalExt
+    change ∑ j : Fin 2, _ = _
+    rw [Fin.sum_univ_two]; simp only [threeRankExtWitnessParams, witnessVecExpert2H]; norm_num
+  have hOut3_23 : combineOfGenS4State G3 f28_3g.mem ⟨2, by decide⟩ (⟨3, by decide⟩, ⟨1, by decide⟩) = 139 := by
+    refine ((hOut3 ⟨2, by decide⟩ ⟨3, by decide⟩ ⟨1, by decide⟩).2 (by decide)).trans ?_
+    dsimp only [E3]; unfold topkExpertEvalExt
+    change ∑ j : Fin 2, _ = _
+    rw [Fin.sum_univ_two]; simp only [threeRankExtWitnessParams, witnessVecExpert2H]; norm_num
   exact ⟨⟨s22_2, f22_2, s23_2, f23_2, r22_2, comp22_2, drf22_2, r23_2, comp23_2, hA23_2⟩,
     ⟨s22_3, f22_3, s23_3, f23_3, r22_3, comp22_3, drf22_3, r23_3, comp23_3, hA23_3⟩,
-    ⟨s23_2g, f23_2g, r23_2g, comp23_2g, hB2.1, hB2.2⟩,
-    ⟨s23_3g, f23_3g, r23_3g, comp23_3g, hB3.1, hB3.2⟩⟩
+    ⟨s22_2g, f22_2g, s23_2g, f23_2g, s25_2g, f25_2g, s27_2g, f27_2g, s28_2g, f28_2g,
+      r22_2g, c22_2g, d22_2g, e22_2g, r23_2g, c23_2g, d23_2g, r25_2g, c25_2g, d25_2g,
+      r27_2g, c27_2g, d27_2g, r28_2g, c28_2g, d28_2g, nf28_2g, hOut2_00, hOut2_03⟩,
+    ⟨s22_3g, f22_3g, s23_3g, f23_3g, s25_3g, f25_3g, s27_3g, f27_3g, s28_3g, f28_3g,
+      r22_3g, c22_3g, d22_3g, e22_3g, r23_3g, c23_3g, d23_3g, r25_3g, c25_3g, d25_3g,
+      r27_3g, c27_3g, d27_3g, r28_3g, c28_3g, d28_3g, nf28_3g, hOut3_00, hOut3_23⟩⟩
 
 end ConcreteWitnesses
 
@@ -3302,6 +4061,8 @@ end NegativeControls
 #axiomsClean deepep_genK22_to_k23_and_chain_completes
 #axiomsClean k22Launch_rankLocalLaunch
 #axiomsClean k22Launch_satisfies_genK22CorrectOf
+#axiomsClean k22RowMajorInt32Launch_rankLocalLaunch
+#axiomsClean k22RowMajorInt32Launch_satisfies_genK22CorrectOf
 #axiomsClean deepep_gap6_multirank_genK22_concrete_witness
 #axiomsClean neg_multiRank_sharedCell_not_drf
 #axiomsClean neg_k23_without_int32ValMap_fails_post
