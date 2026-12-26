@@ -32,7 +32,7 @@ def synth(kernel, body=None, bounds=768):
         body = (f'  int token_idx = 0;\n  if {SENDER} {{\n'
                 f'    if ((((((int)threadIdx.x) % 96) >> 5) == 0) && tl::tl_shuffle_elect<32>()) {{\n      x[0] = 1;\n    }}\n'
                 f'{sync}    token_idx = (((int)blockIdx.x) >> 1);\n'
-                f'    while (1) {{\n      if (!((token_idx < num_tokens))) {{ break; }}\n  {sync}'
+                f'    while (1) {{\n      if (!(((((int)blockIdx.x) >> 1) < num_tokens))) {{ break; }}\n  {sync}'
                 f'      token_idx = (token_idx + 1);\n    }}\n  }} else {{\n'
                 + (f'    if (((int)threadIdx.x) < 32) {{\n      x[1] = 2;\n    }} else {{\n  {sync}    }}\n'
                    if kernel == 28 else '    x[2] = 3;\n') + '  }\n')
@@ -137,13 +137,39 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual([f['finding'] for f in m2['findings']], ['not-evaluated'])
 
     def test_warp_index_and_const_loads_are_uniform(self):
-        body = ('  int n = c[((((int64_t)((int)threadIdx.x)) >> (int64_t)5) + (((int)blockIdx.x) >> 1))];\n  n = (n + 1);\n'
-                '  for (int i = 0; i < ((n - (((int)threadIdx.x) >> 5)) / 3); ++i) {\n    __syncwarp();\n  }\n  __syncwarp();\n')
+        body = ('  int n = c[((((int64_t)((int)threadIdx.x)) >> (int64_t)5) + (((int)blockIdx.x) >> 1))];\n'
+                '  if ((0 < ((n - (((int)threadIdx.x) >> 5)) / 3))) {\n    __syncwarp();\n  }\n  __syncwarp();\n')
         source = synth(25, body).replace('(int* __restrict__ x, int num_tokens', '(const int* __restrict__ c, int* __restrict__ x, int num_tokens')
         report = analyze(source)
         self.assertEqual((report['class'], report['findings'], report['not_evaluated']), ('reported', [], 0))
         written = analyze(synth(25, body.replace('c[', 'x[')))
         self.assertEqual([f['finding'] for f in written['findings']], ['not-evaluated'])
+        # a loop counter has two writes, so a loop bound that names it is read by hand
+        counted = analyze(source.replace('if ((0 < ', 'for (int i = 0; (i < ').replace('3))) {', '3)); ++i) {'))
+        self.assertEqual([f['finding'] for f in counted['findings']], ['not-evaluated'])
+
+    def _const_case(self, cond, prelude=''):
+        source = synth(25, f'{prelude}  if ({cond}) {{\n    __syncwarp();\n  }}\n  __syncwarp();\n').replace(
+            '(int* __restrict__ x, int num_tokens', '(const int* __restrict__ c, int* __restrict__ x, int num_tokens')
+        return [d['class'] for d in analyze(source)['calls'][0]['conditions']]
+
+    def test_warp_index_must_be_a_whole_operand(self):
+        # delta review mC: `16 + T >> 5` is `(16 + T) >> 5`, lane-dependent; only `(T >> 5)` as a whole operand counts
+        self.assertEqual(self._const_case('((c[0] + (((int)threadIdx.x) >> 5)) > 1)'), ['warp-uniform'])
+        self.assertEqual(self._const_case('((c[0] + 16 + ((int)threadIdx.x) >> 5) > 1)'), ['not evaluated'])
+        self.assertEqual(self._const_case('(c[0] < ((int)threadIdx.x) >> 5 - 4)'), ['not evaluated'])
+
+    def test_non_const_pointer_or_array_is_not_evaluated(self):
+        # delta review mF: a dereference through a non-const pointer argument
+        self.assertEqual(self._const_case('((c[0] + *(x + (((int)threadIdx.x) >> 5))) > 0)'), ['not evaluated'])
+        self.assertEqual(self._const_case('((c[0] + s[(((int)threadIdx.x) >> 5)]) > 0)',
+                                          '  __shared__ int s[24];\n'), ['not evaluated'])
+
+    def test_rewritten_or_guarded_local_is_not_evaluated(self):
+        # delta review mI: a local written under a lane-dependent guard
+        prelude = '  int vv = 0;\n  if ((((int)threadIdx.x) & 1)) {\n    vv = 1;\n  }\n'
+        self.assertEqual(self._const_case('((c[0] + vv) == 0)', prelude), ['not evaluated'])
+        self.assertEqual(self._const_case('((c[0] + vv) == 0)', '  int vv = (((int)blockIdx.x) >> 1);\n'), ['warp-uniform'])
 
     def test_early_exit_is_unrecognized(self):
         # pre-review m3: a lane-dependent early return before the calls

@@ -52,7 +52,7 @@ condition is classified:
 | Class | Meaning |
 | --- | --- |
 | `lane-dependent` | calls `tl_shuffle_elect`, or names a lane id, `threadIdx.x % 32` or `& 31` (in its text or, transitively, in a write of a local it reads), or takes two values in one warp when evaluated over every lane of every warp of every CTA where the call can run |
-| `warp-uniform` | one value per warp under that evaluation, or it reads, transitively, `threadIdx.x` only as its warp index (`>> k`, `k >= 5`, or `/ m`, `32 | m`), memory only through `const` pointer arguments of the kernel, and no call other than `min` / `max` |
+| `warp-uniform` | one value per warp under that evaluation, or (the rule) it reads, transitively, `threadIdx.x` only as a whole parenthesized warp index `(T >> k)`, `k >= 5`, or `(T / m)`, `32 | m`, memory only through `const` pointer arguments of the kernel, no non-`const` pointer argument, no shared or local array, no local with several writes or a write under a guard or in a loop header, and no call other than `min` / `max` |
 | `not evaluated` | anything else; it is also a `not-evaluated` finding, so it is read by hand and never hidden behind an empty findings list |
 
 The transitive reading takes every write of a local and ignores the control around the writes, so it does not see
@@ -82,13 +82,21 @@ judge. All twelve were `reported` with no finding. The control conditions found 
 
 - the sender / receiver split `blockIdx.x % 2`, which is evaluated as uniform;
 - K28's warp-0 split `threadIdx.x < 32` (`DC:289`, `DC:348` run in its `else`), which is evaluated as uniform;
-- the token-loop exits of K25 and K26, which read only `blockIdx.x` and kernel arguments;
-- K28's `DC:180` token-loop exit and `DC:289` loop bound, which read `threadIdx.x` only through `threadIdx.x >> 5`
-  and memory only through the `const` arguments `rank_prefix_matrix` and `channel_prefix_matrix`.
 
-No condition is `not evaluated`, and no kernel body has a `return` or `goto`. The judge flags the three mutations
-of the #2965 review: a lane-dependent guard (`lane-dependent`), a loop bound changed to `threadIdx.x >> 4`
-(`not-evaluated`) and a lane-dependent early `return` (`unrecognized`).
+No kernel body has a `return` or `goto`, and no condition is `lane-dependent`. The rule is kept conservative, so
+the token-loop conditions are `not-evaluated` findings (their locals have several writes) and are read by hand:
+
+| Test | Call | Condition | Hand read |
+| --- | --- | --- | --- |
+| K25 (all four) | `DD:339` | break `!(token_idx < token_end_idx)` | `token_idx` starts at `token_start_idx = min(((num_tokens + 9) / 10) * (blockIdx.x >> 1), num_tokens)` and grows by 1; `token_end_idx` is a `min` of the same terms. No `threadIdx.x`, no memory: warp-uniform |
+| K26 (all four) | `DD:608` | the same break | the same form: warp-uniform |
+| K28 (all four) | `DC:180` | break `!(token_idx < rank_offset + channel_offset + num_channel_tokens)` | the locals load the `const` arguments `rank_prefix_matrix` / `channel_prefix_matrix` at indices in `((threadIdx.x >> 5) + (blockIdx.x >> 1)) & 7`, `blockIdx.x` and `rank`, written unconditionally or under warp-uniform guards; `token_idx` grows by `num_round_tokens` of the same terms: warp-uniform |
+| K28 (all four) | `DC:289` | loop bound of `_tmp_1` | `num_recv_tokens`, `blockIdx.x >> 1` and `threadIdx.x >> 5` only; `_tmp_1` is the loop counter: warp-uniform |
+
+The second hand read (#2965 review 8089276591 and delta review 8089417705) agrees on the K28 rows. The judge flags
+all twelve mutations of the two reviews: `m1` (`lane-dependent`), `m2` and `mA`–`mI` (`not-evaluated`; for `m2` the
+mutated bound is the `DC:289` row above, which then no longer reads by hand as warp-uniform) and `m3`
+(`unrecognized`).
 
 This batch is an independent rerun on the request commit. The prediction is not an observation of this batch.
 

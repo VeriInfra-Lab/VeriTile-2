@@ -74,15 +74,19 @@ LOOP_RE = re.compile(r'^(?:while\s*\((.*)\)|for\s*\(([^;]*);([^;]*);(.*)\))$')
 EXIT_RE = re.compile(r'^(?:break|continue)$')
 BOUNDS_RE = r'__global__\s+void\s+__launch_bounds__\(\s*(\d+)[^)]*\)\s+{name}\s*\('
 EXIT_TOKEN_RE = re.compile(r'(?<![\w.])(?:return|goto)\b')
-WARP_INDEX_RE = re.compile(r'(?:\(\s*\(int64_t\)\s*\(\s*\(int\)\s*threadIdx\.x\s*\)\s*\)|\(\s*\(int\)\s*threadIdx\.x\s*\))'
-                           r'\s*(>>|/)\s*(?:\(int64_t\)\s*)?(\d+)\b')
+# A warp index only as a whole parenthesized operand `(T >> k)` / `(T / m)`, so C precedence cannot change it.
+WARP_INDEX_RE = re.compile(r'\(\s*(?:\(\s*\(int64_t\)\s*\(\s*\(int\)\s*threadIdx\.x\s*\)\s*\)|\(\s*\(int\)\s*threadIdx\.x\s*\))'
+                           r'\s*(>>|/)\s*(?:\(int64_t\)\s*)?(\d+)\s*\)')
 CONST_ARG_RE = r'const\s+[\w:]+\s*\*\s*(?:__restrict__\s+)?(\w+)'
+POINTER_ARG_RE = r'[\w:]+\s*\*\s*(?:__restrict__\s+)?(\w+)'
+ARRAY_DECL_RE = re.compile(r'^(?:extern\s+)?(?:__shared__\s+)?(?:__align__\(\d+\)\s+)?(?:const\s+)?[\w:]+\s+(\w+)\s*\[')
 
 
 def locals_of(stmts):
-    """{name: [rhs of every write]} and the set of names with a write the judge does not read."""
-    writes, opaque = {}, set()
-    for text, _, _, _ in stmts:
+    """{name: [rhs of every write]}, the set of names with a write the judge does not read, and the set of names
+    written under a guard (an enclosing `if` / `else` or a loop)."""
+    writes, opaque, guarded = {}, set(), set()
+    for text, _, guards, block in stmts:
         loop = LOOP_RE.match(text)
         parts = [p for p in (loop.group(2), loop.group(4)) if p] if loop and loop.group(2) is not None else [text]
         for part in parts:
@@ -99,11 +103,13 @@ def locals_of(stmts):
             lhs = split and nb.LHS_RE.match(split[0])
             if lhs:
                 writes.setdefault(lhs.group(1), []).append(split[1])
+                if guards or loop:
+                    guarded.add(lhs.group(1))
             elif split:
                 target = re.match(r'\s*(\w+)', split[0])
                 if target and '[' not in split[0]:
                     opaque.add(target.group(1))
-    return writes, opaque
+    return writes, opaque, guarded
 
 
 def expansion(text, writes, depth=8):
@@ -121,11 +127,13 @@ def expansion(text, writes, depth=8):
     return ' ; '.join(out)
 
 
-def reads_nothing_varying(text, writes, opaque, const_args=frozenset()):
-    """True when `text` reads, transitively, threadIdx.x only through its warp index (`>> k`, k >= 5, or `/ m`,
-    32 | m), memory only through `const` pointer arguments, no opaque local and no call other than min / max."""
-    names = set(re.findall(r'\b[A-Za-z_]\w*\b', text))
-    if names & opaque:
+def reads_nothing_varying(text, writes, opaque, const_args=frozenset(), banned=frozenset()):
+    """True when `text` reads, transitively, threadIdx.x only through a whole parenthesized warp index (`(T >> k)`,
+    k >= 5, or `(T / m)`, 32 | m), memory only through `const` pointer arguments, no opaque local, no name in
+    `banned` (non-const pointer arguments, shared and local arrays, locals with several or guarded writes) and no
+    call other than min / max."""
+    names = set(re.findall(r'\b[A-Za-z_]\w*\b', re.sub(r'\b(?:threadIdx|blockIdx)\.[xyz]\b', ' ', text)))
+    if names & (opaque | banned):
         return False
     text = WARP_INDEX_RE.sub(lambda m: ' warp ' if (int(m.group(2)) >= 5 if m.group(1) == '>>'
                                                    else int(m.group(2)) % 32 == 0) else m.group(0), text)
@@ -135,7 +143,7 @@ def reads_nothing_varying(text, writes, opaque, const_args=frozenset()):
     return 'threadIdx' not in text and loads <= const_args and '->' not in text and not calls
 
 
-def classify_condition(cond, ev, writes, opaque, ctas, threads, const_args=frozenset()):
+def classify_condition(cond, ev, writes, opaque, ctas, threads, const_args=frozenset(), banned=frozenset()):
     full = expansion(cond, writes)
     if LANE_RE.search(full):
         return 'lane-dependent', 'pattern'
@@ -147,7 +155,7 @@ def classify_condition(cond, ev, writes, opaque, ctas, threads, const_args=froze
         return 'warp-uniform', 'evaluated'
     except Unresolved:
         pass
-    if reads_nothing_varying(full, writes, opaque, const_args):
+    if reads_nothing_varying(full, writes, opaque, const_args, banned):
         return 'warp-uniform', 'reads threadIdx.x only by warp index, memory only of const arguments, no call'
     return 'not evaluated', 'reads threadIdx.x, memory or a call the judge does not evaluate'
 
@@ -189,6 +197,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
     bounds = re.search(BOUNDS_RE.format(name=name), source)
     sig = re.search(rf'__launch_bounds__\([^)]*\)\s+{name}\s*\(([^)]*)\)', source)
     const_args = frozenset(re.findall(CONST_ARG_RE, sig.group(1))) if sig else frozenset()
+    pointer_args = frozenset(re.findall(POINTER_ARG_RE, sig.group(1))) if sig else frozenset()
     block_threads = int(bounds.group(1)) if bounds else None
     if block_threads is None:
         reasons.append('no __launch_bounds__ thread count')
@@ -198,8 +207,11 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         inner = stmts[k + 1][3]
         if inner[:-1] == stmts[k][3] and LOOP_RE.match(stmts[k][0]):
             headers[inner[-1]] = stmts[k][0]
-    writes, opaque = locals_of(stmts)
-    single = {n: [(0, (), rhs[0], False)] for n, rhs in writes.items() if len(rhs) == 1 and n not in opaque}
+    writes, opaque, guarded = locals_of(stmts)
+    arrays = {m.group(1) for text, _, _, _ in stmts for m in [ARRAY_DECL_RE.match(text)] if m}
+    rewritten = {n for n, rhs in writes.items() if len(rhs) > 1} | guarded
+    banned = frozenset((pointer_args - const_args) | arrays | rewritten)
+    single = {n: [(0, (), rhs[0], False)] for n, rhs in writes.items() if n not in opaque and n not in rewritten}
     ev = nb.Evaluator({**single, **{n: None for n in writes if n not in single}})
     calls = []
     for pos, (text, line, guards, _) in enumerate(stmts):
@@ -214,7 +226,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         entry = {'line': line, 'arg': call.group(1).strip(), 'ctas': nb.ranges(where), 'conditions': []}
         entry['masked'] = entry['arg'] != ''
         for cond, kind in conds:
-            verdict, how = classify_condition(cond, ev, writes, opaque, where, threads, const_args)
+            verdict, how = classify_condition(cond, ev, writes, opaque, where, threads, const_args, banned)
             entry['conditions'].append({'cond': cond, 'kind': kind, 'class': verdict, 'how': how})
         calls.append(entry)
     if len(calls) == len(sites):
