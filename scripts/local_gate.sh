@@ -552,6 +552,7 @@ else
              "lake build tests.lean.TileLangExecFootprint"
              "lake build tests.lean.TileScaleCursorNested"
              "lake build tests.lean.TileScaleNestedLaunchAt"
+             "lake build tests.lean.TileScaleBoundConsts"
              "lake build tests.lean.TileScaleCursorLoop"
              "lake build tests.lean.TileScaleWarpOps"
              "lake build tests.lean.TileScaleShuffleElect"
