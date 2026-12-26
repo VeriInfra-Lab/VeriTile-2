@@ -9,9 +9,10 @@ import VeriTile.TileLang.Scale.WarpOps
 `__shfl_down_sync`; the fifth argument is dropped. TileScale `9ba8a605` (`builtin.py`
 `warp_any`, `codegen_cuda.cc`) lowers `T.warp_any(value, mask=-1)` to `__any_sync(mask, value)`.
 TileScale `9ba8a605` lowers `T.warp_reduce_sum(value)` (`reduce_op.py:387–400`) to
-`tl::warp_reduce_sum(value)` (`codegen_cuda.cc:1741–1742`), whose body (`reduce.h:253–266`) is five
-`value = value + __shfl_xor_sync(0xffffffff, value, d)` steps for `d` = 16, 8, 4, 2, 1: every lane
-ends with the sum of the 32 operands. Its mask is the full warp, fixed in the template.
+`tl::warp_reduce_sum(value)` (`codegen_cuda.cc:1741–1742`), whose body (`reduce.h:253–266`)
+uses `SumOp` (`reduce.h:24–28`) in five `value = value + __shfl_xor_sync(0xffffffff, value, d)`
+steps for `d` = 16, 8, 4, 2, 1: every lane ends with the sum of the 32 operands. Its mask is the
+full warp, fixed in the template.
 Every lane named in the mask must execute the same call, so the reading needs a converged warp.
 
 **The reading.** At one execution of a site by a converged warp, lane `l` receives
