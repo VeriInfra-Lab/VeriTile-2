@@ -154,7 +154,7 @@ theorem excerpt_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistS
     (Nested.threadLaunchAtCells plan env σ threads
         (cells.map fun n => ⟨n, .var (.string "int32") none⟩) (excerpt []) []).start =
       (Scale.threadLaunchAt plan env σ threads (excerpt []) []).start :=
-  Nested.threadLaunchAtCells_start excerpt_uniform
+  Nested.threadLaunchAtCells_start excerpt_uniform (by decide +kernel)
 
 /-! ## Refusals -/
 
@@ -189,6 +189,7 @@ theorem passedToCall_refused :
 #axiomsClean storedTx_refused
 #axiomsClean passedToCall_refused
 #axiomsClean Nested.threadLaunchAtCells_start
+#axiomsClean Nested.threadLaunchAtCells_start_warp
 #axiomsClean Nested.threadLaunchAtCells_refused
 #axiomsClean Nested.threadLaunchAtCells_footprints
 #axiomsClean Nested.rewrittenLaunchAtCells_program
