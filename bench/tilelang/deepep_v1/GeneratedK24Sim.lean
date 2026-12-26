@@ -1,4 +1,5 @@
 import bench.tilelang.deepep_v1.GeneratedK24Patched
+import bench.tilelang.deepep_v1.NestedNoLoopReach
 
 /-! # #2597 K24: from the thread run toward runs of the generated launch (stacked)
 
@@ -6481,8 +6482,8 @@ noncomputable def k24WrapProg (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistSt
 
 /-- CANDIDATE (round 14). **The wrapper launch**: the generated launch over `K24RPC`. Since round 23
 (after #2946) it is built over the nested-walk launch `genK24NLaunch`, the generated program before
-#2946; runs of the generated launch `genK24PLaunch` reach it through `k24GenU_to_wrap_sim`, under the
-open obligation `K24NoLoopReach`. -/
+#2946; runs of the generated launch `genK24PLaunch` reach it through `k24GenU_to_wrap_sim` (round 24:
+`K24NoLoopReach` is proved, `genK24N_noLoopReach`). -/
 noncomputable def k24WrapLaunch (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState)
     (C N : Nat) : Launch (K24RPC v env σ₀ C N) where
   program := k24WrapProg v env σ₀ C N
@@ -9034,8 +9035,9 @@ launch shape), under the four named environment premises (`K24SignalSymm`, `K24G
   unsigned hand-model `AfterNotifyCachedDispatchFrame N σ`, and whose extra cleared cells of `1 < C`
   (`K24ExtraCleared`) hold the int32 zero;
 - `Completes`: some run is complete and race-free.
-Generated runs map to wrapper runs by `k24GenU_to_wrap_sim` (under the open obligation
-`K24NoLoopReach`; `k24Gen_to_wrap_sim` from the nested-walk launch `genK24NLaunch`).
+Generated runs map to wrapper runs by `k24GenU_to_wrap_sim` (round 24: with no obligation left,
+`K24NoLoopReach` is proved by `genK24N_noLoopReach`; `k24Gen_to_wrap_sim` from the nested-walk
+launch `genK24NLaunch`).
 Round 23 (owner list 84 item 3, option (a)): this is the claim proposed for signing; its K26 bridge
 on the `ctrlNat` image is `k24Wrap_k26_on_ctrlNat`. -/
 theorem k24_wrap_claim (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C N : Nat}
@@ -9454,8 +9456,7 @@ program `Unroll.program`; the proofs above are stated on the nested-walk launch 
 segment and next event at every error state and at every cursor at which no loop hides a site
 (`genK24P_N_agree`, from `Unroll.program_eq_nested`). So under `K24NoLoopReach` every run of the
 generated launch is a run of the nested-walk launch (`genK24P_run_N`). `K24NoLoopReach` is a
-reachability fact of `Nested.program` that this module does not prove; it is an open obligation,
-not an environment premise. -/
+reachability fact of `Nested.program`; round 24 proves it (`genK24N_noLoopReach`, below). -/
 
 section Round23Unroll
 
@@ -9490,14 +9491,78 @@ theorem genK24P_N_agree (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
     · simp only [if_neg hx]
       exact ⟨rfl, fun _ => rfl⟩
 
-/-- UNSIGNED (round 23). **Open obligation (not an environment premise).** Every cursor that an
-agent reaches in the nested-walk launch has no loop hiding a site in its continuation, or no
-site in its local prefix: the condition of `Unroll.program_eq_nested`. Not proved here. -/
+/-- UNSIGNED (round 23). **Reachability obligation (not an environment premise).** Every cursor
+that an agent reaches in the nested-walk launch has no loop hiding a site in its continuation, or
+no site in its local prefix: the condition of `Unroll.program_eq_nested`. Proved in round 24
+(`genK24N_noLoopReach`). -/
 def K24NoLoopReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     (C N : Nat) : Prop :=
   ∀ a p, PCReach (genK24NLaunch plan env σ₀ C N) a (.ready (.ok p)) →
     Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
       Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false
+
+/-! ### Round 24: `K24NoLoopReach` holds (UNSIGNED)
+
+K24's body has no loop (`genBodyLP_nl`), and one step of `Nested.program` keeps the property that
+no loop hides a site in the cursor's statements (`NestedNoLoopReach.next_nl`), so every cursor
+that a thread of the nested-walk launch reaches has it (`genK24N_reach_nl`): the first disjunct
+of `K24NoLoopReach`. With `genK24N_noLoopReach` the obligation is discharged, under the launch
+shape premises `N < int32Limit` and `σ₀.numRanks = N` of the start. -/
+
+/-- The `NL` invariant of a program state: a ready cursor has it, and so does every continuation
+of a waiting one. -/
+def CurNL : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → NestedNoLoopReach.NL p
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → NestedNoLoopReach.NL p
+
+/-- UNSIGNED (round 24). The start cursor of a thread: K24's body has no loop. -/
+theorem genBodyLP_nl (C N r tx : Nat) (σ₀ : DistState) :
+    NestedNoLoopReach.NL (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) []) := by
+  simp [NestedNoLoopReach.NL, Cursor.start, genBodyLP, k24PTail, k24Clears, numRanksFact,
+    SyncCut.declareThreads, BlocksCut.declare, Cursor.rendezvousCall, tidL, acq, if219, ld220, clearCall,
+    sync221, Macro.anyNestedList, Macro.anyNested, Unroll.loopHides]
+
+/-- UNSIGNED (round 24). **Every program state reached in the nested-walk launch has `NL`.** -/
+theorem genK24N_reach_nl (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
+    {C N : Nat} (hN : N < int32Limit) (hσ : σ₀.numRanks = N) {a : Agent}
+    {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK24NLaunch plan env σ₀ C N) a c) : CurNL c := by
+  obtain ⟨pc0, hs0⟩ := pcReach_started h
+  obtain ⟨r, tx, hr, htx, rfl⟩ := genK24P_start_some hs0
+  have hprog := genK24P_program plan env σ₀ (C := C) hr htx
+  induction h with
+  | start h =>
+    rw [genK24P_start plan env hr hN htx hσ, Option.some.injEq] at h
+    subst h
+    intro p hp
+    cases hp
+    exact genBodyLP_nl C N r tx σ₀
+  | @next pc σ c _ hc ih =>
+    rw [hprog] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := NestedNoLoopReach.next_nl (ctx := (genArgsP C N r tx).worker)
+        (layout := (genArgsP C N r tx).signalRegion) (lib := genLibP plan C N r tx) σ (ih p rfl)
+      revert hc hg
+      generalize (Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
+        (genLibP plan C N r tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg h t k rfl
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- UNSIGNED (round 24). **`K24NoLoopReach` is proved**, for every fill plan, under the launch
+shape premises of the start. -/
+theorem genK24N_noLoopReach (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (C N : Nat) (hN : N < int32Limit) (hσ : σ₀.numRanks = N) :
+    K24NoLoopReach plan env σ₀ C N :=
+  fun _ p h => .inl (genK24N_reach_nl plan env hN hσ h p rfl)
 
 theorem genK24P_fire_N {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState} {C N : Nat}
     {s : Machine} {x : Emission} {mem : DistState} {pend : List Outstanding}
@@ -9562,16 +9627,17 @@ theorem genK24P_run_N {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : Di
     have st' := genK24P_step_N hL hs st
     exact .cons st' (ih (runReach_step hs st'))
 
-/-- UNSIGNED (round 23). **From runs of the generated launch to wrapper runs**: the composition of
-`genK24P_run_N` with `k24Gen_to_wrap_sim`, under `K24NoLoopReach`. -/
+/-- UNSIGNED (round 23, round 24). **From runs of the generated launch to wrapper runs**: the
+composition of `genK24P_run_N` with `k24Gen_to_wrap_sim`; round 24 discharges `K24NoLoopReach` by
+`genK24N_noLoopReach` under the start shape premises `N < int32Limit` and `σ₀.numRanks = N`. -/
 theorem k24GenU_to_wrap_sim (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState) (C N : Nat)
-    (hL : K24NoLoopReach (plan128 v) env σ₀ C N)
+    (hN : N < int32Limit) (hσ : σ₀.numRanks = N)
     {σ : DistState} {sched : Schedule} {f' : Config (Except String Cursor)}
     (run : Run (genK24PLaunch (plan128 v) env σ₀ C N)
       ((genK24PLaunch (plan128 v) env σ₀ C N).initial σ) sched f') :
     ∃ f, Run (k24WrapLaunch v env σ₀ C N) ((k24WrapLaunch v env σ₀ C N).initial σ) sched f ∧
       f.toMachine = f'.toMachine ∧ (Complete f' → Complete f) :=
-  k24Gen_to_wrap_sim v env σ₀ C N (genK24P_run_N hL run)
+  k24Gen_to_wrap_sim v env σ₀ C N (genK24P_run_N (genK24N_noLoopReach _ env σ₀ C N hN hσ) run)
 
 end Round23Unroll
 
@@ -9581,10 +9647,15 @@ end Round23Unroll
 #axiomsClean genK24P_step_N
 #axiomsClean genK24P_run_N
 #axiomsClean k24GenU_to_wrap_sim
+#axiomsClean genBodyLP_nl
+#axiomsClean genK24N_reach_nl
+#axiomsClean genK24N_noLoopReach
 
 #print axioms genK24P_N_agree
 #print axioms genK24P_run_N
 #print axioms k24GenU_to_wrap_sim
+#print axioms genK24N_reach_nl
+#print axioms genK24N_noLoopReach
 
 /-! ## Round 23 (owner list 84 item 3, option (a)): K26 on the `ctrlNat` image (UNSIGNED)
 
@@ -9656,7 +9727,7 @@ theorem k24Wrap_k26_on_ctrlNat (P : VeriTile.Bench.TileScaleDeepEPV1.Parametric.
 
 
 /-- UNSIGNED (round 23). **The same bridge from a run of the generated launch**, through
-`k24GenU_to_wrap_sim` (so under the open obligation `K24NoLoopReach`): every complete generated run from `σ` ends in a memory whose `ctrlNat` image
+`k24GenU_to_wrap_sim` (round 24: with no obligation left): every complete generated run from `σ` ends in a memory whose `ctrlNat` image
 meets `#2613`'s K26 premise, so `Parametric.parametricCachedDispatch_correct` applies to it. -/
 theorem k24Gen_k26_on_ctrlNat (P : VeriTile.Bench.TileScaleDeepEPV1.Parametric.DispatchParams)
     (v : Nat) (env : Dist.Launch Unit) {σ₀ : DistState} {C : Nat}
@@ -9678,13 +9749,12 @@ theorem k24Gen_k26_on_ctrlNat (P : VeriTile.Bench.TileScaleDeepEPV1.Parametric.D
       σ.cell (VeriTile.Bench.TileScaleDeepEPV1.Parametric.recvTopkWeightAddr d.val
         (P.startOffset s d + k) j.val) =
         VeriTile.Triton.MemCell.real (P.localExpertWeight s (P.routeToken s d k hk) d j))
-    (hL : K24NoLoopReach (plan128 v) env σ₀ C P.numRanks)
     {sched : Schedule} {f' : Config (Except String Cursor)}
     (run : Run (genK24PLaunch (plan128 v) env σ₀ C P.numRanks)
       ((genK24PLaunch (plan128 v) env σ₀ C P.numRanks).initial σ) sched f') (hc : Complete f') :
     VeriTile.Bench.TileScaleDeepEPV1.Parametric.AfterNotifyCachedDispatchState P
       (ctrlNat P.numRanks f'.mem) := by
-  obtain ⟨f, r, hm, hcc⟩ := k24GenU_to_wrap_sim v env σ₀ C P.numRanks hL run
+  obtain ⟨f, r, hm, hcc⟩ := k24GenU_to_wrap_sim v env σ₀ C P.numRanks hN hσ run
   rw [show f'.mem = f.mem from (congrArg Machine.mem hm).symm]
   exact (k24Wrap_k26_on_ctrlNat P v env hN hσ hcount hN128 hC hsym hg hro hw hinit hnum h1 h2
     hRankPrefix hTopkIdx hTopkWt sched f r (hcc hc)).1
