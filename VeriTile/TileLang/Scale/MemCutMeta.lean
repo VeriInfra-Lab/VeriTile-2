@@ -17,6 +17,11 @@ statements; no existing statement changes.
   signals, fixed names and floating semantics; the store's also keeps the bindings.
 - **ReadFree** (`resolveSt_readFree`, `resolveLd_readFree`): every continuation of a
   read-free site and rest is read-free. The load's added assignment reads no cell.
+- **Success** (`resolveSt_dstPe_eq`, #2804 P15): the converse of `resolveSt_spec` on the call
+  `T.st(buf[cs], v, dst_pe=pe)` of the K23 `DD:66`/`DD:68` stores. With step lemmas for the
+  cell (`memCell_eq`, `subscripts_ident`, `select_dense2`), the peer (`peArg_ident`,
+  `ranksOf_eq`, `peer_some_eq`), the value (`storeCell_integer`) and the default lowering
+  (`lower_st_gpu_weak`), the cut is one plain store at the peer address.
 - **Peer** (`peer_eq_resolvePeAddr`): on a symmetric region, `MemCut.peer` agrees with
   `Scale.resolvePeAddr` for a peer operand `k ≥ 0`, error messages included. -/
 
@@ -369,6 +374,96 @@ theorem peer_eq_resolvePeAddr {a : Agent} {names : List (Name × Expr.Scalar)}
       simp [hm, hlt, hsp, hsm]
     · simp [hm, hlt, hsp]
   · simp [hm, hlt]
+
+
+/-! ## Store-cut success (#2804 P15)
+
+Sufficient conditions, with the result, for the `T.st` cut on the call shape
+`T.st(buf[…], v, dst_pe=k)` of the K23 `DD:66`/`DD:68` stores: the converse direction of
+`resolveSt_spec`, split into the steps `resolveSt` takes. -/
+
+theorem subscripts_nil (f : Expr.Frame) : Expr.subscripts f [] = .ok [] := by
+  rw [Expr.subscripts]; rfl
+
+open private integer from VeriTile.TileLang.DSL.Expr in
+/-- A subscript that names an integer is that point. -/
+theorem subscripts_ident {f : Expr.Frame} {x : Name} {i : Int} {xs : List Index}
+    {ss : List Expr.Subscript} (hx : f.names.lookup x = some (.integer i))
+    (hs : Expr.subscripts f xs = .ok ss) :
+    Expr.subscripts f (.atIndex (.ident x) :: xs) = .ok (.point i :: ss) := by
+  rw [Expr.subscripts]
+  simp [Expr.eval, hx, hs, integer, bind, Except.bind, pure, Except.pure]
+
+/-- A dense two-axis view selects its in-bounds point `[i, j]`. -/
+theorem select_dense2 {v : Expr.Region} {N M : Nat} {i j : Int} (ha : v.axes = Expr.denseAxes [N, M])
+    (hi0 : 0 ≤ i) (hi : i < N) (hj0 : 0 ≤ j) (hj : j < M) :
+    v.select [.point i, .point j] =
+      .ok {v with base := {v.base with offset := v.base.offset + i.toNat * M + j.toNat}, axes := []} := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at ha
+  subst ha
+  simp [Expr.Region.select, Expr.denseAxes, hi0, hi, hj0, hj, bind, Except.bind, pure, Except.pure]
+
+/-- One int32 cell of a bound buffer. -/
+theorem memCell_eq {q : Cursor} {n : Name} {cs : List Index} {v r : Expr.Region}
+    {ss : List Expr.Subscript} (hne : cs ≠ []) (hi : Params.indicesNames cs = [])
+    (hl : q.names.lookup n = some (.region v))
+    (hs : Expr.subscripts (q.frame (.single default)) cs = .ok ss) (hsel : v.select ss = .ok r)
+    (ha : r.axes = []) (hd : r.dtype = .int) (h64 : r.int64 = Bool.false) :
+    q.memCell (.index n cs) = .ok r := by
+  simp [memCell, hne, hi, hl, hs, hsel, ha, hd, h64, bind, Except.bind, pure, Except.pure]
+
+/-- A peer operand that names an integer. -/
+theorem peArg_ident {q : Cursor} {x : Name} {k : Int} (hb : Params.attributeBase x = [])
+    (hx : q.names.lookup x = some (.integer k)) : q.peArg (some (.ident x)) = .ok (some k) := by
+  simp [peArg, Params.valueNames, hb, Expr.eval, frame, hx, bind, Except.bind, pure, Except.pure]
+
+theorem ranksOf_eq {names : List (Name × Expr.Scalar)} {N : Nat}
+    (hl : names.lookup MemCut.ranksName = some (.integer N)) (h0 : 0 < N) :
+    MemCut.ranksOf names = .ok N := by
+  simp [MemCut.ranksOf, hl, h0]
+
+/-- A peer `k` inside the world size moves a global address of the agent's rank to rank `k`. -/
+theorem peer_some_eq {a : Agent} {names : List (Name × Expr.Scalar)} {p : Addr} {k N : Nat}
+    (hn : MemCut.ranksOf names = .ok N) (hk : k < N) (hp : p.space = .global a.rankOf) :
+    MemCut.peer a names p (some (k : Int)) = .ok {p with space := .global k} := by
+  simp [MemCut.peer, hn, hk, hp, bind, Except.bind, pure, Except.pure]
+
+theorem storeCell_integer {i : Int} (h0 : -2^31 ≤ i) (h1 : i < 2^31) :
+    MemCut.storeCell (.integer i) = .ok (.of .int i) := by
+  rw [MemCut.storeCell, if_pos ⟨h0, h1⟩]
+
+/-- The default (`scope="gpu"`, `sem="weak"`) `st` of either pin is one plain store. -/
+theorem lower_st_gpu_weak (source : Mem.Source) (a : Agent) (p : Addr) :
+    Mem.lower source .st "gpu" "weak" (MemCut.args a p) = some (.lanes [[.access .store p .plain]]) := by
+  cases source <;> rfl
+
+/-- **Store-cut success.** `T.st(buf[cs], value, dst_pe=pe)` with defaults otherwise resolves,
+when the cell, the peer operand, the peer address, the lexical value and its int32 cell
+resolve and `buf` is not a declared signal, to one plain store of that cell by `a` at the
+peer address, continuing with the cursor itself. -/
+theorem resolveSt_dstPe_eq {q : Cursor} {a : Agent} {n : Name} {cs : List Index}
+    {value pe : Value} {r : Expr.Region} {k : Int} {p : Addr} {x : Expr.Scalar}
+    {cell : VeriTile.Triton.MemCell}
+    (hm : q.memCell (.index n cs) = .ok r) (hk : q.peArg (some pe) = .ok (some k))
+    (hp : MemCut.peer a q.names r.base (some k) = .ok p) (hs : q.signals.contains n = Bool.false)
+    (hv : Params.valueNames value = []) (hx : Expr.eval (q.frame (.single default)) value = .ok x)
+    (hc : MemCut.storeCell x = .ok cell) :
+    q.resolveSt a [.pos (.index n cs), .pos value, .keyword `dst_pe pe] =
+      .ok (.emitGroup ⟨a, .access .store p .plain, .store cell⟩ [] fun _ => .ok q) := by
+  let args : List Argument := [.pos (.index n cs), .pos value, .keyword `dst_pe pe]
+  have hb : TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args = Bool.true := rfl
+  have h0 : scaleArg? args `dst 0 = some (.index n cs) := rfl
+  have h1 : scaleArg? args `value 1 = some value := rfl
+  have h2 : scaleArg? args `scope 2 = none := rfl
+  have h3 : scaleArg? args `sem 3 = none := rfl
+  have h4 : scaleArg? args `na 4 = none := rfl
+  have h5 : scaleArg? args `dst_pe 5 = some pe := rfl
+  unfold resolveSt
+  simp only [args] at hb h0 h1 h2 h3 h4 h5
+  simp only [hb, h0, h1, h2, h3, h4, h5, Option.getD_none, MemCut.naLiteral, hv, hm, hk, hp, hs, hx, hc,
+    lower_st_gpu_weak, bind, Except.bind, pure, Except.pure, if_true, if_false, Bool.false_eq_true,
+    List.isEmpty_nil]
 
 end Cursor
 end VeriTile.TileLang.Scale
