@@ -52,9 +52,11 @@ namespace VeriTile.Bench.TileScaleDeepEPV1Combine.K24CtrlNatAndAddrTransport
 
 open VeriTile.Dist
 open VeriTile.Dist.Protocol
-open VeriTile.Triton (MemCell RegionName)
-open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites)
-open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
+open VeriTile.Triton (MemCell RegionName BlockState)
+open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
+open VeriTile.Bench.TileScaleDeepEPV1.ParametricLink
+open VeriTile.Bench.TileScaleDeepEPV1.Layout
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame isCtrlRegionName)
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
@@ -92,7 +94,7 @@ def crossRankSingleLaunch (r : Fin 2) : Launch CrossRankPC where
           | .done => .finish
         else .finish }
   start a := if a = .rank r.val then some .doStore else none
-  symm := fun _ => true
+  symm := fun _ => Bool.true
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
@@ -101,7 +103,7 @@ def crossRankSingleLaunch (r : Fin 2) : Launch CrossRankPC where
 
 /-- The 2-rank family `crossRankSingleLaunch` satisfies `MultiRankCompat 2`. -/
 def crossRankStoreFamily_compat : MultiRankCompat 2 crossRankSingleLaunch where
-  symm := fun _ => true
+  symm := fun _ => Bool.true
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
@@ -125,7 +127,7 @@ theorem crossRankSingleLaunch_rank1_not_rankLocal :
   have hHead := hEmit ⟨.rank 1, .access .store g4TargetAddr .plain, .store (.of .nat 2)⟩
     List.mem_cons_self
   have hAcc := hHead.2.2.1 .store g4TargetAddr .plain (by simp [Event.accesses])
-  simp [addrRank, g4TargetAddr] at hAcc
+  simp [addrRank, spaceRank, g4TargetAddr] at hAcc
 
 private def CrossRankSingleInv (r : Fin 2) (s : Config CrossRankPC) : Prop :=
   (∀ o ∈ s.history, o.program? = some (.rank r.val)) ∧
@@ -202,7 +204,7 @@ theorem crossRankSingleLaunch_drf (r : Fin 2) (σ₀ : DistState) :
     DRF (crossRankSingleLaunch r) σ₀ := by
   intro sched f hRun ⟨i, j, x, y, p, k, k', m, m', hij, hxi, hyj, _, _, _, _, hNoHB⟩
   have hInit : CrossRankSingleInv r ((crossRankSingleLaunch r).initial σ₀) := by
-    refine ⟨fun _ ho => nomatch ho, fun a ha => ?_, fun h tl k hEq => ?_, rfl⟩
+    refine ⟨(fun _ ho => nomatch ho), fun a ha => ?_, fun h tl k hEq => ?_, rfl⟩
     · simp [Launch.initial, crossRankSingleLaunch, ha]
     · simp [Launch.initial, crossRankSingleLaunch] at hEq
   have hInv := crossRankSingleLaunch_inv r hRun hInit
@@ -230,7 +232,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
       history := s0.history ++ [.segment (.rank 0) ∅ ∅]
       pc := Function.update s0.pc (.rank 0) (some (.waiting e0 [] (fun _ => .done))) }
   have hstep1 : step L s0 (.agent (.rank 0)) s1 := by
-    have hRaw := step.segment (l := L) (s := s0) hs0_r0 rfl rfl
+    have hRaw := step.segment (l := L) (s := s0) (mem := s0.mem) hs0_r0 rfl rfl
       (fun p hp => by simp [L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment] at hp)
       (by simp [L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment])
     simpa [s1, e0, L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment, Next.cursor] using hRaw
@@ -242,9 +244,13 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
       pc := Function.update s1.pc (.rank 0) (some (.ready .done)) }
   have hfg0 : FireGroup L (.rank 0) s1.toMachine [e0] s2.toMachine [none] := by
     refine FireGroup.cons
-      (by simp [e0, Event.AccessibleBy, Event.accesses, AccessibleAt, L, multiRankDisjointLaunch, crossRankStoreFamily_compat, g4TargetAddr])
-      (by intro _ _ _ _; simp [InFlight, s1, s0, Launch.initial, Machine.trace])
-      (by simp [PendingFence, e0])
+      (by
+        intro kind p mode hk
+        simp only [e0, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hk
+        obtain ⟨rfl, rfl, rfl⟩ := hk
+        simp [AccessibleAt, Accessible, Agent.rankOf, L, multiRankDisjointLaunch, crossRankStoreFamily_compat, g4TargetAddr])
+      (by intro _ _ _ _ ⟨t, hPend, _⟩; simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hPend)
+      (by simp [PendingFence, PendingArrival, e0, s1, s0, Launch.initial])
       (Fire.store (.rank 0) g4TargetAddr .plain (.of .nat 1))
       (FireGroup.nil _)
   have hstep2 : step L s1 (.agent (.rank 0)) s2 :=
@@ -257,7 +263,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
       history := s2.history ++ [.segment (.rank 1) ∅ ∅]
       pc := Function.update s2.pc (.rank 1) (some (.waiting e1 [] (fun _ => .done))) }
   have hstep3 : step L s2 (.agent (.rank 1)) s3 := by
-    have hRaw := step.segment (l := L) (s := s2) hs2_r1 rfl rfl
+    have hRaw := step.segment (l := L) (s := s2) (mem := s2.mem) hs2_r1 rfl rfl
       (fun p hp => by simp [L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment] at hp)
       (by simp [L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment])
     simpa [s3, e1, L, multiRankDisjointLaunch, crossRankSingleLaunch, Agent.rankOf, idleSegment, Next.cursor] using hRaw
@@ -269,9 +275,13 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
       pc := Function.update s3.pc (.rank 1) (some (.ready .done)) }
   have hfg1 : FireGroup L (.rank 1) s3.toMachine [e1] s4.toMachine [none] := by
     refine FireGroup.cons
-      (by simp [e1, Event.AccessibleBy, Event.accesses, AccessibleAt, L, multiRankDisjointLaunch, crossRankStoreFamily_compat, g4TargetAddr])
-      (by intro _ _ _ _; simp [InFlight, s3, s2, s1, s0, Launch.initial, Machine.trace, e0])
-      (by simp [PendingFence, e1])
+      (by
+        intro kind p mode hk
+        simp only [e1, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hk
+        obtain ⟨rfl, rfl, rfl⟩ := hk
+        simp [AccessibleAt, Accessible, Agent.rankOf, L, multiRankDisjointLaunch, crossRankStoreFamily_compat, g4TargetAddr])
+      (by intro _ _ _ _ ⟨t, hPend, _⟩; simp [Transfer.pending, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0] at hPend)
+      (by simp [PendingFence, PendingArrival, e1, s3, s2, s1, s0, Launch.initial])
       (Fire.store (.rank 1) g4TargetAddr .plain (.of .nat 2))
       (FireGroup.nil _)
   have hstep4 : step L s3 (.agent (.rank 1)) s4 :=
@@ -284,7 +294,7 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
        .issued (.rank 0) ⟨.rank 0, .access .store g4TargetAddr .plain, .store (.of .nat 1)⟩,
        .segment (.rank 1) ∅ ∅,
        .issued (.rank 1) ⟨.rank 1, .access .store g4TargetAddr .plain, .store (.of .nat 2)⟩] := by
-    simp [s4, s3, s2, s1, s0, Launch.initial]
+    simp [s4, s3, s2, s1, s0, e0, e1, Launch.initial]
   refine ⟨1, 3,
     .issued (.rank 0) ⟨.rank 0, .access .store g4TargetAddr .plain, .store (.of .nat 1)⟩,
     .issued (.rank 1) ⟨.rank 1, .access .store g4TargetAddr .plain, .store (.of .nat 2)⟩,
@@ -298,83 +308,56 @@ theorem neg_multiRankDisjointLaunch_crossRankStore_not_drf (σ₀ : DistState) :
   -- No HB edge can cross from rank 0 (indices 0, 1) to rank 1 (indices 2, 3) because no sync/barrier/delivery exists.
   intro hHB
   have hNoCross : ∀ {u v : Nat}, HB L s4.history g4TargetAddr u v → u < 2 → v < 2 := by
-    intro u v hEdge
-    induction hEdge with
-    | single d =>
-      intro hu
+    have hStepNoCross : ∀ {u v : Nat}, DirectHB L s4.history g4TargetAddr u v → u < 2 → v < 2 := by
+      intro u v d hu
       obtain ⟨x, y, hxu, hyv, huv, hCase⟩ := d
       have hRank0 : x.program? = some (.rank 0) ∧ ∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none := by
-        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl <;>
-        · simp [hHist] at hxu; subst hxu; simp [Occurrence.program?, Occurrence.event?, Event.releaseOf?, Event.bump?]
+        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
+        · simp [hHist] at hxu; subst hxu; simp [Occurrence.program?, Occurrence.event?]
+        · simp [hHist] at hxu; subst hxu
+          refine ⟨by simp [Occurrence.program?], fun e he => ?_⟩
+          simp only [Occurrence.event?, Option.some.injEq] at he
+          rcases he with rfl
+          simp [Event.releaseOf?, Event.bump?]
       have hNoDeliv : ∀ a t st, x ≠ .delivered a t st := by
-        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl <;>
+        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
+        · simp [hHist] at hxu; subst hxu; intro a t st h; cases h
         · simp [hHist] at hxu; subst hxu; intro a t st h; cases h
       have hNoInit : ∀ a t, x.event? ≠ some (a, .initiate t) := by
-        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl <;>
+        rcases (show u = 0 ∨ u = 1 by omega) with rfl | rfl
+        · simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
         · simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
       rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
       · rw [hRank0.1] at hxa; cases hxa
         by_contra hv
-        have hv' : v = 2 ∨ v = 3 := by
-          have hlt : v < s4.history.length := by
-            by_contra hge
-            rw [List.getElem?_eq_none (by omega)] at hyv; cases hyv
-          simp [hHist] at hlt; omega
-        rcases hv' with rfl | rfl <;> simp [hHist] at hyv <;> subst hyv <;> simp [Occurrence.program?] at hya
-      · obtain ⟨_, _, _, _, _, _, hSrc, _⟩ := hRound
-        simp only [hxu, Option.bind_some] at hSrc
-        have := (hRank0.2 _ hSrc).2; simp [Event.bump?] at this
-        cases hSrc
+        have hlt : v < s4.history.length := by
+          by_contra hge
+          have hNone : s4.history[v]? = none := List.getElem?_eq_none (Nat.le_of_not_lt hge)
+          rw [hNone] at hyv; cases hyv
+        have hv' : v = 2 ∨ v = 3 := by simp [hHist] at hlt; omega
+        rcases hv' with rfl | rfl
+        · simp [hHist] at hyv; subst hyv; simp [Occurrence.program?] at hya
+        · simp [hHist] at hyv; subst hyv; simp [Occurrence.program?] at hya
+      · obtain ⟨c, a, b, m, m', members, k, _, _, _, _, _, _, _, _, hSrc, _⟩ := hRound
+        rw [hxu] at hSrc
+        have hSrc' : x.event? = some (a, .bump ⟨c, .add, 1, m⟩) := by simpa using hSrc
+        have hB := (hRank0.2 _ hSrc').2
+        simp [Event.bump?] at hB
       · exact absurd hxi (hNoInit a t)
       · exact absurd hRel (by rw [(hRank0.2 _ hxa).1]; simp)
       · rcases hRest with hCount | hBar | hQuiet
-        · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
-          simp only [hxu, Option.bind_some] at hSrc
-          rw [(hRank0.2 _ hSrc).2] at hBump; cases hBump
+        · obtain ⟨a, ev, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
+          rw [hxu] at hSrc
+          have hSrc' : x.event? = some (a, ev) := by simpa using hSrc
+          rw [(hRank0.2 _ hSrc').2] at hBump; cases hBump
         · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar
-          rw [hxu] at hDel; cases hDel; exact hNoDeliv a t st rfl
+          rw [hxu] at hDel; cases hDel; exact (hNoDeliv a t st rfl).elim
         · obtain ⟨a, t, st, _, _, _, _, _, hDel, _⟩ := hQuiet
-          rw [hxu] at hDel; cases hDel; exact hNoDeliv a t st rfl
-    | tail _ d ih =>
-      intro hu
-      have hmid := ih hu
-      obtain ⟨x, y, hxu, hyv, huv, hCase⟩ := d
-      have hRank0 : x.program? = some (.rank 0) ∧ ∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none := by
-        rcases (show _ = 0 ∨ _ = 1 by omega) with h0 | h1
-        · rw [h0] at hxu; simp [hHist] at hxu; subst hxu; simp [Occurrence.program?, Occurrence.event?, Event.releaseOf?, Event.bump?]
-        · rw [h1] at hxu; simp [hHist] at hxu; subst hxu; simp [Occurrence.program?, Occurrence.event?, Event.releaseOf?, Event.bump?]
-      have hNoDeliv : ∀ a t st, x ≠ .delivered a t st := by
-        rcases (show _ = 0 ∨ _ = 1 by omega) with h0 | h1
-        · rw [h0] at hxu; simp [hHist] at hxu; subst hxu; intro a t st h; cases h
-        · rw [h1] at hxu; simp [hHist] at hxu; subst hxu; intro a t st h; cases h
-      have hNoInit : ∀ a t, x.event? ≠ some (a, .initiate t) := by
-        rcases (show _ = 0 ∨ _ = 1 by omega) with h0 | h1
-        · rw [h0] at hxu; simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
-        · rw [h1] at hxu; simp [hHist] at hxu; subst hxu; simp [Occurrence.event?]
-      rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
-      · rw [hRank0.1] at hxa; cases hxa
-        by_contra hv
-        have hv' : _ = 2 ∨ _ = 3 := by
-          have hlt : _ < s4.history.length := by
-            by_contra hge
-            rw [List.getElem?_eq_none (by omega)] at hyv; cases hyv
-          simp [hHist] at hlt; omega
-        rcases hv' with h2 | h3
-        · rw [h2] at hyv; simp [hHist] at hyv; subst hyv; simp [Occurrence.program?] at hya
-        · rw [h3] at hyv; simp [hHist] at hyv; subst hyv; simp [Occurrence.program?] at hya
-      · obtain ⟨_, _, _, _, _, _, hSrc, _⟩ := hRound
-        simp only [hxu, Option.bind_some] at hSrc
-        have := (hRank0.2 _ hSrc).2; cases hSrc
-      · exact absurd hxi (hNoInit a t)
-      · exact absurd hRel (by rw [(hRank0.2 _ hxa).1]; simp)
-      · rcases hRest with hCount | hBar | hQuiet
-        · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
-          simp only [hxu, Option.bind_some] at hSrc
-          rw [(hRank0.2 _ hSrc).2] at hBump; cases hBump
-        · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar
-          rw [hxu] at hDel; cases hDel; exact hNoDeliv a t st rfl
-        · obtain ⟨a, t, st, _, _, _, _, _, hDel, _⟩ := hQuiet
-          rw [hxu] at hDel; cases hDel; exact hNoDeliv a t st rfl
+          rw [hxu] at hDel; cases hDel; exact (hNoDeliv a t st rfl).elim
+    intro u v hEdge
+    induction hEdge with
+    | single d => exact hStepNoCross d
+    | tail _ d ih => intro hu; exact hStepNoCross d (ih hu)
   exact absurd (hNoCross hHB (by decide)) (by decide)
 
 /-! ## Section 2: Polymorphic S4 Launch Address-Bijection Transport (`renameLaunchAddrs`) & Unified Row-Major Map -/
@@ -488,7 +471,7 @@ theorem mapState_putCell (φ : AddrBij) (σ : DistState) (p : Addr) (v : MemCell
   congr 1
   funext q
   by_cases hq : q = φ.equiv p
-  · subst hq; simp
+  · subst hq; rw [Equiv.symm_apply_apply]; simp
   · have hne : φ.equiv.symm q ≠ p := fun h => hq (by rw [← h, φ.apply_symm_apply])
     simp [hq, hne]
 
@@ -520,13 +503,19 @@ theorem mapState_putCell (φ : AddrBij) (σ : DistState) (p : Addr) (v : MemCell
   | mk src dst nbi comp =>
     simp only [mapTransfer, List.map_map, Function.comp_def, Option.map_map]
     congr 1
-    · exact List.map_id' (fun p => φ.symm_apply_apply p)
-    · exact List.map_id' (fun p => φ.symm_apply_apply p)
+    · induction src <;> simp [symm, *]
+    · induction dst <;> simp [symm, *]
     · cases comp <;> simp
 
 @[simp] theorem mapEvent_symm (φ : AddrBij) (e : Event) :
     φ.symm.mapEvent (φ.mapEvent e) = e := by
-  cases e <;> simp [mapEvent, symm]
+  cases e with
+  | access k p m => simp [mapEvent, symm]
+  | fence m => rfl
+  | bump b => simp [mapEvent, mapBump_symm]
+  | wait c cmp n m => simp [mapEvent, mapCounter_symm]
+  | initiate t => simp [mapEvent, mapTransfer_symm]
+  | complete t => simp [mapEvent, mapTransfer_symm]
 
 @[simp] theorem mapEmission_symm (φ : AddrBij) (x : Emission) :
     φ.symm.mapEmission (φ.mapEmission x) = x := by
@@ -550,8 +539,13 @@ theorem mapConfig_symm_eq {PC : Type} (φ : AddrBij) (cfg : Config PC) :
       simp only [mapConfig, symm_mapState, List.map_map, Function.comp_def]
       congr 1
       · simp only [Machine.mk.injEq]
-        refine ⟨rfl, List.map_id' (fun o => mapOccurrence_symm φ o),
-          List.map_id' (fun o => by cases o; simp [mapOutstanding])⟩
+        refine ⟨trivial, ?_, ?_⟩
+        · induction hist <;> simp [mapOccurrence_symm, *]
+        · induction pend with
+          | nil => rfl
+          | cons o os ih =>
+            simp only [List.map_cons, ih, List.cons.injEq, and_true]
+            cases o; simp [mapOutstanding, mapTransfer_symm]
       · funext a
         cases h : pc a with
         | none => rfl
@@ -561,20 +555,11 @@ theorem mapConfig_symm_eq {PC : Type} (φ : AddrBij) (cfg : Config PC) :
           | waiting hd tl k =>
             simp only [Option.map_some, mapCursor, mapEmission_symm, List.map_map, Function.comp_def]
             congr 2
-            exact List.map_id' (fun x => mapEmission_symm φ x)
+            induction tl <;> simp [mapEmission_symm, *]
 
 theorem accessibleAt_iff (φ : AddrBij) (symmFn : RegionName → Bool) (a : Agent) (p : Addr) :
     AccessibleAt symmFn a (φ.equiv p) ↔ AccessibleAt symmFn a p := by
-  cases h : p.space with
-  | global r =>
-    have h2 : (φ.equiv p).space = .global r := (φ.space_eq p).trans h
-    simp [AccessibleAt, h, h2, φ.region_eq]
-  | shared c =>
-    have h2 : (φ.equiv p).space = .shared c := (φ.space_eq p).trans h
-    simp [AccessibleAt, h, h2]
-  | local_ c t =>
-    have h2 : (φ.equiv p).space = .local_ c t := (φ.space_eq p).trans h
-    simp [AccessibleAt, h, h2]
+  simp only [AccessibleAt, φ.space_eq, φ.region_eq]
 
 theorem event_accesses_map (φ : AddrBij) (e : Event) :
     (φ.mapEvent e).accesses = e.accesses.map (fun (k, p, m) => (k, φ.equiv p, m)) := by
@@ -588,17 +573,19 @@ theorem event_accesses_map (φ : AddrBij) (e : Event) :
   | wait c cmp n m =>
     cases c <;> simp [mapEvent, mapCounter, Event.accesses]
   | initiate t =>
-    cases t; simp [mapEvent, mapTransfer, Event.accesses, List.map_map, Function.comp_def]
+    cases t with
+    | mk src dst nbi comp =>
+      cases nbi <;> simp [mapEvent, mapTransfer, Event.accesses, List.map_map, Function.comp_def]
   | complete t =>
     cases t with
     | mk src dst nbi comp =>
       cases comp with
       | none =>
-        simp [mapEvent, mapTransfer, Event.accesses, List.map_map, Function.comp_def]
+        cases nbi <;> simp [mapEvent, mapTransfer, Event.accesses, List.map_map, Function.comp_def]
       | some b =>
         cases b with
         | mk c op amt m =>
-          cases c <;>
+          cases nbi <;> cases c <;>
           simp [mapEvent, mapTransfer, mapBump, mapCounter, Event.accesses, Bump.accesses,
             List.map_append, List.map_map, Function.comp_def]
 
@@ -627,7 +614,7 @@ theorem event_releaseOf?_map (φ : AddrBij) (e : Event) :
       (try (split_ifs <;> rfl))
   | fence m => rfl
   | bump b =>
-    cases b; simp [mapEvent, mapBump, Event.releaseOf?]; split_ifs <;> rfl
+    cases b; simp [mapEvent, mapBump, Event.releaseOf?]
   | wait => rfl
   | initiate => rfl
   | complete t =>
@@ -635,7 +622,7 @@ theorem event_releaseOf?_map (φ : AddrBij) (e : Event) :
     | mk src dst nbi comp =>
       cases comp with
       | none => rfl
-      | some b => cases b; simp [mapEvent, mapTransfer, mapBump, Event.releaseOf?]; split_ifs <;> rfl
+      | some b => cases b; simp [mapEvent, mapTransfer, mapBump, Event.releaseOf?]
 
 theorem event_acquireOf?_map (φ : AddrBij) (e : Event) :
     (φ.mapEvent e).acquireOf? = e.acquireOf?.map (fun (c, m) => (φ.mapCounter c, m)) := by
@@ -644,9 +631,9 @@ theorem event_acquireOf?_map (φ : AddrBij) (e : Event) :
     cases k <;> simp [mapEvent, Event.acquireOf?, mapCounter] <;>
       (try (split_ifs <;> rfl))
   | fence m => rfl
-  | bump b => rfl
+  | bump b => cases b; simp [mapEvent, mapBump, Event.acquireOf?]
   | wait c cmp n m =>
-    simp [mapEvent, Event.acquireOf?]; split_ifs <;> rfl
+    simp [mapEvent, Event.acquireOf?]
   | initiate => rfl
   | complete => rfl
 
@@ -666,7 +653,7 @@ theorem occurrence_access_iff (φ : AddrBij) (o : Occurrence) (p : Addr) (k : Ac
     (φ.mapOccurrence o).access (φ.equiv p) k m ↔ o.access p k m := by
   cases o with
   | segment a rs ws =>
-    cases k <;> simp [mapOccurrence, Occurrence.access]
+    cases k <;> cases m <;> simp [mapOccurrence, Occurrence.access, Set.mem_image]
   | issued a x =>
     simp only [mapOccurrence, Occurrence.access, mapEmission, event_accesses_map, List.mem_map]
     constructor
@@ -676,7 +663,8 @@ theorem occurrence_access_iff (φ : AddrBij) (o : Occurrence) (p : Addr) (k : Ac
       have := φ.equiv.injective hp; subst this; exact hmem
     · intro hmem; exact ⟨(k, p, m), hmem, rfl⟩
   | delivered a t s =>
-    simp only [mapOccurrence, Occurrence.access, event_accesses_map, List.mem_map]
+    change (k, φ.equiv p, m) ∈ (φ.mapEvent (.complete t)).accesses ↔ (k, p, m) ∈ (Event.complete t).accesses
+    rw [event_accesses_map, List.mem_map]
     constructor
     · rintro ⟨⟨k', p', m'⟩, hmem, hEq⟩
       simp only [Prod.mk.injEq] at hEq
@@ -695,21 +683,60 @@ theorem machine_trace_map (φ : AddrBij) (m : Machine) :
     | none => simpa using ih
     | some ae => simpa using ih
 
+theorem mapTransfer_inj (φ : AddrBij) (t₁ t₂ : Transfer) :
+    φ.mapTransfer t₁ = φ.mapTransfer t₂ ↔ t₁ = t₂ := by
+  constructor
+  · intro h
+    cases t₁ with | mk s1 d1 n1 c1 =>
+    cases t₂ with | mk s2 d2 n2 c2 =>
+    simp only [mapTransfer, Transfer.mk.injEq] at h
+    obtain ⟨hs, hd, hn, hc⟩ := h
+    have hs' : s1 = s2 := List.map_injective_iff.mpr φ.equiv.injective hs
+    have hd' : d1 = d2 := List.map_injective_iff.mpr φ.equiv.injective hd
+    have hc' : c1 = c2 := by
+      cases c1 <;> cases c2 <;> simp at hc ⊢
+      rename_i b1 b2
+      cases b1; cases b2; simp [mapBump, mapCounter_inj] at hc ⊢; exact hc
+    subst hs' hd' hn hc'; rfl
+  · rintro rfl; rfl
+
+theorem transfer_pending_map (φ : AddrBij) (t : Transfer) (tr : Trace) :
+    (φ.mapTransfer t).pending (tr.map (fun (a, e) => (a, φ.mapEvent e))) = t.pending tr := by
+  unfold Transfer.pending
+  have h1 : (tr.map (fun (a, e) => (a, φ.mapEvent e))).countP (fun x => decide (x.2 = .initiate (φ.mapTransfer t))) =
+      tr.countP (fun x => decide (x.2 = .initiate t)) := by
+    rw [List.countP_map]; congr 1; funext ⟨a, e⟩
+    cases e <;> simp [mapEvent, mapTransfer_inj]
+  have h2 : (tr.map (fun (a, e) => (a, φ.mapEvent e))).countP (fun x => decide (x.2 = .complete (φ.mapTransfer t))) =
+      tr.countP (fun x => decide (x.2 = .complete t)) := by
+    rw [List.countP_map]; congr 1; funext ⟨a, e⟩
+    cases e <;> simp [mapEvent, mapTransfer_inj]
+  simp only [h1, h2]
+
 theorem inFlight_iff (φ : AddrBij) (tr : Trace) (p : Addr) :
     InFlight (tr.map (fun (a, e) => (a, φ.mapEvent e))) (φ.equiv p) ↔ InFlight tr p := by
   unfold InFlight
-  have hCnt : ∀ (f : Event → Bool) (g : Event → Bool), (∀ e, f (φ.mapEvent e) = g e) →
-      (tr.map (fun (a, e) => (a, φ.mapEvent e))).countP (fun x => f x.2) = tr.countP (fun x => g x.2) := by
-    intro f g hfg
-    rw [List.countP_map]
-    congr 1; funext ⟨a, e⟩; exact hfg e
-  have h1 := hCnt (fun e => match e with | .initiate t => decide (φ.equiv p ∈ t.dst) | _ => false)
-    (fun e => match e with | .initiate t => decide (p ∈ t.dst) | _ => false)
-    (fun e => by cases e <;> simp [mapEvent, mapTransfer])
-  have h2 := hCnt (fun e => match e with | .complete t => decide (φ.equiv p ∈ t.dst) | _ => false)
-    (fun e => match e with | .complete t => decide (p ∈ t.dst) | _ => false)
-    (fun e => by cases e <;> simp [mapEvent, mapTransfer])
-  rw [h1, h2]
+  constructor
+  · rintro ⟨t', hPend, hDst⟩
+    let t := φ.symm.mapTransfer t'
+    have ht : φ.mapTransfer t = t' := by
+      cases t' with | mk src dst nbi comp =>
+      simp only [t, mapTransfer, symm, List.map_map, Function.comp_def, Equiv.apply_symm_apply, List.map_id']
+      cases comp with
+      | none => rfl
+      | some b =>
+        simp only [Option.map_some, Option.some.injEq]
+        cases b with | mk c op amt md =>
+        cases c <;> simp [mapBump, mapCounter, symm]
+    rw [← ht, transfer_pending_map] at hPend
+    rw [← ht] at hDst
+    simp only [mapTransfer, List.mem_map] at hDst
+    obtain ⟨p0, hp0, hEq⟩ := hDst
+    have hp : p0 = p := φ.equiv.injective hEq
+    subst hp
+    exact ⟨t, hPend, hp0⟩
+  · rintro ⟨t, hPend, hDst⟩
+    exact ⟨φ.mapTransfer t, by rwa [transfer_pending_map], List.mem_map.mpr ⟨p, hDst, rfl⟩⟩
 
 theorem mode_pairs_iff (φ : AddrBij) (reach : ShmemReach) (p : Addr) (a b : Agent) (m m' : Mode) :
     Mode.Pairs reach (φ.equiv p) a b m m' ↔ Mode.Pairs reach p a b m m' := by
@@ -723,9 +750,11 @@ theorem syncEdge_iff (φ : AddrBij) (reach : ShmemReach) (p : Addr) (rel acq : A
   · rintro ⟨c, m, m', hRel, hAcq, hPairs⟩
     obtain ⟨⟨c0, m0⟩, hR0, hREq⟩ := Option.map_eq_some_iff.mp hRel
     obtain ⟨⟨c1, m1⟩, hA0, hAEq⟩ := Option.map_eq_some_iff.mp hAcq
-    cases hREq; cases hAEq
-    have hc : c0 = c1 := (φ.mapCounter_inj).mp (by assumption)
-    subst hc
+    simp only [Prod.mk.injEq] at hREq hAEq
+    obtain ⟨hc0, rfl⟩ := hREq
+    obtain ⟨hc1, rfl⟩ := hAEq
+    have hc : c1 = c0 := (φ.mapCounter_inj).mp (hc1.trans hc0.symm)
+    rw [hc] at hA0
     exact ⟨c0, m0, m1, hR0, hA0, (φ.mode_pairs_iff reach p rel.1 acq.1 m0 m1).mp hPairs⟩
   · rintro ⟨c, m, m', hRel, hAcq, hPairs⟩
     exact ⟨φ.mapCounter c, m, m',
@@ -758,13 +787,12 @@ private theorem counter_value_map (φ : AddrBij) (init : Counter → Nat) (tr : 
   | append_singleton xs x ih =>
     rcases x with ⟨a, e⟩
     simp only [List.map_append, List.map_singleton, Counter.value, List.foldl_append, List.foldl_cons,
-      List.foldl_nil, AddrBij.event_bump?_map]
+      List.foldl_nil, AddrBij.event_bump?_map] at ih ⊢
     rw [ih]
     cases hb : e.bump? with
     | none => rfl
     | some b =>
       simp only [Option.map_some, AddrBij.mapBump, AddrBij.mapCounter_inj]
-      split_ifs <;> rfl
 
 private theorem renameLaunchAddrs_initialCount {PC : Type} (φ : AddrBij) (L : Launch PC) (c : Counter) :
     (renameLaunchAddrs φ L).initialCount (φ.mapCounter c) = L.initialCount c := by
@@ -794,8 +822,80 @@ private theorem renameLaunchAddrs_count? {PC : Type} (φ : AddrBij) (L : Launch 
 
 private theorem renameLaunchAddrs_pendingFence {PC : Type} (φ : AddrBij) (m : Machine) (x : Emission) :
     PendingFence (φ.mapMachine m) (φ.mapEmission x) ↔ PendingFence m x := by
-  simp only [PendingFence, AddrBij.mapMachine, AddrBij.mapEmission]
-  cases x.event <;> simp [AddrBij.mapEvent]
+  unfold PendingFence PendingArrival
+  simp only [AddrBij.mapMachine, AddrBij.mapEmission, List.mem_map, List.getElem?_map]
+  constructor
+  · rintro (⟨_, ⟨old, hOld, rfl⟩, i, mode, b', p', r, hNbi, hCov, hSt, hEvI, hEvX, hBC, hBM, hPSp, _, hDst, hDSp⟩ |
+            ⟨⟨n, o, hEvX⟩, _, ⟨old, hOld, rfl⟩, hOwn, hComp⟩)
+    · simp only [AddrBij.mapOutstanding, AddrBij.mapTransfer, List.mem_map] at hDst
+      obtain ⟨dst, hDst', rfl⟩ := hDst
+      left
+      cases hx : x.event with
+      | bump b =>
+        simp only [hx, AddrBij.mapEvent, Event.bump.injEq] at hEvX; subst hEvX
+        cases hbc : b.counter with
+        | word p =>
+          simp only [AddrBij.mapBump, hbc, AddrBij.mapCounter, Counter.word.injEq] at hBC; subst hBC
+          cases hgi : m.history[i]? with
+          | none => rw [hgi] at hEvI; cases hEvI
+          | some occ =>
+            rw [hgi] at hEvI
+            have hEvI' : (φ.mapOccurrence occ).event? = some (x.actor, .fence (.shmem mode)) := by simpa using hEvI
+            rw [AddrBij.occurrence_event?_map, Option.map_eq_some_iff] at hEvI'
+            obtain ⟨⟨a0, e0⟩, he0, hEq⟩ := hEvI'
+            simp only [Prod.mk.injEq] at hEq; obtain ⟨rfl, hEv0⟩ := hEq
+            cases e0 with
+            | fence fm =>
+              simp only [AddrBij.mapEvent, Event.fence.injEq] at hEv0; subst hEv0
+              exact ⟨old, hOld, i, mode, b, p, r, hNbi, hCov, hSt, by simp [hgi, he0], rfl, hbc, hBM,
+                by simpa [φ.space_eq] using hPSp, dst, hDst', by simpa [φ.space_eq] using hDSp⟩
+            | access _ _ _ => simp [AddrBij.mapEvent] at hEv0
+            | bump _ => simp [AddrBij.mapEvent] at hEv0
+            | wait _ _ _ _ => simp [AddrBij.mapEvent] at hEv0
+            | initiate _ => simp [AddrBij.mapEvent] at hEv0
+            | complete _ => simp [AddrBij.mapEvent] at hEv0
+        | phase _ _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+        | rendezvous _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+        | delivered _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+      | access _ _ _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | fence _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | wait _ _ _ _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | initiate _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | complete _ => simp [hx, AddrBij.mapEvent] at hEvX
+    · right
+      cases hx : x.event with
+      | bump b =>
+        cases b with | mk c op amt md =>
+        cases c with
+        | rendezvous n0 =>
+          simp only [hx, AddrBij.mapEvent, AddrBij.mapBump, AddrBij.mapCounter, Event.bump.injEq, Bump.mk.injEq, Counter.rendezvous.injEq] at hEvX
+          obtain ⟨rfl, rfl, rfl, rfl⟩ := hEvX
+          exact ⟨⟨n0, o, rfl⟩, old, hOld, hOwn, by simpa [AddrBij.mapOutstanding, AddrBij.mapTransfer] using hComp⟩
+        | word _ => simp [hx, AddrBij.mapEvent, AddrBij.mapBump, AddrBij.mapCounter] at hEvX
+        | phase _ _ => simp [hx, AddrBij.mapEvent, AddrBij.mapBump, AddrBij.mapCounter] at hEvX
+        | delivered _ => simp [hx, AddrBij.mapEvent, AddrBij.mapBump, AddrBij.mapCounter] at hEvX
+      | access _ _ _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | fence _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | wait _ _ _ _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | initiate _ => simp [hx, AddrBij.mapEvent] at hEvX
+      | complete _ => simp [hx, AddrBij.mapEvent] at hEvX
+  · rintro (⟨old, hOld, i, mode, b, p, r, hNbi, hCov, hSt, hEvI, hEvX, hBC, hBM, hPSp, dst, hDst, hDSp⟩ |
+            ⟨⟨n, o, hEvX⟩, old, hOld, hOwn, hComp⟩)
+    · left
+      cases hgi : m.history[i]? with
+      | none => rw [hgi] at hEvI; cases hEvI
+      | some occ =>
+        rw [hgi] at hEvI
+        have hEvI' : occ.event? = some (x.actor, .fence (.shmem mode)) := by simpa using hEvI
+        exact ⟨φ.mapOutstanding old, ⟨old, hOld, rfl⟩, i, mode, φ.mapBump b, φ.equiv p, r, hNbi, hCov, hSt,
+          by simp [hgi, AddrBij.occurrence_event?_map, hEvI', AddrBij.mapEvent],
+          by simp [hEvX, AddrBij.mapEvent], by simp [AddrBij.mapBump, hBC, AddrBij.mapCounter],
+          hBM, by simpa [φ.space_eq] using hPSp, φ.equiv dst,
+          List.mem_map.mpr ⟨dst, hDst, rfl⟩,
+          by simpa [φ.space_eq] using hDSp⟩
+    · right
+      exact ⟨⟨n, o, by simp [hEvX, AddrBij.mapEvent, AddrBij.mapBump, AddrBij.mapCounter]⟩,
+        φ.mapOutstanding old, ⟨old, hOld, rfl⟩, hOwn, by simpa [AddrBij.mapOutstanding, AddrBij.mapTransfer] using hComp⟩
 
 private theorem renameLaunchAddrs_fencedBefore (φ : AddrBij) (m : Machine) (p o : Outstanding) :
     FencedBefore (φ.mapMachine m) (φ.mapOutstanding p) (φ.mapOutstanding o) ↔ FencedBefore m p o := by
@@ -824,23 +924,28 @@ private theorem renameLaunchAddrs_fencedBefore (φ : AddrBij) (m : Machine) (p o
       | none => rw [hgi] at hEx; cases hEx
       | some occ =>
         rw [hgi] at hEx
-        simp only [Option.map_some, Option.bind_some, AddrBij.occurrence_event?_map,
-          Option.map_eq_some_iff] at hEx
-        obtain ⟨⟨a0, e0⟩, he0, hEq⟩ := hEx
+        have hEx' : (φ.mapOccurrence occ).event? = some (caller, .fence (.shmem md)) := by simpa using hEx
+        rw [AddrBij.occurrence_event?_map, Option.map_eq_some_iff] at hEx'
+        obtain ⟨⟨a0, e0⟩, he0, hEq⟩ := hEx'
         simp only [Prod.mk.injEq] at hEq
         obtain ⟨rfl, hEv⟩ := hEq
         cases e0 with
         | fence fm =>
           simp only [AddrBij.mapEvent, Event.fence.injEq] at hEv; subst hEv
-          exact ⟨caller, i, md, hc1, hc2, h1, h2, by simp [hgi, he0]⟩
-        | access | bump | wait | initiate | complete => simp [AddrBij.mapEvent] at hEv
+          exact ⟨a0, i, md, hc1, hc2, h1, h2, by simp [hgi, he0]⟩
+        | access _ _ _ => simp [AddrBij.mapEvent] at hEv
+        | bump _ => simp [AddrBij.mapEvent] at hEv
+        | wait _ _ _ _ => simp [AddrBij.mapEvent] at hEv
+        | initiate _ => simp [AddrBij.mapEvent] at hEv
+        | complete _ => simp [AddrBij.mapEvent] at hEv
     · rintro ⟨caller, i, md, hc1, hc2, h1, h2, hEx⟩
       cases hgi : m.history[i]? with
       | none => rw [hgi] at hEx; cases hEx
       | some occ =>
-        rw [hgi] at hEx; simp only [Option.bind_some] at hEx
+        rw [hgi] at hEx
+        have hEx' : occ.event? = some (caller, .fence (.shmem md)) := by simpa using hEx
         exact ⟨caller, i, md, hc1, hc2, h1, h2,
-          by simp [hgi, AddrBij.occurrence_event?_map, hEx, AddrBij.mapEvent]⟩
+          by simp [hgi, AddrBij.occurrence_event?_map, hEx', AddrBij.mapEvent]⟩
   rw [hMid, hDst]
 
 open private bumpMem deliverMemory from VeriTile.Dist.Exec
@@ -863,10 +968,10 @@ private theorem renameLaunchAddrs_deliverMemory (φ : AddrBij) (m : Machine) (o 
   unfold deliverMemory
   have hVals : o.values.getD (o.transfer.src.map m.mem.cell) =
       (φ.mapOutstanding o).values.getD ((φ.mapOutstanding o).transfer.src.map (φ.mapMachine m).mem.cell) := by
-    cases o.values with
-    | some vs => rfl
+    cases hv : o.values with
+    | some vs => simp [AddrBij.mapOutstanding, hv]
     | none =>
-      simp [AddrBij.mapOutstanding, AddrBij.mapTransfer, AddrBij.mapMachine, List.map_map,
+      simp [AddrBij.mapOutstanding, AddrBij.mapTransfer, AddrBij.mapMachine, hv, List.map_map,
         Function.comp_def, AddrBij.mapState_cell]
   rw [← hVals]
   generalize o.values.getD (o.transfer.src.map m.mem.cell) = vals
@@ -917,11 +1022,11 @@ private theorem renameLaunchAddrs_fire_fwd {PC : Type} (φ : AddrBij) (L : Launc
   | wait a c cmp n md old hRead hEn =>
     have hR' : (φ.mapMachine m).count? (renameLaunchAddrs φ L).initialCount (φ.mapCounter c) = some old := by
       rw [renameLaunchAddrs_count?]; exact hRead
-    have hMatch : (match φ.mapCounter c with | .word _ => some (MemCell.of .nat old) | _ => none) =
-                  (match c with | .word _ => some (MemCell.of .nat old) | _ => none) := by
-      cases c <;> rfl
-    rw [← hMatch]
-    exact Fire.wait a (φ.mapCounter c) cmp n md old hR' hEn
+    cases c with
+    | word p => exact Fire.wait a (.word (φ.equiv p)) cmp n md old hR' hEn
+    | phase cta id => exact Fire.wait a (.phase cta id) cmp n md old hR' hEn
+    | rendezvous id => exact Fire.wait a (.rendezvous id) cmp n md old hR' hEn
+    | delivered ag => exact Fire.wait a (.delivered ag) cmp n md old hR' hEn
   | bump a b old hRead =>
     have hBM : φ.mapState (bumpMem L.cells m.mem b old) =
         bumpMem (renameLaunchAddrs φ L).cells (φ.mapMachine m).mem (φ.mapBump b) old := by
@@ -930,12 +1035,13 @@ private theorem renameLaunchAddrs_fire_fwd {PC : Type} (φ : AddrBij) (L : Launc
     have hR' : (φ.mapBump b).op = .add →
         (φ.mapMachine m).count? (renameLaunchAddrs φ L).initialCount (φ.mapBump b).counter = some old := by
       intro hop; rw [AddrBij.mapBump, renameLaunchAddrs_count?]; exact hRead hop
-    have hMatch : (if (φ.mapBump b).op = .add then
-        (match (φ.mapBump b).counter with | .word _ => some (MemCell.of .nat old) | _ => none) else none) =
-      (if b.op = .add then (match b.counter with | .word _ => some (MemCell.of .nat old) | _ => none) else none) := by
-      cases b with | mk c op amt md => cases c <;> rfl
-    rw [← hMatch]
-    exact Fire.bump a (φ.mapBump b) old hR'
+    cases b with
+    | mk c op amt md =>
+      cases c with
+      | word p => exact Fire.bump a ⟨.word (φ.equiv p), op, amt, md⟩ old hR'
+      | phase cta id => exact Fire.bump a ⟨.phase cta id, op, amt, md⟩ old hR'
+      | rendezvous id => exact Fire.bump a ⟨.rendezvous id, op, amt, md⟩ old hR'
+      | delivered ag => exact Fire.bump a ⟨.delivered ag, op, amt, md⟩ old hR'
   | discardAdd a p n md old hRead =>
     have hPut : φ.mapState (L.cells.put m.mem p (.of .nat (old + n))) =
         (renameLaunchAddrs φ L).cells.put (φ.mapMachine m).mem (φ.equiv p) (.of .nat (old + n)) := by
@@ -973,11 +1079,12 @@ private theorem renameLaunchAddrs_fireGroup_fwd {PC : Type} (φ : AddrBij) (L : 
       intro k q md hmem
       rw [AddrBij.mapEmission, AddrBij.event_accesses_map, List.mem_map] at hmem
       obtain ⟨⟨k0, p0, m0⟩, hmem0, hEq⟩ := hmem
-      cases hEq
+      simp only [Prod.mk.injEq] at hEq
+      obtain ⟨rfl, rfl, rfl⟩ := hEq
       rw [AddrBij.machine_trace_map, φ.inFlight_iff]
       exact hFree k0 p0 m0 hmem0
     have hNoFence' : ¬ PendingFence (φ.mapMachine m') (φ.mapEmission x) := by
-      rw [renameLaunchAddrs_pendingFence]; exact hNoFence
+      rw [renameLaunchAddrs_pendingFence (PC := PC)]; exact hNoFence
     have hFire' := renameLaunchAddrs_fire_fwd φ L hCells hFire
     have hStep : FireGroup (renameLaunchAddrs φ L) a
         { mem := φ.mapState mem'
@@ -995,7 +1102,7 @@ private theorem renameLaunchAddrs_step_fwd {PC : Type} (φ : AddrBij) (L : Launc
   cases hStep with
   | @segment a pc seg mem atPC hCode hOwner hAccess hSuccess =>
     subst hCode
-    have atPC' : (φ.mapConfig s).pc a = some (.ready pc) := by simp [AddrBij.mapConfig, atPC]
+    have atPC' : (φ.mapConfig s).pc a = some (.ready pc) := by simp [AddrBij.mapConfig, atPC, AddrBij.mapCursor]
     have hOwner' : (((renameLaunchAddrs φ L).program a).segment pc).agent = a := hOwner
     have hAccess' : ∀ q, q ∈ (((renameLaunchAddrs φ L).program a).segment pc).reads (φ.mapConfig s).mem ∪
         (((renameLaunchAddrs φ L).program a).segment pc).writes (φ.mapConfig s).mem →
@@ -1082,9 +1189,12 @@ private theorem renameLaunchAddrs_step_fwd {PC : Type} (φ : AddrBij) (L : Launc
         subst hq
         simp only [AddrBij.mapOutstanding, AddrBij.mapTransfer, List.mem_map] at hmem
         obtain ⟨p', hp', hEq⟩ := hmem
-        have := φ.equiv.injective hEq; subst this
+        have hpEq : p = p' := (φ.equiv.injective hEq).symm
+        subst hpEq
         exact hDisj p hc hp'
-      | phase | rendezvous | delivered => simp [AddrBij.mapBump, AddrBij.mapCounter, hc] at hq
+      | phase _ _ => simp [AddrBij.mapBump, AddrBij.mapCounter, hc] at hq
+      | rendezvous _ => simp [AddrBij.mapBump, AddrBij.mapCounter, hc] at hq
+      | delivered _ => simp [AddrBij.mapBump, AddrBij.mapCounter, hc] at hq
     have hAcc' : (Event.complete (φ.mapOutstanding o).transfer).AccessibleBy (renameLaunchAddrs φ L).symm (φ.mapOutstanding o).owner :=
       (φ.accessibleBy_iff L.symm o.owner (.complete o.transfer)).mpr hAcc
     have hFree' : ∀ k q md, (k, q, md) ∈ (Event.complete (φ.mapOutstanding o).transfer).accesses →
@@ -1093,12 +1203,14 @@ private theorem renameLaunchAddrs_step_fwd {PC : Type} (φ : AddrBij) (L : Launc
       change (k, q, md) ∈ (φ.mapEvent (.complete o.transfer)).accesses at hmem
       rw [AddrBij.event_accesses_map, List.mem_map] at hmem
       obtain ⟨⟨k', p', m'⟩, hmem', hEq⟩ := hmem
-      cases hEq
+      simp only [Prod.mk.injEq] at hEq
+      obtain ⟨rfl, rfl, rfl⟩ := hEq
       rw [← List.map_append, List.mem_map] at hoth
       obtain ⟨oth, hoth', rfl⟩ := hoth
       simp only [AddrBij.mapOutstanding, AddrBij.mapTransfer, List.mem_map]
       rintro ⟨p'', hp'', hEq'⟩
-      have := φ.equiv.injective hEq'; subst this
+      have hpEq : p' = p'' := (φ.equiv.injective hEq').symm
+      subst hpEq
       exact hFree k' p' m' hmem' oth hoth' hp''
     have hRaw := step.deliver hOut' hBound' hCounter' hOrd' hDisj' hAcc' hFree'
     have hEqCfg : ({ φ.mapConfig s with
@@ -1109,10 +1221,18 @@ private theorem renameLaunchAddrs_step_fwd {PC : Type} (φ : AddrBij) (L : Launc
           mem := deliverMemory L.cells s.toMachine o b old
           pending := pre ++ post
           history := s.history ++ [.delivered o.owner o.transfer o.start] } := by
-      simp only [AddrBij.mapConfig, renameLaunchAddrs, hCells, List.map_append, List.map_singleton,
-        AddrBij.mapOccurrence, AddrBij.mapOutstanding]
-      congr 1
-      exact (renameLaunchAddrs_deliverMemory φ s.toMachine o b old).symm
+      have hDM : deliverMemory (renameLaunchAddrs φ L).cells (φ.mapConfig s).toMachine (φ.mapOutstanding o) (φ.mapBump b) old =
+          φ.mapState (deliverMemory L.cells s.toMachine o b old) := by
+        simpa [renameLaunchAddrs, hCells, AddrBij.mapConfig, AddrBij.mapMachine] using
+          (renameLaunchAddrs_deliverMemory φ s.toMachine o b old).symm
+      cases s with
+      | mk m pc =>
+        cases m with
+        | mk mem hist pend =>
+          simp only [AddrBij.mapConfig, List.map_append, List.map_singleton, AddrBij.mapOccurrence,
+            AddrBij.mapOutstanding] at hDM ⊢
+          congr 1
+          congr 1
     rwa [hEqCfg] at hRaw
 
 private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch PC)
@@ -1138,20 +1258,24 @@ private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch
             · funext σ
               simp only [AddrBij.symm, Equiv.symm_symm, AddrBij.mapState, transportStateUnderMap,
                 Equiv.apply_symm_apply, Option.map_map]
-              have hId : (fun x : DistState => { numRanks := x.numRanks, cell := fun q => x.cell (φ.equiv q), context := x.context }) ∘
-                  (fun x : DistState => { numRanks := x.numRanks, cell := fun q => x.cell (φ.equiv.symm q), context := x.context }) = id := by
-                funext x; cases x; simp [Function.comp_def]
-              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv (φ.equiv.symm q)), context := σ.context } : DistState) = σ := by
+              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv.symm (φ.equiv q)), context := σ.context } : DistState) = σ := by
                 cases σ; simp
-              rw [hEqσ, hId, Option.map_id]
+              rw [hEqσ]
+              cases rn σ with
+              | none => rfl
+              | some u =>
+                simp only [Option.map_some, Option.some.injEq, Function.comp_def,
+                  AddrBij.mapState, transportStateUnderMap, Equiv.symm_symm, Equiv.apply_symm_apply]
+                cases u with | mk nr cell ctx =>
+                rfl
             · funext σ
-              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv (φ.equiv.symm q)), context := σ.context } : DistState) = σ := by
+              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv.symm (φ.equiv q)), context := σ.context } : DistState) = σ := by
                 cases σ; simp
               simp only [AddrBij.symm, Equiv.symm_symm, AddrBij.mapState, transportStateUnderMap,
                 hEqσ, Set.image_image]
               ext p; simp
             · funext σ
-              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv (φ.equiv.symm q)), context := σ.context } : DistState) = σ := by
+              have hEqσ : ({ numRanks := σ.numRanks, cell := fun q => σ.cell (φ.equiv.symm (φ.equiv q)), context := σ.context } : DistState) = σ := by
                 cases σ; simp
               simp only [AddrBij.symm, Equiv.symm_symm, AddrBij.mapState, transportStateUnderMap,
                 hEqσ, Set.image_image]
@@ -1166,7 +1290,7 @@ private theorem renameLaunchAddrs_symm_eq {PC : Type} (φ : AddrBij) (L : Launch
           | emitGroup hd tl k =>
             simp only [AddrBij.mapNext, AddrBij.mapEmission_symm, List.map_map, Function.comp_def]
             congr 1
-            exact List.map_id' (fun x => AddrBij.mapEmission_symm φ x)
+            induction tl <;> simp [AddrBij.mapEmission_symm, *]
     · funext c
       have hEq : φ.symm.mapCounter (φ.symm.symm.mapCounter c) = c := by
         cases c <;> simp [AddrBij.mapCounter, AddrBij.symm]
@@ -1197,92 +1321,67 @@ theorem renameLaunchAddrs_run_bwd {PC : Type} (φ : AddrBij) (L : Launch PC)
     cases L.start a <;> rfl
   rwa [hInit] at h1
 
+private theorem renameLaunchAddrs_extendsRelease_iff (φ : AddrBij) (x : Occurrence) (c : Counter) :
+    (φ.mapOccurrence x).extendsRelease (φ.mapCounter c) ↔ x.extendsRelease c := by
+  cases c with
+  | word q =>
+    simp only [AddrBij.mapCounter, Occurrence.extendsRelease, φ.occurrence_access_iff]
+  | phase cta id =>
+    simp only [AddrBij.mapCounter, Occurrence.extendsRelease, AddrBij.occurrence_event?_map,
+      Option.map_eq_some_iff, Option.mem_def]
+    constructor
+    · intro h e he b hb hbc
+      exact h (e.1, φ.mapEvent e.2) ⟨e, he, rfl⟩ (φ.mapBump b)
+        (by rw [AddrBij.event_bump?_map]; exact Option.map_eq_some_iff.mpr ⟨b, hb, rfl⟩)
+        (by simp [AddrBij.mapBump, hbc, AddrBij.mapCounter])
+    · rintro h _ ⟨e, he, rfl⟩ b' hb' hbc
+      rw [AddrBij.event_bump?_map] at hb'
+      obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hb'
+      have hbc0 : b.counter = .phase cta id := (φ.mapCounter_inj).mp hbc
+      exact h e he b hb hbc0
+  | rendezvous id =>
+    simp only [AddrBij.mapCounter, Occurrence.extendsRelease, AddrBij.occurrence_event?_map,
+      Option.map_eq_some_iff, Option.mem_def]
+    constructor
+    · intro h e he b hb hbc
+      exact h (e.1, φ.mapEvent e.2) ⟨e, he, rfl⟩ (φ.mapBump b)
+        (by rw [AddrBij.event_bump?_map]; exact Option.map_eq_some_iff.mpr ⟨b, hb, rfl⟩)
+        (by simp [AddrBij.mapBump, hbc, AddrBij.mapCounter])
+    · rintro h _ ⟨e, he, rfl⟩ b' hb' hbc
+      rw [AddrBij.event_bump?_map] at hb'
+      obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hb'
+      have hbc0 : b.counter = .rendezvous id := (φ.mapCounter_inj).mp hbc
+      exact h e he b hb hbc0
+  | delivered ag =>
+    simp only [AddrBij.mapCounter, Occurrence.extendsRelease, AddrBij.occurrence_event?_map,
+      Option.map_eq_some_iff, Option.mem_def]
+    constructor
+    · intro h e he b hb hbc
+      exact h (e.1, φ.mapEvent e.2) ⟨e, he, rfl⟩ (φ.mapBump b)
+        (by rw [AddrBij.event_bump?_map]; exact Option.map_eq_some_iff.mpr ⟨b, hb, rfl⟩)
+        (by simp [AddrBij.mapBump, hbc, AddrBij.mapCounter])
+    · rintro h _ ⟨e, he, rfl⟩ b' hb' hbc
+      rw [AddrBij.event_bump?_map] at hb'
+      obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hb'
+      have hbc0 : b.counter = .delivered ag := (φ.mapCounter_inj).mp hbc
+      exact h e he b hb hbc0
+
 private theorem renameLaunchAddrs_readsFrom_iff (φ : AddrBij) (h : History) (i j : Nat) (c : Counter) :
     ReadsFrom (h.map φ.mapOccurrence) i j (φ.mapCounter c) ↔ ReadsFrom h i j c := by
   unfold ReadsFrom
-  simp only [List.getElem?_map, Option.bind_map, AddrBij.occurrence_event?_map]
-  have hRel : ∀ (o : Option Occurrence) (m : Mode),
-      (o >>= fun x => (x.event?.map (fun ae => (ae.1, φ.mapEvent ae.2))) >>= fun ae =>
-        if ae.2.releaseOf? = some (φ.mapCounter c, m) then some ae else none) = none ↔
-      True := fun _ _ => Iff.rfl
+  simp only [List.getElem?_map, AddrBij.mapCounter_isBarrier]
   constructor
-  · rintro ⟨hij, a, b, m, m', hxi, hyj, hRel, hAcq, hMid⟩
-    cases hgi : h[i]? with
-    | none => rw [hgi] at hxi; cases hxi
-    | some ox =>
-      cases hgj : h[j]? with
-      | none => rw [hgj] at hyj; cases hyj
-      | some oy =>
-        rw [hgi] at hxi; rw [hgj] at hyj
-        simp only [Option.bind_some, Option.map_eq_some_iff] at hxi hyj
-        obtain ⟨⟨ax, ex⟩, hex, rfl⟩ := hxi
-        obtain ⟨⟨ay, ey⟩, hey, rfl⟩ := hyj
-        rw [AddrBij.event_releaseOf?_map, Option.map_eq_some_iff] at hRel
-        obtain ⟨⟨c1, m1⟩, hR1, hREq1⟩ := hRel
-        cases hREq1
-        rw [AddrBij.event_acquireOf?_map, Option.map_eq_some_iff] at hAcq
-        obtain ⟨⟨c2, m2⟩, hA2, hAEq2⟩ := hAcq
-        cases hAEq2
-        have hc1 : c1 = c := (φ.mapCounter_inj).mp (by assumption)
-        have hc2 : c2 = c := (φ.mapCounter_inj).mp (by assumption)
-        subst hc1; subst hc2
-        refine ⟨hij, (ax, ex), (ay, ey), m1, m2, by simp [hgi, hex], by simp [hgj, hey], hR1, hA2, ?_⟩
-        intro k z hik hkj hkz hW
-        have hMid' := hMid k (φ.mapOccurrence z) hik hkj (by simp [hkz]) ?_
-        · obtain ⟨bz, hbz, hMode⟩ := hMid'
-          rw [AddrBij.occurrence_event?_map] at hbz
-          cases hoz : z.event? with
-          | none => rw [hoz] at hbz; cases hbz
-          | some az =>
-            rw [hoz] at hbz; simp only [Option.map_some, Option.bind_some, AddrBij.event_bump?_map,
-              Option.map_eq_some_iff] at hbz
-            obtain ⟨b0, hb0, rfl⟩ := hbz
-            exact ⟨b0, by simp [hoz, hb0], hMode⟩
-        · rcases hW with ⟨w, hw, hEq⟩
-          refine ⟨φ.mapBump w, ?_, by simp [AddrBij.mapBump, hEq]⟩
-          rw [AddrBij.occurrence_event?_map]
-          cases hoz : z.event? with
-          | none => rw [hoz] at hw; cases hw
-          | some az =>
-            rw [hoz] at hw; simp only [Option.bind_some] at hw
-            simp [AddrBij.event_bump?_map, hw]
-  · rintro ⟨hij, ⟨ax, ex⟩, ⟨ay, ey⟩, m, m', hxi, hyj, hRel, hAcq, hMid⟩
-    cases hgi : h[i]? with
-    | none => rw [hgi] at hxi; cases hxi
-    | some ox =>
-      cases hgj : h[j]? with
-      | none => rw [hgj] at hyj; cases hyj
-      | some oy =>
-        rw [hgi] at hxi; rw [hgj] at hyj
-        simp only [Option.bind_some] at hxi hyj
-        refine ⟨hij, (ax, φ.mapEvent ex), (ay, φ.mapEvent ey), m, m',
-          by simp [hgi, hxi], by simp [hgj, hyj],
-          by simp [AddrBij.event_releaseOf?_map, hRel],
-          by simp [AddrBij.event_acquireOf?_map, hAcq], ?_⟩
-        intro k z hik hkj hkz hW
-        cases hgk : h[k]? with
-        | none => rw [hgk] at hkz; cases hkz
-        | some oz =>
-          rw [hgk] at hkz; simp only [Option.map_some, Option.some.injEq] at hkz
-          subst hkz
-          have hW0 : ∃ w, (oz.event? >>= fun x => x.2.bump?) = some w ∧ w.counter = c := by
-            rcases hW with ⟨w, hw, hEq⟩
-            rw [AddrBij.occurrence_event?_map] at hw
-            cases hoz : oz.event? with
-            | none => rw [hoz] at hw; cases hw
-            | some az =>
-              rw [hoz] at hw; simp only [Option.map_some, Option.bind_some, AddrBij.event_bump?_map,
-                Option.map_eq_some_iff] at hw
-              obtain ⟨b0, hb0, rfl⟩ := hw
-              exact ⟨b0, by simp [hoz, hb0], (φ.mapCounter_inj).mp hEq⟩
-          obtain ⟨b0, hb0, hMode⟩ := hMid k oz hik hkj hgk hW0
-          refine ⟨φ.mapBump b0, ?_, hMode⟩
-          rw [AddrBij.occurrence_event?_map]
-          cases hoz : oz.event? with
-          | none => rw [hoz] at hb0; cases hb0
-          | some az =>
-            rw [hoz] at hb0; simp only [Option.bind_some] at hb0
-            simp [AddrBij.event_bump?_map, hb0]
+  · rintro ⟨hij, hMid, hNB⟩
+    refine ⟨hij, fun k x hik hkj hgk => ?_, hNB⟩
+    exact (renameLaunchAddrs_extendsRelease_iff φ x c).mp (hMid k (φ.mapOccurrence x) hik hkj (by simp [hgk]))
+  · rintro ⟨hij, hMid, hNB⟩
+    refine ⟨hij, fun k x' hik hkj hgk => ?_, hNB⟩
+    cases hEq : h[k]? with
+    | none => rw [hEq] at hgk; cases hgk
+    | some x =>
+      rw [hEq] at hgk; simp only [Option.map_some, Option.some.injEq] at hgk
+      subst hgk
+      exact (renameLaunchAddrs_extendsRelease_iff φ x c).mpr (hMid k x hik hkj hEq)
 
 /-- A launch whose `program` emits no `.bump` and no `.initiate` events.
 Every reachable history of such a launch has no async transfer deliveries and no counter bumps,
@@ -1307,7 +1406,8 @@ private theorem noBumpNoTransfer_mapHistory (φ : AddrBij) {h : History}
   refine ⟨?_, ?_⟩
   · intro a t s hEq
     cases o with
-    | segment .. | issued .. => simp [AddrBij.mapOccurrence] at hEq
+    | segment _ _ _ => simp [AddrBij.mapOccurrence] at hEq
+    | issued _ _ => simp [AddrBij.mapOccurrence] at hEq
     | delivered a0 t0 s0 => exact hNoDel a0 t0 s0 rfl
   · intro ae hEv
     rw [AddrBij.occurrence_event?_map, Option.map_eq_some_iff] at hEv
@@ -1317,121 +1417,117 @@ private theorem noBumpNoTransfer_mapHistory (φ : AddrBij) {h : History}
     intro t hEq
     cases e0 with
     | initiate t0 => exact hI0 t0 rfl
-    | access .. | fence .. | bump .. | wait .. | complete .. => simp [AddrBij.mapEvent] at hEq
+    | access _ _ _ => simp [AddrBij.mapEvent] at hEq
+    | fence _ => simp [AddrBij.mapEvent] at hEq
+    | bump _ => simp [AddrBij.mapEvent] at hEq
+    | wait _ _ _ _ => simp [AddrBij.mapEvent] at hEq
+    | complete _ => simp [AddrBij.mapEvent] at hEq
 
-private theorem fireGroup_noBumpNoTransfer {PC : Type} {L : Launch PC} {s s' : Machine}
+private theorem fireGroup_history_prefix {PC : Type} {L : Launch PC} {prog : Agent}
+    {s1 s2 : Machine} {es : List Emission} {vs : List (Option MemCell)}
+    (hFG : FireGroup L prog s1 es s2 vs) : s1.history <+: s2.history := by
+  induction hFG with
+  | nil _ => exact List.prefix_rfl
+  | cons _ _ _ _ _ ih => exact (List.prefix_append _ _).trans ih
+
+private theorem fireGroup_noBumpNoTransfer {PC : Type} {L : Launch PC} {prog : Agent} {s s' : Machine}
     {xs : List Emission} {vs : List (Option MemCell)}
-    (hFG : FireGroup L s xs s' vs)
+    (hFG : FireGroup L prog s xs s' vs)
     (hXs : ∀ x ∈ xs, x.event.bump? = none ∧ ∀ t, x.event ≠ .initiate t)
     (hPend : s.pending = []) :
     s'.pending = [] ∧
-    (∀ o ∈ s'.trace.drop s.trace.length, (∀ a t s0, o ≠ .delivered a t s0) ∧
+    (∀ o ∈ s'.history.drop s.history.length, (∀ a t s0, o ≠ .delivered a t s0) ∧
       ∀ ae, o.event? = some ae → ae.2.bump? = none ∧ ∀ t, ae.2 ≠ .initiate t) := by
   induction hFG with
   | nil _ => exact ⟨hPend, by simp⟩
-  | @cons s0 s1 s2 x xs v vs hFire hRest ih =>
+  | @cons s0 x mem1 pend1 v xs final1 vs _ _ _ hFire hRest ih =>
     have hx := hXs x (List.mem_cons_self ..)
     have hRestXs : ∀ y ∈ xs, y.event.bump? = none ∧ ∀ t, y.event ≠ .initiate t :=
       fun y hy => hXs y (List.mem_cons_of_mem _ hy)
-    have h1 : s1.pending = [] ∧ s1.trace = s0.trace ++ [.issued x.actor x] := by
+    have h1 : pend1 = [] := by
       cases hFire with
-      | load | store | fence | wait | complete => exact ⟨hPend, rfl⟩
-      | bump => simp [Event.bump?] at hx
+      | load | store | update | fence | wait => exact hPend
+      | bump | discardAdd => simp [Event.bump?] at hx
       | initiate => exact absurd rfl (hx.2 _)
-    obtain ⟨hPend2, hDrop2⟩ := ih hRestXs h1.1
+    obtain ⟨hPend2, hDrop2⟩ := ih hRestXs h1
     refine ⟨hPend2, ?_⟩
     intro o ho
-    have hDropEq : s2.trace.drop s0.trace.length =
-        .issued x.actor x :: s2.trace.drop s1.trace.length := by
-      have hPref : s1.trace <+: s2.trace := by
-        clear hDrop2 ih h1 hRestXs hx hFire
-        induction hRest with
-        | nil _ => exact List.prefix_rfl
-        | cons hf _ ih' =>
-          have hStepPref : ∀ {m1 m2 : Machine} {y : Emission} {w},
-              Fire L m1 y m2 w → m1.trace <+: m2.trace := by
-            intro m1 m2 y w hF
-            cases hF <;> exact List.prefix_append _ _
-          exact (hStepPref hf).trans ih'
-      obtain ⟨sfx, hSfx⟩ := hPref
-      rw [hSfx, h1.2, List.append_assoc, List.drop_left]
-      simp [List.drop_left, hSfx, h1.2]
+    let s1 : Machine := { mem := mem1, pending := pend1, history := s0.history ++ [.issued prog x] }
+    have hPref : s1.history <+: final1.history := fireGroup_history_prefix hRest
+    obtain ⟨sfx, hSfx⟩ := hPref
+    have hDropEq : final1.history.drop s0.history.length = .issued prog x :: sfx := by
+      rw [← hSfx]; simp [s1]
     rw [hDropEq, List.mem_cons] at ho
     rcases ho with rfl | ho2
-    · refine ⟨by intro a t s0 h; cases h, ?_⟩
+    · refine ⟨(fun a t s0 h => by cases h), ?_⟩
       intro ae hEv
       simp only [Occurrence.event?, Option.some.injEq] at hEv
       subst hEv; exact hx
-    · exact hDrop2 o ho2
+    · exact hDrop2 o (by rw [← hSfx]; simpa [s1] using ho2)
 
 private theorem noBumpNoTransfer_run_history {PC : Type} {L : Launch PC}
-    (hNB : NoBumpNoTransferLaunch L) {σ₀ : DistState} {sched : List (StepChoice PC)} {f : Config PC}
+    (hNB : NoBumpNoTransferLaunch L) {σ₀ : DistState} {sched : Schedule} {f : Config PC}
     (hRun : Run L (L.initial σ₀) sched f) :
     NoBumpNoTransferHistory f.history := by
-  have hInv : NoBumpNoTransferHistory f.history ∧ f.machine.pending = [] ∧
-      (∀ a h t k, f.pc a = some (.waiting h t k) →
-        (h.event.bump? = none ∧ ∀ tr, h.event ≠ .initiate tr) ∧
-        ∀ x ∈ t, x.event.bump? = none ∧ ∀ tr, x.event ≠ .initiate tr) := by
-    refine Run.induction_snoc (fun s =>
-      NoBumpNoTransferHistory s.history ∧ s.machine.pending = [] ∧
-      (∀ a h t k, s.pc a = some (.waiting h t k) →
-        (h.event.bump? = none ∧ ∀ tr, h.event ≠ .initiate tr) ∧
-        ∀ x ∈ t, x.event.bump? = none ∧ ∀ tr, x.event ≠ .initiate tr))
-      ?_ ?_ hRun
-    · refine ⟨by intro o ho; cases ho, rfl, ?_⟩
-      intro a h t k hpc
-      simp only [Launch.initial] at hpc
-      cases L.start a <;> simp at hpc
-    · intro s c s' _ hStep ⟨hHist, hPend, hWait⟩
+  have hInv : ∀ {s f : Config PC} {sched : Schedule},
+      Run L s sched f →
+      (NoBumpNoTransferHistory s.history ∧ s.pending = [] ∧
+        (∀ a h t k, s.pc a = some (.waiting h t k) →
+          (h.event.bump? = none ∧ ∀ tr, h.event ≠ .initiate tr) ∧
+          ∀ x ∈ t, x.event.bump? = none ∧ ∀ tr, x.event ≠ .initiate tr)) →
+      (NoBumpNoTransferHistory f.history ∧ f.pending = [] ∧
+        (∀ a h t k, f.pc a = some (.waiting h t k) →
+          (h.event.bump? = none ∧ ∀ tr, h.event ≠ .initiate tr) ∧
+          ∀ x ∈ t, x.event.bump? = none ∧ ∀ tr, x.event ≠ .initiate tr)) := by
+    intro s f sched hR
+    induction hR with
+    | nil _ => exact id
+    | @cons s t u c cs hStep _ ih =>
+      intro ⟨hHist, hPend, hWait⟩
+      apply ih
       cases hStep with
-      | segment a pc seg hpc hNext hSeg hAcc hSucc =>
+      | @segment a pc seg mem atPC hCode _ _ _ =>
+        subst hCode
         refine ⟨?_, hPend, ?_⟩
         · intro o ho
-          simp only [Config.history, Machine.record, List.mem_append, List.mem_singleton] at ho
+          simp only [List.mem_append, List.mem_singleton] at ho
           rcases ho with ho | rfl
           · exact hHist o ho
-          · exact ⟨by intro a0 t0 s0 h; cases h, by intro ae hEv; simp [Occurrence.event?] at hEv⟩
-        · intro a' h t k hpc'
+          · exact ⟨(fun a0 t0 s0 h => by cases h), (fun ae hEv => by simp [Occurrence.event?] at hEv)⟩
+        · intro a' h tl k hpc'
           by_cases ha : a' = a
           · subst ha
-            simp only [Function.update_self, Option.some.injEq] at hpc'
-            cases hN : (L.program a').next pc s.machine.mem with
+            simp only [Function.update_self] at hpc'
+            cases hN : (L.program a').next pc s.mem with
             | finish => rw [hN] at hpc'; cases hpc'
             | emitGroup h0 t0 k0 =>
-              rw [hN] at hpc'; cases hpc'
-              exact hNB a' pc s.machine.mem h0 t0 k0 hN
-          · rw [Function.update_of_ne ha] at hpc'
-            exact hWait a' h t k hpc'
-      | emit a head tail k m' vs hpc hFG =>
-        have hW := hWait a head tail k hpc
+              rw [hN] at hpc'; simp only [Next.cursor, Option.some.injEq, Cursor.waiting.injEq] at hpc'
+              obtain ⟨rfl, rfl, rfl⟩ := hpc'
+              exact hNB a' pc s.mem h0 t0 k0 hN
+          · simp only [Function.update_of_ne ha] at hpc'
+            exact hWait a' h tl k hpc'
+      | @fire a head tail k final values atPC _ hFG =>
+        have hW := hWait a head tail k atPC
         have hAll : ∀ x ∈ head :: tail, x.event.bump? = none ∧ ∀ t, x.event ≠ .initiate t := by
           intro x hx; rcases List.mem_cons.mp hx with rfl | hx'; exacts [hW.1, hW.2 x hx']
         obtain ⟨hPend', hDrop'⟩ := fireGroup_noBumpNoTransfer hFG hAll hPend
         refine ⟨?_, hPend', ?_⟩
         · intro o ho
-          have hPref : s.machine.trace <+: m'.trace := by
-            clear hDrop' hPend' hAll hW hWait hPend hHist
-            induction hFG with
-            | nil _ => exact List.prefix_rfl
-            | cons hf _ ih' =>
-              have hStepPref : ∀ {m1 m2 : Machine} {y : Emission} {w},
-                  Fire L m1 y m2 w → m1.trace <+: m2.trace := by
-                intro m1 m2 y w hF
-                cases hF <;> exact List.prefix_append _ _
-              exact (hStepPref hf).trans ih'
+          have hPref : s.history <+: final.history := fireGroup_history_prefix hFG
           obtain ⟨sfx, hSfx⟩ := hPref
-          rw [Config.history, hSfx, List.mem_append] at ho
+          rw [← hSfx, List.mem_append] at ho
           rcases ho with ho1 | ho2
           · exact hHist o ho1
-          · exact hDrop' o (by simpa [hSfx, List.drop_left] using ho2)
-        · intro a' h t k' hpc'
+          · exact hDrop' o (by rw [← hSfx]; simpa using ho2)
+        · intro a' h tl k' hpc'
           by_cases ha : a' = a
           · subst ha; simp only [Function.update_self] at hpc'; cases hpc'
-          · rw [Function.update_of_ne ha] at hpc'
-            exact hWait a' h t k' hpc'
-      | deliver o hMem =>
-        rw [hPend] at hMem; cases hMem
-  exact hInv.1
+          · simp only [Function.update_of_ne ha] at hpc'
+            exact hWait a' h tl k' hpc'
+      | @deliver pre post o _ _ hOut =>
+        rw [hPend] at hOut; cases pre <;> cases hOut
+  exact (hInv hRun ⟨(fun o ho => nomatch ho), rfl, fun a h t k hpc => by
+    simp only [Launch.initial] at hpc; cases L.start a <;> simp at hpc⟩).1
 
 private theorem directHB_noBump_cases {PC : Type} {L : Launch PC} {h : History} {p : Addr} {i j : Nat}
     (hNB : NoBumpNoTransferHistory h) (hD : DirectHB L h p i j) :
@@ -1443,15 +1539,17 @@ private theorem directHB_noBump_cases {PC : Type} {L : Launch PC} {h : History} 
   refine ⟨x, y, hxi, hyj, hij, ?_⟩
   rcases hDisj with hP | hR | ⟨a, t, hxe, hyDel⟩ | hS | hCnt | hBar | hQuiet
   · exact Or.inl hP
-  · rcases hR with ⟨a, b, c, m, m', _, _, hbi, _, _, _, _, _, _, _, _, _⟩
-    rw [hxi, Option.bind_some] at hbi
-    have ⟨hB, _⟩ := (hNB x (List.mem_of_getElem? hxi)).2 _ hbi
+  · rcases hR with ⟨c, a, b, m, m', members, k, _, _, _, _, _, _, _, _, hbi, _⟩
+    rw [hxi] at hbi
+    have hbi' : x.event? = some (a, .bump ⟨c, .add, 1, m⟩) := by simpa using hbi
+    have ⟨hB, _⟩ := (hNB x (List.mem_of_getElem? hxi)).2 _ hbi'
     simp [Event.bump?] at hB
   · exact absurd hyDel ((hNB y (List.mem_of_getElem? hyj)).1 a t i)
   · exact Or.inr hS
   · rcases hCnt with ⟨a, ev, _, _, _, _, _, _, _, _, hxi', hBump, _, _, _, _, _⟩
-    rw [hxi, Option.bind_some] at hxi'
-    have ⟨hB, _⟩ := (hNB x (List.mem_of_getElem? hxi)).2 _ hxi'
+    rw [hxi] at hxi'
+    have hxi'' : x.event? = some (a, ev) := by simpa using hxi'
+    have ⟨hB, _⟩ := (hNB x (List.mem_of_getElem? hxi)).2 _ hxi''
     rw [hB] at hBump; cases hBump
   · rcases hBar with ⟨a, t, s, _, _, _, hDel, _, _, _⟩
     rw [hxi, Option.some.injEq] at hDel
@@ -1488,7 +1586,8 @@ private theorem renameLaunchAddrs_directHB_iff_of_noBump {PC : Type} (φ : AddrB
           obtain ⟨⟨ay, ey⟩, hey, rfl⟩ := hyb
           rw [AddrBij.event_releaseOf?_map, Option.map_eq_some_iff] at hRel
           obtain ⟨⟨c0, m0⟩, hR0, hREq⟩ := hRel
-          cases hREq
+          simp only [Prod.mk.injEq] at hREq
+          obtain ⟨rfl, rfl⟩ := hREq
           exact Or.inr (Or.inr (Or.inr (Or.inl ⟨(ax, ex), (ay, ey), c0, m0, hex, hey, hR0,
             (renameLaunchAddrs_readsFrom_iff φ h i j c0).mp hRF,
             by simpa [hGlobal] using (φ.syncEdge_iff .global p (ax, ex) (ay, ey)).mp (by simpa [renameLaunchAddrs] using hSync)⟩)))
@@ -1551,16 +1650,17 @@ private theorem renameLaunchAddrs_dataRace_iff {PC : Type} (φ : AddrBij) (L : L
       fun hHB => hNoHB ((renameLaunchAddrs_hb_iff φ L hGlobal hNB p i j).mp hHB)⟩
 
 private theorem renameLaunchAddrs_complete_iff {PC : Type} (φ : AddrBij) (cfg : Config PC) :
-    Complete (φ.mapConfig cfg) ↔ Complete cfg := by
-  unfold Complete
-  simp only [AddrBij.mapConfig, Option.map_eq_none_iff, List.mem_map]
+    Dist.Complete (φ.mapConfig cfg) ↔ Dist.Complete cfg := by
+  unfold Dist.Complete
+  simp only [AddrBij.mapConfig, Option.map_eq_none_iff]
   constructor
   · rintro ⟨hpc, hpend⟩
     refine ⟨hpc, fun o ho => ?_⟩
-    have h := hpend (φ.mapOutstanding o) ⟨o, ho, rfl⟩
+    have h := hpend (φ.mapOutstanding o) (List.mem_map.mpr ⟨o, ho, rfl⟩)
     simpa [AddrBij.mapOutstanding, AddrBij.mapTransfer] using h
   · rintro ⟨hpc, hpend⟩
-    refine ⟨hpc, fun o' ⟨o, ho, rfl⟩ => ?_⟩
+    refine ⟨hpc, fun o' ho' => ?_⟩
+    obtain ⟨o, ho, rfl⟩ := List.mem_map.mp ho'
     simpa [AddrBij.mapOutstanding, AddrBij.mapTransfer] using hpend o ho
 
 /-- UNSIGNED. **Complete S4 Property Transport across `renameLaunchAddrs`:**
@@ -1595,47 +1695,249 @@ theorem renameLaunchAddrs_noFault {PC : Type} (φ : AddrBij) (L : Launch PC)
     simpa [AddrBij.symm] using this.symm
   let f0 := φ.symm.mapConfig f'
   have hF0 : Fault (renameLaunchAddrs φ L) (φ.mapConfig f0) := by rwa [← hEq]
-  rcases hF0 with ⟨a, hAct, hNoStep, hNoBlock⟩ | ⟨o', ho', hNoDel, hComp⟩
+  rcases hF0 with ⟨a, cur', hAt', hNoStep, hCur⟩ | ⟨o', ho', hPF⟩
   · left
-    refine ⟨a, ?_, ?_, ?_⟩
-    · simp only [AddrBij.mapConfig, Option.isSome_map] at hAct; exact hAct
-    · intro next hStep
-      exact hNoStep (φ.mapConfig next) (renameLaunchAddrs_step_fwd φ L hCells hStep)
-    · rintro h t k atPC ⟨pre, x, post, mid, vs, hSplit, hFG, hBM⟩
-      apply hNoBlock (φ.mapEmission h) (t.map φ.mapEmission) k
-        (by simp [AddrBij.mapConfig, atPC, AddrBij.mapCursor])
-      refine ⟨pre.map φ.mapEmission, φ.mapEmission x, post.map φ.mapEmission, φ.mapMachine mid, vs,
-        by simpa [List.map_append] using congrArg (List.map φ.mapEmission) hSplit,
-        by simpa [AddrBij.mapConfig, AddrBij.mapMachine] using renameLaunchAddrs_fireGroup_fwd φ L hCells hFG, ?_⟩
-      obtain ⟨hBA, hBF, hBP⟩ := hBM
-      refine ⟨(φ.accessibleBy_iff L.symm x.actor x.event).mpr hBA, ?_, ?_⟩
-      · intro k' q m' hmem
-        rw [AddrBij.mapEmission, AddrBij.event_accesses_map, List.mem_map] at hmem
-        obtain ⟨⟨k0, p0, m0⟩, hmem0, hEq0⟩ := hmem
-        cases hEq0
-        rw [AddrBij.machine_trace_map, φ.inFlight_iff]
-        exact hBF k0 p0 m0 hmem0
-      · rcases hBP with hPF | ⟨c, cmp, n, m', actual, hData, hEv, hCnt, hNotHolds⟩
-        · exact Or.inl ((renameLaunchAddrs_pendingFence φ mid x).mpr hPF)
-        · right
-          exact ⟨φ.mapCounter c, cmp, n, m', actual, hData, by simp [AddrBij.mapEmission, hEv, AddrBij.mapEvent],
-            by rw [renameLaunchAddrs_count?]; exact hCnt, hNotHolds⟩
+    cases hAt : f0.pc a with
+    | none => simp [AddrBij.mapConfig, hAt] at hAt'
+    | some cur =>
+      rw [AddrBij.mapConfig] at hAt'; simp only [hAt, Option.map_some, Option.some.injEq] at hAt'
+      subst hAt'
+      refine ⟨a, cur, hAt, fun ⟨next, hStep⟩ => hNoStep ⟨φ.mapConfig next, renameLaunchAddrs_step_fwd φ L hCells hStep⟩, ?_⟩
+      cases cur with
+      | ready _ => trivial
+      | waiting h t k =>
+        rintro ⟨hOwn, ⟨pre, x, post, mid, vs, hSplit, hFG, hBM⟩⟩
+        apply hCur
+        have hFG' : FireGroup (renameLaunchAddrs φ L) a (φ.mapConfig f0).toMachine
+            (pre.map φ.mapEmission) (φ.mapMachine mid) vs := by
+          exact renameLaunchAddrs_fireGroup_fwd φ L hCells hFG
+        refine ⟨?_, pre.map φ.mapEmission, φ.mapEmission x, post.map φ.mapEmission, φ.mapMachine mid, vs,
+          by simpa [List.map_append] using congrArg (List.map φ.mapEmission) hSplit,
+          hFG', ?_⟩
+        · intro y hy
+          rcases List.mem_cons.mp hy with rfl | hy'
+          · exact hOwn h List.mem_cons_self
+          · obtain ⟨z, hz, rfl⟩ := List.mem_map.mp hy'
+            exact hOwn z (List.mem_cons_of_mem _ hz)
+        · obtain ⟨hBA, hBF, hBP⟩ := hBM
+          refine ⟨(φ.accessibleBy_iff L.symm x.actor x.event).mpr hBA, ?_, ?_⟩
+          · intro k' q m' hmem
+            rw [AddrBij.mapEmission, AddrBij.event_accesses_map, List.mem_map] at hmem
+            obtain ⟨⟨k0, p0, m0⟩, hmem0, hEq0⟩ := hmem
+            simp only [Prod.mk.injEq] at hEq0; obtain ⟨rfl, rfl, rfl⟩ := hEq0
+            rw [AddrBij.machine_trace_map, φ.inFlight_iff]
+            exact hBF k0 p0 m0 hmem0
+          · rcases hBP with hPF' | ⟨c, cmp, n, m', actual, hData, hEv, hCnt, hNotHolds⟩
+            · exact Or.inl ((renameLaunchAddrs_pendingFence φ mid x).mpr hPF')
+            · right
+              exact ⟨φ.mapCounter c, cmp, n, m', actual, hData, by simp [AddrBij.mapEmission, hEv, AddrBij.mapEvent],
+                by rw [renameLaunchAddrs_count?]; exact hCnt, hNotHolds⟩
   · right
     simp only [AddrBij.mapConfig, List.mem_map] at ho'
     obtain ⟨o, ho, rfl⟩ := ho'
-    refine ⟨o, ho, ?_, ?_⟩
-    · intro next hStep
-      exact hNoDel (φ.mapConfig next) (by simpa [AddrBij.mapOutstanding] using renameLaunchAddrs_step_fwd φ L hCells hStep)
-    · simpa [AddrBij.mapOutstanding, AddrBij.mapTransfer] using hComp
+    refine ⟨o, ho, ?_⟩
+    have hRunEq : (φ.mapConfig f0).Running = f0.Running := by
+      ext ct
+      simp only [Config.Running, AddrBij.mapConfig, Option.isSome_map]
+    rcases hPF with hNoAcc | ⟨k, q, m, hmem, hNotLive⟩ | ⟨b', hComp, hOp, hNone⟩ | ⟨b', q, hComp, hBC, hIn⟩
+    · exact Or.inl (fun hA => hNoAcc ((φ.accessibleBy_iff L.symm o.owner (.complete o.transfer)).mpr hA))
+    · right; left
+      change (k, q, m) ∈ (φ.mapEvent (.complete o.transfer)).accesses at hmem
+      rw [AddrBij.event_accesses_map, List.mem_map] at hmem
+      obtain ⟨⟨k0, p0, m0⟩, hmem0, hEq0⟩ := hmem
+      simp only [Prod.mk.injEq] at hEq0; obtain ⟨rfl, rfl, rfl⟩ := hEq0
+      exact ⟨k0, p0, m0, hmem0, by rwa [φ.space_eq, hRunEq] at hNotLive⟩
+    · right; right; left
+      simp only [AddrBij.mapOutstanding, AddrBij.mapTransfer, Option.map_eq_some_iff] at hComp
+      obtain ⟨b, hb, rfl⟩ := hComp
+      refine ⟨b, hb, hOp, ?_⟩
+      change (φ.mapMachine f0.toMachine).count? (renameLaunchAddrs φ L).initialCount (φ.mapCounter b.counter) = none at hNone
+      rwa [renameLaunchAddrs_count?] at hNone
+    · right; right; right
+      simp only [AddrBij.mapOutstanding, AddrBij.mapTransfer, Option.map_eq_some_iff, List.mem_map] at hComp hIn
+      obtain ⟨b, hb, rfl⟩ := hComp
+      obtain ⟨p0, hp0, hEq0⟩ := hIn
+      cases hbc : b.counter with
+      | word p1 =>
+        simp only [AddrBij.mapBump, hbc, AddrBij.mapCounter, Counter.word.injEq] at hBC
+        have hpEq : p0 = p1 := φ.equiv.injective (hEq0.trans hBC.symm)
+        subst hpEq
+        exact ⟨b, p0, hb, hbc, hp0⟩
+      | phase _ _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+      | rendezvous _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+      | delivered _ => simp [AddrBij.mapBump, hbc, AddrBij.mapCounter] at hBC
+
+private theorem sameLocal_of_context_eq {σ τ : DistState} {a : Agent}
+    (h : σ.context a = τ.context a) : DistState.SameLocal a σ τ := by
+  cases a with
+  | rank => rfl
+  | cta c =>
+    show { σ.block c.rank c.pid with mem := (τ.block c.rank c.pid).mem } = τ.block c.rank c.pid
+    apply BlockState.ext <;> intros <;> first
+      | rfl
+      | exact congrFun (congrFun (congrFun (congrArg AgentContext.regs h) _) _) _
+      | exact congrFun (congrFun (congrArg AgentContext.undef h) _) _
+      | exact congrFun (congrArg AgentContext.numPids h) _
+  | group c g =>
+    show { σ.subView (.group c g) with mem := (τ.subView (.group c g)).mem } = τ.subView (.group c g)
+    apply BlockState.ext <;> intros <;> first
+      | rfl
+      | exact congrFun (congrFun (congrFun (congrArg AgentContext.regs h) _) _) _
+      | exact congrFun (congrFun (congrArg AgentContext.undef h) _) _
+      | exact congrFun (congrArg AgentContext.numPids h) _
+  | thread c g t =>
+    show { σ.subView (.thread c g t) with mem := (τ.subView (.thread c g t)).mem } =
+      τ.subView (.thread c g t)
+    apply BlockState.ext <;> intros <;> first
+      | rfl
+      | exact congrFun (congrFun (congrFun (congrArg AgentContext.regs h) _) _) _
+      | exact congrFun (congrFun (congrArg AgentContext.undef h) _) _
+      | exact congrFun (congrArg AgentContext.numPids h) _
+
+private theorem context_of_sameLocal_ne_rank {σ τ : DistState} {a : Agent}
+    (h : DistState.SameLocal a σ τ) (nr : ∀ r, a ≠ .rank r) : σ.context a = τ.context a := by
+  have hregs := congrArg (·.regs) h
+  have hundef := congrArg (·.undef) h
+  have hnum := congrArg (·.numPids) h
+  cases a with
+  | rank r => exact absurd rfl (nr r)
+  | cta c =>
+    cases h1 : σ.context (.cta c); cases h2 : τ.context (.cta c)
+    simp only [DistState.view, DistState.block] at hregs hundef hnum
+    have hr : (σ.context (.cta c)).regs = (τ.context (.cta c)).regs := hregs
+    have hu : (σ.context (.cta c)).undef = (τ.context (.cta c)).undef := hundef
+    have hn : (σ.context (.cta c)).numPids = (τ.context (.cta c)).numPids := hnum
+    rw [h1, h2] at hr hu hn; simp only at hr hu hn; subst hr hu hn; rfl
+  | group c g =>
+    cases h1 : σ.context (.group c g); cases h2 : τ.context (.group c g)
+    have hr : (σ.context (.group c g)).regs = (τ.context (.group c g)).regs := hregs
+    have hu : (σ.context (.group c g)).undef = (τ.context (.group c g)).undef := hundef
+    have hn : (σ.context (.group c g)).numPids = (τ.context (.group c g)).numPids := hnum
+    rw [h1, h2] at hr hu hn; simp only at hr hu hn; subst hr hu hn; rfl
+  | thread c g t =>
+    cases h1 : σ.context (.thread c g t); cases h2 : τ.context (.thread c g t)
+    have hr : (σ.context (.thread c g t)).regs = (τ.context (.thread c g t)).regs := hregs
+    have hu : (σ.context (.thread c g t)).undef = (τ.context (.thread c g t)).undef := hundef
+    have hn : (σ.context (.thread c g t)).numPids = (τ.context (.thread c g t)).numPids := hnum
+    rw [h1, h2] at hr hu hn; simp only at hr hu hn; subst hr hu hn; rfl
+
+private theorem sameLocal_mapState_iff (φ : AddrBij) (a : Agent) (σ₁ σ₂ : DistState) :
+    DistState.SameLocal a (φ.mapState σ₁) (φ.mapState σ₂) ↔ DistState.SameLocal a σ₁ σ₂ := by
+  cases a with
+  | rank _ => exact Iff.rfl
+  | cta c =>
+    constructor
+    · intro h
+      have hc : (φ.mapState σ₁).context (.cta c) = (φ.mapState σ₂).context (.cta c) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+    · intro h
+      have hc : σ₁.context (.cta c) = σ₂.context (.cta c) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+  | group c g =>
+    constructor
+    · intro h
+      have hc : (φ.mapState σ₁).context (.group c g) = (φ.mapState σ₂).context (.group c g) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+    · intro h
+      have hc : σ₁.context (.group c g) = σ₂.context (.group c g) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+  | thread c g t =>
+    constructor
+    · intro h
+      have hc : (φ.mapState σ₁).context (.thread c g t) = (φ.mapState σ₂).context (.thread c g t) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+    · intro h
+      have hc : σ₁.context (.thread c g t) = σ₂.context (.thread c g t) :=
+        context_of_sameLocal_ne_rank h (fun _ heq => by cases heq)
+      exact sameLocal_of_context_eq hc
+
+private theorem mapState_setSubView_of_cta (φ : AddrBij) (σ : DistState) {a : Agent} {ct : Cta}
+    (hct : a.cta? = some ct) (hnr : ∀ r, a ≠ .rank r) (b : BlockState) :
+    let b' : BlockState := { b with mem := fun n i => b.mem n (φ.equiv.symm (ViewName.address a n i)).offset }
+    φ.mapState ((φ.symm.mapState σ).setSubView a b) = σ.setSubView a b' := by
+  intro b'
+  have hNR : (φ.mapState ((φ.symm.mapState σ).setSubView a b)).numRanks = (σ.setSubView a b').numRanks := by
+    cases a with
+    | rank r => exact absurd rfl (hnr r)
+    | cta _ | group _ _ | thread _ _ _ => rfl
+  have hCell : ∀ q : Addr, (φ.mapState ((φ.symm.mapState σ).setSubView a b)).cell q = (σ.setSubView a b').cell q := by
+    intro q
+    change ((φ.symm.mapState σ).setSubView a b).cell (φ.equiv.symm q) = (σ.setSubView a b').cell q
+    have hSp : (φ.equiv.symm q).space = q.space := φ.symm.space_eq q
+    have hReg : (φ.equiv.symm q).region = q.region := φ.symm.region_eq q
+    by_cases hVis : ViewName.Visible a q
+    · have hVis' : ViewName.Visible a (φ.equiv.symm q) := by simpa [ViewName.Visible, hSp] using hVis
+      rw [DistState.cell_setSubView_of_visible _ hct b (φ.equiv.symm q) hVis',
+          DistState.cell_setSubView_of_visible _ hct b' q hVis]
+      have hName : ViewName.name a (φ.equiv.symm q) hVis' = ViewName.name a q hVis := by
+        simp [ViewName.name, hSp, hReg]
+      rw [hName]
+      simp only [b', ViewName.address_name a q hVis]
+    · have hVis' : ¬ ViewName.Visible a (φ.equiv.symm q) := by simpa [ViewName.Visible, hSp] using hVis
+      rw [DistState.cell_setSubView_of_not_visible _ _ b (φ.equiv.symm q) hVis',
+          DistState.cell_setSubView_of_not_visible _ _ b' q hVis]
+      simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap]
+  have hCtx : ∀ y : Agent, (φ.mapState ((φ.symm.mapState σ).setSubView a b)).context y = (σ.setSubView a b').context y := by
+    intro y
+    change ((φ.symm.mapState σ).setSubView a b).context y = (σ.setSubView a b').context y
+    by_cases hy : y = a
+    · subst hy
+      have h1 := DistState.subView_setSubView (φ.symm.mapState σ) hct b
+      have h2 := DistState.subView_setSubView σ hct b'
+      have hSL : DistState.SameLocal y ((φ.symm.mapState σ).setSubView y b) (σ.setSubView y b') := by
+        cases y with
+        | rank r => exact absurd rfl (hnr r)
+        | cta _ | group _ _ | thread _ _ _ =>
+          change { (((φ.symm.mapState σ).setSubView _ b).subView _) with mem := ((σ.setSubView _ b').subView _).mem } =
+            (σ.setSubView _ b').subView _
+          rw [h1, h2]
+          rfl
+      exact context_of_sameLocal_ne_rank hSL hnr
+    · rw [DistState.context_setSubView_ne _ hy, DistState.context_setSubView_ne _ hy]
+      rfl
+  cases hl : φ.mapState ((φ.symm.mapState σ).setSubView a b)
+  cases hr : σ.setSubView a b'
+  rw [hl, hr] at hNR hCell hCtx
+  simp only at hNR hCell hCtx
+  subst hNR
+  have hCE : cell = cell_1 := funext hCell
+  have hXE : context = context_1 := funext hCtx
+  subst hCE hXE
+  rfl
+
+private theorem mapState_setView (φ : AddrBij) (σ : DistState) (a : Agent) (b : BlockState) :
+    ∃ b' : BlockState, φ.mapState ((φ.symm.mapState σ).setView a b) = σ.setView a b' := by
+  let b' : BlockState := { b with mem := fun n i => b.mem n (φ.equiv.symm (ViewName.address a n i)).offset }
+  refine ⟨b', ?_⟩
+  cases a with
+  | rank r =>
+    simp only [DistState.setView]
+    exact φ.mapState_symm σ
+  | cta c =>
+    exact mapState_setSubView_of_cta φ σ (a := .cta c) (ct := c) rfl (fun _ h => by cases h) b
+  | group c g =>
+    exact mapState_setSubView_of_cta φ σ (a := .group c g) (ct := c) rfl (fun _ h => by cases h) b
+  | thread c g t =>
+    exact mapState_setSubView_of_cta φ σ (a := .thread c g t) (ct := c) rfl (fun _ h => by cases h) b
 
 theorem renameLaunchAddrs_soundLaunch {PC : Type} (φ : AddrBij) (L : Launch PC)
     (hGlobal : L.reach = .global) (hCells : L.cells = canonicalCellWrites)
     (hSL : SoundLaunch L) :
     SoundLaunch (renameLaunchAddrs φ L) where
-  localNext a pc s₁ s₂ hEq := by
-    have hEq' : (φ.symm.mapState s₁).context a = (φ.symm.mapState s₂).context a := hEq
-    have h := hSL.localNext a pc (φ.symm.mapState s₁) (φ.symm.mapState s₂) hEq'
-    exact congrArg φ.mapNext h
+  localNext a pc s₁ s₂ hRead hLoc := by
+    have hRead' : ∀ p ∈ ((L.program a).segment pc).reads (φ.symm.mapState s₁),
+        (φ.symm.mapState s₁).cell p = (φ.symm.mapState s₂).cell p := by
+      intro p hp
+      have h := hRead (φ.equiv p) ⟨p, hp, rfl⟩
+      simpa [AddrBij.mapState, AddrBij.symm, transportStateUnderMap] using h
+    have hLoc' : DistState.SameLocal ((L.program a).segment pc).agent (φ.symm.mapState s₁) (φ.symm.mapState s₂) :=
+      (sameLocal_mapState_iff φ.symm _ s₁ s₂).mpr hLoc
+    exact congrArg φ.mapNext (hSL.localNext a pc (φ.symm.mapState s₁) (φ.symm.mapState s₂) hRead' hLoc')
   footprints a pc := by
     have hFP := hSL.footprints a pc
     refine ⟨?_, ?_, ?_⟩
@@ -1649,21 +1951,28 @@ theorem renameLaunchAddrs_soundLaunch {PC : Type} (φ : AddrBij) (L : Launch PC)
     · intro σ σ' hRun
       simp only [renameLaunchAddrs, AddrBij.mapSegment, Option.map_eq_some_iff] at hRun
       obtain ⟨m, hm, rfl⟩ := hRun
-      have hConf := hFP.confined (φ.symm.mapState σ) m hm
-      exact ⟨hConf.1, hConf.2⟩
+      obtain ⟨⟨b, hbm⟩, hConf⟩ := hFP.confined (φ.symm.mapState σ) m hm
+      refine ⟨?_, fun a' h1 h2 => ?_⟩
+      · rw [hbm]; exact mapState_setView φ σ ((L.program a).segment pc).agent b
+      · have hSL := hConf a' h1 h2
+        rw [← sameLocal_mapState_iff φ a' (φ.symm.mapState σ) m, φ.mapState_symm] at hSL
+        exact hSL
     · intro σ₁ σ₂ hRead hCtx
       have hRead' : ∀ p ∈ ((L.program a).segment pc).reads (φ.symm.mapState σ₁),
           (φ.symm.mapState σ₁).cell p = (φ.symm.mapState σ₂).cell p := by
         intro p hp
         have h := hRead (φ.equiv p) ⟨p, hp, rfl⟩
         simpa [AddrBij.mapState, AddrBij.symm, transportStateUnderMap] using h
-      have hDet := hFP.reads_determine (φ.symm.mapState σ₁) (φ.symm.mapState σ₂) hRead' hCtx
+      have hCtx' : DistState.SameLocal ((L.program a).segment pc).agent (φ.symm.mapState σ₁) (φ.symm.mapState σ₂) :=
+        (sameLocal_mapState_iff φ.symm _ σ₁ σ₂).mpr hCtx
+      have hDet := hFP.reads_determine (φ.symm.mapState σ₁) (φ.symm.mapState σ₂) hRead' hCtx'
       refine ⟨congrArg (Set.image φ.equiv) hDet.1, congrArg (Set.image φ.equiv) hDet.2.1, ?_⟩
       intro m₁ hm₁
       simp only [renameLaunchAddrs, AddrBij.mapSegment, Option.map_eq_some_iff] at hm₁
       obtain ⟨u₁, hu₁, rfl⟩ := hm₁
       obtain ⟨u₂, hu₂, hW, hC⟩ := hDet.2.2 u₁ hu₁
-      refine ⟨φ.mapState u₂, by simp [renameLaunchAddrs, AddrBij.mapSegment, hu₂], ?_, hC⟩
+      refine ⟨φ.mapState u₂, by simp [renameLaunchAddrs, AddrBij.mapSegment, hu₂], ?_,
+        (sameLocal_mapState_iff φ _ u₁ u₂).mpr hC⟩
       intro q hq
       obtain ⟨p, hp, rfl⟩ := hq
       simpa [AddrBij.mapState_cell] using hW p hp
@@ -1719,7 +2028,7 @@ theorem renameLaunchAddrs_soundLaunch {PC : Type} (φ : AddrBij) (L : Launch PC)
         (tr.map (fun (a, e) => (a, φ.mapEvent e))).take k =
         (tr.take k).map (fun (a, e) => (a, φ.mapEvent e)) := fun tr k => (List.map_take).symm
     have hArrEq : ∀ (tr : Trace) (who : Agent) (c : Counter),
-        (tr.map (fun (a, e) => (a, φ.mapEvent e))).arrivals who (φ.mapCounter c) = tr.arrivals who c := by
+        Trace.arrivals (tr.map (fun (a, e) => (a, φ.mapEvent e))) who (φ.mapCounter c) = Trace.arrivals tr who c := by
       intro tr who c
       unfold Trace.arrivals
       rw [List.countP_map]
@@ -1732,44 +2041,45 @@ theorem renameLaunchAddrs_soundLaunch {PC : Type} (φ : AddrBij) (L : Launch PC)
       intro c; simp [renameLaunchAddrs]
     have hInitEq : ∀ (c : Counter), (renameLaunchAddrs φ L).initialCount (φ.mapCounter c) = L.initialCount c :=
       renameLaunchAddrs_initialCount φ L
-    intro i a e hget
-    rw [List.getElem?_map] at hget
-    cases hgi : (φ.symm.mapConfig f').trace[i]? with
-    | none => rw [hgi] at hget; cases hget
-    | some ae =>
-      rw [hgi] at hget; simp only [Option.map_some, Option.some.injEq] at hget
-      rcases ae with ⟨a0, e0⟩
-      cases hget
-      have hInst := hR0 i a0 e0 hgi
+    intro pre ae post hSplit c hBar
+    obtain ⟨pre0, tail0, hTr0, rfl, hTail⟩ := List.map_eq_append_iff.mp hSplit
+    cases tail0 with
+    | nil => cases hTail
+    | cons ae0 post0 =>
+      simp only [List.map_cons, List.cons.injEq] at hTail
+      obtain ⟨rfl, rfl⟩ := hTail
+      let c0 := φ.symm.mapCounter c
+      have hcEq : φ.mapCounter c0 = c := φ.mapCounter_apply_symm c
+      have hBar0 : c0.IsBarrier := by simpa [c0] using hBar
+      have hInst := hR0 pre0 ae0 post0 hTr0 c0 hBar0
+      rw [← hcEq]
       refine ⟨?_, ?_⟩
-      · intro b hBump hBar
+      · intro b hBump hBC
         rw [AddrBij.event_bump?_map, Option.map_eq_some_iff] at hBump
         obtain ⟨b0, hb0, rfl⟩ := hBump
-        have hBar0 : b0.counter.IsBarrier := by simpa [AddrBij.mapBump] using hBar
-        obtain ⟨members, hRost, hND, hInit0, hMem, hOp, hAmt, hPrior⟩ := hInst.1 b0 hb0 hBar0
-        refine ⟨members, by simpa [AddrBij.mapBump] using (hRosterEq b0.counter).trans hRost,
-          hND, by simpa [AddrBij.mapBump] using (hInitEq b0.counter).trans hInit0,
-          hMem, hOp, hAmt, ?_⟩
-        intro hPos
-        rw [hMapPrefix, hArrEq] at hPos
-        obtain ⟨j, hji, hWait⟩ := hPrior hPos
-        refine ⟨j, hji, ?_⟩
-        rw [List.getElem?_map]
-        cases hgj : (φ.symm.mapConfig f').trace[j]? with
-        | none => rw [hgj] at hWait; cases hWait
-        | some aej =>
-          rw [hgj] at hWait; simp only [Option.some.injEq] at hWait
-          obtain ⟨cmp, n, m', hEqj, hBound⟩ := hWait
-          refine ⟨cmp, n, m', by simp [hEqj, AddrBij.mapEvent, AddrBij.mapBump], ?_⟩
-          simpa [hMapPrefix, hArrEq] using hBound
-      · intro c cmp n m hEqW members hRost
-        cases e0 with
-        | wait c0 cmp0 n0 m0 =>
-          simp only [AddrBij.mapEvent, Event.wait.injEq] at hEqW
-          obtain ⟨rfl, rfl, rfl, rfl⟩ := hEqW
+        have hBC0 : b0.counter = c0 := (φ.mapCounter_inj).mp (by simpa [AddrBij.mapBump] using hBC)
+        obtain ⟨members, m, hRost, hND, hInit0, hMem, hBEq, hPrior⟩ := hInst.1 b0 hb0 hBC0
+        refine ⟨members, m, (hRosterEq c0).trans hRost, hND, (hInitEq c0).trans hInit0, hMem,
+          by simp [AddrBij.mapBump, hBEq], ?_⟩
+        rw [hArrEq]
+        rcases hPrior with hZero | ⟨m', hIn⟩
+        · exact Or.inl hZero
+        · right; refine ⟨m', List.mem_map.mpr ⟨(ae0.1, .wait c0 .ge (Trace.arrivals pre0 ae0.1 c0 * members.length) m'), hIn, rfl⟩⟩
+      · intro cmp n m members hEqW hRost
+        cases hAe : ae0.2 with
+        | wait c1 cmp1 n1 m1 =>
+          simp only [hAe, AddrBij.mapEvent, Event.wait.injEq] at hEqW
+          obtain ⟨hc1, rfl, rfl, rfl⟩ := hEqW
+          have hc1Eq : c1 = c0 := (φ.mapCounter_inj).mp hc1
+          subst hc1Eq
           have hRost0 : L.roster c0 = some members := (hRosterEq c0).symm.trans hRost
-          exact hInst.2 c0 cmp0 n0 m0 rfl members hRost0
-        | access | fence | bump | initiate | complete => simp [AddrBij.mapEvent] at hEqW
+          rw [hArrEq]
+          exact hInst.2 cmp1 n1 m1 members hAe hRost0
+        | access _ _ _ => simp [hAe, AddrBij.mapEvent] at hEqW
+        | fence _ => simp [hAe, AddrBij.mapEvent] at hEqW
+        | bump _ => simp [hAe, AddrBij.mapEvent] at hEqW
+        | initiate _ => simp [hAe, AddrBij.mapEvent] at hEqW
+        | complete _ => simp [hAe, AddrBij.mapEvent] at hEqW
 
 theorem renameLaunchAddrs_safe {PC : Type} (φ : AddrBij) (L : Launch PC)
     (hGlobal : L.reach = .global) (hCells : L.cells = canonicalCellWrites)
@@ -1846,12 +2156,12 @@ private def isPairInBox (N T k : Nat) : Bool :=
 private def isRowMajorInBox (N T k : Nat) : Bool :=
   decide (k < T * N)
 
-/-- Explicit bijection between `Fin (T * N)` and `{k : Fin (sendHeadBound N T) // isPairInBox N T k.val = true}`. -/
+/-- Explicit bijection between `Fin (T * N)` and `{k : Fin (sendHeadBound N T) // isPairInBox N T k.val = Bool.true}`. -/
 private def pairBoxEquiv (N T : Nat) :
-    Fin (T * N) ≃ { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = true } where
+    Fin (T * N) ≃ { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = Bool.true } where
   toFun idx :=
     have hN : 0 < N := by
-      by_contra h; simp only [Nat.not_lt, Nat.le_zero] at h; subst h; simp at idx
+      by_contra h; simp only [Nat.not_lt, Nat.le_zero] at h; subst h; simp only [Nat.mul_zero] at idx; exact Fin.elim0 idx
     ⟨⟨Nat.pair (idx.val / N) (idx.val % N),
       nat_pair_lt_bound ((Nat.div_lt_iff_lt_mul hN).mpr (by simpa [Nat.mul_comm] using idx.isLt))
         (Nat.mod_lt _ hN)⟩,
@@ -1863,7 +2173,7 @@ private def pairBoxEquiv (N T : Nat) :
     ⟨(Nat.unpair k.val.val).1 * N + (Nat.unpair k.val.val).2, by nlinarith⟩
   left_inv idx := by
     have hN : 0 < N := by
-      by_contra h; simp only [Nat.not_lt, Nat.le_zero] at h; subst h; simp at idx
+      by_contra h; simp only [Nat.not_lt, Nat.le_zero] at h; subst h; simp only [Nat.mul_zero] at idx; exact Fin.elim0 idx
     apply Fin.ext
     simp only [Nat.unpair_pair]
     have := Nat.div_add_mod idx.val N
@@ -1879,7 +2189,7 @@ private def pairBoxEquiv (N T : Nat) :
     simp only [hdiv, hmod, Nat.pair_unpair]
 
 private def rowMajorBoxEquiv (N T : Nat) :
-    Fin (T * N) ≃ { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = true } where
+    Fin (T * N) ≃ { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = Bool.true } where
   toFun idx :=
     ⟨⟨idx.val, Nat.lt_of_lt_of_le idx.isLt (Nat.le_trans (le_max_right _ _) (Nat.le_succ _))⟩,
      by simp [isRowMajorInBox, idx.isLt]⟩
@@ -1888,21 +2198,21 @@ private def rowMajorBoxEquiv (N T : Nat) :
   right_inv _ := rfl
 
 private noncomputable def sendHeadFinPerm (N T : Nat) : Equiv.Perm (Fin (sendHeadBound N T)) := by
-  let eIn : { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = true } ≃
-            { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = true } :=
+  let eIn : { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = Bool.true } ≃
+            { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = Bool.true } :=
     (pairBoxEquiv N T).symm.trans (rowMajorBoxEquiv N T)
-  have hCardIn : Fintype.card { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = true } =
-      Fintype.card { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = true } :=
+  have hCardIn : Fintype.card { k : Fin (sendHeadBound N T) // isPairInBox N T k.val = Bool.true } =
+      Fintype.card { k : Fin (sendHeadBound N T) // isRowMajorInBox N T k.val = Bool.true } :=
     Fintype.card_congr eIn
-  have hCardOut : Fintype.card { k : Fin (sendHeadBound N T) // ¬ (isPairInBox N T k.val = true) } =
-      Fintype.card { k : Fin (sendHeadBound N T) // ¬ (isRowMajorInBox N T k.val = true) } := by
-    have h1 := Fintype.card_subtype_compl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = true)
-    have h2 := Fintype.card_subtype_compl (fun k : Fin (sendHeadBound N T) => isRowMajorInBox N T k.val = true)
+  have hCardOut : Fintype.card { k : Fin (sendHeadBound N T) // ¬ (isPairInBox N T k.val = Bool.true) } =
+      Fintype.card { k : Fin (sendHeadBound N T) // ¬ (isRowMajorInBox N T k.val = Bool.true) } := by
+    have h1 := Fintype.card_subtype_compl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = Bool.true)
+    have h2 := Fintype.card_subtype_compl (fun k : Fin (sendHeadBound N T) => isRowMajorInBox N T k.val = Bool.true)
     omega
   let eOut := Fintype.equivOfCardEq hCardOut
-  exact (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = true)).symm.trans
+  exact (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = Bool.true)).symm.trans
     ((Equiv.sumCongr eIn eOut).trans
-      (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isRowMajorInBox N T k.val = true)))
+      (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isRowMajorInBox N T k.val = Bool.true)))
 
 private noncomputable def sendHeadNatPerm (N T : Nat) : Equiv.Perm Nat where
   toFun k := if h : k < sendHeadBound N T then (sendHeadFinPerm N T ⟨k, h⟩).val else k
@@ -1919,12 +2229,12 @@ private noncomputable def sendHeadNatPerm (N T : Nat) : Equiv.Perm Nat where
 private theorem sendHeadNatPerm_apply_pair {N T t d : Nat} (ht : t < T) (hd : d < N) :
     sendHeadNatPerm N T (Nat.pair t d) = t * N + d := by
   have hlt : Nat.pair t d < sendHeadBound N T := nat_pair_lt_bound ht hd
-  have hin : isPairInBox N T (Nat.pair t d) = true := by
+  have hin : isPairInBox N T (Nat.pair t d) = Bool.true := by
     simp [isPairInBox, ht, hd]
   simp only [sendHeadNatPerm, Equiv.coe_fn_mk, dif_pos hlt, sendHeadFinPerm, Equiv.trans_apply]
-  have h1 : (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = true)).symm
-      ⟨Nat.pair t d, hlt⟩ = Sum.inl ⟨⟨Nat.pair t d, hlt⟩, hin⟩ := by
-    simp [Equiv.sumCompl_symm_apply_of_pos hin]
+  have h1 : (Equiv.sumCompl (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = Bool.true)).symm
+      ⟨Nat.pair t d, hlt⟩ = Sum.inl ⟨⟨Nat.pair t d, hlt⟩, hin⟩ :=
+    @Equiv.sumCompl_symm_apply_of_pos _ (fun k : Fin (sendHeadBound N T) => isPairInBox N T k.val = Bool.true) _ ⟨Nat.pair t d, hlt⟩ hin
   rw [h1]
   simp [pairBoxEquiv, rowMajorBoxEquiv]
 
@@ -2036,12 +2346,12 @@ private theorem afterNotifyExtDispatchWithChPrefix_symm_sh (E : ExtendedDispatch
     intro p hp
     simp only [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, Equiv.symm_symm,
       sendHeadToRowMajorEquiv_of_ne_sendHead hp]
-  refine ⟨⟨h.base.numRanks_eq,
-    ⟨fun c s d => by rw [hNe _ (by simp [chStartOffAddr])]; exact h.base.ringZero.startZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chEndOffAddr])]; exact h.base.ringZero.endZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chHeadAddr])]; exact h.base.ringZero.headZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chTailAddr])]; exact h.base.ringZero.tailZero c s d⟩,
-    fun s d => by rw [hNe _ (by simp [rankPrefixAddr])]; exact h.base.rankPrefix s d⟩,
+  refine ⟨⟨h.base.numRanksEq,
+    ⟨fun c s d => by rw [hNe _ (by simp [chStartOff])]; exact h.base.ringInit.startOffZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chEndOff])]; exact h.base.ringInit.endOffZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chTailAddr])]; exact h.base.ringInit.tailZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chHeadAddr])]; exact h.base.ringInit.headZero c s d,
+     fun s d => by rw [hNe _ (by simp [rankPrefixAddr])]; exact h.base.ringInit.rankPrefix s d⟩⟩,
     fun c s d => by rw [hNe _ (by simp [chPrefixAddr])]; exact h.chPrefix c s d,
     fun s t d => by rw [hNe _ (by simp [isTokenInRankAddr])]; exact h.isTokenInRank s t d⟩
 
@@ -2053,12 +2363,12 @@ private theorem afterNotifyExtCachedDispatchWithChPrefix_symm_sh (E : ExtendedDi
     intro p hp
     simp only [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, Equiv.symm_symm,
       sendHeadToRowMajorEquiv_of_ne_sendHead hp]
-  refine ⟨⟨h.base.numRanks_eq,
-    ⟨fun c s d => by rw [hNe _ (by simp [chStartOffAddr])]; exact h.base.ringZero.startZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chEndOffAddr])]; exact h.base.ringZero.endZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chHeadAddr])]; exact h.base.ringZero.headZero c s d,
-     fun c s d => by rw [hNe _ (by simp [chTailAddr])]; exact h.base.ringZero.tailZero c s d⟩,
-    fun s d => by rw [hNe _ (by simp [rankPrefixAddr])]; exact h.base.rankPrefix s d,
+  refine ⟨⟨h.base.numRanksEq,
+    ⟨fun c s d => by rw [hNe _ (by simp [chStartOff])]; exact h.base.ringInit.startOffZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chEndOff])]; exact h.base.ringInit.endOffZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chTailAddr])]; exact h.base.ringInit.tailZero c s d,
+     fun c s d => by rw [hNe _ (by simp [chHeadAddr])]; exact h.base.ringInit.headZero c s d,
+     fun s d => by rw [hNe _ (by simp [rankPrefixAddr])]; exact h.base.ringInit.rankPrefix s d⟩,
     fun c s d k hk j => by rw [hNe _ (by simp [recvTopkIdxAddr])]; exact h.base.cachedRecvTopkIdx c s d k hk j,
     fun c s d k hk j => by rw [hNe _ (by simp [recvTopkWeightAddr])]; exact h.base.cachedRecvTopkWeight c s d k hk j⟩,
     fun c s d => by rw [hNe _ (by simp [chPrefixAddr])]; exact h.chPrefix c s d,
@@ -2069,11 +2379,16 @@ private theorem memExtRingLaunch_preserves_barrier_signal (S : MemExtRingSchema)
     (hNoBS_out : ∀ d row fld r t, S.outAddr d row fld ≠ ⟨.global r, ⟨"barrier_signal"⟩, t⟩)
     (hInit : MemExtRingInit S σ₀) {sched : Schedule} {f : Config (MemExtPC S.numTokens)}
     (hRun : Run (memExtRingLaunch S repairedExtVariant) ((memExtRingLaunch S repairedExtVariant).initial σ₀) sched f)
-    (hComp : Complete f) (r t : Nat) :
+    (hComp : Dist.Complete f) (r t : Nat) :
     f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = σ₀.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
   have hBase := (memExtRingLaunch_implementsAll S σ₀ hInit).2 sched f hRun hComp
   exact hBase.2.2.2.2.2.2.1 ⟨.global r, ⟨"barrier_signal"⟩, t⟩
-    (by simp [IsExtMetaAddr]) hNoBS_slot hNoBS_out
+    (by simp [IsExtMetaAddr])
+    (fun ch s d sl fld => (hNoBS_slot ch.val s.val d.val sl fld r t).symm)
+    (fun ch s d row _ fld => (hNoBS_out d.val (S.rankOffsetVal s d + S.chStartVal ch s d + row) fld r t).symm)
+
+open private mLdCell mStNat mStInt mStCell mWaitGe from bench.tilelang.deepep_v1_combine.MemoryRoutedK23K25
+open private eStNat eStInt eStCell eLdCell eWaitNeZero eWaitGe from bench.tilelang.deepep_v1.ParametricDispatchLink
 
 private theorem memExtRingLaunch_noBumpNoTransfer (S : MemExtRingSchema) (v : ExtVariant) :
     NoBumpNoTransferLaunch (memExtRingLaunch S v) := by
@@ -2098,14 +2413,15 @@ private theorem memExtRingLaunch_noBumpNoTransfer (S : MemExtRingSchema) (v : Ex
             simp only [memExtSenderNext] at hNext
             split_ifs at hNext <;> cases hNext
             all_goals exact ⟨⟨by simp [mLdCell, mStNat, mStInt, mStCell, Event.bump?], by intro t h; simp [mLdCell, mStNat, mStInt, mStCell] at h⟩, by simp⟩
-          | rExt _ => cases hNext
+          | rExt _ | done => cases hNext
         · cases pc with
           | rExt rpc =>
             cases rpc <;> simp only [extRecvNext, mapNextExt] at hNext
             all_goals (try split_ifs at hNext) <;> cases hNext
-            all_goals exact ⟨⟨by simp [Event.bump?], by intro t h; simp at h⟩, by simp⟩
+            all_goals exact ⟨⟨by simp [eStNat, eStInt, eStCell, eLdCell, eWaitNeZero, eWaitGe, Event.bump?],
+              by intro t h; simp [eStNat, eStInt, eStCell, eLdCell, eWaitNeZero, eWaitGe] at h⟩, by simp⟩
           | sLdChStart | sStStartOff _ | sLdChEnd _ | sStEndOff _ _
-          | sScanTok _ _ | sSendHead _ _ _ | sWaitHead _ _ | sWriteField _ _ _ _ | sTail _ _ => cases hNext
+          | sScanTok _ _ | sSendHead _ _ _ | sWaitHead _ _ | sWriteField _ _ _ _ | sTail _ _ | done => cases hNext
         all_goals cases hNext
 
 /-- UNSIGNED. `rowMajorSHDispatchLaunch E` satisfies `ImplementsAll` with `send_head` written
@@ -2124,19 +2440,19 @@ theorem rowMajorSHDispatch_implementsAll (E : ExtendedDispatchParams) (σ₀ : D
   have hNe : ∀ p : Addr, p.region.name ≠ "send_head" →
       (φ.symm.mapConfig f).mem.cell p = f.mem.cell p := by
     intro p hp
-    simp only [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
+    simp only [φ, AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
       Equiv.symm_symm, sendHeadToRowMajorEquiv_of_ne_sendHead hp]
   have hNe0 : ∀ p : Addr, p.region.name ≠ "send_head" →
       (φ.symm.mapState σ₀).cell p = σ₀.cell p := by
     intro p hp
-    simp only [AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
+    simp only [φ, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
       Equiv.symm_symm, sendHeadToRowMajorEquiv_of_ne_sendHead hp]
   have hRecvEq : extRecvXOfState E.numRanks E.hidden f.mem =
       extRecvXOfState E.numRanks E.hidden (φ.symm.mapConfig f).mem := by
-    funext d row h
+    funext d i
     simp only [extRecvXOfState, hNe _ (by simp [extRecvXAddr])]
   have hRun0 := renameLaunchAddrs_run_bwd φ (memRoutedExtDispatchLaunch E repairedExtVariant) rfl rfl hRun
-  have hComp0 : Complete (φ.symm.mapConfig f) := by
+  have hComp0 : Dist.Complete (φ.symm.mapConfig f) := by
     have hEq : f = φ.mapConfig (φ.symm.mapConfig f) := by
       have := φ.symm.mapConfig_symm_eq f; simpa [AddrBij.symm] using this.symm
     rw [hEq] at hComp
@@ -2156,28 +2472,30 @@ theorem rowMajorSHDispatch_implementsAll (E : ExtendedDispatchParams) (σ₀ : D
       exact hRP,
     fun ch s d => by
       have hCP := hPost0.2.2.2.2.2.2.2.2.2.1 ch s d
-      rw [hNe _ (by simp [chPrefixAddr])] at hCP; exact hCP,
+      rw [hNe _ (by simp [chPrefixAddr]), hNe0 _ (by simp [chPrefixAddr])] at hCP
+      exact hCP.trans (hAfter.chPrefix ch s d),
     fun s t d => by
       have hTok := hPost0.2.2.2.2.2.2.2.2.2.2.1 s t d
-      rw [hNe _ (by simp [isTokenInRankAddr])] at hTok; exact hTok,
+      rw [hNe _ (by simp [isTokenInRankAddr]), hNe0 _ (by simp [isTokenInRankAddr])] at hTok
+      exact hTok.trans (hAfter.isTokenInRank s t d),
     fun p hp => by
       have hNG := hPost0.2.2.2.2.2.2.2.2.2.2.2 p hp
       have hEq1 : (φ.symm.mapConfig f).mem.cell p = f.mem.cell p := by
         cases p with | mk sp reg off =>
           cases sp with
           | global r => exact absurd rfl (hp r)
-          | shared _ | local_ _ => simp [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
+          | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => simp [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
       have hEq2 : (φ.symm.mapState σ₀).cell p = σ₀.cell p := by
         cases p with | mk sp reg off =>
           cases sp with
           | global r => exact absurd rfl (hp r)
-          | shared _ | local_ _ => simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
+          | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
       rwa [hEq1, hEq2] at hNG,
     fun r t _ _ => by
       have hBS := memExtRingLaunch_preserves_barrier_signal (memExtK25Schema E) (φ.symm.mapState σ₀)
         (fun _ _ _ _ fld r' t' => by unfold memExtK25Schema extK25Schema extK25SlotAddr; dsimp only; split_ifs <;> simp [chSlotXAddr, chSlotSrcIdxAddr, chSlotTopkIdxAddr, chSlotTopkWeightAddr])
         (fun _ _ fld r' t' => by unfold memExtK25Schema extK25Schema extK25OutAddr; dsimp only; split_ifs <;> simp [extRecvXAddr, recvSrcIdxAddr, recvTopkIdxAddr, recvTopkWeightAddr])
-        (memExtRingInit_of_afterNotifyK25 E hAfter') hRun0 hComp0 r t
+        ⟨hAfter'.base.ringInit, hAfter'.chPrefix, hAfter'.isTokenInRank⟩ hRun0 hComp0 r t
       rw [hNe _ (by simp), hNe0 _ (by simp)] at hBS
       exact hBS⟩
 
@@ -2202,19 +2520,19 @@ theorem rowMajorSHCachedDispatch_implementsAll (E : ExtendedDispatchParams) (σ�
   have hNe : ∀ p : Addr, p.region.name ≠ "send_head" →
       (φ.symm.mapConfig f).mem.cell p = f.mem.cell p := by
     intro p hp
-    simp only [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
+    simp only [φ, AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
       Equiv.symm_symm, sendHeadToRowMajorEquiv_of_ne_sendHead hp]
   have hNe0 : ∀ p : Addr, p.region.name ≠ "send_head" →
       (φ.symm.mapState σ₀).cell p = σ₀.cell p := by
     intro p hp
-    simp only [AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
+    simp only [φ, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
       Equiv.symm_symm, sendHeadToRowMajorEquiv_of_ne_sendHead hp]
   have hRecvEq : extRecvXOfState E.numRanks E.hidden f.mem =
       extRecvXOfState E.numRanks E.hidden (φ.symm.mapConfig f).mem := by
-    funext d row h
+    funext d i
     simp only [extRecvXOfState, hNe _ (by simp [extRecvXAddr])]
   have hRun0 := renameLaunchAddrs_run_bwd φ (memRoutedExtCachedDispatchLaunch E repairedExtVariant) rfl rfl hRun
-  have hComp0 : Complete (φ.symm.mapConfig f) := by
+  have hComp0 : Dist.Complete (φ.symm.mapConfig f) := by
     have hEq : f = φ.mapConfig (φ.symm.mapConfig f) := by
       have := φ.symm.mapConfig_symm_eq f; simpa [AddrBij.symm] using this.symm
     rw [hEq] at hComp
@@ -2234,28 +2552,30 @@ theorem rowMajorSHCachedDispatch_implementsAll (E : ExtendedDispatchParams) (σ�
       exact hRP,
     fun ch s d => by
       have hCP := hPost0.2.2.2.2.2.2.2.2.2.1 ch s d
-      rw [hNe _ (by simp [chPrefixAddr])] at hCP; exact hCP,
+      rw [hNe _ (by simp [chPrefixAddr]), hNe0 _ (by simp [chPrefixAddr])] at hCP
+      exact hCP.trans (hAfter.chPrefix ch s d),
     fun s t d => by
       have hTok := hPost0.2.2.2.2.2.2.2.2.2.2.1 s t d
-      rw [hNe _ (by simp [isTokenInRankAddr])] at hTok; exact hTok,
+      rw [hNe _ (by simp [isTokenInRankAddr]), hNe0 _ (by simp [isTokenInRankAddr])] at hTok
+      exact hTok.trans (hAfter.isTokenInRank s t d),
     fun p hp => by
       have hNG := hPost0.2.2.2.2.2.2.2.2.2.2.2 p hp
       have hEq1 : (φ.symm.mapConfig f).mem.cell p = f.mem.cell p := by
         cases p with | mk sp reg off =>
           cases sp with
           | global r => exact absurd rfl (hp r)
-          | shared _ | local_ _ => simp [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
+          | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => simp [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
       have hEq2 : (φ.symm.mapState σ₀).cell p = σ₀.cell p := by
         cases p with | mk sp reg off =>
           cases sp with
           | global r => exact absurd rfl (hp r)
-          | shared _ | local_ _ => simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
+          | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap, φ, sendHeadToRowMajorEquiv]
       rwa [hEq1, hEq2] at hNG,
     fun r t _ _ => by
       have hBS := memExtRingLaunch_preserves_barrier_signal (memExtK26Schema E) (φ.symm.mapState σ₀)
         (fun _ _ _ _ fld r' t' => by unfold memExtK26Schema extK26Schema extK26SlotAddr; dsimp only; split_ifs <;> simp [chSlotXAddr, chSlotSrcIdxAddr])
         (fun _ _ fld r' t' => by unfold memExtK26Schema extK26Schema extK26OutAddr; dsimp only; split_ifs <;> simp [extRecvXAddr, recvSrcIdxAddr])
-        (memExtRingInit_of_afterNotifyK26 E hAfter') hRun0 hComp0 r t
+        ⟨hAfter'.base.ringInit, hAfter'.chPrefix, hAfter'.isTokenInRank⟩ hRun0 hComp0 r t
       rw [hNe _ (by simp), hNe0 _ (by simp)] at hBS
       exact hBS⟩
 
@@ -2341,7 +2661,7 @@ theorem deepepUnifiedAddrMap_leftInv (N C : Nat) {p : Addr} (hp : DeepepUnifiedH
   cases p with
   | mk sp reg off =>
     cases sp with
-    | shared _ | local_ _ => rfl
+    | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
     | global r =>
       unfold DeepepUnifiedHLayoutDom at hp
       unfold deepepUnifiedAddrMap deepepUnifiedAddrMapInv
@@ -2371,7 +2691,7 @@ theorem deepepUnifiedAddrMap_eq_k22RowMajorAddrMap (N C : Nat) (p : Addr)
   cases p with
   | mk sp reg off =>
     cases sp with
-    | shared _ | local_ _ => rfl
+    | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
     | global r =>
       rcases hp with h | h | h <;> simp [deepepUnifiedAddrMap, k22RowMajorAddrMap, h]
 
@@ -2382,7 +2702,7 @@ theorem deepepUnifiedAddrMap_eq_chain_off_sendHead (N C : Nat) (p : Addr)
   cases p with
   | mk sp reg off =>
     cases sp with
-    | shared _ | local_ _ => rfl
+    | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
     | global r =>
       unfold deepepUnifiedAddrMap deepepChainAddrMap
       dsimp only
@@ -2399,7 +2719,7 @@ theorem deepepUnifiedAddrMap_eq_combine_on_combineRegions (N C : Nat) (p : Addr)
   cases p with
   | mk sp reg off =>
     cases sp with
-    | shared _ | local_ _ => rfl
+    | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
     | global r =>
       rcases hp with h | h | h | h | h | h <;>
         simp [deepepUnifiedAddrMap, deepepCombineAddrMap, h]

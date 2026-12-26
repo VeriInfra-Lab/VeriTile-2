@@ -60,8 +60,8 @@ namespace VeriTile.Bench.TileScaleDeepEPV1Combine.InPlaceK27AndUnifiedChain
 open VeriTile.Dist
 open VeriTile.Dist.Protocol
 open VeriTile.Triton (MemCell RegionName)
-open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites)
-open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
+open VeriTile.Bench.TileScaleDeepEPV1.Parametric (canonicalCellWrites recvSrcIdxAddr rankPrefixAddr recvTopkIdxAddr recvTopkWeightAddr)
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract (AfterNotifyCachedDispatchFrame isCtrlRegionName)
 open VeriTile.Bench.TileScaleDeepEPV1Combine.Parametric
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4
 open VeriTile.Bench.TileScaleDeepEPV1Combine.ParametricS4Extended
@@ -79,8 +79,8 @@ open VeriTile.Bench.TileScaleDeepEPV1Combine.K24CtrlNatAndAddrTransport
 
 /-- Variant knobs for `inPlaceExtK27Launch`. -/
 structure InPlaceK27Variant where
-  droppedExitAcquire : Bool := false
-  overlapChannel : Bool := false
+  droppedExitAcquire : Bool := Bool.false
+  overlapChannel : Bool := Bool.false
   deriving DecidableEq
 
 /-- Default repaired concurrent multi-CTA in-place K27 variant. -/
@@ -218,7 +218,7 @@ def inPlaceExtK27Launch (numRanks numChannels numTokens : Nat)
         else none
       else none
     | _ => none
-  symm := fun _ => true
+  symm := fun _ => Bool.true
   reach := .global
   gridRank _ := 1
   abstractInitial _ := 0
@@ -1939,8 +1939,8 @@ private theorem inPlaceK27_no_inFlight {N C T : Nat} {σ₀ : DistState} {sched 
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f) (p : Addr) :
     ¬ InFlight f.trace p := by
   have hNI := inPlaceK27_no_initiate hRun
-  unfold InFlight
-  have hZ : f.trace.countP (fun x => match x.2 with | .initiate t => decide (p ∈ t.dst) | _ => false) = 0 := by
+  rintro ⟨t, hPend, _⟩
+  have hZ : f.trace.countP (fun x => decide (x.2 = .initiate t)) = 0 := by
     rw [List.countP_eq_zero]
     intro ⟨a, e⟩ hmem
     simp only [Machine.trace, List.mem_filterMap] at hmem
@@ -1948,7 +1948,8 @@ private theorem inPlaceK27_no_inFlight {N C T : Nat} {σ₀ : DistState} {sched 
     cases e <;> try simp
     rename_i tr
     exact absurd hEv (hNI o ho a tr)
-  omega
+  simp only [Transfer.pending, hZ, Nat.zero_sub] at hPend
+  exact Nat.lt_irrefl 0 hPend
 
 private theorem inPlaceK27_step_ready {N C T : Nat} {σ₀ : DistState} {sched : Schedule} {f : Config InPlaceK27PC}
     (hRun : Run (inPlaceExtK27Launch N C T) ((inPlaceExtK27Launch N C T).initial σ₀) sched f)
@@ -2876,7 +2877,7 @@ theorem inPlaceExtK27_discharges_generalCombine (E : ExtendedDispatchParams)
     {sched : Schedule} {f27 : Config InPlaceK27PC}
     (run : Run (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens)
       ((inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens).initial σ₀) sched f27)
-    (hComp : Complete f27) :
+    (hComp : Dist.Complete f27) :
     let G := genCombineParamsOfDispatch E E.toDispatchParams.routing
       k28Cap k28Chunk numRedWarps hChunk hRedWarps hChunkLeCap hSentinel
     GenAfterNotifyS4 G f27.mem ∧ GenRowLayoutS4 G back f27.mem ∧ GenStartS4 G f27.mem ∧
@@ -2927,9 +2928,9 @@ theorem inPlaceExtK27_discharges_generalCombine (E : ExtendedDispatchParams)
 an unordered concurrent write-write data race between CTA `(0, 1, 0)` and CTA `(0, 2, 0)` on
 `extSendHeadAddr 2 0 0 0`! -/
 theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
-    ¬ DRF (inPlaceExtK27Launch 2 2 2 { overlapChannel := true }) σ₀ := by
+    ¬ DRF (inPlaceExtK27Launch 2 2 2 { overlapChannel := Bool.true }) σ₀ := by
   intro hDRF
-  let v : InPlaceK27Variant := { overlapChannel := true }
+  let v : InPlaceK27Variant := { overlapChannel := Bool.true }
   let L := inPlaceExtK27Launch 2 2 2 v
   let a0 := inPlaceK27ScanAgent 0 0 0
   let a1 := inPlaceK27ScanAgent 0 1 0
@@ -2960,7 +2961,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       pc := Function.update s1.pc a0 (some (.ready (.scanStore 0 k27Sentinel v0))) }
   have hst2 : step L s1 (.agent a0) s2 :=
     step.fire (by simp [s1]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ => by simp [InFlight, s1, s0, Launch.initial, Machine.trace])
+      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hPend)
         (by simp [PendingFence, e0L]) (Fire.load a0 p0 .plain) (FireGroup.nil _))
   let out0 : Int := if 0 ≤ v0 then v0 else -(k27Sentinel : Int) - 1
   let e0S : Emission := ⟨a0, .access .store p0 .plain, .store (.of .int out0)⟩
@@ -2976,7 +2977,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       pc := Function.update s3.pc a0 (some (.ready .scanDone)) }
   have hst4 : step L s3 (.agent a0) s4 :=
     step.fire (by simp [s3]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ => by simp [InFlight, s3, s2, s1, s0, Launch.initial, Machine.trace, e0L])
+      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L] at hPend)
         (by simp [PendingFence, e0S]) (Fire.store a0 p0 .plain (.of .int out0)) (FireGroup.nil _))
   -- Now run CTA 1: load token 1, store token 1, load token 0 (races with CTA 0's `.plain` store at `p0`!)
   have hne : a1 ≠ a0 := by intro h; simp [a0, a1, inPlaceK27ScanAgent] at h
@@ -2997,7 +2998,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       pc := Function.update s5.pc a1 (some (.ready (.scanStore 1 k27Sentinel v1))) }
   have hst6 : step L s5 (.agent a1) s6 :=
     step.fire (by simp [s5]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ => by simp [InFlight, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, e0L, e0S])
+      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S] at hPend)
         (by simp [PendingFence, e1L1]) (Fire.load a1 p1 .plain) (FireGroup.nil _))
   let out1 : Int := if 0 ≤ v1 then v1 else -(k27Sentinel : Int) - 1
   let lh1 : Nat := if 0 ≤ v1 then v1.toNat else k27Sentinel
@@ -3014,7 +3015,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       pc := Function.update s7.pc a1 (some (.ready (.scanLoad 1 lh1))) }
   have hst8 : step L s7 (.agent a1) s8 :=
     step.fire (by simp [s7]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ => by simp [InFlight, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, e0L, e0S, e1L1])
+      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1] at hPend)
         (by simp [PendingFence, e1S1]) (Fire.store a1 p1 .plain (.of .int out1)) (FireGroup.nil _))
   let e1L0 : Emission := ⟨a1, .access .load p0 .plain, .noValue⟩
   let s9 : Config InPlaceK27PC :=
@@ -3029,7 +3030,7 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
       pc := Function.update s9.pc a1 (some (.ready (.scanStore 0 lh1 (readIntCellOpt (some (s8.mem.cell p0)))))) }
   have hst10 : step L s9 (.agent a1) s10 :=
     step.fire (by simp [s9]) (fun x hx => by simp at hx; subst hx; exact ⟨rfl, rfl⟩)
-      (FireGroup.cons (hAcc _) (fun _ _ _ _ => by simp [InFlight, s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, e0L, e0S, e1L1, e1S1])
+      (FireGroup.cons (hAcc _) (fun _ _ _ _ ⟨t, hPend, _⟩ => by simp [Transfer.pending, s9, s8, s7, s6, s5, s4, s3, s2, s1, s0, Launch.initial, Machine.trace, Occurrence.event?, e0L, e0S, e1L1, e1S1] at hPend)
         (by simp [PendingFence, e1L0]) (Fire.load a1 p0 .plain) (FireGroup.nil _))
   have hRun : Run L s0 [.agent a0, .agent a0, .agent a0, .agent a0, .agent a1, .agent a1, .agent a1, .agent a1, .agent a1, .agent a1] s10 :=
     Run.cons hst1 (Run.cons hst2 (Run.cons hst3 (Run.cons hst4 (Run.cons hst5
@@ -3047,70 +3048,50 @@ theorem neg_inPlaceExtK27_overlapChannel_not_drf (σ₀ : DistState) :
     by simp [Occurrence.access, e1L0, Event.accesses],
     Or.inl rfl, by simp [Mode.AtomicFor], ?_⟩
   intro hHB
+  have hStepStay : ∀ {u w : Nat}, DirectHB L s10.history p0 u w → u < 4 → w < 4 := by
+    intro u w d hu
+    obtain ⟨x, y, hxu, hyw, _, hCase⟩ := d
+    have hInfo : x.program? = some a0 ∧ (∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none) ∧
+        (∀ a t st, x ≠ .delivered a t st) ∧ (∀ a t, x.event? ≠ some (a, .initiate t)) := by
+      rcases (show u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 by omega) with rfl | rfl | rfl | rfl
+      · simp [hHist] at hxu; subst hxu
+        exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
+      · simp [hHist] at hxu; subst hxu
+        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; rcases he with rfl; simp [e0L, Event.releaseOf?, Event.bump?],
+          fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0L] at h⟩
+      · simp [hHist] at hxu; subst hxu
+        exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
+      · simp [hHist] at hxu; subst hxu
+        exact ⟨rfl, fun e he => by simp only [Occurrence.event?, Option.some.injEq] at he; rcases he with rfl; simp [e0S, Event.releaseOf?, Event.bump?],
+          fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0S] at h⟩
+    rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
+    · rw [hInfo.1] at hxa; cases hxa
+      by_contra hw
+      have hw' : w = 4 ∨ w = 5 ∨ w = 6 ∨ w = 7 ∨ w = 8 ∨ w = 9 := by
+        have hlt : w < s10.history.length := by
+          by_contra hge; rw [List.getElem?_eq_none (by omega)] at hyw; cases hyw
+        simp [hHist] at hlt; omega
+      rcases hw' with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      · simp [hHist] at hyw; subst hyw; simp [Occurrence.program?] at hya; exact hne hya.symm
+    · obtain ⟨c, a, b, m, m', members, k, _, _, _, _, _, _, _, _, hSrc, _⟩ := hRound
+      rw [hxu] at hSrc
+      have hSrc' : x.event? = some (a, .bump ⟨c, .add, 1, m⟩) := by simpa using hSrc
+      have hB := (hInfo.2.1 _ hSrc').2
+      simp [Event.bump?] at hB
+    · exact absurd hxi (hInfo.2.2.2 a t)
+    · exact absurd hRel (by rw [(hInfo.2.1 _ hxa).1]; simp)
+    · rcases hRest with hCount | hBar | hQuiet
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
+        rw [hxu] at hSrc
+        have hSrc' : x.event? = some (_, _) := by simpa using hSrc
+        rw [(hInfo.2.1 _ hSrc').2] at hBump; cases hBump
+      · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
+      · obtain ⟨a, t, st, _, _, _, _, _, hDel, _⟩ := hQuiet; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
   have hStay : ∀ {u w : Nat}, HB L s10.history p0 u w → u < 4 → w < 4 := by
     intro u w hEdge
     induction hEdge with
-    | single d =>
-      intro hu
-      obtain ⟨x, y, hxu, hyw, _, hCase⟩ := d
-      have hInfo : x.program? = some a0 ∧ (∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none) ∧
-          (∀ a t st, x ≠ .delivered a t st) ∧ (∀ a t, x.event? ≠ some (a, .initiate t)) := by
-        rcases (show u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 by omega) with rfl | rfl | rfl | rfl <;>
-        · simp [hHist] at hxu; subst hxu
-          exact ⟨rfl, fun e he => by simp [Occurrence.event?, e0L, e0S] at he; try (obtain ⟨rfl, rfl⟩ := he); simp [Event.releaseOf?, Event.bump?],
-            fun a t st h => by cases h, fun a t h => by simp [Occurrence.event?, e0L, e0S] at h⟩
-      rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
-      · rw [hInfo.1] at hxa; cases hxa
-        by_contra hw
-        have hw' : w = 4 ∨ w = 5 ∨ w = 6 ∨ w = 7 ∨ w = 8 ∨ w = 9 := by
-          have hlt : w < s10.history.length := by
-            by_contra hge; rw [List.getElem?_eq_none (by omega)] at hyw; cases hyw
-          simp [hHist] at hlt; omega
-        rcases hw' with rfl | rfl | rfl | rfl | rfl | rfl <;>
-        · simp [hHist] at hyw; subst hyw; simp [Occurrence.program?] at hya; exact hne hya.symm
-      · obtain ⟨_, _, _, _, _, _, hSrc, _⟩ := hRound
-        simp only [hxu, Option.bind_some] at hSrc
-        have := (hInfo.2.1 _ hSrc).2; cases hSrc
-      · exact absurd hxi (hInfo.2.2.2 a t)
-      · exact absurd hRel (by rw [(hInfo.2.1 _ hxa).1]; simp)
-      · rcases hRest with hCount | hBar | hQuiet
-        · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
-          simp only [hxu, Option.bind_some] at hSrc
-          rw [(hInfo.2.1 _ hSrc).2] at hBump; cases hBump
-        · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
-        · obtain ⟨a, t, st, _, _, _, _, _, hDel, _⟩ := hQuiet; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
-    | tail _ d ih =>
-      intro hu
-      have hmid := ih hu
-      obtain ⟨x, y, hxu, hyw, _, hCase⟩ := d
-      have hInfo : x.program? = some a0 ∧ (∀ e, x.event? = some e → e.2.releaseOf? = none ∧ e.2.bump? = none) ∧
-          (∀ a t st, x ≠ .delivered a t st) ∧ (∀ a t, x.event? ≠ some (a, .initiate t)) := by
-        rcases (show _ = 0 ∨ _ = 1 ∨ _ = 2 ∨ _ = 3 by omega) with h0 | h1 | h2 | h3
-        · rw [h0] at hxu; simp [hHist] at hxu; subst hxu; exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
-        · rw [h1] at hxu; simp [hHist] at hxu; subst hxu; exact ⟨rfl, fun _ he => by simp [Occurrence.event?, e0L] at he; obtain ⟨rfl, rfl⟩ := he; simp [Event.releaseOf?, Event.bump?], fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0L] at h⟩
-        · rw [h2] at hxu; simp [hHist] at hxu; subst hxu; exact ⟨rfl, fun _ he => by simp [Occurrence.event?] at he, fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?] at h⟩
-        · rw [h3] at hxu; simp [hHist] at hxu; subst hxu; exact ⟨rfl, fun _ he => by simp [Occurrence.event?, e0S] at he; obtain ⟨rfl, rfl⟩ := he; simp [Event.releaseOf?, Event.bump?], fun _ _ _ h => by cases h, fun _ _ h => by simp [Occurrence.event?, e0S] at h⟩
-      rcases hCase with ⟨a, hxa, hya⟩ | hRound | ⟨a, t, hxi, _⟩ | ⟨a, b, c, m, hxa, _, hRel, _, _⟩ | hRest
-      · rw [hInfo.1] at hxa; cases hxa
-        by_contra hw
-        have hw' : _ = 4 ∨ _ = 5 ∨ _ = 6 ∨ _ = 7 ∨ _ = 8 ∨ _ = 9 := by
-          have hlt : _ < s10.history.length := by
-            by_contra hge; rw [List.getElem?_eq_none (by omega)] at hyw; cases hyw
-          simp [hHist] at hlt; omega
-        rcases hw' with h4 | h5 | h6 | h7 | h8 | h9 <;>
-        · (try rw [h4] at hyw); (try rw [h5] at hyw); (try rw [h6] at hyw); (try rw [h7] at hyw); (try rw [h8] at hyw); (try rw [h9] at hyw)
-          simp [hHist] at hyw; subst hyw; simp [Occurrence.program?] at hya; exact hne hya.symm
-      · obtain ⟨_, _, _, _, _, _, hSrc, _⟩ := hRound
-        simp only [hxu, Option.bind_some] at hSrc
-        have := (hInfo.2.1 _ hSrc).2; cases hSrc
-      · exact absurd hxi (hInfo.2.2.2 a t)
-      · exact absurd hRel (by rw [(hInfo.2.1 _ hxa).1]; simp)
-      · rcases hRest with hCount | hBar | hQuiet
-        · obtain ⟨_, _, _, _, _, _, _, _, _, _, hSrc, hBump, _, _⟩ := hCount
-          simp only [hxu, Option.bind_some] at hSrc
-          rw [(hInfo.2.1 _ hSrc).2] at hBump; cases hBump
-        · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
-        · obtain ⟨a, t, st, _, _, _, _, _, hDel, _⟩ := hQuiet; rw [hxu] at hDel; cases hDel; exact hInfo.2.2.1 a t st rfl
+    | single d => exact hStepStay d
+    | tail _ d ih => intro hu; exact hStepStay d (ih hu)
   exact absurd (hStay hHB (by decide)) (by decide)
 
 /-- UNSIGNED (Single-change negative control 5). Non-`.nat` `barrier_signal[0, 0]` (`.of .int 0`)
@@ -3253,7 +3234,7 @@ private theorem k22MultiRank_preserves_barrier_signal (P : DispatchParams)
         hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg)
       ((k22MultiRankLaunch P threads expertsPerSM ranksPerSM hThreads
         hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg).initial σ₀) sched f22)
-    (comp22 : Complete f22) (r t : Nat) :
+    (comp22 : Dist.Complete f22) (r t : Nat) :
     f22.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = σ₀.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
   have hPost := (k22MultiRank_correct P threads expertsPerSM ranksPerSM hThreads
     hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg hDL85 clearCfg hClear σ₀).2.2.2.2.2.2
@@ -3264,7 +3245,7 @@ private theorem k22MultiRank_preserves_barrier_signal (P : DispatchParams)
 private theorem memRoutedExtK23_preserves_barrier_signal (N C T : Nat) (σ₀ : DistState)
     {sched : Schedule} {f23 : Config MemK23PC}
     (run23 : Run (memRoutedExtK23Launch N C T) ((memRoutedExtK23Launch N C T).initial σ₀) sched f23)
-    (comp23 : Complete f23) (r t : Nat) :
+    (comp23 : Dist.Complete f23) (r t : Nat) :
     f23.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = σ₀.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
   have hPost := (memRoutedExtK23_implementsAll N C T σ₀).2 sched f23 run23 comp23
   exact hPost.2.2.2.2 ⟨.global r, ⟨"barrier_signal"⟩, t⟩ (by simp [IsMemK23WrittenRegion, IsExtCtrlRegion])
@@ -3318,7 +3299,7 @@ private theorem k22RowMajorCorePost_of_unified (P : DispatchParams) (C : Nat)
     have hU : DeepepUnifiedHLayoutDom P.numRanks C p := by
       cases p with | mk sp reg off =>
         cases sp with
-        | shared _ | local_ _ => trivial
+        | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => trivial
         | global r =>
           have hC := hp.1
           unfold DeepepChainHLayoutDom at hC
@@ -3540,21 +3521,21 @@ theorem deepep_unified_fresh_chain_repaired
         hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg)
       ((k22MultiRankLaunch E.toDispatchParams threads expertsPerSM ranksPerSM hThreads
         hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg).initial σ₀) sched22 f22)
-    (comp22 : Complete f22)
+    (comp22 : Dist.Complete f22)
     {sched23 : Schedule} {f23 : Config MemK23PC}
     (run23 : Run (memRoutedExtK23Launch E.numRanks E.numChannels E.numTokens)
       ((memRoutedExtK23Launch E.numRanks E.numChannels E.numTokens).initial f22.mem)
       sched23 f23)
-    (comp23 : Complete f23)
+    (comp23 : Dist.Complete f23)
     {sched25 : Schedule} {f25 : Config (MemExtPC E.numTokens)}
     (run25 : Run (rowMajorSHDispatchLaunch E repairedExtVariant)
       ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25)
-    (comp25 : Complete f25)
+    (comp25 : Dist.Complete f25)
     {sched27 : Schedule} {f27 : Config InPlaceK27PC}
     (run27 : Run (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens)
       ((inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens).initial
         (applyLocalExpertsExt E expertFn f25.mem)) sched27 f27)
-    (comp27 : Complete f27)
+    (comp27 : Dist.Complete f27)
     {sched28 : Schedule} {f28 : Config GenCombinePC}
     (run28 : Run (generalCombineS4Launch
         (genCombineParamsOfDispatch E (routingOfK22State E.toDispatchParams f22.mem)
@@ -3563,7 +3544,7 @@ theorem deepep_unified_fresh_chain_repaired
         (genCombineParamsOfDispatch E (routingOfK22State E.toDispatchParams f22.mem)
           k28Cap k28Chunk numRedWarps hChunk hRedWarps hChunkLeCap hSentinel)).initial f27.mem)
       sched28 f28)
-    (comp28 : Complete f28) :
+    (comp28 : Dist.Complete f28) :
     let G := genCombineParamsOfDispatch E (routingOfK22State E.toDispatchParams f22.mem)
       k28Cap k28Chunk numRedWarps hChunk hRedWarps hChunkLeCap hSentinel
     let φInv := deepepUnifiedAddrMapInv E.numRanks E.numChannels
@@ -3748,19 +3729,19 @@ theorem deepep_unified_twoIter_k24_ctrlNat_chain_completes
           hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg)
         ((k22MultiRankLaunch E.toDispatchParams threads expertsPerSM ranksPerSM hThreads
           hExpertsPerSM hExpertsPerSMLe hRanksPerSM hRanksPerSMLe cfg).initial σ₀) sched22 f22 ∧
-      Complete f22 ∧
+      Dist.Complete f22 ∧
       Run (memRoutedExtK23Launch E.numRanks E.numChannels E.numTokens)
         ((memRoutedExtK23Launch E.numRanks E.numChannels E.numTokens).initial f22.mem) sched23 f23 ∧
-      Complete f23 ∧
+      Dist.Complete f23 ∧
       Run (rowMajorSHDispatchLaunch E repairedExtVariant)
         ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧
-      Complete f25 ∧
+      Dist.Complete f25 ∧
       Run (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens)
         ((inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens).initial
           (applyLocalExpertsExt E expertFn f25.mem)) sched27 f27 ∧
-      Complete f27 ∧
+      Dist.Complete f27 ∧
       Run (generalCombineS4Launch G1) ((generalCombineS4Launch G1).initial f27.mem) sched28 f28 ∧
-      Complete f28 ∧
+      Dist.Complete f28 ∧
       K22RowMajorCorePost E.toDispatchParams (transportStateUnderMap φInv f22.mem) ∧
       AfterNotifyExtDispatchWithChPrefixRowMajor E (transportStateUnderMap φInv f23.mem) ∧
       GenAfterNotifyS4RowMajor G1 (transportStateUnderMap φInv f27.mem) ∧
@@ -3776,13 +3757,13 @@ theorem deepep_unified_twoIter_k24_ctrlNat_chain_completes
             k28Cap k28Chunk numRedWarps hChunk hRedWarps (by omega) hSentinel
           Run (rowMajorSHCachedDispatchLaunch E' repairedExtVariant)
             ((rowMajorSHCachedDispatchLaunch E' repairedExtVariant).initial σ26) sched26 f26 ∧
-          Complete f26 ∧ ¬ DataRace (rowMajorSHCachedDispatchLaunch E' repairedExtVariant) f26.history ∧
+          Dist.Complete f26 ∧ ¬ DataRace (rowMajorSHCachedDispatchLaunch E' repairedExtVariant) f26.history ∧
           Run (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens)
             ((inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens).initial
               (applyLocalExpertsExt E' expertFn f26.mem)) sched27_2 f27_2 ∧
-          Complete f27_2 ∧ ¬ DataRace (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens) f27_2.history ∧
+          Dist.Complete f27_2 ∧ ¬ DataRace (inPlaceExtK27Launch E.numRanks E.numChannels E.numTokens) f27_2.history ∧
           Run (generalCombineS4Launch G2) ((generalCombineS4Launch G2).initial f27_2.mem) sched28_2 f28_2 ∧
-          Complete f28_2 ∧ ¬ DataRace (generalCombineS4Launch G2) f28_2.history ∧
+          Dist.Complete f28_2 ∧ ¬ DataRace (generalCombineS4Launch G2) f28_2.history ∧
           K24BarrierCounting E.numRanks f28_2.mem ∧ K24BarrierHeadroom E.numRanks k f28_2.mem ∧
           (E.numRanks ∣ E.numExperts →
             ∀ (s : Fin E.numRanks) (t : Fin E.numTokens) (h : Fin E.hidden),
@@ -4020,7 +4001,7 @@ private theorem mkRefK24OptionAPostG_satisfies (C N : Nat) (hC : 0 < C) (σ_G : 
     fun p hp => by
       cases p with | mk sp reg off =>
         cases sp with
-        | shared _ | local_ _ => rfl
+        | shared _ | fragment _ | «local» _ _ | barrier _ | tmem _ => rfl
         | global r =>
           rcases hp with h | h | h | h | h | h | h | h <;>
             simp [mkRefK24OptionAPostG, isCtrlRegionName, h]⟩
@@ -4073,20 +4054,20 @@ theorem deepep_unified_twoRank_k24_ctrlNat_concrete_witness :
         3 2 2 u_h2 u_h2 (by decide) u_hSent6
       Run (k22MultiRankLaunch E.toDispatchParams 256 4 8 u_h256 u_h4 u_h4le u_h8 u_h8le {})
         ((k22MultiRankLaunch E.toDispatchParams 256 4 8 u_h256 u_h4 u_h4le u_h8 u_h8le {}).initial
-          (mkGarbageSendHeadState 2)) sched22 f22 ∧ Complete f22 ∧
-      Run (memRoutedExtK23Launch 2 2 6) ((memRoutedExtK23Launch 2 2 6).initial f22.mem) sched23 f23 ∧ Complete f23 ∧
+          (mkGarbageSendHeadState 2)) sched22 f22 ∧ Dist.Complete f22 ∧
+      Run (memRoutedExtK23Launch 2 2 6) ((memRoutedExtK23Launch 2 2 6).initial f22.mem) sched23 f23 ∧ Dist.Complete f23 ∧
       Run (rowMajorSHDispatchLaunch E repairedExtVariant)
-        ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧ Complete f25 ∧
+        ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧ Dist.Complete f25 ∧
       Run (inPlaceExtK27Launch 2 2 6)
         ((inPlaceExtK27Launch 2 2 6).initial (applyLocalExpertsExt E (witnessVecExpert2H 4) f25.mem))
-        sched27 f27 ∧ Complete f27 ∧
-      Run (generalCombineS4Launch G1) ((generalCombineS4Launch G1).initial f27.mem) sched28 f28 ∧ Complete f28 ∧
+        sched27 f27 ∧ Dist.Complete f27 ∧
+      Run (generalCombineS4Launch G1) ((generalCombineS4Launch G1).initial f27.mem) sched28 f28 ∧ Dist.Complete f28 ∧
       Run (rowMajorSHCachedDispatchLaunch E' repairedExtVariant)
-        ((rowMajorSHCachedDispatchLaunch E' repairedExtVariant).initial σ26) sched26 f26 ∧ Complete f26 ∧
+        ((rowMajorSHCachedDispatchLaunch E' repairedExtVariant).initial σ26) sched26 f26 ∧ Dist.Complete f26 ∧
       Run (inPlaceExtK27Launch 2 2 6)
         ((inPlaceExtK27Launch 2 2 6).initial (applyLocalExpertsExt E' (witnessVecExpert2H 4) f26.mem))
-        sched27_2 f27_2 ∧ Complete f27_2 ∧
-      Run (generalCombineS4Launch G2) ((generalCombineS4Launch G2).initial f27_2.mem) sched28_2 f28_2 ∧ Complete f28_2 ∧
+        sched27_2 f27_2 ∧ Dist.Complete f27_2 ∧
+      Run (generalCombineS4Launch G2) ((generalCombineS4Launch G2).initial f27_2.mem) sched28_2 f28_2 ∧ Dist.Complete f28_2 ∧
       K22RowMajorCorePost E.toDispatchParams (transportStateUnderMap φInv f22.mem) ∧
       AfterNotifyExtDispatchWithChPrefixRowMajor E (transportStateUnderMap φInv f23.mem) ∧
       GenAfterNotifyS4RowMajor G1 (transportStateUnderMap φInv f27.mem) ∧
@@ -4128,14 +4109,14 @@ theorem deepep_unified_threeRank_concrete_witness :
         3 2 2 u_h2 u_h2 (by decide) u_hSent4
       Run (k22MultiRankLaunch E.toDispatchParams 256 4 8 u_h256 u_h4 u_h4le u_h8 u_h8le {})
         ((k22MultiRankLaunch E.toDispatchParams 256 4 8 u_h256 u_h4 u_h4le u_h8 u_h8le {}).initial
-          (mkGarbageSendHeadState 3)) sched22 f22 ∧ Complete f22 ∧
-      Run (memRoutedExtK23Launch 3 2 4) ((memRoutedExtK23Launch 3 2 4).initial f22.mem) sched23 f23 ∧ Complete f23 ∧
+          (mkGarbageSendHeadState 3)) sched22 f22 ∧ Dist.Complete f22 ∧
+      Run (memRoutedExtK23Launch 3 2 4) ((memRoutedExtK23Launch 3 2 4).initial f22.mem) sched23 f23 ∧ Dist.Complete f23 ∧
       Run (rowMajorSHDispatchLaunch E repairedExtVariant)
-        ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧ Complete f25 ∧
+        ((rowMajorSHDispatchLaunch E repairedExtVariant).initial f23.mem) sched25 f25 ∧ Dist.Complete f25 ∧
       Run (inPlaceExtK27Launch 3 2 4)
         ((inPlaceExtK27Launch 3 2 4).initial (applyLocalExpertsExt E (witnessVecExpert2H 6) f25.mem))
-        sched27 f27 ∧ Complete f27 ∧
-      Run (generalCombineS4Launch G) ((generalCombineS4Launch G).initial f27.mem) sched28 f28 ∧ Complete f28 ∧
+        sched27 f27 ∧ Dist.Complete f27 ∧
+      Run (generalCombineS4Launch G) ((generalCombineS4Launch G).initial f27.mem) sched28 f28 ∧ Dist.Complete f28 ∧
       K22RowMajorCorePost E.toDispatchParams (transportStateUnderMap φInv f22.mem) ∧
       AfterNotifyExtDispatchWithChPrefixRowMajor E (transportStateUnderMap φInv f23.mem) ∧
       GenAfterNotifyS4RowMajor G (transportStateUnderMap φInv f27.mem) ∧
@@ -4167,7 +4148,7 @@ theorem deepep_unified_threeRank_concrete_witness :
 4. Missing `K24ExtraCleared` on channel 1 (`.of .int 7`) → `¬ AfterNotifyExtCachedDispatchWithChPrefix`;
 5. Exhausted `barrier_signal` headroom (`2 ^ 32 - 1`) → `¬ K24BarrierBound1`. -/
 theorem deepep_inplace_k27_negative_controls_witness :
-    ¬ DRF (inPlaceExtK27Launch 2 2 2 { overlapChannel := true }) (mkGarbageSendHeadState 2) ∧
+    ¬ DRF (inPlaceExtK27Launch 2 2 2 { overlapChannel := Bool.true }) (mkGarbageSendHeadState 2) ∧
     ¬ Completes (inPlaceExtK27Launch 2 2 2)
       ((mkGarbageSendHeadState 2).putCell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ (.of .int 0)) ∧
     ¬ AfterNotifyExtCachedDispatchWithChPrefix concreteExtWitnessParams
