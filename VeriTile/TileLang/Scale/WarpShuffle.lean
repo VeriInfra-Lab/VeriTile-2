@@ -1,13 +1,17 @@
 import VeriTile.TileLang.Scale.WarpOps
 
 /-! UNSIGNED (#2804 F6b). Warp exchanges in a TileScale thread body: `T.tvm_warp_shuffle`, its
-`_up`/`_down` forms, and `T.warp_any`.
+`_up`/`_down` forms, `T.warp_any`, and (#2804 P14) `T.warp_reduce_sum`.
 
 **Lowering at the pins.** TVM `23bce012` (`src/target/source/intrin_rule_cuda.cc`,
 `DispatchCUDAShuffle`) lowers `tvm_warp_shuffle(mask, var, lane, width, warp_size)` to
 `__shfl_sync(mask, var, lane, width)`, and the `_up`/`_down` forms to `__shfl_up_sync` and
 `__shfl_down_sync`; the fifth argument is dropped. TileScale `9ba8a605` (`builtin.py`
 `warp_any`, `codegen_cuda.cc`) lowers `T.warp_any(value, mask=-1)` to `__any_sync(mask, value)`.
+TileScale `9ba8a605` lowers `T.warp_reduce_sum(value)` (`reduce_op.py:387–400`) to
+`tl::warp_reduce_sum(value)` (`codegen_cuda.cc:1741–1742`), whose body (`reduce.h:253–266`) is five
+`value = value + __shfl_xor_sync(0xffffffff, value, d)` steps for `d` = 16, 8, 4, 2, 1: every lane
+ends with the sum of the 32 operands. Its mask is the full warp, fixed in the template.
 Every lane named in the mask must execute the same call, so the reading needs a converged warp.
 
 **The reading.** At one execution of a site by a converged warp, lane `l` receives
@@ -39,9 +43,9 @@ namespace WarpShuffle
 
 /-! ## The warp-level reading -/
 
-/-- `tvm_warp_shuffle` (`idx`), `_up`, `_down`, and `T.warp_any`. -/
+/-- `tvm_warp_shuffle` (`idx`), `_up`, `_down`, `T.warp_any`, and `T.warp_reduce_sum` (`sum`). -/
 inductive Kind where
-  | idx | up | down | any
+  | idx | up | down | any | sum
   deriving DecidableEq, Repr
 
 /-- The lane whose operand lane `l` receives at width 32: `__shfl_sync` takes lane `arg mod 32`;
@@ -52,13 +56,15 @@ def srcLane : Kind → Int → Fin 32 → Fin 32
   | .idx, arg, _ => ⟨(arg % 32).toNat, by omega⟩
   | .up, d, l => if h : 0 ≤ d ∧ d ≤ l.val then ⟨l.val - d.toNat, by have := l.isLt; omega⟩ else l
   | .down, d, l => if h : 0 ≤ d ∧ l.val + d < 32 then ⟨l.val + d.toNat, by omega⟩ else l
-  | .any, _, l => l
+  | .any, _, l | .sum, _, l => l
 
 /-- What lane `l` of a converged warp receives when lane `j` holds `vals j`. `__any_sync` is
-non-zero exactly when some lane's predicate is, read here as `1` or `0`. -/
+non-zero exactly when some lane's predicate is, read here as `1` or `0`. `warp_reduce_sum` is the
+sum of the 32 operands in exact integers: on a run where the int32 sum wraps, `Faithful` fails. -/
 def receive (k : Kind) (vals : Fin 32 → Int) (arg : Int) (l : Fin 32) : Int :=
   match k with
   | .any => if (List.finRange 32).any (fun j => vals j != 0) then 1 else 0
+  | .sum => ((List.finRange 32).map vals).sum
   | k => vals (srcLane k arg l)
 
 /-- A broadcast from lane `s` gives every lane lane `s`'s operand. -/
@@ -77,6 +83,10 @@ theorem receive_idx_uniform (vals : Fin 32 → Int) (arg : Int) (l l' : Fin 32) 
 /-- A vote gives every lane the same value. -/
 theorem receive_any_uniform (vals : Fin 32 → Int) (a b : Int) (l l' : Fin 32) :
     receive .any vals a l = receive .any vals b l' := rfl
+
+/-- #2804 P14. A warp sum gives every lane the same value, the sum of the 32 operands. -/
+theorem receive_sum (vals : Fin 32 → Int) (a : Int) (l : Fin 32) :
+    receive .sum vals a l = ((List.finRange 32).map vals).sum := rfl
 
 theorem receive_any_iff (vals : Fin 32 → Int) (a : Int) (l : Fin 32) :
     receive .any vals a l = 1 ↔ ∃ j, vals j ≠ 0 := by
@@ -123,14 +133,21 @@ theorem lt_warp {K w l : Nat} (hK : 32 ∣ K) (hl : l < 32) : 32 * w + l < K ↔
 
 /-! ## Sites -/
 
+/-- The five TileScale warp reductions (`reduce_op.py:387–464`); only `warp_reduce_sum` has a
+reading (#2804 P14). -/
+def isReduce (c : Name) : Bool :=
+  [`T.warp_reduce_sum, `T.warp_reduce_max, `T.warp_reduce_min, `T.warp_reduce_bitand,
+    `T.warp_reduce_bitor].contains c
+
 def isExchange (c : Name) : Bool :=
-  WarpOps.isShuffle c || c == `T.warp_any
+  WarpOps.isShuffle c || c == `T.warp_any || isReduce c
 
 def kindOf : Name → Option Kind
   | `T.tvm_warp_shuffle => some .idx
   | `T.tvm_warp_shuffle_up => some .up
   | `T.tvm_warp_shuffle_down => some .down
   | `T.warp_any => some .any
+  | `T.warp_reduce_sum => some .sum
   | _ => none
 
 /-- DL-159: a partial mask leaves lanes out of the exchange. -/
@@ -138,6 +155,16 @@ def maskRefusal : String := "warp exchange needs the full warp mask -1"
 
 /-- DL-158: PTX reads an up/down delta mod 32, and `srcLane` reads it only in 0..31. -/
 def deltaRefusal : String := "warp shuffle up/down needs a literal delta in 0..31"
+
+/-- #2804 P14: `warp_reduce_max`, `_min`, `_bitand` and `_bitor` have no reading here. -/
+def reduceKindRefusal : String := "warp reduction other than warp_reduce_sum has no reading"
+
+/-- #2804 P14: the pinned `warp_reduce_sum(value)` takes exactly one value. -/
+def reduceArgsRefusal : String := "warp_reduce_sum takes one value"
+
+/-- #2804 P14: a warp reduction is read only as the whole value of an assignment to a name or to
+the F14 cell `x[0]`. -/
+def reduceShapeRefusal : String := "warp_reduce_sum is read only as the whole value of an assignment"
 
 def fullMask : Value → Bool
   | .neg (.integer 1) | .integer 4294967295 => Bool.true
@@ -151,8 +178,11 @@ structure Site where
 
 /-- The pinned argument lists: `(mask, var, lane, width, warp_size)` and `(value, mask=-1)`. -/
 def parse (c : Name) (args : List Argument) : Except String Site := do
+  if isReduce c && c != `T.warp_reduce_sum then throw reduceKindRefusal
   let some k := kindOf c | throw "not a warp exchange"
   match k, args with
+  | .sum, [.pos v] | .sum, [.keyword `value v] => return ⟨.sum, v, .integer 0⟩
+  | .sum, _ => throw reduceArgsRefusal
   | .any, [.pos v] => return ⟨.any, v, .integer 0⟩
   | .any, [.pos v, .pos m] | .any, [.pos v, .keyword `mask m] =>
     unless fullMask m do throw maskRefusal
@@ -338,6 +368,15 @@ def voteRefusal : String := "warp vote outside a while T.warp_any condition has 
 
 def isVote (c : Name) : Bool := c == `T.warp_any || c == `T.warp_all
 
+/-- A vote or a warp reduction that is not a site. -/
+def stray (v : Value) : M Unit := do
+  if mentions isVote v then throw voteRefusal
+  if mentions isReduce v then throw reduceShapeRefusal
+
+def strayArgs (args : List Argument) : M Unit := do
+  if mentionsArgs isVote args then throw voteRefusal
+  if mentionsArgs isReduce args then throw reduceShapeRefusal
+
 /-- A branch arm that the lowering at this thread decides (F6, `T.shuffle_elect`). -/
 def decided (ℓ : Nat) (threads : List Nat) (t : Nat) (c : Value) : Option Bool :=
   match WarpOps.lowerV ℓ threads t c with
@@ -362,7 +401,7 @@ def visit (t : Nat) (cx : Ctx) (c : Name) (args : List Argument) : M (Dep × Lis
       unless (← get).stored.contains n do
         throw s!"warp exchange source lane {t % 32} reads {n} before its first store"
   match x.kind with
-  | .any => pure (.uni, [])
+  | .any | .sum => pure (.uni, [])
   | .idx => do
     let (d, qs) ← classify x.arg
     return if d == .uni then (.uni, qs) else (.var, [])
@@ -444,7 +483,7 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
       if c == `T.warp_any then throw voteRefusal
       assignTo cx n (← visit t cx c args)
     else
-      if mentions isVote v then throw voteRefusal
+      stray v
       match v with
       | .call `T.alloc_var args => do
         setDep n .uni
@@ -452,29 +491,46 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
         modify fun s => {s with declared := n :: s.declared.filter (· != n)}
         modify fun s => {s with stored := if init then n :: s.stored else s.stored.filter (· != n)}
       | _ => assignTo cx n (← classify v)
+  -- #2804 P14: `x[0] = T.warp_reduce_sum(v)`, the F14 cell form of an alloc_var scalar `x`.
+  | .assign (.index n [.atIndex (.integer 0)]) v@(.call c args) => do
+    if isReduce c then
+      assignTo cx n (← visit t cx c args)
+    else
+      stray v
+      assignTo cx n (← classify (.binary .add (.ident n) v))
   | .assign (.index n _) v | .update (.variable n) _ v | .update (.index n _) _ v => do
-    if mentions isVote v then throw voteRefusal
+    stray v
     let (d, ps) ← classify (.binary .add (.ident n) v)
     assignTo cx n (d, ps)
-  -- #2804 P7: every name an unpacking binds gets the class of the whole tuple (conservative).
+  -- #2804 P14: `(a, b) = (x, y)` binds each name to its component, all evaluated first. Any
+  -- other unpacking gives every name the class of the whole value (#2804 P7, conservative).
   | .assign (.unpack ns) v => do
-    if mentions isVote v then throw voteRefusal
-    let d ← classify v
-    ns.forM fun n => assignTo cx n d
+    stray v
+    match v with
+    | .tuple xs =>
+      if xs.length = ns.length then
+        let ds ← xs.mapM classify
+        (ns.zip ds).forM fun (n, d) => assignTo cx n d
+      else
+        let d ← classify v
+        ns.forM fun n => assignTo cx n d
+    | _ =>
+      let d ← classify v
+      ns.forM fun n => assignTo cx n d
   | .ret v => do
-    if mentions isVote v then throw voteRefusal
+    stray v
     if cx.isNone then modify fun s => {s with gone := Bool.true}
   | .invoke `T.ld args => do
-    if mentionsArgs isVote args then throw voteRefusal
+    strayArgs args
     match args with
     | _ :: .pos (.ident n) :: _ => assignTo cx n (.var, [])
     -- #2804 P12: the F14 cell form `x[0]` of an alloc_var scalar `x` (the generated body).
     | _ :: .pos (.index n [.atIndex (.integer 0)]) :: _ => assignTo cx n (.var, [])
     | _ => pure ()
   | .invoke `T.thread_return _ => do if cx.isNone then modify fun s => {s with gone := Bool.true}
-  | .invoke _ args => do if mentionsArgs isVote args then throw voteRefusal
+  | .invoke _ args => strayArgs args
   | .branch c y n => do
-    if mentions isVote c then throw voteRefusal
+    stray c
     let cx' := cx.under (← classify c)
     let s0 ← get
     walkL ℓ threads t cx' y
@@ -503,7 +559,7 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
       | _ => none
     if vote.isSome && Macro.anyNestedList (· matches .breakLoop) body then
       throw "break inside a warp_any loop"
-    if vote.isNone && mentions isVote c then throw voteRefusal
+    if vote.isNone then stray c
     let s0 ← get
     let head : M Ctx := match vote with
       | some args => do
@@ -553,7 +609,13 @@ mutual
 shuffle and a `while T.warp_any(…)` condition are sites; anything else is left to `WarpOps`. -/
 def rewriteS : Statement → StateM Nat (List Statement)
   | s@(.assign p@(.variable _) (.call c _)) => do
-    if WarpOps.isShuffle c then
+    if WarpOps.isShuffle c || isReduce c then
+      let i ← fresh
+      return [.assign p (received i), advance i]
+    else return [s]
+  -- #2804 P14: a warp reduction into the F14 cell `x[0]`.
+  | s@(.assign p@(.index _ [.atIndex (.integer 0)]) (.call c _)) => do
+    if isReduce c then
       let i ← fresh
       return [.assign p (received i), advance i]
     else return [s]
@@ -612,6 +674,22 @@ def Faithful (kinds : List Kind) (cell operand arg : Nat → Nat → Nat → Int
   ∀ w (l : Fin 32) i k (h : i < kinds.length), cell (32 * w + l) i k =
     receive kinds[i] (fun j => operand (32 * w + j) i k) (arg (32 * w + l) i k) l
 
+/-- #2804 P14. The warp-uniform premise of a `T.warp_reduce_sum` site `i`: at every occurrence
+`k`, every lane `l` of every warp `w` reads one value, the sum of the 32 lanes' operands. That the
+32 lanes reach the site converged, as the full mask of `reduce.h:255` needs, is decided by `check`
+(DL-159); that the cells hold this value is not proved of a run. -/
+def SumUniform (cell operand : Nat → Nat → Nat → Int) (i : Nat) : Prop :=
+  ∀ w (l : Fin 32) k,
+    cell (32 * w + l) i k = ((List.finRange 32).map fun j => operand (32 * w + j) i k).sum
+
+/-- #2804 P14. `Faithful` at a `warp_reduce_sum` site is its warp-uniform premise. -/
+theorem faithful_sum {kinds : List Kind} {cell operand arg : Nat → Nat → Nat → Int} {i : Nat}
+    (hf : Faithful kinds cell operand arg) (h : i < kinds.length) (hk : kinds[i] = .sum) :
+    SumUniform cell operand i := by
+  intro w l k
+  rw [hf w l i k h, hk]
+  rfl
+
 /-- `WarpOps.threadLaunch` with warp exchanges read through the cells of `bindings`, `bound`
 occurrences per site (DL-158). The agent programs are unchanged. -/
 noncomputable def threadLaunch (ℓ bound : Nat) (env : Dist.Launch Unit) (σ : DistState)
@@ -652,7 +730,10 @@ def premiseRefusal : String := "warp exchange needs a launch premise 32 ∣ K �
 Otherwise `check` runs and must return no launch premise (`premiseRefusal`), each site reads this thread's exchange cells (`rewrite`), the counters
 start at 0, and the cells of `bindings` are bound, as in `threadLaunch`. `T.shuffle_elect` is not
 lowered here: it evaluates on `Expr.eval` (#2804 P4). A shuffle that is not a site is kept, and
-`Expr.eval` refuses it ("unsupported scalar expression"). -/
+`Expr.eval` refuses it ("unsupported scalar expression"). Since #2804 P14 a
+`T.warp_reduce_sum(v)` assigned whole to a name or to the F14 cell `x[0]` is a site of kind `sum`
+(`SumUniform`); in any other position it is refused by `check` (`reduceShapeRefusal`) when the
+body has a site, and by `Expr.eval` otherwise. -/
 def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Except String Cursor :=
   if (rewrite body).2 = 0 then a.initialCursor σ body signals floats else do
