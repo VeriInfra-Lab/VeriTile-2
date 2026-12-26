@@ -15131,21 +15131,24 @@ theorem bumpsOn_append (c0 : Counter) (t₁ t₂ : Trace) :
 theorem counterValue_unitBumps {init : Counter → Nat} {c0 : Counter} {tr : Trace}
     (h : ∀ y ∈ tr, ∀ b, y.2.bump? = some b → b.counter = c0 → b.op = .add ∧ b.amount = 1) :
     Counter.value init tr c0 = init c0 + bumpsOn c0 tr := by
-  unfold Counter.value bumpsOn
-  generalize init c0 = v
-  induction tr generalizing v with
-  | nil => simp
-  | cons y ys ih =>
-    simp only [List.foldl_cons, List.countP_cons]
-    rw [ih (fun z hz => h z (List.mem_cons_of_mem _ hz))]
-    unfold bumpOnB
-    cases hb : y.2.bump? with
-    | none => simp
-    | some b =>
-      by_cases hc : b.counter = c0
-      · obtain ⟨hop, ham⟩ := h y (List.mem_cons_self ..) b hb hc
-        simp [hc, hop, ham, SignalOp.apply]; omega
-      · simp [hc]
+  induction tr using List.reverseRecOn with
+  | nil => simp [Counter.value, bumpsOn]
+  | append_singleton tr y ih =>
+    have hIH := ih (fun z hz => h z (List.mem_append_left _ hz))
+    have hStep : Counter.value init (tr ++ [y]) c0 = Counter.value init tr c0 +
+        (if bumpOnB c0 y = Bool.true then 1 else 0) := by
+      simp only [Counter.value, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      unfold bumpOnB
+      cases hb : y.2.bump? with
+      | none => simp
+      | some b =>
+        by_cases hc : b.counter = c0
+        · obtain ⟨hop, hamt⟩ := h y (by simp) b hb hc
+          simp [hc, hop, hamt, SignalOp.apply]
+        · simp [hc]
+    rw [hStep, hIH]
+    simp only [bumpsOn, List.countP_append, List.countP_singleton]
+    omega
 
 /-- The only bump of a block-barrier half is the arrival's `add 1` on the phase object. -/
 theorem half_bump {c : Cta} {threads k : Nat} {b : Bump}
@@ -15215,7 +15218,9 @@ theorem histRel_k22_bumps (L : LayoutParams) (rank : Rank) {bx : Nat} (hsm : bx 
               subst hc'
               rcases hocc with ⟨-, k', hk', -⟩ | ⟨e', rfl, -, k', -, hk', hhand⟩
               · have := hk0; omega
-              · have hbb' : (SyncCut.half (Layout.layoutCta rank bx') 256 k').bump? = some bb := by
+              · have hbb' : (SyncCut.half (Layout.layoutCta rank bx') 256 k').bump? =
+                    some ⟨SyncCut.phaseObject (Layout.layoutCta rank bx') 256, .add, 1,
+                      .atomic .cta .release⟩ := by
                   rw [← hk', hk]; exact hbb
                 rw [if_pos (half_bump hbb').1, hk0] at hhand
                 simp [hhand, bumpOnB, Event.bump?, Occurrence.event?]
@@ -15353,7 +15358,7 @@ returns to `afterWaitPC`. -/
 theorem k22Next_wait_phase0 {L : LayoutParams} {rank : Rank} {cfg : K22BarrierCfg} {bx tx : Nat}
     {pc : K22PC} {h : Emission} {t : List Emission}
     {k : List (Option VeriTile.Triton.MemCell) → K22PC} (hsm : bx < L.smBegin)
-    (hn : Layout.k22Next L rank cfg bx tx pc = .emitGroup h t k) {n : Nat} {md : Mode}
+    (hn : Layout.k22Next L rank cfg bx tx pc = .emitGroup h t k) {n : Nat} {md : Dist.Mode}
     (hev : h.event = .wait (.phase (Layout.layoutCta rank bx) 0) .ge n md) :
     h = ⟨Layout.layoutThread rank bx tx, .wait (.phase (Layout.layoutCta rank bx) 0) .ge
       (1 * L.threads) (.atomic .cta .acquire), .noValue⟩ ∧ t = [] ∧
@@ -15381,7 +15386,7 @@ configuration with no pending transfer when the count meets the threshold. -/
 theorem k22Launch_waitFire (L : LayoutParams) (rank : Rank) (cfg : K22BarrierCfg)
     (initH : DistState) {cs : Schedule} {u : Config K22PC}
     (hRun : Run (Layout.k22Launch L rank cfg) ((Layout.k22Launch L rank cfg).initial initH) cs u)
-    (hpend : u.pending = []) {a : Agent} {c : Cta} {i n : Nat} {md : Mode}
+    (hpend : u.pending = []) {a : Agent} {c : Cta} {i n : Nat} {md : Dist.Mode}
     {k : List (Option VeriTile.Triton.MemCell) → K22PC}
     (hpc : u.pc a = some (.waiting ⟨a, .wait (.phase c i) .ge n md, .noValue⟩ [] k))
     (hen : n ≤ Counter.value (Layout.k22Launch L rank cfg).initialCount u.trace (.phase c i)) :
@@ -15474,10 +15479,9 @@ theorem genK22C_expReturn_localStep (env : Dist.Launch Unit) (σ : DistState)
   have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
   obtain ⟨cs0, hRun0⟩ := hR.handRun
   obtain ⟨bx', tx', pc, hag, hnx⟩ := k22Launch_waiting L rank {} initH hRun0 hhand
-  simp only [Layout.layoutThread, Layout.layoutCta, Agent.thread.injEq, Cta.mk.injEq,
-    List.cons.injEq, true_and, and_true] at hag
+  simp [Layout.layoutThread, Layout.layoutCta] at hag
   obtain ⟨rfl, rfl⟩ := hag
-  obtain ⟨rfl, rfl, rfl⟩ := k22Next_wait_phase0 hsm hnx he'
+  obtain ⟨rfl, -, rfl⟩ := k22Next_wait_phase0 hsm hnx he'
   have hw1 : SyncCut.half (Layout.layoutCta rank bx) 256 1 =
       .wait (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) .ge 256 (.atomic .cta .acquire) := by
     simp [SyncCut.half]
