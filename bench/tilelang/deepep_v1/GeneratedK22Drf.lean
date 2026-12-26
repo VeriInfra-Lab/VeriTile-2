@@ -180,11 +180,13 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `genK22C_run_noRace_seen` and `genK22C_run1_noRace_seen` replace `hcls` of
    `genK22C_run_noRace` and `genK22C_run1_noRace` by the issued-event counts of the two
    occurrences (classes 1 to 3, and both round-1 classes), under `LocalStep`, `hfr` and `hpin`.
+   `genK22C_hfr_of_frame`: the signal clause of `hfr` holds on every run (`genK22C_run_walkG`:
+   every ready cursor meets `k22WalkG`), so `hfr` reduces to its frame clauses `hfrF`.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
 the classes from the counts under `LocalStep`, the frame premise `hfr` and the count premise
-`hpin`; still open are `hfr` on runs, `hpin` and the count-1 segment between the clear-barrier
+`hpin`; still open are the frame clauses `hfrF` of `hfr` on runs, `hpin` and the count-1 segment between the clear-barrier
 halves (`K22Seen` pins neither); the footprint of the reductions after the DL-85 barrier
 (§12 orders every occurrence after the round-1 return, whatever it accesses); pre-barrier against
 pre-barrier pairs (the head `DL:78–120`, including two threads' `DL:120` clear shares);
@@ -4606,5 +4608,65 @@ theorem genK22C_run1_noRace_seen (cfg : K22BarrierCfg) (clearCfg : Layout.K22Cle
     have hn := k22_seen_of_return Rr hp hlB hret hBm
     have := seenOf_take_mono f.history a'.threadAgent (show w ≤ j by omega)
     omega
+
+/-- An invariant kept by every step holds at the end of every run. -/
+theorem run_keeps {P : Type} {l : Launch P} (J : Config P → Prop)
+    (hJ : ∀ s ch u, J s → step l s ch u → J u) {s u : Config P} {cs : Schedule}
+    (r : Run l s cs u) (hs : J s) : J u := by
+  induction r with
+  | nil => exact hs
+  | cons st _ ih => exact ih (hJ _ _ _ hs st)
+
+/-- UNSIGNED. **Every ready cursor of a run of the generated launch has no signals and no terminal
+resolver** (part of `hfr`). On every run of `genLaunchC` from its initial configuration, the
+configuration invariant `K22PhaseInv` at the cursor invariant `k22WalkG` holds (§§17–19, with
+`genK22C_startPhase` and `genK22C_cutPhase`), and `k22WalkG` asks both of every ready cursor. -/
+theorem genK22C_run_walkG (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {c : Cta} {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread c g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread c g t)
+    {cs : Schedule} {u : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) cs u)
+    {a : Agent} {p : Cursor} (hpc : u.pc a = some (.ready (.ok p))) :
+    p.terminal = none ∧ p.signals = [] := by
+  have hJ := run_keeps (K22PhaseInv c members k22Ph (k22WalkG cfg clearCfg))
+    (fun _ _ _ hs st => k22PhaseInv_step st
+      (genK22C_cutPhase env σ threads cfg clearCfg (k22WalkSync_of_walkFacts threads cfg clearCfg)
+        (k22WalkG_noLoopHide cfg clearCfg) hm hthr) hs)
+    r (k22PhaseInv_initial _ σ (genK22C_startPhase env σ threads cfg clearCfg))
+  have ha := hJ.1 a
+  rw [hpc] at ha
+  exact ⟨ha.1.1, ha.1.2.1⟩
+
+/-- UNSIGNED. **`hfr` with its signal clause discharged.** The frame premise `hfr` of
+`genK22C_segOcc_rank2`, `genK22C_run_seg2_noConflict`, `genK22C_run_noRace_seen` and
+`genK22C_run1_noRace_seen` follows from its other clauses (`hfrF`: no pending resolver,
+`K22SegInv`, the read premise and the worker's scope at the rank-segment start), since every ready
+cursor of a run has no signals (`genK22C_run_walkG`). -/
+theorem genK22C_hfr_of_frame (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) {bx tx : Nat} {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t) (a : ScaleArgs)
+    (hfrF : ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names) :
+    ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names :=
+  fun s p cs' r hpc ht =>
+    ⟨(genK22C_run_walkG env σ threads cfg clearCfg hm hthr r hpc).2, hfrF s p cs' r hpc ht⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
