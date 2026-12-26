@@ -469,7 +469,7 @@ def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → 
     match args with
     | _ :: .pos (.ident n) :: _ => assignTo cx n (.var, [])
     -- #2804 P12: the F14 cell form `x[0]` of an alloc_var scalar `x` (the generated body).
-    | _ :: .pos (.index n _) :: _ => assignTo cx n (.var, [])
+    | _ :: .pos (.index n [.atIndex (.integer 0)]) :: _ => assignTo cx n (.var, [])
     | _ => pure ()
   | .invoke `T.thread_return _ => do if cx.isNone then modify fun s => {s with gone := Bool.true}
   | .invoke _ args => do if mentionsArgs isVote args then throw voteRefusal
@@ -643,9 +643,13 @@ theorem threadLaunch_refused {ℓ bound : Nat} {env : Dist.Launch Unit} {σ : Di
 /-- Every occurrence an int32 counter `#warp_occurrence[i]` numbers. -/
 def occurrenceBound : Nat := 2 ^ 31
 
+/-- #2804 P12. The generated launch has no launch premise: a site whose convergence rests on
+`32 ∣ K ∧ 0 < K` for a non-literal `K` (DL-159) is refused. -/
+def premiseRefusal : String := "warp exchange needs a launch premise 32 ∣ K ∧ 0 < K the generated launch does not state"
+
 /-- #2804 P12 (DL-158, DL-159). The start of a thread of the generated launch
 (`Unroll.threadLaunchLib`). A body with no exchange site starts at `initialCursor` as before.
-Otherwise `check` runs, each site reads this thread's exchange cells (`rewrite`), the counters
+Otherwise `check` runs and must return no launch premise (`premiseRefusal`), each site reads this thread's exchange cells (`rewrite`), the counters
 start at 0, and the cells of `bindings` are bound, as in `threadLaunch`. `T.shuffle_elect` is not
 lowered here: it evaluates on `Expr.eval` (#2804 P4). A shuffle that is not a site is kept, and
 `Expr.eval` refuses it ("unsupported scalar expression"). -/
@@ -657,7 +661,8 @@ def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (sig
     let ℓ := match f.names.lookup Expr.electLaneName with
       | some (.integer i) => i.toNat
       | _ => 0
-    let _ ← check ℓ a.threads a.linearThreadIdx body
+    let (_, ps) ← check ℓ a.threads a.linearThreadIdx body
+    unless ps.isEmpty do throw premiseRefusal
     let (b, n) := rewrite body
     let start := (List.range n).map fun i =>
       Statement.assign (.index occurrenceName [.atIndex (.integer i)]) (.integer 0)

@@ -360,6 +360,25 @@ private def dropElse : Statement → Statement
   | s => s
 #guard startErr (mapS dropElse k27Gen.code) ==
   "warp exchange source lane 0 reads current_head before its first store"
+-- #2956 review: a site under `tx < K` with `K = 100` passes `check` only under the launch premise
+-- `32 ∣ K ∧ 0 < K`, which is false here (warp 3 splits); the generated start refuses it.
+private def underK : List Statement :=
+  [fact `K 100, .assign (.variable `tx) (.call `T.get_thread_binding []), fact `v 7,
+   .branch (.binary .lt (.ident `tx) (.ident `K)) [.assign (.variable `head) (.call `T.tvm_warp_shuffle
+     [.pos (.neg (.integer 1)), .pos (.ident `v), .pos (.integer 0), .pos (.integer 32), .pos (.integer 32)])] []]
+#guard WarpShuffle.check 0 [128, 1, 1] 99 underK matches .ok (1, [.ident `K])
+#guard errorOf (WarpShuffle.generatedStart (genArgs 0 99) σ1 underK []) == WarpShuffle.premiseRefusal
+-- K27 needs no launch premise at any thread of either CTA.
+#guard [0, 1].all fun b => (List.range 128).all fun tx =>
+  WarpShuffle.check 0 [128, 1, 1] tx (genBody k27Gen.code) matches .ok (1, [])
+-- Only the cell `x[0]` is a store of `x`: with `DC:56` loading into `current_head[1]`, the `DC:55`
+-- arm no longer stores `current_head`, so after the join a source lane reads it unstored.
+private def ldCell1 : Statement → Statement
+  | .branch c [.invoke `T.ld [src, .pos (.index `current_head _), nc]] e =>
+    .branch c [.invoke `T.ld [src, .pos (.index `current_head [.atIndex (.integer 1)]), nc]] e
+  | s => s
+#guard startErr (mapS ldCell1 k27Gen.code) ==
+  "warp exchange source lane 0 reads current_head before its first store"
 -- A shuffle that is not a site keeps the executor's refusal: the start keeps it and `Expr.eval`
 -- has no reading for it.
 private def inExpr : Value := .binary .add (dc62With `T.tvm_warp_shuffle (.neg (.integer 1)) (.ident `j)) (.integer 1)
