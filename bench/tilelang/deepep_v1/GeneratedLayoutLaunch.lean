@@ -7644,7 +7644,12 @@ def K22FrameCaptures (a : ScaleArgs) : Prop :=
 
 /-- **The frame premises from `K22FrameCaptures`.** From a start frame of `ScaleArgs.toExecFrame`
 with the grid binder `bx`: `experts_per_sm = 4`, `ranks_per_sm = 8` and `threads = 256` (from
-`K22Consts`), and `num_experts`, `num_ranks` are their capture values. -/
+`K22Consts`), and `num_experts`, `num_ranks` are their capture values.
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem k22Frame_of_captures {a : ScaleArgs} {s : DistState} {fl : Option Expr.Floats}
     {f : Expr.Frame} (h : a.toExecFrame s fl = .ok f) (hb : a.binders = [`bx])
     (hfc : K22FrameCaptures a) (hk : K22Consts a.consts) :
@@ -7670,7 +7675,12 @@ theorem k22Worker_consts (a : ScaleArgs) : a.worker.consts = a.consts := rfl
 `Cursor.start f0 (k22LowBody cfg clearCfg tx)` of a launch thread `a`, where `f0` is
 `a.toExecFrame σ0 none` (`genLaunchC_start_lowered`): the frame premises `heps`, `hne`, `hrps`,
 `hnr` of `genK22C_clearBarrier_curSim_head` follow from the candidate premise `K22FrameCaptures a`
-and the capture values of `num_experts`, `num_ranks`. -/
+and the capture values of `num_experts`, `num_ranks`.
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_clearBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (bx tx g : Nat) (a : ScaleArgs)
@@ -8348,7 +8358,12 @@ theorem genK22C_expertBarrier_curSim_head (cfg : K22BarrierCfg) (clearCfg : Layo
 /-- **The expert `CurSim` under `K22FrameCaptures`** (round 18; round 20 discharges `h2`): the
 frame premises `heps`, `hne` and `hth` of `genK22C_expertBarrier_curSim_head` follow from the
 candidate premise and the capture value of `num_experts`; the storage premises hold for every
-launch thread (`k22Worker_storage_ne`, `k22Worker_storage_exp`). -/
+launch thread (`k22Worker_storage_ne`, `k22Worker_storage_exp`).
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_expertBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx tx g : Nat)
@@ -13582,7 +13597,12 @@ run `h1`, `hg1`, `h2`, `hg2` from `genK22C_rankHead_run`, and `hs0` from the lau
 `K22HeadNamesFree a`. The storage premises `hstE`, `hstR` stay: they hold for the launch worker's
 default storage map `Name.toString`, but the kernel does not reduce its escape check. What remains are premises on the launch arguments
 (`K22FrameCaptures`, `K22Consts`, `K22HeadNamesFree`, the frame names and ranges of
-`genK22C_clearBarrier_curSim_frame`) and on the configuration (`hR`, `hpc`, `hhand`, `hseen`). -/
+`genK22C_clearBarrier_curSim_frame`) and on the configuration (`hR`, `hpc`, `hhand`, `hseen`).
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_head_localStep_launch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
@@ -13634,7 +13654,12 @@ cursor, with no step premise.** `genK22C_expSeg_localStep_head` at `p = Cursor.s
 (k22LowBody cfg clearCfg tx) []`: `h1`, `h2` and `hcur` from `genK22C_expertBarrier_curSim_frame`,
 `hg1` from the head's values (`genK22_lowHead8_ok`), and `hocc` from `genK22_expertSeg_occSim`,
 whose head end frame is `h1`'s by determinism of `Fx.run`. `hs0` comes from `K22HeadNamesFree a`;
-the storage premise `hstE` stays, as in the rank step. -/
+the storage premise `hstE` stays, as in the rank step.
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_expSeg_localStep_launch (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
@@ -17190,7 +17215,12 @@ the DL-85 expert barrier's arrival from the launch's start cursor has `K22MidPin
 names and fixed names are the head run's end frame `g1`'s (`dl95C_take1_fields`); `g1` has the
 frame facts of `K22PostNames` from `genK22_lowHead8_ok`, the start frame (`k22Frame_of_captures`,
 the launch's `num_tokens_per_expert` binding `K22NtpeInput`) and `K22HeadNamesFree` (no region is
-bound to a rank-head name; the head binds only `k22Head8Names`, `genK22_lowHead8_namesExt`). -/
+bound to a rank-head name; the head binds only `k22Head8Names`, `genK22_lowHead8_namesExt`).
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_expSeg_pin0 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) {bx tx : Nat} {a : ScaleArgs}
@@ -17285,7 +17315,12 @@ discharged**: `genK22C_expSeg_localStep_launch` with `hpin0` from `genK22C_expSe
 and expert-segment runs of `genK22C_expertBarrier_curSim_frame`. In place of `hpin0` it asks the
 launch facts `K22PostNames` reads: the `num_ranks` capture with its range, the launch binding of
 `num_tokens_per_expert` (`K22NtpeInput`), the expert-CTA bound `bx < ceildiv(num_experts, 4)` with
-the rank head's `int32` guards, and `bx · 4 + tx < 2^31`. -/
+the rank head's `int32` guards, and `bx · 4 + tx < 2^31`.
+
+Vacuous until #2804 P9 (`k22FrameCaptures_false`, writer 2, #2597 round 17): on valid launch
+arguments `ScaleArgs.toExecFrame` binds only the grid binders and the tensors, and the tensors
+hold only regions, so `hf0`, `hfc` and `hk` (`K22FrameCaptures` with `K22Consts`) never hold
+together. -/
 theorem genK22C_expSeg_localStep_launch_pin (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
@@ -18264,7 +18299,12 @@ theorem genK22C_expPost_segWrites (env : Dist.Launch Unit) (σL : DistState)
   · exact .inl hq'
 
 /-- UNSIGNED (round 38). The facts of a start segment of thread `t` of expert CTA `bx` at a
-configuration with memory `σ`: the premises of `genK22C_expStart_writes`. -/
+configuration with memory `σ`: the premises of `genK22C_expStart_writes`.
+
+Round 39: on the launch as generated today this kind is expected to hold for no start cursor of
+the launch, because its frame binds `experts_per_sm`, `num_experts`, `threads` and `num_tokens` to
+integers, and a start frame of `ScaleArgs.toExecFrame` binds only the grid binders and tensor
+regions (the argument of `k22Count2Prem_false`). Not proved here; it needs #2804 P9. -/
 def K22ExpStartAt (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (L : LayoutParams)
     (rank : Rank) (threads : Agent → Option ScaleArgs) (bx t : Nat) (σ : DistState) (actor : Agent)
     (pc : Except String Cursor) : Prop :=
