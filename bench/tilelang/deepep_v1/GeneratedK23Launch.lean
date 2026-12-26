@@ -7,6 +7,8 @@ import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.MemCutMeta
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Dist.Roster
+import VeriTile.TileLang.Scale.WalkFootprint
+import VeriTile.TileLang.Scale.BuilderHome
 
 /-! # #2597 K23: the generated per-thread launch of `notify_dispatch_main`, and its wrapper
 
@@ -132,6 +134,20 @@ environment roster `k23N2Roster`) discharges `K23Roster`, `K23Plan`, `K23Sizes` 
 (`k23N2_roster_sat`, `genK23_cta0_rosters5_N2`, `genK23_cta0_rosters5Y_N2`), and `K23G4` at the
 all-zero initial memory (`k23N2_zeroMem_G4`). Open: `hG` and `hSeg`, which need the writes of
 every agent, including the CTAs `bx ≥ 1` (held for #2887).
+
+**Round 18 (#2971, #2973).** The footprint-scoping lemmas `Unroll.program_segment_home` and
+`threadLibraryAt_contractsHome` apply to the generated launch without walking any CTA: every
+tensor of rank `r` is a global region at `r` (`genK23_tensorsHome`), the start names are `Home`
+(`genK23_start_home`), so every footprint cell of the start segment of every thread, of every CTA
+`bx ≤ N`, is `AccessibleAt symm` for every `symm` (`genK23_start_segment_home`). In every run, a
+segment step of any agent changes only cells `AccessibleAt l.symm` for that agent
+(`genK23_segment_writes_acc`, from `genK23_footReach_all` and the step's `access` premise). This
+static set does not separate the `num_tokens_*` cells: every own-rank global cell is in it
+(`genK23_acc_num_tokens`). It excludes only the cells of a non-symmetric region on another rank
+(`genK23_remote_not_acc`, `genK23_segment_remote_frame`). So the disjointness that would discharge
+`hSeg` does not follow from these lemmas; it needs a name-level write footprint of the walk and an
+event-level footprint of the cuts, which are not on the fork. `hSeg` and `hG` stay open, and the
+"possibly vacuous" marks of round 17 stay.
 
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
@@ -8248,6 +8264,109 @@ theorem genK23_cta0_rosters5Y_N2 (e : Dist.Launch Unit) (σ₀ : DistState)
 zero-step run). -/
 theorem k23N2_hG_initial (e : Dist.Launch Unit) (σ₀ : DistState) (r tx : Nat) :
     K23G4 2 2 1 r tx ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem).mem := k23N2_zeroMem_G4 r tx
+
+/-! ### Round 18: the footprint-scoping lemmas on the generated launch (#2971, #2973)
+
+`Unroll.program_segment_home` bounds every footprint cell of a segment by `AccessibleAt symm`
+for the segment's agent. It needs `Home` names at the cursor, `AllocsScoped` and
+`ContractsHome` for the library; `threadLibraryAt_contractsHome` gives the last for the
+per-thread library `genLib`. Here the bound is applied at the start cursor of every thread of
+every CTA, with no walk. The set it gives is `AccessibleAt symm a`: the thread's own local
+cells, every global cell of its own rank, and the symmetric regions of the other ranks. -/
+
+/-- CANDIDATE (round 18). Every tensor of rank `r` is a global region at rank `r`. -/
+theorem genK23_tensorsHome (symm : VeriTile.Triton.RegionName → Bool) (N E C T r bx tx : Nat) :
+    (genArgs N E C T r bx tx).TensorsHome symm :=
+  ScaleArgs.tensorsHome_of_B (by simp [ScaleArgs.tensorsHomeB, genArgs, tensors, view])
+
+/-- CANDIDATE (round 18). The names of a K23 start frame (the exchange cells `wxs` in front of the
+launch frame) are `Home` for the thread, for every `symm`. -/
+theorem genK23_start_home (symm : VeriTile.Triton.RegionName → Bool) {N E C T r bx tx : Nat}
+    {σ₀ : DistState} {fr : Expr.Frame} (h : (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr) :
+    Expr.Home symm (genAgent r bx tx) (wFrame r bx tx fr).names :=
+  Expr.home_append (bindings_home symm ⟨r, [bx]⟩ (tx / 32) tx 1 _)
+    (ScaleArgs.toExecFrame_home h (genK23_tensorsHome symm N E C T r bx tx) rfl)
+
+/-- CANDIDATE (round 18). **The start segment of every thread is accessible.** For every thread of
+every CTA `bx ≤ N` on every rank `r < N`, including the CTAs `bx ≥ 1`, which are not walked, every
+cell the segment at its start cursor may read or write is `AccessibleAt symm` for the thread, in
+every state and for every `symm`. By `Unroll.program_segment_home` (#2971) and
+`threadLibraryAt_contractsHome` (#2973). -/
+theorem genK23_start_segment_home (symm : VeriTile.Triton.RegionName → Bool) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ₀ : DistState) {N E C A T r bx tx : Nat} (hN : N < int32Limit)
+    (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).reads σ ∪
+        (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      AccessibleAt symm (genAgent r bx tx) q := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  refine Unroll.program_segment_home (symm := symm) (ctx := (genArgs N E C T r bx tx).worker)
+    (lib := genLib plan N E C T r bx tx) (threadLibraryAt_contractsHome symm _ _ _ _ plan)
+    (thread_allocsScoped _ _ _) _ _ ?_ σ
+  exact genK23_start_home symm hf
+
+/-- CANDIDATE (round 18). **Segment writes in every run.** In every run of the generated launch,
+a segment step of any agent changes only cells `AccessibleAt l.symm` for that agent. The frame is
+`genK23_footReach_all` at the reachable program state (`ReachWrap.run_reach`); the bound is the
+step's own `access` premise. This covers segment steps only, not group firings or deliveries. -/
+theorem genK23_segment_writes_acc (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {s t : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched s)
+    {a : Agent} {pc : Except String Cursor} (hpc : s.pc a = some (.ready pc))
+    (hstep : step (genK23Launch plan env σ₀ N E C A T) s (.agent a) t) {p : Addr}
+    (hp : t.mem.cell p ≠ s.mem.cell p) :
+    AccessibleAt (genK23Launch plan env σ₀ N E C A T).symm a p := by
+  cases hstep with
+  | segment atPC code owner access success =>
+    rw [hpc] at atPC; cases atPC
+    have hfs := genK23_footReach_all plan env σ₀ N E C A T a _ ((run_reach run).1 a _ hpc)
+    by_cases hw : p ∈ ((genK23Launch plan env σ₀ N E C A T).program a |>.segment pc).writes s.mem
+    · exact (access p (Or.inr (code ▸ hw))).1
+    · exact absurd (hfs.frame _ _ (code ▸ success) p hw) hp
+  | fire atPC _ _ => rw [hpc] at atPC; cases atPC
+
+/-- CANDIDATE (round 18). **The accessible set contains the `num_tokens_*` cells of the thread's
+own rank**, for every `symm`. So the disjointness of step 3 of the round 18 plan (the static write
+set misses every `num_tokens_*` cell) is false for the set these lemmas give; it is not a store of
+the kernel, only the granularity of `AccessibleAt`. -/
+theorem genK23_acc_num_tokens (symm : VeriTile.Triton.RegionName → Bool) (r bx tx i : Nat) :
+    AccessibleAt symm (genAgent r bx tx) ⟨.global r, ⟨"num_tokens_per_rank"⟩, i⟩ ∧
+      AccessibleAt symm (genAgent r bx tx) ⟨.global r, ⟨"num_tokens_per_expert"⟩, i⟩ := by
+  simp [AccessibleAt, Accessible, genAgent, Agent.rankOf]
+
+/-- CANDIDATE (round 18). A cell of a non-symmetric region on rank `r` is not accessible to a
+thread of another rank. -/
+theorem genK23_remote_not_acc {symm : VeriTile.Triton.RegionName → Bool} {n : String}
+    (hs : symm ⟨n⟩ = Bool.false) {q r : Nat} (hq : q ≠ r) (bx tx i : Nat) :
+    ¬ AccessibleAt symm (genAgent q bx tx) ⟨.global r, ⟨n⟩, i⟩ :=
+  not_accessibleAt_of_remote_not_symm rfl (by simpa [genAgent, Agent.rankOf] using Ne.symm hq) hs
+
+/-- CANDIDATE (round 18). **The remote half of the disjointness.** In every run, a segment step of a
+thread of rank `q` leaves every cell of a region `n` on another rank `r` unchanged, when `n` is not
+on the environment's symmetric heap (for example `num_tokens_per_rank` and `num_tokens_per_expert`,
+if the host does not place them there). Segment steps only. -/
+theorem genK23_segment_remote_frame (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {s t : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched s)
+    {q bx tx : Nat} {pc : Except String Cursor} (hpc : s.pc (genAgent q bx tx) = some (.ready pc))
+    (hstep : step (genK23Launch plan env σ₀ N E C A T) s (.agent (genAgent q bx tx)) t)
+    {n : String} (hs : env.symm ⟨n⟩ = Bool.false) {r : Nat} (hq : q ≠ r) (i : Nat) :
+    t.mem.cell ⟨.global r, ⟨n⟩, i⟩ = s.mem.cell ⟨.global r, ⟨n⟩, i⟩ :=
+  Classical.byContradiction fun hp =>
+    genK23_remote_not_acc hs hq bx tx i (genK23_segment_writes_acc plan env σ₀ run hpc hstep hp)
+
+#axiomsClean genK23_tensorsHome
+#axiomsClean genK23_start_home
+#axiomsClean genK23_start_segment_home
+#axiomsClean genK23_segment_writes_acc
+#axiomsClean genK23_acc_num_tokens
+#axiomsClean genK23_remote_not_acc
+#axiomsClean genK23_segment_remote_frame
+#print axioms genK23_start_segment_home
+#print axioms genK23_segment_writes_acc
+#print axioms genK23_acc_num_tokens
+#print axioms genK23_segment_remote_frame
 
 #axiomsClean UWalk.toY
 #axiomsClean k23SegPre_of_G4
