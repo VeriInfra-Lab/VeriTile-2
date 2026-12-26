@@ -151,10 +151,12 @@ event-level footprint of the cuts, which are not on the fork. `hSeg` and `hG` st
 "possibly vacuous" marks of round 17 stay.
 
 **Round 19 (#2985 P17).** P17's name-level write footprint and event frames give the frame of the
-`num_tokens_*` input columns that parts 1 and 2 of `K23SegPre` read. The start code stores to no
+`num_tokens_*` input columns that parts 1 and 2 of `K23SegPre` read. The step frame is proved here by
+cases on the step, with `FootprintSound` only at reachable ready cursors (`genK23_footReach_all`),
+not by `step_cell_frame`, which asks for it at every cursor. The start code stores to no
 `num_tokens_*` name (`k23StartTodo_noNT`, by `decide`), so the start segment of every thread of every
 CTA, including `bx ≥ 1`, writes no `num_tokens_*` cell (`genK23_start_segment_notNT`, from
-`Unroll.walk_stores`), and a `T.st` cut whose operands name no such buffer writes none
+`Unroll.program_segment_writes_thread`), and a `T.st` cut whose operands name no such buffer writes none
 (`genK23_st_notNT`, from `resolveSt_writes`). In every run these cells keep their initial values
 under two obligations at the reachable states, `K23SegNT` (segments) and `K23GrpNT` (groups: no
 such write cell and no `initiate`, so no transfer is ever pending, `genK23_pending_nil`)
@@ -8421,9 +8423,10 @@ theorem genK23_segment_remote_frame (plan : Ops.FillPlan) (env : Dist.Launch Uni
 
 `K23SegPre` (parts 1 and 2) reads the `num_tokens_per_rank` and `num_tokens_per_expert` cells of
 the thread's own rank. These are input columns. P17's name-level write footprint
-(`Unroll.walk_stores`, `program_segment_writes_thread`) bounds the writes of a segment by the
-buffers bound to the names its remaining code stores to, and its event frames (`step_cell_frame`,
-`FireGroup.cell_frame`, `deliver_cell_frame`, `resolveSt_writes`) bound the other steps. Here:
+(`program_segment_writes_thread`) bounds the writes of a segment by the buffers bound to the names
+its remaining code stores to, and its event frames (`FireGroup.cell_frame`, `resolveSt_writes`)
+bound the group firings. The step frame (`genK23_step_nt`) is a case split on the step with
+`FootprintSound` only at reachable ready cursors, not `step_cell_frame`. Here:
 the start segment of every thread of every CTA writes no `num_tokens_*` cell; a `T.st` cut whose
 operand buffers avoid those regions writes none either; and, in every run, the `num_tokens_*`
 cells keep their initial values if every reachable segment and every reachable group avoids
@@ -8503,17 +8506,19 @@ theorem genK23_start_storeHome {N E C A T r bx tx : Nat} {σ₀ : DistState} {fr
       all_goals exact .inr (by simp [view, k23NT])
 
 /-- CANDIDATE (round 19). **A segment whose stored buffers avoid the `num_tokens_*` regions
-writes no `num_tokens_*` cell**, in every state: `Unroll.walk_stores` (#2985 P17) with
-`threadLibraryAt_contractsStore`, at any cursor of any thread whose remaining code stores only to
-names in `L`, bound to buffers outside those regions. -/
+writes no `num_tokens_*` cell**, in every state: `Unroll.program_segment_writes_thread`
+(#2985 P17, no premise), at any cursor of any thread whose remaining code stores only to names in
+`L`, bound to buffers outside those regions. -/
 theorem genK23_segment_notNT (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {L : List Name} (p : Cursor)
     (hN : Statement.storeNamesL p.todo ⊆ L) (hs : StoreHome L NotNT p.names) (σ : DistState) :
     ∀ q ∈ ((Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
         (genLib plan N E C T r bx tx)).segment (.ok p)).writes σ, NotNT q := by
   intro q hq
-  exact (Unroll.walk_stores notNT_baseClosed notNT_local
-    (threadLibraryAt_contractsStore notNT_baseClosed _ _ _ _ plan) _ p hN).writes
-    { p.frame (.single default) with memory := σ } hs q hq
+  rcases Unroll.program_segment_writes_thread (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).worker.mode (genArgs N E C T r bx tx).worker.support
+      (genArgs N E C T r bx tx).worker.rounding plan _ p σ q hq with ⟨n, hn, reg, hm, h1, h2⟩ | h
+  · exact notNT_baseClosed _ _ h1 h2 (hs n reg hm (hN hn))
+  · exact .inl h
 
 /-- CANDIDATE (round 19). **The start segment of every thread writes no `num_tokens_*` cell.** For
 every thread of every CTA `bx ≤ N` on every rank `r < N`, including the CTAs `bx ≥ 1`, which are
