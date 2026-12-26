@@ -104,7 +104,9 @@ def site (signals : List Name) : Statement → Bool
   | s@(.invoke n _) => Elab.isSyncCall s ||
       [`T.ld, `T.st, `T.atom_add, `T.atomic_add, `T.put_block, `T.put_warp,
        `T.wait_eq, `T.wait_ne, `T.wait_ge, `T.wait_le, `T.wait_gt, `T.wait_lt,
-       `T.multimem_ld_reduce, `T.multimem_st, `T.barrier_blocks, `T.sync_blocks].contains n
+       `T.multimem_ld_reduce, `T.multimem_st, `T.barrier_blocks, `T.sync_blocks,
+       -- #2804 P6: a warp barrier, so it ends the segment and is not the executor's no-op.
+       `T.sync_warp].contains n
   | _ => Bool.false
 
 def code (p : Cursor) := p.todo.takeWhile fun s => !site p.signals s
@@ -611,6 +613,8 @@ noncomputable def resolveCut (q : Cursor) (s : Statement) (a : Agent)
   | .invoke `T.sync_threads [] => q.resolveBlockBarrier s a
   -- DL-110: the named form has only the unsigned #1557 reading.
   | .invoke `T.sync_threads (_ :: _) => .error "named sync_threads has no signed reading"
+  -- #2804 P6: no event model has a warp barrier between thread agents (DL-153).
+  | .invoke `T.sync_warp _ => .error "sync_warp has no warp-barrier cut"
   | .invoke `T.sync_blocks [.pos (.ident n)] | .invoke `T.sync_blocks [.keyword `barrier (.ident n)] =>
     q.resolveRendezvous s a Bool.false n
   | .invoke `T.barrier_blocks [.pos (.ident n)] | .invoke `T.barrier_blocks [.keyword `barrier (.ident n)] =>

@@ -107,16 +107,18 @@ theorem k22_uniform : Nested.uniformCheck k22F12 = .ok () := by
   · rename_i u hu; cases u; exact hu
   · cases h
 
-/-- So `Nested.threadLaunchAt` starts it as `Scale.threadLaunchAt` does. -/
+/-- So `Nested.threadLaunchAt` starts it as `Scale.threadLaunchAt` does (no warp exchange site,
+#2804 P12). -/
 theorem k22_start (v : Nat) (env : Launch Unit) (σ₀ : DistState) (tx : Nat) :
     (Nested.threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).start =
       (threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).start :=
-  Nested.threadLaunchAt_start k22_uniform
+  Nested.threadLaunchAt_start k22_uniform (by decide +kernel)
 
-/-- Thread `tx` runs the nested-site program with its per-thread library. -/
+/-- Thread `tx` runs the loop-walk program (`Unroll.program`, #2804 P5b) with its per-thread
+library. -/
 theorem k22_program (v : Nat) (env : Launch Unit) (σ₀ : DistState) (tx : Nat) :
     (Nested.threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).program (thread tx) =
-      Nested.program (args tx).worker (args tx).signalRegion (lib v tx) := by
+      Scale.Unroll.program (args tx).worker (args tx).signalRegion (lib v tx) := by
   rw [← args_agent]
   exact Nested.threadLaunchAt_program (threads_self tx)
 
@@ -301,6 +303,24 @@ section
 #axiomsClean Scale.Nested.program_run_lib
 #axiomsClean Scale.Nested.next_determine_lib
 #axiomsClean Scale.Nested.threadLaunchAt_program
+#axiomsClean Scale.Unroll.walk_sound_lib
+#axiomsClean Scale.Unroll.program_sound_lib
+#axiomsClean Scale.Unroll.walk_stmts
+#axiomsClean Scale.Unroll.walk_cut
+#axiomsClean Scale.Unroll.program_run
+#axiomsClean Scale.Unroll.next_determine_lib
+#axiomsClean Scale.Unroll.scopeW_sound
+#axiomsClean Scale.Unroll.replay_run
+#axiomsClean Scale.Unroll.cutIn_memory
+#axiomsClean Scale.Unroll.cutIn_unit
+#axiomsClean Scale.Unroll.exitAt_run
+#axiomsClean Scale.Unroll.threadLaunchLib_footprints
+#axiomsClean Scale.Unroll.anyNestedList_stop
+#axiomsClean Scale.Unroll.walkL_nested
+#axiomsClean Scale.Unroll.cutIn_resume
+#axiomsClean Scale.Unroll.walk_eq_nested
+#axiomsClean Scale.Unroll.program_eq_nested
+#axiomsClean Scale.Nested.threadLaunchAt_program_nested
 #axiomsClean Scale.Nested.threadLaunchAt_start
 #axiomsClean Scale.Nested.threadLaunchAt_refused
 #axiomsClean Scale.Nested.threadLaunchAt_sound

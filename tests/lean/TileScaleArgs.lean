@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.Args
+import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.DSL.Syntax
 import bench.nanogpt.allreduce.tilescale.Kernels
@@ -301,6 +302,31 @@ private def addrGRowExpr : Value :=
     (ScaleArgs.ofProgram peerPut2DProgram 0 2 [0] [8, 0, 0] peerSymm (support := supportConservative)).toOption.isNone
   | _, _ => Bool.false
 
+-- #2804 P11. A lowering name as a grid binder is refused with its own message, at every
+-- position of a lowering name (`SyncCut.phaseName`, `BlocksCut.keyName`, `PutVecCut.cellName`);
+-- the same launch with the ordinary binder `bx` is still admitted.
+private def binderLaunch (b : Name) : Exec.Launch :=
+  { grid := [4], binders := [b], tensors := [], allocs := [], body := [] }
+
+private def binderArgs (b : Name) : Except String ScaleArgs :=
+  ScaleArgs.fromLaunch (binderLaunch b) 0 1 ⟨0, [0]⟩ [32, 1, 1] [0, 0, 0] (fun _ => Bool.false)
+    (support := supportConservative)
+
+#guard (binderArgs `bx).toOption.isSome
+#guard match binderArgs SyncCut.phaseName with
+  | .error e => e == "grid binder uses a reserved internal name"
+  | .ok _ => Bool.false
+#guard (binderArgs (.str `x "#rendezvous_key")).toOption.isNone
+#guard (binderArgs (.num (.str `x "#put_warp_cell") 0)).toOption.isNone
+#guard match oneShotArgs with
+  | .ok a => a.valid && !({ a with binders := [SyncCut.phaseName] }).valid
+  | .error _ => Bool.false
+
+example (threads : Agent → Option ScaleArgs)
+    (hv : ∀ x : ScaleArgs, threads x.threadAgent = some x → x.valid = Bool.true) (x : ScaleArgs)
+    (hx : threads x.threadAgent = some x) : SyncCut.phaseName ∉ x.binders :=
+  noReservedBinder_of_valid hv x hx
+
 -- Universally quantified proof witness of `mapPeerRegion_select_comm`.
 example (a : ScaleArgs) (r r' : Expr.Region) (h : mapPeerRegion a r 0 = .ok r') :
     (r.select [.point 1, .range (some 0) (some 4)] >>= fun s => mapPeerRegion a s 0) =
@@ -310,6 +336,8 @@ example (a : ScaleArgs) (r r' : Expr.Region) (h : mapPeerRegion a r 0 = .ok r') 
 /-! ## 4. Axiom and trust-assumption audits -/
 
 #axiomsClean ScaleArgs.valid_iff
+#axiomsClean ScaleArgs.not_mem_binders_of_reserved
+#axiomsClean noReservedBinder_of_valid
 #axiomsClean ScaleArgs.laneIdx_lt_warpSize
 #axiomsClean ScaleArgs.warpIdx_mul_add_laneIdx
 #axiomsClean ScaleArgs.linearThreadIdx_lt_prod
