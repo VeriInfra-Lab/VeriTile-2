@@ -246,6 +246,15 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    capture. `k22Bound_witness_segExtra` and `k22Bound_witness_count2` show the argument and
    start-frame premises satisfiable together; `k22SegExtraLaunch_hepr_false` and the restated
    `k22Count2Prem_false` keep the unbound-frame obstructions (§§33, 35).
+30. **`hfr4` discharged (round 20, §36).** `K22ChainInvW` strengthens `K22ChainInv4` with the
+   count-2 segment step (`K22Seg2`), the resumptions after it and the agreement of the thread's
+   local cells with the configuration after that step (`K22LocalEq`, kept by
+   `genK22C_local_frame_barrierE` across other threads, the thread's barrier halves and its empty
+   count-3 segment); `genK22C_run_chainInvW` proves it on runs. `genK22C_run_hfr4` composes it with
+   `genK22C_run_count2_segInv`, `genK22C_rankSeg_framed`, `genK22C_rankBarrier_resume_names` and
+   `k22TailInv_of_segInv` under the bundle `K22Count2Prem` and the named premises `ha`, `hL`,
+   `hsum`, `hout` and `hown`. `genK22C_run_seg4_frameW` and `genK22C_run_seg4_noConflictW` are the
+   round-18 statements without `hfr4`; the round-18 statements stay.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -8434,5 +8443,550 @@ theorem k22Bound_witness_count2 :
       List.not_mem_nil, or_false] at hm
     rcases hm with rfl | rfl | rfl | rfl | rfl <;> rfl⟩
 
+
+/-! ## 36. The count-4 frame premise `hfr4` discharged (round 20)
+
+Round 19's `hfr4` (the frame half of the count-4 invariant) is derived here on runs from the
+initial configuration. `K22ChainInvW` strengthens `K22ChainInv4`: from the count-2 segment step on,
+it keeps that step (`K22Seg2`: a reachable configuration `x2` with the thread ready at count 2, the
+step from it, and the emitted arrival `k22Half a 2` with continuation `k`), the resumptions `k vs`
+and `k3 ws` after it, and the agreement of the thread's local cells with the configuration `y2`
+right after that step (`K22LocalEq`). `genK22C_run_hfr4` composes it with
+`genK22C_run_count2_segInv` at `x2`, `genK22C_rankSeg_framed`, `genK22C_rankBarrier_resume_names`
+and `k22TailInv_of_segInv`; `genK22C_run_seg4_frameW` and `genK22C_run_seg4_noConflictW` are the
+round-18 statements without `hfr4`. -/
+
+/-- The thread-local cells of thread `t` of CTA `c` agree in configurations `u` and `v`. -/
+def K22LocalEq {P : Type} (c : Cta) (t : Nat) (u v : Config P) : Prop :=
+  ∀ A : Allocation, A.form.lifetime = .thread → ∀ off,
+    u.mem.cell (A.addr c t off) = v.mem.cell (A.addr c t off)
+
+/-- UNSIGNED helper (round 20). A step that appends only occurrences of other threads, the
+thread's own barrier halves and its own empty segments keeps `K22LocalEq`
+(`genK22C_local_frame_barrierE`). -/
+theorem k22LocalEq_step (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {x y v : Config (Except String Cursor)} {ch : Choice}
+    (st : step (genLaunchC env σ threads cfg clearCfg) x ch y) {c : Cta} {g t : Nat}
+    (hnt : ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread c g' t) ∨
+        (∃ e k, o = .issued (.thread c g t) e ∧ e.event = SyncCut.half c 256 k) ∨
+        o = .segment (.thread c g t) ∅ ∅)
+    (h : K22LocalEq c t x v) : K22LocalEq c t y v := fun A hl off =>
+  (genK22C_local_frame_barrierE env σ threads cfg clearCfg (.cons st (.nil _)) hnt hl off).trans
+    (h A hl off)
+
+/-- The cells of the scalar `k22Var c n` are the cells of its allocation for the worker's thread. -/
+theorem k22Var_mem_addr {c : Worker} {t : Nat} (htid : c.tid = some t) {n : Name}
+    (hst : c.storage n = n.toString) {p : Addr} (hp : p ∈ regionSet (k22Var c n)) :
+    p = (⟨n, .var (.string "int32") none⟩ : Allocation).addr c.cta t p.offset := by
+  obtain ⟨hs, hr⟩ := hp
+  obtain ⟨sp, rg, off⟩ := p
+  simp only [k22Var, Allocation.addr, htid, hst, Option.getD_some] at hs hr ⊢
+  rw [hs, hr]
+
+/-- A segment step of agent `a` keeps every cell outside the segment's writes. -/
+theorem k22_step_segment_cell {P : Type} {l : Launch P} {x y : Config P} {a : Agent} {pc : P}
+    (st : step l x (.agent a) y) (hpc : x.pc a = some (.ready pc))
+    (hfs : SegFrame ((l.program a).segment pc)) {q : Addr}
+    (hq : q ∉ ((l.program a).segment pc).writes x.mem) : y.mem.cell q = x.mem.cell q := by
+  cases st with
+  | segment atPC code _ _ success =>
+    rw [hpc] at atPC
+    cases atPC
+    subst code
+    exact hfs _ _ success q hq
+  | fire atPC => rw [hpc] at atPC; cases atPC
+
+/-- A fired half of launch thread `a` from a count of at most 1 raises the count by one. -/
+theorem k22ChainInv_fire_le1 {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
+    {a : ScaleArgs} {g t tx : Nat} {f0 : Expr.Frame} {x y : Config (Except String Cursor)}
+    (I : K22ChainInv env σ threads cfg clearCfg a g t tx f0 x)
+    (st : step (genLaunchC env σ threads cfg clearCfg) x (.agent a.threadAgent) y) {e : Emission}
+    {tl : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hx : x.pc a.threadAgent = some (.waiting e tl k)) (h01 : seenOf x.history a.threadAgent ≤ 1) :
+    seenOf y.history a.threadAgent = seenOf x.history a.threadAgent + 1 := by
+  have hsingle : ∃ m, e = k22Half a m ∧ tl = [] := by
+    rcases Nat.le_one_iff_eq_zero_or_eq_one.1 h01 with h0 | h1
+    · rcases I.1 h0 with hp | ⟨_, _, _, hw⟩
+      · rw [hx] at hp; cases hp
+      · rw [hx] at hw
+        injection hw with hw
+        injection hw with e1 e2 _
+        exact ⟨0, e1, e2⟩
+    · obtain ⟨_, _, _, _, _, _, hor⟩ := I.2.1 h1
+      rcases hor with hp | ⟨_, _, _, hw⟩
+      · rw [hx] at hp; cases hp
+      · rw [hx] at hw
+        injection hw with hw
+        injection hw with e1 e2 _
+        exact ⟨1, e1, e2⟩
+  obtain ⟨m, rfl, rfl⟩ := hsingle
+  obtain ⟨_, _, hyh⟩ := k22_step_fire st hx (half_sync a.worker.cta 256 m)
+  have h1 : seenOf [Occurrence.issued a.threadAgent (k22Half a m)] a.threadAgent = 1 := by
+    simp [seenOf, issuedBy]
+  rw [hyh, seenOf_append, h1]
+
+/-- UNSIGNED. **The count-2 segment step of launch thread `a`**: a configuration `x2` reachable from
+the initial configuration where `a` is ready at `p2` with count 2, the step of `a` from it to
+`y2`, and the next event of `p2` at `x2`'s memory, the arrival `k22Half a 2` with continuation
+`k`. -/
+def K22Seg2 (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (σI : DistState) (a : ScaleArgs)
+    (x2 y2 : Config (Except String Cursor)) (p2 : Cursor)
+    (k : List (Option VeriTile.Triton.MemCell) → Except String Cursor) : Prop :=
+  (∃ cs2, Run (genLaunchC env σ threads cfg clearCfg)
+    ((genLaunchC env σ threads cfg clearCfg).initial σI) cs2 x2) ∧
+  x2.pc a.threadAgent = some (.ready (.ok p2)) ∧ seenOf x2.history a.threadAgent = 2 ∧
+  step (genLaunchC env σ threads cfg clearCfg) x2 (.agent a.threadAgent) y2 ∧
+  (Nested.program a.worker a.signalRegion
+    (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+      (.ok p2) x2.mem = .emitGroup (k22Half a 2) [] k
+
+/-- UNSIGNED. **The witness chain** of launch thread `a` at configuration `x` (round 20):
+`K22ChainInv4`, and from the count-2 segment step on, that step (`K22Seg2`), the resumptions
+after it, and the agreement of the thread's local cells with the configuration `y2` after it. -/
+def K22ChainInvW (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (σI : DistState) (a : ScaleArgs)
+    (g t tx : Nat) (f0 : Expr.Frame) (x : Config (Except String Cursor)) : Prop :=
+  K22ChainInv4 env σ threads cfg clearCfg a g t tx f0 x ∧
+  (seenOf x.history a.threadAgent = 2 → ∀ e tl k, x.pc a.threadAgent = some (.waiting e tl k) →
+    ∃ x2 y2 p2, K22Seg2 env σ threads cfg clearCfg σI a x2 y2 p2 k ∧
+      K22LocalEq a.worker.cta t x y2) ∧
+  (seenOf x.history a.threadAgent = 3 → ∃ x2 y2 p2 k vs p3,
+    K22Seg2 env σ threads cfg clearCfg σI a x2 y2 p2 k ∧ k vs = .ok p3 ∧
+    K22LocalEq a.worker.cta t x y2 ∧
+    (x.pc a.threadAgent = some (.ready (.ok p3)) ∨
+      ∃ σ3 k3, p3.cutAfter a.worker a.signalRegion (p3.frame σ3) =
+          .ok (.emitGroup (k22Half a 3) [] k3) ∧
+        x.pc a.threadAgent = some (.waiting (k22Half a 3) [] k3))) ∧
+  (seenOf x.history a.threadAgent = 4 → ∀ p, x.pc a.threadAgent = some (.ready (.ok p)) →
+    ∃ x2 y2 p2 k vs p3 σ3 k3 ws, K22Seg2 env σ threads cfg clearCfg σI a x2 y2 p2 k ∧
+      k vs = .ok p3 ∧
+      p3.cutAfter a.worker a.signalRegion (p3.frame σ3) = .ok (.emitGroup (k22Half a 3) [] k3) ∧
+      k3 ws = .ok p ∧ K22LocalEq a.worker.cta t x y2)
+
+/-- UNSIGNED helper (round 20). **`K22ChainInvW` is kept by every step from a reachable
+configuration**, under the premises of `k22ChainInv4_step`. The count-2 segment step records
+itself (`K22Seg2`); firing `k22Half a 2` and `k22Half a 3` resumes at `k vs` and `k3 ws`; the
+count-3 segment is empty; other choices append no occurrence of the thread (`hown`), so every step
+after the record keeps the thread's local cells (`k22LocalEq_step`). -/
+theorem k22ChainInvW_step (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) {a : ScaleArgs}
+    (hth : threads a.threadAgent = some a) {g t tx : Nat} {f0 : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g t) (hag : a.worker.agent = .thread a.worker.cta g t)
+    (hctx : a.worker.allocs = k22Allocs)
+    (hhead : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3)
+    (σI : DistState) {x y : Config (Except String Cursor)} {ch : Choice}
+    (hown : ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' t)
+    (rx : ∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x)
+    (hI : K22ChainInvW env σ threads cfg clearCfg σI a g t tx f0 x)
+    (st : step (genLaunchC env σ threads cfg clearCfg) x ch y) :
+    K22ChainInvW env σ threads cfg clearCfg σI a g t tx f0 y := by
+  have hI4 := k22ChainInv4_step env σ threads cfg clearCfg h he hr L hth hA hag hctx hhead hown
+    hI.1 st
+  obtain ⟨⟨⟨I, J2, J3⟩, -⟩, W2, W3, W4⟩ := hI
+  refine ⟨hI4, ?_⟩
+  by_cases hch : ch = .agent a.threadAgent
+  swap
+  · obtain ⟨hpc, hsn⟩ := k22_step_other st hch
+    have hL : ∀ y2, K22LocalEq a.worker.cta t x y2 → K22LocalEq a.worker.cta t y y2 := fun _ =>
+      k22LocalEq_step env σ threads cfg clearCfg st (g := g)
+        (fun ext he o ho => .inl (hown hch ext he o ho))
+    rw [hpc, hsn]
+    refine ⟨fun h2 e tl k hw => ?_, fun h3 => ?_, fun h4 p hp => ?_⟩
+    · obtain ⟨x2, y2, p2, hS, hE⟩ := W2 h2 e tl k hw
+      exact ⟨x2, y2, p2, hS, hL _ hE⟩
+    · obtain ⟨x2, y2, p2, k, vs, p3, hS, hk, hE, hor⟩ := W3 h3
+      exact ⟨x2, y2, p2, k, vs, p3, hS, hk, hL _ hE, hor⟩
+    · obtain ⟨x2, y2, p2, k, vs, p3, σ3, k3, ws, hS, hk, hc, hw, hE⟩ := W4 h4 p hp
+      exact ⟨x2, y2, p2, k, vs, p3, σ3, k3, ws, hS, hk, hc, hw, hL _ hE⟩
+  subst hch
+  -- an own fired half keeps the local cells
+  have hLh : ∀ (m : Nat) y2, y.history = x.history ++ [.issued a.threadAgent (k22Half a m)] →
+      K22LocalEq a.worker.cta t x y2 → K22LocalEq a.worker.cta t y y2 := fun m _ hyh =>
+    k22LocalEq_step env σ threads cfg clearCfg st (g := g) fun ext he o ho => by
+      rw [hyh] at he
+      obtain rfl := List.append_cancel_left he
+      simp only [List.mem_singleton] at ho
+      subst ho
+      exact .inr (.inl ⟨_, m, by rw [hA], rfl⟩)
+  rcases hx : x.pc a.threadAgent with _ | (⟨pc⟩ | ⟨e, tl, k⟩)
+  · exfalso
+    cases st with
+    | segment atPC => rw [hx] at atPC; cases atPC
+    | fire atPC => rw [hx] at atPC; cases atPC
+  · obtain ⟨hy, hyh⟩ := k22_step_segment st hx
+    have hsy : seenOf y.history a.threadAgent = seenOf x.history a.threadAgent := by
+      rw [hyh, seenOf_seg]
+    have hnr : ∀ p, y.pc a.threadAgent ≠ some (.ready (.ok p)) := fun p hp => by
+      rw [hy] at hp
+      cases hn : ((genLaunchC env σ threads cfg clearCfg).program a.threadAgent).next pc x.mem <;>
+        rw [hn] at hp <;> simp [Next.cursor] at hp
+    rw [hsy]
+    refine ⟨fun h2 e tl k hw => ?_, fun h3 => ?_, fun _ p hp => absurd hp (hnr p)⟩
+    · -- the count-2 segment step records itself
+      cases pc with
+      | error err =>
+        rw [hy, genLaunchC_next_error hth] at hw
+        cases hw
+      | ok p =>
+        obtain ⟨htodo, hsig, -, -, -, -⟩ :=
+          k22ChainInv_rankCur env σ threads cfg clearCfg h he hr L hag hhead I h2 hx
+        obtain ⟨-, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+          (clearCfg := clearCfg) hth (p := p) (.inr (genK22C_rankRest_code cfg clearCfg h hr htodo hsig).2)
+        obtain ⟨rfl, rfl, -⟩ := hI4.1.2.1 (hsy.trans h2) e tl k hw
+        rw [hy, hnx] at hw
+        cases hn : (Nested.program a.worker a.signalRegion
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+              (.ok p) x.mem with
+        | finish => rw [hn] at hw; cases hw
+        | emitGroup e' tl' k' =>
+          rw [hn] at hw
+          injection hw with hw
+          injection hw with q1 q2 q3
+          subst q1 q2 q3
+          exact ⟨x, y, p, ⟨rx, hx, h2, st, hn⟩, fun _ _ _ => rfl⟩
+    · -- the count-3 segment is empty and emits the return
+      obtain ⟨x2, y2, p2, k, vs, p3, hS, hk, hE, hor⟩ := W3 h3
+      cases pc with
+      | error err =>
+        rw [hx] at hor
+        rcases hor with hor | ⟨_, _, _, hor⟩ <;> cases hor
+      | ok p =>
+        rw [hx] at hor
+        rcases hor with hor | ⟨_, _, _, hor⟩
+        swap
+        · cases hor
+        injection hor with hor
+        injection hor with hor
+        injection hor with hor
+        subst hor
+        obtain ⟨p', σ2, k', vs', p3', hR, hn2, hk3, hor'⟩ := J3 h3
+        rw [hx] at hor'
+        rcases hor' with hor' | ⟨_, _, _, hor'⟩
+        swap
+        · cases hor'
+        injection hor' with hor'
+        injection hor' with hor'
+        injection hor' with hor'
+        subst hor'
+        obtain ⟨htodo, hsig, hpend, hterm, hph, hthr⟩ := hR
+        obtain ⟨-, -, hround⟩ := genK22C_rankRest_round cfg clearCfg h hr a.worker a.signalRegion
+          htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2
+        obtain ⟨p1, hp1, hc1, -, hcut⟩ := hround vs'
+        rw [hk3] at hp1
+        injection hp1 with hp1
+        subst hp1
+        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_mid cfg clearCfg h hr a.worker a.signalRegion
+          htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2 hk3
+        obtain ⟨k3, hk3c, -⟩ := hcut x.mem
+        have hfree : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false := by
+          simp [hc1, Macro.anyNestedList]
+        obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+          (clearCfg := clearCfg) hth (p := p) (.inr hfree)
+        obtain ⟨hrd, hwr⟩ := Nested.program_segment_flat a.worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hfree hpend1
+          x.mem
+        have hE' : K22LocalEq a.worker.cta t y y2 :=
+          k22LocalEq_step env σ threads cfg clearCfg st (g := g) (fun ext he o ho => by
+            rw [hyh] at he
+            obtain rfl := List.append_cancel_left he
+            simp only [List.mem_singleton] at ho
+            subst ho
+            refine .inr (.inr ?_)
+            rw [hseg, hrd, hwr, hc1, hA]
+            try rfl) hE
+        refine ⟨x2, y2, p2, k, vs, p, hS, hk, hE', .inr ⟨x.mem, k3, hk3c, ?_⟩⟩
+        rw [hy, hnx, Nested.program_next_nil a.worker a.signalRegion
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hc1 hpend1
+          x.mem hk3c]
+        rfl
+  · -- a fire
+    obtain ⟨vs0, hy0⟩ := k22_step_fire_ready st hx
+    by_cases h2 : seenOf x.history a.threadAgent = 2
+    · obtain ⟨x2, y2, p2, hS, hE⟩ := W2 h2 e tl k hx
+      obtain ⟨rfl, rfl, p, σ2, hR, hn2⟩ := J2 h2 e tl k hx
+      obtain ⟨vs, hy, hyh⟩ := k22_step_fire st hx (half_sync a.worker.cta 256 2)
+      have hsy : seenOf y.history a.threadAgent = 3 := by
+        rw [hyh, seenOf_append, h2]; simp [seenOf, issuedBy]
+      rw [hsy, hy]
+      refine ⟨fun h => absurd h (by decide), fun _ => ?_, fun h => absurd h (by decide)⟩
+      obtain ⟨htodo, hsig, hpend, hterm, hph, hthr⟩ := hR
+      obtain ⟨-, -, hround⟩ := genK22C_rankRest_round cfg clearCfg h hr a.worker a.signalRegion
+        htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2
+      obtain ⟨p3, hp3, -⟩ := hround vs
+      exact ⟨x2, y2, p2, k, vs, p3, hS, hp3, hLh 2 y2 hyh hE, .inl (by rw [hp3])⟩
+    by_cases h3 : seenOf x.history a.threadAgent = 3
+    · obtain ⟨x2, y2, p2, k', vs, p3, hS, hk, hE, hor⟩ := W3 h3
+      rw [hx] at hor
+      rcases hor with hor | ⟨σ3, k3, hcut, hor⟩
+      · cases hor
+      injection hor with hor
+      injection hor with q1 q2 q3
+      subst q1 q2 q3
+      obtain ⟨ws, hy, hyh⟩ := k22_step_fire st hx (half_sync a.worker.cta 256 3)
+      have hsy : seenOf y.history a.threadAgent = 4 := by
+        rw [hyh, seenOf_append, h3]; simp [seenOf, issuedBy]
+      rw [hsy, hy]
+      refine ⟨fun h => absurd h (by decide), fun h => absurd h (by decide), fun _ p hp => ?_⟩
+      injection hp with hp
+      injection hp with hp
+      exact ⟨x2, y2, p2, k', vs, p3, σ3, k, ws, hS, hk, hcut, hp, hLh 3 y2 hyh hE⟩
+    · have hlt := k22_step_fire_seen st hx
+      have hy234 : seenOf y.history a.threadAgent ≠ 3 ∧ seenOf y.history a.threadAgent ≠ 4 := by
+        by_cases h01 : seenOf x.history a.threadAgent ≤ 1
+        · have := k22ChainInv_fire_le1 I st hx h01
+          omega
+        · omega
+      rw [hy0]
+      exact ⟨fun _ _ _ _ hw => (by cases hw), fun h => absurd h hy234.1, fun h => absurd h hy234.2⟩
+
+/-- UNSIGNED (round 20). **`K22ChainInvW` on every run** of the generated launch from its initial
+configuration, under the premises of `genK22C_run_chainInv4`. -/
+theorem genK22C_run_chainInvW (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (hc : LoweredAllocs cfg) {a : ScaleArgs}
+    (hth : threads a.threadAgent = some a) {g t tx : Nat} {f0 : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g t) (hag : a.worker.agent = .thread a.worker.cta g t)
+    (htxq : evalQueryNat a `T.get_thread_binding none = .ok tx)
+    (hf0 : a.toExecFrameBound σ none = .ok f0) (hctx : a.worker.allocs = k22Allocs)
+    (hhead : ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3)
+    (σI : DistState)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' t) {cs : Schedule} {s : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs s) :
+    K22ChainInvW env σ threads cfg clearCfg σI a g t tx f0 s :=
+  (run_keeps (fun x => K22ChainInvW env σ threads cfg clearCfg σI a g t tx f0 x ∧
+      ∃ cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x)
+    (fun x ch y ⟨hI, cs', rx⟩ st => ⟨k22ChainInvW_step env σ threads cfg clearCfg h he hr L hth hA
+      hag hctx hhead σI (hown x ch y cs' rx st) ⟨cs', rx⟩ hI st, cs' ++ [ch],
+      run_append' rx (.cons st (.nil _))⟩)
+    r ⟨⟨genK22C_run_chainInv4 env σ threads cfg clearCfg h he hr L hc hth hA hag htxq hf0 hctx hhead
+      σI hown (.nil _),
+      fun h2 => absurd h2 (by simp [Launch.initial, seenOf]),
+      fun h3 => absurd h3 (by simp [Launch.initial, seenOf]),
+      fun h4 => absurd h4 (by simp [Launch.initial, seenOf])⟩, [], .nil _⟩).1
+
+/-- UNSIGNED helper (round 20). **The head facts at every memory from the bundle**
+`K22Count2Prem` (as `genK22C_run_count2_segInv` derives them). -/
+theorem k22Count2Prem_hhead {σ : DistState} {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
+    (h : RankClearBarrier clearCfg) {L : LayoutParams} {rank : Rank} {bx : Nat} {a : ScaleArgs}
+    {tx : Nat} {f0 : Expr.Frame} {g : Nat} (hag : a.worker.agent = .thread a.worker.cta g tx)
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) :
+    ∀ σ', ∃ g1 g2 g3,
+      K22HeadRuns cfg clearCfg a.worker tx ((k22P0 cfg clearCfg f0 tx).frame σ') g1 g2 g3 := by
+  have htid' : a.worker.tid.isSome = Bool.true := by rw [P.htid]; rfl
+  have htx := P.htx
+  have h4 := P.h4
+  have h8 := P.h8
+  have hsm := P.hsm
+  have hlt := P.hlt
+  have hb := P.hb
+  have hner := P.hner
+  have hnrr := P.hnrr
+  have hrb8 := P.hrb8
+  have hsm' : (L.numExperts + 4 - 1) / 4 ≤ bx := by
+    simpa [LayoutParams.smBegin, h4] using hsm
+  have key : ((bx : Int) - ((L.numExperts : Int) + 3) / 4) * 8 = (L.rankBegin bx : Int) := by
+    simp only [LayoutParams.rankBegin, LayoutParams.smBegin, h4, h8]
+    omega
+  have hlt' : (L.rankBegin bx : Int) < L.numRanks := by exact_mod_cast hlt
+  exact fun σ' => genK22C_headRuns_of_frame cfg clearCfg h bx tx g a.worker htx P.hctx P.hk hag htid'
+    P.hstE P.hst _ P.hf P.hph P.hbx P.heps P.hne P.hrps P.hnr (by omega) ⟨by omega, by omega⟩
+    ⟨by omega, by omega⟩ (by rw [key]; exact_mod_cast hrb8) ⟨by rw [key]; omega, by rw [key]; exact hlt'⟩
+
+/-- UNSIGNED (round 20). **The count-4 frame premise `hfr4` on runs.** On every run of the
+generated launch from its initial configuration, a ready cursor `p` at count 4 of launch thread
+`a` (thread `tx` of rank CTA `bx`, with its bundle `K22Count2Prem`) has a frame in the run's memory
+that meets `K22TailInv`. The witness chain `K22ChainInvW` gives the count-2 segment step from
+`x2`; there `genK22C_run_count2_segInv` gives `K22SegInv`, `genK22C_rankSeg_framed` carries it to
+the segment's end frame `f'` and keeps every cell outside `k22TokLoopW`,
+`genK22C_rankBarrier_resume_names` gives `p`'s names from `f'`, and the two range cells keep their
+values from `f'` to the run's end (`k22Var_notW`, `k22_step_segment_cell`, `K22LocalEq`).
+`k22TailInv_of_segInv` concludes. The premises beyond the bundle are named: `ha` (scoped
+allocations), `hL` (`L.threads = 256`), `hsum` (the storage of `rank_begin_idx` is not `sum`'s),
+`hout` (`num_tokens_per_rank` in the start frame is the pinned tensor) and `hown`. -/
+theorem genK22C_run_hfr4 (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat) {a : ScaleArgs}
+    (hth : threads a.threadAgent = some a) {g tx : Nat} {f0 : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g tx)
+    (hag : a.worker.agent = .thread a.worker.cta g tx) (P : K22Count2Prem σ cfg L rank bx a tx f0)
+    (ha : AllocsScoped a.worker) (hL : L.threads = 256)
+    (hsum : a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum)
+    (hout : ∃ r, f0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (σI : DistState)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' tx) :
+    ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → seenOf s.history a.threadAgent = 4 →
+      K22TailInv L rank bx tx a.worker (p.frame s.mem) := by
+  intro s p cs' rs hpc h4
+  have hhead := k22Count2Prem_hhead h hag P
+  obtain ⟨-, -, -, W4⟩ := genK22C_run_chainInvW env σ threads cfg clearCfg h he hr L P.hc hth hA hag
+    P.htxq P.hf0 P.hctx hhead σI hown rs
+  obtain ⟨x2, y2, p2, k, vs, p3, σ3, k3, ws, ⟨⟨cs2, r2⟩, hx2, h2, st2, hn2⟩, hk, hc3, hw, hE⟩ :=
+    W4 h4 p hpc
+  obtain ⟨htodo, hpend, hSeg, hnames⟩ := genK22C_run_count2_segInv env σ threads cfg clearCfg h he hr
+    L rank bx P.hc hth hA hag P.htxq P.hf0 P.htx P.hctx P.hk P.htid P.hcta P.hstR P.hstE P.hst P.hsb
+    P.hse P.hstb P.hste P.hf P.hph P.hbx P.heps P.hne P.hrps P.hnr P.htok P.hnt P.hth' P.hfi P.hfj
+    P.hfree P.h4 P.h8 P.hsm P.hlt P.hb P.hner P.hnrr P.hrb8 σI hown r2 hx2 h2
+  obtain ⟨-, hsig, -, hterm, hph2, hthr⟩ := k22ChainInv_rankCur env σ threads cfg clearCfg h he hr L
+    hag hhead (genK22C_run_chainInv env σ threads cfg clearCfg h he hr L P.hc hth hA hag P.htxq P.hf0
+      hhead σI hown r2) h2 hx2
+  obtain ⟨f', hrun, hnm, hfx, hfl⟩ := genK22C_rankBarrier_resume_names cfg clearCfg h hr a.worker
+    a.signalRegion htodo hsig hpend hterm hag P.hctx (k22Worker_tid a) hthr hph2 x2.mem hn2 hk hc3 hw
+  obtain ⟨hW, -, hg⟩ := genK22C_rankSeg_framed cfg clearCfg h hr L rank bx tx a.worker P.hctx ha hL
+    P.htx (by rw [P.h8]) (p2.frame x2.mem) hSeg
+  obtain ⟨hSeg', hkeep⟩ := hg f' hrun
+  have hX := genK22C_rankSeg_namesExt cfg clearCfg h hr a.worker
+    (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) P.hctx
+    (k22Worker_tid a) hrun
+  have hl2 : ∀ n, n ∉ [`expert_begin, `expert_end] → (n == SyncCut.phaseName) = Bool.false →
+      f'.names.lookup n = (k22HeadPre a.worker tx ++ f0.names).lookup n := fun n h1 h2 => by
+    rw [hX.lookup h1]
+    show p2.names.lookup n = _
+    rw [hnames, lookup_cons_ne h2, lookup_cons_ne h2]
+  have hlb : f'.names.lookup `rank_begin_idx = some (.region (k22Var a.worker `rank_begin_idx)) := by
+    rw [hl2 _ (by decide) (by decide)]
+    rfl
+  have hle : f'.names.lookup `rank_end_idx = some (.region (k22Var a.worker `rank_end_idx)) := by
+    rw [hl2 _ (by decide) (by decide)]
+    rfl
+  have hout' : ∃ r, f'.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks] := by
+    rw [hl2 _ (by decide) (by decide)]
+    simp only [k22HeadPre, List.cons_append]
+    repeat rw [lookup_cons_ne (by decide)]
+    exact hout
+  have hfs := genK22C_segFrame env σ threads cfg clearCfg a.threadAgent (.ok p2)
+  obtain ⟨hcode2, hnf2⟩ := genK22C_rankRest_code cfg clearCfg h hr htodo hsig
+  obtain ⟨hseg2, -⟩ := genLaunchC_program_nested (env := env) (σ := σ) (cfg := cfg)
+    (clearCfg := clearCfg) hth (p := p2) (.inr hnf2)
+  obtain ⟨-, hwr2⟩ := Nested.program_segment_flat a.worker a.signalRegion
+    (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) hnf2 hpend x2.mem
+  have hmem : ∀ n, a.worker.storage n = n.toString →
+      (∀ m ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+        a.worker.storage n ≠ a.worker.storage m) →
+      ∀ q ∈ regionSet (k22Var a.worker n), (p.frame s.mem).memory.cell q = f'.memory.cell q := by
+    intro n hst hne q hq
+    have hqW := k22Var_notW L rank bx tx a.worker hne q hq
+    have e := k22Var_mem_addr P.htid hst hq
+    calc s.mem.cell q = y2.mem.cell q := by rw [e]; exact hE _ rfl _
+      _ = x2.mem.cell q := k22_step_segment_cell st2 hx2 hfs (by
+          rw [hseg2, hwr2, hcode2]; exact fun hm => hqW (hW hm))
+      _ = f'.memory.cell q := (hkeep q hqW).symm
+  exact k22TailInv_of_segInv L rank a.worker hSeg' hlb hle hsum hout' hnm hfx hfl
+    (fun q hq => hq.elim (hmem _ P.hstb P.hsb q) (hmem _ P.hste P.hse q))
+
+/-- UNSIGNED (round 20). **`genK22C_run_seg4_frame` without `hfr4`**: a count-4 segment
+occurrence of launch thread `a` is empty or has the `DL:147–152` footprint from a frame meeting
+`K22TailInv`, with `hfr4` discharged by `genK22C_run_hfr4` under the bundle `K22Count2Prem` and
+the named premises `ha`, `hL`, `hsum`, `hout` and `hown`. -/
+theorem genK22C_run_seg4_frameW (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat) {a : ScaleArgs}
+    (hth : threads a.threadAgent = some a) {g tx : Nat} {f0 : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g tx)
+    (hag : a.worker.agent = .thread a.worker.cta g tx) (P : K22Count2Prem σ cfg L rank bx a tx f0)
+    (ha : AllocsScoped a.worker) (hL : L.threads = 256)
+    (hsum : a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum)
+    (hout : ∃ r, f0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (σI : DistState)
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' tx)
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs f)
+    {i : Nat} {R W : Set Addr} (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (h4 : seenOf (f.history.take i) a.threadAgent = 4) :
+    (R = ∅ ∧ W = ∅) ∨ ∃ fr, K22TailInv L rank bx tx a.worker fr ∧
+      R = (stmtsFx a.worker ((armOf (dl118C cfg clearCfg)).drop 9 ++ (genBodyC cfg clearCfg).drop 16)
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).reads fr ∧
+      W = (stmtsFx a.worker ((armOf (dl118C cfg clearCfg)).drop 9 ++ (genBodyC cfg clearCfg).drop 16)
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).writes fr :=
+  genK22C_run_seg4_frame env σ threads cfg clearCfg h he hr L rank bx P.hc hth hA hag P.htxq P.hf0
+    P.hctx (k22Count2Prem_hhead h hag P) σI hown
+    (genK22C_run_hfr4 env σ threads cfg clearCfg h he hr L rank bx hth hA hag P ha hL hsum hout σI hown)
+    r hx h4
+
+/-- UNSIGNED (round 20). **Count 4 against count 4 without `hfr4`**: `genK22C_run_seg4_noConflict`
+with both threads' `hfr4` discharged by `genK22C_run_hfr4`. Two different threads `tx ≠ tx'` of
+rank CTA `bx`, each with its bundle `K22Count2Prem` and the named premises of
+`genK22C_run_seg4_frameW`, never access one cell in their count-4 segments with one of them
+writing it. -/
+theorem genK22C_run_seg4_noConflictW (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat)
+    (hb31 : L.rankBegin bx + 256 < 2^31) (hc8 : L.rankCount bx ≤ 8)
+    (hcN : L.rankBegin bx + L.rankCount bx ≤ L.numRanks) (hL : L.threads = 256) (σI : DistState)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {g tx g' tx' : Nat} {f0 f0' : Expr.Frame}
+    (hA : a.threadAgent = .thread a.worker.cta g tx) (hag : a.worker.agent = .thread a.worker.cta g tx)
+    (hA' : a'.threadAgent = .thread a'.worker.cta g' tx')
+    (hag' : a'.worker.agent = .thread a'.worker.cta g' tx') (hne : tx ≠ tx')
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) (P' : K22Count2Prem σ cfg L rank bx a' tx' f0')
+    (ha : AllocsScoped a.worker) (ha' : AllocsScoped a'.worker)
+    (hsum : a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum)
+    (hsum' : a'.worker.storage `rank_begin_idx ≠ a'.worker.storage `sum)
+    (hout : ∃ r, f0.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (hout' : ∃ r, f0'.names.lookup `num_tokens_per_rank = some (.region r) ∧
+      r.base = ⟨.global rank, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks])
+    (hown : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g', o.owner ≠ .thread a.worker.cta g' tx)
+    (hown' : ∀ x ch y cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σI) cs' x →
+      step (genLaunchC env σ threads cfg clearCfg) x ch y →
+      ch ≠ .agent a'.threadAgent → ∀ ext, y.history = x.history ++ ext → ∀ o ∈ ext,
+        ∀ g'', o.owner ≠ .thread a'.worker.cta g'' tx')
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σI) cs f)
+    {i j : Nat} {R W R' W' : Set Addr}
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (h4 : seenOf (f.history.take i) a.threadAgent = 4)
+    (h4' : seenOf (f.history.take j) a'.threadAgent = 4)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False :=
+  genK22C_run_seg4_noConflict env σ threads cfg clearCfg h he hr L rank bx P.hc hb31 hc8 hcN σI hth
+    hth' hA hag hA' hag' P.htid P'.htid hne P.htx P'.htx P.htxq P'.htxq P.hf0 P'.hf0 P.hctx P'.hctx
+    ha ha' (k22Count2Prem_hhead h hag P) (k22Count2Prem_hhead h hag' P') hown hown'
+    (genK22C_run_hfr4 env σ threads cfg clearCfg h he hr L rank bx hth hA hag P ha hL hsum hout σI hown)
+    (genK22C_run_hfr4 env σ threads cfg clearCfg h he hr L rank bx hth' hA' hag' P' ha' hL hsum' hout'
+      σI hown')
+    r hx hy h4 h4' hax hay hwr
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
