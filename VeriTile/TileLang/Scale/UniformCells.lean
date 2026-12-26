@@ -191,11 +191,12 @@ theorem threadLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {allocs : List Allocation}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     (h : Cells.uniformCheck (Cells.scalarCells allocs) body = .ok ())
+    (hr : ThreadReturn.hasReturn body = Bool.false)
     (hw : (WarpShuffle.rewrite body).2 = 0) :
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start := by
   funext actor
-  simp only [threadLaunchAtCells, h, WarpShuffle.generatedStart_none hw]
+  simp only [threadLaunchAtCells, h, WarpShuffle.generatedStart_none hr hw]
   rfl
 
 /-- UNSIGNED (#2804 P14). With a warp exchange site, a participating thread of a body that passes
@@ -260,11 +261,12 @@ theorem rewrittenLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Un
     {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
     (hu : Cells.uniformCheck (Cells.scalarCells (allocs.getD [])) code = .ok ())
+    (hr : ThreadReturn.hasReturn code = Bool.false)
     (hw : (WarpShuffle.rewrite code).2 = 0) :
     (rewrittenLaunchAtCells plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAtCells, hb]
-  rw [threadLaunchAtCells_start hu hw, ← entry_agent allocs a]
+  rw [threadLaunchAtCells_start hu hr hw, ← entry_agent allocs a]
   exact Scale.threadLaunch_start (env := env) (withAllocs_entry h)
 
 /-- UNSIGNED (F20, #2804). Footprint soundness at scoped cursors, from F16. -/
