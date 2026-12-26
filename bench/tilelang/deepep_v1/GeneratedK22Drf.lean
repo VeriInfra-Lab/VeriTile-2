@@ -218,6 +218,23 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `K22TensorsScoped`. `hown` is asked only at reachable configurations and follows from
    `K22SimRel` under `LocalStep` (`genK22C_hown_sim`); `genK22C_segOcc_rank2_init` composes them.
 
+**Round 14 (§29).**
+
+26. **The two-thread consumers from the initial configuration.** `K22Count2Prem` bundles one
+   thread's start-frame, storage and launch premises of `genK22C_run_count2_hfr`;
+   `genK22C_hfr_init` gives that thread's `hfr` from the bundle, with `hown` from
+   `genK22C_hown_sim`. `genK22C_run_seg2_noConflict_init`, `genK22C_run_noRace_seen_init` and
+   `genK22C_run1_noRace_seen_init` are the three consumers with `hfr` (and `hfr'`) discharged for
+   both threads; `AllocsScoped` comes from `k22Worker_allocsScoped`.
+27. **The two tensor premises from the pinned argument shape.** `K22PinnedTensors rank a`: every
+   region argument is one of the four kernel parameters (`DL:78`), bound to rank `rank`'s global
+   tensor of that name. It gives `K22TensorsScoped` (`k22TensorsScoped_of_pinned`: global
+   addresses are visible to every agent) and `K22TensorsRead` (`k22TensorsRead_of_pinned`: of the
+   read names only `topk_idx` is a parameter, and its region is in `k22Extra`).
+   `k22PinTensors_pinned` shows the shape for the four-parameter list followed by integer
+   captures. `genBodyC_noWarp` discharges the no-site premise #2804 P14 added to
+   `threadLaunchAtCells_start`, where §§19 and 22 read the launch's start.
+
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
 the classes from the counts under `LocalStep` and the frame premise `hfr`, which §28 discharges
@@ -3024,6 +3041,12 @@ theorem k22NoReservedBinder_of_valid {threads : Agent → Option ScaleArgs}
     K22NoReservedBinder threads :=
   noReservedBinder_of_valid hv
 
+/-- UNSIGNED helper (round 14). The lowered body with the clear barrier has no warp exchange site,
+so its participants start at `ScaleArgs.initialCursor` (#2804 P14, `WarpShuffle.generatedStart_none`). -/
+theorem genBodyC_noWarp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    (WarpShuffle.rewrite (genBodyC cfg clearCfg)).2 = 0 := by
+  unfold genBodyC; split <;> (obtain ⟨e, r⟩ := cfg; cases e <;> cases r <;> decide +kernel)
+
 /-- UNSIGNED. **`K22StartPhase` for `k22WalkG` on the generated launch.** Since round 8 it needs no
 binder premise: a participant's start frame exists only for valid arguments, whose grid binders
 avoid the internal phase name (`k22_phase_not_binder`). A refused start (failed cell check, identity mismatch, invalid
@@ -3040,14 +3063,14 @@ theorem genK22C_startPhase (env : Dist.Launch Unit) (σ : DistState)
   simp only [genLaunchC, Nested.threadLaunchAtCells] at hs
   split at hs
   · cases hx : threads a with
-    | none => simp [Scale.threadLaunchAt, Scale.threadLaunch, hx] at hs
+    | none => simp [hx] at hs
     | some x =>
-      simp only [Scale.threadLaunchAt, Scale.threadLaunch, hx, Option.map_some,
-        Option.some.injEq] at hs
+      simp only [hx, Option.map_some, Option.some.injEq] at hs
       subst hs
       split
       · next hax =>
         subst hax
+        rw [WarpShuffle.generatedStart_none (genBodyC_noWarp cfg clearCfg)]
         cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
         | error e => exact herr e
         | ok p =>
@@ -3723,14 +3746,14 @@ theorem genK22C_topkG_start (env : Dist.Launch Unit) (σ : DistState)
   simp only [genLaunchC, Nested.threadLaunchAtCells] at hs
   split at hs
   · cases hx : threads a with
-    | none => simp [Scale.threadLaunchAt, Scale.threadLaunch, hx] at hs
+    | none => simp [hx] at hs
     | some x =>
-      simp only [Scale.threadLaunchAt, Scale.threadLaunch, hx, Option.map_some,
-        Option.some.injEq] at hs
+      simp only [hx, Option.map_some, Option.some.injEq] at hs
       subst hs
       split
       · next hax =>
         subst hax
+        rw [WarpShuffle.generatedStart_none (genBodyC_noWarp cfg clearCfg)]
         cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
         | error e => trivial
         | ok q =>
@@ -6042,5 +6065,296 @@ theorem genK22C_segOcc_rank2_init (env : Dist.Launch Unit) (σ : DistState)
       (genK22C_hown_sim env σ threads cfg clearCfg L rank initH hloc hR (by rw [hagt, hcta]))
       hm hthr hTr hTs)
     (by simp [Launch.initial]) hx h2
+
+/-! ## 29. The two-thread consumers from the initial configuration, and the tensor premises (round 14)
+
+`K22Count2Prem` bundles the per-thread premises of `genK22C_run_count2_hfr` other than the CTA's
+roster facts and `hown`. With it, `genK22C_hfr_init` discharges `hfr` for one thread on runs from
+the initial configuration, and the three two-thread consumers of §§23 and 25 are restated with
+`hfr` (and `hfr'`) discharged for both threads. The named launch premises `K22TensorsRead` and
+`K22TensorsScoped` follow from the pinned shape of the tensor arguments, `K22PinnedTensors`: every
+region argument is one of the kernel's four parameters
+`get_dispatch_layout_main(topk_idx, num_tokens_per_rank, num_tokens_per_expert, is_token_in_rank)`,
+bound to the global tensor of that name on the thread's rank. -/
+
+/-- UNSIGNED (round 14). **One thread's premises of `genK22C_run_count2_hfr`**, other than the
+CTA's roster facts (`hm`, `hthr`) and `hown` (discharged by `genK22C_hown_sim`): the lowering's
+allocations, the thread's start frame `f0`, its storage, the layout bounds at `bx`, and the two
+named launch premises on its tensors. -/
+structure K22Count2Prem (σ : DistState) (cfg : K22BarrierCfg) (L : LayoutParams) (rank : Rank)
+    (bx : Nat) (a : ScaleArgs) (tx : Nat) (f0 : Expr.Frame) : Prop where
+  hc : LoweredAllocs cfg
+  htxq : evalQueryNat a `T.get_thread_binding none = .ok tx
+  hf0 : a.toExecFrame σ none = .ok f0
+  htx : tx < 256
+  hctx : a.worker.allocs = k22Allocs
+  hk : K22Consts a.worker.consts
+  htid : a.worker.tid = some tx
+  hcta : a.worker.cta = Layout.layoutCta rank bx
+  hstR : a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread"
+  hstE : a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_end_idx
+  hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
+  hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+    a.worker.storage `rank_begin_idx ≠ a.worker.storage n
+  hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
+    a.worker.storage `rank_end_idx ≠ a.worker.storage n
+  hstb : a.worker.storage `rank_begin_idx = (`rank_begin_idx : Name).toString
+  hste : a.worker.storage `rank_end_idx = (`rank_end_idx : Name).toString
+  hf : K22StartFrame f0
+  hph : f0.names.lookup SyncCut.phaseName = none
+  hbx : f0.names.lookup `bx = some (.integer bx)
+  heps : f0.names.lookup `experts_per_sm = some (.integer 4)
+  hne : f0.names.lookup `num_experts = some (.integer L.numExperts)
+  hrps : f0.names.lookup `ranks_per_sm = some (.integer 8)
+  hnr : f0.names.lookup `num_ranks = some (.integer L.numRanks)
+  htok : ∃ r, f0.names.lookup `is_token_in_rank = some (.region r) ∧
+    r.base = ⟨.global rank, "is_token_in_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numTokens, L.numRanks]
+  hnt : f0.names.lookup `num_tokens = some (.integer L.numTokens)
+  hth' : f0.names.lookup `threads = some (.integer 256)
+  hfi : f0.fixed.contains `i = Bool.false
+  hfj : f0.fixed.contains `j = Bool.false
+  hfree : ∀ m ∈ k22TokNames ++ rankHeadScalars, f0.names.lookup m = none
+  h4 : L.expertsPerSM = 4
+  h8 : L.ranksPerSM = 8
+  hsm : L.smBegin ≤ bx
+  hlt : L.rankBegin bx < L.numRanks
+  hb : bx * 4 + 4 < 2^31
+  hner : L.numExperts + 4 < 2^31
+  hnrr : L.numRanks < 2^31
+  hrb8 : L.rankBegin bx + 8 < 2^31
+  hTr : K22TensorsRead L rank a
+  hTs : K22TensorsScoped a
+
+/-- UNSIGNED (round 14). **`hfr` of one thread on runs from the initial configuration, from its
+bundle**: `genK22C_run_count2_hfr` with `hown` from `genK22C_hown_sim`, under writer 1's
+`LocalStep` and `K22SimRel` at the initial configuration (for instance `genK22C_simRel_init`). -/
+theorem genK22C_hfr_init (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (bx : Nat)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a) {tx : Nat} {f0 : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) :
+    ∀ s p cs', Run (genLaunchC env σ threads cfg clearCfg)
+        ((genLaunchC env σ threads cfg clearCfg).initial σ) cs' s →
+      s.pc a.threadAgent = some (.ready (.ok p)) → seenOf s.history a.threadAgent = 2 →
+      p.todo = k22RankRest cfg clearCfg →
+      p.signals = [] ∧ p.pending = none ∧
+      K22SegInv L rank bx tx (k22TokLoopW L rank bx tx a.worker.storage) (p.frame s.mem) ∧
+      RegionsIn k22SegReadNames (k22Extra L rank) (p.frame s.mem) ∧
+      Expr.Scoped a.worker.agent (p.frame s.mem).names :=
+  genK22C_run_count2_hfr env σ threads cfg clearCfg h he hr L rank bx P.hc hth hagt hwag P.htxq
+    P.hf0 P.htx P.hctx P.hk P.htid P.hcta P.hstR P.hstE P.hst P.hsb P.hse P.hstb P.hste P.hf P.hph
+    P.hbx P.heps P.hne P.hrps P.hnr P.htok P.hnt P.hth' P.hfi P.hfj P.hfree P.h4 P.h8 P.hsm P.hlt
+    P.hb P.hner P.hnrr P.hrb8
+    (genK22C_hown_sim env σ threads cfg clearCfg L rank initH hloc hR (by rw [hagt, P.hcta]))
+    hm hthr P.hTr P.hTs
+
+/-- UNSIGNED (round 14). **Two rank-segment occurrences on a run from the initial configuration do
+not conflict**, with `hfr` discharged for both threads: `genK22C_run_seg2_noConflict` with
+`genK22C_hfr_init` for each thread. What stays named is `LocalStep`, `K22SimRel` at the initial
+configuration, the CTA's roster facts and each thread's bundle `K22Count2Prem`. -/
+theorem genK22C_run_seg2_noConflict_init (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {cs : Schedule} {f : Config (Except String Cursor)}
+    (r : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) cs f)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {bx tx tx' g g' : Nat} {f0 f0' : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hne : tx ≠ tx') (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    {members : List Agent}
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) (P' : K22Count2Prem σ cfg L rank bx a' tx' f0')
+    {i j : Nat} {R W R' W' : Set Addr}
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    (h2 : seenOf (f.history.take i) a.threadAgent = 2)
+    (h2' : seenOf (f.history.take j) a'.threadAgent = 2)
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true) : False :=
+  genK22C_run_seg2_noConflict env σ threads cfg clearCfg h hr L rank h256 P.h8.le initH hloc hR r
+    hth hth' hagt hagt' hwag hwag' P.hsm P.htx P'.htx hne hwt hwt' P.hcta P'.hcta P.hctx P'.hctx
+    (k22Worker_allocsScoped a) (k22Worker_allocsScoped a')
+    (genK22C_hfr_init env σ threads cfg clearCfg h he hr L rank bx initH hloc hR hth hagt hwag hm
+      hthr P)
+    (genK22C_hfr_init env σ threads cfg clearCfg h he hr L rank bx initH hloc hR hth' hagt' hwag' hm
+      hthr P')
+    (by simp [Launch.initial]) (by simp [Launch.initial]) hx hy h2 h2' hax hay hwr
+
+/-- UNSIGNED (round 14). **The run-level DRF classes from the counts, with `hfr` discharged for
+both threads**: `genK22C_run_noRace_seen` with `genK22C_hfr_init` for each thread. -/
+theorem genK22C_run_noRace_seen_init (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (h256 : L.threads = 256)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' g g' : Nat} {f0 f0' : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hne : tx ≠ tx') (hwt : a.worker.thread = some (g, tx)) (hwt' : a'.worker.thread = some (g', tx'))
+    (P : K22Count2Prem σ cfg L rank bx a tx f0) (P' : K22Count2Prem σ cfg L rank bx a' tx' f0')
+    {i j : Nat} {R W R' W' : Set Addr} (hij : i < j)
+    (hx : f.history[i]? = some (.segment a.threadAgent R W))
+    (hy : f.history[j]? = some (.segment a'.threadAgent R' W'))
+    {p : Addr} {k k' : AccessKind} {m m' : Dist.Mode}
+    (hax : (Occurrence.segment a.threadAgent R W).access p k m)
+    (hay : (Occurrence.segment a'.threadAgent R' W').access p k' m')
+    (hwr : k.writes = Bool.true ∨ k'.writes = Bool.true)
+    (hcnt : (seenOf (f.history.take i) a.threadAgent = 0 ∧
+        seenOf (f.history.take j) a'.threadAgent = 2) ∨
+      (seenOf (f.history.take i) a.threadAgent = 2 ∧
+        seenOf (f.history.take j) a'.threadAgent = 0) ∨
+      (seenOf (f.history.take i) a.threadAgent = 2 ∧
+        seenOf (f.history.take j) a'.threadAgent = 2)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
+  genK22C_run_noRace_seen cfg clearCfg h hr L rank h256 P.h8.le env σ threads initH hloc hR run hros
+    hlen hnd hthr hinit hm hth hth' hagt hagt' hwag hwag' P.hsm P.htx P'.htx hne hwt hwt' P.hcta
+    P'.hcta P.hctx P'.hctx (k22Worker_allocsScoped a) (k22Worker_allocsScoped a')
+    (genK22C_hfr_init env σ threads cfg clearCfg h he hr L rank bx initH hloc hR hth hagt hwag hm
+      hthr P)
+    (genK22C_hfr_init env σ threads cfg clearCfg h he hr L rank bx initH hloc hR hth' hagt' hwag' hm
+      hthr P')
+    hij hx hy hax hay hwr hcnt
+
+/-- UNSIGNED (round 14). **The DL-85 rank barrier orders the rank segment and the reductions after
+it, with `hfr` discharged**: `genK22C_run1_noRace_seen` with `genK22C_hfr_init` for the first
+thread (the second thread's premise there is its count, not a frame fact). -/
+theorem genK22C_run1_noRace_seen_init (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (initH : DistState)
+    (hloc : LocalStep (genLaunchC env σ threads cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank))
+    {u0 : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH ((genLaunchC env σ threads cfg clearCfg).initial σ) u0)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genLaunchC env σ threads cfg clearCfg)
+      ((genLaunchC env σ threads cfg clearCfg).initial σ) sched f)
+    {members : List Agent} {bx : Nat}
+    (hros : env.roster (k22Phase (Layout.layoutCta rank bx)) = some members)
+    (hlen : members.length = 256) (hnd : members.Nodup)
+    (hthr : ∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta rank bx) g t)
+    (hinit : env.initialCount (k22Phase (Layout.layoutCta rank bx)) = 0)
+    (hm : ∀ x : ScaleArgs, threads x.threadAgent = some x → ∀ g t,
+      x.threadAgent = .thread (Layout.layoutCta rank bx) g t → x.threadAgent ∈ members)
+    {a a' : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hth' : threads a'.threadAgent = some a') {tx tx' : Nat} {f0 : Expr.Frame}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hagt' : a'.threadAgent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hwag' : a'.worker.agent = .thread (Layout.layoutCta rank bx) (tx' / 32) tx')
+    (P : K22Count2Prem σ cfg L rank bx a tx f0)
+    {i j : Nat} {x y : Occurrence} (hij : i < j) (hx : f.history[i]? = some x)
+    (hy : f.history[j]? = some y) (hpy : y.program? = some a'.threadAgent) (p : Addr)
+    (hcnt : ((∃ R W, x = .segment a.threadAgent R W) ∧
+        seenOf (f.history.take i) a.threadAgent = 2 ∧
+        4 ≤ seenOf (f.history.take j) a'.threadAgent) ∨
+      (4 ≤ seenOf (f.history.take i) a.threadAgent ∧
+        seenOf (f.history.take j) a'.threadAgent = 2)) :
+    HB (genLaunchC env σ threads cfg clearCfg) f.history p i j :=
+  genK22C_run1_noRace_seen cfg clearCfg h hr L rank env σ threads initH hloc hR run hros hlen hnd
+    hthr hinit hm hth hth' hagt hagt' hwag hwag' P.hsm
+    (genK22C_hfr_init env σ threads cfg clearCfg h he hr L rank bx initH hloc hR hth hagt hwag hm
+      hthr P)
+    hij hx hy hpy p hcnt
+
+/-- The four tensor parameters of `get_dispatch_layout_main` (`DL:78`), each with the name of its
+global tensor. -/
+def k22Params : List (Name × VeriTile.Triton.RegionName) :=
+  [(`topk_idx, "topk_idx"), (`num_tokens_per_rank, "num_tokens_per_rank"),
+    (`num_tokens_per_expert, "num_tokens_per_expert"), (`is_token_in_rank, "is_token_in_rank")]
+
+/-- UNSIGNED named launch premise (round 14). **`K22PinnedTensors`**, the pinned shape of the
+tensor arguments: every region argument of the launch thread is one of the kernel's four tensor
+parameters (`k22Params`), bound to the global tensor of that name on rank `rank`. Scalar
+arguments (the factory captures of `K22FrameCaptures`) are not constrained. -/
+def K22PinnedTensors (rank : Rank) (a : ScaleArgs) : Prop :=
+  ∀ n r, (n, Expr.Scalar.region r) ∈ a.tensors →
+    r.base.space = .global rank ∧ (n, r.base.region) ∈ k22Params
+
+/-- UNSIGNED (round 14). **`K22TensorsScoped` from the pinned shape**: every region argument is
+global, and a global address is visible to every agent (`ViewName.visible_global`). -/
+theorem k22TensorsScoped_of_pinned {rank : Rank} {a : ScaleArgs} (hp : K22PinnedTensors rank a) :
+    K22TensorsScoped a := by
+  intro n r hm
+  have hb : r.base = ⟨.global rank, r.base.region, r.base.offset⟩ := by rw [← (hp n r hm).1]
+  rw [hb]
+  exact ViewName.visible_global _ _ _ _
+
+/-- UNSIGNED (round 14). **`K22TensorsRead` from the pinned shape**: of the names in
+`k22SegReadNames` only `topk_idx` is a kernel parameter, and the pinned `topk_idx` region is the
+global `topk_idx` tensor of rank `rank`, which lies in `k22Extra`. -/
+theorem k22TensorsRead_of_pinned (L : LayoutParams) {rank : Rank} {a : ScaleArgs}
+    (hp : K22PinnedTensors rank a) : K22TensorsRead L rank a := by
+  intro n hn r hm q hq
+  obtain ⟨hs, hpn⟩ := hp n r hm
+  simp only [k22Params, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hpn
+  rcases hpn with ⟨rfl, hrg⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩
+  · exact .inr (.inr ⟨hq.1.trans hs, hq.2.trans hrg⟩)
+  all_goals exact absurd hn (by decide)
+
+/-- The pinned tensor list on rank `rank`: the four parameters, each bound to its global tensor. -/
+def k22PinTensors (rank : Rank) : List (Name × Expr.Scalar) :=
+  k22Params.map fun q =>
+    (q.1, .region { base := ⟨.global rank, q.2, 0⟩, axes := [], dtype := .int })
+
+/-- UNSIGNED (round 14). **The pinned list has the pinned shape**: a launch thread whose tensors
+are `k22PinTensors rank` followed by integer captures meets `K22PinnedTensors rank`, and so
+`K22TensorsRead` and `K22TensorsScoped`. -/
+theorem k22PinTensors_pinned {rank : Rank} {a : ScaleArgs} {cs : List (Name × Expr.Scalar)}
+    (hcs : ∀ q ∈ cs, ∃ v, q.2 = .integer v) (ht : a.tensors = k22PinTensors rank ++ cs) :
+    K22PinnedTensors rank a := by
+  intro n r hm
+  rw [ht] at hm
+  rcases List.mem_append.1 hm with hm | hm
+  · obtain ⟨⟨n', rg⟩, hq, he⟩ := List.mem_map.1 hm
+    simp only [Prod.mk.injEq, Expr.Scalar.region.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    exact ⟨rfl, hq⟩
+  · obtain ⟨v, hv⟩ := hcs _ hm
+    cases hv
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
