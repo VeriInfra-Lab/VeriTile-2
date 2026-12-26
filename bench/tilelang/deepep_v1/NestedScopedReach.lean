@@ -1,22 +1,16 @@
 import VeriTile.TileLang.Scale.NestedLaunchAt
-import VeriTile.TileLang.Scale.SoundAt
-import bench.tilelang.deepep_v1.ReachWrap
 import bench.tilelang.deepep_v1.UnrollScopedReach
-import VeriTile.Meta.StatementAudit
 
 namespace VeriTile.Bench.DeepEP.NestedScopedReach
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.DeepEP.ReachWrap
-open VeriTile.Bench.DeepEP.UnrollScopedReach (GoodNext GoodRes goodNext_finish scoped_cons scoped_int
-  scoped_clear scoped_nil resolveCut_good emitActions_good cutAfter_good)
-open private resolveAtom resolveGuard from VeriTile.TileLang.Scale.Cursor
-open private result from VeriTile.TileLang.Scale.CursorEvent
-open private assign from VeriTile.TileLang.DSL.Expr
+open VeriTile.Bench.DeepEP.UnrollScopedReach (GoodNext goodNext_finish cutAfter_good CurGood)
 
 /-! ## Resolved cuts
 
-The program-independent resolver lemmas (`GoodNext` through `cutAfter_good`) are imported from
-`UnrollScopedReach` (#2957 follow-up F1); this module keeps only the `Nested.program` part. -/
+The resolver lemmas (`GoodNext` … `emitActions_good`), the cut after a walk (`cutAfter_good`,
+for any cursor, so also for `Nested.resume p r`) and the invariant `CurGood` are those of
+`UnrollScopedReach` (#2957 follow-up F1); this module keeps only the `Nested.program` facts. -/
 
 /-- UNSIGNED. **One step of the nested-site program keeps the names scoped** and issues a
 singleton group of the thread's own agent (`Nested.walk_sound_lib`, field `keeps`). -/
@@ -42,12 +36,6 @@ theorem next_good {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt ctx 
       rw [hc]; exact cutAfter_good hf n hc
 
 /-! ## Reachable program states of a nested-site launch -/
-
-/-- The invariant of a reachable program state of agent `a`: a ready cursor has scoped names, and
-a waiting one holds a singleton group of `a` whose continuations have scoped names. -/
-def CurGood (a : Agent) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
-  | .ready pc => ∀ p, pc = .ok p → Expr.Scoped a p.names
-  | .waiting h t k => t = [] ∧ h.actor = a ∧ ∀ vs p, k vs = .ok p → Expr.Scoped a p.names
 
 /-- UNSIGNED. **Reachable states of a nested-site program.** If agent `a` runs the nested-site
 program of a worker acting as `a`, with a sound library, from a start whose names are scoped,
@@ -80,13 +68,7 @@ theorem reach_good {l : Launch (Except String Cursor)} {a : Agent} {ctx : Worker
   | fire _ _ ih => exact fun p hp => ih.2.2 _ _ hp
 
 /-- Every started agent of `l` runs a nested-site program of a worker acting as itself, with a
-sound library, from a start whose names are scoped.
-
-Reuse caveat: this fails for a launch whose thread map also starts agents under the wrong warp
-index (for example the unpatched K24 `genThreads`, which admits `.thread ⟨r, [0]⟩ _ tx`): such an
-agent starts at a TileScale thread-identity error and runs the blocked program, not
-`Nested.program`. Launches built with `Nested.threadLaunchAtCells` meet it by `rfl`; launches
-built with `WarpOps.threadLaunch` need their own `program` equation. -/
+sound library, from a start whose names are scoped. -/
 def NestedStarts (l : Launch (Except String Cursor)) : Prop :=
   ∀ a pc, l.start a = some pc → (∀ p, pc = .ok p → Expr.Scoped a p.names) ∧
     ∃ ctx layout lib, l.program a = Nested.program ctx layout lib ∧ ctx.agent = a ∧
