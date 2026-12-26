@@ -86,6 +86,22 @@ branch (`prefix73`, `expert80`, the second `T.sync_threads()`, `copy91`, the cle
 patched `104`–`107`), whose segments read memory (int32 overflow checks), and which would remove
 that hypothesis.
 
+**Round 15.** `DD:73`–`DD:87`. The local segment `prefix73`, `expert80` reads `per_rank_buffer` and
+`per_expert_buffer` and adds in int32 with overflow checks, so it runs under the named memory
+premise `K23SumsInt` (satisfiable: `k23SumsInt_sat`, at `N = C = 1`): the int32 prefix sums of
+column `tx` of both buffers stay in int32, `expert_alignment` is positive, and the `T.ceildiv`
+intermediate `sum + A` and the product `ceildiv(sum, A) * A` stay in int32. The two serial loops
+are folded (`fold73`, `fold80`), the segment runs (`prefix73_run`, `expert80_run`, `seg73_run`),
+and the second `T.sync_threads()` follows, with halves `2` and `3` (`genK23_sync87_arrive`,
+`genK23_sync87_return`, `genK23_uwalk87`). The walk of every CTA 0 thread now reaches the `DD:87`
+return (`genK23_uwalk4`, trace `k23Own4`, premise `K23G4`), with the link `genK23_cta0_link4`, the
+discipline `k23Own4_disc` and `genK23_cta0_rosters4`, whose not-past hypothesis now allows every
+CTA 0 thread to run through `DD:87`. The round 13 walks `genK23_uwalk_iters`, `genK23_uwalk_lt_tl`
+and `genK23_uwalk_ge` are now corollaries of versions under any premise implying `K23CellsInt`
+(`genK23_uwalk_itersG`, `genK23_uwalk_lt_tlG`, `genK23_uwalk_geG`), with their statements
+unchanged. Open: `copy91`, the clears, `DD:99` and patched `104`–`107` through `.finish`, which
+would remove that hypothesis.
+
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -5005,6 +5021,31 @@ theorem genK23_next_error (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
     ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.error e) σ = .finish := by
   rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx]; rfl
 
+/-- Round 15. `genK23_uwalk_iters` under any premise `G` that implies `K23CellsInt`. -/
+theorem genK23_uwalk_itersG (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} {G : DistState → Prop}
+    (hGC : ∀ σ, G σ → K23CellsInt N E r tx σ) (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' : DistState) (z66 : Int) {R : List Statement} {tl : Trace}
+    (hk : ∀ vl wl σl, vl < E / N → -2^31 < wl → wl < 2^31 →
+      UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G
+        (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σl) vl [rb68 wl] [] R)) tl) :
+    ∀ (vs : List Nat) (v : Nat) (w : Int) (σa : DistState), v < E / N → -2^31 < w → w < 2^31 →
+      (∀ v' ∈ vs, v' < E / N) →
+      UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G
+        (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] vs R))
+        (vs.map (st68Tr N E r tx) ++ tl)
+  | [], v, w, σa, hv, hw0, hw1, _ => hk v w σa hv hw0 hw1
+  | v' :: vs, v, w, σa, hv, hw0, hw1, hvs => by
+    have hv' : v' < E / N := hvs v' (List.mem_cons_self ..)
+    refine .cons (fun _ h => by cases h) (fun σ₁ hG => ?_) (fun σ₁ e k _ hG hn => ?_)
+    · obtain ⟨z, hz, hw⟩ := (hGC _ hG hlt).2 v' hv'
+      exact ⟨_, _, genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw, rfl, rfl⟩
+    · obtain ⟨z, hz, hw⟩ := (hGC _ hG hlt).2 v' hv'
+      rw [genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw] at hn
+      cases hn
+      exact genK23_uwalk_itersG plan env σ₀ hGC hr htx hlt hE σ σ' σ'' z66 hk vs v' _ σ₁ hv' hw (Int32.toInt_lt _)
+        (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
+
 /-- Round 13. **The `DD:67` iterations after the first, as a uniform walk** (CTA 0, `tx < N`). -/
 theorem genK23_uwalk_iters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
@@ -5016,33 +5057,23 @@ theorem genK23_uwalk_iters (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
       (∀ v' ∈ vs, v' < E / N) →
       UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx)
         (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] vs R))
-        (vs.map (st68Tr N E r tx) ++ tl)
-  | [], v, w, σa, hv, hw0, hw1, _ => hk v w σa hv hw0 hw1
-  | v' :: vs, v, w, σa, hv, hw0, hw1, hvs => by
-    have hv' : v' < E / N := hvs v' (List.mem_cons_self ..)
-    refine .cons (fun _ h => by cases h) (fun σ₁ hG => ?_) (fun σ₁ e k _ hG hn => ?_)
-    · obtain ⟨z, hz, hw⟩ := (hG hlt).2 v' hv'
-      exact ⟨_, _, genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw, rfl, rfl⟩
-    · obtain ⟨z, hz, hw⟩ := (hG hlt).2 v' hv'
-      rw [genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw] at hn
-      cases hn
-      exact genK23_uwalk_iters plan env σ₀ hr htx hlt hE σ σ' σ'' z66 hk vs v' _ σ₁ hv' hw (Int32.toInt_lt _)
-        (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
+        (vs.map (st68Tr N E r tx) ++ tl) :=
+  genK23_uwalk_itersG plan env σ₀ (fun _ h => h) hr htx hlt hE σ σ' σ'' z66 hk
 
 /-- The cursor of a CTA 0 thread with `tx < N` after the `DD:70` return, before patched `71`. -/
 def q71lt (H : Expr.Frame) (σ' σ₂ σ₃ : DistState) (x : Expr.Scalar) (σ₄ : DistState) : Cursor :=
   ((Cursor.start ((q70lt H σ' σ₂ σ₃ x).frame σ₄) (bx0 Bool.true).tail.tail.tail []).rendezvousNext dd70
     `barrier_signal 3).withWords `barrier_signal 0
 
-/-- Round 14. **`genK23_uwalk_lt` with a continuation**: the walk through the `DD:70` return,
-followed by any walk `tl` of the cursor `q71lt` before patched `71`. -/
-theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+/-- Round 15. `genK23_uwalk_lt_tl` under any premise `G` that implies `K23CellsInt`. -/
+theorem genK23_uwalk_lt_tlG (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} {G : DistState → Prop}
+    (hGC : ∀ σ, G σ → K23CellsInt N E r tx σ) (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
     (hNE : N ≤ E) {p : Cursor}
     (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
     (tl : Trace) (hk : ∀ σ σ' σ₂ σ₃ σ₄ x, UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx)
-      (K23CellsInt N E r tx) (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) tl) :
-    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
+      G (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) tl) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G (.ok p)
       (k23Own N r tx (k23Mid N E r tx) ++ tl) := by
   have hE : E < 2^31 := hS.2.2.1
   have hk0 : 0 < E / N := Nat.div_pos hNE hS.1
@@ -5065,14 +5096,14 @@ theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
     (fun σ' e k _ _ hn => ?_)
   cases hn.symm.trans ((hc σ σ').2.1)
   refine .cons (fun _ h => by cases h) (fun σ'' hG => ?_) (fun σ'' e k _ hG hn => ?_)
-  · obtain ⟨z, hz⟩ := (hG hlt).1
+  · obtain ⟨z, hz⟩ := (hGC _ hG hlt).1
     exact ⟨_, _, genK23_dd66_next plan env σ₀ hr htx hlt σ σ' σ'' hz, rfl, rfl⟩
-  obtain ⟨z66, hz66⟩ := (hG hlt).1
+  obtain ⟨z66, hz66⟩ := (hGC _ hG hlt).1
   cases hn.symm.trans (genK23_dd66_next plan env σ₀ hr htx hlt σ σ' σ'' hz66)
-  have h0 : ∀ σ₁ : DistState, K23CellsInt N E r tx σ₁ → ∃ z,
+  have h0 : ∀ σ₁ : DistState, G σ₁ → ∃ z,
       (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N)⟩).readAs .int = some z ∧
         -2^31 < (Int32.ofInt z).toInt := fun σ₁ hG => by
-    obtain ⟨z, hz, hw⟩ := (hG hlt).2 0 hk0
+    obtain ⟨z, hz, hw⟩ := (hGC _ hG hlt).2 0 hk0
     exact ⟨z, by simpa using hz, hw⟩
   refine .cons (fun _ h => by cases h) (fun σ₁ hG => ?_) (fun σ₁ e k _ hG hn => ?_)
   · obtain ⟨z, hz, hw⟩ := h0 σ₁ hG
@@ -5082,7 +5113,7 @@ theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
   rw [genK23_cta0_dd67_st plan env σ₀ (C := C) (A := A) (T := T) (z66 := z66) hr htx hlt hNE hE
       (q65 (factFrame N E C A T r tx σ none) σ') rfl σ σ' σ'' σ₁ hz hw] at hn
   cases hn
-  refine genK23_uwalk_iters plan env σ₀ hr htx hlt hE σ σ' σ'' z66 (fun vl wl σl hvl hwl0 hwl1 => ?_)
+  refine genK23_uwalk_itersG plan env σ₀ hGC hr htx hlt hE σ σ' σ'' z66 (fun vl wl σl hvl hwl0 hwl1 => ?_)
     (List.range (E / N)).tail 0 _ σ₁ hk0 hw (Int32.toInt_lt _)
     (fun x hx => List.mem_range.1 (List.mem_of_mem_tail hx))
   have h5 := fun σr => genK23_dd68_last_lt plan env σ₀ (C := C) (A := A) (T := T) hr htx hlt hE σ σ' σ'' σl σr
@@ -5100,6 +5131,18 @@ theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
   exact .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σb _ => ⟨_, _, h7 σb, rfl, rfl⟩)
     (fun σb e k _ _ hn => by cases hn.symm.trans (h7 σb); exact hk σ σ' σl σa σb _)
 
+/-- Round 14. **`genK23_uwalk_lt` with a continuation**: the walk through the `DD:70` return,
+followed by any walk `tl` of the cursor `q71lt` before patched `71`. -/
+theorem genK23_uwalk_lt_tl (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (hNE : N ≤ E) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (tl : Trace) (hk : ∀ σ σ' σ₂ σ₃ σ₄ x, UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx)
+      (K23CellsInt N E r tx) (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) tl) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
+      (k23Own N r tx (k23Mid N E r tx) ++ tl) :=
+  genK23_uwalk_lt_tlG plan env σ₀ (fun _ h => h) hS hr htx hlt hNE hs tl hk
+
 /-- CANDIDATE (round 13). **CTA 0, `tx < N`: the uniform walk from the start cursor through the
 `DD:70` return**, with trace `k23Own N r tx (k23Mid N E r tx)`, under the memory premise
 `K23CellsInt` (and `K23Sizes`, `N ≤ E`). -/
@@ -5112,14 +5155,16 @@ theorem genK23_uwalk_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
   have h := genK23_uwalk_lt_tl plan env σ₀ hS hr htx hlt hNE hs [] (fun _ _ _ _ _ _ => .nil _)
   rwa [List.append_nil] at h
 
-/-- CANDIDATE (round 13). **CTA 0, `tx ≥ N`: the uniform walk from the start cursor through the
-patched `74` return** (`k23Mid` is empty): the `DD:61` and `DD:70` rendezvous events, then the
-`T.sync_threads()` arrival and return of patched `74`. -/
-theorem genK23_uwalk_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
-    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p)) :
-    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
-      (k23Own2 N E r tx) := by
+/-- Round 15. `genK23_uwalk_ge` under any premise `G`, followed by any walk `tl` of the cursor after
+the patched `74` return. -/
+theorem genK23_uwalk_geG (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} {G : DistState → Prop} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
+    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (tl : Trace) (hk : ∀ σ σ' σ'' σ₄ σ₅ σ₆, UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G
+      (.ok ((Cursor.start ((q74ge N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+        σ' σ'' σ₄ σ₅).frame σ₆) ((bx0 Bool.true).drop 6) []).barrierNext sync 1)) tl) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G (.ok p)
+      (k23Own2 N E r tx ++ tl) := by
   rw [k23Own2, k23Sync, k23Mid, if_neg (by omega), if_neg (by omega)]
   have hc := fun σ σ' σ'' => genK23_cta0_dd70_ge plan env σ₀ hS hr htx hge hs σ σ' σ''
   refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ _ => ⟨_, _, (hc σ σ σ).1, rfl, rfl⟩)
@@ -5141,7 +5186,18 @@ theorem genK23_uwalk_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
   cases hn.symm.trans (h5 σ₅)
   have h6 := fun σ₆ => genK23_sync74_return_ge plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx σ σ' σ'' σ₄ σ₅ σ₆
   exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₆ _ => ⟨_, _, h6 σ₆, rfl, rfl⟩)
-    (fun _ _ _ _ _ _ => .nil _)
+    (fun σ₆ e k _ _ hn => by cases hn.symm.trans (h6 σ₆); exact hk σ σ' σ'' σ₄ σ₅ σ₆)
+
+/-- CANDIDATE (round 13). **CTA 0, `tx ≥ N`: the uniform walk from the start cursor through the
+patched `74` return** (`k23Mid` is empty): the `DD:61` and `DD:70` rendezvous events, then the
+`T.sync_threads()` arrival and return of patched `74`. -/
+theorem genK23_uwalk_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
+    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p)) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23CellsInt N E r tx) (.ok p)
+      (k23Own2 N E r tx) := by
+  have h := genK23_uwalk_geG (G := K23CellsInt N E r tx) plan env σ₀ hS hr htx hge hs [] (fun _ _ _ _ _ _ => .nil _)
+  rwa [List.append_nil] at h
 
 /-- Round 13. Every start of a CTA 0 thread walks `k23Own2 N E r tx`: an `.ok`
 start by `genK23_uwalk_lt`/`genK23_uwalk_ge`, an `.error` start stops at once. -/
@@ -5818,4 +5874,907 @@ theorem genK23_cta0_rosters3 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 #print axioms k23Own3_disc
 #print axioms genK23_cta0_link3
 #print axioms genK23_cta0_rosters3
+
+/-! ## Round 15: `DD:73`–`DD:87` (`prefix73`, `expert80`, the second `T.sync_threads()`) -/
+
+/-- The int32 truncation `Expr.read` applies to an int cell. -/
+def nw (z : Int) : Int := (Int32.ofInt z).toInt
+
+theorem nw_of {x : Int} (h0 : -2^31 ≤ x) (h1 : x < 2^31) : nw x = x := Int32.toInt_ofInt_of_le h0 h1
+
+/-- `psum f k = f 0 + ⋯ + f (k - 1)`. -/
+def psum (f : Nat → Int) : Nat → Int
+  | 0 => 0
+  | k + 1 => psum f k + f k
+
+def In32 (x : Int) : Prop := -2^31 ≤ x ∧ x < 2^31
+
+def prbAddr (N r tx j : Nat) : Addr := ⟨.global r, ⟨"per_rank_buffer"⟩, j * N + tx⟩
+
+open private Expr.read Expr.lookupView Expr.integer Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem eval_idx2 {g : Expr.Frame} {n : Name} {v : Expr.Region} {R C i j : Nat} {iv jv : Value} {z : Int}
+    (hb : g.names.lookup n = some (.region v)) (hax : v.axes = Expr.denseAxes [R, C])
+    (hd : v.dtype = .int) (h64 : v.int64 = Bool.false)
+    (hi : Expr.eval g iv = .ok (.integer (i : Int))) (hj : Expr.eval g jv = .ok (.integer (j : Int)))
+    (hiR : i < R) (hjC : j < C)
+    (hz : (g.memory.cell {v.base with offset := v.base.offset + i * C + j}).readAs .int = some z) :
+    Expr.eval g (.index n [.atIndex iv, .atIndex jv]) = .ok (.integer (nw z)) := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at hax hd h64 hz
+  subst hax hd h64
+  have hiR' : (i : Int) < R := by exact_mod_cast hiR
+  have hjC' : (j : Int) < C := by exact_mod_cast hjC
+  simp only [Expr.eval, Expr.subscripts, hi, hj]
+  simp [Expr.lookupView, hb, Expr.integer, Expr.Region.select, Expr.denseAxes, hiR', hjC',
+    bind, Except.bind, pure, Except.pure]
+  unfold Expr.read
+  simp [hz, Expr.narrow, nw, bind, Except.bind, pure, Except.pure]
+
+open private Expr.assign Expr.lookupView Expr.integer Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem assign_idx2 {g : Expr.Frame} {n : Name} {v : Expr.Region} {R C i j : Nat} {iv jv : Value} {x : Int}
+    (hb : g.names.lookup n = some (.region v)) (hax : v.axes = Expr.denseAxes [R, C])
+    (hd : v.dtype = .int) (h64 : v.int64 = Bool.false)
+    (hi : Expr.eval g iv = .ok (.integer (i : Int))) (hj : Expr.eval g jv = .ok (.integer (j : Int)))
+    (hiR : i < R) (hjC : j < C) :
+    Expr.assign g (.index n [.atIndex iv, .atIndex jv]) (.integer x) =
+      .ok {g with memory := (g.memory.putCell ({v.base with offset := v.base.offset + i * C + j})
+        (VeriTile.Triton.MemCell.of .int (nw x)))} := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at hax hd h64
+  subst hax hd h64
+  have hiR' : (i : Int) < R := by exact_mod_cast hiR
+  have hjC' : (j : Int) < C := by exact_mod_cast hjC
+  unfold Expr.assign
+  simp only [Expr.subscripts, hi, hj]
+  simp [Expr.lookupView, hb, Expr.integer, Expr.Region.select, Expr.denseAxes, hiR', hjC', Expr.narrow, nw,
+    bind, Except.bind, pure, Except.pure, Nat.add_assoc]
+
+/-- The body of `DD:74`'s loop. -/
+def upd73 : Statement :=
+  .update (.index `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)]) .add
+    (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `i) (.integer 1)), .atIndex (.ident `tx)])
+
+def body73 : List Statement := [upd73]
+
+def loop73 : Statement := .loop [`i] `T.serial [.pos (.integer 1), .pos (.ident `num_ranks)] body73
+
+def l73 : LoopForm := ⟨.serial, [⟨`i, .integer 1, .ident `num_ranks, .integer 1⟩], body73⟩
+
+theorem loopForm73 : loop73.loopForm = .ok l73 := rfl
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+theorem loopPlan73 {F : Expr.Frame} {N : Nat}
+    (hk : F.names.lookup `num_ranks = some (.integer (N : Int)))
+    (hi : F.fixed.contains `i = Bool.false) :
+    loopPlan F l73 = .ok ((List.range (N - 1)).map fun (j : Nat) => [(`i, Expr.Scalar.integer ((j + 1 : Nat) : Int))]) := by
+  have h1 : intBound F (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hs : intBound F (.ident `num_ranks) = .ok N := by
+    simp [intBound, Expr.eval, hk, bind, Except.bind, pure, Except.pure]
+  have hn : ¬ `i ∈ F.fixed := by simpa using hi
+  have hd : ((N : Int) - 1).toNat = N - 1 := by omega
+  have hfm : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [(a : Int)]) l = l.map (fun (a : Nat) => (a : Int)) := by
+    intro l; induction l <;> simp_all
+  simp [loopPlan, loopPlanWith, l73, h1, hs, hn, hd, bind, Except.bind, pure, Except.pure]
+  rw [hfm, List.map_map]
+  exact List.map_congr_left (fun a _ => by simp [Int.add_comm])
+
+theorem stepFx_run' (s : Statement) (f : Expr.Frame) : (stepFx s).run f = Expr.step f s := rfl
+
+theorem lookup_cons_ne {n m : Name} {s : Expr.Scalar} {l : List (Name × Expr.Scalar)} (h : (n == m) = Bool.false) :
+    List.lookup n ((m, s) :: l) = List.lookup n l := by simp [List.lookup, h]
+
+theorem stmts_single {ctx : Worker} {lib : Ops.Library} (s : Statement) (g : Expr.Frame) :
+    (stmtsFx ctx [s] lib).run g = (stmtFx ctx s lib).run g := by
+  show (stmtFx ctx s lib).run g >>= Fx.ok.run = _
+  cases (stmtFx ctx s lib).run g <;> rfl
+
+theorem prbAddr_ne {N r tx j j' : Nat} (hN : 0 < N) (h : j ≠ j') : prbAddr N r tx j ≠ prbAddr N r tx j' := by
+  intro e
+  have := congrArg Addr.offset e
+  simp only [prbAddr] at this
+  exact h (Nat.eq_of_mul_eq_mul_right hN (Nat.add_right_cancel this))
+
+open private Expr.binary Expr.signed Expr.int32 Expr.intOf from VeriTile.TileLang.DSL.Expr in
+theorem eval_sub1 {g : Expr.Frame} {n : Name} {k : Nat} (h : g.names.lookup n = some (.integer ((k + 1 : Nat) : Int)))
+    (hk : k + 1 < 2^31) :
+    Expr.eval g (.binary .sub (.ident n) (.integer 1)) = .ok (.integer (k : Int)) := by
+  have c1 : (-2147483648 : Int) ≤ ((k + 1 : Nat) : Int) - 1 := by omega
+  have c2 : ((k + 1 : Nat) : Int) - 1 < 2147483648 := by omega
+  simp only [Expr.eval, h]
+  simp [Expr.binary, Expr.intOf, Expr.signed, Expr.int32, bind, Except.bind, pure, Except.pure]
+  omega
+
+/-- One iteration of the `DD:74` loop (`i = k + 1`): `per_rank_buffer[k + 1, tx] += per_rank_buffer[k, tx]`. -/
+theorem iter73_step {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N r tx k : Nat} {m : DistState} {a b : Int}
+    (hpb : F.names.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (htx : tx < N) (hk : k + 1 < N) (hN : N < 2^31)
+    (ha : (m.cell (prbAddr N r tx (k + 1))).readAs .int = some a)
+    (hb : (m.cell (prbAddr N r tx k)).readAs .int = some b)
+    (h0 : -2^31 ≤ nw a + nw b) (h1 : nw a + nw b < 2^31) :
+    (Fx.scope [(`i, Expr.Scalar.integer ((k + 1 : Nat) : Int))] (stmtsFx ctx body73 lib)).run {F with memory := m} =
+      .ok {F with memory := m.putCell (prbAddr N r tx (k + 1)) (VeriTile.Triton.MemCell.of .int (nw a + nw b))} := by
+  rw [Unroll.scope_run]
+  have hpb' : (Unroll.enter {F with memory := m} `i (k + 1)).names.lookup `per_rank_buffer =
+      some (.region (view r "per_rank_buffer" [N, N])) := (lookup_i (l := F.names) rfl).trans hpb
+  have ht' : (Unroll.enter {F with memory := m} `i (k + 1)).names.lookup `tx = some (.integer (tx : Int)) :=
+    (lookup_i (l := F.names) rfl).trans ht
+  have hi' : (Unroll.enter {F with memory := m} `i (k + 1)).names.lookup `i = some (.integer ((k + 1 : Nat) : Int)) := by
+    simp [Unroll.enter]
+  have e1 := eval_idx2 (g := Unroll.enter {F with memory := m} `i (k + 1)) (R := N) (C := N) (i := k + 1) (j := tx)
+    (z := a) hpb' rfl rfl rfl (eval_ident hi') (eval_ident ht') hk htx (by simpa [view, prbAddr, Unroll.enter] using ha)
+  have e2 := eval_idx2 (g := Unroll.enter {F with memory := m} `i (k + 1)) (R := N) (C := N) (i := k) (j := tx)
+    (z := b) hpb' rfl rfl rfl (eval_sub1 hi' (by omega)) (eval_ident ht') (by omega) htx
+    (by simpa [view, prbAddr, Unroll.enter] using hb)
+  have e3 := assign_idx2 (g := Unroll.enter {F with memory := m} `i (k + 1)) (R := N) (C := N) (i := k + 1) (j := tx)
+    (x := nw a + nw b) hpb' rfl rfl rfl (eval_ident hi') (eval_ident ht') hk htx
+  rw [show body73 = [upd73] from rfl, stmts_single, show stmtFx ctx upd73 lib = stepFx upd73 from rfl]
+  have c0 : (-2147483648 : Int) ≤ nw a + nw b := by simpa using h0
+  have c1 : nw a + nw b < 2147483648 := by simpa using h1
+  rw [stepFx_run', upd73, Expr.step, e1]
+  simp only [bind, Except.bind, e2, binary_add c0 c1, e3]
+  simp [Unroll.enter, nw_of h0 h1, view, prbAddr]
+
+/-- The `DD:74` loop invariant after `k` iterations. -/
+def Inv73 (N r tx : Nat) (z : Nat → Int) (m : DistState) (k : Nat) : Prop :=
+  ∀ j < N, ∃ v, (m.cell (prbAddr N r tx j)).readAs .int = some v ∧
+    nw v = if j ≤ k then psum (fun j => nw (z j)) (j + 1) else nw (z j)
+
+theorem fold73 {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N r tx : Nat} {z : Nat → Int}
+    (hpb : F.names.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (htx : tx < N) (hN : N < 2^31)
+    (hz : ∀ j < N, (F.memory.cell (prbAddr N r tx j)).readAs .int = some (z j))
+    (hs : ∀ k ≤ N, In32 (psum (fun j => nw (z j)) k)) :
+    ∀ n, n + 1 ≤ N → ∃ m, ((List.range n).map fun (j : Nat) => [(`i, Expr.Scalar.integer ((j + 1 : Nat) : Int))]).foldlM
+        (fun acc x => (Fx.scope x (stmtsFx ctx body73 lib)).run acc) F = .ok {F with memory := m} ∧
+      Inv73 N r tx z m n ∧ ∀ p : Addr, p.region ≠ ⟨"per_rank_buffer"⟩ → m.cell p = F.memory.cell p
+  | 0, _ => ⟨F.memory, rfl, fun j hj => ⟨z j, hz j hj, by
+      by_cases h : j = 0
+      · subst h; simp [psum]
+      · rw [if_neg (by omega)]⟩, fun _ _ => rfl⟩
+  | n + 1, hn => by
+    obtain ⟨m, hm, hinv, hkeep⟩ := fold73 hpb ht htx hN hz hs n (by omega)
+    obtain ⟨a, ha, ea⟩ := hinv (n + 1) (by omega)
+    obtain ⟨b, hb, eb⟩ := hinv n (by omega)
+    rw [if_neg (by omega)] at ea
+    rw [if_pos (le_refl _)] at eb
+    have hsum : nw a + nw b = psum (fun j => nw (z j)) (n + 2) := by
+      rw [ea, eb]; simp only [psum]; ring
+    obtain ⟨h0, h1⟩ := hs (n + 2) hn
+    rw [← hsum] at h0 h1
+    refine ⟨m.putCell (prbAddr N r tx (n + 1)) (VeriTile.Triton.MemCell.of .int (nw a + nw b)), ?_, ?_, ?_⟩
+    · rw [List.range_succ, List.map_append, List.foldlM_append, hm]
+      simp only [List.map_cons, List.map_nil, List.foldlM_cons, List.foldlM_nil, ok_bind']
+      rw [iter73_step hpb ht htx (by omega) hN ha hb h0 h1]
+      rfl
+    · intro j hj
+      by_cases e : j = n + 1
+      · subst e
+        refine ⟨nw a + nw b, by simp, ?_⟩
+        rw [nw_of h0 h1, if_pos (le_refl _), hsum]
+      · rw [DistState.cell_putCell_ne _ (prbAddr_ne (by omega) e)]
+        obtain ⟨v, hv, ev⟩ := hinv j hj
+        refine ⟨v, hv, ?_⟩
+        rw [ev]
+        by_cases hj' : j ≤ n
+        · rw [if_pos hj', if_pos (by omega)]
+        · rw [if_neg hj', if_neg (by omega)]
+    · intro p hp
+      rw [DistState.cell_putCell_ne _ (fun e => hp (by rw [e]; rfl)), hkeep p hp]
+
+
+open private Expr.read Expr.lookupView Expr.integer Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem eval_idx1 {g : Expr.Frame} {n : Name} {v : Expr.Region} {L i : Nat} {iv : Value} {z : Int}
+    (hb : g.names.lookup n = some (.region v)) (hax : v.axes = Expr.denseAxes [L])
+    (hd : v.dtype = .int) (h64 : v.int64 = Bool.false)
+    (hi : Expr.eval g iv = .ok (.integer (i : Int))) (hiL : i < L)
+    (hz : (g.memory.cell {v.base with offset := v.base.offset + i}).readAs .int = some z) :
+    Expr.eval g (.index n [.atIndex iv]) = .ok (.integer (nw z)) := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at hax hd h64 hz
+  subst hax hd h64
+  have hiL' : (i : Int) < L := by exact_mod_cast hiL
+  simp only [Expr.eval, Expr.subscripts, hi]
+  simp [Expr.lookupView, hb, Expr.integer, Expr.Region.select, Expr.denseAxes, hiL',
+    bind, Except.bind, pure, Except.pure]
+  unfold Expr.read
+  simp [hz, Expr.narrow, nw, bind, Except.bind, pure, Except.pure]
+
+open private Expr.assign Expr.lookupView Expr.integer Expr.narrow from VeriTile.TileLang.DSL.Expr in
+theorem assign_idx1 {g : Expr.Frame} {n : Name} {v : Expr.Region} {L i : Nat} {iv : Value} {x : Int}
+    (hb : g.names.lookup n = some (.region v)) (hax : v.axes = Expr.denseAxes [L])
+    (hd : v.dtype = .int) (h64 : v.int64 = Bool.false)
+    (hi : Expr.eval g iv = .ok (.integer (i : Int))) (hiL : i < L) :
+    Expr.assign g (.index n [.atIndex iv]) (.integer x) =
+      .ok {g with memory := (g.memory.putCell ({v.base with offset := v.base.offset + i}) (VeriTile.Triton.MemCell.of .int (nw x)))} := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at hax hd h64
+  subst hax hd h64
+  have hiL' : (i : Int) < L := by exact_mod_cast hiL
+  unfold Expr.assign
+  simp only [Expr.subscripts, hi]
+  simp [Expr.lookupView, hb, Expr.integer, Expr.Region.select, Expr.denseAxes, hiL', Expr.narrow, nw,
+    bind, Except.bind, pure, Except.pure]
+
+/-- The `sum` allocation of `DD:80`. -/
+def sumRegion (N E C T r tx : Nat) : Expr.Region :=
+  { base := ⟨.local ⟨r, [0]⟩ tx, ⟨(genArgs N E C T r 0 tx).worker.storage `sum⟩, 0⟩,
+    axes := Expr.denseAxes [1], dtype := .int, int64 := Bool.false }
+
+def sumAlloc : Statement := .assign (.variable `sum) (.call `T.alloc_local [.pos (.list [.integer 1]), .pos (.string "int32")])
+
+theorem sum_run {N E C T r tx : Nat} (lib : Ops.Library) (F : Expr.Frame) :
+    (stmtFx (genArgs N E C T r 0 tx).worker sumAlloc lib).run F =
+      .ok ⟨F.memory, (`sum, .region (sumRegion N E C T r tx)) :: F.names, `sum :: F.fixed, F.floats⟩ := rfl
+
+def pebAddr (N E r tx j : Nat) : Addr := ⟨.global r, ⟨"per_expert_buffer"⟩, j * (E / N) + tx⟩
+
+def upd80 : Statement :=
+  .update (.index `sum [.atIndex (.integer 0)]) .add (.index `per_expert_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)])
+
+def l80 : LoopForm := ⟨.serial, [⟨`i, .integer 0, .ident `num_ranks, .integer 1⟩], [upd80]⟩
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+theorem loopPlan80 {F : Expr.Frame} {N : Nat}
+    (hk : F.names.lookup `num_ranks = some (.integer (N : Int)))
+    (hi : F.fixed.contains `i = Bool.false) :
+    loopPlan F l80 = .ok ((List.range N).map fun (j : Nat) => [(`i, Expr.Scalar.integer (j : Int))]) := by
+  have h0 : intBound F (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have h1 : intBound F (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hs : intBound F (.ident `num_ranks) = .ok N := by
+    simp [intBound, Expr.eval, hk, bind, Except.bind, pure, Except.pure]
+  have hn : ¬ `i ∈ F.fixed := by simpa using hi
+  have hfm : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [(a : Int)]) l = l.map (fun (a : Nat) => (a : Int)) := by
+    intro l; induction l <;> simp_all
+  simp [loopPlan, loopPlanWith, l80, h0, h1, hs, hn, hfm, bind, Except.bind, pure, Except.pure]
+
+def sumAddr (N E C T r tx : Nat) : Addr := (sumRegion N E C T r tx).base
+
+theorem sumAddr_ne_peb {N E C T r tx j : Nat} : pebAddr N E r tx j ≠ sumAddr N E C T r tx := by
+  simp [pebAddr, sumAddr, sumRegion]
+
+/-- One iteration of the `DD:82` loop: `sum[0] += per_expert_buffer[k, tx]`. -/
+theorem iter80_step {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N E C T r tx k : Nat} {m : DistState} {s w : Int}
+    (hsum : F.names.lookup `sum = some (.region (sumRegion N E C T r tx)))
+    (hpe : F.names.lookup `per_expert_buffer = some (.region (view r "per_expert_buffer" [N, E / N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (htx : tx < E / N) (hk : k < N)
+    (hs : (m.cell (sumAddr N E C T r tx)).readAs .int = some s)
+    (hw : (m.cell (pebAddr N E r tx k)).readAs .int = some w)
+    (h0 : -2^31 ≤ nw s + nw w) (h1 : nw s + nw w < 2^31) :
+    (Fx.scope [(`i, Expr.Scalar.integer (k : Int))] (stmtsFx ctx [upd80] lib)).run {F with memory := m} =
+      .ok {F with memory := m.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (nw s + nw w))} := by
+  rw [Unroll.scope_run]
+  have hsum' : (Unroll.enter {F with memory := m} `i k).names.lookup `sum =
+      some (.region (sumRegion N E C T r tx)) := (lookup_i (l := F.names) rfl).trans hsum
+  have hpe' : (Unroll.enter {F with memory := m} `i k).names.lookup `per_expert_buffer =
+      some (.region (view r "per_expert_buffer" [N, E / N])) := (lookup_i (l := F.names) rfl).trans hpe
+  have ht' : (Unroll.enter {F with memory := m} `i k).names.lookup `tx = some (.integer (tx : Int)) :=
+    (lookup_i (l := F.names) rfl).trans ht
+  have hi' : (Unroll.enter {F with memory := m} `i k).names.lookup `i = some (.integer (k : Int)) := by
+    simp [Unroll.enter]
+  have e1 := eval_idx1 (g := Unroll.enter {F with memory := m} `i k) (L := 1) (i := 0) (z := s) hsum' rfl rfl rfl
+    (eval_int (n := 0) (by norm_num)) (by norm_num) (by simpa [sumAddr, sumRegion, Unroll.enter] using hs)
+  have e2 := eval_idx2 (g := Unroll.enter {F with memory := m} `i k) (R := N) (C := E / N) (i := k) (j := tx)
+    (z := w) hpe' rfl rfl rfl (eval_ident hi') (eval_ident ht') hk htx (by simpa [view, pebAddr, Unroll.enter] using hw)
+  have e3 := assign_idx1 (g := Unroll.enter {F with memory := m} `i k) (L := 1) (i := 0) (x := nw s + nw w) hsum' rfl rfl rfl
+    (eval_int (n := 0) (by norm_num)) (by norm_num)
+  rw [stmts_single, show stmtFx ctx upd80 lib = stepFx upd80 from rfl]
+  have c0 : (-2147483648 : Int) ≤ nw s + nw w := by simpa using h0
+  have c1 : nw s + nw w < 2147483648 := by simpa using h1
+  rw [stepFx_run', upd80, Expr.step, e1]
+  simp only [bind, Except.bind, e2, binary_add c0 c1, e3]
+  simp [Unroll.enter, nw_of h0 h1, sumAddr, sumRegion]
+
+theorem fold80 {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N E C T r tx : Nat} {w : Nat → Int}
+    (hsum : F.names.lookup `sum = some (.region (sumRegion N E C T r tx)))
+    (hpe : F.names.lookup `per_expert_buffer = some (.region (view r "per_expert_buffer" [N, E / N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (htx : tx < E / N) (hN : N < 2^31)
+    (h0 : (F.memory.cell (sumAddr N E C T r tx)).readAs .int = some 0)
+    (hw : ∀ j < N, (F.memory.cell (pebAddr N E r tx j)).readAs .int = some (w j))
+    (hs : ∀ k ≤ N, In32 (psum (fun j => nw (w j)) k)) :
+    ∀ n, n ≤ N → ∃ m, ((List.range n).map fun (j : Nat) => [(`i, Expr.Scalar.integer (j : Int))]).foldlM
+        (fun acc x => (Fx.scope x (stmtsFx ctx [upd80] lib)).run acc) F = .ok {F with memory := m} ∧
+      (m.cell (sumAddr N E C T r tx)).readAs .int = some (psum (fun j => nw (w j)) n) ∧
+      ∀ j < N, (m.cell (pebAddr N E r tx j)).readAs .int = some (w j)
+  | 0, _ => ⟨F.memory, rfl, by simpa [psum] using h0, hw⟩
+  | n + 1, hn => by
+    obtain ⟨m, hm, hsm, hwm⟩ := fold80 hsum hpe ht htx hN h0 hw hs n (by omega)
+    have hps : psum (fun j => nw (w j)) (n + 1) = nw (psum (fun j => nw (w j)) n) + nw (w n) := by
+      obtain ⟨a0, a1⟩ := hs n (by omega)
+      rw [nw_of a0 a1]; rfl
+    obtain ⟨c0, c1⟩ := hs (n + 1) hn
+    rw [hps] at c0 c1
+    refine ⟨m.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (nw (psum (fun j => nw (w j)) n) + nw (w n))), ?_, ?_, ?_⟩
+    · rw [List.range_succ, List.map_append, List.foldlM_append, hm]
+      simp only [List.map_cons, List.map_nil, List.foldlM_cons, List.foldlM_nil, ok_bind']
+      rw [iter80_step hsum hpe ht htx (by omega) hsm (hwm n (by omega)) c0 c1]
+      rfl
+    · rw [hps]; simp
+    · intro j hj
+      rw [DistState.cell_putCell_ne _ sumAddr_ne_peb, hwm j hj]
+
+theorem lookup_sum {n : Name} {s : Expr.Scalar} {l : List (Name × Expr.Scalar)} (h : (n == `sum) = Bool.false) :
+    List.lookup n ((`sum, s) :: l) = List.lookup n l := by simp [List.lookup, h]
+
+theorem branch_run {ctx : Worker} {lib : Ops.Library} {c : Value} {y n : List Statement} {g : Expr.Frame} {b : Bool}
+    (h : Expr.eval g c = .ok (.boolean b)) :
+    (stmtFx ctx (.branch c y n) lib).run g = (if b then stmtsFx ctx y lib else stmtsFx ctx n lib).run g := by
+  show (Fx.cond (Expr.eval · c) _ _).run g = _
+  simp only [Fx.cond]
+  rw [h]
+  rfl
+
+open private Expr.binary Expr.intOf from VeriTile.TileLang.DSL.Expr in
+theorem eval_eq_ii {f : Expr.Frame} {a b : Name} {x y : Nat} (ha : f.names.lookup a = some (.integer (x : Int)))
+    (hb : f.names.lookup b = some (.integer (y : Int))) :
+    Expr.eval f (.binary .eq (.ident a) (.ident b)) = .ok (.boolean ((x : Int) == (y : Int))) := by
+  rw [Expr.eval, eval_ident ha, eval_ident hb]
+  · simp [Expr.binary, Expr.intOf, pure, Except.pure, bind, Except.bind]
+  all_goals (intro h; cases h)
+
+theorem eval_lt_ii {f : Expr.Frame} {a b : Name} {x y : Nat} (ha : f.names.lookup a = some (.integer (x : Int)))
+    (hb : f.names.lookup b = some (.integer (y : Int))) :
+    Expr.eval f (.binary .lt (.ident a) (.ident b)) = .ok (.boolean (decide (x < y))) := by
+  rw [Expr.eval, eval_ident ha, eval_ident hb]
+  · exact binary_lt (fl := f.floats)
+  all_goals (intro h; cases h)
+
+def eq73 : Statement := .branch (.binary .eq (.ident `tx) (.ident `rank))
+  [.assign (.index `moe_recv_counter_mapped [.atIndex (.integer 0)])
+     (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `num_ranks) (.integer 1)), .atIndex (.ident `rank)])] []
+
+theorem prefix73_eq : prefix73 = .branch (.binary .lt (.ident `tx) (.ident `num_ranks)) [loop73, eq73] [] := rfl
+
+/-- Round 15. **`DD:73`–`DD:77` run** under the column-sum part of `K23SumsInt`; they change only
+`per_rank_buffer` and `moe_recv_counter_mapped`. -/
+theorem prefix73_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N r tx : Nat}
+    (hpb : F.names.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N])))
+    (hmc : F.names.lookup `moe_recv_counter_mapped = some (.region (view r "moe_recv_counter_mapped" [1])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hn : F.names.lookup `num_ranks = some (.integer (N : Int)))
+    (hrk : F.names.lookup `rank = some (.integer (r : Int)))
+    (hi : F.fixed.contains `i = Bool.false) (hN : N < 2^31)
+    (hz : tx < N → ∃ z : Nat → Int, (∀ j < N, (F.memory.cell (prbAddr N r tx j)).readAs .int = some (z j)) ∧
+       ∀ k ≤ N, In32 (psum (fun j => nw (z j)) k)) :
+    ∃ m, (stmtFx ctx prefix73 lib).run F = .ok {F with memory := m} ∧
+      ∀ p : Addr, p.region ≠ ⟨"per_rank_buffer"⟩ → p.region ≠ ⟨"moe_recv_counter_mapped"⟩ →
+        m.cell p = F.memory.cell p := by
+  rw [prefix73_eq, branch_run (eval_lt_ii ht hn)]
+  by_cases htx : tx < N
+  · obtain ⟨z, hz, hs⟩ := hz htx
+    rw [if_pos (by simpa using htx)]
+    obtain ⟨m, hm, hinv, hkeep⟩ := fold73 (ctx := ctx) (lib := lib) hpb ht htx hN hz hs (N - 1) (by omega)
+    have hl : (stmtFx ctx loop73 lib).run F = .ok {F with memory := m} := by
+      show loopPlan F l73 >>= (fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx ctx body73 lib)) plan).run F) = _
+      rw [loopPlan73 hn hi, ok_bind', Fx.iter_run]
+      exact hm
+    have hrun : (stmtsFx ctx [loop73, eq73] lib).run F = (stmtsFx ctx [eq73] lib).run {F with memory := m} := by
+      show (stmtFx ctx loop73 lib).run F >>= (stmtsFx ctx [eq73] lib).run = _
+      rw [hl, ok_bind']
+    rw [hrun, stmts_single, eq73, branch_run (eval_eq_ii (f := {F with memory := m}) ht hrk)]
+    by_cases e : tx = r
+    · subst e
+      rw [if_pos (by simp)]
+      obtain ⟨v, hv, -⟩ := hinv (N - 1) (by omega)
+      have hN1 : ({F with memory := m} : Expr.Frame).names.lookup `num_ranks =
+          some (.integer ((N - 1 + 1 : Nat) : Int)) := by
+        rw [Nat.sub_add_cancel (by omega)]; exact hn
+      have e1 := eval_idx2 (g := {F with memory := m}) (R := N) (C := N) (i := N - 1) (j := tx) (z := v) hpb rfl rfl rfl
+        (eval_sub1 hN1 (by omega)) (eval_ident hrk) (by omega) htx (by simpa [view, prbAddr] using hv)
+      have e2 := assign_idx1 (g := {F with memory := m}) (L := 1) (i := 0) (x := nw v) hmc rfl rfl rfl
+        (eval_int (n := 0) (by norm_num)) (by norm_num)
+      rw [stmts_single, show stmtFx ctx (.assign (.index `moe_recv_counter_mapped [.atIndex (.integer 0)])
+        (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `num_ranks) (.integer 1)), .atIndex (.ident `rank)])) lib =
+        stepFx (.assign (.index `moe_recv_counter_mapped [.atIndex (.integer 0)])
+        (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `num_ranks) (.integer 1)), .atIndex (.ident `rank)])) from rfl]
+      rw [stepFx_run', Expr.step, e1, ok_bind', e2]
+      exact ⟨_, rfl, fun p h1 h2 => by
+        rw [DistState.cell_putCell_ne _ (fun e => h2 (by rw [e]; rfl)), hkeep p h1]⟩
+    · rw [if_neg (by simpa using e)]
+      exact ⟨m, rfl, fun p h1 _ => hkeep p h1⟩
+  · rw [if_neg (by simpa using htx)]
+    exact ⟨F.memory, rfl, fun _ _ _ => rfl⟩
+
+def sumZero : Statement := .assign (.index `sum [.atIndex (.integer 0)]) (.integer 0)
+def loop80 : Statement := .loop [`i] `T.serial [.pos (.integer 0), .pos (.ident `num_ranks)] [upd80]
+def sumCeil : Statement := .assign (.index `sum [.atIndex (.integer 0)])
+  (.binary .mul (.call `T.ceildiv [.pos (.index `sum [.atIndex (.integer 0)]), .pos (.ident `expert_alignment)])
+    (.ident `expert_alignment))
+def moeW : Statement :=
+  .assign (.index `moe_recv_expert_counter_mapped [.atIndex (.ident `tx)]) (.index `sum [.atIndex (.integer 0)])
+
+theorem expert80_eq : expert80 =
+    .branch (.binary .lt (.ident `tx) (.ident `num_local_experts)) [sumAlloc, sumZero, loop80, sumCeil, moeW] [] := rfl
+
+theorem fdiv_range {a A : Int} (hA : 0 < A) (h0 : -2^31 ≤ a) (h1 : a < 2^31) :
+    -2^31 ≤ a.fdiv A ∧ a.fdiv A < 2^31 := by
+  rw [Int.fdiv_eq_ediv_of_nonneg _ hA.le]
+  have e1 := Int.ediv_mul_le a (ne_of_gt hA)
+  have e2 := Int.lt_ediv_add_one_mul_self a hA
+  constructor <;> nlinarith
+
+/-- The frame after `DD:80`–`DD:86`: `sum` is allocated iff `tx < E / N`. -/
+def add80 (N E C T r tx : Nat) (F : Expr.Frame) (m : DistState) : Expr.Frame :=
+  if tx < E / N then ⟨m, (`sum, .region (sumRegion N E C T r tx)) :: F.names, `sum :: F.fixed, F.floats⟩
+  else {F with memory := m}
+
+/-- Round 15. **`DD:80`–`DD:86` run** under the expert-sum part of `K23SumsInt`. -/
+theorem expert80_run {lib : Ops.Library} {F : Expr.Frame} {N E C A T r tx : Nat}
+    (hpe : F.names.lookup `per_expert_buffer = some (.region (view r "per_expert_buffer" [N, E / N])))
+    (hme : F.names.lookup `moe_recv_expert_counter_mapped =
+      some (.region (view r "moe_recv_expert_counter_mapped" [E / N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hn : F.names.lookup `num_ranks = some (.integer (N : Int)))
+    (hle : F.names.lookup `num_local_experts = some (.integer ((E / N : Nat) : Int)))
+    (ha : F.names.lookup `expert_alignment = some (.integer (A : Int)))
+    (hi : F.fixed.contains `i = Bool.false) (hN : N < 2^31)
+    (hw : tx < E / N → ∃ w : Nat → Int, (∀ j < N, (F.memory.cell (pebAddr N E r tx j)).readAs .int = some (w j)) ∧
+      (∀ k ≤ N, In32 (psum (fun j => nw (w j)) k)) ∧ 0 < A ∧
+      psum (fun j => nw (w j)) N + A < 2^31 ∧
+      In32 ((psum (fun j => nw (w j)) N + A - 1).fdiv A * A)) :
+    ∃ m, (stmtFx (genArgs N E C T r 0 tx).worker expert80 lib).run F = .ok (add80 N E C T r tx F m) := by
+  rw [expert80_eq, branch_run (eval_lt_ii ht hle)]
+  by_cases htx : tx < E / N
+  · obtain ⟨w, hw, hs, hA, hsa, hq⟩ := hw htx
+    rw [if_pos (by simpa using htx)]
+    let F1 : Expr.Frame := ⟨F.memory, (`sum, .region (sumRegion N E C T r tx)) :: F.names, `sum :: F.fixed, F.floats⟩
+    have hsum1 : F1.names.lookup `sum = some (.region (sumRegion N E C T r tx)) := by simp [F1]
+    have hpe1 : F1.names.lookup `per_expert_buffer = some (.region (view r "per_expert_buffer" [N, E / N])) :=
+      (lookup_sum rfl).trans hpe
+    have hme1 : F1.names.lookup `moe_recv_expert_counter_mapped =
+        some (.region (view r "moe_recv_expert_counter_mapped" [E / N])) := (lookup_sum rfl).trans hme
+    have ht1 : F1.names.lookup `tx = some (.integer (tx : Int)) := (lookup_sum rfl).trans ht
+    have hn1 : F1.names.lookup `num_ranks = some (.integer (N : Int)) := (lookup_sum rfl).trans hn
+    have ha1 : F1.names.lookup `expert_alignment = some (.integer (A : Int)) := (lookup_sum rfl).trans ha
+    have hi1 : F1.fixed.contains `i = Bool.false := by simpa [F1] using hi
+    -- `sum[0] = 0`
+    have z2 := assign_idx1 (g := F1) (L := 1) (i := 0) (x := 0) hsum1 rfl rfl rfl (eval_int (n := 0) (by norm_num)) (by norm_num)
+    let F2 : Expr.Frame := {F1 with memory := F.memory.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int 0)}
+    have hz2 : (stmtFx (genArgs N E C T r 0 tx).worker sumZero lib).run F1 = .ok F2 := by
+      rw [show stmtFx (genArgs N E C T r 0 tx).worker sumZero lib = stepFx sumZero from rfl]
+      rw [stepFx_run', sumZero, Expr.step]
+      simp only [bind, Except.bind, eval_int (f := F1) (n := 0) (by norm_num), Nat.cast_zero, z2]
+      simp [F2, F1, sumAddr, sumRegion, nw]
+    -- the `DD:82` loop
+    obtain ⟨m3, hm3, hs3, -⟩ := fold80 (ctx := (genArgs N E C T r 0 tx).worker) (lib := lib) (F := F2)
+      hsum1 hpe1 ht1 htx hN (by simp [F2]) (fun j hj => by
+        rw [show F2.memory = _ from rfl, DistState.cell_putCell_ne _ sumAddr_ne_peb]; exact hw j hj) hs N le_rfl
+    have hl3 : (stmtFx (genArgs N E C T r 0 tx).worker loop80 lib).run F2 = .ok {F2 with memory := m3} := by
+      show loopPlan F2 l80 >>= (fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx _ [upd80] lib)) plan).run F2) = _
+      rw [loopPlan80 (F := F2) hn1 hi1, ok_bind', Fx.iter_run]
+      exact hm3
+    -- `sum[0] = T.ceildiv(sum[0], A) * A`
+    set S := psum (fun j => nw (w j)) N with hS
+    obtain ⟨s0, s1⟩ := hs N le_rfl
+    have hc := ceildiv_eval (g := {F2 with memory := m3}) (a := .index `sum [.atIndex (.integer 0)]) (b := .ident `expert_alignment)
+      (x := S) (y := A)
+      (by rw [eval_idx1 (g := {F2 with memory := m3}) (L := 1) (i := 0) hsum1 rfl rfl rfl (eval_int (n := 0) (by norm_num)) (by norm_num)
+            (by simpa [sumAddr, sumRegion] using hs3), nw_of s0 s1])
+      (eval_ident ha1) (by exact_mod_cast hA) hsa (by omega)
+      (fdiv_range (by exact_mod_cast hA) (by omega) (by omega)).1 (fdiv_range (by exact_mod_cast hA) (by omega) (by omega)).2
+    set q := (S + A - 1).fdiv A with hq'
+    obtain ⟨q0, q1⟩ := hq
+    have z4 := assign_idx1 (g := {F2 with memory := m3}) (L := 1) (i := 0) (x := q * A) hsum1 rfl rfl rfl
+      (eval_int (n := 0) (by norm_num)) (by norm_num)
+    have hz4 : (stmtFx (genArgs N E C T r 0 tx).worker sumCeil lib).run {F2 with memory := m3} =
+        .ok {F2 with memory := m3.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (q * A))} := by
+      rw [show stmtFx (genArgs N E C T r 0 tx).worker sumCeil lib = stepFx sumCeil from rfl]
+      have c0 : (-2147483648 : Int) ≤ q * A := by simpa using q0
+      have c1 : q * A < 2147483648 := by simpa using q1
+      rw [stepFx_run', sumCeil, Expr.step]
+      simp only [bind, Except.bind, eval_mul, hc, eval_ident (f := {F2 with memory := m3}) ha1, binary_mul c0 c1, z4]
+      simp [nw_of q0 q1, sumAddr, sumRegion]
+    -- `moe_recv_expert_counter_mapped[tx] = sum[0]`
+    have hr5 := eval_idx1 (g := {F2 with memory := m3.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (q * A))})
+      (L := 1) (i := 0) (z := q * A) hsum1 rfl rfl rfl (eval_int (n := 0) (by norm_num)) (by norm_num)
+      (by simp [sumAddr, sumRegion])
+    have z5 := assign_idx1 (g := {F2 with memory := m3.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (q * A))})
+      (L := E / N) (i := tx) (x := nw (q * A)) hme1 rfl rfl rfl (eval_ident ht1) htx
+    refine ⟨(m3.putCell (sumAddr N E C T r tx) (VeriTile.Triton.MemCell.of .int (q * A))).putCell
+      {(view r "moe_recv_expert_counter_mapped" [E / N]).base with
+        offset := (view r "moe_recv_expert_counter_mapped" [E / N]).base.offset + tx}
+      (VeriTile.Triton.MemCell.of .int (nw (nw (q * A)))), ?_⟩
+    show ((stmtFx _ sumAlloc lib).run F >>= fun g => (stmtFx _ sumZero lib).run g >>= fun g =>
+      (stmtFx _ loop80 lib).run g >>= fun g => (stmtFx _ sumCeil lib).run g >>= fun g =>
+      (stmtFx _ moeW lib).run g >>= fun g => Fx.ok.run g) = _
+    rw [sum_run, ok_bind', hz2, ok_bind', hl3, ok_bind', hz4, ok_bind']
+    rw [show stmtFx (genArgs N E C T r 0 tx).worker moeW lib = stepFx moeW from rfl]
+    rw [stepFx_run', moeW, Expr.step]
+    simp only [bind, Except.bind, hr5, z5]
+    simp only [add80, if_pos htx]
+    rfl
+  · rw [if_neg (by simpa using htx)]
+    exact ⟨F.memory, by simp only [add80, if_neg htx]; rfl⟩
+
+/-- Round 15. **The named memory premise of `DD:73`–`DD:86`** (CANDIDATE): for `tx < N`, the
+column `tx` of `per_rank_buffer` holds integers whose int32 prefix sums stay in int32; for
+`tx < E / N`, the column `tx` of `per_expert_buffer` holds integers whose int32 prefix sums stay in
+int32, `expert_alignment` is positive, and the `T.ceildiv` intermediate `sum + A` and the product
+`ceildiv(sum, A) * A` stay in int32. -/
+def K23SumsInt (N E A r tx : Nat) (σ : DistState) : Prop :=
+  (tx < N → ∃ z : Nat → Int, (∀ j < N, (σ.cell (prbAddr N r tx j)).readAs .int = some (z j)) ∧
+     ∀ k ≤ N, In32 (psum (fun j => nw (z j)) k)) ∧
+  (tx < E / N → ∃ w : Nat → Int, (∀ j < N, (σ.cell (pebAddr N E r tx j)).readAs .int = some (w j)) ∧
+     (∀ k ≤ N, In32 (psum (fun j => nw (w j)) k)) ∧ 0 < A ∧
+     psum (fun j => nw (w j)) N + A < 2^31 ∧
+     In32 ((psum (fun j => nw (w j)) N + A - 1).fdiv A * A))
+
+/-- The memory whose every cell is the int32 `0`. -/
+def zeroMem : DistState := {(DistState.single default : DistState) with cell := fun _ => VeriTile.Triton.MemCell.of .int (0 : Int)}
+
+/-- Round 15. **`K23SumsInt` is satisfiable**: at `N = 1`, `C = 1` (with `E = A = T = 1`), the sizes
+premise, `K23CellsInt` and `K23SumsInt` all hold of `zeroMem` for rank `0`, thread `0`. -/
+theorem k23SumsInt_sat : K23Sizes 1 1 1 1 1 ∧ K23CellsInt 1 1 0 0 zeroMem ∧ K23SumsInt 1 1 1 0 0 zeroMem := by
+  have h0 : nw 0 = 0 := rfl
+  have hc : ∀ p, (zeroMem.cell p).readAs .int = some (0 : Int) := fun p => by simp [zeroMem]
+  refine ⟨by norm_num [K23Sizes], fun _ => ⟨⟨0, hc _⟩, fun v _ => ⟨0, hc _, by decide⟩⟩, fun _ =>
+    ⟨fun _ => 0, fun j _ => hc _, fun k hk => ?_⟩, fun _ => ⟨fun _ => 0, fun j _ => hc _, fun k hk => ?_, by norm_num,
+      by simp [psum, h0], by simp [psum, h0, In32]⟩⟩
+  all_goals interval_cases k <;> simp [psum, h0, In32]
+
+/-- The bindings `DD:73`–`DD:87` read. -/
+structure SegNames (N E A r tx : Nat) (ns : List (Name × Expr.Scalar)) : Prop where
+  tx : ns.lookup `tx = some (.integer (tx : Int))
+  nr : ns.lookup `num_ranks = some (.integer (N : Int))
+  rk : ns.lookup `rank = some (.integer (r : Int))
+  nle : ns.lookup `num_local_experts = some (.integer ((E / N : Nat) : Int))
+  ea : ns.lookup `expert_alignment = some (.integer (A : Int))
+  prb : ns.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N]))
+  peb : ns.lookup `per_expert_buffer = some (.region (view r "per_expert_buffer" [N, E / N]))
+  mrc : ns.lookup `moe_recv_counter_mapped = some (.region (view r "moe_recv_counter_mapped" [1]))
+  mrec : ns.lookup `moe_recv_expert_counter_mapped =
+    some (.region (view r "moe_recv_expert_counter_mapped" [E / N]))
+  thr : ns.lookup SyncCut.threadsName = some (.integer 128)
+
+/-- Round 15. **The local segment `DD:73`–`DD:86` runs** at every memory satisfying `K23SumsInt`. -/
+theorem seg73_run {lib : Ops.Library} {F : Expr.Frame} {N E C A T r tx : Nat}
+    (hL : SegNames N E A r tx F.names) (hi : F.fixed.contains `i = Bool.false) (hN : N < 2^31)
+    (hS : K23SumsInt N E A r tx F.memory) :
+    ∃ m, (stmtsFx (genArgs N E C T r 0 tx).worker [prefix73, expert80] lib).run F = .ok (add80 N E C T r tx F m) := by
+  obtain ⟨m1, h1, hk⟩ := prefix73_run (ctx := (genArgs N E C T r 0 tx).worker) (lib := lib)
+    hL.prb hL.mrc hL.tx hL.nr hL.rk hi hN hS.1
+  obtain ⟨m2, h2⟩ := expert80_run (lib := lib) (F := {F with memory := m1}) (C := C) (T := T)
+    hL.peb hL.mrec hL.tx hL.nr hL.nle hL.ea hi hN (fun h => by
+      obtain ⟨w, hw, rest⟩ := hS.2 h
+      exact ⟨w, fun j hj => by rw [show ({F with memory := m1} : Expr.Frame).memory = m1 from rfl,
+        hk _ (by simp [pebAddr]) (by simp [pebAddr])]; exact hw j hj, rest⟩)
+  refine ⟨m2, ?_⟩
+  show (stmtFx _ prefix73 lib).run F >>= (fun g => (stmtFx _ expert80 lib).run g >>= Fx.ok.run) = _
+  rw [h1, ok_bind', h2]
+  unfold add80; split <;> rfl
+
+/-- The rest of the branch after `DD:87`. -/
+def rest87 : List Statement := (bx0 Bool.true).drop 9
+
+theorem drop6_eq : (bx0 Bool.true).drop 6 = prefix73 :: expert80 :: sync :: rest87 := rfl
+
+def names80 (N E C T r tx : Nat) (ns : List (Name × Expr.Scalar)) : List (Name × Expr.Scalar) :=
+  if tx < E / N then (`sum, .region (sumRegion N E C T r tx)) :: ns else ns
+
+def fixed80 (N E tx : Nat) (fx : List Name) : List Name := if tx < E / N then `sum :: fx else fx
+
+theorem start_add80 {N E C T r tx : Nat} {F : Expr.Frame} {m : DistState} {l : List Statement} :
+    Cursor.start (add80 N E C T r tx F m) l [] =
+      ⟨names80 N E C T r tx F.names, fixed80 N E tx F.fixed, F.floats, l, [], none, none⟩ := by
+  unfold add80 names80 fixed80; split <;> rfl
+
+theorem names80_lookup {N E C T r tx : Nat} {ns : List (Name × Expr.Scalar)} {n : Name} (h : (n == `sum) = Bool.false) :
+    (names80 N E C T r tx ns).lookup n = ns.lookup n := by
+  unfold names80; split
+  · exact lookup_sum h
+  · rfl
+
+/-- The cursor after the `DD:87` arrival. -/
+def q87 (N E C T r tx : Nat) (p : Cursor) : Cursor :=
+  (⟨names80 N E C T r tx p.names, fixed80 N E tx p.fixed, p.floats, rest87, [], none, none⟩ : Cursor).barrierNext sync 2
+
+/-- CANDIDATE (round 15). **`DD:73`–`DD:87` arrival**: from a cursor before `DD:73` whose bindings
+are those of `SegNames` with block-barrier phase `2`, at every memory satisfying `K23SumsInt`, the
+local segment `prefix73`, `expert80` runs and the next event is the `T.sync_threads()` arrival
+`SyncCut.half ⟨r, [0]⟩ 128 2`. -/
+theorem genK23_sync87_arrive (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hN : N < 2^31)
+    (p : Cursor) (htodo : p.todo = (bx0 Bool.true).drop 6) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none) (hL : SegNames N E A r tx p.names) (hi : p.fixed.contains `i = Bool.false)
+    (hph : p.names.lookup SyncCut.phaseName = some (.integer 2))
+    (σ : DistState) (hS : K23SumsInt N E A r tx σ) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok p) σ =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2, .noValue⟩ []
+        (fun _ => .ok (q87 N E C T r tx p)) := by
+  obtain ⟨m, hm⟩ := seg73_run (lib := genLib plan N E C T r 0 tx) (F := p.frame σ) (C := C) (T := T) hL hi hN hS
+  have hcode : p.code = [prefix73, expert80] := by
+    simp only [Cursor.code, htodo, hsig, drop6_eq]; rfl
+  have hrest : p.rest = sync :: rest87 := by
+    simp only [Cursor.rest, htodo, hsig, drop6_eq]; rfl
+  have hh : hidesL p.signals Bool.false p.todo = Bool.false := by rw [htodo, hsig]; rfl
+  have hn : SyncCut.threadsOf (names80 N E C T r tx p.names) = .ok 128 := by
+    unfold SyncCut.threadsOf; rw [names80_lookup rfl, hL.thr]; rfl
+  have hk : SyncCut.phaseOf (names80 N E C T r tx p.names) = .ok 2 := by
+    unfold SyncCut.phaseOf; rw [names80_lookup rfl, hph]; rfl
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx, (program_eq_hides _ _ _ hh).2 σ,
+    next_flat σ hcode hrest (by rw [hsig]; rfl) (by rw [hsig]; rfl) hpend hterm hm, hsig, start_add80,
+    show sync = Cursor.syncThreads from rfl, Cursor.resolveCut_syncThreads, worker_agent, genAgent,
+    Cursor.resolveBlockBarrier_thread hn hk]
+  rfl
+
+/-- The cursor after the `DD:87` return, before `DD:91` (`copy91`). -/
+def q88 (N E C T r tx : Nat) (p : Cursor) : Cursor :=
+  (⟨(q87 N E C T r tx p).names, (q87 N E C T r tx p).fixed, p.floats, rest87, [], none, none⟩ : Cursor).barrierNext sync 3
+
+/-- CANDIDATE (round 15). **`DD:87` return**: the wait `SyncCut.half ⟨r, [0]⟩ 128 3`; its
+continuation is before `DD:91`. -/
+theorem genK23_sync87_return (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (p : Cursor) (hL : SegNames N E A r tx p.names)
+    (σ : DistState) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).next (.ok (q87 N E C T r tx p)) σ =
+      .emitGroup ⟨genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 3, .noValue⟩ []
+        (fun _ => .ok (q88 N E C T r tx p)) := by
+  have e : (Cursor.start ((q87 N E C T r tx p).frame σ) rest87 (q87 N E C T r tx p).signals).names =
+      (SyncCut.phaseName, .integer 3) :: names80 N E C T r tx p.names := rfl
+  have hn : SyncCut.threadsOf (Cursor.start ((q87 N E C T r tx p).frame σ) rest87 (q87 N E C T r tx p).signals).names =
+      .ok 128 := by
+    rw [e]; unfold SyncCut.threadsOf; rw [lookup_cons_ne rfl, names80_lookup rfl, hL.thr]; rfl
+  have hk : SyncCut.phaseOf (Cursor.start ((q87 N E C T r tx p).frame σ) rest87 (q87 N E C T r tx p).signals).names =
+      .ok 3 := by rw [e]; rfl
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (q87 N E C T r tx p).signals Bool.false (q87 N E C T r tx p).todo = Bool.false)).2 σ,
+    next_at_site (rest := rest87) σ (rfl : (q87 N E C T r tx p).todo = sync :: rest87) rfl rfl rfl,
+    show sync = Cursor.syncThreads from rfl, Cursor.resolveCut_syncThreads, worker_agent, genAgent,
+    Cursor.resolveBlockBarrier_thread hn hk]
+  rfl
+
+/-- Round 15. The `DD:87` events of a CTA 0 thread. -/
+def k23Seg87 (r tx : Nat) : Trace :=
+  [(genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2), (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 3)]
+
+/-- CANDIDATE (round 15). **The uniform walk through `DD:73`–`DD:87`** from a cursor before
+`DD:73`, under any premise implying `K23SumsInt`. -/
+theorem genK23_uwalk87 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hN : N < 2^31) {G : DistState → Prop}
+    (hGS : ∀ σ, G σ → K23SumsInt N E A r tx σ)
+    (p : Cursor) (htodo : p.todo = (bx0 Bool.true).drop 6) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none) (hL : SegNames N E A r tx p.names) (hi : p.fixed.contains `i = Bool.false)
+    (hph : p.names.lookup SyncCut.phaseName = some (.integer 2)) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G (.ok p) (k23Seg87 r tx) := by
+  have h1 := fun σ hσ => genK23_sync87_arrive plan env σ₀ (C := C) (T := T) hr htx hN p htodo hsig hpend hterm
+    hL hi hph σ (hGS σ hσ)
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ hσ => ⟨_, _, h1 σ hσ, rfl, rfl⟩)
+    (fun σ e k vs hσ hn => ?_)
+  cases hn.symm.trans (h1 σ hσ)
+  have h2 := fun σ' => genK23_sync87_return plan env σ₀ (C := C) (A := A) (T := T) hr htx p hL σ'
+  exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ' _ => ⟨_, _, h2 σ', rfl, rfl⟩)
+    (fun _ _ _ _ _ _ => .nil _)
+
+/-! ### Round 15: the CTA 0 walk through `DD:87` -/
+
+/-- The cursor after the patched `74` return, `tx < N`. -/
+noncomputable def p74lt (N E C A T r tx : Nat) (lib : Ops.Library) (σ σ' σ₂ σ₃ : DistState) (x : Expr.Scalar)
+    (σ₄ σ₅ σ₆ : DistState) : Cursor :=
+  (Cursor.start ((q74lt N E C T r tx lib (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅).frame σ₆)
+    ((bx0 Bool.true).drop 6) []).barrierNext sync 1
+
+/-- The cursor after the patched `74` return, `tx ≥ N`. -/
+noncomputable def p74ge (N E C A T r tx : Nat) (lib : Ops.Library) (σ σ' σ'' σ₄ σ₅ σ₆ : DistState) : Cursor :=
+  (Cursor.start ((q74ge N E C T r tx lib (factFrame N E C A T r tx σ none) σ' σ'' σ₄ σ₅).frame σ₆)
+    ((bx0 Bool.true).drop 6) []).barrierNext sync 1
+
+theorem segNames_lt (plan : Ops.FillPlan) {N E C A T r tx : Nat} (σ σ' σ₂ σ₃ : DistState) (x : Expr.Scalar)
+    (σ₄ σ₅ σ₆ : DistState) :
+    SegNames N E A r tx (p74lt N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₆).names ∧
+      (p74lt N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₆).fixed.contains `i = Bool.false := by
+  unfold p74lt q74lt; rw [acqFrame_eq]
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+theorem segNames_ge (plan : Ops.FillPlan) {N E C A T r tx : Nat} (σ σ' σ'' σ₄ σ₅ σ₆ : DistState) :
+    SegNames N E A r tx (p74ge N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ'' σ₄ σ₅ σ₆).names ∧
+      (p74ge N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ'' σ₄ σ₅ σ₆).fixed.contains `i = Bool.false := by
+  obtain ⟨-, R, hR⟩ := acq_run (N := N) (E := E) (C := C) (T := T) (r := r) (tx := tx) (genLib plan N E C T r 0 tx)
+    ((q71ge (factFrame N E C A T r tx σ none) σ' σ'' σ₄).frame σ₅)
+  unfold p74ge q74ge; rw [hR]
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
+/-- CANDIDATE (round 15). **`genK23_uwalk71_lt` through `DD:87`**: after the patched `74` return
+the walk goes on with `genK23_uwalk87`. -/
+theorem genK23_uwalk71_lt4 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hN : N < 2^31) {G : DistState → Prop}
+    (hGS : ∀ σ, G σ → K23SumsInt N E A r tx σ)
+    (σ σ' σ₂ σ₃ σ₄ : DistState) (x : Expr.Scalar) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) G
+      (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) (k23Sync3 N r tx ++ k23Seg87 r tx) := by
+  rw [k23Sync3, if_pos hlt]
+  have h1 := fun σ₅ => genK23_ld72_next plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σ₂ σ₃ σ₄ σ₅ x
+  refine .cons (fun _ h => by simp [ld72Ev] at h) (fun σ₅ _ => ⟨_, _, h1 σ₅, rfl, rfl⟩) (fun σ₅ e k vs _ hn => ?_)
+  cases hn.symm.trans (h1 σ₅)
+  rcases k72_spec (q72 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅) vs
+    with ⟨e, he⟩ | ⟨i, h0, h1', he⟩
+  · rw [he]; exact .stop fun σ₆ _ => genK23_next_error plan env σ₀ hr htx e σ₆
+  · rw [he]
+    have h2 := fun σ₆ => genK23_sync74_arrive_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₆ x h0 h1'
+    refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₆ _ => ⟨_, _, h2 σ₆, rfl, rfl⟩)
+      (fun σ₆ e k vs _ hn => ?_)
+    cases hn.symm.trans (h2 σ₆)
+    have h3 := fun σ₇ => genK23_sync74_return_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₇ x
+    exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₇ _ => ⟨_, _, h3 σ₇, rfl, rfl⟩)
+      (fun σ₇ e k vs _ hn => by
+        cases hn.symm.trans (h3 σ₇)
+        have hs := segNames_lt plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₇
+        exact genK23_uwalk87 plan env σ₀ hr htx hN hGS
+          (p74lt N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₇) rfl rfl rfl rfl hs.1 hs.2 rfl)
+
+/-- Round 15. The memory premise of the walk through `DD:87`. -/
+def K23G4 (N E A r tx : Nat) (σ : DistState) : Prop := K23CellsInt N E r tx σ ∧ K23SumsInt N E A r tx σ
+
+/-- Round 15. The walked trace of a CTA 0 thread through the `DD:87` return. -/
+def k23Own4 (N E r tx : Nat) : Trace := k23Own3 N E r tx ++ k23Seg87 r tx
+
+/-- CANDIDATE (round 15). Every start of a CTA 0 thread walks `k23Own4 N E r tx` (through the
+`DD:87` return), under `K23G4`. -/
+theorem genK23_uwalk4 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hNE : N ≤ E)
+    (pc : Except String Cursor)
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some pc) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23G4 N E A r tx) pc
+      (k23Own4 N E r tx) := by
+  have hN : N < 2^31 := by have := hS.2.1; omega
+  cases pc with
+  | error e => exact .stop fun σ _ => genK23_next_error plan env σ₀ hr htx e σ
+  | ok p =>
+    by_cases hlt : tx < N
+    · rw [k23Own4, k23Own3, List.append_assoc]
+      exact genK23_uwalk_lt_tlG plan env σ₀ (fun _ h => h.1) hS hr htx hlt hNE hs _
+        (fun σ σ' σ₂ σ₃ σ₄ x => genK23_uwalk71_lt4 plan env σ₀ hr htx hlt hN (fun _ h => h.2) σ σ' σ₂ σ₃ σ₄ x)
+    · rw [k23Own4, k23Own3_ge (by omega)]
+      exact genK23_uwalk_geG plan env σ₀ hS hr htx (by omega) hs _ (fun σ σ' σ'' σ₄ σ₅ σ₆ =>
+        genK23_uwalk87 plan env σ₀ hr htx hN (fun _ h => h.2)
+          (p74ge N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ'' σ₄ σ₅ σ₆) rfl rfl rfl rfl
+          (segNames_ge plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ'' σ₄ σ₅ σ₆).1
+          (segNames_ge plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ'' σ₄ σ₅ σ₆).2 rfl)
+
+/-- CANDIDATE (round 15). **`k23Own4` keeps the discipline under `K23Roster`**: the `DD:87`
+arrival and return are block-barrier halves `2` and `3`. -/
+theorem k23Own4_disc {P : Type} {l : Launch P} {N E r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hro : K23Roster N l) : RosterDiscipline l (k23Own4 N E r tx) := by
+  apply RosterDiscipline.of_count
+  have hf : (k23Own4 N E r tx).filter k23Count =
+      [(genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0),
+       (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1),
+       (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2),
+       (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3),
+       (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 0), (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 1),
+       (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2), (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 3)] := by
+    rw [k23Own4, k23Own3, k23Own]
+    simp only [List.filter_append]
+    rw [show (k23Mid N E r tx).filter k23Count = [] from
+        List.filter_eq_nil_iff.2 (fun y hy => by simp [k23Mid_quiet N E r tx y hy])]
+    unfold k23Sync3 k23Seg87
+    split <;> rfl
+  rw [hf]
+  obtain ⟨⟨L0, h0, l0, n0, i0, m0⟩, hb⟩ := hro
+  obtain ⟨L1, h1, l1, n1, i1, m1⟩ := hb r 0 hr (Nat.succ_pos N)
+  have a0 := m0 r tx hr htx
+  have a1 := m1 tx htx
+  apply RosterDiscipline.of_entries
+  intro i hi c hc
+  simp at hi
+  interval_cases i
+  all_goals
+    simp [BlocksCut.half, SyncCut.half, Event.bump?, Trace.arrivals]
+  all_goals
+    intros
+    subst_vars
+    simp_all [BlocksCut.counter, SyncCut.phaseObject, Counter.IsBarrier]
+
+/-- CANDIDATE (round 15). **The run-to-trace link for CTA 0 through the `DD:87` return**. -/
+theorem genK23_cta0_link4 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hNE : N ≤ E)
+    {σ : DistState}
+    (hG : ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      K23G4 N E A r tx c.mem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ownOf (genAgent r 0 tx) f.trace <+: k23Own4 N E r tx ∨
+      k23Own4 N E r tx <+: ownOf (genAgent r 0 tx) f.trace :=
+  (Run.k23_ownWalk (genK23_threads plan env σ₀ N E C A T)
+    (fun pc hs => genK23_uwalk4 plan env σ₀ hS hr htx hNE pc hs) hG run).1
+
+/-- CANDIDATE (round 15). **`genK23_cta0_rosters` with `k23Own4`**: the not-past hypothesis `hin` now
+allows every CTA 0 thread to run through the `DD:87` return. Not covered: runs in which a CTA 0
+thread ran past it (`DD:91` and after), and the CTAs `bx ≥ 1` (`K23BxRestRoster`). -/
+theorem genK23_cta0_rosters4 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hin : ∀ r tx, r < N → tx < 128 →
+      ownOf (genAgent r 0 tx) f.trace <+: k23Own4 N E r tx) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) := by
+  apply RosterDiscipline.of_actors
+  intro a
+  have hff : (f.trace.filter fun y => cta0Agent y.1).filter (fun y => decide (y.1 = a)) =
+      if cta0Agent a then ownOf a f.trace else [] := by
+    rw [List.filter_filter]
+    split
+    · exact List.filter_congr (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+    · exact List.filter_eq_nil_iff.2 (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+  rw [hff]
+  cases hs : (genK23Launch plan env σ₀ N E C A T).start a with
+  | none =>
+    have := (Run.k23_ownWalk (G := fun _ => True) (tr := []) (genK23_threads plan env σ₀ N E C A T)
+      (fun pc h => by rw [hs] at h; cases h) (fun _ _ _ => trivial) run).2 hs
+    split
+    · rw [this]; exact RosterDiscipline.of_quiet (by simp)
+    · exact RosterDiscipline.of_quiet (by simp)
+  | some pc =>
+    obtain ⟨r, bx, tx, hr, -, htx, rfl⟩ := genK23_start_some hs
+    cases bx with
+    | zero =>
+      have e : cta0Agent (genAgent r 0 tx) = Bool.true := rfl
+      rw [if_pos e]
+      exact (k23Own4_disc hr htx hro).of_prefix (hin r tx hr htx)
+    | succ b =>
+      have e : cta0Agent (genAgent r (b + 1) tx) = Bool.false := rfl
+      rw [if_neg (by simp [e])]
+      exact RosterDiscipline.of_quiet (by simp)
+
+#axiomsClean nw_of
+#axiomsClean eval_idx2
+#axiomsClean assign_idx2
+#axiomsClean loopForm73
+#axiomsClean loopPlan73
+#axiomsClean stepFx_run'
+#axiomsClean lookup_cons_ne
+#axiomsClean stmts_single
+#axiomsClean prbAddr_ne
+#axiomsClean eval_sub1
+#axiomsClean iter73_step
+#axiomsClean fold73
+#axiomsClean eval_idx1
+#axiomsClean assign_idx1
+#axiomsClean sum_run
+#axiomsClean loopPlan80
+#axiomsClean sumAddr_ne_peb
+#axiomsClean iter80_step
+#axiomsClean fold80
+#axiomsClean lookup_sum
+#axiomsClean branch_run
+#axiomsClean eval_eq_ii
+#axiomsClean eval_lt_ii
+#axiomsClean prefix73_eq
+#axiomsClean prefix73_run
+#axiomsClean expert80_eq
+#axiomsClean fdiv_range
+#axiomsClean expert80_run
+#axiomsClean k23SumsInt_sat
+#axiomsClean seg73_run
+#axiomsClean drop6_eq
+#axiomsClean start_add80
+#axiomsClean names80_lookup
+#axiomsClean genK23_sync87_arrive
+#axiomsClean genK23_sync87_return
+#axiomsClean genK23_uwalk87
+#axiomsClean segNames_lt
+#axiomsClean segNames_ge
+#axiomsClean genK23_uwalk71_lt4
+#axiomsClean genK23_uwalk4
+#axiomsClean k23Own4_disc
+#axiomsClean genK23_cta0_link4
+#axiomsClean genK23_cta0_rosters4
+#axiomsClean genK23_uwalk_itersG
+#axiomsClean genK23_uwalk_lt_tlG
+#axiomsClean genK23_uwalk_geG
+#print axioms k23SumsInt_sat
+#print axioms seg73_run
+#print axioms genK23_sync87_arrive
+#print axioms genK23_sync87_return
+#print axioms genK23_uwalk4
+#print axioms k23Own4_disc
+#print axioms genK23_cta0_link4
+#print axioms genK23_cta0_rosters4
 end VeriTile.Bench.DeepEP.GeneratedK23
