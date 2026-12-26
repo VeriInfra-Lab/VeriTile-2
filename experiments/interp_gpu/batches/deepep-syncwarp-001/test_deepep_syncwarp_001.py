@@ -127,9 +127,30 @@ class AnalyzeTests(unittest.TestCase):
                                   '  __syncwarp();\n'))
         self.assertEqual([f['kind'] for f in elect['findings']], ['break'])
 
-    def test_memory_condition_is_not_evaluated(self):
+    def test_not_evaluated_is_a_finding(self):
         report = analyze(synth(25, '  if (x[((int)threadIdx.x) >> 5] == 0) {\n    __syncwarp();\n  }\n  __syncwarp();\n'))
-        self.assertEqual((report['class'], report['not_evaluated'], report['findings']), ('reported', 1, []))
+        self.assertEqual((report['class'], report['not_evaluated']), ('reported', 1))
+        self.assertEqual([f['finding'] for f in report['findings']], ['not-evaluated'])
+        # pre-review m2: a loop bound that reads threadIdx.x >> 4 (not a warp index) is never silently passed
+        bound = '  for (int i = 0; i < ((n - (((int)threadIdx.x) >> 4)) / 3); ++i) {\n    __syncwarp();\n  }\n'
+        m2 = analyze(synth(25, '  int n = x[0];\n  n = (n + 1);\n' + bound + '  __syncwarp();\n'))
+        self.assertEqual([f['finding'] for f in m2['findings']], ['not-evaluated'])
+
+    def test_warp_index_and_const_loads_are_uniform(self):
+        body = ('  int n = c[((((int64_t)((int)threadIdx.x)) >> (int64_t)5) + (((int)blockIdx.x) >> 1))];\n  n = (n + 1);\n'
+                '  for (int i = 0; i < ((n - (((int)threadIdx.x) >> 5)) / 3); ++i) {\n    __syncwarp();\n  }\n  __syncwarp();\n')
+        source = synth(25, body).replace('(int* __restrict__ x, int num_tokens', '(const int* __restrict__ c, int* __restrict__ x, int num_tokens')
+        report = analyze(source)
+        self.assertEqual((report['class'], report['findings'], report['not_evaluated']), ('reported', [], 0))
+        written = analyze(synth(25, body.replace('c[', 'x[')))
+        self.assertEqual([f['finding'] for f in written['findings']], ['not-evaluated'])
+
+    def test_early_exit_is_unrecognized(self):
+        # pre-review m3: a lane-dependent early return before the calls
+        exit_ = analyze(synth(28).replace('  int token_idx = 0;\n', '  int token_idx = 0;\n  if (((((int)threadIdx.x) >> 4) & 1)) { return; }\n'), 28)
+        self.assertEqual(exit_['class'], 'unrecognized')
+        self.assertIn('return or goto', ' '.join(exit_['reasons']))
+        self.assertEqual(analyze(synth(25).replace('x[2] = 3;', 'goto done;'))['class'], 'unrecognized')
 
     def test_unrecognized_sources(self):
         self.assertEqual(analyze(synth(25).replace(NAMES[25], 'other_kernel'))['class'], 'unrecognized')

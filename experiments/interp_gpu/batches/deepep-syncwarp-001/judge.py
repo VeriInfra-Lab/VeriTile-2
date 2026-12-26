@@ -16,23 +16,28 @@ Each condition is classified:
   in the right-hand side of a local it reads, transitively), or it evaluates over every `threadIdx.x` of one warp to
   two values in some CTA where the call can run;
 - `warp-uniform`: it evaluates over every lane of every warp of every such CTA to one value per warp, or it reads,
-  transitively, no `threadIdx.x`, no memory, and no call other than `min` / `max`;
-- `not evaluated`: anything else; read it by hand.
+  transitively, `threadIdx.x` only as `threadIdx.x >> k` with `k >= 5` or `threadIdx.x / m` with `32 | m`, memory
+  only through `const` pointer arguments of the kernel, and no call other than `min` / `max` (a `const` argument
+  is not written by the kernel, so lanes that read one address read one value);
+- `not evaluated`: anything else. Every such condition is also a finding (`not-evaluated`), so a report with one
+  is never an empty findings list: read it by hand.
 
 Evaluation reuses the C evaluator of `deepep-namedbar-id-001/judge.py` (SHA-256 pinned below): locals with one
 write resolve, others do not. The transitive pattern reading takes every write of a local, ignores the control
 around the writes, and so does not see a local made lane-dependent only by a lane-dependent `if` around its write.
-`return` statements and `goto` are not read.
+A `return` or `goto` in the kernel body makes the test `unrecognized`: an early exit removes a lane from
+the warp, which the reading does not model.
 
 The block is whole warps when the `__launch_bounds__` thread count of the kernel equals the launch's `threads`
 and is a multiple of 32.
 
 Findings (the result, not a failure): `masked` calls, `count_mismatch` (number of calls differs from the number of
-source sites), `partial_warp`, and every `lane-dependent` condition.
+source sites), `partial_warp`, every `lane-dependent` condition and every `not-evaluated` condition.
 
 Classes: `reported` (kernel found, every `__syncwarp` token in the kernel body is a whole call statement, block
 size read); `unrecognized` (kernel not found, conditional preprocessor directive, a `__syncwarp` / `bar.warp.sync`
-token outside the kernel body or not a call statement, no `__launch_bounds__`: read by hand); `compile-failed`
+token outside the kernel body or not a call statement, no `__launch_bounds__`, a `return` or `goto` in the
+kernel body: read by hand); `compile-failed`
 (status `compile_error`); `unavailable` (any other non-ok status).
 
 Exit 0 when every test is `reported`, 1 otherwise, 2 on a malformed bundle.
@@ -68,6 +73,10 @@ LANE_RE = re.compile(r'tl_shuffle_elect|\blane(?:_?id)?\b|%laneid|__lane_id|thre
 LOOP_RE = re.compile(r'^(?:while\s*\((.*)\)|for\s*\(([^;]*);([^;]*);(.*)\))$')
 EXIT_RE = re.compile(r'^(?:break|continue)$')
 BOUNDS_RE = r'__global__\s+void\s+__launch_bounds__\(\s*(\d+)[^)]*\)\s+{name}\s*\('
+EXIT_TOKEN_RE = re.compile(r'(?<![\w.])(?:return|goto)\b')
+WARP_INDEX_RE = re.compile(r'(?:\(\s*\(int64_t\)\s*\(\s*\(int\)\s*threadIdx\.x\s*\)\s*\)|\(\s*\(int\)\s*threadIdx\.x\s*\))'
+                           r'\s*(>>|/)\s*(?:\(int64_t\)\s*)?(\d+)\b')
+CONST_ARG_RE = r'const\s+[\w:]+\s*\*\s*(?:__restrict__\s+)?(\w+)'
 
 
 def locals_of(stmts):
@@ -112,17 +121,21 @@ def expansion(text, writes, depth=8):
     return ' ; '.join(out)
 
 
-def reads_nothing_varying(text, writes, opaque):
-    """True when `text` reads, transitively, no threadIdx.x, memory, opaque local or call other than min / max."""
+def reads_nothing_varying(text, writes, opaque, const_args=frozenset()):
+    """True when `text` reads, transitively, threadIdx.x only through its warp index (`>> k`, k >= 5, or `/ m`,
+    32 | m), memory only through `const` pointer arguments, no opaque local and no call other than min / max."""
     names = set(re.findall(r'\b[A-Za-z_]\w*\b', text))
     if names & opaque:
         return False
+    text = WARP_INDEX_RE.sub(lambda m: ' warp ' if (int(m.group(2)) >= 5 if m.group(1) == '>>'
+                                                   else int(m.group(2)) % 32 == 0) else m.group(0), text)
     body = nb.CAST_RE.sub(' ', text)
     calls = set(re.findall(r'\b([A-Za-z_][\w:]*)\s*\(', body)) - {'min', 'max'}
-    return 'threadIdx' not in text and '[' not in text and '->' not in text and not calls
+    loads = set(re.findall(r'\b([A-Za-z_]\w*)\s*\[', text))
+    return 'threadIdx' not in text and loads <= const_args and '->' not in text and not calls
 
 
-def classify_condition(cond, ev, writes, opaque, ctas, threads):
+def classify_condition(cond, ev, writes, opaque, ctas, threads, const_args=frozenset()):
     full = expansion(cond, writes)
     if LANE_RE.search(full):
         return 'lane-dependent', 'pattern'
@@ -134,8 +147,8 @@ def classify_condition(cond, ev, writes, opaque, ctas, threads):
         return 'warp-uniform', 'evaluated'
     except Unresolved:
         pass
-    if reads_nothing_varying(full, writes, opaque):
-        return 'warp-uniform', 'reads no threadIdx.x, memory or call'
+    if reads_nothing_varying(full, writes, opaque, const_args):
+        return 'warp-uniform', 'reads threadIdx.x only by warp index, memory only of const arguments, no call'
     return 'not evaluated', 'reads threadIdx.x, memory or a call the judge does not evaluate'
 
 
@@ -170,7 +183,12 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
     outside = [m.group(0) for part in (source[:start], source[end:]) for m in WARP_TOKEN_RE.finditer(part)]
     if outside:
         reasons.append(f'warp-sync tokens outside the kernel body: {sorted(set(outside))}')
+    exits = sorted({source.count('\n', 0, start + m.start()) + 1 for m in EXIT_TOKEN_RE.finditer(source[start:end])})
+    if exits:
+        reasons.append(f'return or goto in the kernel body at lines {exits}')
     bounds = re.search(BOUNDS_RE.format(name=name), source)
+    sig = re.search(rf'__launch_bounds__\([^)]*\)\s+{name}\s*\(([^)]*)\)', source)
+    const_args = frozenset(re.findall(CONST_ARG_RE, sig.group(1))) if sig else frozenset()
     block_threads = int(bounds.group(1)) if bounds else None
     if block_threads is None:
         reasons.append('no __launch_bounds__ thread count')
@@ -196,7 +214,7 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
         entry = {'line': line, 'arg': call.group(1).strip(), 'ctas': nb.ranges(where), 'conditions': []}
         entry['masked'] = entry['arg'] != ''
         for cond, kind in conds:
-            verdict, how = classify_condition(cond, ev, writes, opaque, where, threads)
+            verdict, how = classify_condition(cond, ev, writes, opaque, where, threads, const_args)
             entry['conditions'].append({'cond': cond, 'kind': kind, 'class': verdict, 'how': how})
         calls.append(entry)
     if len(calls) == len(sites):
@@ -206,8 +224,8 @@ def analyze(source, kernel, threads=768, ctas=20, sites=None):
     findings = ([{'finding': 'masked', 'line': c['line'], 'arg': c['arg']} for c in calls if c['masked']]
                 + ([{'finding': 'count_mismatch', 'calls': len(calls), 'sites': len(sites)}] if len(calls) != len(sites) else [])
                 + ([{'finding': 'partial_warp', 'launch_bounds': block_threads, 'threads': threads}] if partial else [])
-                + [{'finding': 'lane-dependent', 'line': c['line'], 'site': c.get('site'), **d}
-                   for c in calls for d in c['conditions'] if d['class'] == 'lane-dependent'])
+                + [{'finding': d['class'].replace(' ', '-'), 'line': c['line'], 'site': c.get('site'), **d}
+                   for c in calls for d in c['conditions'] if d['class'] in ('lane-dependent', 'not evaluated')])
     return {
         'class': 'unrecognized' if reasons else 'reported',
         'reasons': reasons,

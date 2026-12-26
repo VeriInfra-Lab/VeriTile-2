@@ -52,23 +52,24 @@ condition is classified:
 | Class | Meaning |
 | --- | --- |
 | `lane-dependent` | calls `tl_shuffle_elect`, or names a lane id, `threadIdx.x % 32` or `& 31` (in its text or, transitively, in a write of a local it reads), or takes two values in one warp when evaluated over every lane of every warp of every CTA where the call can run |
-| `warp-uniform` | one value per warp under that evaluation, or it reads, transitively, no `threadIdx.x`, no memory and no call other than `min` / `max` |
-| `not evaluated` | anything else; read by hand |
+| `warp-uniform` | one value per warp under that evaluation, or it reads, transitively, `threadIdx.x` only as its warp index (`>> k`, `k >= 5`, or `/ m`, `32 | m`), memory only through `const` pointer arguments of the kernel, and no call other than `min` / `max` |
+| `not evaluated` | anything else; it is also a `not-evaluated` finding, so it is read by hand and never hidden behind an empty findings list |
 
 The transitive reading takes every write of a local and ignores the control around the writes, so it does not see
-a local made lane-dependent only by a lane-dependent `if` around its write. `return` and `goto` are not read.
+a local made lane-dependent only by a lane-dependent `if` around its write. A `return` or `goto` in the kernel body
+makes the test `unrecognized`, because an exited lane is not modelled.
 
 | Test class | Meaning |
 | --- | --- |
 | `reported` | kernel found, every `__syncwarp` token in the kernel body a whole call statement, block size read |
-| `unrecognized` | kernel not found, conditional preprocessor directive, a `__syncwarp` or `bar.warp.sync` token outside the kernel body or not a call statement, or no `__launch_bounds__`; read the source by hand |
+| `unrecognized` | kernel not found, conditional preprocessor directive, a `__syncwarp` or `bar.warp.sync` token outside the kernel body or not a call statement, no `__launch_bounds__`, or a `return` / `goto` in the kernel body; read the source by hand |
 | `compile-failed` | status `compile_error` |
 | `unavailable` | any other non-`ok` status |
 
 **PASS** (exit 0): every test is `reported`, so the calls are reported. The top-level `findings` list is the
 result, whether it is empty or not: `masked` (a call with an argument), `count_mismatch` (calls and source sites
 differ in number), `partial_warp` (`__launch_bounds__` not equal to the launch's 768 threads or not a multiple of
-32), and every `lane-dependent` condition. Exit 1 when a test is not `reported`, 2 on a malformed bundle.
+32), every `lane-dependent` condition and every `not-evaluated` condition. Exit 1 when a test is not `reported`, 2 on a malformed bundle.
 
 ## Prediction
 
@@ -81,13 +82,13 @@ judge. All twelve were `reported` with no finding. The control conditions found 
 
 - the sender / receiver split `blockIdx.x % 2`, which is evaluated as uniform;
 - K28's warp-0 split `threadIdx.x < 32` (`DC:289`, `DC:348` run in its `else`), which is evaluated as uniform;
-- the token-loop exits of K25 and K26, which read only `blockIdx.x` and kernel arguments.
+- the token-loop exits of K25 and K26, which read only `blockIdx.x` and kernel arguments;
+- K28's `DC:180` token-loop exit and `DC:289` loop bound, which read `threadIdx.x` only through `threadIdx.x >> 5`
+  and memory only through the `const` arguments `rank_prefix_matrix` and `channel_prefix_matrix`.
 
-Two K28 conditions per test are `not evaluated`, and were read by hand as warp-uniform:
-
-- the `DC:180` token-loop exit reads `channel_prefix_matrix` at an index that depends on `threadIdx.x` only through
-  `threadIdx.x >> 5`;
-- the `DC:289` loop bound depends on `threadIdx.x` only through `threadIdx.x >> 5`.
+No condition is `not evaluated`, and no kernel body has a `return` or `goto`. The judge flags the three mutations
+of the #2965 review: a lane-dependent guard (`lane-dependent`), a loop bound changed to `threadIdx.x >> 4`
+(`not-evaluated`) and a lane-dependent early `return` (`unrecognized`).
 
 This batch is an independent rerun on the request commit. The prediction is not an observation of this batch.
 
