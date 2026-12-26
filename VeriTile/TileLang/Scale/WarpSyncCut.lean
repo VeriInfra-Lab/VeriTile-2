@@ -30,8 +30,10 @@ lanes of one warp that reach different `T.sync_warp` statements (the counter doe
 statements apart, so such lanes rendezvous with each other, as `__syncwarp` does on SM 70 and
 later), and **exited lanes**: CUDA's `__syncwarp` waits only for the lanes of the mask that have not
 exited, while this reading always waits for 32 arrivals, so a warp with a lane that has left the
-kernel (or skipped every remaining `T.sync_warp`) rendezvous on hardware but deadlocks here, and
-every conclusion after that barrier is vacuous. The cut sees one thread's cursor only, so it
+kernel rendezvous on hardware but deadlocks here, and every conclusion after that barrier is
+vacuous. (A live lane that skips the call is outside the CUDA contract, which requires every
+non-exited lane of the mask to execute a matching `__syncwarp`: undefined on hardware, a deadlock in
+the model.) The cut sees one thread's cursor only, so it
 cannot refuse that case; it is a limits row, not a refusal.
 
 **Coupling of the lists.** The only exposed resolver is `Cursor.resolveCutWithWarp`, whose base is
