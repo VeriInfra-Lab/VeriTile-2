@@ -22,7 +22,7 @@ store targets. It adds definitions and lemmas only; no existing definition chang
 - **(2)** `Dist.Event.writeCells`: the cells an event may write. `Fire.cell_frame`,
   `FireGroup.cell_frame`: a group firing changes no other cell. `deliver_cell_frame`: a
   delivery changes only the transfer's destinations and its completion word. `step_cell_frame`:
-  every step of the machine, with sound segments. `resolveSt_writes`: a `T.st` event writes
+  every step of the machine, with sound segments at its ready pcs. `resolveSt_writes`: a `T.st` event writes
   one cell of the region of a buffer its operands name. Rendezvous arrivals bump a
   rendezvous counter, which is no memory word, so they write no cell; a word release, a
   `T.ld` load and the other cuts are covered by `writeCells` and the frame lemmas, not by a
@@ -34,7 +34,8 @@ store targets. It adds definitions and lemmas only; no existing definition chang
   other cuts' continuations (phase, word and put bindings) are not covered here.
 
 Scope: `storeNames` of a call counts every operand's head name, also a source operand
-(shortcut: a precise per-operator list would need one lemma per signature). -/
+(shortcut: a precise per-operator list would need one lemma per signature). The operands of an
+assigned call (`Value.callNames`) are not needed by the proofs; they only over-approximate. -/
 
 namespace VeriTile.TileLang
 open Lean
@@ -1070,11 +1071,13 @@ theorem deliver_cell_frame {w : CellWrites} {s : Machine} {o : Outstanding} {b :
   rw [bumpMem_frame hb]
   exact foldl_put_frame w _ s.mem fun e he h => hd (by rw [h]; exact (List.of_mem_zip he).1)
 
-/-- UNSIGNED (#2804 P17). **(2), every step.** With sound segments, a step changes a cell only
-as a write of a ready agent's segment, a write cell of a waiting agent's group, or a
-destination or completion word of a pending transfer. -/
+/-- UNSIGNED (#2804 P17). **(2), every step.** With sound segments at the ready pcs of `s`, a
+step changes a cell only as a write of a ready agent's segment, a write cell of a waiting
+agent's group, or a destination or completion word of a pending transfer. Soundness is asked
+only at ready pcs, since a run gives it only at reachable ones. -/
 theorem step_cell_frame {P : Type} {l : Launch P} {s t : Config P} {c : Choice}
-    (hsound : ∀ a pc, ((l.program a).segment pc).FootprintSound) (hs : step l s c t) (q : Addr)
+    (hsound : ∀ a pc, s.pc a = some (.ready pc) → ((l.program a).segment pc).FootprintSound)
+    (hs : step l s c t) (q : Addr)
     (hseg : ∀ a pc, s.pc a = some (.ready pc) → q ∉ ((l.program a).segment pc).writes s.mem)
     (hgrp : ∀ a h tl k, s.pc a = some (.waiting h tl k) → ∀ x ∈ h :: tl, q ∉ x.event.writeCells)
     (hdel : ∀ o ∈ s.pending, q ∉ o.transfer.dst ∧
@@ -1083,7 +1086,7 @@ theorem step_cell_frame {P : Type} {l : Launch P} {s t : Config P} {c : Choice}
   cases hs with
   | segment atPC code _ _ success =>
     subst code
-    exact (hsound _ _).frame _ _ success q (hseg _ _ atPC)
+    exact (hsound _ _ atPC).frame _ _ success q (hseg _ _ atPC)
   | fire atPC _ events => exact events.cell_frame (hgrp _ _ _ _ atPC)
   | @deliver pre post o b old outstanding bound _ _ _ _ _ =>
     have ho := hdel o (by rw [outstanding]; simp)
