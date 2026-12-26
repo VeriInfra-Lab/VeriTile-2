@@ -222,6 +222,30 @@ private def unary (f : Frame) (g : Floats → WithBot ℝ → WithBot ℝ) (x : 
   let .float d v := x | throw "expected a floating operand"
   return .float (if d == .real then .fp32 else d) (g F v)
 
+private def divOperands (x y : Scalar) : Except String (Bool × Int × Int) := do
+  let some (w, a) := intOf x | throw "integer division needs integer operands"
+  let some (w', b) := intOf y | throw "integer division needs integer operands"
+  if b == 0 then throw "integer division by zero"
+  return (w || w', a, b)
+
+/-- #2804 (K23): `T.ceildiv` is TVM `ceildiv` (pinned TileScale `9ba8a605`,
+`tilelang/language/tir/ir.py:195`), which is `FloorDiv(a + b - 1, b)` (pinned TVM `23bce012`,
+`src/tir/op/op.cc:586-592`). For `b > 0` this is the ceiling of `a / b`; for `b < 0` it is
+not the mathematical ceiling (`ceildiv(7, -2) = floordiv(4, -2) = -2`, not `-3`), and this
+follows the pin. TIR builds `Add(a, b)` before subtracting 1, so both intermediates `a + b` and
+`a + b - 1` are guarded like every other operation (#971). -/
+private def tirCeilDiv (x y : Scalar) : Except String Scalar := do
+  let (w, a, b) ← divOperands x y
+  let _ ← signed w (a + b)
+  let s ← integer (← signed w (a + b - 1))
+  signed w (s.fdiv b)
+
+/-- #2804 (K23): `T.truncdiv` (pinned `tilelang/language/tir/ir.py:233`) is TVM `truncdiv`, which
+is `div`, a `tir::Div` (`src/tir/op/op.cc:540-550`): integer division truncating toward zero. -/
+private def tirTruncDiv (x y : Scalar) : Except String Scalar := do
+  let (w, a, b) ← divOperands x y
+  signed w (a.tdiv b)
+
 /-- `T.max` and `T.min` on integers or on floats (where `⊥` is the least value). -/
 private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Scalar :=
   match intOf x, intOf y with
@@ -230,6 +254,44 @@ private def extreme (f : Frame) (isMax : Bool) (x y : Scalar) : Except String Sc
     let F ← floats f
     let (d, a, b) ← floatPair F x y
     return .float d (if F.lt a b == isMax then b else a)
+
+/-! #2804 P4. Reserved bindings of the warp reading. None is a Python identifier, so no source
+name collides with them. A TileScale thread launch binds them: `threadIdxName` to the thread's
+`threadIdx.x` in a one-dimensional block, `electLaneName` to the elected lane `ℓ` of DL-152, and
+`blockThreadsName` (the same name as `SyncCut.threadsName`) to the block's thread count. -/
+def threadIdxName : Name := .str .anonymous "#thread_idx_x"
+def electLaneName : Name := .str .anonymous "#elect_lane"
+def blockThreadsName : Name := .str .anonymous "#block_threads"
+
+def natBinding (names : List (Name × Scalar)) (n : Name) (what : String) :
+    Except String Nat :=
+  match names.lookup n with
+  | some (.integer i) => if 0 ≤ i then .ok i.toNat else .error s!"shuffle_elect: negative {what}"
+  | _ => .error s!"shuffle_elect needs the {what}"
+
+/-- #2804 P4. `T.shuffle_elect(n)` (TileScale `9ba8a605`, `tilelang/language/builtin.py:438-459`,
+op `tl.tl_shuffle_elect`, `src/op/builtin.cc:312-315`, printed as `tl::tl_shuffle_elect<n>()` by
+`src/target/codegen_cuda.cc:2613-2614`) is `tl_shuffle_elect<n>` of
+`src/tl_templates/cuda/intrin.h:88-122`: for `n ≠ 0`,
+`__shfl_sync(~0, (threadIdx.x / 32) % (n / 32), 0) == 0 && cute::elect_one_sync()`, and for
+`n = 0`, `canonical_warp_idx_sync() == 0 && cute::elect_one_sync()`. Each thread gets its own
+boolean: true on one lane of each group-leader warp, the lane `ℓ` of DL-152 (`WarpOps.elected`,
+`WarpOps.eval_shuffle_elect`). The extent is a template argument, so it must be a literal; one
+in 1..31 divides by `n / 32 = 0` and is refused. Both helpers use the full mask `0xffffffff`; on a
+partial warp it names lanes that do not exist, which the pinned sources do not define, so a block
+that is not whole warps is refused. -/
+def shuffleElect (names : List (Name × Scalar)) (args : List Argument) :
+    Except String Scalar := do
+  let n ← match args with
+    | [.pos (.integer n)] | [.keyword `thread_extent (.integer n)] => pure n
+    | _ => throw "shuffle_elect needs a literal thread extent"
+  unless n = 0 ∨ 32 ≤ n do throw "shuffle_elect thread extent below the warp width"
+  let t ← natBinding names threadIdxName "thread index"
+  let ℓ ← natBinding names electLaneName "elected lane"
+  let m ← natBinding names blockThreadsName "block thread count"
+  unless ℓ < 32 do throw "shuffle_elect: elected lane outside the warp"
+  unless t < m ∧ m % 32 = 0 do throw "shuffle_elect needs a block of whole warps"
+  return .boolean ((if n = 0 then t / 32 == 0 else t / 32 % (n / 32) == 0) && t % 32 == ℓ)
 
 private def floatOfTile : TileDType → Option FloatDType
   | .fp32 => some .fp32
@@ -348,6 +410,9 @@ def eval (f : Frame) : Value → Except String Scalar
     unary f (fun F v => F.pow v (some (F.ofScientific 5 true 1))) (← eval f x)
   | .call `T.max [.pos x, .pos y] => do extreme f true (← eval f x) (← eval f y)
   | .call `T.min [.pos x, .pos y] => do extreme f false (← eval f x) (← eval f y)
+  | .call `T.shuffle_elect args => shuffleElect f.names args
+  | .call `T.ceildiv [.pos x, .pos y] => do tirCeilDiv (← eval f x) (← eval f y)
+  | .call `T.truncdiv [.pos x, .pos y] => do tirTruncDiv (← eval f x) (← eval f y)
   | .index n indices => do
     let view ← lookupView f n
     read f (← view.select (← subscripts f indices))
@@ -400,6 +465,19 @@ private def assign (f : Frame) (dst : Place) (v : Scalar) : Except String Frame 
 
 /-- Execute one expression statement; an error returns no partially updated frame. -/
 def step (f : Frame) : Statement → Except String Frame
+  -- #2804 P7 (K23 DD:57): `a, b = x, y` as the pin (TVM 23bce012). The whole right side is
+  -- evaluated before any binding (`tir/parser.py:274`), so the assignment is simultaneous;
+  -- duplicate targets are refused (`core/parser.py:562-563`); Python unpacking needs equal arity
+  -- (`core/evaluator.py:566–607`); each name is then bound as a single-name assignment.
+  -- A component that is not a scalar (a nested tuple, a buffer) is refused.
+  | .assign (.unpack ns) (.tuple xs) => do
+    let vs ← xs.mapM (eval f)
+    unless ns.Nodup do throw "duplicate unpacking target"
+    unless ns.length == vs.length do throw "unpacking arity differs from the tuple"
+    (ns.zip vs).foldlM (fun g p => assign g (.variable p.1) p.2) f
+  -- One arm per target kind, so that these equations carry no hypothesis excluding a tuple.
+  | .assign (.variable n) x => do assign f (.variable n) (← eval f x)
+  | .assign (.index n cs) x => do assign f (.index n cs) (← eval f x)
   | .assign dst x => do assign f dst (← eval f x)
   | .update dst op x => do
     let old ← match dst with

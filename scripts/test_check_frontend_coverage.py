@@ -1,5 +1,6 @@
 """Exercise the public check on the actual table and on one controlled row."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -91,7 +92,7 @@ class CoverageTests(unittest.TestCase):
         for name, replacement in [('adam_update_triton', 'out'),
                                   ('add_example', 'out — missing'),
                                   ('fp4_to_bf16', 'out — missing'),
-                                  ('decay_cumsum', 'out — missing'),
+                                  ('chunk_retention', 'out — missing'),
                                   ('relu_triton_kernel', 'out — missing'),
                                   ('relu_strided_buffer', 'out — missing'),
                                   ('triton_mul2', 'out — missing'),
@@ -103,6 +104,21 @@ class CoverageTests(unittest.TestCase):
                 cells[3] = f' {replacement} '
                 with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
                     coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
+
+    def test_recorded_tilelang_gaps(self):
+        doc = (coverage.ROOT / coverage.TABLE).read_text()
+        self.assertEqual(len(coverage.TILELANG_GAPS), 8)
+        self.assertLessEqual(coverage.TILELANG_GAPS, coverage.NO_TILELANG)
+        for name in sorted(coverage.TILELANG_GAPS):
+            with self.subTest(name=name):
+                row = next(r for r in doc.splitlines() if r.startswith(f'| {name} |'))
+                cells = row.split('|')
+                self.assertRegex(cells[3], r'^ out — \S')
+                # out needs a reason, and the partial cell it replaced is no longer accepted.
+                for replacement in ('out', 'no-source no-ref no-check no-proof no-run unsigned — partial'):
+                    cells[3] = f' {replacement} '
+                    with self.assertRaisesRegex(ValueError, name + ' / TileLang'):
+                        coverage.check(coverage.ROOT, doc.replace(row, '|'.join(cells)))
 
     def test_counts_are_independent(self):
         gap = self.row.replace(' signed |', ' signed — proof on hand model |')
@@ -174,6 +190,24 @@ class CoverageTests(unittest.TestCase):
         for rows in ('', self.row * 2):
             with self.assertRaises(ValueError):
                 self.run_table(rows)
+
+    def test_gpu_pass_tag(self):
+        # Owner list 81 item 15 (a): the 11 judged GPU PASS cells of #2897 carry gpu-pass; K14 failed and stays no-run.
+        document = (coverage.ROOT / coverage.TABLE).read_text()
+        self.assertEqual(len(re.findall(r'\[gpu-pass #', document)), 11)
+        k14 = next(line for line in document.splitlines() if line.startswith('| K14 |')).split('|')[5]
+        self.assertIn(' no-run unsigned — ', k14)
+        project = self.row.replace('pass #12', 'gpu-pass #2889').replace('issues/12', 'issues/2889').replace(
+            ' signed |', ' unsigned — ' + coverage.PROJECT_WRITTEN + ' |')
+        (self.root / 'documents/dist/FrozenStatements.tsv').write_text('')
+        self.assertEqual(self.run_table(project)[0]['complete'], 1)
+        for old, new in [(coverage.PROJECT_WRITTEN, 'project-written'), ('[project](', '[third-party](')]:
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, 'gpu-pass needs'):
+                self.run_table(project.replace(old, new, 1))
+        with self.subTest('non-PASS ticket'), self.assertRaisesRegex(ValueError, 'no judged GPU PASS'):
+            self.run_table(project.replace('2889', '2865'))
+        with self.subTest('malformed'), self.assertRaisesRegex(ValueError, 'invalid GPU conclusion'):
+            self.run_table(project.replace('issues/2889', 'issues/2888'))
 
     def test_shared_evidence_is_a_gap(self):
         rows = self.row.replace(' signed |', ' signed — shared |')

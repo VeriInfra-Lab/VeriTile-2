@@ -137,7 +137,7 @@ theorem gemm_execCta {sh : GemmShape} (cfg : GemmConfig sh) (R : RoundingModel)
   let bn := cfg.blockN
   let bk := cfg.blockK
   let p := tilelangGemmProgram sh.M sh.N sh.K bm bn bk cfg.numStages
-  let ctx : Exec.Context := ⟨.tileLang, R, supportConservative, allocs bm bn bk, tc.cta, gemmStorage⟩
+  let ctx : Exec.Context := ⟨.tileLang, R, supportConservative, allocs bm bn bk, tc.cta, gemmStorage, []⟩
   let f := frame R sh.M sh.N sh.K x.val y.val tc σ
   have hx : (x.val + 1)*bn ≤ sh.N :=
     (Nat.mul_le_mul_right bn x.isLt).trans_eq cfg.gridN_mul_blockN

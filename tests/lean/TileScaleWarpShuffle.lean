@@ -1,10 +1,14 @@
 import VeriTile.TileLang.Scale.WarpShuffle
 import bench.tilelang.deepep_v1.intranode.References
 import bench.tilelang.deepep_v1.intranode.NcAdmission
+import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
+import VeriTile.TileLang.Scale.NestedLaunchAt
+import VeriTile.TileLang.Scale.Scoped
 
 /-! #2804 F6b. Warp exchanges on the DeepEP sites, taken from the quoted references:
 `T.tvm_warp_shuffle` at K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K27 `DC:62` and K28
-`DC:297`, and `T.warp_any` at K28 `DC:285`. -/
+`DC:297`, and `T.warp_any` at K28 `DC:285`. The last part (#2804 P12) takes the K27 body that the
+generated launch runs. -/
 namespace TileScaleWarpShuffleTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 
@@ -141,6 +145,11 @@ private def under (c : Value) : List Statement := tx :: xDecl ++ [.branch c [sit
   (under (.binary .lt (.binary .mod (.ident `tx) (.integer 32)) (.integer 16)))) == WarpShuffle.divergentRefusal
 #guard errorOf (WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 48)))) ==
   WarpShuffle.divergentRefusal
+-- #2804 P7: a name bound by unpacking keeps its class: `lane, warp = tx % 32, tx // 32`.
+#guard errorOf (WarpShuffle.check 0 block 0 (tx :: xDecl ++
+  [.assign (.unpack [`lane, `warp]) (.tuple [.binary .mod (.ident `tx) (.integer 32),
+    .binary .floorDiv (.ident `tx) (.integer 32)]),
+   .branch (.binary .lt (.ident `lane) (.integer 16)) [site] []])) == WarpShuffle.divergentRefusal
 -- Whole warps: `tx < 64` is checked, and `tx // K == 0` holds on whole warps under the returned
 -- launch premise `32 ∣ K ∧ 0 < K`.
 #guard WarpShuffle.check 0 block 0 (under (.binary .lt (.ident `tx) (.integer 64))) matches .ok (1, [])
@@ -252,5 +261,139 @@ example {K w l : Nat} (hK : 32 ∣ K) (hl : l < 32) : (32 * w + l) / K = 32 * w 
 #print axioms WarpShuffle.threadLaunch_program
 #print axioms WarpShuffle.threadLaunch_refused
 #print axioms WarpShuffle.bindings_scoped
+
+/-! ## The generated launch (#2804 P12, K27 `DC:62`) -/
+
+/-- The K27 body the generated launch runs (`Program.threadBody`, F14): the alloc_var scalars
+are cells `x[0]`, so `DC:62` reads `current_head[0]` and `DC:56` loads into it. -/
+private def k27Gen : Scale.ThreadBody :=
+  match VeriTile.Bench.References.CachedNotifyCombinePatched.program.threadBody with
+  | .ok b => b
+  | .error _ => ⟨[], []⟩
+
+private def fact (n : Name) (v : Nat) : Statement := .assign (.variable n) (.integer v)
+/-- One rank, one scan CTA, four tokens: the factory parameters, then the generated code. -/
+private def genBody (code : List Statement) : List Statement :=
+  [fact `num_ranks 1, fact `num_channels 1, fact `num_recv_tokens 4] ++ code
+
+private def dense (region : String) (shape : List Nat) : Expr.Scalar :=
+  .region { base := ⟨.global 0, ⟨region⟩, 0⟩, axes := Expr.denseAxes shape, dtype := .int }
+/-- Thread `tx` of CTA `b` of `T.Kernel(num_channels + 1, threads=128)` on rank 0 of 1. -/
+private def genArgs (b tx : Nat) : ScaleArgs where
+  rank := 0
+  numRanks := 1
+  cta := ⟨0, [b]⟩
+  grid := [2]
+  binders := [`bx]
+  threads := [128, 1, 1]
+  threadCoord := [tx, 0, 0]
+  tensors := [(`send_head, dense "send_head" [4, 1]), (`channel_head_idx, dense "channel_head_idx" [1, 1]),
+    (`channel_tail_idx, dense "channel_tail_idx" [1, 1]), (`barrier_signal, dense "barrier_signal" [1])]
+  allocs := k27Gen.allocs
+  support := Ops.supportConservative
+
+private def σ1 : DistState := ⟨1, fun _ => VeriTile.Triton.MemCell.of .int (0 : Int), (DistState.single default).context⟩
+
+private def startOf (code : List Statement) (b tx : Nat) : Except String Cursor :=
+  WarpShuffle.generatedStart (genArgs b tx) σ1 (genBody code) []
+
+private def dc62 : Statement :=
+  .assign (.variable `head) (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+    .pos (.index `current_head [.atIndex (.integer 0)]), .pos (.ident `j), .pos (.integer 32), .pos (.integer 32)])
+
+-- `DC:62` is the one site of the generated body, in its cell form.
+#guard (find (· == dc62) k27Gen.code).isSome
+#guard (WarpShuffle.rewrite k27Gen.code).2 == 1
+#guard Nested.uniformCheck (genBody k27Gen.code) matches .ok _
+-- Before #2804 P12 the start was `initialCursor` on the unrewritten body, and `DC:62`'s value has
+-- no `Expr.eval` reading.
+#guard match (genArgs 1 0).toExecFrame σ1 with
+  | .ok f => match Expr.eval f (match dc62 with | .assign _ v => v | _ => .integer 0) with
+    | .error e => e == "unsupported scalar expression"
+    | .ok _ => Bool.false
+  | .error _ => Bool.false
+-- Now every thread of both CTAs starts: the convergence check passes (`rank_id = tx // 32` is
+-- warp-uniform), `DC:62` reads this thread's cell `#warp_exchange[0, #warp_occurrence[0]]`, the
+-- counter starts at 0, and no shuffle is left.
+#guard [0, 1].all fun b => (List.range 128).all fun tx => match startOf k27Gen.code b tx with
+  | .ok p => p.todo.head? == some (.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)) &&
+      (find (· == .assign (.variable `head) (WarpShuffle.received 0)) p.todo).isSome &&
+      !calls `T.tvm_warp_shuffle p.todo &&
+      (p.names.lookup WarpShuffle.exchangeName).isSome && (p.names.lookup WarpShuffle.occurrenceName).isSome
+  | .error _ => Bool.false
+-- In the start frame (all-zero memory here) the cell read of `DC:62` evaluates.
+#guard match startOf k27Gen.code 1 0 with
+  | .ok p => (Expr.eval (p.frame σ1) (WarpShuffle.received 0)).toBool
+  | .error _ => Bool.false
+-- A body with no exchange site starts as before (`generatedStart_none`).
+#guard match startOf k27Gen.code.dropLast 1 0, (genArgs 1 0).initialCursor σ1 (genBody k27Gen.code.dropLast) [] with
+  | .ok p, .ok q => p.todo == q.todo && p.names.length == q.names.length
+  | _, _ => Bool.false
+
+/-! ### Refusals in the generated launch -/
+
+private def setDc62 (v : Value) : Statement → Statement
+  | s@(.assign (.variable `head) (.call `T.tvm_warp_shuffle _)) => if s == dc62 then .assign (.variable `head) v else s
+  | s => s
+private def dc62With (c : Name) (mask src : Value) : Value :=
+  .call c [.pos mask, .pos (.index `current_head [.atIndex (.integer 0)]), .pos src, .pos (.integer 32), .pos (.integer 32)]
+private def startErr (code : List Statement) : String := errorOf (startOf code 1 0)
+
+-- A partial mask, and an up shuffle whose delta 33 is outside 0..31 (PTX reads it mod 32). A
+-- source lane outside 0..31 of `tvm_warp_shuffle` itself is not refused: `__shfl_sync` reads it
+-- mod the width (`srcLane`).
+#guard startErr (mapS (setDc62 (dc62With `T.tvm_warp_shuffle (.integer 65535) (.ident `j))) k27Gen.code) ==
+  WarpShuffle.maskRefusal
+#guard startErr (mapS (setDc62 (dc62With `T.tvm_warp_shuffle_up (.neg (.integer 1)) (.integer 33))) k27Gen.code) ==
+  WarpShuffle.deltaRefusal
+#guard startErr (mapS (setDc62 (dc62With `T.tvm_warp_shuffle (.neg (.integer 1))
+  (.binary .add (.ident `j) (.integer 32)))) k27Gen.code) == ""
+-- `DC:62` under the lane-divergent `token_idx >= token_start_idx` of `DC:55`.
+private def underDc55 : Statement → Statement
+  | s@(.loop [`j] it a body) => if body.head? == some dc62 then
+      .loop [`j] it a (.branch (.binary .ge (.ident `token_idx) (.ident `token_start_idx)) [dc62] [] :: body.tail) else s
+  | s => s
+#guard startErr (mapS underDc55 k27Gen.code) == WarpShuffle.divergentRefusal
+-- Without the `DC:57` `else` store, a source lane reads `current_head` before its first store.
+private def dropElse : Statement → Statement
+  | .branch c [.invoke `T.ld a] [.assign (.index `current_head _) _] => .branch c [.invoke `T.ld a] []
+  | s => s
+#guard startErr (mapS dropElse k27Gen.code) ==
+  "warp exchange source lane 0 reads current_head before its first store"
+-- #2956 review: a site under `tx < K` with `K = 100` passes `check` only under the launch premise
+-- `32 ∣ K ∧ 0 < K`, which is false here (warp 3 splits); the generated start refuses it.
+private def underK : List Statement :=
+  [fact `K 100, .assign (.variable `tx) (.call `T.get_thread_binding []), fact `v 7,
+   .branch (.binary .lt (.ident `tx) (.ident `K)) [.assign (.variable `head) (.call `T.tvm_warp_shuffle
+     [.pos (.neg (.integer 1)), .pos (.ident `v), .pos (.integer 0), .pos (.integer 32), .pos (.integer 32)])] []]
+#guard WarpShuffle.check 0 [128, 1, 1] 99 underK matches .ok (1, [.ident `K])
+#guard errorOf (WarpShuffle.generatedStart (genArgs 0 99) σ1 underK []) == WarpShuffle.premiseRefusal
+-- K27 needs no launch premise at any thread of either CTA.
+#guard [0, 1].all fun b => (List.range 128).all fun tx =>
+  WarpShuffle.check 0 [128, 1, 1] tx (genBody k27Gen.code) matches .ok (1, [])
+-- Only the cell `x[0]` is a store of `x`: with `DC:56` loading into `current_head[1]`, the `DC:55`
+-- arm no longer stores `current_head`, so after the join a source lane reads it unstored.
+private def ldCell1 : Statement → Statement
+  | .branch c [.invoke `T.ld [src, .pos (.index `current_head _), nc]] e =>
+    .branch c [.invoke `T.ld [src, .pos (.index `current_head [.atIndex (.integer 1)]), nc]] e
+  | s => s
+#guard startErr (mapS ldCell1 k27Gen.code) ==
+  "warp exchange source lane 0 reads current_head before its first store"
+-- A shuffle that is not a site keeps the executor's refusal: the start keeps it and `Expr.eval`
+-- has no reading for it.
+private def inExpr : Value := .binary .add (dc62With `T.tvm_warp_shuffle (.neg (.integer 1)) (.ident `j)) (.integer 1)
+#guard match startOf (mapS (setDc62 inExpr) k27Gen.code) 1 0 with
+  | .ok p => calls `T.tvm_warp_shuffle p.todo && match Expr.eval (p.frame σ1) inExpr with
+    | .error e => e == "unsupported scalar expression"
+    | .ok _ => Bool.false
+  | .error _ => Bool.false
+
+#print axioms WarpShuffle.generatedStart_none
+#print axioms Unroll.threadLaunchLib_start
+#print axioms Unroll.threadLaunchLib_start_warp
+#print axioms Unroll.threadLaunchLib_refused
+#print axioms Nested.threadLaunchAt_start
+#print axioms Nested.threadLaunchAt_start_warp
+#print axioms Nested.threadLaunchAt_refused
 
 end TileScaleWarpShuffleTests
