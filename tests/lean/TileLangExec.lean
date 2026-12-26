@@ -327,4 +327,71 @@ example (f : Expr.Frame) (n : Name) (h : n ∈ [`i, `tx, `bx, `threads]) :
 -- With the captures the same allocation in the same frame succeeds.
 example (f : Expr.Frame) :
     (viewOf (binderFrame f) ⟨`b, .local (.list [.ident `threads]) (.string "int32")⟩).isOk = true := by rfl
+
+/-! #2804 item 4: `Expr.region` aligns with `Exec.region` on string dtypes and factory captures,
+including K22 `DL:88`, `DL:119`, and `DL:128`. -/
+
+private theorem except_map_bind {α β γ : Type} (g : β → γ) (x : Except String α)
+    (f : α → Except String β) :
+    g <$> (x >>= f) = x >>= fun a => g <$> f a := by
+  cases x <;> rfl
+
+theorem expr_region_eq_exec_region (base : Addr) (shape ty : Value)
+    (consts : List (Name × Expr.Scalar)) :
+    Expr.region base shape ty consts = Expr.Scalar.region <$> Exec.region base shape ty consts := by
+  unfold Expr.region Expr.dims Exec.region
+  cases shape <;> try rfl
+  all_goals
+    rw [except_map_bind]
+    congr 1
+    funext ns
+    dsimp only
+    split <;> try rfl
+    split <;> first | contradiction | rfl
+
+-- K22 DL:88, DL:119, DL:128: `Expr.region` and `Exec.region` agree on all three allocations.
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩,
+      Expr.denseAxes [256, 4], .int, false⟩) := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩,
+      Expr.denseAxes [256, 8], .int, false⟩) := by rfl
+
+example :
+    Expr.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩,
+      Expr.denseAxes [8], .int, false⟩) := by rfl
+
+-- Negative controls on `Expr.region`: unknown dtype, unbound extent, and negative extent still refuse.
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.integer 8]) (.string "int8") k22Consts =
+    .error "unsupported tensor dtype" := by rfl
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `threads]) (.string "int32") [] =
+    .error "shape needs specialization" := by rfl
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `neg]) (.string "int32") [(`neg, .integer (-1))] =
+    .error "shape needs specialization" := by rfl
+
 end TileLangExecTests
