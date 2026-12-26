@@ -283,6 +283,8 @@ python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-elect-lane-lit
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-elect-lane-litmus-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-namedbar-id-001/harness.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-namedbar-id-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/deepep-syncwarp-001/harness.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/deepep-syncwarp-001 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-triton-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-examples-w2-agree-002 -p test_*.py")
@@ -550,6 +552,7 @@ else
              "lake build tests.lean.TileLangExecFootprint"
              "lake build tests.lean.TileScaleCursorNested"
              "lake build tests.lean.TileScaleNestedLaunchAt"
+             "lake build tests.lean.TileScaleBoundConsts"
              "lake build tests.lean.TileScaleCursorLoop"
              "lake build tests.lean.TileScaleWarpOps"
              "lake build tests.lean.TileScaleThreadReturn"
