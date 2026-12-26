@@ -131,6 +131,17 @@ noncomputable def genK24PLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (
     (C N : Nat) : Dist.Launch (Except String Cursor) :=
   Nested.threadLaunchAt plan env σ₀ (genThreadsP C N) (genBodyP N) []
 
+/-- UNSIGNED (round 23, after #2946). **The nested-walk launch**: the generated launch as it was
+before #2946, that is `Nested.threadLaunch` (the F7a/F7b nested-site walk, `Nested.program`) with
+the same threads, body, per-thread library and fill plan. Since #2946 the generated launch
+`genK24PLaunch` runs the loop-walk program `Unroll.program`; the two agree at every cursor at which
+no loop hides a site (`genK24P_N_agree`). The proofs of this module and of `GeneratedK24Sim` are
+stated on this launch; `genK24P_run_N` moves runs of the generated launch onto it. -/
+noncomputable def genK24NLaunch (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    (C N : Nat) : Dist.Launch (Except String Cursor) :=
+  Nested.threadLaunch env σ₀ (genThreadsP C N) (genBodyP N) [] none fun a =>
+    Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
+
 noncomputable def genLibP (plan : Ops.FillPlan) (C N r tx : Nat) : Ops.Library :=
   Ops.threadLibraryAt (genArgsP C N r tx).worker.mode (genArgsP C N r tx).worker.support
     (genArgsP C N r tx).worker.rounding plan
@@ -147,15 +158,14 @@ theorem genK24P_uniform (N : Nat) : Nested.uniformCheck (genBodyP N) = .ok () :=
 /-- Each thread runs the nested-site program with its per-thread library. -/
 theorem genK24P_program (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {C N r tx : Nat} (hr : r < N) (htx : tx < 128) :
-    (genK24PLaunch plan env σ₀ C N).program (genAgent r tx) =
+    (genK24NLaunch plan env σ₀ C N).program (genAgent r tx) =
       Nested.program (genArgsP C N r tx).worker (genArgsP C N r tx).signalRegion
         (genLibP plan C N r tx) := by
   have h : genThreadsP C N (genArgsP C N r tx).threadAgent = some (genArgsP C N r tx) := by
     rw [genArgsP_agent]; simp [genThreadsP, genAgent, hr, htx]
-  have := Nested.threadLaunchAt_program (plan := plan) (env := env) (σ := σ₀) (body := genBodyP N)
-    (signals := []) (floats := none) h
-  rw [genArgsP_agent] at this
-  exact this
+  rw [← genArgsP_agent C N r tx]
+  simp only [genK24NLaunch, Nested.threadLaunch, h, if_true]
+  rfl
 
 /-! ## The nested program agrees with the flat cursor where no site is nested -/
 
@@ -1004,7 +1014,7 @@ theorem genK24P_dd208_tail (plan : Ops.FillPlan) (C r tx j : Nat) {N : Nat} (hr 
   exact ⟨k, e, fun cell v hv => ⟨hk' cell v hv,
     fun σ3 => (genK24P_ld_finish plan C N r tx j p4 σ2 l4 l5 cell hv σ3).2⟩, herr⟩
 
-/-! ## The patched start and `DD:201` on `genK24PLaunch` -/
+/-! ## The patched start and `DD:201` on `genK24NLaunch` -/
 
 /-! Name facts for the lookups of the start frame: the launch-fact names, the source names and
 the tensor names are pairwise distinct. -/
@@ -1212,10 +1222,10 @@ patched 209 lowered to `tx = <its index>`. -/
 theorem genK24P_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
     {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx : tx < 128)
     (hσ : σ₀.numRanks = N) :
-    (genK24PLaunch plan env σ₀ C N).start (genAgent r tx) =
+    (genK24NLaunch plan env σ₀ C N).start (genAgent r tx) =
       some (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) := by
   have ha := (genArgsP_agent C N r tx).symm
-  rw [genK24PLaunch, Nested.threadLaunchAt_start (genK24P_uniform N)]
+  simp only [genK24NLaunch, Nested.threadLaunch, genK24P_uniform N]
   simp only [Scale.threadLaunchAt, threadLaunch, genThreadsP, genAgent, hr, htx, and_self,
     true_and, if_true, Option.map_some, Option.some.injEq]
   split
@@ -1336,7 +1346,7 @@ theorem genK24P_dd201 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
     hN0, h128, bind,
     Except.bind, pure, Except.pure]
 
-/-- **The thread from the launch start to its finish.** On `genK24PLaunch`, thread `tx < 128` of
+/-- **The thread from the launch start to its finish.** On `genK24NLaunch`, thread `tx < 128` of
 rank `r < N` starts at the lowered body, issues `DD:201` (arrival, return), and from the return
 cursor, once the four clears have run, runs `Dd208Tail` at block-barrier phase `0`: `DD:208`,
 patched 219–221, and the finish. Only the clears' run (`after = .ok f`, the DL-130 fill premise)
@@ -1344,9 +1354,9 @@ stays a premise. -/
 theorem genK24P_thread_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀ : DistState}
     {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx : tx < 128) (hσ : σ₀.numRanks = N)
     (hcount : 128 * N < 2 ^ 31) :
-    (genK24PLaunch plan env σ₀ C N).start (genAgent r tx) =
+    (genK24NLaunch plan env σ₀ C N).start (genAgent r tx) =
         some (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) ∧
-    (genK24PLaunch plan env σ₀ C N).program (genAgent r tx) = progP plan C N r tx ∧
+    (genK24NLaunch plan env σ₀ C N).program (genAgent r tx) = progP plan C N r tx ∧
     ∀ σ, ∃ k1, (progP plan C N r tx).next (.ok (Cursor.start (frame0 C N r σ₀) (genBodyLP N tx) [])) σ =
       .emitGroup ⟨genAgent r tx, .bump ⟨BlocksCut.counter 0, .add, 1, .plain⟩, .noValue⟩ [] k1 ∧
     ∀ vs, ∃ p1, k1 vs = .ok p1 ∧ ∀ σ1, ∃ k2, (progP plan C N r tx).next (.ok p1) σ1 =

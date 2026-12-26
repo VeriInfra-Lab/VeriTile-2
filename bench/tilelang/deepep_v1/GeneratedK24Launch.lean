@@ -129,9 +129,10 @@ theorem genArgs_valid {C N r tx : Nat} (hr : r < N) (hN : N < int32Limit) (htx :
   rw [ScaleArgs.valid_iff]
   refine ⟨hr, hN, rfl, by simp [genArgs], by simp [genArgs], rfl, rfl,
     by simp [genArgs, int32Limit], rfl, rfl, rfl, by simp [genArgs, int32Limit],
-    by simp [genArgs, int32Limit], ?_, hnd, ?_⟩
+    by simp [genArgs, int32Limit], ?_, hnd, ?_, ?_⟩
   · simp [genArgs, Expr.inBounds, htx]
   · intro e he; simp [genArgs, tensors] at he; rcases he with rfl | rfl | rfl | rfl | rfl <;> rfl
+  · intro b hb; simp only [genArgs, List.mem_singleton] at hb; subst hb; decide
 
 /-! ## The per-thread run -/
 
