@@ -25,9 +25,9 @@ variable {σ : Type}
 /-- The rounds of one execution of `while c: b`: `n` is the number of times the body ran. A round left by
 `break` is the last; any other round keeps its effects and the loop tests again. -/
 inductive WhileRounds (R : Reading σ) (c : Value) (b : List Statement) : σ → Nat → σ → Prop
-  | done {s : σ} : R.test s c false → WhileRounds R c b s 0 s
-  | brk {s s₁ : σ} : R.test s c true → Run R s b s₁ .brk → WhileRounds R c b s 1 s₁
-  | round {s s₁ s' : σ} {e₁ : Exit} {n : Nat} : R.test s c true → Run R s b s₁ e₁ → e₁ ≠ .brk →
+  | done {s : σ} : R.test s c Bool.false → WhileRounds R c b s 0 s
+  | brk {s s₁ : σ} : R.test s c Bool.true → Run R s b s₁ .brk → WhileRounds R c b s 1 s₁
+  | round {s s₁ s' : σ} {e₁ : Exit} {n : Nat} : R.test s c Bool.true → Run R s b s₁ e₁ → e₁ ≠ .brk →
       WhileRounds R c b s₁ n s' → WhileRounds R c b s (n + 1) s'
 
 /-- Every run of a lone `while` loop is left normally after some number of rounds. -/
