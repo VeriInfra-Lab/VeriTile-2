@@ -1,6 +1,8 @@
-# A26 `deepep_v1_poll_loop_bounded`: bounded poll loops of K25, K26 and K28 (draft for signature)
+# A26 `deepep_v1_poll_loop_bounded`: bounded poll loops of K25, K26 and K28 (signed)
 
-UNSIGNED DRAFT. Owner list 80 item 7 chose (b), and item 7b asked for the poll-loop assumption.
+SIGNED. Owner list 84 item 2 (2026-12-26): "#2882 A26：[签。]Lean 注册、DL 编号、DL-24 计数按"要你看的地方"第 10 条在落地时跟进。" (signed; the Lean registration, the DL number and the DL-24 count follow at landing, per item 10 below). The sign commit inserts section 3 in §7 of `PrimitiveSources.md` with Statement SHA-256 `9f41b713873f7e868e2ec264b659c57cb3f48124fb8b8eb320460d25266b384b`, gives the claim boundary DL-174, pins the hash in `scripts/check_registry_affected_kernels.py`, registers the opaque in `VeriTile/Dist/Assumptions.lean` (`["K25", "K26", "K28"]`; A3's `["K11", "K15", "K16"]` unchanged), adds the trust-print pin and the label row (51 to 54), and adds the A26 row to the DL-24 table (16 entries, 6 unused).
+
+History of the draft: Owner list 80 item 7 chose (b), and item 7b asked for the poll-loop assumption.
 Owner list 81 item 10 returned the first version, which appended a clause (c) to A3, for a change of
 structure. This version makes the same content a new, separately numbered entry, A26. A3 is not touched.
 Base: `fork/main` `d20bb43da8fdde650dd0b9b50a6b5468de63b2a8`. This branch changes only this file.
