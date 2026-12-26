@@ -239,6 +239,13 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    group, the segment ran (`genK22C_rankRest_next_run`), so the group is the DL-85 rank barrier's
    arrival at phase 2 with 256 threads, and `genK22C_rankBarrier_round` gives the count-3 cursor
    between the halves and the return (`genK22C_rankRest_round`; along runs `genK22C_run_count3`).
+29. **The bound start frame (round 19, #2804 P9).** The launch starts at
+   `ScaleArgs.toExecFrameBound` (writer 1's round 40). Every start-frame premise `hf0` of this file
+   is on that frame (each docstring says so); `genLaunchC_start_cases` gives every start state, and
+   `genK22C_segExtra_launchBound` puts `K22SegExtra` at the launch with `experts_per_rank` a
+   capture. `k22Bound_witness_segExtra` and `k22Bound_witness_count2` show the argument and
+   start-frame premises satisfiable together; `k22SegExtraLaunch_hepr_false` and the restated
+   `k22Count2Prem_false` keep the unbound-frame obstructions (§§33, 35).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -2204,6 +2211,53 @@ theorem genK22C_var_frame_barrier (env : Dist.Launch Unit) (σ : DistState)
     simp [k22Var, Allocation.addr, htid, hst]
   rw [he]
   exact genK22C_local_frame_barrier env σ threads cfg clearCfg r hnt rfl 0
+
+/-- UNSIGNED (round 19, item (b) of round 18's next steps). **`genK22C_local_frame_barrier` with
+the thread's own empty segments allowed**: thread `t` of CTA `c` may also own segment occurrences
+with empty reads and writes in the stretch (an error cursor's segment, or the empty count-3
+segment of the rank barrier), which access no cell. -/
+theorem genK22C_local_frame_barrierE (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u) {c : Cta} {g t : Nat}
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread c g' t) ∨
+        (∃ e k, o = .issued (.thread c g t) e ∧ e.event = SyncCut.half c 256 k) ∨
+        o = .segment (.thread c g t) ∅ ∅)
+    {a : Allocation} (hl : a.form.lifetime = .thread) (off : Nat) :
+    u.mem.cell (a.addr c t off) = s.mem.cell (a.addr c t off) := by
+  obtain ⟨ext', he', hacc'⟩ := run_appended_accessible r
+  refine run_cell_frame r (genK22C_segFrame env σ threads cfg clearCfg) fun ext he o ho k m hacc => ?_
+  have : ext = ext' := List.append_cancel_left (he.symm.trans he')
+  subst this
+  rcases hnt _ he o ho with hno | ⟨e, k', rfl, hev⟩ | rfl
+  · obtain ⟨g', hg⟩ := accessibleAt_local (Allocation.addr_space_thread hl c t off)
+      (hacc' o ho _ k m hacc)
+    exact hno g' hg
+  · exact syncCut_half_noAccess (x := .issued (.thread c g t) e) (a := e.actor) (c := c) (n := 256)
+      (k := k') (by simp [Occurrence.event?, hev]) _ k m hacc
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+
+/-- UNSIGNED (round 19). **`genK22C_var_frame_barrier` with the thread's own empty segments
+allowed** (`genK22C_local_frame_barrierE`): the `int32` scalar cell `k22Var w n` (offset 0) is kept
+across the thread's own barrier halves and its own empty segments. -/
+theorem genK22C_var_frame_barrierE (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads cfg clearCfg) s cs u) {w : Worker} {g t : Nat}
+    (htid : w.tid = some t)
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread w.cta g' t) ∨
+        (∃ e k, o = .issued (.thread w.cta g t) e ∧ e.event = SyncCut.half w.cta 256 k) ∨
+        o = .segment (.thread w.cta g t) ∅ ∅)
+    {n : Name} (hst : w.storage n = n.toString) :
+    u.mem.cell { (k22Var w n).base with offset := 0 } =
+      s.mem.cell { (k22Var w n).base with offset := 0 } := by
+  have he : ({ (k22Var w n).base with offset := 0 } : Addr) =
+      (⟨n, .var (.string "int32") none⟩ : Allocation).addr w.cta t 0 := by
+    simp [k22Var, Allocation.addr, htid, hst]
+  rw [he]
+  exact genK22C_local_frame_barrierE env σ threads cfg clearCfg r hnt rfl 0
 
 /-! ## 16. The phase-object premise on runs, from a configuration invariant (round 4, step 2)
 
@@ -8321,7 +8375,8 @@ Writer 1's `genK22C_segExtra_launch` still takes the unbound frame `ScaleArgs.to
 the tensors to hold the integer `experts_per_rank` (`hepr`), which no valid arguments do
 (`k22SegExtraLaunch_hepr_false`, proving writer 1's round-40 inference). On the bound frame
 `experts_per_rank` is a capture (`k22WCaps_eq`), and `genK22C_segExtra_launchBound` takes `hepr` on
-the captures instead. `k22Bound_witness_segExtra` shows its argument and frame premises hold
+the captures instead (stated in §21, before its run form `genK22C_segExtra_run`).
+`k22Bound_witness_segExtra` shows its argument and frame premises hold
 together on writer 1's witness launch, and `k22Bound_witness_count2` does the same for the
 start-frame fields of `K22Count2Prem`. -/
 
