@@ -119,4 +119,17 @@ theorem threadLaunch_run {env : Dist.Launch Unit} {σ s t : DistState}
   simp only [threadLaunch, h, if_true, ScaleArgs.agentProgram] at run ⊢
   exact Cursor.program_run run
 
+/-- UNSIGNED (#2804 P11). The barrier-phase name is a lowering name, so `ScaleArgs.valid`
+refuses it as a grid binder. -/
+theorem phaseName_isLoweringName : isLoweringName SyncCut.phaseName = Bool.true := by decide
+
+/-- UNSIGNED (#2804 P11). **Discharges `K22NoReservedBinder`**: when every participant's
+arguments are valid, no participant binds `SyncCut.phaseName` as a grid binder. The conclusion is
+the body of `K22NoReservedBinder threads`. -/
+theorem noReservedBinder_of_valid {threads : Agent → Option ScaleArgs}
+    (hv : ∀ x : ScaleArgs, threads x.threadAgent = some x → x.valid = Bool.true) :
+    ∀ x : ScaleArgs, threads x.threadAgent = some x → SyncCut.phaseName ∉ x.binders :=
+  fun x hx => ScaleArgs.not_mem_binders_of_reserved ((ScaleArgs.valid_iff x).1 (hv x hx))
+    phaseName_isLoweringName
+
 end VeriTile.TileLang.Scale
