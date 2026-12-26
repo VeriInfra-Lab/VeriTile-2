@@ -1,9 +1,10 @@
 import bench.tilelang.deepep_v1.TokenLoopReceiverRound
 import VeriTile.Dist.HB
+import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # A26 on the K25/K26 poll loops, read round by round (#2882 item 9, owner list 84 item 8c)
 
-Candidate, unsigned. A26 (`deepep_v1_poll_loop_bounded`, drafted under #2882) reads each round of a
+Candidate, unsigned. A26 (`deepep_v1_poll_loop_bounded`, signed 2026-12-26, landed with #2882) reads each round of a
 named poll loop as its body ("no round is merged with another and a failed round keeps its effects")
 and restricts the runs to those in which every execution of the loop leaves within `N` rounds.
 
@@ -16,9 +17,10 @@ and A26's restriction is the hypothesis `hA26`: this execution is `n ≤ N` roun
 WhileRounds … s n p`). It bounds the execution, as A26 does, and not every decomposition of its
 endpoints into rounds: that stronger form is false for every `N` once a failed round returns to its
 start state (`whileRounds_pump`, `hA26_every_false`), which is the stale-tail poll A26 is for. The
-only consequence taken from A26 is `n ≤ N`. A26 enters only as this hypothesis, so `#print axioms`
-and the trust report do not show it; once #2882 lands, `hA26` is to be tied to the opaque
-`deepep_v1_poll_loop_bounded` (#2882 item 10, DL-174).
+only consequence taken from A26 is `n ≤ N`. Every theorem that takes `hA26` also takes the A26 opaque
+`Assumption.deepep_v1_poll_loop_bounded` as the premise `hA26reg`, so the trust report counts it
+(#2882 item 10, DL-174; checked by `#print_trust_assumptions` below). The opaque carries no content:
+the bound itself is `hA26`.
 
 A witness: `valReading` is a concrete reading on valuations on which `T.ld` steps, and
 `k25_poll_witness` is a K25 poll run with one failed round and then the `break` that meets `hA26`
@@ -76,8 +78,8 @@ theorem run_of_whileRounds {R : Reading σ} {c : Value} {b : List Statement} {s 
 `while recv_thread_id_in_rank == 0: [ld; if tail != head: pub; break]` whose execution is `n ≤ N`
 rounds (A26's restriction, `hA26`): the loop ran `n ≤ N` rounds; it ran at least one exactly when the
 thread id is `0`; and `poll_run`'s conclusions hold. The only consequence taken from A26 is `n ≤ N`;
-the round-count equivalence and `poll_run`'s conclusions hold without it. `hA26` is the A26
-hypothesis until #2882 lands its opaque. -/
+the round-count equivalence and `poll_run`'s conclusions hold without it. `hA26reg` is the A26 opaque,
+which registers the reliance; `hA26` is the bound. -/
 theorem poll_rounds_A26 {R : RecvReading σ} {ld pub : Statement} (hpl : plain ld = Bool.true)
     (hpp : plain pub = Bool.true)
     (hw : headN ∉ writes ld ∧ numN ∉ writes ld ∧ ridN ∉ writes ld ∧
@@ -87,6 +89,7 @@ theorem poll_rounds_A26 {R : RecvReading σ} {ld pub : Statement} (hpl : plain l
       ridN ∉ writesL [ld, .branch neC [pub, .breakLoop] []])
     (N : Nat) {s p : σ} {e : Exit}
     (h : Run R.toReading s [.whileLoop pollC [ld, .branch neC [pub, .breakLoop] []]] p e)
+    (hA26reg : VeriTile.Dist.Assumption.deepep_v1_poll_loop_bounded)
     (hA26 : ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC [ld, .branch neC [pub, .breakLoop] []] s n p) :
     ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC [ld, .branch neC [pub, .breakLoop] []] s n p ∧
       (R.val s ridN = 0 ↔ 1 ≤ n) ∧
@@ -109,29 +112,32 @@ theorem poll_rounds_A26 {R : RecvReading σ} {ld pub : Statement} (hpl : plain l
       have h0 := (hpoll _ _).mp ht
       simp at h0
       exact ⟨fun _ => by omega, fun _ => h0⟩
+  have _ := hA26reg
   exact ⟨n, hN, hn, hrid, poll_run hpl hpp hw hwb h⟩
 
 /-- **K25 `DD:452–458` under A26 (candidate).** -/
 theorem k25_poll_rounds_A26 (R : RecvReading σ) (N : Nat) {s p : σ} {e : Exit}
     (h : Run R.toReading s [.whileLoop pollC (pollBody k25Recv)] p e)
+    (hA26reg : VeriTile.Dist.Assumption.deepep_v1_poll_loop_bounded)
     (hA26 : ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC (pollBody k25Recv) s n p) :
     ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC (pollBody k25Recv) s n p ∧
       (R.val s ridN = 0 ↔ 1 ≤ n) ∧
       e = .normal ∧ R.val p headN = R.val s headN ∧ R.val p numN = R.val s numN ∧
       R.val p ridN = R.val s ridN ∧ (R.val s ridN = 0 → R.val p tailN ≠ R.val p headN) :=
   have hc := k25_recv_checks
-  poll_rounds_A26 hc.1 hc.2.1 hc.2.2.1 hc.2.2.2.1 N h hA26
+  poll_rounds_A26 hc.1 hc.2.1 hc.2.2.1 hc.2.2.2.1 N h hA26reg hA26
 
 /-- **K26 `DD:694–700` under A26 (candidate).** -/
 theorem k26_poll_rounds_A26 (R : RecvReading σ) (N : Nat) {s p : σ} {e : Exit}
     (h : Run R.toReading s [.whileLoop pollC (pollBody k26Recv)] p e)
+    (hA26reg : VeriTile.Dist.Assumption.deepep_v1_poll_loop_bounded)
     (hA26 : ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC (pollBody k26Recv) s n p) :
     ∃ n, n ≤ N ∧ WhileRounds R.toReading pollC (pollBody k26Recv) s n p ∧
       (R.val s ridN = 0 ↔ 1 ≤ n) ∧
       e = .normal ∧ R.val p headN = R.val s headN ∧ R.val p numN = R.val s numN ∧
       R.val p ridN = R.val s ridN ∧ (R.val s ridN = 0 → R.val p tailN ≠ R.val p headN) :=
   have hc := k26_recv_checks
-  poll_rounds_A26 hc.1 hc.2.1 hc.2.2.1 hc.2.2.2.1 N h hA26
+  poll_rounds_A26 hc.1 hc.2.1 hc.2.2.1 hc.2.2.2.1 N h hA26reg hA26
 
 /-- The poll at the head of each receiver round is the A26 form (`k25Recv_split'`, `k26Recv_split'`
 by `rfl`). -/
@@ -288,21 +294,31 @@ theorem k25_poll_witness :
         (by intro h; cases h))
   exact .round rfl k25_poll_failed_round (by intro h; cases h) (.brk rfl hb)
 
-/-- **The witness meets `hA26` and the theorem applies (candidate)**, while the old
-every-decomposition form fails on it for every `N`. -/
+/-- **The witness meets `hA26` (candidate)**, while the old every-decomposition form fails on it for
+every `N`. -/
 theorem k25_poll_witness_A26 :
     (∃ n, n ≤ 2 ∧ WhileRounds valReading.toReading pollC (pollBody k25Recv) wit0 n wit1) ∧
-    (∀ N, ¬ ∀ m, WhileRounds valReading.toReading pollC (pollBody k25Recv) wit0 m wit1 → m ≤ N) ∧
-    (∃ n, n ≤ 2 ∧ WhileRounds valReading.toReading pollC (pollBody k25Recv) wit0 n wit1 ∧
+    (∀ N, ¬ ∀ m, WhileRounds valReading.toReading pollC (pollBody k25Recv) wit0 m wit1 → m ≤ N) :=
+  ⟨⟨2, Nat.le_refl _, k25_poll_witness⟩,
+    fun N => hA26_every_false rfl k25_poll_failed_round (by intro h; cases h) k25_poll_witness N⟩
+
+/-- **`k25_poll_rounds_A26` applies to the witness (candidate)**, under the A26 opaque. -/
+theorem k25_poll_witness_applies (hA26reg : VeriTile.Dist.Assumption.deepep_v1_poll_loop_bounded) :
+    ∃ n, n ≤ 2 ∧ WhileRounds valReading.toReading pollC (pollBody k25Recv) wit0 n wit1 ∧
       (valReading.val wit0 ridN = 0 ↔ 1 ≤ n) ∧
       Exit.normal = .normal ∧ valReading.val wit1 headN = valReading.val wit0 headN ∧
       valReading.val wit1 numN = valReading.val wit0 numN ∧
       valReading.val wit1 ridN = valReading.val wit0 ridN ∧
-      (valReading.val wit0 ridN = 0 → valReading.val wit1 tailN ≠ valReading.val wit1 headN)) :=
-  ⟨⟨2, Nat.le_refl _, k25_poll_witness⟩,
-    fun N => hA26_every_false rfl k25_poll_failed_round (by intro h; cases h) k25_poll_witness N,
-    k25_poll_rounds_A26 valReading 2 (run_of_whileRounds k25_poll_witness)
-      ⟨2, Nat.le_refl _, k25_poll_witness⟩⟩
+      (valReading.val wit0 ridN = 0 → valReading.val wit1 tailN ≠ valReading.val wit1 headN) :=
+  k25_poll_rounds_A26 valReading 2 (run_of_whileRounds k25_poll_witness) hA26reg
+    ⟨2, Nat.le_refl _, k25_poll_witness⟩
+
+/--
+info: Trust assumptions used by k25_poll_rounds_A26:
+  deepep_v1_poll_loop_bounded (semantic source)
+-/
+#guard_msgs in
+#print_trust_assumptions k25_poll_rounds_A26
 
 /-! ## The value fact `hrd0` / `hrdj` on the event model (candidate)
 
