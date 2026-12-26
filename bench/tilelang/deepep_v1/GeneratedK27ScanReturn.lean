@@ -29,6 +29,10 @@ start apply `ThreadReturn.elim`: `genBodyW` is now the eliminated body (`genBody
 location theorem `genK27_fault_at_dc45` is false (`genK27_fault_at_dc45_false`), and thread `32`
 takes its start segment and finishes (`genK27_scan32_first_step_110`). The walks of rounds 9–11 on
 the body with `T.thread_return` still in it are kept on `genBodyR`.
+
+Round 15 (#2975 at `f73eb2afb`): the `M = 1` kernel walk stops at `Name.toString`'s opaque
+`String.Internal.contains` inside the region label of `current_head` (section "Round 15");
+`genK27_noFault_110`: at `M = 0` no thread makes the initial configuration a `Fault`.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
@@ -393,5 +397,145 @@ theorem genK27_scan32_first_step_110 (env : Dist.Launch Unit) :
 #axiomsClean scan32_next_finish_110
 #axiomsClean genK27_scan32_first_step_110
 #print axioms genK27_scan32_first_step_110
+
+
+/-! ## Round 15: where the kernel walk stops at `M = 1`, and no `Fault` at `M = 0`
+
+**`M = 1` (location, no proof about the generated launch).** At `N = 1`, `C = 1`, `M = 1` the
+`DC:52` loop has one iteration (`token_idx_tail = 0`). Scan thread `0` takes the `DC:56` load (a
+site), so `Unroll.scopeStop` checks that replaying the iteration's bindings rebuilds the scope:
+it compares `g'.names = g.names`, which holds the region of `current_head`. Its label is
+`Worker.storage` of the name, and `ScaleArgs.execContext` keeps `Exec.Context`'s default
+`fun n => n.toString`. `Name.toString` (escape on) calls `Name.isInaccessibleUserName`, which calls
+the `opaque` `String.Internal.contains` (no definition the kernel can unfold; the same name is
+also behind `RegionName`'s note on `needsNoEscape`). So the kernel's `String` equality on two
+copies of that label does not reduce, and neither "the walk runs" nor its negation is decided.
+Chain, outermost first (kernel `whnf` at each stuck major premise): `Except.rec` on the walk,
+`scopeStop`'s `Decidable` of the lexical-state conjunction, `instDecidableEqList` on the names,
+`decEq` on `(current_head, .region …)`, `Unroll.instDecidableEqRegion`, `instDecidableEqAddr`,
+`Triton.instDecidableEqRegion`, `instDecidableEqString` on `storage current_head`, then
+`Name.toStringWithToken`, `Name.isInaccessibleUserName`, `String.Internal.contains` (opaque).
+
+With the label `Name.toString (escape := false)` (`workerFix`; `false && _` never evaluates
+`isInaccessibleUserName`), the same walk runs (`walkFix_runs_111`). That worker is not the
+generated launch's: these two theorems are evidence for the front-end proposal only. On it, the start
+segment of lane `5` fails with the plain-read refusal (`walkFix_lane5_111`): lanes `1`–`31` skip
+the load and reach `DC:62`, which reads the lane's exchange cell, and `σ1` holds no integer there
+(`σ1` does not meet `WarpShuffle.Faithful`'s cell premise; inference from the path, not decided).
+
+**`M = 0`: no `Fault`** (`genK27_noFault_110`). At `N = 1`, `C = 1`, `M = 0` from `σ1`, every
+thread of both CTAs (`2 × 128`) has a start segment that runs (`runs0_110`, `runs1_110`, by the
+kernel), so the initial configuration is not a `Fault` through any thread. -/
+
+/-- UNSIGNED. A non-participating agent has no start. -/
+theorem lib_start_none {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {lib : ScaleArgs → Ops.Library} {a : Agent} (h : threads a = none) :
+    (Unroll.threadLaunchLib env σ threads body signals floats lib).start a = none := by
+  simp only [Unroll.threadLaunchLib, h]
+  split <;> rfl
+
+/-- UNSIGNED. A thread with a start is a participating thread. -/
+theorem genK27_start_some (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N C M : Nat} {a : Agent} {pc : Except String Cursor}
+    (h : (genK27Launch plan env σ₀ N C M).start a = some pc) :
+    ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx := by
+  cases hg : genThreads N C M a with
+  | none =>
+    have h0 : (genK27Launch plan env σ₀ N C M).start a = none := lib_start_none hg
+    rw [h0] at h
+    cases h
+  | some args =>
+    obtain ⟨r, b, tx, hr, hb, htx, ha, -⟩ := genThreads_some hg
+    exact ⟨r, b, tx, hr, hb, htx, ha⟩
+
+/-- The start segment of thread `tx` of CTA `b` on rank `0` of the `N = 1`, `C = 1`, `M = 0`
+launch from `σ1` runs. -/
+noncomputable def runsAt (b tx : Nat) : Bool :=
+  (((Unroll.program (genArgs 1 1 0 0 b tx).worker (genArgs 1 1 0 0 b tx).signalRegion
+      (genLib plan0 1 1 0 0 b tx)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 b tx σ1) (genBodyW 1 1 0 tx) []))).run σ1).isSome
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 40000000 in
+/-- UNSIGNED. Every clear thread's start segment runs (kernel). -/
+theorem runs0_110 : ((List.range 128).all fun tx => runsAt 0 tx) = Bool.true := by
+  decide +kernel
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 40000000 in
+/-- UNSIGNED. Every scan-CTA thread's start segment runs (kernel). -/
+theorem runs1_110 : ((List.range 128).all fun tx => runsAt 1 tx) = Bool.true := by
+  decide +kernel
+
+theorem runsAt_all {b tx : Nat} (hb : b ≤ 1) (htx : tx < threadsOf 1) : runsAt b tx = Bool.true := by
+  have htx' : tx ∈ List.range 128 := List.mem_range.2 (by simpa [threadsOf] using htx)
+  rcases (by omega : b = 0 ∨ b = 1) with rfl | rfl
+  · exact List.all_eq_true.1 runs0_110 tx htx'
+  · exact List.all_eq_true.1 runs1_110 tx htx'
+
+/-- UNSIGNED, CANDIDATE. **No `Fault` at `M = 0`**: at the `N = 1`, `C = 1`, `M = 0` launch
+from `σ1`, with no premise, the initial configuration is not a `Fault` through any thread: every
+participating thread has a first segment step (`genK27_first_step`), and nothing is pending. -/
+theorem genK27_noFault_110 (env : Dist.Launch Unit) :
+    ¬ Fault (genK27Launch plan0 env σ1 1 1 0) ((genK27Launch plan0 env σ1 1 1 0).initial σ1) := by
+  rintro (⟨a, cur, hpc, hno, -⟩ | ⟨o, ho, -⟩)
+  · obtain ⟨pc, hs, -⟩ := Option.map_eq_some_iff.1 hpc
+    obtain ⟨r, b, tx, hr, hb, htx, rfl⟩ := genK27_start_some plan0 env σ1 hs
+    obtain rfl : r = 0 := by omega
+    have hs' := genK27_start plan0 env k27Check_110 (σ₀ := σ1) (N := 1) (C := 1) (M := 0) (r := 0) (b := b)
+      (tx := tx) (by decide) (by decide) (by decide) hb htx rfl
+    have hr1 := runsAt_all hb htx
+    unfold runsAt at hr1
+    obtain ⟨mem, hm⟩ := Option.isSome_iff_exists.1 hr1
+    have hrun : (((genK27Launch plan0 env σ1 1 1 0).program (genAgent 0 b tx)).segment
+        (.ok (Cursor.start (frameW 1 1 0 0 b tx σ1) (genBodyW 1 1 0 tx) []))).run σ1 = some mem := by
+      rw [genK27_program plan0 env σ1 (by decide) hb htx]; exact hm
+    obtain ⟨f, hf, -, -⟩ := genK27_first_step plan0 env (N := 1) (C := 1) (M := 0) (r := 0)
+      (b := b) (tx := tx) (by decide) (by decide) (by decide) hb htx rfl hs' hrun
+    cases hf with
+    | cons hstep _ => exact hno ⟨_, hstep⟩
+  · simp [Launch.initial] at ho
+
+/-- The worker of `args` with the region label `Name.toString (escape := false)`: the
+proposed front-end fix, not the generated launch's worker. -/
+def workerFix (args : ScaleArgs) : Worker :=
+  { args.worker with storage := fun n => n.toString (escape := Bool.false) }
+
+/-- The start walk of thread `tx` of CTA `1` on rank `0` of the `N = 1`, `C = 1` launch with
+`M` tokens from `σ1`, on `workerFix`. -/
+noncomputable def walkFix (M tx : Nat) : Except String (Expr.Frame × List Statement) :=
+  (Unroll.walk (workerFix (genArgs 1 1 M 0 1 tx)) (genArgs 1 1 M 0 1 tx).signalRegion
+      (Cursor.start (frameW 1 1 M 0 1 tx σ1) (genBodyW 1 1 M tx) []) (genLib plan0 1 1 M 0 1 tx)).run
+    ((Cursor.start (frameW 1 1 M 0 1 tx σ1) (genBodyW 1 1 M tx) []).frame σ1)
+
+def errText : Except String (Expr.Frame × List Statement) → String
+  | .error e => e
+  | .ok _ => ""
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. Evidence for the front-end proposal: on `workerFix`, scan thread `0`'s start walk
+at `M = 1` (one `DC:52` iteration, stopping at the `DC:56` load) runs (kernel). -/
+theorem walkFix_runs_111 : isErr (walkFix 1 0) = Bool.false := by
+  unfold walkFix; decide +kernel
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. On `workerFix` at `M = 1`, lane `5`'s start walk fails with the plain-read
+refusal (kernel). -/
+theorem walkFix_lane5_111 : errText (walkFix 1 5) = "buffer cell is not an integer" := by
+  unfold walkFix; decide +kernel
+
+#axiomsClean lib_start_none
+#axiomsClean genK27_start_some
+#axiomsClean runs0_110
+#axiomsClean runs1_110
+#axiomsClean runsAt_all
+#axiomsClean genK27_noFault_110
+#axiomsClean walkFix_runs_111
+#axiomsClean walkFix_lane5_111
+#print axioms genK27_noFault_110
+#print axioms walkFix_runs_111
 
 end VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
