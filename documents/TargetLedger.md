@@ -252,12 +252,12 @@ Three entries are excluded because the registry rules them out:
 - A9: no T08 kernel reaches it.
 - A21: T08 appears only in its survey.
 
-Counts over 15 entries:
+Counts over 16 entries:
 
 - 3 cited by a main row;
 - 4 relied on by main rows as a model reading, with no Lean premise;
 - 3 cited only by a non-main row;
-- 5 unused.
+- 6 unused.
 
 | ID | Name | K22–K28 / T08 kernels in the registry | Landed rows that cite it | Main row uses it | Class |
 | --- | --- | --- | --- | --- | --- |
@@ -275,9 +275,10 @@ Counts over 15 entries:
 | A17 | `t08_reset_before_peer_write` | K21 | none; the `check_assumption_citers.py` allowlist holds only the six registry declarations | no | unused |
 | A18 | `t08_read_before_peer_write` | K21 | none; same allowlist | no | unused |
 | A24 | `t08_ring_wait_acquire` | K21 repaired ring, four launches | rows 180 `VeriTile.Bench.T08.RingHandoff.ring_implements_all`, 181 `VeriTile.Bench.T08.RingHandoff.ring_completes`, 380 `VeriTile.Bench.T08.RingHandoffN.ringN_implements_all`, 381 `VeriTile.Bench.T08.RingHandoffN.ringN_completes`, 386 `VeriTile.Bench.T08.K21RepairedRingLaunch.repairedRing_launch_correct`, 389 `VeriTile.Bench.T08.RingHandoffOwnRank.ring_implements_all_ownRank`, 390 `VeriTile.Bench.T08.RingHandoffOwnRank.ring_completes_ownRank` | yes (K21) | cited by a main row |
+| A26 | `deepep_v1_poll_loop_bounded` | K25, K26, K28 (four poll loops: `DD:452–458`, `DD:694–700`, `DC:285–287`, `DC:242–265`) | none; in Lean only the test `usingDeepEPPollLoop` | no | unused |
 | N5′ | `documented_atomic_update_lowering` | the T08 counter `atomic_add` (K19, `tests/lean/dist/TritonDistAtomicBridge.lean`) | No Lean declaration cites it outside the printer tests (`TrustAssumptions.lean`, `FrozenDist.lean`). The registry's DL-10 boundary names it for K11, K19, K21 and D4 | yes, as a reading (DL-10) | relied on by main rows as a model reading, no Lean premise |
 
-No main row uses A4–A7, A10, A11, A17 or A18. The registry's DL-14 boundary names A17 and A18, but it lists no T08 kernel among the kernels they affect, and no theorem cites them.
+No main row uses A4–A7, A10, A11, A17, A18 or A26. The registry's DL-14 boundary names A17 and A18, but it lists no T08 kernel among the kernels they affect, and no theorem cites them.
 
 ## 3. MoE
 
