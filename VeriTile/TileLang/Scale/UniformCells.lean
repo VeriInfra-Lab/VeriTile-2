@@ -159,20 +159,33 @@ def uniformCheck (cells : List Name) (body : List Statement) : Except String Uni
   let c ← uniformCells cells body
   let _ ← checkL c (start body) Bool.true body
 
+/-- UNSIGNED (#2804 F11/F20). Eliminate `T.thread_return()` before running the cell-aware
+DL-120 check; refuses with `ThreadReturn.elim`'s error when a return lies inside a loop or role. -/
+def uniformCheckElim (cells : List Name) (body : List Statement) : Except String Unit := do
+  uniformCheck cells (← ThreadReturn.elim body [])
+
+/-- UNSIGNED (#2804 F11/F20). Without `T.thread_return()`, `uniformCheckElim` is `uniformCheck`. -/
+theorem uniformCheckElim_of_not_hasReturn {cells : List Name} {body : List Statement}
+    (h : ThreadReturn.hasReturn body = Bool.false) :
+    uniformCheckElim cells body = uniformCheck cells body := by
+  simp [uniformCheckElim, ThreadReturn.elim_of_not_hasReturn body [] h, bind, Except.bind]
+
 end Nested.Cells
 
 namespace Nested
 
 /-- UNSIGNED (F20, #2804). `Nested.threadLaunchAt` (F15) with the cell-aware DL-120 check: the
 cells are the `T.alloc_var` records of `allocs`, the threads' Scoped allocations. Since #2804 P14
-a participating thread starts at `WarpShuffle.generatedStart`, as in `Unroll.threadLaunchLib`
-(#2804 P12): a body with no warp exchange site starts as before (`threadLaunchAtCells_start`). -/
+and F11, the check runs on `ThreadReturn.elim body []` (`Cells.uniformCheckElim`) and each
+participating thread starts at `WarpShuffle.generatedStart`, as in `Unroll.threadLaunchLib`
+(#2804 P12): a body with no `T.thread_return()` and no warp exchange site starts as before
+(`threadLaunchAtCells_start`). -/
 noncomputable def threadLaunchAtCells (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (allocs : List Allocation)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
     Dist.Launch (Except String Cursor) :=
   { threadLaunchAt plan env σ threads body signals floats with
-    start := fun actor => match Cells.uniformCheck (Cells.scalarCells allocs) body with
+    start := fun actor => match Cells.uniformCheckElim (Cells.scalarCells allocs) body with
       | .ok _ => (threads actor).map fun a =>
         if actor = a.threadAgent then WarpShuffle.generatedStart a σ body signals floats
         else .error "TileScale thread identity mismatch"
@@ -185,8 +198,8 @@ theorem threadLaunchAtCells_program {plan : Ops.FillPlan} {env : Dist.Launch Uni
     (threadLaunchAtCells plan env σ threads allocs body signals floats).program =
       (threadLaunchAt plan env σ threads body signals floats).program := rfl
 
-/-- UNSIGNED (F20, #2804). A body that passes the cell-aware check and has no warp exchange site
-(#2804 P14) starts as `Scale.threadLaunchAt` does. -/
+/-- UNSIGNED (F20, #2804). A body that passes the cell-aware check and has no `T.thread_return()`
+or warp exchange site (#2804 P14/F11) starts as `Scale.threadLaunchAt` does. -/
 theorem threadLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {allocs : List Allocation}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
@@ -196,25 +209,28 @@ theorem threadLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start := by
   funext actor
-  simp only [threadLaunchAtCells, h, WarpShuffle.generatedStart_none hr hw]
+  simp only [threadLaunchAtCells, Cells.uniformCheckElim_of_not_hasReturn hr, h,
+    WarpShuffle.generatedStart_none hr hw]
   rfl
 
-/-- UNSIGNED (#2804 P14). With a warp exchange site, a participating thread of a body that passes
-the cell-aware check starts at `WarpShuffle.generatedStart` (DL-158, DL-159). -/
+/-- UNSIGNED (#2804 P14/F11). With a warp exchange site or `T.thread_return()`, a participating
+thread of a body that passes `Cells.uniformCheckElim` starts at `WarpShuffle.generatedStart`
+(DL-158, DL-159). -/
 theorem threadLaunchAtCells_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {allocs : List Allocation}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
     (ht : threads a.threadAgent = some a)
-    (h : Cells.uniformCheck (Cells.scalarCells allocs) body = .ok ()) :
+    (h : Cells.uniformCheckElim (Cells.scalarCells allocs) body = .ok ()) :
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start a.threadAgent =
       some (WarpShuffle.generatedStart a σ body signals floats) := by
   simp [threadLaunchAtCells, ht, h]
 
-/-- UNSIGNED (F20, #2804). A divergent collective site starts no participant. -/
+/-- UNSIGNED (F20, #2804). A divergent collective site or refused `T.thread_return()` starts no
+participant. -/
 theorem threadLaunchAtCells_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {allocs : List Allocation}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {e : String}
-    (h : Cells.uniformCheck (Cells.scalarCells allocs) body = .error e) (actor : Agent) :
+    (h : Cells.uniformCheckElim (Cells.scalarCells allocs) body = .error e) (actor : Agent) :
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start actor =
       (threads actor).map fun _ => .error e := by
   simp only [threadLaunchAtCells, h]
