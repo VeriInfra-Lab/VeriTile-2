@@ -20516,6 +20516,18 @@ rank `start` `genK22C_caseStartR` (count 0 under `K22RankLaunchAt`; counts 1 and
 `hkontA`); expert post-barrier `genK22C_casePostE` (start table, head facts `K22ExpHead` at the
 split, `hrows`, scoping).
 
+Round 46 (`K22Seen`, §69): `K22Seen` gains a tenth clause (rank CTA) and an eleventh (expert
+CTA). The tenth pins the rank post-barrier cursor (`K22RankPostPin`, read off by
+`k22Seen_rankPostPin`; `k22RankPostPin_fields` gives writer 2's `K22TailCur`) through the arrival
+continuation and the between-halves cursor (`K22RankMidPin`), and the clear barrier's cursors
+(`K22ClearMid` at counts 0 and 1, `k22RankRest` after the return). With them: `hkontC` and the
+rank count 1 (`genK22C_emptySeg_localStep`, its cut by `Cursor.cut_mid_resume`) are discharged,
+`hok` and both `hkontA` are read off the relation, and `hhandW` is a hand-launch fact
+(`k22Hand_arrivalE`, `k22Hand_arrivalR`), so both arrival cases have no premise beyond `h256`
+(`genK22C_localStepR_initArr`). The producers name the new facts at one step: `hkA` at the rank
+segment, `hkA0` at the expert segment (beside `hpin0`), `hkC0` at the rank head. Still open:
+`hSR12` at count 2 and `hPR`.
+
 Two further obstacles stand between the existing lemmas and `hloc`: (1) `LocalStep` quantifies over
 every related pair, while the two returns' lemmas read counts off a run from a related pair with
 empty history (`genK22C_rankReturn_localStep_gen` takes `hloc` itself, through
@@ -21776,9 +21788,9 @@ abbrev K22BarArrCaseE (L : LayoutParams) (rank : Rank) (bx tx : Nat)
 /-- UNSIGNED helper (round 44). **The expert barrier obligation** (`hBE` of
 `genK22C_localStepR_cases`) from its arrival sub-case `hArr`: the return sub-case (half 1) is
 `genK22C_expReturn_localStep`, with `hseen` from `k22Seen_return`, `he'` from `EventSim` and
-`hkont` from `genK22C_expReturn_kont_of_ok`. Named premises: `h256`, the environment's initial
-count `hinit`, and `hok`, that the return's continuation returns a cursor (not given by the
-relation; it needs a further `K22Seen` clause). -/
+`hkont` from `genK22C_expReturn_kont_of_ok`. Named premises: `h256` and the environment's initial
+count `hinit`. Round 46: that the return's continuation returns a cursor (`hok`) is the eleventh
+`K22Seen` clause. -/
 theorem genK22C_caseBarE (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
@@ -21835,8 +21847,8 @@ theorem genK22C_caseMidE (env : Dist.Launch Unit) (σ : DistState)
 
 /-- UNSIGNED helper (round 44). **The rank clear-barrier obligation** (`hCR` of
 `genK22C_localStepR_cases`), by `genK22C_clearHalf_localStep`: `hseen` is the second clause of
-`K22Seen` (both counts are below 2, and the two clear halves differ). Named premise: `hkont`, the
-continuation's fields, which the relation does not give (a further `K22Seen` clause). -/
+`K22Seen` (both counts are below 2, and the two clear halves differ). Round 46: no named premise;
+`genK22C_clearHalf_localStep` reads the continuation's fields off the tenth clause. -/
 theorem genK22C_caseClearR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
@@ -21864,10 +21876,13 @@ theorem genK22C_caseClearR (env : Dist.Launch Unit) (σ : DistState)
 far.** `genK22C_localStepR_cases` with the rank clear barrier (`genK22C_caseClearR`), both barrier
 returns (`genK22C_caseBarE`, `genK22C_caseBarR`) and both between-halves cases
 (`genK22C_caseMidE`, `genK22C_caseMidR`) discharged. Left as obligations: the two start cases
-(`hSE`, `hSR`), the two barrier arrivals (`hArrE`, `hArrR`), the expert post-barrier case (`hPE`,
-for `genK22C_expPost_localStep_segsR`) and the rank post-barrier case (`hPR`, writer 2's step).
-Named premises: `hh0`, `h256`, the environment's initial counts `hinit`, the thread table `hthr`,
-and the continuations' fields `hok` (expert return) and `hkontC` (rank clear barrier). -/
+(`hSE`, `hSR`), the two barrier arrivals (`hArrE`, `hArrR`; round 46: `genK22C_caseArrE` and
+`genK22C_caseArrR` discharge them with no premise beyond `h256`), the expert post-barrier case
+(`hPE`, for `genK22C_expPost_localStep_segsR`) and the rank post-barrier case (`hPR`, writer 2's
+step). Round 46: the continuations' fields `hok` and `hkontC` are read off the relation (the tenth
+and eleventh `K22Seen` clauses).
+Named premises: `hh0`, `h256`, the environment's initial counts `hinit` and the thread table
+`hthr`. -/
 theorem genK22C_localStepR_assembled (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
@@ -22419,8 +22434,11 @@ def K22RankLaunchAt (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (rank 
 
 /-- UNSIGNED helper (round 45). **The rank start obligation** (`hSR`), at count 0 discharged: the
 generated cursor is its `s0` cursor (`k22Reach_start_eq`), so `genK22C_head_localStep_launch`
-applies. Counts 1 (the empty segment between the clear halves) and 2 (the rank segment) stay the
-obligation `hSR12`. Named premises: `hs0` and the start table `hstartR` (`K22RankLaunchAt`). -/
+applies. Round 46: count 1 (the empty segment between the clear halves) is
+`genK22C_emptySeg_localStep`, whose cut comes from the tenth `K22Seen` clause (`K22ClearMid`), so
+only count 2 (the rank segment) stays the obligation `hSR12`. Named premises: `hs0`, the start
+table `hstartR` (`K22RankLaunchAt`) and `hkC0` (the clear barrier's arrival continuation has
+`K22ClearMid`). -/
 theorem genK22C_caseStartR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -22503,25 +22521,133 @@ theorem k22Seen_arrival {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg} {L
   · rfl
   · simp [SyncCut.half] at h2
 
+/-! ### Round 46 (§69): `hhandW` from the hand launch
+
+A hand thread waiting on a bump of `.phase c 0` stands at `.expBarArrive`, and on a bump of
+`.phase c 1` at `.rankBarArrive` (`k22Next_bump_phase0`, `k22Next_bump_phase1`): no other hand PC
+bumps a phase counter. With `EventSim` at the arrival half the hand event is that bump, so the
+waiting hand cursor is the arrival with its continuation to `.expBarWait` or `.rankBarWait`
+(`k22Hand_arrivalE`, `k22Hand_arrivalR`). These discharge `hhandW` of `genK22C_caseArrE` and
+`genK22C_caseArrR`. -/
+
+/-- UNSIGNED helper (round 46). A hand emission bumping `.phase c 0` is the expert arrival. -/
+theorem k22Next_bump_phase0 {L : LayoutParams} {rank : Rank} {cfg : K22BarrierCfg} {bx tx : Nat}
+    {pc : K22PC} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hn : Layout.k22Next L rank cfg bx tx pc = .emitGroup h t k)
+    (hev : h.event = .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩) :
+    h = ⟨Layout.layoutThread rank bx tx,
+      .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ ∧
+      t = [] ∧ k = fun _ => .expBarWait := by
+  cases pc with
+  | expBarArrive =>
+    simp only [Layout.k22Next, Next.emitGroup.injEq] at hn
+    obtain ⟨rfl, rfl, rfl⟩ := hn
+    exact ⟨rfl, rfl, rfl⟩
+  | rankTokStore i col =>
+    simp only [Layout.k22Next] at hn
+    split at hn
+    · simp only [Next.emitGroup.injEq] at hn
+      obtain ⟨rfl, -, -⟩ := hn
+      simp at hev
+    · cases hn
+  | done => simp [Layout.k22Next] at hn
+  | _ =>
+    simp only [Layout.k22Next, Next.emitGroup.injEq] at hn
+    obtain ⟨rfl, -, -⟩ := hn
+    simp at hev
+
+/-- UNSIGNED helper (round 46). A hand emission bumping `.phase c 1` is the rank arrival. -/
+theorem k22Next_bump_phase1 {L : LayoutParams} {rank : Rank} {cfg : K22BarrierCfg} {bx tx : Nat}
+    {pc : K22PC} {h : Emission} {t : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hn : Layout.k22Next L rank cfg bx tx pc = .emitGroup h t k)
+    (hev : h.event = .bump ⟨.phase (Layout.layoutCta rank bx) 1, .add, 1, .atomic .cta .release⟩) :
+    h = ⟨Layout.layoutThread rank bx tx,
+      .bump ⟨.phase (Layout.layoutCta rank bx) 1, .add, 1, .atomic .cta .release⟩, .noValue⟩ ∧
+      t = [] ∧ k = fun _ => .rankBarWait := by
+  cases pc with
+  | rankBarArrive =>
+    simp only [Layout.k22Next, Next.emitGroup.injEq] at hn
+    obtain ⟨rfl, rfl, rfl⟩ := hn
+    exact ⟨rfl, rfl, rfl⟩
+  | rankTokStore i col =>
+    simp only [Layout.k22Next] at hn
+    split at hn
+    · simp only [Next.emitGroup.injEq] at hn
+      obtain ⟨rfl, -, -⟩ := hn
+      simp at hev
+    · cases hn
+  | done => simp [Layout.k22Next] at hn
+  | _ =>
+    simp only [Layout.k22Next, Next.emitGroup.injEq] at hn
+    obtain ⟨rfl, -, -⟩ := hn
+    simp at hev
+
+/-- UNSIGNED helper (round 46). **`hhandW` of the expert arrival**: on a related pair, a hand
+thread of CTA `bx` waiting on an event that `EventSim` relates to the arrival half `0` (hand phase
+0) waits at the expert arrival bump, with the continuation to `.expBarWait`. -/
+theorem k22Hand_arrivalE {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg} {L : LayoutParams}
+    {rank : Rank} {initH : DistState} {s : Config (Except String Cursor)} {u : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) {bx tx : Nat} {e' : Emission}
+    {hk : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hhc : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk))
+    (hev : EventSim (Layout.layoutCta rank bx) 0 0 e'.event
+      (SyncCut.half (Layout.layoutCta rank bx) 256 0)) :
+    u.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
+      some (.waiting ⟨Layout.layoutThread rank bx tx,
+        .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+        (fun _ => .expBarWait)) := by
+  obtain ⟨cs0, hRun0⟩ := hR.handRun
+  obtain ⟨bx', tx', pc, hag, hnx⟩ := k22Launch_waiting L rank {} initH hRun0 hhc
+  simp [Layout.layoutThread, Layout.layoutCta] at hag
+  obtain ⟨rfl, rfl⟩ := hag
+  obtain ⟨j, hj, hg, he⟩ := hev
+  have hj0 : j = 0 := by
+    rcases (show j = 0 ∨ j = 1 by omega) with rfl | rfl
+    · rfl
+    · simp [SyncCut.half] at hg
+  subst hj0
+  obtain ⟨rfl, -, rfl⟩ := k22Next_bump_phase0 hnx (by simpa using he)
+  exact hhc
+
+/-- UNSIGNED helper (round 46). **`hhandW` of the rank arrival**: on a related pair, a hand thread
+of CTA `bx` waiting on an event that `EventSim` relates to the arrival half `2` (hand phase 1)
+waits at the rank arrival bump, with the continuation to `.rankBarWait`. -/
+theorem k22Hand_arrivalR {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg} {L : LayoutParams}
+    {rank : Rank} {initH : DistState} {s : Config (Except String Cursor)} {u : Config K22PC}
+    (hR : K22SimRel cfg clearCfg L rank initH s u) {bx tx : Nat} {e' : Emission}
+    {hk : List (Option VeriTile.Triton.MemCell) → K22PC}
+    (hhc : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk))
+    (hev : EventSim (Layout.layoutCta rank bx) 1 1 e'.event
+      (SyncCut.half (Layout.layoutCta rank bx) 256 2)) :
+    u.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
+      some (.waiting ⟨Layout.layoutThread rank bx tx,
+        .bump ⟨.phase (Layout.layoutCta rank bx) 1, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+        (fun _ => .rankBarWait)) := by
+  obtain ⟨cs0, hRun0⟩ := hR.handRun
+  obtain ⟨bx', tx', pc, hag, hnx⟩ := k22Launch_waiting L rank {} initH hRun0 hhc
+  simp [Layout.layoutThread, Layout.layoutCta] at hag
+  obtain ⟨rfl, rfl⟩ := hag
+  obtain ⟨j, hj, hg, he⟩ := hev
+  have hj2 : j = 2 := by
+    rcases (show j = 2 ∨ j = 3 by omega) with rfl | rfl
+    · rfl
+    · simp [SyncCut.half] at hg
+  subst hj2
+  obtain ⟨rfl, -, rfl⟩ := k22Next_bump_phase1 hnx (by simpa using he)
+  exact hhc
+
 /-- UNSIGNED helper (round 45). **The expert arrival obligation** (`hArrE`), by
-`genK22C_expBarArrive_localStep`, with `hseen` from `k22Seen_arrival`. Named premises: `hhandW`,
-the hand thread's waiting cursor at the arrival (its bump emission and the continuation to
-`.expBarWait`, a fact of the hand launch alone), and `hkontA`, the fields of the generated
-arrival's continuation (`K22MidPin` gives them only for cursors it returns; that it returns one,
-with empty code, is the further `K22Seen` clause). -/
+`genK22C_expBarArrive_localStep`, with `hseen` from `k22Seen_arrival`. Round 46: no named
+premise. The hand thread's waiting cursor at the arrival is `k22Hand_arrivalE`; the fields of the
+generated arrival's continuation come from the eleventh `K22Seen` clause (it returns a cursor with
+empty code, no pending word or terminal and 256 threads) and the seventh (`K22MidPin`: the call
+left and phase 1). -/
 theorem genK22C_caseArrE (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
-    {s0 : Config (Except String Cursor)} {u0 : Config K22PC}
-    (hhandW : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {e' : Emission}
-      {hk : List (Option VeriTile.Triton.MemCell) → K22PC},
-      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u → bx < L.smBegin →
-      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk) →
-      EventSim (Layout.layoutCta rank bx) 0 0 e'.event (SyncCut.half (Layout.layoutCta rank bx) 256 0) →
-      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
-        some (.waiting ⟨Layout.layoutThread rank bx tx,
-          .bump ⟨.phase (Layout.layoutCta rank bx) 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
-          (fun _ => .expBarWait))) :
+    {s0 : Config (Except String Cursor)} {u0 : Config K22PC} :
     K22CaseStep env σ threads vals cfg clearCfg L rank initH s0 u0 (K22BarArrCaseE L rank) := by
   intro s s' u bx tx hreach hC hst
   obtain ⟨⟨hsm, e, e', gk, hk, -, hev, hgc, hhc⟩, e2, gk2, hgc2, hgen⟩ := hC
@@ -22543,25 +22669,17 @@ theorem genK22C_caseArrE (env : Dist.Launch Unit) (σ : DistState)
     rw [hnsP]
     exact Cursor.phaseOf_cons ns 0
   exact genK22C_expBarArrive_localStep env σ threads cfg clearCfg L rank initH hR hsm hgc
-    (hhandW hreach hsm hhc (by rw [← hgen]; exact hev)) hgen hseen hkA hst
+    (k22Hand_arrivalE hR hhc (by rw [← hgen]; exact hev)) hgen hseen hkA hst
 
 /-- UNSIGNED helper (round 45). **The rank arrival obligation** (`hArrR`), by
 `genK22C_rankBarArrive_localStep`, with `hseen` from `k22Seen_arrival` and `hb`/`htx` from the hand
-base invariant. Named premises: `h256`, `hhandW` (the hand thread's waiting cursor at the arrival,
-with the continuation to `.rankBarWait`) and `hkontA` (the tenth `K22Seen` clause, held). -/
+base invariant. Round 46: the only named premise is `h256`. The hand thread's waiting cursor at the
+arrival is `k22Hand_arrivalR`, and the fields of the generated arrival's continuation come from the
+tenth `K22Seen` clause (parts A and E). -/
 theorem genK22C_caseArrR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
-    {s0 : Config (Except String Cursor)} {u0 : Config K22PC} (h256 : L.threads = 256)
-    (hhandW : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {e' : Emission}
-      {hk : List (Option VeriTile.Triton.MemCell) → K22PC},
-      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u → L.smBegin ≤ bx →
-      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.waiting e' [] hk) →
-      EventSim (Layout.layoutCta rank bx) 1 1 e'.event (SyncCut.half (Layout.layoutCta rank bx) 256 2) →
-      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) =
-        some (.waiting ⟨Layout.layoutThread rank bx tx,
-          .bump ⟨.phase (Layout.layoutCta rank bx) 1, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
-          (fun _ => .rankBarWait))) :
+    {s0 : Config (Except String Cursor)} {u0 : Config K22PC} (h256 : L.threads = 256) :
     K22CaseStep env σ threads vals cfg clearCfg L rank initH s0 u0 (K22BarArrCase L rank) := by
   intro s s' u bx tx hreach hC hst
   obtain ⟨⟨hsm, e, e', gk, hk, -, hev, hgc, hhc⟩, e2, gk2, hgc2, hgen⟩ := hC
@@ -22584,7 +22702,33 @@ theorem genK22C_caseArrR (env : Dist.Launch Unit) (σ : DistState)
     exact Cursor.phaseOf_cons ns 2
   obtain ⟨hb, htx⟩ := k22Hand_range hR.handRun.choose_spec (by rw [hhc]; rfl)
   exact genK22C_rankBarArrive_localStep env σ threads cfg clearCfg L rank initH hR hsm hb h256 htx
-    hgc (hhandW hreach hsm hhc (by rw [← hgen]; exact hev)) hgen hseen
+    hgc (k22Hand_arrivalR hR hhc (by rw [← hgen]; exact hev)) hgen hseen
     hkA hst
+
+/-- UNSIGNED helper (round 46). **`genK22C_localStepR_init` with both barrier arrivals
+discharged** (`genK22C_caseArrE`, `genK22C_caseArrR`; round 46 they have no premise beyond
+`h256`). Left as obligations: the two start cases (`hSE`, `hSR`) and the two post-barrier cases
+(`hPE`, `hPR`). Named premises: `h256` and the environment's initial counts `hinit`. -/
+theorem genK22C_localStepR_initArr (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH σ0 : DistState)
+    {u0 : Config K22PC} (h256 : L.threads = 256)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hSE : K22CaseStep env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 (K22StartCase L (· < L.smBegin)))
+    (hSR : K22CaseStep env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 (K22StartCase L (L.smBegin ≤ ·)))
+    (hPE : K22CaseStep env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 (K22PostCase L (· < L.smBegin)))
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 :=
+  genK22C_localStepR_init env σ threads cfg clearCfg L rank initH σ0 h256 hinit hSE hSR
+    (genK22C_caseArrE env σ threads cfg clearCfg L rank initH)
+    (genK22C_caseArrR env σ threads cfg clearCfg L rank initH h256) hPE hPR
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
