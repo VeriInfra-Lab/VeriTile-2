@@ -22811,4 +22811,252 @@ theorem k22WFR_pinnedBWB_nonvacuous :
   ⟨k22WTkDemo_rng, fun tk hrng env0 initH hc =>
     ⟨k22WF_scopedW_initial tk (k22WEnvR env0) hc, k22WF_reach_step tk hrng (k22WEnvR env0) initH hc⟩⟩
 
+/-! ### Round 42 (§64): no race on a generated-only cell, part (b) of `K22RaceReflect`
+
+Coordinator split (tier A, after writer 1's round 61): `K22RaceReflect` splits into (a), writer 1,
+the mirrored cells, and (b), here, the cells with no hand counterpart: `k22Extra L rank ∪
+k22Cleared L rank`. `K22NoRaceOn … S` is (b) on a cell set `S`, stated at the two positions that
+hold the occurrences (the shape writer 1's `k22_race_footprint` produces): at every pair reachable
+from the initial pair, two accesses at positions `i < j` of the generated history to one cell of
+`S`, one of them a write, are ordered by the generated `HB`. `K22GenOnlyNoRace tk env0 initH` is
+(b) on the whole launch, the target statement.
+
+**The classes** (`k22Extra` is the first three, `k22Cleared` the last two):
+1. `k22LocalCells`, thread-local cells `.local c t`: **proved**, `k22_genOnly_noRace_local`, with no
+   premise beyond the chain. An access to `.local c t` is owned by a thread `(c, g, t)`
+   (`run_history_accessible`, `accessibleAt_local`); only segments access cells at a related pair
+   (`k22Occ_access_segment`); a segment's agent has a start cursor (`run_segment_agent_start`), so
+   `pcDomG` at the initial pair pins `g = t / 32`; the two accesses have one program, and program
+   order is a direct `HB` edge.
+2. `k22ScratchCells`, `tokens_per_expert_per_thread` of the rank CTAs and its `DL:89` pad cells
+   on the expert CTAs: not proved this round. Classes 2, 4 and 5 are in shared space, and
+   `k22_genOnly_shared_agent` reduces each to pairs of two threads of one CTA.
+3. `k22TopkCells` (the existing set of `topk_idx` cells), the read-only input: not proved this
+   round.
+4. `k22RankCleared`, the rank `DL:120` clear class: not proved this round on the whole launch.
+5. `k22ExpCleared`, the expert `DL:89` clear class: not proved this round.
+
+`k22_genOnly_noRace_of_classes` assembles (b) from the five classes, so
+`k22_genOnly_noRace_whole_of_classes` gives `K22GenOnlyNoRace` from classes 2–5 alone. -/
+
+/-- UNSIGNED helper (round 42). A reachable pair has the initial pair related, and a generated
+run from the initial configuration to its generated side. -/
+theorem simReach_init_run {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop} {s0 : Config P} {u0 : Config Q}
+    {s : Config P} {u : Config Q} (h : SimReach lg lh initH TR Occ s0 u0 s u) :
+    SimRelT lh initH TR Occ s0 u0 ∧ ∃ cs, Run lg s0 cs s := by
+  induction h with
+  | init h => exact ⟨h, [], .nil _⟩
+  | next _ st _ _ ih =>
+    obtain ⟨h0, cs, r⟩ := ih
+    exact ⟨h0, cs ++ [_], run_append' r (.cons st (.nil _))⟩
+
+/-- UNSIGNED helper (round 42; the same statement as writer 1's `histRel_get`, here for this
+module). The block of one position of a history related by `HistRel`. -/
+theorem histRel_getAt {Occ : List Occurrence → Occurrence → List Occurrence → Prop} :
+    ∀ {pre h : List Occurrence} {bs : List (List Occurrence)}, HistRel Occ pre h bs →
+      ∀ {i : Nat} {x : Occurrence}, h[i]? = some x →
+        ∃ b, bs[i]? = some b ∧ Occ (pre ++ h.take i) x b
+  | _, [], [], _, i, x, hx => by simp at hx
+  | _, [], _ :: _, hR, _, _, _ => hR.elim
+  | _, _ :: _, [], hR, _, _, _ => hR.elim
+  | pre, y :: ys, b :: bs, hR, 0, x, hx => by
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hx
+      subst hx
+      exact ⟨b, rfl, by simpa using hR.1⟩
+  | pre, y :: ys, b :: bs, hR, i + 1, x, hx => by
+      obtain ⟨b', hb, hO⟩ := histRel_getAt hR.2 (i := i) (by simpa using hx)
+      exact ⟨b', by simpa using hb, by simpa [List.append_assoc] using hO⟩
+
+/-- UNSIGNED helper (round 42). An occurrence related by `K22Occ` that accesses a cell is a
+segment: barrier halves access nothing (`syncCut_half_noAccess`) and no delivery is related. -/
+theorem k22Occ_access_segment {L : LayoutParams} {rank : Rank} {pre : List Occurrence}
+    {x : Occurrence} {ys : List Occurrence} (hO : K22Occ L rank pre x ys) {p : Addr}
+    {k : AccessKind} {m : Dist.Mode} (hA : x.access p k m) : ∃ A R W, x = .segment A R W := by
+  obtain ⟨bx, g, tx, -, hS⟩ := hO
+  cases x with
+  | segment a R W => exact ⟨a, R, W, rfl⟩
+  | issued b e =>
+    have hev : ∃ c n kk, e.event = SyncCut.half c n kk := by
+      rcases hS with ⟨-, kk, -, he⟩ | ⟨e', -, -, kk, -, he, -⟩
+      · exact ⟨_, _, kk, he⟩
+      · exact ⟨_, _, kk, he⟩
+    obtain ⟨c, n, kk, he⟩ := hev
+    exact absurd hA (syncCut_half_noAccess (x := .issued b e) (a := e.actor) (c := c) (n := n)
+      (k := kk) (by simp [Occurrence.event?, he]) p k m)
+  | delivered => exact hS.elim
+
+/-- UNSIGNED helper (round 42). On a run from an initial configuration, the agent of a segment
+occurrence has a start cursor. -/
+theorem run_segment_agent_start {P : Type} {l : Launch P} {σ : DistState} {cs : Schedule}
+    {f : Config P} (r : Run l (l.initial σ) cs f) {i : Nat} {A : Agent} {R W : Set Addr}
+    (hx : f.history[i]? = some (.segment A R W)) : (l.start A).isSome := by
+  obtain ⟨t, pc, ⟨cs', rt⟩, -, hpc, -, -⟩ := run_segment_origin
+    (fun t => ∃ cs', Run l (l.initial σ) cs' t)
+    (fun _ _ _ ⟨cs', rx⟩ st => ⟨cs' ++ [_], run_append' rx (.cons st (.nil _))⟩)
+    r ⟨[], .nil _⟩ (by simp [Launch.initial]) hx
+  cases h : l.start A with
+  | none =>
+    have h0 := run_pc_none rt (a := A) (by simp [Launch.initial, h])
+    rw [h0] at hpc
+    cases hpc
+  | some _ => rfl
+
+/-- UNSIGNED (round 42). **Part (b) of `K22RaceReflect` on a cell set `S`**, at the two positions
+that hold the occurrences: at every pair `(s, u)` reachable from the initial pair, two accesses at
+positions `i < j` of the generated history to one cell `p ∈ S`, one of them a write, are ordered by
+the generated `HB` at `p`. So no `DataRace` of `s.history` is on a cell of `S`. -/
+def K22NoRaceOn (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (vals : List (Name × Int)) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) (u0 : Config K22PC) (S : Set Addr) :
+    Prop :=
+  ∀ (s : Config (Except String Cursor)) (u : Config K22PC),
+    K22Reach env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ) u0 s u →
+    ∀ (i j : Nat) (x y : Occurrence) (p : Addr) (k k' : AccessKind) (m m' : Dist.Mode),
+      i < j → s.history[i]? = some x → s.history[j]? = some y → x.access p k m →
+      y.access p k' m' → (k.writes = Bool.true ∨ k'.writes = Bool.true) → p ∈ S →
+      HB (genLaunchC env σ threads vals cfg clearCfg) s.history p i j
+
+/-- Class 1 of `k22Extra`: the thread-local cells. -/
+def k22LocalCells : Set Addr := {p | ∃ c t, p.space = .local c t}
+
+/-- Class 2 of `k22Extra`: the expert scratch of the rank CTAs and its `DL:89` pad cells on the
+expert CTAs. -/
+def k22ScratchCells (L : LayoutParams) (rank : Rank) : Set Addr :=
+  {p | ∃ bx, (L.smBegin ≤ bx ∨ p ∈ k22ExpPad L rank) ∧
+    p.space = .shared (Layout.layoutCta rank bx) ∧ p.region = "tokens_per_expert_per_thread"}
+
+/-- UNSIGNED (round 42). **The target statement of part (b) on the whole launch**: no race on a
+generated-only cell (`k22Extra ∪ k22Cleared`) at any pair reachable from the initial pair of the
+K22 simulation at `k22WL tk`, rank 0, `k22WEnvR env0` and the hand initial configuration. -/
+def K22GenOnlyNoRace (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) (initH : DistState) :
+    Prop :=
+  K22NoRaceOn (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0
+    initH ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+    (k22Extra (k22WL tk) 0 ∪ k22Cleared (k22WL tk) 0)
+
+/-- UNSIGNED (round 42, candidate). **Class 1: no race on a thread-local cell**, on every launch
+`genLaunchC` and every hand side, with no premise beyond the chain. Two accesses to `.local c t`
+are by one thread `(c, t / 32, t)`, so program order orders them. -/
+theorem k22_genOnly_noRace_local (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (vals : List (Name × Int)) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (u0 : Config K22PC) :
+    K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 k22LocalCells := by
+  intro s u hreach i j x y p k k' m m' hij hx hy hAx hAy _ hp
+  obtain ⟨h0, cs, r⟩ := simReach_init_run hreach
+  obtain ⟨bs, -, hH⟩ := (simReach_rel hreach).histSim
+  obtain ⟨bi, -, hOi⟩ := histRel_getAt hH hx
+  obtain ⟨bj, -, hOj⟩ := histRel_getAt hH hy
+  obtain ⟨A, R, W, rfl⟩ := k22Occ_access_segment hOi hAx
+  obtain ⟨A', R', W', rfl⟩ := k22Occ_access_segment hOj hAy
+  obtain ⟨c, t, hsp⟩ : ∃ c t, p.space = .local c t := hp
+  obtain ⟨g, hg⟩ := accessibleAt_local hsp
+    (run_history_accessible r _ (List.mem_of_getElem? hx) p k m hAx)
+  obtain ⟨g', hg'⟩ := accessibleAt_local hsp
+    (run_history_accessible r _ (List.mem_of_getElem? hy) p k' m' hAy)
+  simp only [Occurrence.owner] at hg hg'
+  obtain ⟨c1, t1, h1⟩ := h0.pcDomG A (by simpa [Launch.initial] using run_segment_agent_start r hx)
+  obtain ⟨c2, t2, h2⟩ := h0.pcDomG A' (by simpa [Launch.initial] using run_segment_agent_start r hy)
+  rw [hg] at h1
+  rw [hg'] at h2
+  simp only [Agent.thread.injEq] at h1 h2
+  obtain ⟨-, rfl, rfl⟩ := h1
+  obtain ⟨-, rfl, rfl⟩ := h2
+  have hAA : A' = A := hg'.trans hg.symm
+  exact .single ⟨_, _, hx, hy, hij, .inl ⟨A, rfl, by simp [Occurrence.program?, hAA]⟩⟩
+
+/-- UNSIGNED helper (round 42). **A shared cell is accessed only by its CTA's threads**, at a
+reachable pair: an access to a cell of `.shared c` at a position of the generated history is a
+segment of a thread `(c, t / 32, t)`. Classes 2, 4 and 5 lie in shared space, so for them only
+pairs of two threads of one CTA remain. -/
+theorem k22_genOnly_shared_agent (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (vals : List (Name × Int)) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (u0 : Config K22PC) {s : Config (Except String Cursor)} {u : Config K22PC}
+    (hreach : K22Reach env σ threads vals cfg clearCfg L rank initH
+      ((genLaunchC env σ threads vals cfg clearCfg).initial σ) u0 s u)
+    {i : Nat} {x : Occurrence} {p : Addr} {k : AccessKind} {m : Dist.Mode} {c : Cta}
+    (hx : s.history[i]? = some x) (hA : x.access p k m) (hsp : p.space = .shared c) :
+    ∃ t R W, x = .segment (.thread c (t / 32) t) R W := by
+  obtain ⟨h0, cs, r⟩ := simReach_init_run hreach
+  obtain ⟨bs, -, hH⟩ := (simReach_rel hreach).histSim
+  obtain ⟨b, -, hO⟩ := histRel_getAt hH hx
+  obtain ⟨A, R, W, rfl⟩ := k22Occ_access_segment hO hA
+  obtain ⟨c1, t1, h1⟩ := h0.pcDomG A (by simpa [Launch.initial] using run_segment_agent_start r hx)
+  have hacc := (run_history_accessible r _ (List.mem_of_getElem? hx) p k m hA).1
+  simp only [Occurrence.owner, hsp, h1, Accessible, Agent.within, Agent.cta?,
+    Option.some.injEq] at hacc
+  subst hacc
+  exact ⟨t1, R, W, by rw [h1]⟩
+
+/-- `K22NoRaceOn` on a union. -/
+theorem K22NoRaceOn.union {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {u0 : Config K22PC} {S T : Set Addr}
+    (hS : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 S)
+    (hT : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 T) :
+    K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 (S ∪ T) := by
+  intro s u hreach i j x y p k k' m m' hij hx hy hAx hAy hW hp
+  rcases hp with hp | hp
+  · exact hS s u hreach i j x y p k k' m m' hij hx hy hAx hAy hW hp
+  · exact hT s u hreach i j x y p k k' m m' hij hx hy hAx hAy hW hp
+
+/-- UNSIGNED (round 42). **Part (b) from its five classes**, on every launch `genLaunchC`: class 1
+is `k22_genOnly_noRace_local`; classes 2–5 are the hypotheses. -/
+theorem k22_genOnly_noRace_of_classes {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {u0 : Config K22PC}
+    (hScr : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 (k22ScratchCells L rank))
+    (hTopk : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 (k22TopkCells rank))
+    (hRC : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 (k22RankCleared L rank))
+    (hEC : K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0 (k22ExpCleared L rank)) :
+    K22NoRaceOn env σ threads vals cfg clearCfg L rank initH u0
+      (k22Extra L rank ∪ k22Cleared L rank) := by
+  have hE : k22Extra L rank = k22LocalCells ∪ (k22ScratchCells L rank ∪ k22TopkCells rank) := by
+    ext p; simp only [k22Extra, k22LocalCells, k22ScratchCells, k22TopkCells, Set.mem_union,
+      Set.mem_setOf_eq]
+  rw [hE, k22Cleared]
+  exact K22NoRaceOn.union
+    (K22NoRaceOn.union (k22_genOnly_noRace_local env σ threads vals cfg clearCfg L rank initH u0)
+      (K22NoRaceOn.union hScr hTopk)) (K22NoRaceOn.union hRC hEC)
+
+/-- UNSIGNED (round 42). `K22GenOnlyNoRace` from classes 2–5 on the whole launch. -/
+theorem k22_genOnly_noRace_whole_of_classes (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (initH : DistState)
+    (hScr : K22NoRaceOn (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+      (k22WL tk) 0 initH ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+      (k22ScratchCells (k22WL tk) 0))
+    (hTopk : K22NoRaceOn (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+      (k22WL tk) 0 initH ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) (k22TopkCells 0))
+    (hRC : K22NoRaceOn (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+      (k22WL tk) 0 initH ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+      (k22RankCleared (k22WL tk) 0))
+    (hEC : K22NoRaceOn (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+      (k22WL tk) 0 initH ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+      (k22ExpCleared (k22WL tk) 0)) :
+    K22GenOnlyNoRace tk env0 initH :=
+  k22_genOnly_noRace_of_classes hScr hTopk hRC hEC
+
+/-- UNSIGNED (round 42, candidate). **Non-vacuity of the antecedent of `K22NoRaceOn` on the whole
+launch**, from `k22WFR_pinnedBWB_nonvacuous`: for every `tk` meeting `hrng`, every `env0` and
+`initH`, and `hc` (the `#guard` fact), a pair reachable from the initial pair has a non-empty
+generated history, and every thread-local cell is in the cell set of `K22GenOnlyNoRace`. -/
+theorem k22_genOnly_noRace_nonvacuous :
+    ∀ (tk : Fin 64 → Fin 8 → Int), (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) →
+    ∀ (env0 : Dist.Launch Unit) (initH : DistState), LoweredAllocs k22WCfg →
+      (∃ s u, K22Reach (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+          (k22WL tk) 0 initH ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals
+            k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial
+              initH) s u ∧ s.history ≠ []) ∧
+      k22LocalCells ⊆ k22Extra (k22WL tk) 0 ∪ k22Cleared (k22WL tk) 0 := by
+  intro tk hrng env0 initH hc
+  obtain ⟨-, s', u', -, hne, hreach⟩ := k22WFR_pinnedBWB_nonvacuous.2 tk hrng env0 initH hc
+  exact ⟨⟨s', u', hreach, hne⟩, fun p hp => Or.inl (Or.inl hp)⟩
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
