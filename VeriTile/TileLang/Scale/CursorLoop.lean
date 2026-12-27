@@ -51,17 +51,22 @@ start 0). The pin's C loop re-tests `v < min + extent` before each iteration
 (`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry value
 there, since TIR variables are immutable.
 
-**Scoped walk (#2804 P5b).** The evaluated-header arm admits any body that reaches a site
-binding no name (`stop`). The walk runs each iteration in its scope (`scopeW`, as
-`Exec.iteration`: `enter`, then only memory escapes). At a site after a local prefix it leaves
-the scope and stops before `unit i v (Rb ++ site :: rest)`, where `Rb` rebinds the iteration's
-scalars to their values at the stop with literals and `T.alloc_var` declarations
-(`replayable`); `scopeStop` checks that replaying `Rb` from the iteration's entry gives the
-stop frame's names, fixed names and floats, and refuses the stop otherwise (`replayRefusal`).
-`cutIn` replays `Rb` before it resolves the site; with `Rb = []` it is the F7c cut. The `_lib`
-theorems (`walk_sound_lib`, `program_sound_lib`, `next_determine_lib`, and the library-general
-`walk_stmts`, `walk_cut`, `program_run`) carry a per-thread library, and `threadLaunchLib` is
-`Nested.threadLaunch` with this program; `Nested.threadLaunchAt` runs it.
+**Scoped walk & nested unit stack (#2804 P5b, P5 1A).** The evaluated-header arm admits any body
+that reaches a site binding no name or a nested `unitHead?` (`stop`). The walk runs each iteration
+in its scope (`scopeW`, as `Exec.iteration`: `enter`, then only memory escapes). At a stop after a
+local prefix it leaves the scope and stops before `unit i v (Rb ++ stop :: rest)`, where `Rb`
+rebinds the iteration's scalars to their values at the stop with `replayable` statements
+(`replayValue` memory-free literals/identifiers/`+`/`-`/`*` and `T.alloc_var` declarations);
+`scopeStop` checks that replaying `Rb` from the iteration's entry gives the stop frame's names,
+fixed names and floats, and refuses the stop otherwise (`replayRefusal`). `cutIn` replays `Rb` and
+recurses through nested `unitHead?` stops before resolving the site and re-wrapping every
+continuation through nested `exitAt`; with `Rb = []` and one level it is the F7c cut. Note: the
+meaning lemmas `cutIn_unit` and `exitAt_run` are stated for one level; the nested peel/re-wrap
+path is covered by `cutIn_unit_nested` and exact-continuation-todo tests (no theorem composes
+`exitAt_run` through two levels). The `_lib` theorems (`walk_sound_lib`, `program_sound_lib`,
+`next_determine_lib`, and the library-general `walk_stmts`, `walk_cut`, `program_run`) carry a
+per-thread library, and `threadLaunchLib` is `Nested.threadLaunch` with this program;
+`Nested.threadLaunchAt` runs it.
 
 Every other loop, a `while` loop and a role keep the refusal `Nested.loopRefusal` (DL-121).
 The admitted class is DL-122; the run-time check of `exit_run`'s premise is DL-123. -/
@@ -311,9 +316,11 @@ def replayValue : Value → Bool
   | _ => Bool.false
 
 /-- #2804 P5b, P5(1A). A statement that only binds a name without reading or writing memory:
-a `replayValue` scalar assignment or a scalar cell's declaration (`T.alloc_var`, whose allocation
-the context fixes). Its run reads and writes no memory (`replay_run`), so a unit iteration can
-rebuild an iteration's bindings with it. -/
+a `replayValue` scalar assignment (wider than literals: admits memory-free `.ident`/`+`/`-`/`*`
+expressions, which is sound because the prefix is either the iteration's real code or checked
+against the stop frame by `scopeStop`) or a scalar cell's declaration (`T.alloc_var`, whose
+allocation the context fixes). Its run reads and writes no memory (`replay_run`), so a unit
+iteration can rebuild an iteration's bindings with it. -/
 def replayable : Statement → Bool
   | .assign (.variable _) (.call `T.alloc_var []) => Bool.true
   | .assign (.variable _) v => replayValue v
