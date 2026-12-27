@@ -454,7 +454,20 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
     (ss : List Statement) : Except String ThreadBody :=
   lowerFuel (listDepth ss) mode outer σ nested base ss
 
-/-- Structural fuel-indexed `firstStores` (`#3020`): compiles to `Nat.rec` so `Scale.scopedBody`
+/-- #2804 F14. The pinned CUDA codegen writes 0 into a `local.var` cell where the lowered
+`Allocate` sits, and the model starts the cell with whatever memory holds. On the lowered
+code, a read of a scalar is refused unless every path from its declaration stores it first.
+`unstored` holds the scalars not yet stored on every path.
+A loop body may run zero times, so its stores do not count after the loop; its first
+iteration starts with the most unstored names, so checking it covers every iteration.
+A `T.ld` result operand (`T.ld(src, x)`, F1) is a store.
+#2804 P1: with `pin`, a declaration outside every loop puts its scalar in `pinned` instead,
+where `zeroDecls` adds the pin's 0 store: a read of it outside every loop is admitted, but a
+read inside a `for` or `while` (bounds and condition included) that does not contain the declaration
+is refused. The pin may move the allocation into that body (`PlanAndUpdateBufferAllocationLocation`
+places it at the lowest common ancestor of its uses), and then writes 0 every iteration.
+
+Structural fuel-indexed `firstStores` (`#3020`): compiles to `Nat.rec` so `Scale.scopedBody`
 and `Program.threadBody` reduce in the kernel. -/
 private def firstStoresFuel : Nat → List Name → Bool → List Name → List Name →
     List Statement → Except String (List Name × List Name)
@@ -504,7 +517,17 @@ private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : Li
     (ss : List Statement) : Except String (List Name × List Name) :=
   firstStoresFuel (listDepth ss) scalars pin unstored pinned ss
 
-/-- Structural fuel-indexed `zeroDecls` (`#3020`): compiles to `Nat.rec`. -/
+/-- #2804 P1 (K26 DD:682 `total_offset`, read on the lanes that `T.shuffle_elect(32)` skips).
+The pinned CUDA codegen starts a `local.var` cell at 0 (TileScale `9ba8a605`
+`codegen_cuda.cc:3024–3036`) where the lowered `Allocate` sits. Without warp specialization
+`PlanAndUpdateBufferAllocationLocation` (`phase.py:214–216`) puts it at the lowest common ancestor
+of the accesses, a `Block` or `For` (`plan_update_buffer_allocation_location.cc:221–240`, TVM
+`23bce012` `buffer_access_lca_detector.cc:37–40`), so a loop whose body holds every access
+writes 0 each iteration. `firstStores` with `pin` therefore admits a read before the first store
+only outside every loop, where a store of 0 right after the declaration (which runs at most once
+per thread) is the pinned value. Loop and `while` bodies are not entered here.
+
+Structural fuel-indexed `zeroDecls` (`#3020`): compiles to `Nat.rec`. -/
 private def zeroDeclsFuel : Nat → List Name → List Statement → List Statement
   | 0, _, ss => ss
   | _ + 1, _, [] => []
