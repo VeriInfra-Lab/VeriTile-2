@@ -154,7 +154,11 @@ theorem excerpt_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistS
     (Nested.threadLaunchAtCells plan env σ threads
         (cells.map fun n => ⟨n, .var (.string "int32") none⟩) (excerpt []) []).start =
       (Scale.threadLaunchAt plan env σ threads (excerpt []) []).start :=
-  Nested.threadLaunchAtCells_start excerpt_uniform (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  Nested.threadLaunchAtCells_start excerpt_uniform (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+    (fun _ a _ => Nested.preLowerBodyWith_id_of_extra_shadowed
+      (cells.map fun n => ⟨n, .var (.string "int32") none⟩) a
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## Refusals -/
 
