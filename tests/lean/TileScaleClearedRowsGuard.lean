@@ -12,18 +12,23 @@ import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 /-! #2804 Cleared-rows regression guard (aligned with inventory correction `8113331877` and
 review `8116412510`).
 
-Pins **58 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds) plus
-**16 pre-`DC:276` K28 pass-level rows** (`K28.3`–`K28.18`, explicitly NOT claimed cleared on the
-quoted K28 generated launch) and an **explicit refusal guard** for K28 gap 2 (`DC:294` non-scalar
-`T.alloc_local` inside `DC:276`, which leaves `K28.1/24/25/27/28` and the 14 rows inside `DC:276`
-NOT CLEARED on the quoted K28 launch):
+Pins **56 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds) plus
+**15 pre-`DC:276` K28 pass-level rows** (`K28.3`–`K28.7`, `K28.9`–`K28.18`, plus `K28.8` extraction
+count only; explicitly NOT claimed cleared on the quoted K28 generated launch) and an **explicit
+refusal guard** for K28 gap 2 (`DC:294` non-scalar `T.alloc_local` inside `DC:276`, which leaves
+`K28.1/24/25/27/28` and the 14 rows inside `DC:276` NOT CLEARED on the quoted K28 launch):
 - **K22 (5/5 quoted-launch cleared):** `K22.1`–`K22.5`
 - **K23 (9/9 quoted-launch cleared):** `K23.1`–`K23.9`
 - **K27 (5/6 quoted-launch cleared):** `K27.2`–`K27.6` (`K27.1` host-prelude `max` excluded)
-- **K25 (20/22 quoted-launch cleared):** `K25.1`–`K25.10`, `K25.12`–`K25.20`, `K25.22` (`K25.11`
-  deferred `T.cast`, `K25.21` P8 float excluded), plus the `#3008` K25 `#st_value` 7-site `Nodup` guard
-- **K26 (19/19 quoted-launch cleared):** `K26.1`–`K26.19`
-- **K28 pre-`DC:276` pass-level (16 rows, NOT cleared on quoted K28 launch):** `K28.3`–`K28.18`
+- **K25 (19/22 quoted-launch cleared):** `K25.1`–`K25.9`, `K25.12`–`K25.20`, `K25.22` (`K25.10`
+  named barrier refused under DL-110 — extraction count only, pending `#2887` `NamedSyncCut`;
+  `K25.11` deferred `T.cast` and `K25.21` P8 float excluded), plus the `#3008` K25 `#st_value`
+  7-site `Nodup` guard
+- **K26 (18/19 quoted-launch cleared):** `K26.1`–`K26.8`, `K26.10`–`K26.19` (`K26.9` named barrier
+  refused under DL-110 — extraction count only, pending `#2887` `NamedSyncCut`)
+- **K28 pre-`DC:276` pass-level (15 rows plus `K28.8` extraction only, NOT cleared on quoted K28
+  launch):** `K28.3`–`K28.7`, `K28.9`–`K28.18` (`K28.8` named barrier refused under DL-110 —
+  extraction count only, pending `#2887` `NamedSyncCut`)
 - **K28 gap-2 refusal guard:** pins `UnifiedLaunch.launchBody` refusal
   `"only scalar allocations inside serial loops"` at `DC:294`; none of the 14 rows inside `DC:276`
   (`K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`) is guarded as passing.
@@ -38,7 +43,8 @@ NOT CLEARED on the quoted K28 launch):
   quoted kernel's launch cursor `c.todo` and prove via `(UnifiedLaunch.rewrittenLaunchAt ...
   {}).program a.threadAgent` (`programWith`) that the launch's own cut emits the warp barrier
   event; named-barrier extraction guards (`K25.10`, `K26.9`, `K28.8`) keep the `collectStmts`
-  site counts while `#2887` (`NamedSyncCut`) is reverted on this candidate branch.
+  site counts while named barrier resolution stays refused under DL-110 pending `#2887`
+  (`NamedSyncCut`).
 - `loopClearsAt` and `whileClearsAt` are start-cursor admission/syntax proxies (`Unroll.dynamicCells?`
   on each binder's site-hiding loops; no `continue` and no own `break` left), not a full multi-step
   walk of the launch program; Nested/Unroll row pairs (`K23.2/3`, `K27.3/4`, `K25.17/18`,
@@ -413,7 +419,7 @@ private def k27Cells : List Name :=
 -- K27.6 (P4, DC:45): `T.thread_return()` eliminated
 #guard isOkC k27Start fun c => !ThreadReturn.hasReturn c.todo
 
-/-! ## K25 (`DispatchPatched.programP1P2`, 20/22 quoted-launch cleared: `K25.1`–`K25.10`, `K25.12`–`K25.20`, `K25.22`) -/
+/-! ## K25 (`DispatchPatched.programP1P2`, 19/22 quoted-launch cleared: `K25.1`–`K25.9`, `K25.12`–`K25.20`, `K25.22`; `K25.10` extraction only) -/
 
 private def k25P := VeriTile.Bench.References.DispatchPatched.programP1P2
 private def k25Norm := UnifiedLaunch.dropRankTensor k25P
@@ -490,7 +496,7 @@ theorem k25_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 -- K25.9 (P7, DD:354): `continue` eliminated via `#2991` `LoopControl`
 #guard isOkC k25Start0 fun c => !LoopControl.hasContinue c.todo
 -- K25.10 (P6, DD:410/461/509): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
--- from `k25Start0.todo` (all 3 sites); `#2887` `NamedSyncCut` resolution reverted on this branch.
+-- from `k25Start0.todo` (all 3 sites); named barrier resolution refused under DL-110 pending `#2887` (`NamedSyncCut`).
 #guard isOkC k25Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
 -- Footprint soundness of the K25 unified launch with default cut slot `{}`:
@@ -527,7 +533,7 @@ theorem k25_10_launch_footprints
 -- K25.22 (P4, DD:510): `if ((recv_warp_id_in_rank == ...) and T.shuffle_elect(32)):`
 #guard isOkC (startOf k25P 768 1 96) fun c => !ShuffleElect.hasElectL c.todo
 
-/-! ## K26 (`CachedDispatchPatched.programP1`, 19/19 quoted-launch cleared: `K26.1`–`K26.19`) -/
+/-! ## K26 (`CachedDispatchPatched.programP1`, 18/19 quoted-launch cleared: `K26.1`–`K26.8`, `K26.10`–`K26.19`; `K26.9` extraction only) -/
 
 private def k26P := VeriTile.Bench.References.CachedDispatchPatched.programP1
 private def k26Norm := UnifiedLaunch.dropRankTensor k26P
@@ -583,7 +589,7 @@ theorem k26_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 -- K26.8 (P7, DD:623): `continue` eliminated
 #guard isOkC k26Start0 fun c => !LoopControl.hasContinue c.todo
 -- K26.9 (P6, DD:652/703/738): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
--- from `k26Start0.todo` (all 3 sites); `#2887` `NamedSyncCut` resolution reverted on this branch.
+-- from `k26Start0.todo` (all 3 sites); named barrier resolution refused under DL-110 pending `#2887` (`NamedSyncCut`).
 #guard isOkC k26Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
 theorem k26_9_launch_footprints
@@ -619,7 +625,7 @@ theorem k26_9_launch_footprints
     (Macro.anyNested (Cursor.site []))
   siteLoops.length == 2 && siteLoops.all fun l => (Unroll.dynamicCells? k26Cells [] l).isSome
 
-/-! ## K28 (`CombinePatched.programP1`): 16 pre-`DC:276` pass-level rows (`K28.3`–`K28.18`)
+/-! ## K28 (`CombinePatched.programP1`): 15 pre-`DC:276` pass-level rows (`K28.3`–`K28.7`, `K28.9`–`K28.18`) plus `K28.8` extraction only
 (NOT claimed cleared on the quoted K28 generated launch until owner-blocked gap 2 `DC:294` is lifted) -/
 
 private def k28P := VeriTile.Bench.References.CombinePatched.programP1
@@ -660,7 +666,7 @@ theorem k28_5_syncWarp_passLevel (fuel : Nat) :
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 -- K28.8 (P6, DC:216): `T.sync_threads(send_rank_id, threads_per_rank)` extracted from `k28Start0.todo`
--- (`#2887` `NamedSyncCut` resolution reverted on this branch).
+-- (named barrier resolution refused under DL-110 pending `#2887` (`NamedSyncCut`)).
 #guard isOkC k28Start0 fun c =>
   (collectStmts (fun s => s == k28NamedStmt) c.todo).length == 1
 -- K28.9 (P4, DC:217): `if T.shuffle_elect(96):`
