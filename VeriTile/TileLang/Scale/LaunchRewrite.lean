@@ -264,11 +264,14 @@ threads keep their own allocations. Then the hoists apply. Unlike `Program.threa
 whole-program allocation pass is not run, so a body with nested non-scalar allocations and no
 `T.alloc_var` (K22) is admitted, as `Nested.threadLaunchAt` admits it. -/
 def launchBody (outer : List Name) (body : List Statement) :
-    Except String (Option (List Allocation) × List Statement) :=
-  if (Params.statementsNames body).contains `T.alloc_var then do
-    let b ← scopedBody .tileScale outer body
+    Except String (Option (List Allocation) × List Statement) := do
+  let body0 ←
+    if noPowStmts body && !VectorizedDesugar.hasVectorized body then .ok body
+    else VectorizedDesugar.desugarStmts (ScalarRewrite.foldPowStmts body)
+  if (Params.statementsNames body0).contains `T.alloc_var then
+    let b ← scopedBody .tileScale outer body0
     return (some b.allocs, hoists b.code)
-  else return (none, hoists body)
+  else return (none, hoists body0)
 
 /-- Each thread runs with the allocations of the Scoped rewrite, if it gave any. -/
 def withAllocs : Option (List Allocation) → (Agent → Option ScaleArgs) → Agent → Option ScaleArgs
@@ -320,7 +323,8 @@ unhoisted `put_warp` index), and the Scoped rewrite is the identity exactly on t
 no `T.alloc_var`. -/
 def preserved (body : List Statement) : Bool :=
   !(Params.statementsNames body).contains `T.alloc_var && Arm.deepL MemCut.storeLexical body &&
-    Arm.deepL WaitCut.thresholdLexical body && PutVec.cellFreeL body
+    Arm.deepL WaitCut.thresholdLexical body && PutVec.cellFreeL body &&
+    noPowStmts body && !VectorizedDesugar.hasVectorized body
 
 /-- **Preservation.** Each rewrite is the identity on a body that passes `preserved`, and the
 launch is then `Nested.threadLaunchAt` on the body itself: every start, segment and next event is
@@ -332,9 +336,10 @@ theorem rewrittenLaunchAt_of_preserved {plan : Ops.FillPlan} {env : Dist.Launch 
     rewrittenLaunchAt plan env σ threads outer body signals floats =
       threadLaunchAt plan env σ threads body signals floats := by
   simp only [preserved, Bool.and_eq_true, Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨hv, hs⟩, hw⟩, hc⟩ := h
+  obtain ⟨⟨⟨⟨⟨hv, hs⟩, hw⟩, hc⟩, hp⟩, hvec⟩ := h
   have hb : launchBody outer body = .ok (none, body) := by
-    simp only [launchBody, hv, Bool.false_eq_true, if_false, hoists_id hs hw hc]; rfl
+    simp only [launchBody, hp, hvec, Bool.not_false, Bool.and_self, ↓reduceIte, bind, Except.bind,
+      hv, Bool.false_eq_true, if_false, hoists_id hs hw hc]; rfl
   simp only [rewrittenLaunchAt, hb, withAllocs]
 
 /-! ### Where the rewrites fire -/
@@ -374,20 +379,37 @@ theorem rewrittenLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launc
   rw [rewrittenLaunchAt_program hb h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- A rewritten body that passes `uniformCheck` and has no warp exchange site (#2804 P12) starts
-each thread at the rewritten code. -/
+/-- A rewritten body that passes `uniformCheck` and is unaffected by `preLowerBody`,
+`ThreadReturn`, and `WarpShuffle` starts each thread at the rewritten code. -/
 theorem rewrittenLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {allocs : Option (List Allocation)}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
     (hu : uniformCheck code = .ok ()) (hr : ThreadReturn.hasReturn code = Bool.false)
-    (hw : (WarpShuffle.rewrite code).2 = 0) :
+    (hw : (WarpShuffle.rewrite code).2 = 0)
+    (hpre : preLowerBody (entry allocs a) code = .ok code) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAt, hb]
-  rw [threadLaunchAt_start hu hr hw, ← entry_agent allocs a]
-  exact Scale.threadLaunch_start (env := env) (withAllocs_entry h)
+  rw [← entry_agent allocs a,
+    threadLaunchAt_start_pre (withAllocs_entry h) (by rw [ThreadReturn.uniformCheck_of_not_hasReturn hr]; exact hu),
+    generatedStart_none hpre hr hw]
+
+/-- UNSIGNED (#2804 P3 / P5(3A)). A rewritten body passing `ThreadReturn.uniformCheck` starts
+each participating thread at `Nested.generatedStart` (`ScalarRewrite` + `VectorizedDesugar` +
+`WarpShuffle.generatedStart`). -/
+theorem rewrittenLaunchAt_start_pre {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {allocs : Option (List Allocation)}
+    {code : List Statement} {a : ScaleArgs}
+    (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    (hu : ThreadReturn.uniformCheck code = .ok ()) :
+    (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
+      some (generatedStart (entry allocs a) σ code signals floats) := by
+  simp only [rewrittenLaunchAt, hb]
+  rw [← entry_agent allocs a]
+  exact threadLaunchAt_start_pre (withAllocs_entry h) hu
 
 /-- A body the Scoped rewrite refuses starts no participant. -/
 theorem rewrittenLaunchAt_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}

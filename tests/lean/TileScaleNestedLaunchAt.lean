@@ -112,7 +112,12 @@ theorem k22_uniform : Nested.uniformCheck k22F12 = .ok () := by
 theorem k22_start (v : Nat) (env : Launch Unit) (σ₀ : DistState) (tx : Nat) :
     (Nested.threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).start =
       (threadLaunchAt (plan v) env σ₀ (threads tx) k22F12 []).start :=
-  Nested.threadLaunchAt_start k22_uniform (by decide +kernel) (by decide +kernel)
+  Nested.threadLaunchAt_start k22_uniform (by decide +kernel) (by decide +kernel) fun actor a ht => by
+    unfold threads at ht
+    split at ht
+    · cases ht
+      exact Nested.preLowerBody_id_of_no_bool (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)
+    · cases ht
 
 /-- Thread `tx` runs the loop-walk program (`Unroll.program`, #2804 P5b) with its per-thread
 library. -/
