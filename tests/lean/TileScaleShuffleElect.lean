@@ -190,7 +190,8 @@ example (plan : Ops.FillPlan) (env : Launch Unit) (a : ScaleArgs) :
   have hu : ThreadReturn.uniformCheck k25ConditionBody = .ok () := by
     rw [ThreadReturn.uniformCheck_of_not_hasReturn (by decide +kernel)]
     exact uniform_of (by decide +kernel)
-  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu]
+  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu
+    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))]
   rfl
 
 /-! ## B1 refusal control: warp exchange under `T.shuffle_elect` (DL-159) -/
@@ -217,7 +218,8 @@ example (plan : Ops.FillPlan) (env : Launch Unit) (a : ScaleArgs)
   have hu : ThreadReturn.uniformCheck b1DivergentShuffleBody = .ok () := by
     rw [ThreadReturn.uniformCheck_of_not_hasReturn (by decide +kernel)]
     exact uniform_of (by decide +kernel)
-  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu]
+  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu
+    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))]
   dsimp only [Nested.entry]
   rw [ShuffleElect.generatedStartAt_refused_warp hw]
 
@@ -291,7 +293,8 @@ example (plan : Ops.FillPlan) (env : Launch Unit) (a : ScaleArgs) (p : Cursor)
     simp only [ht, htodo, k25ConditionBody, ShuffleElect.lowerL, ShuffleElect.lowerS,
       ShuffleElect.lowerP, ShuffleElect.lowerV, hpart,
       bind, Except.bind, pure, Except.pure]
-  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu]
+  rw [Nested.rewrittenLaunchAt_start_elect hb hth hu
+    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))]
   dsimp only [Nested.entry]
   rw [ShuffleElect.generatedStartAt_refused_elect hw (by decide +kernel) hl]
 

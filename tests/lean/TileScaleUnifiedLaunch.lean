@@ -96,23 +96,35 @@ private def paramConsts (p : Program) : List (Name × Expr.Scalar) :=
   (scal ++ [`num_warps_per_rank, `num_threads_per_rank, `warps_per_rank, `threads_per_rank, `warps]).map
     fun n => (n, .integer (if n == `rank then 0 else configVal n))
 
+private def hostPrelude (p : Program) : List Statement :=
+  match Alloc.parts p with
+  | .ok pts => pts.outside.filter fun
+      | .assign _ (.call `T.dynamic _) => Bool.false
+      | .assertStatic .. => Bool.false
+      | _ => Bool.true
+  | .error _ => []
+
 -- Representative 17-thread-class sweep across both sender (bx=0) and receiver (bx=1) CTAs
 -- (matching the 34 `(bx, tx)` thread-class sweep used in the refusal inventory).
 private def k252628GridTxs : List (Nat × Nat) :=
   let txs := [0, 1, 2, 31, 32, 33, 63, 64, 65, 95, 96, 127, 128, 160, 255, 256, 767]
   ([0, 1]).flatMap fun b => txs.map fun tx => (b, tx)
 
--- Check that `c.todo` steps at least one `Expr.step` from `c.frame σ2` without error
--- (non-vacuous start cursor).
-private def stepsFromStart (c : Cursor) : Bool :=
-  match c.todo with
-  | [] => Bool.false
-  | s :: _ =>
-    if Cursor.site c.signals s then Bool.true
-    else (Expr.step (c.frame σ2) s).isOk
+private def isSiteHolding (signals : List Name) (s : Statement) : Bool :=
+  Cursor.site signals s || Macro.anyNested (Cursor.site signals) s
 
--- K25 (`DispatchPatched.programP1P2`) through `UnifiedLaunch.dropRankTensor` + `UnifiedLaunch.launchBody`
--- + `UnifiedLaunch.generatedStart` on ALL 34 `(bx, tx)` thread classes!
+-- Non-vacuous prefix check: step EVERY straight-line statement with `Expr.step` up to the first
+-- statement that is or contains a `Cursor.site`, requiring at least `minSteps` clean steps and a
+-- non-empty site-holding remainder.
+private def stepsPrefixToSite (minSteps : Nat) (c : Cursor) : Bool :=
+  let pre := c.todo.takeWhile fun s => !isSiteHolding c.signals s
+  let tail := c.todo.drop pre.length
+  pre.length ≥ minSteps && !tail.isEmpty && (pre.foldlM Expr.step (c.frame σ2)).isOk
+
+-- K25 (`DispatchPatched.programP1P2`) through caller-applied `UnifiedLaunch.dropRankTensor` +
+-- `UnifiedLaunch.launchBody` + `UnifiedLaunch.generatedStart` on ALL 34 `(bx, tx)` classes,
+-- stepping the full straight-line prefix (including host prelude, ≥ 25 statements) up to the first
+-- site-holding branch.
 private def k25Norm : Program :=
   UnifiedLaunch.dropRankTensor VeriTile.Bench.References.DispatchPatched.programP1P2
 
@@ -126,7 +138,8 @@ private def k25Prepared : Except String (Option (List Allocation) × List Statem
 #guard match k25Prepared with
   | .error _ => Bool.false
   | .ok (allocs?, code, binders) =>
-    let facts := paramFacts k25Norm ++ [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
+    let facts := paramFacts k25Norm ++ hostPrelude k25Norm ++
+      [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
     let fullBody := facts ++ code
     k252628GridTxs.all fun (b, tx) =>
       let a0 := { mkArgs b tx 768 [] (paramConsts k25Norm) with binders }
@@ -135,10 +148,12 @@ private def k25Prepared : Except String (Option (List Allocation) × List Statem
         !LoopControl.hasContinue c.todo &&
         !ShuffleElect.hasElectL c.todo &&
         !VectorizedDesugar.hasVectorized c.todo &&
-        stepsFromStart c
+        stepsPrefixToSite 25 c
 
--- K26 (`CachedDispatchPatched.programP1`) through `UnifiedLaunch.dropRankTensor` + `UnifiedLaunch.launchBody`
--- + `UnifiedLaunch.generatedStart` on ALL 34 `(bx, tx)` thread classes!
+-- K26 (`CachedDispatchPatched.programP1`) through caller-applied `UnifiedLaunch.dropRankTensor` +
+-- `UnifiedLaunch.launchBody` + `UnifiedLaunch.generatedStart` on ALL 34 `(bx, tx)` classes,
+-- stepping the full straight-line prefix (including host prelude, ≥ 21 statements) up to the first
+-- site-holding branch.
 private def k26Norm : Program :=
   UnifiedLaunch.dropRankTensor VeriTile.Bench.References.CachedDispatchPatched.programP1
 
@@ -152,7 +167,8 @@ private def k26Prepared : Except String (Option (List Allocation) × List Statem
 #guard match k26Prepared with
   | .error _ => Bool.false
   | .ok (allocs?, code, binders) =>
-    let facts := paramFacts k26Norm ++ [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
+    let facts := paramFacts k26Norm ++ hostPrelude k26Norm ++
+      [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
     let fullBody := facts ++ code
     k252628GridTxs.all fun (b, tx) =>
       let a0 := { mkArgs b tx 768 [] (paramConsts k26Norm) with binders }
@@ -161,14 +177,15 @@ private def k26Prepared : Except String (Option (List Allocation) × List Statem
         !LoopControl.hasContinue c.todo &&
         !ShuffleElect.hasElectL c.todo &&
         !VectorizedDesugar.hasVectorized c.todo &&
-        stepsFromStart c
+        stepsPrefixToSite 21 c
 
 -- K28 (`CombinePatched.programP1`):
 -- 1. `UnifiedLaunch.launchBody` still stops at owner-blocked gap 2 (`Scale.scopedBody`:
 --    `only scalar allocations inside serial loops` at `DC:294` shaped `T.alloc_local`).
--- 2. On the P1'-normalized K28 body (`Alloc.parts`), `UnifiedLaunch.generatedStart` succeeds and
---    steps on ALL 34 `(bx, tx)` thread classes with zero `continue`, zero `T.shuffle_elect`, and
---    zero `T.vectorized` remaining!
+-- 2. Pass-level check on the unrewritten `Alloc.parts` body (which `launchBody` never produces):
+--    `UnifiedLaunch.generatedStart` succeeds and steps the full straight-line prefix (including
+--    host prelude) up to the first site-holding branch on ALL 34 `(bx, tx)` classes with zero
+--    `continue`, zero `T.shuffle_elect`, and zero `T.vectorized` remaining.
 private def k28Norm : Program :=
   UnifiedLaunch.dropRankTensor VeriTile.Bench.References.CombinePatched.programP1
 
@@ -181,7 +198,8 @@ private def k28Norm : Program :=
 #guard match Alloc.parts k28Norm with
   | .error _ => Bool.false
   | .ok pts =>
-    let facts := paramFacts k28Norm ++ [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
+    let facts := paramFacts k28Norm ++ hostPrelude k28Norm ++
+      [UnifiedLaunch.declareRank (mkArgs 0 0), SyncCut.declareThreads 768]
     let fullBody := facts ++ pts.body
     k252628GridTxs.all fun (b, tx) =>
       let a := { mkArgs b tx 768 [] (paramConsts k28Norm) with binders := pts.binders }
@@ -189,18 +207,43 @@ private def k28Norm : Program :=
         !LoopControl.hasContinue c.todo &&
         !ShuffleElect.hasElectL c.todo &&
         !VectorizedDesugar.hasVectorized c.todo &&
-        stepsFromStart c
+        stepsPrefixToSite 20 c
 
-/-! ## 3. `#2916` `WarpSyncCut` + `#2887` `NamedSyncCut` named slot (`CutSlot`) -/
+/-! ## 3. `#2916` `WarpSyncCut` + `#2887` `NamedSyncCut` named slot (`CutSlot`, `programWith`) -/
 
 private def syncCursor : Cursor :=
   Cursor.start ⟨σ2, [(SyncCut.threadsName, .integer 128)], [], none⟩ []
+
+private def syncWarpTodoCursor : Cursor :=
+  Cursor.start ⟨σ2, [(SyncCut.threadsName, .integer 128)], [], none⟩ [.invoke `T.sync_warp []]
+
+private def namedSyncTodoCursor : Cursor :=
+  Cursor.start ⟨σ2, [(SyncCut.threadsName, .integer 128)], [], none⟩
+    [.invoke `T.sync_threads [.pos (.integer 0), .pos (.integer 32)]]
 
 private def thread0 : Agent := .thread cta0 0 0
 private def emptyLayout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
 
 -- Default `CutSlot` resolves `T.sync_warp()` via `#2916` `WarpSyncCut.resolveWarpBarrier []`.
 #guard (syncCursor.resolveWarpBarrier [] (.invoke `T.sync_warp []) thread0).isOk
+
+-- Launch-program witness: `(UnifiedLaunch.programWith {} ...).next` ACTUALLY emits the warp-barrier
+-- event at `T.sync_warp()` (not `.finish` / refusal), matching `programWith_next_sync_warp`.
+private def worker0 : Worker := (mkArgs 0 0 128).worker
+
+example : (UnifiedLaunch.programWith {} worker0 emptyLayout 4).next (.ok syncWarpTodoCursor) σ2 =
+    .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+      (fun _ => .ok (syncCursor.warpBarrierNext (.invoke `T.sync_warp []) 0)) := by
+  have hw : (Cursor.start (syncWarpTodoCursor.frame σ2) [] []).resolveWarpBarrier []
+      (.invoke `T.sync_warp []) worker0.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        fun _ => .ok (syncCursor.warpBarrierNext (.invoke `T.sync_warp []) 0)) := by
+    simpa [syncWarpTodoCursor, syncCursor, worker0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+      ScaleArgs.threadAgent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0, Worker.agent] using
+      Cursor.resolveWarpBarrier_spec [] syncCursor (.invoke `T.sync_warp [])
+        (c := cta0) (w := 0) (t := 0) (threads := 128) (k := 0)
+        (by decide) (by decide) (by decide) (by decide)
+  exact UnifiedLaunch.programWith_next_sync_warp rfl rfl rfl hw
 
 -- Default `CutSlot` keeps DL-110 refusal on named `T.sync_threads(0, 32)` until `#2887` lands.
 example : UnifiedLaunch.resolveCut {} syncCursor
@@ -212,16 +255,51 @@ example : UnifiedLaunch.resolveCut {} syncCursor
     (.invoke `T.sync_warp [.pos (.integer 1)]) thread0 emptyLayout =
     .error "sync_warp with a mask has no reading" := rfl
 
--- Plugging `CutSlot.resolveNamed` routes `T.sync_threads(id, n)` directly to the slot hook.
-private def dummyNamedSlot : UnifiedLaunch.CutSlot :=
+-- A sound named-barrier slot satisfying the named premise `CutSlot.Sound`: emits a CTA-scoped
+-- release bump on declared barrier id `0 ∈ [0, 1]` and keeps `q.names` unchanged (preserving
+-- `Expr.Scoped a`).
+private def validNamedSlot : UnifiedLaunch.CutSlot :=
   { named := [0, 1]
-    resolveNamed := some fun _ _ _ => .ok .finish }
+    resolveNamed := some fun q _ a => match a with
+      | .thread c _ _ =>
+        .ok (.emitGroup ⟨a, .bump ⟨.phase c 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+          fun _ => .ok q)
+      | _ => .error "named sync_threads needs a thread agent" }
 
-example : UnifiedLaunch.resolveCut dummyNamedSlot syncCursor
+theorem validNamedSlot_sound : validNamedSlot.Sound := by
+  intro q s a n h
+  cases a with
+  | thread c w t =>
+    cases h
+    refine ⟨rfl, rfl, rfl, ⟨c, 0, by simp [validNamedSlot], Or.inl ⟨.add, 1, .atomic .cta .release, rfl⟩⟩, ?_⟩
+    intro rs p' hsc hp'
+    cases hp'
+    exact hsc
+  | cta _ | rank _ | group _ =>
+    cases h
+
+-- Plugging `validNamedSlot` routes `T.sync_threads(0, 32)` through `resolveCut` AND `cutInWith`.
+example : UnifiedLaunch.resolveCut validNamedSlot syncCursor
     (.invoke `T.sync_threads [.pos (.integer 0), .pos (.integer 32)]) thread0 emptyLayout =
-    .ok .finish := rfl
+    .ok (.emitGroup ⟨thread0, .bump ⟨.phase cta0 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+      fun _ => .ok syncCursor) := rfl
 
-/-! ## 4. Refusal controls on `UnifiedLaunch.generatedStart` -/
+example : UnifiedLaunch.cutInWith validNamedSlot worker0 emptyLayout namedSyncTodoCursor
+    (namedSyncTodoCursor.frame σ2) =
+    .ok (.emitGroup ⟨thread0, .bump ⟨.phase cta0 0, .add, 1, .atomic .cta .release⟩, .noValue⟩ []
+      fun _ => .ok syncCursor) := by
+  unfold namedSyncTodoCursor Cursor.start
+  rw [UnifiedLaunch.cutInWith]
+  dsimp only
+  split
+  · rename_i _ _ _ _ _ hu
+    have hunit : Unroll.unitHead? [] (.invoke `T.sync_threads [.pos (.integer 0), .pos (.integer 32)]) = none :=
+      Unroll.unitHead_site (by decide)
+    rw [hunit] at hu
+    cases hu
+  · rfl
+
+/-! ## 4. Refusal controls and elected-lane parameterization on `UnifiedLaunch.generatedStartAt` -/
 
 -- (a) #3005 P18 guard: non-identifier storage name refused fail-closed.
 private def badStorageArgs : ScaleArgs :=
@@ -233,12 +311,18 @@ private def badStorageArgs : ScaleArgs :=
 #guard isErrEq (UnifiedLaunch.generatedStart (mkArgs 0 0) σ2 [.continueLoop] [])
   LoopControl.outsideLoopRefusal
 
--- (c) #2988 ShuffleElect: partial-warp block (`48`) with `T.shuffle_elect(32)` refused.
+-- (c) #2988 ShuffleElect: partial-warp block (`48`) with `T.shuffle_elect(32)` refused, and
+-- `ℓ = 1` vs `ℓ = 0` genuinely elects lane 1 vs lane 0.
 private def electBody : List Statement :=
   [.branch (.call `T.shuffle_elect [.pos (.integer 32)]) [.assign (.variable `x) (.integer 1)] []]
 
 #guard isErrEq (UnifiedLaunch.generatedStart (mkArgs 0 0 48) σ2 electBody [])
   ShuffleElect.wholeWarpRefusal
+
+#guard isOkCursor (UnifiedLaunch.generatedStartAt 0 (mkArgs 0 1 64) σ2 electBody []) fun c =>
+  c.todo == [.branch (.boolean Bool.false) [.assign (.variable `x) (.integer 1)] []]
+#guard isOkCursor (UnifiedLaunch.generatedStartAt 1 (mkArgs 0 1 64) σ2 electBody []) fun c =>
+  c.todo == [.branch (.boolean Bool.true) [.assign (.variable `x) (.integer 1)] []]
 
 -- (d) #2993 VectorizedDesugar: cross-iteration dependent `T.vectorized(8)` refused.
 private def badVecBody : List Statement :=
@@ -255,10 +339,20 @@ private def badVecBody : List Statement :=
 #axiomsClean UnifiedLaunch.dropRankTensor_of_not_hasRankTensor
 #axiomsClean UnifiedLaunch.elimContinueS_of_not_hasContinue
 #axiomsClean UnifiedLaunch.elimContinueL_of_not_hasContinue
+#axiomsClean UnifiedLaunch.CutSlot.Sound.default
 #axiomsClean UnifiedLaunch.resolveCut_default_eq_warp
 #axiomsClean UnifiedLaunch.resolveCut_sync_warp
 #axiomsClean UnifiedLaunch.resolveCut_named_default
 #axiomsClean UnifiedLaunch.resolveCut_named_slot
+#axiomsClean UnifiedLaunch.resolveCut_named_sound
+#axiomsClean UnifiedLaunch.cutAfterWith_memory
+#axiomsClean UnifiedLaunch.cutInWith_memory
+#axiomsClean UnifiedLaunch.cutInWith_sync_warp
+#axiomsClean UnifiedLaunch.checkWith_memory
+#axiomsClean UnifiedLaunch.walkWith_sound
+#axiomsClean UnifiedLaunch.programWith_sound
+#axiomsClean UnifiedLaunch.programWith_next_determine
+#axiomsClean UnifiedLaunch.programWith_next_sync_warp
 #axiomsClean UnifiedLaunch.launchBody_of_not_hasContinue
 #axiomsClean UnifiedLaunch.generatedStartAt_refused_storage
 #axiomsClean UnifiedLaunch.generatedStartAt_of_clean
@@ -269,5 +363,6 @@ private def badVecBody : List Statement :=
 #axiomsClean UnifiedLaunch.rewrittenLaunchAt_start
 #axiomsClean UnifiedLaunch.rewrittenLaunchAt_refused
 #axiomsClean UnifiedLaunch.rewrittenLaunchAt_footprints
+#axiomsClean VeriTile.Tests.TileScaleUnifiedLaunch.validNamedSlot_sound
 
 end VeriTile.Tests.TileScaleUnifiedLaunch

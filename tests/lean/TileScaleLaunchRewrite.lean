@@ -164,6 +164,7 @@ theorem if334_launch (plan : Ops.FillPlan) (env : Launch Unit) (σ : DistState)
       some ((Nested.entry (some [int32 `cached_channel_tail_idx]) a).initialCursor σ
         (rewritten334 ifArm) signals) :=
   Nested.rewrittenLaunchAt_start hb h if334_uniform (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (Nested.preLowerBodyWith_id_of_shadowed [] (Nested.entry (some [int32 `cached_channel_tail_idx]) a)
       (by decide +kernel)
       (by
@@ -218,6 +219,7 @@ theorem dd66_launch (plan : Ops.FillPlan) (env : Launch Unit) (σ : DistState)
     (Nested.rewrittenLaunchAt plan env σ threads [] p66 []).start a.threadAgent =
       some ((Nested.entry none a).initialCursor σ hoisted []) :=
   Nested.rewrittenLaunchAt_start dd66_body h dd66_uniform (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## K25 `DD:363` in a `while` body (F3b) -/

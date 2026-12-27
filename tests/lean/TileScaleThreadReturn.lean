@@ -924,7 +924,8 @@ theorem k27_scan32_generatedStart_110 (env : Launch Unit)
   have ht : k27Threads110 (k27Args110 1 32).threadAgent = some (k27Args110 1 32) := by
     rw [hag]; simp [k27Threads110, k27Agent]
   rw [← hag, Nested.threadLaunchAt_start_warp ht k27_uniform_110
-    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))]
+    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))
+    (by decide +kernel)]
   have hgen : ∀ (b : List Statement),
       ThreadReturn.elim k27GenBody110 [] = .ok b →
       (WarpShuffle.rewrite b).2 = 1 →
