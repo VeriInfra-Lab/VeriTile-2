@@ -1,6 +1,7 @@
 import VeriTile.TileLang.Scale.UnifiedLaunch
 import VeriTile.TileLang.Scale.NamedSyncCut
 import VeriTile.TileLang.Ops.GemmSupportConservative
+import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyDispatchPatched
@@ -9,28 +10,50 @@ import bench.tilelang.deepep_v1.intranode.References.CachedDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
 import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 
-/-! #2804 Cleared-rows regression guard (04:45 UTC refill item 3, aligned with inventory
-correction `8113331877`).
+/-! #2804 Cleared-rows regression guard (aligned with inventory correction `8113331877` and
+review `8116412510`).
 
-Pins all **58 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds)
-plus the **30 K28 pre-pass / unrewritten-body shape guards** (explicitly NOT claimed cleared on
-the quoted K28 generated launch, which stops earlier at owner-blocked gap 2 `DC:294` inside
-`DC:276`):
+Pins **58 quoted-launch CLEARED rows** on K22–K27 (where `UnifiedLaunch.launchBody` succeeds) plus
+**16 pre-`DC:276` K28 pass-level rows** (`K28.3`–`K28.18`, explicitly NOT claimed cleared on the
+quoted K28 generated launch) and an **explicit refusal guard** for K28 gap 2 (`DC:294` non-scalar
+`T.alloc_local` inside `DC:276`, which leaves `K28.1/24/25/27/28` and the 14 rows inside `DC:276`
+NOT CLEARED on the quoted K28 launch):
 - **K22 (5/5 quoted-launch cleared):** `K22.1`–`K22.5`
 - **K23 (9/9 quoted-launch cleared):** `K23.1`–`K23.9`
 - **K27 (5/6 quoted-launch cleared):** `K27.2`–`K27.6` (`K27.1` host-prelude `max` excluded)
 - **K25 (20/22 quoted-launch cleared):** `K25.1`–`K25.10`, `K25.12`–`K25.20`, `K25.22` (`K25.11`
-  deferred `T.cast`, `K25.21` P8 float excluded)
+  deferred `T.cast`, `K25.21` P8 float excluded), plus the `#3008` K25 `#st_value` 7-site `Nodup` guard
 - **K26 (19/19 quoted-launch cleared):** `K26.1`–`K26.19`
-- **K28 pre-pass / unrewritten-body shapes (16 pre-`DC:276` `K28.3`–`K28.18` + 14 inside `DC:276`
-  behind gap 2 `K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`):** guarded on
-  the pre-pass / unrewritten body so regressions fail RED, while keeping `K28.1/24/25/27/28`
-  (gap 2), `K28.2` (host `assertStatic`), and `K28.35/36/39` (P8 float) excluded and never
-  claiming K28 cleared on the quoted generated launch until gap 2 is lifted.
+- **K28 pre-`DC:276` pass-level (16 rows, NOT cleared on quoted K28 launch):** `K28.3`–`K28.18`
+- **K28 gap-2 refusal guard:** pins `UnifiedLaunch.launchBody` refusal
+  `"only scalar allocations inside serial loops"` at `DC:294`; none of the 14 rows inside `DC:276`
+  (`K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`) is guarded as passing.
 
-Stacked on `agy/2804-unified-launch` + `agy/2804-st-value-per-site` + `#2887` (`NamedSyncCut`). -/
+**Scope of the guards (non-blocking notes from review `8116412510`):**
+- Allocation guards read allocations through `Nested.withAllocs` / `Nested.entry` (never calling
+  `ScalarAlloc.execAllocs` directly), so dropping `ScalarAlloc.execAllocs` from `Nested.entry`
+  fails `K25.1` RED.
+- Operator guards (`K22.3`, `K23.1`, `K23.5`, `K23.6`, `K25.4`, `K27.2`, `K28.18`) extract the
+  actual statement from the quoted kernel's launch cursor `c.todo` and step it with `Expr.step`.
+- Barrier guards (`K25.3`, `K25.10`, `K26.3`, `K26.9`) extract the actual barrier statement from
+  the quoted kernel's launch cursor `c.todo` and prove via `(UnifiedLaunch.rewrittenLaunchAt ...
+  slot).program a.threadAgent` (`programWith`) that the launch's own cut emits the warp/named
+  barrier event (with `#2887` `Cursor.resolveNamedBarrier` plugged into `UnifiedLaunch.CutSlot`
+  and proved `CutSlot.Sound` for `0 ∉ named`, plus owner decision (c) checked at `id = 0`).
+- `loopClearsAt` and `whileClearsAt` are start-cursor admission/syntax proxies (`Unroll.dynamicCells?`
+  on each binder's site-hiding loops; no `continue` and no own `break` left), not a full multi-step
+  walk of the launch program; Nested/Unroll row pairs (`K23.2/3`, `K27.3/4`, `K25.17/18`,
+  `K26.16/17`, `K28.6/7`, `K28.14/15`) check the same admission predicate on the start cursor.
+- On K25 classes such as `(0, 32)`, a full walk from entry still stops at the `int64` `T.ld`/`T.st`
+  sites (`DD:383`/`DD:388`, `#2804` probe `8114509268`), so rows after that site are verified on the
+  launch's start cursor and cut resolver rather than reached by a full walk from entry.
+
+Stacked on `#3009` (`UnifiedLaunch`), `#3008` (`MemCut` per-site `#st_value`), and `#2887` (`NamedSyncCut`). -/
 namespace VeriTile.Tests.TileScaleClearedRowsGuard
-open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
+
+private def cta0 : Cta := ⟨0, [0]⟩
+private def emptyLayout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
 
 private def σ2 (bools : List String := []) : DistState :=
   ⟨2, fun p =>
@@ -101,6 +124,11 @@ private partial def hasCallS (fn : Name) : Statement → Bool
 
 private def hasCallL (fn : Name) (ss : List Statement) : Bool := ss.any (hasCallS fn)
 
+/-- Flat (non-recursive) predicate matching a leaf `.assign`/`.update` statement whose RHS calls `fn`. -/
+private def hasDirectCallS (fn : Name) : Statement → Bool
+  | .assign _ v | .update _ _ v => hasCallV fn v
+  | _ => Bool.false
+
 private partial def hasPowV : Value → Bool
   | .binary .pow _ _ => Bool.true
   | .binary _ a b => hasPowV a || hasPowV b
@@ -146,6 +174,18 @@ private def outerOf (p : Program) : List Name :=
 private def prepared (p : Program) : Except String (Option (List Allocation) × List Statement) :=
   UnifiedLaunch.launchBody (outerOf p) (bodyOf p)
 
+/-- Launch-path `ScaleArgs` obtained via `Nested.withAllocs` / `Nested.entry` (never calling
+`ScalarAlloc.execAllocs` directly in the test). -/
+private def launchArgsOf (p : Program) (T bx tx : Nat)
+    (tensors : List (Name × Expr.Scalar) := []) : Except String ScaleArgs := do
+  let p' := UnifiedLaunch.dropRankTensor p
+  let (allocs?, _) ← prepared p'
+  let a0 := mkArgs T bx tx (bindersOf p') [] tensors
+  let th := Nested.withAllocs allocs? fun act => if act == a0.threadAgent then some a0 else none
+  match th a0.threadAgent with
+  | some a => .ok a
+  | none => .error "missing thread in Nested.withAllocs"
+
 private def startOf (p : Program) (T bx tx : Nat)
     (tensors : List (Name × Expr.Scalar) := []) : Except String Cursor := do
   let p' := UnifiedLaunch.dropRankTensor p
@@ -165,6 +205,11 @@ private def isOkC (x : Except String Cursor) (pred : Cursor → Bool) : Bool :=
   | .ok c => pred c
   | .error _ => Bool.false
 
+private def isErrEq {α : Type} (x : Except String α) (msg : String) : Bool :=
+  match x with
+  | .error e => e == msg
+  | .ok _ => Bool.false
+
 private def loopClearsAt (cells : List Name) (code : List Statement) (binder : Name) : Bool :=
   let ls := collectStmts (fun
     | .loop bs _ _ _ => bs.contains binder
@@ -180,39 +225,188 @@ private def whileClearsAt (code : List Statement) (varName : Name) : Bool :=
     | .whileLoop _ body => !LoopControl.hasContinue body && !CursorWhile.hasOwnBreakL body
     | _ => Bool.false
 
-private def allocByName (p : Program) (n : Name) : Option Allocation :=
-  match prepared p with
-  | .ok (some als, _) => (ScalarAlloc.execAllocs als).find? (·.name == n)
-  | _ =>
-    let assigns := collectStmts (fun
-      | .assign (.variable m) (.call _ _) => m == n
-      | _ => Bool.false) (bodyOf p)
-    assigns.findSome? fun
-      | .assign (.variable m) (.call c as) =>
-        match Alloc.form .tileScale c as with
-        | .ok form => some (ScalarAlloc.execAlloc ⟨m, form⟩)
-        | .error _ => none
-      | _ => none
+/-- Allocation lookup for bodies without `T.alloc_var` (K22 `T.alloc_shared`/`T.alloc_local`) and
+unrewritten pass-level bodies (K28 `T.alloc_shared`), using `Alloc.form` directly without calling
+`ScalarAlloc.execAlloc`. -/
+private def rawAllocByName (p : Program) (n : Name) : Option Allocation :=
+  let assigns := collectStmts (fun
+    | .assign (.variable m) (.call _ _) => m == n
+    | _ => Bool.false) (bodyOf p)
+  assigns.findSome? fun
+    | .assign (.variable m) (.call c as) =>
+      match Alloc.form .tileScale c as with
+      | .ok form => some ⟨m, form⟩
+      | .error _ => none
+    | _ => none
 
-private def namedBarClears (threads id count : Nat) : Bool :=
-  let f : Expr.Frame :=
-    ⟨σ2 [], [(SyncCut.threadsName, .integer threads),
-             (`responsible_rank, .integer id), (`send_rank_id, .integer id),
-             (`num_threads_per_rank, .integer count), (`threads_per_rank, .integer count)], [], none⟩
-  let q := Cursor.start f []
-  (q.resolveNamedBarrier {} [0, 1]
-    (.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)])
-    (.thread ⟨0, [0]⟩ 0 0)).isOk
+/-- Allocation lookup strictly from the launch's `Nested.withAllocs` / `Nested.entry` `ScaleArgs`
+(for bodies with `T.alloc_var`: K23, K25, K26). -/
+private def launchAllocClears (p : Program) (T bx tx : Nat) (n : Name) : Bool :=
+  match launchArgsOf p T bx tx with
+  | .ok a =>
+    match a.allocs.find? (·.name == n) with
+    | some al => allocClears a al
+    | none => Bool.false
+  | .error _ => Bool.false
 
-private def warpSyncClears (threads : Nat) : Bool :=
-  let f : Expr.Frame := ⟨σ2 [], [(SyncCut.threadsName, .integer threads)], [], none⟩
-  let q := Cursor.start f []
-  (q.resolveWarpBarrier [] (.invoke `T.sync_warp []) (.thread ⟨0, [0]⟩ 0 0)).isOk
+/-- Extract every statement in `c.todo` matching `pred`, require at least one match, and verify
+every match steps cleanly with `Expr.step` from `c.frame (σ2 [])` augmented with `extraNames` and
+optional allocations `allocs` (allocated via `Exec.allocate`). -/
+private def extractedStmtsStep (c : Cursor) (pred : Statement → Bool)
+    (extraNames : List (Name × Expr.Scalar) := baseConsts)
+    (allocArgs? : Option (ScaleArgs × List Name) := none) : Bool :=
+  let stmts := collectStmts pred c.todo
+  let fBase : Expr.Frame := { c.frame (σ2 []) with names := extraNames ++ c.names }
+  let fReady : Except String Expr.Frame :=
+    match allocArgs? with
+    | none => .ok fBase
+    | some (a, names) =>
+      names.foldlM (fun f n =>
+        match a.allocs.find? (·.name == n) with
+        | some al => Exec.allocate a.worker.storage a.worker.cta f al a.worker.tid a.worker.consts
+        | none => .error "missing launch allocation") fBase
+  match fReady with
+  | .error _ => Bool.false
+  | .ok f => !stmts.isEmpty && stmts.all fun s => (Expr.step f s).isOk
 
-/-! ## K22 (`GetDispatchLayout.program`, 5/5 cleared: `K22.1`–`K22.5`) -/
+/-! ## `#2887` `NamedSyncCut` plugged into `UnifiedLaunch.CutSlot` + launch-program cut helper -/
+
+/-- Plugs `#2887` `Cursor.resolveNamedBarrier r named` into `UnifiedLaunch.CutSlot`. -/
+def namedBarrierSlot (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) :
+    UnifiedLaunch.CutSlot :=
+  { named := named
+    resolveNamed := some fun q s a => Cursor.resolveNamedBarrier r named q s a }
+
+/-- Under `0 ∉ named` (so every declared barrier id `id ∈ named` uses `.phase c id` rather than
+owner decision (c)'s shared `blockPhaseId`), `namedBarrierSlot r named` satisfies
+`UnifiedLaunch.CutSlot.Sound`. -/
+theorem namedBarrierSlot_sound (r : TileLangNamedBarrier.NamedBarrierReading)
+    {named : List Nat} (h0 : 0 ∉ named) : (namedBarrierSlot r named).Sound := by
+  intro q s a n h
+  obtain ⟨c, g, t, idExpr, countExpr, id, count, threads, k, rfl, _, _, _, _, _, hmem, _, _, _, _, hn⟩ :=
+    Cursor.resolveNamedBarrier_spec h
+  subst hn
+  have hne0 : id ≠ 0 := fun heq => h0 (heq ▸ hmem)
+  have hobj : NamedSyncCut.phaseObject named c threads id = .phase c id := by
+    simp [NamedSyncCut.phaseObject, TileLangNamedBarrier.namedPhaseObject, hne0]
+  refine ⟨rfl, rfl, rfl, ⟨c, id, hmem, ?_⟩, ?_⟩
+  · by_cases hev : k % 2 = 0
+    · left
+      exact ⟨.add, 1, .atomic .cta .release, by simp [NamedSyncCut.half, hev, hobj]⟩
+    · right
+      exact ⟨.ge, (k / 2 + 1) * count, .atomic .cta .acquire, by simp [NamedSyncCut.half, hev, hobj]⟩
+  · intro rs p' hsc hp'
+    cases hp'
+    intro nm reg hmem'
+    simp only [Cursor.namedBarrierNext, List.mem_cons, Prod.mk.injEq] at hmem'
+    rcases hmem' with ⟨_, hreg⟩ | htail
+    · cases hreg
+    · exact hsc nm reg htail
+
+/-- General launch-program cut lemma for any communication `.invoke` site `s`: at a clean cursor
+headed by `s`, `(UnifiedLaunch.programWith slot ctx layout fuel lib).next (.ok p) σ` evaluates
+directly via `UnifiedLaunch.resolveCut slot`. -/
+theorem programWith_next_invoke {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {fn : Name} {args : List Argument} {ss : List Statement} {σ : DistState}
+    {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = .invoke fn args :: ss)
+    (hsite : Cursor.site p.signals (.invoke fn args) = Bool.true)
+    (hres : UnifiedLaunch.resolveCut slot (Cursor.start (p.frame σ) ss p.signals) (.invoke fn args)
+        ctx.agent layout = .ok ev) :
+    (UnifiedLaunch.programWith slot ctx layout fuel lib).next (.ok p) σ = ev := by
+  have hstop : Unroll.stop p.signals (.invoke fn args) = Bool.true := by simp [Unroll.stop, hsite]
+  have hunit : Unroll.unitHead? p.signals (.invoke fn args) = none := Unroll.unitHead_site hsite
+  have hcut : UnifiedLaunch.cutInWith slot ctx layout (Nested.resume p (.invoke fn args :: ss))
+      (p.frame σ) = .ok ev := by
+    cases p with
+    | mk names fixed floats todo signals pending terminal =>
+      dsimp only at hterm htodo hsite hunit hres
+      subst hterm htodo
+      have hrest : (Cursor.mk names fixed floats (.invoke fn args :: ss) signals none none).rest =
+          .invoke fn args :: ss := by
+        simp [Cursor.rest, hsite]
+      simp only [Nested.resume]
+      rw [UnifiedLaunch.cutInWith]
+      dsimp only
+      split
+      · rename_i _ _ _ _ _ hu
+        rw [hunit] at hu
+        cases hu
+      · simp only [UnifiedLaunch.cutAfterWith, hrest]
+        exact hres
+  have hchk : UnifiedLaunch.checkWith slot ctx layout p (.invoke fn args :: ss) (p.frame σ) =
+      .ok () := by
+    simp [UnifiedLaunch.checkWith, hcut]
+  have hwalk : (UnifiedLaunch.walkWith slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, .invoke fn args :: ss) := by
+    simp [UnifiedLaunch.walkWith, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, hstop, Walk.leaf, hchk,
+      bind, Except.bind]
+  show ((UnifiedLaunch.walkWith slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      UnifiedLaunch.cutInWith slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+private def k2526NamedStmt : Statement :=
+  .invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]
+
+private def k28NamedStmt : Statement :=
+  .invoke `T.sync_threads [.pos (.ident `send_rank_id), .pos (.ident `threads_per_rank)]
+
+private def warpSyncStmt : Statement :=
+  .invoke `T.sync_warp []
+
+private def syncWarpCursor (threads : Nat) : Cursor :=
+  Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer threads)], [], none⟩ [warpSyncStmt]
+
+private def namedSyncCursor (threads id count : Nat) (s : Statement) : Cursor :=
+  Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer threads),
+    (`responsible_rank, .integer id), (`send_rank_id, .integer id),
+    (`num_threads_per_rank, .integer count), (`threads_per_rank, .integer count)], [], none⟩ [s]
+
+private def singleThread (a : ScaleArgs) : Agent → Option ScaleArgs :=
+  fun act => if act = a.threadAgent then some a else none
+
+private theorem phaseName_ne_plain (id : Nat) (nm : String) (h : nm.toList[0]? ≠ some '#') :
+    NamedSyncCut.phaseName id ≠ .str .anonymous nm := by
+  intro heq
+  have hs : ("#named_barrier_phase_" ++ toString id).toList = nm.toList :=
+    congrArg String.toList (Name.str.inj heq).2
+  rw [String.toList_append] at hs
+  have h0 := congrArg (·[0]?) hs
+  exact h (by simpa using h0.symm)
+
+private theorem namedSyncCursor_phaseOf (threads id count : Nat) (s : Statement) :
+    NamedSyncCut.phaseOf id (Cursor.start ((namedSyncCursor threads id count s).frame (σ2 [])) [] []).names =
+      .ok 0 := by
+  have h1 : (NamedSyncCut.phaseName id == SyncCut.threadsName) = Bool.false :=
+    beq_false_of_ne (NamedSyncCut.phaseName_ne_threadsName id)
+  have h2 : (NamedSyncCut.phaseName id == `responsible_rank) = Bool.false :=
+    beq_false_of_ne (phaseName_ne_plain id "responsible_rank" (by decide))
+  have h3 : (NamedSyncCut.phaseName id == `send_rank_id) = Bool.false :=
+    beq_false_of_ne (phaseName_ne_plain id "send_rank_id" (by decide))
+  have h4 : (NamedSyncCut.phaseName id == `num_threads_per_rank) = Bool.false :=
+    beq_false_of_ne (phaseName_ne_plain id "num_threads_per_rank" (by decide))
+  have h5 : (NamedSyncCut.phaseName id == `threads_per_rank) = Bool.false :=
+    beq_false_of_ne (phaseName_ne_plain id "threads_per_rank" (by decide))
+  simp [namedSyncCursor, Cursor.start, Cursor.frame, NamedSyncCut.phaseOf, List.lookup,
+    h1, h2, h3, h4, h5]
+
+private theorem namedSyncCursor_threadsOf (id count : Nat) (s : Statement) :
+    SyncCut.threadsOf (Cursor.start ((namedSyncCursor 768 id count s).frame (σ2 [])) [] []).names =
+      .ok 768 := by
+  simp [namedSyncCursor, Cursor.start, Cursor.frame, SyncCut.threadsOf, SyncCut.threadsName]
+
+/-! ## K22 (`GetDispatchLayout.program`, 5/5 quoted-launch cleared: `K22.1`–`K22.5`) -/
 
 private def k22P := VeriTile.Bench.References.GetDispatchLayout.program
 private def k22A := mkArgs 256 0 0 (bindersOf k22P)
+-- K22 has `is_in_rank = T.alloc_local([ranks_per_sm], "int32")` inside a serial loop and stays on
+-- `UnifiedLaunch.threadLaunchAt` (`Nested.threadLaunchAt`, without the Scoped rewrite; see
+-- `LaunchRewrite.lean` module doc).
+private def k22Start := startRawOf k22P 256 0 0
 
 -- K22.1 (H, DL:72): host prelude `num_sms = T.ceildiv(...) + T.ceildiv(...)`
 #guard match Alloc.parts k22P with
@@ -223,39 +417,41 @@ private def k22A := mkArgs 256 0 0 (bindersOf k22P)
     (pre.foldlM Expr.step f0).isOk
   | .error _ => Bool.false
 -- K22.2 (P2, DL:88): `tokens_per_expert_per_thread = T.alloc_shared([threads, experts_per_sm], "int32")`
-#guard match allocByName k22P `tokens_per_expert_per_thread with | some al => allocClears k22A al | none => Bool.false
--- K22.3 (P3, DL:112): `sm_begin[0] = T.ceildiv(num_experts, experts_per_sm)`
-#guard (Expr.eval ⟨σ2 [], baseConsts, [], none⟩ (.call `T.ceildiv [.pos (.ident `num_experts), .pos (.ident `experts_per_sm)])).isOk
+#guard match rawAllocByName k22P `tokens_per_expert_per_thread with | some al => allocClears k22A al | none => Bool.false
+-- K22.3 (P3, DL:112): extracted `sm_begin = T.ceildiv(num_experts, experts_per_sm)` stepped on `k22Start`
+#guard isOkC k22Start fun c => extractedStmtsStep c (hasDirectCallS `T.ceildiv)
 -- K22.4 (P2, DL:119): `tokens_per_rank_per_thread = T.alloc_shared([threads, ranks_per_sm], "int32")`
-#guard match allocByName k22P `tokens_per_rank_per_thread with | some al => allocClears k22A al | none => Bool.false
+#guard match rawAllocByName k22P `tokens_per_rank_per_thread with | some al => allocClears k22A al | none => Bool.false
 -- K22.5 (P2, DL:128): `is_in_rank = T.alloc_local([ranks_per_sm], "int32")`
-#guard match allocByName k22P `is_in_rank with | some al => allocClears k22A al | none => Bool.false
+#guard match rawAllocByName k22P `is_in_rank with | some al => allocClears k22A al | none => Bool.false
 
-/-! ## K23 (`NotifyDispatchPatched.programP1`, 9/9 cleared: `K23.1`–`K23.9`) -/
+/-! ## K23 (`NotifyDispatchPatched.programP1`, 9/9 quoted-launch cleared: `K23.1`–`K23.9`) -/
 
 private def k23P := VeriTile.Bench.References.NotifyDispatchPatched.programP1
 private def k23BoolTensor : Name × Expr.Scalar :=
   (`is_token_in_rank, .region ⟨⟨.global 0, ⟨"is_token_in_rank"⟩, 0⟩, Expr.denseAxes [4, 2], .bool, Bool.false⟩)
 private def k23Start := startOf k23P 128 1 0 [k23BoolTensor]
 private def k23Cells : List Name :=
-  match prepared (UnifiedLaunch.dropRankTensor k23P) with
-  | .ok (some als, _) => Unroll.threadScalarCells (ScalarAlloc.execAllocs als)
-  | _ => []
+  match launchArgsOf k23P 128 1 0 with
+  | .ok a => Unroll.threadScalarCells a.allocs
+  | .error _ => []
 
--- K23.1 (P3, DD:57): `(lane_id, warp_id) = (tx % 32, tx // 32)`
-#guard (Expr.step ⟨σ2 [], [(`tx, .integer 33)], [], none⟩
-  (.assign (.unpack [`lane_id, `warp_id]) (.tuple [.binary .mod (.ident `tx) (.integer 32), .binary .floorDiv (.ident `tx) (.integer 32)]))).isOk
+-- K23.1 (P3, DD:57): extracted `(lane_id, warp_id) = (tx % 32, tx // 32)` stepped on `k23Start`
+#guard isOkC k23Start fun c =>
+  extractedStmtsStep c (fun
+    | .assign (.unpack [`lane_id, `warp_id]) _ => Bool.true
+    | _ => Bool.false) ((`tx, .integer 33) :: baseConsts)
 -- K23.2 (P5, DD:67 Nested) & K23.3 (P5, DD:67 Unroll): `for i in T.serial(num_local_experts):`
 #guard isOkC k23Start fun c => loopClearsAt k23Cells c.todo `i
 #guard isOkC k23Start fun c => loopClearsAt k23Cells c.todo `i
--- K23.4 (P2, DD:81): `sum = T.alloc_local([1], "int32")`
-#guard match allocByName k23P `sum with | some al => allocClears (mkArgs 128 1 0 (bindersOf k23P)) al | none => Bool.false
--- K23.5 (P3, DD:85): `T.ceildiv`
-#guard (Expr.eval ⟨σ2 [], [(`s, .integer 5), (`expert_alignment, .integer 2)], [], none⟩
-  (.binary .mul (.call `T.ceildiv [.pos (.ident `s), .pos (.ident `expert_alignment)]) (.ident `expert_alignment))).isOk
--- K23.6 (P3, DD:103): `T.truncdiv`
-#guard (Expr.eval ⟨σ2 [], [(`a, .integer 7), (`b, .integer 2)], [], none⟩
-  (.call `T.truncdiv [.pos (.ident `a), .pos (.ident `b)])).isOk
+-- K23.4 (P2, DD:81): `sum = T.alloc_local([1], "int32")` through `Nested.withAllocs`
+#guard launchAllocClears k23P 128 1 0 `sum
+-- K23.5 (P3, DD:85): extracted `sum[0] = T.ceildiv(sum[0], expert_alignment) * expert_alignment` stepped on `k23Start`
+#guard match k23Start, launchArgsOf k23P 128 1 0 with
+  | .ok c, .ok a => extractedStmtsStep c (hasDirectCallS `T.ceildiv) baseConsts (some (a, [`sum]))
+  | _, _ => Bool.false
+-- K23.6 (P3, DD:103): extracted `num_tokens_per_channel = T.truncdiv(...)` stepped on `k23Start`
+#guard isOkC k23Start fun c => extractedStmtsStep c (hasDirectCallS `T.truncdiv)
 -- K23.7 (P3, DD:110): `cnt[0] += is_token_in_rank[i, dst_rank]` promoted via `ScalarRewrite`
 #guard isOkC k23Start fun c =>
   let bad := collectStmts (fun
@@ -266,17 +462,17 @@ private def k23Cells : List Name :=
 -- K23.9 (P4, DD:112): `if T.shuffle_elect(32):` lowered via `ShuffleElect`
 #guard isOkC k23Start fun c => !ShuffleElect.hasElectL c.todo
 
-/-! ## K27 (`CachedNotifyCombinePatched.program`, 5/6 cleared: `K27.2`–`K27.6`) -/
+/-! ## K27 (`CachedNotifyCombinePatched.program`, 5/6 quoted-launch cleared: `K27.2`–`K27.6`) -/
 
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27Start := startOf k27P 128 1 0
 private def k27Cells : List Name :=
-  match prepared k27P with
-  | .ok (some als, _) => Unroll.threadScalarCells (ScalarAlloc.execAllocs als)
-  | _ => []
+  match launchArgsOf k27P 128 1 0 with
+  | .ok a => Unroll.threadScalarCells a.allocs
+  | .error _ => []
 
--- K27.2 (P3, DC:47): `T.ceildiv`
-#guard (Expr.eval ⟨σ2 [], baseConsts, [], none⟩ (.call `T.ceildiv [.pos (.ident `num_recv_tokens), .pos (.ident `num_channels)])).isOk
+-- K27.2 (P3, DC:47): extracted `tokens_per_channel = T.ceildiv(num_recv_tokens, num_channels)` stepped on `k27Start`
+#guard isOkC k27Start fun c => extractedStmtsStep c (hasDirectCallS `T.ceildiv)
 -- K27.3 (P5, DC:52 Nested) & K27.4 (P5, DC:52 Unroll): `for token_idx_tail in T.serial(..., -32):`
 #guard isOkC k27Start fun c => loopClearsAt k27Cells c.todo `token_idx_tail
 #guard isOkC k27Start fun c => loopClearsAt k27Cells c.todo `token_idx_tail
@@ -285,23 +481,31 @@ private def k27Cells : List Name :=
 -- K27.6 (P4, DC:45): `T.thread_return()` eliminated
 #guard isOkC k27Start fun c => !ThreadReturn.hasReturn c.todo
 
-/-! ## K25 (`DispatchPatched.programP1P2`, 20/22 cleared: `K25.1`–`K25.10`, `K25.12`–`K25.20`, `K25.22`) -/
+/-! ## K25 (`DispatchPatched.programP1P2`, 20/22 quoted-launch cleared: `K25.1`–`K25.10`, `K25.12`–`K25.20`, `K25.22`) -/
 
 private def k25P := VeriTile.Bench.References.DispatchPatched.programP1P2
+private def k25Norm := UnifiedLaunch.dropRankTensor k25P
 private def k25Start0 := startOf k25P 768 0 0
 private def k25Start32 := startOf k25P 768 0 32
 private def k25StartRecv := startOf k25P 768 1 0
-private def k25Allocs : List Allocation :=
-  match prepared (UnifiedLaunch.dropRankTensor k25P) with
-  | .ok (some als, _) => ScalarAlloc.execAllocs als
-  | _ => []
-private def k25Cells : List Name := Unroll.threadScalarCells k25Allocs
-private def k25A := mkArgs 768 0 32 (bindersOf k25P) k25Allocs
+private def k25A0 := mkArgs 768 0 0 (bindersOf k25Norm)
+private def k25Cells : List Name :=
+  match launchArgsOf k25P 768 0 32 with
+  | .ok a => Unroll.threadScalarCells a.allocs
+  | .error _ => []
 
--- K25.1 (P1, DD:382): `idx_value = T.alloc_var("int64")` (+ `DD:394` `weight_value`) clears `ScalarAlloc` + `Exec.allocate`
-#guard !k25Allocs.isEmpty && k25Allocs.all (allocClears k25A)
+-- K25.1 (P1, DD:382 `idx_value` int64 & DD:394 `weight_value` float32): allocations strictly from
+-- `Nested.withAllocs` / `Nested.entry` clear `Exec.allocate` (removing `ScalarAlloc.execAllocs`
+-- from `Nested.entry`/`withAllocs` turns this guard RED).
+#guard match launchArgsOf k25P 768 0 32 with
+  | .ok a =>
+    !a.allocs.isEmpty &&
+    (a.allocs.find? (·.name == `idx_value)).isSome &&
+    (a.allocs.find? (·.name == `weight_value)).isSome &&
+    a.allocs.all (allocClears a)
+  | .error _ => Bool.false
 -- K25 `DD:388`/`DD:400` `#st_value` per-site fix (#3008): all 7 hoisted `T.st` temporaries are distinct (`Nodup`)
-#guard match prepared (UnifiedLaunch.dropRankTensor k25P) with
+#guard match prepared k25Norm with
   | .ok (_, code) =>
     let temps := (collectStmts (fun
       | .assign (.variable n) _ => n.toString.startsWith "#st_value"
@@ -312,10 +516,37 @@ private def k25A := mkArgs 768 0 32 (bindersOf k25P) k25Allocs
   | .error _ => Bool.false
 -- K25.2 (P4, DD:311/346/411): `T.shuffle_elect(32)` in `if`
 #guard isOkC k25Start0 fun c => !ShuffleElect.hasElectL c.todo
--- K25.3 (P6, DD:317/339): `T.sync_warp()` via `#2916` `WarpSyncCut`
-#guard warpSyncClears 768
--- K25.4 (P3, DD:320): `T.truncdiv`
-#guard (Expr.eval ⟨σ2 [], [(`a, .integer 9), (`b, .integer 4)], [], none⟩ (.call `T.truncdiv [.pos (.ident `a), .pos (.ident `b)])).isOk
+-- K25.3 (P6, DD:317/339): `T.sync_warp()` extracted from `k25Start0.todo` AND resolved through
+-- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`, `CutSlot.Sound.default`).
+#guard isOkC k25Start0 fun c =>
+  (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 2
+theorem k25_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code)) :
+    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
+        (outerOf k25Norm) (bodyOf k25Norm) [] none {}).program k25A0.threadAgent).next
+      (.ok (syncWarpCursor 768)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+        warpSyncStmt 0)) := by
+  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
+  have hag : (Nested.entry allocs k25A0).worker.agent = .thread cta0 0 0 := by
+    cases allocs <;>
+      simp [Nested.entry, k25A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  have hw : (Cursor.start ((syncWarpCursor 768).frame (σ2 [])) [] []).resolveWarpBarrier []
+      warpSyncStmt (Nested.entry allocs k25A0).worker.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+          warpSyncStmt 0)) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec []
+      (Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []) warpSyncStmt
+      (c := cta0) (w := 0) (t := 0) (threads := 768) (k := 0)
+      (by decide) (by decide) (by decide) (by decide)
+  exact UnifiedLaunch.programWith_next_sync_warp rfl rfl rfl hw
+-- K25.4 (P3, DD:320): extracted `num_tokens_per_channel = T.truncdiv(...)` stepped on `k25Start0`
+#guard isOkC k25Start0 fun c => extractedStmtsStep c (hasDirectCallS `T.truncdiv)
 -- K25.5 (P5, DD:332): `while (token_idx < token_end_idx):`
 #guard isOkC k25Start0 fun c => whileClearsAt c.todo `token_idx
 -- K25.6 (P4, DD:311..430): `if T.shuffle_elect(32):`
@@ -326,13 +557,57 @@ private def k25A := mkArgs 768 0 32 (bindersOf k25P) k25Allocs
 #guard isOkC k25StartRecv fun c => !ShuffleElect.hasElectL c.todo
 -- K25.9 (P7, DD:354): `continue` eliminated via `#2991` `LoopControl`
 #guard isOkC k25Start0 fun c => !LoopControl.hasContinue c.todo
--- K25.10 (P6, DD:410/461/509): `T.sync_threads(responsible_rank, num_threads_per_rank)` via `#2887` `NamedSyncCut`
-#guard namedBarClears 768 0 96
+-- K25.10 (P6, DD:410/461/509): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
+-- from `k25Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
+-- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
+-- decision (c) checked at `id = 0` with `named := [0, 1]`).
+#guard isOkC k25Start0 fun c =>
+  (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
+theorem k25_10_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code))
+    (named : List Nat) (id : Nat) (hmem : id ∈ named) :
+    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
+        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r named)).program
+        k25A0.threadAgent).next
+      (.ok (namedSyncCursor 768 id 96 k2526NamedStmt)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
+        k2526NamedStmt id 0)) := by
+  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
+  have hag : (Nested.entry allocs k25A0).worker.agent = .thread cta0 0 0 := by
+    cases allocs <;>
+      simp [Nested.entry, k25A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
+  dsimp only [k2526NamedStmt]
+  rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
+  exact Cursor.resolveNamedBarrier_thread
+    (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
+    (id := id) (count := 96) (threads := 768) (k := 0)
+    rfl (by decide) (by decide)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    hmem (by decide) (by decide)
+    (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
+    (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
+-- Footprint soundness of the K25 unified launch with `#2887` `namedBarrierSlot r [1]`:
+theorem k25_10_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code))
+    (actor : Agent) (pc : Except String Cursor)
+    (hs : ∀ a p, singleThread k25A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
+        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+      pc).FootprintSound :=
+  UnifiedLaunch.rewrittenLaunchAt_footprints (namedBarrierSlot_sound r (by decide)) hb actor pc hs
 -- K25.12 (P4, DD:440) & K25.13 (P4, DD:442): `total_offset` / `num_tokens_to_recv` `T.tvm_warp_shuffle`
 #guard isOkC k25StartRecv fun c => !hasCallL `T.tvm_warp_shuffle c.todo
 #guard isOkC k25Start0 fun c => !hasCallL `T.tvm_warp_shuffle c.todo
--- K25.14 (P2, DD:445): `shared_channel_tail_idx = T.alloc_shared([num_ranks], "int32")`
-#guard match allocByName k25P `shared_channel_tail_idx with | some al => allocClears k25A al | none => Bool.false
+-- K25.14 (P2, DD:445): `shared_channel_tail_idx = T.alloc_shared([num_ranks], "int32")` through `Nested.withAllocs`
+#guard launchAllocClears k25P 768 0 32 `shared_channel_tail_idx
 -- K25.15 (P5, DD:451): `while (num_tokens_to_recv > 0):`
 #guard isOkC k25StartRecv fun c => whileClearsAt c.todo `num_tokens_to_recv
 -- K25.16 (P5, DD:452): `while (recv_thread_id_in_rank == 0):`
@@ -351,24 +626,51 @@ private def k25A := mkArgs 768 0 32 (bindersOf k25P) k25Allocs
 -- K25.22 (P4, DD:510): `if ((recv_warp_id_in_rank == ...) and T.shuffle_elect(32)):`
 #guard isOkC (startOf k25P 768 1 96) fun c => !ShuffleElect.hasElectL c.todo
 
-/-! ## K26 (`CachedDispatchPatched.programP1`, 19/19 cleared: `K26.1`–`K26.19`) -/
+/-! ## K26 (`CachedDispatchPatched.programP1`, 19/19 quoted-launch cleared: `K26.1`–`K26.19`) -/
 
 private def k26P := VeriTile.Bench.References.CachedDispatchPatched.programP1
+private def k26Norm := UnifiedLaunch.dropRankTensor k26P
 private def k26Start0 := startOf k26P 768 0 0
 private def k26StartRecv := startOf k26P 768 1 0
-private def k26Allocs : List Allocation :=
-  match prepared (UnifiedLaunch.dropRankTensor k26P) with
-  | .ok (some als, _) => ScalarAlloc.execAllocs als
-  | _ => []
-private def k26Cells : List Name := Unroll.threadScalarCells k26Allocs
-private def k26A := mkArgs 768 0 0 (bindersOf k26P) k26Allocs
+private def k26A0 := mkArgs 768 0 0 (bindersOf k26Norm)
+private def k26Cells : List Name :=
+  match launchArgsOf k26P 768 0 0 with
+  | .ok a => Unroll.threadScalarCells a.allocs
+  | .error _ => []
 
--- K26.1 (P1, DD:682): `Scale.scopedBody` + `Cells.uniformCheck` clear on K26
-#guard (prepared (UnifiedLaunch.dropRankTensor k26P)).isOk
+-- K26.1 (P1, DD:682): `UnifiedLaunch.launchBody` + `Nested.withAllocs` clear on K26
+#guard (prepared k26Norm).isOk
 -- K26.2 (P4, DD:581/615): `T.shuffle_elect(32)` in `if`
 #guard isOkC k26Start0 fun c => !ShuffleElect.hasElectL c.todo
--- K26.3 (P6, DD:587/608): `T.sync_warp()`
-#guard warpSyncClears 768
+-- K26.3 (P6, DD:587/608): `T.sync_warp()` extracted from `k26Start0.todo` AND resolved through
+-- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`, `CutSlot.Sound.default`).
+#guard isOkC k26Start0 fun c =>
+  (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 2
+theorem k26_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code)) :
+    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
+        (outerOf k26Norm) (bodyOf k26Norm) [] none {}).program k26A0.threadAgent).next
+      (.ok (syncWarpCursor 768)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+        warpSyncStmt 0)) := by
+  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
+  have hag : (Nested.entry allocs k26A0).worker.agent = .thread cta0 0 0 := by
+    cases allocs <;>
+      simp [Nested.entry, k26A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  have hw : (Cursor.start ((syncWarpCursor 768).frame (σ2 [])) [] []).resolveWarpBarrier []
+      warpSyncStmt (Nested.entry allocs k26A0).worker.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+          warpSyncStmt 0)) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec []
+      (Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []) warpSyncStmt
+      (c := cta0) (w := 0) (t := 0) (threads := 768) (k := 0)
+      (by decide) (by decide) (by decide) (by decide)
+  exact UnifiedLaunch.programWith_next_sync_warp rfl rfl rfl hw
 -- K26.4 (P5, DD:601): `while (token_idx < token_end_idx):`
 #guard isOkC k26Start0 fun c => whileClearsAt c.todo `token_idx
 -- K26.5 (P4, DD:581..672): `if T.shuffle_elect(32):`
@@ -379,15 +681,58 @@ private def k26A := mkArgs 768 0 0 (bindersOf k26P) k26Allocs
 #guard isOkC (startOf k26P 768 0 33) fun c => !ShuffleElect.hasElectL c.todo
 -- K26.8 (P7, DD:623): `continue` eliminated
 #guard isOkC k26Start0 fun c => !LoopControl.hasContinue c.todo
--- K26.9 (P6, DD:652/703/738): `T.sync_threads(responsible_rank, num_threads_per_rank)`
-#guard namedBarClears 768 0 96
+-- K26.9 (P6, DD:652/703/738): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
+-- from `k26Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
+-- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
+-- decision (c) checked at `id = 0` with `named := [0, 1]`).
+#guard isOkC k26Start0 fun c =>
+  (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
+theorem k26_9_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code))
+    (named : List Nat) (id : Nat) (hmem : id ∈ named) :
+    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
+        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r named)).program
+        k26A0.threadAgent).next
+      (.ok (namedSyncCursor 768 id 96 k2526NamedStmt)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
+        k2526NamedStmt id 0)) := by
+  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
+  have hag : (Nested.entry allocs k26A0).worker.agent = .thread cta0 0 0 := by
+    cases allocs <;>
+      simp [Nested.entry, k26A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
+  dsimp only [k2526NamedStmt]
+  rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
+  exact Cursor.resolveNamedBarrier_thread
+    (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
+    (id := id) (count := 96) (threads := 768) (k := 0)
+    rfl (by decide) (by decide)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    hmem (by decide) (by decide)
+    (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
+    (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
+theorem k26_9_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code))
+    (actor : Agent) (pc : Except String Cursor)
+    (hs : ∀ a p, singleThread k26A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
+        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+      pc).FootprintSound :=
+  UnifiedLaunch.rewrittenLaunchAt_footprints (namedBarrierSlot_sound r (by decide)) hb actor pc hs
 -- K26.10 (P4, DD:663): `if T.shuffle_elect(96):`
 #guard isOkC (startOf k26P 768 0 96) fun c => !ShuffleElect.hasElectL c.todo
 -- K26.11 (P4, DD:682) & K26.12 (P4, DD:684): `T.tvm_warp_shuffle`
 #guard isOkC k26StartRecv fun c => !hasCallL `T.tvm_warp_shuffle c.todo
 #guard isOkC k26Start0 fun c => !hasCallL `T.tvm_warp_shuffle c.todo
--- K26.13 (P2, DD:687): `shared_channel_tail_idx = T.alloc_shared([num_ranks], "int32")`
-#guard match allocByName k26P `shared_channel_tail_idx with | some al => allocClears k26A al | none => Bool.false
+-- K26.13 (P2, DD:687): `shared_channel_tail_idx = T.alloc_shared([num_ranks], "int32")` through `Nested.withAllocs`
+#guard launchAllocClears k26P 768 0 0 `shared_channel_tail_idx
 -- K26.14 (P5, DD:693): `while (num_tokens_to_recv > 0):`
 #guard isOkC k26StartRecv fun c => whileClearsAt c.todo `num_tokens_to_recv
 -- K26.15 (P5, DD:694): `while (recv_thread_id_in_rank == 0):`
@@ -404,35 +749,81 @@ private def k26A := mkArgs 768 0 0 (bindersOf k26P) k26Allocs
     (Macro.anyNested (Cursor.site []))
   siteLoops.length == 2 && siteLoops.all fun l => (Unroll.dynamicCells? k26Cells [] l).isSome
 
-/-! ## K28 (`CombinePatched.programP1`, pre-pass / unrewritten-body shape guards ONLY — NOT cleared
-on quoted K28 generated launch until owner-blocked gap 2 `DC:294` inside `DC:276` is lifted:
-16 pre-`DC:276` `K28.3`–`K28.18` + 14 `DC:276`-nested `K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`,
-`K28.37`–`K28.38`) -/
+/-! ## K28 (`CombinePatched.programP1`): 16 pre-`DC:276` pass-level rows (`K28.3`–`K28.18`)
+(NOT claimed cleared on the quoted K28 generated launch until owner-blocked gap 2 `DC:294` is lifted) -/
 
 private def k28P := VeriTile.Bench.References.CombinePatched.programP1
+private def k28Norm := UnifiedLaunch.dropRankTensor k28P
 private def k28Start0 := startRawOf k28P 768 0 0
 private def k28StartRecv := startRawOf k28P 768 1 32
-private def k28A := mkArgs 768 1 32 (bindersOf k28P)
+private def k28A := mkArgs 768 1 32 (bindersOf k28Norm)
+private def k28A0 := mkArgs 768 0 0 (bindersOf k28Norm)
 
 -- K28.3 (P5, DC:171): `while (token_idx < token_end_idx):`
 #guard isOkC k28Start0 fun c => whileClearsAt c.todo `token_idx
 -- K28.4 (P4, DC:174/200/217/349): `if T.shuffle_elect(32):`
 #guard isOkC k28Start0 fun c => !ShuffleElect.hasElectL c.todo
--- K28.5 (P6, DC:180/289/348): `T.sync_warp()`
-#guard warpSyncClears 768
+-- K28.5 (P6, DC:180): `T.sync_warp()` extracted from `k28Start0.todo` + resolved via `programWith {}`
+#guard isOkC k28Start0 fun c =>
+  (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 1
+theorem k28_5_syncWarp_passLevel (fuel : Nat) :
+    (UnifiedLaunch.programWith {} k28A0.worker emptyLayout fuel).next
+      (.ok (syncWarpCursor 768)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+        warpSyncStmt 0)) := by
+  have hag : k28A0.worker.agent = .thread cta0 0 0 := by
+    simp [k28A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext, Worker.agent,
+      ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  have hw : (Cursor.start ((syncWarpCursor 768).frame (σ2 [])) [] []).resolveWarpBarrier []
+      warpSyncStmt k28A0.worker.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+          warpSyncStmt 0)) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec []
+      (Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []) warpSyncStmt
+      (c := cta0) (w := 0) (t := 0) (threads := 768) (k := 0)
+      (by decide) (by decide) (by decide) (by decide)
+  exact UnifiedLaunch.programWith_next_sync_warp rfl rfl rfl hw
 -- K28.6 (P5, DC:183 Nested) & K28.7 (P5, DC:183 Unroll): `for i in T.serial(send_warp_id_in_rank, ...):`
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
--- K28.8 (P6, DC:216): `T.sync_threads(send_rank_id, threads_per_rank)`
-#guard namedBarClears 768 0 96
+-- K28.8 (P6, DC:216): `T.sync_threads(send_rank_id, threads_per_rank)` extracted from `k28Start0.todo`
+-- + resolved via `programWith (namedBarrierSlot r named)` (pass-level).
+#guard isOkC k28Start0 fun c =>
+  (collectStmts (fun s => s == k28NamedStmt) c.todo).length == 1
+theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReading)
+    (fuel : Nat) (named : List Nat) (id : Nat) (hmem : id ∈ named) :
+    (UnifiedLaunch.programWith (namedBarrierSlot r named) k28A0.worker emptyLayout fuel).next
+      (.ok (namedSyncCursor 768 id 96 k28NamedStmt)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k28NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
+        k28NamedStmt id 0)) := by
+  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
+  dsimp only [k28NamedStmt]
+  rw [UnifiedLaunch.resolveCut_named_slot _ rfl]
+  have hag : k28A0.worker.agent = .thread cta0 0 0 := by
+    simp [k28A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext, Worker.agent,
+      ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  rw [hag]
+  exact Cursor.resolveNamedBarrier_thread
+    (idExpr := .ident `send_rank_id) (countExpr := .ident `threads_per_rank)
+    (id := id) (count := 96) (threads := 768) (k := 0)
+    rfl (by decide) (by decide)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+    hmem (by decide) (by decide)
+    (namedSyncCursor_threadsOf id 96 k28NamedStmt)
+    (namedSyncCursor_phaseOf 768 id 96 k28NamedStmt)
 -- K28.9 (P4, DC:217): `if T.shuffle_elect(96):`
 #guard isOkC (startRawOf k28P 768 0 96) fun c => !ShuffleElect.hasElectL c.todo
 -- K28.10 (P2, DC:228): `warp_channel_head_idx = T.alloc_shared([warps, num_ranks], "int32", scope="shared")`
-#guard match allocByName k28P `warp_channel_head_idx with | some al => allocClears k28A al | none => Bool.false
+#guard match rawAllocByName k28P `warp_channel_head_idx with | some al => allocClears k28A al | none => Bool.false
 -- K28.11 (P2, DC:229): `shared_channel_tail_idx = T.alloc_shared([32], "int32", scope="shared")`
-#guard match allocByName k28P `shared_channel_tail_idx with | some al => allocClears k28A al | none => Bool.false
+#guard match rawAllocByName k28P `shared_channel_tail_idx with | some al => allocClears k28A al | none => Bool.false
 -- K28.12 (P2, DC:230): `warp_retired = T.alloc_shared([warps], "int32", scope="shared")`
-#guard match allocByName k28P `warp_retired with | some al => allocClears k28A al | none => Bool.false
+#guard match rawAllocByName k28P `warp_retired with | some al => allocClears k28A al | none => Bool.false
 -- K28.13 (P5, DC:242): `while (lane_id < num_ranks):`
 #guard isOkC k28StartRecv fun c => whileClearsAt c.todo `lane_id
 -- K28.14 (P5, DC:246/260 Nested) & K28.15 (P5, DC:246/260 Unroll): `for i in T.serial(1, warps):`
@@ -441,31 +832,24 @@ private def k28A := mkArgs 768 1 32 (bindersOf k28P)
 -- K28.16 (P3, DC:258/259/262-265) & K28.17 (P3, DC:263): `2 ** 31 - 1` folded
 #guard isOkC k28StartRecv fun c => !hasPowL c.todo
 #guard isOkC k28Start0 fun c => !hasPowL c.todo
--- K28.18 (P3, DC:270): `T.truncdiv`
-#guard (Expr.eval ⟨σ2 [], [(`a, .integer 9), (`b, .integer 4)], [], none⟩ (.call `T.truncdiv [.pos (.ident `a), .pos (.ident `b)])).isOk
--- K28.19 (P5, DC:276 Nested) & K28.20 (P5, DC:276 Unroll): `for token_idx in T.serial(..., warps - 1):`
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `token_idx
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `token_idx
--- K28.21 (P4, DC:285 Nested) & K28.22 (P4, DC:285 while cond): `while T.warp_any(...):` lowered to `#warp_exchange`
-#guard isOkC k28StartRecv fun c => !hasCallL `T.warp_any c.todo
-#guard isOkC k28StartRecv fun c =>
-  let ws := collectStmts (fun | .whileLoop c _ => (Params.valueNames c).contains WarpShuffle.exchangeName | _ => Bool.false) c.todo
-  !ws.isEmpty
--- K28.23 (P7, DC:287): `continue` eliminated
-#guard isOkC k28StartRecv fun c => !LoopControl.hasContinue c.todo
--- K28.26 (P4, DC:297): `T.tvm_warp_shuffle` lowered
-#guard isOkC k28StartRecv fun c => !hasCallL `T.tvm_warp_shuffle c.todo
--- K28.29 (P5, DC:308 Nested) & K28.30 (P5, DC:308 Unroll): `for i in T.serial(lane_id, hidden // 8, 32):`
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `i
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `i
--- K28.31 (P5, DC:310/321 Nested) & K28.32 (P5, DC:310/321 Unroll): `for j in T.serial(num_topk_ranks):`
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `j
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `j
--- K28.33 (P5, DC:311/322 Nested) & K28.34 (P5, DC:311/322 Unroll): `for k in T.vectorized(8):` desugared
-#guard isOkC k28StartRecv fun c => !VectorizedDesugar.hasVectorized c.todo
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `k
--- K28.37 (P5, DC:330 Nested) & K28.38 (P5, DC:330 Unroll): `for i in T.serial(num_topk_ranks):`
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `i
-#guard isOkC k28StartRecv fun c => loopClearsAt [] c.todo `i
+-- K28.18 (P3, DC:270): extracted `num_tokens_per_channel = T.truncdiv(...)` stepped on `k28StartRecv`
+#guard isOkC k28StartRecv fun c => extractedStmtsStep c (hasDirectCallS `T.truncdiv)
+
+/-! ## K28 Gap-2 Refusal Guard (`DC:294` inside `DC:276` — `K28.1/24/25/27/28` and the 14 rows behind `DC:276` remain NOT CLEARED) -/
+
+#guard isErrEq (prepared k28Norm) "only scalar allocations inside serial loops"
+
+/-! ## Axiom audit -/
+
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.namedBarrierSlot_sound
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.programWith_next_invoke
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_syncWarp_on_launch
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_namedBarrier_on_launch
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_launch_footprints
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_3_syncWarp_on_launch
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_namedBarrier_on_launch
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_launch_footprints
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k28_5_syncWarp_passLevel
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k28_8_namedBarrier_passLevel
 
 end VeriTile.Tests.TileScaleClearedRowsGuard
