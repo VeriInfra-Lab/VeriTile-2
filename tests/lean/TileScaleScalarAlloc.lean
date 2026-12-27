@@ -7,8 +7,10 @@ import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 
 /-! #2804 P1/P2 gap 1: zero-move normalization `Scale.ScalarAlloc.execAlloc` / `execAllocs`,
 wired into `Nested.withAllocs` / `Nested.entry`, admitting non-`int32` `T.alloc_var`
-(`"int64"` at K25 `DD:382`, `"float32"` at K25 `DD:387` and K28 `DC:206`/`DC:332`, `"bool"` at
-K28 `DC:245`) in `Exec.allocate` without modifying `VeriTile/TileLang/Exec/Stmt.lean`. -/
+(`"int64"` at K25 `DD:382` `idx_value`, `"float32"` at K25 `DD:394` `weight_value` and K28
+`DC:206`/`DC:332` `weight` + `DC:329` `weight_sum`, `"bool"` at K28 `DC:244` `retired`) in
+`Exec.allocate` without modifying `VeriTile/TileLang/Exec/Stmt.lean`. Note: K28 rows clear
+end-to-end only after gap 2 (shaped `T.alloc_local` inside `DC:276`). -/
 
 namespace TileScaleScalarAllocTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -35,9 +37,9 @@ private def varAlloc (n : Name) (ty : String) : Allocation := ⟨n, .var (.strin
 #guard errorOf (Exec.allocate st cta f0 (varAlloc `retired "bool") (some 0)) ==
   "expected a shaped element allocation"
 
--- After `ScalarAlloc.execAlloc`, `Exec.allocate` admits `"int64"` (K25 `DD:382`),
--- `"float32"` (K25 `DD:387`, K28 `DC:206`/`DC:332`), and `"bool"` (K28 `DC:245`) with the
--- exact 1-element thread-local region and dtype.
+-- After `ScalarAlloc.execAlloc`, `Exec.allocate` admits `"int64"` (K25 `DD:382` `idx_value`),
+-- `"float32"` (K25 `DD:394` `weight_value`; K28 `DC:206`/`DC:332` `weight`, `DC:329` `weight_sum`),
+-- and `"bool"` (K28 `DC:244` `retired`) with the exact 1-element thread-local region and dtype.
 #guard match Exec.allocate st cta f0 (ScalarAlloc.execAlloc (varAlloc `idx_value "int64")) (some 0) with
   | .ok f => match f.names.lookup `idx_value with
     | some (.region r) => r.dtype == .int && r.int64 == Bool.true &&
@@ -120,6 +122,44 @@ private def mkArgs : ScaleArgs where
       | .error _ => Bool.false
     | .error _ => Bool.false
   | _ => Bool.false
+
+/-! ## Read-before-write behavior (F14 / P1 `zeroDecls` and loop refusal) -/
+
+private def runLaunchBody (body : List Statement) : Except String (Option Expr.Scalar) := do
+  let (some allocs, code) ← Nested.launchBody [] body | throw "no allocs"
+  let w := (Nested.entry (some allocs) mkArgs).worker
+  let f1 ← w.allocs.foldlM (fun f a => Exec.allocate w.storage w.cta f a w.tid w.consts) f0
+  let f2 ← code.foldlM (fun f s => match s with
+    | .assign (.variable _) (.call `T.alloc_var _) => pure f
+    | _ => Expr.step f s) f1
+  pure (f2.names.lookup `out)
+
+-- Outside a loop, `Scale.scopedBody` inserts `zeroDecls` before a read-before-write; after
+-- `ScalarAlloc.execAllocs` normalization at `Nested.entry`, `"int64"` reads back `0 : int64`,
+-- `"bool"` reads back `false`, and `"float32"` allocates cleanly then stops at the float-model
+-- boundary when `floats = none`.
+private def rbwOutside (ty : String) : List Statement :=
+  [.assign (.variable `v) (.call `T.alloc_var [.pos (.string ty)]),
+   .assign (.variable `out) (.ident `v)]
+
+#guard match runLaunchBody (rbwOutside "int64") with
+  | .ok (some (.int64 0)) => Bool.true
+  | _ => Bool.false
+#guard match runLaunchBody (rbwOutside "bool") with
+  | .ok (some (.boolean Bool.false)) => Bool.true
+  | _ => Bool.false
+#guard errorOf (runLaunchBody (rbwOutside "float32")) ==
+  "floating-point evaluation needs Program.evalFloatThread"
+
+-- Inside a loop, a read-before-write of a non-`int32` `T.alloc_var` is still refused by
+-- `Scale.scopedBody` / `Nested.launchBody` with `Scale.scalarReadBeforeStore`.
+private def rbwInLoop (ty : String) : List Statement :=
+  [.assign (.variable `v) (.call `T.alloc_var [.pos (.string ty)]),
+   .loop [`i] `T.serial [.pos (.integer 2)] [.assign (.variable `out) (.ident `v)]]
+
+#guard errorOf (Nested.launchBody [] (rbwInLoop "int64")) == "scalar read before its first store: v"
+#guard errorOf (Nested.launchBody [] (rbwInLoop "bool")) == "scalar read before its first store: v"
+#guard errorOf (Nested.launchBody [] (rbwInLoop "float32")) == "scalar read before its first store: v"
 
 /-! ## Refusal controls -/
 

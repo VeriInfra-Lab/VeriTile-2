@@ -5,11 +5,14 @@ import VeriTile.TileLang.Exec.Footprint
 allocations to 1-element thread-local allocations `.local (.list [.integer 1]) d` before
 `Exec.allocate`, without modifying `VeriTile/TileLang/Exec/Stmt.lean`.
 
-`Scale.scopedBody` already lowers `T.alloc_var("int64")` (K25 `DD:382`), `T.alloc_var("float32")`
-(K25 `DD:387`, K28 `DC:206`/`DC:332`), and `T.alloc_var("bool")` (K28 `DC:245`) into cell accesses
-`name[0]` with record `⟨name, .var d none⟩`. However, `Exec.allocate` only accepts `.var` for
-`"int32"` / `T.int32`, while its `.local sh ty` arm already accepts any dtype admitted by
-`Exec.region` (`"int32"`, `"int64"`, `"uint32"`, `"bool"`, `"float32"`, `"float16"`, `"bfloat16"`).
+`Scale.scopedBody` already lowers `T.alloc_var("int64")` (K25 `DD:382` `idx_value`),
+`T.alloc_var("float32")` (K25 `DD:394` `weight_value`; K28 `DC:206` & `DC:332` `weight`, `DC:329`
+`weight_sum`), and `T.alloc_var("bool")` (K28 `DC:244` `retired`) into cell accesses `name[0]`
+with record `⟨name, .var d none⟩`. However, `Exec.allocate` only accepts `.var` for `"int32"` /
+`T.int32`, while its `.local sh ty` arm already accepts any dtype admitted by `Exec.region`
+(`"int32"`, `"int64"`, `"uint32"`, `"bool"`, `"float32"`, `"float16"`, `"bfloat16"`). Note: on
+quoted K28 (`CombinePatched`), the K28 rows clear end-to-end only after gap 2 (shaped
+`T.alloc_local` inside `DC:276`).
 
 In `DSL/Alloc.lean`, `.var d none` and `.local (.list [.integer 1]) d` have the exact same S1
 space (`Space.local c t`), lifetime (`Lifetime.thread`), and address (`Allocation.addr`).
