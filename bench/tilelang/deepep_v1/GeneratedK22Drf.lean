@@ -379,10 +379,10 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `genK22C_rankSegMemLocR` proves it with the thread ready at the chain's end, the only form its
    consumer uses. `genK22C_rankSegAt_ofTopkG` and `genK22C_localStepR_initCasesRSG` are writer 1's
    round-52 statements with it discharged. `genK22C_topkCasePostRR` is `hPRk` in chain form.
-   `genK22C_localStepR_initCasesRSW2` fills `hz` (`genK22C_hzC`), `hPRk` and `hPR` (the guarded
+   `genK22C_localStepR_initCasesRSWV` fills `hz` (`genK22C_hzC`), `hPRk` and `hPR` (the guarded
    `genK22C_casePostRG`), naming its `hmem`. My round-25 `genK22C_rankSeg_segMem` is renamed
    `genK22C_rankSeg_segMemW`: writer 1's round 52 declares a different lemma under that name.
-   §54 derives `genK22C_localStepR_initCasesRSW2`'s `hmemP` on writer 1's chain table: the `…X`
+   §54 derives `genK22C_localStepR_initCasesRSWV`'s `hmemP` on writer 1's chain table: the `…X`
    copies of `genK22C_rangeValsR` to `genK22C_hmemRG` take the count-2 table as one premise `hseg`,
    and `genK22C_localStepR_initCasesRSX` builds it from `genK22C_rankSegAt_ofTopkG` and writer 1's
    `k22Reach_topk`. `genK22C_numTokens_of_views` gives `numTokens < 2^31` from `K22RankViews`
@@ -392,11 +392,11 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `genK22C_localStepR_initCasesRSG`, `…RSW`, `…RSX` and `…RSY` are vacuous there (their docstrings
    mark them deprecated). `genK22C_rankSegAt_ofTopkBG` is writer 1's bounded
    `genK22C_rankSegAt_ofTopkB` with `hmemL` proved by `genK22C_rankSegMemLocR`.
-   `genK22C_localStepR_initCasesRPW2` is writer 1's `genK22C_localStepR_initCasesRP` with it and with
+   `genK22C_localStepR_initCasesRPWV` is writer 1's `genK22C_localStepR_initCasesRP` with it and with
    `hz`, `hPRk` and `hPR` filled as in `genK22C_localStepR_initCasesRSX`; `numTokens < 2^31` comes
    from `genK22C_numTokens_of_views`.
 50. **The bounded `hall` (round 34, §56).** The unbounded `hall` and `hP` are false together on
-   every launch (`genK22C_hall_hP_not`), so `genK22C_localStepR_initCasesRPW2` and every statement
+   every launch (`genK22C_hall_hP_not`), so `genK22C_localStepR_initCasesRPWV` and every statement
    taking both are vacuous. The `B` copies of `genK22C_hzC`, the `…X` chain lemmas and
    `genK22C_numTokens_of_views` ask `hall` only at `bx < L.numSMs`, which `k22Hand_range` gives at
    each use, and `genK22C_localStepR_initCasesRPB` assembles them. `hinitK` follows from `hinit`,
@@ -16746,7 +16746,7 @@ writer-2 premises are `hmemL` (`K22RankSegMemLoc`), `hz`, `hPRk` (in chain form,
 - `genK22C_topkCasePostRR` is `hPRk` in chain form: the rank tail writes only `sum`'s thread-local
   cells and cells of `num_tokens_per_rank` (`genK22C_rankRed_writes_named`), read off the pin
   `K22RankPostPin` of the tenth `K22Seen` clause.
-- `genK22C_localStepR_initCasesRSW2` is `genK22C_localStepR_initCasesRSG` at `σ0 = σ`, with `hz`
+- `genK22C_localStepR_initCasesRSWV` is `genK22C_localStepR_initCasesRSG` at `σ0 = σ`, with `hz`
   from `genK22C_hzC`, `hPRk` from `genK22C_topkCasePostRR` and `hPR` from the guarded
   `genK22C_casePostRG`. -/
 
@@ -17032,7 +17032,7 @@ theorem genK22C_rankSegAt_ofTopkG (env : Dist.Launch Unit) (σ : DistState)
 /-- UNSIGNED helper (round 32). Writer 1's `genK22C_localStepR_initCasesRS` with `hmemL` removed
 (`genK22C_rankSegAt_ofTopkG`). Same proof otherwise.
 **Deprecated (round 33, text only):** it takes the unbounded `hRE`, which fails on the pinned
-layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPW2`,
+layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPWV`,
 which asks the bounded `hREb`.
 Round 38 (text only): **vacuous** on every thread table with an entry at its own agent, where its
 premise `hscS` is false (writer 1's `hscS_general_false`); chain-form copy not yet written. -/
@@ -17124,13 +17124,13 @@ theorem genK22C_localStepR_initCasesRSG (env : Dist.Launch Unit) (σ : DistState
 `hzC`'s `hros`, `hinitK`, `hP`, `hall`; `casePostRG`'s `hLb` and its guarded `hmem` (`hmemP`, the
 two range values and, for `tx < rankCount`, the sums at reachable post-barrier pairs).
 **Deprecated (round 33, text only):** it takes the unbounded `hRE`, which fails on the pinned
-layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPW2`,
+layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPWV`,
 which asks the bounded `hREb`.
 Round 38 (text only): **vacuous** on every thread table with an entry at its own agent, where its
 premise `hscS` is false (writer 1's `hscS_general_false`); chain-form copy not yet written.
 Round 39: renamed from `genK22C_localStepR_initCasesRSW`, because writer 1's round 58 adds a declaration of that name
 (its chain-form copy of `genK22C_localStepR_initCasesRS`). Statement and proof unchanged. -/
-theorem genK22C_localStepR_initCasesRSW2 (env : Dist.Launch Unit) (σ : DistState)
+theorem genK22C_localStepR_initCasesRSWV (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
     (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
@@ -17228,7 +17228,7 @@ theorem genK22C_localStepR_initCasesRSW2 (env : Dist.Launch Unit) (σ : DistStat
 
 /-! ## 54. Round 32: `hmemP` on writer 1's chain table
 
-`genK22C_localStepR_initCasesRSW2` names the guarded `hmem` of `genK22C_casePostRG` (`hmemP`).
+`genK22C_localStepR_initCasesRSWV` names the guarded `hmem` of `genK22C_casePostRG` (`hmemP`).
 `genK22C_hmemRG` derives it, but its count-2 table comes from writer 1's older
 `genK22C_rankSegAt_splitZ`, which takes the unguarded `K22RankSegMem` and the frame premise
 `K22RankSegFrameZ`. In this section the chain from `genK22C_rangeValsR` to `genK22C_hmemRG` is
@@ -18069,13 +18069,13 @@ theorem genK22C_hmemRGX (env : Dist.Launch Unit) (σ : DistState)
     (hcells hreach hsm hgc hhc hc)⟩
 
 /-- UNSIGNED (round 32). **The chain assembly with `hmemP` derived on the chain**:
-`genK22C_localStepR_initCasesRSW2` with `hmemP` from `genK22C_hmemRGX`, whose count-2 table `hseg` is
+`genK22C_localStepR_initCasesRSWV` with `hmemP` from `genK22C_hmemRGX`, whose count-2 table `hseg` is
 writer 1's chain table `genK22C_rankSegAt_ofTopkG` with the `topk_idx` cells from `k22Reach_topk`
 (the chain footprint `genK22C_hK_casesR`, as in `genK22C_localStepR_initCasesR`, with `hPRk` from
 `genK22C_topkCasePostRR`). No `K22RankSegMem` and no `K22RankSegFrameZ`. Named in their place:
 `hNT` (`numTokens < 2^31`).
 **Deprecated (round 33, text only):** it takes the unbounded `hRE`, which fails on the pinned
-layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPW2`,
+layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPWV`,
 which asks the bounded `hREb`.
 Round 38 (text only): **vacuous** on every thread table with an entry at its own agent, where its
 premise `hscS` is false (writer 1's `hscS_general_false`); chain-form copy not yet written. -/
@@ -18196,7 +18196,7 @@ theorem genK22C_localStepR_initCasesRSX (env : Dist.Launch Unit) (σ : DistState
           (genK22C_hzC env σ threads cfg clearCfg h he hr L rank initH h256 h8e.le hscS hsc00 hros hinitK
           hP hall) htkC htkN hr' (k22Reach_topk hK hr') hsm hth hagt hgc
         hhc hseen
-  genK22C_localStepR_initCasesRSW2 env σ threads cfg clearCfg h he hr L rank initH h256 h8e hEPS
+  genK22C_localStepR_initCasesRSWV env σ threads cfg clearCfg h he hr L rank initH h256 h8e hEPS
     hTK hRE hB hinit hs0 hstartE hpin0 hstartR hctx hal hscS hrows hlc hsc00 hviews hatP htkC htkN
     hros hinitK hP hall hLb
     (genK22C_hmemRGX env σ threads cfg clearCfg h he hr L rank initH h256 h8e.le hstartR hseg hscS
@@ -18234,7 +18234,7 @@ theorem genK22C_numTokens_of_views {cfg : K22BarrierCfg} {clearCfg : Layout.K22C
 /-- UNSIGNED (round 32). **`genK22C_localStepR_initCasesRSX` with `hNT` discharged**
 (`genK22C_numTokens_of_views`).
 **Deprecated (round 33, text only):** it takes the unbounded `hRE`, which fails on the pinned
-layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPW2`,
+layout (`k22WL_hRE_not`), so it is vacuous there; use `genK22C_localStepR_initCasesRPWV`,
 which asks the bounded `hREb`.
 Round 38 (text only): **vacuous** on every thread table with an entry at its own agent, where its
 premise `hscS` is false (writer 1's `hscS_general_false`); chain-form copy not yet written. -/
@@ -18331,7 +18331,7 @@ there; its writer-2 premises are `hmemL` (the unguarded `K22RankSegMemLoc`), `hz
 
 - `genK22C_rankSegAt_ofTopkBG` is `genK22C_rankSegAt_ofTopkB` with `hmemL` proved by
   `genK22C_rankSegMemLocR`, built as `genK22C_rankSegAt_ofTopkG` was.
-- `genK22C_localStepR_initCasesRPW2` is `genK22C_localStepR_initCasesRP` at `σ0 = σ` with it, and
+- `genK22C_localStepR_initCasesRPWV` is `genK22C_localStepR_initCasesRP` at `σ0 = σ` with it, and
   with `hz` from `genK22C_hzC`, `hPRk` from `genK22C_topkCasePostRR` and `hPR` from the guarded
   `genK22C_casePostRG`. That lemma's `hmem` is `genK22C_hmemRGX`, whose count-2 table is the
   `genK22C_rankSegAt_ofTopkBG` table with the `topk_idx` cells at the chain's end. The cells come
@@ -18448,7 +18448,7 @@ Round 38 (text only): **vacuous** on every thread table with an entry at its own
 premise `hscS` is false (writer 1's `hscS_general_false`); chain-form copy not yet written.
 Round 39: renamed from `genK22C_localStepR_initCasesRPW`, because writer 1's round 58 adds a declaration of that name
 (its chain-form copy of `genK22C_localStepR_initCasesRP`). Statement and proof unchanged. -/
-theorem genK22C_localStepR_initCasesRPW2 (env : Dist.Launch Unit) (σ : DistState)
+theorem genK22C_localStepR_initCasesRPWV (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
     (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
@@ -18577,11 +18577,11 @@ theorem genK22C_localStepR_initCasesRPW2 (env : Dist.Launch Unit) (σ : DistStat
 `hall` asks, for every rank CTA `bx ≥ L.smBegin` with no upper bound, the 256 threads of the
 CTA in the table. Each of them carries a bundle from `hP` whose field `hb` bounds
 `bx * 4 + 4 < 2^31`, so `hall` and `hP` together are false on every launch
-(`genK22C_hall_hP_not`), and `genK22C_localStepR_initCasesRPW2` is vacuous. This is the `hRE`
+(`genK22C_hall_hP_not`), and `genK22C_localStepR_initCasesRPWV` is vacuous. This is the `hRE`
 finding of writer 1's round 53 for `hall`. Every use of `hall` in the chain is at a CTA of the hand
 run, where `k22Hand_range` gives `bx < L.numSMs`; the `B` copies below ask `hall` only there.
 They are the round-30 to round-33 proofs with that bound passed. `genK22C_localStepR_initCasesRPB`
-is `genK22C_localStepR_initCasesRPW2` with the bounded `hall` and the layout premise
+is `genK22C_localStepR_initCasesRPWV` with the bounded `hall` and the layout premise
 `L.smBegin < L.numSMs` (for `genK22C_numTokens_of_viewsB`).
 
 `hinitK` follows from the launch premise `hinit` (`genK22C_hinitK_of_hinit`), and `hros` from
@@ -18594,7 +18594,7 @@ the remaining premises on one concrete launch, and a 256-thread table is the nex
 /-- UNSIGNED (round 34, candidate). **The unbounded `hall` and `hP` contradict each other on every
 launch.** `hall` at CTA `L.smBegin + 2^29` gives a table thread there, and its bundle's `hb` asks
 `(L.smBegin + 2^29) * 4 + 4 < 2^31`. So every statement that takes both, among them
-`genK22C_localStepR_initCasesRPW2`, `genK22C_hzC` and the `X` chain lemmas, is vacuous. -/
+`genK22C_localStepR_initCasesRPWV`, `genK22C_hzC` and the `X` chain lemmas, is vacuous. -/
 theorem genK22C_hall_hP_not {σ : DistState} {cfg : K22BarrierCfg} {vals : List (Name × Int)}
     {L : LayoutParams} {rank : Rank} {threads : Agent → Option ScaleArgs}
     (hP : ∀ bx, L.smBegin ≤ bx → ∀ b : ScaleArgs, threads b.threadAgent = some b → ∀ g t,
@@ -19574,7 +19574,7 @@ theorem genK22C_numTokens_of_viewsB {cfg : K22BarrierCfg} {clearCfg : Layout.K22
   have := (hviews (le_refl _) hth hagt hL).2.2.2.1.2.1
   omega
 
-/-- UNSIGNED (round 34). **`genK22C_localStepR_initCasesRPW2` with the bounded `hall`**: the
+/-- UNSIGNED (round 34). **`genK22C_localStepR_initCasesRPWV` with the bounded `hall`**: the
 same assembly on the `B` chain (`genK22C_hzCB`, `genK22C_hmemRGXB`, `genK22C_dt4RXB`,
 `genK22C_cellsRXB`, `genK22C_numTokens_of_viewsB`), with the layout premise `hSM`
 (`L.smBegin < L.numSMs`). It is not vacuous by `genK22C_hall_hP_not`.
@@ -22256,7 +22256,10 @@ theorem genK22C_postPremsBW (env : Dist.Launch Unit) (σ : DistState)
 `hmemL`**: writer 1's `genK22C_localStepR_initCasesRQW` at `σ0 = σ` with `hz`, `hPRk` and `hPR`
 from `genK22C_postPremsBW` and the rank segment from `genK22C_rankSegAt_ofTopkBG` (the guarded
 local half, so `hmemL` is not a premise). `hpin0` comes from `hpinA` as in writer 1's
-`genK22C_localStepR_initCasesRQW` (`genK22C_pin0_ofTopk`). Chain premises: `hscSW` and `hrows`. -/
+`genK22C_localStepR_initCasesRQW` (`genK22C_pin0_ofTopk`). Chain premises: `hscSW` and `hrows`.
+Writer 1's round 59 (not merged here) finds `hrows` in the `K22RowsRW` form not satisfiable at a
+reachable post-barrier pair (an inference) and replaces it by `K22RowsRWA`; the successor of this
+statement takes that form through writer 1's `…RWA` chain once it is merged. -/
 theorem genK22C_localStepR_initCasesRBW (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -22358,7 +22361,10 @@ theorem genK22C_localStepR_initCasesRBW (env : Dist.Launch Unit) (σ : DistState
 Discharged as in `k22WFR_localStepR_initCasesRPB_pinnedE` (§59) and writer 1's
 `k22WF_localStepR_pinnedQW`; `hscSW` comes from `DL135StepScoped` (`genK22C_hscSW`). Named closed
 premises: `hc` (`LoweredAllocs`) and `hesc` (`K22EscapeLabels`). Input premise: `hrng`. Stated and
-not proved: `hDL` (`DL135StepScoped`, #3019). Chain premise: `hrows` (writer 1). -/
+not proved: `hDL` (`DL135StepScoped`, #3019). Chain premise: `hrows` (writer 1).
+Writer 1's round 59 (not merged here) finds `hrows` in the `K22RowsRW` form not satisfiable at a
+reachable post-barrier pair (an inference) and replaces it by `K22RowsRWA`; the successor of this
+statement takes that form through writer 1's `…RWA` chain once it is merged. -/
 theorem k22WFR_localStepR_pinnedBW (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
     (env0 : Dist.Launch Unit) (initH : DistState) {u0 : Config K22PC}
@@ -22397,7 +22403,10 @@ theorem k22WFR_localStepR_pinnedBW (tk : Fin 64 → Fin 8 → Int)
 `hPR` discharged**, at the environment `k22WEnvR env0` (which is `k22WEnv (k22WEnvR env0)` by
 `rfl`, so the roster premises hold). Premises left: `hc`, `hesc`, `hrng`, `hDL`
 (`DL135StepScoped`, #3019), `hrows` (writer 1) and `hmemL`, which §53 records as not provable as
-stated (an inference; `k22WFR_localStepR_pinnedBW` has no `hmemL`). -/
+stated (an inference; `k22WFR_localStepR_pinnedBW` has no `hmemL`).
+Writer 1's round 59 (not merged here) finds `hrows` in the `K22RowsRW` form not satisfiable at a
+reachable post-barrier pair (an inference) and replaces it by `K22RowsRWA`; the successor of this
+statement takes that form through writer 1's `…RWA` chain once it is merged. -/
 theorem k22WFR_localStepR_pinnedQW_envR (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
     (env0 : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
