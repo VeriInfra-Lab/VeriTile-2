@@ -47,9 +47,10 @@ def storeLexical : Statement → Bool
     | none => Bool.true
   | _ => Bool.true
 
-theorem hoistStores_keep {s : Statement} (ss : List Statement) (h : storeLexical s = Bool.true) :
-    hoistStores (s :: ss) = s :: hoistStores ss := by
-  rw [hoistStores.eq_def]
+theorem hoistStoresAt_keep (k : Nat) {s : Statement} (ss : List Statement)
+    (h : storeLexical s = Bool.true) :
+    hoistStoresAt k (s :: ss) = ((hoistStoresAt k ss).1, s :: (hoistStoresAt k ss).2) := by
+  rw [hoistStoresAt.eq_def]
   split
   · rename_i heq; cases heq
   · rename_i heq
@@ -66,11 +67,19 @@ theorem hoistStores_keep {s : Statement} (ss : List Statement) (h : storeLexical
     subst h1 h2
     rfl
 
-theorem hoistStores_id : ∀ ss : List Statement, ss.all storeLexical = Bool.true → hoistStores ss = ss
+theorem hoistStoresAt_id (k : Nat) : ∀ ss : List Statement, ss.all storeLexical = Bool.true →
+    hoistStoresAt k ss = (k, ss)
   | [], _ => rfl
   | s :: ss, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
-    rw [hoistStores_keep ss h.1, hoistStores_id ss h.2]
+    rw [hoistStoresAt_keep k ss h.1, hoistStoresAt_id k ss h.2]
+
+theorem hoistStores_keep {s : Statement} (ss : List Statement) (h : storeLexical s = Bool.true) :
+    hoistStores (s :: ss) = s :: hoistStores ss := by
+  simp only [hoistStores, hoistStoresAt_keep 0 ss h]
+
+theorem hoistStores_id : ∀ ss : List Statement, ss.all storeLexical = Bool.true → hoistStores ss = ss
+  | ss, h => by simp only [hoistStores, hoistStoresAt_id 0 ss h]
 
 end MemCut
 
@@ -249,14 +258,62 @@ theorem apply_id (hid : ∀ l, l.all p = Bool.true → h l = l) {ss : List State
 
 end Arm
 
+namespace MemCut
+open private valueOf from VeriTile.TileLang.Scale.MemCut
+
+mutual
+theorem hoistStoresDeepS_id (k : Nat) :
+    (s : Statement) → storeLexical s = Bool.true → Arm.deepS storeLexical s = Bool.true →
+    hoistStoresDeepS k s = (k, [s])
+  | .branch c y n, _, hs => by
+    simp only [Arm.deepS, Bool.and_eq_true] at hs
+    simp only [hoistStoresDeepS, hoistStoresDeepL_id k y hs.1, hoistStoresDeepL_id k n hs.2]
+  | .loop bs it args body, _, hs => by
+    simp only [Arm.deepS] at hs
+    simp only [hoistStoresDeepS, hoistStoresDeepL_id k body hs]
+  | .whileLoop c body, _, hs => by
+    simp only [Arm.deepS] at hs
+    simp only [hoistStoresDeepS, hoistStoresDeepL_id k body hs]
+  | .invoke n args, h, _ => by
+    by_cases hn : n = `T.st
+    · subst hn
+      unfold storeLexical at h
+      simp only [hoistStoresDeepS, ↓reduceIte]
+      cases hv : valueOf args with
+      | none => rfl
+      | some v =>
+        simp only [hv] at h
+        simp [h]
+    · simp only [hoistStoresDeepS, hn, ↓reduceIte]
+  | .assign .., _, _ | .annotate .., _, _ | .update .., _, _ | .ret _, _, _ | .kernel .., _, _
+  | .role .., _, _ | .assertStatic .., _, _ | .breakLoop, _, _ | .continueLoop, _, _ => by
+    simp only [hoistStoresDeepS]
+
+theorem hoistStoresDeepL_id (k : Nat) :
+    (ss : List Statement) → Arm.deepL storeLexical ss = Bool.true →
+    hoistStoresDeepL k ss = (k, ss)
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [Arm.deepL, Bool.and_eq_true] at h
+    simp only [hoistStoresDeepL, hoistStoresDeepS_id k s h.1.1 h.1.2,
+      hoistStoresDeepL_id k ss h.2, List.singleton_append]
+end
+
+theorem hoistStoresDeep_id {ss : List Statement} (hs : Arm.deepL storeLexical ss = Bool.true) :
+    hoistStoresDeep ss = ss := by
+  simp only [hoistStoresDeep, hoistStoresDeepL_id 0 ss hs]
+
+end MemCut
+
 /-! ## The launch -/
 
 namespace Nested
 
 /-- The hoists of F1, F2b and F3b, in that order, after the Scoped rewrite, each in every arm
-(`hoistList` enters the arms itself). -/
+(`hoistStoresDeep` and `hoistList` enter the arms themselves; `hoistStoresDeep` assigns a fresh
+per-site temporary `#st_value`, `#st_value_1`, ... so distinct stores never clash in dtype). -/
 def hoists (ss : List Statement) : List Statement :=
-  PutVec.hoistList (Arm.apply WaitCut.hoistThresholds (Arm.apply MemCut.hoistStores ss))
+  PutVec.hoistList (Arm.apply WaitCut.hoistThresholds (MemCut.hoistStoresDeep ss))
 
 /-- UNSIGNED (F16, #2804). The launch input. A body with a `T.alloc_var` goes through the Scoped
 rewrite of `Program.threadBody` (`outer` holds the names bound outside the launch body, which no
@@ -315,7 +372,7 @@ theorem entry_agent (allocs : Option (List Allocation)) (a : ScaleArgs) :
 theorem hoists_id {ss : List Statement} (hs : Arm.deepL MemCut.storeLexical ss = Bool.true)
     (hw : Arm.deepL WaitCut.thresholdLexical ss = Bool.true) (hc : PutVec.cellFreeL ss = Bool.true) :
     hoists ss = ss := by
-  simp only [hoists, Arm.apply_id MemCut.hoistStores_id hs, Arm.apply_id WaitCut.hoistThresholds_id hw,
+  simp only [hoists, MemCut.hoistStoresDeep_id hs, Arm.apply_id WaitCut.hoistThresholds_id hw,
     PutVec.hoistList_id ss hc]
 
 /-- The executable premise of preservation: no `T.alloc_var`, no memory-reading `T.st` value or
