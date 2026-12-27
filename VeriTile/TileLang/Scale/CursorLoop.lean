@@ -37,19 +37,22 @@ scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cur
   passes `exitChecked`, and one that passes has the meaning of the rest of the iteration in
   scope, then the statements after it.
 
-**Evaluated headers (#2804 P5).** A serial loop that `unrollL` leaves in place, around one site
-that binds nothing, with a literal step and a header that reads no buffer (`dynamic?`), is
-planned by the walk in the frame that reaches it (`dynPlan`): `loopPlan` evaluates start, stop
-and step once and gives the iterations `runLoop` visits. The walk continues with no iteration
-or stops before the first unit iteration `units`; an iteration value outside `0 ≤ v < 2^31 - 1`
-is refused (`valueRefusal`). `dynamic_run` gives the unit iterations the loop's meaning. This is
-the pin's `T.serial` (TileScale `9ba8a605` `tilelang/language/loop.py` L123–132 and
-`language/v2/builder.py` L296–323: trip count `ceildiv(stop - start, step)`, or
-`ceildiv(start - stop, -step)` for a negative constant step, values `start + v * step` in
-increasing `v`; TileLang/tvm `23bce012` `script/ir_builder/tir/ir.py` L741–747 for the default
-start 0). The pin's C loop re-tests `v < min + extent` before each iteration
-(`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry value
-there, since TIR variables are immutable.
+**Evaluated headers (#2804 P5, P5(1B)).** A serial loop that `unrollL` leaves in place, around one
+site that binds nothing, with a header that reads no buffer (`dynamic?`) and a side-effect-free
+constant-in-frame step (`constantStep`), is planned by the walk in the frame that reaches it
+(`dynPlan`): `loopPlan` evaluates start, stop and step once and gives the iterations `runLoop`
+visits. The walk continues with no iteration or stops before the first unit iteration `units`; an
+iteration value outside `0 ≤ v < 2^31 - 1` is refused (`valueRefusal`). `dynamic_run` gives the
+unit iterations the loop's meaning. This matches the pin's `T.serial` (TileScale `9ba8a605`
+`tilelang/language/loop.py` L123–132 and `language/v2/builder.py` L296–323): a constant literal step
+takes the sign-aware path (`ceildiv(stop - start, step)` or `ceildiv(start - stop, -step)`), while
+a non-literal step takes TVM's `tir.ceildiv(stop - start, step)` (`src/tir/op/op.cc` L586–592,
+`floordiv(a + b - 1, b)` — the pin's "undefined behavior" path), which agrees with `Exec.loopPlan`
+for every positive step `> 0` and differs for negative steps. `dynPlan` therefore refuses any
+non-literal step whose evaluated value is `≤ 0` (`nonPositiveStepRefusal`), keeping every admitted
+loop exact against both pin paths. The pin's C loop re-tests `v < min + extent` before each
+iteration (`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry
+value there, since TIR variables are immutable.
 
 **Scoped walk (#2804 P5b).** The evaluated-header arm admits any body that reaches a site
 binding no name (`stop`). The walk runs each iteration in its scope (`scopeW`, as
@@ -387,25 +390,51 @@ theorem unit_stop {signals : List Name} {i : Name} {v : Nat} {Rb : List Statemen
   simp [unit, unitHead?, h1, h2, ht, hr, hv']
 /-! ## Loops with an evaluated header (#2804 P5) -/
 
-/-- #2804 P5. An integer literal, possibly negated: the constant step of the pin's
-`SerialForWithStep` path (a non-constant step is "undefined behavior" there). -/
+/-- #2804 P5. An integer literal, possibly negated: the constant step of the pin's sign-aware
+`SerialForWithStep` path (`builder.py` L296–310). A non-literal step takes the pin's
+`tir.ceildiv(stop - start, step)` ("undefined behavior") path, which agrees with `Exec.loopPlan`
+only for positive steps `> 0` and is therefore restricted to `> 0` in `dynPlan`. -/
 def literalStep : Value → Bool
   | .integer _ | .neg (.integer _) => Bool.true
   | _ => Bool.false
 
-/-- #2804 P5, P5b. A serial loop whose body hides a stop and whose header is evaluated in the
-frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
-`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`): its loop form, binder and body. The
-step is a literal (`literalStep`). The header may read no buffer (`valuesReadMemory`), so the
-pin's C loop, which re-tests `i < min + extent` before every iteration, sees the value of the
-entry frame: TIR variables are immutable. The walk enters each iteration's scope (`scopeW`). -/
+/-- #2804 P5 (option 1B). A side-effect-free constant-in-frame integer step expression (integer
+literals, bound identifiers, unary negation, and pure integer arithmetic). Refuses memory reads
+(`.index`) and calls (`.call`). Non-zero step (`step ≠ 0`) is enforced by `Exec.loopPlan`, and any
+non-literal step evaluating to `≤ 0` is refused by `dynPlan` (`nonPositiveStepRefusal`) so both
+pin paths agree with the model. -/
+def constantStep : Value → Bool
+  | .integer _ | .ident _ => Bool.true
+  | .neg x => constantStep x
+  | .binary .add x y | .binary .sub x y | .binary .mul x y
+  | .binary .floorDiv x y | .binary .mod x y => constantStep x && constantStep y
+  | _ => Bool.false
+
+theorem literalStep_implies_constantStep {v : Value} (h : literalStep v = Bool.true) :
+    constantStep v = Bool.true := by
+  cases v with
+  | integer _ => rfl
+  | neg x =>
+    cases x with
+    | integer _ => rfl
+    | _ => simp [literalStep] at h
+  | _ => simp [literalStep] at h
+
+/-- #2804 P5, P5b, P5(1B). A serial loop whose body hides a stop and whose header is evaluated in
+the frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
+`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`, K25 `DD:467/481`, K26 `DD:709/722`,
+K28 `DC:183`): its loop form, binder and body. The step is a side-effect-free constant-in-frame
+expression (`constantStep`), with `step ≠ 0` checked by `dynPlan` (`Exec.loopPlan`). The header
+may read no buffer (`valuesReadMemory`), so the pin's C loop, which re-tests `i < min + extent`
+before every iteration, sees the value of the entry frame: TIR variables are immutable. The walk
+enters each iteration's scope (`scopeW`). -/
 def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
     match s.loopForm with
     | .ok l => match l.schedule, l.ranges with
       | .serial, [r] =>
         if Macro.anyNestedList (stop signals) body && !valuesReadMemory (loopValues l) &&
-            literalStep r.step
+            constantStep r.step
         then some (l, r.binder, body) else none
       | _, _ => none
     | .error _ => none
@@ -450,10 +479,40 @@ theorem natValues_spec (i : Name) : ∀ (plan : List (List (Name × Expr.Scalar)
 /-- The iterations the walk continues with: one unit iteration of `B` per value. -/
 def units (i : Name) (B : List Statement) (vs : List Nat) : List Statement := vs.map fun v => unit i v B
 
-/-- #2804 P5. The header evaluated once, at loop entry, as `runLoop` does: the plan, the binder
-check, and the values in range. -/
+/-- #2804 P5(1B). Refusal when a non-literal loop step evaluates to `≤ 0`: the pin's non-constant
+step path computes `tir.ceildiv(stop - start, step)` (`floordiv(a + b - 1, b)`), which disagrees
+with `Exec.loopPlan` on negative steps. -/
+def nonPositiveStepRefusal : String := "non-literal loop step must be positive"
+
+/-- Check that every non-literal range step evaluates to a positive integer `> 0`. -/
+private def checkNonLiteralSteps (f : Expr.Frame) : List LoopRange → Except String Unit
+  | [] => .ok ()
+  | r :: rs => do
+    if !literalStep r.step then
+      match ← Expr.eval f r.step with
+      | .integer z => unless 0 < z do throw nonPositiveStepRefusal
+      | _ => throw "expected a signed int32 loop bound"
+    checkNonLiteralSteps f rs
+
+private theorem checkNonLiteralSteps_congr (f : Expr.Frame) (σ : DistState) :
+    ∀ (rs : List LoopRange),
+      (∀ r ∈ rs, DistState.AgreesOn (Expr.evalReads f r.step) f.memory σ) →
+      checkNonLiteralSteps { f with memory := σ } rs = checkNonLiteralSteps f rs
+  | [], _ => rfl
+  | r :: rs, h => by
+    unfold checkNonLiteralSteps
+    have hr := (Expr.eval_congr f σ r.step (h r (by simp))).1
+    have hrs := checkNonLiteralSteps_congr f σ rs (fun r' hr' => h r' (by simp [hr']))
+    by_cases hl : literalStep r.step = Bool.true
+    · simp [hl, hrs]
+    · simp only [Bool.not_eq_true] at hl
+      simp [hl, hr, hrs]
+
+/-- #2804 P5, P5(1B). The header evaluated once, at loop entry, as `runLoop` does: the plan,
+the positive-step check for non-literal steps, the binder check, and the values in range. -/
 noncomputable def dynPlan (l : LoopForm) (i : Name) (f : Expr.Frame) : Except String (List Nat) := do
   let plan ← loopPlan f l
+  checkNonLiteralSteps f l.ranges
   if f.fixed.contains i then throw "duplicate or shadowed loop binder"
   let some vs := natValues i plan | throw valueRefusal
   return vs
@@ -462,8 +521,12 @@ theorem dynPlan_congr (l : LoopForm) (i : Name) (f : Expr.Frame) (σ : DistState
     (h : DistState.AgreesOn (planReads f l) f.memory σ) :
     planReads { f with memory := σ } l = planReads f l ∧
       dynPlan l i { f with memory := σ } = dynPlan l i f := by
+  have hsteps : checkNonLiteralSteps { f with memory := σ } l.ranges =
+      checkNonLiteralSteps f l.ranges :=
+    checkNonLiteralSteps_congr f σ l.ranges fun r hr p hp =>
+      h p ⟨r.step, by simp [loopValues]; exact .inr ⟨r, hr, by simp⟩, hp⟩
   refine ⟨(loopPlan_congr f σ l h).1, ?_⟩
-  simp only [dynPlan, (loopPlan_congr f σ l h).2]
+  simp only [dynPlan, (loopPlan_congr f σ l h).2, hsteps]
 
 theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
     {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
@@ -492,18 +555,23 @@ theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
   | error => rw [hpl] at hp; cases hp
   | ok plan =>
     rw [hpl] at hp
-    cases hi : f.fixed.contains i
-    · simp only [hi, bind, Except.bind, Bool.false_eq_true, if_false] at hp
-      cases hn : natValues i plan with
-      | none => rw [hn] at hp; cases hp
-      | some ws =>
-        rw [hn] at hp
-        have hw : ws = vs := by cases hp; rfl
-        subst hw
-        obtain ⟨rfl, hw⟩ := natValues_spec i plan ws hn
-        exact ⟨rfl, rfl, hw⟩
-    · simp only [hi, bind, Except.bind, if_true] at hp
-      cases hp
+    simp only [bind, Except.bind] at hp
+    cases hck : checkNonLiteralSteps f l.ranges with
+    | error => rw [hck] at hp; cases hp
+    | ok _ =>
+      rw [hck] at hp
+      cases hi : f.fixed.contains i
+      · simp only [hi, Bool.false_eq_true, if_false] at hp
+        cases hn : natValues i plan with
+        | none => rw [hn] at hp; cases hp
+        | some ws =>
+          rw [hn] at hp
+          have hw : ws = vs := by cases hp; rfl
+          subst hw
+          obtain ⟨rfl, hw⟩ := natValues_spec i plan ws hn
+          exact ⟨rfl, rfl, hw⟩
+      · simp only [hi, if_true] at hp
+        cases hp
 
 /-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
 theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s : Statement}
