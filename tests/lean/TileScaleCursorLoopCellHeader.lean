@@ -11,7 +11,9 @@ A loop header may read 0-indexed thread-private scalar cells (`T.alloc_var` or 1
 loop body writes to any cell read by the header (`Unroll.headerAdmitted`).
 
 Refusal controls:
-- cell written in the loop body by `.assign`, `.update`, or `T.ld` (including inside a branch);
+- cell written in the loop body by `.assign`, `.update`, `T.ld` (including inside a branch),
+  RHS call (`old = T.atomic_add(n[0], 1)`, `old = T.atom_add(n[0], 1)`), or any argument of
+  `T.get_warp`;
 - shared / global / undeclared buffer `buf[0]` not in `threadScalarCells ctx.allocs`;
 - non-zero or dynamic index (`cell[1]`, `cell[k]`) on an otherwise valid scalar cell. -/
 
@@ -129,6 +131,21 @@ example : walkWith k28Allocs [k28dc310Loop] (frameWithCells [(`num_topk_ranks, 3
          Unroll.unit `j 1 k28dc310Body,
          Unroll.unit `j 2 k28dc310Body] := by rfl'
 
+-- Live walk combining `#2994` (`constantStep`) + `#2999` (`dynamicCells?`):
+-- K25 `DD:481` with non-literal step `num_threads_per_rank = 96`.
+private def k25dd481LoopDynStep : Statement :=
+  .loop [`chunk_idx] `T.serial
+    [.pos (.binary .add (cell `cached_channel_head_idx) (.ident `recv_thread_id_in_rank)),
+     .pos (cell `cached_channel_tail_idx),
+     .pos (.ident `num_threads_per_rank)]
+    k25dd481BodyNoAlloc
+
+example : walkWith k25Allocs [k25dd481LoopDynStep]
+    (frameWithCells [(`cached_channel_head_idx, 10), (`cached_channel_tail_idx, 200), (`total_offset, 0)]
+      [(`recv_thread_id_in_rank, .integer 3), (`num_threads_per_rank, .integer 96)]) =
+    .ok [Unroll.unit `chunk_idx 13 k25dd481BodyNoAlloc,
+         Unroll.unit `chunk_idx 109 k25dd481BodyNoAlloc] := by rfl'
+
 -- Zero iterations (`num_topk_ranks[0] = 0`): walk finishes past the loop.
 example : walkWith k28Allocs [k28dc310Loop] (frameWithCells [(`num_topk_ranks, 0)]) = .ok [] := by
   rfl'
@@ -179,6 +196,37 @@ private def loopDynIdx : Statement :=
 
 #guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopNonZeroIdx).isNone
 #guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopDynIdx).isNone
+
+-- 6. Cell written by a call in an assignment's RHS (`old = T.atomic_add(n[0], 1)` and
+--    `old = T.atom_add(n[0], 1)` inside a branch): refused!
+private def loopWritesRhsAtomicAdd : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .assign (.variable `old) (.call `T.atomic_add [.pos (cell `n), .pos (.integer 1)])]
+
+private def loopWritesRhsAtomAddBranch : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .branch (.boolean Bool.true)
+      [.assign (.variable `old) (.call `T.atom_add [.pos (cell `n), .pos (.integer 1)])] []]
+
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesRhsAtomicAdd).isNone
+example : walkWith [int32Var `n] [loopWritesRhsAtomicAdd] (frameWithCells [(`n, 2)]) =
+    .error Nested.loopRefusal := by rfl'
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesRhsAtomAddBranch).isNone
+
+-- 7. Cell touched by ANY argument of `T.get_warp` (argument 0 or argument 2, not only argument 1):
+--    refused!
+private def loopWritesGetWarpArg0 : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .invoke `T.get_warp [.pos (cell `n), .pos (idx `src [.integer 0]), .pos (.integer 1)]]
+
+private def loopWritesGetWarpArg2 : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .invoke `T.get_warp [.pos (idx `src [.integer 0]), .pos (idx `dst [.integer 0]), .pos (cell `n)]]
+
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesGetWarpArg0).isNone
+example : walkWith [int32Var `n] [loopWritesGetWarpArg0] (frameWithCells [(`n, 2)]) =
+    .error Nested.loopRefusal := by rfl'
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesGetWarpArg2).isNone
 
 /-! ## Axiom audit -/
 
