@@ -411,6 +411,16 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    which gives `hf0`, and `k22WR_hP` derives `hP` from `hstartR`, `LoweredAllocs` and the named
    storage premise `K22StorageP18` (row P18). `k22WR_localStepR_initCasesRPB_pinned` is the
    bounded assembly on this table; `hstartE` and `hpin0` hold vacuously there (no expert CTA).
+52. **The P18 merge and the storage fields (round 36, §58).** After the merge of writer 1's round
+   55 (fork/main with row P18) the worker's label is `Name.toString (escape := false)`.
+   `k22_storage_default`, `K22LocalEq` (now over every region label at the allocation's space and
+   offset), `k22LocalVar_mem_addr` and the new `genK22C_local_frame_barrierER` follow it; the
+   round-22 forms with `escape := true` are not provable. `k22StorageP18_of` proves five fields of
+   `K22StorageP18` and reduces `hstb`/`hste` to the closed `K22EscapeLabels`;
+   `k22WR_localStepR_initCasesRPB_pinnedE` is the pinned assembly with that premise.
+   `LoweredAllocs` stays a named configuration premise (`Program.threadBody` runs the
+   well-founded lowering of `Scale.scopedBody`). Deprecation notes mark the vacuous lemmas of the
+   round-35 sweep.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -19931,6 +19941,76 @@ theorem k22WR_localStepR_initCasesRPB_pinned (tk : Fin 64 → Fin 8 → Int) (en
   obtain ⟨hlc, hctx, hal, htkA⟩ := k22WR_initCasesRP_args tk cfg
   obtain ⟨hro, hinit⟩ := k22WEnvR_roster_hinit env0 σ k22WThreadsR k22WVals cfg {} (k22WL tk) 0
   have hP := k22WR_hP tk (k22WEnvR env0) σ cfg {} hc hstartR hst
+  have hE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < (k22WL tk).smBegin →
+      k22WThreadsR a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx → False :=
+    fun hbx hth hagt => k22WThreadsR_noExp tk hbx hth hagt
+  intro s u c tx s' hre hstp
+  exact @genK22C_localStepR_initCasesRPB (k22WEnvR env0) σ k22WThreadsR k22WVals cfg {} h he
+    hr (k22WL tk) 0 initH u0 h256 h8e hEPS hTK hREb hB (k22WL_hSM tk) hinit
+    hs0 (fun hbx hth hagt => (hE hbx hth hagt).elim) (fun _ hbx hth hagt => (hE hbx hth hagt).elim)
+    hstartR hctx hal hscS hrows _ hlc hsc00 (k22WR_initCasesRP_views tk cfg {}) htkC htkA
+    (genK22C_hros_ofP hro hP) (genK22C_hinitK_of_hinit hinit) hP (k22WThreadsR_hall tk)
+    (k22WL_hLb tk) s u c tx s' hre hstp
+
+
+/-! ### Round 36 (§58): the storage fields after P18
+
+After the merge of writer 1's round 55, which brings fork/main and front-end row P18, the worker's
+storage label is `Name.toString (escape := false)`, which the kernel reduces. Five of the seven
+fields of `K22StorageP18` are now proved for every `ScaleArgs`: `hstR` by `rfl`
+(`k22Worker_storage_shR`) and the four inequality fields by closed `decide` goals on the labels
+(`k22Label_ne`). The two left, `hstb` and `hste`, compare the label with `Name.toString` at the
+default `escape := true`; they are exactly `K22EscapeLabels`, a closed statement about Lean's
+`Name.toString` on two literals that does not mention the launch. -/
+
+/-- UNSIGNED named premise (round 36). **The two range labels need no escaping**: Lean's
+`Name.toString` (default `escape := true`) prints `rank_begin_idx` and `rank_end_idx` unchanged.
+True by evaluation (the `#guard` below). Not proved: `Name.escapePart` returns the plain string
+when `needsNoEscape` holds, whose first disjunct calls the `partial` `needsNoEscapeAsciiRest`
+(opaque to the kernel) and whose second evaluates `Substring.Raw.all isIdRest`, which `decide`,
+`rfl` and `simp` do not reduce. -/
+def K22EscapeLabels : Prop :=
+  (`rank_begin_idx : Name).toString = "rank_begin_idx" ∧ (`rank_end_idx : Name).toString = "rank_end_idx"
+
+#guard (`rank_begin_idx : Name).toString == "rank_begin_idx" &&
+  (`rank_end_idx : Name).toString == "rank_end_idx"
+
+/-- UNSIGNED (round 36). **`K22StorageP18` after P18**: `hstR` by `rfl`, the four inequality
+fields by `decide` on the labels, and `hstb`/`hste` from `K22EscapeLabels`, for every `a`. -/
+theorem k22StorageP18_of (h : K22EscapeLabels) (a : ScaleArgs) : K22StorageP18 a := by
+  refine ⟨k22Worker_storage_shR a, k22Label_ne (by decide) a, k22Label_ne (by decide) a,
+    fun n hn => ?_, fun n hn => ?_, h.1.symm, h.2.symm⟩ <;>
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
+
+/-- UNSIGNED (round 36, candidate). **`k22WR_localStepR_initCasesRPB_pinned` with the storage
+premise reduced to `K22EscapeLabels`** (`k22StorageP18_of`); the same proof otherwise. -/
+theorem k22WR_localStepR_initCasesRPB_pinnedE (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (σ : DistState) (cfg : K22BarrierCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (initH : DistState) {u0 : Config K22PC}
+    (hc : LoweredAllocs cfg) (hesc : K22EscapeLabels)
+    (hs0 : K22ThrInv k22WThreadsR ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ))
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, (k22WL tk).smBegin ≤ bx → k22WThreadsR a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg ({} : Layout.K22ClearCfg) tx) []))) ∧
+        K22RankLaunchAt cfg ({} : Layout.K22ClearCfg) 0 k22WVals k22WThreadsR a bx tx f0)
+    (hscS : ∀ x ch y, K22ScopedCursors k22WThreadsR x →
+      step (genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)) x ch y → K22ScopedCursors k22WThreadsR y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg) (k22WL tk) 0 initH ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ) u0 v vH → bx < (k22WL tk).smBegin →
+      vH.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      K22RowsR (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg) (k22WL tk) 0 initH bx tx v)
+    (hsc00 : K22ScopedCursors k22WThreadsR ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ))
+    (htkC : K22TopkCells (k22WL tk) 0 ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ).mem) :
+    LocalStepR (genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)) (Layout.k22Launch (k22WL tk) 0 {}) initH
+      (K22ThreadSim cfg ({} : Layout.K22ClearCfg) (k22WL tk) 0) (K22Occ (k22WL tk) 0) ((genLaunchC (k22WEnvR env0) σ k22WThreadsR k22WVals cfg ({} : Layout.K22ClearCfg)).initial σ) u0 := by
+  obtain ⟨h, h256, h8e, hEPS, hTK, hREb, hB, -, -, -, -⟩ :=
+    k22W_initCasesRP_args tk (Or.inr rfl) cfg
+  obtain ⟨hlc, hctx, hal, htkA⟩ := k22WR_initCasesRP_args tk cfg
+  obtain ⟨hro, hinit⟩ := k22WEnvR_roster_hinit env0 σ k22WThreadsR k22WVals cfg {} (k22WL tk) 0
+  have hP := k22WR_hP tk (k22WEnvR env0) σ cfg {} hc hstartR
+    (fun _ _ => k22StorageP18_of hesc _)
   have hE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < (k22WL tk).smBegin →
       k22WThreadsR a.threadAgent = some a →
       a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx → False :=
