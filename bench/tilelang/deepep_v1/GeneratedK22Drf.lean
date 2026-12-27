@@ -336,6 +336,15 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    writing thread's count (counts 0, 1, 2 and 3: `genK22C_run_seg0_fp`, `genK22C_run_seg1_noAccess`,
    `genK22C_segOcc_rank2`, `genK22C_run_seg3_noAccess`) from every thread's `K22Count2Prem` and
    `hfree0`; `genK22C_rankSeg_rowCountZ` is `genK22C_rankSeg_rowCount` without `hz`.
+44. **The range values at the count-4 frame; the tail's `topk_idx` footprint (round 28, §49).**
+   `genK22C_rangeVals4_frame`: from writer 1's count-2 table `K22RankSegAt`, the region
+   `K22Base.rb` (`.re`) names at the rank segment's end frame is `k22LocalVar c tx rank_begin_idx`
+   (`rank_end_idx`), and the post-barrier cursor evaluates both scalars to the head's values at
+   every memory agreeing with that frame on their cells. `genK22C_rangeVals4_cfg` takes the memory
+   from the count-2 step (`genK22C_rankSeg_segMem`) and `K22LocalEq`; `genK22C_rangeVals4_chainW`
+   reads its premises off `K22ChainInvW'`. `genK22C_rankRed_writes_named` and
+   `genK22C_tailTopkFpW`: writer 1's `K22TailTopkFp` for workers with the launch allocations, a
+   thread index and scoped allocations.
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -5394,7 +5403,7 @@ def K22HeadRuns (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (w : Worke
 /-- UNSIGNED helper. **The cursor between the clear-barrier halves has no pending word**: under
 the premises of `genK22C_clearBarrier_resume_names`, the cursor `p1` the arrival resumes with has
 an empty local prefix and no pending word (`syncThreads_round_mid`). -/
-theorem genK22C_clearBarrier_mid (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+theorem genK22C_clearBarrier_midD (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) {c : Cta} {g t : Nat}
@@ -5634,7 +5643,7 @@ def K22ChainInv (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → O
       k2 ws = .ok p)
 
 /-- UNSIGNED helper. **The head segment's next event and the cursor between the halves**, at
-every memory, from the head facts (`genK22C_clearBarrier_curSim`, `genK22C_clearBarrier_mid`). -/
+every memory, from the head facts (`genK22C_clearBarrier_curSim`, `genK22C_clearBarrier_midD`). -/
 theorem genK22C_chain_cur (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (a : ScaleArgs) {g t tx : Nat}
@@ -5653,7 +5662,7 @@ theorem genK22C_chain_cur (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     a.signalRegion (k22P0 cfg clearCfg f0 tx) rfl rfl rfl rfl hag σ' h1 hg1 h2 hg2 h3 hn hk [] 0
   refine ⟨k1, hk1, fun vs => ?_⟩
   obtain ⟨p1, hp1, hc, -, hcut⟩ := hp vs
-  have hm := genK22C_clearBarrier_mid cfg clearCfg h he hr a.worker a.signalRegion _ rfl rfl rfl rfl
+  have hm := genK22C_clearBarrier_midD cfg clearCfg h he hr a.worker a.signalRegion _ rfl rfl rfl rfl
     hag σ' ⟨h1, hg1, h2, hg2, h3, hn, hk⟩ hk1 hp1
   refine ⟨p1, hp1, hc, hm.2, fun σ1 => ?_⟩
   obtain ⟨k2, hk2, hp2⟩ := hcut σ1
@@ -7010,7 +7019,7 @@ theorem genK22C_run_count3 (env : Dist.Launch Unit) (σ : DistState)
 
 /-! ## 31. The count-3 cursor has no pending word, and the chain past count 2 (round 16)
 
-`genK22C_rankBarrier_mid` is the rank-barrier version of `genK22C_clearBarrier_mid`: the cursor
+`genK22C_rankBarrier_midD` is the rank-barrier version of `genK22C_clearBarrier_midD`: the cursor
 the DL-85 rank barrier's arrival resumes with has empty code and no pending word, so its segment
 is empty (`Nested.program_segment_nil`) and its next event is its cut (`Nested.program_next_nil`).
 `K22ChainInv3` extends `K22ChainInv` past count 2: at count 2 a waiting thread waits at the
@@ -7027,10 +7036,10 @@ def K22RankCur (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (p : Cursor
     SyncCut.phaseOf p.names = .ok 2 ∧ SyncCut.threadsOf p.names = .ok 256
 
 /-- UNSIGNED (round 16). **The cursor between the DL-85 rank-barrier halves has no pending word**
-(the rank-barrier version of `genK22C_clearBarrier_mid`). Under the premises of
+(the rank-barrier version of `genK22C_clearBarrier_midD`). Under the premises of
 `genK22C_rankRest_round`, every cursor `p1` the emitted arrival resumes with has empty code, no
 pending word, signal or terminal, phase 3 and 256 threads (`syncThreads_round_mid`). -/
-theorem genK22C_rankBarrier_mid (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+theorem genK22C_rankBarrier_midD (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor} {c : Cta} {g t : Nat}
     (htodo : p.todo = k22RankRest cfg clearCfg) (hsig : p.signals = []) (hpend : p.pending = none)
@@ -7180,7 +7189,7 @@ theorem genLaunchC_next_error {env : Dist.Launch Unit} {σ : DistState}
 /-- UNSIGNED helper (round 16). **`K22ChainInv3` is kept by every step**, under the premises of
 `k22ChainInv_step` and the worker's `k22Allocs` record. A count-2 segment step emits the rank
 barrier's arrival (`genK22C_rankRest_round`) or finishes; its firing gives the count-3 cursor; the
-count-3 segment is empty and emits the return (`genK22C_rankBarrier_mid`). -/
+count-3 segment is empty and emits the return (`genK22C_rankBarrier_midD`). -/
 theorem k22ChainInv3_step (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
     (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
@@ -7257,7 +7266,7 @@ theorem k22ChainInv3_step (env : Dist.Launch Unit) (σ : DistState)
         rw [hk3] at hp1
         injection hp1 with hp1
         subst hp1
-        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_mid cfg clearCfg h hr a.worker a.signalRegion
+        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_midD cfg clearCfg h hr a.worker a.signalRegion
           htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2 hk3
         obtain ⟨k3, hk3c, -⟩ := hcut x.mem
         obtain ⟨-, hnx⟩ := genLaunchC_program_nested (env := env) (σ := σ) (vals := vals) (cfg := cfg)
@@ -7344,7 +7353,7 @@ theorem genK22C_run_chainInv3 (env : Dist.Launch Unit) (σ : DistState)
 launch from its initial configuration, under the premises of `genK22C_run_chainInv3`, a segment
 occurrence of launch thread `a` at position `i`, issued after exactly three of the thread's events,
 reads and writes nothing: it is the segment of the cursor between the DL-85 rank-barrier halves
-(`K22ChainInv3`), which has empty code and no pending word (`genK22C_rankBarrier_mid`,
+(`K22ChainInv3`), which has empty code and no pending word (`genK22C_rankBarrier_midD`,
 `Nested.program_segment_nil`).
 Round 22 (#2804 P16): `hf0` is on the dynamic start frame `ScaleArgs.toExecFrameDyn`, where the launch starts (round 19: the bound frame). -/
 theorem genK22C_run_seg3_empty (env : Dist.Launch Unit) (σ : DistState)
@@ -7383,7 +7392,7 @@ theorem genK22C_run_seg3_empty (env : Dist.Launch Unit) (σ : DistState)
   injection hor with hor
   subst hor
   obtain ⟨htodo, hsig, hpend, hterm, hph, hthr⟩ := hR
-  obtain ⟨hc1, hpend1, -⟩ := genK22C_rankBarrier_mid cfg clearCfg h hr a.worker a.signalRegion
+  obtain ⟨hc1, hpend1, -⟩ := genK22C_rankBarrier_midD cfg clearCfg h hr a.worker a.signalRegion
     htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2 hk3
   obtain ⟨hseg, -⟩ := genLaunchC_program_nested (env := env) (σ := σ) (vals := vals) (cfg := cfg)
     (clearCfg := clearCfg) hth (p := p3) (.inr (by simp [hc1, Macro.anyNestedList]))
@@ -8896,7 +8905,7 @@ theorem k22ChainInvW_step (env : Dist.Launch Unit) (σ : DistState)
         rw [hk3] at hp1
         injection hp1 with hp1
         subst hp1
-        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_mid cfg clearCfg h hr a.worker a.signalRegion
+        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_midD cfg clearCfg h hr a.worker a.signalRegion
           htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2 hk3
         obtain ⟨k3, hk3c, -⟩ := hcut x.mem
         have hfree : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false := by
@@ -12374,7 +12383,7 @@ theorem k22ChainInvW'_step (env : Dist.Launch Unit) (σ : DistState)
         rw [hk3] at hp1
         injection hp1 with hp1
         subst hp1
-        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_mid cfg clearCfg h hr a.worker a.signalRegion
+        obtain ⟨-, hpend1, -⟩ := genK22C_rankBarrier_midD cfg clearCfg h hr a.worker a.signalRegion
           htodo hsig hpend hterm hag hctx (k22Worker_tid a) hthr hph σ2 hn2 hk3
         obtain ⟨k3, hk3c, -⟩ := hcut x.mem
         have hfree : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false := by
@@ -13401,5 +13410,321 @@ theorem genK22C_rankSeg_rowCountZ (env : Dist.Launch Unit) (σ : DistState)
   obtain ⟨o, htho, hagto⟩ := hall ((2 * tx + col / 4) % 256) (Nat.mod_lt _ (by omega))
   exact genK22C_seg2_zeroR env σ threads cfg clearCfg h he hr L rank initH hloc hscS hR hsc0 hros
     hlen hnd hthr hinit hm hP hth hagt htx hS htho hagto h256 (by omega) hc rfl
+
+/-! ## 49. The range values at the count-4 frame; the tail's `topk_idx` footprint (round 28)
+
+`hmem` of `genK22C_casePostR` asks, at a ready post-barrier cursor `p` of rank thread `tx`, the two
+range values in memory. Writer 1's count-2 table `K22RankSegAt` holds `K22SegInv` at the count-2
+frame and the rank segment's run to an end frame with `K22RankPostNames`.
+`genK22C_rangeVals4_frame` is the link at frame level: the region `K22Base.rb` (`.re`) names at the
+end frame is `k22LocalVar c tx rank_begin_idx` (`rank_end_idx`), because `K22RankPostNames` holds
+there; `genK22C_rankBarrier_resume_names` gives `p` the end frame's names, fixed names and float
+layer, so `eval_sc_stable` gives the values at every memory that agrees with the end frame on the two
+scalars' cells. `genK22C_rangeVals4_cfg` is the configuration form: the count-2 step's memory is the
+end frame's (`genK22C_rankSeg_segMem`), and `K22LocalEq` between the count-4 configuration and the
+configuration after the count-2 step carries the cells (`k22LocalVar_mem_addr`).
+`genK22C_rangeVals4_chainW` reads its premises off `K22ChainInvW'` (clause 4), with the count-2
+table named on the runs to the count-2 configuration.
+
+For writer 1's `K22TailTopkFp`: `genK22C_rankRed_writes_named` is the tail's write set without the
+range values (the `sum` cells and the cells of the region `num_tokens_per_rank` names), and
+`genK22C_tailTopkFpW` is `K22TailTopkFp` for the workers with the launch allocations
+(`hctx`), a thread index and scoped allocations (`k22Worker_tid`, `k22Worker_allocsScoped`).
+`K22TailTopkFp` itself quantifies over every worker, and the proof needs those three facts (the
+`sum` allocation and the footprint's soundness), so its use sites should take
+`genK22C_tailTopkFpW` at the launch worker. -/
+
+/-- UNSIGNED helper (round 28). The cells of `k22LocalVar c t n` are the cells of the allocation
+`n : int32` of thread `t` of CTA `c`. -/
+theorem k22LocalVar_mem_addr {c : Cta} {t : Nat} {n : Name} {q : Addr}
+    (hq : q ∈ regionSet (k22LocalVar c t n)) :
+    q = (⟨n, .var (.string "int32") none⟩ : Allocation).addr c t q.offset := by
+  obtain ⟨hs, hr⟩ := hq
+  obtain ⟨sp, rg, off⟩ := q
+  simp only [k22LocalVar, Allocation.addr] at hs hr ⊢
+  rw [hs, hr]
+
+/-- UNSIGNED (round 28). **The range values at the count-4 frame, frame level.** Let `p2` be a
+cursor of launch thread `a` (thread `tx` of CTA `a.worker.cta = layoutCta rank bx`) holding
+`k22RankRest`, with writer 1's count-2 table `K22RankSegAt` at memory `m2`, whose next step at `m2`
+emits a group `e` with continuation `k`; let `k vs = p3`, let `p3`'s cut at `σ3` emit the return
+(half 3) with continuation `k3`, and `k3 ws = p`. Then the rank segment runs from `p2`'s frame to an
+end frame `f'`, the region `K22Base.rb` names at `f'` is `k22LocalVar c tx rank_begin_idx` (and
+`.re`'s is `k22LocalVar c tx rank_end_idx`), and at every memory `τ` that agrees with `f'` on the
+cells of those two regions, `p`'s frame evaluates the two range scalars to the head's values. -/
+theorem genK22C_rangeVals4_frame (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) {bx tx g : Nat} (a : ScaleArgs)
+    (hcta : a.worker.cta = Layout.layoutCta rank bx)
+    (hag : a.worker.agent = .thread a.worker.cta g tx)
+    (hctx : a.worker.allocs = k22Allocs) (h256 : L.threads = 256) (htx : tx < 256)
+    (h8 : L.ranksPerSM ≤ 8) {p2 : Cursor} {m2 : DistState}
+    (hseg : K22RankSegAt cfg clearCfg L rank a bx tx p2 m2)
+    (htodo : p2.todo = k22RankRest cfg clearCfg)
+    {e : Emission} {es : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hnext : (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok p2) m2 = .emitGroup e es k)
+    {vs : List (Option VeriTile.Triton.MemCell)} {p3 : Cursor} (hp3 : k vs = .ok p3)
+    {σ3 : DistState} {k3 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hc3 : p3.cutAfter a.worker a.signalRegion (p3.frame σ3) =
+      .ok (.emitGroup ⟨a.worker.agent, SyncCut.half a.worker.cta 256 3, .noValue⟩ [] k3))
+    {ws : List (Option VeriTile.Triton.MemCell)} {p : Cursor} (hp : k3 ws = .ok p) :
+    ∃ f', (stmtsFx a.worker (rankSeg cfg clearCfg)
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+          (p2.frame m2) = .ok f' ∧
+      (∀ r, f'.names.lookup `rank_begin_idx = some (.region r) →
+        r = k22LocalVar a.worker.cta tx `rank_begin_idx) ∧
+      (∀ r, f'.names.lookup `rank_end_idx = some (.region r) →
+        r = k22LocalVar a.worker.cta tx `rank_end_idx) ∧
+      ∀ τ : DistState,
+        (∀ q, q ∈ regionSet (k22LocalVar a.worker.cta tx `rank_begin_idx) ∨
+          q ∈ regionSet (k22LocalVar a.worker.cta tx `rank_end_idx) →
+          τ.cell q = f'.memory.cell q) →
+        Expr.eval (p.frame τ) (sc `rank_begin_idx) = .ok (.integer (L.rankBegin bx)) ∧
+        Expr.eval (p.frame τ) (sc `rank_end_idx) =
+          .ok (.integer (L.rankBegin bx + L.rankCount bx)) := by
+  obtain ⟨hsig, hpend, hterm, hS, -, -, gE, hgE, hthr, hph, hPN⟩ := hseg
+  obtain ⟨hk', hn'⟩ := genK22C_rankSeg_syncNames cfg clearCfg h hr a.worker _ hctx
+    (k22Worker_tid a) hgE
+  obtain ⟨f', hrun, hnm, -, hfl⟩ := genK22C_rankBarrier_resume_names cfg clearCfg h hr a.worker
+    a.signalRegion htodo hsig hpend hterm hag hctx (k22Worker_tid a) (hn'.symm.trans hthr)
+    (hk'.symm.trans hph) m2 hnext hp3 hc3 hp
+  obtain rfl : gE = f' := by rw [hgE] at hrun; exact Except.ok.inj hrun
+  obtain ⟨-, -, -, hfi', -, ⟨rb', re', hlb', hle', hrb', hre'⟩, -⟩ := hPN
+  rw [← hcta] at hrb' hre'
+  obtain ⟨-, -, hg⟩ := genK22C_rankSeg_framed cfg clearCfg h hr L rank bx tx a.worker hctx
+    (k22Worker_allocsScoped a) h256 htx h8 (p2.frame m2) hS
+  obtain ⟨⟨⟨hB, -⟩, -⟩, -⟩ := hg gE hgE
+  obtain ⟨-, -, -, ⟨rb, hrb, -, hvb⟩, ⟨re, hre, -, hve⟩⟩ := hB
+  have hrbe : rb = k22LocalVar a.worker.cta tx `rank_begin_idx := by
+    rw [hlb'] at hrb; injection hrb with hrb; injection hrb with hrb; rw [← hrb, hrb']
+  have hree : re = k22LocalVar a.worker.cta tx `rank_end_idx := by
+    rw [hle'] at hre; injection hre with hre; injection hre with hre; rw [← hre, hre']
+  refine ⟨gE, hgE, fun r hl => ?_, fun r hl => ?_, fun τ hτ => ⟨?_, ?_⟩⟩
+  · rw [hlb'] at hl; injection hl with hl; injection hl with hl; rw [← hl, hrb']
+  · rw [hle'] at hl; injection hl with hl; injection hl with hl; rw [← hl, hre']
+  · have hlb : gE.names.lookup `rank_begin_idx = some (.region rb) := by rw [hlb', hrbe, hrb']
+    rw [eval_sc_stable (W := {q | q ∉ regionSet rb}) hlb (fun q hq hW => hW hq)
+      (hnm _ (by decide)) hfl (fun q hq => hτ q (.inl (by
+        rw [← hrbe]; exact Classical.not_not.1 hq)))]
+    exact hvb
+  · have hle : gE.names.lookup `rank_end_idx = some (.region re) := by rw [hle', hree, hre']
+    rw [eval_sc_stable (W := {q | q ∉ regionSet re}) hle (fun q hq hW => hW hq)
+      (hnm _ (by decide)) hfl (fun q hq => hτ q (.inr (by
+        rw [← hree]; exact Classical.not_not.1 hq)))]
+    exact hve
+
+/-- UNSIGNED (round 28). **The range values at the count-4 frame, configuration form.** At the
+count-2 step `x2 → y2` of launch thread `a` (its cursor `p2` holds `k22RankRest` and writer 1's
+count-2 table `K22RankSegAt`, and its next step emits `k22Half a 2` with continuation `k`), with the
+resumptions `k vs = p3`, the return cut of `p3` and `k3 ws = p`, and the thread's local cells
+agreeing between a configuration `x` and `y2` (`K22LocalEq`, clause 4 of `K22ChainInvW'`), `p`'s
+frame at `x` evaluates the two range scalars to the head's values: the first two parts of `hmem`
+of `genK22C_casePostR`. -/
+theorem genK22C_rangeVals4_cfg (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) {bx tx g : Nat}
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hcta : a.worker.cta = Layout.layoutCta rank bx)
+    (hag : a.worker.agent = .thread a.worker.cta g tx)
+    (hctx : a.worker.allocs = k22Allocs) (h256 : L.threads = 256) (htx : tx < 256)
+    (h8 : L.ranksPerSM ≤ 8) {x2 y2 x : Config (Except String Cursor)} {p2 : Cursor}
+    (hpc2 : x2.pc a.threadAgent = some (.ready (.ok p2)))
+    (hseg : K22RankSegAt cfg clearCfg L rank a bx tx p2 x2.mem)
+    (htodo : p2.todo = k22RankRest cfg clearCfg)
+    (st2 : step (genLaunchC env σL threads vals cfg clearCfg) x2 (.agent a.threadAgent) y2)
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hnext : (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok p2) x2.mem = .emitGroup (k22Half a 2) [] k)
+    {vs : List (Option VeriTile.Triton.MemCell)} {p3 : Cursor} (hp3 : k vs = .ok p3)
+    {σ3 : DistState} {k3 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hc3 : p3.cutAfter a.worker a.signalRegion (p3.frame σ3) = .ok (.emitGroup (k22Half a 3) [] k3))
+    {ws : List (Option VeriTile.Triton.MemCell)} {p : Cursor} (hp : k3 ws = .ok p)
+    (hE : K22LocalEq a.worker.cta tx x y2) :
+    Expr.eval (p.frame x.mem) (sc `rank_begin_idx) = .ok (.integer (L.rankBegin bx)) ∧
+      Expr.eval (p.frame x.mem) (sc `rank_end_idx) =
+        .ok (.integer (L.rankBegin bx + L.rankCount bx)) := by
+  have hsig : p2.signals = [] := hseg.1
+  have hpend : p2.pending = none := hseg.2.1
+  obtain ⟨f', hrun, -, -, hV⟩ := genK22C_rangeVals4_frame cfg clearCfg h hr L rank a hcta hag hctx
+    h256 htx h8 hseg htodo hnext hp3 hc3 hp
+  obtain ⟨f'', hrun', hy2⟩ := genK22C_rankSeg_segMem env σL threads cfg clearCfg h hr hth hpc2 htodo
+    hsig hpend st2
+  obtain rfl : f'' = f' := by rw [hrun] at hrun'; exact (Except.ok.inj hrun').symm
+  refine hV x.mem fun q hq => ?_
+  rcases hq with hq | hq <;>
+  · rw [k22LocalVar_mem_addr hq, hE _ rfl, hy2]
+
+/-- UNSIGNED (round 28). **The range values at the count-4 frame from `K22ChainInvW'`.** At a
+configuration `x` with `K22ChainInvW'` of launch thread `a` (thread `tx` of rank CTA `bx`), where
+`a` has issued 4 events and is ready at `p`, `p`'s frame evaluates the two range scalars to the
+head's values, given the count-2 table `hseg2`: at every configuration on a run from the initial
+one where `a` is ready at count 2, its cursor holds `k22RankRest` and `K22RankSegAt`. -/
+theorem genK22C_rangeVals4_chainW (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) {bx tx g : Nat}
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (hcta : a.worker.cta = Layout.layoutCta rank bx)
+    (hag : a.worker.agent = .thread a.worker.cta g tx)
+    (hctx : a.worker.allocs = k22Allocs) (h256 : L.threads = 256) (htx : tx < 256)
+    (h8 : L.ranksPerSM ≤ 8) (σI : DistState) {f0 : Expr.Frame} {g' t : Nat}
+    (hseg2 : ∀ (x2 : Config (Except String Cursor)) (p2 : Cursor),
+      (∃ cs, Run (genLaunchC env σL threads vals cfg clearCfg)
+        ((genLaunchC env σL threads vals cfg clearCfg).initial σI) cs x2) →
+      x2.pc a.threadAgent = some (.ready (.ok p2)) → seenOf x2.history a.threadAgent = 2 →
+      p2.todo = k22RankRest cfg clearCfg ∧ K22RankSegAt cfg clearCfg L rank a bx tx p2 x2.mem)
+    {x : Config (Except String Cursor)}
+    (hI : K22ChainInvW' env σL threads vals cfg clearCfg σI a g' tx t f0 x)
+    (h4 : seenOf x.history a.threadAgent = 4) {p : Cursor}
+    (hpc : x.pc a.threadAgent = some (.ready (.ok p))) :
+    Expr.eval (p.frame x.mem) (sc `rank_begin_idx) = .ok (.integer (L.rankBegin bx)) ∧
+      Expr.eval (p.frame x.mem) (sc `rank_end_idx) =
+        .ok (.integer (L.rankBegin bx + L.rankCount bx)) := by
+  obtain ⟨x2, y2, p2, k, vs, p3, σ3, k3, ws, ⟨rx2, hx2, h2, st2, hn2⟩, hk, hc3, hw, hE, -⟩ :=
+    hI.2.2.2.1 h4 p hpc
+  obtain ⟨htodo, hseg⟩ := hseg2 x2 p2 rx2 hx2 h2
+  exact genK22C_rangeVals4_cfg env σL threads cfg clearCfg h hr L rank hth hcta hag hctx h256 htx
+    h8 hx2 hseg htodo st2 hn2 hk hc3 hw hE
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- UNSIGNED helper (round 28). **The rank reduction's writes without the range values**
+(`DL:147–152`). With `threads = 256`, `i` not fixed and `num_tokens_per_rank` bound to `rout`, the
+reduction writes only the cells of `sum` and cells of `rout`: the store `DL:152` indexes
+`num_tokens_per_rank` (`indexCell_region`), whatever the index's value, and a guard that is not a
+boolean writes nothing. -/
+theorem genK22C_rankRed_writes_named (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (hctx : ctx.allocs = k22Allocs) (htid : ctx.tid.isSome = Bool.true) {f : Expr.Frame}
+    {rout : Expr.Region}
+    (hth : f.names.lookup `threads = some (.integer 256)) (hfi : f.fixed.contains `i = Bool.false)
+    (hout : f.names.lookup `num_tokens_per_rank = some (.region rout)) :
+    (stmtsFx ctx ((armOf (dl118C cfg clearCfg)).drop 9 ++ (genBodyC cfg clearCfg).drop 16)
+        (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).writes f ⊆
+      regionSet (k22Var ctx `sum) ∪ regionSet rout := by
+  set lib := Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan
+  have hloc : ∀ {g : Expr.Frame} {n : Name} {r : Expr.Region} {cs : List Index} {p : Addr},
+      g.names.lookup n = some (.region r) → p ∈ Expr.indexCell g n cs → p ∈ regionSet r :=
+    fun hl hp => by
+    obtain ⟨r', hl', hp'⟩ := indexCell_region hp
+    rw [hl] at hl'
+    cases hl'
+    exact hp'
+  rw [dl118C_tail cfg clearCfg h hr, (stmtsFx_single_fp ctx lib _ f).1]
+  rcases hgv : Expr.eval f rankRedGuard with e | v
+  · simp only [stmtFx, Fx.cond, hgv]; exact Set.empty_subset _
+  cases v
+  case boolean b =>
+    rw [(stmtFx_branch_fp ctx lib hgv).1]
+    cases b
+    · simp [stmtsFx, Fx.ok]
+    rw [if_pos rfl]
+    have hfs : ctx.allocs.find? (·.name == `sum) = some ⟨`sum, .var (.string "int32") none⟩ := by
+      rw [hctx]; rfl
+    obtain ⟨f1, e1, hn1, -, -⟩ := stmtFx_var_ok ctx lib htid `sum hfs f
+    have hfx1 := stmtFx_var_fixed ctx lib htid `sum hfs e1
+    refine stmtsFx_cons_writes_sub ?_ fun g1 hg1 => ?_
+    · simp only [redAlloc, stmtFx, hfs, allocFx]; exact fun _ h => h.elim
+    have e1' : (stmtFx ctx redAlloc lib).run f = .ok f1 := e1
+    rw [e1'] at hg1
+    cases hg1
+    have hs1 : f1.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+      rw [hn1]; simp [List.lookup]
+    refine stmtsFx_cons_writes_sub ?_ fun f2 h2 => ?_
+    · intro p hp
+      simp only [redInit, stmtFx, stepFx, Expr.stepWrites] at hp
+      exact .inl (hloc hs1 hp)
+    have h2' : Expr.step f1 redInit = .ok f2 := by simpa only [redInit, stmtFx, stepFx] using h2
+    have hn2 : f2.names = f1.names := step_store_names h2'
+    have hs2 : f2.names.lookup `sum = some (.region (k22Var ctx `sum)) := by rw [hn2]; exact hs1
+    have hfx2 : f2.fixed = f1.fixed := (step_fields h2').1
+    have hLW : (stmtFx ctx rankRedLoop lib).writes f2 ⊆ regionSet (k22Var ctx `sum) := by
+      have hif : f2.fixed.contains `i = Bool.false := by
+        rw [hfx2, hfx1]; simpa using hfi
+      have hth2 : f2.names.lookup `threads = some (.integer 256) := by
+        rw [hn2, hn1, lookup_cons_ne (by decide)]; exact hth
+      have h0 : intBound f2 (.integer 0) = .ok 0 := by
+        simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+      have hTb : intBound f2 (.ident `threads) = .ok 256 := by
+        simp [intBound, eval_ident hth2, bind, Except.bind, pure, Except.pure]
+      have h1 : intBound f2 (.integer 1) = .ok 1 := by
+        simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+      have hplan : loopPlan f2 ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [rankRedAdd]⟩ =
+          .ok ((List.range 256).map fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))]) := by
+        unfold loopPlan
+        rw [serialPlan_unit _ _ _ _ _ _ _ hif h0 hTb h1 [rankRedAdd]]
+        have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+            List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+        simp [key]
+      obtain ⟨hw, -⟩ := stmtFx_loop_fp ctx lib (args := [.pos (.ident `threads)]) (bs := [`i])
+        (it := `T.serial) (code := [rankRedAdd]) rfl hplan
+      show (stmtFx ctx (.loop [`i] `T.serial [.pos (.ident `threads)] [rankRedAdd]) lib).writes f2 ⊆ _
+      rw [hw]
+      refine (Fx.iter_fp (fun b => Fx.scope b (stmtsFx ctx [rankRedAdd] lib))
+        (fun g => ∃ σ', g = expFrame f2 σ' [])
+        (fun b => ∃ k : Nat, b = [(`i, Expr.Scalar.integer ((0 : Int) + k))]) _ Set.univ
+        (fun x hx g hg => ?_)
+        ((List.range 256).map fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))])
+        (fun b hb => by
+          obtain ⟨k, -, rfl⟩ := List.mem_map.1 hb
+          exact ⟨k, rfl⟩) f2 ⟨f2.memory, rfl⟩).1
+      obtain ⟨k, rfl⟩ := hx
+      obtain ⟨σ', rfl⟩ := hg
+      obtain ⟨hw', -⟩ := scope_expFrame_fp (stmtsFx ctx [rankRedAdd] lib) f2 σ'
+        [(`i, Expr.Scalar.integer ((0 : Int) + k))] []
+      refine ⟨?_, fun _ _ => trivial, fun g hg => ?_⟩
+      · rw [hw', (stmtsFx_single_fp ctx lib _ _).1]
+        intro p hp
+        simp only [rankRedAdd, stmtFx, stepFx, Expr.stepWrites] at hp
+        refine hloc (r := k22Var ctx `sum) ?_ hp
+        show ((`i, _) :: f2.names).lookup `sum = _
+        rw [lookup_cons_ne (by decide)]; exact hs2
+      · rw [scope_expFrame] at hg
+        obtain ⟨after, -, hg⟩ := Expr.bind_ok hg
+        cases hg
+        exact ⟨after.memory, rfl⟩
+    refine stmtsFx_cons_writes_sub (fun p hp => .inl (hLW hp)) fun f3 h3 => ?_
+    have hn3 : f3.names = f2.names := stmtFx_loop_names ctx lib h3
+    rw [(stmtsFx_single_fp ctx lib _ _).1]
+    intro p hp
+    simp only [rankRedStore, stmtFx, stepFx, Expr.stepWrites] at hp
+    exact .inr (hloc (by rw [hn3, hn2, hn1, lookup_cons_ne (by decide)]; exact hout) hp)
+  all_goals (simp only [stmtFx, Fx.cond, hgv, Fx.fail]; exact Set.empty_subset _)
+
+/-- UNSIGNED (round 28). **Writer 1's `K22TailTopkFp` for a worker with the launch allocations, a
+thread index and scoped allocations.** From a cursor with `K22RankPostPin` (which gives
+`threads = 256`, `i` not fixed and `num_tokens_per_rank` bound to the rank's
+`num_tokens_per_rank` tensor), a successful run of `k22RankPost` keeps every `topk_idx` cell of
+every rank: the run writes only `sum`'s thread-local cells and cells of the region
+`num_tokens_per_rank` (`genK22C_rankRed_writes_named`), and the frame part of the footprint's
+soundness (`stmtsFx_sound_lib`) keeps every other cell. -/
+theorem genK22C_tailTopkFpW (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (c : Worker) (tx : Nat) (p : Cursor) (σ : DistState) (g : Expr.Frame)
+    (hctx : c.allocs = k22Allocs) (htid : c.tid.isSome = Bool.true) (ha : AllocsScoped c)
+    (hpin : K22RankPostPin cfg clearCfg L c.cta tx p)
+    (hrun : (stmtsFx c (k22RankPost cfg clearCfg)
+      (Ops.threadLibraryAt c.mode c.support c.rounding k22Plan)).run (p.frame σ) = .ok g)
+    (o : Nat) :
+    g.memory.cell ⟨.global rank, "topk_idx", o⟩ = σ.cell ⟨.global rank, "topk_idx", o⟩ := by
+  obtain ⟨-, -, -, -, ns, hn, -, hth, -, hfi, -, -, ⟨rout, hout, hob, -⟩⟩ := hpin
+  have hL : ∀ m : Name, (m == SyncCut.phaseName) = Bool.false →
+      (p.frame σ).names.lookup m = ns.lookup m := fun m hm => by
+    show p.names.lookup m = _
+    rw [hn, lookup_cons_ne hm, lookup_cons_ne hm]
+  have hW := genK22C_rankRed_writes_named cfg clearCfg h hr c hctx htid (f := p.frame σ)
+    (by rw [hL _ (by decide)]; exact hth) hfi (by rw [hL _ (by decide)]; exact hout)
+  refine (stmtsFx_sound_lib c (contractsSoundAt_threadLibraryAt c k22Plan) ha _).frame _ g hrun _
+    fun hq => ?_
+  rcases hW hq with hq | hq
+  · have hl := (k22Var_ownLocal c `sum hq).2
+    simp [localCells] at hl
+  · have hq2 := hq.2
+    rw [hob] at hq2
+    simp at hq2
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
