@@ -922,16 +922,21 @@ theorem dynK_stores {N : List Name} {Q : Addr → Prop} {ctx : Worker} {signals 
         · exact WalkStores.cond fun _ _ => WalkStores.leaf _ _
         · exact WalkStores.fail _
 
-theorem dynamic_storeNames {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+theorem dynamicCells?_storeNames {cells signals : List Name} {s : Statement} {l : LoopForm}
+    {i : Name} {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
     Statement.storeNamesL B ⊆ s.storeNames := by
   cases s with
   | loop bs it args body =>
-    simp only [dynamic?] at h
+    simp only [dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals exact fun _ hx => by simpa [Statement.storeNames] using hx
-  | _ => simp [dynamic?] at h
+  | _ => simp [dynamicCells?] at h
+
+theorem dynamic_storeNames {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+    Statement.storeNamesL B ⊆ s.storeNames :=
+  dynamicCells?_storeNames h
 
 section
 variable {N : List Name} {Q : Addr → Prop} (hQ : BaseClosed Q)
@@ -956,7 +961,7 @@ theorem walk_stores {ctx : Worker} {lib : Ops.Library} (hk : ContractsStore N Q 
       (fun c yes no after K k hb hv hP hN => ?_)
       (fun s after K l i B hd hK hB hN => WalkStores.cond fun vs _ =>
         dynK_stores (hK fun _ h => hN (by simp [Statement.storeNamesL, h]))
-          (hB fun _ h => hN (by simp [Statement.storeNamesL, dynamic_storeNames hd h])) vs)
+          (hB fun _ h => hN (by simp [Statement.storeNamesL, dynamicCells?_storeNames hd h])) vs)
       (fun _ => WalkStores.leaf _ _) p.todo [] _ (fun _ => WalkStores.leaf _ _)
       (by simpa using hN)
     refine WalkStores.cond fun v _ => ?_
@@ -1766,7 +1771,7 @@ theorem walk_rest (p : Cursor) {N : List Name} (hN : Statement.storeNamesL p.tod
         cases hk
     · obtain ⟨vs, -, hk⟩ := bind_ok h
       have hsB : Statement.storeNamesL B ⊆ N' :=
-        fun _ h => hN' (by simp [Statement.storeNamesL, dynamic_storeNames hd h])
+        fun _ h => hN' (by simp [Statement.storeNamesL, dynamicCells?_storeNames hd h])
       exact dynK_rest (hK N' (storeNamesL_tail hN')) (hB _ fun _ h => h) hsB
         (storeNamesL_tail hN') vs f0 g r hk
   · intro f g r h
@@ -2443,22 +2448,28 @@ theorem dynK_pin {signals : List Name} {chk : List Statement → Frame → Excep
         · exact WalkPin.cond fun _ _ _ _ => WalkPin.leaf (fun _ h => h.1) _ _
         · exact WalkPin.fail _
 
-theorem dynamic_subs {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+theorem dynamicCells_subs {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
     ∀ t ∈ Statement.subsL B, t ∈ s.subs := by
   cases s with
   | loop bs it args body =>
-    simp only [dynamic?] at h
+    simp only [dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals exact fun t ht => by simp [Statement.subs, ht]
-  | _ => simp [dynamic?] at h
+  | _ => simp [dynamicCells?] at h
+
+theorem dynamic_subs {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+    ∀ t ∈ Statement.subsL B, t ∈ s.subs :=
+  dynamicCells_subs h
 
 /-- UNSIGNED (#2804 P17c, #3001 review F1). The binder of an unrolled loop is a binder of
 the loop statement. -/
-theorem dynamic_binder {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) : i ∈ s.binders := by
-  unfold dynamic? at h
+theorem dynamicCells_binder {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
+    i ∈ s.binders := by
+  unfold dynamicCells? at h
   split at h
   · split at h
     · rename_i l' hl
@@ -2470,6 +2481,12 @@ theorem dynamic_binder {signals : List Name} {s : Statement} {l : LoopForm} {i :
       · cases h
     · cases h
   · cases h
+
+/-- UNSIGNED (#2804 P17c, #3001 review F1). The binder of an unrolled loop is a binder of
+the loop statement. -/
+theorem dynamic_binder {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) : i ∈ s.binders :=
+  dynamicCells_binder h
 
 /-- UNSIGNED (#2804 P17c). **(a), the walk.** The walk of a cursor whose code (with every
 nested statement) lies in `L` keeps `Pinned P` and writes only cells of `CellOf ctx lib P L`. -/
@@ -2490,9 +2507,9 @@ theorem walk_pin (hA : NoPinBind P L) (layout : Addr → Option Frontend.SignalR
       (fun c yes no after K k hb hv hP hL => ?_)
       (fun s after K l i B hd hK hB hL => WalkPin.cond fun f vs _ hvs =>
         WalkPin.mono (dynK_pin (hA s (hL s (by simp [Statement.subsL, Statement.mem_subs_self])) i
-            (dynamic_binder hd))
+            (dynamicCells_binder hd))
           (hK fun t h => hL t (by simp [Statement.subsL, h]))
-          (hB fun t h => hL t (by simp [Statement.subsL, dynamic_subs hd t h])) vs)
+          (hB fun t h => hL t (by simp [Statement.subsL, dynamicCells_subs hd t h])) vs)
           (fun _ h => h.1) (fun _ h => h))
       (fun _ => WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (fun _ => WalkPin.leaf (fun _ h => h) _ _)
       (by simpa using hL)
