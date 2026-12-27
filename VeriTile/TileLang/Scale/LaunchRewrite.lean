@@ -444,7 +444,9 @@ namespace ShuffleElect
 /-- `Nested.rewrittenLaunchAt` parameterized by the elected lane `ℓ` (DL-152, DL-159).
 `ThreadReturn.uniformCheck` and `WarpShuffle.generatedStart` (including `WarpShuffle.check`) run
 on the unlowered source body before `lowerL`, so a CTA collective or a warp exchange inside a
-`T.shuffle_elect` branch is refused. At `ℓ = 0`, this agrees with `Nested.rewrittenLaunchAt`. -/
+`T.shuffle_elect` branch is refused. Note that `WarpShuffle.generatedStart` runs its literal-lane
+`WarpShuffle.check` at `ℓ = 0`, so for `ℓ ≠ 0` the literal-lane check evaluates at `0` while
+`lowerL` lowers `T.shuffle_elect` at `ℓ`. At `ℓ = 0`, this agrees with `Nested.rewrittenLaunchAt`. -/
 noncomputable def rewrittenLaunchAt (ℓ : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (outer : List Name)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
