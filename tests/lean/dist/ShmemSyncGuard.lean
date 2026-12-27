@@ -80,12 +80,14 @@ import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.LoopControl
 import VeriTile.TileLang.Scale.ScalarRewrite
 import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.CursorNested
 import VeriTile.TileLang.Scale.WalkFacts
 import VeriTile.TileLang.Scale.WalkFootprint
 import VeriTile.TileLang.Scale.BuilderHome
+import VeriTile.TileLang.Scale.WriteFootprint
 import VeriTile.TileLang.Scale.WalkFootprintExtra
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
