@@ -1,7 +1,11 @@
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.LaunchRewrite
+import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
+import bench.tilelang.deepep_v1.intranode.References.DispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 
 /-! #2804 P5. Serial loops whose header the loop cursor evaluates in the frame it reaches them in
 (`Scale.Unroll.dynamic?`, `Unroll.dynPlan`), as the pin does: the trip count and the iteration
@@ -106,8 +110,27 @@ theorem dynamic_meaning (f : Expr.Frame) (vs : List Nat)
 -- A header that reads a buffer: the pin's C loop re-reads it before every iteration.
 #guard (Unroll.dynamic? [] (loop [idx `n [.integer 0]])).isNone
 example : walk [loop [idx `n [.integer 0]]] (frame []) = .error Nested.loopRefusal := by rfl'
--- A non-literal step (the pin's "undefined behavior" path).
-#guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .ident `k])).isNone
+-- #2804 P5 (option 1B): a side-effect-free constant-in-frame step (`k`, `warps - 1`) is admitted;
+-- a zero runtime step is refused by `dynPlan` (`"zero loop step"`), and a memory-reading or
+-- call step stays refused by `Unroll.dynamic?`.
+#guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .ident `k])).isSome
+#guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .binary .sub (.ident `warps) (.integer 1)])).isSome
+#guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, idx `step_buf [.integer 0]])).isNone
+#guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .call `T.shuffle_elect [.pos (.integer 32)]])).isNone
+example : walk [loop [.integer 0, .ident `n, .ident `k]] (frame [(`n, .integer 6), (`k, .integer 2)]) =
+    .ok (units [0, 2, 4]) := by rfl'
+example : walk [loop [.integer 4, .integer 0, .ident `k]] (frame [(`k, .integer (-2))]) =
+    .ok (units [4, 2]) := by rfl'
+example : walk [loop [.integer 0, .ident `n, .binary .sub (.ident `warps) (.integer 1)]]
+    (frame [(`n, .integer 7), (`warps, .integer 4)]) = .ok (units [0, 3, 6]) := by rfl'
+example : walk [loop [.integer 0, .ident `n, .ident `k]] (frame [(`n, .integer 6), (`k, .integer 0)]) =
+    .error "zero loop step" := by rfl'
+-- CTA uniformity (DL-120) still refuses a thread-dependent step around a CTA barrier.
+#guard match Nested.uniformCheck
+    [.assign (.variable `tx) (.call `T.get_thread_binding []),
+     .loop [`i] `T.serial [.pos (.integer 0), .pos (.ident `n), .pos (.ident `tx)] [.invoke `T.sync_threads []]] with
+  | .error e => e == Nested.divergentRefusal
+  | .ok _ => Bool.false
 -- A site that binds a name: the walk cannot leave the iteration's scope after it (DL-121).
 example : walk [loop [.ident `n]
     [.assign (.variable `old) (.call `T.atom_add [.pos (idx `out [.integer 0]), .pos (.integer 1)])]]
@@ -178,5 +201,70 @@ private def syncIn (bound : Value) : Statement := .loop [`i] `T.serial [.pos bou
 #guard match Nested.uniformCheck [tid, syncIn (.ident `n)] with
   | .ok _ => Bool.true
   | .error _ => Bool.false
+
+/-! ## #2804 P5 (option 1B): quoted K25/K26/K28 constant-in-frame step loops -/
+
+private def k25Loops := loopsOf VeriTile.Bench.References.DispatchPatched.programP1P2
+private def k26Loops := loopsOf VeriTile.Bench.References.CachedDispatchPatched.programP1
+private def k28Loops := loopsOf VeriTile.Bench.References.CombinePatched.programP1
+
+-- K25.17 / K25.18 (`DD:467`): `T.serial(recv_warp_id_in_rank, num_cur_recv_tokens, num_warps_per_rank)`
+private def k25Dd467 : Option Statement :=
+  k25Loops.find? fun
+    | .loop [`chunk_idx] `T.serial [_, _, .pos (.ident `num_warps_per_rank)] _ => Bool.true
+    | _ => Bool.false
+
+-- K25.19 / K25.20 (`DD:481`): `T.serial(cached_channel_head_idx + recv_thread_id_in_rank, cached_channel_tail_idx, num_threads_per_rank)`
+private def k25Dd481 : Option Statement :=
+  k25Loops.find? fun
+    | .loop [`chunk_idx] `T.serial [_, _, .pos (.ident `num_threads_per_rank)] _ => Bool.true
+    | _ => Bool.false
+
+-- K26.16 / K26.17 (`DD:709`): `T.serial(recv_warp_id_in_rank, num_cur_recv_tokens, num_warps_per_rank)`
+private def k26Dd709 : Option Statement :=
+  k26Loops.find? fun
+    | .loop [`chunk_idx] `T.serial [_, _, .pos (.ident `num_warps_per_rank)] _ => Bool.true
+    | _ => Bool.false
+
+-- K26.18 / K26.19 (`DD:722`): `T.serial(cached_channel_head_idx + recv_thread_id_in_rank, cached_channel_tail_idx, num_threads_per_rank)`
+private def k26Dd722 : Option Statement :=
+  k26Loops.find? fun
+    | .loop [`chunk_idx] `T.serial [_, _, .pos (.ident `num_threads_per_rank)] _ => Bool.true
+    | _ => Bool.false
+
+-- K28.6 / K28.7 (`DC:183`): `T.serial(send_warp_id_in_rank, num_round_tokens, warps_per_rank)`
+private def k28Dc183 : Option Statement :=
+  k28Loops.find? fun
+    | .loop [`i] `T.serial [_, _, .pos (.ident `warps_per_rank)] _ => Bool.true
+    | _ => Bool.false
+
+-- K28.19 / K28.20 (`DC:276`): `T.serial(token_start_idx + warp_id - 1, token_end_idx, warps - 1)`
+private def k28Dc276 : Option Statement :=
+  k28Loops.find? fun
+    | .loop [`token_idx] `T.serial [_, _, .pos (.binary .sub (.ident `warps) (.integer 1))] _ => Bool.true
+    | _ => Bool.false
+
+-- All six quoted K25/K26/K28 symbolic-step loops satisfy `Unroll.constantStep` (failing the old
+-- `Unroll.literalStep`), and are admitted by `Unroll.dynamic?`!
+#guard match k25Dd467 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match k25Dd481 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match k26Dd709 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match k26Dd722 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match k28Dc183 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match k28Dc276 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+
+#axiomsClean Unroll.literalStep_implies_constantStep
 
 end TileScaleCursorLoopDynamicTests

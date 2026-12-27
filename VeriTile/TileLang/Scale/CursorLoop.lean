@@ -393,19 +393,42 @@ def literalStep : Value → Bool
   | .integer _ | .neg (.integer _) => Bool.true
   | _ => Bool.false
 
-/-- #2804 P5, P5b. A serial loop whose body hides a stop and whose header is evaluated in the
-frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
-`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`): its loop form, binder and body. The
-step is a literal (`literalStep`). The header may read no buffer (`valuesReadMemory`), so the
-pin's C loop, which re-tests `i < min + extent` before every iteration, sees the value of the
-entry frame: TIR variables are immutable. The walk enters each iteration's scope (`scopeW`). -/
+/-- #2804 P5 (option 1B). A side-effect-free constant-in-frame integer step expression (integer
+literals, bound identifiers, unary negation, and pure integer arithmetic). Refuses memory reads
+(`.index`) and calls (`.call`). Non-zero step (`step ≠ 0`) is enforced at loop entry by
+`Exec.loopPlan` inside `dynPlan`. -/
+def constantStep : Value → Bool
+  | .integer _ | .ident _ => Bool.true
+  | .neg x => constantStep x
+  | .binary .add x y | .binary .sub x y | .binary .mul x y
+  | .binary .floorDiv x y | .binary .mod x y => constantStep x && constantStep y
+  | _ => Bool.false
+
+theorem literalStep_implies_constantStep {v : Value} (h : literalStep v = Bool.true) :
+    constantStep v = Bool.true := by
+  cases v with
+  | integer _ => rfl
+  | neg x =>
+    cases x with
+    | integer _ => rfl
+    | _ => simp [literalStep] at h
+  | _ => simp [literalStep] at h
+
+/-- #2804 P5, P5b, P5(1B). A serial loop whose body hides a stop and whose header is evaluated in
+the frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
+`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`, K25 `DD:467/481`, K26 `DD:709/722`,
+K28 `DC:183`): its loop form, binder and body. The step is a side-effect-free constant-in-frame
+expression (`constantStep`), with `step ≠ 0` checked by `dynPlan` (`Exec.loopPlan`). The header
+may read no buffer (`valuesReadMemory`), so the pin's C loop, which re-tests `i < min + extent`
+before every iteration, sees the value of the entry frame: TIR variables are immutable. The walk
+enters each iteration's scope (`scopeW`). -/
 def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
     match s.loopForm with
     | .ok l => match l.schedule, l.ranges with
       | .serial, [r] =>
         if Macro.anyNestedList (stop signals) body && !valuesReadMemory (loopValues l) &&
-            literalStep r.step
+            constantStep r.step
         then some (l, r.binder, body) else none
       | _, _ => none
     | .error _ => none
