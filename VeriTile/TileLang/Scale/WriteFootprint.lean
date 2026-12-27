@@ -60,6 +60,14 @@ store targets. It adds definitions and lemmas only; no existing definition chang
   - **Pending.** `Dist.step_pending_nil`: with no pending transfer and no waiting initiation, a
     step leaves none pending. The run invariant that no waiting group initiates is K23-side.
 
+- **P17d, group members** (#2804 P17d, for K23's `K23GrpNT`). `Cursor.resolveCut_writeSpace`: at a
+  `namesCut` site, every cell a member writes lies in the region of a buffer the cursor binds
+  to an operand name of the site, in the base's own space or, for a global base, in a peer's
+  global space (`WriteHome`). `Cursor.resolveCut_members` (every arm but `T.atom_add` and
+  `T.put_warp`) and `Cursor.cutAfter_members` (also `emitActions`, under `ActionsHome`):
+  every member writes only such cells and initiates no transfer (`MemberHome`). The put and
+  `T.atom_add` arms stay with the K23-side `K23SiteNames`.
+
 Scope: `storeNames` of a call counts every operand's head name, also a source operand
 (shortcut: a precise per-operator list would need one lemma per signature). The operands of an
 assigned call (`Value.callNames`) are not needed by the proofs; they only over-approximate. -/
@@ -1655,14 +1663,21 @@ end Cursor
 
 namespace Unroll
 
+private theorem replayValue_callNames : ∀ {v : Value}, replayValue v = Bool.true → v.callNames = []
+  | .ident _, _ | .integer _, _ | .boolean _, _ => rfl
+  | .neg x, h => by simpa [Value.callNames] using replayValue_callNames h
+  | .binary op x y, h => by
+    cases op <;> simp [replayValue] at h
+    all_goals simp [Value.callNames, replayValue_callNames h.1, replayValue_callNames h.2]
+  | .decimal _, h | .string _, h | .tuple _, h | .list _, h | .index _ _, h
+  | .not _, h | .conditional _ _ _, h | .call _ _, h | .layout _ _ _, h | .layoutMap _ _, h => by
+    simp [replayValue] at h
+
 theorem replayable_storeNames {s : Statement} (h : replayable s = Bool.true) : s.storeNames = [] := by
   unfold replayable at h
   split at h
   · rfl
-  · rename_i id v _
-    cases v with
-    | call _ _ => simp [replayValue] at h
-    | _ => rfl
+  · simp [Statement.storeNames, Place.storeName, replayValue_callNames h]
   · cases h
 
 theorem storeNamesL_replayable : ∀ {l : List Statement}, l.all replayable = Bool.true →
@@ -1771,92 +1786,77 @@ theorem walk_rest (p : Cursor) {N : List Name} (hN : Statement.storeNamesL p.tod
 
 end
 
-private theorem sizeOf_append_right (a b : List Statement) : sizeOf b ≤ sizeOf (a ++ b) := by
+private theorem sizeOf_append_right {α : Type} [SizeOf α] (a b : List α) :
+    sizeOf b ≤ sizeOf (a ++ b) := by
   induction a with
   | nil => exact Nat.le_refl _
-  | cons x xs ih =>
-    have hstep : sizeOf (xs ++ b) < sizeOf (x :: (xs ++ b)) := by
-      simp only [List.cons.sizeOf_spec]; omega
-    exact Nat.le_trans ih (Nat.le_of_lt hstep)
+  | cons _ _ ih =>
+    simp only [List.cons_append, List.cons.sizeOf_spec]
+    omega
 
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
 /-- UNSIGNED (#2804 P17b). **The continuation's code, one cut of the walk.** After a cut,
-also a unit iteration's (#2804 P5b), the continuation stores only to names the cursor's
-`todo` stores to. -/
+also a unit iteration's (#2804 P5b, #2804 P5 1A nested unit stack), the continuation stores only
+to names the cursor's `todo` stores to. -/
 theorem cutIn_todo {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {p : Cursor} {f : Frame} {n : Next (Except String Cursor)} {N : List Name}
     (hN : Statement.storeNamesL p.todo ⊆ N) (h : cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
   induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
-  | _ m ih =>
+  | _ k ih =>
   rw [cutIn] at h
-  cases hterm : p.terminal with
-  | some _ =>
-    rw [hterm] at h
-    exact Cursor.cutAfter_todo hN h
-  | none =>
-    cases hp : p.todo with
-    | nil =>
-      rw [hterm, hp] at h
-      exact Cursor.cutAfter_todo hN h
-    | cons s ss =>
-      rw [hterm, hp] at h
-      dsimp only at h
-      cases hu : unitHead? p.signals s with
-      | none =>
-        rw [hu] at h
-        exact Cursor.cutAfter_todo hN h
-      | some x =>
-        rw [hu] at h
-        obtain ⟨i, v, Rb, t, S⟩ := x
-        dsimp only at h
-        have hspec := unitHead_spec hu
-        have hR := hspec.2.1
-        have hs : Statement.storeNamesL (t :: S) ⊆ N := fun x hx => hN (by
-          rw [hp, hspec.1]
-          simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
-            storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx ⊢
-          exact .inl hx)
-        have hss := storeNamesL_tail (hp ▸ hN)
-        by_cases hi : f.fixed.contains i = Bool.true
-        · simp only [hi, ↓reduceIte] at h; cases h
-        · simp only [hi, Bool.false_eq_true, ↓reduceIte] at h
-          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
-          | error _ => rw [hrb] at h; cases h
-          | ok g =>
-            rw [hrb] at h
-            obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-            have hc : Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n0 := by
-              by_cases ht : (unitHead? p.signals t).isSome = Bool.true
-              · simp only [ht, ↓reduceIte] at h0
-                have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < m := by
-                  have hle := sizeOf_append_right Rb (t :: S)
-                  show sizeOf (t :: S) < m
-                  rw [← hn, hp, hspec.1]
-                  have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
-                    unfold unit; simp only [Statement.loop.sizeOf_spec]; omega
-                  have h2 : sizeOf (unit i v (Rb ++ t :: S)) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
-                    simp only [List.cons.sizeOf_spec]; omega
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := unitHead_spec hu
+      have hs : Statement.storeNamesL (t :: S) ⊆ N := fun x hx => hN (by
+        rw [hp]
+        simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+          storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx ⊢
+        exact .inl hx)
+      have hss := storeNamesL_tail (hp ▸ hN)
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc : Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n0 := by
+            split at h0
+            · have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < k := by
+                have hle := sizeOf_append_right Rb (t :: S)
+                show sizeOf (t :: S) < k
+                rw [← hn, hp]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                  unfold unit
+                  simp only [Statement.loop.sizeOf_spec]
                   omega
-                exact ih _ hlt hs h0 rfl
-              · simp only [ht, Bool.false_eq_true, ↓reduceIte] at h0
-                exact Cursor.resolveCut_todo (q := Cursor.start g S p.signals) hs h0
-            cases n0 with
-            | finish => trivial
-            | emitGroup e es k =>
-              intro vs x hx
-              obtain ⟨c, hc', hx⟩ := bind_ok hx
-              have hct := hc vs c hc'
-              unfold exitAt at hx
-              split at hx
-              · cases hx
-                intro m' hm
-                simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
-                  storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm
-                rcases hm with hm | hm
-                · exact hct hm
-                · exact hss hm
-              · cases hx
+                have h2 : sizeOf (unit i v (Rb ++ t :: S)) <
+                    sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]
+                  omega
+                omega
+              exact ih _ hlt hs h0 rfl
+            · exact Cursor.resolveCut_todo (q := Cursor.start g S p.signals) hs h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := bind_ok hx
+            have hct := hc vs c hc'
+            unfold exitAt at hx
+            split at hx
+            · cases hx
+              intro m hm
+              simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+                storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm
+              rcases hm with hm | hm
+              · exact hct hm
+              · exact hss hm
+            · cases hx
+        · cases h
+    · exact Cursor.cutAfter_todo hN h
+  · exact Cursor.cutAfter_todo hN h
 
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
 /-- UNSIGNED (#2804 P17b). **`StoreHome` and `Home` through one cut of the walk.** After a
@@ -2567,4 +2567,257 @@ theorem Cursor.resolveSt_value {q : Cursor} {a : Agent} {args : List Argument}
   cases h
   exact ⟨m, cs, _, _, _, _, mo, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl⟩
 
+end VeriTile.TileLang.Scale
+
+/-! ## P17d: the write space of a cut, and the dispatch over its arms (#2804 P17d, for K23 #2597)
+
+Proposal (c) of the K23 round-21 hand-back: `K23GrpNT` needs the space of a written cell, not
+only its region, since a local base may lie in a `num_tokens_*` region. -/
+
+namespace VeriTile.TileLang.Scale
+open Lean VeriTile.Dist VeriTile.TileLang.Exec Expr
+
+/-- UNSIGNED (#2804 P17d). **The home of a written cell.** `p` lies in the region of a buffer
+that `names` binds to a name in `M`, and its space is the buffer base's own space, or a peer
+rank's global space when the base is global (a `dst_pe` store, a word release on a peer). -/
+def WriteHome (names : List (Name × Scalar)) (M : List Name) (p : Addr) : Prop :=
+  ∃ m ∈ M, ∃ r, (m, Scalar.region r) ∈ names ∧ p.region = r.base.region ∧
+    (p.space = r.base.space ∨ ∃ g d, r.base.space = .global g ∧ p.space = .global d)
+
+/-- UNSIGNED (#2804 P17d). A group member that writes only cells satisfying `W` and initiates no
+transfer (so `FireGroup.pending_eq` applies to its group). -/
+def MemberHome (W : Addr → Prop) (x : Emission) : Prop :=
+  (∀ p ∈ x.event.writeCells, W p) ∧ ∀ tr, x.event ≠ .initiate tr
+
+namespace Cursor
+
+
+/-- UNSIGNED (#2804 P17d). `MemCut.peer` keeps the region; the space is the base's own, or a
+peer's global space of a global base on the agent's rank. -/
+theorem peer_space {a : Agent} {names : List (Name × Scalar)} {b p : Addr} {pe : Option Int}
+    (h : MemCut.peer a names b pe = .ok p) :
+    p.region = b.region ∧ (p.space = b.space ∨ ∃ g d, b.space = .global g ∧ p.space = .global d) := by
+  unfold MemCut.peer at h
+  split at h
+  all_goals simp only [bind, Except.bind, pure, Except.pure] at h
+  all_goals repeat' split at h
+  all_goals first
+    | (cases h; exact ⟨rfl, .inl rfl⟩)
+    | (cases h; exact ⟨rfl, .inr ⟨_, _, eq_of_beq ‹_›, rfl⟩⟩)
+    | (simp at h)
+
+/-- UNSIGNED (#2804 P17d). `memCell_from` with the space: the selected cell has the space and
+the region of the bound buffer's base. -/
+theorem memCell_home {q : Cursor} {v : Value} {r : Region} (h : q.memCell v = .ok r) :
+    ∃ n cs view, v = .index n cs ∧ (n, Scalar.region view) ∈ q.names ∧
+      r.base.space = view.base.space ∧ r.base.region = view.base.region := by
+  unfold Cursor.memCell at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | (simp at h; done)
+    | skip
+  all_goals (try cases h)
+  all_goals
+    rename_i hd _
+    exact ⟨_, _, _, rfl, mem_of_lookup ‹_›, select_base hd⟩
+
+theorem writeHome_of {a : Agent} {b : Addr} {pe : Option Int} {names : List (Name × Scalar)} {M : List Name} {m : Name} {r : Region} {p : Addr}
+    (hm : m ∈ M) (hr : (m, Scalar.region r) ∈ names) (hb : MemCut.peer a names b pe = .ok p)
+    (hs : b.space = r.base.space) (hg : b.region = r.base.region) : WriteHome names M p := by
+  obtain ⟨h1, h2⟩ := peer_space hb
+  refine ⟨m, hm, r, hr, h1.trans hg, ?_⟩
+  rcases h2 with h2 | ⟨g, d, h3, h4⟩
+  · exact .inl (h2.trans hs)
+  · exact .inr ⟨g, d, hs ▸ h3, h4⟩
+
+/-- UNSIGNED (#2804 P17d). **`T.st`.** The one member stores to a home cell of a buffer the
+call's operands name (`dst`, moved to the peer by `MemCut.peer`) and initiates nothing. -/
+theorem resolveSt_members {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (h : q.resolveSt a args = .ok n) :
+    ∃ x, n = .emitGroup x [] (fun _ => .ok q) ∧ MemberHome (WriteHome q.names (argHeadNames args)) x := by
+  obtain ⟨dst, r, pe, p, mo, cell, hdst, hmc, hpeer, rfl⟩ := Cursor.resolveSt_spec h
+  refine ⟨_, rfl, fun p' hp => ?_, fun _ => nofun⟩
+  simp only [Event.writeCells, Set.mem_singleton_iff] at hp
+  subst hp
+  obtain ⟨m, cs, view, rfl, hm, hs, hr⟩ := memCell_home hmc
+  exact writeHome_of (mem_argHeadNames (scaleArg_mem hdst) rfl) hm hpeer hs hr
+
+/-- UNSIGNED (#2804 P17d). **`T.sync_blocks(n)`, `T.barrier_blocks(n)`.** The group is a
+singleton. A word release bumps word `wordOn` of `n`'s region on a peer rank `d`, whose base
+is this rank's global space; an arrival or return writes no cell. None initiates. -/
+theorem resolveRendezvous_members {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {n : Name} {x : Emission} {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : q.resolveRendezvous s a release n = .ok (.emitGroup x xs k)) :
+    xs = [] ∧ MemberHome (WriteHome q.names [n]) x := by
+  obtain ⟨y, hy, -, ⟨m, hm, he⟩ | ⟨-, he⟩⟩ := resolveRendezvous_spec h
+  · simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    have hs := rendezvousSite_spec hy
+    obtain ⟨d, -, hd⟩ := releases_spec y a hs.2.2.2.2.2.2.2.2.2.2.2 _ (nextRelease_mem hm)
+    subst hd
+    refine ⟨rfl, fun p hp => ?_, fun _ => nofun⟩
+    simp only [Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq] at hp
+    subst hp
+    exact ⟨n, List.mem_singleton_self _, y.view, mem_of_lookup hs.1, rfl,
+      .inr ⟨_, _, hs.2.2.2.2.1, rfl⟩⟩
+  · simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    refine ⟨rfl, fun p hp => ?_, fun tr => ?_⟩
+    · simp only [BlocksCut.half] at hp
+      split at hp
+      · simp [Event.writeCells, BlocksCut.counter] at hp
+      · simp [Event.writeCells] at hp
+    · simp only [BlocksCut.half]
+      split <;> nofun
+
+private theorem single {P : Emission → Prop} {x : Emission} (h : P x) : ∀ y ∈ [x], P y := by
+  simpa using h
+
+/-- A member that writes no cell and initiates nothing satisfies every bound. -/
+theorem memberHome_quiet {W : Addr → Prop} {x : Emission} (hw : x.event.writeCells = ∅)
+    (hi : ∀ tr, x.event ≠ .initiate tr) : MemberHome W x :=
+  ⟨fun p hp => by rw [hw] at hp; simp at hp, hi⟩
+
+/-- UNSIGNED (#2804 P17d). The guard, `T.ld` and wait cuts emit one load or wait, and the
+block barrier one bump or wait of the phase object: no cell, no initiation. -/
+theorem guardCut_members {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {W : Addr → Prop}
+    (h : q.guardCut s a p reading mode = .ok (.emitGroup x xs k)) : ∀ y ∈ x :: xs, MemberHome W y := by
+  obtain ⟨-, c, yes, no, -, he0⟩ := guardCut_eq h
+  obtain ⟨kg, he, -, -⟩ := signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he] at he0
+  simp only [Next.emitGroup.injEq] at he0
+  obtain ⟨rfl, rfl, -⟩ := he0
+  exact single (memberHome_quiet rfl fun _ h => by cases h)
+
+theorem resolveLd_members {q : Cursor} {a : Agent} {args : List Argument} {x : Emission}
+    {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {W : Addr → Prop} (h : q.resolveLd a args = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome W y := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, -, -, -, -, -, -, he, -⟩ := resolveLd_spec h
+  simp only [Next.emitGroup.injEq] at he
+  obtain ⟨rfl, rfl, -⟩ := he
+  exact single (memberHome_quiet rfl fun _ h => by cases h)
+
+theorem resolveWait_members {q : Cursor} {a : Agent} {rel : Comm.Relation} {args : List Argument}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor} {W : Addr → Prop}
+    (h : q.resolveWait a rel args layout = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome W y := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, -, -, -, -, -, -, -, he⟩ := resolveWait_spec h
+  simp only [Next.emitGroup.injEq] at he
+  obtain ⟨rfl, rfl, -⟩ := he
+  exact single (memberHome_quiet rfl fun _ h => by cases h)
+
+theorem resolveBlockBarrier_members {q : Cursor} {s : Statement} {a : Agent} {x : Emission}
+    {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {W : Addr → Prop} (h : q.resolveBlockBarrier s a = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome W y := by
+  obtain ⟨hxs, hw⟩ := resolveBlockBarrier_writes h
+  obtain ⟨c, -, -, threads, j, -, -, -, -, he⟩ := resolveBlockBarrier_spec h
+  simp only [Next.emitGroup.injEq] at he
+  obtain ⟨rfl, rfl, -⟩ := he
+  refine single (memberHome_quiet hw fun tr => ?_)
+  simp only [SyncCut.half]
+  split <;> nofun
+
+open private resolveGuard from VeriTile.TileLang.Scale.Cursor in
+/-- UNSIGNED (#2804 P17d). **(c) 2, the dispatch over the cut arms.** At every `namesCut` site,
+every member of a group the cut emits writes only home cells (`WriteHome`) of the buffers
+that the cursor binds to the site's store names, and initiates no transfer. Arms covered:
+the guards (`branch`, `whileLoop`), `T.st`, `T.ld`, the six waits, `T.sync_threads()`,
+`T.sync_blocks` and `T.barrier_blocks` (both spellings); the refused arms emit nothing.
+**Excluded:** `T.atom_add` (all three spellings) and `T.put_warp` (both plans), the sites with
+`namesCut = false`. They stay with the K23-side obligation `K23SiteNames` (#2597), that no
+reachable walk stops at one. -/
+theorem resolveCut_members {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hs : s.namesCut = Bool.true) (h : q.resolveCut s a layout = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome (WriteHome q.names s.storeNames) y := by
+  have st : ∀ {args}, q.resolveSt a args = .ok (.emitGroup x xs k) →
+      ∀ y ∈ x :: xs, MemberHome (WriteHome q.names (argHeadNames args)) y := fun h => by
+    obtain ⟨y, hy, hm⟩ := resolveSt_members h
+    simp only [Next.emitGroup.injEq] at hy
+    obtain ⟨rfl, rfl, -⟩ := hy
+    exact single hm
+  have rv : ∀ {release n}, q.resolveRendezvous s a release n = .ok (.emitGroup x xs k) →
+      ∀ y ∈ x :: xs, MemberHome (WriteHome q.names [n]) y := fun h => by
+    obtain ⟨rfl, hm⟩ := resolveRendezvous_members h
+    exact single hm
+  unfold resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | contradiction
+    | exact (resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_members hg
+    | exact st h
+    | exact resolveLd_members h
+    | exact resolveWait_members h
+    | exact resolveBlockBarrier_members h
+    | exact rv h
+
+
+/-- UNSIGNED (#2804 P17d). **(c) 1, the write space of a resolved cut.** Every cell a member of
+a cut's group writes lies in the region of a buffer the cursor binds to one of the site's
+operand names; its space is the base's own space, or `.global d` for a peer `d` of a global
+base. -/
+theorem resolveCut_writeSpace {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hs : s.namesCut = Bool.true) (h : q.resolveCut s a layout = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, ∀ p ∈ y.event.writeCells, WriteHome q.names s.storeNames p :=
+  fun y hy => (resolveCut_members hs h y hy).1
+
+/-- UNSIGNED (#2804 P17d). The issued events of a terminal action list write only cells
+satisfying `W` and initiate nothing. A terminal resolver is source-specific, so this is a
+premise; a cursor without a terminal (`terminal = none`, as in K23) needs none. -/
+def ActionsHome (W : Addr → Prop) (ops : List Action) : Prop :=
+  ∀ e v, Action.issue e v ∈ ops → ∀ a, MemberHome W ⟨a, e, v⟩
+
+/-- UNSIGNED (#2804 P17d). **`emitActions`.** The group is one issued action of the list, or the
+load of a `put_block` copy, which writes no cell and initiates nothing. -/
+theorem emitActions_members {W : Addr → Prop} {a : Agent} {ops : List Action} {x : Emission}
+    {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hops : ActionsHome W ops) (h : emitActions a ops = .emitGroup x xs k) :
+    ∀ y ∈ x :: xs, MemberHome W y := by
+  match ops, h with
+  | .issue e v :: _, h =>
+    simp only [emitActions, Next.emitGroup.injEq] at h
+    obtain ⟨rfl, rfl, -⟩ := h
+    exact single (hops e v List.mem_cons_self a)
+  | .copy _ _ :: _, h =>
+    simp only [emitActions, Next.emitGroup.injEq] at h
+    obtain ⟨rfl, rfl, -⟩ := h
+    exact single (memberHome_quiet rfl fun _ h => by cases h)
+
+/-- UNSIGNED (#2804 P17d). **(c) 2 at `cutAfter`: the dispatch over every `resolveCut` arm and
+`emitActions`.** If the next site is a `namesCut` site whose home cells satisfy `W`, and a
+terminal's issued actions satisfy `W` (`ActionsHome`), every member of the next group writes
+only cells satisfying `W` and initiates no transfer. For K23 take `W := NotNT`; a unit
+iteration's cut (`Unroll.cutIn`) is a `resolveCut` at the body's first statement, where
+`resolveCut_members` applies directly. -/
+theorem cutAfter_members {ctx : Worker} {p : Cursor}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {f : Frame} {x : Emission}
+    {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    {W : Addr → Prop}
+    (hs : ∀ s ss, p.rest = s :: ss → s.namesCut = Bool.true ∧ ∀ c, WriteHome f.names s.storeNames c → W c)
+    (hT : ∀ R ops, p.terminal = some R → R {f with memory := .single default} = .ok ops → ActionsHome W ops)
+    (h : p.cutAfter ctx layout f = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome W y := by
+  unfold cutAfter at h
+  split at h
+  · cases h
+  · rename_i s ss _ hr
+    obtain ⟨hn, hw⟩ := hs s ss hr
+    exact fun y hy => (resolveCut_members hn h y hy).imp_left fun h1 c hc => hw c (h1 c hc)
+  · cases h
+  · rename_i R hR _
+    obtain ⟨ops, hops, hk⟩ := bind_ok h
+    exact emitActions_members (hT R ops hR hops) (Except.ok.inj hk)
+
+end Cursor
 end VeriTile.TileLang.Scale
