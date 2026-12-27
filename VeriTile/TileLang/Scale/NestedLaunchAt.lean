@@ -2,6 +2,7 @@ import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.ThreadLaunchAt
 import VeriTile.TileLang.Scale.ScalarRewrite
 import VeriTile.TileLang.Scale.VectorizedDesugar
+import VeriTile.TileLang.Scale.ShuffleElect
 
 /-! UNSIGNED (F15, #2804). One launch with the nested-site walk (F7a/F7b, #2821), the per-thread
 library (F10b/F10c, #2828/#2844), P3 scalar rewrites (`ScalarRewrite`, #2992), and P5(3A)
@@ -895,48 +896,87 @@ theorem preLowerBody_id_of_no_bool {a : ScaleArgs} {body : List Statement}
     preLowerBody a body = .ok body :=
   preLowerBody_id a hp (by simp [ht, boolTensorNamesOfStmts_of_noBoolAnnot body hb]) hv
 
-/-- UNSIGNED (#2804 P3 / P5(3A)). Start function with optional extra non-bool allocations. -/
-def generatedStartWith (extraAllocs : List Allocation) (a : ScaleArgs) (σ : DistState)
+/-- UNSIGNED (#2804 P3 / P5(3A) / P4). Start function with optional extra non-bool allocations
+and elected lane `ℓ`: applies `preLowerBodyWith` (`ScalarRewrite` + `VectorizedDesugar`) before
+`ShuffleElect.generatedStartAt ℓ` (`WarpShuffle.generatedStart` + `ShuffleElect.lowerL ℓ`). -/
+def generatedStartWithAt (ℓ : Nat) (extraAllocs : List Allocation) (a : ScaleArgs) (σ : DistState)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
     Except String Cursor := do
   let body' ← preLowerBodyWith extraAllocs a body
-  WarpShuffle.generatedStart a σ body' signals floats
+  ShuffleElect.generatedStartAt ℓ a σ body' signals floats
 
-/-- UNSIGNED (#2804 P3 / P5(3A)). Start function for `Nested.threadLaunchAt`: applies
-`preLowerBody` (`ScalarRewrite` + `VectorizedDesugar`) before `WarpShuffle.generatedStart`. -/
+/-- UNSIGNED (#2804 P3 / P5(3A) / P4). Start function at elected lane `ℓ`. -/
+def generatedStartAt (ℓ : Nat) (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor :=
+  generatedStartWithAt ℓ [] a σ body signals floats
+
+/-- UNSIGNED (#2804 P3 / P5(3A) / P4). Start function with optional extra non-bool allocations
+at elected lane `0` (matching CUDA/DeepEP `DL-152`). -/
+def generatedStartWith (extraAllocs : List Allocation) (a : ScaleArgs) (σ : DistState)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    Except String Cursor :=
+  generatedStartWithAt 0 extraAllocs a σ body signals floats
+
+/-- UNSIGNED (#2804 P3 / P5(3A) / P4). Start function for `Nested.threadLaunchAt`: applies
+`preLowerBody` (`ScalarRewrite` + `VectorizedDesugar`) before `ShuffleElect.generatedStartAt 0`. -/
 def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Except String Cursor :=
-  generatedStartWith [] a σ body signals floats
+  generatedStartWithAt 0 [] a σ body signals floats
 
-theorem generatedStartWith_eq_warp {extraAllocs : List Allocation} {a : ScaleArgs} {σ : DistState}
+theorem generatedStartWithAt_eq_elect {ℓ : Nat} {extraAllocs : List Allocation} {a : ScaleArgs}
+    {σ : DistState} {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    (hpre : preLowerBodyWith extraAllocs a body = .ok body) :
+    generatedStartWithAt ℓ extraAllocs a σ body signals floats =
+      ShuffleElect.generatedStartAt ℓ a σ body signals floats := by
+  simp only [generatedStartWithAt, hpre, bind, Except.bind]
+
+theorem generatedStartWith_eq_elect {extraAllocs : List Allocation} {a : ScaleArgs} {σ : DistState}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     (hpre : preLowerBodyWith extraAllocs a body = .ok body) :
     generatedStartWith extraAllocs a σ body signals floats =
+      ShuffleElect.generatedStartAt 0 a σ body signals floats :=
+  generatedStartWithAt_eq_elect hpre
+
+theorem generatedStart_eq_elect {a : ScaleArgs} {σ : DistState} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats}
+    (hpre : preLowerBody a body = .ok body) :
+    generatedStart a σ body signals floats =
+      ShuffleElect.generatedStartAt 0 a σ body signals floats :=
+  generatedStartWithAt_eq_elect hpre
+
+theorem generatedStartWith_eq_warp {extraAllocs : List Allocation} {a : ScaleArgs} {σ : DistState}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    (hpre : preLowerBodyWith extraAllocs a body = .ok body)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
+    generatedStartWith extraAllocs a σ body signals floats =
       WarpShuffle.generatedStart a σ body signals floats := by
-  simp only [generatedStartWith, hpre, bind, Except.bind]
+  rw [generatedStartWith_eq_elect hpre, ShuffleElect.generatedStartAt_of_not_hasElect he]
 
 theorem generatedStartWith_none {extraAllocs : List Allocation} {a : ScaleArgs} {σ : DistState}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
     (hpre : preLowerBodyWith extraAllocs a body = .ok body)
     (hr : ThreadReturn.hasReturn body = Bool.false)
-    (hw : (WarpShuffle.rewrite body).2 = 0) :
+    (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
     generatedStartWith extraAllocs a σ body signals floats =
       a.initialCursor σ body signals floats := by
-  rw [generatedStartWith_eq_warp hpre, WarpShuffle.generatedStart_none hr hw]
+  rw [generatedStartWith_eq_warp hpre he, WarpShuffle.generatedStart_none hr hw]
 
 theorem generatedStart_eq_warp {a : ScaleArgs} {σ : DistState} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats}
-    (hpre : preLowerBody a body = .ok body) :
+    (hpre : preLowerBody a body = .ok body)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
     generatedStart a σ body signals floats = WarpShuffle.generatedStart a σ body signals floats :=
-  generatedStartWith_eq_warp hpre
+  generatedStartWith_eq_warp hpre he
 
 theorem generatedStart_none {a : ScaleArgs} {σ : DistState} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats}
     (hpre : preLowerBody a body = .ok body)
     (hr : ThreadReturn.hasReturn body = Bool.false)
-    (hw : (WarpShuffle.rewrite body).2 = 0) :
+    (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
     generatedStart a σ body signals floats = a.initialCursor σ body signals floats :=
-  generatedStartWith_none hpre hr hw
+  generatedStartWith_none hpre hr hw he
 
 /-- UNSIGNED (F15, #2804). The nested-site thread launch with the per-thread library: `T.fill`,
 `T.clear` and the admitted `T.copy` pairs build the thread's share of the pinned partition
@@ -986,14 +1026,15 @@ theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch U
   rw [threadLaunchAt_program h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- UNSIGNED (F15, #2804). A body unaffected by `preLowerBody` with no `T.thread_return()` and no
-warp exchange site (#2804 P12 / F11 / P3 / P5(3A)) that passes `uniformCheck` starts as
-`Scale.threadLaunchAt` does. -/
+/-- UNSIGNED (F15, #2804). A body unaffected by `preLowerBody` with no `T.thread_return()`, no
+warp exchange site, and no `T.shuffle_elect` (#2804 P12 / F11 / P3 / P4 / P5(3A)) that passes
+`uniformCheck` starts as `Scale.threadLaunchAt` does. -/
 theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} (h : uniformCheck body = .ok ())
     (hr : ThreadReturn.hasReturn body = Bool.false)
     (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : ShuffleElect.hasElectL body = Bool.false)
     (hpre : ∀ actor a, threads actor = some a → preLowerBody a body = .ok body) :
     (threadLaunchAt plan env σ threads body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start := by
@@ -1005,12 +1046,12 @@ theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ 
   | some a =>
     simp only [Option.map_some]
     split
-    · exact congrArg some (generatedStart_none (hpre actor a ht) hr hw)
+    · exact congrArg some (generatedStart_none (hpre actor a ht) hr hw he)
     · rfl
 
-/-- UNSIGNED (#2804 P3 / P5(3A) / P12 / F11). A participating thread of a body passing
+/-- UNSIGNED (#2804 P3 / P4 / P5(3A) / P12 / F11). A participating thread of a body passing
 `ThreadReturn.uniformCheck` starts at `Nested.generatedStart` (`ScalarRewrite` +
-`VectorizedDesugar` + `WarpShuffle.generatedStart`). -/
+`VectorizedDesugar` + `ShuffleElect.generatedStartAt 0`). -/
 theorem threadLaunchAt_start_pre {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
@@ -1019,17 +1060,30 @@ theorem threadLaunchAt_start_pre {plan : Ops.FillPlan} {env : Dist.Launch Unit}
       some (generatedStart a σ body signals floats) := by
   simp [threadLaunchAt, h, hu]
 
-/-- UNSIGNED (#2804 P12 / F11). With a warp exchange site or `T.thread_return()` and a body
-unaffected by `preLowerBody`, a participating thread starts at `WarpShuffle.generatedStart`
-(DL-154, DL-158, DL-159). -/
-theorem threadLaunchAt_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+/-- UNSIGNED (#2804 P4 / P12 / F11). With a body unaffected by `preLowerBody`, a participating
+thread passing `ThreadReturn.uniformCheck` starts at `ShuffleElect.generatedStartAt 0`
+(DL-152, DL-154, DL-158, DL-159). -/
+theorem threadLaunchAt_start_elect {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
     (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ())
     (hpre : preLowerBody a body = .ok body) :
     (threadLaunchAt plan env σ threads body signals floats).start a.threadAgent =
+      some (ShuffleElect.generatedStartAt 0 a σ body signals floats) := by
+  rw [threadLaunchAt_start_pre h hu, generatedStart_eq_elect hpre]
+
+/-- UNSIGNED (#2804 P12 / F11). With a warp exchange site or `T.thread_return()` and a body
+unaffected by `preLowerBody` with no `T.shuffle_elect`, a participating thread starts at
+`WarpShuffle.generatedStart` (DL-154, DL-158, DL-159). -/
+theorem threadLaunchAt_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ())
+    (hpre : preLowerBody a body = .ok body)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
+    (threadLaunchAt plan env σ threads body signals floats).start a.threadAgent =
       some (WarpShuffle.generatedStart a σ body signals floats) := by
-  rw [threadLaunchAt_start_pre h hu, generatedStart_eq_warp hpre]
+  rw [threadLaunchAt_start_pre h hu, generatedStart_eq_warp hpre he]
 
 /-- UNSIGNED (F15 / F11, #2804). A body failing `ThreadReturn.uniformCheck` starts no participant
 (DL-120, DL-154). -/
