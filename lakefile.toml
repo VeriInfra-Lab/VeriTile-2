@@ -969,6 +969,7 @@ globs = [
   "tests.lean.TileScaleCursorNested",
   "tests.lean.TileScaleNestedLaunchAt",
   "tests.lean.TileScaleLaunchRewrite",
+  "tests.lean.TileScaleScalarAlloc",
   "tests.lean.TileScaleUniformCells",
   "tests.lean.TileScaleBoundConsts",
   "tests.lean.TileScaleBoundDynamic",
