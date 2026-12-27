@@ -256,7 +256,7 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `k22TailInv_of_segInv` under the bundle `K22Count2Prem` and the named premises `ha`, `hL`,
    `hsum`, `hout` and `hown`. `genK22C_run_seg4_frameW` and `genK22C_run_seg4_noConflictW` are the
    round-18 statements without `hfr4`; the round-18 statements stay.
-31. **A witness with the four tensors (round 20, §37).** `k22WArgsT 8 2` is writer 1's witness
+31. **A witness with the four tensors (round 20, §37).** `k22WArgsTens 8 2` is writer 1's witness
    launch with the four kernel parameters as rank 0's global tensors for two tokens.
    `k22Bound_witness_tensors` shows on its bound start frame, at a memory holding the `topk_idx`
    values, `K22TopkInput` (`htopk` of `genK22C_segExtra_launchBound`), `hept` and `hfree` there,
@@ -421,6 +421,15 @@ meets the premises of §§8, 10, 12 or 16; §§11 and 14 show them satisfiable o
    `LoweredAllocs` stays a named configuration premise (`Program.threadBody` runs the
    well-founded lowering of `Scale.scopedBody`). Deprecation notes mark the vacuous lemmas of the
    round-35 sweep.
+53. **The whole-launch table (round 37, §59).** After the merge of writer 1's round 56 the chain
+   from the initial pair is empty on every table that leaves an in-range hand thread unmatched, so
+   the CTA-8 table `k22WThreadsR` gives an empty chain (`k22WR_reach_empty`) and the §57/§58
+   instances on it are labeled vacuous. `k22WFR_localStepR_initCasesRPB_pinnedE` restates the
+   pinned `…RPB` on writer 1's `k22WThreadsF` (9 CTAs × 256 threads), with the bounded `hall`
+   (`k22WFR_hall`), `hros`/`hinit` on `k22WEnvR` (`k22WFR_hros`) and `hP` (`k22WFR_hP`) proved and
+   writer 1's `k22WS_*` table facts. Left: `LoweredAllocs`, `K22EscapeLabels`, the `int32` range
+   of `tk`, and the chain premises `hpin0`, `hscS` and `hrows`. The merge forced the rename of the
+   round-20 witness `k22WArgsT` to `k22WArgsTens` (writer 1 now declares `k22WArgsT`).
 
 **Not covered:** that every rank-CTA occurrence
 of a run is classified as pre-barrier, `K22SegOcc` or after the round-1 return. §§23 and 25 give
@@ -9321,7 +9330,7 @@ theorem genK22C_run_seg4_noConflictW (env : Dist.Launch Unit) (σ : DistState)
 /-! ## 37. A witness with the four tensors (round 20)
 
 `k22Bound_witness_segExtra` and `k22Bound_witness_count2` use writer 1's witness launch, which has
-no tensors. `k22WArgsT bx nt` adds the four kernel parameters (`DL:78`) as rank 0's global tensors
+no tensors. `k22WArgsTens bx nt` adds the four kernel parameters (`DL:78`) as rank 0's global tensors
 with the reference shapes for `nt` tokens: `topk_idx` (`[nt, 8]`, int64), `is_token_in_rank`
 (`[nt, 8]`), `num_tokens_per_rank` (`[8]`) and `num_tokens_per_expert` (`[32]`). On a memory
 `k22WMem v` with any cells `v`, `k22Bound_witness_tensors` shows the tensor premises together on
@@ -9340,15 +9349,17 @@ def k22WTensorsT (nt : Nat) : List (Name × Expr.Scalar) :=
    (`num_tokens_per_expert,
      .region ⟨⟨.global 0, "num_tokens_per_expert", 0⟩, Expr.denseAxes [32], .int, Bool.false⟩)]
 
-/-- Writer 1's witness arguments `k22WArgs bx k22WCaps` with the four tensors for `nt` tokens. -/
-def k22WArgsT (bx nt : Nat) : ScaleArgs := { k22WArgs bx k22WCaps with tensors := k22WTensorsT nt }
+/-- Writer 1's witness arguments `k22WArgs bx k22WCaps` with the four tensors for `nt` tokens.
+Renamed from `k22WArgsT` in round 37, forced by the merge: writer 1's round 56 declares
+`k22WArgsT` (one thread of the pinned table). -/
+def k22WArgsTens (bx nt : Nat) : ScaleArgs := { k22WArgs bx k22WCaps with tensors := k22WTensorsT nt }
 
 /-- A one-rank memory with cells `v`. -/
 def k22WMem (v : Addr → VeriTile.Triton.MemCell) : DistState :=
   { DistState.single default with cell := v }
 
 /-- UNSIGNED (round 20). **The tensor premises hold together on a witness launch with tensors**:
-on rank CTA 8 of `k22WArgsT 8 2` (two tokens) and the memory `k22WMem v`, for every `L` with two
+on rank CTA 8 of `k22WArgsTens 8 2` (two tokens) and the memory `k22WMem v`, for every `L` with two
 tokens, `topK = 8` and eight ranks whose `topk_idx` values are 32-bit and held by `v`. Not covered:
 `hnt` (`num_tokens` is not bound, #2804 P16) and `hcells` (a memory fact along the run). -/
 theorem k22Bound_witness_tensors (L : LayoutParams) (hT : L.numTokens = 2) (hK : L.topK = 8)
@@ -9356,17 +9367,17 @@ theorem k22Bound_witness_tensors (L : LayoutParams) (hT : L.numTokens = 2) (hK :
     (hv : ∀ (t : Fin L.numTokens) (j : Fin L.topK),
       v ⟨.global 0, "topk_idx", t.val * L.topK + j.val⟩ = .of .int (L.topkIdx t j))
     (hrng : ∀ (t : Fin L.numTokens) (j : Fin L.topK), -2^31 ≤ L.topkIdx t j ∧ L.topkIdx t j < 2^31) :
-    ∃ g0, (k22WArgsT 8 2).toExecFrameBound (k22WMem v) none = .ok g0 ∧
+    ∃ g0, (k22WArgsTens 8 2).toExecFrameBound (k22WMem v) none = .ok g0 ∧
       K22TopkInput L 0 g0 ∧
       (∃ r, g0.names.lookup `is_token_in_rank = some (.region r) ∧
         r.base = ⟨.global 0, "is_token_in_rank", 0⟩ ∧
         r.axes = Expr.denseAxes [L.numTokens, L.numRanks]) ∧
       (∃ r, g0.names.lookup `num_tokens_per_rank = some (.region r) ∧
         r.base = ⟨.global 0, "num_tokens_per_rank", 0⟩ ∧ r.axes = Expr.denseAxes [L.numRanks]) ∧
-      (k22WArgsT 8 2).tensors.lookup `experts_per_rank = none ∧
-      (∀ m ∈ k22TokNames, (k22WArgsT 8 2).tensors.lookup m = none ∧
-        (k22WArgsT 8 2).consts.lookup m = none) ∧
-      K22PinnedTensors 0 (k22WArgsT 8 2) ∧
+      (k22WArgsTens 8 2).tensors.lookup `experts_per_rank = none ∧
+      (∀ m ∈ k22TokNames, (k22WArgsTens 8 2).tensors.lookup m = none ∧
+        (k22WArgsTens 8 2).consts.lookup m = none) ∧
+      K22PinnedTensors 0 (k22WArgsTens 8 2) ∧
       g0.names.lookup `threads = some (.integer 256) ∧
       g0.names.lookup `experts_per_rank = some (.integer 4) := by
   refine ⟨_, rfl, ⟨⟨_, rfl, rfl, by rw [hT, hK], rfl, rfl, fun t j => hv t j⟩, by rw [hK]; rfl,
@@ -9376,7 +9387,7 @@ theorem k22Bound_witness_tensors (L : LayoutParams) (hT : L.numTokens = 2) (hK :
   simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl <;> exact ⟨rfl, rfl⟩
   intro n r hm
-  simp only [k22WArgsT, k22WTensorsT, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq,
+  simp only [k22WArgsTens, k22WTensorsT, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq,
     Expr.Scalar.region.injEq] at hm
   rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact ⟨rfl, by decide⟩
 
@@ -19609,7 +19620,7 @@ the environment `k22WEnvR env0`, the table `k22WThreadsB 8`, the layout `k22WL t
 environment `k22WEnvR env0` also `hinit`, `hinitK` (`genK22C_hinitK_of_hinit`) and `hros`
 (`genK22C_hros_ofP` from `hP`). The premises left are stated on this launch. `hall` is false on
 this table (`k22WThreadsB_hall_not`), so the instance is vacuous until the table holds the CTA's 256
-threads. -/
+threads. **Vacuous (round 37, text only):** stated only on the one-thread table `k22WThreadsB 8`, whose chain from the initial pair is empty (writer 1's `k22WB_reach_empty`). Superseded by `k22WFR_localStepR_initCasesRPB_pinnedE`. -/
 theorem k22W_localStepR_initCasesRPB_pinned (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
     (σ : DistState) (cfg : K22BarrierCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (initH : DistState) {u0 : Config K22PC}
@@ -19685,7 +19696,7 @@ theorem k22WArgsR_agent (tx : Nat) :
     ScaleArgs.linearThreadIdx, warpSize, Layout.layoutCta]
 
 /-- UNSIGNED (round 35). **The 256-thread table of the pinned rank CTA `8`**: thread `t < 256` of
-CTA `layoutCta 0 8`, in warp `t / 32`, runs `k22WArgsR t`; no other agent participates. -/
+CTA `layoutCta 0 8`, in warp `t / 32`, runs `k22WArgsR t`; no other agent participates. **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). The whole-launch table is writer 1's `k22WThreadsF`. -/
 def k22WThreadsR : Agent → Option ScaleArgs
   | .thread c g t => if c = Layout.layoutCta 0 8 ∧ g = t / 32 ∧ t < 256 then some (k22WArgsR t) else none
   | _ => none
@@ -19705,7 +19716,7 @@ theorem k22WThreadsR_self {tx : Nat} (htx : tx < 256) :
   rw [k22WArgsR_agent]
   simp [k22WThreadsR, htx]
 
-/-- UNSIGNED (round 35). **The bounded `hall` on the 256-thread table.** -/
+/-- UNSIGNED (round 35). **The bounded `hall` on the 256-thread table.** **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by `k22WFR_hall`. -/
 theorem k22WThreadsR_hall (tk : Fin 64 → Fin 8 → Int) :
     ∀ bx, (k22WL tk).smBegin ≤ bx → bx < (k22WL tk).numSMs → ∀ t, t < 256 → ∃ o : ScaleArgs,
       k22WThreadsR o.threadAgent = some o ∧
@@ -19717,7 +19728,7 @@ theorem k22WThreadsR_hall (tk : Fin 64 → Fin 8 → Int) :
   subst hb
   exact ⟨_, k22WThreadsR_self ht, k22WArgsR_agent t⟩
 
-/-- UNSIGNED (round 35). The 256-thread table has no thread in an expert CTA `bx < smBegin`. -/
+/-- UNSIGNED (round 35). The 256-thread table has no thread in an expert CTA `bx < smBegin`. **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Used only by the `k22WThreadsR` instances. -/
 theorem k22WThreadsR_noExp (tk : Fin 64 → Fin 8 → Int) {bx tx : Nat} {a : ScaleArgs}
     (hbx : bx < (k22WL tk).smBegin) (h : k22WThreadsR a.threadAgent = some a)
     (hagt : a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx) : False := by
@@ -19748,7 +19759,7 @@ theorem k22WArgsR_dyn {tx : Nat} (htx : tx < 256) (dims : List (Name × Expr.Sca
   rfl
 
 /-- UNSIGNED (round 35). **`hlc`, `hctx`, `hal` and `htkA` on the 256-thread table** (with
-`k22W_initCasesRP_args` for the table-free premises). -/
+`k22W_initCasesRP_args` for the table-free premises). **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by writer 1's `k22WS_args`. -/
 theorem k22WR_initCasesRP_args (tk : Fin 64 → Fin 8 → Int) (cfg : K22BarrierCfg) :
     LoweredConsts k22WThreadsR cfg k22WBindings ∧
     (∀ a : ScaleArgs, k22WThreadsR a.threadAgent = some a → a.worker.allocs = k22Allocs) ∧
@@ -19771,7 +19782,7 @@ theorem k22WR_initCasesRP_args (tk : Fin 64 → Fin 8 → Int) (cfg : K22Barrier
     rw [hn]
     exact ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
-/-- UNSIGNED (round 35). **`hviews` on the 256-thread table**, over every memory. -/
+/-- UNSIGNED (round 35). **`hviews` on the 256-thread table**, over every memory. **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by writer 1's `k22WS_hviews`. -/
 theorem k22WR_initCasesRP_views (tk : Fin 64 → Fin 8 → Int) (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) :
     ∀ {b tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, (k22WL tk).smBegin ≤ b →
@@ -19847,7 +19858,7 @@ def K22StorageP18 (a : ScaleArgs) : Prop :=
 /-- UNSIGNED (round 35, candidate). **`hP` on the 256-thread table from the start table at `σ`**:
 the frame of each thread's bundle is its dynamic start frame at `σ`, which exists by `hstartR`
 (`genK22C_startFrame_at`); the other fields are computed on `k22WArgsR tx`, except the storage
-fields (`K22StorageP18`, row P18). -/
+fields (`K22StorageP18`, row P18). **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by `k22WFR_hP`. -/
 theorem k22WR_hP (tk : Fin 64 → Fin 8 → Int) (env : Dist.Launch Unit) (σ : DistState)
     (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (hc : LoweredAllocs cfg)
     (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, (k22WL tk).smBegin ≤ bx →
@@ -19916,7 +19927,7 @@ and the clear configuration `{}`. Discharged: the layout and argument premises
 (`k22W_initCasesRP_args`, `k22WR_initCasesRP_args`), `hviews` (`k22WR_initCasesRP_views`), `hall`
 (`k22WThreadsR_hall`), `hSM`, `hLb`, `hinit`, `hinitK` and `hros` (on `k22WEnvR env0`), `hstartE`
 and `hpin0` (vacuous: the table has no expert CTA, `k22WThreadsR_noExp`), and `hP` (`k22WR_hP`,
-from `hstartR`, `hc` and the storage premise). The premises left are stated on this launch. -/
+from `hstartR`, `hc` and the storage premise). The premises left are stated on this launch. **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by `k22WFR_localStepR_initCasesRPB_pinnedE`. -/
 theorem k22WR_localStepR_initCasesRPB_pinned (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
     (σ : DistState) (cfg : K22BarrierCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (initH : DistState) {u0 : Config K22PC}
@@ -19985,7 +19996,7 @@ theorem k22StorageP18_of (h : K22EscapeLabels) (a : ScaleArgs) : K22StorageP18 a
     rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
 
 /-- UNSIGNED (round 36, candidate). **`k22WR_localStepR_initCasesRPB_pinned` with the storage
-premise reduced to `K22EscapeLabels`** (`k22StorageP18_of`); the same proof otherwise. -/
+premise reduced to `K22EscapeLabels`** (`k22StorageP18_of`); the same proof otherwise. **Vacuous (round 37, text only):** stated only on the CTA-8 table `k22WThreadsR`, whose chain from the initial pair is empty (`k22WR_reach_empty`). Superseded by `k22WFR_localStepR_initCasesRPB_pinnedE`. -/
 theorem k22WR_localStepR_initCasesRPB_pinnedE (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
     (σ : DistState) (cfg : K22BarrierCfg) (he : cfg.expertBarrier = Bool.true)
     (hr : cfg.rankBarrier = Bool.true) (initH : DistState) {u0 : Config K22PC}
@@ -20022,5 +20033,185 @@ theorem k22WR_localStepR_initCasesRPB_pinnedE (tk : Fin 64 → Fin 8 → Int) (e
     hstartR hctx hal hscS hrows _ hlc hsc00 (k22WR_initCasesRP_views tk cfg {}) htkC htkA
     (genK22C_hros_ofP hro hP) (genK22C_hinitK_of_hinit hinit) hP (k22WThreadsR_hall tk)
     (k22WL_hLb tk) s u c tx s' hre hstp
+
+/-! ### Round 37 (§59): the pinned `…RPB` on the whole-launch table `k22WThreadsF`
+
+Writer 1's round 56 shows that the chain from the initial pair is empty on every table that leaves
+an in-range hand thread unmatched (`k22Reach_initial_empty`), so the CTA-8 table `k22WThreadsR` of
+§57 gives an empty chain (`k22WR_reach_empty`) and its results are vacuous. Only the whole-launch
+table `k22WThreadsF` (all 9 CTAs × 256 threads) has a non-empty chain (`k22WF_reach_initial`).
+This section restates the pinned `…RPB` instance on it, with the environment `k22WEnvR env0`, the
+launch state `k22WMemTk tk`, `k22WCfg` and `k22WClear`. Proved here: the bounded `hall`
+(`k22WFR_hall`), `hros` and `hinit` on `k22WEnvR` (`k22WFR_hros`, `k22WEnvR_roster_hinit`), and
+`hP` (`k22WFR_hP`, with `K22EscapeLabels`); writer 1's `k22WS_*` lemmas give `hlc`, `hctx`, `hal`,
+`htkA`, `hviews`, `hstartE`, `hstartR`, `htkC` and `hsc00`. The CTA-8 table now has expert
+CTAs `0`–`7`, so `hstartE` and `hpin0` are no longer vacuous: `hstartE` is writer 1's start table
+and `hpin0` stays a chain premise. -/
+
+/-- UNSIGNED (round 37). **The chain from the initial pair is empty on the CTA-8 table
+`k22WThreadsR`**: thread `0` of CTA `0` is in range and unmatched (writer 1's
+`k22Reach_initial_empty`). So every result stated only on `k22WThreadsR` is vacuous. -/
+theorem k22WR_reach_empty (tk : Fin 64 → Fin 8 → Int) (env : Dist.Launch Unit) (σ : DistState)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (initH σ0 : DistState)
+    (u0 : Config K22PC) (s : Config (Except String Cursor)) (u : Config K22PC) :
+    ¬ K22Reach env σ k22WThreadsR k22WVals cfg clearCfg (k22WL tk) 0 initH
+      ((genLaunchC env σ k22WThreadsR k22WVals cfg clearCfg).initial σ0) u0 s u := by
+  refine k22Reach_initial_empty env σ _ _ cfg clearCfg _ 0 initH σ0 (bx := 0) (tx := 0)
+    (by rw [k22WL_numSMs]; decide) (by simp [k22WL]) ?_ u0 s u
+  rintro ⟨a, hth, hag⟩
+  obtain ⟨t, -, -, hx⟩ := k22WThreadsR_some hth
+  rw [hx] at hag
+  simp [Layout.layoutCta] at hag
+
+/-- UNSIGNED (round 37). **The bounded `hall` on the whole-launch table** `k22WThreadsF`: every
+thread `t < 256` of every CTA `bx < 9` is in it, at its own agent. -/
+theorem k22WFR_hall (tk : Fin 64 → Fin 8 → Int) :
+    ∀ bx, (k22WL tk).smBegin ≤ bx → bx < (k22WL tk).numSMs → ∀ t, t < 256 → ∃ o : ScaleArgs,
+      k22WThreadsF o.threadAgent = some o ∧
+        o.threadAgent = .thread (Layout.layoutCta 0 bx) (t / 32) t := by
+  intro bx _ h2 t ht
+  rw [k22WL_numSMs] at h2
+  exact ⟨_, k22WThreadsS_self rfl h2 ht, k22WArgsT_agent bx t⟩
+
+/-- UNSIGNED (round 37, candidate). **`hP` on the whole-launch table from the start table at
+`σ`**: the rank CTA of the pinned layout is `8`, whose threads run `k22WArgsT 8 tx`, which is
+`k22WArgsR tx`; the proof is `k22WR_hP`'s on that table. -/
+theorem k22WFR_hP (tk : Fin 64 → Fin 8 → Int) (env : Dist.Launch Unit) (σ : DistState)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (hc : LoweredAllocs cfg)
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, (k22WL tk).smBegin ≤ bx →
+      k22WThreadsF a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ k22WThreadsF k22WVals cfg clearCfg).initial σ).pc a.threadAgent =
+          some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg 0 k22WVals k22WThreadsF a bx tx f0)
+    (hst : ∀ tx, tx < 256 → K22StorageP18 (k22WArgsR tx)) :
+    ∀ bx, (k22WL tk).smBegin ≤ bx → ∀ b : ScaleArgs, k22WThreadsF b.threadAgent = some b → ∀ g t,
+      b.threadAgent = .thread (Layout.layoutCta 0 bx) g t →
+      g = t / 32 ∧ b.worker.agent = .thread (Layout.layoutCta 0 bx) (t / 32) t ∧
+        ∃ f0b, K22Count2Prem σ cfg k22WVals (k22WL tk) 0 bx b t f0b ∧
+          ∀ m ∈ k22HeadTNames, f0b.names.lookup m = none := by
+  intro bx hsm b hb g t hagt
+  obtain ⟨bx', tx, -, hb9, htx, hx, rfl⟩ := k22WThreadsS_some hb
+  have hagt' := hagt
+  rw [hx] at hagt'
+  simp only [Layout.layoutCta, Agent.thread.injEq, Cta.mk.injEq, List.cons.injEq, and_true,
+    true_and] at hagt'
+  obtain ⟨hbb, rfl, rfl⟩ := hagt'
+  subst hbb
+  have h8 : bx' = 8 := by
+    simp [k22WL, LayoutParams.smBegin] at hsm
+    omega
+  subst h8
+  have e : k22WArgsT 8 tx = k22WArgsR tx := rfl
+  rw [e] at hb hx ⊢
+  have htxq : evalQueryNat (k22WArgsR tx) `T.get_thread_binding none = .ok tx :=
+    evalQueryNat_tx (k22WArgsR tx) rfl rfl htx
+  obtain ⟨f0, hpc, -⟩ := hstartR hsm hb hx
+  obtain ⟨f, hf, -⟩ := genK22C_startFrame_at env σ k22WThreadsF cfg clearCfg hc hb htxq hpc
+  have hf1 := hf
+  rw [k22WArgsR_dyn htx, k22WDims_eq] at hf1
+  obtain ⟨hn, hxf⟩ := k22WB_frame hf1
+  obtain ⟨hstR, hstE, hst', hsb, hse, hstb, hste⟩ := hst tx htx
+  have hTr : K22TensorsRead (k22WL tk) 0 (k22WArgsR tx) := by
+    intro n hn r hm
+    simp [k22WArgsR, k22WArgsTenB, k22WTensB] at hm
+    rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact fun q hq => .inr (.inr ⟨hq.1, hq.2⟩)
+    all_goals simp [k22SegReadNames] at hn
+  have hTs : K22TensorsScoped (k22WArgsR tx) := by
+    intro n r hm
+    simp [k22WArgsR, k22WArgsTenB, k22WTensB] at hm
+    rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      exact ViewName.visible_global _ _ _ _
+  refine ⟨rfl, by rw [ScaleArgs.worker_agent, hx], f, ?_, ?_⟩
+  · obtain ⟨m0, nm, fx, fl⟩ := f
+    simp only at hn hxf
+    subst hn hxf
+    exact
+      { hc := hc, htxq := htxq, hf0 := hf, htx := htx, hctx := rfl, hk := ⟨rfl, rfl, rfl⟩,
+        htid := by simp [ScaleArgs.worker, Worker.tid, k22WArgsR, k22WArgsTenB, k22WArgs,
+          ScaleArgs.linearThreadIdx],
+        hcta := rfl, hstR := hstR, hstE := hstE, hst := hst', hsb := hsb, hse := hse,
+        hstb := hstb, hste := hste,
+        hf := by unfold K22StartFrame; dsimp only; decide,
+        hph := by dsimp only; decide, hbx := rfl, heps := rfl, hne := rfl, hrps := rfl,
+        hnr := rfl, htok := ⟨_, rfl, rfl, rfl⟩, hnt := rfl, hth' := rfl,
+        hfi := by dsimp only; decide, hfj := by dsimp only; decide,
+        hfree := by dsimp only; decide, h4 := rfl, h8 := rfl, hsm := hsm,
+        hlt := by norm_num [k22WL, LayoutParams.rankBegin, LayoutParams.smBegin],
+        hb := by norm_num, hner := by norm_num [k22WL], hnrr := by norm_num [k22WL],
+        hrb8 := by norm_num [k22WL, LayoutParams.rankBegin, LayoutParams.smBegin],
+        hTr := hTr, hTs := hTs }
+  · rw [hn]
+    decide
+
+/-- UNSIGNED (round 37). **`hros` on the whole-launch table and `k22WEnvR env0`**, from `hP`
+(`k22WFR_hP` with `K22EscapeLabels`), at the launch state `k22WMemTk tk`. -/
+theorem k22WFR_hros (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) :
+    ∀ bx, (k22WL tk).smBegin ≤ bx → ∃ members : List Agent,
+      (k22WEnvR env0).roster (k22Phase (Layout.layoutCta 0 bx)) = some members ∧
+      members.length = 256 ∧ members.Nodup ∧
+      (∀ a ∈ members, ∃ g t, a = .thread (Layout.layoutCta 0 bx) g t) ∧
+      ∀ x : ScaleArgs, k22WThreadsF x.threadAgent = some x → ∀ g t,
+        x.threadAgent = .thread (Layout.layoutCta 0 bx) g t → x.threadAgent ∈ members :=
+  genK22C_hros_ofP (k22WEnvR_roster_hinit env0 (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+      k22WClear (k22WL tk) 0).1
+    (k22WFR_hP tk (k22WEnvR env0) (k22WMemTk tk) k22WCfg k22WClear hc
+      (k22WS_startTables tk (fun _ => Bool.true) (k22WEnvR env0) (k22WMemTk_numRanks tk)
+        (k22WMemTk tk) k22WCfg k22WClear hc).2
+      (fun _ _ => k22StorageP18_of hesc _))
+
+/-- UNSIGNED (round 37, candidate). **`genK22C_localStepR_initCasesRPB` on the whole-launch table
+`k22WThreadsF`**: the environment `k22WEnvR env0`, the launch state `k22WMemTk tk`, the layout
+`k22WL tk`, rank 0, `k22WVals`, `k22WCfg` and `k22WClear`, for every hand configuration `u0`
+(writer 1's `k22WF_reach_initial` puts the hand launch's initial configuration on the chain).
+Proved: the layout premises (`k22W_initCasesRP_args`, `k22WL_hSM`, `k22WL_hLb`), `hs0`
+(`k22ThrInv_initial`), `hlc`, `hctx`, `hal`, `htkA` (`k22WS_args`), `hviews` (`k22WS_hviews`),
+`hstartE`/`hstartR` (`k22WS_startTables`), `htkC` (`k22WS_htkC`), `hsc00` (`k22WS_hsc00`), `hall`
+(`k22WFR_hall`), `hinit`, `hinitK` and `hros` (`k22WEnvR_roster_hinit`, `k22WFR_hros`) and `hP`
+(`k22WFR_hP`). Named closed premises: `hc` (`LoweredAllocs`) and `hesc` (`K22EscapeLabels`), both
+checked by `#guard` (#3020). Input premise: `hrng` (`tk` in `int32`). Chain premises: `hpin0`,
+`hscS` (writer 1's round 57) and `hrows`. -/
+theorem k22WFR_localStepR_initCasesRPB_pinnedE (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState) {u0 : Config K22PC}
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 s u → bx < (k22WL tk).smBegin →
+      k22WThreadsF a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta 0 bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 bx) bx tx p')
+    (hscS : ∀ x ch y, K22ScopedCursors k22WThreadsF x →
+      step (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) x ch y → K22ScopedCursors k22WThreadsF y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 v vH → bx < (k22WL tk).smBegin →
+      vH.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      K22RowsR (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH bx tx v) :
+    LocalStepR (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) (Layout.k22Launch (k22WL tk) 0 {}) initH
+      (K22ThreadSim k22WCfg k22WClear (k22WL tk) 0) (K22Occ (k22WL tk) 0) ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 := by
+  obtain ⟨h, h256, h8e, hEPS, hTK, hREb, hB, -, -, -, -⟩ :=
+    k22W_initCasesRP_args tk (Or.inr rfl) k22WCfg
+  obtain ⟨hlc, hctx, hal, htkA⟩ := k22WS_args tk (fun _ => Bool.true) k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22WS_startTables tk (fun _ => Bool.true) (k22WEnvR env0)
+    (k22WMemTk_numRanks tk) (k22WMemTk tk) k22WCfg k22WClear hc
+  obtain ⟨-, hinit⟩ := k22WEnvR_roster_hinit env0 (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+    k22WClear (k22WL tk) 0
+  have hP := k22WFR_hP tk (k22WEnvR env0) (k22WMemTk tk) k22WCfg k22WClear hc hstartR
+    (fun _ _ => k22StorageP18_of hesc _)
+  intro s u c tx s' hre hstp
+  exact @genK22C_localStepR_initCasesRPB (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals
+    k22WCfg k22WClear h rfl rfl (k22WL tk) 0 initH u0 h256 h8e hEPS hTK hREb hB (k22WL_hSM tk)
+    hinit (k22ThrInv_initial _ _ _ _ _ _ _) hstartE hpin0 hstartR hctx hal hscS hrows _ hlc
+    (k22WS_hsc00 _ _ (k22WMemTk_numRanks tk) _ _ _ hc) (k22WS_hviews tk _ _ _)
+    (k22WS_htkC tk hrng _ _ _ _ _) htkA (k22WFR_hros tk env0 hc hesc)
+    (genK22C_hinitK_of_hinit hinit) hP (k22WFR_hall tk) (k22WL_hLb tk) s u c tx s' hre hstp
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
