@@ -442,7 +442,8 @@ theorem genK27_start_some (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
     ∃ r b tx, r < N ∧ b ≤ C ∧ tx < threadsOf N ∧ a = genAgent r b tx := by
   cases hg : genThreads N C M a with
   | none =>
-    have h0 : (genK27Launch plan env σ₀ N C M).start a = none := lib_start_none hg
+    have h0 : (genK27Launch plan env σ₀ N C M).start a = none := by
+      simp only [genK27Launch, Nested.threadLaunchAt, genK27_uniformE, hg, Option.map_none]
     rw [h0] at h
     cases h
   | some args =>

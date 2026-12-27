@@ -570,7 +570,7 @@ theorem genArgs_valid {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limi
     first | decide | simp [tensors]
   rw [ScaleArgs.valid_iff]
   refine ⟨hr, ?_, rfl, by simp [genArgs], by simp [genArgs], rfl,
-    rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, hnd, ?_, ?_⟩
+    rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_, hnd, ?_, ?_, ?_⟩
   · show N < int32Limit; unfold int32Limit at *; omega
   · intro n hn; simp only [genArgs, List.mem_singleton] at hn; subst hn; omega
   · simp [genArgs, Expr.inBounds]; omega
@@ -583,6 +583,8 @@ theorem genArgs_valid {N C M r b tx : Nat} (hr : r < N) (hN : 32 * N < int32Limi
   · intro e he; simp [genArgs, tensors] at he; rcases he with rfl | rfl | rfl | rfl <;> rfl
   · -- #2804 P11: the one grid binder `bx` is not a reserved name.
     intro n hn; simp only [genArgs, List.mem_singleton] at hn; subst hn; decide
+  · -- #2804 P18 follow-up: every allocation name is a plain storage identifier.
+    intro al hal; simp only [genArgs] at hal; revert al; decide
 
 /-! ## Program and start -/
 
@@ -794,6 +796,21 @@ theorem genK27_uniformEl (N C M : Nat) : Nested.uniformCheck (genBodyEl N C M) =
 theorem genK27_uniformE (N C M : Nat) : ThreadReturn.uniformCheck (genBody N C M) = .ok () :=
   (uniformCheck_of_elim (elim_genBody N C M)).trans (genK27_uniformEl N C M)
 
+theorem hasElect_k27Code : ShuffleElect.hasElectL k27Code = Bool.false := by decide +kernel
+
+theorem hasElectL_append (a b : List Statement) :
+    ShuffleElect.hasElectL (a ++ b) = (ShuffleElect.hasElectL a || ShuffleElect.hasElectL b) := by
+  induction a with
+  | nil => simp [ShuffleElect.hasElectL]
+  | cons s ss ih => simp [ShuffleElect.hasElectL, ih, Bool.or_assoc]
+
+/-- The generated body has no `T.shuffle_elect` (the start of `ShuffleElect.generatedStartAt` is
+`WarpShuffle.generatedStart`). -/
+theorem hasElect_genBody (N C M : Nat) : ShuffleElect.hasElectL (genBody N C M) = Bool.false := by
+  simp only [genBody, BlocksCut.declare, List.cons_append, List.nil_append]
+  simp [ShuffleElect.hasElectL, ShuffleElect.hasElectS, ShuffleElect.hasElectP, fact,
+    SyncCut.declareThreads, hasElectL_append, hasElect_k27Code, ShuffleElect.hasElectV]
+
 /-- #2804 P12. Every thread starts at `WarpShuffle.generatedStart` of the generated body, since
 `DC:62` is a warp exchange site (`T.tvm_warp_shuffle`). -/
 theorem genK27_start_gen (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
@@ -803,7 +820,7 @@ theorem genK27_start_gen (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
   have := Nested.threadLaunchAt_start_warp (plan := plan) (env := env) (σ := σ₀)
     (body := genBody N C M) (signals := []) (floats := none) (genThreads_self (M := M) hr hb htx)
     (genK27_uniformE N C M)
-  rw [genArgs_agent] at this
+  rw [genArgs_agent, ShuffleElect.generatedStartAt_of_not_hasElect (hasElect_genBody N C M)] at this
   rw [genK27Launch]
   exact this
 
@@ -949,6 +966,9 @@ theorem genK27_dc52_refused (ctx : Worker) (chk : List Statement → Expr.Frame 
 #axiomsClean genThreads_self
 #axiomsClean genK27_program
 #axiomsClean genK27_program_nested
+#axiomsClean hasElect_k27Code
+#axiomsClean hasElectL_append
+#axiomsClean hasElect_genBody
 #axiomsClean genK27_start_gen
 #axiomsClean rewrite_scan
 #axiomsClean rewrite_clear

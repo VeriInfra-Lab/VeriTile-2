@@ -732,7 +732,7 @@ theorem genK27_cta0_to_p40 (plan : Ops.FillPlan) (env : Dist.Launch Unit) {σ₀
 
 /-- The cell of patched 40, as the executor allocates it for thread `tx` of rank `r`. -/
 def acqView (r tx : Nat) : Expr.Region :=
-  ⟨⟨.local ⟨r, [0]⟩ tx, ⟨Name.toString `barrier_acq⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
+  ⟨⟨.local ⟨r, [0]⟩ tx, ⟨Name.toString `barrier_acq (escape := Bool.false)⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
 
 /-- The walk of patched 40–43: allocate, evaluate `tx < num_ranks`, and stop at the `T.ld`
 site or at the `T.sync_threads()` site. -/
