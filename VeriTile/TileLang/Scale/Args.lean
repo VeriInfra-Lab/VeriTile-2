@@ -58,7 +58,8 @@ def isLoweringName : Name → Bool
 `Name.toString (escape := false)` label is unambiguous: non-empty, starts with an ASCII letter,
 `_`, or `#` (admitting both Python identifiers and lowering names such as `#warp_exchange`), and
 contains only ASCII letters, digits, or `_`. In particular it contains no `.` (refusing `«a.b»`
-vs `a.b`) and cannot start with a digit (refusing `Name.mkStr \`x "1"` vs `Name.mkNum \`x 1`). -/
+vs `a.b`) and cannot start with a digit (refusing `Name.mkStr \`x "1"` vs `Name.mkNum \`x 1`);
+non-ASCII and primed identifiers (such as `x'`) are also refused fail-closed. -/
 def isStorageIdentPart (s : String) : Bool :=
   match s.toList with
   | [] => Bool.false
@@ -128,18 +129,6 @@ private theorem list_append_sep_inj {α : Type} (sep : α)
         exact ⟨congrArg (c₁ :: ·) hcs, hy⟩
   obtain ⟨hb, ha⟩ := aux hrb₁ hrb₂ hrev
   exact ⟨by simpa using congrArg List.reverse ha, by simpa using congrArg List.reverse hb⟩
-
-private theorem toStringWithSep_eq_of_isStorageIdentName :
-    ∀ {n : Name}, isStorageIdentName n = Bool.true →
-      (match n with
-        | .str .anonymous s => n.toStringWithSep "." Bool.false = s
-        | .str p s => n.toStringWithSep "." Bool.false = p.toStringWithSep "." Bool.false ++ "." ++ s
-        | _ => True)
-  | .anonymous, h => by simp [isStorageIdentName] at h
-  | .num _ _, h => by simp [isStorageIdentName] at h
-  | .str .anonymous s, _ => by rfl
-  | .str (.str p' s') s, _ => by rfl
-  | .str (.num _ _) _, h => by simp [isStorageIdentName] at h
 
 /-- #2804 P18 follow-up. On names accepted by `isStorageIdentName`, `Name.toString (escape := false)`
 is injective (ruling out both `«a.b»`/`a.b` and `x.«1»`/`x.1` collisions). -/
