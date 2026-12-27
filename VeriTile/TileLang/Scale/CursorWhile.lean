@@ -671,14 +671,22 @@ theorem next_determine {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt
     (Unroll.cutIn ctx layout (Nested.resume p r) f).toOption.getD .finish
   rw [Unroll.cutIn_memory]
 
-/-- Start function for `CursorWhile.threadLaunchAt` / `CursorWhile.rewrittenLaunchAt`: runs
-`Nested.generatedStart` (`ScalarRewrite` + `VectorizedDesugar` + `WarpShuffle.generatedStart`,
-#3002) first, then eliminates `while`-scoped `break` via `elimBreakL 0` on `p.todo`. -/
-def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) : Except String Cursor := do
-  let p ← Nested.generatedStart a σ body signals floats
+/-- Start function at elected lane `ℓ`: runs `Nested.generatedStartAt ℓ` (`ScalarRewrite` +
+`VectorizedDesugar` + `ShuffleElect.generatedStartAt ℓ`) first, then eliminates `while`-scoped
+`break` via `elimBreakL 0` on `p.todo`. -/
+def generatedStartAt (ℓ : Nat) (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let p ← Nested.generatedStartAt ℓ a σ body signals floats
   let todo ← elimBreakL 0 p.todo
   return { p with todo }
+
+/-- Start function for `CursorWhile.threadLaunchAt` / `CursorWhile.rewrittenLaunchAt` at elected
+lane `0`: runs `Nested.generatedStart` (`ScalarRewrite` + `VectorizedDesugar` +
+`ShuffleElect.generatedStartAt 0`) first, then eliminates `while`-scoped `break` via `elimBreakL 0`
+on `p.todo`. -/
+def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) : Except String Cursor :=
+  generatedStartAt 0 a σ body signals floats
 
 private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
   ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
