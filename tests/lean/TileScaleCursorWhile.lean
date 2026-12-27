@@ -184,6 +184,38 @@ example : (runWalk 1 k25PollElim
     (mkFrame [(`tid, .integer 1), (`head, .integer 0), (`tail_val, .integer 0)])).map Prod.snd =
     .ok [afterSite] := by rfl'
 
+-- Nested K25/K26 shape (`DD:451 ⊃ DD:452` / `DD:693 ⊃ DD:694`, review 8110974023 F1):
+-- `fuel` is shared across `while` nesting, so entry at `fuel = 1` fails closed with `fuelRefusal`,
+-- entry at `fuel = 2` sets `#while_brk_1 = false` and stops at `ldSite`, and outer re-entry with a
+-- stale `#while_brk_1 = true` resets `#while_brk_1 = false` and re-enters the inner poll loop.
+private def brk1 : Name := CursorWhile.breakFlagName 1
+
+private def k25NestedWhile : Statement :=
+  .whileLoop (.binary .lt (.ident `recv_count) (.ident `total_count))
+    [k25PollSourceOrder, afterSite]
+
+private def k25NestedElim : List Statement :=
+  match CursorWhile.elimBreakL 0 [k25NestedWhile] with
+  | .ok ss => ss
+  | .error _ => []
+
+example : (runWalk 1 k25NestedElim
+    (mkFrame [(`recv_count, .integer 0), (`total_count, .integer 2),
+      (`tid, .integer 0), (`head, .integer 0), (`tail_val, .integer 0)])).map Prod.snd =
+    .error CursorWhile.fuelRefusal := by rfl'
+
+example : (runWalk 2 k25NestedElim
+    (mkFrame [(`recv_count, .integer 0), (`total_count, .integer 2),
+      (`tid, .integer 0), (`head, .integer 0), (`tail_val, .integer 0)])).map
+      (fun fr => (fr.1.names.lookup brk1, fr.2.head?)) =
+    .ok (some (.boolean Bool.false), some ldSite) := by rfl'
+
+example : (runWalk 2 k25NestedElim
+    (mkFrame [(brk1, .boolean Bool.true), (`recv_count, .integer 1), (`total_count, .integer 2),
+      (`tid, .integer 0), (`head, .integer 0), (`tail_val, .integer 0)])).map
+      (fun fr => (fr.1.names.lookup brk1, fr.2.head?)) =
+    .ok (some (.boolean Bool.false), some ldSite) := by rfl'
+
 /-! ## 4. K28 `DC:242` poll `while` loop (`break` before `T.ld`) -/
 
 private def k28PollWhile : Statement :=

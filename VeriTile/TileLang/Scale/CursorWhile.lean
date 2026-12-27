@@ -23,18 +23,27 @@ loop itself.
   `#while_brk_d = false` (stored in `Cursor.names`, so it survives communication stops), rewriting
   the header condition `c` to `c && !#while_brk_d`, replacing each own-scope `break` by
   `#while_brk_d = true`, and guarding statements following a `break`-bearing statement under
-  `if !#while_brk_d:`.
-- **A26 poll `while` loops** (`K25.16 DD:452`, `K26.15 DD:694`, `K28.13 DC:242`): every taken,
-  non-exiting round hits a communication site (`T.ld`), so `fuel = 1` suffices per walk step. No
-  theorem here uses A26 (`DL-174`), so poll termination is not claimed in this module.
-- **Token `while` loops** (`K25.5 DD:332`, `K25.7 DD:343`, `K25.15 DD:451`, `K26.4 DD:601`,
-  `K26.6 DD:612`, `K26.14 DD:693`, `K28.3 DC:171`): an explicit local-skip budget `fuel : Nat`
-  peels consecutive site-free iterations (such as `K25 DD:343` / `K26 DD:612` skipping a token
-  with `not is_token_in_rank[...]` via `continue`) before hitting the next communication site or
-  exiting.
+  `if !#while_brk_d:`. Note: because the rewritten header is `c && !#while_brk_d`, `c` is evaluated
+  once more on the exit round after a `break` (benign for the three quoted poll loops, whose header
+  condition reads no memory).
+- **Shared `fuel` across `while` nesting (A26 poll & token `while` loops):** `walkWhile (fuel' + 1)`
+  walks its body with `walkWhile fuel'`, so `fuel` is shared across `while` nesting: a walk step
+  needs `fuel` at least the `while`-nesting depth of the reached site plus the run of consecutive
+  site-free rounds.
+  - **A26 poll `while` loops** (`K25.16 DD:452`, `K26.15 DD:694`, `K28.13 DC:242`): every taken,
+    non-exiting round hits a communication site (`T.ld`). A standalone poll loop takes `fuel ≥ 1`,
+    while the nested K25/K26 poll loops (`DD:451 ⊃ DD:452`, `DD:693 ⊃ DD:694`) need `fuel ≥ 2` on
+    entry (at `fuel = 1`, entering the outer `while` leaves `fuel = 0` for the inner poll loop,
+    returning `fuelRefusal`). No theorem here uses A26 (`DL-174`), so poll termination is not
+    claimed in this module.
+  - **Token `while` loops** (`K25.5 DD:332`, `K25.7 DD:343`, `K25.15 DD:451`, `K26.4 DD:601`,
+    `K26.6 DD:612`, `K26.14 DD:693`, `K28.3 DC:171`): an explicit local-skip budget `fuel : Nat`
+    peels consecutive site-free iterations (such as `K25 DD:343` / `K26 DD:612` skipping a token
+    with `not is_token_in_rank[...]` via `continue`) before hitting the next communication site or
+    exiting. Because `DD:343`/`DD:612` are nested in `DD:332`/`DD:601`, their `fuel` bound is the
+    longest consecutive skip run plus `1`.
 - **Fail-closed `fuelRefusal` and kernel `fuel` choice:** `fuelRefusal` is a fail-closed refusal,
-  not a model of a spinning thread. No default `fuel` is chosen for any kernel yet (for
-  `DD:343`/`DD:612`, `fuel` must be at least the longest run of consecutive skipped tokens).
+  not a model of a spinning thread. No default `fuel` is chosen for any kernel yet.
 - **Structural recursion on `fuel` and `Statement`/`List Statement`**: kernel-reducible (`rfl'`),
   and preserves `Walk.Sound` and `WalkHome` unconditionally for every `fuel : Nat`.
 
@@ -189,7 +198,9 @@ mutual
 rewriting the header condition `c` to `c && !#while_brk_d`, and lowering own-scope `break`
 statements via `rewriteBreakL`. Because `#while_brk_d` lives in `Cursor.names`, it survives
 communication stops inside the loop body (clearing K25.16 `DD:452–458` and K26.15 `DD:694–700`
-on resume). `while` loops without an own-scope `break` are kept unchanged. -/
+on resume). `while` loops without an own-scope `break` are kept unchanged. Because `c && !flag`
+evaluates `c` once more on the exit round, this assumes `c` is side-effect-free and still valid
+after a `break` (true for the quoted poll loops, whose header reads no memory). -/
 def elimBreakS (depth : Nat) : Statement → Except String (List Statement)
   | .whileLoop c body => do
     let body1 ← elimBreakL (depth + 1) body
