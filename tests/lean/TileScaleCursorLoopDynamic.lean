@@ -119,12 +119,21 @@ example : walk [loop [idx `n [.integer 0]]] (frame []) = .error Nested.loopRefus
 #guard (Unroll.dynamic? [] (loop [.integer 0, .ident `n, .call `T.shuffle_elect [.pos (.integer 32)]])).isNone
 example : walk [loop [.integer 0, .ident `n, .ident `k]] (frame [(`n, .integer 6), (`k, .integer 2)]) =
     .ok (units [0, 2, 4]) := by rfl'
+-- B1 refusal control (#2994 review 8109539837): a non-literal step evaluating to `≤ 0` (here
+-- `k = -2`) is refused at planning because the pin's non-constant step path (`tir.ceildiv`)
+-- differs from `Exec.loopPlan` on negative steps (literal `-32` above still uses the sign-aware
+-- constant path).
 example : walk [loop [.integer 4, .integer 0, .ident `k]] (frame [(`k, .integer (-2))]) =
-    .ok (units [4, 2]) := by rfl'
+    .error Unroll.nonPositiveStepRefusal := by rfl'
 example : walk [loop [.integer 0, .ident `n, .binary .sub (.ident `warps) (.integer 1)]]
     (frame [(`n, .integer 7), (`warps, .integer 4)]) = .ok (units [0, 3, 6]) := by rfl'
 example : walk [loop [.integer 0, .ident `n, .ident `k]] (frame [(`n, .integer 6), (`k, .integer 0)]) =
     .error "zero loop step" := by rfl'
+-- Non-blocking control: a `T.alloc_var` scalar region used as a step is refused at planning.
+private def dummyRegion : Expr.Scalar :=
+  .region { base := ⟨.local cta 0, ⟨"k"⟩, 0⟩, axes := Expr.denseAxes [1], dtype := .int }
+example : walk [loop [.integer 0, .ident `n, .ident `k]] (frame [(`n, .integer 6), (`k, dummyRegion)]) =
+    .error "expected a signed int32 loop bound" := by rfl'
 -- CTA uniformity (DL-120) still refuses a thread-dependent step around a CTA barrier.
 #guard match Nested.uniformCheck
     [.assign (.variable `tx) (.call `T.get_thread_binding []),
