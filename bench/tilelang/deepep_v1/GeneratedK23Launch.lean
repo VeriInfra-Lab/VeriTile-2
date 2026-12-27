@@ -167,6 +167,14 @@ such write cell and no `initiate`, so no transfer is ever pending, `genK23_pendi
 residual store names and the write cells and continuations of the rendezvous, word-release and
 block-barrier cuts, not on the fork; part 3, which reads columns other ranks store to.
 
+**Round 22.** The site obligation `K23SiteNames` of round 21 holds with no premise
+(`genK23_siteNames`): no reachable cursor's code holds a `T.atom_add` or a `T.put_warp` at any
+depth (`NCL`, `genK23_reach_clean`), because the start code has none (`k23StartTodo_namesCut`) and
+`walk_clean` and `cutIn_clean`, K23-local restatements of `Unroll.walk_rest` and
+`Unroll.cutIn_todo` for this predicate, keep it. So `hinv` and `K23SegNT` hold with no premise
+(`genK23_hinv`, `genK23_segNT`), and the CTA 0 rosters need only `K23GrpNT`, `K23SegCol`,
+`K23GrpCol` and the input premises (`genK23_cta0_rosters5YP_initS`, `_N2S` at `N = 2`).
+
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -9852,5 +9860,513 @@ theorem genK23_cta0_rosters5YP_init_N2 (e : Dist.Launch Unit) (σ₀ : DistState
 #print axioms genK23_hSegN_of
 #print axioms genK23_cta0_rosters5YP_init
 #print axioms genK23_cta0_rosters5YP_init_N2
+
+/-! ## Round 22: no `T.atom_add` and no `T.put_warp` along every run (`K23SiteNames`)
+
+`NCL l`: no statement of `l`, nested ones included, is `T.atom_add` or `T.put_warp` (the sites
+that are not `namesCut`). `walk_clean` and `cutIn_clean` restate `Unroll.walk_rest` and
+`Unroll.cutIn_todo` (#2804 P17b) for this predicate instead of store names: a walk leaves
+statements, and every continuation of the cut keeps statements, of the cursor's code (loop bodies
+as unit iterations, replayed bindings, branch and `while` arms, a loaded literal). The start code
+satisfies it (`k23StartTodo_namesCut`, by `decide`), so every reachable cursor does, and the walk
+stops at a `namesCut` site: `K23SiteNames` holds (`genK23_siteNames`). These are K23-local
+restatements; they change no front-end definition or lemma. -/
+
+/-- Round 22. No `T.atom_add` and no `T.put_warp` in `l`, at any depth. -/
+def NCL (l : List Statement) : Prop := Macro.anyNestedList (fun s => !s.namesCut) l = Bool.false
+
+theorem ncl_nil : NCL [] := rfl
+
+theorem ncl_cons {s : Statement} {l : List Statement} :
+    NCL (s :: l) ↔ Macro.anyNested (fun s => !s.namesCut) s = Bool.false ∧ NCL l := by
+  simp only [NCL, Macro.anyNestedList, Bool.or_eq_false_iff]
+
+theorem ncl_tail {s : Statement} {l : List Statement} (h : NCL (s :: l)) : NCL l := (ncl_cons.1 h).2
+
+theorem ncl_append : ∀ {l m : List Statement}, NCL (l ++ m) ↔ NCL l ∧ NCL m
+  | [], m => by simp [ncl_nil]
+  | s :: ss, m => by
+    rw [List.cons_append, ncl_cons, ncl_cons, ncl_append]
+    exact and_assoc.symm
+
+theorem anyNested_false_self {q : Statement → Bool} {s : Statement}
+    (h : Macro.anyNested q s = Bool.false) : q s = Bool.false := by
+  cases s <;> simp only [Macro.anyNested, Bool.or_eq_false_iff] at h <;>
+    first | exact h | exact h.1 | exact h.1.1
+
+/-- Round 22. A statement with no `T.atom_add` and no `T.put_warp` in it is a `namesCut` statement. -/
+theorem nc_head {s : Statement} (h : Macro.anyNested (fun s => !s.namesCut) s = Bool.false) :
+    s.namesCut = Bool.true := by
+  simpa using anyNested_false_self h
+
+theorem ncl_unit {i : Name} {v : Nat} {B : List Statement} :
+    Macro.anyNested (fun s => !s.namesCut) (Unroll.unit i v B) =
+      Macro.anyNestedList (fun s => !s.namesCut) B := by
+  simp [Unroll.unit, Macro.anyNested, Statement.namesCut]
+
+theorem ncl_units {i : Name} {B : List Statement} (hB : NCL B) : ∀ vs, NCL (Unroll.units i B vs)
+  | [] => ncl_nil
+  | v :: vs => show NCL (Unroll.unit i v B :: Unroll.units i B vs) from
+      ncl_cons.2 ⟨by rw [ncl_unit]; exact hB, ncl_units hB vs⟩
+
+theorem ncl_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Bool.true → NCL l
+  | [], _ => ncl_nil
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    refine ncl_cons.2 ⟨?_, ncl_replayable h.2⟩
+    have h1 := h.1
+    unfold Unroll.replayable at h1
+    split at h1 <;> first | rfl | (simp [Statement.namesCut]; done) | cases h1
+
+theorem ncl_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+    (hs : Macro.anyNested (fun s => !s.namesCut) s = Bool.false) : NCL B := by
+  cases s with
+  | loop bs it args body =>
+    simp only [Unroll.dynamic?] at h
+    repeat' split at h
+    all_goals (try cases h)
+    all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
+  | _ => simp [Unroll.dynamic?] at h
+
+theorem ncl_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested (fun s => !s.namesCut) (.branch c yes no) = Bool.false) : NCL yes ∧ NCL no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+theorem ncl_dropWhile (p : Statement → Bool) : ∀ {l : List Statement}, NCL l → NCL (l.dropWhile p)
+  | [], h => h
+  | s :: ss, h => by
+    simp only [List.dropWhile]
+    split
+    · exact ncl_dropWhile p (ncl_tail h)
+    · exact h
+
+theorem conts_mono' {P P' : Cursor → Prop} {n : Next (Except String Cursor)}
+    (h : ∀ x, P x → P' x) (hn : Cursor.Conts P n) : Cursor.Conts P' n := by
+  cases n with
+  | finish => trivial
+  | emitGroup _ _ k => exact fun vs x hx => h x (hn vs x hx)
+
+/-! ### One cut keeps `NCL` (restating `Cursor.resolveCut_todo`) -/
+
+theorem resolveSt_clean {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : NCL q.todo) (h : q.resolveSt a args = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact tl
+
+theorem resolveLd_clean {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : NCL q.todo) (h : q.resolveLd a args = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, -, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  obtain ⟨i, rfl⟩ := Cursor.loadValue_literal hl
+  refine ncl_cons.2 ⟨?_, tl⟩
+  unfold MemCut.literal
+  split <;> rfl
+
+theorem resolveWait_clean {q : Cursor} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} (tl : NCL q.todo) (h : q.resolveWait a rel args layout = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := Cursor.resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveBlockBarrier_clean {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (hN : NCL (s :: q.todo)) (tl : NCL q.todo)
+    (h : q.resolveBlockBarrier s a = .ok n) : Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  show NCL (if k % 2 = 0 then s :: q.todo else q.todo)
+  split
+  · exact hN
+  · exact tl
+
+theorem resolveRendezvous_clean {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (hN : NCL (s :: q.todo)) (tl : NCL q.todo)
+    (h : q.resolveRendezvous s a release m = .ok n) : Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact hN
+  · intro vs y hy
+    cases hy
+    show NCL (if x.phase % 2 = 0 then s :: q.todo else q.todo)
+    split
+    · exact hN
+    · exact tl
+
+theorem guardCut_clean {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (hN : NCL (s :: q.todo)) (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  obtain ⟨-, c, yes, no, hform, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  obtain ⟨h1, tl⟩ := ncl_cons.1 hN
+  refine ncl_append.2 ⟨?_, tl⟩
+  rcases hform with ⟨y, n', rfl, rfl, rfl⟩ | ⟨body, rfl, rfl, rfl⟩
+  · obtain ⟨hy, hn⟩ := ncl_branch h1
+    cases b
+    · simpa using hn
+    · simpa using hy
+  · have hb : NCL body := by
+      have h2 := h1
+      simp only [Macro.anyNested, Bool.or_eq_false_iff] at h2
+      exact h2.2
+    cases b
+    · simpa using ncl_nil
+    · simpa using ncl_append.2 ⟨hb, ncl_cons.2 ⟨h1, ncl_nil⟩⟩
+
+/-- CANDIDATE (round 22). **One cut keeps `NCL`**: every continuation of a cut at a site `s`
+keeps no `T.atom_add` and no `T.put_warp` if `s` and the rest have none. The `T.atom_add` and
+`T.put_warp` arms are excluded by the premise itself. -/
+theorem resolveCut_clean {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hN : NCL (s :: q.todo)) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  have tl := ncl_tail hN
+  have hs := nc_head (ncl_cons.1 hN).1
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_clean hN hg
+    | with_reducible exact resolveSt_clean tl h
+    | with_reducible exact resolveLd_clean tl h
+    | with_reducible exact resolveWait_clean tl h
+    | with_reducible exact resolveBlockBarrier_clean hN tl h
+    | with_reducible exact resolveRendezvous_clean hN tl h
+    | cases h
+
+theorem cutAfter_clean {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCL p.todo) (h : p.cutAfter ctx layout f = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    refine resolveCut_clean ?_ h
+    rw [Cursor.todo_split] at hN
+    have h2 := (ncl_append.1 hN).2
+    rw [hr] at h2
+    exact h2
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := Expr.bind_ok h
+    cases hk
+    exact conts_mono' (fun x hx => by rw [hx.1]; exact ncl_nil) (Cursor.emitActions_todo _ ops)
+
+/-! ### One walk keeps `NCL` (restating `Unroll.walk_rest`) -/
+
+/-- Round 22. The statements a walk leaves have no `T.atom_add` and no `T.put_warp`. -/
+def WalkClean (W : Walk) : Prop := ∀ f g r, W.run f = .ok (g, r) → NCL r
+
+theorem dynK_clean {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {i : Name} {B : List Statement}
+    {Wb : Walk} {after : List Statement} {K : Walk} (hK : WalkClean K)
+    (hB : WalkClean Wb) (hBc : NCL B) (hA : NCL after) :
+    ∀ vs, WalkClean (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    intro f g r h
+    obtain ⟨⟨g0, r0⟩, hgr, hk⟩ := Expr.bind_ok h
+    have h0 := hB _ _ _ hgr
+    cases r0 with
+    | nil => exact dynK_clean hK hB hBc hA vs _ _ _ hk
+    | cons t S =>
+      simp only [Unroll.iterCont] at hk
+      split at hk
+      · obtain ⟨B', hB', hl⟩ := Expr.bind_ok hk
+        obtain ⟨-, -, hr⟩ := Walk.map_ok hl
+        cases hr
+        obtain ⟨Rb, -, rfl, hR, -⟩ := Unroll.scopeStop_spec hB'
+        refine ncl_cons.2 ⟨?_, ncl_append.2 ⟨ncl_units hBc vs, hA⟩⟩
+        rw [ncl_unit]
+        exact ncl_append.2 ⟨ncl_replayable hR, h0⟩
+      · cases hk
+
+/-- CANDIDATE (round 22). **A walk keeps `NCL`**: the statements a walk of `p` leaves have no
+`T.atom_add` and no `T.put_warp` if `p.todo` has none. -/
+theorem walk_clean {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hN : NCL p.todo) : WalkClean (Unroll.walk ctx layout p lib) := by
+  have leafR : ∀ chk (r : List Statement), NCL r → WalkClean (Walk.leaf chk r) := fun chk r hr f g r' h => by
+    obtain ⟨-, -, he⟩ := Walk.map_ok h
+    cases he
+    exact hr
+  have nilR : ∀ chk, WalkClean (Walk.leaf chk []) := fun chk => leafR chk [] ncl_nil
+  unfold Unroll.walk
+  split
+  · intro f g r h
+    obtain ⟨f0, -, h1⟩ := Expr.bind_ok h
+    refine Unroll.walkL_rec ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => NCL l → WalkClean W)
+      (fun s after _ hN' => leafR _ _ hN')
+      (fun e _ _ f0 _ _ h => by cases h)
+      (fun s _ K hK hN' f0 g r h => by
+        obtain ⟨f1, -, h1⟩ := Expr.bind_ok h
+        exact hK (ncl_tail hN') f1 g r h1)
+      (fun c yes no after K k hb hv hP hN' f0 g r h => ?_)
+      (fun s after K l i B hd hK hB hN' f0 g r h => ?_)
+      (fun _ => nilR _)
+      p.todo [] _ (fun _ => nilR _) (by simpa using hN) f0 g r h1
+    · obtain ⟨v, -, hk⟩ := Expr.bind_ok h
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb] at hk
+        obtain ⟨h1, h2⟩ := ncl_cons.1 hN'
+        obtain ⟨hy, hn⟩ := ncl_branch h1
+        refine hP b (ncl_append.2 ⟨?_, h2⟩) f0 g r hk
+        cases b
+        · simpa using hn
+        · simpa using hy
+      · rw [hv v fun b h => hv' ⟨b, h⟩] at hk
+        cases hk
+    · obtain ⟨vs, -, hk⟩ := Expr.bind_ok h
+      obtain ⟨h1, h2⟩ := ncl_cons.1 hN'
+      have hBc := ncl_dynamic hd h1
+      exact dynK_clean (hK h2) (hB hBc) hBc h2 vs f0 g r hk
+  · intro f g r h
+    have h' : (fun x => (x, p.rest)) <$> (p.checkedEffect ctx layout lib).run f = .ok (g, r) := h
+    cases hc : (p.checkedEffect ctx layout lib).run f with
+    | error e => rw [hc] at h'; cases h'
+    | ok g0 =>
+    rw [hc] at h'
+    cases h'
+    rw [Cursor.todo_split] at hN
+    exact (ncl_append.1 hN).2
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 22). **One cut of the walk keeps `NCL`**, also a unit iteration's. -/
+theorem cutIn_clean {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => NCL q'.todo) n := by
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hN
+      obtain ⟨h1, hss⟩ := ncl_cons.1 hN
+      rw [ncl_unit] at h1
+      have hs : NCL (t :: S) := (ncl_append.1 h1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_clean (q := Cursor.start g S p.signals) hs h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact ncl_cons.2 ⟨by rw [ncl_unit]; exact ncl_append.2 ⟨ncl_replayable hR, hct⟩, hss⟩
+            · cases hx
+        · cases h
+    · exact cutAfter_clean hN h
+  · exact cutAfter_clean hN h
+
+/-! ### `K23SiteNames` along every run -/
+
+/-- CANDIDATE (round 22). **The start code of every thread has no `T.atom_add` and no
+`T.put_warp`** (`k23StartTodo_namesCut`). -/
+theorem genK23_start_clean (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    NCL p.todo := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  exact k23StartTodo_namesCut N E C A T r tx
+
+/-- CANDIDATE (round 22). **One program step keeps `NCL`** (`walk_clean`, `cutIn_clean`). -/
+theorem genK23_next_clean (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hi : NCL p.todo) :
+    Cursor.Conts (fun q => NCL q.todo) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_clean (walk_clean _ p hi (p.frame σ) fr.1 fr.2 hr) hc
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact hn
+
+/-- Round 22. `NCL` at a reachable program state: at a ready cursor, and at every continuation of
+a waiting group. -/
+def K23CurClean : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → NCL p.todo
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → NCL p.todo
+
+/-- CANDIDATE (round 22). **`NCL` at every reachable program state** of every thread of every
+CTA, with no premise. -/
+theorem genK23_reach_clean (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurClean c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact genK23_start_clean plan env σ₀ hN hr hbx htx h
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_clean plan N E C T r bx tx σ (ih p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- CANDIDATE (round 22). **`K23SiteNames` holds**: at every reachable ready cursor of every
+thread of every CTA, the walk stops at a `namesCut` site, because the statements it leaves have no
+`T.atom_add` and no `T.put_warp` (`walk_clean`). No premise but the size bound. -/
+theorem genK23_siteNames (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) :
+    K23SiteNames plan N E C T (genK23Launch plan env σ₀ N E C A T) := by
+  intro r bx tx hr hbx htx p σ fr hpc hw s ss hs
+  have h1 := genK23_reach_clean plan env σ₀ hN hr hbx htx hpc p rfl
+  have h2 := walk_clean _ p h1 _ fr.1 fr.2 hw
+  have h3 : NCL (Nested.resume p fr.2).rest :=
+    ncl_dropWhile (fun s => !Cursor.site (Nested.resume p fr.2).signals s) h2
+  rw [hs] at h3
+  exact nc_head (ncl_cons.1 h3).1
+
+/-- CANDIDATE (round 22). **`hinv` with no premise**: `K23NTInv` with the start code's store
+names at every reachable ready cursor (`genK23_hinv_of_sites`, `genK23_siteNames`). -/
+theorem genK23_hinv (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) :
+    ∀ a p, PCReach (genK23Launch plan env σ₀ N E C A T) a (.ready (.ok p)) → K23NTInv k23StartNames p :=
+  genK23_hinv_of_sites plan env σ₀ hN (genK23_siteNames plan env σ₀ hN)
+
+/-- CANDIDATE (round 22). **The segment obligation `K23SegNT` with no premise.** -/
+theorem genK23_segNT (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : K23SegNT (genK23Launch plan env σ₀ N E C A T) :=
+  genK23_segNT_of_sites plan env σ₀ hN (genK23_siteNames plan env σ₀ hN)
+
+/-- CANDIDATE (round 22). **`genK23_cta0_rosters5YP_init` without the site obligation**
+(`genK23_siteNames`). What remains are `K23GrpNT`, `K23SegCol`, `K23GrpCol` and the input premises
+`K23NTIn` and `K23MixIn`. Possibly vacuous (hgrp, hsc, hgc: not shown at any instance). Not
+covered: the CTAs `bx ≥ 1` (held for #2887). -/
+theorem genK23_cta0_rosters5YP_initS (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    {sv : Addr → VeriTile.Triton.MemCell}
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    (hsc : ∀ r tx, r < N → tx < 128 → K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ)
+    (hgc : ∀ r tx, r < N → tx < 128 → K23GrpCol N E r tx sv (genK23Launch plan env σ₀ N E C A T))
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (hmix : ∀ r tx, r < N → tx < 128 → K23MixIn N E A r tx sv σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP_init plan env σ₀ hS hP hNE hro
+    (genK23_siteNames plan env σ₀ (by have := hS.2.1; unfold int32Limit; omega))
+    hgrp hsc hgc hin hmix run
+
+/-- CANDIDATE (round 22). **The `N = 2` instance without the site obligation**: `K23SiteNames`
+is discharged (`genK23_siteNames`) and the input premises are (`k23N2_inputs`). What remains are
+`K23GrpNT`, `K23SegCol` and `K23GrpCol`; none is shown at this instance. Possibly vacuous (hgrp,
+hsc, hgc). -/
+theorem genK23_cta0_rosters5YP_init_N2S (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hgrp : K23GrpNT (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    (hsc : ∀ r tx, r < 2 → tx < 128 → K23SegCol 2 2 r tx (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    (hgc : ∀ r tx, r < 2 → tx < 128 → K23GrpCol 2 2 r tx (fun _ => k23Zero) (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f) :
+    RosterDiscipline (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP_init_N2 e σ₀ (genK23_siteNames k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega))
+    hgrp hsc hgc run
+
+#axiomsClean ncl_cons
+#axiomsClean ncl_append
+#axiomsClean anyNested_false_self
+#axiomsClean nc_head
+#axiomsClean ncl_unit
+#axiomsClean ncl_units
+#axiomsClean ncl_replayable
+#axiomsClean ncl_dynamic
+#axiomsClean ncl_branch
+#axiomsClean ncl_dropWhile
+#axiomsClean resolveSt_clean
+#axiomsClean resolveLd_clean
+#axiomsClean resolveWait_clean
+#axiomsClean resolveBlockBarrier_clean
+#axiomsClean resolveRendezvous_clean
+#axiomsClean guardCut_clean
+#axiomsClean resolveCut_clean
+#axiomsClean cutAfter_clean
+#axiomsClean dynK_clean
+#axiomsClean walk_clean
+#axiomsClean cutIn_clean
+#axiomsClean genK23_start_clean
+#axiomsClean genK23_next_clean
+#axiomsClean genK23_reach_clean
+#axiomsClean genK23_siteNames
+#axiomsClean genK23_hinv
+#axiomsClean genK23_segNT
+#axiomsClean genK23_cta0_rosters5YP_initS
+#axiomsClean genK23_cta0_rosters5YP_init_N2S
+#print axioms ncl_cons
+#print axioms ncl_append
+#print axioms anyNested_false_self
+#print axioms nc_head
+#print axioms ncl_unit
+#print axioms ncl_units
+#print axioms ncl_replayable
+#print axioms ncl_dynamic
+#print axioms ncl_branch
+#print axioms ncl_dropWhile
+#print axioms resolveSt_clean
+#print axioms resolveLd_clean
+#print axioms resolveWait_clean
+#print axioms resolveBlockBarrier_clean
+#print axioms resolveRendezvous_clean
+#print axioms guardCut_clean
+#print axioms resolveCut_clean
+#print axioms cutAfter_clean
+#print axioms dynK_clean
+#print axioms walk_clean
+#print axioms cutIn_clean
+#print axioms genK23_start_clean
+#print axioms genK23_next_clean
+#print axioms genK23_reach_clean
+#print axioms genK23_siteNames
+#print axioms genK23_hinv
+#print axioms genK23_segNT
+#print axioms genK23_cta0_rosters5YP_initS
+#print axioms genK23_cta0_rosters5YP_init_N2S
 
 end VeriTile.Bench.DeepEP.GeneratedK23
