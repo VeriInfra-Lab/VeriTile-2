@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.ScalarAlloc
 import VeriTile.TileLang.Scale.WaitCut
 import VeriTile.TileLang.Scale.PutVecCut
 
@@ -273,16 +274,20 @@ def launchBody (outer : List Name) (body : List Statement) :
     return (some b.allocs, hoists b.code)
   else return (none, hoists body0)
 
-/-- Each thread runs with the allocations of the Scoped rewrite, if it gave any. -/
+/-- Each thread runs with the allocations of the Scoped rewrite, if it gave any, with non-`int32`
+uninitialized `T.alloc_var` records normalized to 1-element thread-local allocations
+(`ScalarAlloc.execAllocs`, #2804 P1/P2 gap 1) so `Exec.allocate` admits `"int64"`, `"float32"`,
+and `"bool"` without modifying `Exec/Stmt.lean`. `int32` `.var` records and all other forms are
+unchanged. -/
 def withAllocs : Option (List Allocation) → (Agent → Option ScaleArgs) → Agent → Option ScaleArgs
   | none, threads => threads
-  | some allocs, threads => fun t => (threads t).map fun a => {a with allocs}
+  | some allocs, threads => fun t => (threads t).map fun a => {a with allocs := ScalarAlloc.execAllocs allocs}
 
 /-- The thread entry after `withAllocs`. -/
 def entry (allocs : Option (List Allocation)) (a : ScaleArgs) : ScaleArgs :=
   match allocs with
   | none => a
-  | some allocs => {a with allocs}
+  | some allocs => {a with allocs := ScalarAlloc.execAllocs allocs}
 
 /-- UNSIGNED (F16, #2804). `Nested.threadLaunchAt` (F15) on the rewritten body. A body that the
 Scoped rewrite refuses starts no participant: each starts with the refusal. -/
