@@ -945,6 +945,7 @@ globs = [
   "tests.lean.TileScaleCursorLoop",
   "tests.lean.TileScaleCursorLoopDynamic",
   "tests.lean.TileScaleVectorizedDesugar",
+  "tests.lean.TileScaleCursorWhile",
   "tests.lean.TileLangScaleBlocksCut",
   "tests.lean.TileLangScaleMemCut",
   "tests.lean.TileLangScaleSignalFill",

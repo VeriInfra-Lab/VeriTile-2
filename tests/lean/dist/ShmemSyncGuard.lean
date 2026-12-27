@@ -73,6 +73,7 @@ import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
+import VeriTile.TileLang.Scale.CursorWhile
 import VeriTile.TileLang.Scale.WarpOps
 import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.BoundConsts
