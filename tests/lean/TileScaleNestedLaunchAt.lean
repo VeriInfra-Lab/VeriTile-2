@@ -317,7 +317,9 @@ section
 #axiomsClean Scale.Unroll.scopeW_sound
 #axiomsClean Scale.Unroll.replay_run
 #axiomsClean Scale.Unroll.cutIn_memory
+#axiomsClean Scale.Unroll.unit_stop_nested
 #axiomsClean Scale.Unroll.cutIn_unit
+#axiomsClean Scale.Unroll.cutIn_unit_nested
 #axiomsClean Scale.Unroll.exitAt_run
 #axiomsClean Scale.Unroll.threadLaunchLib_footprints
 #axiomsClean Scale.Unroll.anyNestedList_stop

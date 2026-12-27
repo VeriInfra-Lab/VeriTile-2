@@ -341,44 +341,92 @@ theorem exitAt_names {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List State
   · cases h; rfl
   · cases h
 
+private theorem sizeOf_append_right_reach {α : Type} [SizeOf α] (a b : List α) :
+    sizeOf b ≤ sizeOf (a ++ b) := by
+  induction a with
+  | nil => exact Nat.le_refl _
+  | cons _ xs ih =>
+    simp only [List.cons_append, List.cons.sizeOf_spec]
+    omega
+
 /-- UNSIGNED. **The cut of a stop of the loop walk is good** when the walked frame's names are
-scoped. At a unit iteration the site is resolved in the iteration's scope, whose names stay
-scoped (`enter` binds the integer binder, `stmtsFx` keeps scope), and every continuation leaves
-the scope with the names of the walked frame (`exitAt`). Any other stop is `cutAfter_good`. -/
+scoped. At a unit iteration the site (or nested unit iteration, #2804 P5 option 1A) is resolved in
+the iteration's scope, whose names stay scoped (`enter` binds the integer binder, `stmtsFx` keeps
+scope), and every continuation leaves the scope with the names of the walked frame (`exitAt`). Any
+other stop is `cutAfter_good`. -/
 theorem cutIn_good {ctx : Worker} (ha : AllocsScoped ctx)
     {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor} {f : Expr.Frame}
     (hs : Expr.Scoped ctx.agent f.names) : GoodRes ctx.agent (Unroll.cutIn ctx layout p f) := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f with
+  | _ sz ih =>
   intro n hn
-  unfold Unroll.cutIn at hn
+  rw [Unroll.cutIn] at hn
   split at hn
-  · split at hn
-    · split at hn
+  · rename_i s ss _ htodo
+    split at hn
+    · rename_i i v Rb t S hu
+      split at hn
       · cases hn
       · split at hn
         · rename_i g hg
           have hgs : Expr.Scoped ctx.agent g.names :=
             (stmtsFx_sound_lib ctx (contractsSoundAt_libraryAt ctx) ha _).keeps _ _
               (scoped_int hs) hg
-          revert hn
-          cases hr : (Cursor.start g _ p.signals).resolveCut _ ctx.agent layout with
-          | error e => intro hn; cases hn
-          | ok m =>
-            intro hn
-            cases hn
-            cases m with
-            | finish => exact goodNext_finish _
-            | emitGroup h t k =>
-              obtain ⟨h1, h2, -⟩ := resolveCut_good hgs _ hr h t k rfl
-              intro h' t' k' he
-              cases he
-              refine ⟨h1, h2, fun vs q hq => ?_⟩
-              change k vs >>= _ = _ at hq
-              cases hkv : k vs with
-              | error e => rw [hkv] at hq; cases hq
-              | ok c =>
-                rw [hkv] at hq
-                rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
-                exact hs
+          by_cases ht : (Unroll.unitHead? p.signals t).isSome = Bool.true
+          · simp only [ht, ↓reduceIte] at hn
+            have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < sz := by
+              have hspec := (Unroll.unitHead_spec hu).1
+              have hle := sizeOf_append_right_reach Rb (t :: S)
+              show sizeOf (t :: S) < sz
+              rw [← hsz, htodo, hspec]
+              have h1 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+                unfold Unroll.unit
+                simp only [Statement.loop.sizeOf_spec]
+                omega
+              have h2 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) <
+                  sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+                simp only [List.cons.sizeOf_spec]
+                omega
+              omega
+            revert hn
+            cases hr : Unroll.cutIn ctx layout (Cursor.start g (t :: S) p.signals) g with
+            | error e => intro hn; cases hn
+            | ok m =>
+              intro hn; cases hn
+              cases m with
+              | finish => exact goodNext_finish _
+              | emitGroup h t k =>
+                obtain ⟨h1, h2, -⟩ := ih _ hlt hgs rfl _ hr h t k rfl
+                intro h' t' k' he
+                cases he
+                refine ⟨h1, h2, fun vs q hq => ?_⟩
+                change k vs >>= _ = _ at hq
+                cases hkv : k vs with
+                | error e => rw [hkv] at hq; cases hq
+                | ok c =>
+                  rw [hkv] at hq
+                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
+                  exact hs
+          · simp only [ht] at hn
+            revert hn
+            cases hr : (Cursor.start g S p.signals).resolveCut t ctx.agent layout with
+            | error e => intro hn; cases hn
+            | ok m =>
+              intro hn; cases hn
+              cases m with
+              | finish => exact goodNext_finish _
+              | emitGroup h t k =>
+                obtain ⟨h1, h2, -⟩ := resolveCut_good hgs _ hr h t k rfl
+                intro h' t' k' he
+                cases he
+                refine ⟨h1, h2, fun vs q hq => ?_⟩
+                change k vs >>= _ = _ at hq
+                cases hkv : k vs with
+                | error e => rw [hkv] at hq; cases hq
+                | ok c =>
+                  rw [hkv] at hq
+                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
+                  exact hs
         · cases hn
     · exact cutAfter_good hs n hn
   · exact cutAfter_good hs n hn
