@@ -186,6 +186,21 @@ and `tx`), no statement of any reachable cursor's code binds or rebinds `tx`, `r
 the prefix a unit-iteration stop replays from the frame binds no pinned name either. This gives
 the `NoPinBind` premise of `program_segment_cells` at every continuation
 (`genK23_cont_noPinBind`, `genK23_cont_cells`); the `Pinned` premise is still named there.
+
+
+**Round 27.** Every reachable cursor but the start cursor pins `k23P`: `tx` to the thread index,
+`rank` to `r` and the two column buffers to rank `r`'s buffers (`genK23_reach_pin`). The start
+segment's walk runs the plain prefix, which binds `rank` and `tx` (`k23Pre_pins`), then walks
+the `bx` branch under `walk_pin` (`genK23_start_walk`); every later walk keeps the pins
+(`walk_pinned`), and every cut continuation keeps the terminal and the pinned bindings of the
+walk's frame (`resolveCut_pin`, `cutIn_pin`: a phase or words binding in front, or the frame
+restored by `exitTo`). This discharges `hpin` (`genK23_cont_pinned`, `genK23_cont_cellsP`,
+`genK23_ready_cells`). A second closure, `NCB` (restating `NCL`), shows that every indexed store
+into a column buffer of every reachable code is an update of `per_rank_buffer[i, tx]`
+(`genK23_ready_colStore`, `genK23_cont_colStore`), so the segment's column-buffer store cells are
+cells of `per_rank_buffer[i, tx]` at a frame pinning `k23P` (`genK23_ready_cellsCol`). Not yet
+shown: that no other name is bound to a column buffer region, that no call of the code writes a
+column cell, the `DD:75`-before-`DD:87` clause and `K23SegCol`.
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -12285,5 +12300,1007 @@ theorem genK23_cont_cells (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
 #print axioms genK23_reach_npb
 #print axioms genK23_cont_noPinBind
 #print axioms genK23_cont_cells
+
+
+/-! ## Round 27: the pinned names keep their bindings along every run (`Pinned`)
+
+Every continuation of a cut keeps the cursor's terminal and the binding of every pinned name
+(`KeepPin`): the store, load, wait and guard arms keep the names, the barrier and rendezvous arms
+put only a phase or words binding in front (reserved names, none of them pinned), and a unit
+iteration's exit restores the walk's frame (`exitTo`). With `walk_pin` and `NPB` this gives the
+run invariant `Pinned` at every continuation (`genK23_reach_pin`), so the `hpin` premise of
+`genK23_cont_cells` holds for the pin list `k23P` of the thread (`genK23_cont_cellsP`). -/
+
+/-- Round 27. `q'` keeps `q`'s terminal and the binding of every pinned name. -/
+def KeepPin (q q' : Cursor) : Prop :=
+  q'.terminal = q.terminal ∧ ∀ m ∈ k23Pins, q'.names.lookup m = q.names.lookup m
+
+theorem keepPin_refl (q : Cursor) : KeepPin q q := ⟨rfl, fun _ _ => rfl⟩
+
+/-- Round 27. No pinned name is a reserved phase or words name. -/
+theorem pin_beq {m : Name} (hm : m ∈ k23Pins) (n : Name) :
+    (m == SyncCut.phaseName) = Bool.false ∧ (m == BlocksCut.phaseName n) = Bool.false ∧
+      (m == BlocksCut.wordsName n) = Bool.false := by
+  simp only [k23Pins, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl <;>
+    simp [SyncCut.phaseName, BlocksCut.phaseName, BlocksCut.wordsName]
+
+theorem guardCut_pin {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (KeepPin q) n := by
+  obtain ⟨-, c, yes, no, -, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  exact ⟨rfl, fun _ _ => rfl⟩
+
+theorem resolveLd_pin {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (h : q.resolveLd a args = .ok n) : Cursor.Conts (KeepPin q) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, -, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  intro vs x hx
+  obtain ⟨-, -, -, -, rfl⟩ := hk vs x hx
+  exact ⟨rfl, fun _ _ => rfl⟩
+
+theorem resolveBlockBarrier_pin {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (h : q.resolveBlockBarrier s a = .ok n) :
+    Cursor.Conts (KeepPin q) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  refine ⟨rfl, fun m hm => ?_⟩
+  show List.lookup m ((SyncCut.phaseName, _) :: q.names) = _
+  simp only [List.lookup, (pin_beq hm `x).1]
+
+theorem resolveRendezvous_pin {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (h : q.resolveRendezvous s a release m = .ok n) :
+    Cursor.Conts (KeepPin q) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    refine ⟨rfl, fun k hk => ?_⟩
+    show List.lookup k ((BlocksCut.wordsName m, _) :: q.names) = _
+    simp only [List.lookup, (pin_beq hk m).2.2]
+  · intro vs y hy
+    cases hy
+    refine ⟨rfl, fun k hk => ?_⟩
+    show List.lookup k ((BlocksCut.wordsName m, _) :: (BlocksCut.phaseName m, _) :: q.names) = _
+    simp only [List.lookup, (pin_beq hk m).2.2, (pin_beq hk m).2.1]
+
+/-- CANDIDATE (round 27). **One cut keeps the pinned bindings**: every continuation of a cut at a
+`namesCut` site keeps the cursor's terminal and the binding of every pinned name. -/
+theorem resolveCut_pin {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hs : s.namesCut = Bool.true) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (KeepPin q) n := by
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_pin hg
+    | with_reducible exact conts_mono' (fun x hx => by subst hx; exact keepPin_refl _) (Cursor.resolveSt_keeps h)
+    | with_reducible exact resolveLd_pin h
+    | with_reducible exact conts_mono' (fun x hx => by subst hx; exact keepPin_refl _) (Cursor.resolveWait_keeps h)
+    | with_reducible exact resolveBlockBarrier_pin h
+    | with_reducible exact resolveRendezvous_pin h
+    | cases h
+
+theorem rest_namesCut {p : Cursor} (hC : NCL p.todo) :
+    ∀ s ss, p.rest = s :: ss → s.namesCut = Bool.true := by
+  intro s ss hs
+  have h3 : NCL p.rest := ncl_dropWhile (fun s => !Cursor.site p.signals s) hC
+  rw [hs] at h3
+  exact nc_head (ncl_cons.1 h3).1
+
+/-- Round 27. A continuation with no terminal whose pinned names are bound as in the frame `f`. -/
+def PinCont (f : Expr.Frame) (q : Cursor) : Prop :=
+  q.terminal = none ∧ ∀ m ∈ k23Pins, q.names.lookup m = f.names.lookup m
+
+theorem cutAfter_pin {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {n : Next (Except String Cursor)} (hT : p.terminal = none) (hC : NCL p.todo)
+    (h : p.cutAfter ctx layout f = .ok n) : Cursor.Conts (PinCont f) n := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    exact conts_mono' (fun x hx => ⟨hx.1, hx.2⟩) (resolveCut_pin (rest_namesCut hC s ss hr) h)
+  · cases h
+  · rename_i hterm _
+    rw [hT] at hterm
+    cases hterm
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 27). **One cut of the walk keeps the pinned bindings of its frame**, also a
+unit iteration's, whose exit restores the frame (`exitTo`). -/
+theorem cutIn_pin {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hT : p.terminal = none) (hC : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (PinCont f) n := by
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hC
+      obtain ⟨c1, -⟩ := ncl_cons.1 hC
+      rw [ncl_unit] at c1
+      have hsC : NCL (t :: S) := (ncl_append.1 c1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_pin (q := Cursor.start g S p.signals) (nc_head (ncl_cons.1 hsC).1) h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact ⟨hct.1, fun _ _ => rfl⟩
+            · cases hx
+        · cases h
+    · exact cutAfter_pin hT hC h
+  · exact cutAfter_pin hT hC h
+
+/-! ### The walk: the start segment's frame and every later walk -/
+
+/-- Round 27. The two column buffers as the start frame binds them on rank `r`. -/
+def k23Pb (N E r : Nat) : List (Name × Expr.Scalar) :=
+  [(`per_rank_buffer, .region (view r "per_rank_buffer" [N, N])),
+   (`per_expert_buffer, .region (view r "per_expert_buffer" [N, E / N]))]
+
+/-- Round 27. **The pin list of thread `tx` on rank `r`**: the thread index, the rank and the two
+column buffers, with their values. -/
+def k23P (N E r tx : Nat) : List (Name × Expr.Scalar) :=
+  (`tx, .integer (tx : Int)) :: (`rank, .integer (r : Int)) :: k23Pb N E r
+
+theorem k23P_names (N E r tx : Nat) : ∀ x ∈ k23P N E r tx, x.1 ∈ k23Pins := by
+  intro x hx
+  simp only [k23P, k23Pb, List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl <;> simp [k23Pins]
+
+theorem pinned_of_cont {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ k23Pins) {f : Expr.Frame}
+    (hf : Pinned P f) {q : Cursor} (hq : PinCont f q) : ∀ n v, (n, v) ∈ P → q.names.lookup n = some v :=
+  fun n v h => (hq.2 n (hP _ h)).trans (hf n v h)
+
+/-- Round 27. Statements that bind no pinned name keep `Pinned`. -/
+theorem stmtsFx_pinKeep {ctx : Worker} {lib : Ops.Library} {P : List (Name × Expr.Scalar)} :
+    ∀ (l : List Statement), NoPinBind P (Statement.subsL l) → ∀ f g, Pinned P f →
+      (stmtsFx ctx l lib).run f = .ok g → Pinned P g
+  | [], _, f, g, hf, h => by cases h; exact hf
+  | s :: ss, hA, f, g, hf, h => by
+    obtain ⟨f1, h1, h2⟩ := Expr.bind_ok h
+    have hA' : NoPinBind P (Statement.subsL ss) := fun t ht => hA t (by simp [Statement.subsL, ht])
+    exact stmtsFx_pinKeep ss hA' f1 g ((stmtFx_pin (ctx := ctx) (lib := lib) hA s
+      (fun t ht => by simp [Statement.subsL, ht])).keeps f f1 hf h1) h2
+
+/-- Round 27. An int32 literal assignment to a name outside `P` pins it in front of `P`. -/
+theorem pin_intro {ctx : Worker} {lib : Ops.Library} {P : List (Name × Expr.Scalar)} {f g : Expr.Frame}
+    {n : Name} {i : Nat} (hf : Pinned P f) (hn : ∀ x ∈ P, (x.1 == n) = Bool.false)
+    (h : (stmtsFx ctx [.assign (.variable n) (.integer i)] lib).run f = .ok g) :
+    Pinned ((n, .integer (i : Int)) :: P) g := by
+  obtain ⟨g1, h1, h2⟩ := Expr.bind_ok h
+  have e : g1 = g := by cases h2; rfl
+  subst e
+  have hs : Expr.step f (.assign (.variable n) (.integer i)) = .ok g1 := h1
+  intro m v hm
+  rcases List.mem_cons.1 hm with e | hm
+  · cases e; exact step_int_lookup hs
+  · show g1.names.lookup m = some v
+    rw [step_var_lookup hs (hn _ hm)]; exact hf m v hm
+
+theorem walkL_appendU (ctx : Worker) (signals : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ (l m after : List Statement) (K : Walk),
+      Unroll.walkL ctx signals chk (l ++ m) after K lib =
+        Unroll.walkL ctx signals chk l (m ++ after) (Unroll.walkL ctx signals chk m after K lib) lib
+  | [], m, after, K => by simp only [List.nil_append, Unroll.walkL]
+  | s :: ss, m, after, K => by
+    simp only [List.cons_append, Unroll.walkL, walkL_appendU ctx signals chk lib ss m after K,
+      List.append_assoc]
+
+theorem walkS_plain_run {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {lib : Ops.Library} {s : Statement}
+    {after : List Statement} {K : Walk} {f : Expr.Frame} {fr : Expr.Frame × List Statement}
+    (h : plainTop signals s = Bool.true) (hr : (Unroll.walkS ctx signals chk s after K lib).run f = .ok fr) :
+    ∃ f1, (stmtFx ctx s lib).run f = .ok f1 ∧ K.run f1 = .ok fr := by
+  simp only [plainTop, Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at h
+  cases s
+  case branch => simp at h
+  all_goals
+    simp only [Unroll.walkS, Unroll.plain, h.1.1, h.1.2, Bool.false_eq_true, if_false] at hr
+    split at hr
+    · cases hr
+    · exact Expr.bind_ok hr
+
+/-- Round 27. A walk over a plain prefix runs the prefix, then walks on. -/
+theorem walkL_plain_run {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {lib : Ops.Library} :
+    ∀ (l after : List Statement) (K : Walk) (f : Expr.Frame) (fr : Expr.Frame × List Statement),
+      l.all (plainTop signals) = Bool.true → (Unroll.walkL ctx signals chk l after K lib).run f = .ok fr →
+        ∃ f1, (stmtsFx ctx l lib).run f = .ok f1 ∧ K.run f1 = .ok fr
+  | [], after, K, f, fr, _, h => ⟨f, rfl, h⟩
+  | s :: ss, after, K, f, fr, hl, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at hl
+    simp only [Unroll.walkL] at h
+    obtain ⟨f1, h1, h2⟩ := walkS_plain_run hl.1 h
+    obtain ⟨f2, h3, h4⟩ := walkL_plain_run ss after K f1 fr hl.2 h2
+    refine ⟨f2, ?_, h4⟩
+    show (stmtFx ctx s lib).run f >>= (stmtsFx ctx ss lib).run = _
+    rw [h1]; exact h3
+
+/-- Round 27. The launch facts before `rank`, with `occ0` in front. -/
+def k23F1 (N E C A T : Nat) : List Statement :=
+  occ0 :: ([.assign (.variable `num_ranks) (.integer N), .assign (.variable `num_experts) (.integer E),
+   .assign (.variable `num_channels) (.integer C), .assign (.variable `expert_alignment) (.integer A)] ++
+  factoryFacts T)
+
+/-- Round 27. The lowered `rank` fact. -/
+def rankL (r : Nat) : Statement := .assign (.variable `rank) (.integer r)
+
+/-- Round 27. The launch facts after `rank`. -/
+def k23F2 (N : Nat) : List Statement :=
+  [SyncCut.declareThreads 128, MemCut.declareRanks N, MemCut.declareDeepEP] ++
+  BlocksCut.declare `barrier_signal 0 (128 * N)
+
+theorem k23Pre_eq (N E C A T r tx : Nat) :
+    ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW] =
+      (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))) ++
+        [k23BrW] := by
+  simp [factsL, k23F1, k23F2, rankL]
+
+theorem k23Pre_npb (N E C A T : Nat) :
+    NPB k23Pins (k23F1 N E C A T) ∧ NPB k23Pins (k23F2 N) ∧ NPB k23Pins [lanes] := by
+  have e1 : Macro.anyNestedList (pinQ k23Pins) (k23F1 N E C A T) =
+      Macro.anyNestedList (pinQ k23Pins) (k23F1 0 0 0 0 0) := rfl
+  have e2 : Macro.anyNestedList (pinQ k23Pins) (k23F2 N) = Macro.anyNestedList (pinQ k23Pins) (k23F2 0) := rfl
+  refine ⟨?_, ?_, ?_⟩ <;> unfold NPB
+  · rw [e1]; decide +kernel
+  · rw [e2]; decide +kernel
+  · decide +kernel
+
+theorem k23Pre_plain (N E C A T r tx : Nat) :
+    (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
+      (plainTop []) = Bool.true := by
+  have e : (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
+      (plainTop []) = (k23F1 0 0 0 0 0 ++ ([rankL 0] ++ (k23F2 0 ++ ([tidL 0] ++ [lanes])))).all
+      (plainTop []) := rfl
+  rw [e]; decide +kernel
+
+theorem k23Start_code (N E C A T r tx : Nat) :
+    Macro.anyNestedList (Cursor.site []) ((k23StartTodo N E C A T r tx).takeWhile fun s => !Cursor.site [] s) =
+      Bool.true := by
+  have e : Macro.anyNestedList (Cursor.site []) ((k23StartTodo N E C A T r tx).takeWhile fun s => !Cursor.site [] s) =
+      Macro.anyNestedList (Cursor.site []) ((k23StartTodo 0 0 0 0 0 0 0).takeWhile fun s => !Cursor.site [] s) := rfl
+  rw [e]; decide +kernel
+
+theorem k23BrW_code : Macro.anyNestedList (Cursor.site []) ([k23BrW].takeWhile fun s => !Cursor.site [] s) =
+    Bool.true := by decide +kernel
+
+/-- Round 27. **The start prefix pins `k23P`**: `occ0` and the launch facts keep the buffer
+bindings of the start frame, the facts bind `rank` to `r`, `DD:56` binds `tx`, and `DD:57`
+binds neither. -/
+theorem k23Pre_pins {ctx : Worker} {lib : Ops.Library} {N E C A T r tx : Nat} {f g : Expr.Frame}
+    (hf : Pinned (k23Pb N E r) f)
+    (h : (stmtsFx ctx (k23F1 N E C A T ++ ([rankL r] ++
+      (k23F2 N ++ ([tidL tx] ++ [lanes])))) lib).run f = .ok g) : Pinned (k23P N E r tx) g := by
+  obtain ⟨h1, h2, h3⟩ := k23Pre_npb N E C A T
+  have nb : ∀ {P : List (Name × Expr.Scalar)}, (∀ x ∈ P, x.1 ∈ k23Pins) → ∀ {l}, NPB k23Pins l →
+      NoPinBind P (Statement.subsL l) := fun hP _ h => npb_noPinBind hP h
+  have hPb : ∀ x ∈ k23Pb N E r, x.1 ∈ k23Pins := fun x hx => k23P_names N E r tx x (by simp [k23P, hx])
+  have hPr : ∀ x ∈ (`rank, Expr.Scalar.integer (r : Int)) :: k23Pb N E r, x.1 ∈ k23Pins :=
+    fun x hx => k23P_names N E r tx x (by simp [k23P] at hx ⊢; tauto)
+  rw [stmtsFx_run_append] at h
+  obtain ⟨g1, e1, h⟩ := Expr.bind_ok h
+  rw [stmtsFx_run_append] at h
+  obtain ⟨g2, e2, h⟩ := Expr.bind_ok h
+  rw [stmtsFx_run_append] at h
+  obtain ⟨g3, e3, h⟩ := Expr.bind_ok h
+  rw [stmtsFx_run_append] at h
+  obtain ⟨g4, e4, h⟩ := Expr.bind_ok h
+  have p1 := stmtsFx_pinKeep _ (nb hPb h1) f g1 hf e1
+  have p2 : Pinned ((`rank, .integer (r : Int)) :: k23Pb N E r) g2 :=
+    pin_intro p1 (fun x hx => by simp [k23Pb] at hx; rcases hx with rfl | rfl <;> rfl) e2
+  have p3 := stmtsFx_pinKeep _ (nb hPr h2) g2 g3 p2 e3
+  have p4 : Pinned (k23P N E r tx) g4 :=
+    pin_intro p3 (fun x hx => by simp [k23Pb] at hx; rcases hx with rfl | rfl | rfl <;> rfl) e4
+  exact stmtsFx_pinKeep _ (nb (k23P_names N E r tx) h3) g4 g p4 h
+
+/-- CANDIDATE (round 27). **The start segment's frame pins `k23P`**: the walk of a thread's start
+cursor, if it succeeds, ends in a frame that binds `tx` to the thread index, `rank` to `r` and
+the two column buffers to rank `r`'s buffers (any CTA `bx`). -/
+theorem genK23_start_walk (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) (σ : DistState)
+    {fr : Expr.Frame × List Statement}
+    (hw : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr) : Pinned (k23P N E r tx) fr.1 := by
+  obtain ⟨fr0, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  have hfr := toExecFrame_eq hf
+  subst hfr
+  unfold Unroll.walk at hw
+  split at hw
+  · obtain ⟨f0, h0, hw⟩ := Expr.bind_ok hw
+    have hb : Pinned (k23Pb N E r) f0 := by
+      cases h0
+      intro n v hm
+      simp only [k23Pb, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
+      rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+    change (Unroll.walkL _ [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] _ _).run _ = _ at hw
+    rw [k23Pre_eq, walkL_appendU] at hw
+    obtain ⟨f1, h1, h2⟩ := walkL_plain_run _ _ _ _ _ (k23Pre_plain N E C A T r tx) hw
+    have hp1 := k23Pre_pins hb h1
+    let p2 : Cursor := Cursor.start (wFrame r bx tx ⟨σ₀, (genArgs N E C T r bx tx).binders.zip
+      ((genArgs N E C T r bx tx).cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
+        (genArgs N E C T r bx tx).tensors, (genArgs N E C T r bx tx).tensors.map Prod.fst ++
+          (genArgs N E C T r bx tx).binders, none⟩) [k23BrW] []
+    have hw2 : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p2
+        (genLib plan N E C T r bx tx)).run f1 = .ok fr := by
+      unfold Unroll.walk
+      rw [if_pos (show Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.true from k23BrW_code)]
+      exact h2
+    exact (Unroll.walk_pin (ctx := (genArgs N E C T r bx tx).worker) (lib := genLib plan N E C T r bx tx)
+      (k23BrW_noPinBind (fun x hx => by
+        have := k23P_names N E r tx x hx
+        simpa [k23Pins] using this)) _ p2 (fun _ h => h)).keeps f1 fr.1 hp1
+      (by show Prod.fst <$> _ = _; rw [hw2]; rfl)
+  · rename_i hc
+    exact absurd (k23Start_code N E C A T r tx) hc
+
+/-- Round 27. **Every later walk keeps `Pinned`** (`walk_pin`), at a cursor whose code binds no
+pinned name. -/
+theorem walk_pinned {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ k23Pins) (hN : NPB k23Pins p.todo)
+    (hp : ∀ n v, (n, v) ∈ P → p.names.lookup n = some v) {σ : DistState} {fr : Expr.Frame × List Statement}
+    (hr : (Unroll.walk ctx layout p lib).run (p.frame σ) = .ok fr) : Pinned P fr.1 :=
+  (Unroll.walk_pin (ctx := ctx) (lib := lib) (npb_noPinBind hP hN) layout p (fun _ h => h)).keeps
+    (p.frame σ) fr.1 hp (by show Prod.fst <$> _ = _; rw [hr]; rfl)
+
+/-! ### `Pinned` along every run -/
+
+/-- CANDIDATE (round 27). **One program step keeps the pins**: at a cursor with no terminal and
+with `NCL`, whose walk ends in a frame pinning `P`, every continuation has no terminal and pins
+`P` (`cutIn_pin`). -/
+theorem genK23_next_pin (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor} (σ : DistState)
+    {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ k23Pins) (hT : p.terminal = none)
+    (hc : NCL p.todo)
+    (hw : ∀ fr, (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr → Pinned P fr.1) :
+    Cursor.Conts (fun q => q.terminal = none ∧ ∀ n v, (n, v) ∈ P → q.names.lookup n = some v)
+      ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc' : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_pin (p := Nested.resume p fr.2) hT (walk_clean _ p hc (p.frame σ) fr.1 fr.2 hr) hc'
+      have hf := hw fr hr
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact fun vs x hx => ⟨(hn vs x hx).1, pinned_of_cont hP hf (hn vs x hx)⟩
+
+/-- Round 27. The pin invariant at a program state: a ready cursor is the start cursor, or has no
+terminal, binds no pinned name in its code and pins `P`; every continuation of a waiting group has
+no terminal and pins `P`. -/
+def K23CurPin (l : Dist.Launch (Except String Cursor)) (a : Agent) (P : List (Name × Expr.Scalar)) :
+    VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → l.start a = some (.ok p) ∨
+      (p.terminal = none ∧ NPB k23Pins p.todo ∧ ∀ n v, (n, v) ∈ P → p.names.lookup n = some v)
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p →
+      p.terminal = none ∧ ∀ n v, (n, v) ∈ P → p.names.lookup n = some v
+
+/-- CANDIDATE (round 27). **`Pinned` along every run**: at every reachable state of every thread
+of every CTA, every cursor but the start cursor binds `tx` to the thread index, `rank` to `r` and
+the two column buffers to rank `r`'s buffers (`k23P`). No premise but the size bound. -/
+theorem genK23_reach_pin (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) :
+    K23CurPin (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (k23P N E r tx) c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact .inl h
+  | @next pc σ c hpc hc ih =>
+    have hC := genK23_reach_clean plan env σ₀ hN hr hbx htx hpc
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg : Cursor.Conts (fun q => q.terminal = none ∧
+          ∀ n v, (n, v) ∈ k23P N E r tx → q.names.lookup n = some v)
+          ((Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+            (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+        rcases ih p rfl with hs | ⟨hT, hN', hp⟩
+        · have hT : p.terminal = none := by
+            obtain ⟨_, _, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hs
+            rfl
+          exact genK23_next_pin plan N E C T r bx tx σ (k23P_names N E r tx) hT (hC p rfl)
+            (fun fr hw => genK23_start_walk plan env σ₀ hN hr hbx htx hs σ hw)
+        · exact genK23_next_pin plan N E C T r bx tx σ (k23P_names N E r tx) hT (hC p rfl)
+            (fun fr hw => walk_pinned _ p (k23P_names N E r tx) hN' hp hw)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire hw _ ih =>
+    intro p hp
+    obtain ⟨hT, hpin⟩ := ih _ _ hp
+    exact .inr ⟨hT, genK23_reach_npb plan env σ₀ hN hr hbx htx hw _ _ hp, hpin⟩
+
+/-- CANDIDATE (round 27). **`hpin` holds**: every cursor a reachable waiting group continues with
+pins `k23P`. -/
+theorem genK23_cont_pinned (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.waiting h t k))
+    (vs : List (Option VeriTile.Triton.MemCell)) {p : Cursor} (hp : k vs = .ok p) :
+    ∀ n v, (n, v) ∈ k23P N E r tx → p.names.lookup n = some v :=
+  (genK23_reach_pin plan env σ₀ hN hr hbx htx hreach vs p hp).2
+
+/-- CANDIDATE (round 27). **The segment cells at every continuation, with no `hpin` premise**:
+every write of the segment a continuation cursor runs is a non-global cell, the cell of an
+indexed store of its code at a frame pinning `k23P`, or a write of a call of its code at such a
+frame (`genK23_cont_cells` with `genK23_cont_pinned`). -/
+theorem genK23_cont_cellsP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.waiting h t k))
+    (vs : List (Option VeriTile.Triton.MemCell)) {p : Cursor} (hp : k vs = .ok p) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      q ∈ CellOf (genArgs N E C T r bx tx).worker (genLib plan N E C T r bx tx) (k23P N E r tx)
+        (Statement.subsL p.todo) :=
+  genK23_cont_cells plan env σ₀ hN hr hbx htx hreach (k23P_names N E r tx) vs hp
+    (genK23_cont_pinned plan env σ₀ hN hr hbx htx hreach vs hp) σ
+
+/-- CANDIDATE (round 27). **The segment cells at every reachable ready cursor but the start**:
+the same bound at a ready cursor, which is the start cursor or pins `k23P` with no pinned name
+bound in its code. -/
+theorem genK23_ready_cells (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    (hns : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) ≠ some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      q ∈ CellOf (genArgs N E C T r bx tx).worker (genLib plan N E C T r bx tx) (k23P N E r tx)
+        (Statement.subsL p.todo) := by
+  rcases genK23_reach_pin plan env σ₀ hN hr hbx htx hreach p rfl with hs | ⟨-, hN', hpin⟩
+  · exact absurd hs hns
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  exact Unroll.program_segment_cells _ p hpin (npb_noPinBind (k23P_names N E r tx) hN') σ
+
+#axiomsClean resolveCut_pin
+#axiomsClean cutIn_pin
+#axiomsClean k23Pre_pins
+#axiomsClean genK23_start_walk
+#axiomsClean walk_pinned
+#axiomsClean genK23_next_pin
+#axiomsClean genK23_reach_pin
+#axiomsClean genK23_cont_pinned
+#axiomsClean genK23_cont_cellsP
+#axiomsClean genK23_ready_cells
+#print axioms resolveCut_pin
+#print axioms cutIn_pin
+#print axioms k23Pre_pins
+#print axioms genK23_start_walk
+#print axioms walk_pinned
+#print axioms genK23_next_pin
+#print axioms genK23_reach_pin
+#print axioms genK23_cont_pinned
+#print axioms genK23_cont_cellsP
+#print axioms genK23_ready_cells
+
+/-! ## Round 27: the column stores of every reachable code (`NCB`)
+
+`NCB l`: `l` has no `T.atom_add` and no `T.put_warp` (as `NCL`), and no statement of it, at any
+depth, stores into a column buffer (`per_rank_buffer`, `per_expert_buffer`) except by an update
+of `per_rank_buffer[i, tx]`, the `DD:75` form, and no `T.ld` has a column buffer operand
+(`k23ColQ`). The walk and the cuts keep it (restating the round 22 `NCL` closure): a replayed
+binding is a variable assignment, and the `T.ld` continuation stores into the site's own `dst`
+operand. So every indexed store into a column buffer of every reachable code is an update of
+`per_rank_buffer[i, tx]` (`genK23_ready_colStore`, `genK23_cont_colStore`), and with the pins of
+round 27 the segment cells of a column buffer are cells of `per_rank_buffer[i, tx]` at a frame
+binding `tx` to the thread index and `per_rank_buffer` to rank `r`'s buffer
+(`genK23_ready_cellsCol`). -/
+
+/-- Round 27. A column buffer name. -/
+def isCol (m : Name) : Bool := m == `per_rank_buffer || m == `per_expert_buffer
+
+/-- Round 27. An argument that names a column buffer cell. -/
+def argCol : Argument → Bool
+  | .pos (.index m _) | .keyword _ (.index m _) => isCol m
+  | _ => Bool.false
+
+/-- Round 27. The coordinates `[i, tx]` of `DD:75`. -/
+def dd75Coords : List Index → Bool
+  | [.atIndex (.ident i), .atIndex (.ident t)] => i == `i && t == `tx
+  | _ => Bool.false
+
+/-- Round 27. `s` itself stores into a column buffer other than by an update of
+`per_rank_buffer[i, tx]`, or is a `T.ld` with a column buffer operand. -/
+def k23ColQ : Statement → Bool
+  | .assign (.index m _) _ => isCol m
+  | .update (.index m cs) _ _ => m == `per_expert_buffer || (m == `per_rank_buffer && !dd75Coords cs)
+  | .invoke `T.ld args => args.any argCol
+  | _ => Bool.false
+
+/-- Round 27. The statement predicate of `NCB`. -/
+def k23CQ (s : Statement) : Bool := !s.namesCut || k23ColQ s
+
+def NCB (l : List Statement) : Prop := Macro.anyNestedList k23CQ l = Bool.false
+
+theorem ncb_nil : NCB [] := rfl
+
+theorem ncb_cons {s : Statement} {l : List Statement} :
+    NCB (s :: l) ↔ Macro.anyNested k23CQ s = Bool.false ∧ NCB l := by
+  simp only [NCB, Macro.anyNestedList, Bool.or_eq_false_iff]
+
+theorem ncb_tail {s : Statement} {l : List Statement} (h : NCB (s :: l)) : NCB l := (ncb_cons.1 h).2
+
+theorem ncb_append : ∀ {l m : List Statement}, NCB (l ++ m) ↔ NCB l ∧ NCB m
+  | [], m => by simp [ncb_nil]
+  | s :: ss, m => by
+    rw [List.cons_append, ncb_cons, ncb_cons, ncb_append]
+    exact and_assoc.symm
+
+theorem ncb_head {s : Statement} (h : Macro.anyNested k23CQ s = Bool.false) :
+    s.namesCut = Bool.true ∧ k23ColQ s = Bool.false := by
+  have h1 := anyNested_false_self h
+  simp only [k23CQ, Bool.or_eq_false_iff, Bool.not_eq_false'] at h1
+  exact h1
+
+theorem ncb_unit {i : Name} {v : Nat} {B : List Statement} :
+    Macro.anyNested k23CQ (Unroll.unit i v B) =
+      Macro.anyNestedList k23CQ B := by
+  simp [Unroll.unit, Macro.anyNested, Statement.namesCut, k23CQ, k23ColQ]
+
+theorem ncb_units {i : Name} {B : List Statement} (hB : NCB B) : ∀ vs, NCB (Unroll.units i B vs)
+  | [] => ncb_nil
+  | v :: vs => show NCB (Unroll.unit i v B :: Unroll.units i B vs) from
+      ncb_cons.2 ⟨by rw [ncb_unit]; exact hB, ncb_units hB vs⟩
+
+theorem ncb_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Bool.true → NCB l
+  | [], _ => ncb_nil
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    refine ncb_cons.2 ⟨?_, ncb_replayable h.2⟩
+    have h1 := h.1
+    unfold Unroll.replayable at h1
+    split at h1 <;> first | rfl | cases h1
+
+theorem ncb_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+    (hs : Macro.anyNested k23CQ s = Bool.false) : NCB B := by
+  cases s with
+  | loop bs it args body =>
+    simp only [Unroll.dynamic?] at h
+    repeat' split at h
+    all_goals (try cases h)
+    all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
+  | _ => simp [Unroll.dynamic?] at h
+
+theorem ncb_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested k23CQ (.branch c yes no) = Bool.false) : NCB yes ∧ NCB no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+theorem ncb_dropWhile (p : Statement → Bool) : ∀ {l : List Statement}, NCB l → NCB (l.dropWhile p)
+  | [], h => h
+  | s :: ss, h => by
+    simp only [List.dropWhile]
+    split
+    · exact ncb_dropWhile p (ncb_tail h)
+    · exact h
+
+
+theorem resolveSt_colc {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : NCB q.todo) (h : q.resolveSt a args = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact tl
+
+theorem resolveLd_colc {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (hs : args.any argCol = Bool.false) (tl : NCB q.todo)
+    (h : q.resolveLd a args = .ok n) : Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, hv, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  obtain ⟨i, rfl⟩ := Cursor.loadValue_literal hl
+  refine ncb_cons.2 ⟨?_, tl⟩
+  have hd : isCol dn = Bool.false := by
+    rcases scaleArg_mem hv with hm | ⟨k', hm⟩
+    · simpa [argCol] using List.any_eq_false.1 hs _ hm
+    · simpa [argCol] using List.any_eq_false.1 hs _ hm
+  unfold MemCut.literal
+  split <;> simp [Macro.anyNested, Statement.namesCut, k23CQ, k23ColQ, hd]
+
+theorem resolveWait_colc {q : Cursor} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} (tl : NCB q.todo) (h : q.resolveWait a rel args layout = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := Cursor.resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveBlockBarrier_colc {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (hN : NCB (s :: q.todo)) (tl : NCB q.todo)
+    (h : q.resolveBlockBarrier s a = .ok n) : Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  show NCB (if k % 2 = 0 then s :: q.todo else q.todo)
+  split
+  · exact hN
+  · exact tl
+
+theorem resolveRendezvous_colc {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (hN : NCB (s :: q.todo)) (tl : NCB q.todo)
+    (h : q.resolveRendezvous s a release m = .ok n) : Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact hN
+  · intro vs y hy
+    cases hy
+    show NCB (if x.phase % 2 = 0 then s :: q.todo else q.todo)
+    split
+    · exact hN
+    · exact tl
+
+theorem guardCut_colc {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (hN : NCB (s :: q.todo)) (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  obtain ⟨-, c, yes, no, hform, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  obtain ⟨h1, tl⟩ := ncb_cons.1 hN
+  refine ncb_append.2 ⟨?_, tl⟩
+  rcases hform with ⟨y, n', rfl, rfl, rfl⟩ | ⟨body, rfl, rfl, rfl⟩
+  · obtain ⟨hy, hn⟩ := ncb_branch h1
+    cases b
+    · simpa using hn
+    · simpa using hy
+  · have hb : NCB body := by
+      have h2 := h1
+      simp only [Macro.anyNested, Bool.or_eq_false_iff] at h2
+      exact h2.2
+    cases b
+    · simpa using ncb_nil
+    · simpa using ncb_append.2 ⟨hb, ncb_cons.2 ⟨h1, ncb_nil⟩⟩
+
+theorem resolveCut_colc {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hN : NCB (s :: q.todo)) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  have tl := ncb_tail hN
+  have hs := (ncb_head (ncb_cons.1 hN).1).1
+  have hq := (ncb_head (ncb_cons.1 hN).1).2
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_colc hN hg
+    | with_reducible exact resolveSt_colc tl h
+    | exact resolveLd_colc (by simpa [k23ColQ] using hq) tl h
+    | with_reducible exact resolveWait_colc tl h
+    | with_reducible exact resolveBlockBarrier_colc hN tl h
+    | with_reducible exact resolveRendezvous_colc hN tl h
+    | cases h
+
+theorem cutAfter_colc {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCB p.todo) (h : p.cutAfter ctx layout f = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    refine resolveCut_colc ?_ h
+    rw [Cursor.todo_split] at hN
+    have h2 := (ncb_append.1 hN).2
+    rw [hr] at h2
+    exact h2
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := Expr.bind_ok h
+    cases hk
+    exact conts_mono' (fun x hx => by rw [hx.1]; exact ncb_nil) (Cursor.emitActions_todo _ ops)
+
+
+def WalkColc (W : Walk) : Prop := ∀ f g r, W.run f = .ok (g, r) → NCB r
+
+theorem dynK_colc {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {i : Name} {B : List Statement}
+    {Wb : Walk} {after : List Statement} {K : Walk} (hK : WalkColc K)
+    (hB : WalkColc Wb) (hBc : NCB B) (hA : NCB after) :
+    ∀ vs, WalkColc (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    intro f g r h
+    obtain ⟨⟨g0, r0⟩, hgr, hk⟩ := Expr.bind_ok h
+    have h0 := hB _ _ _ hgr
+    cases r0 with
+    | nil => exact dynK_colc hK hB hBc hA vs _ _ _ hk
+    | cons t S =>
+      simp only [Unroll.iterCont] at hk
+      split at hk
+      · obtain ⟨B', hB', hl⟩ := Expr.bind_ok hk
+        obtain ⟨-, -, hr⟩ := Walk.map_ok hl
+        cases hr
+        obtain ⟨Rb, -, rfl, hR, -⟩ := Unroll.scopeStop_spec hB'
+        refine ncb_cons.2 ⟨?_, ncb_append.2 ⟨ncb_units hBc vs, hA⟩⟩
+        rw [ncb_unit]
+        exact ncb_append.2 ⟨ncb_replayable hR, h0⟩
+      · cases hk
+
+theorem walk_colc {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hN : NCB p.todo) : WalkColc (Unroll.walk ctx layout p lib) := by
+  have leafR : ∀ chk (r : List Statement), NCB r → WalkColc (Walk.leaf chk r) := fun chk r hr f g r' h => by
+    obtain ⟨-, -, he⟩ := Walk.map_ok h
+    cases he
+    exact hr
+  have nilR : ∀ chk, WalkColc (Walk.leaf chk []) := fun chk => leafR chk [] ncb_nil
+  unfold Unroll.walk
+  split
+  · intro f g r h
+    obtain ⟨f0, -, h1⟩ := Expr.bind_ok h
+    refine Unroll.walkL_rec ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => NCB l → WalkColc W)
+      (fun s after _ hN' => leafR _ _ hN')
+      (fun e _ _ f0 _ _ h => by cases h)
+      (fun s _ K hK hN' f0 g r h => by
+        obtain ⟨f1, -, h1⟩ := Expr.bind_ok h
+        exact hK (ncb_tail hN') f1 g r h1)
+      (fun c yes no after K k hb hv hP hN' f0 g r h => ?_)
+      (fun s after K l i B hd hK hB hN' f0 g r h => ?_)
+      (fun _ => nilR _)
+      p.todo [] _ (fun _ => nilR _) (by simpa using hN) f0 g r h1
+    · obtain ⟨v, -, hk⟩ := Expr.bind_ok h
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb] at hk
+        obtain ⟨h1, h2⟩ := ncb_cons.1 hN'
+        obtain ⟨hy, hn⟩ := ncb_branch h1
+        refine hP b (ncb_append.2 ⟨?_, h2⟩) f0 g r hk
+        cases b
+        · simpa using hn
+        · simpa using hy
+      · rw [hv v fun b h => hv' ⟨b, h⟩] at hk
+        cases hk
+    · obtain ⟨vs, -, hk⟩ := Expr.bind_ok h
+      obtain ⟨h1, h2⟩ := ncb_cons.1 hN'
+      have hBc := ncb_dynamic hd h1
+      exact dynK_colc (hK h2) (hB hBc) hBc h2 vs f0 g r hk
+  · intro f g r h
+    have h' : (fun x => (x, p.rest)) <$> (p.checkedEffect ctx layout lib).run f = .ok (g, r) := h
+    cases hc : (p.checkedEffect ctx layout lib).run f with
+    | error e => rw [hc] at h'; cases h'
+    | ok g0 =>
+    rw [hc] at h'
+    cases h'
+    rw [Cursor.todo_split] at hN
+    exact (ncb_append.1 hN).2
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+theorem cutIn_colc {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCB p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => NCB q'.todo) n := by
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hN
+      obtain ⟨h1, hss⟩ := ncb_cons.1 hN
+      rw [ncb_unit] at h1
+      have hs : NCB (t :: S) := (ncb_append.1 h1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_colc (q := Cursor.start g S p.signals) hs h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact ncb_cons.2 ⟨by rw [ncb_unit]; exact ncb_append.2 ⟨ncb_replayable hR, hct⟩, hss⟩
+            · cases hx
+        · cases h
+    · exact cutAfter_colc hN h
+  · exact cutAfter_colc hN h
+
+
+theorem k23StartTodo_colc (N E C A T r tx : Nat) :
+    NCB (k23StartTodo N E C A T r tx) := by
+  have e : Macro.anyNestedList k23CQ (k23StartTodo N E C A T r tx) =
+      Macro.anyNestedList k23CQ (k23StartTodo 0 0 0 0 0 0 0) := rfl
+  unfold NCB
+  rw [e]
+  decide +kernel
+
+theorem genK23_start_colc (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    NCB p.todo := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  exact k23StartTodo_colc N E C A T r tx
+
+theorem genK23_next_colc (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hi : NCB p.todo) :
+    Cursor.Conts (fun q => NCB q.todo) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_colc (walk_colc _ p hi (p.frame σ) fr.1 fr.2 hr) hc
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact hn
+
+def K23CurColc : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → NCB p.todo
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → NCB p.todo
+
+theorem genK23_reach_colc (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurColc c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact genK23_start_colc plan env σ₀ hN hr hbx htx h
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_colc plan N E C T r bx tx σ (ih p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+
+theorem dd75Coords_spec {cs : List Index} (h : dd75Coords cs = Bool.true) :
+    cs = [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  unfold dd75Coords at h
+  split at h
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
+  · cases h
+
+/-- Round 27. Under `NCB`, an indexed store of the code into a column buffer is an update of
+`per_rank_buffer[i, tx]`. -/
+theorem ncb_colStore {l : List Statement} (h : NCB l) {n : Name} {cs : List Index}
+    (hs : StoreAt (Statement.subsL l) n cs) (hn : isCol n = Bool.true) :
+    n = `per_rank_buffer ∧ cs = [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  rcases hs with ⟨x, hx⟩ | ⟨o, x, hx⟩
+  · have := anyNestedList_subsL l h _ hx
+    simp [k23CQ, k23ColQ, Statement.namesCut, hn] at this
+  · have := anyNestedList_subsL l h _ hx
+    simp only [isCol, Bool.or_eq_true, beq_iff_eq] at hn
+    rcases hn with rfl | rfl
+    · simp [k23CQ, k23ColQ, Statement.namesCut] at this
+      exact ⟨rfl, dd75Coords_spec this⟩
+    · simp [k23CQ, k23ColQ, Statement.namesCut] at this
+
+/-- CANDIDATE (round 27). **The column stores of reachable code, ready cursors**: at every
+reachable ready cursor of every thread of every CTA, every indexed store of the code into a
+column buffer is an update of `per_rank_buffer[i, tx]` (`DD:75`). No premise but the size bound. -/
+theorem genK23_ready_colStore (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    {n : Name} {cs : List Index} (hs : StoreAt (Statement.subsL p.todo) n cs) (hn : isCol n = Bool.true) :
+    n = `per_rank_buffer ∧ cs = [.atIndex (.ident `i), .atIndex (.ident `tx)] :=
+  ncb_colStore (genK23_reach_colc plan env σ₀ hN hr hbx htx hreach p rfl) hs hn
+
+/-- CANDIDATE (round 27). **The column stores of reachable code, continuations**: the same at
+every continuation of a reachable waiting group. -/
+theorem genK23_cont_colStore (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.waiting h t k))
+    (vs : List (Option VeriTile.Triton.MemCell)) {p : Cursor} (hp : k vs = .ok p)
+    {n : Name} {cs : List Index} (hs : StoreAt (Statement.subsL p.todo) n cs) (hn : isCol n = Bool.true) :
+    n = `per_rank_buffer ∧ cs = [.atIndex (.ident `i), .atIndex (.ident `tx)] :=
+  ncb_colStore (genK23_reach_colc plan env σ₀ hN hr hbx htx hreach vs p hp) hs hn
+
+/-- CANDIDATE (round 27). **The segment cells at a reachable ready cursor, by column**: at every
+reachable ready cursor but the start, every write of the segment is a non-global cell; or a cell
+of `per_rank_buffer[i, tx]` at a frame pinning `k23P` (`tx` the thread index, `per_rank_buffer`
+rank `r`'s buffer); or the cell of an indexed store into a name that is not a column buffer, at
+such a frame; or a write of a call of the code at such a frame (`genK23_ready_cells`,
+`genK23_ready_colStore`). Not shown here: that a name other than the two column buffers is never
+bound to a column buffer region, and that no call writes a column cell. -/
+theorem genK23_ready_cellsCol (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    (hns : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) ≠ some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      (∀ g, q.space ≠ .global g) ∨
+      (∃ f, Pinned (k23P N E r tx) f ∧ q ∈ Expr.indexCell f `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)]) ∨
+      (∃ n cs, isCol n = Bool.false ∧ StoreAt (Statement.subsL p.todo) n cs ∧
+        ∃ f, Pinned (k23P N E r tx) f ∧ q ∈ Expr.indexCell f n cs) ∨
+      (∃ c args, Statement.invoke c args ∈ Statement.subsL p.todo ∧ ∃ f k, Pinned (k23P N E r tx) f ∧
+        contractFor (genArgs N E C T r bx tx).worker.toContext f (.invoke c args)
+          (genArgs N E C T r bx tx).worker.agent (genLib plan N E C T r bx tx) = .ok k ∧ ∃ σ, q ∈ k.writes σ) := by
+  intro q hq
+  rcases genK23_ready_cells plan env σ₀ hN hr hbx htx hreach hns σ q hq with h1 | ⟨n, cs, hs, f, hf, hc⟩ | h3
+  · exact .inl h1
+  · cases hn : isCol n
+    · exact .inr (.inr (.inl ⟨n, cs, hn, hs, f, hf, hc⟩))
+    · obtain ⟨rfl, rfl⟩ := genK23_ready_colStore plan env σ₀ hN hr hbx htx hreach hs hn
+      exact .inr (.inl ⟨f, hf, hc⟩)
+  · exact .inr (.inr (.inr h3))
+
+#axiomsClean resolveCut_colc
+#axiomsClean walk_colc
+#axiomsClean cutIn_colc
+#axiomsClean genK23_reach_colc
+#axiomsClean genK23_ready_colStore
+#axiomsClean genK23_cont_colStore
+#axiomsClean genK23_ready_cellsCol
+#print axioms resolveCut_colc
+#print axioms walk_colc
+#print axioms cutIn_colc
+#print axioms genK23_reach_colc
+#print axioms genK23_ready_colStore
+#print axioms genK23_cont_colStore
+#print axioms genK23_ready_cellsCol
 
 end VeriTile.Bench.DeepEP.GeneratedK23
