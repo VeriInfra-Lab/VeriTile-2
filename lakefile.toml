@@ -1004,8 +1004,6 @@ globs = [
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleScalarRewrite",
   "tests.lean.TileScaleLoopControl",
-  "tests.lean.TileScaleLoopControl",
-  "tests.lean.TileScaleScalarRewrite",
   "tests.lean.TileScaleArgs",
   "tests.lean.TileLangSync",
   "tests.lean.TileLangMacro",
