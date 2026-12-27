@@ -185,10 +185,13 @@ def form (mode : Mode) : Name → List Argument → Except String AllocForm
     | _, _ => .error "T.alloc_reducer takes shape, dtype and literal op= and replication= keywords, in TileLang mode"
   | c, _ => .error s!"{c} with these operands is not an allocation form of #85"
 
-/-- A positive literal thread extent. -/
+/-- A positive literal (or closed static integer expression via `Params.evalStatic`, `#2804` K27.1)
+thread extent. -/
 private def extent : Value → Except String Value
   | .integer (n + 1) => .ok (.integer (n + 1))
-  | _ => .error "a thread extent must be a positive literal; bind the program first"
+  | v => match Params.evalStatic v with
+    | .ok (.int (.ofNat (n + 1))) => .ok (.integer (n + 1))
+    | _ => .error "a thread extent must be a positive literal; bind the program first"
 
 private def extents : List Value → Except String (List Value)
   | [] => .ok []

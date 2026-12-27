@@ -275,8 +275,9 @@ def PyValue.truthy : PyValue → Bool
   | .bool b => b
 
 /-- Evaluate a closed integer or Boolean expression as CPython does (A3.8, #90): exact
-integers, floor division and modulo, `^` on non-negative operands, and comparisons. A
-name, a float, a string, a call, a load or an operation that would give a float, mix
+integers, floor division and modulo, `^` on non-negative operands, comparisons, and 2-argument
+integer `max`/`min` (#2804 K27.1 `DC:20` host-prelude `threads = max(128, 32 * num_ranks)`).
+A name, a float, a string, any other call, a load or an operation that would give a float, mix
 `bool` with `int` or raise is an error, never a guess. -/
 def evalStatic : Value → Except String PyValue
   | .integer n => pure (.int n)
@@ -287,6 +288,14 @@ def evalStatic : Value → Except String PyValue
   | .conditional yes c no => do
     -- CPython evaluates only the chosen operand.
     if (← evalStatic c).truthy then evalStatic yes else evalStatic no
+  | .call `max [.pos x, .pos y] => do
+    let .int a ← evalStatic x | throw "max of a Boolean is not evaluated statically"
+    let .int b ← evalStatic y | throw "max of a Boolean is not evaluated statically"
+    pure (.int (max a b))
+  | .call `min [.pos x, .pos y] => do
+    let .int a ← evalStatic x | throw "min of a Boolean is not evaluated statically"
+    let .int b ← evalStatic y | throw "min of a Boolean is not evaluated statically"
+    pure (.int (min a b))
   | .binary op x y => do
     match op, ← evalStatic x, ← evalStatic y with
     | .eq, .bool a, .bool b => pure (.bool (a == b))
@@ -409,6 +418,9 @@ def checkStatementDefined (defined : List Name) : Statement → Except String (L
 termination_by structural s => s
 end
 
+/-- Python integer builtins admitted in static host preludes (`#2804` K27.1 `DC:20`). -/
+def preludeBuiltins : List Name := [`max, `min]
+
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement
   | [] => []
@@ -438,7 +450,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     -- Kept declarations of the same prelude are the names' own declarations, not captures.
     checkReferences σ (macros.flatMap procedureBinds ++ procedureBinds { prim with body := primKept })
     checkReferences σ' (writtenList launch)
-    let factoryDefined ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) f.body
+    let factoryDefined ← checkPreludeDefined (preludeBuiltins ++ f.params.map parameterName ++ p.layouts.map (·.name)) f.body
     let _ ← checkPreludeDefined (factoryDefined ++ prim.params.map parameterName) start
     let substMacro (m : Procedure) : Procedure := { m with body := statements σ m.body }
     let prim' := { prim with params := prim.params.map (parameter σ), body := primKept ++ statements σ' launch }
@@ -461,7 +473,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     -- alias such as `k = X` keeps its meaning, as in a factory's prim_func prelude.
     checkReferences σ₀ (f.name :: tensors.map parameterName)
     checkReferences σ (writtenList rest)
-    let _ ← checkPreludeDefined (f.params.map parameterName ++ p.layouts.map (·.name)) start
+    let _ ← checkPreludeDefined (preludeBuiltins ++ f.params.map parameterName ++ p.layouts.map (·.name)) start
     let f' := { f with params := tensors.map (parameter σ), body := kept ++ statements σ rest }
     return { p with definition := .direct f' }
 

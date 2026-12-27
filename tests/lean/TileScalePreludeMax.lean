@@ -1,0 +1,154 @@
+import VeriTile.TileLang.DSL.Alloc
+import VeriTile.TileLang.Exec.Footprint
+import VeriTile.Meta.StatementAudit
+import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
+
+/-! #2804 K27.1 (`DC:20`, `threads = max(128, 32 * num_ranks)`) tests:
+zero-move support for 2-argument integer `max`/`min` in `Params.evalStatic`, `Program.bind`
+host preludes (`Params.preludeBuiltins`), and `Alloc.extent` (`Program.kernelContext`).
+
+- Admits `CachedNotifyCombinePatched.program` (`K27`) through `Program.bind`, `Program.kernelContext`,
+  `Program.signature`, and `Exec.captures` at `num_ranks ∈ {2, 4, 8}` (`threads = 128, 128, 256`).
+- Fails closed on Boolean operands, wrong arity, unbound names, non-positive thread extents
+  (`max(0, -1)`), and unknown prelude callees (`foo(1, 2)`). -/
+
+namespace VeriTile.Tests.TileScalePreludeMax
+open Lean VeriTile.TileLang
+
+private def k27 : Program := VeriTile.Bench.References.CachedNotifyCombinePatched.program
+
+/-! ## `Params.evalStatic` on 2-argument integer `max` / `min` -/
+
+theorem evalStatic_max_128_64 :
+    Params.evalStatic (.call `max [.pos (.integer 128), .pos (.binary .mul (.integer 32) (.integer 2))]) =
+      .ok (.int 128) := by
+  decide
+
+theorem evalStatic_max_128_256 :
+    Params.evalStatic (.call `max [.pos (.integer 128), .pos (.binary .mul (.integer 32) (.integer 8))]) =
+      .ok (.int 256) := by
+  decide
+
+theorem evalStatic_min_neg :
+    Params.evalStatic (.call `min [.pos (.neg (.integer 5)), .pos (.integer 3)]) =
+      .ok (.int (-5)) := by
+  decide
+
+theorem evalStatic_max_bool_refused :
+    (Params.evalStatic (.call `max [.pos (.boolean Bool.true), .pos (.integer 1)])).isOk = Bool.false := by
+  decide
+
+theorem evalStatic_max_arity_refused :
+    (Params.evalStatic (.call `max [.pos (.integer 1), .pos (.integer 2), .pos (.integer 3)])).isOk =
+      Bool.false := by
+  decide
+
+theorem evalStatic_unknown_call_refused :
+    (Params.evalStatic (.call `foo [.pos (.integer 1), .pos (.integer 2)])).isOk = Bool.false := by
+  decide
+
+/-! ## K27.1 (`CachedNotifyCombinePatched.program`, `DC:20`) end-to-end prelude binding -/
+
+private def k27Args (r sms : Nat) : Bindings :=
+  [(`num_ranks, .integer r), (`num_sms, .integer sms)]
+
+private def threadInts (kc : Except String KernelContext) : Except String (List (Option Nat)) :=
+  kc.map fun c => c.threads.map fun
+    | .integer n => some n
+    | _ => none
+
+theorem k27_kernelContext_threads_r2 :
+    threadInts (k27.bind (k27Args 2 20) >>= Program.kernelContext) =
+      .ok [some 128, some 1, some 1] := by
+  decide
+
+theorem k27_kernelContext_threads_r4 :
+    threadInts (k27.bind (k27Args 4 20) >>= Program.kernelContext) =
+      .ok [some 128, some 1, some 1] := by
+  decide
+
+theorem k27_kernelContext_threads_r8 :
+    threadInts (k27.bind (k27Args 8 20) >>= Program.kernelContext) =
+      .ok [some 256, some 1, some 1] := by
+  decide
+
+theorem k27_signature_entry_r2 :
+    ((k27.bind (k27Args 2 20) >>= Program.signature).map (·.entry)) =
+      .ok `cached_notify_combine_main := by
+  decide
+
+private def captureInt (p : Program) (args : Bindings) (name : Name) : Option Int :=
+  match Exec.captures p args with
+  | .ok cs => match cs.lookup name with
+    | some (Expr.Scalar.integer k) => some k
+    | _ => none
+  | .error _ => none
+
+theorem k27_capture_threads_r2 : captureInt k27 (k27Args 2 20) `threads = some 128 := by decide
+theorem k27_capture_threads_r4 : captureInt k27 (k27Args 4 20) `threads = some 128 := by decide
+theorem k27_capture_threads_r8 : captureInt k27 (k27Args 8 20) `threads = some 256 := by decide
+theorem k27_capture_channels_r2 : captureInt k27 (k27Args 2 20) `num_channels = some 10 := by decide
+
+/-! ## Refusal guards -/
+
+-- Unbound K27 still refuses `kernelContext` (`threads` is not yet a closed positive integer).
+theorem k27_unbound_kernelContext_refused :
+    (k27.kernelContext).isOk = Bool.false := by
+  decide
+
+-- Non-positive `threads = max(0, -1)` fails closed in `kernelContext`.
+private def nonPosThreadsProg : Program := tilescale {
+  def f(r): {
+    threads = max(0, -1);
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem nonPosThreads_refused :
+    ((nonPosThreadsProg.bind [(`r, .integer 2)] >>= Program.kernelContext).map (fun _ => ())) =
+      .error "a thread extent must be a positive literal; bind the program first" := by
+  decide
+
+-- Unknown callee `foo(1, 2)` in a host prelude still fails closed as an undefined name.
+private def unknownCalleeProg : Program := tilescale {
+  def f(r): {
+    threads = foo(1, 2);
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem unknownCallee_refused :
+    (unknownCalleeProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (unknownCalleeProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude assignment to threads reads undefined name foo"
+
+/-! ## Axiom cleanliness audit -/
+
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.evalStatic_max_128_64
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.evalStatic_max_128_256
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.evalStatic_min_neg
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_kernelContext_threads_r2
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_kernelContext_threads_r4
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_kernelContext_threads_r8
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_signature_entry_r2
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_capture_threads_r2
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_capture_threads_r4
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_capture_threads_r8
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_capture_channels_r2
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_unbound_kernelContext_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.nonPosThreads_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.unknownCallee_refused
+
+end VeriTile.Tests.TileScalePreludeMax
