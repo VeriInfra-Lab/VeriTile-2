@@ -513,7 +513,6 @@ private def syncIn (bound : Value) : Statement := .loop [`i] `T.serial [.pos bou
 
 private def k25Loops := loopsOf VeriTile.Bench.References.DispatchPatched.programP1P2
 private def k26Loops := loopsOf VeriTile.Bench.References.CachedDispatchPatched.programP1
-private def k28Loops := loopsOf VeriTile.Bench.References.CombinePatched.programP1
 
 -- K25.17 / K25.18 (`DD:467`): `T.serial(recv_warp_id_in_rank, num_cur_recv_tokens, num_warps_per_rank)`
 private def k25Dd467 : Option Statement :=
