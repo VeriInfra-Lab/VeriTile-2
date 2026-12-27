@@ -54,6 +54,139 @@ def isLoweringName : Name → Bool
   | .str p s => s.toList.head? == some '#' || isLoweringName p
   | .num p _ => isLoweringName p
 
+/-- #2804 P18 follow-up. A single `Name` string component whose unescaped
+`Name.toString (escape := false)` label is unambiguous: non-empty, starts with an ASCII letter,
+`_`, or `#` (admitting both Python identifiers and lowering names such as `#warp_exchange`), and
+contains only ASCII letters, digits, or `_`. In particular it contains no `.` (refusing `«a.b»`
+vs `a.b`) and cannot start with a digit (refusing `Name.mkStr \`x "1"` vs `Name.mkNum \`x 1`). -/
+def isStorageIdentPart (s : String) : Bool :=
+  match s.toList with
+  | [] => Bool.false
+  | c :: cs =>
+    (c.isAlpha || c == '_' || c == '#') &&
+    cs.all fun ch => ch.isAlphanum || ch == '_'
+
+/-- #2804 P18 follow-up. Every component of `n` is a plain `.str` storage identifier (never
+`.num`, never top-level `.anonymous`, never containing `.` or starting with a digit), so
+`n.toString (escape := false)` is injective on accepted names (`storageLabel_injective`). -/
+def isStorageIdentName : Name → Bool
+  | .anonymous => Bool.false
+  | .str .anonymous s => isStorageIdentPart s
+  | .str p s => isStorageIdentPart s && isStorageIdentName p
+  | .num _ _ => Bool.false
+
+/-- #2804 P18 follow-up. Fail-closed refusal when an allocation name is not a plain storage
+identifier (so `escape := false` storage labels would not be guaranteed injective). -/
+def invalidStorageNameRefusal : String :=
+  "allocation name is not a plain storage identifier"
+
+private theorem not_dot_mem_of_isStorageIdentPart {s : String} (h : isStorageIdentPart s = Bool.true) :
+    '.' ∉ s.toList := by
+  unfold isStorageIdentPart at h
+  cases hs : s.toList with
+  | nil => simp [hs] at h
+  | cons c cs =>
+    rw [hs] at h
+    simp only [Bool.and_eq_true, List.all_eq_true] at h
+    intro hmem
+    rcases List.mem_cons.mp hmem with rfl | hmem
+    · simp at h
+    · have hch := h.2 '.' hmem
+      simp at hch
+
+private theorem list_append_sep_inj {α : Type} (sep : α)
+    {a₁ a₂ b₁ b₂ : List α} (hb₁ : sep ∉ b₁) (hb₂ : sep ∉ b₂)
+    (heq : a₁ ++ sep :: b₁ = a₂ ++ sep :: b₂) : a₁ = a₂ ∧ b₁ = b₂ := by
+  have hrev : b₁.reverse ++ sep :: a₁.reverse = b₂.reverse ++ sep :: a₂.reverse := by
+    have := congrArg List.reverse heq
+    simpa [List.reverse_append, List.append_assoc] using this
+  have hrb₁ : sep ∉ b₁.reverse := by simpa using hb₁
+  have hrb₂ : sep ∉ b₂.reverse := by simpa using hb₂
+  have aux : ∀ {x₁ x₂ y₁ y₂ : List α}, sep ∉ x₁ → sep ∉ x₂ →
+      x₁ ++ sep :: y₁ = x₂ ++ sep :: y₂ → x₁ = x₂ ∧ y₁ = y₂ := by
+    intro x₁
+    induction x₁ with
+    | nil =>
+      intro x₂ y₁ y₂ _ hx₂ h
+      cases x₂ with
+      | nil => cases h; exact ⟨rfl, rfl⟩
+      | cons c cs =>
+        cases h
+        exact absurd (List.mem_cons_self ..) hx₂
+    | cons c₁ cs₁ ih =>
+      intro x₂ y₁ y₂ hx₁ hx₂ h
+      cases x₂ with
+      | nil =>
+        cases h
+        exact absurd (List.mem_cons_self ..) hx₁
+      | cons c₂ cs₂ =>
+        injection h with hc hrest
+        subst hc
+        obtain ⟨hcs, hy⟩ := ih
+          (fun hm => hx₁ (List.mem_cons_of_mem _ hm))
+          (fun hm => hx₂ (List.mem_cons_of_mem _ hm)) hrest
+        exact ⟨congrArg (c₁ :: ·) hcs, hy⟩
+  obtain ⟨hb, ha⟩ := aux hrb₁ hrb₂ hrev
+  exact ⟨by simpa using congrArg List.reverse ha, by simpa using congrArg List.reverse hb⟩
+
+private theorem toStringWithSep_eq_of_isStorageIdentName :
+    ∀ {n : Name}, isStorageIdentName n = Bool.true →
+      (match n with
+        | .str .anonymous s => n.toStringWithSep "." Bool.false = s
+        | .str p s => n.toStringWithSep "." Bool.false = p.toStringWithSep "." Bool.false ++ "." ++ s
+        | _ => True)
+  | .anonymous, h => by simp [isStorageIdentName] at h
+  | .num _ _, h => by simp [isStorageIdentName] at h
+  | .str .anonymous s, _ => by rfl
+  | .str (.str p' s') s, _ => by rfl
+  | .str (.num _ _) _, h => by simp [isStorageIdentName] at h
+
+/-- #2804 P18 follow-up. On names accepted by `isStorageIdentName`, `Name.toString (escape := false)`
+is injective (ruling out both `«a.b»`/`a.b` and `x.«1»`/`x.1` collisions). -/
+theorem storageLabel_injective :
+    ∀ {n₁ n₂ : Name}, isStorageIdentName n₁ = Bool.true → isStorageIdentName n₂ = Bool.true →
+      n₁.toString (escape := Bool.false) = n₂.toString (escape := Bool.false) → n₁ = n₂
+  | .anonymous, _, h₁, _, _ => by simp [isStorageIdentName] at h₁
+  | .num _ _, _, h₁, _, _ => by simp [isStorageIdentName] at h₁
+  | _, .anonymous, _, h₂, _ => by simp [isStorageIdentName] at h₂
+  | _, .num _ _, _, h₂, _ => by simp [isStorageIdentName] at h₂
+  | .str .anonymous s₁, .str .anonymous s₂, _, _, heq => by
+    change s₁ = s₂ at heq
+    rw [heq]
+  | .str .anonymous s₁, .str (.str p₂ s₂') s₂, h₁, h₂, heq => by
+    have hs₁ : '.' ∉ s₁.toList := not_dot_mem_of_isStorageIdentPart (by simpa [isStorageIdentName] using h₁)
+    have hstr : s₁ = (Name.str p₂ s₂').toString (escape := Bool.false) ++ "." ++ s₂ := heq
+    have hmem : '.' ∈ s₁.toList := by
+      rw [hstr]
+      simp [String.toList_append]
+    exact absurd hmem hs₁
+  | .str (.str p₁ s₁') s₁, .str .anonymous s₂, h₁, h₂, heq => by
+    have hs₂ : '.' ∉ s₂.toList := not_dot_mem_of_isStorageIdentPart (by simpa [isStorageIdentName] using h₂)
+    have hstr : (Name.str p₁ s₁').toString (escape := Bool.false) ++ "." ++ s₁ = s₂ := heq
+    have hmem : '.' ∈ s₂.toList := by
+      rw [← hstr]
+      simp [String.toList_append]
+    exact absurd hmem hs₂
+  | .str (.str p₁ s₁') s₁, .str (.str p₂ s₂') s₂, h₁, h₂, heq => by
+    simp only [isStorageIdentName, Bool.and_eq_true] at h₁ h₂
+    have hs₁ : '.' ∉ s₁.toList := not_dot_mem_of_isStorageIdentPart h₁.1
+    have hs₂ : '.' ∉ s₂.toList := not_dot_mem_of_isStorageIdentPart h₂.1
+    have hstr : (Name.str p₁ s₁').toString (escape := Bool.false) ++ "." ++ s₁ =
+        (Name.str p₂ s₂').toString (escape := Bool.false) ++ "." ++ s₂ := heq
+    have hlist :
+        ((Name.str p₁ s₁').toString (escape := Bool.false)).toList ++ '.' :: s₁.toList =
+        ((Name.str p₂ s₂').toString (escape := Bool.false)).toList ++ '.' :: s₂.toList := by
+      have := congrArg String.toList hstr
+      simpa [String.toList_append, List.append_assoc] using this
+    obtain ⟨hpList, hsList⟩ := list_append_sep_inj '.' hs₁ hs₂ hlist
+    have hsEq : s₁ = s₂ := String.ext_iff.mpr hsList
+    have hpStr : (Name.str p₁ s₁').toString (escape := Bool.false) =
+        (Name.str p₂ s₂').toString (escape := Bool.false) := String.ext_iff.mpr hpList
+    have hpEq := storageLabel_injective h₁.2 h₂.2 hpStr
+    rw [hpEq, hsEq]
+  | .str (.num _ _) _, _, h₁, _, _ => by simp [isStorageIdentName] at h₁
+  | _, .str (.num _ _) _, _, h₂, _ => by simp [isStorageIdentName] at h₂
+
 /-- Per-agent launch and execution arguments for the TileScale front end (#2595, §2.2).
 Extends the local `Exec.Context` parameters with rank/world geometry, 3D thread
 coordinates, symmetric-heap membership, and signal-region metadata. -/
@@ -92,10 +225,25 @@ namespace ScaleArgs
 /-- Front-end mode is fixed to `.tileScale`. -/
 def mode (_ : ScaleArgs) : Mode := .tileScale
 
-/-- Projection to step 1's local `Exec.Context`. -/
+/-- Projection to step 1's local `Exec.Context` (#2804 P18: `escape := false` keeps ASCII labels
+unchanged while allowing `Unroll.scopeStop` region-name comparisons to reduce in the kernel;
+labels are injective on `isStorageIdentName` — `storageLabel_injective` — not on names whose
+components contain `.` or are digit strings, such as `«a.b»`/`a.b` or `x.«1»`/`x.1`). Use
+`execContextChecked` (or `toExecFrame` / `valid`, which enforce `isStorageIdentName` fail-closed
+on `args.allocs`) when constructing a validated launch context. -/
 def execContext (args : ScaleArgs) : Exec.Context :=
   { mode := .tileScale, rounding := args.rounding, support := args.support,
-    allocs := args.allocs, cta := args.cta, consts := args.consts }
+    allocs := args.allocs, cta := args.cta, consts := args.consts,
+    storage := fun n => n.toString (escape := Bool.false) }
+
+/-- #2804 P18 follow-up. Fail-closed projection to `Exec.Context`: refuses any `ScaleArgs` whose
+allocation names include a non-identifier component (`!isStorageIdentName`), guaranteeing
+`storageLabel_injective` on every allocation label in the returned context. -/
+def execContextChecked (args : ScaleArgs) : Except String Exec.Context :=
+  if args.allocs.all (fun al => isStorageIdentName al.name) then
+    .ok args.execContext
+  else
+    .error invalidStorageNameRefusal
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
@@ -156,7 +304,8 @@ def valid (args : ScaleArgs) : Bool :=
   Expr.inBounds args.threadCoord args.threads &&
   decide (args.tensors.map Prod.fst ++ args.binders).Nodup &&
   args.tensors.all isRegionEntry &&
-  args.binders.all (fun b => !isLoweringName b)
+  args.binders.all (fun b => !isLoweringName b) &&
+  args.allocs.all (fun al => isStorageIdentName al.name)
 
 /-- Propositional validity of `ScaleArgs`. -/
 structure Valid (args : ScaleArgs) : Prop where
@@ -178,19 +327,21 @@ structure Valid (args : ScaleArgs) : Prop where
   tensors_regions : ∀ e ∈ args.tensors, isRegionEntry e = Bool.true
   /-- #2804 P11. No grid binder is a reserved internal name. -/
   binders_unreserved : ∀ b ∈ args.binders, isLoweringName b = Bool.false
+  /-- #2804 P18 follow-up. Every allocation name is a plain storage identifier (`storageLabel_injective`). -/
+  allocs_storageIdent : ∀ al ∈ args.allocs, isStorageIdentName al.name = Bool.true
 
 theorem valid_iff (args : ScaleArgs) : args.valid = Bool.true ↔ args.Valid := by
   unfold valid
   simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true,
     Bool.not_eq_true']
   constructor
-  · rintro ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+  · rintro ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
   · intro h
-    exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h.rank_lt, h.numRanks_lt⟩, h.cta_rank⟩, ⟨h.grid_len_lo, h.grid_len_hi⟩⟩,
+    exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h.rank_lt, h.numRanks_lt⟩, h.cta_rank⟩, ⟨h.grid_len_lo, h.grid_len_hi⟩⟩,
       h.pid_len⟩, h.binders_len⟩, h.grid_bounds⟩, h.pid_inBounds⟩, h.threads_len⟩,
       h.threadCoord_len⟩, h.threads_bounds⟩, h.threads_prod_lt⟩, h.threadCoord_inBounds⟩,
-      h.names_nodup⟩, h.tensors_regions⟩, h.binders_unreserved⟩
+      h.names_nodup⟩, h.tensors_regions⟩, h.binders_unreserved⟩, h.allocs_storageIdent⟩
 
 /-- #2804 P11. A valid `ScaleArgs` binds no reserved internal name as a grid binder. -/
 theorem not_mem_binders_of_reserved {args : ScaleArgs} (hv : args.Valid) {n : Name}
@@ -267,7 +418,10 @@ matching `args.numRanks`. Grid binders precede tensor bindings and both are mark
 fixed so body assignments cannot shadow launch bindings. -/
 def toExecFrame (args : ScaleArgs) (s : DistState)
     (floats : Option Expr.Floats := none) : Except String Expr.Frame :=
-  if !args.valid then .error "invalid TileScale launch arguments"
+  if !args.valid then
+    .error (if args.allocs.all (fun al => isStorageIdentName al.name) then
+      "invalid TileScale launch arguments"
+    else invalidStorageNameRefusal)
   else if args.numRanks != s.numRanks then
     .error "ScaleArgs.numRanks differs from DistState.numRanks"
   else
@@ -351,7 +505,9 @@ theorem toExecFrame_spec {args : ScaleArgs} {s : DistState} {fl : Option Expr.Fl
     f.fixed = args.tensors.map Prod.fst ++ args.binders := by
   unfold toExecFrame at h
   cases hv : args.valid with
-  | «false» => simp [hv] at h
+  | «false» =>
+    simp only [hv, Bool.not_false, ↓reduceIte] at h
+    split at h <;> cases h
   | «true» =>
     cases hn : (args.numRanks == s.numRanks) with
     | «false» => simp [hv, bne, hn] at h
