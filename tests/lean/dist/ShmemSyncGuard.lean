@@ -78,6 +78,7 @@ import VeriTile.TileLang.Scale.WarpShuffle
 import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.CursorNested
 import VeriTile.TileLang.Scale.WalkFacts
 import VeriTile.TileLang.Scale.WalkFootprint
