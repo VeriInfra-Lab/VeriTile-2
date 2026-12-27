@@ -1,8 +1,8 @@
-import VeriTile.TileLang.Scale.LaunchRewrite
-import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.WarpShuffle
 
 /-! UNSIGNED (#2804 P4). Rewrite pass for `T.shuffle_elect(n)` in TileScale thread bodies,
-composing with `Nested.rewrittenLaunchAt` / `Nested.walkS` without modifying `Expr.eval`.
+composed into `Nested.threadLaunchAt` / `Nested.rewrittenLaunchAt` after `WarpShuffle.generatedStart`
+without modifying `ScaleArgs.toExecFrame`.
 
 `T.shuffle_elect(32)` (K25.2, K25.6, K25.8, K25.22, K26.2, K26.5, K26.7, K28.4, K23.9) and
 `T.shuffle_elect(96)` (K26.10, K28.9) are read as warp-scoped elections under DL-152:
@@ -11,8 +11,16 @@ lane `ℓ < 32`, every aligned group of `n` threads (a full warp when `n = 32`) 
 exactly one lane (`t % n = ℓ`). Partial-warp blocks (such as `[48, 1, 1]` or `[16, 1, 1]`),
 non-1D blocks, non-warp-multiple extents, and `ℓ ≥ 32` are refused by name.
 
-Unlike `WarpOps.lowerV`, this pass leaves `T.tvm_warp_shuffle*` calls untouched so it
-composes cleanly with `WarpShuffle.generatedStart` and `Nested.walkS`. -/
+**Pass ordering (DL-159).** `generatedStartAt` runs `WarpShuffle.generatedStart` (including
+`ThreadReturn.elim`, `WarpShuffle.check`, and `WarpShuffle.rewrite`) on the unlowered source body
+before `lowerL`. Keeping `T.shuffle_elect` unlowered during `WarpShuffle.check` preserves its
+lane-dependent classification (`WarpShuffle.laneCall`), so a warp exchange inside a
+`T.shuffle_elect` branch is refused with `WarpShuffle.divergentRefusal`.
+
+**Agreement with `Expr.shuffleElect`.** `evalElect_eq_expr_shuffleElect` and
+`lowerV_elect_eq_expr_eval` prove that whenever `evalElect` succeeds on a valid thread `t < nx`,
+evaluating the lowered boolean literal agrees with `Expr.shuffleElect` / `Expr.eval` under the
+reserved `#thread_idx_x`, `#elect_lane`, and `#block_threads` bindings. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -37,6 +45,74 @@ def evalElect (ℓ : Nat) (threads : List Nat) (t : Nat) (args : List Argument) 
   unless 0 < nx ∧ nx % 32 = 0 do throw wholeWarpRefusal
   unless ℓ < 32 do throw laneRefusal
   return .boolean (WarpOps.elected n ℓ t)
+
+mutual
+/-- Does a value contain a `T.shuffle_elect` call anywhere inside it? -/
+def hasElectV : Value → Bool
+  | .call `T.shuffle_elect _ => Bool.true
+  | .call _ args => hasElectAs args
+  | .list xs => hasElectVs xs
+  | .tuple xs => hasElectVs xs
+  | .index _ cs => hasElectIs cs
+  | .neg x => hasElectV x
+  | .not x => hasElectV x
+  | .binary _ x y => hasElectV x || hasElectV y
+  | .conditional a b c => hasElectV a || hasElectV b || hasElectV c
+  | .layout s _ m => hasElectV s || hasElectV m
+  | .layoutMap _ l => hasElectV l
+  | _ => Bool.false
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def hasElectVs : List Value → Bool
+  | [] => Bool.false
+  | x :: xs => hasElectV x || hasElectVs xs
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+def hasElectAs : List Argument → Bool
+  | [] => Bool.false
+  | .pos v :: as => hasElectV v || hasElectAs as
+  | .keyword _ v :: as => hasElectV v || hasElectAs as
+termination_by as => sizeOf as
+decreasing_by all_goals decreasing_tactic
+
+def hasElectIs : List Index → Bool
+  | [] => Bool.false
+  | .atIndex v :: is => hasElectV v || hasElectIs is
+  | .slice a b :: is =>
+    (match a with | none => Bool.false | some v => hasElectV v) ||
+    (match b with | none => Bool.false | some v => hasElectV v) ||
+    hasElectIs is
+termination_by is => sizeOf is
+decreasing_by all_goals decreasing_tactic
+end
+
+def hasElectP : Place → Bool
+  | .variable _ => Bool.false
+  | .index _ cs => hasElectIs cs
+  | .unpack _ => Bool.false
+
+mutual
+def hasElectS : Statement → Bool
+  | .annotate _ s ty => hasElectV s || hasElectV ty
+  | .assign p v => hasElectP p || hasElectV v
+  | .update p _ v => hasElectP p || hasElectV v
+  | .invoke _ args => hasElectAs args
+  | .ret v => hasElectV v
+  | .branch c y n => hasElectV c || hasElectL y || hasElectL n
+  | .loop _ _ vs body => hasElectAs vs || hasElectL body
+  | .kernel g _ body => hasElectAs g || hasElectL body
+  | .role n body => hasElectV n || hasElectL body
+  | .assertStatic c _ => hasElectV c
+  | .whileLoop c body => hasElectV c || hasElectL body
+  | .breakLoop => Bool.false
+  | .continueLoop => Bool.false
+
+def hasElectL : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss => hasElectS s || hasElectL ss
+end
 
 mutual
 /-- Replace every `T.shuffle_elect(n)` call by `.boolean (WarpOps.elected n ℓ t)` after checking
@@ -144,83 +220,136 @@ theorem lowerV_elect_partial_warp {ℓ nx t n : Nat} (hn : n = 0 ∨ (32 ≤ n �
   have hmod : n = 0 ∨ n % 32 = 0 := hn.imp id And.right
   simp [lowerV, evalElect, WarpOps.electExtent?, hge, hmod, hpart, bind, Except.bind, pure, Except.pure]
 
-/-- `Nested.rewrittenLaunchAt` with per-thread `T.shuffle_elect` lowering at elected lane `ℓ`
-(DL-152). `Nested.uniformCheck` runs before lowering so a CTA collective inside an elected
-branch is still refused as divergent. Each thread then lowers `T.shuffle_elect` (refusing
-partial-warp blocks) before `WarpShuffle.generatedStart`. The agent programs are unchanged. -/
-noncomputable def rewrittenLaunchAt (ℓ : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
-    (σ : DistState) (threads : Agent → Option ScaleArgs) (outer : List Name)
-    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
-    Dist.Launch (Except String Cursor) :=
-  match Nested.launchBody outer body with
-  | .ok (allocs, code) =>
-    let base := Nested.threadLaunchAt plan env σ (Nested.withAllocs allocs threads) code signals floats
-    { base with
-      start := fun actor => match Nested.uniformCheck code with
-        | .error e => (threads actor).map fun _ => .error e
-        | .ok () => (Nested.withAllocs allocs threads actor).map fun a =>
-            if actor = a.threadAgent then do
-              let lowered ← lowerL ℓ a.threads a.linearThreadIdx code
-              WarpShuffle.generatedStart a σ lowered signals floats
-            else .error "TileScale thread identity mismatch" }
-  | .error e =>
-    { Nested.threadLaunchAt plan env σ threads [] signals floats with
-      start := fun actor => (threads actor).map fun _ => .error e }
+/-- Agreement between the substitution pass (`evalElect`) and `Expr.shuffleElect`: whenever
+`evalElect` succeeds for a valid thread `t < nx` in `[nx, 1, 1]` and `f.names` carries the three
+reserved bindings (`#thread_idx_x`, `#elect_lane`, `#block_threads`), evaluating the lowered
+boolean literal on `Expr.eval` gives the exact result of `Expr.shuffleElect f.names args`. -/
+theorem evalElect_eq_expr_shuffleElect {f : Expr.Frame} {ℓ nx t : Nat} {args : List Argument}
+    {v : Value}
+    (ht : f.names.lookup Expr.threadIdxName = some (.integer t))
+    (hℓ : f.names.lookup Expr.electLaneName = some (.integer ℓ))
+    (hm : f.names.lookup Expr.blockThreadsName = some (.integer nx))
+    (hlt : t < nx)
+    (hev : evalElect ℓ [nx, 1, 1] t args = .ok v) :
+    Expr.eval f v = Expr.shuffleElect f.names args := by
+  unfold evalElect at hev
+  cases hargs : args with
+  | nil => simp [hargs, WarpOps.electExtent?] at hev
+  | cons a rest =>
+    cases rest with
+    | cons _ _ => simp [hargs, WarpOps.electExtent?] at hev
+    | nil =>
+      cases a with
+      | pos val =>
+        cases val with
+        | integer n =>
+          simp only [hargs, WarpOps.electExtent?, bind, Except.bind, pure, Except.pure] at hev
+          split at hev <;> try cases hev
+          rename_i hge
+          split at hev <;> try cases hev
+          split at hev <;> try cases hev
+          rename_i hnx
+          split at hev <;> try cases hev
+          rename_i hℓlt
+          have hnt : Expr.natBinding f.names Expr.threadIdxName "thread index" = .ok t := by
+            simp [Expr.natBinding, ht]
+          have hnℓ : Expr.natBinding f.names Expr.electLaneName "elected lane" = .ok ℓ := by
+            simp [Expr.natBinding, hℓ]
+          have hnm : Expr.natBinding f.names Expr.blockThreadsName "block thread count" = .ok nx := by
+            simp [Expr.natBinding, hm]
+          have hwm : t < nx ∧ nx % 32 = 0 := ⟨hlt, hnx.2⟩
+          simp [Expr.eval, Expr.shuffleElect, WarpOps.elected, hge, hnt, hnℓ, hnm, hℓlt, hwm,
+            bind, Except.bind, pure, Except.pure]
+        | _ => simp [hargs, WarpOps.electExtent?] at hev
+      | keyword k val =>
+        by_cases hk : k = `thread_extent
+        · subst hk
+          cases val with
+          | integer n =>
+            simp only [hargs, WarpOps.electExtent?, bind, Except.bind, pure, Except.pure] at hev
+            split at hev <;> try cases hev
+            rename_i hge
+            split at hev <;> try cases hev
+            split at hev <;> try cases hev
+            rename_i hnx
+            split at hev <;> try cases hev
+            rename_i hℓlt
+            have hnt : Expr.natBinding f.names Expr.threadIdxName "thread index" = .ok t := by
+              simp [Expr.natBinding, ht]
+            have hnℓ : Expr.natBinding f.names Expr.electLaneName "elected lane" = .ok ℓ := by
+              simp [Expr.natBinding, hℓ]
+            have hnm : Expr.natBinding f.names Expr.blockThreadsName "block thread count" = .ok nx := by
+              simp [Expr.natBinding, hm]
+            have hwm : t < nx ∧ nx % 32 = 0 := ⟨hlt, hnx.2⟩
+            simp [Expr.eval, Expr.shuffleElect, WarpOps.elected, hge, hnt, hnℓ, hnm, hℓlt, hwm,
+              bind, Except.bind, pure, Except.pure]
+          | _ => simp [hargs, WarpOps.electExtent?] at hev
+        · simp [hargs, WarpOps.electExtent?, hk] at hev
 
-theorem rewrittenLaunchAt_program {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
-    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
-    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
-    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
-    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a) :
-    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).program a.threadAgent =
-      Unroll.program (Nested.entry allocs a).worker a.signalRegion
-        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
-  simp only [rewrittenLaunchAt, hb]
-  rw [← Nested.entry_agent allocs a, Nested.threadLaunchAt_program (Nested.withAllocs_entry h)]
-  cases allocs <;> rfl
+/-- `lowerV` on `.call `T.shuffle_elect args` agrees with `Expr.eval` under the reserved bindings. -/
+theorem lowerV_elect_eq_expr_eval {f : Expr.Frame} {ℓ nx t : Nat} {args : List Argument}
+    {v : Value}
+    (ht : f.names.lookup Expr.threadIdxName = some (.integer t))
+    (hℓ : f.names.lookup Expr.electLaneName = some (.integer ℓ))
+    (hm : f.names.lookup Expr.blockThreadsName = some (.integer nx))
+    (hlt : t < nx)
+    (hl : lowerV ℓ [nx, 1, 1] t (.call `T.shuffle_elect args) = .ok v) :
+    Expr.eval f v = Expr.eval f (.call `T.shuffle_elect args) := by
+  simp only [lowerV] at hl
+  simpa [Expr.eval] using evalElect_eq_expr_shuffleElect ht hℓ hm hlt hl
 
-theorem rewrittenLaunchAt_start {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
-    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
-    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
-    {allocs : Option (List Allocation)} {code lowered : List Statement} {a : ScaleArgs}
-    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
-    (hu : Nested.uniformCheck code = .ok ())
-    (hl : lowerL ℓ (Nested.entry allocs a).threads (Nested.entry allocs a).linearThreadIdx code = .ok lowered) :
-    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).start a.threadAgent =
-      some (WarpShuffle.generatedStart (Nested.entry allocs a) σ lowered signals floats) := by
-  simp only [rewrittenLaunchAt, hb, hu]
-  rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry h]
-  simp [hl, bind, Except.bind]
+/-- `WarpShuffle.generatedStart` followed by per-thread `T.shuffle_elect` lowering at elected lane
+`ℓ` (DL-152, DL-159). Running `WarpShuffle.generatedStart` first keeps `T.shuffle_elect` unlowered
+during `WarpShuffle.check`, so any warp exchange under a `T.shuffle_elect` branch is refused with
+`WarpShuffle.divergentRefusal`. Bodies without `T.shuffle_elect` (`hasElectL body = false`) are
+returned unchanged. -/
+def generatedStartAt (ℓ : Nat) (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let p ← WarpShuffle.generatedStart a σ body signals floats
+  if hasElectL body then
+    let todo ← lowerL ℓ a.threads a.linearThreadIdx p.todo
+    return { p with todo }
+  else
+    return p
 
-theorem rewrittenLaunchAt_refused_elect {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
-    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+/-- A body with no `T.shuffle_elect` call starts identically to `WarpShuffle.generatedStart`. -/
+theorem generatedStartAt_of_not_hasElect {ℓ : Nat} {a : ScaleArgs} {σ : DistState}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
-    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs} {e : String}
-    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
-    (hu : Nested.uniformCheck code = .ok ())
-    (hl : lowerL ℓ (Nested.entry allocs a).threads (Nested.entry allocs a).linearThreadIdx code = .error e) :
-    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).start a.threadAgent =
-      some (.error e) := by
-  simp only [rewrittenLaunchAt, hb, hu]
-  rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry h]
-  simp [hl, bind, Except.bind]
+    (he : hasElectL body = Bool.false) :
+    generatedStartAt ℓ a σ body signals floats =
+      WarpShuffle.generatedStart a σ body signals floats := by
+  unfold generatedStartAt
+  cases WarpShuffle.generatedStart a σ body signals floats with
+  | error e => rfl
+  | ok p => simp [he, bind, Except.bind, pure, Except.pure]
 
-theorem rewrittenLaunchAt_footprints {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
-    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+/-- A body with no `T.thread_return()`, no warp exchange site, and no `T.shuffle_elect` starts at
+`a.initialCursor`. -/
+theorem generatedStartAt_none {ℓ : Nat} {a : ScaleArgs} {σ : DistState} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats}
+    (hr : ThreadReturn.hasReturn body = Bool.false) (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : hasElectL body = Bool.false) :
+    generatedStartAt ℓ a σ body signals floats = a.initialCursor σ body signals floats := by
+  rw [generatedStartAt_of_not_hasElect he, WarpShuffle.generatedStart_none hr hw]
+
+/-- A `WarpShuffle.generatedStart` refusal (including DL-159 divergent warp exchange under
+`T.shuffle_elect`) is preserved by `generatedStartAt`. -/
+theorem generatedStartAt_refused_warp {ℓ : Nat} {a : ScaleArgs} {σ : DistState}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {e : String}
+    (hw : WarpShuffle.generatedStart a σ body signals floats = .error e) :
+    generatedStartAt ℓ a σ body signals floats = .error e := by
+  simp [generatedStartAt, hw, bind, Except.bind]
+
+/-- A `T.shuffle_elect` lowering refusal (such as a partial-warp block) after a passing
+`WarpShuffle.generatedStart` is propagated by `generatedStartAt`. -/
+theorem generatedStartAt_refused_elect {ℓ : Nat} {a : ScaleArgs} {σ : DistState}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
-    {allocs : Option (List Allocation)} {code : List Statement}
-    (hb : Nested.launchBody outer body = .ok (allocs, code)) (actor : Agent) (pc : Except String Cursor)
-    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).program actor).segment
-      pc).FootprintSound := by
-  simp only [rewrittenLaunchAt, hb]
-  refine Nested.threadLaunchAt_footprints actor pc fun a' q ha' hq => ?_
-  cases allocs with
-  | none => exact hs a' q ha' hq
-  | some l =>
-    simp only [Nested.withAllocs, Option.map_eq_some_iff] at ha'
-    obtain ⟨a, ha, rfl⟩ := ha'
-    exact hs a q ha hq
+    {p : Cursor} {e : String}
+    (hw : WarpShuffle.generatedStart a σ body signals floats = .ok p)
+    (he : hasElectL body = Bool.true)
+    (hl : lowerL ℓ a.threads a.linearThreadIdx p.todo = .error e) :
+    generatedStartAt ℓ a σ body signals floats = .error e := by
+  simp [generatedStartAt, hw, he, hl, bind, Except.bind]
 
 end ShuffleElect
 end VeriTile.TileLang.Scale

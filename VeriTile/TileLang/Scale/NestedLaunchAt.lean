@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.ThreadLaunchAt
+import VeriTile.TileLang.Scale.ShuffleElect
 
 /-! UNSIGNED (F15, #2804). One launch with the nested-site walk (F7a/F7b, #2821) and the
 per-thread library (F10b/F10c, #2828/#2844), and footprint soundness for both per-thread
@@ -48,8 +49,13 @@ global memory and fills of a fragment are refused by name (DL-131, DL-133). -/
 noncomputable def threadLaunchAt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
-  Unroll.threadLaunchLib env σ threads body signals floats fun a =>
-    Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
+  { Unroll.threadLaunchLib env σ threads body signals floats fun a =>
+      Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan with
+    start := fun actor => match ThreadReturn.uniformCheck body with
+      | .ok _ => (threads actor).map fun a =>
+        if actor = a.threadAgent then ShuffleElect.generatedStartAt 0 a σ body signals floats
+        else .error "TileScale thread identity mismatch"
+      | .error e => (threads actor).map fun _ => .error e }
 
 /-- UNSIGNED (F15, #2804). Each participating thread runs the loop-walk program `Unroll.program` (#2804 P5b) with its
 per-thread library. -/
@@ -59,7 +65,8 @@ theorem threadLaunchAt_program {plan : Ops.FillPlan} {env : Dist.Launch Unit} {�
     (threadLaunchAt plan env σ threads body signals floats).program a.threadAgent =
       Unroll.program a.worker a.signalRegion
         (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) :=
-  Unroll.threadLaunchLib_program h
+  Unroll.threadLaunchLib_program (env := env) (σ := σ) (body := body) (signals := signals)
+    (floats := floats) h
 
 /-- UNSIGNED (#2804 P5b). The bridge to the F15 definition: at a cursor with no loop hiding a
 site (`Unroll.loopHides`), or whose local prefix hides no site, a participating thread has the segment and next event of
@@ -81,27 +88,33 @@ theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch U
   rw [threadLaunchAt_program h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- UNSIGNED (F15, #2804). A body with no `T.thread_return()` and no warp exchange site
-(#2804 P12 / F11) that passes `uniformCheck` starts as `Scale.threadLaunchAt` does. -/
+/-- UNSIGNED (F15, #2804). A body with no `T.thread_return()`, no warp exchange site, and no
+`T.shuffle_elect` (#2804 P12 / F11 / P4) that passes `uniformCheck` starts as
+`Scale.threadLaunchAt` does. -/
 theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} (h : uniformCheck body = .ok ())
     (hr : ThreadReturn.hasReturn body = Bool.false)
-    (hw : (WarpShuffle.rewrite body).2 = 0) :
+    (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
     (threadLaunchAt plan env σ threads body signals floats).start =
-      (Scale.threadLaunchAt plan env σ threads body signals floats).start :=
-  (Unroll.threadLaunchLib_start hr hw).trans (threadLaunch_start h)
+      (Scale.threadLaunchAt plan env σ threads body signals floats).start := by
+  funext actor
+  simp only [threadLaunchAt, Scale.threadLaunchAt, Scale.threadLaunch,
+    ThreadReturn.uniformCheck_of_not_hasReturn hr, h,
+    ShuffleElect.generatedStartAt_none hr hw he]
 
-/-- UNSIGNED (#2804 P12 / F11). With a warp exchange site or `T.thread_return()`, a participating
-thread of a body passing `ThreadReturn.uniformCheck` starts at `WarpShuffle.generatedStart`
-(DL-154, DL-158, DL-159). -/
+/-- UNSIGNED (#2804 P12 / F11 / P4). With a warp exchange site, `T.thread_return()`, or
+`T.shuffle_elect`, a participating thread of a body passing `ThreadReturn.uniformCheck` starts at
+`ShuffleElect.generatedStartAt 0` (which runs `WarpShuffle.generatedStart` before lowering
+`T.shuffle_elect`; DL-152, DL-154, DL-158, DL-159). -/
 theorem threadLaunchAt_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
     (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ()) :
     (threadLaunchAt plan env σ threads body signals floats).start a.threadAgent =
-      some (WarpShuffle.generatedStart a σ body signals floats) :=
-  Unroll.threadLaunchLib_start_warp h hu
+      some (ShuffleElect.generatedStartAt 0 a σ body signals floats) := by
+  simp [threadLaunchAt, h, hu]
 
 /-- UNSIGNED (F15 / F11, #2804). A body failing `ThreadReturn.uniformCheck` starts no participant
 (DL-120, DL-154). -/
@@ -110,8 +123,8 @@ theorem threadLaunchAt_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit} {�
     {floats : Option Expr.Floats} {e : String} (h : ThreadReturn.uniformCheck body = .error e)
     (actor : Agent) :
     (threadLaunchAt plan env σ threads body signals floats).start actor =
-      (threads actor).map fun _ => .error e :=
-  Unroll.threadLaunchLib_refused h actor
+      (threads actor).map fun _ => .error e := by
+  simp only [threadLaunchAt, h]
 
 /-- UNSIGNED (F15, #2804). Footprint soundness of `Nested.threadLaunchAt` (DL-132). -/
 theorem threadLaunchAt_sound {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
@@ -133,7 +146,8 @@ theorem threadLaunchAt_footprints {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchAt plan env σ threads body signals floats).program actor).segment
       pc).FootprintSound :=
-  Unroll.threadLaunchLib_footprints actor pc
+  Unroll.threadLaunchLib_footprints (env := env) (σ := σ) (body := body) (signals := signals)
+    (floats := floats) actor pc
     (fun a _ => contractsSoundAt_threadLibraryAt a.worker plan) hs
 
 end Nested
