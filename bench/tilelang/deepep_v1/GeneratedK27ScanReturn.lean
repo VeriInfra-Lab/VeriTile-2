@@ -33,6 +33,12 @@ the body with `T.thread_return` still in it are kept on `genBodyR`.
 Round 15 (#2975 at `f73eb2afb`): the `M = 1` kernel walk stops at `Name.toString`'s opaque
 `String.Internal.contains` inside the region label of `current_head` (section "Round 15");
 `genK27_noFault_110`: at `M = 0` no thread makes the initial configuration a `Fault`.
+
+Round 16 (main with #2804 P18): the generated worker's label is `escape := false`, so
+`workerFix` is the generated worker (`workerFix_eq`) and the `M = 1` walk reduces. From `σ1` lane
+`5` still meets the plain-read refusal (`genK27_lane5_111`). From `σX`, whose exchange cells hold
+the integer `0` (`k27_cellPremise_witness`), `K27Check 1 1 1` holds (`k27Check_111`) and the
+initial `M = 1` configuration is not a `Fault` (`genK27_noFault_111X`); section "Round 16".
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
@@ -499,7 +505,7 @@ theorem genK27_noFault_110 (env : Dist.Launch Unit) :
   · simp [Launch.initial] at ho
 
 /-- The worker of `args` with the region label `Name.toString (escape := false)`: the
-proposed front-end fix, not the generated launch's worker. -/
+proposed front-end fix (round 15). Since #2804 P18 it is the generated worker (`workerFix_eq`). -/
 def workerFix (args : ScaleArgs) : Worker :=
   { args.worker with storage := fun n => n.toString (escape := Bool.false) }
 
@@ -538,5 +544,188 @@ theorem walkFix_lane5_111 : errText (walkFix 1 5) = "buffer cell is not an integ
 #axiomsClean walkFix_lane5_111
 #print axioms genK27_noFault_110
 #print axioms walkFix_runs_111
+
+
+/-! ## Round 16: the `M = 1` walk on the generated launch (#2804 P18 on main)
+
+#2804 P18 sets `ScaleArgs.execContext`'s label to `Name.toString (escape := false)`, so
+`workerFix` is now the generated worker (`workerFix_eq`, by `rfl`) and the round-15 walks are walks
+of the generated launch.
+- `genK27_walk0_111`: scan thread `0`'s `M = 1` start walk from `σ1` runs.
+- `genK27_lane5_111`: **the plain-read refusal does not go away**: from `σ1`, lane `5`'s `M = 1`
+  start walk still fails with `"buffer cell is not an integer"`. It is a property of `σ1` (no
+  integer in the lane's exchange cell, read at `DC:62`), not of the label.
+
+`σX` is `σ1` with every exchange cell (`#warp_exchange`, every thread, site and occurrence)
+holding the integer `0`. `k27_cellPremise_witness`: it gives every exchange cell an integer, and
+the constant-`0` cell function is `WarpShuffle.Faithful` for every site-kind list with the
+constant-`0` operand and argument. That operand is not linked to a run (as in `Faithful`'s own
+note): the witness shows the premise is satisfiable at the start, not that a run's `DC:62`
+operand is `0`.
+- `k27Check_111`: `K27Check 1 1 1` (kernel at thread `0`, then `check_indep_of_ok`; 11 s, under
+  5 GB).
+- `runs0_111X`, `runs1_111X`: from `σX`, every thread of both CTAs has an `M = 1` start segment
+  that runs (kernel).
+- `genK27_noFault_111X`: with no premise, the initial configuration of the `N = 1`, `C = 1`,
+  `M = 1` launch from `σX` is not a `Fault`.
+- `genK27_scan_first_step_111X`: the one-step `Run` in which scan thread `0` takes its `M = 1`
+  start segment; after it the thread still has a cursor (`scan_next_111X`: its next event is not
+  `finish`; it is at the `DC:56` load). -/
+
+theorem workerFix_eq (args : ScaleArgs) : workerFix args = args.worker := rfl
+
+/-- The start walk of thread `tx` of CTA `1` on rank `0` of the `N = 1`, `C = 1` launch with
+`M` tokens from `σ`, on the generated worker. -/
+noncomputable def walkAt (σ : DistState) (M tx : Nat) : Except String (Expr.Frame × List Statement) :=
+  (Unroll.walk (genArgs 1 1 M 0 1 tx).worker (genArgs 1 1 M 0 1 tx).signalRegion
+      (Cursor.start (frameW 1 1 M 0 1 tx σ) (genBodyW 1 1 M tx) []) (genLib plan0 1 1 M 0 1 tx)).run
+    ((Cursor.start (frameW 1 1 M 0 1 tx σ) (genBodyW 1 1 M tx) []).frame σ)
+
+theorem walkFix_eq (M tx : Nat) : walkFix M tx = walkAt σ1 M tx := rfl
+
+/-- UNSIGNED. Scan thread `0`'s `M = 1` start walk from `σ1` on the generated launch runs. -/
+theorem genK27_walk0_111 : isErr (walkAt σ1 1 0) = Bool.false := by
+  rw [← walkFix_eq]; exact walkFix_runs_111
+
+/-- UNSIGNED. From `σ1`, lane `5`'s `M = 1` start walk on the generated launch still fails with
+the plain-read refusal. -/
+theorem genK27_lane5_111 : errText (walkAt σ1 1 5) = "buffer cell is not an integer" := by
+  rw [← walkFix_eq]; exact walkFix_lane5_111
+
+/-- `σ1` with every exchange cell holding the integer `0`. -/
+noncomputable def σX : DistState :=
+  { σ1 with cell := fun p =>
+      if p.region = ⟨"#warp_exchange"⟩ then VeriTile.Triton.MemCell.of .int (0 : Int) else σ1.cell p }
+
+theorem σX_numRanks : σX.numRanks = 1 := rfl
+
+/-- UNSIGNED. **The exchange-cell premise is satisfiable at the start**: in `σX` every exchange
+cell of every thread holds an integer, the constant-`0` cell function, and that function is
+`WarpShuffle.Faithful` for every list of site kinds (constant-`0` operand and argument). -/
+theorem k27_cellPremise_witness (kinds : List WarpShuffle.Kind) :
+    (∀ (c : Cta) (t o : Nat),
+      (σX.cell ⟨.«local» c t, ⟨"#warp_exchange"⟩, o⟩).readAs .int = some ((fun _ _ _ => (0 : Int)) t 0 o)) ∧
+    WarpShuffle.Faithful kinds (fun _ _ _ => 0) (fun _ _ _ => 0) (fun _ _ _ => 0) := by
+  refine ⟨fun c t o => by simp [σX], fun w l i k h => ?_⟩
+  cases kinds[i] <;> simp [WarpShuffle.receive]
+
+/-- The start segment of thread `tx` of CTA `b` on rank `0` of the `N = 1`, `C = 1` launch
+with `M` tokens from `σ` runs. -/
+noncomputable def runsAtG (σ : DistState) (M b tx : Nat) : Bool :=
+  (((Unroll.program (genArgs 1 1 M 0 b tx).worker (genArgs 1 1 M 0 b tx).signalRegion
+      (genLib plan0 1 1 M 0 b tx)).segment
+        (.ok (Cursor.start (frameW 1 1 M 0 b tx σ) (genBodyW 1 1 M tx) []))).run σ).isSome
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. From `σX`, lane `5`'s `M = 1` start walk runs (kernel). -/
+theorem genK27_lane5_111X : isErr (walkAt σX 1 5) = Bool.false := by
+  unfold walkAt; decide +kernel
+
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. **`K27Check 1 1 1`**, by the kernel at thread `0` and `check_indep_of_ok`. -/
+theorem k27Check_111 : K27Check 1 1 1 := by
+  intro tx _
+  have h0 : WarpShuffle.check 0 [threadsOf 1, 1, 1] 0 (genBodyEl 1 1 1) = .ok (1, []) :=
+    okOne_eq (by decide +kernel)
+  exact WarpShuffle.check_indep_of_ok (by decide +kernel) h0
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 40000000 in
+/-- UNSIGNED. From `σX`, every clear thread's `M = 1` start segment runs (kernel). -/
+theorem runs0_111X : ((List.range 128).all fun tx => runsAtG σX 1 0 tx) = Bool.true := by
+  decide +kernel
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 40000000 in
+/-- UNSIGNED. From `σX`, every scan-CTA thread's `M = 1` start segment runs (kernel). -/
+theorem runs1_111X : ((List.range 128).all fun tx => runsAtG σX 1 1 tx) = Bool.true := by
+  decide +kernel
+
+theorem runsAtG_all {b tx : Nat} (hb : b ≤ 1) (htx : tx < threadsOf 1) :
+    runsAtG σX 1 b tx = Bool.true := by
+  have htx' : tx ∈ List.range 128 := List.mem_range.2 (by simpa [threadsOf] using htx)
+  rcases (by omega : b = 0 ∨ b = 1) with rfl | rfl
+  · exact List.all_eq_true.1 runs0_111X tx htx'
+  · exact List.all_eq_true.1 runs1_111X tx htx'
+
+/-- UNSIGNED, CANDIDATE. **No `Fault` at `M = 1`**: at the `N = 1`, `C = 1`, `M = 1` launch
+from `σX`, with no premise, the initial configuration is not a `Fault` through any thread. -/
+theorem genK27_noFault_111X (env : Dist.Launch Unit) :
+    ¬ Fault (genK27Launch plan0 env σX 1 1 1) ((genK27Launch plan0 env σX 1 1 1).initial σX) := by
+  rintro (⟨a, cur, hpc, hno, -⟩ | ⟨o, ho, -⟩)
+  · obtain ⟨pc, hs, -⟩ := Option.map_eq_some_iff.1 hpc
+    obtain ⟨r, b, tx, hr, hb, htx, rfl⟩ := genK27_start_some plan0 env σX hs
+    obtain rfl : r = 0 := by omega
+    have hs' := genK27_start plan0 env k27Check_111 (σ₀ := σX) (N := 1) (C := 1) (M := 1) (r := 0)
+      (b := b) (tx := tx) (by decide) (by decide) (by decide) hb htx σX_numRanks
+    have hr1 := runsAtG_all hb htx
+    unfold runsAtG at hr1
+    obtain ⟨mem, hm⟩ := Option.isSome_iff_exists.1 hr1
+    have hrun : (((genK27Launch plan0 env σX 1 1 1).program (genAgent 0 b tx)).segment
+        (.ok (Cursor.start (frameW 1 1 1 0 b tx σX) (genBodyW 1 1 1 tx) []))).run σX = some mem := by
+      rw [genK27_program plan0 env σX (by decide) hb htx]; exact hm
+    obtain ⟨f, hf, -, -⟩ := genK27_first_step plan0 env (N := 1) (C := 1) (M := 1) (r := 0)
+      (b := b) (tx := tx) (by decide) (by decide) (by decide) hb htx σX_numRanks hs' hrun
+    cases hf with
+    | cons hstep _ => exact hno ⟨_, hstep⟩
+  · simp [Launch.initial] at ho
+
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 4000000 in
+/-- UNSIGNED. After its `M = 1` start segment from `σX`, scan thread `0` still has a cursor: its
+next event is not `finish` (kernel). -/
+theorem scan_next_111X :
+    (((Unroll.program (genArgs 1 1 1 0 1 0).worker (genArgs 1 1 1 0 1 0).signalRegion
+      (genLib plan0 1 1 1 0 1 0)).next
+        (.ok (Cursor.start (frameW 1 1 1 0 1 0 σX) (genBodyW 1 1 1 0) [])) σX).cursor).isSome =
+      Bool.true := by
+  decide +kernel
+
+/-- UNSIGNED, CANDIDATE. **The `M = 1` `Run` to scan thread `0`'s first segment step**: at the
+`N = 1`, `C = 1`, `M = 1` launch from `σX`, with no premise, the initial configuration has a
+one-step `Run` in which scan thread `0` of CTA `1` on rank `0` takes its start segment, and the
+thread then still has a cursor. -/
+theorem genK27_scan_first_step_111X (env : Dist.Launch Unit) :
+    ∃ f, Run (genK27Launch plan0 env σX 1 1 1) ((genK27Launch plan0 env σX 1 1 1).initial σX)
+      [.agent (genAgent 0 1 0)] f ∧
+      (((genK27Launch plan0 env σX 1 1 1).program (genAgent 0 1 0)).segment
+        (.ok (Cursor.start (frameW 1 1 1 0 1 0 σX) (genBodyW 1 1 1 0) []))).run σX = some f.mem ∧
+      (f.pc (genAgent 0 1 0)).isSome = Bool.true := by
+  have hp := genK27_program plan0 env σX (N := 1) (C := 1) (M := 1) (r := 0) (b := 1) (tx := 0)
+    (by decide) (by decide) (by decide)
+  have h1 := runsAtG_all (b := 1) (tx := 0) (by decide) (by decide)
+  unfold runsAtG at h1
+  obtain ⟨mem, hm⟩ := Option.isSome_iff_exists.1 h1
+  have hrun : (((genK27Launch plan0 env σX 1 1 1).program (genAgent 0 1 0)).segment
+      (.ok (Cursor.start (frameW 1 1 1 0 1 0 σX) (genBodyW 1 1 1 0) []))).run σX = some mem := by
+    rw [hp]; exact hm
+  obtain ⟨f, hf, hmem, hpc⟩ := genK27_first_step plan0 env (N := 1) (C := 1) (M := 1) (r := 0)
+    (b := 1) (tx := 0) (by decide) (by decide) (by decide)
+    (by decide) (by decide) σX_numRanks
+    (genK27_start plan0 env k27Check_111 (by decide) (by decide) (by decide) (by decide) (by decide)
+      σX_numRanks) hrun
+  refine ⟨f, hf, hmem ▸ hrun, ?_⟩
+  rw [hpc, hp]
+  exact scan_next_111X
+
+#axiomsClean workerFix_eq
+#axiomsClean walkFix_eq
+#axiomsClean genK27_walk0_111
+#axiomsClean genK27_lane5_111
+#axiomsClean σX_numRanks
+#axiomsClean k27_cellPremise_witness
+#axiomsClean genK27_lane5_111X
+#axiomsClean k27Check_111
+#axiomsClean runs0_111X
+#axiomsClean runs1_111X
+#axiomsClean runsAtG_all
+#axiomsClean genK27_noFault_111X
+#axiomsClean scan_next_111X
+#axiomsClean genK27_scan_first_step_111X
+#print axioms k27_cellPremise_witness
+#print axioms k27Check_111
+#print axioms genK27_noFault_111X
+#print axioms genK27_scan_first_step_111X
 
 end VeriTile.Bench.DeepEP.GeneratedK27ScanReturn
