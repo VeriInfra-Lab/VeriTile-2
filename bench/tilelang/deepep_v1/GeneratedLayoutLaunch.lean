@@ -20752,6 +20752,16 @@ takes `DL135StepScoped` (front-end ticket #3019, stated and not proved) in place
 `hscS`; still named are `hc`, the range of `tk` and the chain obligations `hrows`, `hmemL`,
 `hz`, `hPRk` and `hPR`.
 
+Round 59 (§81): the `hscS` counterexample does not satisfy `ScopedCursorsW`
+(`hscSCex_not_scopedW`, `k22WF_hscSCex_betweenW`), so it does not refute `DL135StepScoped`, and
+`ScopedCursorsW` holds at the initial configuration of `k22WThreadsF` (`k22WF_scopedW_initial`).
+The rows' premise `K22RowsRW` asks its no-write clause of every step with a run to `v`, so it also
+excludes the write that establishes the row (`k22RowsRW_no_writer`), and at columns `tx ≥ 4` its
+cell is another row's cell (`φSh_shExp_wrap`, `k22RowsRW_wrap_counts`). The consumers need it only
+at owner columns and only for steps after the row's configuration: `K22RowsRWA` is that form
+(`K22RowsRW.toA`, `genK22C_counts_rowsRWA`, `K22RowSegsRWA`, `genK22C_rows_of_segsRWA`), and the
+chain from `genK22C_expPost_localStep_pinO` to `k22WF_localStepR_pinnedQWA` takes `hrows` on it.
+
 Two further obstacles stand between the existing lemmas and `hloc`: (1) `LocalStep` quantifies over
 every related pair, while the two returns' lemmas read counts off a run from a related pair with
 empty history (`genK22C_rankReturn_localStep_gen` takes `hloc` itself, through
@@ -33109,6 +33119,1229 @@ theorem k22WF_localStepR_pinnedQW (tk : Fin 64 → Fin 8 → Int)
     scopedCursorsW_initial (k22WS_hsc00 _ _ (k22WMemTk_numRanks tk) _ _ _ hc)
   intro s u c tx s' hr st
   exact genK22C_localStepR_initCasesRQW (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WCfg
+    k22WClear hh rfl rfl (k22WL tk) 0 initH (k22WMemTk tk) h256 h8e hEPS hTK hREb hB
+    (k22WEnv_hinit env0 _ _ _ _ _ 0)
+    (k22ThrInv_initial _ _ _ _ _ _ _) hstartE (k22WS_hpinA tk _) hstartR hctx hal hscSW hrows hlc
+    hsc00W (k22WS_hviews tk _ _ _) hmemL hz hPRk
+    (k22WS_htkC tk hrng _ _ _ _ _) htkA hPR hr st
+
+/-! ### Round 59 (§81): the new premise is not refuted by the `hscS` counterexample
+
+The round-57 counterexample `k22HscSCex` has `K22ScopedCursors` (no ready cursor) but not
+`ScopedCursorsW`: its waiting cursor's continuation returns the unscoped cursor `p`, which the
+second clause of `ScopedCursorsW` rules out (`hscSCex_not_scopedW`). So the `fire` step that refutes
+the general `hscS` starts outside `ScopedCursorsW` and is no counterexample to `DL135StepScoped`.
+On the whole pinned launch the counterexample lies between the two predicates
+(`k22WF_hscSCex_betweenW`), and the initial configuration satisfies `ScopedCursorsW`
+(`k22WF_scopedW_initial`), so the premise holds at the start of every chain. -/
+
+/-- UNSIGNED (round 59). **The `hscS` counterexample configuration does not satisfy
+`ScopedCursorsW`**: thread `A`'s waiting continuation returns `p`, whose names are not scoped. -/
+theorem hscSCex_not_scopedW {threads : Agent → Option ScaleArgs} {c : Cta} {g t : Nat}
+    {a : ScaleArgs} (ha : threads (.thread c g t) = some a) {p : Cursor}
+    (hp : ¬ Expr.Scoped a.threadAgent p.names) (σ : DistState) :
+    ¬ ScopedCursorsW threads (k22HscSCex σ (.thread c g t) p) := fun h =>
+  hp ((h _ a ha).2 ⟨.thread c g t, .fence .plain, .noValue⟩ [] (fun _ => .ok p)
+    (by simp [k22HscSCex]) [] p rfl)
+
+/-- UNSIGNED (round 59). **On the whole pinned launch the counterexample lies between the two
+predicates**, for every `tk`: it has `K22ScopedCursors` and does not have `ScopedCursorsW`. So
+`DL135StepScoped` asks nothing of its `fire` step. -/
+theorem k22WF_hscSCex_betweenW (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) :
+    K22ScopedCursors k22WThreadsF
+        (k22HscSCex (k22WMemTk tk) (.thread (Layout.layoutCta 0 0) 0 0) (hscSCexCur (Layout.layoutCta 0 0) 0)) ∧
+      ¬ ScopedCursorsW k22WThreadsF
+        (k22HscSCex (k22WMemTk tk) (.thread (Layout.layoutCta 0 0) 0 0) (hscSCexCur (Layout.layoutCta 0 0) 0)) := by
+  have ha : k22WThreadsF (.thread (Layout.layoutCta 0 0) 0 0) = some (k22WArgsT 0 0) := by
+    have := k22WThreadsS_self (S := fun _ => Bool.true) (bx := 0) (tx := 0) rfl (by decide) (by decide)
+    rwa [k22WArgsT_agent] at this
+  have hp : ¬ Expr.Scoped (k22WArgsT 0 0).threadAgent (hscSCexCur (Layout.layoutCta 0 0) 0).names := by
+    rw [k22WArgsT_agent]; exact hscSCexCur_not_scoped _ _ _
+  exact ⟨(k22WF_hscS_cex tk env0).1, hscSCex_not_scopedW ha hp _⟩
+
+/-- UNSIGNED (round 59). **`ScopedCursorsW` at the initial configuration of `k22WThreadsF`**
+(`scopedCursorsW_initial` on `k22WS_hsc00`), for every `tk` and launch environment; `hc` is the
+`#guard`-checked `LoweredAllocs` fact. -/
+theorem k22WF_scopedW_initial (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (hc : LoweredAllocs k22WCfg) :
+    ScopedCursorsW k22WThreadsF
+      ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) :=
+  scopedCursorsW_initial (k22WS_hsc00 _ _ (k22WMemTk_numRanks tk) _ _ _ hc)
+
+/-! ### Round 59 (§81, continued): `K22RowsRW` excludes the writes that establish its rows
+
+`K22RowsRW` asks, for row `i`, that no in-CTA segment write the cell `[i, tx]` on any step `x → y`
+from a configuration of `K22RunInvW` with a run from `y` to `v`. It does not ask `x` to come after
+the row's configuration `w`. So the step of thread `i` that writes `[i, tx]` before `w` is
+excluded too (`k22RowsRW_no_writer`): on a chain from the initial pair to a post-barrier pair,
+that step is a step between related, scoped configurations with a run to `v`. The consumers only
+need steps on the chain from `w` (`simReach_cell_keep` is applied to that chain), so the
+after-`w` form `K22RowsRWA` is enough for them (`genK22C_counts_rowsRWA`), and it follows from
+`K22RowsRW` (`K22RowsRW.toA`). A second point is the column range: for a column `tx ≥ 4` the
+cell `[i, tx]` is the generated cell `[i + 1, tx - 4]` (`φSh_shExp_wrap`), so the rows' premises
+of columns `tx` and `tx - 4` at one pair force `threadExpertCount bx i tx =
+threadExpertCount bx (i + 1) (tx - 4)` (`k22RowsRW_wrap_counts`). -/
+
+/-- UNSIGNED (round 59). **`K22RowsRW` excludes every in-CTA write of a row cell on a run to `v`**,
+including the write that establishes the row. -/
+theorem k22RowsRW_no_writer {env : Dist.Launch Unit} {σL : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {bx tx : Nat} {v : Config (Except String Cursor)}
+    (hrow : K22RowsRW env σL threads vals cfg clearCfg L rank initH bx tx v) {i : Nat}
+    (hi : i < 256) {x y : Config (Except String Cursor)} {g t : Nat} {pc : Except String Cursor}
+    {cs' : Schedule} (hx : K22RunInvW cfg clearCfg L rank initH threads x)
+    (st : step (genLaunchC env σL threads vals cfg clearCfg) x
+      (.agent (.thread (Layout.layoutCta rank bx) g t)) y)
+    (rest : Run (genLaunchC env σL threads vals cfg clearCfg) y cs' v)
+    (hpc : x.pc (.thread (Layout.layoutCta rank bx) g t) = some (.ready pc))
+    (hw : φSh 4 (Layout.shExpertAddr rank bx i tx) ∈
+      (((genLaunchC env σL threads vals cfg clearCfg).program
+        (.thread (Layout.layoutCta rank bx) g t)).segment pc).writes x.mem) : False := by
+  obtain ⟨-, -, -, -, -, -, hnw⟩ := hrow i hi
+  exact hnw x _ y cs' hx st rest g t pc rfl hpc hw
+
+/-- UNSIGNED helper (round 59). For a column `tx ≥ 4` the generated cell of `[i, tx]` is the
+generated cell of `[i + 1, tx - 4]`. -/
+theorem φSh_shExp_wrap (rank : Rank) (bx i tx : Nat) (h : 4 ≤ tx) :
+    φSh 4 (Layout.shExpertAddr rank bx i tx) = φSh 4 (Layout.shExpertAddr rank bx (i + 1) (tx - 4)) := by
+  rw [φSh_shExp, φSh_shExp, show (i + 1) * 4 + (tx - 4) = i * 4 + tx by omega]
+
+/-- UNSIGNED (round 59). **The rows' premises of columns `tx ≥ 4` and `tx - 4` at one
+configuration force a count identity**: under the step scoping `hscSW`, both hold at `v` only if
+`threadExpertCount bx i tx = threadExpertCount bx (i + 1) (tx - 4)` for every row `i < 255`. -/
+theorem k22RowsRW_wrap_counts (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σL threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    {v : Config (Except String Cursor)} {bx tx : Nat} (h4 : 4 ≤ tx)
+    (hrow : K22RowsRW env σL threads vals cfg clearCfg L rank initH bx tx v)
+    (hrow' : K22RowsRW env σL threads vals cfg clearCfg L rank initH bx (tx - 4) v) {i : Nat}
+    (hi : i + 1 < 256) :
+    L.threadExpertCount bx i tx = L.threadExpertCount bx (i + 1) (tx - 4) := by
+  have h1 := genK22C_counts_rowsRW env σL threads cfg clearCfg L rank initH hscSW hrow i (by omega)
+  have h2 := genK22C_counts_rowsRW env σL threads cfg clearCfg L rank initH hscSW hrow' (i + 1) hi
+  rw [φSh_shExp_wrap rank bx i tx h4, h2] at h1
+  simpa [VeriTile.Triton.MemCell.of] using h1.symm
+
+/-- UNSIGNED (round 59). The rows' premise in the after-`w` form: as `K22RowsRW`, with the
+no-write clause only for steps from configurations on the chain from `w`. -/
+def K22RowsRWA (env : Dist.Launch Unit) (σL : DistState) (threads : Agent → Option ScaleArgs)
+    (vals : List (Name × Int)) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) (bx tx : Nat)
+    (v : Config (Except String Cursor)) : Prop :=
+  ∀ i < 256, ∃ w wH vH, K22Reach env σL threads vals cfg clearCfg L rank initH w wH v vH ∧
+    ScopedCursorsW threads w ∧
+    w.mem.cell (φSh 4 (Layout.shExpertAddr rank bx i tx)) = .of .int (L.threadExpertCount bx i tx) ∧
+    ∀ x xh ch y cs', K22Reach env σL threads vals cfg clearCfg L rank initH w wH x xh →
+      K22RunInvW cfg clearCfg L rank initH threads x →
+      step (genLaunchC env σL threads vals cfg clearCfg) x ch y →
+      Run (genLaunchC env σL threads vals cfg clearCfg) y cs' v → ∀ g t pc,
+      ch = .agent (.thread (Layout.layoutCta rank bx) g t) →
+      x.pc (.thread (Layout.layoutCta rank bx) g t) = some (.ready pc) →
+      φSh 4 (Layout.shExpertAddr rank bx i tx) ∉
+        (((genLaunchC env σL threads vals cfg clearCfg).program
+          (.thread (Layout.layoutCta rank bx) g t)).segment pc).writes x.mem
+
+/-- UNSIGNED helper (round 59). `K22RowsRW` gives its after-`w` form. -/
+theorem K22RowsRW.toA {env : Dist.Launch Unit} {σL : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {bx tx : Nat} {v : Config (Except String Cursor)}
+    (h : K22RowsRW env σL threads vals cfg clearCfg L rank initH bx tx v) :
+    K22RowsRWA env σL threads vals cfg clearCfg L rank initH bx tx v := by
+  intro i hi
+  obtain ⟨w, wH, vH, hseg, hsc0, hw0, hnw⟩ := h i hi
+  exact ⟨w, wH, vH, hseg, hsc0, hw0, fun x _ ch y cs' _ hx st rest => hnw x ch y cs' hx st rest⟩
+
+/-- UNSIGNED helper (round 59). **A cell along a chain to `v`, from the chain's steps only**
+(`simReach_cell_keep` with the chain to the step's source as a hypothesis of `hK`). -/
+theorem simReach_cell_keepA {P Q : Type} {lg : Launch P} {lh : Launch Q} {initH : DistState}
+    {TR : List Occurrence → Cta → Nat → Option (VeriTile.Dist.Cursor P) →
+      Option (VeriTile.Dist.Cursor Q) → Prop}
+    {Occ : List Occurrence → Occurrence → List Occurrence → Prop} {s0 : Config P} {u0 : Config Q}
+    (I : Config P → Prop)
+    (hI : ∀ {s s' : Config P} {u u' : Config Q} {ch : Choice}, SimRelT lh initH TR Occ s u →
+      SimRelT lh initH TR Occ s' u' → I s → step lg s ch s' → I s')
+    (h0 : I s0) {q : Addr} {v : Config P}
+    (hK : ∀ {x y : Config P} {xh yh : Config Q} {ch : Choice} {cs' : Schedule},
+      SimReach lg lh initH TR Occ s0 u0 x xh →
+      SimRelT lh initH TR Occ x xh → SimRelT lh initH TR Occ y yh → I x → step lg x ch y →
+      Run lg y cs' v → y.mem.cell q = x.mem.cell q)
+    {vh : Config Q} (h : SimReach lg lh initH TR Occ s0 u0 v vh) : v.mem.cell q = s0.mem.cell q := by
+  have H : ∀ {x : Config P} {xh : Config Q}, SimReach lg lh initH TR Occ s0 u0 x xh →
+      ∀ {cs : Schedule}, Run lg x cs v → x.mem.cell q = s0.mem.cell q := by
+    intro x xh hx
+    induction hx with
+    | init => intro _ _; rfl
+    | next hr st _ hR' ih =>
+      intro cs rest
+      rw [hK hr (simReach_rel hr) hR' (simReach_inv₂ I hI h0 hr) st rest, ih (.cons st rest)]
+  exact H h (.nil _)
+
+/-- UNSIGNED helper (round 59). **`genK22C_counts_rowsRW` on the after-`w` form.** -/
+theorem genK22C_counts_rowsRWA (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σL threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    {v : Config (Except String Cursor)} {bx tx : Nat}
+    (hrow : K22RowsRWA env σL threads vals cfg clearCfg L rank initH bx tx v) :
+    ∀ i < 256, v.mem.cell (φSh 4 (Layout.shExpertAddr rank bx i tx)) =
+      .of .int (L.threadExpertCount bx i tx) := by
+  intro i hi
+  obtain ⟨w, wH, vH, hseg, hsc0, hw0, hnw⟩ := hrow i hi
+  rw [simReach_cell_keepA (fun x => ScopedCursorsW threads x) (fun _ _ hx st => hscSW _ _ _ hx st)
+    hsc0 ?_ hseg, hw0]
+  intro x y xh yh ch cs' hxr hR _ hx st rest
+  refine step_cell_frame st (genK22C_cellKeepStep env σL threads cfg clearCfg L rank initH
+    ⟨⟨xh, hR⟩, hx.ready⟩ fun b pc hch hpc hw => ?_)
+  subst hch
+  have hc := step_segWrite_shared st hpc (by rw [φSh_shExp]) hw
+  obtain ⟨c', t, rfl⟩ := hR.pcDomG b (by rw [hpc]; rfl)
+  simp only [Agent.cta?, Option.some.injEq] at hc
+  subst hc
+  exact hnw x xh _ y cs' hxr ⟨⟨xh, hR⟩, hx⟩ st rest _ _ pc rfl hpc hw
+
+/-- UNSIGNED (round 59). `K22RowSegsRW` in the after-`w` form: the rows' configurations of
+`K22RowsRWA`, with the in-CTA write premise by segment kind for steps on the chain from `w`. -/
+def K22RowSegsRWA (env : Dist.Launch Unit) (σL : DistState) (threads : Agent → Option ScaleArgs)
+    (vals : List (Name × Int)) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (L : LayoutParams) (rank : Rank) (initH : DistState) (bx tx : Nat)
+    (v : Config (Except String Cursor)) : Prop :=
+  ∀ i < 256, ∃ w wH vH, K22Reach env σL threads vals cfg clearCfg L rank initH w wH v vH ∧
+    ScopedCursorsW threads w ∧
+    w.mem.cell (φSh 4 (Layout.shExpertAddr rank bx i tx)) = .of .int (L.threadExpertCount bx i tx) ∧
+    ∀ x xh ch y cs', K22Reach env σL threads vals cfg clearCfg L rank initH w wH x xh →
+      K22RunInvW cfg clearCfg L rank initH threads x →
+      step (genLaunchC env σL threads vals cfg clearCfg) x ch y →
+      Run (genLaunchC env σL threads vals cfg clearCfg) y cs' v → ∀ g t pc,
+      ch = .agent (.thread (Layout.layoutCta rank bx) g t) →
+      x.pc (.thread (Layout.layoutCta rank bx) g t) = some (.ready pc) →
+      (t ≠ i ∧ K22ExpStartAt cfg clearCfg L rank threads bx t x.mem
+          (.thread (Layout.layoutCta rank bx) g t) pc) ∨
+        K22ExpPostAt cfg clearCfg L rank threads bx t x.mem
+          (.thread (Layout.layoutCta rank bx) g t) pc ∨
+        φSh 4 (Layout.shExpertAddr rank bx i tx) ∉
+          (((genLaunchC env σL threads vals cfg clearCfg).program
+            (.thread (Layout.layoutCta rank bx) g t)).segment pc).writes x.mem
+
+/-- UNSIGNED helper (round 59). **`K22RowsRWA` from `K22RowSegsRWA`** (`genK22C_rows_of_segsRW`
+in the after-`w` form). -/
+theorem genK22C_rows_of_segsRWA (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    (h256 : L.threads = 256) (hB : K22ExpertCountBound L) (hEPS : L.expertsPerSM = 4)
+    {v : Config (Except String Cursor)} {bx tx : Nat} (hsm : bx < L.smBegin) (htx4 : tx < 4)
+    (htxc : tx < L.expertCount bx)
+    (hsegs : K22RowSegsRWA env σL threads vals cfg clearCfg L rank initH bx tx v) :
+    K22RowsRWA env σL threads vals cfg clearCfg L rank initH bx tx v := by
+  intro i hi
+  obtain ⟨w, wH, vH, hseg, hsc0, hw0, hnw⟩ := hsegs i hi
+  refine ⟨w, wH, vH, hseg, hsc0, hw0, fun x xh ch y cs' hxr hx st rest g t pc hch hpc => ?_⟩
+  rcases hnw x xh ch y cs' hxr hx st rest g t pc hch hpc with hs | hp | hn
+  · exact genK22C_shExp_not_segWrites env σL threads cfg clearCfg h he hr L rank h256 hB hEPS hsm hi
+      htx4 htxc (.inl hs)
+  · exact genK22C_shExp_not_segWrites env σL threads cfg clearCfg h he hr L rank h256 hB hEPS hsm hi
+      htx4 htxc (.inr hp)
+  · exact hn
+
+/-! ### Round 59 (§81, continued): the assemblies on the owner-guarded after-`w` rows' premise
+
+The consumers read the rows' premise only for an owner column: `genK22C_expPost_localStep_pin`
+reads `hcnt` only under `tx < L.expertCount bx`. So the chain from the pin lemma to
+`k22WF_localStepR_pinnedQW` is copied (suffix `O` for the pin lemma, `A` for the rest) with
+`hrows` asked only at owner columns and in the after-`w` form `K22RowsRWA`. The bodies are
+unchanged except the guard: `hcnt` and `hrow` take `tx < L.expertCount bx`, and the counts come
+from `genK22C_counts_rowsRWA`. The new `hrows` is implied by the old one (`K22RowsRW.toA`), and it
+no longer contains the two obstacles above. -/
+
+/-- UNSIGNED helper (round 59). `genK22C_expPost_localStep_pin` with the counts premise `hcnt` only for an owner column (`tx < L.expertCount bx`), the only case its proof reads it in. -/
+theorem genK22C_expPost_localStep_pinO (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s s' : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+    {p : Cursor} (hR : K22SimRel cfg clearCfg L rank initH s u) (hth : threads a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    (hsm : bx < L.smBegin) (hb : bx < L.numSMs) (htx : tx < L.threads)
+    (hctx : a.worker.allocs = k22Allocs) (htid : a.worker.tid.isSome = Bool.true)
+    (ha : AllocsScoped a.worker) (h256 : L.threads = 256) (hEPS : L.expertsPerSM = 4)
+    (hB : K22ExpertCountBound L)
+    (hpc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hhand : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)))
+    (hvb : Expr.eval (p.frame s.mem) (sc `expert_begin_idx) = .ok (.integer (bx * 4)))
+    (hve : Expr.eval (p.frame s.mem) (sc `expert_end_idx) =
+      .ok (.integer (min (bx * 4 + 4) (L.numExperts : Int))))
+    (hcnt : tx < L.expertCount bx → ∀ rsh, (p.frame s.mem).names.lookup `tokens_per_expert_per_thread = some (.region rsh) →
+      ∀ i < 256, s.mem.cell (rowCell rsh i tx) = .of .int (L.threadExpertCount bx i tx))
+    (hstep : step (genLaunchC env σ threads vals cfg clearCfg) s
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) s') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      s s' u (Layout.layoutCta rank bx) tx := by
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hpc]; rfl)
+  rw [hpc, hhand] at hS
+  obtain ⟨htodo, hsig, hpend, hterm, ns, hns, htx1, hth1, hfi1, ⟨rsh, hsh1, hshax, hshd, hsh64, hbase⟩,
+    ⟨rout, hout1, hoax, hobase⟩, ⟨rb, re, hlb1, hle1, hrbL, hreL, hrbS, -, -⟩,
+    ⟨ne, nr, hbx1, heps1, hne1, hrps1, hnr1, hner, hnrr, hrb, hexp, hNE, hbt⟩, hfree⟩ := (hS.2.2.2.2.2.2.1 hk0).2.2.2 p rfl rfl
+  set lib := Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan
+  have hF : ∀ n, (n == SyncCut.phaseName) = Bool.false →
+      (p.frame s.mem).names.lookup n = ns.lookup n := fun n hn => by
+    show p.names.lookup n = _
+    rw [hns, lookup_cons_ne hn, lookup_cons_ne hn]
+  have hltx := (hF `tx (by decide)).trans htx1
+  have hthF := (hF `threads (by decide)).trans hth1
+  have hshF := (hF `tokens_per_expert_per_thread (by decide)).trans hsh1
+  have houtF := (hF `num_tokens_per_expert (by decide)).trans hout1
+  have hlbF := (hF `expert_begin_idx (by decide)).trans hlb1
+  have hleF := (hF `expert_end_idx (by decide)).trans hle1
+  have hfiF : (p.frame s.mem).fixed.contains `i = Bool.false := hfi1
+  have hve' : Expr.eval (p.frame s.mem) (sc `expert_end_idx) = .ok (.integer (min (bx * 4 + 4) ne)) := by
+    rw [← hNE]; exact hve
+  have hrbs : ∀ q ∈ regionSet rb, q ∉ regionSet (k22Var a.worker `sum) :=
+    fun q hq hq' => hrbS (hq.2.symm.trans hq'.2)
+  have hfw := genK22C_expRed_writes_hand cfg clearCfg he a.worker hctx htid ha L rank hltx hthF hfiF
+    houtF hoax hobase hlbF hrbs hvb hve' hbt hEPS hNE
+  have hfr := genK22C_expRed_reads_hand cfg clearCfg he a.worker hctx htid L rank hltx hthF hfiF
+    hshF hshax hbase hlbF hrbL hleF hreL hvb hve' hbt h256 hEPS hNE
+  have hhit : tx < L.expertCount bx →
+      (∀ i < L.threads, k22φ L (Layout.shExpertAddr rank bx i tx) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2) lib).reads (p.frame s.mem)) ∧
+      k22φ L (Layout.numTokensPerExpertAddr rank (L.expertBegin bx + tx)) ∈
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).drop 2) lib).writes (p.frame s.mem) := by
+    intro hc
+    rw [h256]
+    exact genK22C_expRed_hits_hand cfg clearCfg he a.worker hctx htid L rank hltx hthF hfiF hshF
+      hshax hshd hsh64 hbase houtF hoax hobase hlbF hrbs hvb hve' hbt hEPS hNE hc
+      (K22RedSums_of_counts L hB h256 (hcnt hc rsh hshF))
+  have hbt' : -2^31 ≤ (bx : Int) * 4 + tx ∧ (bx : Int) * 4 + tx < 2^31 := ⟨by omega, hbt⟩
+  have hgv : Expr.eval (p.frame s.mem) redGuard =
+      .ok (.boolean (decide ((bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
+  have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
+  have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
+        g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
+    ((genK22C_expRed_namesExt a.worker hctx htid lib hgv hg).lookup (by simpa using hn)).trans (hF n hn')
+  have hP : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g → RegionsIn k22RankHeadNames (k22Extra L rank) g := by
+    intro g hg n hn r hmem
+    have hns' : n ≠ `sum := by
+      simp only [k22RankHeadNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with rfl | rfl | rfl <;> decide
+    have hm := (genK22C_expRed_namesExt a.worker hctx htid lib hgv hg).mem (by simpa using hns') hmem
+    change (n, Expr.Scalar.region r) ∈ p.names at hm
+    rw [hns] at hm
+    simp only [List.mem_cons, Prod.mk.injEq, reduceCtorEq, and_false, false_or] at hm
+    exact absurd hm (hfree n hn r)
+  have hfin := genK22C_expPost_fin cfg clearCfg h he hr a.worker hctx htid hst a.signalRegion lib htodo
+    hsig hpend hterm s.mem fun g hg =>
+      ⟨bx, ne, nr, (hG g hg `bx (by decide) (by decide)).trans hbx1,
+        (hG g hg `experts_per_sm (by decide) (by decide)).trans heps1,
+        (hG g hg `num_experts (by decide) (by decide)).trans hne1,
+        (hG g hg `ranks_per_sm (by decide) (by decide)).trans hrps1,
+        (hG g hg `num_ranks (by decide) (by decide)).trans hnr1, hner, hnrr, hrb, hexp⟩
+  have htail : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame s.mem) = .ok g →
+      WalkAt (Nested.walkL a.worker [] (Nested.check a.worker a.signalRegion p)
+        ((genBodyC cfg clearCfg).drop 9) [] (.leaf (Nested.check a.worker a.signalRegion p []) []) lib) g
+        (k22Extra L rank) (k22Extra L rank) := fun g hg =>
+    genK22C_expPost_tail cfg clearCfg h he hr L rank a.worker hctx htid hst _ (hP g hg)
+      ((hG g hg `bx (by decide) (by decide)).trans hbx1)
+      ((hG g hg `experts_per_sm (by decide) (by decide)).trans heps1)
+      ((hG g hg `num_experts (by decide) (by decide)).trans hne1)
+      ((hG g hg `ranks_per_sm (by decide) (by decide)).trans hrps1)
+      ((hG g hg `num_ranks (by decide) (by decide)).trans hnr1) hner hnrr hrb hexp
+  exact genK22C_expPost_localStep_fp env σ threads cfg clearCfg h he L rank initH hR hth hagt hsm hb htx
+    hpc hhand hfin hpend hfw hfr hhit htail hstep
+
+/-- UNSIGNED (round 59). `genK22C_expPost_localStep_runRW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_expPost_localStep_runRWA (env : Dist.Launch Unit) (σL : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a) {bx tx : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx) (hsm : bx < L.smBegin)
+    (hb : bx < L.numSMs) (htx : tx < L.threads) (hctx : a.worker.allocs = k22Allocs)
+    (htid : a.worker.tid.isSome = Bool.true) (ha : AllocsScoped a.worker) (h256 : L.threads = 256)
+    (hEPS : L.expertsPerSM = 4) (hB : K22ExpertCountBound L)
+    {s u v v' : Config (Except String Cursor)} {p : Cursor}
+    (hpc : s.pc a.threadAgent = some (.ready (.ok p)))
+    (htodo : p.todo = k22LowBody cfg clearCfg tx) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    {g1 g2 : Expr.Frame}
+    (h1 : (stmtsFx a.worker ((k22LowBody cfg clearCfg tx).take 8)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        (p.frame s.mem) = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true))
+    (h2 : (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).take 1)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 = .ok g2)
+    (hn : SyncCut.threadsOf g2.names = .ok 256) (hk : SyncCut.phaseOf g2.names = .ok 0)
+    (hst : step (genLaunchC env σL threads vals cfg clearCfg) s (.agent a.threadAgent) u)
+    {u0 uH : Config K22PC} (hseg : K22Reach env σL threads vals cfg clearCfg L rank initH u u0 v uH)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σL threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hsc0 : ScopedCursorsW threads u)
+    (hnw : ∀ n, (n = `expert_begin_idx ∨ n = `expert_end_idx) →
+      { (k22Var a.worker n).base with offset := (k22Var a.worker n).base.offset + 0 } ∉
+        (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).take 1)
+          (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).writes g1)
+    (hlb1 : g1.names.lookup `expert_begin_idx = some (.region (k22Var a.worker `expert_begin_idx)))
+    (hle1 : g1.names.lookup `expert_end_idx = some (.region (k22Var a.worker `expert_end_idx)))
+    (hb1 : Expr.eval g1 (sc `expert_begin_idx) = .ok (.integer (bx * 4)))
+    (he1 : Expr.eval g1 (sc `expert_end_idx) =
+      .ok (.integer (min (bx * 4 + 4) (L.numExperts : Int))))
+    {p' : Cursor} (hp' : v.pc a.threadAgent = some (.ready (.ok p')))
+    (hhand : uH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)))
+    (hrow : tx < L.expertCount bx → K22RowsRWA env σL threads vals cfg clearCfg L rank initH bx tx v)
+    (hstep : step (genLaunchC env σL threads vals cfg clearCfg) v
+      (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) v') :
+    LocalResult (Layout.k22Launch L rank {}) (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank)
+      v v' uH (Layout.layoutCta rank bx) tx := by
+  have hR : K22SimRel cfg clearCfg L rank initH v uH := simReach_rel hseg
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hp'' : v.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p')) := by
+    rw [← hagt]; exact hp'
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hp'']; rfl)
+  rw [hp'', hhand] at hS
+  have hpin := (hS.2.2.2.2.2.2.1 hk0).2.2.2 p' rfl rfl
+  obtain ⟨hvb, hve⟩ := genK22C_expPost_rangeValsRW env σL threads cfg clearCfg h he hr L rank initH
+    hth hagt hsm ha hpc htodo hsig hpend hterm h1 hg1 h2 hn hk hst hseg hscSW hsc0 hnw hp' hpin hlb1
+    hle1
+  have hcnt := fun hc => genK22C_counts_rowsRWA env σL threads cfg clearCfg L rank initH hscSW (hrow hc)
+  obtain ⟨-, -, -, -, ns, hns, -, -, -, ⟨rsh0, hsh0, -, -, -, hbase⟩, -⟩ := hpin
+  refine genK22C_expPost_localStep_pinO env σL threads cfg clearCfg h he hr L rank initH hR hth hagt
+    hsm hb htx hctx htid ha h256 hEPS hB hp'' hhand (hvb.trans hb1) (hve.trans he1) ?_ hstep
+  intro hc rsh hl i hi
+  have hne : (`tokens_per_expert_per_thread == SyncCut.phaseName) = Bool.false := by decide
+  have hl' : (p'.frame v.mem).names.lookup `tokens_per_expert_per_thread =
+      ns.lookup `tokens_per_expert_per_thread := by
+    show p'.names.lookup _ = _
+    rw [hns, lookup_cons_ne hne, lookup_cons_ne hne]
+  rw [hl', hsh0] at hl
+  cases hl
+  rw [rowCell_shExp hbase L, k22φ_shExp_φSh]
+  exact hcnt hc i hi
+
+/-- UNSIGNED (round 59). `genK22C_casePostEW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_casePostEWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH : DistState) {s0 : Config (Except String Cursor)} {u0 : Config K22PC}
+    (h256 : L.threads = 256) (hEPS : L.expertsPerSM = 4) (hB : K22ExpertCountBound L)
+    (hs0 : K22ThrInv threads s0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hstart : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ p, s0.pc a.threadAgent = some (.ready (.ok p)) ∧ p.todo = k22LowBody cfg clearCfg tx ∧
+        p.signals = [] ∧ p.pending = none ∧ p.terminal = none ∧
+        p.names.lookup SyncCut.phaseName = none)
+    (hhead : ∀ {x : Config (Except String Cursor)} {xh : Config K22PC} {bx tx : Nat}
+      {a : ScaleArgs} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 x xh → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      x.pc a.threadAgent = some (.ready (.ok p)) → p.todo = k22LowBody cfg clearCfg tx →
+      K22ExpHead cfg clearCfg L a bx tx p x.mem)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hsc00 : ScopedCursorsW threads s0)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v) :
+    K22CaseStep env σ threads vals cfg clearCfg L rank initH s0 u0
+      (K22PostCase L (· < L.smBegin)) := by
+  intro s s' uH bx tx hreach hC hst
+  obtain ⟨hsm, p', hgc, hhc, -⟩ := hC
+  obtain ⟨a, hth, hagt⟩ := genK22C_thr_reach env σ threads cfg clearCfg L rank initH hs0 hreach hgc
+  have hR : K22SimRel cfg clearCfg L rank initH s uH := simReach_rel hreach
+  obtain ⟨hb, htx⟩ := k22Hand_range hR.handRun.choose_spec (by rw [hhc]; rfl)
+  obtain ⟨p, hp0, htodo, hsig, hpend, hterm, hph⟩ := hstart hsm hth hagt
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hgc]; rfl)
+  rw [hgc, hhc] at hS
+  have hpin := (hS.2.2.2.2.2.2.1 hk0).2.2.2 p' rfl rfl
+  have hne : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) ≠
+      s0.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) := by
+    rw [hgc, ← hagt, hp0]
+    intro heq
+    have hpp : p' = p := by simpa using heq
+    obtain ⟨-, -, -, -, ns, hns, -⟩ := hpin
+    rw [hpp] at hns
+    rw [hns] at hph
+    simp [List.lookup] at hph
+  obtain ⟨x, xh, w, wh, hx, hxpc, hstx, hseg⟩ := simReach_split_pc hreach hne
+  have hpcx : x.pc a.threadAgent = some (.ready (.ok p)) := by rw [hagt, hxpc, ← hagt, hp0]
+  obtain ⟨g1, g2, h1, hg1, h2, hn, hk, hnw, hlb1, hle1, hb1, he1⟩ :=
+    hhead hx hsm hth hagt hpcx htodo
+  rw [← hagt] at hstx
+  have hsc0 : ScopedCursorsW threads w :=
+    hscSW x _ w (k22ScopedW_reach env σ threads cfg clearCfg L rank initH hscSW hsc00 hx) hstx
+  exact genK22C_expPost_localStep_runRWA env σ threads cfg clearCfg h he hr L rank initH hth hagt hsm
+    hb htx (hctx a hth) (k22Worker_tid a) (hal a hth) h256 hEPS hB hpcx htodo hsig hpend hterm h1
+    hg1 h2 hn hk hstx hseg hscSW hsc0 hnw hlb1 hle1 hb1 he1 (by rw [hagt]; exact hgc) hhc
+    (hrows hreach hsm hhc) hst
+
+/-- UNSIGNED (round 59). `genK22C_casePostE_hdW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_casePostE_hdWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH : DistState) {s0 : Config (Except String Cursor)} {u0 : Config K22PC}
+    (h256 : L.threads = 256) (hEPS : L.expertsPerSM = 4) (hB : K22ExpertCountBound L)
+    (hs0 : K22ThrInv threads s0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, s0.pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (htopk : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u → bx < L.smBegin →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem))
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hsc00 : ScopedCursorsW threads s0)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v) :
+    K22CaseStep env σ threads vals cfg clearCfg L rank initH s0 u0
+      (K22PostCase L (· < L.smBegin)) := by
+  intro s s' uH bx tx hreach hC hst
+  obtain ⟨hsm, p', hgc, hhc, -⟩ := hC
+  obtain ⟨a, hth, hagt⟩ := genK22C_thr_reach env σ threads cfg clearCfg L rank initH hs0 hreach hgc
+  have hR : K22SimRel cfg clearCfg L rank initH s uH := simReach_rel hreach
+  obtain ⟨hb, htx⟩ := k22Hand_range hR.handRun.choose_spec (by rw [hhc]; rfl)
+  obtain ⟨f0, hp0, σ0, args, ne, hf0, hbs, hfc, hlc, hfree, -, hcta, hstE, hf, hph, hbx, hne,
+    hdims, hfi, hfj, hNE, hb31, hner, hexp⟩ := hstartE hsm hth hagt
+  let p := Cursor.start f0 (k22LowBody cfg clearCfg tx) []
+  have hph' : p.names.lookup SyncCut.phaseName = none := hph
+  have hk0 : k22J L bx = 0 := by simp [k22J, hsm]
+  have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hgc]; rfl)
+  rw [hgc, hhc] at hS
+  have hpin := (hS.2.2.2.2.2.2.1 hk0).2.2.2 p' rfl rfl
+  have hne0 : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) ≠
+      s0.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) := by
+    rw [hgc, ← hagt, hp0]
+    intro heq
+    have hpp : p' = p := by simpa using heq
+    obtain ⟨-, -, -, -, ns, hns, -⟩ := hpin
+    rw [hpp] at hns
+    rw [hns] at hph'
+    simp [List.lookup] at hph'
+  obtain ⟨x, xh, w, wh, hx, hxpc, hstx, hseg⟩ := simReach_split_pc hreach hne0
+  have hpcx : x.pc a.threadAgent = some (.ready (.ok p)) := by rw [hagt, hxpc, ← hagt, hp0]
+  have hpcx' : x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) := by
+    rw [← hagt]; exact hpcx
+  obtain ⟨g1, g2, h1, hg1, h2, hn, hk, hnw, hlb1, hle1, hb1, he1⟩ :=
+    genK22C_expHead_launch (σ := x.mem) cfg clearCfg h he hr L rank hagt hf0 hbs hfc (hlc _ a hth) (hctx a hth)
+      hcta h256 htx hB hf hph hbx hne hdims hfi hfj (htopk hx hsm hpcx') hNE hb31 hner hexp
+  rw [← hagt] at hstx
+  have hsc0 : ScopedCursorsW threads w :=
+    hscSW x _ w (k22ScopedW_reach env σ threads cfg clearCfg L rank initH hscSW hsc00 hx) hstx
+  exact genK22C_expPost_localStep_runRWA env σ threads cfg clearCfg h he hr L rank initH hth hagt hsm
+    hb htx (hctx a hth) (k22Worker_tid a) (hal a hth) h256 hEPS hB hpcx rfl rfl rfl rfl h1
+    hg1 h2 hn hk hstx hseg hscSW hsc0 hnw hlb1 hle1 hb1 he1 (by rw [hagt]; exact hgc) hhc
+    (hrows hreach hsm hhc) hst
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesVW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesVWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hRE : ∀ bx, L.smBegin ≤ bx → (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (htopk : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem))
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmem : K22RankSegMem env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (htopkR : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem))
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 :=
+  genK22C_localStepR_initArr env σ threads cfg clearCfg L rank initH σ0 h256 hinit
+    (genK22C_caseStartE_kA env σ threads cfg clearCfg h he hr L rank initH h256 hEPS hB hs0 hstartE
+      htopk hpin0)
+    (genK22C_caseStartR_splitZT env σ threads cfg clearCfg h he hr L rank initH h256 h8e.le hs0
+      hstartR hlc hctx (fun _ => rfl)
+      (fun hsm htx hth hagt hL => genK22C_rankSegFrameZT_launch cfg clearCfg h hr L rank h256 hEPS
+        h8e hTK hRE hal hsm htx hth hagt hL (hviews hsm hth hagt hL)) hmem hz htopkR)
+    (genK22C_casePostE_hdWA env σ threads cfg clearCfg h he hr L rank initH h256 hEPS hB hs0 hctx hal
+      hstartE htopk hscSW hsc00 hrows)
+    hPR
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesKW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesKWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hRE : ∀ bx, L.smBegin ≤ bx → (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmem : K22RankSegMem env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (I : Config (Except String Cursor) → Prop)
+    (hI : ∀ {s s' : Config (Except String Cursor)} {u u' : Config K22PC} {ch : Choice},
+      K22SimRel cfg clearCfg L rank initH s u → K22SimRel cfg clearCfg L rank initH s' u' → I s →
+      step (genLaunchC env σ threads vals cfg clearCfg) s ch s' → I s')
+    (h0 : I ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hK : ∀ {x y : Config (Except String Cursor)} {xh yh : Config K22PC} {ch : Choice},
+      K22SimRel cfg clearCfg L rank initH x xh → K22SimRel cfg clearCfg L rank initH y yh → I x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y →
+      ∀ o, y.mem.cell ⟨.global rank, "topk_idx", o⟩ = x.mem.cell ⟨.global rank, "topk_idx", o⟩)
+    (htk0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem))
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 :=
+  genK22C_localStepR_initCasesVWA env σ threads cfg clearCfg h he hr L rank initH σ0 h256 h8e hEPS hTK
+    hRE hB hinit hs0 hstartE
+    (genK22C_topk_of_keep env σ threads cfg clearCfg L rank initH I hI h0 hK (· < L.smBegin)
+      fun hr' _ hpc => htk0 hr' hpc)
+    hpin0 hstartR hctx hal hscSW hrows hlc hsc00 hviews hmem hz
+    (genK22C_topk_of_keep env σ threads cfg clearCfg L rank initH I hI h0 hK (L.smBegin ≤ ·)
+      fun hr' _ hpc => htk0 hr' hpc)
+    hPR
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesTW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesTWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hRE : ∀ bx, L.smBegin ≤ bx → (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmemL : K22RankSegMemLoc env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (hatS : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22SimRel cfg clearCfg L rank initH x u → K22TopkIW threads rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem x → bx < L.smBegin →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      K22ExpStartAt cfg clearCfg L rank threads bx tx x.mem
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) (.ok p))
+    (hatP : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22SimRel cfg clearCfg L rank initH x u → K22TopkIW threads rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem x → bx < L.smBegin →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      K22ExpPostAt cfg clearCfg L rank threads bx tx x.mem
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) (.ok p))
+    (hSRk : K22TopkCase env σ threads vals cfg clearCfg L rank initH (K22TopkIW threads rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+      (K22StartCase L (L.smBegin ≤ ·)))
+    (hPRk : K22TopkCase env σ threads vals cfg clearCfg L rank initH (K22TopkIW threads rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkN : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 :=
+  have hK := @genK22C_hK_topkIW env σ threads vals cfg clearCfg h he hr L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem h256 hB hEPS
+    hatS hatP hSRk hPRk
+  have hI := @genK22C_topkI_stepW env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem hscSW hK
+  have h0 : K22TopkIW threads rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) := ⟨hsc00, hs0, fun _ => rfl⟩
+  genK22C_localStepR_initCasesKWA env σ threads cfg clearCfg h he hr L rank initH σ0 h256 h8e hEPS
+    hTK hRE hB hinit hs0 hstartE hpin0 hstartR hctx hal hscSW hrows hlc hsc00 hviews
+    (genK22C_rankSegMem_of_loc env σ threads cfg clearCfg L rank initH _ hI h0 hK hmemL) hz _ hI h0 hK
+    (genK22C_htk0_of_parts env σ threads cfg clearCfg L rank initH σ0 htkC htkN) hPR
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesRW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesRWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8 : L.ranksPerSM ≤ 8) (hEPS : L.expertsPerSM = 4)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hatS : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x u →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      bx < L.smBegin →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      K22ExpStartAt cfg clearCfg L rank threads bx tx x.mem
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) (.ok p))
+    (hatP : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x u →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      bx < L.smBegin →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      K22ExpPostAt cfg clearCfg L rank threads bx tx x.mem
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) (.ok p))
+    (hSR0 : ∀ {x y : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x u →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      K22StartCase L (L.smBegin ≤ ·) bx tx (x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx))
+        (u.pc (.thread (Layout.layoutCta rank bx) 0 tx)) →
+      seenOf x.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 0 →
+      step (genLaunchC env σ threads vals cfg clearCfg) x
+        (.agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) y →
+      ∀ o, y.mem.cell ⟨.global rank, "topk_idx", o⟩ = x.mem.cell ⟨.global rank, "topk_idx", o⟩)
+    (hseg : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+      {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x u →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf x.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      K22RankSegAt cfg clearCfg L rank a bx tx p x.mem)
+    (hPRk : K22TopkCaseR env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkN : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 := by
+  have hK : ∀ {x y : Config (Except String Cursor)} {xh : Config K22PC} {ch : Choice},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x xh →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y →
+      ∀ o, y.mem.cell ⟨.global rank, "topk_idx", o⟩ = x.mem.cell ⟨.global rank, "topk_idx", o⟩ :=
+    genK22C_hK_casesRW env σ threads cfg clearCfg L rank initH hscSW hsc00
+    (genK22C_topkCaseStartERW env σ threads cfg clearCfg h he hr L rank initH h256 hB hEPS hscSW hsc00
+      hatS)
+    (genK22C_topkCaseStartRRW env σ threads cfg clearCfg h hr L rank initH h256 h8 hscSW hsc00 hs0 hctx
+      hal hSR0 hseg)
+    (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _))
+    (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _))
+    (genK22C_topkCasePostERW env σ threads cfg clearCfg h he hr L rank initH hEPS hscSW hsc00 hatP)
+    hPRk
+  have htopk : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkInput L rank ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame s.mem) :=
+    fun hr' hpc => K22TopkInput.of_parts (htkN hr' hpc)
+      ⟨fun t j => (k22Reach_topk hK hr' _).trans (htkC.1 t j), htkC.2⟩
+  intro s u c tx s' hreach hst
+  exact genK22C_localStepR_initArr env σ threads cfg clearCfg L rank initH σ0 h256 hinit
+    (genK22C_caseStartE_kA env σ threads cfg clearCfg h he hr L rank initH h256 hEPS hB hs0 hstartE
+      (fun hr' _ hpc => htopk hr' hpc) hpin0)
+    (genK22C_caseStartR_seg env σ threads cfg clearCfg h he hr L rank initH h256 h8 hs0 hstartR
+      hlc hctx (fun hr' hsm hth hagt hgc hhc hseen =>
+        hseg hr' (k22Reach_topk hK hr') hsm hth hagt hgc hhc hseen))
+    (genK22C_casePostE_hdWA env σ threads cfg clearCfg h he hr L rank initH h256 hEPS hB hs0 hctx hal
+      hstartE (fun hr' _ hpc => htopk hr' hpc) hscSW hsc00 hrows)
+    hPR hreach hst
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesRSW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesRSWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hRE : ∀ bx, L.smBegin ≤ bx → (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmemL : K22RankSegMemLoc env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (hatP : ∀ {x : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 x u →
+      (∀ o, x.mem.cell ⟨.global rank, "topk_idx", o⟩ = ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      bx < L.smBegin →
+      x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      K22ExpPostAt cfg clearCfg L rank threads bx tx x.mem
+        (.thread (Layout.layoutCta rank bx) (tx / 32) tx) (.ok p))
+    (hPRk : K22TopkCaseR env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkN : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 :=
+  genK22C_localStepR_initCasesRWA env σ threads cfg clearCfg h he hr L rank initH σ0 h256 h8e.le hEPS hB
+    hinit hs0 hstartE hpin0 hstartR hctx hal hscSW hrows hlc hsc00
+    (genK22C_expStartAt_ofTopk env σ threads cfg clearCfg L rank initH h256 hs0 hstartE htkC htkN)
+    hatP
+    (genK22C_hSR0_launch env σ threads cfg clearCfg h he hr L rank initH h256 hs0 hstartR)
+    (genK22C_rankSegAt_ofTopk env σ threads cfg clearCfg h he hr L rank initH h256 hEPS h8e hTK hRE
+      hal hstartR (fun _ => rfl) hviews hmemL hz htkC htkN)
+    hPRk htkC htkN hPR
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesRPW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesRPWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hREb : ∀ bx, L.smBegin ≤ bx → bx < L.numSMs →
+      (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → bx < L.smBegin →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p')
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmemL : K22RankSegMemLoc env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 := by
+  have htkN := @genK22C_htkN_ofArgs env σ threads vals cfg clearCfg h he L rank initH _ u0 hs0
+    hstartE hstartR htkA
+  have hatS := @genK22C_expStartAt_ofTopk env σ threads vals cfg clearCfg L rank initH _ u0 h256 hs0 hstartE
+    htkC htkN
+  have hSR0 := @genK22C_hSR0_launch env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256
+    hs0 hstartR
+  have hseg := @genK22C_rankSegAt_ofTopkB env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hEPS
+    h8e hTK hREb hal hstartR (fun _ => rfl) hviews hmemL hz htkC htkN
+  have hatPG := @genK22C_expPostAt_ofReachGW env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hB
+    hs0 hctx hal hstartE htkC htkN hscSW hsc00
+  have hK := @genK22C_hK_casesGW env σ threads vals cfg clearCfg L rank initH _ u0 hscSW hsc00
+    (K22TopkCaseR.toG (genK22C_topkCaseStartERW env σ threads cfg clearCfg h he hr L rank initH h256
+      hB hEPS hscSW hsc00 hatS))
+    (K22TopkCaseR.toG (genK22C_topkCaseStartRRW env σ threads cfg clearCfg h hr L rank initH h256
+      h8e.le hscSW hsc00 hs0 hctx hal hSR0 hseg))
+    (K22TopkCaseR.toG (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _)))
+    (K22TopkCaseR.toG (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _)))
+    (genK22C_topkCasePostEGW env σ threads cfg clearCfg h he hr L rank initH hEPS hscSW hsc00 hatPG)
+    (K22TopkCaseR.toG hPRk)
+  exact @genK22C_localStepR_initCasesRWA env σ threads vals cfg clearCfg h he hr L rank initH σ0 u0 h256
+    h8e.le hEPS hB hinit hs0 hstartE hpin0 hstartR hctx hal hscSW hrows _ hlc hsc00 hatS
+    (fun hr' _ hsm hgc hhc => hatPG (k22Reach_topkG hK hr') hsm hgc hhc) hSR0 hseg hPRk htkC htkN
+    hPR
+
+/-- UNSIGNED (round 59). `genK22C_localStepR_initCasesRQW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem genK22C_localStepR_initCasesRQWA (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hREb : ∀ bx, L.smBegin ≤ bx → bx < L.numSMs →
+      (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpinA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      ∀ {bx tx : Nat}, a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      bx < L.smBegin → K22PinArgs L rank a bx tx f0)
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscSW : ∀ x ch y, ScopedCursorsW threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → ScopedCursorsW threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      tx < L.expertCount bx → K22RowsRWA env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : ScopedCursorsW threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmemL : K22RankSegMemLoc env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 := by
+  have htkN := @genK22C_htkN_ofArgs env σ threads vals cfg clearCfg h he L rank initH _ u0 hs0
+    hstartE hstartR htkA
+  have hatS := @genK22C_expStartAt_ofTopk env σ threads vals cfg clearCfg L rank initH _ u0 h256 hs0 hstartE
+    htkC htkN
+  have hSR0 := @genK22C_hSR0_launch env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256
+    hs0 hstartR
+  have hseg := @genK22C_rankSegAt_ofTopkB env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hEPS
+    h8e hTK hREb hal hstartR (fun _ => rfl) hviews hmemL hz htkC htkN
+  have hatPG := @genK22C_expPostAt_ofReachGW env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hB
+    hs0 hctx hal hstartE htkC htkN hscSW hsc00
+  have hK := @genK22C_hK_casesGW env σ threads vals cfg clearCfg L rank initH _ u0 hscSW hsc00
+    (K22TopkCaseR.toG (genK22C_topkCaseStartERW env σ threads cfg clearCfg h he hr L rank initH h256
+      hB hEPS hscSW hsc00 hatS))
+    (K22TopkCaseR.toG (genK22C_topkCaseStartRRW env σ threads cfg clearCfg h hr L rank initH h256
+      h8e.le hscSW hsc00 hs0 hctx hal hSR0 hseg))
+    (K22TopkCaseR.toG (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _)))
+    (K22TopkCaseR.toG (K22TopkCase.toRW hscSW hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => ScopedCursorsW threads x ∧ K22ThrInv threads x) (fun hI => hI.1.ready) (fun hI => hI.2) _)))
+    (genK22C_topkCasePostEGW env σ threads cfg clearCfg h he hr L rank initH hEPS hscSW hsc00 hatPG)
+    (K22TopkCaseR.toG hPRk)
+  exact @genK22C_localStepR_initCasesRWA env σ threads vals cfg clearCfg h he hr L rank initH σ0 u0 h256
+    h8e.le hEPS hB hinit hs0 hstartE
+    (fun hreach hsm hth hagt hgc => genK22C_pin0_ofTopk env σ threads cfg clearCfg h he hr L rank
+      initH h256 hB hstartE hpinA htkC htkN hreach (SimReachG.prop (k22Reach_topkG hK hreach)) hsm
+      hth hagt hgc) hstartR hctx hal hscSW hrows _ hlc hsc00 hatS
+    (fun hr' _ hsm hgc hhc => hatPG (k22Reach_topkG hK hr') hsm hgc hhc) hSR0 hseg hPRk htkC htkN
+    hPR
+
+/-- UNSIGNED (round 59). `k22WF_localStepR_pinnedQW` with the rows' premise on owner columns only (`tx < L.expertCount bx`) and in the after-`w` form `K22RowsRWA`. -/
+theorem k22WF_localStepR_pinnedQWA (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hDL : DL135StepScoped)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) v vH → bx < (k22WL tk).smBegin →
+      vH.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      tx < (k22WL tk).expertCount bx → K22RowsRWA (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH bx tx v)
+    (hmemL : K22RankSegMemLoc (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH))
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) s u → (k22WL tk).smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2 →
+      ∀ col < (k22WL tk).rankCount bx, s.mem.cell (k22ShCell 0 bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·)))
+    (hPR : K22CaseStep (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH)
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·))) :
+    LocalStepR (genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+      (Layout.k22Launch (k22WL tk) 0 {}) initH (K22ThreadSim k22WCfg k22WClear (k22WL tk) 0)
+      (K22Occ (k22WL tk) 0)
+      ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) := by
+  have hscSW : ∀ x ch y, ScopedCursorsW k22WThreadsF x →
+      step (genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) x ch y →
+        ScopedCursorsW k22WThreadsF y :=
+    genK22C_hscSW hDL (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+      k22WClear (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
+  obtain ⟨hh, h256, h8e, hEPS, hTK, hREb, hB, -, -, -, -⟩ :=
+    k22W_initCasesRP_args tk (Or.inl rfl) k22WCfg
+  obtain ⟨hlc, hctx, hal, htkA⟩ := k22WS_args tk (fun _ => Bool.true) k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22WS_startTables tk (fun _ => Bool.true) (k22WEnv env0)
+    (k22WMemTk_numRanks tk) (k22WMemTk tk) k22WCfg k22WClear hc
+  have hsc00W : ScopedCursorsW k22WThreadsF
+      ((genLaunchC (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) :=
+    scopedCursorsW_initial (k22WS_hsc00 _ _ (k22WMemTk_numRanks tk) _ _ _ hc)
+  intro s u c tx s' hr st
+  exact genK22C_localStepR_initCasesRQWA (k22WEnv env0) (k22WMemTk tk) k22WThreadsF k22WCfg
     k22WClear hh rfl rfl (k22WL tk) 0 initH (k22WMemTk tk) h256 h8e hEPS hTK hREb hB
     (k22WEnv_hinit env0 _ _ _ _ _ 0)
     (k22ThrInv_initial _ _ _ _ _ _ _) hstartE (k22WS_hpinA tk _) hstartR hctx hal hscSW hrows hlc
