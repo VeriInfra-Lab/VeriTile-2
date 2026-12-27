@@ -213,6 +213,19 @@ a segment write into a global column-region cell is a `DD:75` cell `per_rank_buf
 frame pinning `k23P` (`genK23_ready_colOnly`), a column cell of `(r, tx)` is written only by a thread
 of rank `r`, and no segment writes a `per_expert_buffer` column cell (`genK23_ready_colOwner`).
 Not yet shown: the start segment, the `DD:75`-before-`DD:87` clause and `K23SegCol`.
+
+**Round 29.** The start segment of CTA 0 writes no column cell: its walk runs the start prefix,
+takes the `bx == 0` arm and stops at the `DD:61` rendezvous (`start0_walkPin`), and the prefix
+stores into no column buffer and calls nothing with a column operand (`genK23_start0_notCol`). So
+`genK23_ready_colOnly` holds at every reachable ready cursor of CTA 0, the start included, and at
+every one but the start of a CTA `bx ≥ 1` (`genK23_ready_colOnlyZ`; the start segments of the CTAs
+`bx ≥ 1` are held for #2887). A column cell of `(r, tx)` is written only by thread `tx` of rank `r`
+(`genK23_ready_colOwnerZ`, from `indexCell_idx2`). `K23SegCol` follows from two named obligations,
+`K23ColPos` (the writer is in CTA 0, has run `k23Own3`, and its next event is the `DD:87` arrival)
+and `K23RestStartCol` (the start segments of the CTAs `bx ≥ 1`) (`genK23_segCol_of`). The
+reachability and input premises that are shown hold at the `N = 2` witness (`k23N2_premises_sat`).
+Not yet shown: `K23ColPos`, `K23RestStartCol`, the `genK23_order70H` post-store frame and the
+`K23MixIn` narrowing.
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -14286,6 +14299,327 @@ theorem genK23_ready_colOwner (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
     exact ⟨e1.symm, hlt, ⟨j, hj, rfl⟩, f, hf, hcell⟩
   · simp [pebAddr, view] at e2
 
+/-! ## Round 29: the start segment of CTA 0, the writer of a column cell, and `K23SegCol` reduced -/
+
+/-- Round 29. The start prefix of a K23 thread: `occ0`, the launch facts, `DD:56` and `DD:57`. -/
+def k23PreS (N E C A T r tx : Nat) : List Statement :=
+  k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))
+
+/-- Round 29. The pins of the start segment of CTA 0: `bx` and the two column buffers. -/
+def k23P0 (N E r : Nat) : List (Name × Expr.Scalar) := (`bx, .integer 0) :: k23Pb N E r
+
+theorem mem_subsL_of : ∀ {l : List Statement} {s t : Statement}, s ∈ l → t ∈ s.subs →
+    t ∈ Statement.subsL l
+  | _ :: _, _, _, .head _, ht => by simp [Statement.subsL, ht]
+  | _ :: _, _, _, .tail _ hs, ht => by
+    simp only [Statement.subsL, List.mem_append]; exact .inr (mem_subsL_of hs ht)
+
+theorem k23PreS_npb (N E C A T r tx : Nat) :
+    NPB [`bx, `per_rank_buffer, `per_expert_buffer] (k23PreS N E C A T r tx) := by
+  have e : Macro.anyNestedList (pinQ [`bx, `per_rank_buffer, `per_expert_buffer]) (k23PreS N E C A T r tx) =
+      Macro.anyNestedList (pinQ [`bx, `per_rank_buffer, `per_expert_buffer]) (k23PreS 0 0 0 0 0 0 0) := rfl
+  unfold NPB; rw [e]; decide +kernel
+
+/-- Round 29. No statement of `l` stores into a column buffer. -/
+def noColStore (l : List Statement) : Bool :=
+  l.all fun s => match s with
+    | .assign (.index n _) _ => !isCol n
+    | .update (.index n _) _ _ => !isCol n
+    | _ => Bool.true
+
+theorem noColStore_storeAt {l : List Statement} (h : noColStore l = Bool.true) {n : Name}
+    {cs : List Index} (hs : StoreAt l n cs) : isCol n = Bool.false := by
+  rcases hs with ⟨x, hx⟩ | ⟨o, x, hx⟩
+  · simpa using List.all_eq_true.1 h _ hx
+  · simpa using List.all_eq_true.1 h _ hx
+
+theorem k23PreS_noColStore (N E C A T r tx : Nat) :
+    noColStore (Statement.subsL (k23PreS N E C A T r tx)) = Bool.true := by
+  have e : noColStore (Statement.subsL (k23PreS N E C A T r tx)) =
+      noColStore (Statement.subsL (k23PreS 0 0 0 0 0 0 0)) := rfl
+  rw [e]; decide +kernel
+
+theorem k23PreS_nc2 (N E C A T r tx : Nat) : NCB2 (k23PreS N E C A T r tx) := by
+  have h := k23StartTodo_colc2 N E C A T r tx
+  unfold k23StartTodo at h
+  rw [k23Pre_eq] at h
+  exact (nc2_append.1 h).1
+
+section
+variable {ctx : Worker} {lib : Ops.Library} {P : List (Name × Expr.Scalar)} {L : List Statement}
+
+/-- Round 29. A walk over a plain prefix keeps an invariant that each statement keeps. -/
+theorem walkL_plain_pinW {I O : Expr.Frame → Prop} {Q : Addr → Prop} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} :
+    ∀ (l after : List Statement) (K : Walk), l.all (plainTop signals) = Bool.true →
+      (∀ s ∈ l, FxPin I I Q (stmtFx ctx s lib)) → WalkPin I O Q K →
+        WalkPin I O Q (Unroll.walkL ctx signals chk l after K lib)
+  | [], _, _, _, _, hK => hK
+  | s :: ss, after, K, hl, hs, hK => by
+    simp only [List.all_cons, Bool.and_eq_true] at hl
+    have hK' := walkL_plain_pinW (chk := chk) ss after K hl.2 (fun t ht => hs t (by simp [ht])) hK
+    have h := hl.1
+    simp only [plainTop, Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none] at h
+    simp only [Unroll.walkL]
+    cases s
+    case branch => simp at h
+    all_goals
+      simp only [Unroll.walkS, Unroll.plain, h.1.1, h.1.2, Bool.false_eq_true, if_false]
+      split
+      · exact WalkPin.fail _
+      · exact WalkPin.seq (hs _ (by simp)) hK'
+
+/-- Round 29. **The walk of a CTA 0 start cursor** keeps `PinCol (k23P0 …)` and writes only cells
+of `CellOfC` over the start prefix: the walk runs the prefix, takes the `bx == 0` arm and stops
+at the `DD:61` rendezvous. -/
+theorem start0_walkPin (layout : Addr → Option Frontend.SignalRegion.Reading) (fr : Expr.Frame)
+    (N E C A T r tx : Nat) :
+    WalkPin (PinCol (k23P0 N E r)) (PinCol (k23P0 N E r))
+      (· ∈ CellOfC ctx lib (k23P0 N E r) (Statement.subsL (k23PreS N E C A T r tx)))
+      (Unroll.walk ctx layout (Cursor.start fr (k23StartTodo N E C A T r tx) []) lib) := by
+  have hA : NoPinBind (k23P0 N E r) (Statement.subsL (k23PreS N E C A T r tx)) :=
+    npb_noPinBind (Ns := [`bx, `per_rank_buffer, `per_expert_buffer])
+      (fun x hx => by simp [k23P0, k23Pb] at hx; rcases hx with rfl | rfl | rfl <;> simp)
+      (k23PreS_npb N E C A T r tx)
+  unfold Unroll.walk
+  split
+  · refine WalkPin.seq (writeback_pinCol _) ?_
+    show WalkPin _ _ _ (Unroll.walkL ctx [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] _ lib)
+    rw [k23Pre_eq, walkL_appendU]
+    refine walkL_plain_pinW _ _ _ (k23Pre_plain N E C A T r tx)
+      (fun s hs => stmtFx_pinCol hA s fun t ht => mem_subsL_of hs ht) ?_
+    show WalkPin _ _ _ (Unroll.walkS ctx [] _ k23BrW ([] ++ []) (Unroll.walkL ctx [] _ [] [] _ lib) lib)
+    rw [show k23BrW = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRestW from rfl]
+    simp only [Unroll.walkS]
+    rw [if_neg (by decide +kernel), if_pos (by decide +kernel)]
+    refine WalkPin.cond fun f v hf hv => ?_
+    have hbx : f.names.lookup `bx = some (.integer 0) := hf.1 `bx _ (by simp [k23P0])
+    have hc : Expr.eval f (.binary .eq (.ident `bx) (.integer 0)) = .ok (.boolean Bool.true) := by
+      simp [Expr.eval, hbx]; rfl
+    rw [hc] at hv
+    cases hv
+    exact WalkPin.leaf (fun _ h => h.1) _ _
+  · rename_i hc
+    exact absurd (k23Start_code N E C A T r tx) hc
+
+end
+
+/-- Round 29. No statement of `l` is a `T.copy` call. -/
+def noCopy (l : List Statement) : Bool :=
+  l.all fun s => match s with
+    | .invoke c _ => c != `T.copy
+    | _ => Bool.true
+
+/-- CANDIDATE (round 29). **The start segment of CTA 0 writes no column cell**: every cell it
+writes is local or outside the two column regions. The walk stops at `DD:61` (`start0_walkPin`);
+the prefix stores into no column buffer (`k23PreS_noColStore`), its calls have no column operand
+but the `DD:91` form (`k23PreS_nc2`), and the start frame satisfies `ColOK`. -/
+theorem genK23_start0_notCol (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r tx : Nat} (hr : r < N) (htx : tx < 128) {p : Cursor}
+    (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).segment (.ok p)).writes σ,
+      NotCol q := by
+  have hc0 := genK23_start_colOKc plan env σ₀ hN hr (by omega) htx h
+  obtain ⟨fr0, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr (by omega) htx h
+  rw [genK23_program plan env σ₀ hr (by omega) htx]
+  intro q hq
+  have hcell := (start0_walkPin (ctx := (genArgs N E C T r 0 tx).worker) (lib := genLib plan N E C T r 0 tx)
+    (genArgs N E C T r 0 tx).signalRegion (wFrame r 0 tx fr0) N E C A T r tx).writes
+    { (Cursor.start (wFrame r 0 tx fr0) (k23StartTodo N E C A T r tx) []).frame (.single default) with memory := σ }
+    ⟨by
+      have hfr := toExecFrame_eq hf
+      subst hfr
+      intro n v hm
+      simp only [k23P0, k23Pb, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
+      rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl, hc0⟩ q hq
+  rcases hcell with h1 | ⟨n, cs, hs, f, hf, hc⟩ | ⟨c, args, hin, f, k, hf, hk, σ', hw⟩
+  · exact .inl h1
+  · exact indexCell_store notCol_baseClosed (colOK_storeHome hf.2 (L := [n])
+      (by simp [noColStore_storeAt (k23PreS_noColStore N E C A T r tx) hs])) (by simp) hc
+  · obtain ⟨m, call, hcall, hcopy, key, v, n, r', hm, hn, hr', h1, h2⟩ := threadLib_call_writes hk σ' hw
+    cases hcn : isCol n
+    · exact notCol_baseClosed _ _ h1 h2 (hf.2 n r' hr' hcn)
+    · exfalso
+      have hq2 := nc2_call (k23PreS_nc2 N E C A T r tx) hin
+      obtain ⟨c', args', he, hv⟩ := tileOpAt_operand hcall hm
+      cases he
+      have hany : (argHeadNames args).any isCol = Bool.true :=
+        List.any_eq_true.2 ⟨n, mem_argHeadNames hv hn, hcn⟩
+      unfold k23CallQ at hq2
+      split at hq2
+      · rename_i heq
+        injection heq with e1 e2
+        subst e1 e2
+        -- the `DD:91` copy is not in the prefix
+        have hcp : noCopy (Statement.subsL (k23PreS N E C A T r tx)) = Bool.true := by
+          have e : noCopy (Statement.subsL (k23PreS N E C A T r tx)) =
+              noCopy (Statement.subsL (k23PreS 0 0 0 0 0 0 0)) := rfl
+          rw [e]; decide +kernel
+        have := List.all_eq_true.1 hcp _ hin
+        simp at this
+      · rename_i heq
+        injection heq with e1 e2
+        subst e1 e2
+        rw [tileOpAt_sig hcall, hany] at hq2
+        cases hq2
+      · rename_i hx
+        exact hx c args rfl
+
+
+/-- CANDIDATE (round 29). **(1) Only `DD:75` writes a column cell in a segment, the start of CTA 0
+included**: `genK23_ready_colOnly` at every reachable ready cursor of CTA 0, and at every one
+but the start of a CTA `bx ≥ 1` (held for #2887). -/
+theorem genK23_ready_colOnlyZ (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    (hns : bx = 0 ∨ (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) ≠ some (.ok p))
+    (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      ∀ g, q.space = .global g → q.region ∈ k23ColRegions →
+      ∃ f, PinCol (k23P N E r tx) f ∧
+        q ∈ Expr.indexCell f `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  intro q hq g hg hcr
+  by_cases hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)
+  · rcases hns with rfl | hns
+    · rcases genK23_start0_notCol plan env σ₀ hN hr htx hs σ q hq with h | h
+      · exact absurd hg (h g)
+      · exact absurd hcr h
+    · exact absurd hs hns
+  · exact genK23_ready_colOnly plan env σ₀ hN hr hbx htx hreach hs σ q hq g hg hcr
+
+open private Expr.lookupView Expr.integer from VeriTile.TileLang.DSL.Expr in
+/-- Round 29. The cell of `n[x, t]` at a frame binding `n` to a dense `R × C` buffer and `t` to
+`c`: `c < C`, and the cell is in row `i < R`, column `c`. -/
+theorem indexCell_idx2 {f : Expr.Frame} {n t : Name} {v : Expr.Region} {R C c : Nat} {iv : Value}
+    (hb : f.names.lookup n = some (.region v)) (hax : v.axes = Expr.denseAxes [R, C])
+    (ht : f.names.lookup t = some (.integer (c : Int))) {q : Addr}
+    (hq : q ∈ Expr.indexCell f n [.atIndex iv, .atIndex (.ident t)]) :
+    c < C ∧ ∃ i < R, q = {v.base with offset := v.base.offset + i * C + c} := by
+  obtain ⟨b, ax, dt, i64⟩ := v
+  simp only at hax
+  subst hax
+  unfold Expr.indexCell at hq
+  split at hq
+  · rename_i d hd
+    simp only [Set.mem_singleton_iff] at hq
+    subst hq
+    cases hi : Expr.eval f iv with
+    | error e => simp [Expr.lookupView, hb, Expr.subscripts, hi, bind, Except.bind] at hd
+    | ok x =>
+      cases x with
+      | integer z | int64 z =>
+        simp [Expr.lookupView, hb, Expr.subscripts, hi, eval_ident ht, Expr.integer, Expr.Region.select,
+          Expr.denseAxes, bind, Except.bind, pure, Except.pure] at hd
+        by_cases hz : 0 ≤ z ∧ z < (R : Int)
+        · by_cases hcC : c < C
+          · simp [hz, hcC] at hd
+            subst hd
+            exact ⟨hcC, z.toNat, by omega, rfl⟩
+          · simp [hz, hcC] at hd
+        · simp [hz] at hd
+      | _ => simp [Expr.lookupView, hb, Expr.subscripts, hi, Expr.integer, bind, Except.bind] at hd
+  · simp at hq
+
+theorem mod_row {N a b : Nat} (hb : b < N) : (a * N + b) % N = b := by
+  rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hb]
+
+/-- CANDIDATE (round 29). **The column cells a segment writes, by owner, with the thread**: at every
+reachable ready cursor of CTA 0, and at every one but the start of a CTA `bx ≥ 1`, of thread `tx'`
+on rank `r'`, a segment write into a column cell of `(r, tx)` is a `DD:75` cell of the writer's own
+rank and own column: `r' = r`, `tx' = tx`, `tx < N`, a cell `prbAddr N r tx j`. -/
+theorem genK23_ready_colOwnerZ (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r' bx tx' : Nat} (hr : r' < N) (hbx : bx < N + 1)
+    (htx : tx' < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r' bx tx') (.ready (.ok p)))
+    (hns : bx = 0 ∨ (genK23Launch plan env σ₀ N E C A T).start (genAgent r' bx tx') ≠ some (.ok p))
+    (σ : DistState) {q : Addr}
+    (hq : q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r' bx tx')).segment (.ok p)).writes σ)
+    {r tx : Nat} (hc : K23Col N E r tx q) :
+    r' = r ∧ tx' = tx ∧ tx < N ∧ (∃ j < N, q = prbAddr N r tx j) ∧ ∃ f, PinCol (k23P N E r' tx') f ∧
+      q ∈ Expr.indexCell f `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  have hg : q.space = .global r := by
+    rcases hc with ⟨-, j, -, rfl⟩ | ⟨-, j, -, rfl⟩ <;> rfl
+  obtain ⟨f, hf, hcell⟩ := genK23_ready_colOnlyZ plan env σ₀ hN hr hbx htx hreach hns σ q hq r hg
+    (k23Col_region hc)
+  have hb : f.names.lookup `per_rank_buffer = some (.region (view r' "per_rank_buffer" [N, N])) :=
+    hf.1 _ _ (by simp [k23P, k23Pb])
+  have ht : f.names.lookup `tx = some (.integer (tx' : Int)) := hf.1 _ _ (by simp [k23P])
+  obtain ⟨hlt', i, -, e⟩ := indexCell_idx2 hb rfl ht hcell
+  rcases hc with ⟨hlt, j, hj, rfl⟩ | ⟨-, j, -, rfl⟩
+  · simp only [prbAddr, view, Addr.mk.injEq, Space.global.injEq, Nat.zero_add] at e
+    obtain ⟨e1, -, e2⟩ := e
+    have e3 := congrArg (· % N) e2
+    simp only [mod_row hlt, mod_row hlt'] at e3
+    exact ⟨e1.symm, e3.symm, hlt, ⟨j, hj, rfl⟩, f, hf, hcell⟩
+  · simp [pebAddr, view] at e
+
+theorem k23Col_not_notCol {N E r tx : Nat} {q : Addr} (h : K23Col N E r tx q) : ¬ NotCol q := by
+  have hg : q.space = .global r := by rcases h with ⟨-, j, -, rfl⟩ | ⟨-, j, -, rfl⟩ <;> rfl
+  rintro (h' | h')
+  · exact h' r hg
+  · exact h' (k23Col_region h)
+
+/-- Round 29. **The start segments of the CTAs `bx ≥ 1` write no column cell** (named; held for
+#2887). -/
+def K23RestStartCol (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ r bx tx p, 1 ≤ bx → l.start (genAgent r bx tx) = some (.ok p) → ∀ σ,
+    ∀ q ∈ ((l.program (genAgent r bx tx)).segment (.ok p)).writes σ, NotCol q
+
+/-- Round 29. **The position clause of the columns** (named, on the runs): a ready thread `tx` of
+CTA `bx` on rank `r` whose segment writes a column cell of `(r, tx)` is in CTA 0, has `|k23Own3|`
+own entries, and its next event is the `DD:87` arrival. `K23SegCol` with the writer fixed to the
+column's own rank and thread. -/
+def K23ColPos (N E r tx : Nat) (l : Dist.Launch (Except String Cursor)) (σ : DistState) : Prop :=
+  ∀ sched c, Run l (l.initial σ) sched c → ∀ bx pc, c.pc (genAgent r bx tx) = some (.ready pc) →
+    ∀ q ∈ ((l.program (genAgent r bx tx)).segment pc).writes c.mem, K23Col N E r tx q →
+      bx = 0 ∧ (ownOf (genAgent r 0 tx) c.trace).length = (k23Own3 N E r tx).length ∧
+        ∃ e t k, (l.program (genAgent r 0 tx)).next pc c.mem = .emitGroup e t k ∧ e.event = k23Arr r
+
+/-- CANDIDATE (round 29). **(2) `K23SegCol` reduced to the position clause**: a writer of a column
+cell of `(r, tx)` is thread `tx` of rank `r` (`genK23_ready_colOwnerZ`), so `K23SegCol` follows from
+`K23ColPos` (which CTA, and where in its run) and `K23RestStartCol` (the start segments of the
+CTAs `bx ≥ 1`, held for #2887). -/
+theorem genK23_segCol_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r tx : Nat} {σ : DistState}
+    (hst : K23RestStartCol (genK23Launch plan env σ₀ N E C A T))
+    (hpos : K23ColPos N E r tx (genK23Launch plan env σ₀ N E C A T) σ) :
+    K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ := by
+  intro sched c run a pc hpc q hq hc
+  have hreach := (run_reach run).1 a _ hpc
+  obtain ⟨pc0, hs⟩ := pcReach_started hreach
+  obtain ⟨r', bx, tx', hr', hbx, htx', rfl⟩ := genK23_start_some hs
+  cases pc with
+  | error e =>
+    rw [genK23_program plan env σ₀ hr' hbx htx'] at hq
+    simp [Unroll.program] at hq
+  | ok p =>
+    have hns : bx = 0 ∨ (genK23Launch plan env σ₀ N E C A T).start (genAgent r' bx tx') ≠ some (.ok p) := by
+      by_cases hb : bx = 0
+      · exact .inl hb
+      · exact .inr fun h' => k23Col_not_notCol hc (hst r' bx tx' p (by omega) h' c.mem q hq)
+    obtain ⟨e1, e2, -⟩ := genK23_ready_colOwnerZ plan env σ₀ hN hr' hbx htx' hreach hns c.mem hq hc
+    subst e1 e2
+    obtain ⟨rfl, h2, h3⟩ := hpos sched c run bx (.ok p) hpc q hq hc
+    exact ⟨rfl, h2, h3⟩
+
+/-- CANDIDATE (round 29). **The reachability premises shown at the `N = 2` witness** (vacuity
+sweep): the cursor invariant `hinv`, `K23GrpNT`, `K23SegNT`, `K23FootReach`, `K23CasReach`, the
+rosters and the two input premises hold at the `N = 2` instance (`E = 2`, `C = A = T = 1`) from
+the all-zero memory. -/
+theorem k23N2_premises_sat (e : Dist.Launch Unit) (σ₀ : DistState) :
+    (∀ a p, PCReach (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) a (.ready (.ok p)) →
+      K23NTInv k23StartNames p) ∧
+    K23GrpNT (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧
+    K23SegNT (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧
+    K23FootReach (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧
+    K23CasReach (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧
+    K23Roster 2 (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧
+    ∀ r tx, K23NTIn 2 2 r tx zeroMem ∧ K23MixIn 2 2 1 r tx (fun _ => k23Zero) zeroMem :=
+  have hN : (2 : Nat) < int32Limit := by norm_num [int32Limit]
+  ⟨genK23_hinv _ _ _ hN, genK23_grpNT _ _ _ hN, genK23_segNT _ _ _ hN, genK23_footReach_all _ _ _ 2 2 1 1 1,
+    genK23_casReach_all _ _ _ 2 2 1 1 1, k23N2_roster_sat e σ₀, k23N2_inputs⟩
+
 #axiomsClean walk_pinCol
 #axiomsClean program_segment_cellsC
 #axiomsClean walk_colOK
@@ -14322,5 +14656,22 @@ theorem genK23_ready_colOwner (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
 #print axioms tileOpAt_sig
 #print axioms genK23_ready_colOnly
 #print axioms genK23_ready_colOwner
+
+#axiomsClean walkL_plain_pinW
+#axiomsClean start0_walkPin
+#axiomsClean genK23_start0_notCol
+#axiomsClean genK23_ready_colOnlyZ
+#axiomsClean indexCell_idx2
+#axiomsClean genK23_ready_colOwnerZ
+#axiomsClean genK23_segCol_of
+#axiomsClean k23N2_premises_sat
+#print axioms walkL_plain_pinW
+#print axioms start0_walkPin
+#print axioms genK23_start0_notCol
+#print axioms genK23_ready_colOnlyZ
+#print axioms indexCell_idx2
+#print axioms genK23_ready_colOwnerZ
+#print axioms genK23_segCol_of
+#print axioms k23N2_premises_sat
 
 end VeriTile.Bench.DeepEP.GeneratedK23
