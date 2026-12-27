@@ -4,7 +4,8 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 
 /-! #2804 P5 gap 3: F14 scalar-cell reads (`name[0]`) in `Unroll.dynamicCells?` loop headers
-after `Scale.scopedBody` (K25.19/20 `DD:481`, K26.18/19 `DD:722`, K28 `DC:310/321/330`).
+after `Scale.scopedBody` (K25.19/20 `DD:481`, K26.18/19 `DD:722`; K28 `DC:310/321/330` is shape
+only, as the quoted K28 is refused earlier by `Scale.scopedBody`).
 
 A loop header may read 0-indexed thread-private scalar cells (`T.alloc_var` or 1-element
 `T.alloc_local` in `ctx.allocs`, which live in `Space.local c t`) provided no statement in the
@@ -12,8 +13,9 @@ loop body writes to any cell read by the header (`Unroll.headerAdmitted`).
 
 Refusal controls:
 - cell written in the loop body by `.assign`, `.update`, `T.ld` (including inside a branch),
-  RHS call (`old = T.atomic_add(n[0], 1)`, `old = T.atom_add(n[0], 1)`), or any argument of
-  `T.get_warp`;
+  RHS call (`old = T.atomic_add(n[0], 1)`, `old = T.atom_add(n[0], 1)`), keyword destination
+  operand (`T.copy(dst=n[0], src=src[0])`, `T.fill(value=0, buffer=n[0])`,
+  `T.atomic_add(value=1, dst=n[0])`), or any argument of `T.get_warp`;
 - shared / global / undeclared buffer `buf[0]` not in `threadScalarCells ctx.allocs`;
 - non-zero or dynamic index (`cell[1]`, `cell[k]`) on an otherwise valid scalar cell. -/
 
@@ -227,6 +229,31 @@ private def loopWritesGetWarpArg2 : Statement :=
 example : walkWith [int32Var `n] [loopWritesGetWarpArg0] (frameWithCells [(`n, 2)]) =
     .error Nested.loopRefusal := by rfl'
 #guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesGetWarpArg2).isNone
+
+-- 8. Keyword destination operands on narrowed calls (#2999 review 8111175033):
+--    `T.copy(dst=n[0], src=src[0])`, `T.fill(value=0, buffer=n[0])`, and
+--    `T.atomic_add(value=1, dst=n[0])` are all refused!
+private def loopWritesCopyKwDst : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .invoke `T.copy [.keyword `dst (cell `n), .keyword `src (idx `src [.integer 0])]]
+
+private def loopWritesFillKwBuf : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .invoke `T.fill [.keyword `value (.integer 0), .keyword `buffer (cell `n)]]
+
+private def loopWritesAtomicAddKwDst : Statement :=
+  .loop [`chunk_idx] `T.serial [.pos (cell `n)]
+    [stSite, .invoke `T.atomic_add [.keyword `value (.integer 1), .keyword `dst (cell `n)]]
+
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesCopyKwDst).isNone
+example : walkWith [int32Var `n] [loopWritesCopyKwDst] (frameWithCells [(`n, 2)]) =
+    .error Nested.loopRefusal := by rfl'
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesFillKwBuf).isNone
+example : walkWith [int32Var `n] [loopWritesFillKwBuf] (frameWithCells [(`n, 2)]) =
+    .error Nested.loopRefusal := by rfl'
+#guard (Unroll.dynamicCells? (Unroll.threadScalarCells [int32Var `n]) [] loopWritesAtomicAddKwDst).isNone
+example : walkWith [int32Var `n] [loopWritesAtomicAddKwDst] (frameWithCells [(`n, 2)]) =
+    .error Nested.loopRefusal := by rfl'
 
 /-! ## Axiom audit -/
 

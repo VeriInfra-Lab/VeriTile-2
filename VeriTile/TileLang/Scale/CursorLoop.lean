@@ -502,20 +502,27 @@ end
 private def argVal : Argument → Value
   | .pos v | .keyword _ v => v
 
+private def keywordTouchesCell (cells : List Name) (args : List Argument) : Bool :=
+  args.any fun
+    | .keyword _ v => dstTouchesCell cells v
+    | .pos _ => Bool.false
+
 /-- Conservative check for whether a call `c args` (either as `.invoke` or inside an expression)
 may write to any cell in `cells`. Only `T.st`/`T.clear`/`T.fill`/`T.atom_add`/`T.atomic_add`
-(destination in argument 0) and `T.ld`/`T.copy`/`T.put_warp` (destination in argument 1) narrow
-the destination position; every other call — including `T.get_warp` — checks every argument. -/
+(positional destination in argument 0) and `T.ld`/`T.copy`/`T.put_warp` (positional destination in
+argument 1) narrow the positional destination; both narrowed arms also check every keyword argument
+(since `Statement.tileOpAt` binds keyword operands by name, e.g. `T.copy(dst=n[0], src=x[0])` or
+`T.fill(value=0, buffer=n[0])`). Every other call — including `T.get_warp` — checks every argument. -/
 private def invokeWritesCell (cells : List Name) (c : Name) (args : List Argument) : Bool :=
   match c with
   | `T.st | `T.clear | `T.fill | `T.atom_add | `T.atomic_add =>
-    match args with
-    | a :: _ => dstTouchesCell cells (argVal a)
-    | [] => Bool.false
+    (match args with
+      | a :: _ => dstTouchesCell cells (argVal a)
+      | [] => Bool.false) || keywordTouchesCell cells args
   | `T.ld | `T.copy | `T.put_warp =>
-    match args with
-    | _ :: dst :: _ => dstTouchesCell cells (argVal dst)
-    | _ => args.any fun a => dstTouchesCell cells (argVal a)
+    (match args with
+      | _ :: dst :: _ => dstTouchesCell cells (argVal dst)
+      | _ => args.any fun a => dstTouchesCell cells (argVal a)) || keywordTouchesCell cells args
   | _ => args.any fun a => dstTouchesCell cells (argVal a)
 
 mutual
@@ -596,12 +603,13 @@ def headerAdmitted (cells : List Name) (l : LoopForm) (body : List Statement) : 
 
 /-- #2804 P5, P5b, P5(1B), P5 gap 3. A serial loop whose body hides a stop and whose header is
 evaluated in the frame the walk reaches it in (K23 `DD:67`, K27 `DC:52`, K25 `DD:467/481`,
-K26 `DD:709/722`, and K28 `DC:183/310/321/330`): its loop form, binder and body. The step is a
-side-effect-free constant-in-frame expression (`constantStep`), with `step ≠ 0` and positive
-non-literal steps checked by `dynPlan`. Any memory read in the header must be a 0-indexed read
-`name[0]` of a thread-private scalar cell in `cells` that no loop iteration writes
-(`headerAdmitted`), so the pin's C loop, which re-tests `i < min + extent` before every iteration,
-sees the entry-frame value. The walk enters each iteration's scope (`scopeW`). -/
+K26 `DD:709/722`, and K28 `DC:183/310/321/330` — shape only for K28, as the quoted K28 is refused
+earlier by `Scale.scopedBody`): its loop form, binder and body. The step is a side-effect-free
+constant-in-frame expression (`constantStep`), with `step ≠ 0` and positive non-literal steps
+checked by `dynPlan`. Any memory read in the header must be a 0-indexed read `name[0]` of a
+thread-private scalar cell in `cells` that no loop iteration writes (`headerAdmitted`), so the
+pin's C loop, which re-tests `i < min + extent` before every iteration, sees the entry-frame value.
+The walk enters each iteration's scope (`scopeW`). -/
 def dynamicCells? (cells signals : List Name) :
     Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
