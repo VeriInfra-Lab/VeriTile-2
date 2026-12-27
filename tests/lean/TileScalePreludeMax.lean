@@ -4,13 +4,16 @@ import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
 
 /-! #2804 K27.1 (`DC:20`, `threads = max(128, 32 * num_ranks)`) tests:
-zero-move support for 2-argument integer `max`/`min` in `Params.evalStatic`, `Program.bind`
+zero-move front-end support for 2-argument integer `max`/`min` in `Params.evalStatic`, `Program.bind`
 host preludes (`Params.preludeBuiltins`), and `Alloc.extent` (`Program.kernelContext`).
 
-- Admits `CachedNotifyCombinePatched.program` (`K27`) through `Program.bind`, `Program.kernelContext`,
-  `Program.signature`, and `Exec.captures` at `num_ranks ∈ {2, 4, 8}` (`threads = 128, 128, 256`).
+- Admits `CachedNotifyCombinePatched.program` (`K27`) at the front end (`Program.bind`,
+  `Program.kernelContext`, `Program.signature`, and `Exec.captures`) at `num_ranks ∈ {2, 4, 8}`
+  (`threads = 128, 128, 256`). The quoted-launch cleared-row count stays 5/6 until host-prelude
+  binding feeds `UnifiedLaunch`.
 - Fails closed on Boolean operands, wrong arity, unbound names, non-positive thread extents
-  (`max(0, -1)`), and unknown prelude callees (`foo(1, 2)`). -/
+  (`max(0, -1)`), unknown prelude callees (`foo(1, 2)`), and shadowed `max`/`min` (factory/direct
+  parameters, layout helpers, and factory/`prim_func` prelude targets). -/
 
 namespace VeriTile.Tests.TileScalePreludeMax
 open Lean VeriTile.TileLang
@@ -134,6 +137,112 @@ theorem unknownCallee_refused :
 #guard (unknownCalleeProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
   .error "prelude assignment to threads reads undefined name foo"
 
+-- #3026 B1: shadowed `max`/`min` by a factory prelude assignment (`max = 5; threads = max(1, 2)`)
+-- must fail closed in `Program.bind`.
+private def shadowMaxPreludeAssignProg : Program := tilescale {
+  def f(r): {
+    max = 5;
+    threads = max(1, 2);
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem shadowMaxPreludeAssign_refused :
+    (shadowMaxPreludeAssignProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMaxPreludeAssignProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+
+-- #3026 B1: shadowed `max` by a factory parameter (`def f(max): threads = max(1, 2)`) must fail
+-- closed in `Program.bind`.
+private def shadowMaxFactoryParamProg : Program := tilescale {
+  def f(max): {
+    threads = max(1, 2);
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      with T.Kernel(1, threads=threads) as bx: {
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem shadowMaxFactoryParam_refused :
+    (shadowMaxFactoryParamProg.bind [(`max, .integer 3)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMaxFactoryParamProg.bind [(`max, .integer 3)]).map (fun _ => ()) ==
+  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+
+-- #3026 B1: shadowed `max` by a layout helper name must fail closed in `Program.bind`.
+private def shadowMaxLayoutProg : Program :=
+  let base : Program := tilescale {
+    def f(r): {
+      threads = max(64, 32 * r);
+      @T.prim_func def run(X: T.Tensor([4], "int32")): {
+        with T.Kernel(1, threads=threads) as bx: {
+          T.clear(X)
+        }
+      };
+      return run
+    }
+  }
+  { base with layouts := [{
+      name := `max
+      param := `x
+      shape := .integer 4
+      coordinates := [`i]
+      mapping := .ident `i }] }
+
+theorem shadowMaxLayout_refused :
+    (shadowMaxLayoutProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMaxLayoutProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+
+-- #3026 B1: shadowed `min` by a `prim_func` prelude target must fail closed in `Program.bind`.
+private def shadowMinPrimPreludeProg : Program := tilescale {
+  def f(r): {
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      min = 7;
+      with T.Kernel(1, threads=min(64, 32 * r)) as bx: {
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem shadowMinPrimPrelude_refused :
+    (shadowMinPrimPreludeProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMinPrimPreludeProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin min may not be shadowed by a parameter, layout or prelude target"
+
+-- #3026 B1: shadowed `min` by a direct JIT kernel parameter must fail closed in `Program.bind`.
+private def shadowMinDirectParamProg : Program :=
+  { nonPosThreadsProg with
+    definition := .direct {
+      name := `run
+      params := [.required `min, .tensor `X (.tuple [.integer 4]) (.string "int32")]
+      body := [.kernel [.pos (.integer 1), .keyword `threads (.call `min [.pos (.integer 64), .pos (.integer 32)])]
+        [`bx] [.invoke `T.clear [.pos (.ident `X)]]] } }
+
+theorem shadowMinDirectParam_refused :
+    (shadowMinDirectParamProg.bind [(`min, .integer 3)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMinDirectParamProg.bind [(`min, .integer 3)]).map (fun _ => ()) ==
+  .error "prelude builtin min may not be shadowed by a parameter, layout or prelude target"
+
 /-! ## Axiom cleanliness audit -/
 
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.evalStatic_max_128_64
@@ -150,5 +259,10 @@ theorem unknownCallee_refused :
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.k27_unbound_kernelContext_refused
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.nonPosThreads_refused
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.unknownCallee_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxPreludeAssign_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxFactoryParam_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxLayout_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMinPrimPrelude_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMinDirectParam_refused
 
 end VeriTile.Tests.TileScalePreludeMax

@@ -32,7 +32,7 @@ Both functions fail closed. An allocation that is not a top-level statement
 `name = T.alloc_…(…)` of the launch body (in the prelude, a macro, a loop, a
 branch, a role or another operand), a name bound twice, a TileScale `scope`
 other than `shared` or `shared.dyn`, a string `alloc_var` initializer, and a
-thread count that is not a positive literal are errors. Neither function checks
+thread count that does not evaluate statically to a positive integer are errors. Neither function checks
 admission; `Program.accepted` is a separate decision.
 
 `Allocation.read` is a checked read of an allocation's cell in the S1 state

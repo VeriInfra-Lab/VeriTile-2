@@ -421,6 +421,12 @@ end
 /-- Python integer builtins admitted in static host preludes (`#2804` K27.1 `DC:20`). -/
 def preludeBuiltins : List Name := [`max, `min]
 
+/-- Refuse shadowing a prelude builtin (`max`/`min`) by a parameter, layout name or prelude
+target so `evalStatic` can never apply a builtin to a shadowed name (`#3026` B1). -/
+private def checkNoBuiltinShadow (names : List Name) : Except String Unit := do
+  if let some n := names.find? preludeBuiltins.contains then
+    throw s!"prelude builtin {n} may not be shadowed by a parameter, layout or prelude target"
+
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement
   | [] => []
@@ -438,9 +444,11 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
   match p.definition with
   | .factory f macros prim ret =>
     checkArguments (f.params.map parameterName) args
+    let start := preludeOf prim.body
+    checkNoBuiltinShadow (f.params.map parameterName ++ p.layouts.map (·.name) ++
+      macros.map (·.name) ++ writtenList f.body ++ prim.params.map parameterName ++ writtenList start)
     let (σ, kept) ← prelude (← outer args f.params) f.body
     -- The prim_func's own static prelude extends the bindings for its launch only.
-    let start := preludeOf prim.body
     let (σ', primKept) ← prelude σ start
     let launch := prim.body.drop start.length
     checkCapture σ (statementsNames kept ++ macros.flatMap procedureNames ++
@@ -463,6 +471,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let scalars := f.params.filter (!isTensor ·)
     checkArguments (scalars.map parameterName) args
     let start := preludeOf f.body
+    checkNoBuiltinShadow (f.params.map parameterName ++ p.layouts.map (·.name) ++ writtenList start)
     let σ₀ ← outer args scalars
     let (σ, kept) ← prelude σ₀ start
     let rest := f.body.drop start.length
