@@ -280,6 +280,13 @@ At the `N = 2` witness the nonzero input `oneMem` satisfies `K23Range` with `B =
 cell that a `DD:66` or `DD:68` store writes holds its stored value until the column's own
 `DD:73`–`DD:86` segment. Not yet shown: `K23RestCol`, `K23RestColG` and `hdisc` for the CTAs
 `bx ≥ 1` (#2887), and the `K23MixIn` narrowing.
+**Round 33.** The `DD:66` store of rank `j`, thread `t` writes `per_rank_buffer[j, t]` of rank `t`
+in the source (`T.st(per_rank_buffer[rank, tx], …, dst_pe=tx)`) and in the generated launch
+(`k23Mid`), so on rank `r` only column `r` is stored, as in the source. `K23Roster` holds at every
+`N` on the environment `k23EnvG N e`, whose rosters are the launch's CTA 0 threads and each CTA's
+threads (`k23_rosterG_sat`, `k23L0G_mem`); with it `genK23_cta0_rosters_rangeG` and
+`genK23_order70_postStoreG` drop the `K23Roster` premise. For an arbitrary environment
+`K23Roster` stays a named premise. Not yet shown: the `K23MixIn` narrowing.
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -18197,5 +18204,98 @@ theorem genK23_order70_postStore_N2 (e : Dist.Launch Unit) (σ₀ : DistState)
 #print axioms genK23_stF
 #print axioms genK23_order70_postStore
 #print axioms genK23_order70_postStore_N2
+
+/-! ## Round 33: `K23Roster` at every `N`
+
+The source's `DD:66` is `T.st(per_rank_buffer[rank, tx], num_tokens_per_rank[tx], dst_pe=tx)`,
+so rank `j`, thread `t` writes cell `[j, t]` of rank `t`, and the generated store of `k23Mid`
+(`r * N + tx` on `.global tx`) is the same cell. On rank `r` only column `r` of `per_rank_buffer`
+is stored; the consumers of the pinned source read `rank_prefix_matrix[·, rank]` only. -/
+
+/-- Round 33. The CTA 0 threads of the launch (`genThreads` with `bx = 0`) on ranks `r < N`:
+agent `i ↦ genAgent (i / 128) 0 (i % 128)`. -/
+def k23L0G (N : Nat) : List Agent := (List.range (128 * N)).map fun i => genAgent (i / 128) 0 (i % 128)
+
+/-- Round 33. The roster at `N`: the CTA 0 threads for `BlocksCut.counter 0` and the CTA's 128
+threads for each phase object (`k23N2Lb`). -/
+def k23RosterG (N : Nat) : Counter → Option (List Agent)
+  | .rendezvous 2 => some (k23L0G N)
+  | .phase ⟨r, [bx]⟩ _ => some (k23N2Lb r bx)
+  | _ => none
+
+/-- Round 33. The environment at `N`: any base environment, with the roster `k23RosterG N` and
+every initial count `0`. -/
+noncomputable def k23EnvG (N : Nat) (e : Dist.Launch Unit) : Dist.Launch Unit :=
+  { e with roster := k23RosterG N, abstractInitial := fun _ => 0 }
+
+/-- Round 33. Every agent of `k23L0G N` is a CTA 0 thread of a rank `r < N` (with the converse
+in `K23Roster`, the roster is exactly the launch's CTA 0 threads). -/
+theorem k23L0G_mem {N : Nat} {a : Agent} (h : a ∈ k23L0G N) :
+    ∃ r tx, r < N ∧ tx < 128 ∧ a = genAgent r 0 tx := by
+  obtain ⟨i, hi, rfl⟩ := List.mem_map.1 h
+  simp at hi
+  exact ⟨i / 128, i % 128, by omega, Nat.mod_lt _ (by norm_num), rfl⟩
+
+/-- CANDIDATE (round 33). **`K23Roster N` holds at every `N`** for the launch on the environment
+`k23EnvG N e`, at every fill plan, base environment, `E`, `C`, `A` and `T`. -/
+theorem k23_rosterG_sat (plan : Ops.FillPlan) (e : Dist.Launch Unit) (σ₀ : DistState) (N E C A T : Nat) :
+    K23Roster N (genK23Launch plan (k23EnvG N e) σ₀ N E C A T) := by
+  have hro : (genK23Launch plan (k23EnvG N e) σ₀ N E C A T).roster = k23RosterG N := rfl
+  have hin : (genK23Launch plan (k23EnvG N e) σ₀ N E C A T).abstractInitial = fun _ => 0 := rfl
+  rw [K23Roster, hro]
+  refine ⟨⟨k23L0G N, rfl, ?_, by simp [k23L0G], by simp [Launch.initialCount, BlocksCut.counter, hin], ?_⟩, ?_⟩
+  · refine List.Nodup.map_on (fun i hi j hj h => ?_) List.nodup_range
+    obtain ⟨h1, -, h3⟩ := genAgent_inj h
+    rw [← Nat.div_add_mod i 128, ← Nat.div_add_mod j 128, h1, h3]
+  · intro r tx hr htx
+    exact List.mem_map.2 ⟨r * 128 + tx, by simp; omega, by
+      rw [show (r * 128 + tx) / 128 = r by omega, show (r * 128 + tx) % 128 = tx by omega]⟩
+  · intro r bx hr hbx
+    refine ⟨k23N2Lb r bx, rfl, ?_, by simp [k23N2Lb], by simp [Launch.initialCount, SyncCut.phaseObject, hin],
+      fun tx htx => List.mem_map.2 ⟨tx, by simpa using htx, rfl⟩⟩
+    refine List.Nodup.map_on (fun i _ j _ h => (genAgent_inj h).2.2) List.nodup_range
+
+/-- CANDIDATE (round 33). **The CTA 0 rosters at every `N`** on `k23EnvG N e`
+(`genK23_cta0_rosters_range` with `k23_rosterG_sat`): only `K23RestCol` and `K23RestColG` remain
+(held for #2887). -/
+theorem genK23_cta0_rosters_rangeG (plan : Ops.FillPlan) (e : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    {σ : DistState} (hR : K23Range N E A B σ)
+    (hrest : K23RestCol (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    (hrestG : K23RestColG (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan (k23EnvG N e) σ₀ N E C A T)
+      ((genK23Launch plan (k23EnvG N e) σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan (k23EnvG N e) σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters_range plan _ σ₀ hS hP hNE (k23_rosterG_sat plan e σ₀ N E C A T) hR hrest hrestG run
+
+/-- CANDIDATE (round 33). **The post-store frame at every `N`** on `k23EnvG N e`
+(`genK23_order70_postStore` with `k23_rosterG_sat`): only `hdisc`, `K23RestCol` and `K23RestColG`
+remain. Possibly vacuous (hdisc). -/
+theorem genK23_order70_postStoreG (plan : Ops.FillPlan) (e : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    {σ : DistState} (hR : K23Range N E A B σ)
+    (hrest : K23RestCol (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    (hrestG : K23RestColG (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan (k23EnvG N e) σ₀ N E C A T)
+      ((genK23Launch plan (k23EnvG N e) σ₀ N E C A T).initial σ) sched f)
+    (hdisc : RosterDiscipline (genK23Launch plan (k23EnvG N e) σ₀ N E C A T) f.trace)
+    {r tx : Nat} (hr : r < N) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < N) (htx' : tx' < 128)
+    (hpre : K23Pre87 N E r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    (tx' < E / N → r' < 128 → ∀ j < N, f.mem.cell (pebAddr N E r' tx' j) = k23SV N E σ (pebAddr N E r' tx' j)) ∧
+    (tx' = r' → ∀ j < N, f.mem.cell (prbAddr N r' tx' j) = k23SV N E σ (prbAddr N r' tx' j)) :=
+  genK23_order70_postStore plan _ σ₀ hS hP hNE (k23_rosterG_sat plan e σ₀ N E C A T) hR hrest hrestG run hdisc hr tr
+    hr' htx' hpre
+
+#axiomsClean k23L0G_mem
+#axiomsClean k23_rosterG_sat
+#axiomsClean genK23_cta0_rosters_rangeG
+#axiomsClean genK23_order70_postStoreG
+#print axioms k23_rosterG_sat
+#print axioms genK23_cta0_rosters_rangeG
+#print axioms genK23_order70_postStoreG
 
 end VeriTile.Bench.DeepEP.GeneratedK23
