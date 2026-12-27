@@ -11514,4 +11514,55 @@ theorem genK23_order70_N2H (e : Dist.Launch Unit) (σ₀ : DistState)
 #print axioms genK23_order70H
 #print axioms genK23_order70_N2H
 
+
+/-! ## Round 25: the code facts under `K23SegCol` (step 2, syntactic part)
+
+`program_segment_cells` (#3001) bounds a segment's writes by the indexed stores and calls of the
+remaining code at a frame that pins `P`, provided no statement of that code binds a name of `P`.
+After the first segment (`occ0`, `factsL`, `tidL`, `DD:57`) the remaining code of every K23 cursor
+comes from the `bx` branch `k23BrW`. Two facts of that code, by `decide`: no statement of it, at
+any depth, binds `tx`, `rank`, `per_rank_buffer` or `per_expert_buffer`; and its only indexed store
+into either column buffer is an update of `per_rank_buffer` (the `DD:75` prefix sum
+`per_rank_buffer[i, tx] += per_rank_buffer[i - 1, tx]`). Not yet shown: the closure of
+`NoPinBind` through the walk and the cuts (the replayed prefix of a unit iteration is rebuilt from
+the frame, not taken from the code), and the run invariant `Pinned`. -/
+
+/-- CANDIDATE (round 25). **The `bx` branch binds no pinned name**: for any pin list `P` whose
+names are among `tx`, `rank`, `per_rank_buffer` and `per_expert_buffer`, no statement of
+`k23BrW`, at any depth, binds a name of `P`. -/
+theorem k23BrW_noPinBind {P : List (Name × Expr.Scalar)}
+    (hP : ∀ x ∈ P, x.1 = `tx ∨ x.1 = `rank ∨ x.1 = `per_rank_buffer ∨ x.1 = `per_expert_buffer) :
+    NoPinBind P (Statement.subsL [k23BrW]) := by
+  have h : (Statement.subsL [k23BrW]).all (fun s => s.binders.all (fun n =>
+      n != `tx && n != `rank && n != `per_rank_buffer && n != `per_expert_buffer)) = Bool.true := by
+    decide +kernel
+  intro s hs n hn v hv
+  have h1 := List.all_eq_true.1 (List.all_eq_true.1 h s hs) n hn
+  rcases hP _ hv with e | e | e | e <;> simp only at e <;> subst e <;> simp at h1
+
+/-- CANDIDATE (round 25). **The column stores of the `bx` branch**: no statement of `k23BrW`, at
+any depth, assigns an indexed cell of `per_rank_buffer` or `per_expert_buffer`, or updates one of
+`per_expert_buffer`. So an indexed store of the code into a column buffer is an update of
+`per_rank_buffer` (`DD:75`). -/
+theorem k23BrW_colStoreAt {n : Name} {cs : List Index}
+    (h : StoreAt (Statement.subsL [k23BrW]) n cs) (hn : n = `per_rank_buffer ∨ n = `per_expert_buffer) :
+    n = `per_rank_buffer ∧ ∃ o x, Statement.update (.index n cs) o x ∈ Statement.subsL [k23BrW] := by
+  have hc : (Statement.subsL [k23BrW]).all (fun s => match s with
+      | .assign (.index m _) _ => !(m == `per_rank_buffer || m == `per_expert_buffer)
+      | .update (.index m _) _ _ => !(m == `per_expert_buffer)
+      | _ => Bool.true) = Bool.true := by
+    decide +kernel
+  rcases h with ⟨x, hx⟩ | ⟨o, x, hx⟩
+  · have := List.all_eq_true.1 hc _ hx
+    rcases hn with rfl | rfl <;> simp at this
+  · have := List.all_eq_true.1 hc _ hx
+    rcases hn with rfl | rfl
+    · exact ⟨rfl, o, x, hx⟩
+    · simp at this
+
+#axiomsClean k23BrW_noPinBind
+#axiomsClean k23BrW_colStoreAt
+#print axioms k23BrW_noPinBind
+#print axioms k23BrW_colStoreAt
+
 end VeriTile.Bench.DeepEP.GeneratedK23
