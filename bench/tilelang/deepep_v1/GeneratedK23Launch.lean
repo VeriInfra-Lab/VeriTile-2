@@ -416,6 +416,13 @@ about 40 statements), so it is left open. -/
 def K23Uniform (N E C A T : Nat) : Prop :=
   Nested.Cells.uniformCheck (Nested.Cells.scalarCells k23Allocs) (genBody N E C A T) = .ok ()
 
+/-- Round 21 (merge of #2974). The body has no `T.thread_return()`, at any depth, so
+`ThreadReturn.elim` keeps it. -/
+theorem genBody_noReturn (N E C A T : Nat) : ThreadReturn.hasReturn (genBody N E C A T) = Bool.false := by
+  have e : ThreadReturn.hasReturn (genBody N E C A T) = ThreadReturn.hasReturn (genBody 0 0 0 0 0) := rfl
+  rw [e]
+  decide +kernel
+
 theorem except_unit_of_isOk {e : Except String Unit} (h : e.isOk = Bool.true) : e = .ok () := by
   cases e with
   | error x => simp [Except.isOk, Except.toBool] at h
@@ -459,7 +466,8 @@ theorem genK23_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
     (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
       some (WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBody N E C A T) [] none) := by
   rw [← genArgs_agent N E C T r bx tx, genK23Launch]
-  exact Nested.threadLaunchAtCells_start_warp (genThreads_args (E := E) (C := C) (T := T) hr hbx htx) hu
+  exact Nested.threadLaunchAtCells_start_warp (genThreads_args (E := E) (C := C) (T := T) hr hbx htx)
+    (by rw [Nested.Cells.uniformCheckElim_of_not_hasReturn (genBody_noReturn N E C A T)]; exact hu)
 
 /-- Only the participating threads start. -/
 theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState}
@@ -467,7 +475,7 @@ theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ 
     (h : (genK23Launch plan env σ₀ N E C A T).start a = some pc) :
     ∃ r bx tx, r < N ∧ bx < N + 1 ∧ tx < 128 ∧ a = genAgent r bx tx := by
   rw [genK23Launch] at h
-  cases hu : Nested.Cells.uniformCheck (Nested.Cells.scalarCells k23Allocs) (genBody N E C A T) with
+  cases hu : Nested.Cells.uniformCheckElim (Nested.Cells.scalarCells k23Allocs) (genBody N E C A T) with
   | ok u =>
     simp only [Nested.threadLaunchAtCells, hu, Option.map_eq_some_iff] at h
     obtain ⟨x, hx, -⟩ := h
@@ -1018,6 +1026,7 @@ frame, the lowered body (the occurrence counters, then the rewritten body), and 
 cells bound in front. -/
 theorem generatedStart_ok {a : ScaleArgs} {σ : DistState} {body : List Statement}
     {fl : Option Expr.Floats} {p : Cursor} (hn : (WarpShuffle.rewrite body).2 ≠ 0)
+    (hr : ThreadReturn.hasReturn body = Bool.false)
     (h : WarpShuffle.generatedStart a σ body [] fl = .ok p) :
     ∃ fr ys, a.toExecFrame σ fl = .ok fr ∧
       lowerBody a ((List.range (WarpShuffle.rewrite body).2).map (fun i =>
@@ -1028,11 +1037,13 @@ theorem generatedStart_ok {a : ScaleArgs} {σ : DistState} {body : List Statemen
         (WarpShuffle.bindings a.cta a.linearThreadIdx (WarpShuffle.rewrite body).2
           WarpShuffle.occurrenceBound).map (·.1) ++ fr.fixed, fr.floats⟩ ys [] := by
   unfold WarpShuffle.generatedStart at h
+  rw [ThreadReturn.elim_of_not_hasReturn body [] hr, List.append_nil] at h
+  dsimp only [bind, Except.bind] at h
   rw [if_neg hn] at h
   cases hf : a.toExecFrame σ fl with
-  | error e => simp [hf, bind, Except.bind] at h
+  | error e => simp [hf] at h
   | ok fr =>
-    simp only [hf, bind, Except.bind] at h
+    simp only [hf] at h
     split at h
     · cases h
     · split at h
@@ -1292,7 +1303,7 @@ theorem genK23_start_shape (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
   | error e => exact Or.inl ⟨e, rfl⟩
   | ok p =>
     rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-    obtain ⟨fr, ys, -, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+    obtain ⟨fr, ys, -, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
     rw [rewrite_genBody, occStart_eq] at hl
     exact Or.inr ⟨_, k23BrW, by rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]; rfl⟩
 
@@ -1417,7 +1428,7 @@ theorem genK23_start_scoped (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
     Expr.Scoped (genAgent r bx tx) p.names := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  obtain ⟨fr, ys, hf, -, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+  obtain ⟨fr, ys, hf, -, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
   intro n reg hm
   rw [show (Cursor.start _ ys []).names = _ ++ fr.names from rfl, List.mem_append] at hm
   rcases hm with hm | hm
@@ -2141,7 +2152,7 @@ theorem genK23_start_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
     ∃ fr, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧
       p = Cursor.start (wFrame r bx tx fr) (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  obtain ⟨fr, ys, hf, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) h
+  obtain ⟨fr, ys, hf, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
   rw [rewrite_genBody, occStart_eq] at hl
   refine ⟨fr, hf, ?_⟩
   rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]
@@ -9124,5 +9135,720 @@ theorem genK23_cta0_rosters5Y_init_N2 (e : Dist.Launch Unit) (σ₀ : DistState)
 #print axioms genK23_cta0_rosters5Y_init
 #print axioms k23N2_inputs
 #print axioms genK23_cta0_rosters5Y_init_N2
+
+
+/-! ## Round 21: the cursor invariant along every run (#2985 P17b)
+
+`hinv` of `genK23_cta0_rosters5Y_init` (`K23NTInv` at every reachable ready cursor) holds along
+every run from the start invariant (`genK23_start_inv`), through `Unroll.walk_rest`,
+`Unroll.cutIn_todo`, `Unroll.walk_keeps_stores` and `Unroll.cutIn_names`, under one syntactic
+obligation: the site a reachable walk stops at is a `namesCut` site (not `T.atom_add` and not
+`T.put_warp`; `K23SiteNames`). The start code has no such statement at any depth
+(`k23StartTodo_namesCut`, by `decide`); that every continuation keeps this is a code-shape fact
+the P17b lemmas do not state (they track the store names only). -/
+
+/-- Round 21. **The site obligation** (named, syntactic): at every reachable ready cursor of every
+thread, the site at which the walk stops is a `namesCut` site. -/
+def K23SiteNames (plan : Ops.FillPlan) (N E C T : Nat) (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ r bx tx, r < N → bx < N + 1 → tx < 128 → ∀ (p : Cursor) σ fr,
+    PCReach l (genAgent r bx tx) (.ready (.ok p)) →
+    (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr →
+    ∀ s ss, (Nested.resume p fr.2).rest = s :: ss → s.namesCut = Bool.true
+
+/-- Round 21. The start code contains no `T.atom_add` and no `T.put_warp`, at any depth. -/
+theorem k23StartTodo_namesCut (N E C A T r tx : Nat) :
+    Macro.anyNestedList (fun s => !s.namesCut) (k23StartTodo N E C A T r tx) = Bool.false := by
+  have e : Macro.anyNestedList (fun s => !s.namesCut) (k23StartTodo N E C A T r tx) =
+      Macro.anyNestedList (fun s => !s.namesCut) (k23StartTodo 0 0 0 0 0 0 0) := rfl
+  rw [e]
+  decide +kernel
+
+/-- CANDIDATE (round 21). **One program step keeps the cursor invariant**, at a cursor whose walk
+stops at a `namesCut` site: every continuation stores only to names in `L` (`walk_rest`,
+`cutIn_todo`), bound to buffers outside the `num_tokens_*` regions (`walk_keeps_stores`,
+`cutIn_names`). -/
+theorem genK23_next_inv (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {L : List Name} {p : Cursor}
+    (σ : DistState) (hi : K23NTInv L p)
+    (hsite : ∀ fr, (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr →
+      ∀ s ss, (Nested.resume p fr.2).rest = s :: ss → s.namesCut = Bool.true) :
+    Cursor.Conts (K23NTInv L) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    have hs : StoreHome L NotNT fr.1.names :=
+      Unroll.walk_keeps_stores notNT_baseClosed notNT_local
+        (threadLibraryAt_contractsStore notNT_baseClosed _ _ _ _ plan) _ p hi.1 hi.2 hr
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have ht := Unroll.cutIn_todo (Unroll.walk_rest _ p hi.1 (p.frame σ) fr.1 fr.2 hr) hc
+      have hn := Unroll.cutIn_names (hsite fr hr) hc
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact fun vs q hq => ⟨ht vs q hq, (hn vs q hq).storeHome hs⟩
+
+/-- Round 21. The cursor invariant at a reachable program state: at a ready cursor, and at every
+continuation of a waiting group. -/
+def K23CurNT (L : List Name) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → K23NTInv L p
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → K23NTInv L p
+
+/-- CANDIDATE (round 21). **The cursor invariant at every reachable program state** of every
+thread of every CTA, under the site obligation. -/
+theorem genK23_reach_inv (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit)
+    (hsite : K23SiteNames plan N E C T (genK23Launch plan env σ₀ N E C A T))
+    {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurNT k23StartNames c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact genK23_start_inv plan env σ₀ hN hr hbx htx h
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_inv plan N E C T r bx tx σ (ih p rfl)
+        (fun fr hw => hsite r bx tx hr hbx htx p σ fr hpc hw)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- CANDIDATE (round 21). **`hinv` discharged under the site obligation**: `K23NTInv` with the
+start code's store names holds at every reachable ready cursor. -/
+theorem genK23_hinv_of_sites (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit)
+    (hsite : K23SiteNames plan N E C T (genK23Launch plan env σ₀ N E C A T)) :
+    ∀ a p, PCReach (genK23Launch plan env σ₀ N E C A T) a (.ready (.ok p)) → K23NTInv k23StartNames p := by
+  intro a p h
+  obtain ⟨pc0, hs⟩ := pcReach_started h
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  exact genK23_reach_inv plan env σ₀ hN hsite hr hbx htx h p rfl
+
+/-- CANDIDATE (round 21). **The segment obligation `K23SegNT` under the site obligation.** -/
+theorem genK23_segNT_of_sites (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit)
+    (hsite : K23SiteNames plan N E C T (genK23Launch plan env σ₀ N E C A T)) :
+    K23SegNT (genK23Launch plan env σ₀ N E C A T) :=
+  genK23_segNT_of_inv plan env σ₀ (genK23_hinv_of_sites plan env σ₀ hN hsite)
+
+/-! ## Round 21: the per-position walk premise (removes `h107`)
+
+`UWalkYP` is `UWalkY` whose premise also sees the entry's position, as the length of the trace
+after the entry. `K23SegPreN` reads part 3 (`K23SumsInt`) at the `DD:87` arrival only: there more
+than `|k23Seg99| + 1` entries follow, and at the `DD:107` arrival (`k23Arr_at107`) fewer do. So the
+`DD:107` piece `h107` of round 20 is not needed. The walk pieces are restated from round 17 with
+the premise `K23SegPreN`; round 17's theorems are kept. -/
+
+/-- Round 21. **The per-entry memory premise with the entry's position** (CANDIDATE, named). As
+`K23SegPre`, but part 3 is read only where more than `|k23Seg99| + 1` entries follow the
+arrival, so at the `DD:87` arrival and the patched `74` arrival, not at the `DD:107` arrival. -/
+def K23SegPreN (N E A r tx n : Nat) (y : Agent × Event) (σ : DistState) : Prop :=
+  (y = (genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain) → tx < N →
+     ∃ z, (σ.cell ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩).readAs .int = some z) ∧
+  (∀ v < E / N, y = st68Tr N E r tx v → tx < N →
+     ∃ z, (σ.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩).readAs .int = some z ∧
+       -2^31 < (Int32.ofInt z).toInt) ∧
+  (y = (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2) → (k23Seg99 N r tx).length + 1 < n →
+     K23SumsInt N E A r tx σ)
+
+/-- Round 21. `K23SegPreN` is weaker than `K23SegPre`, at every position. -/
+theorem k23SegPreN_of_pre {N E A r tx n : Nat} {y : Agent × Event} {σ : DistState}
+    (h : K23SegPre N E A r tx y σ) : K23SegPreN N E A r tx n y σ :=
+  ⟨h.1, h.2.1, fun e _ => h.2.2 e⟩
+
+/-- Round 21. The patched `72` and `105` acquire loads need no premise. -/
+theorem k23SegPreN_ld72 (N E A r tx i n : Nat) (σ : DistState) :
+    K23SegPreN N E A r tx n (genAgent r 0 tx, ld72Ev r i) σ :=
+  ⟨fun h => by simp [ld72Ev] at h, fun _ _ h => by simp [ld72Ev, st68Tr] at h,
+   fun h => by simp [ld72Ev, SyncCut.half] at h⟩
+
+/-- Round 21. A nonempty extension is longer than `k23Seg99`. -/
+theorem k23_len99 (N r tx : Nat) {z : Trace} (hz : z ≠ []) :
+    (k23Seg99 N r tx).length < (k23Seg99 N r tx ++ z).length := by
+  rw [List.length_append]
+  have := List.length_pos_of_ne_nil hz
+  omega
+
+/-- Round 21 (positional copy of round 17). **A walk of one agent's own events with a premise per entry and position.** As
+`UWalkY`, but the premise `G n y` also sees `n`, the number of entries after `y`. The
+memory premise `G n y` of the head entry `y` is read only at the memory where the segment before `y`
+runs; a stop finishes at every memory. -/
+inductive UWalkYP {P : Type} (l : Launch P) (a : Agent) (G : Nat → Agent × Event → DistState → Prop) : P → Trace → Prop
+  | nil (pc : P) : UWalkYP l a G pc []
+  | cons {pc : P} {y : Agent × Event} {tr : Trace} (hni : ∀ t, y.2 ≠ .initiate t)
+      (h : ∀ σ, G tr.length y σ → ∃ e k, (l.program a).next pc σ = .emitGroup e [] k ∧ e.actor = a ∧
+        (e.actor, e.event) = y)
+      (tail : ∀ σ e k vs, G tr.length y σ → (l.program a).next pc σ = .emitGroup e [] k → UWalkYP l a G (k vs) tr) :
+      UWalkYP l a G pc (y :: tr)
+  | stop {pc : P} {tr : Trace} (hf : ∀ σ, (l.program a).next pc σ = .finish) : UWalkYP l a G pc tr
+
+/-- Round 21 (positional copy of round 17). A walk that needs no memory premise is a walk under any per-entry premise. -/
+theorem UWalk.toYP {P : Type} {l : Launch P} {a : Agent} {G : Nat → Agent × Event → DistState → Prop}
+    {pc : P} {tr : Trace} (w : UWalk l a (fun _ => True) pc tr) : UWalkYP l a G pc tr := by
+  induction w with
+  | nil pc => exact .nil pc
+  | cons hni h _ ih => exact .cons hni (fun σ _ => h σ trivial) (fun σ e k vs _ hn => ih σ e k vs trivial hn)
+  | stop hf => exact .stop fun σ => hf σ trivial
+
+/-- Round 21 (positional copy of round 17). The link invariant of `Run.k23_ownWalkYP`. -/
+def LinkInvYP {P : Type} (l : Launch P) (a : Agent) (G : Nat → Agent × Event → DistState → Prop) (tr : Trace) (c : Config P) : Prop :=
+  (∀ b, c.pc b ≠ none → (l.start b).isSome) ∧
+  (l.start a = none → c.pc a = none ∧ ownOf a c.trace = [] ∧ ∀ o ∈ c.pending, o.owner ≠ a) ∧
+  (tr <+: ownOf a c.trace ∨
+    ∃ done y rest, tr = done ++ y :: rest ∧ ownOf a c.trace = done ∧ (∀ o ∈ c.pending, o.owner ≠ a) ∧
+      ((∃ pc, c.pc a = some (.ready pc) ∧ UWalkYP l a G pc (y :: rest)) ∨
+       (∃ h k, c.pc a = some (.waiting h [] k) ∧ h.actor = a ∧ (h.actor, h.event) = y ∧
+          (∀ t, y.2 ≠ .initiate t) ∧ ∀ vs, UWalkYP l a G (k vs) rest) ∨ c.pc a = none))
+
+theorem LinkInvYP.step {P : Type} {l : Launch P} {a : Agent} {G : Nat → Agent × Event → DistState → Prop} {tr : Trace}
+    (hthr : ∀ b, (l.start b).isSome → ∃ c g t, b = .thread c g t)
+    {s u : Config P} {ch : Choice} (inv : LinkInvYP l a G tr s)
+    (hG : ∀ pc, s.pc a = some (.ready pc) → ∀ y rest, ownOf a s.trace ++ y :: rest = tr → G rest.length y s.mem) (move : step l s ch u) :
+    LinkInvYP l a G tr u := by
+  obtain ⟨st, none_, main⟩ := inv
+  cases move with
+  | @segment b pc seg mem atPC _ _ _ _ =>
+    have htr : ∀ (m : DistState) (o : Occurrence), o.event? = none →
+        Machine.trace ⟨m, s.history ++ [o], s.pending⟩ = s.trace := fun m o ho => by
+      simp [Machine.trace, List.filterMap_append, ho]
+    refine ⟨fun b' hb' => ?_, fun hn => ?_, ?_⟩
+    · by_cases e : b' = b
+      · subst e; exact st b' (by rw [atPC]; simp)
+      · simp only [Function.update_of_ne e] at hb'; exact st b' hb'
+    · obtain ⟨h1, h2, h3⟩ := none_ hn
+      have hb : b ≠ a := by rintro rfl; rw [h1] at atPC; cases atPC
+      exact ⟨by simp only [Function.update_of_ne (Ne.symm hb)]; exact h1, by rw [htr _ _ rfl]; exact h2, h3⟩
+    · show tr <+: ownOf a (Machine.trace _) ∨ _
+      rw [htr _ _ rfl]
+      rcases main with hp | ⟨done, y, rest, e1, e2, e3, hc⟩
+      · exact .inl hp
+      refine .inr ⟨done, y, rest, e1, e2, e3, ?_⟩
+      by_cases e : b = a
+      · subst e
+        rcases hc with ⟨pc', h1, w⟩ | ⟨h, k, h1, -⟩ | h1 <;> rw [h1] at atPC <;> cases atPC
+        have hGy := hG _ h1 y rest (by rw [e2, e1])
+        cases w with
+        | stop hf => exact .inr (.inr (by simp [hf s.mem, Next.cursor]))
+        | cons hni hw tl =>
+          obtain ⟨e', k, hn, ha, hy⟩ := hw s.mem hGy
+          refine .inr (.inl ⟨e', k, ?_, ha, hy, hni, fun vs => tl s.mem e' k vs hGy hn⟩)
+          simp [hn, Next.cursor]
+      · simp only [Function.update_of_ne (Ne.symm e)]; exact hc
+  | @fire b h t k final values atPC owned events =>
+    obtain ⟨hh, hp⟩ := FireGroup.k23Shape events
+    obtain ⟨c, g, t', rfl⟩ := hthr b (st b (by rw [atPC]; simp))
+    have hact : ∀ x ∈ h :: t, x.actor = .thread c g t' := fun x hx => by
+      have := owned x hx; simpa [Agent.within] using this
+    have htr : Machine.trace final = s.trace ++ (h :: t).map (fun x => (x.actor, x.event)) := by
+      rw [Machine.trace, hh, List.filterMap_append]
+      simp [Machine.trace, Occurrence.event?, List.filterMap_map]
+    have hu : ∀ x : Config P, x = { final with pc := Function.update s.pc (.thread c g t') (some (.ready (k values))) } →
+        x.trace = final.trace := fun x hx => by subst hx; rfl
+    refine ⟨fun b' hb' => ?_, fun hn => ?_, ?_⟩
+    · by_cases e : b' = .thread c g t'
+      · subst e; exact st _ (by rw [atPC]; simp)
+      · simp only [Function.update_of_ne e] at hb'; exact st b' hb'
+    · obtain ⟨h1, h2, h3⟩ := none_ hn
+      have hb : Agent.thread c g t' ≠ a := by rintro rfl; rw [h1] at atPC; cases atPC
+      refine ⟨by simp only [Function.update_of_ne (Ne.symm hb)]; exact h1, ?_, fun o ho => ?_⟩
+      · rw [hu _ rfl, htr, ownOf_append, h2]
+        simp only [ownOf, List.nil_append, List.filter_eq_nil_iff]
+        intro y hy
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+        simp [hact x hx, hb]
+      · rcases hp o ho with ho | ⟨x, hx, e, -⟩
+        · exact h3 o ho
+        · rw [← e, hact x hx]; exact hb
+    · show tr <+: ownOf a (Machine.trace final) ∨ _
+      rw [htr, ownOf_append]
+      rcases main with hpre | ⟨done, y, rest, e1, e2, e3, hc⟩
+      · exact .inl (hpre.trans (List.prefix_append _ _))
+      by_cases e : Agent.thread c g t' = a
+      · subst e
+        rcases hc with ⟨pc', h1, -⟩ | ⟨h', k', h1, ha, hy, e4, hk⟩ | h1 <;> rw [h1] at atPC <;> cases atPC
+        have hnew : ownOf (.thread c g t') ([h].map fun x => (x.actor, x.event)) = [y] := by
+          simp [ownOf, ha, ← hy]
+        rw [hnew, e2]
+        cases rest with
+        | nil => exact .inl (by rw [e1])
+        | cons y' rest' =>
+          have hw := hk values
+          refine .inr ⟨done ++ [y], y', rest', by rw [e1]; simp, rfl, fun o ho => ?_, ?_⟩
+          · rcases hp o ho with ho | ⟨x, hx, e, tt, he⟩
+            · exact e3 o ho
+            · simp only [List.mem_singleton] at hx; subst hx
+              exact absurd (by rw [← hy]; exact he) (e4 tt)
+          · exact .inl ⟨_, by simp, hw⟩
+      · have hnew : ownOf a ((h :: t).map fun x => (x.actor, x.event)) = [] := by
+          simp only [ownOf, List.filter_eq_nil_iff]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx, e]
+        rw [hnew, List.append_nil]
+        refine .inr ⟨done, y, rest, e1, e2, fun o ho => ?_, ?_⟩
+        · rcases hp o ho with ho | ⟨x, hx, e', -⟩
+          · exact e3 o ho
+          · rw [← e', hact x hx]; exact e
+        · simp only [Function.update_of_ne (Ne.symm e)]; exact hc
+  | @deliver pre post o b old outstanding _ _ _ _ _ _ =>
+    have ho : o ∈ s.pending := by rw [outstanding]; simp
+    have hsub : ∀ o' ∈ pre ++ post, o' ∈ s.pending := fun o' h' => by
+      rw [outstanding]; simp only [List.mem_append, List.mem_cons] at h' ⊢; tauto
+    have htr : ∀ m : DistState, Machine.trace ⟨m, s.history ++ [.delivered o.owner o.transfer o.start],
+        pre ++ post⟩ = s.trace ++ [(o.owner, .complete o.transfer)] := fun m => by
+      simp [Machine.trace, Occurrence.event?, List.filterMap_append]
+    refine ⟨st, fun hn => ?_, ?_⟩
+    · obtain ⟨h1, h2, h3⟩ := none_ hn
+      refine ⟨h1, ?_, fun o' h' => h3 o' (hsub o' h')⟩
+      show ownOf a (Machine.trace _) = []
+      rw [htr, ownOf_append, h2]; simp [ownOf, h3 o ho]
+    · show tr <+: ownOf a (Machine.trace _) ∨ _
+      rw [htr, ownOf_append]
+      rcases main with hpre | ⟨done, y, rest, e1, e2, e3, hc⟩
+      · exact .inl (hpre.trans (List.prefix_append _ _))
+      · refine .inr ⟨done, y, rest, e1, ?_, fun o' h' => e3 o' (hsub o' h'), hc⟩
+        rw [e2]; simp [ownOf, e3 o ho]
+
+/-- CANDIDATE (round 21, positional copy of round 17). **`Run.k23_ownWalk` with the premise read per entry, where the segment
+runs**: if every start of `a` walks `tr` with per-entry premises `G` (`UWalkYP`), and in every run,
+whenever `a` is ready to run the segment before its next walked entry `y`, `G y` holds at that
+memory, then the entries of `a` are a prefix of `tr` or extend it. -/
+theorem Run.k23_ownWalkYP {P : Type} {l : Launch P} {a : Agent} {G : Nat → Agent × Event → DistState → Prop} {tr : Trace}
+    {σ : DistState} (hthr : ∀ b, (l.start b).isSome → ∃ c g t, b = .thread c g t)
+    (hwalk : ∀ pc, l.start a = some pc → UWalkYP l a G pc tr)
+    (hG : ∀ sched c, Run l (l.initial σ) sched c → ∀ pc, c.pc a = some (.ready pc) →
+      ∀ y rest, ownOf a c.trace ++ y :: rest = tr → G rest.length y c.mem)
+    {sched : Schedule} {f : Config P} (run : Run l (l.initial σ) sched f) :
+    (ownOf a f.trace <+: tr ∨ tr <+: ownOf a f.trace) ∧ (l.start a = none → ownOf a f.trace = []) := by
+  have go : ∀ {s u : Config P} {cs pre}, Run l (l.initial σ) pre s → Run l s cs u →
+      LinkInvYP l a G tr s → LinkInvYP l a G tr u := by
+    intro s u cs pre r0 r
+    induction r generalizing pre with
+    | nil => exact id
+    | cons first _ ih =>
+      exact fun inv => ih (k23Run_snoc r0 first) (inv.step hthr (hG _ _ r0) first)
+  have h0 : (l.initial σ).trace = [] := rfl
+  have inv0 : LinkInvYP l a G tr (l.initial σ) := by
+    refine ⟨fun b hb => ?_, fun hn => ⟨by simp [Launch.initial, hn], by rw [h0]; rfl, by simp [Launch.initial]⟩, ?_⟩
+    · cases hs : l.start b <;> simp_all [Launch.initial]
+    · cases tr with
+      | nil => exact .inl (List.nil_prefix)
+      | cons y rest =>
+        cases hs : l.start a with
+        | none => exact .inr ⟨[], y, rest, rfl, by rw [h0]; rfl, by simp [Launch.initial],
+            .inr (.inr (by simp [Launch.initial, hs]))⟩
+        | some pc =>
+          exact .inr ⟨[], y, rest, rfl, by rw [h0]; rfl, by simp [Launch.initial],
+              .inl ⟨pc, by simp [Launch.initial, hs], hwalk pc hs⟩⟩
+  have inv := go (.nil _) run inv0
+  obtain ⟨-, hnone, main⟩ := inv
+  refine ⟨?_, fun hn => (hnone hn).2.1⟩
+  rcases main with hp | ⟨done, y, rest, e1, e2, -⟩
+  · exact .inr hp
+  · exact .inl (by rw [e2, e1]; exact List.prefix_append _ _)
+
+/-- Round 21 (positional copy of round 17). `genK23_uwalk_itersG` with the per-entry premise `K23SegPre`. -/
+theorem genK23_uwalk_itersYP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hE : E < 2^31)
+    (σ σ' σ'' : DistState) (z66 : Int) {R : List Statement} {tl : Trace}
+    (hk : ∀ vl wl σl, vl < E / N → -2^31 < wl → wl < 2^31 →
+      UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx)
+        (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σl) vl [rb68 wl] [] R)) tl) :
+    ∀ (vs : List Nat) (v : Nat) (w : Int) (σa : DistState), v < E / N → -2^31 < w → w < 2^31 →
+      (∀ v' ∈ vs, v' < E / N) →
+      UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx)
+        (.ok (cIt (F67 (factFrame N E C A T r tx σ none) σ' σ'' z66 σa) v [rb68 w] vs R))
+        (vs.map (st68Tr N E r tx) ++ tl)
+  | [], v, w, σa, hv, hw0, hw1, _ => hk v w σa hv hw0 hw1
+  | v' :: vs, v, w, σa, hv, hw0, hw1, hvs => by
+    have hv' : v' < E / N := hvs v' (List.mem_cons_self ..)
+    refine .cons (fun _ h => by cases h) (fun σ₁ hG => ?_) (fun σ₁ e k _ hG hn => ?_)
+    · obtain ⟨z, hz, hw⟩ := hG.2.1 v' hv' rfl hlt
+      exact ⟨_, _, genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw, rfl, rfl⟩
+    · obtain ⟨z, hz, hw⟩ := hG.2.1 v' hv' rfl hlt
+      rw [genK23_dd68_next_cell plan env σ₀ hr htx hlt hE σ σ' σ'' σa σ₁ hv hv' hw0 hw1 hz hw] at hn
+      cases hn
+      exact genK23_uwalk_itersYP plan env σ₀ hr htx hlt hE σ σ' σ'' z66 hk vs v' _ σ₁ hv' hw (Int32.toInt_lt _)
+        (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
+
+/-- Round 21 (positional copy of round 17). `genK23_uwalk_lt_tlG` with the per-entry premise `K23SegPre`. -/
+theorem genK23_uwalk_lt_tlYP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    (hNE : N ≤ E) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (tl : Trace) (hk : ∀ σ σ' σ₂ σ₃ σ₄ x, UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx)
+      (K23SegPreN N E A r tx) (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄)) tl) :
+    UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx) (.ok p)
+      (k23Own N r tx (k23Mid N E r tx) ++ tl) := by
+  have hE : E < 2^31 := hS.2.2.1
+  have hk0 : 0 < E / N := Nat.div_pos hNE hS.1
+  have e : k23Own N r tx (k23Mid N E r tx) ++ tl =
+      (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0) ::
+      (genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 1) ::
+      (genAgent r 0 tx, .access .store ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ .plain) ::
+      st68Tr N E r tx 0 :: ((List.range (E / N)).tail.map (st68Tr N E r tx) ++
+        ((genAgent r 0 tx, BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r tx) ::
+         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2) ::
+         (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: tl)) := by
+    rw [k23Own, k23Mid, if_pos hlt, range_cons hk0]
+    simp
+  rw [e]
+  have hc := fun σ σ' => genK23_cta0_chain k23ScalarPin plan env σ₀ hS hr htx hs σ σ' σ'
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ _ => ⟨_, _, (hc σ σ).1, rfl, rfl⟩)
+    (fun σ e k _ _ hn => ?_)
+  cases hn.symm.trans ((hc σ σ).1)
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ' _ => ⟨_, _, (hc σ σ').2.1, rfl, rfl⟩)
+    (fun σ' e k _ _ hn => ?_)
+  cases hn.symm.trans ((hc σ σ').2.1)
+  refine .cons (fun _ h => by cases h) (fun σ'' hG => ?_) (fun σ'' e k _ hG hn => ?_)
+  · obtain ⟨z, hz⟩ := hG.1 rfl hlt
+    exact ⟨_, _, genK23_dd66_next plan env σ₀ hr htx hlt σ σ' σ'' hz, rfl, rfl⟩
+  obtain ⟨z66, hz66⟩ := hG.1 rfl hlt
+  cases hn.symm.trans (genK23_dd66_next plan env σ₀ hr htx hlt σ σ' σ'' hz66)
+  have h0 : ∀ (n : Nat) (σ₁ : DistState), K23SegPreN N E A r tx n (st68Tr N E r tx 0) σ₁ → ∃ z,
+      (σ₁.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N)⟩).readAs .int = some z ∧
+        -2^31 < (Int32.ofInt z).toInt := fun _ σ₁ hG => by
+    obtain ⟨z, hz, hw⟩ := hG.2.1 0 hk0 rfl hlt
+    exact ⟨z, by simpa using hz, hw⟩
+  refine .cons (fun _ h => by cases h) (fun σ₁ hG => ?_) (fun σ₁ e k _ hG hn => ?_)
+  · obtain ⟨z, hz, hw⟩ := h0 _ σ₁ hG
+    exact ⟨_, _, genK23_cta0_dd67_st plan env σ₀ (C := C) (A := A) (T := T) (z66 := z66) hr htx hlt hNE hE
+      (q65 (factFrame N E C A T r tx σ none) σ') rfl σ σ' σ'' σ₁ hz hw, rfl, rfl⟩
+  obtain ⟨z, hz, hw⟩ := h0 _ σ₁ hG
+  rw [genK23_cta0_dd67_st plan env σ₀ (C := C) (A := A) (T := T) (z66 := z66) hr htx hlt hNE hE
+      (q65 (factFrame N E C A T r tx σ none) σ') rfl σ σ' σ'' σ₁ hz hw] at hn
+  cases hn
+  refine genK23_uwalk_itersYP plan env σ₀ hr htx hlt hE σ σ' σ'' z66 (fun vl wl σl hvl hwl0 hwl1 => ?_)
+    (List.range (E / N)).tail 0 _ σ₁ hk0 hw (Int32.toInt_lt _)
+    (fun x hx => List.mem_range.1 (List.mem_of_mem_tail hx))
+  have h5 := fun σr => genK23_dd68_last_lt plan env σ₀ (C := C) (A := A) (T := T) hr htx hlt hE σ σ' σ'' σl σr
+    hvl hwl0 hwl1 (z66 := z66)
+  refine .cons (fun _ h => by simp [BlocksCut.wordRelease] at h) (fun σr _ => ⟨_, _, h5 σr, rfl, rfl⟩)
+    (fun σr e k _ _ hn => ?_)
+  cases hn.symm.trans (h5 σr)
+  have h6 := fun σa => genK23_dd70_arrive_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σl σa
+    (.integer (Int32.ofInt z66).toInt) (bx0 Bool.true).tail.tail.tail
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σa _ => ⟨_, _, h6 σa, rfl, rfl⟩)
+    (fun σa e k _ _ hn => ?_)
+  cases hn.symm.trans (h6 σa)
+  have h7 := fun σb => genK23_dd70_return_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx σ σ' σl σa σb
+    (.integer (Int32.ofInt z66).toInt)
+  exact .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σb _ => ⟨_, _, h7 σb, rfl, rfl⟩)
+    (fun σb e k _ _ hn => by cases hn.symm.trans (h7 σb); exact hk σ σ' σl σa σb _)
+
+/-- Round 21 (positional copy of round 17). `genK23_uwalk_geG` with the per-entry premise `K23SegPre`. -/
+theorem genK23_uwalk_geYP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
+    {p : Cursor} (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some (.ok p))
+    (tl : Trace) (hk : ∀ σ σ' σ'' σ₄ σ₅ σ₆, UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx)
+      (.ok ((Cursor.start ((q74ge N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none)
+        σ' σ'' σ₄ σ₅).frame σ₆) ((bx0 Bool.true).drop 6) []).barrierNext sync 1)) tl) :
+    UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx) (.ok p)
+      (k23Own2 N E r tx ++ tl) := by
+  rw [k23Own2, k23Sync, k23Mid, if_neg (by omega), if_neg (by omega)]
+  have hc := fun σ σ' σ'' => genK23_cta0_dd70_ge plan env σ₀ hS hr htx hge hs σ σ' σ''
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ _ => ⟨_, _, (hc σ σ σ).1, rfl, rfl⟩)
+    (fun σ e k _ _ hn => ?_)
+  cases hn.symm.trans ((hc σ σ σ).1)
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ' _ => ⟨_, _, (hc σ σ' σ').2.1, rfl, rfl⟩)
+    (fun σ' e k _ _ hn => ?_)
+  cases hn.symm.trans ((hc σ σ' σ').2.1)
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ'' _ => ⟨_, _, (hc σ σ' σ'').2.2, rfl, rfl⟩)
+    (fun σ'' e k _ _ hn => ?_)
+  cases hn.symm.trans ((hc σ σ' σ'').2.2)
+  have h4 := fun σb => genK23_dd70_return_ge plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx σ σ' σ'' σb
+  refine .cons (fun _ h => by simp [BlocksCut.half] at h) (fun σ₄ _ => ⟨_, _, h4 σ₄, rfl, rfl⟩)
+    (fun σ₄ e k _ _ hn => ?_)
+  cases hn.symm.trans (h4 σ₄)
+  have h5 := fun σ₅ => genK23_sync74_arrive_ge plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hge σ σ' σ'' σ₄ σ₅
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₅ _ => ⟨_, _, h5 σ₅, rfl, rfl⟩)
+    (fun σ₅ e k _ _ hn => ?_)
+  cases hn.symm.trans (h5 σ₅)
+  have h6 := fun σ₆ => genK23_sync74_return_ge plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx σ σ' σ'' σ₄ σ₅ σ₆
+  exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₆ _ => ⟨_, _, h6 σ₆, rfl, rfl⟩)
+    (fun σ₆ e k _ _ hn => by cases hn.symm.trans (h6 σ₆); exact hk σ σ' σ'' σ₄ σ₅ σ₆)
+
+/-- Round 21 (positional copy of round 17). `genK23_uwalk87G` with the per-entry premise: `K23SumsInt` is read only at the
+memory where the `DD:73`–`DD:86` segment runs, before its in-place prefix rewrite. -/
+theorem genK23_uwalk87YP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hN : N < 2^31)
+    (p : Cursor) (htodo : p.todo = (bx0 Bool.true).drop 6) (hsig : p.signals = []) (hpend : p.pending = none)
+    (hterm : p.terminal = none) (hL : SegNames N E A r tx p.names) (hi : p.fixed.contains `i = Bool.false)
+    (hph : p.names.lookup SyncCut.phaseName = some (.integer 2)) {tl : Trace}
+    (hlen : (k23Seg99 N r tx).length < tl.length)
+    (hk : UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx) (.ok (q88 N E C T r tx p)) tl) :
+    UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx) (.ok p) (k23Seg87 r tx ++ tl) := by
+  have h1 := fun σ (hσ : K23SegPreN N E A r tx ((genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 3) :: tl).length
+      (genAgent r 0 tx, SyncCut.half ⟨r, [0]⟩ 128 2) σ) => genK23_sync87_arrive plan env σ₀ (C := C) (T := T) hr htx hN p htodo hsig hpend hterm
+    hL hi hph σ (hσ.2.2 rfl (by simp only [List.length_cons]; omega))
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ hσ => ⟨_, _, h1 σ hσ, rfl, rfl⟩)
+    (fun σ e k vs hσ hn => ?_)
+  cases hn.symm.trans (h1 σ hσ)
+  have h2 := fun σ' => genK23_sync87_return plan env σ₀ (C := C) (A := A) (T := T) hr htx p hL σ'
+  exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ' _ => ⟨_, _, h2 σ', rfl, rfl⟩)
+    (fun σ' e k vs _ hn => by cases hn.symm.trans (h2 σ'); exact hk)
+
+/-- Round 21 (positional copy of round 17). `genK23_uwalk71_lt5` with the per-entry premise `K23SegPre`. -/
+theorem genK23_uwalk71_lt5YP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hN : N < 2^31) (hP : K23Plan plan N C)
+    (σ σ' σ₂ σ₃ σ₄ : DistState) (x : Expr.Scalar) (z : Trace) (hz : z ≠ []) :
+    UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx)
+      (.ok (q71lt (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄))
+      (k23Sync3 N r tx ++ (k23Seg87 r tx ++ (k23Seg99 N r tx ++ z))) := by
+  rw [k23Sync3, if_pos hlt]
+  have h1 := fun σ₅ => genK23_ld72_next plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx hlt σ σ' σ₂ σ₃ σ₄ σ₅ x
+  refine .cons (fun _ h => by simp [ld72Ev] at h) (fun σ₅ _ => ⟨_, _, h1 σ₅, rfl, rfl⟩) (fun σ₅ e k vs _ hn => ?_)
+  cases hn.symm.trans (h1 σ₅)
+  rcases k72_spec (q72 N E C T r tx (genLib plan N E C T r 0 tx) (factFrame N E C A T r tx σ none) σ' σ₂ σ₃ x σ₄ σ₅) vs
+    with ⟨e, he⟩ | ⟨i, h0, h1', he⟩
+  · rw [he]; exact .stop fun σ₆ => genK23_next_error plan env σ₀ hr htx e σ₆
+  · rw [he]
+    have h2 := fun σ₆ => genK23_sync74_arrive_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₆ x h0 h1'
+    refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₆ _ => ⟨_, _, h2 σ₆, rfl, rfl⟩)
+      (fun σ₆ e k vs _ hn => ?_)
+    cases hn.symm.trans (h2 σ₆)
+    have h3 := fun σ₇ => genK23_sync74_return_lt plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr htx
+      σ σ' σ₂ σ₃ σ₄ σ₅ σ₇ x
+    exact .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ₇ _ => ⟨_, _, h3 σ₇, rfl, rfl⟩)
+      (fun σ₇ e k vs _ hn => by
+        cases hn.symm.trans (h3 σ₇)
+        have hs := segNames_lt plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₇
+        exact genK23_uwalk87YP plan env σ₀ hr htx hN
+          (p74lt N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ₂ σ₃ x σ₄ σ₅ σ₇) rfl rfl rfl rfl hs.1 hs.2 rfl (k23_len99 N r tx hz)
+          (UWalk.toYP (genK23_uwalk99 (G := fun _ => True) plan env σ₀ hr htx hP _ rfl rfl rfl rfl
+            (names91_q88 (names91_lt plan σ σ' σ₂ σ₃ x σ₄ σ₅ σ₇)) rfl z)))
+
+/-- CANDIDATE (round 21, positional copy of round 17). **`genK23_uwalk5` with the per-entry premise `K23SegPre`**: the
+`DD:66` cell is read only where the `DD:65`–`DD:66` segment runs, each `DD:68` cell only where its
+iteration runs, and `K23SumsInt` only where the `DD:73`–`DD:86` segment runs. -/
+theorem genK23_uwalk5YP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hr : r < N) (htx : tx < 128)
+    (hNE : N ≤ E) (pc : Except String Cursor)
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r 0 tx) = some pc) (z : Trace) (hz : z ≠ []) :
+    UWalkYP (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) (K23SegPreN N E A r tx) pc
+      (k23Own5 N E r tx ++ z) := by
+  have hN : N < 2^31 := by have := hS.2.1; omega
+  cases pc with
+  | error e => exact .stop fun σ => genK23_next_error plan env σ₀ hr htx e σ
+  | ok p =>
+    by_cases hlt : tx < N
+    · simp only [k23Own5, k23Own4, k23Own3, List.append_assoc]
+      exact genK23_uwalk_lt_tlYP plan env σ₀ hS hr htx hlt hNE hs _
+        (fun σ σ' σ₂ σ₃ σ₄ x => genK23_uwalk71_lt5YP plan env σ₀ hr htx hlt hN hP σ σ' σ₂ σ₃ σ₄ x z hz)
+    · simp only [k23Own5, k23Own4, k23Own3_ge (show N ≤ tx by omega), List.append_assoc]
+      exact genK23_uwalk_geYP plan env σ₀ hS hr htx (by omega) hs _ (fun σ σ' σ'' σ₄ σ₅ σ₆ =>
+        genK23_uwalk87YP plan env σ₀ hr htx hN
+          (p74ge N E C A T r tx (genLib plan N E C T r 0 tx) σ σ' σ'' σ₄ σ₅ σ₆) rfl rfl rfl rfl
+          (segNames_ge plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ'' σ₄ σ₅ σ₆).1
+          (segNames_ge plan (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (tx := tx) σ σ' σ'' σ₄ σ₅ σ₆).2 rfl (k23_len99 N r tx hz)
+          (UWalk.toYP (genK23_uwalk99 (G := fun _ => True) plan env σ₀ hr htx hP _ rfl rfl rfl rfl
+            (names91_q88 (names91_ge plan σ σ' σ'' σ₄ σ₅ σ₆)) rfl z)))
+
+/-- CANDIDATE (round 21, positional copy of round 17). **The run-to-trace link for CTA 0 with the premise where each segment
+runs**: in every run, the entries of a CTA 0 thread are a prefix of `k23Own5`, if in every run,
+whenever the thread is ready to run the segment before its next walked entry `y`, `K23SegPre y`
+holds at that memory. -/
+theorem genK23_cta0_link5YP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hr : r < N) (htx : tx < 128)
+    (hNE : N ≤ E) {σ : DistState}
+    (hSeg : ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ∀ y w, ownOf (genAgent r 0 tx) c.trace ++ y :: w = k23Own5 N E r tx → K23SegPreN N E A r tx (w.length + 1) y c.mem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ownOf (genAgent r 0 tx) f.trace <+: k23Own5 N E r tx := by
+  have h := fun i => (Run.k23_ownWalkYP (genK23_threads plan env σ₀ N E C A T)
+    (fun pc hs => genK23_uwalk5YP plan env σ₀ hS hP hr htx hNE pc hs [(genAgent r 0 tx, ld72Ev r i)] (by simp))
+    (fun sched c hc pc hpc y rest hy => by
+      rcases List.eq_nil_or_concat rest with rfl | ⟨w, x, rfl⟩
+      · have hy' : y = (genAgent r 0 tx, ld72Ev r i) := by simpa using congrArg List.getLast? hy
+        rw [hy']; exact k23SegPreN_ld72 N E A r tx i _ c.mem
+      · have e : (ownOf (genAgent r 0 tx) c.trace ++ y :: w) ++ [x] =
+            k23Own5 N E r tx ++ [(genAgent r 0 tx, ld72Ev r i)] := by simpa using hy
+        rw [List.length_concat]
+        exact hSeg sched c hc pc hpc y w (List.append_inj' e rfl).1) run).1
+  exact prefix_of_ext (y₁ := (genAgent r 0 tx, ld72Ev r 0)) (y₂ := (genAgent r 0 tx, ld72Ev r 1))
+    (by simp [ld72Ev]) (h 0) (h 1)
+
+/-- CANDIDATE (round 21, positional copy of round 17). **The roster discipline of the CTA 0 entries of every run, with the memory
+premise read where each segment runs**: as `genK23_cta0_rosters5`, with the run invariant `hG`
+(`K23G4` at every reachable memory) weakened to `hSeg` (`K23SegPre` of the next walked entry at each
+memory where the thread is ready to run the segment before it). `genK23_cta0_rosters5_of_YP` shows
+that `hG` implies `hSeg`. Possibly vacuous (hSeg): `hSeg` is a premise on the runs of the launch,
+not on the input, and no instance discharges it. Not covered: the CTAs `bx ≥ 1` (`K23BxRestRoster`,
+held for #2887). -/
+theorem genK23_cta0_rosters5YP (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hSeg : ∀ r tx, r < N → tx < 128 → ∀ sched c,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ∀ y w, ownOf (genAgent r 0 tx) c.trace ++ y :: w = k23Own5 N E r tx → K23SegPreN N E A r tx (w.length + 1) y c.mem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) := by
+  apply RosterDiscipline.of_actors
+  intro a
+  have hff : (f.trace.filter fun y => cta0Agent y.1).filter (fun y => decide (y.1 = a)) =
+      if cta0Agent a then ownOf a f.trace else [] := by
+    rw [List.filter_filter]
+    split
+    · exact List.filter_congr (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+    · exact List.filter_eq_nil_iff.2 (fun y _ => by by_cases e : y.1 = a <;> simp_all)
+  rw [hff]
+  cases hs : (genK23Launch plan env σ₀ N E C A T).start a with
+  | none =>
+    have := (Run.k23_ownWalk (G := fun _ => True) (tr := []) (genK23_threads plan env σ₀ N E C A T)
+      (fun pc h => by rw [hs] at h; cases h) (fun _ _ _ => trivial) run).2 hs
+    split
+    · rw [this]; exact RosterDiscipline.of_quiet (by simp)
+    · exact RosterDiscipline.of_quiet (by simp)
+  | some pc =>
+    obtain ⟨r, bx, tx, hr, -, htx, rfl⟩ := genK23_start_some hs
+    cases bx with
+    | zero =>
+      have e : cta0Agent (genAgent r 0 tx) = Bool.true := rfl
+      rw [if_pos e]
+      exact (k23Own5_disc hr htx hro).of_prefix
+        (genK23_cta0_link5YP plan env σ₀ hS hP hr htx hNE (hSeg r tx hr htx) run)
+    | succ b =>
+      have e : cta0Agent (genAgent r (b + 1) tx) = Bool.false := rfl
+      rw [if_neg (by simp [e])]
+      exact RosterDiscipline.of_quiet (by simp)
+
+
+/-- CANDIDATE (round 21). **The positional `hSeg` from the frames, with no `DD:107` piece.** Under
+the two `num_tokens_*` frame obligations, the column obligations, the input premises `K23NTIn` and
+`K23MixIn`, `K23SegPreN` holds at every walked entry where a CTA 0 thread is ready: part 3 is read
+only where more than `|k23Seg99| + 1` entries follow, so with at most `|k23Own3|` own entries
+(`genK23_sums_pre87`). -/
+theorem genK23_hSegN_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sv : Addr → VeriTile.Triton.MemCell}
+    (hseg : K23SegNT (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (hsc : ∀ r tx, r < N → tx < 128 → K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ)
+    (hgc : ∀ r tx, r < N → tx < 128 → K23GrpCol N E r tx sv (genK23Launch plan env σ₀ N E C A T))
+    (hmix : ∀ r tx, r < N → tx < 128 → K23MixIn N E A r tx sv σ) :
+    ∀ r tx, r < N → tx < 128 → ∀ sched c,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      ∀ pc, c.pc (genAgent r 0 tx) = some (.ready pc) →
+      ∀ y w, ownOf (genAgent r 0 tx) c.trace ++ y :: w = k23Own5 N E r tx →
+        K23SegPreN N E A r tx (w.length + 1) y c.mem := by
+  intro r tx hr htx sched c run pc hpc y w hy
+  have fr := fun q hq => genK23_nt_frame plan env σ₀ hseg hgrp run (q := q) hq
+  refine ⟨fun _ hlt => ?_, fun v hv _ hlt => ?_, fun _ hl => ?_⟩
+  · rw [fr _ (not_notNT_rank r tx)]; exact (hin r tx hr htx).1 hlt
+  · rw [fr _ (not_notNT_expert r _)]; exact (hin r tx hr htx).2 v hv hlt
+  · have hlen := congrArg List.length hy
+    simp only [List.length_append, List.length_cons, k23Own5, k23Own4, k23Seg87, List.length_nil] at hlen
+    exact genK23_sums_pre87 plan env σ₀ hgrp (hsc r tx hr htx) (hgc r tx hr htx) (hmix r tx hr htx) run hpc
+      (by omega)
+
+/-- CANDIDATE (round 21). **The CTA 0 rosters with `hinv` and `h107` gone.** As
+`genK23_cta0_rosters5Y_init`, with `hinv` replaced by the syntactic site obligation `K23SiteNames`
+(`genK23_segNT_of_sites`) and with no `DD:107` piece (the positional walk `UWalkYP`). Remaining
+premises: `K23SiteNames`, the group obligations `K23GrpNT` and `K23GrpCol`, the column segment
+obligation `K23SegCol`, and the input premises `K23NTIn` and `K23MixIn`. Possibly vacuous
+(hsite, hgrp, hsc, hgc: not shown at any instance). Not covered: the CTAs `bx ≥ 1` (held for
+#2887). -/
+theorem genK23_cta0_rosters5YP_init (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    {sv : Addr → VeriTile.Triton.MemCell}
+    (hsite : K23SiteNames plan N E C T (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpNT (genK23Launch plan env σ₀ N E C A T))
+    (hsc : ∀ r tx, r < N → tx < 128 → K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ)
+    (hgc : ∀ r tx, r < N → tx < 128 → K23GrpCol N E r tx sv (genK23Launch plan env σ₀ N E C A T))
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (hmix : ∀ r tx, r < N → tx < 128 → K23MixIn N E A r tx sv σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP plan env σ₀ hS hP hNE hro
+    (genK23_hSegN_of plan env σ₀
+      (genK23_segNT_of_sites plan env σ₀ (by have := hS.2.1; unfold int32Limit; omega) hsite)
+      hgrp hin hsc hgc hmix) run
+
+/-- CANDIDATE (round 21). **`genK23_cta0_rosters5YP_init` at `N = 2`**: the input premises are
+discharged (`k23N2_inputs`); `hinv` and `h107` of round 20 are gone. What remains are
+`K23SiteNames`, `hgrp`, `hsc` and `hgc`; none is shown at this instance. Possibly vacuous (hsite,
+hgrp, hsc, hgc). -/
+theorem genK23_cta0_rosters5YP_init_N2 (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hsite : K23SiteNames k23N2Plan 2 2 1 1 (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    (hgrp : K23GrpNT (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    (hsc : ∀ r tx, r < 2 → tx < 128 → K23SegCol 2 2 r tx (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    (hgc : ∀ r tx, r < 2 → tx < 128 → K23GrpCol 2 2 r tx (fun _ => k23Zero) (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f) :
+    RosterDiscipline (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP_init k23N2Plan (k23N2Env e) σ₀ (by norm_num [K23Sizes]) (k23Plan_sat 2 1 1) (by norm_num)
+    (k23N2_roster_sat e σ₀) hsite hgrp hsc hgc (fun r tx _ _ => (k23N2_inputs r tx).1)
+    (fun r tx _ _ => (k23N2_inputs r tx).2) run
+
+#axiomsClean k23StartTodo_namesCut
+#axiomsClean genK23_next_inv
+#axiomsClean genK23_reach_inv
+#axiomsClean genK23_hinv_of_sites
+#axiomsClean genK23_segNT_of_sites
+#axiomsClean k23SegPreN_of_pre
+#axiomsClean k23SegPreN_ld72
+#axiomsClean k23_len99
+#axiomsClean UWalk.toYP
+#axiomsClean LinkInvYP.step
+#axiomsClean Run.k23_ownWalkYP
+#axiomsClean genK23_uwalk_itersYP
+#axiomsClean genK23_uwalk_lt_tlYP
+#axiomsClean genK23_uwalk_geYP
+#axiomsClean genK23_uwalk87YP
+#axiomsClean genK23_uwalk71_lt5YP
+#axiomsClean genK23_uwalk5YP
+#axiomsClean genK23_cta0_link5YP
+#axiomsClean genK23_cta0_rosters5YP
+#axiomsClean genK23_hSegN_of
+#axiomsClean genK23_cta0_rosters5YP_init
+#axiomsClean genK23_cta0_rosters5YP_init_N2
+
+#print axioms k23StartTodo_namesCut
+#print axioms genK23_next_inv
+#print axioms genK23_reach_inv
+#print axioms genK23_hinv_of_sites
+#print axioms genK23_segNT_of_sites
+#print axioms k23SegPreN_of_pre
+#print axioms k23SegPreN_ld72
+#print axioms k23_len99
+#print axioms UWalk.toYP
+#print axioms LinkInvYP.step
+#print axioms Run.k23_ownWalkYP
+#print axioms genK23_uwalk_itersYP
+#print axioms genK23_uwalk_lt_tlYP
+#print axioms genK23_uwalk_geYP
+#print axioms genK23_uwalk87YP
+#print axioms genK23_uwalk71_lt5YP
+#print axioms genK23_uwalk5YP
+#print axioms genK23_cta0_link5YP
+#print axioms genK23_cta0_rosters5YP
+#print axioms genK23_hSegN_of
+#print axioms genK23_cta0_rosters5YP_init
+#print axioms genK23_cta0_rosters5YP_init_N2
 
 end VeriTile.Bench.DeepEP.GeneratedK23
