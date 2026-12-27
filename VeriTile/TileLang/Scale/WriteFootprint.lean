@@ -50,7 +50,10 @@ store targets. It adds definitions and lemmas only; no existing definition chang
     for every `namesCut` site; `Unroll.cutIn_names`, where a unit iteration's exit restores the
     frame's names). `T.atom_add` and `T.put_warp` are not covered for names.
   - **Writes.** `Cursor.resolveRendezvous_writes`: a word release of `T.barrier_blocks(n)`
-    writes one cell of the region `n` is bound to; arrivals and returns write none.
+    writes one cell of the region `n` is bound to; arrivals and returns write none. At event
+    level: `nextRelease_writes`, `roundEvent_writeCells`, `blockEvent_writeCells`. The
+    continuations `barrierNext`, `withWords`, `wordNext`, `rendezvousNext` keep the buffer
+    bindings (`*_regionsIn`).
     `resolveBlockBarrier_writes`, `resolveWait_writes`: no cell. Puts are not covered.
   - **Pending.** `Dist.step_pending_nil`: with no pending transfer and no waiting initiation, a
     step leaves none pending. The run invariant that no waiting group initiates is K23-side.
@@ -1556,6 +1559,64 @@ theorem resolveRendezvous_writes {q : Cursor} {s : Statement} {a : Agent} {relea
     split at hp
     · simp [Event.writeCells, BlocksCut.counter] at hp
     · simp [Event.writeCells] at hp
+
+/-- UNSIGNED (#2804 P17b). The continuations `barrierNext`, `withWords`, `wordNext` and
+`rendezvousNext` add one integer binding, so they keep every buffer binding and no other
+(with `RegionsIn.storeHome`, `StoreHome`). Their `todo` is `s :: q.todo` or `q.todo`
+(`barrierNext_keeps`, `rendezvousNext_keeps`; `wordNext` by definition). -/
+theorem barrierNext_regionsIn (q : Cursor) (s : Statement) (k : Nat) :
+    RegionsIn q.names (q.barrierNext s k).names := RegionsIn.cons_integer _ _
+
+theorem withWords_regionsIn (q : Cursor) (n : Name) (j : Nat) :
+    RegionsIn q.names (q.withWords n j).names := RegionsIn.cons_integer _ _
+
+theorem wordNext_regionsIn (q : Cursor) (s : Statement) (n : Name) (j : Nat) :
+    RegionsIn q.names (q.wordNext s n j).names := RegionsIn.cons_integer _ _
+
+theorem rendezvousNext_regionsIn (q : Cursor) (s : Statement) (n : Name) (k : Nat) :
+    RegionsIn q.names (q.rendezvousNext s n k).names := RegionsIn.cons_integer _ _
+
+/-- UNSIGNED (#2804 P17b). **(4), event level.** A word release `nextRelease` gives writes
+only a word of the barrier operand's region. -/
+theorem nextRelease_writes {x : BlocksCut.Site} {a : Agent} {release : Bool} {j : Nat}
+    {m : Emission} (h : x.nextRelease a release j = some m) :
+    ∀ p ∈ m.event.writeCells, p.region = x.view.base.region := by
+  intro p hp
+  obtain ⟨d, -, rfl⟩ := List.mem_map.1 (nextRelease_mem h)
+  simp only [BlocksCut.wordRelease, Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq] at hp
+  subst hp
+  rfl
+
+/-- UNSIGNED (#2804 P17b). The rendezvous halves bump a rendezvous counter or wait: no cell. -/
+theorem blocksHalf_writeCells (release : Bool) (key count k : Nat) :
+    (BlocksCut.half release key count k).writeCells = ∅ := by
+  unfold BlocksCut.half
+  split
+  · ext p
+    simp [Event.writeCells, BlocksCut.counter]
+  · rfl
+
+theorem roundEvent_writeCells {release : Bool} {a : Agent} {word : Addr} {key count k : Nat}
+    {e : Event} (hc : 0 < count) (h : BlocksCut.roundEvent release a word key count k = .ok e) :
+    e.writeCells = ∅ := by
+  rw [BlocksCut.roundEvent_eq release a word key k hc] at h
+  cases h
+  exact blocksHalf_writeCells _ _ _ _
+
+/-- UNSIGNED (#2804 P17b). The block-barrier halves bump or wait on the phase object: no cell. -/
+theorem syncHalf_writeCells (c : Cta) (threads k : Nat) :
+    (SyncCut.half c threads k).writeCells = ∅ := by
+  unfold SyncCut.half
+  split
+  · ext p
+    simp [Event.writeCells, SyncCut.phaseObject]
+  · rfl
+
+theorem blockEvent_writeCells {c : Cta} {g t threads k : Nat} {e : Event} (ht : 0 < threads)
+    (h : SyncCut.blockEvent (.thread c g t) threads k = .ok e) : e.writeCells = ∅ := by
+  rw [SyncCut.blockEvent_eq k ht] at h
+  cases h
+  exact syncHalf_writeCells _ _ _
 
 /-- UNSIGNED (#2804 P17b). **(4), block barrier.** A `T.sync_threads()` group is one
 member, which bumps or waits on the block phase object, so it writes no cell. -/

@@ -113,6 +113,12 @@ example (k : Int) : RegionsIn names ((`phase, .integer k) :: names) := RegionsIn
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveBlockBarrier_writes
 #axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_writes
 #axiomsClean VeriTile.Dist.step_pending_nil
+#axiomsClean VeriTile.TileLang.Scale.Cursor.nextRelease_writes
+#axiomsClean VeriTile.TileLang.Scale.Cursor.roundEvent_writeCells
+#axiomsClean VeriTile.TileLang.Scale.Cursor.blockEvent_writeCells
+#axiomsClean VeriTile.TileLang.Scale.Cursor.wordNext_regionsIn
+#axiomsClean VeriTile.TileLang.Scale.Cursor.rendezvousNext_regionsIn
+#axiomsClean VeriTile.TileLang.Scale.Cursor.barrierNext_regionsIn
 #axiomsClean TileScaleWriteFootprintTests.cursor_next_todo
 #axiomsClean VeriTile.TileLang.Scale.Unroll.walk_stores
 #axiomsClean VeriTile.TileLang.Scale.Unroll.program_segment_writes
