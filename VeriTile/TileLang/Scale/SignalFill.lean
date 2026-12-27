@@ -202,25 +202,28 @@ declared signals. -/
 noncomputable def threadLaunchSig (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (floats : Option Expr.Floats := none) : Dist.Launch (Except String Cursor) :=
-  { Unroll.threadLaunchLib env σ threads body signals floats fun a =>
-      Ops.threadLibrarySig signals a.worker.mode a.worker.support a.worker.rounding plan with
+  let base := Unroll.threadLaunchLib env σ threads body signals floats fun a =>
+    Ops.threadLibrarySig signals a.worker.mode a.worker.support a.worker.rounding plan
+  { base with
     start := fun actor => match ThreadReturn.uniformCheck body with
-      | .ok _ => (threads actor).map fun a =>
-        if actor = a.threadAgent then ShuffleElect.generatedStartAt 0 a σ body signals floats
-        else .error "TileScale thread identity mismatch"
-      | .error e => (threads actor).map fun _ => .error e }
+      | .error e => (threads actor).map fun _ => .error e
+      | .ok () => (threads actor).map fun a =>
+          if actor = a.threadAgent then generatedStart a σ body signals floats
+          else .error "TileScale thread identity mismatch" }
 
 /-- UNSIGNED (F19). With no declared signal, `threadLaunchSig` is `threadLaunchAt`. -/
 theorem threadLaunchSig_nil {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {floats : Option Expr.Floats} :
     threadLaunchSig plan env σ threads body [] floats = threadLaunchAt plan env σ threads body [] floats := by
-  unfold threadLaunchSig threadLaunchAt
   have hlib : (fun a : ScaleArgs =>
       Ops.threadLibrarySig [] a.worker.mode a.worker.support a.worker.rounding plan) =
-      (fun a : ScaleArgs =>
-        Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
-    funext a; exact Ops.threadLibrarySig_nil _ _ _ _
-  rw [hlib]; rfl
+    (fun a : ScaleArgs =>
+      Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+    funext a
+    exact Ops.threadLibrarySig_nil a.worker.mode a.worker.support a.worker.rounding plan
+  unfold threadLaunchSig threadLaunchAt
+  rw [hlib]
+  rfl
 
 /-- UNSIGNED (F19). Each participating thread runs the loop-walk program `Unroll.program` (#2804 P5b) with
 `threadLibrarySig`. -/
