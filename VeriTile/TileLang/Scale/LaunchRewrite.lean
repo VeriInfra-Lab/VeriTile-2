@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.ScalarAlloc
 import VeriTile.TileLang.Scale.WaitCut
 import VeriTile.TileLang.Scale.PutVecCut
 
@@ -270,16 +271,20 @@ def launchBody (outer : List Name) (body : List Statement) :
     return (some b.allocs, hoists b.code)
   else return (none, hoists body)
 
-/-- Each thread runs with the allocations of the Scoped rewrite, if it gave any. -/
+/-- Each thread runs with the allocations of the Scoped rewrite, if it gave any, with non-`int32`
+uninitialized `T.alloc_var` records normalized to 1-element thread-local allocations
+(`ScalarAlloc.execAllocs`, #2804 P1/P2 gap 1) so `Exec.allocate` admits `"int64"`, `"float32"`,
+and `"bool"` without modifying `Exec/Stmt.lean`. `int32` `.var` records and all other forms are
+unchanged. -/
 def withAllocs : Option (List Allocation) → (Agent → Option ScaleArgs) → Agent → Option ScaleArgs
   | none, threads => threads
-  | some allocs, threads => fun t => (threads t).map fun a => {a with allocs}
+  | some allocs, threads => fun t => (threads t).map fun a => {a with allocs := ScalarAlloc.execAllocs allocs}
 
 /-- The thread entry after `withAllocs`. -/
 def entry (allocs : Option (List Allocation)) (a : ScaleArgs) : ScaleArgs :=
   match allocs with
   | none => a
-  | some allocs => {a with allocs}
+  | some allocs => {a with allocs := ScalarAlloc.execAllocs allocs}
 
 /-- UNSIGNED (F16, #2804). `Nested.threadLaunchAt` (F15) on the rewritten body. A body that the
 Scoped rewrite refuses starts no participant: each starts with the refusal. -/
@@ -374,20 +379,36 @@ theorem rewrittenLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launc
   rw [rewrittenLaunchAt_program hb h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- A rewritten body that passes `uniformCheck` and has no warp exchange site (#2804 P12) starts
-each thread at the rewritten code. -/
+/-- A rewritten body that passes `uniformCheck` and has no `T.thread_return()`, no warp exchange
+site, and no `T.shuffle_elect` (#2804 P12 / F11 / P4) starts each thread at the rewritten code. -/
 theorem rewrittenLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {outer : List Name} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {allocs : Option (List Allocation)}
     {code : List Statement} {a : ScaleArgs}
     (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
     (hu : uniformCheck code = .ok ()) (hr : ThreadReturn.hasReturn code = Bool.false)
-    (hw : (WarpShuffle.rewrite code).2 = 0) :
+    (hw : (WarpShuffle.rewrite code).2 = 0)
+    (he : ShuffleElect.hasElectL code = Bool.false) :
     (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAt, hb]
-  rw [threadLaunchAt_start hu hr hw, ← entry_agent allocs a]
+  rw [threadLaunchAt_start hu hr hw he, ← entry_agent allocs a]
   exact Scale.threadLaunch_start (env := env) (withAllocs_entry h)
+
+/-- UNSIGNED (#2804 P4). A rewritten body passing `ThreadReturn.uniformCheck` starts each
+participating thread at `ShuffleElect.generatedStartAt 0`, which runs `WarpShuffle.generatedStart`
+(including DL-159 `WarpShuffle.check` on the unlowered body) before lowering `T.shuffle_elect`. -/
+theorem rewrittenLaunchAt_start_elect {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    (hu : ThreadReturn.uniformCheck code = .ok ()) :
+    (rewrittenLaunchAt plan env σ threads outer body signals floats).start a.threadAgent =
+      some (ShuffleElect.generatedStartAt 0 (entry allocs a) σ code signals floats) := by
+  simp only [rewrittenLaunchAt, hb]
+  rw [← entry_agent allocs a]
+  exact threadLaunchAt_start_warp (withAllocs_entry h) hu
 
 /-- A body the Scoped rewrite refuses starts no participant. -/
 theorem rewrittenLaunchAt_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
@@ -417,5 +438,85 @@ theorem rewrittenLaunchAt_footprints {plan : Ops.FillPlan} {env : Dist.Launch Un
     exact hs a q ha hq
 
 end Nested
+
+namespace ShuffleElect
+
+/-- `Nested.rewrittenLaunchAt` parameterized by the elected lane `ℓ` (DL-152, DL-159).
+`ThreadReturn.uniformCheck` and `WarpShuffle.generatedStart` (including `WarpShuffle.check`) run
+on the unlowered source body before `lowerL`, so a CTA collective or a warp exchange inside a
+`T.shuffle_elect` branch is refused. At `ℓ = 0`, this agrees with `Nested.rewrittenLaunchAt`. -/
+noncomputable def rewrittenLaunchAt (ℓ : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (σ : DistState) (threads : Agent → Option ScaleArgs) (outer : List Name)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    Dist.Launch (Except String Cursor) :=
+  match Nested.launchBody outer body with
+  | .ok (allocs, code) =>
+    let base := Nested.threadLaunchAt plan env σ (Nested.withAllocs allocs threads) code signals floats
+    { base with
+      start := fun actor => match ThreadReturn.uniformCheck code with
+        | .error e => (threads actor).map fun _ => .error e
+        | .ok () => (Nested.withAllocs allocs threads actor).map fun a =>
+            if actor = a.threadAgent then generatedStartAt ℓ a σ code signals floats
+            else .error "TileScale thread identity mismatch" }
+  | .error e =>
+    { Nested.threadLaunchAt plan env σ threads [] signals floats with
+      start := fun actor => (threads actor).map fun _ => .error e }
+
+theorem rewrittenLaunchAt_program {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a) :
+    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).program a.threadAgent =
+      Unroll.program (Nested.entry allocs a).worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+  simp only [rewrittenLaunchAt, hb]
+  rw [← Nested.entry_agent allocs a, Nested.threadLaunchAt_program (Nested.withAllocs_entry h)]
+  cases allocs <;> rfl
+
+theorem rewrittenLaunchAt_start {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    (hu : ThreadReturn.uniformCheck code = .ok ()) :
+    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).start a.threadAgent =
+      some (generatedStartAt ℓ (Nested.entry allocs a) σ code signals floats) := by
+  simp only [rewrittenLaunchAt, hb, hu]
+  rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry h]
+  simp
+
+theorem rewrittenLaunchAt_refused_elect {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    {p : Cursor} {e : String}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    (hu : ThreadReturn.uniformCheck code = .ok ())
+    (hw : WarpShuffle.generatedStart (Nested.entry allocs a) σ code signals floats = .ok p)
+    (he : hasElectL code = Bool.true)
+    (hl : lowerL ℓ (Nested.entry allocs a).threads (Nested.entry allocs a).linearThreadIdx p.todo = .error e) :
+    (rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).start a.threadAgent =
+      some (.error e) := by
+  rw [rewrittenLaunchAt_start hb h hu, generatedStartAt_refused_elect hw he hl]
+
+theorem rewrittenLaunchAt_footprints {ℓ : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (actor : Agent) (pc : Except String Cursor)
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((rewrittenLaunchAt ℓ plan env σ threads outer body signals floats).program actor).segment
+      pc).FootprintSound := by
+  simp only [rewrittenLaunchAt, hb]
+  refine Nested.threadLaunchAt_footprints actor pc fun a' q ha' hq => ?_
+  cases allocs with
+  | none => exact hs a' q ha' hq
+  | some l =>
+    simp only [Nested.withAllocs, Option.map_eq_some_iff] at ha'
+    obtain ⟨a, ha, rfl⟩ := ha'
+    exact hs a q ha hq
+
+end ShuffleElect
 
 end VeriTile.TileLang.Scale

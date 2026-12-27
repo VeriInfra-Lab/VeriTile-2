@@ -10,9 +10,10 @@ import VeriTile.TileLang.Scale.ThreadReturn
 `__shfl_down_sync`; the fifth argument is dropped. TileScale `9ba8a605` (`builtin.py`
 `warp_any`, `codegen_cuda.cc`) lowers `T.warp_any(value, mask=-1)` to `__any_sync(mask, value)`.
 TileScale `9ba8a605` lowers `T.warp_reduce_sum(value)` (`reduce_op.py:387–400`) to
-`tl::warp_reduce_sum(value)` (`codegen_cuda.cc:1741–1742`), whose body (`reduce.h:253–266`) is five
-`value = value + __shfl_xor_sync(0xffffffff, value, d)` steps for `d` = 16, 8, 4, 2, 1: every lane
-ends with the sum of the 32 operands. Its mask is the full warp, fixed in the template.
+`tl::warp_reduce_sum(value)` (`codegen_cuda.cc:1741–1742`), whose body (`reduce.h:253–266`)
+uses `SumOp` (`reduce.h:24–28`) in five `value = value + __shfl_xor_sync(0xffffffff, value, d)`
+steps for `d` = 16, 8, 4, 2, 1: every lane ends with the sum of the 32 operands. Its mask is the
+full warp, fixed in the template.
 Every lane named in the mask must execute the same call, so the reading needs a converged warp.
 
 **The reading.** At one execution of a site by a converged warp, lane `l` receives
@@ -34,8 +35,13 @@ control path to a site is returned as a premise `32 ∣ K ∧ 0 < K` of the laun
 
 **Source lanes.** A lane whose operand some lane receives must have stored the alloc_var
 scalars of that operand before the site, on its own path (`visit`). For a broadcast from the literal
-lane `s`, only lane `s` is a source, so at K25 `DD:440` the read is the elected lane's
-(`T.shuffle_elect(32)` under DL-152 with `ℓ = s`), not a read before its first store. -/
+lane `s`, only lane `s` is a source, so on a hand-written body without `zeroDecls` (such as
+`k25Dd440CellBody`) the read at K25 `DD:440` is the elected lane's (`T.shuffle_elect(32)` under
+DL-152 with `ℓ = s`), not a read before its first store. Note (#2987 F2): on the generated K25/K26
+bodies (`DispatchPatched.programP1P2` / `CachedDispatchPatched.programP1`), F14's zero store
+(`zeroDecls`, `Scale/Scoped.lean`) writes `total_offset[0]` and `num_tokens_to_recv[0]` on lane 0
+regardless of election, so `WarpShuffle.check` passes at `ℓ ≠ 0` (e.g. `ℓ = 7`) as well as
+`ℓ = 0`; the `ℓ = 0` dependence on those generated bodies rests on DL-152 alone. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -722,8 +728,17 @@ def whileHead (t : Nat) (cx : Ctx) (s0 : St) (vote : Option (List Argument)) (c 
     pure cx
   | none => do return cx.under (← classify c)
 
-private def reduceSite? : List Index → Value → Option (Name × List Argument)
-  | [.atIndex (.integer 0)], .call c args => if isReduce c then some (c, args) else none
+/-- #2804 P4 (K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`): an in-place F14 scalar cell shuffle
+`x[0] = T.tvm_warp_shuffle*(mask, x[0], ...)`, keeping arbitrary buffer-element stores
+`buf[0] = T.tvm_warp_shuffle*(mask, y, ...)` outside the admitted forms (DL-153). -/
+private def isSelfCellShuffle (n : Name) (c : Name) (args : List Argument) : Bool :=
+  WarpOps.isShuffle c && match args with
+    | _ :: .pos (.index m [.atIndex (.integer 0)]) :: _ => m == n
+    | _ => Bool.false
+
+private def cellExchangeSite? (n : Name) : List Index → Value → Option (Name × List Argument)
+  | [.atIndex (.integer 0)], .call c args =>
+    if isSelfCellShuffle n c args || isReduce c then some (c, args) else none
   | _, _ => none
 
 private def walkAssignVar (t : Nat) (cx : Ctx) (n : Name) (v : Value) : M Unit :=
@@ -742,7 +757,7 @@ private def walkAssignVar (t : Nat) (cx : Ctx) (n : Name) (v : Value) : M Unit :
     | _ => assignTo cx n (← classify v)
 
 private def walkAssignIdx (t : Nat) (cx : Ctx) (n : Name) (cs : List Index) (v : Value) : M Unit :=
-  match reduceSite? cs v with
+  match cellExchangeSite? n cs v with
   | some (c, args) => do assignTo cx n (← visit t cx c args)
   | none => do
     stray v
@@ -890,9 +905,10 @@ def rewriteS : Statement → StateM Nat (List Statement)
       let i ← fresh
       return [.assign p (received i), advance i]
     else return [s]
-  -- #2804 P14: a warp reduction into the F14 cell `x[0]`.
-  | s@(.assign p@(.index _ [.atIndex (.integer 0)]) (.call c _)) => do
-    if isReduce c then
+  -- #2804 P14 & P4: a warp reduction or in-place F14 scalar cell shuffle into `x[0]`
+  -- (K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K23 `DD:111`).
+  | s@(.assign p@(.index n [.atIndex (.integer 0)]) (.call c args)) => do
+    if isSelfCellShuffle n c args || isReduce c then
       let i ← fresh
       return [.assign p (received i), advance i]
     else return [s]
@@ -941,6 +957,7 @@ no branch condition mentions `T.shuffle_elect` or a warp shuffle, and no site is
 `.idx` shuffle. -/
 def threadIndepS : Statement → Bool
   | .assign (.variable _) (.call c args) => !isLitIdxSite c args
+  | .assign (.index _ [.atIndex (.integer 0)]) (.call c args) => !isLitIdxSite c args
   | .branch c y n =>
     !mentions (fun k => k == `T.shuffle_elect || WarpOps.isShuffle k) c &&
       threadIndepL y && threadIndepL n
@@ -1174,49 +1191,48 @@ private theorem walkAssignVar_indep {t₁ t₂ : Nat} {cx : Ctx}
         MonadExceptOf.throw, Except.bind] at h
       cases h
 
-private theorem reduceSite_not_lit_idx {cs : List Index} {v : Value} {c : Name} {args : List Argument}
-    (h : reduceSite? cs v = some (c, args)) : isLitIdxSite c args = Bool.false := by
+private theorem cellExchangeSite_eq {n : Name} {cs : List Index} {v : Value} {c : Name} {args : List Argument}
+    (h : cellExchangeSite? n cs v = some (c, args)) :
+    cs = [.atIndex (.integer 0)] ∧ v = .call c args := by
   cases cs with
-  | nil => simp [reduceSite?] at h
+  | nil => simp [cellExchangeSite?] at h
   | cons i is =>
     cases is with
-    | cons _ _ => simp [reduceSite?] at h
+    | cons _ _ => simp [cellExchangeSite?] at h
     | nil =>
       cases i with
       | atIndex iv =>
         cases iv with
         | integer k =>
           cases k with
-          | succ _ => simp [reduceSite?] at h
+          | succ _ => simp [cellExchangeSite?] at h
           | zero =>
             cases v with
             | call c' args' =>
-              simp only [reduceSite?] at h
-              cases hred : isReduce c'
-              · simp [hred] at h
-              · simp only [hred, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+              simp only [cellExchangeSite?] at h
+              cases hok : (isSelfCellShuffle n c' args' || isReduce c')
+              · simp [hok] at h
+              · simp only [hok, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
                 rcases h with ⟨rfl, rfl⟩
-                unfold isLitIdxSite kindOf
-                unfold isReduce at hred
-                simp only [List.contains_cons, List.contains_nil, Bool.or_false,
-                  Bool.or_eq_true, beq_iff_eq] at hred
-                rcases hred with rfl | rfl | rfl | rfl | rfl <;> rfl
-            | _ => simp [reduceSite?] at h
-        | _ => simp [reduceSite?] at h
-      | _ => simp [reduceSite?] at h
+                exact ⟨rfl, rfl⟩
+            | _ => simp [cellExchangeSite?] at h
+        | _ => simp [cellExchangeSite?] at h
+      | _ => simp [cellExchangeSite?] at h
 
 private theorem walkAssignIdx_indep {t₁ t₂ : Nat} {cx : Ctx}
     {nm : Name} {cs : List Index} {v : Value} {st : St} {r : Unit × St}
+    (hi : threadIndepS (.assign (.index nm cs) v) = Bool.true)
     (h : walkAssignIdx t₁ cx nm cs v st = .ok r) :
     walkAssignIdx t₂ cx nm cs v st = .ok r := by
   unfold walkAssignIdx at h ⊢
-  cases hrs : reduceSite? cs v with
+  cases hrs : cellExchangeSite? nm cs v with
   | none => simp only [hrs] at h ⊢; exact h
   | some ca =>
     rcases ca with ⟨c, args⟩
+    obtain ⟨rfl, rfl⟩ := cellExchangeSite_eq hrs
+    simp only [threadIndepS, Bool.not_eq_true'] at hi
     simp only [hrs] at h ⊢
-    exact m_bind_indep (fun _ hv1 => visit_indep_of_ok (reduceSite_not_lit_idx hrs) hv1)
-      (fun _ _ hk => hk) h
+    exact m_bind_indep (fun _ hv1 => visit_indep_of_ok hi hv1) (fun _ _ hk => hk) h
 
 private theorem walkSFuel_branch_indep {fuel ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat}
     {c : Value} {y no : List Statement} {cx : Ctx} {st : St} {r : Unit × St}
@@ -1291,7 +1307,7 @@ private theorem walkFuel_indep_of_ok {ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th�
       | assign p v =>
         cases p with
         | «variable» _ => exact walkAssignVar_indep hi h
-        | index _ _ => exact walkAssignIdx_indep h
+        | index _ _ => exact walkAssignIdx_indep hi h
         | unpack _ => exact h
       | branch c y no =>
         simp only [threadIndepS, Bool.and_eq_true, Bool.not_eq_true'] at hi

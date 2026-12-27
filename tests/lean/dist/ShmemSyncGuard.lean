@@ -68,16 +68,29 @@ import VeriTile.TileLang.Scale.PutCutMeta
 import VeriTile.TileLang.Scale.PutVecCutMeta
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.LaunchRewrite
+import VeriTile.TileLang.Scale.ScalarAlloc
 import VeriTile.TileLang.Scale.SignalFill
 import VeriTile.TileLang.Scale.UniformCells
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
+import VeriTile.TileLang.Scale.CursorWhile
 import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.ShuffleElect
 import VeriTile.TileLang.Scale.WarpShuffle
+import VeriTile.TileLang.Scale.BoundConsts
+import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
+import VeriTile.TileLang.Scale.LoopControl
+import VeriTile.TileLang.Scale.ScalarRewrite
+import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.CursorNested
 import VeriTile.TileLang.Scale.WalkFacts
+import VeriTile.TileLang.Scale.WalkFootprint
+import VeriTile.TileLang.Scale.BuilderHome
+import VeriTile.TileLang.Scale.WriteFootprint
+import VeriTile.TileLang.Scale.WalkFootprintExtra
+import VeriTile.TileLang.Scale.WarpSyncCut
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not
 lowered to the PE-barrier event that M6 recognizes.
