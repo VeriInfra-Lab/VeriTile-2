@@ -33,8 +33,13 @@ control path to a site is returned as a premise `32 ∣ K ∧ 0 < K` of the laun
 
 **Source lanes.** A lane whose operand some lane receives must have stored the alloc_var
 scalars of that operand before the site, on its own path (`visit`). For a broadcast from the literal
-lane `s`, only lane `s` is a source, so at K25 `DD:440` the read is the elected lane's
-(`T.shuffle_elect(32)` under DL-152 with `ℓ = s`), not a read before its first store. -/
+lane `s`, only lane `s` is a source, so on a hand-written body without `zeroDecls` (such as
+`k25Dd440CellBody`) the read at K25 `DD:440` is the elected lane's (`T.shuffle_elect(32)` under
+DL-152 with `ℓ = s`), not a read before its first store. Note (#2987 F2): on the generated K25/K26
+bodies (`DispatchPatched.programP1P2` / `CachedDispatchPatched.programP1`), F14's zero store
+(`zeroDecls`, `Scale/Scoped.lean`) writes `total_offset[0]` and `num_tokens_to_recv[0]` on lane 0
+regardless of election, so `WarpShuffle.check` passes at `ℓ ≠ 0` (e.g. `ℓ = 7`) as well as
+`ℓ = 0`; the `ℓ = 0` dependence on those generated bodies rests on DL-152 alone. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec

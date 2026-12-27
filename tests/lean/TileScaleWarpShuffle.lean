@@ -734,6 +734,29 @@ private def k26GenCode : List Statement :=
 #guard (WarpShuffle.rewrite k26GenCode).2 == 2
 #guard !calls `T.tvm_warp_shuffle (WarpShuffle.rewrite k26GenCode).1
 
+-- #2987 F1 (8108028278): a cell store whose shuffle operand is a DIFFERENT cell `y[0]` stays
+-- outside the admitted forms (DL-153); `(WarpShuffle.rewrite [s]).2 == 0` (catches mutation M5).
+private def dd440DiffOperandCell : Statement :=
+  .assign (.index `buf [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `y [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+theorem k25_dd440_diff_operand_not_site :
+    (WarpShuffle.rewrite [dd440DiffOperandCell]).2 = 0 := by
+  decide +kernel
+
+-- #2987 F2 (8108028278): on the generated K25 body (`DispatchPatched.programP1P2.threadBody`),
+-- F14's zero store (`zeroDecls`) initializes `total_offset[0]` on lane 0 regardless of election,
+-- so `WarpShuffle.check` passes at `ℓ = 7` as well as `ℓ = 0`; the `ℓ = 0` dependence on the
+-- generated body is carried by DL-152 alone (unlike hand-written `k25Dd440CellBody` below).
+#guard match WarpShuffle.check 0 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+#guard match WarpShuffle.check 7 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+
 /-- Minimal K25 `DD:440`/`DD:442` F14 cell body without `zeroDecls`: `total_offset` and
 `num_tokens_to_recv` are stored only under `T.shuffle_elect(32)` before the lane-0 broadcast. -/
 private def k25Dd440CellBody : List Statement :=
@@ -833,6 +856,7 @@ theorem k25_dd440_cell_dynamic_lane_indep :
     ∀ tx, tx < 768 → WarpShuffle.check 0 [768, 1, 1] tx k25Dd440DynamicLaneBody = .ok (1, []) :=
   fun _ _ => WarpShuffle.check_indep_of_ok (by decide +kernel) k25_dd440_cell_dynamic_lane_tx0
 
+#axiomsClean k25_dd440_diff_operand_not_site
 #axiomsClean k25_dd440_cell_check_lane0
 #axiomsClean k25_dd440_cell_check_lane1
 #axiomsClean k25_dd440_cell_check_warp1_lane0
