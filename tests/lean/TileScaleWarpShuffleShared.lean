@@ -500,6 +500,622 @@ private def k28SharedRaw := startSharedRawOf k28P 768 1 32
   | .error "only scalar allocations inside serial loops" => Bool.true
   | _ => Bool.false
 
+/-! ## 3b. `programWithPhase` walks across all 5 B-site kernels (K27, K23, K25, K26, K28) -/
+
+private def emptyLayout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
+
+private def mkPhaseWorker (threads warp lane : Nat) : Worker :=
+  (mkArgs threads 0 (warp * 32 + lane) [`bx]).worker
+
+private def mkBWalkCursor (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (todo : List Statement) : Cursor :=
+  let xs := sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound
+  Cursor.start
+    ⟨σZero 0, (SyncCut.threadsName, .integer threads) :: (xs ++ extra),
+      SyncCut.threadsName :: xs.map (·.1), none⟩
+    todo
+
+private theorem phaseOf_fresh_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (h1 : extra.lookup WarpSyncCut.phaseName = none)
+    (i1 i2 : Name) (hi1 : i1 ≠ WarpSyncCut.phaseName) (hi2 : i2 ≠ WarpSyncCut.phaseName) :
+    WarpSyncCut.phaseOf
+      ((i2, .integer 0) :: (i1, .integer 0) :: (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok 0 := by
+  have hne2 : (WarpSyncCut.phaseName == i2) = Bool.false := beq_false_of_ne hi2.symm
+  have hne1 : (WarpSyncCut.phaseName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  have hnet : (WarpSyncCut.phaseName == SyncCut.threadsName) = Bool.false := by decide
+  have hnex : (WarpSyncCut.phaseName == WarpShuffle.exchangeName) = Bool.false := by decide
+  have hneo : (WarpSyncCut.phaseName == WarpShuffle.occurrenceName) = Bool.false := by decide
+  simp [WarpSyncCut.phaseOf, sharedBindings, List.lookup, hne2, hne1, hnet, hnex, hneo, h1]
+
+private theorem phaseOf_one_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 i2 : Name) (hi1 : i1 ≠ WarpSyncCut.phaseName) (hi2 : i2 ≠ WarpSyncCut.phaseName) :
+    WarpSyncCut.phaseOf
+      ((i2, .integer 0) :: (i1, .integer 0) :: (WarpSyncCut.phaseName, .integer 1) ::
+        (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok 1 := by
+  have hne2 : (WarpSyncCut.phaseName == i2) = Bool.false := beq_false_of_ne hi2.symm
+  have hne1 : (WarpSyncCut.phaseName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  simp [WarpSyncCut.phaseOf, List.lookup, hne2, hne1]
+
+private theorem mkPhaseWorker_agent (threads lane : Nat) (hl : lane < 32) :
+    (mkPhaseWorker threads 0 lane).agent = .thread cta0 0 lane := by
+  have hdiv : lane / 32 = 0 := Nat.div_eq_of_lt hl
+  simp only [mkPhaseWorker, mkArgs, ScaleArgs.worker, ScaleArgs.execContext, Worker.agent,
+    ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0, Nat.zero_mul, Nat.mul_zero, Nat.add_zero,
+    Nat.zero_add, warpSize, hdiv]
+
+private theorem threadsOf_single_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 : Name) (hi1 : i1 ≠ SyncCut.threadsName) (ht : 0 < threads) :
+    WarpSyncCut.threadsOf
+      ((i1, .integer 0) :: (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok threads := by
+  have hne1 : (SyncCut.threadsName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  simp [WarpSyncCut.threadsOf, List.lookup, hne1, ht]
+
+private theorem threadsOf_single_phase_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 : Name) (hi1 : i1 ≠ SyncCut.threadsName) (ht : 0 < threads) :
+    WarpSyncCut.threadsOf
+      ((i1, .integer 0) :: (WarpSyncCut.phaseName, .integer 1) ::
+        (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok threads := by
+  have hne1 : (SyncCut.threadsName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  have hnep : (SyncCut.threadsName == WarpSyncCut.phaseName) = Bool.false := by decide
+  simp [WarpSyncCut.threadsOf, List.lookup, hne1, hnep, ht]
+
+private theorem phaseOf_single_fresh_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (h1 : extra.lookup WarpSyncCut.phaseName = none)
+    (i1 : Name) (hi1 : i1 ≠ WarpSyncCut.phaseName) :
+    WarpSyncCut.phaseOf
+      ((i1, .integer 0) :: (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok 0 := by
+  have hne1 : (WarpSyncCut.phaseName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  have hnet : (WarpSyncCut.phaseName == SyncCut.threadsName) = Bool.false := by decide
+  have hnex : (WarpSyncCut.phaseName == WarpShuffle.exchangeName) = Bool.false := by decide
+  have hneo : (WarpSyncCut.phaseName == WarpShuffle.occurrenceName) = Bool.false := by decide
+  simp [WarpSyncCut.phaseOf, sharedBindings, List.lookup, hne1, hnet, hnex, hneo, h1]
+
+private theorem phaseOf_single_one_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 : Name) (hi1 : i1 ≠ WarpSyncCut.phaseName) :
+    WarpSyncCut.phaseOf
+      ((i1, .integer 0) :: (WarpSyncCut.phaseName, .integer 1) ::
+        (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok 1 := by
+  have hne1 : (WarpSyncCut.phaseName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  simp [WarpSyncCut.phaseOf, List.lookup, hne1]
+
+private theorem eval_nat_lit_bwalk (f : Expr.Frame) (n : Nat) (hn : n < 2 ^ 31) :
+    VeriTile.TileLang.Expr.eval f (.integer n) = .ok (.integer n) := by
+  rw [VeriTile.TileLang.Expr.eval]
+  have hlt : n < 2147483648 := by omega
+  simp [hlt, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+private theorem lookup_exchange_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar)) :
+    ((SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)).lookup
+        WarpShuffle.exchangeName =
+      some (.region (sharedExchangeRegion cta0 (threads / 32) sites WarpShuffle.occurrenceBound)) := by
+  have hne : (WarpShuffle.exchangeName == SyncCut.threadsName) = Bool.false := by decide
+  simp [sharedBindings, List.lookup, hne]
+
+private theorem lookup_occurrence_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar)) :
+    ((SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)).lookup
+        WarpShuffle.occurrenceName =
+      some (.region ⟨⟨.local cta0 lane, ⟨"#warp_occurrence"⟩, 0⟩,
+        Expr.denseAxes [sites], .int, Bool.false⟩) := by
+  have hne1 : (WarpShuffle.occurrenceName == SyncCut.threadsName) = Bool.false := by decide
+  have hne2 : (WarpShuffle.occurrenceName == WarpShuffle.exchangeName) = Bool.false := by decide
+  simp [sharedBindings, List.lookup, hne1, hne2]
+
+private theorem region1_select_zero (base : Addr) (n : Nat) (hn : 0 < n) :
+    (Expr.Region.mk base (Expr.denseAxes [n]) .int Bool.false).select [.point 0] =
+      .ok ⟨base, [], .int, Bool.false⟩ := by
+  unfold Expr.Region.select
+  simp [Expr.denseAxes, hn, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+open private Expr.integer Expr.lookupView Expr.read Expr.narrow from VeriTile.TileLang.DSL.Expr in
+private theorem eval_region1_zero (f : Expr.Frame) (nm : Name) (base : Addr) (n : Nat) (z : Int)
+    (hn : 0 < n)
+    (hreg : f.names.lookup nm = some (.region ⟨base, Expr.denseAxes [n], .int, Bool.false⟩))
+    (hcell : (f.memory.cell base).readAs .int = some z) :
+    VeriTile.TileLang.Expr.eval f (.index nm [.atIndex (.integer 0)]) =
+      .ok (.integer (Int32.ofInt z).toInt) := by
+  have h0 := eval_nat_lit_bwalk f 0 (by decide)
+  have hsub : VeriTile.TileLang.Expr.subscripts f [.atIndex (.integer 0)] = .ok [.point 0] := by
+    simp only [VeriTile.TileLang.Expr.subscripts, h0, Expr.integer,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rfl
+  have hsel := region1_select_zero base n hn
+  rw [VeriTile.TileLang.Expr.eval]
+  simp only [Expr.lookupView, hreg, hsub, hsel, Expr.read, List.isEmpty_nil, ↓reduceIte,
+    hcell, Bool.false_eq_true, Expr.narrow, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+open private Expr.integer Expr.lookupView Expr.assign Expr.narrow from VeriTile.TileLang.DSL.Expr in
+private theorem step_region1_zero (f : Expr.Frame) (nm : Name) (base : Addr) (n : Nat)
+    (rhs : Value) (z : Int) (hn : 0 < n)
+    (hreg : f.names.lookup nm = some (.region ⟨base, Expr.denseAxes [n], .int, Bool.false⟩))
+    (hrhs : VeriTile.TileLang.Expr.eval f rhs = .ok (.integer z)) :
+    VeriTile.TileLang.Expr.step f (.assign (.index nm [.atIndex (.integer 0)]) rhs) =
+      .ok { f with memory := (f.memory.putCell base (VeriTile.Triton.MemCell.of .int (Int32.ofInt z).toInt)) } := by
+  have h0 := eval_nat_lit_bwalk f 0 (by decide)
+  have hsub : VeriTile.TileLang.Expr.subscripts f [.atIndex (.integer 0)] = .ok [.point 0] := by
+    simp only [VeriTile.TileLang.Expr.subscripts, h0, Expr.integer,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rfl
+  have hsel := region1_select_zero base n hn
+  simp only [VeriTile.TileLang.Expr.step, hrhs, Bind.bind, Except.bind, Expr.assign,
+    Expr.lookupView, hreg, hsub, hsel, List.isEmpty_nil, ↓reduceIte, Bool.false_eq_true,
+    Expr.narrow, Pure.pure, Except.pure]
+
+private theorem eval_occurrence_zero_bwalk (threads sites lane : Nat)
+    (extra : List (Name × Expr.Scalar)) (todo : List Statement) (σ : DistState) (hs : 0 < sites)
+    (hcell : (σ.cell ⟨.local cta0 lane, ⟨"#warp_occurrence"⟩, 0⟩).readAs .int = some 0) :
+    VeriTile.TileLang.Expr.eval
+      ((mkBWalkCursor threads sites lane extra todo).frame σ) (WarpShuffle.occurrence 0) =
+      .ok (.integer 0) := by
+  simpa [WarpShuffle.occurrence] using
+    eval_region1_zero ((mkBWalkCursor threads sites lane extra todo).frame σ)
+      WarpShuffle.occurrenceName ⟨.local cta0 lane, ⟨"#warp_occurrence"⟩, 0⟩ sites 0 hs
+      (lookup_occurrence_bwalk threads sites lane extra) hcell
+
+private theorem threadsOf_nested_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 i2 : Name) (hi1 : i1 ≠ SyncCut.threadsName) (hi2 : i2 ≠ SyncCut.threadsName)
+    (ht : 0 < threads) :
+    WarpSyncCut.threadsOf
+      ((i2, .integer 0) :: (i1, .integer 0) :: (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok threads := by
+  have hne2 : (SyncCut.threadsName == i2) = Bool.false := beq_false_of_ne hi2.symm
+  have hne1 : (SyncCut.threadsName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  simp [WarpSyncCut.threadsOf, List.lookup, hne2, hne1, ht]
+
+private theorem threadsOf_nested_phase_bwalk (threads sites lane : Nat) (extra : List (Name × Expr.Scalar))
+    (i1 i2 : Name) (hi1 : i1 ≠ SyncCut.threadsName) (hi2 : i2 ≠ SyncCut.threadsName)
+    (ht : 0 < threads) :
+    WarpSyncCut.threadsOf
+      ((i2, .integer 0) :: (i1, .integer 0) :: (WarpSyncCut.phaseName, .integer 1) ::
+        (SyncCut.threadsName, .integer threads) ::
+        (sharedBindings cta0 threads lane sites WarpShuffle.occurrenceBound ++ extra)) = .ok threads := by
+  have hne2 : (SyncCut.threadsName == i2) = Bool.false := beq_false_of_ne hi2.symm
+  have hne1 : (SyncCut.threadsName == i1) = Bool.false := beq_false_of_ne hi1.symm
+  have hnep : (SyncCut.threadsName == WarpSyncCut.phaseName) = Bool.false := by decide
+  simp [WarpSyncCut.threadsOf, List.lookup, hne2, hne1, hnep, ht]
+
+-- **B-site 1: K27 (`DC:62`)** doubly nested `for token_idx_tail` / `for j` walked by
+-- `programWithPhase` through BOTH halves of `T.sync_warp()` (bump `k = 0 → 1`, wait `k = 1 → 2`)
+-- with phase propagated out of both nested `Unroll.unit` layers.
+private def k27Dc62PostSync : List Statement :=
+  [.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0)),
+   WarpShuffle.advance 0]
+
+theorem k27_dc62_programWithPhase_nested_bump_and_wait (fuel : Nat) (lane : Nat) (hl : lane < 32)
+    (σ₀ σ₁ : DistState) :
+    let w := mkPhaseWorker 128 0 lane
+    let p0 := mkBWalkCursor 128 1 lane []
+      [Unroll.unit `token_idx_tail 0 [Unroll.unit `j 0 (syncWarpStmt :: k27Dc62PostSync)]]
+    let p1 := { p0 with names := (WarpSyncCut.phaseName, .integer 1) :: p0.names }
+    let p2 := { p0 with
+      names := (WarpSyncCut.phaseName, .integer 2) :: (WarpSyncCut.phaseName, .integer 1) :: p0.names
+      todo := [Unroll.unit `token_idx_tail 0 [Unroll.unit `j 0 k27Dc62PostSync]] }
+    (programWithPhase {} w emptyLayout fuel).next (.ok p0) σ₀ =
+      .emitGroup ⟨.thread cta0 0 lane, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] (fun _ => .ok p1) ∧
+    (programWithPhase {} w emptyLayout fuel).next (.ok p1) σ₁ =
+      .emitGroup ⟨.thread cta0 0 lane, WarpSyncCut.half [] cta0 0 1, .noValue⟩ [] (fun _ => .ok p2) := by
+  intro w p0 p1 p2
+  have hag : w.agent = .thread cta0 0 lane := mkPhaseWorker_agent 128 lane hl
+  constructor
+  · have hres : (Cursor.start (Unroll.enter (Unroll.enter (p0.frame σ₀) `token_idx_tail 0) `j 0)
+        k27Dc62PostSync p0.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 lane, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter (p0.frame σ₀) `token_idx_tail 0) `j 0)
+            k27Dc62PostSync p0.signals).warpBarrierNext syncWarpStmt 0))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := lane)
+        (threads := 128) (k := 0)
+        (threadsOf_nested_bwalk 128 1 lane [] `token_idx_tail `j (by decide) (by decide) (by decide))
+        (phaseOf_fresh_bwalk 128 1 lane [] rfl `token_idx_tail `j (by decide) (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_nested_unit_sync_warp rfl rfl rfl (by decide) (by decide)
+      (by simp [p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide)
+      (by simp [p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+  · have hres : (Cursor.start (Unroll.enter (Unroll.enter (p1.frame σ₁) `token_idx_tail 0) `j 0)
+        k27Dc62PostSync p1.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 lane, WarpSyncCut.half [] cta0 0 1, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter (p1.frame σ₁) `token_idx_tail 0) `j 0)
+            k27Dc62PostSync p1.signals).warpBarrierNext syncWarpStmt 1))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := lane)
+        (threads := 128) (k := 1)
+        (threadsOf_nested_phase_bwalk 128 1 lane [] `token_idx_tail `j (by decide) (by decide) (by decide))
+        (phaseOf_one_bwalk 128 1 lane [] `token_idx_tail `j (by decide) (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_nested_unit_sync_warp rfl rfl rfl (by decide) (by decide)
+      (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide)
+      (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+
+-- **B-site 1b: K27 (`DC:62`)** end-to-end `programWithPhase` cross-lane dataflow (write → bump →
+-- wait → peer read + advance + `.finish`):
+-- Lane 0 writes `42` to `sharedExchangeAddr cta0 1 occurrenceBound 0 0 0 0` inside `walkWithPhase`
+-- and emits the release bump; after the barrier wait, Lane 1's `walkWithPhase` reads `42` from
+-- `sharedExchangeAddr cta0 1 occurrenceBound 0 0 0 0` into `last_head[0]`, advances
+-- `#warp_occurrence[0]` to `1`, and `programWithPhase.next = .finish`.
+private def k27LastHeadRegion (lane : Nat) : Expr.Region :=
+  ⟨⟨.local cta0 lane, ⟨"last_head"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
+
+private def σK27BWalk : DistState :=
+  ((σZero 0).putCell ⟨.local cta0 0, ⟨"last_head"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 42)).putCell
+    ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+
+private def σK27PostBarrier : DistState :=
+  ((σZero 0).putCell (sharedExchangeAddr cta0 1 WarpShuffle.occurrenceBound 0 0 0 0)
+    (VeriTile.Triton.MemCell.of .int 42)).putCell
+    ⟨.local cta0 1, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+
+theorem k27_dc62_programWithPhase_lane0_write_and_bump (fuel : Nat) :
+    let w0 := mkPhaseWorker 128 0 0
+    let writeStmt := Statement.assign (cellPlace 0 0 0) (.index `last_head [.atIndex (.integer 0)])
+    let p0 := mkBWalkCursor 128 1 0 [(`last_head, .region (k27LastHeadRegion 0))]
+      (writeStmt :: syncWarpStmt :: k27Dc62PostSync)
+    let f1 : Expr.Frame := { p0.frame σK27BWalk with
+      memory := σK27BWalk.putCell (sharedExchangeAddr cta0 1 WarpShuffle.occurrenceBound 0 0 0 0)
+        (VeriTile.Triton.MemCell.of .int (Int32.ofInt 42).toInt) }
+    (walkWithPhase {} w0 emptyLayout fuel p0).run (p0.frame σK27BWalk) =
+      .ok (f1, syncWarpStmt :: k27Dc62PostSync) ∧
+    (programWithPhase {} w0 emptyLayout fuel).next (.ok p0) σK27BWalk =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 k27Dc62PostSync []).warpBarrierNext syncWarpStmt 0)) := by
+  intro w0 writeStmt p0 f1
+  have hocc : VeriTile.TileLang.Expr.eval (p0.frame σK27BWalk) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 128 1 0 [(`last_head, .region (k27LastHeadRegion 0))] _ σK27BWalk
+      (by decide) (by simp [σK27BWalk, DistState.putCell, Function.update])
+  have hrhs : VeriTile.TileLang.Expr.eval (p0.frame σK27BWalk)
+      (.index `last_head [.atIndex (.integer 0)]) = .ok (.integer 42) := by
+    have hlu : (p0.frame σK27BWalk).names.lookup `last_head = some (.region (k27LastHeadRegion 0)) := by
+      have h1 : (`last_head == SyncCut.threadsName) = Bool.false := by decide
+      have h2 : (`last_head == WarpShuffle.exchangeName) = Bool.false := by decide
+      have h3 : (`last_head == WarpShuffle.occurrenceName) = Bool.false := by decide
+      simp [p0, mkBWalkCursor, Cursor.start, Cursor.frame, sharedBindings, List.lookup, h1, h2, h3]
+    have hcell : (σK27BWalk.cell ⟨.local cta0 0, ⟨"last_head"⟩, 0⟩).readAs .int = some 42 := by
+      have hne : (⟨.local cta0 0, ⟨"last_head"⟩, 0⟩ : Addr) ≠ ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ := by decide
+      simp [σK27BWalk, DistState.putCell, Function.update, hne]
+    simpa using eval_region1_zero (p0.frame σK27BWalk) `last_head ⟨.local cta0 0, ⟨"last_head"⟩, 0⟩ 1 42
+      (by decide) hlu hcell
+  have hstep : (stmtFx w0 writeStmt (Ops.libraryAt w0.mode w0.support w0.rounding)).run (p0.frame σK27BWalk) = .ok f1 := by
+    have h1 : VeriTile.TileLang.Expr.step (p0.frame σK27BWalk) writeStmt = .ok f1 :=
+      cellPlace_step_eq (f := p0.frame σK27BWalk) (c := cta0) (numWarps := 128 / 32)
+        (sites := 1) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+        (rhs := .index `last_head [.atIndex (.integer 0)]) (z := 42)
+        (lookup_exchange_bwalk 128 1 0 _) hocc hrhs
+        (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    simpa [stmtFx, writeStmt] using h1
+  have hres : (Cursor.start f1 k27Dc62PostSync p0.signals).resolveWarpBarrier [] syncWarpStmt w0.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 k27Dc62PostSync []).warpBarrierNext syncWarpStmt 0))) := by
+    rw [mkPhaseWorker_agent 128 0 (by decide)]
+    exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 128) (k := 0)
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.threadsOf])
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.phaseOf, sharedBindings, List.lookup]; decide)
+      (by decide) (by decide)
+  exact programWithPhase_walk_assign_sync_warp rfl rfl rfl
+    (by simp [Unroll.stop, Cursor.site, Unroll.unitHead?])
+    (by simp [CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested, Unroll.stop,
+      Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl])
+    hstep hres
+
+theorem k27_dc62_programWithPhase_lane1_read_and_finish (fuel : Nat) :
+    let w1 := mkPhaseWorker 128 0 1
+    let p2 := mkBWalkCursor 128 1 1 [(`last_head, .region (k27LastHeadRegion 1))] k27Dc62PostSync
+    let σAfterRead := σK27PostBarrier.putCell ⟨.local cta0 1, ⟨"last_head"⟩, 0⟩
+      (VeriTile.Triton.MemCell.of .int (Int32.ofInt 42).toInt)
+    let σFinal := σAfterRead.putCell ⟨.local cta0 1, ⟨"#warp_occurrence"⟩, 0⟩
+      (VeriTile.Triton.MemCell.of .int (Int32.ofInt 1).toInt)
+    let fFinal : Expr.Frame := { p2.frame σK27PostBarrier with memory := σFinal }
+    (walkWithPhase {} w1 emptyLayout fuel p2).run (p2.frame σK27PostBarrier) = .ok (fFinal, []) ∧
+    (programWithPhase {} w1 emptyLayout fuel).next (.ok p2) σK27PostBarrier = .finish := by
+  intro w1 p2 σAfterRead σFinal fFinal
+  have hocc1 : VeriTile.TileLang.Expr.eval (p2.frame σK27PostBarrier) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 128 1 1 [(`last_head, .region (k27LastHeadRegion 1))] _ σK27PostBarrier
+      (by decide) (by simp [σK27PostBarrier, DistState.putCell, Function.update])
+  have hstep1 : (stmtFx w1 (.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0)))
+      (Ops.libraryAt w1.mode w1.support w1.rounding)).run (p2.frame σK27PostBarrier) =
+      .ok { p2.frame σK27PostBarrier with memory := σAfterRead } := by
+    have hcell : VeriTile.TileLang.Expr.eval (p2.frame σK27PostBarrier) (cell 0 0 (.integer 0)) =
+        .ok (.integer (Int32.ofInt 42).toInt) :=
+      cell_eval_eq (f := p2.frame σK27PostBarrier) (c := cta0) (numWarps := 128 / 32)
+        (sites := 1) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+        (laneExpr := .integer 0) (z := 42)
+        (lookup_exchange_bwalk 128 1 1 _) hocc1
+        (eval_nat_lit_bwalk _ 0 (by decide))
+        (by
+          have hne : sharedExchangeAddr cta0 1 WarpShuffle.occurrenceBound 0 0 0 0 ≠
+              ⟨.local cta0 1, ⟨"#warp_occurrence"⟩, 0⟩ := by decide
+          simp [p2, Cursor.frame, σK27PostBarrier, DistState.putCell, Function.update, hne])
+        (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    have hlu : (p2.frame σK27PostBarrier).names.lookup `last_head = some (.region (k27LastHeadRegion 1)) := by
+      have h1 : (`last_head == SyncCut.threadsName) = Bool.false := by decide
+      have h2 : (`last_head == WarpShuffle.exchangeName) = Bool.false := by decide
+      have h3 : (`last_head == WarpShuffle.occurrenceName) = Bool.false := by decide
+      simp [p2, mkBWalkCursor, Cursor.start, Cursor.frame, sharedBindings, List.lookup, h1, h2, h3]
+    have hst : VeriTile.TileLang.Expr.step (p2.frame σK27PostBarrier)
+        (.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0))) =
+        .ok { p2.frame σK27PostBarrier with memory := σAfterRead } := by
+      simpa [σAfterRead] using step_region1_zero (p2.frame σK27PostBarrier) `last_head
+        ⟨.local cta0 1, ⟨"last_head"⟩, 0⟩ 1 (cell 0 0 (.integer 0)) (Int32.ofInt 42).toInt
+        (by decide) hlu hcell
+    simpa [stmtFx] using hst
+  have hstep2 : (stmtFx w1 (WarpShuffle.advance 0)
+      (Ops.libraryAt w1.mode w1.support w1.rounding)).run { p2.frame σK27PostBarrier with memory := σAfterRead } =
+      .ok fFinal := by
+    have hocc2 : VeriTile.TileLang.Expr.eval { p2.frame σK27PostBarrier with memory := σAfterRead }
+        (WarpShuffle.occurrence 0) = .ok (.integer 0) := by
+      have hne : (⟨.local cta0 1, ⟨"#warp_occurrence"⟩, 0⟩ : Addr) ≠ ⟨.local cta0 1, ⟨"last_head"⟩, 0⟩ := by decide
+      exact eval_occurrence_zero_bwalk 128 1 1 [(`last_head, .region (k27LastHeadRegion 1))]
+        k27Dc62PostSync σAfterRead
+        (by decide) (by simp [σAfterRead, σK27PostBarrier, DistState.putCell, Function.update, hne])
+    have hlu := lookup_occurrence_bwalk 128 1 1 [(`last_head, .region (k27LastHeadRegion 1))]
+    have hrhs2 : VeriTile.TileLang.Expr.eval { p2.frame σK27PostBarrier with memory := σAfterRead }
+        (.binary .add (WarpShuffle.occurrence 0) (.integer 1)) = .ok (.integer 1) := by
+      have h1 := eval_nat_lit_bwalk { p2.frame σK27PostBarrier with memory := σAfterRead } 1 (by decide)
+      rw [VeriTile.TileLang.Expr.eval]
+      simp only [hocc2, h1, Bind.bind, Except.bind]
+      · decide
+      · intro h; cases h
+      · intro h; cases h
+    have hst : VeriTile.TileLang.Expr.step { p2.frame σK27PostBarrier with memory := σAfterRead }
+        (WarpShuffle.advance 0) = .ok fFinal := by
+      simpa [WarpShuffle.advance, σFinal, fFinal] using
+        step_region1_zero { p2.frame σK27PostBarrier with memory := σAfterRead }
+          WarpShuffle.occurrenceName ⟨.local cta0 1, ⟨"#warp_occurrence"⟩, 0⟩ 1
+          (.binary .add (WarpShuffle.occurrence 0) (.integer 1)) 1 (by decide) hlu hrhs2
+    simpa [stmtFx] using hst
+  have hcutEmpty : cutInWithPhase {} w1 emptyLayout (Nested.resume p2 []) fFinal = .ok .finish := by
+    rw [cutInWithPhase]
+    simp [Nested.resume, UnifiedLaunch.cutAfterWith, Cursor.rest, p2, mkBWalkCursor, Cursor.start]
+  have hchkEmpty : checkWithPhase {} w1 emptyLayout p2 [] fFinal = .ok () := by
+    simp [checkWithPhase, hcutEmpty]
+  have hwalk : (walkWithPhase {} w1 emptyLayout fuel p2).run (p2.frame σK27PostBarrier) = .ok (fFinal, []) := by
+    have hpend : p2.pending = none := rfl
+    have htodo : p2.todo = [Statement.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0)),
+        Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)])
+          (.binary .add (WarpShuffle.occurrence 0) (.integer 1))] := rfl
+    have hs1 : Unroll.stop p2.signals (.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0))) = Bool.false := by
+      simp [p2, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?, cell]
+    have hc1 : CursorWhile.hasStopOrCtrl p2.signals [.assign (.index `last_head [.atIndex (.integer 0)]) (cell 0 0 (.integer 0))] = Bool.false := by
+      simp [p2, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
+        Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl, cell]
+    have hs2 : Unroll.stop p2.signals
+        (.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)])
+          (.binary .add (WarpShuffle.occurrence 0) (.integer 1))) = Bool.false := by
+      simp [p2, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?]
+    have hc2 : CursorWhile.hasStopOrCtrl p2.signals
+        [.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)])
+          (.binary .add (WarpShuffle.occurrence 0) (.integer 1))] = Bool.false := by
+      simp [p2, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
+        Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl]
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      hs1, hc1, hs2, hc2, Bool.false_eq_true, ↓reduceIte, bind, Except.bind]
+    rw [hstep1]
+    dsimp only
+    have hstep2' : (stmtFx w1 (.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)])
+        (.binary .add (WarpShuffle.occurrence 0) (.integer 1)))
+        (Ops.libraryAt w1.mode w1.support w1.rounding)).run
+        { p2.frame σK27PostBarrier with memory := σAfterRead } = .ok fFinal := hstep2
+    rw [hstep2']
+    dsimp only [Walk.leaf]
+    rw [hchkEmpty]
+    rfl
+  exact ⟨hwalk, programWithPhase_next_finish_of_walk rfl hwalk⟩
+
+-- **B-site 2: K23 (`DD:106`)** singly nested `for channel_id` walked by `programWithPhase`
+-- through bump (`k = 0 → 1`) and wait (`k = 1 → 2`) with phase propagated out of `for channel_id`.
+theorem k23_dd106_programWithPhase_unit_bump_and_wait (fuel : Nat) (σ₀ σ₁ : DistState) :
+    let w := mkPhaseWorker 128 0 0
+    let S : List Statement := [WarpShuffle.advance 0]
+    let p0 := mkBWalkCursor 128 1 0 [] [Unroll.unit `channel_id 0 (syncWarpStmt :: S)]
+    let p1 := { p0 with names := (WarpSyncCut.phaseName, .integer 1) :: p0.names }
+    let p2 := { p0 with
+      names := (WarpSyncCut.phaseName, .integer 2) :: (WarpSyncCut.phaseName, .integer 1) :: p0.names
+      todo := [Unroll.unit `channel_id 0 S] }
+    (programWithPhase {} w emptyLayout fuel).next (.ok p0) σ₀ =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] (fun _ => .ok p1) ∧
+    (programWithPhase {} w emptyLayout fuel).next (.ok p1) σ₁ =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ [] (fun _ => .ok p2) := by
+  intro w S p0 p1 p2
+  have hag : w.agent = .thread cta0 0 0 := mkPhaseWorker_agent 128 0 (by decide)
+  constructor
+  · have hres : (Cursor.start (Unroll.enter (p0.frame σ₀) `channel_id 0) S p0.signals).resolveWarpBarrier
+        [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (p0.frame σ₀) `channel_id 0) S p0.signals).warpBarrierNext syncWarpStmt 0))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+        (threads := 128) (k := 0)
+        (threadsOf_single_bwalk 128 1 0 [] `channel_id (by decide) (by decide))
+        (phaseOf_single_fresh_bwalk 128 1 0 [] rfl `channel_id (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_unit_sync_warp rfl rfl rfl (by decide)
+      (by simp [p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+  · have hres : (Cursor.start (Unroll.enter (p1.frame σ₁) `channel_id 0) S p1.signals).resolveWarpBarrier
+        [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (p1.frame σ₁) `channel_id 0) S p1.signals).warpBarrierNext syncWarpStmt 1))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+        (threads := 128) (k := 1)
+        (threadsOf_single_phase_bwalk 128 1 0 [] `channel_id (by decide) (by decide))
+        (phaseOf_single_one_bwalk 128 1 0 [] `channel_id (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_unit_sync_warp rfl rfl rfl (by decide)
+      (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+
+-- **B-sites 3 & 4: K25 (`DD:440`/`442`) & K26 (`DD:682`/`684`)** straight-line inside `/ifN`
+-- (`768` threads, `2` shuffle sites): `programWithPhase` executes the shared-exchange cell write
+-- and emits `T.sync_warp()` bump (`k = 0`) followed by wait (`k = 1`).
+theorem k25_k26_programWithPhase_write_bump_wait (fuel : Nat) (σ₁ : DistState) :
+    let w := mkPhaseWorker 768 0 0
+    let writeStmt := Statement.assign (cellPlace 0 0 0) (.integer 7)
+    let rest : List Statement := [WarpShuffle.advance 0]
+    let p0 := mkBWalkCursor 768 2 0 [] (writeStmt :: syncWarpStmt :: rest)
+    let σ0 := (σZero 0).putCell ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+    let f1 : Expr.Frame := { p0.frame σ0 with
+      memory := σ0.putCell (sharedExchangeAddr cta0 2 WarpShuffle.occurrenceBound 0 0 0 0)
+        (VeriTile.Triton.MemCell.of .int (Int32.ofInt 7).toInt) }
+    let p1 := (Cursor.start f1 rest []).warpBarrierNext syncWarpStmt 0
+    (walkWithPhase {} w emptyLayout fuel p0).run (p0.frame σ0) = .ok (f1, syncWarpStmt :: rest) ∧
+    (programWithPhase {} w emptyLayout fuel).next (.ok p0) σ0 =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] (fun _ => .ok p1) ∧
+    (programWithPhase {} w emptyLayout fuel).next (.ok p1) σ₁ =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start (p1.frame σ₁) rest []).warpBarrierNext syncWarpStmt 1)) := by
+  intro w writeStmt rest p0 σ0 f1 p1
+  have hag : w.agent = .thread cta0 0 0 := mkPhaseWorker_agent 768 0 (by decide)
+  have hocc : VeriTile.TileLang.Expr.eval (p0.frame σ0) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 768 2 0 [] _ σ0 (by decide)
+      (by simp [σ0, DistState.putCell, Function.update])
+  have hstep : (stmtFx w writeStmt (Ops.libraryAt w.mode w.support w.rounding)).run (p0.frame σ0) = .ok f1 := by
+    have h1 := cellPlace_step_eq (f := p0.frame σ0) (c := cta0) (numWarps := 768 / 32)
+      (sites := 2) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+      (rhs := .integer 7) (z := 7)
+      (lookup_exchange_bwalk 768 2 0 []) hocc
+      (eval_nat_lit_bwalk _ 7 (by decide))
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    simpa [stmtFx, writeStmt] using h1
+  have hres0 : (Cursor.start f1 rest p0.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] (fun _ => .ok p1)) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 768) (k := 0)
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.threadsOf])
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.phaseOf, sharedBindings, List.lookup]; decide)
+      (by decide) (by decide)
+  have ⟨hw0, hn0⟩ := programWithPhase_walk_assign_sync_warp (slot := {}) (ctx := w)
+    (layout := emptyLayout) (fuel := fuel) (lib := Ops.libraryAt w.mode w.support w.rounding)
+    (p := p0) (dst := cellPlace 0 0 0) (val := .integer 7) (ss := rest) (σ := σ0) (f₁ := f1)
+    rfl rfl rfl
+    (by simp [p0, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?])
+    (by simp [p0, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList,
+      Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl])
+    hstep hres0
+  have hres1 : (Cursor.start (p1.frame σ₁) rest p1.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start (p1.frame σ₁) rest []).warpBarrierNext syncWarpStmt 1))) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 768) (k := 1)
+      (by
+        have hnep : (SyncCut.threadsName == WarpSyncCut.phaseName) = Bool.false := by decide
+        simp [p1, f1, p0, mkBWalkCursor, Cursor.warpBarrierNext, Cursor.start, Cursor.frame,
+          WarpSyncCut.threadsOf, List.lookup, hnep])
+      (by simp [p1, f1, p0, mkBWalkCursor, Cursor.warpBarrierNext, Cursor.start, Cursor.frame,
+        WarpSyncCut.phaseOf])
+      (by decide) (by decide)
+  have hn1 := programWithPhase_next_sync_warp (slot := {}) (ctx := w) (layout := emptyLayout)
+    (fuel := fuel) (lib := Ops.libraryAt w.mode w.support w.rounding) (p := p1) (ss := rest) (σ := σ₁)
+    rfl rfl (by simp [p1, Cursor.warpBarrierNext, Cursor.start]) hres1
+  exact ⟨hw0, hn0, hn1⟩
+
+-- **B-site 5a: K28 (`DC:285`, `while (True)` `T.warp_any`)** walked by `programWithPhase` (`fuel = 1`):
+-- peels one round of `while (True)`, writes `1` to `sharedExchangeAddr cta0 2 occurrenceBound 0 0 0 0`,
+-- and emits the release bump `WarpSyncCut.half [] cta0 0 0` with the round remainder + loop queued.
+theorem k28_dc285_programWithPhase_while_write_bump :
+    let w := mkPhaseWorker 768 0 0
+    let writeStmt := Statement.assign (cellPlace 0 0 0) (.integer 1)
+    let tailRound : List Statement := [WarpShuffle.advance 0]
+    let loopStmt := Statement.whileLoop (.boolean Bool.true) (writeStmt :: syncWarpStmt :: tailRound)
+    let p0 := mkBWalkCursor 768 2 0 [] [loopStmt]
+    let σ0 := (σZero 0).putCell ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+    let f1 : Expr.Frame := { p0.frame σ0 with
+      memory := σ0.putCell (sharedExchangeAddr cta0 2 WarpShuffle.occurrenceBound 0 0 0 0)
+        (VeriTile.Triton.MemCell.of .int (Int32.ofInt 1).toInt) }
+    (walkWithPhase {} w emptyLayout 1 p0).run (p0.frame σ0) =
+      .ok (f1, syncWarpStmt :: (tailRound ++ [loopStmt])) ∧
+    (programWithPhase {} w emptyLayout 1).next (.ok p0) σ0 =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 (tailRound ++ [loopStmt]) []).warpBarrierNext syncWarpStmt 0)) := by
+  intro w writeStmt tailRound loopStmt p0 σ0 f1
+  have hag : w.agent = .thread cta0 0 0 := mkPhaseWorker_agent 768 0 (by decide)
+  have hocc : VeriTile.TileLang.Expr.eval (p0.frame σ0) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 768 2 0 [] _ σ0 (by decide)
+      (by simp [σ0, DistState.putCell, Function.update])
+  have hstep : (stmtFx w writeStmt (Ops.libraryAt w.mode w.support w.rounding)).run (p0.frame σ0) = .ok f1 := by
+    have h1 := cellPlace_step_eq (f := p0.frame σ0) (c := cta0) (numWarps := 768 / 32)
+      (sites := 2) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+      (rhs := .integer 1) (z := 1)
+      (lookup_exchange_bwalk 768 2 0 []) hocc
+      (eval_nat_lit_bwalk _ 1 (by decide))
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    simpa [stmtFx, writeStmt] using h1
+  have hres : (Cursor.start f1 (tailRound ++ [loopStmt] ++ []) p0.signals).resolveWarpBarrier
+      [] syncWarpStmt w.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 (tailRound ++ [loopStmt] ++ []) []).warpBarrierNext syncWarpStmt 0))) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec []
+      (Cursor.start f1 (tailRound ++ [loopStmt] ++ []) []) syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 768) (k := 0)
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.threadsOf])
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.phaseOf, sharedBindings, List.lookup]; decide)
+      (by decide) (by decide)
+  have hmain := programWithPhase_walk_while_true_assign_sync_warp (slot := {}) (ctx := w)
+    (layout := emptyLayout) (fuel := 0) (lib := Ops.libraryAt w.mode w.support w.rounding)
+    (p := p0) (dst := cellPlace 0 0 0) (val := .integer 1) (S := tailRound) (ss := [])
+    (σ := σ0) (f₁ := f1) rfl rfl rfl
+    (by simp [p0, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?])
+    (by simp [p0, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList,
+      Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl])
+    hstep hres
+  simpa [List.append_nil] using hmain
+
+-- **B-site 5b: K28 (`DC:297`, doubly nested `for token_idx` / `for i`)** walked by
+-- `programWithPhase` through bump (`k = 0 → 1`) and wait (`k = 1 → 2`) on `768` threads.
+theorem k28_dc297_programWithPhase_nested_bump_and_wait (fuel : Nat) (σ₀ σ₁ : DistState) :
+    let w := mkPhaseWorker 768 0 0
+    let S : List Statement := [WarpShuffle.advance 1]
+    let p0 := mkBWalkCursor 768 2 0 [] [Unroll.unit `token_idx 0 [Unroll.unit `i 0 (syncWarpStmt :: S)]]
+    let p1 := { p0 with names := (WarpSyncCut.phaseName, .integer 1) :: p0.names }
+    let p2 := { p0 with
+      names := (WarpSyncCut.phaseName, .integer 2) :: (WarpSyncCut.phaseName, .integer 1) :: p0.names
+      todo := [Unroll.unit `token_idx 0 [Unroll.unit `i 0 S]] }
+    (programWithPhase {} w emptyLayout fuel).next (.ok p0) σ₀ =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] (fun _ => .ok p1) ∧
+    (programWithPhase {} w emptyLayout fuel).next (.ok p1) σ₁ =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ [] (fun _ => .ok p2) := by
+  intro w S p0 p1 p2
+  have hag : w.agent = .thread cta0 0 0 := by
+    simp [w, mkPhaseWorker, mkArgs, ScaleArgs.worker, ScaleArgs.execContext, Worker.agent,
+      ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  constructor
+  · have hres : (Cursor.start (Unroll.enter (Unroll.enter (p0.frame σ₀) `token_idx 0) `i 0)
+        S p0.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter (p0.frame σ₀) `token_idx 0) `i 0)
+            S p0.signals).warpBarrierNext syncWarpStmt 0))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+        (threads := 768) (k := 0)
+        (threadsOf_nested_bwalk 768 2 0 [] `token_idx `i (by decide) (by decide) (by decide))
+        (phaseOf_fresh_bwalk 768 2 0 [] rfl `token_idx `i (by decide) (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_nested_unit_sync_warp rfl rfl rfl (by decide) (by decide)
+      (by simp [p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide)
+      (by simp [p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+  · have hres : (Cursor.start (Unroll.enter (Unroll.enter (p1.frame σ₁) `token_idx 0) `i 0)
+        S p1.signals).resolveWarpBarrier [] syncWarpStmt w.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 1, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter (p1.frame σ₁) `token_idx 0) `i 0)
+            S p1.signals).warpBarrierNext syncWarpStmt 1))) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+        (threads := 768) (k := 1)
+        (threadsOf_nested_phase_bwalk 768 2 0 [] `token_idx `i (by decide) (by decide) (by decide))
+        (phaseOf_one_bwalk 768 2 0 [] `token_idx `i (by decide) (by decide))
+        (by decide) (by decide)
+    exact programWithPhase_next_nested_unit_sync_warp rfl rfl rfl (by decide) (by decide)
+      (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide)
+      (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean WarpShuffleShared.sharedExchangeAddr_inj
@@ -523,7 +1139,20 @@ private def k28SharedRaw := startSharedRawOf k28P 768 1 32
 #axiomsClean WarpShuffleShared.sharedExchangeLaunchAt_footprints
 #axiomsClean WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program
 #axiomsClean WarpShuffleShared.sharedExchangeRewrittenLaunchAt_footprints
+#axiomsClean WarpShuffleShared.programWithPhase_next_sync_warp
+#axiomsClean WarpShuffleShared.programWithPhase_walk_assign_sync_warp
+#axiomsClean WarpShuffleShared.programWithPhase_next_unit_sync_warp
+#axiomsClean WarpShuffleShared.programWithPhase_next_nested_unit_sync_warp
+#axiomsClean WarpShuffleShared.programWithPhase_walk_while_true_assign_sync_warp
+#axiomsClean WarpShuffleShared.programWithPhase_next_finish_of_walk
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.exitAtWithPhase_propagates_warpPhase
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_sharedExchange_footprints
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_dc62_programWithPhase_nested_bump_and_wait
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_dc62_programWithPhase_lane0_write_and_bump
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_dc62_programWithPhase_lane1_read_and_finish
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k23_dd106_programWithPhase_unit_bump_and_wait
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k25_k26_programWithPhase_write_bump_wait
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k28_dc285_programWithPhase_while_write_bump
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k28_dc297_programWithPhase_nested_bump_and_wait
 
 end VeriTile.Tests.TileScaleWarpShuffleShared

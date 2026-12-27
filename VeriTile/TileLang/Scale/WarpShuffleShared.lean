@@ -776,5 +776,446 @@ theorem sharedExchangeRewrittenLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.
     obtain ⟨a, ha, rfl⟩ := hth
     exact hs a p ha hp
 
+/-! ## 6. `programWithPhase` stepping theorems across straight-line, loop-nested, and `while` B sites -/
+
+private theorem cons_ne_self {α : Type} (x : α) (xs : List α) : x :: xs ≠ xs := by
+  intro h
+  have := congrArg List.length h
+  simp at this
+
+theorem exitAtWithPhase_phase_cons (f g : Expr.Frame) (i : Name) (v : Nat) (ss : List Statement)
+    (k : Int) (c : Cursor)
+    (hn : c.names = (WarpSyncCut.phaseName, .integer k) :: g.names)
+    (hf : c.fixed = g.fixed) (hfl : c.floats = g.floats) :
+    exitAtWithPhase f g i v [] ss c =
+      .ok { Unroll.exitTo f i v ss c with
+            names := (WarpSyncCut.phaseName, .integer k) :: f.names
+            todo := Unroll.unit i v c.todo :: ss } := by
+  unfold exitAtWithPhase
+  have hne : ¬ (c.names = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats) := by
+    intro h
+    exact cons_ne_self (WarpSyncCut.phaseName, .integer k) g.names (hn.symm.trans h.1)
+  rw [if_neg hne, hn]
+  simp only [hf, hfl, and_self, ↓reduceIte, List.nil_append]
+
+theorem unitHead_syncWarp (signals : List Name) (i : Name) (v : Nat) (S : List Statement)
+    (hv : v + 1 < 2 ^ 31) :
+    Unroll.unitHead? signals (Unroll.unit i v (syncWarpStmt :: S)) =
+      some (i, v, [], syncWarpStmt, S) := by
+  have hdrop : (syncWarpStmt :: S).dropWhile Unroll.replayable = syncWarpStmt :: S := rfl
+  have htake : (syncWarpStmt :: S).takeWhile Unroll.replayable = [] := rfl
+  have hsite : Cursor.site signals syncWarpStmt = Bool.true := rfl
+  have hreb : (Macro.rebinds syncWarpStmt).isEmpty = Bool.true := rfl
+  unfold Unroll.unit
+  rw [Unroll.unitHead?]
+  split
+  · rename_i t S₁ hd
+    rw [hdrop] at hd
+    cases hd
+    simp only [htake, hsite, hreb, Bool.and_true, Bool.true_or, beq_self_eq_true, Bool.true_and,
+      decide_eq_true_eq]
+    rw [if_pos hv]
+  · rename_i hd
+    rw [hdrop] at hd
+    cases hd
+
+theorem unitHead_nested_syncWarp (signals : List Name) (i₁ i₂ : Name) (v₁ v₂ : Nat)
+    (S : List Statement) (hv₁ : v₁ + 1 < 2 ^ 31) (hv₂ : v₂ + 1 < 2 ^ 31) :
+    Unroll.unitHead? signals (Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)]) =
+      some (i₁, v₁, [], Unroll.unit i₂ v₂ (syncWarpStmt :: S), []) := by
+  have hinner := unitHead_syncWarp signals i₂ v₂ S hv₂
+  set inner := Unroll.unit i₂ v₂ (syncWarpStmt :: S)
+  have hdrop : [inner].dropWhile Unroll.replayable = [inner] := rfl
+  have htake : [inner].takeWhile Unroll.replayable = [] := rfl
+  change Unroll.unitHead? signals
+      (.loop [i₁] `T.serial [.pos (.integer v₁), .pos (.integer (v₁ + 1))] [inner]) =
+      some (i₁, v₁, [], inner, [])
+  rw [Unroll.unitHead?]
+  split
+  · rename_i t S₁ hd
+    rw [hdrop] at hd
+    cases hd
+    simp only [htake, hinner, Option.isSome_some, Bool.or_true, Bool.and_true, beq_self_eq_true,
+      Bool.true_and, decide_eq_true_eq]
+    rw [if_pos hv₁]
+  · rename_i hd
+    rw [hdrop] at hd
+    cases hd
+
+private theorem cutInWithPhase_sync_warp (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    {ss : List Statement} (ht : p.terminal = none) (htodo : p.todo = syncWarpStmt :: ss) :
+    cutInWithPhase slot ctx layout p f =
+      (Cursor.start f ss p.signals).resolveWarpBarrier slot.named syncWarpStmt ctx.agent := by
+  cases p with
+  | mk names fixed floats todo signals pending terminal =>
+    dsimp only at ht htodo
+    subst ht htodo
+    rw [cutInWithPhase]
+    dsimp only
+    split
+    · rename_i _ _ _ _ _ hu
+      simp [syncWarpStmt, Unroll.unitHead?] at hu
+    · simp only [UnifiedLaunch.cutAfterWith, Cursor.rest, syncWarpStmt]
+      have hdrop : (Statement.invoke `T.sync_warp [] :: ss).dropWhile (fun s => !Cursor.site signals s) =
+          Statement.invoke `T.sync_warp [] :: ss := by
+        simp [Cursor.site]
+      rw [hdrop]
+      rfl
+
+/-- Straight-line `programWithPhase` step at a `T.sync_warp()` cut. -/
+theorem programWithPhase_next_sync_warp {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {ss : List Statement} {σ : DistState} {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = syncWarpStmt :: ss)
+    (hres : (Cursor.start (p.frame σ) ss p.signals).resolveWarpBarrier slot.named syncWarpStmt ctx.agent =
+        .ok ev) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) σ = ev := by
+  have hstop : Unroll.stop p.signals syncWarpStmt = Bool.true := by
+    simp [Unroll.stop, syncWarpStmt, Cursor.site]
+  have hcut : cutInWithPhase slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) (p.frame σ) = .ok ev := by
+    rw [cutInWithPhase_sync_warp slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) (p.frame σ)
+      (ss := ss) (by simp [Nested.resume, hterm]) (by simp [Nested.resume])]
+    exact hres
+  have hchk : checkWithPhase slot ctx layout p (syncWarpStmt :: ss) (p.frame σ) = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, syncWarpStmt :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, bind, Except.bind]
+    have hchk' : checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) (p.frame σ) = .ok () := hchk
+    simp [hchk']
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+/-- Straight-line `programWithPhase` step executing one non-site assignment (such as the
+shared-exchange cell write `cellPlace w i l = operand`) followed immediately by `T.sync_warp()`.
+Proves BOTH the segment walk result (`f₁`) and the emitted warp-barrier event (`ev`). -/
+theorem programWithPhase_walk_assign_sync_warp {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {dst : Place} {val : Value} {ss : List Statement} {σ : DistState}
+    {f₁ : Expr.Frame} {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = .assign dst val :: syncWarpStmt :: ss)
+    (hstopW : Unroll.stop p.signals (.assign dst val) = Bool.false)
+    (hctrlW : CursorWhile.hasStopOrCtrl p.signals [.assign dst val] = Bool.false)
+    (hstep : (stmtFx ctx (.assign dst val) lib).run (p.frame σ) = .ok f₁)
+    (hres : (Cursor.start f₁ ss p.signals).resolveWarpBarrier slot.named syncWarpStmt ctx.agent = .ok ev) :
+    (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (f₁, syncWarpStmt :: ss) ∧
+      (programWithPhase slot ctx layout fuel lib).next (.ok p) σ = ev := by
+  have hstop : Unroll.stop p.signals syncWarpStmt = Bool.true := by
+    simp [Unroll.stop, syncWarpStmt, Cursor.site]
+  have hcut : cutInWithPhase slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) f₁ = .ok ev := by
+    rw [cutInWithPhase_sync_warp slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) f₁
+      (ss := ss) (by simp [Nested.resume, hterm]) (by simp [Nested.resume])]
+    exact hres
+  have hchk : checkWithPhase slot ctx layout p (syncWarpStmt :: ss) f₁ = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (f₁, syncWarpStmt :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      hstopW, hctrlW, Bool.false_eq_true, ↓reduceIte, hstep,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      Walk.leaf, bind, Except.bind]
+    have hchk' : checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) f₁ = .ok () := hchk
+    simp [hchk']
+  refine ⟨hwalk, ?_⟩
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+private theorem cutInWithPhase_unit_sync_warp (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    {i : Name} {v k : Nat} {S ss : List Statement} {hd : Emission} {tl : List Emission}
+    (ht : p.terminal = none) (htodo : p.todo = Unroll.unit i v (syncWarpStmt :: S) :: ss)
+    (hv : v + 1 < 2 ^ 31) (hfix : f.fixed.contains i = Bool.false)
+    (hres : (Cursor.start (Unroll.enter f i v) S p.signals).resolveWarpBarrier
+        slot.named syncWarpStmt ctx.agent =
+        .ok (.emitGroup hd tl (fun _ => .ok ((Cursor.start (Unroll.enter f i v) S p.signals).warpBarrierNext syncWarpStmt k)))) :
+    cutInWithPhase slot ctx layout p f =
+      .ok (.emitGroup hd tl (fun _ => .ok {
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: f.names
+        fixed := f.fixed
+        floats := f.floats
+        todo := Unroll.unit i v (if k % 2 = 0 then syncWarpStmt :: S else S) :: ss
+        signals := p.signals
+        pending := none
+        terminal := none })) := by
+  have hu := unitHead_syncWarp p.signals i v S hv
+  cases p with
+  | mk names fixed floats todo signals pending terminal =>
+    dsimp only at ht htodo hres hu
+    subst ht htodo
+    rw [cutInWithPhase]
+    dsimp only
+    split
+    · rename_i i' v' Rb t S' hu'
+      rw [hu] at hu'
+      cases hu'
+      have hun : (Unroll.unitHead? signals syncWarpStmt).isSome = Bool.false := by
+        simp [syncWarpStmt, Unroll.unitHead?]
+      simp only [hfix, Bool.false_eq_true, ↓reduceIte, stmtsFx, Fx.ok, hun]
+      have hrc : UnifiedLaunch.resolveCut slot (Cursor.start (Unroll.enter f i v) S signals)
+          syncWarpStmt ctx.agent layout =
+          .ok (.emitGroup hd tl (fun _ => .ok ((Cursor.start (Unroll.enter f i v) S signals).warpBarrierNext syncWarpStmt k))) :=
+        hres
+      rw [hrc]
+      simp only [Functor.map, Except.map, mapNext]
+      congr 2
+      funext _
+      simp only [Function.comp_apply, bind, Except.bind]
+      rw [exitAtWithPhase_phase_cons _ _ i v ss (k + 1) _ (by rfl) (by rfl) (by rfl)]
+      simp only [Unroll.exitTo, Cursor.warpBarrierNext, Cursor.start]
+    · rename_i hu'
+      rw [hu] at hu'
+      cases hu'
+
+/-- Singly nested `T.serial` unit `programWithPhase` step at `T.sync_warp()` (K23 `DD:106` shape):
+emits `WarpSyncCut.half` and propagates `(WarpSyncCut.phaseName, .integer (k + 1))` out of the
+loop unit via `exitAtWithPhase`. -/
+theorem programWithPhase_next_unit_sync_warp {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {i : Name} {v k : Nat} {S ss : List Statement} {σ : DistState}
+    {hd : Emission} {tl : List Emission}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = Unroll.unit i v (syncWarpStmt :: S) :: ss)
+    (hv : v + 1 < 2 ^ 31)
+    (hfix : p.fixed.contains i = Bool.false)
+    (hres : (Cursor.start (Unroll.enter (p.frame σ) i v) S p.signals).resolveWarpBarrier
+        slot.named syncWarpStmt ctx.agent =
+        .ok (.emitGroup hd tl (fun _ => .ok ((Cursor.start (Unroll.enter (p.frame σ) i v) S p.signals).warpBarrierNext syncWarpStmt k)))) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) σ =
+      .emitGroup hd tl (fun _ => .ok { p with
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: p.names
+        todo := Unroll.unit i v (if k % 2 = 0 then syncWarpStmt :: S else S) :: ss }) := by
+  have hu := unitHead_syncWarp p.signals i v S hv
+  have hstop : Unroll.stop p.signals (Unroll.unit i v (syncWarpStmt :: S)) = Bool.true := by
+    simp [Unroll.stop, hu]
+  have hcut : cutInWithPhase slot ctx layout
+      (Nested.resume p (Unroll.unit i v (syncWarpStmt :: S) :: ss)) (p.frame σ) =
+      .ok (.emitGroup hd tl (fun _ => .ok { p with
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: p.names
+        todo := Unroll.unit i v (if k % 2 = 0 then syncWarpStmt :: S else S) :: ss })) := by
+    rw [cutInWithPhase_unit_sync_warp slot ctx layout
+      (Nested.resume p (Unroll.unit i v (syncWarpStmt :: S) :: ss)) (p.frame σ)
+      (i := i) (v := v) (k := k) (S := S) (ss := ss)
+      (by simp [Nested.resume, hterm]) (by simp [Nested.resume]) hv hfix hres]
+    cases p with
+    | mk names fixed floats todo signals pending terminal =>
+      dsimp only [Cursor.frame] at hpend hterm ⊢
+      subst hpend hterm
+      rfl
+  have hchk : checkWithPhase slot ctx layout p (Unroll.unit i v (syncWarpStmt :: S) :: ss) (p.frame σ) =
+      .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, Unroll.unit i v (syncWarpStmt :: S) :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, bind, Except.bind]
+    have hstop' : Unroll.stop p.signals (Statement.loop [i] `T.serial
+        [Argument.pos (Value.integer ↑v), Argument.pos (Value.integer ↑(v + 1))] (syncWarpStmt :: S)) =
+        Bool.true := hstop
+    change (CursorWhile.walkSWith ctx p.signals (checkWithPhase slot ctx layout p) lib
+      (CursorWhile.walkWhile ctx p.signals (checkWithPhase slot ctx layout p) lib fuel) none none
+      (Statement.loop [i] `T.serial [Argument.pos (Value.integer ↑v), Argument.pos (Value.integer ↑(v + 1))]
+        (syncWarpStmt :: S)) (ss ++ []) _).run (p.frame σ) = _
+    simp only [CursorWhile.walkSWith, hstop', ↓reduceIte, List.append_nil]
+    have hchk' : checkWithPhase slot ctx layout p (Statement.loop [i] `T.serial
+        [Argument.pos (Value.integer ↑v), Argument.pos (Value.integer ↑(v + 1))] (syncWarpStmt :: S) :: ss)
+        (p.frame σ) = .ok () := hchk
+    simp [Walk.leaf, hchk', Unroll.unit]
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = _
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+private theorem cutInWithPhase_nested_unit_sync_warp (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    {i₁ i₂ : Name} {v₁ v₂ k : Nat} {S ss : List Statement} {hd : Emission} {tl : List Emission}
+    (ht : p.terminal = none)
+    (htodo : p.todo = Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss)
+    (hv₁ : v₁ + 1 < 2 ^ 31) (hv₂ : v₂ + 1 < 2 ^ 31)
+    (hfix₁ : f.fixed.contains i₁ = Bool.false)
+    (hfix₂ : (i₁ :: f.fixed).contains i₂ = Bool.false)
+    (hres : (Cursor.start (Unroll.enter (Unroll.enter f i₁ v₁) i₂ v₂) S p.signals).resolveWarpBarrier
+        slot.named syncWarpStmt ctx.agent =
+        .ok (.emitGroup hd tl (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter f i₁ v₁) i₂ v₂) S p.signals).warpBarrierNext syncWarpStmt k)))) :
+    cutInWithPhase slot ctx layout p f =
+      .ok (.emitGroup hd tl (fun _ => .ok {
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: f.names
+        fixed := f.fixed
+        floats := f.floats
+        todo := Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (if k % 2 = 0 then syncWarpStmt :: S else S)] :: ss
+        signals := p.signals
+        pending := none
+        terminal := none })) := by
+  have hu₁ := unitHead_nested_syncWarp p.signals i₁ i₂ v₁ v₂ S hv₁ hv₂
+  have hu₂ := unitHead_syncWarp p.signals i₂ v₂ S hv₂
+  cases p with
+  | mk names fixed floats todo signals pending terminal =>
+    dsimp only at ht htodo hres hu₁ hu₂
+    subst ht htodo
+    rw [cutInWithPhase]
+    dsimp only
+    split
+    · rename_i i' v' Rb t S' hu'
+      rw [hu₁] at hu'
+      cases hu'
+      simp only [hfix₁, Bool.false_eq_true, ↓reduceIte, stmtsFx, Fx.ok, hu₂, Option.isSome_some]
+      rw [cutInWithPhase_unit_sync_warp slot ctx layout _ (Unroll.enter f i₁ v₁)
+        (i := i₂) (v := v₂) (k := k) (S := S) (ss := []) rfl rfl hv₂ hfix₂ hres]
+      simp only [Functor.map, Except.map, mapNext]
+      congr 2
+      funext _
+      simp only [Function.comp_apply, bind, Except.bind]
+      rw [exitAtWithPhase_phase_cons _ _ i₁ v₁ ss (k + 1) _ (by rfl) (by rfl) (by rfl)]
+      simp only [Unroll.exitTo]
+      split <;> rfl
+    · rename_i hu'
+      rw [hu₁] at hu'
+      cases hu'
+
+/-- Doubly nested `T.serial` unit `programWithPhase` step at `T.sync_warp()` (K27 `DC:62`
+`for token_idx_tail` / `for j` and K28 `DC:297` `for token_idx` / `for i` shape):
+emits `WarpSyncCut.half` and propagates `(WarpSyncCut.phaseName, .integer (k + 1))` out of BOTH
+nested loop units via two compositions of `exitAtWithPhase`. -/
+theorem programWithPhase_next_nested_unit_sync_warp {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {i₁ i₂ : Name} {v₁ v₂ k : Nat} {S ss : List Statement} {σ : DistState}
+    {hd : Emission} {tl : List Emission}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss)
+    (hv₁ : v₁ + 1 < 2 ^ 31) (hv₂ : v₂ + 1 < 2 ^ 31)
+    (hfix₁ : p.fixed.contains i₁ = Bool.false)
+    (hfix₂ : (i₁ :: p.fixed).contains i₂ = Bool.false)
+    (hres : (Cursor.start (Unroll.enter (Unroll.enter (p.frame σ) i₁ v₁) i₂ v₂) S p.signals).resolveWarpBarrier
+        slot.named syncWarpStmt ctx.agent =
+        .ok (.emitGroup hd tl (fun _ => .ok ((Cursor.start (Unroll.enter (Unroll.enter (p.frame σ) i₁ v₁) i₂ v₂) S p.signals).warpBarrierNext syncWarpStmt k)))) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) σ =
+      .emitGroup hd tl (fun _ => .ok { p with
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: p.names
+        todo := Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (if k % 2 = 0 then syncWarpStmt :: S else S)] :: ss }) := by
+  have hu₁ := unitHead_nested_syncWarp p.signals i₁ i₂ v₁ v₂ S hv₁ hv₂
+  have hstop : Unroll.stop p.signals (Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)]) = Bool.true := by
+    simp [Unroll.stop, hu₁]
+  have hcut : cutInWithPhase slot ctx layout
+      (Nested.resume p (Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss)) (p.frame σ) =
+      .ok (.emitGroup hd tl (fun _ => .ok { p with
+        names := (WarpSyncCut.phaseName, .integer (k + 1)) :: p.names
+        todo := Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (if k % 2 = 0 then syncWarpStmt :: S else S)] :: ss })) := by
+    rw [cutInWithPhase_nested_unit_sync_warp slot ctx layout
+      (Nested.resume p (Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss)) (p.frame σ)
+      (i₁ := i₁) (i₂ := i₂) (v₁ := v₁) (v₂ := v₂) (k := k) (S := S) (ss := ss)
+      (by simp [Nested.resume, hterm]) (by simp [Nested.resume]) hv₁ hv₂ hfix₁ hfix₂ hres]
+    cases p with
+    | mk names fixed floats todo signals pending terminal =>
+      dsimp only [Cursor.frame] at hpend hterm ⊢
+      subst hpend hterm
+      rfl
+  have hchk : checkWithPhase slot ctx layout p
+      (Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss) (p.frame σ) = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, bind, Except.bind]
+    have hstop' : Unroll.stop p.signals (Statement.loop [i₁] `T.serial
+        [Argument.pos (Value.integer ↑v₁), Argument.pos (Value.integer ↑(v₁ + 1))]
+        [Unroll.unit i₂ v₂ (syncWarpStmt :: S)]) = Bool.true := hstop
+    change (CursorWhile.walkSWith ctx p.signals (checkWithPhase slot ctx layout p) lib
+      (CursorWhile.walkWhile ctx p.signals (checkWithPhase slot ctx layout p) lib fuel) none none
+      (Statement.loop [i₁] `T.serial [Argument.pos (Value.integer ↑v₁), Argument.pos (Value.integer ↑(v₁ + 1))]
+        [Unroll.unit i₂ v₂ (syncWarpStmt :: S)]) (ss ++ []) _).run (p.frame σ) = _
+    simp only [CursorWhile.walkSWith, hstop', ↓reduceIte, List.append_nil]
+    have hchk' : checkWithPhase slot ctx layout p (Statement.loop [i₁] `T.serial
+        [Argument.pos (Value.integer ↑v₁), Argument.pos (Value.integer ↑(v₁ + 1))]
+        [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss) (p.frame σ) = .ok () := hchk
+    simpa [Walk.leaf, Unroll.unit] using congrArg (·.map fun _ => (p.frame σ, Unroll.unit i₁ v₁ [Unroll.unit i₂ v₂ (syncWarpStmt :: S)] :: ss)) hchk'
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = _
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+/-- `while (True)` round `programWithPhase` step (K28 `DC:285` `T.warp_any` shape): with `fuel + 1`,
+`CursorWhile.walkWhile` peels one round, executes the shared-exchange write `.assign dst val`,
+stops at `T.sync_warp()`, and emits `WarpSyncCut.half` with the remaining round body followed by
+the loop statement. -/
+theorem programWithPhase_walk_while_true_assign_sync_warp {slot : UnifiedLaunch.CutSlot}
+    {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat}
+    {lib : Ops.Library} {p : Cursor} {dst : Place} {val : Value} {S ss : List Statement}
+    {σ : DistState} {f₁ : Expr.Frame} {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = .whileLoop (.boolean Bool.true) (.assign dst val :: syncWarpStmt :: S) :: ss)
+    (hstopW : Unroll.stop p.signals (.assign dst val) = Bool.false)
+    (hctrlW : CursorWhile.hasStopOrCtrl p.signals [.assign dst val] = Bool.false)
+    (hstep : (stmtFx ctx (.assign dst val) lib).run (p.frame σ) = .ok f₁)
+    (hres : (Cursor.start f₁
+        (S ++ [.whileLoop (.boolean Bool.true) (.assign dst val :: syncWarpStmt :: S)] ++ ss)
+        p.signals).resolveWarpBarrier slot.named syncWarpStmt ctx.agent = .ok ev) :
+    let loopStmt := Statement.whileLoop (.boolean Bool.true) (.assign dst val :: syncWarpStmt :: S)
+    (walkWithPhase slot ctx layout (fuel + 1) p lib).run (p.frame σ) =
+        .ok (f₁, syncWarpStmt :: (S ++ loopStmt :: ss)) ∧
+      (programWithPhase slot ctx layout (fuel + 1) lib).next (.ok p) σ = ev := by
+  intro loopStmt
+  have hstop : Unroll.stop p.signals syncWarpStmt = Bool.true := by
+    simp [Unroll.stop, syncWarpStmt, Cursor.site]
+  have hbodyStop : CursorWhile.hasStopOrCtrl p.signals (.assign dst val :: syncWarpStmt :: S) = Bool.true := by
+    simp [CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested, syncWarpStmt,
+      show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop]
+  have hcut : cutInWithPhase slot ctx layout
+      (Nested.resume p (syncWarpStmt :: (S ++ loopStmt :: ss))) f₁ = .ok ev := by
+    rw [cutInWithPhase_sync_warp slot ctx layout
+      (Nested.resume p (syncWarpStmt :: (S ++ loopStmt :: ss))) f₁
+      (ss := S ++ loopStmt :: ss) (by simp [Nested.resume, hterm]) (by simp [Nested.resume])]
+    simpa [loopStmt, List.append_assoc] using hres
+  have hchk : checkWithPhase slot ctx layout p (syncWarpStmt :: (S ++ loopStmt :: ss)) f₁ = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout (fuel + 1) p lib).run (p.frame σ) =
+      .ok (f₁, syncWarpStmt :: (S ++ loopStmt :: ss)) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, bind, Except.bind]
+    rw [if_pos hbodyStop]
+    simp only [CursorWhile.walkWhile, Walk.cond, Expr.eval, pure, Except.pure, bind, Except.bind,
+      CursorWhile.walkLWith, CursorWhile.walkSWith,
+      hstopW, hctrlW, Bool.false_eq_true, ↓reduceIte, Walk.seq, hstep,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      Walk.leaf, List.append_nil]
+    have hchk' : checkWithPhase slot ctx layout p
+        (Statement.invoke `T.sync_warp [] :: (S ++ Statement.whileLoop (Value.boolean Bool.true)
+          (Statement.assign dst val :: Statement.invoke `T.sync_warp [] :: S) :: ss)) f₁ = .ok () := hchk
+    simp [hchk', loopStmt, syncWarpStmt]
+  refine ⟨hwalk, ?_⟩
+  show ((walkWithPhase slot ctx layout (fuel + 1) p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+/-- Post-barrier `programWithPhase` completion: when `walkWithPhase` drains `p.todo` to `[]` with
+final frame `f₁`, `programWithPhase.next (.ok p) σ = .finish`. -/
+theorem programWithPhase_next_finish_of_walk {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {σ : DistState} {f₁ : Expr.Frame}
+    (hterm : p.terminal = none)
+    (hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (f₁, [])) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) σ = .finish := by
+  have hcut : cutInWithPhase slot ctx layout (Nested.resume p []) f₁ = .ok .finish := by
+    cases p with
+    | mk names fixed floats todo signals pending terminal =>
+      dsimp only at hterm
+      subst hterm
+      rw [cutInWithPhase]
+      simp [Nested.resume, UnifiedLaunch.cutAfterWith, Cursor.rest]
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = .finish
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
 end WarpShuffleShared
 end VeriTile.TileLang.Scale
