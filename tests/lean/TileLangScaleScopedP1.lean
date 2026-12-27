@@ -135,4 +135,44 @@ private def launch (p : Program) : String :=
 -- only when the next statement clears them.
 #guard launch VeriTile.Bench.References.CombinePatched.programP1 == "only scalar allocations inside serial loops"
 
+/-! ## #2804 item 3 option 3(b): K25.14 and K26.13 records on `Program.threadBody`'s allocation list
+
+DL-162 and the `#85` top-level `Program.allocations` refusals stay unchanged. -/
+
+private def k2514Record : Allocation :=
+  ⟨`shared_channel_tail_idx, .shared (.list [.ident `num_ranks]) (.string "int32")⟩
+
+private def k2613Record : Allocation :=
+  ⟨`shared_channel_tail_idx, .shared (.list [.ident `num_ranks]) (.string "int32")⟩
+
+private def wrongDtypeTailIdxRecord : Allocation :=
+  ⟨`shared_channel_tail_idx, .shared (.list [.ident `num_ranks]) (.string "int64")⟩
+
+private def wrongShapeTailIdxRecord : Allocation :=
+  ⟨`shared_channel_tail_idx, .shared (.list [.integer 32]) (.string "int32")⟩
+
+-- K25.14 (DD:445) is on `DispatchPatched.programP1P2.threadBody`'s allocation list (15 records);
+-- wrong dtype (`"int64"`) and wrong shape (`[32]`) records are not.
+#guard match VeriTile.Bench.References.DispatchPatched.programP1P2.threadBody with
+  | .ok tb => tb.allocs.length == 15 && tb.allocs.contains k2514Record &&
+      !tb.allocs.contains wrongDtypeTailIdxRecord && !tb.allocs.contains wrongShapeTailIdxRecord
+  | .error _ => Bool.false
+
+-- K26.13 (DD:687) is on `CachedDispatchPatched.programP1.threadBody`'s allocation list (14 records);
+-- wrong dtype (`"int64"`) and wrong shape (`[32]`) records are not.
+#guard match VeriTile.Bench.References.CachedDispatchPatched.programP1.threadBody with
+  | .ok tb => tb.allocs.length == 14 && tb.allocs.contains k2613Record &&
+      !tb.allocs.contains wrongDtypeTailIdxRecord && !tb.allocs.contains wrongShapeTailIdxRecord
+  | .error _ => Bool.false
+
+-- `#85` top-level `Program.allocations` refusals stay unchanged on nested K25/K26 launch bodies.
+#guard VeriTile.Bench.References.DispatchPatched.programP1P2.allocations matches
+  .error "a nested allocation; #85 admits only top-level statements of the launch body"
+#guard VeriTile.Bench.References.CachedDispatchPatched.programP1.allocations matches
+  .error "a nested allocation; #85 admits only top-level statements of the launch body"
+
+-- DL-162 stays unchanged: K28's uncleared loop-local buffers still refuse in `Program.threadBody`.
+#guard VeriTile.Bench.References.CombinePatched.programP1.threadBody matches
+  .error "only scalar allocations inside serial loops"
+
 end TileLangScaleScopedP1Tests
