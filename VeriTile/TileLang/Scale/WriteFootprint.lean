@@ -1862,14 +1862,19 @@ end VeriTile.TileLang.Scale
 
 UNSIGNED, additive, no claim.
 
-- **(a) Cells.** `Pinned P f`: every name of `P` is a fixed name of `f` bound to its value in
-  `P`. Fixed names are never reassigned (`assign` refuses them) and never shadowed by a loop
-  binder (`loopPlan`, `dynPlan`), so a walk keeps `Pinned P` as long as no allocation in its
-  code is named in `P` (`NoPinAlloc`). `Unroll.program_segment_cells`: every write of the
-  program segment at `p` is a non-global cell, or the cell `indexCell f n cs` of an indexed
-  store `n[cs] = …` or `n[cs] op= …` of the code (`StoreAt`), at a frame `f` that pins `P`, or a
-  write of the contract of a call of the code at such a frame (`CellOf`). So a caller that pins
-  the thread index and the buffer bindings reads off the column a segment may write.
+- **(a) Cells.** `Pinned P f`: every name of `P` is bound in `f` to its value in `P` (a
+  lookup; the name need not be a fixed name, so a thread index bound by an assignment before
+  the segment can be pinned). `NoPinBind P L`: no statement of `L` binds a name of `P`
+  (`Statement.binders`: a variable assignment, also an allocation, a variable update, an
+  unpack target, a loop binder). Under it every step, allocation and loop scope of the walk
+  keeps `Pinned P` (`step_pins`, `allocFx_pin`, `loopPlan_binders`, `dynamic_binder`).
+  `Unroll.program_segment_cells`: every write of the program segment at `p` is a non-global
+  cell, or the cell `indexCell f n cs` of an indexed store `n[cs] = …` or `n[cs] op= …` of the
+  code (`StoreAt`), at a frame `f` that pins `P`, or a write of the contract of a call of the
+  code at such a frame (`CellOf`). So a caller that pins the thread index and the buffer
+  bindings at a cursor whose remaining code rebinds none of them reads off the column a segment
+  may write. For K23 (#2597): `tx` (bound by `tidL`) and `rank` (bound by `factsL`) can be
+  pinned at every cursor after those assignments, provided the remaining code binds neither.
 - **(b) `T.st` value.** `Cursor.resolveSt_value`: a successful `T.st` cut emits one store of the
   cell `MemCut.storeCell v` (or `signalCell v` for a declared signal word), where `v` is the
   value operand evaluated at the cursor's frame, at the cell its `dst` operand resolves to.
@@ -1921,13 +1926,27 @@ end VeriTile.TileLang
 namespace VeriTile.TileLang.Exec
 open Lean VeriTile.Dist Expr
 
-/-- UNSIGNED (#2804 P17c). Every name of `P` is a fixed name of `f`, bound to its value. -/
+/-- UNSIGNED (#2804 P17c, #3001 review F1). Every name of `P` is bound in `f` to its value in
+`P`. It need not be a fixed name. -/
 def Pinned (P : List (Name × Scalar)) (f : Frame) : Prop :=
-  ∀ n v, (n, v) ∈ P → n ∈ f.fixed ∧ f.names.lookup n = some v
+  ∀ n v, (n, v) ∈ P → f.names.lookup n = some v
 
-/-- UNSIGNED (#2804 P17c). No allocation of the code `L` is named in `P`. -/
-def NoPinAlloc (P : List (Name × Scalar)) (L : List Statement) : Prop :=
-  ∀ n x, Statement.assign (.variable n) x ∈ L → ∀ v, (n, v) ∉ P
+/-- UNSIGNED (#2804 P17c, #3001 review F1). The names a statement binds in its frame: the target
+of a variable assignment (an allocation is one) or of a variable update, the unpack targets, and
+the binders of a loop. -/
+def _root_.VeriTile.TileLang.Statement.binders : Statement → List Name
+  | .assign (.variable n) _ => [n]
+  | .assign (.unpack ns) _ => ns
+  | .update (.variable n) _ _ => [n]
+  | s@(.loop ..) =>
+    match s.loopForm with
+    | .ok l => l.ranges.map (·.binder)
+    | .error _ => []
+  | _ => []
+
+/-- UNSIGNED (#2804 P17c, #3001 review F1). No statement of the code `L` binds a name of `P`. -/
+def NoPinBind (P : List (Name × Scalar)) (L : List Statement) : Prop :=
+  ∀ s ∈ L, ∀ n ∈ s.binders, ∀ v, (n, v) ∉ P
 
 /-- UNSIGNED (#2804 P17c). `L` stores to `n[cs]`, by an indexed assignment or update. -/
 def StoreAt (L : List Statement) (n : Name) (cs : List Index) : Prop :=
@@ -1948,7 +1967,7 @@ to `n` selects lies in `r`'s space and region. -/
 theorem indexCell_pinned {P : List (Name × Scalar)} {f : Frame} (h : Pinned P f) {n : Name}
     {r : Region} (hn : (n, Scalar.region r) ∈ P) {cs : List Index} {q : Addr}
     (hq : q ∈ indexCell f n cs) : q.space = r.base.space ∧ q.region = r.base.region := by
-  have hl := (h n _ hn).2
+  have hl := h n _ hn
   unfold indexCell at hq
   split at hq
   · rename_i d hd
@@ -1986,41 +2005,22 @@ theorem lookup_append_of {α : Type} {n : Name} :
     simp only [List.cons_append, List.lookup, hb]
     exact lookup_append_of l fun x hx => h x (by simp [hx])
 
-/-- UNSIGNED (#2804 P17c). Bindings of names outside the fixed names keep `Pinned`. -/
+/-- UNSIGNED (#2804 P17c). Bindings of names outside `P` keep `Pinned`. -/
 theorem pinned_bind {P : List (Name × Scalar)} {f : Frame} (bs : List (Name × Scalar))
-    (hb : ∀ x ∈ bs, x.1 ∉ f.fixed) (h : Pinned P f) (fx : List Name) :
+    (hb : ∀ x ∈ bs, ∀ v, (x.1, v) ∉ P) (h : Pinned P f) (fx : List Name) :
     Pinned P { f with names := bs ++ f.names, fixed := fx ++ f.fixed } := by
   intro n v hm
-  obtain ⟨h1, h2⟩ := h n v hm
-  refine ⟨List.mem_append_right _ h1, ?_⟩
   show (bs ++ f.names).lookup n = some v
-  rw [lookup_append_of _ fun x hx e => hb x hx (e ▸ h1)]
-  exact h2
-
-/-- UNSIGNED (#2804 P17c). The fixed names of `f`, and their bindings, are kept in `g`. -/
-def KeepsFixed (f g : Frame) : Prop :=
-  ∀ n ∈ f.fixed, n ∈ g.fixed ∧ g.names.lookup n = f.names.lookup n
-
-theorem KeepsFixed.pinned {P : List (Name × Scalar)} {f g : Frame} (hk : KeepsFixed f g)
-    (h : Pinned P f) : Pinned P g := by
-  intro n v hm
-  obtain ⟨h1, h2⟩ := h n v hm
-  obtain ⟨h3, h4⟩ := hk n h1
-  exact ⟨h3, h4.trans h2⟩
-
-theorem KeepsFixed.trans {f g h : Frame} (a : KeepsFixed f g) (b : KeepsFixed g h) :
-    KeepsFixed f h := by
-  intro n hn
-  obtain ⟨h1, h2⟩ := a n hn
-  obtain ⟨h3, h4⟩ := b n h1
-  exact ⟨h3, h4.trans h2⟩
+  rw [lookup_append_of _ fun x hx e => hb x hx v (e ▸ hm)]
+  exact h n v hm
 
 open private assign from VeriTile.TileLang.DSL.Expr in
 open private assign_index from VeriTile.TileLang.Exec.Footprint in
-/-- UNSIGNED (#2804 P17c). An assignment keeps the fixed names and their bindings: a
-variable assignment refuses a fixed name, an element assignment changes memory only. -/
-theorem assign_keepsFixed {f f' : Frame} {dst : Place} {v : Scalar}
-    (h : assign f dst v = .ok f') : KeepsFixed f f' := by
+/-- UNSIGNED (#2804 P17c, #3001 review F1). An assignment keeps `Pinned P` unless it is a
+variable assignment to a name of `P`: it prepends one binding, or changes memory only. -/
+theorem assign_pins {P : List (Name × Scalar)} {f f' : Frame} {dst : Place} {v : Scalar}
+    (hd : ∀ id, dst = .variable id → ∀ w, (id, w) ∉ P) (h : assign f dst v = .ok f')
+    (hp : Pinned P f) : Pinned P f' := by
   revert h
   unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.assign
   intro h
@@ -2029,7 +2029,6 @@ theorem assign_keepsFixed {f f' : Frame} {dst : Place} {v : Scalar}
     simp only [bind, Except.bind, pure, Except.pure] at h
     split at h
     · cases h
-    rename_i hid
     repeat' split at h
     all_goals first
       | (cases h; done)
@@ -2037,29 +2036,34 @@ theorem assign_keepsFixed {f f' : Frame} {dst : Place} {v : Scalar}
       | skip
     all_goals
       cases h
-      intro n hn
-      have hne : n ≠ id := fun e => hid (e ▸ hn)
+      intro n w hm
+      have hne : n ≠ id := fun e => hd id rfl w (e ▸ hm)
       have hb : (n == id) = Bool.false := by simpa using hne
-      exact ⟨hn, by simp only [List.lookup, hb]⟩
+      show List.lookup n (_ :: f.names) = some w
+      simp only [List.lookup, hb]
+      exact hp n w hm
   · rename_i id coords
     obtain ⟨p, c, rfl, -, -⟩ := assign_index f f.memory id coords v rfl f' h
-    exact fun n hn => ⟨hn, rfl⟩
+    exact hp
   · cases h
 
 open private assign from VeriTile.TileLang.DSL.Expr in
-theorem foldl_assign_keepsFixed :
-    ∀ (l : List (Name × Scalar)) {f f' : Frame},
-      l.foldlM (fun g p => assign g (.variable p.1) p.2) f = .ok f' → KeepsFixed f f'
-  | [], f, f', h => by cases h; exact fun n hn => ⟨hn, rfl⟩
-  | x :: xs, f, f', h => by
+theorem foldl_assign_pins {P : List (Name × Scalar)} :
+    ∀ (l : List (Name × Scalar)) {f f' : Frame}, (∀ x ∈ l, ∀ w, (x.1, w) ∉ P) →
+      l.foldlM (fun g p => assign g (.variable p.1) p.2) f = .ok f' → Pinned P f → Pinned P f'
+  | [], f, f', _, h, hp => by cases h; exact hp
+  | x :: xs, f, f', hl, h, hp => by
     simp only [List.foldlM_cons] at h
     obtain ⟨g, hg, h⟩ := bind_ok h
-    exact (assign_keepsFixed hg).trans (foldl_assign_keepsFixed xs h)
+    exact foldl_assign_pins xs (fun y hy => hl y (by simp [hy])) h
+      (assign_pins (fun id e w => by cases e; exact hl x (by simp) w) hg hp)
 
 open private assign from VeriTile.TileLang.DSL.Expr in
-/-- UNSIGNED (#2804 P17c). An expression statement keeps the fixed names and their bindings. -/
-theorem step_keepsFixed {f f' : Frame} {s : Statement} (h : Expr.step f s = .ok f') :
-    KeepsFixed f f' := by
+/-- UNSIGNED (#2804 P17c, #3001 review F1). An expression statement that binds no name of `P`
+keeps `Pinned P`. -/
+theorem step_pins {P : List (Name × Scalar)} {f f' : Frame} {s : Statement}
+    (hs : ∀ n ∈ s.binders, ∀ w, (n, w) ∉ P) (h : Expr.step f s = .ok f') (hp : Pinned P f) :
+    Pinned P f' := by
   unfold Expr.step at h
   split at h
   · obtain ⟨vs, -, h⟩ := bind_ok h
@@ -2067,10 +2071,11 @@ theorem step_keepsFixed {f f' : Frame} {s : Statement} (h : Expr.step f s = .ok 
     repeat' split at h
     all_goals first
       | cases h
-      | exact foldl_assign_keepsFixed _ h
+      | exact foldl_assign_pins _ (fun x hx w => hs x.1 (List.of_mem_zip hx).1 w) h hp
   all_goals first
     | cases h
-    | (obtain ⟨v, -, h⟩ := bind_ok h; exact assign_keepsFixed h)
+    | (obtain ⟨v, -, h⟩ := bind_ok h
+       exact assign_pins (fun id e w => by cases e <;> exact hs _ (by simp [Statement.binders]) w) h hp)
     | (dsimp only at h
        split at h
        all_goals first
@@ -2078,7 +2083,8 @@ theorem step_keepsFixed {f f' : Frame} {s : Statement} (h : Expr.step f s = .ok 
          | (obtain ⟨old, -, h⟩ := bind_ok h
             obtain ⟨w, -, h⟩ := bind_ok h
             obtain ⟨u, -, h⟩ := bind_ok h
-            exact assign_keepsFixed h))
+            exact assign_pins (fun id e w => by cases e <;> exact hs _ (by simp [Statement.binders]) w)
+              h hp))
 
 namespace FxPin
 variable {I O M : Frame → Prop} {Q : Addr → Prop}
@@ -2132,31 +2138,23 @@ theorem counter {body : Fx} (h : FxPin I I Q body) (c : Value) (code : List Stat
   · exact cond fun _ _ _ _ => mono (iter _ fun _ _ =>
       seq h (cond fun _ _ _ _ => ok fun _ h => h.1)) (fun _ h => h.1) (fun _ h => h)
 
-/-- UNSIGNED (#2804 P17c). A loop scope whose binders are not fixed keeps `Pinned` and the
-frame's fixed names. -/
-theorem scope {P : List (Name × Scalar)} {fx : List Name} {bs : List (Name × Scalar)} {body : Fx}
-    (hbs : ∀ x ∈ bs, x.1 ∉ fx) (hb : FxPin (Pinned P) (Pinned P) Q body) :
-    FxPin (fun f => Pinned P f ∧ f.fixed = fx) (fun f => Pinned P f ∧ f.fixed = fx) Q
-      (Fx.scope bs body) where
+/-- UNSIGNED (#2804 P17c). A loop scope whose binders are not named in `P` keeps `Pinned P`. -/
+theorem scope {P : List (Name × Scalar)} {bs : List (Name × Scalar)} {body : Fx}
+    (hbs : ∀ x ∈ bs, ∀ v, (x.1, v) ∉ P) (hb : FxPin (Pinned P) (Pinned P) Q body) :
+    FxPin (Pinned P) (Pinned P) Q (Fx.scope bs body) where
   keeps f f' h hr := by
     obtain ⟨g, -, hr⟩ := bind_ok hr
     cases hr; exact h
-  writes f h p hp :=
-    hb.writes _ (pinned_bind bs (fun x hx => h.2 ▸ hbs x hx) h.1 _) p hp
+  writes f h p hp := hb.writes _ (pinned_bind bs hbs h _) p hp
 
 end FxPin
 
-/-- UNSIGNED (#2804 P17c). A loop plan binds no fixed name. -/
-theorem loopPlan_unfixed {f : Frame} {loop : LoopForm} {plan : List (List (Name × Scalar))}
-    (h : loopPlan f loop = .ok plan) : ∀ bs ∈ plan, ∀ x ∈ bs, x.1 ∉ f.fixed := by
+/-- UNSIGNED (#2804 P17c, #3001 review F1). A loop plan binds only the loop's binders. -/
+theorem loopPlan_binders {f : Frame} {loop : LoopForm} {plan : List (List (Name × Scalar))}
+    (h : loopPlan f loop = .ok plan) : ∀ bs ∈ plan, ∀ x ∈ bs, x.1 ∈ loop.ranges.map (·.binder) := by
   obtain ⟨sched, ranges, lbody⟩ := loop
   unfold loopPlan loopPlanWith at h
-  have hc : ∀ r ∈ ranges, r.binder ∉ f.fixed := by
-    intro r hr hrf
-    simp at h
-    rw [if_neg (fun h' => h'.2 r hr hrf)] at h
-    cases h
-  intro bs hbs x hx hfx
+  intro bs hbs x hx
   cases sched
   all_goals
     simp only [bind, Except.bind] at h
@@ -2168,17 +2166,15 @@ theorem loopPlan_unfixed {f : Frame} {loop : LoopForm} {plan : List (List (Name 
   all_goals first
     | (simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
        subst hx
-       exact hc _ (by simp) hfx)
-    | (obtain ⟨h1, -⟩ := List.of_mem_zip hx
-       obtain ⟨r, hr, e⟩ := List.mem_map.1 h1
-       exact hc r hr (e ▸ hfx))
+       simp)
+    | exact (List.of_mem_zip hx).1
 
 section
 variable {ctx : Worker} {lib : Ops.Library} {P : List (Name × Scalar)} {L : List Statement}
 
-theorem stepFx_pin (s : Statement) (hs : s ∈ L) :
+theorem stepFx_pin (hA : NoPinBind P L) (s : Statement) (hs : s ∈ L) :
     FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (stepFx s) where
-  keeps f f' h hr := (step_keepsFixed hr).pinned h
+  keeps f f' h hr := step_pins (hA s hs) hr h
   writes f h p hp := by
     cases s with
     | assign dst x =>
@@ -2207,10 +2203,11 @@ theorem allocFx_pin (a : Allocation) (ha : ∀ v, (a.name, v) ∉ P) :
       cases hr
     all_goals
       intro n v hm
-      obtain ⟨h1, h2⟩ := h n v hm
       have hne : n ≠ a.name := fun e => ha v (e ▸ hm)
       have hb : (n == a.name) = Bool.false := by simpa using hne
-      exact ⟨List.mem_cons_of_mem _ h1, by simp only [List.lookup, hb]; exact h2⟩
+      show List.lookup n (_ :: f.names) = some v
+      simp only [List.lookup, hb]
+      exact h n v hm
   writes _ _ p hp := by simp [allocFx] at hp
 
 theorem invokeFx_pin (n : Name) (args : List Argument) (hs : Statement.invoke n args ∈ L) :
@@ -2229,30 +2226,30 @@ theorem invokeFx_pin (n : Name) (args : List Argument) (hs : Statement.invoke n 
 mutual
 /-- UNSIGNED (#2804 P17c). **(a), statements.** A statement all of whose nested statements lie
 in `L` keeps `Pinned P` and writes only cells of `CellOf ctx lib P L`. -/
-theorem stmtFx_pin (hA : NoPinAlloc P L) :
+theorem stmtFx_pin (hA : NoPinBind P L) :
     ∀ (s : Statement), (∀ t ∈ s.subs, t ∈ L) →
       FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (stmtFx ctx s lib)
   | .assign dst x, hL => by
     have hs := hL _ (Statement.mem_subs_self _)
     cases dst <;> cases x
     all_goals first
-      | exact stepFx_pin _ hs
+      | exact stepFx_pin hA _ hs
       | (simp only [stmtFx]
          split
          · rename_i a ha
            have he := List.find?_some ha
            simp only [beq_iff_eq] at he
-           exact allocFx_pin a (by rw [he]; exact hA _ _ hs)
-         · exact stepFx_pin _ hs)
-  | .annotate .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .update .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
+           exact allocFx_pin a (by rw [he]; exact hA _ hs _ (by simp [Statement.binders]))
+         · exact stepFx_pin hA _ hs)
+  | .annotate .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .update .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
   | .invoke n args, hL => invokeFx_pin n args (hL _ (Statement.mem_subs_self _))
-  | .ret .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .kernel .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .role .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .assertStatic .., hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .breakLoop, hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
-  | .continueLoop, hL => stepFx_pin _ (hL _ (Statement.mem_subs_self _))
+  | .ret .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .kernel .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .role .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .assertStatic .., hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .breakLoop, hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
+  | .continueLoop, hL => stepFx_pin hA _ (hL _ (Statement.mem_subs_self _))
   | .whileLoop cv code, hL =>
     FxPin.counter (stmtsFx_pin hA code (fun t h => hL t (by simp [Statement.subs, h]))) cv code
   | .branch c yes no, hL => by
@@ -2266,14 +2263,17 @@ theorem stmtFx_pin (hA : NoPinAlloc P L) :
   | .loop bs iter args code, hL => by
     simp only [stmtFx]
     split
-    · refine FxPin.cond fun f plan _ hf => FxPin.mono (I := fun g => Pinned P g ∧ g.fixed = f.fixed)
-        (FxPin.iter plan fun b hb => FxPin.scope (loopPlan_unfixed hf b hb)
+    · rename_i l hl
+      have hB := hA _ (hL _ (Statement.mem_subs_self _))
+      refine FxPin.cond fun f plan _ hf => FxPin.mono
+        (FxPin.iter plan fun b hb => FxPin.scope
+          (fun x hx v => hB x.1 (by simp only [Statement.binders, hl]; exact loopPlan_binders hf b hb x hx) v)
           (stmtsFx_pin hA code (fun t h => hL t (by simp [Statement.subs, h]))))
-        (fun _ h => h) (fun _ h => h.1)
+        (fun _ h => h.1) (fun _ h => h)
     · exact FxPin.fail _
 
 /-- UNSIGNED (#2804 P17c). **(a), statement lists.** -/
-theorem stmtsFx_pin (hA : NoPinAlloc P L) :
+theorem stmtsFx_pin (hA : NoPinBind P L) :
     ∀ (ss : List Statement), (∀ t ∈ Statement.subsL ss, t ∈ L) →
       FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (stmtsFx ctx ss lib)
   | [], _ => FxPin.ok fun _ h => h
@@ -2336,7 +2336,7 @@ theorem writeback_pin (pending : Option LocalWord) :
     · exact FxPin.fail _
   · exact FxPin.fail _
 
-theorem flat_pin (hA : NoPinAlloc P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
+theorem flat_pin (hA : NoPinBind P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (hL : ∀ t ∈ Statement.subsL p.todo, t ∈ L) :
     WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (Nested.flat ctx layout p lib) := by
   have h : FxPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (p.checkedEffect ctx layout lib) := by
@@ -2360,11 +2360,11 @@ theorem flat_pin (hA : NoPinAlloc P L) (layout : Addr → Option Frontend.Signal
 
 namespace Unroll
 
-theorem scopeW_pin {O : Frame → Prop} {fx : List Name} {i : Name} {v : Nat} {W : Walk}
-    {κ : Frame → List Statement → Walk} (hi : i ∉ fx)
+theorem scopeW_pin {O : Frame → Prop} {i : Name} {v : Nat} {W : Walk}
+    {κ : Frame → List Statement → Walk} (hi : ∀ w, (i, w) ∉ P)
     (hW : WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) W)
-    (hκ : ∀ g r, WalkPin (fun f => Pinned P f ∧ f.fixed = fx) O (· ∈ CellOf ctx lib P L) (κ g r)) :
-    WalkPin (fun f => Pinned P f ∧ f.fixed = fx) O (· ∈ CellOf ctx lib P L) (scopeW i v W κ) where
+    (hκ : ∀ g r, WalkPin (Pinned P) O (· ∈ CellOf ctx lib P L) (κ g r)) :
+    WalkPin (Pinned P) O (· ∈ CellOf ctx lib P L) (scopeW i v W κ) where
   keeps f f' h hr := by
     obtain ⟨fr, hfr, rfl⟩ := Walk.map_ok hr
     obtain ⟨gr, -, hk⟩ := bind_ok hfr
@@ -2373,7 +2373,7 @@ theorem scopeW_pin {O : Frame → Prop} {fx : List Name} {i : Name} {v : Nat} {W
   writes f h p hp := by
     simp only [Walk.fx, scopeW, Set.mem_union] at hp
     rcases hp with hp | hp
-    · exact hW.writes _ (pinned_bind [(i, .integer v)] (by simpa [h.2] using hi) h.1 [i]) p hp
+    · exact hW.writes _ (pinned_bind [(i, .integer v)] (by simpa using hi) h [i]) p hp
     · split at hp
       · rename_i gr _
         exact (hκ gr.1 gr.2).writes { f with memory := gr.1.memory } h p hp
@@ -2381,10 +2381,10 @@ theorem scopeW_pin {O : Frame → Prop} {fx : List Name} {i : Name} {v : Nat} {W
 
 theorem dynK_pin {signals : List Name} {chk : List Statement → Frame → Except String Unit}
     {i : Name} {B : List Statement} {Wb : Walk} {after : List Statement} {K : Walk}
-    {fx : List Name} (hi : i ∉ fx)
-    (hK : WalkPin (fun f => Pinned P f ∧ f.fixed = fx) (Pinned P) (· ∈ CellOf ctx lib P L) K)
+    (hi : ∀ w, (i, w) ∉ P)
+    (hK : WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) K)
     (hB : WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) Wb) :
-    ∀ vs, WalkPin (fun f => Pinned P f ∧ f.fixed = fx) (Pinned P) (· ∈ CellOf ctx lib P L)
+    ∀ vs, WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L)
       (dynK ctx signals chk i B Wb after K vs)
   | [] => hK
   | v :: vs => scopeW_pin hi hB fun g r => by
@@ -2393,7 +2393,7 @@ theorem dynK_pin {signals : List Name} {chk : List Statement → Frame → Excep
       | cons t S =>
         simp only [iterCont]
         split
-        · exact WalkPin.cond fun _ _ _ _ => WalkPin.leaf (fun _ h => h.1.1) _ _
+        · exact WalkPin.cond fun _ _ _ _ => WalkPin.leaf (fun _ h => h.1) _ _
         · exact WalkPin.fail _
 
 theorem dynamic_subs {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
@@ -2407,9 +2407,26 @@ theorem dynamic_subs {signals : List Name} {s : Statement} {l : LoopForm} {i : N
     all_goals exact fun t ht => by simp [Statement.subs, ht]
   | _ => simp [dynamic?] at h
 
+/-- UNSIGNED (#2804 P17c, #3001 review F1). The binder of an unrolled loop is a binder of
+the loop statement. -/
+theorem dynamic_binder {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) : i ∈ s.binders := by
+  unfold dynamic? at h
+  split at h
+  · split at h
+    · rename_i l' hl
+      split at h
+      · split at h
+        · cases h
+          simp_all [Statement.binders]
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
 /-- UNSIGNED (#2804 P17c). **(a), the walk.** The walk of a cursor whose code (with every
 nested statement) lies in `L` keeps `Pinned P` and writes only cells of `CellOf ctx lib P L`. -/
-theorem walk_pin (hA : NoPinAlloc P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
+theorem walk_pin (hA : NoPinBind P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (hL : ∀ t ∈ Statement.subsL p.todo, t ∈ L) :
     WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) (walk ctx layout p lib) := by
   unfold walk
@@ -2425,10 +2442,11 @@ theorem walk_pin (hA : NoPinAlloc P L) (layout : Addr → Option Frontend.Signal
         (hK fun t h => hL t (by simp [Statement.subsL, h])))
       (fun c yes no after K k hb hv hP hL => ?_)
       (fun s after K l i B hd hK hB hL => WalkPin.cond fun f vs _ hvs =>
-        dynK_pin (fx := f.fixed) (by simpa using (dynPlan_ok hvs).2.1)
-          (WalkPin.mono (hK fun t h => hL t (by simp [Statement.subsL, h])) (fun _ h => h.1)
-            (fun _ h => h))
+        WalkPin.mono (dynK_pin (hA s (hL s (by simp [Statement.subsL, Statement.mem_subs_self])) i
+            (dynamic_binder hd))
+          (hK fun t h => hL t (by simp [Statement.subsL, h]))
           (hB fun t h => hL t (by simp [Statement.subsL, dynamic_subs hd t h])) vs)
+          (fun _ h => h.1) (fun _ h => h))
       (fun _ => WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (fun _ => WalkPin.leaf (fun _ h => h) _ _)
       (by simpa using hL)
     refine WalkPin.cond fun _ v _ _ => WalkPin.mono ?_ (fun _ h => h.1) (fun _ h => h)
@@ -2444,13 +2462,13 @@ theorem walk_pin (hA : NoPinAlloc P L) (layout : Addr → Option Frontend.Signal
   · exact flat_pin hA layout p hL
 
 /-- UNSIGNED (#2804 P17c). **(a), the segment, cell level.** Let `P` pin names of the cursor
-`p` (each is a fixed name of `p` bound to its value in `P`), and let no allocation of `p`'s code
-be named in `P`. Then every write of the program segment at `p`, in every state, is a
+`p` (each is bound in `p` to its value in `P`; it need not be fixed), and let no statement of
+`p`'s code, at any depth, bind a name of `P` (`NoPinBind`). Then every write of the program segment at `p`, in every state, is a
 non-global cell, or the cell `indexCell f n cs` of an indexed store `n[cs]` of the code at a
 frame `f` pinning `P`, or a write of the contract of a call of the code at such a frame. -/
 theorem program_segment_cells (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
-    (hp : ∀ n v, (n, v) ∈ P → n ∈ p.fixed ∧ p.names.lookup n = some v)
-    (hA : NoPinAlloc P (Statement.subsL p.todo)) (σ : DistState) :
+    (hp : ∀ n v, (n, v) ∈ P → p.names.lookup n = some v)
+    (hA : NoPinBind P (Statement.subsL p.todo)) (σ : DistState) :
     ∀ q ∈ ((program ctx layout lib).segment (.ok p)).writes σ,
       q ∈ CellOf ctx lib P (Statement.subsL p.todo) := by
   intro q hq
