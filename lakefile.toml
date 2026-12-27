@@ -975,7 +975,6 @@ globs = [
   "tests.lean.TileScaleBoundConsts",
   "tests.lean.TileScaleBoundDynamic",
   "tests.lean.TileLangScaleSyncCut",
-  "tests.lean.TileLangScaleNamedSyncCut",
   "tests.lean.TileScaleCursorLoop",
   "tests.lean.TileScaleCursorLoopDynamic",
   "tests.lean.TileScaleVectorizedDesugar",

@@ -1,5 +1,4 @@
 import VeriTile.TileLang.Scale.UnifiedLaunch
-import VeriTile.TileLang.Scale.NamedSyncCut
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
@@ -35,11 +34,11 @@ NOT CLEARED on the quoted K28 launch):
   fails `K25.1` RED.
 - Operator guards (`K22.3`, `K23.1`, `K23.5`, `K23.6`, `K25.4`, `K27.2`, `K28.18`) extract the
   actual statement from the quoted kernel's launch cursor `c.todo` and step it with `Expr.step`.
-- Barrier guards (`K25.3`, `K25.10`, `K26.3`, `K26.9`) extract the actual barrier statement from
-  the quoted kernel's launch cursor `c.todo` and prove via `(UnifiedLaunch.rewrittenLaunchAt ...
-  slot).program a.threadAgent` (`programWith`) that the launch's own cut emits the warp/named
-  barrier event (with `#2887` `Cursor.resolveNamedBarrier` plugged into `UnifiedLaunch.CutSlot`
-  and proved `CutSlot.Sound` for `0 ∉ named`, plus owner decision (c) checked at `id = 0`).
+- Barrier guards (`K25.3`, `K26.3`, `K28.5`) extract the actual `T.sync_warp()` statement from the
+  quoted kernel's launch cursor `c.todo` and prove via `(UnifiedLaunch.rewrittenLaunchAt ...
+  {}).program a.threadAgent` (`programWith`) that the launch's own cut emits the warp barrier
+  event; named-barrier extraction guards (`K25.10`, `K26.9`, `K28.8`) keep the `collectStmts`
+  site counts while `#2887` (`NamedSyncCut`) is reverted on this candidate branch.
 - `loopClearsAt` and `whileClearsAt` are start-cursor admission/syntax proxies (`Unroll.dynamicCells?`
   on each binder's site-hiding loops; no `continue` and no own `break` left), not a full multi-step
   walk of the launch program; Nested/Unroll row pairs (`K23.2/3`, `K27.3/4`, `K25.17/18`,
@@ -48,7 +47,7 @@ NOT CLEARED on the quoted K28 launch):
   sites (`DD:383`/`DD:388`, `#2804` probe `8114509268`), so rows after that site are verified on the
   launch's start cursor and cut resolver rather than reached by a full walk from entry.
 
-Stacked on `#3009` (`UnifiedLaunch`), `#3008` (`MemCut` per-site `#st_value`), and `#2887` (`NamedSyncCut`). -/
+Stacked on `#3009` (`UnifiedLaunch`) and `#3008` (`MemCut` per-site `#st_value`). -/
 namespace VeriTile.Tests.TileScaleClearedRowsGuard
 open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 
@@ -269,39 +268,7 @@ private def extractedStmtsStep (c : Cursor) (pred : Statement → Bool)
   | .error _ => Bool.false
   | .ok f => !stmts.isEmpty && stmts.all fun s => (Expr.step f s).isOk
 
-/-! ## `#2887` `NamedSyncCut` plugged into `UnifiedLaunch.CutSlot` + launch-program cut helper -/
-
-/-- Plugs `#2887` `Cursor.resolveNamedBarrier r named` into `UnifiedLaunch.CutSlot`. -/
-def namedBarrierSlot (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) :
-    UnifiedLaunch.CutSlot :=
-  { named := named
-    resolveNamed := some fun q s a => Cursor.resolveNamedBarrier r named q s a }
-
-/-- Under `0 ∉ named` (so every declared barrier id `id ∈ named` uses `.phase c id` rather than
-owner decision (c)'s shared `blockPhaseId`), `namedBarrierSlot r named` satisfies
-`UnifiedLaunch.CutSlot.Sound`. -/
-theorem namedBarrierSlot_sound (r : TileLangNamedBarrier.NamedBarrierReading)
-    {named : List Nat} (h0 : 0 ∉ named) : (namedBarrierSlot r named).Sound := by
-  intro q s a n h
-  obtain ⟨c, g, t, idExpr, countExpr, id, count, threads, k, rfl, _, _, _, _, _, hmem, _, _, _, _, hn⟩ :=
-    Cursor.resolveNamedBarrier_spec h
-  subst hn
-  have hne0 : id ≠ 0 := fun heq => h0 (heq ▸ hmem)
-  have hobj : NamedSyncCut.phaseObject named c threads id = .phase c id := by
-    simp [NamedSyncCut.phaseObject, TileLangNamedBarrier.namedPhaseObject, hne0]
-  refine ⟨rfl, rfl, rfl, ⟨c, id, hmem, ?_⟩, ?_⟩
-  · by_cases hev : k % 2 = 0
-    · left
-      exact ⟨.add, 1, .atomic .cta .release, by simp [NamedSyncCut.half, hev, hobj]⟩
-    · right
-      exact ⟨.ge, (k / 2 + 1) * count, .atomic .cta .acquire, by simp [NamedSyncCut.half, hev, hobj]⟩
-  · intro rs p' hsc hp'
-    cases hp'
-    intro nm reg hmem'
-    simp only [Cursor.namedBarrierNext, List.mem_cons, Prod.mk.injEq] at hmem'
-    rcases hmem' with ⟨_, hreg⟩ | htail
-    · cases hreg
-    · exact hsc nm reg htail
+/-! ## Launch-program cut helper -/
 
 /-- General launch-program cut lemma for any communication `.invoke` site `s`: at a clean cursor
 headed by `s`, `(UnifiedLaunch.programWith slot ctx layout fuel lib).next (.ok p) σ` evaluates
@@ -361,43 +328,8 @@ private def warpSyncStmt : Statement :=
 private def syncWarpCursor (threads : Nat) : Cursor :=
   Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer threads)], [], none⟩ [warpSyncStmt]
 
-private def namedSyncCursor (threads id count : Nat) (s : Statement) : Cursor :=
-  Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer threads),
-    (`responsible_rank, .integer id), (`send_rank_id, .integer id),
-    (`num_threads_per_rank, .integer count), (`threads_per_rank, .integer count)], [], none⟩ [s]
-
 private def singleThread (a : ScaleArgs) : Agent → Option ScaleArgs :=
   fun act => if act = a.threadAgent then some a else none
-
-private theorem phaseName_ne_plain (id : Nat) (nm : String) (h : nm.toList[0]? ≠ some '#') :
-    NamedSyncCut.phaseName id ≠ .str .anonymous nm := by
-  intro heq
-  have hs : ("#named_barrier_phase_" ++ toString id).toList = nm.toList :=
-    congrArg String.toList (Name.str.inj heq).2
-  rw [String.toList_append] at hs
-  have h0 := congrArg (·[0]?) hs
-  exact h (by simpa using h0.symm)
-
-private theorem namedSyncCursor_phaseOf (threads id count : Nat) (s : Statement) :
-    NamedSyncCut.phaseOf id (Cursor.start ((namedSyncCursor threads id count s).frame (σ2 [])) [] []).names =
-      .ok 0 := by
-  have h1 : (NamedSyncCut.phaseName id == SyncCut.threadsName) = Bool.false :=
-    beq_false_of_ne (NamedSyncCut.phaseName_ne_threadsName id)
-  have h2 : (NamedSyncCut.phaseName id == `responsible_rank) = Bool.false :=
-    beq_false_of_ne (phaseName_ne_plain id "responsible_rank" (by decide))
-  have h3 : (NamedSyncCut.phaseName id == `send_rank_id) = Bool.false :=
-    beq_false_of_ne (phaseName_ne_plain id "send_rank_id" (by decide))
-  have h4 : (NamedSyncCut.phaseName id == `num_threads_per_rank) = Bool.false :=
-    beq_false_of_ne (phaseName_ne_plain id "num_threads_per_rank" (by decide))
-  have h5 : (NamedSyncCut.phaseName id == `threads_per_rank) = Bool.false :=
-    beq_false_of_ne (phaseName_ne_plain id "threads_per_rank" (by decide))
-  simp [namedSyncCursor, Cursor.start, Cursor.frame, NamedSyncCut.phaseOf, List.lookup,
-    h1, h2, h3, h4, h5]
-
-private theorem namedSyncCursor_threadsOf (id count : Nat) (s : Statement) :
-    SyncCut.threadsOf (Cursor.start ((namedSyncCursor 768 id count s).frame (σ2 [])) [] []).names =
-      .ok 768 := by
-  simp [namedSyncCursor, Cursor.start, Cursor.frame, SyncCut.threadsOf, SyncCut.threadsName]
 
 /-! ## K22 (`GetDispatchLayout.program`, 5/5 quoted-launch cleared: `K22.1`–`K22.5`) -/
 
@@ -558,49 +490,18 @@ theorem k25_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 -- K25.9 (P7, DD:354): `continue` eliminated via `#2991` `LoopControl`
 #guard isOkC k25Start0 fun c => !LoopControl.hasContinue c.todo
 -- K25.10 (P6, DD:410/461/509): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
--- from `k25Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
--- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
--- decision (c) checked at `id = 0` with `named := [0, 1]`).
+-- from `k25Start0.todo` (all 3 sites); `#2887` `NamedSyncCut` resolution reverted on this branch.
 #guard isOkC k25Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
-theorem k25_10_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
-    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
-    {allocs : Option (List Allocation)} {code : List Statement}
-    (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code))
-    (named : List Nat) (id : Nat) (hmem : id ∈ named) :
-    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
-        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r named)).program
-        k25A0.threadAgent).next
-      (.ok (namedSyncCursor 768 id 96 k2526NamedStmt)) (σ2 []) =
-    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
-      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
-        k2526NamedStmt id 0)) := by
-  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
-  have hag : (Nested.entry allocs k25A0).worker.agent = .thread cta0 0 0 := by
-    cases allocs <;>
-      simp [Nested.entry, k25A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
-        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
-  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
-  dsimp only [k2526NamedStmt]
-  rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
-  exact Cursor.resolveNamedBarrier_thread
-    (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
-    (id := id) (count := 96) (threads := 768) (k := 0)
-    rfl (by decide) (by decide)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    hmem (by decide) (by decide)
-    (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
-    (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
--- Footprint soundness of the K25 unified launch with `#2887` `namedBarrierSlot r [1]`:
-theorem k25_10_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
+-- Footprint soundness of the K25 unified launch with default cut slot `{}`:
+theorem k25_10_launch_footprints
     (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     {allocs : Option (List Allocation)} {code : List Statement}
     (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code))
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread k25A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
-        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+        (outerOf k25Norm) (bodyOf k25Norm) [] none {}).program actor).segment
       pc).FootprintSound :=
   UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
 -- K25.12 (P4, DD:440) & K25.13 (P4, DD:442): `total_offset` / `num_tokens_to_recv` `T.tvm_warp_shuffle`
@@ -682,48 +583,17 @@ theorem k26_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 -- K26.8 (P7, DD:623): `continue` eliminated
 #guard isOkC k26Start0 fun c => !LoopControl.hasContinue c.todo
 -- K26.9 (P6, DD:652/703/738): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
--- from `k26Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
--- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
--- decision (c) checked at `id = 0` with `named := [0, 1]`).
+-- from `k26Start0.todo` (all 3 sites); `#2887` `NamedSyncCut` resolution reverted on this branch.
 #guard isOkC k26Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
-theorem k26_9_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
-    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
-    {allocs : Option (List Allocation)} {code : List Statement}
-    (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code))
-    (named : List Nat) (id : Nat) (hmem : id ∈ named) :
-    ((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
-        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r named)).program
-        k26A0.threadAgent).next
-      (.ok (namedSyncCursor 768 id 96 k2526NamedStmt)) (σ2 []) =
-    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
-      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
-        k2526NamedStmt id 0)) := by
-  rw [UnifiedLaunch.rewrittenLaunchAt_program hb (by simp [singleThread])]
-  have hag : (Nested.entry allocs k26A0).worker.agent = .thread cta0 0 0 := by
-    cases allocs <;>
-      simp [Nested.entry, k26A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
-        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
-  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
-  dsimp only [k2526NamedStmt]
-  rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
-  exact Cursor.resolveNamedBarrier_thread
-    (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
-    (id := id) (count := 96) (threads := 768) (k := 0)
-    rfl (by decide) (by decide)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    hmem (by decide) (by decide)
-    (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
-    (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
-theorem k26_9_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
+theorem k26_9_launch_footprints
     (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     {allocs : Option (List Allocation)} {code : List Statement}
     (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code))
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread k26A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
-        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+        (outerOf k26Norm) (bodyOf k26Norm) [] none {}).program actor).segment
       pc).FootprintSound :=
   UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
 -- K26.10 (P4, DD:663): `if T.shuffle_elect(96):`
@@ -790,32 +660,9 @@ theorem k28_5_syncWarp_passLevel (fuel : Nat) :
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 -- K28.8 (P6, DC:216): `T.sync_threads(send_rank_id, threads_per_rank)` extracted from `k28Start0.todo`
--- + resolved via `programWith (namedBarrierSlot r named)` (pass-level).
+-- (`#2887` `NamedSyncCut` resolution reverted on this branch).
 #guard isOkC k28Start0 fun c =>
   (collectStmts (fun s => s == k28NamedStmt) c.todo).length == 1
-theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReading)
-    (fuel : Nat) (named : List Nat) (id : Nat) (hmem : id ∈ named) :
-    (UnifiedLaunch.programWith (namedBarrierSlot r named) k28A0.worker emptyLayout fuel).next
-      (.ok (namedSyncCursor 768 id 96 k28NamedStmt)) (σ2 []) =
-    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
-      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k28NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
-        k28NamedStmt id 0)) := by
-  refine programWith_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
-  dsimp only [k28NamedStmt]
-  rw [UnifiedLaunch.resolveCut_named_slot _ rfl]
-  have hag : k28A0.worker.agent = .thread cta0 0 0 := by
-    simp [k28A0, mkArgs, ScaleArgs.worker, ScaleArgs.execContext, Worker.agent,
-      ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
-  rw [hag]
-  exact Cursor.resolveNamedBarrier_thread
-    (idExpr := .ident `send_rank_id) (countExpr := .ident `threads_per_rank)
-    (id := id) (count := 96) (threads := 768) (k := 0)
-    rfl (by decide) (by decide)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
-    hmem (by decide) (by decide)
-    (namedSyncCursor_threadsOf id 96 k28NamedStmt)
-    (namedSyncCursor_phaseOf 768 id 96 k28NamedStmt)
 -- K28.9 (P4, DC:217): `if T.shuffle_elect(96):`
 #guard isOkC (startRawOf k28P 768 0 96) fun c => !ShuffleElect.hasElectL c.todo
 -- K28.10 (P2, DC:228): `warp_channel_head_idx = T.alloc_shared([warps, num_ranks], "int32", scope="shared")`
@@ -841,15 +688,11 @@ theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReadi
 
 /-! ## Axiom audit -/
 
-#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.namedBarrierSlot_sound
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.programWith_next_invoke
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_syncWarp_on_launch
-#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_namedBarrier_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_launch_footprints
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_3_syncWarp_on_launch
-#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_namedBarrier_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_launch_footprints
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k28_5_syncWarp_passLevel
-#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k28_8_namedBarrier_passLevel
 
 end VeriTile.Tests.TileScaleClearedRowsGuard
