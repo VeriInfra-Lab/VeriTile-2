@@ -35,7 +35,19 @@ the per-thread warp-barrier phase tally under `WarpSyncCut.phaseName` in `Cursor
 
 **Zero-move:** touches zero frozen definitions or statements (`FrozenDefinitions.tsv`,
 `FrozenStatements.tsv`, `#2887 §4`) and leaves `WarpShuffle`, `ShuffleElect`, `CursorLoop`, and
-`UnifiedLaunch` untouched. -/
+`UnifiedLaunch` untouched.
+
+**Draft DL row (candidate — NOT added to `LimitsRegister.md` until owner picks Option (a)):**
+- `DL-158a` (candidate, Option (a) warp-exchange lowering):
+  - **Scope:** TileScale generated launches using `WarpShuffleShared` (`T.tvm_warp_shuffle*`,
+    `T.warp_reduce_sum`, `T.warp_any`).
+  - **Statement:** Lowering each warp exchange to a per-lane shared write followed by
+    `T.sync_warp()` (`WarpSyncCut`) and peer read makes inter-lane shuffle visibility rest on
+    registered assumption `A5 (c)` (`tilescale_barrier_orders_memory`) and full-warp convergence
+    (`DL-159`): if any lane of the warp exits early (for example via `T.thread_return()`) before
+    reaching a lowered shuffle site, the remaining lanes deadlock at `T.sync_warp()`. The
+    `[nx / 32, sites, 2^31, 32]` `#warp_exchange` region in `Space.shared` is a modelling device
+    with no hardware shared-memory counterpart (hardware `__shfl_sync` exchanges warp registers). -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -124,6 +136,169 @@ def cellPlace (w i l : Nat) : Place :=
   .index WarpShuffle.exchangeName
     [.atIndex (.integer w), .atIndex (.integer i), .atIndex (WarpShuffle.occurrence i),
      .atIndex (.integer l)]
+
+/-! ### Link from `cellPlace` / `cell` to `sharedExchangeAddr` & exchange-cell race-freedom -/
+
+/-- `Expr.Region.select` on `sharedExchangeRegion c numWarps sites bound` at `(w, i, occ, l)` lands
+on the exact cell address `sharedExchangeAddr c sites bound w i occ l` with empty residual axes. -/
+theorem sharedExchangeRegion_select (c : Cta) (numWarps sites bound w i occ l : Nat)
+    (hw : w < numWarps) (hi : i < sites) (ho : occ < bound) (hl : l < 32) :
+    (sharedExchangeRegion c numWarps sites bound).select
+      [.point w, .point i, .point occ, .point l] =
+      .ok ⟨sharedExchangeAddr c sites bound w i occ l, [], .int, Bool.false⟩ := by
+  unfold sharedExchangeRegion Expr.Region.select sharedExchangeAddr
+  simp only [Expr.denseAxes, List.prod_cons, List.prod_nil, Nat.mul_one,
+    List.length_cons, List.length_nil, beq_self_eq_true, ↓reduceIte,
+    List.zip_cons_cons, List.zip_nil_right, List.forIn_cons, List.forIn_nil,
+    Bind.bind, Except.bind, Pure.pure, Except.pure, Int.toNat_natCast,
+    Nat.cast_nonneg, Nat.cast_lt, hw, hi, ho, hl, decide_true, Bool.and_self, Nat.zero_add]
+  have hoff : w * (sites * (bound * 32)) + i * (bound * 32) + occ * 32 + l =
+      ((w * sites + i) * bound + occ) * 32 + l := by
+    ring
+  rw [hoff]
+
+private theorem eval_nat_lit (f : Expr.Frame) (n : Nat) (hn : n < 2 ^ 31) :
+    VeriTile.TileLang.Expr.eval f (.integer n) = .ok (.integer n) := by
+  rw [VeriTile.TileLang.Expr.eval]
+  have hlt : n < 2147483648 := by omega
+  simp [hlt, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+open private Expr.integer from VeriTile.TileLang.DSL.Expr in
+/-- Evaluating `cellPlace`'s four subscripts in a frame where `#warp_occurrence[i] = occ` yields
+`[.point w, .point i, .point occ, .point l]`. -/
+theorem cellPlace_subscripts (f : Expr.Frame) (w i occ l : Nat)
+    (hw : w < 2 ^ 31) (hi : i < 2 ^ 31) (hl : l < 32)
+    (hocc : VeriTile.TileLang.Expr.eval f (WarpShuffle.occurrence i) = .ok (.integer occ)) :
+    VeriTile.TileLang.Expr.subscripts f
+      [.atIndex (.integer w), .atIndex (.integer i), .atIndex (WarpShuffle.occurrence i),
+       .atIndex (.integer l)] =
+      .ok [.point w, .point i, .point occ, .point l] := by
+  have hl31 : l < 2 ^ 31 := by omega
+  have hew := eval_nat_lit f w hw
+  have hei := eval_nat_lit f i hi
+  have hel := eval_nat_lit f l hl31
+  simp only [VeriTile.TileLang.Expr.subscripts, hew, hei, hocc, hel, Expr.integer,
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+open private Expr.assign Expr.lookupView Expr.narrow from VeriTile.TileLang.DSL.Expr in
+/-- **Link from `cellPlace` to `sharedExchangeAddr` (`#3024` review fix):** stepping
+`Statement.assign (cellPlace w i l) rhs` updates `f.memory` at the exact address
+`sharedExchangeAddr c sites bound w i occ l` (with `(Int32.ofInt z).toInt`), leaving every other
+cell and all frame bindings unchanged. -/
+theorem cellPlace_step_eq (f : Expr.Frame) (c : Cta) (numWarps sites bound w i occ l : Nat)
+    (rhs : Value) (z : Int)
+    (hreg : f.names.lookup WarpShuffle.exchangeName =
+      some (.region (sharedExchangeRegion c numWarps sites bound)))
+    (hocc : VeriTile.TileLang.Expr.eval f (WarpShuffle.occurrence i) = .ok (.integer occ))
+    (hrhs : VeriTile.TileLang.Expr.eval f rhs = .ok (.integer z))
+    (hw : w < numWarps) (hw31 : w < 2 ^ 31)
+    (hi : i < sites) (hi31 : i < 2 ^ 31)
+    (ho : occ < bound) (hl : l < 32) :
+    VeriTile.TileLang.Expr.step f (.assign (cellPlace w i l) rhs) =
+      .ok { f with memory :=
+        (f.memory.putCell (sharedExchangeAddr c sites bound w i occ l)
+          (VeriTile.Triton.MemCell.of .int (Int32.ofInt z).toInt)) } := by
+  have hsub := cellPlace_subscripts f w i occ l hw31 hi31 hl hocc
+  have hsel := sharedExchangeRegion_select c numWarps sites bound w i occ l hw hi ho hl
+  simp only [VeriTile.TileLang.Expr.step, cellPlace, hrhs, Bind.bind, Except.bind, Expr.assign,
+    Expr.lookupView, hreg, hsub, hsel, List.isEmpty_nil, ↓reduceIte, Bool.false_eq_true,
+    Expr.narrow, Pure.pure, Except.pure]
+
+open private Expr.integer Expr.lookupView Expr.read Expr.narrow from VeriTile.TileLang.DSL.Expr in
+/-- **Link from `cell` (peer read) to `sharedExchangeAddr`:** evaluating `cell w i laneExpr` when
+`laneExpr` evaluates to `l < 32` reads the exact cell `sharedExchangeAddr c sites bound w i occ l`. -/
+theorem cell_eval_eq (f : Expr.Frame) (c : Cta) (numWarps sites bound w i occ l : Nat)
+    (laneExpr : Value) (z : Int)
+    (hreg : f.names.lookup WarpShuffle.exchangeName =
+      some (.region (sharedExchangeRegion c numWarps sites bound)))
+    (hocc : VeriTile.TileLang.Expr.eval f (WarpShuffle.occurrence i) = .ok (.integer occ))
+    (hlane : VeriTile.TileLang.Expr.eval f laneExpr = .ok (.integer l))
+    (hcell : (f.memory.cell (sharedExchangeAddr c sites bound w i occ l)).readAs .int = some z)
+    (hw : w < numWarps) (hw31 : w < 2 ^ 31)
+    (hi : i < sites) (hi31 : i < 2 ^ 31)
+    (ho : occ < bound) (hl : l < 32) :
+    VeriTile.TileLang.Expr.eval f (cell w i laneExpr) = .ok (.integer (Int32.ofInt z).toInt) := by
+  have hew := eval_nat_lit f w hw31
+  have hei := eval_nat_lit f i hi31
+  have hsub : VeriTile.TileLang.Expr.subscripts f
+      [.atIndex (.integer w), .atIndex (.integer i), .atIndex (WarpShuffle.occurrence i),
+       .atIndex laneExpr] =
+      .ok [.point w, .point i, .point occ, .point l] := by
+    simp only [VeriTile.TileLang.Expr.subscripts, hew, hei, hocc, hlane, Expr.integer,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have hsel := sharedExchangeRegion_select c numWarps sites bound w i occ l hw hi ho hl
+  rw [cell, VeriTile.TileLang.Expr.eval]
+  simp only [Expr.lookupView, hreg, hsub, hsel, Expr.read, List.isEmpty_nil, ↓reduceIte,
+    hcell, Bool.false_eq_true, Expr.narrow, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+/-- **Write-footprint precision:** stepping `cellPlace w i l := rhs` leaves every address other
+than `sharedExchangeAddr c sites bound w i occ l` unchanged. -/
+theorem cellPlace_step_frame (f f' : Expr.Frame) (c : Cta) (numWarps sites bound w i occ l : Nat)
+    (rhs : Value) (z : Int) (p : Addr)
+    (hreg : f.names.lookup WarpShuffle.exchangeName =
+      some (.region (sharedExchangeRegion c numWarps sites bound)))
+    (hocc : VeriTile.TileLang.Expr.eval f (WarpShuffle.occurrence i) = .ok (.integer occ))
+    (hrhs : VeriTile.TileLang.Expr.eval f rhs = .ok (.integer z))
+    (hw : w < numWarps) (hw31 : w < 2 ^ 31)
+    (hi : i < sites) (hi31 : i < 2 ^ 31)
+    (ho : occ < bound) (hl : l < 32)
+    (hstep : VeriTile.TileLang.Expr.step f (.assign (cellPlace w i l) rhs) = .ok f')
+    (hne : p ≠ sharedExchangeAddr c sites bound w i occ l) :
+    f'.memory.cell p = f.memory.cell p := by
+  rw [cellPlace_step_eq f c numWarps sites bound w i occ l rhs z hreg hocc hrhs hw hw31 hi hi31 ho hl] at hstep
+  cases hstep
+  simp [DistState.putCell, Function.update, hne]
+
+/-- **Write–write race-freedom for exchange cells (`#3024` review fix):** any two distinct threads
+`t₁ ≠ t₂` in CTA `c` write strictly disjoint addresses through `cellPlace (t / 32) i (t % 32)`,
+even at the same site and occurrence. -/
+theorem sharedExchange_write_write_race_free (c : Cta) (sites bound t₁ t₂ i₁ i₂ occ₁ occ₂ : Nat)
+    (hne : t₁ ≠ t₂)
+    (hi₁ : i₁ < sites) (hi₂ : i₂ < sites)
+    (ho₁ : occ₁ < bound) (ho₂ : occ₂ < bound) :
+    sharedExchangeAddr c sites bound (t₁ / 32) i₁ occ₁ (t₁ % 32) ≠
+      sharedExchangeAddr c sites bound (t₂ / 32) i₂ occ₂ (t₂ % 32) := by
+  intro heq
+  obtain ⟨hw, -, -, hl⟩ :=
+    sharedExchangeAddr_inj hi₁ hi₂ ho₁ ho₂ (Nat.mod_lt t₁ (by decide)) (Nat.mod_lt t₂ (by decide)) heq
+  apply hne
+  omega
+
+/-- **Semantic write–write commutation:** two distinct threads' `cellPlace` writes to a shared
+`DistState` commute and preserve each other's written cell. -/
+theorem sharedExchange_write_commute (σ : DistState) (c : Cta) (sites bound t₁ t₂ i₁ i₂ occ₁ occ₂ : Nat)
+    (v₁ v₂ : VeriTile.Triton.MemCell)
+    (hne : t₁ ≠ t₂)
+    (hi₁ : i₁ < sites) (hi₂ : i₂ < sites)
+    (ho₁ : occ₁ < bound) (ho₂ : occ₂ < bound) :
+    let p₁ := sharedExchangeAddr c sites bound (t₁ / 32) i₁ occ₁ (t₁ % 32)
+    let p₂ := sharedExchangeAddr c sites bound (t₂ / 32) i₂ occ₂ (t₂ % 32)
+    (σ.putCell p₁ v₁).putCell p₂ v₂ = (σ.putCell p₂ v₂).putCell p₁ v₁ := by
+  intro p₁ p₂
+  have hdisj : p₁ ≠ p₂ :=
+    sharedExchange_write_write_race_free c sites bound t₁ t₂ i₁ i₂ occ₁ occ₂ hne hi₁ hi₂ ho₁ ho₂
+  cases σ
+  simp only [DistState.putCell, DistState.mk.injEq, true_and, and_true]
+  funext q
+  by_cases h1 : q = p₁ <;> by_cases h2 : q = p₂
+  · exact absurd (h1.symm.trans h2) hdisj
+  · simp [Function.update, h1, hdisj]
+  · simp [Function.update, h2, hdisj.symm]
+  · simp [Function.update, h1, h2]
+
+/-- **Cross-occurrence race-freedom:** advancing `#warp_occurrence[i]` from `occ₁` to `occ₂`
+(`occ₁ ≠ occ₂ < bound`) targets strictly disjoint exchange cells across all warps, sites, and
+lanes, so a subsequent occurrence's writes cannot race with an earlier occurrence's peer reads. -/
+theorem sharedExchange_occurrence_disjoint (c : Cta) (sites bound w₁ w₂ i₁ i₂ occ₁ occ₂ l₁ l₂ : Nat)
+    (hne : occ₁ ≠ occ₂)
+    (hi₁ : i₁ < sites) (hi₂ : i₂ < sites)
+    (ho₁ : occ₁ < bound) (ho₂ : occ₂ < bound)
+    (hl₁ : l₁ < 32) (hl₂ : l₂ < 32) :
+    sharedExchangeAddr c sites bound w₁ i₁ occ₁ l₁ ≠
+      sharedExchangeAddr c sites bound w₂ i₂ occ₂ l₂ := by
+  intro heq
+  obtain ⟨-, -, hocc, -⟩ := sharedExchangeAddr_inj hi₁ hi₂ ho₁ ho₂ hl₁ hl₂ heq
+  exact hne hocc
 
 /-- Warp barrier statement inserted between the shared write and peer read(s). -/
 def syncWarpStmt : Statement := .invoke `T.sync_warp []
@@ -222,11 +397,11 @@ theorem bindThreadsIfMissing_scoped {a : Agent} {nx : Nat} {p : Cursor}
   | some _ => exact hs
   | none =>
     cases hc : (Params.statementsNames p.todo).contains SyncCut.threadsName
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    · simp only [Bool.false_eq_true, ↓reduceIte]
       intro n r hm
       simp only [List.mem_cons, Prod.mk.injEq, reduceCtorEq, and_false, false_or] at hm
       exact hs n r hm
-    · simp only [hc, ↓reduceIte]
+    · simp only [↓reduceIte]
       exact hs
 
 /-- Option (a) per-thread start: runs `ThreadReturn.elim` and `WarpShuffle.check` (DL-159, while

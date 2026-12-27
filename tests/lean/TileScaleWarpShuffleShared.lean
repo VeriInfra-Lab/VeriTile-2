@@ -206,50 +206,45 @@ private def writeSignedCell (f : Expr.Frame) (dst : Name) (dcs : List Index) (z 
     { f.memory with cell := Function.update f.memory.cell cellD.base (VeriTile.Triton.MemCell.of .int z) }
   return { f with memory := σ' }
 
-/-- Step the lowered K27 `M = 1` statements directly on `Expr.Frame`, resolving `T.alloc_var` via
-`Exec.allocate`, `T.get_thread_binding` from `w.agent`, `T.ld` from `f.memory`, and `T.sync_warp()`
-via `Cursor.resolveWarpBarrier []` (both bump phase 0 -> 1 and wait phase 1 -> 2, propagating
-`WarpSyncCut.phaseName` out of `T.serial` iterations as `exitAtWithPhase` does). -/
-private partial def execK27M1Signed (w : Worker) (f : Expr.Frame) (ss : List Statement)
-    (sawSync : Bool := Bool.false) : Except String (Expr.Frame × Bool) := do
+/-- Result of stepping a lane's lowered K27 `M = 1` statements until either the first
+`T.sync_warp()` barrier or completion (`#3024` review fix: reader-first barrier interleaving). -/
+private inductive K27StepOut where
+  | paused (f : Expr.Frame) (syncStmt : Statement) (rest : List Statement)
+  | done (f : Expr.Frame)
+
+/-- Step the lowered K27 `M = 1` statements on `Expr.Frame`, pausing at `T.sync_warp()` so a
+two-lane schedule can run the reader (lane 1) first and block it until the writer (lane 0)
+reaches the warp barrier. When `T.sync_warp()` is missing, lane 1 runs past the peer read before
+lane 0 writes, turning the pure value guards RED with no sync-flag check needed. -/
+private partial def stepK27M1UntilSync (w : Worker) (f : Expr.Frame) (ss : List Statement) :
+    Except String K27StepOut := do
   match ss with
-  | [] => return (f, sawSync)
+  | [] => return .done f
   | s :: rest =>
     match s with
     | .assign (.variable nm) (.call `T.alloc_var as) =>
       let form ← Alloc.form .tileScale `T.alloc_var as
       let f' ← Exec.allocate w.storage w.cta f ⟨nm, form⟩ w.tid w.consts
-      execK27M1Signed w f' rest sawSync
+      stepK27M1UntilSync w f' rest
     | .assign (.variable nm) (.call `T.get_thread_binding []) =>
       match w.agent with
       | .thread _ _ t =>
         let f' ← Expr.step f (.assign (.variable nm) (.integer t))
-        execK27M1Signed w f' rest sawSync
+        stepK27M1UntilSync w f' rest
       | _ => throw "thread binding requires thread agent"
     | .invoke `T.sync_warp [] =>
-      let q0 := Cursor.start f rest []
-      let n1 ← q0.resolveWarpBarrier [] s w.agent
-      match n1 with
-      | .emitGroup _ [] k1 =>
-        let q1 ← k1 [none]
-        let n2 ← q1.resolveWarpBarrier [] s w.agent
-        match n2 with
-        | .emitGroup _ [] k2 =>
-          let q2 ← k2 [none]
-          execK27M1Signed w (q2.frame f.memory) rest Bool.true
-        | _ => throw "expected wait emitGroup"
-      | _ => throw "expected bump emitGroup"
+      return .paused f s rest
     | .invoke `T.ld [.pos (.index src cs), .pos (.index dst dcs), .keyword `nc (.boolean Bool.true)] =>
       let some (.region rSrc) := f.names.lookup src | throw "unbound T.ld source"
       let subS ← Expr.subscripts f cs
       let cellS ← rSrc.select subS
       let some z := (f.memory.cell cellS.base).readAs .int | throw "non-int T.ld cell"
       let f' ← writeSignedCell f dst dcs z
-      execK27M1Signed w f' rest sawSync
+      stepK27M1UntilSync w f' rest
     | .branch c yes no =>
       match ← Expr.eval f c with
-      | .boolean Bool.true => execK27M1Signed w f (yes ++ rest) sawSync
-      | .boolean Bool.false => execK27M1Signed w f (no ++ rest) sawSync
+      | .boolean Bool.true => stepK27M1UntilSync w f (yes ++ rest)
+      | .boolean Bool.false => stepK27M1UntilSync w f (no ++ rest)
       | _ => throw "non-bool branch"
     | .loop [b] `T.serial args body =>
       let vs : List Expr.Scalar ← args.mapM fun
@@ -262,36 +257,71 @@ private partial def execK27M1Signed (w : Worker) (f : Expr.Frame) (ss : List Sta
           if (step > 0 && start < stop) || (step < 0 && start > stop) then some start else none
         | _ => none
       match iterVal? with
-      | none => execK27M1Signed w f rest sawSync
+      | none => stepK27M1UntilSync w f rest
       | some iv =>
+        -- Unroll the single M=1 iteration inline (all names inside body are fresh/loop-scoped)
+        -- so a `T.sync_warp()` inside `for j` pauses cleanly with its continuation `rest` intact.
         let fIn : Expr.Frame := { f with names := (b, .integer iv) :: f.names, fixed := b :: f.fixed }
-        let (fOut, sw) ← execK27M1Signed w fIn body sawSync
-        let namesOut := match fOut.names.lookup WarpSyncCut.phaseName with
-          | some pv => (WarpSyncCut.phaseName, pv) :: f.names
-          | none => f.names
-        execK27M1Signed w { f with memory := fOut.memory, names := namesOut } rest sw
+        stepK27M1UntilSync w fIn (body ++ rest)
     | _ =>
       let f' ← Expr.step f s
-      execK27M1Signed w f' rest sawSync
+      stepK27M1UntilSync w f' rest
 
-/-- Run lane 0 of K27 `M = 1` from initial `send_head[0, 0] = v` (with all `#warp_exchange` cells
-initially `0`), then run peer lane `1` sharing the CTA-shared memory produced by lane 0, and return
-`(lane0_exchange_cell, lane0_last_head, lane0_send_head, lane1_last_head, sawSync0, sawSync1)`. -/
-private def runK27M1TwoLanes (v : Int) : Except String (Int × Int × Int × Int × Bool × Bool) := do
+/-- Execute the two-half `WarpSyncCut` barrier (`bump` + `wait`) at a paused `T.sync_warp()` cut
+and resume execution to completion. -/
+private def resumePastWarpSync (w : Worker) (f : Expr.Frame) (syncStmt : Statement)
+    (rest : List Statement) : Except String Expr.Frame := do
+  let q0 := Cursor.start f rest []
+  let n1 ← q0.resolveWarpBarrier [] syncStmt w.agent
+  match n1 with
+  | .emitGroup _ [] k1 =>
+    let q1 ← k1 [none]
+    let n2 ← q1.resolveWarpBarrier [] syncStmt w.agent
+    match n2 with
+    | .emitGroup _ [] k2 =>
+      let q2 ← k2 [none]
+      match ← stepK27M1UntilSync w (q2.frame f.memory) rest with
+      | .done fEnd => return fEnd
+      | .paused .. => throw "unexpected second T.sync_warp in K27 M=1"
+    | _ => throw "expected wait emitGroup"
+  | _ => throw "expected bump emitGroup"
+
+/-- **Barrier-dependent reader-first two-lane interleaving (`#3024` review fix):**
+1. **Lane 1 (reader) runs FIRST** on initial memory `σZero v` (all `#warp_exchange` cells = `0`).
+   With `T.sync_warp()` present, lane 1 writes its own cell and **pauses** before reading lane 0's
+   cell `#warp_exchange[0, 0, 0, 0]`. Without `T.sync_warp()`, lane 1 does NOT pause and reads the
+   stale `0`, turning the pure value guards below RED even without any sync-flag check.
+2. **Lane 0 (writer) runs SECOND**, writing `v` (`42` or `-1`) into `#warp_exchange[0, 0, 0, 0]`.
+3. Only if lane 1 paused at `T.sync_warp()` does the warp barrier publish lane 0's shared write
+   to lane 1 (under `A5 (c)`) and resume lane 1 past the barrier.
+Returns `(lane0_exchange_cell, lane0_last_head, lane0_send_head, lane1_last_head)`. -/
+private def runK27M1ReaderFirst (v : Int) : Except String (Int × Int × Int × Int) := do
   let c0 ← k27M1Start 0 v
   let c1 ← k27M1Start 1 v
   let (allocs?, _) ← prepared (UnifiedLaunch.dropRankTensor k27P)
   let a0 := Nested.entry allocs? (mkArgs 128 1 0 (bindersOf k27P) [] k27M1Tensors k27M1Consts)
   let a1 := Nested.entry allocs? (mkArgs 128 1 1 (bindersOf k27P) [] k27M1Tensors k27M1Consts)
+  let f1Start : Expr.Frame := { c1.frame (σZero v) with names := k27M1Consts ++ c1.names }
+  -- Step 1: Reader (lane 1) runs FIRST on σZero v (where #warp_exchange[0,0,0,0] = 0).
+  let out1 ← stepK27M1UntilSync a1.worker f1Start c1.todo
+  -- Step 2: Writer (lane 0) runs SECOND, writing `v` into #warp_exchange[0,0,0,0].
   let f0Start : Expr.Frame := { c0.frame (σZero v) with names := k27M1Consts ++ c0.names }
-  let (f0, sw0) ← execK27M1Signed a0.worker f0Start c0.todo
-  -- Lane 1 runs with lane 0's CTA-shared `#warp_exchange[0, 0, 0, 0]` already in memory (ordered by
-  -- `T.sync_warp()` under A5(c)), and its own local memory initialized from `σZero v`:
+  let out0 ← stepK27M1UntilSync a0.worker f0Start c0.todo
   let ex0 := sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 0
-  let σShared : DistState :=
-    { σZero v with cell := Function.update (σZero v).cell ex0 (f0.memory.cell ex0) }
-  let f1Start : Expr.Frame := { c1.frame σShared with names := k27M1Consts ++ c1.names }
-  let (f1, sw1) ← execK27M1Signed a1.worker f1Start c1.todo
+  let (f0, ex0Cell) ← match out0 with
+    | .paused f0Pre s0 rest0 =>
+      let f0End ← resumePastWarpSync a0.worker f0Pre s0 rest0
+      pure (f0End, f0Pre.memory.cell ex0)
+    | .done f0End =>
+      pure (f0End, f0End.memory.cell ex0)
+  -- Step 3: Only a lane that paused at `T.sync_warp()` sees lane 0's shared write via the barrier.
+  let f1 ← match out1 with
+    | .paused f1Pre s1 rest1 =>
+      let σAfterBarrier : DistState :=
+        { f1Pre.memory with cell := Function.update f1Pre.memory.cell ex0 ex0Cell }
+      resumePastWarpSync a1.worker { f1Pre with memory := σAfterBarrier } s1 rest1
+    | .done f1Early =>
+      pure f1Early
   let readInt (σ : DistState) (p : Addr) : Except String Int :=
     match (σ.cell p).readAs .int with
     | some z => .ok z
@@ -302,24 +332,24 @@ private def runK27M1TwoLanes (v : Int) : Except String (Int × Int × Int × Int
   let some (.region rLH1) := f1.names.lookup `last_head | throw "missing last_head 1"
   let lh0 ← readInt f0.memory rLH0.base
   let lh1 ← readInt f1.memory rLH1.base
-  return (exVal, lh0, sendVal, lh1, sw0, sw1)
+  return (exVal, lh0, sendVal, lh1)
 
--- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = 42`:**
--- Lane 0 writes `42` to `#warp_exchange[0, 0, 0, 0]`, both lanes execute `T.sync_warp()`, BOTH
--- lane 0 and peer lane 1 read `head = 42` and update `last_head[0] := 42`, and `send_head[0, 0]`
--- stays `42` (zero oracle seeding; `#warp_exchange` started at `0`)!
-#guard match runK27M1TwoLanes 42 with
-  | .ok (exVal, lh0, sendVal, lh1, sw0, sw1) =>
-    exVal == 42 && lh0 == 42 && sendVal == 42 && lh1 == 42 && sw0 && sw1
+-- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = 42` (pure value guard, barrier-dependent):**
+-- Reader (lane 1) runs first and blocks at `T.sync_warp()`; writer (lane 0) writes `42` into
+-- `#warp_exchange[0, 0, 0, 0]`; after the barrier, lane 1 reads `head = 42` and sets
+-- `last_head[0] = 42`. Dropping `T.sync_warp()` lets lane 1 read stale `0` -> RED!
+#guard match runK27M1ReaderFirst 42 with
+  | .ok (exVal, lh0, sendVal, lh1) =>
+    exVal == 42 && lh0 == 42 && sendVal == 42 && lh1 == 42
   | .error _ => Bool.false
 
--- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = -1`:**
--- Lane 0 writes `-1` to `#warp_exchange[0, 0, 0, 0]`, both lanes execute `T.sync_warp()`, lane 0
--- reads `head = -1 < 0`, sets `expected_head[0] = -(2^25) - 1 = -33554433`, and writes
--- `send_head[0, 0] = -33554433`; lane 1 sees `head = -1 < 0` and keeps `last_head[0] = 33554432`!
-#guard match runK27M1TwoLanes (-1) with
-  | .ok (exVal, lh0, sendVal, lh1, sw0, sw1) =>
-    exVal == -1 && lh0 == 33554432 && sendVal == -33554433 && lh1 == 33554432 && sw0 && sw1
+-- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = -1` (pure value guard, barrier-dependent):**
+-- Reader (lane 1) runs first and blocks at `T.sync_warp()`; writer (lane 0) writes `-1`; after the
+-- barrier, lane 1 reads `head = -1 < 0` and keeps `last_head[0] = 33554432`. Dropping
+-- `T.sync_warp()` lets lane 1 read stale `0 >= 0`, overwriting `last_head[0] = 0` -> RED!
+#guard match runK27M1ReaderFirst (-1) with
+  | .ok (exVal, lh0, sendVal, lh1) =>
+    exVal == -1 && lh0 == 33554432 && sendVal == -33554433 && lh1 == 33554432
   | .error _ => Bool.false
 
 /-- **Kernel-checked proof:** `exitAtWithPhase` propagates `WarpSyncCut.phaseName` (`k → k + 1`)
@@ -473,6 +503,14 @@ private def k28SharedRaw := startSharedRawOf k28P 768 1 32
 /-! ## 4. Axiom audit -/
 
 #axiomsClean WarpShuffleShared.sharedExchangeAddr_inj
+#axiomsClean WarpShuffleShared.sharedExchangeRegion_select
+#axiomsClean WarpShuffleShared.cellPlace_subscripts
+#axiomsClean WarpShuffleShared.cellPlace_step_eq
+#axiomsClean WarpShuffleShared.cell_eval_eq
+#axiomsClean WarpShuffleShared.cellPlace_step_frame
+#axiomsClean WarpShuffleShared.sharedExchange_write_write_race_free
+#axiomsClean WarpShuffleShared.sharedExchange_write_commute
+#axiomsClean WarpShuffleShared.sharedExchange_occurrence_disjoint
 #axiomsClean WarpShuffleShared.sharedBindings_scoped
 #axiomsClean WarpShuffleShared.bindThreadsIfMissing_scoped
 #axiomsClean WarpShuffleShared.generatedStart_none
