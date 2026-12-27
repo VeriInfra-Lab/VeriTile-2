@@ -16,12 +16,18 @@ zero frozen-table moves):
    `Nested.rewrittenLaunchAt`, and executes to `1` / `0` instead of failing with
    `"incompatible scalar operands"`.
 2. **K28.16 / K28.17 (`DC:258/259`, `DC:263`) & K27 (`DC:51`):** `2 ** 31 - 1` → `2147483647` and
-   `init=2 ** 25` → `33554432` are folded on both `Nested.threadLaunchAt` and
-   `Nested.rewrittenLaunchAt` (including on quoted `CombinePatched` and `CachedNotifyCombinePatched`).
+   `init=2 ** 25` → `33554432` are handled by the pre-pass (`Nested.preLowerBody`) on quoted
+   `CombinePatched` and `CachedNotifyCombinePatched`, and clear on both `Nested.threadLaunchAt` and
+   `Nested.rewrittenLaunchAt` for the hand-written `k28Snippet` (for K27, `Nested.launchBody` also
+   succeeds on the quoted body). On the quoted `CombinePatched` generated launch, `Nested.launchBody`
+   is still refused earlier by `Scale.scopedBody` (`only scalar allocations inside serial loops`,
+   non-scalar `T.alloc_local` inside `DC:276`), so K28.16/K28.17 clear on the quoted launch only
+   once that refusal is lifted.
 3. **K28.33 / K28.34 (`DC:311`, plus `DC:322`/`DC:324`):** all 3 `T.vectorized(8)` loops in quoted
-   `CombinePatched` are desugared to `T.serial(8)` on `Nested.launchBody`, `Nested.threadLaunchAt`,
-   and `Nested.rewrittenLaunchAt`, and `DC:311` is admitted by `Unroll.dynamic?` on the launch
-   cursor's `todo`.
+   `CombinePatched` are desugared to `T.serial(8)` by `Nested.preLowerBody` (with `DC:311` admitted
+   by `Unroll.dynamic?`), and clear on both `Nested.threadLaunchAt` and `Nested.rewrittenLaunchAt`
+   for `k28Snippet`; on the quoted K28 generated launch, `Nested.launchBody` still stops earlier at
+   `Scale.scopedBody`, so K28.33/K28.34 clear on the quoted launch once that refusal is lifted.
 4. **Refusal controls on the launch path:**
    - Cross-iteration dependent `T.vectorized(8)` (`a[k + 1] = a[k]`) is refused with
      `VectorizedDesugar.crossIterDepRefusal` on both `Nested.threadLaunchAt` and
@@ -192,7 +198,9 @@ private theorem k28Snippet_uniform : ThreadReturn.uniformCheck k28Snippet = .ok 
 private theorem k28SnippetRewritten_uniform :
     ThreadReturn.uniformCheck k28SnippetRewritten = .ok () := by decide +kernel
 
--- Both `Nested.threadLaunchAt` and `Nested.rewrittenLaunchAt` clear K28.16, K28.17, and K28.33/34!
+-- On `k28Snippet`, both `Nested.threadLaunchAt` and `Nested.rewrittenLaunchAt` clear the K28.16,
+-- K28.17, and K28.33/34 shapes (on the quoted K28 body, `Nested.launchBody` still stops earlier
+-- at `Scale.scopedBody`'s non-scalar `T.alloc_local` refusal inside `DC:276`).
 theorem k28Snippet_threadLaunchAt_start (plan : Ops.FillPlan) (env : Launch Unit) (σ : DistState) :
     (Nested.threadLaunchAt plan env σ (singleThread plainArgs) k28Snippet []).start
       plainArgs.threadAgent =
