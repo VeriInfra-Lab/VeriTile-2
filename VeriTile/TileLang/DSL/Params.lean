@@ -277,6 +277,10 @@ def PyValue.truthy : PyValue → Bool
 /-- Evaluate a closed integer or Boolean expression as CPython does (A3.8, #90): exact
 integers, floor division and modulo, `^` on non-negative operands, comparisons, and 2-argument
 integer `max`/`min` (#2804 K27.1 `DC:20` host-prelude `threads = max(128, 32 * num_ranks)`).
+Because `Scale.Scoped.staticInit` (`T.alloc_var(..., init=...)`) and `ScalarRewrite.tryFoldPow`
+also invoke `evalStatic`, unshadowed constant `max`/`min` calls in device code fold identically
+(matching TVMScript's Python-builtin evaluation); `Program.bind` refuses shadowing `max`/`min`
+anywhere in the program (`checkNoBuiltinShadow`).
 A name, a float, a string, any other call, a load or an operation that would give a float, mix
 `bool` with `int` or raise is an error, never a guess. -/
 def evalStatic : Value → Except String PyValue
@@ -421,11 +425,12 @@ end
 /-- Python integer builtins admitted in static host preludes (`#2804` K27.1 `DC:20`). -/
 def preludeBuiltins : List Name := [`max, `min]
 
-/-- Refuse shadowing a prelude builtin (`max`/`min`) by a parameter, layout name or prelude
-target so `evalStatic` can never apply a builtin to a shadowed name (`#3026` B1). -/
+/-- Refuse shadowing a prelude builtin (`max`/`min`) by a parameter, layout name, macro, or any
+written target across preludes, macros, and launch bodies so `evalStatic` can never apply a
+builtin to a shadowed name (`#3026` B1, B3). -/
 private def checkNoBuiltinShadow (names : List Name) : Except String Unit := do
   if let some n := names.find? preludeBuiltins.contains then
-    throw s!"prelude builtin {n} may not be shadowed by a parameter, layout or prelude target"
+    throw s!"prelude builtin {n} may not be shadowed by a parameter, layout, macro or written target"
 
 /-- The statements before the first launch. -/
 def preludeOf : List Statement → List Statement
@@ -446,7 +451,9 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     checkArguments (f.params.map parameterName) args
     let start := preludeOf prim.body
     checkNoBuiltinShadow (f.params.map parameterName ++ p.layouts.map (·.name) ++
-      macros.map (·.name) ++ writtenList f.body ++ prim.params.map parameterName ++ writtenList start)
+      macros.map (·.name) ++ writtenList f.body ++
+      macros.flatMap (fun m => m.params.map parameterName ++ writtenList m.body) ++
+      prim.params.map parameterName ++ writtenList prim.body)
     let (σ, kept) ← prelude (← outer args f.params) f.body
     -- The prim_func's own static prelude extends the bindings for its launch only.
     let (σ', primKept) ← prelude σ start
@@ -471,7 +478,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
     let scalars := f.params.filter (!isTensor ·)
     checkArguments (scalars.map parameterName) args
     let start := preludeOf f.body
-    checkNoBuiltinShadow (f.params.map parameterName ++ p.layouts.map (·.name) ++ writtenList start)
+    checkNoBuiltinShadow (f.params.map parameterName ++ p.layouts.map (·.name) ++ writtenList f.body)
     let σ₀ ← outer args scalars
     let (σ, kept) ← prelude σ₀ start
     let rest := f.body.drop start.length

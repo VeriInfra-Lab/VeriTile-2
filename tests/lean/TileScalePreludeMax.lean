@@ -13,7 +13,7 @@ host preludes (`Params.preludeBuiltins`), and `Alloc.extent` (`Program.kernelCon
   binding feeds `UnifiedLaunch`.
 - Fails closed on Boolean operands, wrong arity, unbound names, non-positive thread extents
   (`max(0, -1)`), unknown prelude callees (`foo(1, 2)`), and shadowed `max`/`min` (factory/direct
-  parameters, layout helpers, and factory/`prim_func` prelude targets). -/
+  parameters, layout helpers, macros, and prelude/launch-body written targets). -/
 
 namespace VeriTile.Tests.TileScalePreludeMax
 open Lean VeriTile.TileLang
@@ -157,7 +157,7 @@ theorem shadowMaxPreludeAssign_refused :
   decide
 
 #guard (shadowMaxPreludeAssignProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
-  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+  .error "prelude builtin max may not be shadowed by a parameter, layout, macro or written target"
 
 -- #3026 B1: shadowed `max` by a factory parameter (`def f(max): threads = max(1, 2)`) must fail
 -- closed in `Program.bind`.
@@ -178,7 +178,7 @@ theorem shadowMaxFactoryParam_refused :
   decide
 
 #guard (shadowMaxFactoryParamProg.bind [(`max, .integer 3)]).map (fun _ => ()) ==
-  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+  .error "prelude builtin max may not be shadowed by a parameter, layout, macro or written target"
 
 -- #3026 B1: shadowed `max` by a layout helper name must fail closed in `Program.bind`.
 private def shadowMaxLayoutProg : Program :=
@@ -205,7 +205,7 @@ theorem shadowMaxLayout_refused :
   decide
 
 #guard (shadowMaxLayoutProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
-  .error "prelude builtin max may not be shadowed by a parameter, layout or prelude target"
+  .error "prelude builtin max may not be shadowed by a parameter, layout, macro or written target"
 
 -- #3026 B1: shadowed `min` by a `prim_func` prelude target must fail closed in `Program.bind`.
 private def shadowMinPrimPreludeProg : Program := tilescale {
@@ -225,7 +225,7 @@ theorem shadowMinPrimPrelude_refused :
   decide
 
 #guard (shadowMinPrimPreludeProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
-  .error "prelude builtin min may not be shadowed by a parameter, layout or prelude target"
+  .error "prelude builtin min may not be shadowed by a parameter, layout, macro or written target"
 
 -- #3026 B1: shadowed `min` by a direct JIT kernel parameter must fail closed in `Program.bind`.
 private def shadowMinDirectParamProg : Program :=
@@ -241,7 +241,65 @@ theorem shadowMinDirectParam_refused :
   decide
 
 #guard (shadowMinDirectParamProg.bind [(`min, .integer 3)]).map (fun _ => ()) ==
-  .error "prelude builtin min may not be shadowed by a parameter, layout or prelude target"
+  .error "prelude builtin min may not be shadowed by a parameter, layout, macro or written target"
+
+-- #3026 B3: shadowed `max` by a launch-body `T.alloc_var` in a factory kernel must fail closed
+-- in `Program.bind` (device-side `staticInit` / `tryFoldPow` safety).
+private def shadowMaxLaunchBodyProg : Program := tilescale {
+  def f(r): {
+    @T.prim_func def run(X: T.Tensor([4], "int32")): {
+      with T.Kernel(1, threads=128) as bx: {
+        max = T.alloc_var("int32");
+        x = T.alloc_var("int32", init=max(1, 2));
+        T.clear(X)
+      }
+    };
+    return run
+  }
+}
+
+theorem shadowMaxLaunchBody_refused :
+    (shadowMaxLaunchBodyProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMaxLaunchBodyProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin max may not be shadowed by a parameter, layout, macro or written target"
+
+-- #3026 B3: shadowed `max` inside a factory macro parameter/body must fail closed in `Program.bind`.
+private def shadowMaxMacroBodyProg : Program :=
+  match nonPosThreadsProg.definition with
+  | .factory f _ prim ret =>
+    let m : Procedure := {
+      name := `helper
+      params := [.required `max]
+      body := [] }
+    { nonPosThreadsProg with definition := .factory f [m] prim ret }
+  | _ => nonPosThreadsProg
+
+theorem shadowMaxMacroBody_refused :
+    (shadowMaxMacroBodyProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMaxMacroBodyProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin max may not be shadowed by a parameter, layout, macro or written target"
+
+-- #3026 B3: shadowed `min` by a launch-body `T.alloc_var` in a direct JIT kernel must fail closed
+-- in `Program.bind`.
+private def shadowMinDirectBodyProg : Program :=
+  { nonPosThreadsProg with
+    definition := .direct {
+      name := `run
+      params := [.required `r, .tensor `X (.tuple [.integer 4]) (.string "int32")]
+      body := [.kernel [.pos (.integer 1), .keyword `threads (.integer 128)] [`bx] [
+        .assign (.variable `min) (.call `T.alloc_var [.pos (.string "int32")]),
+        .invoke `T.clear [.pos (.ident `X)]]] } }
+
+theorem shadowMinDirectBody_refused :
+    (shadowMinDirectBodyProg.bind [(`r, .integer 2)]).isOk = Bool.false := by
+  decide
+
+#guard (shadowMinDirectBodyProg.bind [(`r, .integer 2)]).map (fun _ => ()) ==
+  .error "prelude builtin min may not be shadowed by a parameter, layout, macro or written target"
 
 /-! ## Axiom cleanliness audit -/
 
@@ -264,5 +322,8 @@ theorem shadowMinDirectParam_refused :
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxLayout_refused
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMinPrimPrelude_refused
 #axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMinDirectParam_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxLaunchBody_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMaxMacroBody_refused
+#axiomsClean VeriTile.Tests.TileScalePreludeMax.shadowMinDirectBody_refused
 
 end VeriTile.Tests.TileScalePreludeMax
