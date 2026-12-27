@@ -912,16 +912,21 @@ theorem dynK_stores {N : List Name} {Q : Addr → Prop} {ctx : Worker} {signals 
         · exact WalkStores.cond fun _ _ => WalkStores.leaf _ _
         · exact WalkStores.fail _
 
-theorem dynamic_storeNames {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+theorem dynamicCells?_storeNames {cells signals : List Name} {s : Statement} {l : LoopForm}
+    {i : Name} {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
     Statement.storeNamesL B ⊆ s.storeNames := by
   cases s with
   | loop bs it args body =>
-    simp only [dynamic?] at h
+    simp only [dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals exact fun _ hx => by simpa [Statement.storeNames] using hx
-  | _ => simp [dynamic?] at h
+  | _ => simp [dynamicCells?] at h
+
+theorem dynamic_storeNames {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+    Statement.storeNamesL B ⊆ s.storeNames :=
+  dynamicCells?_storeNames h
 
 section
 variable {N : List Name} {Q : Addr → Prop} (hQ : BaseClosed Q)
@@ -946,7 +951,7 @@ theorem walk_stores {ctx : Worker} {lib : Ops.Library} (hk : ContractsStore N Q 
       (fun c yes no after K k hb hv hP hN => ?_)
       (fun s after K l i B hd hK hB hN => WalkStores.cond fun vs _ =>
         dynK_stores (hK fun _ h => hN (by simp [Statement.storeNamesL, h]))
-          (hB fun _ h => hN (by simp [Statement.storeNamesL, dynamic_storeNames hd h])) vs)
+          (hB fun _ h => hN (by simp [Statement.storeNamesL, dynamicCells?_storeNames hd h])) vs)
       (fun _ => WalkStores.leaf _ _) p.todo [] _ (fun _ => WalkStores.leaf _ _)
       (by simpa using hN)
     refine WalkStores.cond fun v _ => ?_
@@ -1650,7 +1655,13 @@ namespace Unroll
 
 theorem replayable_storeNames {s : Statement} (h : replayable s = Bool.true) : s.storeNames = [] := by
   unfold replayable at h
-  split at h <;> first | rfl | cases h
+  split at h
+  · rfl
+  · rename_i id v _
+    cases v with
+    | call _ _ => simp [replayValue] at h
+    | _ => rfl
+  · cases h
 
 theorem storeNamesL_replayable : ∀ {l : List Statement}, l.all replayable = Bool.true →
     Statement.storeNamesL l = []
@@ -1743,7 +1754,7 @@ theorem walk_rest (p : Cursor) {N : List Name} (hN : Statement.storeNamesL p.tod
         cases hk
     · obtain ⟨vs, -, hk⟩ := bind_ok h
       have hsB : Statement.storeNamesL B ⊆ N' :=
-        fun _ h => hN' (by simp [Statement.storeNamesL, dynamic_storeNames hd h])
+        fun _ h => hN' (by simp [Statement.storeNamesL, dynamicCells?_storeNames hd h])
       exact dynK_rest (hK N' (storeNamesL_tail hN')) (hB _ fun _ h => h) hsB
         (storeNamesL_tail hN') vs f0 g r hk
   · intro f g r h
@@ -1758,6 +1769,14 @@ theorem walk_rest (p : Cursor) {N : List Name} (hN : Statement.storeNamesL p.tod
 
 end
 
+private theorem sizeOf_append_right (a b : List Statement) : sizeOf b ≤ sizeOf (a ++ b) := by
+  induction a with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    have hstep : sizeOf (xs ++ b) < sizeOf (x :: (xs ++ b)) := by
+      simp only [List.cons.sizeOf_spec]; omega
+    exact Nat.le_trans ih (Nat.le_of_lt hstep)
+
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
 /-- UNSIGNED (#2804 P17b). **The continuation's code, one cut of the walk.** After a cut,
 also a unit iteration's (#2804 P5b), the continuation stores only to names the cursor's
@@ -1766,43 +1785,76 @@ theorem cutIn_todo {ctx : Worker} {layout : Addr → Option Frontend.SignalRegio
     {p : Cursor} {f : Frame} {n : Next (Except String Cursor)} {N : List Name}
     (hN : Statement.storeNamesL p.todo ⊆ N) (h : cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
-  unfold cutIn at h
-  split at h
-  · rename_i s ss _ hp
-    split at h
-    · rename_i i v Rb t S hu
-      obtain ⟨rfl, hR, -⟩ := unitHead_spec hu
-      have hs : Statement.storeNamesL (t :: S) ⊆ N := fun x hx => hN (by
-        rw [hp]
-        simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
-          storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx ⊢
-        exact .inl hx)
-      have hss := storeNamesL_tail (hp ▸ hN)
-      split at h
-      · cases h
-      · split at h
-        · rename_i g _
-          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := Cursor.resolveCut_todo (q := Cursor.start g S p.signals) hs h0
-          cases n0 with
-          | finish => trivial
-          | emitGroup e es k =>
-            intro vs x hx
-            obtain ⟨c, hc', hx⟩ := bind_ok hx
-            have hct := hc vs c hc'
-            unfold exitAt at hx
-            split at hx
-            · cases hx
-              intro m hm
-              simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
-                storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm
-              rcases hm with hm | hm
-              · exact hct hm
-              · exact hss hm
-            · cases hx
-        · cases h
-    · exact Cursor.cutAfter_todo hN h
-  · exact Cursor.cutAfter_todo hN h
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ m ih =>
+  rw [cutIn] at h
+  cases hterm : p.terminal with
+  | some _ =>
+    rw [hterm] at h
+    exact Cursor.cutAfter_todo hN h
+  | none =>
+    cases hp : p.todo with
+    | nil =>
+      rw [hterm, hp] at h
+      exact Cursor.cutAfter_todo hN h
+    | cons s ss =>
+      rw [hterm, hp] at h
+      dsimp only at h
+      cases hu : unitHead? p.signals s with
+      | none =>
+        rw [hu] at h
+        exact Cursor.cutAfter_todo hN h
+      | some x =>
+        rw [hu] at h
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        dsimp only at h
+        have hspec := unitHead_spec hu
+        have hR := hspec.2.1
+        have hs : Statement.storeNamesL (t :: S) ⊆ N := fun x hx => hN (by
+          rw [hp, hspec.1]
+          simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+            storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx ⊢
+          exact .inl hx)
+        have hss := storeNamesL_tail (hp ▸ hN)
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, ↓reduceIte] at h; cases h
+        · simp only [hi, Bool.false_eq_true, ↓reduceIte] at h
+          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
+          | error _ => rw [hrb] at h; cases h
+          | ok g =>
+            rw [hrb] at h
+            obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+            have hc : Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n0 := by
+              by_cases ht : (unitHead? p.signals t).isSome = Bool.true
+              · simp only [ht, ↓reduceIte] at h0
+                have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < m := by
+                  have hle := sizeOf_append_right Rb (t :: S)
+                  show sizeOf (t :: S) < m
+                  rw [← hn, hp, hspec.1]
+                  have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                    unfold unit; simp only [Statement.loop.sizeOf_spec]; omega
+                  have h2 : sizeOf (unit i v (Rb ++ t :: S)) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                    simp only [List.cons.sizeOf_spec]; omega
+                  omega
+                exact ih _ hlt hs h0 rfl
+              · simp only [ht, Bool.false_eq_true, ↓reduceIte] at h0
+                exact Cursor.resolveCut_todo (q := Cursor.start g S p.signals) hs h0
+            cases n0 with
+            | finish => trivial
+            | emitGroup e es k =>
+              intro vs x hx
+              obtain ⟨c, hc', hx⟩ := bind_ok hx
+              have hct := hc vs c hc'
+              unfold exitAt at hx
+              split at hx
+              · cases hx
+                intro m' hm
+                simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+                  storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm
+                rcases hm with hm | hm
+                · exact hct hm
+                · exact hss hm
+              · cases hx
 
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
 /-- UNSIGNED (#2804 P17b). **`StoreHome` and `Home` through one cut of the walk.** After a
