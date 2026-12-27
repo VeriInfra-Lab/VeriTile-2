@@ -1,8 +1,17 @@
 import VeriTile.TileLang.Scale.Args
 import VeriTile.TileLang.Scale.ThreadLaunch
+import VeriTile.TileLang.Scale.CursorLoop
+import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.TileLang.DSL.Syntax
 import bench.nanogpt.allreduce.tilescale.Kernels
+import bench.tilelang.deepep_v1.intranode.References.GetDispatchLayout
+import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedNotifyDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.DispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
+import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
@@ -454,5 +463,119 @@ info: Trust assumptions used by ScaleArgs.multimemArgs_lower:
   none
 -/
 #guard_msgs in #print_trust_assumptions ScaleArgs.multimemArgs_lower
+
+/-! ## #2804 P18: kernel-reducible storage labels in `ScaleArgs.execContext` -/
+
+private def paramName : Parameter → Name
+  | .required n => n
+  | .optional n _ => n
+  | .tensor n _ _ => n
+
+private def programIdents (p : Program) : List Name :=
+  let fromDef := match p.definition with
+    | .direct pf => pf.name :: pf.params.map paramName ++ Params.statementsNames pf.body
+    | .factory f _ pf _ =>
+      f.name :: f.params.map paramName ++ Params.statementsNames f.body ++
+      pf.name :: pf.params.map paramName ++ Params.statementsNames pf.body
+  let fromAllocs := match p.threadBody with
+    | .ok b => b.allocs.map Allocation.name ++ Params.statementsNames b.code
+    | .error _ => []
+  (fromDef ++ fromAllocs).eraseDups
+
+private def deepEPPrograms : List Program :=
+  [VeriTile.Bench.References.GetDispatchLayout.program,
+   VeriTile.Bench.References.NotifyDispatchPatched.programP1,
+   VeriTile.Bench.References.CachedNotifyDispatchPatched.program,
+   VeriTile.Bench.References.DispatchPatched.programP1P2,
+   VeriTile.Bench.References.CachedDispatchPatched.programP1,
+   VeriTile.Bench.References.CachedNotifyCombinePatched.program,
+   VeriTile.Bench.References.CombinePatched.programP1]
+
+private def allDeepEPIdents : List Name :=
+  (deepEPPrograms.flatMap programIdents).eraseDups
+
+private def p18Dense (region : String) (shape : List Nat) : Expr.Scalar :=
+  .region { base := ⟨.global 0, ⟨region⟩, 0⟩, axes := Expr.denseAxes shape, dtype := .int }
+
+private def p18Allocs : List Allocation :=
+  [⟨`current_head, .var (.string "int32") none⟩]
+
+private def p18Args : ScaleArgs where
+  rank := 0
+  numRanks := 1
+  cta := ⟨0, [1]⟩
+  grid := [2]
+  binders := [`bx]
+  threads := [128, 1, 1]
+  threadCoord := [0, 0, 0]
+  tensors := [(`send_head, p18Dense "send_head" [1, 1])]
+  allocs := p18Allocs
+  support := supportConservative
+
+-- Label-unchanged check for every identifier across all seven generated DeepEP launches (K22–K28).
+#guard allDeepEPIdents.length > 100
+#guard allDeepEPIdents.all fun n => n.toString (escape := Bool.false) == n.toString
+#guard allDeepEPIdents.all fun n => p18Args.execContext.storage n == n.toString
+
+-- `Exec.Context`'s default `storage` is unchanged (`fun n => n.toString`).
+theorem p18_execContext_default_unchanged (n : Name) :
+    ({ mode := .tileLang, rounding := .triv, support := supportConservative,
+       allocs := [], cta := ⟨0, [0]⟩ } : Exec.Context).storage n =
+      n.toString := rfl
+
+theorem p18_scaleArgs_execContext_storage (a : ScaleArgs) (n : Name) :
+    a.execContext.storage n = n.toString (escape := Bool.false) := rfl
+
+/-- K27 `M = 1` (`DC:52`–`DC:56`) shaped loop: allocates `current_head` (creating a local region
+whose label comes from `p18Args.worker.storage`), enters a 1-iteration negative-step `T.serial`
+loop (`token_idx_tail = 0`), binds a loop-local variable (`token_idx`), and hits a `T.ld` site so
+`Unroll.scopeStop` compares `g'.names = g.names` including `current_head`'s region label. -/
+private def p18K27M1Body : List Statement :=
+  [.assign (.variable `current_head) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `current_head [.atIndex (.integer 0)]) (.integer 0),
+   .loop [`token_idx_tail] `T.serial [.pos (.integer 0), .pos (.neg (.integer 1)), .pos (.neg (.integer 32))]
+     [.assign (.variable `token_idx) (.ident `token_idx_tail),
+      .invoke `T.ld [.pos (.index `send_head [.atIndex (.ident `token_idx), .atIndex (.integer 0)]),
+        .pos (.index `current_head [.atIndex (.integer 0)]), .keyword `nc (.boolean Bool.true)]]]
+
+private def p18State : DistState :=
+  ⟨1, fun _ => MemCell.of .int (0 : Int), (DistState.single default).context⟩
+
+private def p18IsErr {α : Type} : Except String α → Bool
+  | .error _ => Bool.true
+  | .ok _ => Bool.false
+
+private def p18Start : Except String Cursor :=
+  p18Args.initialCursor p18State p18K27M1Body []
+
+private noncomputable def p18Walk : Except String (Expr.Frame × List Statement) := do
+  let p ← p18Start
+  (Unroll.walk p18Args.worker p18Args.signalRegion p).run (p.frame p18State)
+
+/-- Directly on `p18Args.worker` (using `ScaleArgs.execContext`, with no `workerFix` override),
+the K27 `M = 1` walk through `Unroll.scopeStop` reduces in the kernel. -/
+theorem p18_k27_m1_walk_reduces : p18IsErr p18Walk = Bool.false := by
+  unfold p18Walk
+  decide +kernel
+
+-- K22 storage premises (`hstX` / `hstE` / `hstR`, #2597 comment 8104945378): on every `ScaleArgs`,
+-- the worker's storage label of a literal K22 buffer name now reduces to its string literal by `rfl`.
+theorem p18_k22_storage_expert (a : ScaleArgs) :
+    a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread" := rfl
+
+theorem p18_k22_storage_rank (a : ScaleArgs) :
+    a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread" := rfl
+
+theorem p18_k22_storage_is_in_rank (a : ScaleArgs) :
+    a.worker.storage `is_in_rank = "is_in_rank" := rfl
+
+#axiomsClean p18_execContext_default_unchanged
+#axiomsClean p18_scaleArgs_execContext_storage
+#axiomsClean p18_k27_m1_walk_reduces
+#axiomsClean p18_k22_storage_expert
+#axiomsClean p18_k22_storage_rank
+#axiomsClean p18_k22_storage_is_in_rank
+#print axioms p18_k27_m1_walk_reduces
+#print axioms p18_k22_storage_expert
 
 end VeriTile.Tests.TileScaleArgs
