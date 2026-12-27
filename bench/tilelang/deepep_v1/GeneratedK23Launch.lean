@@ -201,6 +201,18 @@ into a column buffer of every reachable code is an update of `per_rank_buffer[i,
 cells of `per_rank_buffer[i, tx]` at a frame pinning `k23P` (`genK23_ready_cellsCol`). Not yet
 shown: that no other name is bound to a column buffer region, that no call of the code writes a
 column cell, the `DD:75`-before-`DD:87` clause and `K23SegCol`.
+
+**Round 28.** The alias invariant `ColOK`: every cursor of every reachable state, of every thread
+of every CTA, binds a buffer in a column region only to `per_rank_buffer` or `per_expert_buffer`
+(`genK23_reach_colOK`); the walk keeps it together with the pins (`walk_pinCol`, frames of
+`CellOfC`). The per-thread call contracts write only cells of the buffers their operands name, and
+`T.copy` only its `dst` (`threadLib_call_writes`, `threadCopy_writes_dst`); a third closure, `NCB2`,
+shows that the only tile-operator call with a column operand is the `DD:91` copy, whose `dst` is
+`rank_prefix_matrix` (`nc2_call`, `copy91_call`). So at every reachable ready cursor but the start,
+a segment write into a global column-region cell is a `DD:75` cell `per_rank_buffer[i, tx]` at a
+frame pinning `k23P` (`genK23_ready_colOnly`), a column cell of `(r, tx)` is written only by a thread
+of rank `r`, and no segment writes a `per_expert_buffer` column cell (`genK23_ready_colOwner`).
+Not yet shown: the start segment, the `DD:75`-before-`DD:87` clause and `K23SegCol`.
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -13302,5 +13314,1013 @@ theorem genK23_ready_cellsCol (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ
 #print axioms genK23_ready_colStore
 #print axioms genK23_cont_colStore
 #print axioms genK23_ready_cellsCol
+
+
+/-! ## Round 28: no name but the two column buffers is bound to a column region (`ColOK`)
+
+`ColOK names`: every buffer that `names` binds to a name other than `per_rank_buffer` and
+`per_expert_buffer` is local or outside the two column regions (`NotCol`), in the style of
+`StoreHome`. An expression step rebinds a buffer only to the name that held it, an allocation
+binds a local buffer, and loop scopes bind integers, so a walk keeps `ColOK` together with the
+pins of round 27 (`walk_pinCol`), and its write bound `CellOfC` gives the writing frame both. -/
+
+/-- Round 28. A local cell, or a cell outside the two column regions. -/
+def NotCol (p : Addr) : Prop := (∀ g, p.space ≠ .global g) ∨ p.region ∉ k23ColRegions
+
+theorem notCol_baseClosed : BaseClosed NotCol := by
+  rintro p q hs hr (h | h)
+  · exact .inl fun q' => hs ▸ h q'
+  · exact .inr (hr ▸ h)
+
+theorem notCol_local (p : Addr) (h : ∀ q, p.space ≠ .global q) : NotCol p := .inl h
+
+/-- Round 28. **The alias invariant**: a name bound to a column-region buffer is a column buffer. -/
+def ColOK (names : List (Name × Expr.Scalar)) : Prop :=
+  ∀ n r, (n, Expr.Scalar.region r) ∈ names → isCol n = Bool.false → NotCol r.base
+
+theorem colOK_storeHome {names : List (Name × Expr.Scalar)} (h : ColOK names) {L : List Name}
+    (hL : ∀ n ∈ L, isCol n = Bool.false) : StoreHome L NotCol names :=
+  fun n r hm hn => h n r hm (hL n hn)
+
+theorem colOK_append {xs ys : List (Name × Expr.Scalar)} (hx : ∀ n r, (n, Expr.Scalar.region r) ∉ xs)
+    (hy : ColOK ys) : ColOK (xs ++ ys) := by
+  intro n r hm hc
+  rcases List.mem_append.1 hm with hm | hm
+  · exact absurd hm (hx n r)
+  · exact hy n r hm hc
+
+theorem regionsIn_colOK {names names' : List (Name × Expr.Scalar)} (h : RegionsIn names names')
+    (hs : ColOK names) : ColOK names' := fun n r hm hc => hs n r (h n r hm) hc
+
+/-- Round 28. The pins of `P` and the alias invariant. -/
+def PinCol (P : List (Name × Expr.Scalar)) (f : Expr.Frame) : Prop := Pinned P f ∧ ColOK f.names
+
+/-- Round 28. `CellOf` with frames that also satisfy `ColOK`. -/
+def CellOfC (ctx : Worker) (lib : Ops.Library) (P : List (Name × Expr.Scalar)) (L : List Statement) :
+    Set Addr :=
+  {q | (∀ g, q.space ≠ .global g) ∨
+    (∃ n cs, StoreAt L n cs ∧ ∃ f, PinCol P f ∧ q ∈ Expr.indexCell f n cs) ∨
+    (∃ c args, Statement.invoke c args ∈ L ∧ ∃ f k, PinCol P f ∧
+      contractFor ctx.toContext f (.invoke c args) ctx.agent lib = .ok k ∧ ∃ σ, q ∈ k.writes σ)}
+
+section
+variable {ctx : Worker} {lib : Ops.Library} {P : List (Name × Expr.Scalar)} {L : List Statement}
+
+theorem stepFx_pinCol (hA : NoPinBind P L) (s : Statement) (hs : s ∈ L) :
+    FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (stepFx s) where
+  keeps f f' h hr := by
+    refine ⟨(stepFx_pin (ctx := ctx) (lib := lib) hA s hs).keeps f f' h.1 hr, ?_⟩
+    obtain ⟨ns, w, rfl, -, -, hn⟩ := (Expr.step_congr f f.memory s (fun _ _ => rfl)).2.2 f' hr
+    exact fun n r hm hc => h.2 n r (hn n r hm) hc
+  writes f h p hp := by
+    cases s with
+    | assign dst x =>
+      cases dst with
+      | index n coords => exact .inr (.inl ⟨n, coords, .inl ⟨x, hs⟩, f, h, hp⟩)
+      | _ => simp [stepFx, Expr.stepWrites] at hp
+    | update dst o x =>
+      cases dst with
+      | index n coords => exact .inr (.inl ⟨n, coords, .inr ⟨o, x, hs⟩, f, h, hp⟩)
+      | _ => simp [stepFx, Expr.stepWrites] at hp
+    | _ => simp [stepFx, Expr.stepWrites] at hp
+
+theorem allocFx_pinCol (a : Allocation) (ha : ∀ v, (a.name, v) ∉ P) :
+    FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (allocFx ctx a) where
+  keeps f f' h hr := by
+    refine ⟨(allocFx_pin (ctx := ctx) (lib := lib) (L := L) a ha).keeps f f' h.1 hr, ?_⟩
+    intro n r hm hc
+    have hs : StoreHome [n] NotCol f.names := by
+      intro n' r' hm' hn'
+      simp only [List.mem_singleton] at hn'
+      subst hn'
+      exact h.2 _ _ hm' hc
+    exact (allocFx_stores (N := [n]) notCol_local ctx a).keeps f f' hs hr n r hm (by simp)
+  writes _ _ p hp := by simp [allocFx] at hp
+
+theorem invokeFx_pinCol (n : Name) (args : List Argument) (hs : Statement.invoke n args ∈ L) :
+    FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (invokeFx ctx (.invoke n args) lib) where
+  keeps f f' h hr := by
+    simp only [invokeFx, applyContract] at hr
+    obtain ⟨k, -, hr⟩ := Expr.bind_ok hr
+    split at hr <;> cases hr
+    exact h
+  writes f h p hp := by
+    simp only [invokeFx] at hp
+    split at hp
+    · rename_i k hkb; exact .inr (.inr ⟨n, args, hs, f, k, h, hkb, f.memory, hp⟩)
+    · simp at hp
+
+theorem scope_pinCol {Q : Addr → Prop} {bs : List (Name × Expr.Scalar)} {body : Fx}
+    (hbs : ∀ x ∈ bs, ∀ v, (x.1, v) ∉ P) (hbr : ∀ n r, (n, Expr.Scalar.region r) ∉ bs)
+    (hb : FxPin (PinCol P) (PinCol P) Q body) : FxPin (PinCol P) (PinCol P) Q (Fx.scope bs body) where
+  keeps f f' h hr := by
+    obtain ⟨g, -, hr⟩ := Expr.bind_ok hr
+    cases hr; exact h
+  writes f h p hp := hb.writes _ ⟨pinned_bind bs hbs h.1 _, colOK_append hbr h.2⟩ p hp
+
+mutual
+/-- Round 28. **Statements** keep `PinCol` and write only cells of `CellOfC`. -/
+theorem stmtFx_pinCol (hA : NoPinBind P L) :
+    ∀ (s : Statement), (∀ t ∈ s.subs, t ∈ L) →
+      FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (stmtFx ctx s lib)
+  | .assign dst x, hL => by
+    have hs := hL _ (Statement.mem_subs_self _)
+    cases dst <;> cases x
+    all_goals first
+      | exact stepFx_pinCol hA _ hs
+      | (simp only [stmtFx]
+         split
+         · rename_i a ha
+           have he := List.find?_some ha
+           simp only [beq_iff_eq] at he
+           exact allocFx_pinCol a (by rw [he]; exact hA _ hs _ (by simp [Statement.binders]))
+         · exact stepFx_pinCol hA _ hs)
+  | .annotate .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .update .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .invoke n args, hL => invokeFx_pinCol n args (hL _ (Statement.mem_subs_self _))
+  | .ret .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .kernel .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .role .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .assertStatic .., hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .breakLoop, hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .continueLoop, hL => stepFx_pinCol hA _ (hL _ (Statement.mem_subs_self _))
+  | .whileLoop cv code, hL =>
+    FxPin.counter (stmtsFx_pinCol hA code (fun t h => hL t (by simp [Statement.subs, h]))) cv code
+  | .branch c yes no, hL => by
+    refine FxPin.cond fun _ r _ _ => FxPin.mono ?_ (fun _ h => h.1) (fun _ h => h)
+    cases r with
+    | boolean b =>
+      cases b
+      · exact stmtsFx_pinCol hA no (fun t h => hL t (by simp [Statement.subs, h]))
+      · exact stmtsFx_pinCol hA yes (fun t h => hL t (by simp [Statement.subs, h]))
+    | _ => exact FxPin.fail _
+  | .loop bs iter args code, hL => by
+    simp only [stmtFx]
+    split
+    · rename_i l hl
+      have hB := hA _ (hL _ (Statement.mem_subs_self _))
+      refine FxPin.cond fun f plan _ hf => FxPin.mono
+        (FxPin.iter plan fun b hb => scope_pinCol
+          (fun x hx v => hB x.1 (by simp only [Statement.binders, hl]; exact loopPlan_binders hf b hb x hx) v)
+          (loopPlan_integer hf b hb)
+          (stmtsFx_pinCol hA code (fun t h => hL t (by simp [Statement.subs, h]))))
+        (fun _ h => h.1) (fun _ h => h)
+    · exact FxPin.fail _
+
+/-- Round 28. **Statement lists.** -/
+theorem stmtsFx_pinCol (hA : NoPinBind P L) :
+    ∀ (ss : List Statement), (∀ t ∈ Statement.subsL ss, t ∈ L) →
+      FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (stmtsFx ctx ss lib)
+  | [], _ => FxPin.ok fun _ h => h
+  | s :: ss, hL =>
+    FxPin.seq (stmtFx_pinCol hA s (fun t h => hL t (by simp [Statement.subsL, h])))
+      (stmtsFx_pinCol hA ss (fun t h => hL t (by simp [Statement.subsL, h])))
+end
+
+open private store from VeriTile.TileLang.Scale.Cursor in
+theorem writeback_pinCol (pending : Option LocalWord) :
+    FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (LocalWord.writeback ctx pending) := by
+  unfold LocalWord.writeback
+  split
+  · exact FxPin.ok fun _ h => h
+  split
+  · split
+    · rename_i hth hsp
+      refine ⟨fun f f' h hr => (by cases hr; exact h), fun _ _ p hp => ?_⟩
+      simp only [store, Set.mem_singleton_iff] at hp
+      subst hp
+      exact .inl fun q h => by rw [hsp] at h; cases h
+    · exact FxPin.fail _
+  · exact FxPin.fail _
+
+theorem flat_pinCol (hA : NoPinBind P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hL : ∀ t ∈ Statement.subsL p.todo, t ∈ L) :
+    WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (Nested.flat ctx layout p lib) := by
+  have h : FxPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (p.checkedEffect ctx layout lib) := by
+    unfold Cursor.checkedEffect Cursor.effect
+    refine FxPin.seq ?_ (FxPin.cond fun _ _ _ _ => FxPin.ok fun _ h => h.1)
+    split
+    · exact FxPin.fail _
+    · rename_i code hc
+      have : code = p.code := by
+        unfold Cursor.localPrefix at hc
+        split at hc
+        · cases hc
+        · cases hc; rfl
+      subst this
+      exact FxPin.seq (writeback_pinCol _)
+        (stmtsFx_pinCol hA _ fun t h => hL t (Statement.subsL_takeWhile _ _ t h))
+  refine ⟨fun f f' hs hr => ?_, h.writes⟩
+  obtain ⟨g, hg, rfl⟩ := Walk.map_ok hr
+  obtain ⟨g₀, hg₀, rfl⟩ := Walk.map_ok hg
+  exact h.keeps f g₀ hs hg₀
+
+theorem scopeW_pinCol {O : Expr.Frame → Prop} {i : Name} {v : Nat} {W : Walk}
+    {κ : Expr.Frame → List Statement → Walk} (hi : ∀ w, (i, w) ∉ P)
+    (hW : WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) W)
+    (hκ : ∀ g r, WalkPin (PinCol P) O (· ∈ CellOfC ctx lib P L) (κ g r)) :
+    WalkPin (PinCol P) O (· ∈ CellOfC ctx lib P L) (Unroll.scopeW i v W κ) where
+  keeps f f' h hr := by
+    obtain ⟨fr, hfr, rfl⟩ := Walk.map_ok hr
+    obtain ⟨gr, -, hk⟩ := Expr.bind_ok hfr
+    exact (hκ gr.1 gr.2).keeps { f with memory := gr.1.memory } fr.1 h
+      (by show Prod.fst <$> _ = _; rw [hk]; rfl)
+  writes f h p hp := by
+    simp only [Walk.fx, Unroll.scopeW, Set.mem_union] at hp
+    rcases hp with hp | hp
+    · exact hW.writes _ ⟨pinned_bind [(i, .integer v)] (by simpa using hi) h.1 [i],
+        colOK_append (xs := [(i, .integer v)]) (by simp) h.2⟩ p hp
+    · split at hp
+      · rename_i gr _
+        exact (hκ gr.1 gr.2).writes { f with memory := gr.1.memory } h p hp
+      · simp at hp
+
+theorem dynK_pinCol {signals : List Name} {chk : List Statement → Expr.Frame → Except String Unit}
+    {i : Name} {B : List Statement} {Wb : Walk} {after : List Statement} {K : Walk}
+    (hi : ∀ w, (i, w) ∉ P)
+    (hK : WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) K)
+    (hB : WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) Wb) :
+    ∀ vs, WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L)
+      (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => scopeW_pinCol hi hB fun g r => by
+      cases r with
+      | nil => exact dynK_pinCol hi hK hB vs
+      | cons t S =>
+        simp only [Unroll.iterCont]
+        split
+        · exact WalkPin.cond fun _ _ _ _ => WalkPin.leaf (fun _ h => h.1) _ _
+        · exact WalkPin.fail _
+
+/-- CANDIDATE (round 28). **The walk keeps `PinCol`** and writes only cells of `CellOfC`
+(`Unroll.walk_pin` with the alias invariant). -/
+theorem walk_pinCol (hA : NoPinBind P L) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hL : ∀ t ∈ Statement.subsL p.todo, t ∈ L) :
+    WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) (Unroll.walk ctx layout p lib) := by
+  unfold Unroll.walk
+  split
+  · refine WalkPin.seq (writeback_pinCol _) ?_
+    refine Unroll.walkL_rec ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => (∀ t ∈ Statement.subsL l, t ∈ L) →
+        WalkPin (PinCol P) (PinCol P) (· ∈ CellOfC ctx lib P L) W)
+      (fun s after _ _ => WalkPin.leaf (fun _ h => h) _ _)
+      (fun e _ _ => WalkPin.fail e)
+      (fun s _ _ hK hL => WalkPin.seq
+        (stmtFx_pinCol hA s fun t h => hL t (by simp [Statement.subsL, h]))
+        (hK fun t h => hL t (by simp [Statement.subsL, h])))
+      (fun c yes no after K k hb hv hP hL => ?_)
+      (fun s after K l i B hd hK hB hL => WalkPin.cond fun f vs _ hvs =>
+        WalkPin.mono (dynK_pinCol (hA s (hL s (by simp [Statement.subsL, Statement.mem_subs_self])) i
+            (Unroll.dynamic_binder hd))
+          (hK fun t h => hL t (by simp [Statement.subsL, h]))
+          (hB fun t h => hL t (by simp [Statement.subsL, Unroll.dynamic_subs hd t h])) vs)
+          (fun _ h => h.1) (fun _ h => h))
+      (fun _ => WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (fun _ => WalkPin.leaf (fun _ h => h) _ _)
+      (by simpa using hL)
+    refine WalkPin.cond fun _ v _ _ => WalkPin.mono ?_ (fun _ h => h.1) (fun _ h => h)
+    by_cases hv' : ∃ b : Bool, v = .boolean b
+    · obtain ⟨b, rfl⟩ := hv'
+      rw [hb]
+      refine hP b fun t ht => hL t ?_
+      rw [Statement.subsL_append] at ht
+      simp only [Statement.subsL, Statement.subs, List.mem_append, List.mem_cons] at ht ⊢
+      cases b <;> simp only [Bool.false_eq_true, if_false, if_true] at ht <;> tauto
+    · rw [hv v fun b h => hv' ⟨b, h⟩]
+      exact WalkPin.fail _
+  · exact flat_pinCol hA layout p hL
+
+/-- CANDIDATE (round 28). **The segment, with the alias invariant**: at a cursor that pins `P`
+(bound by no statement of its code) and satisfies `ColOK`, every write of the program segment
+is a non-global cell, an indexed-store cell or a call write at a frame satisfying `PinCol P`. -/
+theorem program_segment_cellsC (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hp : ∀ n v, (n, v) ∈ P → p.names.lookup n = some v) (hc : ColOK p.names)
+    (hA : NoPinBind P (Statement.subsL p.todo)) (σ : DistState) :
+    ∀ q ∈ ((Unroll.program ctx layout lib).segment (.ok p)).writes σ,
+      q ∈ CellOfC ctx lib P (Statement.subsL p.todo) := by
+  intro q hq
+  exact (walk_pinCol hA layout p (fun _ h => h)).writes { p.frame (.single default) with memory := σ }
+    ⟨hp, hc⟩ q hq
+
+/-- CANDIDATE (round 28). **A walk keeps `ColOK`** (`walk_pinCol` with no pins). -/
+theorem walk_colOK (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hc : ColOK p.names) {σ : DistState} {fr : Expr.Frame × List Statement}
+    (hr : (Unroll.walk ctx layout p lib).run (p.frame σ) = .ok fr) : ColOK fr.1.names :=
+  ((walk_pinCol (P := []) (L := Statement.subsL p.todo) (fun _ _ _ _ _ h => by simp at h) layout p
+    (fun _ h => h)).keeps (p.frame σ) fr.1 ⟨fun _ _ h => by simp at h, hc⟩
+    (by show Prod.fst <$> _ = _; rw [hr]; rfl)).2
+
+end
+
+/-! ### `ColOK` along every run -/
+
+/-- Round 28. **The start frame satisfies `ColOK`**: the exchange cells are local, the scalars
+bind no region, and every tensor is bound to its own name, in its own region. -/
+theorem genK23_start_colOK {N E C T r bx tx : Nat} {σ₀ : DistState} {fr : Expr.Frame}
+    (h : (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr) : ColOK (wFrame r bx tx fr).names := by
+  intro n reg hm hn
+  rcases List.mem_append.1 hm with hm | hm
+  · simp only [wxs, WarpShuffle.bindings, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+      List.not_mem_nil, or_false] at hm
+    rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> exact .inl (by simp)
+  · unfold ScaleArgs.toExecFrame at h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    cases h
+    rcases List.mem_append.1 hm with hm | hm
+    · have := (List.of_mem_zip hm).2
+      simp at this
+    · simp only [genArgs, tensors, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+        List.not_mem_nil, or_false] at hm
+      rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+          ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+          ⟨rfl, rfl⟩
+      all_goals first
+        | (simp [isCol] at hn; done)
+        | exact .inr (by simp [view, k23ColRegions])
+
+theorem genK23_start_colOKc (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    ColOK p.names := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  exact genK23_start_colOK hf
+
+/-- CANDIDATE (round 28). **One program step keeps `ColOK`**: the walk keeps it (`walk_colOK`),
+and a cut at a `namesCut` site binds a buffer only where the walk's frame does (`cutIn_names`). -/
+theorem genK23_next_colOK (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor} (σ : DistState)
+    (hc : NCL p.todo) (hi : ColOK p.names) :
+    Cursor.Conts (fun q => ColOK q.names) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    have hs : ColOK fr.1.names := walk_colOK _ p hi hr
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc' : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := Unroll.cutIn_names (rest_namesCut (walk_clean _ p hc (p.frame σ) fr.1 fr.2 hr)) hc'
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact fun vs q hq => regionsIn_colOK (hn vs q hq) hs
+
+/-- Round 28. `ColOK` at a program state: at a ready cursor, and at every continuation of a
+waiting group. -/
+def K23CurColOK : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → ColOK p.names
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → ColOK p.names
+
+/-- CANDIDATE (round 28). **(1) The alias invariant along every run**: at every reachable state
+of every thread of every CTA (`bx ≥ 1` included), every cursor binds a buffer in a column region
+only to `per_rank_buffer` or `per_expert_buffer`. No premise but the size bound. -/
+theorem genK23_reach_colOK (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurColOK c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact genK23_start_colOKc plan env σ₀ hN hr hbx htx h
+  | @next pc σ c hpc hc ih =>
+    have hC := genK23_reach_clean plan env σ₀ hN hr hbx htx hpc
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_colOK plan N E C T r bx tx σ (hC p rfl) (ih p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- CANDIDATE (round 28). **The segment cells at a reachable ready cursor but the start, with the
+alias invariant**: `genK23_ready_cells` with frames that also satisfy `ColOK`. -/
+theorem genK23_ready_cellsC (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    (hns : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) ≠ some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      q ∈ CellOfC (genArgs N E C T r bx tx).worker (genLib plan N E C T r bx tx) (k23P N E r tx)
+        (Statement.subsL p.todo) := by
+  rcases genK23_reach_pin plan env σ₀ hN hr hbx htx hreach p rfl with hs | ⟨-, hN', hpin⟩
+  · exact absurd hs hns
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  exact program_segment_cellsC _ p hpin (genK23_reach_colOK plan env σ₀ hN hr hbx htx hreach p rfl)
+    (npb_noPinBind (k23P_names N E r tx) hN') σ
+/-- Round 28. `s` itself is a tile-operator call with a column buffer operand, other than the
+`DD:91` copy `T.copy(per_rank_buffer, rank_prefix_matrix)`. -/
+def k23CallQ : Statement → Bool
+  | .invoke `T.copy [.pos (.ident `per_rank_buffer), .pos (.ident `rank_prefix_matrix)] => Bool.false
+  | .invoke c args => ((tileSignatureAt .tileScale c).isSome || (tileSignature? c).isSome) &&
+      (argHeadNames args).any isCol
+  | _ => Bool.false
+
+/-- Round 28. The statement predicate of `NCB2`: `k23CQ`, or a call of `k23CallQ`. -/
+def k23CQ2 (s : Statement) : Bool := k23CQ s || k23CallQ s
+
+def NCB2 (l : List Statement) : Prop := Macro.anyNestedList k23CQ2 l = Bool.false
+
+theorem nc2_nil : NCB2 [] := rfl
+
+theorem nc2_cons {s : Statement} {l : List Statement} :
+    NCB2 (s :: l) ↔ Macro.anyNested k23CQ2 s = Bool.false ∧ NCB2 l := by
+  simp only [NCB2, Macro.anyNestedList, Bool.or_eq_false_iff]
+
+theorem nc2_tail {s : Statement} {l : List Statement} (h : NCB2 (s :: l)) : NCB2 l := (nc2_cons.1 h).2
+
+theorem nc2_append : ∀ {l m : List Statement}, NCB2 (l ++ m) ↔ NCB2 l ∧ NCB2 m
+  | [], m => by simp [nc2_nil]
+  | s :: ss, m => by
+    rw [List.cons_append, nc2_cons, nc2_cons, nc2_append]
+    exact and_assoc.symm
+
+theorem nc2_head {s : Statement} (h : Macro.anyNested k23CQ2 s = Bool.false) :
+    s.namesCut = Bool.true ∧ k23ColQ s = Bool.false ∧ k23CallQ s = Bool.false := by
+  have h1 := anyNested_false_self h
+  simp only [k23CQ2, k23CQ, Bool.or_eq_false_iff, Bool.not_eq_false'] at h1
+  exact ⟨h1.1.1, h1.1.2, h1.2⟩
+
+theorem nc2_unit {i : Name} {v : Nat} {B : List Statement} :
+    Macro.anyNested k23CQ2 (Unroll.unit i v B) =
+      Macro.anyNestedList k23CQ2 B := by
+  simp [Unroll.unit, Macro.anyNested, Statement.namesCut, k23CQ2, k23CQ, k23CallQ, k23ColQ]
+
+theorem nc2_units {i : Name} {B : List Statement} (hB : NCB2 B) : ∀ vs, NCB2 (Unroll.units i B vs)
+  | [] => nc2_nil
+  | v :: vs => show NCB2 (Unroll.unit i v B :: Unroll.units i B vs) from
+      nc2_cons.2 ⟨by rw [nc2_unit]; exact hB, nc2_units hB vs⟩
+
+theorem nc2_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Bool.true → NCB2 l
+  | [], _ => nc2_nil
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    refine nc2_cons.2 ⟨?_, nc2_replayable h.2⟩
+    have h1 := h.1
+    unfold Unroll.replayable at h1
+    split at h1 <;> first | rfl | cases h1
+
+theorem nc2_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+    (hs : Macro.anyNested k23CQ2 s = Bool.false) : NCB2 B := by
+  cases s with
+  | loop bs it args body =>
+    simp only [Unroll.dynamic?] at h
+    repeat' split at h
+    all_goals (try cases h)
+    all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
+  | _ => simp [Unroll.dynamic?] at h
+
+theorem nc2_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested k23CQ2 (.branch c yes no) = Bool.false) : NCB2 yes ∧ NCB2 no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+theorem nc2_dropWhile (p : Statement → Bool) : ∀ {l : List Statement}, NCB2 l → NCB2 (l.dropWhile p)
+  | [], h => h
+  | s :: ss, h => by
+    simp only [List.dropWhile]
+    split
+    · exact nc2_dropWhile p (nc2_tail h)
+    · exact h
+
+
+theorem resolveSt_colc2 {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : NCB2 q.todo) (h : q.resolveSt a args = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact tl
+
+theorem resolveLd_colc2 {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (hs : args.any argCol = Bool.false) (tl : NCB2 q.todo)
+    (h : q.resolveLd a args = .ok n) : Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, hv, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  obtain ⟨i, rfl⟩ := Cursor.loadValue_literal hl
+  refine nc2_cons.2 ⟨?_, tl⟩
+  have hd : isCol dn = Bool.false := by
+    rcases scaleArg_mem hv with hm | ⟨k', hm⟩
+    · simpa [argCol] using List.any_eq_false.1 hs _ hm
+    · simpa [argCol] using List.any_eq_false.1 hs _ hm
+  unfold MemCut.literal
+  split <;> simp [Macro.anyNested, Statement.namesCut, k23CQ2, k23CQ, k23CallQ, k23ColQ, hd]
+
+theorem resolveWait_colc2 {q : Cursor} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} (tl : NCB2 q.todo) (h : q.resolveWait a rel args layout = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := Cursor.resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveBlockBarrier_colc2 {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (hN : NCB2 (s :: q.todo)) (tl : NCB2 q.todo)
+    (h : q.resolveBlockBarrier s a = .ok n) : Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  show NCB2 (if k % 2 = 0 then s :: q.todo else q.todo)
+  split
+  · exact hN
+  · exact tl
+
+theorem resolveRendezvous_colc2 {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (hN : NCB2 (s :: q.todo)) (tl : NCB2 q.todo)
+    (h : q.resolveRendezvous s a release m = .ok n) : Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact hN
+  · intro vs y hy
+    cases hy
+    show NCB2 (if x.phase % 2 = 0 then s :: q.todo else q.todo)
+    split
+    · exact hN
+    · exact tl
+
+theorem guardCut_colc2 {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (hN : NCB2 (s :: q.todo)) (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  obtain ⟨-, c, yes, no, hform, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  obtain ⟨h1, tl⟩ := nc2_cons.1 hN
+  refine nc2_append.2 ⟨?_, tl⟩
+  rcases hform with ⟨y, n', rfl, rfl, rfl⟩ | ⟨body, rfl, rfl, rfl⟩
+  · obtain ⟨hy, hn⟩ := nc2_branch h1
+    cases b
+    · simpa using hn
+    · simpa using hy
+  · have hb : NCB2 body := by
+      have h2 := h1
+      simp only [Macro.anyNested, Bool.or_eq_false_iff] at h2
+      exact h2.2
+    cases b
+    · simpa using nc2_nil
+    · simpa using nc2_append.2 ⟨hb, nc2_cons.2 ⟨h1, nc2_nil⟩⟩
+
+theorem resolveCut_colc2 {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hN : NCB2 (s :: q.todo)) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  have tl := nc2_tail hN
+  have hs := (nc2_head (nc2_cons.1 hN).1).1
+  have hq := (nc2_head (nc2_cons.1 hN).1).2.1
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_colc2 hN hg
+    | with_reducible exact resolveSt_colc2 tl h
+    | exact resolveLd_colc2 (by simpa [k23ColQ] using hq) tl h
+    | with_reducible exact resolveWait_colc2 tl h
+    | with_reducible exact resolveBlockBarrier_colc2 hN tl h
+    | with_reducible exact resolveRendezvous_colc2 hN tl h
+    | cases h
+
+theorem cutAfter_colc2 {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCB2 p.todo) (h : p.cutAfter ctx layout f = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    refine resolveCut_colc2 ?_ h
+    rw [Cursor.todo_split] at hN
+    have h2 := (nc2_append.1 hN).2
+    rw [hr] at h2
+    exact h2
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := Expr.bind_ok h
+    cases hk
+    exact conts_mono' (fun x hx => by rw [hx.1]; exact nc2_nil) (Cursor.emitActions_todo _ ops)
+
+
+def WalkColc2 (W : Walk) : Prop := ∀ f g r, W.run f = .ok (g, r) → NCB2 r
+
+theorem dynK_colc2 {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {i : Name} {B : List Statement}
+    {Wb : Walk} {after : List Statement} {K : Walk} (hK : WalkColc2 K)
+    (hB : WalkColc2 Wb) (hBc : NCB2 B) (hA : NCB2 after) :
+    ∀ vs, WalkColc2 (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    intro f g r h
+    obtain ⟨⟨g0, r0⟩, hgr, hk⟩ := Expr.bind_ok h
+    have h0 := hB _ _ _ hgr
+    cases r0 with
+    | nil => exact dynK_colc2 hK hB hBc hA vs _ _ _ hk
+    | cons t S =>
+      simp only [Unroll.iterCont] at hk
+      split at hk
+      · obtain ⟨B', hB', hl⟩ := Expr.bind_ok hk
+        obtain ⟨-, -, hr⟩ := Walk.map_ok hl
+        cases hr
+        obtain ⟨Rb, -, rfl, hR, -⟩ := Unroll.scopeStop_spec hB'
+        refine nc2_cons.2 ⟨?_, nc2_append.2 ⟨nc2_units hBc vs, hA⟩⟩
+        rw [nc2_unit]
+        exact nc2_append.2 ⟨nc2_replayable hR, h0⟩
+      · cases hk
+
+theorem walk_colc2 {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hN : NCB2 p.todo) : WalkColc2 (Unroll.walk ctx layout p lib) := by
+  have leafR : ∀ chk (r : List Statement), NCB2 r → WalkColc2 (Walk.leaf chk r) := fun chk r hr f g r' h => by
+    obtain ⟨-, -, he⟩ := Walk.map_ok h
+    cases he
+    exact hr
+  have nilR : ∀ chk, WalkColc2 (Walk.leaf chk []) := fun chk => leafR chk [] nc2_nil
+  unfold Unroll.walk
+  split
+  · intro f g r h
+    obtain ⟨f0, -, h1⟩ := Expr.bind_ok h
+    refine Unroll.walkL_rec ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => NCB2 l → WalkColc2 W)
+      (fun s after _ hN' => leafR _ _ hN')
+      (fun e _ _ f0 _ _ h => by cases h)
+      (fun s _ K hK hN' f0 g r h => by
+        obtain ⟨f1, -, h1⟩ := Expr.bind_ok h
+        exact hK (nc2_tail hN') f1 g r h1)
+      (fun c yes no after K k hb hv hP hN' f0 g r h => ?_)
+      (fun s after K l i B hd hK hB hN' f0 g r h => ?_)
+      (fun _ => nilR _)
+      p.todo [] _ (fun _ => nilR _) (by simpa using hN) f0 g r h1
+    · obtain ⟨v, -, hk⟩ := Expr.bind_ok h
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb] at hk
+        obtain ⟨h1, h2⟩ := nc2_cons.1 hN'
+        obtain ⟨hy, hn⟩ := nc2_branch h1
+        refine hP b (nc2_append.2 ⟨?_, h2⟩) f0 g r hk
+        cases b
+        · simpa using hn
+        · simpa using hy
+      · rw [hv v fun b h => hv' ⟨b, h⟩] at hk
+        cases hk
+    · obtain ⟨vs, -, hk⟩ := Expr.bind_ok h
+      obtain ⟨h1, h2⟩ := nc2_cons.1 hN'
+      have hBc := nc2_dynamic hd h1
+      exact dynK_colc2 (hK h2) (hB hBc) hBc h2 vs f0 g r hk
+  · intro f g r h
+    have h' : (fun x => (x, p.rest)) <$> (p.checkedEffect ctx layout lib).run f = .ok (g, r) := h
+    cases hc : (p.checkedEffect ctx layout lib).run f with
+    | error e => rw [hc] at h'; cases h'
+    | ok g0 =>
+    rw [hc] at h'
+    cases h'
+    rw [Cursor.todo_split] at hN
+    exact (nc2_append.1 hN).2
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+theorem cutIn_colc2 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NCB2 p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hN
+      obtain ⟨h1, hss⟩ := nc2_cons.1 hN
+      rw [nc2_unit] at h1
+      have hs : NCB2 (t :: S) := (nc2_append.1 h1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_colc2 (q := Cursor.start g S p.signals) hs h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact nc2_cons.2 ⟨by rw [nc2_unit]; exact nc2_append.2 ⟨nc2_replayable hR, hct⟩, hss⟩
+            · cases hx
+        · cases h
+    · exact cutAfter_colc2 hN h
+  · exact cutAfter_colc2 hN h
+
+
+theorem k23StartTodo_colc2 (N E C A T r tx : Nat) :
+    NCB2 (k23StartTodo N E C A T r tx) := by
+  have e : Macro.anyNestedList k23CQ2 (k23StartTodo N E C A T r tx) =
+      Macro.anyNestedList k23CQ2 (k23StartTodo 0 0 0 0 0 0 0) := rfl
+  unfold NCB2
+  rw [e]
+  decide +kernel
+
+theorem genK23_start_colc2 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    {p : Cursor} (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
+    NCB2 p.todo := by
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+  exact k23StartTodo_colc2 N E C A T r tx
+
+theorem genK23_next_colc2 (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hi : NCB2 p.todo) :
+    Cursor.Conts (fun q => NCB2 q.todo) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_colc2 (walk_colc2 _ p hi (p.frame σ) fr.1 fr.2 hr) hc
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact hn
+
+def K23CurColc2 : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → NCB2 p.todo
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → NCB2 p.todo
+
+theorem genK23_reach_colc2 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurColc2 c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact genK23_start_colc2 plan env σ₀ hN hr hbx htx h
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_colc2 plan N E C T r bx tx σ (ih p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- Round 28. Under `NCB2`, a tile-operator call of the code with a column buffer operand is the
+`DD:91` copy. -/
+theorem nc2_call {l : List Statement} (h : NCB2 l) {c : Name} {args : List Argument}
+    (hs : Statement.invoke c args ∈ Statement.subsL l) : k23CallQ (.invoke c args) = Bool.false := by
+  have := anyNestedList_subsL l h _ hs
+  simp only [k23CQ2, Bool.or_eq_false_iff] at this
+  exact this.2
+
+/-! ### (2) The call contracts: `T.copy` writes only its destination
+
+`threadLib_call_writes`: every contract of the per-thread library writes only cells in the
+regions its operands name (`threadLibraryAt_builderStores` with that region set, #2804 P17), and a
+`T.copy` contract writes only cells of its `dst` operand (the proof of
+`threadCopyBuilder_stores`, which reads only `dst`). `T.clear` has the one operand `buffer`. With
+`NCB2` and `ColOK`, no call of reachable code writes a column cell (`genK23_ready_colOnly`). -/
+
+/-- CANDIDATE (round 28). **A `T.copy` contract writes only cells of its `dst` operand**. -/
+theorem threadCopy_writes_dst {plan : Ops.FillPlan} {mode : TileLang.Mode} {R : VeriTile.Triton.RoundingModel}
+    {a : Agent} {names : List (Name × Expr.Scalar)} {c : TileOpCall} {k : Ops.Contract}
+    (h : Ops.threadCopyBuilder plan mode R a names c = .ok k) (σ : DistState) {p : Addr}
+    (hp : p ∈ k.writes σ) :
+    ∃ d, FromOperand names (c.operand? `dst) d ∧ p.space = d.base.space ∧ p.region = d.base.region := by
+  simp only [Ops.threadCopyBuilder] at h
+  obtain ⟨src, hsrc, h⟩ := Expr.bind_ok h
+  obtain ⟨dst, hdst, h⟩ := Expr.bind_ok h
+  split at h
+  · obtain ⟨_, -, h⟩ := Expr.bind_ok h
+    cases h
+    obtain ⟨j, -, rfl⟩ := List.mem_map.1 hp
+    exact ⟨dst, copySide_from hdst, rfl, rfl⟩
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · simp only [Ops.copyBuilder] at h
+        by_cases hpe : ((c.operand? `src_pe).isSome || (c.operand? `dst_pe).isSome) = Bool.true
+        · rw [if_pos hpe] at h
+          cases h
+        rw [if_neg hpe] at h
+        simp only [pure_bind] at h
+        obtain ⟨src', hsrc', h⟩ := Expr.bind_ok h
+        obtain ⟨dst', hdst', h⟩ := Expr.bind_ok h
+        split at h
+        · cases h
+        cases h
+        obtain ⟨j, -, rfl⟩ := List.mem_map.1 hp
+        exact ⟨dst', copySide_from hdst', rfl, rfl⟩
+
+/-- CANDIDATE (round 28). **The call contracts of the per-thread library**: every write of a
+contract is a cell in the region of a buffer that an operand of the call names, and a `T.copy`
+contract writes only cells of its `dst` operand. -/
+theorem threadLib_call_writes {ctx : Worker} {mode : TileLang.Mode} {support : Ops.GemmSupport}
+    {R : VeriTile.Triton.RoundingModel} {plan : Ops.FillPlan} {f : Expr.Frame} {s : Statement}
+    {k : Ops.Contract}
+    (h : contractFor ctx.toContext f s ctx.agent (Ops.threadLibraryAt mode support R plan) = .ok k)
+    (σ : DistState) {p : Addr} (hp : p ∈ k.writes σ) :
+    ∃ m call, s.tileOpAt m = .ok call ∧
+      (call.contract = `T.copy → ∃ d, FromOperand f.names (call.operand? `dst) d ∧
+        p.space = d.base.space ∧ p.region = d.base.region) ∧
+      ∃ key v n r, (key, some v) ∈ call.operands ∧ v.headName? = some n ∧
+        (n, Expr.Scalar.region r) ∈ f.names ∧ p.space = r.base.space ∧ p.region = r.base.region := by
+  simp only [contractFor] at h
+  obtain ⟨call, hc, h⟩ := Expr.bind_ok h
+  split at h
+  · rename_i B hB
+    refine ⟨_, call, hc, fun hcon => ?_, ?_⟩
+    · rw [hcon] at hB
+      simp only [Ops.threadLibraryAt, Option.some.injEq] at hB
+      subst hB
+      exact threadCopy_writes_dst h σ hp
+    · let Q : Addr → Prop := fun p => ∃ key v n r, (key, some v) ∈ call.operands ∧ v.headName? = some n ∧
+        (n, Expr.Scalar.region r) ∈ f.names ∧ p.space = r.base.space ∧ p.region = r.base.region
+      have hQ : BaseClosed Q := by
+        rintro p q hs hr ⟨key, v, n, r, h1, h2, h3, h4, h5⟩
+        exact ⟨key, v, n, r, h1, h2, h3, hs.trans h4, hr.trans h5⟩
+      exact threadLibraryAt_builderStores (a := ctx.agent) hQ mode support R plan _ B hB f.names call k
+        (fun key v hm n hn r hr => ⟨key, v, n, r, hm, hn, hr, rfl, rfl⟩) h σ p hp
+  · cases h
+
+/-- Round 28. The `DD:91` copy binds `T.copy` with `dst := rank_prefix_matrix`, in both modes. -/
+theorem copy91_call {m : TileLang.Mode} {call : TileOpCall}
+    (h : (Statement.invoke `T.copy [.pos (.ident `per_rank_buffer), .pos (.ident `rank_prefix_matrix)]).tileOpAt m
+      = .ok call) :
+    call.contract = `T.copy ∧ call.operand? `dst = some (.ident `rank_prefix_matrix) := by
+  have key : ∀ m, ((Statement.invoke `T.copy [.pos (.ident `per_rank_buffer),
+      .pos (.ident `rank_prefix_matrix)]).tileOpAt m).toOption.map (fun c => (c.contract, c.operand? `dst)) =
+      some (`T.copy, some (.ident `rank_prefix_matrix)) := by
+    intro m; cases m <;> rfl
+  have e := key m
+  rw [h] at e
+  simpa [Except.toOption] using e
+
+/-- Round 28. A call that binds has a tile signature in one of the two modes. -/
+theorem tileOpAt_sig {m : TileLang.Mode} {c : Name} {args : List Argument} {call : TileOpCall}
+    (h : (Statement.invoke c args).tileOpAt m = .ok call) :
+    ((tileSignatureAt .tileScale c).isSome || (tileSignature? c).isSome) = Bool.true := by
+  cases m with
+  | tileLang =>
+    rw [Statement.tileOpAt_tileLang] at h
+    cases hs : tileSignature? c with
+    | none => simp [Statement.tileOp, hs] at h
+    | some _ => simp
+  | tileScale =>
+    cases hs : tileSignatureAt .tileScale c with
+    | none =>
+      simp only [Statement.tileOpAt, hs, show (TileLang.Mode.tileScale == TileLang.Mode.tileLang) = Bool.false from rfl,
+        Bool.false_eq_true, if_false] at h
+      cases h
+    | some _ => simp
+
+/-- CANDIDATE (round 28). **(3) Only `DD:75` writes a column cell in a segment**: at every
+reachable ready cursor but the start, of every thread of every CTA, a segment write into a global
+cell of a column region is a cell of `per_rank_buffer[i, tx]` at a frame pinning `k23P` (`tx` the
+thread index, `per_rank_buffer` rank `r`'s buffer). Indexed stores into other names hit no column
+region (`ColOK`), and no call does: a call with a column operand is the `DD:91` copy (`NCB2`),
+whose contract writes only `rank_prefix_matrix` (`threadLib_call_writes`, `copy91_call`). -/
+theorem genK23_ready_colOnly (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p)))
+    (hns : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) ≠ some (.ok p)) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      ∀ g, q.space = .global g → q.region ∈ k23ColRegions →
+      ∃ f, PinCol (k23P N E r tx) f ∧
+        q ∈ Expr.indexCell f `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  intro q hq g hg hcr
+  have hnc : ¬ NotCol q := by
+    rintro (h | h)
+    · exact h g hg
+    · exact h hcr
+  rcases genK23_ready_cellsC plan env σ₀ hN hr hbx htx hreach hns σ q hq with
+    h1 | ⟨n, cs, hs, f, hf, hc⟩ | ⟨c, args, hin, f, k, hf, hk, σ', hw⟩
+  · exact absurd hg (h1 g)
+  · cases hn : isCol n
+    · exact absurd (indexCell_store notCol_baseClosed (colOK_storeHome hf.2 (L := [n]) (by simp [hn]))
+        (by simp) hc) hnc
+    · obtain ⟨rfl, rfl⟩ := genK23_ready_colStore plan env σ₀ hN hr hbx htx hreach hs hn
+      exact ⟨f, hf, hc⟩
+  · exfalso
+    obtain ⟨m, call, hcall, hcopy, key, v, n, r', hm, hn, hr', h1, h2⟩ := threadLib_call_writes hk σ' hw
+    cases hcn : isCol n
+    · exact hnc (notCol_baseClosed _ _ h1 h2 (hf.2 n r' hr' hcn))
+    · have hq2 := nc2_call (genK23_reach_colc2 plan env σ₀ hN hr hbx htx hreach p rfl) hin
+      obtain ⟨c', args', he, hv⟩ := tileOpAt_operand hcall hm
+      cases he
+      have hany : (argHeadNames args).any isCol = Bool.true :=
+        List.any_eq_true.2 ⟨n, mem_argHeadNames hv hn, hcn⟩
+      unfold k23CallQ at hq2
+      split at hq2
+      · rename_i heq
+        injection heq with e1 e2
+        subst e1 e2
+        obtain ⟨hct, hdst⟩ := copy91_call hcall
+        obtain ⟨d, ⟨w, n', r₀, hw', hn', hm', e1, e2⟩, d1, d2⟩ := hcopy hct
+        rw [hdst] at hw'
+        cases hw'
+        simp only [Value.headName?, Option.some.injEq] at hn'
+        subst hn'
+        exact hnc (notCol_baseClosed _ _ (d1.trans e1) (d2.trans e2)
+          (hf.2 _ r₀ hm' (by simp [isCol])))
+      · rename_i heq
+        injection heq with e1 e2
+        subst e1 e2
+        rw [tileOpAt_sig hcall, hany] at hq2
+        cases hq2
+      · rename_i hx
+        exact hx c args rfl
+
+/-- CANDIDATE (round 28). **The column cells a segment writes, by owner**: at every reachable
+ready cursor but the start, of thread `tx'` of CTA `bx` on rank `r'`, a segment write into a
+column cell of `(r, tx)` (`K23Col`) is a `per_rank_buffer` cell of `r`'s own rank (`r' = r`,
+`tx < N`, a cell `prbAddr N r tx j`), written by `DD:75` at a frame pinning `k23P N E r' tx'`.
+No segment writes a `per_expert_buffer` column cell. -/
+theorem genK23_ready_colOwner (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r' bx tx' : Nat} (hr : r' < N) (hbx : bx < N + 1)
+    (htx : tx' < 128) {p : Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r' bx tx') (.ready (.ok p)))
+    (hns : (genK23Launch plan env σ₀ N E C A T).start (genAgent r' bx tx') ≠ some (.ok p)) (σ : DistState)
+    {q : Addr} (hq : q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r' bx tx')).segment (.ok p)).writes σ)
+    {r tx : Nat} (hc : K23Col N E r tx q) :
+    r' = r ∧ tx < N ∧ (∃ j < N, q = prbAddr N r tx j) ∧ ∃ f, PinCol (k23P N E r' tx') f ∧
+      q ∈ Expr.indexCell f `per_rank_buffer [.atIndex (.ident `i), .atIndex (.ident `tx)] := by
+  have hg : q.space = .global r := by
+    rcases hc with ⟨-, j, -, rfl⟩ | ⟨-, j, -, rfl⟩ <;> rfl
+  obtain ⟨f, hf, hcell⟩ := genK23_ready_colOnly plan env σ₀ hN hr hbx htx hreach hns σ q hq r hg (k23Col_region hc)
+  obtain ⟨e1, e2⟩ := indexCell_pinned hf.1 (n := `per_rank_buffer) (r := view r' "per_rank_buffer" [N, N])
+    (by simp [k23P, k23Pb]) hcell
+  rcases hc with ⟨hlt, j, hj, rfl⟩ | ⟨-, j, -, rfl⟩
+  · simp only [prbAddr, view, Space.global.injEq] at e1
+    exact ⟨e1.symm, hlt, ⟨j, hj, rfl⟩, f, hf, hcell⟩
+  · simp [pebAddr, view] at e2
+
+#axiomsClean walk_pinCol
+#axiomsClean program_segment_cellsC
+#axiomsClean walk_colOK
+#axiomsClean genK23_start_colOK
+#axiomsClean genK23_next_colOK
+#axiomsClean genK23_reach_colOK
+#axiomsClean genK23_ready_cellsC
+#axiomsClean resolveCut_colc2
+#axiomsClean walk_colc2
+#axiomsClean cutIn_colc2
+#axiomsClean genK23_reach_colc2
+#axiomsClean nc2_call
+#axiomsClean threadCopy_writes_dst
+#axiomsClean threadLib_call_writes
+#axiomsClean copy91_call
+#axiomsClean tileOpAt_sig
+#axiomsClean genK23_ready_colOnly
+#axiomsClean genK23_ready_colOwner
+#print axioms walk_pinCol
+#print axioms program_segment_cellsC
+#print axioms walk_colOK
+#print axioms genK23_start_colOK
+#print axioms genK23_next_colOK
+#print axioms genK23_reach_colOK
+#print axioms genK23_ready_cellsC
+#print axioms resolveCut_colc2
+#print axioms walk_colc2
+#print axioms cutIn_colc2
+#print axioms genK23_reach_colc2
+#print axioms nc2_call
+#print axioms threadCopy_writes_dst
+#print axioms threadLib_call_writes
+#print axioms copy91_call
+#print axioms tileOpAt_sig
+#print axioms genK23_ready_colOnly
+#print axioms genK23_ready_colOwner
 
 end VeriTile.Bench.DeepEP.GeneratedK23
