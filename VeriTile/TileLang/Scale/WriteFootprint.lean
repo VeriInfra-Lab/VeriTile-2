@@ -1,5 +1,9 @@
 import VeriTile.TileLang.Scale.BuilderHome
 import VeriTile.TileLang.Scale.MemCutMeta
+import VeriTile.TileLang.Scale.BlocksCutMeta
+import VeriTile.TileLang.Scale.SyncCutMeta
+import VeriTile.TileLang.Scale.WaitCutMeta
+import VeriTile.TileLang.Scale.PutVecCutMeta
 
 /-! UNSIGNED (#2804 P17, for K23 #2597). Name-level write footprints.
 
@@ -22,7 +26,7 @@ store targets. It adds definitions and lemmas only; no existing definition chang
 - **(2)** `Dist.Event.writeCells`: the cells an event may write. `Fire.cell_frame`,
   `FireGroup.cell_frame`: a group firing changes no other cell. `deliver_cell_frame`: a
   delivery changes only the transfer's destinations and its completion word. `step_cell_frame`:
-  every step of the machine, with sound segments. `resolveSt_writes`: a `T.st` event writes
+  every step of the machine, with sound segments at its ready pcs. `resolveSt_writes`: a `T.st` event writes
   one cell of the region of a buffer its operands name. Rendezvous arrivals bump a
   rendezvous counter, which is no memory word, so they write no cell; a word release, a
   `T.ld` load and the other cuts are covered by `writeCells` and the frame lemmas, not by a
@@ -31,10 +35,32 @@ store targets. It adds definitions and lemmas only; no existing definition chang
 - **(3)** `Unroll.walk_keeps`, `Unroll.walk_keeps_stores`: the frame after the walk keeps
   `Home` and `StoreHome`; the continuation cursor's names start from it. `resolveSt_writes`
   (and `Cursor.resolveLd_keeps`) show the `T.st` and `T.ld` continuations keep the names. The
-  other cuts' continuations (phase, word and put bindings) are not covered here.
+  other cuts' continuations are covered by P17b below.
+- **P17b, the continuations** (#2804 P17b, for K23's `hSeg`).
+  - **Code.** `Unroll.walk_rest`: the statements a walk leaves store only to names that the
+    cursor's `todo` stores to, after loop unrolling (`dynK_rest`). `Cursor.resolveCut_todo`
+    (every cut arm) and `Unroll.cutIn_todo` (also a unit iteration's exit): every continuation
+    stores only to names the site and the rest store to. `Unroll.program_next_todo`: every
+    continuation of the program's cut at `p` stores only to names in `storeNamesL p.todo`, so
+    `program_segment_writes` applies at every later cursor with the program's store names.
+  - **Names.** `RegionsIn names names'`: every buffer `names'` binds, `names` binds; it carries
+    `StoreHome` and `Home` (`RegionsIn.storeHome`, `RegionsIn.home`). The continuations of
+    `T.sync_threads`, `T.sync_blocks`, `T.barrier_blocks` (phase and word bindings are
+    integers), `T.st`, `T.ld`, the waits and the guards satisfy it (`Cursor.resolveCut_names`,
+    for every `namesCut` site; `Unroll.cutIn_names`, where a unit iteration's exit restores the
+    frame's names). `T.atom_add` and `T.put_warp` are not covered for names.
+  - **Writes.** `Cursor.resolveRendezvous_writes`: a word release of `T.barrier_blocks(n)`
+    writes one cell of the region `n` is bound to; arrivals and returns write none. At event
+    level: `nextRelease_writes`, `roundEvent_writeCells`, `blockEvent_writeCells`. The
+    continuations `barrierNext`, `withWords`, `wordNext`, `rendezvousNext` keep the buffer
+    bindings (`*_regionsIn`).
+    `resolveBlockBarrier_writes`, `resolveWait_writes`: no cell. Puts are not covered.
+  - **Pending.** `Dist.step_pending_nil`: with no pending transfer and no waiting initiation, a
+    step leaves none pending. The run invariant that no waiting group initiates is K23-side.
 
 Scope: `storeNames` of a call counts every operand's head name, also a source operand
-(shortcut: a precise per-operator list would need one lemma per signature). -/
+(shortcut: a precise per-operator list would need one lemma per signature). The operands of an
+assigned call (`Value.callNames`) are not needed by the proofs; they only over-approximate. -/
 
 namespace VeriTile.TileLang
 open Lean
@@ -1070,11 +1096,13 @@ theorem deliver_cell_frame {w : CellWrites} {s : Machine} {o : Outstanding} {b :
   rw [bumpMem_frame hb]
   exact foldl_put_frame w _ s.mem fun e he h => hd (by rw [h]; exact (List.of_mem_zip he).1)
 
-/-- UNSIGNED (#2804 P17). **(2), every step.** With sound segments, a step changes a cell only
-as a write of a ready agent's segment, a write cell of a waiting agent's group, or a
-destination or completion word of a pending transfer. -/
+/-- UNSIGNED (#2804 P17). **(2), every step.** With sound segments at the ready pcs of `s`, a
+step changes a cell only as a write of a ready agent's segment, a write cell of a waiting
+agent's group, or a destination or completion word of a pending transfer. Soundness is asked
+only at ready pcs, since a run gives it only at reachable ones. -/
 theorem step_cell_frame {P : Type} {l : Launch P} {s t : Config P} {c : Choice}
-    (hsound : ∀ a pc, ((l.program a).segment pc).FootprintSound) (hs : step l s c t) (q : Addr)
+    (hsound : ∀ a pc, s.pc a = some (.ready pc) → ((l.program a).segment pc).FootprintSound)
+    (hs : step l s c t) (q : Addr)
     (hseg : ∀ a pc, s.pc a = some (.ready pc) → q ∉ ((l.program a).segment pc).writes s.mem)
     (hgrp : ∀ a h tl k, s.pc a = some (.waiting h tl k) → ∀ x ∈ h :: tl, q ∉ x.event.writeCells)
     (hdel : ∀ o ∈ s.pending, q ∉ o.transfer.dst ∧
@@ -1083,11 +1111,45 @@ theorem step_cell_frame {P : Type} {l : Launch P} {s t : Config P} {c : Choice}
   cases hs with
   | segment atPC code _ _ success =>
     subst code
-    exact (hsound _ _).frame _ _ success q (hseg _ _ atPC)
+    exact (hsound _ _ atPC).frame _ _ success q (hseg _ _ atPC)
   | fire atPC _ events => exact events.cell_frame (hgrp _ _ _ _ atPC)
   | @deliver pre post o b old outstanding bound _ _ _ _ _ =>
     have ho := hdel o (by rw [outstanding]; simp)
     exact deliver_cell_frame ho.1 (ho.2 _ bound)
+
+/-- UNSIGNED (#2804 P17b). A fired member other than an initiation keeps the pending
+transfers. -/
+theorem Fire.pending_eq {P : Type} {l : Launch P} {s : Machine} {x : Emission} {mem : DistState}
+    {pending : List Outstanding} {v : Option VeriTile.Triton.MemCell} (hf : Fire l s x mem pending v)
+    (hx : ∀ t, x.event ≠ .initiate t) : pending = s.pending := by
+  cases hf with
+  | initiate a t _ => exact absurd rfl (hx t)
+  | _ => rfl
+
+theorem FireGroup.pending_eq {P : Type} {l : Launch P} {a : Agent} {s : Machine}
+    {es : List Emission} {final : Machine} {vs : List (Option VeriTile.Triton.MemCell)}
+    (hf : FireGroup l a s es final vs) (hx : ∀ x ∈ es, ∀ t, x.event ≠ .initiate t) :
+    final.pending = s.pending := by
+  induction hf with
+  | nil => rfl
+  | cons _ _ _ fire _ ih =>
+    exact (ih fun y hy => hx y (by simp [hy])).trans (fire.pending_eq (hx _ (by simp)))
+
+/-- UNSIGNED (#2804 P17b). **(5), no pending transfer.** A step from a configuration with no
+pending transfer, whose waiting groups initiate none, leaves none pending (so `hdel` of
+`step_cell_frame` holds vacuously). That every waiting group of every reachable configuration
+initiates none is a run invariant of the launch; for the cuts of `T.st`, `T.ld`, the waits,
+`T.sync_threads`, `T.sync_blocks` and `T.barrier_blocks` the event shapes of their specs give
+it (`Cursor.resolveSt_spec`, `resolveLd_spec`, `resolveWait_spec`, `resolveBlockBarrier_spec`,
+`resolveRendezvous_spec`). -/
+theorem step_pending_nil {P : Type} {l : Launch P} {s t : Config P} {c : Choice}
+    (hs : step l s c t) (h0 : s.pending = [])
+    (hgrp : ∀ a h tl k, s.pc a = some (.waiting h tl k) → ∀ x ∈ h :: tl, ∀ tr, x.event ≠ .initiate tr) :
+    t.pending = [] := by
+  cases hs with
+  | segment => exact h0
+  | fire atPC _ events => exact (events.pending_eq (hgrp _ _ _ _ atPC)).trans h0
+  | deliver outstanding => rw [h0] at outstanding; simp at outstanding
 
 end VeriTile.Dist
 
@@ -1143,4 +1205,653 @@ theorem resolveSt_writes {q : Cursor} {a : Agent} {args : List Argument}
   obtain ⟨m, cs, view, rfl, hm, hr⟩ := memCell_from hmc
   exact ⟨m, mem_argHeadNames (scaleArg_mem hdst) rfl, view, hm, (peer_region hpeer).trans hr⟩
 
+end VeriTile.TileLang.Scale
+
+/-! ## P17b: the continuations of the cuts (#2804 P17b, for K23 #2597) -/
+
+namespace VeriTile.TileLang.Scale
+open Lean VeriTile.Dist VeriTile.TileLang.Exec Expr
+
+/-- UNSIGNED (#2804 P17b). Every buffer that `names'` binds, `names` binds too. -/
+def RegionsIn (names names' : List (Name × Scalar)) : Prop :=
+  ∀ n r, (n, Scalar.region r) ∈ names' → (n, Scalar.region r) ∈ names
+
+namespace RegionsIn
+
+theorem refl (names : List (Name × Scalar)) : RegionsIn names names := fun _ _ h => h
+
+theorem storeHome {N : List Name} {Q : Addr → Prop} {names names' : List (Name × Scalar)}
+    (h : RegionsIn names names') (hs : StoreHome N Q names) : StoreHome N Q names' :=
+  fun n r hm hn => hs n r (h n r hm) hn
+
+theorem home {symm : Triton.RegionName → Bool} {a : Agent} {names names' : List (Name × Scalar)}
+    (h : RegionsIn names names') (hs : Home symm a names) : Home symm a names' :=
+  fun n r hm => hs n r (h n r hm)
+
+theorem cons_integer {names : List (Name × Scalar)} (n : Name) (z : Int) :
+    RegionsIn names ((n, .integer z) :: names) := by
+  intro m r h
+  simpa using h
+
+end RegionsIn
+
+theorem storeNamesL_tail {s : Statement} {l : List Statement} {N : List Name}
+    (h : Statement.storeNamesL (s :: l) ⊆ N) : Statement.storeNamesL l ⊆ N :=
+  fun _ hm => h (by simp [Statement.storeNamesL, hm])
+
+namespace Cursor
+
+theorem resolveSt_todo {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolveSt a args = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact ⟨storeNamesL_tail hN, RegionsIn.refl _⟩
+
+theorem callNames_literal (i : Int) : (MemCut.literal i).callNames = [] := by
+  unfold MemCut.literal
+  split <;> rfl
+
+theorem resolveLd_todo {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (.invoke `T.ld args :: q.todo) ⊆ N) (h : q.resolveLd a args = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, hv, -, -, rfl, hk, -⟩ := resolveLd_spec h
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  obtain ⟨i, rfl⟩ := loadValue_literal hl
+  refine ⟨fun m hm => hN ?_, RegionsIn.refl _⟩
+  have hd : dn ∈ argHeadNames args := mem_argHeadNames (scaleArg_mem hv) rfl
+  simp only [Statement.storeNamesL, Statement.storeNames, Place.storeName, callNames_literal,
+    List.mem_append, List.mem_singleton, List.append_nil] at hm ⊢
+  rcases hm with rfl | hm
+  · exact .inl hd
+  · exact .inr hm
+
+theorem resolveWait_todo {q : Cursor} {s : Statement} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolveWait a rel args layout = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact ⟨storeNamesL_tail hN, RegionsIn.refl _⟩
+
+theorem resolveBlockBarrier_todo {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolveBlockBarrier s a = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  refine ⟨?_, RegionsIn.cons_integer _ _⟩
+  show Statement.storeNamesL (if k % 2 = 0 then s :: q.todo else q.todo) ⊆ N
+  split
+  · exact hN
+  · exact storeNamesL_tail hN
+
+theorem resolveRendezvous_todo {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolveRendezvous s a release m = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact ⟨hN, RegionsIn.cons_integer _ _⟩
+  · intro vs y hy
+    cases hy
+    refine ⟨?_, fun n' r hr => ?_⟩
+    · show Statement.storeNamesL (if x.phase % 2 = 0 then s :: q.todo else q.todo) ⊆ N
+      split
+      · exact hN
+      · exact storeNamesL_tail hN
+    · simpa [withWords, rendezvousNext] using hr
+
+theorem guardCut_todo {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.guardCut s a p reading mode = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ RegionsIn q.names q'.names) n := by
+  obtain ⟨-, c, yes, no, hform, rfl⟩ := guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  refine ⟨fun m hm => hN ?_, RegionsIn.refl _⟩
+  simp only [Statement.storeNamesL_append, List.mem_append] at hm
+  rcases hform with ⟨y, n', rfl, rfl, rfl⟩ | ⟨body, rfl, rfl, rfl⟩
+  all_goals
+    cases b <;> simp only [Statement.storeNamesL, Statement.storeNames, Statement.storeNamesL_append,
+      List.mem_append, if_true, if_false, Bool.false_eq_true, List.append_nil,
+      List.not_mem_nil, false_or] at hm ⊢ <;> tauto
+
+theorem storeNamesL_dropWhile (q : Statement → Bool) :
+    ∀ l : List Statement, Statement.storeNamesL (l.dropWhile q) ⊆ Statement.storeNamesL l
+  | [] => fun _ h => h
+  | s :: ss => by
+    simp only [List.dropWhile]
+    split
+    · intro x hx
+      simp only [Statement.storeNamesL, List.mem_append]
+      exact .inr (storeNamesL_dropWhile q ss hx)
+    · exact fun _ h => h
+
+open private resolveAtom from VeriTile.TileLang.Scale.Cursor in
+theorem resolveAtom_todo {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (h : resolveAtom q s a args layout = .ok n) : Conts (fun q' => q'.todo = q.todo) n := by
+  revert h
+  unfold_private VeriTile.TileLang.Scale.Cursor VeriTile.TileLang.Scale.Cursor.resolveAtom
+  intro h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first | (cases h; done) | skip
+  all_goals (try simp only [Except.ok.injEq] at h)
+  all_goals (try subst h)
+  all_goals first
+    | (rename_i hc
+       obtain ⟨-, kg, rfl, hk, -⟩ := atomAdd_shape hc
+       intro vs x hx
+       obtain ⟨w, hw⟩ := hk vs x hx
+       cases hw
+       rfl)
+    | (rename_i hc
+       obtain ⟨e, k, rfl, hw⟩ := atomCut_workRuns hc
+       intro vs x hx
+       exact (hw vs x hx).1)
+
+open private step_conts from VeriTile.TileLang.Scale.PutCutMeta in
+theorem resolvePutWarp_todo {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolvePutWarp s a args = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
+  obtain ⟨_, _, _, _, _, _, _, _, hs⟩ := resolvePutWarp_spec h
+  have hc := step_conts hs
+  cases n with
+  | finish => trivial
+  | emitGroup _ _ k =>
+  intro vs x hx
+  rcases hc vs x hx with ⟨k, v, rfl⟩ | rfl
+  · exact hN
+  · exact storeNamesL_tail hN
+
+theorem resolvePutWarpVec_todo {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL (s :: q.todo) ⊆ N) (h : q.resolvePutWarpVec s a args = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
+  obtain ⟨_, _, t, P, c, k, -, -, -, hs⟩ := resolvePutWarpVec_spec h
+  unfold PutVec.step at hs
+  simp only [bind, Except.bind, pure, Except.pure] at hs
+  repeat' (split at hs)
+  all_goals first | (cases hs; done) | skip
+  all_goals cases hs
+  · intro vs x hx
+    match vs, hx with
+    | [some c], hx =>
+      simp only [PutCut.loadResult] at hx
+      split at hx
+      · cases hx; exact hN
+      · cases hx
+  · intro vs x hx
+    simp only [Except.ok.injEq] at hx
+    subst hx
+    exact hN
+  · intro vs x hx
+    simp only [Except.ok.injEq] at hx
+    subst hx
+    exact storeNamesL_tail hN
+
+private theorem conts_mono {P P' : Cursor → Prop} {n : Next (Except String Cursor)}
+    (h : ∀ x, P x → P' x) (hn : Conts P n) : Conts P' n := by
+  cases n with
+  | finish => trivial
+  | emitGroup _ _ k => exact fun vs x hx => h x (hn vs x hx)
+
+open private resolveGuard from VeriTile.TileLang.Scale.Cursor in
+theorem resolveGuard_guardCut {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {cond : Value}
+    {n : Next (Except String Cursor)} (h : resolveGuard q s a layout cond = .ok n) :
+    ∃ p reading mode, q.guardCut s a p reading mode = .ok n := by
+  revert h
+  unfold_private VeriTile.TileLang.Scale.Cursor VeriTile.TileLang.Scale.Cursor.resolveGuard
+  intro h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first | cases h | exact ⟨_, _, _, h⟩
+
+/-- UNSIGNED (#2804 P17b). **The continuation's code, one cut.** Every continuation of a
+cut at site `s` stores only to names that `s` and the rest `q.todo` store to. -/
+theorem resolveCut_todo {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    {N : List Name} (hN : Statement.storeNamesL (s :: q.todo) ⊆ N)
+    (h : q.resolveCut s a layout = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
+  have tl := storeNamesL_tail hN
+  have fst : ∀ {P : Cursor → Prop}, Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N ∧ P q') n →
+      Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := conts_mono fun _ h => h.1
+  have atom : Conts (fun q' => q'.todo = q.todo) n →
+      Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n :=
+    conts_mono fun x hx => by rw [hx]; exact tl
+  unfold resolveCut at h
+  split at h
+  all_goals first
+    | with_reducible exact atom (resolveAtom_todo h)
+    | with_reducible exact (resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => fst (guardCut_todo hN hg)
+    | with_reducible exact fst (resolveSt_todo hN h)
+    | with_reducible exact fst (resolveLd_todo hN h)
+    | with_reducible exact fst (resolveWait_todo hN h)
+    | with_reducible exact fst (resolveBlockBarrier_todo hN h)
+    | with_reducible exact fst (resolveRendezvous_todo hN h)
+    | (split at h
+       · exact resolvePutWarpVec_todo hN h
+       · exact resolvePutWarp_todo hN h)
+    | cases h
+
+/-- UNSIGNED (#2804 P17b). The sites whose continuations bind a buffer only where the cursor
+does: all but `T.atom_add` (whose scalar result binding is not covered here) and
+`T.put_warp` (whose loaded value is bound under a reserved name). -/
+def _root_.VeriTile.TileLang.Statement.namesCut : Statement → Bool
+  | .invoke `T.atom_add _ | .assign _ (.call `T.atom_add _) | .assign _ (.call `atom_add _)
+  | .invoke `T.put_warp _ => Bool.false
+  | _ => Bool.true
+
+/-- UNSIGNED (#2804 P17b). **`StoreHome` and `Home` through one cut.** For every site but
+`T.atom_add` and `T.put_warp`, every buffer a continuation binds, the cursor binds, so
+`RegionsIn.storeHome` and `RegionsIn.home` carry both through the cut. -/
+theorem resolveCut_names {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hs : s.namesCut = Bool.true) (h : q.resolveCut s a layout = .ok n) :
+    Conts (fun q' => RegionsIn q.names q'.names) n := by
+  have hN : Statement.storeNamesL (s :: q.todo) ⊆ Statement.storeNamesL (s :: q.todo) := fun _ h => h
+  have snd : ∀ {P : Cursor → Prop}, Conts (fun q' => P q' ∧ RegionsIn q.names q'.names) n →
+      Conts (fun q' => RegionsIn q.names q'.names) n := conts_mono fun _ h => h.2
+  unfold resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => snd (guardCut_todo hN hg)
+    | with_reducible exact snd (resolveSt_todo hN h)
+    | with_reducible exact snd (resolveLd_todo hN h)
+    | with_reducible exact snd (resolveWait_todo hN h)
+    | with_reducible exact snd (resolveBlockBarrier_todo hN h)
+    | with_reducible exact snd (resolveRendezvous_todo hN h)
+    | cases h
+
+theorem emitActions_todo (a : Agent) :
+    ∀ ops, Conts (fun q' => q'.todo = [] ∧ q'.names = []) (emitActions a ops)
+  | [] => trivial
+  | .issue _ _ :: _ => by
+    intro vs x hx
+    cases hx
+    exact ⟨rfl, rfl⟩
+  | .copy _ _ :: _ => by
+    intro vs x hx
+    dsimp only at hx
+    split at hx
+    · cases hx
+      exact ⟨rfl, rfl⟩
+    · cases hx
+
+/-- UNSIGNED (#2804 P17b). The continuation's code after `cutAfter`. -/
+theorem cutAfter_todo {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Frame} {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL p.todo ⊆ N) (h : p.cutAfter ctx layout f = .ok n) :
+    Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
+  unfold cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    refine resolveCut_todo (fun m hm => hN ?_) h
+    rw [todo_split, Statement.storeNamesL_append, hr]
+    exact List.mem_append_right _ hm
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := bind_ok h
+    cases hk
+    exact conts_mono (fun x hx => by rw [hx.1]; exact fun _ h => by simp [Statement.storeNamesL] at h)
+      (emitActions_todo _ ops)
+
+/-- UNSIGNED (#2804 P17b). The continuation's names after `cutAfter`, at a site of
+`namesCut`: every buffer they bind, `f` binds. -/
+theorem cutAfter_names {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Frame} {n : Next (Except String Cursor)}
+    (hs : ∀ s ss, p.rest = s :: ss → s.namesCut = Bool.true) (h : p.cutAfter ctx layout f = .ok n) :
+    Conts (fun q' => RegionsIn f.names q'.names) n := by
+  unfold cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    exact resolveCut_names (hs s ss hr) h
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := bind_ok h
+    cases hk
+    exact conts_mono (fun x hx => by intro m r hm; rw [hx.2] at hm; cases hm) (emitActions_todo _ ops)
+
+/-- UNSIGNED (#2804 P17b). **(4), word releases.** A group of `T.sync_blocks(n)` or
+`T.barrier_blocks(n)` is a singleton. A word release writes one cell of the region of the
+buffer `n` is bound to; an arrival bumps a rendezvous counter and a return waits, so they write
+no cell. -/
+theorem resolveRendezvous_writes {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {n : Name} {x : Emission} {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : q.resolveRendezvous s a release n = .ok (.emitGroup x xs k)) :
+    xs = [] ∧ ∀ p ∈ x.event.writeCells,
+      ∃ r, (n, Scalar.region r) ∈ q.names ∧ p.region = r.base.region := by
+  obtain ⟨y, hy, -, ⟨m, hm, he⟩ | ⟨-, he⟩⟩ := resolveRendezvous_spec h
+  · simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    refine ⟨rfl, fun p hp => ?_⟩
+    have hs := rendezvousSite_spec hy
+    obtain ⟨d, -, hd⟩ := releases_spec y a hs.2.2.2.2.2.2.2.2.2.2.2 _ (nextRelease_mem hm)
+    subst hd
+    simp only [Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq] at hp
+    subst hp
+    exact ⟨y.view, mem_of_lookup hs.1, rfl⟩
+  · simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    refine ⟨rfl, fun p hp => ?_⟩
+    simp only [BlocksCut.half] at hp
+    split at hp
+    · simp [Event.writeCells, BlocksCut.counter] at hp
+    · simp [Event.writeCells] at hp
+
+/-- UNSIGNED (#2804 P17b). The continuations `barrierNext`, `withWords`, `wordNext` and
+`rendezvousNext` add one integer binding, so they keep every buffer binding and no other
+(with `RegionsIn.storeHome`, `StoreHome`). Their `todo` is `s :: q.todo` or `q.todo`
+(`barrierNext_keeps`, `rendezvousNext_keeps`; `wordNext` by definition). -/
+theorem barrierNext_regionsIn (q : Cursor) (s : Statement) (k : Nat) :
+    RegionsIn q.names (q.barrierNext s k).names := RegionsIn.cons_integer _ _
+
+theorem withWords_regionsIn (q : Cursor) (n : Name) (j : Nat) :
+    RegionsIn q.names (q.withWords n j).names := RegionsIn.cons_integer _ _
+
+theorem wordNext_regionsIn (q : Cursor) (s : Statement) (n : Name) (j : Nat) :
+    RegionsIn q.names (q.wordNext s n j).names := RegionsIn.cons_integer _ _
+
+theorem rendezvousNext_regionsIn (q : Cursor) (s : Statement) (n : Name) (k : Nat) :
+    RegionsIn q.names (q.rendezvousNext s n k).names := RegionsIn.cons_integer _ _
+
+/-- UNSIGNED (#2804 P17b). **(4), event level.** A word release `nextRelease` gives writes
+only a word of the barrier operand's region. -/
+theorem nextRelease_writes {x : BlocksCut.Site} {a : Agent} {release : Bool} {j : Nat}
+    {m : Emission} (h : x.nextRelease a release j = some m) :
+    ∀ p ∈ m.event.writeCells, p.region = x.view.base.region := by
+  intro p hp
+  obtain ⟨d, -, rfl⟩ := List.mem_map.1 (nextRelease_mem h)
+  simp only [BlocksCut.wordRelease, Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq] at hp
+  subst hp
+  rfl
+
+/-- UNSIGNED (#2804 P17b). The rendezvous halves bump a rendezvous counter or wait: no cell. -/
+theorem blocksHalf_writeCells (release : Bool) (key count k : Nat) :
+    (BlocksCut.half release key count k).writeCells = ∅ := by
+  unfold BlocksCut.half
+  split
+  · ext p
+    simp [Event.writeCells, BlocksCut.counter]
+  · rfl
+
+theorem roundEvent_writeCells {release : Bool} {a : Agent} {word : Addr} {key count k : Nat}
+    {e : Event} (hc : 0 < count) (h : BlocksCut.roundEvent release a word key count k = .ok e) :
+    e.writeCells = ∅ := by
+  rw [BlocksCut.roundEvent_eq release a word key k hc] at h
+  cases h
+  exact blocksHalf_writeCells _ _ _ _
+
+/-- UNSIGNED (#2804 P17b). The block-barrier halves bump or wait on the phase object: no cell. -/
+theorem syncHalf_writeCells (c : Cta) (threads k : Nat) :
+    (SyncCut.half c threads k).writeCells = ∅ := by
+  unfold SyncCut.half
+  split
+  · ext p
+    simp [Event.writeCells, SyncCut.phaseObject]
+  · rfl
+
+theorem blockEvent_writeCells {c : Cta} {g t threads k : Nat} {e : Event} (ht : 0 < threads)
+    (h : SyncCut.blockEvent (.thread c g t) threads k = .ok e) : e.writeCells = ∅ := by
+  rw [SyncCut.blockEvent_eq k ht] at h
+  cases h
+  exact syncHalf_writeCells _ _ _
+
+/-- UNSIGNED (#2804 P17b). **(4), block barrier.** A `T.sync_threads()` group is one
+member, which bumps or waits on the block phase object, so it writes no cell. -/
+theorem resolveBlockBarrier_writes {q : Cursor} {s : Statement} {a : Agent} {x : Emission}
+    {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : q.resolveBlockBarrier s a = .ok (.emitGroup x xs k)) :
+    xs = [] ∧ x.event.writeCells = ∅ := by
+  obtain ⟨c, -, -, threads, j, -, -, -, -, he⟩ := resolveBlockBarrier_spec h
+  simp only [Next.emitGroup.injEq] at he
+  obtain ⟨rfl, rfl, -⟩ := he
+  refine ⟨rfl, ?_⟩
+  simp only [SyncCut.half]
+  split
+  · ext p; simp [Event.writeCells, SyncCut.phaseObject]
+  · rfl
+
+/-- UNSIGNED (#2804 P17b). **(4), waits.** A wait cut emits one wait, which writes no cell. -/
+theorem resolveWait_writes {q : Cursor} {a : Agent} {rel : Comm.Relation} {args : List Argument}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : q.resolveWait a rel args layout = .ok (.emitGroup x xs k)) :
+    xs = [] ∧ x.event.writeCells = ∅ := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, -, -, -, -, -, -, -, he⟩ := resolveWait_spec h
+  simp only [Next.emitGroup.injEq] at he
+  obtain ⟨rfl, rfl, -⟩ := he
+  exact ⟨rfl, rfl⟩
+
+end Cursor
+
+namespace Unroll
+
+theorem replayable_storeNames {s : Statement} (h : replayable s = Bool.true) : s.storeNames = [] := by
+  unfold replayable at h
+  split at h <;> first | rfl | cases h
+
+theorem storeNamesL_replayable : ∀ {l : List Statement}, l.all replayable = Bool.true →
+    Statement.storeNamesL l = []
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp [Statement.storeNamesL, replayable_storeNames h.1, storeNamesL_replayable h.2]
+
+theorem storeNamesL_units (i : Name) (B : List Statement) :
+    ∀ vs, Statement.storeNamesL (units i B vs) ⊆ Statement.storeNamesL B
+  | [] => fun _ h => by simp [units, Statement.storeNamesL] at h
+  | v :: vs => by
+    intro x hx
+    simp only [units, List.map_cons, Statement.storeNamesL, List.mem_append] at hx
+    rcases hx with hx | hx
+    · simpa [unit, Statement.storeNames] using hx
+    · exact storeNamesL_units i B vs (by simpa [units] using hx)
+
+/-- UNSIGNED (#2804 P17b). The statements a walk leaves store only to names in `N`. -/
+def WalkRest (N : List Name) (W : Walk) : Prop :=
+  ∀ f g r, W.run f = .ok (g, r) → Statement.storeNamesL r ⊆ N
+
+theorem dynK_rest {N : List Name} {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Frame → Except String Unit} {i : Name} {B : List Statement}
+    {Wb : Walk} {after : List Statement} {K : Walk} (hK : WalkRest N K)
+    (hB : WalkRest (Statement.storeNamesL B) Wb) (hBN : Statement.storeNamesL B ⊆ N)
+    (hA : Statement.storeNamesL after ⊆ N) :
+    ∀ vs, WalkRest N (dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    intro f g r h
+    obtain ⟨⟨g0, r0⟩, hgr, hk⟩ := bind_ok h
+    have h0 := hB _ _ _ hgr
+    cases r0 with
+    | nil => exact dynK_rest hK hB hBN hA vs _ _ _ hk
+    | cons t S =>
+      simp only [iterCont] at hk
+      split at hk
+      · obtain ⟨B', hB', hl⟩ := bind_ok hk
+        obtain ⟨-, -, hr⟩ := Walk.map_ok hl
+        cases hr
+        obtain ⟨Rb, -, rfl, hR, -⟩ := scopeStop_spec hB'
+        intro x hx
+        simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+          storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx
+        rcases hx with hx | hx | hx
+        · exact hBN (h0 (by simpa [Statement.storeNamesL] using hx))
+        · exact hBN (storeNamesL_units i B vs hx)
+        · exact hA hx
+      · cases hk
+
+section
+variable {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+
+/-- UNSIGNED (#2804 P17b). The statements a walk of `p` leaves store only to names that
+`p.todo` stores to (loop bodies included, after unrolling). -/
+theorem walk_rest (p : Cursor) {N : List Name} (hN : Statement.storeNamesL p.todo ⊆ N) :
+    WalkRest N (walk ctx layout p lib) := by
+  have leafR : ∀ chk (r : List Statement) (N' : List Name), Statement.storeNamesL r ⊆ N' →
+      WalkRest N' (Walk.leaf chk r) := fun chk r N' hr f g r' h => by
+    obtain ⟨-, -, he⟩ := Walk.map_ok h
+    cases he
+    exact hr
+  have nilR : ∀ chk (N' : List Name), WalkRest N' (Walk.leaf chk []) :=
+    fun chk N' => leafR chk [] N' (fun _ h => by simp [Statement.storeNamesL] at h)
+  unfold walk
+  split
+  · intro f g r h
+    obtain ⟨f0, -, h1⟩ := bind_ok h
+    refine walkL_rec ctx p.signals (check ctx layout p) lib
+      (fun W l => ∀ N', Statement.storeNamesL l ⊆ N' → WalkRest N' W)
+      (fun s after _ N' hN' => leafR _ _ N' hN')
+      (fun e _ _ _ f0 _ _ h => by cases h)
+      (fun s _ K hK N' hN' f0 g r h => by
+        obtain ⟨f1, -, h1⟩ := bind_ok h
+        exact hK N' (storeNamesL_tail hN') f1 g r h1)
+      (fun c yes no after K k hb hv hP N' hN' f0 g r h => ?_)
+      (fun s after K l i B hd hK hB N' hN' f0 g r h => ?_)
+      (fun N' _ => nilR _ N')
+      p.todo [] _ (fun N' _ => nilR _ N') N (by simpa using hN) f0 g r h1
+    · obtain ⟨v, -, hk⟩ := bind_ok h
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb] at hk
+        refine hP b N' (fun x hx => hN' ?_) f0 g r hk
+        rw [Statement.storeNamesL_append] at hx
+        simp only [Statement.storeNamesL, Statement.storeNames, List.mem_append] at hx ⊢
+        cases b <;> simp only [Bool.false_eq_true, if_false, if_true] at hx <;> tauto
+      · rw [hv v fun b h => hv' ⟨b, h⟩] at hk
+        cases hk
+    · obtain ⟨vs, -, hk⟩ := bind_ok h
+      have hsB : Statement.storeNamesL B ⊆ N' :=
+        fun _ h => hN' (by simp [Statement.storeNamesL, dynamic_storeNames hd h])
+      exact dynK_rest (hK N' (storeNamesL_tail hN')) (hB _ fun _ h => h) hsB
+        (storeNamesL_tail hN') vs f0 g r hk
+  · intro f g r h
+    have h' : (fun x => (x, p.rest)) <$> (p.checkedEffect ctx layout lib).run f = .ok (g, r) := h
+    cases hc : (p.checkedEffect ctx layout lib).run f with
+    | error e => rw [hc] at h'; cases h'
+    | ok g0 =>
+    rw [hc] at h'
+    cases h'
+    intro x hx
+    exact hN (by rw [Cursor.todo_split, Statement.storeNamesL_append]; exact List.mem_append_right _ hx)
+
+end
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- UNSIGNED (#2804 P17b). **The continuation's code, one cut of the walk.** After a cut,
+also a unit iteration's (#2804 P5b), the continuation stores only to names the cursor's
+`todo` stores to. -/
+theorem cutIn_todo {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Frame} {n : Next (Except String Cursor)} {N : List Name}
+    (hN : Statement.storeNamesL p.todo ⊆ N) (h : cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ N) n := by
+  unfold cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := unitHead_spec hu
+      have hs : Statement.storeNamesL (t :: S) ⊆ N := fun x hx => hN (by
+        rw [hp]
+        simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+          storeNamesL_replayable hR, List.nil_append, List.mem_append] at hx ⊢
+        exact .inl hx)
+      have hss := storeNamesL_tail (hp ▸ hN)
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := Cursor.resolveCut_todo (q := Cursor.start g S p.signals) hs h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := bind_ok hx
+            have hct := hc vs c hc'
+            unfold exitAt at hx
+            split at hx
+            · cases hx
+              intro m hm
+              simp only [Statement.storeNamesL, unit, Statement.storeNames, Statement.storeNamesL_append,
+                storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm
+              rcases hm with hm | hm
+              · exact hct hm
+              · exact hss hm
+            · cases hx
+        · cases h
+    · exact Cursor.cutAfter_todo hN h
+  · exact Cursor.cutAfter_todo hN h
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- UNSIGNED (#2804 P17b). **`StoreHome` and `Home` through one cut of the walk.** After a
+unit iteration's cut the continuation has the names of `f` (`exitAt`); after any other cut at
+a `namesCut` site, it binds a buffer only where `f` does. -/
+theorem cutIn_names {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Frame} {n : Next (Except String Cursor)}
+    (hs : ∀ s ss, p.rest = s :: ss → s.namesCut = Bool.true) (h : cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => RegionsIn f.names q'.names) n := by
+  unfold cutIn at h
+  split at h
+  · split at h
+    · split at h
+      · cases h
+      · split at h
+        · obtain ⟨n0, -, rfl⟩ := Walk.map_ok h
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, -, hx⟩ := bind_ok hx
+            unfold exitAt at hx
+            split at hx
+            · cases hx
+              exact RegionsIn.refl _
+            · cases hx
+        · cases h
+    · exact Cursor.cutAfter_names hs h
+  · exact Cursor.cutAfter_names hs h
+
+/-- UNSIGNED (#2804 P17b). **The continuation's code, program step.** Every continuation
+of the program's next cut at cursor `p` stores only to names `p.todo` stores to. Hence, by
+induction along a run, every cursor reached from a start cursor at `code` stores only to names
+in `storeNamesL code`, which `program_segment_writes` turns into a write bound there. -/
+theorem program_next_todo {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} (p : Cursor) (σ : DistState) :
+    Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ Statement.storeNamesL p.todo)
+      ((program ctx layout lib).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Except.ok p : Except String Cursor) >>= fun p =>
+      (walk ctx layout p lib).run (p.frame σ) >>= fun fr =>
+        cutIn ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  simp only [bind, Except.bind]
+  cases hr : (walk ctx layout p lib).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    dsimp only
+    cases hc : cutIn ctx layout (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n => exact cutIn_todo (walk_rest layout p (fun _ h => h) (p.frame σ) fr.1 fr.2 hr) hc
+
+end Unroll
 end VeriTile.TileLang.Scale
