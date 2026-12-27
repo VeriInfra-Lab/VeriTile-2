@@ -2,6 +2,7 @@ import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.LaunchRewrite
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
+import bench.tilelang.deepep_v1.intranode.References.CombinePatched
 
 /-! #2804 P5. Serial loops whose header the loop cursor evaluates in the frame it reaches them in
 (`Scale.Unroll.dynamic?`, `Unroll.dynPlan`), as the pin does: the trip count and the iteration
@@ -155,10 +156,173 @@ example : walk [loop [.ident `n] [bindX, .branch (.boolean Bool.true) [stX] [], 
 private def bindM : Statement := .assign (.variable `x) (.binary .sub (.ident `i) (.integer 1))
 example : walk [loop [.ident `n] [bindM, stX]] (frame [(`n, .integer 1)]) =
     .ok [Unroll.unit `i 0 [.assign (.variable `x) (.neg (.integer 1)), stX]] := by rfl'
--- An iteration binding that no literal rebuilds (here an int64 value) is refused at the stop.
+-- #2804 P5 (option 1A): an `.int64` iteration binding is rebuilt from an enclosing `.int64`
+-- variable (`w - w` + base `2^30` limbs) without reading memory.
 private def bindW : Statement := .assign (.variable `x) (.binary .add (.ident `w) (.integer 1))
+private def rebuilt4 : Value :=
+  .binary .add (.binary .sub (.ident `w) (.ident `w)) (.integer 4)
 example : walk [loop [.ident `n] [bindW, stX]] (frame [(`n, .integer 1), (`w, .int64 3)]) =
+    .ok [Unroll.unit `i 0 [.assign (.variable `x) rebuilt4, stX]] := by rfl'
+#guard Unroll.stop [] (Unroll.unit `i 0 [.assign (.variable `x) rebuilt4, stX])
+-- Replaying the rebuilt `.int64` prefix recovers the exact `.int64 4` and negative `.int64 (-4)` values.
+example : (Expr.eval (frame [(`w, .int64 3)]) rebuilt4) = .ok (.int64 4) := by rfl'
+private def rebuiltNeg4 : Value :=
+  .binary .add (.binary .sub (.ident `w) (.ident `w)) (.neg (.integer 4))
+example : walk [loop [.ident `n] [bindW, stX]] (frame [(`n, .integer 1), (`w, .int64 (-5))]) =
+    .ok [Unroll.unit `i 0 [.assign (.variable `x) rebuiltNeg4, stX]] := by rfl'
+example : (Expr.eval (frame [(`w, .int64 (-5))]) rebuiltNeg4) = .ok (.int64 (-4)) := by rfl'
+-- Negative control: an iteration binding whose scalar type cannot be rebuilt (here a float scalar)
+-- is still refused with `Unroll.replayRefusal`.
+private def bindFloat : Statement := .assign (.variable `x) (.ident `z)
+example : walk [loop [.ident `n] [bindFloat, stX]] (frame [(`n, .integer 1), (`z, .float .real ⊥)]) =
     .error Unroll.replayRefusal := by rfl'
+
+/-! ## #2804 P5 (option 1A): nested unit-iteration stack for nested `T.serial` loops -/
+
+private def bindY : Statement := .assign (.variable `y) (.binary .add (.ident `x) (.ident `j))
+private def stXY : Statement :=
+  .invoke `T.st [.pos (idx `out [.ident `y]), .pos (.ident `x), .keyword `dst_pe (.integer 0)]
+private def innerLoop (m : Value) : Statement :=
+  .loop [`j] `T.serial [.pos m] [bindY, stXY]
+private def outerLoop (n m : Value) : Statement :=
+  .loop [`i] `T.serial [.pos n] [bindX, innerLoop m]
+
+-- 2-deep nested `T.serial`: walking enters the outer iteration, runs `bindX`, enters the inner
+-- iteration, runs `bindY`, and stops at `stXY` wrapped in a 2-deep nested unit stack.
+private def nestedStop2 : Statement :=
+  Unroll.unit `i 0
+    [.assign (.variable `x) (.integer 1),
+     Unroll.unit `j 0 [.assign (.variable `y) (.integer 1), stXY],
+     Unroll.unit `j 1 [bindY, stXY]]
+
+example : walk [outerLoop (.ident `n) (.ident `m)]
+    (frame [(`n, .integer 2), (`m, .integer 2)]) =
+    .ok [nestedStop2, Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]] := by rfl'
+
+-- Both the outer and inner unit iterations are recognized by `Unroll.unitHead?` and `Unroll.stop`.
+#guard Unroll.stop [] nestedStop2
+#guard (Unroll.unitHead? [] nestedStop2).isSome
+
+-- 3-deep nested `T.serial` (the K28 `DC:308` → `DC:310` → `DC:311` depth after `VectorizedDesugar`):
+private def st3 : Statement :=
+  .invoke `T.st [.pos (idx `out [.ident `k]), .pos (.integer 1), .keyword `dst_pe (.integer 0)]
+private def nest3 : Statement :=
+  .loop [`i] `T.serial [.pos (.integer 1)]
+    [.loop [`j] `T.serial [.pos (.integer 1)]
+      [.loop [`k] `T.serial [.pos (.integer 2)] [st3]]]
+
+private def nestedStop3 : Statement :=
+  Unroll.unit `i 0
+    [Unroll.unit `j 0
+      [Unroll.unit `k 0 [st3], Unroll.unit `k 1 [st3]]]
+
+example : walk [nest3] (frame []) = .ok [nestedStop3] := by rfl'
+#guard Unroll.stop [] nestedStop3
+
+-- `Unroll.cutIn` recurses through the nested unit stack (`cutIn_unit_nested` + `cutIn_unit`):
+-- stepping `nestedStop2` reduces to resolving `stXY` inside the inner scope and wrapping every
+-- continuation through nested `exitAt`.
+private def outBase : Addr := ⟨.global 0, ⟨"out"⟩, 0⟩
+private def outRegion : Expr.Scalar := .region ⟨outBase, [⟨8, 1⟩], .int, Bool.false⟩
+private def nestedFrame : Expr.Frame :=
+  frame [(`n, .integer 2), (`m, .integer 2), (`out, outRegion)]
+private def emptyLayout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
+
+private def innerStop : Statement :=
+  Unroll.unit `j 0 [.assign (.variable `y) (.integer 1), stXY]
+private def outerPrefix : List Statement := [.assign (.variable `x) (.integer 1)]
+private def innerPrefix : List Statement := [.assign (.variable `y) (.integer 1)]
+private def outerAfter : List Statement := [Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]]
+private def innerAfter : List Statement := [Unroll.unit `j 1 [bindY, stXY]]
+
+private def gOuter : Expr.Frame :=
+  frame [(`x, .integer 1), (`i, .integer 0), (`n, .integer 2), (`m, .integer 2), (`out, outRegion)] [`i]
+private def gInner : Expr.Frame :=
+  frame [(`y, .integer 1), (`j, .integer 0), (`x, .integer 1), (`i, .integer 0),
+    (`n, .integer 2), (`m, .integer 2), (`out, outRegion)] [`j, `i]
+
+private theorem inner_unitHead :
+    Unroll.unitHead? [] innerStop = some (`j, 0, innerPrefix, stXY, []) :=
+  Unroll.unit_stop (i := `j) (v := 0) (Rb := innerPrefix) (t := stXY) (S := [])
+    (by decide) rfl rfl rfl
+
+private theorem outer_unitHead :
+    Unroll.unitHead? [] nestedStop2 = some (`i, 0, outerPrefix, innerStop, innerAfter) :=
+  Unroll.unit_stop_nested (i := `i) (v := 0) (Rb := outerPrefix) (t := innerStop) (S := innerAfter)
+    (by decide) rfl (by rw [inner_unitHead]; rfl)
+
+theorem nested_cutIn_isOk_eq (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    (Unroll.cutIn w layout
+      (Cursor.start nestedFrame [nestedStop2, Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]] [])
+      nestedFrame).isOk =
+    ((Cursor.start gInner [] []).resolveCut stXY w.agent layout).isOk := by
+  have h1 := Unroll.cutIn_unit_nested w layout
+    (p := Cursor.start nestedFrame [nestedStop2, Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]] [])
+    (f := nestedFrame) (g := gOuter) (s := nestedStop2) (ss := outerAfter)
+    (i := `i) (v := 0) (Rb := outerPrefix) (t := innerStop) (S := innerAfter)
+    rfl rfl outer_unitHead
+    (by show (Unroll.unitHead? [] innerStop).isSome = Bool.true; rw [inner_unitHead]; rfl)
+    rfl (by rfl')
+  have h2 := Unroll.cutIn_unit w layout
+    (p := Cursor.start gOuter (innerStop :: innerAfter) [])
+    (f := gOuter) (g := gInner) (s := innerStop) (ss := innerAfter)
+    (i := `j) (v := 0) (Rb := innerPrefix) (t := stXY) (S := [])
+    rfl rfl inner_unitHead (Unroll.unitHead_site rfl) rfl (by rfl')
+  change (Unroll.cutIn w layout
+      (Cursor.start nestedFrame [nestedStop2, Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]] [])
+      nestedFrame).isOk = _
+  rw [h1]
+  have hsig : (Cursor.start nestedFrame [nestedStop2, Unroll.unit `i 1 [bindX, innerLoop (.ident `m)]] []).signals = [] := rfl
+  rw [hsig, h2]
+  have hsig2 : (Cursor.start gOuter (innerStop :: innerAfter) []).signals = [] := rfl
+  rw [hsig2]
+  cases (Cursor.start gInner [] []).resolveCut stXY w.agent layout <;> rfl
+
+-- Quoted K28 (`CombinePatched.programP1`) nested `T.serial` inventory rows:
+-- * `K28.37/38` (`DC:330`: `for i in T.serial(num_topk_ranks)` with `weight = T.alloc_var("float32")`
+--   + `T.ld(..., weight, nc=True)` + `weight_sum += weight`) clears `Unroll.dynamic?` directly.
+-- * `K28.29/30` (`DC:308`: `for i in T.serial(lane_id, hidden // 8, 32)`) and
+--   `K28.31/32` (`DC:310/321`: `for j in T.serial(num_topk_ranks)` containing `DC:311` `T.vectorized`)
+--   clear `Unroll.dynamic?` and walk to nested `unitHead?` stops once `T.vectorized` is desugared
+--   to `T.serial` (as P5 option 3A `VectorizedDesugar` does).
+private def desugarVec : Statement → Statement
+  | .loop bs it args body =>
+    .loop bs (if it == `T.vectorized then `T.serial else it) args (body.map desugarVec)
+  | .branch c yes no => .branch c (yes.map desugarVec) (no.map desugarVec)
+  | .whileLoop c body => .whileLoop c (body.map desugarVec)
+  | .kernel g ps body => .kernel g ps (body.map desugarVec)
+  | .role n body => .role n (body.map desugarVec)
+  | s => s
+
+private def k28Loops : List Statement :=
+  loopsOf VeriTile.Bench.References.CombinePatched.programP1
+
+private def dc330 : Option Statement :=
+  k28Loops.find? fun
+    | .loop [`i] `T.serial [.pos (.ident `num_topk_ranks)]
+        (.assign (.variable `weight) (.call `T.alloc_var _) :: _) => Bool.true
+    | _ => Bool.false
+
+private def dc308 : Option Statement :=
+  k28Loops.find? fun
+    | .loop [`i] `T.serial [.pos (.ident `lane_id), _, .pos (.integer 32)] _ => Bool.true
+    | _ => Bool.false
+
+private def dc310 : Option Statement :=
+  k28Loops.find? fun
+    | .loop [`j] `T.serial [.pos (.ident `num_topk_ranks)]
+        [.loop [`k] `T.vectorized [.pos (.integer 8)] [.invoke `T.ld _]] => Bool.true
+    | _ => Bool.false
+
+#guard match dc330 with
+  | some s => (Unroll.dynamic? [] s).isSome
+  | none => Bool.false
+#guard match dc310 with
+  | some s => (Unroll.dynamic? [] (desugarVec s)).isSome
+  | none => Bool.false
+#guard match dc308 with
+  | some s => (Unroll.dynamic? [] (desugarVec s)).isSome
+  | none => Bool.false
 
 -- The bridge to `Nested.program` (`Unroll.program_eq_nested`) applies to statements with no loop
 -- hiding a site, at any depth.
