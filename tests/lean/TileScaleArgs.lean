@@ -569,12 +569,55 @@ theorem p18_k22_storage_rank (a : ScaleArgs) :
 theorem p18_k22_storage_is_in_rank (a : ScaleArgs) :
     a.worker.storage `is_in_rank = "is_in_rank" := rfl
 
+/-! ## #2804 P18 follow-up: fail-closed refusal of non-identifier storage names -/
+
+private def allocWithName (n : Name) : Allocation := ⟨n, .var (.string "int32") none⟩
+
+private def warpExchName : Name := Name.mkSimple "#warp_exchange"
+
+-- Accepted names: plain identifiers, hierarchical plain identifiers, and reserved `#`-prefixed
+-- lowering names.
+#guard isStorageIdentName `tokens_per_expert_per_thread
+#guard isStorageIdentName `a.b
+#guard isStorageIdentName warpExchName
+#guard ({ p18Args with allocs := [allocWithName `tokens_per_expert_per_thread,
+  allocWithName warpExchName] }).execContextChecked.isOk
+#guard (({ p18Args with allocs := [allocWithName `tokens_per_expert_per_thread,
+  allocWithName warpExchName] }).initialCursor p18State [] []).isOk
+
+-- Refused names (both collision classes from #2989 review 8110483524, plus `.anonymous` and `-`):
+-- `«a.b»` (component containing `.`), `Name.mkStr `x "1"` (digit-starting string component),
+-- `Name.mkNum `x 1` (numeric component), `.anonymous`, and `«a-b»`.
+private def badDotName : Name := Name.mkStr .anonymous "a.b"
+private def badDigitStrName : Name := Name.mkStr `x "1"
+private def badNumName : Name := Name.mkNum `x 1
+private def badDashName : Name := Name.mkStr .anonymous "a-b"
+
+#guard !isStorageIdentName badDotName
+#guard !isStorageIdentName badDigitStrName
+#guard !isStorageIdentName badNumName
+#guard !isStorageIdentName .anonymous
+#guard !isStorageIdentName badDashName
+
+private def isInvalidStorageErr {α : Type} : Except String α → Bool
+  | .error e => e == invalidStorageNameRefusal
+  | .ok _ => Bool.false
+
+#guard isInvalidStorageErr ({ p18Args with allocs := [allocWithName badDotName] }).execContextChecked
+#guard isInvalidStorageErr ({ p18Args with allocs := [allocWithName badDigitStrName] }).execContextChecked
+#guard isInvalidStorageErr ({ p18Args with allocs := [allocWithName badNumName] }).execContextChecked
+#guard isInvalidStorageErr (({ p18Args with allocs := [allocWithName badDotName] }).initialCursor p18State [] [])
+#guard isInvalidStorageErr (({ p18Args with allocs := [allocWithName badDigitStrName] }).initialCursor p18State [] [])
+#guard isInvalidStorageErr (({ p18Args with allocs := [allocWithName badNumName] }).initialCursor p18State [] [])
+
+#axiomsClean storageLabel_injective
 #axiomsClean p18_execContext_default_unchanged
 #axiomsClean p18_scaleArgs_execContext_storage
 #axiomsClean p18_k27_m1_walk_reduces
 #axiomsClean p18_k22_storage_expert
 #axiomsClean p18_k22_storage_rank
 #axiomsClean p18_k22_storage_is_in_rank
+#print axioms storageLabel_injective
 #print axioms p18_k27_m1_walk_reduces
 #print axioms p18_k22_storage_expert
 
