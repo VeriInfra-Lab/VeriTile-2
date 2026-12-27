@@ -9805,6 +9805,7 @@ theorem genK23_cta0_rosters5YP_init_N2 (e : Dist.Launch Unit) (σ₀ : DistState
     (k23N2_roster_sat e σ₀) hsite hgrp hsc hgc (fun r tx _ _ => (k23N2_inputs r tx).1)
     (fun r tx _ _ => (k23N2_inputs r tx).2) run
 
+#axiomsClean genBody_noReturn
 #axiomsClean k23StartTodo_namesCut
 #axiomsClean genK23_next_inv
 #axiomsClean genK23_reach_inv
@@ -9828,6 +9829,7 @@ theorem genK23_cta0_rosters5YP_init_N2 (e : Dist.Launch Unit) (σ₀ : DistState
 #axiomsClean genK23_cta0_rosters5YP_init
 #axiomsClean genK23_cta0_rosters5YP_init_N2
 
+#print axioms genBody_noReturn
 #print axioms k23StartTodo_namesCut
 #print axioms genK23_next_inv
 #print axioms genK23_reach_inv
