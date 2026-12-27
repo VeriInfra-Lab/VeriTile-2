@@ -3,40 +3,52 @@ import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 
 /-! #2804 launch wiring for P5 (#2994 1B, #2995 CursorWhile, #2996 1A) and gap passes
-(#2998 P1/P2 gap 1, #2999 P5 gap 3), stacked on #3002 (#2992 P3 + #2993 P5 3A).
+(#2998 P1/P2 gap 1, #2999 P5 gap 3), stacked on #3002 (`eb1215ba2`, #2992 P3 + #2993 P5 3A).
 
-Per-row status on the generated launches (`Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`,
-`CursorWhile.threadLaunchAt fuel`, `CursorWhile.rewrittenLaunchAt fuel`; 0 frozen-table moves):
+Per-row status on the generated launches (`CursorWhile.threadLaunchAt fuel`,
+`CursorWhile.rewrittenLaunchAt fuel`; 0 frozen-table moves):
 - **K25 (`DispatchPatched`):**
-  - `DD:382` (`idx_value : int64`), `DD:394` (`weight_value : float32`) — cleared on
-    `Nested.rewrittenLaunchAt` & `CursorWhile.rewrittenLaunchAt fuel` (`#2998` `ScalarAlloc`).
+  - `DD:382` (`idx_value : int64`), `DD:394` (`weight_value : float32`) — allocation clears on
+    `Nested.rewrittenLaunchAt` & `CursorWhile.rewrittenLaunchAt fuel` (`#2998` `ScalarAlloc`);
+    note that on the combined K25 launch, thread class `(0, 32)` then stops downstream at `DD:388`
+    (`#st_value = idx_value[0]`: `scalar assignment changes its dtype`, because `MemCut.hoistStores`
+    reuses one `#st_value` across int32, int64, and float32; not reproduced here).
   - `K25.5` (`DD:332`), `K25.7` (`DD:343`), `K25.15` (`DD:451`), `K25.16` (`DD:452`) — cleared on
     `CursorWhile.rewrittenLaunchAt fuel` (`#2995`; `fuel ≥ 2` on `DD:451 ⊃ DD:452`, `skip + 1` on
     `DD:332 ⊃ DD:343`).
-  - `K25.17/18` (`DD:467`) — cleared on `Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`, and
-    `CursorWhile.rewrittenLaunchAt fuel` (`#2994` `constantStep`).
-  - `K25.19/20` (`DD:481`, nested inside `DD:451` `while`) — cleared on `Nested.rewrittenLaunchAt`
-    and inside the enclosing `while` loop on `CursorWhile.rewrittenLaunchAt fuel` (`#2999`
-    `Unroll.dynamicCells?` wired in `CursorWhile.walkSWith`).
+  - `K25.17/18` (`DD:467`, inside `DD:451` `while`) — reached only on `CursorWhile.threadLaunchAt` /
+    `CursorWhile.rewrittenLaunchAt fuel` (`#2994` `constantStep`; on `Nested.*`, `Unroll.plain`
+    refuses the enclosing `while` with `Nested.loopRefusal`; `k25UnrollWalk` tests the loop shape
+    outside a `while`).
+  - `K25.19/20` (`DD:481`, inside `DD:451` `while`) — reached only on `CursorWhile.threadLaunchAt` /
+    `CursorWhile.rewrittenLaunchAt fuel` (`#2999` `Unroll.dynamicCells?` wired in
+    `CursorWhile.walkSWith`; `Nested.*` stops at the enclosing `while`).
 - **K26 (`CachedDispatchPatched`):**
   - `K26.4` (`DD:601`), `K26.6` (`DD:612`), `K26.14` (`DD:693`), `K26.15` (`DD:694`) — cleared on
     `CursorWhile.rewrittenLaunchAt fuel` (`#2995`).
-  - `K26.16/17` (`DD:709`) — cleared on `Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`, and
-    `CursorWhile.rewrittenLaunchAt fuel` (`#2994`).
-  - `K26.18/19` (`DD:722`, nested inside `DD:693` `while`) — cleared on `Nested.rewrittenLaunchAt`
-    and inside `while` on `CursorWhile.rewrittenLaunchAt fuel` (`#2999`).
-- **K28 (`CombinePatched` — shape-level on the generated launches; quoted K28 still stops earlier
-  at `Scale.scopedBody` gap 2 `DC:276` shaped `T.alloc_local`):**
-  - `K28.3` (`DC:171`), `K28.13` (`DC:242`) — cleared on `CursorWhile.rewrittenLaunchAt fuel`.
-  - `K28.14/15` (`DC:183`) — cleared on `Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`, and
-    `CursorWhile.rewrittenLaunchAt fuel` (`#2994`).
-  - `K28.16/17` (`DC:258/259`, `DC:263`), `K28.33/34` (`DC:311`, `DC:322/324`) — cleared on
-    `Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`, and `CursorWhile.rewrittenLaunchAt fuel`
-    (`#3002` wired into `CursorWhile.generatedStart`).
-  - `K28.29–32` (`DC:308/310/321` shape) & `K28.37–38` (`DC:330` shape) — cleared on
-    `Nested.threadLaunchAt`, `Nested.rewrittenLaunchAt`, and `CursorWhile.rewrittenLaunchAt fuel`.
+  - `K26.16/17` (`DD:709`, inside `DD:693` `while`) — reached only on `CursorWhile.threadLaunchAt` /
+    `CursorWhile.rewrittenLaunchAt fuel` (`#2994`; `Nested.*` stops at the enclosing `while`).
+  - `K26.18/19` (`DD:722`, inside `DD:693` `while`) — reached only on `CursorWhile.threadLaunchAt` /
+    `CursorWhile.rewrittenLaunchAt fuel` (`#2999` wired in `CursorWhile.walkSWith`; `Nested.*`
+    stops at the enclosing `while`).
+- **K28 (`CombinePatched` — NOT cleared on the quoted K28 generated launch):**
+  - On quoted `CombinePatched.programP1`, `Nested.launchBody` is still refused earlier by
+    `Scale.scopedBody` (`only scalar allocations inside serial loops`, non-scalar `T.alloc_local`
+    at `DC:294` inside `DC:276`, covering `DC:294–339`, owner-blocked gap 2). None of the K28
+    rows below are cleared on the quoted K28 generated launch; the passes handle the shapes on
+    hand-written bodies (`k28CombinedBody`, `k28WalkLoop2`), and the rows clear on the quoted K28
+    launch only once gap 2 is lifted.
+  - `K28.3` (`DC:171`), `K28.13` (`DC:242`) — not tested in this file (covered on `CursorWhile`
+    once gap 2 is lifted).
+  - `K28.6/7` (`DC:183`, inside `DC:171` `while`) — handled by `CursorWhile.threadLaunchAt` /
+    `CursorWhile.rewrittenLaunchAt fuel` (`#2994`; `Nested.*` stops at the enclosing `while`); not
+    cleared on the quoted K28 launch until gap 2 is lifted.
+  - `K28.16/17` (`DC:258/259`, `DC:263`), `K28.33/34` (`DC:311`, `DC:322/324`, inside `DC:276`),
+    `K28.29–32` (`DC:308/310/321`, inside `DC:276`), `K28.37–38` (`DC:330`, inside `DC:276`) —
+    shapes handled on hand-written `k28CombinedBody`/`k28WalkLoop2` via `#3002` + `#2996` + `#2999`
+    wired into `CursorWhile`; not cleared on the quoted K28 launch until gap 2 is lifted.
   - `DC:206`/`DC:332` (`weight`), `DC:244` (`retired`), `DC:329` (`weight_sum`) — admitted by
-    `ScalarAlloc.execAllocs` (`#2998`); quoted K28 clears end-to-end only after gap 2.
+    `ScalarAlloc.execAllocs` (`#2998`); not cleared on the quoted K28 launch until gap 2 is lifted.
   - `K28.21/22` (`DC:285` `while T.warp_any(...)`) — **not** claimed here. -/
 namespace TileScaleLaunchP5GapsTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -191,7 +203,7 @@ example : k25LiveWalk =
            [.loop [`chunk_idx] `T.serial [.pos (.integer 0), .pos (cell `n), .pos (.ident `step_var)]
              [stSite]]] := by rfl'
 
--- Same `constantStep` + `dynamicCells?` loop directly on `Nested.rewrittenLaunchAt` (`Unroll.walkL`):
+-- Shape-only (outside a `while`): same `constantStep` + `dynamicCells?` loop on `Unroll.walkL`:
 private def k25SerialOnly : List Statement :=
   [.assign (.index `n [.atIndex (.integer 0)]) (.integer 4),
    .loop [`chunk_idx] `T.serial [.pos (.integer 0), .pos (cell `n), .pos (.ident `step_var)]
