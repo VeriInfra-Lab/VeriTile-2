@@ -15,7 +15,12 @@ Negative cases: a builder that writes a buffer none of its operands names is not
 load event writes no cell.
 
 P17b: every continuation of the program's cut at the cursor stores only to `out`
-(`cursor_next_todo`, from `Unroll.program_next_todo`); the name half's coverage is computed. -/
+(`cursor_next_todo`, from `Unroll.program_next_todo`); the name half's coverage is computed.
+That cursor has no cut site, so `cursor_next_todo2` repeats it at a cursor that starts with a
+`T.sync_threads()` cut.
+
+P17c: with `out` pinned, no segment at the cursor writes a `counts` cell, for every library
+(`counts_cells`, from `Unroll.program_segment_cells`). -/
 
 namespace TileScaleWriteFootprintTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -103,6 +108,63 @@ example : (Statement.invoke `T.put_warp []).namesCut = Bool.false := rfl
 /-- A phase binding binds no buffer. -/
 example (k : Int) : RegionsIn names ((`phase, .integer k) :: names) := RegionsIn.cons_integer _ _
 
+/-! Review follow-up F2 (#2985 delta review): a cursor whose code starts with a cut, so the
+continuations of `cursor_next_todo2` come from a real `T.sync_threads()` cut. -/
+
+/-- `T.sync_threads(); out[0] = counts[0]`. -/
+def cursorCut : Cursor :=
+  { names := names, fixed := [], floats := none, todo := .invoke `T.sync_threads [] :: body }
+
+example : Cursor.site [] (.invoke `T.sync_threads []) = Bool.true := rfl
+
+theorem cursor_next_todo2 (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) (σ : DistState) :
+    Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ [`out])
+      ((Unroll.program ctx layout lib).next (.ok cursorCut) σ) :=
+  Unroll.program_next_todo cursorCut σ
+
+/-! P17c: cell-level writes. The same body at a cursor whose fixed names include `out`. With
+`out` pinned, no segment writes a `counts` cell, for every library, layout and state: the
+body has no call, and its one store selects a cell of `out`. -/
+
+def pins : List (Name × Expr.Scalar) := [(`out, .region (view "out"))]
+
+def cursorC : Cursor := { names := names, fixed := [`out, `counts], floats := none, todo := body }
+
+theorem counts_cells (ctx : Worker) (lib : Ops.Library)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (σ : DistState) (o : Nat) :
+    (⟨.global 0, ⟨"counts"⟩, o⟩ : Addr) ∉
+      ((Unroll.program ctx layout lib).segment (.ok cursorC)).writes σ := by
+  intro h
+  have hp : ∀ n v, (n, v) ∈ pins → n ∈ cursorC.fixed ∧ cursorC.names.lookup n = some v := by
+    intro n v hm
+    simp only [pins, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hm
+    obtain ⟨rfl, rfl⟩ := hm
+    exact ⟨by simp [cursorC], rfl⟩
+  have hA : NoPinAlloc pins (Statement.subsL cursorC.todo) := by
+    intro n x hm
+    simp [cursorC, body, Statement.subsL, Statement.subs] at hm
+  rcases Unroll.program_segment_cells layout cursorC hp hA σ _ h with
+    hg | ⟨n, cs, hs, f, hf, hq⟩ | ⟨c, args, hc, -⟩
+  · exact hg 0 rfl
+  · rcases hs with ⟨x, hx⟩ | ⟨o', x, hx⟩
+    · simp only [cursorC, body, Statement.subsL, Statement.subs, List.append_nil, List.mem_cons,
+        List.not_mem_nil, or_false, Statement.assign.injEq, Place.index.injEq] at hx
+      obtain ⟨⟨rfl, -⟩, -⟩ := hx
+      have := (indexCell_pinned (r := view "out") hf (by simp [pins]) hq).2
+      simp [view] at this
+    · simp [cursorC, body, Statement.subsL, Statement.subs] at hx
+  · simp [cursorC, body, Statement.subsL, Statement.subs] at hc
+
+#axiomsClean TileScaleWriteFootprintTests.cursor_next_todo2
+#axiomsClean TileScaleWriteFootprintTests.counts_cells
+#axiomsClean VeriTile.TileLang.Exec.indexCell_pinned
+#axiomsClean VeriTile.TileLang.Exec.step_keepsFixed
+#axiomsClean VeriTile.TileLang.Exec.loopPlan_unfixed
+#axiomsClean VeriTile.TileLang.Exec.stmtFx_pin
+#axiomsClean VeriTile.TileLang.Scale.Unroll.walk_pin
+#axiomsClean VeriTile.TileLang.Scale.Unroll.program_segment_cells
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveSt_value
 #axiomsClean VeriTile.TileLang.Scale.Unroll.walk_rest
 #axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_todo
 #axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_names
