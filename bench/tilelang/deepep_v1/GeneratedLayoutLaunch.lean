@@ -503,6 +503,18 @@ theorem genBody_noWarp (cfg : K22BarrierCfg) : (WarpShuffle.rewrite (genBody cfg
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;> decide +kernel
 
+/-- The generated body has no `T.thread_return()` (#2804 F11; needed by main's
+`threadLaunchAtCells_start`). -/
+theorem genBody_noReturn (cfg : K22BarrierCfg) : ThreadReturn.hasReturn (genBody cfg) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
+
+/-- The generated body has no `T.shuffle_elect` (#2804 P4; needed by main's
+`threadLaunchAtCells_start`). -/
+theorem genBody_noElect (cfg : K22BarrierCfg) : ShuffleElect.hasElectL (genBody cfg) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
+
 /-- **The generated launch starts every participant** (replaces round 5's `genLaunch_refused`):
 under `LoweredAllocs cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
 `genBody cfg`, in every configuration. -/
@@ -512,7 +524,7 @@ theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
     (genLaunch env σ threads cfg).start a.threadAgent =
       some (a.initialCursor σ (genBody cfg) [] none) := by
   rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)
-    (genBody_noWarp cfg)]
+    (genBody_noReturn cfg) (genBody_noWarp cfg) (genBody_noElect cfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -815,6 +827,24 @@ theorem genBodyC_noWarp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     cases e <;> cases r <;> decide +kernel
   · exact genBody_noWarp cfg
 
+/-- The body with the clear barrier has no `T.thread_return()` (#2804 F11). -/
+theorem genBodyC_noReturn (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ThreadReturn.hasReturn (genBodyC cfg clearCfg) = Bool.false := by
+  unfold genBodyC
+  split
+  · obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_noReturn cfg
+
+/-- The body with the clear barrier has no `T.shuffle_elect` (#2804 P4). -/
+theorem genBodyC_noElect (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ShuffleElect.hasElectL (genBodyC cfg clearCfg) = Bool.false := by
+  unfold genBodyC
+  split
+  · obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_noElect cfg
+
 /-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`, with
 its `boundConsts` bound (round 40, `Scale.bindLaunch`) and then its launch dimensions (round 41,
 `Scale.bindLaunchDims`). -/
@@ -829,7 +859,7 @@ theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
       some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
     rw [Nested.threadLaunchAtCells_start
       (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)
-      (genBodyC_noWarp cfg clearCfg)]
+      (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg) (genBodyC_noElect cfg clearCfg)]
     exact Scale.threadLaunch_start (env := env) h
   simp only [genLaunchC, Scale.bindLaunchDims, hL, h, Option.map_some]
   try rfl
@@ -7195,8 +7225,8 @@ separates the two scalars of `DL:90–93`; so `genK22_lowHead8_ok`'s `hst` holds
 generated thread. -/
 theorem k22Worker_storage_ne (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_end_idx := by
-  show (`expert_begin_idx : Name).toString ≠ (`expert_end_idx : Name).toString
-  exact DSL.atomicName_toString_ne
+  show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`expert_end_idx : Name).toString (escape := Bool.false)
+  decide
 
 /-- **What binds a name of the start frame** (round 17, frame vs captures). With the grid binder
 `bx`, every other name of `ScaleArgs.toExecFrame` is `ScaleArgs.tensors`' binding. So the frame
@@ -7957,8 +7987,8 @@ theorem genK22C_clearBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Layo
   exact genK22C_clearBarrier_curSim_head cfg clearCfg h he hr L bx tx g a.worker layout p rfl rfl rfl
     rfl hag σ htx hctx (by rw [k22Worker_consts]; exact hk) htid (k22Worker_storage_ne a)
     (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-        show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+        show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb hner hnrr hrb hrank body j
 
 /-! ### Round 19 (§30): the expert segment `DL:96–101` runs -/
@@ -8445,10 +8475,10 @@ theorem k22Worker_storage_exp (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_idx ∧
       a.worker.storage `expert_end_idx ≠ a.worker.storage `expert_idx := by
   refine ⟨?_, ?_⟩
-  · show (`expert_begin_idx : Name).toString ≠ (`expert_idx : Name).toString
-    exact DSL.atomicName_toString_ne
-  · show (`expert_end_idx : Name).toString ≠ (`expert_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+  · show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+    decide
+  · show (`expert_end_idx : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+    decide
 
 /-- A thread-local scalar's cells are not in the CTA's shared space. -/
 theorem k22Var_not_shared {c : Worker} {n : Name} {p : Addr} (hp : p ∈ regionSet (k22Var c n))
@@ -10735,10 +10765,10 @@ generated thread. -/
 theorem k22Worker_storage_inRank (a : ScaleArgs) :
     a.worker.storage `is_in_rank ≠ a.worker.storage `expert_idx ∧
       a.worker.storage `is_in_rank ≠ a.worker.storage `rank_idx :=
-  ⟨by show (`is_in_rank : Name).toString ≠ (`expert_idx : Name).toString
-      exact DSL.atomicName_toString_ne,
-    by show (`is_in_rank : Name).toString ≠ (`rank_idx : Name).toString
-       exact DSL.atomicName_toString_ne⟩
+  ⟨by show (`is_in_rank : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+      decide,
+    by show (`is_in_rank : Name).toString (escape := Bool.false) ≠ (`rank_idx : Name).toString (escape := Bool.false)
+       decide⟩
 
 /-! ### Round 23 (§35, continued): the rank segment's `OccSim` without `hval`
 
@@ -10970,6 +11000,12 @@ theorem genK22C_rankSeg_occSimT (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
       exact genK22C_rankSeg_shWritesT cfg clearCfg h hr L rank bx tx c hag hctx ha hk8 hst hsb hse hbe
         h256 htx h8 f g hf hX hrun ⟨t, ht, col, hc, hpos, rfl⟩) j off seen
 
+/-- UNSIGNED helper (round 55, #2804 P18 on main). The launch worker's storage label is
+`Name.toString (escape := false)`, which the kernel reduces: two names whose labels differ (a
+closed `decide` goal) have distinct storage under every worker. -/
+theorem k22Label_ne {x y : Name} (h : x.toString (escape := Bool.false) ≠ y.toString (escape := Bool.false))
+    (a : ScaleArgs) : a.worker.storage x ≠ a.worker.storage y := h
+
 /-- The launch worker's storage separates the rank head's scalars from each other and from the
 body's names (`Name.toString`). -/
 theorem k22Worker_storage_head (a : ScaleArgs) :
@@ -10978,10 +11014,10 @@ theorem k22Worker_storage_head (a : ScaleArgs) :
       a.worker.storage `expert_begin ≠ a.worker.storage `expert_end := by
   refine ⟨fun n hn => ?_, fun n hn => ?_, ?_⟩
   · simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   · simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
-  · exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
+  · exact k22Label_ne (by decide) a
 
 
 /-! ### Round 24 (§36): `K22SegExtra` at the rank segment start, from the head run
@@ -11606,7 +11642,7 @@ def k22ExpPost (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Stat
 /-- UNSIGNED (round 36). The one-cell `int32` view of a thread-local scalar `n` of thread `tx` in
 CTA `c`, in a form free of the worker (`k22Var_eq_localVar`). -/
 def k22LocalVar (c : Cta) (tx : Nat) (n : Name) : Expr.Region :=
-  ⟨{ (⟨n, .var (.string "int32") none⟩ : Allocation).addr c tx 0 with region := ⟨n.toString⟩ },
+  ⟨{ (⟨n, .var (.string "int32") none⟩ : Allocation).addr c tx 0 with region := ⟨n.toString (escape := Bool.false)⟩ },
     Expr.denseAxes [1], .int, Bool.false⟩
 
 theorem k22Var_eq_localVar (a : ScaleArgs) (n : Name) :
@@ -11654,7 +11690,7 @@ def K22PostNames (L : LayoutParams) (c : Cta) (bx tx : Nat) (ns : List (Name × 
       rout.base = ⟨.global c.rank, "num_tokens_per_expert", 0⟩) ∧
     (∃ rb re : Expr.Region, ns.lookup `expert_begin_idx = some (.region rb) ∧
       ns.lookup `expert_end_idx = some (.region re) ∧ regionSet rb ⊆ localCells ∧
-      regionSet re ⊆ localCells ∧ rb.base.region ≠ ⟨(`sum : Name).toString⟩ ∧
+      regionSet re ⊆ localCells ∧ rb.base.region ≠ ⟨(`sum : Name).toString (escape := Bool.false)⟩ ∧
       rb = k22LocalVar c tx `expert_begin_idx ∧ re = k22LocalVar c tx `expert_end_idx) ∧
     (∃ ne nr : Int, ns.lookup `bx = some (.integer bx) ∧
       ns.lookup `experts_per_sm = some (.integer 4) ∧ ns.lookup `num_experts = some (.integer ne) ∧
@@ -14172,8 +14208,8 @@ theorem genK22C_head_localStep_launch (env : Dist.Launch Unit) (σ : DistState)
   obtain ⟨heps, hrps, hne', hnr', -⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
   obtain ⟨g1, h1, hg1, g2, h2, hg2⟩ := genK22C_rankHead_run cfg clearCfg bx tx (tx / 32) a.worker htx
     hctx hk hag (k22Worker_tid a) (k22Worker_storage_ne a)
-    (by show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+    (by show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     _ hf hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
   obtain ⟨k1, hk1, -⟩ := genK22C_clearBarrier_curSim_frame cfg clearCfg h he hr L bx tx (tx / 32) a
     a.signalRegion σ0 s.mem hf0 hbs hfc hlcA hag htx hctx (k22Worker_tid a) hf hph hbx hne hnr hb31 hner
@@ -14744,16 +14780,16 @@ theorem k22Worker_storage_shE_of (a : ScaleArgs)
     (hid : (isIdFirst "tokens_per_expert_per_thread".front &&
       ("tokens_per_expert_per_thread".toRawSubstring.drop 1).all isIdRest) = Bool.true) :
     a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread" := by
-  show (`tokens_per_expert_per_thread : Name).toString = _
-  exact atomicName_toString_ident _ (by decide) hid
+  show (`tokens_per_expert_per_thread : Name).toString (escape := Bool.false) = _
+  rfl
 
 /-- `hstR` of the launch worker from the identifier test on its string. -/
 theorem k22Worker_storage_shR_of (a : ScaleArgs)
     (hid : (isIdFirst "tokens_per_rank_per_thread".front &&
       ("tokens_per_rank_per_thread".toRawSubstring.drop 1).all isIdRest) = Bool.true) :
     a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread" := by
-  show (`tokens_per_rank_per_thread : Name).toString = _
-  exact atomicName_toString_ident _ (by decide) hid
+  show (`tokens_per_rank_per_thread : Name).toString (escape := Bool.false) = _
+  rfl
 
 /-! ### Round 30 (§50): the `DL:108` write cell-exact, in hand terms
 
@@ -15153,8 +15189,8 @@ theorem genK22C_expRed_post_fp (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
 reduction's `sum` (`hsS` of `genK22C_expRed_post_fp`). -/
 theorem k22Worker_storage_sum (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `sum := by
-  show (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString
-  exact DSL.atomicName_toString_ne
+  show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`sum : Name).toString (escape := Bool.false)
+  decide
 
 /-! ### Round 31 (§52): between the halves of the DL-85 expert barrier (coordinator decision, tier A)
 
@@ -15924,10 +15960,10 @@ theorem k22Worker_storage_range (a : ScaleArgs) (n : Name)
     (hn : n = `expert_begin_idx ∨ n = `expert_end_idx) :
     a.worker.storage `expert_idx ≠ a.worker.storage n := by
   rcases hn with rfl | rfl
-  · show (`expert_idx : Name).toString ≠ (`expert_begin_idx : Name).toString
-    exact DSL.atomicName_toString_ne
-  · show (`expert_idx : Name).toString ≠ (`expert_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+  · show (`expert_idx : Name).toString (escape := Bool.false) ≠ (`expert_begin_idx : Name).toString (escape := Bool.false)
+    decide
+  · show (`expert_idx : Name).toString (escape := Bool.false) ≠ (`expert_end_idx : Name).toString (escape := Bool.false)
+    decide
 
 
 /-! ### Round 32 (§54): the hand phase-0 count and the return of the DL-85 expert barrier
@@ -17690,8 +17726,8 @@ theorem genK22C_expPost_localStep_pin (env : Dist.Launch Unit) (σ : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame s.mem) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -17846,7 +17882,7 @@ theorem genK22C_expSeg_pin0 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
     rotate_left
     · rw [k22Var_eq_localVar, hcta, (k22Worker_of_agent hagt).2]
     · rw [k22Var_eq_localVar, hcta, (k22Worker_of_agent hagt).2]
-    have e : (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString := DSL.atomicName_toString_ne
+    have e : (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`sum : Name).toString (escape := Bool.false) := by decide
     exact e (by injection h')
   · refine ⟨ne, nr, (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hbx,
       (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans heps,
@@ -18828,8 +18864,8 @@ theorem genK22C_expPost_segWrites (env : Dist.Launch Unit) (σL : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + t < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame σ) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -20626,13 +20662,44 @@ expert thread's head step (`simReachG_split_pc`) keeps the cells at the head ste
 so the head runs exist there and `genK22C_expPostAt_ofReachG` gives `hatP` (route (a), coordinator
 decision). `htkN` follows from the start tables and the argument premise `htkA`
 (`genK22C_htkN_ofArgs`), since a reachable start cursor is the `s0` cursor
-(`k22Reach_startCur_eq`). The layout premise `hRE` of `genK22C_localStepR_initCasesRS` and
-`genK22C_localStepR_initCasesT` quantifies over every `bx ≥ smBegin` and fails on the pinned layout
-(`k22WL_hRE_not`; it fails whenever `expertsPerRank ≥ 1`), so those two assemblies are vacuous
-there; `genK22C_localStepR_initCasesRP` asks it only for `bx < numSMs` (`hREb`,
-`genK22C_rankSegAt_ofTopkB`). On the pinned arguments the layout premises, `hlc`, `hctx`, `hal`,
+(`k22Reach_startCur_eq`). The layout premise `hRE`, in the form `∀ bx, L.smBegin ≤ bx → …`,
+quantifies over every `bx ≥ smBegin` and fails on the pinned layout (`k22WL_hRE_not`; it fails
+whenever `expertsPerRank ≥ 1`). Every statement taking it in that form is vacuous there (round 54:
+the full list, each marked deprecated in its docstring): the assemblies
+`genK22C_localStepR_initCasesV`, `genK22C_localStepR_initCasesK`, `genK22C_localStepR_initCasesT`
+and `genK22C_localStepR_initCasesRS`, and the rank-segment lemmas `genK22C_rankSegFrameZT_launch`
+and `genK22C_rankSegAt_ofTopk`. `genK22C_localStepR_initCasesRP` asks it only for `bx < numSMs`
+(`hREb`, `genK22C_rankSegAt_ofTopkB`). On the pinned arguments the layout premises, `hlc`, `hctx`, `hal`,
 `htkA` and `hviews` hold (`k22W_initCasesRP_args`, `k22W_initCasesRP_views`). Still open: `hPRk`,
 `hPR`, `hmemL`, `hz`, `hpin0`, `hrows`, `hscS`, `hinit`, `htkC` and the start tables.
+
+Round 54 (§77): the start tables, `htkC`, `hinit` and `hsc00` on the pinned launch. On the
+one-thread tables `k22WThreadsB 1` and `k22WThreadsB 8`, over a one-rank launch memory, the start
+tables `hstartE`/`hstartR` hold as whole tables at the launch's initial configuration
+(`k22W_startTables`, through `k22WB_initial_pc`, the `genK22C_start_initial` cursor with the start
+frame named), given `LoweredAllocs` (a `#guard` fact) and the two storage facts `hstE`/`hstR`. These
+two are `Name.toString` equalities, which the kernel does not reduce (front-end row P18), so they
+stay premises. `htkC` holds on the memory `k22WMemTk tk`, whose `topk_idx` cells are `tk`, when `tk`
+is 32-bit (`k22W_htkC`). `hinit` holds for every environment whose abstract initial counts are zero
+(`k22W_hinit`), and so for `k22WEnv env0`, which sets them to zero (`k22WEnv_hinit`). `hsc00` holds
+at the initial configuration (`k22W_hsc00`; the start frame binds only rank-0 global regions).
+`hscS` is not decidable: it quantifies over every configuration and every step, and its proof is
+the scoping preservation DL-135 (1) leaves missing. `k22W_localStepR_pinned` is
+`genK22C_localStepR_initCasesRP` on the pinned launch with these discharged. Its remaining premises
+are `hc`, `hstE`, `hstR`, the range of `tk`, and the chain obligations `hpin0`, `hscS`, `hrows`,
+`hmemL`, `hz`, `hPRk` and `hPR`.
+
+Round 55 (§78), after merging main with #2804 P18: the worker's storage label is
+`Name.toString (escape := false)`, which the kernel reduces, so `hstE`/`hstR` hold by `rfl` for
+every launch worker (`k22Worker_storage_shE`, `k22Worker_storage_shR`) and label inequalities are
+closed `decide` goals (`k22Label_ne`). `hpin0` is discharged inside the assembly
+(`genK22C_pin0_ofTopk`, `genK22C_localStepR_initCasesRQ`) from the `topk_idx` cells of the
+`G`-chains and the memory-free argument premise `hpinA` (`K22PinArgs`), which the pinned arguments
+meet (`k22W_hpinA`); `k22W_localStepR_pinnedQ` has neither `hstE`, `hstR` nor `hpin0`. `hscS` in
+its current form quantifies over configurations whose waiting continuations are unconstrained; the
+front-end lemma it needs is stated, not proved, as `DL135StepScoped` on `ScopedCursorsW`. `hrows`
+is not discharged: on the one-thread tables no generated thread writes the rows `i ≠ 5`, and every
+other hand thread has finished at every chain pair (`k22W_reach_hand_none`).
 
 Two further obstacles stand between the existing lemmas and `hloc`: (1) `LocalStep` quantifies over
 every related pair, while the two returns' lemmas read counts off a run from a related pair with
@@ -22224,11 +22291,11 @@ theorem k22ThrInv_initial (env : Dist.Launch Unit) (σ : DistState)
     simp only [genLaunchC, Scale.bindLaunchDims, Nested.threadLaunchAtCells] at h
     cases hT : threads b with
     | none =>
-      cases hU : Nested.Cells.uniformCheck (Nested.Cells.scalarCells (genLowered cfg).allocs)
+      cases hU : Nested.Cells.uniformCheckElim (Nested.Cells.scalarCells (genLowered cfg).allocs)
         (genBodyC cfg clearCfg) <;> simp [hU, hT] at h
     | some a =>
       have hne : ¬ b = a.threadAgent := fun he => hb ⟨a, by rw [← he]; exact hT, he.symm⟩
-      cases hU : Nested.Cells.uniformCheck (Nested.Cells.scalarCells (genLowered cfg).allocs)
+      cases hU : Nested.Cells.uniformCheckElim (Nested.Cells.scalarCells (genLowered cfg).allocs)
         (genBodyC cfg clearCfg) <;> simp [hU, hT, hne, Except.map] at h <;> exact ⟨_, h.symm⟩
   constructor
   · intro p hp
@@ -23169,8 +23236,8 @@ theorem genK22C_head_localStep_launch_kC (env : Dist.Launch Unit) (σ : DistStat
     a.signalRegion (Cursor.start f0 (k22LowBody cfg clearCfg tx) []) rfl rfl rfl rfl hag s.mem htx
     hctx (by rw [k22Worker_consts]; exact hk) (k22Worker_tid a) (k22Worker_storage_ne a)
     (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-        show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+        show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
   rw [hcta] at hkC0
   exact genK22C_head_localStep_launch env σ threads cfg clearCfg h he hr L rank initH hR hth hagt
@@ -23554,21 +23621,21 @@ theorem genK22C_caseSR12_seg (env : Dist.Launch Unit) (σ : DistState)
   have hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx := by
     rw [ScaleArgs.worker_agent, hagt]
   have hkc : K22Consts a.consts := K22Consts_of_lowered hlc hth
-  have hne : ∀ {x y : Name}, x.toString ≠ y.toString → a.worker.storage x ≠ a.worker.storage y :=
+  have hne : ∀ {x y : Name}, x.toString (escape := Bool.false) ≠ y.toString (escape := Bool.false) → a.worker.storage x ≠ a.worker.storage y :=
     fun hxy => hxy
   exact genK22C_rankSeg_localStep_mid env σ threads cfg clearCfg h hr L rank initH hR hth hagt hgc
     hhc htodo hsig hpend hterm hag hwag (hctx a hth) (k22Worker_allocsScoped a)
     (by rw [k22Worker_consts]; exact hkc.2.2)
-    ⟨hne DSL.atomicName_toString_ne, hne DSL.atomicName_toString_ne⟩
+    ⟨hne (by decide), hne (by decide)⟩
     (by
       intro n hn
       simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-      rcases hn with rfl | rfl | rfl <;> exact hne DSL.atomicName_toString_ne)
+      rcases hn with rfl | rfl | rfl <;> exact hne (by decide))
     (by
       intro n hn
       simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-      rcases hn with rfl | rfl | rfl <;> exact hne DSL.atomicName_toString_ne)
-    (hne DSL.atomicName_toString_ne) h256 (h256 ▸ htx) h8 hsm hb hf hX hs hrun hn hk hN hseen hst
+      rcases hn with rfl | rfl | rfl <;> exact hne (by decide))
+    (hne (by decide)) h256 (h256 ▸ htx) h8 hsm hb hf hX hs hrun hn hk hN hseen hst
 
 /-- UNSIGNED helper (round 47). **The rank start obligation with `hkC0` discharged and `hSR12`
 reduced to the rank-segment facts** (`genK22C_caseStartR_kC`, `genK22C_caseSR12_seg`). Named
@@ -24157,8 +24224,8 @@ theorem genK22C_rankSeg2_frame (env : Dist.Launch Unit) (σ : DistState)
       (Cursor.start f0 (k22LowBody cfg clearCfg tx) []) rfl rfl rfl rfl hag x0.mem htx hctx
       (by rw [k22Worker_consts]; exact hk) (k22Worker_tid a) (k22Worker_storage_ne a)
       (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-          show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-          exact DSL.atomicName_toString_ne)
+          show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+          decide)
       hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank hnext0 hk1 hmid hnext2 hk2
   exact ⟨x0, x0h, w0, w0h, g1, g2, g3, hx0, hpc0, st0, hw0s, h1, hg1, h2, hg2, h3, hn, hk0, hns,
     hfx, hfl, htodo, hsig, hpend, hterm⟩
@@ -25706,18 +25773,18 @@ theorem genK22C_rankSegStartT (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearC
   have hrb8 : L.rankBegin bx + 8 < 2^31 := by
     have := hrb; rw [key] at this; exact_mod_cast this
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_begin_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_end_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hk' : K22Consts a.worker.consts := by rw [k22Worker_consts]; exact hk
   have hS := genK22C_segInv_headL cfg clearCfg h L rank bx htx a.worker hctx hk' hag
     (k22Worker_tid a) hcta hstR (k22Worker_storage_ne a) hst hsb hse ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σh)
@@ -25846,7 +25913,12 @@ theorem genK22C_rankSegFrameZT (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
   · rw [hgn, k22_phaseOf_cons (by decide), k22_phaseOf_cons (by decide), hpn, hns]; rfl
   · rw [hgn, hgf, hpn, hpf]; exact hN.head2
 
-/-- UNSIGNED helper (round 50). **The frame premise of the rank start from the launch premises**:
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_rankSegAt_ofTopkB`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 50). **The frame premise of the rank start from the launch premises**:
 for every rank thread of the table with `K22RankLaunchAt` and `K22RankViews`, `K22RankSegFrameZT`
 holds (`genK22C_rankSegStartT`, `genK22C_rankSegFrameZT`). `hk8` comes from the captures
 (`K22Consts`) and `hNT` from `K22LaunchDims`. Named premises: `hal`, `h4`, `h8`, `hTK`, `hRE`. -/
@@ -25974,7 +26046,12 @@ theorem genK22C_caseStartR_splitZT (env : Dist.Launch Unit) (σ : DistState)
     (genK22C_rankSegAt_splitZT env σ threads cfg clearCfg h he hr L rank initH h256 hstartR hh0 hfr
       hmem hz htopkR)
 
-/-- UNSIGNED helper (round 50). **`LocalStepR` with the rank frame premise from the launch**:
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_localStepR_initCasesRP`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 50). **`LocalStepR` with the rank frame premise from the launch**:
 `genK22C_localStepR_initCasesZ` where `hfr` is no longer a premise. It is
 `genK22C_rankSegFrameZT_launch` from the start table's `K22RankLaunchAt` and the named launch
 premise `hviews` (`K22RankViews` for every rank thread of the table), with the layout premises
@@ -26121,7 +26198,12 @@ theorem genK22C_topk_of_keep (env : Dist.Launch Unit) (σ : DistState)
   exact (htk0 hr hP hpc).congr rfl rfl fun o =>
     simReach_cell_keep I hI h0 (fun hx hy hIx st _ => hK hx hy hIx st o) hr
 
-/-- UNSIGNED helper (round 50). **`LocalStepR` with `htopk` and `htopkR` from one step footprint**:
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_localStepR_initCasesRP`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 50). **`LocalStepR` with `htopk` and `htopkR` from one step footprint**:
 `genK22C_localStepR_initCasesV` with both inputs from `genK22C_topk_of_keep` at the initial
 configuration. Named premises in place of `htopk`/`htopkR`: the invariant `I` with `hI`, `h0`, the
 step footprint `hK` and the initial input `htk0`. -/
@@ -26518,8 +26600,8 @@ theorem genK22C_expPost_segWritesT (env : Dist.Launch Unit) (σL : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + t < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame σ) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -26817,7 +26899,12 @@ theorem k22RankViews_witness (L : LayoutParams) (hT : L.numTokens = 64) (hE : L.
   · exact fun q hq => .inr (.inr ⟨hq.1, hq.2⟩)
   all_goals simp [k22SegReadNames] at hn
 
-/-- UNSIGNED helper (round 51). **`LocalStepR` with `I`, `hI`, `h0`, `hK`, `hmem` and `htk0`
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_localStepR_initCasesRP`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 51). **`LocalStepR` with `I`, `hI`, `h0`, `hK`, `hmem` and `htk0`
 reduced**: `genK22C_localStepR_initCasesK` at `I := K22TopkI` over the initial memory, with `hI`
 from `genK22C_topkI_step`, `h0` from `hsc00` and `hs0`, `hK` from `genK22C_hK_topkI`, `hmem` from
 its local half (`genK22C_rankSegMem_of_loc`) and `htk0` from its two parts
@@ -27569,18 +27656,18 @@ theorem genK22C_rankSegStartT2 (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
   have hrb8 : L.rankBegin bx + 8 < 2^31 := by
     have := hrb; rw [key] at this; exact_mod_cast this
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_begin_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_end_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hk' : K22Consts a.worker.consts := by rw [k22Worker_consts]; exact hk
   have hS := genK22C_segInv_headL cfg clearCfg h L rank bx htx a.worker hctx hk' hag
     (k22Worker_tid a) hcta hstR (k22Worker_storage_ne a) hst hsb hse ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σh)
@@ -27651,7 +27738,12 @@ theorem genK22C_rankSegStartT2 (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
     · rw [hns, k22_threadsOf_cons (by decide), k22_threadsOf_cons (by decide)]; exact hthr
     · rw [hfx]; exact hi
 
-/-- UNSIGNED helper (round 52). **The rank-segment table `hseg` of
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_rankSegAt_ofTopkB`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 52). **The rank-segment table `hseg` of
 `genK22C_localStepR_initCasesR`.** At a reachable rank start pair at count 2 whose memory holds
 the initial `topk_idx` cells, `K22RankSegAt` holds: the chain split at the clear return
 (`genK22C_rankSeg2_frame`) gives the head runs and the cursor's fields, the head step's memory is
@@ -27820,8 +27912,8 @@ theorem genK22C_rankHead_topkKeep (env : Dist.Launch Unit) (σL : DistState)
     rw [ScaleArgs.worker_agent, hagt]
   have htid := k22Worker_tid a
   have hst2 : ctx.storage `rank_begin_idx ≠ ctx.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   let p := Cursor.start f0 (k22LowBody cfg clearCfg tx) []
   obtain ⟨g1, h1, hb1, he1, hn1, -, hl1, -, -, -, -, -, -, hm1⟩ := genK22_lowHead8_ok cfg clearCfg
     htx ctx hctx hk hag htid (k22Worker_storage_ne a) (p.frame s.mem) hf hbx heps hne ⟨by omega, hb⟩
@@ -27974,7 +28066,12 @@ theorem genK22C_expStartAt_ofTopk (env : Dist.Launch Unit) (σ : DistState)
       ⟨fun t j => (htk _).trans (htkC.1 t j), htkC.2⟩,
     k22_regionsIn_start_free_dyn hf0 hfree (by decide) localCells _ _, hNE, hb31, hner, hexp⟩
 
-/-- UNSIGNED helper (round 52). **`genK22C_localStepR_initCasesR` with `hatS`, `hSR0` and
+/-- **Deprecated (round 54): vacuous on the pinned shape.** Its premise `hRE` asks the
+product for every `bx ≥ smBegin`, with no grid bound, and fails on the pinned layout
+(`k22WL_hRE_not`); use `genK22C_localStepR_initCasesRP`, whose bound
+is `bx < numSMs`. The statement is unchanged.
+
+UNSIGNED helper (round 52). **`genK22C_localStepR_initCasesR` with `hatS`, `hSR0` and
 `hseg` discharged** (`genK22C_expStartAt_ofTopk`, `genK22C_hSR0_launch`,
 `genK22C_rankSegAt_ofTopk`). Named premises in their place: the launch premise `hviews`
 (`K22RankViews`), the local half `hmemL` (`K22RankSegMemLoc`), the counts' zero `hz` and the
@@ -28722,7 +28819,10 @@ premises, the clear-barrier premise, `hlc`, `hctx`, `hal`, the new `htkA` and (o
 `hviews` hold (`k22W_initCasesRP_args`, `k22W_initCasesRP_views`). The unbounded `hRE` of
 `genK22C_localStepR_initCasesRS` (and of `genK22C_localStepR_initCasesT`) fails on this layout
 (`k22WL_hRE_not`): at `bx = 2^28 + 8` the rank range starts at `2^31`. So those two assemblies
-are vacuous on the pinned shape; `genK22C_localStepR_initCasesRP` asks the bounded `hREb`. -/
+are vacuous on the pinned shape, and so are `genK22C_localStepR_initCasesV`,
+`genK22C_localStepR_initCasesK`, `genK22C_rankSegFrameZT_launch` and `genK22C_rankSegAt_ofTopk`,
+which take `hRE` in the same form (round 54); `genK22C_localStepR_initCasesRP` asks the bounded
+`hREb`. -/
 
 /-- The witness participants with the reference tensors: the one thread of `k22WArgsTenB bx`. -/
 noncomputable def k22WThreadsB (bx : Nat) : Agent → Option ScaleArgs := fun t =>
@@ -28841,5 +28941,665 @@ theorem k22W_initCasesRP_views (tk : Fin 64 → Fin 8 → Int) (cfg : K22Barrier
   rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
   · exact fun q hq => .inr (.inr ⟨hq.1, hq.2⟩)
   all_goals simp [k22SegReadNames] at hn
+
+
+/-! ### Round 54 (§77): the start tables, `htkC`, `hinit` and `hsc00` on the pinned K22 launch
+
+On the one-thread tables `k22WThreadsB 1` and `k22WThreadsB 8` over a one-rank launch memory, the
+start tables hold as whole tables at the launch's initial configuration (`k22W_startTables`), with
+the storage facts `hstE`/`hstR` (front-end row P18) and `LoweredAllocs` named. `htkC` holds on the
+memory `k22WMemTk tk` (`k22W_htkC`), `hinit` on the environment `k22WEnv env0` (`k22WEnv_hinit`)
+and `hsc00` at the initial configuration (`k22W_hsc00`). `hscS` is not decidable: it quantifies
+over every configuration and step, and its proof is the scoping preservation DL-135 (1) leaves
+missing. `k22W_localStepR_pinned` assembles `genK22C_localStepR_initCasesRP` on the pinned launch. -/
+
+/-- The agent of the pinned arguments: thread 5 of CTA `bx` of rank 0. -/
+theorem k22WArgsTenB_agent (bx : Nat) :
+    (k22WArgsTenB bx).threadAgent = .thread (Layout.layoutCta 0 bx) (5 / 32) 5 := rfl
+
+/-- UNSIGNED helper (round 54). The dynamic start frame of the pinned arguments exists over every
+one-rank memory (`ScaleArgs.toExecFrame` checks only `numRanks`). -/
+theorem k22WB_frame_ok {bx : Nat} (hbx : bx = 1 ∨ bx = 8) {σ : DistState} (hσ : σ.numRanks = 1) :
+    ∃ f0, (k22WArgsTenB bx).toExecFrameDyn [(`num_tokens, .integer 64)] σ none = .ok f0 := by
+  cases σ
+  simp only at hσ
+  subst hσ
+  rcases hbx with rfl | rfl <;> exact ⟨_, rfl⟩
+
+/-- UNSIGNED helper (round 54). A participant of `k22WThreadsB bx` at thread `tx` of CTA `b` is
+`k22WArgsTenB bx`, with `b = bx` and `tx = 5`. -/
+theorem k22WThreadsB_agent_eq {bx b tx : Nat} {a : ScaleArgs}
+    (h : k22WThreadsB bx a.threadAgent = some a)
+    (hagt : a.threadAgent = .thread (Layout.layoutCta 0 b) (tx / 32) tx) :
+    a = k22WArgsTenB bx ∧ b = bx ∧ tx = 5 := by
+  obtain rfl := k22WThreadsB_eq h
+  rw [k22WArgsTenB_agent] at hagt
+  obtain ⟨hc, -, ht⟩ := Agent.thread.inj hagt
+  refine ⟨rfl, ?_, ht.symm⟩
+  simp [Layout.layoutCta] at hc
+  exact hc.symm
+
+/-- UNSIGNED helper (round 54). The one entry of `k22WThreadsB bx`. -/
+theorem k22WThreadsB_some {bx : Nat} {t : Agent} {a : ScaleArgs} (h : k22WThreadsB bx t = some a) :
+    t = (k22WArgsTenB bx).threadAgent ∧ a = k22WArgsTenB bx := by
+  unfold k22WThreadsB at h
+  split at h
+  · cases h; exact ⟨‹_›, rfl⟩
+  · cases h
+
+/-- UNSIGNED helper (round 54). **The start cursor at the launch's initial configuration** on the
+pinned arguments (`genK22C_start_initial` with the cursor named): the start cursor of the lowered
+body at `tx = 5` over the dynamic start frame `f0`. -/
+theorem k22WB_initial_pc (env : Dist.Launch Unit) (σ σ0 : DistState) {bx : Nat}
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (hc : LoweredAllocs cfg)
+    {f0 : Expr.Frame}
+    (hf0 : (k22WArgsTenB bx).toExecFrameDyn [(`num_tokens, .integer 64)] σ none = .ok f0) :
+    ((genLaunchC env σ (k22WThreadsB bx) k22WVals cfg clearCfg).initial σ0).pc
+        (k22WArgsTenB bx).threadAgent =
+      some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg 5) []))) := by
+  have hs := genLaunchC_start_lowered env σ (k22WThreadsB bx) (vals := k22WVals) cfg clearCfg hc
+    (a := k22WArgsTenB bx) (if_pos rfl) (evalQueryNat_tx (k22WArgsTenB bx) rfl rfl (by decide))
+  rw [k22WDims_eq, hf0] at hs
+  show Option.map VeriTile.Dist.Cursor.ready _ = _
+  rw [hs]
+  rfl
+
+/-- UNSIGNED helper (round 54). **`hinit`** holds for every environment whose abstract initial
+counts are zero: the launch's `initialCount` of a phase object is the environment's. -/
+theorem k22W_hinit (env : Dist.Launch Unit) (h0 : ∀ c, env.abstractInitial c = 0) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (vals : List (Name × Int)) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (rank : Rank) :
+    ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0 :=
+  fun _ => h0 _
+
+/-- UNSIGNED (round 54). The pinned environment: `env0` with every abstract initial count zero.
+Its other fields (symmetry, reach, roster, cell writes) are `env0`'s. -/
+def k22WEnv (env0 : Dist.Launch Unit) : Dist.Launch Unit := { env0 with abstractInitial := fun _ => 0 }
+
+/-- UNSIGNED (round 54). **`hinit` on the pinned environment.** -/
+theorem k22WEnv_hinit (env0 : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (vals : List (Name × Int)) (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (rank : Rank) :
+    ∀ bx, (genLaunchC (k22WEnv env0) σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0 :=
+  k22W_hinit _ (fun _ => rfl) σ threads vals cfg clearCfg rank
+
+/-- UNSIGNED (round 54). The pinned memory: one rank, whose `topk_idx` cells `t * 8 + j` hold
+`tk t j`; every other cell is the default state's. -/
+def k22WMemTk (tk : Fin 64 → Fin 8 → Int) : DistState :=
+  k22WMemV fun p =>
+    if h : p.space = .global 0 ∧ p.region = "topk_idx" ∧ p.offset < 512 then
+      .of .int (tk ⟨p.offset / 8, by omega⟩ ⟨p.offset % 8, Nat.mod_lt _ (by decide)⟩)
+    else (DistState.single default).cell p
+
+/-- UNSIGNED (round 54). **`htkC` on the pinned memory**: the launch's initial memory
+`k22WMemTk tk` holds the hand model's `topk_idx` values, when they are 32-bit. -/
+theorem k22W_htkC (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) (env : Dist.Launch Unit)
+    (σ : DistState) (threads : Agent → Option ScaleArgs) (vals : List (Name × Int))
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    K22TopkCells (k22WL tk) 0
+      ((genLaunchC env σ threads vals cfg clearCfg).initial (k22WMemTk tk)).mem := by
+  refine ⟨fun t j => ?_, fun t j => hrng t j⟩
+  have ht : t.val < 64 := t.isLt
+  have hj : j.val < 8 := j.isLt
+  show (if h : _ then _ else _) = _
+  rw [dif_pos ⟨rfl, rfl, by simp only [k22WL]; omega⟩]
+  congr 2
+  · exact Fin.ext (by simp only [k22WL]; omega)
+  · exact Fin.ext (by simp only [k22WL]; omega)
+
+/-- UNSIGNED (round 54). **`hsc00` on the pinned launch**: at the initial configuration the one
+thread's start cursor binds only rank-0 global regions (`k22WTensB`), each visible to it. -/
+theorem k22W_hsc00 {bx : Nat} (hbx : bx = 1 ∨ bx = 8) (env : Dist.Launch Unit) {σ : DistState}
+    (hσ : σ.numRanks = 1) (σ0 : DistState) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (hc : LoweredAllocs cfg) :
+    K22ScopedCursors (k22WThreadsB bx)
+      ((genLaunchC env σ (k22WThreadsB bx) k22WVals cfg clearCfg).initial σ0) := by
+  intro actor a p hth hpc
+  obtain ⟨rfl, rfl⟩ := k22WThreadsB_some hth
+  obtain ⟨f0, hf0⟩ := k22WB_frame_ok hbx hσ
+  rw [k22WB_initial_pc env σ σ0 cfg clearCfg hc hf0] at hpc
+  simp only [Option.some.injEq, VeriTile.Dist.Cursor.ready.injEq, Except.ok.injEq] at hpc
+  subst hpc
+  obtain ⟨hn, -⟩ := k22WB_frame hf0
+  intro n r hm
+  change (n, Expr.Scalar.region r) ∈ f0.names at hm
+  rw [hn] at hm
+  rcases hbx with rfl | rfl <;>
+  · change (n, Expr.Scalar.region r) ∈
+      ([(`bx, .integer _)] ++ k22WTensB ++ k22WCaps ++ [(`num_tokens, .integer 64)]) at hm
+    simp [k22WTensB, k22WCaps] at hm
+    rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> decide
+
+/-- UNSIGNED (round 54). **The start tables `hstartE` and `hstartR` as whole tables** at the
+launch's initial configuration on the pinned arguments: for the expert table `k22WThreadsB 1` the
+expert table holds and the rank table is empty, and the reverse for `k22WThreadsB 8`. Named
+premises: `hσ` (a one-rank launch memory), `hc` (`LoweredAllocs`, a `#guard` fact) and the storage
+facts `hstE`/`hstR`, `Name.toString` equalities that the kernel does not reduce (§49; front-end
+row P18). -/
+theorem k22W_startTables (tk : Fin 64 → Fin 8 → Int) {bx : Nat} (hbx : bx = 1 ∨ bx = 8)
+    (env : Dist.Launch Unit) {σ : DistState} (hσ : σ.numRanks = 1) (σ0 : DistState)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (hc : LoweredAllocs cfg)
+    (hstE : (k22WArgsTenB bx).worker.storage `tokens_per_expert_per_thread =
+      "tokens_per_expert_per_thread")
+    (hstR : (k22WArgsTenB bx).worker.storage `tokens_per_rank_per_thread =
+      "tokens_per_rank_per_thread") :
+    (∀ {b tx : Nat} {a : ScaleArgs}, b < (k22WL tk).smBegin → k22WThreadsB bx a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 b) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ (k22WThreadsB bx) k22WVals cfg clearCfg).initial σ0).pc
+          a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg (k22WL tk) 0 k22WVals (k22WThreadsB bx) a b tx f0) ∧
+    (∀ {b tx : Nat} {a : ScaleArgs}, (k22WL tk).smBegin ≤ b → k22WThreadsB bx a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 b) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ (k22WThreadsB bx) k22WVals cfg clearCfg).initial σ0).pc
+          a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg 0 k22WVals (k22WThreadsB bx) a b tx f0) := by
+  have hlc : LoweredConsts (k22WThreadsB bx) cfg k22WBindings :=
+    (k22W_initCasesRP_args tk hbx cfg).2.2.2.2.2.2.2.1
+  obtain ⟨f0, hf0⟩ := k22WB_frame_ok hbx hσ
+  have hpc := k22WB_initial_pc env σ σ0 cfg clearCfg hc hf0
+  have hf0' : (k22WArgsTenB bx).toExecFrameDyn ((genProgram cfg).launchDims k22WVals) σ none =
+      .ok f0 := by rw [k22WDims_eq]; exact hf0
+  obtain ⟨hn, hx⟩ := k22WB_frame hf0
+  have hsm : (k22WL tk).smBegin = 8 := by simp [k22WL, LayoutParams.smBegin]
+  refine ⟨fun {b tx a} hlt hth hagt => ?_, fun {b tx a} hle hth hagt => ?_⟩
+  · obtain ⟨rfl, rfl, rfl⟩ := k22WThreadsB_agent_eq hth hagt
+    have hff : K22FrameFree (k22WArgsTenB b) := by
+      unfold K22FrameFree; rcases hbx with rfl | rfl <;> decide
+    have hhf : K22HeadNamesFree (k22WArgsTenB b) := by
+      unfold K22HeadNamesFree; rcases hbx with rfl | rfl <;> decide
+    refine ⟨f0, hpc, σ, k22WBindings, 32, hf0', rfl, hff, hlc, hhf, rfl, rfl, hstE, ?_⟩
+    obtain ⟨m0, nm, fx, fl⟩ := f0
+    simp only at hn hx
+    subst hn hx
+    rcases hbx with rfl | rfl
+    · exact ⟨⟨(by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide)⟩,
+        (by dsimp only [Cursor.frame, Cursor.start]; decide), rfl, rfl,
+        ⟨by simp [k22WVals, k22WL], by norm_num [k22WL], rfl⟩,
+        (by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide), rfl,
+        by norm_num, by norm_num, by norm_num⟩
+    · rw [hsm] at hlt; omega
+  · obtain ⟨rfl, rfl, rfl⟩ := k22WThreadsB_agent_eq hth hagt
+    have hff : K22FrameFree (k22WArgsTenB b) := by
+      unfold K22FrameFree; rcases hbx with rfl | rfl <;> decide
+    have hhf : K22HeadNamesFree (k22WArgsTenB b) := by
+      unfold K22HeadNamesFree; rcases hbx with rfl | rfl <;> decide
+    refine ⟨f0, hpc, σ, k22WBindings, 32, 8, hf0', rfl, hff, hlc, hhf, rfl, rfl, hstE, hstR, ?_⟩
+    obtain ⟨m0, nm, fx, fl⟩ := f0
+    simp only at hn hx
+    subst hn hx
+    rcases hbx with rfl | rfl
+    · rw [hsm] at hle; omega
+    · exact ⟨⟨(by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide),
+        (by dsimp only [Cursor.frame, Cursor.start]; decide)⟩,
+        (by dsimp only [Cursor.frame, Cursor.start]; decide), rfl, rfl, rfl,
+        by norm_num, by norm_num, by norm_num, by norm_num, by norm_num⟩
+
+/-- The pinned barrier configuration: both DL-85 barriers. -/
+def k22WCfg : K22BarrierCfg := {}
+
+/-- The pinned clear configuration: the default, with the clear barrier. -/
+def k22WClear : Layout.K22ClearCfg := {}
+
+/-- The pinned memory has one rank. -/
+theorem k22WMemTk_numRanks (tk : Fin 64 → Fin 8 → Int) : (k22WMemTk tk).numRanks = 1 := rfl
+
+/-- UNSIGNED helper (round 54). `hviews` on both pinned tables (`k22W_initCasesRP_views` for the
+rank table; the expert table has no rank thread). -/
+theorem k22W_hviews (tk : Fin 64 → Fin 8 → Int) {w : Nat} (hbx : w = 1 ∨ w = 8)
+    (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ∀ {b tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, (k22WL tk).smBegin ≤ b →
+      k22WThreadsB w a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 b) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg 0 k22WVals (k22WThreadsB w) a b tx f0 →
+      K22RankViews (k22WL tk) 0 k22WVals a f0 := by
+  rcases hbx with rfl | rfl
+  · intro b tx a f0 hle hth hagt _
+    obtain ⟨-, rfl, -⟩ := k22WThreadsB_agent_eq hth hagt
+    rw [show (k22WL tk).smBegin = 8 by simp [k22WL, LayoutParams.smBegin]] at hle
+    omega
+  · exact k22W_initCasesRP_views tk cfg clearCfg
+
+/-- UNSIGNED (round 54). **`genK22C_localStepR_initCasesRP` on the pinned launch**: the layout,
+argument, start-table, `hinit`, `hs0`, `hsc00`, `hviews`, `htkC` and `htkA` premises discharged
+(`k22W_initCasesRP_args`, `k22W_startTables`, `k22WEnv_hinit`, `k22ThrInv_initial`, `k22W_hsc00`,
+`k22W_hviews`, `k22W_htkC`). Still named: `hc`, `hstE`, `hstR`, the range of `tk`, and the chain
+obligations `hpin0`, `hscS`, `hrows`, `hmemL`, `hz`, `hPRk` and `hPR`. -/
+theorem k22W_localStepR_pinned (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) {w : Nat}
+    (hbx : w = 1 ∨ w = 8) (env0 : Dist.Launch Unit) (initH : DistState) {u0 : Config K22PC}
+    (hc : LoweredAllocs k22WCfg)
+    (hstE : (k22WArgsTenB w).worker.storage `tokens_per_expert_per_thread =
+      "tokens_per_expert_per_thread")
+    (hstR : (k22WArgsTenB w).worker.storage `tokens_per_rank_per_thread =
+      "tokens_per_rank_per_thread")
+    (hpin0 : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 s u → bx < (k22WL tk).smBegin →
+      (k22WThreadsB w) a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta 0 bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 bx) bx tx p')
+    (hscS : ∀ x ch y, K22ScopedCursors (k22WThreadsB w) x →
+      step (genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear) x ch y → K22ScopedCursors (k22WThreadsB w) y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 v vH → bx < (k22WL tk).smBegin →
+      vH.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      K22RowsR (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH bx tx v)
+    (hmemL : K22RankSegMemLoc (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 s u → (k22WL tk).smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2 →
+      ∀ col < (k22WL tk).rankCount bx, s.mem.cell (k22ShCell 0 bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·)))
+    (hPR : K22CaseStep (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·))) :
+    LocalStepR (genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear)
+      (Layout.k22Launch (k22WL tk) 0 {}) initH (K22ThreadSim k22WCfg k22WClear (k22WL tk) 0)
+      (K22Occ (k22WL tk) 0)
+      ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) u0 := by
+  obtain ⟨hh, h256, h8e, hEPS, hTK, hREb, hB, hlc, hctx, hal, htkA⟩ :=
+    k22W_initCasesRP_args tk hbx k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22W_startTables tk hbx (k22WEnv env0) (k22WMemTk_numRanks tk)
+    (k22WMemTk tk) k22WCfg k22WClear hc hstE hstR
+  exact genK22C_localStepR_initCasesRP (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WCfg
+    k22WClear hh rfl rfl (k22WL tk) 0 initH (k22WMemTk tk) h256 h8e hEPS hTK hREb hB
+    (k22WEnv_hinit env0 _ _ _ _ _ 0)
+    (k22ThrInv_initial _ _ _ _ _ _ _) hstartE hpin0 hstartR hctx hal hscS hrows hlc
+    (k22W_hsc00 hbx _ (k22WMemTk_numRanks tk) _ _ _ hc) (k22W_hviews tk hbx _ _) hmemL hz hPRk
+    (k22W_htkC tk hrng _ _ _ _ _ _) htkA hPR
+
+/-! ### Round 55 (§78): `hstE`/`hstR` by `rfl` after P18, and `hpin0` from the chain's `topk_idx` cells
+
+#2804 P18 (on main) sets the worker's storage label to `Name.toString (escape := false)`, which the
+kernel reduces, so the storage facts `hstE`/`hstR` hold by `rfl` for every launch worker
+(`k22Worker_storage_shE`, `k22Worker_storage_shR`). `hpin0` is discharged inside the assembly:
+at a chain pair whose expert thread is at a start cursor, that cursor is the start table's
+(`k22Reach_startCur_eq`), the hand thread has a cursor (`k22Reach_start_handSome`, so `tx` is in
+range), and on a `G`-chain of `k22Reach_topkG` the memory holds the initial `topk_idx` cells, so
+the head runs exist (`genK22C_expertBarrier_curSim_frame`) and `genK22C_expSeg_pin0` applies
+(`genK22C_pin0_ofTopk`). The launch facts `genK22C_expSeg_pin0` reads beyond `K22ExpLaunchAt`
+are the argument premise `hpinA` (`K22PinArgs`, memory-free), which the pinned arguments meet
+(`k22W_hpinA`). `genK22C_localStepR_initCasesRQ` is `genK22C_localStepR_initCasesRP` with `hpin0`
+replaced by `hpinA`; `k22W_localStepR_pinnedQ` is its pinned form, with `hstE`, `hstR` and
+`hpin0` no longer premises. -/
+
+/-- UNSIGNED (round 55). **`hstE` for every launch worker** (#2804 P18 label). -/
+theorem k22Worker_storage_shE (a : ScaleArgs) :
+    a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread" := rfl
+
+/-- UNSIGNED (round 55). **`hstR` for every launch worker** (#2804 P18 label). -/
+theorem k22Worker_storage_shR (a : ScaleArgs) :
+    a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread" := rfl
+
+/-- UNSIGNED helper (round 55). At a chain pair whose generated thread is at a start cursor, its
+hand thread has a cursor (`CurSim`: the start cursor's code is not empty). -/
+theorem k22Reach_start_handSome {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {s0 s : Config (Except String Cursor)} {u0 u : Config K22PC} {bx tx : Nat} {f0 : Expr.Frame}
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hreach : K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u)
+    (hgc : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+      some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])))) :
+    (u.pc (.thread (Layout.layoutCta rank bx) 0 tx)).isSome := by
+  have hR : K22SimRel cfg clearCfg L rank initH s u := simReach_rel hreach
+  have hcode := k22Start_code_ne cfg clearCfg h he tx f0
+  rcases hR.pcSim (Layout.layoutCta rank bx) tx with ⟨h0, -⟩ | ⟨bx', body, -, hcs, -⟩
+  · rw [h0] at hgc; cases hgc
+  · rw [hgc] at hcs
+    generalize hhc : u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = hc' at hcs
+    cases hcs with
+    | start q hq => rfl
+    | betweenHalves q hu hc0 => exact absurd hc0 hcode
+    | afterExpBarrier q => rfl
+    | afterBarrier q => rfl
+
+/-- UNSIGNED (round 55). The launch facts `genK22C_expSeg_pin0` reads beyond `K22ExpLaunchAt`, for
+thread `tx` of expert CTA `bx` with arguments `a` over a start frame `f0` (memory-free): the
+`num_experts` and `num_ranks` captures with their ranges, the `num_tokens_per_expert` binding, the
+rank head's `int32` guards, the expert-CTA bound and `bx · 4 + tx < 2^31`. -/
+def K22PinArgs (L : LayoutParams) (rank : Rank) (a : ScaleArgs) (bx tx : Nat) (f0 : Expr.Frame) :
+    Prop :=
+  ∃ ne nr : Int, a.consts.lookup `num_experts = some (.integer ne) ∧
+    a.consts.lookup `num_ranks = some (.integer nr) ∧ K22NtpeInput L rank f0 ∧
+    (L.numExperts : Int) = ne ∧ (-2^31 ≤ ne ∧ ne + 4 < 2^31) ∧ (-2^31 ≤ nr ∧ nr < 2^31) ∧
+    (-2^31 ≤ ((bx : Int) - (ne + 3) / 4) * 8 ∧ ((bx : Int) - (ne + 3) / 4) * 8 + 8 < 2^31) ∧
+    (bx : Int) < (ne + 3) / 4 ∧ (bx : Int) * 4 + tx < 2^31
+
+/-- UNSIGNED helper (round 55). **`hpin0` at every chain pair holding the initial `topk_idx`
+cells**, from the start table, the argument premise `hpinA` and the `topk_idx` input parts. -/
+theorem genK22C_pin0_ofTopk (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH : DistState) {s0 : Config (Except String Cursor)} {u0 : Config K22PC}
+    (h256 : L.threads = 256) (hB : K22ExpertCountBound L)
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, s0.pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpinA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      ∀ {bx tx : Nat}, a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      bx < L.smBegin → K22PinArgs L rank a bx tx f0)
+    (htkC : K22TopkCells L rank s0.mem)
+    (htkN : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      K22TopkNames L rank f0) :
+    ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat}
+      {f0 : Expr.Frame} {a : ScaleArgs},
+      K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u →
+      (∀ o, s.mem.cell ⟨.global rank, "topk_idx", o⟩ = s0.mem.cell ⟨.global rank, "topk_idx", o⟩) →
+      bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) →
+      ∀ k1, (Nested.program a.worker a.signalRegion
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).next
+          (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) s.mem =
+        .emitGroup ⟨a.worker.agent, SyncCut.half (Layout.layoutCta rank bx) 256 0, .noValue⟩ [] k1 →
+      ∀ vs p', k1 vs = .ok p' → K22MidPin cfg clearCfg L (Layout.layoutCta rank bx) bx tx p' := by
+  intro s u bx tx f0 a hreach htk hsm hth hagt hgc k1 hnext vs p' hp'
+  obtain ⟨f1, hp1, σ1, args, ne, hf0, hbs, hfc, hlc, hfree, hctx, hcta, hstE, hf, hph, hbx, hne,
+    hdims, hfi, hfj, hNE, hb31, hner, hexp⟩ := hstartE hsm hth hagt
+  have hs := k22Reach_startCur_eq h he hreach hgc
+  rw [hgc, ← hagt, hp1] at hs
+  have heq : Cursor.start f0 (k22LowBody cfg clearCfg tx) [] =
+      Cursor.start f1 (k22LowBody cfg clearCfg tx) [] :=
+    Except.ok.inj (VeriTile.Dist.Cursor.ready.inj (Option.some.inj hs))
+  rw [heq] at hnext hgc
+  have htx := (k22Hand_range (simReach_rel hreach).handRun.choose_spec
+    (k22Reach_start_handSome h he hreach hgc)).2
+  obtain ⟨ne', nr, hne', hnr, hntpe, hNE', hner', hnrr, hrb, hexp', hbt⟩ :=
+    hpinA hth hf0 hagt hsm
+  have hlcA : Exec.captures (genProgram cfg) args = .ok a.consts := hlc _ a hth
+  have hag' : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt]
+  have htopk : K22TopkInput L rank ((Cursor.start f1 (k22LowBody cfg clearCfg tx) []).frame s.mem) :=
+    K22TopkInput.of_parts (htkN hreach hgc) ⟨fun t j => (htk _).trans (htkC.1 t j), htkC.2⟩
+  obtain ⟨g1, h1, g2, h2, -⟩ := genK22C_expertBarrier_curSim_frame cfg clearCfg h he hr L rank bx
+    tx (tx / 32) a a.signalRegion σ1 s.mem hf0 hbs hfc hlcA hcta hag' (h256 ▸ htx) hctx
+    (k22Worker_tid a) hf hph hbx hne hdims hfi hfj htopk h256 hB hb31 hner hexp
+    (k22LowBody cfg clearCfg tx)
+  exact genK22C_expSeg_pin0 cfg clearCfg h he hr L rank (σ := s.mem) hagt hf0 hbs hfc hlcA hfree hctx hcta hstE
+    h256 htx hf hph hbx hne' hnr hfi hntpe hNE' hb31 hner' hnrr hrb hexp' hbt h1 h2 k1 hnext vs p' hp'
+
+/-- UNSIGNED (round 55). **`genK22C_localStepR_initCasesRP` with `hpin0` discharged**
+(`genK22C_pin0_ofTopk` on the `G`-chains of `k22Reach_topkG`, whose per-step fact is the one the
+assembly already builds). In place of `hpin0` it asks the memory-free argument premise `hpinA`
+(`K22PinArgs`). Still named: `hPRk`, `hPR`, `hmemL`, `hz`, `hrows`, `hscS`, `hinit` and the start
+and argument premises. -/
+theorem genK22C_localStepR_initCasesRQ (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH σ0 : DistState) {u0 : Config K22PC}
+    (h256 : L.threads = 256) (h8e : L.ranksPerSM = 8) (hEPS : L.expertsPerSM = 4)
+    (hTK : L.topK < 2^31)
+    (hREb : ∀ bx, L.smBegin ≤ bx → bx < L.numSMs →
+      (L.rankBegin bx + L.rankCount bx) * L.expertsPerRank < 2^31)
+    (hB : K22ExpertCountBound L)
+    (hinit : ∀ bx, (genLaunchC env σ threads vals cfg clearCfg).initialCount
+      (SyncCut.phaseObject (Layout.layoutCta rank bx) 256) = 0)
+    (hs0 : K22ThrInv threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hpinA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      ∀ {bx tx : Nat}, a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      bx < L.smBegin → K22PinArgs L rank a bx tx f0)
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).pc a.threadAgent = some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    (hctx : ∀ a : ScaleArgs, threads a.threadAgent = some a → a.worker.allocs = k22Allocs)
+    (hal : ∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker)
+    (hscS : ∀ x ch y, K22ScopedCursors threads x →
+      step (genLaunchC env σ threads vals cfg clearCfg) x ch y → K22ScopedCursors threads y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 v vH → bx < L.smBegin →
+      vH.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (afterWaitPC L bx tx)) →
+      K22RowsR env σ threads vals cfg clearCfg L rank initH bx tx v)
+    {args : Bindings} (hlc : LoweredConsts threads cfg args)
+    (hsc00 : K22ScopedCursors threads ((genLaunchC env σ threads vals cfg clearCfg).initial σ0))
+    (hviews : ∀ {bx tx : Nat} {a : ScaleArgs} {f0 : Expr.Frame}, L.smBegin ≤ bx →
+      threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0 → K22RankViews L rank vals a f0)
+    (hmemL : K22RankSegMemLoc env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 s u → L.smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta rank bx) 0 tx) = some (.ready (k22StartPC L bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      ∀ col < L.rankCount bx, s.mem.cell (k22ShCell rank bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·)))
+    (htkC : K22TopkCells L rank ((genLaunchC env σ threads vals cfg clearCfg).initial σ0).mem)
+    (htkA : ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, threads a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram cfg).launchDims vals) σ1 none = .ok f0 →
+      K22TopkNames L rank f0)
+    (hPR : K22CaseStep env σ threads vals cfg clearCfg L rank initH ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0
+      (K22PostCase L (L.smBegin ≤ ·))) :
+    LocalStepR (genLaunchC env σ threads vals cfg clearCfg) (Layout.k22Launch L rank {}) initH
+      (K22ThreadSim cfg clearCfg L rank) (K22Occ L rank) ((genLaunchC env σ threads vals cfg clearCfg).initial σ0) u0 := by
+  have htkN := @genK22C_htkN_ofArgs env σ threads vals cfg clearCfg h he L rank initH _ u0 hs0
+    hstartE hstartR htkA
+  have hatS := @genK22C_expStartAt_ofTopk env σ threads vals cfg clearCfg L rank initH _ u0 h256 hs0 hstartE
+    htkC htkN
+  have hSR0 := @genK22C_hSR0_launch env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256
+    hs0 hstartR
+  have hseg := @genK22C_rankSegAt_ofTopkB env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hEPS
+    h8e hTK hREb hal hstartR (fun _ => rfl) hviews hmemL hz htkC htkN
+  have hatPG := @genK22C_expPostAt_ofReachG env σ threads vals cfg clearCfg h he hr L rank initH _ u0 h256 hB
+    hs0 hctx hal hstartE htkC htkN hscS hsc00
+  have hK := @genK22C_hK_casesG env σ threads vals cfg clearCfg L rank initH _ u0 hscS hsc00
+    (K22TopkCaseR.toG (genK22C_topkCaseStartER env σ threads cfg clearCfg h he hr L rank initH h256
+      hB hEPS hscS hsc00 hatS))
+    (K22TopkCaseR.toG (genK22C_topkCaseStartRR env σ threads cfg clearCfg h hr L rank initH h256
+      h8e.le hscS hsc00 hs0 hctx hal hSR0 hseg))
+    (K22TopkCaseR.toG (K22TopkCase.toR hscS hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => K22ScopedCursors threads x ∧ K22ThrInv threads x) (fun hI => hI.1) (fun hI => hI.2) _)))
+    (K22TopkCaseR.toG (K22TopkCase.toR hscS hsc00 hs0
+      (genK22C_topkCaseMid env σ threads cfg clearCfg L rank initH
+        (fun x => K22ScopedCursors threads x ∧ K22ThrInv threads x) (fun hI => hI.1) (fun hI => hI.2) _)))
+    (genK22C_topkCasePostEG env σ threads cfg clearCfg h he hr L rank initH hEPS hscS hsc00 hatPG)
+    (K22TopkCaseR.toG hPRk)
+  exact @genK22C_localStepR_initCasesR env σ threads vals cfg clearCfg h he hr L rank initH σ0 u0 h256
+    h8e.le hEPS hB hinit hs0 hstartE
+    (fun hreach hsm hth hagt hgc => genK22C_pin0_ofTopk env σ threads cfg clearCfg h he hr L rank
+      initH h256 hB hstartE hpinA htkC htkN hreach (SimReachG.prop (k22Reach_topkG hK hreach)) hsm
+      hth hagt hgc) hstartR hctx hal hscS hrows _ hlc hsc00 hatS
+    (fun hr' _ hsm hgc hhc => hatPG (k22Reach_topkG hK hr') hsm hgc hhc) hSR0 hseg hPRk htkC htkN
+    hPR
+
+/-- UNSIGNED helper (round 55). **`hpinA` on the pinned arguments**: on the expert table
+`k22WThreadsB 1` the start frame binds `num_tokens_per_expert` to the rank-0 global region of 32
+cells, the captures are `num_experts = 32` and `num_ranks = 8`, and CTA 1 thread 5 meets the
+`int32` guards; the rank table has no expert thread. -/
+theorem k22W_hpinA (tk : Fin 64 → Fin 8 → Int) {w : Nat} (hbx : w = 1 ∨ w = 8) :
+    ∀ {a : ScaleArgs} {σ1 : DistState} {f0 : Expr.Frame}, k22WThreadsB w a.threadAgent = some a →
+      a.toExecFrameDyn ((genProgram k22WCfg).launchDims k22WVals) σ1 none = .ok f0 →
+      ∀ {bx tx : Nat}, a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      bx < (k22WL tk).smBegin → K22PinArgs (k22WL tk) 0 a bx tx f0 := by
+  intro a σ1 f0 hth hf0 bx tx hagt hlt
+  obtain ⟨rfl, rfl, rfl⟩ := k22WThreadsB_agent_eq hth hagt
+  rw [k22WDims_eq] at hf0
+  obtain ⟨hn, -⟩ := k22WB_frame hf0
+  have hsm : (k22WL tk).smBegin = 8 := by simp [k22WL, LayoutParams.smBegin]
+  rcases hbx with rfl | rfl
+  · obtain ⟨m0, nm, fx, fl⟩ := f0
+    simp only at hn
+    subst hn
+    exact ⟨32, 8, rfl, rfl, ⟨_, rfl, rfl, rfl⟩, by simp [k22WL], by norm_num, by norm_num,
+      by norm_num, by norm_num, by norm_num⟩
+  · rw [hsm] at hlt; omega
+
+/-- UNSIGNED (round 55). **`genK22C_localStepR_initCasesRQ` on the pinned launch**: as
+`k22W_localStepR_pinned`, with `hstE`/`hstR` by `rfl` (#2804 P18) and `hpin0` discharged
+(`k22W_hpinA`). Still named: `hc`, the range of `tk`, and the chain obligations `hscS`, `hrows`,
+`hmemL`, `hz`, `hPRk` and `hPR`. -/
+theorem k22W_localStepR_pinnedQ (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) {w : Nat}
+    (hbx : w = 1 ∨ w = 8) (env0 : Dist.Launch Unit) (initH : DistState) {u0 : Config K22PC}
+    (hc : LoweredAllocs k22WCfg)
+    (hscS : ∀ x ch y, K22ScopedCursors (k22WThreadsB w) x →
+      step (genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear) x ch y → K22ScopedCursors (k22WThreadsB w) y)
+    (hrows : ∀ {v : Config (Except String Cursor)} {vH : Config K22PC} {bx tx : Nat},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 v vH → bx < (k22WL tk).smBegin →
+      vH.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      K22RowsR (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH bx tx v)
+    (hmemL : K22RankSegMemLoc (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0)
+    (hz : ∀ {s : Config (Except String Cursor)} {u : Config K22PC} {bx tx : Nat} {p : Cursor},
+      K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0 s u → (k22WL tk).smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2 →
+      ∀ col < (k22WL tk).rankCount bx, s.mem.cell (k22ShCell 0 bx tx col) = .of .int 0)
+    (hPRk : K22TopkCaseR (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·)))
+    (hPR : K22CaseStep (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial (k22WMemTk tk)) u0
+      (K22PostCase (k22WL tk) ((k22WL tk).smBegin ≤ ·))) :
+    LocalStepR (genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear)
+      (Layout.k22Launch (k22WL tk) 0 {}) initH (K22ThreadSim k22WCfg k22WClear (k22WL tk) 0)
+      (K22Occ (k22WL tk) 0)
+      ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) u0 := by
+  obtain ⟨hh, h256, h8e, hEPS, hTK, hREb, hB, hlc, hctx, hal, htkA⟩ :=
+    k22W_initCasesRP_args tk hbx k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22W_startTables tk hbx (k22WEnv env0) (k22WMemTk_numRanks tk)
+    (k22WMemTk tk) k22WCfg k22WClear hc (k22Worker_storage_shE _) (k22Worker_storage_shR _)
+  exact genK22C_localStepR_initCasesRQ (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WCfg
+    k22WClear hh rfl rfl (k22WL tk) 0 initH (k22WMemTk tk) h256 h8e hEPS hTK hREb hB
+    (k22WEnv_hinit env0 _ _ _ _ _ 0)
+    (k22ThrInv_initial _ _ _ _ _ _ _) hstartE (k22W_hpinA tk hbx) hstartR hctx hal hscS hrows hlc
+    (k22W_hsc00 hbx _ (k22WMemTk_numRanks tk) _ _ _ hc) (k22W_hviews tk hbx _ _) hmemL hz hPRk
+    (k22W_htkC tk hrng _ _ _ _ _ _) htkA hPR
+
+/-! ### Round 55 (§78, continued): the DL-135 (1) step-scoping lemma, stated for a front-end ticket
+
+`hscS` asks `K22ScopedCursors` to be kept by every step from every configuration. That form
+quantifies over configurations whose waiting cursors hold arbitrary continuations: a `fire` step
+resumes a thread at `k values` from the waiting cursor of `x` (`Dist.step.fire`), which
+`K22ScopedCursors x` does not constrain. So the front-end lemma has to carry the waiting
+continuations too. `ScopedCursorsW` is `K22ScopedCursors` plus that clause, and
+`DL135StepScoped` is the missing lemma, **stated and not proved**: on every launch whose program is
+a `Nested.threadLaunchAtCells` program, with a well-formed thread table whose workers are
+`AllocsScoped`, every step keeps `ScopedCursorsW`. Its content is one fact about a segment: from a
+ready cursor with scoped names, every `.ok` cursor the continuation of `Nested.program`'s `next`
+returns has scoped names (the segment binds only scoped allocations, views of bound regions and
+scalars). `ScopedCursorsW` holds at an initial configuration exactly when the start cursors are
+scoped (`scopedCursorsW_initial`), and it gives `K22ScopedCursors` (`ScopedCursorsW.ready`). -/
+
+/-- UNSIGNED (round 55). Ready cursors and every `.ok` continuation of a waiting cursor of a
+launch thread have names scoped to that thread. -/
+def ScopedCursorsW (threads : Agent → Option ScaleArgs) (x : Config (Except String Cursor)) :
+    Prop :=
+  ∀ actor a, threads actor = some a →
+    (∀ p, x.pc actor = some (.ready (.ok p)) → Expr.Scoped a.threadAgent p.names) ∧
+    (∀ hd tl k, x.pc actor = some (.waiting hd tl k) →
+      ∀ vs p, k vs = .ok p → Expr.Scoped a.threadAgent p.names)
+
+/-- UNSIGNED (round 55), **statement only (a named premise for a front-end ticket; DL-135 (1))**.
+Every step of a launch with a `Nested.threadLaunchAtCells` program keeps `ScopedCursorsW`, for a
+thread table whose entries are their own agents and whose workers are `AllocsScoped`. -/
+def DL135StepScoped : Prop :=
+  ∀ (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (allocs : List Allocation) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats) (l : Dist.Launch (Except String Cursor)),
+    l.program = (Nested.threadLaunchAtCells plan env σ threads allocs body signals floats).program →
+    (∀ actor a, threads actor = some a → actor = a.threadAgent) →
+    (∀ a : ScaleArgs, threads a.threadAgent = some a → AllocsScoped a.worker) →
+    ∀ x ch y, ScopedCursorsW threads x → step l x ch y → ScopedCursorsW threads y
+
+/-- UNSIGNED helper (round 55). `ScopedCursorsW` gives `K22ScopedCursors`. -/
+theorem ScopedCursorsW.ready {threads : Agent → Option ScaleArgs}
+    {x : Config (Except String Cursor)} (h : ScopedCursorsW threads x) :
+    K22ScopedCursors threads x :=
+  fun actor a p ht hp => (h actor a ht).1 p hp
+
+/-- UNSIGNED helper (round 55). At an initial configuration (no waiting cursor) `ScopedCursorsW`
+is `K22ScopedCursors`. -/
+theorem scopedCursorsW_initial {threads : Agent → Option ScaleArgs}
+    {l : Dist.Launch (Except String Cursor)} {σ0 : DistState}
+    (h : K22ScopedCursors threads (l.initial σ0)) : ScopedCursorsW threads (l.initial σ0) := by
+  intro actor a ht
+  refine ⟨fun p hp => h actor a p ht hp, fun hd tl k hk => ?_⟩
+  simp [Launch.initial] at hk
+
+/-! ### Round 55 (§78, continued): `hrows` on the pinned one-thread tables
+
+`hrows` asks, at a chain pair where thread `tx` of expert CTA `bx` is after the expert barrier,
+`K22RowsR`: for every row `i < 256`, the shared count cell of row `i` and column `tx` holds
+`L.threadExpertCount bx i tx`, written at a chain configuration and not written afterwards. On
+`k22WThreadsB w` only thread `5` of CTA `w` runs, so no generated thread writes the rows `i ≠ 5`.
+`k22Reach_unmatched_hand_none` makes the consequence exact: on every chain pair, every hand thread
+without a generated thread of its own identity has no cursor, so on the pinned tables every hand
+thread except thread `5` of CTA `w` has finished (`k22W_reach_hand_none`). -/
+
+/-- UNSIGNED helper (round 55). **On a chain, an unmatched thread's hand thread has no cursor**:
+the thread-table invariant leaves the generated thread no lowered cursor, and `CurSim` relates no
+cursor only to no cursor. -/
+theorem k22Reach_unmatched_hand_none {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {L : LayoutParams} {rank : Rank} {initH : DistState}
+    {s0 s : Config (Except String Cursor)} {u0 u : Config K22PC} (hs0 : K22ThrInv threads s0)
+    (hreach : K22Reach env σ threads vals cfg clearCfg L rank initH s0 u0 s u) {c : Cta} {tx : Nat}
+    (hn : ¬ K22Matched threads (.thread c (tx / 32) tx)) :
+    u.pc (.thread c 0 tx) = none := by
+  have hI := simReach_inv (fun x => K22ThrInv threads x)
+    (fun _ hx st => k22ThrInv_step env σ threads cfg clearCfg hx st) hs0 hreach
+  have hR : K22SimRel cfg clearCfg L rank initH s u := simReach_rel hreach
+  obtain ⟨hrd, hwt⟩ := hI _ hn
+  rcases hR.pcSim c tx with ⟨-, h0⟩ | ⟨bx', body, -, hcs, -⟩
+  · exact h0
+  · generalize hg : s.pc (.thread c (tx / 32) tx) = gc at hcs hrd hwt
+    generalize hhc : u.pc (.thread c 0 tx) = hc' at hcs
+    cases hcs with
+    | start q hq => exact absurd rfl (hrd q)
+    | atClearBarrier e gk k hk he => exact absurd rfl (hwt e [] gk)
+    | atBarrier e e' gk hk ha hev => exact absurd rfl (hwt e [] gk)
+    | betweenHalves q hu hc0 => exact absurd rfl (hrd q)
+    | afterExpBarrier q => exact absurd rfl (hrd q)
+    | afterBarrier q => exact absurd rfl (hrd q)
+    | finished => rfl
+
+/-- UNSIGNED (round 55). **On the pinned one-thread tables every other hand thread has finished**
+at every chain pair from the launch's initial configuration. -/
+theorem k22W_reach_hand_none (tk : Fin 64 → Fin 8 → Int) {w : Nat} (env0 : Dist.Launch Unit)
+    (initH : DistState) {u0 : Config K22PC} {s : Config (Except String Cursor)} {u : Config K22PC}
+    (hreach : K22Reach (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals k22WCfg k22WClear
+      (k22WL tk) 0 initH ((genLaunchC (k22WEnv env0) (k22WMemTk tk) (k22WThreadsB w) k22WVals
+        k22WCfg k22WClear).initial (k22WMemTk tk)) u0 s u)
+    {c : Cta} {tx : Nat} (hne : (Agent.thread c (tx / 32) tx) ≠ (k22WArgsTenB w).threadAgent) :
+    u.pc (.thread c 0 tx) = none := by
+  refine k22Reach_unmatched_hand_none (k22ThrInv_initial _ _ _ _ _ _ _) hreach ?_
+  rintro ⟨a, hth, hag⟩
+  obtain ⟨-, rfl⟩ := k22WThreadsB_some hth
+  exact hne hag.symm
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout

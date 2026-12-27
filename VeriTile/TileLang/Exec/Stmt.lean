@@ -63,6 +63,39 @@ def region (base : Addr) (shape ty : Value) (consts : List (Name × Expr.Scalar)
     | _ => throw "unsupported tensor dtype"
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
+/-- #2804 (K28 `DC:305`, option 2(a)). The factory string captures of `p` under `args`: the `σ` of
+`Program.bind` (the factory's parameters, including defaults such as `dtype="bfloat16"`, and
+straight-line prelude), keeping each binding whose substituted value is a string literal.
+A direct kernel has none. `Program.bind` runs first, so rebinding a capture in the body or passing
+an undeclared argument is refused just as in `captures`. -/
+def dtypeCaptures (p : Program) (args : Bindings) : Except String (List (Name × String)) := do
+  let _ ← p.bind args
+  let .factory f _ _ _ := p.definition | return []
+  let (σ, _) ← Params.prelude (← Params.outer args f.params) f.body
+  return σ.filterMap fun (n, v) => match v with
+    | .string s => some (n, s)
+    | _ => none
+
+/-- #2804 (K28 `DC:305`, option 2(a)). Additive wrapper over `Exec.region` that resolves a
+factory-parameter dtype name (`Value.ident n`) via `dtypes` (`dtypeCaptures`) before delegating
+to `Exec.region`. Leaves `Exec.Context`, `Exec.allocFx`, `Exec.allocate`, `Exec.region`, and
+`Exec.captures` untouched; an unknown or unbound dtype name still refuses with
+`"unsupported tensor dtype"`. -/
+def regionWithDtypes (base : Addr) (shape ty : Value)
+    (consts : List (Name × Expr.Scalar) := [])
+    (dtypes : List (Name × String) := []) : Except String Expr.Region :=
+  match ty with
+  | .ident n => match dtypes.lookup n with
+    | some s => region base shape (.string s) consts
+    | none => region base shape ty consts
+  | _ => region base shape ty consts
+
+/-- With no dtype captures, `regionWithDtypes` is `region`. -/
+theorem regionWithDtypes_nil (base : Addr) (shape ty : Value)
+    (consts : List (Name × Expr.Scalar)) :
+    regionWithDtypes base shape ty consts [] = region base shape ty consts := by
+  cases ty <;> rfl
+
 /-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index. -/
 def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
     (consts : List (Name × Expr.Scalar) := []) : Except String Expr.Frame := do

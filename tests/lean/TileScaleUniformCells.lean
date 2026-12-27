@@ -154,7 +154,7 @@ theorem excerpt_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistS
     (Nested.threadLaunchAtCells plan env σ threads
         (cells.map fun n => ⟨n, .var (.string "int32") none⟩) (excerpt []) []).start =
       (Scale.threadLaunchAt plan env σ threads (excerpt []) []).start :=
-  Nested.threadLaunchAtCells_start excerpt_uniform (by decide +kernel)
+  Nested.threadLaunchAtCells_start excerpt_uniform (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-! ## Refusals -/
 
@@ -181,6 +181,57 @@ theorem passedToCall_refused :
     Nested.Cells.uniformCheck cells passedToCall = .error Nested.divergentRefusal :=
   error_of_refused (by decide +kernel)
 
+/-! ## F11 `T.thread_return()` refusals on the cell-aware launch (#2974 B1) -/
+
+private def refusedWith (msg : String) (r : Except String Unit) : Bool :=
+  match r with | .error e => e == msg | .ok _ => Bool.false
+
+private theorem error_of_refusedWith {msg : String} {r : Except String Unit}
+    (h : refusedWith msg r = Bool.true) : r = .error msg := by
+  cases r with
+  | ok _ => simp [refusedWith] at h
+  | error e =>
+    simp only [refusedWith, beq_iff_eq] at h
+    rw [h]
+
+/-- The #2821 / DL-154 probe: `tx = T.get_thread_binding(); if tx < 1: T.thread_return(); T.sync_threads()`. -/
+def dl154Probe : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .branch (.binary .lt (.ident `tx) (.integer 1)) [.invoke `T.thread_return []] [],
+   .invoke `T.sync_threads []]
+
+/-- Before return elimination, `Cells.uniformCheck` admits the probe (`T.thread_return` is not
+counted in `Cells.hasExitL`). -/
+theorem dl154Probe_unelim_admitted : Nested.Cells.uniformCheck [] dl154Probe = .ok () :=
+  ok_of_isOk (by decide +kernel)
+
+/-- Running the cell-aware check on `ThreadReturn.elim` refuses the probe with `divergentRefusal`. -/
+theorem dl154Probe_refused :
+    Nested.Cells.uniformCheckElim [] dl154Probe = .error Nested.divergentRefusal :=
+  error_of_refused (by decide +kernel)
+
+/-- `Nested.threadLaunchAtCells` therefore starts no participant on the DL-154 probe. -/
+theorem dl154Probe_launch_refused (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (actor : Agent) :
+    (Nested.threadLaunchAtCells plan env σ threads [] dl154Probe []).start actor =
+      (threads actor).map fun _ => .error Nested.divergentRefusal :=
+  Nested.threadLaunchAtCells_refused (allocs := []) dl154Probe_refused actor
+
+/-- A `T.thread_return()` inside a loop is refused with `ThreadReturn.loopRefusal` on the
+cell-aware launch as well. -/
+def loopReturnProbe : List Statement :=
+  [.loop [`i] `T.serial [.pos (.integer 2)] [.invoke `T.thread_return []]]
+
+theorem loopReturnProbe_refused :
+    Nested.Cells.uniformCheckElim [] loopReturnProbe = .error ThreadReturn.loopRefusal :=
+  error_of_refusedWith (by decide +kernel)
+
+theorem loopReturnProbe_launch_refused (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (σ : DistState) (threads : Agent → Option ScaleArgs) (actor : Agent) :
+    (Nested.threadLaunchAtCells plan env σ threads [] loopReturnProbe []).start actor =
+      (threads actor).map fun _ => .error ThreadReturn.loopRefusal :=
+  Nested.threadLaunchAtCells_refused (allocs := []) loopReturnProbe_refused actor
+
 #axiomsClean excerpt_refused
 #axiomsClean excerpt_uniform
 #axiomsClean excerpt_cells
@@ -188,6 +239,12 @@ theorem passedToCall_refused :
 #axiomsClean storedUnderTx_refused
 #axiomsClean storedTx_refused
 #axiomsClean passedToCall_refused
+#axiomsClean dl154Probe_unelim_admitted
+#axiomsClean dl154Probe_refused
+#axiomsClean dl154Probe_launch_refused
+#axiomsClean loopReturnProbe_refused
+#axiomsClean loopReturnProbe_launch_refused
+#axiomsClean Nested.Cells.uniformCheckElim_of_not_hasReturn
 #axiomsClean Nested.threadLaunchAtCells_start
 #axiomsClean Nested.threadLaunchAtCells_start_warp
 #axiomsClean Nested.threadLaunchAtCells_refused
