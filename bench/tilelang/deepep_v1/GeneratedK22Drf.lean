@@ -2404,6 +2404,33 @@ theorem genK22C_local_frame_barrierE (env : Dist.Launch Unit) (σ : DistState)
       (k := k') (by simp [Occurrence.event?, hev]) _ k m hacc
   · cases k <;> cases m <;> simp [Occurrence.access] at hacc
 
+/-- UNSIGNED (round 36, forced by the merge of front-end row P18). **`genK22C_local_frame_barrierE`
+at every region label**: the same proof, for the cell at the allocation's space and offset with
+any label `rg` (the worker's label is `Name.toString (escape := false)`, `Allocation.addr`'s is
+`Name.toString`). Only the space matters to the accessibility argument. -/
+theorem genK22C_local_frame_barrierER (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    {s u : Config (Except String Cursor)} {cs : Schedule}
+    (r : Run (genLaunchC env σ threads vals cfg clearCfg) s cs u) {c : Cta} {g t : Nat}
+    (hnt : ∀ ext, u.history = s.history ++ ext → ∀ o ∈ ext,
+      (∀ g', o.owner ≠ .thread c g' t) ∨
+        (∃ e k, o = .issued (.thread c g t) e ∧ e.event = SyncCut.half c 256 k) ∨
+        o = .segment (.thread c g t) ∅ ∅)
+    {a : Allocation} (hl : a.form.lifetime = .thread) (off : Nat) (rg : Triton.RegionName) :
+    u.mem.cell { a.addr c t off with region := rg } = s.mem.cell { a.addr c t off with region := rg } := by
+  obtain ⟨ext', he', hacc'⟩ := run_appended_accessible r
+  refine run_cell_frame r (genK22C_segFrame env σ threads (vals := vals) cfg clearCfg) fun ext he o ho k m hacc => ?_
+  have : ext = ext' := List.append_cancel_left (he.symm.trans he')
+  subst this
+  rcases hnt _ he o ho with hno | ⟨e, k', rfl, hev⟩ | rfl
+  · have hsp : ({ a.addr c t off with region := rg } : Addr).space = .local c t :=
+      Allocation.addr_space_thread hl c t off
+    obtain ⟨g', hg⟩ := accessibleAt_local hsp (hacc' o ho _ k m hacc)
+    exact hno g' hg
+  · exact syncCut_half_noAccess (x := .issued (.thread c g t) e) (a := e.actor) (c := c) (n := 256)
+      (k := k') (by simp [Occurrence.event?, hev]) _ k m hacc
+  · cases k <;> cases m <;> simp [Occurrence.access] at hacc
+
 /-- UNSIGNED (round 19). **`genK22C_var_frame_barrier` with the thread's own empty segments
 allowed** (`genK22C_local_frame_barrierE`): the `int32` scalar cell `k22Var w n` (offset 0) is kept
 across the thread's own barrier halves and its own empty segments. -/
@@ -3413,7 +3440,8 @@ theorem genLaunchC_start_cases (env : Dist.Launch Unit) (σ : DistState)
           split
           · next hax =>
             subst hax
-            rw [WarpShuffle.generatedStart_none (genBodyC_noWarp cfg clearCfg)]
+            rw [ShuffleElect.generatedStartAt_none (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg)
+              (genBodyC_noElect cfg clearCfg)]
             cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
             | error e => exact .inl ⟨e, rfl⟩
             | ok p =>
@@ -8741,10 +8769,14 @@ right after that step (`K22LocalEq`). `genK22C_run_hfr4` composes it with
 and `k22TailInv_of_segInv`; `genK22C_run_seg4_frameW` and `genK22C_run_seg4_noConflictW` are the
 round-18 statements without `hfr4`. -/
 
-/-- The thread-local cells of thread `t` of CTA `c` agree in configurations `u` and `v`. -/
+/-- The thread-local cells of thread `t` of CTA `c` agree in configurations `u` and `v`.
+Round 36 (forced by the merge of front-end row P18): every region label at the allocation's
+space and offset, not only `Allocation.addr`'s label `Name.toString` (`escape := true`); the
+worker's cells carry the label `Name.toString (escape := false)` (`k22LocalVar`). The round-20
+form is the case `rg = ⟨A.name.toString⟩`. -/
 def K22LocalEq {P : Type} (c : Cta) (t : Nat) (u v : Config P) : Prop :=
-  ∀ A : Allocation, A.form.lifetime = .thread → ∀ off,
-    u.mem.cell (A.addr c t off) = v.mem.cell (A.addr c t off)
+  ∀ A : Allocation, A.form.lifetime = .thread → ∀ off (rg : Triton.RegionName),
+    u.mem.cell { A.addr c t off with region := rg } = v.mem.cell { A.addr c t off with region := rg }
 
 /-- UNSIGNED helper (round 20). A step that appends only occurrences of other threads, the
 thread's own barrier halves and its own empty segments keeps `K22LocalEq`
@@ -8757,9 +8789,9 @@ theorem k22LocalEq_step (env : Dist.Launch Unit) (σ : DistState)
       (∀ g', o.owner ≠ .thread c g' t) ∨
         (∃ e k, o = .issued (.thread c g t) e ∧ e.event = SyncCut.half c 256 k) ∨
         o = .segment (.thread c g t) ∅ ∅)
-    (h : K22LocalEq c t x v) : K22LocalEq c t y v := fun A hl off =>
-  (genK22C_local_frame_barrierE env σ threads (vals := vals) cfg clearCfg (.cons st (.nil _)) hnt hl off).trans
-    (h A hl off)
+    (h : K22LocalEq c t x v) : K22LocalEq c t y v := fun A hl off rg =>
+  (genK22C_local_frame_barrierER env σ threads (vals := vals) cfg clearCfg (.cons st (.nil _)) hnt hl off
+    rg).trans (h A hl off rg)
 
 /-- The cells of the scalar `k22Var c n` are the cells of its allocation for the worker's thread. -/
 theorem k22Var_mem_addr {c : Worker} {t : Nat} (htid : c.tid = some t) {n : Name}
@@ -8939,7 +8971,7 @@ theorem k22ChainInvW_step (env : Dist.Launch Unit) (σ : DistState)
           injection hw with hw
           injection hw with q1 q2 q3
           subst q1 q2 q3
-          exact ⟨x, y, p, ⟨rx, hx, h2, st, hn⟩, fun _ _ _ => rfl⟩
+          exact ⟨x, y, p, ⟨rx, hx, h2, st, hn⟩, fun _ _ _ _ => rfl⟩
     · -- the count-3 segment is empty and emits the return
       obtain ⟨x2, y2, p2, k, vs, p3, hS, hk, hE, hor⟩ := W3 h3
       cases pc with
@@ -9179,7 +9211,7 @@ theorem genK22C_run_hfr4 (env : Dist.Launch Unit) (σ : DistState)
     intro n hst hne q hq
     have hqW := k22Var_notW L rank bx tx a.worker hne q hq
     have e := k22Var_mem_addr P.htid hst hq
-    calc s.mem.cell q = y2.mem.cell q := by rw [e]; exact hE _ rfl _
+    calc s.mem.cell q = y2.mem.cell q := by rw [e]; exact hE ⟨n, .var (.string "int32") none⟩ rfl _ _
       _ = x2.mem.cell q := k22_step_segment_cell st2 hx2 hfs (by
           rw [hseg2, hwr2, hcode2]; exact fun hm => hqW (hW hm))
       _ = f'.memory.cell q := (hkeep q hqW).symm
@@ -10238,8 +10270,11 @@ primed copies; `hstX` and `hstX'`). `genK22C_run_rankCta_noConflictD` still take
 whose field `hstR` is a literal storage premise. -/
 
 /-- UNSIGNED (round 22). **The default storage map**: `ScaleArgs.worker` names every allocation by
-`Name.toString`. -/
-theorem k22_storage_default (a : ScaleArgs) (n : Name) : a.worker.storage n = n.toString := rfl
+`Name.toString`. Round 36 (forced by the merge of front-end row P18): the label is
+`Name.toString (escape := false)`, so the statement says so; the round-22 form with the default
+`escape := true` is not provable, because that side calls a `partial` function. -/
+theorem k22_storage_default (a : ScaleArgs) (n : Name) :
+    a.worker.storage n = n.toString (escape := Bool.false) := rfl
 
 /-- UNSIGNED (round 22). **`hfree0` on the witness launch with the four tensors.** For the expert
 CTA `1` and the rank CTA `8` of writer 1's witness grid, every configuration and every memory `v`:
@@ -10306,7 +10341,7 @@ theorem genK22C_run_seg0_noConflictD (env : Dist.Launch Unit) (σ : DistState)
     (by rw [show expShAlloc.name = `tokens_per_expert_per_thread from rfl,
       show rankShAlloc.name = `tokens_per_rank_per_thread from rfl, k22_storage_default,
       k22_storage_default]
-        exact VeriTile.TileLang.DSL.atomicName_toString_ne)
+        decide)
     htxq htxq' hf0 hf0' hhead hhead' hown hown'
     (genK22C_headFp_of env σ threads (vals := vals) cfg clearCfg h he hr hth hag hctx hk hfree0 hhead)
     (genK22C_headFp_of env σ threads (vals := vals) cfg clearCfg h he hr hth' hag' hctx' hk' hfree0' hhead')
@@ -12417,7 +12452,7 @@ theorem k22ChainInvW'_step (env : Dist.Launch Unit) (σ : DistState)
           injection hw with hw
           injection hw with q1 q2 q3
           subst q1 q2 q3
-          exact ⟨x, y, p, ⟨rx, hx, h2, st, hn⟩, fun _ _ _ => rfl, [], .nil _⟩
+          exact ⟨x, y, p, ⟨rx, hx, h2, st, hn⟩, fun _ _ _ _ => rfl, [], .nil _⟩
     · -- the count-3 segment is empty and emits the return
       obtain ⟨x2, y2, p2, k, vs, p3, hS, hk, ⟨hE, csE, rE⟩, hor⟩ := W3 h3
       cases pc with
@@ -12642,9 +12677,8 @@ reachable post-barrier pair of a rank-CTA thread (`hmem`). -/
 
 /-- UNSIGNED helper (round 26). The default storage keeps `rank_begin_idx` and `sum` apart. -/
 theorem k22_storage_rankBegin_sum (a : ScaleArgs) :
-    a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum := by
-  show (`rank_begin_idx : Name).toString ≠ (`sum : Name).toString
-  exact DSL.atomicName_toString_ne
+    a.worker.storage `rank_begin_idx ≠ a.worker.storage `sum :=
+  k22Label_ne (by decide) a
 
 /-- UNSIGNED helper (round 26). **`K22TailInv` from the rank post-barrier pin.** For the launch
 thread `a` of thread `tx` of rank CTA `bx`, a cursor with `K22RankPostPin` meets `K22TailInv` at
@@ -13351,7 +13385,7 @@ theorem genK22C_seg2_zero_c2 (env : Dist.Launch Unit) (σ : DistState)
         rw [show expShAlloc.name = `tokens_per_expert_per_thread from rfl,
           show rankShAlloc.name = `tokens_per_rank_per_thread from rfl, k22_storage_default,
           k22_storage_default]
-        exact VeriTile.TileLang.DSL.atomicName_toString_ne
+        decide
       exact hne (k22HeadViews_share_disjoint hsv hv (by simp [k22HeadViews, r]) hqv hcov)
   · exact genK22C_run_seg1_noAccess env σ threads cfg clearCfg h he hr L P.hc hthb hA hag P.htxq
       P.hf0 hh σ hownb ry hyi (by rw [hyt]; exact h1) hax
@@ -13504,7 +13538,8 @@ range values (the `sum` cells and the cells of the region `num_tokens_per_rank` 
 `n : int32` of thread `t` of CTA `c`. -/
 theorem k22LocalVar_mem_addr {c : Cta} {t : Nat} {n : Name} {q : Addr}
     (hq : q ∈ regionSet (k22LocalVar c t n)) :
-    q = (⟨n, .var (.string "int32") none⟩ : Allocation).addr c t q.offset := by
+    q = { (⟨n, .var (.string "int32") none⟩ : Allocation).addr c t q.offset with
+      region := ⟨n.toString (escape := Bool.false)⟩ } := by
   obtain ⟨hs, hr⟩ := hq
   obtain ⟨sp, rg, off⟩ := q
   simp only [k22LocalVar, Allocation.addr] at hs hr ⊢
@@ -14519,7 +14554,7 @@ theorem genK22C_seg2_zero_c2C (env : Dist.Launch Unit) (σ : DistState)
         rw [show expShAlloc.name = `tokens_per_expert_per_thread from rfl,
           show rankShAlloc.name = `tokens_per_rank_per_thread from rfl, k22_storage_default,
           k22_storage_default]
-        exact VeriTile.TileLang.DSL.atomicName_toString_ne
+        decide
       exact hne (k22HeadViews_share_disjoint hsv hv (by simp [k22HeadViews, r]) hqv hcov)
   · have hnil := (genK22C_reach_seg1_nil env σ threads cfg clearCfg h he hr L rank initH P.hc hthb hA
       hag P.htxq P.hf0 hh σ hx hpc h1).2
@@ -14755,7 +14790,10 @@ row of the CTA's counts holds the `int32` zero. `genK22C_seg2_zeroRC` for every 
 and the share owner from the thread table (`hall`) and `tx < 256` from the hand run
 (`k22Hand_range`). Named, per rank CTA: the roster facts (`hros`), the phase object's initial count
 (`hinit`), the bundles (`hP`) and the table (`hall`); and the scoping step `hscS` and initial
-scoping `hsc0`. -/
+scoping `hsc0`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_hzCB`, which asks the bounded `hall`.
+-/
 theorem genK22C_hzC (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -14801,7 +14839,10 @@ writer 1's `genK22C_localStepR_initCasesZ` at `σ0 = σ`, with `hz` from `genK22
 post-barrier obligation `hPR` from `genK22C_casePostR`. No `hloc` anywhere on the path. What stays
 named: the premises of `genK22C_localStepR_initCasesZ` other than `hz` and `hPR`; those of
 `genK22C_hzC` (`hros`, `hinitK`, `hP`, `hall`); and those of `genK22C_casePostR` (`hLb` and `hmem`,
-the two range values and `hsums` at the post-barrier pairs, items 3 and 4 of round 29). -/
+the two range values and `hsums` at the post-barrier pairs, items 3 and 4 of round 29).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_localStepR_initCasesRPB`,
+whose premise set differs. -/
 theorem genK22C_localStepR_initCasesZC (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15004,13 +15045,13 @@ theorem genK22C_localEq_chain24 (env : Dist.Launch Unit) (σ : DistState)
     (hx : x.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = some (.ready pcx))
     (hs4 : seenOf x.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 4) :
     K22LocalEq (Layout.layoutCta rank bx) tx x y2 := by
-  intro A hl off
+  intro A hl off rg
   refine simReach_cell_keepP (fun {x'} {x'h} {y'} {ch} {cs'} hx' st rest => ?_) hc
   have hR : K22SimRel cfg clearCfg L rank initH x' x'h := simReach_rel hx'
   by_cases hch : ch = .agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)
   swap
   · exact k22LocalEq_step_rel env σ threads cfg clearCfg L rank initH hR st hch
-      (fun _ _ _ => rfl) A hl off
+      (fun _ _ _ _ => rfl) A hl off rg
   subst hch
   rcases hpc : x'.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) with
     _ | (⟨pc⟩ | ⟨e', tl', k'⟩)
@@ -15045,7 +15086,7 @@ theorem genK22C_localEq_chain24 (env : Dist.Launch Unit) (σ : DistState)
     rw [hagt] at hseg
     rw [hseg, hrd, hwr] at hhist
     refine k22LocalEq_step env σ threads cfg clearCfg st (g := tx / 32) (fun ext he o ho => ?_)
-      (fun _ _ _ => rfl) A hl off
+      (fun _ _ _ _ => rfl) A hl off rg
     rw [hhist] at he
     have := List.append_cancel_left he
     subst this
@@ -15054,7 +15095,7 @@ theorem genK22C_localEq_chain24 (env : Dist.Launch Unit) (σ : DistState)
   · obtain ⟨bx', tx', hb, -, -, hhist, hev, -⟩ :=
       genK22C_fire_half env σ threads cfg clearCfg L rank initH hR hpc st
     refine k22LocalEq_step env σ threads cfg clearCfg st (g := tx / 32) (fun ext he o ho => ?_)
-      (fun _ _ _ => rfl) A hl off
+      (fun _ _ _ _ => rfl) A hl off rg
     rw [hhist] at he
     have := List.append_cancel_left he
     subst this
@@ -15075,7 +15116,9 @@ fire and the empty count-3 segment before it. At `x2` the hand thread is at its 
 gives `K22RankSegAt`. `genK22C_rankRest_round` and `Nested.program_next_nil` give the count-3 cut,
 `genK22C_localEq_chain24` the local cells from `y2` to the end, and `genK22C_rangeVals4_frame` the
 values. Named: the premises of `genK22C_rankSegAt_splitZ` (`hstartR`, `hfr`, `hsegmem`) and of
-`genK22C_hzC` (`hscS`, `hsc00`, `hros`, `hinitK`, `hP`, `hall`). -/
+`genK22C_hzC` (`hscS`, `hsc00`, `hros`, `hinitK`, `hP`, `hall`).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_rangeValsRXB`. -/
 theorem genK22C_rangeValsR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15249,7 +15292,9 @@ writes `threadRankCount bx tx col` at the image of `shRankAddr rank bx tx col` f
 `col < rankCount`. `K22SegInv` and `K22SegExtra` come from writer 1's `genK22C_rankSegAt_splitZ`.
 Named, besides the premises of `genK22C_rangeValsR`: `ranks_per_sm = 8` in every launch worker's
 captures (`hk8`), `hal`, `numTokens < 2^31` (`hB`), and, at the cursor's frame, the free rank head
-scalars (`hfreeH`) and the `int32` dtype of the counts view (`hdt`). -/
+scalars (`hfreeH`) and the `int32` dtype of the counts view (`hdt`).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_rowCountRXB`. -/
 theorem genK22C_rowCountR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15325,7 +15370,9 @@ are `genK22C_rangeValsR`; `hsums` is `genK22C_rankSums_of_cells` at the post-bar
 `k22Seen_rankPostPin`) with those values. Named, at every chain pair where the thread is ready and
 its hand thread is at `afterWaitPC`: the `int32` dtype of the counts view at the cursor's frame
 (`hdt4`) and the cells of column `tx` holding the hand counts (`hcells`, the composition of
-`genK22C_rowCountR` over the rows, not proved), and `numTokens < 2^31` (`hB`). -/
+`genK22C_rowCountR` over the rows, not proved), and `numTokens < 2^31` (`hB`).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_hmemRGXB`. -/
 theorem genK22C_hmemR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15396,7 +15443,10 @@ theorem genK22C_hmemR (env : Dist.Launch Unit) (σ : DistState)
 /-- UNSIGNED (round 30). **`LocalStepR` with `hmem` reduced to the counts**:
 `genK22C_localStepR_initCasesZC` with `hmem` from `genK22C_hmemR`. The range values are proved; in
 place of `hmem` stay `hdt4` (the counts view's dtype at the post-barrier frame), `hcells` (the
-counts in memory at the post-barrier pairs) and `numTokens < 2^31`. -/
+counts in memory at the post-barrier pairs) and `numTokens < 2^31`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_localStepR_initCasesRPB`,
+whose premise set differs. -/
 theorem genK22C_localStepR_initCasesZR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15573,7 +15623,9 @@ theorem genK22C_count2Names (env : Dist.Launch Unit) (σ : DistState)
 `hk8` is `ranks_per_sm = 8` in the captures (`K22Consts` through the `LoweredConsts` of the
 thread's `K22RankLaunchAt`), `hal` is `k22Worker_allocsScoped`, and `hfreeH`/`hdt` at the count-2
 frame are `genK22C_count2Names`. Named beyond `genK22C_rangeValsR`'s premises: `hviews` and
-`numTokens < 2^31`. -/
+`numTokens < 2^31`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_rowCountRVXB`. -/
 theorem genK22C_rowCountRV (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15767,7 +15819,10 @@ theorem genK22C_casePostRG (env : Dist.Launch Unit) (σ : DistState)
   exact genK22C_rankPost_localStep_pinG env σ threads cfg clearCfg h hr L rank initH hR hth hagt hsm
     hb htx (hctx a hth) (hal a hth) h256 hb31 hc8 hcN hgc hhc hvb hve hsums hst
 
-/-- UNSIGNED (round 31). `genK22C_localStepR_initCasesZC` with the guarded `hmem` (`genK22C_casePostRG`). -/
+/-- UNSIGNED (round 31). `genK22C_localStepR_initCasesZC` with the guarded `hmem` (`genK22C_casePostRG`).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_localStepR_initCasesRPB`,
+whose premise set differs. -/
 theorem genK22C_localStepR_initCasesZCG (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -15911,7 +15966,9 @@ CTA's counts, `col < rankCount`, keeps its value. Each step's writer is a thread
   (`genK22C_reach_seg2_noWrite`);
 - after the DL-85 barrier: the tail writes no shared cell (`genK22C_rankPost_noShWrite`), with
   `K22TailInv` from the pin (`k22Seen_rankPostPin`) and the range values `genK22C_rangeValsR`.
-Named: the premises of `genK22C_rangeValsR` and the per-CTA layout bounds `hLb`. -/
+Named: the premises of `genK22C_rangeValsR` and the per-CTA layout bounds `hLb`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_cellCarry24XB`. -/
 theorem genK22C_cellCarry24 (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -16057,7 +16114,9 @@ Columns `tx ≥ rankCount` are not asked: the reduction reads only `tx < rankCou
 (`genK22C_rankPost_occSimG`), and for `tx ≥ 8` cell `[i, tx]` of the dense `[256, 8]` view is
 another row's cell (holding that row's count, not `threadRankCount bx i tx = 0`) or lies past the
 view, so round 30's unguarded `hcells` is false in general and the unguarded `hsums` is not derivable.
-Named: the premises of `genK22C_rowCountRV` and `hLb`. -/
+Named: the premises of `genK22C_rowCountRV` and `hLb`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_cellsRXB`. -/
 theorem genK22C_cellsR (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -16162,7 +16221,9 @@ theorem genK22C_cellsR (env : Dist.Launch Unit) (σ : DistState)
   exact hval
 
 /-- UNSIGNED (round 31). **`hmem` with its counts part guarded**: `genK22C_hmemR` with `hcells` and
-`hsums` asked only when `tx < L.rankCount bx` (the form `genK22C_casePostRG` takes). -/
+`hsums` asked only when `tx < L.rankCount bx` (the form `genK22C_casePostRG` takes).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_hmemRGXB`. -/
 theorem genK22C_hmemRG (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -16234,7 +16295,10 @@ theorem genK22C_hmemRG (env : Dist.Launch Unit) (σ : DistState)
 /-- UNSIGNED (round 31). **`LocalStepR` with `hcells` proved**: `genK22C_localStepR_initCasesZCG`
 with `hmem` from `genK22C_hmemRG`, whose `hcells` is `genK22C_cellsR`. In place of round 30's
 `hcells` stands writer 1's launch premise `hviews` (`K22RankViews`); `hdt4` and `numTokens < 2^31`
-stay named. -/
+stay named.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_localStepR_initCasesRPB`,
+whose premise set differs. -/
 theorem genK22C_localStepR_initCasesZD (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -16330,7 +16394,9 @@ the post-barrier frame binds `tokens_per_rank_per_thread` only to an `int32` vie
 as in `genK22C_rangeValsR`; the post-barrier cursor's names are the rank segment's end frame's
 (`genK22C_rankBarrier_resume_names`), the segment adds only the rank head scalars
 (`genK22C_rankSeg_namesExt`), and at the count-2 frame the binding is `DL:119`'s `k22View`
-(`genK22C_count2Names`). Named beyond `genK22C_rangeValsR`'s premises: `hviews`. -/
+(`genK22C_count2Names`). Named beyond `genK22C_rangeValsR`'s premises: `hviews`.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_dt4RXB`. -/
 theorem genK22C_dt4R (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -16501,7 +16567,10 @@ theorem genK22C_dt4R (env : Dist.Launch Unit) (σ : DistState)
 
 /-- UNSIGNED (round 31). **`LocalStepR` with `hdt4` and `hcells` proved**:
 `genK22C_localStepR_initCasesZD` with `hdt4` from `genK22C_dt4R`. Of round 30's `hmem` premises only
-`numTokens < 2^31` stays; writer 1's launch premise `hviews` is named in their place. -/
+`numTokens < 2^31` stays; writer 1's launch premise `hviews` is named in their place.
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; superseded by `genK22C_localStepR_initCasesRPB`,
+whose premise set differs. -/
 theorem genK22C_localStepR_initCasesZE (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17097,7 +17166,10 @@ are `hros`, `hinitK`, `hP`, `hall`, `hLb` and `hNT` (`numTokens < 2^31`); there 
 `K22RankSegMem` and no `K22RankSegFrameZ` on the path. -/
 
 /-- UNSIGNED helper (round 32). `genK22C_rangeValsR` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` holds only for a table with threads in
+infinitely many CTAs, so it is vacuous on every finite table, including the pinned ones; use
+`genK22C_rangeValsRXB`, which asks the bounded `hall`. -/
 theorem genK22C_rangeValsRX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17265,7 +17337,10 @@ theorem genK22C_rangeValsRX (env : Dist.Launch Unit) (σ : DistState)
   · rw [k22LocalVar_mem_addr hq, hE _ rfl, hy2]
 
 /-- UNSIGNED helper (round 32). `genK22C_rowCountR` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_rowCountRXB`, which asks the bounded
+`hall`. -/
 theorem genK22C_rowCountRX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17337,7 +17412,10 @@ theorem genK22C_rowCountRX (env : Dist.Launch Unit) (σ : DistState)
     (by rw [hagt]; exact st2)
 
 /-- UNSIGNED helper (round 32). `genK22C_rowCountRV` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_rowCountRVXB`, which asks the bounded
+`hall`. -/
 theorem genK22C_rowCountRVX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17401,7 +17479,10 @@ theorem genK22C_rowCountRVX (env : Dist.Launch Unit) (σ : DistState)
     hpc2 hs2 hfreeH hdt st2
 
 /-- UNSIGNED helper (round 32). `genK22C_cellCarry24` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_cellCarry24XB`, which asks the
+bounded `hall`. -/
 theorem genK22C_cellCarry24X (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17541,7 +17622,10 @@ theorem genK22C_cellCarry24X (env : Dist.Launch Unit) (σ : DistState)
       x'.mem hT (k22φ_shRank_space L rank bx i col) hwq
 
 /-- UNSIGNED helper (round 32). `genK22C_cellsR` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_cellsRXB`, which asks the bounded
+`hall`. -/
 theorem genK22C_cellsRX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17650,7 +17734,10 @@ theorem genK22C_cellsRX (env : Dist.Launch Unit) (σ : DistState)
   exact hval
 
 /-- UNSIGNED helper (round 32). `genK22C_dt4R` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` holds only for a table with threads in
+infinitely many CTAs, so it is vacuous on every finite table, including the pinned ones; use
+`genK22C_dt4RXB`, which asks the bounded `hall`. -/
 theorem genK22C_dt4RX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -17820,7 +17907,10 @@ theorem genK22C_dt4RX (env : Dist.Launch Unit) (σ : DistState)
   exact hl'
 
 /-- UNSIGNED helper (round 32). `genK22C_hmemRG` with the count-2 table `hseg` in place of `hfr` and
-`hsegmem` (same proof). -/
+`hsegmem` (same proof).
+**Deprecated (round 36, text only):** its unbounded `hall` is false together with `hP` on every
+launch (`genK22C_hall_hP_not`), so it is vacuous; use `genK22C_hmemRGXB`, which asks the bounded
+`hall`. -/
 theorem genK22C_hmemRGX (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
     (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
@@ -18031,7 +18121,10 @@ theorem genK22C_localStepR_initCasesRSX (env : Dist.Launch Unit) (σ : DistState
 
 /-- UNSIGNED helper (round 32). **`numTokens < 2^31` from the launch**: the rank thread `0` of CTA
 `smBegin` exists (`hall`), its start table entry gives `K22RankLaunchAt` (`hstartR`), and
-`K22RankViews` (`hviews`) contains `K22LaunchDims`, whose second conjunct is the bound. -/
+`K22RankViews` (`hviews`) contains `K22LaunchDims`, whose second conjunct is the bound.
+**Deprecated (round 36, text only):** its unbounded `hall` holds only for a table with threads in
+infinitely many CTAs, so it is vacuous on every finite table, including the pinned ones; use
+`genK22C_numTokens_of_viewsB`, which asks the bounded `hall`. -/
 theorem genK22C_numTokens_of_views {cfg : K22BarrierCfg} {clearCfg : Layout.K22ClearCfg}
     {L : LayoutParams} {rank : Rank} {vals : List (Name × Int)} {threads : Agent → Option ScaleArgs}
     {s0 : Config (Except String Cursor)}
