@@ -989,6 +989,7 @@ globs = [
   "tests.lean.TileScaleWarpShuffle",
   "tests.lean.TileScaleWalkFacts",
   "tests.lean.TileScaleWalkFootprint",
+  "tests.lean.TileScaleWalkFootprintExtra",
   "tests.lean.TileScaleWarpExec",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleArgs",
