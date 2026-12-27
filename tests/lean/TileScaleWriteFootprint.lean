@@ -12,7 +12,10 @@ cannot separate the two: both are own-rank global cells.
 
 Negative cases: a builder that writes a buffer none of its operands names is not
 `BuilderStores`; a call's source operand counts as a store name (the documented shortcut); a
-load event writes no cell. -/
+load event writes no cell.
+
+P17b: every continuation of the program's cut at the cursor stores only to `out`
+(`cursor_next_todo`, from `Unroll.program_next_todo`); the name half's coverage is computed. -/
 
 namespace TileScaleWriteFootprintTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -83,6 +86,34 @@ example : Statement.storeNames (.invoke `T.copy [.pos (.ident `src), .pos (.iden
 example (p : Addr) (m : VeriTile.Dist.Mode) : (Event.access .store p m).writeCells = {p} := rfl
 example (p : Addr) (m : VeriTile.Dist.Mode) : (Event.access .load p m).writeCells = ∅ := rfl
 
+/-! P17b: continuations. -/
+
+/-- Every continuation of the program's cut at `cursor` stores only to `out`. -/
+theorem cursor_next_todo (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) (σ : DistState) :
+    Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ [`out])
+      ((Unroll.program ctx layout lib).next (.ok cursor) σ) :=
+  Unroll.program_next_todo cursor σ
+
+/-- The name half covers the rendezvous and barrier calls, and not `T.put_warp`. -/
+example : (Statement.invoke `T.barrier_blocks [.pos (.ident `bar)]).namesCut = Bool.true := rfl
+example : (Statement.invoke `T.sync_threads []).namesCut = Bool.true := rfl
+example : (Statement.invoke `T.put_warp []).namesCut = Bool.false := rfl
+
+/-- A phase binding binds no buffer. -/
+example (k : Int) : RegionsIn names ((`phase, .integer k) :: names) := RegionsIn.cons_integer _ _
+
+#axiomsClean VeriTile.TileLang.Scale.Unroll.walk_rest
+#axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_todo
+#axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_names
+#axiomsClean VeriTile.TileLang.Scale.Unroll.program_next_todo
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_todo
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_names
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveRendezvous_writes
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveBlockBarrier_writes
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_writes
+#axiomsClean VeriTile.Dist.step_pending_nil
+#axiomsClean TileScaleWriteFootprintTests.cursor_next_todo
 #axiomsClean VeriTile.TileLang.Scale.Unroll.walk_stores
 #axiomsClean VeriTile.TileLang.Scale.Unroll.program_segment_writes
 #axiomsClean VeriTile.TileLang.Scale.Unroll.program_segment_writes_thread
