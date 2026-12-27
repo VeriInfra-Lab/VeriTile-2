@@ -10739,4 +10739,459 @@ theorem genK23_order70_N2 (e : Dist.Launch Unit) (σ₀ : DistState)
 #print axioms genK23_order70
 #print axioms genK23_order70_N2
 
+
+/-! ## Round 24: `K23GrpNT` along every reachable group (#3007 P17d (c))
+
+Every member of a group that a reachable K23 cursor emits writes only home cells
+(`WriteHome`) of the buffers the cursor binds to the site's store names, and initiates no
+transfer (`Cursor.resolveCut_members`, `Cursor.cutAfter_members` of #3007). The site is a
+`namesCut` site (`NCL`, round 22). The store names are among the start code's
+(`K23NTInv`, round 21), whose buffers lie outside the global `num_tokens_*` cells, and a home
+cell of such a buffer is again outside them (`k23_writeHome_notNT`). A unit iteration's cut is a
+`resolveCut` in the iteration's scope frame, which keeps `StoreHome` (`stmtsFx_stores` with the
+pinned library). The terminal branch of `cutAfter` is excluded: no reachable K23 cursor has a
+terminal (`genK23_reach_tn`). So `K23GrpNT` holds at every launch with `N < 2^31`
+(`genK23_grpNT`), with no premise. -/
+
+/-- CANDIDATE (round 24). A home cell of a buffer whose base is outside the global
+`num_tokens_*` cells is outside them. -/
+theorem k23_writeHome_notNT {names : List (Name × Expr.Scalar)} {M L : List Name}
+    (hs : StoreHome L NotNT names) (hM : M ⊆ L) {c : Addr} (h : WriteHome names M c) : NotNT c := by
+  obtain ⟨m, hm, r, hr, hreg, hsp⟩ := h
+  rcases hs m r hr (hM hm) with h1 | h1
+  · rcases hsp with e | ⟨g, d, e1, -⟩
+    · exact .inl fun q hq => h1 q (e.symm.trans hq)
+    · exact absurd e1 (h1 g)
+  · exact .inr (hreg ▸ h1)
+
+/-! ### No reachable K23 cursor has a terminal -/
+
+theorem resolveSt_tn {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : q.terminal = none) (h : q.resolveSt a args = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact tl
+
+theorem resolveLd_tn {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : q.terminal = none) (h : q.resolveLd a args = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, -, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  exact tl
+
+theorem resolveWait_tn {q : Cursor} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} (tl : q.terminal = none) (h : q.resolveWait a rel args layout = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := Cursor.resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveBlockBarrier_tn {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (tl : q.terminal = none)
+    (h : q.resolveBlockBarrier s a = .ok n) : Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveRendezvous_tn {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (tl : q.terminal = none)
+    (h : q.resolveRendezvous s a release m = .ok n) : Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact tl
+  · intro vs y hy
+    cases hy
+    exact tl
+
+theorem guardCut_tn {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (tl : q.terminal = none) (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  obtain ⟨-, c, yes, no, -, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  exact tl
+
+/-- CANDIDATE (round 24). **One cut keeps "no terminal"** at a `namesCut` site. -/
+theorem resolveCut_tn {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hN : NCL (s :: q.todo)) (tl : q.terminal = none) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  have hs := nc_head (ncl_cons.1 hN).1
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_tn tl hg
+    | with_reducible exact resolveSt_tn tl h
+    | with_reducible exact resolveLd_tn tl h
+    | with_reducible exact resolveWait_tn tl h
+    | with_reducible exact resolveBlockBarrier_tn tl h
+    | with_reducible exact resolveRendezvous_tn tl h
+    | cases h
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 24). **One cut of the walk keeps "no terminal"**. -/
+theorem cutIn_tn {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hT : p.terminal = none) (hN : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => q'.terminal = none) n := by
+  have cA : ∀ {n}, p.cutAfter ctx layout f = .ok n → Cursor.Conts (fun q' => q'.terminal = none) n := by
+    intro n h
+    unfold Cursor.cutAfter at h
+    split at h
+    · cases h
+      trivial
+    · rename_i s ss _ hr
+      refine resolveCut_tn ?_ rfl h
+      rw [Cursor.todo_split] at hN
+      have h2 := (ncl_append.1 hN).2
+      rw [hr] at h2
+      exact h2
+    · cases h
+    · exfalso; simp_all
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hN
+      obtain ⟨h1, hss⟩ := ncl_cons.1 hN
+      rw [ncl_unit] at h1
+      have hs : NCL (t :: S) := (ncl_append.1 h1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_tn (q := Cursor.start g S p.signals) hs rfl h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact hct
+            · cases hx
+        · cases h
+    · exact cA h
+  · exact cA h
+
+/-- CANDIDATE (round 24). **One program step keeps "no terminal"**. -/
+theorem genK23_next_tn (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hT : p.terminal = none) (hi : NCL p.todo) :
+    Cursor.Conts (fun q => q.terminal = none) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_tn (p := Nested.resume p fr.2) hT (walk_clean _ p hi (p.frame σ) fr.1 fr.2 hr) hc
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact hn
+
+/-- Round 24. "No terminal" at a reachable program state. -/
+def K23CurTN : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → p.terminal = none
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → p.terminal = none
+
+/-- CANDIDATE (round 24). **No reachable K23 cursor has a terminal**, with no premise but the
+size bound. -/
+theorem genK23_reach_tn (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurTN c := by
+  induction h with
+  | start h =>
+    intro p hp; subst hp
+    obtain ⟨fr, -, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+    rfl
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_tn plan N E C T r bx tx σ (ih p rfl)
+        (genK23_reach_clean plan env σ₀ hN hr hbx htx hpc p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-! ### The members of every reachable group -/
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 24). **The members of one cut of the walk** write only cells outside the
+global `num_tokens_*` cells and initiate nothing, at a cursor with no terminal whose code stores
+only to names of `L`, in a frame where those names are bound outside the `num_tokens_*` cells.
+The site is a `namesCut` site (`NCL`). -/
+theorem cutIn_membersNT {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {L : List Name} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hT : p.terminal = none) (hN : NCL p.todo) (hL : Statement.storeNamesL p.todo ⊆ L)
+    (hs : StoreHome L NotNT f.names) (h : Unroll.cutIn ctx layout p f = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, MemberHome NotNT y := by
+  have cA : p.cutAfter ctx layout f = .ok (.emitGroup x xs k) → ∀ y ∈ x :: xs, MemberHome NotNT y := by
+    intro h
+    refine Cursor.cutAfter_members (W := NotNT) (fun s ss hr => ⟨?_, fun c hc => ?_⟩)
+      (fun R ops hR => by rw [hT] at hR; cases hR) h
+    · rw [Cursor.todo_split] at hN
+      have h2 := (ncl_append.1 hN).2
+      rw [hr] at h2
+      exact nc_head (ncl_cons.1 h2).1
+    · refine k23_writeHome_notNT hs (fun m hm => hL ?_) hc
+      rw [Cursor.todo_split, Statement.storeNamesL_append, hr]
+      simp only [Statement.storeNamesL, List.mem_append]
+      exact .inr (.inl hm)
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      have hN' := hN
+      rw [hp] at hN'
+      obtain ⟨h1, -⟩ := ncl_cons.1 hN'
+      rw [ncl_unit] at h1
+      have hst : NCL (t :: S) := (ncl_append.1 h1).2
+      have htL : t.storeNames ⊆ L := fun m hm => hL (by
+        rw [hp]
+        simp only [Statement.storeNamesL, Unroll.unit, Statement.storeNames, Statement.storeNamesL_append,
+          Unroll.storeNamesL_replayable hR, List.nil_append, List.mem_append]
+        exact .inl (.inl hm))
+      split at h
+      · cases h
+      · split at h
+        · rename_i g hg
+          have hsg : StoreHome L NotNT g.names :=
+            (stmtsFx_stores notNT_baseClosed notNT_local ctx
+              (libraryAt_contractsStore notNT_baseClosed ctx _ _ _) Rb
+              (by rw [Unroll.storeNamesL_replayable hR]; exact List.nil_subset _)).keeps _ _
+              (fun n r hn hm => by
+                change (n, Expr.Scalar.region r) ∈ (i, Expr.Scalar.integer v) :: f.names at hn
+                rcases List.mem_cons.1 hn with e | hn
+                · cases e
+                · exact hs n r hn hm) hg
+          obtain ⟨n0, h0, e⟩ := Walk.map_ok h
+          cases n0 with
+          | finish => cases e
+          | emitGroup e0 es k0 =>
+            cases e
+            exact fun y hy => (Cursor.resolveCut_members (nc_head (ncl_cons.1 hst).1) h0 y hy).imp_left
+              fun h1 c hc => k23_writeHome_notNT hsg htL (h1 c hc)
+        · cases h
+    · exact cA h
+  · exact cA h
+
+/-- CANDIDATE (round 24). **The members of one program step's group** write only cells outside
+the global `num_tokens_*` cells and initiate nothing, at a cursor with `K23NTInv`, `NCL` and no
+terminal. -/
+theorem genK23_next_membersNT (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {L : List Name} {p : Cursor}
+    (σ : DistState) (hi : K23NTInv L p) (hc : NCL p.todo) (hT : p.terminal = none)
+    {x : Emission} {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+      (genLib plan N E C T r bx tx)).next (.ok p) σ = .emitGroup x xs k) :
+    ∀ y ∈ x :: xs, MemberHome NotNT y := by
+  change (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish) = _ at h
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => rw [hr] at h; cases h
+  | ok fr =>
+    rw [hr] at h
+    change (Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish = _ at h
+    have hs : StoreHome L NotNT fr.1.names :=
+      Unroll.walk_keeps_stores notNT_baseClosed notNT_local
+        (threadLibraryAt_contractsStore notNT_baseClosed _ _ _ _ plan) _ p hi.1 hi.2 hr
+    cases hcut : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => rw [hcut] at h; cases h
+    | ok n =>
+      rw [hcut] at h
+      cases h
+      exact cutIn_membersNT (p := Nested.resume p fr.2) hT (walk_clean _ p hc (p.frame σ) fr.1 fr.2 hr)
+        (Unroll.walk_rest _ p hi.1 (p.frame σ) fr.1 fr.2 hr) hs hcut
+
+/-- CANDIDATE (round 24). **`K23GrpNT` holds**, with no premise but the size bound: no member of
+a group that a reachable K23 cursor emits writes a global `num_tokens_*` cell or initiates a
+transfer. -/
+theorem genK23_grpNT (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : K23GrpNT (genK23Launch plan env σ₀ N E C A T) := by
+  intro a h t k hw
+  obtain ⟨pc0, hs⟩ := pcReach_started hw
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+  cases hw with
+  | @next pc σ _ hpc hc =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some _ at hc
+      cases hc
+    | ok p =>
+      generalize hn : (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n at hc
+      cases n with
+      | finish => cases hc
+      | emitGroup h' t' k' =>
+        cases hc
+        exact genK23_next_membersNT plan N E C T r bx tx σ
+          (genK23_hinv plan env σ₀ hN _ p hpc)
+          (genK23_reach_clean plan env σ₀ hN hr hbx htx hpc p rfl)
+          (genK23_reach_tn plan env σ₀ hN hr hbx htx hpc p rfl) hn
+
+/-! ### `K23GrpNT` removed from the round 19–23 results -/
+
+/-- CANDIDATE (round 24). **The `num_tokens_*` frame with no premise** but the size bound: in
+every run, every global `num_tokens_*` cell keeps its initial value (`genK23_nt_frame`,
+`genK23_segNT`, `genK23_grpNT`). -/
+theorem genK23_nt_frameS (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {q : Addr} (hq : ¬ NotNT q) : f.mem.cell q = σ.cell q :=
+  genK23_nt_frame plan env σ₀ (genK23_segNT plan env σ₀ hN) (genK23_grpNT plan env σ₀ hN) run hq
+
+/-- CANDIDATE (round 24). **`genK23_cta0_rosters5YP_initS` without `K23GrpNT`**
+(`genK23_grpNT`). What remains are `K23SegCol`, `K23GrpColR` and the input premises `K23NTIn` and
+`K23MixIn`. Possibly vacuous (hsc, hgc: not shown at any instance). Not covered: the CTAs
+`bx ≥ 1` (held for #2887). -/
+theorem genK23_cta0_rosters5YP_initG (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    {sv : Addr → VeriTile.Triton.MemCell}
+    (hsc : ∀ r tx, r < N → tx < 128 → K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ)
+    (hgc : ∀ r tx, r < N → tx < 128 → K23GrpColR N E r tx sv (genK23Launch plan env σ₀ N E C A T) σ)
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (hmix : ∀ r tx, r < N → tx < 128 → K23MixIn N E A r tx sv σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    RosterDiscipline (genK23Launch plan env σ₀ N E C A T) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP_initS plan env σ₀ hS hP hNE hro
+    (genK23_grpNT plan env σ₀ (by have := hS.2.1; unfold int32Limit; omega)) hsc hgc hin hmix run
+
+/-- CANDIDATE (round 24). **The `N = 2` rosters instance without `K23GrpNT`.** What remains are
+`K23SegCol` and `K23GrpColR`; neither is shown at this instance. Possibly vacuous (hsc, hgc). -/
+theorem genK23_cta0_rosters5YP_init_N2G (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hsc : ∀ r tx, r < 2 → tx < 128 → K23SegCol 2 2 r tx (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    (hgc : ∀ r tx, r < 2 → tx < 128 → K23GrpColR 2 2 r tx (fun _ => k23Zero) (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f) :
+    RosterDiscipline (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (f.trace.filter fun y => cta0Agent y.1) :=
+  genK23_cta0_rosters5YP_init_N2S e σ₀ (genK23_grpNT k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega))
+    hsc hgc run
+
+/-- CANDIDATE (round 24). **`genK23_order70` without `K23GrpNT`.** Possibly vacuous (hsc, hgc,
+hdisc). Not covered: `hdisc` for the CTAs `bx ≥ 1` (held for #2887). -/
+theorem genK23_order70G (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    {sv : Addr → VeriTile.Triton.MemCell}
+    (hsc : ∀ r tx, r < N → tx < 128 → K23SegCol N E r tx (genK23Launch plan env σ₀ N E C A T) σ)
+    (hgc : ∀ r tx, r < N → tx < 128 → K23GrpColR N E r tx sv (genK23Launch plan env σ₀ N E C A T) σ)
+    (hin : ∀ r tx, r < N → tx < 128 → K23NTIn N E r tx σ)
+    (hmix : ∀ r tx, r < N → tx < 128 → K23MixIn N E A r tx sv σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hdisc : RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace)
+    {r tx : Nat} (hr : r < N) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: post) :
+    ∀ j t, j < N → t < 128 → ∀ y ∈ k23Mid N E j t, y ∈ pre :=
+  genK23_order70 plan env σ₀ hS hP hNE hro
+    (genK23_grpNT plan env σ₀ (by have := hS.2.1; unfold int32Limit; omega)) hsc hgc hin hmix run hdisc hr tr
+
+/-- CANDIDATE (round 24). **`genK23_order70_N2` without `K23GrpNT`.** What remains are
+`K23SegCol`, `K23GrpColR` and `hdisc`; none is shown at this instance. Possibly vacuous (hsc, hgc,
+hdisc). -/
+theorem genK23_order70_N2G (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hsc : ∀ r tx, r < 2 → tx < 128 → K23SegCol 2 2 r tx (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    (hgc : ∀ r tx, r < 2 → tx < 128 → K23GrpColR 2 2 r tx (fun _ => k23Zero) (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) zeroMem)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f)
+    (hdisc : RosterDiscipline (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) f.trace)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) :
+    ∀ j t, j < 2 → t < 128 → ∀ y ∈ k23Mid 2 2 j t, y ∈ pre :=
+  genK23_order70_N2 e σ₀ (genK23_grpNT k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega))
+    hsc hgc run hdisc hr tr
+
+/-- CANDIDATE (round 24). **The `num_tokens_*` frame at `N = 2`**: from `zeroMem`, every global
+`num_tokens_*` cell holds `zeroMem`'s value in every run. -/
+theorem genK23_nt_frame_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f)
+    {q : Addr} (hq : ¬ NotNT q) : f.mem.cell q = zeroMem.cell q :=
+  genK23_nt_frameS k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega) run hq
+
+#axiomsClean k23_writeHome_notNT
+#axiomsClean resolveSt_tn
+#axiomsClean resolveLd_tn
+#axiomsClean resolveWait_tn
+#axiomsClean resolveBlockBarrier_tn
+#axiomsClean resolveRendezvous_tn
+#axiomsClean guardCut_tn
+#axiomsClean resolveCut_tn
+#axiomsClean cutIn_tn
+#axiomsClean genK23_next_tn
+#axiomsClean genK23_reach_tn
+#axiomsClean cutIn_membersNT
+#axiomsClean genK23_next_membersNT
+#axiomsClean genK23_grpNT
+#axiomsClean genK23_nt_frameS
+#axiomsClean genK23_cta0_rosters5YP_initG
+#axiomsClean genK23_cta0_rosters5YP_init_N2G
+#axiomsClean genK23_order70G
+#axiomsClean genK23_order70_N2G
+#axiomsClean genK23_nt_frame_N2
+#print axioms k23_writeHome_notNT
+#print axioms resolveSt_tn
+#print axioms resolveLd_tn
+#print axioms resolveWait_tn
+#print axioms resolveBlockBarrier_tn
+#print axioms resolveRendezvous_tn
+#print axioms guardCut_tn
+#print axioms resolveCut_tn
+#print axioms cutIn_tn
+#print axioms genK23_next_tn
+#print axioms genK23_reach_tn
+#print axioms cutIn_membersNT
+#print axioms genK23_next_membersNT
+#print axioms genK23_grpNT
+#print axioms genK23_nt_frameS
+#print axioms genK23_cta0_rosters5YP_initG
+#print axioms genK23_cta0_rosters5YP_init_N2G
+#print axioms genK23_order70G
+#print axioms genK23_order70_N2G
+#print axioms genK23_nt_frame_N2
+
 end VeriTile.Bench.DeepEP.GeneratedK23
