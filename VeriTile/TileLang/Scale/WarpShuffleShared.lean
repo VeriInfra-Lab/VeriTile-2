@@ -1,0 +1,605 @@
+import VeriTile.TileLang.Scale.UnifiedLaunch
+import VeriTile.TileLang.Scale.WriteFootprint
+
+/-! UNSIGNED (#2804 candidate: Option (a) operational shared-memory warp exchange).
+**Candidate branch (`agy/2804-shuffle-exchange-a`) — waits on the owner's route; never lands
+before the owner picks Option (a).**
+
+Replaces `WarpShuffle`'s unwritten thread-local `.local c t` `[sites, bound]` exchange buffer
+(`DL-158`) with a CTA-shared `.shared c` `[numWarps, sites, bound, 32]` exchange buffer where, at
+every exchange site `i` and occurrence `occ = #warp_occurrence[i]`:
+
+1. Each lane `l = t % 32` of warp `w = t / 32` writes its own operand into its pairwise-disjoint
+   cell `#warp_exchange[w, i, occ, l]` (`sharedExchangeAddr_inj`, zero write-write races).
+2. All 32 lanes synchronize at `T.sync_warp()` (`#2916` `WarpSyncCut`), ordering the shared writes
+   before any peer read under `A5 (c)` (`tilescale_barrier_orders_memory`).
+3. Each lane reads its peer's cell(s):
+   - `.idx`: `#warp_exchange[w, i, occ, src % 32]` (constant `src % 32` for literal `src`, else
+     `src % 32`).
+   - `.up` / `.down`: `#warp_exchange[w, i, occ, srcLane k d l]` (compile-time constant lane).
+   - `.sum`: exact `Int` sum `∑_{j=0..31} #warp_exchange[w, i, occ, j]` (`Expr.eval` checks int32
+     overflow per addition, matching `DL-172`).
+   - `.any` (`while T.warp_any(c): body`): lowers to `while true` writing `(1 if c else 0)`,
+     `T.sync_warp()`, checking `!(∨_{j=0..31} #warp_exchange[w, i, occ, j] != 0)` to advance and
+     `break` (eliminated by `CursorWhile.elimBreakL 0`), then advancing and running `body`.
+4. Each lane advances its thread-local `#warp_occurrence[i] = occ + 1` (monotonic occurrence axis
+   avoids WAW hazards across occurrences, so a single `T.sync_warp()` per exchange suffices).
+
+**Phase propagation across `T.serial` loops (`exitAtWithPhase`).** Because `WarpSyncCut` stores
+the per-thread warp-barrier phase tally under `WarpSyncCut.phaseName` in `Cursor.names`,
+`Unroll.exitAt` (DL-123) refuses a `T.sync_warp()` inside a `T.serial` loop (`Unroll.scopeRefusal`).
+`exitAtWithPhase` preserves `Unroll.exitAt` on every non-phase cut and propagates only
+`(WarpSyncCut.phaseName, .integer k)` out of `T.serial` iterations (preserving `RegionsIn` /
+`Expr.Scoped`, `exitAtWithPhase_regionsIn`), enabling K27's nested `for j` loop inside
+`for token_idx_tail` to step across `T.sync_warp()` without losing phase continuity.
+
+**Zero-move:** touches zero frozen definitions or statements (`FrozenDefinitions.tsv`,
+`FrozenStatements.tsv`, `#2887 §4`) and leaves `WarpShuffle`, `ShuffleElect`, `CursorLoop`, and
+`UnifiedLaunch` untouched. -/
+
+namespace VeriTile.TileLang.Scale
+open Lean VeriTile.Dist VeriTile.TileLang.Exec
+
+namespace WarpShuffleShared
+
+/-! ## 1. CTA-shared `[numWarps, sites, bound, 32]` exchange buffer -/
+
+/-- CTA-shared `[numWarps, sites, bound, 32]` int32 exchange region for CTA `c`. -/
+def sharedExchangeRegion (c : Cta) (numWarps sites bound : Nat) : Expr.Region :=
+  ⟨⟨.shared c, ⟨"#warp_exchange"⟩, 0⟩, Expr.denseAxes [numWarps, sites, bound, 32], .int, Bool.false⟩
+
+/-- Exact CTA-shared cell address for `(w, i, occ, l)` inside `[numWarps, sites, bound, 32]`. -/
+def sharedExchangeAddr (c : Cta) (sites bound w i occ l : Nat) : Addr :=
+  ⟨.shared c, ⟨"#warp_exchange"⟩, ((w * sites + i) * bound + occ) * 32 + l⟩
+
+/-- Every lane's write cell `(w, i, occ, l)` is pairwise disjoint across warps, sites, occurrences,
+and lanes (zero write-write races). -/
+theorem sharedExchangeAddr_inj {c : Cta} {sites bound w₁ w₂ i₁ i₂ occ₁ occ₂ l₁ l₂ : Nat}
+    (hi₁ : i₁ < sites) (hi₂ : i₂ < sites)
+    (ho₁ : occ₁ < bound) (ho₂ : occ₂ < bound)
+    (hl₁ : l₁ < 32) (hl₂ : l₂ < 32)
+    (h : sharedExchangeAddr c sites bound w₁ i₁ occ₁ l₁ =
+         sharedExchangeAddr c sites bound w₂ i₂ occ₂ l₂) :
+    w₁ = w₂ ∧ i₁ = i₂ ∧ occ₁ = occ₂ ∧ l₁ = l₂ := by
+  have hoff : ((w₁ * sites + i₁) * bound + occ₁) * 32 + l₁ =
+      ((w₂ * sites + i₂) * bound + occ₂) * 32 + l₂ := by
+    simpa [sharedExchangeAddr] using congrArg Addr.offset h
+  have hl : l₁ = l₂ := by omega
+  have h1 : (w₁ * sites + i₁) * bound + occ₁ = (w₂ * sites + i₂) * bound + occ₂ := by omega
+  have hocc : occ₁ = occ₂ := by
+    have hm : ((w₁ * sites + i₁) * bound + occ₁) % bound =
+        ((w₂ * sites + i₂) * bound + occ₂) % bound := congrArg (· % bound) h1
+    rw [Nat.mul_add_mod_self_right, Nat.mul_add_mod_self_right,
+      Nat.mod_eq_of_lt ho₁, Nat.mod_eq_of_lt ho₂] at hm
+    exact hm
+  have h2 : w₁ * sites + i₁ = w₂ * sites + i₂ := by
+    have hb : 0 < bound := Nat.lt_of_le_of_lt (Nat.zero_le _) ho₁
+    have hd : ((w₁ * sites + i₁) * bound + occ₁) / bound =
+        ((w₂ * sites + i₂) * bound + occ₂) / bound := congrArg (· / bound) h1
+    rw [Nat.mul_comm _ bound, Nat.mul_comm _ bound,
+      Nat.mul_add_div hb, Nat.mul_add_div hb,
+      Nat.div_eq_of_lt ho₁, Nat.div_eq_of_lt ho₂] at hd
+    omega
+  have hi : i₁ = i₂ := by
+    have hm : (w₁ * sites + i₁) % sites = (w₂ * sites + i₂) % sites := congrArg (· % sites) h2
+    rw [Nat.mul_add_mod_self_right, Nat.mul_add_mod_self_right,
+      Nat.mod_eq_of_lt hi₁, Nat.mod_eq_of_lt hi₂] at hm
+    exact hm
+  have hw : w₁ = w₂ := by
+    have hs : 0 < sites := Nat.lt_of_le_of_lt (Nat.zero_le _) hi₁
+    have hd : (w₁ * sites + i₁) / sites = (w₂ * sites + i₂) / sites := congrArg (· / sites) h2
+    rw [Nat.mul_comm _ sites, Nat.mul_comm _ sites,
+      Nat.mul_add_div hs, Nat.mul_add_div hs,
+      Nat.div_eq_of_lt hi₁, Nat.div_eq_of_lt hi₂] at hd
+    omega
+  exact ⟨hw, hi, hocc, hl⟩
+
+/-- Shared exchange buffer (`[nx / 32, sites, bound, 32]` in `.shared c`) plus thread-local
+occurrence counters (`[sites]` in `.local c t`). -/
+def sharedBindings (c : Cta) (nx t sites bound : Nat) : List (Name × Expr.Scalar) :=
+  [(WarpShuffle.exchangeName, .region (sharedExchangeRegion c (nx / 32) sites bound)),
+   (WarpShuffle.occurrenceName,
+     .region ⟨⟨.«local» c t, ⟨"#warp_occurrence"⟩, 0⟩, Expr.denseAxes [sites], .int, Bool.false⟩)]
+
+/-- Both `#warp_exchange` (`.shared c`) and `#warp_occurrence` (`.local c t`) are scoped to every
+thread `.thread c g t` of CTA `c`. -/
+theorem sharedBindings_scoped (c : Cta) (g nx t sites bound : Nat) :
+    Expr.Scoped (.thread c g t) (sharedBindings c nx t sites bound) := by
+  intro n r hm
+  simp only [sharedBindings, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+    List.mem_nil_iff, or_false] at hm
+  rw [ViewName.visible_iff_accessible]
+  rcases hm with ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> simp [sharedExchangeRegion, Accessible, Agent.within, Agent.cta?]
+
+/-! ## 2. Per-lane operational lowering (`write -> T.sync_warp() -> peer read -> advance`) -/
+
+/-- Expression reading `#warp_exchange[w, i, #warp_occurrence[i], laneExpr]`. -/
+def cell (w i : Nat) (laneExpr : Value) : Value :=
+  .index WarpShuffle.exchangeName
+    [.atIndex (.integer w), .atIndex (.integer i), .atIndex (WarpShuffle.occurrence i),
+     .atIndex laneExpr]
+
+/-- Place writing `#warp_exchange[w, i, #warp_occurrence[i], l]`. -/
+def cellPlace (w i l : Nat) : Place :=
+  .index WarpShuffle.exchangeName
+    [.atIndex (.integer w), .atIndex (.integer i), .atIndex (WarpShuffle.occurrence i),
+     .atIndex (.integer l)]
+
+/-- Warp barrier statement inserted between the shared write and peer read(s). -/
+def syncWarpStmt : Statement := .invoke `T.sync_warp []
+
+/-- Sum of all 32 lanes' cells `#warp_exchange[w, i, #warp_occurrence[i], 0] + ... + 31`. -/
+def sumCells (w i : Nat) : Value :=
+  (List.range 31).foldl (fun acc j => .binary .add acc (cell w i (.integer (j + 1))))
+    (cell w i (.integer 0))
+
+/-- Disjunction `(#warp_exchange[w, i, occ, 0] != 0) || ... || (#warp_exchange[w, i, occ, 31] != 0)`. -/
+def anyCells (w i : Nat) : Value :=
+  (List.range 31).foldl
+    (fun acc j => .binary .or acc (.binary .ne (cell w i (.integer (j + 1))) (.integer 0)))
+    (.binary .ne (cell w i (.integer 0)) (.integer 0))
+
+/-- Peer-read expression for lane `l` of warp `w` at site `i` of parsed exchange `site`. -/
+def peerRead (w l i : Nat) (site : WarpShuffle.Site) : Value :=
+  let lane : Fin 32 := ⟨l % 32, Nat.mod_lt _ (by decide)⟩
+  match site.kind with
+  | .idx =>
+    match site.arg with
+    | .integer src => cell w i (.integer (src % 32))
+    | arg => cell w i (.binary .mod arg (.integer 32))
+  | .up | .down =>
+    let d : Int := match site.arg with | .integer n => (n : Int) | _ => 0
+    cell w i (.integer (WarpShuffle.srcLane site.kind d lane).val)
+  | .sum => sumCells w i
+  | .any => anyCells w i
+
+/-- Lower one assignment exchange site into `[write own cell, T.sync_warp(), peer read, advance]`. -/
+def rewriteSite (w l : Nat) (p : Place) (c : Name) (args : List Argument) (orig : Statement) :
+    StateM Nat (List Statement) := do
+  match WarpShuffle.parse c args with
+  | .ok site =>
+    let i ← WarpShuffle.fresh
+    let writeStmt := Statement.assign (cellPlace w i (l % 32)) site.operand
+    return [writeStmt, syncWarpStmt, .assign p (peerRead w l i site), WarpShuffle.advance i]
+  | .error _ => return [orig]
+
+open private isSelfCellShuffle from VeriTile.TileLang.Scale.WarpShuffle in
+mutual
+/-- Per-lane operational lowering of warp exchanges (`.idx`, `.up`, `.down`, `.sum`, `.any`) for
+warp `w` and lane `l`. Matches `WarpShuffle.rewriteS`'s site numbering in source order. -/
+def rewriteS (w l : Nat) : Statement → StateM Nat (List Statement)
+  | s@(.assign p@(.variable _) (.call c args)) =>
+    if WarpOps.isShuffle c || WarpShuffle.isReduce c then rewriteSite w l p c args s else return [s]
+  | s@(.assign p@(.index n [.atIndex (.integer 0)]) (.call c args)) =>
+    if isSelfCellShuffle n c args || WarpShuffle.isReduce c then
+      rewriteSite w l p c args s
+    else return [s]
+  | s@(.whileLoop (.call `T.warp_any args) body) => do
+    match WarpShuffle.parse `T.warp_any args with
+    | .ok site =>
+      let i ← WarpShuffle.fresh
+      let b ← rewriteL w l body
+      let writeStmt :=
+        Statement.assign (cellPlace w i (l % 32)) (.conditional (.integer 1) site.operand (.integer 0))
+      let exitBranch := Statement.branch (.not (anyCells w i)) [WarpShuffle.advance i, .breakLoop] []
+      return [.whileLoop (.boolean Bool.true)
+        (writeStmt :: syncWarpStmt :: exitBranch :: WarpShuffle.advance i :: b)]
+    | .error _ => return [s]
+  | .branch c y n => do return [.branch c (← rewriteL w l y) (← rewriteL w l n)]
+  | .loop bs it args body => do return [.loop bs it args (← rewriteL w l body)]
+  | .whileLoop c body => do return [.whileLoop c (← rewriteL w l body)]
+  | .kernel g bs body => do return [.kernel g bs (← rewriteL w l body)]
+  | .role n body => do return [.role n (← rewriteL w l body)]
+  | s => return [s]
+
+def rewriteL (w l : Nat) : List Statement → StateM Nat (List Statement)
+  | [] => return []
+  | s :: ss => do return (← rewriteS w l s) ++ (← rewriteL w l ss)
+end
+
+def rewrite (w l : Nat) (body : List Statement) : List Statement × Nat :=
+  (rewriteL w l body).run 0
+
+/-! ## 3. Per-thread start (`WarpShuffleShared.generatedStart`) -/
+
+/-- Bind `SyncCut.threadsName` to `nx` if it is neither already bound in `p.names` nor assigned in
+`p.todo` (avoiding shadowing an explicit `SyncCut.declareThreads` prelude while guaranteeing
+`WarpSyncCut` always finds `#block_threads`). -/
+def bindThreadsIfMissing (nx : Nat) (p : Cursor) : Cursor :=
+  match p.names.lookup SyncCut.threadsName with
+  | some _ => p
+  | none =>
+    if (Params.statementsNames p.todo).contains SyncCut.threadsName then p
+    else
+      { p with
+        names := (SyncCut.threadsName, .integer nx) :: p.names
+        fixed := SyncCut.threadsName :: p.fixed }
+
+theorem bindThreadsIfMissing_scoped {a : Agent} {nx : Nat} {p : Cursor}
+    (hs : Expr.Scoped a p.names) : Expr.Scoped a (bindThreadsIfMissing nx p).names := by
+  unfold bindThreadsIfMissing
+  cases p.names.lookup SyncCut.threadsName with
+  | some _ => exact hs
+  | none =>
+    cases hc : (Params.statementsNames p.todo).contains SyncCut.threadsName
+    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      intro n r hm
+      simp only [List.mem_cons, Prod.mk.injEq, reduceCtorEq, and_false, false_or] at hm
+      exact hs n r hm
+    · simp only [hc, ↓reduceIte]
+      exact hs
+
+/-- Option (a) per-thread start: runs `ThreadReturn.elim` and `WarpShuffle.check` (DL-159, while
+`T.shuffle_elect` is still unlowered), then lowers every exchange site to CTA-shared write +
+`T.sync_warp()` + peer read + occurrence advance, binding `#warp_exchange` (`.shared c`),
+`#warp_occurrence` (`.local c t`), and `#threads` (if absent). Bodies with no exchange site start
+at `a.initialCursor`, identical to `WarpShuffle.generatedStart`. -/
+def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let body ← ThreadReturn.elim body []
+  if (WarpShuffle.rewrite body).2 = 0 then a.initialCursor σ body signals floats else do
+    let f ← a.toExecFrame σ floats
+    let ℓ := match f.names.lookup Expr.electLaneName with
+      | some (.integer i) => i.toNat
+      | _ => 0
+    let (_, ps) ← WarpShuffle.check ℓ a.threads a.linearThreadIdx body
+    unless ps.isEmpty do throw WarpShuffle.premiseRefusal
+    let [nx, 1, 1] := a.threads | throw "warp exchange needs a one-dimensional thread block"
+    let w := a.linearThreadIdx / 32
+    let l := a.linearThreadIdx % 32
+    let (b, n) := rewrite w l body
+    let initOcc := (List.range n).map fun i =>
+      Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer i)]) (.integer 0)
+    let p0 ← a.initialCursor σ (initOcc ++ b) signals floats
+    let p := bindThreadsIfMissing nx p0
+    let xs := sharedBindings a.cta nx a.linearThreadIdx n WarpShuffle.occurrenceBound
+    return { p with names := xs ++ p.names, fixed := xs.map (·.1) ++ p.fixed }
+
+/-- A body with no `T.thread_return()` and no exchange site starts identically to `initialCursor`. -/
+theorem generatedStart_none {a : ScaleArgs} {σ : DistState} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats}
+    (hr : ThreadReturn.hasReturn body = Bool.false) (h : (WarpShuffle.rewrite body).2 = 0) :
+    generatedStart a σ body signals floats = a.initialCursor σ body signals floats := by
+  simp [generatedStart, ThreadReturn.elim_of_not_hasReturn body [] hr, h, bind, Except.bind]
+
+/-! ## 4. Phase-preserving `T.serial` loop exit (`exitAtWithPhase`) & `programWithPhase` -/
+
+/-- `Unroll.exitAt` extended to propagate only `(WarpSyncCut.phaseName, .integer k)` out of a
+`T.serial` loop iteration when `T.sync_warp()` fires inside the loop. Every non-phase cut agrees
+with `Unroll.exitAt`, and every other lexical change still fails with `Unroll.scopeRefusal`. -/
+noncomputable def exitAtWithPhase (f g : Expr.Frame) (i : Name) (v : Nat) (Rb ss : List Statement)
+    (c : Cursor) : Except String Cursor :=
+  if c.names = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats then
+    .ok { Unroll.exitTo f i v ss c with todo := Unroll.unit i v (Rb ++ c.todo) :: ss }
+  else
+    match c.names with
+    | (nm, .integer k) :: rest =>
+      if nm = WarpSyncCut.phaseName ∧ rest = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats then
+        .ok { Unroll.exitTo f i v ss c with
+              names := (nm, .integer k) :: f.names
+              todo := Unroll.unit i v (Rb ++ c.todo) :: ss }
+      else .error Unroll.scopeRefusal
+    | _ => .error Unroll.scopeRefusal
+
+/-- `exitAtWithPhase` preserves `RegionsIn` (hence `Expr.Scoped`): any prepended phase entry is an
+integer, never a buffer region. -/
+theorem exitAtWithPhase_regionsIn {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c c' : Cursor} (h : exitAtWithPhase f g i v Rb ss c = .ok c') :
+    RegionsIn f.names c'.names := by
+  unfold exitAtWithPhase at h
+  split at h
+  · cases h
+    exact RegionsIn.refl f.names
+  · split at h
+    · split at h
+      · cases h
+        exact RegionsIn.cons_integer _ _
+      · cases h
+    · cases h
+
+theorem exitAtWithPhase_memory (f g : Expr.Frame) (i : Name) (v : Nat) (Rb ss : List Statement)
+    (σ τ : DistState) (c : Cursor) :
+    exitAtWithPhase { f with memory := σ } { g with memory := τ } i v Rb ss c =
+      exitAtWithPhase f g i v Rb ss c := rfl
+
+private def mapNext {P Q : Type} (g : P → Q) : Next P → Next Q
+  | .finish => .finish
+  | .emitGroup h t k => .emitGroup h t (g ∘ k)
+
+private theorem sizeOf_append_right {α : Type} [SizeOf α] (a b : List α) :
+    sizeOf b ≤ sizeOf (a ++ b) := by
+  induction a with
+  | nil => exact Nat.le_refl _
+  | cons _ _ ih =>
+    simp only [List.cons_append, List.cons.sizeOf_spec]
+    omega
+
+/-- `UnifiedLaunch.cutInWith` using `exitAtWithPhase`, allowing `T.sync_warp()` inside (possibly
+nested) `T.serial` loops to preserve its per-warp phase counter across iterations. -/
+noncomputable def cutInWithPhase (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame) :
+    Except String (Next (Except String Cursor)) :=
+  match p.terminal, htodo : p.todo with
+  | none, s :: ss => match hu : Unroll.unitHead? p.signals s with
+    | some (i, v, Rb, t, S) =>
+      if f.fixed.contains i then .error "duplicate or shadowed loop binder"
+      else match (stmtsFx ctx Rb).run (Unroll.enter f i v) with
+        | .ok g => mapNext (fun c => c >>= exitAtWithPhase f g i v Rb ss) <$>
+            if (Unroll.unitHead? p.signals t).isSome then
+              cutInWithPhase slot ctx layout (Cursor.start g (t :: S) p.signals) g
+            else
+              UnifiedLaunch.resolveCut slot (Cursor.start g S p.signals) t ctx.agent layout
+        | .error e => .error e
+    | none => UnifiedLaunch.cutAfterWith slot ctx p layout f
+  | _, _ => UnifiedLaunch.cutAfterWith slot ctx p layout f
+termination_by sizeOf p.todo
+decreasing_by
+  have hs := (Unroll.unitHead_spec hu).1
+  have hle := sizeOf_append_right Rb (t :: S)
+  show sizeOf (t :: S) < sizeOf p.todo
+  rw [htodo, hs]
+  have h1 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+    unfold Unroll.unit
+    simp only [Statement.loop.sizeOf_spec]
+    omega
+  have h2 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) <
+      sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+    simp only [List.cons.sizeOf_spec]
+    omega
+  omega
+
+/-- Resolving a cut with `cutInWithPhase slot` reads no memory. -/
+theorem cutInWithPhase_memory (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (f : Expr.Frame)
+    (σ : DistState) :
+    cutInWithPhase slot ctx layout p { f with memory := σ } = cutInWithPhase slot ctx layout p f := by
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f σ with
+  | _ n ih =>
+  rw [cutInWithPhase, cutInWithPhase]
+  cases hterm : p.terminal with
+  | some _ => rfl
+  | none =>
+    cases htodo : p.todo with
+    | nil => rfl
+    | cons s ss =>
+      dsimp only
+      cases hu : Unroll.unitHead? p.signals s with
+      | none => rfl
+      | some x =>
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        have hspec := Unroll.unitHead_spec hu
+        have hR := hspec.2.1
+        dsimp only
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, if_true]
+        · simp only [hi]
+          rw [show Unroll.enter { f with memory := σ } i v = { Unroll.enter f i v with memory := σ } from rfl,
+            (Unroll.replay_run ctx _ Rb hR (Unroll.enter f i v) σ).1]
+          cases hrb : (stmtsFx ctx Rb).run (Unroll.enter f i v) with
+          | error _ => rfl
+          | ok g =>
+            dsimp only [Functor.map, Except.map]
+            by_cases ht : (Unroll.unitHead? p.signals t).isSome = Bool.true
+            · simp only [ht, ↓reduceIte]
+              have hlt : sizeOf (Cursor.start { g with memory := σ } (t :: S) p.signals).todo < n := by
+                have hle := sizeOf_append_right Rb (t :: S)
+                show sizeOf (t :: S) < n
+                rw [← hn, htodo, hspec.1]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+                  unfold Unroll.unit
+                  simp only [Statement.loop.sizeOf_spec]
+                  omega
+                have h2 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) <
+                    sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]
+                  omega
+                omega
+              have hcur : Cursor.start { g with memory := σ } (t :: S) p.signals =
+                  Cursor.start g (t :: S) p.signals := rfl
+              rw [hcur, ih _ hlt (Cursor.start g (t :: S) p.signals) g σ rfl]
+              rfl
+            · simp only [ht]
+              rfl
+
+noncomputable def checkWithPhase (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (r : List Statement)
+    (f : Expr.Frame) : Except String Unit :=
+  (fun _ => ()) <$> cutInWithPhase slot ctx layout (Nested.resume p r) f
+
+theorem checkWithPhase_memory (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) (r : List Statement)
+    (f : Expr.Frame) (σ : DistState) :
+    checkWithPhase slot ctx layout p r { f with memory := σ } =
+      checkWithPhase slot ctx layout p r f := by
+  unfold checkWithPhase
+  rw [cutInWithPhase_memory]
+
+noncomputable def walkWithPhase (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (p : Cursor)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) : Walk :=
+  .seq (LocalWord.writeback ctx p.pending)
+    (CursorWhile.walkL ctx p.signals (checkWithPhase slot ctx layout p) lib fuel none none
+      p.todo [] (.leaf (checkWithPhase slot ctx layout p []) []))
+
+noncomputable def programWithPhase (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
+    AgentProgram (Except String Cursor) where
+  segment
+    | .error _ => ⟨ctx.agent, fun _ => none, fun _ => ∅, fun _ => ∅⟩
+    | .ok p => (walkWithPhase slot ctx layout fuel p lib).fx.segment ctx (p.frame (.single default))
+  next pc σ :=
+    (pc >>= fun p => (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish
+
+theorem walkWithPhase_sound {slot : UnifiedLaunch.CutSlot} {ctx : Worker} {lib : Ops.Library}
+    (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (p : Cursor) :
+    (walkWithPhase slot ctx layout fuel p lib).Sound ctx :=
+  Walk.seq_sound (LocalWord.writeback_sound _ _)
+    (CursorWhile.walkL_sound ctx p.signals (checkWithPhase slot ctx layout p) lib
+      (hk := hk) (ha := ha) (checkWithPhase_memory slot ctx layout p) fuel none none
+      (fun _ hw => by cases hw) (fun _ hw => by cases hw)
+      p.todo [] _ (Walk.leaf_sound (checkWithPhase_memory slot ctx layout p []) []))
+
+theorem programWithPhase_sound {slot : UnifiedLaunch.CutSlot} {ctx : Worker} {lib : Ops.Library}
+    (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat)
+    (pc : Except String Cursor) (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
+    ((programWithPhase slot ctx layout fuel lib).segment pc).FootprintSound := by
+  cases pc with
+  | error _ => constructor <;> simp [programWithPhase]
+  | ok p => exact (walkWithPhase_sound hk ha layout fuel p).fx.segment _ (hs p rfl)
+
+theorem programWithPhase_next_determine {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {lib : Ops.Library} (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat}
+    {p : Cursor} {σ τ : DistState} {f : Expr.Frame} {r : List Statement}
+    (hag : DistState.AgreesOn ((walkWithPhase slot ctx layout fuel p lib).reads (p.frame σ)) σ τ)
+    (hl : DistState.SameLocal ctx.agent σ τ)
+    (h : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (f, r)) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) τ =
+      (programWithPhase slot ctx layout fuel lib).next (.ok p) σ := by
+  have hs := walkWithPhase_sound (slot := slot) hk ha layout fuel p
+  obtain ⟨g', hg'⟩ := hs.rest (p.frame σ) τ hag hl f r h
+  obtain ⟨-, -, hd⟩ := hs.fx.determine (p.frame σ) τ hag hl
+  obtain ⟨υ, hυ, -⟩ := hd f (by show Prod.fst <$> _ = _; rw [h]; rfl)
+  have hτ : (walkWithPhase slot ctx layout fuel p lib).run (p.frame τ) = .ok (g', r) := hg'
+  change Prod.fst <$> (walkWithPhase slot ctx layout fuel p lib).run (p.frame τ) = _ at hυ
+  rw [hτ] at hυ
+  have hg : g' = { f with memory := υ } := Except.ok.inj hυ
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame τ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish =
+    ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish
+  rw [h, hτ, hg]
+  simp only [Bind.bind, Except.bind, cutInWithPhase_memory]
+
+/-! ## 5. Candidate unified launch (`sharedExchangeStartAt`, `sharedExchangeRewrittenLaunchAt`) -/
+
+/-- Candidate per-thread start composing:
+1. `#3005` storage-label check (`execContextChecked`),
+2. `#2991` loop-local `continue` elimination (`UnifiedLaunch.elimContinueL`),
+3. `#2992` + `#2993` `Nested.preLowerBody`,
+4. **Option (a)** `WarpShuffleShared.generatedStart` (while `T.shuffle_elect` is still unlowered,
+   preserving DL-159),
+5. `#2988` `ShuffleElect.lowerL ℓ`,
+6. `#3006` `CursorWhile.elimBreakL 0` (also eliminating the `break` emitted for `T.warp_any`). -/
+def sharedExchangeStartAt (ℓ : Nat) (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let _ ← a.execContextChecked
+  let body1 ← UnifiedLaunch.elimContinueL body
+  let body2 ← Nested.preLowerBody a body1
+  let p ← generatedStart a σ body2 signals floats
+  let todo1 ← ShuffleElect.lowerL ℓ a.threads a.linearThreadIdx p.todo
+  let todo2 ← CursorWhile.elimBreakL 0 todo1
+  return { p with todo := todo2 }
+
+def sharedExchangeStart (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor :=
+  sharedExchangeStartAt 0 a σ body signals floats
+
+private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
+  ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
+
+/-- Candidate Option (a) thread launch composing `programWithPhase slot` with
+`sharedExchangeStartAt ℓ`. -/
+noncomputable def sharedExchangeLaunchAt (ℓ fuel : Nat) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none)
+    (slot : UnifiedLaunch.CutSlot := {}) : Dist.Launch (Except String Cursor) :=
+  let base := CursorWhile.threadLaunchAt fuel plan env σ threads body signals floats
+  { base with
+    program := fun actor => match threads actor with
+      | some a => if actor = a.threadAgent then
+          programWithPhase slot a.worker a.signalRegion fuel
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)
+        else blocked actor
+      | none => blocked actor
+    start := fun actor => match UnifiedLaunch.elimContinueL body with
+      | .error e => (threads actor).map fun _ => .error e
+      | .ok body1 => match ThreadReturn.uniformCheck body1 with
+        | .ok _ => (threads actor).map fun a =>
+            if actor = a.threadAgent then sharedExchangeStartAt ℓ a σ body signals floats
+            else .error "TileScale thread identity mismatch"
+        | .error e => (threads actor).map fun _ => .error e }
+
+theorem sharedExchangeLaunchAt_program {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {slot : UnifiedLaunch.CutSlot} {a : ScaleArgs} (h : threads a.threadAgent = some a) :
+    (sharedExchangeLaunchAt ℓ fuel plan env σ threads body signals floats slot).program a.threadAgent =
+      programWithPhase slot a.worker a.signalRegion fuel
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+  simp only [sharedExchangeLaunchAt, h, ↓reduceIte]
+
+theorem sharedExchangeLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {slot : UnifiedLaunch.CutSlot} (actor : Agent) (pc : Except String Cursor)
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((sharedExchangeLaunchAt ℓ fuel plan env σ threads body signals floats slot).program actor).segment
+      pc).FootprintSound := by
+  simp only [sharedExchangeLaunchAt]
+  cases hth : threads actor with
+  | none => constructor <;> simp [blocked]
+  | some a =>
+    by_cases heq : actor = a.threadAgent
+    · simp only [heq, ↓reduceIte]
+      exact programWithPhase_sound (contractsSoundAt_threadLibraryAt a.worker plan)
+        (thread_allocsScoped _ _ _) a.signalRegion fuel pc (fun p hp => hs a p hth hp)
+    · simp only [heq, ↓reduceIte]
+      constructor <;> simp [blocked]
+
+/-- Candidate Option (a) rewritten launch composing `UnifiedLaunch.launchBody`,
+`Nested.withAllocs`, `sharedExchangeStartAt ℓ`, and `programWithPhase slot`. -/
+noncomputable def sharedExchangeRewrittenLaunchAt (ℓ fuel : Nat) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (outer : List Name) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) (slot : UnifiedLaunch.CutSlot := {}) :
+    Dist.Launch (Except String Cursor) :=
+  match UnifiedLaunch.launchBody outer body with
+  | .ok (allocs, code) =>
+    sharedExchangeLaunchAt ℓ fuel plan env σ (Nested.withAllocs allocs threads) code signals floats slot
+  | .error e =>
+    { sharedExchangeLaunchAt ℓ fuel plan env σ threads [] signals floats slot with
+      start := fun actor => (threads actor).map fun _ => .error e }
+
+theorem sharedExchangeRewrittenLaunchAt_program {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {outer : List Name} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {slot : UnifiedLaunch.CutSlot}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : UnifiedLaunch.launchBody outer body = .ok (allocs, code))
+    (h : threads a.threadAgent = some a) :
+    (sharedExchangeRewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).program
+        a.threadAgent =
+      programWithPhase slot (Nested.entry allocs a).worker a.signalRegion fuel
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+  simp only [sharedExchangeRewrittenLaunchAt, hb]
+  rw [← Nested.entry_agent allocs a, sharedExchangeLaunchAt_program (Nested.withAllocs_entry h)]
+  cases allocs <;> simp [Nested.entry, ScaleArgs.worker, ScaleArgs.execContext]
+
+theorem sharedExchangeRewrittenLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {outer : List Name} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {slot : UnifiedLaunch.CutSlot}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody outer body = .ok (allocs, code)) (actor : Agent)
+    (pc : Except String Cursor)
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((sharedExchangeRewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).program
+        actor).segment pc).FootprintSound := by
+  simp only [sharedExchangeRewrittenLaunchAt, hb]
+  refine sharedExchangeLaunchAt_footprints actor pc fun a' p hth hp => ?_
+  cases allocs with
+  | none =>
+    simp only [Nested.withAllocs] at hth
+    exact hs a' p hth hp
+  | some l =>
+    simp only [Nested.withAllocs, Option.map_eq_some_iff] at hth
+    obtain ⟨a, ha, rfl⟩ := hth
+    exact hs a p ha hp
+
+end WarpShuffleShared
+end VeriTile.TileLang.Scale
