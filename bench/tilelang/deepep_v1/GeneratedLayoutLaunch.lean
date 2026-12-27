@@ -503,6 +503,18 @@ theorem genBody_noWarp (cfg : K22BarrierCfg) : (WarpShuffle.rewrite (genBody cfg
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;> decide +kernel
 
+/-- The generated body has no `T.thread_return()` (#2804 F11; needed by main's
+`threadLaunchAtCells_start`). -/
+theorem genBody_noReturn (cfg : K22BarrierCfg) : ThreadReturn.hasReturn (genBody cfg) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
+
+/-- The generated body has no `T.shuffle_elect` (#2804 P4; needed by main's
+`threadLaunchAtCells_start`). -/
+theorem genBody_noElect (cfg : K22BarrierCfg) : ShuffleElect.hasElectL (genBody cfg) = Bool.false := by
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;> decide +kernel
+
 /-- **The generated launch starts every participant** (replaces round 5's `genLaunch_refused`):
 under `LoweredAllocs cfg`, a participating thread starts at its `ScaleArgs.initialCursor` of
 `genBody cfg`, in every configuration. -/
@@ -512,7 +524,7 @@ theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
     (genLaunch env σ threads cfg).start a.threadAgent =
       some (a.initialCursor σ (genBody cfg) [] none) := by
   rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)
-    (genBody_noWarp cfg)]
+    (genBody_noReturn cfg) (genBody_noWarp cfg) (genBody_noElect cfg)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -815,6 +827,24 @@ theorem genBodyC_noWarp (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
     cases e <;> cases r <;> decide +kernel
   · exact genBody_noWarp cfg
 
+/-- The body with the clear barrier has no `T.thread_return()` (#2804 F11). -/
+theorem genBodyC_noReturn (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ThreadReturn.hasReturn (genBodyC cfg clearCfg) = Bool.false := by
+  unfold genBodyC
+  split
+  · obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_noReturn cfg
+
+/-- The body with the clear barrier has no `T.shuffle_elect` (#2804 P4). -/
+theorem genBodyC_noElect (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
+    ShuffleElect.hasElectL (genBodyC cfg clearCfg) = Bool.false := by
+  unfold genBodyC
+  split
+  · obtain ⟨e, r⟩ := cfg
+    cases e <;> cases r <;> decide +kernel
+  · exact genBody_noElect cfg
+
 /-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`, with
 its `boundConsts` bound (round 40, `Scale.bindLaunch`) and then its launch dimensions (round 41,
 `Scale.bindLaunchDims`). -/
@@ -829,7 +859,7 @@ theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
       some (a.initialCursor σ (genBodyC cfg clearCfg) [] none) := by
     rw [Nested.threadLaunchAtCells_start
       (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)
-      (genBodyC_noWarp cfg clearCfg)]
+      (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg) (genBodyC_noElect cfg clearCfg)]
     exact Scale.threadLaunch_start (env := env) h
   simp only [genLaunchC, Scale.bindLaunchDims, hL, h, Option.map_some]
   try rfl
@@ -7195,8 +7225,8 @@ separates the two scalars of `DL:90–93`; so `genK22_lowHead8_ok`'s `hst` holds
 generated thread. -/
 theorem k22Worker_storage_ne (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_end_idx := by
-  show (`expert_begin_idx : Name).toString ≠ (`expert_end_idx : Name).toString
-  exact DSL.atomicName_toString_ne
+  show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`expert_end_idx : Name).toString (escape := Bool.false)
+  decide
 
 /-- **What binds a name of the start frame** (round 17, frame vs captures). With the grid binder
 `bx`, every other name of `ScaleArgs.toExecFrame` is `ScaleArgs.tensors`' binding. So the frame
@@ -7957,8 +7987,8 @@ theorem genK22C_clearBarrier_curSim_frame (cfg : K22BarrierCfg) (clearCfg : Layo
   exact genK22C_clearBarrier_curSim_head cfg clearCfg h he hr L bx tx g a.worker layout p rfl rfl rfl
     rfl hag σ htx hctx (by rw [k22Worker_consts]; exact hk) htid (k22Worker_storage_ne a)
     (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-        show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+        show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb hner hnrr hrb hrank body j
 
 /-! ### Round 19 (§30): the expert segment `DL:96–101` runs -/
@@ -8445,10 +8475,10 @@ theorem k22Worker_storage_exp (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `expert_idx ∧
       a.worker.storage `expert_end_idx ≠ a.worker.storage `expert_idx := by
   refine ⟨?_, ?_⟩
-  · show (`expert_begin_idx : Name).toString ≠ (`expert_idx : Name).toString
-    exact DSL.atomicName_toString_ne
-  · show (`expert_end_idx : Name).toString ≠ (`expert_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+  · show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+    decide
+  · show (`expert_end_idx : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+    decide
 
 /-- A thread-local scalar's cells are not in the CTA's shared space. -/
 theorem k22Var_not_shared {c : Worker} {n : Name} {p : Addr} (hp : p ∈ regionSet (k22Var c n))
@@ -10735,10 +10765,10 @@ generated thread. -/
 theorem k22Worker_storage_inRank (a : ScaleArgs) :
     a.worker.storage `is_in_rank ≠ a.worker.storage `expert_idx ∧
       a.worker.storage `is_in_rank ≠ a.worker.storage `rank_idx :=
-  ⟨by show (`is_in_rank : Name).toString ≠ (`expert_idx : Name).toString
-      exact DSL.atomicName_toString_ne,
-    by show (`is_in_rank : Name).toString ≠ (`rank_idx : Name).toString
-       exact DSL.atomicName_toString_ne⟩
+  ⟨by show (`is_in_rank : Name).toString (escape := Bool.false) ≠ (`expert_idx : Name).toString (escape := Bool.false)
+      decide,
+    by show (`is_in_rank : Name).toString (escape := Bool.false) ≠ (`rank_idx : Name).toString (escape := Bool.false)
+       decide⟩
 
 /-! ### Round 23 (§35, continued): the rank segment's `OccSim` without `hval`
 
@@ -10970,6 +11000,12 @@ theorem genK22C_rankSeg_occSimT (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clea
       exact genK22C_rankSeg_shWritesT cfg clearCfg h hr L rank bx tx c hag hctx ha hk8 hst hsb hse hbe
         h256 htx h8 f g hf hX hrun ⟨t, ht, col, hc, hpos, rfl⟩) j off seen
 
+/-- UNSIGNED helper (round 55, #2804 P18 on main). The launch worker's storage label is
+`Name.toString (escape := false)`, which the kernel reduces: two names whose labels differ (a
+closed `decide` goal) have distinct storage under every worker. -/
+theorem k22Label_ne {x y : Name} (h : x.toString (escape := Bool.false) ≠ y.toString (escape := Bool.false))
+    (a : ScaleArgs) : a.worker.storage x ≠ a.worker.storage y := h
+
 /-- The launch worker's storage separates the rank head's scalars from each other and from the
 body's names (`Name.toString`). -/
 theorem k22Worker_storage_head (a : ScaleArgs) :
@@ -10978,10 +11014,10 @@ theorem k22Worker_storage_head (a : ScaleArgs) :
       a.worker.storage `expert_begin ≠ a.worker.storage `expert_end := by
   refine ⟨fun n hn => ?_, fun n hn => ?_, ?_⟩
   · simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   · simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
-  · exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
+  · exact k22Label_ne (by decide) a
 
 
 /-! ### Round 24 (§36): `K22SegExtra` at the rank segment start, from the head run
@@ -11606,7 +11642,7 @@ def k22ExpPost (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) : List Stat
 /-- UNSIGNED (round 36). The one-cell `int32` view of a thread-local scalar `n` of thread `tx` in
 CTA `c`, in a form free of the worker (`k22Var_eq_localVar`). -/
 def k22LocalVar (c : Cta) (tx : Nat) (n : Name) : Expr.Region :=
-  ⟨{ (⟨n, .var (.string "int32") none⟩ : Allocation).addr c tx 0 with region := ⟨n.toString⟩ },
+  ⟨{ (⟨n, .var (.string "int32") none⟩ : Allocation).addr c tx 0 with region := ⟨n.toString (escape := Bool.false)⟩ },
     Expr.denseAxes [1], .int, Bool.false⟩
 
 theorem k22Var_eq_localVar (a : ScaleArgs) (n : Name) :
@@ -11654,7 +11690,7 @@ def K22PostNames (L : LayoutParams) (c : Cta) (bx tx : Nat) (ns : List (Name × 
       rout.base = ⟨.global c.rank, "num_tokens_per_expert", 0⟩) ∧
     (∃ rb re : Expr.Region, ns.lookup `expert_begin_idx = some (.region rb) ∧
       ns.lookup `expert_end_idx = some (.region re) ∧ regionSet rb ⊆ localCells ∧
-      regionSet re ⊆ localCells ∧ rb.base.region ≠ ⟨(`sum : Name).toString⟩ ∧
+      regionSet re ⊆ localCells ∧ rb.base.region ≠ ⟨(`sum : Name).toString (escape := Bool.false)⟩ ∧
       rb = k22LocalVar c tx `expert_begin_idx ∧ re = k22LocalVar c tx `expert_end_idx) ∧
     (∃ ne nr : Int, ns.lookup `bx = some (.integer bx) ∧
       ns.lookup `experts_per_sm = some (.integer 4) ∧ ns.lookup `num_experts = some (.integer ne) ∧
@@ -14172,8 +14208,8 @@ theorem genK22C_head_localStep_launch (env : Dist.Launch Unit) (σ : DistState)
   obtain ⟨heps, hrps, hne', hnr', -⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
   obtain ⟨g1, h1, hg1, g2, h2, hg2⟩ := genK22C_rankHead_run cfg clearCfg bx tx (tx / 32) a.worker htx
     hctx hk hag (k22Worker_tid a) (k22Worker_storage_ne a)
-    (by show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+    (by show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     _ hf hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
   obtain ⟨k1, hk1, -⟩ := genK22C_clearBarrier_curSim_frame cfg clearCfg h he hr L bx tx (tx / 32) a
     a.signalRegion σ0 s.mem hf0 hbs hfc hlcA hag htx hctx (k22Worker_tid a) hf hph hbx hne hnr hb31 hner
@@ -14744,16 +14780,16 @@ theorem k22Worker_storage_shE_of (a : ScaleArgs)
     (hid : (isIdFirst "tokens_per_expert_per_thread".front &&
       ("tokens_per_expert_per_thread".toRawSubstring.drop 1).all isIdRest) = Bool.true) :
     a.worker.storage `tokens_per_expert_per_thread = "tokens_per_expert_per_thread" := by
-  show (`tokens_per_expert_per_thread : Name).toString = _
-  exact atomicName_toString_ident _ (by decide) hid
+  show (`tokens_per_expert_per_thread : Name).toString (escape := Bool.false) = _
+  rfl
 
 /-- `hstR` of the launch worker from the identifier test on its string. -/
 theorem k22Worker_storage_shR_of (a : ScaleArgs)
     (hid : (isIdFirst "tokens_per_rank_per_thread".front &&
       ("tokens_per_rank_per_thread".toRawSubstring.drop 1).all isIdRest) = Bool.true) :
     a.worker.storage `tokens_per_rank_per_thread = "tokens_per_rank_per_thread" := by
-  show (`tokens_per_rank_per_thread : Name).toString = _
-  exact atomicName_toString_ident _ (by decide) hid
+  show (`tokens_per_rank_per_thread : Name).toString (escape := Bool.false) = _
+  rfl
 
 /-! ### Round 30 (§50): the `DL:108` write cell-exact, in hand terms
 
@@ -15153,8 +15189,8 @@ theorem genK22C_expRed_post_fp (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
 reduction's `sum` (`hsS` of `genK22C_expRed_post_fp`). -/
 theorem k22Worker_storage_sum (a : ScaleArgs) :
     a.worker.storage `expert_begin_idx ≠ a.worker.storage `sum := by
-  show (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString
-  exact DSL.atomicName_toString_ne
+  show (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`sum : Name).toString (escape := Bool.false)
+  decide
 
 /-! ### Round 31 (§52): between the halves of the DL-85 expert barrier (coordinator decision, tier A)
 
@@ -15924,10 +15960,10 @@ theorem k22Worker_storage_range (a : ScaleArgs) (n : Name)
     (hn : n = `expert_begin_idx ∨ n = `expert_end_idx) :
     a.worker.storage `expert_idx ≠ a.worker.storage n := by
   rcases hn with rfl | rfl
-  · show (`expert_idx : Name).toString ≠ (`expert_begin_idx : Name).toString
-    exact DSL.atomicName_toString_ne
-  · show (`expert_idx : Name).toString ≠ (`expert_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+  · show (`expert_idx : Name).toString (escape := Bool.false) ≠ (`expert_begin_idx : Name).toString (escape := Bool.false)
+    decide
+  · show (`expert_idx : Name).toString (escape := Bool.false) ≠ (`expert_end_idx : Name).toString (escape := Bool.false)
+    decide
 
 
 /-! ### Round 32 (§54): the hand phase-0 count and the return of the DL-85 expert barrier
@@ -17690,8 +17726,8 @@ theorem genK22C_expPost_localStep_pin (env : Dist.Launch Unit) (σ : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame s.mem) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -17846,7 +17882,7 @@ theorem genK22C_expSeg_pin0 (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg
     rotate_left
     · rw [k22Var_eq_localVar, hcta, (k22Worker_of_agent hagt).2]
     · rw [k22Var_eq_localVar, hcta, (k22Worker_of_agent hagt).2]
-    have e : (`expert_begin_idx : Name).toString ≠ (`sum : Name).toString := DSL.atomicName_toString_ne
+    have e : (`expert_begin_idx : Name).toString (escape := Bool.false) ≠ (`sum : Name).toString (escape := Bool.false) := by decide
     exact e (by injection h')
   · refine ⟨ne, nr, (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans hbx,
       (hS _ (by simp [k22Head8Names, SyncCut.threadsName])).trans heps,
@@ -18828,8 +18864,8 @@ theorem genK22C_expPost_segWrites (env : Dist.Launch Unit) (σL : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + t < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame σ) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -22243,11 +22279,11 @@ theorem k22ThrInv_initial (env : Dist.Launch Unit) (σ : DistState)
     simp only [genLaunchC, Scale.bindLaunchDims, Nested.threadLaunchAtCells] at h
     cases hT : threads b with
     | none =>
-      cases hU : Nested.Cells.uniformCheck (Nested.Cells.scalarCells (genLowered cfg).allocs)
+      cases hU : Nested.Cells.uniformCheckElim (Nested.Cells.scalarCells (genLowered cfg).allocs)
         (genBodyC cfg clearCfg) <;> simp [hU, hT] at h
     | some a =>
       have hne : ¬ b = a.threadAgent := fun he => hb ⟨a, by rw [← he]; exact hT, he.symm⟩
-      cases hU : Nested.Cells.uniformCheck (Nested.Cells.scalarCells (genLowered cfg).allocs)
+      cases hU : Nested.Cells.uniformCheckElim (Nested.Cells.scalarCells (genLowered cfg).allocs)
         (genBodyC cfg clearCfg) <;> simp [hU, hT, hne, Except.map] at h <;> exact ⟨_, h.symm⟩
   constructor
   · intro p hp
@@ -23188,8 +23224,8 @@ theorem genK22C_head_localStep_launch_kC (env : Dist.Launch Unit) (σ : DistStat
     a.signalRegion (Cursor.start f0 (k22LowBody cfg clearCfg tx) []) rfl rfl rfl rfl hag s.mem htx
     hctx (by rw [k22Worker_consts]; exact hk) (k22Worker_tid a) (k22Worker_storage_ne a)
     (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-        show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-        exact DSL.atomicName_toString_ne)
+        show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+        decide)
     hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
   rw [hcta] at hkC0
   exact genK22C_head_localStep_launch env σ threads cfg clearCfg h he hr L rank initH hR hth hagt
@@ -23573,21 +23609,21 @@ theorem genK22C_caseSR12_seg (env : Dist.Launch Unit) (σ : DistState)
   have hwag : a.worker.agent = .thread (Layout.layoutCta rank bx) (tx / 32) tx := by
     rw [ScaleArgs.worker_agent, hagt]
   have hkc : K22Consts a.consts := K22Consts_of_lowered hlc hth
-  have hne : ∀ {x y : Name}, x.toString ≠ y.toString → a.worker.storage x ≠ a.worker.storage y :=
+  have hne : ∀ {x y : Name}, x.toString (escape := Bool.false) ≠ y.toString (escape := Bool.false) → a.worker.storage x ≠ a.worker.storage y :=
     fun hxy => hxy
   exact genK22C_rankSeg_localStep_mid env σ threads cfg clearCfg h hr L rank initH hR hth hagt hgc
     hhc htodo hsig hpend hterm hag hwag (hctx a hth) (k22Worker_allocsScoped a)
     (by rw [k22Worker_consts]; exact hkc.2.2)
-    ⟨hne DSL.atomicName_toString_ne, hne DSL.atomicName_toString_ne⟩
+    ⟨hne (by decide), hne (by decide)⟩
     (by
       intro n hn
       simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-      rcases hn with rfl | rfl | rfl <;> exact hne DSL.atomicName_toString_ne)
+      rcases hn with rfl | rfl | rfl <;> exact hne (by decide))
     (by
       intro n hn
       simp only [k22TokNames, List.mem_cons, List.not_mem_nil, or_false] at hn
-      rcases hn with rfl | rfl | rfl <;> exact hne DSL.atomicName_toString_ne)
-    (hne DSL.atomicName_toString_ne) h256 (h256 ▸ htx) h8 hsm hb hf hX hs hrun hn hk hN hseen hst
+      rcases hn with rfl | rfl | rfl <;> exact hne (by decide))
+    (hne (by decide)) h256 (h256 ▸ htx) h8 hsm hb hf hX hs hrun hn hk hN hseen hst
 
 /-- UNSIGNED helper (round 47). **The rank start obligation with `hkC0` discharged and `hSR12`
 reduced to the rank-segment facts** (`genK22C_caseStartR_kC`, `genK22C_caseSR12_seg`). Named
@@ -24176,8 +24212,8 @@ theorem genK22C_rankSeg2_frame (env : Dist.Launch Unit) (σ : DistState)
       (Cursor.start f0 (k22LowBody cfg clearCfg tx) []) rfl rfl rfl rfl hag x0.mem htx hctx
       (by rw [k22Worker_consts]; exact hk) (k22Worker_tid a) (k22Worker_storage_ne a)
       (by show a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx
-          show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-          exact DSL.atomicName_toString_ne)
+          show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+          decide)
       hf hph hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank hnext0 hk1 hmid hnext2 hk2
   exact ⟨x0, x0h, w0, w0h, g1, g2, g3, hx0, hpc0, st0, hw0s, h1, hg1, h2, hg2, h3, hn, hk0, hns,
     hfx, hfl, htodo, hsig, hpend, hterm⟩
@@ -25725,18 +25761,18 @@ theorem genK22C_rankSegStartT (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearC
   have hrb8 : L.rankBegin bx + 8 < 2^31 := by
     have := hrb; rw [key] at this; exact_mod_cast this
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_begin_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_end_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hk' : K22Consts a.worker.consts := by rw [k22Worker_consts]; exact hk
   have hS := genK22C_segInv_headL cfg clearCfg h L rank bx htx a.worker hctx hk' hag
     (k22Worker_tid a) hcta hstR (k22Worker_storage_ne a) hst hsb hse ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σh)
@@ -26552,8 +26588,8 @@ theorem genK22C_expPost_segWritesT (env : Dist.Launch Unit) (σL : DistState)
       .ok (.boolean (decide ((bx : Int) * 4 + t < min ((bx : Int) * 4 + 4) ne))) :=
     eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hG : ∀ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
       (p.frame σ) = .ok g → ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
         g.names.lookup n = ns.lookup n := fun g hg n hn hn' =>
@@ -27608,18 +27644,18 @@ theorem genK22C_rankSegStartT2 (cfg : K22BarrierCfg) (clearCfg : Layout.K22Clear
   have hrb8 : L.rankBegin bx + 8 < 2^31 := by
     have := hrb; rw [key] at this; exact_mod_cast this
   have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   have hsb : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_begin_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hse : ∀ n ∈ [`expert_begin, `expert_end, `is_in_rank, `expert_idx, `rank_idx],
       a.worker.storage `rank_end_idx ≠ a.worker.storage n := by
     intro n hn
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact DSL.atomicName_toString_ne
+    rcases hn with rfl | rfl | rfl | rfl | rfl <;> exact k22Label_ne (by decide) a
   have hk' : K22Consts a.worker.consts := by rw [k22Worker_consts]; exact hk
   have hS := genK22C_segInv_headL cfg clearCfg h L rank bx htx a.worker hctx hk' hag
     (k22Worker_tid a) hcta hstR (k22Worker_storage_ne a) hst hsb hse ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σh)
@@ -27864,8 +27900,8 @@ theorem genK22C_rankHead_topkKeep (env : Dist.Launch Unit) (σL : DistState)
     rw [ScaleArgs.worker_agent, hagt]
   have htid := k22Worker_tid a
   have hst2 : ctx.storage `rank_begin_idx ≠ ctx.storage `rank_end_idx := by
-    show (`rank_begin_idx : Name).toString ≠ (`rank_end_idx : Name).toString
-    exact DSL.atomicName_toString_ne
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠ (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
   let p := Cursor.start f0 (k22LowBody cfg clearCfg tx) []
   obtain ⟨g1, h1, hb1, he1, hn1, -, hl1, -, -, -, -, -, -, hm1⟩ := genK22_lowHead8_ok cfg clearCfg
     htx ctx hctx hk hag htid (k22Worker_storage_ne a) (p.frame s.mem) hf hbx heps hne ⟨by omega, hb⟩
