@@ -108,6 +108,20 @@ def naLiteral (na : Option Value) : Bool :=
   | none | some (.boolean _) => Bool.true
   | _ => Bool.false
 
+/-- #2804. Per-site temporary name for hoisted `T.st` values: index `0` keeps `valueName`
+(`#st_value`) for single-site compatibility, and subsequent sites get `#st_value_1`,
+`#st_value_2`, ... so stores of different dtypes (`int32`, `int64`, `float32`, `bool`) never
+share a scalar binding across the kernel body (clearing K25 `DD:388` `scalar assignment changes
+its dtype`). -/
+def valueNameAt (k : Nat) : Name :=
+  if k = 0 then valueName else .str .anonymous s!"#st_value_{k}"
+
+theorem valueNameAt_zero : valueNameAt 0 = valueName := rfl
+
+theorem valueNameAt_lexical (k : Nat) :
+    (Params.valueNames (.ident (valueNameAt k))).isEmpty = Bool.true := by
+  unfold valueNameAt; split <;> rfl
+
 private def setValue (v : Value) : List Argument → List Argument
   | [] => []
   | [.pos _] => [.pos v]
@@ -120,17 +134,71 @@ private def valueOf : List Argument → Option Value
   | .pos _ :: .pos v :: _ => some v
   | args => args.findSome? fun | .keyword `value v => some v | _ => none
 
-/-- Bind a memory-reading `T.st` value to `valueName` just before the store, at the
-top level of a statement list. The store then reads only the lexical binding.
-shortcut: top level only; nested stores are refused by `localPrefix` (F7) anyway. -/
-def hoistStores : List Statement → List Statement
-  | [] => []
-  | s@(.invoke `T.st args) :: ss =>
+/-- Bind each memory-reading `T.st` value at the top level of a statement list to a fresh
+per-site temporary `valueNameAt k`, threading the site counter `k` forward. -/
+def hoistStoresAt : Nat → List Statement → Nat × List Statement
+  | k, [] => (k, [])
+  | k, s@(.invoke `T.st args) :: ss =>
     match valueOf args with
-    | some v => if (Params.valueNames v).isEmpty then s :: hoistStores ss
-        else .assign (.variable valueName) v :: .invoke `T.st (setValue (.ident valueName) args) ::
-          hoistStores ss
-    | none => s :: hoistStores ss
-  | s :: ss => s :: hoistStores ss
+    | some v =>
+      if (Params.valueNames v).isEmpty then
+        let r := hoistStoresAt k ss
+        (r.1, s :: r.2)
+      else
+        let n := valueNameAt k
+        let r := hoistStoresAt (k + 1) ss
+        (r.1, .assign (.variable n) v :: .invoke `T.st (setValue (.ident n) args) :: r.2)
+    | none =>
+      let r := hoistStoresAt k ss
+      (r.1, s :: r.2)
+  | k, s :: ss =>
+    let r := hoistStoresAt k ss
+    (r.1, s :: r.2)
+
+/-- Bind a memory-reading `T.st` value to a fresh per-site temporary (`#st_value`,
+`#st_value_1`, ...) just before each store, at the top level of a statement list. The store then
+reads only the lexical binding. -/
+def hoistStores (ss : List Statement) : List Statement :=
+  (hoistStoresAt 0 ss).2
+
+mutual
+/-- Recursively hoist memory-reading `T.st` values across `branch`, `loop`, and `whileLoop`
+arms (matching `Arm.stmt`), threading one site counter `k` through the whole body so no two
+hoisted stores share a temporary binding. -/
+def hoistStoresDeepS (k : Nat) : Statement → Nat × List Statement
+  | .branch c y n =>
+    let (k1, y') := hoistStoresDeepL k y
+    let (k2, n') := hoistStoresDeepL k1 n
+    (k2, [.branch c y' n'])
+  | .loop bs it args body =>
+    let (k1, body') := hoistStoresDeepL k body
+    (k1, [.loop bs it args body'])
+  | .whileLoop c body =>
+    let (k1, body') := hoistStoresDeepL k body
+    (k1, [.whileLoop c body'])
+  | .invoke n args =>
+    if n = `T.st then
+      match valueOf args with
+      | some v =>
+        if (Params.valueNames v).isEmpty then (k, [.invoke n args])
+        else
+          let tmp := valueNameAt k
+          (k + 1, [.assign (.variable tmp) v, .invoke n (setValue (.ident tmp) args)])
+      | none => (k, [.invoke n args])
+    else (k, [.invoke n args])
+  | s => (k, [s])
+
+def hoistStoresDeepL (k : Nat) : List Statement → Nat × List Statement
+  | [] => (k, [])
+  | s :: ss =>
+    let (k1, s') := hoistStoresDeepS k s
+    let (k2, ss') := hoistStoresDeepL k1 ss
+    (k2, s' ++ ss')
+end
+
+/-- UNSIGNED (#2804). Hoist every memory-reading `T.st` value at every depth (`branch`, `loop`,
+`whileLoop`) using a distinct per-site temporary (`valueNameAt 0`, `valueNameAt 1`, ...). -/
+def hoistStoresDeep (ss : List Statement) : List Statement :=
+  (hoistStoresDeepL 0 ss).2
 
 end VeriTile.TileLang.Scale.MemCut
