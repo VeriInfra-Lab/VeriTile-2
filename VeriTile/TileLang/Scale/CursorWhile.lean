@@ -265,7 +265,7 @@ noncomputable def walkSWith (onWhile : WhileHandler) (breakK contK : Option Walk
   | .loop bs it args body =>
     let s := Statement.loop bs it args body
     if Unroll.stop signals s then .leaf (chk (s :: after)) (s :: after)
-    else match Unroll.dynamic? signals s with
+    else match Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) signals s with
       | some (l, i, B) =>
         .cond (Unroll.dynPlan l i) (planReads · l)
           (Unroll.dynK ctx signals chk i B
@@ -671,21 +671,89 @@ theorem next_determine {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt
     (Unroll.cutIn ctx layout (Nested.resume p r) f).toOption.getD .finish
   rw [Unroll.cutIn_memory]
 
-/-- Start function for `CursorWhile.rewrittenLaunchAt`: runs `WarpShuffle.generatedStart` on the
-unlowered body first, then eliminates `while`-scoped `break` via `elimBreakL 0` on `p.todo`. -/
-def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) : Except String Cursor := do
-  let p ← WarpShuffle.generatedStart a σ body signals floats
+/-- Start function at elected lane `ℓ`: runs `Nested.generatedStartAt ℓ` (`ScalarRewrite` +
+`VectorizedDesugar` + `ShuffleElect.generatedStartAt ℓ`) first, then eliminates `while`-scoped
+`break` via `elimBreakL 0` on `p.todo`. -/
+def generatedStartAt (ℓ : Nat) (a : ScaleArgs) (σ : DistState) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let p ← Nested.generatedStartAt ℓ a σ body signals floats
   let todo ← elimBreakL 0 p.todo
   return { p with todo }
+
+/-- Start function for `CursorWhile.threadLaunchAt` / `CursorWhile.rewrittenLaunchAt` at elected
+lane `0`: runs `Nested.generatedStart` (`ScalarRewrite` + `VectorizedDesugar` +
+`ShuffleElect.generatedStartAt 0`) first, then eliminates `while`-scoped `break` via `elimBreakL 0`
+on `p.todo`. -/
+def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) : Except String Cursor :=
+  generatedStartAt 0 a σ body signals floats
 
 private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
   ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
 
-/-- Fuel-parameterized launch composing `Nested.launchBody`, `ThreadReturn.uniformCheck`,
-`CursorWhile.generatedStart` (including `elimBreakL 0`), and `CursorWhile.program ... fuel`.
-`Nested.threadLaunchAt` / `Nested.rewrittenLaunchAt` remain unchanged until a kernel `fuel`
-policy is chosen and wired. -/
+/-- Fuel-parameterized counterpart of `Nested.threadLaunchAt`, composing `ThreadReturn.uniformCheck`,
+`CursorWhile.generatedStart` (`ScalarRewrite` + `VectorizedDesugar` + `WarpShuffle` + `elimBreakL 0`),
+and `CursorWhile.program ... fuel` (which walks `while` loops alongside `Unroll.dynamicCells?`,
+`constantStep`, and recursive `unitHead?`). -/
+noncomputable def threadLaunchAt (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (σ : DistState) (threads : Agent → Option ScaleArgs) (body : List Statement)
+    (signals : List Name) (floats : Option Expr.Floats := none) :
+    Dist.Launch (Except String Cursor) :=
+  let base := Nested.threadLaunchAt plan env σ threads body signals floats
+  { base with
+    program := fun actor => match threads actor with
+      | some a => if actor = a.threadAgent then
+          program a.worker a.signalRegion fuel
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)
+        else blocked actor
+      | none => blocked actor
+    start := fun actor => match ThreadReturn.uniformCheck body with
+      | .ok _ => (threads actor).map fun a =>
+          if actor = a.threadAgent then generatedStart a σ body signals floats
+          else .error "TileScale thread identity mismatch"
+      | .error e => (threads actor).map fun _ => .error e }
+
+theorem threadLaunchAt_program {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) :
+    (threadLaunchAt fuel plan env σ threads body signals floats).program a.threadAgent =
+      program a.worker a.signalRegion fuel
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+  simp only [threadLaunchAt, h, ↓reduceIte]
+
+theorem threadLaunchAt_start {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
+    (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ()) :
+    (threadLaunchAt fuel plan env σ threads body signals floats).start a.threadAgent =
+      some (generatedStart a σ body signals floats) := by
+  simp only [threadLaunchAt, hu, h, Option.map_some, ↓reduceIte]
+
+theorem threadLaunchAt_footprints {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats} (actor : Agent)
+    (pc : Except String Cursor)
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((threadLaunchAt fuel plan env σ threads body signals floats).program actor).segment
+      pc).FootprintSound := by
+  simp only [threadLaunchAt]
+  cases hth : threads actor with
+  | none => constructor <;> simp [blocked]
+  | some a =>
+    by_cases heq : actor = a.threadAgent
+    · simp only [heq, ↓reduceIte]
+      exact program_sound (contractsSoundAt_threadLibraryAt a.worker plan)
+        (thread_allocsScoped _ _ _) a.signalRegion fuel pc (fun p hp => hs a p hth hp)
+    · simp only [heq, ↓reduceIte]
+      constructor <;> simp [blocked]
+
+/-- Fuel-parameterized launch composing `Nested.launchBody` (`ScalarRewrite` + `VectorizedDesugar` +
+`Scale.scopedBody` + arm hoists), `Nested.withAllocs` (`ScalarAlloc.execAllocs`),
+`ThreadReturn.uniformCheck`, `CursorWhile.generatedStart` (including `elimBreakL 0`), and
+`CursorWhile.program ... fuel` (`Unroll.dynamicCells?` + `constantStep` + recursive `unitHead?`).
+`Nested.threadLaunchAt` / `Nested.rewrittenLaunchAt` keep their fuel-free signature until a kernel
+`fuel` policy is chosen. -/
 noncomputable def rewrittenLaunchAt (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (σ : DistState) (threads : Agent → Option ScaleArgs) (outer : List Name)
     (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
