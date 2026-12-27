@@ -1,10 +1,13 @@
+import VeriTile.TileLang.Scale.LaunchRewrite
 import VeriTile.TileLang.Scale.WalkFootprint
 
-/-! UNSIGNED (#2804 P5, token & poll `while` loops). Zero-move additive `while`-loop walker.
+/-! UNSIGNED (#2804 P5, token & poll `while` loops). Zero-move additive `while`-loop walker and
+`CursorWhile.rewrittenLaunchAt`.
 
 Walks `while` loops hiding communication sites without touching `Scale/Cursor.lean`,
-`Scale/CursorLoop.lean`, `Exec/Stmt.lean`, or `Exec/Footprint.lean` (0 frozen moves on
-`fork/main` and on `#2887`'s 548-row closure).
+`Scale/CursorLoop.lean`, `Scale/NestedLaunchAt.lean`, `Scale/LaunchRewrite.lean`,
+`Exec/Stmt.lean`, or `Exec/Footprint.lean` (0 frozen moves on `fork/main` and on `#2887`'s
+table).
 
 ### Design
 Unlike `T.serial` (`CursorLoop.lean`), a `while` loop mutates enclosing frame variables in place
@@ -13,23 +16,40 @@ the updated `Expr.Frame` directly and places `rest_of_body ++ [.whileLoop c body
 `Cursor.todo`: no `unit` wrapper, `scopeStop`, `replay?`, or `exitAt` is required for the `while`
 loop itself.
 
+- **`break` elimination (`elimBreakL`, B1):** a `break` after a communication site (as in
+  `K25.16 DD:452–458` and `K26.15 DD:694–700`, where `T.ld` precedes `if head != tail: ...; break`)
+  runs at top level after resuming from the site, where `breakK = none`. `elimBreakL` eliminates
+  every `while`-scoped `break` before walking by binding a fresh lexical boolean flag
+  `#while_brk_d = false` (stored in `Cursor.names`, so it survives communication stops), rewriting
+  the header condition `c` to `c && !#while_brk_d`, replacing each own-scope `break` by
+  `#while_brk_d = true`, and guarding statements following a `break`-bearing statement under
+  `if !#while_brk_d:`.
 - **A26 poll `while` loops** (`K25.16 DD:452`, `K26.15 DD:694`, `K28.13 DC:242`): every taken,
-  non-exiting round hits a communication site (`T.ld`), so `fuel = 1` suffices with zero fuel in
-  the theorem-level A26 run restriction (`DL-174`). Explicit `break` jumps straight to `after`.
+  non-exiting round hits a communication site (`T.ld`), so `fuel = 1` suffices per walk step. No
+  theorem here uses A26 (`DL-174`), so poll termination is not claimed in this module.
 - **Token `while` loops** (`K25.5 DD:332`, `K25.7 DD:343`, `K25.15 DD:451`, `K26.4 DD:601`,
   `K26.6 DD:612`, `K26.14 DD:693`, `K28.3 DC:171`): an explicit local-skip budget `fuel : Nat`
   peels consecutive site-free iterations (such as `K25 DD:343` / `K26 DD:612` skipping a token
   with `not is_token_in_rank[...]` via `continue`) before hitting the next communication site or
-  exiting, failing closed with `fuelRefusal` if `fuel` reaches `0` without hitting a site or
   exiting.
+- **Fail-closed `fuelRefusal` and kernel `fuel` choice:** `fuelRefusal` is a fail-closed refusal,
+  not a model of a spinning thread. No default `fuel` is chosen for any kernel yet (for
+  `DD:343`/`DD:612`, `fuel` must be at least the longest run of consecutive skipped tokens).
 - **Structural recursion on `fuel` and `Statement`/`List Statement`**: kernel-reducible (`rfl'`),
   and preserves `Walk.Sound` and `WalkHome` unconditionally for every `fuel : Nat`.
 
-### Named limits
-- `K28.21/22` (`DC:285`: `while T.warp_any(...)`) has a warp-collective condition, which requires
-  `WarpShuffle` to hoist `T.warp_any` into a scalar boolean before the header and at the latch.
-- Nesting a `while` loop directly inside a `T.serial` iteration (`K28 DC:285` inside `DC:276`)
-  waits on composing `CursorWhile` with P5 option 1A's nested stop stack. -/
+### Launch status & named limits (B2)
+- `CursorWhile.rewrittenLaunchAt fuel` composes `Nested.launchBody`, `ThreadReturn.uniformCheck`,
+  `WarpShuffle.generatedStart`, `elimBreakL 0`, and `CursorWhile.program ... fuel` with proved
+  footprint soundness (`rewrittenLaunchAt_footprints`).
+- `Nested.threadLaunchAt` and `Nested.rewrittenLaunchAt` (which the benches currently use) still
+  walk with `Unroll` because they take no `fuel` parameter: on those launches, the 10 scalar
+  `while` rows (`K25.5/7/15/16`, `K26.4/6/14/15`, `K28.3/13`) are **walker +
+  `CursorWhile.rewrittenLaunchAt fuel` available; cleared on `Nested.rewrittenLaunchAt` once a
+  `fuel` policy is chosen and wired**.
+- `K28.21/22` (`DC:285`: `while T.warp_any(...)`) is **not** claimed here: its warp-collective
+  condition needs `WarpShuffle` hoisting out of the `while` header/latch, and its nesting inside
+  the `DC:276` `T.serial` loop needs composition with P5 option 1A's nested stop stack. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
@@ -37,7 +57,7 @@ open Lean VeriTile.Dist VeriTile.TileLang.Exec
 namespace CursorWhile
 
 /-- Refusal when `fuel` consecutive `while` iterations complete without exiting or reaching a
-communication site. -/
+communication site. This is a fail-closed refusal, not a model of a spinning thread. -/
 def fuelRefusal : String := "while loop local-skip budget exhausted without reaching a site"
 
 /-- Refusal for `break` outside an enclosing `while` loop. -/
@@ -45,6 +65,12 @@ def breakRefusal : String := "break outside a while loop"
 
 /-- Refusal for `continue` outside an enclosing `while` loop. -/
 def continueRefusal : String := "continue outside a while loop"
+
+/-- Reserved lexical flag name for `while`-loop `break` elimination at nesting depth `depth`. -/
+def breakFlagName (depth : Nat) : Name := Name.mkSimple s!"#while_brk_{depth}"
+
+/-- Refusal when a `while` loop header or body already mentions the reserved break flag. -/
+def breakFlagRefusal : String := "while loop mentions reserved break flag"
 
 /-- Loop control statements handled directly by `CursorWhile`. -/
 def isLoopCtrl : Statement → Bool
@@ -59,6 +85,138 @@ def hasStopOrCtrl (signals : List Name) (ss : List Statement) : Bool :=
 def isWhileSiteLoop (signals : List Name) : Statement → Bool
   | .whileLoop _ body => Macro.anyNestedList (Unroll.stop signals) body
   | _ => Bool.false
+
+/-! ## `break` elimination for `while` loops (#2995 B1) -/
+
+mutual
+/-- Does `s` contain a `.breakLoop` targeting the immediately enclosing loop (not an inner
+`for` or `while`)? -/
+def hasOwnBreakS : Statement → Bool
+  | .breakLoop => Bool.true
+  | .branch _ y n => hasOwnBreakL y || hasOwnBreakL n
+  | .role _ body | .kernel _ _ body => hasOwnBreakL body
+  | _ => Bool.false
+
+def hasOwnBreakL : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss => hasOwnBreakS s || hasOwnBreakL ss
+end
+
+mutual
+/-- Does `s` contain any `.breakLoop` at any depth (including inside inner loops)? -/
+def hasAnyBreakS : Statement → Bool
+  | .breakLoop => Bool.true
+  | .branch _ y n => hasAnyBreakL y || hasAnyBreakL n
+  | .loop _ _ _ body | .whileLoop _ body | .role _ body | .kernel _ _ body => hasAnyBreakL body
+  | _ => Bool.false
+
+def hasAnyBreakL : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss => hasAnyBreakS s || hasAnyBreakL ss
+end
+
+mutual
+/-- Replace every `.breakLoop` targeting the enclosing `while` loop with `flag = true`, and
+guard statements following a `break`-bearing statement under `if !flag:`. Inner loops are left
+untouched (their `break` statements belong to the inner loop). -/
+def rewriteBreakS (flag : Name) : Statement → Statement
+  | .breakLoop => .assign (.variable flag) (.boolean Bool.true)
+  | .branch c y n =>
+    if hasOwnBreakL y || hasOwnBreakL n then
+      .branch c (rewriteBreakL flag y) (rewriteBreakL flag n)
+    else .branch c y n
+  | .role r body =>
+    if hasOwnBreakL body then .role r (rewriteBreakL flag body) else .role r body
+  | .kernel g bs body =>
+    if hasOwnBreakL body then .kernel g bs (rewriteBreakL flag body) else .kernel g bs body
+  | s => s
+
+def rewriteBreakL (flag : Name) : List Statement → List Statement
+  | [] => []
+  | s :: ss =>
+    let s' := rewriteBreakS flag s
+    let ss' := rewriteBreakL flag ss
+    if hasOwnBreakS s && !ss'.isEmpty then
+      [s', .branch (.not (.ident flag)) ss' []]
+    else
+      s' :: ss'
+end
+
+mutual
+theorem rewriteBreakS_no_own_break (flag : Name) (s : Statement) :
+    hasOwnBreakS (rewriteBreakS flag s) = Bool.false := by
+  cases s with
+  | breakLoop => rfl
+  | branch c y n =>
+    simp only [rewriteBreakS]
+    split
+    · simp only [hasOwnBreakS, rewriteBreakL_no_own_break flag y, rewriteBreakL_no_own_break flag n,
+        Bool.or_self]
+    · rename_i h
+      simp only [hasOwnBreakS]
+      exact Bool.eq_false_iff.mpr h
+  | role r body =>
+    simp only [rewriteBreakS]
+    split
+    · exact rewriteBreakL_no_own_break flag body
+    · rename_i h
+      simp only [hasOwnBreakS]
+      exact Bool.eq_false_iff.mpr h
+  | kernel g bs body =>
+    simp only [rewriteBreakS]
+    split
+    · exact rewriteBreakL_no_own_break flag body
+    · rename_i h
+      simp only [hasOwnBreakS]
+      exact Bool.eq_false_iff.mpr h
+  | _ => rfl
+
+theorem rewriteBreakL_no_own_break (flag : Name) (ss : List Statement) :
+    hasOwnBreakL (rewriteBreakL flag ss) = Bool.false := by
+  cases ss with
+  | nil => rfl
+  | cons s rest =>
+    simp only [rewriteBreakL]
+    split
+    · simp only [hasOwnBreakL, hasOwnBreakS, rewriteBreakS_no_own_break flag s,
+        rewriteBreakL_no_own_break flag rest, Bool.or_false]
+    · simp only [hasOwnBreakL, rewriteBreakS_no_own_break flag s,
+        rewriteBreakL_no_own_break flag rest, Bool.or_false]
+end
+
+mutual
+/-- Eliminate every `while`-scoped `break` by introducing `#while_brk_d = false` before the loop,
+rewriting the header condition `c` to `c && !#while_brk_d`, and lowering own-scope `break`
+statements via `rewriteBreakL`. Because `#while_brk_d` lives in `Cursor.names`, it survives
+communication stops inside the loop body (clearing K25.16 `DD:452–458` and K26.15 `DD:694–700`
+on resume). `while` loops without an own-scope `break` are kept unchanged. -/
+def elimBreakS (depth : Nat) : Statement → Except String (List Statement)
+  | .whileLoop c body => do
+    let body1 ← elimBreakL (depth + 1) body
+    if !hasOwnBreakL body1 then
+      return [.whileLoop c body1]
+    else
+      let flag := breakFlagName depth
+      if (Params.valueRefs c).contains flag || (Params.statementsNames body1).contains flag then
+        throw breakFlagRefusal
+      else
+        return [.assign (.variable flag) (.boolean Bool.false),
+                .whileLoop (.binary .and c (.not (.ident flag))) (rewriteBreakL flag body1)]
+  | .branch c y n => do
+    return [.branch c (← elimBreakL depth y) (← elimBreakL depth n)]
+  | .loop bs it args body => do
+    return [.loop bs it args (← elimBreakL depth body)]
+  | .role r body => do
+    return [.role r (← elimBreakL depth body)]
+  | .kernel g bs body => do
+    return [.kernel g bs (← elimBreakL depth body)]
+  | s => .ok [s]
+
+def elimBreakL (depth : Nat) : List Statement → Except String (List Statement)
+  | [] => .ok []
+  | s :: ss => do
+    return (← elimBreakS depth s) ++ (← elimBreakL depth ss)
+end
 
 /-- Handler signature for a site/control-hiding `while` loop. -/
 abbrev WhileHandler :=
@@ -121,7 +279,11 @@ end
 /-- Fuel-indexed `while`-loop handler: peels up to `fuel` consecutive site-free rounds before
 exiting or failing closed with `fuelRefusal`. -/
 noncomputable def walkWhile : Nat → WhileHandler
-  | 0, _, _, _, _, _, _ => .fail fuelRefusal
+  | 0, _, _, c, _, _, K =>
+    .cond (Expr.eval · c) (Expr.evalReads · c) fun
+      | .boolean Bool.false => K
+      | .boolean Bool.true => .fail fuelRefusal
+      | _ => .fail "expected a boolean condition"
   | fuel' + 1, breakK, contK, c, body, after, K =>
     let loopStmt := Statement.whileLoop c body
     let latch := walkWhile fuel' breakK contK c body after K
@@ -233,7 +395,15 @@ private theorem walkWhile_sound {hk : ContractsSoundAt ctx lib} {ha : AllocsScop
       (∀ w, contK = some w → w.Sound ctx) →
       K.Sound ctx →
       (walkWhile ctx signals chk lib fuel breakK contK c body after K).Sound ctx
-  | 0, _, _, _, _, _, _, _, _, _ => Walk.fail_sound _ _
+  | 0, _, _, c, _, _, K, _, _, hK => by
+    refine Walk.cond_sound
+      (fun f σ h => ⟨(Expr.eval_congr f σ c h).2, (Expr.eval_congr f σ c h).1⟩) fun v => ?_
+    cases v with
+    | boolean b =>
+      cases b
+      · exact hK
+      · exact Walk.fail_sound _ _
+    | _ => exact Walk.fail_sound _ _
   | fuel' + 1, breakK, contK, c, body, after, K, hb, hc, hK => by
     have ih := walkWhile_sound (hk := hk) (ha := ha) hchk fuel'
     have hlatch := ih breakK contK c body after K hb hc hK
@@ -361,7 +531,14 @@ private theorem walkWhile_home {symm : Triton.RegionName → Bool}
       (∀ w, contK = some w → WalkHome symm ctx.agent w) →
       WalkHome symm ctx.agent K →
       WalkHome symm ctx.agent (walkWhile ctx signals chk lib fuel breakK contK c body after K)
-  | 0, _, _, _, _, _, _, _, _, _ => WalkHome.fail _
+  | 0, _, _, c, _, _, K, _, _, hK => by
+    refine WalkHome.cond (fun f hs q hq => Expr.evalReads_home hs c q hq) fun v _ => ?_
+    cases v with
+    | boolean b =>
+      cases b
+      · exact hK
+      · exact WalkHome.fail _
+    | _ => exact WalkHome.fail _
   | fuel' + 1, breakK, contK, c, body, after, K, hb, hc, hK => by
     have ih := walkWhile_home (hk := hk) (ha := ha) fuel'
     have hlatch := ih breakK contK c body after K hb hc hK
@@ -400,7 +577,7 @@ theorem walkL_home {symm : Triton.RegionName → Bool}
 
 end
 
-/-! ## Cursor walk and agent program -/
+/-! ## Cursor walk, agent program, and fuel-parameterized launch -/
 
 /-- Cursor walk with `while`-loop support (`fuel` bounds consecutive site-free iterations). -/
 noncomputable def walk (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -482,6 +659,96 @@ theorem next_determine {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt
   show (Unroll.cutIn ctx layout (Nested.resume p r) { f with memory := υ }).toOption.getD .finish =
     (Unroll.cutIn ctx layout (Nested.resume p r) f).toOption.getD .finish
   rw [Unroll.cutIn_memory]
+
+/-- Start function for `CursorWhile.rewrittenLaunchAt`: runs `WarpShuffle.generatedStart` on the
+unlowered body first, then eliminates `while`-scoped `break` via `elimBreakL 0` on `p.todo`. -/
+def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let p ← WarpShuffle.generatedStart a σ body signals floats
+  let todo ← elimBreakL 0 p.todo
+  return { p with todo }
+
+private def blocked (actor : Agent) : AgentProgram (Except String Cursor) :=
+  ⟨fun _ => ⟨actor, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
+
+/-- Fuel-parameterized launch composing `Nested.launchBody`, `ThreadReturn.uniformCheck`,
+`CursorWhile.generatedStart` (including `elimBreakL 0`), and `CursorWhile.program ... fuel`.
+`Nested.threadLaunchAt` / `Nested.rewrittenLaunchAt` remain unchanged until a kernel `fuel`
+policy is chosen and wired. -/
+noncomputable def rewrittenLaunchAt (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (σ : DistState) (threads : Agent → Option ScaleArgs) (outer : List Name)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    Dist.Launch (Except String Cursor) :=
+  match Nested.launchBody outer body with
+  | .ok (allocs, code) =>
+    let base := Nested.threadLaunchAt plan env σ (Nested.withAllocs allocs threads) code signals floats
+    { base with
+      program := fun actor => match Nested.withAllocs allocs threads actor with
+        | some a => if actor = a.threadAgent then
+            program a.worker a.signalRegion fuel
+              (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan)
+          else blocked actor
+        | none => blocked actor
+      start := fun actor => match ThreadReturn.uniformCheck code with
+        | .ok _ => (Nested.withAllocs allocs threads actor).map fun a =>
+            if actor = a.threadAgent then generatedStart a σ code signals floats
+            else .error "TileScale thread identity mismatch"
+        | .error e => (threads actor).map fun _ => .error e }
+  | .error e =>
+    { Nested.threadLaunchAt plan env σ threads [] signals floats with
+      start := fun actor => (threads actor).map fun _ => .error e }
+
+theorem rewrittenLaunchAt_program {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a) :
+    (rewrittenLaunchAt fuel plan env σ threads outer body signals floats).program a.threadAgent =
+      program (Nested.entry allocs a).worker a.signalRegion fuel
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan) := by
+  simp only [rewrittenLaunchAt, hb]
+  rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry h]
+  cases allocs <;> simp [Nested.entry] <;> rfl
+
+theorem rewrittenLaunchAt_start {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement} {a : ScaleArgs}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (h : threads a.threadAgent = some a)
+    (hu : ThreadReturn.uniformCheck code = .ok ()) :
+    (rewrittenLaunchAt fuel plan env σ threads outer body signals floats).start a.threadAgent =
+      some (generatedStart (Nested.entry allocs a) σ code signals floats) := by
+  simp only [rewrittenLaunchAt, hb, hu]
+  rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry h]
+  simp
+
+theorem rewrittenLaunchAt_footprints {fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
+    {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
+    {body : List Statement} {signals : List Name} {floats : Option Expr.Floats}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : Nested.launchBody outer body = .ok (allocs, code)) (actor : Agent)
+    (pc : Except String Cursor)
+    (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
+    (((rewrittenLaunchAt fuel plan env σ threads outer body signals floats).program actor).segment
+      pc).FootprintSound := by
+  simp only [rewrittenLaunchAt, hb]
+  cases hth : Nested.withAllocs allocs threads actor with
+  | none => constructor <;> simp [blocked]
+  | some a' =>
+    by_cases heq : actor = a'.threadAgent
+    · simp only [heq, ↓reduceIte]
+      refine program_sound (contractsSoundAt_threadLibraryAt a'.worker plan)
+        (thread_allocsScoped _ _ _) a'.signalRegion fuel pc fun p hp => ?_
+      cases allocs with
+      | none =>
+        simp only [Nested.withAllocs] at hth
+        exact hs a' p hth hp
+      | some l =>
+        simp only [Nested.withAllocs, Option.map_eq_some_iff] at hth
+        obtain ⟨a, ha, rfl⟩ := hth
+        exact hs a p ha hp
+    · simp only [heq, ↓reduceIte]
+      constructor <;> simp [blocked]
 
 end CursorWhile
 end VeriTile.TileLang.Scale
