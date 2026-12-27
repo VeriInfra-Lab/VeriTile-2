@@ -327,4 +327,103 @@ example (f : Expr.Frame) (n : Name) (h : n ∈ [`i, `tx, `bx, `threads]) :
 -- With the captures the same allocation in the same frame succeeds.
 example (f : Expr.Frame) :
     (viewOf (binderFrame f) ⟨`b, .local (.list [.ident `threads]) (.string "int32")⟩).isOk = true := by rfl
+
+/-! #2804 item 4: `Expr.region` aligns with `Exec.region` on string dtypes and factory captures,
+including K22 `DL:88`, `DL:119`, and `DL:128`. -/
+
+section ExprRegionAlign
+
+open private Expr.dims Expr.region from VeriTile.TileLang.DSL.Expr
+
+private theorem except_map_bind {α β γ : Type} (g : β → γ) (x : Except String α)
+    (f : α → Except String β) :
+    g <$> (x >>= f) = x >>= fun a => g <$> f a := by
+  cases x <;> rfl
+
+private theorem expr_region_eq_exec_region (base : Addr) (shape ty : Value)
+    (consts : List (Name × Expr.Scalar)) :
+    Expr.region base shape ty consts = Expr.Scalar.region <$> Exec.region base shape ty consts := by
+  unfold Expr.region Expr.dims Exec.region
+  cases shape <;> try rfl
+  all_goals
+    rw [except_map_bind]
+    congr 1
+    funext ns
+    dsimp only
+    split <;> try rfl
+    split <;> first | contradiction | rfl
+
+-- K22 DL:88, DL:119, DL:128: `Expr.region` and `Exec.region` agree on all three allocations.
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `experts_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.shared cta, ⟨"tokens_per_expert_per_thread"⟩, 0⟩,
+      Expr.denseAxes [256, 4], .int, false⟩) := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩
+      (.list [.ident `threads, .ident `ranks_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.shared cta, ⟨"tokens_per_rank_per_thread"⟩, 0⟩,
+      Expr.denseAxes [256, 8], .int, false⟩) := by rfl
+
+example :
+    Expr.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts =
+    Expr.Scalar.region <$> Exec.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts := by rfl
+
+example :
+    Expr.region ⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩
+      (.list [.ident `ranks_per_sm]) (.string "int32") k22Consts =
+    .ok (.region ⟨⟨.local cta 3, ⟨"is_in_rank"⟩, 0⟩,
+      Expr.denseAxes [8], .int, false⟩) := by rfl
+
+-- Negative controls on `Expr.region`: unknown dtype, unbound extent, and negative extent still refuse.
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.integer 8]) (.string "int8") k22Consts =
+    .error "unsupported tensor dtype" := by rfl
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `threads]) (.string "int32") [] =
+    .error "shape needs specialization" := by rfl
+example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `neg]) (.string "int32") [(`neg, .integer (-1))] =
+    .error "shape needs specialization" := by rfl
+
+-- #2981 F2 (8108026478): exercise `Program.evalExprThread` with non-empty `consts` (reaching
+-- `Expr.deviceStepWith`, catching mutation M3 where `deviceStepWith` drops `consts`).
+private def k22LocalCaptureProg : Program := tilelang {
+  @tilelang.jit def k22_local_capture(): {
+    O = T.empty([1], T.int32);
+    with T.Kernel(1, threads=1) as bx: {
+      is_in_rank = T.alloc_local([ranks_per_sm], "int32");
+      is_in_rank[0] = 7;
+      O[0] = is_in_rank[0]
+    };
+    return O
+  }
+}
+
+private def emptyDistState : DistState := DistState.single default
+
+-- With `consts := k22Consts`, `Program.evalExprThread` routes through `deviceStepWith`, allocates
+-- `is_in_rank` with extent `ranks_per_sm = 8`, and stores `7` into `O[0]`.
+#guard decide (((fun s => (s.cell ⟨.global 0, ⟨"O"⟩, 0⟩).readAs .int) <$>
+    k22LocalCaptureProg.evalExprThread cta 0 emptyDistState (consts := k22Consts)) =
+    .ok (some 7))
+
+-- Without `consts`, the same program is refused with `"shape needs specialization"`.
+#guard decide (((fun _ => ()) <$> k22LocalCaptureProg.evalExprThread cta 0 emptyDistState) =
+    .error "shape needs specialization")
+
+end ExprRegionAlign
+
 end TileLangExecTests
