@@ -163,7 +163,16 @@ theorem if334_launch (plan : Ops.FillPlan) (env : Launch Unit) (σ : DistState)
     (Nested.rewrittenLaunchAt plan env σ threads [] (arm334 ifArm) signals).start a.threadAgent =
       some ((Nested.entry (some [int32 `cached_channel_tail_idx]) a).initialCursor σ
         (rewritten334 ifArm) signals) :=
-  Nested.rewrittenLaunchAt_start hb h if334_uniform (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  Nested.rewrittenLaunchAt_start hb h if334_uniform (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+    (Nested.preLowerBodyWith_id_of_shadowed [] (Nested.entry (some [int32 `cached_channel_tail_idx]) a)
+      (by decide +kernel)
+      (by
+        have hnb : Nested.noBoolAnnotStmts (rewritten334 ifArm) = Bool.true := by decide +kernel
+        rw [Nested.boolTensorNamesOfStmts_of_noBoolAnnot _ hnb]
+        dsimp only [Nested.entry]
+        decide +kernel)
+      (by decide +kernel))
 
 open VeriTile.Tests.TileLangScaleWaitCut in
 private def frameIf : Expr.Frame := {rewritten with names := (`c, .boolean Bool.true) :: rewritten.names}
@@ -209,7 +218,9 @@ theorem dd66_launch (plan : Ops.FillPlan) (env : Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (a : ScaleArgs) (h : threads a.threadAgent = some a) :
     (Nested.rewrittenLaunchAt plan env σ threads [] p66 []).start a.threadAgent =
       some ((Nested.entry none a).initialCursor σ hoisted []) :=
-  Nested.rewrittenLaunchAt_start dd66_body h dd66_uniform (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  Nested.rewrittenLaunchAt_start dd66_body h dd66_uniform (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+    (Nested.preLowerBody_id_of_empty _ (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## K25 `DD:363` in a `while` body (F3b) -/
 
