@@ -26,7 +26,14 @@ P17c: with `out` pinned, no segment at the cursor writes a `counts` cell, for ev
 assignment before the segment (as K23's `tidL` binds it) and is not fixed, yet it is pinned
 (`tx_pinned`), so every global write of the segment is the cell `out[tx]` at a frame where `tx`
 is `1` (`tx_cells`). Controls: the old premise, which needed every pinned name fixed, is false
-there (the review's probe A, `tx_not_fixed`); code that rebinds `tx` is not `NoPinBind`. -/
+there (the review's probe A, `tx_not_fixed`); code that rebinds `tx` is not `NoPinBind`.
+
+P17d: a real `T.barrier_blocks(bar)` cut of thread `1` on rank `0`, with a global base, is its
+first word release, on rank `1` (`release_eq`). The dispatch lemma gives its member a home
+write and no initiation (`release_members`); every member of every group of that site writes
+only `bar` cells (`release_bar`). Control: the written word is not in the base's own space, so
+the peer disjunct of `WriteHome` is needed (`release_peer`); `T.atom_add` and `T.put_warp`
+are outside the dispatch (`namesCut`). -/
 
 namespace TileScaleWriteFootprintTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -224,6 +231,83 @@ example : ¬ NoPinBind pinsT [.assign (.variable `tx) (.integer 2)] := fun h =>
 #axiomsClean VeriTile.TileLang.Exec.step_pins
 #axiomsClean VeriTile.TileLang.Exec.assign_pins
 #axiomsClean VeriTile.TileLang.Scale.Unroll.dynamic_binder
+/-! P17d: a real rendezvous cut with a global base. -/
+
+/-- A one-dimensional int32 barrier tensor of extent `2` on rank `0`. -/
+def bar : Expr.Region :=
+  { base := ⟨.global 0, ⟨"bar"⟩, 0⟩, axes := [⟨2, 1⟩], dtype := .int }
+
+/-- The barrier, its key and its count; no phase or word binding (both count from `0`). -/
+def namesR : List (Name × Expr.Scalar) :=
+  [(BlocksCut.keyName `bar, .integer 0), (BlocksCut.countName `bar, .integer 1), (`bar, .region bar)]
+
+def cursorR : Cursor := { names := namesR, fixed := [], floats := none, todo := [] }
+
+/-- Thread `1` of a CTA on rank `0`: it releases into rank `1`'s word. -/
+def agentR : Agent := .thread ⟨0, []⟩ 0 1
+
+def siteR : Statement := .invoke `T.barrier_blocks [.pos (.ident `bar)]
+
+/-- The cut resolves: its first group is the word release on rank `1`. -/
+theorem release_eq (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    cursorR.resolveCut siteR agentR layout = .ok (.emitGroup
+      ⟨agentR, BlocksCut.wordRelease bar.base 1 0 1, .noValue⟩ []
+      fun _ => .ok (cursorR.wordNext siteR `bar 0)) := by
+  rw [show siteR = Cursor.rendezvousCall Bool.true `bar from rfl, Cursor.resolveCut_call]
+  rfl
+
+/-- Through the dispatch lemma, on that group. -/
+theorem release_members (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    ∀ y ∈ [(⟨agentR, BlocksCut.wordRelease bar.base 1 0 1, .noValue⟩ : Emission)],
+      MemberHome (WriteHome namesR siteR.storeNames) y :=
+  Cursor.resolveCut_members rfl (release_eq layout)
+
+/-- Every member of every group of the site, for every agent and layout, writes only `bar`
+cells and initiates nothing. -/
+theorem release_bar (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {x : Emission} {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : cursorR.resolveCut siteR a layout = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, (∀ p ∈ y.event.writeCells, p.region = ⟨"bar"⟩) ∧ ∀ tr, y.event ≠ .initiate tr := by
+  intro y hy
+  obtain ⟨hw, hi⟩ := Cursor.resolveCut_members rfl h y hy
+  refine ⟨fun p hp => ?_, hi⟩
+  obtain ⟨m, hm, r, hr, hreg, -⟩ := hw p hp
+  have hm' : m = `bar := by simpa [siteR, Statement.storeNames, argHeadNames, Value.headName?] using hm
+  subst hm'
+  simp only [cursorR, namesR, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+    List.not_mem_nil, or_false] at hr
+  rcases hr with ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨-, rfl⟩
+  · exact absurd h1 (by decide)
+  · exact absurd h1 (by decide)
+  · exact hreg
+
+/-- Control: the released word is on rank `1`, not in the base's space, so dropping the peer
+disjunct of `WriteHome` makes `release_members` false. -/
+theorem release_peer :
+    ∃ p ∈ (BlocksCut.wordRelease bar.base 1 0 1).writeCells, p.space ≠ bar.base.space :=
+  ⟨⟨.global 1, ⟨"bar"⟩, 0⟩, rfl, by decide⟩
+
+#guard decide ((BlocksCut.wordOn bar.base 1 0 1).space ≠ bar.base.space)
+#guard (Statement.invoke `T.atom_add []).namesCut == Bool.false
+#guard (Statement.invoke `T.put_warp []).namesCut == Bool.false
+#guard (Statement.invoke `T.st []).namesCut == Bool.true
+
+#axiomsClean VeriTile.TileLang.Scale.Cursor.peer_space
+#axiomsClean VeriTile.TileLang.Scale.Cursor.memCell_home
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveSt_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveRendezvous_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.guardCut_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveLd_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveWait_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveBlockBarrier_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveCut_writeSpace
+#axiomsClean VeriTile.TileLang.Scale.Cursor.emitActions_members
+#axiomsClean VeriTile.TileLang.Scale.Cursor.cutAfter_members
+#axiomsClean TileScaleWriteFootprintTests.release_eq
+#axiomsClean TileScaleWriteFootprintTests.release_members
+#axiomsClean TileScaleWriteFootprintTests.release_bar
+#axiomsClean TileScaleWriteFootprintTests.release_peer
 #axiomsClean TileScaleWriteFootprintTests.cursor_next_todo2
 #axiomsClean TileScaleWriteFootprintTests.counts_cells
 #axiomsClean VeriTile.TileLang.Exec.indexCell_pinned
