@@ -8,6 +8,8 @@ import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.DispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedDispatchPatched
 
 /-! #2804 F6b. Warp exchanges on the DeepEP sites, taken from the quoted references:
 `T.tvm_warp_shuffle` at K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K27 `DC:62` and K28
@@ -691,5 +693,177 @@ theorem k27_check_110_divergent_refused :
 #print axioms k27_check_110_tx0
 #print axioms k27_check_110_kernel
 #print axioms k27_check_110_divergent_refused
+
+/-! ## F14 cell-form `T.tvm_warp_shuffle` (#2804 P4, K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`) -/
+
+private def dd440Cell : Statement :=
+  .assign (.index `total_offset [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `total_offset [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+private def dd442Cell : Statement :=
+  .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `num_tokens_to_recv [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+-- Both quoted F14 generated bodies (K25 `DD:440`/`DD:442` and K26 `DD:682`/`DD:684`) contain the
+-- cell-form shuffles; `WarpShuffle.rewrite` counts both sites and removes every `T.tvm_warp_shuffle`.
+private def k25GenCode : List Statement :=
+  match VeriTile.Bench.References.DispatchPatched.programP1P2.threadBody with
+  | .ok b => b.code
+  | .error _ => []
+
+private def k26GenCode : List Statement :=
+  match VeriTile.Bench.References.CachedDispatchPatched.programP1.threadBody with
+  | .ok b => b.code
+  | .error _ => []
+
+#guard (find (· == dd440Cell) k25GenCode).isSome
+#guard (find (· == dd442Cell) k25GenCode).isSome
+#guard (WarpShuffle.rewrite k25GenCode).2 == 2
+#guard !calls `T.tvm_warp_shuffle (WarpShuffle.rewrite k25GenCode).1
+#guard (find (· == .assign (.index `total_offset [.atIndex (.integer 0)]) (WarpShuffle.received 0))
+  (WarpShuffle.rewrite k25GenCode).1).isSome
+#guard (find (· == .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)]) (WarpShuffle.received 1))
+  (WarpShuffle.rewrite k25GenCode).1).isSome
+
+#guard (find (· == dd440Cell) k26GenCode).isSome
+#guard (find (· == dd442Cell) k26GenCode).isSome
+#guard (WarpShuffle.rewrite k26GenCode).2 == 2
+#guard !calls `T.tvm_warp_shuffle (WarpShuffle.rewrite k26GenCode).1
+
+-- #2987 F1 (8108028278): a cell store whose shuffle operand is a DIFFERENT cell `y[0]` stays
+-- outside the admitted forms (DL-153); `(WarpShuffle.rewrite [s]).2 == 0` (catches mutation M5).
+private def dd440DiffOperandCell : Statement :=
+  .assign (.index `buf [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `y [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+theorem k25_dd440_diff_operand_not_site :
+    (WarpShuffle.rewrite [dd440DiffOperandCell]).2 = 0 := by
+  decide +kernel
+
+-- #2987 F2 (8108028278): on the generated K25 body (`DispatchPatched.programP1P2.threadBody`),
+-- F14's zero store (`zeroDecls`) initializes `total_offset[0]` on lane 0 regardless of election,
+-- so `WarpShuffle.check` passes at `ℓ = 7` as well as `ℓ = 0`; the `ℓ = 0` dependence on the
+-- generated body is carried by DL-152 alone (unlike hand-written `k25Dd440CellBody` below).
+#guard match WarpShuffle.check 0 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+#guard match WarpShuffle.check 7 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+
+/-- Minimal K25 `DD:440`/`DD:442` F14 cell body without `zeroDecls`: `total_offset` and
+`num_tokens_to_recv` are stored only under `T.shuffle_elect(32)` before the lane-0 broadcast. -/
+private def k25Dd440CellBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.variable `num_tokens_to_recv) (.call `T.alloc_var [.pos (.string "int32")]),
+   .branch (.call `T.shuffle_elect [.pos (.integer 32)])
+     [.assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+      .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)]) (.integer 2)] [],
+   dd440Cell,
+   .update (.index `total_offset [.atIndex (.integer 0)]) .add (.integer 4),
+   dd442Cell]
+
+private def k25Dd440UnstoredBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   dd440Cell]
+
+private def k25Dd440DivergentBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+   .branch (.binary .lt (.ident `lane_id) (.integer 16)) [dd440Cell] []]
+
+private def k25Dd440DynamicLaneBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `j) (.integer 0),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+   .assign (.index `total_offset [.atIndex (.integer 0)])
+     (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+       .pos (.index `total_offset [.atIndex (.integer 0)]), .pos (.ident `j),
+       .pos (.integer 32), .pos (.integer 32)])]
+
+private def checkOk2Empty : Except String (Nat × List Value) → Bool
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+
+private theorem checkOk2Empty_eq {x : Except String (Nat × List Value)}
+    (h : checkOk2Empty x = Bool.true) : x = .ok (2, []) := by
+  cases x with
+  | error _ => cases h
+  | ok p =>
+    rcases p with ⟨n, ps⟩
+    cases n with
+    | zero => cases h
+    | succ m =>
+      cases m with
+      | zero => cases h
+      | succ k =>
+        cases k with
+        | succ _ => cases h
+        | zero =>
+          cases ps with
+          | nil => rfl
+          | cons _ _ => cases h
+
+theorem k25_dd440_cell_check_lane0 :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_check_lane1 :
+    WarpShuffle.check 0 [768, 1, 1] 1 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_check_warp1_lane0 :
+    WarpShuffle.check 0 [768, 1, 1] 32 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_unstored_refused :
+    (WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440UnstoredBody).isOk = Bool.false := by
+  decide +kernel
+
+#guard errorOf (WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440UnstoredBody) ==
+  "warp exchange source lane 0 reads total_offset before its first store"
+
+theorem k25_dd440_cell_divergent_refused :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440DivergentBody =
+      .error WarpShuffle.divergentRefusal :=
+  checkErrEq_eq (by decide +kernel)
+
+theorem k25_dd440_cell_partial_warp_refused :
+    WarpShuffle.check 0 [48, 1, 1] 0 k25Dd440CellBody =
+      .error "warp exchange needs whole warps" :=
+  checkErrEq_eq (by decide +kernel)
+
+theorem k25_dd440_cell_lit_lane_not_indep :
+    WarpShuffle.threadIndepL [dd440Cell] = Bool.false := by
+  decide +kernel
+
+theorem k25_dd440_cell_dynamic_lane_tx0 :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440DynamicLaneBody = .ok (1, []) :=
+  checkOk1Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_dynamic_lane_indep :
+    ∀ tx, tx < 768 → WarpShuffle.check 0 [768, 1, 1] tx k25Dd440DynamicLaneBody = .ok (1, []) :=
+  fun _ _ => WarpShuffle.check_indep_of_ok (by decide +kernel) k25_dd440_cell_dynamic_lane_tx0
+
+#axiomsClean k25_dd440_diff_operand_not_site
+#axiomsClean k25_dd440_cell_check_lane0
+#axiomsClean k25_dd440_cell_check_lane1
+#axiomsClean k25_dd440_cell_check_warp1_lane0
+#axiomsClean k25_dd440_cell_unstored_refused
+#axiomsClean k25_dd440_cell_divergent_refused
+#axiomsClean k25_dd440_cell_partial_warp_refused
+#axiomsClean k25_dd440_cell_lit_lane_not_indep
+#axiomsClean k25_dd440_cell_dynamic_lane_indep
 
 end TileScaleWarpShuffleTests
