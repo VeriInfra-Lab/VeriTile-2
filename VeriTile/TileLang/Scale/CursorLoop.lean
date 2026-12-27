@@ -393,23 +393,154 @@ def literalStep : Value → Bool
   | .integer _ | .neg (.integer _) => Bool.true
   | _ => Bool.false
 
-/-- #2804 P5, P5b. A serial loop whose body hides a stop and whose header is evaluated in the
-frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
-`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`): its loop form, binder and body. The
-step is a literal (`literalStep`). The header may read no buffer (`valuesReadMemory`), so the
-pin's C loop, which re-tests `i < min + extent` before every iteration, sees the value of the
-entry frame: TIR variables are immutable. The walk enters each iteration's scope (`scopeW`). -/
-def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement)
+/-- #2804 P5 gap 3. Thread-private single-element cells in `allocs` (`T.alloc_var` and 1-element
+`T.alloc_local`). Every cell lives in `Space.local c t` (`Lifetime.thread`), so no other thread
+or rank can mutate it during a loop. -/
+def threadScalarCells (allocs : List Allocation) : List Name :=
+  allocs.filterMap fun a => match a.form with
+    | .var _ none | .local (.list [.integer 1]) _ => some a.name
+    | _ => none
+
+theorem threadScalarCells_thread_local {a : Allocation}
+    (hf : (match a.form with | .var _ none | .local (.list [.integer 1]) _ => Bool.true | _ => Bool.false) = Bool.true) :
+    a.form.lifetime = .thread ∧ ∀ c t, a.form.space c t = .local c t := by
+  cases hform : a.form with
+  | var _ init =>
+    cases init with
+    | none => exact ⟨rfl, fun _ _ => rfl⟩
+    | some _ => simp [hform] at hf
+  | «local» sh _ =>
+    cases sh with
+    | list xs =>
+      cases xs with
+      | cons x rest =>
+        cases x with
+        | integer n =>
+          cases rest with
+          | nil => exact ⟨rfl, fun _ _ => rfl⟩
+          | cons _ _ => simp [hform] at hf
+        | _ => simp [hform] at hf
+      | nil => simp [hform] at hf
+    | _ => simp [hform] at hf
+  | _ => simp [hform] at hf
+
+mutual
+/-- #2804 P5 gap 3. Collect the buffer names read by a loop-header expression when every memory
+read is a 0-indexed scalar-cell read `name[0]`. Any other `.index` (non-zero offset, dynamic
+index, multi-dimensional index, or slice) returns `none` and keeps the loop refused. -/
+def headerCellsV : Value → Option (List Name)
+  | .index b [.atIndex (.integer 0)] => some [b]
+  | .index _ _ => none
+  | .call _ xs => headerCellsAs xs
+  | .list xs | .tuple xs => headerCellsVs xs
+  | .neg x | .not x => headerCellsV x
+  | .binary _ x y => do return (← headerCellsV x) ++ (← headerCellsV y)
+  | .conditional a b c => do return (← headerCellsV a) ++ (← headerCellsV b) ++ (← headerCellsV c)
+  | _ => some []
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def headerCellsVs : List Value → Option (List Name)
+  | [] => some []
+  | x :: xs => do return (← headerCellsV x) ++ (← headerCellsVs xs)
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+def headerCellsAs : List Argument → Option (List Name)
+  | [] => some []
+  | .pos x :: xs | .keyword _ x :: xs => do return (← headerCellsV x) ++ (← headerCellsAs xs)
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+end
+
+mutual
+/-- Does a destination operand name any buffer in `cells` (directly, indexed, or via
+`T.address_of` / container)? Index subscripts of another buffer are read-only and excluded. -/
+def dstTouchesCell (cells : List Name) : Value → Bool
+  | .ident n => cells.contains n
+  | .index b _ => cells.contains b
+  | .call `T.address_of [.pos v] => dstTouchesCell cells v
+  | .list xs | .tuple xs => dstTouchesCells cells xs
+  | _ => Bool.false
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def dstTouchesCells (cells : List Name) : List Value → Bool
+  | [] => Bool.false
+  | x :: xs => dstTouchesCell cells x || dstTouchesCells cells xs
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+end
+
+private def argVal : Argument → Value
+  | .pos v | .keyword _ v => v
+
+/-- Conservative check for whether an `.invoke c args` statement may write to any cell in `cells`. -/
+private def invokeWritesCell (cells : List Name) (c : Name) (args : List Argument) : Bool :=
+  match c with
+  | `T.st | `T.clear | `T.fill | `T.atom_add | `T.atomic_add =>
+    match args with
+    | a :: _ => dstTouchesCell cells (argVal a)
+    | [] => Bool.false
+  | `T.ld | `T.copy | `T.put_warp | `T.get_warp =>
+    match args with
+    | _ :: dst :: _ => dstTouchesCell cells (argVal dst)
+    | _ => args.any fun a => dstTouchesCell cells (argVal a)
+  | _ => args.any fun a => dstTouchesCell cells (argVal a)
+
+mutual
+/-- #2804 P5 gap 3. Conservative check for whether any statement inside a loop body (at any
+nesting depth) may write to or rebind any cell in `cells`. -/
+def writesCellS (cells : List Name) : Statement → Bool
+  | .assign (.variable n) _ | .assign (.index n _) _ => cells.contains n
+  | .assign (.unpack ns) _ => ns.any cells.contains
+  | .update (.variable n) _ _ | .update (.index n _) _ _ => cells.contains n
+  | .update (.unpack ns) _ _ => ns.any cells.contains
+  | .annotate n _ _ => cells.contains n
+  | .invoke c args => invokeWritesCell cells c args
+  | .branch _ yes no => writesCellL cells yes || writesCellL cells no
+  | .loop _ _ _ body | .whileLoop _ body | .kernel _ _ body | .role _ body =>
+    writesCellL cells body
+  | .ret _ | .assertStatic _ _ | .breakLoop | .continueLoop => Bool.false
+
+def writesCellL (cells : List Name) : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss => writesCellS cells s || writesCellL cells ss
+end
+
+/-- #2804 P5 gap 3. A loop header is admitted when every memory read in it is a 0-indexed read
+`name[0]` of a thread-private scalar cell in `cells` that no statement in `body` writes. With
+`cells = []` this is equivalent to `!valuesReadMemory (loopValues l)`. -/
+def headerAdmitted (cells : List Name) (l : LoopForm) (body : List Statement) : Bool :=
+  match headerCellsVs (loopValues l) with
+  | none => Bool.false
+  | some readCells =>
+    readCells.all cells.contains && !writesCellL readCells body
+
+/-- #2804 P5, P5b, P5 gap 3. A serial loop whose body hides a stop and whose header is evaluated
+in the frame the walk reaches it in (K23 `DD:67`, K27 `DC:52`, and after `Scale.scopedBody`,
+K25.19/20 `DD:481`, K26.18/19 `DD:722`, and K28 `DC:310/321/330`): its loop form, binder and
+body. The step is a literal (`literalStep`). Any memory read in the header must be a 0-indexed
+read `name[0]` of a thread-private scalar cell in `cells` that no loop iteration writes
+(`headerAdmitted`), so the pin's C loop, which re-tests `i < min + extent` before every iteration,
+sees the entry-frame value. The walk enters each iteration's scope (`scopeW`). -/
+def dynamicCells? (cells signals : List Name) :
+    Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
     match s.loopForm with
     | .ok l => match l.schedule, l.ranges with
       | .serial, [r] =>
-        if Macro.anyNestedList (stop signals) body && !valuesReadMemory (loopValues l) &&
+        if Macro.anyNestedList (stop signals) body && headerAdmitted cells l body &&
             literalStep r.step
         then some (l, r.binder, body) else none
       | _, _ => none
     | .error _ => none
   | _ => none
+
+/-- #2804 P5, P5b. `dynamicCells?` with no admitted scalar cells: headers reading any buffer are
+refused. -/
+def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement) :=
+  dynamicCells? [] signals
 /-- #2804 P5. The refusal of an iteration value outside the unit iterations' range. -/
 def valueRefusal : String := "loop iteration value outside 0 ≤ v < 2^31 - 1"
 
@@ -465,10 +596,10 @@ theorem dynPlan_congr (l : LoopForm) (i : Name) (f : Expr.Frame) (σ : DistState
   refine ⟨(loopPlan_congr f σ l h).1, ?_⟩
   simp only [dynPlan, (loopPlan_congr f σ l h).2]
 
-theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+theorem dynamicCells_shape {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
     ∃ bs it args, s = .loop bs it args B ∧ s.loopForm = .ok l := by
-  unfold dynamic? at h
+  unfold dynamicCells? at h
   split at h
   · rename_i bs it args B'
     split at h
@@ -481,6 +612,11 @@ theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : 
       · cases h
     · cases h
   · cases h
+
+theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+    ∃ bs it args, s = .loop bs it args B ∧ s.loopForm = .ok l :=
+  dynamicCells_shape h
 
 /-- What a successful `dynPlan` gives: the plan, a free binder and values in range. -/
 theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
@@ -506,11 +642,12 @@ theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
       cases hp
 
 /-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
-theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s : Statement}
-    {l : LoopForm} {i : Name} {B : List Statement} (h : dynamic? signals s = some (l, i, B))
+theorem dynamicCells_run (ctx : Worker) {lib : Ops.Library} {cells signals : List Name}
+    {s : Statement} {l : LoopForm} {i : Name} {B : List Statement}
+    (h : dynamicCells? cells signals s = some (l, i, B))
     {f : Expr.Frame} {vs : List Nat} (hp : dynPlan l i f = .ok vs) :
     (stmtFx ctx s lib).run f = (stmtsFx ctx (units i B vs) lib).run f := by
-  obtain ⟨bs, it, args, rfl, hl⟩ := dynamic_shape h
+  obtain ⟨bs, it, args, rfl, hl⟩ := dynamicCells_shape h
   obtain ⟨hpl, hi, hw⟩ := dynPlan_ok hp
   show (match (Statement.loop bs it args B).loopForm with
     | .ok l => Fx.cond (loopPlan · l) (planReads · l) fun plan =>
@@ -519,6 +656,13 @@ theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s 
   rw [hl]
   simp only [Fx.cond, hpl, bind, Except.bind]
   exact (units_run ctx i B vs hw f hi).symm
+
+/-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
+theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s : Statement}
+    {l : LoopForm} {i : Name} {B : List Statement} (h : dynamic? signals s = some (l, i, B))
+    {f : Expr.Frame} {vs : List Nat} (hp : dynPlan l i f = .ok vs) :
+    (stmtFx ctx s lib).run f = (stmtsFx ctx (units i B vs) lib).run f :=
+  dynamicCells_run ctx h hp
 
 -- Equality of lexical states for `exitChecked`, `exitAt` and `scopeStop`; floating values and
 -- `Floats` compare classically, the integer, boolean and region values by evaluation.
@@ -872,7 +1016,7 @@ a hidden site is refused, and anything else runs in the segment. -/
 noncomputable def plain (s : Statement) (after : List Statement) (K : Walk) (lib : Ops.Library)
     (Wb : Walk) : Walk :=
   if stop signals s then .leaf (chk (s :: after)) (s :: after)
-  else match dynamic? signals s with
+  else match dynamicCells? (threadScalarCells ctx.allocs) signals s with
     | some (l, i, B) => .cond (dynPlan l i) (planReads · l) (dynK ctx signals chk i B Wb after K)
     | none =>
       if Macro.anyNested (stop signals) s then .fail Nested.loopRefusal
@@ -920,7 +1064,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       (∀ b : Bool, P (walkL ctx signals chk (if b then yes else no) after K lib)
         ((if b then yes else no) ++ after)) →
       P (.cond (Expr.eval · c) (Expr.evalReads · c) k) (.branch c yes no :: after))
-    (loop : ∀ s after K l i B, dynamic? signals s = some (l, i, B) → P K after →
+    (loop : ∀ s after K l i B, dynamicCells? (threadScalarCells ctx.allocs) signals s = some (l, i, B) → P K after →
       P (walkL ctx signals chk B [] (.leaf (chk []) []) lib) B →
       P (.cond (dynPlan l i) (planReads · l)
         (dynK ctx signals chk i B (walkL ctx signals chk B [] (.leaf (chk []) []) lib) after K))
@@ -964,7 +1108,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       split
       · rename_i l i B hd
         have hB : body = B := by
-          obtain ⟨_, _, _, h, -⟩ := dynamic_shape hd
+          obtain ⟨_, _, _, h, -⟩ := dynamicCells_shape hd
           injection h with _ _ _ h
         subst hB
         have hb : sizeOf body < n := by
@@ -976,7 +1120,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       · exact fail _ _
       · exact step _ _ _ hss
     all_goals
-      simp only [walkS, plain, dynamic?]
+      simp only [walkS, plain, dynamicCells?]
       split
       · exact leaf _ _ (by assumption)
       split
@@ -1366,7 +1510,7 @@ theorem walk_stmts {ctx : Worker} {lib : Ops.Library}
       (fun s after K l i B hd hK hB f g r h => by
         obtain ⟨vs, hvs, h⟩ := Expr.bind_ok h
         show (stmtFx ctx s lib).run f >>= (stmtsFx ctx after lib).run = _
-        rw [dynamic_run ctx hd hvs, ← stmtsFx_append]
+        rw [dynamicCells_run ctx hd hvs, ← stmtsFx_append]
         obtain ⟨-, hi, hw⟩ := dynPlan_ok hvs
         exact dynK_stmts hB hK vs hw f hi g r h)
       (fun f g r h => by
@@ -1691,7 +1835,8 @@ private theorem plain_nested (ctx : Worker) (signals : List Name)
     (chk₁ chk₂ : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
     (hc : ∀ s r, Cursor.site signals s = Bool.true → chk₁ (s :: r) = chk₂ (s :: r))
     (s : Statement) (after : List Statement) (K Wb : Walk)
-    (hu : unitHead? signals s = none) (hd : dynamic? signals s = none) :
+    (hu : unitHead? signals s = none)
+    (hd : dynamicCells? (threadScalarCells ctx.allocs) signals s = none) :
     plain ctx signals chk₁ s after K lib Wb = Nested.plain ctx signals chk₂ s after K lib := by
   have hs : stop signals s = Cursor.site signals s := by simp [stop, hu]
   unfold plain Nested.plain
@@ -1746,8 +1891,8 @@ theorem walkL_nested (ctx : Worker) (signals : List Name)
           cases he
           rw [h1.1] at hb
           cases hb
-      have hd : dynamic? signals (.loop bs it args body) = none := by
-        unfold dynamic?
+      have hd : dynamicCells? (threadScalarCells ctx.allocs) signals (.loop bs it args body) = none := by
+        unfold dynamicCells?
         simp only [anyNestedList_stop, h1.1, Bool.false_and]
         split <;> try rfl
         split <;> rfl
