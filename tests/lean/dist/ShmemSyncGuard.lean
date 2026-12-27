@@ -75,6 +75,7 @@ import VeriTile.TileLang.Scale.SyncCutMeta
 import VeriTile.TileLang.Scale.BlocksCutMeta
 import VeriTile.TileLang.Scale.CursorLoop
 import VeriTile.TileLang.Scale.CursorWhile
+import VeriTile.TileLang.Scale.UnifiedLaunch
 import VeriTile.TileLang.Scale.WarpOps
 import VeriTile.TileLang.Scale.ShuffleElect
 import VeriTile.TileLang.Scale.WarpShuffle
