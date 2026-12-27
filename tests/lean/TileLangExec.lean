@@ -398,6 +398,32 @@ example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `threads]) (.
 example : Expr.region ⟨.global 0, ⟨"O"⟩, 0⟩ (.list [.ident `neg]) (.string "int32") [(`neg, .integer (-1))] =
     .error "shape needs specialization" := by rfl
 
+-- #2981 F2 (8108026478): exercise `Program.evalExprThread` with non-empty `consts` (reaching
+-- `Expr.deviceStepWith`, catching mutation M3 where `deviceStepWith` drops `consts`).
+private def k22LocalCaptureProg : Program := tilelang {
+  @tilelang.jit def k22_local_capture(): {
+    O = T.empty([1], T.int32);
+    with T.Kernel(1, threads=1) as bx: {
+      is_in_rank = T.alloc_local([ranks_per_sm], "int32");
+      is_in_rank[0] = 7;
+      O[0] = is_in_rank[0]
+    };
+    return O
+  }
+}
+
+private def emptyDistState : DistState := DistState.single default
+
+-- With `consts := k22Consts`, `Program.evalExprThread` routes through `deviceStepWith`, allocates
+-- `is_in_rank` with extent `ranks_per_sm = 8`, and stores `7` into `O[0]`.
+#guard decide (((fun s => (s.cell ⟨.global 0, ⟨"O"⟩, 0⟩).readAs .int) <$>
+    k22LocalCaptureProg.evalExprThread cta 0 emptyDistState (consts := k22Consts)) =
+    .ok (some 7))
+
+-- Without `consts`, the same program is refused with `"shape needs specialization"`.
+#guard decide (((fun _ => ()) <$> k22LocalCaptureProg.evalExprThread cta 0 emptyDistState) =
+    .error "shape needs specialization")
+
 end ExprRegionAlign
 
 end TileLangExecTests
