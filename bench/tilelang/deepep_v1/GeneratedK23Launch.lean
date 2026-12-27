@@ -10,6 +10,7 @@ import VeriTile.Dist.Roster
 import VeriTile.TileLang.Scale.WalkFootprint
 import VeriTile.TileLang.Scale.BuilderHome
 import VeriTile.TileLang.Scale.WriteFootprint
+import VeriTile.TileLang.Scale.WalkFacts
 
 /-! # #2597 K23: the generated per-thread launch of `notify_dispatch_main`, and its wrapper
 
@@ -175,6 +176,16 @@ depth (`NCL`, `genK23_reach_clean`), because the start code has none (`k23StartT
 (`genK23_hinv`, `genK23_segNT`), and the CTA 0 rosters need only `K23GrpNT`, `K23SegCol`,
 `K23GrpColR` and the input premises (`genK23_cta0_rosters5YP_initS`, `_N2S` at `N = 2`).
 
+
+**Round 26.** No reachable cursor binds a pinned name again (`genK23_reach_npb`): after the
+plain prefix of the start code (`occ0`, the lowered facts, `DD:56`, `DD:57`, which bind `rank`
+and `tx`), no statement of any reachable cursor's code binds or rebinds `tx`, `rank`,
+`per_rank_buffer` or `per_expert_buffer` (`NPB`, `k23Start_npb`). The closure restates the round
+22 `NCL` closure (`walkL_npb`, `cutIn_npb`, `genK23_next_npb`); its new step is the frame lemma
+(`walkL_npb`, second part): the names a walk of a loop body adds are names the body rebinds, so
+the prefix a unit-iteration stop replays from the frame binds no pinned name either. This gives
+the `NoPinBind` premise of `program_segment_cells` at every continuation
+(`genK23_cont_noPinBind`, `genK23_cont_cells`); the `Pinned` premise is still named there.
 **The wrapper (owner list 81 item 14, option (d)).** `k23WrapLaunch` is
 `ReachWrap.wrapLaunch genK23Launch`. `k23Wrap_soundLaunch` assembles its `SoundLaunch` with
 `localNext` and `pidLength` discharged; the open K23 obligations are its hypotheses, each at
@@ -11564,5 +11575,715 @@ theorem k23BrW_colStoreAt {n : Name} {cs : List Index}
 #axiomsClean k23BrW_colStoreAt
 #print axioms k23BrW_noPinBind
 #print axioms k23BrW_colStoreAt
+
+
+/-! ## Round 26: the pinned names are never bound again (`NoPinBind` along every run)
+
+`NPB Ns l`: no statement of `l`, at any depth, binds or rebinds a name of `Ns` (`pinQ`: its
+`binders` and its `Macro.rebinds`). It implies `NoPinBind P (subsL l)` for every pin list `P`
+named in `Ns` (`npb_noPinBind`). The walk and the cuts keep it, restating the round 22 `NCL`
+closure. The one new step is the replayed prefix `Rb` of a unit iteration, which `scopeStop`
+rebuilds from the frame: **the frame lemma** (`walkL_npb`, second part) says the names a walk
+of a loop body adds are names the body rebinds (`stmtFx_names`, #2804 P10), and the loop
+variable is the loop's binder (`dynamic_binder`), so `Rb` binds none of `Ns` either. -/
+
+/-- Round 26. `s` itself binds or rebinds a name of `Ns`. -/
+def pinQ (Ns : List Name) (s : Statement) : Bool :=
+  (s.binders ++ Macro.rebinds s).any fun n => decide (n ∈ Ns)
+
+/-- Round 26. No statement of `l`, at any depth, binds or rebinds a name of `Ns`. -/
+def NPB (Ns : List Name) (l : List Statement) : Prop :=
+  Macro.anyNestedList (pinQ Ns) l = Bool.false
+
+section
+variable {Ns : List Name}
+
+theorem npb_nil : NPB Ns [] := rfl
+
+theorem npb_cons {s : Statement} {l : List Statement} :
+    NPB Ns (s :: l) ↔ Macro.anyNested (pinQ Ns) s = Bool.false ∧ NPB Ns l := by
+  simp only [NPB, Macro.anyNestedList, Bool.or_eq_false_iff]
+
+theorem npb_tail {s : Statement} {l : List Statement} (h : NPB Ns (s :: l)) : NPB Ns l :=
+  (npb_cons.1 h).2
+
+theorem npb_append : ∀ {l m : List Statement}, NPB Ns (l ++ m) ↔ NPB Ns l ∧ NPB Ns m
+  | [], m => by simp [npb_nil]
+  | s :: ss, m => by
+    rw [List.cons_append, npb_cons, npb_cons, npb_append]
+    exact and_assoc.symm
+
+theorem pinQ_false {s : Statement} (h : pinQ Ns s = Bool.false) :
+    ∀ n ∈ s.binders ++ Macro.rebinds s, n ∉ Ns :=
+  fun n hn hm => List.any_eq_false.1 h n hn (decide_eq_true hm)
+
+theorem pinQ_of {s : Statement} (h : ∀ n ∈ s.binders ++ Macro.rebinds s, n ∉ Ns) :
+    pinQ Ns s = Bool.false :=
+  List.any_eq_false.2 fun n hn hm => h n hn (of_decide_eq_true hm)
+
+/-- Round 26. The names `l` rebinds are outside `Ns`. -/
+theorem npb_rebinds : ∀ {l : List Statement}, NPB Ns l → ∀ n ∈ Macro.rebindsList l, n ∉ Ns
+  | [], _, n, hn => by simp [Macro.rebindsList] at hn
+  | s :: ss, h, n, hn => by
+    obtain ⟨h1, h2⟩ := npb_cons.1 h
+    simp only [Macro.rebindsList, List.mem_append] at hn
+    rcases hn with hn | hn
+    · exact pinQ_false (anyNested_false_self h1) n (List.mem_append_right _ hn)
+    · exact npb_rebinds h2 n hn
+
+mutual
+theorem anyNested_subs {q : Statement → Bool} :
+    ∀ (s : Statement), Macro.anyNested q s = Bool.false → ∀ t ∈ s.subs, q t = Bool.false
+  | .branch c yes no, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons, List.mem_append] at ht
+    rcases ht with rfl | ht | ht
+    · exact h.1.1
+    · exact anyNestedList_subsL yes h.1.2 t ht
+    · exact anyNestedList_subsL no h.2 t ht
+  | .loop bs it args body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedList_subsL body h.2 t ht
+  | .kernel g bs body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedList_subsL body h.2 t ht
+  | .role n body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedList_subsL body h.2 t ht
+  | .whileLoop c body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedList_subsL body h.2 t ht
+  | .assign .., h, t, ht | .annotate .., h, t, ht | .update .., h, t, ht | .invoke .., h, t, ht
+  | .ret .., h, t, ht | .assertStatic .., h, t, ht | .breakLoop, h, t, ht
+  | .continueLoop, h, t, ht => by
+    simp only [Statement.subs, List.mem_singleton] at ht
+    subst ht
+    exact h
+
+theorem anyNestedList_subsL {q : Statement → Bool} :
+    ∀ (l : List Statement), Macro.anyNestedList q l = Bool.false → ∀ t ∈ Statement.subsL l, q t = Bool.false
+  | [], _, t, ht => by simp [Statement.subsL] at ht
+  | s :: ss, h, t, ht => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h
+    simp only [Statement.subsL, List.mem_append] at ht
+    rcases ht with ht | ht
+    · exact anyNested_subs s h.1 t ht
+    · exact anyNestedList_subsL ss h.2 t ht
+end
+
+/-- CANDIDATE (round 26). `NPB` gives the premise `NoPinBind` of `program_segment_cells`. -/
+theorem npb_noPinBind {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ Ns) {l : List Statement}
+    (h : NPB Ns l) : NoPinBind P (Statement.subsL l) := by
+  intro s hs n hn v hv
+  exact pinQ_false (anyNestedList_subsL l h s hs) n (List.mem_append_left _ hn) (hP _ hv)
+
+theorem npb_unit {i : Name} {v : Nat} {B : List Statement} :
+    Macro.anyNested (pinQ Ns) (Unroll.unit i v B) = Bool.false ↔ i ∉ Ns ∧ NPB Ns B := by
+  have hb : (Unroll.unit i v B).binders = [i] := by
+    show (match (Unroll.unit i v B).loopForm with
+      | .ok l => l.ranges.map (·.binder) | .error _ => []) = [i]
+    rw [Unroll.unit_loopForm]; rfl
+  have hr : Macro.rebinds (Unroll.unit i v B) = [i] ++ Macro.rebindsList B := by
+    simp [Unroll.unit, Macro.rebinds, Params.argumentsCoords, Params.valueCoords]
+  have e : Macro.anyNested (pinQ Ns) (Unroll.unit i v B) =
+      (pinQ Ns (Unroll.unit i v B) || Macro.anyNestedList (pinQ Ns) B) := rfl
+  rw [e, Bool.or_eq_false_iff]
+  constructor
+  · rintro ⟨h1, h2⟩
+    exact ⟨pinQ_false h1 i (by rw [hb]; simp), h2⟩
+  · rintro ⟨hi, hB⟩
+    refine ⟨pinQ_of fun n hn => ?_, hB⟩
+    rw [hb, hr] at hn
+    simp only [List.mem_append, List.mem_singleton] at hn
+    rcases hn with rfl | rfl | hn
+    · exact hi
+    · exact hi
+    · exact npb_rebinds hB n hn
+
+theorem npb_units {i : Name} {B : List Statement} (hi : i ∉ Ns) (hB : NPB Ns B) :
+    ∀ vs, NPB Ns (Unroll.units i B vs)
+  | [] => npb_nil
+  | v :: vs => show NPB Ns (Unroll.unit i v B :: Unroll.units i B vs) from
+      npb_cons.2 ⟨npb_unit.2 ⟨hi, hB⟩, npb_units hi hB vs⟩
+
+theorem npb_branch {c : Value} {yes no : List Statement}
+    (h : Macro.anyNested (pinQ Ns) (.branch c yes no) = Bool.false) : NPB Ns yes ∧ NPB Ns no := by
+  simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+  exact ⟨h.1.2, h.2⟩
+
+theorem npb_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+    (hs : Macro.anyNested (pinQ Ns) s = Bool.false) : NPB Ns B ∧ i ∉ Ns := by
+  refine ⟨?_, pinQ_false (anyNested_false_self hs) i
+    (List.mem_append_left _ (Unroll.dynamic_binder h))⟩
+  cases s with
+  | loop bs it args body =>
+    simp only [Unroll.dynamic?] at h
+    repeat' split at h
+    all_goals (try cases h)
+    all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
+  | _ => simp [Unroll.dynamic?] at h
+
+theorem npb_dropWhile (p : Statement → Bool) : ∀ {l : List Statement}, NPB Ns l → NPB Ns (l.dropWhile p)
+  | [], h => h
+  | s :: ss, h => by
+    simp only [List.dropWhile]
+    split
+    · exact npb_dropWhile p (npb_tail h)
+    · exact h
+
+/-- Round 26. A replayed binding prefix binds only the names it replays. -/
+theorem npb_mapM {g : Name × Expr.Scalar → Option Statement}
+    (hg : ∀ x s, g x = some s → x.1 ∉ Ns → Macro.anyNested (pinQ Ns) s = Bool.false) :
+    ∀ (Y : List (Name × Expr.Scalar)) (Rb : List Statement), Y.mapM g = some Rb →
+      (∀ x ∈ Y, x.1 ∉ Ns) → NPB Ns Rb
+  | [], Rb, h, _ => by
+    simp only [List.mapM_nil, pure, Option.some.injEq] at h
+    subst h; exact npb_nil
+  | y :: Y, Rb, h, hY => by
+    simp only [List.mapM_cons] at h
+    cases hy : g y with
+    | none => simp [hy] at h
+    | some b =>
+      cases hr : List.mapM g Y with
+      | none => simp [hy, hr] at h
+      | some bs =>
+        simp only [hy, hr, bind, Option.bind, pure, Option.some.injEq] at h
+        subst h
+        exact npb_cons.2 ⟨hg y b hy (hY y (by simp)), npb_mapM hg Y bs hr fun x hx => hY x (by simp [hx])⟩
+
+theorem npb_replay {X : List (Name × Expr.Scalar)} {Rb : List Statement}
+    (h : Unroll.replay? X = some Rb) (hX : ∀ x ∈ X, x.1 ∉ Ns) : NPB Ns Rb := by
+  unfold Unroll.replay? at h
+  refine npb_mapM ?_ X.reverse Rb h fun x hx => hX x (List.mem_reverse.1 hx)
+  rintro ⟨n, w⟩ s hs hn
+  cases w <;> simp only [reduceCtorEq, Option.some.injEq] at hs
+  all_goals subst hs
+  all_goals
+    show pinQ Ns _ = Bool.false
+    refine pinQ_of fun m hm => ?_
+    simp only [Statement.binders, Macro.rebinds, Params.placeCoords, Params.valueCoords,
+      Params.argumentsCoords, List.mem_append, List.mem_singleton, List.append_nil] at hm
+  all_goals first
+    | (rcases hm with rfl | rfl <;> exact hn)
+    | (split at hm <;> simp [Params.valueCoords] at hm <;> (subst hm; exact hn))
+
+/-- Round 26. A `scopeStop` continuation is the replay of the scope's new names, then the rest. -/
+theorem scopeStop_replay {ctx : Worker} {i : Name} {v : Nat} {h g : Expr.Frame}
+    {r B : List Statement} (hs : Unroll.scopeStop ctx i v h g r = .ok B) :
+    ∃ Rb, Unroll.replay? (g.names.take (g.names.length - (h.names.length + 1))) = some Rb ∧
+      B = Rb ++ r := by
+  unfold Unroll.scopeStop at hs
+  split at hs
+  · rename_i Rb hRb
+    refine ⟨Rb, hRb, ?_⟩
+    split at hs
+    · split at hs
+      · split at hs
+        · cases hs; rfl
+        · cases hs
+      · cases hs
+    · cases hs
+  · cases hs
+
+end
+
+/-! ### The frame lemma and one walk -/
+
+/-- Round 26. A walk of `l` leaves statements with no binding of `Ns`, and the names it adds are
+names `l` rebinds. -/
+def WalkNPB (Ns : List Name) (l : List Statement) (W : Walk) : Prop :=
+  ∀ f g r, W.run f = .ok (g, r) → NPB Ns r ∧ NamesFrom (Macro.rebindsList l) f g
+
+section
+variable {Ns : List Name}
+
+theorem dynK_npb {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit} {i : Name} {B : List Statement}
+    {Wb : Walk} {after : List Statement} {K : Walk} (hK : WalkNPB Ns after K)
+    (hB : WalkNPB Ns B Wb) (hBc : NPB Ns B) (hA : NPB Ns after) (hi : i ∉ Ns) :
+    ∀ vs, WalkNPB Ns after (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    intro f g r h
+    obtain ⟨⟨g0, r0⟩, hgr, hk⟩ := Expr.bind_ok h
+    obtain ⟨h0, hn0⟩ := hB _ _ _ hgr
+    cases r0 with
+    | nil =>
+      have hk' : (Unroll.dynK ctx signals chk i B Wb after K vs).run { f with memory := g0.memory } =
+          .ok (g, r) := hk
+      obtain ⟨h1, h2⟩ := dynK_npb hK hB hBc hA hi vs _ _ _ hk'
+      exact ⟨h1, h2⟩
+    | cons t S =>
+      simp only [Unroll.iterCont] at hk
+      split at hk
+      · obtain ⟨B', hB', hl⟩ := Expr.bind_ok hk
+        obtain ⟨-, -, hr⟩ := Walk.map_ok hl
+        cases hr
+        obtain ⟨Rb, hRb, rfl⟩ := scopeStop_replay hB'
+        obtain ⟨bs, hbs, hbsN⟩ := hn0
+        have e1 : g0.names.take (g0.names.length - (f.names.length + 1)) = bs := by
+          rw [hbs]; simp [Unroll.enter]
+        have hRb' : Unroll.replay? bs = some Rb := by rw [← e1]; exact hRb
+        refine ⟨npb_cons.2 ⟨npb_unit.2 ⟨hi, npb_append.2 ⟨npb_replay hRb'
+          (fun x hx => npb_rebinds hBc _ (hbsN x hx)), h0⟩⟩,
+          npb_append.2 ⟨npb_units hi hBc vs, hA⟩⟩, NamesFrom.refl rfl⟩
+      · cases hk
+
+/-- Round 26. A top-level statement the walk runs in its segment (no stop, no unrolled loop,
+no branch). The start code binds `tx` and `rank` in such statements before the `bx` branch. -/
+def plainTop (signals : List Name) (s : Statement) : Bool :=
+  !Unroll.stop signals s && (Unroll.dynamic? signals s).isNone &&
+    (match s with | .branch .. => Bool.false | _ => Bool.true)
+
+theorem npb_drop_of {signals : List Name} {l : List Statement} (h : NPB Ns l) :
+    NPB Ns (l.dropWhile (plainTop signals)) := npb_dropWhile _ h
+
+theorem drop_cons_neg {signals : List Name} {s : Statement} {l : List Statement}
+    (h : plainTop signals s = Bool.false) : (s :: l).dropWhile (plainTop signals) = s :: l := by
+  simp [List.dropWhile, h]
+
+/-- CANDIDATE (round 26). **The frame lemma, and `NPB` through the walk of a statement list**:
+a walk of `l` leaves statements with no binding of `Ns` if `l` has none, and the names it adds
+to the frame are names `l` rebinds. In particular the names a walk of a loop body adds are
+names the body rebinds, so the replayed prefix of a unit-iteration stop binds none of `Ns`. -/
+theorem walkL_npb (ctx : Worker) (signals : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) :
+    ∀ l after K, (NPB Ns (after.dropWhile (plainTop signals)) → WalkNPB Ns after K) →
+      NPB Ns ((l ++ after).dropWhile (plainTop signals)) →
+        WalkNPB Ns (l ++ after) (Unroll.walkL ctx signals chk l after K lib) :=
+  Unroll.walkL_rec ctx signals chk lib
+    (fun W l => NPB Ns (l.dropWhile (plainTop signals)) → WalkNPB Ns l W)
+    (fun s after hs hN' f g r h => by
+      obtain ⟨-, -, he⟩ := Walk.map_ok h
+      cases he
+      rw [drop_cons_neg (by simp [plainTop, hs])] at hN'
+      exact ⟨hN', NamesFrom.refl rfl⟩)
+    (fun e _ _ f g r h => by cases h)
+    (fun s after K hK hN' f g r h => by
+      obtain ⟨f1, h1, h2⟩ := Expr.bind_ok h
+      have hA : NPB Ns (after.dropWhile (plainTop signals)) := by
+        cases hp : plainTop signals s
+        · rw [drop_cons_neg hp] at hN'
+          exact npb_drop_of (npb_tail hN')
+        · simpa [List.dropWhile, hp] using hN'
+      obtain ⟨hr, hn⟩ := hK hA f1 g r h2
+      exact ⟨hr, ((stmtFx_names ctx lib s f f1 h1).mono fun n hn => by
+        simp [Macro.rebindsList, hn]).trans (hn.mono fun n hn => by simp [Macro.rebindsList, hn])⟩)
+    (fun c yes no after K k hb hv hP hN' f g r h => by
+      obtain ⟨v, -, hk⟩ := Expr.bind_ok h
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb] at hk
+        rw [drop_cons_neg (by simp [plainTop])] at hN'
+        obtain ⟨h1, h2⟩ := npb_cons.1 hN'
+        obtain ⟨hy, hn⟩ := npb_branch h1
+        have ha : NPB Ns (if b then yes else no) := by cases b <;> simpa
+        obtain ⟨hr, hnm⟩ := hP b (npb_drop_of (npb_append.2 ⟨ha, h2⟩)) f g r hk
+        exact ⟨hr, hnm.mono (Leaves.rebindsList (.arm (c := c) b (.refl _)))⟩
+      · rw [hv v fun b h => hv' ⟨b, h⟩] at hk
+        cases hk)
+    (fun s after K l i B hd hK hB hN' f g r h => by
+      obtain ⟨vs, -, hk⟩ := Expr.bind_ok h
+      rw [drop_cons_neg (by simp [plainTop, hd])] at hN'
+      obtain ⟨h1, h2⟩ := npb_cons.1 hN'
+      obtain ⟨hBc, hi⟩ := npb_dynamic hd h1
+      obtain ⟨hr, hn⟩ := dynK_npb (hK (npb_drop_of h2)) (hB (npb_drop_of hBc)) hBc h2 hi vs f g r hk
+      exact ⟨hr, hn.mono fun n hn => by simp [Macro.rebindsList, hn]⟩)
+    (fun _ f g r h => by
+      obtain ⟨-, -, he⟩ := Walk.map_ok h
+      cases he
+      exact ⟨npb_nil, NamesFrom.refl rfl⟩)
+
+theorem rest_drop {signals : List Name} : ∀ l : List Statement,
+    l.dropWhile (fun s => !Cursor.site signals s) =
+      (l.dropWhile (plainTop signals)).dropWhile (fun s => !Cursor.site signals s)
+  | [] => rfl
+  | s :: ss => by
+    cases hp : plainTop signals s
+    · rw [drop_cons_neg hp]
+    · have hs : Cursor.site signals s = Bool.false := by
+        simp only [plainTop, Unroll.stop, Bool.and_eq_true, Bool.not_eq_true'] at hp
+        exact (Bool.or_eq_false_iff.1 hp.1.1).1
+      simp only [List.dropWhile, hp, hs, Bool.not_false]
+      exact rest_drop ss
+
+/-- CANDIDATE (round 26). **A walk keeps `NPB`**: the statements a walk of `p` leaves bind no
+name of `Ns` if `p.todo` binds none. -/
+theorem walk_npb {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hN : NPB Ns (p.todo.dropWhile (plainTop p.signals))) :
+    ∀ f g r, (Unroll.walk ctx layout p lib).run f = .ok (g, r) → NPB Ns r := by
+  unfold Unroll.walk
+  split
+  · intro f g r h
+    obtain ⟨f0, -, h1⟩ := Expr.bind_ok h
+    have hw := walkL_npb (Ns := Ns) ctx p.signals (Unroll.check ctx layout p) lib p.todo []
+      (Walk.leaf (Unroll.check ctx layout p []) []) (fun _ f g r h => by
+        obtain ⟨-, -, he⟩ := Walk.map_ok h
+        cases he
+        exact ⟨npb_nil, NamesFrom.refl rfl⟩)
+      (by simpa using hN)
+    exact (hw f0 g r h1).1
+  · intro f g r h
+    have h' : (fun x => (x, p.rest)) <$> (p.checkedEffect ctx layout lib).run f = .ok (g, r) := h
+    cases hc : (p.checkedEffect ctx layout lib).run f with
+    | error e => rw [hc] at h'; cases h'
+    | ok g0 =>
+    rw [hc] at h'
+    cases h'
+    rw [show p.rest = (p.todo.dropWhile (plainTop p.signals)).dropWhile (fun s => !Cursor.site p.signals s)
+      from rest_drop p.todo] 
+    exact npb_dropWhile _ hN
+
+end
+
+/-! ### One cut keeps `NPB` (restating the round 22 `NCL` cuts) -/
+
+section
+variable {Ns : List Name}
+
+theorem coords_of_arg {args : List Argument} {v : Value}
+    (h : Argument.pos v ∈ args ∨ ∃ k, Argument.keyword k v ∈ args) :
+    ∀ n ∈ Params.valueCoords v, n ∈ Params.argumentsCoords args := by
+  induction args with
+  | nil => rcases h with h | ⟨k, h⟩ <;> simp at h
+  | cons a as ih =>
+    intro n hn
+    cases a with
+    | pos w =>
+      simp only [Params.argumentsCoords, List.mem_append]
+      rcases h with h | ⟨k, h⟩
+      · rcases List.mem_cons.1 h with e | h
+        · cases e; exact .inl hn
+        · exact .inr (ih (.inl h) n hn)
+      · rcases List.mem_cons.1 h with e | h
+        · cases e
+        · exact .inr (ih (.inr ⟨k, h⟩) n hn)
+    | keyword k' w =>
+      simp only [Params.argumentsCoords, List.mem_append]
+      rcases h with h | ⟨k, h⟩
+      · rcases List.mem_cons.1 h with e | h
+        · cases e
+        · exact .inr (ih (.inl h) n hn)
+      · rcases List.mem_cons.1 h with e | h
+        · cases e; exact .inl hn
+        · exact .inr (ih (.inr ⟨k, h⟩) n hn)
+
+theorem resolveSt_npb {q : Cursor} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (tl : NPB Ns q.todo) (h : q.resolveSt a args = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨x, rfl, -⟩ := resolveSt_writes h
+  intro vs y hy
+  cases hy
+  exact tl
+
+/-- Round 26. The `T.ld` continuation assigns the loaded literal to the cut's own target, whose
+index coordinates the cut statement rebinds. -/
+theorem resolveLd_npb {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    {n : Next (Except String Cursor)} (hN : NPB Ns (s :: q.todo))
+    (hs : ∀ m ∈ Params.argumentsCoords args, m ∈ Macro.rebinds s) (h : q.resolveLd a args = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨-, -, -, -, -, dn, cs, -, k, -, -, -, hv, -, -, rfl, hk, -⟩ := Cursor.resolveLd_spec h
+  obtain ⟨h1, tl⟩ := npb_cons.1 hN
+  intro vs x hx
+  obtain ⟨cell, v, -, hl, rfl⟩ := hk vs x hx
+  obtain ⟨i, rfl⟩ := Cursor.loadValue_literal hl
+  refine npb_cons.2 ⟨?_, tl⟩
+  show pinQ Ns (.assign (.index dn cs) (MemCut.literal i)) = Bool.false
+  have hl0 : Params.valueCoords (MemCut.literal i) = [] := by unfold MemCut.literal; split <;> rfl
+  refine pinQ_of fun m hm => ?_
+  simp only [Statement.binders, Macro.rebinds, Params.placeCoords, hl0, List.nil_append,
+    List.append_nil] at hm
+  exact pinQ_false (anyNested_false_self h1) m (List.mem_append_right _
+    (hs m (coords_of_arg (scaleArg_mem hv) m (by simpa [Params.valueCoords] using hm))))
+
+theorem resolveWait_npb {q : Cursor} {a : Agent} {rel : Comm.Relation}
+    {args : List Argument} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {n : Next (Except String Cursor)} (tl : NPB Ns q.todo) (h : q.resolveWait a rel args layout = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, rfl⟩ := Cursor.resolveWait_spec h
+  intro vs x hx
+  cases hx
+  exact tl
+
+theorem resolveBlockBarrier_npb {q : Cursor} {s : Statement} {a : Agent}
+    {n : Next (Except String Cursor)} (hN : NPB Ns (s :: q.todo)) (tl : NPB Ns q.todo)
+    (h : q.resolveBlockBarrier s a = .ok n) : Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨-, -, -, -, k, -, -, -, -, rfl⟩ := Cursor.resolveBlockBarrier_spec h
+  intro vs x hx
+  cases hx
+  show NPB Ns (if k % 2 = 0 then s :: q.todo else q.todo)
+  split
+  · exact hN
+  · exact tl
+
+theorem resolveRendezvous_npb {q : Cursor} {s : Statement} {a : Agent} {release : Bool}
+    {m : Name} {n : Next (Except String Cursor)} (hN : NPB Ns (s :: q.todo)) (tl : NPB Ns q.todo)
+    (h : q.resolveRendezvous s a release m = .ok n) : Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨x, -, -, ⟨e, -, rfl⟩ | ⟨-, rfl⟩⟩ := Cursor.resolveRendezvous_spec h
+  · intro vs y hy
+    cases hy
+    exact hN
+  · intro vs y hy
+    cases hy
+    show NPB Ns (if x.phase % 2 = 0 then s :: q.todo else q.todo)
+    split
+    · exact hN
+    · exact tl
+
+theorem guardCut_npb {q : Cursor} {s : Statement} {a : Agent} {p : Addr}
+    {reading : Frontend.SignalRegion.Reading} {mode : Dist.Mode}
+    {n : Next (Except String Cursor)} (hN : NPB Ns (s :: q.todo)) (h : q.guardCut s a p reading mode = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  obtain ⟨-, c, yes, no, hform, rfl⟩ := Cursor.guardCut_eq h
+  obtain ⟨kg, he, hk, -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+    (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+  rw [he]
+  intro vs x hx
+  obtain ⟨b, hb⟩ := hk vs x hx
+  cases hb
+  obtain ⟨h1, tl⟩ := npb_cons.1 hN
+  refine npb_append.2 ⟨?_, tl⟩
+  rcases hform with ⟨y, n', rfl, rfl, rfl⟩ | ⟨body, rfl, rfl, rfl⟩
+  · obtain ⟨hy, hn⟩ := npb_branch h1
+    cases b
+    · simpa using hn
+    · simpa using hy
+  · have hb : NPB Ns body := by
+      have h2 := h1
+      simp only [Macro.anyNested, Bool.or_eq_false_iff] at h2
+      exact h2.2
+    cases b
+    · simpa using npb_nil
+    · simpa using npb_append.2 ⟨hb, npb_cons.2 ⟨h1, npb_nil⟩⟩
+
+/-- CANDIDATE (round 26). **One cut keeps `NPB`**: every continuation of a cut at a site `s`
+binds no name of `Ns` if `s` and the rest bind none. The `T.atom_add` and `T.put_warp` arms are
+excluded by `NCL`, which holds at every reachable cursor (`genK23_reach_clean`). -/
+theorem resolveCut_npb {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (hN : NPB Ns (s :: q.todo)) (hC : NCL (s :: q.todo)) (h : q.resolveCut s a layout = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  have tl := npb_tail hN
+  have hs := nc_head (ncl_cons.1 hC).1
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hs; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guardCut_npb hN hg
+    | with_reducible exact resolveSt_npb tl h
+    | exact resolveLd_npb hN (fun m hm => by simpa [Macro.rebinds] using hm) h
+    | with_reducible exact resolveWait_npb tl h
+    | with_reducible exact resolveBlockBarrier_npb hN tl h
+    | with_reducible exact resolveRendezvous_npb hN tl h
+    | cases h
+
+theorem cutAfter_npb {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NPB Ns p.todo) (hC : NCL p.todo) (h : p.cutAfter ctx layout f = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+    trivial
+  · rename_i s ss _ hr
+    refine resolveCut_npb ?_ ?_ h
+    · rw [Cursor.todo_split] at hN
+      have h2 := (npb_append.1 hN).2
+      rw [hr] at h2
+      exact h2
+    · rw [Cursor.todo_split] at hC
+      have h2 := (ncl_append.1 hC).2
+      rw [hr] at h2
+      exact h2
+  · cases h
+  · obtain ⟨ops, -, hk⟩ := Expr.bind_ok h
+    cases hk
+    exact conts_mono' (fun x hx => by rw [hx.1]; exact npb_nil) (Cursor.emitActions_todo _ ops)
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 26). **One cut of the walk keeps `NPB`**, also a unit iteration's: its
+replayed prefix is the cursor's own. -/
+theorem cutIn_npb {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
+    (hN : NPB Ns p.todo) (hC : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
+    Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      rw [hp] at hN hC
+      obtain ⟨h1, hss⟩ := npb_cons.1 hN
+      obtain ⟨hi, hb⟩ := npb_unit.1 h1
+      have hs : NPB Ns (t :: S) := (npb_append.1 hb).2
+      have hRb : NPB Ns Rb := (npb_append.1 hb).1
+      obtain ⟨c1, -⟩ := ncl_cons.1 hC
+      rw [ncl_unit] at c1
+      have hsC : NCL (t :: S) := (ncl_append.1 c1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
+          have hc := resolveCut_npb (q := Cursor.start g S p.signals) hs hsC h0
+          cases n0 with
+          | finish => trivial
+          | emitGroup e es k =>
+            intro vs x hx
+            obtain ⟨c, hc', hx⟩ := Expr.bind_ok hx
+            have hct := hc vs c hc'
+            unfold Unroll.exitAt at hx
+            split at hx
+            · cases hx
+              exact npb_cons.2 ⟨npb_unit.2 ⟨hi, npb_append.2 ⟨hRb, hct⟩⟩, hss⟩
+            · cases hx
+        · cases h
+    · exact cutAfter_npb hN hC h
+  · exact cutAfter_npb hN hC h
+
+/-- CANDIDATE (round 26). **One program step keeps `NPB`** at a cursor with `NCL`
+(`walk_npb`, `cutIn_npb`): if the cursor's code after its plain prefix binds no name of `Ns`,
+no continuation's code does. -/
+theorem genK23_next_npb (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hi : NPB Ns (p.todo.dropWhile (plainTop p.signals))) (hc : NCL p.todo) :
+    Cursor.Conts (fun q => NPB Ns q.todo) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc' : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := cutIn_npb (walk_npb _ p hi (p.frame σ) fr.1 fr.2 hr)
+        (walk_clean _ p hc (p.frame σ) fr.1 fr.2 hr) hc'
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact hn
+
+end
+
+/-! ### `NPB` along every run -/
+
+/-- Round 26. The pinned names of the column frame: the thread index, the rank and the two
+column buffers. -/
+def k23Pins : List Name := [`tx, `rank, `per_rank_buffer, `per_expert_buffer]
+
+/-- CANDIDATE (round 26). **The start code after its plain prefix binds no pinned name** (by
+`decide`): the walk runs `occ0`, the lowered facts (which bind `rank`), `DD:56` (which binds
+`tx`) and `DD:57` in the first segment, and no statement of the `bx` branch binds or rebinds a
+pinned name. -/
+theorem k23Start_npb (N E C A T r tx : Nat) :
+    NPB k23Pins ((k23StartTodo N E C A T r tx).dropWhile (plainTop [])) := by
+  have e : Macro.anyNestedList (pinQ k23Pins) ((k23StartTodo N E C A T r tx).dropWhile (plainTop [])) =
+      Macro.anyNestedList (pinQ k23Pins) ((k23StartTodo 0 0 0 0 0 0 0).dropWhile (plainTop [])) := rfl
+  unfold NPB
+  rw [e]
+  decide +kernel
+
+/-- Round 26. `NPB` at a reachable program state: after the plain prefix at a ready cursor, and
+in full at every continuation of a waiting group. -/
+def K23CurNPB : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → NPB k23Pins (p.todo.dropWhile (plainTop p.signals))
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → NPB k23Pins p.todo
+
+/-- CANDIDATE (round 26). **No pinned name is bound again along any run**: at every reachable
+state of every thread of every CTA, the code after the plain prefix of a ready cursor, and the
+whole code of every continuation of a waiting group, binds and rebinds none of `tx`, `rank`,
+`per_rank_buffer` and `per_expert_buffer`. No premise but the size bound. -/
+theorem genK23_reach_npb (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : K23CurNPB c := by
+  induction h with
+  | start h =>
+    intro p hp
+    subst hp
+    obtain ⟨fr, -, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+    exact k23Start_npb N E C A T r tx
+  | @next pc σ c hpc hc ih =>
+    have hC := genK23_reach_clean plan env σ₀ hN hr hbx htx hpc
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_npb plan N E C T r bx tx σ (ih p rfl) (hC p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => npb_drop_of (ih _ _ hp)
+
+/-- CANDIDATE (round 26). **The `NoPinBind` premise of `program_segment_cells` at every
+continuation**: every cursor a reachable waiting group continues with satisfies `NoPinBind P` on
+its whole code, for every pin list `P` named among the pinned names. -/
+theorem genK23_cont_noPinBind (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.waiting h t k))
+    {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ k23Pins) (vs : List (Option VeriTile.Triton.MemCell))
+    {p : Cursor} (hp : k vs = .ok p) : NoPinBind P (Statement.subsL p.todo) :=
+  npb_noPinBind hP (genK23_reach_npb plan env σ₀ hN hr hbx htx hreach vs p hp)
+
+/-- CANDIDATE (round 26). **The segment cells at every continuation**, with the pin premise
+named (`hpin`, the `Pinned` invariant, not yet discharged): every write of the segment a
+continuation cursor runs is a non-global cell, the cell of an indexed store of its code at a
+frame pinning `P`, or a write of a call of its code at such a frame (`program_segment_cells`,
+#3001). -/
+theorem genK23_cont_cells (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hreach : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.waiting h t k))
+    {P : List (Name × Expr.Scalar)} (hP : ∀ x ∈ P, x.1 ∈ k23Pins) (vs : List (Option VeriTile.Triton.MemCell))
+    {p : Cursor} (hp : k vs = .ok p) (hpin : ∀ n v, (n, v) ∈ P → p.names.lookup n = some v)
+    (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      q ∈ CellOf (genArgs N E C T r bx tx).worker (genLib plan N E C T r bx tx) P (Statement.subsL p.todo) := by
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  exact Unroll.program_segment_cells _ p hpin (genK23_cont_noPinBind plan env σ₀ hN hr hbx htx hreach hP vs hp) σ
+
+#axiomsClean npb_noPinBind
+#axiomsClean walkL_npb
+#axiomsClean walk_npb
+#axiomsClean cutIn_npb
+#axiomsClean genK23_next_npb
+#axiomsClean k23Start_npb
+#axiomsClean genK23_reach_npb
+#axiomsClean genK23_cont_noPinBind
+#axiomsClean genK23_cont_cells
+#print axioms npb_noPinBind
+#print axioms walkL_npb
+#print axioms walk_npb
+#print axioms cutIn_npb
+#print axioms genK23_next_npb
+#print axioms k23Start_npb
+#print axioms genK23_reach_npb
+#print axioms genK23_cont_noPinBind
+#print axioms genK23_cont_cells
 
 end VeriTile.Bench.DeepEP.GeneratedK23
