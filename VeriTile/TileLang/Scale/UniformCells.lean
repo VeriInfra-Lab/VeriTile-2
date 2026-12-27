@@ -207,6 +207,7 @@ theorem threadLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     (h : Cells.uniformCheck (Cells.scalarCells allocs) body = .ok ())
     (hr : ThreadReturn.hasReturn body = Bool.false)
     (hw : (WarpShuffle.rewrite body).2 = 0)
+    (he : ShuffleElect.hasElectL body = Bool.false)
     (hpre : ∀ actor a, threads actor = some a → preLowerBodyWith allocs a body = .ok body) :
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start := by
@@ -218,7 +219,7 @@ theorem threadLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Unit}
   | some a =>
     simp only [Option.map_some]
     split
-    · exact congrArg some (generatedStartWith_none (hpre actor a ht) hr hw)
+    · exact congrArg some (generatedStartWith_none (hpre actor a ht) hr hw he)
     · rfl
 
 /-- UNSIGNED (#2804 P3 / P5(3A) / P14 / F11). A participating thread of a body that passes
@@ -240,10 +241,11 @@ theorem threadLaunchAtCells_start_warp {plan : Ops.FillPlan} {env : Dist.Launch 
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
     (ht : threads a.threadAgent = some a)
     (h : Cells.uniformCheckElim (Cells.scalarCells allocs) body = .ok ())
-    (hpre : preLowerBodyWith allocs a body = .ok body) :
+    (hpre : preLowerBodyWith allocs a body = .ok body)
+    (he : ShuffleElect.hasElectL body = Bool.false) :
     (threadLaunchAtCells plan env σ threads allocs body signals floats).start a.threadAgent =
       some (WarpShuffle.generatedStart a σ body signals floats) := by
-  rw [threadLaunchAtCells_start_pre ht h, generatedStartWith_eq_warp hpre]
+  rw [threadLaunchAtCells_start_pre ht h, generatedStartWith_eq_warp hpre he]
 
 /-- UNSIGNED (F20, #2804). A divergent collective site or refused `T.thread_return()` starts no
 participant. -/
@@ -299,13 +301,14 @@ theorem rewrittenLaunchAtCells_start {plan : Ops.FillPlan} {env : Dist.Launch Un
     (hu : Cells.uniformCheck (Cells.scalarCells (allocs.getD [])) code = .ok ())
     (hr : ThreadReturn.hasReturn code = Bool.false)
     (hw : (WarpShuffle.rewrite code).2 = 0)
+    (he : ShuffleElect.hasElectL code = Bool.false)
     (hpre : preLowerBodyWith (allocs.getD []) (entry allocs a) code = .ok code) :
     (rewrittenLaunchAtCells plan env σ threads outer body signals floats).start a.threadAgent =
       some ((entry allocs a).initialCursor σ code signals floats) := by
   simp only [rewrittenLaunchAtCells, hb]
   rw [← entry_agent allocs a,
     threadLaunchAtCells_start_pre (withAllocs_entry h) (by rw [Cells.uniformCheckElim_of_not_hasReturn hr]; exact hu),
-    generatedStartWith_none hpre hr hw]
+    generatedStartWith_none hpre hr hw he]
 
 /-- UNSIGNED (F20, #2804). Footprint soundness at scoped cursors, from F16. -/
 theorem rewrittenLaunchAtCells_footprints {plan : Ops.FillPlan} {env : Dist.Launch Unit}

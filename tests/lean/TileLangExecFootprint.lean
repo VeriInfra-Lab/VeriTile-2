@@ -763,21 +763,9 @@ private noncomputable def replay (i : Nat) (storage : Name → String) :
 
 /-- The program must execute its segment successfully before returning finish. -/
 example (i : Fin 2) : outcome i.val = some .finish := by
-  refine Eq.trans (b := replay i.val (fun n => n.toString)) ?_ ?_
+  refine Eq.trans (b := replay i.val (fun n => n.toString (escape := Bool.false))) ?_ ?_
   · fin_cases i <;> rfl'
-  have named : (fun n : Name => n.toString) = (fun n =>
-      if n == `Peak then (`Peak : Name).toString
-      else if n == `Total then (`Total : Name).toString else n.toString) := by
-    funext n
-    split_ifs with h k
-    · rw [eq_of_beq h]
-    · rw [eq_of_beq k]
-    · rfl
-  rw [named]
-  rcases DSL.atomicName_toString_eq_or_escaped "Peak" with hp|hp <;>
-    rcases DSL.atomicName_toString_eq_or_escaped "Total" with ht|ht <;>
-    rw [show (`Peak : Name).toString = _ from hp, show (`Total : Name).toString = _ from ht] <;>
-    fin_cases i <;> rfl'
+  · fin_cases i <;> rfl'
 
 -- Both CTAs start on rank zero. All six source statements reach the cursor.
 example : (do
@@ -928,7 +916,7 @@ example (v : MemCell) :
 private def afterScan (s : BlockSend) : Expr.Frame :=
   let f := s.localPart.frame mem
   let n := `input_row_start
-  let slot : Addr := ⟨.local s.args.cta s.args.linearThreadIdx, ⟨n.toString⟩, 0⟩
+  let slot : Addr := ⟨.local s.args.cta s.args.linearThreadIdx, ⟨"input_row_start"⟩, 0⟩
   ⟨mem, [(`rowBase, .integer 1), (`n_rows, .integer 2),
     (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩)] ++ f.names, n :: f.fixed, none⟩
 
@@ -953,24 +941,50 @@ private def check (t : Nat) : Bool := Id.run do
 #guard check 0
 #guard check 1
 
--- The kernel cannot reduce Name.toString's escape test. Both spellings
--- identify the same private cell for the initializer and the scan.
+private theorem stmtsFx_append (w : Exec.Worker) : ∀ (xs ys : List Statement) (st : Expr.Frame),
+    (Exec.stmtsFx w (xs ++ ys)).run st =
+      ((Exec.stmtsFx w xs).run st >>= (Exec.stmtsFx w ys).run)
+  | [], _, _ => rfl
+  | x :: xs, ys, st => by
+    simp only [List.cons_append, Exec.stmtsFx, Exec.Fx.seq, bind, Except.bind]
+    cases h : (Exec.stmtFx w x).run st with
+    | error _ => rfl
+    | ok st' => exact stmtsFx_append w xs ys st'
+
+-- `ScaleArgs.execContext` uses `escape := Bool.false`, so `(`input_row_start).toString (escape := Bool.false)`
+-- reduces directly to `"input_row_start"` in the kernel.
 private theorem traceFor (t : Nat) (ht : t = 0 ∨ t = 1) :
     run t = resolved t := by
   let s := (kernel t).toOption.get (by rcases ht with rfl | rfl <;> rfl')
   let f := s.localPart.frame mem
-  let slot : Addr := ⟨.local s.args.cta t, ⟨(`input_row_start).toString⟩, 0⟩
+  let slot : Addr := ⟨.local s.args.cta t, ⟨"input_row_start"⟩, 0⟩
   let n := `input_row_start
   let g : Expr.Frame :=
     ⟨mem.putCell slot ⟨.int, 0⟩, (n, .region ⟨slot, Expr.denseAxes [1], .int, Bool.false⟩) ::
       f.names, n :: f.fixed, f.floats⟩
-  have eqn : run t = ((Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g >>= s.actions) := by
+  have hkern : kernel t = .ok s := by rcases ht with rfl | rfl <;> rfl'
+  have hpref : s.localPart.localPrefix = .ok s.localPart.todo := by
     rcases ht with rfl | rfl <;> rfl'
+  have hpend : s.localPart.pending = none := by rcases ht with rfl | rfl <;> rfl'
+  have hinit : (Exec.stmtsFx s.worker (s.localPart.todo.take 2)).run f = .ok g := by
+    rcases ht with rfl | rfl <;> rfl'
+  have hafter : s.localPart.after s.worker mem =
+      (Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g := by
+    unfold Cursor.after Cursor.effect
+    rw [hpref, hpend]
+    change (Exec.stmtsFx s.worker s.localPart.todo).run f = _
+    conv_lhs => rw [← List.take_append_drop 2 s.localPart.todo]
+    rw [stmtsFx_append, hinit]
+    rfl
+  have eqn : run t = ((Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g >>= s.actions) := by
+    unfold run
+    rw [hkern]
+    change s.localPart.after s.worker mem >>= s.actions = _
+    rw [hafter]
   let g' := {g with memory := g.memory.putCell slot ⟨.int, 1⟩}
   let f' := {g' with names := [(`rowBase, Expr.Scalar.integer 1), (`n_rows, .integer 2)] ++ g'.names}
   have hscan : (Exec.stmtsFx s.worker (s.localPart.todo.drop 2)).run g = .ok f' := by
-    rcases DSL.atomicName_toString_eq_or_escaped "input_row_start" with h | h <;>
-      simp only [f', g', g, slot, h] <;> rcases ht with rfl | rfl <;> rfl'
+    rcases ht with rfl | rfl <;> rfl'
   rw [eqn, hscan]
   change s.actions f' = _
   rcases ht with rfl | rfl <;> rfl'

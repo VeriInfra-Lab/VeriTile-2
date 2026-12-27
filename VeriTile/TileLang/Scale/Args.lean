@@ -92,10 +92,13 @@ namespace ScaleArgs
 /-- Front-end mode is fixed to `.tileScale`. -/
 def mode (_ : ScaleArgs) : Mode := .tileScale
 
-/-- Projection to step 1's local `Exec.Context`. -/
+/-- Projection to step 1's local `Exec.Context` (#2804 P18: `escape := false` keeps ASCII labels
+unchanged while allowing `Unroll.scopeStop` region-name comparisons to reduce in the kernel;
+labels are injective only on plain identifier components, not escaped names containing `.`). -/
 def execContext (args : ScaleArgs) : Exec.Context :=
   { mode := .tileScale, rounding := args.rounding, support := args.support,
-    allocs := args.allocs, cta := args.cta, consts := args.consts }
+    allocs := args.allocs, cta := args.cta, consts := args.consts,
+    storage := fun n => n.toString (escape := Bool.false) }
 
 /-- CUDA linear thread index within the CTA (`tx + nx * (ty + ny * tz)`). -/
 def linearThreadIdx (args : ScaleArgs) : Nat :=
