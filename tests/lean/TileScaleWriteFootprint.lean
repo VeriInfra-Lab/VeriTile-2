@@ -15,7 +15,18 @@ Negative cases: a builder that writes a buffer none of its operands names is not
 load event writes no cell.
 
 P17b: every continuation of the program's cut at the cursor stores only to `out`
-(`cursor_next_todo`, from `Unroll.program_next_todo`); the name half's coverage is computed. -/
+(`cursor_next_todo`, from `Unroll.program_next_todo`); the name half's coverage is computed.
+That cursor has no cut site, so `cursor_next_todo2` repeats it at a cursor that starts with a
+`T.sync_threads()` cut.
+
+P17c: with `out` pinned, no segment at the cursor writes a `counts` cell, for every library
+(`counts_cells`, from `Unroll.program_segment_cells`).
+
+#3001 review F1: a pin is a lookup, not a fixed name. At `cursorT`, `tx` is bound by an
+assignment before the segment (as K23's `tidL` binds it) and is not fixed, yet it is pinned
+(`tx_pinned`), so every global write of the segment is the cell `out[tx]` at a frame where `tx`
+is `1` (`tx_cells`). Controls: the old premise, which needed every pinned name fixed, is false
+there (the review's probe A, `tx_not_fixed`); code that rebinds `tx` is not `NoPinBind`. -/
 
 namespace TileScaleWriteFootprintTests
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -103,6 +114,124 @@ example : (Statement.invoke `T.put_warp []).namesCut = Bool.false := rfl
 /-- A phase binding binds no buffer. -/
 example (k : Int) : RegionsIn names ((`phase, .integer k) :: names) := RegionsIn.cons_integer _ _
 
+/-! Review follow-up F2 (#2985 delta review): a cursor whose code starts with a cut, so the
+continuations of `cursor_next_todo2` come from a real `T.sync_threads()` cut. -/
+
+/-- `T.sync_threads(); out[0] = counts[0]`. -/
+def cursorCut : Cursor :=
+  { names := names, fixed := [], floats := none, todo := .invoke `T.sync_threads [] :: body }
+
+example : Cursor.site [] (.invoke `T.sync_threads []) = Bool.true := rfl
+
+theorem cursor_next_todo2 (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) (σ : DistState) :
+    Cursor.Conts (fun q' => Statement.storeNamesL q'.todo ⊆ [`out])
+      ((Unroll.program ctx layout lib).next (.ok cursorCut) σ) :=
+  Unroll.program_next_todo cursorCut σ
+
+/-! P17c: cell-level writes. The same body at a cursor whose fixed names include `out`. With
+`out` pinned, no segment writes a `counts` cell, for every library, layout and state: the
+body has no call, and its one store selects a cell of `out`. -/
+
+def pins : List (Name × Expr.Scalar) := [(`out, .region (view "out"))]
+
+def cursorC : Cursor := { names := names, fixed := [`out, `counts], floats := none, todo := body }
+
+theorem counts_cells (ctx : Worker) (lib : Ops.Library)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (σ : DistState) (o : Nat) :
+    (⟨.global 0, ⟨"counts"⟩, o⟩ : Addr) ∉
+      ((Unroll.program ctx layout lib).segment (.ok cursorC)).writes σ := by
+  intro h
+  have hp : ∀ n v, (n, v) ∈ pins → cursorC.names.lookup n = some v := by
+    intro n v hm
+    simp only [pins, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hm
+    obtain ⟨rfl, rfl⟩ := hm
+    rfl
+  have hA : NoPinBind pins (Statement.subsL cursorC.todo) := by
+    intro s hs n hn
+    simp only [cursorC, body, Statement.subsL, Statement.subs, List.append_nil, List.mem_cons,
+      List.not_mem_nil, or_false] at hs
+    subst hs
+    simp [Statement.binders] at hn
+  rcases Unroll.program_segment_cells layout cursorC hp hA σ _ h with
+    hg | ⟨n, cs, hs, f, hf, hq⟩ | ⟨c, args, hc, -⟩
+  · exact hg 0 rfl
+  · rcases hs with ⟨x, hx⟩ | ⟨o', x, hx⟩
+    · simp only [cursorC, body, Statement.subsL, Statement.subs, List.append_nil, List.mem_cons,
+        List.not_mem_nil, or_false, Statement.assign.injEq, Place.index.injEq] at hx
+      obtain ⟨⟨rfl, -⟩, -⟩ := hx
+      have := (indexCell_pinned (r := view "out") hf (by simp [pins]) hq).2
+      simp [view] at this
+    · simp [cursorC, body, Statement.subsL, Statement.subs] at hx
+  · simp [cursorC, body, Statement.subsL, Statement.subs] at hc
+
+/-! #3001 review F1: a thread index bound by an assignment is pinned. -/
+
+/-- `tx` is bound by an assignment before the segment, not fixed; `out[tx] = 0` follows. -/
+def cursorT : Cursor :=
+  { names := (`tx, .integer 1) :: names, fixed := [`out, `counts], floats := none,
+    todo := [.assign (.index `out [.atIndex (.ident `tx)]) (.integer 0)] }
+
+def pinsT : List (Name × Expr.Scalar) := [(`out, .region (view "out")), (`tx, .integer 1)]
+
+theorem tx_pinned : ∀ n v, (n, v) ∈ pinsT → cursorT.names.lookup n = some v := by
+  intro n v hm
+  simp only [pinsT, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hm
+  rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+
+theorem tx_noPinBind : NoPinBind pinsT (Statement.subsL cursorT.todo) := by
+  intro s hs n hn
+  simp only [cursorT, Statement.subsL, Statement.subs, List.append_nil, List.mem_cons,
+    List.not_mem_nil, or_false] at hs
+  subst hs
+  simp [Statement.binders] at hn
+
+/-- Every global write of the segment at `cursorT`, for every library, layout and state, is the
+cell `out[tx]` at a frame that binds `out` to its buffer and `tx` to `1`. -/
+theorem tx_cells (ctx : Worker) (lib : Ops.Library)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (σ : DistState) {q : Addr}
+    (hq : q ∈ ((Unroll.program ctx layout lib).segment (.ok cursorT)).writes σ) (g : Nat)
+    (hg : q.space = .global g) :
+    ∃ f : Expr.Frame, f.names.lookup `tx = some (.integer 1) ∧
+      f.names.lookup `out = some (.region (view "out")) ∧
+      q ∈ Expr.indexCell f `out [.atIndex (.ident `tx)] := by
+  rcases Unroll.program_segment_cells layout cursorT tx_pinned tx_noPinBind σ _ hq with
+    hl | ⟨n, cs, hs, f, hf, hq'⟩ | ⟨c, args, hc, -⟩
+  · exact absurd hg (hl g)
+  · rcases hs with ⟨x, hx⟩ | ⟨o', x, hx⟩
+    · simp only [cursorT, Statement.subsL, Statement.subs, List.append_nil, List.mem_cons,
+        List.not_mem_nil, or_false, Statement.assign.injEq, Place.index.injEq] at hx
+      obtain ⟨⟨rfl, rfl⟩, -⟩ := hx
+      exact ⟨f, hf _ _ (by simp [pinsT]), hf _ _ (by simp [pinsT]), hq'⟩
+    · simp [cursorT, Statement.subsL, Statement.subs] at hx
+  · simp [cursorT, Statement.subsL, Statement.subs] at hc
+
+/-- Control (the review's probe A): `tx` is not a fixed name of `cursorT`, so the premise of the
+earlier form, which asked every pinned name to be fixed, is false there. -/
+theorem tx_not_fixed : ¬ ∀ n v, (n, v) ∈ pinsT → n ∈ cursorT.fixed := fun h =>
+  absurd (h `tx (.integer 1) (by simp [pinsT])) (by decide)
+
+/-- Control: code that rebinds `tx` is not `NoPinBind`. -/
+example : ¬ NoPinBind pinsT [.assign (.variable `tx) (.integer 2)] := fun h =>
+  h (.assign (.variable `tx) (.integer 2)) (by simp) `tx (by simp [Statement.binders]) (.integer 1)
+    (by simp [pinsT])
+
+#guard (Statement.update (.variable `tx) .add (.integer 1)).binders == [`tx]
+#guard (Statement.assign (.unpack [`a, `tx]) (.tuple [.integer 0, .integer 1])).binders == [`a, `tx]
+
+#axiomsClean TileScaleWriteFootprintTests.tx_cells
+#axiomsClean TileScaleWriteFootprintTests.tx_not_fixed
+#axiomsClean VeriTile.TileLang.Exec.step_pins
+#axiomsClean VeriTile.TileLang.Exec.assign_pins
+#axiomsClean VeriTile.TileLang.Scale.Unroll.dynamic_binder
+#axiomsClean TileScaleWriteFootprintTests.cursor_next_todo2
+#axiomsClean TileScaleWriteFootprintTests.counts_cells
+#axiomsClean VeriTile.TileLang.Exec.indexCell_pinned
+#axiomsClean VeriTile.TileLang.Exec.loopPlan_binders
+#axiomsClean VeriTile.TileLang.Exec.stmtFx_pin
+#axiomsClean VeriTile.TileLang.Scale.Unroll.walk_pin
+#axiomsClean VeriTile.TileLang.Scale.Unroll.program_segment_cells
+#axiomsClean VeriTile.TileLang.Scale.Cursor.resolveSt_value
 #axiomsClean VeriTile.TileLang.Scale.Unroll.walk_rest
 #axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_todo
 #axiomsClean VeriTile.TileLang.Scale.Unroll.cutIn_names

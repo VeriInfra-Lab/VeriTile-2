@@ -299,6 +299,48 @@ example : UnifiedLaunch.cutInWith validNamedSlot worker0 emptyLayout namedSyncTo
     cases hu
   · rfl
 
+-- Nested unrolled unit iteration containing `T.sync_warp()` exercises the `unitHead?` arm of
+-- `cutInWith` (covers Mutation M4: replacing `resolveCut slot` with `Cursor.resolveCut` there fails).
+private def nestedSyncWarpTodoCursor : Cursor :=
+  Cursor.start ⟨σ2, [(SyncCut.threadsName, .integer 128)], [], none⟩
+    [Unroll.unit `i 0 [.invoke `T.sync_warp []]]
+
+example : ∃ k, UnifiedLaunch.cutInWith {} worker0 emptyLayout nestedSyncWarpTodoCursor
+    (nestedSyncWarpTodoCursor.frame σ2) =
+    .ok (.emitGroup ⟨thread0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ [] k) := by
+  have hu : Unroll.unitHead? [] (Unroll.unit `i 0 [.invoke `T.sync_warp []]) =
+      some (`i, 0, [], .invoke `T.sync_warp [], []) := by
+    simp [Unroll.unitHead?, Unroll.unit, List.dropWhile, Unroll.replayable, Cursor.site,
+      Elab.isSyncCall, Macro.rebinds]
+    rfl
+  have hunit : Unroll.unitHead? [] (.invoke `T.sync_warp []) = none :=
+    Unroll.unitHead_site (by decide)
+  have hw : (Cursor.start (Unroll.enter (nestedSyncWarpTodoCursor.frame σ2) `i 0) [] []).resolveWarpBarrier []
+      (.invoke `T.sync_warp []) worker0.agent =
+      .ok (.emitGroup ⟨thread0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        fun _ => .ok ((Cursor.start (Unroll.enter (nestedSyncWarpTodoCursor.frame σ2) `i 0) [] []).warpBarrierNext
+          (.invoke `T.sync_warp []) 0)) := by
+    simpa [nestedSyncWarpTodoCursor, Unroll.enter, Cursor.start, Cursor.frame, worker0, mkArgs,
+      ScaleArgs.worker, ScaleArgs.execContext, ScaleArgs.threadAgent, ScaleArgs.warpIdx,
+      ScaleArgs.linearThreadIdx, cta0, thread0, Worker.agent] using
+      Cursor.resolveWarpBarrier_spec []
+        (Cursor.start (Unroll.enter (nestedSyncWarpTodoCursor.frame σ2) `i 0) [] [])
+        (.invoke `T.sync_warp [])
+        (c := cta0) (w := 0) (t := 0) (threads := 128) (k := 0)
+        (by decide) (by decide) (by decide) (by decide)
+  rw [UnifiedLaunch.cutInWith]
+  dsimp only [nestedSyncWarpTodoCursor, Cursor.start]
+  rw [hu]
+  dsimp only [Cursor.frame]
+  simp only [List.contains_nil, Bool.false_eq_true, ↓reduceIte]
+  rw [show (Exec.stmtsFx worker0 []).run
+      (Unroll.enter { memory := σ2, names := [(SyncCut.threadsName, .integer 128)] } `i 0) =
+      .ok (Unroll.enter (nestedSyncWarpTodoCursor.frame σ2) `i 0) from rfl]
+  simp only [hunit, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, UnifiedLaunch.resolveCut]
+  dsimp only [Cursor.start] at hw
+  rw [hw]
+  exact ⟨_, rfl⟩
+
 /-! ## 4. Refusal controls and elected-lane parameterization on `UnifiedLaunch.generatedStartAt` -/
 
 -- (a) #3005 P18 guard: non-identifier storage name refused fail-closed.

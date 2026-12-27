@@ -518,8 +518,9 @@ theorem walkWith_sound {slot : CutSlot} {ctx : Worker} {lib : Ops.Library}
       (fun _ hw => by cases hw) (fun _ hw => by cases hw)
       p.todo [] _ (Walk.leaf_sound (checkWith_memory slot ctx layout p []) []))
 
-/-- Footprint soundness of `UnifiedLaunch.programWith slot` under the named `CutSlot.Sound` premise. -/
-theorem programWith_sound {slot : CutSlot} (_hslot : slot.Sound) {ctx : Worker} {lib : Ops.Library}
+/-- Footprint soundness of `UnifiedLaunch.programWith slot` (holds for any `CutSlot`; `CutSlot.Sound`
+is used for the named-barrier emission invariant in `resolveCut_named_sound`). -/
+theorem programWith_sound {slot : CutSlot} {ctx : Worker} {lib : Ops.Library}
     (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat)
     (pc : Except String Cursor) (hs : ∀ p, pc = .ok p → Expr.Scoped ctx.agent p.names) :
@@ -683,7 +684,7 @@ theorem threadLaunchAt_start {ℓ fuel : Nat} {plan : Ops.FillPlan} {env : Dist.
 
 theorem threadLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
-    {signals : List Name} {floats : Option Expr.Floats} {slot : CutSlot} (hslot : slot.Sound)
+    {signals : List Name} {floats : Option Expr.Floats} {slot : CutSlot}
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((threadLaunchAt ℓ fuel plan env σ threads body signals floats slot).program actor).segment
@@ -694,7 +695,7 @@ theorem threadLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan} {env : 
   | some a =>
     by_cases heq : actor = a.threadAgent
     · simp only [heq, ↓reduceIte]
-      exact programWith_sound hslot (contractsSoundAt_threadLibraryAt a.worker plan)
+      exact programWith_sound (contractsSoundAt_threadLibraryAt a.worker plan)
         (thread_allocsScoped _ _ _) a.signalRegion fuel pc (fun p hp => hs a p hth hp)
     · simp only [heq, ↓reduceIte]
       constructor <;> simp [blocked]
@@ -753,14 +754,14 @@ theorem rewrittenLaunchAt_refused {ℓ fuel : Nat} {plan : Ops.FillPlan} {env : 
 theorem rewrittenLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {outer : List Name}
     {body : List Statement} {signals : List Name} {floats : Option Expr.Floats} {slot : CutSlot}
-    (hslot : slot.Sound) {allocs : Option (List Allocation)} {code : List Statement}
+    {allocs : Option (List Allocation)} {code : List Statement}
     (hb : launchBody outer body = .ok (allocs, code)) (actor : Agent)
     (pc : Except String Cursor)
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((rewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).program actor).segment
       pc).FootprintSound := by
   simp only [rewrittenLaunchAt, hb]
-  refine threadLaunchAt_footprints hslot actor pc fun a' p hth hp => ?_
+  refine threadLaunchAt_footprints actor pc fun a' p hth hp => ?_
   cases allocs with
   | none =>
     simp only [Nested.withAllocs] at hth

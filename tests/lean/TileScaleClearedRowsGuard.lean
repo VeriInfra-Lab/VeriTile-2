@@ -602,7 +602,7 @@ theorem k25_10_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
         (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r [1])).program actor).segment
       pc).FootprintSound :=
-  UnifiedLaunch.rewrittenLaunchAt_footprints (namedBarrierSlot_sound r (by decide)) hb actor pc hs
+  UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
 -- K25.12 (P4, DD:440) & K25.13 (P4, DD:442): `total_offset` / `num_tokens_to_recv` `T.tvm_warp_shuffle`
 #guard isOkC k25StartRecv fun c => !hasCallL `T.tvm_warp_shuffle c.todo
 #guard isOkC k25Start0 fun c => !hasCallL `T.tvm_warp_shuffle c.todo
@@ -725,7 +725,7 @@ theorem k26_9_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
         (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r [1])).program actor).segment
       pc).FootprintSound :=
-  UnifiedLaunch.rewrittenLaunchAt_footprints (namedBarrierSlot_sound r (by decide)) hb actor pc hs
+  UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
 -- K26.10 (P4, DD:663): `if T.shuffle_elect(96):`
 #guard isOkC (startOf k26P 768 0 96) fun c => !ShuffleElect.hasElectL c.todo
 -- K26.11 (P4, DD:682) & K26.12 (P4, DD:684): `T.tvm_warp_shuffle`

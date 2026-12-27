@@ -487,22 +487,31 @@ def step (f : Frame) : Statement → Except String Frame
     assign f dst (← binary f.floats op old (← eval f x))
   | _ => throw "expected an assignment in the expression kernel"
 
-private def dims : Value → Except String (List Nat)
+private def dims (shape : Value) (consts : List (Name × Scalar) := []) : Except String (List Nat) :=
+  match shape with
   | .list xs | .tuple xs => xs.mapM fun
     | .integer n => pure n
+    | .binary .add (.integer m) (.integer n) => pure (m + n)
+    | .ident n => match consts.lookup n with
+      | some (.integer (.ofNat k)) => pure k
+      | _ => throw "shape needs specialization"
     | _ => throw "shape needs specialization"
   | _ => throw "expected a tensor shape"
 
-private def region (base : Addr) (shape ty : Value) : Except String Scalar := do
-  let axes := denseAxes (← dims shape)
+/-- Align with `Exec.region` (#2804): resolve integer factory captures from `consts` (and one
+literal sum `m + n`) and accept both `T.<dtype>` identifiers and TVM dtype strings. -/
+private def region (base : Addr) (shape ty : Value) (consts : List (Name × Scalar) := []) :
+    Except String Scalar := do
+  let axes := denseAxes (← dims shape consts)
   let (dtype, int64) ← match ty with
-    | .ident `T.int32 => pure (TileDType.int, false)
-    | .ident `T.int64 => pure (.int, true)
-    | .ident `T.bool => pure (.bool, false)
-    | .ident `T.float32 => pure (.fp32, false)
-    | .ident `T.float16 => pure (.fp16, false)
-    | .ident `T.bfloat16 => pure (.bf16, false)
-    | _ => throw "expected one of the six admitted tensor dtypes"
+    | .ident `T.uint32 | .string "uint32" => pure (TileDType.nat, false)
+    | .ident `T.int32 | .string "int32" => pure (TileDType.int, false)
+    | .ident `T.int64 | .string "int64" => pure (.int, true)
+    | .ident `T.bool | .string "bool" => pure (.bool, false)
+    | .ident `T.float32 | .string "float32" => pure (.fp32, false)
+    | .ident `T.float16 | .string "float16" => pure (.fp16, false)
+    | .ident `T.bfloat16 | .string "bfloat16" => pure (.bf16, false)
+    | _ => throw "unsupported tensor dtype"
   return .region ⟨base, axes, dtype, int64⟩
 
 private def globalTensor (rank : Nat) (decl : Name × Value × Value) : Except String (Name × Scalar) := do
@@ -527,6 +536,17 @@ private def deviceStep (allocs : List Allocation) (cta : Cta) (thread : Nat)
         | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
         | _ => throw "expected a shaped element allocation"
       let region ← region (a.addr cta thread 0) shape ty
+      return {f with names := (name, region) :: f.names, fixed := name :: f.fixed}
+  step f stmt
+
+private def deviceStepWith (allocs : List Allocation) (cta : Cta) (thread : Nat)
+    (consts : List (Name × Scalar)) (f : Frame) (stmt : Statement) : Except String Frame := do
+  if let .assign (.variable name) (.call _ _) := stmt then
+    if let some a := allocs.find? (·.name == name) then
+      let (shape, ty) ← match a.form with
+        | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)
+        | _ => throw "expected a shaped element allocation"
+      let region ← region (a.addr cta thread 0) shape ty consts
       return {f with names := (name, region) :: f.names, fixed := name :: f.fixed}
   step f stmt
 
@@ -604,7 +624,8 @@ are checked when the source actually loads or stores. The caller chooses an
 in-grid CTA and a linear thread index within its declared block. Without `floats`
 the evaluator refuses floating expressions; `Program.evalFloatThread` supplies them. -/
 def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
-    (s : DistState) (floats : Option Expr.Floats := none) : Except String DistState := do
+    (s : DistState) (floats : Option Expr.Floats := none)
+    (consts : List (Name × Expr.Scalar) := []) : Except String DistState := do
   unless p.mode == .tileLang && p.accepted do throw "program outside the admitted TileLang syntax"
   let .direct proc := p.definition | throw "specialize the kernel factory first"
   let pre := Params.preludeOf proc.body
@@ -637,7 +658,9 @@ def Program.evalExprThread (p : Program) (cta : Cta) (thread : Nat)
     let .integer extent := e | throw "grid needs specialization"
     unless i < extent && extent ≤ 2^31 do throw "CTA outside int32 grid"
     names := (b,.integer i) :: names
-  return (← body.foldlM (Expr.deviceStep allocs cta thread) ⟨s,names,fixed,floats⟩).memory
+  return (← body.foldlM (match consts with
+    | [] => Expr.deviceStep allocs cta thread
+    | _ => Expr.deviceStepWith allocs cta thread consts) ⟨s,names,fixed,floats⟩).memory
 
 /-- The evaluator with floating scalars under the rounding model `R` (#1296): real-number
 semantics, rounding abstracted at cast and store, no claim about IEEE or GPU behaviour.
