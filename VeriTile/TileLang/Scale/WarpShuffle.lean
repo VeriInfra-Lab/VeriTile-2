@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.WarpOps
+import VeriTile.TileLang.Scale.ThreadReturn
 
 /-! UNSIGNED (#2804 F6b). Warp exchanges in a TileScale thread body: `T.tvm_warp_shuffle`, its
 `_up`/`_down` forms, `T.warp_any`, and (#2804 P14) `T.warp_reduce_sum`.
@@ -177,25 +178,232 @@ structure Site where
   /-- The source lane (`idx`) or the delta (`up`, `down`). -/
   arg : Value
 
+def split5 : List Argument → Option (Value × Value × Value × Value × Value)
+  | .pos m :: r1 => match r1 with
+    | .pos v :: r2 => match r2 with
+      | .pos s :: r3 => match r3 with
+        | .pos w :: r4 => match r4 with
+          | [.pos z] => some (m, v, s, w, z)
+          | _ => none
+        | _ => none
+      | _ => none
+    | _ => none
+  | _ => none
+
+def parseShuffle (k : Kind) (args : List Argument) : Except String Site := do
+  let some (m, v, s, w, z) := split5 args
+    | throw "warp shuffle takes mask, value, lane, width and warp size"
+  unless fullMask m do throw maskRefusal
+  unless (match w, z with | .integer 32, .integer 32 => Bool.true | _, _ => Bool.false) do
+    throw "warp shuffle needs width and warp size 32"
+  if k != .idx then
+    unless (match s with | .integer n => decide (n < 32) | _ => Bool.false) do throw deltaRefusal
+  return ⟨k, v, s⟩
+
 /-- The pinned argument lists: `(mask, var, lane, width, warp_size)` and `(value, mask=-1)`. -/
 def parse (c : Name) (args : List Argument) : Except String Site := do
   if isReduce c && c != `T.warp_reduce_sum then throw reduceKindRefusal
   let some k := kindOf c | throw "not a warp exchange"
-  match k, args with
-  | .sum, [.pos v] | .sum, [.keyword `value v] => return ⟨.sum, v, .integer 0⟩
-  | .sum, _ => throw reduceArgsRefusal
-  | .any, [.pos v] => return ⟨.any, v, .integer 0⟩
-  | .any, [.pos v, .pos m] | .any, [.pos v, .keyword `mask m] =>
-    unless fullMask m do throw maskRefusal
-    return ⟨.any, v, .integer 0⟩
-  | .any, _ => throw "warp_any takes a value and a mask"
-  | k, [.pos m, .pos v, .pos s, .pos w, .pos z] =>
-    unless fullMask m do throw maskRefusal
-    unless w == .integer 32 && z == .integer 32 do throw "warp shuffle needs width and warp size 32"
-    if k != .idx then
-      unless (match s with | .integer n => decide (n < 32) | _ => Bool.false) do throw deltaRefusal
-    return ⟨k, v, s⟩
-  | _, _ => throw "warp shuffle takes mask, value, lane, width and warp size"
+  match k with
+  | .sum =>
+    match args with
+    | [.pos v] | [.keyword `value v] => return ⟨.sum, v, .integer 0⟩
+    | _ => throw reduceArgsRefusal
+  | .any =>
+    match args with
+    | [.pos v] => return ⟨.any, v, .integer 0⟩
+    | [.pos v, .pos m] | [.pos v, .keyword `mask m] =>
+      unless fullMask m do throw maskRefusal
+      return ⟨.any, v, .integer 0⟩
+    | _ => throw "warp_any takes a value and a mask"
+  | k => parseShuffle k args
+
+/-! ## Kernel-reducible `Value` equality -/
+
+mutual
+/-- Kernel-reducible structural equality on `Value` (the derived `BEq Value` is `partial`). -/
+def valueEq : Value → Value → Bool
+  | .ident a, .ident b => a == b
+  | .integer a, .integer b => a == b
+  | .decimal a, .decimal b => a == b
+  | .string a, .string b => a == b
+  | .boolean a, .boolean b => a == b
+  | .tuple xs, .tuple ys => valueListEq xs ys
+  | .list xs, .list ys => valueListEq xs ys
+  | .index b1 c1, .index b2 c2 => b1 == b2 && indexListEq c1 c2
+  | .neg x, .neg y => valueEq x y
+  | .not x, .not y => valueEq x y
+  | .binary o1 x1 y1, .binary o2 x2 y2 => o1 == o2 && valueEq x1 x2 && valueEq y1 y2
+  | .conditional a1 b1 c1, .conditional a2 b2 c2 =>
+    valueEq a1 a2 && valueEq b1 b2 && valueEq c1 c2
+  | .call c1 a1, .call c2 a2 => c1 == c2 && argListEq a1 a2
+  | .layout s1 cs1 m1, .layout s2 cs2 m2 => valueEq s1 s2 && cs1 == cs2 && valueEq m1 m2
+  | .layoutMap b1 l1, .layoutMap b2 l2 => b1 == b2 && valueEq l1 l2
+  | _, _ => Bool.false
+
+def valueListEq : List Value → List Value → Bool
+  | [], [] => Bool.true
+  | x :: xs, y :: ys => valueEq x y && valueListEq xs ys
+  | _, _ => Bool.false
+
+def argListEq : List Argument → List Argument → Bool
+  | [], [] => Bool.true
+  | .pos x :: xs, .pos y :: ys => valueEq x y && argListEq xs ys
+  | .keyword k1 x :: xs, .keyword k2 y :: ys => k1 == k2 && valueEq x y && argListEq xs ys
+  | _, _ => Bool.false
+
+def indexListEq : List Index → List Index → Bool
+  | [], [] => Bool.true
+  | .atIndex x :: xs, .atIndex y :: ys => valueEq x y && indexListEq xs ys
+  | .slice a1 b1 :: xs, .slice a2 b2 :: ys =>
+    (match a1, a2 with | none, none => Bool.true | some x, some y => valueEq x y | _, _ => Bool.false) &&
+    (match b1, b2 with | none, none => Bool.true | some x, some y => valueEq x y | _, _ => Bool.false) &&
+    indexListEq xs ys
+  | _, _ => Bool.false
+end
+
+private theorem binary_beq_iff (a b : Binary) : (a == b) = Bool.true ↔ a = b := by
+  cases a <;> cases b <;> constructor <;> intro h <;> first | rfl | cases h
+
+mutual
+/-- `valueEq` is exact structural equality on `Value` (#2975 review follow-up). -/
+theorem valueEq_iff : ∀ a b : Value, valueEq a b = Bool.true ↔ a = b
+  | .ident a, .ident b => by simp [valueEq]
+  | .integer a, .integer b => by simp [valueEq]
+  | .decimal a, .decimal b => by simp [valueEq]
+  | .string a, .string b => by simp [valueEq]
+  | .boolean a, .boolean b => by simp [valueEq]
+  | .tuple xs, .tuple ys => by simp [valueEq, valueListEq_iff xs ys]
+  | .list xs, .list ys => by simp [valueEq, valueListEq_iff xs ys]
+  | .index b1 c1, .index b2 c2 => by simp [valueEq, indexListEq_iff c1 c2]
+  | .neg x, .neg y => by simp [valueEq, valueEq_iff x y]
+  | .not x, .not y => by simp [valueEq, valueEq_iff x y]
+  | .binary o1 x1 y1, .binary o2 x2 y2 => by
+    simp [valueEq, binary_beq_iff o1 o2, valueEq_iff x1 x2, valueEq_iff y1 y2, and_assoc]
+  | .conditional a1 b1 c1, .conditional a2 b2 c2 => by
+    simp [valueEq, valueEq_iff a1 a2, valueEq_iff b1 b2, valueEq_iff c1 c2, and_assoc]
+  | .call c1 a1, .call c2 a2 => by simp [valueEq, argListEq_iff a1 a2]
+  | .layout s1 cs1 m1, .layout s2 cs2 m2 => by
+    simp [valueEq, valueEq_iff s1 s2, valueEq_iff m1 m2, and_assoc]
+  | .layoutMap b1 l1, .layoutMap b2 l2 => by simp [valueEq, valueEq_iff l1 l2]
+  | .ident _, .integer _ | .ident _, .decimal _ | .ident _, .string _ | .ident _, .boolean _
+  | .ident _, .tuple _ | .ident _, .list _ | .ident _, .index _ _ | .ident _, .neg _
+  | .ident _, .not _ | .ident _, .binary _ _ _ | .ident _, .conditional _ _ _
+  | .ident _, .call _ _ | .ident _, .layout _ _ _ | .ident _, .layoutMap _ _
+  | .integer _, .ident _ | .integer _, .decimal _ | .integer _, .string _ | .integer _, .boolean _
+  | .integer _, .tuple _ | .integer _, .list _ | .integer _, .index _ _ | .integer _, .neg _
+  | .integer _, .not _ | .integer _, .binary _ _ _ | .integer _, .conditional _ _ _
+  | .integer _, .call _ _ | .integer _, .layout _ _ _ | .integer _, .layoutMap _ _
+  | .decimal _, .ident _ | .decimal _, .integer _ | .decimal _, .string _ | .decimal _, .boolean _
+  | .decimal _, .tuple _ | .decimal _, .list _ | .decimal _, .index _ _ | .decimal _, .neg _
+  | .decimal _, .not _ | .decimal _, .binary _ _ _ | .decimal _, .conditional _ _ _
+  | .decimal _, .call _ _ | .decimal _, .layout _ _ _ | .decimal _, .layoutMap _ _
+  | .string _, .ident _ | .string _, .integer _ | .string _, .decimal _ | .string _, .boolean _
+  | .string _, .tuple _ | .string _, .list _ | .string _, .index _ _ | .string _, .neg _
+  | .string _, .not _ | .string _, .binary _ _ _ | .string _, .conditional _ _ _
+  | .string _, .call _ _ | .string _, .layout _ _ _ | .string _, .layoutMap _ _
+  | .boolean _, .ident _ | .boolean _, .integer _ | .boolean _, .decimal _ | .boolean _, .string _
+  | .boolean _, .tuple _ | .boolean _, .list _ | .boolean _, .index _ _ | .boolean _, .neg _
+  | .boolean _, .not _ | .boolean _, .binary _ _ _ | .boolean _, .conditional _ _ _
+  | .boolean _, .call _ _ | .boolean _, .layout _ _ _ | .boolean _, .layoutMap _ _
+  | .tuple _, .ident _ | .tuple _, .integer _ | .tuple _, .decimal _ | .tuple _, .string _
+  | .tuple _, .boolean _ | .tuple _, .list _ | .tuple _, .index _ _ | .tuple _, .neg _
+  | .tuple _, .not _ | .tuple _, .binary _ _ _ | .tuple _, .conditional _ _ _
+  | .tuple _, .call _ _ | .tuple _, .layout _ _ _ | .tuple _, .layoutMap _ _
+  | .list _, .ident _ | .list _, .integer _ | .list _, .decimal _ | .list _, .string _
+  | .list _, .boolean _ | .list _, .tuple _ | .list _, .index _ _ | .list _, .neg _
+  | .list _, .not _ | .list _, .binary _ _ _ | .list _, .conditional _ _ _
+  | .list _, .call _ _ | .list _, .layout _ _ _ | .list _, .layoutMap _ _
+  | .index _ _, .ident _ | .index _ _, .integer _ | .index _ _, .decimal _ | .index _ _, .string _
+  | .index _ _, .boolean _ | .index _ _, .tuple _ | .index _ _, .list _ | .index _ _, .neg _
+  | .index _ _, .not _ | .index _ _, .binary _ _ _ | .index _ _, .conditional _ _ _
+  | .index _ _, .call _ _ | .index _ _, .layout _ _ _ | .index _ _, .layoutMap _ _
+  | .neg _, .ident _ | .neg _, .integer _ | .neg _, .decimal _ | .neg _, .string _
+  | .neg _, .boolean _ | .neg _, .tuple _ | .neg _, .list _ | .neg _, .index _ _
+  | .neg _, .not _ | .neg _, .binary _ _ _ | .neg _, .conditional _ _ _
+  | .neg _, .call _ _ | .neg _, .layout _ _ _ | .neg _, .layoutMap _ _
+  | .not _, .ident _ | .not _, .integer _ | .not _, .decimal _ | .not _, .string _
+  | .not _, .boolean _ | .not _, .tuple _ | .not _, .list _ | .not _, .index _ _
+  | .not _, .neg _ | .not _, .binary _ _ _ | .not _, .conditional _ _ _
+  | .not _, .call _ _ | .not _, .layout _ _ _ | .not _, .layoutMap _ _
+  | .binary _ _ _, .ident _ | .binary _ _ _, .integer _ | .binary _ _ _, .decimal _ | .binary _ _ _, .string _
+  | .binary _ _ _, .boolean _ | .binary _ _ _, .tuple _ | .binary _ _ _, .list _ | .binary _ _ _, .index _ _
+  | .binary _ _ _, .neg _ | .binary _ _ _, .not _ | .binary _ _ _, .conditional _ _ _
+  | .binary _ _ _, .call _ _ | .binary _ _ _, .layout _ _ _ | .binary _ _ _, .layoutMap _ _
+  | .conditional _ _ _, .ident _ | .conditional _ _ _, .integer _ | .conditional _ _ _, .decimal _ | .conditional _ _ _, .string _
+  | .conditional _ _ _, .boolean _ | .conditional _ _ _, .tuple _ | .conditional _ _ _, .list _ | .conditional _ _ _, .index _ _
+  | .conditional _ _ _, .neg _ | .conditional _ _ _, .not _ | .conditional _ _ _, .binary _ _ _
+  | .conditional _ _ _, .call _ _ | .conditional _ _ _, .layout _ _ _ | .conditional _ _ _, .layoutMap _ _
+  | .call _ _, .ident _ | .call _ _, .integer _ | .call _ _, .decimal _ | .call _ _, .string _
+  | .call _ _, .boolean _ | .call _ _, .tuple _ | .call _ _, .list _ | .call _ _, .index _ _
+  | .call _ _, .neg _ | .call _ _, .not _ | .call _ _, .binary _ _ _ | .call _ _, .conditional _ _ _
+  | .call _ _, .layout _ _ _ | .call _ _, .layoutMap _ _
+  | .layout _ _ _, .ident _ | .layout _ _ _, .integer _ | .layout _ _ _, .decimal _ | .layout _ _ _, .string _
+  | .layout _ _ _, .boolean _ | .layout _ _ _, .tuple _ | .layout _ _ _, .list _ | .layout _ _ _, .index _ _
+  | .layout _ _ _, .neg _ | .layout _ _ _, .not _ | .layout _ _ _, .binary _ _ _ | .layout _ _ _, .conditional _ _ _
+  | .layout _ _ _, .call _ _ | .layout _ _ _, .layoutMap _ _
+  | .layoutMap _ _, .ident _ | .layoutMap _ _, .integer _ | .layoutMap _ _, .decimal _ | .layoutMap _ _, .string _
+  | .layoutMap _ _, .boolean _ | .layoutMap _ _, .tuple _ | .layoutMap _ _, .list _ | .layoutMap _ _, .index _ _
+  | .layoutMap _ _, .neg _ | .layoutMap _ _, .not _ | .layoutMap _ _, .binary _ _ _ | .layoutMap _ _, .conditional _ _ _
+  | .layoutMap _ _, .call _ _ | .layoutMap _ _, .layout _ _ _ => by simp [valueEq]
+
+theorem valueListEq_iff : ∀ xs ys : List Value, valueListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [valueListEq]
+  | x :: xs, y :: ys => by simp [valueListEq, valueEq_iff x y, valueListEq_iff xs ys]
+  | [], _ :: _ | _ :: _, [] => by simp [valueListEq]
+
+theorem argListEq_iff : ∀ xs ys : List Argument, argListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [argListEq]
+  | .pos x :: xs, .pos y :: ys => by simp [argListEq, valueEq_iff x y, argListEq_iff xs ys]
+  | .keyword k1 x :: xs, .keyword k2 y :: ys => by
+    simp [argListEq, valueEq_iff x y, argListEq_iff xs ys, and_assoc]
+  | [], _ :: _ | _ :: _, []
+  | .pos _ :: _, .keyword _ _ :: _ | .keyword _ _ :: _, .pos _ :: _ => by simp [argListEq]
+
+theorem indexListEq_iff : ∀ xs ys : List Index, indexListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [indexListEq]
+  | .atIndex x :: xs, .atIndex y :: ys => by simp [indexListEq, valueEq_iff x y, indexListEq_iff xs ys]
+  | .slice a1 b1 :: xs, .slice a2 b2 :: ys => by
+    cases a1 with
+    | none =>
+      cases a2 with
+      | none =>
+        cases b1 with
+        | none => cases b2 <;> simp [indexListEq, indexListEq_iff xs ys]
+        | some u =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some v => simp [indexListEq, valueEq_iff u v, indexListEq_iff xs ys]
+      | some _ => unfold indexListEq; simp
+    | some x =>
+      cases a2 with
+      | none => unfold indexListEq; simp
+      | some y =>
+        cases b1 with
+        | none => cases b2 <;> simp [indexListEq, valueEq_iff x y, indexListEq_iff xs ys]
+        | some u =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some v =>
+            simp [indexListEq, valueEq_iff x y, valueEq_iff u v, indexListEq_iff xs ys, and_assoc]
+  | [], _ :: _ | _ :: _, []
+  | .atIndex _ :: _, .slice _ _ :: _ | .slice _ _ :: _, .atIndex _ :: _ => by simp [indexListEq]
+end
+
+def optValueEq : Option Value → Option Value → Bool
+  | none, none => Bool.true
+  | some x, some y => valueEq x y
+  | _, _ => Bool.false
+
+def valMem (xs : List Value) (v : Value) : Bool :=
+  xs.any (valueEq v)
+
+def valEraseDupsAux (seen : List Value) : List Value → List Value
+  | [] => []
+  | x :: xs => if valMem seen x then valEraseDupsAux seen xs else x :: valEraseDupsAux (x :: seen) xs
+
+def valEraseDups (xs : List Value) : List Value :=
+  valEraseDupsAux [] xs
 
 /-! ## Convergence and source-lane check -/
 
@@ -205,11 +413,18 @@ inductive Dep where
   | uni
   | thr (k : Option Value)
   | var
-  deriving BEq
+
+def Dep.beq : Dep → Dep → Bool
+  | .uni, .uni => Bool.true
+  | .thr a, .thr b => optValueEq a b
+  | .var, .var => Bool.true
+  | _, _ => Bool.false
+
+instance : BEq Dep := ⟨Dep.beq⟩
 
 def Dep.join : Dep → Dep → Dep
   | .uni, d | d, .uni => d
-  | .thr a, .thr b => if a == b then .thr a else .var
+  | .thr a, .thr b => if optValueEq a b then .thr a else .var
   | _, _ => .var
 
 /-- Calls whose value depends on the lane. -/
@@ -288,7 +503,7 @@ structure St where
 abbrev M := StateT St (Except String)
 
 def need (ps : List Value) : M Unit :=
-  modify fun s => {s with pending := s.pending ++ ps.filter (!s.pending.contains ·)}
+  modify fun s => {s with pending := s.pending ++ ps.filter (!valMem s.pending ·)}
 
 def depOf (n : Name) : M Dep := do
   let s ← get
@@ -352,7 +567,7 @@ warp-uniform conditions. -/
 abbrev Ctx := Option (List Value)
 
 def Ctx.under (cx : Ctx) : Dep × List Value → Ctx
-  | (.uni, ps) => cx.map fun qs => (qs ++ ps).eraseDups
+  | (.uni, ps) => cx.map fun qs => valEraseDups (qs ++ ps)
   | _ => none
 
 def setDep (n : Name) (d : Dep) (ps : List Value := []) : M Unit :=
@@ -380,10 +595,24 @@ def strayArgs (args : List Argument) : M Unit := do
 
 /-- A branch arm that the lowering at this thread decides (F6, `T.shuffle_elect`). -/
 def decided (ℓ : Nat) (threads : List Nat) (t : Nat) (c : Value) : Option Bool :=
-  match WarpOps.lowerV ℓ threads t c with
-  | .ok (.boolean b) => some b
-  | .ok (.binary .and _ (.boolean Bool.false)) => some Bool.false
-  | _ => none
+  if mentions (fun n => n == `T.shuffle_elect || WarpOps.isShuffle n) c then
+    match WarpOps.lowerV ℓ threads t c with
+    | .ok (.boolean b) => some b
+    | .ok (.binary .and _ (.boolean Bool.false)) => some Bool.false
+    | _ => none
+  else
+    match c with
+    | .boolean b => some b
+    | .binary .and _ (.boolean Bool.false) => some Bool.false
+    | _ => none
+
+/-- Check that every scalar in `ns` has been stored before this exchange site. -/
+def checkStored (t : Nat) : List Name → M Unit
+  | [] => pure ()
+  | n :: ns => do
+    unless (← get).stored.contains n do
+      throw s!"warp exchange source lane {t % 32} reads {n} before its first store"
+    checkStored t ns
 
 /-- One site at thread `t`: converged control, a pinned argument list, and source-lane stores.
 The premises of the context become launch premises. -/
@@ -392,15 +621,13 @@ def visit (t : Nat) (cx : Ctx) (c : Name) (args : List Argument) : M (Dep × Lis
   if s.gone || s.jumped then throw exitRefusal
   let some ps := cx | throw divergentRefusal
   let x ← parse c args
-  modify fun s => {s with premises := s.premises ++ ps.filter (!s.premises.contains ·)}
+  modify fun s => {s with premises := s.premises ++ ps.filter (!valMem s.premises ·)}
   -- Lane `t % 32` is a source unless the site is a broadcast from another literal lane.
   let source := match x.kind, x.arg with
     | .idx, .integer n => n % 32 == t % 32
     | _, _ => Bool.true
   if source then
-    for n in ← operandScalars x.operand do
-      unless (← get).stored.contains n do
-        throw s!"warp exchange source lane {t % 32} reads {n} before its first store"
+    checkStored t (← operandScalars x.operand)
   match x.kind with
   | .any | .sum => pure (.uni, [])
   | .idx => do
@@ -416,7 +643,7 @@ def exchangeCall : Value → Option (Name × List Argument)
 def assignTo (cx : Ctx) (n : Name) : Dep × List Value → M Unit
   | (d, ps) => do
     match cx with
-    | some qs => setDep n d (qs ++ ps).eraseDups
+    | some qs => setDep n d (valEraseDups (qs ++ ps))
     | none => setDep n .var
     modify fun s => if s.declared.contains n && !s.stored.contains n then
       {s with stored := n :: s.stored} else s
@@ -427,7 +654,7 @@ def joinEnv (a b : List (Name × Dep)) : List (Name × Dep) :=
 
 def joinGiven (a b : List (Name × List Value)) : List (Name × List Value) :=
   ((a.map (·.1)) ++ (b.map (·.1))).eraseDups.map fun n =>
-    (n, (((a.lookup n).getD []) ++ ((b.lookup n).getD [])).eraseDups)
+    (n, valEraseDups (((a.lookup n).getD []) ++ ((b.lookup n).getD [])))
 
 def St.snap (s : St) : Snap := ⟨s.env, s.given, s.stored⟩
 
@@ -445,7 +672,7 @@ def sameHead (a b : St) : Bool :=
     (a.env.lookup n).getD .uni == (b.env.lookup n).getD .uni &&
     let x := (a.given.lookup n).getD []
     let y := (b.given.lookup n).getD []
-    x.all y.contains && y.all x.contains
+    x.all (valMem y) && y.all (valMem x)
 
 /-- shortcut: a loop that needs more passes is refused by name; derive the bound from the body
 (2 steps per name, one per premise) if a real site needs more. -/
@@ -477,117 +704,167 @@ def exitLoop (s0 : St) : M Unit := do
   set {s1 with env := x.env, given := x.given, stored := x.stored, declared := s0.declared
                jumped := s0.jumped, brk := s0.brk}
 
-mutual
-def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : Statement → M Unit
-  | .assign (.variable n) v => do
-    if let some (c, args) := exchangeCall v then
-      if c == `T.warp_any then throw voteRefusal
-      assignTo cx n (← visit t cx c args)
-    else
-      stray v
-      match v with
-      | .call `T.alloc_var args => do
-        setDep n .uni
-        let init := args.any fun | .keyword `init _ => Bool.true | _ => Bool.false
-        modify fun s => {s with declared := n :: s.declared.filter (· != n)}
-        modify fun s => {s with stored := if init then n :: s.stored else s.stored.filter (· != n)}
-      | _ => assignTo cx n (← classify v)
-  -- #2804 P14: `x[0] = T.warp_reduce_sum(v)`, the F14 cell form of an alloc_var scalar `x`.
-  | .assign (.index n [.atIndex (.integer 0)]) v@(.call c args) => do
-    if isReduce c then
-      assignTo cx n (← visit t cx c args)
-    else
-      stray v
-      assignTo cx n (← classify (.binary .add (.ident n) v))
-  | .assign (.index n _) v | .update (.variable n) _ v | .update (.index n _) _ v => do
-    stray v
-    let (d, ps) ← classify (.binary .add (.ident n) v)
-    assignTo cx n (d, ps)
-  -- #2804 P14: `(a, b) = (x, y)` binds each name to its component, all evaluated first. Any
-  -- other unpacking gives every name the class of the whole value (#2804 P7, conservative).
-  | .assign (.unpack ns) v => do
+/-- Extract `T.warp_any` arguments when `c` is a `while T.warp_any(...)` condition. -/
+private def warpAnyArgs (c : Value) : Option (List Argument) :=
+  match exchangeCall c with
+  | some (`T.warp_any, args) => some args
+  | _ => none
+
+private def strayIf (b : Bool) (c : Value) : M Unit :=
+  if b then stray c else pure ()
+
+/-- Head computation for a `while` loop (`T.warp_any` vote or plain condition). -/
+def whileHead (t : Nat) (cx : Ctx) (s0 : St) (vote : Option (List Argument)) (c : Value) : M Ctx :=
+  match vote with
+  | some args => do
+    -- Lanes that took a `continue` rejoin at the vote (`__any_sync`); a returned lane does not.
+    modify fun s => {s with jumped := s0.jumped}
+    let _ ← visit t cx `T.warp_any args
+    pure cx
+  | none => do return cx.under (← classify c)
+
+private def reduceSite? : List Index → Value → Option (Name × List Argument)
+  | [.atIndex (.integer 0)], .call c args => if isReduce c then some (c, args) else none
+  | _, _ => none
+
+private def walkAssignVar (t : Nat) (cx : Ctx) (n : Name) (v : Value) : M Unit :=
+  match exchangeCall v with
+  | some (c, args) => do
+    if c == `T.warp_any then throw voteRefusal
+    assignTo cx n (← visit t cx c args)
+  | none => do
     stray v
     match v with
-    | .tuple xs =>
-      if xs.length = ns.length then
-        let ds ← xs.mapM classify
-        (ns.zip ds).forM fun (n, d) => assignTo cx n d
-      else
+    | .call `T.alloc_var args => do
+      setDep n .uni
+      let init := args.any fun | .keyword `init _ => Bool.true | _ => Bool.false
+      modify fun s => {s with declared := n :: s.declared.filter (· != n)}
+      modify fun s => {s with stored := if init then n :: s.stored else s.stored.filter (· != n)}
+    | _ => assignTo cx n (← classify v)
+
+private def walkAssignIdx (t : Nat) (cx : Ctx) (n : Name) (cs : List Index) (v : Value) : M Unit :=
+  match reduceSite? cs v with
+  | some (c, args) => do assignTo cx n (← visit t cx c args)
+  | none => do
+    stray v
+    assignTo cx n (← classify (.binary .add (.ident n) v))
+
+mutual
+/-- Statement/list recursion depth bound for `walkSFuel` / `walkLFuel`. -/
+def stmtDepth : Statement → Nat
+  | .branch _ y n => 1 + max (listDepth y) (listDepth n)
+  | .loop _ _ _ body | .whileLoop _ body | .kernel _ _ body | .role _ body => 1 + listDepth body
+  | _ => 1
+
+def listDepth : List Statement → Nat
+  | [] => 1
+  | s :: ss => 1 + max (stmtDepth s) (listDepth ss)
+end
+
+mutual
+def walkSFuel : Nat → Nat → List Nat → Nat → Ctx → Statement → M Unit
+  | 0, _, _, _, _, _ => pure ()
+  | fuel + 1, ℓ, threads, t, cx, s =>
+    match s with
+    | .assign (.variable n) v => walkAssignVar t cx n v
+    -- #2804 P14: `x[0] = T.warp_reduce_sum(v)`, the F14 cell form of an alloc_var scalar `x`.
+    | .assign (.index n cs) v => walkAssignIdx t cx n cs v
+    | .update dst _ v =>
+      match dst with
+      | .variable n | .index n _ => do
+        stray v
+        let (d, ps) ← classify (.binary .add (.ident n) v)
+        assignTo cx n (d, ps)
+      | .unpack _ => pure ()
+    -- #2804 P14: `(a, b) = (x, y)` binds each name to its component, all evaluated first. Any
+    -- other unpacking gives every name the class of the whole value (#2804 P7, conservative).
+    | .assign (.unpack ns) v => do
+      stray v
+      match v with
+      | .tuple xs =>
+        if xs.length = ns.length then
+          let ds ← xs.mapM classify
+          (ns.zip ds).forM fun (n, d) => assignTo cx n d
+        else
+          let d ← classify v
+          ns.forM fun n => assignTo cx n d
+      | _ =>
         let d ← classify v
         ns.forM fun n => assignTo cx n d
-    | _ =>
-      let d ← classify v
-      ns.forM fun n => assignTo cx n d
-  | .ret v => do
-    stray v
-    if cx.isNone then modify fun s => {s with gone := Bool.true}
-  | .invoke `T.ld args => do
-    strayArgs args
-    match args with
-    | _ :: .pos (.ident n) :: _ => assignTo cx n (.var, [])
-    -- #2804 P12: the F14 cell form `x[0]` of an alloc_var scalar `x` (the generated body).
-    | _ :: .pos (.index n [.atIndex (.integer 0)]) :: _ => assignTo cx n (.var, [])
-    | _ => pure ()
-  | .invoke `T.thread_return _ => do if cx.isNone then modify fun s => {s with gone := Bool.true}
-  | .invoke _ args => strayArgs args
-  | .branch c y n => do
-    stray c
-    let cx' := cx.under (← classify c)
-    let s0 ← get
-    walkL ℓ threads t cx' y
-    let sy ← get
-    set {sy with env := s0.env, given := s0.given, stored := s0.stored, declared := s0.declared, gone := s0.gone, jumped := s0.jumped}
-    walkL ℓ threads t cx' n
-    let sn ← get
-    let stored := match decided ℓ threads t c with
-      | some Bool.true => sy.stored
-      | some Bool.false => sn.stored
-      | none => sy.stored.filter sn.stored.contains
-    set {sn with env := joinEnv sy.env sn.env, given := joinGiven sy.given sn.given, stored, declared := s0.declared, gone := sy.gone || sn.gone, jumped := sy.jumped || sn.jumped}
-  | .loop bs _ args body => do
-    let cx' := cx.under (← classifyArgs args)
-    for b in bs do
-      match cx' with
-      | some ps => setDep b .uni ps
-      | none => setDep b .var
-    let s0 ← get
-    modify fun s => {s with brk := none}
-    loopFix (pure cx') (fun cx' => walkL ℓ threads t cx' body) loopFuel
-    exitLoop s0
-  | .whileLoop c body => do
-    let vote := match exchangeCall c with
-      | some (`T.warp_any, args) => some args
-      | _ => none
-    if vote.isSome && Macro.anyNestedList (· matches .breakLoop) body then
-      throw "break inside a warp_any loop"
-    if vote.isNone then stray c
-    let s0 ← get
-    let head : M Ctx := match vote with
-      | some args => do
-        -- Lanes that took a `continue` rejoin at the vote (`__any_sync`); a returned lane does not.
-        modify fun s => {s with jumped := s0.jumped}
-        let _ ← visit t cx `T.warp_any args
-        pure cx
-      | none => do return cx.under (← classify c)
-    modify fun s => {s with brk := none}
-    loopFix head (fun cx' => walkL ℓ threads t cx' body) loopFuel
-    exitLoop s0
-  | .continueLoop => do
-    modify fun s => {s with cont := some (s.snap.join s.cont)}
-    if cx.isNone then modify fun s => {s with jumped := Bool.true}
-  | .breakLoop => do
-    modify fun s => {s with brk := some (s.snap.join s.brk)}
-    if cx.isNone then modify fun s => {s with jumped := Bool.true}
-  | .kernel _ bs body => do
-    for b in bs do setDep b .uni
-    walkL ℓ threads t cx body
-  | .role _ body => walkL ℓ threads t cx body
-  | _ => pure ()
+    | .ret v => do
+      stray v
+      if cx.isNone then modify fun s => {s with gone := Bool.true}
+    | .invoke c args =>
+      if c == `T.ld then do
+        strayArgs args
+        match args with
+        | _ :: .pos (.ident n) :: _ => assignTo cx n (.var, [])
+        -- #2804 P12: the F14 cell form `x[0]` of an alloc_var scalar `x` (the generated body).
+        | _ :: .pos (.index n [.atIndex (.integer 0)]) :: _ => assignTo cx n (.var, [])
+        | _ => pure ()
+      else if c == `T.thread_return then do
+        if cx.isNone then modify fun s => {s with gone := Bool.true}
+      else strayArgs args
+    | .branch c y n => do
+      stray c
+      let cx' := cx.under (← classify c)
+      let s0 ← get
+      walkLFuel fuel ℓ threads t cx' y
+      let sy ← get
+      set {sy with env := s0.env, given := s0.given, stored := s0.stored, declared := s0.declared, gone := s0.gone, jumped := s0.jumped}
+      walkLFuel fuel ℓ threads t cx' n
+      let sn ← get
+      let stored := match decided ℓ threads t c with
+        | some Bool.true => sy.stored
+        | some Bool.false => sn.stored
+        | none => sy.stored.filter sn.stored.contains
+      set {sn with env := joinEnv sy.env sn.env, given := joinGiven sy.given sn.given, stored, declared := s0.declared, gone := sy.gone || sn.gone, jumped := sy.jumped || sn.jumped}
+    | .loop bs _ args body => do
+      let cx' := cx.under (← classifyArgs args)
+      for b in bs do
+        match cx' with
+        | some ps => setDep b .uni ps
+        | none => setDep b .var
+      let s0 ← get
+      modify fun s => {s with brk := none}
+      loopFix (pure cx') (fun cx' => walkLFuel fuel ℓ threads t cx' body) loopFuel
+      exitLoop s0
+    | .whileLoop c body => do
+      let vote := warpAnyArgs c
+      if vote.isSome && Macro.anyNestedList (· matches .breakLoop) body then
+        throw "break inside a warp_any loop"
+      strayIf vote.isNone c
+      let s0 ← get
+      modify fun s => {s with brk := none}
+      loopFix (whileHead t cx s0 vote c) (fun cx' => walkLFuel fuel ℓ threads t cx' body) loopFuel
+      exitLoop s0
+    | .continueLoop => do
+      modify fun s => {s with cont := some (s.snap.join s.cont)}
+      if cx.isNone then modify fun s => {s with jumped := Bool.true}
+    | .breakLoop => do
+      modify fun s => {s with brk := some (s.snap.join s.brk)}
+      if cx.isNone then modify fun s => {s with jumped := Bool.true}
+    | .kernel _ bs body => do
+      for b in bs do setDep b .uni
+      walkLFuel fuel ℓ threads t cx body
+    | .role _ body => walkLFuel fuel ℓ threads t cx body
+    | .annotate _ _ _ | .assertStatic _ _ => pure ()
+termination_by structural fuel => fuel
 
-def walkL (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) : List Statement → M Unit
-  | [] => pure ()
-  | s :: ss => do walkS ℓ threads t cx s; walkL ℓ threads t cx ss
+def walkLFuel : Nat → Nat → List Nat → Nat → Ctx → List Statement → M Unit
+  | 0, _, _, _, _, _ => pure ()
+  | _ + 1, _, _, _, _, [] => pure ()
+  | fuel + 1, ℓ, threads, t, cx, s :: ss => do
+    walkSFuel fuel ℓ threads t cx s
+    walkLFuel fuel ℓ threads t cx ss
+termination_by structural fuel => fuel
 end
+
+def walkS (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) (s : Statement) : M Unit :=
+  walkSFuel (stmtDepth s) ℓ threads t cx s
+
+def walkL (ℓ : Nat) (threads : List Nat) (t : Nat) (cx : Ctx) (ss : List Statement) : M Unit :=
+  walkLFuel (listDepth ss) ℓ threads t cx ss
 
 /-! ## Per-thread lowering -/
 
@@ -648,6 +925,423 @@ def check (ℓ : Nat) (threads : List Nat) (t : Nat) (body : List Statement) :
     let [nx, 1, 1] := threads | throw "warp exchange needs a one-dimensional thread block"
     unless 0 < nx ∧ nx % 32 = 0 do throw "warp exchange needs whole warps"
   return ((rewrite body).2, s.premises)
+
+/-- True when `(c, args)` parses as a `T.tvm_warp_shuffle` (`.idx`) call with a literal source lane,
+whose source-lane check depends on `t % 32`. -/
+def isLitIdxSite (c : Name) (args : List Argument) : Bool :=
+  match kindOf c with
+  | some .idx =>
+    match parse c args with
+    | .ok x => match x.kind, x.arg with | .idx, .integer _ => Bool.true | _, _ => Bool.false
+    | .error _ => Bool.false
+  | _ => Bool.false
+
+mutual
+/-- Syntactic sufficiency for `check` independence from thread index `t` and elected lane `ℓ`:
+no branch condition mentions `T.shuffle_elect` or a warp shuffle, and no site is a literal-lane
+`.idx` shuffle. -/
+def threadIndepS : Statement → Bool
+  | .assign (.variable _) (.call c args) => !isLitIdxSite c args
+  | .branch c y n =>
+    !mentions (fun k => k == `T.shuffle_elect || WarpOps.isShuffle k) c &&
+      threadIndepL y && threadIndepL n
+  | .loop _ _ _ body | .whileLoop _ body | .kernel _ _ body | .role _ body =>
+    threadIndepL body
+  | _ => Bool.true
+
+def threadIndepL : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => threadIndepS s && threadIndepL ss
+end
+
+private theorem decided_indep {ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat} {c : Value}
+    (h : mentions (fun k => k == `T.shuffle_elect || WarpOps.isShuffle k) c = Bool.false) :
+    decided ℓ₁ th₁ t₁ c = decided ℓ₂ th₂ t₂ c := by
+  simp [decided, h]
+
+private theorem m_bind_indep {α β : Type} {a₁ a₂ : M α} {k₁ k₂ : α → M β} {s : St} {r : β × St}
+    (ha : ∀ r₁, a₁ s = .ok r₁ → a₂ s = .ok r₁)
+    (hk : ∀ x s₁, k₁ x s₁ = .ok r → k₂ x s₁ = .ok r)
+    (h : (a₁ >>= k₁) s = .ok r) : (a₂ >>= k₂) s = .ok r := by
+  simp only [bind, StateT.bind, Except.bind] at h ⊢
+  cases h1 : a₁ s with
+  | error e => simp [h1] at h
+  | ok p => rw [h1] at h; rw [ha p h1]; exact hk p.1 p.2 h
+
+private theorem checkStored_indep_of_ok {t₁ t₂ : Nat} :
+    ∀ {ns : List Name} {s : St} {r : Unit × St},
+      checkStored t₁ ns s = .ok r → checkStored t₂ ns s = .ok r
+  | [], _, _, h => h
+  | n :: ns, s, r, h => by
+    unfold checkStored at h ⊢
+    simp only [StateT.bind, get, MonadState.get, getThe, MonadStateOf.get, StateT.get,
+      bind, Except.bind, pure, Except.pure] at h ⊢
+    cases hc : s.stored.contains n
+    · simp only [hc, throw, MonadExcept.throw, throwThe, MonadExceptOf.throw] at h
+      cases h
+    · simp only [hc, ↓reduceIte] at h ⊢
+      exact checkStored_indep_of_ok h
+
+private theorem parseShuffle_kind {k : Kind} {args : List Argument} {x : Site}
+    (hp : parseShuffle k args = .ok x) : x.kind = k := by
+  unfold parseShuffle at hp
+  simp only [bind, Except.bind, pure, Except.pure, throw, MonadExcept.throw, throwThe,
+    MonadExceptOf.throw] at hp
+  cases hs5 : split5 args with
+  | none => simp [hs5] at hp
+  | some tup =>
+    rcases tup with ⟨m, v, s, w, z⟩
+    simp only [hs5] at hp
+    cases hfm : fullMask m
+    · simp [hfm] at hp
+    · simp only [hfm, ↓reduceIte] at hp
+      cases hwz : (match w, z with | .integer 32, .integer 32 => Bool.true | _, _ => Bool.false)
+      · simp [hwz] at hp
+      · simp only [hwz, ↓reduceIte] at hp
+        cases hne : (k != .idx)
+        · simp only [hne, Bool.false_eq_true, ↓reduceIte] at hp
+          injection hp with hx; rw [← hx]
+        · simp only [hne, ↓reduceIte] at hp
+          cases hd : (match s with | .integer n => decide (n < 32) | _ => Bool.false)
+          · simp [hd] at hp
+          · simp only [hd, ↓reduceIte] at hp
+            injection hp with hx; rw [← hx]
+
+private theorem parse_kind_idx {c : Name} {args : List Argument} {x : Site}
+    (hp : parse c args = .ok x) (hk : x.kind = .idx) : kindOf c = some .idx := by
+  unfold parse at hp
+  simp only [bind, Except.bind, pure, Except.pure, throw, MonadExcept.throw, throwThe,
+    MonadExceptOf.throw] at hp
+  cases hr : (isReduce c && c != `T.warp_reduce_sum)
+  · simp only [hr, Bool.false_eq_true, ↓reduceIte] at hp
+    cases hkc : kindOf c with
+    | none => simp [hkc] at hp
+    | some k =>
+      simp only [hkc] at hp
+      cases k with
+      | idx => rfl
+      | sum =>
+        cases args with
+        | cons a1 r1 =>
+          cases r1 with
+          | nil =>
+            cases a1 with
+            | pos _ => injection hp with hx; rw [← hx] at hk; cases hk
+            | keyword kn _ =>
+              by_cases hkn : kn = `value
+              · subst hkn; simp at hp; rw [← hp] at hk; cases hk
+              · simp [hkn] at hp
+          | cons _ _ => simp at hp
+        | nil => simp at hp
+      | any =>
+        cases args with
+        | cons a1 r1 =>
+          cases a1 with
+          | keyword _ _ => simp at hp
+          | pos _ =>
+            cases r1 with
+            | nil => injection hp with hx; rw [← hx] at hk; cases hk
+            | cons a2 r2 =>
+              cases r2 with
+              | cons _ _ => simp at hp
+              | nil =>
+                cases a2 with
+                | pos m =>
+                  cases hfm : fullMask m
+                  · simp [hfm] at hp
+                  · simp [hfm] at hp; rw [← hp] at hk; cases hk
+                | keyword kn m =>
+                  by_cases hkn : kn = `mask
+                  · subst hkn
+                    cases hfm : fullMask m
+                    · simp [hfm] at hp
+                    · simp [hfm] at hp; rw [← hp] at hk; cases hk
+                  · simp [hkn] at hp
+        | nil => simp at hp
+      | up => have h := parseShuffle_kind hp; rw [hk] at h; cases h
+      | down => have h := parseShuffle_kind hp; rw [hk] at h; cases h
+  · simp only [hr, ↓reduceIte] at hp; cases hp
+
+private theorem parse_not_lit_idx {c : Name} {args : List Argument} {x : Site}
+    (hno : isLitIdxSite c args = Bool.false)
+    (hp : parse c args = .ok x) (hk : x.kind = .idx) (n : Nat) (ha : x.arg = .integer n) : False := by
+  have hkc := parse_kind_idx hp hk
+  simp only [isLitIdxSite, hkc, hp, hk, ha] at hno
+  cases hno
+
+private theorem stateT_lift_ok_bind {α β : Type} {x : α} {k : α → M β} {s : St} :
+    StateT.bind (StateT.lift (Except.ok x)) k s = k x s := rfl
+
+private theorem visit_indep_of_ok {t₁ t₂ : Nat} {cx : Ctx} {c : Name} {args : List Argument}
+    {s : St} {r : (Dep × List Value) × St}
+    (hno : isLitIdxSite c args = Bool.false)
+    (hok : visit t₁ cx c args s = .ok r) :
+    visit t₂ cx c args s = .ok r := by
+  unfold visit at hok ⊢
+  simp only [StateT.bind, get, MonadState.get, getThe, MonadStateOf.get, StateT.get,
+    bind, Except.bind, pure, Except.pure] at hok ⊢
+  cases hg : (s.gone || s.jumped)
+  · simp only [hg, Bool.false_eq_true, ↓reduceIte] at hok ⊢
+    cases cx with
+    | none =>
+      simp only [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw] at hok
+      cases hok
+    | some ps =>
+      cases hp : parse c args with
+      | error e =>
+        simp only [hp, liftM, monadLift, MonadLiftT.monadLift, MonadLift.monadLift] at hok
+        cases hok
+      | ok x =>
+        simp only [hp, liftM, monadLift, MonadLiftT.monadLift, MonadLift.monadLift] at hok ⊢
+        have hsrc : (match x.kind, x.arg with | .idx, .integer n => n % 32 == t₁ % 32 | _, _ => Bool.true) = Bool.true ∧
+            (match x.kind, x.arg with | .idx, .integer n => n % 32 == t₂ % 32 | _, _ => Bool.true) = Bool.true := by
+          cases hxk : x.kind with
+          | idx =>
+            cases hxa : x.arg with
+            | integer n => exact False.elim (parse_not_lit_idx hno hp hxk n hxa)
+            | _ => exact ⟨rfl, rfl⟩
+          | _ => exact ⟨rfl, rfl⟩
+        refine m_bind_indep (fun _ h0 => h0) (fun _ s0 h0 => ?_) hok
+        rw [stateT_lift_ok_bind] at h0 ⊢
+        refine m_bind_indep (fun _ h1 => h1) (fun _ s1 h1 => ?_) h0
+        rw [hsrc.1] at h1
+        rw [hsrc.2]
+        simp only [↓reduceIte] at h1 ⊢
+        refine m_bind_indep (fun _ ha => ha) (fun ns s2 h2 => ?_) h1
+        exact m_bind_indep (fun _ hc => checkStored_indep_of_ok hc) (fun _ _ hk => hk) h2
+  · simp only [hg, ↓reduceIte, throw, MonadExcept.throw, throwThe, MonadExceptOf.throw] at hok
+    cases hok
+
+private theorem loopFix_indep_of_ok {head₁ head₂ : M Ctx} {body₁ body₂ : Ctx → M Unit}
+    (hhead : ∀ s r, head₁ s = .ok r → head₂ s = .ok r)
+    (hbody : ∀ cx s r, body₁ cx s = .ok r → body₂ cx s = .ok r) :
+    ∀ fuel s r, loopFix head₁ body₁ fuel s = .ok r → loopFix head₂ body₂ fuel s = .ok r
+  | 0, _, _, h => by
+    simp only [loopFix, throw, MonadExcept.throw, throwThe, MonadExceptOf.throw] at h
+    cases h
+  | fuel + 1, s, r, h => by
+    unfold loopFix at h ⊢
+    refine m_bind_indep (fun _ h0 => h0) (fun hSt s1 h1 => ?_) h
+    refine m_bind_indep (fun r1 hh => hhead s1 r1 hh) (fun cx s2 h2 => ?_) h1
+    refine m_bind_indep (fun _ h0 => h0) (fun _ s3 h3 => ?_) h2
+    refine m_bind_indep (fun r3 hb => hbody cx s3 r3 hb) (fun _ s4 h4 => ?_) h3
+    refine m_bind_indep (fun _ h0 => h0) (fun eSt s5 h5 => ?_) h4
+    refine m_bind_indep (fun _ h0 => h0) (fun _ s6 h6 => ?_) h5
+    dsimp only at h6 ⊢
+    generalize hsame : sameHead hSt _ = sb at h6 ⊢
+    cases sb
+    · simp only [Bool.false_eq_true, ↓reduceIte] at h6 ⊢
+      exact loopFix_indep_of_ok hhead hbody fuel s6 r h6
+    · simp only [↓reduceIte] at h6 ⊢
+      exact h6
+
+private theorem whileHead_indep_of_ok {t₁ t₂ : Nat} {cx : Ctx} {s0 : St}
+    {vote : Option (List Argument)} {c : Value} {s : St} {r : Ctx × St}
+    (h : whileHead t₁ cx s0 vote c s = .ok r) :
+    whileHead t₂ cx s0 vote c s = .ok r := by
+  unfold whileHead at h ⊢
+  cases vote with
+  | none => exact h
+  | some args =>
+    refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+    have hno : isLitIdxSite `T.warp_any args = Bool.false := rfl
+    exact m_bind_indep (fun _ hv1 => visit_indep_of_ok hno hv1) (fun _ _ hk => hk) h1
+
+private theorem exchangeCall_eq {v : Value} {c : Name} {args : List Argument}
+    (he : exchangeCall v = some (c, args)) : v = .call c args := by
+  cases v <;> simp [exchangeCall] at he
+  rcases he with ⟨_, rfl, rfl⟩
+  rfl
+
+private theorem walkAssignVar_indep {t₁ t₂ : Nat} {cx : Ctx}
+    {nm : Name} {v : Value} {st : St} {r : Unit × St}
+    (hi : threadIndepS (.assign (.variable nm) v) = Bool.true)
+    (h : walkAssignVar t₁ cx nm v st = .ok r) :
+    walkAssignVar t₂ cx nm v st = .ok r := by
+  unfold walkAssignVar at h ⊢
+  cases he : exchangeCall v with
+  | none => simp only [he] at h ⊢; exact h
+  | some ca =>
+    rcases ca with ⟨c, args⟩
+    have hv := exchangeCall_eq he
+    rw [hv] at hi
+    simp only [threadIndepS, Bool.not_eq_true'] at hi
+    simp only [he] at h ⊢
+    cases hc : (c == `T.warp_any)
+    · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h ⊢
+      refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+      exact m_bind_indep (fun _ hv1 => visit_indep_of_ok hi hv1) (fun _ _ hk => hk) h1
+    · simp only [hc, ↓reduceIte, bind, StateT.bind, throw, MonadExcept.throw, throwThe,
+        MonadExceptOf.throw, Except.bind] at h
+      cases h
+
+private theorem reduceSite_not_lit_idx {cs : List Index} {v : Value} {c : Name} {args : List Argument}
+    (h : reduceSite? cs v = some (c, args)) : isLitIdxSite c args = Bool.false := by
+  cases cs with
+  | nil => simp [reduceSite?] at h
+  | cons i is =>
+    cases is with
+    | cons _ _ => simp [reduceSite?] at h
+    | nil =>
+      cases i with
+      | atIndex iv =>
+        cases iv with
+        | integer k =>
+          cases k with
+          | succ _ => simp [reduceSite?] at h
+          | zero =>
+            cases v with
+            | call c' args' =>
+              simp only [reduceSite?] at h
+              cases hred : isReduce c'
+              · simp [hred] at h
+              · simp only [hred, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+                rcases h with ⟨rfl, rfl⟩
+                unfold isLitIdxSite kindOf
+                unfold isReduce at hred
+                simp only [List.contains_cons, List.contains_nil, Bool.or_false,
+                  Bool.or_eq_true, beq_iff_eq] at hred
+                rcases hred with rfl | rfl | rfl | rfl | rfl <;> rfl
+            | _ => simp [reduceSite?] at h
+        | _ => simp [reduceSite?] at h
+      | _ => simp [reduceSite?] at h
+
+private theorem walkAssignIdx_indep {t₁ t₂ : Nat} {cx : Ctx}
+    {nm : Name} {cs : List Index} {v : Value} {st : St} {r : Unit × St}
+    (h : walkAssignIdx t₁ cx nm cs v st = .ok r) :
+    walkAssignIdx t₂ cx nm cs v st = .ok r := by
+  unfold walkAssignIdx at h ⊢
+  cases hrs : reduceSite? cs v with
+  | none => simp only [hrs] at h ⊢; exact h
+  | some ca =>
+    rcases ca with ⟨c, args⟩
+    simp only [hrs] at h ⊢
+    exact m_bind_indep (fun _ hv1 => visit_indep_of_ok (reduceSite_not_lit_idx hrs) hv1)
+      (fun _ _ hk => hk) h
+
+private theorem walkSFuel_branch_indep {fuel ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat}
+    {c : Value} {y no : List Statement} {cx : Ctx} {st : St} {r : Unit × St}
+    (hm : mentions (fun k => k == `T.shuffle_elect || WarpOps.isShuffle k) c = Bool.false)
+    (hy : ∀ cx' s' r', walkLFuel fuel ℓ₁ th₁ t₁ cx' y s' = .ok r' → walkLFuel fuel ℓ₂ th₂ t₂ cx' y s' = .ok r')
+    (hn : ∀ cx' s' r', walkLFuel fuel ℓ₁ th₁ t₁ cx' no s' = .ok r' → walkLFuel fuel ℓ₂ th₂ t₂ cx' no s' = .ok r')
+    (h : walkSFuel (fuel + 1) ℓ₁ th₁ t₁ cx (.branch c y no) st = .ok r) :
+    walkSFuel (fuel + 1) ℓ₂ th₂ t₂ cx (.branch c y no) st = .ok r := by
+  dsimp only [walkSFuel] at h ⊢
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h2 => ?_) h1
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h3 => ?_) h2
+  refine m_bind_indep (fun r3 hy0 => hy _ _ r3 hy0) (fun _ _ h4 => ?_) h3
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h5 => ?_) h4
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h6 => ?_) h5
+  refine m_bind_indep (fun r6 hn0 => hn _ _ r6 hn0) (fun _ _ h7 => ?_) h6
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h8 => ?_) h7
+  rw [decided_indep (ℓ₁ := ℓ₁) (ℓ₂ := ℓ₂) (th₁ := th₁) (th₂ := th₂) (t₁ := t₁) (t₂ := t₂) hm] at h8
+  exact h8
+
+private theorem walkSFuel_loop_indep {fuel ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat}
+    {bs : List Name} {it : Name} {args : List Argument} {body : List Statement}
+    {cx : Ctx} {st : St} {r : Unit × St}
+    (hb : ∀ cx' s' r', walkLFuel fuel ℓ₁ th₁ t₁ cx' body s' = .ok r' → walkLFuel fuel ℓ₂ th₂ t₂ cx' body s' = .ok r')
+    (h : walkSFuel (fuel + 1) ℓ₁ th₁ t₁ cx (.loop bs it args body) st = .ok r) :
+    walkSFuel (fuel + 1) ℓ₂ th₂ t₂ cx (.loop bs it args body) st = .ok r := by
+  dsimp only [walkSFuel] at h ⊢
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h2 => ?_) h1
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h3 => ?_) h2
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h4 => ?_) h3
+  refine m_bind_indep (fun r4 hfix => loopFix_indep_of_ok (fun _ _ h0 => h0)
+      (fun cx' s' r' h0 => hb cx' s' r' h0) loopFuel _ r4 hfix)
+    (fun _ _ h5 => h5) h4
+
+private theorem walkSFuel_while_indep {fuel ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat}
+    {c : Value} {body : List Statement} {cx : Ctx} {st : St} {r : Unit × St}
+    (hb : ∀ cx' s' r', walkLFuel fuel ℓ₁ th₁ t₁ cx' body s' = .ok r' → walkLFuel fuel ℓ₂ th₂ t₂ cx' body s' = .ok r')
+    (h : walkSFuel (fuel + 1) ℓ₁ th₁ t₁ cx (.whileLoop c body) st = .ok r) :
+    walkSFuel (fuel + 1) ℓ₂ th₂ t₂ cx (.whileLoop c body) st = .ok r := by
+  dsimp only [walkSFuel] at h ⊢
+  generalize hvote : warpAnyArgs c = vote at h ⊢
+  cases hv : (vote.isSome && Macro.anyNestedList (· matches .breakLoop) body)
+  · simp only [hv, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    refine m_bind_indep (fun _ h0 => h0) (fun _ _ h0 => ?_) h
+    refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h0
+    refine m_bind_indep (fun _ h0 => h0) (fun s0 _ h2 => ?_) h1
+    refine m_bind_indep (fun _ h0 => h0) (fun _ _ h3 => ?_) h2
+    exact m_bind_indep (fun r3 hfix => loopFix_indep_of_ok
+        (fun _ _ hh => whileHead_indep_of_ok hh)
+        (fun cx' s' r' h0 => hb cx' s' r' h0) loopFuel _ r3 hfix)
+      (fun _ _ h4 => h4) h3
+  · simp only [hv, ↓reduceIte, bind, StateT.bind, throw, MonadExcept.throw, throwThe,
+      MonadExceptOf.throw, Except.bind] at h
+    cases h
+
+private theorem walkFuel_indep_of_ok {ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat} :
+    ∀ (fuel : Nat),
+      (∀ (s : Statement) (cx : Ctx) (st : St) (r : Unit × St),
+        threadIndepS s = Bool.true →
+        walkSFuel fuel ℓ₁ th₁ t₁ cx s st = .ok r →
+        walkSFuel fuel ℓ₂ th₂ t₂ cx s st = .ok r) ∧
+      (∀ (ss : List Statement) (cx : Ctx) (st : St) (r : Unit × St),
+        threadIndepL ss = Bool.true →
+        walkLFuel fuel ℓ₁ th₁ t₁ cx ss st = .ok r →
+        walkLFuel fuel ℓ₂ th₂ t₂ cx ss st = .ok r)
+  | 0 => ⟨fun _ _ _ _ _ h => h, fun _ _ _ _ _ h => h⟩
+  | fuel + 1 =>
+    let ih := walkFuel_indep_of_ok fuel
+    ⟨fun s cx st r hi h => by
+      cases s with
+      | assign p v =>
+        cases p with
+        | «variable» _ => exact walkAssignVar_indep hi h
+        | index _ _ => exact walkAssignIdx_indep h
+        | unpack _ => exact h
+      | branch c y no =>
+        simp only [threadIndepS, Bool.and_eq_true, Bool.not_eq_true'] at hi
+        obtain ⟨⟨hm, hiy⟩, hin⟩ := hi
+        exact walkSFuel_branch_indep hm
+          (fun cx' s' r' h0 => ih.2 y cx' s' r' hiy h0)
+          (fun cx' s' r' h0 => ih.2 no cx' s' r' hin h0) h
+      | loop _ _ _ body =>
+        simp only [threadIndepS] at hi
+        exact walkSFuel_loop_indep (fun cx' s' r' h0 => ih.2 body cx' s' r' hi h0) h
+      | whileLoop _ body =>
+        simp only [threadIndepS] at hi
+        exact walkSFuel_while_indep (fun cx' s' r' h0 => ih.2 body cx' s' r' hi h0) h
+      | kernel _ _ body =>
+        simp only [threadIndepS] at hi
+        dsimp only [walkSFuel] at h ⊢
+        exact m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ih.2 body cx _ r hi h1) h
+      | role _ body =>
+        simp only [threadIndepS] at hi
+        exact ih.2 body cx st r hi h
+      | annotate _ _ _ => exact h
+      | update _ _ _ => exact h
+      | invoke _ _ => exact h
+      | ret _ => exact h
+      | assertStatic _ _ => exact h
+      | continueLoop => exact h
+      | breakLoop => exact h,
+     fun ss cx st r hi h => by
+      cases ss with
+      | nil => exact h
+      | cons s ss' =>
+        simp only [threadIndepL, Bool.and_eq_true] at hi
+        dsimp only [walkLFuel] at h ⊢
+        exact m_bind_indep (fun r1 hs => ih.1 s cx st r1 hi.1 hs)
+          (fun _ s1 hss => ih.2 ss' cx s1 r hi.2 hss) h⟩
+
+/-- UNSIGNED (#2804). When a body satisfies `threadIndepL`, a passing `WarpShuffle.check` holds
+for every linear thread index `t₂` and elected lane `ℓ₂` with the same block extents. -/
+theorem check_indep_of_ok {ℓ₁ ℓ₂ t₁ t₂ : Nat} {threads : List Nat} {body : List Statement}
+    {r : Nat × List Value} (hi : threadIndepL body = Bool.true)
+    (hok : check ℓ₁ threads t₁ body = .ok r) :
+    check ℓ₂ threads t₂ body = .ok r := by
+  simp only [check, walkL, StateT.run, bind, Except.bind] at hok ⊢
+  cases hw : walkLFuel (listDepth body) ℓ₁ threads t₁ (some []) body {} with
+  | error e => simp [hw] at hok
+  | ok p =>
+    rw [hw] at hok
+    rw [(walkFuel_indep_of_ok (listDepth body)).2 body (some []) {} p hi hw]
+    exact hok
 
 /-- Check, then read the sites from the exchange cells, then lower `T.shuffle_elect` (F6).
 Each occurrence counter starts at 0. A shuffle the reading does not cover is still refused by
@@ -736,7 +1430,8 @@ lowered here: it evaluates on `Expr.eval` (#2804 P4). A shuffle that is not a si
 (`SumUniform`); in any other position it is refused by `check` (`reduceShapeRefusal`) when the
 body has a site, and by `Expr.eval` otherwise. -/
 def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (signals : List Name)
-    (floats : Option Expr.Floats := none) : Except String Cursor :=
+    (floats : Option Expr.Floats := none) : Except String Cursor := do
+  let body ← ThreadReturn.elim body []
   if (rewrite body).2 = 0 then a.initialCursor σ body signals floats else do
     let f ← a.toExecFrame σ floats
     -- With `#elect_lane` unbound every `T.shuffle_elect` fails on `Expr.eval`, so `ℓ = 0` decides no reached arm.
@@ -752,11 +1447,19 @@ def generatedStart (a : ScaleArgs) (σ : DistState) (body : List Statement) (sig
     let xs := bindings a.cta a.linearThreadIdx n occurrenceBound
     return {p with names := xs ++ p.names, fixed := xs.map (·.1) ++ p.fixed}
 
-/-- A body with no exchange site starts as before. -/
+/-- A body with no `T.thread_return()` and no exchange site starts as before. -/
 theorem generatedStart_none {a : ScaleArgs} {σ : DistState} {body : List Statement}
-    {signals : List Name} {floats : Option Expr.Floats} (h : (rewrite body).2 = 0) :
+    {signals : List Name} {floats : Option Expr.Floats}
+    (hr : ThreadReturn.hasReturn body = Bool.false) (h : (rewrite body).2 = 0) :
     generatedStart a σ body signals floats = a.initialCursor σ body signals floats := by
-  simp [generatedStart, h]
+  simp [generatedStart, ThreadReturn.elim_of_not_hasReturn body [] hr, h, bind, Except.bind]
+
+/-- A body with an eliminated body `b` and no exchange site starts at `b`. -/
+theorem generatedStart_elim_none {a : ScaleArgs} {σ : DistState} {body b : List Statement}
+    {signals : List Name} {floats : Option Expr.Floats}
+    (he : ThreadReturn.elim body [] = .ok b) (h : (rewrite b).2 = 0) :
+    generatedStart a σ body signals floats = a.initialCursor σ b signals floats := by
+  simp [generatedStart, he, h, bind, Except.bind]
 
 /-- The exchange cells are in the thread's own local space. -/
 theorem bindings_scoped (c : Cta) (g t sites bound : Nat) :

@@ -81,31 +81,33 @@ theorem threadLaunchAt_program_nested {plan : Ops.FillPlan} {env : Dist.Launch U
   rw [threadLaunchAt_program h]
   exact Unroll.program_eq_nested _ _ _ hp
 
-/-- UNSIGNED (F15, #2804). A body that passes `uniformCheck` and has no warp exchange site
-(#2804 P12) starts as `Scale.threadLaunchAt` does. -/
+/-- UNSIGNED (F15, #2804). A body with no `T.thread_return()` and no warp exchange site
+(#2804 P12 / F11) that passes `uniformCheck` starts as `Scale.threadLaunchAt` does. -/
 theorem threadLaunchAt_start {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
     {floats : Option Expr.Floats} (h : uniformCheck body = .ok ())
+    (hr : ThreadReturn.hasReturn body = Bool.false)
     (hw : (WarpShuffle.rewrite body).2 = 0) :
     (threadLaunchAt plan env σ threads body signals floats).start =
       (Scale.threadLaunchAt plan env σ threads body signals floats).start :=
-  (Unroll.threadLaunchLib_start hw).trans (threadLaunch_start h)
+  (Unroll.threadLaunchLib_start hr hw).trans (threadLaunch_start h)
 
-/-- UNSIGNED (#2804 P12). With a warp exchange site, a participating thread starts at
-`WarpShuffle.generatedStart` (DL-158, DL-159). -/
+/-- UNSIGNED (#2804 P12 / F11). With a warp exchange site or `T.thread_return()`, a participating
+thread of a body passing `ThreadReturn.uniformCheck` starts at `WarpShuffle.generatedStart`
+(DL-154, DL-158, DL-159). -/
 theorem threadLaunchAt_start_warp {plan : Ops.FillPlan} {env : Dist.Launch Unit}
     {σ : DistState} {threads : Agent → Option ScaleArgs} {body : List Statement}
     {signals : List Name} {floats : Option Expr.Floats} {a : ScaleArgs}
-    (h : threads a.threadAgent = some a) (hu : uniformCheck body = .ok ()) :
+    (h : threads a.threadAgent = some a) (hu : ThreadReturn.uniformCheck body = .ok ()) :
     (threadLaunchAt plan env σ threads body signals floats).start a.threadAgent =
       some (WarpShuffle.generatedStart a σ body signals floats) :=
   Unroll.threadLaunchLib_start_warp h hu
 
-/-- UNSIGNED (F15, #2804). The `uniformCheck` of `Nested.threadLaunch` is kept: a divergent
-collective site starts no participant (DL-120). -/
+/-- UNSIGNED (F15 / F11, #2804). A body failing `ThreadReturn.uniformCheck` starts no participant
+(DL-120, DL-154). -/
 theorem threadLaunchAt_refused {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ : DistState}
     {threads : Agent → Option ScaleArgs} {body : List Statement} {signals : List Name}
-    {floats : Option Expr.Floats} {e : String} (h : uniformCheck body = .error e)
+    {floats : Option Expr.Floats} {e : String} (h : ThreadReturn.uniformCheck body = .error e)
     (actor : Agent) :
     (threadLaunchAt plan env σ threads body signals floats).start actor =
       (threads actor).map fun _ => .error e :=
