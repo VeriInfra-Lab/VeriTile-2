@@ -455,6 +455,16 @@ checked by `#guard`: `Program.threadBody` uses well-founded recursion, which the
 reduce. -/
 def LoweredAllocs (cfg : K22BarrierCfg) : Prop := (genLowered cfg).allocs = k22Allocs
 
+/-- UNSIGNED (#2597 round 67). **`LoweredAllocs` holds in every configuration**: #3025 made the
+lowering kernel-reducible, so `Program.threadBody_ok_allocs_of_eq` (the ∃ form of #3025's
+`k22LoweredAllocs_ok`) applies by `decide +kernel`, and `genLowered` reads its `.ok` body. -/
+theorem loweredAllocs_all (cfg : K22BarrierCfg) : LoweredAllocs cfg := by
+  have key : ∀ c, (∃ b, (genProgram c).threadBody = .ok b ∧ b.allocs = k22Allocs) →
+      LoweredAllocs c := fun c ⟨b, hb, ha⟩ => by simp only [LoweredAllocs, genLowered, hb, ha]
+  obtain ⟨e, r⟩ := cfg
+  cases e <;> cases r <;>
+    exact key _ (VeriTile.TileLang.Program.threadBody_ok_allocs_of_eq (by decide +kernel))
+
 #guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
     { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
   (genLowered cfg).allocs == k22Allocs
@@ -520,7 +530,8 @@ theorem genBody_noElect (cfg : K22BarrierCfg) : ShuffleElect.hasElectL (genBody 
 `**`, no bool annotation, no `T.vectorized`, and every indexed arithmetic buffer is one of
 `k22Allocs` (needed by main's `threadLaunchAtCells_start`). -/
 theorem genBody_preLower (cfg : K22BarrierCfg) (a : ScaleArgs) :
-    Nested.preLowerBodyWith k22Allocs a (genBody cfg) = .ok (genBody cfg) := by
+    Nested.preLowerBodyWith (genLowered cfg).allocs a (genBody cfg) = .ok (genBody cfg) := by
+  rw [loweredAllocs_all cfg]
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;>
     exact Nested.preLowerBodyWith_id_of_extra_shadowed k22Allocs a (by decide +kernel)
@@ -536,7 +547,7 @@ theorem genLaunch_start (env : Dist.Launch Unit) (σ : DistState)
       some (a.initialCursor σ (genBody cfg) [] none) := by
   rw [genLaunch, Nested.threadLaunchAtCells_start (by rw [hc, k22Allocs_cells]; exact genBody_uniformCells cfg)
     (genBody_noReturn cfg) (genBody_noWarp cfg) (genBody_noElect cfg)
-    (fun _ a _ => by rw [hc]; exact genBody_preLower cfg a)]
+    (fun _ a _ => genBody_preLower cfg a)]
   exact Scale.threadLaunch_start (env := env) h
 
 /-! ## 2. Sites -/
@@ -859,14 +870,16 @@ theorem genBodyC_noElect (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
 
 /-- The pre-lowering pass leaves the body with the clear barrier unchanged (#2804 P3/P5). -/
 theorem genBodyC_preLower (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) (a : ScaleArgs) :
-    Nested.preLowerBodyWith k22Allocs a (genBodyC cfg clearCfg) = .ok (genBodyC cfg clearCfg) := by
+    Nested.preLowerBodyWith (genLowered cfg).allocs a (genBodyC cfg clearCfg) =
+      .ok (genBodyC cfg clearCfg) := by
+  rw [loweredAllocs_all cfg]
   unfold genBodyC
   split
   · obtain ⟨e, r⟩ := cfg
     cases e <;> cases r <;>
       exact Nested.preLowerBodyWith_id_of_extra_shadowed k22Allocs a (by decide +kernel)
         (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  · exact genBody_preLower cfg a
+  · rw [← loweredAllocs_all cfg]; exact genBody_preLower cfg a
 
 /-- **`genLaunchC` starts every participant** at its `ScaleArgs.initialCursor` of `genBodyC`, with
 its `boundConsts` bound (round 40, `Scale.bindLaunch`) and then its launch dimensions (round 41,
@@ -883,7 +896,7 @@ theorem genLaunchC_start (env : Dist.Launch Unit) (σ : DistState)
     rw [Nested.threadLaunchAtCells_start
       (by rw [hc, k22Allocs_cells]; exact genBodyC_uniformCells cfg clearCfg)
       (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg) (genBodyC_noElect cfg clearCfg)
-      (fun _ a _ => by rw [hc]; exact genBodyC_preLower cfg clearCfg a)]
+      (fun _ a _ => genBodyC_preLower cfg clearCfg a)]
     exact Scale.threadLaunch_start (env := env) h
   simp only [genLaunchC, Scale.bindLaunchDims, hL, h, Option.map_some]
   try rfl

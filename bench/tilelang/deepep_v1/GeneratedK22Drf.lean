@@ -3459,7 +3459,8 @@ theorem genLaunchC_start_cases (env : Dist.Launch Unit) (σ : DistState)
           split
           · next hax =>
             subst hax
-            rw [ShuffleElect.generatedStartAt_none (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg)
+            rw [Nested.generatedStartWith_none (genBodyC_preLower cfg clearCfg x)
+              (genBodyC_noReturn cfg clearCfg) (genBodyC_noWarp cfg clearCfg)
               (genBodyC_noElect cfg clearCfg)]
             cases hi : x.initialCursor σ (genBodyC cfg clearCfg) [] none with
             | error e => exact .inl ⟨e, rfl⟩
