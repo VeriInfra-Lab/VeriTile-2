@@ -291,4 +291,46 @@ theorem genK23_startB_walkChan (plan : Ops.FillPlan) (env : Dist.Launch Unit) (�
 #print axioms genK23_startB_walk
 #print axioms genK23_startB_walkChan
 
+/-! ## Where the `is_token_in_rank` booleans come from (review note on rounds 85–86)
+
+The generated launch starts from the memory `σ` of the run; nothing in the kernel writes
+`is_token_in_rank`. Its view in `tensors` has dtype `.bool` (`GeneratedK23LaunchP1`), and the
+reader `Expr.read` throws "buffer cell is not boolean" on any cell that does not hold a `.bool`.
+So `hb` is the input condition "the `is_token_in_rank` cells hold the tensor's declared `bool`
+dtype". An int restatement would not help: on int cells the `DD:110` read errors. `zeroMem` and
+`oneMem` fail `hb` (`zeroMem_itr_not_bool`, `oneMem_itr_not_bool`); `itrBool σ` satisfies it and
+keeps every other cell of `σ` (`itrBool_hb`, `itrBool_ne`, `itrBool_oneMem_hx`). -/
+
+/-- Round 87. The memory `σ` with every `is_token_in_rank` cell set to the boolean `true`. -/
+def itrBool (σ : DistState) : DistState :=
+  {σ with cell := fun a => if a.region = ⟨"is_token_in_rank"⟩ then VeriTile.Triton.MemCell.of .bool Bool.true
+    else σ.cell a}
+
+/-- Round 87. At `zeroMem` no `is_token_in_rank` cell is a boolean: `hb` fails there. -/
+theorem zeroMem_itr_not_bool (N r j d : Nat) : (zeroMem.cell (itrAddr N r j d)).readAs .bool = none := rfl
+
+/-- Round 87. At `oneMem` no `is_token_in_rank` cell is a boolean: `hb` fails there. -/
+theorem oneMem_itr_not_bool (N r j d : Nat) : (oneMem.cell (itrAddr N r j d)).readAs .bool = none := rfl
+
+/-- Round 87. `itrBool σ` satisfies the boolean premise `hb` of `genK23_chanLoopB_run`. -/
+theorem itrBool_hb (σ : DistState) (N r T d : Nat) :
+    ∀ j < T, ∃ b, ((itrBool σ).cell (itrAddr N r j d)).readAs .bool = some b :=
+  fun _ _ => ⟨Bool.true, by simp [itrBool, itrAddr]⟩
+
+/-- Round 87. `itrBool` changes no cell outside `is_token_in_rank`. -/
+theorem itrBool_ne (σ : DistState) {a : Addr} (h : a.region ≠ ⟨"is_token_in_rank"⟩) :
+    (itrBool σ).cell a = σ.cell a := by simp [itrBool, h]
+
+/-- Round 87. `itrBool oneMem` also satisfies the exchange premise `hx`, so both input premises of
+`genK23_startB_walkChan` hold together at one memory. -/
+theorem itrBool_oneMem_hx (r bx tx : Nat) :
+    ∀ k, ∃ z, ((itrBool oneMem).cell (exA r bx tx k)).readAs .int = some z :=
+  fun k => ⟨1, by rw [itrBool_ne _ (by simp [exA])]; rfl⟩
+
+#axiomsClean zeroMem_itr_not_bool
+#axiomsClean oneMem_itr_not_bool
+#axiomsClean itrBool_hb
+#axiomsClean itrBool_ne
+#axiomsClean itrBool_oneMem_hx
+
 end VeriTile.Bench.DeepEP.GeneratedK23
