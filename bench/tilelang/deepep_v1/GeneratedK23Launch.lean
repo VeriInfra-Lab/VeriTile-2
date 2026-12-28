@@ -325,12 +325,16 @@ def dd61 : Statement := Cursor.rendezvousCall Bool.false `barrier_signal
 def dd70 : Statement := Cursor.rendezvousCall Bool.true `barrier_signal
 /-- The F16 hoist of a memory-reading `T.st` value. -/
 def stValue (v : Value) : Statement := .assign (.variable MemCut.valueName) v
+/-- The per-site temporary of the second hoisted `T.st` (`DD:68`): `MemCut.valueNameAt 1`. -/
+def vn1 : Name := .str .anonymous "#st_value_1"
+/-- The F16 hoist of the `DD:68` value (`MemCut.hoistStoresDeep` site 1). -/
+def stValue1 (v : Value) : Statement := .assign (.variable vn1) v
 /-- `DD:66` after the hoist. -/
 def st66 : Statement := .invoke `T.st [.pos (rd `per_rank_buffer [vi `rank, vi `tx]),
   .pos (vi MemCut.valueName), .keyword `dst_pe (vi `tx)]
 /-- `DD:68` after the hoist. -/
 def st68 : Statement := .invoke `T.st [.pos (rd `per_expert_buffer [vi `rank, vi `i]),
-  .pos (vi MemCut.valueName), .keyword `dst_pe (vi `tx)]
+  .pos (vi vn1), .keyword `dst_pe (vi `tx)]
 /-- `DD:65`–`DD:68`, the stores of the hoisted values. -/
 def if65 (hoist : Bool) : Statement :=
   let v66 := rd `num_tokens_per_rank [vi `tx]
@@ -342,7 +346,7 @@ def if65 (hoist : Bool) : Statement :=
   .branch (bin .lt (vi `tx) (vi `num_ranks))
     ((if hoist then [stValue v66, st66] else [s66]) ++
       [.loop [`i] `T.serial [.pos (vi `num_local_experts)]
-        (if hoist then [stValue v68, st68] else [s68])]) []
+        (if hoist then [stValue1 v68, st68] else [s68])]) []
 /-- Patched `71`/`104`. -/
 def acq : Statement := .assign (.variable `barrier_acq) (.call `T.alloc_var [.pos (.string "int32")])
 /-- Patched `72`–`73`/`105`–`106`. -/
@@ -556,6 +560,109 @@ theorem genK23_uniform_at : K23Uniform 8 256 12 128 4096 :=
 
 theorem k23Code_eq : Nested.hoists k23Scoped = k23Code := by rfl
 
+/-! ### Round 83: the pre-lowering pass of main (#2804 P3, #2992)
+
+Since #2992 each thread of `Nested.threadLaunchAtCells` starts on `Nested.preLowerBodyWith` of
+the body. For K23 it rewrites exactly one statement: the bool read of `DD:110` becomes
+`T.if_then_else(is_token_in_rank[i, dst_rank], 1, 0)` (`genK23_pre`, symbolic). -/
+
+/-- `DD:110` after `ScalarRewrite.promoteBoolArith`. -/
+def dd110P : Statement := .update (wr `cnt [vz 0]) .add
+  (.call `T.if_then_else [.pos (rd `is_token_in_rank [vi `i, vi `dst_rank]), .pos (vz 1), .pos (vz 0)])
+
+/-- `chanLoop` with `DD:110` promoted. -/
+def chanLoopP : Statement :=
+  .loop [`channel_id] `T.serial [.pos (vi `warp_id), .pos (vi `num_channels), .pos (vi `num_warps)]
+    [.assign (.variable `num_tokens_per_channel) (.call `T.truncdiv
+        [.pos (bin .sub (bin .add (vi `num_tokens) (vi `num_channels)) (vz 1)), .pos (vi `num_channels)]),
+     .assign (.variable `token_start_idx) (.call `T.min
+        [.pos (bin .mul (vi `num_tokens_per_channel) (vi `channel_id)), .pos (vi `num_tokens)]),
+     .assign (.variable `token_end_idx) (.call `T.min
+        [.pos (bin .add (vi `token_start_idx) (vi `num_tokens_per_channel)), .pos (vi `num_tokens)]),
+     .assign (.variable `cnt) (.call `T.alloc_var [.pos (.string "int32")]),
+     .assign (wr `cnt [vz 0]) (vz 0),
+     .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
+        .pos (vz 32)] [dd110P],
+     .assign (wr `cnt [vz 0]) (.call `T.warp_reduce_sum [.pos (rd `cnt [vz 0])]),
+     .branch (.call `T.shuffle_elect [.pos (vz 32)])
+       [.assign (wr `channel_prefix_matrix [vi `dst_rank, vi `channel_id]) (rd `cnt [vz 0])] []]
+
+/-- `bxRest` with `DD:110` promoted. -/
+def bxRestP : List Statement :=
+  [.assign (.variable `dst_rank) (bin .sub (vi `bx) (vz 1)), chanLoopP, sync,
+   .branch (bin .eq (vi `tx) (vz 0))
+     [.loop [`i] `T.serial [.pos (vz 1), .pos (vi `num_channels)]
+       [.update (wr `channel_prefix_matrix [vi `dst_rank, vi `i]) .add
+          (rd `channel_prefix_matrix [vi `dst_rank, bin .sub (vi `i) (vz 1)])]] []]
+
+/-- `k23Code` after the pre-lowering pass. -/
+def k23CodeP : List Statement := [tid, lanes, .branch (bin .eq (vi `bx) (vz 0)) (bx0 Bool.true) bxRestP]
+
+/-- The launch body after the pre-lowering pass. -/
+def genBodyP (N E C A T : Nat) : List Statement := facts N E C A T ++ k23CodeP
+
+open ScalarRewrite in
+theorem promote_append (bufs : List Name) : ∀ A B : List Statement,
+    promoteBoolArithStmts bufs (A ++ B) = promoteBoolArithStmts bufs A ++ promoteBoolArithStmts bufs B
+  | [], B => by simp [promoteBoolArithStmts]
+  | s :: A, B => by simp [promoteBoolArithStmts, promote_append bufs A B]
+
+/-- The bool buffers of the pre-lowering pass: `is_token_in_rank` only. -/
+theorem k23_bufs (N E C A T r bx tx : Nat) :
+    (genArgs N E C T r bx tx).boolTensorNames k23Allocs ++
+      ScalarRewrite.boolTensorNamesOfStmts (genBody N E C A T) = [`is_token_in_rank] := by
+  have e : Nested.noBoolAnnotStmts (genBody N E C A T) = Nested.noBoolAnnotStmts (genBody 0 0 0 0 0) := rfl
+  rw [Nested.boolTensorNamesOfStmts_of_noBoolAnnot _ (e.trans (by decide +kernel)), List.append_nil]
+  simp [ScaleArgs.boolTensorNames, genArgs, tensors, view, k23Allocs, nonBoolAllocNames, ScalarRewrite.isBoolDType]
+
+theorem k23_noArith (N E C A T : Nat) :
+    Nested.noArithIndexInStmts [`is_token_in_rank] (genBody N E C A T) = Bool.false := by
+  have e : Nested.noArithIndexInStmts [`is_token_in_rank] (genBody N E C A T) =
+      Nested.noArithIndexInStmts [`is_token_in_rank] (genBody 0 0 0 0 0) := rfl
+  rw [e]; decide +kernel
+
+theorem k23_facts_noArith (N E C A T : Nat) :
+    Nested.noArithIndexInStmts [`is_token_in_rank] (facts N E C A T) = Bool.true := by
+  have e : Nested.noArithIndexInStmts [`is_token_in_rank] (facts N E C A T) =
+      Nested.noArithIndexInStmts [`is_token_in_rank] (facts 0 0 0 0 0) := rfl
+  rw [e]; decide +kernel
+
+theorem k23_noPow (N E C A T : Nat) : Nested.noPowStmts (genBody N E C A T) = Bool.true := by
+  have e : Nested.noPowStmts (genBody N E C A T) = Nested.noPowStmts (genBody 0 0 0 0 0) := rfl
+  rw [e]; decide +kernel
+
+theorem k23P_noVec (N E C A T : Nat) :
+    Macro.anyNestedList VectorizedDesugar.isVectorized (genBodyP N E C A T) = Bool.false := by
+  have e : Macro.anyNestedList VectorizedDesugar.isVectorized (genBodyP N E C A T) =
+      Macro.anyNestedList VectorizedDesugar.isVectorized (genBodyP 0 0 0 0 0) := rfl
+  rw [e]; decide +kernel
+
+open ScalarRewrite in
+theorem k23_promote_code : promoteBoolArithStmts [`is_token_in_rank] k23Code = k23CodeP := by
+  simp [k23Code, k23CodeP, bx0, bxRest, bxRestP, chanLoop, chanLoopP, dd110P, tid, lanes, if65, acq, ldAcq, sync,
+    prefix73, expert80, copy91, k23Clears, clearCall, dd61, dd70, stValue, stValue1, vn1, st66, st68,
+    Cursor.rendezvousCall, rd, wr, vi, vz, bin,
+    promoteBoolArithStmts, promoteBoolArithStmt, promoteBoolArithV, promoteBoolArithVs,
+    promoteBoolArithArgs, promoteBoolArithIdx, promoteBoolArithPlace, promoteBoolRead, isArithOp]
+
+/-- Round 83. **The pre-lowering pass of main on the K23 body** (#2804 P3, #2992), for every
+parameter and thread: it promotes the bool read of `DD:110` and changes nothing else. So the
+premise `hpre` of `Nested.threadLaunchAtCells_start_warp` is false for K23, and the start goes
+through `Nested.threadLaunchAtCells_start_pre` on `genBodyP`. -/
+theorem genK23_pre (N E C A T r bx tx : Nat) :
+    Nested.preLowerBodyWith k23Allocs (genArgs N E C T r bx tx) (genBody N E C A T) =
+      .ok (genBodyP N E C A T) := by
+  unfold Nested.preLowerBodyWith
+  simp only [k23_bufs, k23_noArith, Bool.and_false, Bool.false_and, if_false, Bool.false_eq_true]
+  rw [ScalarRewrite.rewriteStmts, Nested.foldPowStmts_of_noPow _ (k23_noPow N E C A T), genBody, promote_append,
+    Nested.promoteBoolArithStmts_of_noArithIndexIn _ _ (k23_facts_noArith N E C A T), k23_promote_code]
+  exact VectorizedDesugar.desugarStmts_of_not_hasVectorized _ (k23P_noVec N E C A T)
+
+theorem genBodyP_noReturn (N E C A T : Nat) : ThreadReturn.hasReturn (genBodyP N E C A T) = Bool.false := by
+  have e : ThreadReturn.hasReturn (genBodyP N E C A T) = ThreadReturn.hasReturn (genBodyP 0 0 0 0 0) := rfl
+  rw [e]
+  decide +kernel
+
 /-- The per-thread library of thread `tx` of CTA `bx` on rank `r`. -/
 noncomputable def genLib (plan : Ops.FillPlan) (N E C T r bx tx : Nat) : Ops.Library :=
   Ops.threadLibraryAt (genArgs N E C T r bx tx).worker.mode (genArgs N E C T r bx tx).worker.support
@@ -584,10 +691,12 @@ theorem genK23_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
     {N E C A T r bx tx : Nat} (hu : K23Uniform N E C A T) (hr : r < N) (hbx : bx < N + 1)
     (htx : tx < 128) :
     (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
-      some (WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBody N E C A T) [] none) := by
-  rw [← genArgs_agent N E C T r bx tx, genK23Launch]
-  exact Nested.threadLaunchAtCells_start_warp (genThreads_args (E := E) (C := C) (T := T) hr hbx htx)
-    (by rw [Nested.Cells.uniformCheckElim_of_not_hasReturn (genBody_noReturn N E C A T)]; exact hu)
+      some (ShuffleElect.generatedStartAt 0 (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none) := by
+  rw [← genArgs_agent N E C T r bx tx, genK23Launch,
+    Nested.threadLaunchAtCells_start_pre (genThreads_args (E := E) (C := C) (T := T) hr hbx htx)
+      (by rw [Nested.Cells.uniformCheckElim_of_not_hasReturn (genBody_noReturn N E C A T)]; exact hu),
+    Nested.generatedStartWith, Nested.generatedStartWithAt, genK23_pre]
+  rfl
 
 /-- Only the participating threads start. -/
 theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState}
@@ -1089,7 +1198,7 @@ def factsL (N E C A T r : Nat) : List Statement :=
 /-- Round 11 (#2961 P14). `chanLoop` after `WarpShuffle.rewrite`: the `DD:111` reduction
 `cnt[0] = T.warp_reduce_sum(cnt[0])` reads this thread's exchange cell of site 0 and advances
 the site's occurrence counter. -/
-def chanLoopW : Statement :=
+def chanLoopWv (c : Value) : Statement :=
   .loop [`channel_id] `T.serial [.pos (vi `warp_id), .pos (vi `num_channels), .pos (vi `num_warps)]
     [.assign (.variable `num_tokens_per_channel) (.call `T.truncdiv
         [.pos (bin .sub (bin .add (vi `num_tokens) (vi `num_channels)) (vz 1)), .pos (vi `num_channels)]),
@@ -1101,21 +1210,37 @@ def chanLoopW : Statement :=
      .assign (wr `cnt [vz 0]) (vz 0),
      .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
         .pos (vz 32)]
-       [.update (wr `cnt [vz 0]) .add (rd `is_token_in_rank [vi `i, vi `dst_rank])],
+       [dd110P],
      .assign (wr `cnt [vz 0]) (WarpShuffle.received 0), WarpShuffle.advance 0,
-     .branch (.call `T.shuffle_elect [.pos (vz 32)])
+     .branch c
        [.assign (wr `channel_prefix_matrix [vi `dst_rank, vi `channel_id]) (rd `cnt [vz 0])] []]
 
 /-- Round 11. `bxRest` after `WarpShuffle.rewrite`. -/
-def bxRestW : List Statement :=
-  [.assign (.variable `dst_rank) (bin .sub (vi `bx) (vz 1)), chanLoopW, sync,
+def bxRestWv (c : Value) : List Statement :=
+  [.assign (.variable `dst_rank) (bin .sub (vi `bx) (vz 1)), chanLoopWv c, sync,
    .branch (bin .eq (vi `tx) (vz 0))
      [.loop [`i] `T.serial [.pos (vz 1), .pos (vi `num_channels)]
        [.update (wr `channel_prefix_matrix [vi `dst_rank, vi `i]) .add
           (rd `channel_prefix_matrix [vi `dst_rank, bin .sub (vi `i) (vz 1)])]] []]
 
 /-- Round 11. The `bx` branch after `WarpShuffle.rewrite`. -/
-def k23BrW : Statement := k23BrOf bxRestW
+def k23BrWv (c : Value) : Statement := k23BrOf (bxRestWv c)
+
+/-- `T.shuffle_elect(32)` (`DD:112`), before the per-thread lowering. -/
+def elect32 : Value := .call `T.shuffle_elect [.pos (vz 32)]
+
+/-- The `bx` branch after `WarpShuffle.rewrite`, before the `T.shuffle_elect` lowering. -/
+def k23BrWE : Statement := k23BrWv elect32
+
+/-- Round 83 (#2804 P4 on main). `chanLoop` of thread `tx` at its start: `DD:110` promoted,
+`DD:111` rewritten, and `DD:112` lowered to the literal `WarpOps.elected 32 0 tx`. -/
+def chanLoopW (tx : Nat) : Statement := chanLoopWv (.boolean (WarpOps.elected 32 0 tx))
+
+/-- Round 83. `bxRest` of thread `tx` at its start. -/
+def bxRestW (tx : Nat) : List Statement := bxRestWv (.boolean (WarpOps.elected 32 0 tx))
+
+/-- Round 83. The `bx` branch of thread `tx` at its start. -/
+def k23BrW (tx : Nat) : Statement := k23BrWv (.boolean (WarpOps.elected 32 0 tx))
 
 /-- Round 11. The occurrence counter of site 0 starts at 0 (`WarpShuffle.generatedStart`). -/
 def occ0 : Statement := .assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)
@@ -1135,7 +1260,7 @@ def occW (r tx : Nat) (σ : DistState) : DistState :=
 /-- Round 11 (#2961 P14). **The generated body has one warp exchange site**, `DD:111` in the
 CTAs `bx ≥ 1`, and `WarpShuffle.rewrite` changes nothing else. -/
 theorem rewrite_genBody (N E C A T : Nat) :
-    WarpShuffle.rewrite (genBody N E C A T) = (facts N E C A T ++ [tid, lanes, k23BrW], 1) := rfl
+    WarpShuffle.rewrite (genBodyP N E C A T) = (facts N E C A T ++ [tid, lanes, k23BrWE], 1) := rfl
 
 theorem genArgs_lin (N E C T r bx tx : Nat) : (genArgs N E C T r bx tx).linearThreadIdx = tx := by
   simp [ScaleArgs.linearThreadIdx, genArgs]
@@ -1200,9 +1325,9 @@ theorem occ0_step (r tx : Nat) (σ : DistState) (ns : List (Name × Expr.Scalar)
   rfl
 
 open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
-theorem lower_k23BrW (a : ScaleArgs) : lowerStmt a k23BrW = .ok k23BrW := by
-  simp [k23BrW, k23BrOf, bx0, bxRestW, chanLoopW, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
-    clearCall, dd61, dd70, stValue, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
+theorem lower_k23BrW (a : ScaleArgs) : lowerStmt a k23BrWE = .ok k23BrWE := by
+  simp [k23BrWE, k23BrWv, elect32, dd110P, k23BrOf, bx0, bxRestWv, chanLoopWv, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
+    clearCall, dd61, dd70, stValue, stValue1, vn1, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
     WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence,
     lowerStmt, lowerBody, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
     lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
@@ -1222,8 +1347,8 @@ open private checkedNat from VeriTile.TileLang.Scale.Args in
 `DD:57`, and the rewritten `bx` branch. -/
 theorem genK23_loweredW_eq {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int32Limit)
     (htx : tx < 128) {ys : List Statement}
-    (h : lowerBody (genArgs N E C T r bx tx) ([occ0] ++ (facts N E C A T ++ [tid, lanes, k23BrW])) = .ok ys) :
-    ys = occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrW]) := by
+    (h : lowerBody (genArgs N E C T r bx tx) ([occ0] ++ (facts N E C A T ++ [tid, lanes, k23BrWE])) = .ok ys) :
+    ys = occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrWE]) := by
   have h32 : tx < int32Limit := by unfold int32Limit; omega
   have hb := lower_k23BrW (genArgs N E C T r bx tx)
   have ho := lower_occ0 (genArgs N E C T r bx tx)
@@ -1234,6 +1359,62 @@ theorem genK23_loweredW_eq {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < in
     isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
     bind, Except.bind, pure, Except.pure, hb, ho] at h
   rw [← h]; rfl
+
+theorem elect_append : ∀ A B : List Statement,
+    ShuffleElect.hasElectL (A ++ B) = (ShuffleElect.hasElectL A || ShuffleElect.hasElectL B)
+  | [], B => by simp [ShuffleElect.hasElectL]
+  | s :: A, B => by simp [ShuffleElect.hasElectL, elect_append A B, Bool.or_assoc]
+
+/-- Round 83. The pre-lowered body has a `T.shuffle_elect` call (`DD:112`). -/
+theorem k23P_hasElect (N E C A T : Nat) : ShuffleElect.hasElectL (genBodyP N E C A T) = Bool.true := by
+  rw [genBodyP, elect_append]
+  have h : ShuffleElect.hasElectL k23CodeP = Bool.true := by
+    simp [k23CodeP, bxRestP, chanLoopP, ShuffleElect.hasElectL, ShuffleElect.hasElectS, ShuffleElect.hasElectV]
+  rw [h, Bool.or_true]
+
+/-- Round 83 (#2804 P4 on main). **The `T.shuffle_elect` lowering of the start code** of thread
+`tx` (block `[128, 1, 1]`, elected lane 0): it replaces `DD:112`'s call by the literal
+`WarpOps.elected 32 0 tx` and keeps every other statement. -/
+theorem elect_todo (N E C A T r tx : Nat) :
+    ShuffleElect.lowerL 0 [128, 1, 1] tx (occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrWE])) =
+      .ok (occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrW tx])) := by
+  simp [ShuffleElect.lowerL, ShuffleElect.lowerS, ShuffleElect.lowerV, ShuffleElect.lowerVs,
+    ShuffleElect.lowerAs, ShuffleElect.lowerIs, ShuffleElect.lowerP, ShuffleElect.evalElect,
+    WarpOps.electExtent?, occ0, factsL, factoryFacts, tidL, lanes, k23BrWE, k23BrW, k23BrWv, elect32,
+    bxRestWv, chanLoopWv, dd110P, k23BrOf, bx0, if65, acq, ldAcq, sync, prefix73, expert80, copy91,
+    k23Clears, clearCall, dd61, dd70, stValue, stValue1, vn1, st66, st68, Cursor.rendezvousCall,
+    SyncCut.declareThreads, MemCut.declareRanks, MemCut.declareDeepEP, BlocksCut.declare,
+    WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence, rd, wr, vi, vz, bin,
+    bind, Except.bind, pure, Except.pure]
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- Round 83. **The start of thread `tx` of CTA `bx` on rank `r`**, from
+`ShuffleElect.generatedStartAt 0` on the pre-lowered body: the round 11 start frame, on `occ0`,
+the lowered facts, `DD:56`, `DD:57` and the rewritten and lowered `bx` branch `k23BrW tx`. -/
+theorem genK23_gen_ok {N E C A T r bx tx : Nat} (hN : N < int32Limit) (hr : r < N) (htx : tx < 128)
+    {σ₀ : DistState} {p : Cursor}
+    (h : ShuffleElect.generatedStartAt 0 (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none = .ok p) :
+    ∃ fr, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧
+      p = Cursor.start (wFrame r bx tx fr) (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [] := by
+  unfold ShuffleElect.generatedStartAt at h
+  rw [k23P_hasElect] at h
+  cases hw : WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none with
+  | error e => rw [hw] at h; cases h
+  | ok p0 =>
+    rw [hw] at h
+    obtain ⟨fr, ys, hf, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero)
+      (genBodyP_noReturn _ _ _ _ _) hw
+    rw [rewrite_genBody, occStart_eq] at hl
+    have hy := genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl
+    subst hy
+    have ht : (genArgs N E C T r bx tx).threads = [128, 1, 1] := rfl
+    have he := elect_todo N E C A T r tx
+    simp only [Cursor.start, ht, genArgs_lin, he, if_true, bind, Except.bind, pure, Except.pure,
+      Except.ok.injEq] at h
+    refine ⟨fr, hf, ?_⟩
+    rw [← h]
+    simp only [rewrite_genBody, genArgs_lin]
+    rfl
 
 theorem factsL_tid_plainW (N E C A T r tx : Nat) :
     Macro.anyNestedList (Cursor.site []) ((occ0 :: factsL N E C A T r) ++ [tidL tx]) = Bool.false := by
@@ -1405,7 +1586,7 @@ theorem genK23_lowered_big {N E C A T r bx tx : Nat} (hr32 : ¬ r < int32Limit)
 theorem genK23_start_sym (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) :
     (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) =
-      some (WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBody N E C A T) [] none) :=
+      some (ShuffleElect.generatedStartAt 0 (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none) :=
   genK23_start plan env σ₀ (genK23_uniform N E C A T) hr hbx htx
 
 open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
@@ -1423,9 +1604,8 @@ theorem genK23_start_shape (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀
   | error e => exact Or.inl ⟨e, rfl⟩
   | ok p =>
     rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-    obtain ⟨fr, ys, -, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
-    rw [rewrite_genBody, occStart_eq] at hl
-    exact Or.inr ⟨_, k23BrW, by rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]; rfl⟩
+    obtain ⟨fr, -, rfl⟩ := genK23_gen_ok hN hr htx h
+    exact Or.inr ⟨_, k23BrW tx, rfl⟩
 
 theorem factsL_tid_plain (N E C A T r tx : Nat) :
     Macro.anyNestedList (Cursor.site []) (factsL N E C A T r ++ [tidL tx]) = Bool.false := by
@@ -2238,7 +2418,7 @@ open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadL
 /-- The `bx` branch has no scale query, so the query lowering keeps it. -/
 theorem lower_k23Br (a : ScaleArgs) : lowerStmt a k23Br = .ok k23Br := by
   simp [k23Br, k23BrOf, bx0, bxRest, chanLoop, if65, acq, ldAcq, sync, prefix73, expert80, copy91, k23Clears,
-    clearCall, dd61, dd70, stValue, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
+    clearCall, dd61, dd70, stValue, stValue1, vn1, st66, st68, Cursor.rendezvousCall, rd, wr, vi, vz, bin,
     lowerStmt, lowerBody, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
     lowerScaleQueriesArgs, lowerScaleQueriesIndices, isScaleScalarQuery,
     bind, Except.bind, pure, Except.pure]
@@ -2270,14 +2450,9 @@ theorem genK23_start_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
     (htx : tx < 128) {p : Cursor}
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
     ∃ fr, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧
-      p = Cursor.start (wFrame r bx tx fr) (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] := by
+      p = Cursor.start (wFrame r bx tx fr) (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [] := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  obtain ⟨fr, ys, hf, hl, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
-  rw [rewrite_genBody, occStart_eq] at hl
-  refine ⟨fr, hf, ?_⟩
-  rw [genK23_loweredW_eq hr (Nat.lt_trans hr hN) htx hl]
-  simp only [rewrite_genBody, genArgs_lin]
-  rfl
+  exact genK23_gen_ok hN hr htx h
 
 /-- Round 7: the K23 start cursor meets the condition of `program_eq_hides`: its walk stops at
 `DD:61` on the `bx == 0` path, and the `bx ≥ 1` path hides no site in a loop. -/
@@ -2291,10 +2466,10 @@ theorem start_hides (N E C A T r tx : Nat) (fr : Expr.Frame) :
 
 /-- Round 11: `start_hides` on the generated start of `genK23_start_eq`. -/
 theorem start_hidesW (N E C A T r tx : Nat) (fr : Expr.Frame) :
-    hidesL (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) []).signals
-      Bool.false (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) []).todo =
+    hidesL (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) []).signals
+      Bool.false (Cursor.start fr (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) []).todo =
       Bool.false := by
-  show hidesL [] Bool.false (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) = Bool.false
+  show hidesL [] Bool.false (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) = Bool.false
   rw [hidesL_append, hidesL_plain [] _ _ (factsL_tid_plainW N E C A T r tx)]
   rfl
 
@@ -3220,7 +3395,7 @@ plan of `DD:67` (`hp`, the values `0, …, E / N - 1`). Round 9 discharges all b
 def v68 : Value := .index `num_tokens_per_expert
   [.atIndex (.binary .add (.binary .mul (.ident `tx) (.ident `num_local_experts)) (.ident `i))]
 /-- The body of `DD:67` after the hoist. -/
-def body68 : List Statement := [stValue v68, st68]
+def body68 : List Statement := [stValue1 v68, st68]
 
 theorem loop68_eq : loop68 = .loop [`i] `T.serial [.pos (.ident `num_local_experts)] body68 := rfl
 
@@ -3245,7 +3420,7 @@ theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Exce
     {F G : Expr.Frame} {v : Nat} {vs : List Nat} {B' : List Statement}
     (hD : Unroll.dynamic? [] D = some (l, `i, body68)) (hst : Unroll.stop [] D = Bool.false)
     (hp : Unroll.dynPlan l `i F = .ok (v :: vs))
-    (hG : (stmtFx ctx (stValue v68) lib).run (Unroll.enter F `i v) = .ok G)
+    (hG : (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter F `i v) = .ok G)
     (hc : chk [st68] G = .ok ())
     (hS : Unroll.scopeStop ctx `i v { F with memory := G.memory } G [st68] = .ok B')
     (hc' : chk (Unroll.unit `i v B' :: (Unroll.units `i body68 vs ++ after))
@@ -3256,15 +3431,15 @@ theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Exce
   simp only [Unroll.walkS, Unroll.plain, hst, hD, Bool.false_eq_true, if_false]
   show (Unroll.dynPlan l `i F >>= fun x => (Unroll.dynK ctx [] chk `i body68 _ after K x).run F) = _
   rw [hp]
-  have h1 : Unroll.stop [] (stValue v68) = Bool.false := rfl
-  have h2 : Unroll.dynamic? [] (stValue v68) = none := rfl
-  have h3 : Macro.anyNested (Unroll.stop []) (stValue v68) = Bool.false := rfl
+  have h1 : Unroll.stop [] (stValue1 v68) = Bool.false := rfl
+  have h2 : Unroll.dynamic? [] (stValue1 v68) = none := rfl
+  have h3 : Macro.anyNested (Unroll.stop []) (stValue1 v68) = Bool.false := rfl
   have h4 : Unroll.stop [] st68 = Bool.true := rfl
   have h5 : (Cursor.site [] st68 && (Macro.rebinds st68).isEmpty) = Bool.true := rfl
   have hb : (Unroll.walkL ctx [] chk body68 [] (.leaf (chk []) []) lib).run (Unroll.enter F `i v) =
       .ok (G, [st68]) := by
     simp only [body68, Unroll.walkL]
-    show (stmtFx ctx (stValue v68) lib).run (Unroll.enter F `i v) >>= _ = _
+    show (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter F `i v) >>= _ = _
     rw [hG]
     show (fun _ => (G, [st68])) <$> chk [st68] G = _
     rw [hc]; rfl
@@ -3280,7 +3455,7 @@ theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Exce
 /-- The arguments of the hoisted `DD:68` store. -/
 def st68Args : List Argument :=
   [.pos (.index `per_expert_buffer [.atIndex (.ident `rank), .atIndex (.ident `i)]),
-   .pos (.ident MemCut.valueName), .keyword `dst_pe (.ident `tx)]
+   .pos (.ident vn1), .keyword `dst_pe (.ident `tx)]
 
 theorem st68_eq : st68 = .invoke `T.st st68Args := rfl
 
@@ -3304,7 +3479,7 @@ theorem c67_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     {lib : Ops.Library} {g G : Expr.Frame} {R B' : List Statement} {σ : DistState}
     {v : Nat} {vs : List Nat} {n : Next (Except String Cursor)}
     (hp : Unroll.dynPlan l68 `i ((c67 g R).frame σ) = .ok (v :: vs))
-    (hG : (stmtFx ctx (stValue v68) lib).run (Unroll.enter ((c67 g R).frame σ) `i v) = .ok G)
+    (hG : (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter ((c67 g R).frame σ) `i v) = .ok G)
     (hS : Unroll.scopeStop ctx `i v { (c67 g R).frame σ with memory := G.memory } G [st68] = .ok B')
     (hn : (Cursor.start G [] []).resolveSt ctx.agent st68Args = .ok n) :
     ∃ Rb p m cell, B' = Rb ++ [st68] ∧ Rb.all Unroll.replayable = Bool.true ∧
@@ -3429,7 +3604,7 @@ theorem dynamic_unit68 (v : Nat) : Unroll.dynamic? [] (Unroll.unit `i v body68) 
   simp [ha, hv, Unroll.literalStep]
 
 theorem stop_unit68 (v : Nat) : Unroll.stop [] (Unroll.unit `i v body68) = Bool.false := by
-  simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, body68, Unroll.replayable, stValue, v68, Cursor.site]
+  simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, body68, Unroll.replayable, stValue, stValue1, vn1, v68, Cursor.site]
 
 
 /-- `dynPlan` from its three parts (stated on an abstract plan, so the kernel never evaluates the
@@ -3476,7 +3651,7 @@ theorem cIt_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     (hR : Rb.all Unroll.replayable = Bool.true) (hv : v + 1 < 2^31) (hv' : v' + 1 < 2^31)
     (hi : F.fixed.contains `i = Bool.false)
     (hH : (stmtsFx ctx Rb lib).run (Unroll.enter ((cIt F v Rb (v' :: vs) R).frame σ) `i v) = .ok H)
-    (hG : (stmtFx ctx (stValue v68) lib).run (Unroll.enter ((cIt F v Rb (v' :: vs) R).frame σ) `i v') = .ok G)
+    (hG : (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter ((cIt F v Rb (v' :: vs) R).frame σ) `i v') = .ok G)
     (hS : Unroll.scopeStop ctx `i v' { (cIt F v Rb (v' :: vs) R).frame σ with memory := G.memory } G [st68] = .ok B')
     (hn : (Cursor.start G [] []).resolveSt ctx.agent st68Args = .ok n) :
     ∃ Rb' p m cell, B' = Rb' ++ [st68] ∧ Rb'.all Unroll.replayable = Bool.true ∧
@@ -3602,7 +3777,7 @@ theorem genK23_cta0_dd67 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
     {g G : Expr.Frame} {B' : List Statement} {σ : DistState} {v : Nat} {vs : List Nat}
     {n : Next (Except String Cursor)}
     (hp : Unroll.dynPlan l68 `i ((c67 g (bx0 Bool.true).tail.tail).frame σ) = .ok (v :: vs))
-    (hG : (stmtFx (genArgs N E C T r 0 tx).worker (stValue v68) (genLib plan N E C T r 0 tx)).run
+    (hG : (stmtFx (genArgs N E C T r 0 tx).worker (stValue1 v68) (genLib plan N E C T r 0 tx)).run
       (Unroll.enter ((c67 g (bx0 Bool.true).tail.tail).frame σ) `i v) = .ok G)
     (hS : Unroll.scopeStop (genArgs N E C T r 0 tx).worker `i v
       { (c67 g (bx0 Bool.true).tail.tail).frame σ with memory := G.memory } G [st68] = .ok B')
@@ -3626,7 +3801,7 @@ theorem genK23_dd68_next (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
     (hi : F.fixed.contains `i = Bool.false)
     (hH : (stmtsFx (genArgs N E C T r 0 tx).worker Rb (genLib plan N E C T r 0 tx)).run
       (Unroll.enter ((cIt F v Rb (v' :: vs) R).frame σ) `i v) = .ok H)
-    (hG : (stmtFx (genArgs N E C T r 0 tx).worker (stValue v68) (genLib plan N E C T r 0 tx)).run
+    (hG : (stmtFx (genArgs N E C T r 0 tx).worker (stValue1 v68) (genLib plan N E C T r 0 tx)).run
       (Unroll.enter ((cIt F v Rb (v' :: vs) R).frame σ) `i v') = .ok G)
     (hS : Unroll.scopeStop (genArgs N E C T r 0 tx).worker `i v'
       { (cIt F v Rb (v' :: vs) R).frame σ with memory := G.memory } G [st68] = .ok B')
@@ -3861,28 +4036,28 @@ theorem v68_eval {F : Expr.Frame} {E r tx k v : Nat} {z : Int}
   simp [Unroll.enter, hz, Expr.narrow, bind, Except.bind, pure, Except.pure]
 
 open private Expr.read Expr.lookupView Expr.integer Expr.assign Expr.narrow from VeriTile.TileLang.DSL.Expr in
-theorem v68_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {E r tx k v : Nat} {z w0 : Int}
+theorem v68_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {E r tx k v : Nat} {z : Int}
     (hb : F.names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])))
     (ht : F.names.lookup `tx = some (.integer (tx : Int)))
     (hk : F.names.lookup `num_local_experts = some (.integer (k : Int)))
     (hlt : tx * k + v < E) (hE : E < 2^31)
-    (hfix : MemCut.valueName ∉ F.fixed) (hold : F.names.lookup MemCut.valueName = some (.integer w0))
+    (hfix : vn1 ∉ F.fixed) (hold : F.names.lookup vn1 = none)
     (hz : (F.memory.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * k + v⟩).readAs .int = some z) :
-    (stmtFx ctx (stValue v68) lib).run (Unroll.enter F `i v) =
+    (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter F `i v) =
       .ok { Unroll.enter F `i v with
-        names := (MemCut.valueName, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names } := by
+        names := (vn1, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names } := by
   have he := v68_eval hb ht hk hlt hE hz
   have ho' := (lookup_i (s := .integer (v : Int)) (l := F.names) rfl).trans hold
-  have hne : ¬ MemCut.valueName = `i := by simp [MemCut.valueName]
-  show Expr.step (Unroll.enter F `i v) (.assign (.variable MemCut.valueName) v68) = _
+  have hne : ¬ vn1 = `i := by simp [vn1]
+  show Expr.step (Unroll.enter F `i v) (.assign (.variable vn1) v68) = _
   rw [Expr.step, he]
   simp [Expr.assign, hfix, hne, Unroll.enter, ho', bind, Except.bind, pure, Except.pure]
 
 /-- The replay of the hoisted `DD:68` value `w` (`Unroll.replay?` on one integer binding). -/
 def rb68 (w : Int) : Statement :=
-  .assign (.variable MemCut.valueName) (if 0 ≤ w then .integer w.toNat else .neg (.integer w.natAbs))
+  .assign (.variable vn1) (if 0 ≤ w then .integer w.toNat else .neg (.integer w.natAbs))
 
-theorem replay68 (w : Int) : Unroll.replay? [(MemCut.valueName, .integer w)] = some [rb68 w] := rfl
+theorem replay68 (w : Int) : Unroll.replay? [(vn1, .integer w)] = some [rb68 w] := rfl
 
 theorem rb68_replayable (w : Int) : Unroll.replayable (rb68 w) = Bool.true := by
   unfold rb68; split <;> rfl
@@ -3905,40 +4080,40 @@ theorem eval_rb68 {f : Expr.Frame} {w : Int} (hw1 : -2^31 < w) (hw2 : w < 2^31) 
     all_goals (intros; contradiction)
 
 open private Expr.assign from VeriTile.TileLang.DSL.Expr in
-theorem rb68_run {ctx : Worker} {lib : Ops.Library} {H : Expr.Frame} {w w0 : Int}
+theorem rb68_run {ctx : Worker} {lib : Ops.Library} {H : Expr.Frame} {w : Int}
     (hw1 : -2^31 < w) (hw2 : w < 2^31)
-    (hfix : MemCut.valueName ∉ H.fixed) (hold : H.names.lookup MemCut.valueName = some (.integer w0)) :
-    (stmtsFx ctx [rb68 w] lib).run H = .ok { H with names := (MemCut.valueName, .integer w) :: H.names } := by
+    (hfix : vn1 ∉ H.fixed) (hold : H.names.lookup vn1 = none) :
+    (stmtsFx ctx [rb68 w] lib).run H = .ok { H with names := (vn1, .integer w) :: H.names } := by
   have he := eval_rb68 (f := H) hw1 hw2
   unfold rb68
   split
   · rename_i h0
     rw [if_pos h0] at he
-    show Expr.step H (.assign (.variable MemCut.valueName) (.integer w.toNat)) >>= (stmtsFx ctx [] lib).run = _
+    show Expr.step H (.assign (.variable vn1) (.integer w.toNat)) >>= (stmtsFx ctx [] lib).run = _
     rw [Expr.step, he]
     simp [Expr.assign, hfix, hold, bind, Except.bind, pure, Except.pure]
     rfl
   · rename_i h0
     rw [if_neg h0] at he
-    show Expr.step H (.assign (.variable MemCut.valueName) (.neg (.integer w.natAbs))) >>= (stmtsFx ctx [] lib).run = _
+    show Expr.step H (.assign (.variable vn1) (.neg (.integer w.natAbs))) >>= (stmtsFx ctx [] lib).run = _
     rw [Expr.step, he]
     simp [Expr.assign, hfix, hold, bind, Except.bind, pure, Except.pure]
     rfl
 
-theorem enter_fixed {F : Expr.Frame} {v : Nat} (hfix : MemCut.valueName ∉ F.fixed) :
-    MemCut.valueName ∉ (Unroll.enter F `i v).fixed := by
+theorem enter_fixed {F : Expr.Frame} {v : Nat} (hfix : vn1 ∉ F.fixed) :
+    vn1 ∉ (Unroll.enter F `i v).fixed := by
   simp only [Unroll.enter, List.mem_cons, not_or]
-  exact ⟨by simp [MemCut.valueName], hfix⟩
+  exact ⟨by simp [vn1], hfix⟩
 
-theorem scope68 {ctx : Worker} {F : Expr.Frame} {v : Nat} {w w0 : Int}
+theorem scope68 {ctx : Worker} {F : Expr.Frame} {v : Nat} {w : Int}
     (hw1 : -2^31 < w) (hw2 : w < 2^31)
-    (hfix : MemCut.valueName ∉ F.fixed) (hold : F.names.lookup MemCut.valueName = some (.integer w0)) :
+    (hfix : vn1 ∉ F.fixed) (hold : F.names.lookup vn1 = none) :
     Unroll.scopeStop ctx `i v F
-      { Unroll.enter F `i v with names := (MemCut.valueName, .integer w) :: (Unroll.enter F `i v).names } [st68] =
+      { Unroll.enter F `i v with names := (vn1, .integer w) :: (Unroll.enter F `i v).names } [st68] =
       .ok [rb68 w, st68] := by
-  have ht : ((MemCut.valueName, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).take
-      (((MemCut.valueName, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).length - (F.names.length + 1)) =
-      [(MemCut.valueName, .integer w)] := by
+  have ht : ((vn1, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).take
+      (((vn1, Expr.Scalar.integer w) :: (Unroll.enter F `i v).names).length - (F.names.length + 1)) =
+      [(vn1, .integer w)] := by
     simp [Unroll.enter]
   unfold Unroll.scopeStop
   dsimp only
@@ -3956,17 +4131,17 @@ def F67 (H : Expr.Frame) (σ' σ'' : DistState) (z : Int) (σ : DistState) : Exp
 
 /-- The frame of iteration `v` after its hoisted `DD:68` read of `z`. -/
 def G68 (F : Expr.Frame) (v : Nat) (z : Int) : Expr.Frame :=
-  { Unroll.enter F `i v with names := (MemCut.valueName, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names }
+  { Unroll.enter F `i v with names := (vn1, .integer (Int32.ofInt z).toInt) :: (Unroll.enter F `i v).names }
 
 theorem F67_facts (N E C A T r tx : Nat) (σ σ' σ'' σ₁ : DistState) (z : Int) :
     let F := F67 (factFrame N E C A T r tx σ none) σ' σ'' z σ₁
     F.names.lookup `num_tokens_per_expert = some (.region (view r "num_tokens_per_expert" [E])) ∧
     F.names.lookup `tx = some (.integer (tx : Int)) ∧
     F.names.lookup `num_local_experts = some (.integer ((E / N : Nat) : Int)) ∧
-    F.names.lookup MemCut.valueName = some (.integer (Int32.ofInt z).toInt) ∧
-    MemCut.valueName ∉ F.fixed ∧ F.fixed.contains `i = Bool.false := by
+    F.names.lookup vn1 = none ∧
+    vn1 ∉ F.fixed ∧ F.fixed.contains `i = Bool.false := by
   refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
-  · show MemCut.valueName ∉ (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors, MemCut.valueName]
+  · show vn1 ∉ (wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors, vn1]
   · show ((wxs r 0 tx).map Prod.fst ++ fixed0 N E C T r).contains `i = Bool.false; simp [wxs, WarpShuffle.bindings, WarpShuffle.exchangeName, WarpShuffle.occurrenceName, fixed0, tensors]
 
 theorem idx_lt {N E tx v : Nat} (hlt : tx < N) (hv : v < E / N) : tx * (E / N) + v < E := by
@@ -4092,11 +4267,11 @@ theorem st68_ok {N E C A T r tx : Nat} (hr : r < N) (hlt : tx < N) {v : Nat} (hv
     (p := {(view r "per_expert_buffer" [N, E / N]).base with
       offset := (view r "per_expert_buffer" [N, E / N]).base.offset + (r : Int).toNat * (E / N) + (v : Int).toNat})
     (Cursor.ranksOf_eq rfl (by omega)) hlt rfl
-  have hs := Cursor.resolveSt_dstPe_eq (a := genAgent r 0 tx) (value := .ident MemCut.valueName) hm
+  have hs := Cursor.resolveSt_dstPe_eq (a := genAgent r 0 tx) (value := .ident vn1) hm
     (Cursor.peArg_ident (x := `tx) rfl rfl) hp rfl rfl (eval_ident rfl)
     (Cursor.storeCell_integer (Int32.le_toInt (Int32.ofInt z)) (Int32.toInt_lt (Int32.ofInt z)))
   refine (show st68Args = [.pos (.index `per_expert_buffer [.atIndex (.ident `rank), .atIndex (.ident `i)]),
-    .pos (.ident MemCut.valueName), .keyword `dst_pe (.ident `tx)] from rfl) ▸ hs.trans ?_
+    .pos (.ident vn1), .keyword `dst_pe (.ident `tx)] from rfl) ▸ hs.trans ?_
   simp [view]
 
 /-- CANDIDATE. **`DD:67`, iteration `v'` after iteration `v`, with `hH`, `hG`, `hS` and the
