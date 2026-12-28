@@ -1001,6 +1001,7 @@ globs = [
   "tests.lean.TileScaleWalkFacts",
   "tests.lean.TileScaleWalkFootprint",
   "tests.lean.TileScaleWriteFootprint",
+  "tests.lean.TileScaleStepScoped",
   "tests.lean.TileScaleWalkFootprintExtra",
   "tests.lean.TileScaleWarpExec",
   "tests.lean.TileScaleWarpSyncCut",
