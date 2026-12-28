@@ -21,8 +21,10 @@ conditions `hb` and `hx` on `σI`, the entries of a `bx ≥ 1` thread are a pref
 **No fault (K23 remaining 5).** `genK23_startB_seg_ok`, `genK23_seg114_ok`, `genK23_seg115_ok_ne`:
 the segments of a `bx ≥ 1` thread run.
 
-**The start (K23 remaining 3).** `genK23_startB_ok`: the start of every thread is `.ok`, for every
-`N` with `K23Sizes` and a launch state `σ₀` with `N` ranks.
+**The start (K23 remaining 3).** `genK23_start_ok`: the start of every thread is `.ok`, for every
+`N` with `K23Sizes` and a launch state `σ₀` with `N` ranks. `genK23_linkB_S` and `genK23_segB_okS`
+are the link and the no-fault result with `hs` discharged by it; `genK23_linkB_N2` is the link at
+`N = 2` from `itrBool oneMem` with no premise but a two-rank launch state.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -764,8 +766,340 @@ theorem genK23_segB_ok (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : D
     · exact ⟨_, genK23_seg115_ok_ne plan env σ₀ hr hbx htx h0 _⟩
     · exact absurd rfl h0
 
+/-! ## The start of every thread is `.ok` (K23 remaining 3)
+
+`WarpShuffle.generatedStart` runs the warp-exchange check on the body. The check sees the launch
+facts only as names and literals (`k23_check_congr`), and it depends on the thread only through
+the `DD:112` `T.shuffle_elect` condition, which has two values (`k23_body_indep`,
+`k23_check_indep`, a copy of `WarpShuffle.walkFuel_indep_of_ok` with the syntactic premise on
+branch conditions replaced by equal `decided` values). So two closed checks (`k23ChkB_0`,
+`k23ChkB_1`, by `decide +kernel`) give it at every thread and every `N`. -/
+
+mutual
+def K23IndS (ℓ₁ ℓ₂ : Nat) (th₁ th₂ : List Nat) (t₁ t₂ : Nat) : Statement → Prop
+  | .assign p v => WarpShuffle.threadIndepS (.assign p v) = Bool.true
+  | .branch c y n => WarpShuffle.decided ℓ₁ th₁ t₁ c = WarpShuffle.decided ℓ₂ th₂ t₂ c ∧
+      K23IndL ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ y ∧ K23IndL ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ n
+  | .loop _ _ _ body | .whileLoop _ body | .kernel _ _ body | .role _ body => K23IndL ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ body
+  | _ => True
+
+def K23IndL (ℓ₁ ℓ₂ : Nat) (th₁ th₂ : List Nat) (t₁ t₂ : Nat) : List Statement → Prop
+  | [] => True
+  | s :: ss => K23IndS ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ s ∧ K23IndL ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ ss
+end
+
+open private m_bind_indep walkAssignVar_indep walkAssignIdx_indep walkSFuel_loop_indep walkSFuel_while_indep
+  from VeriTile.TileLang.Scale.WarpShuffle in
+theorem k23_walkFuel_indep {ℓ₁ ℓ₂ t₁ t₂ : Nat} {th₁ th₂ : List Nat} :
+    ∀ (fuel : Nat),
+      (∀ (s : Statement) (cx : WarpShuffle.Ctx) (st : WarpShuffle.St) (r : Unit × WarpShuffle.St),
+        K23IndS ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ s →
+        WarpShuffle.walkSFuel fuel ℓ₁ th₁ t₁ cx s st = .ok r →
+        WarpShuffle.walkSFuel fuel ℓ₂ th₂ t₂ cx s st = .ok r) ∧
+      (∀ (ss : List Statement) (cx : WarpShuffle.Ctx) (st : WarpShuffle.St) (r : Unit × WarpShuffle.St),
+        K23IndL ℓ₁ ℓ₂ th₁ th₂ t₁ t₂ ss →
+        WarpShuffle.walkLFuel fuel ℓ₁ th₁ t₁ cx ss st = .ok r →
+        WarpShuffle.walkLFuel fuel ℓ₂ th₂ t₂ cx ss st = .ok r)
+  | 0 => ⟨fun _ _ _ _ _ h => h, fun _ _ _ _ _ h => h⟩
+  | fuel + 1 =>
+    let ih := k23_walkFuel_indep fuel
+    ⟨fun s cx st r hi h => by
+      cases s with
+      | assign p v =>
+        simp only [K23IndS] at hi
+        cases p with
+        | «variable» _ => exact walkAssignVar_indep hi h
+        | index _ _ => exact walkAssignIdx_indep hi h
+        | unpack _ => exact h
+      | branch c y no =>
+        simp only [K23IndS] at hi
+        obtain ⟨hd, hiy, hin⟩ := hi
+        dsimp only [WarpShuffle.walkSFuel] at h ⊢
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h2 => ?_) h1
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h3 => ?_) h2
+        refine m_bind_indep (fun r3 hy0 => ih.2 y _ _ r3 hiy hy0) (fun _ _ h4 => ?_) h3
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h5 => ?_) h4
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h6 => ?_) h5
+        refine m_bind_indep (fun r6 hn0 => ih.2 no _ _ r6 hin hn0) (fun _ _ h7 => ?_) h6
+        refine m_bind_indep (fun _ h0 => h0) (fun _ _ h8 => ?_) h7
+        rw [hd] at h8
+        exact h8
+      | loop _ _ _ body =>
+        simp only [K23IndS] at hi
+        exact walkSFuel_loop_indep (fun cx' s' r' h0 => ih.2 body cx' s' r' hi h0) h
+      | whileLoop _ body =>
+        simp only [K23IndS] at hi
+        exact walkSFuel_while_indep (fun cx' s' r' h0 => ih.2 body cx' s' r' hi h0) h
+      | kernel _ _ body =>
+        simp only [K23IndS] at hi
+        dsimp only [WarpShuffle.walkSFuel] at h ⊢
+        exact m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ih.2 body cx _ r hi h1) h
+      | role _ body =>
+        simp only [K23IndS] at hi
+        exact ih.2 body cx st r hi h
+      | annotate _ _ _ => exact h
+      | update _ _ _ => exact h
+      | invoke _ _ => exact h
+      | ret _ => exact h
+      | assertStatic _ _ => exact h
+      | continueLoop => exact h
+      | breakLoop => exact h,
+     fun ss cx st r hi h => by
+      cases ss with
+      | nil => exact h
+      | cons s ss' =>
+        simp only [K23IndL] at hi
+        dsimp only [WarpShuffle.walkLFuel] at h ⊢
+        exact m_bind_indep (fun r1 hs => ih.1 s cx st r1 hi.1 hs)
+          (fun _ s1 hss => ih.2 ss' cx s1 r hi.2 hss) h⟩
+
+theorem k23_check_indep {ℓ₁ ℓ₂ t₁ t₂ : Nat} {threads : List Nat} {body : List Statement}
+    {r : Nat × List Value} (hi : K23IndL ℓ₁ ℓ₂ threads threads t₁ t₂ body)
+    (hok : WarpShuffle.check ℓ₁ threads t₁ body = .ok r) :
+    WarpShuffle.check ℓ₂ threads t₂ body = .ok r := by
+  simp only [WarpShuffle.check, WarpShuffle.walkL, StateT.run, bind, Except.bind] at hok ⊢
+  cases hw : WarpShuffle.walkLFuel (WarpShuffle.listDepth body) ℓ₁ threads t₁ (some []) body {} with
+  | error e => simp [hw] at hok
+  | ok p =>
+    rw [hw] at hok
+    rw [(k23_walkFuel_indep (WarpShuffle.listDepth body)).2 body (some []) {} p hi hw]
+    exact hok
+
+theorem k23_decided_elect (t : Nat) :
+    WarpShuffle.decided 0 [128, 1, 1] t elect32 = some (WarpOps.elected 32 0 t) := by
+  simp [WarpShuffle.decided, elect32, WarpOps.lowerV, WarpOps.electExtent?, WarpShuffle.mentions, bind, Except.bind, pure, Except.pure]
+
+theorem k23_body_indep {t₁ t₂ : Nat} (he : WarpOps.elected 32 0 t₁ = WarpOps.elected 32 0 t₂) :
+    K23IndL 0 0 [128, 1, 1] [128, 1, 1] t₁ t₂ (genBodyP 2 2 1 1 1) := by
+  simp only [genBodyP, facts, factoryFacts, k23CodeP, tid, lanes, bxRestP, chanLoopP, bx0, sync, dd110P,
+    if65, p1Prime, SyncCut.declareThreads, MemCut.declareRanks, MemCut.declareDeepEP, BlocksCut.declare,
+    List.cons_append, List.nil_append, K23IndL, K23IndS]
+  repeat' constructor
+  all_goals first | rfl | decide | exact (k23_decided_elect t₁).trans ((congrArg some he).trans (k23_decided_elect t₂).symm)
+
+def k23ChkB (t : Nat) : Bool :=
+  match WarpShuffle.check 0 [128, 1, 1] t (genBodyP 2 2 1 1 1) with
+  | .ok (_, []) => Bool.true
+  | _ => Bool.false
+
+theorem k23ChkB_0 : k23ChkB 0 = Bool.true := by decide +kernel
+theorem k23ChkB_1 : k23ChkB 1 = Bool.true := by decide +kernel
+
+theorem k23_check_ok_of (t : Nat) (h : k23ChkB t = Bool.true) :
+    ∃ n, WarpShuffle.check 0 [128, 1, 1] t (genBodyP 2 2 1 1 1) = .ok (n, []) := by
+  unfold k23ChkB at h
+  split at h
+  · rename_i n heq; exact ⟨_, heq⟩
+  · cases h
+
+/-- CANDIDATE (round 89A). The warp-exchange check passes at every thread `t`, by the two classes
+of `elected 32 0 t`. -/
+theorem k23_check_ok (t : Nat) : ∃ n, WarpShuffle.check 0 [128, 1, 1] t (genBodyP 2 2 1 1 1) = .ok (n, []) := by
+  by_cases h0 : WarpOps.elected 32 0 t = WarpOps.elected 32 0 0
+  · obtain ⟨n, hn⟩ := k23_check_ok_of 0 k23ChkB_0
+    exact ⟨n, k23_check_indep (k23_body_indep h0.symm) hn⟩
+  · have h1 : WarpOps.elected 32 0 1 = WarpOps.elected 32 0 t := by
+      revert h0; unfold WarpOps.elected; cases (t / 32 % (32 / 32) == 0) <;> cases (t % 32 == 0) <;> simp
+    obtain ⟨n, hn⟩ := k23_check_ok_of 1 k23ChkB_1
+    exact ⟨n, k23_check_indep (k23_body_indep h1) hn⟩
+
+def K23WSame (s₁ s₂ : Statement) : Prop :=
+  ∀ fuel ℓ th t cx, WarpShuffle.walkSFuel fuel ℓ th t cx s₁ = WarpShuffle.walkSFuel fuel ℓ th t cx s₂
+
+theorem k23_walkLFuel_congr : ∀ {l₁ l₂ : List Statement}, List.Forall₂ K23WSame l₁ l₂ →
+    ∀ fuel ℓ th t cx, WarpShuffle.walkLFuel fuel ℓ th t cx l₁ = WarpShuffle.walkLFuel fuel ℓ th t cx l₂
+  | _, _, .nil, fuel, _, _, _, _ => by cases fuel <;> rfl
+  | _, _, .cons h hs, fuel, ℓ, th, t, cx => by
+    cases fuel with
+    | zero => rfl
+    | succ f => simp only [WarpShuffle.walkLFuel, h f, k23_walkLFuel_congr hs f]
+
+theorem k23_wsame_int (n : Name) (v w : Nat) : K23WSame (.assign (.variable n) (.integer v)) (.assign (.variable n) (.integer w)) := by
+  intro fuel ℓ th t cx; cases fuel <;> rfl
+
+theorem k23_wsame_refl (s : Statement) : K23WSame s s := fun _ _ _ _ _ => rfl
+
+theorem genBodyP_wsame (N E C A T : Nat) : List.Forall₂ K23WSame (genBodyP N E C A T) (genBodyP 2 2 1 1 1) := by
+  simp only [genBodyP, facts, factoryFacts, List.cons_append, List.nil_append, BlocksCut.declare,
+    MemCut.declareRanks, SyncCut.declareThreads]
+  repeat (first | exact List.Forall₂.nil | refine .cons (k23_wsame_int _ _ _) ?_ | refine .cons (k23_wsame_refl _) ?_)
+
+/-- CANDIDATE (round 89A). The check does not depend on the launch sizes. -/
+theorem k23_check_congr (ℓ t : Nat) (N E C A T : Nat) :
+    WarpShuffle.check ℓ [128, 1, 1] t (genBodyP N E C A T) = WarpShuffle.check ℓ [128, 1, 1] t (genBodyP 2 2 1 1 1) := by
+  have hd : WarpShuffle.listDepth (genBodyP N E C A T) = WarpShuffle.listDepth (genBodyP 2 2 1 1 1) := rfl
+  have h2 : (WarpShuffle.rewrite (genBodyP N E C A T)).2 = (WarpShuffle.rewrite (genBodyP 2 2 1 1 1)).2 := by
+    rw [rewrite_genBody, rewrite_genBody]
+  unfold WarpShuffle.check WarpShuffle.walkL
+  rw [hd, k23_walkLFuel_congr (genBodyP_wsame N E C A T), h2]
+
+theorem genK23_args_valid {N E C T r bx tx : Nat} (h128 : 128 * N < 2^31) (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) : (genArgs N E C T r bx tx).valid = Bool.true := by
+  have h1 : N < int32Limit := by unfold int32Limit; omega
+  have h2 : N + 1 < int32Limit := by unfold int32Limit; omega
+  simp only [ScaleArgs.valid, genArgs, Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hr, h1⟩, by simp⟩, by simp⟩, rfl⟩, rfl⟩, ?_⟩, ?_⟩, rfl⟩, rfl⟩, by decide⟩, by decide⟩, ?_⟩, ?_⟩, rfl⟩, by decide⟩, by decide⟩
+  · simp [h2]
+  · simp [Expr.inBounds, hbx]
+  · simp [Expr.inBounds, htx]
+  · simp only [tensors, List.map_cons, List.map_nil, List.cons_append, List.nil_append]; decide
+
+theorem genK23_args_frame {N E C T r bx tx : Nat} {σ₀ : DistState} (h128 : 128 * N < 2^31) (hr : r < N)
+    (hbx : bx < N + 1) (htx : tx < 128) (hσ : σ₀.numRanks = N) :
+    (genArgs N E C T r bx tx).toExecFrame σ₀ none =
+      .ok ⟨σ₀, [(`bx, .integer (Int.ofNat bx))] ++ tensors N E C T r, (tensors N E C T r).map Prod.fst ++ [`bx], none⟩ := by
+  unfold ScaleArgs.toExecFrame
+  rw [genK23_args_valid h128 hr hbx htx]
+  simp [genArgs, hσ]
+
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+theorem genK23_lowerW_ok {N E C A T r bx tx : Nat} (hr : r < N) (hr32 : r < int32Limit) (htx : tx < 128) :
+    lowerBody (genArgs N E C T r bx tx) ([occ0] ++ (facts N E C A T ++ [tid, lanes, k23BrWE])) =
+      .ok (occ0 :: (factsL N E C A T r ++ tidL tx :: lanes :: [k23BrWE])) := by
+  have h32 : tx < int32Limit := by unfold int32Limit; omega
+  have hb := lower_k23BrW (genArgs N E C T r bx tx)
+  have ho := lower_occ0 (genArgs N E C T r bx tx)
+  simp only [genArgs] at hb ho
+  simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+    MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, htx,
+    bind, Except.bind, pure, Except.pure, hb, ho]
+  rfl
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
+/-- CANDIDATE (round 89A). **`hs` for every `N`**: with the size premise `K23Sizes` and a launch
+state `σ₀` with `N` ranks (`toExecFrame` refuses any other `σ₀`), the start of every thread
+`(r, bx, tx)`, `r < N`, `bx ≤ N`, `tx < 128`, is `.ok`. -/
+theorem genK23_start_ok (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hr : r < N)
+    (hbx : bx < N + 1) (htx : tx < 128) :
+    ∃ p, (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p) := by
+  have h128 := hS.2.1
+  have hr32 : r < int32Limit := by unfold int32Limit; omega
+  rw [genK23_start_sym plan env σ₀ hr hbx htx]
+  obtain ⟨n, hc⟩ := k23_check_ok tx
+  rw [← k23_check_congr 0 tx N E C A T] at hc
+  have hlook : ([(`bx, Expr.Scalar.integer (Int.ofNat bx))] ++ tensors N E C T r).lookup Expr.electLaneName = none := by
+    rfl
+  have hl := genK23_lowerW_ok (E := E) (C := C) (A := A) (T := T) (bx := bx) hr hr32 htx
+  have he := elect_todo N E C A T r tx
+  unfold ShuffleElect.generatedStartAt WarpShuffle.generatedStart
+  rw [ThreadReturn.elim_of_not_hasReturn _ [] (genBodyP_noReturn N E C A T), k23P_hasElect]
+  simp only [List.append_nil, rewrite_genBody, bind, Except.bind, genK23_args_frame h128 hr hbx htx hσ, hlook]
+  have hth : (genArgs N E C T r bx tx).threads = [128, 1, 1] := rfl
+  simp only [hth, genArgs_lin, hc, List.isEmpty_nil, if_true, occStart_eq, ScaleArgs.initialCursor,
+    genK23_args_frame h128 hr hbx htx hσ, bind, Except.bind, pure, Except.pure, hl, Cursor.start, he, one_ne_zero, if_false]
+  exact ⟨_, rfl⟩
+
+
+/-! ## The `bx ≥ 1` results without `hs` -/
+
+/-- CANDIDATE (round 89A). **`genK23_linkB` without `hs`** (`genK23_start_ok`). -/
+theorem genK23_linkB_S (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {σI : DistState}
+    (hb : ∀ j < T, ∃ b, (σI.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) sched f) :
+    ownOf (genAgent r bx tx) f.trace <+: k23SegB r bx tx := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  obtain ⟨p, hs⟩ := genK23_start_ok plan env σ₀ hS hσ hr hbx htx
+  exact genK23_linkB plan env σ₀ hN hS hTC hr h1 hbx htx hs hb hx run
+
+/-- CANDIDATE (round 89A). **`genK23_segB_ok` without `hs`** (`genK23_start_ok`). -/
+theorem genK23_segB_okS (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {σI : DistState}
+    (hb : ∀ j < T, ∃ b, (σI.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) sched c)
+    {pc : Except String Cursor} (hpc : c.pc (genAgent r bx tx) = some (.ready pc))
+    (h0 : tx ≠ 0 ∨ ∀ p, (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p) →
+      pc ≠ .ok (qB115 N E C A T r bx tx)) :
+    ∃ σ', (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment pc).run c.mem = some σ' := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  obtain ⟨p, hs⟩ := genK23_start_ok plan env σ₀ hS hσ hr hbx htx
+  exact genK23_segB_ok plan env σ₀ hN hS hTC hr h1 hbx htx hs hb hx run hpc (h0.imp id (fun h => h p hs))
+
+/-- CANDIDATE (round 89A). **The `N = 2` link from `itrBool oneMem`**, with no premise but a
+two-rank launch state. -/
+theorem genK23_linkB_N2 (e : Dist.Launch Unit) (σ₀ : DistState) (hσ : σ₀.numRanks = 2) {r bx tx : Nat}
+    (hr : r < 2) (h1 : 1 ≤ bx) (hbx : bx < 2 + 1) (htx : tx < 128)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (itrBool oneMem)) sched f) :
+    ownOf (genAgent r bx tx) f.trace <+: k23SegB r bx tx :=
+  genK23_linkB_S _ _ σ₀ k23N2_sizes hσ (by norm_num) hr h1 hbx htx
+    (itrBool_hb _ _ _ _ _) (itrBool_oneMem_hx _ _ _) run
+
+#axiomsClean notItr_baseClosed
+#axiomsClean notItr_local
+#axiomsClean not_notItr_itr
+#axiomsClean k23StartTodo_noItr
+#axiomsClean genK23_start_storeHomeI
+#axiomsClean genK23_start_invI
+#axiomsClean genK23_next_invI
+#axiomsClean genK23_reach_invI
+#axiomsClean genK23_hinvI
+#axiomsClean genK23_segItr
+#axiomsClean k23_writeHome_notItr
+#axiomsClean cutIn_membersItr
+#axiomsClean genK23_next_membersItr
+#axiomsClean genK23_grpItr
+#axiomsClean genK23_step_itr
+#axiomsClean genK23_itr_frameS
+#axiomsClean k23_writeCells_acc
+#axiomsClean k23_fireGroup_acc
+#axiomsClean exA_acc
+#axiomsClean genK23_thread_eq
+#axiomsClean genK23_exA_step
+#axiomsClean k23_step_hist
+#axiomsClean k23_step_trace
+#axiomsClean k23_step_pc_ne
+#axiomsClean genK23_linkB_step
+#axiomsClean genK23_linkB_run
+#axiomsClean genK23_uwalkB_YP
+#axiomsClean k23_prefix_of_forall
+#axiomsClean genK23_linkB
+#axiomsClean k23_walk_ok_of_next
+#axiomsClean k23_seg_of_walk
+#axiomsClean genK23_startB_seg_ok
+#axiomsClean genK23_seg114_ok
+#axiomsClean genK23_seg115_ok_ne
+#axiomsClean genK23_pcB_run
+#axiomsClean genK23_segB_ok
+#axiomsClean k23_walkFuel_indep
+#axiomsClean k23_check_indep
+#axiomsClean k23_decided_elect
+#axiomsClean k23_body_indep
+#axiomsClean k23ChkB_0
+#axiomsClean k23ChkB_1
+#axiomsClean k23_check_ok_of
+#axiomsClean k23_check_ok
+#axiomsClean k23_walkLFuel_congr
+#axiomsClean k23_wsame_int
+#axiomsClean k23_wsame_refl
+#axiomsClean genBodyP_wsame
+#axiomsClean k23_check_congr
+#axiomsClean genK23_args_valid
+#axiomsClean genK23_args_frame
+#axiomsClean genK23_lowerW_ok
+#axiomsClean genK23_start_ok
+#axiomsClean genK23_linkB_S
+#axiomsClean genK23_segB_okS
+#axiomsClean genK23_linkB_N2
 #print axioms genK23_itr_frameS
 #print axioms genK23_linkB
 #print axioms genK23_segB_ok
+#print axioms genK23_start_ok
+#print axioms genK23_linkB_S
+#print axioms genK23_segB_okS
+#print axioms genK23_linkB_N2
 
 end VeriTile.Bench.DeepEP.GeneratedK23
