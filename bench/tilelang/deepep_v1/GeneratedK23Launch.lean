@@ -3616,6 +3616,18 @@ theorem c67_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
   rfl
 
 
+/-- Round 84. Main's wider `replayable` (`replayValue`): a replayable statement is a scalar
+assignment whose value is either the cell declaration `T.alloc_var` or no call at all. -/
+theorem replayable_shape {s : Statement} (h : Unroll.replayable s = Bool.true) :
+    ∃ n v, s = .assign (.variable n) v ∧ ∀ c a, v = .call c a → c = `T.alloc_var ∧ a = [] := by
+  unfold Unroll.replayable at h
+  split at h
+  · exact ⟨_, _, rfl, fun _ _ he => by cases he; exact ⟨rfl, rfl⟩⟩
+  · refine ⟨_, _, rfl, fun c a he => ?_⟩
+    subst he
+    simp [Unroll.replayValue] at h
+  · cases h
+
 /-- Replayable statements hold no site. -/
 theorem anyNestedList_replayable : ∀ Rb : List Statement, Rb.all Unroll.replayable = Bool.true →
     Macro.anyNestedList (Cursor.site []) Rb = Bool.false
@@ -3623,10 +3635,10 @@ theorem anyNestedList_replayable : ∀ Rb : List Statement, Rb.all Unroll.replay
   | s :: ss, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
     simp only [Macro.anyNestedList, anyNestedList_replayable ss h.2, Bool.or_false]
-    have h1 := h.1
-    revert h1
-    unfold Unroll.replayable
-    split <;> intro h1 <;> first | rfl | cases h1 | skip
+    obtain ⟨n, v, rfl, hv⟩ := replayable_shape h.1
+    cases v <;> first
+      | (obtain ⟨rfl, rfl⟩ := hv _ _ rfl; rfl)
+      | simp [Macro.anyNested, Cursor.site]
 
 theorem dropWhile_replayable : ∀ Rb : List Statement, Rb.all Unroll.replayable = Bool.true →
     Rb.dropWhile Unroll.replayable = []
@@ -10360,20 +10372,21 @@ theorem ncl_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Boo
   | s :: ss, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
     refine ncl_cons.2 ⟨?_, ncl_replayable h.2⟩
-    have h1 := h.1
-    unfold Unroll.replayable at h1
-    split at h1 <;> first | rfl | (simp [Statement.namesCut]; done) | cases h1
+    obtain ⟨n, v, rfl, hv⟩ := replayable_shape h.1
+    cases v <;> first
+      | (obtain ⟨rfl, rfl⟩ := hv _ _ rfl; rfl)
+      | simp [Macro.anyNested, Statement.namesCut]
 
-theorem ncl_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+theorem ncl_dynamic {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamicCells? cells signals s = some (l, i, B))
     (hs : Macro.anyNested (fun s => !s.namesCut) s = Bool.false) : NCL B := by
   cases s with
   | loop bs it args body =>
-    simp only [Unroll.dynamic?] at h
+    simp only [Unroll.dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
-  | _ => simp [Unroll.dynamic?] at h
+  | _ => simp [Unroll.dynamicCells?] at h
 
 theorem ncl_branch {c : Value} {yes no : List Statement}
     (h : Macro.anyNested (fun s => !s.namesCut) (.branch c yes no) = Bool.false) : NCL yes ∧ NCL no := by
@@ -12115,18 +12128,18 @@ theorem npb_branch {c : Value} {yes no : List Statement}
   simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
   exact ⟨h.1.2, h.2⟩
 
-theorem npb_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+theorem npb_dynamic {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamicCells? cells signals s = some (l, i, B))
     (hs : Macro.anyNested (pinQ Ns) s = Bool.false) : NPB Ns B ∧ i ∉ Ns := by
   refine ⟨?_, pinQ_false (anyNested_false_self hs) i
-    (List.mem_append_left _ (Unroll.dynamic_binder h))⟩
+    (List.mem_append_left _ (Unroll.dynamicCells_binder h))⟩
   cases s with
   | loop bs it args body =>
-    simp only [Unroll.dynamic?] at h
+    simp only [Unroll.dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
-  | _ => simp [Unroll.dynamic?] at h
+  | _ => simp [Unroll.dynamicCells?] at h
 
 theorem npb_dropWhile (p : Statement → Bool) : ∀ {l : List Statement}, NPB Ns l → NPB Ns (l.dropWhile p)
   | [], h => h
@@ -12156,12 +12169,14 @@ theorem npb_mapM {g : Name × Expr.Scalar → Option Statement}
         subst h
         exact npb_cons.2 ⟨hg y b hy (hY y (by simp)), npb_mapM hg Y bs hr fun x hx => hY x (by simp [hx])⟩
 
-theorem npb_replay {X : List (Name × Expr.Scalar)} {Rb : List Statement}
-    (h : Unroll.replay? X = some Rb) (hX : ∀ x ∈ X, x.1 ∉ Ns) : NPB Ns Rb := by
-  unfold Unroll.replay? at h
+theorem npb_replay {base : List (Name × Expr.Scalar)} {skip : Name} {X : List (Name × Expr.Scalar)}
+    {Rb : List Statement}
+    (h : Unroll.replayWith? base skip X = some Rb) (hX : ∀ x ∈ X, x.1 ∉ Ns) : NPB Ns Rb := by
+  unfold Unroll.replayWith? at h
   refine npb_mapM ?_ X.reverse Rb h fun x hx => hX x (List.mem_reverse.1 hx)
   rintro ⟨n, w⟩ s hs hn
-  cases w <;> simp only [reduceCtorEq, Option.some.injEq] at hs
+  cases w <;> simp only [reduceCtorEq, Option.some.injEq, Option.map_eq_some_iff] at hs
+  all_goals first | obtain ⟨_, -, hs⟩ := hs | skip
   all_goals subst hs
   all_goals
     show pinQ Ns _ = Bool.false
@@ -12175,8 +12190,8 @@ theorem npb_replay {X : List (Name × Expr.Scalar)} {Rb : List Statement}
 /-- Round 26. A `scopeStop` continuation is the replay of the scope's new names, then the rest. -/
 theorem scopeStop_replay {ctx : Worker} {i : Name} {v : Nat} {h g : Expr.Frame}
     {r B : List Statement} (hs : Unroll.scopeStop ctx i v h g r = .ok B) :
-    ∃ Rb, Unroll.replay? (g.names.take (g.names.length - (h.names.length + 1))) = some Rb ∧
-      B = Rb ++ r := by
+    ∃ Rb, Unroll.replayWith? h.names i (g.names.take (g.names.length - (h.names.length + 1))) =
+      some Rb ∧ B = Rb ++ r := by
   unfold Unroll.scopeStop at hs
   split at hs
   · rename_i Rb hRb
@@ -12228,8 +12243,8 @@ theorem dynK_npb {ctx : Worker} {signals : List Name}
         obtain ⟨bs, hbs, hbsN⟩ := hn0
         have e1 : g0.names.take (g0.names.length - (f.names.length + 1)) = bs := by
           rw [hbs]; simp [Unroll.enter]
-        have hRb' : Unroll.replay? bs = some Rb := by rw [← e1]; exact hRb
-        refine ⟨npb_cons.2 ⟨npb_unit.2 ⟨hi, npb_append.2 ⟨npb_replay hRb'
+        rw [e1] at hRb
+        refine ⟨npb_cons.2 ⟨npb_unit.2 ⟨hi, npb_append.2 ⟨npb_replay hRb
           (fun x hx => npb_rebinds hBc _ (hbsN x hx)), h0⟩⟩,
           npb_append.2 ⟨npb_units hi hBc vs, hA⟩⟩, NamesFrom.refl rfl⟩
       · cases hk
@@ -12237,8 +12252,28 @@ theorem dynK_npb {ctx : Worker} {signals : List Name}
 /-- Round 26. A top-level statement the walk runs in its segment (no stop, no unrolled loop,
 no branch). The start code binds `tx` and `rank` in such statements before the `bx` branch. -/
 def plainTop (signals : List Name) (s : Statement) : Bool :=
-  !Unroll.stop signals s && (Unroll.dynamic? signals s).isNone &&
+  !Unroll.stop signals s && !Macro.anyNested (Unroll.stop signals) s &&
     (match s with | .branch .. => Bool.false | _ => Bool.true)
+
+/-- Round 84. A statement that hides no stop is no unrolled loop, for every list of admitted
+header cells (main's walk asks `Unroll.dynamicCells?` with the thread's scalar cells). -/
+theorem dynamicCells_none_of {cells signals : List Name} {s : Statement}
+    (h : Macro.anyNested (Unroll.stop signals) s = Bool.false) :
+    Unroll.dynamicCells? cells signals s = none := by
+  cases s with
+  | loop bs it args body =>
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    unfold Unroll.dynamicCells?
+    repeat' split
+    all_goals simp_all
+  | _ => simp [Unroll.dynamicCells?]
+
+theorem anyNested_of_dynamicCells {cells signals : List Name} {s : Statement}
+    {x : LoopForm × Name × List Statement} (h : Unroll.dynamicCells? cells signals s = some x) :
+    Macro.anyNested (Unroll.stop signals) s = Bool.true := by
+  cases hn : Macro.anyNested (Unroll.stop signals) s
+  · rw [dynamicCells_none_of hn] at h; cases h
+  · rfl
 
 theorem npb_drop_of {signals : List Name} {l : List Statement} (h : NPB Ns l) :
     NPB Ns (l.dropWhile (plainTop signals)) := npb_dropWhile _ h
@@ -12289,7 +12324,7 @@ theorem walkL_npb (ctx : Worker) (signals : List Name)
         cases hk)
     (fun s after K l i B hd hK hB hN' f g r h => by
       obtain ⟨vs, -, hk⟩ := Expr.bind_ok h
-      rw [drop_cons_neg (by simp [plainTop, hd])] at hN'
+      rw [drop_cons_neg (by simp [plainTop, anyNested_of_dynamicCells hd])] at hN'
       obtain ⟨h1, h2⟩ := npb_cons.1 hN'
       obtain ⟨hBc, hi⟩ := npb_dynamic hd h1
       obtain ⟨hr, hn⟩ := dynK_npb (hK (npb_drop_of h2)) (hB (npb_drop_of hBc)) hBc h2 hi vs f g r hk
@@ -12894,10 +12929,11 @@ theorem walkS_plain_run {ctx : Worker} {signals : List Name}
   cases s
   case branch => simp at h
   all_goals
-    simp only [Unroll.walkS, Unroll.plain, h.1.1, h.1.2, Bool.false_eq_true, if_false] at hr
-    split at hr
-    · cases hr
-    · exact Expr.bind_ok hr
+    simp only [Unroll.walkS, Unroll.plain, h.1.1, dynamicCells_none_of h.1.2, h.1.2,
+      Bool.false_eq_true, if_false] at hr
+    first
+      | exact Expr.bind_ok hr
+      | (split at hr <;> first | cases hr | exact Expr.bind_ok hr)
 
 /-- Round 27. A walk over a plain prefix runs the prefix, then walks on. -/
 theorem walkL_plain_run {ctx : Worker} {signals : List Name}
@@ -13263,20 +13299,21 @@ theorem ncb_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Boo
   | s :: ss, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
     refine ncb_cons.2 ⟨?_, ncb_replayable h.2⟩
-    have h1 := h.1
-    unfold Unroll.replayable at h1
-    split at h1 <;> first | rfl | cases h1
+    obtain ⟨n, v, rfl, hv⟩ := replayable_shape h.1
+    cases v <;> first
+      | (obtain ⟨rfl, rfl⟩ := hv _ _ rfl; rfl)
+      | simp [Macro.anyNested, k23CQ, k23ColQ, Statement.namesCut]
 
-theorem ncb_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+theorem ncb_dynamic {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamicCells? cells signals s = some (l, i, B))
     (hs : Macro.anyNested k23CQ s = Bool.false) : NCB B := by
   cases s with
   | loop bs it args body =>
-    simp only [Unroll.dynamic?] at h
+    simp only [Unroll.dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
-  | _ => simp [Unroll.dynamic?] at h
+  | _ => simp [Unroll.dynamicCells?] at h
 
 theorem ncb_branch {c : Value} {yes no : List Statement}
     (h : Macro.anyNested k23CQ (.branch c yes no) = Bool.false) : NCB yes ∧ NCB no := by
@@ -13936,9 +13973,9 @@ theorem walk_pinCol (hA : NoPinBind P L) (layout : Addr → Option Frontend.Sign
       (fun c yes no after K k hb hv hP hL => ?_)
       (fun s after K l i B hd hK hB hL => WalkPin.cond fun f vs _ hvs =>
         WalkPin.mono (dynK_pinCol (hA s (hL s (by simp [Statement.subsL, Statement.mem_subs_self])) i
-            (Unroll.dynamic_binder hd))
+            (Unroll.dynamicCells_binder hd))
           (hK fun t h => hL t (by simp [Statement.subsL, h]))
-          (hB fun t h => hL t (by simp [Statement.subsL, Unroll.dynamic_subs hd t h])) vs)
+          (hB fun t h => hL t (by simp [Statement.subsL, Unroll.dynamicCells_subs hd t h])) vs)
           (fun _ h => h.1) (fun _ h => h))
       (fun _ => WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (fun _ => WalkPin.leaf (fun _ h => h) _ _)
       (by simpa using hL)
@@ -14133,20 +14170,21 @@ theorem nc2_replayable : ∀ {l : List Statement}, l.all Unroll.replayable = Boo
   | s :: ss, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
     refine nc2_cons.2 ⟨?_, nc2_replayable h.2⟩
-    have h1 := h.1
-    unfold Unroll.replayable at h1
-    split at h1 <;> first | rfl | cases h1
+    obtain ⟨n, v, rfl, hv⟩ := replayable_shape h.1
+    cases v <;> first
+      | (obtain ⟨rfl, rfl⟩ := hv _ _ rfl; rfl)
+      | simp [Macro.anyNested, k23CQ2, k23CQ, k23ColQ, k23CallQ, Statement.namesCut]
 
-theorem nc2_dynamic {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : Unroll.dynamic? signals s = some (l, i, B))
+theorem nc2_dynamic {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : Unroll.dynamicCells? cells signals s = some (l, i, B))
     (hs : Macro.anyNested k23CQ2 s = Bool.false) : NCB2 B := by
   cases s with
   | loop bs it args body =>
-    simp only [Unroll.dynamic?] at h
+    simp only [Unroll.dynamicCells?] at h
     repeat' split at h
     all_goals (try cases h)
     all_goals (simp only [Macro.anyNested, Bool.or_eq_false_iff] at hs; exact hs.2)
-  | _ => simp [Unroll.dynamic?] at h
+  | _ => simp [Unroll.dynamicCells?] at h
 
 theorem nc2_branch {c : Value} {yes no : List Statement}
     (h : Macro.anyNested k23CQ2 (.branch c yes no) = Bool.false) : NCB2 yes ∧ NCB2 no := by
@@ -14716,10 +14754,11 @@ theorem walkL_plain_pinW {I O : Expr.Frame → Prop} {Q : Addr → Prop} {signal
     cases s
     case branch => simp at h
     all_goals
-      simp only [Unroll.walkS, Unroll.plain, h.1.1, h.1.2, Bool.false_eq_true, if_false]
-      split
-      · exact WalkPin.fail _
-      · exact WalkPin.seq (hs _ (by simp)) hK'
+      simp only [Unroll.walkS, Unroll.plain, h.1.1, dynamicCells_none_of h.1.2, h.1.2,
+        Bool.false_eq_true, if_false]
+      first
+        | exact WalkPin.seq (hs _ (by simp)) hK'
+        | (split <;> first | exact WalkPin.fail _ | exact WalkPin.seq (hs _ (by simp)) hK')
 
 /-- Round 29. **The walk of a CTA 0 start cursor** keeps `PinCol (k23P0 …)` and writes only cells
 of `CellOfC` over the start prefix: the walk runs the prefix, takes the `bx == 0` arm and stops
@@ -15044,7 +15083,7 @@ theorem walkL_recS (ctx : Worker) (signals : List Name) (chk : List Statement �
       (∀ b : Bool, P (Unroll.walkL ctx signals chk (if b then yes else no) after K lib)
         ((if b then yes else no) ++ after)) →
       P (.cond (Expr.eval · c) (Expr.evalReads · c) k) (.branch c yes no :: after))
-    (loop : ∀ s after K l i B, Unroll.stop signals s = Bool.false → Unroll.dynamic? signals s = some (l, i, B) →
+    (loop : ∀ s after K l i B, Unroll.stop signals s = Bool.false → Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) signals s = some (l, i, B) →
       P K after →
       P (Unroll.walkL ctx signals chk B [] (.leaf (chk []) []) lib) B →
       P (.cond (Unroll.dynPlan l i) (planReads · l)
@@ -15093,7 +15132,7 @@ theorem walkL_recS (ctx : Worker) (signals : List Name) (chk : List Statement �
       split
       · rename_i l i B hd
         have hB : body = B := by
-          obtain ⟨_, _, _, h, -⟩ := Unroll.dynamic_shape hd
+          obtain ⟨_, _, _, h, -⟩ := Unroll.dynamicCells_shape hd
           injection h with _ _ _ h
         subst hB
         have hb : sizeOf body < n := by
@@ -15105,7 +15144,7 @@ theorem walkL_recS (ctx : Worker) (signals : List Name) (chk : List Statement �
       · exact fail _ _
       · exact step _ _ _ h0' hss
     all_goals
-      simp only [Unroll.walkS, Unroll.plain, Unroll.dynamic?]
+      simp only [Unroll.walkS, Unroll.plain, Unroll.dynamicCells?]
       split
       next h => exact leaf _ _ h
       next h0 =>
@@ -15184,10 +15223,10 @@ theorem walk_pinColW (hA : NoPinBind P L) (layout : Addr → Option Frontend.Sig
         rw [tw_cons _ (site_false_of_stop hst)] at hL
         exact WalkPin.cond fun f vs _ hvs =>
           WalkPin.mono (dynK_pinCol (hA s (hL s (by simp [Statement.subsL, Statement.mem_subs_self])) i
-              (Unroll.dynamic_binder hd))
+              (Unroll.dynamicCells_binder hd))
             (hK fun t h => hL t (by simp [Statement.subsL, h]))
             (hB fun t h => hL t (by simp [Statement.subsL,
-              Unroll.dynamic_subs hd t (Statement.subsL_takeWhile _ _ t h)])) vs)
+              Unroll.dynamicCells_subs hd t (Statement.subsL_takeWhile _ _ t h)])) vs)
             (fun _ h => h.1) (fun _ h => h))
       (fun _ => WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (fun _ => WalkPin.leaf (fun _ h => h) _ _)
       (by simpa [Cursor.code] using hL)
