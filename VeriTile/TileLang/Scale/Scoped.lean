@@ -16,6 +16,188 @@ structure ThreadBody where
 
 private def zero : List Index := [.atIndex (.integer 0)]
 
+mutual
+/-- Kernel-reducible structural equality on `Value` (`#3020`; the derived `BEq Value` is `partial`). -/
+private def valueEq : Value → Value → Bool
+  | .ident a, .ident b => a == b
+  | .integer a, .integer b => a == b
+  | .decimal a, .decimal b => a == b
+  | .string a, .string b => a == b
+  | .boolean a, .boolean b => a == b
+  | .tuple xs, .tuple ys => valueListEq xs ys
+  | .list xs, .list ys => valueListEq xs ys
+  | .index b1 c1, .index b2 c2 => b1 == b2 && indexListEq c1 c2
+  | .neg x, .neg y => valueEq x y
+  | .not x, .not y => valueEq x y
+  | .binary o1 x1 y1, .binary o2 x2 y2 => o1 == o2 && valueEq x1 x2 && valueEq y1 y2
+  | .conditional a1 b1 c1, .conditional a2 b2 c2 =>
+    valueEq a1 a2 && valueEq b1 b2 && valueEq c1 c2
+  | .call c1 a1, .call c2 a2 => c1 == c2 && argListEq a1 a2
+  | .layout s1 cs1 m1, .layout s2 cs2 m2 => valueEq s1 s2 && cs1 == cs2 && valueEq m1 m2
+  | .layoutMap b1 l1, .layoutMap b2 l2 => b1 == b2 && valueEq l1 l2
+  | _, _ => Bool.false
+
+private def valueListEq : List Value → List Value → Bool
+  | [], [] => Bool.true
+  | x :: xs, y :: ys => valueEq x y && valueListEq xs ys
+  | _, _ => Bool.false
+
+private def argListEq : List Argument → List Argument → Bool
+  | [], [] => Bool.true
+  | .pos x :: xs, .pos y :: ys => valueEq x y && argListEq xs ys
+  | .keyword k1 x :: xs, .keyword k2 y :: ys => k1 == k2 && valueEq x y && argListEq xs ys
+  | _, _ => Bool.false
+
+private def indexListEq : List Index → List Index → Bool
+  | [], [] => Bool.true
+  | .atIndex x :: xs, .atIndex y :: ys => valueEq x y && indexListEq xs ys
+  | .slice a1 b1 :: xs, .slice a2 b2 :: ys =>
+    (match a1, a2 with | none, none => Bool.true | some x, some y => valueEq x y | _, _ => Bool.false) &&
+    (match b1, b2 with | none, none => Bool.true | some x, some y => valueEq x y | _, _ => Bool.false) &&
+    indexListEq xs ys
+  | _, _ => Bool.false
+end
+
+/-- Kernel-reducible structural equality on `AllocForm` (`#3020`). -/
+def allocFormEq : AllocForm → AllocForm → Bool
+  | .shared s1 d1, .shared s2 d2 => valueEq s1 s2 && valueEq d1 d2
+  | .fragment s1 d1, .fragment s2 d2 => valueEq s1 s2 && valueEq d1 d2
+  | .local s1 d1, .local s2 d2 => valueEq s1 s2 && valueEq d1 d2
+  | .var d1 i1, .var d2 i2 =>
+    valueEq d1 d2 && match i1, i2 with
+      | none, none => Bool.true
+      | some v1, some v2 => valueEq v1 v2
+      | _, _ => Bool.false
+  | .barrier c1, .barrier c2 => valueEq c1 c2
+  | .reducer s1 d1 o1 r1, .reducer s2 d2 o2 r2 =>
+    valueEq s1 s2 && valueEq d1 d2 && o1 == o2 && r1 == r2
+  | _, _ => Bool.false
+
+/-- Kernel-reducible structural equality on `Allocation` (`#3020`). -/
+def allocEq (a b : Allocation) : Bool :=
+  a.name == b.name && allocFormEq a.form b.form
+
+/-- Kernel-reducible structural equality on `List Allocation` (`#3020`). -/
+def allocListEq : List Allocation → List Allocation → Bool
+  | [], [] => Bool.true
+  | a :: as, b :: bs => allocEq a b && allocListEq as bs
+  | _, _ => Bool.false
+
+private theorem binary_beq_iff (a b : Binary) : (a == b) = Bool.true ↔ a = b := by
+  cases a <;> cases b <;> constructor <;> intro h <;> first | rfl | cases h
+
+mutual
+private theorem valueEq_iff : ∀ a b : Value, valueEq a b = Bool.true ↔ a = b
+  | .ident a, b => by cases b <;> simp [valueEq]
+  | .integer a, b => by cases b <;> simp [valueEq]
+  | .decimal a, b => by cases b <;> simp [valueEq]
+  | .string a, b => by cases b <;> simp [valueEq]
+  | .boolean a, b => by cases b <;> simp [valueEq]
+  | .tuple xs, b => by
+    cases b with
+    | tuple ys => simp [valueEq, valueListEq_iff xs ys]
+    | _ => simp [valueEq]
+  | .list xs, b => by
+    cases b with
+    | list ys => simp [valueEq, valueListEq_iff xs ys]
+    | _ => simp [valueEq]
+  | .index b1 c1, b => by
+    cases b with
+    | index b2 c2 => simp [valueEq, indexListEq_iff c1 c2]
+    | _ => simp [valueEq]
+  | .neg x, b => by
+    cases b with
+    | neg y => simp [valueEq, valueEq_iff x y]
+    | _ => simp [valueEq]
+  | .not x, b => by
+    cases b with
+    | «not» y => simp [valueEq, valueEq_iff x y]
+    | _ => simp [valueEq]
+  | .binary o1 x1 y1, b => by
+    cases b with
+    | binary o2 x2 y2 =>
+      simp [valueEq, binary_beq_iff o1 o2, valueEq_iff x1 x2, valueEq_iff y1 y2, and_assoc]
+    | _ => simp [valueEq]
+  | .conditional a1 b1 c1, b => by
+    cases b with
+    | conditional a2 b2 c2 =>
+      simp [valueEq, valueEq_iff a1 a2, valueEq_iff b1 b2, valueEq_iff c1 c2, and_assoc]
+    | _ => simp [valueEq]
+  | .call c1 a1, b => by
+    cases b with
+    | call c2 a2 => simp [valueEq, argListEq_iff a1 a2]
+    | _ => simp [valueEq]
+  | .layout s1 cs1 m1, b => by
+    cases b with
+    | layout s2 cs2 m2 => simp [valueEq, valueEq_iff s1 s2, valueEq_iff m1 m2, and_assoc]
+    | _ => simp [valueEq]
+  | .layoutMap b1 l1, b => by
+    cases b with
+    | layoutMap b2 l2 => simp [valueEq, valueEq_iff l1 l2]
+    | _ => simp [valueEq]
+
+private theorem valueListEq_iff : ∀ xs ys : List Value, valueListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [valueListEq]
+  | x :: xs, y :: ys => by simp [valueListEq, valueEq_iff x y, valueListEq_iff xs ys]
+  | [], _ :: _ | _ :: _, [] => by simp [valueListEq]
+
+private theorem argListEq_iff : ∀ xs ys : List Argument, argListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [argListEq]
+  | .pos x :: xs, .pos y :: ys => by simp [argListEq, valueEq_iff x y, argListEq_iff xs ys]
+  | .keyword k1 x :: xs, .keyword k2 y :: ys => by
+    simp [argListEq, valueEq_iff x y, argListEq_iff xs ys, and_assoc]
+  | .pos _ :: _, .keyword _ _ :: _ | .keyword _ _ :: _, .pos _ :: _
+  | [], _ :: _ | _ :: _, [] => by simp [argListEq]
+
+private theorem indexListEq_iff : ∀ xs ys : List Index, indexListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [indexListEq]
+  | .atIndex x :: xs, .atIndex y :: ys => by simp [indexListEq, valueEq_iff x y, indexListEq_iff xs ys]
+  | .slice a1 b1 :: xs, .slice a2 b2 :: ys => by
+    cases a1 with
+    | none =>
+      cases a2 with
+      | none =>
+        cases b1 with
+        | none => cases b2 <;> simp [indexListEq, indexListEq_iff xs ys]
+        | some u1 =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some u2 => simp [indexListEq, valueEq_iff u1 u2, indexListEq_iff xs ys]
+      | some _ => cases b1 <;> cases b2 <;> simp [indexListEq]
+    | some v1 =>
+      cases a2 with
+      | none => cases b1 <;> cases b2 <;> simp [indexListEq]
+      | some v2 =>
+        cases b1 with
+        | none =>
+          cases b2 with
+          | none => simp [indexListEq, valueEq_iff v1 v2, indexListEq_iff xs ys]
+          | some _ => simp [indexListEq]
+        | some u1 =>
+          cases b2 with
+          | none => simp [indexListEq]
+          | some u2 => simp [indexListEq, valueEq_iff v1 v2, valueEq_iff u1 u2, indexListEq_iff xs ys, and_assoc]
+  | .atIndex _ :: _, .slice _ _ :: _ | .slice _ _ :: _, .atIndex _ :: _
+  | [], _ :: _ | _ :: _, [] => by simp [indexListEq]
+end
+
+/-- `allocFormEq` is exact structural equality on `AllocForm` (`#3020`). -/
+theorem allocFormEq_iff (a b : AllocForm) : allocFormEq a b = Bool.true ↔ a = b := by
+  cases a <;> cases b <;> simp [allocFormEq, valueEq_iff, and_assoc]
+  rename_i d1 i1 d2 i2
+  cases i1 <;> cases i2 <;> simp [valueEq_iff]
+
+/-- `allocEq` is exact structural equality on `Allocation` (`#3020`). -/
+theorem allocEq_iff (a b : Allocation) : allocEq a b = Bool.true ↔ a = b := by
+  cases a; cases b
+  simp [allocEq, allocFormEq_iff]
+
+/-- `allocListEq` is exact structural equality on `List Allocation` (`#3020`). -/
+theorem allocListEq_iff : ∀ xs ys : List Allocation, allocListEq xs ys = Bool.true ↔ xs = ys
+  | [], [] => by simp [allocListEq]
+  | x :: xs, y :: ys => by simp [allocListEq, allocEq_iff x y, allocListEq_iff xs ys]
+  | [], _ :: _ | _ :: _, [] => by simp [allocListEq]
+
 /-- The same cell backs a read, assignment and augmented assignment. A bare
 scalar cannot also be a tensor, callee, binder or unpacking destination. -/
 private def rewriteLeaf (σ : Bindings) (s : Statement) : Except String Statement := do
@@ -138,16 +320,34 @@ private def armRebindList (cells armOuter bound : List Name) : List Statement �
     (armRebind cells armOuter bound s).or (armRebindList cells armOuter (ownBinds s ++ bound) ss)
 end
 
+mutual
+/-- Structural recursion depth of a statement (`#3020`), giving a pure `Nat.rec` bound so `lower`,
+`firstStores`, and `zeroDecls` reduce in the kernel without well-founded recursion. -/
+private def stmtDepth : Statement → Nat
+  | .branch _ y n => 1 + max (listDepth y) (listDepth n)
+  | .loop _ _ _ b | .whileLoop _ b | .kernel _ _ b | .role _ b => 1 + listDepth b
+  | _ => 1
+
+private def listDepth : List Statement → Nat
+  | [] => 1
+  | s :: ss => 1 + max (stmtDepth s) (listDepth ss)
+end
+
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
 The suffix of the enclosing scope is outside the lifetime of inner names.
 `base` holds the bindings at the entry of the current branch arm (`[]` at the launch body).
 Allocations in an arm live only in that arm (#2804 F14b); a name `base` binds belongs to an
-enclosing scope. -/
-private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bool) (base : Bindings) :
+enclosing scope.
+
+Structural fuel-indexed `lower` (`#3020`): compiles to `Nat.rec` so `Scale.scopedBody` and
+`Program.threadBody` reduce in the kernel. When called with `fuel := listDepth ss`, fuel never
+exhausts on any sub-body or tail. -/
+private def lowerFuel : Nat → Mode → List Name → Bindings → Bool → Bindings →
     List Statement → Except String ThreadBody
-  | [] => .ok ⟨[], []⟩
-  | s :: ss => do
+  | 0, _, _, _, _, _, _ => .error "scopedBody lowering fuel exhausted"
+  | _ + 1, _, _, _, _, _, [] => .ok ⟨[], []⟩
+  | fuel + 1, mode, outer, σ, nested, base, s :: ss => do
     -- #2804 F17: a scalar scoped to an earlier arm or loop body is not a name of this scope.
     let next := openRefs mode s ++ outer
     match s with
@@ -187,11 +387,13 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
             -- each iteration; the model reuses the cell by name, and the clear stores every
             -- element before any read, so no value of an earlier iteration is read.
             -- shortcut: `T.clear` only; widen to `T.fill` when a source needs it.
-            let cleared := form matches .local .. && ss.head? == some (.invoke `T.clear [.pos (.ident n)])
+            let cleared := form matches .local .. && match ss with
+              | .invoke fn [.pos (.ident m)] :: _ => fn == `T.clear && m == n
+              | _ => Bool.false
             if nested && !cleared then throw "only scalar allocations inside serial loops"
             if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
             pure (form, σ, [s])
-        let tail ← lower mode next σ' nested base ss
+        let tail ← lowerFuel fuel mode next σ' nested base ss
         let allocs := if again then tail.allocs else ⟨n, form⟩ :: tail.allocs
         return ⟨allocs, code ++ tail.code⟩
     | .loop bs `T.serial args body =>
@@ -199,8 +401,8 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
       if binders.any (fun n => (σ.lookup n).isSome) then throw "scalar used as a loop binder"
       if Alloc.mentionsAllocation [.invoke `call args] then throw "allocation inside loop bounds"
       let boundary := bs ++ Params.argumentsRefs args ++ outer ++ openRefsList mode ss
-      let inner ← lower mode boundary σ Bool.true base body
-      let tail ← lower mode next σ nested base ss
+      let inner ← lowerFuel fuel mode boundary σ Bool.true base body
+      let tail ← lowerFuel fuel mode next σ nested base ss
       return ⟨inner.allocs ++ tail.allocs,
         .loop bs `T.serial (Params.arguments σ args) inner.code :: tail.code⟩
     -- #2804 F7d (K25 DD:332, K26 DD:601): a `while` body is a scope entered once per iteration,
@@ -211,8 +413,8 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
       if !Alloc.mentionsAllocation [.branch cond [] []] then
         let .branch cond' _ _ ← rewriteLeaf σ (.branch cond [] []) | throw "expected a branch"
         let boundary := Params.valueRefs cond ++ outer ++ openRefsList mode ss
-        let inner ← lower mode boundary σ Bool.true base body
-        let tail ← lower mode next σ nested base ss
+        let inner ← lowerFuel fuel mode boundary σ Bool.true base body
+        let tail ← lowerFuel fuel mode next σ nested base ss
         return ⟨inner.allocs ++ tail.allocs, .whileLoop cond' inner.code :: tail.code⟩
     -- #2804 F14 (K27 DC:55–58, DC:63–67): stores to a scalar inside branch arms.
     -- #2804 F14b (K23 DD:81, K25 DD:311–316, K26 DD:581–586): an allocation in an arm is scoped
@@ -229,23 +431,28 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
         -- other arm declares deeper is bound only in its own frame (F17 `openRefsList`).
         -- shortcut: non-scalar allocations at the top level only; widen when a source declares one deeper.
         let other (arm : List Statement) := (openRefsList mode arm).filter (!(armDecls arm).contains ·)
-        let yes' ← lower mode (around ++ other no) σ nested σ yes
-        let no' ← lower mode (around ++ other yes) σ nested σ no
+        let yes' ← lowerFuel fuel mode (around ++ other no) σ nested σ yes
+        let no' ← lowerFuel fuel mode (around ++ other yes) σ nested σ no
         let both := yes'.allocs.filter fun a => no'.allocs.any (·.name == a.name)
         -- A block-scoped form has one cell per CTA in the model (`Space.shared c`), but the pin
         -- (TVM `23bce012` `parser.py:521–531`) gives each arm its own buffer: admit only per-thread forms.
         if both.any (fun a => !(a.form.lifetime matches .thread)) then
           throw "block-scoped allocation declared in both arms"
         -- Records are found by name, so the two arms' records of one name must be equal.
-        if both.any (fun a => no'.allocs.any (fun b => b.name == a.name && b != a)) then
+        if both.any (fun a => no'.allocs.any (fun b => b.name == a.name && !allocEq b a)) then
           throw "allocation declared in both arms with different forms"
-        let tail ← lower mode next σ nested base ss
+        let tail ← lowerFuel fuel mode next σ nested base ss
         return ⟨yes'.allocs ++ no'.allocs ++ tail.allocs, .branch cond' yes'.code no'.code :: tail.code⟩
     | _ => pure ()
     if Alloc.mentionsAllocation [s] then throw "allocation outside a serial or launch scope"
     let head ← rewriteLeaf σ s
-    let tail ← lower mode next σ nested base ss
+    let tail ← lowerFuel fuel mode next σ nested base ss
     return ⟨tail.allocs, head :: tail.code⟩
+termination_by structural fuel => fuel
+
+private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bool) (base : Bindings)
+    (ss : List Statement) : Except String ThreadBody :=
+  lowerFuel (listDepth ss) mode outer σ nested base ss
 
 /-- #2804 F14. The pinned CUDA codegen writes 0 into a `local.var` cell where the lowered
 `Allocate` sits, and the model starts the cell with whatever memory holds. On the lowered
@@ -258,11 +465,15 @@ A `T.ld` result operand (`T.ld(src, x)`, F1) is a store.
 where `zeroDecls` adds the pin's 0 store: a read of it outside every loop is admitted, but a
 read inside a `for` or `while` (bounds and condition included) that does not contain the declaration
 is refused. The pin may move the allocation into that body (`PlanAndUpdateBufferAllocationLocation`
-places it at the lowest common ancestor of its uses), and then writes 0 every iteration. -/
-private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : List Name) :
+places it at the lowest common ancestor of its uses), and then writes 0 every iteration.
+
+Structural fuel-indexed `firstStores` (`#3020`): compiles to `Nat.rec` so `Scale.scopedBody`
+and `Program.threadBody` reduce in the kernel. -/
+private def firstStoresFuel : Nat → List Name → Bool → List Name → List Name →
     List Statement → Except String (List Name × List Name)
-  | [] => .ok (unstored, pinned)
-  | s :: ss => do
+  | 0, _, _, _, _, _ => .error "firstStores fuel exhausted"
+  | _ + 1, _, _, unstored, pinned, [] => .ok (unstored, pinned)
+  | fuel + 1, scalars, pin, unstored, pinned, s :: ss => do
     let checkIn (live refs : List Name) : Except String Unit :=
       match refs.find? live.contains with
       | some x => .error s!"{scalarReadBeforeStore}: {x}"
@@ -283,23 +494,28 @@ private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : Li
         pure (stored n)
       | .branch cond yes no => do
         check (Params.valueRefs cond)
-        let (ua, pa) ← firstStores scalars pin unstored pinned yes
-        let (ub, pb) ← firstStores scalars pin unstored pinned no
+        let (ua, pa) ← firstStoresFuel fuel scalars pin unstored pinned yes
+        let (ub, pb) ← firstStoresFuel fuel scalars pin unstored pinned no
         pure (ua ++ ub.filter (!ua.contains ·), pa ++ pb.filter (!pa.contains ·))
       | .loop _ _ args body => do
         -- The bounds are accesses of the loop too (review 8065488963), so a pinned scalar is
         -- refused there as in a `while` condition.
         checkIn (unstored ++ pinned) (Params.argumentsRefs args)
-        let _ ← firstStores scalars Bool.false (unstored ++ pinned) [] body
+        let _ ← firstStoresFuel fuel scalars Bool.false (unstored ++ pinned) [] body
         pure (unstored, pinned)
       -- #2804 F7d: a `while` body is checked like a loop body; it may run zero times.
       | .whileLoop cond body => do
         checkIn (unstored ++ pinned) (Params.valueRefs cond)
-        let _ ← firstStores scalars Bool.false (unstored ++ pinned) [] body
+        let _ ← firstStoresFuel fuel scalars Bool.false (unstored ++ pinned) [] body
         pure (unstored, pinned)
       | s => do check (Macro.stmtRefs s); pure (unstored, pinned)
     let (u, p) := after
-    firstStores scalars pin u p ss
+    firstStoresFuel fuel scalars pin u p ss
+termination_by structural fuel => fuel
+
+private def firstStores (scalars : List Name) (pin : Bool) (unstored pinned : List Name)
+    (ss : List Statement) : Except String (List Name × List Name) :=
+  firstStoresFuel (listDepth ss) scalars pin unstored pinned ss
 
 /-- #2804 P1 (K26 DD:682 `total_offset`, read on the lanes that `T.shuffle_elect(32)` skips).
 The pinned CUDA codegen starts a `local.var` cell at 0 (TileScale `9ba8a605`
@@ -309,17 +525,26 @@ of the accesses, a `Block` or `For` (`plan_update_buffer_allocation_location.cc:
 `23bce012` `buffer_access_lca_detector.cc:37–40`), so a loop whose body holds every access
 writes 0 each iteration. `firstStores` with `pin` therefore admits a read before the first store
 only outside every loop, where a store of 0 right after the declaration (which runs at most once
-per thread) is the pinned value. Loop and `while` bodies are not entered here. -/
-private def zeroDecls (scalars : List Name) : List Statement → List Statement
-  | [] => []
-  | .branch c yes no :: ss => .branch c (zeroDecls scalars yes) (zeroDecls scalars no) :: zeroDecls scalars ss
-  | s :: ss => match s with
+per thread) is the pinned value. Loop and `while` bodies are not entered here.
+
+Structural fuel-indexed `zeroDecls` (`#3020`): compiles to `Nat.rec`. -/
+private def zeroDeclsFuel : Nat → List Name → List Statement → List Statement
+  | 0, _, ss => ss
+  | _ + 1, _, [] => []
+  | fuel + 1, scalars, .branch c yes no :: ss =>
+    .branch c (zeroDeclsFuel fuel scalars yes) (zeroDeclsFuel fuel scalars no) ::
+      zeroDeclsFuel fuel scalars ss
+  | fuel + 1, scalars, s :: ss => match s with
     | .assign (.variable n) (.call c (.pos d :: _)) =>
       if Alloc.isAllocation c && scalars.contains n then
         let z : Value := if d matches .string "bool" | .ident `T.bool then .boolean Bool.false else .integer 0
-        s :: .assign (.index n zero) z :: zeroDecls scalars ss
-      else s :: zeroDecls scalars ss
-    | _ => s :: zeroDecls scalars ss
+        s :: .assign (.index n zero) z :: zeroDeclsFuel fuel scalars ss
+      else s :: zeroDeclsFuel fuel scalars ss
+    | _ => s :: zeroDeclsFuel fuel scalars ss
+termination_by structural fuel => fuel
+
+private def zeroDecls (scalars : List Name) (ss : List Statement) : List Statement :=
+  zeroDeclsFuel (listDepth ss) scalars ss
 
 /-- Scalar lowering of a launch body, then the F14 store-before-read check. A body that reads
 a scalar before storing it, only outside every loop, gets the pin's zero stores (`zeroDecls`);
@@ -328,7 +553,7 @@ def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
     Except String ThreadBody := do
   let b ← lower mode outer [] Bool.false [] body
   -- #2804 F17: sibling scopes give one name several records; the executor finds one by name.
-  if b.allocs.any fun a => b.allocs.any fun c => c.name == a.name && c != a then
+  if b.allocs.any fun a => b.allocs.any fun c => c.name == a.name && !allocEq c a then
     throw "allocation declared twice with different forms"
   let scalars := b.allocs.filterMap fun a => if isScalarVar a.form then some a.name else none
   let r ← if (firstStores scalars Bool.false [] [] b.code).toOption.isSome then pure b else do
@@ -341,6 +566,20 @@ def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
   if let some n := armRebindList [] [] outer body then throw s!"{armRebindRefusal}: {n}"
   return r
 
+/-- UNSIGNED (#3020). Kernel-provable extraction of `b.allocs = expected` from a `decide +kernel`
+check on `Scale.scopedBody`. -/
+theorem scopedBody_allocs_of_eq {mode : Mode} {outer : List Name} {body : List Statement}
+    {expected : List Allocation}
+    (h : (match scopedBody mode outer body with
+      | .ok b => allocListEq b.allocs expected
+      | .error _ => Bool.false) = Bool.true) :
+    ∃ b, scopedBody mode outer body = .ok b ∧ b.allocs = expected := by
+  cases hb : scopedBody mode outer body with
+  | error e => simp [hb] at h
+  | ok b =>
+    simp only [hb] at h
+    exact ⟨b, rfl, (allocListEq_iff b.allocs expected).mp h⟩
+
 end Scale
 
 /-- Thread-specific allocation admission returns the rewritten code together
@@ -351,6 +590,29 @@ def Program.threadBody (p : Program) : Except String Scale.ThreadBody := do
     return ⟨← p.allocations, parts.body⟩
   if Alloc.mentionsAllocation parts.outside then throw "an allocation outside the launch body"
   Scale.scopedBody p.mode (parts.host ++ parts.binders ++ Macro.stmtsRefs parts.outside) parts.body
+
+/-- UNSIGNED (#3020). Kernel-provable extraction of `∃ b, p.threadBody = .ok b ∧ b.allocs = expected`
+from a `decide +kernel` check using `Scale.allocListEq`. -/
+theorem Program.threadBody_ok_allocs_of_eq {p : Program} {expected : List Allocation}
+    (h : (match p.threadBody with
+      | .ok b => Scale.allocListEq b.allocs expected
+      | .error _ => Bool.false) = Bool.true) :
+    ∃ b, p.threadBody = .ok b ∧ b.allocs = expected := by
+  cases hb : p.threadBody with
+  | error e => simp [hb] at h
+  | ok b =>
+    simp only [hb] at h
+    exact ⟨b, rfl, (Scale.allocListEq_iff b.allocs expected).mp h⟩
+
+/-- UNSIGNED (#3020). Kernel-provable `p.threadBody.map (·.allocs) = .ok expected`
+from a `decide +kernel` check using `Scale.allocListEq`. -/
+theorem Program.threadBody_allocs_of_eq {p : Program} {expected : List Allocation}
+    (h : (match p.threadBody with
+      | .ok b => Scale.allocListEq b.allocs expected
+      | .error _ => Bool.false) = Bool.true) :
+    p.threadBody.map (·.allocs) = .ok expected := by
+  rcases Program.threadBody_ok_allocs_of_eq h with ⟨b, hb, ha⟩
+  simp [hb, ha, Except.map]
 
 namespace Scale.ThreadBody
 open Exec
