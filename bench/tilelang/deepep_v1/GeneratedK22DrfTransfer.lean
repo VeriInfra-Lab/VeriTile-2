@@ -40,8 +40,10 @@ write, not atomic for their owners, and not ordered by `HB`). The simulation's h
    writer 2's module), the conclusion quantifies over a run with a non-empty history, and the
    antecedent of `K22RaceReflect` is met at a pair with a non-empty generated history.
 
-**Not proved: `k22_generated_drf` with only the four premises.** It is
-`k22_generated_drf_of_reflect` once `K22RaceReflect` is proved.
+**`k22_generated_drf` with only the four premises: proved in round 65** (last section), from
+`k22_generated_drf_of_noEarlyFinish` and writer 2's `GeneratedLayout.k22_noEarlyFinish` (premise
+`hc`). Until round 64 it was `k22_generated_drf_of_reflect` with `K22RaceReflect` open; the rounds
+below show how that premise was reduced.
 
 **The single missing lemma: `K22RaceReflect`.** At every pair reachable from the initial pair, a
 generated `DataRace` gives a hand `DataRace`. Item 3 supplies the footprint half, in hand
@@ -95,6 +97,14 @@ faults. `k22_generated_drf_of_noEarlyFinish_genOnly` gives `DRF` from `hrng`, `h
 it (`k22GenOnlyNoRaceW1_holds`). `k22_generated_drf_of_noEarlyFinish` gives `DRF` from `hrng`, `hc`,
 `hesc`, `hDL` and `K22NoEarlyFinish` only; `k22_generated_drf_of_noEarlyFinish_nonvacuous` is its
 non-vacuity apart from `hDL` and `K22NoEarlyFinish`.
+
+**Round 65: the final statement** (last section). `k22_generated_drf` gives `DRF` of the generated
+launch from `k22WMemTk tk` under `hrng`, `hc`, `hesc` and `hDL` only:
+`k22_generated_drf_of_noEarlyFinish` with `K22NoEarlyFinish` discharged by writer 2's
+`GeneratedLayout.k22_noEarlyFinish tk env0 initH hc`. `k22_generated_drf_nonvacuous'` is its
+non-vacuity: `hrng` holds for `k22WTkDemo`, and the conclusion has a run with a non-empty history
+under `hrng` and `hc`. `hc` and `hesc` are `#guard` evaluation checks (#3025 proves them as
+theorems, not landed); `hDL` is proved by #3022 (not landed).
 
 **Restrictions (from the premise review of `pinnedBWB`; they carry over unchanged).**
 - the fixed layout `k22WL tk`: 8 ranks, 64 tokens, 32 experts, top-8, 256 threads, 8 expert CTAs
@@ -1966,5 +1976,44 @@ theorem k22_generated_drf_of_noEarlyFinish_nonvacuous :
   exact ⟨hrun, hreach,
     (VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.k22_genOnly_noRace_nonvacuous tk hrng env0
       initH hc).2⟩
+
+/-! ## Round 65: the final statement
+
+Writer 2's `GeneratedLayout.k22_noEarlyFinish tk env0 initH hc` (#2915, merged into this branch)
+has the binders and the conclusion of `K22NoEarlyFinish tk env0 initH`, so it discharges the last
+named premise of `k22_generated_drf_of_noEarlyFinish`. The hand configuration `u0` of
+`k22WFR_localStepR_pinnedBWB` is not a binder here: `DRF` does not mention it, and `K22Reach` fixes
+the hand side at `(Layout.k22Launch (k22WL tk) 0 {}).initial initH`. -/
+
+/-- UNSIGNED (round 65, candidate). **`DRF` of the generated K22 launch** `genLaunchC (k22WEnvR env0)
+(k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear` from `k22WMemTk tk`, under exactly the four
+premises of `k22WFR_localStepR_pinnedBWB`: `hrng` (`tk` within `int32`), `hc` (`LoweredAllocs
+k22WCfg`, `#guard`), `hesc` (`K22EscapeLabels`, `#guard`) and `hDL` (`DL135StepScoped`, #3022).
+Restrictions as in the module docstring. -/
+theorem k22_generated_drf (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels)
+    (hDL : VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.DL135StepScoped) :
+    DRF (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+      (k22WMemTk tk) :=
+  k22_generated_drf_of_noEarlyFinish tk hrng env0 initH hc hesc hDL
+    (GeneratedLayout.k22_noEarlyFinish tk env0 initH hc)
+
+/-- UNSIGNED (round 65, candidate). **Non-vacuity of `k22_generated_drf`.** `hrng` holds for the
+concrete `k22WTkDemo`; for every `tk` meeting `hrng`, every `env0` and `initH`, given `hc`, the
+conclusion `DRF` has a run of the generated launch from `k22WMemTk tk` with a non-empty history.
+Not kernel-proved here: `hc` and `hesc` hold by the `#guard`s of writer 2's module, which are
+evaluation checks (#3025 proves them as theorems, not landed); `hDL` is proved by #3022 (not
+landed). -/
+theorem k22_generated_drf_nonvacuous' :
+    (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ k22WTkDemo t j ∧ k22WTkDemo t j < 2^31) ∧
+    ∀ (tk : Fin 64 → Fin 8 → Int), (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) →
+    ∀ (env0 : Dist.Launch Unit) (_initH : DistState), LoweredAllocs k22WCfg →
+      ∃ sched final, Run (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+          k22WClear) ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+            k22WClear).initial (k22WMemTk tk)) sched final ∧ final.history ≠ [] :=
+  ⟨k22_generated_drf_nonvacuous.1, fun tk hrng env0 initH hc =>
+    (k22_generated_drf_nonvacuous.2 tk hrng env0 initH hc).1⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer
