@@ -203,6 +203,12 @@ private theorem flatWith_fx_lib (res : CutResolver) (ctx : Worker)
     simp only [Walk.fx, flatWith]
     cases (p.checkedEffectWith res ctx layout lib).run f <;> rfl) rfl rfl
 
+/-- `Nested.flatWith Cursor.resolveCut` agrees with `Nested.flat` for every library `lib`. -/
+theorem flatWith_resolveCut (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
+    flatWith Cursor.resolveCut ctx layout p lib = Nested.flat ctx layout p lib := rfl
+
 /-- `Nested.walk` parametrized by `res` (reuses public `Nested.walkL`). -/
 noncomputable def walkWith (res : CutResolver) (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -980,6 +986,115 @@ theorem nextWithPutBlock_determine_lib {ctx : Worker} {lib : Ops.Library}
       (programWithPutBlock ctx layout lib).next (.ok p) σ :=
   nextWith_determine_lib Cursor.resolveCutWithPutBlock hk ha hag hl h
 
+/-- `Unroll.cutInWith Cursor.resolveCut` agrees with `Unroll.cutIn` (Item F1 of `#3036` review). -/
+theorem cutInWith_resolveCut (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (f : Expr.Frame) :
+    cutInWith Cursor.resolveCut ctx layout p f = Unroll.cutIn ctx layout p f := by
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f with
+  | _ n ih =>
+  rw [cutInWith, Unroll.cutIn]
+  cases hterm : p.terminal with
+  | some _ => rfl
+  | none =>
+    cases htodo : p.todo with
+    | nil => rfl
+    | cons s ss =>
+      dsimp only
+      cases hu : unitHead? p.signals s with
+      | none => rfl
+      | some x =>
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        have hspec := unitHead_spec hu
+        dsimp only
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, if_true]
+        · rw [if_neg hi, if_neg hi]
+          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
+          | error _ => rfl
+          | ok g =>
+            dsimp only
+            by_cases ht : (unitHead? p.signals t).isSome = Bool.true
+            · simp only [ht, ↓reduceIte]
+              have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < n := by
+                have hle := sizeOf_append_right' Rb (t :: S)
+                show sizeOf (t :: S) < n
+                rw [← hn, htodo, hspec.1]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                  unfold unit; simp only [Statement.loop.sizeOf_spec]; omega
+                have h2 : sizeOf (unit i v (Rb ++ t :: S)) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]; omega
+                omega
+              rw [ih _ hlt (Cursor.start g (t :: S) p.signals) g rfl]
+            · simp only [ht, Bool.false_eq_true, ↓reduceIte]
+
+/-- `Unroll.programWith Cursor.resolveCut` agrees with `Unroll.program` for every library `lib`
+(Item F1 of `#3036` review). -/
+theorem programWith_resolveCut (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) :
+    programWith Cursor.resolveCut ctx layout lib = Unroll.program ctx layout lib := by
+  have hCheck : ∀ p r f, checkWith Cursor.resolveCut ctx layout p r f = Unroll.check ctx layout p r f := by
+    intro p r f
+    simp only [checkWith, Unroll.check, cutInWith_resolveCut]
+  have hWalk : ∀ p, walkWith Cursor.resolveCut ctx layout p lib = Unroll.walk ctx layout p lib := by
+    intro p
+    simp only [walkWith, Unroll.walk, funext (fun r => funext (hCheck p r)), Nested.flatWith_resolveCut]
+  unfold programWith Unroll.program
+  congr 1
+  · funext pc
+    cases pc with
+    | error _ => rfl
+    | ok p => simp only [hWalk]
+  · funext pc σ
+    cases pc with
+    | error _ => rfl
+    | ok p => simp only [hWalk, cutInWith_resolveCut]
+
+/-- `Unroll.threadLaunchLibWith Cursor.resolveCut` agrees with `Unroll.threadLaunchLib` (Item F1). -/
+theorem threadLaunchLibWith_resolveCut (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats) (lib : ScaleArgs → Ops.Library) :
+    threadLaunchLibWith Cursor.resolveCut env σ threads body signals floats lib =
+      Unroll.threadLaunchLib env σ threads body signals floats lib := by
+  have hprog : (fun actor => match threads actor with
+      | some a =>
+        if actor = a.threadAgent then programWith Cursor.resolveCut a.worker a.signalRegion (lib a)
+        else blocked' actor
+      | none => blocked' actor) =
+    (Unroll.threadLaunchLib env σ threads body signals floats lib).program := by
+    funext actor
+    simp only [Unroll.threadLaunchLib]
+    cases threads actor with
+    | none => rfl
+    | some a => simp only [programWith_resolveCut]; rfl
+  cases h : Unroll.threadLaunchLib env σ threads body signals floats lib
+  simp only [threadLaunchLibWith, h]
+  congr 1
+  rw [hprog, h]
+
+/-- `Unroll.threadLaunchWith Cursor.resolveCut` agrees with `Unroll.threadLaunch` (Item F1). -/
+theorem threadLaunchWith_resolveCut (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
+    (floats : Option Expr.Floats := none) :
+    threadLaunchWith Cursor.resolveCut env σ threads body signals floats =
+      Unroll.threadLaunch env σ threads body signals floats := by
+  have hprog : (fun actor => match threads actor with
+      | some a =>
+        if actor = a.threadAgent then programWith Cursor.resolveCut a.worker a.signalRegion
+        else blocked' actor
+      | none => blocked' actor) =
+    (Unroll.threadLaunch env σ threads body signals floats).program := by
+    funext actor
+    simp only [Unroll.threadLaunch]
+    cases threads actor with
+    | none => rfl
+    | some a => simp only [programWith_resolveCut]; rfl
+  cases h : Unroll.threadLaunch env σ threads body signals floats
+  simp only [threadLaunchWith, h]
+  congr 1
+  rw [hprog, h]
+
 end Unroll
 
 /-! ## 4. Per-thread launch wrapper (`Nested.threadLaunchAtWith`) -/
@@ -1020,6 +1135,16 @@ theorem threadLaunchAtWith_footprints (res : CutResolver) {plan : Ops.FillPlan}
   Unroll.threadLaunchLibWith_footprints res (env := env) (σ := σ) (body := body) (signals := signals)
     (floats := floats) actor pc
     (fun a _ => contractsSoundAt_threadLibraryAt a.worker plan) hs
+
+/-- `Nested.threadLaunchAtWith Cursor.resolveCut` agrees with `Nested.threadLaunchAt` (Item F1). -/
+theorem threadLaunchAtWith_resolveCut (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)
+    (body : List Statement) (signals : List Name) (floats : Option Expr.Floats := none) :
+    threadLaunchAtWith Cursor.resolveCut plan env σ threads body signals floats =
+      Nested.threadLaunchAt plan env σ threads body signals floats := by
+  unfold threadLaunchAtWith Nested.threadLaunchAt
+  rw [Unroll.threadLaunchLibWith_resolveCut]
+  rfl
 
 noncomputable abbrev threadLaunchAtWithPutBlock (plan : Ops.FillPlan)
     (env : Dist.Launch Unit) (σ : DistState) (threads : Agent → Option ScaleArgs)

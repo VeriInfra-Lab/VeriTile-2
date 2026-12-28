@@ -80,6 +80,12 @@ def int (i : Int) : Option MemCell := some (.of .int i)
 theorem elems_chunks : PutBlockCut.elems 2 4 10 0 = [0, 1, 2, 3, 8, 9] ∧
     PutBlockCut.elems 2 4 10 1 = [4, 5, 6, 7] := by decide
 
+/-- Tail-boundary regression (`#3036` review F2): 14 elements with 4-element chunks across 2 threads
+gives 3 whole chunks (odd, not a multiple of `B = 2`) plus 2 tail elements `[12, 13]` on thread 0;
+kills the `i < n / c * c` → `i ≤ n / c * c` off-by-one mutant. -/
+theorem elems_odd_chunks : PutBlockCut.elems 2 4 14 0 = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13] ∧
+    PutBlockCut.elems 2 4 14 1 = [4, 5, 6, 7] := by decide
+
 /-- K1 reduced instance: `BLOCK_SIZE = 2` fp32 elements are 8 bytes, the tail of thread 0. -/
 theorem elems_k1 : PutBlockCut.elems 128 4 2 0 = [0, 1] ∧ PutBlockCut.elems 128 4 2 1 = [] := by decide
 
@@ -229,6 +235,12 @@ example : cutOf (frame .int) (put 0 0 8 (.ident `m1)) = .error "non-literal peer
 #axiomsClean VeriTile.TileLang.Scale.Unroll.programWithPutBlock_sound_lib
 #axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWithPutBlock_footprints
 #axiomsClean VeriTile.Tests.TileScaleCursorPutBlock.elems_chunks
+#axiomsClean VeriTile.Tests.TileScaleCursorPutBlock.elems_odd_chunks
+#axiomsClean VeriTile.TileLang.Scale.Unroll.cutInWith_resolveCut
+#axiomsClean VeriTile.TileLang.Scale.Unroll.programWith_resolveCut
+#axiomsClean VeriTile.TileLang.Scale.Unroll.threadLaunchLibWith_resolveCut
+#axiomsClean VeriTile.TileLang.Scale.Unroll.threadLaunchWith_resolveCut
+#axiomsClean VeriTile.TileLang.Scale.Nested.threadLaunchAtWith_resolveCut
 #axiomsClean VeriTile.Tests.TileScaleCursorPutBlock.elems_k1
 #axiomsClean VeriTile.Tests.TileScaleCursorPutBlock.put_block_thread1
 #axiomsClean VeriTile.Tests.TileScaleCursorPutBlock.put_block_local
