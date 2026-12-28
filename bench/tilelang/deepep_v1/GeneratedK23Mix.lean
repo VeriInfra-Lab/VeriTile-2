@@ -3,11 +3,12 @@ import bench.tilelang.deepep_v1.GeneratedK23Launch
 /-!
 # K23 CTA 0 — charge the integer premise only at the column read (#2597)
 
-The unconditional walks in GeneratedK23Launch (rounds 30–32) ask for integer
-sums before the stores and after the rewrite. Here the walk carries an extra
-guard indexed by the remaining suffix. Only the segment that arrives at DD:87
-may use it. The run proof discharges it with the DD:70 store order and a frame
-valid up to this thread's own rewrite.
+The round 32 invariant in GeneratedK23Launch asks for integer sums before the
+stores and after the rewrite. The event alone cannot identify DD:87 because
+the patched 74 and DD:107 arrivals are identical (`k23Arr_even`). Here the
+walk carries a guard indexed by the remaining suffix. Only the segment
+that arrives at DD:87 may use it. The run proof discharges it with the
+DD:70 store order and a frame valid up to this thread's own rewrite.
 
 Unsigned. This is a conditional result about prefixes. We still require isolation of
 the DD:70 counter, the two noninterference facts for the other CTAs, and input facts.
@@ -35,8 +36,8 @@ theorem postMix_of_mixIn {N E A : Nat} {σ : DistState}
 
 /-- Input-only numerical sufficient condition. The expert scratch needs
 an initial bound only on ranks beyond the 128 DD:68 writers. The rank
-scratch needs one only away from the diagonal. A second sum over a
-rewritten column is never evaluated, so the bound is linear in N. -/
+scratch needs one only away from the diagonal. The proof does not need
+a second sum over a rewritten column, so the bound is linear in N. -/
 def K23PostRange (N E A B : Nat) (σ : DistState) : Prop :=
   (∀ r tx q, r < N → tx < 128 → K23Col N E r tx q →
     (tx ≠ r ∧ (∃ j < N, q = prbAddr N r tx j) ∨
@@ -944,6 +945,30 @@ theorem genK23_mixRun (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Di
   · intro r tx h t k _ _ hpc
     simp [Launch.initial] at hpc
 
+/-- The DD:70 frame of `genK23_order70_postStoreG` and the integer sums it
+supports for any CTA 0 reader still before its own rewrite. The linear range
+bound suffices. Whole-trace roster discipline implies the counter premise
+via `K23Only0.of_disc`. -/
+theorem genK23_postStore_mix (plan : Ops.FillPlan) (e : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    {σ : DistState} (hR : K23PostRange N E A B σ)
+    (hrest : K23RestCol (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    (hrestG : K23RestColG (genK23Launch plan (k23EnvG N e) σ₀ N E C A T))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan (k23EnvG N e) σ₀ N E C A T)
+      ((genK23Launch plan (k23EnvG N e) σ₀ N E C A T).initial σ) sched f)
+    (hiso : K23Only0 f.trace)
+    {r tx : Nat} (hr : r < N) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < N) (htx' : tx' < 128)
+    (hpre : K23Pre87 N E r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    K23Forced N E r' tx' σ f.mem ∧ K23SumsInt N E A r' tx' f.mem := by
+  have hro := k23_rosterG_sat plan e σ₀ N E C A T
+  have hj := genK23_mixRun plan _ σ₀ hS hP hNE hro hR.mix (fun _ _ h _ => hR.tokens h)
+    hrest hrestG _ _ run hiso
+  have hf := genK23_forced plan _ σ₀ hro run hj.1 hiso hj.bound hr tr hr' htx' hpre
+  exact ⟨hf, hR.mix r' tx' f.mem hr' htx' (fun q hq => (hj.1 r' tx' q hr' htx' hq hpre).1) hf⟩
+
 /-- The same unrolled walk supplies both the next event and the local
 effect. Emitting an event rules out failure of the local segment. -/
 theorem k23_segment_runs {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -1105,7 +1130,7 @@ theorem k23_second_sum_refused (e : Dist.Launch Unit) :
   obtain ⟨m, hm⟩ := genK23_rewrite_runs k23N2Plan (k23EnvG 2 e) k23Large (C := 1) (T := 1)
     (by decide) (by decide) (by decide) ha hsum
   have hs : ∀ k ≤ 2, In32 (psum (fun _ => nw 1000000000) k) := by
-    intro k hk; interval_cases k <;> decide
+    intro k hk; unfold In32; interval_cases k <;> decide
   have hv := genK23_seg75_val k23N2Plan (k23EnvG 2 e) k23Large (z := fun _ => 1000000000)
     (by decide) (by decide) (by decide) (by decide) ha (fun _ _ => rfl) hs hsum hm
   refine ⟨m, hm, ⟨by decide, ?_, fun _ => 1000000000, ?_, hs, ?_⟩, ?_⟩
@@ -1155,18 +1180,27 @@ theorem k23_foreign_arrival_refused :
   have he := h _ (List.mem_cons_self ..) ⟨BlocksCut.counter 0, .add, 1, .plain⟩ rfl rfl
   cases he
 
-#axiomsClean k23_large_not_mixV
-#axiomsClean k23_two_rank_segment
-#axiomsClean k23_off_diagonal_refused
-#axiomsClean k23_foreign_arrival_refused
-#print axioms k23_two_rank_segment
+#axiomsClean postMix_of_mixIn
+#axiomsClean K23PostRange.of_range
 #axiomsClean K23PostRange.mix
 #axiomsClean K23PostRange.tokens
 #axiomsClean K23Only0.of_disc
+#axiomsClean genK23_forced
 #axiomsClean genK23_mixRun
+#axiomsClean genK23_postStore_mix
 #axiomsClean genK23_mix_rewrite
 #axiomsClean k23_strict_postMix
+#axiomsClean k23_two_rank_segment
+#axiomsClean k23_second_sum_refused
+#axiomsClean k23_large_not_mixV
+#axiomsClean k23_off_diagonal_refused
+#axiomsClean k23_foreign_arrival_refused
+
+#print axioms genK23_mixRun
+#print axioms genK23_postStore_mix
 #print axioms genK23_mix_rewrite
 #print axioms k23_strict_postMix
+#print axioms k23_two_rank_segment
+#print axioms k23_large_not_mixV
 
 end VeriTile.Bench.DeepEP.GeneratedK23
