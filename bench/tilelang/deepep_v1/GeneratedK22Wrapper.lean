@@ -90,6 +90,60 @@ theorem k22_wrap_fault_iff (tk : Tokens)
         cases success
       | fire hat => rw [hp] at hat; cases hat
 
+/-- The simulation has an actual nonempty history even before a complete run is known.
+This lifts the pinned start-segment witness, without assuming a barrier firing. -/
+theorem k22_wrap_nonempty (tk : Tokens)
+    (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg) :
+    ∃ xs w, Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w ∧
+      w.history ≠ [] := by
+  obtain ⟨xs, g, rg, hg⟩ := k22_generated_drf_nonvacuous'.2 tk hrng env initH hc
+  obtain ⟨w, rw, _, _, hh, _⟩ := k22_to_wrap_sim tk env rg
+  exact ⟨xs, w, rw, hh.symm ▸ hg⟩
+
+private theorem appendRuns {P : Type} {l : Launch P} {s f g : Config P} {xs ys : Schedule}
+    (r : Run l s xs f) (t : Run l f ys g) : Run l s (xs ++ ys) g := by
+  induction r with
+  | nil => exact t
+  | cons st _ ih => exact .cons st (ih t)
+
+/-- From every wrapper prefix, some race-free terminal extension exists. The only
+alternative to completion is a fault at a ready cursor. In particular, an endpoint
+consisting entirely of blocked barrier waits is impossible. -/
+theorem k22_wrap_terminal (tk : Tokens)
+    (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped)
+    {xs : Schedule} {w : Config (RPC (generated tk env))}
+    (r : Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w) :
+    ∃ ys v, Run (k22WrapLaunch tk env) w ys v ∧
+      (∀ a z, ¬ step (k22WrapLaunch tk env) v a z) ∧
+      ¬ DataRace (k22WrapLaunch tk env) v.history ∧
+      (Complete v ∨ Fault (k22WrapLaunch tk env) v) := by
+  obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
+  obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH hc hesc hDL rg
+  obtain ⟨v, rv, hv, _⟩ := wrap_run_rev he (wrap_run_own (wrap_initial_own _ _) r) rf
+  have halt : ∀ a z, ¬ step (k22WrapLaunch tk env) v a z := by
+    intro a z h
+    obtain ⟨z', st, _⟩ := wrap_step_sim hv h
+    exact ht a z' st
+  refine ⟨ys, v, rv, halt, ?_, ?_⟩
+  · rw [show v.history = f.history from congrArg Machine.history hv.1]
+    exact hd
+  rcases hf with done | fault
+  · exact .inl (wrap_complete_rev hv done)
+  have allRuns : Run (generated tk env) ((generated tk env).initial (k22WMemTk tk)) (xs ++ ys) f :=
+    appendRuns rg rf
+  obtain ⟨a, p, hp, _⟩ := (k22_fault_segment tk hrng env initH hc hesc hDL allRuns).mp fault
+  obtain ⟨c, hw, hrel⟩ := optionRel_some_r (hp ▸ hv.2 a)
+  cases c with
+  | waiting => exact hrel.elim
+  | ready =>
+    exact .inr (.inl ⟨a, _, hw, fun ⟨z, hz⟩ => halt (.agent a) z hz, trivial⟩)
+
+#axiomsClean k22_wrap_nonempty
+#axiomsClean k22_wrap_terminal
+
 #axiomsClean k22_to_wrap_sim
 #axiomsClean wrap_prefix
 #axiomsClean k22_wrap_drf
