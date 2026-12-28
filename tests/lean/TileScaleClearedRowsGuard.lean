@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.UnifiedLaunch
+import VeriTile.TileLang.Scale.WarpShuffleShared
 import VeriTile.TileLang.Scale.NamedSyncCut
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
@@ -839,7 +840,135 @@ theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReadi
 
 #guard isErrEq (prepared k28Norm) "only scalar allocations inside serial loops"
 
+/-! ## #2804. K25.3/K26.3 and K25.10/K26.9 on the shared-exchange candidate
+
+Check the sites on the generated starts and the two barrier cuts on the candidate launch's
+own program at clean barrier PCs. No reachability or exchange-value claim. -/
+
+private def exchangeSites (p : Program) : Bool :=
+  match prepared p with
+  | .error _ => Bool.false
+  | .ok (allocs, code) =>
+    let a := Nested.entry allocs (mkArgs 768 0 0 (bindersOf p))
+    isOkC (WarpShuffleShared.sharedExchangeStart a (σ2 []) code []) fun c =>
+      (collectStmts (fun s => s == warpSyncStmt) c.todo).length == 4 &&
+      (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3 &&
+      !hasCallL `T.tvm_warp_shuffle c.todo
+
+#guard exchangeSites k25Norm
+#guard exchangeSites k26Norm
+
+private theorem exchange_next_invoke {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {fn : Name} {args : List Argument} {ss : List Statement} {σ : DistState}
+    {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none)
+    (htodo : p.todo = .invoke fn args :: ss)
+    (hsite : Cursor.site p.signals (.invoke fn args) = Bool.true)
+    (hres : UnifiedLaunch.resolveCut slot (Cursor.start (p.frame σ) ss p.signals) (.invoke fn args)
+        ctx.agent layout = .ok ev) :
+    (WarpShuffleShared.programWithPhase slot ctx layout fuel lib).next (.ok p) σ = ev := by
+  have hstop : Unroll.stop p.signals (.invoke fn args) = Bool.true := by simp [Unroll.stop, hsite]
+  have hunit : Unroll.unitHead? p.signals (.invoke fn args) = none := Unroll.unitHead_site hsite
+  have hcut : WarpShuffleShared.cutInWithPhase slot ctx layout (Nested.resume p (.invoke fn args :: ss))
+      (p.frame σ) = .ok ev := by
+    cases p with
+    | mk names fixed floats todo signals pending terminal =>
+      dsimp only at hterm htodo hsite hunit hres
+      subst hterm htodo
+      have hrest : (Cursor.mk names fixed floats (.invoke fn args :: ss) signals none none).rest =
+          .invoke fn args :: ss := by
+        simp [Cursor.rest, hsite]
+      simp only [Nested.resume]
+      rw [WarpShuffleShared.cutInWithPhase]
+      dsimp only
+      split
+      · rename_i _ _ _ _ _ hu
+        rw [hunit] at hu
+        cases hu
+      · simp only [UnifiedLaunch.cutAfterWith, hrest]
+        exact hres
+  have hchk : WarpShuffleShared.checkWithPhase slot ctx layout p (.invoke fn args :: ss) (p.frame σ) =
+      .ok () := by
+    simp [WarpShuffleShared.checkWithPhase, hcut]
+  have hwalk : (WarpShuffleShared.walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, .invoke fn args :: ss) := by
+    simp [WarpShuffleShared.walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, hstop, Walk.leaf, hchk,
+      bind, Except.bind]
+  show ((WarpShuffleShared.walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      WarpShuffleShared.cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+private def ExchangeBarrierSteps (p : Program) : Prop :=
+  ∀ (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    {allocs : Option (List Allocation)} {code : List Statement},
+    UnifiedLaunch.launchBody (outerOf p) (bodyOf p) = .ok (allocs, code) →
+    let a := mkArgs 768 0 0 (bindersOf p)
+    (∀ (slot : UnifiedLaunch.CutSlot) (actor : Agent) (pc : Except String Cursor),
+      (∀ b q, singleThread a actor = some b → pc = .ok q → Expr.Scoped b.threadAgent q.names) →
+      (((WarpShuffleShared.sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread a)
+        (outerOf p) (bodyOf p) [] none slot).program actor).segment pc).FootprintSound) ∧
+    ((WarpShuffleShared.sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread a)
+        (outerOf p) (bodyOf p) [] none {}).program a.threadAgent).next
+      (.ok (syncWarpCursor 768)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+        warpSyncStmt 0)) ∧
+    ∀ (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) (id : Nat), id ∈ named →
+    ((WarpShuffleShared.sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread a)
+        (outerOf p) (bodyOf p) [] none (namedBarrierSlot r named)).program
+        a.threadAgent).next
+      (.ok (namedSyncCursor 768 id 96 k2526NamedStmt)) (σ2 []) =
+    .emitGroup ⟨.thread cta0 0 0, NamedSyncCut.half named cta0 768 id 96 0, .noValue⟩ []
+      (fun _ => .ok ((Cursor.start ((namedSyncCursor 768 id 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
+        k2526NamedStmt id 0))
+
+private theorem exchangeBarrierSteps (p : Program) : ExchangeBarrierSteps p := by
+  intro fuel plan env allocs code hb
+  dsimp only
+  have hag : (Nested.entry allocs (mkArgs 768 0 0 (bindersOf p))).worker.agent =
+      .thread cta0 0 0 := by
+    cases allocs <;>
+      simp [Nested.entry, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
+        Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
+  refine ⟨fun _ actor pc hs => WarpShuffleShared.sharedExchangeRewrittenLaunchAt_footprints
+    hb actor pc hs, ?_, ?_⟩
+  · rw [WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program hb (by simp [singleThread])]
+    have hw : (Cursor.start ((syncWarpCursor 768).frame (σ2 [])) [] []).resolveWarpBarrier []
+        warpSyncStmt (Nested.entry allocs (mkArgs 768 0 0 (bindersOf p))).worker.agent =
+        .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+          fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
+            warpSyncStmt 0)) := by
+      rw [hag]
+      exact Cursor.resolveWarpBarrier_spec []
+        (Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []) warpSyncStmt
+        (c := cta0) (w := 0) (t := 0) (threads := 768) (k := 0)
+        (by decide) (by decide) (by decide) (by decide)
+    exact WarpShuffleShared.programWithPhase_next_sync_warp rfl rfl rfl hw
+  · intro r named id hmem
+    rw [WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program hb (by simp [singleThread])]
+    refine exchange_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
+    dsimp only [k2526NamedStmt]
+    rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
+    exact Cursor.resolveNamedBarrier_thread
+      (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
+      (id := id) (count := 96) (threads := 768) (k := 0)
+      rfl (by decide) (by decide)
+      (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+      (by simp [namedSyncCursor, Cursor.start, Cursor.frame, Expr.eval, List.lookup, SyncCut.threadsName]; rfl)
+      hmem (by decide) (by decide)
+      (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
+      (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
+
+theorem k25_3_10_exchange : ExchangeBarrierSteps k25Norm := exchangeBarrierSteps _
+theorem k26_3_9_exchange : ExchangeBarrierSteps k26Norm := exchangeBarrierSteps _
+
 /-! ## Axiom audit -/
+
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_10_exchange
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_3_9_exchange
 
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.namedBarrierSlot_sound
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.programWith_next_invoke
