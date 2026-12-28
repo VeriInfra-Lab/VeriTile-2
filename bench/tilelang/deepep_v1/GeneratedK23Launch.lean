@@ -682,11 +682,19 @@ theorem genK23_program (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : D
   rw [genK23Launch, Nested.threadLaunchAtCells_program]
   exact this
 
-/-- **Start (round 11, #2961 P14).** Every participating thread starts at
-`WarpShuffle.generatedStart` of the launch body. The body has one warp exchange site, `DD:111`
-(`rewrite_genBody`), so this is the landed `Nested.threadLaunchAtCells_start_warp`. Rounds 1 to 10
-stated the start as `initialCursor` of the body through `Nested.threadLaunchAtCells_start`, which
-since #2961 takes a body with no site. -/
+/-- Round 83. `Nested.generatedStartWith` on a body that the pre-lowering pass rewrites to `body'`
+(stated generically, so the kernel never unfolds the K23 body). -/
+theorem gsw_of_pre {extra : List Allocation} {a : ScaleArgs} {σ : DistState} {body body' : List Statement}
+    {sg : List Name} {fl : Option Expr.Floats} (h : Nested.preLowerBodyWith extra a body = .ok body') :
+    Nested.generatedStartWith extra a σ body sg fl = ShuffleElect.generatedStartAt 0 a σ body' sg fl := by
+  simp only [Nested.generatedStartWith, Nested.generatedStartWithAt, h, bind, Except.bind]
+
+/-- **Start (round 83, #2804 P3/P4 on main).** Every participating thread starts at
+`ShuffleElect.generatedStartAt 0` of the pre-lowered body `genBodyP` (`genK23_pre`), through
+`Nested.threadLaunchAtCells_start_pre`. Round 11 to round 82 used
+`Nested.threadLaunchAtCells_start_warp`, whose two premises are false for K23 on main: the
+pre-lowering pass rewrites `DD:110` (`genK23_pre`), and the body has a `T.shuffle_elect` call,
+`DD:112` (`k23P_hasElect`). -/
 theorem genK23_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T r bx tx : Nat} (hu : K23Uniform N E C A T) (hr : r < N) (hbx : bx < N + 1)
     (htx : tx < 128) :
@@ -695,8 +703,7 @@ theorem genK23_start (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
   rw [← genArgs_agent N E C T r bx tx, genK23Launch,
     Nested.threadLaunchAtCells_start_pre (genThreads_args (E := E) (C := C) (T := T) hr hbx htx)
       (by rw [Nested.Cells.uniformCheckElim_of_not_hasReturn (genBody_noReturn N E C A T)]; exact hu),
-    Nested.generatedStartWith, Nested.generatedStartWithAt, genK23_pre]
-  rfl
+    gsw_of_pre (genK23_pre N E C A T r bx tx)]
 
 /-- Only the participating threads start. -/
 theorem genK23_start_some {plan : Ops.FillPlan} {env : Dist.Launch Unit} {σ₀ : DistState}
@@ -808,7 +815,8 @@ theorem plain_eq_hides (ctx : Worker) (sig : List Name)
     (hc : ∀ s r, Cursor.site sig s = Bool.true → chk₁ (s :: r) = chk₂ (s :: r))
     (s : Statement) (after : List Statement) (W₁ W₂ Wb : Walk)
     (hu : Cursor.site sig s = Bool.false → Unroll.unitHead? sig s = none)
-    (hd : Cursor.site sig s = Bool.false → Unroll.dynamic? sig s = none)
+    (hd : Cursor.site sig s = Bool.false →
+      Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) sig s = none)
     (hW : Cursor.site sig s = Bool.false → W₁ = W₂) :
     Unroll.plain ctx sig chk₁ s after W₁ lib Wb = Nested.plain ctx sig chk₂ s after W₂ lib := by
   unfold Unroll.plain Nested.plain
@@ -877,14 +885,14 @@ theorem walkL_eq_hides (ctx : Worker) (sig : List Name)
         cases hx : Unroll.unitHead? sig (.loop bs it args body) with
         | none => rfl
         | some x => simp [hx] at h1
-      · unfold Unroll.dynamic?
-        simp only [Unroll.anyNestedList_stop, (hl' h).1, Bool.false_and]
+      · unfold Unroll.dynamicCells?
+        simp only [Unroll.anyNestedList_stop, (hl' h).1, Bool.false_and, Bool.false_eq_true, if_false]
         split <;> try rfl
         split <;> rfl
     all_goals
       simp only [Unroll.walkS, Nested.walkS]
-      exact plain_eq_hides ctx sig chk₁ chk₂ lib hc _ _ _ _ _ (fun _ => rfl) (fun _ => rfl)
-        (fun h => hW (by simpa [hidesS, h, Unroll.loopHides] using hl))
+      exact plain_eq_hides ctx sig chk₁ chk₂ lib hc _ _ _ _ _ (fun _ => by simp [Unroll.unitHead?])
+        (fun _ => rfl) (fun h => hW (by simpa [hidesS, h, Unroll.loopHides] using hl))
 
 /-- The checks of the two walks agree at the end and at a site (`Unroll.cutIn_resume`). -/
 theorem check_eq_hides (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
@@ -1387,6 +1395,29 @@ theorem elect_todo (N E C A T r tx : Nat) :
     WarpShuffle.received, WarpShuffle.advance, WarpShuffle.occurrence, rd, wr, vi, vz, bin,
     bind, Except.bind, pure, Except.pure]
 
+/-- Round 83. The start frame of `ShuffleElect.generatedStartAt 0` on the pre-lowered body (the
+`T.shuffle_elect` lowering changes only the code). -/
+theorem genK23_gen_frame {N E C A T r bx tx : Nat} {σ₀ : DistState} {p : Cursor}
+    (h : ShuffleElect.generatedStartAt 0 (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none = .ok p) :
+    ∃ fr ys, (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr ∧ p = Cursor.start (wFrame r bx tx fr) ys [] := by
+  unfold ShuffleElect.generatedStartAt at h
+  rw [k23P_hasElect] at h
+  cases hw : WarpShuffle.generatedStart (genArgs N E C T r bx tx) σ₀ (genBodyP N E C A T) [] none with
+  | error e => rw [hw] at h; cases h
+  | ok p0 =>
+    rw [hw] at h
+    obtain ⟨fr, ys, hf, -, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero)
+      (genBodyP_noReturn _ _ _ _ _) hw
+    simp only [if_true, bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · cases h
+    · rename_i ys' _
+      simp only [Except.ok.injEq] at h
+      refine ⟨fr, ys', hf, ?_⟩
+      rw [← h]
+      simp only [rewrite_genBody, genArgs_lin]
+      rfl
+
 open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
 /-- Round 83. **The start of thread `tx` of CTA `bx` on rank `r`**, from
 `ShuffleElect.generatedStartAt 0` on the pre-lowered body: the round 11 start frame, on `occ0`,
@@ -1728,7 +1759,7 @@ theorem genK23_start_scoped (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
     (h : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) :
     Expr.Scoped (genAgent r bx tx) p.names := by
   rw [genK23_start_sym plan env σ₀ hr hbx htx, Option.some.injEq] at h
-  obtain ⟨fr, ys, hf, -, rfl⟩ := generatedStart_ok (by rw [rewrite_genBody]; exact Nat.one_ne_zero) (genBody_noReturn _ _ _ _ _) h
+  obtain ⟨fr, ys, hf, rfl⟩ := genK23_gen_frame h
   intro n reg hm
   rw [show (Cursor.start _ ys []).names = _ ++ fr.names from rfl, List.mem_append] at hm
   rcases hm with hm | hm
