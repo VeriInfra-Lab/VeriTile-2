@@ -1,4 +1,4 @@
-import bench.tilelang.deepep_v1.GeneratedK23Rest
+import bench.tilelang.deepep_v1.GeneratedK23Disc
 
 /-! # #2597 K23, round 86: the round 30–33 theorems without `hrest` and `hrestG`
 
@@ -391,6 +391,77 @@ theorem genK23_order70_postStoreG_closed
     (tx' = r' → ∀ j < N, f.mem.cell (prbAddr N r' tx' j) = k23SV N E σ (prbAddr N r' tx' j)) :=
   genK23_order70_postStoreG (plan := plan) (e := e) (σ₀ := σ₀) (N := N) (E := E) (C := C) (A := A) (T := T) (B := B) (hS := hS) (hP := hP) (hNE := hNE) (σ := σ) (hR := hR) (hrest := genK23_restCol _ _ _ hN) (hrestG := genK23_restColG _ _ _ hN) (sched := sched) (f := f) (run := run) (hdisc := hdisc) (r := r) (tx := tx) (hr := hr) (pre := pre) (post := post) (tr := tr) (r' := r') (tx' := tx') (hr' := hr') (htx' := htx') (hpre := hpre)
 
+/-! ## Round 87: the three post-store theorems without `hdisc`
+
+Each `_closedF` theorem is the `_closed` twin above with the binder `hdisc` removed; every other
+binder and the conclusion are word for word the same. The proof replaces `genK23_order70H` (which
+takes `hdisc`) by `genK23_order70F` (`GeneratedK23Disc`), which runs `k23_order70_3` on the CTA 0
+entries of the trace. The `_closed` theorems are unchanged. -/
+
+/-- CANDIDATE (round 87). **`genK23_order70_postStore_closed` without `hdisc`**: in every run from
+the int32 range, once some CTA 0 thread has returned from its `DD:70` barrier, every column cell of
+`(r', tx')` that a `DD:66` or `DD:68` store writes holds its stored value until the thread's own
+`DD:73`–`DD:86` segment (`K23Pre87`). The proof is `genK23_order70_postStore`'s, with
+`genK23_order70F` for `genK23_order70H`. -/
+theorem genK23_order70_postStore_closedF (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} (hR : K23Range N E A B σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < N) (htx' : tx' < 128)
+    (hpre : K23Pre87 N E r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    (tx' < E / N → r' < 128 → ∀ j < N, f.mem.cell (pebAddr N E r' tx' j) = k23SV N E σ (pebAddr N E r' tx' j)) ∧
+    (tx' = r' → ∀ j < N, f.mem.cell (prbAddr N r' tx' j) = k23SV N E σ (prbAddr N r' tx' j)) := by
+  have hmid := genK23_order70F plan env σ₀ hN hS hP hNE hro hR run hr tr
+  have inTr : ∀ y, y ∈ pre → y ∈ f.trace := fun y hy => by rw [tr]; exact List.mem_append_left _ hy
+  have hF := genK23_stF plan env σ₀ hS hP hNE hR (genK23_restCol _ _ _ hN) (genK23_restColG _ _ _ hN) _ _ run
+  refine ⟨fun hlt h128 j hj => ?_, fun e j hj => ?_⟩
+  · refine hF r' tx' _ hr' htx' (.inr ⟨hlt, j, hj, rfl⟩)
+      ⟨genAgent j 0 r', .plain, inTr _ (hmid j r' hj h128 _ ?_)⟩ hpre
+    rw [k23Mid, if_pos (by omega)]
+    exact List.mem_cons_of_mem _ (List.mem_append_left _ (List.mem_map.2 ⟨tx', List.mem_range.2 hlt, rfl⟩))
+  · rw [e] at hpre htx' ⊢
+    refine hF r' r' _ hr' htx' (.inl ⟨hr', j, hj, rfl⟩)
+      ⟨genAgent j 0 r', .plain, inTr _ (hmid j r' hj htx' _ ?_)⟩ hpre
+    rw [k23Mid, if_pos hr']
+    exact List.mem_cons_self ..
+
+/-- CANDIDATE (round 87). **`genK23_order70_postStore_N2_closed` without `hdisc`**: the post-store
+frame at the `N = 2` witness with the input `oneMem`, with no premise left. -/
+theorem genK23_order70_postStore_N2_closedF (e : Dist.Launch Unit) (σ₀ : DistState)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial oneMem) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < 2) (htx' : tx' < 128)
+    (hpre : K23Pre87 2 2 r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    (tx' < 2 / 2 → ∀ j < 2, f.mem.cell (pebAddr 2 2 r' tx' j) = .of .int (1 : Int)) ∧
+    (tx' = r' → ∀ j < 2, f.mem.cell (prbAddr 2 r' tx' j) = .of .int (1 : Int)) := by
+  obtain ⟨h1, h2⟩ := genK23_order70_postStore_closedF _ _ σ₀ (by norm_num [int32Limit]) (by norm_num [K23Sizes])
+    (k23Plan_sat 2 1 1) (by norm_num) (k23N2_roster_sat e σ₀) k23N2_oneRange.1 run hr tr hr' htx' hpre
+  exact ⟨fun hlt j hj => (h1 hlt (by omega) j hj).trans (k23N2_oneRange.2 _),
+    fun ht j hj => (h2 ht j hj).trans (k23N2_oneRange.2 _)⟩
+
+/-- CANDIDATE (round 87). **`genK23_order70_postStoreG_closed` without `hdisc`**: the post-store
+frame at every `N` on `k23EnvG N e` (`k23_rosterG_sat`). -/
+theorem genK23_order70_postStoreG_closedF (plan : Ops.FillPlan) (e : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    {σ : DistState} (hR : K23Range N E A B σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan (k23EnvG N e) σ₀ N E C A T)
+      ((genK23Launch plan (k23EnvG N e) σ₀ N E C A T).initial σ) sched f)
+    {r tx : Nat} (hr : r < N) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < N) (htx' : tx' < 128)
+    (hpre : K23Pre87 N E r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    (tx' < E / N → r' < 128 → ∀ j < N, f.mem.cell (pebAddr N E r' tx' j) = k23SV N E σ (pebAddr N E r' tx' j)) ∧
+    (tx' = r' → ∀ j < N, f.mem.cell (prbAddr N r' tx' j) = k23SV N E σ (prbAddr N r' tx' j)) :=
+  genK23_order70_postStore_closedF plan _ σ₀ hN hS hP hNE (k23_rosterG_sat plan e σ₀ N E C A T) hR run hr tr
+    hr' htx' hpre
+
 #axiomsClean genK23_colPos_closed
 #axiomsClean genK23_segColQ_closed
 #axiomsClean genK23_hG_zero_closed
@@ -411,6 +482,12 @@ theorem genK23_order70_postStoreG_closed
 #axiomsClean genK23_order70_postStore_N2_closed
 #axiomsClean genK23_cta0_rosters_rangeG_closed
 #axiomsClean genK23_order70_postStoreG_closed
+#axiomsClean genK23_order70_postStore_closedF
+#axiomsClean genK23_order70_postStore_N2_closedF
+#axiomsClean genK23_order70_postStoreG_closedF
+#print axioms genK23_order70_postStore_closedF
+#print axioms genK23_order70_postStore_N2_closedF
+#print axioms genK23_order70_postStoreG_closedF
 
 end VeriTile.Bench.DeepEP.GeneratedK23
 
