@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.CursorLoop
+import VeriTile.TileLang.Scale.ResolverProgram
 import VeriTile.TileLang.Scale.SoundAt
 import bench.tilelang.deepep_v1.ReachWrap
 import VeriTile.Meta.StatementAudit
@@ -603,5 +604,261 @@ theorem probe_q67 {l : Launch (Except String Cursor)} {a : Agent} {ctx : Worker}
 #print axioms unroll_groups
 #print axioms unroll_ownActor
 #print axioms probe_q67
+
+/-! ## Resolver-parametrized reachability and `T.put_block` arm (#2774 Phase 1 PR 1)
+
+Extends `UnrollScopedReach` additively to any `res : CutResolver` whose resolved cuts keep names
+scoped (`GoodRes`), and instantiates it for `Cursor.resolveCutWithPutBlock`. All existing
+definitions and theorems above are untouched. -/
+
+theorem putBlockStep_good {a : Agent} {P : PutCut.Plan} {es : List Nat} {k : Nat}
+    {value : Option Expr.Scalar} {again : Nat → Option Expr.Scalar → Cursor} {done : Cursor}
+    (hag : ∀ k v, (∀ r, v ≠ some (.region r)) → Expr.Scoped a (again k v).names)
+    (hd : Expr.Scoped a done.names) : GoodRes a (PutBlockCut.step a P es k value again done) := by
+  intro n hn
+  unfold PutBlockCut.step at hn
+  simp only [pure, Except.pure] at hn
+  repeat' (first | (cases hn; done) | split at hn)
+  all_goals (cases hn)
+  all_goals first
+    | exact goodNext_single (loadResult_good (hag _))
+    | exact goodNext_single (fun _ _ hq => by cases hq; exact hag _ _ (fun _ h => by cases h))
+    | exact goodNext_single (fun _ _ hq => by cases hq; exact hd)
+
+theorem putBlock_good {q : Cursor} {s : Statement} {a : Agent} {args : List Argument}
+    (hs : Expr.Scoped a q.names) : GoodRes a (q.resolvePutBlock s a args) := by
+  intro n hn
+  unfold Cursor.resolvePutBlock at hn
+  simp only [bind, Except.bind, pure, Except.pure] at hn
+  repeat' (first | cases hn | split at hn)
+  all_goals exact putBlockStep_good (putNext_scoped hs) (scoped_clear hs) n hn
+
+/-- UNSIGNED (#2774). `Cursor.resolveCutWithPutBlock` is good at every scoped cursor. -/
+theorem resolveCutWithPutBlock_good {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} (hs : Expr.Scoped a q.names) :
+    GoodRes a (q.resolveCutWithPutBlock s a layout) := by
+  cases s with
+  | invoke fn args =>
+    by_cases hfn : fn = `T.put_block
+    · subst hfn; exact putBlock_good hs
+    · rw [Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by cases h; exact hfn rfl)]
+      exact resolveCut_good hs
+  | _ =>
+    rw [Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by cases h)]
+    exact resolveCut_good hs
+
+/-- UNSIGNED (#2774). `cutAfterWith` is good for any good `res : CutResolver`. -/
+theorem cutAfterWith_good {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} (hs : Expr.Scoped ctx.agent f.names) :
+    GoodRes ctx.agent (p.cutAfterWith res ctx layout f) := by
+  intro n hn
+  unfold Cursor.cutAfterWith at hn
+  split at hn
+  · cases hn; exact goodNext_finish _
+  · exact hres _ _ _ _ hs n hn
+  · cases hn
+  · simp only [bind, Except.bind, pure, Except.pure] at hn
+    split at hn
+    · cases hn
+    · cases hn; exact emitActions_good _ _
+
+/-- UNSIGNED (#2774). `cutInWith` is good for any good `res : CutResolver`. -/
+theorem cutInWith_good {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {ctx : Worker} (ha : AllocsScoped ctx)
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor} {f : Expr.Frame}
+    (hs : Expr.Scoped ctx.agent f.names) :
+    GoodRes ctx.agent (Unroll.cutInWith res ctx layout p f) := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f with
+  | _ sz ih =>
+  intro n hn
+  rw [Unroll.cutInWith] at hn
+  split at hn
+  · rename_i s ss _ htodo
+    split at hn
+    · rename_i i v Rb t S hu
+      split at hn
+      · cases hn
+      · split at hn
+        · rename_i g hg
+          have hgs : Expr.Scoped ctx.agent g.names :=
+            (stmtsFx_sound_lib ctx (contractsSoundAt_libraryAt ctx) ha _).keeps _ _
+              (scoped_int hs) hg
+          by_cases ht : (Unroll.unitHead? p.signals t).isSome = Bool.true
+          · simp only [ht, ↓reduceIte] at hn
+            have hlt : sizeOf (Cursor.start g (t :: S) p.signals).todo < sz := by
+              have hspec := (Unroll.unitHead_spec hu).1
+              have hle := sizeOf_append_right_reach Rb (t :: S)
+              show sizeOf (t :: S) < sz
+              rw [← hsz, htodo, hspec]
+              have h1 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+                unfold Unroll.unit; simp only [Statement.loop.sizeOf_spec]; omega
+              have h2 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) <
+                  sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+                simp only [List.cons.sizeOf_spec]; omega
+              omega
+            revert hn
+            cases hr : Unroll.cutInWith res ctx layout (Cursor.start g (t :: S) p.signals) g with
+            | error e => intro hn; cases hn
+            | ok m =>
+              intro hn; cases hn
+              cases m with
+              | finish => exact goodNext_finish _
+              | emitGroup h t k =>
+                obtain ⟨h1, h2, -⟩ := ih _ hlt hgs rfl _ hr h t k rfl
+                intro h' t' k' he; cases he
+                refine ⟨h1, h2, fun vs q hq => ?_⟩
+                change k vs >>= _ = _ at hq
+                cases hkv : k vs with
+                | error e => rw [hkv] at hq; cases hq
+                | ok c =>
+                  rw [hkv] at hq
+                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
+                  exact hs
+          · simp only [ht] at hn
+            revert hn
+            cases hr : res (Cursor.start g S p.signals) t ctx.agent layout with
+            | error e => intro hn; cases hn
+            | ok m =>
+              intro hn; cases hn
+              cases m with
+              | finish => exact goodNext_finish _
+              | emitGroup h t k =>
+                obtain ⟨h1, h2, -⟩ := hres _ _ _ _ hgs _ hr h t k rfl
+                intro h' t' k' he; cases he
+                refine ⟨h1, h2, fun vs q hq => ?_⟩
+                change k vs >>= _ = _ at hq
+                cases hkv : k vs with
+                | error e => rw [hkv] at hq; cases hq
+                | ok c =>
+                  rw [hkv] at hq
+                  rw [exitAt_names (show Unroll.exitAt _ _ _ _ _ _ c = .ok q from hq)]
+                  exact hs
+        · cases hn
+    · exact cutAfterWith_good hres hs n hn
+  · exact cutAfterWith_good hres hs n hn
+
+/-- UNSIGNED (#2774). One step of `Unroll.programWith res` keeps names scoped. -/
+theorem nextWith_good {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {ctx : Worker} {lib : Ops.Library} (hk : ContractsSoundAt ctx lib)
+    (ha : AllocsScoped ctx) (layout : Addr → Option Frontend.SignalRegion.Reading) {p : Cursor}
+    (σ : DistState) (hs : Expr.Scoped ctx.agent p.names) :
+    GoodNext ctx.agent ((Unroll.programWith res ctx layout lib).next (.ok p) σ) := by
+  show GoodNext ctx.agent (((Unroll.walkWith res ctx layout p lib).run (p.frame σ) >>= fun fr =>
+      Unroll.cutInWith res ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walkWith res ctx layout p lib).run (p.frame σ) with
+  | error e => exact goodNext_finish _
+  | ok fr =>
+    obtain ⟨f, r⟩ := fr
+    have hf : Expr.Scoped ctx.agent f.names :=
+      (Unroll.walkWith_sound_lib res hk ha layout p).fx.keeps (p.frame σ) f hs
+        (by show Prod.fst <$> _ = _; rw [hr]; rfl)
+    show GoodNext _ ((Unroll.cutInWith res ctx layout (Nested.resume p r) f).toOption.getD .finish)
+    cases hc : Unroll.cutInWith res ctx layout (Nested.resume p r) f with
+    | error e => exact goodNext_finish _
+    | ok n => exact cutInWith_good hres ha hf n hc
+
+/-- UNSIGNED (#2774). Reachable states of `Unroll.programWith res`. -/
+theorem reachWith_good {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {l : Launch (Except String Cursor)} {a : Agent} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {lib : Ops.Library}
+    (hprog : l.program a = Unroll.programWith res ctx layout lib) (hag : ctx.agent = a)
+    (hk : ContractsSoundAt ctx lib) (ha : AllocsScoped ctx)
+    (hst : ∀ pc, l.start a = some pc → ∀ p, pc = .ok p → Expr.Scoped a p.names)
+    {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : PCReach l a c) : CurGood a c := by
+  subst hag
+  induction h with
+  | start h => exact hst _ h
+  | @next pc σ c _ hc ih =>
+    rw [hprog] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := nextWith_good hres hk ha layout σ (ih p rfl)
+      revert hc hg
+      generalize (Unroll.programWith res ctx layout lib).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc; exact hg h t k rfl
+  | fire _ _ ih => exact fun p hp => ih.2.2 _ _ hp
+
+/-- Every started agent of `l` runs `Unroll.programWith res` of a worker acting as itself. -/
+def UnrollStartsWith (res : CutResolver) (l : Launch (Except String Cursor)) : Prop :=
+  ∀ a pc, l.start a = some pc → (∀ p, pc = .ok p → Expr.Scoped a p.names) ∧
+    ∃ ctx layout lib, l.program a = Unroll.programWith res ctx layout lib ∧ ctx.agent = a ∧
+      ContractsSoundAt ctx lib ∧ AllocsScoped ctx
+
+theorem unrollWith_reach_good {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {l : Launch (Except String Cursor)} (hall : UnrollStartsWith res l) {a : Agent}
+    {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : PCReach l a c) : CurGood a c := by
+  obtain ⟨pc, hs⟩ := pcReach_started h
+  obtain ⟨-, ctx, layout, lib, hp, hag, hk, ha⟩ := hall a pc hs
+  exact reachWith_good hres hp hag hk ha (fun pc' h' => (hall a pc' h').1) h
+
+theorem unrollWith_footprints {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {l : Launch (Except String Cursor)} (hall : UnrollStartsWith res l) :
+    ∀ a pc, PCReach l a (.ready pc) → ((l.program a).segment pc).FootprintSound := by
+  intro a pc h
+  obtain ⟨pc0, hs⟩ := pcReach_started h
+  obtain ⟨-, ctx, layout, lib, hp, hag, hk, ha⟩ := hall a pc0 hs
+  rw [hp]
+  exact Unroll.programWith_sound_lib res hk ha layout pc
+    (fun p hp' => hag ▸ unrollWith_reach_good hres hall h p hp')
+
+theorem unrollWith_groups {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {l : Launch (Except String Cursor)} (hall : UnrollStartsWith res l) :
+    ∀ a h t k, PCReach l a (.waiting h t k) → CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a := by
+  intro a h t k hr
+  obtain ⟨h1, h2, -⟩ := unrollWith_reach_good hres hall hr
+  subst h1
+  refine ⟨.inl rfl, fun x hx => ?_⟩
+  rw [List.mem_singleton] at hx; subst hx; rw [h2]; exact within_self' a
+
+theorem unrollWith_ownActor {res : CutResolver}
+    (hres : ∀ q s a layout, Expr.Scoped a q.names → GoodRes a (res q s a layout))
+    {l : Launch (Except String Cursor)} (hall : UnrollStartsWith res l) : OwnActor l := by
+  intro a h t k hr x hx
+  obtain ⟨h1, h2, -⟩ := unrollWith_reach_good hres hall hr
+  subst h1
+  rw [List.mem_singleton] at hx; subst hx; exact h2
+
+/-! ### `PutBlock` 1-line corollaries -/
+
+theorem cutInWithPutBlock_good {ctx : Worker} (ha : AllocsScoped ctx)
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {p : Cursor} {f : Expr.Frame}
+    (hs : Expr.Scoped ctx.agent f.names) :
+    GoodRes ctx.agent (Unroll.cutInWithPutBlock ctx layout p f) :=
+  cutInWith_good (fun _ _ _ _ hs => resolveCutWithPutBlock_good hs) ha hs
+
+theorem unrollWithPutBlock_footprints {l : Launch (Except String Cursor)}
+    (hall : UnrollStartsWith Cursor.resolveCutWithPutBlock l) :
+    ∀ a pc, PCReach l a (.ready pc) → ((l.program a).segment pc).FootprintSound :=
+  unrollWith_footprints (fun _ _ _ _ hs => resolveCutWithPutBlock_good hs) hall
+
+theorem unrollWithPutBlock_groups {l : Launch (Except String Cursor)}
+    (hall : UnrollStartsWith Cursor.resolveCutWithPutBlock l) :
+    ∀ a h t k, PCReach l a (.waiting h t k) → CASGroup h t ∧ ∀ x ∈ h :: t, x.actor.within a :=
+  unrollWith_groups (fun _ _ _ _ hs => resolveCutWithPutBlock_good hs) hall
+
+theorem unrollWithPutBlock_ownActor {l : Launch (Except String Cursor)}
+    (hall : UnrollStartsWith Cursor.resolveCutWithPutBlock l) : OwnActor l :=
+  unrollWith_ownActor (fun _ _ _ _ hs => resolveCutWithPutBlock_good hs) hall
+
+#axiomsClean resolveCutWithPutBlock_good
+#axiomsClean cutInWithPutBlock_good
+#axiomsClean unrollWithPutBlock_footprints
+#axiomsClean unrollWithPutBlock_groups
+#axiomsClean unrollWithPutBlock_ownActor
 
 end VeriTile.Bench.DeepEP.UnrollScopedReach

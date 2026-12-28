@@ -1,5 +1,6 @@
 """Regression oracles for the documented label set and elaborated registry."""
 import io
+import json
 import unittest
 from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
@@ -7,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from check_trust_kernel_labels import REGISTRY, ROOT, check_registry, documented_labels
 
 
-# The 54 label occurrences on the eleven nonempty production registrations (#550; A26, #2882).
+# The 57 label occurrences on the eleven nonempty production registrations (#550; A26, #2882).
 # Keep this independent of both the document parser and the live Lean registry.
 EXPECTED = [
     ["Triton-distributed reduce_scatter.py", "Triton-distributed allgather_gemm.py",
@@ -19,7 +20,7 @@ EXPECTED = [
      "Triton-distributed gemm_reduce_scatter.py"],
     ["K11", "K15", "K16"],
     ["K25", "K26", "K28"],
-    ["K23", "K25", "K26", "K28"],
+    ["K22", "K23", "K24", "K25", "K26", "K27", "K28"],
     ["K25", "K26", "K28"],
     ["K25", "K26"],
     ["K1", "K11", "K15", "K16", "K25", "K26", "K28"],
@@ -34,7 +35,7 @@ EXPECTED = [
 class DocumentedLabels(unittest.TestCase):
     def test_registered_labels(self):
         known = documented_labels()
-        self.assertEqual(sum(len(row) for row in EXPECTED), 54)
+        self.assertEqual(sum(len(row) for row in EXPECTED), 57)
         for row in EXPECTED:
             for label in row:
                 with self.subTest(label=label):
@@ -50,6 +51,13 @@ class DocumentedLabels(unittest.TestCase):
 
 
 class ElaboratedLabels(unittest.TestCase):
+    def test_a5_affected_kernels(self):
+        # Membership in the pooled label set would miss a stale A5 registration.
+        probe = ("import VeriTile.Dist.Meta.PrintTrustAssumptions\n"
+                 "#guard VeriTile.Dist.TrustAssumptions.tilescale_barrier_orders_memory.affectedKernels == "
+                 + json.dumps(EXPECTED[4]))
+        self.assertEqual(check_registry(probe), 0)
+
     def test_dropped_registrations(self):
         fixture = ROOT / "tests/lean/dist/UnknownTrustKernelLabels.lean"
         for name in ("undocumented_scope_order_vocabulary", "fixture"):
