@@ -12,7 +12,9 @@ without error exactly as the `DD:74` loop does (`prefix73_run`): every cell it r
 int32 integer, and every partial sum of the int32 truncations must stay in int32 (the `T.add` of
 `Expr.binary` errors outside it). That is the named input premise `K23CpmIn C r d σ`.
 `genK23_tailB_walk0` proves the walk from `qB115` for `tx = 0` under it, with the prefix sums it
-leaves and its frame.
+leaves and its frame; `genK23_tailB_seg0` is the same for the launch's program segment. The range
+clause is needed: with int cells whose truncations sum past `2^31` the tail errors
+(`tailB_run0_ovf`, satisfiable by `nw_ovf_witness`).
 
 Where the premise comes from (reading, not proved here): each cell `[d, c]`, `c < C`, is written
 by the `DD:113` store of the elected lane of warp `c % 4` of the same CTA, which stores an int32
@@ -485,11 +487,11 @@ theorem trace_split_at {h : History} {n : Nat} {o : Occurrence} (hn : h[n]? = so
     rw [← List.drop_eq_getElem_cons hlt, List.take_append_drop]
   conv_lhs => rw [e]
   rw [List.filterMap_append, List.filterMap_cons]
-  cases he : o.event? <;> simp [he]
+  cases o.event? <;> simp
 
 theorem take_succ_filterMap {h : History} {n : Nat} {o : Occurrence} (hn : h[n]? = some o) :
     (h.take (n + 1)).filterMap Occurrence.event? = (h.take n).filterMap Occurrence.event? ++ o.event?.toList := by
-  rw [List.take_succ, hn, List.filterMap_append]
+  rw [List.take_add_one, hn, List.filterMap_append]
   cases he : o.event? <;> simp [he]
 
 /-- Round 89. Before its `DD:114` arrival a CTA `bx ≥ 1` thread has no entry (`K23LinkB`). -/
@@ -498,8 +500,7 @@ theorem own_nil_before114 {N r bx t : Nat} {T R tr : Trace} (hlink : K23LinkB N 
     (e : tr = T ++ (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) :: R) : ownOf (genAgent r bx t) T = [] := by
   have hp := hlink r bx t hr h1 hbx ht
   rw [e] at hp
-  simp only [ownOf, List.filter_append, List.filter_cons_of_pos (by simp : decide ((genAgent r bx t,
-    SyncCut.half ⟨r, [bx]⟩ 128 0).1 = genAgent r bx t) = Bool.true)] at hp
+  simp only [ownOf, List.filter_append] at hp
   unfold ownOf
   generalize T.filter (fun y => decide (y.1 = genAgent r bx t)) = O at hp ⊢
   match O, hp with
@@ -645,5 +646,127 @@ theorem genK23_noRace114 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
       ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
   fun ⟨_, _, p, _, _, _, _, _, _, _, _, _, _, nhb⟩ =>
     nhb (genK23_hb114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hia hjr hi hii hj hjj p)
+
+/-! ## Item 4: the int32 range part of `K23CpmIn` is needed -/
+
+open private binary signed int32 intOf from VeriTile.TileLang.DSL.Expr in
+/-- Round 89. `T.add` of two integers errors when the sum is at least `2^31`. -/
+theorem binary_add_ovf {fl : Option Expr.Floats} {a b : Int} (h : 2147483648 ≤ a + b) :
+    ∃ e, binary fl .add (.integer a) (.integer b) = .error e := by
+  have h' : ¬ a + b < 2147483648 := by omega
+  simp [binary, intOf, signed, int32, h', bind, Except.bind]
+
+/-- CANDIDATE (round 89, item 4). **Int cells alone do not make the tail run**: if the first two
+cells of row `d` hold integers whose int32 truncations sum to at least `2^31`, the `tx = 0` tail
+errors at its first `DD:116` add. So the range clause of `K23CpmIn` is not implied by the int
+typing that the `DD:113` stores give. -/
+theorem tailB_run0_ovf {ctx : Worker} {lib : Ops.Library} {f : Expr.Frame} {N C r d tx' : Nat}
+    (hcp : f.names.lookup `channel_prefix_matrix = some (.region (view r "channel_prefix_matrix" [N, C])))
+    (hd : f.names.lookup `dst_rank = some (.integer (d : Int)))
+    (hk : f.names.lookup `num_channels = some (.integer (C : Int)))
+    (ht : f.names.lookup `tx = some (.integer 0))
+    (hi : f.fixed.contains `i = Bool.false) (hdN : d < N) (hC2 : 2 ≤ C) (hC : C < 2^31) {a b : Int}
+    (ha : (f.memory.cell (cpmA C r d 1)).readAs .int = some a)
+    (hb : (f.memory.cell (cpmA C r d 0)).readAs .int = some b)
+    (hov : 2^31 ≤ nw a + nw b) :
+    ∃ e, (stmtsFx ctx ((bxRestW tx').drop 3) lib).run f = .error e := by
+  rw [tailB_eq, stmts_single, branch_run (eval_tx0_true ht), if_pos rfl, stmts_single]
+  show ∃ e, loopPlan f lT >>= (fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx ctx bodyT lib)) plan).run f) = _
+  rw [loopPlanT hk hi, ok_bind', Fx.iter_run, show C - 1 = (C - 2) + 1 by omega, List.range_succ_eq_map,
+    List.map_cons, List.foldlM_cons]
+  have hcp' : (Unroll.enter f `i 1).names.lookup `channel_prefix_matrix =
+      some (.region (view r "channel_prefix_matrix" [N, C])) := (lookup_i (l := f.names) rfl).trans hcp
+  have hd' : (Unroll.enter f `i 1).names.lookup `dst_rank = some (.integer (d : Int)) :=
+    (lookup_i (l := f.names) rfl).trans hd
+  have hi' : (Unroll.enter f `i 1).names.lookup `i = some (.integer ((0 + 1 : Nat) : Int)) := by
+    simp [Unroll.enter]
+  have e1 := eval_idx2 (g := Unroll.enter f `i 1) (R := N) (C := C) (i := d) (j := 0 + 1)
+    (z := a) hcp' rfl rfl rfl (eval_ident hd') (eval_ident hi') hdN (by omega) (by simpa [view, cpmA, Unroll.enter] using ha)
+  have e2 := eval_idx2 (g := Unroll.enter f `i 1) (R := N) (C := C) (i := d) (j := 0)
+    (z := b) hcp' rfl rfl rfl (eval_ident hd') (eval_sub1 hi' (by omega)) hdN (by omega)
+    (by simpa [view, cpmA, Unroll.enter] using hb)
+  obtain ⟨e, he⟩ := binary_add_ovf (fl := (Unroll.enter f `i 1).floats) (a := nw a) (b := nw b) (by simpa using hov)
+  refine ⟨e, ?_⟩
+  have hs : (Fx.scope [(`i, Expr.Scalar.integer ((1 : Nat) : Int))] (stmtsFx ctx bodyT lib)).run f = .error e := by
+    rw [Unroll.scope_run, show bodyT = [updT] from rfl,
+      stmts_single, show stmtFx ctx updT lib = stepFx updT from rfl, stepFx_run', updT, Expr.step]
+    rw [show (Unroll.enter f `i 1) = Unroll.enter f `i (0 + 1) from rfl, e1]
+    simp only [bind, Except.bind, e2, he]
+  show ((Fx.scope [(`i, Expr.Scalar.integer ((1 : Nat) : Int))] (stmtsFx ctx bodyT lib)).run f >>= _) = _
+  rw [hs]
+  rfl
+
+/-- Round 89. The overflow premise of `tailB_run0_ovf` is satisfiable: two int32 cells
+`2^31 - 1` and `1`. -/
+theorem nw_ovf_witness : 2^31 ≤ nw (2^31 - 1) + nw 1 := by
+  rw [nw_of (by norm_num) (by norm_num), nw_of (by norm_num) (by norm_num)]
+  norm_num
+
+/-! ## The `N = 2` instances on `itrBool oneMem` -/
+
+/-- CANDIDATE (round 89). **`genK23_order114` at the `N = 2` witness from `itrBool oneMem`**: only
+`K23LinkB` and the trace split stay. -/
+theorem genK23_order114_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (itrBool oneMem)) sched f)
+    (hlink : K23LinkB 2 f.trace) {r bx tx : Nat} (hr : r < 2) (h1 : 1 ≤ bx) (hbx : bx < 2 + 1)
+    {pre post : Trace} (tr : f.trace = pre ++ (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) :: post) :
+    ∀ t, t < 128 → (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) ∈ pre :=
+  genK23_order114 _ _ σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (by norm_num) (k23N2_roster_sat e σ₀)
+    k23N2_itrOneRange run hlink hr h1 hbx tr
+
+/-- CANDIDATE (round 89). **`genK23_hb114` at the `N = 2` witness from `itrBool oneMem`**. -/
+theorem genK23_hb114_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (itrBool oneMem)) sched f)
+    (hlink : K23LinkB 2 f.trace) {r bx t tx : Nat} (hr : r < 2) (h1 : 1 ≤ bx) (hbx : bx < 2 + 1)
+    (ht : t < 128) (htx : tx < 128) {ia jr i j : Nat}
+    (hia : (f.history[ia]? >>= Occurrence.event?) = some (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0))
+    (hjr : (f.history[jr]? >>= Occurrence.event?) = some (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1))
+    (hi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t)) (hii : i < ia)
+    (hj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx)) (hjj : jr < j) (p : Addr) :
+    HB (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) f.history p i j :=
+  genK23_hb114 _ _ σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (by norm_num) (k23N2_roster_sat e σ₀)
+    k23N2_itrOneRange run hlink hr h1 hbx ht htx hia hjr hi hii hj hjj p
+
+#axiomsClean tailB_eq
+#axiomsClean loopPlanT
+#axiomsClean iterT_step
+#axiomsClean cpmA_ne
+#axiomsClean foldT
+#axiomsClean eval_tx0_true
+#axiomsClean tailB_run0
+#axiomsClean genK23_tailB_walk0
+#axiomsClean genK23_tailB_seg0
+#axiomsClean genK23_trace_agent
+#axiomsClean k23_roster114
+#axiomsClean mem_k23SegB
+#axiomsClean half0_eq
+#axiomsClean half1_eq
+#axiomsClean c114_barrier
+#axiomsClean c114_inj
+#axiomsClean k23SegB_disc
+#axiomsClean genK23_phase114
+#axiomsClean genK23_order114
+#axiomsClean genK23_issued_actor
+#axiomsClean trace_split_at
+#axiomsClean take_succ_filterMap
+#axiomsClean own_nil_before114
+#axiomsClean half01_ne
+#axiomsClean genK23_prog_of_event
+#axiomsClean genK23_hb114
+#axiomsClean genK23_noRace114
+#axiomsClean genK23_order114_N2
+#axiomsClean binary_add_ovf
+#axiomsClean tailB_run0_ovf
+#axiomsClean nw_ovf_witness
+#axiomsClean genK23_hb114_N2
+#print axioms genK23_tailB_walk0
+#print axioms genK23_tailB_seg0
+#print axioms genK23_order114
+#print axioms genK23_hb114
+#print axioms genK23_noRace114
 
 end VeriTile.Bench.DeepEP.GeneratedK23
