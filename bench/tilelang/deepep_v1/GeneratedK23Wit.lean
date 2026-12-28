@@ -217,6 +217,96 @@ theorem genK23_syncB114_return (plan : Ops.FillPlan) (env : Dist.Launch Unit) (�
   · rfl
   · rfl
 
+/-- CANDIDATE (round 88). **After the `DD:114` return the thread's next step is `.finish`**: the
+`DD:115`–`DD:117` tail has no site. This is the program's next step only; whether the tail's
+local segment runs without error is not stated here. -/
+theorem genK23_finishB (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) (σ : DistState) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).next (.ok (qB115 N E C A T r bx tx)) σ =
+      .finish := by
+  rw [genK23_program plan env σ₀ hr hbx htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (qB115 N E C A T r bx tx).signals Bool.false
+      (qB115 N E C A T r bx tx).todo = Bool.false)).2 σ]
+  show ((Nested.walk _ _ (qB115 N E C A T r bx tx) _).run _ >>= fun fr =>
+    (Nested.resume (qB115 N E C A T r bx tx) fr.2).cutAfter _ _ fr.1).toOption.getD .finish = .finish
+  unfold Nested.walk
+  rw [if_neg (by
+    rw [show Macro.anyNestedList (Cursor.site (qB115 N E C A T r bx tx).signals) (qB115 N E C A T r bx tx).code =
+      Bool.false from rfl]
+    decide)]
+  simp only [Nested.flat]
+  cases (Cursor.checkedEffect _ _ _ _).run _ <;> rfl
+
+open private binary from VeriTile.TileLang.DSL.Expr in
+/-- Round 88. The `DD:115` guard `tx == 0` is false for a thread with `tx ≠ 0`. -/
+theorem eval_tx0_false {f : Expr.Frame} {tx : Nat} (htx : tx ≠ 0)
+    (h : f.names.lookup `tx = some (.integer tx)) :
+    Expr.eval f (.binary .eq (.ident `tx) (.integer 0)) = .ok (.boolean Bool.false) := by
+  have e : Expr.eval f (.binary .eq (.ident `tx) (.integer 0)) =
+      binary f.floats .eq (.integer (tx : Int)) (.integer 0) := by
+    simp [Expr.eval, h]
+  have e2 : ∀ (fl : Option Expr.Floats) (a : Int),
+      binary fl .eq (.integer a) (.integer 0) = .ok (.boolean (a == 0)) := fun _ _ => rfl
+  rw [e, e2]
+  have : ((tx : Int) == 0) = Bool.false := by simpa using htx
+  rw [this]
+
+/-- CANDIDATE (round 88). **The `DD:115`–`DD:117` tail runs for `tx ≠ 0`**: the guard `tx == 0` is
+false, so the tail leaves the frame unchanged. -/
+theorem tailB_run_ne {ctx : Worker} {lib : Ops.Library} {f : Expr.Frame} {tx tx' : Nat} (htx : tx ≠ 0)
+    (h : f.names.lookup `tx = some (.integer tx)) :
+    (stmtsFx ctx ((bxRestW tx').drop 3) lib).run f = .ok f := by
+  obtain ⟨y, hy⟩ : ∃ y, (bxRestW tx').drop 3 = [.branch (.binary .eq (.ident `tx) (.integer 0)) y []] := ⟨_, rfl⟩
+  rw [hy, stmts_single, branch_run (eval_tx0_false htx h)]
+  rfl
+
+/-- CANDIDATE (round 88). **The walk from `qB115` for `tx ≠ 0`**: the local tail runs without error
+and the walk ends with nothing left. -/
+theorem genK23_tailB_walk_ne {N E C A T r bx tx : Nat} {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} (htx : tx ≠ 0) (σ : DistState) :
+    (Nested.walk ctx layout (qB115 N E C A T r bx tx) lib).run ((qB115 N E C A T r bx tx).frame σ) =
+      .ok ((qB115 N E C A T r bx tx).frame σ, []) := by
+  have hrun := tailB_run_ne (ctx := ctx) (lib := lib) (f := (qB115 N E C A T r bx tx).frame σ) (tx' := tx) htx rfl
+  have hn : Macro.anyNestedList (Cursor.site (qB115 N E C A T r bx tx).signals) (qB115 N E C A T r bx tx).code =
+      Bool.false := rfl
+  unfold Nested.walk
+  rw [if_neg (by rw [hn]; decide)]
+  simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, Cursor.localPrefix, hn, Bool.false_eq_true, if_false,
+    LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond]
+  simp only [bind, Except.bind]
+  simp only [show (qB115 N E C A T r bx tx).pending = none from rfl]
+  rw [show (qB115 N E C A T r bx tx).code = (bxRestW tx).drop 3 from rfl, hrun]
+  rfl
+
+/-- Round 88. The own events of a CTA `bx ≥ 1` thread: the two `DD:114` halves. -/
+def k23SegB (r bx tx : Nat) : Trace :=
+  [(genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0), (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1)]
+
+/-- CANDIDATE (round 88). **The uniform walk of a CTA `bx ≥ 1` thread to `.finish`**: from its start,
+at every memory satisfying the two input premises `hb` and `hx` of `genK23_startB_walkChan` at its
+first step, the thread emits `k23SegB r bx tx` and then finishes. Because it ends in `.finish`, it
+walks `k23SegB r bx tx ++ z` for every `z`. -/
+theorem genK23_uwalkB (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) (z : Trace) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx)
+      (fun σ => (∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b) ∧
+        ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z)
+      (.ok p) (k23SegB r bx tx ++ z) := by
+  simp only [k23SegB, List.cons_append, List.nil_append]
+  have e1 := fun (σ : DistState) (hσ : (∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b) ∧
+      ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) =>
+    genK23_startB_next plan env σ₀ hN hS hTC hr h1 hbx htx hs hσ.1 hσ.2
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ hσ => ⟨_, _, e1 σ hσ, rfl, rfl⟩)
+    (fun σ e k vs hσ hn => ?_)
+  cases hn.symm.trans (e1 σ hσ)
+  have e2 := fun σ' => genK23_syncB114_return plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx htx σ'
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ' _ => ⟨_, _, e2 σ', rfl, rfl⟩)
+    (fun σ' e k vs _ hn => ?_)
+  cases hn.symm.trans (e2 σ')
+  exact .stop fun σ'' _ => genK23_finishB plan env σ₀ hr hbx htx σ''
+
 /-! ## The `N = 2` instances of the `bx ≥ 1` walk, on `itrBool oneMem` -/
 
 /-- CANDIDATE (round 88). **`genK23_startB_walkChan` at the `N = 2` witness from `itrBool oneMem`**:
@@ -257,11 +347,18 @@ theorem genK23_startB_next_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {r bx t
 #axiomsClean genK23_order70_postStore_N2_itr
 #axiomsClean genK23_startB_next
 #axiomsClean genK23_syncB114_return
+#axiomsClean genK23_finishB
+#axiomsClean genK23_uwalkB
+#axiomsClean eval_tx0_false
+#axiomsClean tailB_run_ne
+#axiomsClean genK23_tailB_walk_ne
 #axiomsClean genK23_startB_walkChan_N2
 #axiomsClean genK23_startB_next_N2
 #print axioms genK23_N2_runInvOne_itr
 #print axioms genK23_order70_postStore_N2_itr
 #print axioms genK23_startB_next
 #print axioms genK23_syncB114_return
+#print axioms genK23_finishB
+#print axioms genK23_uwalkB
 
 end VeriTile.Bench.DeepEP.GeneratedK23
