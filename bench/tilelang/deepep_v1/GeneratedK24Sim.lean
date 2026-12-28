@@ -9463,10 +9463,31 @@ section Round23Unroll
 /-- UNSIGNED (round 23). K24's body has no warp exchange site. -/
 theorem genBodyP_noWarp (N : Nat) : (WarpShuffle.rewrite (genBodyP N)).2 = 0 := by rfl
 
-/-- UNSIGNED (round 23). The generated launch starts as the nested-walk launch does. -/
+/-- UNSIGNED (round 28). K24's body has no `T.shuffle_elect` site. -/
+theorem genBodyP_noElect (N : Nat) : ShuffleElect.hasElectL (genBodyP N) = Bool.false := by
+  simp +decide [genBodyP, numRanksFact, SyncCut.declareThreads,
+    BlocksCut.declare, k24PCode, tid, acq, ld220, if219, sync221, k24Clears, clearCall,
+    Cursor.rendezvousCall, ShuffleElect.hasElectL, ShuffleElect.hasElectS, ShuffleElect.hasElectV,
+    ShuffleElect.hasElectAs, ShuffleElect.hasElectIs, ShuffleElect.hasElectP]
+
+/-- UNSIGNED (round 23; round 28 after #2804 P3/P4/P5(3A)/F11). The generated launch starts as the
+nested-walk launch does: K24's body has no `T.thread_return()`, no warp exchange or
+`T.shuffle_elect` site, and `Nested.preLowerBody` leaves it unchanged. -/
 theorem genK24P_start_N (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
-    (C N : Nat) : (genK24PLaunch plan env σ₀ C N).start = (genK24NLaunch plan env σ₀ C N).start :=
-  Unroll.threadLaunchLib_start (genBodyP_noWarp N)
+    (C N : Nat) : (genK24PLaunch plan env σ₀ C N).start = (genK24NLaunch plan env σ₀ C N).start := by
+  have hpre : ∀ a : ScaleArgs, Nested.preLowerBody a (genBodyP N) = .ok (genBodyP N) := fun a =>
+    Nested.preLowerBodyWith_id [] a (by rfl)
+      (by intro b hb; rw [show Nested.arithIdxNamesStmts (genBodyP N) = [] from rfl] at hb; cases hb)
+      (by rfl)
+  have hs : ∀ a : ScaleArgs, Nested.generatedStart a σ₀ (genBodyP N) [] none =
+      WarpShuffle.generatedStart a σ₀ (genBodyP N) [] none :=
+    fun a => Nested.generatedStart_eq_warp (hpre a) (genBodyP_noElect N)
+  show (Nested.threadLaunchAt plan env σ₀ (genThreadsP C N) (genBodyP N) []).start =
+    (Nested.threadLaunch env σ₀ (genThreadsP C N) (genBodyP N) [] none _).start
+  rw [← Unroll.threadLaunchLib_start (by rfl) (genBodyP_noWarp N)]
+  funext actor
+  simp only [Nested.threadLaunchAt, Unroll.threadLaunchLib, hs]
+  cases ThreadReturn.uniformCheck (genBodyP N) <;> rfl
 
 /-- UNSIGNED (round 23). **The two programs agree** at every error state and at every cursor at
 which no loop hides a site in the continuation, or no site is in the local prefix. -/
@@ -9642,6 +9663,7 @@ theorem k24GenU_to_wrap_sim (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistStat
 end Round23Unroll
 
 #axiomsClean genBodyP_noWarp
+#axiomsClean genBodyP_noElect
 #axiomsClean genK24P_start_N
 #axiomsClean genK24P_N_agree
 #axiomsClean genK24P_step_N

@@ -528,9 +528,10 @@ theorem genK24P_dd208 (plan : Ops.FillPlan) (C r tx : Nat) {N : Nat} (hr : r < N
 
 /-! ## Patched 219–221 on the nested program -/
 
-/-- The cell of patched 218, as the executor allocates it for thread `tx` of rank `r`. -/
+/-- The cell of patched 218, as the executor allocates it for thread `tx` of rank `r` (since #2804 P18
+the executor labels allocations with `toString (escape := false)`). -/
 def acqView (r tx : Nat) : Expr.Region :=
-  ⟨⟨.local ⟨r, [0]⟩ tx, ⟨Name.toString `barrier_acq⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
+  ⟨⟨.local ⟨r, [0]⟩ tx, ⟨Name.toString `barrier_acq (escape := Bool.false)⟩, 0⟩, [⟨1, 1⟩], .int, Bool.false⟩
 
 /-- The walk of patched 218–221: allocate, evaluate `tx < num_ranks`, and stop at the `T.ld`
 site or at the `T.sync_threads()` site. -/
