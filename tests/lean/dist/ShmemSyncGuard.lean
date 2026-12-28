@@ -91,6 +91,7 @@ import VeriTile.TileLang.Scale.WalkFacts
 import VeriTile.TileLang.Scale.WalkFootprint
 import VeriTile.TileLang.Scale.BuilderHome
 import VeriTile.TileLang.Scale.WriteFootprint
+import VeriTile.TileLang.Scale.StepScoped
 import VeriTile.TileLang.Scale.WalkFootprintExtra
 import VeriTile.TileLang.Scale.WarpSyncCut
 
