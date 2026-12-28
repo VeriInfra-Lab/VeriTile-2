@@ -1,6 +1,4 @@
-import VeriTile.TileLang.DSL.RegionName
-import VeriTile.TileLang.Scale.StepScoped
-import bench.tilelang.deepep_v1.GeneratedK22DrfTransfer
+import bench.tilelang.deepep_v1.GeneratedK22DrfClosed
 import bench.tilelang.deepep_v1.GeneratedK22WrapperRank
 
 /-! # K22: completion transfer and the scope of footprint soundness (#2597)
@@ -1360,18 +1358,6 @@ private theorem expert_step (hr : chain tk env initH s u)
   rw [hagt] at hp ⊢
   exact walk_step hr ha hp hw
 
-/-- The pinned compiler output is checked in the kernel using the structural lowering from #3025. -/
-theorem pinnedAllocs : LoweredAllocs k22WCfg := by
-  obtain ⟨b, hb, ha⟩ := Program.threadBody_ok_allocs_of_eq
-    (p := genProgram k22WCfg) (expected := k22Allocs) (by decide +kernel)
-  unfold LoweredAllocs genLowered
-  rw [hb]
-  exact ha
-
-/-- Both rank-bound variable names print literally. -/
-theorem pinnedEscape : K22EscapeLabels :=
-  ⟨DSL.atomicName_toString_eq, DSL.atomicName_toString_eq⟩
-
 /-- UNSIGNED. All generated control paths of the pinned table are fault free. Each ready
 cursor takes its own segment, including at an expert or rank reduction. Unsatisfied barrier
 returns satisfy the signed blocked-group rule. -/
@@ -1383,9 +1369,9 @@ theorem k22_no_fault (tk : Fin 64 → Fin 8 → Int)
       ((genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
         (k22WMemTk tk)) sched f) :
     ¬ Fault (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) f := by
-  have hc := pinnedAllocs
-  have hesc := pinnedEscape
-  have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
+  have hc := k22WCfg_loweredAllocs
+  have hesc := k22EscapeLabels_holds
+  have hDL := k22DL135StepScoped
   intro hf
   obtain ⟨u, hr⟩ := run_chain tk hrng env initH hc hesc hDL hrun
   obtain ⟨bx, tx, hb, ht, ⟨p, hp⟩, hn⟩ := (k22_fault_iff _ _ _ _ _ hr).mp hf
@@ -1431,9 +1417,9 @@ theorem k22_completion (tk : Fin 64 → Fin 8 → Int)
     (env : Dist.Launch Unit) (initH : DistState) :
     let l := genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
     CanCompleteFromEveryPrefix l (k22WMemTk tk) ∧ Completes l (k22WMemTk tk) := by
-  have hc := pinnedAllocs
-  have hesc := pinnedEscape
-  have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
+  have hc := k22WCfg_loweredAllocs
+  have hesc := k22EscapeLabels_holds
+  have hDL := k22DL135StepScoped
   have hcan : CanCompleteFromEveryPrefix (table tk env) (k22WMemTk tk) := by
     intro sched f hrun
     obtain ⟨rest, g, hg, -, -, hend⟩ := k22_terminal_extension tk hrng env initH hc hesc hDL hrun

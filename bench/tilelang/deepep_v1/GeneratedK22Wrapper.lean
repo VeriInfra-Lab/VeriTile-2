@@ -54,7 +54,7 @@ theorem k22_wrap_drf (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
     (env : Launch Unit) (initH : DistState) :
     DRF (k22WrapLaunch tk env) (k22WMemTk tk) :=
-  wrap_drf (k22_generated_drf tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped)
+  wrap_drf (k22_generated_drf_closed tk hrng env initH)
 
 /-- Faults of a wrapper run can only be failed generated segment evaluations on some
 matching run. The reverse implication also holds, so wrapping cannot hide a stuck PC. -/
@@ -70,7 +70,8 @@ theorem k22_wrap_fault_iff (tk : Tokens)
   constructor
   · intro hf
     obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
-    exact ⟨g, rg, he, (k22_fault_segment tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg).mp
+    exact ⟨g, rg, he, (k22_fault_segment tk hrng env initH
+      k22WCfg_loweredAllocs k22EscapeLabels_holds k22DL135StepScoped rg).mp
       (wrap_fault_transfer he (wrap_run_own (wrap_initial_own _ _) r) hf)⟩
   · rintro ⟨g, _, he, a, p, hp, hfail⟩
     obtain ⟨c, hw, hrel⟩ := optionRel_some_r (hp ▸ he.2 a)
@@ -95,7 +96,7 @@ theorem k22_wrap_nonempty (tk : Tokens)
     (env : Launch Unit) (initH : DistState) :
     ∃ xs w, Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w ∧
       w.history ≠ [] := by
-  obtain ⟨xs, g, rg, hg⟩ := k22_generated_drf_nonvacuous'.2 tk hrng env initH pinnedAllocs
+  obtain ⟨xs, g, rg, hg⟩ := k22_generated_drf_nonvacuous'.2 tk hrng env initH k22WCfg_loweredAllocs
   obtain ⟨w, rw, _, _, hh, _⟩ := k22_to_wrap_sim tk env rg
   exact ⟨xs, w, rw, hh.symm ▸ hg⟩
 
@@ -119,7 +120,7 @@ theorem k22_wrap_terminal (tk : Tokens)
       (Complete v ∨ Fault (k22WrapLaunch tk env) v) := by
   obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
   obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH
-    pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg
+    k22WCfg_loweredAllocs k22EscapeLabels_holds k22DL135StepScoped rg
   obtain ⟨v, rv, hv, _⟩ := wrap_run_rev he (wrap_run_own (wrap_initial_own _ _) r) rf
   have halt : ∀ a z, ¬ step (k22WrapLaunch tk env) v a z := by
     intro a z h
@@ -132,7 +133,8 @@ theorem k22_wrap_terminal (tk : Tokens)
   · exact .inl (wrap_complete_rev hv done)
   have allRuns : Run (generated tk env) ((generated tk env).initial (k22WMemTk tk)) (xs ++ ys) f :=
     appendRuns rg rf
-  obtain ⟨a, p, hp, _⟩ := (k22_fault_segment tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped allRuns).mp fault
+  obtain ⟨a, p, hp, _⟩ := (k22_fault_segment tk hrng env initH
+      k22WCfg_loweredAllocs k22EscapeLabels_holds k22DL135StepScoped allRuns).mp fault
   obtain ⟨c, hw, hrel⟩ := optionRel_some_r (hp ▸ hv.2 a)
   cases c with
   | waiting => exact hrel.elim
@@ -172,8 +174,7 @@ theorem k22_wrap_ordered_prefix (tk : Tokens) (hrng : ∀ t j, -2^31 ≤ tk t j 
         x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
         ¬ Mode.AtomicFor x.owner y.owner m m' ∧ x.owner ≠ y.owner ∧ HB l w.history p i j := by
   intro l
-  obtain ⟨xs, g, rg, pair⟩ := (k22_generated_drf_nonvacuousJoint tk hrng env initH
-    pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped).2
+  obtain ⟨xs, g, rg, pair⟩ := (k22_generated_drf_nonvacuousJoint_closed tk hrng env initH).2
   obtain ⟨w, rw, _, _, hh, _⟩ := k22_to_wrap_sim tk env rg
   refine ⟨xs, w, rw, k22_wrap_no_fault tk hrng env initH xs w rw,
     (k22_wrap_completion tk hrng env initH).1 xs w rw, ?_⟩
