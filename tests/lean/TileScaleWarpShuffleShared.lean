@@ -267,89 +267,171 @@ private partial def stepK27M1UntilSync (w : Worker) (f : Expr.Frame) (ss : List 
       let f' ← Expr.step f s
       stepK27M1UntilSync w f' rest
 
-/-- Execute the two-half `WarpSyncCut` barrier (`bump` + `wait`) at a paused `T.sync_warp()` cut
-and resume execution to completion. -/
-private def resumePastWarpSync (w : Worker) (f : Expr.Frame) (syncStmt : Statement)
-    (rest : List Statement) : Except String Expr.Frame := do
-  let q0 := Cursor.start f rest []
-  let n1 ← q0.resolveWarpBarrier [] syncStmt w.agent
-  match n1 with
-  | .emitGroup _ [] k1 =>
-    let q1 ← k1 [none]
-    let n2 ← q1.resolveWarpBarrier [] syncStmt w.agent
-    match n2 with
-    | .emitGroup _ [] k2 =>
-      let q2 ← k2 [none]
-      match ← stepK27M1UntilSync w (q2.frame f.memory) rest with
-      | .done fEnd => return fEnd
-      | .paused .. => throw "unexpected second T.sync_warp in K27 M=1"
-    | _ => throw "expected wait emitGroup"
-  | _ => throw "expected bump emitGroup"
+/-- Fire one `WarpSyncCut` barrier event (`bump` or `wait`) on a shared `Dist.Machine`, enforcing
+the real `Counter.value` threshold (`count ≥ 32`) on the odd `wait` half. -/
+private def fireWarpSyncOnMachine (m : Dist.Machine) (a : Agent) (ev : Event) :
+    Except String Dist.Machine :=
+  match ev with
+  | .bump b =>
+    .ok { m with history := m.history ++ [Occurrence.issued a ⟨a, .bump b, .noValue⟩] }
+  | .wait c cmp n m' =>
+    let curCount := Counter.value (fun _ => 0) m.trace c
+    let ok := match cmp with
+      | .eq => curCount == n
+      | .ne => curCount != n
+      | .ge => curCount ≥ n
+      | .le => curCount ≤ n
+      | .gt => curCount > n
+      | .lt => curCount < n
+    if ok then
+      .ok { m with history := m.history ++ [Occurrence.issued a ⟨a, .wait c cmp n m', .noValue⟩] }
+    else
+      .error s!"warp sync wait blocked: count={curCount} < {n}"
+  | _ => .error "expected WarpSyncCut bump or wait event"
 
-/-- **Barrier-dependent reader-first two-lane interleaving (`#3024` review fix):**
-1. **Lane 1 (reader) runs FIRST** on initial memory `σZero v` (all `#warp_exchange` cells = `0`).
-   With `T.sync_warp()` present, lane 1 writes its own cell and **pauses** before reading lane 0's
-   cell `#warp_exchange[0, 0, 0, 0]`. Without `T.sync_warp()`, lane 1 does NOT pause and reads the
-   stale `0`, turning the pure value guards below RED even without any sync-flag check.
-2. **Lane 0 (writer) runs SECOND**, writing `v` (`42` or `-1`) into `#warp_exchange[0, 0, 0, 0]`.
-3. Only if lane 1 paused at `T.sync_warp()` does the warp barrier publish lane 0's shared write
-   to lane 1 (under `A5 (c)`) and resume lane 1 past the barrier.
-Returns `(lane0_exchange_cell, lane0_last_head, lane0_send_head, lane1_last_head)`. -/
-private def runK27M1ReaderFirst (v : Int) : Except String (Int × Int × Int × Int) := do
-  let c0 ← k27M1Start 0 v
-  let c1 ← k27M1Start 1 v
+/-- **Shared-`Dist.Machine` 32-lane `WarpSyncCut` model run (no test-harness cell copy):**
+Runs all 32 lanes of `cta1` warp 0 from their generated `k27M1Start l v` cursors on **one shared
+`Dist.Machine`** (`mem : DistState`, `history : History`), gating the `T.sync_warp()` wait on the
+real `Counter.value` quorum (`count ≥ 32`) over `m.trace`:
+1. **Lane 1 (reader) runs FIRST** on `m₀.mem = σZero v` (all `#warp_exchange` cells = `0`).
+   With `T.sync_warp()` present, lane 1 writes its own cell `#warp_exchange[0,0,0,1] = -1` into
+   the shared `m.mem`, pauses at `T.sync_warp()`, emits `WarpSyncCut.half [] cta1 0 0` (bump),
+   and advances to `k = 1` (`wait .ge 32`). Its wait is **blocked** (`Counter.value = 1 < 32`).
+   Without `T.sync_warp()`, lane 1 never pauses and reads stale `0` directly from `m₀.mem` (RED).
+2. **Lanes `0` and `2..31` run SECOND** on **the same shared `m.mem`**, each writing its own
+   pairwise-disjoint cell (lane 0 writes `v` into `sharedExchangeAddr cta1 1 occurrenceBound 0 0 0 0`
+   directly in `m.mem`) and firing `WarpSyncCut.half [] cta1 0 0` (bringing `Counter.value` to `32`).
+3. **Quorum reached (`Counter.value = 32 ≥ 32`):** lane 1's `WarpSyncCut.half [] cta1 0 1` wait
+   fires on `m`, and lane 1 resumes on **that exact shared `m.mem`** (zero harness cell copy!) to
+   read lane 0's `v` from `m.mem`.
+Returns `(exVal, lh0, sendVal, lh1, blockedCount, releaseCount)`. -/
+private def runK27M1WarpSyncModel (v : Int) :
+    Except String (Int × Int × Int × Int × Nat × Nat) := do
   let (allocs?, _) ← prepared (UnifiedLaunch.dropRankTensor k27P)
-  let a0 := Nested.entry allocs? (mkArgs 128 1 0 (bindersOf k27P) [] k27M1Tensors k27M1Consts)
-  let a1 := Nested.entry allocs? (mkArgs 128 1 1 (bindersOf k27P) [] k27M1Tensors k27M1Consts)
-  let f1Start : Expr.Frame := { c1.frame (σZero v) with names := k27M1Consts ++ c1.names }
-  -- Step 1: Reader (lane 1) runs FIRST on σZero v (where #warp_exchange[0,0,0,0] = 0).
-  let out1 ← stepK27M1UntilSync a1.worker f1Start c1.todo
-  -- Step 2: Writer (lane 0) runs SECOND, writing `v` into #warp_exchange[0,0,0,0].
-  let f0Start : Expr.Frame := { c0.frame (σZero v) with names := k27M1Consts ++ c0.names }
-  let out0 ← stepK27M1UntilSync a0.worker f0Start c0.todo
-  let ex0 := sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 0
-  let (f0, ex0Cell) ← match out0 with
-    | .paused f0Pre s0 rest0 =>
-      let f0End ← resumePastWarpSync a0.worker f0Pre s0 rest0
-      pure (f0End, f0Pre.memory.cell ex0)
-    | .done f0End =>
-      pure (f0End, f0End.memory.cell ex0)
-  -- Step 3: Only a lane that paused at `T.sync_warp()` sees lane 0's shared write via the barrier.
-  let f1 ← match out1 with
-    | .paused f1Pre s1 rest1 =>
-      let σAfterBarrier : DistState :=
-        { f1Pre.memory with cell := Function.update f1Pre.memory.cell ex0 ex0Cell }
-      resumePastWarpSync a1.worker { f1Pre with memory := σAfterBarrier } s1 rest1
+  let mkWorker (tx : Nat) : Worker :=
+    (Nested.entry allocs? (mkArgs 128 1 tx (bindersOf k27P) [] k27M1Tensors k27M1Consts)).worker
+  let syncObj := WarpSyncCut.phaseObject [] cta1 0
+  let mut m : Dist.Machine := ⟨σZero v, [], []⟩
+  -- Step 1: Lane 1 (reader) runs FIRST on shared `m.mem`.
+  let c1 ← k27M1Start 1 v
+  let w1 := mkWorker 1
+  let f1Start : Expr.Frame := { c1.frame m.mem with names := k27M1Consts ++ c1.names }
+  let out1 ← stepK27M1UntilSync w1 f1Start c1.todo
+  let paused1? ← match out1 with
     | .done f1Early =>
-      pure f1Early
+      m := { m with mem := f1Early.memory }
+      pure (Sum.inl f1Early)
+    | .paused f1Pre s1 rest1 =>
+      m := { m with mem := f1Pre.memory }
+      let q10 := Cursor.start f1Pre rest1 []
+      match ← q10.resolveWarpBarrier [] s1 w1.agent with
+      | .emitGroup h10 [] k10 =>
+        m ← fireWarpSyncOnMachine m w1.agent h10.event
+        let q11 ← k10 [none]
+        pure (Sum.inr (q11, s1, rest1))
+      | _ => throw "expected lane 1 bump emitGroup"
+  -- Record counter before remaining 31 lanes arrive (must be 1 < 32 when paused).
+  let blockedCount := Counter.value (fun _ => 0) m.trace syncObj
+  -- Verify lane 1's wait is blocked before quorum if lane 1 paused.
+  match paused1? with
+  | .inr (q11, s1, _) =>
+    match ← q11.resolveWarpBarrier [] s1 w1.agent with
+    | .emitGroup h11 [] _ =>
+      match fireWarpSyncOnMachine m w1.agent h11.event with
+      | .ok _ => throw "expected lane 1 wait to block before 32 arrivals"
+      | .error _ => pure ()
+    | _ => throw "expected lane 1 wait emitGroup"
+  | .inl _ => pure ()
+  -- Step 2: Lane 0 (writer) and lanes 2..31 run on THE SAME SHARED `m.mem`.
+  let c0 ← k27M1Start 0 v
+  let w0 := mkWorker 0
+  let f0Start : Expr.Frame := { c0.frame m.mem with names := k27M1Consts ++ c0.names }
+  let out0 ← stepK27M1UntilSync w0 f0Start c0.todo
+  let paused0? ← match out0 with
+    | .done f0End =>
+      m := { m with mem := f0End.memory }
+      pure (Sum.inl f0End)
+    | .paused f0Pre s0 rest0 =>
+      m := { m with mem := f0Pre.memory }
+      let q00 := Cursor.start f0Pre rest0 []
+      match ← q00.resolveWarpBarrier [] s0 w0.agent with
+      | .emitGroup h00 [] k00 =>
+        m ← fireWarpSyncOnMachine m w0.agent h00.event
+        let q01 ← k00 [none]
+        pure (Sum.inr (q01, s0, rest0))
+      | _ => throw "expected lane 0 bump emitGroup"
+  -- Remaining 30 lanes (2..31) run on THE SAME SHARED `m.mem` and arrive at `T.sync_warp()`.
+  for tx in (List.range 30).map (· + 2) do
+    let cL ← k27M1Start tx v
+    let wL := mkWorker tx
+    let fLStart : Expr.Frame := { cL.frame m.mem with names := k27M1Consts ++ cL.names }
+    match ← stepK27M1UntilSync wL fLStart cL.todo with
+    | .done fLEnd => m := { m with mem := fLEnd.memory }
+    | .paused fLPre sL restL =>
+      m := { m with mem := fLPre.memory }
+      let qL0 := Cursor.start fLPre restL []
+      match ← qL0.resolveWarpBarrier [] sL wL.agent with
+      | .emitGroup hL0 [] _ =>
+        m ← fireWarpSyncOnMachine m wL.agent hL0.event
+      | _ => throw "expected peer lane bump emitGroup"
+  let releaseCount := Counter.value (fun _ => 0) m.trace syncObj
+  -- Step 3: Quorum reached (`releaseCount == 32`): fire wait and resume lane 0 and lane 1 on `m.mem` (ZERO copy).
+  let f0 ← match paused0? with
+    | .inl f0End => pure f0End
+    | .inr (q01, s0, rest0) =>
+      match ← q01.resolveWarpBarrier [] s0 w0.agent with
+      | .emitGroup h01 [] k01 =>
+        m ← fireWarpSyncOnMachine m w0.agent h01.event
+        let q02 ← k01 [none]
+        match ← stepK27M1UntilSync w0 (q02.frame m.mem) rest0 with
+        | .done f0End =>
+          m := { m with mem := f0End.memory }
+          pure f0End
+        | .paused .. => throw "unexpected second sync_warp on lane 0"
+      | _ => throw "expected lane 0 wait emitGroup"
+  let f1 ← match paused1? with
+    | .inl f1Early => pure f1Early
+    | .inr (q11, s1, rest1) =>
+      match ← q11.resolveWarpBarrier [] s1 w1.agent with
+      | .emitGroup h11 [] k11 =>
+        m ← fireWarpSyncOnMachine m w1.agent h11.event
+        let q12 ← k11 [none]
+        match ← stepK27M1UntilSync w1 (q12.frame m.mem) rest1 with
+        | .done f1End =>
+          m := { m with mem := f1End.memory }
+          pure f1End
+        | .paused .. => throw "unexpected second sync_warp on lane 1"
+      | _ => throw "expected lane 1 wait emitGroup"
+  let ex0 := sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 0
   let readInt (σ : DistState) (p : Addr) : Except String Int :=
     match (σ.cell p).readAs .int with
     | some z => .ok z
     | none => .error "missing int cell"
-  let exVal ← readInt f0.memory ex0
-  let sendVal ← readInt f0.memory ⟨.global 0, ⟨"send_head"⟩, 0⟩
+  let exVal ← readInt m.mem ex0
+  let sendVal ← readInt m.mem ⟨.global 0, ⟨"send_head"⟩, 0⟩
   let some (.region rLH0) := f0.names.lookup `last_head | throw "missing last_head 0"
   let some (.region rLH1) := f1.names.lookup `last_head | throw "missing last_head 1"
-  let lh0 ← readInt f0.memory rLH0.base
-  let lh1 ← readInt f1.memory rLH1.base
-  return (exVal, lh0, sendVal, lh1)
+  let lh0 ← readInt m.mem rLH0.base
+  let lh1 ← readInt m.mem rLH1.base
+  return (exVal, lh0, sendVal, lh1, blockedCount, releaseCount)
 
--- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = 42` (pure value guard, barrier-dependent):**
--- Reader (lane 1) runs first and blocks at `T.sync_warp()`; writer (lane 0) writes `42` into
--- `#warp_exchange[0, 0, 0, 0]`; after the barrier, lane 1 reads `head = 42` and sets
--- `last_head[0] = 42`. Dropping `T.sync_warp()` lets lane 1 read stale `0` -> RED!
-#guard match runK27M1ReaderFirst 42 with
-  | .ok (exVal, lh0, sendVal, lh1) =>
-    exVal == 42 && lh0 == 42 && sendVal == 42 && lh1 == 42
+-- **K27 M=1 SHARED-MACHINE 32-LANE MODEL RUN (`send_head[0, 0] = 42`, zero cell copy):**
+-- Reader (lane 1) runs first and blocks at `T.sync_warp()` (`blockedCount = 1 < 32`); lanes 0 and
+-- 2..31 arrive on the same shared `DistState` (`releaseCount = 32`); lane 1's wait fires and lane 1
+-- reads `42` directly from `m.mem`. Dropping `T.sync_warp()` from `rewriteSite` turns this RED!
+#guard match runK27M1WarpSyncModel 42 with
+  | .ok (exVal, lh0, sendVal, lh1, blockedCount, releaseCount) =>
+    exVal == 42 && lh0 == 42 && sendVal == 42 && lh1 == 42 &&
+      blockedCount == 1 && releaseCount == 32
   | .error _ => Bool.false
 
--- **K27 M=1 REACHES THE OPERAND `send_head[0, 0] = -1` (pure value guard, barrier-dependent):**
--- Reader (lane 1) runs first and blocks at `T.sync_warp()`; writer (lane 0) writes `-1`; after the
--- barrier, lane 1 reads `head = -1 < 0` and keeps `last_head[0] = 33554432`. Dropping
--- `T.sync_warp()` lets lane 1 read stale `0 >= 0`, overwriting `last_head[0] = 0` -> RED!
-#guard match runK27M1ReaderFirst (-1) with
-  | .ok (exVal, lh0, sendVal, lh1) =>
-    exVal == -1 && lh0 == 33554432 && sendVal == -33554433 && lh1 == 33554432
+-- **K27 M=1 SHARED-MACHINE 32-LANE MODEL RUN (`send_head[0, 0] = -1`, zero cell copy):**
+-- Dropping `T.sync_warp()` from `rewriteSite` lets lane 1 read stale `0 >= 0` before lane 0 writes
+-- `-1`, overwriting `last_head[0] = 0` -> RED!
+#guard match runK27M1WarpSyncModel (-1) with
+  | .ok (exVal, lh0, sendVal, lh1, blockedCount, releaseCount) =>
+    exVal == -1 && lh0 == 33554432 && sendVal == -33554433 && lh1 == 33554432 &&
+      blockedCount == 1 && releaseCount == 32
   | .error _ => Bool.false
 
 /-- **Kernel-checked proof:** `exitAtWithPhase` propagates `WarpSyncCut.phaseName` (`k → k + 1`)
@@ -1116,6 +1198,354 @@ theorem k28_dc297_programWithPhase_nested_bump_and_wait (fuel : Nat) (σ₀ σ�
       (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide)
       (by simp [p1, p0, mkBWalkCursor, Cursor.start, sharedBindings]; decide) hres
 
+/-! ## 3c. K27 launch race-freedom, barrier blocking, shared-`DistState` `Dist.Run` + `Dist.HB`,
+and `rewriteSite`/`rewriteS`-tied `programWithPhase` walks (re-review `8135880812`) -/
+
+/-- **K27 launch write–write race freedom:** any two distinct threads `t₁ ≠ t₂` in CTA `cta1`
+write pairwise-disjoint `#warp_exchange` cells at K27 `DC:62` (`sites = 1`, `bound = 2^31`). -/
+theorem k27_sharedExchange_write_write_race_free (t₁ t₂ occ : Nat) (hne : t₁ ≠ t₂)
+    (hocc : occ < WarpShuffle.occurrenceBound) :
+    sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound (t₁ / 32) 0 occ (t₁ % 32) ≠
+      sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound (t₂ / 32) 0 occ (t₂ % 32) :=
+  sharedExchange_write_write_race_free cta1 1 WarpShuffle.occurrenceBound t₁ t₂ 0 0 occ occ hne
+    (by decide) (by decide) hocc hocc
+
+private def k27Warp0Members : List Agent :=
+  (List.range 32).map (fun l => Agent.thread cta1 0 l)
+
+private def k27Warp0Bump (l : Nat) : Occurrence :=
+  .issued (.thread cta1 0 l) ⟨.thread cta1 0 l, WarpSyncCut.half [] cta1 0 0, .noValue⟩
+
+private def k27Warp0Wait (l : Nat) : Occurrence :=
+  .issued (.thread cta1 0 l) ⟨.thread cta1 0 l, WarpSyncCut.half [] cta1 0 1, .noValue⟩
+
+/-- **K27 `M = 1` model-level barrier blocking (`Dist.step`):** lane 1 waiting on
+`WarpSyncCut.half [] cta1 0 1` (`wait .ge 32`) cannot step while fewer than 32 warp-0 lanes have
+arrived. -/
+theorem k27_m1_warpSync_blocks_before_quorum {P : Type} {l : Dist.Launch P} {s : Dist.Config P}
+    {k : List (Option VeriTile.Triton.MemCell) → P}
+    (hpc : s.pc (.thread cta1 0 1) =
+      some (.waiting ⟨.thread cta1 0 1, WarpSyncCut.half [] cta1 0 1, .noValue⟩ [] k))
+    (hlt : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject [] cta1 0) < 32) :
+    ¬ ∃ u, Dist.step l s (.agent (.thread cta1 0 1)) u :=
+  sharedExchange_barrier_blocks_before_quorum (r := 0) hpc (by simpa [WarpSyncCut.width] using hlt)
+
+/-- **K27 `M = 1` write–read ordering (`Dist.HB` via `RoundEdge`):** on any K27 launch with the
+32-lane warp-0 roster on `WarpSyncCut.phaseObject [] cta1 0` and initial count 0, if lane 0's
+pre-barrier write segment (`idx 0`) is followed by all 32 warp-0 release bumps (`idx 1..32`),
+lane 1's acquire wait (`idx 33`), and lane 1's post-barrier read segment (`idx 34`), then
+`Dist.HB` orders lane 0's write strictly before lane 1's read on
+`sharedExchangeAddr cta1 1 occurrenceBound 0 0 0 0`. -/
+theorem k27_m1_write_read_hb_on_warp_history {P : Type} {l : Dist.Launch P}
+    (hrost : l.roster (WarpSyncCut.phaseObject [] cta1 0) = some k27Warp0Members)
+    (hinit : l.initialCount (WarpSyncCut.phaseObject [] cta1 0) = 0)
+    (xw xr : Occurrence)
+    (hpw : xw.program? = some (.thread cta1 0 0)) (hew : xw.event? = none)
+    (hpr : xr.program? = some (.thread cta1 0 1)) :
+    let h : Dist.History :=
+      xw :: ((List.range 32).map k27Warp0Bump ++ [k27Warp0Wait 1, xr])
+    Dist.HB l h (sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 0) 0 34 := by
+  intro h
+  have hnodup : k27Warp0Members.Nodup := by decide
+  have hlen : k27Warp0Members.length = WarpSyncCut.width := by decide
+  have h0 : .thread cta1 0 0 ∈ k27Warp0Members := by decide
+  have h1 : .thread cta1 0 1 ∈ k27Warp0Members := by decide
+  have hbump : h[1]? = some (k27Warp0Bump 0) := rfl
+  have hwait : h[33]? = some (k27Warp0Wait 1) := rfl
+  have hxr : h[34]? = some xr := rfl
+  have htake33 : h.take 33 = xw :: (List.range 32).map k27Warp0Bump := by
+    simp [h, List.take_succ_cons]
+  have htake2 : h.take 2 = [xw, k27Warp0Bump 0] := rfl
+  have honly : ∀ x ∈ h.take 33, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+      bump.counter = WarpSyncCut.phaseObject [] cta1 0 →
+      ae.1 ∈ k27Warp0Members ∧
+        ae.2 = .bump ⟨WarpSyncCut.phaseObject [] cta1 0, .add, 1, .atomic .cta .release⟩ := by
+    rw [htake33]
+    intro x hx ae hae bump hbp hc
+    rcases List.mem_cons.mp hx with rfl | hx'
+    · rw [hew] at hae; cases hae
+    · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hx'
+      simp only [k27Warp0Bump, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+      subst hae
+      exact ⟨List.mem_map.mpr ⟨j, hj, rfl⟩, rfl⟩
+  have harr_a : ((h.take 2).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = .thread cta1 0 0 ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject [] cta1 0, .add, 1, .atomic .cta .release⟩)) = 1 := by
+    rw [htake2]
+    simp only [List.filterMap, hew]
+    simp [k27Warp0Bump, Occurrence.event?, WarpSyncCut.half, Event.bump?,
+      WarpSyncCut.phaseObject]
+  have harr_all : ∀ who ∈ k27Warp0Members, 1 ≤ ((h.take 33).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject [] cta1 0, .add, 1, .atomic .cta .release⟩)) := by
+    rw [htake33]
+    intro who hwho
+    obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hwho
+    have hmem : (.thread cta1 0 j, WarpSyncCut.half [] cta1 0 0) ∈
+        ((xw :: (List.range 32).map k27Warp0Bump).filterMap Occurrence.event?) := by
+      simp only [List.filterMap, hew]
+      exact List.mem_filterMap.mpr ⟨k27Warp0Bump j, List.mem_map.mpr ⟨j, hj, rfl⟩, rfl⟩
+    exact List.countP_pos_iff.mpr ⟨_, hmem, by simp [WarpSyncCut.half, Event.bump?]⟩
+  exact sharedExchange_write_read_hb (r := 0) hrost hnodup hlen h0 h1 hinit
+    (by decide) (by decide) (by decide) rfl hpw hbump hwait hxr hpr honly harr_a harr_all
+
+/-- Generic warp-bump helper: firing a list `ls` of `WarpSyncCut` release bumps via `Dist.step.fire`
+preserves shared memory `s.mem` unchanged and appends `ls.map k27Warp0Bump` to `s.history`. -/
+theorem k27_m1_warp0_bumps_dist_run {P : Type} (l : Dist.Launch P)
+    (k : Nat → List (Option VeriTile.Triton.MemCell) → P) :
+    ∀ (ls : List Nat) (s : Dist.Config P),
+      ls.Nodup →
+      s.pending = [] →
+      (∀ j ∈ ls, s.pc (.thread cta1 0 j) =
+        some (.waiting ⟨.thread cta1 0 j, WarpSyncCut.half [] cta1 0 0, .noValue⟩ [] (k j))) →
+      ∃ pc', Dist.Run l s (ls.map (fun j => Choice.agent (.thread cta1 0 j)))
+        { s with history := s.history ++ ls.map k27Warp0Bump, pc := pc' } ∧
+        (∀ a, (∀ j ∈ ls, a ≠ .thread cta1 0 j) → pc' a = s.pc a) ∧
+        (∀ j ∈ ls, pc' (.thread cta1 0 j) = some (.ready (k j [none]))) := by
+  intro ls
+  induction ls with
+  | nil =>
+    intro s _ _ _
+    exact ⟨s.pc, by simpa using Dist.Run.nil s, fun _ _ => rfl, fun _ hj => nomatch hj⟩
+  | cons j rest ih =>
+    intro s hnd hpend hpc
+    obtain ⟨hjNotIn, hndRest⟩ := List.nodup_cons.mp hnd
+    have hpcj := hpc j (List.mem_cons_self ..)
+    have hev : Dist.FireGroup l (.thread cta1 0 j) s.toMachine
+        [⟨.thread cta1 0 j, WarpSyncCut.half [] cta1 0 0, .noValue⟩]
+        ⟨s.mem, s.history ++ [k27Warp0Bump j], []⟩ [none] := by
+      have hmEq : s.toMachine = ⟨s.mem, s.history, []⟩ := by
+        cases s with
+        | mk m pc =>
+          cases m with
+          | mk mem history pending =>
+            simp only at hpend
+            subst hpend
+            rfl
+      rw [hmEq]
+      refine Dist.FireGroup.cons ?_ ?_ ?_ ?_ (Dist.FireGroup.nil _)
+      · intro _ _ _ hm; simp [WarpSyncCut.half, Event.accesses, Bump.accesses, WarpSyncCut.phaseObject] at hm
+      · intro _ _ _ hm; simp [WarpSyncCut.half, Event.accesses, Bump.accesses, WarpSyncCut.phaseObject] at hm
+      · intro hpf
+        rcases hpf with ⟨old, hold, _⟩ | ⟨⟨_, _, hEq⟩, _⟩
+        · cases hold
+        · simp [WarpSyncCut.half, WarpSyncCut.phaseObject] at hEq
+      · have hread : SignalOp.add = .add →
+            Machine.count? ⟨s.mem, s.history, []⟩ l.initialCount (WarpSyncCut.phaseObject [] cta1 0) =
+              some (Counter.value l.initialCount (Machine.trace ⟨s.mem, s.history, []⟩)
+                (WarpSyncCut.phaseObject [] cta1 0)) :=
+          fun _ => rfl
+        have hfire := Dist.Fire.bump (l := l) (s := ⟨s.mem, s.history, []⟩) (.thread cta1 0 j)
+          ⟨WarpSyncCut.phaseObject [] cta1 0, .add, 1, .atomic .cta .release⟩
+          (Counter.value l.initialCount (Machine.trace ⟨s.mem, s.history, []⟩)
+            (WarpSyncCut.phaseObject [] cta1 0)) hread
+        simpa [WarpSyncCut.half, WarpSyncCut.phaseObject] using hfire
+    have hstep : Dist.step l s (.agent (.thread cta1 0 j))
+        { s with
+          history := s.history ++ [k27Warp0Bump j]
+          pc := Function.update s.pc (.thread cta1 0 j) (some (.ready (k j [none]))) } := by
+      have hst := Dist.step.fire (l := l) (s := s) (a := .thread cta1 0 j) hpcj
+        (fun x hx => by
+          simp only [List.mem_singleton] at hx
+          subst hx
+          rfl)
+        hev
+      simpa [hpend] using hst
+    let s1 : Dist.Config P :=
+      { s with
+        history := s.history ++ [k27Warp0Bump j]
+        pc := Function.update s.pc (.thread cta1 0 j) (some (.ready (k j [none]))) }
+    have hpcRest : ∀ i ∈ rest, s1.pc (.thread cta1 0 i) =
+        some (.waiting ⟨.thread cta1 0 i, WarpSyncCut.half [] cta1 0 0, .noValue⟩ [] (k i)) := by
+      intro i hi
+      have hne : Agent.thread cta1 0 i ≠ Agent.thread cta1 0 j := by
+        intro hEq; injection hEq with _ _ hij; exact hjNotIn (hij ▸ hi)
+      simpa [s1, Function.update, hne] using hpc i (List.mem_cons_of_mem j hi)
+    obtain ⟨pc', hrun, hother, hdone⟩ := ih s1 hndRest hpend hpcRest
+    refine ⟨pc', ?_, ?_, ?_⟩
+    · have happ : s.history ++ [k27Warp0Bump j] ++ rest.map k27Warp0Bump =
+          s.history ++ (j :: rest).map k27Warp0Bump := by simp [List.append_assoc]
+      rw [← happ]
+      exact Dist.Run.cons hstep hrun
+    · intro a ha
+      have hneJ : a ≠ .thread cta1 0 j := ha j (List.mem_cons_self ..)
+      have hneRest : ∀ i ∈ rest, a ≠ .thread cta1 0 i := fun i hi => ha i (List.mem_cons_of_mem j hi)
+      rw [hother a hneRest]
+      simp [s1, Function.update, hneJ]
+    · intro i hi
+      rcases List.mem_cons.mp hi with rfl | hi'
+      · have hneRest : ∀ r ∈ rest, Agent.thread cta1 0 i ≠ .thread cta1 0 r := by
+          intro r hr hEq; injection hEq with _ _ hir; exact hjNotIn (hir ▸ hr)
+        rw [hother _ hneRest]
+        simp [s1, Function.update]
+      · exact hdone i hi'
+
+/-- **Generated-start `rewriteSite` `programWithPhase` walk (K27 `DC:62`):**
+Uses the actual statement list produced by `WarpShuffleShared.rewriteSite` (matching the generated
+`for j` body of `k27M1Start`, pinned by the `#guard` below). Removing `syncWarpStmt` from
+`rewriteSite` (Mutation A) turns this theorem **RED**. -/
+private def k27Dc62RawShuffle : Statement :=
+  .assign (.variable `head)
+    (.call `T.tvm_warp_shuffle
+      [.pos (.neg (.integer 1)), .pos (.index `current_head [.atIndex (.integer 0)]),
+       .pos (.ident `j), .pos (.integer 32), .pos (.integer 32)])
+
+private def k27Dc62GeneratedStmts (lane : Nat) : List Statement :=
+  ((rewriteSite 0 lane (.variable `head) `T.tvm_warp_shuffle
+    [.pos (.neg (.integer 1)), .pos (.index `current_head [.atIndex (.integer 0)]),
+     .pos (.ident `j), .pos (.integer 32), .pos (.integer 32)]
+    k27Dc62RawShuffle).run 0).1
+
+-- Verify that `k27Dc62GeneratedStmts 0` appears verbatim at the head of `k27M1Start 0 42`'s `for j` loop.
+#guard match k27M1Start 0 42 with
+  | .ok c =>
+    let jLoops := collectStmts (fun | .loop [`j] `T.serial _ _ => Bool.true | _ => Bool.false) c.todo
+    match jLoops with
+    | [.loop [`j] `T.serial _ body] => body.take (k27Dc62GeneratedStmts 0).length == k27Dc62GeneratedStmts 0
+    | _ => Bool.false
+  | .error _ => Bool.false
+
+theorem k27_dc62_rewriteSite_programWithPhase (fuel : Nat) :
+    let w0 := mkPhaseWorker 128 0 0
+    let chReg : Expr.Region := ⟨⟨.local cta0 0, ⟨"current_head"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
+    let p0 := mkBWalkCursor 128 1 0 [(`current_head, .region chReg)] (k27Dc62GeneratedStmts 0)
+    let σ0 := ((σZero 0).putCell ⟨.local cta0 0, ⟨"current_head"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 42)).putCell
+      ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+    let f1 : Expr.Frame := { p0.frame σ0 with
+      memory := σ0.putCell (sharedExchangeAddr cta0 1 WarpShuffle.occurrenceBound 0 0 0 0)
+        (VeriTile.Triton.MemCell.of .int (Int32.ofInt 42).toInt) }
+    let rest := (k27Dc62GeneratedStmts 0).drop 2
+    (walkWithPhase {} w0 emptyLayout fuel p0).run (p0.frame σ0) = .ok (f1, syncWarpStmt :: rest) ∧
+    (programWithPhase {} w0 emptyLayout fuel).next (.ok p0) σ0 =
+      .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 rest []).warpBarrierNext syncWarpStmt 0)) := by
+  intro w0 chReg p0 σ0 f1 rest
+  have hgen : k27Dc62GeneratedStmts 0 =
+      Statement.assign (cellPlace 0 0 0) (.index `current_head [.atIndex (.integer 0)]) ::
+        syncWarpStmt :: rest := rfl
+  have hocc : VeriTile.TileLang.Expr.eval (p0.frame σ0) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 128 1 0 [(`current_head, .region chReg)] _ σ0
+      (by decide) (by simp [σ0, DistState.putCell, Function.update])
+  have hrhs : VeriTile.TileLang.Expr.eval (p0.frame σ0)
+      (.index `current_head [.atIndex (.integer 0)]) = .ok (.integer 42) := by
+    have hlu : (p0.frame σ0).names.lookup `current_head = some (.region chReg) := by
+      have h1 : (`current_head == SyncCut.threadsName) = Bool.false := by decide
+      have h2 : (`current_head == WarpShuffle.exchangeName) = Bool.false := by decide
+      have h3 : (`current_head == WarpShuffle.occurrenceName) = Bool.false := by decide
+      simp [p0, mkBWalkCursor, Cursor.start, Cursor.frame, sharedBindings, List.lookup, h1, h2, h3]
+    have hcell : (σ0.cell ⟨.local cta0 0, ⟨"current_head"⟩, 0⟩).readAs .int = some 42 := by
+      have hne : (⟨.local cta0 0, ⟨"current_head"⟩, 0⟩ : Addr) ≠ ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ := by decide
+      simp [σ0, DistState.putCell, Function.update, hne]
+    simpa using eval_region1_zero (p0.frame σ0) `current_head ⟨.local cta0 0, ⟨"current_head"⟩, 0⟩ 1 42
+      (by decide) hlu hcell
+  have hstep : (stmtFx w0 (.assign (cellPlace 0 0 0) (.index `current_head [.atIndex (.integer 0)]))
+      (Ops.libraryAt w0.mode w0.support w0.rounding)).run (p0.frame σ0) = .ok f1 := by
+    have h1 := cellPlace_step_eq (f := p0.frame σ0) (c := cta0) (numWarps := 128 / 32)
+      (sites := 1) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+      (rhs := .index `current_head [.atIndex (.integer 0)]) (z := 42)
+      (lookup_exchange_bwalk 128 1 0 _) hocc hrhs
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    simpa [stmtFx] using h1
+  have hres : (Cursor.start f1 rest p0.signals).resolveWarpBarrier [] syncWarpStmt w0.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 rest []).warpBarrierNext syncWarpStmt 0))) := by
+    rw [mkPhaseWorker_agent 128 0 (by decide)]
+    exact Cursor.resolveWarpBarrier_spec [] _ syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 128) (k := 0)
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.threadsOf])
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.phaseOf, sharedBindings, List.lookup]; decide)
+      (by decide) (by decide)
+  exact programWithPhase_walk_assign_sync_warp (slot := {}) (ctx := w0) (layout := emptyLayout)
+    (fuel := fuel) (lib := Ops.libraryAt w0.mode w0.support w0.rounding) (p := p0)
+    (dst := cellPlace 0 0 0) (val := .index `current_head [.atIndex (.integer 0)])
+    (ss := rest) (σ := σ0) (f₁ := f1)
+    rfl rfl (by simpa [p0, mkBWalkCursor, Cursor.start] using hgen)
+    (by simp [p0, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?])
+    (by simp [p0, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList,
+      Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl])
+    hstep hres
+
+/-- **Generated-start `rewriteS` `programWithPhase` walk (K28 `DC:285`, `while T.warp_any(...)`,
+including the exact exit branch emitted by `rewriteS`):**
+Uses the actual statement list produced by `WarpShuffleShared.rewriteS` (including the exit
+`if !(any_nz): #warp_occurrence[0] += 1; break` branch). Removing `syncWarpStmt` from `rewriteSite`
+(Mutation A) turns this theorem **RED**. -/
+private def k28Dc285GeneratedStmts : List Statement :=
+  ((rewriteS 0 0 (.whileLoop (.call `T.warp_any [.pos (.boolean Bool.true)]) [])).run 0).1
+
+theorem k28_dc285_rewriteS_programWithPhase :
+    let w := mkPhaseWorker 768 0 0
+    let p0 := mkBWalkCursor 768 2 0 [] k28Dc285GeneratedStmts
+    let σ0 := (σZero 0).putCell ⟨.local cta0 0, ⟨"#warp_occurrence"⟩, 0⟩ (VeriTile.Triton.MemCell.of .int 0)
+    let f1 : Expr.Frame := { p0.frame σ0 with
+      memory := σ0.putCell (sharedExchangeAddr cta0 2 WarpShuffle.occurrenceBound 0 0 0 0)
+        (VeriTile.Triton.MemCell.of .int (Int32.ofInt 1).toInt) }
+    match k28Dc285GeneratedStmts with
+    | [loopStmt@(.whileLoop (.boolean Bool.true) (_ :: _ :: tailRound))] =>
+      (walkWithPhase {} w emptyLayout 1 p0).run (p0.frame σ0) =
+        .ok (f1, syncWarpStmt :: (tailRound ++ [loopStmt])) ∧
+      (programWithPhase {} w emptyLayout 1).next (.ok p0) σ0 =
+        .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+          (fun _ => .ok ((Cursor.start f1 (tailRound ++ [loopStmt]) []).warpBarrierNext syncWarpStmt 0))
+    | _ => False := by
+  intro w p0 σ0 f1
+  have hgen : k28Dc285GeneratedStmts =
+      [.whileLoop (.boolean Bool.true)
+        (.assign (cellPlace 0 0 0) (.conditional (.integer 1) (.boolean Bool.true) (.integer 0)) ::
+         syncWarpStmt ::
+         [.branch (.not (anyCells 0 0)) [WarpShuffle.advance 0, .breakLoop] [],
+          WarpShuffle.advance 0])] := rfl
+  rw [hgen]
+  dsimp only
+  have hag : w.agent = .thread cta0 0 0 := mkPhaseWorker_agent 768 0 (by decide)
+  have hocc : VeriTile.TileLang.Expr.eval (p0.frame σ0) (WarpShuffle.occurrence 0) = .ok (.integer 0) :=
+    eval_occurrence_zero_bwalk 768 2 0 [] _ σ0 (by decide)
+      (by simp [σ0, DistState.putCell, Function.update])
+  have hcond : VeriTile.TileLang.Expr.eval (p0.frame σ0)
+      (.conditional (.integer 1) (.boolean Bool.true) (.integer 0)) =
+      .ok (.integer 1) := by
+    rw [VeriTile.TileLang.Expr.eval]
+    simp only [VeriTile.TileLang.Expr.eval, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rfl
+  have hstep : (stmtFx w (.assign (cellPlace 0 0 0)
+      (.conditional (.integer 1) (.boolean Bool.true) (.integer 0)))
+      (Ops.libraryAt w.mode w.support w.rounding)).run (p0.frame σ0) = .ok f1 := by
+    have h1 := cellPlace_step_eq (f := p0.frame σ0) (c := cta0) (numWarps := 768 / 32)
+      (sites := 2) (bound := WarpShuffle.occurrenceBound) (w := 0) (i := 0) (occ := 0) (l := 0)
+      (rhs := .conditional (.integer 1) (.boolean Bool.true) (.integer 0))
+      (z := 1)
+      (lookup_exchange_bwalk 768 2 0 []) hocc hcond
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    simpa [stmtFx] using h1
+  let tailRound : List Statement :=
+    [.branch (.not (anyCells 0 0)) [WarpShuffle.advance 0, .breakLoop] [],
+     WarpShuffle.advance 0]
+  let loopStmt := Statement.whileLoop (.boolean Bool.true)
+    (.assign (cellPlace 0 0 0) (.conditional (.integer 1) (.boolean Bool.true) (.integer 0)) ::
+      syncWarpStmt :: tailRound)
+  have hres : (Cursor.start f1 (tailRound ++ [loopStmt] ++ []) p0.signals).resolveWarpBarrier
+      [] syncWarpStmt w.agent =
+      .ok (.emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f1 (tailRound ++ [loopStmt] ++ []) []).warpBarrierNext syncWarpStmt 0))) := by
+    rw [hag]
+    exact Cursor.resolveWarpBarrier_spec []
+      (Cursor.start f1 (tailRound ++ [loopStmt] ++ []) []) syncWarpStmt (c := cta0) (w := 0) (t := 0)
+      (threads := 768) (k := 0)
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.threadsOf])
+      (by simp [f1, p0, mkBWalkCursor, Cursor.start, Cursor.frame, WarpSyncCut.phaseOf, sharedBindings, List.lookup]; decide)
+      (by decide) (by decide)
+  have hmain := programWithPhase_walk_while_true_assign_sync_warp (slot := {}) (ctx := w)
+    (layout := emptyLayout) (fuel := 0) (lib := Ops.libraryAt w.mode w.support w.rounding)
+    (p := p0) (dst := cellPlace 0 0 0)
+    (val := .conditional (.integer 1) (.boolean Bool.true) (.integer 0))
+    (S := tailRound) (ss := []) (σ := σ0) (f₁ := f1) rfl rfl
+    (by simpa [p0, mkBWalkCursor, Cursor.start, tailRound] using hgen)
+    (by simp [p0, mkBWalkCursor, Cursor.start, Unroll.stop, Cursor.site, Unroll.unitHead?])
+    (by simp [p0, mkBWalkCursor, Cursor.start, CursorWhile.hasStopOrCtrl, Macro.anyNestedList,
+      Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl])
+    hstep hres
+  simpa [List.append_nil, tailRound, loopStmt] using hmain
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean WarpShuffleShared.sharedExchangeAddr_inj
@@ -1145,6 +1575,10 @@ theorem k28_dc297_programWithPhase_nested_bump_and_wait (fuel : Nat) (σ₀ σ�
 #axiomsClean WarpShuffleShared.programWithPhase_next_nested_unit_sync_warp
 #axiomsClean WarpShuffleShared.programWithPhase_walk_while_true_assign_sync_warp
 #axiomsClean WarpShuffleShared.programWithPhase_next_finish_of_walk
+#axiomsClean WarpShuffleShared.sharedExchange_modePairs
+#axiomsClean WarpShuffleShared.sharedExchange_write_read_hb
+#axiomsClean WarpShuffleShared.sharedExchange_write_read_no_race
+#axiomsClean WarpShuffleShared.sharedExchange_barrier_blocks_before_quorum
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.exitAtWithPhase_propagates_warpPhase
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_sharedExchange_footprints
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_dc62_programWithPhase_nested_bump_and_wait
@@ -1154,5 +1588,11 @@ theorem k28_dc297_programWithPhase_nested_bump_and_wait (fuel : Nat) (σ₀ σ�
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k25_k26_programWithPhase_write_bump_wait
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k28_dc285_programWithPhase_while_write_bump
 #axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k28_dc297_programWithPhase_nested_bump_and_wait
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_sharedExchange_write_write_race_free
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_m1_warpSync_blocks_before_quorum
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_m1_write_read_hb_on_warp_history
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_m1_warp0_bumps_dist_run
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k27_dc62_rewriteSite_programWithPhase
+#axiomsClean VeriTile.Tests.TileScaleWarpShuffleShared.k28_dc285_rewriteS_programWithPhase
 
 end VeriTile.Tests.TileScaleWarpShuffleShared

@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.UnifiedLaunch
 import VeriTile.TileLang.Scale.WriteFootprint
+import VeriTile.Dist.HB
 
 /-! UNSIGNED (#2804 candidate: Option (a) operational shared-memory warp exchange).
 **Candidate branch (`agy/2804-shuffle-exchange-a`) — waits on the owner's route; never lands
@@ -37,15 +38,15 @@ the per-thread warp-barrier phase tally under `WarpSyncCut.phaseName` in `Cursor
 `FrozenStatements.tsv`, `#2887 §4`) and leaves `WarpShuffle`, `ShuffleElect`, `CursorLoop`, and
 `UnifiedLaunch` untouched.
 
-**Draft DL row (candidate — NOT added to `LimitsRegister.md` until owner picks Option (a)):**
-- `DL-158a` (candidate, Option (a) warp-exchange lowering):
+**Limits row (`DL-158a` in `documents/LimitsRegister.md`):**
+- `DL-158a` (Option (a) operational shared-memory warp exchange, `#3024`):
   - **Scope:** TileScale generated launches using `WarpShuffleShared` (`T.tvm_warp_shuffle*`,
     `T.warp_reduce_sum`, `T.warp_any`).
   - **Statement:** Lowering each warp exchange to a per-lane shared write followed by
     `T.sync_warp()` (`WarpSyncCut`) and peer read makes inter-lane shuffle visibility rest on
     registered assumption `A5 (c)` (`tilescale_barrier_orders_memory`) and full-warp convergence
-    (`DL-159`): if any lane of the warp exits early (for example via `T.thread_return()`) before
-    reaching a lowered shuffle site, the remaining lanes deadlock at `T.sync_warp()`. The
+    (`DL-159`, `DL-175`): if any lane of the warp exits early (for example via `T.thread_return()`)
+    before reaching a lowered shuffle site, the remaining lanes deadlock at `T.sync_warp()`. The
     `[nx / 32, sites, 2^31, 32]` `#warp_exchange` region in `Space.shared` is a modelling device
     with no hardware shared-memory counterpart (hardware `__shfl_sync` exchanges warp registers). -/
 
@@ -1216,6 +1217,136 @@ theorem programWithPhase_next_finish_of_walk {slot : UnifiedLaunch.CutSlot} {ctx
       cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = .finish
   rw [hwalk]
   simp [hcut, bind, Except.bind, Except.toOption]
+
+/-! ## 7. Write–read happens-before (`Dist.HB` via `RoundEdge`) and barrier blocking (`Dist.step`) -/
+
+/-- CTA-scoped release/acquire `WarpSyncCut` events pair for any two lanes of the same CTA on
+any shared exchange address (`sharedExchangeAddr`). -/
+theorem sharedExchange_modePairs (reach : ShmemReach) (c : Cta) (sites bound w i occ l₀ l₁ : Nat) :
+    Mode.Pairs reach (sharedExchangeAddr c sites bound w i occ l₀)
+      (.thread c w l₀) (.thread c w l₁) (.atomic .cta .release) (.atomic .cta .acquire) := by
+  refine ⟨rfl, rfl, ?_, ?_⟩ <;> exact ⟨by simp [Agent.cta?], rfl⟩
+
+/-- **Write–read ordering (`Dist.HB` via `RoundEdge`):**
+In any history `h` where lane `l₀` executes its pre-barrier write segment (`iw`), fires its
+round-`(r + 1)` `WarpSyncCut` release bump (`ib`), all 32 warp members arrive by `jw`, lane `l₁`
+fires its round-`(r + 1)` `WarpSyncCut` acquire wait (`jw`), and lane `l₁` executes its
+post-barrier read segment (`ir`), lane `l₀`'s write happens-before lane `l₁`'s read on
+`sharedExchangeAddr c sites bound w i occ l₀`. -/
+theorem sharedExchange_write_read_hb {P : Type} {l : Dist.Launch P} {h : Dist.History}
+    {named : List Nat} {c : Cta} {sites bound w i occ l₀ l₁ r iw ib jw ir : Nat}
+    {members : List Agent} {xw xr : Occurrence}
+    (hrost : l.roster (WarpSyncCut.phaseObject named c w) = some members)
+    (hnodup : members.Nodup)
+    (hlen : members.length = WarpSyncCut.width)
+    (h0 : .thread c w l₀ ∈ members) (h1 : .thread c w l₁ ∈ members)
+    (hinit : l.initialCount (WarpSyncCut.phaseObject named c w) = 0)
+    (hlt1 : iw < ib) (hlt2 : ib < jw) (hlt3 : jw < ir)
+    (hxw : h[iw]? = some xw) (hpw : xw.program? = some (.thread c w l₀))
+    (hbump : h[ib]? = some (.issued (.thread c w l₀)
+      ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩))
+    (hwait : h[jw]? = some (.issued (.thread c w l₁)
+      ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩))
+    (hxr : h[ir]? = some xr) (hpr : xr.program? = some (.thread c w l₁))
+    (honly : ∀ x ∈ h.take jw, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+      bump.counter = WarpSyncCut.phaseObject named c w →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)
+    (harr_a : ((h.take (ib + 1)).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = .thread c w l₀ ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = r + 1)
+    (harr_all : ∀ who ∈ members, r + 1 ≤ ((h.take jw).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩))) :
+    Dist.HB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ir := by
+  have hev_even : WarpSyncCut.half named c w (2 * r) =
+      .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩ := by
+    simp [WarpSyncCut.half]
+  have hev_odd : WarpSyncCut.half named c w (2 * r + 1) =
+      .wait (WarpSyncCut.phaseObject named c w) .ge ((r + 1) * members.length) (.atomic .cta .acquire) := by
+    have hd : (2 * r + 1) / 2 = r := by omega
+    simp [WarpSyncCut.half, hd, hlen]
+  have hb1 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ib :=
+    ⟨xw, .issued (.thread c w l₀) ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩,
+      hxw, hbump, hlt1, Or.inl ⟨.thread c w l₀, hpw, rfl⟩⟩
+  have hround : Dist.RoundEdge l h (sharedExchangeAddr c sites bound w i occ l₀) ib jw := by
+    refine ⟨WarpSyncCut.phaseObject named c w, .thread c w l₀, .thread c w l₁,
+      .atomic .cta .release, .atomic .cta .acquire, members, r + 1,
+      ?_, hrost, hnodup, h0, h1, hinit, Nat.succ_pos r, hlt2, ?_, ?_, honly, ⟨harr_a, harr_all⟩,
+      sharedExchange_modePairs l.reach c sites bound w i occ l₀ l₁⟩
+    · simp [WarpSyncCut.phaseObject]
+    · simp [hbump, Occurrence.event?, hev_even]
+    · simp [hwait, Occurrence.event?, hev_odd]
+  have hb2 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) ib jw :=
+    ⟨.issued (.thread c w l₀) ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩,
+      .issued (.thread c w l₁) ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩,
+      hbump, hwait, hlt2, Or.inr (Or.inl hround)⟩
+  have hb3 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) jw ir :=
+    ⟨.issued (.thread c w l₁) ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩,
+      xr, hwait, hxr, hlt3, Or.inl ⟨.thread c w l₁, rfl, hpr⟩⟩
+  exact Dist.HB.trans (.single hb1) (Dist.HB.trans (.single hb2) (.single hb3))
+
+/-- Corollary: any pre-barrier write (`iw`) and post-barrier read (`ir`) ordered by
+`sharedExchange_write_read_hb` cannot satisfy the unordered-access condition of `Dist.DataRace`. -/
+theorem sharedExchange_write_read_no_race {P : Type} {l : Dist.Launch P} {h : Dist.History}
+    {named : List Nat} {c : Cta} {sites bound w i occ l₀ l₁ r iw ib jw ir : Nat}
+    {members : List Agent} {xw xr : Occurrence}
+    (hrost : l.roster (WarpSyncCut.phaseObject named c w) = some members)
+    (hnodup : members.Nodup)
+    (hlen : members.length = WarpSyncCut.width)
+    (h0 : .thread c w l₀ ∈ members) (h1 : .thread c w l₁ ∈ members)
+    (hinit : l.initialCount (WarpSyncCut.phaseObject named c w) = 0)
+    (hlt1 : iw < ib) (hlt2 : ib < jw) (hlt3 : jw < ir)
+    (hxw : h[iw]? = some xw) (hpw : xw.program? = some (.thread c w l₀))
+    (hbump : h[ib]? = some (.issued (.thread c w l₀)
+      ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩))
+    (hwait : h[jw]? = some (.issued (.thread c w l₁)
+      ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩))
+    (hxr : h[ir]? = some xr) (hpr : xr.program? = some (.thread c w l₁))
+    (honly : ∀ x ∈ h.take jw, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+      bump.counter = WarpSyncCut.phaseObject named c w →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)
+    (harr_a : ((h.take (ib + 1)).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = .thread c w l₀ ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = r + 1)
+    (harr_all : ∀ who ∈ members, r + 1 ≤ ((h.take jw).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩))) :
+    ¬ ¬ Dist.HB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ir :=
+  not_not.mpr (sharedExchange_write_read_hb hrost hnodup hlen h0 h1 hinit hlt1 hlt2 hlt3
+    hxw hpw hbump hwait hxr hpr honly harr_a harr_all)
+
+/-- **Model-level barrier blocking (`Dist.step`):** a thread waiting on the odd half
+(`WarpSyncCut.half named c w (2 * r + 1)`) of `T.sync_warp()` cannot execute a `Dist.step` while
+fewer than `(r + 1) * 32` arrivals have been recorded on `WarpSyncCut.phaseObject named c w`. -/
+theorem sharedExchange_barrier_blocks_before_quorum {P : Type} {l : Dist.Launch P}
+    {s : Dist.Config P} {named : List Nat} {c : Cta} {w lane r : Nat}
+    {k : List (Option VeriTile.Triton.MemCell) → P}
+    (hpc : s.pc (.thread c w lane) =
+      some (.waiting ⟨.thread c w lane, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩ [] k))
+    (hlt : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named c w) <
+      (r + 1) * WarpSyncCut.width) :
+    ¬ ∃ u, Dist.step l s (.agent (.thread c w lane)) u := by
+  rintro ⟨u, hstep⟩
+  cases hstep with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | fire atPC _ events =>
+    rw [hpc] at atPC
+    injection atPC with hwaitEq
+    injection hwaitEq with hh _ _
+    subst hh
+    cases events with
+    | cons _ _ _ fire _ =>
+      have hm : (2 * r + 1) % 2 ≠ 0 := by omega
+      have hd : (2 * r + 1) / 2 = r := by omega
+      simp only [WarpSyncCut.half, hm, ↓reduceIte, hd] at fire
+      cases fire with
+      | wait _ _ _ _ _ _ hread enabled =>
+        simp only [Machine.count?, WarpSyncCut.phaseObject] at hread
+        injection hread with hold
+        subst hold
+        simp only [Cmp.holds] at enabled
+        simp only [WarpSyncCut.phaseObject] at hlt
+        omega
 
 end WarpShuffleShared
 end VeriTile.TileLang.Scale
