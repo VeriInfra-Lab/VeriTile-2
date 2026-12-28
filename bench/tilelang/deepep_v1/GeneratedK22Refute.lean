@@ -7,10 +7,11 @@ import bench.tilelang.deepep_v1.GeneratedK22Drf
 The two edits below are measured against the generated program with the rank-clear
 barrier still installed. The source cuts and the walk equations are unconditional.
 The DRF reductions use *output observations* of finite prefixes, with no hypotheses on
-conflict addresses, recorded accesses or happens-before. For the expert deletion,
-`expert_runs` constructs both executions and `dropped_expert_not_drf` proves the race.
+conflict addresses, recorded accesses or happens-before. On the row's initial memory,
+`dropped_expert_run_fault` witnesses a fault before the first step. The auxiliary
+`expert_runs` and `dropped_expert_not_drf` use typed zero initial shared cells.
 For the rank deletion, `rank_runs` compares the outputs after the clear barrier and
-`dropped_rank_not_drf` proves the race on the row’s initial memory. The step-scoping
+`dropped_rank_not_drf` proves the race on the row's initial memory. The step-scoping
 obligation is discharged by the front-end theorem from #3022.
 -/
 
@@ -411,9 +412,9 @@ private theorem contribution {tx : Nat} (ht : tx < 2) :
   intro j hj
   interval_cases tx <;> interval_cases j <;> decide +kernel
 
-private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+private theorem producer {σ m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     {tx : Nat} (ht : tx < 2) {f : Expr.Frame}
-    (hf : (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] expertMem none = .ok f) :
+    (hf : (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] σ none = .ok f) :
     let c := (k22WArgsT 0 tx).worker
     let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
     let body := k22LowBody droppedExpertBarrierCfg k22WClear tx
@@ -464,7 +465,7 @@ private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     tk hb he hl hfxg htx hsh hbeg hend hm
   have hs : RegionsIn k22ExpHeadNames localCells s := by
     have hf' : (k22WArgsT 0 tx).toExecFrameDyn
-        ((genProgram droppedExpertBarrierCfg).launchDims k22WVals) expertMem none = .ok f := by
+        ((genProgram droppedExpertBarrierCfg).launchDims k22WVals) σ none = .ok f := by
       rw [k22WDims_eq]; exact hf
     exact k22_regionsIn_start_free_dyn hf' (by
       show K22HeadNamesFree (k22WArgsT 0 0)
@@ -983,6 +984,200 @@ theorem dropped_expert_not_drf (env : Launch Unit) :
   have bad := congrArg (fun x : VeriTile.Triton.MemCell => x.readAs .int) he
   simp only [VeriTile.Triton.MemCell.readAs_of_same, Option.some.injEq] at bad
   exact (by decide : (2 : Int) ≠ 1) bad
+
+/-! ## Expert fault on the pinned memory -/
+open private lookupView read from VeriTile.TileLang.DSL.Expr in
+private theorem bad_read {f : Expr.Frame} {n : Name} {x y : Value} {r : Expr.Region} {R C a b : Nat}
+    (hl : f.names.lookup n = some (.region r)) (hax : r.axes = Expr.denseAxes [R, C])
+    (hd : r.dtype = .int)
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b))
+    (ha : a < R) (hb : b < C)
+    (hc : (f.memory.cell { r.base with offset := r.base.offset + a * C + b }).readAs .int = none) :
+    Expr.eval f (.index n [.atIndex x, .atIndex y]) = .error "buffer cell is not an integer" := by
+  have hs : Expr.subscripts f [.atIndex x, .atIndex y] = .ok [.point a, .point b] := by
+    simp [Expr.subscripts, hx, hy, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  simp only [Expr.eval, lookupView, hl, hs, select_two r R C a b hax ha hb, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.read
+  simp [hd, hc, pure, Except.pure]
+  rfl
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+private theorem reduce_fault (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true) {f : Expr.Frame} {tx : Nat}
+    {bv ev : Int} {rsh : Expr.Region}
+    (hltx : f.names.lookup `tx = some (.integer tx))
+    (hth : f.names.lookup `threads = some (.integer 256)) (hfi : f.fixed.contains `i = Bool.false)
+    (hsh : f.names.lookup `tokens_per_expert_per_thread = some (.region rsh))
+    (hshax : rsh.axes = Expr.denseAxes [256, 4]) (hshd : rsh.dtype = .int)
+    (hshs : rowCell rsh 0 tx ∉ regionSet (k22Var ctx `sum))
+    (hvb : Expr.eval f (sc `expert_begin_idx) = .ok (.integer bv))
+    (hve : Expr.eval f (sc `expert_end_idx) = .ok (.integer ev))
+    (hbt : -2^31 ≤ bv + tx ∧ bv + tx < 2^31) (hG : bv + tx < ev) (htx4 : tx < 4)
+    (bad : (f.memory.cell (rowCell rsh 0 tx)).readAs .int = none) :
+    (stmtsFx ctx ((expert k22WCfg).drop 2)
+      (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run f =
+      .error "buffer cell is not an integer" := by
+  set lib := Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan
+  have hloc : ∀ {g : Expr.Frame} {n : Name} {r : Expr.Region} {cs : List Index} {p : Addr},
+      g.names.lookup n = some (.region r) → p ∈ Expr.indexCell g n cs → p ∈ regionSet r :=
+    fun hl hp => by
+    obtain ⟨r', hl', hp'⟩ := indexCell_region hp
+    rw [hl] at hl'
+    cases hl'
+    exact hp'
+  have hgv : Expr.eval f redGuard = .ok (.boolean (decide (bv + tx < ev))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt) hve
+  have hfs : ctx.allocs.find? (·.name == `sum) = some ⟨`sum, .var (.string "int32") none⟩ := by
+    rw [hctx]; rfl
+  obtain ⟨f1, e1, hn1, hm1, -⟩ := stmtFx_var_ok ctx lib htid `sum hfs f
+  have hfx1 := stmtFx_var_fixed ctx lib htid `sum hfs e1
+  have e1' : (stmtFx ctx redAlloc lib).run f = .ok f1 := e1
+  have hs1 : f1.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+    rw [hn1]; simp [List.lookup]
+  have hl1 : ∀ n, (n == `sum) = Bool.false → f1.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn1, lookup_cons_ne h]
+  have h0 : Expr.eval f1 (.integer 0) = .ok (.integer 0) := by
+    simp [Expr.eval, pure, Except.pure]
+    rfl
+  obtain ⟨f2, h2''⟩ := step_sc_store_ok (x := .integer 0) hs1 rfl rfl rfl h0
+  have h2 : (stmtFx ctx redInit lib).run f1 = .ok f2 := by
+    simpa only [redInit, stmtFx, stepFx] using h2''
+  obtain ⟨hn2, hsum2⟩ := eval_sc_store hs1 rfl rfl rfl h0 (by norm_num) h2''
+  have hfx2 : f2.fixed = f1.fixed := (step_fields h2'').1
+  have hfr2 : ∀ p, p ∉ regionSet (k22Var ctx `sum) → f2.memory.cell p = f.memory.cell p :=
+    fun p hp => ((stepFx_sound ctx redInit).frame f1 f2 h2'' p fun h => hp (hloc hs1 h)).trans
+      (by rw [hm1])
+  have hl2 : ∀ n, (n == `sum) = Bool.false → f2.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn2]; exact hl1 n h
+  have hif : f2.fixed.contains `i = Bool.false := by
+    rw [hfx2, hfx1]; simpa using hfi
+  have hth2 : f2.names.lookup `threads = some (.integer 256) := (hl2 _ (by decide)).trans hth
+  have hz : intBound f2 (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hTb : intBound f2 (.ident `threads) = .ok 256 := by
+    simp [intBound, eval_ident hth2, bind, Except.bind, pure, Except.pure]
+  have h1b : intBound f2 (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hplan : loopPlan f2 ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩ =
+      .ok ((List.range 256).map fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))]) := by
+    unfold loopPlan
+    rw [serialPlan_unit _ _ _ _ _ _ _ hif hz hTb h1b [redAdd]]
+    have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+        List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+    simp [key]
+  have hrun3 := stmtFx_loop_run ctx lib (args := [.pos (.ident `threads)]) (bs := [`i])
+    (it := `T.serial) (code := [redAdd])
+    (l := ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩) rfl f2
+  rw [hplan] at hrun3
+  set gI : Nat → List (Name × Expr.Scalar) :=
+    fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))] with hgI
+  set kI : List (Name × Expr.Scalar) → Fx := fun b => Fx.scope b (stmtsFx ctx [redAdd] lib) with hkI
+
+  let F := expFrame f2 f2.memory (gI 0 ++ [])
+  have hFn : ∀ n, (n == `i) = Bool.false → F.names.lookup n = f2.names.lookup n := fun n h => by
+    show ((`i, _) :: f2.names).lookup n = _
+    rw [lookup_cons_ne h]
+  have hshF : F.names.lookup `tokens_per_expert_per_thread = some (.region rsh) := by
+    rw [hFn _ (by decide), hl2 _ (by decide)]; exact hsh
+  have hiF : Expr.eval F (.ident `i) = .ok (.integer (0 : Nat)) := by
+    apply eval_ident; show ((`i, _) :: f2.names).lookup `i = _; simp [List.lookup]
+  have htxF : Expr.eval F (.ident `tx) = .ok (.integer tx) := by
+    apply eval_ident; rw [hFn _ (by decide), hl2 _ (by decide)]; exact hltx
+  have hsF : Expr.eval F (.index `sum [.atIndex (.integer 0)]) = .ok (.integer 0) := by
+    change Expr.eval F (sc `sum) = _
+    rw [eval_sc_congr (f := f2) (hFn _ (by decide)) rfl rfl]
+    exact hsum2
+  have hcell : (F.memory.cell (rowCell rsh 0 tx)).readAs .int = none := by
+    change (f2.memory.cell _).readAs .int = none
+    rw [hfr2 _ hshs]; exact bad
+  have hx := bad_read hshF hshax hshd hiF htxF (by decide) htx4 hcell
+  have fail : (stmtFx ctx redAdd lib).run F = .error "buffer cell is not an integer" := by
+    change Expr.step F redAdd = _
+    simp only [redAdd, Expr.step, hsF, hx, bind, Except.bind]
+  have first : (kI (gI 0)).run f2 = .error "buffer cell is not an integer" := by
+    show (Fx.scope (gI 0) (stmtsFx ctx [redAdd] lib)).run (expFrame f2 f2.memory []) = _
+    rw [scope_expFrame]
+    simp only [stmtsFx, Fx.seq, Fx.ok]
+    rw [show (stmtFx ctx redAdd lib).run (expFrame f2 f2.memory (gI 0 ++ [])) = _ from fail]
+    rfl
+  have h3 : (stmtFx ctx redLoop lib).run f2 = .error "buffer cell is not an integer" := by
+    show (stmtFx ctx (.loop [`i] `T.serial [.pos (.ident `threads)] [redAdd]) lib).run f2 = _
+    rw [hrun3]
+    simp only [bind, Except.bind]
+    have split : List.range 256 = 0 :: List.range' 1 255 := by
+      rw [List.range_eq_range']
+      rfl
+    rw [split, List.map_cons, Fx.iter]
+    simp only [Fx.seq, first, bind, Except.bind]
+  unfold expert
+  rw [dl95C_drop2 k22WCfg k22WClear rfl]
+  simp only [stmtsFx, Fx.seq, stmtFx_branch_run ctx lib hgv, decide_eq_true hG, if_true,
+    e1', h2, h3, Fx.ok, bind, Except.bind]
+
+/-- UNSIGNED. Thread 1 consumes row 0 before its owner runs. The pinned shared cell
+is not an integer, so the initial expert segment cannot step. -/
+theorem dropped_expert_fault (env : Launch Unit) :
+    let m := k22WMemTk input
+    let l := launch env m droppedExpertBarrierCfg
+    Fault l (l.initial m) := by
+  intro m l
+  have hc := expertAllocs
+  have bound : 1 < 256 := by decide
+  obtain ⟨f, hf⟩ := k22WT_frame_ok (bx := 0) (by decide) bound (σ := m) rfl
+  obtain ⟨g, h, h1, hg, h2, hr⟩ := producer (tx := 1) inputs.2 (by decide) hf
+  let a := k22WArgsT 0 1
+  let c := a.worker
+  let p := Cursor.start f (k22LowBody droppedExpertBarrierCfg k22WClear 1) []
+  let chk := Nested.check c a.signalRegion p
+  let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+  have bad : (h.memory.cell (rowCell counts 0 1)).readAs .int = none := by
+    rw [hr.frame _ (nonlocal_row 0 1) (other_row (by decide) (by decide))]
+    rfl
+  have fail := reduce_fault c rfl (k22Worker_tid a) hr.tid hr.threads hr.free hr.sh rfl rfl
+    (fun hi => nonlocal_row _ _ (k22Var_local _ _ hi)) hr.lo hr.hi
+    (by decide) (by decide) (by decide) bad
+  have nested : Macro.anyNestedList (Cursor.site []) ((k22LowBody droppedExpertBarrierCfg
+      k22WClear 1).takeWhile fun s => !Cursor.site [] s) = Bool.true := by
+    rw [k22LowBody_code]
+    decide +kernel
+  have walk := producer_walk (tx := 1) c chk lib (.leaf (chk []) []) h1 hg h2
+  have run : ((Nested.program c a.signalRegion lib).segment (.ok p)).run m = none := by
+    refine (start_run c a.signalRegion lib f _ m nested).trans ?_
+    change (Prod.fst <$> (Nested.walkL c [] chk (k22LowBody droppedExpertBarrierCfg
+      k22WClear 1) [] (.leaf (chk []) []) lib).run (p.frame m)).toOption.map (·.memory) = _
+    rw [walk, fail]
+    rfl
+  have member : k22WThreadsF a.threadAgent = some a := k22WThreadsS_self rfl (by decide) bound
+  have hp := k22WT_initial_pc (k22WEnv env) m m (S := fun _ => Bool.true) (bx := 0)
+    rfl (by decide) bound droppedExpertBarrierCfg k22WClear hc hf
+  have code := (genLaunchC_program_nested (env := k22WEnv env) (σ := m)
+    (vals := k22WVals) (cfg := droppedExpertBarrierCfg) (clearCfg := k22WClear) member
+    (p := p) (.inl (k22LowBody_noLoopHide _ _ 1))).1
+  have start : (l.initial m).pc a.threadAgent = some (.ready (.ok p)) := by
+    unfold l launch a p k22WThreadsF
+    exact hp
+  have dead : ((l.program a.threadAgent).segment (.ok p)).run (l.initial m).mem = none := by
+    unfold l launch
+    rw [code]
+    exact run
+  refine .inl ⟨_, _, start, ?_, trivial⟩
+  rintro ⟨_, st⟩
+  cases st with
+  | segment hat hcode _ _ hrun =>
+    rw [start] at hat
+    cases hat
+    rw [hcode, dead] at hrun
+    cases hrun
+  | fire hat => rw [start] at hat; cases hat
+
+/-- UNSIGNED. The empty schedule already witnesses the fault on the row's own memory. -/
+theorem dropped_expert_run_fault (env : Launch Unit) :
+    let m := k22WMemTk input
+    let l := launch env m droppedExpertBarrierCfg
+    Run l (l.initial m) [] (l.initial m) ∧ Fault l (l.initial m) :=
+  ⟨.nil _, dropped_expert_fault env⟩
 
 /-! ## The surviving rank clear -/
 
