@@ -1,4 +1,5 @@
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Exec.Footprint
 
 /-! UNSIGNED (#2804 gap 2, option (c), owner list 85): arbitrary-value allocation semantics and
 store-before-read obligation for uncleared in-loop `T.alloc_local` buffers (K28 `DC:294`,
@@ -8,15 +9,19 @@ In the pinned TileScale/TVM parser (`tir/parser.py:215`), each iteration of a `f
 allocates a fresh thread-local buffer whose initial contents are arbitrary until written. The
 operational model reuses the thread-local region `Space.local c t` by name across iterations.
 Under Option (c):
-1. `Scale.scopedBody` (`localFirstStoreOK`) statically admits an in-loop `T.alloc_local` buffer
-   only when it has a pure store before any read (keeping K22 missing-`T.clear`, read-before-store,
-   unused-in-loop local buffers, and block/fragment loop allocations refused RED).
-2. Semantically, each iteration's allocation is modelled by `havocRegion σ r oracle`, which
-   overwrites every cell of `r` with an arbitrary `oracle : Addr → MemCell` (leaving all cells
-   outside `r` unchanged).
-3. `StoreBeforeRead r runIter obs` states that the observable result of an iteration is identical
+1. `Exec.allocate` and `Exec.allocFx` (used by `execStmt`, `stmtFx`, `Program.threadBody` /
+   `UnifiedLaunch.launchBody` runs) overwrite every cell of a `T.alloc_local` (`AllocForm.local`)
+   region with `ctx.localAllocOracle p` via `Exec.havocLocalRegion` (`exec_allocate_local_havocs`).
+   Thus any read before a store observes the allocation oracle rather than stale memory from a
+   previous iteration.
+2. `StoreBeforeRead r runIter obs` states that the observable result of an iteration is identical
    for every two allocation oracles `oracle₁ oracle₂`: any proof of a deterministic postcondition
    must therefore show that every cell read from `r` was stored earlier in the same iteration.
+3. This module provides the general theorems (`exec_allocate_local_havocs`,
+   `havocLocalRegion_eq_havocRegion`, `StoreBeforeRead`) plus three small toy-instance controls
+   (`toy_store_then_read_ok`, `toy_unstored_slot_not_storeBeforeRead`,
+   `toy_missing_clear_not_storeBeforeRead`). Theorems directly on the quoted K28 (`CombinePatched`)
+   and K22 (`GetDispatchLayout`) kernel bodies live in `tests/lean/TileScaleLoopLocalAlloc.lean`.
 
 Zero-move: additive module; touches no frozen statements or definitions. -/
 
@@ -139,10 +144,61 @@ theorem eval_index_1d_int (f : Expr.Frame) (nm : Name) (base : Addr) (n idx : Na
   simp only [Expr.lookupView, hreg, hsub, hsel, Expr.read, List.isEmpty_nil, ↓reduceIte,
     hcell, Bool.false_eq_true, Expr.narrow, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-/-- **Positive K28 `DC:294` store-before-read theorem:** writing `topk_ranks[0] = 3` and then
-reading `out[0] = topk_ranks[0]` satisfies `StoreBeforeRead` for **every** arbitrary allocation
-oracle on `topk_ranks` (`[2]`, int32). -/
-theorem k28_topk_store_before_read (c : Cta) (t : Nat) :
+/-- `Exec.havocLocalRegion` (used directly inside `Exec.allocate` and `Exec.allocFx`) agrees
+cell-for-cell with `havocRegion` everywhere. -/
+theorem havocLocalRegion_cell_eq_havocRegion (σ : DistState) (r : Expr.Region)
+    (oracle : Addr → VeriTile.Triton.MemCell) (p : Addr) :
+    (Exec.havocLocalRegion r oracle σ).cell p = (havocRegion σ r oracle).cell p := by
+  by_cases hp : p ∈ Exec.regionCells r
+  · rw [Exec.havocLocalRegion_cell_in r oracle σ hp, havocRegion_mem_in σ r oracle hp]
+  · rw [Exec.havocLocalRegion_cell_out r oracle σ hp, havocRegion_mem_out σ r oracle hp]
+
+/-- **Executor-level havoc theorem:** whenever `Exec.allocate` runs on a `T.alloc_local` record
+`a = ⟨nm, .local sh ty⟩` with `havocLocal = true` (the default, and the branch taken by
+`execStmt`/`stmtFx` on `T.alloc_local`), every cell `p` in the allocated region `r` holds
+`oracle p` in the resulting frame — completely independent of the incoming memory `f.memory`! -/
+theorem exec_allocate_local_havocs (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (nm : Name) (sh ty : Value) (tid : Option Nat) (consts : List (Name × Expr.Scalar))
+    (oracle : Addr → VeriTile.Triton.MemCell) (r : Expr.Region)
+    (hreg : Exec.region { (Allocation.mk nm (.local sh ty)).addr cta (tid.getD 0) 0 with
+        region := ⟨storage nm⟩ } sh ty consts = .ok r) :
+    ∃ f', Exec.allocate storage cta f ⟨nm, .local sh ty⟩ tid consts oracle Bool.true = .ok f' ∧
+      f'.names = (nm, .region r) :: f.names ∧
+      (∀ p, InRegion r p → f'.memory.cell p = oracle p) ∧
+      (∀ p, ¬ InRegion r p → f'.memory.cell p = f.memory.cell p) := by
+  refine ⟨{ f with
+            memory := Exec.havocLocalRegion r oracle f.memory
+            names := (nm, .region r) :: f.names
+            fixed := nm :: f.fixed }, ?_, rfl, ?_, ?_⟩
+  · simp [Exec.allocate, hreg, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  · intro p hp
+    exact Exec.havocLocalRegion_cell_in r oracle f.memory hp
+  · intro p hp
+    exact Exec.havocLocalRegion_cell_out r oracle f.memory hp
+
+/-- **Executor-level read-before-store non-determinism:** for any `T.alloc_local` record that
+resolves to `r`, any cell `p ∈ r`, and any two distinct values `v₁ ≠ v₂`, running `Exec.allocate`
+on the SAME incoming memory `f.memory` with two oracles yields two distinct cell values at `p`
+(at least one of which also differs from whatever `f.memory.cell p` held in the prior iteration). -/
+theorem exec_allocate_local_two_oracles (storage : Name → String) (cta : Cta) (f : Expr.Frame)
+    (nm : Name) (sh ty : Value) (tid : Option Nat) (consts : List (Name × Expr.Scalar))
+    (r : Expr.Region)
+    (hreg : Exec.region { (Allocation.mk nm (.local sh ty)).addr cta (tid.getD 0) 0 with
+        region := ⟨storage nm⟩ } sh ty consts = .ok r)
+    {p : Addr} (hp : InRegion r p) {v₁ v₂ : VeriTile.Triton.MemCell} (hne : v₁ ≠ v₂) :
+    ∃ (o₁ o₂ : Addr → VeriTile.Triton.MemCell) (f₁ f₂ : Expr.Frame),
+      Exec.allocate storage cta f ⟨nm, .local sh ty⟩ tid consts o₁ Bool.true = .ok f₁ ∧
+      Exec.allocate storage cta f ⟨nm, .local sh ty⟩ tid consts o₂ Bool.true = .ok f₂ ∧
+      f₁.memory.cell p = v₁ ∧ f₂.memory.cell p = v₂ ∧ f₁.memory.cell p ≠ f₂.memory.cell p := by
+  obtain ⟨f₁, h₁, -, hin₁, -⟩ := exec_allocate_local_havocs storage cta f nm sh ty tid consts (fun _ => v₁) r hreg
+  obtain ⟨f₂, h₂, -, hin₂, -⟩ := exec_allocate_local_havocs storage cta f nm sh ty tid consts (fun _ => v₂) r hreg
+  exact ⟨fun _ => v₁, fun _ => v₂, f₁, f₂, h₁, h₂, hin₁ p hp, hin₂ p hp, by rw [hin₁ p hp, hin₂ p hp]; exact hne⟩
+
+/-- **Toy instance (positive):** on a synthetic 2-statement sequence writing `topk_ranks[0] = 3`
+and then reading `out[0] = topk_ranks[0]`, `StoreBeforeRead` holds for **every** arbitrary
+allocation oracle on a `[2]` int32 region. (Toy control only — does not discharge K28; quoted K28
+and K22 theorems are in `tests/lean/TileScaleLoopLocalAlloc.lean`.) -/
+theorem toy_store_then_read_ok (c : Cta) (t : Nat) :
     let rTopk : Expr.Region :=
       ⟨⟨.local c t, ⟨"topk_ranks"⟩, 0⟩, Expr.denseAxes [2], .int, Bool.false⟩
     let rOut : Expr.Region :=
@@ -192,10 +248,10 @@ theorem k28_topk_store_before_read (c : Cta) (t : Nat) :
   rw [hEval oracle₁, hEval oracle₂]
   simp [Functor.map, Except.map, DistState.putCell, Function.update]
 
-/-- **Negative control 1 (K28 unstored slot):** storing only `topk_ranks[0] = 3` and reading the
-unstored slot `topk_ranks[1]` into `out[0]` violates `StoreBeforeRead` (witnessed by two oracles
-giving `0 ≠ 7`). -/
-theorem k28_unstored_slot_not_storeBeforeRead (c : Cta) (t : Nat) :
+/-- **Toy instance (negative control 1 — unstored slot):** on a synthetic 2-statement sequence
+storing only `topk_ranks[0] = 3` and reading the unstored slot `topk_ranks[1]` into `out[0]`,
+`StoreBeforeRead` fails (witnessed by two oracles giving `0 ≠ 7`). -/
+theorem toy_unstored_slot_not_storeBeforeRead (c : Cta) (t : Nat) :
     let rTopk : Expr.Region :=
       ⟨⟨.local c t, ⟨"topk_ranks"⟩, 0⟩, Expr.denseAxes [2], .int, Bool.false⟩
     let rOut : Expr.Region :=
@@ -257,9 +313,9 @@ theorem k28_unstored_slot_not_storeBeforeRead (c : Cta) (t : Nat) :
   have hRead := congrArg (fun c => c.readAs .int) hEq
   simp at hRead
 
-/-- **Negative control 2 (K22 `DL:128` without `T.clear`):** reading `is_in_rank[0]` directly
-into `out[0]` without a prior `T.clear` or store violates `StoreBeforeRead` (`0 ≠ 7`). -/
-theorem k22_missing_clear_not_storeBeforeRead (c : Cta) (t : Nat) :
+/-- **Toy instance (negative control 2 — missing clear):** on a synthetic 1-statement read
+`out[0] = is_in_rank[0]` without a prior `T.clear` or store, `StoreBeforeRead` fails (`0 ≠ 7`). -/
+theorem toy_missing_clear_not_storeBeforeRead (c : Cta) (t : Nat) :
     let rInRank : Expr.Region :=
       ⟨⟨.local c t, ⟨"is_in_rank"⟩, 0⟩, Expr.denseAxes [1], .int, Bool.false⟩
     let rOut : Expr.Region :=

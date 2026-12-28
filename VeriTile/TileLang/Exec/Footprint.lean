@@ -835,11 +835,107 @@ theorem stepFx_sound (c : Worker) (s : Statement) : (stepFx s).Sound c where
     rw [hws]
     exact applyWrite_agree w _ _
 
-/-- UNSIGNED (#2596). A local allocation: it binds a region and touches no cell. -/
-def allocFx (c : Worker) (a : Allocation) : Fx := ⟨fun f => allocate c.storage c.cta f a c.tid c.consts, fun _ => ∅, fun _ => ∅⟩
+/-- Cells written by `allocFx`: for a `T.alloc_local` allocation (`havocLocal = true` and
+`a.form = .local sh ty`), the allocated region's cells; empty otherwise. -/
+def allocWrites (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) : Set Addr :=
+  match a.form with
+  | .local sh ty =>
+    if havocLocal then
+      match region { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ } sh ty c.consts with
+      | .ok r => regionCells r
+      | .error _ => ∅
+    else ∅
+  | _ => ∅
 
-private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Allocation) :
-    allocate c.storage c.cta { f with memory := σ } a c.tid c.consts = (fun g => { g with memory := σ }) <$> allocate c.storage c.cta f a c.tid c.consts := by
+private theorem foldl_putCell_cell_ne (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+    (p : Addr) : ∀ (ks : List Nat) (σ : DistState),
+    (∀ k ∈ ks, p ≠ { r.base with offset := r.base.offset + k }) →
+    (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) σ).cell p =
+      σ.cell p
+  | [], _, _ => rfl
+  | k :: ks, σ, hne => by
+    simp only [List.foldl_cons]
+    rw [foldl_putCell_cell_ne r oracle p ks _ (fun j hj => hne j (List.mem_cons_of_mem k hj))]
+    exact DistState.cell_putCell_ne σ (hne k (List.mem_cons_self ..)) _
+
+private theorem foldl_putCell_cell_mem (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+    (p : Addr) : ∀ (ks : List Nat) (σ : DistState),
+    (∃ k ∈ ks, p = { r.base with offset := r.base.offset + k }) →
+    (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) σ).cell p =
+      oracle p
+  | [], _, ⟨_, hm, _⟩ => nomatch hm
+  | k :: ks, σ, ⟨j, hj, hp⟩ => by
+    simp only [List.foldl_cons]
+    by_cases hRest : ∃ m ∈ ks, p = { r.base with offset := r.base.offset + m }
+    · exact foldl_putCell_cell_mem r oracle p ks _ hRest
+    · have hjk : j = k := by
+        rcases List.mem_cons.mp hj with rfl | hmem
+        · rfl
+        · exact absurd ⟨j, hmem, hp⟩ hRest
+      subst hjk
+      rw [foldl_putCell_cell_ne r oracle p ks _ (fun m hm hEq => hRest ⟨m, hm, hEq⟩)]
+      subst hp
+      simp [DistState.putCell, Function.update]
+
+theorem havocLocalRegion_cell_in (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+    (σ : DistState) {p : Addr} (hp : p ∈ regionCells r) :
+    (havocLocalRegion r oracle σ).cell p = oracle p := by
+  obtain ⟨hs, hr, hlo, hhi⟩ := hp
+  refine foldl_putCell_cell_mem r oracle p (List.range (regionSize r)) σ ⟨p.offset - r.base.offset, ?_, ?_⟩
+  · exact List.mem_range.mpr (by omega)
+  · cases p with
+    | mk ps pr po =>
+      cases r with
+      | mk rb _ _ _ =>
+        cases rb with
+        | mk bs br bo =>
+          simp only at hs hr hlo hhi ⊢
+          subst hs; subst hr
+          congr 1
+          omega
+
+theorem havocLocalRegion_cell_out (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+    (σ : DistState) {p : Addr} (hp : p ∉ regionCells r) :
+    (havocLocalRegion r oracle σ).cell p = σ.cell p := by
+  refine foldl_putCell_cell_ne r oracle p (List.range (regionSize r)) σ fun k hk hEq => hp ?_
+  have hlt := List.mem_range.mp hk
+  subst hEq
+  exact ⟨rfl, rfl, Nat.le_add_right _ _, Nat.add_lt_add_left hlt _⟩
+
+private theorem foldl_putCell_within (c : Worker) (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+    (hv : ViewName.Visible c.agent r.base) : ∀ (ks : List Nat) (σ : DistState),
+    Within c σ (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) σ)
+  | [], σ => within_refl c σ
+  | k :: ks, σ => by
+    simp only [List.foldl_cons]
+    have hq : ViewName.Visible c.agent { r.base with offset := r.base.offset + k } := hv
+    exact within_trans (within_putCell hq _) (foldl_putCell_within c r oracle hv ks _)
+
+private theorem foldl_putCell_sameLocal (a : Agent) (r : Region) (oracle : Addr → VeriTile.Triton.MemCell) :
+    ∀ (ks : List Nat) (σ τ : DistState), DistState.SameLocal a σ τ →
+    DistState.SameLocal a
+      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) σ)
+      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) τ)
+  | [], _, _, h => h
+  | k :: ks, σ, τ, h => by
+    simp only [List.foldl_cons]
+    refine foldl_putCell_sameLocal a r oracle ks _ _ ?_
+    exact sameLocal_trans (sameLocal_symm (DistState.sameLocal_putCell σ _ _ a))
+      (sameLocal_trans h (DistState.sameLocal_putCell τ _ _ a))
+
+/-- UNSIGNED (#2596, #2804 gap 2 option (c)). A local allocation: binds a region, and when
+`havocLocal = true` on `AllocForm.local` (`T.alloc_local`), havocs its cells with
+`c.localAllocOracle` (write footprint `allocWrites c a havocLocal`). -/
+def allocFx (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) : Fx :=
+  ⟨fun f => allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal,
+   fun _ => ∅,
+   fun _ => allocWrites c a havocLocal⟩
+
+private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Allocation)
+    (havocLocal : Bool := Bool.false) (hNoHavoc : havocLocal = Bool.false := by rfl) :
+    allocate c.storage c.cta { f with memory := σ } a c.tid c.consts c.localAllocOracle havocLocal =
+      (fun g => { g with memory := σ }) <$> allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal := by
+  subst hNoHavoc
   unfold allocate
   repeat' split
   all_goals simp_all [Functor.map, Except.map, bind, Except.bind, pure, Except.pure]
@@ -854,40 +950,179 @@ private theorem region_base {base : Addr} {sh ty : Value} {cs : List (Name × Sc
   all_goals rfl
 
 private theorem allocate_shape (c : Worker) (f f' : Frame) (a : Allocation)
-    (h : allocate c.storage c.cta f a c.tid c.consts = .ok f') : f'.memory = f.memory ∧
-      ∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨ r.base = { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ } := by
+    (havocLocal : Bool := Bool.true)
+    (h : allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal = .ok f') :
+    (∀ p, p ∉ allocWrites c a havocLocal → f'.memory.cell p = f.memory.cell p) ∧
+    (∀ n r, (n, Scalar.region r) ∈ f'.names → (n, Scalar.region r) ∈ f.names ∨
+      r.base = { a.addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage a.name⟩ }) := by
+  rcases a with ⟨aname, aform⟩
   unfold allocate at h
-  simp only at h
-  split at h
-  all_goals try split_ifs at h
-  all_goals
-    obtain ⟨sd, hsd, h⟩ := bind_ok h
-    try cases hsd
-  all_goals
-    obtain ⟨r, hr, h⟩ := bind_ok h
-    cases h
-  all_goals
-  refine ⟨rfl, fun n r' hm => ?_⟩
-  simp only [List.mem_cons, Prod.mk.injEq, Scalar.region.injEq] at hm
-  rcases hm with ⟨-, rfl⟩ | hm
-  · exact .inr (region_base hr)
-  · exact .inl hm
+  cases aform with
+  | shared sh ty | fragment sh ty =>
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+    cases hr : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+    | error e => rw [hr] at h; cases h
+    | ok r =>
+      rw [hr] at h; cases h
+      refine ⟨fun _ _ => rfl, fun n r' hm => ?_⟩
+      simp only [List.mem_cons, Prod.mk.injEq, Scalar.region.injEq] at hm
+      rcases hm with ⟨-, rfl⟩ | hm
+      · exact .inr (region_base hr)
+      · exact .inl hm
+  | «local» sh ty =>
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+    cases hr : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+    | error e => rw [hr] at h; cases h
+    | ok r =>
+      rw [hr] at h; cases h
+      refine ⟨fun p hp => ?_, fun n r' hm => ?_⟩
+      · cases havocLocal
+        · rfl
+        · exact havocLocalRegion_cell_out r c.localAllocOracle f.memory (by simpa [allocWrites, hr] using hp)
+      · simp only [List.mem_cons, Prod.mk.injEq, Scalar.region.injEq] at hm
+        rcases hm with ⟨-, rfl⟩ | hm
+        · exact .inr (region_base hr)
+        · exact .inl hm
+  | var ty init =>
+    simp only at h
+    split at h
+    all_goals try split_ifs at h
+    all_goals
+      obtain ⟨sd, hsd, h⟩ := bind_ok h
+      try cases hsd
+    all_goals
+      obtain ⟨r, hr, h⟩ := bind_ok h
+      cases h
+    all_goals
+      refine ⟨fun _ _ => rfl, fun n r' hm => ?_⟩
+      simp only [List.mem_cons, Prod.mk.injEq, Scalar.region.injEq] at hm
+      rcases hm with ⟨-, rfl⟩ | hm
+      · exact .inr (region_base hr)
+      · exact .inl hm
+  | barrier _ | reducer _ _ _ _ =>
+    simp [Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
 
-theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.agent (a.addr c.cta (c.tid.getD 0) 0)) :
-    (allocFx c a).Sound c where
+private theorem allocate_noHavoc_mem (c : Worker) (f f' : Frame) (a : Allocation)
+    (h : allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle Bool.false = .ok f') :
+    f'.memory = f.memory := by
+  rcases a with ⟨aname, aform⟩
+  unfold allocate at h
+  cases aform with
+  | shared sh ty | fragment sh ty | «local» sh ty =>
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+    cases hr : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+    | error e => rw [hr] at h; cases h
+    | ok r => rw [hr] at h; cases h; rfl
+  | var ty init =>
+    simp only at h
+    split at h
+    all_goals try split_ifs at h
+    all_goals
+      obtain ⟨sd, hsd, h⟩ := bind_ok h
+      try cases hsd
+    all_goals
+      obtain ⟨r, hr, h⟩ := bind_ok h
+      cases h
+    all_goals rfl
+  | barrier _ | reducer _ _ _ _ =>
+    simp [Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+
+theorem allocWrites_space (c : Worker) (a : Allocation) (havocLocal : Bool) {p : Addr}
+    (hp : p ∈ allocWrites c a havocLocal) : p.space = (a.addr c.cta (c.tid.getD 0) 0).space := by
+  unfold allocWrites at hp
+  cases h : a.form <;> simp [h] at hp
+  cases havocLocal <;> simp at hp
+  split at hp
+  · rename_i r hr
+    rw [hp.1, region_base hr]
+  · simp at hp
+
+theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.agent (a.addr c.cta (c.tid.getD 0) 0))
+    (havocLocal : Bool := Bool.true) :
+    (allocFx c a havocLocal).Sound c where
   keeps f f' h hr := by
-    obtain ⟨-, hn⟩ := allocate_shape c f f' a hr
+    obtain ⟨-, hn⟩ := allocate_shape c f f' a havocLocal hr
     intro n r hm
     rcases hn n r hm with hm | hb
     · exact h n r hm
     · unfold ViewName.Visible at ha ⊢; rw [hb]; exact ha
-  frame f f' hr p _ := by rw [(allocate_shape c f f' a hr).1]
-  within f f' _ hr := by rw [(allocate_shape c f f' a hr).1]; exact within_refl c _
+  frame f f' hr p hp := (allocate_shape c f f' a havocLocal hr).1 p hp
+  within f f' _ hr := by
+    rcases a with ⟨aname, aform⟩
+    simp only [allocFx] at hr
+    unfold allocate at hr
+    cases aform with
+    | shared sh ty | fragment sh ty =>
+      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hr
+      cases hr_reg : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+      | error e => rw [hr_reg] at hr; cases hr
+      | ok r => rw [hr_reg] at hr; cases hr; exact within_refl c _
+    | «local» sh ty =>
+      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hr
+      cases hr_reg : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+      | error e => rw [hr_reg] at hr; cases hr
+      | ok r =>
+        rw [hr_reg] at hr; cases hr
+        cases havocLocal
+        · exact within_refl c _
+        · have hv : ViewName.Visible c.agent r.base := by
+            unfold ViewName.Visible at ha ⊢; rw [region_base hr_reg]; exact ha
+          exact foldl_putCell_within c r c.localAllocOracle hv _ _
+    | var ty init =>
+      simp only at hr
+      split at hr
+      all_goals try split_ifs at hr
+      all_goals
+        obtain ⟨sd, hsd, hr⟩ := bind_ok hr
+        try cases hsd
+      all_goals
+        obtain ⟨r, hr_reg, hr⟩ := bind_ok hr
+        cases hr
+      all_goals exact within_refl c _
+    | barrier _ | reducer _ _ _ _ =>
+      simp [Bind.bind, Except.bind] at hr
   determine f σ _ hsl := by
-    refine ⟨rfl, rfl, fun f' hr => ⟨σ, ?_, fun _ h => h.elim, ?_⟩⟩
-    · have hr' : allocate c.storage c.cta f a c.tid c.consts = .ok f' := hr
-      simp only [allocFx, allocate_congr, hr', Functor.map, Except.map]
-    · rw [(allocate_shape c f f' a hr).1]; exact hsl
+    refine ⟨rfl, rfl, fun f' hr => ?_⟩
+    rcases a with ⟨aname, aform⟩
+    simp only [allocFx] at hr ⊢
+    unfold allocate at hr ⊢
+    cases aform with
+    | shared sh ty | fragment sh ty =>
+      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hr ⊢
+      cases hr_reg : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+      | error e => rw [hr_reg] at hr; cases hr
+      | ok r =>
+        rw [hr_reg] at hr; cases hr
+        exact ⟨σ, by simp, fun _ h => by simp [allocWrites] at h, hsl⟩
+    | «local» sh ty =>
+      simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hr ⊢
+      cases hr_reg : region { (Allocation.mk aname _).addr c.cta (c.tid.getD 0) 0 with region := ⟨c.storage aname⟩ } sh ty c.consts with
+      | error e => rw [hr_reg] at hr; cases hr
+      | ok r =>
+        rw [hr_reg] at hr; cases hr
+        cases havocLocal
+        · exact ⟨σ, by simp, fun _ h => by simp [allocWrites] at h, hsl⟩
+        · refine ⟨havocLocalRegion r c.localAllocOracle σ, by simp, fun p hp => ?_,
+            foldl_putCell_sameLocal c.agent r c.localAllocOracle _ _ _ hsl⟩
+          have hp' : p ∈ regionCells r := by simpa [allocWrites, hr_reg] using hp
+          simp only [↓reduceIte]
+          rw [havocLocalRegion_cell_in r c.localAllocOracle f.memory hp',
+              havocLocalRegion_cell_in r c.localAllocOracle σ hp']
+    | var ty init =>
+      simp only at hr ⊢
+      split at hr
+      all_goals try split_ifs at hr
+      all_goals
+        obtain ⟨sd, hsd, hr⟩ := bind_ok hr
+        try cases hsd
+      all_goals
+        obtain ⟨r, hr_reg, hr⟩ := bind_ok hr
+        cases hr
+      all_goals
+        refine ⟨σ, ?_, fun _ h => by simp [allocWrites] at h, hsl⟩
+        simp_all [Bind.bind, Except.bind, Pure.pure, Except.pure]
+    | barrier _ | reducer _ _ _ _ =>
+      simp [Bind.bind, Except.bind] at hr
 
 /-- UNSIGNED (#2596). Every contract the executor builds is sound and runs as the selected agent. -/
 def ContractsSound (ctx : Worker) : Prop :=
@@ -1175,7 +1410,7 @@ noncomputable def stmtFx (ctx : Worker) :
     Statement → (lib : Ops.Library := Ops.libraryAt ctx.mode ctx.support ctx.rounding) → Fx
   | .assign (.variable n) (.call callee args), _ =>
     match ctx.allocs.find? (·.name == n) with
-    | some a => allocFx ctx a
+    | some a => allocFx ctx a (callee == `T.alloc_local)
     | none => stepFx (.assign (.variable n) (.call callee args))
   | .invoke n args, lib => invokeFx ctx (.invoke n args) lib
   | .loop bs iter args code, lib =>
@@ -1271,7 +1506,7 @@ theorem stmtFx_sound (ctx : Worker) (hk : ContractsSound ctx) (ha : AllocsScoped
       | (simp only [stmtFx]
          split
          · rename_i a hfind
-           exact allocFx_sound ctx a (ha a (List.mem_of_find?_eq_some hfind))
+           exact allocFx_sound ctx a (ha a (List.mem_of_find?_eq_some hfind)) _
          · exact stepFx_sound _ _)
   | .annotate .. => stepFx_sound _ _
   | .update .. => stepFx_sound _ _

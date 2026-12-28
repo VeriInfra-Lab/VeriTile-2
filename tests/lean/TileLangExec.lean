@@ -202,7 +202,7 @@ private def below : Value := .binary .lt (.ident `i) (.ident `n)
 private noncomputable def counterRun (cond : Value) (ss : List Statement) : Except String Expr.Scalar :=
   do
     let f := {loopFrame with names := (`n, Expr.Scalar.integer 3) :: loopFrame.names}
-    let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString), []⟩ f
+    let out ← Exec.execStmt ({ mode := .tileLang, rounding := .triv, support := supportConservative, allocs := [], cta := cta, storage := (·.toString), consts := [] } : Exec.Context) f
       (.whileLoop cond ss)
     let some v := out.names.lookup `i | throw "lost counter"
     return v
@@ -219,7 +219,7 @@ example : counterRun below [inc, inc] = .error "expected a final unit counter in
 
 -- The shared walker executes exactly the selected arm and propagates errors.
 private noncomputable def branchRun (cond : Value) : Except String Expr.Scalar := do
-  let out ← Exec.execStmt ⟨.tileLang, .triv, supportConservative, [], cta, (·.toString), []⟩ loopFrame
+  let out ← Exec.execStmt ({ mode := .tileLang, rounding := .triv, support := supportConservative, allocs := [], cta := cta, storage := (·.toString), consts := [] } : Exec.Context) loopFrame
     (.branch cond [inc] [inc, inc])
   let some v := out.names.lookup `i | throw "lost counter"
   return v
