@@ -1239,30 +1239,375 @@ theorem k23CpmIn_of_counts {C r d T : Nat} {σ : DistState} {v : Nat → Nat}
   have h2 := psum_nat_nonneg v k
   exact ⟨by omega, by omega⟩
 
-#axiomsClean altInv_initial
-#axiomsClean take_snoc_len
-#axiomsClean getElem?_snoc_ge
-#axiomsClean AltInv.step
-#axiomsClean Run.altInv
-#axiomsClean AltInv.first_lt
-#axiomsClean issN_le_own
-#axiomsClean mem_take_filterMap
-#axiomsClean genK23_ret_before
-#axiomsClean genK23_first_before
-#axiomsClean genK23_noRace114S
-#axiomsClean nw_nw
-#axiomsClean s113_step
-#axiomsClean s111_s113
-#axiomsClean psum_congr
-#axiomsClean psum_nat_nonneg
-#axiomsClean psum_nat_mono
-#axiomsClean k23CpmIn_of_cells
-#axiomsClean k23CpmIn_of_counts
-#print axioms Run.altInv
-#print axioms genK23_ret_before
-#print axioms genK23_first_before
-#print axioms genK23_noRace114S
-#print axioms s111_s113
-#print axioms k23CpmIn_of_counts
+/-! ## Round 90 B, item 2 by program state: which segment is the `DD:113` store and which is `DD:116`
+
+A loop run keeps the frame's names (`iteration` restores them), so the channel loop of a CTA
+`bx ≥ 1` start walk either fails or leaves `dstFrameB` with a new memory. Its next step is then
+`.finish` or the `DD:114` arrival with continuation `qB114`, at *every* memory
+(`genK23_startB_next_any`). So the program states of such a thread are its start, the arrival
+group, `qB114`, the return group and `qB115`, in this order. `genK23_stageInv` records, in every
+run, the state at which each of the thread's segments ran: its start segment (`DD:102`–`DD:113`),
+the `qB114` segment, or the `qB115` segment (`DD:115`–`DD:117`), and a `qB115` segment comes after
+the thread's `DD:114` return. -/
+
+theorem bind_ok90 {α β : Type} {X : Except String α} {k : α → Except String β} {d : β}
+    (h : X >>= k = .ok d) : ∃ a, X = .ok a ∧ k a = .ok d := by
+  cases X with
+  | error e => cases h
+  | ok a => exact ⟨a, rfl, h⟩
+
+theorem iter_scope_shape (body : Fx) : ∀ (xs : List (List (Name × Expr.Scalar))) (f g : Expr.Frame),
+    (Fx.iter (fun b => Fx.scope b body) xs).run f = .ok g → ∃ m, g = {f with memory := m}
+  | [], f, g, h => ⟨f.memory, by cases h; rfl⟩
+  | x :: xs, f, g, h => by
+    obtain ⟨g1, h1, h2⟩ := bind_ok90 h
+    obtain ⟨a1, -, h3⟩ := bind_ok90 h1
+    cases h3
+    obtain ⟨m, rfl⟩ := iter_scope_shape body xs _ g h2
+    exact ⟨m, rfl⟩
+
+/-- Round 90. **The channel loop keeps the frame's names**: if its run succeeds, only the memory
+changed. -/
+theorem chanLoopW_shape {N E C T r bx tx : Nat} {lib : Ops.Library} {g g' : Expr.Frame}
+    (h : (stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) lib).run g = .ok g') :
+    ∃ m, g' = {g with memory := m} := by
+  rw [chanLoopW_eq] at h
+  have e : (stmtFx (genArgs N E C T r bx tx).worker (.loop [`channel_id] `T.serial
+      [.pos (.ident `warp_id), .pos (.ident `num_channels), .pos (.ident `num_warps)] (chanBody tx)) lib).run g =
+      loopPlan g ⟨.serial, [⟨`channel_id, .ident `warp_id, .ident `num_channels, .ident `num_warps⟩], chanBody tx⟩ >>=
+        fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib)) plan).run g :=
+    rfl
+  rw [e] at h
+  obtain ⟨plan, -, h2⟩ := bind_ok90 h
+  exact iter_scope_shape _ plan g g' h2
+
+/-- CANDIDATE (round 90, item 2). **The next step of a CTA `bx ≥ 1` start, at every memory**: it
+is `.finish` (the walk fails) or the `DD:114` arrival `SyncCut.half ⟨r, [bx]⟩ 128 0` with
+continuation `qB114`. No input premise. -/
+theorem genK23_startB_next_any (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {pc : Except String Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some pc) (σ : DistState) :
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).next pc σ = .finish ∨
+    ((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).next pc σ =
+      .emitGroup ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ []
+        (fun _ => .ok (qB114 N E C A T r bx tx)) := by
+  rcases pc with e | p
+  · left
+    rw [genK23_program plan env σ₀ hr hbx htx]
+    rfl
+  cases hl : (stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) (genLib plan N E C T r bx tx)).run
+      (dstFrameB N E C A T r bx tx σ none) with
+  | error e =>
+    left
+    have hw := genK23_startB_walk plan env σ₀ hN hS hr h1 hbx htx hs σ
+    rw [hl] at hw
+    rw [genK23_program plan env σ₀ hr hbx htx]
+    show ((Unroll.walk _ _ _ _).run _ >>= fun fr => Unroll.cutIn _ _ (Nested.resume _ fr.2) fr.1).toOption.getD .finish = _
+    rw [hw]
+    rfl
+  | ok g' =>
+    right
+    obtain ⟨m', rfl⟩ := chanLoopW_shape hl
+    have hw := genK23_startB_walk plan env σ₀ hN hS hr h1 hbx htx hs σ
+    rw [hl, ok_bind'] at hw
+    obtain ⟨fr, -, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hs
+    have hn : SyncCut.threadsOf (dstFrameB N E C A T r bx tx σ none).names = .ok 128 := rfl
+    have hk : SyncCut.phaseOf (dstFrameB N E C A T r bx tx σ none).names = .ok 0 := rfl
+    have hc : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume (Cursor.start (wFrame r bx tx fr)
+          (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [])
+          (sync :: (bxRestW tx).drop 3 ++ ([] ++ [])))
+        {dstFrameB N E C A T r bx tx σ none with memory := m'} =
+        .ok (.emitGroup ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ []
+          (fun _ => .ok (qB114 N E C A T r bx tx))) := by
+      rw [Unroll.cutIn_resume _ _ _ _ (fun s ss h => by cases h; rfl)]
+      show (Cursor.start {dstFrameB N E C A T r bx tx σ none with memory := m'} ((bxRestW tx).drop 3 ++ ([] ++ []))
+        []).resolveCut sync (genArgs N E C T r bx tx).worker.agent (genArgs N E C T r bx tx).signalRegion = _
+      rw [show sync = Cursor.syncThreads from rfl, Cursor.resolveCut_syncThreads, worker_agent, genAgent,
+        Cursor.resolveBlockBarrier_thread (threads := 128) (k := 0) hn hk]
+      rfl
+    rw [genK23_program plan env σ₀ hr hbx htx]
+    show ((Unroll.walk _ _ _ _).run _ >>= fun fr => Unroll.cutIn _ _ (Nested.resume _ fr.2) fr.1).toOption.getD .finish = _
+    rw [hw]
+    simp only [Walk.leaf, Unroll.check, hc]
+    exact (congrArg (fun x => (Except.toOption x).getD Next.finish) hc).trans rfl
+
+/-- Round 90. The segment occurrence agent `a` leaves at program state `pc` from memory `m`. -/
+def segOcc {P : Type} (l : Launch P) (a : Agent) (pc : P) (m : DistState) : Occurrence :=
+  .segment a (((l.program a).segment pc).reads m) (((l.program a).segment pc).writes m)
+
+/-- Round 90. Some position before `n` of `h` holds the `DD:114` return of `a`. -/
+def RetBefore (a : Agent) (r bx : Nat) (h : History) (n : Nat) : Prop :=
+  ∃ jr < n, (h[jr]? >>= Occurrence.event?) = some (a, SyncCut.half ⟨r, [bx]⟩ 128 1)
+
+theorem RetBefore.mono {a : Agent} {r bx : Nat} {H X : History} {n n' : Nat} (h : RetBefore a r bx H n)
+    (hn : n ≤ H.length) (hn' : n ≤ n') : RetBefore a r bx (H ++ X) n' := by
+  obtain ⟨jr, hj, e⟩ := h
+  exact ⟨jr, by omega, by rw [List.getElem?_append_left (by omega)]; exact e⟩
+
+/-- Round 90. **The program-state invariant of thread `genAgent r bx tx` of a CTA `bx ≥ 1`.**
+`pc`: its state is the start (before any segment), the arrival group, `qB114`, the return group,
+or `qB115` (after its return). `seg`: each of its segments ran at its start (as its first
+segment), at `qB114`, or at `qB115` after its return. -/
+structure StageInv (l : Launch (Except String Cursor)) (N E C A T r bx tx : Nat)
+    (s : Config (Except String Cursor)) : Prop where
+  pc : ∀ c, s.pc (genAgent r bx tx) = some c →
+    (∃ pc, c = .ready pc ∧ l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) s.history = 0) ∨
+    c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ [] (fun _ => .ok (qB114 N E C A T r bx tx)) ∨
+    c = .ready (.ok (qB114 N E C A T r bx tx)) ∨
+    c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1, .noValue⟩ [] (fun _ => .ok (qB115 N E C A T r bx tx)) ∨
+    (c = .ready (.ok (qB115 N E C A T r bx tx)) ∧ RetBefore (genAgent r bx tx) r bx s.history s.history.length)
+  seg : ∀ n o, s.history[n]? = some o → isSegOf (genAgent r bx tx) o = Bool.true →
+    ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) (s.history.take n) = 0 ∧
+        o = segOcc l (genAgent r bx tx) pc m) ∨
+      o = segOcc l (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m ∨
+      (o = segOcc l (genAgent r bx tx) (.ok (qB115 N E C A T r bx tx)) m ∧
+        RetBefore (genAgent r bx tx) r bx s.history n)
+
+section Stage
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- Round 90. A `seg` record at a position of `H` stays a record of `H ++ X`. -/
+theorem stage_seg_lt {l : Launch (Except String Cursor)} {N E C A T r bx tx : Nat} {H X : History}
+    (hseg : ∀ n o, H[n]? = some o → isSegOf (genAgent r bx tx) o = Bool.true →
+      ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) (H.take n) = 0 ∧
+          o = segOcc l (genAgent r bx tx) pc m) ∨
+        o = segOcc l (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m ∨
+        (o = segOcc l (genAgent r bx tx) (.ok (qB115 N E C A T r bx tx)) m ∧
+          RetBefore (genAgent r bx tx) r bx H n))
+    {n : Nat} {o : Occurrence} (hlt : n < H.length) (hn : (H ++ X)[n]? = some o)
+    (ho : isSegOf (genAgent r bx tx) o = Bool.true) :
+      ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) ((H ++ X).take n) = 0 ∧
+          o = segOcc l (genAgent r bx tx) pc m) ∨
+        o = segOcc l (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m ∨
+        (o = segOcc l (genAgent r bx tx) (.ok (qB115 N E C A T r bx tx)) m ∧
+          RetBefore (genAgent r bx tx) r bx (H ++ X) n) := by
+  rw [List.getElem?_append_left hlt] at hn
+  rw [List.take_append_of_le_length hlt.le]
+  obtain ⟨m, h | h | ⟨h, hr⟩⟩ := hseg n o hn ho
+  · exact ⟨m, .inl h⟩
+  · exact ⟨m, .inr (.inl h)⟩
+  · exact ⟨m, .inr (.inr ⟨h, hr.mono hlt.le le_rfl⟩)⟩
+
+/-- Round 90. Appending occurrences that are not segments of `a` keeps the `seg` records. -/
+theorem stage_seg_append {l : Launch (Except String Cursor)} {N E C A T r bx tx : Nat} {H X : History}
+    (hseg : ∀ n o, H[n]? = some o → isSegOf (genAgent r bx tx) o = Bool.true →
+      ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) (H.take n) = 0 ∧
+          o = segOcc l (genAgent r bx tx) pc m) ∨
+        o = segOcc l (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m ∨
+        (o = segOcc l (genAgent r bx tx) (.ok (qB115 N E C A T r bx tx)) m ∧
+          RetBefore (genAgent r bx tx) r bx H n))
+    (hX : ∀ o ∈ X, isSegOf (genAgent r bx tx) o = Bool.false) :
+    ∀ n o, (H ++ X)[n]? = some o → isSegOf (genAgent r bx tx) o = Bool.true →
+      ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) ((H ++ X).take n) = 0 ∧
+          o = segOcc l (genAgent r bx tx) pc m) ∨
+        o = segOcc l (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m ∨
+        (o = segOcc l (genAgent r bx tx) (.ok (qB115 N E C A T r bx tx)) m ∧
+          RetBefore (genAgent r bx tx) r bx (H ++ X) n) := by
+  intro n o hn ho
+  rcases Nat.lt_or_ge n H.length with hlt | hge
+  · exact stage_seg_lt hseg hlt hn ho
+  · rw [List.getElem?_append_right hge] at hn
+    rw [hX o (List.mem_of_getElem? hn)] at ho
+    cases ho
+
+theorem segN_append_nonseg {a : Agent} {H X : History} (hX : ∀ o ∈ X, isSegOf a o = Bool.false) :
+    segN a (H ++ X) = segN a H := by
+  have h0 : X.countP (isSegOf a) = 0 := List.countP_eq_zero.2 (fun o ho h => by rw [hX o ho] at h; cases h)
+  rw [segN, List.countP_append, h0, Nat.add_zero]; rfl
+
+/-- CANDIDATE (round 90, item 2). **One step keeps the program-state invariant.** -/
+theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128)
+    {s u : Config (Except String Cursor)} {ch : Choice}
+    (inv : StageInv (genK23Launch plan env σ₀ N E C A T) N E C A T r bx tx s)
+    (move : step (genK23Launch plan env σ₀ N E C A T) s ch u) :
+    StageInv (genK23Launch plan env σ₀ N E C A T) N E C A T r bx tx u := by
+  cases move with
+  | @segment b pc seg mem atPC code owner _ _ =>
+    have hseg := stage_seg_append (X := [Occurrence.segment b (seg.reads s.mem) (seg.writes s.mem)]) inv.seg
+    by_cases e : b = genAgent r bx tx
+    · subst e
+      have hlen : (s.history ++ [Occurrence.segment (genAgent r bx tx) (seg.reads s.mem) (seg.writes s.mem)]).take
+          s.history.length = s.history := take_snoc_len _ _
+      have hnew : ∀ n o, (s.history ++ [Occurrence.segment (genAgent r bx tx) (seg.reads s.mem) (seg.writes s.mem)])[n]? = some o →
+          s.history.length ≤ n → n = s.history.length ∧ o = segOcc (genK23Launch plan env σ₀ N E C A T)
+            (genAgent r bx tx) pc s.mem := fun n o hn hge => by
+        obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+        subst code; exact ⟨rfl, rfl⟩
+      rcases inv.pc _ atPC with ⟨pc0, e0, hs0, hz⟩ | e0 | e0 | e0 | ⟨e0, hret⟩
+      · injection e0 with e0
+        subst e0
+        refine ⟨fun c hc => ?_, fun n o hn ho => ?_⟩
+        · simp only [Function.update_self] at hc
+          rcases genK23_startB_next_any plan env σ₀ hN hS hr h1 hbx htx hs0 s.mem with hf | hf <;>
+            rw [hf] at hc <;> simp [Next.cursor] at hc
+          exact .inr (.inl hc.symm)
+        · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+          · exact stage_seg_lt inv.seg hlt hn ho
+          · obtain ⟨rfl, rfl⟩ := hnew n o hn hge
+            exact ⟨s.mem, .inl ⟨pc, hs0, by rw [hlen]; exact hz, rfl⟩⟩
+      · cases e0
+      · cases e0
+        refine ⟨fun c hc => ?_, fun n o hn ho => ?_⟩
+        · simp only [Function.update_self] at hc
+          rw [genK23_syncB114_return plan env σ₀ hr hbx htx s.mem] at hc
+          simp [Next.cursor] at hc
+          exact .inr (.inr (.inr (.inl hc.symm)))
+        · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+          · exact stage_seg_lt inv.seg hlt hn ho
+          · obtain ⟨rfl, rfl⟩ := hnew n o hn hge
+            exact ⟨s.mem, .inr (.inl rfl)⟩
+      · cases e0
+      · cases e0
+        refine ⟨fun c hc => ?_, fun n o hn ho => ?_⟩
+        · simp only [Function.update_self] at hc
+          rw [genK23_finishB plan env σ₀ hr hbx htx s.mem] at hc
+          simp [Next.cursor] at hc
+        · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+          · exact stage_seg_lt inv.seg hlt hn ho
+          · obtain ⟨rfl, rfl⟩ := hnew n o hn hge
+            exact ⟨s.mem, .inr (.inr ⟨rfl, hret.mono le_rfl le_rfl⟩)⟩
+    · have hab : genAgent r bx tx ≠ b := fun h => e h.symm
+      have hX : ∀ o ∈ [Occurrence.segment b (seg.reads s.mem) (seg.writes s.mem)],
+          isSegOf (genAgent r bx tx) o = Bool.false := fun o ho => by
+        simp at ho; subst ho; simp [isSegOf, e]
+      refine ⟨fun c hc => ?_, hseg hX⟩
+      simp only [Function.update_of_ne hab] at hc
+      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h | h | h | ⟨h, hret⟩
+      · exact .inl ⟨pc0, e0, hs0, by rw [segN_append_nonseg hX]; exact hz⟩
+      · exact .inr (.inl h)
+      · exact .inr (.inr (.inl h))
+      · exact .inr (.inr (.inr (.inl h)))
+      · exact .inr (.inr (.inr (.inr ⟨h, hret.mono le_rfl (by simp)⟩)))
+  | @fire b h t k final values atPC owned events =>
+    have hh : final.history = s.history ++ (h :: t).map (.issued b) := fireGroup_history events
+    have hX : ∀ o ∈ (h :: t).map (Occurrence.issued b), isSegOf (genAgent r bx tx) o = Bool.false := fun o ho => by
+      obtain ⟨x, -, rfl⟩ := List.mem_map.1 ho; rfl
+    have hseg := stage_seg_append inv.seg hX
+    refine ⟨fun c hc => ?_, fun n o hn ho => by simp only [hh] at hn ⊢; exact hseg n o hn ho⟩
+    by_cases e : b = genAgent r bx tx
+    · subst e
+      simp only [Function.update_self, Option.some.injEq] at hc
+      subst hc
+      rcases inv.pc _ atPC with ⟨pc0, e0, -, -⟩ | e0 | e0 | e0 | ⟨e0, -⟩
+      · cases e0
+      · cases e0
+        exact .inr (.inr (.inl rfl))
+      · cases e0
+      · cases e0
+        refine .inr (.inr (.inr (.inr ⟨rfl, s.history.length, ?_, ?_⟩)))
+        · show s.history.length < final.history.length
+          rw [hh]; simp
+        · show (final.history[s.history.length]? >>= Occurrence.event?) = _
+          rw [hh, List.getElem?_append_right le_rfl]
+          simp [Occurrence.event?]
+      · cases e0
+    · have hab : genAgent r bx tx ≠ b := fun h => e h.symm
+      simp only [Function.update_of_ne hab] at hc
+      show _ ∨ _
+      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | h' | h' | ⟨h', hret⟩
+      · exact .inl ⟨pc0, e0, hs0, by show segN _ final.history = 0; rw [hh, segN_append_nonseg hX]; exact hz⟩
+      · exact .inr (.inl h')
+      · exact .inr (.inr (.inl h'))
+      · exact .inr (.inr (.inr (.inl h')))
+      · exact .inr (.inr (.inr (.inr ⟨h', by
+          show RetBefore _ r bx final.history final.history.length
+          rw [hh]; exact hret.mono le_rfl (by simp)⟩)))
+  | deliver outstanding bound counter ordered disjointSignal access free =>
+    rename_i pre post o b old
+    have hX : ∀ o' ∈ [Occurrence.delivered o.owner o.transfer o.start], isSegOf (genAgent r bx tx) o' = Bool.false :=
+      fun o' ho => by simp at ho; subst ho; rfl
+    refine ⟨fun c hc => ?_, stage_seg_append inv.seg hX⟩
+    rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | h' | h' | ⟨h', hret⟩
+    · exact .inl ⟨pc0, e0, hs0, by show segN _ (s.history ++ _) = 0; rw [segN_append_nonseg hX]; exact hz⟩
+    · exact .inr (.inl h')
+    · exact .inr (.inr (.inl h'))
+    · exact .inr (.inr (.inr (.inl h')))
+    · exact .inr (.inr (.inr (.inr ⟨h', hret.mono le_rfl (by simp)⟩)))
+
+/-- CANDIDATE (round 90, item 2). **The program-state invariant holds in every run.** -/
+theorem genK23_stageInv {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128)
+    {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    StageInv (genK23Launch plan env σ₀ N E C A T) N E C A T r bx tx f := by
+  suffices ∀ s, StageInv (genK23Launch plan env σ₀ N E C A T) N E C A T r bx tx s → ∀ {sched f},
+      Run (genK23Launch plan env σ₀ N E C A T) s sched f →
+        StageInv (genK23Launch plan env σ₀ N E C A T) N E C A T r bx tx f from
+    this _ ⟨fun c hc => ?_, fun n o hn => by simp [Launch.initial] at hn⟩ run
+  · simp only [Launch.initial, Option.map_eq_some_iff] at hc
+    obtain ⟨pc, hpc, rfl⟩ := hc
+    exact .inl ⟨pc, rfl, hpc, rfl⟩
+  · intro s hs sched f run
+    induction run with
+    | nil => exact hs
+    | cons st _ ih => exact ih (hs.step plan env σ₀ hN hS hr h1 hbx htx st)
+
+end Stage
+
+/-- CANDIDATE (round 90, item 2). **No `DataRace` pair between a thread's first segment and a segment
+of a thread of the same CTA `bx ≥ 1` after that thread's `DD:114` return**: `genK23_noRace114S` with
+the return found by `RetBefore`. -/
+theorem genK23_noRace114R (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {i j : Nat} {oi : Occurrence}
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hi0 : segN (genAgent r bx t) (f.history.take i) = 0)
+    (hpj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx))
+    (hret : RetBefore (genAgent r bx tx) r bx f.history j) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  obtain ⟨jr, hjj, hjr⟩ := hret
+  obtain ⟨ob, hob, heb, -⟩ := genK23_prog_of_event plan env σ₀ run
+    (by intro t' e; rw [half1_eq] at e; cases e) hjr
+  have trB := trace_split_at hob
+  rw [heb] at trB
+  simp only [Option.toList_some, List.singleton_append] at trB
+  have ord := genK23_order114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx trB t ht
+  obtain ⟨ia, -, hia⟩ := mem_take_filterMap ord
+  have hii := (genK23_first_before plan env σ₀ run hoi hsi hi0 hia).1
+  have hpi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t) := by
+    rw [hoi]; cases oi <;> simp_all [isSegOf, Occurrence.program?]
+  exact genK23_noRace114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hia hjr hpi hii hpj hjj
+
+/-- CANDIDATE (round 90, item 2). **The `DD:114` barrier separates a thread's first segment from
+every `qB115` segment of its CTA `bx ≥ 1`**, positional premises discharged. In every run from the
+int32 range whose trace satisfies `K23LinkB`, let position `i` hold the first segment of thread `t`
+(its start segment, `DD:102`–`DD:113`) and position `j` any segment of thread `tx` of the same CTA.
+Then `j` ran at `tx`'s start (as its first segment) or at `qB114`, or `i` and `j` are not the two
+positions of a `DataRace` at any cell. The `qB115` segment of `tx = 0` is the `DD:115`–`DD:117`
+tail. The two other cases are item 9: two start segments, and the `qB114` segment. -/
+theorem genK23_noRace114T (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {i j : Nat} {oi oj : Occurrence}
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hi0 : segN (genAgent r bx t) (f.history.take i) = 0)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r bx tx) oj = Bool.true) :
+    (∃ m pc, (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some pc ∧
+        segN (genAgent r bx tx) (f.history.take j) = 0 ∧
+        oj = segOcc (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) pc m) ∨
+      (∃ m, oj = segOcc (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ok (qB114 N E C A T r bx tx)) m) ∨
+      ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+        x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+        ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  obtain ⟨m, ⟨pc, hs, hz, e⟩ | e | ⟨-, hret⟩⟩ :=
+    (genK23_stageInv plan env σ₀ hN hS hr h1 hbx htx run).seg j oj hoj hsj
+  · exact .inl ⟨m, pc, hs, hz, e⟩
+  · exact .inr (.inl ⟨m, e⟩)
+  · have hpj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx) := by
+      rw [hoj]; cases oj <;> simp_all [isSegOf, Occurrence.program?]
+    exact .inr (.inr (genK23_noRace114R plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hoi hsi hi0
+      hpj hret))
 
 end VeriTile.Bench.DeepEP.GeneratedK23
