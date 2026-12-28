@@ -103,10 +103,15 @@ launch from `k22WMemTk tk` under `hrng`, `hc`, `hesc` and `hDL` only:
 `k22_generated_drf_of_noEarlyFinish` with `K22NoEarlyFinish` discharged by writer 2's
 `GeneratedLayout.k22_noEarlyFinish tk env0 initH hc`. `k22_generated_drf_nonvacuous'` is its
 non-vacuity: `hrng` holds for `k22WTkDemo`, and the conclusion has a run with a non-empty history
-under `hrng` and `hc`. `hc` and `hesc` are `#guard` evaluation checks (#3025 proves them as
-theorems, not landed); `hDL` is proved by #3022 (not landed).
+under `hrng` and `hc`. **Round 66:** `k22_generated_drf_nonvacuousJoint` states, from the binders
+of `k22_generated_drf` and no other premise, its conclusion together with writer 2's witness
+`k22_generated_drf_nonvacuousRun` (#2915, merged): a run of the same launch from the same initial
+configuration whose history holds a conflicting pair of two threads (a plain store and a plain load
+of one cell) ordered by `HB` through the fired DL-85 wait. `hc` and `hesc` are `#guard` evaluation
+checks (#3025 proves them as theorems, not landed); `hDL` is proved by #3022 (not landed).
 
-**Restrictions (from the premise review of `pinnedBWB`; they carry over unchanged).**
+**Restrictions (from the premise review of `pinnedBWB`, with the corrections of the premise review
+of `k22_generated_drf`, item 6).**
 - the fixed layout `k22WL tk`: 8 ranks, 64 tokens, 32 experts, top-8, 256 threads, 8 expert CTAs
   and 1 rank CTA;
 - rank 0 only, on the one-rank memory `k22WMemTk tk`, where every cell other than `topk_idx` is
@@ -117,8 +122,9 @@ theorems, not landed); `hDL` is proved by #3022 (not landed).
   initial counts are 0; every other field of `env0` is arbitrary);
 - the barrier-inserted program only (`k22WCfg = {}`: the DL-85 barriers; `k22WClear = {}`: own-row
   clears and the clear barriers, `RankClearBarrier`);
-- the hand side starts at the hand initial configuration `u0 = (k22Launch (k22WL tk) 0 {}).initial
-  initH`, for every `initH`;
+- only rank-0 agents, 1-D thread coordinates: the thread table maps only rank 0's agents (agents
+  of other ranks have no entry and run the blocked program), and a thread's coordinates are
+  `threadCoord [tx, 0, 0]`, warp `tx / 32`;
 - `hc` and `hesc` rest on `#guard` (writer 2's module) until #3025 lands, and `hDL` is open until
   #3022 lands.
 
@@ -2015,5 +2021,29 @@ theorem k22_generated_drf_nonvacuous' :
             k22WClear).initial (k22WMemTk tk)) sched final ∧ final.history ≠ [] :=
   ⟨k22_generated_drf_nonvacuous.1, fun tk hrng env0 initH hc =>
     (k22_generated_drf_nonvacuous.2 tk hrng env0 initH hc).1⟩
+
+/-- UNSIGNED (round 66, candidate). **`k22_generated_drf` together with its non-vacuity witness**
+(premise-review item 4 on #2597). From the binders of `k22_generated_drf` and no other premise: the
+generated launch is `DRF` from `k22WMemTk tk`, and a run of that same launch from its initial
+configuration (writer 2's `k22_generated_drf_nonvacuousRun`, 515 steps) holds two plain accesses of
+one cell by different threads, one a store, in the shape of `DataRace` but ordered by `HB`, so `DRF`
+excludes that pair because of the DL-85 wait and not because the run is blocked. -/
+theorem k22_generated_drf_nonvacuousJoint (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels)
+    (hDL : VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.DL135StepScoped) :
+    DRF (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+      (k22WMemTk tk) ∧
+    ∃ sched s, Run (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+        k22WClear) ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+          k22WClear).initial (k22WMemTk tk)) sched s ∧
+      ∃ i j x y p k k' m m', i < j ∧ s.history[i]? = some x ∧ s.history[j]? = some y ∧
+        x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+        ¬ Mode.AtomicFor x.owner y.owner m m' ∧ x.owner ≠ y.owner ∧
+        HB (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+          s.history p i j :=
+  ⟨k22_generated_drf tk hrng env0 initH hc hesc hDL,
+    GeneratedLayout.k22_generated_drf_nonvacuousRun tk hrng env0 hc⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer
