@@ -150,6 +150,14 @@ private def refusalOf (p : Program) : String :=
 private def senderWhile (p : Program) : List Statement := ((arms p).1.find? isWhile).toList
 private def receiverWhile (p : Program) : List Statement := ((arms p).2.find? isWhile).toList
 
+/-- In K25/K26, `token_idx` is a `T.alloc_var("int32")` declared before the sender `while` and
+updated inside a branch arm (`if not is_token_in_rank[...]: token_idx += 1`). Supplying that outer
+cell declaration lets the isolated fragment pass `#2940`'s branch-arm check just as the whole kernel does. -/
+private def tokenIdxDecl : Statement :=
+  .assign (.variable `token_idx) (.call `T.alloc_var [.pos (.string "int32")])
+private def tokenIdxInit : Statement := .assign (.variable `token_idx) (.integer 0)
+private def withTokenIdx (ss : List Statement) : List Statement := tokenIdxDecl :: tokenIdxInit :: ss
+
 /- Each sender arm has one outer `while` (K25 `DD:332`, K26 `DD:601`), and its body declares
 `chunk_token_idx` and `dst_slot_idx`. K25's inner loop also declares the int64 `idx_value`
 (loaded at `DD:383`) and the float32 `weight_value` (loaded at `DD:395`); K26 has no topk
@@ -163,14 +171,14 @@ fields. -/
 `while`. K26's sender loop lowers; K25's stopped inside it at the int64 `idx_value`
 declaration until #2804 P1 admitted the int64/float32 cells. The receiver loops lower in
 both (`DD:451`, `DD:693`). -/
-#guard result (senderWhile NcAdmission.k26Original) == "accepted"
+#guard result (withTokenIdx (senderWhile NcAdmission.k26Original)) == "accepted"
 -- #2804 P1: the int64 and float32 scalars are admitted.
-#guard result (senderWhile NcAdmission.k25Original) == "accepted"
-#guard result (int32L (senderWhile NcAdmission.k25Original)) == "accepted"
+#guard result (withTokenIdx (senderWhile NcAdmission.k25Original)) == "accepted"
+#guard result (withTokenIdx (int32L (senderWhile NcAdmission.k25Original))) == "accepted"
 #guard [NcAdmission.k25Original, NcAdmission.k26Original].all fun p =>
   result (receiverWhile p) == "accepted"
-#guard (lowered (senderWhile NcAdmission.k26Original)).toOption.map (·.allocs.map (·.name)) ==
-  some [`chunk_token_idx, `dst_slot_idx]
+#guard (lowered (withTokenIdx (senderWhile NcAdmission.k26Original))).toOption.map (·.allocs.map (·.name)) ==
+  some [`token_idx, `chunk_token_idx, `dst_slot_idx]
 
 /- The whole launch bodies. Before #2804 P1, K25 stopped at the int64 scalar above, and K26
 (and K25 with its scalars read as int32) at the receiver arm's `total_offset`, stored only

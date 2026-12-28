@@ -182,6 +182,16 @@ theorem gemm_execCta {sh : GemmShape} (cfg : GemmConfig sh) (R : RoundingModel)
     omega
   unfold Program.execCta Exec.prepare
   rw [specialized_accepted, context, ha]
+  have hcb : ∀ (outer : List Name), Scale.checkArmBindings outer
+      [.assign (.variable `A_shared) (.call `T.alloc_shared [.pos (.list [.integer bm, .integer bk]), .pos (.ident `T.float16)]),
+       .assign (.variable `B_shared) (.call `T.alloc_shared [.pos (.list [.integer bk, .integer bn]), .pos (.ident `T.float16)]),
+       .assign (.variable `C_local) (.call `T.alloc_fragment [.pos (.list [.integer bm, .integer bn]), .pos (.ident `T.float32)]),
+       .invoke `T.clear [.pos (.ident `C_local)],
+       .loop [`k] `T.Pipelined
+         [.pos (.call `T.ceildiv [.pos (.integer sh.K), .pos (.integer bk)]),
+          .keyword `num_stages (.integer cfg.numStages)] (body bm bn bk),
+       .invoke `T.copy [.pos (.ident `C_local), .pos (point `C `by `bx bm bn)]] = .ok () :=
+    fun outer => Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   suffices go : (do
       let after ← Exec.execStmts ctx f
         [.invoke `T.clear [.pos (.ident `C_local)],
@@ -190,10 +200,12 @@ theorem gemm_execCta {sh : GemmShape} (cfg : GemmConfig sh) (R : RoundingModel)
             .keyword `num_stages (.integer cfg.numStages)] (body bm bn bk),
          .invoke `T.copy [.pos (.ident `C_local),.pos (point `C `by `bx bm bn)]]
       pure after.memory) = Except.ok actual by
+    simp only [bm, bn, bk, body, point] at hcb
     simp only [bm, bn, bk, tilelangGemmProgram, tilelangGemmTemplate, Params.preludeOf,
       Params.readPrelude, tensorsAt, runCta, List.all, List.filterMap, List.drop, List.length,
       List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.zip, List.nil_append,
       gx, gy, beq_self_eq_true, Bool.and_true, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+    simp only [hcb, bind, Except.bind, pure, Except.pure]
     simp [hr, show (`B == `A) = Bool.false from rfl, cfg.gridN_pos, xhi, cfg.gridM_pos, yhi, List.lookup,
       List.mapM.loop, List.reverse, List.reverseAux, Exec.region, bind, Except.bind, pure, Except.pure]
     exact go

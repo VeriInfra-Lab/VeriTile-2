@@ -85,6 +85,7 @@ def armRebindList (cells armOuter bound : List Name) : List Statement → Option
     let cells' := match s with | .assign (.variable n) (.call `T.alloc_var _) => n :: cells | _ => cells
     let added := match s with
       | .branch _ a b => armBindsList cells a ++ armBindsList cells b
+      | .whileLoop _ body | .role _ body => armBindsList cells body
       | _ => armOwnBinds s
     (armRebind cells armOuter bound s).or (armRebindList cells' armOuter (added ++ bound) ss)
 end
@@ -163,6 +164,7 @@ def armEscapeList (cells bound : List Name) : List Statement → Option Name
       | _ => none
     let added := match s with
       | .branch _ a b => armBindsList cells a ++ armBindsList cells b
+      | .whileLoop _ body | .role _ body => armBindsList cells body
       | _ => armOwnBinds s
     inner.or (escape.or (armEscapeList cells' (added ++ bound) ss))
 end

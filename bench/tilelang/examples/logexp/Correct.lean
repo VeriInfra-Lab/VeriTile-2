@@ -143,8 +143,10 @@ theorem prepare_bound (g : Bool) (M B : Nat) (hM : 0 < M ∧ M ≤ 2^31) :
   have h2 : decide (M ≤ 2^31) = Bool.true := decide_eq_true hM.2
   have h3 : 0 < M ∧ M ≤ 2147483648 := ⟨hM.1, by simpa using hM.2⟩
   have hn : (`Consts == `X) = Bool.false := rfl
+  have hcb : ∀ g', Scale.checkArmBindings [`X, `Consts, `Y, `i] [loopOf g' B] = .ok () := by
+    intro g'; cases g' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds _ rfl
   cases g <;> simp (config := {decide := Bool.true}) [bound, h1, h2, h3, tensorsAt, Exec.region,
-    Expr.denseAxes, Params.preludeOf, Params.readPrelude, tensorsOf, addr, List.lookup, hn,
+    Expr.denseAxes, Params.preludeOf, Params.readPrelude, tensorsOf, addr, List.lookup, hn, hcb,
     List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
 
 

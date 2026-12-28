@@ -165,6 +165,53 @@ private def execPrepareResult (body : List Statement) : String :=
 #guard execPrepareResult [onC [set `b 2], setVar `y `b] == s!"{Scale.armEscapeRefusal}: b"
 #guard execPrepareResult [onC [set `b 2], set `b 3, setVar `y `b] == "accepted"
 
+/-! ## F2 regression tests (`while` and `T.ws` role bodies extend enclosing `bound`) -/
+
+private def whileBindB : List Statement :=
+  [set `i 0,
+   .whileLoop (.binary .lt (.ident `i) (.integer 2)) [set `b 1, .update (.variable `i) .add (.integer 1)],
+   .branch (.binary .lt (.ident `tx) (.integer 1)) [set `b 5] [.assign (.index `A [.atIndex (.integer 0)]) (.ident `b)]]
+
+private def whileArmBindB : List Statement :=
+  [set `i 0,
+   .whileLoop (.binary .lt (.ident `i) (.integer 2)) [onD [set `b 1], .update (.variable `i) .add (.integer 1)],
+   .branch (.binary .lt (.ident `tx) (.integer 1)) [set `b 5] [.assign (.index `A [.atIndex (.integer 0)]) (.ident `b)]]
+
+private def roleBindB : List Statement :=
+  [.role (.integer 0) [set `b 1],
+   .branch (.binary .lt (.ident `tx) (.integer 1)) [set `b 5] [.assign (.index `A [.atIndex (.integer 0)]) (.ident `b)]]
+
+private def forBindB : List Statement :=
+  [.loop [`j] `T.serial [.pos (.integer 2)] [set `b 1],
+   .branch (.binary .lt (.ident `tx) (.integer 1)) [set `b 5] [.assign (.index `A [.atIndex (.integer 0)]) (.ident `b)]]
+
+private def execPrepareScaleResult (body : List Statement) : String :=
+  match Exec.prepare (directProgram .tileScale body) 0 with
+  | .ok _ => "accepted"
+  | .error e => e
+
+-- Probes 14, 15, 21: plain names bound in `while` or `role` stay bound after the block, so a later
+-- branch arm rebinding `b` is refused across `checkArmBindings`, `scopedBody`, `threadBody`, `Exec.prepare`.
+#guard (match Scale.checkArmBindings [] whileBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard (match Scale.scopedBody .tileScale [] whileBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard threadBodyResult whileBindB == s!"{Scale.armRebindRefusal}: b"
+#guard execPrepareScaleResult whileBindB == s!"{Scale.armRebindRefusal}: b"
+#guard (match Scale.checkArmBindings [] whileArmBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard (match Scale.scopedBody .tileScale [] whileArmBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard execPrepareScaleResult whileArmBindB == s!"{Scale.armRebindRefusal}: b"
+#guard (match Scale.checkArmBindings [] roleBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard (match Scale.scopedBody .tileScale [] roleBindB with | .error e => e | .ok _ => "accepted") ==
+  s!"{Scale.armRebindRefusal}: b"
+#guard execPrepareResult roleBindB == s!"{Scale.armRebindRefusal}: b"
+#guard execPrepareScaleResult roleBindB == s!"{Scale.armRebindRefusal}: b"
+-- Control (probe 17): `for` drops its iteration scope, so `b` bound inside `for` is not bound after it.
+#guard (match Scale.checkArmBindings [] forBindB with | .error e => e | .ok _ => "accepted") == "accepted"
+
 /-! ## DeepEP K22–K28 inventory check (`checkArmBindings = .ok ()` on all 7 kernels) -/
 
 private def programArmCheckOk (p : Program) : Bool :=

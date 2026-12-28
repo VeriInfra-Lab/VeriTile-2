@@ -874,6 +874,9 @@ private theorem execForward_unfold (R : RoundingModel) (m n : Nat) (hasBias : Bo
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
   have hp : decide (0 < m) = true := decide_eq_true (Nat.zero_lt_of_lt row.isLt)
   have h3 : decide (m ≤ 2 ^ 31) = true := decide_eq_true hm
+  have hcb : ∀ (b : Bool) (outer : List Name),
+      Scale.checkArmBindings outer (forwardBody n b) = .ok () := by
+    intro b outer; cases b <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases hasBias <;> (
     simp only [forwardKernel, forwardBiasTemplate, forwardNoBiasTemplate,
       forwardInitNames, forwardInitFixed, reg1, reg2, addr, Exec.region,
@@ -882,7 +885,7 @@ private theorem execForward_unfold (R : RoundingModel) (m n : Nat) (hasBias : Bo
       beq_self_eq_true, Bool.and_true, ↓reduceIte,
       Bool.false_eq_true, List.nil_append, List.cons_append, List.drop,
       List.length, List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-      List.zip, bind, pure, Except.bind, Except.pure]
+      List.zip, hcb, bind, pure, Except.bind, Except.pure]
     simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
       List.reverseAux, bind, pure, Except.bind, Except.pure])
 
@@ -1600,24 +1603,69 @@ private theorem execBackwardX_unfold (R : RoundingModel) (m n : Nat) (hm : m ≤
           (execTileLangStmt R (bwdXAllocList n) ⟨0, [row.val]⟩)
           ⟨s, bwdXInitNames m n row, bwdXInitFixed, some (.real R)⟩
         pure f.memory) := by
-  rw [backwardX_execCta]
-  unfold Program.execCta Exec.prepare
-  rw [backwardXKernel_accepted m n, backwardXKernel_context m n, backwardXKernel_allocations m n]
-  have hempty1 : (`T.empty == `T.const || `T.empty == `T.dynamic) = false := rfl
-  have hempty2 : (`T.empty == `T.empty) = true := rfl
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
   have hp : decide (0 < m) = true := decide_eq_true (Nat.zero_lt_of_lt row.isLt)
   have h3 : decide (m ≤ 2 ^ 31) = true := decide_eq_true hm
-  simp only [backwardXKernel, backwardXTemplate, bwdXInitNames, bwdXInitFixed, reg1, reg2, addr,
-    Exec.region, Params.preludeOf, Params.readPrelude,
-    tensorsAt, runCta, Exec.execStmts_fold, execTileLangStmt,
-    List.all, List.filterMap, hp, hempty1, hempty2, h1, h3, beq_self_eq_true,
-    Bool.and_true, ↓reduceIte, Bool.false_eq_true,
-    List.nil_append, List.cons_append, List.drop, List.length,
-    List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-    List.zip, bind, pure, Except.bind, Except.pure]
-  simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
-    List.reverseAux, bind, pure, Except.bind, Except.pure]
+  let pre : List Statement := [
+    .annotate `DY (.list [.integer m, .integer n]) (.ident `T.float32),
+    .annotate `X (.list [.integer m, .integer n]) (.ident `T.float32),
+    .annotate `W (.list [.integer n]) (.ident `T.float32),
+    .annotate `Mean (.list [.integer m]) (.ident `T.float32),
+    .annotate `Rstd (.list [.integer m]) (.ident `T.float32),
+    .assign (.variable `DX) (.call `T.empty [.pos (.list [.integer m, .integer n]), .pos (.ident `T.float32)])]
+  have hDef : (backwardXKernel m n).definition = .direct ⟨`layernorm_backward_x,
+      [.required `DY, .required `X, .required `W, .required `Mean, .required `Rstd],
+      pre ++ [.kernel [.pos (.integer m), .keyword `threads (.integer 128)] [`row] (backwardXBody n),
+              .ret (.ident `DX)]⟩ := rfl
+  have hMode : (backwardXKernel m n).mode = .tileLang := rfl
+  have hpreOf : Params.preludeOf (pre ++
+      [.kernel [.pos (.integer m), .keyword `threads (.integer 128)] [`row] (backwardXBody n),
+       .ret (.ident `DX)]) = pre := rfl
+  have hten : tensorsAt (fun x => x.toString) 0
+      [.required `DY, .required `X, .required `W, .required `Mean, .required `Rstd] pre =
+      .ok [(`DY, reg2 (addr `DY 0) m n), (`X, reg2 (addr `X 0) m n), (`W, reg1 (addr `W 0) n),
+           (`Mean, reg1 (addr `Mean 0) m), (`Rstd, reg1 (addr `Rstd 0) m), (`DX, reg2 (addr `DX 0) m n)] := by
+    have hpre : Params.readPrelude {} pre = .ok {
+        annotations := [
+          (`DY, .list [.integer m, .integer n], .ident `T.float32),
+          (`X, .list [.integer m, .integer n], .ident `T.float32),
+          (`W, .list [.integer n], .ident `T.float32),
+          (`Mean, .list [.integer m], .ident `T.float32),
+          (`Rstd, .list [.integer m], .ident `T.float32)]
+        created := [(`DX, .list [.integer m, .integer n], .ident `T.float32)] } := rfl
+    unfold tensorsAt; rw [hpre]
+    simp [pre, List.all, List.filterMap, List.lookup, List.mapM, List.mapM.loop,
+      List.reverse, List.reverseAux, List.length, Exec.region, Expr.denseAxes,
+      reg1, reg2, addr, name_str_beq, bind, pure, Except.bind, Except.pure]
+  have hcb : Scale.checkArmBindings [`DY, `X, `W, `Mean, `Rstd, `DX, `row] (backwardXBody n) = .ok () :=
+    Scale.checkArmBindings_of_noBranchPlainBinds _ rfl
+  have hnodup : ([`DY, `X, `W, `Mean, `Rstd, `DX, `row] : List Name).Nodup := by decide
+  have hprep : Exec.prepare (backwardXKernel m n) 0 = .ok
+      ⟨[m], [`row],
+       [(`DY, reg2 (addr `DY 0) m n), (`X, reg2 (addr `X 0) m n), (`W, reg1 (addr `W 0) n),
+        (`Mean, reg1 (addr `Mean 0) m), (`Rstd, reg1 (addr `Rstd 0) m), (`DX, reg2 (addr `DX 0) m n)],
+       bwdXAllocList n, backwardXBody n⟩ := by
+    unfold Exec.prepare
+    rw [backwardXKernel_accepted m n, hDef, backwardXKernel_context m n, backwardXKernel_allocations m n]
+    dsimp only [bind, pure, Except.bind, Except.pure]
+    rw [hpreOf, List.drop_left]
+    dsimp only [List.all, List.mapM, List.mapM.loop, List.reverse, List.reverseAux,
+      bind, pure, Except.bind, Except.pure]
+    rw [hp, h3]
+    simp only [Bool.and_true, ↓reduceIte]
+    rw [hten]
+    dsimp only [List.map, List.nil_append, List.cons_append, bind, pure, Except.bind, Except.pure]
+    rw [if_pos hnodup, hcb]
+    rfl
+  rw [backwardX_execCta]
+  unfold Program.execCta
+  rw [hMode, hprep]
+  simp only [bwdXInitNames, bwdXInitFixed,
+    runCta, Exec.execStmts_fold, execTileLangStmt,
+    List.all, List.length, List.zip, List.zipWith, List.map, List.flatMap, List.cons_append, List.nil_append,
+    h1, show decide (row.val < m) = true from decide_eq_true row.isLt,
+    beq_self_eq_true, Bool.and_true, ↓reduceIte, bind, pure, Except.bind, Except.pure]
+  rfl
 
 private theorem bwdXPrepLoop_run (R : RoundingModel) (cta : Cta) (m n : Nat) (row : Fin m)
     (xRow dyRow w : Row n) (muVal rstdVal : ℝ) (σ : DistState)
@@ -2342,6 +2390,9 @@ private theorem execBackwardAffine_unfold (R : RoundingModel) (m n : Nat) (hasBi
   have h1 : decide (0 < s.numRanks) = true := decide_eq_true hr
   have hp : decide (0 < n) = true := decide_eq_true (Nat.zero_lt_of_lt col.isLt)
   have h3 : decide (n ≤ 2 ^ 31) = true := decide_eq_true hn
+  have hcb : ∀ (b : Bool) (outer : List Name),
+      Scale.checkArmBindings outer (backwardAffineBody m b) = .ok () := by
+    intro b outer; cases b <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases hasBias <;> (
     simp only [backwardAffineKernel, backwardAffineBiasTemplate, backwardAffineNoBiasTemplate,
       bwdAffInitNames, bwdAffInitFixed, reg1, reg2, addr, Exec.region,
@@ -2350,7 +2401,7 @@ private theorem execBackwardAffine_unfold (R : RoundingModel) (m n : Nat) (hasBi
       beq_self_eq_true, Bool.and_true, ↓reduceIte,
       Bool.false_eq_true, List.nil_append, List.cons_append, List.drop,
       List.length, List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.lookup,
-      List.zip, bind, pure, Except.bind, Except.pure]
+      List.zip, hcb, bind, pure, Except.bind, Except.pure]
     simp [name_str_beq, Expr.denseAxes, List.mapM.loop, List.reverse,
       List.reverseAux, bind, pure, Except.bind, Except.pure])
 

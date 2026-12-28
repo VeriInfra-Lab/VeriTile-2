@@ -593,7 +593,8 @@ private theorem runK7LikeExec (p : Program) (fname : Lean.Name) (body : List Sta
         .assign (.variable `GatherIndex) (.call `T.empty [.pos (.list [.integer outLen]), .pos (.ident `T.int32)]),
         .kernel [.pos (.integer total), .keyword `threads (.integer 1)] [`offset] body,
         .ret (.ident `GatherIndex)] })
-    (halloc : p.allocations = .ok []) :
+    (halloc : p.allocations = .ok [])
+    (harm : Scale.checkArmBindings [`ScatterIndex, `GatherIndex, `offset] body = .ok ()) :
     p.execCta R support ⟨0, [offset.val]⟩ s =
       (do let f ← Exec.execStmts ⟨.tileLang, R, support, [], ⟨0, [offset.val]⟩, fun n => n.toString, []⟩
             (k7Frame R total outLen offset.val s) body
@@ -615,10 +616,14 @@ private theorem runK7LikeExec (p : Program) (fname : Lean.Name) (body : List Sta
        (`GatherIndex, vecView `GatherIndex outLen .int)], [], body⟩ := by
     unfold Exec.prepare
     rw [hacc, hp, hctx, halloc]
-    simp only [Params.preludeOf, Exec.tensorsAt, hpre, Exec.region,
+    simp only [Params.preludeOf, Exec.tensorsAt, hpre, Exec.region, Expr.denseAxes,
       List.length, List.all, List.filterMap, List.mapM, List.mapM.loop, List.reverse,
+      List.reverseAux, List.drop, List.lookup, List.map, List.nil_append, List.cons_append,
       hgridOK.1, hgridOK.2, Bool.and_true, ↓reduceIte,
-      Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true]
+      Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true,
+      show (`GatherIndex == `ScatterIndex) = Bool.false from rfl,
+      show decide ([`ScatterIndex, `GatherIndex, `offset] : List Lean.Name).Nodup = Bool.true from rfl,
+      harm]
     rfl
   unfold Program.execCta
   rw [hmode, hprep]
@@ -701,7 +706,8 @@ theorem k7_gather_index_cta (R : RoundingModel) (support : Ops.GemmSupport)
     `gather_index_kernel (k7GatherIndexBody topk rowStart rowEnd) R support
     total outLen htPos (Nat.le_of_lt htLt) s hr offset rfl
     (k7GatherIndexBound_accepted total topk rowStart rowEnd outLen) rfl
-    (k7GatherIndexBound_allocations total topk rowStart rowEnd outLen)]
+    (k7GatherIndexBound_allocations total topk rowStart rowEnd outLen)
+    (Scale.checkArmBindings_of_noBranchPlainBinds _ rfl)]
   unfold k7GatherIndexBody
   rw [Exec.execStmts_cons, Exec.execStmt_assign]
   have hs_eval : Expr.eval (k7Frame R total outLen offset.val s)
@@ -869,7 +875,8 @@ theorem k7_gather_index_neg_drop_row_start_disagrees (R : RoundingModel) (suppor
       `gather_index_neg_drop_row_start (k7GatherIndexNegDropRowStartBody topk rowStart rowEnd) R support
       total outLen htPos (Nat.le_of_lt htLt) s hr offset rfl
       (k7GatherIndexNegDropRowStartBound_accepted total topk rowStart rowEnd outLen) rfl
-      (k7GatherIndexNegDropRowStartBound_allocations total topk rowStart rowEnd outLen)]
+      (k7GatherIndexNegDropRowStartBound_allocations total topk rowStart rowEnd outLen)
+      (Scale.checkArmBindings_of_noBranchPlainBinds _ rfl)]
     unfold k7GatherIndexNegDropRowStartBody
     rw [Exec.execStmts_cons, Exec.execStmt_assign]
     have hs_eval : Expr.eval (k7Frame R total outLen offset.val s)
@@ -920,7 +927,8 @@ theorem k7_gather_index_neg_no_topk_div_disagrees (R : RoundingModel) (support :
       `gather_index_neg_no_topk_div (k7GatherIndexNegNoTopkDivBody rowStart rowEnd) R support
       total outLen htPos (Nat.le_of_lt htLt) s hr offset rfl
       (k7GatherIndexNegNoTopkDivBound_accepted total rowStart rowEnd outLen) rfl
-      (k7GatherIndexNegNoTopkDivBound_allocations total rowStart rowEnd outLen)]
+      (k7GatherIndexNegNoTopkDivBound_allocations total rowStart rowEnd outLen)
+      (Scale.checkArmBindings_of_noBranchPlainBinds _ rfl)]
     unfold k7GatherIndexNegNoTopkDivBody
     rw [Exec.execStmts_cons, Exec.execStmt_assign]
     have hs_eval : Expr.eval (k7Frame R total outLen offset.val s)
