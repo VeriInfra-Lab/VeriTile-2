@@ -27,8 +27,11 @@ for `num_tokens_*`.
 So no committed run of these memories fires the `DD:70` wait unless some step writes a `nat` into
 `k23W00`; the kernel's code has no such step (informal, `K23SigFrame`). The witness memories model
 the barrier words as `int` cells, while the release reads them as `nat` counters. A witness for `tr`
-needs a memory whose `barrier_signal` words are `nat` cells, and a run constructed on it; neither is
-here. -/
+needs a memory whose `barrier_signal` words are `nat` cells: `sigNat σ` below, with the post-store
+twin `genK23_order70_postStore_N2_sig` on `sigNat (itrBool oneMem)`. The run that satisfies `tr`
+there is not constructed: it needs the same `barrier_signal` frame (the word must still be a `nat`
+cell when the release fires), the `.ok` start of all 256 CTA 0 threads, and the segment and group
+steps of each thread through `DD:70`. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -235,6 +238,64 @@ theorem genK23_N2_itrZero_tr_false (e : Dist.Launch Unit) (σ₀ : DistState)
     (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) : False :=
   genK23_N2_tr_false e σ₀ k23N2_itrZeroRange (itrBool_zeroMem_notNat _) hF run hr tr
 
+/-! ## A memory whose release words are `nat` cells
+
+`sigNat σ` is `σ` with every `barrier_signal` cell the `nat` `0`, the DL-140 word counters as the
+release reads them. The refutation above does not apply there (`sigNat_word`), and the post-store
+theorem has a twin on `sigNat (itrBool oneMem)`. Whether `tr` is satisfiable there is not shown:
+it needs a run that takes all 256 CTA 0 threads through `DD:70`, which is not constructed here. -/
+
+/-- Round 89 C. The memory `σ` with every `barrier_signal` cell the `nat` `0`. -/
+def sigNat (σ : DistState) : DistState :=
+  {σ with cell := fun a => if a.region = ⟨"barrier_signal"⟩ then VeriTile.Triton.MemCell.of .nat 0
+    else σ.cell a}
+
+theorem sigNat_ne (σ : DistState) {a : Addr} (h : a.region ≠ ⟨"barrier_signal"⟩) :
+    (sigNat σ).cell a = σ.cell a := by simp [sigNat, h]
+
+/-- Round 89 C. At `sigNat σ` the release word `k23W00` is the `nat` `0`. -/
+theorem sigNat_word (σ : DistState) : ((sigNat σ).cell k23W00).readAs .nat = some 0 := by
+  simp [sigNat, k23W00, BlocksCut.wordOn, view]
+
+theorem sig_ne_col {a : Addr} (h : a.region ∈ k23ColRegions) : a.region ≠ ⟨"barrier_signal"⟩ := by
+  intro he; rw [he] at h; simp [k23ColRegions] at h
+
+theorem sig_ne_nt {a : Addr} (h : ¬ NotNT a) : a.region ≠ ⟨"barrier_signal"⟩ := by
+  intro he; exact h (.inr (by rw [he]; simp [k23NT]))
+
+/-- Round 89 C. The stored value of a global cell is the same at `sigNat σ` and at `σ`. -/
+theorem k23SV_sigNat (N E : Nat) (σ : DistState) {q : Addr} {t : Nat} (hq : q.space = .global t) :
+    k23SV N E (sigNat σ) q = k23SV N E σ q := by
+  simp only [k23SV, k23SrcAddr, hq]
+  split <;> rw [sigNat_ne _ (by simp)]
+
+/-- CANDIDATE (round 89 C). **The int32 range holds of `sigNat (itrBool oneMem)` at `N = 2`** with
+`B = 1`: it reads no `barrier_signal` cell. -/
+theorem k23N2_sigOneRange : K23Range 2 2 1 1 (sigNat (itrBool oneMem)) := by
+  obtain ⟨h1, h2, h3, h4⟩ := k23N2_itrOneRange
+  exact ⟨fun r tx q hr htx hq => by rw [sigNat_ne _ (sig_ne_col (k23Col_region hq))]; exact h1 r tx q hr htx hq,
+    fun q hq => by rw [sigNat_ne _ (sig_ne_nt hq)]; exact h2 q hq, h3, h4⟩
+
+/-- CANDIDATE (round 89 C). **`genK23_order70_postStore_N2_itr` on `sigNat (itrBool oneMem)`**:
+the same conclusion (stored value the int32 `1`) from the memory whose release words are `nat`
+cells. Its premise `tr` is not shown satisfiable. -/
+theorem genK23_order70_postStore_N2_sig (e : Dist.Launch Unit) (σ₀ : DistState)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (sigNat (itrBool oneMem))) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post)
+    {r' tx' : Nat} (hr' : r' < 2) (htx' : tx' < 128)
+    (hpre : K23Pre87 2 2 r' tx' f.trace (f.pc (genAgent r' 0 tx'))) :
+    (tx' < 2 / 2 → ∀ j < 2, f.mem.cell (pebAddr 2 2 r' tx' j) = .of .int (1 : Int)) ∧
+    (tx' = r' → ∀ j < 2, f.mem.cell (prbAddr 2 r' tx' j) = .of .int (1 : Int)) := by
+  obtain ⟨h1, h2⟩ := genK23_order70_postStore_closedF _ _ σ₀ k23N2_hN k23N2_sizes
+    (k23Plan_sat 2 1 1) (by norm_num) (k23N2_roster_sat e σ₀) k23N2_sigOneRange run hr tr hr' htx' hpre
+  have hv : ∀ q, q.space = .global r' → k23SV 2 2 (sigNat (itrBool oneMem)) q = .of .int (1 : Int) :=
+    fun q hq => (k23SV_sigNat 2 2 _ hq).trans ((k23SV_itrBool 2 2 oneMem hq).trans (k23N2_oneRange.2 _))
+  exact ⟨fun hlt j hj => (h1 hlt (by omega) j hj).trans (hv _ rfl),
+    fun ht j hj => (h2 ht j hj).trans (hv _ rfl)⟩
+
 #axiomsClean k23Rel00_mid
 #axiomsClean Run.k23_first
 #axiomsClean k23_step_word_read
@@ -245,7 +306,12 @@ theorem genK23_N2_itrZero_tr_false (e : Dist.Launch Unit) (σ₀ : DistState)
 #axiomsClean genK23_N2_itrZero_tr_wordWritten
 #axiomsClean genK23_N2_itrOne_tr_false
 #axiomsClean genK23_N2_itrZero_tr_false
+#axiomsClean sigNat_word
+#axiomsClean k23SV_sigNat
+#axiomsClean k23N2_sigOneRange
+#axiomsClean genK23_order70_postStore_N2_sig
 #print axioms genK23_N2_tr_wordWritten
+#print axioms genK23_order70_postStore_N2_sig
 #print axioms genK23_N2_itrOne_tr_false
 
 end VeriTile.Bench.DeepEP.GeneratedK23
