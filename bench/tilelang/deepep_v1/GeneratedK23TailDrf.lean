@@ -769,4 +769,500 @@ theorem genK23_hb114_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {sched : Sche
 #print axioms genK23_hb114
 #print axioms genK23_noRace114
 
+
+/-! ## Round 90 B, item 2: the per-thread history structure
+
+A thread's occurrences alternate: its program runs a segment only from a ready state, a segment
+leaves it waiting or finished, and only a group firing makes it ready again. So, in every run of
+every launch (`Run.altInv`): the first segment of an agent is its start segment and comes before
+every issued occurrence of its program (`AltInv.first_lt`), and a segment with `n` earlier
+segments of its agent has at least `n` issued occurrences of that agent before it. For a CTA
+`bx ≥ 1` thread, whose issued entries are a prefix of its two `DD:114` halves (`K23LinkB`), a
+segment with two earlier segments of its thread therefore comes after that thread's `DD:114`
+return (`genK23_ret_before`). This replaces the positional premises `hi`/`hii` and `hj`/`hjj` of
+`genK23_noRace114` (`genK23_noRace114S`). -/
+
+section Alt
+variable {P : Type}
+
+/-- Round 90. `o` is a segment occurrence of agent `a`. -/
+def isSegOf (a : Agent) : Occurrence → Bool
+  | .segment b .. => decide (b = a)
+  | _ => Bool.false
+
+/-- Round 90. `o` is an issued occurrence of agent `a`'s program. -/
+def isIssOf (a : Agent) : Occurrence → Bool
+  | .issued b _ => decide (b = a)
+  | _ => Bool.false
+
+/-- Round 90. The segments of `a` in a history. -/
+def segN (a : Agent) (h : History) : Nat := h.countP (isSegOf a)
+
+/-- Round 90. The issued occurrences of `a`'s program in a history. -/
+def issN (a : Agent) (h : History) : Nat := h.countP (isIssOf a)
+
+/-- Round 90. The alternation invariant of agent `a`. -/
+structure AltInv (l : Launch P) (a : Agent) (s : Config P) : Prop where
+  ready : ∀ pc, s.pc a = some (.ready pc) → segN a s.history ≤ issN a s.history
+  waiting : ∀ h t k, s.pc a = some (.waiting h t k) → 1 ≤ segN a s.history
+  fresh : segN a s.history = 0 → s.pc a = (l.start a).map VeriTile.Dist.Cursor.ready
+  bound : segN a s.history ≤ issN a s.history + 1
+  seg : ∀ n o, s.history[n]? = some o → isSegOf a o = Bool.true →
+    segN a (s.history.take n) ≤ issN a (s.history.take n) ∧
+    (segN a (s.history.take n) = 0 → ∃ pc m, l.start a = some pc ∧
+      o = .segment a (((l.program a).segment pc).reads m) (((l.program a).segment pc).writes m))
+  iss : ∀ n o, s.history[n]? = some o → isIssOf a o = Bool.true → 1 ≤ segN a (s.history.take n)
+
+theorem altInv_initial (l : Launch P) (a : Agent) (σ : DistState) : AltInv l a (l.initial σ) where
+  ready := fun _ _ => by simp [segN, issN, Launch.initial]
+  waiting := fun h t k hp => by
+    simp only [Launch.initial, Option.map_eq_some_iff] at hp
+    obtain ⟨_, _, e⟩ := hp
+    cases e
+  fresh := fun _ => rfl
+  bound := by simp [segN, Launch.initial]
+  seg := fun n o h => by simp [Launch.initial] at h
+  iss := fun n o h => by simp [Launch.initial] at h
+
+theorem take_snoc_len {α : Type} (h : List α) (x : α) : (h ++ [x]).take h.length = h := by simp
+
+theorem getElem?_snoc_ge {α : Type} {h : List α} {x y : α} {n : Nat} (hge : h.length ≤ n)
+    (hn : (h ++ [x])[n]? = some y) : n = h.length ∧ y = x := by
+  rw [List.getElem?_append_right hge] at hn
+  rcases e : n - h.length with _ | k
+  · rw [e] at hn; simp at hn; exact ⟨by omega, hn.symm⟩
+  · rw [e] at hn; simp at hn
+
+/-- Round 90. **One step keeps the alternation invariant.** -/
+theorem AltInv.step {l : Launch P} {a : Agent} {s u : Config P} {ch : Choice} (inv : AltInv l a s)
+    (move : step l s ch u) : AltInv l a u := by
+  cases move with
+  | @segment b pc seg mem atPC code owner _ _ =>
+    by_cases e : b = a
+    · subst e
+      have hr := inv.ready pc atPC
+      have hc : segN b (s.history ++ [.segment b (seg.reads s.mem) (seg.writes s.mem)]) = segN b s.history + 1 := by
+        simp [segN, List.countP_append, isSegOf]
+      have hc' : issN b (s.history ++ [.segment b (seg.reads s.mem) (seg.writes s.mem)]) = issN b s.history := by
+        simp [issN, List.countP_append, isIssOf]
+      refine ⟨fun pc' h' => ?_, fun _ _ _ _ => by simp only [hc]; omega, fun h0 => by simp only [hc] at h0; omega,
+        by simp only [hc, hc']; omega, fun n o hn ho => ?_, fun n o hn ho => ?_⟩
+      · simp only [Function.update_self] at h'
+        cases hn : (l.program b).next pc s.mem <;> simp [hn, Next.cursor] at h'
+      · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+        · rw [List.getElem?_append_left hlt] at hn
+          rw [List.take_append_of_le_length hlt.le]
+          exact inv.seg n o hn ho
+        · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+          rw [take_snoc_len]
+          refine ⟨hr, fun h0 => ?_⟩
+          have hp := inv.fresh h0
+          rw [atPC] at hp
+          obtain ⟨pc0, hs0, e0⟩ := Option.map_eq_some_iff.1 hp.symm
+          cases e0
+          subst code
+          exact ⟨pc, s.mem, hs0, rfl⟩
+      · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+        · rw [List.getElem?_append_left hlt] at hn
+          rw [List.take_append_of_le_length hlt.le]
+          exact inv.iss n o hn ho
+        · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+          simp [isIssOf] at ho
+    · have hab : a ≠ b := fun h => e h.symm
+      have hc : segN a (s.history ++ [.segment b (seg.reads s.mem) (seg.writes s.mem)]) = segN a s.history := by
+        simp [segN, List.countP_append, isSegOf, e]
+      have hc' : issN a (s.history ++ [.segment b (seg.reads s.mem) (seg.writes s.mem)]) = issN a s.history := by
+        simp [issN, List.countP_append, isIssOf]
+      refine ⟨fun pc' h' => ?_, fun h t k h' => ?_, fun h0 => ?_, by simp only [hc, hc']; exact inv.bound,
+        fun n o hn ho => ?_, fun n o hn ho => ?_⟩
+      · simp only [Function.update_of_ne hab] at h'; simp only [hc, hc']; exact inv.ready pc' h'
+      · simp only [Function.update_of_ne hab] at h'; simp only [hc]; exact inv.waiting h t k h'
+      · simp only [Function.update_of_ne hab]; simp only [hc] at h0; exact inv.fresh h0
+      · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+        · rw [List.getElem?_append_left hlt] at hn
+          rw [List.take_append_of_le_length hlt.le]
+          exact inv.seg n o hn ho
+        · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+          simp [isSegOf, e] at ho
+      · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+        · rw [List.getElem?_append_left hlt] at hn
+          rw [List.take_append_of_le_length hlt.le]
+          exact inv.iss n o hn ho
+        · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+          simp [isIssOf] at ho
+  | @fire b h t k final values atPC owned events =>
+    have hh : final.history = s.history ++ (h :: t).map (.issued b) := fireGroup_history events
+    have hs : segN a final.history = segN a s.history := by
+      rw [hh]; simp [segN, List.countP_append, isSegOf]
+    have htk : final.history.take s.history.length = s.history := by
+      rw [hh, List.take_append_of_le_length le_rfl]; simp
+    have hold : ∀ n o, final.history[n]? = some o → (isSegOf a o = Bool.true ∨ (isIssOf a o = Bool.true ∧ b ≠ a)) →
+        s.history[n]? = some o ∧ final.history.take n = s.history.take n := by
+      intro n o hn ho
+      rw [hh] at hn ⊢
+      rcases Nat.lt_or_ge n s.history.length with hlt | hge
+      · rw [List.getElem?_append_left hlt] at hn
+        exact ⟨hn, List.take_append_of_le_length hlt.le⟩
+      · rw [List.getElem?_append_right hge] at hn
+        obtain ⟨x, -, rfl⟩ := List.mem_map.1 (List.mem_of_getElem? hn)
+        rcases ho with ho | ⟨ho, hb⟩
+        · simp [isSegOf] at ho
+        · simp [isIssOf] at ho; exact absurd ho hb
+    by_cases e : b = a
+    · subst e
+      have hw := inv.waiting h t k atPC
+      have hi : issN b s.history + 1 ≤ issN b final.history := by
+        rw [hh]; simp [issN, List.countP_append, isIssOf]
+      have hb := inv.bound
+      refine ⟨fun _ _ => by show segN b final.history ≤ issN b final.history; omega,
+        fun h' t' k' h'' => ?_, fun h0 => absurd (hs ▸ h0) (by omega),
+        by show segN b final.history ≤ issN b final.history + 1; omega, fun n o hn ho => ?_, fun n o hn ho => ?_⟩
+      · simp only [Function.update_self, Option.some.injEq] at h''; cases h''
+      · obtain ⟨hn', ht⟩ := hold n o hn (.inl ho)
+        show segN b (final.history.take n) ≤ issN b (final.history.take n) ∧ _
+        rw [ht]; exact inv.seg n o hn' ho
+      · show 1 ≤ segN b (final.history.take n)
+        rcases Nat.lt_or_ge n s.history.length with hlt | hge
+        · have e1 : final.history.take n = s.history.take n := by
+            rw [hh, List.take_append_of_le_length hlt.le]
+          have e2 : final.history[n]? = s.history[n]? := by rw [hh, List.getElem?_append_left hlt]
+          rw [e1]; exact inv.iss n o (e2 ▸ hn) ho
+        · have hm : segN b s.history ≤ segN b (final.history.take n) := by
+            rw [← htk]; exact (List.take_prefix_take_left hge).sublist.countP_le
+          omega
+    · have hab : a ≠ b := fun h => e h.symm
+      have hi : issN a final.history = issN a s.history := by
+        rw [hh]; simp [issN, List.countP_append, isIssOf, e]
+      refine ⟨fun pc' h' => ?_, fun h t k h' => ?_, fun h0 => ?_, ?_, fun n o hn ho => ?_, fun n o hn ho => ?_⟩
+      · simp only [Function.update_of_ne hab] at h'
+        show segN a final.history ≤ issN a final.history; rw [hs, hi]; exact inv.ready pc' h'
+      · simp only [Function.update_of_ne hab] at h'
+        show 1 ≤ segN a final.history; rw [hs]; exact inv.waiting h t k h'
+      · simp only [Function.update_of_ne hab]
+        exact inv.fresh (hs ▸ h0)
+      · show segN a final.history ≤ issN a final.history + 1; rw [hs, hi]; exact inv.bound
+      · obtain ⟨hn', ht⟩ := hold n o hn (.inl ho)
+        show segN a (final.history.take n) ≤ issN a (final.history.take n) ∧ _
+        rw [ht]; exact inv.seg n o hn' ho
+      · obtain ⟨hn', ht⟩ := hold n o hn (.inr ⟨ho, e⟩)
+        show 1 ≤ segN a (final.history.take n)
+        rw [ht]; exact inv.iss n o hn' ho
+  | deliver outstanding bound counter ordered disjointSignal access free =>
+    rename_i pre post o b old
+    have hc : segN a (s.history ++ [.delivered o.owner o.transfer o.start]) = segN a s.history := by
+      simp [segN, List.countP_append, isSegOf]
+    have hc' : issN a (s.history ++ [.delivered o.owner o.transfer o.start]) = issN a s.history := by
+      simp [issN, List.countP_append, isIssOf]
+    refine ⟨fun pc' h' => ?_, fun h t k h' => ?_, fun h0 => ?_, ?_, fun n o' hn ho => ?_, fun n o' hn ho => ?_⟩
+    · show segN a (s.history ++ _) ≤ issN a (s.history ++ _); rw [hc, hc']; exact inv.ready pc' h'
+    · show 1 ≤ segN a (s.history ++ _); rw [hc]; exact inv.waiting h t k h'
+    · exact inv.fresh (hc ▸ h0)
+    · show segN a (s.history ++ _) ≤ issN a (s.history ++ _) + 1; rw [hc, hc']; exact inv.bound
+    · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+      · rw [List.getElem?_append_left hlt] at hn
+        show segN a ((s.history ++ _).take n) ≤ issN a ((s.history ++ _).take n) ∧ _
+        rw [List.take_append_of_le_length hlt.le]
+        exact inv.seg n o' hn ho
+      · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+        simp [isSegOf] at ho
+    · rcases Nat.lt_or_ge n s.history.length with hlt | hge
+      · rw [List.getElem?_append_left hlt] at hn
+        show 1 ≤ segN a ((s.history ++ _).take n)
+        rw [List.take_append_of_le_length hlt.le]
+        exact inv.iss n o' hn ho
+      · obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
+        simp [isIssOf] at ho
+
+/-- CANDIDATE (round 90). **The alternation invariant holds in every run**, of every launch and
+for every agent. -/
+theorem Run.altInv {l : Launch P} {σ : DistState} {sched : Schedule} {f : Config P}
+    (run : Run l (l.initial σ) sched f) (a : Agent) : AltInv l a f := by
+  suffices ∀ s, AltInv l a s → ∀ {sched f}, Run l s sched f → AltInv l a f from
+    this _ (altInv_initial l a σ) run
+  intro s hs sched f run
+  induction run with
+  | nil => exact hs
+  | cons st _ ih => exact ih (hs.step st)
+
+/-- CANDIDATE (round 90). **An agent's first segment is its start segment and precedes every issued
+occurrence of its program**: if position `i` holds a segment of `a` with no segment of `a` before
+it, it is the segment of `a`'s start state, and every position `ia` holding an issued occurrence
+of `a`'s program is after `i`. -/
+theorem AltInv.first_lt {l : Launch P} {a : Agent} {f : Config P} (inv : AltInv l a f) {i ia : Nat}
+    {o oa : Occurrence} (hi : f.history[i]? = some o) (hs : isSegOf a o = Bool.true)
+    (h0 : segN a (f.history.take i) = 0) (hia : f.history[ia]? = some oa) (hio : isIssOf a oa = Bool.true) :
+    i < ia ∧ ∃ pc m, l.start a = some pc ∧
+      o = .segment a (((l.program a).segment pc).reads m) (((l.program a).segment pc).writes m) := by
+  refine ⟨?_, (inv.seg i o hi hs).2 h0⟩
+  rcases Nat.lt_trichotomy i ia with h | rfl | h
+  · exact h
+  · rw [hi] at hia; cases hia
+    cases o <;> simp [isSegOf, isIssOf] at hs hio
+  · have h1 := inv.iss ia oa hia hio
+    have hm : segN a (f.history.take ia) ≤ segN a (f.history.take i) :=
+      (List.take_prefix_take_left h.le).sublist.countP_le
+    omega
+
+end Alt
+
+/-- Round 90. When every issued occurrence of a history has its program agent as actor, the issued
+occurrences of `a`'s program are at most `a`'s trace entries. -/
+theorem issN_le_own {h : History} (hact : ∀ b x, Occurrence.issued b x ∈ h → x.actor = b) (a : Agent) :
+    issN a h ≤ (ownOf a (h.filterMap Occurrence.event?)).length := by
+  induction h with
+  | nil => simp [issN]
+  | cons o h ih =>
+    have ih' := ih (fun b x hx => hact b x (List.mem_cons_of_mem _ hx))
+    cases o with
+    | segment b rd wr => simpa [issN, isIssOf, Occurrence.event?] using ih'
+    | delivered b t' st =>
+      have : (ownOf a (h.filterMap Occurrence.event?)).length ≤
+          (ownOf a ((Occurrence.delivered b t' st :: h).filterMap Occurrence.event?)).length := by
+        simp only [List.filterMap_cons, Occurrence.event?, ownOf, List.filter_cons]
+        split <;> simp
+      simp only [issN, List.countP_cons, isIssOf] at ih' ⊢
+      simp only [Bool.false_eq_true, if_false, Nat.add_zero]
+      exact ih'.trans this
+    | issued b x =>
+      have hx := hact b x (List.mem_cons_self ..)
+      simp only [issN, List.countP_cons, isIssOf, List.filterMap_cons, Occurrence.event?, ownOf,
+        List.filter_cons, hx] at ih' ⊢
+      by_cases e : b = a
+      · subst e; simp only [decide_true, if_true, List.length_cons]; omega
+      · simp only [e, decide_false, Bool.false_eq_true, if_false, Nat.add_zero]; exact ih'
+
+/-- Round 90. A trace entry of a history prefix sits at a position before the prefix's end. -/
+theorem mem_take_filterMap {h : History} {j : Nat} {y : Agent × Event}
+    (hy : y ∈ (h.take j).filterMap Occurrence.event?) : ∃ n < j, (h[n]? >>= Occurrence.event?) = some y := by
+  obtain ⟨o, ho, he⟩ := List.mem_filterMap.1 hy
+  obtain ⟨n, hn⟩ := List.mem_iff_getElem?.1 ho
+  rw [List.getElem?_take] at hn
+  split at hn
+  · exact ⟨n, by assumption, by rw [hn]; exact he⟩
+  · cases hn
+
+/-- CANDIDATE (round 90, item 2). **A segment of a CTA `bx ≥ 1` thread with two earlier segments of
+that thread comes after its `DD:114` return**: in every run whose trace satisfies `K23LinkB`, if
+position `j` holds a segment of thread `tx` of CTA `(r, bx)` and the history before `j` holds at
+least two segments of that thread, some position `jr < j` holds the thread's `DD:114` return. -/
+theorem genK23_ret_before (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (htx : tx < 128) {j : Nat} {o : Occurrence} (hj : f.history[j]? = some o)
+    (hs : isSegOf (genAgent r bx tx) o = Bool.true) (h2 : 2 ≤ segN (genAgent r bx tx) (f.history.take j)) :
+    ∃ jr < j, (f.history[jr]? >>= Occurrence.event?) = some (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) := by
+  have inv := Run.altInv run (genAgent r bx tx)
+  have hle := (inv.seg j o hj hs).1
+  have hown := issN_le_own (h := f.history.take j)
+    (fun b x hx => genK23_issued_actor plan env σ₀ run b x (List.mem_of_mem_take hx)) (genAgent r bx tx)
+  have hpre : ownOf (genAgent r bx tx) ((f.history.take j).filterMap Occurrence.event?) <+: k23SegB r bx tx := by
+    have p1 : (f.history.take j).filterMap Occurrence.event? <+: f.trace :=
+      (List.take_prefix j f.history).filterMap _
+    exact (p1.filter _).trans (hlink r bx tx hr h1 hbx htx)
+  have heq := hpre.eq_of_length (le_antisymm hpre.length_le (by simp [k23SegB]; omega))
+  have hm : (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) ∈
+      (f.history.take j).filterMap Occurrence.event? := by
+    have : (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) ∈
+        ownOf (genAgent r bx tx) ((f.history.take j).filterMap Occurrence.event?) := by
+      rw [heq]; simp [k23SegB]
+    exact (List.mem_filter.1 this).1
+  exact mem_take_filterMap hm
+
+/-- CANDIDATE (round 90, item 2). **The first segment of a CTA `bx ≥ 1` thread is its start
+segment and precedes its `DD:114` arrival.** The start segment is the walk from the thread's start
+to the `DD:114` leaf, so it holds the channel loop `DD:102`–`DD:113` and its `DD:113` store. -/
+theorem genK23_first_before (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {r bx t : Nat} {i ia : Nat} {o : Occurrence} (hi : f.history[i]? = some o)
+    (hs : isSegOf (genAgent r bx t) o = Bool.true) (h0 : segN (genAgent r bx t) (f.history.take i) = 0)
+    (hia : (f.history[ia]? >>= Occurrence.event?) = some (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0)) :
+    i < ia ∧ ∃ pc m, (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx t) = some pc ∧
+      o = .segment (genAgent r bx t)
+        ((((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx t)).segment pc).reads m)
+        ((((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx t)).segment pc).writes m) := by
+  obtain ⟨oa, hoa, hea, hpa⟩ := genK23_prog_of_event plan env σ₀ run
+    (by intro t' e; rw [half0_eq] at e; cases e) hia
+  have hio : isIssOf (genAgent r bx t) oa = Bool.true := by
+    cases oa with
+    | segment => simp [Occurrence.event?] at hea
+    | delivered => simp [Occurrence.program?] at hpa
+    | issued b x => simp only [Occurrence.program?, Option.some.injEq] at hpa; simp [isIssOf, hpa]
+  exact (Run.altInv run (genAgent r bx t)).first_lt hi hs h0 hoa hio
+
+/-- CANDIDATE (round 90, item 2). **No `DataRace` pair between a thread's first segment and a later
+segment of a thread of the same CTA `bx ≥ 1`**, with no positional premise: in every run from the
+int32 range whose trace satisfies `K23LinkB`, if position `i` holds the first segment of thread
+`t` (no segment of `t` before it) and position `j` holds a segment of thread `tx` with at least two
+segments of `tx` before it, then `i` and `j` are not the two positions of a `DataRace`, at any
+cell. The `DD:114` arrival of `t` and the `DD:114` return of `tx` are found in the history
+(`genK23_ret_before`, `genK23_order114`), and `i` precedes the arrival (`genK23_first_before`).
+With `t` the elected lane of warp `c % 4` and `tx = 0` this is the `DD:113` store of
+`channel_prefix_matrix[bx - 1, c]` (in the start segment) against the `DD:116` tail (thread 0's
+third segment). -/
+theorem genK23_noRace114S (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {i j : Nat} {oi oj : Occurrence}
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hi0 : segN (genAgent r bx t) (f.history.take i) = 0)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r bx tx) oj = Bool.true)
+    (hj2 : 2 ≤ segN (genAgent r bx tx) (f.history.take j)) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  obtain ⟨jr, hjj, hjr⟩ := genK23_ret_before plan env σ₀ run hlink hr h1 hbx htx hoj hsj hj2
+  obtain ⟨ob, hob, heb, -⟩ := genK23_prog_of_event plan env σ₀ run
+    (by intro t' e; rw [half1_eq] at e; cases e) hjr
+  have trB := trace_split_at hob
+  rw [heb] at trB
+  simp only [Option.toList_some, List.singleton_append] at trB
+  have ord := genK23_order114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx trB t ht
+  obtain ⟨ia, -, hia⟩ := mem_take_filterMap ord
+  have hii := (genK23_first_before plan env σ₀ run hoi hsi hi0 hia).1
+  have hpi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t) := by
+    rw [hoi]; cases oi <;> simp_all [isSegOf, Occurrence.program?]
+  have hpj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx) := by
+    rw [hoj]; cases oj <;> simp_all [isSegOf, Occurrence.program?]
+  exact genK23_noRace114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hia hjr hpi hii hpj hjj
+
+/-! ## Round 90 B, item 1: where `K23CpmIn` comes from
+
+`K23CpmIn C r (bx - 1) σ` asks that, at the tail's memory, row `bx - 1` of `channel_prefix_matrix`
+holds int cells whose truncated partial sums stay in int32.
+
+- **Typing.** The elected `DD:113` store writes `MemCell.of .int (nw (nw x))`, an int cell, where
+  `x` is `cnt[0]` (`s113_step`). So a row whose cells are the four leaders' stores is int
+  (`k23CpmIn_of_cells`).
+- **Range.** `cnt[0]` at `DD:113` is the `DD:111` exchange read. The `DD:110` lane count is
+  overwritten. So the stored value is the int32 truncation of the thread's exchange cell
+  (`s111_s113`): *every* int32 value of an exchange cell reaches the row. No premise on sizes
+  constrains the exchange cells. `hx` gives only their int typing, `K23Range` covers only the
+  global `num_tokens_*` and column cells, and `hTC : T + C + 32 < 2^31` is a size bound. With
+  exchange values `2^31 - 1` and `1` at two leaders, the tail errors (`tailB_run0_ovf`,
+  `nw_ovf_witness`). So the range is a premise about the values that reach the row, not about
+  sizes. Its only source is DL-158 (`WarpShuffle.Faithful`: the exchange cell is the warp sum of
+  the 32 lane counts, so a token count). Under it the row cells are counts with total at most `T`,
+  and the size bound `T < 2^31`, already implied by `hTC`, gives the range (`k23CpmIn_of_counts`).
+- **Not proved: that the tail's memory holds the four stores.** This is visibility. The leaders'
+  start segments precede thread 0's tail (`genK23_noRace114S`, `genK23_first_before`), but the
+  memory at the tail needs, in addition, that no other occurrence writes row `bx - 1` in between
+  (item 9 plus a run-level memory frame).
+-/
+
+theorem nw_nw (z : Int) : nw (nw z) = nw z := by simp [nw]
+
+/-- CANDIDATE (round 90, item 1). **The elected `DD:113` store writes an int cell**: on a frame
+naming `cnt` (one int cell at `A` holding `x`), `channel_prefix_matrix`, `dst_rank = d < N` and
+`channel_id = c < C`, `DD:113` writes `MemCell.of .int (nw (nw x))` into
+`channel_prefix_matrix[d, c]` and nothing else. -/
+theorem s113_step {F : Expr.Frame} {N C r d c : Nat} {A : Addr} {x : Int}
+    (hcnt : F.names.lookup `cnt = some (.region ⟨A, Expr.denseAxes [1], .int, Bool.false⟩))
+    (hcp : F.names.lookup `channel_prefix_matrix = some (.region (view r "channel_prefix_matrix" [N, C])))
+    (hd : F.names.lookup `dst_rank = some (.integer (d : Int)))
+    (hc : F.names.lookup `channel_id = some (.integer (c : Int)))
+    (hdN : d < N) (hcC : c < C) (hx : (F.memory.cell A).readAs .int = some x) :
+    Expr.step F s113 = .ok {F with memory := F.memory.putCell (cpmA C r d c) (.of .int (nw (nw x)))} := by
+  have e1 := eval_idx1 (g := F) (L := 1) (i := 0) (z := x) hcnt rfl rfl rfl (eval_int (n := 0) (by norm_num))
+    (by norm_num) (by rw [show ({A with offset := A.offset + 0} : Addr) = A from rfl]; exact hx)
+  have e3 := assign_idx2 (g := F) (R := N) (C := C) (i := d) (j := c) (x := nw x) hcp rfl rfl rfl
+    (eval_ident hd) (eval_ident hc) hdN hcC
+  simp only [s113, Expr.step, e1, ok_bind', e3]
+  simp [view, cpmA]
+
+/-- CANDIDATE (round 90, item 1). **The `DD:111` read followed by the `DD:113` store puts the
+exchange value into the row**: whatever integer `z` the thread's exchange cell holds for the
+current occurrence, `channel_prefix_matrix[d, c]` ends with its int32 truncation `nw z`. -/
+theorem s111_s113 {F : Expr.Frame} {N C r bx tx d c o : Nat} {A : Addr} {z : Int}
+    (hcnt : F.names.lookup `cnt = some (.region ⟨A, Expr.denseAxes [1], .int, Bool.false⟩))
+    (hex : F.names.lookup WarpShuffle.exchangeName = some (.region (exR r bx tx)))
+    (hoc : F.names.lookup WarpShuffle.occurrenceName = some (.region (ocR r bx tx)))
+    (ho : F.memory.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o : Int)) (ho1 : o < 2^31)
+    (hz : (F.memory.cell (exA r bx tx o)).readAs .int = some z)
+    (hcp : F.names.lookup `channel_prefix_matrix = some (.region (view r "channel_prefix_matrix" [N, C])))
+    (hd : F.names.lookup `dst_rank = some (.integer (d : Int)))
+    (hc : F.names.lookup `channel_id = some (.integer (c : Int)))
+    (hdN : d < N) (hcC : c < C) :
+    (Expr.step F s111 >>= fun G => Expr.step G s113) =
+      .ok {F with memory := (F.memory.putCell A (.of .int (nw z))).putCell (cpmA C r d c) (.of .int (nw z))} := by
+  rw [s111_step hcnt hex hoc ho ho1 hz, ok_bind', nw_nw,
+    s113_step (F := {F with memory := F.memory.putCell A (.of .int (nw z))}) (x := nw z) hcnt hcp hd hc hdN hcC
+      (by simp [DistState.cell_putCell]), nw_nw, nw_nw]
+
+/-- Round 90. Equal summands give equal partial sums. -/
+theorem psum_congr {f g : Nat → Int} : ∀ {k : Nat}, (∀ j < k, f j = g j) → psum f k = psum g k
+  | 0, _ => rfl
+  | k + 1, h => by
+    simp only [psum]
+    rw [psum_congr (fun j hj => h j (by omega)), h k (by omega)]
+
+theorem psum_nat_nonneg (v : Nat → Nat) : ∀ k, 0 ≤ psum (fun j => (v j : Int)) k
+  | 0 => le_rfl
+  | k + 1 => by simp only [psum]; have := psum_nat_nonneg v k; omega
+
+theorem psum_nat_mono (v : Nat → Nat) {n : Nat} : ∀ {k}, k ≤ n →
+    psum (fun j => (v j : Int)) k ≤ psum (fun j => (v j : Int)) n := by
+  induction n with
+  | zero => intro k hk; rw [Nat.le_zero.1 hk]
+  | succ n ih =>
+    intro k hk
+    rcases Nat.lt_or_ge k (n + 1) with h | h
+    · have := ih (Nat.le_of_lt_succ h); simp only [psum]; omega
+    · rw [show k = n + 1 by omega]
+
+/-- CANDIDATE (round 90, item 1). **Int-stored cells give the typing of `K23CpmIn`**: if every cell
+of row `d` holds an int cell `MemCell.of .int (v j)`, `K23CpmIn` reduces to the int32 range of
+the truncated partial sums. -/
+theorem k23CpmIn_of_cells {C r d : Nat} {σ : DistState} {v : Nat → Int}
+    (hc : ∀ j < C, σ.cell (cpmA C r d j) = .of .int (v j))
+    (hs : ∀ k ≤ C, In32 (psum (fun j => nw (v j)) k)) : K23CpmIn C r d σ :=
+  ⟨v, fun j hj => by rw [hc j hj]; simp, hs⟩
+
+/-- CANDIDATE (round 90, item 1). **Token counts give `K23CpmIn` from a size bound**: if every cell
+of row `d` holds a count `v j` (a natural number) and the counts total at most `T < 2^31`, then
+`K23CpmIn C r d σ`. The size bound is the only arithmetic premise. -/
+theorem k23CpmIn_of_counts {C r d T : Nat} {σ : DistState} {v : Nat → Nat}
+    (hc : ∀ j < C, σ.cell (cpmA C r d j) = .of .int (v j : Int))
+    (hT : psum (fun j => (v j : Int)) C ≤ T) (hT31 : T < 2^31) : K23CpmIn C r d σ := by
+  have hv : ∀ j < C, nw (v j : Int) = (v j : Int) := fun j hj => by
+    have h1 := psum_nat_mono v (Nat.succ_le_of_lt hj)
+    have h2 := psum_nat_nonneg v j
+    simp only [psum] at h1
+    exact nw_of (by omega) (by omega)
+  refine k23CpmIn_of_cells hc fun k hk => ?_
+  rw [psum_congr (g := fun j => (v j : Int)) fun j hj => hv j (by omega)]
+  have h1 := psum_nat_mono v hk
+  have h2 := psum_nat_nonneg v k
+  exact ⟨by omega, by omega⟩
+
+#axiomsClean altInv_initial
+#axiomsClean take_snoc_len
+#axiomsClean getElem?_snoc_ge
+#axiomsClean AltInv.step
+#axiomsClean Run.altInv
+#axiomsClean AltInv.first_lt
+#axiomsClean issN_le_own
+#axiomsClean mem_take_filterMap
+#axiomsClean genK23_ret_before
+#axiomsClean genK23_first_before
+#axiomsClean genK23_noRace114S
+#axiomsClean nw_nw
+#axiomsClean s113_step
+#axiomsClean s111_s113
+#axiomsClean psum_congr
+#axiomsClean psum_nat_nonneg
+#axiomsClean psum_nat_mono
+#axiomsClean k23CpmIn_of_cells
+#axiomsClean k23CpmIn_of_counts
+#print axioms Run.altInv
+#print axioms genK23_ret_before
+#print axioms genK23_first_before
+#print axioms genK23_noRace114S
+#print axioms s111_s113
+#print axioms k23CpmIn_of_counts
+
 end VeriTile.Bench.DeepEP.GeneratedK23
