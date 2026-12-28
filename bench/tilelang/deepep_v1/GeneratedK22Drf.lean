@@ -19933,13 +19933,10 @@ theorem genK22C_startFrame_at (env : Dist.Launch Unit) (σ : DistState)
     cases hpc
   | ok f =>
     rw [hf] at hpc
-    have hs : Cursor.start f (k22LowBody cfg clearCfg tx) [] = Cursor.start f0 code [] := by
-      injection hpc with hpc
-      injection hpc with hpc
-      injection hpc
-    unfold Cursor.start at hs
-    injection hs with h1 h2 h3
-    exact ⟨f, rfl, h1, h2, h3⟩
+    -- `injection` times out in `whnf` after main's #2804 P3/P5 launch change; `simp` reads the fields
+    simp only [Functor.map, Except.map, Option.some.injEq, Cursor.ready.injEq, Except.ok.injEq,
+      Cursor.start, Cursor.mk.injEq] at hpc
+    exact ⟨f, rfl, hpc.1, hpc.2.1, hpc.2.2.1⟩
 
 /-- UNSIGNED named premise (round 35). **The seven storage fields of `K22Count2Prem`** (`hstR`,
 `hstE`, `hst`, `hsb`, `hse`, `hstb`, `hste`) for the arguments `a`. They are statements about
