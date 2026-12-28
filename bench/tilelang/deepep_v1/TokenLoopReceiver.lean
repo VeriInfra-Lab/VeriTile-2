@@ -238,8 +238,9 @@ def ldDest : Statement → Option Name
   | .invoke `T.ld (_ :: .pos (.ident n) :: _) => some n
   | _ => none
 
-/-- No `T.ld` in the sender rounds writes `cached_channel_tail_idx`, so fact 1 does not rest on
-the part of `Reading.frame` that misses `T.ld` destinations. -/
+/-- No positional `T.ld` in either sender round loads into the plain name
+`cached_channel_tail_idx`. This is a syntax check. Since round 3, `writes` already
+includes load destinations in the frame law, including keyword and indexed outputs. -/
 theorem sender_no_tail_load :
     (leavesL k25Outer).all (fun st => ldDest st != some `cached_channel_tail_idx) = Bool.true ∧
     (leavesL k26Outer).all (fun st => ldDest st != some `cached_channel_tail_idx) = Bool.true := by
