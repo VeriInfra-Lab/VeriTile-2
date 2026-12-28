@@ -1,3 +1,4 @@
+import VeriTile.TileLang.DSL.ArmBindings
 import VeriTile.TileLang.Scale.Cursor
 
 /-! UNSIGNED (#2657). Lexically scoped scalar allocations for thread execution.
@@ -104,39 +105,9 @@ private def openRefsList (mode : Mode) : List Statement → List Name
     | none => openRefs mode s ++ openRefsList mode ss
 end
 
-/-- #2940. The refusal of a branch-arm assignment to a plain name bound before the arm. -/
-def armRebindRefusal : String := "branch arm rebinds an outer name"
-
-/-- The plain names a statement binds in its own scope. -/
-private def ownBinds : Statement → List Name
-  | .assign (.variable n) _ | .update (.variable n) .. | .annotate n .. => [n]
-  | .assign (.unpack ns) _ => ns
-  | _ => []
-
-mutual
-/-- #2940 (tier-A decision). The first plain name, bound before an `if`/`else` arm and not a
-`T.alloc_var` cell, that the arm assigns at any depth. With a runtime condition the TileLang
-pins trace both arms: an int rebind keeps the last traced arm's value, and a `PrimExpr` rebind
-read after the `if` is refused (TileScale `9ba8a605` `tilelang/language/v2/builder.py:365-455`,
-`:625-631`), while the model keeps the taken arm's value. A cell store survives the arm at the
-pin, as in the model. `armOuter` holds the names bound outside the innermost arm, `bound` the
-names bound so far; allocations are left to `lower`. `T.if_then_else` is a value, not an arm. -/
-private def armRebind (cells armOuter bound : List Name) : Statement → Option Name
-  | .branch _ a b => (armRebindList cells bound bound a).or (armRebindList cells bound bound b)
-  | .loop bs _ _ body => armRebindList cells (armOuter.filter (!bs.contains ·)) (bs ++ bound) body
-  | .whileLoop _ body | .role _ body => armRebindList cells armOuter bound body
-  | .assign (.variable n) (.call c _) =>
-    if Alloc.isAllocation c then none else [n].find? fun n => armOuter.contains n && !cells.contains n
-  | .assign (.variable n) _ | .update (.variable n) .. =>
-    [n].find? fun n => armOuter.contains n && !cells.contains n
-  | .assign (.unpack ns) _ => ns.find? fun n => armOuter.contains n && !cells.contains n
-  | _ => none
-private def armRebindList (cells armOuter bound : List Name) : List Statement → Option Name
-  | [] => none
-  | s :: ss =>
-    let cells := match s with | .assign (.variable n) (.call `T.alloc_var _) => n :: cells | _ => cells
-    (armRebind cells armOuter bound s).or (armRebindList cells armOuter (ownBinds s ++ bound) ss)
-end
+/-! #2940 arm-binding checks (`armRebindRefusal`, `armEscapeRefusal`, `checkArmBindings`) live in
+`VeriTile.TileLang.DSL.ArmBindings` so `Scale.scopedBody`, `Program.threadBody`,
+`Nested.launchBody`, and `Exec.prepare` share one definition. -/
 
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
@@ -335,10 +306,9 @@ def scopedBody (mode : Mode) (outer : List Name) (body : List Statement) :
     let _ ← firstStores scalars Bool.true [] [] b.code
     pure {b with code := zeroDecls scalars b.code}
   -- #2940: checked last, on both paths, so every earlier refusal is unchanged. The cursor
-  -- (`Program.threadBody`) and the generated launch (`Nested.launchBody`) both reach it.
-  -- shortcut: bodies with no `T.alloc_var` skip `scopedBody` and this check; extend
-  -- `Nested.preserved` when one such body needs it.
-  if let some n := armRebindList [] [] outer body then throw s!"{armRebindRefusal}: {n}"
+  -- (`Program.threadBody`), the generated launch (`Nested.launchBody`), and `Exec.prepare`
+  -- all reach `checkArmBindings` (G1 + G2), including bodies without `T.alloc_var`.
+  checkArmBindings outer body
   return r
 
 end Scale
@@ -347,10 +317,12 @@ end Scale
 with its bindings. Do not run the original scalar syntax with the new bindings. -/
 def Program.threadBody (p : Program) : Except String Scale.ThreadBody := do
   let parts ← Alloc.parts p
+  let outer := parts.host ++ parts.binders ++ Macro.stmtsRefs parts.outside
   if !(Params.statementsNames parts.body).contains `T.alloc_var then
+    Scale.checkArmBindings outer parts.body
     return ⟨← p.allocations, parts.body⟩
   if Alloc.mentionsAllocation parts.outside then throw "an allocation outside the launch body"
-  Scale.scopedBody p.mode (parts.host ++ parts.binders ++ Macro.stmtsRefs parts.outside) parts.body
+  Scale.scopedBody p.mode outer parts.body
 
 namespace Scale.ThreadBody
 open Exec
