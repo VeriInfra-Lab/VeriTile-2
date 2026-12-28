@@ -332,7 +332,18 @@ patched `103`).
 - Under `K23WordInit` and `K23SigFrame`, at every configuration of every run where thread
   `(0, 0, 0)` waits on its `DD:70` word release and the release is not yet in the trace, the
   release step is enabled and leaves the word `nat (n + 1)` (`genK23_N2_release_step`). On the
-  int-celled memories this step is never enabled (round 89 C). -/
+  int-celled memories this step is never enabled (round 89 C).
+- The group obligation is discharged from the int32 range `K23Range` (`genK23_step_bsR`): CTA
+  `bx ≥ 1` groups write no cell (`genK23_restNoWrite`), a CTA 0 entry in `k23Own3` that writes the
+  word is `k23Rel00` (`k23Own3_w00`), and a CTA 0 thread past `k23Own3` is past its `DD:70` return,
+  before which `genK23_order70F` puts `k23Rel00`. So at `N = 2` from `sigNat (itrBool oneMem)`,
+  `K23SigFrame` needs only `K23SegBS` (`genK23_N2_sigOne_frame`), and so does the release step
+  (`genK23_N2_sigOne_release_step`).
+- Not proved: `K23SegBS`. The name-level segment footprint (`program_segment_writes_thread`) counts
+  every operand of the remaining code, and `barrier_signal` is an operand of the `DD:61`/`DD:70`
+  calls and of the patched `72` `T.ld`, which are cut sites a segment never runs. A bound by the
+  statements a segment runs before its cut would discharge it.
+- Not proved: that `tr` is satisfiable at `sigNat (itrBool oneMem)`; see the hand-back. -/
 
 /-- Round 90 C. **`K23WordInit`, piece 1** (named input premise, tier A; mirrors DL-167
 `K24WordInitCounting`): every `barrier_signal` word of every rank starts as a counting-view
@@ -489,6 +500,338 @@ theorem genK23_N2_itrOne_tr_false_of (e : Dist.Launch Unit) (σ₀ : DistState)
   genK23_N2_itrOne_tr_false e σ₀
     (genK23_sigFrame_of k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega) hseg hgrp) run hr tr
 
+/-! ### The `bx ≥ 1` half of `K23GrpBS`
+
+The round 87 chain (`resolveCut_noRdv` … `genK23_restNoRdv`) shows that every member of a group a
+CTA `bx ≥ 1` thread reaches is a branch's signal-guard load or a `T.sync_threads` half on the CTA
+phase object. Neither writes a memory cell (`Event.writeCells` is empty). The chain is copied here
+for the predicate `NoWriteE`; only the two leaf cases change. So `K23GrpBS` reduces to its CTA 0
+part `K23GrpBS0` (`genK23_grpBS_of0`). -/
+
+/-- Round 90 C. An event that writes no memory cell. -/
+def NoWriteE (e : Event) : Prop := ∀ q, q ∉ e.writeCells
+
+/-- Round 90 C. The `T.sync_threads` events write no cell. -/
+theorem noWrite_half (c : Cta) (threads k : Nat) : NoWriteE (SyncCut.half c threads k) := by
+  intro q hq
+  unfold SyncCut.half at hq
+  split at hq <;> simp [Event.writeCells, SyncCut.phaseObject] at hq
+
+/-- CANDIDATE (round 90 C, copy of round 87). **A cut at an `NCB5` site writes no cell**: it is a
+branch's signal-guard load or the `T.sync_threads` event on the CTA phase object. -/
+theorem resolveCut_noWrite {q : Cursor} {s : Statement} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hs : Macro.anyNested k23CQ5 s = Bool.false) (h : q.resolveCut s a layout = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, NoWriteE y.event := by
+  obtain ⟨hn, -, -, hrq, hbq⟩ := nc5_head hs
+  have guard : ∀ {p reading mode}, q.guardCut s a p reading mode = .ok (.emitGroup x xs k) →
+      ∀ y ∈ x :: xs, NoWriteE y.event := by
+    intro p reading mode hg
+    obtain ⟨-, c, yes, no, -, he⟩ := Cursor.guardCut_eq hg
+    obtain ⟨kg, he', -⟩ := Cursor.signalGuard_shape a p mode (q.guardValue p reading c)
+      (fun b => .ok {q with todo := (if b then yes else no) ++ q.todo})
+    rw [he'] at he
+    simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    intro y hy q hq
+    simp only [List.mem_singleton] at hy
+    subst hy
+    simp [Event.writeCells] at hq
+  have bb : q.resolveBlockBarrier s a = .ok (.emitGroup x xs k) → ∀ y ∈ x :: xs, NoWriteE y.event := by
+    intro hb
+    obtain ⟨c, -, -, threads, k', -, -, -, -, he⟩ := Cursor.resolveBlockBarrier_spec hb
+    simp only [Next.emitGroup.injEq] at he
+    obtain ⟨rfl, rfl, -⟩ := he
+    intro y hy
+    simp only [List.mem_singleton] at hy
+    subst hy
+    exact noWrite_half c threads k'
+  unfold Cursor.resolveCut at h
+  split at h
+  all_goals first
+    | (simp [Statement.namesCut] at hn; done)
+    | (simp [k23RQ] at hrq; done)
+    | (simp [k23BQ] at hbq; done)
+    | with_reducible exact (Cursor.resolveGuard_guardCut h).elim fun _ ⟨_, _, hg⟩ => guard hg
+    | exact bb h
+    | cases h
+
+theorem cutAfter_noWrite {ctx : Worker} {p : Cursor} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {f : Expr.Frame} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hT : p.terminal = none) (hN : NCB5 p.todo) (h : p.cutAfter ctx layout f = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, NoWriteE y.event := by
+  unfold Cursor.cutAfter at h
+  split at h
+  · cases h
+  · rename_i s ss _ hr
+    refine resolveCut_noWrite ?_ h
+    rw [Cursor.todo_split] at hN
+    have h2 := (nc5_append.1 hN).2
+    rw [hr] at h2
+    exact (nc5_cons.1 h2).1
+  · cases h
+  · rename_i R hR _
+    rw [hT] at hR
+    cases hR
+
+open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
+/-- CANDIDATE (round 90 C, copy of round 87). **`cutIn` at `NCB5` code writes no cell**, at a cursor with
+no terminal (`cutIn_membersCol`'s induction). -/
+theorem cutIn_noWrite {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Cursor} {f : Expr.Frame} {x : Emission} {xs : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hT : p.terminal = none) (hN : NCB5 p.todo) (h : Unroll.cutIn ctx layout p f = .ok (.emitGroup x xs k)) :
+    ∀ y ∈ x :: xs, NoWriteE y.event := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f x xs k with
+  | _ kk ih =>
+  unfold Unroll.cutIn at h
+  split at h
+  · rename_i s ss _ hp
+    split at h
+    · rename_i i v Rb t S hu
+      obtain ⟨rfl, hR, -⟩ := Unroll.unitHead_spec hu
+      have hN' := hN
+      rw [hp] at hN'
+      obtain ⟨h1, -⟩ := nc5_cons.1 hN'
+      rw [nc5_unit] at h1
+      have hs : NCB5 (t :: S) := (nc5_append.1 h1).2
+      split at h
+      · cases h
+      · split at h
+        · rename_i g _
+          obtain ⟨n0, h0, e⟩ := Walk.map_ok h
+          cases n0 with
+          | finish => cases e
+          | emitGroup e0 es k0 =>
+            cases e
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) rfl hs h0 rfl
+            · exact resolveCut_noWrite (q := Cursor.start g S p.signals) (nc5_cons.1 hs).1 h0
+        · cases h
+    · exact cutAfter_noWrite hT hN h
+  · exact cutAfter_noWrite hT hN h
+
+/-- CANDIDATE (round 90 C, copy of round 87). **One program step's group writes no cell**, at a cursor
+with no terminal whose walk leaves `NCB5` code. -/
+theorem genK23_next_noWrite (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {p : Cursor}
+    (σ : DistState) (hT : p.terminal = none)
+    (hw : ∀ fr, (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr → NCB5 fr.2)
+    {x : Emission} {xs : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+      (genLib plan N E C T r bx tx)).next (.ok p) σ = .emitGroup x xs k) :
+    ∀ y ∈ x :: xs, NoWriteE y.event := by
+  change (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish) = _ at h
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => rw [hr] at h; cases h
+  | ok fr =>
+    rw [hr] at h
+    change (Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish = _ at h
+    cases hcut : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => rw [hcut] at h; cases h
+    | ok n =>
+      rw [hcut] at h
+      cases h
+      exact cutIn_noWrite (p := Nested.resume p fr.2) hT (hw fr hr) hcut
+
+/-- Round 87. **No group of a CTA `bx ≥ 1` thread writes a cell** (named). -/
+def K23RestNoWrite (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ r bx tx h t k, 1 ≤ bx → PCReach l (genAgent r bx tx) (.waiting h t k) → ∀ x ∈ h :: t, NoWriteE x.event
+
+/-- CANDIDATE (round 90 C, copy of round 87). **`K23RestNoWrite` holds for the generated launch**: at the start the walk
+takes the `bx ≠ 0` arm and leaves `NCB5` code (`startB_rest5`); later cursors have `NCB5` code
+(`genK23_reach_colc5`, `genK23_restStart5`); no reachable cursor has a terminal
+(`genK23_reach_tn`). -/
+theorem genK23_restNoWrite (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) : K23RestNoWrite (genK23Launch plan env σ₀ N E C A T) := by
+  intro r' bx tx h t k h1 hw x hx
+  obtain ⟨pc0, hs0⟩ := pcReach_started hw
+  obtain ⟨r, bx', tx', hr, hbx, htx, he⟩ := genK23_start_some hs0
+  obtain ⟨e1, e2, e3⟩ := genAgent_inj he
+  subst e1 e2 e3
+  cases hw with
+  | @next pc σ _ hpc hc =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some _ at hc
+      cases hc
+    | ok p =>
+      generalize hn : (Unroll.program (genArgs N E C T r' bx tx).worker (genArgs N E C T r' bx tx).signalRegion
+        (genLib plan N E C T r' bx tx)).next (.ok p) σ = n at hc
+      cases n with
+      | finish => cases hc
+      | emitGroup h' t' k' =>
+        cases hc
+        refine genK23_next_noWrite plan N E C T r' bx tx σ
+          (genK23_reach_tn plan env σ₀ hN hr hbx htx hpc p rfl) (fun fr hwr => ?_) hn x hx
+        rcases genK23_reach_colc5 plan env σ₀ (genK23_restStart5 plan env σ₀ hN) hr hbx htx h1 hpc with
+          ⟨p', hp', hs⟩ | h5
+        · cases hp'
+          obtain ⟨fr0, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hs
+          have hfr := toExecFrame_eq hf
+          subst hfr
+          exact startB_rest5 _ _ N E C A T r' bx tx (by omega) rfl hwr
+        · exact walk_colc5 _ p (h5 p rfl) _ _ _ hwr
+
+/-- Round 90 C. **The CTA 0 part of the group obligation** (named): a member of a reachable
+group of a CTA 0 thread that writes `k23W00` is the release `k23Rel00`. -/
+def K23GrpBS0 (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ r tx h t k, PCReach l (genAgent r 0 tx) (.waiting h t k) → ∀ x ∈ h :: t,
+    k23W00 ∈ x.event.writeCells → (x.actor, x.event) = k23Rel00
+
+/-- CANDIDATE (round 90 C). **`K23GrpBS` from its CTA 0 part**: no group of a CTA `bx ≥ 1` thread
+writes a cell (`genK23_restNoWrite`). -/
+theorem genK23_grpBS_of0 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (h0 : K23GrpBS0 (genK23Launch plan env σ₀ N E C A T)) :
+    K23GrpBS (genK23Launch plan env σ₀ N E C A T) := by
+  intro a h t k hw x hx hq
+  obtain ⟨pc0, hs0⟩ := pcReach_started hw
+  obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs0
+  rcases Nat.eq_zero_or_pos bx with rfl | h1
+  · exact h0 r tx h t k hw x hx hq
+  · exact absurd hq (genK23_restNoWrite plan env σ₀ hN r bx tx h t k h1 hw x hx k23W00)
+
+/-- CANDIDATE (round 90 C). **`K23SigFrame` from `K23SegBS` and the CTA 0 group part `K23GrpBS0`.** -/
+theorem genK23_sigFrame_of0 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState}
+    (hseg : K23SegBS (genK23Launch plan env σ₀ N E C A T))
+    (h0 : K23GrpBS0 (genK23Launch plan env σ₀ N E C A T)) :
+    K23SigFrame (genK23Launch plan env σ₀ N E C A T) σ :=
+  genK23_sigFrame_of plan env σ₀ hN hseg (genK23_grpBS_of0 plan env σ₀ hN h0)
+
+/-! ### The CTA 0 half at the trace level, under the int32 range
+
+The CTA 0 half needs no obligation once the run starts in the int32 range `K23Range`. A CTA 0
+member that writes `k23W00` is in the trace after its step. If the thread's entries are a prefix
+of `k23Own3`, the only entry there that writes `k23W00` is `k23Rel00` (`k23Own3_w00`). Otherwise
+the thread is past its `DD:70` return, and `genK23_order70F` puts `k23Rel00` before that return.
+So `K23SigFrame` needs only the segment obligation `K23SegBS` (`genK23_sigFrame_ofR`). -/
+
+/-- Round 90 C. `k23Rel00` is a `k23Mid` entry of thread `(0, 0)` at every `N > 0`. -/
+theorem k23Rel00_midN {N : Nat} (E : Nat) (h0 : 0 < N) : k23Rel00 ∈ k23Mid N E 0 0 := by
+  rw [k23Mid, if_pos h0]
+  exact List.mem_cons_of_mem _ (List.mem_append_right _ (List.mem_singleton_self _))
+
+/-- CANDIDATE (round 90 C). **The only entry of `k23Own3` that writes `k23W00` is `k23Rel00`.** -/
+theorem k23Own3_w00 (N E r tx : Nat) :
+    ∀ y ∈ k23Own3 N E r tx, k23W00 ∈ y.2.writeCells → y = k23Rel00 := by
+  have hh : ∀ (rel : Bool) (k : Nat), k23W00 ∉ (BlocksCut.half rel 0 (128 * N) k).writeCells := by
+    intro rel k h
+    unfold BlocksCut.half at h
+    split at h <;> simp [Event.writeCells, BlocksCut.counter] at h
+  intro y hy hw
+  by_cases hlt : tx < N <;>
+    simp only [k23Own3, k23Own, k23Mid, k23Sync3, hlt, if_true, if_false, List.mem_append, List.mem_cons,
+      List.mem_map, List.not_mem_nil, or_false, or_assoc, List.nil_append, List.append_nil] at hy
+  all_goals
+    rcases hy with h | h | h | h | h | h | h | h | h | h | h
+  all_goals first
+    | (subst h; simp [BlocksCut.half, Event.writeCells, BlocksCut.counter] at hw; done)
+    | (subst h; simp [SyncCut.half, Event.writeCells, SyncCut.phaseObject] at hw; done)
+    | (obtain ⟨v, -, h⟩ := h; subst h; simp [st68Tr, Event.writeCells, k23W00_eq] at hw)
+    | (subst h; simp [ld72Ev, Event.writeCells] at hw; done)
+    | (subst h; simp [Event.writeCells, k23W00_eq] at hw; done)
+    | (subst h; simp only [BlocksCut.wordRelease, Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq,
+         k23W00_eq, BlocksCut.wordOn, view] at hw; simp at hw; obtain ⟨h1, h2⟩ := hw; subst h1; subst h2; rfl)
+    | (simp [SyncCut.half, Event.writeCells, SyncCut.phaseObject] at hw)
+
+/-- CANDIDATE (round 90 C). **One step keeps `k23W00` unless it adds `k23Rel00`**, from the int32
+range, under the segment obligation only. -/
+theorem genK23_step_bsR (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) (hseg : K23SegBS (genK23Launch plan env σ₀ N E C A T))
+    {xs : Schedule} {s t : Config (Except String Cursor)} {c : Choice}
+    (r0 : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s)
+    (st : step (genK23Launch plan env σ₀ N E C A T) s c t) (hn : k23Rel00 ∉ t.trace) :
+    t.mem.cell k23W00 = s.mem.cell k23W00 := by
+  have hRR := run_reach r0
+  have r1 := k23Run_snoc r0 st
+  have h0 : 0 < N := hS.1
+  cases st with
+  | segment atPC code owner access success =>
+    subst code
+    exact (genK23_footReach_all plan env σ₀ N E C A T _ _ (hRR.1 _ _ atPC)).frame _ _ success k23W00
+      (fun hw => hseg _ _ (hRR.1 _ _ atPC) _ hw)
+  | @fire a h t' k final values atPC _ events =>
+    refine events.cell_frame (fun x hx hw => hn ?_)
+    have hpc := hRR.1 _ _ atPC
+    have hact := genK23_ownActor_all plan env σ₀ N E C A T a h t' k hpc x hx
+    obtain ⟨pc0, hs0⟩ := pcReach_started hpc
+    obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs0
+    rcases Nat.eq_zero_or_pos bx with rfl | hb1
+    swap
+    · exact absurd hw (genK23_restNoWrite plan env σ₀ hN r bx tx h t' k hb1 hpc x hx k23W00)
+    have h2 := FireGroup.k23Trace events
+    have hin : (x.actor, x.event) ∈ final.trace := by
+      rw [h2]; exact List.mem_append_right _ (List.mem_map.2 ⟨x, hx, rfl⟩)
+    have hown : (x.actor, x.event) ∈ ownOf (genAgent r 0 tx) final.trace :=
+      List.mem_filter.2 ⟨hin, by simp [hact]⟩
+    rcases genK23_cta0_link3H plan env σ₀ hS hr htx hNE
+        (fun _ _ hc _ _ y _ _ => genK23_segPre12_run plan env σ₀
+          (by have := hS.2.1; unfold int32Limit; omega) (fun _ _ hr'' _ => k23NTIn_of_range hR hr'') hr htx hc y)
+        r1 with hp | hp
+    · have e := k23Own3_w00 N E r tx _ (hp.subset hown) hw
+      rw [← e]; exact hin
+    · have hret : (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 3) ∈ final.trace :=
+        (List.mem_filter.1 (hp.subset (by simp [k23Own3, k23Own]))).1
+      obtain ⟨pre, post, he⟩ := List.append_of_mem hret
+      have hm := genK23_order70F plan env σ₀ hN hS hP hNE hro hR r1 hr he 0 0 h0 (by norm_num) _
+        (k23Rel00_midN E h0)
+      have hf : k23Rel00 ∈ final.trace := by rw [he]; exact List.mem_append_left _ hm
+      exact hf
+  | deliver outstanding =>
+    rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding
+    simp at outstanding
+
+/-- CANDIDATE (round 90 C). **`K23SigFrame` from the segment obligation alone**, from every memory
+in the int32 range `K23Range`. -/
+theorem genK23_sigFrame_ofR (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) (hseg : K23SegBS (genK23Launch plan env σ₀ N E C A T)) :
+    K23SigFrame (genK23Launch plan env σ₀ N E C A T) σ := by
+  intro sched c run hn
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      k23Rel00 ∉ f.trace → s.mem.cell k23W00 = σ.cell k23W00 → f.mem.cell k23W00 = σ.cell k23W00 := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ _ h => h
+    | @cons s t u ch cs st rest ih =>
+      intro xs r0 hf h0
+      obtain ⟨ext, he⟩ := k23_run_trace rest
+      have ht : k23Rel00 ∉ t.trace := fun h => hf (by rw [he]; exact List.mem_append_left _ h)
+      exact ih (xs ++ [ch]) (k23Run_snoc r0 st) hf
+        ((genK23_step_bsR plan env σ₀ hN hS hP hNE hro hR hseg r0 st ht).trans h0)
+  exact H run [] (.nil _) hn rfl
+
+/-- CANDIDATE (round 90 C). **`K23SigFrame` at `N = 2` from `sigNat (itrBool oneMem)`**, under the
+segment obligation `K23SegBS` alone. -/
+theorem genK23_N2_sigOne_frame (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hseg : K23SegBS (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)) :
+    K23SigFrame (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (sigNat (itrBool oneMem)) :=
+  genK23_sigFrame_ofR k23N2Plan (k23N2Env e) σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (by norm_num)
+    (k23N2_roster_sat e σ₀) k23N2_sigOneRange hseg
+
+/-- CANDIDATE (round 90 C). **Round 89 C's refutation at `itrBool oneMem` under `K23SegBS` alone.** -/
+theorem genK23_N2_itrOne_tr_falseS (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hseg : K23SegBS (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (itrBool oneMem)) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) : False :=
+  genK23_N2_itrOne_tr_false e σ₀
+    (genK23_sigFrame_ofR k23N2Plan (k23N2Env e) σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (by norm_num)
+      (k23N2_roster_sat e σ₀) k23N2_itrOneRange hseg) run hr tr
+
 /-! ### The `DD:70` release is enabled on a counting-view word -/
 
 /-- Round 90 C. No trace entry of a run initiates a transfer (`genK23_grpNT`, `genK23_noDelivered`). -/
@@ -583,6 +926,33 @@ theorem genK23_N2_release_step (e : Dist.Launch Unit) (σ₀ : DistState) {σ : 
     rw [← h2] at h3
     exact h3
 
+/-- CANDIDATE (round 90 C). **The release step at `sigNat (itrBool oneMem)`**, under the segment
+obligation `K23SegBS` alone (`genK23_N2_sigOne_frame`): the word goes from `nat 0` to `nat 1`. -/
+theorem genK23_N2_sigOne_release_step (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hseg : K23SegBS (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (sigNat (itrBool oneMem))) sched c)
+    (hn : k23Rel00 ∉ c.trace)
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : c.pc (genAgent 0 0 0) = some (.waiting ⟨k23Rel00.1, k23Rel00.2, .noValue⟩ [] k)) :
+    ∃ c', step (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) c (.agent (genAgent 0 0 0)) c' ∧
+      k23Rel00 ∈ c'.trace ∧ c'.mem.cell k23W00 = .of .nat 1 := by
+  have hF := genK23_N2_sigOne_frame e σ₀ hseg
+  obtain ⟨n, c', -, hw, st, hin, hc⟩ :=
+    genK23_N2_release_step e σ₀ k23N2_sigOne_wordInit hF run hn hpc
+  have h0 := congrArg (fun x => VeriTile.Triton.MemCell.readAs x .nat) (hw.symm.trans (hF sched c run hn))
+  obtain rfl : n = 0 := by simpa [sigNat, k23W00_eq] using h0
+  exact ⟨c', st, hin, hc⟩
+
+/-- Round 90 C. The `DD:72` load continuation's value rule (`MemCut.loadValue`, DL-155 F1c) on the
+word before (`nat 0`) and after (`nat 1`) the release, and its bound at `2^32`. -/
+theorem k23_loadValue_word :
+    MemCut.loadValue (.of .nat 0) = .ok (MemCut.literal 0) ∧
+      MemCut.loadValue (.of .nat 1) = .ok (MemCut.literal 1) ∧
+      (MemCut.loadValue (.of .nat (2 ^ 32))).toOption = none := by
+  exact ⟨rfl, rfl, rfl⟩
+
 #axiomsClean sigNat_wordInit
 #axiomsClean k23N2_sigOne_wordInit
 #axiomsClean k23N2_sigZero_wordInit
@@ -594,10 +964,23 @@ theorem genK23_N2_release_step (e : Dist.Launch Unit) (σ₀ : DistState) {σ : 
 #axiomsClean genK23_step_bs
 #axiomsClean genK23_sigFrame_of
 #axiomsClean genK23_N2_itrOne_tr_false_of
+#axiomsClean noWrite_half
+#axiomsClean resolveCut_noWrite
+#axiomsClean cutIn_noWrite
+#axiomsClean genK23_restNoWrite
+#axiomsClean genK23_grpBS_of0
+#axiomsClean genK23_sigFrame_of0
+#axiomsClean k23Own3_w00
+#axiomsClean genK23_step_bsR
+#axiomsClean genK23_sigFrame_ofR
+#axiomsClean genK23_N2_sigOne_frame
+#axiomsClean genK23_N2_itrOne_tr_falseS
 #axiomsClean genK23_noInit_trace
 #axiomsClean k23_not_inFlight
 #axiomsClean k23_fire_word_cell
 #axiomsClean genK23_N2_release_step
+#axiomsClean genK23_N2_sigOne_release_step
+#axiomsClean k23_loadValue_word
 #print axioms genK23_sigFrame_of
 #print axioms genK23_N2_release_step
 
