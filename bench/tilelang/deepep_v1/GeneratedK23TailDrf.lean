@@ -258,4 +258,392 @@ theorem genK23_tailB_seg0 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
   rw [e, hw]
   rfl
 
+/-! ## Item 6: the `DD:114` order (D8) inside a CTA `bx ≥ 1` -/
+
+/-- Round 89. The agents of CTA `(r, bx)`. -/
+def ctaB (r bx : Nat) (a : Agent) : Bool := decide (a.cta? = some ⟨r, [bx]⟩)
+
+/-- Round 89. The phase object of the `DD:114` barrier of CTA `(r, bx)`. -/
+abbrev c114 (r bx : Nat) : Counter := SyncCut.phaseObject ⟨r, [bx]⟩ 128
+
+/-- **Named hypothesis `K23LinkB` (item 5, writer A; not proved here).** In a trace `tr`, the
+entries of every thread of every CTA `bx ≥ 1` are a prefix of its two `DD:114` halves
+`k23SegB`. Used here for the trace of the run at hand. -/
+def K23LinkB (N : Nat) (tr : Trace) : Prop :=
+  ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ownOf (genAgent r bx tx) tr <+: k23SegB r bx tx
+
+/-- Round 89. Every trace entry of a run is by a thread of the launch. -/
+theorem genK23_trace_agent (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ∀ y ∈ f.trace, ∃ r bx tx, r < N ∧ bx < N + 1 ∧ tx < 128 ∧ y.1 = genAgent r bx tx := by
+  intro y hy
+  have hy' : y ∈ f.history.filterMap Occurrence.event? := hy
+  obtain ⟨o, ho, hoy⟩ := List.mem_filterMap.1 hy'
+  cases o with
+  | segment => simp [Occurrence.event?] at hoy
+  | delivered a t v => exact absurd rfl (genK23_noDelivered plan env σ₀ hN run _ ho a t v)
+  | issued a x =>
+    simp only [Occurrence.event?, Option.some.injEq] at hoy
+    subst hoy
+    obtain ⟨h, t, k, hw, hx⟩ := (run_reach run).2 _ ho
+    have hact := genK23_ownActor_all plan env σ₀ N E C A T a h t k hw x hx
+    obtain ⟨pc0, hs0⟩ := pcReach_started hw
+    obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs0
+    exact ⟨r, bx, tx, hr, hbx, htx, hact⟩
+
+/-- Round 89. Under `K23Roster`, the roster of `c114 r bx` is exactly the 128 threads of CTA
+`(r, bx)`. -/
+theorem k23_roster114 {P : Type} {l : Launch P} {N r bx : Nat} (hro : K23Roster N l) (hr : r < N)
+    (hbx : bx < N + 1) :
+    ∃ L, l.roster (c114 r bx) = some L ∧ L.Nodup ∧ L.length = 128 ∧ l.initialCount (c114 r bx) = 0 ∧
+      (∀ tx, tx < 128 → genAgent r bx tx ∈ L) ∧ ∀ a ∈ L, ∃ tx, tx < 128 ∧ a = genAgent r bx tx := by
+  obtain ⟨L, h1, h2, h3, h4, h5⟩ := hro.2 r bx hr hbx
+  refine ⟨L, h1, h2, h3, h4, h5, ?_⟩
+  have hM : ((List.range 128).map (genAgent r bx)).Nodup :=
+    List.Nodup.map (fun _ _ e => (genAgent_inj e).2.2) List.nodup_range
+  have hsub : (List.range 128).map (genAgent r bx) ⊆ L := by
+    intro a ha
+    obtain ⟨t, ht, rfl⟩ := List.mem_map.1 ha
+    exact h5 t (List.mem_range.1 ht)
+  have hperm := (List.subperm_of_subset hM hsub).perm_of_length_le (by simp [h3])
+  intro a ha
+  obtain ⟨t, ht, rfl⟩ := List.mem_map.1 (hperm.symm.subset ha)
+  exact ⟨t, List.mem_range.1 ht, rfl⟩
+
+theorem mem_k23SegB {r bx tx : Nat} {y : Agent × Event} (h : y ∈ k23SegB r bx tx) :
+    y = (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0) ∨ y = (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) := by
+  simpa [k23SegB] using h
+
+theorem half0_eq (r bx : Nat) :
+    SyncCut.half ⟨r, [bx]⟩ 128 0 = .bump ⟨c114 r bx, .add, 1, .atomic .cta .release⟩ := by
+  simp [SyncCut.half]
+
+theorem half1_eq (r bx : Nat) :
+    SyncCut.half ⟨r, [bx]⟩ 128 1 = .wait (c114 r bx) .ge 128 (.atomic .cta .acquire) := by
+  simp [SyncCut.half]
+
+theorem c114_barrier (r bx : Nat) : (c114 r bx).IsBarrier := by
+  simp [c114, SyncCut.phaseObject, Counter.IsBarrier]
+
+theorem c114_inj {r bx r' bx' : Nat} (h : c114 r' bx' = c114 r bx) : r' = r ∧ bx' = bx := by
+  simp [c114, SyncCut.phaseObject] at h
+  exact h
+
+/-- CANDIDATE (round 89). **The roster discipline of one CTA `bx ≥ 1` thread's `DD:114` halves.** -/
+theorem k23SegB_disc {P : Type} {l : Launch P} {N r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128)
+    (hro : K23Roster N l) : RosterDiscipline l (k23SegB r bx tx) := by
+  obtain ⟨L, hL, nd, len, init, mem, -⟩ := k23_roster114 hro hr hbx
+  have a0 := mem tx htx
+  apply RosterDiscipline.of_entries
+  intro i hi c hc
+  simp [k23SegB] at hi
+  interval_cases i
+  · refine ⟨fun b hb hcb => ?_, fun cmp n m members hw _ => ?_⟩
+    · simp only [k23SegB, List.getElem_cons_zero, half0_eq, Event.bump?, Option.some.injEq] at hb
+      subst hb
+      subst hcb
+      exact ⟨L, _, hL, nd, init, a0, rfl, .inl (by simp [Trace.arrivals])⟩
+    · simp [k23SegB, half0_eq] at hw
+  · refine ⟨fun b hb _ => ?_, fun cmp n m members hw hm => ?_⟩
+    · simp [k23SegB, half1_eq, Event.bump?] at hb
+    · simp only [k23SegB, List.getElem_cons_succ, List.getElem_cons_zero, half1_eq, Event.wait.injEq] at hw
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := hw
+      rw [hL] at hm
+      cases hm
+      refine ⟨a0, rfl, ?_, ?_⟩
+      · simp [Trace.arrivals, k23SegB, half0_eq, Event.bump?]
+      · simp [Trace.arrivals, k23SegB, half0_eq, Event.bump?, len]
+
+/-- CANDIDATE (round 89). **Every trace entry that writes `c114 r bx` is a `DD:114` arrival of a
+thread of CTA `(r, bx)`**, in every run from the int32 range, given `K23LinkB` for its trace. The
+CTA 0 entries are excluded by the proved CTA 0 roster chain (`genK23_cta0_rosters_range_closed`)
+and `K23Roster` (the roster of `c114 r bx` is CTA `(r, bx)`); the other CTAs `bx' ≥ 1` emit only
+their own `DD:114` halves (`K23LinkB`). -/
+theorem genK23_phase114 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) :
+    ∀ y ∈ f.trace, ∀ b, y.2.bump? = some b → b.counter = c114 r bx →
+      ∃ t, t < 128 ∧ y = (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) := by
+  intro y hy b hb hc
+  obtain ⟨r', bx', t', hr', hbx', ht', hy1⟩ := genK23_trace_agent plan env σ₀ hN run y hy
+  obtain ⟨L, hL, -, -, -, -, memL⟩ := k23_roster114 hro hr hbx
+  rcases Nat.eq_zero_or_pos bx' with h0 | hpos
+  · subst h0
+    have disc0 := genK23_cta0_rosters_range_closed plan env σ₀ hN hS hP hNE hro hR run
+    have hyf : y ∈ f.trace.filter (fun y => cta0Agent y.1) :=
+      List.mem_filter.2 ⟨hy, by rw [hy1]; rfl⟩
+    obtain ⟨p1, p2, e⟩ := List.append_of_mem hyf
+    obtain ⟨members, m, hm, -, -, hmem, -⟩ := (disc0 p1 y p2 e (c114 r bx) (c114_barrier r bx)).1 b hb hc
+    rw [hL] at hm
+    cases hm
+    obtain ⟨t, -, ht⟩ := memL _ hmem
+    rw [hy1] at ht
+    have := (genAgent_inj ht).2.1
+    omega
+  · have hyo : y ∈ ownOf (genAgent r' bx' t') f.trace := List.mem_filter.2 ⟨hy, by simp [hy1]⟩
+    rcases mem_k23SegB ((hlink r' bx' t' hr' hpos hbx' ht').subset hyo) with e | e
+    · subst e
+      simp only [half0_eq, Event.bump?, Option.some.injEq] at hb
+      subst hb
+      obtain ⟨rfl, rfl⟩ := c114_inj hc
+      exact ⟨t', ht', rfl⟩
+    · subst e
+      simp [half1_eq, Event.bump?] at hb
+
+/-- CANDIDATE (round 89, item 6). **The `DD:114` order (D8) inside a CTA `bx ≥ 1`**: in every run
+from the int32 range, given `K23LinkB` for its trace, a `DD:114` return of thread `tx` of CTA
+`(r, bx)` comes after the `DD:114` arrival of every thread of that CTA. As `genK23_order70F`: the
+CTA `(r, bx)` entries keep the roster discipline (`k23SegB_disc`, `K23LinkB`), their held waits on
+`c114 r bx` are the run's (`Run.waits_held`, `k23_value_filter` with `genK23_phase114`), and
+`k23_noLag` puts every member's arrival before the return. -/
+theorem genK23_order114 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    {pre post : Trace} (tr : f.trace = pre ++ (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) :: post) :
+    ∀ t, t < 128 → (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) ∈ pre := by
+  obtain ⟨L, hL, -, len, -, memL, inL⟩ := k23_roster114 hro hr hbx
+  have hown := genK23_phase114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx
+  let X := f.trace.filter (fun y => ctaB r bx y.1)
+  have disc : RosterDiscipline (genK23Launch plan env σ₀ N E C A T) X := by
+    apply RosterDiscipline.of_actors
+    intro a
+    by_cases hq : X.filter (fun y => decide (y.1 = a)) = []
+    · rw [hq]; exact RosterDiscipline.of_quiet (by simp)
+    · obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ hq
+      obtain ⟨hyX, hya⟩ := List.mem_filter.1 hy
+      obtain ⟨hyt, hyc⟩ := List.mem_filter.1 hyX
+      obtain ⟨r', bx', t', hr', hbx', ht', hy1⟩ := genK23_trace_agent plan env σ₀ hN run y hyt
+      have ha : a = genAgent r' bx' t' := by rw [← of_decide_eq_true hya, hy1]
+      subst ha
+      rw [hy1] at hyc
+      simp [ctaB, genAgent] at hyc
+      obtain ⟨rfl, rfl⟩ := hyc
+      have e : X.filter (fun y => decide (y.1 = genAgent r bx t')) = ownOf (genAgent r bx t') f.trace := by
+        simp only [X, ownOf, List.filter_filter]
+        congr 1
+        funext z
+        by_cases hz : z.1 = genAgent r bx t'
+        · simp [hz, ctaB, genAgent, Agent.cta?]
+        · simp [hz]
+      rw [e]
+      exact (k23SegB_disc hr hbx ht' hro).of_prefix (hlink r bx t' hr h1 hbx ht')
+  have hheld : ∀ pre' a cmp n m post', X = pre' ++ (a, .wait (c114 r bx) cmp n m) :: post' →
+      cmp.holds (Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount pre' (c114 r bx)) n := by
+    intro pre' a cmp n m post' e
+    obtain ⟨pre0, post0, e0, hf⟩ := k23_filter_split e
+    have held := Run.waits_held run e0 (by intro p h; simp [c114, SyncCut.phaseObject] at h)
+    rw [← hf, k23_value_filter]
+    · exact held
+    · intro y hy hc b hb hcb
+      have hyt : y ∈ f.trace := by rw [e0]; exact List.mem_append_left _ hy
+      obtain ⟨t, -, rfl⟩ := hown y hyt b hb hcb
+      simp [ctaB, genAgent, Agent.cta?] at hc
+  have trX : X = pre.filter (fun y => ctaB r bx y.1) ++
+      (genAgent r bx tx, .wait (c114 r bx) .ge 128 (.atomic .cta .acquire)) :: post.filter (fun y => ctaB r bx y.1) := by
+    simp only [X]
+    rw [tr, List.filter_append, List.filter_cons_of_pos (by simp [ctaB, genAgent, Agent.cta?]), half1_eq]
+  obtain ⟨-, -, hpos, -⟩ := (disc _ _ _ trX _ (c114_barrier r bx)).2 .ge 128 _ L rfl hL
+  intro t ht
+  have lag := k23_noLag disc hheld (c114_barrier r bx) hL _ _ .ge _ _ _ trX (genAgent r bx t) (memL t ht)
+  dsimp only at hpos lag
+  have hp : 0 < Trace.arrivals (pre.filter fun y => ctaB r bx y.1) (genAgent r bx t) (c114 r bx) := by omega
+  obtain ⟨y, hy, hyc⟩ := List.countP_pos_iff.1 hp
+  simp only [decide_eq_true_eq] at hyc
+  obtain ⟨hy1, hyb⟩ := hyc
+  obtain ⟨b, hb, hbc⟩ := Option.map_eq_some_iff.1 hyb
+  have hyp : y ∈ pre := (List.mem_filter.1 hy).1
+  obtain ⟨t', -, rfl⟩ := hown y (by rw [tr]; exact List.mem_append_left _ hyp) b hb hbc
+  have := (genAgent_inj hy1).2.2
+  subst this
+  exact hyp
+
+/-! ## Item 6 on the history: the `RoundEdge` of `DD:114` -/
+
+/-- Round 89. In a run, the actor of every issued occurrence is its program agent. -/
+theorem genK23_issued_actor (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ∀ a x, Occurrence.issued a x ∈ f.history → x.actor = a := by
+  intro a x ho
+  obtain ⟨h, t, k, hw, hx⟩ := (run_reach run).2 _ ho
+  exact genK23_ownActor_all plan env σ₀ N E C A T a h t k hw x hx
+
+/-- Round 89. The trace split at a history position. -/
+theorem trace_split_at {h : History} {n : Nat} {o : Occurrence} (hn : h[n]? = some o) :
+    h.filterMap Occurrence.event? =
+      (h.take n).filterMap Occurrence.event? ++ (o.event?.toList ++ (h.drop (n + 1)).filterMap Occurrence.event?) := by
+  have e : h = h.take n ++ o :: h.drop (n + 1) := by
+    obtain ⟨hlt, rfl⟩ := List.getElem?_eq_some_iff.1 hn
+    rw [← List.drop_eq_getElem_cons hlt, List.take_append_drop]
+  conv_lhs => rw [e]
+  rw [List.filterMap_append, List.filterMap_cons]
+  cases he : o.event? <;> simp [he]
+
+theorem take_succ_filterMap {h : History} {n : Nat} {o : Occurrence} (hn : h[n]? = some o) :
+    (h.take (n + 1)).filterMap Occurrence.event? = (h.take n).filterMap Occurrence.event? ++ o.event?.toList := by
+  rw [List.take_succ, hn, List.filterMap_append]
+  cases he : o.event? <;> simp [he]
+
+/-- Round 89. Before its `DD:114` arrival a CTA `bx ≥ 1` thread has no entry (`K23LinkB`). -/
+theorem own_nil_before114 {N r bx t : Nat} {T R tr : Trace} (hlink : K23LinkB N tr) (hr : r < N) (h1 : 1 ≤ bx)
+    (hbx : bx < N + 1) (ht : t < 128)
+    (e : tr = T ++ (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) :: R) : ownOf (genAgent r bx t) T = [] := by
+  have hp := hlink r bx t hr h1 hbx ht
+  rw [e] at hp
+  simp only [ownOf, List.filter_append, List.filter_cons_of_pos (by simp : decide ((genAgent r bx t,
+    SyncCut.half ⟨r, [bx]⟩ 128 0).1 = genAgent r bx t) = Bool.true)] at hp
+  unfold ownOf
+  generalize T.filter (fun y => decide (y.1 = genAgent r bx t)) = O at hp ⊢
+  match O, hp with
+  | [], _ => rfl
+  | [_], hp =>
+    obtain ⟨u, hu⟩ := hp
+    simp [k23SegB] at hu
+    exact absurd hu.2.1 (by rw [half0_eq, half1_eq]; simp)
+  | _ :: _ :: _, hp =>
+    have := hp.length_le
+    simp [k23SegB] at this
+
+theorem half01_ne (r bx : Nat) : SyncCut.half ⟨r, [bx]⟩ 128 0 ≠ SyncCut.half ⟨r, [bx]⟩ 128 1 := by
+  rw [half0_eq, half1_eq]; simp
+
+/-- Round 89. A history position whose event is a `DD:114` half of a thread is an issued
+occurrence of that thread's program. -/
+theorem genK23_prog_of_event (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} {σ : DistState} {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {n : Nat} {g : Agent} {ev : Event} (hev : ∀ t', ev ≠ .complete t')
+    (hn : (f.history[n]? >>= Occurrence.event?) = some (g, ev)) :
+    ∃ o, f.history[n]? = some o ∧ o.event? = some (g, ev) ∧ o.program? = some g := by
+  obtain ⟨o, ho, he⟩ := Option.bind_eq_some_iff.1 hn
+  refine ⟨o, ho, he, ?_⟩
+  have hm : o ∈ f.history := List.mem_of_getElem? ho
+  cases o with
+  | segment => simp [Occurrence.event?] at he
+  | delivered a t' v =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at he
+    exact absurd he.2.symm (hev t')
+  | issued a x =>
+    simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at he
+    rw [genK23_issued_actor plan env σ₀ run a x hm] at he
+    simp [Occurrence.program?, he.1]
+
+/-- CANDIDATE (round 89, item 6). **The `DD:114` barrier orders a CTA `bx ≥ 1` on the history
+(D8)**: in every run from the int32 range, given `K23LinkB` for its trace, if `ia` is the
+`DD:114` arrival of thread `t` and `jr` the `DD:114` return of thread `tx` of CTA `(r, bx)`, then
+every occurrence `i < ia` of thread `t` happens before every occurrence `j > jr` of thread `tx`
+(`HB` at every cell `p`): program order to `ia`, the `RoundEdge` of `c114 r bx` from `ia` to `jr`
+(with `ia < jr` proved), program order from `jr`. -/
+theorem genK23_hb114 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {ia jr i j : Nat}
+    (hia : (f.history[ia]? >>= Occurrence.event?) = some (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0))
+    (hjr : (f.history[jr]? >>= Occurrence.event?) = some (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1))
+    (hi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t)) (hii : i < ia)
+    (hj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx)) (hjj : jr < j) (p : Addr) :
+    HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  obtain ⟨L, hL, nd, len, init, memL, inL⟩ := k23_roster114 hro hr hbx
+  have hown := genK23_phase114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx
+  obtain ⟨oa, hoa, hea, hpa⟩ := genK23_prog_of_event plan env σ₀ run
+    (by intro t' e; rw [half0_eq] at e; cases e) hia
+  obtain ⟨ob, hob, heb, hpb⟩ := genK23_prog_of_event plan env σ₀ run
+    (by intro t' e; rw [half1_eq] at e; cases e) hjr
+  obtain ⟨oi, hoi, hpi⟩ := Option.bind_eq_some_iff.1 hi
+  obtain ⟨oj, hoj, hpj⟩ := Option.bind_eq_some_iff.1 hj
+  have trA := trace_split_at hoa
+  have trB := trace_split_at hob
+  rw [hea] at trA
+  rw [heb] at trB
+  simp only [Option.toList_some, List.singleton_append] at trA trB
+  have hnilA := own_nil_before114 hlink hr h1 hbx ht trA
+  have ord := genK23_order114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx trB
+  -- `ia < jr`
+  have hlt : ia < jr := by
+    rcases Nat.lt_trichotomy ia jr with h | h | h
+    · exact h
+    · subst h
+      rw [hoa] at hob
+      cases hob
+      rw [hea] at heb
+      simp only [Option.some.injEq, Prod.mk.injEq] at heb
+      exact absurd heb.2 (half01_ne r bx)
+    · have hpre : (f.history.take jr).filterMap Occurrence.event? <+: (f.history.take ia).filterMap Occurrence.event? := by
+        have : f.history.take jr <+: f.history.take ia := List.take_prefix_take_left (by omega)
+        exact this.filterMap _
+      have hm := hpre.subset (ord t ht)
+      have : (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) ∈ ownOf (genAgent r bx t)
+          ((f.history.take ia).filterMap Occurrence.event?) := List.mem_filter.2 ⟨hm, by simp⟩
+      rw [hnilA] at this
+      cases this
+  have re : RoundEdge (genK23Launch plan env σ₀ N E C A T) f.history p ia jr := by
+    refine ⟨c114 r bx, genAgent r bx t, genAgent r bx tx, .atomic .cta .release, .atomic .cta .acquire, L, 1,
+      by simp [c114, SyncCut.phaseObject], hL, nd, memL t ht, memL tx htx, init, by norm_num, hlt,
+      by rw [hia, half0_eq], by rw [hjr, half1_eq, len, one_mul], ?_, ⟨?_, ?_⟩, ?_⟩
+    · intro x hx ae hae bump hbump hbc
+      have hxh : x ∈ f.history := List.mem_of_mem_take hx
+      have hae' : ae ∈ f.trace := List.mem_filterMap.2 ⟨x, hxh, hae⟩
+      obtain ⟨t', ht', rfl⟩ := hown ae hae' bump hbump hbc
+      exact ⟨memL t' ht', half0_eq r bx⟩
+    · beta_reduce
+      rw [take_succ_filterMap hoa, hea]
+      simp only [Option.toList_some, List.countP_append]
+      have h0 : ((f.history.take ia).filterMap Occurrence.event?).countP
+          (fun ae => decide (ae.1 = genAgent r bx t ∧ ae.2.bump? = some ⟨c114 r bx, .add, 1, .atomic .cta .release⟩)) = 0 := by
+        rw [List.countP_eq_zero]
+        intro y hy hc
+        simp only [decide_eq_true_eq] at hc
+        have : y ∈ ownOf (genAgent r bx t) ((f.history.take ia).filterMap Occurrence.event?) :=
+          List.mem_filter.2 ⟨hy, by simp [hc.1]⟩
+        rw [hnilA] at this
+        cases this
+      rw [h0]
+      simp [half0_eq, Event.bump?]
+    · intro who hwho
+      beta_reduce
+      obtain ⟨t', ht', rfl⟩ := inL who hwho
+      exact List.countP_pos_iff.2 ⟨_, ord t' ht', by simp [half0_eq, Event.bump?]⟩
+    · simp [Mode.Pairs, Scope.covers, genAgent, Agent.cta?, MemOrder.releases, MemOrder.acquires]
+  have e1 : DirectHB (genK23Launch plan env σ₀ N E C A T) f.history p i ia :=
+    ⟨oi, oa, hoi, hoa, hii, .inl ⟨_, hpi, hpa⟩⟩
+  have e2 : DirectHB (genK23Launch plan env σ₀ N E C A T) f.history p ia jr :=
+    ⟨oa, ob, hoa, hob, hlt, .inr (.inl re)⟩
+  have e3 : DirectHB (genK23Launch plan env σ₀ N E C A T) f.history p jr j :=
+    ⟨ob, oj, hob, hoj, hjj, .inl ⟨_, hpb, hpj⟩⟩
+  exact ((Relation.TransGen.single e1).tail e2).tail e3
+
+/-- CANDIDATE (round 89, item 6). **No `DataRace` pair across the `DD:114` barrier inside a CTA
+`bx ≥ 1`**: under the premises of `genK23_hb114`, the positions `i` (thread `t`, before its
+`DD:114` arrival) and `j` (thread `tx`, after its `DD:114` return) are not the two positions of a
+`DataRace` of the run's history, at any cell. With `t` the elected lane of warp `c % 4` and
+`tx = 0` this is the `DD:113` store of `channel_prefix_matrix[bx - 1, c]` against the `DD:116`
+reads. -/
+theorem genK23_noRace114 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {ia jr i j : Nat}
+    (hia : (f.history[ia]? >>= Occurrence.event?) = some (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0))
+    (hjr : (f.history[jr]? >>= Occurrence.event?) = some (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1))
+    (hi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t)) (hii : i < ia)
+    (hj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx)) (hjj : jr < j) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
+  fun ⟨_, _, p, _, _, _, _, _, _, _, _, _, _, nhb⟩ =>
+    nhb (genK23_hb114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hia hjr hi hii hj hjj p)
+
 end VeriTile.Bench.DeepEP.GeneratedK23
