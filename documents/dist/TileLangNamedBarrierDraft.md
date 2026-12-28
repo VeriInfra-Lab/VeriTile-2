@@ -1,6 +1,7 @@
 # Draft S2 Reading for Base TileLang Named Barriers (`#1557`)
 
 **Status: UNSIGNED DRAFT — NOT SIGNED BY THE OWNER.**
+**Sign Package (Owner Choice (b)):** see [TileLangNamedBarrierSignPackage.md](TileLangNamedBarrierSignPackage.md) for the updated `barrierId = 0` reading, the additive TileScale cursor connection (`VeriTile/TileLang/Scale/NamedSyncCut.lean`), the 10 candidate frozen rows, the witness dry-run, and the owner review checklist.
 
 This note is the draft sign-package record for `#1557` (A3 follow-up of `#89`), covering the
 base TileLang named-barrier calls `T.sync_threads(barrier_id, arrive_count)` and
