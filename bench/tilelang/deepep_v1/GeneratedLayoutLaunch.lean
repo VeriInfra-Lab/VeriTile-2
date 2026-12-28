@@ -460,7 +460,7 @@ lowering kernel-reducible, so `Program.threadBody_ok_allocs_of_eq` (the ∃ form
 `k22LoweredAllocs_ok`) applies by `decide +kernel`, and `genLowered` reads its `.ok` body. -/
 theorem loweredAllocs_all (cfg : K22BarrierCfg) : LoweredAllocs cfg := by
   have key : ∀ c, (∃ b, (genProgram c).threadBody = .ok b ∧ b.allocs = k22Allocs) →
-      LoweredAllocs c := fun c ⟨b, hb, ha⟩ => by simp only [LoweredAllocs, genLowered, hb, ha]
+      LoweredAllocs c := fun c ⟨b, hb, ha⟩ => by unfold LoweredAllocs genLowered; rw [hb]; exact ha
   obtain ⟨e, r⟩ := cfg
   cases e <;> cases r <;>
     exact key _ (VeriTile.TileLang.Program.threadBody_ok_allocs_of_eq (by decide +kernel))
