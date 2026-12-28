@@ -1,4 +1,4 @@
-import bench.tilelang.deepep_v1.GeneratedLayoutLaunch
+import bench.tilelang.deepep_v1.GeneratedK22Drf
 
 /-!
 # K22 generated barrier deletions (UNSIGNED, #2597)
@@ -965,5 +965,402 @@ theorem dropped_expert_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedEx
   have bad := congrArg (fun x : VeriTile.Triton.MemCell => x.readAs .int) he
   simp only [VeriTile.Triton.MemCell.readAs_of_same, Option.some.injEq] at bad
   exact (by decide : (2 : Int) ≠ 1) bad
+
+/-! ## The surviving rank clear -/
+
+set_option maxRecDepth 8192 in
+private theorem walk_clear (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) (K : Walk)
+    (H B : List Statement) (hB : B = H ++ (genBodyC droppedRankBarrierCfg k22WClear).drop 8)
+    (hH : Macro.anyNestedList (Cursor.site []) H = Bool.false) {f g1 g2 g3 : Expr.Frame}
+    (h1 : (stmtsFx ctx H lib).run f = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.false))
+    (h2 : (stmtsFx ctx (((genBodyC droppedRankBarrierCfg k22WClear).drop 9).take 6) lib).run g1 = .ok g2)
+    (hg2 : Expr.eval g2 rankGuard = .ok (.boolean Bool.true))
+    (h3 : (stmtsFx ctx ((ranks droppedRankBarrierCfg).take 2) lib).run g2 = .ok g3) :
+    let rest := (ranks droppedRankBarrierCfg).drop 3 ++ (genBodyC droppedRankBarrierCfg k22WClear).drop 16
+    (Nested.walkL ctx [] chk B [] K lib).run f =
+      (fun _ => (g3, barrier :: rest)) <$> chk (barrier :: rest) g3 := by
+  have hd : (genBodyC droppedRankBarrierCfg k22WClear).drop 8 =
+      .branch expertGuard (armOf (dl95C droppedRankBarrierCfg k22WClear)) [] ::
+        (((genBodyC droppedRankBarrierCfg k22WClear).drop 9).take 6 ++
+          .branch rankGuard (ranks droppedRankBarrierCfg) [] :: (genBodyC droppedRankBarrierCfg k22WClear).drop 16) := rfl
+  have ha : ranks droppedRankBarrierCfg =
+      (ranks droppedRankBarrierCfg).take 2 ++ barrier :: (ranks droppedRankBarrierCfg).drop 3 := rfl
+  have hsite : Cursor.site [] barrier = Bool.true := by decide +kernel
+  subst hB
+  intro rest
+  conv_lhs => rw [hd]
+  rw [walkL_append, walkL_plain ctx [] chk lib _ _ _ hH f, h1]
+  rw [bind_ok_eq, Nested.walkL]
+  rw [Nested.walkS_branch_lib ctx [] chk lib (by decide +kernel) (by decide +kernel) g1, hg1]
+  simp only [bind, Except.bind, Bool.false_eq_true, if_false]
+  rw [Nested.walkL, walkL_append, walkL_plain ctx [] chk lib _ _ _ (by decide +kernel) g1, h2]
+  rw [bind_ok_eq, Nested.walkL]
+  rw [Nested.walkS_branch_lib ctx [] chk lib (by decide +kernel) (by decide +kernel) g2, hg2]
+  simp only [bind, Except.bind, if_true]
+  conv_lhs => rw [ha]
+  rw [walkL_append, walkL_plain ctx [] chk lib _ _ _ (by decide +kernel) g2, h3]
+  have hb : barrier = .invoke `T.sync_threads [] := rfl
+  have hok : ∀ (x : Expr.Frame) (k : Expr.Frame → Except String (Expr.Frame × List Statement)),
+      (Except.ok x >>= k) = k x := fun _ _ => rfl
+  rw [hok]
+  rw [hb] at hsite ⊢
+  rw [Nested.walkL]
+  simp only [Nested.walkS, Nested.plain, hsite, if_true, List.append_nil]
+  rfl
+
+
+private def atRank (tx : Nat) := Agent.thread (Layout.layoutCta 0 8) (tx / 32) tx
+private def arrive (tx : Nat) : Emission :=
+  ⟨atRank tx, SyncCut.half (Layout.layoutCta 0 8) 256 0, .noValue⟩
+
+private theorem run_clear {tx : Nat} (ht : tx < 256) {f : Expr.Frame}
+    (hf : (k22WArgsT 8 tx).toExecFrameDyn [(`num_tokens, .integer 64)] (k22WMemTk input) none = .ok f)
+    (m : DistState) :
+    let a := k22WArgsT 8 tx
+    let c := a.worker
+    let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+    let p := Cursor.start f (k22LowBody droppedRankBarrierCfg k22WClear tx) []
+    let prog := Nested.program c a.signalRegion lib
+    ∃ y k, (prog.segment (.ok p)).run m = some y ∧
+      prog.next (.ok p) m = .emitGroup (arrive tx) [] k ∧
+      ∃ q, k [none] = .ok q ∧ K22ClearMid droppedRankBarrierCfg k22WClear q := by
+  intro a c lib p prog
+  let s := p.frame m
+  obtain ⟨hn, hfx⟩ := k22WT_frame hf
+  have hn' : s.names = ((k22WArgsT 8 0).binders.zip ((k22WArgsT 8 0).cta.pid.map
+      fun i => Expr.Scalar.integer (Int.ofNat i)) ++ (k22WArgsT 8 0).tensors) ++
+      (k22WArgsT 8 0).boundConsts ++ [(`num_tokens, .integer 64)] := hn
+  have hfx' : s.fixed = ((k22WArgsT 8 0).tensors.map Prod.fst ++ (k22WArgsT 8 0).binders) ++
+      (k22WArgsT 8 0).boundConsts.map Prod.fst ++ [`num_tokens] := hfx
+  have init : K22StartFrame s := by
+    unfold K22StartFrame
+    rw [hn', hfx']
+    exact ⟨by decide, by decide, rfl, rfl⟩
+  have ag : c.agent = .thread c.cta (tx / 32) tx := k22WArgsT_agent 8 tx
+  have consts : K22Consts c.consts := ⟨rfl, rfl, rfl⟩
+  obtain ⟨g1, h1, hb, he, hn1, -, hl1, -⟩ := genK22_lowHead8_ok droppedRankBarrierCfg
+    k22WClear ht c rfl consts ag (k22Worker_tid a) (k22Worker_storage_ne a) s init
+    (bx := 8) (ne := 32) (by rw [hn']; rfl) (by rw [hn']; rfl) (by rw [hn']; rfl)
+    (by decide) (by decide)
+  have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.false) := by
+    rw [eval_expertGuard hb he]; rfl
+  obtain ⟨g2, h2, rb, re, hl2⟩ := genK22_rankHead6_ok c lib rfl (k22Worker_tid a)
+    (k22Label_ne (by decide) a) g1 (bx := 8) (ne := 32) (nr := 8)
+    (by rw [hl1 _ (by decide), hn']; rfl) (by rw [hl1 _ (by decide), hn']; rfl)
+    (by rw [hl1 _ (by decide), hn']; rfl) (by rw [hl1 _ (by decide), hn']; rfl)
+    (by rw [hl1 _ (by decide), hn']; rfl) (by decide) (by decide) (by decide)
+  have hg2 : Expr.eval g2 rankGuard = .ok (.boolean Bool.true) := by
+    rw [eval_rankGuard rb re]; rfl
+  obtain ⟨g3, h3, hn3⟩ := genK22_rankArm2_ok c ag ht rfl consts g2
+  have hn3' : SyncCut.threadsOf g3.names = .ok 256 := by
+    unfold SyncCut.threadsOf
+    rw [hn3, lookup_cons_ne (by decide), hl2 _ (by decide)]
+    exact hn1
+  have hk : SyncCut.phaseOf g3.names = .ok (2 * 0) := by
+    unfold SyncCut.phaseOf
+    rw [hn3, lookup_cons_ne (by decide), hl2 _ (by decide), hl1 _ (by decide), hn']
+    rfl
+  let rest := (ranks droppedRankBarrierCfg).drop 3 ++ (genBodyC droppedRankBarrierCfg k22WClear).drop 16
+  let chk := Nested.check c a.signalRegion p
+  have hs : (Nested.resume p (barrier :: rest)).rest = Cursor.syncThreads :: rest := rfl
+  obtain ⟨k, cut, round⟩ := Cursor.syncThreads_round (layout := a.signalRegion) ag
+    (p := Nested.resume p (barrier :: rest)) rfl hs hn3' hk
+  have ok : chk (barrier :: rest) g3 = .ok () := by
+    simp only [chk, Nested.check, cut]
+    rfl
+  have w := walk_clear c chk lib (.leaf (chk []) []) _ _ (k22LowBody_split _ _ tx)
+    (k22LowBody_head_free _ _ tx) h1 hg1 (by rw [k22RankHead_eq]; exact h2) hg2
+    (by unfold ranks; rw [k22RankArm_take2 _ _ ⟨rfl⟩]; exact h3)
+  have nested : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true :=
+    k22LowBody_nested _ _ ⟨rfl⟩ rfl tx
+  have run : (Nested.walk c a.signalRegion p lib).run (p.frame m) = .ok (g3, barrier :: rest) := by
+    rw [Nested.walk, if_pos nested]
+    change (Nested.walkL c [] chk (k22LowBody droppedRankBarrierCfg k22WClear tx)
+      [] (.leaf (chk []) []) lib).run s = _
+    rw [w]
+    erw [ok]
+    rfl
+  refine ⟨g3.memory, k, ?_, ?_, ?_⟩
+  · change (Prod.fst <$> (Nested.walk c a.signalRegion p lib).run (p.frame m)).toOption.map
+      (·.memory) = _
+    rw [run]
+    rfl
+  · change ((Nested.walk c a.signalRegion p lib).run (p.frame m) >>= fun fr =>
+      (Nested.resume p fr.2).cutAfter c a.signalRegion fr.1).toOption.getD .finish = _
+    rw [run]
+    simp only [bind, Except.bind, cut]
+    rfl
+  · obtain ⟨q, eq, -⟩ := round [none]
+    obtain ⟨q1, q2, q3, q4, q5, q6, q7, -⟩ :=
+      syncThreads_round_mid (m := 0) ag rfl hs hn3' hk cut eq
+    exact ⟨q, eq, q1, q2, q3, q7, q4, q5, q6⟩
+
+private noncomputable abbrev rankLaunch (env : Launch Unit) := launch env (k22WMemTk input) droppedRankBarrierCfg
+
+private def AtClear (y : Config (Except String Cursor)) (i : Nat) : Prop :=
+  ∃ k, y.pc (atRank i) = some (.waiting (arrive i) [] k) ∧
+    ∃ q, k [none] = .ok q ∧ K22ClearMid droppedRankBarrierCfg k22WClear q
+
+private theorem clear_step (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
+    {tx : Nat} (ht : tx < 256) {x : Config (Except String Cursor)}
+    (pc : x.pc (atRank tx) = ((rankLaunch env).initial (k22WMemTk input)).pc (atRank tx))
+    (trace : x.trace = []) :
+    ∃ y, step (rankLaunch env) x (.agent (atRank tx)) y ∧ y.trace = [] ∧
+      y.pending = x.pending ∧ AtClear y tx := by
+  obtain ⟨f, hf⟩ := k22WT_frame_ok (bx := 8) (by decide) ht (σ := k22WMemTk input) rfl
+  have member : k22WThreadsF (k22WArgsT 8 tx).threadAgent = some (k22WArgsT 8 tx) :=
+    k22WThreadsS_self rfl (by decide) ht
+  have actor : (k22WArgsT 8 tx).threadAgent = atRank tx := k22WArgsT_agent 8 tx
+  have worker := (ScaleArgs.worker_agent (k22WArgsT 8 tx)).trans actor
+  have hp := k22WT_initial_pc (k22WEnv env) (k22WMemTk input) (k22WMemTk input)
+    (S := fun _ => Bool.true) (bx := 8) rfl (by decide) ht droppedRankBarrierCfg k22WClear hc hf
+  rw [actor] at hp
+  obtain ⟨code, nxt⟩ := genLaunchC_program_nested (env := k22WEnv env) (σ := k22WMemTk input)
+    (vals := k22WVals) (cfg := droppedRankBarrierCfg) (clearCfg := k22WClear) member
+    (p := Cursor.start f (k22LowBody droppedRankBarrierCfg k22WClear tx) [])
+    (.inl (k22LowBody_noLoopHide _ _ tx))
+  rw [actor] at code nxt
+  have home : Expr.Home (rankLaunch env).symm (k22WArgsT 8 tx).worker.agent
+      (Cursor.start f (k22LowBody droppedRankBarrierCfg k22WClear tx) []).names := by
+    apply Expr.home_of_homeB
+    show Expr.homeB _ _ f.names = Bool.true
+    rw [(k22WT_frame hf).1, worker]
+    rfl
+  obtain ⟨mem, k, ok, hk, mid⟩ := run_clear ht hf x.mem
+  refine ⟨_, .segment (mem := mem) (pc.trans hp) rfl ?_ ?_ ?_, ?_, rfl, k, ?_, mid⟩
+  · unfold rankLaunch launch
+    rw [code]
+    exact worker
+  · intro q hq
+    refine ⟨?_, ?_⟩
+    · unfold rankLaunch launch at hq
+      rw [← actor, genLaunchC_program member] at hq
+      rw [← worker]
+      exact Unroll.program_segment_home
+        (threadLibraryAt_contractsHome _ _ _ _ _ _) (k22Worker_allocsScoped _) _ _ home _ q hq
+    · rw [trace]
+      rintro ⟨t, ht', -⟩
+      simp [Transfer.pending] at ht'
+  · unfold rankLaunch launch
+    rw [code]
+    exact ok
+  · unfold Machine.trace at trace
+    simp only [Machine.trace, List.filterMap_append, trace, List.nil_append]
+    rfl
+  · simp only [Function.update_self, rankLaunch, launch, nxt, hk, Next.cursor]
+
+private theorem atRank_ne {i j : Nat} (hne : i ≠ j) : atRank i ≠ atRank j := by
+  intro h
+  exact hne (Agent.thread.inj h).2.2
+
+private theorem partial_clear (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
+    (n : Nat) (bound : n ≤ 256) :
+    let l := rankLaunch env
+    let x := l.initial (k22WMemTk input)
+    ∃ cs y, Run l x cs y ∧ y.trace = [] ∧ y.pending = [] ∧
+      (∀ i < n, AtClear y i) ∧
+      ∀ i ≥ n, y.pc (atRank i) = x.pc (atRank i) := by
+  intro l x
+  induction n with
+  | zero => exact ⟨[], x, .nil _, rfl, rfl, fun _ h => by omega, fun _ _ => rfl⟩
+  | succ n ih =>
+    obtain ⟨cs, y, run, trace, pending, seen, later⟩ := ih (by omega)
+    obtain ⟨z, step, trace', pend, here⟩ := clear_step env hc (tx := n) bound (later n le_rfl) trace
+    refine ⟨_, z, run_append' run (.cons step (.nil _)), trace', pend.trans pending, ?_, ?_⟩
+    · intro i hi
+      by_cases heq : i = n
+      · subst i; exact here
+      unfold AtClear
+      rw [step_pc_frame step _ (atRank_ne heq)]
+      exact seen i (by omega)
+    · intro i hi
+      exact (step_pc_frame step _ (atRank_ne (by omega))).trans (later i (by omega))
+
+private theorem arrive_step (env0 : Dist.Launch Unit) {tx : Nat}
+    {s : Config (Except String Cursor)} {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : s.pc (atRank tx) = some (.waiting (arrive tx) [] k1)) (hpend : s.pending = []) :
+    step (rankLaunch env0) s (.agent (atRank tx))
+      { s with history := s.history ++ [.issued (atRank tx) (arrive tx)]
+               pc := Function.update s.pc (atRank tx) (some (.ready (k1 [none]))) } := by
+  have hacc : (arrive tx).event.AccessibleBy (rankLaunch env0).symm (arrive tx).actor := by
+    intro k p m h
+    simp [arrive, SyncCut.half, Event.accesses, Bump.accesses, SyncCut.phaseObject] at h
+  exact .fire hpc (fun x hx => by simp at hx; subst hx; simp [arrive, atRank, Agent.within])
+    (.cons hacc (fun k p m h => by
+        simp [arrive, SyncCut.half, Event.accesses, Bump.accesses, SyncCut.phaseObject] at h)
+      (by simp [PendingFence, PendingArrival, hpend])
+      (.bump _ _ _ (fun _ => rfl)) (.nil _))
+
+private def Mid (s : Config (Except String Cursor)) (i : Nat) : Prop :=
+  ∃ q, s.pc (atRank i) = some (.ready (.ok q)) ∧ K22ClearMid droppedRankBarrierCfg k22WClear q
+
+private theorem all_arrive (env : Launch Unit) {x : Config (Except String Cursor)}
+    (clear : ∀ i < 256, AtClear x i) (trace : x.trace = []) (pending : x.pending = [])
+    (n : Nat) (hn : n ≤ 256) :
+    ∃ cs y, Run (rankLaunch env) x cs y ∧ y.mem = x.mem ∧ y.pending = [] ∧
+      y.trace = roundBlock (Layout.layoutCta 0 8) 0 n ∧
+      (∀ i < n, Mid y i) ∧ ∀ i ≥ n, i < 256 → AtClear y i := by
+  induction n with
+  | zero => exact ⟨[], x, .nil _, rfl, pending, trace, fun _ h => by omega, fun i _ => clear i⟩
+  | succ n ih =>
+    obtain ⟨cs, y, run, mem, pend, tr, mid, later⟩ := ih (by omega)
+    obtain ⟨k, pc, q, hk, hq⟩ := later n le_rfl hn
+    have step := arrive_step env pc pend
+    refine ⟨_, _, run_append' run (.cons step (.nil _)), mem, pend, ?_, ?_, ?_⟩
+    · unfold Machine.trace at tr
+      simp only [Machine.trace, List.filterMap_append, tr]
+      simp [Occurrence.event?, roundBlock, List.range_succ, atRank, arrive]
+    · intro i hi
+      by_cases heq : i = n
+      · subst i
+        exact ⟨q, by simp [hk], hq⟩
+      unfold Mid
+      rw [step_pc_frame step _ (atRank_ne heq)]
+      exact mid i (by omega)
+    · intro i hi h
+      unfold AtClear
+      rw [step_pc_frame step _ (atRank_ne (by omega))]
+      exact later i (by omega) h
+
+private theorem nil_run (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor} (hc : p.code = []) (hp : p.pending = none) (σ : DistState)
+    {n : Next (Except String Cursor)} (hcut : p.cutAfter ctx layout (p.frame σ) = .ok n) :
+    ((Nested.program ctx layout lib).segment (.ok p)).run σ = some σ := by
+  have hl : p.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  simp [Nested.program, Nested.walk, hc, Macro.anyNestedList, Nested.flat, Walk.fx, Fx.segment,
+    Cursor.checkedEffect, Cursor.effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond, stmtsFx,
+    bind, Except.bind]
+  split
+  · rename_i heq; cases heq.symm.trans hcut
+  · exact ⟨_, rfl, rfl⟩
+
+private abbrev ret (t : Nat) : Emission :=
+  ⟨atRank t, SyncCut.half (Layout.layoutCta 0 8) 256 1, .noValue⟩
+
+private def Resumed (p : Cursor) : Prop :=
+  p.todo = k22RankRest droppedRankBarrierCfg k22WClear ∧ p.pending = none ∧
+  p.terminal = none ∧ p.signals = []
+
+private theorem mid_step (env : Launch Unit) {t : Nat}
+    (ht : t < 256) {s : Config (Except String Cursor)} (hmid : Mid s t) :
+    ∃ k2 : List (Option VeriTile.Triton.MemCell) → Except String Cursor,
+      step (rankLaunch env) s (.agent (atRank t))
+        { s with history := s.history ++ [.segment (atRank t) ∅ ∅]
+                 pc := Function.update s.pc (atRank t) (some (.waiting (ret t) [] k2)) } ∧
+      ∃ p2, k2 [none] = .ok p2 ∧ Resumed p2 := by
+  obtain ⟨p1, hpc, hc, hpd, htm, hsP, hrP, hn, hk⟩ := hmid
+  have hthF : k22WThreadsF (k22WArgsT 8 t).threadAgent = some (k22WArgsT 8 t) :=
+    k22WThreadsS_self rfl (by decide) ht
+  have hagt : (k22WArgsT 8 t).threadAgent = .thread (Layout.layoutCta 0 8) (t / 32) t :=
+    k22WArgsT_agent 8 t
+  have hag' : (k22WArgsT 8 t).worker.agent = .thread (Layout.layoutCta 0 8) (t / 32) t := by
+    rw [ScaleArgs.worker_agent, hagt]
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := k22WEnv env) (σ := k22WMemTk input)
+    (vals := k22WVals) (cfg := droppedRankBarrierCfg) (clearCfg := k22WClear) hthF (p := p1)
+    (.inr (by simp [hc, Macro.anyNestedList]))
+  rw [hagt] at hseg hnx
+  obtain ⟨k2, hk2, hres2⟩ := Cursor.cut_mid_resume (layout := (k22WArgsT 8 t).signalRegion)
+    (ctx := (k22WArgsT 8 t).worker) hag' htm hrP hn hk (by decide) s.mem
+  obtain ⟨hrd, hwr⟩ := Nested.program_segment_nil (k22WArgsT 8 t).worker (k22WArgsT 8 t).signalRegion
+    (Ops.threadLibraryAt (k22WArgsT 8 t).worker.mode (k22WArgsT 8 t).worker.support
+      (k22WArgsT 8 t).worker.rounding k22Plan) hc hpd s.mem
+  have hnext := Nested.program_next_nil (k22WArgsT 8 t).worker (k22WArgsT 8 t).signalRegion
+    (Ops.threadLibraryAt (k22WArgsT 8 t).worker.mode (k22WArgsT 8 t).worker.support
+      (k22WArgsT 8 t).worker.rounding k22Plan) hc hpd s.mem hk2
+  have hpc' : s.pc (.thread (Layout.layoutCta 0 8) (t / 32) t) = some (.ready (.ok p1)) := hpc
+  have st := step.segment (l := genLaunchC (k22WEnv env) (k22WMemTk input) k22WThreadsF k22WVals
+    droppedRankBarrierCfg k22WClear) (mem := s.mem) hpc' rfl (by rw [hseg]; exact hag')
+    (fun q hq => by rw [hseg, hrd, hwr] at hq; simp at hq)
+    (by rw [hseg]; exact nil_run _ _ _ hc hpd s.mem hk2)
+  rw [hseg, hrd, hwr, hnx s.mem, hnext] at st
+  refine ⟨k2, ?_, ?_⟩
+  · simp only [Next.cursor, hag'] at st
+    exact st
+  · obtain ⟨p2, hp2, ht2, hpd2, htm2, -, hsg2, -⟩ := hres2 [none]
+    exact ⟨p2, hp2, ht2, hpd2, htm2, hsg2.trans hsP⟩
+
+private theorem half_odd : SyncCut.half (Layout.layoutCta 0 8) 256 1 =
+    .wait (k22Phase (Layout.layoutCta 0 8)) .ge 256 (.atomic .cta .acquire) := by
+  simp [SyncCut.half]
+
+private theorem wait_step (env0 : Dist.Launch Unit) {t : Nat}
+    {s : Config (Except String Cursor)} {k2 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : s.pc (atRank t) = some (.waiting (ret t) [] k2)) (hpend : s.pending = [])
+    (hv : Counter.value (rankLaunch env0).initialCount s.trace (k22Phase (Layout.layoutCta 0 8)) = 256) :
+    step (rankLaunch env0) s (.agent (atRank t))
+      { s with history := s.history ++ [.issued (atRank t) (ret t)]
+               pc := Function.update s.pc (atRank t) (some (.ready (k2 [none]))) } := by
+  have hacc : (ret t).event.AccessibleBy (rankLaunch env0).symm (ret t).actor := by
+    intro k p m h
+    simp [SyncCut.half, Event.accesses, SyncCut.phaseObject] at h
+  have hpc' : s.pc (atRank t) = some (.waiting
+      ⟨atRank t, .wait (k22Phase (Layout.layoutCta 0 8)) .ge 256 (.atomic .cta .acquire), .noValue⟩ []
+        k2) := by
+    rw [hpc]
+    show some (Cursor.waiting ⟨atRank t, SyncCut.half (Layout.layoutCta 0 8) 256 1, .noValue⟩ [] k2) = _
+    rw [half_odd]
+  have st := step.fire (l := rankLaunch env0) hpc' (fun x hx => by simp at hx; subst hx; simp [atRank, Agent.within])
+    (.cons (by rw [← half_odd]; exact hacc)
+      (fun k p m h => by simp [Event.accesses, SyncCut.phaseObject] at h)
+      (by simp [PendingFence, PendingArrival, hpend])
+      (.wait _ _ _ _ _ _ rfl (by show 256 ≤ _; rw [hv])) (.nil _))
+  rw [← half_odd] at st
+  exact st
+
+
+private theorem release_thread (env : Launch Unit) {t : Nat}
+    (ht : t < 256) {x : Config (Except String Cursor)} (hmid : Mid x t)
+    (pend : x.pending = [])
+    (hv : Counter.value (rankLaunch env).initialCount x.trace (k22Phase (Layout.layoutCta 0 8)) = 256) :
+    ∃ z p, Run (rankLaunch env) x [.agent (atRank t), .agent (atRank t)] z ∧
+      z.pc (atRank t) = some (.ready (.ok p)) ∧ Resumed p ∧
+      z.mem = x.mem ∧ z.pending = [] ∧ z.trace = x.trace ++ [(atRank t, (ret t).event)] ∧
+      ∀ i, i ≠ t → z.pc (atRank i) = x.pc (atRank i) := by
+  obtain ⟨k, st, p, hp, hr⟩ := mid_step env ht hmid
+  let y : Config (Except String Cursor) :=
+    { x with history := x.history ++ [.segment (atRank t) ∅ ∅]
+             pc := Function.update x.pc (atRank t) (some (.waiting (ret t) [] k)) }
+  have trace : y.trace = x.trace := by
+    simp [y, Machine.trace, Occurrence.event?]
+  have st' := wait_step env (t := t) (s := y) (k2 := k) (by simp [y]) pend (by rwa [trace])
+  refine ⟨_, p, .cons st (.cons st' (.nil _)), by simp [hp], hr, rfl, pend, ?_, ?_⟩
+  · simp [y, Machine.trace, Occurrence.event?]
+  · intro i hi
+    exact (step_pc_frame st' _ (atRank_ne hi)).trans (step_pc_frame st _ (atRank_ne hi))
+
+/-- UNSIGNED. All threads run the clear and fire its arrival, then threads zero and one
+return through the surviving barrier. Both are ready to execute the rank arm's suffix. -/
+theorem rank_clear_prefix (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg) :
+    let l := launch env (k22WMemTk input) droppedRankBarrierCfg
+    ∃ cs y, Run l (l.initial (k22WMemTk input)) cs y ∧
+      ∀ t < 2, ∃ p, y.pc (layoutThread 0 8 t) = some (.ready (.ok p)) ∧
+        p.todo = (ranks droppedRankBarrierCfg).drop 3 ∧
+        p.pending = none ∧ p.terminal = none ∧ p.signals = [] := by
+  obtain ⟨_, x, clear, tr, pend, ready, -⟩ := partial_clear env hc 256 le_rfl
+  obtain ⟨_, y, arriveAll, _, py, ty, mid, -⟩ := all_arrive env ready tr pend 256 le_rfl
+  have hv : Counter.value (rankLaunch env).initialCount y.trace (k22Phase (Layout.layoutCta 0 8)) =
+      256 := by
+    rw [ty, ← List.nil_append (roundBlock _ 0 256), value_roundBlock]
+    rfl
+  obtain ⟨z, p, r0, pc0, h0, _, pz, tz, other⟩ :=
+    release_thread env (t := 0) (by decide) (mid 0 (by decide)) py hv
+  have mid1 : Mid z 1 := by
+    unfold Mid
+    rw [other 1 (by decide)]
+    exact mid 1 (by decide)
+  have hv' : Counter.value (rankLaunch env).initialCount z.trace (k22Phase (Layout.layoutCta 0 8)) =
+      256 := by
+    rw [tz]
+    change Counter.value _ (y.trace ++ roundBlock (Layout.layoutCta 0 8) 1 1) _ = _
+    rw [value_roundBlock, hv]
+    rfl
+  obtain ⟨u, q, r1, pc1, h1, _, _, _, other'⟩ := release_thread env (by decide) mid1 pz hv'
+  refine ⟨_, u, run_append' (run_append' (run_append' clear arriveAll) r0) r1, ?_⟩
+  intro t ht
+  interval_cases t
+  · exact ⟨p, (other' 0 (by decide)).trans pc0, h0⟩
+  · exact ⟨q, pc1, h1⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.Refute
