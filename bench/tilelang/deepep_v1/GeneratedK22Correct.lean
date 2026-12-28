@@ -441,7 +441,8 @@ theorem k22_fault_iff (env : Dist.Launch Unit) (σ : DistState)
 /-! ## Barrier progress on the nine-CTA launch -/
 
 open VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer
-  (k22WF_rosterAll k22W_phase k22_generated_drf)
+  (k22WF_rosterAll k22W_phase k22_generated_drf k22WCfg_loweredAllocs
+    k22EscapeLabels_holds k22DL135StepScoped)
 
 private abbrev PC := Except String Scale.Cursor
 private abbrev TK := Fin 64 → Fin 8 → Int
