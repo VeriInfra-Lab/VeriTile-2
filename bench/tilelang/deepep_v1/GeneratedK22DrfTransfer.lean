@@ -90,6 +90,12 @@ barrier's return); the relation does not give it, since `Nested.program` finishe
 faults. `k22_generated_drf_of_noEarlyFinish_genOnly` gives `DRF` from `hrng`, `hc`, `hesc`, `hDL`,
 `K22NoEarlyFinish` and `K22GenOnlyNoRaceW1`.
 
+**Round 64: part (b) from writer 2** (last section). `K22GenOnlyNoRaceW1` is writer 2's
+`K22GenOnlyNoRace` by `rfl` (`k22GenOnlyNoRaceW1_eq`), so writer 2's `k22_genOnly_noRace` discharges
+it (`k22GenOnlyNoRaceW1_holds`). `k22_generated_drf_of_noEarlyFinish` gives `DRF` from `hrng`, `hc`,
+`hesc`, `hDL` and `K22NoEarlyFinish` only; `k22_generated_drf_of_noEarlyFinish_nonvacuous` is its
+non-vacuity apart from `hDL` and `K22NoEarlyFinish`.
+
 **Restrictions (from the premise review of `pinnedBWB`; they carry over unchanged).**
 - the fixed layout `k22WL tk`: 8 ranks, 64 tokens, 32 experts, top-8, 256 threads, 8 expert CTAs
   and 1 rank CTA;
@@ -1892,5 +1898,73 @@ theorem k22_generated_drf_of_noEarlyFinish_genOnly (tk : Fin 64 → Fin 8 → In
       (k22WMemTk tk) :=
   k22_generated_drf_of_carry_genOnly tk hrng env0 initH hc hesc hDL
     (k22HBCarry_of_noEarlyFinish tk env0 initH hNF) hG
+
+/-! ## Round 64: part (b) discharged by writer 2's `k22_genOnly_noRace`
+
+`K22GenOnlyNoRaceW1` was a local copy of writer 2's `K22GenOnlyNoRace` (text and binders unchanged;
+`K22NoRaceOnW1` is `K22NoRaceOn` with its body copied). After merging writer 2's head the two are
+equal by `rfl`, so `k22_genOnly_noRace` (under `hrng`, `hc`, `hesc`, `hDL`) gives the premise, and the
+DRF theorem of round 63 loses it. -/
+
+/-- UNSIGNED helper (round 64). The writer-1 copy of part (b) is writer 2's statement, by `rfl`. -/
+theorem k22GenOnlyNoRaceW1_eq (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (initH : DistState) :
+    K22GenOnlyNoRaceW1 tk env0 initH =
+      VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.K22GenOnlyNoRace tk env0 initH :=
+  rfl
+
+/-- UNSIGNED (round 64, candidate). **Part (b) holds**: writer 2's `k22_genOnly_noRace` under
+`hrng`, `hc`, `hesc` and `hDL`, through `k22GenOnlyNoRaceW1_eq`. -/
+theorem k22GenOnlyNoRaceW1_holds (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels)
+    (hDL : VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.DL135StepScoped) :
+    K22GenOnlyNoRaceW1 tk env0 initH :=
+  (k22GenOnlyNoRaceW1_eq tk env0 initH) ▸
+    VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.k22_genOnly_noRace tk hrng env0 initH hc hesc hDL
+
+/-- UNSIGNED (round 64, candidate). **`DRF` of the generated K22 launch from `K22NoEarlyFinish`.**
+`k22_generated_drf_of_noEarlyFinish_genOnly` with `K22GenOnlyNoRaceW1` discharged by
+`k22GenOnlyNoRaceW1_holds`. Premises: `hrng`, `hc`, `hesc`, `hDL` and the generated-side premise
+`K22NoEarlyFinish` only. Restrictions as in the module docstring. -/
+theorem k22_generated_drf_of_noEarlyFinish (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (initH : DistState)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels)
+    (hDL : VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.DL135StepScoped)
+    (hNF : K22NoEarlyFinish tk env0 initH) :
+    DRF (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+      (k22WMemTk tk) :=
+  k22_generated_drf_of_noEarlyFinish_genOnly tk hrng env0 initH hc hesc hDL hNF
+    (k22GenOnlyNoRaceW1_holds tk hrng env0 initH hc hesc hDL)
+
+/-- UNSIGNED (round 64, candidate). **Non-vacuity of `k22_generated_drf_of_noEarlyFinish`, apart
+from `hDL` and `K22NoEarlyFinish`.** At the witness of `k22_generated_drf_nonvacuous`: `hrng` holds
+for the concrete `k22WTkDemo`; `hc` and `hesc` are the `#guard` facts of writer 2's module (checked
+by evaluation, not by the kernel). For every `tk` meeting `hrng`, every `env0` and `initH`, given
+`hc`: the conclusion `DRF` has a run of the generated launch from `k22WMemTk tk` with a non-empty
+history; a pair reachable from the initial pair, where `K22NoEarlyFinish` and part (b) are stated,
+has a non-empty generated history; and the cell set of part (b) contains every thread-local cell.
+Not shown: `hDL` (#3022) and `K22NoEarlyFinish` (writer 2's lemmas). -/
+theorem k22_generated_drf_of_noEarlyFinish_nonvacuous :
+    (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ k22WTkDemo t j ∧ k22WTkDemo t j < 2^31) ∧
+    ∀ (tk : Fin 64 → Fin 8 → Int), (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) →
+    ∀ (env0 : Dist.Launch Unit) (initH : DistState), LoweredAllocs k22WCfg →
+      (∃ sched final, Run (genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+          k22WClear) ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+            k22WClear).initial (k22WMemTk tk)) sched final ∧ final.history ≠ []) ∧
+      (∃ s u, K22Reach (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+          (k22WL tk) 0 initH
+          ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+            k22WClear).initial (k22WMemTk tk))
+          ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) s u ∧ s.history ≠ []) ∧
+      VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.k22LocalCells ⊆
+        k22Extra (k22WL tk) 0 ∪ k22Cleared (k22WL tk) 0 := by
+  refine ⟨k22_generated_drf_nonvacuous.1, fun tk hrng env0 initH hc => ?_⟩
+  obtain ⟨hrun, hreach⟩ := k22_generated_drf_nonvacuous.2 tk hrng env0 initH hc
+  exact ⟨hrun, hreach,
+    (VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.k22_genOnly_noRace_nonvacuous tk hrng env0
+      initH hc).2⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer
