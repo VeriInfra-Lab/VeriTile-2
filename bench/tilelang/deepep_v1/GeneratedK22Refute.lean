@@ -6,8 +6,9 @@ import bench.tilelang.deepep_v1.GeneratedLayoutLaunch
 The two edits below are measured against the generated program with the rank-clear
 barrier still installed. The source cuts and the walk equations are unconditional.
 The DRF reductions use *output observations* of finite prefixes, with no hypotheses on
-conflict addresses, recorded accesses or happens-before. Constructing the concrete
-prefixes and evaluating their outputs remain separate obligations.
+conflict addresses, recorded accesses or happens-before. For the expert deletion,
+`expert_runs` constructs both executions and `dropped_expert_not_drf` proves the race.
+The corresponding comparison after the rank clear is a separate obligation.
 -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.Refute
@@ -382,9 +383,31 @@ theorem rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierC
 
 /-! ## Executing the expert producer before the dropped site -/
 
+private def counts : Expr.Region :=
+  ⟨⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", 0⟩,
+    Expr.denseAxes [256, 4], .int, Bool.false⟩
+
+private def out : Expr.Region :=
+  ⟨Layout.numTokensPerExpertAddr 0 0, Expr.denseAxes [32], .int, Bool.false⟩
+
+private structure Ready (m : DistState) (tx : Nat) (h : Expr.Frame) : Prop where
+  tid : h.names.lookup `tx = some (.integer tx)
+  threads : h.names.lookup `threads = some (.integer 256)
+  free : h.fixed.contains `i = Bool.false
+  sh : h.names.lookup `tokens_per_expert_per_thread = some (.region counts)
+  output : h.names.lookup `num_tokens_per_expert = some (.region out)
+  beginView : h.names.lookup `expert_begin_idx =
+    some (.region (k22Var (k22WArgsT 0 tx).worker `expert_begin_idx))
+  lo : Expr.eval h (sc `expert_begin_idx) = .ok (.integer 0)
+  hi : Expr.eval h (sc `expert_end_idx) = .ok (.integer 4)
+  rank : K22RankHeadIn h 0 32 8
+  row : ∀ j < 2, h.memory.cell (rowCell counts tx j) = .of .int 1
+  frame : ∀ p ∉ localCells, (∀ e < 4, p ≠ rowCell counts tx e) → h.memory.cell p = m.cell p
+
 private theorem contribution {tx : Nat} (ht : tx < 2) :
-    (k22WL input).threadExpertCount 0 tx 0 = 1 := by
-  interval_cases tx <;> decide +kernel
+    ∀ j < 2, (k22WL input).threadExpertCount 0 tx j = 1 := by
+  intro j hj
+  interval_cases tx <;> interval_cases j <;> decide +kernel
 
 private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     {tx : Nat} (ht : tx < 2) {f : Expr.Frame}
@@ -395,8 +418,7 @@ private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     ∃ g h : Expr.Frame, (stmtsFx c (body.take 8) lib).run ((Cursor.start f body []).frame m) = .ok g ∧
       Expr.eval g expertGuard = .ok (.boolean Bool.true) ∧
       (stmtsFx c ((expert droppedExpertBarrierCfg).take 1) lib).run g = .ok h ∧
-      h.memory.cell ⟨.shared (Layout.layoutCta 0 0),
-        "tokens_per_expert_per_thread", tx * 4⟩ = .of .int 1 := by
+      Ready m tx h := by
   intro c lib body
   let s := (Cursor.start f body []).frame m
   obtain ⟨hn, hfx⟩ := k22WT_frame hf
@@ -427,16 +449,66 @@ private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     (k22Worker_storage_exp (k22WArgsT 0 tx)).2 s init bx eps ne
     (by rw [hn']; rfl) (by rw [hn']; rfl) (by rw [hfx']; decide) (by rw [hfx']; decide)
     tk rfl (by unfold K22ExpertCountBound; decide) rfl rfl (by decide) (by decide)
-  obtain ⟨g', h1', hb, he, _⟩ := genK22_lowHead8_ok droppedExpertBarrierCfg k22WClear
-    bound c rfl k a (k22Worker_tid (k22WArgsT 0 tx)) (k22Worker_storage_ne (k22WArgsT 0 tx))
-    s init bx eps ne (by decide) (by decide)
+  obtain ⟨g', h1', hb, he, -, -, hl, hfxg, htx, hsh, hbeg, hend, -, hm⟩ :=
+    genK22_lowHead8_ok droppedExpertBarrierCfg k22WClear
+      bound c rfl k a (k22Worker_tid (k22WArgsT 0 tx)) (k22Worker_storage_ne (k22WArgsT 0 tx))
+      s init bx eps ne (by decide) (by decide)
   cases h1.symm.trans h1'
-  refine ⟨g, h, h1, ?_, h2, ?_⟩
-  · rw [eval_expertGuard hb he]; rfl
-  · have val := row 0 (by decide)
-    rw [contribution ht] at val
-    rw [rowCell_shExp (rank := 0) (bx := 0) rfl (k22WL input), k22φ_shExp] at val
+  refine ⟨g, h, h1, by rw [eval_expertGuard hb he]; rfl, h2, ?_⟩
+  have H := k22ExpLoopFrame_of_head (rank := 0) (L := k22WL input) rfl bound (c := c) rfl
+    (k22Worker_tid (k22WArgsT 0 tx)) (k22Worker_storage_exp (k22WArgsT 0 tx)).1
+    (k22Worker_storage_exp (k22WArgsT 0 tx)).2 (f := s)
+    (by rw [hn']; rfl) (by rw [hn']; rfl) (by rw [hfx']; decide) (by rw [hfx']; decide)
+    tk hb he hl hfxg htx hsh hbeg hend hm
+  have hs : RegionsIn k22ExpHeadNames localCells s := by
+    have hf' : (k22WArgsT 0 tx).toExecFrameDyn
+        ((genProgram droppedExpertBarrierCfg).launchDims k22WVals) expertMem none = .ok f := by
+      rw [k22WDims_eq]; exact hf
+    exact k22_regionsIn_start_free_dyn hf' (by
+      show K22HeadNamesFree (k22WArgsT 0 0)
+      unfold K22HeadNamesFree
+      decide) (by decide) localCells body m
+  obtain ⟨hw, -, hr⟩ := genK22C_expHead_fp droppedExpertBarrierCfg k22WClear c a bound rfl k s hs
+  have loc : K22ExpLocal g := by
+    intro n r hnr hrn
+    exact hr g h1 n (by simpa [k22ExpHeadNames] using hnr) r (mem_of_lookup hrn)
+  have hscope := k22Worker_allocsScoped (k22WArgsT 0 tx)
+  obtain ⟨-, -, endSeg⟩ := genK22_expSeg_framed droppedExpertBarrierCfg k22WClear k22Plan H loc
+    hscope g ⟨g.memory, rfl, fun _ _ => rfl⟩
+  obtain ⟨⟨σ, hh, hfσ⟩, frame⟩ := endSeg h h2
+  have names : h.names = g.names := by rw [hh]; rfl
+  have fixed : h.fixed = g.fixed := by rw [hh]; rfl
+  have floats : h.floats = g.floats := by rw [hh]; rfl
+  have keep : ∀ p, p ∉ k22ExpW c counts → h.memory.cell p = g.memory.cell p := by
+    rw [hh]; exact hfσ
+  have lb := H.lbeg
+  have le := H.lend
+  obtain ⟨rb, rb1, rb2⟩ := lb
+  obtain ⟨re, re1, re2⟩ := le
+  refine ⟨by rw [names]; exact H.ltx, by rw [names]; exact H.th, by rw [fixed]; exact H.fi,
+    by rw [names]; exact H.sh, ?_, by rw [names]; exact hbeg, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [names, hl _ (by decide), hn']; rfl
+  · rw [eval_sc_stable rb1 rb2 (by rw [names]) floats keep]; exact hb
+  · rw [eval_sc_stable re1 re2 (by rw [names]) floats keep]; exact he
+  · refine ⟨?_, ?_, ?_, ?_, ?_, by decide, by decide, by decide, by decide⟩ <;>
+      rw [names, hl _ (by decide), hn'] <;> rfl
+  · intro j hj
+    have val := row j (show j < 4 by omega)
+    rw [contribution ht j hj] at val
     exact val
+  · intro p hp hrow
+    have avoid : p ∉ k22ExpWx c counts tx 0 4 := by
+      rintro (hvar | ⟨e, he, eq⟩)
+      · exact hp (k22Var_local _ _ hvar)
+      · exact hrow e (by omega) eq
+    refine (frame p avoid).trans ?_
+    have sound := stmtsFx_sound_lib c (contractsSoundAt_threadLibraryAt c k22Plan) hscope
+      (body.take 8)
+    refine sound.frame s g h1 p ?_
+    intro hp'
+    rcases hw p hp' with hx | ⟨e, he, eq⟩
+    · exact hp hx
+    · exact hrow e he eq
 
 /-- Remaining execution from the frame after DL:102, using the original consumer. -/
 noncomputable def consume (tx : Nat) (f h : Expr.Frame) : Option DistState :=
@@ -490,14 +562,10 @@ private theorem start_run (c : Worker) (layout : Addr → Option Frontend.Signal
   rw [Nested.walk, if_pos hp]
   rfl
 
-/-- UNSIGNED. From the actual entry, either selected thread enters DL:95 and writes
-one to its first count cell. The remaining segment is the original reduction and
-postlude with no intervening site. No segment-success assumption is used. -/
-theorem expert_produces {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+private theorem prepare {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     {tx : Nat} (ht : tx < 2) :
     ∃ f h : Expr.Frame, (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] expertMem none = .ok f ∧
-      h.memory.cell ⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", tx * 4⟩ =
-        .of .int 1 ∧ firstRun tx m = consume tx f h := by
+      Ready m tx h ∧ firstRun tx m = consume tx f h := by
   obtain ⟨f, hf⟩ := k22WT_frame_ok (bx := 0) (tx := tx) (by decide) (by omega)
     (σ := expertMem) rfl
   obtain ⟨g, h, h1, hg, h2, value⟩ := producer top ht hf
@@ -521,6 +589,19 @@ theorem expert_produces {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
     k22WClear tx) [] (.leaf (chk []) []) lib).run (p.frame m)).toOption.map (·.memory) = _
   rw [walk]
   rfl
+
+/-- UNSIGNED. From the actual entry, either selected thread enters DL:95 and writes
+one to its first count cell. The remaining segment is the original reduction and
+postlude with no intervening site. No segment-success assumption is used. -/
+theorem expert_produces {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+    {tx : Nat} (ht : tx < 2) :
+    ∃ f h : Expr.Frame, (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] expertMem none = .ok f ∧
+      h.memory.cell ⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", tx * 4⟩ =
+        .of .int 1 ∧ firstRun tx m = consume tx f h := by
+  obtain ⟨f, h, hf, r, run⟩ := prepare top ht
+  have val := r.row 0 (by decide)
+  simp only [rowCell, counts, Nat.zero_add, Nat.add_zero] at val
+  exact ⟨f, h, hf, val, run⟩
 
 open private assign lookupView narrow from VeriTile.TileLang.DSL.Expr in
 private theorem store1 {f : Expr.Frame} {n : Name} {x y : Value} {r : Expr.Region} {N a : Nat}
@@ -700,5 +781,189 @@ private theorem reduce (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
   · rw [mem, DistState.cell_putCell]
   · rw [mem, DistState.cell_putCell_ne _ hq]
     exact hσ3 p hp
+
+private theorem post (tx : Nat) (p : Cursor) (pt : p.terminal = none)
+    (g : Expr.Frame) (hg : K22RankHeadIn g 0 32 8) :
+    let a := k22WArgsT 0 tx
+    let c := a.worker
+    let chk := Nested.check c a.signalRegion p
+    let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+    ∃ u, (Nested.walkL c [] chk ((genBodyC droppedExpertBarrierCfg k22WClear).drop 9)
+      [] (.leaf (chk []) []) lib).run g = .ok (u, []) ∧
+      ∀ q ∉ localCells, u.memory.cell q = g.memory.cell q := by
+  intro a c chk lib
+  obtain ⟨bx, eps, ne, rps, nr, he, hr, hb, -⟩ := hg
+  obtain ⟨u, run, ub, ue, -⟩ := genK22_rankHead6_ok c lib rfl (k22Worker_tid a)
+    (k22Label_ne (by decide) a) g bx eps ne rps nr he hr hb
+  have neg : Expr.eval u rankGuard = .ok (.boolean Bool.false) := by
+    rw [eval_rankGuard ub ue]
+    rfl
+  refine ⟨u, ?_, fun q hq => genK22_rankHead6_memL c lib rfl (k22Worker_tid a) run q
+    (fun h => hq ⟨_, _, h⟩)⟩
+  rw [genBodyC_drop9 _ _ ⟨rfl⟩, genBodyC_drop16 _ _ ⟨rfl⟩, walkL_append,
+    walkL_plain c [] chk lib _ _ _ (by decide +kernel), run]
+  simp only [bind, Except.bind]
+  rw [Nested.walkL, Nested.walkS_branch_lib c [] chk lib (by decide +kernel) (by decide +kernel)]
+  have check : chk [] u = .ok () := by
+    simp [chk, Nested.check, Nested.resume, Cursor.cutAfter, pt, Cursor.rest]
+  simp [neg, Nested.walkL, Walk.leaf, check, bind, Except.bind]
+
+private def rows (a b : Int) (i : Nat) : Int := if i = 0 then a else if i = 1 then b else 0
+
+private theorem sums (a b : Int) (n : Nat) :
+    ((List.range n).map (rows a b)).sum = (if n = 0 then 0 else if n = 1 then a else a + b) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.sum_append, ih]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, add_zero, rows]
+    rcases n with _ | _ | n <;> simp
+
+private theorem nonlocal_row (i j : Nat) : rowCell counts i j ∉ localCells := by
+  rintro ⟨_, _, h⟩
+  cases h
+
+private theorem nonlocal_output (j : Nat) : Layout.numTokensPerExpertAddr 0 j ∉ localCells := by
+  rintro ⟨_, _, h⟩
+  cases h
+
+private theorem other_row {tx i j : Nat} (hj : j < 2) (hi : i ≠ tx) :
+    ∀ e < 4, rowCell counts i j ≠ rowCell counts tx e := by
+  intro e he h
+  have eq := congrArg Addr.offset h
+  simp [rowCell, counts] at eq
+  omega
+
+private theorem consume_success {m : DistState} {tx : Nat} {h : Expr.Frame}
+    (f : Expr.Frame) (ht : tx < 2) (hr : Ready m tx h)
+    {a b : Int} (ha : 0 ≤ a ∧ a ≤ 1) (hb : 0 ≤ b ∧ b ≤ 1)
+    (cells : ∀ i < 256, h.memory.cell (rowCell counts i tx) = .of .int (rows a b i)) :
+    ∃ y, consume tx f h = some y ∧
+      y.cell (Layout.numTokensPerExpertAddr 0 tx) = .of .int (a + b) ∧
+      ∀ p ∉ localCells, p ≠ Layout.numTokensPerExpertAddr 0 tx → y.cell p = h.memory.cell p := by
+  let arg := k22WArgsT 0 tx
+  let c := arg.worker
+  let pc := Cursor.start f (k22LowBody droppedExpertBarrierCfg k22WClear tx) []
+  have shs : ∀ i, rowCell counts i tx ∉ regionSet (k22Var c `sum) :=
+    fun i hi => nonlocal_row _ _ (k22Var_local _ _ hi)
+  have rbs : ∀ p ∈ regionSet (k22Var c `expert_begin_idx), p ∉ regionSet (k22Var c `sum) := by
+    intro p hp hp'
+    apply k22Worker_storage_sum arg
+    exact congrArg (fun n : VeriTile.Triton.RegionName => n.name) (hp.2.symm.trans hp'.2)
+  have hrng : ∀ i < 256, h.memory.cell (rowCell counts i tx) = .of .int (rows a b i) ∧
+      -2^31 ≤ rows a b i ∧ rows a b i < 2^31 := by
+    intro i hi
+    refine ⟨cells i hi, ?_⟩
+    unfold rows
+    split_ifs <;> omega
+  have hs : ∀ i ≤ 256, -2^31 ≤ ((List.range i).map (rows a b)).sum ∧
+      ((List.range i).map (rows a b)).sum < 2^31 := by
+    intro i _
+    rw [sums]
+    split_ifs <;> omega
+  obtain ⟨g, run, val, names, frame⟩ := reduce c rfl (k22Worker_tid arg) (N := 32)
+    hr.tid hr.threads hr.free hr.sh rfl rfl rfl shs hr.output rfl hr.beginView rbs hr.lo hr.hi
+    (by omega) (by decide) (by decide) (by omega) (by omega) rfl rfl (rows a b) hrng hs
+  have head : K22RankHeadIn g 0 32 8 := by
+    obtain ⟨h1, h2, h3, h4, h5, rest⟩ := hr.rank
+    exact ⟨(names _ (by decide)).trans h1, (names _ (by decide)).trans h2,
+      (names _ (by decide)).trans h3, (names _ (by decide)).trans h4,
+      (names _ (by decide)).trans h5, rest⟩
+  obtain ⟨u, finish, keep⟩ := post tx pc rfl g head
+  have addr : inCell out (0 + (tx : Int)).toNat = Layout.numTokensPerExpertAddr 0 tx := by
+    simp [inCell, out, Layout.numTokensPerExpertAddr]
+  rw [addr, sums] at val
+  rw [addr] at frame
+  refine ⟨u.memory, ?_, (keep _ (nonlocal_output tx)).trans val, ?_⟩
+  · unfold consume
+    dsimp only
+    rw [run]
+    simp only [bind, Except.bind]
+    unfold pc at finish
+    rw [finish]
+    rfl
+  · intro p hp hn
+    exact (keep p hp).trans (frame p (fun h => hp (k22Var_local _ _ h)) hn)
+
+private theorem writer :
+    ∃ y, firstRun 1 expertMem = some y ∧ K22TopkCells (k22WL input) 0 y ∧
+      y.cell (Layout.numTokensPerExpertAddr 0 0) =
+        expertMem.cell (Layout.numTokensPerExpertAddr 0 0) ∧
+      ∀ i < 256, i ≠ 0 → y.cell (rowCell counts i 0) = .of .int (if i = 1 then 1 else 0) := by
+  obtain ⟨f, h, -, hr, run⟩ := prepare inputs.1 (tx := 1) (by decide)
+  have cells : ∀ i < 256, h.memory.cell (rowCell counts i 1) = .of .int (rows 0 1 i) := by
+    intro i _
+    by_cases hi : i = 1
+    · subst i
+      exact hr.row 1 (by decide)
+    rw [hr.frame _ (nonlocal_row i 1) (other_row (by decide) hi)]
+    simp [rows, hi]
+    rfl
+  obtain ⟨y, ey, -, keep⟩ := consume_success f (tx := 1) (a := 0) (b := 1) (by decide) hr (by decide) (by decide) cells
+  have globalKeep : ∀ p : Addr, p.space = .global 0 → p ≠ Layout.numTokensPerExpertAddr 0 1 →
+      y.cell p = expertMem.cell p := by
+    intro p hg hn
+    have nl : p ∉ localCells := by
+      rintro ⟨_, _, hp⟩
+      rw [hg] at hp
+      cases hp
+    refine (keep p nl hn).trans (hr.frame p nl ?_)
+    intro e _ he
+    rw [he] at hg
+    cases hg
+  refine ⟨y, run.trans ey, ⟨?_, inputs.1.2⟩, globalKeep _ rfl (by decide), ?_⟩
+  · intro t j
+    refine (globalKeep _ rfl ?_).trans (inputs.1.1 t j)
+    intro he
+    have := congrArg Addr.region he
+    exact (by decide : ("topk_idx" : VeriTile.Triton.RegionName) ≠ "num_tokens_per_expert") this
+  · intro i _ _
+    rw [keep _ (nonlocal_row i _) (by intro he; cases he)]
+    by_cases hi : i = 1
+    · subst i
+      exact hr.row 0 (by decide)
+    rw [hr.frame _ (nonlocal_row i _) (other_row (by decide) hi), if_neg hi]
+    rfl
+
+private theorem reader {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+    {b : Int} (hb : 0 ≤ b ∧ b ≤ 1)
+    (other : ∀ i < 256, i ≠ 0 → m.cell (rowCell counts i 0) = .of .int (if i = 1 then b else 0)) :
+    ∃ z, firstRun 0 m = some z ∧ z.cell (Layout.numTokensPerExpertAddr 0 0) = .of .int (1 + b) := by
+  obtain ⟨f, h, -, hr, run⟩ := prepare top (tx := 0) (by decide)
+  have cells : ∀ i < 256, h.memory.cell (rowCell counts i 0) = .of .int (rows 1 b i) := by
+    intro i hi
+    by_cases hz : i = 0
+    · subst i
+      exact hr.row 0 (by decide)
+    rw [hr.frame _ (nonlocal_row i _) (other_row (by decide) hz), other i hi hz, rows, if_neg hz]
+  obtain ⟨z, ez, val, -⟩ := consume_success f (tx := 0) (a := 1) (by decide) hr (by decide) hb cells
+  exact ⟨z, run.trans ez, val⟩
+
+/-- UNSIGNED. Thread 0 alone counts its own row. After thread 1 writes, it counts
+two rows. Both experiments execute the actual generated entry, including the reduction. -/
+theorem expert_runs :
+    ∃ y w z, firstRun 1 expertMem = some y ∧ firstRun 0 expertMem = some w ∧
+      firstRun 0 y = some z ∧
+      y.cell (Layout.numTokensPerExpertAddr 0 0) = expertMem.cell (Layout.numTokensPerExpertAddr 0 0) ∧
+      w.cell (Layout.numTokensPerExpertAddr 0 0) = .of .int 1 ∧
+      z.cell (Layout.numTokensPerExpertAddr 0 0) = .of .int 2 := by
+  obtain ⟨y, A, top, keep, cells⟩ := writer
+  obtain ⟨w, B, vw⟩ := reader inputs.1 (b := 0) (by decide) (by
+    intro i _ _
+    rw [ite_self]
+    rfl)
+  obtain ⟨z, C, vz⟩ := reader top (b := 1) (by decide) cells
+  exact ⟨y, w, z, A, B, C, keep, vw, vz⟩
+
+/-- UNSIGNED. Deleting just the expert barrier admits a data race on the pinned launch. -/
+theorem dropped_expert_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedExpertBarrierCfg) :
+    ¬ DRF (launch env expertMem droppedExpertBarrierCfg) expertMem := by
+  obtain ⟨y, w, z, A, B, C, keep, vw, vz⟩ := expert_runs
+  refine expert_not_drf_of_runs env hc A B C keep ?_
+  rw [vz, vw]
+  intro he
+  have bad := congrArg (fun x : VeriTile.Triton.MemCell => x.readAs .int) he
+  simp only [VeriTile.Triton.MemCell.readAs_of_same, Option.some.injEq] at bad
+  exact (by decide : (2 : Int) ≠ 1) bad
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.Refute
