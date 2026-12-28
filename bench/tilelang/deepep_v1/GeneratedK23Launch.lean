@@ -3506,14 +3506,24 @@ theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Exce
   simp only [Unroll.walkS, Unroll.plain, hst, hD, Bool.false_eq_true, if_false]
   show (Unroll.dynPlan l `i F >>= fun x => (Unroll.dynK ctx [] chk `i body68 _ after K x).run F) = _
   rw [hp]
-  have h1 : Unroll.stop [] (stValue1 v68) = Bool.false := by simp [Unroll.stop, Unroll.unitHead?, stValue1, Cursor.site]
+  have h1 : Unroll.stop [] (stValue1 v68) = Bool.false := by
+    simp [Unroll.stop, Unroll.unitHead?, stValue1, v68, Cursor.site]
   have h2 : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [] (stValue1 v68) = none := rfl
   have h3 : Macro.anyNested (Unroll.stop []) (stValue1 v68) = Bool.false := by rw [Unroll.anyNested_stop]; rfl
   have h4 : Unroll.stop [] st68 = Bool.true := rfl
   have h5 : (Cursor.site [] st68 && (Macro.rebinds st68).isEmpty) = Bool.true := rfl
   have hb : (Unroll.walkL ctx [] chk body68 [] (.leaf (chk []) []) lib).run (Unroll.enter F `i v) =
       .ok (G, [st68]) := by
-    simp only [body68, Unroll.walkL]
+    -- round 84: `stop` is no longer reduced by `whnf` (main's `unitHead?` is well-founded).
+    have e1 : ∀ a K', Unroll.walkS ctx [] chk (stValue1 v68) a K' lib = .seq (stmtFx ctx (stValue1 v68) lib) K' := by
+      intro a K'
+      unfold stValue1 at h1 h2 h3 ⊢
+      simp only [Unroll.walkS, Unroll.plain, h1, h2, h3, Bool.false_eq_true, if_false]
+    have e4 : ∀ a K', Unroll.walkS ctx [] chk st68 a K' lib = .leaf (chk (st68 :: a)) (st68 :: a) := by
+      intro a K'
+      unfold st68 at h4 ⊢
+      simp only [Unroll.walkS, Unroll.plain, h4, if_true]
+    simp only [body68, Unroll.walkL, e1, e4]
     show (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter F `i v) >>= _ = _
     rw [hG]
     show (fun _ => (G, [st68])) <$> chk [st68] G = _
@@ -3586,6 +3596,8 @@ theorem c67_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     show Except.ok (Next.emitGroup _ [] fun _ => (Except.ok (Cursor.start G [] []) >>= _)) = _
     simp only [bind, Except.bind, hex]
   have hc : Unroll.check ctx layout (c67 g R) [st68] G = .ok () := by
+    unfold Unroll.check
+    rw [Unroll.cutIn_resume ctx layout _ _ (fun s ss h => by cases h; rfl) G]
     show (fun _ => ()) <$> (Cursor.start G [] []).resolveCut st68 ctx.agent layout = _
     rw [st68_eq, Cursor.resolveCut_st, hn]; rfl
   have hc' : Unroll.check ctx layout (c67 g R)
@@ -3648,13 +3660,32 @@ theorem dropWhile_replayable : ∀ Rb : List Statement, Rb.all Unroll.replayable
     rw [List.dropWhile_cons_of_pos h.1]
     exact dropWhile_replayable ss h.2
 
+/-- Round 84. A unit iteration whose body is all replayable heads no stop (main's `unitHead?`
+is well-founded, so this is shown from its equation, not by evaluation). -/
+theorem unitHead_unit_nil {signals : List Name} {i : Name} {v : Nat} {B : List Statement}
+    (h : B.dropWhile Unroll.replayable = []) : Unroll.unitHead? signals (Unroll.unit i v B) = none := by
+  unfold Unroll.unit
+  rw [Unroll.unitHead?]
+  split <;> simp_all
+
+/-- Round 84. A unit iteration whose first non-replayable statement `t` is no stop heads none. -/
+theorem unitHead_unit_of {signals : List Name} {i : Name} {v : Nat} {B S : List Statement} {t : Statement}
+    (h : B.dropWhile Unroll.replayable = t :: S)
+    (ht : (Cursor.site signals t && (Macro.rebinds t).isEmpty) = Bool.false)
+    (hu : (Unroll.unitHead? signals t).isSome = Bool.false) :
+    Unroll.unitHead? signals (Unroll.unit i v B) = none := by
+  unfold Unroll.unit
+  rw [Unroll.unitHead?]
+  split <;> simp_all
+
 /-- A rebuilt unit iteration without its site is walked as one local statement. -/
 theorem walkS_unitLocal {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
     {lib : Ops.Library} {v : Nat} {Rb after : List Statement} {K : Walk}
     (hR : Rb.all Unroll.replayable = Bool.true) :
     Unroll.walkS ctx [] chk (Unroll.unit `i v Rb) after K lib = .seq (stmtFx ctx (Unroll.unit `i v Rb) lib) K := by
   have hst : Unroll.stop [] (Unroll.unit `i v Rb) = Bool.false := by
-    simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, dropWhile_replayable Rb hR, Cursor.site]
+    rw [Unroll.stop, unitHead_unit_nil (dropWhile_replayable Rb hR)]
+    simp [Unroll.unit, Cursor.site]
   have hd : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [] (Unroll.unit `i v Rb) = none := by
     have hf := Unroll.unit_loopForm `i v Rb
     unfold Unroll.unit at hf ⊢
@@ -3684,14 +3715,22 @@ theorem dynamic_unit68 (v : Nat) : Unroll.dynamic? [] (Unroll.unit `i v body68) 
   have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := by rw [Unroll.anyNestedList_stop]; rfl
   have hf := Unroll.unit_loopForm `i v body68
   unfold Unroll.unit at hf ⊢
+  have hw : Unroll.writesCellL [] body68 = Bool.false := by
+    simp [body68, stValue1, v68, st68, Unroll.writesCellL, Unroll.writesCellS]
   unfold Unroll.dynamic? Unroll.dynamicCells?
   simp only [hf]
-  simp [ha, Unroll.headerAdmitted, Unroll.headerCellsVs, Unroll.headerCellsV, loopValues, Unroll.constantStep,
+  simp [ha, hw, Unroll.headerAdmitted, Unroll.headerCellsVs, Unroll.headerCellsV, loopValues, Unroll.constantStep,
     Unroll.writesCellL, bind, Option.bind]
 
 theorem stop_unit68 (v : Nat) : Unroll.stop [] (Unroll.unit `i v body68) = Bool.false := by
-  simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, body68, Unroll.replayable, Unroll.replayValue, stValue1, vn1, v68,
-    Cursor.site]
+  have hd : body68.dropWhile Unroll.replayable = stValue1 v68 :: [st68] := by
+    simp [body68, List.dropWhile, Unroll.replayable, Unroll.replayValue, stValue1, v68]
+  have ht : (Cursor.site [] (stValue1 v68) && (Macro.rebinds (stValue1 v68)).isEmpty) = Bool.false := by
+    simp [Cursor.site, stValue1, v68]
+  have hu : (Unroll.unitHead? [] (stValue1 v68)).isSome = Bool.false := by
+    unfold stValue1; simp [Unroll.unitHead?]
+  rw [Unroll.stop, unitHead_unit_of hd ht hu]
+  simp [Unroll.unit, Cursor.site]
 
 
 open private checkNonLiteralSteps from VeriTile.TileLang.Scale.CursorLoop in
@@ -3709,7 +3748,8 @@ theorem dynPlan_of {l : LoopForm} {i : Name} {f : Expr.Frame} {P : List (List (N
     {vs : List Nat} (h1 : loopPlan f l = .ok P) (h2 : f.fixed.contains i = Bool.false)
     (h3 : Unroll.natValues i P = some vs)
     (h4 : l.ranges.all (fun r => Unroll.literalStep r.step) = Bool.true) : Unroll.dynPlan l i f = .ok vs := by
-  simp [Unroll.dynPlan, h1, checkSteps_lit _ h4, h2, h3, bind, Except.bind, pure, Except.pure]
+  have h2' : i ∉ f.fixed := by simpa using h2
+  simp [Unroll.dynPlan, h1, checkSteps_lit _ h4, h2, h2', h3, bind, Except.bind, pure, Except.pure]
 
 theorem natValues_one {v : Nat} (hv : v + 1 < 2^31) :
     Unroll.natValues `i [[(`i, Expr.Scalar.integer ((v : Nat) : Int))]] = some [v] := by
@@ -3773,6 +3813,8 @@ theorem cIt_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     show Except.ok (Next.emitGroup _ [] fun _ => (Except.ok (Cursor.start G [] []) >>= _)) = _
     simp only [bind, Except.bind, hex]
   have hc : Unroll.check ctx layout (cIt F v Rb (v' :: vs) R) [st68] G = .ok () := by
+    unfold Unroll.check
+    rw [Unroll.cutIn_resume ctx layout _ _ (fun s ss h => by cases h; rfl) G]
     show (fun _ => ()) <$> (Cursor.start G [] []).resolveCut st68 ctx.agent layout = _
     rw [st68_eq, Cursor.resolveCut_st, hn]; rfl
   have hc' : Unroll.check ctx layout (cIt F v Rb (v' :: vs) R)
@@ -10607,12 +10649,27 @@ theorem walk_clean {ctx : Worker} {lib : Ops.Library} (layout : Addr → Option 
     rw [Cursor.todo_split] at hN
     exact (ncl_append.1 hN).2
 
+/-- Round 84. The nested cut of main's `Unroll.cutIn` (#2804 P5 1A) is on a smaller `todo`. -/
+theorem cutIn_nested_lt {i : Name} {v : Nat} {Rb S ss : List Statement} {t : Statement} :
+    sizeOf (t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+  have hle : ∀ R : List Statement, sizeOf (t :: S) ≤ sizeOf (R ++ t :: S) := by
+    intro R
+    induction R with
+    | nil => simp
+    | cons a as ih => simp only [List.cons_append, List.cons.sizeOf_spec] at ih ⊢; omega
+  have := hle Rb
+  unfold Unroll.unit
+  simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]
+  omega
+
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
 /-- CANDIDATE (round 22). **One cut of the walk keeps `NCL`**, also a unit iteration's. -/
 theorem cutIn_clean {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hN : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => NCL q'.todo) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   unfold Unroll.cutIn at h
   split at h
   · rename_i s ss _ hp
@@ -10628,7 +10685,10 @@ theorem cutIn_clean {ctx : Worker} {layout : Addr → Option Frontend.SignalRegi
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_clean (q := Cursor.start g S p.signals) hs h0
+          have hc : Cursor.Conts (fun q' => NCL q'.todo) n0 := by
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) hs h0 rfl
+            · exact resolveCut_clean (q := Cursor.start g S p.signals) hs h0
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -11263,6 +11323,8 @@ theorem cutIn_tn {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hT : p.terminal = none) (hN : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => q'.terminal = none) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   have cA : ∀ {n}, p.cutAfter ctx layout f = .ok n → Cursor.Conts (fun q' => q'.terminal = none) n := by
     intro n h
     unfold Cursor.cutAfter at h
@@ -11292,7 +11354,10 @@ theorem cutIn_tn {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_tn (q := Cursor.start g S p.signals) hs rfl h0
+          have hc : Cursor.Conts (fun q' => q'.terminal = none) n0 := by
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) rfl hs h0 rfl
+            · exact resolveCut_tn (q := Cursor.start g S p.signals) hs rfl h0
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -11378,6 +11443,8 @@ theorem cutIn_membersNT {ctx : Worker} {layout : Addr → Option Frontend.Signal
     (hT : p.terminal = none) (hN : NCL p.todo) (hL : Statement.storeNamesL p.todo ⊆ L)
     (hs : StoreHome L NotNT f.names) (h : Unroll.cutIn ctx layout p f = .ok (.emitGroup x xs k)) :
     ∀ y ∈ x :: xs, MemberHome NotNT y := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f x xs k with
+  | _ kk ih =>
   have cA : p.cutAfter ctx layout f = .ok (.emitGroup x xs k) → ∀ y ∈ x :: xs, MemberHome NotNT y := by
     intro h
     refine Cursor.cutAfter_members (W := NotNT) (fun s ss hr => ⟨?_, fun c hc => ?_⟩)
@@ -11424,6 +11491,13 @@ theorem cutIn_membersNT {ctx : Worker} {layout : Addr → Option Frontend.Signal
           | finish => cases e
           | emitGroup e0 es k0 =>
             cases e
+            split at h0
+            · have hSL : Statement.storeNamesL (t :: S) ⊆ L := fun m hm => hL (by
+                rw [hp]
+                simp only [Statement.storeNamesL, Unroll.unit, Statement.storeNames, Statement.storeNamesL_append,
+                  Unroll.storeNamesL_replayable hR, List.nil_append, List.mem_append] at hm ⊢
+                exact .inl hm)
+              exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) rfl hst hSL hsg h0 rfl
             exact fun y hy => (Cursor.resolveCut_members (nc_head (ncl_cons.1 hst).1) h0 y hy).imp_left
               fun h1 c hc => k23_writeHome_notNT hsg htL (h1 c hc)
         · cases h
@@ -11946,12 +12020,14 @@ the frame, not taken from the code), and the run invariant `Pinned`. -/
 /-- CANDIDATE (round 25). **The `bx` branch binds no pinned name**: for any pin list `P` whose
 names are among `tx`, `rank`, `per_rank_buffer` and `per_expert_buffer`, no statement of
 `k23BrW`, at any depth, binds a name of `P`. -/
-theorem k23BrW_noPinBind {P : List (Name × Expr.Scalar)}
+theorem k23BrW_noPinBind {tx : Nat} {P : List (Name × Expr.Scalar)}
     (hP : ∀ x ∈ P, x.1 = `tx ∨ x.1 = `rank ∨ x.1 = `per_rank_buffer ∨ x.1 = `per_expert_buffer) :
-    NoPinBind P (Statement.subsL [k23BrW]) := by
-  have h : (Statement.subsL [k23BrW]).all (fun s => s.binders.all (fun n =>
+    NoPinBind P (Statement.subsL [k23BrW tx]) := by
+  have h : (Statement.subsL [k23BrW tx]).all (fun s => s.binders.all (fun n =>
       n != `tx && n != `rank && n != `per_rank_buffer && n != `per_expert_buffer)) = Bool.true := by
-    decide +kernel
+    rw [show k23BrW tx = k23BrWv (.boolean (WarpOps.elected 32 0 tx)) from rfl]
+    generalize WarpOps.elected 32 0 tx = b
+    cases b <;> decide +kernel
   intro s hs n hn v hv
   have h1 := List.all_eq_true.1 (List.all_eq_true.1 h s hs) n hn
   rcases hP _ hv with e | e | e | e <;> simp only at e <;> subst e <;> simp at h1
@@ -11960,14 +12036,16 @@ theorem k23BrW_noPinBind {P : List (Name × Expr.Scalar)}
 any depth, assigns an indexed cell of `per_rank_buffer` or `per_expert_buffer`, or updates one of
 `per_expert_buffer`. So an indexed store of the code into a column buffer is an update of
 `per_rank_buffer` (`DD:75`). -/
-theorem k23BrW_colStoreAt {n : Name} {cs : List Index}
-    (h : StoreAt (Statement.subsL [k23BrW]) n cs) (hn : n = `per_rank_buffer ∨ n = `per_expert_buffer) :
-    n = `per_rank_buffer ∧ ∃ o x, Statement.update (.index n cs) o x ∈ Statement.subsL [k23BrW] := by
-  have hc : (Statement.subsL [k23BrW]).all (fun s => match s with
+theorem k23BrW_colStoreAt {tx : Nat} {n : Name} {cs : List Index}
+    (h : StoreAt (Statement.subsL [k23BrW tx]) n cs) (hn : n = `per_rank_buffer ∨ n = `per_expert_buffer) :
+    n = `per_rank_buffer ∧ ∃ o x, Statement.update (.index n cs) o x ∈ Statement.subsL [k23BrW tx] := by
+  have hc : (Statement.subsL [k23BrW tx]).all (fun s => match s with
       | .assign (.index m _) _ => !(m == `per_rank_buffer || m == `per_expert_buffer)
       | .update (.index m _) _ _ => !(m == `per_expert_buffer)
       | _ => Bool.true) = Bool.true := by
-    decide +kernel
+    rw [show k23BrW tx = k23BrWv (.boolean (WarpOps.elected 32 0 tx)) from rfl]
+    generalize WarpOps.elected 32 0 tx = b
+    cases b <;> decide +kernel
   rcases h with ⟨x, hx⟩ | ⟨o, x, hx⟩
   · have := List.all_eq_true.1 hc _ hx
     rcases hn with rfl | rfl <;> simp at this
@@ -12169,6 +12247,14 @@ theorem npb_mapM {g : Name × Expr.Scalar → Option Statement}
         subst h
         exact npb_cons.2 ⟨hg y b hy (hY y (by simp)), npb_mapM hg Y bs hr fun x hx => hY x (by simp [hx])⟩
 
+open private int32Lit int64Lit from VeriTile.TileLang.Scale.CursorLoop in
+/-- Round 84. Main's `.int64` replay value (`replayWith?`) mentions no coordinate name. -/
+theorem valueCoords_int64Lit (w : Name) (z : Int) : Params.valueCoords (int64Lit w z) = [] := by
+  have h32 : ∀ z, Params.valueCoords (int32Lit z) = [] := fun z => by
+    unfold int32Lit; split <;> rfl
+  unfold int64Lit
+  split <;> simp [Params.valueCoords, h32]
+
 theorem npb_replay {base : List (Name × Expr.Scalar)} {skip : Name} {X : List (Name × Expr.Scalar)}
     {Rb : List Statement}
     (h : Unroll.replayWith? base skip X = some Rb) (hX : ∀ x ∈ X, x.1 ∉ Ns) : NPB Ns Rb := by
@@ -12176,13 +12262,12 @@ theorem npb_replay {base : List (Name × Expr.Scalar)} {skip : Name} {X : List (
   refine npb_mapM ?_ X.reverse Rb h fun x hx => hX x (List.mem_reverse.1 hx)
   rintro ⟨n, w⟩ s hs hn
   cases w <;> simp only [reduceCtorEq, Option.some.injEq, Option.map_eq_some_iff] at hs
-  all_goals first | obtain ⟨_, -, hs⟩ := hs | skip
-  all_goals subst hs
+  all_goals first | subst hs | (obtain ⟨_, -, hs⟩ := hs; subst hs)
   all_goals
     show pinQ Ns _ = Bool.false
     refine pinQ_of fun m hm => ?_
     simp only [Statement.binders, Macro.rebinds, Params.placeCoords, Params.valueCoords,
-      Params.argumentsCoords, List.mem_append, List.mem_singleton, List.append_nil] at hm
+      Params.argumentsCoords, valueCoords_int64Lit, List.mem_append, List.mem_singleton, List.append_nil] at hm
   all_goals first
     | (rcases hm with rfl | rfl <;> exact hn)
     | (split at hm <;> simp [Params.valueCoords] at hm <;> (subst hm; exact hn))
@@ -12267,6 +12352,27 @@ theorem dynamicCells_none_of {cells signals : List Name} {s : Statement}
     repeat' split
     all_goals simp_all
   | _ => simp [Unroll.dynamicCells?]
+
+/-- Round 84. `plainTop` without `unitHead?` (well-founded on main, so not evaluated by `rfl`): a
+statement with no nested body that is no site. -/
+def plainTopC (signals : List Name) : Statement → Bool
+  | .loop .. | .branch .. | .kernel .. | .role .. | .whileLoop .. => Bool.false
+  | s => !Cursor.site signals s
+
+theorem plainTop_of_C {signals : List Name} {s : Statement} (h : plainTopC signals s = Bool.true) :
+    plainTop signals s = Bool.true := by
+  cases s
+  all_goals first
+    | (simp [plainTopC] at h; done)
+    | simp_all [plainTopC, plainTop, Unroll.stop, Macro.anyNested, Unroll.unitHead?]
+
+theorem dropWhile_pre {α : Type} {q : α → Bool} : ∀ (pre : List α) (b : α) (rest : List α),
+    pre.all q = Bool.true → q b = Bool.false → (pre ++ b :: rest).dropWhile q = b :: rest
+  | [], b, rest, _, hb => by simp [List.dropWhile, hb]
+  | a :: as, b, rest, h, hb => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp only [List.cons_append, List.dropWhile, h.1]
+    exact dropWhile_pre as b rest h.2 hb
 
 theorem anyNested_of_dynamicCells {cells signals : List Name} {s : Statement}
     {x : LoopForm × Name × List Statement} (h : Unroll.dynamicCells? cells signals s = some x) :
@@ -12547,6 +12653,8 @@ theorem cutIn_npb {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hN : NPB Ns p.todo) (hC : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => NPB Ns q'.todo) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   unfold Unroll.cutIn at h
   split at h
   · rename_i s ss _ hp
@@ -12566,7 +12674,10 @@ theorem cutIn_npb {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_npb (q := Cursor.start g S p.signals) hs hsC h0
+          have hc : Cursor.Conts (fun q' => NPB Ns q'.todo) n0 := by
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) hs hsC h0 rfl
+            · exact resolveCut_npb (q := Cursor.start g S p.signals) hs hsC h0
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -12614,17 +12725,61 @@ end
 column buffers. -/
 def k23Pins : List Name := [`tx, `rank, `per_rank_buffer, `per_expert_buffer]
 
+/-- Round 27. The launch facts before `rank`, with `occ0` in front. -/
+def k23F1 (N E C A T : Nat) : List Statement :=
+  occ0 :: ([.assign (.variable `num_ranks) (.integer N), .assign (.variable `num_experts) (.integer E),
+   .assign (.variable `num_channels) (.integer C), .assign (.variable `expert_alignment) (.integer A)] ++
+  factoryFacts T)
+
+/-- Round 27. The lowered `rank` fact. -/
+def rankL (r : Nat) : Statement := .assign (.variable `rank) (.integer r)
+
+/-- Round 27. The launch facts after `rank`. -/
+def k23F2 (N : Nat) : List Statement :=
+  [SyncCut.declareThreads 128, MemCut.declareRanks N, MemCut.declareDeepEP] ++
+  BlocksCut.declare `barrier_signal 0 (128 * N)
+
+theorem k23Pre_eq (N E C A T r tx : Nat) :
+    ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx] =
+      (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))) ++
+        [k23BrW tx] := by
+  simp [factsL, k23F1, k23F2, rankL]
+
+theorem k23Pre_npb (N E C A T : Nat) :
+    NPB k23Pins (k23F1 N E C A T) ∧ NPB k23Pins (k23F2 N) ∧ NPB k23Pins [lanes] := by
+  have e1 : Macro.anyNestedList (pinQ k23Pins) (k23F1 N E C A T) =
+      Macro.anyNestedList (pinQ k23Pins) (k23F1 0 0 0 0 0) := rfl
+  have e2 : Macro.anyNestedList (pinQ k23Pins) (k23F2 N) = Macro.anyNestedList (pinQ k23Pins) (k23F2 0) := rfl
+  refine ⟨?_, ?_, ?_⟩ <;> unfold NPB
+  · rw [e1]; decide +kernel
+  · rw [e2]; decide +kernel
+  · decide +kernel
+
+theorem k23Pre_plain (N E C A T r tx : Nat) :
+    (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
+      (plainTop []) = Bool.true := by
+  have e : (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
+      (plainTopC []) = (k23F1 0 0 0 0 0 ++ ([rankL 0] ++ (k23F2 0 ++ ([tidL 0] ++ [lanes])))).all
+      (plainTopC []) := rfl
+  have hc : (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
+      (plainTopC []) = Bool.true := by rw [e]; decide +kernel
+  exact List.all_eq_true.2 fun s hs => plainTop_of_C (List.all_eq_true.1 hc s hs)
+
 /-- CANDIDATE (round 26). **The start code after its plain prefix binds no pinned name** (by
 `decide`): the walk runs `occ0`, the lowered facts (which bind `rank`), `DD:56` (which binds
 `tx`) and `DD:57` in the first segment, and no statement of the `bx` branch binds or rebinds a
 pinned name. -/
 theorem k23Start_npb (N E C A T r tx : Nat) :
     NPB k23Pins ((k23StartTodo N E C A T r tx).dropWhile (plainTop [])) := by
-  have e : Macro.anyNestedList (pinQ k23Pins) ((k23StartTodo N E C A T r tx).dropWhile (plainTop [])) =
-      Macro.anyNestedList (pinQ k23Pins) ((k23StartTodo 0 0 0 0 0 0 0).dropWhile (plainTop [])) := rfl
+  -- round 84: through the plain prefix (`k23Pre_plain`), then the `bx` branch, split on the elect
+  -- literal of `tx`.
+  rw [show k23StartTodo N E C A T r tx = ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++
+    lanes :: [k23BrW tx] from rfl, k23Pre_eq,
+    dropWhile_pre _ _ _ (k23Pre_plain N E C A T r tx) (by simp [plainTop, k23BrW, k23BrWv, k23BrOf])]
+  rw [show k23BrW tx = k23BrWv (.boolean (WarpOps.elected 32 0 tx)) from rfl]
+  generalize WarpOps.elected 32 0 tx = b
   unfold NPB
-  rw [e]
-  decide +kernel
+  cases b <;> decide +kernel
 
 /-- Round 26. `NPB` at a reachable program state: after the plain prefix at a ready cursor, and
 in full at every continuation of a waiting group. -/
@@ -12832,6 +12987,8 @@ theorem cutIn_pin {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hT : p.terminal = none) (hC : NCL p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (PinCont f) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   unfold Unroll.cutIn at h
   split at h
   · rename_i s ss _ hp
@@ -12847,7 +13004,11 @@ theorem cutIn_pin {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_pin (q := Cursor.start g S p.signals) (nc_head (ncl_cons.1 hsC).1) h0
+          have hc : Cursor.Conts (fun q' => q'.terminal = none) n0 := by
+            split at h0
+            · exact conts_mono' (fun _ h => h.1) (ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) rfl hsC h0 rfl)
+            · exact conts_mono' (fun _ h => h.1)
+                (resolveCut_pin (q := Cursor.start g S p.signals) (nc_head (ncl_cons.1 hsC).1) h0)
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -12951,44 +13112,6 @@ theorem walkL_plain_run {ctx : Worker} {signals : List Name}
     show (stmtFx ctx s lib).run f >>= (stmtsFx ctx ss lib).run = _
     rw [h1]; exact h3
 
-/-- Round 27. The launch facts before `rank`, with `occ0` in front. -/
-def k23F1 (N E C A T : Nat) : List Statement :=
-  occ0 :: ([.assign (.variable `num_ranks) (.integer N), .assign (.variable `num_experts) (.integer E),
-   .assign (.variable `num_channels) (.integer C), .assign (.variable `expert_alignment) (.integer A)] ++
-  factoryFacts T)
-
-/-- Round 27. The lowered `rank` fact. -/
-def rankL (r : Nat) : Statement := .assign (.variable `rank) (.integer r)
-
-/-- Round 27. The launch facts after `rank`. -/
-def k23F2 (N : Nat) : List Statement :=
-  [SyncCut.declareThreads 128, MemCut.declareRanks N, MemCut.declareDeepEP] ++
-  BlocksCut.declare `barrier_signal 0 (128 * N)
-
-theorem k23Pre_eq (N E C A T r tx : Nat) :
-    ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW] =
-      (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))) ++
-        [k23BrW] := by
-  simp [factsL, k23F1, k23F2, rankL]
-
-theorem k23Pre_npb (N E C A T : Nat) :
-    NPB k23Pins (k23F1 N E C A T) ∧ NPB k23Pins (k23F2 N) ∧ NPB k23Pins [lanes] := by
-  have e1 : Macro.anyNestedList (pinQ k23Pins) (k23F1 N E C A T) =
-      Macro.anyNestedList (pinQ k23Pins) (k23F1 0 0 0 0 0) := rfl
-  have e2 : Macro.anyNestedList (pinQ k23Pins) (k23F2 N) = Macro.anyNestedList (pinQ k23Pins) (k23F2 0) := rfl
-  refine ⟨?_, ?_, ?_⟩ <;> unfold NPB
-  · rw [e1]; decide +kernel
-  · rw [e2]; decide +kernel
-  · decide +kernel
-
-theorem k23Pre_plain (N E C A T r tx : Nat) :
-    (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
-      (plainTop []) = Bool.true := by
-  have e : (k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes])))).all
-      (plainTop []) = (k23F1 0 0 0 0 0 ++ ([rankL 0] ++ (k23F2 0 ++ ([tidL 0] ++ [lanes])))).all
-      (plainTop []) := rfl
-  rw [e]; decide +kernel
-
 theorem k23Start_code (N E C A T r tx : Nat) :
     Macro.anyNestedList (Cursor.site []) ((k23StartTodo N E C A T r tx).takeWhile fun s => !Cursor.site [] s) =
       Bool.true := by
@@ -12996,8 +13119,11 @@ theorem k23Start_code (N E C A T r tx : Nat) :
       Macro.anyNestedList (Cursor.site []) ((k23StartTodo 0 0 0 0 0 0 0).takeWhile fun s => !Cursor.site [] s) := rfl
   rw [e]; decide +kernel
 
-theorem k23BrW_code : Macro.anyNestedList (Cursor.site []) ([k23BrW].takeWhile fun s => !Cursor.site [] s) =
-    Bool.true := by decide +kernel
+theorem k23BrW_code (tx : Nat) :
+    Macro.anyNestedList (Cursor.site []) ([k23BrW tx].takeWhile fun s => !Cursor.site [] s) = Bool.true := by
+  rw [show k23BrW tx = k23BrWv (.boolean (WarpOps.elected 32 0 tx)) from rfl]
+  generalize WarpOps.elected 32 0 tx = b
+  cases b <;> decide +kernel
 
 /-- Round 27. **The start prefix pins `k23P`**: `occ0` and the launch facts keep the buffer
 bindings of the start frame, the facts bind `rank` to `r`, `DD:56` binds `tx`, and `DD:57`
@@ -13049,18 +13175,18 @@ theorem genK23_start_walk (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
       intro n v hm
       simp only [k23Pb, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
       rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
-    change (Unroll.walkL _ [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] _ _).run _ = _ at hw
+    change (Unroll.walkL _ [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [] _ _).run _ = _ at hw
     rw [k23Pre_eq, walkL_appendU] at hw
     obtain ⟨f1, h1, h2⟩ := walkL_plain_run _ _ _ _ _ (k23Pre_plain N E C A T r tx) hw
     have hp1 := k23Pre_pins hb h1
     let p2 : Cursor := Cursor.start (wFrame r bx tx ⟨σ₀, (genArgs N E C T r bx tx).binders.zip
       ((genArgs N E C T r bx tx).cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
         (genArgs N E C T r bx tx).tensors, (genArgs N E C T r bx tx).tensors.map Prod.fst ++
-          (genArgs N E C T r bx tx).binders, none⟩) [k23BrW] []
+          (genArgs N E C T r bx tx).binders, none⟩) [k23BrW tx] []
     have hw2 : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p2
         (genLib plan N E C T r bx tx)).run f1 = .ok fr := by
       unfold Unroll.walk
-      rw [if_pos (show Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.true from k23BrW_code)]
+      rw [if_pos (show Macro.anyNestedList (Cursor.site p2.signals) p2.code = Bool.true from k23BrW_code tx)]
       exact h2
     exact (Unroll.walk_pin (ctx := (genArgs N E C T r bx tx).worker) (lib := genLib plan N E C T r bx tx)
       (k23BrW_noPinBind (fun x hx => by
@@ -13530,6 +13656,8 @@ theorem cutIn_colc {ctx : Worker} {layout : Addr → Option Frontend.SignalRegio
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hN : NCB p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => NCB q'.todo) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   unfold Unroll.cutIn at h
   split at h
   · rename_i s ss _ hp
@@ -13545,7 +13673,10 @@ theorem cutIn_colc {ctx : Worker} {layout : Addr → Option Frontend.SignalRegio
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_colc (q := Cursor.start g S p.signals) hs h0
+          have hc : Cursor.Conts (fun q' => NCB q'.todo) n0 := by
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) hs h0 rfl
+            · exact resolveCut_colc (q := Cursor.start g S p.signals) hs h0
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -14401,6 +14532,8 @@ theorem cutIn_colc2 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegi
     {p : Cursor} {f : Expr.Frame} {n : Next (Except String Cursor)}
     (hN : NCB2 p.todo) (h : Unroll.cutIn ctx layout p f = .ok n) :
     Cursor.Conts (fun q' => NCB2 q'.todo) n := by
+  induction hsz : sizeOf p.todo using Nat.strong_induction_on generalizing p f n with
+  | _ kk ih =>
   unfold Unroll.cutIn at h
   split at h
   · rename_i s ss _ hp
@@ -14416,7 +14549,10 @@ theorem cutIn_colc2 {ctx : Worker} {layout : Addr → Option Frontend.SignalRegi
       · split at h
         · rename_i g _
           obtain ⟨n0, h0, rfl⟩ := Walk.map_ok h
-          have hc := resolveCut_colc2 (q := Cursor.start g S p.signals) hs h0
+          have hc : Cursor.Conts (fun q' => NCB2 q'.todo) n0 := by
+            split at h0
+            · exact ih _ (by show sizeOf (t :: S) < kk; rw [← hsz, hp]; exact cutIn_nested_lt) hs h0 rfl
+            · exact resolveCut_colc2 (q := Cursor.start g S p.signals) hs h0
           cases n0 with
           | finish => trivial
           | emitGroup e es k =>
@@ -14775,12 +14911,12 @@ theorem start0_walkPin (layout : Addr → Option Frontend.SignalRegion.Reading) 
   unfold Unroll.walk
   split
   · refine WalkPin.seq (writeback_pinCol _) ?_
-    show WalkPin _ _ _ (Unroll.walkL ctx [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]) [] _ lib)
+    show WalkPin _ _ _ (Unroll.walkL ctx [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [] _ lib)
     rw [k23Pre_eq, walkL_appendU]
     refine walkL_plain_pinW _ _ _ (k23Pre_plain N E C A T r tx)
       (fun s hs => stmtFx_pinCol hA s fun t ht => mem_subsL_of hs ht) ?_
-    show WalkPin _ _ _ (Unroll.walkS ctx [] _ k23BrW ([] ++ []) (Unroll.walkL ctx [] _ [] [] _ lib) lib)
-    rw [show k23BrW = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) bxRestW from rfl]
+    show WalkPin _ _ _ (Unroll.walkS ctx [] _ (k23BrW tx) ([] ++ []) (Unroll.walkL ctx [] _ [] [] _ lib) lib)
+    rw [show k23BrW tx = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) (bxRestW tx) from rfl]
     simp only [Unroll.walkS]
     rw [if_neg (by decide +kernel), if_pos (by decide +kernel)]
     refine WalkPin.cond fun f v hf hv => ?_
