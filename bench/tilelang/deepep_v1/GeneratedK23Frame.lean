@@ -615,7 +615,157 @@ theorem genK23_linkB (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
   exact k23_prefix_of_forall (y₁ := (genAgent r bx tx, .fence .plain))
     (y₂ := (genAgent r (bx + 1) tx, .fence .plain)) (by simp [genAgent]) hall
 
+/-! ## No fault in a CTA `bx ≥ 1` thread -/
+
+/-- Round 89A. A step that emits a group has a walk that runs. -/
+theorem k23_walk_ok_of_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor} {σ : DistState} {e : Emission} {es : List Emission}
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (h : (Unroll.program ctx layout lib).next (.ok p) σ = .emitGroup e es k) :
+    ∃ fr, (Unroll.walk ctx layout p lib).run (p.frame σ) = .ok fr := by
+  change ((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish = _ at h
+  cases hr : (Unroll.walk ctx layout p lib).run (p.frame σ) with
+  | error e => rw [hr] at h; cases h
+  | ok fr => exact ⟨fr, rfl⟩
+
+/-- Round 89A. A segment whose walk runs succeeds, with the walk's memory. -/
+theorem k23_seg_of_walk {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor} {σ : DistState} {fr : Expr.Frame × List Statement}
+    (h : (Unroll.walk ctx layout p lib).run (p.frame σ) = .ok fr) :
+    ((Unroll.program ctx layout lib).segment (.ok p)).run σ = some fr.1.memory := by
+  show ((Prod.fst <$> (Unroll.walk ctx layout p lib).run (p.frame σ)).toOption.map (·.memory)) = _
+  rw [h]; rfl
+
+/-- CANDIDATE (round 89A). **The start segment of a CTA `bx ≥ 1` thread runs** (the `DD:102`–`DD:113`
+channel loop), at every memory with the two input conditions. -/
+theorem genK23_startB_seg_ok (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) {σ : DistState}
+    (hb : ∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) :
+    ∃ σ', (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).run σ = some σ' := by
+  have hn := genK23_startB_next plan env σ₀ hN hS hTC hr h1 hbx htx hs hb hx
+  rw [genK23_program plan env σ₀ hr hbx htx] at hn ⊢
+  obtain ⟨fr, hw⟩ := k23_walk_ok_of_next hn
+  exact ⟨_, k23_seg_of_walk hw⟩
+
+/-- CANDIDATE (round 89A). **The `DD:114` return segment runs**, at every memory. -/
+theorem genK23_seg114_ok (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) (σ : DistState) :
+    ∃ σ', (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+      (.ok (qB114 N E C A T r bx tx))).run σ = some σ' := by
+  have hn := genK23_syncB114_return plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx htx σ
+  rw [genK23_program plan env σ₀ hr hbx htx] at hn ⊢
+  obtain ⟨fr, hw⟩ := k23_walk_ok_of_next hn
+  exact ⟨_, k23_seg_of_walk hw⟩
+
+/-- CANDIDATE (round 89A). **The `DD:115`–`DD:117` tail segment runs for `tx ≠ 0`**, at every
+memory, and leaves it unchanged. (`tx = 0` is K23 remaining 4.) -/
+theorem genK23_seg115_ok_ne (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) (h0 : tx ≠ 0) (σ : DistState) :
+    (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+      (.ok (qB115 N E C A T r bx tx))).run σ = some σ := by
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  have hn : Macro.anyNestedList (Cursor.site (qB115 N E C A T r bx tx).signals) (qB115 N E C A T r bx tx).code =
+      Bool.false := rfl
+  have he : Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+      (qB115 N E C A T r bx tx) (genLib plan N E C T r bx tx) =
+      Nested.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+      (qB115 N E C A T r bx tx) (genLib plan N E C T r bx tx) := by
+    unfold Unroll.walk Nested.walk
+    rw [if_neg (by rw [hn]; decide), if_neg (by rw [hn]; decide)]
+  have hw := genK23_tailB_walk_ne (N := N) (E := E) (C := C) (A := A) (T := T) (r := r) (bx := bx)
+    (ctx := (genArgs N E C T r bx tx).worker)
+    (layout := (genArgs N E C T r bx tx).signalRegion) (lib := genLib plan N E C T r bx tx) h0 σ
+  rw [← he] at hw
+  exact k23_seg_of_walk hw
+
+/-- Round 89A. **The program states of a CTA `bx ≥ 1` thread in a run**: ready at its start with
+its exchange cells as in `σI`, waiting on the `DD:114` arrival, ready at `qB114`, waiting on the
+`DD:114` return, ready at `qB115`, or finished. -/
+def K23PcB (N E C A T r bx tx : Nat) (p : Cursor) (σI : DistState) (c : Config (Except String Cursor)) : Prop :=
+  (c.pc (genAgent r bx tx) = some (.ready (.ok p)) ∧ ∀ k, c.mem.cell (exA r bx tx k) = σI.cell (exA r bx tx k)) ∨
+  c.pc (genAgent r bx tx) = some (.waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ []
+    (fun _ => .ok (qB114 N E C A T r bx tx))) ∨
+  c.pc (genAgent r bx tx) = some (.ready (.ok (qB114 N E C A T r bx tx))) ∨
+  c.pc (genAgent r bx tx) = some (.waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1, .noValue⟩ []
+    (fun _ => .ok (qB115 N E C A T r bx tx))) ∨
+  c.pc (genAgent r bx tx) = some (.ready (.ok (qB115 N E C A T r bx tx))) ∨
+  c.pc (genAgent r bx tx) = none
+
+/-- CANDIDATE (round 89A). **`K23PcB` holds in every run** from `σI`, with the input conditions on
+`σI` and the start `.ok`. -/
+theorem genK23_pcB_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) {σI : DistState}
+    (hb : ∀ j < T, ∃ b, (σI.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) sched c) :
+    K23PcB N E C A T r bx tx p σI c := by
+  have stepI : ∀ {xs s t ch}, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) xs s →
+      step (genK23Launch plan env σ₀ N E C A T) s ch t → K23PcB N E C A T r bx tx p σI s →
+      K23PcB N E C A T r bx tx p σI t := by
+    intro xs s t ch r0 st inv
+    by_cases hc : ch = .agent (genAgent r bx tx)
+    · subst hc
+      cases st with
+      | @segment b pc seg mem atPC code owner access success =>
+        simp only [K23PcB, Function.update_self]
+        rcases inv with ⟨h0, hx0⟩ | h0 | h0 | h0 | h0 | h0 <;> rw [h0] at atPC <;> cases atPC
+        · rw [genK23_startB_next plan env σ₀ hN hS hTC hr h1 hbx htx hs
+            (fun j hj => by rw [genK23_itr_frameS plan env σ₀ hN r0 (not_notItr_itr N r j (bx - 1))]; exact hb j hj)
+            (fun k => by rw [hx0 k]; exact hx k)]
+          simp [Next.cursor]
+        · rw [genK23_syncB114_return plan env σ₀ hr hbx htx]
+          simp [Next.cursor]
+        · rw [genK23_finishB plan env σ₀ hr hbx htx]
+          simp [Next.cursor]
+      | @fire b h t k final values atPC owned events =>
+        simp only [K23PcB, Function.update_self]
+        rcases inv with ⟨h0, -⟩ | h0 | h0 | h0 | h0 | h0 <;> rw [h0] at atPC <;> cases atPC <;> simp
+    · have hp := k23_step_pc_ne st hc
+      simp only [K23PcB, hp]
+      rcases inv with ⟨h0, hx0⟩ | h0 <;> [exact .inl ⟨h0, fun k => (genK23_exA_step plan env σ₀ hN r0 st hc k).trans (hx0 k)⟩;
+        exact .inr h0]
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) xs s →
+      K23PcB N E C A T r bx tx p σI s → K23PcB N E C A T r bx tx p σI f := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih => exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st) (stepI r0 st h0)
+  exact H run [] (.nil _) (.inl ⟨by simp [Launch.initial, hs], fun _ => rfl⟩)
+
+/-- CANDIDATE (round 89A). **No segment of a CTA `bx ≥ 1` thread fails to run.** In every run from
+`σI` (input conditions on `σI`, start `.ok`), wherever the thread is ready, its segment runs, except
+the `DD:115`–`DD:117` tail of thread `tx = 0` (K23 remaining 4). -/
+theorem genK23_segB_ok (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) {σI : DistState}
+    (hb : ∀ j < T, ∃ b, (σI.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) sched c)
+    {pc : Except String Cursor} (hpc : c.pc (genAgent r bx tx) = some (.ready pc))
+    (h0 : tx ≠ 0 ∨ pc ≠ .ok (qB115 N E C A T r bx tx)) :
+    ∃ σ', (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment pc).run c.mem = some σ' := by
+  rcases genK23_pcB_run plan env σ₀ hN hS hTC hr h1 hbx htx hs hb hx run with
+    ⟨e, hx0⟩ | e | e | e | e | e <;> rw [e] at hpc <;> cases hpc
+  · exact genK23_startB_seg_ok plan env σ₀ hN hS hTC hr h1 hbx htx hs
+      (fun j hj => by rw [genK23_itr_frameS plan env σ₀ hN run (not_notItr_itr N r j (bx - 1))]; exact hb j hj)
+      (fun k => by rw [hx0 k]; exact hx k)
+  · exact genK23_seg114_ok plan env σ₀ hr hbx htx _
+  · rcases h0 with h0 | h0
+    · exact ⟨_, genK23_seg115_ok_ne plan env σ₀ hr hbx htx h0 _⟩
+    · exact absurd rfl h0
+
 #print axioms genK23_itr_frameS
 #print axioms genK23_linkB
+#print axioms genK23_segB_ok
 
 end VeriTile.Bench.DeepEP.GeneratedK23
