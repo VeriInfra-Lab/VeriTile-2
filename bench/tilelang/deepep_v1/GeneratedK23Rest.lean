@@ -29,6 +29,13 @@ cell would be an indexed store of the code into a column buffer (`genK23_ready_c
 walk of a `bx ≥ 1` thread: the walk takes the `bx ≠ 0` arm, so its rest is `NCB3`
 (`startB_rest`, `genK23_restStart3`) and its segment writes no column cell (`startB_walkPin`,
 `genK23_startB_notCol`).
+
+**`K23RestColG`.** `NCB4` adds `k23SQ` to `NCB3`: no statement has a column buffer among its own
+store names, so `NCB4` code has no column store name at all (`nc4_storeNames`). A `bx ≥ 1` thread's
+walks keep `ColOK` and leave `NCB4` code, so every member of a group it waits to fire writes only
+cells outside the column regions (`cutIn_membersCol`, `genK23_restColG`). With `genK23_restCol`,
+the two premises `hrest` and `hrestG` of the round 30–33 theorems hold for the generated launch;
+`hdisc` remains.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
