@@ -314,4 +314,291 @@ theorem genK23_order70_postStore_N2_sig (e : Dist.Launch Unit) (σ₀ : DistStat
 #print axioms genK23_order70_postStore_N2_sig
 #print axioms genK23_N2_itrOne_tr_false
 
+/-! ## Round 90 C: the word-initial premise, the frame reduced, the release enabled
+
+Tier-A decision on #2597 (8167926264): K23 theorems about runs in which the `DD:70`/`DD:99`
+waits fire take the named input premise `K23WordInit`, the K23 mirror of DL-167
+`K24WordInitCounting`/`K24WordInitBound`: every `barrier_signal` word of every rank starts as a
+counting-view (`nat`) cell below `2^32 - 2`, because K23 releases each word twice (`DD:70` and
+patched `103`).
+
+- `K23WordInit` holds at every `sigNat σ` (`sigNat_wordInit`), so at `sigNat (itrBool oneMem)` and
+  `sigNat (itrBool zeroMem)`; it fails at `itrBool oneMem` and `itrBool zeroMem`
+  (`itrBool_oneMem_not_wordInit`, `itrBool_zeroMem_not_wordInit`).
+- `K23SigFrame` does not depend on the initial content of the word. It is reduced to two
+  obligations on the reachable program states of the launch (`genK23_sigFrame_of`): no reachable
+  segment writes `k23W00` (`K23SegBS`), and a member of a reachable group that writes `k23W00` is
+  the release `k23Rel00` (`K23GrpBS`). Deliveries are excluded (`genK23_pending_nil`).
+- Under `K23WordInit` and `K23SigFrame`, at every configuration of every run where thread
+  `(0, 0, 0)` waits on its `DD:70` word release and the release is not yet in the trace, the
+  release step is enabled and leaves the word `nat (n + 1)` (`genK23_N2_release_step`). On the
+  int-celled memories this step is never enabled (round 89 C). -/
+
+/-- Round 90 C. **`K23WordInit`, piece 1** (named input premise, tier A; mirrors DL-167
+`K24WordInitCounting`): every `barrier_signal` word of every rank starts as a counting-view
+(`nat`) cell. -/
+def K23WordInitCounting (N : Nat) (σ : DistState) : Prop :=
+  ∀ r t, r < N → t < N → ∃ n : Nat, σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n
+
+/-- Round 90 C. **`K23WordInit`, piece 2** (mirrors DL-167 `K24WordInitBound`): every
+`barrier_signal` word starts below `2^32 - 2`, that is `2^32` minus the two releases this launch
+makes into it, so neither release reaches `2^32`. -/
+def K23WordInitBound (N : Nat) (σ : DistState) : Prop :=
+  ∀ r t (n : Nat), r < N → t < N → σ.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat n →
+    n < 2 ^ 32 - 2
+
+/-- Round 90 C. **`K23WordInit`**: both pieces. -/
+def K23WordInit (N : Nat) (σ : DistState) : Prop := K23WordInitCounting N σ ∧ K23WordInitBound N σ
+
+theorem k23W00_eq : k23W00 = ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ := by
+  simp [k23W00, BlocksCut.wordOn, view]
+
+/-- CANDIDATE (round 90 C). **`K23WordInit` holds at every `sigNat σ`**, for every `N`. -/
+theorem sigNat_wordInit (N : Nat) (σ : DistState) : K23WordInit N (sigNat σ) := by
+  refine ⟨fun r t _ _ => ⟨0, by simp [sigNat]⟩, fun r t n _ _ h => ?_⟩
+  have h' := congrArg (fun c => VeriTile.Triton.MemCell.readAs c .nat) h
+  obtain rfl : 0 = n := by simpa [sigNat] using h'
+  norm_num
+
+/-- CANDIDATE (round 90 C). `K23WordInit` at `sigNat (itrBool oneMem)`, `N = 2`. -/
+theorem k23N2_sigOne_wordInit : K23WordInit 2 (sigNat (itrBool oneMem)) := sigNat_wordInit 2 _
+
+/-- CANDIDATE (round 90 C). `K23WordInit` at `sigNat (itrBool zeroMem)`, `N = 2`. -/
+theorem k23N2_sigZero_wordInit : K23WordInit 2 (sigNat (itrBool zeroMem)) := sigNat_wordInit 2 _
+
+/-- Round 90 C. A memory with no `nat` cell fails piece 1. -/
+theorem not_wordInit_of_notNat {N : Nat} {σ : DistState} (hN : 0 < N)
+    (h : ∀ p, (σ.cell p).readAs .nat = none) : ¬ K23WordInitCounting N σ := by
+  intro hI
+  obtain ⟨n, hn⟩ := hI 0 0 hN hN
+  have h0 := h ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩
+  rw [hn] at h0
+  simp at h0
+
+/-- CANDIDATE (round 90 C). **The int-celled witness `itrBool oneMem` fails `K23WordInit`.** -/
+theorem itrBool_oneMem_not_wordInit : ¬ K23WordInitCounting 2 (itrBool oneMem) :=
+  not_wordInit_of_notNat (by norm_num) itrBool_oneMem_notNat
+
+/-- CANDIDATE (round 90 C). **The int-celled witness `itrBool zeroMem` fails `K23WordInit`.** -/
+theorem itrBool_zeroMem_not_wordInit : ¬ K23WordInitCounting 2 (itrBool zeroMem) :=
+  not_wordInit_of_notNat (by norm_num) itrBool_zeroMem_notNat
+
+/-- Round 90 C. Under `K23WordInit` the release word `k23W00` starts as `nat n`, `n < 2^32 - 2`. -/
+theorem k23WordInit_w00 {N : Nat} {σ : DistState} (hN : 0 < N) (h : K23WordInit N σ) :
+    ∃ n, σ.cell k23W00 = .of .nat n ∧ n < 2 ^ 32 - 2 := by
+  obtain ⟨n, hn⟩ := h.1 0 0 hN hN
+  exact ⟨n, by rw [k23W00_eq]; exact hn, h.2 0 0 n hN hN hn⟩
+
+/-! ### `K23SigFrame` reduced to a segment and a group obligation -/
+
+/-- Round 90 C. **The segment obligation** (named): no reachable segment writes `k23W00`. -/
+def K23SegBS (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ a pc, PCReach l a (.ready pc) → ∀ m, k23W00 ∉ ((l.program a).segment pc).writes m
+
+/-- Round 90 C. **The group obligation** (named): a member of a reachable group that writes
+`k23W00` is the `DD:70` release of thread `(0, 0, 0)`, as a trace entry. -/
+def K23GrpBS (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ a h t k, PCReach l a (.waiting h t k) → ∀ x ∈ h :: t, k23W00 ∈ x.event.writeCells →
+    (x.actor, x.event) = k23Rel00
+
+/-- Round 90 C. A fired group appends its members to the trace. -/
+theorem FireGroup.k23Trace {P : Type} {l : Launch P} {b : Agent} {s final : Machine}
+    {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup l b s es final vs) : final.trace = s.trace ++ es.map (fun x => (x.actor, x.event)) := by
+  obtain ⟨hh, -⟩ := FireGroup.k23Shape g
+  simp [Machine.trace, hh, List.filterMap_append, Occurrence.event?, List.filterMap_map]
+
+/-- Round 90 C. A step only appends to the trace. -/
+theorem k23_step_trace {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
+    ∃ e, t.trace = s.trace ++ e := by
+  cases st with
+  | segment => exact ⟨[], by simp [Machine.trace, List.filterMap_append, Occurrence.event?]⟩
+  | fire _ _ events => exact ⟨_, FireGroup.k23Trace events⟩
+  | deliver => exact ⟨_, by simp [Machine.trace, List.filterMap_append, Occurrence.event?]; rfl⟩
+
+/-- Round 90 C. A run only appends to the trace. -/
+theorem k23_run_trace {P : Type} {l : Launch P} {s f : Config P} {cs : Schedule} (run : Run l s cs f) :
+    ∃ e, f.trace = s.trace ++ e := by
+  induction run with
+  | nil => exact ⟨[], by simp⟩
+  | cons st _ ih =>
+    obtain ⟨e1, h1⟩ := k23_step_trace st
+    obtain ⟨e2, h2⟩ := ih
+    exact ⟨e1 ++ e2, by rw [h2, h1, List.append_assoc]⟩
+
+/-- CANDIDATE (round 90 C). **One step keeps `k23W00`** unless it adds `k23Rel00`, under the two
+obligations. -/
+theorem genK23_step_bs (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState}
+    (hseg : K23SegBS (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpBS (genK23Launch plan env σ₀ N E C A T))
+    {xs : Schedule} {s t : Config (Except String Cursor)} {c : Choice}
+    (r0 : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s)
+    (st : step (genK23Launch plan env σ₀ N E C A T) s c t) (hn : k23Rel00 ∉ t.trace) :
+    t.mem.cell k23W00 = s.mem.cell k23W00 := by
+  have hR := run_reach r0
+  cases st with
+  | segment atPC code owner access success =>
+    subst code
+    exact (genK23_footReach_all plan env σ₀ N E C A T _ _ (hR.1 _ _ atPC)).frame _ _ success k23W00
+      (fun hw => hseg _ _ (hR.1 _ _ atPC) _ hw)
+  | @fire a h t' k final values atPC _ events =>
+    refine events.cell_frame (fun x hx hw => hn ?_)
+    have e := hgrp _ _ _ _ (hR.1 _ _ atPC) x hx hw
+    have h2 := FireGroup.k23Trace events
+    have h3 : k23Rel00 ∈ s.trace ++ (h :: t').map (fun x => (x.actor, x.event)) :=
+      List.mem_append_right _ (List.mem_map.2 ⟨x, hx, e⟩)
+    rw [← h2] at h3
+    exact h3
+  | deliver outstanding =>
+    rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding
+    simp at outstanding
+
+/-- CANDIDATE (round 90 C). **`K23SigFrame` from the segment and group obligations**, at every
+generated launch with `N < 2^31` and every memory. No premise on the word's initial content: the
+frame is about writes only. -/
+theorem genK23_sigFrame_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState}
+    (hseg : K23SegBS (genK23Launch plan env σ₀ N E C A T))
+    (hgrp : K23GrpBS (genK23Launch plan env σ₀ N E C A T)) :
+    K23SigFrame (genK23Launch plan env σ₀ N E C A T) σ := by
+  intro sched c run hn
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      k23Rel00 ∉ f.trace → s.mem.cell k23W00 = σ.cell k23W00 → f.mem.cell k23W00 = σ.cell k23W00 := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ _ h => h
+    | @cons s t u ch cs st rest ih =>
+      intro xs r0 hf h0
+      obtain ⟨ext, he⟩ := k23_run_trace rest
+      have ht : k23Rel00 ∉ t.trace := fun h => hf (by rw [he]; exact List.mem_append_left _ h)
+      exact ih (xs ++ [ch]) (k23Run_snoc r0 st) hf ((genK23_step_bs plan env σ₀ hN hseg hgrp r0 st ht).trans h0)
+  exact H run [] (.nil _) hn rfl
+
+/-- CANDIDATE (round 90 C). **Round 89 C's refutation with the frame replaced by the two
+obligations**: at `itrBool oneMem`, under `K23SegBS` and `K23GrpBS`, no run satisfies `tr`. -/
+theorem genK23_N2_itrOne_tr_false_of (e : Dist.Launch Unit) (σ₀ : DistState)
+    (hseg : K23SegBS (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    (hgrp : K23GrpBS (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1))
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial (itrBool oneMem)) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) : False :=
+  genK23_N2_itrOne_tr_false e σ₀
+    (genK23_sigFrame_of k23N2Plan (k23N2Env e) σ₀ (by unfold int32Limit; omega) hseg hgrp) run hr tr
+
+/-! ### The `DD:70` release is enabled on a counting-view word -/
+
+/-- Round 90 C. No trace entry of a run initiates a transfer (`genK23_grpNT`, `genK23_noDelivered`). -/
+theorem genK23_noInit_trace (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ∀ y ∈ f.trace, ∀ t, y.2 ≠ .initiate t := by
+  intro y hy t
+  have hy' : y ∈ f.history.filterMap Occurrence.event? := hy
+  obtain ⟨o, ho, hoy⟩ := List.mem_filterMap.1 hy'
+  cases o with
+  | segment => simp [Occurrence.event?] at hoy
+  | delivered a tr i => exact absurd rfl (genK23_noDelivered plan env σ₀ hN run _ ho a tr i)
+  | issued a x =>
+    simp only [Occurrence.event?, Option.some.injEq] at hoy
+    subst hoy
+    obtain ⟨h, t', k, hw, hx⟩ := (run_reach run).2 _ ho
+    exact (genK23_grpNT plan env σ₀ hN _ _ _ _ hw x hx).2 t
+
+/-- Round 90 C. With no initiation in the trace, no cell is in flight. -/
+theorem k23_not_inFlight {tr : Trace} (h : ∀ y ∈ tr, ∀ t, y.2 ≠ .initiate t) (p : Addr) :
+    ¬ InFlight tr p := by
+  rintro ⟨t, ht, -⟩
+  have h0 : tr.countP (fun x => x.2 = .initiate t) = 0 :=
+    List.countP_eq_zero.2 (fun y hy => by simpa using h y hy t)
+  simp [Transfer.pending, h0] at ht
+
+open private bumpMem from VeriTile.Dist.Exec in
+/-- Round 90 C. An adding bump on a word fires only on a `nat` cell, and leaves `old + n` there. -/
+theorem k23_fire_word_cell {P : Type} {l : Launch P} {s : Machine} {a : Agent} {p : Addr} {n : Nat}
+    {m : Dist.Mode} {mem : DistState} {pend : List Outstanding} {v : Option VeriTile.Triton.MemCell}
+    (hf : Fire l s ⟨a, .bump ⟨.word p, .add, n, m⟩, .noValue⟩ mem pend v) :
+    ∃ old, s.count? l.initialCount (.word p) = some old ∧ mem.cell p = .of .nat (old + n) := by
+  cases hf with
+  | bump _ _ old read =>
+    refine ⟨old, read rfl, ?_⟩
+    unfold_private VeriTile.Dist.Exec VeriTile.Dist.bumpMem
+    exact l.cells.read_same _ _ _
+
+/-- CANDIDATE (round 90 C). **The `DD:70` release of thread `(0, 0, 0)` is enabled** at `N = 2`,
+from every memory satisfying `K23WordInit`, under `K23SigFrame`: at every configuration of a run
+where the thread waits on its release (a singleton group, #2804 F21) and the release is not yet in
+the trace, the release step fires, puts `k23Rel00` into the trace and leaves the word `nat (n + 1)`,
+where `nat n` is its initial content and `n < 2^32 - 2`. On `itrBool oneMem` and `itrBool zeroMem`
+the same step never fires (round 89 C, `k23_step_word_read`). -/
+theorem genK23_N2_release_step (e : Dist.Launch Unit) (σ₀ : DistState) {σ : DistState}
+    (hI : K23WordInit 2 σ) (hF : K23SigFrame (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) σ)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial σ) sched c)
+    (hn : k23Rel00 ∉ c.trace)
+    {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : c.pc (genAgent 0 0 0) = some (.waiting ⟨k23Rel00.1, k23Rel00.2, .noValue⟩ [] k)) :
+    ∃ n c', n < 2 ^ 32 - 2 ∧ c.mem.cell k23W00 = .of .nat n ∧
+      step (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) c (.agent (genAgent 0 0 0)) c' ∧
+      k23Rel00 ∈ c'.trace ∧ c'.mem.cell k23W00 = .of .nat (n + 1) := by
+  have hN : (2 : Nat) < int32Limit := by unfold int32Limit; omega
+  obtain ⟨n, hn0, hb⟩ := k23WordInit_w00 (by norm_num) hI
+  have hw : c.mem.cell k23W00 = .of .nat n := (hF sched c run hn).trans hn0
+  have hread : c.toMachine.count? (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initialCount
+      (.word k23W00) = some n := by
+    simp [Machine.count?, hw]
+  have hpend := genK23_pending_nil k23N2Plan (k23N2Env e) σ₀ (genK23_grpNT k23N2Plan (k23N2Env e) σ₀ hN) run
+  have hfl := k23_not_inFlight (genK23_noInit_trace k23N2Plan (k23N2Env e) σ₀ hN run)
+  have hacc : ∀ kind p mode, (kind, p, mode) ∈ k23Rel00.2.accesses → p = k23W00 := by
+    intro kind p mode hm
+    rw [k23Rel00_event] at hm
+    simp only [Event.accesses, Bump.accesses, List.mem_singleton, Prod.mk.injEq] at hm
+    exact hm.2.1
+  have hf := Fire.bump (l := genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (s := c.toMachine)
+    (genAgent 0 0 0) ⟨.word k23W00, .add, 1, .atomic .sys .release⟩ n (fun _ => hread)
+  obtain ⟨old, hold, hcell⟩ := k23_fire_word_cell hf
+  rw [hread] at hold
+  cases hold
+  have g : FireGroup (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (genAgent 0 0 0) c.toMachine
+      [⟨k23Rel00.1, k23Rel00.2, .noValue⟩] _ _ :=
+    .cons (fun kind p mode hm => by
+        rw [hacc kind p mode hm, k23W00_eq]
+        simp [AccessibleAt, Accessible, k23Rel00, genAgent, Agent.rankOf])
+      (fun kind p mode hm => by rw [hacc kind p mode hm]; exact hfl _)
+      (by
+        rintro (⟨old, hold, -⟩ | ⟨-, old, hold, -⟩) <;> simp [hpend] at hold)
+      hf (.nil _)
+  refine ⟨n, _, hb, hw, .fire hpc (fun x hx => ?_) g, ?_, hcell⟩
+  · simp only [List.mem_singleton] at hx
+    subst hx
+    simp [k23Rel00, genAgent, Agent.within]
+  · have h2 := FireGroup.k23Trace g
+    have h3 : k23Rel00 ∈ c.trace ++ [(k23Rel00.1, k23Rel00.2)] := List.mem_append_right _ (List.mem_singleton_self _)
+    rw [List.map_singleton] at h2
+    rw [← h2] at h3
+    exact h3
+
+#axiomsClean sigNat_wordInit
+#axiomsClean k23N2_sigOne_wordInit
+#axiomsClean k23N2_sigZero_wordInit
+#axiomsClean itrBool_oneMem_not_wordInit
+#axiomsClean itrBool_zeroMem_not_wordInit
+#axiomsClean k23WordInit_w00
+#axiomsClean FireGroup.k23Trace
+#axiomsClean k23_run_trace
+#axiomsClean genK23_step_bs
+#axiomsClean genK23_sigFrame_of
+#axiomsClean genK23_N2_itrOne_tr_false_of
+#axiomsClean genK23_noInit_trace
+#axiomsClean k23_not_inFlight
+#axiomsClean k23_fire_word_cell
+#axiomsClean genK23_N2_release_step
+#print axioms genK23_sigFrame_of
+#print axioms genK23_N2_release_step
+
 end VeriTile.Bench.DeepEP.GeneratedK23
