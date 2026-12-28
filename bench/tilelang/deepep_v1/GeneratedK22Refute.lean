@@ -380,4 +380,134 @@ theorem rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierC
   have sc := preserve advance run (scopedCursorsW_initial sc0)
   exact not_drf run sc.ready ha hb A B C keep diff
 
+/-! ## Executing the expert producer before the dropped site -/
+
+private theorem contribution {tx : Nat} (ht : tx < 2) :
+    (k22WL input).threadExpertCount 0 tx 0 = 1 := by
+  interval_cases tx <;> decide +kernel
+
+private theorem producer {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+    {tx : Nat} (ht : tx < 2) {f : Expr.Frame}
+    (hf : (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] expertMem none = .ok f) :
+    let c := (k22WArgsT 0 tx).worker
+    let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+    let body := k22LowBody droppedExpertBarrierCfg k22WClear tx
+    ∃ g h : Expr.Frame, (stmtsFx c (body.take 8) lib).run ((Cursor.start f body []).frame m) = .ok g ∧
+      Expr.eval g expertGuard = .ok (.boolean Bool.true) ∧
+      (stmtsFx c ((expert droppedExpertBarrierCfg).take 1) lib).run g = .ok h ∧
+      h.memory.cell ⟨.shared (Layout.layoutCta 0 0),
+        "tokens_per_expert_per_thread", tx * 4⟩ = .of .int 1 := by
+  intro c lib body
+  let s := (Cursor.start f body []).frame m
+  obtain ⟨hn, hfx⟩ := k22WT_frame hf
+  have hn' : s.names = ((k22WArgsT 0 0).binders.zip ((k22WArgsT 0 0).cta.pid.map
+      fun i => Expr.Scalar.integer (Int.ofNat i)) ++ (k22WArgsT 0 0).tensors) ++
+      (k22WArgsT 0 0).boundConsts ++ [(`num_tokens, .integer 64)] := hn
+  have hfx' : s.fixed = ((k22WArgsT 0 0).tensors.map Prod.fst ++ (k22WArgsT 0 0).binders) ++
+      (k22WArgsT 0 0).boundConsts.map Prod.fst ++ [`num_tokens] := hfx
+  have init : K22StartFrame s := by
+    unfold K22StartFrame
+    rw [hn', hfx']
+    exact ⟨by decide, by decide, rfl, rfl⟩
+  have tkn : K22TopkNames (k22WL input) 0 s := by
+    unfold K22TopkNames
+    rw [hn']
+    exact ⟨⟨⟨⟨.global 0, "topk_idx", 0⟩, Expr.denseAxes [64, 8], .int, Bool.true⟩,
+      rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  have tk := K22TopkInput.of_parts tkn top
+  have a : c.agent = .thread c.cta (tx / 32) tx := k22WArgsT_agent 0 tx
+  have bx : s.names.lookup `bx = some (.integer 0) := by rw [hn']; rfl
+  have eps : s.names.lookup `experts_per_sm = some (.integer 4) := by rw [hn']; rfl
+  have ne : s.names.lookup `num_experts = some (.integer 32) := by rw [hn']; rfl
+  have k : K22Consts c.consts := ⟨rfl, rfl, rfl⟩
+  have bound : tx < 256 := by omega
+  obtain ⟨g, h1, h, h2, row⟩ := genK22_expertSeg_handCounts droppedExpertBarrierCfg k22WClear
+    (k22WL input) 0 0 tx (tx / 32) c bound rfl k a (k22Worker_tid (k22WArgsT 0 tx))
+    (k22Worker_storage_ne (k22WArgsT 0 tx)) (k22Worker_storage_exp (k22WArgsT 0 tx)).1
+    (k22Worker_storage_exp (k22WArgsT 0 tx)).2 s init bx eps ne
+    (by rw [hn']; rfl) (by rw [hn']; rfl) (by rw [hfx']; decide) (by rw [hfx']; decide)
+    tk rfl (by unfold K22ExpertCountBound; decide) rfl rfl (by decide) (by decide)
+  obtain ⟨g', h1', hb, he, _⟩ := genK22_lowHead8_ok droppedExpertBarrierCfg k22WClear
+    bound c rfl k a (k22Worker_tid (k22WArgsT 0 tx)) (k22Worker_storage_ne (k22WArgsT 0 tx))
+    s init bx eps ne (by decide) (by decide)
+  cases h1.symm.trans h1'
+  refine ⟨g, h, h1, ?_, h2, ?_⟩
+  · rw [eval_expertGuard hb he]; rfl
+  · have val := row 0 (by decide)
+    rw [contribution ht] at val
+    exact val
+
+/-- Remaining execution from the frame after DL:102, using the original consumer. -/
+noncomputable def consume (tx : Nat) (f h : Expr.Frame) : Option DistState :=
+  let a := k22WArgsT 0 tx
+  let c := a.worker
+  let p := Cursor.start f (k22LowBody droppedExpertBarrierCfg k22WClear tx) []
+  let chk := Nested.check c a.signalRegion p
+  let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+  let tail := Nested.walkL c [] chk ((genBodyC droppedExpertBarrierCfg k22WClear).drop 9) []
+    (.leaf (chk []) []) lib
+  (Prod.fst <$> ((stmtsFx c ((expert k22WCfg).drop 2) lib).run h >>= tail.run)).toOption.map
+    (·.memory)
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 2000000 in
+private theorem producer_walk {tx : Nat} (c : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
+    (K : Walk) {s g h : Expr.Frame}
+    (headRun : (stmtsFx c ((k22LowBody droppedExpertBarrierCfg k22WClear tx).take 8)
+      lib).run s = .ok g) (guardRun : Expr.eval g expertGuard = .ok (.boolean Bool.true))
+    (loopRun : (stmtsFx c ((expert droppedExpertBarrierCfg).take 1) lib).run g = .ok h) :
+    (Nested.walkL c [] chk (k22LowBody droppedExpertBarrierCfg k22WClear tx) [] K lib).run s =
+      (stmtsFx c ((expert k22WCfg).drop 2) lib).run h >>=
+        (Nested.walkL c [] chk ((genBodyC droppedExpertBarrierCfg k22WClear).drop 9) [] K lib).run := by
+  have cut : (genBodyC droppedExpertBarrierCfg k22WClear).drop 8 =
+      .branch expertGuard (expert droppedExpertBarrierCfg) [] ::
+        (genBodyC droppedExpertBarrierCfg k22WClear).drop 9 := rfl
+  have plain : Macro.anyNested (Cursor.site [])
+      (.branch expertGuard (expert droppedExpertBarrierCfg) []) = Bool.false := by decide +kernel
+  have split : expert droppedExpertBarrierCfg =
+      (expert droppedExpertBarrierCfg).take 1 ++ (expert k22WCfg).drop 2 := rfl
+  conv_lhs => rw [k22LowBody_split, cut]
+  rw [walkL_append, walkL_plain c [] chk lib _ _ _ (k22LowBody_head_free _ _ tx), headRun]
+  show (Nested.walkS c [] chk _ _ _ lib).run g = _
+  rw [walkS_plain c [] chk lib plain]
+  simp only [Walk.seq, stmtFx_branch_run c lib guardRun, if_true]
+  rw [split, stmtsFx_append_run, loopRun]
+  rfl
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 2000000 in
+/-- UNSIGNED. From the actual entry, either selected thread enters DL:95 and writes
+one to its first count cell. The remaining segment is the original reduction and
+postlude with no intervening site. No segment-success assumption is used. -/
+theorem expert_produces {m : DistState} (top : K22TopkCells (k22WL input) 0 m)
+    {tx : Nat} (ht : tx < 2) :
+    ∃ f h : Expr.Frame, (k22WArgsT 0 tx).toExecFrameDyn [(`num_tokens, .integer 64)] expertMem none = .ok f ∧
+      h.memory.cell ⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", tx * 4⟩ =
+        .of .int 1 ∧ firstRun tx m = consume tx f h := by
+  obtain ⟨f, hf⟩ := k22WT_frame_ok (bx := 0) (tx := tx) (by decide) (by omega)
+    (σ := expertMem) rfl
+  obtain ⟨g, h, h1, hg, h2, value⟩ := producer top ht hf
+  refine ⟨f, h, hf, value, ?_⟩
+  let a := k22WArgsT 0 tx
+  let c := a.worker
+  let p := Cursor.start f (k22LowBody droppedExpertBarrierCfg k22WClear tx) []
+  let chk := Nested.check c a.signalRegion p
+  let lib := Ops.threadLibraryAt c.mode c.support c.rounding k22Plan
+  have nested : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+    change Macro.anyNestedList (Cursor.site []) ((k22LowBody droppedExpertBarrierCfg
+      k22WClear tx).takeWhile fun s => !Cursor.site [] s) = Bool.true
+    rw [k22LowBody_code]
+    decide +kernel
+  have walk := producer_walk c chk lib (.leaf (chk []) []) h1 hg h2
+  unfold firstRun
+  simp only [hf]
+  change (Prod.fst <$> (Nested.walk c a.signalRegion p lib).run (p.frame m)).toOption.map
+    (·.memory) = _
+  rw [Nested.walk, if_pos nested]
+  change (Prod.fst <$> (Nested.walkL c [] chk (k22LowBody droppedExpertBarrierCfg
+    k22WClear tx) [] (.leaf (chk []) []) lib).run (p.frame m)).toOption.map (·.memory) = _
+  rw [walk]
+  rfl
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.Refute
