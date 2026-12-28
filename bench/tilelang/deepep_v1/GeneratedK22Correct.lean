@@ -1,4 +1,5 @@
 import bench.tilelang.deepep_v1.GeneratedK22DrfTransfer
+import bench.tilelang.deepep_v1.GeneratedK22WrapperRank
 
 /-! # K22: completion transfer and the scope of footprint soundness (#2597)
 
@@ -12,8 +13,8 @@ On runs from the actual start we prove ready-segment footprint soundness, absenc
 transfers and agreement on completion with the simulated hand run. As in the DRF transfer the
 inputs are signed 32-bit top-k entries for 64 tokens, eight choices each, 32 experts and eight
 ranks, with rank 0 represented and both barrier repairs. The result for values is on the hand
-memory only. Every prefix extends to a terminal state which is either complete or faulted. Faults are
-exactly failed segment evaluations. Full fault freedom and generated output values remain open.
+memory only. Every prefix extends to a race-free complete run. We prove fault freedom by running each
+reachable segment and checking the generated barriers. Output correspondence remains open.
 The unwrapped counterexample is a finding about the candidate's universal quantifier, not a
 model defect or a limit on a wrapper restricted to reachable states.
 -/
@@ -72,7 +73,7 @@ private theorem writeOther_not_confined (a : ScaleArgs)
   simp [σ] at hread
 
 open VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
-open VeriTile.Bench.TileScaleDeepEPV1.Layout (LayoutParams K22PC K22BarrierCfg)
+open VeriTile.Bench.TileScaleDeepEPV1.Layout (LayoutParams K22PC K22BarrierCfg k22StartPC)
 
 /-- UNSIGNED. The very same PC has sound footprints on the participating owner thread.
 This checks that changing the agent alone removes the witness. -/
@@ -275,7 +276,11 @@ private def readyOK (cfg : K22BarrierCfg) (cc : Layout.K22ClearCfg)
     (l : Dist.Launch (Except String Scale.Cursor)) (a : Agent) (pc : Except String Scale.Cursor) :=
   k22WalkG cfg cc pc ∧
     ((∀ p, l.start a = some (.ok p) → Expr.Home l.symm a p.names) →
-      ∀ p, pc = .ok p → Expr.Home l.symm a p.names)
+      ∀ p, pc = .ok p → Expr.Home l.symm a p.names) ∧
+    (∀ p q, pc = .ok p → l.start a = some (.ok q) → ∀ n,
+      (n == SyncCut.phaseName) = Bool.false →
+      (∀ tx, n ∉ Macro.rebindsList (k22LowBody cfg cc tx)) →
+      p.names.lookup n = q.names.lookup n)
 
 private def cutOK (cfg : K22BarrierCfg) (cc : Layout.K22ClearCfg)
     (l : Dist.Launch (Except String Scale.Cursor)) (a : Agent) :
@@ -321,21 +326,32 @@ private theorem segment_cut (env : Dist.Launch Unit) (σ : DistState)
         rw [Scale.Cursor.resolveCut_syncThreads] at hcut
         obtain ⟨_, _, _, _, j, -, -, -, -, he⟩ := Scale.Cursor.resolveBlockBarrier_spec hcut
         rw [he, ScaleArgs.worker_agent]
-        refine ⟨rfl, rfl, rfl, fun _ => ⟨hG j, ?_⟩⟩
-        intro hstart q hq
-        cases hq
-        have hhome := hg.2 hstart p rfl
-        rw [← ScaleArgs.worker_agent] at hhome ⊢
-        rw [← Unroll.walk_eq_nested _ _ _ (.inl (k22WalkG_noLoopHide cfg cc p hg.1))] at hw
-        have hf := (Unroll.walk_home
-          (Exec.threadLibraryAt_contractsHome (genLaunchC env σ threads vals cfg cc).symm
-            x.worker x.worker.mode x.worker.support x.worker.rounding k22Plan)
-          (k22Worker_allocsScoped x) x.signalRegion p).keeps (p.frame m) f hhome
-            (by simp only [Walk.fx, hw]; rfl)
-        intro n r hmem
-        simp only [Scale.Cursor.barrierNext, Scale.Cursor.start, List.mem_cons, Prod.mk.injEq,
-          reduceCtorEq, and_false, false_or] at hmem
-        exact hf n r hmem
+        refine ⟨rfl, rfl, rfl, fun _ => ⟨hG j, ?_, ?_⟩⟩
+        · intro hstart q hq
+          cases hq
+          have hhome := hg.2.1 hstart p rfl
+          rw [← ScaleArgs.worker_agent] at hhome ⊢
+          rw [← Unroll.walk_eq_nested _ _ _ (.inl (k22WalkG_noLoopHide cfg cc p hg.1))] at hw
+          have hf := (Unroll.walk_home
+            (Exec.threadLibraryAt_contractsHome (genLaunchC env σ threads vals cfg cc).symm
+              x.worker x.worker.mode x.worker.support x.worker.rounding k22Plan)
+            (k22Worker_allocsScoped x) x.signalRegion p).keeps (p.frame m) f hhome
+              (by simp only [Walk.fx, hw]; rfl)
+          intro n r hmem
+          simp only [Scale.Cursor.barrierNext, Scale.Cursor.start, List.mem_cons, Prod.mk.injEq,
+            reduceCtorEq, and_false, false_or] at hmem
+          exact hf n r hmem
+        · intro p' q hp' hq n hn hfree
+          cases hp'
+          have hnr : n ∉ Macro.rebindsList p.todo := by
+            obtain ⟨-, -, tx, hs⟩ := hg.1
+            rcases hs with heq | ⟨hl, -⟩
+            · rw [heq]; exact hfree tx
+            · have h0 : Leaves (k22LowBody cfg cc tx) ((k22LowBody cfg cc tx).drop 1) :=
+                .drop (.refl _)
+              exact fun h => hfree tx ((h0.trans hl).rebindsList _ h)
+          simp only [Scale.Cursor.barrierNext, Scale.Cursor.start, lookup_cons_ne hn]
+          exact (Nested.walk_lookup hw hnr).trans (hg.2.2 p q rfl hq n hn hfree)
   · rw [genLaunchC_segment_unmatched env σ threads cfg cc hm] at hr
     cases hr
 
@@ -376,9 +392,12 @@ private theorem run_cut (env : Dist.Launch Unit) (σ : DistState)
     | none => trivial
     | some pc =>
       refine ⟨(genK22C_startPhase env σ threads (vals := vals) cfg cc
-        (c := Layout.layoutCta 0 0) (members := []) a pc hstart).1, ?_⟩
-      rintro h p rfl
-      exact h p hstart
+        (c := Layout.layoutCta 0 0) (members := []) a pc hstart).1, ?_, ?_⟩
+      · rintro h p rfl
+        exact h p hstart
+      · rintro p q rfl hq _ _ _
+        cases hstart.symm.trans hq
+        rfl
   exact inv hr h0
 
 /-- UNSIGNED. Every waiting cursor in an actual generated run is an owned singleton with
@@ -734,7 +753,7 @@ private theorem ready_step (hr : chain tk env initH s u) {a : Agent} {p : Scale.
   rw [← ha] at hp hs ⊢
   have h := run_cut _ _ _ _ _ (simReach_runs hr).1.choose_spec x.threadAgent
   rw [hp] at h
-  have hhome := h.2 (start_home tk env _) p rfl
+  have hhome := h.2.1 (start_home tk env _) p rfl
   rw [← ScaleArgs.worker_agent] at hhome
   refine ⟨_, .segment hp rfl ?_ ?_ hs⟩
   · rw [genLaunchC_program hx]
@@ -796,5 +815,613 @@ private theorem mid_step (hr : chain tk env initH s u) {bx tx k : Nat} {p : Scal
     Scale.Cursor.checkedEffect, Scale.Cursor.effect, hl, hpend, LocalWord.writeback, Exec.Fx.seq,
     Exec.Fx.ok, Exec.Fx.cond, Exec.stmtsFx, Scale.Cursor.frame, hcut, bind, Except.bind, Functor.map, Except.map,
     Except.toOption]
+
+/-! ## Execution before the last barrier -/
+
+open Lean VeriTile.TileLang.Exec
+
+private theorem topk_stable (hr : chain tk env initH s u) (o : Nat) :
+    s.mem.cell ⟨.global 0, "topk_idx", o⟩ = (k22WMemTk tk).cell ⟨.global 0, "topk_idx", o⟩ :=
+  run_cell_keep (simReach_runs hr).1.choose_spec
+    (genK22C_topkG_start _ _ _ _ _ (k22WThreadsF_tensorsAvoid_topk o))
+    (genK22C_cellKeepCut _ _ _ _ _ (k22WalkSync_topkG _ _ _ rfl)
+      (k22WalkKeeps_topkG _ _ _ rfl) (fun q hq => k22WalkG_noLoopHide _ _ q hq.1))
+
+private theorem walk_step (hr : chain tk env initH s u) {a : ScaleArgs}
+    (ha : k22WThreadsF a.threadAgent = some a) {p : Scale.Cursor}
+    (hp : s.pc a.threadAgent = some (.ready (.ok p))) {f : Expr.Frame} {r}
+    (hw : (Nested.walk a.worker a.signalRegion p
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        (p.frame s.mem) = .ok (f, r)) :
+    ∃ y, step (table tk env) s (.agent a.threadAgent) y := by
+  have h := run_cut _ _ _ _ _ (simReach_runs hr).1.choose_spec a.threadAgent
+  rw [hp] at h
+  refine ready_step hr hp (mem := f.memory) ?_
+  rw [(genLaunchC_program_nested ha (.inl (k22WalkG_noLoopHide _ _ p h.1))).1]
+  change (Prod.fst <$> (Nested.walk a.worker a.signalRegion p _).run
+    (p.frame s.mem)).toOption.map (·.memory) = _
+  rw [hw]
+  rfl
+
+private theorem start_step (hr : chain tk env initH s u)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped)
+    {bx tx : Nat} {p : Scale.Cursor}
+    (hp : s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hu : u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)))
+    (hfirst : bx < (k22WL tk).smBegin ∨
+      seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 0) :
+    ∃ y, step (table tk env) s (.agent (.thread (Layout.layoutCta 0 bx) (tx / 32) tx)) y := by
+  obtain ⟨hb, ht⟩ := k22Hand_range (simReach_rel hr).handRun.choose_spec (by rw [hu]; rfl)
+  rw [k22WL_numSMs] at hb
+  have htx : tx < 256 := ht
+  obtain ⟨a, hth, ha⟩ := (k22WThreadsS_matched (S := fun _ => Bool.true)).mpr ⟨rfl, hb, htx⟩
+  obtain ⟨hstartE, hstartR⟩ := k22WS_startTables tk (fun _ => Bool.true) (k22WEnvR env)
+    (k22WMemTk_numRanks tk) (k22WMemTk tk) k22WCfg k22WClear hc
+  have h0 := (k22Reach_start_eq hr hp hu hfirst).symm.trans hp
+  rw [← ha] at h0
+  have hag := (ScaleArgs.worker_agent a).trans ha
+  rcases Nat.lt_or_ge bx (k22WL tk).smBegin with hsm | hsm
+  · obtain ⟨f0, hf0, _, _, _, _, _, _, _, _, _, _, _, _, hph, -⟩ := hstartE hsm hth ha
+    have hn : p.names.lookup SyncCut.phaseName = none := by
+      cases hf0.symm.trans h0
+      exact hph
+    obtain ⟨h256, hB, hEPS, -, hS, -⟩ := k22WF_expPairPrems tk hrng env initH
+      (u0 := (Layout.k22Launch (k22WL tk) 0 {}).initial initH) hc hesc hDL
+    obtain ⟨x, q, ne, hx, -, hagt, ht', he, hctx, hkc, _, htodo, hsig, hpend, hf, hbx, heps,
+      hne, hth256, hnt, hfi, hfj, htopk, _, hNE, hb', hner, hexp⟩ := hS hr hsm hp hu
+    cases he
+    have hterm : p.terminal = none := by
+      have h := run_cut _ _ _ _ _ (simReach_runs hr).1.choose_spec
+        (.thread (Layout.layoutCta 0 bx) (tx / 32) tx)
+      rw [hp] at h
+      exact h.1.1
+    obtain ⟨hcta, -⟩ := k22Worker_of_agent hagt
+    have hag' : x.worker.agent = .thread x.worker.cta (tx / 32) tx := by
+      rw [ScaleArgs.worker_agent, hagt, hcta]
+    obtain ⟨g1, h1, g2, h2, -⟩ := genK22_expertSeg_handCounts k22WCfg k22WClear (k22WL tk) 0 bx tx
+      (tx / 32) x.worker ht' hctx hkc hag' (k22Worker_tid x) (k22Worker_storage_ne x)
+      (k22Worker_storage_exp x).1 (k22Worker_storage_exp x).2 _ hf hbx heps hne hth256 hnt hfi hfj
+      htopk h256 hB hEPS hNE hb' hner
+    obtain ⟨g1', h1', hb1, he1, hth1, hph1, -⟩ := genK22_lowHead8_ok k22WCfg k22WClear
+      ht' x.worker hctx hkc hag' (k22Worker_tid x) (k22Worker_storage_ne x) _
+      hf hbx heps hne ⟨by omega, hb'⟩ hner
+    cases h1.symm.trans h1'
+    have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true) := by
+      rw [eval_expertGuard hb1 he1, decide_eq_true (lt_min (by omega) hexp)]
+    obtain ⟨hn2, -, -⟩ := dl95C_take1_fields k22WCfg k22WClear x.worker _ h2
+    have hthr : SyncCut.threadsOf g2.names = .ok 256 := by rw [hn2]; exact hth1
+    have hk0 : SyncCut.phaseOf g2.names = .ok 0 := by
+      rw [hn2, hph1]
+      show SyncCut.phaseOf p.names = _
+      simp [SyncCut.phaseOf, hn]
+    rw [← hagt] at hp ⊢
+    exact walk_step hr hx hp (genK22C_expertBarrier_walkRun k22WCfg k22WClear ⟨rfl⟩ rfl rfl
+      x.worker x.signalRegion p htodo hsig hpend hterm hag' s.mem h1 hg1 h2 hthr hk0)
+  · obtain ⟨f0, hp0, σ1, args, ne, nr, hf0, hbs, hfc, hlc, -, hctx, hcta, -, -, hf, hph, hbx,
+      hne, hnr, hb31, hner, hnrr, hrb, hrank⟩ := hstartR hsm hth ha
+    cases hp0.symm.trans h0
+    have hk : K22Consts a.consts := k22Consts_of_captures k22WCfg args (hlc _ a hth)
+    obtain ⟨heps, hrps, hne', hnr', -⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
+    have hag' : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by rw [hcta]; exact hag
+    have hst2 : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
+      show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠
+        (`rank_end_idx : Name).toString (escape := Bool.false)
+      decide
+    obtain ⟨g1, g2, g3, h1, hg1, h2, hg2, h3, hn, hk0⟩ := genK22C_headRuns_of_frame
+      k22WCfg k22WClear ⟨rfl⟩ bx tx (tx / 32) a.worker htx hctx (by rw [k22Worker_consts]; exact hk)
+      hag' (k22Worker_tid a) (k22Worker_storage_ne a) hst2
+      ((Scale.Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem) hf hph hbx heps
+      (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
+    rw [← ha] at hp ⊢
+    exact walk_step hr hth hp (genK22C_clearBarrier_walkRun k22WCfg k22WClear ⟨rfl⟩ rfl rfl
+      a.worker a.signalRegion _ rfl rfl rfl rfl hag s.mem h1 hg1 h2 hg2 h3 hn hk0)
+
+private theorem output_dtype (hr : chain tk env initH s u) (hc : LoweredAllocs k22WCfg)
+    {bx tx : Nat} {p : Scale.Cursor}
+    (hp : s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)))
+    {n : Name} (hn : n = `num_tokens_per_expert ∨ n = `num_tokens_per_rank) {r : Expr.Region}
+    (hl : p.names.lookup n = some (.region r)) : r.dtype = .int ∧ r.int64 = Bool.false := by
+  obtain ⟨b, t, hb, ht, he⟩ := live hr hp
+  simp [Layout.layoutCta] at he
+  obtain ⟨rfl, _, rfl⟩ := he
+  have hs := genLaunchC_start_lowered (k22WEnvR env) (k22WMemTk tk) k22WThreadsF
+    (vals := k22WVals) k22WCfg k22WClear hc (k22WThreadsS_self rfl hb ht)
+    (evalQueryNat_tx (k22WArgsT bx tx) rfl rfl ht)
+  obtain ⟨f0, hf0⟩ := k22WT_frame_ok hb ht (k22WMemTk_numRanks tk)
+  rw [k22WDims_eq, hf0, k22WArgsT_agent] at hs
+  have h := run_cut _ _ _ _ _ (simReach_runs hr).1.choose_spec
+    (.thread (Layout.layoutCta 0 bx) (tx / 32) tx)
+  rw [hp] at h
+  have heq := h.2.2 p _ rfl hs n (by rcases hn with rfl | rfl <;> decide)
+    (by intro t; rw [k22Low_rebinds]; rcases hn with rfl | rfl <;> decide +kernel)
+  rw [heq] at hl
+  change f0.names.lookup n = _ at hl
+  rw [(k22WT_frame hf0).1] at hl
+  rcases hn with rfl | rfl
+  · change some (Expr.Scalar.region ⟨⟨.global 0, "num_tokens_per_expert", 0⟩,
+      Expr.denseAxes [32], .int, Bool.false⟩) = _ at hl
+    cases hl; exact ⟨rfl, rfl⟩
+  · change some (Expr.Scalar.region ⟨⟨.global 0, "num_tokens_per_rank", 0⟩,
+      Expr.denseAxes [8], .int, Bool.false⟩) = _ at hl
+    cases hl; exact ⟨rfl, rfl⟩
+
+/-! ## Reduction on expert CTAs
+
+The loop and final store below adapt the sibling #2597 negative example's execution
+proof (2cf1363aa, GeneratedK22Refute.lean) to the barrier-inserted launch. -/
+
+open private assign lookupView narrow from VeriTile.TileLang.DSL.Expr in
+private theorem store1 {f : Expr.Frame} {n : Name} {x y : Value} {r : Expr.Region} {N a : Nat}
+    {v : Int} (hl : f.names.lookup n = some (.region r)) (hax : r.axes = Expr.denseAxes [N])
+    (hd : r.dtype = .int) (h64 : r.int64 = Bool.false) (hx : Expr.eval f x = .ok (.integer a))
+    (ha : a < N) (hy : Expr.eval f y = .ok (.integer v)) (hv : -2^31 ≤ v ∧ v < 2^31) :
+    ∃ g, Expr.step f (.assign (.index n [.atIndex x]) y) = .ok g ∧
+      g.memory = f.memory.putCell (inCell r a) (.of .int v) ∧ g.names = f.names := by
+  have hs : Expr.subscripts f [.atIndex x] = .ok [.point a] := by
+    simp [Expr.subscripts, hx, bind, Except.bind, pure, Except.pure]
+    unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.integer
+    rfl
+  have hn : (Int32.ofInt v).toInt = v := narrow_self hv
+  rw [Int32.toInt_ofInt] at hn
+  simp only [Expr.step, hy, assign, lookupView, hl, hs, select_one r N a hax ha, bind, Except.bind]
+  unfold_private VeriTile.TileLang.DSL.Expr VeriTile.TileLang.Expr.narrow
+  simp [hd, h64, hn, pure, Except.pure, inCell]
+
+-- Carry the partial sums through DL:106 and execute DL:108. The footprint
+-- lemma genK22C_expRed_hits stops before the store.
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+private theorem expert_reduce (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true) {f : Expr.Frame} {tx N : Nat}
+    {bv ev : Int} {rsh rb rout : Expr.Region}
+    (hltx : f.names.lookup `tx = some (.integer tx))
+    (hth : f.names.lookup `threads = some (.integer 256)) (hfi : f.fixed.contains `i = Bool.false)
+    (hsh : f.names.lookup `tokens_per_expert_per_thread = some (.region rsh))
+    (hshax : rsh.axes = Expr.denseAxes [256, 4]) (hshd : rsh.dtype = .int)
+    (hsh64 : rsh.int64 = Bool.false)
+    (hshs : ∀ i, rowCell rsh i tx ∉ regionSet (k22Var ctx `sum))
+    (hout : f.names.lookup `num_tokens_per_expert = some (.region rout))
+    (hoax : rout.axes = Expr.denseAxes [N])
+    (hlb : f.names.lookup `expert_begin_idx = some (.region rb))
+    (hrbs : ∀ p ∈ regionSet rb, p ∉ regionSet (k22Var ctx `sum))
+    (hvb : Expr.eval f (sc `expert_begin_idx) = .ok (.integer bv))
+    (hve : Expr.eval f (sc `expert_end_idx) = .ok (.integer ev))
+    (hbt : -2^31 ≤ bv + tx ∧ bv + tx < 2^31) (hbv0 : 0 ≤ bv) (hevN : ev ≤ N)
+    (hG : bv + tx < ev) (htx4 : tx < 4) (hod : rout.dtype = .int)
+    (ho64 : rout.int64 = Bool.false) (v : Nat → Int)
+    (hcv : ∀ i < 256, f.memory.cell (rowCell rsh i tx) = .of .int (v i) ∧
+      -2^31 ≤ v i ∧ v i < 2^31)
+    (hsum : ∀ i ≤ 256, -2^31 ≤ ((List.range i).map v).sum ∧ ((List.range i).map v).sum < 2^31) :
+    ∃ g, (stmtsFx ctx ((armOf (dl95C k22WCfg k22WClear)).drop 2)
+          (Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan)).run f = .ok g ∧
+      g.memory.cell (inCell rout (bv + tx).toNat) = .of .int (((List.range 256).map v).sum) ∧
+      (∀ n, (n == `sum) = Bool.false → g.names.lookup n = f.names.lookup n) ∧
+      ∀ p, p ∉ regionSet (k22Var ctx `sum) → p ≠ inCell rout (bv + tx).toNat →
+        g.memory.cell p = f.memory.cell p := by
+  set lib := Ops.threadLibraryAt ctx.mode ctx.support ctx.rounding k22Plan
+  have hloc : ∀ {g : Expr.Frame} {n : Name} {r : Expr.Region} {cs : List Index} {p : Addr},
+      g.names.lookup n = some (.region r) → p ∈ Expr.indexCell g n cs → p ∈ regionSet r :=
+    fun hl hp => by
+    obtain ⟨r', hl', hp'⟩ := indexCell_region hp
+    rw [hl] at hl'
+    cases hl'
+    exact hp'
+  have hgv : Expr.eval f redGuard = .ok (.boolean (decide (bv + tx < ev))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt) hve
+  have hfs : ctx.allocs.find? (·.name == `sum) = some ⟨`sum, .var (.string "int32") none⟩ := by
+    rw [hctx]; rfl
+  obtain ⟨f1, e1, hn1, hm1, hfl1⟩ := stmtFx_var_ok ctx lib htid `sum hfs f
+  have hfx1 := stmtFx_var_fixed ctx lib htid `sum hfs e1
+  have e1' : (stmtFx ctx redAlloc lib).run f = .ok f1 := e1
+  have hs1 : f1.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+    rw [hn1]; simp [List.lookup]
+  have hl1 : ∀ n, (n == `sum) = Bool.false → f1.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn1, lookup_cons_ne h]
+  have h0 : Expr.eval f1 (.integer 0) = .ok (.integer 0) := by
+    simp [Expr.eval, pure, Except.pure]
+    rfl
+  obtain ⟨f2, h2''⟩ := step_sc_store_ok (x := .integer 0) hs1 rfl rfl rfl h0
+  have h2 : (stmtFx ctx redInit lib).run f1 = .ok f2 := by
+    simpa only [redInit, stmtFx, stepFx] using h2''
+  obtain ⟨hn2, hsum2⟩ := eval_sc_store hs1 rfl rfl rfl h0 (by norm_num) h2''
+  have hfx2 : f2.fixed = f1.fixed := (step_fields h2'').1
+  have hfl2 : f2.floats = f1.floats := (step_fields h2'').2
+  have hfr2 : ∀ p, p ∉ regionSet (k22Var ctx `sum) → f2.memory.cell p = f.memory.cell p :=
+    fun p hp => ((stepFx_sound ctx redInit).frame f1 f2 h2'' p fun h => hp (hloc hs1 h)).trans
+      (by rw [hm1])
+  have hl2 : ∀ n, (n == `sum) = Bool.false → f2.names.lookup n = f.names.lookup n := fun n h => by
+    rw [hn2]; exact hl1 n h
+  have hs2 : f2.names.lookup `sum = some (.region (k22Var ctx `sum)) := by rw [hn2]; exact hs1
+  have hif : f2.fixed.contains `i = Bool.false := by
+    rw [hfx2, hfx1]; simpa using hfi
+  have hth2 : f2.names.lookup `threads = some (.integer 256) := (hl2 _ (by decide)).trans hth
+  have hz : intBound f2 (.integer 0) = .ok 0 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hTb : intBound f2 (.ident `threads) = .ok 256 := by
+    simp [intBound, eval_ident hth2, bind, Except.bind, pure, Except.pure]
+  have h1b : intBound f2 (.integer 1) = .ok 1 := by
+    simp [intBound, Expr.eval, bind, Except.bind, pure, Except.pure]
+  have hplan : loopPlan f2 ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩ =
+      .ok ((List.range 256).map fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))]) := by
+    unfold loopPlan
+    rw [serialPlan_unit _ _ _ _ _ _ _ hif hz hTb h1b [redAdd]]
+    have key : ∀ l : List Nat, List.flatMap (fun (a : Nat) => [((a : Nat) : Int)]) l =
+        List.map (fun (a : Nat) => ((a : Nat) : Int)) l := fun l => by induction l <;> simp_all
+    simp [key]
+  have hrun3 := stmtFx_loop_run ctx lib (args := [.pos (.ident `threads)]) (bs := [`i])
+    (it := `T.serial) (code := [redAdd])
+    (l := ⟨.serial, [⟨`i, .integer 0, .ident `threads, .integer 1⟩], [redAdd]⟩) rfl f2
+  rw [hplan] at hrun3
+  set gI : Nat → List (Name × Expr.Scalar) :=
+    fun (k : Nat) => [(`i, Expr.Scalar.integer ((0 : Int) + k))] with hgI
+  set kI : List (Name × Expr.Scalar) → Fx := fun b => Fx.scope b (stmtsFx ctx [redAdd] lib) with hkI
+  set S : Nat → Int := fun m => ((List.range m).map v).sum with hSdef
+  let I : Nat → Expr.Frame → Prop := fun m F => ∃ σ, F = expFrame f2 σ [] ∧
+    Expr.eval F (sc `sum) = .ok (.integer (S m)) ∧
+    ∀ p, p ∉ regionSet (k22Var ctx `sum) → σ.cell p = f.memory.cell p
+  have hk : ∀ m F, m < 256 → I m F →
+      ∃ F', (kI (gI m)).run F = .ok F' ∧ I (m + 1) F' := by
+    rintro m F hm ⟨σ, rfl, hsS, hσ⟩
+    set F' := expFrame f2 σ (gI m ++ []) with hF'
+    have hFn : ∀ n, (n == `i) = Bool.false → F'.names.lookup n = f2.names.lookup n := fun n h => by
+      show ((`i, _) :: f2.names).lookup n = _
+      rw [lookup_cons_ne h]
+    have hshF : F'.names.lookup `tokens_per_expert_per_thread = some (.region rsh) := by
+      rw [hFn _ (by decide), hl2 _ (by decide)]; exact hsh
+    have hiF : Expr.eval F' (.ident `i) = .ok (.integer (m : Nat)) := by
+      apply eval_ident; show ((`i, _) :: f2.names).lookup `i = _; simp [List.lookup]
+    have htxF : Expr.eval F' (.ident `tx) = .ok (.integer tx) := by
+      apply eval_ident; rw [hFn _ (by decide), hl2 _ (by decide)]; exact hltx
+    have hsF : F'.names.lookup `sum = some (.region (k22Var ctx `sum)) := by
+      rw [hFn _ (by decide)]; exact hs2
+    · have hsS' : Expr.eval F' (sc `sum) = .ok (.integer (S m)) := by
+        rw [eval_sc_congr (f := expFrame f2 σ []) (hFn _ (by decide)) rfl rfl]; exact hsS
+      have hcF : F'.memory.cell { rsh.base with offset := rsh.base.offset + m * 4 + tx } =
+          .of .int (v m) := (hσ _ (hshs m)).trans (hcv m hm).1
+      have hxF := eval_index2 hshF hshax hshd hsh64 hiF htxF hm htx4 hcF (hcv m hm).2
+      have hSm : S (m + 1) = S m + v m := by
+        simp only [hSdef, List.range_succ, List.map_append, List.sum_append, List.map_cons,
+          List.map_nil, List.sum_cons, List.sum_nil, add_zero]
+      obtain ⟨g, hg, hgn, hgf, hgs⟩ := step_add_sc_ok hsF rfl rfl rfl hsS' hxF
+        (by rw [← hSm]; exact hsum (m + 1) (by omega))
+      have hg' : (stmtFx ctx redAdd lib).run F' = .ok g := by
+        simpa only [redAdd, stmtFx, stepFx] using hg
+      refine ⟨expFrame f2 g.memory [], ?_, g.memory, rfl, ?_, fun p hp => ?_⟩
+      · show (Fx.scope (gI m) (stmtsFx ctx [redAdd] lib)).run (expFrame f2 σ []) = _
+        rw [scope_expFrame]
+        simp only [stmtsFx, Fx.seq, Fx.ok]
+        rw [show (stmtFx ctx redAdd lib).run (expFrame f2 σ (gI m ++ [])) = .ok g from hg']
+        rfl
+      · rw [hSm, ← hgs]
+        refine eval_sc_congr ?_ rfl hgf.symm
+        show f2.names.lookup `sum = g.names.lookup `sum
+        rw [hgn, hsF, hs2]
+      · refine ((stepFx_sound ctx redAdd).frame F' g hg p fun h => hp ?_).trans (hσ p hp)
+        exact hloc hsF (by simpa only [redAdd, stepFx, Expr.stepWrites] using h)
+  have hI0 : I 0 f2 := ⟨f2.memory, rfl, by simpa [hSdef] using hsum2, hfr2⟩
+  obtain ⟨f3, e3, σ3, rfl, hs3, hσ3⟩ := Fx.iter_range'_ok gI kI I 256
+    (fun m F hm hF => hk m F hm hF) 256 0 f2 (by omega) hI0
+  have h3 : (stmtFx ctx redLoop lib).run f2 = .ok (expFrame f2 σ3 []) := by
+    show (stmtFx ctx (.loop [`i] `T.serial [.pos (.ident `threads)] [redAdd]) lib).run f2 = _
+    rw [hrun3]
+    simp only [bind, Except.bind]
+    rw [List.range_eq_range']
+    exact e3
+  have hl3 : ∀ n, (n == `sum) = Bool.false →
+      (expFrame f2 σ3 []).names.lookup n = f.names.lookup n := fun n h => hl2 n h
+  have heb3 : Expr.eval (expFrame f2 σ3 []) (sc `expert_begin_idx) = .ok (.integer bv) := by
+    rw [eval_sc_stable hlb hrbs (hl3 _ (by decide))
+      (by show f2.floats = _; rw [hfl2, hfl1]) hσ3]
+    exact hvb
+  have hix : Expr.eval (expFrame f2 σ3 []) (.binary .add (sc `expert_begin_idx) (.ident `tx)) =
+      .ok (.integer (((bv + tx).toNat : Nat) : Int)) := by
+    rw [Int.toNat_of_nonneg (by omega)]
+    exact eval_add_int heb3 (eval_ident ((hl3 _ (by decide)).trans hltx)) hbt
+  obtain ⟨g, e, mem, names⟩ := store1 ((hl3 _ (by decide)).trans hout) hoax hod ho64 hix
+    (by omega) hs3 (hsum 256 le_rfl)
+  have h4 : (stmtFx ctx redStore lib).run (expFrame f2 σ3 []) = .ok g := by
+    simpa only [redStore, stmtFx, stepFx] using e
+  refine ⟨g, ?_, ?_, fun n h => by rw [names]; exact hl3 n h, fun p hp hq => ?_⟩
+  · rw [dl95C_drop2 k22WCfg k22WClear rfl]
+    simp only [stmtsFx, Fx.seq, stmtFx_branch_run ctx lib hgv, decide_eq_true hG, if_true,
+      e1', h2, h3, h4, Fx.ok, bind, Except.bind]
+  · rw [mem, DistState.cell_putCell]
+  · rw [mem, DistState.cell_putCell_ne _ hq]
+    exact hσ3 p hp
+
+private theorem rank_facts (tk : TK) (env : Dist.Launch Unit) (initH : DistState)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) :
+    (∀ {s u bx tx a p}, chain tk env initH s u → (k22WL tk).smBegin ≤ bx →
+      k22WThreadsF (ScaleArgs.threadAgent a) = some a →
+      a.threadAgent = .thread (Layout.layoutCta 0 bx) (tx / 32) tx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)) →
+      seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2 →
+      K22RankSegAt k22WCfg k22WClear (k22WL tk) 0 a bx tx p s.mem) ∧
+    (∀ {s u bx tx p}, chain tk env initH s u → (k22WL tk).smBegin ≤ bx →
+      s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)) →
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)) →
+      Expr.eval (p.frame s.mem) (sc `rank_begin_idx) = .ok (.integer ((k22WL tk).rankBegin bx)) ∧
+      Expr.eval (p.frame s.mem) (sc `rank_end_idx) =
+        .ok (.integer ((k22WL tk).rankBegin bx + (k22WL tk).rankCount bx)) ∧
+      (tx < (k22WL tk).rankCount bx → ∀ rsh, (p.frame s.mem).names.lookup
+        `tokens_per_rank_per_thread = some (.region rsh) →
+        rsh.dtype = .int ∧ rsh.int64 = Bool.false ∧ K22RankRedSums rsh tx (p.frame s.mem).memory)) := by
+  let l := k22WEnvR env
+  let σ := k22WMemTk tk
+  let L := k22WL tk
+  let u0 := (Layout.k22Launch L 0 {}).initial initH
+  obtain ⟨hh, h256, h8e, hEPS, hTK, hREb, -, -⟩ := k22W_initCasesRP_args tk (Or.inl rfl) k22WCfg
+  obtain ⟨-, _, hal, htkA⟩ := k22WS_args tk (fun _ => Bool.true) k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22WS_startTables tk (fun _ => Bool.true) l
+    (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc
+  have hscSW := genK22C_hscSW hDL l σ k22WThreadsF k22WVals k22WCfg k22WClear
+    (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
+  have hsc00 := scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
+    (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc)
+  have hP := k22WFR_hP tk l σ k22WCfg k22WClear hc hstartR
+    (fun _ _ => k22StorageP18_of hesc _)
+  have hros := k22WFR_hros tk env hc hesc
+  have hinitK := genK22C_hinitK_of_hinit (L := L)
+    (k22WEnvR_roster_hinit env σ k22WThreadsF k22WVals k22WCfg k22WClear L 0).2
+  have hall := k22WFR_hall tk
+  have hviews := @k22WS_hviews tk (fun _ => Bool.true) k22WCfg k22WClear
+  have hLb := k22WL_hLb tk
+  have hs0 := k22ThrInv_initial l σ k22WThreadsF k22WVals k22WCfg k22WClear σ
+  have hz := @genK22C_hzCBW l σ k22WThreadsF k22WVals k22WCfg k22WClear hh rfl rfl L 0 initH
+    h256 h8e.le hscSW u0 hsc00 hros hinitK hP hall
+  have htkN := @genK22C_htkN_ofArgs l σ k22WThreadsF k22WVals k22WCfg k22WClear hh rfl L 0 initH
+    _ u0 hs0 hstartE hstartR htkA
+  have hseg := @genK22C_rankSegAt_ofTopkBG l σ k22WThreadsF k22WVals k22WCfg k22WClear hh rfl rfl
+    L 0 initH _ u0 h256 hEPS h8e hTK hREb hal hstartR (fun _ => rfl) hviews hz
+    (k22WS_htkC tk hrng _ _ _ _ _) htkN
+  have hsegU := fun {x : Config PC} {v : Config K22PC} {bx tx : Nat} {a : ScaleArgs}
+      {p : Scale.Cursor} (hr : chain tk env initH x v) =>
+    hseg (bx := bx) (tx := tx) (a := a) (p := p) hr (topk_stable hr)
+  have hNT := genK22C_numTokens_of_viewsB (k22WL_hSM tk) hstartR hall hviews
+  refine ⟨hsegU, ?_⟩
+  exact genK22C_hmemRGXBW l σ k22WThreadsF k22WCfg k22WClear hh rfl rfl L 0 initH h256 h8e.le
+    hstartR hsegU hscSW hsc00 hros hinitK hP hall hNT
+    (genK22C_dt4RXBW l σ k22WThreadsF k22WCfg k22WClear hh rfl rfl L 0 initH h256 h8e.le hstartR
+      hsegU hscSW hsc00 hros hinitK hP hall hviews)
+    (genK22C_cellsRXBW l σ k22WThreadsF k22WCfg k22WClear hh rfl rfl L 0 initH h256 h8e.le hstartR
+      hsegU hscSW hsc00 hros hinitK hP hall hLb hviews hNT)
+
+private theorem rank_step (hr : chain tk env initH s u)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped)
+    {bx tx : Nat} {p : Scale.Cursor} (hsm : (k22WL tk).smBegin ≤ bx)
+    (hp : s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hu : (u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (k22StartPC (k22WL tk) bx tx)) ∧
+        seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2) ∨
+      u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx))) :
+    ∃ y, step (table tk env) s (.agent (.thread (Layout.layoutCta 0 bx) (tx / 32) tx)) y := by
+  have hR := simReach_rel hr
+  obtain ⟨hb, ht⟩ := k22Hand_range (bx := bx) (tx := tx) hR.handRun.choose_spec
+    (by rcases hu with ⟨h, -⟩ | h <;> rw [h] <;> rfl)
+  obtain ⟨a, ha, hagt⟩ := (k22WThreadsS_matched (S := fun _ => Bool.true)).mpr
+    ⟨rfl, by rwa [k22WL_numSMs] at hb, ht⟩
+  obtain ⟨hseg, hmem⟩ := rank_facts tk env initH hrng hc hesc hDL
+  rcases hu with ⟨hu, hseen⟩ | hu
+  · obtain ⟨hsig, hpend, hterm, -, -, -, g, hg, hn, hk, -⟩ := hseg hr hsm ha hagt hp hu hseen
+    have hS := k22Seen_of_rel hR (bx := bx) (tx := tx) (by rw [hp]; rfl)
+    rw [hp, hu] at hS
+    have htodo := (hS.1 p rfl rfl).2 hseen (by simp [k22J, Nat.not_lt.mpr hsm])
+    have hw := genK22C_rankSeg_walkRun k22WCfg k22WClear ⟨rfl⟩ rfl a.worker a.signalRegion p
+      ((genBodyC k22WCfg k22WClear).drop 16) htodo hsig hpend hterm
+      ((ScaleArgs.worker_agent a).trans hagt) s.mem hg hn hk
+    rw [← hagt] at hp ⊢
+    exact walk_step hr ha hp hw
+  · obtain ⟨hvb, hve, hsums⟩ := hmem hr hsm hp hu
+    obtain ⟨hb31, hc8, hcN⟩ := k22WL_hLb tk bx hsm hb
+    have hpin := k22Seen_rankPostPin hR hsm hp hu
+    obtain ⟨_, _, hw⟩ := genK22C_rankPost_run k22WCfg k22WClear ⟨rfl⟩ rfl (k22WL tk) 0 a.worker
+      ((k22WS_args tk (fun _ => Bool.true) k22WCfg).2.1 a ha) (k22Worker_tid a)
+      (k22Worker_allocsScoped a) a.signalRegion rfl hb31 hc8 hcN ht (k22RankPostPin_fields hpin)
+      s.mem (k22TailInv_of_rankPostPin (k22WL tk) 0 s.mem hagt hpin hvb hve) hsums
+      (fun _ hl => output_dtype hr hc hp (.inr rfl) hl)
+    rw [← hagt] at hp ⊢
+    exact walk_step hr ha hp hw
+
+private theorem expert_counts (hr : chain tk env initH s u)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped)
+    {bx tx : Nat} (hsm : bx < (k22WL tk).smBegin)
+    (hu : u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx)))
+    (htxc : tx < (k22WL tk).expertCount bx) (i : Nat) (hi : i < 256) :
+    s.mem.cell (φSh 4 (Layout.shExpertAddr 0 bx i tx)) =
+      .of .int ((k22WL tk).threadExpertCount bx i tx) := by
+  let l := k22WEnvR env
+  let σ := k22WMemTk tk
+  obtain ⟨h256, hB, hEPS, -, hS, hP⟩ := k22WF_expPairPrems tk hrng env initH
+    (u0 := (Layout.k22Launch (k22WL tk) 0 {}).initial initH) hc hesc hDL
+  have hscSW := genK22C_hscSW hDL l σ k22WThreadsF k22WVals k22WCfg k22WClear
+    (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
+  have hsc00 := scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
+    (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc)
+  obtain ⟨hstartE, -⟩ := k22WS_startTables tk (fun _ => Bool.true) l
+    (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc
+  have hrows := genK22C_rowsRWA_chain l σ k22WThreadsF k22WCfg k22WClear ⟨rfl⟩ rfl rfl
+    (k22WL tk) 0 initH h256 hB hEPS (k22ThrInv_initial _ _ _ _ _ _ _) hstartE
+    (k22WF_hmatch tk) hscSW hsc00 (fun hx => topk_stable hx)
+    (fun hx _ => hS hx) hP hr hsm hu htxc
+  exact genK22C_counts_rowsRWA l σ k22WThreadsF k22WCfg k22WClear (k22WL tk) 0 initH
+    hscSW hrows i hi
+
+private theorem expert_tail (ctx : Worker) (hctx : ctx.allocs = k22Allocs)
+    (htid : ctx.tid.isSome = Bool.true)
+    (hst : ctx.storage `rank_begin_idx ≠ ctx.storage `rank_end_idx)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) {p : Scale.Cursor}
+    (htodo : p.todo = k22ExpPost k22WCfg k22WClear) (hsig : p.signals = [])
+    (hpend : p.pending = none) (hterm : p.terminal = none) (σ : DistState)
+    {g : Expr.Frame}
+    (hgr : (stmtFx ctx (.branch redGuard [redAlloc, redInit, redLoop, redStore] []) lib).run
+      (p.frame σ) = .ok g) {bx ne nr : Int} (hg : K22RankHeadIn g bx ne nr) :
+    ∃ f r, (Nested.walk ctx layout p lib).run (p.frame σ) = .ok (f, r) := by
+  have hnest : Macro.anyNestedList (Scale.Cursor.site p.signals) p.code = Bool.true := by
+    rw [Scale.Cursor.code, htodo, hsig]
+    exact k22ExpPost_nested k22WCfg k22WClear ⟨rfl⟩ rfl
+  obtain ⟨hbx, heps, hne, hrps, hnr, hner, hnrr, hrb, hexp⟩ := hg
+  obtain ⟨g', e', hrb', hre', -⟩ := genK22_rankHead6_ok ctx lib hctx htid hst g hbx heps hne hrps
+    hnr hner hnrr hrb
+  obtain ⟨-, -, -, -, -, -, hb118, -, hs118, -⟩ :=
+    genK22C_body_split k22WCfg k22WClear ⟨rfl⟩ rfl rfl
+  have hneg : ¬ ((bx - (ne + 3) / 4) * 8 ≥ 0) := by omega
+  refine ⟨g', [], ?_⟩
+  unfold Nested.walk
+  rw [if_pos hnest, hpend, hsig, htodo, k22ExpPost_eq k22WCfg k22WClear rfl, Nested.walkL,
+    walkS_plain ctx [] _ lib (by decide +kernel)]
+  simp only [Walk.seq, LocalWord.writeback, Fx.ok, hgr, bind, Except.bind]
+  rw [genBodyC_drop9 k22WCfg k22WClear ⟨rfl⟩, walkL_append,
+    walkL_plain ctx [] _ lib _ _ _ (by decide +kernel), e']
+  rw [Nested.walkL, Nested.walkS, if_neg (by rw [hs118]; decide), if_pos hb118]
+  simp only [Walk.cond, eval_rankGuard hrb' hre', decide_eq_false hneg, Bool.false_and,
+    bind, Except.bind, genBodyC_drop16 k22WCfg k22WClear ⟨rfl⟩, Nested.walkL]
+  simp [Walk.leaf, Nested.check, Scale.Cursor.cutAfter, Nested.resume, Scale.Cursor.rest, hterm]
+
+private theorem expert_step (hr : chain tk env initH s u)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (hc : LoweredAllocs k22WCfg) (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped)
+    {bx tx : Nat} {p : Scale.Cursor} (hsm : bx < (k22WL tk).smBegin)
+    (hp : s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = some (.ready (.ok p)))
+    (hu : u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = some (.ready (afterWaitPC (k22WL tk) bx tx))) :
+    ∃ y, step (table tk env) s (.agent (.thread (Layout.layoutCta 0 bx) (tx / 32) tx)) y := by
+  obtain ⟨h256, hB, hEPS, -, -, hP⟩ := k22WF_expPairPrems tk hrng env initH
+    (u0 := (Layout.k22Launch (k22WL tk) 0 {}).initial initH) hc hesc hDL
+  obtain ⟨a, q, ha, hagt, he, hctx, hpin, hvb, hve⟩ := hP hr hsm hp hu
+  cases he
+  obtain ⟨htodo, hsig, hpend, hterm, ns, hns, htx1, hth1, hfi1,
+    ⟨rsh, hsh1, hshax, hshd, hsh64, hbase⟩, ⟨rout, hout1, hoax, -⟩,
+    ⟨rb, re, hlb1, -, -, -, hrbS, -, -⟩,
+    ⟨ne, nr, hbx1, heps1, hne1, hrps1, hnr1, hner, hnrr, hrb, hexp, hNE, hbt⟩, -⟩ := hpin
+  let lib := Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan
+  have hF : ∀ n, (n == SyncCut.phaseName) = Bool.false →
+      (p.frame s.mem).names.lookup n = ns.lookup n := fun n hn => by
+    show p.names.lookup n = _
+    rw [hns, lookup_cons_ne hn, lookup_cons_ne hn]
+  have hltx := (hF `tx (by decide)).trans htx1
+  have hthF := (hF `threads (by decide)).trans hth1
+  have hshF := (hF `tokens_per_expert_per_thread (by decide)).trans hsh1
+  have houtF := (hF `num_tokens_per_expert (by decide)).trans hout1
+  have hlbF := (hF `expert_begin_idx (by decide)).trans hlb1
+  have hve' : Expr.eval (p.frame s.mem) (sc `expert_end_idx) = .ok (.integer (min (bx * 4 + 4) ne)) := by
+    rw [← hNE]; exact hve
+  have hbt' : -2^31 ≤ (bx : Int) * 4 + tx ∧ (bx : Int) * 4 + tx < 2^31 := ⟨by omega, hbt⟩
+  have hgv : Expr.eval (p.frame s.mem) redGuard =
+      .ok (.boolean (decide ((bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne))) :=
+    eval_lt_int (eval_add_int hvb (eval_ident hltx) hbt') hve'
+  have success : ∃ g, (stmtFx a.worker (.branch redGuard [redAlloc, redInit, redLoop, redStore] [])
+      lib).run (p.frame s.mem) = .ok g := by
+    by_cases hG : (bx : Int) * 4 + tx < min ((bx : Int) * 4 + 4) ne
+    · have htxc : tx < (k22WL tk).expertCount bx := by
+        simp only [LayoutParams.expertCount, LayoutParams.expertEnd, LayoutParams.expertBegin, hEPS]
+        omega
+      have hcnt : ∀ i < 256, (p.frame s.mem).memory.cell (rowCell rsh i tx) =
+          .of .int ((k22WL tk).threadExpertCount bx i tx) := by
+        intro i hi
+        rw [rowCell_shExp hbase (k22WL tk), k22φ_shExp_φSh]
+        exact expert_counts hr hrng hc hesc hDL hsm hu htxc i hi
+      obtain ⟨v, hv, hsum⟩ := K22RedSums_of_counts (k22WL tk) hB h256 hcnt
+      have hrbs : ∀ q ∈ regionSet rb, q ∉ regionSet (k22Var a.worker `sum) :=
+        fun q hq hq' => hrbS (hq.2.symm.trans hq'.2)
+      have hshs : ∀ i, rowCell rsh i tx ∉ regionSet (k22Var a.worker `sum) := fun i h => by
+        obtain ⟨c, t, hsp⟩ := k22Var_local a.worker _ h
+        simp [rowCell, hbase] at hsp
+      obtain ⟨hd, h64⟩ := output_dtype hr hc hp (.inl rfl) houtF
+      obtain ⟨g, hg, -⟩ := expert_reduce a.worker hctx (k22Worker_tid a) hltx hthF hfi1 hshF
+        hshax hshd hsh64 hshs houtF hoax hlbF hrbs hvb hve' hbt' (by omega)
+        (by rw [hNE]; exact min_le_right _ _) hG (by omega) hd h64 v hv hsum
+      rw [dl95C_drop2 k22WCfg k22WClear rfl] at hg
+      obtain ⟨g', hg', -⟩ := stmtsFx_cons_inv _ _ hg
+      exact ⟨g', hg'⟩
+    · rw [stmtFx_branch_run a.worker lib hgv, decide_eq_false hG, if_neg (by decide)]
+      simp only [stmtsFx, Fx.ok]
+      exact ⟨_, rfl⟩
+  obtain ⟨g, hg⟩ := success
+  have hG : ∀ n, n ≠ `sum → (n == SyncCut.phaseName) = Bool.false →
+      g.names.lookup n = ns.lookup n := fun n hn hn' =>
+    ((genK22C_expRed_namesExt a.worker hctx (k22Worker_tid a) lib hgv hg).lookup
+      (by simpa using hn)).trans (hF n hn')
+  have hst : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠
+      (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
+  have hhead : K22RankHeadIn g bx ne nr :=
+    ⟨(hG `bx (by decide) (by decide)).trans hbx1,
+      (hG `experts_per_sm (by decide) (by decide)).trans heps1,
+      (hG `num_experts (by decide) (by decide)).trans hne1,
+      (hG `ranks_per_sm (by decide) (by decide)).trans hrps1,
+      (hG `num_ranks (by decide) (by decide)).trans hnr1, hner, hnrr, hrb, hexp⟩
+  obtain ⟨_, _, hw⟩ := expert_tail a.worker hctx (k22Worker_tid a) hst a.signalRegion lib
+    htodo hsig hpend hterm s.mem hg hhead
+  rw [hagt] at hp ⊢
+  exact walk_step hr ha hp hw
+
+/-- UNSIGNED. All generated control paths of the pinned table are fault free. Each ready
+cursor takes its own segment, including at an expert or rank reduction. Unsatisfied barrier
+returns satisfy the signed blocked-group rule. -/
+theorem k22_no_fault (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) (sched : Schedule)
+    (f : Config (Except String Scale.Cursor))
+    (hrun : Run (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
+      ((genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+        (k22WMemTk tk)) sched f) :
+    ¬ Fault (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) f := by
+  intro hf
+  obtain ⟨u, hr⟩ := run_chain tk hrng env initH hc hesc hDL hrun
+  obtain ⟨bx, tx, hb, ht, ⟨p, hp⟩, hn⟩ := (k22_fault_iff _ _ _ _ _ hr).mp hf
+  apply hn
+  rw [k22WL_numSMs] at hb
+  have hm : K22Matched k22WThreadsF (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) :=
+    k22WThreadsS_matched.mpr ⟨rfl, hb, ht⟩
+  have hT := (simReach_rel hr).pcSim (Layout.layoutCta 0 bx) tx
+  rw [hp] at hT
+  rcases hT with ⟨h, -⟩ | ⟨bx', body, he, hcur, hS⟩
+  · cases h
+  have he' : bx = bx' := by simpa [Layout.layoutCta] using he
+  subst bx'
+  generalize hu : u.pc (.thread (Layout.layoutCta 0 bx) 0 tx) = v at hcur hS
+  cases hcur with
+  | start =>
+    rcases Nat.lt_or_ge bx (k22WL tk).smBegin with hsm | hsm
+    · exact start_step hr hrng hc hesc hDL hp hu (.inl hsm)
+    have hj : k22J (k22WL tk) bx = 1 := by simp [k22J, Nat.not_lt.mpr hsm]
+    have h9 := hS.2.2.2.2.2.2.2.2.1 p rfl rfl
+    rw [hj] at h9
+    have hcns : seenOf f.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 0 ∨
+        seenOf f.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 1 ∨
+        seenOf f.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = 2 := by omega
+    rcases hcns with h0 | h1 | h2
+    · exact start_step hr hrng hc hesc hDL hp hu (.inr h0)
+    · obtain ⟨hcode, hpend, hterm, -, hrest, hthreads, hk⟩ :=
+        (hS.2.2.2.2.2.2.2.2.2.1 hj).2.2.2.2.2.2.1 p rfl rfl h1
+      exact mid_step hr hp hm hcode hpend hterm hrest hthreads hk rfl
+    · exact rank_step hr hrng hc hesc hDL hsm hp (.inl ⟨hu, h2⟩)
+  | betweenHalves _ _ hcode hpend hterm hrest hthreads hk _ =>
+    obtain ⟨ss, hss⟩ := hrest
+    exact mid_step hr hp hm hcode hpend hterm hss hthreads hk (by omega)
+  | afterExpBarrier | afterBarrier =>
+    rcases Nat.lt_or_ge bx (k22WL tk).smBegin with hsm | hsm
+    · exact expert_step hr hrng hc hesc hDL hsm hp hu
+    · exact rank_step hr hrng hc hesc hDL hsm hp (.inr hu)
+
+/-- UNSIGNED. Every generated prefix extends to completion. The empty prefix gives a
+completing race-free run. No scheduler fairness assumption is required. -/
+theorem k22_completion (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) :
+    let l := genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+    CanCompleteFromEveryPrefix l (k22WMemTk tk) ∧ Completes l (k22WMemTk tk) := by
+  have hcan : CanCompleteFromEveryPrefix (table tk env) (k22WMemTk tk) := by
+    intro sched f hrun
+    obtain ⟨rest, g, hg, -, -, hend⟩ := k22_terminal_extension tk hrng env initH hc hesc hDL hrun
+    exact ⟨rest, g, hg, hend.resolve_right
+      (k22_no_fault tk hrng env initH hc hesc hDL _ _ (run_append' hrun hg))⟩
+  obtain ⟨sched, f, hrun, hdone⟩ := hcan [] _ (.nil _)
+  exact ⟨hcan, sched, f, hrun, hdone, k22_generated_drf tk hrng env initH hc hesc hDL _ _ hrun⟩
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22Correct
