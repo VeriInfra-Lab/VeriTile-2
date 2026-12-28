@@ -9,11 +9,12 @@ obligations, so `K23RestCol` holds for the generated launch (`genK23_restCol`).
 
 **Main's semantics for `bx ≥ 1`.** On main a CTA `bx ≥ 1` thread is no longer stopped at
 `DD:110` (`dd110P_step`): its start walk runs the prefix, takes the `bx ≠ 0` arm `bxRestW tx`
-(`startB_walkPin`, `startB_rest`, with `eval_bx0_false`), and walks it under main's rules. When
-the walk reaches the lane loop (`DD:109`–`DD:110`), it runs it as one plain step
-(`walkS_lane110P`), and the promoted `DD:110` is an int32 addition (`dd110P_step`). Not proved
-here: that main's walk admits the channel loop (`Unroll.dynamicCells?` and `Unroll.dynPlan` of
-`chanLoopW tx`), so the walk reaching the lane loop is not yet a theorem.
+(`startB_walkPin`, `startB_rest`, with `eval_bx0_false`), and walks it under main's rules. The
+channel loop (`DD:100`–`DD:112`) holds no site, so main's walk of the arm runs the `dst_rank`
+assignment and the whole channel loop as plain steps and stops at the `DD:113` block barrier
+(`walkL_bxRestW`, `walkS_chanLoopW`): the walk reaches `DD:110` and runs past it, and the promoted
+`DD:110` is an int32 addition (`dd110P_step`). Not proved here: that the `stmtFx` of the channel
+loop succeeds (its `Expr.step` run), which `dd110P_step` covers only per step.
 
 **The code invariant `NCB3`.** `k23RQ` flags every store into a column buffer (the `DD:75` update
 included) and every `T.st`, `T.ld` and `T.copy` call. `NCB3` is `NCB2` with `k23RQ`, at any depth.
@@ -730,6 +731,59 @@ theorem walkS_lane110P {ctx : Worker} {chk : List Statement → Expr.Frame → E
   simp only [plainTop, Bool.and_eq_true, Bool.not_eq_true'] at h
   simp only [Unroll.walkS, Unroll.plain, h.1.1, dynamicCells_none_of h.1.2, h.1.2,
     Bool.false_eq_true, if_false]
+
+/-- Round 85. The channel loop `DD:100`–`DD:112` of thread `tx` is a plain top statement: its body
+holds no site (the `DD:111` exchange reads the thread's own exchange cell), so main's walk does
+not unroll it. -/
+theorem chanLoopW_plain (tx : Nat) : plainTop [] (chanLoopW tx) = Bool.true := by
+  have h1 : Unroll.stop [] (chanLoopW tx) = Bool.false := by
+    simp [Unroll.stop, Unroll.unitHead?, chanLoopW, chanLoopWv, Cursor.site]
+  have h2 : Macro.anyNested (Unroll.stop []) (chanLoopW tx) = Bool.false := by
+    rw [Unroll.anyNested_stop, show chanLoopW tx = chanLoopWv (.boolean (WarpOps.elected 32 0 tx)) from rfl]
+    generalize WarpOps.elected 32 0 tx = b
+    cases b <;> decide +kernel
+  unfold plainTop
+  rw [h1, h2]
+  rfl
+
+/-- CANDIDATE (round 85, Step 1). **Main's walk runs the whole channel loop as one plain step**:
+wherever it meets `chanLoopW tx`, it runs `DD:100`–`DD:112`, the lane loop with `DD:110`
+included, with one `stmtFx`, and neither stops nor refuses there. -/
+theorem walkS_chanLoopW {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
+    {lib : Ops.Library} (tx : Nat) (after : List Statement) (K : Walk) :
+    Unroll.walkS ctx [] chk (chanLoopW tx) after K lib = .seq (stmtFx ctx (chanLoopW tx) lib) K := by
+  have h := chanLoopW_plain tx
+  simp only [plainTop, Bool.and_eq_true, Bool.not_eq_true'] at h
+  rw [show chanLoopW tx = chanLoopWv (.boolean (WarpOps.elected 32 0 tx)) from rfl] at h ⊢
+  unfold chanLoopWv at h ⊢
+  simp only [Unroll.walkS, Unroll.plain, h.1.1, dynamicCells_none_of h.1.2, h.1.2,
+    Bool.false_eq_true, if_false]
+
+/-- CANDIDATE (round 85, Step 1). **The walk of the `bx ≠ 0` arm**: main's walk of `bxRestW tx` runs
+the `dst_rank` assignment, then the whole channel loop (`walkS_chanLoopW`, the lane loop with
+`DD:110` included) as plain steps, and stops at the `DD:113` block barrier. With `startB_walkPin`,
+which shows that a `bx ≥ 1` start walk takes this arm, the walk of such a thread reaches `DD:110`
+and runs past it. -/
+theorem walkL_bxRestW {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
+    {lib : Ops.Library} (tx : Nat) (after : List Statement) (K : Walk) :
+    Unroll.walkL ctx [] chk (bxRestW tx) after K lib =
+      .seq (stmtFx ctx (.assign (.variable `dst_rank) (.binary .sub (.ident `bx) (.integer 1))) lib)
+        (.seq (stmtFx ctx (chanLoopW tx) lib)
+          (.leaf (chk (sync :: (bxRestW tx).drop 3 ++ after)) (sync :: (bxRestW tx).drop 3 ++ after))) := by
+  have h0 : plainTop [] (.assign (.variable `dst_rank) (.binary .sub (.ident `bx) (.integer 1))) = Bool.true :=
+    plainTop_of_C (by decide +kernel)
+  simp only [plainTop, Bool.and_eq_true, Bool.not_eq_true'] at h0
+  have hs : Unroll.stop [] sync = Bool.true := by
+    unfold Unroll.stop
+    rw [Bool.or_eq_true]
+    exact .inl (by decide +kernel)
+  show Unroll.walkS ctx [] chk _ _ (Unroll.walkL ctx [] chk (chanLoopW tx :: sync :: (bxRestW tx).drop 3) after K lib) lib = _
+  simp only [Unroll.walkS, Unroll.plain, h0.1.1, dynamicCells_none_of h0.1.2, h0.1.2, Bool.false_eq_true, if_false]
+  simp only [Unroll.walkL]
+  rw [walkS_chanLoopW]
+  rw [show sync = .invoke `T.sync_threads [] from rfl] at hs ⊢
+  simp only [Unroll.walkS, Unroll.plain, hs, if_true]
+  rfl
 
 /-- CANDIDATE (round 85). **`K23RestStart3` holds for the generated launch**: the first step of a
 CTA `bx ≥ 1` start cursor reaches only program states with `NCB3` code (`startB_rest`,
@@ -1532,6 +1586,8 @@ theorem genK23_restColG (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 #axiomsClean genK23_restCol_of
 #axiomsClean eval_bx0_false
 #axiomsClean walkS_lane110P
+#axiomsClean walkS_chanLoopW
+#axiomsClean walkL_bxRestW
 #axiomsClean walkL_pinColL
 #axiomsClean startB_walkPin
 #axiomsClean startB_rest
