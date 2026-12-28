@@ -3715,12 +3715,11 @@ theorem dynamic_unit68 (v : Nat) : Unroll.dynamic? [] (Unroll.unit `i v body68) 
   have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := by rw [Unroll.anyNestedList_stop]; rfl
   have hf := Unroll.unit_loopForm `i v body68
   unfold Unroll.unit at hf ⊢
-  have hw : Unroll.writesCellL [] body68 = Bool.false := by
-    simp [body68, stValue1, v68, st68, Unroll.writesCellL, Unroll.writesCellS]
+  have hw : Unroll.writesCellL [] body68 = Bool.false := by decide +kernel
   unfold Unroll.dynamic? Unroll.dynamicCells?
   simp only [hf]
   simp [ha, hw, Unroll.headerAdmitted, Unroll.headerCellsVs, Unroll.headerCellsV, loopValues, Unroll.constantStep,
-    Unroll.writesCellL, bind, Option.bind]
+    bind, Option.bind]
 
 theorem stop_unit68 (v : Nat) : Unroll.stop [] (Unroll.unit `i v body68) = Bool.false := by
   have hd : body68.dropWhile Unroll.replayable = stValue1 v68 :: [st68] := by
@@ -10658,8 +10657,13 @@ theorem cutIn_nested_lt {i : Name} {v : Nat} {Rb S ss : List Statement} {t : Sta
     | nil => simp
     | cons a as ih => simp only [List.cons_append, List.cons.sizeOf_spec] at ih ⊢; omega
   have := hle Rb
-  unfold Unroll.unit
-  simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]
+  have h2 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+    unfold Unroll.unit
+    simp only [Statement.loop.sizeOf_spec]
+    omega
+  have h3 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) < sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+    simp only [List.cons.sizeOf_spec]
+    omega
   omega
 
 open private mapNext from VeriTile.TileLang.Scale.CursorLoop in
