@@ -2645,7 +2645,7 @@ def v66 : Value := rd `num_tokens_per_rank [vi `tx]
 /-- `DD:67`–`DD:68`, the loop of hoisted stores. -/
 def loop68 : Statement :=
   .loop [`i] `T.serial [.pos (vi `num_local_experts)]
-    [stValue (rd `num_tokens_per_expert [bin .add (bin .mul (vi `tx) (vi `num_local_experts)) (vi `i)]), st68]
+    [stValue1 (rd `num_tokens_per_expert [bin .add (bin .mul (vi `tx) (vi `num_local_experts)) (vi `i)]), st68]
 
 theorem if65_true : if65 Bool.true =
     .branch (.binary .lt (.ident `tx) (.ident `num_ranks)) [stValue v66, st66, loop68] [] := rfl
@@ -3435,21 +3435,65 @@ def l68 : LoopForm := ⟨.serial, [⟨`i, .integer 0, .ident `num_local_experts,
 
 theorem loopForm68 : loop68.loopForm = .ok l68 := rfl
 
-/-- `DD:67` is admitted by the P5b walk, with the loop form `l68` (round 7's `#guard`, proved). -/
-theorem dynamic_loop68 : Unroll.dynamic? [] loop68 = some (l68, `i, body68) := by
-  have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := rfl
-  have hv : valuesReadMemory (loopValues l68) = Bool.false := by decide +kernel
-  show (if Macro.anyNestedList (Unroll.stop []) body68 && !valuesReadMemory (loopValues l68) &&
-      Unroll.literalStep (.integer 1) then some (l68, `i, body68) else none) = _
-  rw [ha, hv]; rfl
+/-- Round 83. `dynamic?` (no admitted cells) implies `dynamicCells?` for every cell list. -/
+theorem headerAdmitted_nil {l : LoopForm} {body : List Statement} (cells : List Name)
+    (h : Unroll.headerAdmitted [] l body = Bool.true) : Unroll.headerAdmitted cells l body = Bool.true := by
+  unfold Unroll.headerAdmitted at h ⊢
+  cases hc : Unroll.headerCellsVs (loopValues l) with
+  | none => rw [hc] at h; cases h
+  | some rc =>
+    rw [hc] at h
+    cases rc with
+    | nil => simpa using h
+    | cons x xs => simp at h
 
-theorem stop_loop68 : Unroll.stop [] loop68 = Bool.false := rfl
+theorem dynamicCells_of_nil (cells : List Name) {sig : List Name} {s : Statement}
+    {x : LoopForm × Name × List Statement} (h : Unroll.dynamic? sig s = some x) :
+    Unroll.dynamicCells? cells sig s = some x := by
+  unfold Unroll.dynamic? Unroll.dynamicCells? at h
+  unfold Unroll.dynamicCells?
+  split at h
+  · rename_i bs it args body
+    try dsimp only
+    split at h
+    · rename_i l hl
+      try rw [hl]
+      try dsimp only
+      split at h
+      · rename_i r hs hr
+        try simp only [hs, hr]
+        by_cases hc : (Macro.anyNestedList (Unroll.stop sig) body && Unroll.headerAdmitted [] l body &&
+            Unroll.constantStep r.step) = Bool.true
+        · rw [if_pos hc] at h
+          simp only [Bool.and_eq_true] at hc
+          rw [if_pos (by simp only [Bool.and_eq_true]; exact ⟨⟨hc.1.1, headerAdmitted_nil cells hc.1.2⟩, hc.2⟩)]
+          exact h
+        · rw [if_neg hc] at h; cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- `DD:67` is admitted by the P5b walk, with the loop form `l68` (round 7's `#guard`, proved;
+round 83: for every list of admitted header cells, `Unroll.dynamicCells?`). -/
+theorem dynamic_loop68 (cells : List Name) : Unroll.dynamicCells? cells [] loop68 = some (l68, `i, body68) := by
+  refine dynamicCells_of_nil cells ?_
+  have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := by rw [Unroll.anyNestedList_stop]; rfl
+  have hv : Unroll.headerAdmitted [] l68 body68 = Bool.true := by decide +kernel
+  rw [loop68_eq]
+  unfold Unroll.dynamic? Unroll.dynamicCells?
+  simp only [show (Statement.loop [`i] `T.serial [.pos (.ident `num_local_experts)] body68).loopForm = .ok l68 from rfl]
+  simp only [l68] at hv ⊢
+  simp [ha, hv, Unroll.constantStep]
+
+theorem stop_loop68 : Unroll.stop [] loop68 = Bool.false := by
+  simp [Unroll.stop, Unroll.unitHead?, loop68_eq, Cursor.site]
 
 /-- **The walk of one evaluated-header iteration of the `DD:67` body.** -/
 theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
     {lib : Ops.Library} {D : Statement} {l : LoopForm} {after : List Statement} {K : Walk}
     {F G : Expr.Frame} {v : Nat} {vs : List Nat} {B' : List Statement}
-    (hD : Unroll.dynamic? [] D = some (l, `i, body68)) (hst : Unroll.stop [] D = Bool.false)
+    (hD : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [] D = some (l, `i, body68))
+    (hst : Unroll.stop [] D = Bool.false)
     (hp : Unroll.dynPlan l `i F = .ok (v :: vs))
     (hG : (stmtFx ctx (stValue1 v68) lib).run (Unroll.enter F `i v) = .ok G)
     (hc : chk [st68] G = .ok ())
@@ -3458,13 +3502,13 @@ theorem walkS_dyn68 {ctx : Worker} {chk : List Statement → Expr.Frame → Exce
       { F with memory := G.memory } = .ok ()) :
     (Unroll.walkS ctx [] chk D after K lib).run F =
       .ok ({ F with memory := G.memory }, Unroll.unit `i v B' :: (Unroll.units `i body68 vs ++ after)) := by
-  obtain ⟨bs, it, args, rfl, -⟩ := Unroll.dynamic_shape hD
+  obtain ⟨bs, it, args, rfl, -⟩ := Unroll.dynamicCells_shape hD
   simp only [Unroll.walkS, Unroll.plain, hst, hD, Bool.false_eq_true, if_false]
   show (Unroll.dynPlan l `i F >>= fun x => (Unroll.dynK ctx [] chk `i body68 _ after K x).run F) = _
   rw [hp]
-  have h1 : Unroll.stop [] (stValue1 v68) = Bool.false := rfl
-  have h2 : Unroll.dynamic? [] (stValue1 v68) = none := rfl
-  have h3 : Macro.anyNested (Unroll.stop []) (stValue1 v68) = Bool.false := rfl
+  have h1 : Unroll.stop [] (stValue1 v68) = Bool.false := by simp [Unroll.stop, Unroll.unitHead?, stValue1, Cursor.site]
+  have h2 : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [] (stValue1 v68) = none := rfl
+  have h3 : Macro.anyNested (Unroll.stop []) (stValue1 v68) = Bool.false := by rw [Unroll.anyNested_stop]; rfl
   have h4 : Unroll.stop [] st68 = Bool.true := rfl
   have h5 : (Cursor.site [] st68 && (Macro.rebinds st68).isEmpty) = Bool.true := rfl
   have hb : (Unroll.walkL ctx [] chk body68 [] (.leaf (chk []) []) lib).run (Unroll.enter F `i v) =
@@ -3536,7 +3580,7 @@ theorem c67_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
         (fun _ => .ok (Cursor.start ((c67 g R).frame σ) (Unroll.unit `i v (Rb ++ []) :: rest) []))) := by
     intro rest
     rw [Unroll.cutIn_unit ctx layout (f := { (c67 g R).frame σ with memory := G.memory }) rfl rfl
-      (Unroll.unit_stop hv1 hR rfl rfl) hi hg']
+      (Unroll.unit_stop hv1 hR rfl rfl) (by simp [Unroll.unitHead?, st68]) hi hg']
     show _ <$> (Cursor.start g' [] []).resolveCut st68 ctx.agent layout = _
     rw [hs', st68_eq, Cursor.resolveCut_st, hn]
     show Except.ok (Next.emitGroup _ [] fun _ => (Except.ok (Cursor.start G [] []) >>= _)) = _
@@ -3550,7 +3594,7 @@ theorem c67_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
     show (fun _ => ()) <$> Unroll.cutIn ctx layout _ _ = _
     rw [hcut]; rfl
   have hwk := walkS_dyn68 (K := Unroll.walkL ctx [] (Unroll.check ctx layout (c67 g R)) R []
-      (.leaf (Unroll.check ctx layout (c67 g R) []) []) lib) dynamic_loop68 stop_loop68 hp hG hc
+      (.leaf (Unroll.check ctx layout (c67 g R) []) []) lib) (dynamic_loop68 _) stop_loop68 hp hG hc
       hS hc'
   have hn' : Macro.anyNestedList (Cursor.site (c67 g R).signals) (c67 g R).code = Bool.true := by
     show Macro.anyNestedList (Cursor.site []) (List.takeWhile _ (loop68 :: R)) = _
@@ -3582,7 +3626,7 @@ theorem anyNestedList_replayable : ∀ Rb : List Statement, Rb.all Unroll.replay
     have h1 := h.1
     revert h1
     unfold Unroll.replayable
-    split <;> intro h1 <;> first | rfl | cases h1
+    split <;> intro h1 <;> first | rfl | cases h1 | skip
 
 theorem dropWhile_replayable : ∀ Rb : List Statement, Rb.all Unroll.replayable = Bool.true →
     Rb.dropWhile Unroll.replayable = []
@@ -3598,11 +3642,11 @@ theorem walkS_unitLocal {ctx : Worker} {chk : List Statement → Expr.Frame → 
     (hR : Rb.all Unroll.replayable = Bool.true) :
     Unroll.walkS ctx [] chk (Unroll.unit `i v Rb) after K lib = .seq (stmtFx ctx (Unroll.unit `i v Rb) lib) K := by
   have hst : Unroll.stop [] (Unroll.unit `i v Rb) = Bool.false := by
-    simp only [Unroll.stop, Unroll.unitHead?, Unroll.unit, dropWhile_replayable Rb hR]; rfl
-  have hd : Unroll.dynamic? [] (Unroll.unit `i v Rb) = none := by
+    simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, dropWhile_replayable Rb hR, Cursor.site]
+  have hd : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [] (Unroll.unit `i v Rb) = none := by
     have hf := Unroll.unit_loopForm `i v Rb
     unfold Unroll.unit at hf ⊢
-    unfold Unroll.dynamic?
+    unfold Unroll.dynamicCells?
     simp only [hf]
     simp [Unroll.anyNestedList_stop, anyNestedList_replayable Rb hR]
   have hn : Macro.anyNested (Unroll.stop []) (Unroll.unit `i v Rb) = Bool.false := by
@@ -3625,33 +3669,34 @@ theorem unitLocal_run {ctx : Worker} {lib : Ops.Library} {v : Nat} {Rb : List St
 /-- A unit iteration of the `DD:67` body is admitted, with its one value. -/
 theorem dynamic_unit68 (v : Nat) : Unroll.dynamic? [] (Unroll.unit `i v body68) =
     some (⟨.serial, [⟨`i, .integer v, .integer (v + 1), .integer 1⟩], body68⟩, `i, body68) := by
-  have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := rfl
-  have hv : valuesReadMemory (loopValues ⟨.serial, [⟨`i, .integer v, .integer (v + 1), .integer 1⟩], body68⟩) =
-      Bool.false := by simp [loopValues, valuesReadMemory, readsMemory]
+  have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := by rw [Unroll.anyNestedList_stop]; rfl
   have hf := Unroll.unit_loopForm `i v body68
   unfold Unroll.unit at hf ⊢
-  unfold Unroll.dynamic?
+  unfold Unroll.dynamic? Unroll.dynamicCells?
   simp only [hf]
-  simp [ha, hv, Unroll.literalStep]
+  simp [ha, Unroll.headerAdmitted, Unroll.headerCellsVs, Unroll.headerCellsV, loopValues, Unroll.constantStep,
+    Unroll.writesCellL, bind, Option.bind]
 
 theorem stop_unit68 (v : Nat) : Unroll.stop [] (Unroll.unit `i v body68) = Bool.false := by
-  simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, body68, Unroll.replayable, stValue, stValue1, vn1, v68, Cursor.site]
+  simp [Unroll.stop, Unroll.unitHead?, Unroll.unit, body68, Unroll.replayable, Unroll.replayValue, stValue1, vn1, v68,
+    Cursor.site]
 
 
 /-- `dynPlan` from its three parts (stated on an abstract plan, so the kernel never evaluates the
 range check on a concrete one). -/
+open private checkNonLiteralSteps from VeriTile.TileLang.Scale.CursorLoop in
+theorem checkSteps_lit {f : Expr.Frame} : ∀ rs : List LoopRange,
+    rs.all (fun r => Unroll.literalStep r.step) = Bool.true → checkNonLiteralSteps f rs = .ok ()
+  | [], _ => rfl
+  | r :: rs, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp [checkNonLiteralSteps, h.1, checkSteps_lit rs h.2, bind, Except.bind, pure, Except.pure]
+
 theorem dynPlan_of {l : LoopForm} {i : Name} {f : Expr.Frame} {P : List (List (Name × Expr.Scalar))}
     {vs : List Nat} (h1 : loopPlan f l = .ok P) (h2 : f.fixed.contains i = Bool.false)
-    (h3 : Unroll.natValues i P = some vs) : Unroll.dynPlan l i f = .ok vs := by
-  unfold Unroll.dynPlan
-  rw [h1, h2]
-  show Except.bind (Except.ok P) _ = _
-  dsimp only [Except.bind]
-  rw [if_neg (by decide)]
-  show Except.bind (Except.ok PUnit.unit) _ = _
-  dsimp only [Except.bind]
-  rw [h3]
-  rfl
+    (h3 : Unroll.natValues i P = some vs)
+    (h4 : l.ranges.all (fun r => Unroll.literalStep r.step) = Bool.true) : Unroll.dynPlan l i f = .ok vs := by
+  simp [Unroll.dynPlan, h1, checkSteps_lit _ h4, h2, h3, bind, Except.bind, pure, Except.pure]
 
 theorem natValues_one {v : Nat} (hv : v + 1 < 2^31) :
     Unroll.natValues `i [[(`i, Expr.Scalar.integer ((v : Nat) : Int))]] = some [v] := by
@@ -3670,7 +3715,7 @@ theorem loopPlan_unit68 {F : Expr.Frame} {v : Nat} (hv : v + 1 < 2^31) (hi : F.f
 
 theorem dynPlan_unit68 {F : Expr.Frame} {v : Nat} (hv : v + 1 < 2^31) (hi : F.fixed.contains `i = Bool.false) :
     Unroll.dynPlan ⟨.serial, [⟨`i, .integer v, .integer (v + 1), .integer 1⟩], body68⟩ `i F = .ok [v] :=
-  dynPlan_of (loopPlan_unit68 hv hi) hi (natValues_one hv)
+  dynPlan_of (loopPlan_unit68 hv hi) hi (natValues_one hv) rfl
 
 /-- CANDIDATE. **`DD:67`, iteration `v'` after iteration `v`.** On `cIt` after iteration `v`, the
 walk runs `v`'s rebuilt unit iteration (`hH`), then enters iteration `v'`: under the same three
@@ -3709,7 +3754,7 @@ theorem cIt_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
         (fun _ => .ok (Cursor.start ((cIt F v Rb (v' :: vs) R).frame σ) (Unroll.unit `i v' (Rb' ++ []) :: rest) []))) := by
     intro rest
     rw [Unroll.cutIn_unit ctx layout (f := { (cIt F v Rb (v' :: vs) R).frame σ with memory := G.memory }) rfl rfl
-      (Unroll.unit_stop hv' hR' rfl rfl) hi hg']
+      (Unroll.unit_stop hv' hR' rfl rfl) (by simp [Unroll.unitHead?, st68]) hi hg']
     show _ <$> (Cursor.start g' [] []).resolveCut st68 ctx.agent layout = _
     rw [hs', st68_eq, Cursor.resolveCut_st, hn]
     show Except.ok (Next.emitGroup _ [] fun _ => (Except.ok (Cursor.start G [] []) >>= _)) = _
@@ -3725,7 +3770,7 @@ theorem cIt_next {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.
   have hwk := walkS_dyn68 (K := Unroll.walkL ctx [] (Unroll.check ctx layout (cIt F v Rb (v' :: vs) R))
       (Unroll.units `i body68 vs ++ R) [] (.leaf (Unroll.check ctx layout (cIt F v Rb (v' :: vs) R) []) []) lib)
       (after := (Unroll.units `i body68 vs ++ R) ++ [])
-      (F := (cIt F v Rb (v' :: vs) R).frame σ) (dynamic_unit68 v') (stop_unit68 v') (dynPlan_unit68 hv' hi) hG hc hS hc'
+      (F := (cIt F v Rb (v' :: vs) R).frame σ) (dynamicCells_of_nil _ (dynamic_unit68 v')) (stop_unit68 v') (dynPlan_unit68 hv' hi) hG hc hS hc'
   have hn' : Macro.anyNestedList (Cursor.site (cIt F v Rb (v' :: vs) R).signals) (cIt F v Rb (v' :: vs) R).code =
       Bool.true := by
     show Macro.anyNestedList (Cursor.site [])
@@ -3994,7 +4039,7 @@ theorem dynPlan68 {F : Expr.Frame} {k : Nat}
     (hk : F.names.lookup `num_local_experts = some (.integer (k : Int))) (hk' : k < 2^31)
     (hi : F.fixed.contains `i = Bool.false) :
     Unroll.dynPlan l68 `i F = .ok (List.range k) :=
-  dynPlan_of (loopPlan68 hk hi) hi (natValues_range _ fun v hv => by simp at hv; omega)
+  dynPlan_of (loopPlan68 hk hi) hi (natValues_range _ fun v hv => by simp at hv; omega) rfl
 
 theorem lookup_i {n : Name} {s : Expr.Scalar} {l : List (Name × Expr.Scalar)} (h : (n == `i) = Bool.false) :
     List.lookup n ((`i, s) :: l) = List.lookup n l := by simp [List.lookup, h]
@@ -4088,7 +4133,8 @@ theorem v68_run {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {E r tx k v 
 def rb68 (w : Int) : Statement :=
   .assign (.variable vn1) (if 0 ≤ w then .integer w.toNat else .neg (.integer w.natAbs))
 
-theorem replay68 (w : Int) : Unroll.replay? [(vn1, .integer w)] = some [rb68 w] := rfl
+theorem replay68 (base : List (Name × Expr.Scalar)) (w : Int) :
+    Unroll.replayWith? base `i [(vn1, .integer w)] = some [rb68 w] := rfl
 
 theorem rb68_replayable (w : Int) : Unroll.replayable (rb68 w) = Bool.true := by
   unfold rb68; split <;> rfl
@@ -4605,8 +4651,15 @@ def lane110 : Statement :=
   .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
     .pos (vz 32)] [dd110]
 
-/-- The lane loop is statement 5 of the rewritten channel loop `chanLoopW`. -/
-theorem chanLoopW_dd110 : ∃ bs it args body, chanLoopW = .loop bs it args body ∧ body[5]? = some lane110 :=
+/-- Round 83. The lane loop after the pre-lowering pass (`DD:110` promoted). -/
+def lane110P : Statement :=
+  .loop [`i] `T.serial [.pos (bin .add (vi `token_start_idx) (vi `lane_id)), .pos (vi `token_end_idx),
+    .pos (vz 32)] [dd110P]
+
+/-- The lane loop is statement 5 of the start channel loop `chanLoopW tx`; since round 83 it is
+the promoted `lane110P`. -/
+theorem chanLoopW_dd110 (tx : Nat) :
+    ∃ bs it args body, chanLoopW tx = .loop bs it args body ∧ body[5]? = some lane110P :=
   ⟨_, _, _, _, rfl, rfl⟩
 
 open private assign binary from VeriTile.TileLang.DSL.Expr in
@@ -4628,6 +4681,34 @@ theorem dd110_refused {g : Expr.Frame} {x : Int} {b : Bool}
   rw [e, hc, hb]
   rfl
 
+open private assign binary from VeriTile.TileLang.DSL.Expr in
+/-- CANDIDATE (round 83 probe, #2804 P3 / #2992 on main). **The promoted `DD:110` is not refused**:
+the pre-lowering pass (`genK23_pre`) turns the bool read into `T.if_then_else(…, 1, 0)`, which
+evaluates to the int32 `1` or `0` (`ScalarRewrite.promoteBoolRead_eval`), so the step is the int32
+addition into the `cnt` cell, in place of `dd110_refused`'s "incompatible scalar operands". So a
+`bx ≥ 1` thread is no longer stopped by the bool operand at `DD:110`. That its walk reaches
+`DD:110` (through `DD:100`–`DD:109`) is not proved here. -/
+theorem dd110P_step {g : Expr.Frame} {x : Int} {b : Bool}
+    (hc : Expr.eval g (.index `cnt [.atIndex (.integer 0)]) = .ok (.integer x))
+    (hb : Expr.eval g (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `dst_rank)]) =
+      .ok (.boolean b)) :
+    Expr.step g dd110P = (do
+      assign g (.index `cnt [.atIndex (.integer 0)])
+        (← binary g.floats .add (.integer x) (.integer (if b then 1 else 0)))) := by
+  have hp := ScalarRewrite.promoteBoolRead_eval (f := g) (boolBufs := [`is_token_in_rank])
+    (b := `is_token_in_rank) (cs := [.atIndex (.ident `i), .atIndex (.ident `dst_rank)]) rfl hb
+  have e : Expr.step g dd110P = (do
+      let old ← Expr.eval g (.index `cnt [.atIndex (.integer 0)])
+      assign g (.index `cnt [.atIndex (.integer 0)]) (← binary g.floats .add old
+        (← Expr.eval g (ScalarRewrite.promoteBoolRead [`is_token_in_rank]
+          (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `dst_rank)]))))) := rfl
+  rw [e, hc, hp]
+  rfl
+
+#axiomsClean dd110P_step
+#axiomsClean genK23_pre
+#axiomsClean genK23_gen_ok
+#axiomsClean gsw_of_pre
 #axiomsClean rewrite_genBody
 #axiomsClean genArgs_lin
 #axiomsClean generatedStart_ok
@@ -4677,6 +4758,9 @@ theorem dd110_refused {g : Expr.Frame} {x : Int} {b : Bool}
 #print axioms genK23_cta0_run_lt
 #print axioms genK23_cta0_run_ge
 #print axioms dd110_refused
+#print axioms dd110P_step
+#print axioms genK23_pre
+#print axioms genK23_gen_ok
 
 /-! ## Round 12: the `DD:70` return, and the roster discipline of CTA 0 traces -/
 
@@ -8801,7 +8885,7 @@ theorem not_notNT_expert (r i : Nat) : ¬ NotNT ⟨.global r, ⟨"num_tokens_per
 
 /-- Round 19. The code of a K23 start cursor (`genK23_start_eq`). -/
 def k23StartTodo (N E C A T r tx : Nat) : List Statement :=
-  ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW]
+  ((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]
 
 /-- Round 19. The store names of the start code do not depend on the sizes, the rank or the
 thread. -/
