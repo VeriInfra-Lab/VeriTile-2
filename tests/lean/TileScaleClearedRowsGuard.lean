@@ -901,6 +901,12 @@ private theorem exchange_next_invoke {slot : UnifiedLaunch.CutSlot} {ctx : Worke
   rw [hwalk]
   simp [hcut, bind, Except.bind, Except.toOption]
 
+-- Take the cursor returned by the named arrival at id 1. The return, unlike the
+-- arrival, distinguishes an incorrect number of participants.
+private def exchangeReturnPC : Cursor :=
+  (Cursor.start ((namedSyncCursor 768 1 96 k2526NamedStmt).frame (σ2 [])) [] []).namedBarrierNext
+    k2526NamedStmt 1 0
+
 private def ExchangeBarrierSteps (p : Program) : Prop :=
   ∀ (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     {allocs : Option (List Allocation)} {code : List Statement},
@@ -916,6 +922,14 @@ private def ExchangeBarrierSteps (p : Program) : Prop :=
     .emitGroup ⟨.thread cta0 0 0, WarpSyncCut.half [] cta0 0 0, .noValue⟩ []
       (fun _ => .ok ((Cursor.start ⟨σ2 [], [(SyncCut.threadsName, .integer 768)], [], none⟩ []).warpBarrierNext
         warpSyncStmt 0)) ∧
+    (∀ r : TileLangNamedBarrier.NamedBarrierReading,
+      ((WarpShuffleShared.sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread a)
+        (outerOf p) (bodyOf p) [] none (namedBarrierSlot r [1])).program a.threadAgent).next
+        (.ok exchangeReturnPC) (σ2 []) =
+      .emitGroup ⟨.thread cta0 0 0,
+        .wait (NamedSyncCut.phaseObject [1] cta0 768 1) .ge 96 (.atomic .cta .acquire), .noValue⟩ []
+        (fun _ => .ok ((Cursor.start (exchangeReturnPC.frame (σ2 [])) [] []).namedBarrierNext
+          k2526NamedStmt 1 1))) ∧
     ∀ (r : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) (id : Nat), id ∈ named →
     ((WarpShuffleShared.sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread a)
         (outerOf p) (bodyOf p) [] none (namedBarrierSlot r named)).program
@@ -934,7 +948,7 @@ private theorem exchangeBarrierSteps (p : Program) : ExchangeBarrierSteps p := b
       simp [Nested.entry, mkArgs, ScaleArgs.worker, ScaleArgs.execContext,
         Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx, cta0]
   refine ⟨fun _ actor pc hs => WarpShuffleShared.sharedExchangeRewrittenLaunchAt_footprints
-    hb actor pc hs, ?_, ?_⟩
+    hb actor pc hs, ?_, ?_, ?_⟩
   · rw [WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program hb (by simp [singleThread])]
     have hw : (Cursor.start ((syncWarpCursor 768).frame (σ2 [])) [] []).resolveWarpBarrier []
         warpSyncStmt (Nested.entry allocs (mkArgs 768 0 0 (bindersOf p))).worker.agent =
@@ -947,6 +961,20 @@ private theorem exchangeBarrierSteps (p : Program) : ExchangeBarrierSteps p := b
         (c := cta0) (w := 0) (t := 0) (threads := 768) (k := 0)
         (by decide) (by decide) (by decide) (by decide)
     exact WarpShuffleShared.programWithPhase_next_sync_warp rfl rfl rfl hw
+  · intro r
+    rw [WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program hb (by simp [singleThread])]
+    refine exchange_next_invoke rfl rfl rfl (by decide) ?_
+    dsimp only [k2526NamedStmt]
+    rw [UnifiedLaunch.resolveCut_named_slot _ rfl, hag]
+    exact Cursor.resolveNamedBarrier_thread
+      (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
+      (id := 1) (count := 96) (threads := 768) (k := 1)
+      rfl (by decide) (by decide)
+      (by simp [Expr.eval, exchangeReturnPC, namedSyncCursor, Cursor.start, Cursor.frame,
+        Cursor.namedBarrierNext, NamedSyncCut.phaseName, List.lookup, SyncCut.threadsName]; rfl)
+      (by simp [Expr.eval, exchangeReturnPC, namedSyncCursor, Cursor.start, Cursor.frame,
+        Cursor.namedBarrierNext, NamedSyncCut.phaseName, List.lookup, SyncCut.threadsName]; rfl)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
   · intro r named id hmem
     rw [WarpShuffleShared.sharedExchangeRewrittenLaunchAt_program hb (by simp [singleThread])]
     refine exchange_next_invoke rfl rfl rfl (by simp [namedSyncCursor, Cursor.start]; decide) ?_
