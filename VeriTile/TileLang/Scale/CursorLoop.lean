@@ -54,17 +54,22 @@ loop exact against both pin paths. The pin's C loop re-tests `v < min + extent` 
 iteration (`src/target/codegen_cuda.cc` L359–366); a header that reads no buffer has its entry
 value there, since TIR variables are immutable.
 
-**Scoped walk (#2804 P5b).** The evaluated-header arm admits any body that reaches a site
-binding no name (`stop`). The walk runs each iteration in its scope (`scopeW`, as
-`Exec.iteration`: `enter`, then only memory escapes). At a site after a local prefix it leaves
-the scope and stops before `unit i v (Rb ++ site :: rest)`, where `Rb` rebinds the iteration's
-scalars to their values at the stop with literals and `T.alloc_var` declarations
-(`replayable`); `scopeStop` checks that replaying `Rb` from the iteration's entry gives the
-stop frame's names, fixed names and floats, and refuses the stop otherwise (`replayRefusal`).
-`cutIn` replays `Rb` before it resolves the site; with `Rb = []` it is the F7c cut. The `_lib`
-theorems (`walk_sound_lib`, `program_sound_lib`, `next_determine_lib`, and the library-general
-`walk_stmts`, `walk_cut`, `program_run`) carry a per-thread library, and `threadLaunchLib` is
-`Nested.threadLaunch` with this program; `Nested.threadLaunchAt` runs it.
+**Scoped walk & nested unit stack (#2804 P5b, P5 1A).** The evaluated-header arm admits any body
+that reaches a site binding no name or a nested `unitHead?` (`stop`). The walk runs each iteration
+in its scope (`scopeW`, as `Exec.iteration`: `enter`, then only memory escapes). At a stop after a
+local prefix it leaves the scope and stops before `unit i v (Rb ++ stop :: rest)`, where `Rb`
+rebinds the iteration's scalars to their values at the stop with `replayable` statements
+(`replayValue` memory-free literals/identifiers/`+`/`-`/`*` and `T.alloc_var` declarations);
+`scopeStop` checks that replaying `Rb` from the iteration's entry gives the stop frame's names,
+fixed names and floats, and refuses the stop otherwise (`replayRefusal`). `cutIn` replays `Rb` and
+recurses through nested `unitHead?` stops before resolving the site and re-wrapping every
+continuation through nested `exitAt`; with `Rb = []` and one level it is the F7c cut. Note: the
+meaning lemmas `cutIn_unit` and `exitAt_run` are stated for one level; the nested peel/re-wrap
+path is covered by `cutIn_unit_nested` and exact-continuation-todo tests (no theorem composes
+`exitAt_run` through two levels). The `_lib` theorems (`walk_sound_lib`, `program_sound_lib`,
+`next_determine_lib`, and the library-general `walk_stmts`, `walk_cut`, `program_run`) carry a
+per-thread library, and `threadLaunchLib` is `Nested.threadLaunch` with this program;
+`Nested.threadLaunchAt` runs it.
 
 Every other loop, a `while` loop and a role keep the refusal `Nested.loopRefusal` (DL-121).
 The admitted class is DL-122; the run-time check of `exit_run`'s premise is DL-123. -/
@@ -304,28 +309,54 @@ theorem unrollL_exec (ctx : Context) (signals : List Name) (l : List Statement) 
 
 /-! ## The cursor -/
 
-/-- #2804 P5b. A statement that only binds a name: a literal scalar or a scalar cell's
-declaration (`T.alloc_var`, whose allocation the context fixes). Its run reads and writes no
-memory (`replay_run`), so a unit iteration can rebuild an iteration's bindings with it. -/
-def replayable : Statement → Bool
-  | .assign (.variable _) (.integer _) | .assign (.variable _) (.neg (.integer _))
-  | .assign (.variable _) (.boolean _) | .assign (.variable _) (.call `T.alloc_var []) => Bool.true
+/-- #2804 P5b, P5(1A). Pure memory-free value forms allowed in a replay prefix: integer/boolean
+literals, variable references, negation, and pure `+`/`-`/`*` arithmetic (used to rebuild `.int64`
+bindings from an enclosing `.int64` variable without reading memory). -/
+def replayValue : Value → Bool
+  | .integer _ | .boolean _ | .ident _ => Bool.true
+  | .neg x => replayValue x
+  | .binary .add x y | .binary .sub x y | .binary .mul x y => replayValue x && replayValue y
   | _ => Bool.false
 
-/-- A unit iteration around a site that binds nothing, after a prefix of `replayable`
-bindings (#2804 P5b; the prefix is empty for an unrolled loop): its binder, value, prefix, site
-and the rest of its body. -/
+/-- #2804 P5b, P5(1A). A statement that only binds a name without reading or writing memory:
+a `replayValue` scalar assignment (wider than literals: admits memory-free `.ident`/`+`/`-`/`*`
+expressions, which is sound because the prefix is either the iteration's real code or checked
+against the stop frame by `scopeStop`) or a scalar cell's declaration (`T.alloc_var`, whose
+allocation the context fixes). Its run reads and writes no memory (`replay_run`), so a unit
+iteration can rebuild an iteration's bindings with it. -/
+def replayable : Statement → Bool
+  | .assign (.variable _) (.call `T.alloc_var []) => Bool.true
+  | .assign (.variable _) v => replayValue v
+  | _ => Bool.false
+
+private theorem mem_of_dropWhile_eq_cons {α : Type} {p : α → Bool} {l : List α} {t : α} {S : List α}
+    (h : l.dropWhile p = t :: S) : t ∈ l := by
+  have h1 : t ∈ l.dropWhile p := by rw [h]; simp
+  rw [← List.takeWhile_append_dropWhile (p := p) (l := l)]
+  exact List.mem_append_right _ h1
+
+/-- A unit iteration around either a non-rebinding site or a nested `unitHead?` (#2804 P5b, P5 1A),
+after a prefix of `replayable` bindings: its binder, value, prefix, inner stop (site or nested unit
+iteration), and the rest of its body. -/
 def unitHead? (signals : List Name) :
     Statement → Option (Name × Nat × List Statement × Statement × List Statement)
   | .loop [i] `T.serial [.pos (.integer v), .pos (.integer w)] body =>
-    match body.dropWhile replayable with
+    match hdrop : body.dropWhile replayable with
     | t :: S =>
-      if w == v + 1 && v + 1 < 2^31 && Cursor.site signals t && (Macro.rebinds t).isEmpty then
-        some (i, v, body.takeWhile replayable, t, S) else none
+      if w == v + 1 && v + 1 < 2^31 &&
+          ((Cursor.site signals t && (Macro.rebinds t).isEmpty) ||
+           (unitHead? signals t).isSome) then
+        some (i, v, body.takeWhile replayable, t, S)
+      else none
     | [] => none
   | _ => none
+termination_by s => sizeOf s
+decreasing_by
+  have hlt := List.sizeOf_lt_of_mem (mem_of_dropWhile_eq_cons hdrop)
+  simp only [Statement.loop.sizeOf_spec]
+  omega
 
-/-- Where the walk stops: a site, or a unit iteration around a site. -/
+/-- Where the walk stops: a site, or a (possibly nested) unit iteration around a site. -/
 def stop (signals : List Name) (s : Statement) : Bool :=
   Cursor.site signals s || (unitHead? signals s).isSome
 
@@ -333,13 +364,34 @@ theorem unitHead_site {signals : List Name} {s : Statement} (h : Cursor.site sig
     unitHead? signals s = none := by
   cases s
   case loop => simp [Cursor.site] at h
-  all_goals rfl
+  all_goals simp [unitHead?]
 
 private theorem site_not_replayable {signals : List Name} {t : Statement}
     (ht : Cursor.site signals t = Bool.true) : replayable t = Bool.false := by
-  unfold replayable
-  split
-  all_goals first | rfl | simp [Cursor.site] at ht
+  cases t
+  case assign dst v =>
+    cases dst
+    case «variable» id =>
+      cases v
+      case call callee args =>
+        unfold replayable
+        split
+        · rename_i id' he
+          cases he
+          simp [Cursor.site] at ht
+        · rename_i id' v' _ he
+          cases he
+          rfl
+        · rfl
+      all_goals simp [Cursor.site] at ht
+    all_goals simp [replayable]
+  all_goals simp [replayable]
+
+private theorem unit_not_replayable {signals : List Name} {t : Statement}
+    (ht : (unitHead? signals t).isSome = Bool.true) : replayable t = Bool.false := by
+  cases t
+  case loop => rfl
+  all_goals simp [unitHead?] at ht
 
 private theorem takeWhile_all (p : Statement → Bool) :
     ∀ l : List Statement, (l.takeWhile p).all p = Bool.true
@@ -352,13 +404,13 @@ private theorem takeWhile_all (p : Statement → Bool) :
 private theorem split_replay {t : Statement} (ht : replayable t = Bool.false) :
     ∀ (Rb S : List Statement), Rb.all replayable = Bool.true →
       (Rb ++ t :: S).dropWhile replayable = t :: S ∧ (Rb ++ t :: S).takeWhile replayable = Rb
-  | [], S, _ => by simp [List.dropWhile, List.takeWhile, ht]
+  | [], S, _ => by simp [ht]
   | s :: ss, S, h => by
     simp only [List.all_cons, Bool.and_eq_true] at h
     obtain ⟨h1, h2⟩ := split_replay ht ss S h.2
-    simp [List.dropWhile, List.takeWhile, h.1, h1, h2]
+    simp [h.1, h1, h2]
 
-/-- What `unitHead?` gives: a unit iteration of a replayable prefix, a site and a rest. -/
+/-- What `unitHead?` gives: a unit iteration of a replayable prefix, a stop (`t`) and a rest. -/
 theorem unitHead_spec {signals : List Name} {s : Statement} {i : Name} {v : Nat}
     {Rb : List Statement} {t : Statement} {S : List Statement}
     (h : unitHead? signals s = some (i, v, Rb, t, S)) :
@@ -371,7 +423,7 @@ theorem unitHead_spec {signals : List Name} {s : Statement} {i : Name} {v : Nat}
       split at h
       · rename_i hc
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
-        obtain ⟨⟨⟨hw, hv⟩, -⟩, -⟩ := hc
+        obtain ⟨⟨hw, hv⟩, -⟩ := hc
         cases h
         refine ⟨?_, takeWhile_all _ _, hv⟩
         rw [← hd, List.takeWhile_append_dropWhile, hw]
@@ -387,7 +439,35 @@ theorem unit_stop {signals : List Name} {i : Name} {v : Nat} {Rb : List Statemen
     unitHead? signals (unit i v (Rb ++ t :: S)) = some (i, v, Rb, t, S) := by
   obtain ⟨h1, h2⟩ := split_replay (site_not_replayable ht) Rb S hR
   have hv' : v < 2147483647 := by omega
-  simp [unit, unitHead?, h1, h2, ht, hr, hv']
+  unfold unit
+  rw [unitHead?]
+  split
+  · rename_i t' S' hdrop
+    rw [h1] at hdrop
+    cases hdrop
+    simp [h2, ht, hr, hv']
+  · rename_i hdrop
+    rw [h1] at hdrop
+    cases hdrop
+
+/-- #2804 P5 (option 1A). A unit iteration of a replayable prefix around a nested `unitHead?`
+is itself a `unitHead?` stop. -/
+theorem unit_stop_nested {signals : List Name} {i : Name} {v : Nat} {Rb : List Statement}
+    {t : Statement} {S : List Statement} (hv : v + 1 < 2^31) (hR : Rb.all replayable = Bool.true)
+    (ht : (unitHead? signals t).isSome = Bool.true) :
+    unitHead? signals (unit i v (Rb ++ t :: S)) = some (i, v, Rb, t, S) := by
+  obtain ⟨h1, h2⟩ := split_replay (unit_not_replayable ht) Rb S hR
+  have hv' : v < 2147483647 := by omega
+  unfold unit
+  rw [unitHead?]
+  split
+  · rename_i t' S' hdrop
+    rw [h1] at hdrop
+    cases hdrop
+    simp [h2, ht, hv']
+  · rename_i hdrop
+    rw [h1] at hdrop
+    cases hdrop
 /-! ## Loops with an evaluated header (#2804 P5) -/
 
 /-- #2804 P5. An integer literal, possibly negated: the constant step of the pin's sign-aware
@@ -420,25 +500,213 @@ theorem literalStep_implies_constantStep {v : Value} (h : literalStep v = Bool.t
     | _ => simp [literalStep] at h
   | _ => simp [literalStep] at h
 
-/-- #2804 P5, P5b, P5(1B). A serial loop whose body hides a stop and whose header is evaluated in
-the frame the walk reaches it in (K23 `DD:67` `T.serial(num_local_experts)`, K27 `DC:52`
-`T.serial(token_end_idx - 1, token_start_idx - 1, -32)`, K25 `DD:467/481`, K26 `DD:709/722`,
-K28 `DC:183`): its loop form, binder and body. The step is a side-effect-free constant-in-frame
-expression (`constantStep`), with `step ≠ 0` checked by `dynPlan` (`Exec.loopPlan`). The header
-may read no buffer (`valuesReadMemory`), so the pin's C loop, which re-tests `i < min + extent`
-before every iteration, sees the value of the entry frame: TIR variables are immutable. The walk
-enters each iteration's scope (`scopeW`). -/
-def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement)
+/-- #2804 P5 gap 3. Thread-private single-element cells in `allocs` (`T.alloc_var` and 1-element
+`T.alloc_local`). Every cell lives in `Space.local c t` (`Lifetime.thread`), so no other thread
+or rank can mutate it during a loop. -/
+def threadScalarCells (allocs : List Allocation) : List Name :=
+  allocs.filterMap fun a => match a.form with
+    | .var _ none | .local (.list [.integer 1]) _ => some a.name
+    | _ => none
+
+theorem threadScalarCells_thread_local {a : Allocation}
+    (hf : (match a.form with | .var _ none | .local (.list [.integer 1]) _ => Bool.true | _ => Bool.false) = Bool.true) :
+    a.form.lifetime = .thread ∧ ∀ c t, a.form.space c t = .local c t := by
+  cases hform : a.form with
+  | var _ init =>
+    cases init with
+    | none => exact ⟨rfl, fun _ _ => rfl⟩
+    | some _ => simp [hform] at hf
+  | «local» sh _ =>
+    cases sh with
+    | list xs =>
+      cases xs with
+      | cons x rest =>
+        cases x with
+        | integer n =>
+          cases rest with
+          | nil => exact ⟨rfl, fun _ _ => rfl⟩
+          | cons _ _ => simp [hform] at hf
+        | _ => simp [hform] at hf
+      | nil => simp [hform] at hf
+    | _ => simp [hform] at hf
+  | _ => simp [hform] at hf
+
+mutual
+/-- #2804 P5 gap 3. Collect the buffer names read by a loop-header expression when every memory
+read is a 0-indexed scalar-cell read `name[0]`. Any other `.index` (non-zero offset, dynamic
+index, multi-dimensional index, or slice) returns `none` and keeps the loop refused. -/
+def headerCellsV : Value → Option (List Name)
+  | .index b [.atIndex (.integer 0)] => some [b]
+  | .index _ _ => none
+  | .call _ xs => headerCellsAs xs
+  | .list xs | .tuple xs => headerCellsVs xs
+  | .neg x | .not x => headerCellsV x
+  | .binary _ x y => do return (← headerCellsV x) ++ (← headerCellsV y)
+  | .conditional a b c => do return (← headerCellsV a) ++ (← headerCellsV b) ++ (← headerCellsV c)
+  | _ => some []
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def headerCellsVs : List Value → Option (List Name)
+  | [] => some []
+  | x :: xs => do return (← headerCellsV x) ++ (← headerCellsVs xs)
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+def headerCellsAs : List Argument → Option (List Name)
+  | [] => some []
+  | .pos x :: xs | .keyword _ x :: xs => do return (← headerCellsV x) ++ (← headerCellsAs xs)
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+end
+
+mutual
+/-- Does a destination operand name any buffer in `cells` (directly, indexed, or via
+`T.address_of` / container)? Index subscripts of another buffer are read-only and excluded. -/
+def dstTouchesCell (cells : List Name) : Value → Bool
+  | .ident n => cells.contains n
+  | .index b _ => cells.contains b
+  | .call `T.address_of [.pos v] => dstTouchesCell cells v
+  | .list xs | .tuple xs => dstTouchesCells cells xs
+  | _ => Bool.false
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def dstTouchesCells (cells : List Name) : List Value → Bool
+  | [] => Bool.false
+  | x :: xs => dstTouchesCell cells x || dstTouchesCells cells xs
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+end
+
+private def argVal : Argument → Value
+  | .pos v | .keyword _ v => v
+
+private def keywordTouchesCell (cells : List Name) (args : List Argument) : Bool :=
+  args.any fun
+    | .keyword _ v => dstTouchesCell cells v
+    | .pos _ => Bool.false
+
+/-- Conservative check for whether a call `c args` (either as `.invoke` or inside an expression)
+may write to any cell in `cells`. Only `T.st`/`T.clear`/`T.fill`/`T.atom_add`/`T.atomic_add`
+(positional destination in argument 0) and `T.ld`/`T.copy`/`T.put_warp` (positional destination in
+argument 1) narrow the positional destination; both narrowed arms also check every keyword argument
+(since `Statement.tileOpAt` binds keyword operands by name, e.g. `T.copy(dst=n[0], src=x[0])` or
+`T.fill(value=0, buffer=n[0])`). Every other call — including `T.get_warp` — checks every argument. -/
+private def invokeWritesCell (cells : List Name) (c : Name) (args : List Argument) : Bool :=
+  match c with
+  | `T.st | `T.clear | `T.fill | `T.atom_add | `T.atomic_add =>
+    (match args with
+      | a :: _ => dstTouchesCell cells (argVal a)
+      | [] => Bool.false) || keywordTouchesCell cells args
+  | `T.ld | `T.copy | `T.put_warp =>
+    (match args with
+      | _ :: dst :: _ => dstTouchesCell cells (argVal dst)
+      | _ => args.any fun a => dstTouchesCell cells (argVal a)) || keywordTouchesCell cells args
+  | _ => args.any fun a => dstTouchesCell cells (argVal a)
+
+mutual
+/-- #2804 P5 gap 3. Conservative check for whether evaluating a `Value` contains a call that may
+write any cell in `cells` (e.g. `old = T.atomic_add(cell[0], 1)` or `old = T.atom_add(cell[0], 1)`). -/
+def valueWritesCell (cells : List Name) : Value → Bool
+  | .call c args => invokeWritesCell cells c args || argsWriteCell cells args
+  | .index _ cs => indicesWriteCell cells cs
+  | .list xs | .tuple xs => valuesWriteCell cells xs
+  | .neg x | .not x => valueWritesCell cells x
+  | .binary _ x y => valueWritesCell cells x || valueWritesCell cells y
+  | .conditional a b c =>
+    valueWritesCell cells a || valueWritesCell cells b || valueWritesCell cells c
+  | _ => Bool.false
+termination_by v => sizeOf v
+decreasing_by all_goals decreasing_tactic
+
+def valuesWriteCell (cells : List Name) : List Value → Bool
+  | [] => Bool.false
+  | x :: xs => valueWritesCell cells x || valuesWriteCell cells xs
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+def argsWriteCell (cells : List Name) : List Argument → Bool
+  | [] => Bool.false
+  | .pos x :: xs | .keyword _ x :: xs => valueWritesCell cells x || argsWriteCell cells xs
+termination_by xs => sizeOf xs
+decreasing_by all_goals decreasing_tactic
+
+def indicesWriteCell (cells : List Name) : List Index → Bool
+  | [] => Bool.false
+  | .atIndex v :: is => valueWritesCell cells v || indicesWriteCell cells is
+  | .slice a b :: is =>
+    (match a with | none => Bool.false | some v => valueWritesCell cells v) ||
+    (match b with | none => Bool.false | some v => valueWritesCell cells v) ||
+    indicesWriteCell cells is
+termination_by is => sizeOf is
+decreasing_by all_goals decreasing_tactic
+end
+
+mutual
+/-- #2804 P5 gap 3. Conservative check for whether any statement inside a loop body (at any
+nesting depth, including calls in RHS expressions, conditions, and subscripts) may write to or
+rebind any cell in `cells`. -/
+def writesCellS (cells : List Name) : Statement → Bool
+  | .assign (.variable n) v => cells.contains n || valueWritesCell cells v
+  | .assign (.index n cs) v =>
+    cells.contains n || indicesWriteCell cells cs || valueWritesCell cells v
+  | .assign (.unpack ns) v => ns.any cells.contains || valueWritesCell cells v
+  | .update (.variable n) _ v => cells.contains n || valueWritesCell cells v
+  | .update (.index n cs) _ v =>
+    cells.contains n || indicesWriteCell cells cs || valueWritesCell cells v
+  | .update (.unpack ns) _ v => ns.any cells.contains || valueWritesCell cells v
+  | .annotate n s d => cells.contains n || valueWritesCell cells s || valueWritesCell cells d
+  | .invoke c args => invokeWritesCell cells c args || argsWriteCell cells args
+  | .ret v => valueWritesCell cells v
+  | .branch c yes no => valueWritesCell cells c || writesCellL cells yes || writesCellL cells no
+  | .loop _ _ args body => argsWriteCell cells args || writesCellL cells body
+  | .kernel grid _ body => argsWriteCell cells grid || writesCellL cells body
+  | .role n body => valueWritesCell cells n || writesCellL cells body
+  | .whileLoop c body => valueWritesCell cells c || writesCellL cells body
+  | .assertStatic c _ => valueWritesCell cells c
+  | .breakLoop | .continueLoop => Bool.false
+
+def writesCellL (cells : List Name) : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss => writesCellS cells s || writesCellL cells ss
+end
+
+/-- #2804 P5 gap 3. A loop header is admitted when every memory read in it is a 0-indexed read
+`name[0]` of a thread-private scalar cell in `cells` that no statement in `body` writes. With
+`cells = []` this is equivalent to `!valuesReadMemory (loopValues l)`. -/
+def headerAdmitted (cells : List Name) (l : LoopForm) (body : List Statement) : Bool :=
+  match headerCellsVs (loopValues l) with
+  | none => Bool.false
+  | some readCells =>
+    readCells.all cells.contains && !writesCellL readCells body
+
+/-- #2804 P5, P5b, P5(1B), P5 gap 3. A serial loop whose body hides a stop and whose header is
+evaluated in the frame the walk reaches it in (K23 `DD:67`, K27 `DC:52`, K25 `DD:467/481`,
+K26 `DD:709/722`, and K28 `DC:183/310/321/330` — shape only for K28, as the quoted K28 is refused
+earlier by `Scale.scopedBody`): its loop form, binder and body. The step is a side-effect-free
+constant-in-frame expression (`constantStep`), with `step ≠ 0` and positive non-literal steps
+checked by `dynPlan`. Any memory read in the header must be a 0-indexed read `name[0]` of a
+thread-private scalar cell in `cells` that no loop iteration writes (`headerAdmitted`), so the
+pin's C loop, which re-tests `i < min + extent` before every iteration, sees the entry-frame value.
+The walk enters each iteration's scope (`scopeW`). -/
+def dynamicCells? (cells signals : List Name) :
+    Statement → Option (LoopForm × Name × List Statement)
   | s@(.loop _ _ _ body) =>
     match s.loopForm with
     | .ok l => match l.schedule, l.ranges with
       | .serial, [r] =>
-        if Macro.anyNestedList (stop signals) body && !valuesReadMemory (loopValues l) &&
+        if Macro.anyNestedList (stop signals) body && headerAdmitted cells l body &&
             constantStep r.step
         then some (l, r.binder, body) else none
       | _, _ => none
     | .error _ => none
   | _ => none
+
+/-- #2804 P5, P5b. `dynamicCells?` with no admitted scalar cells: headers reading any buffer are
+refused. -/
+def dynamic? (signals : List Name) : Statement → Option (LoopForm × Name × List Statement) :=
+  dynamicCells? [] signals
 /-- #2804 P5. The refusal of an iteration value outside the unit iterations' range. -/
 def valueRefusal : String := "loop iteration value outside 0 ≤ v < 2^31 - 1"
 
@@ -528,10 +796,10 @@ theorem dynPlan_congr (l : LoopForm) (i : Name) (f : Expr.Frame) (σ : DistState
   refine ⟨(loopPlan_congr f σ l h).1, ?_⟩
   simp only [dynPlan, (loopPlan_congr f σ l h).2, hsteps]
 
-theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
-    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+theorem dynamicCells_shape {cells signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamicCells? cells signals s = some (l, i, B)) :
     ∃ bs it args, s = .loop bs it args B ∧ s.loopForm = .ok l := by
-  unfold dynamic? at h
+  unfold dynamicCells? at h
   split at h
   · rename_i bs it args B'
     split at h
@@ -544,6 +812,11 @@ theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : 
       · cases h
     · cases h
   · cases h
+
+theorem dynamic_shape {signals : List Name} {s : Statement} {l : LoopForm} {i : Name}
+    {B : List Statement} (h : dynamic? signals s = some (l, i, B)) :
+    ∃ bs it args, s = .loop bs it args B ∧ s.loopForm = .ok l :=
+  dynamicCells_shape h
 
 /-- What a successful `dynPlan` gives: the plan, a free binder and values in range. -/
 theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
@@ -574,11 +847,12 @@ theorem dynPlan_ok {l : LoopForm} {i : Name} {f : Expr.Frame} {vs : List Nat}
         cases hp
 
 /-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
-theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s : Statement}
-    {l : LoopForm} {i : Name} {B : List Statement} (h : dynamic? signals s = some (l, i, B))
+theorem dynamicCells_run (ctx : Worker) {lib : Ops.Library} {cells signals : List Name}
+    {s : Statement} {l : LoopForm} {i : Name} {B : List Statement}
+    (h : dynamicCells? cells signals s = some (l, i, B))
     {f : Expr.Frame} {vs : List Nat} (hp : dynPlan l i f = .ok vs) :
     (stmtFx ctx s lib).run f = (stmtsFx ctx (units i B vs) lib).run f := by
-  obtain ⟨bs, it, args, rfl, hl⟩ := dynamic_shape h
+  obtain ⟨bs, it, args, rfl, hl⟩ := dynamicCells_shape h
   obtain ⟨hpl, hi, hw⟩ := dynPlan_ok hp
   show (match (Statement.loop bs it args B).loopForm with
     | .ok l => Fx.cond (loopPlan · l) (planReads · l) fun plan =>
@@ -587,6 +861,13 @@ theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s 
   rw [hl]
   simp only [Fx.cond, hpl, bind, Except.bind]
   exact (units_run ctx i B vs hw f hi).symm
+
+/-- The loop runs as its unit iterations in a frame where `dynPlan` succeeds. -/
+theorem dynamic_run (ctx : Worker) {lib : Ops.Library} {signals : List Name} {s : Statement}
+    {l : LoopForm} {i : Name} {B : List Statement} (h : dynamic? signals s = some (l, i, B))
+    {f : Expr.Frame} {vs : List Nat} (hp : dynPlan l i f = .ok vs) :
+    (stmtFx ctx s lib).run f = (stmtsFx ctx (units i B vs) lib).run f :=
+  dynamicCells_run ctx h hp
 
 -- Equality of lexical states for `exitChecked`, `exitAt` and `scopeStop`; floating values and
 -- `Floats` compare classically, the integer, boolean and region values by evaluation.
@@ -616,6 +897,29 @@ private theorem step_var (n : Name) (x : Value) (hx : ∀ F : Expr.Frame, Expr.e
   | error e => exact ⟨rfl, fun _ h => by cases h⟩
   | ok v => exact ⟨assign_variable F σ n v, fun F' h => (assign_variable_shape F n v F' h).1⟩
 
+private theorem replayValue_reads : ∀ (v : Value), replayValue v = Bool.true →
+    ∀ F : Expr.Frame, Expr.evalReads F v = ∅
+  | .integer _, _, _ => rfl
+  | .boolean _, _, _ => rfl
+  | .ident _, _, _ => rfl
+  | .neg x, hv, F => replayValue_reads x hv F
+  | .binary op x y, hv, F => by
+    cases op
+    case add =>
+      simp only [replayValue, Bool.and_eq_true] at hv
+      simp [Expr.evalReads, replayValue_reads x hv.1 F, replayValue_reads y hv.2 F]
+    case sub =>
+      simp only [replayValue, Bool.and_eq_true] at hv
+      simp [Expr.evalReads, replayValue_reads x hv.1 F, replayValue_reads y hv.2 F]
+    case mul =>
+      simp only [replayValue, Bool.and_eq_true] at hv
+      simp [Expr.evalReads, replayValue_reads x hv.1 F, replayValue_reads y hv.2 F]
+    all_goals simp [replayValue] at hv
+  | .decimal _, hv, _ | .string _, hv, _ | .tuple _, hv, _ | .list _, hv, _
+  | .index _ _, hv, _ | .not _, hv, _ | .conditional _ _ _, hv, _
+  | .call _ _, hv, _ | .layout _ _ _, hv, _ | .layoutMap _ _, hv, _ => by
+    simp [replayValue] at hv
+
 private theorem replayable_run (ctx : Worker) (lib : Ops.Library) {s : Statement}
     (hs : replayable s = Bool.true) (F : Expr.Frame) (σ : DistState) :
     (stmtFx ctx s lib).run { F with memory := σ } =
@@ -623,9 +927,6 @@ private theorem replayable_run (ctx : Worker) (lib : Ops.Library) {s : Statement
       ∀ F', (stmtFx ctx s lib).run F = .ok F' → F'.memory = F.memory := by
   unfold replayable at hs
   split at hs
-  · exact step_var _ _ (fun _ => by first | rfl | simp [Expr.evalReads, argReads]) F σ
-  · exact step_var _ _ (fun _ => by first | rfl | simp [Expr.evalReads, argReads]) F σ
-  · exact step_var _ _ (fun _ => by first | rfl | simp [Expr.evalReads, argReads]) F σ
   · rename_i n
     show (match ctx.allocs.find? (fun a : Allocation => a.name == n) with
       | some a => allocFx ctx a
@@ -639,7 +940,14 @@ private theorem replayable_run (ctx : Worker) (lib : Ops.Library) {s : Statement
         F'.memory = F.memory
     split
     · exact ⟨allocate_congr ctx F σ _, fun F' h => (allocate_shape ctx F F' _ h).1⟩
-    · exact step_var _ _ (fun _ => by first | rfl | simp [Expr.evalReads, argReads]) F σ
+    · exact step_var _ _ (fun _ => rfl) F σ
+  · rename_i n v hne
+    have hv : stmtFx ctx (.assign (.variable n) v) lib = stepFx (.assign (.variable n) v) := by
+      cases v with
+      | call callee args => simp [replayValue] at hs
+      | _ => rfl
+    rw [hv]
+    exact step_var n v (replayValue_reads v hs) F σ
   · cases hs
 
 /-- #2804 P5b. Replayable statements read no memory: a run in another state is the same run
@@ -673,7 +981,13 @@ theorem replay_lib (ctx : Worker) (lib : Ops.Library) : ∀ (Rb : List Statement
     have hs : (stmtFx ctx s lib).run F = (stmtFx ctx s).run F := by
       have h1 := h.1
       unfold replayable at h1
-      split at h1 <;> first | rfl | cases h1
+      split at h1
+      · rfl
+      · rename_i n v _
+        cases v
+        case call => simp [replayValue] at h1
+        all_goals rfl
+      · cases h1
     show (stmtFx ctx s lib).run F >>= (stmtsFx ctx ss lib).run =
       (stmtFx ctx s).run F >>= (stmtsFx ctx ss).run
     rw [hs]
@@ -684,24 +998,53 @@ theorem replay_lib (ctx : Worker) (lib : Ops.Library) : ∀ (Rb : List Statement
 /-- #2804 P5b. The refusal of an iteration binding the cursor cannot rebuild after a site. -/
 def replayRefusal : String := "loop iteration binding not rebuilt after a communication site"
 
-/-- The replayable statements that bind `X`, innermost last: an integer or boolean literal, or
-the declaration of a scalar cell. -/
-def replay? (X : List (Name × Expr.Scalar)) : Option (List Statement) :=
+private def int32Lit (z : Int) : Value :=
+  if 0 ≤ z then .integer z.toNat else .neg (.integer z.natAbs)
+
+/-- Build a memory-free `.int64` expression evaluating to `z` from an enclosing `.int64` variable
+`w` (using `w - w = 0` in `int64` and base `2^30` limbs so no intermediate overflows `int32` or
+`int64`, including `INT64_MIN`). -/
+private def int64Lit (w : Name) (z : Int) : Value :=
+  let zero64 : Value := .binary .sub (.ident w) (.ident w)
+  if -(2^31 - 1 : Int) ≤ z && z < (2^31 : Int) then
+    .binary .add zero64 (int32Lit z)
+  else
+    let base : Int := 2^30
+    let q1 := z.tdiv base
+    let r0 := z - q1 * base
+    let q2 := q1.tdiv base
+    let r1 := q1 - q2 * base
+    let hi := .binary .add
+      (.binary .mul (.binary .add zero64 (int32Lit q2)) (.integer (2^30))) (int32Lit r1)
+    .binary .add (.binary .mul hi (.integer (2^30))) (int32Lit r0)
+
+/-- The replayable statements that bind `X`, innermost last: an integer or boolean literal, the
+declaration of a scalar cell, or (#2804 P5 1A) an `.int64` binding rebuilt from an enclosing
+`.int64` variable in `base` (other than loop binder `skip`). -/
+def replayWith? (base : List (Name × Expr.Scalar)) (skip : Name)
+    (X : List (Name × Expr.Scalar)) : Option (List Statement) :=
+  let w64? := base.findSome? fun
+    | (k, .int64 _) => if k == skip then none else some k
+    | _ => none
   X.reverse.mapM fun
-    | (n, .integer z) => some (.assign (.variable n)
-        (if 0 ≤ z then .integer z.toNat else .neg (.integer z.natAbs)))
+    | (n, .integer z) => some (.assign (.variable n) (int32Lit z))
+    | (n, .int64 z) => w64?.map fun w => .assign (.variable n) (int64Lit w z)
     | (n, .boolean b) => some (.assign (.variable n) (.boolean b))
     | (n, .region _) => some (.assign (.variable n) (.call `T.alloc_var []))
     | _ => none
 
-/-- #2804 P5b. A stop inside iteration `v`, at the site `r` heads, in the scope frame `g`. The
-walk leaves the scope at once (frame `h`, only memory escapes) and continues later with the
-unit iteration `unit i v (Rb ++ r)`, where `Rb` rebinds the names the iteration bound before
-the site. The stop is admitted only if running `Rb` in the new scope gives `g`'s lexical state,
-so the rest of the iteration runs in the frame it would have run in. -/
+/-- The replayable statements that bind `X`, innermost last (without enclosing `.int64` witnesses). -/
+def replay? (X : List (Name × Expr.Scalar)) : Option (List Statement) :=
+  replayWith? [] .anonymous X
+
+/-- #2804 P5b, P5(1A). A stop inside iteration `v`, at the site (or nested unit iteration) `r`
+heads, in the scope frame `g`. The walk leaves the scope at once (frame `h`, only memory escapes)
+and continues later with the unit iteration `unit i v (Rb ++ r)`, where `Rb` rebinds the names the
+iteration bound before the stop. The stop is admitted only if running `Rb` in the new scope gives
+`g`'s lexical state, so the rest of the iteration runs in the frame it would have run in. -/
 noncomputable def scopeStop (ctx : Worker) (i : Name) (v : Nat) (h g : Expr.Frame)
     (r : List Statement) : Except String (List Statement) :=
-  match replay? (g.names.take (g.names.length - (h.names.length + 1))) with
+  match replayWith? h.names i (g.names.take (g.names.length - (h.names.length + 1))) with
   | some Rb =>
     if Rb.all replayable then
       match (stmtsFx ctx Rb).run (enter h i v) with
@@ -915,14 +1258,15 @@ theorem scopeW_sound {c : Worker} {i : Name} {v : Nat} {W : Walk}
 section
 variable (ctx : Worker) (signals : List Name) (chk : List Statement → Expr.Frame → Except String Unit)
 
-/-- #2804 P5b. After the walk of iteration `v`'s body, in its scope frame `g`: a finished
-iteration continues with `K`; a stop at a site that binds nothing becomes a stop before the
-unit iteration `scopeStop` rebuilds, then `rest`; any other stop is refused (DL-121). -/
+/-- #2804 P5b, P5(1A). After the walk of iteration `v`'s body, in its scope frame `g`: a finished
+iteration continues with `K`; a stop at either a non-rebinding site or a nested `unitHead?`
+becomes a stop before the unit iteration `scopeStop` rebuilds, then `rest`; any other stop is
+refused (DL-121). -/
 noncomputable def iterCont (i : Name) (v : Nat) (rest : List Statement) (K : Walk)
     (g : Expr.Frame) : List Statement → Walk
   | [] => K
   | t :: S =>
-    if Cursor.site signals t && (Macro.rebinds t).isEmpty then
+    if (Cursor.site signals t && (Macro.rebinds t).isEmpty) || (unitHead? signals t).isSome then
       .cond (fun h => scopeStop ctx i v h g (t :: S)) (fun _ => ∅) fun B =>
         .leaf (chk (unit i v B :: rest)) (unit i v B :: rest)
     else .fail Nested.loopRefusal
@@ -940,7 +1284,7 @@ a hidden site is refused, and anything else runs in the segment. -/
 noncomputable def plain (s : Statement) (after : List Statement) (K : Walk) (lib : Ops.Library)
     (Wb : Walk) : Walk :=
   if stop signals s then .leaf (chk (s :: after)) (s :: after)
-  else match dynamic? signals s with
+  else match dynamicCells? (threadScalarCells ctx.allocs) signals s with
     | some (l, i, B) => .cond (dynPlan l i) (planReads · l) (dynK ctx signals chk i B Wb after K)
     | none =>
       if Macro.anyNested (stop signals) s then .fail Nested.loopRefusal
@@ -988,7 +1332,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       (∀ b : Bool, P (walkL ctx signals chk (if b then yes else no) after K lib)
         ((if b then yes else no) ++ after)) →
       P (.cond (Expr.eval · c) (Expr.evalReads · c) k) (.branch c yes no :: after))
-    (loop : ∀ s after K l i B, dynamic? signals s = some (l, i, B) → P K after →
+    (loop : ∀ s after K l i B, dynamicCells? (threadScalarCells ctx.allocs) signals s = some (l, i, B) → P K after →
       P (walkL ctx signals chk B [] (.leaf (chk []) []) lib) B →
       P (.cond (dynPlan l i) (planReads · l)
         (dynK ctx signals chk i B (walkL ctx signals chk B [] (.leaf (chk []) []) lib) after K))
@@ -1032,7 +1376,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       split
       · rename_i l i B hd
         have hB : body = B := by
-          obtain ⟨_, _, _, h, -⟩ := dynamic_shape hd
+          obtain ⟨_, _, _, h, -⟩ := dynamicCells_shape hd
           injection h with _ _ _ h
         subst hB
         have hb : sizeOf body < n := by
@@ -1044,7 +1388,7 @@ theorem walkL_rec (lib : Ops.Library) (P : Walk → List Statement → Prop)
       · exact fail _ _
       · exact step _ _ _ hss
     all_goals
-      simp only [walkS, plain, dynamic?]
+      simp only [walkS, plain, dynamicCells?]
       split
       · exact leaf _ _ (by assumption)
       split
@@ -1086,39 +1430,98 @@ noncomputable def exitAt (f g : Expr.Frame) (i : Name) (v : Nat) (Rb ss : List S
     .ok { exitTo f i v ss c with todo := unit i v (Rb ++ c.todo) :: ss }
   else .error scopeRefusal
 
-/-- The cut of a stop. A unit iteration checks its binder as `runLoop` does, rebuilds its
-bindings before the site (`Rb`, #2804 P5b), resolves the site with the unchanged resolver in the
-iteration's scope, and leaves the scope after it (`exitAt`). Any other stop is resolved by
-`Cursor.cutAfter`. -/
+private theorem sizeOf_append_right {α : Type} [SizeOf α] (a b : List α) :
+    sizeOf b ≤ sizeOf (a ++ b) := by
+  induction a with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    simp only [List.cons_append, List.cons.sizeOf_spec]
+    omega
+
+/-- The cut of a stop (#2804 P5b, P5 1A). A unit iteration checks its binder as `runLoop` does,
+rebuilds its bindings before the stop (`Rb`), and either recurses into a nested `unitHead?` or
+resolves the site with the unchanged resolver in the iteration's scope, wrapping every continuation
+with `exitAt`. Any other stop is resolved by `Cursor.cutAfter`. -/
 noncomputable def cutIn (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (f : Expr.Frame) : Except String (Next (Except String Cursor)) :=
-  match p.terminal, p.todo with
-  | none, s :: ss => match unitHead? p.signals s with
+  match p.terminal, htodo : p.todo with
+  | none, s :: ss => match hu : unitHead? p.signals s with
     | some (i, v, Rb, t, S) =>
       if f.fixed.contains i then .error "duplicate or shadowed loop binder"
       else match (stmtsFx ctx Rb).run (enter f i v) with
         | .ok g => mapNext (fun c => c >>= exitAt f g i v Rb ss) <$>
-            (Cursor.start g S p.signals).resolveCut t ctx.agent layout
+            if (unitHead? p.signals t).isSome then
+              cutIn ctx layout (Cursor.start g (t :: S) p.signals) g
+            else
+              (Cursor.start g S p.signals).resolveCut t ctx.agent layout
         | .error e => .error e
     | none => p.cutAfter ctx layout f
   | _, _ => p.cutAfter ctx layout f
+termination_by sizeOf p.todo
+decreasing_by
+  have hs := (unitHead_spec hu).1
+  have hle := sizeOf_append_right Rb (t :: S)
+  show sizeOf (t :: S) < sizeOf p.todo
+  rw [htodo, hs]
+  have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+    unfold unit
+    simp only [Statement.loop.sizeOf_spec]
+    omega
+  have h2 : sizeOf (unit i v (Rb ++ t :: S)) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+    simp only [List.cons.sizeOf_spec]
+    omega
+  omega
 
 /-- Resolving a cut reads no memory. -/
 theorem cutIn_memory (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (f : Expr.Frame) (σ : DistState) :
     cutIn ctx layout p { f with memory := σ } = cutIn ctx layout p f := by
-  unfold cutIn
-  split
-  · rename_i s ss _ _
-    split
-    · rename_i i v Rb t S hu
-      have hR := (unitHead_spec hu).2.1
+  induction hn : sizeOf p.todo using Nat.strong_induction_on generalizing p f σ with
+  | _ n ih =>
+  rw [cutIn, cutIn]
+  cases hterm : p.terminal with
+  | some _ => rfl
+  | none =>
+    cases htodo : p.todo with
+    | nil => rfl
+    | cons s ss =>
       dsimp only
-      rw [show enter { f with memory := σ } i v = { enter f i v with memory := σ } from rfl,
-        (replay_run ctx _ Rb hR (enter f i v) σ).1]
-      cases (stmtsFx ctx Rb).run (enter f i v) <;> rfl
-    · rfl
-  · rfl
+      cases hu : unitHead? p.signals s with
+      | none => rfl
+      | some x =>
+        obtain ⟨i, v, Rb, t, S⟩ := x
+        have hspec := unitHead_spec hu
+        have hR := hspec.2.1
+        dsimp only
+        by_cases hi : f.fixed.contains i = Bool.true
+        · simp only [hi, if_true]
+        · simp only [hi, ↓reduceIte]
+          rw [show enter { f with memory := σ } i v = { enter f i v with memory := σ } from rfl,
+            (replay_run ctx _ Rb hR (enter f i v) σ).1]
+          cases hrb : (stmtsFx ctx Rb).run (enter f i v) with
+          | error _ => rfl
+          | ok g =>
+            dsimp only [Functor.map, Except.map]
+            by_cases ht : (unitHead? p.signals t).isSome = Bool.true
+            · simp only [ht, ↓reduceIte]
+              have hlt : sizeOf (Cursor.start { g with memory := σ } (t :: S) p.signals).todo < n := by
+                have hle := sizeOf_append_right Rb (t :: S)
+                show sizeOf (t :: S) < n
+                rw [← hn, htodo, hspec.1]
+                have h1 : sizeOf (Rb ++ t :: S) < sizeOf (unit i v (Rb ++ t :: S)) := by
+                  unfold unit
+                  simp only [Statement.loop.sizeOf_spec]
+                  omega
+                have h2 : sizeOf (unit i v (Rb ++ t :: S)) < sizeOf (unit i v (Rb ++ t :: S) :: ss) := by
+                  simp only [List.cons.sizeOf_spec]
+                  omega
+                omega
+              have hcur : Cursor.start { g with memory := σ } (t :: S) p.signals =
+                  Cursor.start g (t :: S) p.signals := rfl
+              rw [hcur, ih _ hlt (Cursor.start g (t :: S) p.signals) g σ rfl]
+              rfl
+            · simp only [ht]
+              rfl
 
 private theorem resume_rest (p : Cursor) : (Nested.resume p p.rest).rest = p.rest := by
   cases h : p.rest with
@@ -1135,7 +1538,7 @@ theorem cutIn_rest (ctx : Worker) (layout : Addr → Option Frontend.SignalRegio
     unfold Cursor.cutAfter
     rw [resume_rest]
     rfl
-  unfold cutIn
+  rw [cutIn]
   split
   · rename_i s ss _ hs
     have hs' : p.rest = s :: ss := hs
@@ -1434,7 +1837,7 @@ theorem walk_stmts {ctx : Worker} {lib : Ops.Library}
       (fun s after K l i B hd hK hB f g r h => by
         obtain ⟨vs, hvs, h⟩ := Expr.bind_ok h
         show (stmtFx ctx s lib).run f >>= (stmtsFx ctx after lib).run = _
-        rw [dynamic_run ctx hd hvs, ← stmtsFx_append]
+        rw [dynamicCells_run ctx hd hvs, ← stmtsFx_append]
         obtain ⟨-, hi, hw⟩ := dynPlan_ok hvs
         exact dynK_stmts hB hK vs hw f hi g r h)
       (fun f g r h => by
@@ -1478,14 +1881,16 @@ private theorem dynK_cut {ctx : Worker} {layout : Addr → Option Frontend.Signa
       simp only [iterCont] at h
       split at h
       · rename_i hc
-        simp only [Bool.and_eq_true] at hc
+        simp only [Bool.or_eq_true, Bool.and_eq_true] at hc
         obtain ⟨B', hB', h⟩ := Expr.bind_ok h
         obtain ⟨⟨u, hu⟩, rfl, rfl⟩ := leaf_ok h
         obtain ⟨e, he, -⟩ := Walk.map_ok hu
         obtain ⟨Rb, g', rfl, hR, -⟩ := scopeStop_spec hB'
         refine ⟨⟨e, he⟩, fun s' ss h => ?_⟩
         cases h
-        simp [stop, unit_stop (hv v (by simp)) hR hc.1 hc.2]
+        rcases hc with ⟨hts, hre⟩ | htn
+        · simp [stop, unit_stop (hv v (by simp)) hR hts hre]
+        · simp [stop, unit_stop_nested (hv v (by simp)) hR htn]
       · cases h
 
 /-- A walk stops only before a stop whose cut resolves, or at the end of the stream. -/
@@ -1632,12 +2037,42 @@ theorem cutIn_unit (ctx : Worker) (layout : Addr → Option Frontend.SignalRegio
     {p : Cursor} {f g : Expr.Frame} {s : Statement} {ss : List Statement} {i : Name} {v : Nat}
     {Rb : List Statement} {t : Statement} {S : List Statement} (hp : p.terminal = none)
     (hs : p.todo = s :: ss) (hu : unitHead? p.signals s = some (i, v, Rb, t, S))
+    (ht : unitHead? p.signals t = none)
     (hi : f.fixed.contains i = Bool.false) (hg : (stmtsFx ctx Rb).run (enter f i v) = .ok g) :
     cutIn ctx layout p f = mapNext (fun c => c >>= exitAt f g i v Rb ss) <$>
       (Cursor.start g S p.signals).resolveCut t ctx.agent layout := by
-  unfold cutIn
-  rw [hp, hs]
-  simp only [hu, hi, hg, Bool.false_eq_true, if_false]
+  rw [cutIn]
+  cases p
+  simp only at hp hs hu
+  subst hp; subst hs
+  dsimp only
+  split
+  · rename_i i' v' Rb' t' S' hu'
+    rw [hu] at hu'; cases hu'
+    simp only [hi, hg, ht, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  · rename_i hu'; rw [hu] at hu'; cases hu'
+
+/-- #2804 P5 (option 1A). The cut of a unit iteration around a nested `unitHead?` rebuilds the
+outer bindings, recurses `cutIn` on the inner unit iteration in the outer scope, and wraps every
+continuation through `exitAt`. -/
+theorem cutIn_unit_nested (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    {p : Cursor} {f g : Expr.Frame} {s : Statement} {ss : List Statement} {i : Name} {v : Nat}
+    {Rb : List Statement} {t : Statement} {S : List Statement} (hp : p.terminal = none)
+    (hs : p.todo = s :: ss) (hu : unitHead? p.signals s = some (i, v, Rb, t, S))
+    (ht : (unitHead? p.signals t).isSome = Bool.true)
+    (hi : f.fixed.contains i = Bool.false) (hg : (stmtsFx ctx Rb).run (enter f i v) = .ok g) :
+    cutIn ctx layout p f = mapNext (fun c => c >>= exitAt f g i v Rb ss) <$>
+      cutIn ctx layout (Cursor.start g (t :: S) p.signals) g := by
+  rw [cutIn]
+  cases p
+  simp only at hp hs hu
+  subst hp; subst hs
+  dsimp only
+  split
+  · rename_i i' v' Rb' t' S' hu'
+    rw [hu] at hu'; cases hu'
+    simp only [hi, hg, ht, Bool.false_eq_true, ↓reduceIte]
+  · rename_i hu'; rw [hu] at hu'; cases hu'
 
 /-- #2804 P5b, DL-123 checked: a continuation that `exitAt` lets through has the meaning of the
 rest of the iteration in its scope, then the statements after it. -/
@@ -1705,6 +2140,8 @@ private theorem unitHead_hides {signals : List Name} {s : Statement}
     (h : unitHead? signals s = some x) :
     ∃ bs it args body, s = .loop bs it args body ∧
       Macro.anyNestedList (Cursor.site signals) body = Bool.true := by
+  induction hn : sizeOf s using Nat.strong_induction_on generalizing s x with
+  | _ n ih =>
   unfold unitHead? at h
   split at h
   · rename_i i v w body
@@ -1712,11 +2149,19 @@ private theorem unitHead_hides {signals : List Name} {s : Statement}
     · rename_i t S hd
       split at h
       · rename_i hc
-        simp only [Bool.and_eq_true] at hc
+        simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
         refine ⟨_, _, _, body, rfl, ?_⟩
-        have ht : t ∈ body := by
-          rw [← List.takeWhile_append_dropWhile (p := replayable) (l := body), hd]; simp
-        exact anyNestedList_of_mem ht (anyNested_self hc.1.2)
+        have ht : t ∈ body := mem_of_dropWhile_eq_cons hd
+        rcases hc.2 with ⟨hts, -⟩ | htn
+        · exact anyNestedList_of_mem ht (anyNested_self hts)
+        · cases hut : unitHead? signals t with
+          | none => simp [hut] at htn
+          | some x' =>
+            have hlt : sizeOf t < n := by
+              have hlt' := List.sizeOf_lt_of_mem ht
+              rw [← hn]; simp only [Statement.loop.sizeOf_spec]; omega
+            obtain ⟨bs', it', args', body', rfl, hb'⟩ := ih _ hlt hut rfl
+            exact anyNestedList_of_mem ht (by simp [Macro.anyNested, hb'])
       · cases h
     · cases h
   · cases h
@@ -1759,7 +2204,8 @@ private theorem plain_nested (ctx : Worker) (signals : List Name)
     (chk₁ chk₂ : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library)
     (hc : ∀ s r, Cursor.site signals s = Bool.true → chk₁ (s :: r) = chk₂ (s :: r))
     (s : Statement) (after : List Statement) (K Wb : Walk)
-    (hu : unitHead? signals s = none) (hd : dynamic? signals s = none) :
+    (hu : unitHead? signals s = none)
+    (hd : dynamicCells? (threadScalarCells ctx.allocs) signals s = none) :
     plain ctx signals chk₁ s after K lib Wb = Nested.plain ctx signals chk₂ s after K lib := by
   have hs : stop signals s = Cursor.site signals s := by simp [stop, hu]
   unfold plain Nested.plain
@@ -1814,8 +2260,8 @@ theorem walkL_nested (ctx : Worker) (signals : List Name)
           cases he
           rw [h1.1] at hb
           cases hb
-      have hd : dynamic? signals (.loop bs it args body) = none := by
-        unfold dynamic?
+      have hd : dynamicCells? (threadScalarCells ctx.allocs) signals (.loop bs it args body) = none := by
+        unfold dynamicCells?
         simp only [anyNestedList_stop, h1.1, Bool.false_and]
         split <;> try rfl
         split <;> rfl
@@ -1823,14 +2269,14 @@ theorem walkL_nested (ctx : Worker) (signals : List Name)
       exact plain_nested ctx signals chk₁ chk₂ lib hc _ _ _ _ hu hd
     all_goals
       simp only [walkS, Nested.walkS]
-      exact plain_nested ctx signals chk₁ chk₂ lib hc _ _ _ _ rfl rfl
+      exact plain_nested ctx signals chk₁ chk₂ lib hc _ _ _ _ (by simp [unitHead?]) rfl
 
 /-- At a remainder that is empty or starts at a site, the cut is `Cursor.cutAfter`. -/
 theorem cutIn_resume (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
     (p : Cursor) (r : List Statement)
     (hr : ∀ s ss, r = s :: ss → Cursor.site p.signals s = Bool.true) (f : Expr.Frame) :
     cutIn ctx layout (Nested.resume p r) f = (Nested.resume p r).cutAfter ctx layout f := by
-  unfold cutIn
+  rw [cutIn]
   split
   · rename_i s ss _ hs
     have hu : unitHead? (Nested.resume p r).signals s = none := unitHead_site (hr s ss hs)
