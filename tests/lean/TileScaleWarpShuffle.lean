@@ -4,7 +4,12 @@ import bench.tilelang.deepep_v1.intranode.NcAdmission
 import bench.tilelang.deepep_v1.intranode.References.CachedNotifyCombinePatched
 import VeriTile.TileLang.Scale.NestedLaunchAt
 import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.Scale.BlocksCutMeta
+import VeriTile.TileLang.Scale.SyncCutMeta
+import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.intranode.References.NotifyDispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.DispatchPatched
+import bench.tilelang.deepep_v1.intranode.References.CachedDispatchPatched
 
 /-! #2804 F6b. Warp exchanges on the DeepEP sites, taken from the quoted references:
 `T.tvm_warp_shuffle` at K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`, K27 `DC:62` and K28
@@ -520,5 +525,345 @@ example (vals : Fin 32 → Int) (l l' : Fin 32) :
 #print axioms Nested.threadLaunchAt_start
 #print axioms Nested.threadLaunchAt_start_warp
 #print axioms Nested.threadLaunchAt_refused
+
+/-! ## Kernel-decided `K27Check 1 1 0` (#2804) -/
+
+private def k27Tid : Statement := .assign (.variable `tx) (.call `T.get_thread_binding [])
+private def k27ClearCall (n : Name) : Statement := .invoke `T.clear [.pos (.ident n)]
+private def k27Acq : Statement :=
+  .assign (.variable `barrier_acq) (.call `T.alloc_var [.pos (.string "int32")])
+private def k27Ld42 : Statement :=
+  .invoke `T.ld [.pos (.index `barrier_signal [.atIndex (.ident `tx)]),
+    .pos (.index `barrier_acq [.atIndex (.integer 0)]),
+    .keyword `sem (.string "acquire"), .keyword `scope (.string "sys")]
+private def k27If41 : Statement := .branch (.binary .lt (.ident `tx) (.ident `num_ranks)) [k27Ld42] []
+private def k27Sync43 : Statement := .invoke `T.sync_threads []
+
+private def k27Clear110 : List Statement :=
+  [Cursor.rendezvousCall Bool.false `barrier_signal, k27ClearCall `channel_head_idx,
+   k27ClearCall `channel_tail_idx, Cursor.rendezvousCall Bool.true `barrier_signal,
+   k27Acq, k27If41, k27Sync43]
+
+private def k27Scan110 : List Statement :=
+  [Statement.assign (Place.variable `channel_id) (Value.binary Binary.sub (Value.ident `bx) (Value.integer 1)),
+   Statement.assign (Place.variable `rank_id) (Value.binary Binary.floorDiv (Value.ident `tx) (Value.integer 32)),
+   Statement.assign (Place.variable `lane_id) (Value.binary Binary.mod (Value.ident `tx) (Value.integer 32)),
+   Statement.branch (Value.binary Binary.ge (Value.ident `rank_id) (Value.ident `num_ranks))
+     [Statement.invoke `T.thread_return []] [],
+   Statement.assign (Place.variable `tokens_per_channel)
+     (Value.call `T.ceildiv [Argument.pos (Value.ident `num_recv_tokens), Argument.pos (Value.ident `num_channels)]),
+   Statement.assign (Place.variable `token_start_idx)
+     (Value.call `T.min
+       [Argument.pos (Value.binary Binary.mul (Value.ident `tokens_per_channel) (Value.ident `channel_id)),
+        Argument.pos (Value.ident `num_recv_tokens)]),
+   Statement.assign (Place.variable `token_end_idx)
+     (Value.call `T.min
+       [Argument.pos (Value.binary Binary.add (Value.ident `token_start_idx) (Value.ident `tokens_per_channel)),
+        Argument.pos (Value.ident `num_recv_tokens)]),
+   Statement.assign (Place.variable `last_head) (Value.call `T.alloc_var [Argument.pos (Value.string "int32")]),
+   Statement.assign (Place.index `last_head [Index.atIndex (Value.integer 0)]) (Value.integer 33554432),
+   Statement.loop [`token_idx_tail] `T.serial
+     [Argument.pos (Value.binary Binary.sub (Value.ident `token_end_idx) (Value.integer 1)),
+      Argument.pos (Value.binary Binary.sub (Value.ident `token_start_idx) (Value.integer 1)),
+      Argument.pos (Value.neg (Value.integer 32))]
+     [Statement.assign (Place.variable `token_idx) (Value.binary Binary.sub (Value.ident `token_idx_tail) (Value.ident `lane_id)),
+      Statement.assign (Place.variable `current_head) (Value.call `T.alloc_var [Argument.pos (Value.string "int32")]),
+      Statement.branch (Value.binary Binary.ge (Value.ident `token_idx) (Value.ident `token_start_idx))
+        [Statement.invoke `T.ld
+          [Argument.pos (Value.index `send_head [Index.atIndex (Value.ident `token_idx), Index.atIndex (Value.ident `rank_id)]),
+           Argument.pos (Value.index `current_head [Index.atIndex (Value.integer 0)]),
+           Argument.keyword `nc (Value.boolean Bool.true)]]
+        [Statement.assign (Place.index `current_head [Index.atIndex (Value.integer 0)]) (Value.neg (Value.integer 1))],
+      Statement.assign (Place.variable `expected_head) (Value.call `T.alloc_var [Argument.pos (Value.string "int32")]),
+      Statement.assign (Place.index `expected_head [Index.atIndex (Value.integer 0)]) (Value.integer 0),
+      Statement.loop [`j] `T.serial
+        [Argument.pos (Value.call `T.min
+          [Argument.pos (Value.integer 32),
+           Argument.pos (Value.binary Binary.add
+             (Value.binary Binary.sub (Value.ident `token_idx_tail) (Value.ident `token_start_idx))
+             (Value.integer 1))])]
+        [dc62,
+         Statement.branch (Value.binary Binary.lt (Value.ident `head) (Value.integer 0))
+           [Statement.branch (Value.binary Binary.eq (Value.ident `lane_id) (Value.ident `j))
+             [Statement.assign (Place.index `expected_head [Index.atIndex (Value.integer 0)])
+               (Value.binary Binary.sub (Value.neg (Value.index `last_head [Index.atIndex (Value.integer 0)])) (Value.integer 1))]
+             []]
+           [Statement.assign (Place.index `last_head [Index.atIndex (Value.integer 0)]) (Value.ident `head)]],
+      Statement.branch
+        (Value.binary Binary.and
+          (Value.binary Binary.lt (Value.index `current_head [Index.atIndex (Value.integer 0)]) (Value.integer 0))
+          (Value.binary Binary.ge (Value.ident `token_idx) (Value.ident `token_start_idx)))
+        [Statement.assign
+          (Place.index `send_head [Index.atIndex (Value.ident `token_idx), Index.atIndex (Value.ident `rank_id)])
+          (Value.index `expected_head [Index.atIndex (Value.integer 0)])]
+        []]]
+
+private def k27Bx0 : Value := .binary .eq (.ident `bx) (.integer 0)
+private def k27Code110 : List Statement := [k27Tid, .branch k27Bx0 k27Clear110 k27Scan110]
+
+private def k27Allocs110 : List Allocation :=
+  [⟨`barrier_acq, .var (.string "int32") none⟩, ⟨`last_head, .var (.string "int32") none⟩,
+   ⟨`current_head, .var (.string "int32") none⟩, ⟨`expected_head, .var (.string "int32") none⟩]
+
+-- Check that the literal AST matches `CachedNotifyCombinePatched.program.threadBody` exactly.
+#guard match VeriTile.Bench.References.CachedNotifyCombinePatched.program.threadBody with
+  | .ok b => b == ⟨k27Allocs110, k27Code110⟩
+  | .error _ => Bool.false
+
+/-- Launch facts + generated K27 body for `N = 1, C = 1, M = 0` (`threadsOf 1 = 128`). -/
+private def k27GenBody110 : List Statement :=
+  [fact `num_ranks 1, fact `num_channels 1, fact `num_recv_tokens 0,
+    SyncCut.declareThreads 128] ++ BlocksCut.declare `barrier_signal 0 128 ++ k27Code110
+
+private def checkOk1Empty : Except String (Nat × List Value) → Bool
+  | .ok (1, []) => Bool.true
+  | _ => Bool.false
+
+private theorem checkOk1Empty_eq {x : Except String (Nat × List Value)}
+    (h : checkOk1Empty x = Bool.true) : x = .ok (1, []) := by
+  cases x with
+  | error _ => cases h
+  | ok p =>
+    rcases p with ⟨n, ps⟩
+    cases n with
+    | zero => cases h
+    | succ m =>
+      cases m with
+      | succ _ => cases h
+      | zero =>
+        cases ps with
+        | nil => rfl
+        | cons _ _ => cases h
+
+private def checkErrEq (msg : String) : Except String (Nat × List Value) → Bool
+  | .error e => e == msg
+  | .ok _ => Bool.false
+
+private theorem checkErrEq_eq {msg : String} {x : Except String (Nat × List Value)}
+    (h : checkErrEq msg x = Bool.true) : x = .error msg := by
+  cases x with
+  | ok _ => cases h
+  | error e =>
+    simp only [checkErrEq, beq_iff_eq] at h
+    rw [h]
+
+/-- Kernel-decided `WarpShuffle.check` at thread `0` of K27 `(N=1, C=1, M=0)`. -/
+theorem k27_check_110_tx0 :
+    WarpShuffle.check 0 [128, 1, 1] 0 k27GenBody110 = .ok (1, []) :=
+  checkOk1Empty_eq (by decide +kernel)
+
+/-- Kernel-decided syntactic thread-independence of K27 `(N=1, C=1, M=0)`. -/
+theorem k27_threadIndep_110 :
+    WarpShuffle.threadIndepL k27GenBody110 = Bool.true := by
+  decide +kernel
+
+/-- The kernel decides `K27Check 1 1 0` across all 128 threads: thread `0` is decided in the
+kernel (`k27_check_110_tx0`), and `WarpShuffle.check_indep_of_ok` transports it to every `tx < 128`. -/
+theorem k27_check_110_kernel :
+    ∀ tx, tx < 128 → WarpShuffle.check 0 [128, 1, 1] tx k27GenBody110 = .ok (1, []) :=
+  fun _ _ => WarpShuffle.check_indep_of_ok k27_threadIndep_110 k27_check_110_tx0
+
+/-- Negative control decided in the kernel: `DC:62` guarded by lane-divergent `lane_id < 16`
+is refused with `WarpShuffle.divergentRefusal`. -/
+private def k27GenBody110Divergent : List Statement :=
+  [fact `num_ranks 1, fact `num_channels 1, fact `num_recv_tokens 0,
+    SyncCut.declareThreads 128] ++ BlocksCut.declare `barrier_signal 0 128 ++
+    [k27Tid, .branch k27Bx0 k27Clear110
+      [Statement.assign (Place.variable `lane_id) (Value.binary Binary.mod (Value.ident `tx) (Value.integer 32)),
+       Statement.assign (Place.variable `current_head) (Value.call `T.alloc_var [Argument.pos (Value.string "int32")]),
+       Statement.assign (Place.index `current_head [Index.atIndex (Value.integer 0)]) (Value.integer 0),
+       Statement.branch (Value.binary Binary.lt (Value.ident `lane_id) (Value.integer 16)) [dc62] []]]
+
+theorem k27_check_110_divergent_refused :
+    WarpShuffle.check 0 [128, 1, 1] 0 k27GenBody110Divergent = .error WarpShuffle.divergentRefusal :=
+  checkErrEq_eq (by decide +kernel)
+
+#axiomsClean WarpShuffle.valueEq_iff
+#axiomsClean WarpShuffle.valueListEq_iff
+#axiomsClean WarpShuffle.argListEq_iff
+#axiomsClean WarpShuffle.indexListEq_iff
+#axiomsClean WarpShuffle.check_indep_of_ok
+#axiomsClean k27_check_110_tx0
+#axiomsClean k27_threadIndep_110
+#axiomsClean k27_check_110_kernel
+#axiomsClean k27_check_110_divergent_refused
+
+#print axioms WarpShuffle.valueEq_iff
+#print axioms WarpShuffle.check_indep_of_ok
+#print axioms k27_check_110_tx0
+#print axioms k27_check_110_kernel
+#print axioms k27_check_110_divergent_refused
+
+/-! ## F14 cell-form `T.tvm_warp_shuffle` (#2804 P4, K25 `DD:440`/`DD:442`, K26 `DD:682`/`DD:684`) -/
+
+private def dd440Cell : Statement :=
+  .assign (.index `total_offset [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `total_offset [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+private def dd442Cell : Statement :=
+  .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `num_tokens_to_recv [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+-- Both quoted F14 generated bodies (K25 `DD:440`/`DD:442` and K26 `DD:682`/`DD:684`) contain the
+-- cell-form shuffles; `WarpShuffle.rewrite` counts both sites and removes every `T.tvm_warp_shuffle`.
+private def k25GenCode : List Statement :=
+  match VeriTile.Bench.References.DispatchPatched.programP1P2.threadBody with
+  | .ok b => b.code
+  | .error _ => []
+
+private def k26GenCode : List Statement :=
+  match VeriTile.Bench.References.CachedDispatchPatched.programP1.threadBody with
+  | .ok b => b.code
+  | .error _ => []
+
+#guard (find (· == dd440Cell) k25GenCode).isSome
+#guard (find (· == dd442Cell) k25GenCode).isSome
+#guard (WarpShuffle.rewrite k25GenCode).2 == 2
+#guard !calls `T.tvm_warp_shuffle (WarpShuffle.rewrite k25GenCode).1
+#guard (find (· == .assign (.index `total_offset [.atIndex (.integer 0)]) (WarpShuffle.received 0))
+  (WarpShuffle.rewrite k25GenCode).1).isSome
+#guard (find (· == .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)]) (WarpShuffle.received 1))
+  (WarpShuffle.rewrite k25GenCode).1).isSome
+
+#guard (find (· == dd440Cell) k26GenCode).isSome
+#guard (find (· == dd442Cell) k26GenCode).isSome
+#guard (WarpShuffle.rewrite k26GenCode).2 == 2
+#guard !calls `T.tvm_warp_shuffle (WarpShuffle.rewrite k26GenCode).1
+
+-- #2987 F1 (8108028278): a cell store whose shuffle operand is a DIFFERENT cell `y[0]` stays
+-- outside the admitted forms (DL-153); `(WarpShuffle.rewrite [s]).2 == 0` (catches mutation M5).
+private def dd440DiffOperandCell : Statement :=
+  .assign (.index `buf [.atIndex (.integer 0)])
+    (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+      .pos (.index `y [.atIndex (.integer 0)]), .pos (.integer 0),
+      .pos (.integer 32), .pos (.integer 32)])
+
+theorem k25_dd440_diff_operand_not_site :
+    (WarpShuffle.rewrite [dd440DiffOperandCell]).2 = 0 := by
+  decide +kernel
+
+-- #2987 F2 (8108028278): on the generated K25 body (`DispatchPatched.programP1P2.threadBody`),
+-- F14's zero store (`zeroDecls`) initializes `total_offset[0]` on lane 0 regardless of election,
+-- so `WarpShuffle.check` passes at `ℓ = 7` as well as `ℓ = 0`; the `ℓ = 0` dependence on the
+-- generated body is carried by DL-152 alone (unlike hand-written `k25Dd440CellBody` below).
+#guard match WarpShuffle.check 0 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+#guard match WarpShuffle.check 7 [768, 1, 1] 0 k25GenCode with
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+
+/-- Minimal K25 `DD:440`/`DD:442` F14 cell body without `zeroDecls`: `total_offset` and
+`num_tokens_to_recv` are stored only under `T.shuffle_elect(32)` before the lane-0 broadcast. -/
+private def k25Dd440CellBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.variable `num_tokens_to_recv) (.call `T.alloc_var [.pos (.string "int32")]),
+   .branch (.call `T.shuffle_elect [.pos (.integer 32)])
+     [.assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+      .assign (.index `num_tokens_to_recv [.atIndex (.integer 0)]) (.integer 2)] [],
+   dd440Cell,
+   .update (.index `total_offset [.atIndex (.integer 0)]) .add (.integer 4),
+   dd442Cell]
+
+private def k25Dd440UnstoredBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   dd440Cell]
+
+private def k25Dd440DivergentBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+   .branch (.binary .lt (.ident `lane_id) (.integer 16)) [dd440Cell] []]
+
+private def k25Dd440DynamicLaneBody : List Statement :=
+  [.assign (.variable `tx) (.call `T.get_thread_binding []),
+   .assign (.variable `j) (.integer 0),
+   .assign (.variable `total_offset) (.call `T.alloc_var [.pos (.string "int32")]),
+   .assign (.index `total_offset [.atIndex (.integer 0)]) (.integer 1),
+   .assign (.index `total_offset [.atIndex (.integer 0)])
+     (.call `T.tvm_warp_shuffle [.pos (.neg (.integer 1)),
+       .pos (.index `total_offset [.atIndex (.integer 0)]), .pos (.ident `j),
+       .pos (.integer 32), .pos (.integer 32)])]
+
+private def checkOk2Empty : Except String (Nat × List Value) → Bool
+  | .ok (2, []) => Bool.true
+  | _ => Bool.false
+
+private theorem checkOk2Empty_eq {x : Except String (Nat × List Value)}
+    (h : checkOk2Empty x = Bool.true) : x = .ok (2, []) := by
+  cases x with
+  | error _ => cases h
+  | ok p =>
+    rcases p with ⟨n, ps⟩
+    cases n with
+    | zero => cases h
+    | succ m =>
+      cases m with
+      | zero => cases h
+      | succ k =>
+        cases k with
+        | succ _ => cases h
+        | zero =>
+          cases ps with
+          | nil => rfl
+          | cons _ _ => cases h
+
+theorem k25_dd440_cell_check_lane0 :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_check_lane1 :
+    WarpShuffle.check 0 [768, 1, 1] 1 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_check_warp1_lane0 :
+    WarpShuffle.check 0 [768, 1, 1] 32 k25Dd440CellBody = .ok (2, []) :=
+  checkOk2Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_unstored_refused :
+    (WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440UnstoredBody).isOk = Bool.false := by
+  decide +kernel
+
+#guard errorOf (WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440UnstoredBody) ==
+  "warp exchange source lane 0 reads total_offset before its first store"
+
+theorem k25_dd440_cell_divergent_refused :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440DivergentBody =
+      .error WarpShuffle.divergentRefusal :=
+  checkErrEq_eq (by decide +kernel)
+
+theorem k25_dd440_cell_partial_warp_refused :
+    WarpShuffle.check 0 [48, 1, 1] 0 k25Dd440CellBody =
+      .error "warp exchange needs whole warps" :=
+  checkErrEq_eq (by decide +kernel)
+
+theorem k25_dd440_cell_lit_lane_not_indep :
+    WarpShuffle.threadIndepL [dd440Cell] = Bool.false := by
+  decide +kernel
+
+theorem k25_dd440_cell_dynamic_lane_tx0 :
+    WarpShuffle.check 0 [768, 1, 1] 0 k25Dd440DynamicLaneBody = .ok (1, []) :=
+  checkOk1Empty_eq (by decide +kernel)
+
+theorem k25_dd440_cell_dynamic_lane_indep :
+    ∀ tx, tx < 768 → WarpShuffle.check 0 [768, 1, 1] tx k25Dd440DynamicLaneBody = .ok (1, []) :=
+  fun _ _ => WarpShuffle.check_indep_of_ok (by decide +kernel) k25_dd440_cell_dynamic_lane_tx0
+
+#axiomsClean k25_dd440_diff_operand_not_site
+#axiomsClean k25_dd440_cell_check_lane0
+#axiomsClean k25_dd440_cell_check_lane1
+#axiomsClean k25_dd440_cell_check_warp1_lane0
+#axiomsClean k25_dd440_cell_unstored_refused
+#axiomsClean k25_dd440_cell_divergent_refused
+#axiomsClean k25_dd440_cell_partial_warp_refused
+#axiomsClean k25_dd440_cell_lit_lane_not_indep
+#axiomsClean k25_dd440_cell_dynamic_lane_indep
 
 end TileScaleWarpShuffleTests
