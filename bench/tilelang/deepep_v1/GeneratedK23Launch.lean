@@ -3682,9 +3682,8 @@ theorem stop_unit68 (v : Nat) : Unroll.stop [] (Unroll.unit `i v body68) = Bool.
     Cursor.site]
 
 
-/-- `dynPlan` from its three parts (stated on an abstract plan, so the kernel never evaluates the
-range check on a concrete one). -/
 open private checkNonLiteralSteps from VeriTile.TileLang.Scale.CursorLoop in
+/-- Round 83. Literal loop steps pass `dynPlan`'s step check. -/
 theorem checkSteps_lit {f : Expr.Frame} : ∀ rs : List LoopRange,
     rs.all (fun r => Unroll.literalStep r.step) = Bool.true → checkNonLiteralSteps f rs = .ok ()
   | [], _ => rfl
@@ -3692,6 +3691,8 @@ theorem checkSteps_lit {f : Expr.Frame} : ∀ rs : List LoopRange,
     simp only [List.all_cons, Bool.and_eq_true] at h
     simp [checkNonLiteralSteps, h.1, checkSteps_lit rs h.2, bind, Except.bind, pure, Except.pure]
 
+/-- `dynPlan` from its parts (stated on an abstract plan, so the kernel never evaluates the
+range check on a concrete one; round 83: with literal steps, `h4`). -/
 theorem dynPlan_of {l : LoopForm} {i : Name} {f : Expr.Frame} {P : List (List (Name × Expr.Scalar))}
     {vs : List Nat} (h1 : loopPlan f l = .ok P) (h2 : f.fixed.contains i = Bool.false)
     (h3 : Unroll.natValues i P = some vs)
