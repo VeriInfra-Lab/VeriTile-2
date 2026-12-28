@@ -2380,7 +2380,7 @@ private def k27RealRosterEnv : Dist.Launch Unit where
   program a := ⟨fun _ => ⟨a, fun _ => none, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
   start _ := none
   symm _ := Bool.false
-  reach := ShmemReach.global
+  reach := .global
   gridRank := fun _ => 0
   abstractInitial := fun _ => 0
   roster := fun
