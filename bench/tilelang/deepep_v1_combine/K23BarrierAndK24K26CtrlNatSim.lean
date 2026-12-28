@@ -307,6 +307,24 @@ private theorem chunkEnd_pos {S : ExtRingSchema} {rem b : Nat} (hb : b * S.chunk
 
 /-- Helper: one `Fire.wait` / `Fire.load` / `Fire.store` step on a singleton emission of
 `memExtRingLaunch S repairedExtVariant` transfers 1-to-1 in BOTH directions under `MemExtSimInv`! -/
+private theorem memExtSenderEnterChunk_ok (S : MemExtRingSchema) (routed : List (Fin S.numTokens)) (b : Nat) :
+    match memExtSenderEnterChunk S repairedExtVariant routed b with
+    | .sWaitHead _ b' => S.ringCap < (b' + 1) * S.chunk
+    | .rExt _ => False
+    | _ => True := by
+  unfold memExtSenderEnterChunk
+  by_cases h1 : b * S.chunk < routed.length
+  · rw [if_pos h1]
+    by_cases h2 : S.ringCap < (b + 1) * S.chunk
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = true := by
+        simp [repairedExtVariant, h2]
+      rw [if_pos h2b]; exact h2
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = false := by
+        simp [repairedExtVariant, h2]
+      rw [if_neg (by simp [h2b])]
+      by_cases h3 : 0 < S.numFields <;> simp [h3]
+  · rw [if_neg h1]; trivial
+
 private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
     (hSlotNotCtrl : ∀ c s d slot fld, ¬ IsExtCtrlAddrPred (S.slotAddr c s d slot fld))
     {s₁ s₂ s₁' : Config (MemExtPC S.numTokens)} {ch : Choice}
@@ -490,9 +508,7 @@ private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
                         (fun b _ => memExtSimCursorOk_putCell S b _ (hInv.cur_ok b) _ _)
                         (by
                           simp only [MemExtSimCursorOk, hB, and_self, ↓reduceIte, hEv]
-                          try trivial
-                          try (unfold memExtSenderEnterChunk; split_ifs with h1 h2 <;>
-                            first | trivial | (dsimp only; omega))))
+                          first | trivial | exact memExtSenderEnterChunk_ok S routed 0))
                 | sWaitHead routed b =>
                   simp only [memExtSenderNext] at hNx; cases hNx
                   have hCapLt : S.ringCap < (b + 1) * S.chunk := hSW routed b rfl
@@ -523,8 +539,7 @@ private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
                       (fun b' _ => memExtSimCursorOk_putCell S b' _ (hInv.cur_ok b') _ _)
                       (by
                         simp only [MemExtSimCursorOk, hB, and_self, ↓reduceIte, hEv]
-                        unfold memExtSenderEnterChunk
-                        split_ifs with h1 h2 <;> first | trivial | (dsimp only; omega))
+                        exact memExtSenderEnterChunk_ok S routed (b + 1))
                 | rExt _ | done => simp [memExtSenderNext] at hNx
               · -- Receiver fire
                 obtain ⟨rpc, hNx, hStartEq, hEndEq, hTailLt⟩ := hWait
@@ -607,14 +622,14 @@ private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
                       (by simp [MemExtSimCursorOk, hB, hEv])
                 | rStOut baseOff rem b k' f val =>
                   simp only [extRecvNext, mapNextExt] at hNx
-                  split_ifs at hNx with hf
-                  cases hNx
-                  cases hFire with
-                  | store =>
-                    exact hFinish (hInv.pend2 ▸ Fire.store _ _ _ _) rfl
-                      (hInv.mem_sim.putCell _ _)
-                      (fun b' _ => memExtSimCursorOk_putCell S b' _ (hInv.cur_ok b') _ _)
-                      (by simp only [MemExtSimCursorOk, hB, and_self, ↓reduceIte, hEv]; split_ifs <;> try trivial)
+                  split_ifs at hNx with hf <;> (
+                    cases hNx
+                    cases hFire with
+                    | store =>
+                      exact hFinish (hInv.pend2 ▸ Fire.store _ _ _ _) rfl
+                        (hInv.mem_sim.putCell _ _)
+                        (fun b' _ => memExtSimCursorOk_putCell S b' _ (hInv.cur_ok b') _ _)
+                        (by simp only [MemExtSimCursorOk, hB, and_self, ↓reduceIte, hEv]; try split_ifs <;> trivial))
                 | rStHead baseOff rem b =>
                   simp only [extRecvNext, mapNextExt] at hNx; cases hNx
                   cases hFire with
@@ -635,6 +650,24 @@ private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
 
 /-- Reverse single-step simulation: a step on `s₂` (`.of .nat 0` control memory) transfers 1-to-1
 back to a step on `s₁` (raw `.of .int 0` control memory) under the exact same `MemExtSimInv`! -/
+private theorem memExtSenderEnterChunk_ok (S : MemExtRingSchema) (routed : List (Fin S.numTokens)) (b : Nat) :
+    match memExtSenderEnterChunk S repairedExtVariant routed b with
+    | .sWaitHead _ b' => S.ringCap < (b' + 1) * S.chunk
+    | .rExt _ => False
+    | _ => True := by
+  unfold memExtSenderEnterChunk
+  by_cases h1 : b * S.chunk < routed.length
+  · rw [if_pos h1]
+    by_cases h2 : S.ringCap < (b + 1) * S.chunk
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = true := by
+        simp [repairedExtVariant, h2]
+      rw [if_pos h2b]; exact h2
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = false := by
+        simp [repairedExtVariant, h2]
+      rw [if_neg (by simp [h2b])]
+      by_cases h3 : 0 < S.numFields <;> simp [h3]
+  · rw [if_neg h1]; trivial
+
 private theorem memExtRingLaunch_step_sim_bwd (S : MemExtRingSchema)
     (hSlotNotCtrl : ∀ c s d slot fld, ¬ IsExtCtrlAddrPred (S.slotAddr c s d slot fld))
     {s₁ s₂ s₂' : Config (MemExtPC S.numTokens)} {ch : Choice}
@@ -740,14 +773,13 @@ private theorem memExtRingLaunch_step_sim_bwd (S : MemExtRingSchema)
                     cases pc <;> simp only [memExtSenderNext] at hNx
                     all_goals (try split_ifs at hNx) <;> cases hNx
                     all_goals try simp [mLdCell, mStNat, mStInt, mStCell, mWaitGe] at *
-                    have := hSW _ _ rfl; simp [Cmp.holds]; omega
+                    all_goals (try simp [Cmp.holds]; try omega)
                   · obtain ⟨rpc, hNx, _, _, hTailLt⟩ := hWait
                     cases rpc <;> simp only [extRecvNext, mapNextExt] at hNx
                     all_goals (try split_ifs at hNx) <;> cases hNx
                     all_goals try simp [eLdCell, eStNat, eStInt, eStCell, eWaitNeZero, eWaitGe] at *
-                    · simp [Cmp.holds]
-                    · simp [Cmp.holds]
-                    · have := chunkEnd_pos (hTailLt _ _ _ rfl); simp [Cmp.holds]; omega
+                    all_goals try simp [Cmp.holds]
+                    all_goals (try have := chunkEnd_pos hTailLt; try simp [Cmp.holds]; try omega)
           obtain ⟨p, rfl, hZero⟩ := hWaitProps
           have hRead1 := (hInv.mem_sim.wait_word_iff hZero old).mpr ⟨hRead, hEn⟩
           exact hLiftFire (hInv.pend1 ▸ Fire.wait _ (.word p) cmp n m old (by simpa [Machine.count?] using hRead1.1) hRead1.2)
@@ -1025,13 +1057,14 @@ theorem rowMajorSHCachedDispatch_intZeroSim_run_fwd (E : ExtendedDispatchParams)
   have hInitEq : φ.mapConfig ((memExtRingLaunch (memExtK26Schema E) repairedExtVariant).initial
       ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₂)) =
       (rowMajorSHCachedDispatchLaunch E repairedExtVariant).initial σ₂ := by
-    have hMapInit : φ.mapState (φ.symm.mapState σ₂) = σ₂ := by
-      cases σ₂; simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap]
+    have hMapInit : φ.mapState ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₂) = σ₂ := by
+      cases σ₂; simp [φ, AddrBij.mapState, AddrBij.symm, transportStateUnderMap]
     simp only [AddrBij.mapConfig, Launch.initial, renameLaunchAddrs, rowMajorSHCachedDispatchLaunch,
-      memRoutedExtCachedDispatchLaunch, hMapInit]
+      memRoutedExtCachedDispatchLaunch, hMapInit, List.map_nil]
     congr 1
     funext a
     cases (memExtRingLaunch (memExtK26Schema E) repairedExtVariant).start a <;> rfl
+  change Run (rowMajorSHCachedDispatchLaunch E repairedExtVariant) _ sched _ at hRun2
   rw [hInitEq] at hRun2
   have hMapF1 : φ.mapConfig (φ.symm.mapConfig f₁) = f₁ := by
     cases f₁; simp [AddrBij.mapConfig, AddrBij.mapState, AddrBij.symm, transportStateUnderMap,
@@ -1088,13 +1121,14 @@ theorem rowMajorSHCachedDispatch_intZeroSim_run_bwd (E : ExtendedDispatchParams)
   have hInitEq : φ.mapConfig ((memExtRingLaunch (memExtK26Schema E) repairedExtVariant).initial
       ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₁)) =
       (rowMajorSHCachedDispatchLaunch E repairedExtVariant).initial σ₁ := by
-    have hMapInit : φ.mapState (φ.symm.mapState σ₁) = σ₁ := by
-      cases σ₁; simp [AddrBij.mapState, AddrBij.symm, transportStateUnderMap]
+    have hMapInit : φ.mapState ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₁) = σ₁ := by
+      cases σ₁; simp [φ, AddrBij.mapState, AddrBij.symm, transportStateUnderMap]
     simp only [AddrBij.mapConfig, Launch.initial, renameLaunchAddrs, rowMajorSHCachedDispatchLaunch,
-      memRoutedExtCachedDispatchLaunch, hMapInit]
+      memRoutedExtCachedDispatchLaunch, hMapInit, List.map_nil]
     congr 1
     funext a
     cases (memExtRingLaunch (memExtK26Schema E) repairedExtVariant).start a <;> rfl
+  change Run (rowMajorSHCachedDispatchLaunch E repairedExtVariant) _ sched _ at hRun1
   rw [hInitEq] at hRun1
   have hMapF2 : φ.mapConfig (φ.symm.mapConfig f₂) = f₂ := by
     have := φ.symm.mapConfig_symm_eq f₂; simpa [AddrBij.symm] using this.symm
@@ -1240,16 +1274,18 @@ theorem neg_intZeroSim_waitGeZero_not_completes (p : Addr) (σ₀ : DistState) :
         (by simp [s0, L, Launch.initial, waitGeZeroLaunch]) rfl rfl (fun _ hp => by simp [idleSegment] at hp) rfl
       simpa [s1, e, L, waitGeZeroLaunch, idleSegment, Next.cursor, s0, Launch.initial] using hRaw
     have h2 : step L s1 (.agent (.rank 0)) s2 := by
-      refine step.fire (by simp [s1, Function.update])
-        (by intro x hx; simp only [List.mem_singleton] at hx; subst hx; exact agent_within_self _) ?_
-      refine FireGroup.cons
-        (fun k q m hm => by simp [e, Event.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, L, waitGeZeroLaunch])
-        (fun _ _ _ _ ⟨t, hP, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hP)
-        (by simp [PendingFence, PendingArrival, e, s1, s0, Launch.initial])
-        (Fire.wait (.rank 0) (.word p) .ge 0 (.atomic .sys .acquire) 0
-          (by simp [Machine.count?, s1, s0, Launch.initial, DistState.putCell, MemCell.readAs, MemCell.of])
-          (by simp [Cmp.holds]))
-        (FireGroup.nil _)
+      have hAt : s1.pc (.rank 0) = some (.waiting e [] (fun _ => .done)) := by simp [s1]
+      have hRaw := step.fire hAt
+        (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+        (FireGroup.cons
+          (fun k q m hm => by simp [e, Event.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, L, waitGeZeroLaunch])
+          (fun _ _ _ _ ⟨t, hP, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hP)
+          (by simp [PendingFence, PendingArrival, e, s1, s0, Launch.initial])
+          (Fire.wait (.rank 0) (.word p) .ge 0 (.atomic .sys .acquire) 0
+            (by simp [Machine.count?, s1, s0, Launch.initial, DistState.putCell, MemCell.readAs, MemCell.of])
+            (by simp [Cmp.holds]))
+          (FireGroup.nil _))
+      simpa [s2, s1, s0, e] using hRaw
     have h3 : step L s2 (.agent (.rank 0)) s3 := by
       have hRaw := step.segment (l := L) (s := s2) (a := .rank 0) (pc := .done) (seg := idleSegment (.rank 0)) (mem := s2.mem)
         (by simp [s2]) rfl rfl (fun _ hp => by simp [idleSegment] at hp) rfl
@@ -1686,8 +1722,9 @@ private theorem k24Int32Inv_step (N C : Nat) (σ₀ : DistState) {s s' : Config 
                   cases hC : s.pc (k24Int32Agent r') with
                   | none =>
                     rw [hC] at hOld
-                    exact ⟨hOld.1, fun j hj => by simp [DistState.putCell, hNeGlob _ (k24Int32CtrlAddrAt_space N j r')]; exact hOld.2.1 j hj,
-                      fun t ht n hn => by simp [DistState.putCell, hNeGlob ⟨.global r', ⟨"barrier_signal"⟩, t⟩ rfl]; exact hOld.2.2 t ht n hn⟩
+                    exact ⟨hOld.1,
+                      fun j hj => by simp only [k24Int32OptionALaunch, canonicalCellWrites]; rw [DistState.cell_putCell_ne _ (hNeGlob _ (k24Int32CtrlAddrAt_space N j r'))]; exact hOld.2.1 j hj,
+                      fun t ht n hn => by simp only [k24Int32OptionALaunch, canonicalCellWrites]; rw [DistState.cell_putCell_ne _ (hNeGlob ⟨.global r', ⟨"barrier_signal"⟩, t⟩ rfl)]; exact hOld.2.2 t ht n hn⟩
                   | some cur =>
                     rw [hC] at hOld
                     cases cur with
@@ -1748,7 +1785,8 @@ private theorem k24Int32Inv_step (N C : Nat) (σ₀ : DistState) {s s' : Config 
                   by_cases hNext : t0 + 1 < N
                   · rw [if_pos hNext]
                     exact ⟨hNext, hSt.2.1, hCtrl, hDoneT, fun t' h1 h2 => by
-                      simp [DistState.putCell, show t' ≠ t0 by omega]; exact hSt.2.2.2.2 t' (by omega) h2⟩
+                      simp only [k24Int32OptionALaunch, canonicalCellWrites]
+                      rw [DistState.cell_putCell_ne _ (fun hEq => by injection hEq with _ _ ht; omega)]; exact hSt.2.2.2.2 t' (by omega) h2⟩
                   · rw [if_neg hNext]
                     exact ⟨hSt.2.1, hCtrl, fun t' ht' n hn => hDoneT t' (by omega) n hn⟩
                 · have hne : k24Int32Agent r' ≠ k24Int32Agent r := fun h => hrr (k24Int32Agent_inj h)
@@ -1775,8 +1813,9 @@ private theorem k24Int32Inv_step (N C : Nat) (σ₀ : DistState) {s s' : Config 
                   cases hC : s.pc (k24Int32Agent r') with
                   | none =>
                     rw [hC] at hOld
-                    exact ⟨hOld.1, fun j hj => by simp [DistState.putCell, hNeGlob _ (k24Int32CtrlAddrAt_space N j r')]; exact hOld.2.1 j hj,
-                      fun t ht n hn => by simp [DistState.putCell, hNeGlob ⟨.global r', ⟨"barrier_signal"⟩, t⟩ rfl]; exact hOld.2.2 t ht n hn⟩
+                    exact ⟨hOld.1,
+                      fun j hj => by simp only [k24Int32OptionALaunch, canonicalCellWrites]; rw [DistState.cell_putCell_ne _ (hNeGlob _ (k24Int32CtrlAddrAt_space N j r'))]; exact hOld.2.1 j hj,
+                      fun t ht n hn => by simp only [k24Int32OptionALaunch, canonicalCellWrites]; rw [DistState.cell_putCell_ne _ (hNeGlob ⟨.global r', ⟨"barrier_signal"⟩, t⟩ rfl)]; exact hOld.2.2 t ht n hn⟩
                   | some cur =>
                     rw [hC] at hOld
                     cases cur with
@@ -1863,15 +1902,25 @@ private theorem k24Int32Inv_run (N C : Nat) (σ₀ : DistState) {sched : Schedul
     | cons hSt _ ih => exact ih (k24Int32Inv_step N C σ₀ hI hSt)
   exact hGo hRun (k24Int32Inv_init N C σ₀)
 
+private theorem k24IdleSegment_sound (a : Agent) : (idleSegment a).FootprintSound where
+  frame σ σ' hRun p _ := by
+    simp only [idleSegment, Option.some.injEq] at hRun
+    subst hRun; rfl
+  reads_determine _ _ _ := rfl
+  confined σ σ' hRun := by
+    simp only [idleSegment, Option.some.injEq] at hRun
+    subst hRun
+    refine ⟨⟨σ.view a, ?_⟩, fun _ _ _ => rfl⟩
+    cases a with
+    | rank _ => rfl
+    | cta c => exact (DistState.setBlock_block σ c.rank c.pid).symm
+    | group c g => exact (DistState.setSubView_subView σ (.group c g)).symm
+    | thread c g t => exact (DistState.setSubView_subView σ (.thread c g t)).symm
+
 theorem k24Int32OptionA_soundLaunch (N C : Nat) :
     SoundLaunch (k24Int32OptionALaunch N C) where
   localNext _ _ _ _ _ _ := rfl
-  footprints a _ :=
-    ⟨fun _ _ h _ _ => by simp [k24Int32OptionALaunch, idleSegment] at h; subst h; rfl,
-     fun _ _ h => by simp [k24Int32OptionALaunch, idleSegment] at h; subst h; rfl,
-     fun _ _ _ hsl => ⟨rfl, rfl, fun _ h => by
-       simp [k24Int32OptionALaunch, idleSegment] at h; subst h
-       exact ⟨_, rfl, fun _ hp => by simp [k24Int32OptionALaunch, idleSegment] at hp, hsl⟩⟩⟩
+  footprints a _ := k24IdleSegment_sound a
   pidLength a c hS hC := by
     simp only [k24Int32OptionALaunch] at hS ⊢
     cases a with
@@ -2000,11 +2049,11 @@ theorem k24Int32OptionA_soundLaunch (N C : Nat) :
       intro s g sc hR hI hRD
       induction hR with
       | nil => exact hRD
-      | cons hSt _ ih =>
+      | @cons s0 s1 g0 ch0 sc0 hSt _ ih =>
         apply ih (k24Int32Inv_step N C σ₀ hI hSt)
         cases hSt with
         | segment =>
-          have hTr : ({ s with history := s.history ++ [.segment _ ∅ ∅], pc := _ } : Config K24Int32PC).trace = s.trace := by
+          have hTr : ({ s0 with history := s0.history ++ [.segment _ _ _], pc := _ } : Config K24Int32PC).trace = s0.trace := by
             simp [Machine.trace, List.filterMap_append, Occurrence.event?]
           simpa [hTr] using hRD
         | @deliver pre _ _ _ _ hP => rw [hI.pending_nil] at hP; cases pre <;> cases hP
@@ -2018,33 +2067,20 @@ theorem k24Int32OptionA_soundLaunch (N C : Nat) :
               cases hRest with
               | nil =>
                 intro pre x post hEq c hc
-                have hTrEq : s.trace ++ [(h.actor, h.event)] = pre ++ x :: post := by
-                  simpa [Machine.trace, List.filterMap_append, Occurrence.event?] using hEq.symm
+                have hTrEq : s0.trace ++ [(h.actor, h.event)] = pre ++ x :: post := by
+                  simpa [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?] using hEq
                 cases post with
                 | cons y ys =>
-                  -- `x` lies inside `s.trace`, so reuse `hRD`!
-                  have hSplit : ∃ post', s.trace = pre ++ x :: post' := by
-                    have hLast := List.append_eq_append_iff.mp (show s.trace ++ [(h.actor, h.event)] = (pre ++ [x]) ++ (y :: ys) by simpa [List.append_assoc] using hTrEq)
-                    rcases hLast with ⟨as, hs1, hs2⟩ | ⟨bs, hs1, hs2⟩
-                    · cases as with
-                      | nil => simp at hs2; cases hs2
-                      | cons a0 as0 =>
-                        have hlen := congrArg List.length hs2; simp at hlen
-                        -- `as = a0 :: as0`, `pre ++ [x] ++ as = s.trace`? Wait: `s.trace = pre ++ x :: post'`!
-                        have hDrop : s.trace = pre ++ x :: (y :: ys).dropLast := by
-                          have h1 := congrArg List.dropLast hTrEq
-                          simpa [List.dropLast_append_of_ne_nil, List.append_assoc] using h1
-                        exact ⟨(y :: ys).dropLast, hDrop⟩
-                    · have hDrop : s.trace = pre ++ x :: (y :: ys).dropLast := by
-                        have h1 := congrArg List.dropLast hTrEq
-                        simpa [List.dropLast_append_of_ne_nil, List.append_assoc] using h1
-                      exact ⟨(y :: ys).dropLast, hDrop⟩
-                  obtain ⟨post', hSp⟩ := hSplit
-                  exact hRD pre x post' hSp c hc
+                  have hDrop : s0.trace = pre ++ x :: (y :: ys).dropLast := by
+                    have h1 := congrArg List.dropLast hTrEq
+                    simpa [List.dropLast_append_of_ne_nil, List.append_assoc] using h1
+                  exact hRD pre x (y :: ys).dropLast hDrop c hc
                 | nil =>
-                  have hPair := List.append_inj_right' (by simpa [List.append_assoc] using hTrEq) rfl
-                  have hPre := List.append_inj_left' (by simpa [List.append_assoc] using hTrEq) rfl
-                  have hxEq : x = (h.actor, h.event) := by simpa using hPair.symm
+                  have hTrEq' : s0.trace ++ [(h.actor, h.event)] = pre ++ [x] := by simpa using hTrEq
+                  have hPre : s0.trace = pre := List.append_inj_left' hTrEq' rfl
+                  have hxEq : x = (h.actor, h.event) := by
+                    have hR2 := List.append_inj_right' hTrEq' rfl
+                    exact (List.cons.inj hR2).1.symm
                   subst hxEq; subst hPre
                   cases pc' <;> simp only [k24Int32Next] at hNx'
                   all_goals (try split_ifs at hNx') <;> cases hNx'
@@ -2072,72 +2108,120 @@ theorem k24Int32OptionA_drf (N C : Nat) (σ₀ : DistState) :
   subst hrEq
   exact hNoHB (.single ⟨x, y, hxi, hyj, hij, Or.inl ⟨k24Int32Agent r1, hxProg, hyProg⟩⟩)
 
-theorem k24Int32OptionA_noFault (N C : Nat) (σ₀ : DistState)
+theorem k24Int32OptionA_noFault (N C : Nat) (σ₀ : DistState) (hCnt : K24BarrierCounting N σ₀)
     {sched : Schedule} {f : Config K24Int32PC}
     (hRun : Run (k24Int32OptionALaunch N C) ((k24Int32OptionALaunch N C).initial σ₀) sched f) :
     ¬ Fault (k24Int32OptionALaunch N C) f := by
   intro hFault
   have hInv := k24Int32Inv_run N C σ₀ hRun
-  rcases hFault with ⟨a, pc, hAt, hBad⟩ | ⟨a, h, tl, cont, hAt, hBad⟩
-  · apply hBad; refine ⟨f.mem, fun p hp => by simp [k24Int32OptionALaunch, idleSegment] at hp, rfl⟩
-  · by_cases hR : ∃ r < N, a = k24Int32Agent r
-    · obtain ⟨r, hr, rfl⟩ := hR
-      have hRok := hInv.rank_ok r hr; dsimp only at hRok; rw [hAt] at hRok
-      obtain ⟨rfl, pc, hNx, _⟩ := hRok
-      apply hBad
-      refine ⟨?_, ?_, ?_⟩
-      · intro x hx; simp only [List.mem_singleton] at hx; subst hx
-        cases pc <;> simp only [k24Int32Next] at hNx
-        all_goals (try split_ifs at hNx) <;> cases hNx <;> exact agent_within_self _
-      · intro x hx kk p m hkm; simp only [List.mem_singleton] at hx; subst hx
-        cases pc <;> simp only [k24Int32Next] at hNx
-        all_goals (try split_ifs at hNx) <;> cases hNx <;>
-          simp [Event.accesses, Bump.accesses, Counter.accesses, notifyBarrierCounter] at hkm <;>
-          (try obtain ⟨rfl, rfl, rfl⟩ := hkm) <;>
-          simp [AccessibleAt, Accessible, k24Int32OptionALaunch, k24Int32CtrlAddrAt_space]
-      · intro x hx kk p m hkm ⟨t, hPend, _⟩
-        -- No transfers are ever initiated (`pending = []` and no `.initiate` in history).
-        have hNoInit : ∀ o ∈ f.history, ∀ a' tr, o.event? ≠ some (a', .initiate tr) := by
-          -- Every occurrence in `f.history` is `.segment`, `.store`, `.bump`, or `.wait`.
-          intro o ho a' tr hEv
-          have hAll : ∀ {s g : Config K24Int32PC} {sc : Schedule},
-              Run (k24Int32OptionALaunch N C) s sc g → K24Int32Inv N C σ₀ s →
-              (∀ o' ∈ s.history, ∀ a'' tr', o'.event? ≠ some (a'', .initiate tr')) →
-              ∀ o' ∈ g.history, ∀ a'' tr', o'.event? ≠ some (a'', .initiate tr') := by
-            intro s g sc hR' hI' hInit'
-            induction hR' with
-            | nil => exact hInit'
-            | cons hSt _ ih =>
-              apply ih (k24Int32Inv_step N C σ₀ hI' hSt)
-              intro o' ho' a'' tr'
-              cases hSt with
-              | segment =>
-                simp only [List.mem_append, List.mem_singleton] at ho'
-                rcases ho' with ho' | rfl
-                · exact hInit' o' ho' a'' tr'
-                · simp [Occurrence.event?]
-              | fire atPC' _ hFG' =>
-                by_cases hR'' : ∃ r'' < N, _ = k24Int32Agent r''
-                · obtain ⟨r'', hr'', hEqA⟩ := hR''
-                  subst hEqA
-                  have hRok' := hI'.rank_ok r'' hr''; dsimp only at hRok'; rw [atPC'] at hRok'
-                  obtain ⟨rfl, pc', hNx', _⟩ := hRok'
-                  cases hFG' with
-                  | cons _ _ _ _ hRest' =>
-                    cases hRest' with
-                    | nil =>
-                      simp only [List.mem_append, List.mem_singleton] at ho'
-                      rcases ho' with ho' | rfl
-                      · exact hInit' o' ho' a'' tr'
-                      · cases pc' <;> simp only [k24Int32Next] at hNx'
-                        all_goals (try split_ifs at hNx') <;> cases hNx' <;> simp [Occurrence.event?]
-                · rw [hI'.pc_inactive _ (fun r'' hr'' hE => hR'' ⟨r'', hr'', hE⟩)] at atPC'; cases atPC'
-              | @deliver pre _ _ _ _ hP => rw [hI'.pending_nil] at hP; cases pre <;> cases hP
-          exact hAll hRun (k24Int32Inv_init N C σ₀) (fun _ h => nomatch h) o ho a' tr hEv
-        simp only [Transfer.pending, Machine.trace, List.mem_filterMap] at hPend
-        obtain ⟨⟨o, ho, hEv⟩, _⟩ := hPend
-        exact hNoInit o ho _ _ hEv
-    · rw [hInv.pc_inactive a (fun r hr hEq => hR ⟨r, hr, hEq⟩)] at hAt; cases hAt
+  have hNoIF : ∀ p : Addr, ¬ InFlight f.toMachine.trace p := by
+    intro p ⟨t, hP, _⟩
+    have hNoI : ∀ o ∈ f.history, ∀ a' tr, o.event? ≠ some (a', .initiate tr) := by
+      have hGoI : ∀ {s0 g0 : Config K24Int32PC} {sc0 : Schedule},
+          Run (k24Int32OptionALaunch N C) s0 sc0 g0 → K24Int32Inv N C σ₀ s0 →
+          (∀ o' ∈ s0.history, ∀ a'' tr', o'.event? ≠ some (a'', .initiate tr')) →
+          ∀ o' ∈ g0.history, ∀ a'' tr', o'.event? ≠ some (a'', .initiate tr') := by
+        intro s0 g0 sc0 hR0 hI0 hIn0
+        induction hR0 with
+        | nil => exact hIn0
+        | cons hSt _ ih0 =>
+          apply ih0 (k24Int32Inv_step N C σ₀ hI0 hSt)
+          intro o' ho' a'' tr'
+          cases hSt with
+          | segment =>
+            simp only [List.mem_append, List.mem_singleton] at ho'
+            rcases ho' with ho' | rfl
+            · exact hIn0 o' ho' a'' tr'
+            · simp [Occurrence.event?]
+          | @fire a'' _ _ _ _ _ atPC' _ hFG' =>
+            by_cases hR'' : ∃ r'' < N, a'' = k24Int32Agent r''
+            · obtain ⟨r'', hr'', hEqA⟩ := hR''; subst hEqA
+              have hRok' := hI0.rank_ok r'' hr''; dsimp only at hRok'; rw [atPC'] at hRok'
+              obtain ⟨rfl, pc', hNx', _⟩ := hRok'
+              cases hFG' with
+              | cons _ _ _ _ hRest' =>
+                cases hRest' with
+                | nil =>
+                  simp only [List.mem_append, List.mem_singleton] at ho'
+                  rcases ho' with ho' | rfl
+                  · exact hIn0 o' ho' a'' tr'
+                  · cases pc' <;> simp only [k24Int32Next] at hNx'
+                    all_goals (try split_ifs at hNx') <;> cases hNx' <;> simp [Occurrence.event?]
+            · rw [hI0.pc_inactive _ (fun r'' hr'' hE => hR'' ⟨r'', hr'', hE⟩)] at atPC'; cases atPC'
+          | @deliver pre _ _ _ _ hP => rw [hI0.pending_nil] at hP; cases pre <;> cases hP
+      exact hGoI hRun (k24Int32Inv_init N C σ₀) (fun _ h => nomatch h)
+    have hZero : (f.toMachine.trace.countP (fun x => decide (x.2 = .initiate t))) = 0 := by
+      rw [List.countP_eq_zero]
+      intro x hx
+      simp only [Machine.trace, List.mem_filterMap] at hx
+      obtain ⟨o, ho, hEv⟩ := hx
+      simp only [decide_eq_true_eq]
+      intro hEq
+      rcases x with ⟨a', e'⟩
+      dsimp only at hEq; subst hEq
+      exact hNoI o ho a' t hEv
+    unfold Transfer.pending at hP
+    rw [hZero] at hP; omega
+  have hNoPF : ∀ x : Emission, ¬ PendingFence f.toMachine x := fun _ => by
+    simp [PendingFence, PendingArrival, hInv.pending_nil]
+  rcases hFault with ⟨a, cur, hAt, hNoStep, hNoBlock⟩ | ⟨o, ho, _⟩
+  · cases cur with
+    | ready pc =>
+      exact hNoStep ⟨_, step.segment hAt rfl rfl (fun _ hp => by simp [k24Int32OptionALaunch, idleSegment] at hp) rfl⟩
+    | waiting h tl cont =>
+      by_cases hR : ∃ r < N, a = k24Int32Agent r
+      · obtain ⟨r, hr, rfl⟩ := hR
+        have hRok := hInv.rank_ok r hr; dsimp only at hRok; rw [hAt] at hRok
+        obtain ⟨rfl, pc, hNx, hSt⟩ := hRok
+        cases pc with
+        | zeroCtrl j =>
+          have hj : j < 4 * C * N := hSt.1
+          simp only [k24Int32Next, hj, ↓reduceIte, Next.emitGroup.injEq] at hNx
+          obtain ⟨rfl, _, rfl⟩ := hNx
+          exact hNoStep ⟨_, step.fire hAt (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+            (FireGroup.cons
+              (fun _ _ _ hm => by simp [Event.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, k24Int32OptionALaunch, k24Int32CtrlAddrAt_space])
+              (fun _ p _ _ => hNoIF p) (hNoPF _) (Fire.store _ _ _ _) (FireGroup.nil _))⟩
+        | barrierWord t =>
+          have ht : t < N := hSt.1
+          simp only [k24Int32Next, ht, ↓reduceIte, Next.emitGroup.injEq] at hNx
+          obtain ⟨rfl, _, rfl⟩ := hNx
+          obtain ⟨old, hOld⟩ := hCnt r t hr ht
+          have hCur : f.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = .of .nat old :=
+            (hSt.2.2.2.2 t (le_refl _) ht).trans hOld
+          exact hNoStep ⟨_, step.fire hAt (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+            (FireGroup.cons
+              (fun _ _ _ hm => by simp [Event.accesses, Bump.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, k24Int32OptionALaunch])
+              (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (Fire.discardAdd _ _ _ _ old (by simp [Machine.count?, hCur, MemCell.readAs_of_same]))
+              (FireGroup.nil _))⟩
+        | barArrive =>
+          simp only [k24Int32Next, Next.emitGroup.injEq] at hNx
+          obtain ⟨rfl, _, rfl⟩ := hNx
+          exact hNoStep ⟨_, step.fire hAt (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+            (FireGroup.cons
+              (fun _ _ _ hm => by simp [Event.accesses, Bump.accesses, notifyBarrierCounter] at hm)
+              (fun _ p _ _ => hNoIF p) (hNoPF _)
+              (Fire.bump _ _ _ (fun _ => rfl))
+              (FireGroup.nil _))⟩
+        | barWait =>
+          simp only [k24Int32Next, Next.emitGroup.injEq] at hNx
+          obtain ⟨rfl, _, rfl⟩ := hNx
+          have hAcc : (Event.wait notifyBarrierCounter .ge N (.atomic .sys .acquire)).AccessibleBy
+              (k24Int32OptionALaunch N C).symm (k24Int32Agent r) :=
+            fun _ _ _ hm => by simp [Event.accesses, notifyBarrierCounter] at hm
+          let curVal := Counter.value (k24Int32OptionALaunch N C).initialCount f.trace notifyBarrierCounter
+          by_cases hEn : Cmp.ge.holds curVal N
+          · exact hNoStep ⟨_, step.fire hAt (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
+              (FireGroup.cons hAcc (fun _ p _ _ => hNoIF p) (hNoPF _)
+                (Fire.wait _ _ _ _ _ curVal rfl hEn) (FireGroup.nil _))⟩
+          · exact hNoBlock ⟨fun x hx => by simp at hx; subst hx; exact agent_within_self _,
+              [], _, [], f.toMachine, [], rfl, FireGroup.nil _,
+              ⟨hAcc, fun _ p _ _ => hNoIF p,
+                Or.inr ⟨notifyBarrierCounter, .ge, N, .atomic .sys .acquire, curVal, rfl, rfl, rfl, hEn⟩⟩⟩
+        | done => simp [k24Int32Next] at hNx
+      · rw [hInv.pc_inactive a (fun r hr hE => hR ⟨r, hr, hE⟩)] at hAt; cases hAt
+  · rw [hInv.pending_nil] at ho; cases ho
 
 private def k24PCRem (N C : Nat) : K24Int32PC → Nat
   | .zeroCtrl k => 4 * C * N - k + N + 3
@@ -2187,13 +2271,26 @@ private theorem k24PCRem_eq_of_emit {N C r : Nat} {pc₁ pc₂ : K24Int32PC} {h 
     | barrierWord t2 => simp only [k24Int32Next] at hEq; split_ifs at hEq <;> cases hEq
     | barArrive | barWait | done => simp [k24Int32Next] at hEq
   | barrierWord t1 =>
-    simp only [k24Int32Next] at h1 hEq; split_ifs at h1 hEq with ht1
-    cases pc₂ with
-    | zeroCtrl j2 => have hj2 := hk2 j2 rfl; simp only [k24Int32Next, hj2, ↓reduceIte] at hEq; cases hEq
-    | barrierWord t2 =>
-      simp only [k24Int32Next] at hEq; split_ifs at hEq with ht2
-      cases hEq; rfl
-    | barArrive | barWait | done => simp [k24Int32Next] at hEq
+    simp only [k24Int32Next] at h1 hEq
+    by_cases ht1 : t1 < N
+    · rw [if_pos ht1] at h1 hEq
+      cases pc₂ with
+      | zeroCtrl j2 => have hj2 := hk2 j2 rfl; simp only [k24Int32Next, hj2, ↓reduceIte] at hEq; cases hEq
+      | barrierWord t2 =>
+        simp only [k24Int32Next] at hEq
+        by_cases ht2 : t2 < N
+        · rw [if_pos ht2] at hEq
+          simp only [Next.emitGroup.injEq] at hEq
+          have hEm := hEq.1
+          injection hEm with _ hEv _
+          injection hEv with hBp
+          injection hBp with hCtr
+          injection hCtr with hAd
+          injection hAd with _ _ htEq
+          subst htEq; rfl
+        · rw [if_neg ht2] at hEq; cases hEq
+      | barArrive | barWait | done => simp [k24Int32Next] at hEq
+    · rw [if_neg ht1] at h1; cases h1
   | barArrive =>
     simp only [k24Int32Next] at hEq
     cases pc₂ <;> simp only [k24Int32Next] at hEq
@@ -2203,6 +2300,20 @@ private theorem k24PCRem_eq_of_emit {N C r : Nat} {pc₁ pc₂ : K24Int32PC} {h 
     cases pc₂ <;> simp only [k24Int32Next] at hEq
     all_goals (try split_ifs at hEq) <;> cases hEq <;> rfl
   | done => simp [k24Int32Next] at h1
+
+private theorem k24CurRem_emit (N C r : Nat) (pc : K24Int32PC) (h : Emission) (k : List (Option MemCell) → K24Int32PC)
+    (hNx : k24Int32Next N C r pc = .emitGroup h [] k)
+    (hk : ∀ j, pc = .zeroCtrl j → j < 4 * C * N) :
+    k24CurRem N C r (some (.waiting h [] k)) = 2 * k24PCRem N C pc - 1 := by
+  simp only [k24CurRem]
+  have hEx : ∃ p0, k24Int32Next N C r p0 = .emitGroup h [] k := ⟨pc, hNx⟩
+  rw [dif_pos hEx]
+  have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) hNx
+    (fun j' hj' => by
+      have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
+      by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
+    hk
+  rw [hEq]
 
 theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistState)
     (hCnt : K24BarrierCounting N σ₀) :
@@ -2256,9 +2367,18 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
               · rw [hI0.pc_inactive _ (fun r'' hr'' hE => hR'' ⟨r'', hr'', hE⟩)] at atPC'; cases atPC'
             | @deliver pre _ _ _ _ hP => rw [hI0.pending_nil] at hP; cases pre <;> cases hP
         exact hGoI hR (k24Int32Inv_init N C σ₀) (fun _ h => nomatch h)
-      simp only [Transfer.pending, Machine.trace, List.mem_filterMap] at hP
-      obtain ⟨⟨o, ho, hEv⟩, _⟩ := hP
-      exact hNoI o ho _ _ hEv
+      have hZero : (cfg.toMachine.trace.countP (fun x => decide (x.2 = .initiate t))) = 0 := by
+        rw [List.countP_eq_zero]
+        intro x hx
+        simp only [Machine.trace, List.mem_filterMap] at hx
+        obtain ⟨o, ho, hEv⟩ := hx
+        simp only [decide_eq_true_eq]
+        intro hEq
+        rcases x with ⟨a', e'⟩
+        dsimp only at hEq; subst hEq
+        exact hNoI o ho a' t hEv
+      unfold Transfer.pending at hP
+      rw [hZero] at hP; omega
     have hNoPF : ∀ x : Emission, ¬ PendingFence cfg.toMachine x := fun _ => by
       simp [PendingFence, PendingArrival, hInv.pending_nil]
     have hDec : ∀ (r : Fin N) (newCur : Option (Cursor K24Int32PC)),
@@ -2269,7 +2389,7 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
       refine Finset.sum_lt_sum (fun r' _ => ?_) ⟨r, Finset.mem_univ r, by simpa using hlt⟩
       by_cases hrr : r' = r
       · subst hrr; simp [Nat.le_of_lt hlt]
-      · rw [Function.update_of_ne (fun h => hrr (Fin.ext (k24Int32Agent_inj h)))]
+      · dsimp only; rw [Function.update_of_ne (fun h => hrr (Fin.ext (k24Int32Agent_inj h)))]
     -- Helper: complete one step with strictly smaller `tot`.
     have hStepDec : ∀ (ch : Choice) (cfg' : Config K24Int32PC),
         step (k24Int32OptionALaunch N C) cfg ch cfg' → tot cfg' < n →
@@ -2291,58 +2411,27 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
         rw [hat]; simp only [k24Int32OptionALaunch, k24Int32Agent, r.isLt, ↓reduceIte]
         cases pc with
         | zeroCtrl j =>
-          simp only [k24Int32Next, hRok.1, ↓reduceIte, Next.cursor, k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup _ [] _ := ⟨.zeroCtrl j, by simp [k24Int32Next, hRok.1]⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) (by simp [k24Int32Next, hRok.1])
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun j' hj' => by cases hj'; exact hRok.1)
-          rw [hEq]; simp only [k24PCRem]; omega
+          simp only [k24Int32Next, hRok.1, ↓reduceIte, Next.cursor]
+          rw [k24CurRem_emit N C r.val (.zeroCtrl j) _ _ (by simp [k24Int32Next, hRok.1]) (fun _ h => by cases h; exact hRok.1)]
+          simp only [k24CurRem, k24PCRem]; omega
         | barrierWord t =>
-          simp only [k24Int32Next, hRok.1, ↓reduceIte, Next.cursor, k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup _ [] _ := ⟨.barrierWord t, by simp [k24Int32Next, hRok.1]⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) (by simp [k24Int32Next, hRok.1])
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun _ hj' => by cases hj')
-          rw [hEq]; simp only [k24PCRem]; omega
+          simp only [k24Int32Next, hRok.1, ↓reduceIte, Next.cursor]
+          rw [k24CurRem_emit N C r.val (.barrierWord t) _ _ (by simp [k24Int32Next, hRok.1]) (fun _ h => by cases h)]
+          simp only [k24CurRem, k24PCRem]; omega
         | barArrive =>
-          simp only [k24Int32Next, Next.cursor, k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup _ [] _ := ⟨.barArrive, rfl⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) rfl
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun _ hj' => by cases hj')
-          rw [hEq]; simp only [k24PCRem]; omega
+          simp only [k24Int32Next, Next.cursor]
+          rw [k24CurRem_emit N C r.val .barArrive _ _ rfl (fun _ h => by cases h)]
+          simp only [k24CurRem, k24PCRem]; omega
         | barWait =>
-          simp only [k24Int32Next, Next.cursor, k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup _ [] _ := ⟨.barWait, rfl⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) rfl
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun _ hj' => by cases hj')
-          rw [hEq]; simp only [k24PCRem]; omega
+          simp only [k24Int32Next, Next.cursor]
+          rw [k24CurRem_emit N C r.val .barWait _ _ rfl (fun _ h => by cases h)]
+          simp only [k24CurRem, k24PCRem]; omega
         | done => simp [k24Int32Next, Next.cursor, k24CurRem, k24PCRem]
       · have hRok := hInv.rank_ok r.val r.isLt; dsimp only at hRok; rw [hat] at hRok
         obtain ⟨_, pc', hNx', hSt'⟩ := hRok
         have hRemEq : k24CurRem N C r.val (cfg.pc (k24Int32Agent r.val)) = 2 * k24PCRem N C pc' - 1 := by
-          rw [hat]; simp only [k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup h [] k := ⟨pc', hNx'⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) hNx'
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun j' hj' => by subst hj'; exact hSt'.1)
-          rw [hEq]
+          rw [hat]
+          exact k24CurRem_emit N C r.val pc' h k hNx' (fun j' hj' => by subst hj'; exact hSt'.1)
         have hNeW' : pc' ≠ .barWait := by
           intro hW; subst hW
           have hEq := hNx.trans hNx'.symm
@@ -2414,8 +2503,8 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
               subst hW0; exact hSt0.1
         have hValGe : N ≤ Counter.value (k24Int32OptionALaunch N C).initialCount cfg.trace notifyBarrierCounter := by
           have hSum := VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.counterValue_eq_sum_arrivals
-            (k24Int32OptionALaunch N C).initialCount notifyBarrierCounter (k24Int32Roster N) (k24Int32Roster_nodup N)
-            cfg.trace
+            (init := (k24Int32OptionALaunch N C).initialCount) (c := notifyBarrierCounter)
+            (k24Int32Roster_nodup N)
             (fun ev hev b hB hc => by
               simp only [Machine.trace, List.mem_filterMap] at hev
               obtain ⟨o, ho, hOev⟩ := hev
@@ -2423,7 +2512,7 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
                 cases hE : ev.2 <;> simp [Event.bump?] at hB
                 subst hB; exact hOev.trans (by rw [hE])
               obtain ⟨r0, hr0, hA, hBeq⟩ := hInv.hist_bar o ho ev.1 b hEvB (hc ▸ by simp [notifyBarrierCounter, Counter.IsBarrier])
-              exact ⟨hBeq ▸ rfl, hBeq ▸ rfl, hA ▸ mem_k24Int32Roster hr0⟩)
+              exact ⟨hA ▸ mem_k24Int32Roster hr0, hBeq ▸ rfl, hBeq ▸ rfl⟩)
           rw [hSum]
           have hLen : (k24Int32Roster N).length = N := k24Int32Roster_length N
           have hEach : ∀ a ∈ k24Int32Roster N, 1 ≤ cfg.trace.arrivals a notifyBarrierCounter := by
@@ -2432,15 +2521,8 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
           have hGe := VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract.sum_ge_mul_length hEach
           rw [hLen] at hGe; omega
         have hRemEq : k24CurRem N C r.val (cfg.pc (k24Int32Agent r.val)) = 2 * k24PCRem N C .barWait - 1 := by
-          rw [hat]; simp only [k24CurRem]
-          have hEx : ∃ p0, k24Int32Next N C r.val p0 = .emitGroup _ [] _ := ⟨.barWait, rfl⟩
-          rw [dif_pos hEx]
-          have hEq := k24PCRem_eq_of_emit (Classical.choose_spec hEx) rfl
-            (fun j' hj' => by
-              have hS := Classical.choose_spec hEx; rw [hj'] at hS; simp only [k24Int32Next] at hS
-              by_contra hge; rw [if_neg hge] at hS; split_ifs at hS <;> cases hS)
-            (fun _ hj' => by cases hj')
-          rw [hEq]
+          rw [hat]
+          exact k24CurRem_emit N C r.val .barWait _ _ rfl (fun _ h => by cases h)
         have hSt := step.fire hat (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
           (FireGroup.cons
             (fun _ _ _ hm => by simp [Event.accesses, notifyBarrierCounter] at hm)
@@ -2451,7 +2533,7 @@ theorem k24Int32OptionA_canCompleteFromEveryPrefix (N C : Nat) (σ₀ : DistStat
         refine hStepDec (.agent (k24Int32Agent r.val)) _ hSt (hDec r _ ?_)
         rw [hRemEq]; simp only [k24CurRem, k24PCRem]; omega
       · -- Complete!
-        refine ⟨[], cfg, Run.nil _, ⟨fun a => ?_, hInv.pending_nil⟩⟩
+        refine ⟨[], cfg, Run.nil _, ⟨fun a => ?_, fun _ ho => by rw [hInv.pending_nil] at ho; cases ho⟩⟩
         by_cases hR' : ∃ r < N, a = k24Int32Agent r
         · obtain ⟨r, hr, rfl⟩ := hR'
           cases hC : cfg.pc (k24Int32Agent r) with
@@ -2471,10 +2553,10 @@ theorem k24Int32OptionA_completes (N C : Nat) (σ₀ : DistState) (hCnt : K24Bar
     k24Int32OptionA_canCompleteFromEveryPrefix N C σ₀ hCnt [] _ (Run.nil _)
   exact ⟨sched, f, hRun, hComp, fun hR => k24Int32OptionA_drf N C σ₀ sched f hRun hR⟩
 
-theorem k24Int32OptionA_implementsAll (N C : Nat) (σ₀ : DistState) :
+theorem k24Int32OptionA_implementsAll (N C : Nat) (σ₀ : DistState) (hCnt : K24BarrierCounting N σ₀) :
     ImplementsAll (k24Int32OptionALaunch N C) σ₀ (K24Int32OptionAPost N C σ₀) := by
   refine ⟨⟨k24Int32OptionA_soundLaunch N C, k24Int32OptionA_drf N C σ₀,
-    fun _ _ hRun => k24Int32OptionA_noFault N C σ₀ hRun⟩, fun sched f hRun hComp => ?_⟩
+    fun _ _ hRun => k24Int32OptionA_noFault N C σ₀ hCnt hRun⟩, fun sched f hRun hComp => ?_⟩
   have hInv := k24Int32Inv_run N C σ₀ hRun
   refine ⟨hInv.numRanks_eq, ?_, ?_, hInv.frame_other⟩
   · intro r c s hr hc hs slot
@@ -2483,7 +2565,7 @@ theorem k24Int32OptionA_implementsAll (N C : Nat) (σ₀ : DistState) :
     have hIdxLt : idx < 4 * C * N := by
       have hcs : c * N + s < C * N := by nlinarith
       have h4 := slot.isLt
-      dsimp only [idx]; omega
+      dsimp only [idx]; nlinarith
     have hCell := hRok.2.1 idx hIdxLt
     have hMod4 : idx % 4 = slot.val := by
       dsimp only [idx]; rw [Nat.mul_comm _ 4, Nat.mul_add_mod, Nat.mod_eq_of_lt slot.isLt]
@@ -2506,11 +2588,12 @@ theorem k24Int32OptionA_implementsAll (N C : Nat) (σ₀ : DistState) :
 EVERY complete run of `k24Int32OptionALaunch N C` from `σ₀` (with `σ₀.numRanks = N`, `0 < C`)
 produces a final memory `f24.mem` satisfying `K24WrapPostContract C N σ₀ f24.mem`! -/
 theorem k24Int32OptionA_inhabits_wrapPostContract (N C : Nat) (hC : 0 < C) (σ₀ : DistState)
+    (hCnt : K24BarrierCounting N σ₀)
     (hNR : σ₀.numRanks = N) {sched : Schedule} {f24 : Config K24Int32PC}
     (hRun : Run (k24Int32OptionALaunch N C) ((k24Int32OptionALaunch N C).initial σ₀) sched f24)
     (hComp : Dist.Complete f24) :
     K24WrapPostContract C N σ₀ f24.mem := by
-  have hPost := (k24Int32OptionA_implementsAll N C σ₀).2 sched f24 hRun hComp
+  have hPost := (k24Int32OptionA_implementsAll N C σ₀ hCnt).2 sched f24 hRun hComp
   have hNotCtrl : ∀ p : Addr, ¬ IsExtCtrlRegion p.region → ¬ IsChannelCtrlAddr N p := by
     intro p hp ⟨s, d, sl, hEq⟩
     subst hEq; apply hp
@@ -2577,7 +2660,10 @@ theorem neg_k24Int32OptionA_nonNatBarrier_not_completes (N C : Nat) (hN : 0 < N)
     induction hR with
     | nil =>
       refine ⟨hP.1, ?_⟩
-      obtain ⟨_, h1 | h2 | ⟨_, _, h3, _⟩⟩ := hP.2 <;> simp [h1, h2, h3]
+      rcases hP.2 with ⟨_, h1 | h2 | ⟨_, _, h3, _⟩⟩
+      · simp [h1]
+      · simp [h2]
+      · simp [h3]
     | cons hSt _ ih =>
       apply ih (k24Int32Inv_step N C σ₀ hI hSt)
       obtain ⟨hBS0, k0, hCase⟩ := hP
@@ -2590,8 +2676,10 @@ theorem neg_k24Int32OptionA_nonNatBarrier_not_completes (N C : Nat) (hN : 0 < N)
         · subst ha
           rw [atPC] at hRok0
           rcases hCase with hEq | hEq | ⟨_, _, hEq, _⟩ <;> rw [hEq] at atPC <;> cases atPC
-          · refine ⟨hBS0, k0, Or.inr (Or.inr ⟨_, _, by simp [Function.update_self, k24Int32OptionALaunch, k24Int32Agent, hN, k24Int32Next, hRok0.1, Next.cursor], Or.inl (by simp [k24Int32Next, hRok0.1])⟩)⟩
-          · refine ⟨hBS0, 0, Or.inr (Or.inr ⟨_, _, by simp [Function.update_self, k24Int32OptionALaunch, k24Int32Agent, hN, k24Int32Next, hN, Next.cursor], Or.inr (by simp [k24Int32Next, hN])⟩)⟩
+          · refine ⟨hBS0, k0, Or.inr (Or.inr ⟨_, _, ?_, Or.inl (by simp [k24Int32Next, hRok0.1])⟩)⟩
+            dsimp only; rw [Function.update_self]; simp [k24Int32OptionALaunch, k24Int32Agent, hN, k24Int32Next, hRok0.1, Next.cursor]
+          · refine ⟨hBS0, 0, Or.inr (Or.inr ⟨_, _, ?_, Or.inr (by simp [k24Int32Next, hN])⟩)⟩
+            dsimp only; rw [Function.update_self]; simp [k24Int32OptionALaunch, k24Int32Agent, hN, k24Int32Next, Next.cursor]
         · refine ⟨hBS0, k0, ?_⟩; simpa [Function.update_of_ne (Ne.symm ha)] using hCase
       | @fire a h tl cont final values atPC _ hFG =>
         by_cases ha : a = k24Int32Agent 0
@@ -2607,18 +2695,20 @@ theorem neg_k24Int32OptionA_nonNatBarrier_not_completes (N C : Nat) (hN : 0 < N)
               | nil =>
                 rcases hNx0 with hZ | hBW
                 · have hkLt : k0 < 4 * C * N := by
-                    by_contra hge; simp only [k24Int32Next, if_neg hge, if_pos hN] at hZ
-                    have hEq' := hZ.symm.trans hNx'
-                    cases pc' <;> simp only [k24Int32Next] at hEq' hNx'
-                    all_goals (try split_ifs at hEq' hNx') <;> cases hEq'
-                    -- `barrierWord 0` also reads `barrier_signal[0, 0]`!
-                    cases hFire with | discardAdd _ _ _ _ _ hRd => simp [Machine.count?, hBS0, MemCell.readAs, MemCell.of] at hRd
+                    by_contra hge
+                    have hZ' : k24Int32Next N C 0 (.zeroCtrl k0) = k24Int32Next N C 0 (.barrierWord 0) := by
+                      simp [k24Int32Next, hge, hN]
+                    rw [hZ'] at hZ
+                    simp only [k24Int32Next, hN, ↓reduceIte] at hZ; cases hZ
+                    cases hFire with
+                    | discardAdd _ _ _ _ _ hRd => simp [Machine.count?, hBS0, MemCell.readAs, MemCell.of] at hRd
                   simp only [k24Int32Next, hkLt, ↓reduceIte] at hZ
                   cases hZ
                   cases hFire with
                   | store =>
-                    have hBS0' : (DistState.putCell _ (k24Int32CtrlAddrAt N k0 0) (.of .int 0)).cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 := by
-                      simp [DistState.putCell, Ne.symm (k24Int32CtrlAddrAt_ne_bs N k0 0 0 0), hBS0]
+                    have hBS0' : ((k24Int32OptionALaunch N C).cells.put _ (k24Int32CtrlAddrAt N k0 0) (.of .int 0)).cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 := by
+                      simp only [k24Int32OptionALaunch, canonicalCellWrites]
+                      rw [DistState.cell_putCell_ne _ (Ne.symm (k24Int32CtrlAddrAt_ne_bs N k0 0 0 0))]; exact hBS0
                     by_cases hNext : k0 + 1 < 4 * C * N
                     · exact ⟨hBS0', k0 + 1, Or.inl (by simp [Function.update_self, hNext])⟩
                     · exact ⟨hBS0', 0, Or.inr (Or.inl (by simp [Function.update_self, hNext, hN]))⟩
@@ -2635,18 +2725,20 @@ theorem neg_k24Int32OptionA_nonNatBarrier_not_completes (N C : Nat) (hN : 0 < N)
             | cons _ _ _ hFire hRest =>
               cases hRest with
               | nil =>
-                have hBS0' : _ = .of .int 0 := by
-                  cases pc' <;> simp only [k24Int32Next] at hNx'
-                  all_goals (try split_ifs at hNx') <;> cases hNx' <;> cases hFire
-                  · simp [DistState.putCell, Ne.symm (k24Int32CtrlAddrAt_ne_bs N _ r' 0 0), hBS0]
-                  · simp [DistState.putCell, hne0.symm, hBS0]
-                  · simp [DistState.putCell, hne0.symm, hBS0]
-                  · exact hBS0
-                  · exact hBS0
-                refine ⟨hBS0', k0, ?_⟩; simpa [Function.update_of_ne (Ne.symm ha)] using hCase
+                refine ⟨?_, k0, by simpa [Function.update_of_ne (Ne.symm ha)] using hCase⟩
+                cases pc' <;> simp only [k24Int32Next] at hNx'
+                all_goals (try split_ifs at hNx') <;> cases hNx' <;> cases hFire
+                · simp only [k24Int32OptionALaunch, canonicalCellWrites]
+                  rw [DistState.cell_putCell_ne _ (Ne.symm (k24Int32CtrlAddrAt_ne_bs N _ r' 0 0))]; exact hBS0
+                · simp only [k24Int32OptionALaunch, canonicalCellWrites]
+                  rw [DistState.cell_putCell_ne _ (fun hEq => by injection hEq with hSp; exact hne0.symm (Space.global.inj hSp))]; exact hBS0
+                · simp only [k24Int32OptionALaunch, canonicalCellWrites]
+                  rw [DistState.cell_putCell_ne _ (fun hEq => by injection hEq with hSp; exact hne0.symm (Space.global.inj hSp))]; exact hBS0
+                · exact hBS0
+                · exact hBS0
           · rw [hI.pc_inactive a (fun r' hr' hEq => hR' ⟨r', hr', hEq⟩)] at atPC; cases atPC
       | @deliver pre _ _ _ _ hP => rw [hI.pending_nil] at hP; cases pre <;> cases hP
-  have hInit : (k24Int32OptionALaunch N C).initial σ₀ |>.mem.cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 ∧
+  have hInit : ((k24Int32OptionALaunch N C).initial σ₀).mem.cell ⟨.global 0, ⟨"barrier_signal"⟩, 0⟩ = .of .int 0 ∧
       ∃ k, ((k24Int32OptionALaunch N C).initial σ₀).pc (k24Int32Agent 0) = some (.ready (.zeroCtrl k)) ∨
            ((k24Int32OptionALaunch N C).initial σ₀).pc (k24Int32Agent 0) = some (.ready (.barrierWord 0)) ∨
            (∃ h cont, ((k24Int32OptionALaunch N C).initial σ₀).pc (k24Int32Agent 0) = some (.waiting h [] cont) ∧
@@ -2655,7 +2747,7 @@ theorem neg_k24Int32OptionA_nonNatBarrier_not_completes (N C : Nat) (hN : 0 < N)
     refine ⟨hBad, 0, ?_⟩
     simp only [Launch.initial, k24Int32OptionALaunch, k24Int32Agent, hN, ↓reduceIte]
     split_ifs <;> simp
-  exact (hNoPass hRun (k24Int32Inv_init N C σ₀) hInit).2 (hComp (k24Int32Agent 0))
+  exact (hNoPass hRun (k24Int32Inv_init N C σ₀) hInit).2 (hComp.1 (k24Int32Agent 0))
 
 /-! ## Section 3: Concurrent Memory-Routed K23 with `barrier_signal` `+1` Release (`#2964` F3 / §5 Item 8) -/
 
@@ -3265,7 +3357,7 @@ private theorem memK23_no_bs_emission (N C T : Nat) (a : Agent) (pc : MemK23PC) 
       all_goals refine ⟨rfl, ?_, by simp, ?_, ?_, hDisj⟩
       all_goals try (intro _ p _ hm; simp [Event.accesses, Bump.accesses,
         isTokenInRankAddr, chPrefixAddr, chPrefixBarCounter] at hm;
-        try (obtain ⟨_, rfl, _⟩ := hm); try simp [isTokenInRankAddr, chPrefixAddr])
+        (try obtain ⟨_, rfl, _⟩ := hm); try simp [isTokenInRankAddr, chPrefixAddr])
       all_goals try (intro b hb r' t; simp [Event.bump?, chPrefixBarCounter] at hb; subst hb; simp [chPrefixBarCounter])
       all_goals try (intro c' cmp n m hw r' t; cases hw; simp [chPrefixBarCounter])
 
