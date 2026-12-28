@@ -52,17 +52,15 @@ theorem wrap_prefix {P : Type} {l : Launch P} {m : DistState}
 
 theorem k22_wrap_drf (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) :
+    (env : Launch Unit) (initH : DistState) :
     DRF (k22WrapLaunch tk env) (k22WMemTk tk) :=
-  wrap_drf (k22_generated_drf tk hrng env initH hc hesc Scale.Nested.dl135StepScoped)
+  wrap_drf (k22_generated_drf tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped)
 
 /-- Faults of a wrapper run can only be failed generated segment evaluations on some
 matching run. The reverse implication also holds, so wrapping cannot hide a stuck PC. -/
 theorem k22_wrap_fault_iff (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels)
+    (env : Launch Unit) (initH : DistState)
     {xs : Schedule} {w : Config (RPC (generated tk env))}
     (r : Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w) :
     Fault (k22WrapLaunch tk env) w ↔
@@ -72,7 +70,7 @@ theorem k22_wrap_fault_iff (tk : Tokens)
   constructor
   · intro hf
     obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
-    exact ⟨g, rg, he, (k22_fault_segment tk hrng env initH hc hesc Scale.Nested.dl135StepScoped rg).mp
+    exact ⟨g, rg, he, (k22_fault_segment tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg).mp
       (wrap_fault_transfer he (wrap_run_own (wrap_initial_own _ _) r) hf)⟩
   · rintro ⟨g, _, he, a, p, hp, hfail⟩
     obtain ⟨c, hw, hrel⟩ := optionRel_some_r (hp ▸ he.2 a)
@@ -94,10 +92,10 @@ theorem k22_wrap_fault_iff (tk : Tokens)
 This lifts the pinned start-segment witness, without assuming a barrier firing. -/
 theorem k22_wrap_nonempty (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg) :
+    (env : Launch Unit) (initH : DistState) :
     ∃ xs w, Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w ∧
       w.history ≠ [] := by
-  obtain ⟨xs, g, rg, hg⟩ := k22_generated_drf_nonvacuous'.2 tk hrng env initH hc
+  obtain ⟨xs, g, rg, hg⟩ := k22_generated_drf_nonvacuous'.2 tk hrng env initH pinnedAllocs
   obtain ⟨w, rw, _, _, hh, _⟩ := k22_to_wrap_sim tk env rg
   exact ⟨xs, w, rw, hh.symm ▸ hg⟩
 
@@ -112,8 +110,7 @@ alternative to completion is a fault at a ready cursor. In particular, an endpoi
 consisting entirely of blocked barrier waits is impossible. -/
 theorem k22_wrap_terminal (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels)
+    (env : Launch Unit) (initH : DistState)
     {xs : Schedule} {w : Config (RPC (generated tk env))}
     (r : Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w) :
     ∃ ys v, Run (k22WrapLaunch tk env) w ys v ∧
@@ -121,7 +118,7 @@ theorem k22_wrap_terminal (tk : Tokens)
       ¬ DataRace (k22WrapLaunch tk env) v.history ∧
       (Complete v ∨ Fault (k22WrapLaunch tk env) v) := by
   obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
-  obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH hc hesc Scale.Nested.dl135StepScoped rg
+  obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg
   obtain ⟨v, rv, hv, _⟩ := wrap_run_rev he (wrap_run_own (wrap_initial_own _ _) r) rf
   have halt : ∀ a z, ¬ step (k22WrapLaunch tk env) v a z := by
     intro a z h
@@ -134,7 +131,7 @@ theorem k22_wrap_terminal (tk : Tokens)
   · exact .inl (wrap_complete_rev hv done)
   have allRuns : Run (generated tk env) ((generated tk env).initial (k22WMemTk tk)) (xs ++ ys) f :=
     appendRuns rg rf
-  obtain ⟨a, p, hp, _⟩ := (k22_fault_segment tk hrng env initH hc hesc Scale.Nested.dl135StepScoped allRuns).mp fault
+  obtain ⟨a, p, hp, _⟩ := (k22_fault_segment tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped allRuns).mp fault
   obtain ⟨c, hw, hrel⟩ := optionRel_some_r (hp ▸ hv.2 a)
   cases c with
   | waiting => exact hrel.elim
@@ -147,21 +144,19 @@ theorem k22_wrap_terminal (tk : Tokens)
 /-- No wrapper run faults, including prefixes before the last barrier releases. -/
 theorem k22_wrap_no_fault (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) :
+    (env : Launch Unit) (initH : DistState) :
     ∀ xs w, Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w →
       ¬ Fault (k22WrapLaunch tk env) w :=
-  wrap_not_fault (k22_no_fault tk hrng env initH hc hesc)
+  wrap_not_fault (k22_no_fault tk hrng env initH)
 
 /-- Each wrapper prefix has a completing extension. This is existential progress,
 without a claim about all infinite schedules or physical termination. -/
 theorem k22_wrap_completion (tk : Tokens)
     (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) :
+    (env : Launch Unit) (initH : DistState) :
     CanCompleteFromEveryPrefix (k22WrapLaunch tk env) (k22WMemTk tk) ∧
     Completes (k22WrapLaunch tk env) (k22WMemTk tk) := by
-  obtain ⟨extend, done⟩ := k22_completion tk hrng env initH hc hesc
+  obtain ⟨extend, done⟩ := k22_completion tk hrng env initH
   exact ⟨wrap_prefix extend, wrap_completes done⟩
 
 #axiomsClean k22_wrap_no_fault

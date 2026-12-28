@@ -1,3 +1,4 @@
+import VeriTile.TileLang.DSL.RegionName
 import VeriTile.TileLang.Scale.StepScoped
 import bench.tilelang.deepep_v1.GeneratedK22DrfTransfer
 import bench.tilelang.deepep_v1.GeneratedK22WrapperRank
@@ -1359,18 +1360,31 @@ private theorem expert_step (hr : chain tk env initH s u)
   rw [hagt] at hp ⊢
   exact walk_step hr ha hp hw
 
+/-- The pinned compiler output is checked in the kernel using the structural lowering from #3025. -/
+theorem pinnedAllocs : LoweredAllocs k22WCfg := by
+  obtain ⟨b, hb, ha⟩ := Program.threadBody_ok_allocs_of_eq
+    (p := genProgram k22WCfg) (expected := k22Allocs) (by decide +kernel)
+  unfold LoweredAllocs genLowered
+  rw [hb]
+  exact ha
+
+/-- Both rank-bound variable names print literally. -/
+theorem pinnedEscape : K22EscapeLabels :=
+  ⟨DSL.atomicName_toString_eq, DSL.atomicName_toString_eq⟩
+
 /-- UNSIGNED. All generated control paths of the pinned table are fault free. Each ready
 cursor takes its own segment, including at an expert or rank reduction. Unsatisfied barrier
 returns satisfy the signed blocked-group rule. -/
 theorem k22_no_fault (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) (sched : Schedule)
+    (env : Dist.Launch Unit) (initH : DistState) (sched : Schedule)
     (f : Config (Except String Scale.Cursor))
     (hrun : Run (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
       ((genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
         (k22WMemTk tk)) sched f) :
     ¬ Fault (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) f := by
+  have hc := pinnedAllocs
+  have hesc := pinnedEscape
   have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
   intro hf
   obtain ⟨u, hr⟩ := run_chain tk hrng env initH hc hesc hDL hrun
@@ -1414,16 +1428,17 @@ theorem k22_no_fault (tk : Fin 64 → Fin 8 → Int)
 completing race-free run. No scheduler fairness assumption is required. -/
 theorem k22_completion (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
-    (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) :
+    (env : Dist.Launch Unit) (initH : DistState) :
     let l := genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
     CanCompleteFromEveryPrefix l (k22WMemTk tk) ∧ Completes l (k22WMemTk tk) := by
+  have hc := pinnedAllocs
+  have hesc := pinnedEscape
   have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
   have hcan : CanCompleteFromEveryPrefix (table tk env) (k22WMemTk tk) := by
     intro sched f hrun
     obtain ⟨rest, g, hg, -, -, hend⟩ := k22_terminal_extension tk hrng env initH hc hesc hDL hrun
     exact ⟨rest, g, hg, hend.resolve_right
-      (k22_no_fault tk hrng env initH hc hesc _ _ (run_append' hrun hg))⟩
+      (k22_no_fault tk hrng env initH _ _ (run_append' hrun hg))⟩
   obtain ⟨sched, f, hrun, hdone⟩ := hcan [] _ (.nil _)
   exact ⟨hcan, sched, f, hrun, hdone, k22_generated_drf tk hrng env initH hc hesc hDL _ _ hrun⟩
 
