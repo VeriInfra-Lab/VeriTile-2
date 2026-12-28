@@ -118,7 +118,8 @@ theorem k22_wrap_terminal (tk : Tokens)
       ¬ DataRace (k22WrapLaunch tk env) v.history ∧
       (Complete v ∨ Fault (k22WrapLaunch tk env) v) := by
   obtain ⟨g, rg, he⟩ := wrap_run_sim (wrap_initial_rel (generated tk env) (k22WMemTk tk)) r
-  obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg
+  obtain ⟨ys, f, rf, ht, hd, hf⟩ := k22_terminal_extension tk hrng env initH
+    pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped rg
   obtain ⟨v, rv, hv, _⟩ := wrap_run_rev he (wrap_run_own (wrap_initial_own _ _) r) rf
   have halt : ∀ a z, ¬ step (k22WrapLaunch tk env) v a z := by
     intro a z h
@@ -158,6 +159,27 @@ theorem k22_wrap_completion (tk : Tokens)
     Completes (k22WrapLaunch tk env) (k22WMemTk tk) := by
   obtain ⟨extend, done⟩ := k22_completion tk hrng env initH
   exact ⟨wrap_prefix extend, wrap_completes done⟩
+
+/-- The ordered, cross-thread conflict from the generated DL-85 witness occurs on a
+wrapper prefix which is fault-free and has a completing extension. The observation
+is made on that prefix, without assuming that every execution visits this pair. -/
+theorem k22_wrap_ordered_prefix (tk : Tokens) (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Launch Unit) (initH : DistState) :
+    let l := k22WrapLaunch tk env
+    ∃ xs w, Run l (l.initial (k22WMemTk tk)) xs w ∧ ¬ Fault l w ∧
+      (∃ ys v, Run l w ys v ∧ Complete v) ∧
+      ∃ i j x y p k k' m m', i < j ∧ w.history[i]? = some x ∧ w.history[j]? = some y ∧
+        x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+        ¬ Mode.AtomicFor x.owner y.owner m m' ∧ x.owner ≠ y.owner ∧ HB l w.history p i j := by
+  intro l
+  obtain ⟨xs, g, rg, pair⟩ := (k22_generated_drf_nonvacuousJoint tk hrng env initH
+    pinnedAllocs pinnedEscape Scale.Nested.dl135StepScoped).2
+  obtain ⟨w, rw, _, _, hh, _⟩ := k22_to_wrap_sim tk env rg
+  refine ⟨xs, w, rw, k22_wrap_no_fault tk hrng env initH xs w rw,
+    (k22_wrap_completion tk hrng env initH).1 xs w rw, ?_⟩
+  rw [hh]
+  exact pair
+#axiomsClean k22_wrap_ordered_prefix
 
 #axiomsClean k22_wrap_no_fault
 #axiomsClean k22_wrap_completion

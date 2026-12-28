@@ -1160,7 +1160,7 @@ private theorem rank_facts (tk : TK) (env : Dist.Launch Unit) (initH : DistState
     (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc
   have hscSW := genK22C_hscSW hDL l σ k22WThreadsF k22WVals k22WCfg k22WClear
     (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
-  have hsc00 := scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
+  have hsc00 := GeneratedLayout.scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
     (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc)
   have hP := k22WFR_hP tk l σ k22WCfg k22WClear hc hstartR
     (fun _ _ => k22StorageP18_of hesc _)
@@ -1240,7 +1240,7 @@ private theorem expert_counts (hr : chain tk env initH s u)
     (u0 := (Layout.k22Launch (k22WL tk) 0 {}).initial initH) hc hesc hDL
   have hscSW := genK22C_hscSW hDL l σ k22WThreadsF k22WVals k22WCfg k22WClear
     (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
-  have hsc00 := scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
+  have hsc00 := GeneratedLayout.scopedCursorsW_initial (k22WS_hsc00 (fun _ => Bool.true) l
     (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc)
   obtain ⟨hstartE, -⟩ := k22WS_startTables tk (fun _ => Bool.true) l
     (k22WMemTk_numRanks tk) σ k22WCfg k22WClear hc
