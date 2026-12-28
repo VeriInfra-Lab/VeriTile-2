@@ -10,8 +10,8 @@ obligations, so `K23RestCol` holds for the generated launch (`genK23_restCol`).
 **Main's semantics for `bx ≥ 1`.** On main a CTA `bx ≥ 1` thread is no longer stopped at
 `DD:110` (`dd110P_step`): its start walk runs the prefix, takes the `bx ≠ 0` arm `bxRestW tx`
 (`startB_walkPin`, `startB_rest`, with `eval_bx0_false`), and walks it under main's rules. The
-channel loop (`DD:100`–`DD:112`) holds no site, so main's walk of the arm runs the `dst_rank`
-assignment and the whole channel loop as plain steps and stops at the `DD:113` block barrier
+channel loop (`DD:102`–`DD:113`) holds no site, so main's walk of the arm runs the `dst_rank`
+assignment and the whole channel loop as plain steps and stops at the `DD:114` block barrier
 (`walkL_bxRestW`, `walkS_chanLoopW`): the walk reaches `DD:110` and runs past it, and the promoted
 `DD:110` is an int32 addition (`dd110P_step`). Not proved here: that the `stmtFx` of the channel
 loop succeeds (its `Expr.step` run), which `dd110P_step` covers only per step.
@@ -732,7 +732,7 @@ theorem walkS_lane110P {ctx : Worker} {chk : List Statement → Expr.Frame → E
   simp only [Unroll.walkS, Unroll.plain, h.1.1, dynamicCells_none_of h.1.2, h.1.2,
     Bool.false_eq_true, if_false]
 
-/-- Round 85. The channel loop `DD:100`–`DD:112` of thread `tx` is a plain top statement: its body
+/-- Round 85. The channel loop `DD:102`–`DD:113` of thread `tx` is a plain top statement: its body
 holds no site (the `DD:111` exchange reads the thread's own exchange cell), so main's walk does
 not unroll it. -/
 theorem chanLoopW_plain (tx : Nat) : plainTop [] (chanLoopW tx) = Bool.true := by
@@ -747,7 +747,7 @@ theorem chanLoopW_plain (tx : Nat) : plainTop [] (chanLoopW tx) = Bool.true := b
   rfl
 
 /-- CANDIDATE (round 85, Step 1). **Main's walk runs the whole channel loop as one plain step**:
-wherever it meets `chanLoopW tx`, it runs `DD:100`–`DD:112`, the lane loop with `DD:110`
+wherever it meets `chanLoopW tx`, it runs `DD:102`–`DD:113`, the lane loop with `DD:110`
 included, with one `stmtFx`, and neither stops nor refuses there. -/
 theorem walkS_chanLoopW {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
     {lib : Ops.Library} (tx : Nat) (after : List Statement) (K : Walk) :
@@ -761,7 +761,7 @@ theorem walkS_chanLoopW {ctx : Worker} {chk : List Statement → Expr.Frame → 
 
 /-- CANDIDATE (round 85, Step 1). **The walk of the `bx ≠ 0` arm**: main's walk of `bxRestW tx` runs
 the `dst_rank` assignment, then the whole channel loop (`walkS_chanLoopW`, the lane loop with
-`DD:110` included) as plain steps, and stops at the `DD:113` block barrier. With `startB_walkPin`,
+`DD:110` included) as plain steps, and stops at the `DD:114` block barrier. With `startB_walkPin`,
 which shows that a `bx ≥ 1` start walk takes this arm, the walk of such a thread reaches `DD:110`
 and runs past it. -/
 theorem walkL_bxRestW {ctx : Worker} {chk : List Statement → Expr.Frame → Except String Unit}
