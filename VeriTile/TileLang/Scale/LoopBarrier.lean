@@ -346,23 +346,26 @@ inductive BarrierEvent where
   deriving DecidableEq, Repr
 
 /-- Relational single-thread statement step extended with unconditional CTA / named-group
-`T.sync_threads` round boundaries and relational uninitialized `T.alloc_var("int32")` declarations:
-- `sync0`: `T.sync_threads()` appends `BarrierEvent.cta`, keeping `f` unchanged;
+`T.sync_threads` round boundaries (Option (a): memory may change arbitrarily at the barrier) and
+relational uninitialized `T.alloc_var("int32")` declarations:
+- `sync0`: `T.sync_threads()` appends `BarrierEvent.cta` and steps `f` to `{ f with memory := σ' }`
+  for any `σ' : DistState` (modeling arbitrary writes from peer threads visible after the barrier);
 - `sync2`: `T.sync_threads(id, count)` (`.tileScale` mode) evaluates `id` and `count` in `f` with
-  `0 < count`, appending `BarrierEvent.named id count`, keeping `f` unchanged;
+  `0 < count`, appends `BarrierEvent.named id count`, and steps `f` to `{ f with memory := σ' }`
+  for any `σ' : DistState`;
 - `allocVar`: `n = T.alloc_var("int32")` (when `n ∉ f.fixed`) binds `(n, .integer z)` for **any**
   `z : Int` (no arbitrary `0`-pinning);
 - `exec`: any other statement delegates directly to `Exec.execStmt ctx f st`, preserving `tr`. -/
 inductive BarrierExecStep (ctx : Exec.Context) :
     Expr.Frame → List BarrierEvent → Statement → Expr.Frame → List BarrierEvent → Prop where
-  | sync0 (f tr) :
-      BarrierExecStep ctx f tr (.invoke `T.sync_threads []) f (tr ++ [.cta])
-  | sync2 (f tr idV cntV id cnt) (hmode : ctx.mode = .tileScale)
+  | sync0 (f tr) (σ' : Dist.DistState) :
+      BarrierExecStep ctx f tr (.invoke `T.sync_threads []) { f with memory := σ' } (tr ++ [.cta])
+  | sync2 (f tr idV cntV id cnt) (σ' : Dist.DistState) (hmode : ctx.mode = .tileScale)
       (hid : Expr.eval f idV = .ok (.integer id))
       (hcnt : Expr.eval f cntV = .ok (.integer cnt))
       (hpos : 0 < cnt) :
       BarrierExecStep ctx f tr (.invoke `T.sync_threads [.pos idV, .pos cntV])
-        f (tr ++ [.named id cnt])
+        { f with memory := σ' } (tr ++ [.named id cnt])
   | allocVarStr (f tr n z) (hfix : f.fixed.contains n = Bool.false) :
       BarrierExecStep ctx f tr
         (.assign (.variable n) (.call `T.alloc_var [.pos (.string "int32")]))
@@ -385,13 +388,15 @@ theorem barrierExecStep_of_execStmt (ctx : Exec.Context) {f f' : Expr.Frame}
     BarrierExecStep ctx f tr st f' tr :=
   .exec f f' tr st hns hna h
 
-/-- Every `BarrierExecStep` either records a barrier (keeping `f` unchanged and growing `tr.length`
-by 1), binds a relational `alloc_var` scalar (keeping `tr` unchanged), or delegates to
-`Exec.execStmt` (keeping `tr` unchanged). -/
+/-- Every `BarrierExecStep` either records a barrier (preserving lexical bindings `names`/`fixed`/
+`floats`, allowing arbitrary post-barrier memory `σ'`, and growing `tr.length` by 1), binds a
+relational `alloc_var` scalar (keeping `tr` unchanged), or delegates to `Exec.execStmt` (keeping
+`tr` unchanged). -/
 theorem barrierExecStep_cases (ctx : Exec.Context) {f f' : Expr.Frame}
     {tr tr' : List BarrierEvent} {st : Statement}
     (h : BarrierExecStep ctx f tr st f' tr') :
-    (isSyncThreads st = Bool.true ∧ f' = f ∧ tr'.length = tr.length + 1) ∨
+    (isSyncThreads st = Bool.true ∧
+      ∃ σ' : Dist.DistState, f' = { f with memory := σ' } ∧ tr'.length = tr.length + 1) ∨
     (isScalarAllocVar st = Bool.true ∧
       ∃ n z, (st = .assign (.variable n) (.call `T.alloc_var [.pos (.string "int32")]) ∨
               st = .assign (.variable n) (.call `T.alloc_var [.pos (.ident `T.int32)])) ∧
@@ -399,8 +404,8 @@ theorem barrierExecStep_cases (ctx : Exec.Context) {f f' : Expr.Frame}
     (isSyncThreads st = Bool.false ∧ isScalarAllocVar st = Bool.false ∧
       Exec.execStmt ctx f st = .ok f' ∧ tr' = tr) := by
   cases h with
-  | sync0 => exact Or.inl ⟨rfl, rfl, by simp⟩
-  | sync2 => exact Or.inl ⟨rfl, rfl, by simp⟩
+  | sync0 _ σ' => exact Or.inl ⟨rfl, σ', rfl, by simp⟩
+  | sync2 _ _ _ _ _ σ' _ _ _ _ => exact Or.inl ⟨rfl, σ', rfl, by simp⟩
   | allocVarStr _ n z _ => exact Or.inr (Or.inl ⟨rfl, n, z, Or.inl rfl, rfl, rfl⟩)
   | allocVarIdent _ n z _ => exact Or.inr (Or.inl ⟨rfl, n, z, Or.inr rfl, rfl, rfl⟩)
   | exec _ _ _ hns hna hex => exact Or.inr (Or.inr ⟨hns, hna, hex, rfl⟩)

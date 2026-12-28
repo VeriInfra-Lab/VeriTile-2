@@ -35,10 +35,41 @@ any of the four `TokenLoop*.lean` files or any frozen definition.
      `TokenLoops.Run` takes the executed program `ss` separately; every caller MUST pass the
      executed loop as `body` (or use `RunBarrierChecked ctx spec K s ss s' ex`, which binds
      `body = ss` by construction).
-4. **Memory at the barrier step (review item 4, Tier-B owner question):** on this branch,
-   `BarrierExecStep.sync0`/`sync2` leave `f.memory` unchanged while appending `BarrierEvent.cta` or
-   `BarrierEvent.named id count` (`0 < count`). Candidate branch `agy/3031-loop-barrier-option-a`
-   prepares Option (a) (arbitrary memory `σ'` at the barrier while keeping `f.names` and `f.fixed`). -/
+4. **Memory at the barrier step (Option (a), owner list 86 item 1):**
+   `BarrierExecStep.sync0`/`sync2` step memory to an arbitrary post-barrier `σ' : DistState` while
+   preserving lexical bindings (`f.names`, `f.fixed`, `f.floats`) and appending `BarrierEvent.cta`
+   or `BarrierEvent.named id count` (`0 < count`). `execBarrierReading` uses the unrestricted
+   relation `fun _ _ => True`, while `execBarrierReadingWith ... (PreserveReadOnly V)` preserves
+   only a designated read-only region `V` across barriers while all other cells remain arbitrary.
+   Per-row value recovery under Option (a) (any row that cannot recover a memory read stays
+   unsigned here and does not fall back to frozen-memory option (b)):
+   - **K25 sender (`DD:332`/`DD:410`):** `execBarrier_k25_outer_progress` and
+     `execBarrier_k25_to_rewritten` read only lexical scalars (`token_idx`, `token_end_idx`,
+     `num_max_send_tokens`, `chunk_token_idx`, `send_warp_id_in_rank`, `num_warps_per_rank`,
+     `responsible_rank`, `num_threads_per_rank`), preserved by `sync2` under unrestricted
+     `fun _ _ => True`. `is_token_in_rank[token_idx, responsible_rank]` (`DD:352`) is recovered by
+     host read-only input `PreserveReadOnly is_token_in_rank`. Payload and channel memory reads
+     (`channel_head_idx`, `channel_tail_idx`, `x`, `x_scales`, `topk_idx`, `topk_weights`,
+     `channel_x_buffers`) are not recovered here and stay unsigned.
+   - **K26 sender (`DD:601`/`DD:652`):** `execBarrier_k26_outer_progress` and
+     `execBarrier_k26_to_rewritten` read only lexical scalars under unrestricted `fun _ _ => True`.
+     `execBarrier_k26_uniform_rounds_proved` recovers `is_token_in_rank[token_idx, responsible_rank]`
+     (`DD:621`) explicitly via `PreserveReadOnly V` (`K26BarrierSenderInv V σ₀`,
+     `k26_barrier_sender_keep`, `k26_read_only_read`) while leaving all other memory cells
+     arbitrary. `send_head`, channel counters, and payload buffers are not recovered here and stay
+     unsigned.
+   - **K28 sender (`DC:171`/`DC:216`):** `execBarrier_k28_progress` and
+     `execBarrier_k28_to_rewritten` read only lexical scalars (`token_idx`, `token_end_idx`,
+     `num_max_send_tokens`, `num_round_tokens`, `current_channel_tail_idx`, `send_rank_id`,
+     `threads_per_rank`) under unrestricted `fun _ _ => True` (`groupUniformRegions = []`). Channel
+     and payload memory reads are not recovered here and stay unsigned.
+   - **K25/K26 receiver (`DD:451`/`DD:461`/`DD:509`, `DD:693`/`DD:703`/`DD:738`):**
+     `execBarrier_k25_recv_progress` holds under unrestricted `fun _ _ => True` only because `hread`
+     and `hpub_1557_row12` supply the post-barrier scalar value `tailN` explicitly as hypotheses.
+     The memory read `shared_channel_tail_idx[responsible_rank]` (written by thread 0 before
+     `DD:461`/`DD:703`) cannot be recovered by any single-thread read-only invariant under Option
+     (a) without `#1557` cross-thread barrier visibility, so receiver memory-read recovery stays
+     unsigned (no fallback to option (b)). -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec
 
@@ -65,28 +96,31 @@ def BarrierLawStep (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List S
   (∀ x v i, st = .update (.variable x) .sub v → ievalG (ival fr.1) v = some i →
     ival fr'.1 x = ival fr.1 x - i)
 
-/-- Every unconditional `T.sync_threads()` is a `BarrierLawStep` appending `BarrierEvent.cta`. -/
+/-- Every unconditional `T.sync_threads()` is a `BarrierLawStep` appending `BarrierEvent.cta` and
+stepping memory to an arbitrary post-barrier state `σ'` (Option (a)). -/
 theorem sync_threads_0_barrierLawStep (ctx : Exec.Context) (spec : BarrierGroupSpec)
     (body : List Statement) (hok : checkLoopBarriers spec body = .ok ())
-    (f : Expr.Frame) (tr : List BarrierEvent) :
-    BarrierLawStep ctx spec body (f, tr) (.invoke `T.sync_threads []) (f, tr ++ [.cta]) := by
-  refine ⟨⟨hok, .sync0 f tr⟩, fun _ _ => rfl, ?_, ?_, ?_⟩
+    (f : Expr.Frame) (tr : List BarrierEvent) (σ' : DistState := f.memory) :
+    BarrierLawStep ctx spec body (f, tr) (.invoke `T.sync_threads [])
+      ({ f with memory := σ' }, tr ++ [.cta]) := by
+  refine ⟨⟨hok, .sync0 f tr σ'⟩, fun _ _ => rfl, ?_, ?_, ?_⟩
   · intro _ _ _ h; cases h
   · intro _ _ _ h; cases h
   · intro _ _ _ h; cases h
 
 /-- Every unconditional named group barrier `T.sync_threads(idV, cntV)` in `.tileScale` mode
 (whose `idV` and `cntV` evaluate to `id` and `cnt > 0`) is a `BarrierLawStep` appending
-`BarrierEvent.named id cnt`. -/
+`BarrierEvent.named id cnt` and stepping memory to an arbitrary post-barrier state `σ'` (Option (a)). -/
 theorem sync_threads_2_barrierLawStep (ctx : Exec.Context) (spec : BarrierGroupSpec)
     (body : List Statement) (hok : checkLoopBarriers spec body = .ok ())
     (hmode : ctx.mode = .tileScale)
     (f : Expr.Frame) (tr : List BarrierEvent) (idV cntV : Value) (id cnt : Int)
     (hid : Expr.eval f idV = .ok (.integer id))
-    (hcnt : Expr.eval f cntV = .ok (.integer cnt)) (hpos : 0 < cnt) :
+    (hcnt : Expr.eval f cntV = .ok (.integer cnt)) (hpos : 0 < cnt)
+    (σ' : DistState := f.memory) :
     BarrierLawStep ctx spec body (f, tr) (.invoke `T.sync_threads [.pos idV, .pos cntV])
-      (f, tr ++ [.named id cnt]) := by
-  refine ⟨⟨hok, .sync2 f tr idV cntV id cnt hmode hid hcnt hpos⟩, fun _ _ => rfl, ?_, ?_, ?_⟩
+      ({ f with memory := σ' }, tr ++ [.named id cnt]) := by
+  refine ⟨⟨hok, .sync2 f tr idV cntV id cnt σ' hmode hid hcnt hpos⟩, fun _ _ => rfl, ?_, ?_, ?_⟩
   · intro _ _ _ h; cases h
   · intro _ _ _ h; cases h
   · intro _ _ _ h; cases h
@@ -125,21 +159,27 @@ theorem barrierLawStep_of_lawStep (ctx : Exec.Context) (spec : BarrierGroupSpec)
 def valPB (K : List Name) (s : BarrierState) (x : Name) : Int :=
   if x ∈ K then s.2 x else ival s.1.1 x
 
-/-- Guarded leaves on `BarrierState`: `step` carries `BarrierLawStep` (`GuardedStep`), so any
-divergent body (`checkLoopBarriers spec body = .error _`) admits NO `step` transition on the
-reading itself. -/
-inductive BarrierExecLeaf (ctx : Exec.Context) (spec : BarrierGroupSpec)
-    (body : List Statement) (K : List Name) :
+/-- Guarded leaves on `BarrierState` with barrier memory relation `memRel`: `step` carries
+`BarrierLawStep` (`GuardedStep`), so any divergent body (`checkLoopBarriers spec body = .error _`)
+admits NO `step` transition on the reading itself, and at every `T.sync_threads` step memory may
+transition arbitrarily subject to `memRel` (`fun _ _ => True` in `BarrierExecLeaf`). -/
+inductive BarrierExecLeafWith (ctx : Exec.Context) (spec : BarrierGroupSpec)
+    (body : List Statement) (K : List Name) (memRel : DistState → DistState → Prop) :
     BarrierState → Statement → BarrierState → Prop
   | ownSet {fr : Expr.Frame × List BarrierEvent} {c : Name → Int} {y : Name} {v : Value} {i : Int} :
       y ∈ K → ievalG (valPB K (fr, c)) v = some i →
-      BarrierExecLeaf ctx spec body K (fr, c) (.assign (.variable y) v) (fr, Function.update c y i)
+      BarrierExecLeafWith ctx spec body K memRel (fr, c) (.assign (.variable y) v) (fr, Function.update c y i)
   | ownInc {fr : Expr.Frame × List BarrierEvent} {c : Name → Int} {y : Name} :
-      y ∈ K → BarrierExecLeaf ctx spec body K (fr, c) (.update (.variable y) .add (.integer 1))
+      y ∈ K → BarrierExecLeafWith ctx spec body K memRel (fr, c) (.update (.variable y) .add (.integer 1))
         (fr, Function.update c y (c y + 1))
   | step {fr fr' : Expr.Frame × List BarrierEvent} {c : Name → Int} {st : Statement} :
       Free K [st] → BarrierLawStep ctx spec body fr st fr' →
-      BarrierExecLeaf ctx spec body K (fr, c) st (fr', c)
+      (isSyncThreads st = Bool.true → memRel fr.1.memory fr'.1.memory) →
+      BarrierExecLeafWith ctx spec body K memRel (fr, c) st (fr', c)
+
+abbrev BarrierExecLeaf (ctx : Exec.Context) (spec : BarrierGroupSpec)
+    (body : List Statement) (K : List Name) :=
+  BarrierExecLeafWith ctx spec body K (fun _ _ => True)
 
 private theorem valPB_off {K : List Name} {s : BarrierState} {x : Name} (hx : x ∉ K) :
     valPB K s x = ival s.1.1 x := by
@@ -213,15 +253,15 @@ private theorem itestBarrier_of_itestG (v : Name → Int) (fb : Value → Option
   | .binary .xor _ _ =>
     simpa [itestG, itestBarrier] using h
 
-/-- **`execBarrierReading ctx spec body K`**: guarded `RecvReading` over `LoopBarrier.GuardedStep`.
-Any body failing `checkLoopBarriers spec body` admits zero `BarrierExecLeaf.step` transitions on
-this reading itself. Callers must pass the executed loop as `body` (see `RunBarrierChecked` and
-`DL-176`). -/
-def execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
-    (K : List Name) : RecvReading BarrierState where
+/-- Guarded `RecvReading` over `LoopBarrier.GuardedStep` parameterized by a post-barrier memory
+relation `memRel`. Under full Option (a) (`execBarrierReading`), `memRel := fun _ _ => True` so
+memory may change arbitrarily at every barrier. Callers must pass the executed loop as `body` (see
+`RunBarrierChecked` and `DL-176`). -/
+def execBarrierReadingWith (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
+    (K : List Name) (memRel : DistState → DistState → Prop) : RecvReading BarrierState where
   val := valPB K
   eval s := ievalG (valPB K s)
-  leaf := BarrierExecLeaf ctx spec body K
+  leaf := BarrierExecLeafWith ctx spec body K memRel
   test s c b := itestBarrier (valPB K s) (frameTest s.1.1) c = some b
   eval_ident _ _ := by simp [ievalG]
   eval_int _ _ := by simp [ievalG]
@@ -241,11 +281,11 @@ def execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : Li
     | @ownInc fr c y hy =>
       have : x ≠ y := fun h => hx (by subst h; exact written_update_self _ .add (.integer 1))
       simp [valPB, this]
-    | step _ hs => by_cases hk : x ∈ K <;> simp [valPB, hk, hs.2.1 x hx]
+    | step _ hs _ => by_cases hk : x ∈ K <;> simp [valPB, hk, hs.2.1 x hx]
   assign s s' x v i hl hv := by
     cases hl with
     | ownSet hy hv' => rw [hv] at hv'; cases hv'; simp [valPB, hy]
-    | @step fr fr' c _ hf hs =>
+    | @step fr fr' c _ hf hs _ =>
       obtain ⟨hx, hfv⟩ := free_assign hf
       rw [valPB_off hx]
       exact hs.2.2.1 x v i rfl (by rw [← eval_offB (s := (_, c)) hfv]; exact hv)
@@ -253,13 +293,13 @@ def execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : Li
     cases hl with
     | ownInc hy =>
       simp only [ievalG, Option.some.injEq] at hv; subst hv; simp [valPB, hy]
-    | @step fr fr' c _ hf hs =>
+    | @step fr fr' c _ hf hs _ =>
       obtain ⟨hx, hfv⟩ := free_update hf
       rw [valPB_off hx, valPB_off hx]
       exact hs.2.2.2.1 x v i rfl (by rw [← eval_offB (s := (_, c)) hfv]; exact hv)
   sub s s' x v i hl hv := by
     cases hl with
-    | @step fr fr' c _ hf hs =>
+    | @step fr fr' c _ hf hs _ =>
       obtain ⟨hx, hfv⟩ := free_update hf
       rw [valPB_off hx, valPB_off hx]
       exact hs.2.2.2.2 x v i rfl (by rw [← eval_offB (s := (_, c)) hfv]; exact hv)
@@ -267,9 +307,18 @@ def execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : Li
   test_ne _ _ _ _ _ _ ha hb := by simp [itestBarrier, ha, hb, eq_comm]
   test_gt _ _ _ _ _ _ ha hb := by simp [itestBarrier, ha, hb, eq_comm]
 
-/-- `FreshNames` witness for `execBarrierReading` (matching `TokenLoopReceiverRound.execFresh`). -/
-def execBarrierFresh (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
-    (K : List Name) : FreshNames (execBarrierReading ctx spec body K).toReading K where
+/-- **`execBarrierReading ctx spec body K`**: guarded `RecvReading` over `LoopBarrier.GuardedStep`
+with unrestricted Option (a) post-barrier memory (`memRel := fun _ _ => True`). Any body failing
+`checkLoopBarriers spec body` admits zero `BarrierExecLeaf.step` transitions on this reading itself.
+Callers must pass the executed loop as `body` (see `RunBarrierChecked` and `DL-176`). -/
+abbrev execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
+    (K : List Name) : RecvReading BarrierState :=
+  execBarrierReadingWith ctx spec body K (fun _ _ => True)
+
+/-- `FreshNames` witness for `execBarrierReadingWith` (matching `TokenLoopReceiverRound.execFresh`). -/
+def execBarrierFreshWith (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
+    (K : List Name) (memRel : DistState → DistState → Prop) :
+    FreshNames (execBarrierReadingWith ctx spec body K memRel).toReading K where
   eqv s t := s.1 = t.1
   refl _ := rfl
   symm h := h.symm
@@ -283,7 +332,7 @@ def execBarrierFresh (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List
     cases hl with
     | ownSet hy _ => exact absurd hy (free_assign hf).1
     | ownInc hy => exact absurd hy (free_update hf).1
-    | step hf' hs => exact ⟨_, BarrierExecLeaf.step hf' hs, rfl⟩
+    | step hf' hs hmem => exact ⟨_, BarrierExecLeafWith.step hf' hs hmem, rfl⟩
   test_sim {s t c b} h hc ht := by
     show itestBarrier (valPB K t) (frameTest t.1.1) c = some b
     have : itestBarrier (valPB K s) (frameTest s.1.1) c = some b := ht
@@ -293,13 +342,18 @@ def execBarrierFresh (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List
   set_own {s s' y v} hl hy := by
     cases hl with
     | ownSet _ _ => rfl
-    | step hf _ => exact absurd hy (free_assign hf).1
+    | step hf _ _ => exact absurd hy (free_assign hf).1
   inc_own {s s' y} hl hy := by
     cases hl with
     | ownInc _ => rfl
-    | step hf _ => exact absurd hy (free_update hf).1
-  set_total s y v i hy hv := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeaf.ownSet hy hv⟩
-  inc_total s y hy := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeaf.ownInc hy⟩
+    | step hf _ _ => exact absurd hy (free_update hf).1
+  set_total s y v i hy hv := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeafWith.ownSet hy hv⟩
+  inc_total s y hy := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeafWith.ownInc hy⟩
+
+/-- `FreshNames` witness for `execBarrierReading` (unrestricted Option (a)). -/
+abbrev execBarrierFresh (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
+    (K : List Name) : FreshNames (execBarrierReading ctx spec body K).toReading K :=
+  execBarrierFreshWith ctx spec body K (fun _ _ => True)
 
 /-- `Run` wrapper binding `body = ss` by construction so the executed program is always the exact
 statement list checked by `checkLoopBarriers spec ss` (review R6). -/
@@ -308,18 +362,17 @@ def RunBarrierChecked (ctx : Exec.Context) (spec : BarrierGroupSpec) (K : List N
   Run (execBarrierReading ctx spec ss K).toReading s ss s' ex
 
 /-- Any `Run` at `K = []` lifts verbatim to any fresh ghost-name list `K` satisfying `Free K ss`
-(used to instantiate `execBarrier_k25/_k26/_k28_to_rewritten` at `k25Fresh`/`k26Fresh`/`k28Fresh`,
-review R4). -/
-theorem run_lift_fresh_K (ctx : Exec.Context) (spec : BarrierGroupSpec)
-    (body : List Statement) (K : List Name) :
+under any barrier memory relation `memRel`. -/
+theorem run_lift_fresh_K_with (ctx : Exec.Context) (spec : BarrierGroupSpec)
+    (body : List Statement) (K : List Name) (memRel : DistState → DistState → Prop) :
     ∀ {ss : List Statement} {s s' : BarrierState} {ex : Exit},
       Free K ss →
-      Run (execBarrierReading ctx spec body []).toReading s ss s' ex →
-      Run (execBarrierReading ctx spec body K).toReading s ss s' ex := by
+      Run (execBarrierReadingWith ctx spec body [] memRel).toReading s ss s' ex →
+      Run (execBarrierReadingWith ctx spec body K memRel).toReading s ss s' ex := by
   have hTest : ∀ (u : BarrierState) (c : Value) (b : Bool),
       FreeV K c →
-      (execBarrierReading ctx spec body []).toReading.test u c b →
-      (execBarrierReading ctx spec body K).toReading.test u c b := by
+      (execBarrierReadingWith ctx spec body [] memRel).toReading.test u c b →
+      (execBarrierReadingWith ctx spec body K memRel).toReading.test u c b := by
     intro u c b hfc ht
     show itestBarrier (valPB K u) (frameTest u.1.1) c = some b
     have ht' : itestBarrier (valPB [] u) (frameTest u.1.1) c = some b := ht
@@ -336,7 +389,7 @@ theorem run_lift_fresh_K (ctx : Exec.Context) (spec : BarrierGroupSpec)
     cases hl with
     | ownSet hy _ => exact nomatch hy
     | ownInc hy => exact nomatch hy
-    | step _ hlaw => exact BarrierExecLeaf.step hfst hlaw
+    | step _ hlaw hmem => exact BarrierExecLeafWith.step hfst hlaw hmem
   | @branch u u₁ u' c yes no ss e b ht _ _ ih1 ih2 =>
     have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
     have hfy : Free K yes := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
@@ -364,6 +417,15 @@ theorem run_lift_fresh_K (ctx : Exec.Context) (spec : BarrierGroupSpec)
     have hfss : Free K ss := fun k hk hmem => hFree k hk (by simp [stmtsRefs, hmem])
     exact Run.whileBreak (hTest u c Bool.true hfc ht) (ih1 hfb) (ih2 hfss)
 
+/-- Specialization of `run_lift_fresh_K_with` to unrestricted `execBarrierReading` (review R4). -/
+theorem run_lift_fresh_K (ctx : Exec.Context) (spec : BarrierGroupSpec)
+    (body : List Statement) (K : List Name)
+    {ss : List Statement} {s s' : BarrierState} {ex : Exit}
+    (hFree : Free K ss)
+    (hRun : Run (execBarrierReading ctx spec body []).toReading s ss s' ex) :
+    Run (execBarrierReading ctx spec body K).toReading s ss s' ex :=
+  run_lift_fresh_K_with ctx spec body K (fun _ _ => True) hFree hRun
+
 /-! ## 2. Refusal on `execBarrierReading` Itself (Item 2 / F1-a, F1-b) & Carry-Over from `execReading` (Item 1) -/
 
 /-- When `checkLoopBarriers spec body = .error e`, `execBarrierReading ctx spec body K` admits NO
@@ -376,7 +438,7 @@ theorem divergent_body_no_barrier_leaf (ctx : Exec.Context) (spec : BarrierGroup
     ¬ (execBarrierReading ctx spec body K).leaf s (.invoke `T.sync_threads args) s' := by
   intro hl
   cases hl with
-  | step _ hs => exact no_guardedStep_of_divergent ctx spec body e herr _ _ _ hs.1
+  | step _ hs _ => exact no_guardedStep_of_divergent ctx spec body e herr _ _ _ hs.1
 
 /-- Stronger reading-level refusal: for any divergent body (`checkLoopBarriers spec body = .error e`),
 there is NO `Run` of `[.invoke `T.sync_threads args]` on `execBarrierReading ctx spec body K`. -/
@@ -427,11 +489,11 @@ theorem execReading_run_to_barrier (ctx : Exec.Context) (spec : BarrierGroupSpec
     refine Run.leaf hp ?_ ih
     have hna := hNoAllocVar u st u₁ hl
     cases hl with
-    | ownSet hy hv => exact BarrierExecLeaf.ownSet hy (by rwa [hValEq])
-    | ownInc hy => exact BarrierExecLeaf.ownInc hy
+    | ownSet hy hv => exact BarrierExecLeafWith.ownSet hy (by rwa [hValEq])
+    | ownInc hy => exact BarrierExecLeafWith.ownInc hy
     | step hf hlaw =>
       have hns := execStmt_not_syncThreads ctx hlaw.1
-      exact BarrierExecLeaf.step hf (barrierLawStep_of_lawStep ctx spec body hok hns hna hlaw)
+      exact BarrierExecLeafWith.step hf (barrierLawStep_of_lawStep ctx spec body hok hns hna hlaw) (fun _ => trivial)
   | @branch u u₁ u' c yes no ss e b ht _ _ ih1 ih2 =>
     exact Run.branch b (hTest u c b ht) ih1 ih2
   | @branchJump u u' c yes no ss e b ht _ hne ih =>
@@ -547,13 +609,18 @@ theorem execBarrier_k28_to_rewritten (ctx : Exec.Context) {s s' : BarrierState}
 def K26BarrierSenderInv (V : Expr.Region) (σ₀ : DistState) (s : BarrierState) : Prop :=
   K26SenderInv V σ₀ (s.1.1, s.2)
 
-/-- `K26BarrierSenderInv` is preserved by EVERY leaf of `k26Outer` under `execBarrierReading` —
-including `T.sync_threads(responsible_rank, num_threads_per_rank)` (`DD:652`) and relational
-`T.alloc_var("int32")` (`DD:610`), enabling `Rounds ≥ 1`! -/
+/-- Read-only input barrier relation for Option (a): arbitrary peer writes across a barrier may
+change every other cell (such as `shared_channel_tail_idx`), while the read-only input tensor `V`
+(`is_token_in_rank`) stays unchanged across the barrier. -/
+def PreserveReadOnly (V : Expr.Region) (σ σ' : DistState) : Prop :=
+  ∀ p : Addr, p.space = V.base.space → p.region = V.base.region → σ'.cell p = σ.cell p
+
+/-- In `k26Outer` under Option (a) (`PreserveReadOnly V` at barriers, all other cells arbitrary),
+`K26BarrierSenderInv V σ₀` is preserved by every leaf step! -/
 theorem k26_barrier_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
     (σ₀ : DistState) :
     ∀ s st s', k26LeafOk st = Bool.true →
-      (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k26Outer] K).leaf s st s' →
+      (execBarrierReadingWith ctx k25SenderSpec [.whileLoop outerC k26Outer] K (PreserveReadOnly V)).leaf s st s' →
       K26BarrierSenderInv V σ₀ s → K26BarrierSenderInv V σ₀ s' := by
   intro s st s' hok hl hinv
   cases hl with
@@ -561,13 +628,15 @@ theorem k26_barrier_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.R
     exact hinv
   | ownInc hy =>
     exact hinv
-  | @step fr fr' c _ hf hlaw =>
+  | @step fr fr' c _ hf hlaw hmem =>
     rcases fr with ⟨f, tr⟩
     rcases fr' with ⟨f', tr'⟩
     have hstep := hlaw.1.2
     cases hstep with
-    | sync0 => exact hinv
-    | sync2 => exact hinv
+    | sync0 _ σ' =>
+      exact ⟨⟨hinv.1.1, fun p hs hr => (hmem rfl p hs hr).trans (hinv.1.2 p hs hr)⟩, hinv.2⟩
+    | sync2 _ _ _ _ _ σ' _ _ _ _ =>
+      exact ⟨⟨hinv.1.1, fun p hs hr => (hmem rfl p hs hr).trans (hinv.1.2 p hs hr)⟩, hinv.2⟩
     | allocVarStr _ n z _ =>
       have hn : n ∉ [`is_token_in_rank, `send_head] := by simpa [k26LeafOk] using hok
       have hne1 : (`is_token_in_rank == n) = Bool.false := beq_false_of_ne (fun h => hn (by simp [h]))
@@ -586,31 +655,31 @@ theorem k26_barrier_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.R
       exact k26_sender_keep ctx K V σ₀ (f, c) st (f', c) hok
         (ExecLeaf.step hf ⟨hex, hlaw.2⟩) hinv
 
-/-- **`exec_k26_uniform_rounds_proved` restated on `execBarrierReading` (covering `Rounds ≥ 1`!):**
-both premises (`k26_read_only_read` and `k26_barrier_sender_keep`) are proved with ZERO open
-hypotheses, and unlike `execReading` (where `exec_k26_rounds_zero` forced `Rounds = 0`),
-`hsend` is non-vacuously inhabited for `Rounds ≥ 1` (witnessed in `tests/lean/TileScaleLoopBarrier.lean`)! -/
+/-- **`exec_k26_uniform_rounds_proved` restated on `execBarrierReadingWith ... (PreserveReadOnly V)`
+under Option (a):** every barrier allows arbitrary peer writes to all non-`V` cells while preserving
+read-only input `V` (`is_token_in_rank`), and `cached_channel_tail_idx` stays uniform across all
+rounds `k ≤ Rounds` (non-vacuously inhabited for `Rounds = 1`). -/
 theorem execBarrier_k26_uniform_rounds_proved (ctx : Exec.Context) (K : List Name)
     (V : Expr.Region) (σ₀ : DistState)
     (hK : `token_idx ∉ K) (hK' : `responsible_rank ∉ K)
     (Rounds : Nat) (w : Nat → Nat → BarrierState)
     (hsend : ∀ a, ∀ k < Rounds, ∃ e,
-      Run (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k26Outer] K).toReading
+      Run (execBarrierReadingWith ctx k25SenderSpec [.whileLoop outerC k26Outer] K (PreserveReadOnly V)).toReading
         (w a k) k26Outer (w a (k + 1)) e)
     (hInv0 : ∀ a, K26BarrierSenderInv V σ₀ (w a 0))
-    (hentry : ∀ a b, Agree (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k26Outer] K).toReading
+    (hentry : ∀ a b, Agree (execBarrierReadingWith ctx k25SenderSpec [.whileLoop outerC k26Outer] K (PreserveReadOnly V)).toReading
       k26U' (w a 0) (w b 0)) :
     ∀ a b, ∀ k ≤ Rounds,
-      (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k26Outer] K).val (w a k) `cached_channel_tail_idx =
-      (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k26Outer] K).val (w b k) `cached_channel_tail_idx := by
+      (execBarrierReadingWith ctx k25SenderSpec [.whileLoop outerC k26Outer] K (PreserveReadOnly V)).val (w a k) `cached_channel_tail_idx =
+      (execBarrierReadingWith ctx k25SenderSpec [.whileLoop outerC k26Outer] K (PreserveReadOnly V)).val (w b k) `cached_channel_tail_idx := by
   refine k26_uniform_rounds k26_leaves_ok ?_ (k26_barrier_sender_keep ctx K V σ₀) Rounds w hsend hInv0 hentry
   intro s t b b' hIs hIt hAg hts htt
   have hAg' : Agree (execReading ctx K).toReading k26U (s.1.1, s.2) (t.1.1, t.2) := by
     intro x hx; exact hAg x hx
   have hts' : (execReading ctx K).test (s.1.1, s.2) memC b := by
-    simpa [execReading, execBarrierReading, itestG, itestBarrier, memC] using hts
+    simpa [execReading, execBarrierReadingWith, itestG, itestBarrier, memC] using hts
   have htt' : (execReading ctx K).test (t.1.1, t.2) memC b' := by
-    simpa [execReading, execBarrierReading, itestG, itestBarrier, memC] using htt
+    simpa [execReading, execBarrierReadingWith, itestG, itestBarrier, memC] using htt
   exact k26_read_only_read ctx K V σ₀ hK hK' (s.1.1, s.2) (t.1.1, t.2) b b' hIs.1 hIt.1 hAg' hts' htt'
 
 /-- K25 receiver progress (`DD:451`) instantiated on `execBarrierReading` (covers `N ≥ 1` rounds!). -/
