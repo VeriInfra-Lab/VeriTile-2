@@ -144,6 +144,28 @@ theorem k22_wrap_terminal (tk : Tokens)
 #axiomsClean k22_wrap_nonempty
 #axiomsClean k22_wrap_terminal
 
+/-- No wrapper run faults, including prefixes before the last barrier releases. -/
+theorem k22_wrap_no_fault (tk : Tokens)
+    (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) :
+    ∀ xs w, Run (k22WrapLaunch tk env) ((k22WrapLaunch tk env).initial (k22WMemTk tk)) xs w →
+      ¬ Fault (k22WrapLaunch tk env) w :=
+  wrap_not_fault (k22_no_fault tk hrng env initH hc hesc hDL)
+
+/-- Each wrapper prefix has a completing extension. This is existential progress,
+without a claim about all infinite schedules or physical termination. -/
+theorem k22_wrap_completion (tk : Tokens)
+    (hrng : ∀ t j, -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env : Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
+    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) :
+    CanCompleteFromEveryPrefix (k22WrapLaunch tk env) (k22WMemTk tk) ∧
+    Completes (k22WrapLaunch tk env) (k22WMemTk tk) := by
+  obtain ⟨extend, done⟩ := k22_completion tk hrng env initH hc hesc hDL
+  exact ⟨wrap_prefix extend, wrap_completes done⟩
+
+#axiomsClean k22_wrap_no_fault
+#axiomsClean k22_wrap_completion
 #axiomsClean k22_to_wrap_sim
 #axiomsClean wrap_prefix
 #axiomsClean k22_wrap_drf
