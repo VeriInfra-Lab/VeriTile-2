@@ -957,9 +957,25 @@ theorem expert_runs :
   obtain ⟨z, C, vz⟩ := reader top (b := 1) (by decide) cells
   exact ⟨y, w, z, A, B, C, keep, vw, vz⟩
 
-/-- UNSIGNED. Deleting just the expert barrier admits a data race on the pinned launch. -/
-theorem dropped_expert_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedExpertBarrierCfg) :
+private theorem expertAllocs : LoweredAllocs droppedExpertBarrierCfg := by
+  obtain ⟨b, hb, ha⟩ := Program.threadBody_ok_allocs_of_eq
+    (p := genProgram droppedExpertBarrierCfg) (expected := k22Allocs) (by decide +kernel)
+  unfold LoweredAllocs genLowered
+  rw [hb]
+  exact ha
+
+private theorem rankAllocs : LoweredAllocs droppedRankBarrierCfg := by
+  obtain ⟨b, hb, ha⟩ := Program.threadBody_ok_allocs_of_eq
+    (p := genProgram droppedRankBarrierCfg) (expected := k22Allocs) (by decide +kernel)
+  unfold LoweredAllocs genLowered
+  rw [hb]
+  exact ha
+
+/-- UNSIGNED. Deleting the expert barrier admits a race with typed zero initial shared cells.
+This auxiliary experiment changes the default shared-memory contents. -/
+theorem dropped_expert_not_drf (env : Launch Unit) :
     ¬ DRF (launch env expertMem droppedExpertBarrierCfg) expertMem := by
+  have hc := expertAllocs
   obtain ⟨y, w, z, A, B, C, keep, vw, vz⟩ := expert_runs
   refine expert_not_drf_of_runs env hc A B C keep ?_
   rw [vz, vw]
@@ -2144,8 +2160,9 @@ theorem rank_runs (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
 
 /-- UNSIGNED. Deleting only the rank reduction barrier admits a data race even
 when all threads first participate in the rank clear. -/
-theorem dropped_rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg) :
+theorem dropped_rank_not_drf (env : Launch Unit) :
     ¬ DRF (launch env (k22WMemTk input) droppedRankBarrierCfg) (k22WMemTk input) := by
+  have hc := rankAllocs
   obtain ⟨_, _, _, _, _, _, _, run, pa, pb, A, B, C, keep, vw, vz⟩ := rank_runs env hc
   refine rank_not_drf env hc run pa pb A B C keep ?_
   rw [vz, vw]
