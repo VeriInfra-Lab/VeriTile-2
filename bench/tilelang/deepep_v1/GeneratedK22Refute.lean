@@ -1,3 +1,4 @@
+import VeriTile.TileLang.Scale.StepScoped
 import bench.tilelang.deepep_v1.GeneratedK22Drf
 
 /-!
@@ -9,7 +10,8 @@ The DRF reductions use *output observations* of finite prefixes, with no hypothe
 conflict addresses, recorded accesses or happens-before. For the expert deletion,
 `expert_runs` constructs both executions and `dropped_expert_not_drf` proves the race.
 For the rank deletion, `rank_runs` compares the outputs after the clear barrier and
-`dropped_rank_not_drf` proves the race under `DL135StepScoped`.
+`dropped_rank_not_drf` proves the race on the row’s initial memory. The step-scoping
+obligation is discharged by the front-end theorem from #3022.
 -/
 
 namespace VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout.Refute
@@ -360,7 +362,7 @@ private theorem preserve {P : Type} {l : Launch P} {x y : Config P} {cs : Schedu
 (e.g. all participants in CTA 8 have passed the rank clear). DL-135 supplies the
 scoping invariant along that prefix. -/
 theorem rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
-    (scope : DL135StepScoped) {x y w z : Config (Except String Cursor)}
+    {x y w z : Config (Except String Cursor)}
     {cs : Schedule} {pa pb : Except String Cursor} :
     let σ := k22WMemTk input
     let l := launch env σ droppedRankBarrierCfg
@@ -376,7 +378,7 @@ theorem rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierC
   intro σ l q run ha hb A B C keep diff
   have sc0 := k22WS_hsc00 (fun _ => Bool.true) (k22WEnv env)
     (k22WMemTk_numRanks input) σ _ k22WClear hc
-  have advance := genK22C_hscSW scope (k22WEnv env) σ k22WThreadsF k22WVals
+  have advance := genK22C_hscSW Scale.Nested.dl135StepScoped (k22WEnv env) σ k22WThreadsF k22WVals
     droppedRankBarrierCfg k22WClear (k22WThreadsS_wf _) (fun a _ => k22Worker_allocsScoped a)
   have sc := preserve advance run (scopedCursorsW_initial sc0)
   exact not_drf run sc.ready ha hb A B C keep diff
@@ -2142,11 +2144,10 @@ theorem rank_runs (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
 
 /-- UNSIGNED. Deleting only the rank reduction barrier admits a data race even
 when all threads first participate in the rank clear. -/
-theorem dropped_rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg)
-    (scope : DL135StepScoped) :
+theorem dropped_rank_not_drf (env : Launch Unit) (hc : LoweredAllocs droppedRankBarrierCfg) :
     ¬ DRF (launch env (k22WMemTk input) droppedRankBarrierCfg) (k22WMemTk input) := by
   obtain ⟨_, _, _, _, _, _, _, run, pa, pb, A, B, C, keep, vw, vz⟩ := rank_runs env hc
-  refine rank_not_drf env hc scope run pa pb A B C keep ?_
+  refine rank_not_drf env hc run pa pb A B C keep ?_
   rw [vz, vw]
   intro he
   have bad := congrArg (fun x : VeriTile.Triton.MemCell => x.readAs .int) he
