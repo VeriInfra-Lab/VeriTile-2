@@ -24316,4 +24316,524 @@ theorem k22_genOnly_noRace (tk : Fin 64 → Fin 8 → Int)
   k22_genOnly_noRace_whole_of_expCleared tk hrng env0 initH hc hesc hDL
     (k22_genOnly_noRace_expCleared_whole tk hrng env0 initH hc hesc hDL)
 
+
+/-! ### Round 45 (§68): no table thread finishes early (`K22NoEarlyFinish`)
+
+Writer 1's round 63 left one named premise on `K22HBCarry`: `K22NoEarlyFinish`, because
+`Nested.program.next` ends with `toOption.getD .finish`. On an executed step the fallback is never
+taken: a segment step needs its segment to run, so the walk succeeded, and the next event is the
+resolved cut (`genK22C_next_noFallback`, from `Unroll.program_run`). A thread then finishes only
+when its cut is `.finish`, that is, when its walk reaches the end of the statements. Along the
+chain, `CurSim` and `K22Seen` place every ready table cursor below count `2 · k22J + 2` at a walk
+that stops before a `T.sync_threads()` site: the expert start (CTAs 0 to 7, the DL-85 expert
+barrier), the rank start of CTA 8 at count 0 (the clear barrier), the cursor between the clear
+halves (count 1), the cursor holding `k22RankRest` (count 2, the DL-85 rank barrier) and the
+cursors between the halves of either DL-85 barrier. `k22_noEarlyFinish` is the result in the form
+of writer 1's `K22NoEarlyFinish`. -/
+
+/-- UNSIGNED helper (round 45). A step that takes agent `A` from a cursor to none is `A`'s own
+segment step from a ready cursor whose segment ran and whose next event is `.finish`. -/
+theorem k22NF_step_none {P : Type} {l : Launch P} {s s' : Config P} {ch : Choice} {A : Agent}
+    (st : step l s ch s') (h0 : s.pc A ≠ none) (h1 : s'.pc A = none) :
+    ∃ pc τ, ch = .agent A ∧ s.pc A = some (.ready pc) ∧
+      ((l.program A).segment pc).run s.mem = some τ ∧ (l.program A).next pc s.mem = .finish ∧
+      ∃ R W, s'.history = s.history ++ [.segment A R W] := by
+  cases st with
+  | @segment a pc seg mem atPC code owner access success =>
+    by_cases ha : a = A
+    · subst ha
+      simp only [Function.update_self] at h1
+      refine ⟨pc, mem, rfl, atPC, code ▸ success, ?_, _, _, rfl⟩
+      cases hn : (l.program a).next pc s.mem with
+      | finish => rfl
+      | emitGroup _ _ _ => rw [hn] at h1; cases h1
+    · simp only [Function.update_of_ne (Ne.symm ha)] at h1
+      exact absurd h1 h0
+  | @fire a _ _ _ _ _ atPC _ _ =>
+    by_cases ha : a = A
+    · subst ha; simp at h1
+    · simp only [Function.update_of_ne (Ne.symm ha)] at h1
+      exact absurd h1 h0
+  | deliver => exact absurd h1 h0
+
+/-- UNSIGNED helper (round 45). A resolved cut whose rest starts with `T.sync_threads()` (no
+terminal action) is never `.finish`: `resolveBlockBarrier` returns a group or an error. -/
+theorem k22NF_cutAfter_sync {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {q : Cursor} {f : Expr.Frame} {ss : List Statement} {n : Next (Except String Cursor)}
+    (hterm : q.terminal = none) (hr : q.rest = Cursor.syncThreads :: ss)
+    (h : q.cutAfter ctx layout f = .ok n) : n ≠ .finish := by
+  rintro rfl
+  simp only [Cursor.cutAfter, hterm, hr, Cursor.syncThreads, Cursor.resolveCut,
+    Cursor.resolveBlockBarrier, bind, Except.bind, pure, Except.pure] at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · cases h
+
+/-- UNSIGNED helper (round 45). A walk whose local prefix hides no site is the flat walk, which
+returns the cursor's rest. -/
+theorem k22NF_walk_flat {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor}
+    (hnf : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false) {f g : Expr.Frame}
+    {r : List Statement} (h : (Nested.walk ctx layout p lib).run f = .ok (g, r)) : r = p.rest := by
+  have hw : Nested.walk ctx layout p lib = Nested.flat ctx layout p lib := by
+    unfold Nested.walk; rw [hnf]; rfl
+  rw [hw] at h
+  simp only [Nested.flat] at h
+  cases hc : (p.checkedEffect ctx layout lib).run f with
+  | error e => rw [hc] at h; cases h
+  | ok G =>
+    rw [hc] at h
+    simp only [Functor.map, Except.map, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2.symm
+
+
+/-- UNSIGNED helper (round 45). **No early `.finish` after a segment that ran.** For a table
+thread at `.ok p` whose segment ran from `σ0`, if every successful walk stops before a
+`T.sync_threads()`, the next event is not `.finish`: `Nested.program_run_lib` gives the next event
+as the resolved cut (the `getD .finish` fallback is not taken), and `k22NF_cutAfter_sync`
+excludes `.finish`. -/
+theorem k22NF_next_ne {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {p : Cursor}
+    (hnl : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
+      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false)
+    (hterm : p.terminal = none) {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.ok p)).run σ0 = some τ)
+    (hw : ∀ f r, (Nested.walk a.worker a.signalRegion p
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+        (p.frame σ0) = .ok (f, r) → ∃ ss, r = Cursor.syncThreads :: ss) :
+    ((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next (.ok p) σ0 ≠
+      .finish := by
+  obtain ⟨hs, hn⟩ := genLaunchC_program_nested (env := env) (σ := σ) (vals := vals) (cfg := cfg)
+    (clearCfg := clearCfg) hth hnl
+  rw [hs] at hseg
+  rw [hn σ0]
+  obtain ⟨p', f, r, hp, hwr, -, hcut⟩ := Nested.program_run_lib hseg
+  cases hp
+  obtain ⟨ss, rfl⟩ := hw f r hwr
+  have hsite : Cursor.site p.signals Cursor.syncThreads = Bool.true := by
+    rfl
+  refine k22NF_cutAfter_sync (q := Nested.resume p (Cursor.syncThreads :: ss)) (ss := ss) hterm ?_ hcut
+  show (Cursor.syncThreads :: ss).dropWhile (fun x => !Cursor.site p.signals x) = _
+  simp [hsite]
+
+/-- UNSIGNED helper (round 45). `k22NF_next_ne` at a cursor with an empty local prefix and a
+`T.sync_threads()` at the head of its rest (between the halves of a barrier). -/
+theorem k22NF_mid {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {p : Cursor} (hcode : p.code = []) (hterm : p.terminal = none) {ss : List Statement}
+    (hrest : p.rest = Cursor.syncThreads :: ss) {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.ok p)).run σ0 = some τ) :
+    ((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next (.ok p) σ0 ≠
+      .finish :=
+  k22NF_next_ne hth (.inr (by rw [hcode]; rfl)) hterm hseg
+    (fun _ _ h => ⟨ss, (k22NF_walk_flat (by rw [hcode]; rfl) h).trans hrest⟩)
+
+/-- UNSIGNED helper (round 45). `k22NF_next_ne` at a cursor holding `k22RankRest` (rank CTA,
+count 2): the flat walk stops before the DL-85 rank barrier. -/
+theorem k22NF_rankRest {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} (h : RankClearBarrier clearCfg)
+    (hr : cfg.rankBarrier = Bool.true) {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {p : Cursor} (htodo : p.todo = k22RankRest cfg clearCfg) (hsig : p.signals = [])
+    (hterm : p.terminal = none) {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.ok p)).run σ0 = some τ) :
+    ((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next (.ok p) σ0 ≠
+      .finish := by
+  obtain ⟨-, hnf⟩ := genK22C_rankRest_code cfg clearCfg h hr htodo hsig
+  obtain ⟨hsplit, hfree, hsite, -⟩ := genK22C_rankSeg cfg clearCfg h hr
+  have hrest : p.rest = Cursor.syncThreads ::
+      ((armOf (dl118C cfg clearCfg)).drop 9 ++ (genBodyC cfg clearCfg).drop 16) := by
+    simp only [Cursor.rest, htodo, k22RankRest, hsplit, hsig, List.append_assoc, List.cons_append]
+    exact (takeWhile_site (sig := []) (rankSeg cfg clearCfg) Cursor.syncThreads _ hfree hsite).2
+  exact k22NF_next_ne hth (.inr hnf) hterm hseg
+    (fun _ _ h' => ⟨_, (k22NF_walk_flat hnf h').trans hrest⟩)
+
+/-- UNSIGNED helper (round 45). `k22NF_next_ne` at a rank-CTA start cursor with the start table's
+facts `K22RankLaunchAt`: the head walk runs (`genK22C_headRuns_of_frame`) and stops before the
+clear barrier (`genK22C_clearBarrier_walkRun`) at every memory. -/
+theorem k22NF_rankStart {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) {rank : Rank}
+    {a : ScaleArgs} (hth : threads a.threadAgent = some a) {bx tx : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx) (htx : tx < 256)
+    {f0 : Expr.Frame} (hL : K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0)
+    {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))).run σ0 = some τ) :
+    ((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next
+      (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) σ0 ≠ .finish := by
+  obtain ⟨σ1, args, ne, nr, hf0, hbs, hfc, hlc, -, hctx, hcta, -, -, hf, hph, hbx, hne, hnr, hb31,
+    hner, hnrr, hrb, hrank⟩ := hL
+  have hk : K22Consts a.consts := k22Consts_of_captures cfg args (hlc _ a hth)
+  obtain ⟨heps, hrps, hne', hnr', -⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
+  have hag : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt, hcta]
+  have hst2 : a.worker.storage `rank_begin_idx ≠ a.worker.storage `rank_end_idx := by
+    show (`rank_begin_idx : Name).toString (escape := Bool.false) ≠
+      (`rank_end_idx : Name).toString (escape := Bool.false)
+    decide
+  obtain ⟨g1, g2, g3, h1, hg1, h2, hg2, h3, hn, hk0⟩ := genK22C_headRuns_of_frame cfg clearCfg h bx
+    tx (tx / 32) a.worker htx hctx (by rw [k22Worker_consts]; exact hk) hag (k22Worker_tid a)
+    (k22Worker_storage_ne a) hst2 ((Cursor.start f0 (k22LowBody cfg clearCfg tx) []).frame σ0) hf
+    hph hbx heps (hne' hne) hrps (hnr' hnr) hb31 hner hnrr hrb hrank
+  have hw := genK22C_clearBarrier_walkRun cfg clearCfg h he hr a.worker a.signalRegion _ rfl rfl rfl
+    rfl hag σ0 h1 hg1 h2 hg2 h3 hn hk0
+  exact k22NF_next_ne hth (.inl (k22LowBody_noLoopHide cfg clearCfg tx)) rfl hseg
+    (fun _ _ h' => by rw [hw] at h'; cases h'; exact ⟨_, rfl⟩)
+
+
+/-- UNSIGNED helper (round 45). The error counterpart of `genK22C_expertBarrier_walk`: if the
+expert segment `DL:96–101` fails from `g1`, the walk of the body fails with it. -/
+theorem k22NF_expertBarrier_walkErr (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg)
+    (h : RankClearBarrier clearCfg) (he : cfg.expertBarrier = Bool.true)
+    (hr : cfg.rankBarrier = Bool.true) (ctx : Worker)
+    (chk : List Statement → Expr.Frame → Except String Unit) (lib : Ops.Library) (K : Walk)
+    (H B : List Statement) (hB : B = H ++ (genBodyC cfg clearCfg).drop 8)
+    (hH : Macro.anyNestedList (Cursor.site []) H = Bool.false) {f g1 : Expr.Frame} {e : String}
+    (h1 : (stmtsFx ctx H lib).run f = .ok g1)
+    (hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true))
+    (h2 : (stmtsFx ctx ((armOf (dl95C cfg clearCfg)).take 1) lib).run g1 = .error e) :
+    (Nested.walkL ctx [] chk B [] K lib).run f = .error e := by
+  obtain ⟨hs, ha, -, hn2, hb95, hs95, -⟩ := genK22C_expertArm_split cfg clearCfg h he hr
+  have hd := drop_of_take_append hs
+  subst hB
+  conv_lhs => rw [hd]
+  rw [walkL_append, walkL_plain ctx [] chk lib _ _ _ hH f, h1]
+  show (Nested.walkS ctx [] chk _ _ _ lib).run g1 = _
+  rw [Nested.walkS_branch_lib ctx [] chk lib hs95 hb95 g1, hg1]
+  show (Nested.walkL ctx [] chk (armOf (dl95C cfg clearCfg)) _ _ lib).run g1 = _
+  conv_lhs => rw [ha]
+  rw [walkL_append, walkL_plain ctx [] chk lib _ _ _ hn2 g1, h2]
+  rfl
+
+/-- UNSIGNED helper (round 45). `k22NF_next_ne` at an expert-CTA start cursor with the start
+table's facts `K22ExpLaunchAt`: the head runs to `g1` with the `DL:95` guard true
+(`genK22_lowHead8_ok`); if the expert segment runs, the walk stops before the DL-85 expert barrier
+(`genK22C_expertBarrier_walkRun`), and if it fails, the walk fails, so the segment did not run. -/
+theorem k22NF_expStart {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) {L : LayoutParams}
+    {rank : Rank} {a : ScaleArgs} (hth : threads a.threadAgent = some a) {bx tx : Nat}
+    (hagt : a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx) (htx : tx < 256)
+    {f0 : Expr.Frame} (hL : K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))).run σ0 = some τ) :
+    ((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next
+      (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) [])) σ0 ≠ .finish := by
+  obtain ⟨σ1, args, ne, hf0, hbs, hfc, hlc, -, hctx, hcta, -, hf, hph, hbx, hne, -, -, -, -, hb31,
+    hner, hexp⟩ := hL
+  have hk : K22Consts a.consts := k22Consts_of_captures cfg args (hlc _ a hth)
+  obtain ⟨heps, -, hne', -, -⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
+  have hag : a.worker.agent = .thread a.worker.cta (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt, hcta]
+  let p := Cursor.start f0 (k22LowBody cfg clearCfg tx) []
+  obtain ⟨g1, h1, hb1, he1, hth1, hph1, -⟩ := genK22_lowHead8_ok cfg clearCfg htx a.worker hctx
+    (by rw [k22Worker_consts]; exact hk) hag (k22Worker_tid a) (k22Worker_storage_ne a)
+    (p.frame σ0) hf hbx heps (hne' hne) ⟨by omega, hb31⟩ hner
+  have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true) := by
+    rw [eval_expertGuard hb1 he1, decide_eq_true (lt_min (by omega) hexp)]
+  cases h2 : (stmtsFx a.worker ((armOf (dl95C cfg clearCfg)).take 1)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run g1 with
+  | ok g2 =>
+    obtain ⟨hn2, -, -⟩ := dl95C_take1_fields cfg clearCfg a.worker _ h2
+    have hthr : SyncCut.threadsOf g2.names = .ok 256 := by rw [hn2]; exact hth1
+    have hk0 : SyncCut.phaseOf g2.names = .ok 0 := by
+      rw [hn2, hph1]
+      show SyncCut.phaseOf f0.names = _
+      simp [SyncCut.phaseOf, hph]
+    have hw := genK22C_expertBarrier_walkRun cfg clearCfg h he hr a.worker a.signalRegion p rfl rfl
+      rfl rfl hag σ0 h1 hg1 h2 hthr hk0
+    exact k22NF_next_ne hth (.inl (k22LowBody_noLoopHide cfg clearCfg tx)) rfl hseg
+      (fun _ _ h' => by rw [hw] at h'; cases h'; exact ⟨_, rfl⟩)
+  | error e =>
+    exfalso
+    obtain ⟨-, -, -, -, -, -, hsite⟩ := genK22C_expertArm_split cfg clearCfg h he hr
+    have hnest : Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.true := by
+      rw [Cursor.code]
+      exact k22LowBody_nested cfg clearCfg h he tx
+    have hw : Nested.walk a.worker a.signalRegion p
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan) =
+        .seq (LocalWord.writeback a.worker p.pending)
+          (Nested.walkL a.worker p.signals (Nested.check a.worker a.signalRegion p) p.todo []
+            (.leaf (Nested.check a.worker a.signalRegion p []) [])
+            (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)) := by
+      unfold Nested.walk
+      rw [if_pos hnest]
+    have hwalk := k22NF_expertBarrier_walkErr cfg clearCfg h he hr a.worker
+      (Nested.check a.worker a.signalRegion p)
+      (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)
+      (.leaf (Nested.check a.worker a.signalRegion p []) []) _ _ (k22LowBody_split cfg clearCfg tx)
+      (k22LowBody_head_free cfg clearCfg tx) h1 hg1 h2
+    have hwe : (Nested.walk a.worker a.signalRegion p
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+          (p.frame σ0) = .error e := by
+      have hpend : p.pending = none := rfl
+      rw [hw]
+      simp only [Walk.seq, hpend, LocalWord.writeback, Fx.ok]
+      exact hwalk
+    rw [(genLaunchC_program_nested hth (.inl (k22LowBody_noLoopHide cfg clearCfg tx))).1] at hseg
+    simp only [Nested.program, Fx.segment, Walk.fx] at hseg
+    change (Prod.fst <$> (Nested.walk a.worker a.signalRegion p _).run (p.frame σ0)).toOption.map
+      (·.memory) = _ at hseg
+    rw [hwe] at hseg
+    cases hseg
+
+
+/-- UNSIGNED helper (round 45). The segment of an error cursor never runs. -/
+theorem k22NF_seg_error {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    (err : String) (τ : DistState) :
+    (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment
+      (.error err)).run τ = none := by
+  rw [genLaunchC, Scale.bindLaunchDims_program, Nested.threadLaunchAtCells_program,
+    Nested.threadLaunchAt_program hth]
+  rfl
+
+/-- UNSIGNED helper (round 45). A step of `A` that leaves `A` ready fired a group of `A`'s and
+resumes at its continuation. -/
+theorem k22NF_step_ready {P : Type} {l : Launch P} {s s' : Config P} {A : Agent}
+    {c : P} (st : step l s (.agent A) s') (h1 : s'.pc A = some (.ready c)) :
+    ∃ e t k vs, s.pc A = some (.waiting e t k) ∧ c = k vs := by
+  cases st with
+  | @segment a pc seg mem atPC code owner access success =>
+    simp only [Function.update_self] at h1
+    cases hn : (l.program A).next pc s.mem with
+    | finish => rw [hn] at h1; cases h1
+    | emitGroup _ _ _ => rw [hn] at h1; cases h1
+  | @fire a hd tl k fin vals atPC _ _ =>
+    simp only [Function.update_self, Option.some.injEq, VeriTile.Dist.Cursor.ready.injEq] at h1
+    exact ⟨hd, tl, k, vals, atPC, h1.symm⟩
+
+/-- UNSIGNED helper (round 45). A step of another agent, or a delivery (none at a related pair),
+leaves `A`'s cursor and count unchanged. -/
+theorem k22NF_step_other (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (L : LayoutParams) (rank : Rank) (initH : DistState)
+    {s s' : Config (Except String Cursor)} {u : Config K22PC} {ch : Choice} {A : Agent}
+    (hR : K22SimRel cfg clearCfg L rank initH s u)
+    (st : step (genLaunchC env σ threads vals cfg clearCfg) s ch s') (hne : ch ≠ .agent A) :
+    s'.pc A = s.pc A ∧ seenOf s'.history A = seenOf s.history A := by
+  cases ch with
+  | delivery i =>
+    cases st with
+    | deliver hout => rw [hR.pendG] at hout; exact absurd hout (by simp)
+  | agent B =>
+    have hBA : B ≠ A := fun h => hne (by rw [h])
+    have st' := st
+    cases st with
+    | segment atPC =>
+      exact ⟨Function.update_of_ne (Ne.symm hBA) _ _, seenOf_seg _ _ _ _ _⟩
+    | fire atPC _ _ =>
+      obtain ⟨-, -, -, -, -, hh, -, -⟩ :=
+        genK22C_fire_half env σ threads cfg clearCfg L rank initH hR atPC st'
+      refine ⟨Function.update_of_ne (Ne.symm hBA) _ _, ?_⟩
+      rw [hh, seenOf_append]
+      simp [seenOf, issuedBy, hBA]
+
+/-- UNSIGNED (round 45). The no-early-finish invariant at a generated configuration. -/
+def K22NFInv (threads : Agent → Option ScaleArgs) (L : LayoutParams) (rank : Rank)
+    (s : Config (Except String Cursor)) : Prop :=
+  ∀ {bx tx : Nat}, K22Matched threads (.thread (Layout.layoutCta rank bx) (tx / 32) tx) →
+    (s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = none →
+      2 * k22J L bx + 2 ≤ seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx)) ∧
+    (L.smBegin ≤ bx → ∀ p, s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) =
+        some (.ready (.ok p)) →
+      seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 2 →
+      p.signals = [] ∧ p.pending = none ∧ p.terminal = none)
+
+/-- UNSIGNED (round 45, candidate). **No table thread finishes before its barrier's return, on a
+chain.** On every pair reachable from the generated initial configuration (start tables
+`hstartE`/`hstartR`), `K22NFInv` holds: a matched thread with no cursor has issued at least
+`2 · k22J + 2` events, and a ready rank-CTA cursor at count 2 has no signal, pending word or
+terminal action. A thread loses its cursor only by its own segment step with next event `.finish`
+(`k22NF_step_none`); `CurSim` and `K22Seen` at the pair before it put the thread past its
+barrier's return (count `2 · k22J + 2`) or at one of the cursors where `k22NF_next_ne` excludes
+`.finish`: the expert start (`k22NF_expStart`), the rank start at counts 0, 1, 2
+(`k22NF_rankStart`, `k22NF_mid` with `K22ClearMid`, `k22NF_rankRest`) and between the halves
+(`k22NF_mid`). -/
+theorem genK22C_reach_noEarlyFinish (env : Dist.Launch Unit) (σ : DistState)
+    (threads : Agent → Option ScaleArgs) {vals : List (Name × Int)} (cfg : K22BarrierCfg)
+    (clearCfg : Layout.K22ClearCfg) (h : RankClearBarrier clearCfg)
+    (he : cfg.expertBarrier = Bool.true) (hr : cfg.rankBarrier = Bool.true) (L : LayoutParams)
+    (rank : Rank) (initH : DistState) (h256 : L.threads = 256) (σI : DistState)
+    {u0 : Config K22PC}
+    (hstartE : ∀ {bx tx : Nat} {a : ScaleArgs}, bx < L.smBegin → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σI).pc a.threadAgent =
+          some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22ExpLaunchAt cfg clearCfg L rank vals threads a bx tx f0)
+    (hstartR : ∀ {bx tx : Nat} {a : ScaleArgs}, L.smBegin ≤ bx → threads a.threadAgent = some a →
+      a.threadAgent = .thread (Layout.layoutCta rank bx) (tx / 32) tx →
+      ∃ f0, ((genLaunchC env σ threads vals cfg clearCfg).initial σI).pc a.threadAgent =
+          some (.ready (.ok (Cursor.start f0 (k22LowBody cfg clearCfg tx) []))) ∧
+        K22RankLaunchAt cfg clearCfg rank vals threads a bx tx f0) :
+    ∀ {s : Config (Except String Cursor)} {u : Config K22PC},
+      K22Reach env σ threads vals cfg clearCfg L rank initH
+        ((genLaunchC env σ threads vals cfg clearCfg).initial σI) u0 s u →
+      K22NFInv threads L rank s := by
+  intro s u hreach
+  induction hreach with
+  | init _ =>
+    intro bx tx hm
+    obtain ⟨a, hth, hag⟩ := hm
+    refine ⟨fun hnone => ?_, fun _ p _ h2 => absurd h2 (by simp [Launch.initial, seenOf])⟩
+    exfalso
+    rcases Nat.lt_or_ge bx L.smBegin with hsm | hsm
+    · obtain ⟨f0, hp0, -⟩ := hstartE hsm hth hag
+      rw [hag, hnone] at hp0; cases hp0
+    · obtain ⟨f0, hp0, -⟩ := hstartR hsm hth hag
+      rw [hag, hnone] at hp0; cases hp0
+  | @next s s' u u' ch cs hrch st _ hR' ih =>
+    intro bx tx hm
+    have hR : K22SimRel cfg clearCfg L rank initH s u := simReach_rel hrch
+    have hm' := hm
+    obtain ⟨a, hth, hag⟩ := hm
+    by_cases hch : ch = .agent (.thread (Layout.layoutCta rank bx) (tx / 32) tx)
+    · subst hch
+      refine ⟨fun hnone => ?_, fun hsm p hpc' h2 => ?_⟩
+      · by_cases h0 : s.pc (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = none
+        · have := (ih hm').1 h0
+          obtain ⟨ext, hext⟩ := st.keeps.1
+          rw [hext, seenOf_append]
+          omega
+        obtain ⟨pc, τ, -, hpc, hseg, hfin, R, W, hhist⟩ := k22NF_step_none st h0 hnone
+        rw [hhist, seenOf_seg]
+        rcases hR.pcSim (Layout.layoutCta rank bx) tx with ⟨hg0, -⟩ | ⟨bx', body, hc, hcs, hS⟩
+        · exact absurd hg0 h0
+        have hb : bx' = bx := by simp [Layout.layoutCta] at hc; omega
+        subst hb
+        rw [← hag] at hseg hfin
+        cases pc with
+        | error err => rw [k22NF_seg_error hth] at hseg; cases hseg
+        | ok p =>
+        generalize hhc : u.pc (.thread (Layout.layoutCta rank bx') 0 tx) = hcur at hcs hS
+        rw [hpc] at hcs hS
+        cases hcs with
+        | start p' hp =>
+          obtain ⟨-, htx⟩ := k22Hand_range hR.handRun.choose_spec (by rw [hhc]; rfl)
+          have htx' : tx < 256 := h256 ▸ htx
+          have h9 := hS.2.2.2.2.2.2.2.2.1 p rfl rfl
+          rcases Nat.lt_or_ge bx' L.smBegin with hsm | hsm
+          · exfalso
+            obtain ⟨f0, hp0, hL⟩ := hstartE hsm hth hag
+            have heq := k22Reach_start_eq hrch hpc hhc (.inl hsm)
+            rw [heq, ← hag, hp0] at hpc
+            cases hpc
+            exact k22NF_expStart h he hr hth hag htx' hL hseg hfin
+          · have hj : k22J L bx' = 1 := by simp [k22J, Nat.not_lt.2 hsm]
+            rw [hj] at h9 ⊢
+            exfalso
+            have hn3 : seenOf s.history (.thread (Layout.layoutCta rank bx') (tx / 32) tx) = 0 ∨
+                seenOf s.history (.thread (Layout.layoutCta rank bx') (tx / 32) tx) = 1 ∨
+                seenOf s.history (.thread (Layout.layoutCta rank bx') (tx / 32) tx) = 2 := by
+              omega
+            rcases hn3 with h0' | h1' | h2'
+            · obtain ⟨f0, hp0, hL⟩ := hstartR hsm hth hag
+              have heq := k22Reach_start_eq hrch hpc hhc (.inr h0')
+              rw [heq, ← hag, hp0] at hpc
+              cases hpc
+              exact k22NF_rankStart h he hr hth hag htx' hL hseg hfin
+            · obtain ⟨hcode, -⟩ := hS.2.2.2.2.2.1 p rfl rfl h1'
+              obtain ⟨-, -, hterm, -, hrest, -⟩ :=
+                (hS.2.2.2.2.2.2.2.2.2.1 hj).2.2.2.2.2.2.1 p rfl rfl h1'
+              exact k22NF_mid hth hcode hterm hrest hseg hfin
+            · obtain ⟨hsig, -, hterm⟩ := (ih hm').2 hsm p hpc h2'
+              have htodo := (hS.1 p rfl rfl).2 h2' hj
+              exact k22NF_rankRest h hr hth htodo hsig hterm hseg hfin
+        | betweenHalves p' hu hc0 hpend hterm hrest hn hph hh =>
+          exfalso
+          obtain ⟨ss, hss⟩ := hrest
+          exact k22NF_mid hth hc0 hterm hss hseg hfin
+        | afterExpBarrier p' hpend hterm hph =>
+          exact (hS.2.2.2.2.1 p rfl rfl).ge
+        | afterBarrier p' hp =>
+          exact (hS.2.2.2.2.1 p rfl rfl).ge
+      · obtain ⟨e, t, k, vs, hpcs, hk⟩ := k22NF_step_ready st hpc'
+        obtain ⟨-, -, -, -, -, hh, -, -⟩ :=
+          genK22C_fire_half env σ threads cfg clearCfg L rank initH hR hpcs st
+        have h1 : seenOf s.history (.thread (Layout.layoutCta rank bx) (tx / 32) tx) = 1 := by
+          rw [hh, seenOf_append] at h2
+          simp [seenOf, issuedBy] at h2
+          simpa [seenOf] using h2
+        rcases hR.pcSim (Layout.layoutCta rank bx) tx with ⟨hg0, -⟩ | ⟨bx', body, hc, hcs, hS⟩
+        · rw [hpcs] at hg0; cases hg0
+        have hb : bx' = bx := by simp [Layout.layoutCta] at hc; omega
+        subst hb
+        have hj : k22J L bx' = 1 := by simp [k22J, Nat.not_lt.2 hsm]
+        generalize hhc : u.pc (.thread (Layout.layoutCta rank bx') 0 tx) = hcur at hcs hS
+        rw [hpcs] at hcs hS
+        cases hcs with
+        | atClearBarrier e' gk k' hk' he' =>
+          obtain ⟨p'', hp'', htodo, hsig, hpend, hterm⟩ :=
+            (hS.2.2.2.2.2.2.2.2.2.1 hj).2.2.2.2.2.2.2 e k rfl rfl h1 vs
+          have hpp : (Except.ok p : Except String Cursor) = .ok p'' := hk.trans hp''
+          cases hpp
+          exact ⟨hsig, hpend, hterm⟩
+        | atBarrier e' e'' gk hk' ha hev =>
+          obtain ⟨hn2, -⟩ := hS.2.2.2.1 e k e'' hk' rfl rfl
+          omega
+    · obtain ⟨hpc, hseen⟩ := k22NF_step_other env σ threads cfg clearCfg L rank initH hR st hch
+      obtain ⟨i1, i2⟩ := ih hm'
+      rw [hpc, hseen]
+      exact ⟨i1, i2⟩
+
+/-- UNSIGNED (round 45). **The `getD` fallback of the generated program is never taken.** For a
+table thread of `genLaunchC`, whenever its segment at `pc` runs from `σ0` (as in every segment
+step), `pc` is `.ok p`, the walk of `p` succeeds, and the next event is the resolved cut itself
+(`Unroll.program_run`), so `toOption.getD .finish` falls back on no executed step. -/
+theorem genK22C_next_noFallback {env : Dist.Launch Unit} {σ : DistState}
+    {threads : Agent → Option ScaleArgs} {vals : List (Name × Int)} {cfg : K22BarrierCfg}
+    {clearCfg : Layout.K22ClearCfg} {a : ScaleArgs} (hth : threads a.threadAgent = some a)
+    {pc : Except String Cursor} {σ0 τ : DistState}
+    (hseg : (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).segment pc).run
+      σ0 = some τ) :
+    ∃ p f r, pc = .ok p ∧
+      (Unroll.walk a.worker a.signalRegion p
+        (Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding k22Plan)).run
+          (p.frame σ0) = .ok (f, r) ∧
+      Unroll.cutIn a.worker a.signalRegion (Nested.resume p r) f =
+        .ok (((genLaunchC env σ threads vals cfg clearCfg).program a.threadAgent).next pc σ0) := by
+  rw [genLaunchC, Scale.bindLaunchDims_program, Nested.threadLaunchAtCells_program,
+    Nested.threadLaunchAt_program hth] at hseg ⊢
+  obtain ⟨p, f, r, hp, hw, -, hc⟩ := Unroll.program_run hseg
+  exact ⟨p, f, r, hp, hw, hc⟩
+
+/-- UNSIGNED (round 45, candidate). **`K22NoEarlyFinish` on the pinned launch**, in the form of
+writer 1's named premise (`GeneratedK22DrfTransfer.lean`, round 63; same binders `tk`, `env0`,
+`initH`, same chain, same conclusion): at every pair reachable from the initial pair, a table
+thread `(bx, tx)` of `k22WThreadsF` with no cursor left has issued at least `2 · k22J + 2` events.
+Instance of `genK22C_reach_noEarlyFinish` on `k22WThreadsF` at `k22WEnvR env0` (the expert CTAs
+0 to 7 and the rank CTA 8), with the start tables `k22WS_startTables`. Its only premise is `hc`
+(`LoweredAllocs`, checked by `#guard`); `hrng`, `hesc` and `hDL` are not used. -/
+theorem k22_noEarlyFinish (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit)
+    (initH : DistState) (hc : LoweredAllocs k22WCfg) :
+    ∀ {s u}, K22Reach (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+        (k22WL tk) 0 initH
+        ((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+          (k22WMemTk tk))
+        ((Layout.k22Launch (k22WL tk) 0 {}).initial initH) s u →
+      ∀ {bx tx : Nat}, K22Matched k22WThreadsF (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) →
+        s.pc (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) = none →
+        2 * k22J (k22WL tk) bx + 2 ≤ seenOf s.history (.thread (Layout.layoutCta 0 bx) (tx / 32) tx) := by
+  intro s u hreach bx tx hm hnone
+  obtain ⟨hh, h256, -⟩ := k22W_initCasesRP_args tk (Or.inl rfl) k22WCfg
+  obtain ⟨hstartE, hstartR⟩ := k22WS_startTables tk (fun _ => Bool.true) (k22WEnvR env0)
+    (k22WMemTk_numRanks tk) (k22WMemTk tk) k22WCfg k22WClear hc
+  exact (genK22C_reach_noEarlyFinish (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WCfg k22WClear
+    hh rfl rfl (k22WL tk) 0 initH h256 (k22WMemTk tk) hstartE hstartR hreach hm).1 hnone
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
