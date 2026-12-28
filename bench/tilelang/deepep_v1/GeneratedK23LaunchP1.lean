@@ -25,8 +25,9 @@ reference `References.NotifyDispatchPatched.programP1` (F9, the K23 repaired var
 - `k23Scoped`, `k23Allocs`: the Scoped lowering `Program.threadBody` (F14) of the reference, its
   code and its three allocations (`barrier_acq`, `sum`, `cnt`); checked by `#guard`, because
   `Program.threadBody` uses well-founded recursion and the kernel does not reduce it.
-- `k23Code`: `Nested.hoists k23Scoped` (F16): the two memory-reading `T.st` values of `DD:66` and
-  `DD:68` are bound to `MemCut.valueName` first. Checked by `#guard` and by `k23Code_eq`.
+- `k23Code`: `Nested.hoists k23Scoped` (F16): the two memory-reading `T.st` values are bound
+  first, the one of `DD:66` to `MemCut.valueName` (`#st_value`) and the one of `DD:68` to `vn1`
+  (`MemCut.valueNameAt 1`, `#st_value_1`). Checked by `#guard` and by `k23Code_eq`.
 - `facts`: the launch facts before the body. The factory parameters (`num_ranks = N`,
   `num_experts = E`, `num_channels = C`, `expert_alignment = A`), which the caller specializes;
   the factory statements before the prim_func, quoted as they are (`threads = 128`,

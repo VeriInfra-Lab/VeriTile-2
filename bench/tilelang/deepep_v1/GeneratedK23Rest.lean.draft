@@ -1,3 +1,4 @@
+-- draft (round 34, old DD:110 semantics); restated in the bx ≥ 1 round
 import bench.tilelang.deepep_v1.GeneratedK23Launch
 
 /-! # #2597 K23, round 34: the CTAs `bx ≥ 1` and the column cells
