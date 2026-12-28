@@ -12,18 +12,29 @@ no barrier step on `execBarrierReading` itself, checking all five DeepEP token l
 `#2916` `exec_*` theorems on `execBarrierReading` so they cover `N ≥ 1` rounds without editing
 any of the four `TokenLoop*.lean` files or any frozen definition.
 
-### Explicit deviations and boundaries (review F1-f, F1-g, F1-h)
+### Explicit deviations and boundaries (review F1-f, F1-g, F1-h, R2, R3, R6; see `DL-176`)
 1. **`itestBarrier` fallback (F1-f):** when `ievalG` does not cover an operator inside a
    comparison (specifically `%` in K25 `DD:346` / K26 `DD:615`), `itestBarrier` falls back to
    `frameTest` on the comparison whereas `TokenLoopReceiverRound.itestG` returns `none`.
 2. **`T.alloc_var("int32")` is relational (F1-f addressed):** `BarrierExecStep.allocVarStr` /
    `allocVarIdent` binds `(n, .integer z)` for **any** `z : Int` rather than pinning `0`, matching
    hardware uninitialized local variables.
-3. **`BarrierGroupSpec.groupUniformRegions`:** checking the whole `while` loops of K25/K26
-   sender (`DD:332`/`DD:601`) and receiver (`DD:451`/`DD:693`) makes explicit the group-uniformity
-   premise on `is_token_in_rank` (read-only across the `responsible_rank` barrier group, proved in
-   `k26_is_token_in_rank_read_only`) and `shared_channel_tail_idx` (broadcast by thread 0 before
-   `DD:461`/`DD:703`). K28 (`DC:171`) requires `groupUniformRegions = []`.
+3. **`BarrierGroupSpec` premises (`DL-176`, review R2, R3, R6):** `checkLoopBarriers` is a
+   syntactic guard under the premises recorded in `DL-176` of `documents/LimitsRegister.md`:
+   - `uniformScalars` must hold the same value across all threads in the barrier group on entry;
+   - `groupUniformRegions` states that reads at group-uniform indices yield the same value across
+     the group: read-only `is_token_in_rank` for K25/K26 sender loops (read-only invariance proved
+     in `TokenLoopReceiverRound.k26_read_only_read` under `K26TokenInv`) and broadcast
+     `shared_channel_tail_idx` after `DD:461`/`DD:703` for K25/K26 receiver loops (which rests on
+     thread 0's store being visible across the group after the named barrier — open item-5
+     cross-thread dependency); K28 (`DC:171`) requires `groupUniformRegions = []`.
+   - `groupId` / `count` obligation (R6): `BarrierExecStep.sync2` checks only `0 < count` and
+     records `BarrierEvent.named id count`; every thread sharing `groupId` arriving at the barrier
+     and `count` matching that group's thread count remain launch-level / `#1557` premises.
+   - `body`-matching obligation (R6): `execBarrierReading ctx spec body K` checks `body`, while
+     `TokenLoops.Run` takes the executed program `ss` separately; every caller MUST pass the
+     executed loop as `body` (or use `RunBarrierChecked ctx spec K s ss s' ex`, which binds
+     `body = ss` by construction).
 4. **Memory at the barrier step (review item 4, Tier-B owner question):** on this branch,
    `BarrierExecStep.sync0`/`sync2` leave `f.memory` unchanged while appending `BarrierEvent.cta` or
    `BarrierEvent.named id count` (`0 < count`). Candidate branch `agy/3031-loop-barrier-option-a`
@@ -204,7 +215,8 @@ private theorem itestBarrier_of_itestG (v : Name → Int) (fb : Value → Option
 
 /-- **`execBarrierReading ctx spec body K`**: guarded `RecvReading` over `LoopBarrier.GuardedStep`.
 Any body failing `checkLoopBarriers spec body` admits zero `BarrierExecLeaf.step` transitions on
-this reading itself. -/
+this reading itself. Callers must pass the executed loop as `body` (see `RunBarrierChecked` and
+`DL-176`). -/
 def execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
     (K : List Name) : RecvReading BarrierState where
   val := valPB K
@@ -288,6 +300,69 @@ def execBarrierFresh (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List
     | step hf _ => exact absurd hy (free_update hf).1
   set_total s y v i hy hv := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeaf.ownSet hy hv⟩
   inc_total s y hy := by obtain ⟨fr, c⟩ := s; exact ⟨_, BarrierExecLeaf.ownInc hy⟩
+
+/-- `Run` wrapper binding `body = ss` by construction so the executed program is always the exact
+statement list checked by `checkLoopBarriers spec ss` (review R6). -/
+def RunBarrierChecked (ctx : Exec.Context) (spec : BarrierGroupSpec) (K : List Name)
+    (s : BarrierState) (ss : List Statement) (s' : BarrierState) (ex : Exit) : Prop :=
+  Run (execBarrierReading ctx spec ss K).toReading s ss s' ex
+
+/-- Any `Run` at `K = []` lifts verbatim to any fresh ghost-name list `K` satisfying `Free K ss`
+(used to instantiate `execBarrier_k25/_k26/_k28_to_rewritten` at `k25Fresh`/`k26Fresh`/`k28Fresh`,
+review R4). -/
+theorem run_lift_fresh_K (ctx : Exec.Context) (spec : BarrierGroupSpec)
+    (body : List Statement) (K : List Name) :
+    ∀ {ss : List Statement} {s s' : BarrierState} {ex : Exit},
+      Free K ss →
+      Run (execBarrierReading ctx spec body []).toReading s ss s' ex →
+      Run (execBarrierReading ctx spec body K).toReading s ss s' ex := by
+  have hTest : ∀ (u : BarrierState) (c : Value) (b : Bool),
+      FreeV K c →
+      (execBarrierReading ctx spec body []).toReading.test u c b →
+      (execBarrierReading ctx spec body K).toReading.test u c b := by
+    intro u c b hfc ht
+    show itestBarrier (valPB K u) (frameTest u.1.1) c = some b
+    have ht' : itestBarrier (valPB [] u) (frameTest u.1.1) c = some b := ht
+    rw [← ht']
+    exact itestBarrier_congr (valPB K u) (valPB [] u) (frameTest u.1.1) c fun y hy => by
+      rw [valPB_off (fun hk => hfc y hk hy), valPB_off (by simp)]
+  intro ss s s' ex hFree hRun
+  induction hRun with
+  | nil u => exact Run.nil u
+  | @leaf u u₁ u' st ss e hp hl _ ih =>
+    have hfst : Free K [st] := fun k hk hmem => hFree k hk (by simp [stmtsRefs] at hmem ⊢; exact Or.inl hmem)
+    have hfss : Free K ss := fun k hk hmem => hFree k hk (by simp [stmtsRefs]; exact Or.inr hmem)
+    refine Run.leaf hp ?_ (ih hfss)
+    cases hl with
+    | ownSet hy _ => exact nomatch hy
+    | ownInc hy => exact nomatch hy
+    | step _ hlaw => exact BarrierExecLeaf.step hfst hlaw
+  | @branch u u₁ u' c yes no ss e b ht _ _ ih1 ih2 =>
+    have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfy : Free K yes := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfn : Free K no := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfss : Free K ss := fun k hk hmem => hFree k hk (by simp [stmtsRefs, hmem])
+    exact Run.branch b (hTest u c b hfc ht) (ih1 (by cases b <;> assumption)) (ih2 hfss)
+  | @branchJump u u' c yes no ss e b ht _ hne ih =>
+    have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfy : Free K yes := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfn : Free K no := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    exact Run.branchJump b (hTest u c b hfc ht) (ih (by cases b <;> assumption)) hne
+  | cont => exact Run.cont
+  | brk => exact Run.brk
+  | @whileDone u u' c b ss e ht _ ih =>
+    have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfss : Free K ss := fun k hk hmem => hFree k hk (by simp [stmtsRefs, hmem])
+    exact Run.whileDone (hTest u c Bool.false hfc ht) (ih hfss)
+  | @whileRound u u₁ u' c b ss e e₁ ht _ hne _ ih1 ih2 =>
+    have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfb : Free K b := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    exact Run.whileRound (hTest u c Bool.true hfc ht) (ih1 hfb) hne (ih2 hFree)
+  | @whileBreak u u₁ u' c b ss e ht _ _ ih1 ih2 =>
+    have hfc : FreeV K c := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfb : Free K b := fun k hk hmem => hFree k hk (by simp [stmtsRefs, stmtRefs, hmem])
+    have hfss : Free K ss := fun k hk hmem => hFree k hk (by simp [stmtsRefs, hmem])
+    exact Run.whileBreak (hTest u c Bool.true hfc ht) (ih1 hfb) (ih2 hfss)
 
 /-! ## 2. Refusal on `execBarrierReading` Itself (Item 2 / F1-a, F1-b) & Carry-Over from `execReading` (Item 1) -/
 
@@ -413,9 +488,14 @@ theorem k25Outer_while_without_region_refused :
     checkLoopBarriers { k25SenderSpec with groupUniformRegions := [] }
       [.whileLoop outerC k25Outer] = .error divergentBarrierRefusal := by decide +kernel
 
-/-! ## 4. `#2916` `exec_*` Theorems Restated on `execBarrierReading` (Item 1, Covering `N ≥ 1` Rounds) -/
+/-! ## 4. `#2916` `exec_*` Theorems Restated on `execBarrierReading` (Item 1, Covering `N ≥ 1` Rounds)
 
-/-- K25 outer progress (`DD:332`) on `execBarrierReading` (covers `N ≥ 1` rounds!). -/
+All theorems below execute under `execBarrierReading`, whose syntactic `checkLoopBarriers` gate
+relies on the group-uniformity and named-barrier premises declared in `DL-176` of
+`documents/LimitsRegister.md`. -/
+
+/-- K25 outer progress (`DD:332`) on `execBarrierReading` (covers `N ≥ 1` rounds; syntactic guard
+under `DL-176`). -/
 theorem execBarrier_k25_outer_progress (ctx : Exec.Context) (K : List Name) :
     Advances (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k25Outer] K).toReading
       (SendChunk (execBarrierReading ctx k25SenderSpec [.whileLoop outerC k25Outer] K).toReading)
@@ -576,6 +656,7 @@ theorem execBarrier_k25_recv_progress (ctx : Exec.Context) (K K' : List Name)
 
 end VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec
 
+#axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.run_lift_fresh_K
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.divergent_body_no_sync_run
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execReading_run_to_barrier
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.k25Outer_while_checkLoopBarriers

@@ -24,11 +24,23 @@ import bench.tilelang.deepep_v1.TokenLoopBarrierExec
      `recv_thread_id_in_rank = 32`, skipping the thread-0 poll at `DD:452`.
    - `k26_uniform_rounds_ge_one_witness`: instantiates `execBarrier_k26_uniform_rounds_proved` at
      `Rounds = 1` (proving `hsend` is non-vacuously inhabited for `Rounds ≥ 1`, unlike `execReading`).
-3. Verifies that divergent barriers stay **REFUSED RED** both by `checkLoopBarriers` AND on
-   `execBarrierReading` itself (`divergent_body_no_sync_run`):
+   - `k25_to_rewritten_ge_one_witness`, `k26_to_rewritten_ge_one_witness`,
+     `k28_to_rewritten_ge_one_witness` (review R4): lift the `N ≥ 1` runs to `k25Fresh`,
+     `k26Fresh`, and `k28Fresh` via `run_lift_fresh_K`, discharge `SendChunk`, and instantiate
+     `execBarrier_k25_to_rewritten`, `execBarrier_k26_to_rewritten`, and
+     `execBarrier_k28_to_rewritten` directly.
+3. Verifies that divergent and scope-mismatched barriers stay **REFUSED RED** both by
+   `checkLoopBarriers` AND on `execBarrierReading` itself (`divergent_body_no_sync_run`):
    - `[if tx == 0: T.sync_threads()]`, `[if lane_id == 0: ...]`, `[if T.shuffle_elect(32): ...]`,
      `[if is_token_in_rank[...]: ...]` (under `defaultSpec`), `[while recv_thread_id_in_rank == 0: ...]`;
    - `[if tx == 0: break, T.sync_threads()]` and `[if tx == 0: continue, T.sync_threads()]` (F1-b);
+   - R1(a) thread-dependent `break` AFTER a barrier inside `while` and `for` loops (including
+     appending `if tx == 0: break` to `k25Outer`, `k26Outer`, `k28Loop`, `k25Recv`, plus minimal
+     `while True: [sync, if tx == 0: break]` and `for i in T.serial(4): [sync, if tx == 0: break]`);
+   - R1(b) nested divergent `break` inside a uniform `if True:` branch before a barrier (bare and
+     prefixed to `k25Outer`);
+   - R1(c) CTA-wide 0-arg `T.sync_threads()` under a group-uniform `BarrierGroupSpec` (bare
+     `if responsible_rank == 0: T.sync_threads()` and prefixed to `k25Outer` under `k25SenderSpec`);
    - `[T.sync_threads(tx, lane_id)]`, `[T.sync_threads(responsible_rank, lane_id)]`, and
      `[T.sync_threads(tx, num_threads_per_rank)]` (F1-b named-barrier operand checks);
    - `[.whileLoop outerC k25Outer]` when `is_token_in_rank` is omitted from `groupUniformRegions`.
@@ -945,6 +957,72 @@ theorem k25Recv_ge_one_round (R : VeriTile.Triton.RoundingModel) :
                           (Run.leaf rfl (BarrierExecLeaf.step (free_nil _) hDecLaw) (Run.nil _))))))))))))
   exact Run.whileRound hrecv1 hbody (by decide) (Run.whileDone hrecv2 (Run.nil _))
 
+/-! ### R4 committed `N ≥ 1` instances of `execBarrier_k25/_k26/_k28_to_rewritten` at `k25Fresh`/`k26Fresh`/`k28Fresh` -/
+
+/-- **K25 `execBarrier_k25_to_rewritten` instantiated at `N ≥ 1` rounds with `K = k25Fresh`**
+(review R4): lifts `k25Outer_ge_one_round` via `run_lift_fresh_K`, discharges `SendChunk`, and
+produces a matching `k25Rewritten` run with `[.named 0 96]`. -/
+theorem k25_to_rewritten_ge_one_witness (R : VeriTile.Triton.RoundingModel) :
+    let rd := execBarrierReading (scaleCtx R) k25SenderSpec [.whileLoop outerC k25Outer] k25Fresh
+    ∃ s1 u', Run rd.toReading ((k25StartFrame, []), fun _ => 0) [.whileLoop outerC k25Outer] s1 .normal ∧
+      Run rd.toReading ((k25StartFrame, []), fun _ => 0) k25Rewritten u' .normal ∧
+      s1.1 = u'.1 ∧ u'.1.2 = [.named 0 96] ∧ rd.val s1 `token_idx = 1 := by
+  intro rd
+  obtain ⟨s1, hrun0, htr, htok⟩ := k25Outer_ge_one_round R
+  have hFree : Free k25Fresh [.whileLoop outerC k25Outer] := by decide +kernel
+  have hrun := run_lift_fresh_K (scaleCtx R) k25SenderSpec [.whileLoop outerC k25Outer] k25Fresh hFree hrun0
+  have hM : SendChunk rd.toReading ((k25StartFrame, []), fun _ => 0) := by
+    show (1 : Int) ≤ valPB k25Fresh ((k25StartFrame, []), fun _ => 0) `num_max_send_tokens
+    decide
+  obtain ⟨u', hrew, heq⟩ := execBarrier_k25_to_rewritten (scaleCtx R) hM hrun
+  have htok' : rd.val s1 `token_idx = 1 := by
+    show valPB k25Fresh s1 `token_idx = 1
+    have hnot : (`token_idx : Name) ∉ k25Fresh := by decide
+    simpa [valPB, hnot] using htok
+  exact ⟨s1, u', hrun, hrew, heq, by rw [← heq]; exact htr, htok'⟩
+
+/-- **K26 `execBarrier_k26_to_rewritten` instantiated at `N ≥ 1` rounds with `K = k26Fresh`**
+(review R4). -/
+theorem k26_to_rewritten_ge_one_witness (R : VeriTile.Triton.RoundingModel) :
+    let rd := execBarrierReading (scaleCtx R) k25SenderSpec [.whileLoop outerC k26Outer] k26Fresh
+    ∃ s1 u', Run rd.toReading ((k25StartFrame, []), fun _ => 0) [.whileLoop outerC k26Outer] s1 .normal ∧
+      Run rd.toReading ((k25StartFrame, []), fun _ => 0) k26Rewritten u' .normal ∧
+      s1.1 = u'.1 ∧ u'.1.2 = [.named 0 96] ∧ rd.val s1 `token_idx = 1 := by
+  intro rd
+  obtain ⟨s1, hrun0, htr, htok⟩ := k26Outer_ge_one_round R
+  have hFree : Free k26Fresh [.whileLoop outerC k26Outer] := by decide +kernel
+  have hrun := run_lift_fresh_K (scaleCtx R) k25SenderSpec [.whileLoop outerC k26Outer] k26Fresh hFree hrun0
+  have hM : SendChunk rd.toReading ((k25StartFrame, []), fun _ => 0) := by
+    show (1 : Int) ≤ valPB k26Fresh ((k25StartFrame, []), fun _ => 0) `num_max_send_tokens
+    decide
+  obtain ⟨u', hrew, heq⟩ := execBarrier_k26_to_rewritten (scaleCtx R) hM hrun
+  have htok' : rd.val s1 `token_idx = 1 := by
+    show valPB k26Fresh s1 `token_idx = 1
+    have hnot : (`token_idx : Name) ∉ k26Fresh := by decide
+    simpa [valPB, hnot] using htok
+  exact ⟨s1, u', hrun, hrew, heq, by rw [← heq]; exact htr, htok'⟩
+
+/-- **K28 `execBarrier_k28_to_rewritten` instantiated at `N ≥ 1` rounds with `K = k28Fresh`**
+(review R4). -/
+theorem k28_to_rewritten_ge_one_witness (R : VeriTile.Triton.RoundingModel) :
+    let rd := execBarrierReading (scaleCtx R) k28SenderSpec [.whileLoop outerC k28Loop] k28Fresh
+    ∃ s1 u', Run rd.toReading ((k28StartFrame, []), fun _ => 0) [.whileLoop outerC k28Loop] s1 .normal ∧
+      Run rd.toReading ((k28StartFrame, []), fun _ => 0) k28Rewritten u' .normal ∧
+      s1.1 = u'.1 ∧ u'.1.2 = [.named 0 96] ∧ rd.val s1 `token_idx = 1 := by
+  intro rd
+  obtain ⟨s1, hrun0, htr, htok⟩ := k28Loop_ge_one_round R
+  have hFree : Free k28Fresh [.whileLoop outerC k28Loop] := by decide +kernel
+  have hrun := run_lift_fresh_K (scaleCtx R) k28SenderSpec [.whileLoop outerC k28Loop] k28Fresh hFree hrun0
+  have hM : SendChunk rd.toReading ((k28StartFrame, []), fun _ => 0) := by
+    show (1 : Int) ≤ valPB k28Fresh ((k28StartFrame, []), fun _ => 0) `num_max_send_tokens
+    decide
+  obtain ⟨u', hrew, heq⟩ := execBarrier_k28_to_rewritten (scaleCtx R) hM hrun
+  have htok' : rd.val s1 `token_idx = 1 := by
+    show valPB k28Fresh s1 `token_idx = 1
+    have hnot : (`token_idx : Name) ∉ k28Fresh := by decide
+    simpa [valPB, hnot] using htok
+  exact ⟨s1, u', hrun, hrew, heq, by rw [← heq]; exact htr, htok'⟩
+
 /-! ## 3. Negative controls: divergent & malformed barriers refused RED on `execBarrierReading` itself -/
 
 private def divTxBody : List Statement :=
@@ -986,6 +1064,50 @@ private def divWhileBody : List Statement :=
 private def badArityBody : List Statement :=
   [.invoke `T.sync_threads [.pos (.integer 0)]]
 
+-- R1(a): thread-dependent `break` AFTER a barrier inside `while` and `for` loops.
+private def txBreakStmt : Statement :=
+  .branch (.binary .eq (.ident `tx) (.integer 0)) [.breakLoop] []
+
+private def divWhileSyncThenBreakBody : List Statement :=
+  [.whileLoop (.boolean Bool.true) [.invoke `T.sync_threads [], txBreakStmt]]
+
+private def divForSyncThenBreakBody : List Statement :=
+  [.loop [`i] `T.serial [.pos (.integer 0), .pos (.integer 4)]
+    [.invoke `T.sync_threads [], txBreakStmt]]
+
+private def k25OuterTrailingBreakBody : List Statement :=
+  [.whileLoop outerC (k25Outer ++ [txBreakStmt])]
+
+private def k26OuterTrailingBreakBody : List Statement :=
+  [.whileLoop outerC (k26Outer ++ [txBreakStmt])]
+
+private def k28LoopTrailingBreakBody : List Statement :=
+  [.whileLoop outerC (k28Loop ++ [txBreakStmt])]
+
+private def k25RecvTrailingBreakBody : List Statement :=
+  [.whileLoop recvC (k25Recv ++ [txBreakStmt])]
+
+-- R1(b): nested divergent `break` inside a uniform `if True:` branch before a barrier.
+private def nestedUniformBreakStmt : Statement :=
+  .branch (.boolean Bool.true) [txBreakStmt] []
+
+private def divNestedBreakBody : List Statement :=
+  [nestedUniformBreakStmt, .invoke `T.sync_threads []]
+
+private def k25OuterNestedBreakBody : List Statement :=
+  [.whileLoop outerC (nestedUniformBreakStmt :: k25Outer)]
+
+-- R1(c): CTA-wide 0-arg `T.sync_threads()` under a group-uniform `BarrierGroupSpec`.
+private def ctaSyncUnderGroupCondStmt : Statement :=
+  .branch (.binary .eq (.ident `responsible_rank) (.integer 0))
+    [.invoke `T.sync_threads []] []
+
+private def divCtaInGroupSpecBody : List Statement :=
+  [ctaSyncUnderGroupCondStmt]
+
+private def k25OuterCtaInGroupSpecBody : List Statement :=
+  [.whileLoop outerC (ctaSyncUnderGroupCondStmt :: k25Outer)]
+
 #guard checkLoopBarriers defaultSpec divTxBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec divBreakBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec divContBody == .error divergentBarrierRefusal
@@ -998,9 +1120,22 @@ private def badArityBody : List Statement :=
 #guard checkLoopBarriers defaultSpec divMemBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers k25RecvSpec divWhileBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec badArityBody == .error badBarrierArityRefusal
+-- R1(a) guards
+#guard checkLoopBarriers defaultSpec divWhileSyncThenBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers defaultSpec divForSyncThenBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k25SenderSpec k25OuterTrailingBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k25SenderSpec k26OuterTrailingBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k28SenderSpec k28LoopTrailingBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k25RecvSpec k25RecvTrailingBreakBody == .error divergentBarrierRefusal
+-- R1(b) guards
+#guard checkLoopBarriers defaultSpec divNestedBreakBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k25SenderSpec k25OuterNestedBreakBody == .error divergentBarrierRefusal
+-- R1(c) guards
+#guard checkLoopBarriers k25SenderSpec divCtaInGroupSpecBody == .error ctaBarrierInGroupSpecRefusal
+#guard checkLoopBarriers k25SenderSpec k25OuterCtaInGroupSpecBody == .error ctaBarrierInGroupSpecRefusal
 
 -- Reading-level semantic refusals: NO `Run` on `execBarrierReading` itself can step a barrier for
--- any divergent or malformed body (closes review F1-a and F1-b directly on the reading!).
+-- any divergent or malformed body (closes review F1-a, F1-b, R1a, R1b, R1c directly on the reading!).
 theorem divTxBody_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
     ¬ Run (execBarrierReading ctx defaultSpec divTxBody K).toReading s [.invoke `T.sync_threads []] s' ex :=
   divergent_body_no_sync_run ctx defaultSpec divTxBody K divergentBarrierRefusal
@@ -1029,6 +1164,51 @@ theorem badNamedId_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : B
     (checkLoopBarriers_invalid_id_refused k25SenderSpec `tx (.ident `num_threads_per_rank) []
       rfl rfl (by decide)) s s' _ ex
 
+-- R1(a) reading-level refusals
+theorem divWhileSyncThenBreak_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultSpec divWhileSyncThenBreakBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultSpec divWhileSyncThenBreakBody K divergentBarrierRefusal
+    (by decide +kernel) s s' [] ex
+
+theorem divForSyncThenBreak_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultSpec divForSyncThenBreakBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultSpec divForSyncThenBreakBody K divergentBarrierRefusal
+    (by decide +kernel) s s' [] ex
+
+theorem k25OuterTrailingBreak_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec k25OuterTrailingBreakBody K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec k25OuterTrailingBreakBody K divergentBarrierRefusal
+    (by decide +kernel) s s' _ ex
+
+-- R1(b) reading-level refusals
+theorem divNestedBreak_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultSpec divNestedBreakBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultSpec divNestedBreakBody K divergentBarrierRefusal
+    (by decide +kernel) s s' [] ex
+
+theorem k25OuterNestedBreak_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec k25OuterNestedBreakBody K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec k25OuterNestedBreakBody K divergentBarrierRefusal
+    (by decide +kernel) s s' _ ex
+
+-- R1(c) reading-level refusals
+theorem divCtaInGroupSpec_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec divCtaInGroupSpecBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec divCtaInGroupSpecBody K ctaBarrierInGroupSpecRefusal
+    (by decide +kernel) s s' [] ex
+
+theorem k25OuterCtaInGroupSpec_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec k25OuterCtaInGroupSpecBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec k25OuterCtaInGroupSpecBody K ctaBarrierInGroupSpecRefusal
+    (by decide +kernel) s s' [] ex
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.barrierExecStep_of_execStmt
@@ -1039,15 +1219,26 @@ theorem badNamedId_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : B
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_continue_before_sync_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_nonuniform_count_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_invalid_id_refused
+#axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_cta_in_group_spec_refused
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26_uniform_rounds_ge_one_witness
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k28Loop_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25Recv_ge_one_round
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25_to_rewritten_ge_one_witness
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26_to_rewritten_ge_one_witness
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k28_to_rewritten_ge_one_witness
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divTxBody_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divBreakBody_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divContBody_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.badNamedTxLane_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.badNamedId_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileSyncThenBreak_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divForSyncThenBreak_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterTrailingBreak_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divNestedBreak_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterNestedBreak_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divCtaInGroupSpec_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterCtaInGroupSpec_no_reading_run
 
 end VeriTile.Tests.TileScaleLoopBarrier

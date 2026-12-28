@@ -1,6 +1,6 @@
 import VeriTile.TileLang.Scale.CursorNested
 
-/-! UNSIGNED (#3031 F1, owner list 85; review fixes per 8144846914 & 8144877412):
+/-! UNSIGNED (#3031 F1, owner list 85; review fixes per 8144846914, 8144877412 & 8147982605):
 front-end loop-barrier reading for unconditional CTA-wide `T.sync_threads()` and named group
 `T.sync_threads(id, count)` barriers inside loops.
 
@@ -16,33 +16,41 @@ untouched).
 ### Design (zero-move additive module; differences from `Nested.checkS` noted explicitly)
 1. **Group-uniformity specification (`BarrierGroupSpec`) & fixed-point loop checker
    (`checkLoopBarriers`):**
-   - Extends `Nested.uniformV` (`DL-120`) with an explicit `BarrierGroupSpec`:
+   - Extends `Nested.uniformV` (`DL-120`) with an explicit `BarrierGroupSpec` (all premises
+     recorded in `DL-176` of `documents/LimitsRegister.md`):
      - `uniformScalars`: scalar names uniform across the barrier group on entry;
      - `groupId`: optional barrier-group partition identifier (`some `responsible_rank` for K25/K26,
-       `some `send_rank_id` for K28; `none` permits only 0-arg CTA-wide `T.sync_threads()`);
+       `some `send_rank_id` for K28; `none` for CTA-wide specs). When `groupId.isSome`, 0-arg
+       CTA-wide `T.sync_threads()` is refused with `ctaBarrierInGroupSpecRefusal` because a
+       group-uniform spec does not establish CTA-wide uniformity (R1c).
      - `groupUniformRegions`: memory regions whose reads at group-uniform indices are uniform
        across the barrier group (explicitly naming the group-uniformity obligation: read-only
        `is_token_in_rank` for K25/K26 sender loops, and broadcast `shared_channel_tail_idx` after
        `DD:461`/`DD:703` for K25/K26 receiver loops; empty `[]` for K28).
-   - **Divergence through `break`/`continue` (F1-b):** `checkS`/`checkL` track `mayExit : Bool`.
-     If a non-uniform branch (`uni' = false`) contains a `break` or `continue` that exits the
-     current loop iteration, `uni` flips to `false` for the rest of the block, so any subsequent
-     `T.sync_threads(...)` is refused with `divergentBarrierRefusal` (e.g.
-     `[if tx == 0: break, T.sync_threads()]` and `[if tx == 0: continue, T.sync_threads()]`).
+   - **Divergence through `break`/`continue` (F1-b, R1a, R1b):** `checkS`/`checkL` track
+     `mayExit : Bool`, propagate inner `uniY`/`uniN` out of uniform branches (`if u' then
+     uniY && uniN else uni && !(exitY || exitN)` so nested `if True: [if tx == 0: break]` flips
+     `uni` to `false` for subsequent barriers, R1b), and pre-scan every `.loop` and `.whileLoop`
+     body for a divergent `break` (`FlowOut.divBreak`, R1a) so a thread-dependent `break` even
+     AFTER a barrier (which would make some threads leave the loop before the next iteration's
+     barrier) forces the whole loop body to be checked at `uni = false` and refuses any barrier
+     inside it with `divergentBarrierRefusal`.
    - **Named-barrier operand check (F1-b, Item 3):** `T.sync_threads(id, count)` requires both
      positional operands: `count` must be group-uniform (refusing `lane_id`, `tx`, etc.) and `id`
      must be either group-uniform or `.ident idName` with `spec.groupId = some idName` (refusing
      `T.sync_threads(tx, lane_id)` and undeclared per-thread ids).
    - **Whole `while` loop header check (F1-c, Item 3):** for `.whileLoop c body`, computes the
      greatest fixed point `uFix ⊆ u` of scalar names that stay group-uniform at both normal body
-     exit and any `continue` exit, checks `groupUniformV spec uFix c`, and checks `body` under
-     `uni && cUni`. Thus `[.whileLoop outerC k25Outer]`, `[.whileLoop outerC k26Outer]`,
-     `[.whileLoop outerC k28Loop]`, `[.whileLoop recvC k25Recv]`, and `[.whileLoop recvC k26Recv]`
-     are all checked WITH their `while` headers.
+     exit and any `continue` exit, checks `groupUniformV spec uFix c` and `!rBody.divBreak`, and
+     checks `body` under `uni && cUni && !rBody.divBreak`. Thus `[.whileLoop outerC k25Outer]`,
+     `[.whileLoop outerC k26Outer]`, `[.whileLoop outerC k28Loop]`, `[.whileLoop recvC k25Recv]`,
+     and `[.whileLoop recvC k26Recv]` are all checked WITH their `while` headers.
 2. **Relational named-barrier & `alloc_var` step (`BarrierExecStep`):**
    - `T.sync_threads()` appends `BarrierEvent.cta`, leaving `f` unchanged.
    - `T.sync_threads(id, count)` (in `.tileScale` mode) evaluates `id` and `count` in `f` with
-     `0 < count`, appending `BarrierEvent.named id count`, leaving `f` unchanged.
+     `0 < count`, appending `BarrierEvent.named id count`, leaving `f` unchanged. Matching
+     `count` to the actual thread count of the `id` group and ensuring every thread in that group
+     arrives remain launch-level / `#1557` premises (`DL-176`).
    - Uninitialized `n = T.alloc_var("int32")` (when `n ∉ f.fixed`) binds `(n, .integer z)` for
      **any** `z : Int` (relational leaf — does not pin `0`).
    - Every other statement delegates directly to `Exec.execStmt ctx f st`, preserving the barrier
@@ -51,12 +59,13 @@ untouched).
    with `BarrierExecStep`, and is wired directly into `TokenLoopBarrierExec.execBarrierReading` so
    divergent bodies have no barrier step on the reading itself.
 
-### Boundaries (zero signed-text change)
-`BarrierExecStep` keeps `f.memory` unchanged across a single-thread barrier step on this branch
-(Option (a) — arbitrary memory at the barrier — is prepared on the separate candidate branch
-pending the owner's Tier-B decision on review item 4). Cross-thread S2 memory ordering stays gated
-on signed row D8 for `T.sync_threads()` and `#1557` for named `T.sync_threads(id, n)`. Touches no
-frozen definitions or statements. -/
+### Boundaries (zero signed-text change; see `DL-176`)
+`checkLoopBarriers` is a syntactic guard under the premises stated in `DL-176`; no theorem proves
+semantic group-uniformity from a multi-thread run. `BarrierExecStep` keeps `f.memory` unchanged
+across a single-thread barrier step on this branch (Option (a) — arbitrary memory at the barrier —
+is prepared on the separate candidate branch pending the owner's Tier-B decision on review item 4).
+Cross-thread S2 memory ordering stays gated on signed row D8 for `T.sync_threads()` and `#1557` for
+named `T.sync_threads(id, n)`. Touches no frozen definitions or statements. -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.TileLang VeriTile.TileLang.Exec
@@ -79,6 +88,12 @@ def invalidBarrierIdRefusal : String :=
 /-- Refusal message when `T.sync_threads` has an unsupported arity or keyword arguments. -/
 def badBarrierArityRefusal : String :=
   "T.sync_threads takes no operand or two positional operands (barrier_id, arrive_count)"
+
+/-- Refusal message when a 0-arg CTA-wide `T.sync_threads()` is checked under a named barrier-group
+spec (`spec.groupId.isSome`), whose `uniformScalars` and `groupUniformRegions` establish only
+group-uniformity rather than CTA-wide uniformity (review R1c). -/
+def ctaBarrierInGroupSpecRefusal : String :=
+  "0-arg CTA-wide sync_threads requires a CTA-wide spec (groupId := none)"
 
 /-- Explicit barrier-group uniformity specification passed to `checkLoopBarriers`. -/
 structure BarrierGroupSpec where
@@ -163,17 +178,20 @@ def groupUniformAs (spec : BarrierGroupSpec) (u : List Name) : List Argument →
   | .keyword _ v :: xs => groupUniformV spec u v && groupUniformAs spec u xs
 end
 
-/-- Summary of a statement's effect on `(u, uni, mayExit, contU)`:
+/-- Summary of a statement's effect on `(u, uni, mayExit, divBreak, contU)`:
 - `u`: scalar names group-uniform on normal fallthrough;
 - `uni`: whether normal fallthrough is still group-uniform (flips to `false` after a non-uniform
-  branch that can `break` or `continue`);
+  branch that can `break` or `continue`, and propagates through enclosing uniform branches);
 - `mayExit`: whether a `break` or `continue` can exit the enclosing loop from this statement;
+- `divBreak`: whether a `break` targeting the immediately enclosing loop occurs under `uni = false`
+  (so some threads can exit the loop permanently before the next iteration's barrier, review R1a);
 - `contU`: optional intersection of uniform scalar sets at every `continue` site exiting the
   immediately enclosing loop (used to compute sound fixed-point loop invariants). -/
 private structure FlowOut where
   u : List Name
   uni : Bool
   mayExit : Bool
+  divBreak : Bool
   contU : Option (List Name)
 
 private def mergeOptU : Option (List Name) → Option (List Name) → Option (List Name)
@@ -198,48 +216,50 @@ private def fixWhileStep (step : List Name → FlowOut) (u : List Name) : Nat �
 
 mutual
 private def propS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : Statement → FlowOut
-  | .breakLoop => ⟨u, uni, Bool.true, none⟩
-  | .continueLoop => ⟨u, uni, Bool.true, some (if uni then u else [])⟩
+  | .breakLoop => ⟨u, uni, Bool.true, !uni, none⟩
+  | .continueLoop => ⟨u, uni, Bool.true, Bool.false, some (if uni then u else [])⟩
   | .assign (.variable n) v =>
-    ⟨if uni && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, none⟩
+    ⟨if uni && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .assign (.unpack ns) v =>
-    ⟨if uni && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, none⟩
+    ⟨if uni && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, Bool.false, none⟩
   | .update (.variable n) _ v =>
-    ⟨if uni && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, none⟩
-  | .annotate n _ _ => ⟨dropNames u [n], uni, Bool.false, none⟩
-  | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => ⟨dropNames u [n], uni, Bool.false, none⟩
+    ⟨if uni && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, Bool.false, none⟩
+  | .annotate n _ _ => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
+  | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .branch c yes no =>
     let u' := uni && groupUniformV spec u c
     let ry := propL spec u u' yes
     let rn := propL spec u u' no
     let uAfter := intersectNames ry.u rn.u
-    let uniAfter := uni && !(!u' && (ry.mayExit || rn.mayExit))
-    ⟨uAfter, uniAfter, ry.mayExit || rn.mayExit, mergeOptU ry.contU rn.contU⟩
+    let uniAfter := if u' then ry.uni && rn.uni else uni && !(ry.mayExit || rn.mayExit)
+    ⟨uAfter, uniAfter, ry.mayExit || rn.mayExit, ry.divBreak || rn.divBreak, mergeOptU ry.contU rn.contU⟩
   | .loop bs _ _ body =>
     let w := bs ++ Params.writtenList body
     let uDrop := dropNames u w
-    ⟨uDrop, uni, Bool.false, none⟩
+    ⟨uDrop, uni, Bool.false, Bool.false, none⟩
   | .whileLoop c body =>
     let uFix := fixWhileStep (fun u' => propL spec u' Bool.true body) u (u.length + 1)
-    let cUni := uni && groupUniformV spec uFix c
-    if cUni then ⟨uFix, uni, Bool.false, none⟩
-    else ⟨dropNames u (Params.writtenList body), uni, Bool.false, none⟩
-  | .role _ body => ⟨dropNames u (Params.writtenList body), uni, Bool.false, none⟩
-  | _ => ⟨u, uni, Bool.false, none⟩
+    let rBody := propL spec uFix (uni && groupUniformV spec uFix c) body
+    let cUni := uni && groupUniformV spec uFix c && !rBody.divBreak
+    if cUni then ⟨uFix, uni, Bool.false, Bool.false, none⟩
+    else ⟨dropNames u (Params.writtenList body), uni, Bool.false, Bool.false, none⟩
+  | .role _ body => ⟨dropNames u (Params.writtenList body), uni, Bool.false, Bool.false, none⟩
+  | _ => ⟨u, uni, Bool.false, Bool.false, none⟩
 
 private def propL (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : List Statement → FlowOut
-  | [] => ⟨u, uni, Bool.false, none⟩
+  | [] => ⟨u, uni, Bool.false, Bool.false, none⟩
   | s :: ss =>
     let r1 := propS spec u uni s
     let r2 := propL spec r1.u r1.uni ss
-    ⟨r2.u, r2.uni, r1.mayExit || r2.mayExit, mergeOptU r1.contU r2.contU⟩
+    ⟨r2.u, r2.uni, r1.mayExit || r2.mayExit, r1.divBreak || r2.divBreak, mergeOptU r1.contU r2.contU⟩
 end
 
 private def fixWhileU (spec : BarrierGroupSpec) (u : List Name) (fuel : Nat) (body : List Statement) : List Name :=
   fixWhileStep (fun u' => propL spec u' Bool.true body) u fuel
 
-/- Static barrier uniformity check with `break`/`continue` divergence propagation, named-barrier
-operand checks, and fixed-point `while` header uniformity. -/
+/- Static barrier uniformity check with `break`/`continue` divergence propagation (R1a, R1b),
+group-vs-CTA barrier scope separation (R1c), named-barrier operand checks, and fixed-point `while`
+header uniformity. -/
 mutual
 def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
     Statement → Except String (List Name × Bool × Bool)
@@ -247,7 +267,9 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
     if !uni then
       .error divergentBarrierRefusal
     else match args with
-      | [] => .ok (u, uni, Bool.false)
+      | [] =>
+        if spec.groupId.isSome then .error ctaBarrierInGroupSpecRefusal
+        else .ok (u, uni, Bool.false)
       | [.pos idV, .pos cntV] =>
         if !groupUniformV spec u cntV then
           .error nonUniformCountRefusal
@@ -271,21 +293,24 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
   | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => .ok (dropNames u [n], uni, Bool.false)
   | .branch c yes no => do
     let u' := uni && groupUniformV spec u c
-    let (ay, _, exitY) ← checkL spec u u' yes
-    let (an, _, exitN) ← checkL spec u u' no
-    let uniAfter := uni && !(!u' && (exitY || exitN))
+    let (ay, uniY, exitY) ← checkL spec u u' yes
+    let (an, uniN, exitN) ← checkL spec u u' no
+    let uniAfter := if u' then uniY && uniN else uni && !(exitY || exitN)
     return (intersectNames ay an, uniAfter, exitY || exitN)
   | .loop bs _ args body => do
     let w := bs ++ Params.writtenList body
     let uOuter := dropNames u w
     let uArgs := groupUniformAs spec uOuter args
-    let _ ← checkL spec ((if uArgs then bs else []) ++ uOuter) (uni && uArgs) body
+    let uBody := (if uArgs then bs else []) ++ uOuter
+    let rBody := propL spec uBody (uni && uArgs) body
+    let _ ← checkL spec uBody (uni && uArgs && !rBody.divBreak) body
     return (uOuter, uni, Bool.false)
   | .whileLoop c body => do
     let uFix := fixWhileU spec u (u.length + 1) body
     let cUni := groupUniformV spec uFix c
-    let _ ← checkL spec uFix (uni && cUni) body
-    let uAfter := if uni && cUni then uFix else dropNames u (Params.writtenList body)
+    let rBody := propL spec uFix (uni && cUni) body
+    let _ ← checkL spec uFix (uni && cUni && !rBody.divBreak) body
+    let uAfter := if uni && cUni && !rBody.divBreak then uFix else dropNames u (Params.writtenList body)
     return (uAfter, uni, Bool.false)
   | .role _ body => do
     let w := Params.writtenList body
@@ -460,6 +485,14 @@ theorem checkLoopBarriers_invalid_id_refused (spec : BarrierGroupSpec) (idN : Na
   | some g =>
     have hb : (g == idN) = Bool.false := beq_false_of_ne (fun h => hne (by rw [hgid, h]))
     simp [checkLoopBarriers, checkL, checkS, hcnt, hnu, hgid, hb, Bind.bind, Except.bind]
+
+/-- A 0-arg CTA-wide `T.sync_threads()` under a group-uniform spec (`spec.groupId.isSome`) is
+refused with `ctaBarrierInGroupSpecRefusal` (review R1c). -/
+theorem checkLoopBarriers_cta_in_group_spec_refused (spec : BarrierGroupSpec) (gid : Name)
+    (rest : List Statement) (hgid : spec.groupId = some gid) :
+    checkLoopBarriers spec (.invoke `T.sync_threads [] :: rest) =
+      .error ctaBarrierInGroupSpecRefusal := by
+  simp [checkLoopBarriers, checkL, checkS, hgid, Bind.bind, Except.bind]
 
 end LoopBarrier
 end VeriTile.TileLang.Scale
