@@ -307,6 +307,55 @@ theorem genK23_uwalkB (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Di
   cases hn.symm.trans (e2 σ')
   exact .stop fun σ'' _ => genK23_finishB plan env σ₀ hr hbx htx σ''
 
+/-! ## Round 88 (review note on round 87): `hb` and `hx` on the launch's initial memory -/
+
+/-- CANDIDATE (round 88). **`genK23_uwalkB` with `hb` and `hx` on the initial memory `σI`**: the two
+input conditions are stated on `σI`, and the walk's memory condition is only that the thread's
+`is_token_in_rank` column `bx - 1` and its exchange cells still hold their `σI` contents. That
+frame condition is the remaining obligation (no K23 statement writes these cells; a run-level
+frame lemma for them, like `genK23_nt_frameS` for `num_tokens_*`, is not proved). -/
+theorem genK23_uwalkB_init (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31)
+    {r bx tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) {σI : DistState}
+    (hb : ∀ j < T, ∃ b, (σI.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z) (z : Trace) :
+    UWalk (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx)
+      (fun σ => (∀ j < T, σ.cell (itrAddr N r j (bx - 1)) = σI.cell (itrAddr N r j (bx - 1))) ∧
+        ∀ k, σ.cell (exA r bx tx k) = σI.cell (exA r bx tx k))
+      (.ok p) (k23SegB r bx tx ++ z) := by
+  simp only [k23SegB, List.cons_append, List.nil_append]
+  have e1 := fun (σ : DistState) (hσ : (∀ j < T, σ.cell (itrAddr N r j (bx - 1)) = σI.cell (itrAddr N r j (bx - 1))) ∧
+      ∀ k, σ.cell (exA r bx tx k) = σI.cell (exA r bx tx k)) =>
+    genK23_startB_next plan env σ₀ hN hS hTC hr h1 hbx htx hs (σ := σ)
+      (fun j hj => by rw [hσ.1 j hj]; exact hb j hj) (fun k => by rw [hσ.2 k]; exact hx k)
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ hσ => ⟨_, _, e1 σ hσ, rfl, rfl⟩)
+    (fun σ e k vs hσ hn => ?_)
+  cases hn.symm.trans (e1 σ hσ)
+  have e2 := fun σ' => genK23_syncB114_return plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx htx σ'
+  refine .cons (fun _ h => by simp [SyncCut.half] at h) (fun σ' _ => ⟨_, _, e2 σ', rfl, rfl⟩)
+    (fun σ' e k vs _ hn => ?_)
+  cases hn.symm.trans (e2 σ')
+  exact .stop fun σ'' _ => genK23_finishB plan env σ₀ hr hbx htx σ''
+
+/-- CANDIDATE (round 88). **`genK23_uwalkB_init` at the `N = 2` witness**, with `σI = itrBool oneMem`:
+no input premise left; the start premise `hs` stays. -/
+theorem genK23_uwalkB_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {r bx tx : Nat} (hr : r < 2)
+    (h1 : 1 ≤ bx) (hbx : bx < 2 + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).start (genAgent r bx tx) = some (.ok p)) (z : Trace) :
+    UWalk (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (genAgent r bx tx)
+      (fun σ => (∀ j < 1, σ.cell (itrAddr 2 r j (bx - 1)) = (itrBool oneMem).cell (itrAddr 2 r j (bx - 1))) ∧
+        ∀ k, σ.cell (exA r bx tx k) = (itrBool oneMem).cell (exA r bx tx k))
+      (.ok p) (k23SegB r bx tx ++ z) :=
+  genK23_uwalkB_init _ _ σ₀ k23N2_hN k23N2_sizes (by norm_num) hr h1 hbx htx hs
+    (itrBool_hb _ _ _ _ _) (itrBool_oneMem_hx _ _ _) z
+
+/-- CANDIDATE (round 88, review note on round 87). **The stored values at `itrBool oneMem`**: every
+global cell's stored value is the int32 `1`, as at `oneMem`. -/
+theorem k23N2_itrOneSV {q : Addr} {t : Nat} (hq : q.space = .global t) :
+    k23SV 2 2 (itrBool oneMem) q = .of .int (1 : Int) :=
+  (k23SV_itrBool 2 2 oneMem hq).trans (k23N2_oneRange.2 q)
+
 /-! ## The `N = 2` instances of the `bx ≥ 1` walk, on `itrBool oneMem` -/
 
 /-- CANDIDATE (round 88). **`genK23_startB_walkChan` at the `N = 2` witness from `itrBool oneMem`**:
@@ -352,6 +401,9 @@ theorem genK23_startB_next_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {r bx t
 #axiomsClean eval_tx0_false
 #axiomsClean tailB_run_ne
 #axiomsClean genK23_tailB_walk_ne
+#axiomsClean genK23_uwalkB_init
+#axiomsClean genK23_uwalkB_N2
+#axiomsClean k23N2_itrOneSV
 #axiomsClean genK23_startB_walkChan_N2
 #axiomsClean genK23_startB_next_N2
 #print axioms genK23_N2_runInvOne_itr
@@ -360,5 +412,6 @@ theorem genK23_startB_next_N2 (e : Dist.Launch Unit) (σ₀ : DistState) {r bx t
 #print axioms genK23_syncB114_return
 #print axioms genK23_finishB
 #print axioms genK23_uwalkB
+#print axioms genK23_uwalkB_init
 
 end VeriTile.Bench.DeepEP.GeneratedK23

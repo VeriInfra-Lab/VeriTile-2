@@ -23,8 +23,9 @@ The three state premises of `chanLoopW_run`:
 - `is_token_in_rank[j, bx - 1]` (`j < T`) holds a boolean: an input premise on the memory at the
   thread's first step, the dtype of the input tensor (no K23 statement writes it);
 - every exchange cell `#warp_exchange[0, k]` of the thread holds an integer: an input premise on that
-  memory, the per-thread reading of the `DD:111` warp reduction (`WarpShuffle`, DL-158: the cells
-  hold the warp-level values, named `Faithful`; nothing in the thread writes them).
+  memory. This is only the int32 typing of the DL-158 exchange cells read by the `DD:111` warp
+  reduction (`WarpShuffle`); any memory that realises `WarpShuffle.Faithful` has it, but `hx` does
+  not fix the values and is not stated through `Faithful`. Nothing in the thread writes them.
 
 Not proved here: the `DD:114` check (the block barrier cut of the walk's leaf).
 -/
