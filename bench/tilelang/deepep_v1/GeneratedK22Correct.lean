@@ -1,3 +1,4 @@
+import VeriTile.TileLang.Scale.StepScoped
 import bench.tilelang.deepep_v1.GeneratedK22DrfTransfer
 import bench.tilelang.deepep_v1.GeneratedK22WrapperRank
 
@@ -6,8 +7,8 @@ import bench.tilelang.deepep_v1.GeneratedK22WrapperRank
 UNSIGNED. For the pinned nine-CTA table the current `GenK22Correct` cannot hold.
 `ImplementsAll` requires `SoundLaunch` even at PCs outside the reachable set. A one-store
 cursor in the generated program can name another thread's local cell. The assignment succeeds
-but is not confined to the agent. This is a counterexample at the launch interface, **not**
-evidence of a cross-thread local write in the source.
+but is not confined to the agent. This candidate finding concerns the launch interface alone.
+It provides no evidence of a cross-thread local write in the source.
 
 On runs from the actual start we prove ready-segment footprint soundness, absence of pending
 transfers and agreement on completion with the simulated hand run. As in the DRF transfer the
@@ -93,7 +94,7 @@ theorem k22_owner_footprint (env : Dist.Launch Unit) (σ : DistState)
   rw [ScaleArgs.worker_agent, k22WArgsT_agent]
   decide
 
-/-- UNSIGNED. `SoundLaunch.footprints` is universal over PCs. At the participating thread 0
+/-- UNSIGNED candidate finding. `SoundLaunch.footprints` is universal over PCs. At the participating thread 0
 of CTA 0 it includes the cross-thread write, independently of K22's input and barrier settings. -/
 theorem k22_table_not_sound (env : Dist.Launch Unit) (σ : DistState)
     (vals : List (Lean.Name × Int)) (cfg : K22BarrierCfg) (clearCfg : Layout.K22ClearCfg) :
@@ -1364,12 +1365,13 @@ returns satisfy the signed blocked-group rule. -/
 theorem k22_no_fault (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
     (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) (sched : Schedule)
+    (hesc : K22EscapeLabels) (sched : Schedule)
     (f : Config (Except String Scale.Cursor))
     (hrun : Run (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear)
       ((genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear).initial
         (k22WMemTk tk)) sched f) :
     ¬ Fault (genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear) f := by
+  have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
   intro hf
   obtain ⟨u, hr⟩ := run_chain tk hrng env initH hc hesc hDL hrun
   obtain ⟨bx, tx, hb, ht, ⟨p, hp⟩, hn⟩ := (k22_fault_iff _ _ _ _ _ hr).mp hf
@@ -1413,14 +1415,15 @@ completing race-free run. No scheduler fairness assumption is required. -/
 theorem k22_completion (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
     (env : Dist.Launch Unit) (initH : DistState) (hc : LoweredAllocs k22WCfg)
-    (hesc : K22EscapeLabels) (hDL : GeneratedLayout.DL135StepScoped) :
+    (hesc : K22EscapeLabels) :
     let l := genLaunchC (k22WEnvR env) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
     CanCompleteFromEveryPrefix l (k22WMemTk tk) ∧ Completes l (k22WMemTk tk) := by
+  have hDL : GeneratedLayout.DL135StepScoped := Scale.Nested.dl135StepScoped
   have hcan : CanCompleteFromEveryPrefix (table tk env) (k22WMemTk tk) := by
     intro sched f hrun
     obtain ⟨rest, g, hg, -, -, hend⟩ := k22_terminal_extension tk hrng env initH hc hesc hDL hrun
     exact ⟨rest, g, hg, hend.resolve_right
-      (k22_no_fault tk hrng env initH hc hesc hDL _ _ (run_append' hrun hg))⟩
+      (k22_no_fault tk hrng env initH hc hesc _ _ (run_append' hrun hg))⟩
   obtain ⟨sched, f, hrun, hdone⟩ := hcan [] _ (.nil _)
   exact ⟨hcan, sched, f, hrun, hdone, k22_generated_drf tk hrng env initH hc hesc hDL _ _ hrun⟩
 
