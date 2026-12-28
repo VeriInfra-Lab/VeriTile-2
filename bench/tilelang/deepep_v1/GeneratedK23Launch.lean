@@ -3709,13 +3709,18 @@ theorem unitLocal_run {ctx : Worker} {lib : Ops.Library} {v : Nat} {Rb : List St
   show Except.ok { F with memory := H.memory } = _
   rw [hm]
 
+open private invokeWritesCell argVal keywordTouchesCell from VeriTile.TileLang.Scale.CursorLoop in
 /-- A unit iteration of the `DD:67` body is admitted, with its one value. -/
 theorem dynamic_unit68 (v : Nat) : Unroll.dynamic? [] (Unroll.unit `i v body68) =
     some (⟨.serial, [⟨`i, .integer v, .integer (v + 1), .integer 1⟩], body68⟩, `i, body68) := by
   have ha : Macro.anyNestedList (Unroll.stop []) body68 = Bool.true := by rw [Unroll.anyNestedList_stop]; rfl
   have hf := Unroll.unit_loopForm `i v body68
   unfold Unroll.unit at hf ⊢
-  have hw : Unroll.writesCellL [] body68 = Bool.false := by decide +kernel
+  -- round 84: main's cell checks are well-founded; shown by their equations, not by evaluation.
+  have hw : Unroll.writesCellL [] body68 = Bool.false := by
+    simp [body68, stValue1, v68, st68, rd, vi, Unroll.writesCellL, Unroll.writesCellS,
+      Unroll.valueWritesCell, Unroll.indicesWriteCell, Unroll.argsWriteCell, invokeWritesCell, argVal,
+      keywordTouchesCell, Unroll.dstTouchesCell]
   unfold Unroll.dynamic? Unroll.dynamicCells?
   simp only [hf]
   simp [ha, hw, Unroll.headerAdmitted, Unroll.headerCellsVs, Unroll.headerCellsV, loopValues, Unroll.constantStep,
@@ -14922,7 +14927,8 @@ theorem start0_walkPin (layout : Addr → Option Frontend.SignalRegion.Reading) 
     show WalkPin _ _ _ (Unroll.walkS ctx [] _ (k23BrW tx) ([] ++ []) (Unroll.walkL ctx [] _ [] [] _ lib) lib)
     rw [show k23BrW tx = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) (bxRestW tx) from rfl]
     simp only [Unroll.walkS]
-    rw [if_neg (by decide +kernel), if_pos (by decide +kernel)]
+    have hb0 : Macro.anyNestedList (Unroll.stop []) (bx0 Bool.true) = Bool.true := by decide +kernel
+    rw [if_neg (by simp [Unroll.stop, Cursor.site, Unroll.unitHead?]), if_pos (by rw [hb0]; rfl)]
     refine WalkPin.cond fun f v hf hv => ?_
     have hbx : f.names.lookup `bx = some (.integer 0) := hf.1 `bx _ (by simp [k23P0])
     have hc : Expr.eval f (.binary .eq (.ident `bx) (.integer 0)) = .ok (.boolean Bool.true) := by
