@@ -130,10 +130,10 @@ private def launch (p : Program) : String :=
 
 #guard launch VeriTile.Bench.References.DispatchPatched.programP1P2 == "accepted"
 #guard launch VeriTile.Bench.References.CachedDispatchPatched.programP1 == "accepted"
--- K28 gets past the three P1 causes and stops next in the Scoped rewrite itself, at the
--- `T.alloc_local` buffers of its receiver token loop (DC:293–294, DC:305–306), which F18 admits
--- only when the next statement clears them.
-#guard launch VeriTile.Bench.References.CombinePatched.programP1 == "only scalar allocations inside serial loops"
+-- #2804 gap 2, option (c) (owner list 85): K28's in-loop `T.alloc_local` buffers (`DC:294`,
+-- `DC:295`, `DC:305`, `DC:306`) pass `localFirstStoreOK` (arbitrary initial values + semantic
+-- store-before-read obligation in `Scale.LoopLocalAlloc`), so K28 enters `Nested.launchBody`.
+#guard launch VeriTile.Bench.References.CombinePatched.programP1 == "accepted"
 
 /-! ## #2804 item 3 option 3(b): K25.14 and K26.13 records on `Program.threadBody`'s allocation list
 
@@ -171,8 +171,11 @@ private def wrongShapeTailIdxRecord : Allocation :=
 #guard VeriTile.Bench.References.CachedDispatchPatched.programP1.allocations matches
   .error "a nested allocation; #85 admits only top-level statements of the launch body"
 
--- DL-162 stays unchanged: K28's uncleared loop-local buffers still refuse in `Program.threadBody`.
-#guard VeriTile.Bench.References.CombinePatched.programP1.threadBody matches
-  .error "only scalar allocations inside serial loops"
+-- Option (c) (owner list 85): K28 enters `Program.threadBody`, recording `topk_ranks`,
+-- `slot_indices`, `recv_value`, and `values` as in-loop `.local` allocations.
+#guard match VeriTile.Bench.References.CombinePatched.programP1.threadBody with
+  | .ok tb => [`topk_ranks, `slot_indices, `recv_value, `values].all fun n =>
+      tb.allocs.any (·.name == n)
+  | .error _ => Bool.false
 
 end TileLangScaleScopedP1Tests

@@ -835,9 +835,9 @@ theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReadi
 -- K28.18 (P3, DC:270): extracted `num_tokens_per_channel = T.truncdiv(...)` stepped on `k28StartRecv`
 #guard isOkC k28StartRecv fun c => extractedStmtsStep c (hasDirectCallS `T.truncdiv)
 
-/-! ## K28 Gap-2 Refusal Guard (`DC:294` inside `DC:276` — `K28.1/24/25/27/28` and the 14 rows behind `DC:276` remain NOT CLEARED) -/
+/-! ## K28 Gap-2 Option (c) Admission Guard (`DC:294`/`295`/`305`/`306` now enter `UnifiedLaunch.launchBody`) -/
 
-#guard isErrEq (prepared k28Norm) "only scalar allocations inside serial loops"
+#guard (prepared k28Norm).isOk
 
 /-! ## Axiom audit -/
 

@@ -180,20 +180,20 @@ private def k26Prepared : Except String (Option (List Allocation) × List Statem
         stepsPrefixToSite 21 c
 
 -- K28 (`CombinePatched.programP1`):
--- 1. `UnifiedLaunch.launchBody` still stops at owner-blocked gap 2 (`Scale.scopedBody`:
---    `only scalar allocations inside serial loops` at `DC:294` shaped `T.alloc_local`).
--- 2. Pass-level check on the unrewritten `Alloc.parts` body (which `launchBody` never produces):
---    `UnifiedLaunch.generatedStart` succeeds and steps the full straight-line prefix (including
---    host prelude) up to the first site-holding branch on ALL 34 `(bx, tx)` classes with zero
---    `continue`, zero `T.shuffle_elect`, and zero `T.vectorized` remaining.
+-- 1. Under #2804 gap 2, option (c) (owner list 85), `UnifiedLaunch.launchBody` now admits K28's
+--    in-loop `T.alloc_local` buffers (`DC:294`, `DC:295`, `DC:305`, `DC:306`) with the
+--    `Scale.LoopLocalAlloc` arbitrary-value / store-before-read semantics.
+-- 2. Pass-level check on the `Alloc.parts` body: `UnifiedLaunch.generatedStart` succeeds and steps
+--    the full straight-line prefix (including host prelude) up to the first site-holding branch on
+--    ALL 34 `(bx, tx)` classes with zero `continue`, zero `T.shuffle_elect`, and zero
+--    `T.vectorized` remaining.
 private def k28Norm : Program :=
   UnifiedLaunch.dropRankTensor VeriTile.Bench.References.CombinePatched.programP1
 
 #guard match Alloc.parts k28Norm with
   | .error _ => Bool.false
   | .ok pts =>
-    isErrEq (UnifiedLaunch.launchBody (pts.host ++ pts.binders) pts.body)
-      "only scalar allocations inside serial loops"
+    (UnifiedLaunch.launchBody (pts.host ++ pts.binders) pts.body).isOk
 
 #guard match Alloc.parts k28Norm with
   | .error _ => Bool.false

@@ -138,6 +138,78 @@ private def armRebindList (cells armOuter bound : List Name) : List Statement �
     (armRebind cells armOuter bound s).or (armRebindList cells armOuter (ownBinds s ++ bound) ss)
 end
 
+/- #2804 gap 2, option (c) (owner list 85): syntactic store-before-read pre-check for an
+uncleared in-loop `T.alloc_local` buffer `n` in its declaring scope `ss`.
+Tracks whether `n` has seen a non-reading store (`T.clear(n)`, `T.fill(n, ...)`,
+`n[...] = v`, `T.ld(..., n[...])`, `T.copy(..., n)`):
+- Before any store (`stored = false`), every read of `n` (including augmented assignment
+  `n[...] += ...`, as in K22 `is_in_rank[rank_idx] += 1` without `T.clear`, and any mention in a
+  condition, loop bound, RHS or source argument) is refused (`none`).
+- After a store (`stored = true`), later reads and updates are admitted.
+- A buffer with no store anywhere in its scope (`stored = false` at scope end) is refused.
+Element-wise store-before-read under arbitrary per-allocation initial values is modeled semantically
+in `Scale.LoopLocalAlloc` (`havocRegion`, `StoreBeforeRead`). -/
+mutual
+private def localFirstStoreS (n : Name) (stored : Bool) (s : Statement) : Option Bool :=
+  if stored then some Bool.true
+  else match s with
+  | .invoke `T.clear [.pos (.ident m)] =>
+    if m == n then some Bool.true else some Bool.false
+  | .invoke `T.fill (.pos (.ident m) :: rest) =>
+    if m == n then
+      if (Params.argumentsRefs rest).contains n then none else some Bool.true
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .assign (.index m idxs) v =>
+    if m == n then
+      if (Params.indicesRefs idxs).contains n || (Params.valueRefs v).contains n then none
+      else some Bool.true
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .invoke `T.ld (.pos src :: .pos (.index m idxs) :: rest) =>
+    if m == n then
+      if (Params.valueRefs src).contains n || (Params.indicesRefs idxs).contains n ||
+          (Params.argumentsRefs rest).contains n then none
+      else some Bool.true
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .invoke `T.copy (.pos src :: .pos (.ident m) :: rest) =>
+    if m == n then
+      if (Params.valueRefs src).contains n || (Params.argumentsRefs rest).contains n then none
+      else some Bool.true
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .invoke `T.copy (.pos src :: .pos (.index m idxs) :: rest) =>
+    if m == n then
+      if (Params.valueRefs src).contains n || (Params.indicesRefs idxs).contains n ||
+          (Params.argumentsRefs rest).contains n then none
+      else some Bool.true
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .update (.index m _) _ _ =>
+    if m == n then none
+    else if (Macro.stmtRefs s).contains n then none else some Bool.false
+  | .branch cond yes no =>
+    if (Params.valueRefs cond).contains n then none
+    else do
+      let sy ← localFirstStoreL n Bool.false yes
+      let sn ← localFirstStoreL n Bool.false no
+      return sy || sn
+  | .loop _ _ args body =>
+    if (Params.argumentsRefs args).contains n then none
+    else localFirstStoreL n Bool.false body
+  | .whileLoop cond body =>
+    if (Params.valueRefs cond).contains n then none
+    else localFirstStoreL n Bool.false body
+  | _ =>
+    if (Macro.stmtRefs s).contains n then none else some Bool.false
+
+private def localFirstStoreL (n : Name) (stored : Bool) : List Statement → Option Bool
+  | [] => some stored
+  | s :: ss => do
+    let stored' ← localFirstStoreS n stored s
+    localFirstStoreL n stored' ss
+end
+
+/-- Public pre-check: `n` has at least one store in `ss` and no read before its first store. -/
+def localFirstStoreOK (n : Name) (ss : List Statement) : Bool :=
+  localFirstStoreL n Bool.false ss == some Bool.true
+
 /-- Re-entering the loop creates a new binding. The physical slot can be
 reused: admission requires a full store before any read of the new cell.
 The suffix of the enclosing scope is outside the lifetime of inner names.
@@ -182,13 +254,17 @@ private def lower (mode : Mode) (outer : List Name) (σ : Bindings) (nested : Bo
             pure (.var d none, σs, [.assign (.variable n) (.call c [.pos d]), store])
           | .var .. => throw "expected an uninitialized int32 scalar declaration"
           | _ => do
-            -- #2804 F18 (K22 DL:128–129 in the DL:127 serial loop): a `T.alloc_local` that the next
-            -- statement clears. The pin's `for` body frame (`parser.py:215`) makes a new buffer
-            -- each iteration; the model reuses the cell by name, and the clear stores every
-            -- element before any read, so no value of an earlier iteration is read.
-            -- shortcut: `T.clear` only; widen to `T.fill` when a source needs it.
+            -- #2804 F18 (K22 DL:128–129) & gap 2 option (c) (owner list 85, K28 DC:294/295/305/306):
+            -- a `T.alloc_local` inside a serial or while loop is admitted when immediately cleared
+            -- by `T.clear(n)` OR when `localFirstStoreOK n ss` holds (at least one pure store and
+            -- no read before the first store, e.g. K22 without `T.clear` still fails at
+            -- `is_in_rank[rank_idx] += 1`). Under option (c), an uncleared in-loop `T.alloc_local`
+            -- holds arbitrary values at each iteration's allocation (`Scale.LoopLocalAlloc`),
+            -- imposing a semantic store-before-read obligation on the kernel proof. Block-scoped and
+            -- fragment forms inside loops stay refused.
             let cleared := form matches .local .. && ss.head? == some (.invoke `T.clear [.pos (.ident n)])
-            if nested && !cleared then throw "only scalar allocations inside serial loops"
+            let localStored := form matches .local .. && localFirstStoreOK n ss
+            if nested && !cleared && !localStored then throw "only scalar allocations inside serial loops"
             if (Macro.rebindsList ss).contains n then throw "non-scalar allocation rebound"
             pure (form, σ, [s])
         let tail ← lower mode next σ' nested base ss
