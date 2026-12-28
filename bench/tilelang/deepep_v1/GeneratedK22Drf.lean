@@ -24836,4 +24836,627 @@ theorem k22_noEarlyFinish (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Un
   exact (genK22C_reach_noEarlyFinish (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WCfg k22WClear
     hh rfl rfl (k22WL tk) 0 initH h256 (k22WMemTk tk) hstartE hstartR hreach hm).1 hnone
 
+/-! ### Round 46 (§69): a run of the generated whole launch through the DL-85 expert barrier
+
+The premise review of `k22_generated_drf_nonvacuous'` (#2597) found no committed run of the
+generated launch that fires a barrier wait, so `DRF` might hold only because every schedule blocks
+at the first DL-85 barrier. This section builds such a run on the object `DRF` quantifies over:
+`genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear` (`k22RL`) from
+its initial configuration, for every `int32` `tk` and every `env0`.
+- `k22R_startStep`: the start segment (`DL:78–101`) of any thread `tx < 256` of CTA 0 runs at any
+  configuration where the thread is at its start cursor, the `topk_idx` cells hold `tk` and nothing
+  is in flight. It writes only thread-local cells and its own count row, ends with the row holding
+  `threadExpertCount 0 tx col`, and its next event is the DL-85 arrival.
+- `k22R_arriveStep`: the arrival (a release add of 1 on the phase object) fires.
+- `k22R_phase1`: by induction on `k ≤ 256`, the schedule `k22RSched1 k` (each thread `t < k` in
+  turn: start segment, arrival) is a run to a configuration with `K22RPh1`: the history, the trace
+  `roundBlock c 0 k`, the cursors, the `topk_idx` cells and the rows.
+- `k22R_midStep`, `k22R_waitStep`: thread 0 runs its empty segment between the halves, then its
+  return, the wait `ge 256` on the phase object, fires: the count is `0 + 256`.
+- `k22_generated_barrier_release`: the run `k22RSched2` of 514 steps ends with thread 0 past the
+  barrier, ready at a cursor with `K22PostPin` (the reduction `DL:103–108` next).
+- `k22_generated_barrier_release_hb`: on that run, thread `t`'s arrival (position `2 t + 1`) and
+  thread 0's return (position 513) form a `RoundEdge` (`genK22C_rankRound_of_run`), so every start
+  segment (position `2 t`, `t < 256`) happens before the return, for every cell.
+Not built here: thread 0's post-barrier segment, which would hold the reduction load of another
+thread's `DL:101` cell, so this run has no conflicting pair yet. -/
+
+/-- UNSIGNED (round 46). The launch of `k22_generated_drf`. -/
+noncomputable abbrev k22RL (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) :
+    Launch (Except String Cursor) :=
+  genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+
+/-- UNSIGNED (round 46). Thread `tx` of CTA 0. -/
+abbrev k22RT (tx : Nat) : Agent := .thread (Layout.layoutCta 0 0) (tx / 32) tx
+
+/-- UNSIGNED (round 46). Cell `[t, e]` of CTA 0's counts buffer `tokens_per_expert_per_thread`. -/
+abbrev k22RQ (t e : Nat) : Addr := φSh 4 (Layout.shExpertAddr 0 0 t e)
+
+/-- UNSIGNED (round 46). The DL-85 expert barrier's arrival of thread `tx` of CTA 0. -/
+abbrev k22RArr (tx : Nat) : Emission :=
+  ⟨k22RT tx, SyncCut.half (Layout.layoutCta 0 0) 256 0, .noValue⟩
+
+/-- UNSIGNED helper (round 46). **The start segment of any thread of CTA 0 runs** at any
+configuration where the thread is still at its start cursor, the `topk_idx` cells hold `tk` and
+nothing is in flight. It writes only thread-local cells and the thread's own count row `[tx, e]`,
+leaves every cell outside its write set unchanged, ends with the row holding the hand model's counts
+(`genK22_expertSeg_handCounts`), and its next event is the DL-85 expert arrival, whose continuation
+has `K22MidPin` (`genK22C_expSeg_pin0`). -/
+theorem k22R_startStep (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) (hc : LoweredAllocs k22WCfg) {tx : Nat} (htx : tx < 256)
+    {s : Config (Except String Cursor)}
+    (hpc : s.pc (k22RT tx) = ((k22RL tk env0).initial (k22WMemTk tk)).pc (k22RT tx))
+    (htk : K22TopkCells (k22WL tk) 0 s.mem) (hfl : ∀ p, ¬ InFlight s.trace p) :
+    ∃ s' k1, step (k22RL tk env0) s (.agent (k22RT tx)) s' ∧
+      (∃ R W, s'.history = s.history ++ [.segment (k22RT tx) R W] ∧
+        (∀ q, q ∉ W → s'.mem.cell q = s.mem.cell q) ∧
+        (∀ q ∈ W, q ∈ localCells ∨ ∃ e < 4, q = k22RQ tx e)) ∧
+      s'.pending = s.pending ∧
+      s'.pc = Function.update s.pc (k22RT tx) (some (.waiting (k22RArr tx) [] k1)) ∧
+      (∀ col < 4, s'.mem.cell (k22RQ tx col) =
+        .of .int ((k22WL tk).threadExpertCount 0 tx col)) ∧
+      (∀ vs, ∃ p1, k1 vs = .ok p1) ∧
+      (∀ vs p1, k1 vs = .ok p1 →
+        K22MidPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 0) 0 tx p1 ∧ p1.code = [] ∧
+          p1.pending = none ∧ p1.terminal = none ∧ SyncCut.threadsOf p1.names = .ok 256 ∧
+          SyncCut.phaseOf p1.names = .ok 1) := by
+  obtain ⟨hh, h256, -, -, -, -, hB, -, -, -, -⟩ := k22W_initCasesRP_args tk (Or.inl rfl) k22WCfg
+  obtain ⟨-, -, -, htkA⟩ := k22WS_args tk (fun _ => Bool.true) k22WCfg
+  obtain ⟨hstartE, -⟩ := k22WS_startTables tk (fun _ => Bool.true) (k22WEnvR env0)
+    (k22WMemTk_numRanks tk) (k22WMemTk tk) k22WCfg k22WClear hc
+  have hthF : k22WThreadsF (k22WArgsT 0 tx).threadAgent = some (k22WArgsT 0 tx) :=
+    k22WThreadsS_self rfl (by decide) htx
+  have hagt : (k22WArgsT 0 tx).threadAgent = .thread (Layout.layoutCta 0 0) (tx / 32) tx :=
+    k22WArgsT_agent 0 tx
+  have hsm : 0 < (k22WL tk).smBegin := by simp [k22WL, LayoutParams.smBegin]
+  obtain ⟨f0, hp0, σ0, args, ne, hf0, hbs, hfc, hlc, hfree, hctx, hcta, hstE, hf, hph, hbx, hne,
+    hdims, hfi, hfj, hNE, hb31, hner, hexp⟩ := hstartE hsm hthF hagt
+  have hpcS : s.pc (.thread (Layout.layoutCta 0 0) (tx / 32) tx) =
+      some (.ready (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))) := by
+    rw [hpc, show k22RT tx = (k22WArgsT 0 tx).threadAgent from hagt.symm]; exact hp0
+  have htopk : K22TopkInput (k22WL tk) 0
+      ((Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem) :=
+    K22TopkInput.of_parts (htkA hthF hf0 : K22TopkNames (k22WL tk) 0 f0) htk
+  have hlcA := hlc _ _ hthF
+  have hk : K22Consts (k22WArgsT 0 tx).consts := k22Consts_of_captures k22WCfg args hlcA
+  have hag : (k22WArgsT 0 tx).worker.agent =
+      .thread (k22WArgsT 0 tx).worker.cta (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt, hcta]
+  have hag' : (k22WArgsT 0 tx).worker.agent = .thread (Layout.layoutCta 0 0) (tx / 32) tx := by
+    rw [ScaleArgs.worker_agent, hagt]
+  obtain ⟨heps, -, hne', -, hth'⟩ := k22Frame_of_captures_dyn hf0 hbs hfc hk
+  have hnt := k22Dyn_num_tokens hf0 hbs hlcA hdims
+  obtain ⟨g1, h1, g2, h2, k1, hnext, -, hcont⟩ := genK22C_expertBarrier_curSim_frame k22WCfg k22WClear hh
+    rfl rfl (k22WL tk) 0 0 tx (tx / 32) (k22WArgsT 0 tx) (k22WArgsT 0 tx).signalRegion σ0 s.mem hf0
+    hbs hfc hlcA hcta hag' htx hctx (k22Worker_tid _) hf hph hbx hne hdims hfi hfj htopk
+    h256 hB hb31 hner hexp (k22LowBody k22WCfg k22WClear tx)
+  obtain ⟨g1', h1', hb1, he1, hth1, hph1, -⟩ := genK22_lowHead8_ok k22WCfg k22WClear
+    htx (k22WArgsT 0 tx).worker hctx (by rw [k22Worker_consts]; exact hk) hag
+    (k22Worker_tid _) (k22Worker_storage_ne _)
+    ((Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem) hf hbx heps (hne' hne)
+      ⟨by omega, hb31⟩ hner
+  cases h1.symm.trans h1'
+  have hg1 : Expr.eval g1 expertGuard = .ok (.boolean Bool.true) := by
+    rw [eval_expertGuard hb1 he1, decide_eq_true (lt_min (by omega) hexp)]
+  obtain ⟨hn2, -, -⟩ := dl95C_take1_fields k22WCfg k22WClear (k22WArgsT 0 tx).worker _ h2
+  have hthr : SyncCut.threadsOf g2.names = .ok 256 := by rw [hn2]; exact hth1
+  have hk0 : SyncCut.phaseOf g2.names = .ok 0 := by
+    rw [hn2, hph1]
+    show SyncCut.phaseOf f0.names = _
+    simp [SyncCut.phaseOf, hph]
+  have hw := genK22C_expertBarrier_walkRun k22WCfg k22WClear hh rfl rfl (k22WArgsT 0 tx).worker
+    (k22WArgsT 0 tx).signalRegion (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []) rfl rfl rfl
+    rfl hag' s.mem h1 hg1 h2 hthr hk0
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := k22WEnvR env0) (σ := k22WMemTk tk)
+    (vals := k22WVals) (cfg := k22WCfg) (clearCfg := k22WClear) hthF
+    (p := Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) [])
+    (.inl (k22LowBody_noLoopHide k22WCfg k22WClear tx))
+  rw [hagt] at hseg hnx
+  have hfr := k22WT_frame (by rw [k22WDims_eq] at hf0; exact hf0)
+  have hhome : Expr.Home (k22RL tk env0).symm (k22WArgsT 0 tx).worker.agent
+      (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).names := by
+    apply Expr.home_of_homeB
+    show Expr.homeB _ _ f0.names = Bool.true
+    rw [hfr.1, hag']
+    rfl
+  have hsucc : (((k22RL tk env0).program (k22RT tx)).segment
+      (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))).run s.mem = some g2.memory := by
+    rw [hseg]
+    simp only [Nested.program, Fx.segment, Walk.fx]
+    change (Prod.fst <$> (Nested.walk (k22WArgsT 0 tx).worker (k22WArgsT 0 tx).signalRegion
+      (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []) _).run
+        ((Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem)).toOption.map
+      (·.memory) = _
+    rw [hw]
+    rfl
+  -- the start facts of `genK22C_expStart_writes`
+  have hEPS : (k22WL tk).expertsPerSM = 4 := by simp [k22WL]
+  have hs0 : RegionsIn k22ExpHeadNames localCells
+      ((Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem) :=
+    k22_regionsIn_start_free_dyn hf0 hfree (by decide) localCells _ _
+  have hW : ∀ q ∈ (((k22RL tk env0).program (k22RT tx)).segment
+      (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))).writes s.mem,
+      q ∈ localCells ∨ ∃ e < 4, q = k22RQ tx e := by
+    intro q hq
+    exact genK22C_expStart_writes (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF (vals := k22WVals)
+      k22WCfg k22WClear hh rfl rfl (k22WL tk) 0 hthF (σ := s.mem) hagt htx hctx (by rw [k22Worker_consts]; exact hk) hstE rfl rfl rfl
+      hf hbx heps (hne' hne) hth' hnt hfi hfj htopk hs0 h256 hB hEPS hNE hb31 hner hexp q
+      (by rw [hagt]; exact hq)
+  have hfs := genK22C_segFrame (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF (vals := k22WVals) k22WCfg
+    k22WClear (k22RT tx) (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))
+  -- the counts
+  obtain ⟨g1'', h1'', g2', h2', hcnt⟩ := genK22_expertSeg_handCounts k22WCfg k22WClear (k22WL tk) 0 0 tx
+    (tx / 32) (k22WArgsT 0 tx).worker htx hctx (by rw [k22Worker_consts]; exact hk) hag
+    (k22Worker_tid _) (k22Worker_storage_ne _) (k22Worker_storage_exp _).1
+    (k22Worker_storage_exp _).2 ((Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []).frame s.mem)
+    hf hbx heps (hne' hne) hth' hnt hfi hfj htopk h256 hB hEPS hNE hb31 hner
+  cases h1.symm.trans h1''
+  cases h2.symm.trans h2'
+  have hbase : (k22View (k22WArgsT 0 tx).worker.storage (k22WArgsT 0 tx).worker.cta
+      (k22WArgsT 0 tx).worker.tid expShAlloc [256, 4]).base =
+      ⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", 0⟩ := by
+    simp [k22View, expShAlloc, Allocation.addr, AllocForm.space, hcta, hstE]
+  have hEC : (k22WL tk).expertCount 0 = 4 := by
+    simp [k22WL, Layout.LayoutParams.expertCount, Layout.LayoutParams.expertEnd,
+      Layout.LayoutParams.expertBegin]
+  -- the arrival's continuation
+  obtain ⟨ne', nr, hne'', hnr, hntpe, hNE', hner', hnrr, hrb, hexp', hbt⟩ :=
+    k22WS_hpinA tk (fun _ => Bool.true) hthF hf0 hagt hsm
+  have hnext' := hnx s.mem
+  rw [hnext] at hnext'
+  refine ⟨_, k1, .segment (mem := g2.memory) hpcS rfl ?_ ?_ hsucc, ⟨_, _, rfl, ?_, hW⟩, rfl, ?_,
+    fun col hcol => ?_, fun vs => (hcont vs).imp fun _ h => h.1, fun vs p1 hp1 => ?_⟩
+  · rw [hseg]; exact hag'
+  · intro q hq
+    refine ⟨?_, hfl q⟩
+    have hq' : q ∈ (((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+        k22WClear).program (k22WArgsT 0 tx).threadAgent).segment
+        (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))).reads s.mem ∪
+        (((genLaunchC (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg
+        k22WClear).program (k22WArgsT 0 tx).threadAgent).segment
+        (.ok (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []))).writes s.mem := by
+      rw [hagt]; exact hq
+    rw [genLaunchC_program hthF] at hq'
+    show AccessibleAt _ (Agent.thread (Layout.layoutCta 0 0) (tx / 32) tx) q
+    rw [← hag']
+    exact Unroll.program_segment_home
+      (threadLibraryAt_contractsHome _ _ _ _ _ _) (k22Worker_allocsScoped _) _ _ hhome _ q hq'
+  · exact fun q hq => hfs _ _ hsucc q hq
+  · show Function.update s.pc _ (((k22RL tk env0).program (k22RT tx)).next _ s.mem).cursor = _
+    rw [hnext', hag']
+    rfl
+  · have := hcnt col (by rw [hEC]; exact hcol)
+    rw [rowCell_shExp hbase (k22WL tk) tx col, k22φ_shExp_φSh] at this
+    show g2.memory.cell _ = _
+    exact this
+  · obtain ⟨hc1, hp1', ht1, -, hn1, hk1, -⟩ := genK22C_expertBarrier_mid k22WCfg k22WClear hh rfl rfl
+      (k22WArgsT 0 tx).worker (k22WArgsT 0 tx).signalRegion
+      (Cursor.start f0 (k22LowBody k22WCfg k22WClear tx) []) rfl rfl rfl rfl hag' s.mem h1 hg1 h2
+      hthr hk0 hnext hp1
+    exact ⟨genK22C_expSeg_pin0 k22WCfg k22WClear hh rfl rfl (k22WL tk) 0 (σ := s.mem) hagt hf0 hbs
+      hfc hlcA hfree hctx hcta hstE h256 htx hf hph hbx hne'' hnr hfi hntpe hNE' hb31 hner' hnrr hrb
+      hexp' hbt h1 h2 k1 hnext vs p1 hp1, hc1, hp1', ht1, hn1, hk1⟩
+
+/-- UNSIGNED helper (round 46). **A DL-85 expert arrival fires** when nothing is pending: the bump
+on CTA 0's phase object accesses no cell, so it is accessible, available and not held back. -/
+theorem k22R_arriveStep (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) {tx : Nat}
+    {s : Config (Except String Cursor)} {k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : s.pc (k22RT tx) = some (.waiting (k22RArr tx) [] k1)) (hpend : s.pending = []) :
+    step (k22RL tk env0) s (.agent (k22RT tx))
+      { s with history := s.history ++ [.issued (k22RT tx) (k22RArr tx)]
+               pc := Function.update s.pc (k22RT tx) (some (.ready (k1 [none]))) } := by
+  have hacc : (k22RArr tx).event.AccessibleBy (k22RL tk env0).symm (k22RArr tx).actor := by
+    intro k p m h
+    simp [SyncCut.half, Event.accesses, Bump.accesses, SyncCut.phaseObject] at h
+  exact .fire hpc (fun x hx => by simp at hx; subst hx; simp [Agent.within])
+    (.cons hacc (fun k p m h => by
+        simp [SyncCut.half, Event.accesses, Bump.accesses, SyncCut.phaseObject] at h)
+      (by simp [PendingFence, PendingArrival, hpend])
+      (.bump _ _ _ (fun _ => rfl)) (.nil _))
+
+theorem k22R_runAppend {P : Type} {l : Launch P} {s t u : Config P} {cs₁ cs₂ : Schedule}
+    (r₁ : Run l s cs₁ t) (r₂ : Run l t cs₂ u) : Run l s (cs₁ ++ cs₂) u := by
+  induction r₁ with
+  | nil => exact r₂
+  | cons st _ ih => exact .cons st (ih r₂)
+
+theorem k22RT_inj {t t' : Nat} (h : k22RT t = k22RT t') : t = t' := by
+  simp only [k22RT, Agent.thread.injEq] at h
+  exact h.2.2
+
+theorem k22RQ_eq (t e : Nat) :
+    k22RQ t e = ⟨.shared (Layout.layoutCta 0 0), "tokens_per_expert_per_thread", t * 4 + e⟩ := by
+  simp [k22RQ, φSh, Layout.shExpertAddr]
+
+theorem k22RQ_inj {t t' e e' : Nat} (he : e < 4) (he' : e' < 4) (h : k22RQ t e = k22RQ t' e') :
+    t = t' ∧ e = e' := by
+  rw [k22RQ_eq, k22RQ_eq] at h
+  simp only [Addr.mk.injEq] at h
+  omega
+
+theorem k22RQ_not_local (t e : Nat) : k22RQ t e ∉ localCells := by
+  rw [k22RQ_eq]; rintro ⟨c, t', h⟩; cases h
+
+/-- A trace of block-barrier halves has nothing in flight. -/
+theorem k22R_noInFlight (c : Cta) (k n : Nat) (p : Addr) : ¬ InFlight (roundBlock c k n) p := by
+  rintro ⟨t, ht, -⟩
+  have h0 : (roundBlock c k n).countP (fun x => x.2 = .initiate t) = 0 := by
+    rw [List.countP_eq_zero]
+    intro x hx
+    obtain ⟨u, -, rfl⟩ := List.mem_map.1 hx
+    unfold SyncCut.half; split <;> simp
+  simp only [Transfer.pending, h0, Nat.zero_sub] at ht
+  exact absurd ht (by decide)
+
+/-- UNSIGNED (round 46). The schedule of phase 1: each thread `t < k` of CTA 0, in order, runs its
+start segment and fires its DL-85 arrival. -/
+def k22RSched1 (k : Nat) : Schedule :=
+  (List.range k).flatMap fun t => [.agent (k22RT t), .agent (k22RT t)]
+
+/-- UNSIGNED (round 46). **The configuration after phase 1 on threads `0 … k - 1`** of CTA 0. -/
+structure K22RPh1 (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) (k : Nat)
+    (s : Config (Except String Cursor)) : Prop where
+  len : s.history.length = 2 * k
+  seg : ∀ t < k, ∃ R W, s.history[2 * t]? = some (.segment (k22RT t) R W) ∧
+    (∀ q ∈ W, q ∈ localCells ∨ ∃ e < 4, q = k22RQ t e) ∧
+    ∀ col < 4, (k22WMemTk tk).cell (k22RQ t col) ≠
+      .of .int ((k22WL tk).threadExpertCount 0 t col) → k22RQ t col ∈ W
+  arr : ∀ t < k, s.history[2 * t + 1]? = some (.issued (k22RT t) (k22RArr t))
+  trace : s.trace = roundBlock (Layout.layoutCta 0 0) 0 k
+  pend : s.pending = []
+  done : ∀ t < k, ∃ k1 : List (Option VeriTile.Triton.MemCell) → Except String Cursor, s.pc (k22RT t) = some (.ready (k1 [none])) ∧ (∀ vs, ∃ p1, k1 vs = .ok p1) ∧
+    ∀ vs p1, k1 vs = .ok p1 →
+      K22MidPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 0) 0 t p1 ∧ p1.code = [] ∧
+        p1.pending = none ∧ p1.terminal = none ∧ SyncCut.threadsOf p1.names = .ok 256 ∧
+        SyncCut.phaseOf p1.names = .ok 1
+  rest : ∀ a, (∀ t < k, a ≠ k22RT t) →
+    s.pc a = ((k22RL tk env0).initial (k22WMemTk tk)).pc a
+  topk : K22TopkCells (k22WL tk) 0 s.mem
+  rows : ∀ t < k, ∀ col < 4, s.mem.cell (k22RQ t col) =
+    .of .int ((k22WL tk).threadExpertCount 0 t col)
+  fresh : ∀ t, k ≤ t → ∀ col < 4, s.mem.cell (k22RQ t col) = (k22WMemTk tk).cell (k22RQ t col)
+
+/-- UNSIGNED (round 46). **Phase 1 runs**: for every `k ≤ 256`, the generated whole launch has a
+run from its initial configuration on `k22RSched1 k` to a configuration with `K22RPh1`. -/
+theorem k22R_phase1 (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (hc : LoweredAllocs k22WCfg) :
+    ∀ k ≤ 256, ∃ s, Run (k22RL tk env0) ((k22RL tk env0).initial (k22WMemTk tk)) (k22RSched1 k) s ∧
+      K22RPh1 tk env0 k s
+  | 0, _ => ⟨_, .nil _,
+      { len := rfl
+        seg := fun _ h => absurd h (Nat.not_lt_zero _)
+        arr := fun _ h => absurd h (Nat.not_lt_zero _)
+        trace := rfl
+        pend := rfl
+        done := fun _ h => absurd h (Nat.not_lt_zero _)
+        rest := fun _ _ => rfl
+        topk := k22W_htkC tk hrng (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+        rows := fun _ h => absurd h (Nat.not_lt_zero _)
+        fresh := fun _ _ _ _ => rfl }⟩
+  | k + 1, hk => by
+    obtain ⟨s, hr, I⟩ := k22R_phase1 tk hrng env0 hc k (by omega)
+    have hne : ∀ t < k, k22RT k ≠ k22RT t := fun t ht h => by have := k22RT_inj h; omega
+    obtain ⟨s1, k1, st1, ⟨R, W, hh1, hfr, hW⟩, hp1, hpc1, hrow1, hok1, hpin1⟩ :=
+      k22R_startStep tk env0 hc (tx := k) (by omega) (I.rest _ hne) I.topk
+        (by rw [I.trace]; exact k22R_noInFlight _ _ _)
+    have hpcw : s1.pc (k22RT k) = some (.waiting (k22RArr k) [] k1) := by
+      rw [hpc1, Function.update_self]
+    have st2 := k22R_arriveStep tk env0 hpcw (by rw [hp1]; exact I.pend)
+    refine ⟨{ s1 with history := s1.history ++ [.issued (k22RT k) (k22RArr k)]
+                      pc := Function.update s1.pc (k22RT k) (some (.ready (k1 [none]))) }, ?_, ?_⟩
+    · have e : k22RSched1 (k + 1) = k22RSched1 k ++ [.agent (k22RT k), .agent (k22RT k)] := by
+        simp [k22RSched1, List.range_succ, List.flatMap_append]
+      rw [e]
+      exact k22R_runAppend hr (.cons st1 (.cons st2 (.nil _)))
+    -- the cells outside thread `k`'s writes
+    have hkeep : ∀ q, (q ∈ localCells → False) → (∀ e < 4, q ≠ k22RQ k e) → s1.mem.cell q = s.mem.cell q :=
+      fun q h1 h2 => hfr q fun hq => (hW q hq).elim h1 fun ⟨e, he, hqe⟩ => h2 e he hqe
+    have hrowk : ∀ t, t ≠ k → ∀ col < 4, s1.mem.cell (k22RQ t col) = s.mem.cell (k22RQ t col) :=
+      fun t ht col hcol => hkeep _ (k22RQ_not_local t col) fun e he h =>
+        ht (k22RQ_inj hcol he h).1
+    have hlen := I.len
+    constructor
+    · simp [hh1, hlen]; ring
+    · intro t ht
+      by_cases htk : t < k
+      · obtain ⟨R', W', h', hw', hc'⟩ := I.seg t htk
+        refine ⟨R', W', ?_, hw', hc'⟩
+        simp only [hh1, List.append_assoc]
+        rw [List.getElem?_append_left (by omega)]; exact h'
+      · have htk' : t = k := by omega
+        subst htk'
+        refine ⟨R, W, ?_, hW, fun col hcol hneq => ?_⟩
+        · simp only [hh1, List.append_assoc]
+          rw [List.getElem?_append_right (by omega)]; simp [hlen]
+        · by_contra hn
+          apply hneq
+          rw [← I.fresh t le_rfl col hcol, ← hfr _ hn, hrow1 col hcol]
+    · intro t ht
+      by_cases htk : t < k
+      · simp only [hh1, List.append_assoc]
+        rw [List.getElem?_append_left (by omega)]; exact I.arr t htk
+      · have htk' : t = k := by omega
+        subst htk'
+        simp only [hh1, List.append_assoc]
+        rw [List.getElem?_append_right (by omega)]; simp [hlen]
+    · show (s1.history ++ [_]).filterMap Occurrence.event? = _
+      have := I.trace
+      simp only [Machine.trace] at this
+      rw [hh1, List.filterMap_append, List.filterMap_append, this]
+      simp [Occurrence.event?, roundBlock, List.range_succ]
+    · exact hp1.trans I.pend
+    · intro t ht
+      by_cases htk : t < k
+      · obtain ⟨k1', h', h1', h2'⟩ := I.done t htk
+        refine ⟨k1', ?_, h1', h2'⟩
+        show Function.update s1.pc (k22RT k) _ (k22RT t) = _
+        rw [Function.update_of_ne (hne t htk).symm, hpc1, Function.update_of_ne (hne t htk).symm]
+        exact h'
+      · have htk' : t = k := by omega
+        subst htk'
+        exact ⟨k1, by show Function.update s1.pc (k22RT t) _ (k22RT t) = _; rw [Function.update_self],
+          hok1, hpin1⟩
+    · intro a ha
+      have h1 : a ≠ k22RT k := ha k (by omega)
+      show Function.update s1.pc (k22RT k) _ a = _
+      rw [Function.update_of_ne h1, hpc1, Function.update_of_ne h1]
+      exact I.rest a fun t ht => ha t (by omega)
+    · refine ⟨fun t j => ?_, I.topk.2⟩
+      show s1.mem.cell _ = _
+      rw [hkeep _ (by rintro ⟨c, t', h⟩; cases h) (fun e _ h => by rw [k22RQ_eq] at h; cases h)]
+      exact I.topk.1 t j
+    · intro t ht col hcol
+      show s1.mem.cell _ = _
+      by_cases htk : t < k
+      · rw [hrowk t (by omega) col hcol]; exact I.rows t htk col hcol
+      · have htk' : t = k := by omega
+        subst htk'; exact hrow1 col hcol
+    · intro t ht col hcol
+      show s1.mem.cell _ = _
+      rw [hrowk t (by omega) col hcol]; exact I.fresh t (by omega) col hcol
+
+/-- The segment of a cursor with no local code runs and keeps the memory. -/
+theorem k22R_nilSeg_run (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (lib : Ops.Library) {p : Cursor} (hc : p.code = []) (hp : p.pending = none) (σ : DistState)
+    {n : Next (Except String Cursor)} (hcut : p.cutAfter ctx layout (p.frame σ) = .ok n) :
+    ((Nested.program ctx layout lib).segment (.ok p)).run σ = some σ := by
+  have hl : p.localPrefix = .ok [] := by simp [Cursor.localPrefix, hc, Macro.anyNestedList]
+  simp [Nested.program, Nested.walk, hc, Macro.anyNestedList, Nested.flat, Walk.fx, Fx.segment,
+    Cursor.checkedEffect, Cursor.effect, hl, hp, LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond, stmtsFx,
+    bind, Except.bind]
+  split
+  · rename_i heq; cases heq.symm.trans hcut
+  · exact ⟨_, rfl, rfl⟩
+
+/-- UNSIGNED (round 46). The DL-85 expert barrier's return of thread `t` of CTA 0. -/
+abbrev k22RRet (t : Nat) : Emission :=
+  ⟨k22RT t, SyncCut.half (Layout.layoutCta 0 0) 256 1, .noValue⟩
+
+/-- UNSIGNED helper (round 46). **Between the halves**: a thread of CTA 0 whose cursor has
+`K22MidPin` runs its empty segment, and its next event is the return of the DL-85 expert barrier,
+whose continuation has `K22PostPin`. -/
+theorem k22R_midStep (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) {t : Nat}
+    (ht : t < 256) {s : Config (Except String Cursor)} {p1 : Cursor}
+    (hpc : s.pc (k22RT t) = some (.ready (.ok p1)))
+    (hpin : K22MidPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 0) 0 t p1)
+    (hc : p1.code = []) (hpd : p1.pending = none) (htm : p1.terminal = none)
+    (hn : SyncCut.threadsOf p1.names = .ok 256) (hk : SyncCut.phaseOf p1.names = .ok 1) :
+    ∃ k2 : List (Option VeriTile.Triton.MemCell) → Except String Cursor,
+      step (k22RL tk env0) s (.agent (k22RT t))
+        { s with history := s.history ++ [.segment (k22RT t) ∅ ∅]
+                 pc := Function.update s.pc (k22RT t) (some (.waiting (k22RRet t) [] k2)) } ∧
+      ∀ vs, ∃ p2, k2 vs = .ok p2 ∧
+        K22PostPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 0) 0 t p2 := by
+  have hthF : k22WThreadsF (k22WArgsT 0 t).threadAgent = some (k22WArgsT 0 t) :=
+    k22WThreadsS_self rfl (by decide) ht
+  have hagt : (k22WArgsT 0 t).threadAgent = .thread (Layout.layoutCta 0 0) (t / 32) t :=
+    k22WArgsT_agent 0 t
+  have hag' : (k22WArgsT 0 t).worker.agent = .thread (Layout.layoutCta 0 0) (t / 32) t := by
+    rw [ScaleArgs.worker_agent, hagt]
+  obtain ⟨hseg, hnx⟩ := genLaunchC_program_nested (env := k22WEnvR env0) (σ := k22WMemTk tk)
+    (vals := k22WVals) (cfg := k22WCfg) (clearCfg := k22WClear) hthF (p := p1)
+    (.inr (by simp [hc, Macro.anyNestedList]))
+  rw [hagt] at hseg hnx
+  obtain ⟨hrP, hsP, ns, hnsP, hN⟩ := hpin
+  obtain ⟨k2, hk2, hres2⟩ := Cursor.cut_mid_resume (layout := (k22WArgsT 0 t).signalRegion)
+    (ctx := (k22WArgsT 0 t).worker) hag' htm hrP hn hk (by decide) s.mem
+  obtain ⟨hrd, hwr⟩ := Nested.program_segment_nil (k22WArgsT 0 t).worker (k22WArgsT 0 t).signalRegion
+    (Ops.threadLibraryAt (k22WArgsT 0 t).worker.mode (k22WArgsT 0 t).worker.support
+      (k22WArgsT 0 t).worker.rounding k22Plan) hc hpd s.mem
+  have hnext := Nested.program_next_nil (k22WArgsT 0 t).worker (k22WArgsT 0 t).signalRegion
+    (Ops.threadLibraryAt (k22WArgsT 0 t).worker.mode (k22WArgsT 0 t).worker.support
+      (k22WArgsT 0 t).worker.rounding k22Plan) hc hpd s.mem hk2
+  have hpc' : s.pc (.thread (Layout.layoutCta 0 0) (t / 32) t) = some (.ready (.ok p1)) := hpc
+  have st := step.segment (l := k22RL tk env0) (mem := s.mem) hpc' rfl (by rw [hseg]; exact hag')
+    (fun q hq => by rw [hseg, hrd, hwr] at hq; simp at hq)
+    (by rw [hseg]; exact k22R_nilSeg_run _ _ _ hc hpd s.mem hk2)
+  rw [hseg, hrd, hwr, hnx s.mem, hnext] at st
+  refine ⟨k2, ?_, fun vs => ?_⟩
+  · simp only [Next.cursor, hag'] at st
+    exact st
+  · obtain ⟨p2, hp2, ht2, hpd2, htm2, -, hsg2, hnm2⟩ := hres2 vs
+    have hfx := Cursor.cut_mid_fixed (layout := (k22WArgsT 0 t).signalRegion)
+      (ctx := (k22WArgsT 0 t).worker) hag' htm hrP hn hk s.mem hk2 hp2
+    exact ⟨p2, hp2, ht2, hsg2.trans hsP, hpd2, htm2, ns, by rw [hnm2, hnsP]; rfl,
+      by rw [hfx]; exact hN⟩
+
+theorem k22R_half_odd : SyncCut.half (Layout.layoutCta 0 0) 256 1 =
+    .wait (k22Phase (Layout.layoutCta 0 0)) .ge 256 (.atomic .cta .acquire) := by
+  simp [SyncCut.half]
+
+/-- UNSIGNED helper (round 46). **The return of the DL-85 expert barrier fires** once the trace
+holds all 256 arrivals of CTA 0: the phase object's count is `0 + 256`, which meets the threshold
+`256`. -/
+theorem k22R_waitStep (tk : Fin 64 → Fin 8 → Int) (env0 : Dist.Launch Unit) {t : Nat}
+    {s : Config (Except String Cursor)} {k2 : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : s.pc (k22RT t) = some (.waiting (k22RRet t) [] k2)) (hpend : s.pending = [])
+    (htr : s.trace = roundBlock (Layout.layoutCta 0 0) 0 256) :
+    step (k22RL tk env0) s (.agent (k22RT t))
+      { s with history := s.history ++ [.issued (k22RT t) (k22RRet t)]
+               pc := Function.update s.pc (k22RT t) (some (.ready (k2 [none]))) } := by
+  have h0 := (k22WEnvR_roster_hinit env0 (k22WMemTk tk) k22WThreadsF k22WVals k22WCfg k22WClear
+    (k22WL tk) 0).2 0
+  have hv : Counter.value (k22RL tk env0).initialCount s.trace (k22Phase (Layout.layoutCta 0 0)) =
+      256 := by
+    rw [htr, ← List.nil_append (roundBlock _ 0 256), value_roundBlock]
+    simp only [Counter.value, List.foldl_nil]
+    rw [h0]; rfl
+  have hacc : (k22RRet t).event.AccessibleBy (k22RL tk env0).symm (k22RRet t).actor := by
+    intro k p m h
+    simp [SyncCut.half, Event.accesses, SyncCut.phaseObject] at h
+  have hpc' : s.pc (k22RT t) = some (.waiting
+      ⟨k22RT t, .wait (k22Phase (Layout.layoutCta 0 0)) .ge 256 (.atomic .cta .acquire), .noValue⟩ []
+        k2) := by
+    rw [hpc]
+    show some (Cursor.waiting ⟨k22RT t, SyncCut.half (Layout.layoutCta 0 0) 256 1, .noValue⟩ [] k2) = _
+    rw [k22R_half_odd]
+  have st := step.fire (l := k22RL tk env0) hpc' (fun x hx => by simp at hx; subst hx; simp [Agent.within])
+    (.cons (by rw [← k22R_half_odd]; exact hacc)
+      (fun k p m h => by simp [Event.accesses, SyncCut.phaseObject] at h)
+      (by simp [PendingFence, PendingArrival, hpend])
+      (.wait _ _ _ _ _ _ rfl (by show 256 ≤ _; rw [hv])) (.nil _))
+  rw [← k22R_half_odd] at st
+  exact st
+
+/-- UNSIGNED (round 46). The schedule of phases 1 and 2: phase 1 on all 256 threads, then thread 0
+runs its empty segment between the halves and fires its return. -/
+def k22RSched2 : Schedule := k22RSched1 256 ++ [.agent (k22RT 0), .agent (k22RT 0)]
+
+/-- UNSIGNED (round 46). **The DL-85 expert barrier of CTA 0 releases in the generated whole
+launch.** From the initial configuration of `genLaunchC (k22WEnvR env0) (k22WMemTk tk)
+k22WThreadsF …`, the object `DRF` quantifies over, the schedule `k22RSched2` is a run: all 256
+threads of CTA 0 run their start segments (`DL:78–101`) and fire their arrivals, and thread 0 runs
+its empty segment and fires its return, the `ge 256` wait on the phase object, at position 513.
+Thread 0 is then ready at a cursor with `K22PostPin`, which runs the reduction `DL:103–108`. So the
+generated launch does not deadlock at this barrier. -/
+theorem k22_generated_barrier_release (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (hc : LoweredAllocs k22WCfg) :
+    ∃ s p2, Run (k22RL tk env0) ((k22RL tk env0).initial (k22WMemTk tk)) k22RSched2 s ∧
+      s.history.length = 514 ∧ s.history[512]? = some (.segment (k22RT 0) ∅ ∅) ∧
+      s.history[513]? = some (.issued (k22RT 0) (k22RRet 0)) ∧
+      s.pc (k22RT 0) = some (.ready (.ok p2)) ∧
+      K22PostPin k22WCfg k22WClear (k22WL tk) (Layout.layoutCta 0 0) 0 0 p2 := by
+  obtain ⟨s, hr, I⟩ := k22R_phase1 tk hrng env0 hc 256 le_rfl
+  obtain ⟨k1, hpc, hok, hpin⟩ := I.done 0 (by decide)
+  obtain ⟨p1, hp1⟩ := hok [none]
+  obtain ⟨hmid, hc1, hpd1, htm1, hn1, hk1⟩ := hpin [none] p1 hp1
+  rw [hp1] at hpc
+  obtain ⟨k2, st1, hpost⟩ := k22R_midStep tk env0 (by decide) hpc hmid hc1 hpd1 htm1 hn1 hk1
+  have st2 := k22R_waitStep tk env0 (t := 0) (k2 := k2) (s := { s with
+      history := s.history ++ [.segment (k22RT 0) ∅ ∅],
+      pc := Function.update s.pc (k22RT 0) (some (.waiting (k22RRet 0) [] k2)) })
+    (by simp) I.pend (by
+      show (s.history ++ _).filterMap Occurrence.event? = _
+      have := I.trace
+      simp only [Machine.trace] at this
+      rw [List.filterMap_append, this]
+      simp [Occurrence.event?])
+  obtain ⟨p2, hp2, hP⟩ := hpost [none]
+  refine ⟨_, p2, k22R_runAppend hr (.cons st1 (.cons st2 (.nil _))), ?_, ?_, ?_, ?_, hP⟩
+  · simp [I.len]
+  · simp [I.len]
+  · simp [I.len]
+  · simp [hp2]
+
+/-- The trace of the first `2u` occurrences of a phase-1 history: the arrivals of threads
+`0 … u - 1`. -/
+theorem k22R_take_trace {h : History} {k : Nat}
+    (hseg : ∀ t < k, ∃ R W, h[2 * t]? = some (.segment (k22RT t) R W))
+    (harr : ∀ t < k, h[2 * t + 1]? = some (.issued (k22RT t) (k22RArr t))) :
+    ∀ u ≤ k, (h.take (2 * u)).filterMap Occurrence.event? = roundBlock (Layout.layoutCta 0 0) 0 u := by
+  intro u
+  induction u with
+  | zero => intro _; simp [roundBlock]
+  | succ u ih =>
+    intro hu
+    obtain ⟨R, W, h1⟩ := hseg u (by omega)
+    have h2 := harr u (by omega)
+    rw [show 2 * (u + 1) = 2 * u + 1 + 1 by ring, List.take_add_one, List.take_add_one, h1, h2]
+    simp only [Option.toList_some, List.filterMap_append, ih (by omega)]
+    simp [Occurrence.event?, roundBlock, List.range_succ]
+
+/-- UNSIGNED (round 46). **On the release run, the DL-85 expert barrier orders every start segment
+of CTA 0 before thread 0's return.** On the run `k22RSched2` of `k22_generated_barrier_release`,
+position `2 t` holds thread `t`'s start segment (`DL:78–101`, with the `DL:101` stores of its row),
+position `2 t + 1` its arrival and position 513 thread 0's return; the arrival and the return form a
+`RoundEdge` (`genK22C_rankRound_of_run` on this run, with the roster of `k22WEnvR`), so the start
+segment of every thread `t < 256` happens before thread 0's return, for every cell. -/
+theorem k22_generated_barrier_release_hb (tk : Fin 64 → Fin 8 → Int)
+    (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
+    (env0 : Dist.Launch Unit) (hc : LoweredAllocs k22WCfg) :
+    ∃ s, Run (k22RL tk env0) ((k22RL tk env0).initial (k22WMemTk tk)) k22RSched2 s ∧
+      s.history[513]? = some (.issued (k22RT 0) (k22RRet 0)) ∧
+      ∀ t < 256, (∃ R W, s.history[2 * t]? = some (.segment (k22RT t) R W)) ∧
+        ∀ p, HB (k22RL tk env0) s.history p (2 * t) 513 := by
+  obtain ⟨s, hr, I⟩ := k22R_phase1 tk hrng env0 hc 256 le_rfl
+  obtain ⟨k1, hpc, hok, hpin⟩ := I.done 0 (by decide)
+  obtain ⟨p1, hp1⟩ := hok [none]
+  obtain ⟨hmid, hc1, hpd1, htm1, hn1, hk1⟩ := hpin [none] p1 hp1
+  rw [hp1] at hpc
+  obtain ⟨k2, st1, -⟩ := k22R_midStep tk env0 (by decide) hpc hmid hc1 hpd1 htm1 hn1 hk1
+  have htr := I.trace
+  simp only [Machine.trace] at htr
+  have st2 := k22R_waitStep tk env0 (t := 0) (k2 := k2) (s := { s with
+      history := s.history ++ [.segment (k22RT 0) ∅ ∅],
+      pc := Function.update s.pc (k22RT 0) (some (.waiting (k22RRet 0) [] k2)) })
+    (by simp) I.pend (by
+      show (s.history ++ _).filterMap Occurrence.event? = _
+      rw [List.filterMap_append, htr]
+      simp [Occurrence.event?])
+  have run := k22R_runAppend hr (.cons st1 (.cons st2 (.nil _)))
+  set hF := s.history ++ [.segment (k22RT 0) ∅ ∅] ++ [.issued (k22RT 0) (k22RRet 0)] with hhF
+  have hlen := I.len
+  have hret : hF[513]? = some (.issued (k22RT 0) (k22RRet 0)) := by
+    rw [hhF, List.getElem?_append_right (by simp [hlen])]; simp [hlen]
+  refine ⟨_, run, hret, fun t ht => ?_⟩
+  obtain ⟨R, W, hseg⟩ := I.seg t ht
+  have hx : hF[2 * t]? = some (.segment (k22RT t) R W) := by
+    rw [hhF, List.append_assoc, List.getElem?_append_left (by omega)]; exact hseg.1
+  refine ⟨⟨R, W, hx⟩, fun p => ?_⟩
+  -- the phase program of the run's trace
+  set c := Layout.layoutCta 0 0
+  have h0 : K22PhaseProgram ([] ++ roundBlock c 0 256) c (k22GenMembers c) :=
+    K22PhaseProgram.append_block (fun pre x post e => by simp at e)
+      (fun u _ => by simp [phaseCount]) 256 le_rfl
+  have hp1' : K22PhaseProgram (roundBlock c 0 256 ++ roundBlock c 1 1) c (k22GenMembers c) :=
+    K22PhaseProgram.append_block (by simpa using h0)
+      (fun u hu => by rw [phaseCount_roundBlock]; simp [hu]) 1 (by decide)
+  have htrF : hF.filterMap Occurrence.event? = roundBlock c 0 256 ++ roundBlock c 1 1 := by
+    rw [hhF, List.filterMap_append, List.filterMap_append, htr]
+    simp [Occurrence.event?, roundBlock, c]
+  have hp : K22PhaseProgram (hF.filterMap Occurrence.event?) c (k22GenMembers c) := by
+    rw [htrF]; exact hp1'
+  have hmem : ∀ u < 256, k22RT u ∈ k22GenMembers c := fun u hu => by
+    simp only [k22GenMembers, List.mem_map, List.mem_range]
+    exact ⟨u, hu, rfl⟩
+  have R0 := genK22C_rankRound_of_run (k22WEnvR env0) (k22WMemTk tk) k22WThreadsF k22WCfg k22WClear
+    run (c := c) (members := k22GenMembers c) rfl (by simp [k22GenMembers])
+    (List.Nodup.map (fun a b e => by injection e) List.nodup_range)
+    (fun a ha => by obtain ⟨u, -, rfl⟩ := List.mem_map.1 ha; exact ⟨u / 32, u, rfl⟩) rfl hp
+  have hxa : hF[2 * t + 1]? = some (.issued (k22RT t) (k22RArr t)) := by
+    rw [hhF, List.append_assoc, List.getElem?_append_left (by omega)]; exact I.arr t ht
+  have hkA : phaseCount ((hF.take (2 * t + 1)).filterMap Occurrence.event?) c (k22RT t) = 2 * 0 := by
+    have e1 : hF.take (2 * t + 1) = s.history.take (2 * t + 1) := by
+      rw [hhF, List.append_assoc, List.take_append_of_le_length (by omega)]
+    rw [e1, List.take_add_one, hseg.1]
+    simp only [Option.toList_some, List.filterMap_append,
+      k22R_take_trace (fun u hu => (I.seg u hu).imp fun _ h => h.imp fun _ h => h.1) I.arr t
+        (by omega)]
+    simp only [Occurrence.event?, List.filterMap_cons, List.filterMap_nil, List.append_nil]
+    rw [phaseCount_roundBlock]; simp
+  have hkR : phaseCount ((hF.take 513).filterMap Occurrence.event?) c (k22RT 0) = 2 * 0 + 1 := by
+    have e1 : hF.take 513 = s.history ++ [.segment (k22RT 0) ∅ ∅] := by
+      rw [hhF, List.take_append_of_le_length (by simp [hlen])]
+      exact List.take_of_length_le (by simp [hlen])
+    rw [e1, List.filterMap_append, htr]
+    simp only [Occurrence.event?, List.filterMap_cons, List.filterMap_nil, List.append_nil]
+    rw [phaseCount_roundBlock]; simp
+  have hA := K22PhaseProgram.arriveAt hp hxa rfl rfl (isPhaseEv_half c 0) hkA
+  have hB := K22PhaseProgram.returnAt hp hret rfl rfl (isPhaseEv_half c 1) hkR
+  have hRE := R0.roundEdge p (hmem t ht) (hmem 0 (by decide)) hA hB
+  exact Relation.TransGen.trans
+    (.single ⟨_, _, hx, hxa, by omega, Or.inl ⟨k22RT t, rfl, rfl⟩⟩)
+    (.single ⟨_, _, hxa, hret, by omega, Or.inr (Or.inl hRE)⟩)
+
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedLayout
