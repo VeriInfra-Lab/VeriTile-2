@@ -28,17 +28,25 @@ onto the shared per-agent TileScale front end:
   copies elements `0..7` and thread `t = 1` copies elements `8..15`; both threads synchronize via the
   real `T.sync_threads()` CTA phase barrier (`SyncCut.blockEvent`, `TileLangSync.blockBarrier`,
   rostered `[t=0, t=1]`, A5(a)); only `t = 0` executes `if tx == 0: T.st(..., scope="sys", sem="release")`.
+- **Direct link to raw `Nested.threadLaunchWithPutBlock` (`k2RawLaunch`):** `k2CursorLaunch` wraps
+  `k2RawLaunch` only to carry the `Expr.Scoped` invariant on `K2PC` needed for unconditional
+  `SoundLaunch.footprints` / `SoundLaunch.groups` on unreachable PCs. Section 7.5 proves an exact
+  two-way step-and-run bisimulation (`k2Raw_to_cursor_sim`, `k2Cursor_to_raw_sim`) preserving `mem`,
+  `history`, `pending`, and `Complete`, together with exact fault equivalence (`k2Raw_fault_iff`:
+  wrapping cannot hide a stuck PC) and direct corollaries over `k2RawLaunch 2 w` (`k2Raw_drf`,
+  `k2Raw_no_fault`, `k2Raw_post`, `k2Raw_completes`, `k2Raw_signal_publishes_payload`) and
+  `k2RawLaunch 1 k2Cells` (`k2Raw_neg_missing_peer`).
 - **Negative controls directly on `K2AllGather.program` / its mutations:**
   1. `k2_neg_self_put_refused`: binding `DISPATCH_BLOCK_NUM = 3` is refused at the shared front end
      (`PutBlockCut.resolvePutBlock` / `Nested.programWithPutBlock`) with `"put_block ranges are not disjoint"`.
-  2. `k2_neg_missing_peer`: binding `DISPATCH_BLOCK_NUM = 1` lowers and completes cleanly, yet leaves
-     rank 2's slice of rank 0 untouched (`¬ K2Result`).
+  2. `k2_neg_missing_peer` (and `k2Raw_neg_missing_peer`): binding `DISPATCH_BLOCK_NUM = 1` lowers and
+     completes cleanly, yet leaves rank 2's slice of rank 0 untouched (`¬ K2Result`).
   3. `k2_neg_no_sync_premature_signal`: deleting `T.sync_threads()` lowers cleanly through
      `Nested.programWithPutBlock`, yet admits a reachable run where thread 0 releases `signal_buffer`
      while thread 1's payload chunk `ag_buffer[1, 8]` still holds its stale initial value `0`.
-  4. `k2_neg_gpu_scope_no_cross_rank_sync`: weakening `scope="sys"` to `scope="gpu"` on `T.st` lowers
-     cleanly through `Nested.programWithPutBlock` and completes, yet every emitted signal release fails
-     cross-rank `SyncEdge` against every peer-rank acquire.
+  4. `k2_neg_gpu_scope_no_cross_rank_sync`: weakening `scope="sys"` to `scope="gpu"` on `T.st` starts
+     at the mutated `scope="gpu"` cursor and lowers cleanly through `Nested.programWithPutBlock`, yet
+     every emitted signal release fails cross-rank `SyncEdge` against every peer-rank acquire.
 
 Status: UNSIGNED. Standard-axiom kernel-checked proof, zero `CountingEdge`s,
 `#print_trust_assumptions` = `none`. -/
@@ -4714,6 +4722,618 @@ theorem k2_implementsAll_completes (w : CellWrites) (init : DistState)
           fun _ _ r d => k2_post w init x hin hsig r d⟩,
          ⟨cs, f, run, done, hdrf cs f run⟩⟩
 
+/-! ## 7.5. Exact Bisimulation and Direct Corollaries on Raw `Nested.threadLaunchWithPutBlock` (`k2RawLaunch`) -/
+
+/-- Exact cursor-erasure relation between a `k2CursorLaunch` cursor (`K2PC`) and a `k2RawLaunch`
+cursor (`Except String Cursor`): identical ready/waiting status, matching emitted group, `owner = a`,
+and `K2PC.pc` projecting to the raw `Except String Cursor`. -/
+def K2CursorRel (a : Agent) :
+    Option (Dist.Cursor K2PC) → Option (Dist.Cursor (Except String Cursor)) → Prop
+  | none, none => True
+  | some (.ready kpc), some (.ready raw) => kpc.owner = a ∧ kpc.pc = raw
+  | some (.waiting h t k), some (.waiting h' t' k') =>
+    h = h' ∧ t = t' ∧ ∀ vs, (k vs).owner = a ∧ (k vs).pc = k' vs
+  | _, _ => False
+
+/-- Exact configuration relation between `k2CursorLaunch` (`s`) and `k2RawLaunch` (`g`):
+identical memory, history, and pending transfers, plus `K2CursorRel`-matched cursors at every agent. -/
+def K2CfgRel (s : Config K2PC) (g : Config (Except String Cursor)) : Prop :=
+  s.mem = g.mem ∧ s.history = g.history ∧ s.pending = g.pending ∧
+  ∀ a, K2CursorRel a (s.pc a) (g.pc a)
+
+private theorem k2CfgRel_toMachine {s : Config K2PC} {g : Config (Except String Cursor)}
+    (hr : K2CfgRel s g) : s.toMachine = g.toMachine := by
+  cases s with | mk m1 _ =>
+  cases g with | mk m2 _ =>
+  cases m1; cases m2
+  obtain ⟨rfl, rfl, rfl, _⟩ := hr
+  rfl
+
+private theorem k2CfgRel_complete_iff {s : Config K2PC} {g : Config (Except String Cursor)}
+    (hr : K2CfgRel s g) : Complete s ↔ Complete g := by
+  obtain ⟨_, _, hpend, hpc⟩ := hr
+  have hnone : ∀ a, s.pc a = none ↔ g.pc a = none := by
+    intro a
+    have ha := hpc a
+    cases hs : s.pc a <;> cases hg : g.pc a <;> simp [hs, hg, K2CursorRel] at ha ⊢
+  constructor
+  · intro ⟨h1, h2⟩; exact ⟨fun a => (hnone a).mp (h1 a), hpend ▸ h2⟩
+  · intro ⟨h1, h2⟩; exact ⟨fun a => (hnone a).mpr (h1 a), hpend.symm ▸ h2⟩
+
+private theorem k2RawLaunch_start_none {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites)
+    {a : Agent} (hnot : ∀ r pid t, r < 3 → pid < 3 → t < 2 → a ≠ k2Thread r pid t) :
+    (k2RawLaunch d w).start a = none := by
+  unfold k2RawLaunch Nested.threadLaunchWithPutBlock Nested.threadLaunchWith Nested.threadLaunch
+  have huni : Nested.uniformCheck (k2LaunchBody d) = .ok () := by
+    rcases hd with rfl | rfl
+    · exact k2ThreadBody_missingPeer.2
+    · exact k2ThreadBody_repaired.2
+  simp only [huni, Scale.threadLaunch, Option.map_eq_none_iff]
+  cases hth : k2Threads d a with
+  | none => rfl
+  | some arg =>
+    obtain ⟨r, pid, t, rfl, _⟩ := k2Threads_some_eq hd hth
+    exact absurd rfl (hnot r.val pid.val t.val r.isLt pid.isLt t.isLt)
+
+private theorem k2Raw_start_eq {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites)
+    (r : Fin 3) (pid : Fin 3) (t : Fin 2) :
+    (k2RawLaunch d w).start (k2Thread r.val pid.val t.val) =
+      some (.ok (k2InitCur d r.val pid.val t.val)) := by
+  rcases hd with rfl | rfl
+  · exact k2Start_missingPeer w r pid t
+  · exact k2Start_repaired w r pid t
+
+private theorem k2CfgRel_of_initial {l₁ : Launch K2PC} {l₂ : Launch (Except String Cursor)}
+    (init : DistState)
+    (h : ∀ a, (l₁.start a = none ∧ l₂.start a = none) ∨
+      ∃ kpc raw, l₁.start a = some kpc ∧ l₂.start a = some raw ∧ kpc.owner = a ∧ kpc.pc = raw) :
+    K2CfgRel (l₁.initial init) (l₂.initial init) := by
+  refine ⟨rfl, rfl, rfl, fun a => ?_⟩
+  rcases h a with ⟨h1, h2⟩ | ⟨kpc, raw, h1, h2, ho, hp⟩
+  · simp only [Launch.initial, h1, h2, Option.map_none, K2CursorRel]
+  · simp only [Launch.initial, h1, h2, Option.map_some, K2CursorRel]
+    exact ⟨ho, hp⟩
+
+private theorem k2CfgRel_initial {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState) :
+    K2CfgRel ((k2CursorLaunch d w).initial init) ((k2RawLaunch d w).initial init) := by
+  refine k2CfgRel_of_initial init fun a => ?_
+  rcases Classical.em (∃ r pid t, r < 3 ∧ pid < 3 ∧ t < 2 ∧ a = k2Thread r pid t) with
+    ⟨r, pid, t, hr, hp, ht, heq⟩ | hnot
+  · have h1 := k2CursorLaunch_start_eq hd w ⟨r, hr⟩ ⟨pid, hp⟩ ⟨t, ht⟩
+    have h2 := k2Raw_start_eq hd w ⟨r, hr⟩ ⟨pid, hp⟩ ⟨t, ht⟩
+    dsimp only at h1 h2
+    rw [heq]
+    exact Or.inr ⟨_, _, h1, h2, rfl, rfl⟩
+  · have hnot' : ∀ r pid t, r < 3 → pid < 3 → t < 2 → a ≠ k2Thread r pid t :=
+      fun r pid t hr hp ht heq => hnot ⟨r, pid, t, hr, hp, ht, heq⟩
+    exact Or.inl ⟨k2CursorLaunch_start_none hd w hnot', k2RawLaunch_start_none hd w hnot'⟩
+
+private theorem k2Raw_initialCount_eq (d : Nat) (w : CellWrites) :
+    (k2RawLaunch d w).initialCount = (k2CursorLaunch d w).initialCount := by
+  funext c; cases c <;> rfl
+
+private theorem k2Launch_fire_transport {P Q : Type} {l₁ : Launch P} {l₂ : Launch Q}
+    (hcells : l₁.cells = l₂.cells) (hinit : l₁.initialCount = l₂.initialCount)
+    {m : Machine} {em : Emission} {mem : DistState} {pend : List Outstanding} {v : Option MemCell}
+    (hf : Fire l₁ m em mem pend v) : Fire l₂ m em mem pend v := by
+  cases hf with
+  | load a p md => exact .load a p md
+  | store a p md val => rw [hcells]; exact .store a p md val
+  | update a p md f => rw [hcells]; exact .update a p md f
+  | fence a md => exact .fence a md
+  | wait a c cmp n md old hr hen => exact .wait a c cmp n md old (hinit ▸ hr) hen
+  | bump a b old hr => rw [hcells]; exact .bump a b old (fun h => hinit ▸ hr h)
+  | discardAdd a p n md old hr => rw [hcells]; exact .discardAdd a p n md old (hinit ▸ hr)
+  | initiate a t hs => exact .initiate a t hs
+
+private theorem k2Launch_fireGroup_transport {P Q : Type} (l₁ : Launch P) (l₂ : Launch Q)
+    (hsymm : l₁.symm = l₂.symm) (hcells : l₁.cells = l₂.cells)
+    (hinit : l₁.initialCount = l₂.initialCount)
+    {a : Agent} {m final : Machine} {es : List Emission} {vs : List (Option MemCell)}
+    (hg : FireGroup l₁ a m es final vs) : FireGroup l₂ a m es final vs := by
+  induction hg with
+  | nil s => exact .nil s
+  | cons acc av ord hf _ ih =>
+    exact .cons (hsymm ▸ acc) av ord (k2Launch_fire_transport hcells hinit hf) ih
+
+private theorem k2Launch_blockedGroup_transport {P Q : Type} (l₁ : Launch P) (l₂ : Launch Q)
+    (hsymm : l₁.symm = l₂.symm) (hcells : l₁.cells = l₂.cells)
+    (hinit : l₁.initialCount = l₂.initialCount)
+    {a : Agent} {m : Machine} {es : List Emission}
+    (hb : BlockedGroup l₁ a m es) : BlockedGroup l₂ a m es := by
+  obtain ⟨pre, x, post, mid, vs, heq, hg, hacc, hav, hrest⟩ := hb
+  refine ⟨pre, x, post, mid, vs, heq, k2Launch_fireGroup_transport l₁ l₂ hsymm hcells hinit hg,
+    hsymm ▸ hacc, hav, ?_⟩
+  rcases hrest with hpf | ⟨c, cmp, n, md, actual, hd, hev, hcnt, hnh⟩
+  · exact Or.inl hpf
+  · exact Or.inr ⟨c, cmp, n, md, actual, hd, hev, hinit ▸ hcnt, hnh⟩
+
+private theorem k2Raw_directHB_eq (d : Nat) (w : CellWrites) (h : History) (p : Addr) (i j : Nat) :
+    DirectHB (k2RawLaunch d w) h p i j = DirectHB (k2CursorLaunch d w) h p i j := by
+  have hr : (k2RawLaunch d w).reach = (k2CursorLaunch d w).reach := rfl
+  have hros : (k2RawLaunch d w).roster = (k2CursorLaunch d w).roster := rfl
+  have hinit := k2Raw_initialCount_eq d w
+  simp only [DirectHB, RoundEdge, CountingEdge, BarrierCompletionEdge, QuietCompletionEdge,
+    hr, hros, hinit]
+
+private theorem k2Raw_hb_eq (d : Nat) (w : CellWrites) (h : History) (p : Addr) (i j : Nat) :
+    HB (k2RawLaunch d w) h p i j = HB (k2CursorLaunch d w) h p i j :=
+  congrArg (fun R => Relation.TransGen R i j)
+    (funext fun i' => funext fun j' => k2Raw_directHB_eq d w h p i' j')
+
+private theorem k2Raw_dataRace_iff (d : Nat) (w : CellWrites) (h : History) :
+    DataRace (k2RawLaunch d w) h ↔ DataRace (k2CursorLaunch d w) h := by
+  unfold DataRace
+  simp only [k2Raw_hb_eq]
+
+/-- On every `K2StateInv` configuration, whenever a ready segment succeeds on `k2RawLaunch d w`
+(equivalently `k2CursorLaunch d w`), `k2CursorLaunch` and `k2RawLaunch` agree on both `segment`
+and `next` (yielding `K2CursorRel`-matched next cursors). -/
+private theorem k2_next_rel_of_inv {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {s : Config K2PC} (inv : K2StateInv d w init s) {a : Agent} {kpc : K2PC} {m' : DistState}
+    (hpc : s.pc a = some (.ready kpc))
+    (hsuc : (((k2RawLaunch d w).program a).segment kpc.pc).run s.mem = some m') :
+    kpc.owner = a ∧
+    K2CursorRel a
+      (((k2CursorLaunch d w).program a).next kpc s.mem).cursor
+      (((k2RawLaunch d w).program a).next kpc.pc s.mem).cursor := by
+  have hpart : ∃ r pid t, r < 3 ∧ pid < 3 ∧ t < 2 ∧ a = k2Thread r pid t := by
+    by_contra hnot
+    have hnone := inv.nonPartNone a fun r pid t hr hp ht heq => hnot ⟨r, pid, t, hr, hp, ht, heq⟩
+    rw [hnone] at hpc; cases hpc
+  obtain ⟨rv, pidv, tv, hrv, hpidv, htv, rfl⟩ := hpart
+  let r : Fin 3 := ⟨rv, hrv⟩
+  let pid : Fin 3 := ⟨pidv, hpidv⟩
+  let t : Fin 2 := ⟨tv, htv⟩
+  have hd2 : d ≤ 2 := by omega
+  have hprogRaw : (k2RawLaunch d w).program (k2Thread r.val pid.val t.val) =
+      Nested.programWithPutBlock (k2Args r.val pid.val t.val).worker k2SigRegion := by
+    rcases hd with rfl | rfl
+    · exact k2RawLaunch_program_missingPeer w r pid t
+    · exact k2RawLaunch_program_repaired w r pid t
+  -- Helper: from `k2_stage_*` emitting a singleton group whose continuation is scoped, `K2CursorRel` holds
+  have hEmitRel : ∀ (p : Cursor) (hpSc : Expr.Scoped (k2Thread r.val pid.val t.val) p.names)
+      (e : Event) (data : AccessValue) (k : List (Option MemCell) → Except String Cursor)
+      (hkSc : ∀ vs q, k vs = .ok q → Expr.Scoped (k2Thread r.val pid.val t.val) q.names),
+      kpc = K2PC.mk (k2Thread r.val pid.val t.val) (.ok p) (fun _ h => by cases h; exact hpSc) →
+      (let prog := Nested.programWithPutBlock (k2Args r.val pid.val t.val).worker k2SigRegion
+       (prog.segment (.ok p)).reads s.mem = ∅ ∧
+       (prog.segment (.ok p)).writes s.mem = ∅ ∧
+       (prog.segment (.ok p)).run s.mem = some s.mem ∧
+       prog.next (.ok p) s.mem = .emitGroup ⟨k2Thread r.val pid.val t.val, e, data⟩ [] k) →
+      kpc.owner = k2Thread r.val pid.val t.val ∧
+      K2CursorRel (k2Thread r.val pid.val t.val)
+        (((k2CursorLaunch d w).program (k2Thread r.val pid.val t.val)).next kpc s.mem).cursor
+        (((k2RawLaunch d w).program (k2Thread r.val pid.val t.val)).next kpc.pc s.mem).cursor := by
+    intro p hpSc e data k hkSc hkEq hseg
+    subst hkEq
+    have hcur := (k2CursorLaunch_step_emit hd w r pid t p hpSc e data k hkSc s.mem hseg).2.2.2
+    refine ⟨rfl, ?_⟩
+    rw [hcur, hprogRaw, hseg.2.2.2]
+    exact ⟨rfl, rfl, fun _ => ⟨rfl, rfl⟩⟩
+  have hFinRel : ∀ (p : Cursor) (hpSc : Expr.Scoped (k2Thread r.val pid.val t.val) p.names),
+      kpc = K2PC.mk (k2Thread r.val pid.val t.val) (.ok p) (fun _ h => by cases h; exact hpSc) →
+      (let prog := Nested.programWithPutBlock (k2Args r.val pid.val t.val).worker k2SigRegion
+       (prog.segment (.ok p)).reads s.mem = ∅ ∧
+       (prog.segment (.ok p)).writes s.mem = ∅ ∧
+       (prog.segment (.ok p)).run s.mem = some s.mem ∧
+       prog.next (.ok p) s.mem = .finish) →
+      kpc.owner = k2Thread r.val pid.val t.val ∧
+      K2CursorRel (k2Thread r.val pid.val t.val)
+        (((k2CursorLaunch d w).program (k2Thread r.val pid.val t.val)).next kpc s.mem).cursor
+        (((k2RawLaunch d w).program (k2Thread r.val pid.val t.val)).next kpc.pc s.mem).cursor := by
+    intro p hpSc hkEq hseg
+    subst hkEq
+    have hcur := (k2CursorLaunch_step_finish hd w r pid t p hpSc s.mem hseg).2.2.2
+    refine ⟨rfl, ?_⟩
+    rw [hcur, hprogRaw, hseg.2.2.2]
+    trivial
+  by_cases hpd : pid.val < d
+  · have hpid2 : pid.val < 2 := by omega
+    obtain ⟨pos, hmatch, _, _, _, _, _, _⟩ := inv.activePos r pid hpd t
+    cases pos with
+    | finished => rw [hmatch] at hpc; cases hpc
+    | waitLoad _ | waitSyncArr | waitSyncWait =>
+      obtain ⟨_, hcur, _⟩ := hmatch; rw [hcur] at hpc; cases hpc
+    | waitStore _ _ | waitSt =>
+      obtain ⟨_, _, hcur, _⟩ := hmatch; rw [hcur] at hpc; cases hpc
+    | readyErr _ _ msg =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      rw [← hkEq', hprogRaw] at hsuc
+      cases hsuc
+    | readyInit =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      exact hEmitRel (k2InitCur d r.val pid.val t.val) (k2InitNames_scoped r.val pid.val t.val)
+        _ _ _ (k2PutLoad_cont_scoped r.val pid.val t.val 1) hkEq'.symm
+        (k2_stage_init_active hd2 r pid t hpd s.mem)
+    | readyLoad j _ =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      exact hEmitRel (k2PutCur r.val pid.val t.val (2 * j.val) none)
+        (k2PutCur_scoped r.val pid.val t.val (2 * j.val) none (fun _ h => by cases h))
+        _ _ _ (k2PutLoad_cont_scoped r.val pid.val t.val (2 * j.val + 1)) hkEq'.symm
+        (k2_stage_put_load r ⟨pid.val, hpid2⟩ t j s.mem)
+    | readyStore j v c =>
+      obtain ⟨hof, _, _, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      have hvNonReg : ∀ reg, some v ≠ some (.region reg) := by
+        intro reg h; injection h with h'; subst h'; simp [PutCut.ofScalar] at hof
+      exact hEmitRel (k2PutCur r.val pid.val t.val (2 * j.val + 1) (some v))
+        (k2PutCur_scoped r.val pid.val t.val (2 * j.val + 1) (some v) hvNonReg)
+        _ _ _ (fun _ q hq => by
+          injection hq with hq'; subst hq'
+          split
+          · exact k2PutCur_scoped r.val pid.val t.val (2 * j.val + 2) none (fun _ h => by cases h)
+          · exact k2ActiveNames_scoped r.val pid.val t.val)
+        hkEq'.symm (k2_stage_put_store r ⟨pid.val, hpid2⟩ t j v c hof s.mem)
+    | readySyncArr =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      exact hEmitRel (k2SyncArrCur r.val pid.val t.val) (k2ActiveNames_scoped r.val pid.val t.val)
+        _ _ _ (fun _ q hq => by
+          injection hq with hq'; subst hq'
+          intro n reg hm; rcases List.mem_cons.mp hm with hm | hm
+          · cases hm
+          · exact k2ActiveNames_scoped r.val pid.val t.val n reg hm)
+        hkEq'.symm (k2_stage_sync_arr r ⟨pid.val, hpid2⟩ t s.mem)
+    | readySyncWait =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      exact hEmitRel (k2SyncWaitCur r.val pid.val t.val)
+        (fun n reg hm => by
+          rcases List.mem_cons.mp hm with hm | hm
+          · cases hm
+          · exact k2ActiveNames_scoped r.val pid.val t.val n reg hm)
+        _ _ _ (fun _ q hq => by
+          injection hq with hq'; subst hq'
+          intro n reg hm; rcases List.mem_cons.mp hm with hm | hm
+          · cases hm
+          · rcases List.mem_cons.mp hm with hm | hm
+            · cases hm
+            · exact k2ActiveNames_scoped r.val pid.val t.val n reg hm)
+        hkEq'.symm (k2_stage_sync_wait r ⟨pid.val, hpid2⟩ t s.mem)
+    | readyAfterSync =>
+      obtain ⟨_, hcur⟩ := hmatch
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      have hscAS : Expr.Scoped (k2Thread r.val pid.val t.val) (k2AfterSyncCur r.val pid.val t.val).names := by
+        intro n reg hm; rcases List.mem_cons.mp hm with hm | hm
+        · cases hm
+        · rcases List.mem_cons.mp hm with hm | hm
+          · cases hm
+          · exact k2ActiveNames_scoped r.val pid.val t.val n reg hm
+      have ht01 : tv = 0 ∨ tv = 1 := by omega
+      rcases ht01 with rfl | rfl
+      · exact hEmitRel (k2AfterSyncCur r.val pid.val 0) hscAS _ _ _
+          (fun _ q hq => by injection hq with hq'; subst hq'; exact hscAS)
+          hkEq'.symm (k2_stage_after_sync_t0 r ⟨pid.val, hpid2⟩ s.mem)
+      · exact hFinRel (k2AfterSyncCur r.val pid.val 1) hscAS hkEq'.symm
+          (k2_stage_after_sync_t1 r ⟨pid.val, hpid2⟩ s.mem)
+    | readyDone =>
+      obtain ⟨ht0, _, hcur⟩ := hmatch
+      have htv0 : tv = 0 := ht0
+      subst htv0
+      rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      have hscD : Expr.Scoped (k2Thread r.val pid.val 0) (k2DoneCur r.val pid.val 0).names := by
+        intro n reg hm; rcases List.mem_cons.mp hm with hm | hm
+        · cases hm
+        · rcases List.mem_cons.mp hm with hm | hm
+          · cases hm
+          · exact k2ActiveNames_scoped r.val pid.val 0 n reg hm
+      exact hFinRel (k2DoneCur r.val pid.val 0) hscD hkEq'.symm
+        (k2_stage_done r ⟨pid.val, hpid2⟩ s.mem)
+  · have hge : d ≤ pid.val := Nat.le_of_not_lt hpd
+    rcases inv.inactivePos r pid hge t with hnone | ⟨_, hcur⟩
+    · rw [hnone] at hpc; cases hpc
+    · rw [hcur] at hpc; injection hpc with hkEq; injection hkEq with hkEq'
+      exact hFinRel (k2InitCur d r.val pid.val t.val) (k2InitNames_scoped r.val pid.val t.val)
+        hkEq'.symm (k2_stage_init_inactive hd2 r pid t hge s.mem)
+
+/-- Forward single-step simulation: every `k2RawLaunch` step from a `K2CfgRel`-matched state
+simulates to an identical `k2CursorLaunch` step preserving `K2CfgRel`. -/
+private theorem k2Raw_step_to_cursor {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {s : Config K2PC} {g g' : Config (Except String Cursor)} {ch : Choice}
+    (inv : K2StateInv d w init s) (hrel : K2CfgRel s g)
+    (st : step (k2RawLaunch d w) g ch g') :
+    ∃ s', step (k2CursorLaunch d w) s ch s' ∧ K2CfgRel s' g' := by
+  have hmEq : s.toMachine = g.toMachine := k2CfgRel_toMachine hrel
+  obtain ⟨hmem, hhist, hpend, hpcRel⟩ := hrel
+  cases st with
+  | @segment a raw seg mem atPC code owner access success =>
+    have haRel := hpcRel a
+    rw [atPC] at haRel
+    cases hsPC : s.pc a with
+    | none => simp [hsPC, K2CursorRel] at haRel
+    | some curS =>
+      cases curS with
+      | waiting _ _ _ => simp [hsPC, K2CursorRel] at haRel
+      | ready kpc =>
+        simp only [hsPC, K2CursorRel] at haRel
+        obtain ⟨hown, hrEq⟩ := haRel
+        have hsegEq : ((k2CursorLaunch d w).program a).segment kpc = ((k2RawLaunch d w).program a).segment raw := by
+          unfold k2CursorLaunch k2ScopeProg; dsimp only; rw [if_pos hown, hrEq]
+        have hsucS : (((k2RawLaunch d w).program a).segment kpc.pc).run s.mem = some mem := by
+          rw [hrEq, hmem, ← code]; exact success
+        have hnextRel := (k2_next_rel_of_inv hd w init inv hsPC hsucS).2
+        refine ⟨{ s with
+          mem := mem
+          history := s.history ++ [.segment a (seg.reads s.mem) (seg.writes s.mem)]
+          pc := Function.update s.pc a (((k2CursorLaunch d w).program a).next kpc s.mem).cursor },
+          step.segment hsPC (code.trans hsegEq.symm) owner
+            (by rw [hmem, show s.trace = g.trace from congrArg Machine.trace hmEq]; exact access)
+            (by rw [hmem]; exact success), ?_⟩
+        refine ⟨rfl, by rw [hhist, hmem], hpend, fun b => ?_⟩
+        by_cases hb : b = a
+        · subst hb
+          simp only [Function.update_self]
+          rw [← hrEq, ← hmem]; exact hnextRel
+        · simp only [Function.update_of_ne hb]; exact hpcRel b
+  | @fire a h t k' final values atPC owned events =>
+    have haRel := hpcRel a
+    rw [atPC] at haRel
+    cases hsPC : s.pc a with
+    | none => simp [hsPC, K2CursorRel] at haRel
+    | some curS =>
+      cases curS with
+      | ready _ => simp [hsPC, K2CursorRel] at haRel
+      | waiting hS tS kS =>
+        simp only [hsPC, K2CursorRel] at haRel
+        obtain ⟨rfl, rfl, hkRel⟩ := haRel
+        have hevS : FireGroup (k2CursorLaunch d w) a s.toMachine (hS :: tS) final values := by
+          rw [hmEq]
+          exact k2Launch_fireGroup_transport (k2RawLaunch d w) (k2CursorLaunch d w)
+            rfl rfl (k2Raw_initialCount_eq d w) events
+        refine ⟨{ final with pc := Function.update s.pc a (some (.ready (kS values))) },
+          step.fire hsPC owned hevS, ⟨rfl, rfl, rfl, fun b => ?_⟩⟩
+        by_cases hb : b = a
+        · subst hb; simp only [Function.update_self, K2CursorRel]; exact hkRel values
+        · simp only [Function.update_of_ne hb]; exact hpcRel b
+  | @deliver pre post o b old outstanding =>
+    rw [← hpend, inv.noPending] at outstanding
+    cases pre <;> cases outstanding
+
+/-- Backward single-step simulation: every `k2CursorLaunch` step from a `K2CfgRel`-matched state
+simulates to an identical `k2RawLaunch` step preserving `K2CfgRel`. -/
+private theorem k2Cursor_step_to_raw {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {s s' : Config K2PC} {g : Config (Except String Cursor)} {ch : Choice}
+    (inv : K2StateInv d w init s) (hrel : K2CfgRel s g)
+    (st : step (k2CursorLaunch d w) s ch s') :
+    ∃ g', step (k2RawLaunch d w) g ch g' ∧ K2CfgRel s' g' := by
+  have hmEq : s.toMachine = g.toMachine := k2CfgRel_toMachine hrel
+  obtain ⟨hmem, hhist, hpend, hpcRel⟩ := hrel
+  cases st with
+  | @segment a kpc seg mem atPC code owner access success =>
+    have haRel := hpcRel a
+    rw [atPC] at haRel
+    cases hgPC : g.pc a with
+    | none => simp [hgPC, K2CursorRel] at haRel
+    | some curG =>
+      cases curG with
+      | waiting _ _ _ => simp [hgPC, K2CursorRel] at haRel
+      | ready raw =>
+        simp only [hgPC, K2CursorRel] at haRel
+        obtain ⟨hown, hrEq⟩ := haRel
+        have hsegEq : ((k2CursorLaunch d w).program a).segment kpc = ((k2RawLaunch d w).program a).segment raw := by
+          unfold k2CursorLaunch k2ScopeProg; dsimp only; rw [if_pos hown, hrEq]
+        have hsucS : (((k2RawLaunch d w).program a).segment kpc.pc).run s.mem = some mem := by
+          rw [hrEq, ← hsegEq, ← code]; exact success
+        have hnextRel := (k2_next_rel_of_inv hd w init inv atPC hsucS).2
+        refine ⟨{ g with
+          mem := mem
+          history := g.history ++ [.segment a (seg.reads g.mem) (seg.writes g.mem)]
+          pc := Function.update g.pc a (((k2RawLaunch d w).program a).next raw g.mem).cursor },
+          step.segment hgPC (code.trans hsegEq) owner
+            (by rw [← hmem, show g.trace = s.trace from (congrArg Machine.trace hmEq).symm]; exact access)
+            (by rw [← hmem]; exact success), ?_⟩
+        refine ⟨rfl, by rw [hhist, hmem], hpend, fun b => ?_⟩
+        by_cases hb : b = a
+        · subst hb
+          simp only [Function.update_self]
+          rw [← hrEq, ← hmem]; exact hnextRel
+        · simp only [Function.update_of_ne hb]; exact hpcRel b
+  | @fire a h t kS final values atPC owned events =>
+    have haRel := hpcRel a
+    rw [atPC] at haRel
+    cases hgPC : g.pc a with
+    | none => simp [hgPC, K2CursorRel] at haRel
+    | some curG =>
+      cases curG with
+      | ready _ => simp [hgPC, K2CursorRel] at haRel
+      | waiting hG tG kG =>
+        simp only [hgPC, K2CursorRel] at haRel
+        obtain ⟨rfl, rfl, hkRel⟩ := haRel
+        have hevG : FireGroup (k2RawLaunch d w) a g.toMachine (h :: t) final values := by
+          rw [← hmEq]
+          exact k2Launch_fireGroup_transport (k2CursorLaunch d w) (k2RawLaunch d w)
+            rfl rfl (k2Raw_initialCount_eq d w).symm events
+        refine ⟨{ final with pc := Function.update g.pc a (some (.ready (kG values))) },
+          step.fire hgPC owned hevG, ⟨rfl, rfl, rfl, fun b => ?_⟩⟩
+        by_cases hb : b = a
+        · subst hb; simp only [Function.update_self, K2CursorRel]; exact hkRel values
+        · simp only [Function.update_of_ne hb]; exact hpcRel b
+  | @deliver pre post o b old outstanding =>
+    rw [inv.noPending] at outstanding
+    cases pre <;> cases outstanding
+
+/-- **Exact Fault Correspondence (`k2Raw_fault_iff`):**
+On every reachable `K2CfgRel`-matched state pair `(s, g)` of `k2CursorLaunch` and `k2RawLaunch`
+(`DISPATCH_BLOCK_NUM ∈ {1, 2}`), `g` faults in `k2RawLaunch` if and only if `s` faults in
+`k2CursorLaunch`. In particular, wrapping `k2RawLaunch` in `k2CursorLaunch` cannot hide any stuck
+PC, failed segment, invalid wait group, or pending fault. -/
+theorem k2Raw_fault_iff {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {cs : Schedule} {s : Config K2PC} {g : Config (Except String Cursor)}
+    (run : Run (k2CursorLaunch d w) ((k2CursorLaunch d w).initial init) cs s)
+    (hrel : K2CfgRel s g) :
+    Fault (k2RawLaunch d w) g ↔ Fault (k2CursorLaunch d w) s := by
+  have inv := k2StateInv_run hd w init run
+  have hmEq : s.toMachine = g.toMachine := k2CfgRel_toMachine hrel
+  have hpendG : g.pending = [] := hrel.2.2.1.symm.trans inv.noPending
+  constructor
+  · rintro (⟨a, curG, hgPC, hnoStepG, hnotBlkG⟩ | ⟨o, ho, _⟩)
+    · have haRel := hrel.2.2.2 a
+      rw [hgPC] at haRel
+      cases hsPC : s.pc a with
+      | none => simp [hsPC, K2CursorRel] at haRel
+      | some curS =>
+        refine Or.inl ⟨a, curS, hsPC, ?_, ?_⟩
+        · rintro ⟨s', stS⟩
+          obtain ⟨g', stG, _⟩ := k2Cursor_step_to_raw hd w init inv hrel stS
+          exact hnoStepG ⟨g', stG⟩
+        · cases curS with
+          | ready _ => trivial
+          | waiting hS tS kS =>
+            cases curG with
+            | ready _ => simp [hsPC, K2CursorRel] at haRel
+            | waiting hG tG kG =>
+              simp only [hsPC, K2CursorRel] at haRel
+              obtain ⟨rfl, rfl, _⟩ := haRel
+              intro ⟨hown, hblk⟩
+              exact hnotBlkG ⟨hown, hmEq ▸ k2Launch_blockedGroup_transport (k2CursorLaunch d w) (k2RawLaunch d w)
+                rfl rfl (k2Raw_initialCount_eq d w).symm hblk⟩
+    · rw [hpendG] at ho; cases ho
+  · rintro (⟨a, curS, hsPC, hnoStepS, hnotBlkS⟩ | ⟨o, ho, _⟩)
+    · have haRel := hrel.2.2.2 a
+      rw [hsPC] at haRel
+      cases hgPC : g.pc a with
+      | none => simp [hgPC, K2CursorRel] at haRel
+      | some curG =>
+        refine Or.inl ⟨a, curG, hgPC, ?_, ?_⟩
+        · rintro ⟨g', stG⟩
+          obtain ⟨s', stS, _⟩ := k2Raw_step_to_cursor hd w init inv hrel stG
+          exact hnoStepS ⟨s', stS⟩
+        · cases curG with
+          | ready _ => trivial
+          | waiting hG tG kG =>
+            cases curS with
+            | ready _ => simp [hgPC, K2CursorRel] at haRel
+            | waiting hS tS kS =>
+              simp only [hgPC, K2CursorRel] at haRel
+              obtain ⟨rfl, rfl, _⟩ := haRel
+              intro ⟨hown, hblk⟩
+              exact hnotBlkS ⟨hown, hmEq.symm ▸ k2Launch_blockedGroup_transport (k2RawLaunch d w) (k2CursorLaunch d w)
+                rfl rfl (k2Raw_initialCount_eq d w) hblk⟩
+    · rw [inv.noPending] at ho; cases ho
+
+/-- **Forward Run Simulation (`k2Raw_to_cursor_sim`):**
+Every schedule run of the raw shared-frontend launch `k2RawLaunch d w` (`Nested.threadLaunchWithPutBlock`,
+`d ∈ {1, 2}`) lifts to a run of `k2CursorLaunch d w` over the exact same schedule with identical
+`mem`, `history`, and `pending`, exact `Complete` equivalence, and exact `Fault` equivalence. -/
+theorem k2Raw_to_cursor_sim {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {cs : Schedule} {g : Config (Except String Cursor)}
+    (run : Run (k2RawLaunch d w) ((k2RawLaunch d w).initial init) cs g) :
+    ∃ s, Run (k2CursorLaunch d w) ((k2CursorLaunch d w).initial init) cs s ∧
+      K2CfgRel s g ∧ s.mem = g.mem ∧ s.history = g.history ∧ s.pending = g.pending ∧
+      (Complete s ↔ Complete g) ∧
+      (Fault (k2RawLaunch d w) g ↔ Fault (k2CursorLaunch d w) s) := by
+  have hgo : ∀ {g0 g1 : Config (Except String Cursor)} {xs : Schedule},
+      Run (k2RawLaunch d w) g0 xs g1 →
+      ∀ {s0 : Config K2PC}, K2StateInv d w init s0 → K2CfgRel s0 g0 →
+      ∃ s1, Run (k2CursorLaunch d w) s0 xs s1 ∧ K2CfgRel s1 g1 := by
+    intro g0 g1 xs r
+    induction r with
+    | nil _ => intro s0 _ hrel; exact ⟨s0, .nil _, hrel⟩
+    | cons st _ ih =>
+      intro s0 inv0 hrel0
+      obtain ⟨s1, stS, hrel1⟩ := k2Raw_step_to_cursor hd w init inv0 hrel0 st
+      obtain ⟨s2, rS, hrel2⟩ := ih (k2StateInv_step hd w init inv0 stS) hrel1
+      exact ⟨s2, .cons stS rS, hrel2⟩
+  obtain ⟨s, runS, hrel⟩ := hgo run (k2StateInv_initial hd w init) (k2CfgRel_initial hd w init)
+  exact ⟨s, runS, hrel, hrel.1, hrel.2.1, hrel.2.2.1,
+    k2CfgRel_complete_iff hrel, k2Raw_fault_iff hd w init runS hrel⟩
+
+/-- **Backward Run Simulation (`k2Cursor_to_raw_sim`):**
+Every schedule run of `k2CursorLaunch d w` (`d ∈ {1, 2}`) projects back to a run of the raw
+shared-frontend launch `k2RawLaunch d w` (`Nested.threadLaunchWithPutBlock`) over the exact same
+schedule with identical `mem`, `history`, and `pending`, exact `Complete` equivalence, and exact
+`Fault` equivalence. -/
+theorem k2Cursor_to_raw_sim {d : Nat} (hd : d = 1 ∨ d = 2) (w : CellWrites) (init : DistState)
+    {cs : Schedule} {s : Config K2PC}
+    (run : Run (k2CursorLaunch d w) ((k2CursorLaunch d w).initial init) cs s) :
+    ∃ g, Run (k2RawLaunch d w) ((k2RawLaunch d w).initial init) cs g ∧
+      K2CfgRel s g ∧ s.mem = g.mem ∧ s.history = g.history ∧ s.pending = g.pending ∧
+      (Complete s ↔ Complete g) ∧
+      (Fault (k2RawLaunch d w) g ↔ Fault (k2CursorLaunch d w) s) := by
+  have hgo : ∀ {s0 s1 : Config K2PC} {xs : Schedule},
+      Run (k2CursorLaunch d w) s0 xs s1 →
+      ∀ {g0 : Config (Except String Cursor)}, K2StateInv d w init s0 → K2CfgRel s0 g0 →
+      ∃ g1, Run (k2RawLaunch d w) g0 xs g1 ∧ K2CfgRel s1 g1 := by
+    intro s0 s1 xs r
+    induction r with
+    | nil _ => intro g0 _ hrel; exact ⟨g0, .nil _, hrel⟩
+    | cons st _ ih =>
+      intro g0 inv0 hrel0
+      obtain ⟨g1, stG, hrel1⟩ := k2Cursor_step_to_raw hd w init inv0 hrel0 st
+      obtain ⟨g2, rG, hrel2⟩ := ih (k2StateInv_step hd w init inv0 st) hrel1
+      exact ⟨g2, .cons stG rG, hrel2⟩
+  obtain ⟨g, runG, hrel⟩ := hgo run (k2StateInv_initial hd w init) (k2CfgRel_initial hd w init)
+  exact ⟨g, runG, hrel, hrel.1, hrel.2.1, hrel.2.2.1,
+    k2CfgRel_complete_iff hrel, k2Raw_fault_iff hd w init run hrel⟩
+
+/-- **Direct `DRF` Corollary on Raw `k2RawLaunch 2 w` (`Nested.threadLaunchWithPutBlock`):**
+Repaired K2 on the raw shared-frontend launch is data-race-free across all schedules and initial states. -/
+theorem k2Raw_drf (w : CellWrites) (init : DistState) : DRF (k2RawLaunch 2 w) init := by
+  intro cs g run
+  obtain ⟨s, runS, _, _, hhist, _, _, _⟩ := k2Raw_to_cursor_sim (Or.inr rfl) w init run
+  rw [k2Raw_dataRace_iff, ← hhist]
+  exact k2_drf w init cs s runS
+
+/-- **Direct `NoFault` Corollary on Raw `k2RawLaunch 2 w` (`Nested.threadLaunchWithPutBlock`):**
+No reachable configuration of `k2RawLaunch 2 w` from any staged FP16 input (`K2Inputs`) faults. -/
+theorem k2Raw_no_fault (w : CellWrites) (init : DistState) (x : RankTensor 3 (Fin 1 × Fin 16))
+    (hin : K2Inputs x init) {cs g}
+    (run : Run (k2RawLaunch 2 w) ((k2RawLaunch 2 w).initial init) cs g) :
+    ¬ Fault (k2RawLaunch 2 w) g := by
+  obtain ⟨s, runS, _, _, _, _, _, hfault⟩ := k2Raw_to_cursor_sim (Or.inr rfl) w init run
+  rw [hfault]
+  exact k2_no_fault w init x hin runS
+
+/-- **Direct S7 Postcondition Corollary on Raw `k2RawLaunch 2 w` (`Nested.threadLaunchWithPutBlock`):**
+Every completed run of `k2RawLaunch 2 w` produces the exact S7 `VeriTile.Dist.allGather` tensor
+across all 3 ranks × 3 slices × 16 columns and sets every `signal_buffer[dst, src] = 1`. -/
+theorem k2Raw_post (w : CellWrites) (init : DistState) (x : RankTensor 3 (Fin 1 × Fin 16))
+    (hin : K2Inputs x init) (hsig : K2HostSignals init) {cs g}
+    (run : Run (k2RawLaunch 2 w) ((k2RawLaunch 2 w).initial init) cs g)
+    (done : Complete g) :
+    K2Result x g.mem ∧ K2Signals g.mem := by
+  obtain ⟨s, runS, _, hmem, _, _, hcomp, _⟩ := k2Raw_to_cursor_sim (Or.inr rfl) w init run
+  rw [← hmem]
+  exact k2_post w init x hin hsig runS (hcomp.mpr done)
+
+/-- **Direct `Completes` Corollary on Raw `k2RawLaunch 2 w` (`Nested.threadLaunchWithPutBlock`):**
+From every staged FP16 input, `k2RawLaunch 2 w` admits a race-free completing schedule. -/
+theorem k2Raw_completes (w : CellWrites) (init : DistState) (x : RankTensor 3 (Fin 1 × Fin 16))
+    (hin : K2Inputs x init) :
+    Completes (k2RawLaunch 2 w) init := by
+  obtain ⟨cs, s, runS, doneS⟩ := k2_exists_complete_run (Or.inr rfl) w init x hin
+  obtain ⟨g, runG, _, _, _, _, hcomp, _⟩ := k2Cursor_to_raw_sim (Or.inr rfl) w init runS
+  exact ⟨cs, g, runG, hcomp.mp doneS, k2Raw_drf w init cs g runG⟩
+
+/-- **Direct Multi-Thread CTA Barrier Publication Invariant on Raw `k2RawLaunch 2 w`:**
+In every reachable run of `k2RawLaunch 2 w` from any staged FP16 input, once thread `0` of active
+CTA `(r, pid)` issues its system-scope release `T.st`, all 16 payload cells (spanning both thread 0
+and thread 1) are already written and happen-before the signal store in `HB (k2RawLaunch 2 w)`. -/
+theorem k2Raw_signal_publishes_payload (w : CellWrites) (init : DistState)
+    (x : RankTensor 3 (Fin 1 × Fin 16)) (hin : K2Inputs x init) {cs g}
+    (run : Run (k2RawLaunch 2 w) ((k2RawLaunch 2 w).initial init) cs g)
+    {r : Fin 3} {pid : Fin 2} {iSig : Nat}
+    (hSig : g.history[iSig]? = some (Occurrence.issued (k2Thread r.val pid.val 0)
+      ⟨k2Thread r.val pid.val 0,
+       .access .store (sigAddr ((r.val + pid.val + 1) % 3) r.val) (.atomic .sys .release),
+       .store (.of .nat 1)⟩)) :
+    let peer := (r.val + pid.val + 1) % 3
+    ∀ k : Fin 16,
+      g.mem.cell (agAddr peer (r.val * 16 + k.val)) = .of .fp16 (x r (0, k)) ∧
+      ∃ iPay, iPay < iSig ∧
+        HB (k2RawLaunch 2 w) g.history (agAddr peer (r.val * 16 + k.val)) iPay iSig := by
+  obtain ⟨s, runS, _, hmem, hhist, _, _, _⟩ := k2Raw_to_cursor_sim (Or.inr rfl) w init run
+  intro peer k
+  obtain ⟨hm, iPay, hlt, hhb⟩ :=
+    k2_signal_publishes_payload w init x hin runS (hhist.symm ▸ hSig) k
+  refine ⟨hmem ▸ hm, iPay, hlt, ?_⟩
+  rw [k2Raw_hb_eq, ← hhist]
+  exact hhb
+
 /-! ## 8. Concrete Non-Vacuity Witness (48 Distinct FP16 Inputs Across 3 Ranks × 16 Columns) -/
 
 /-- 48 distinct FP16 inputs across 3 ranks × 16 columns (`1, 2, ..., 48`). -/
@@ -4951,6 +5571,16 @@ theorem k2_neg_missing_peer :
   rw [huntouched (k2StateInv_initial (Or.inl rfl) k2Cells witnessInit) run] at h20
   revert h20
   norm_num [Launch.initial, witnessInit, witnessX, agAddr, MemCell.of]
+
+/-- **Raw-Launch Corollary of Negative Control 2 (`k2RawLaunch 1 k2Cells`):**
+Under `DISPATCH_BLOCK_NUM = 1`, the raw shared-frontend launch `k2RawLaunch 1 k2Cells` completes
+cleanly and fails `K2Result witnessX` on every completed run. -/
+theorem k2Raw_neg_missing_peer :
+    ∃ cs g, Run (k2RawLaunch 1 k2Cells) ((k2RawLaunch 1 k2Cells).initial witnessInit) cs g ∧
+      Complete g ∧ ¬ K2Result witnessX g.mem := by
+  obtain ⟨cs, s, runS, doneS, hneg⟩ := k2_neg_missing_peer
+  obtain ⟨g, runG, _, hmem, _, _, hcomp, _⟩ := k2Cursor_to_raw_sim (Or.inl rfl) k2Cells witnessInit runS
+  exact ⟨cs, g, runG, hcomp.mp doneS, hmem ▸ hneg⟩
 
 /-! ### Negative Control 3 (Semantic): Omitting `T.sync_threads()` passes shared-frontend lowering
 but publishes `signal_buffer[1, 0] = 1` while thread 1's payload `ag_buffer[1, 8]` is still stale `0`! -/
@@ -5656,9 +6286,18 @@ theorem k2_neg_gpu_scope_no_cross_rank_sync (w : CellWrites) (r : Fin 3) (pid : 
 #axiomsClean k2_post
 #axiomsClean k2_signal_publishes_payload
 #axiomsClean k2_implementsAll_completes
+#axiomsClean k2Raw_to_cursor_sim
+#axiomsClean k2Cursor_to_raw_sim
+#axiomsClean k2Raw_fault_iff
+#axiomsClean k2Raw_drf
+#axiomsClean k2Raw_no_fault
+#axiomsClean k2Raw_post
+#axiomsClean k2Raw_completes
+#axiomsClean k2Raw_signal_publishes_payload
 #axiomsClean k2_concrete_witness
 #axiomsClean k2_neg_self_put_refused
 #axiomsClean k2_neg_missing_peer
+#axiomsClean k2Raw_neg_missing_peer
 #axiomsClean k2NoSync_frontend_ok
 #axiomsClean k2_neg_no_sync_premature_signal
 #axiomsClean k2GpuScope_frontend_ok
@@ -5669,6 +6308,46 @@ info: Trust assumptions used by k2_implementsAll_completes:
   none
 -/
 #guard_msgs in #print_trust_assumptions k2_implementsAll_completes
+/--
+info: Trust assumptions used by k2Raw_to_cursor_sim:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_to_cursor_sim
+/--
+info: Trust assumptions used by k2Raw_fault_iff:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_fault_iff
+/--
+info: Trust assumptions used by k2Raw_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_drf
+/--
+info: Trust assumptions used by k2Raw_no_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_no_fault
+/--
+info: Trust assumptions used by k2Raw_post:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_post
+/--
+info: Trust assumptions used by k2Raw_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_completes
+/--
+info: Trust assumptions used by k2Raw_signal_publishes_payload:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_signal_publishes_payload
+/--
+info: Trust assumptions used by k2Raw_neg_missing_peer:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k2Raw_neg_missing_peer
 /--
 info: Trust assumptions used by k2_signal_publishes_payload:
   none
