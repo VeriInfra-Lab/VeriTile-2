@@ -7,6 +7,9 @@ frozen definition, and changes no earlier statement: every declaration here is n
 
 Round 91 F took every CTA 0 thread through its patched `74` return (`genK23H_to74`). This round
 continues CTA 0 to the finish, at every `N`, `E`, `C` and memory, and ends the whole launch.
+In the model the run completes at every `N`; for `N > 128` that rests only on the DL-140 reading
+of the `T.barrier_blocks` return (per DL-167 the template's word spin would not exit for ranks
+`≥ 128`), so the source-faithful range is `N ≤ 128` (see `genK23J_complete`).
 
 - **One emission at a time** (`genK23J_sarr`, `genK23J_sret`, `genK23J_barr`, `genK23J_bret`,
   `genK23J_rel99`, `genK23J_load105`, `genK23J_finish`): 91 F's `genK23H_walk_run` for the
