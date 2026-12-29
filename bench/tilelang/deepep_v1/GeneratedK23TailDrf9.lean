@@ -28,12 +28,12 @@ section
 variable (ctx : Worker) (signals : List Name) (chk : List Statement → Expr.Frame → Except String Unit)
 
 /-- Round 98. **`walkL_rec` with the non-stop facts**: `step`, `branch` and `loop` also receive
-`stop signals s = false`. -/
+`stop signals s = false`, and `step` also `Macro.anyNested (stop signals) s = false`. -/
 theorem walkL_recP98 (lib : Ops.Library) (P : Walk → List Statement → Prop)
     (leaf : ∀ s after, stop signals s = Bool.true →
       P (.leaf (chk (s :: after)) (s :: after)) (s :: after))
     (fail : ∀ e l, P (.fail e) l)
-    (step : ∀ s after K, stop signals s = Bool.false → P K after →
+    (step : ∀ s after K, stop signals s = Bool.false → Macro.anyNested (stop signals) s = Bool.false → P K after →
       P (.seq (stmtFx ctx s lib) K) (s :: after))
     (branch : ∀ c yes no after K (k : Expr.Scalar → Walk),
       stop signals (.branch c yes no) = Bool.false →
@@ -81,7 +81,9 @@ theorem walkL_recP98 (lib : Ops.Library) (P : Walk → List Statement → Prop)
           cases b
           · exact ih _ hno no rfl _ _ hss
           · exact ih _ hy yes rfl _ _ hss
-      · exact step _ _ _ hst' hss
+      · rename_i hn2
+        simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hn2
+        exact step _ _ _ hst' (by simp [Macro.anyNested, hst', hn2.1, hn2.2]) hss
     case loop bs it args body =>
       simp only [walkS, plain]
       split
@@ -101,7 +103,8 @@ theorem walkL_recP98 (lib : Ops.Library) (P : Walk → List Statement → Prop)
         exact loop _ _ _ _ _ _ hst' hd hss hw
       split
       · exact fail _ _
-      · exact step _ _ _ hst' hss
+      · rename_i hn2
+        exact step _ _ _ hst' (by simpa using hn2) hss
     all_goals
       simp only [walkS, plain, dynamicCells?]
       split
@@ -109,7 +112,8 @@ theorem walkL_recP98 (lib : Ops.Library) (P : Walk → List Statement → Prop)
       next hst =>
       split
       · exact fail _ _
-      · exact step _ _ _ (by simpa using hst) hss
+      · rename_i hn2
+        exact step _ _ _ (by simpa using hst) (by simpa using hn2) hss
 
 end
 
@@ -206,7 +210,7 @@ theorem walk_storesP (hS : ∀ s, s.storeNames ⊆ N → FxStores N Q (stmtFx ct
       (fun W l => Statement.storeNamesL (l.takeWhile fun s => !Unroll.stop p.signals s) ⊆ N → WalkStores N Q W)
       (fun s after _ _ => WalkStores.leaf _ _)
       (fun e _ _ => WalkStores.fail e)
-      (fun s after _ hst hK hN => by
+      (fun s after _ hst _ hK hN => by
         rw [tw_cons_nostop98 hst] at hN
         exact WalkStores.seq (hS s fun _ h => hN (by simp [Statement.storeNamesL, h]))
           (hK fun _ h => hN (by simp [Statement.storeNamesL, h])))
@@ -303,7 +307,7 @@ theorem walk_rdRP (hQ : BaseClosed Q) (hS : ∀ s, s.storeNames ⊆ N → rdNS s
         rdNL (l.takeWhile fun s => !Unroll.stop p.signals s) ⊆ N → WalkRdR N Q W)
       (fun s after _ _ _ => WalkRdR.leaf _ _)
       (fun e _ _ _ => WalkRdR.fail e)
-      (fun s _ _ hst hK hN hR => by
+      (fun s _ _ hst _ hK hN hR => by
         rw [tw_cons_nostop98 hst] at hN hR
         exact WalkRdR.seq (hS s (fun _ h => hN (by simp [Statement.storeNamesL, h])) (rdNL_head hR))
           (hK (fun _ h => hN (by simp [Statement.storeNamesL, h])) (rdNL_tail hR)))
@@ -408,7 +412,7 @@ theorem walk_pinP (hA : NoPinBind P L) (layout : Addr → Option Frontend.Signal
         WalkPin (Pinned P) (Pinned P) (· ∈ CellOf ctx lib P L) W)
       (fun s after _ _ => WalkPin.leaf (fun _ h => h) _ _)
       (fun e _ _ => WalkPin.fail e)
-      (fun s _ _ hst hK hL => by
+      (fun s _ _ hst _ hK hL => by
         rw [tw_cons_nostop98 hst] at hL
         exact WalkPin.seq (stmtFx_pin hA s fun t h => hL t (by simp [Statement.subsL, h]))
           (hK fun t h => hL t (by simp [Statement.subsL, h])))
@@ -973,5 +977,292 @@ theorem wbQ_locT98 (N E C T r bx tx : Nat) : WbQ98 (genArgs N E C T r bx tx).wor
 
 theorem wbQ_QA98 (N E C T r bx tx : Nat) : WbQ98 (genArgs N E C T r bx tx).worker (k23QA r bx tx) :=
   fun g t h p hp => .inl (wbQ_locT98 N E C T r bx tx g t h p hp)
+
+
+/-! ## Part 1 b: the walk without the names of nested stops
+
+`walk_storesP`/`walk_rdRP` bound a spliced branch by all names of its arms, including those of
+the sites the walk stops at inside them (for K23, the `T.st`/`T.ld` operands of `if65`). The
+versions below bound the walk only by the **own** names (`ownS98`, `ownR98`) of the statements of
+the code that are not sites: a statement the walk runs whole has no nested stop, so all its
+nested statements are non-sites; a spliced branch contributes its condition; a walked loop its
+header. -/
+
+/-- Round 98. The names a statement itself (not its nested code) may store through. -/
+def ownS98 : Statement → List Name
+  | .assign dst x => dst.storeName ++ x.callNames
+  | .update dst _ _ => dst.storeName
+  | .invoke _ args => argHeadNames args
+  | _ => []
+
+/-- Round 98. The names a statement itself (not its nested code) may load through. -/
+def ownR98 : Statement → List Name
+  | .assign dst x => rdNP dst ++ (rdNV x ++ rdNT x)
+  | .update dst _ x => rdNU dst ++ rdNV x
+  | .invoke _ args => rdNA args
+  | .branch c _ _ => rdNV c
+  | .loop bs it args body => loopRdN (.loop bs it args body)
+  | .whileLoop c _ => rdNV c
+  | _ => []
+
+/-- Round 98. The own names of `t` lie in `NS` (stores) and `NR` (loads). -/
+def OwnOK98 (NS NR : List Name) (t : Statement) : Prop := ownS98 t ⊆ NS ∧ ownR98 t ⊆ NR
+
+section
+variable {NS NR : List Name}
+
+mutual
+/-- Round 98. A statement's store and read names are the own names of its nested statements. -/
+theorem own_names98 : ∀ s : Statement, (∀ t ∈ s.subs, OwnOK98 NS NR t) →
+    s.storeNames ⊆ NS ∧ rdNS s ⊆ NR
+  | .assign dst x, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    exact ⟨by simpa [ownS98, Statement.storeNames] using h0.1, by simpa [ownR98, rdNS] using h0.2⟩
+  | .update dst o x, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    exact ⟨by simpa [ownS98, Statement.storeNames] using h0.1, by simpa [ownR98, rdNS] using h0.2⟩
+  | .invoke c args, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    exact ⟨by simpa [ownS98, Statement.storeNames] using h0.1, by simpa [ownR98, rdNS] using h0.2⟩
+  | .branch c yes no, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    have hy := own_namesL98 yes fun t ht => h t (by simp [Statement.subs, ht])
+    have hn := own_namesL98 no fun t ht => h t (by simp [Statement.subs, ht])
+    refine ⟨fun x hx => ?_, fun x hx => ?_⟩
+    · simp only [Statement.storeNames, List.mem_append] at hx
+      rcases hx with hx | hx
+      · exact hy.1 hx
+      · exact hn.1 hx
+    · simp only [rdNS, List.mem_append] at hx
+      rcases hx with hx | hx | hx
+      · exact h0.2 (by simpa [ownR98] using hx)
+      · exact hy.2 hx
+      · exact hn.2 hx
+  | .loop bs it args body, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    have hb := own_namesL98 body fun t ht => h t (by simp [Statement.subs, ht])
+    refine ⟨fun x hx => hb.1 (by simpa [Statement.storeNames] using hx), fun x hx => ?_⟩
+    simp only [rdNS, List.mem_append] at hx
+    rcases hx with hx | hx
+    · exact h0.2 (by simpa [ownR98] using hx)
+    · exact hb.2 hx
+  | .whileLoop c body, h => by
+    have h0 := h _ (Statement.mem_subs_self _)
+    have hb := own_namesL98 body fun t ht => h t (by simp [Statement.subs, ht])
+    refine ⟨fun x hx => hb.1 (by simpa [Statement.storeNames] using hx), fun x hx => ?_⟩
+    simp only [rdNS, List.mem_append] at hx
+    rcases hx with hx | hx
+    · exact h0.2 (by simpa [ownR98] using hx)
+    · exact hb.2 hx
+  | .kernel g bs body, h => by
+    have hb := own_namesL98 body fun t ht => h t (by simp [Statement.subs, ht])
+    exact ⟨fun x hx => hb.1 (by simpa [Statement.storeNames] using hx),
+      fun x hx => hb.2 (by simpa [rdNS] using hx)⟩
+  | .role n body, h => by
+    have hb := own_namesL98 body fun t ht => h t (by simp [Statement.subs, ht])
+    exact ⟨fun x hx => hb.1 (by simpa [Statement.storeNames] using hx),
+      fun x hx => hb.2 (by simpa [rdNS] using hx)⟩
+  | .annotate .., _ => ⟨fun _ h => by simp [Statement.storeNames] at h, fun _ h => by simp [rdNS] at h⟩
+  | .ret .., _ => ⟨fun _ h => by simp [Statement.storeNames] at h, fun _ h => by simp [rdNS] at h⟩
+  | .assertStatic .., _ => ⟨fun _ h => by simp [Statement.storeNames] at h, fun _ h => by simp [rdNS] at h⟩
+  | .breakLoop, _ => ⟨fun _ h => by simp [Statement.storeNames] at h, fun _ h => by simp [rdNS] at h⟩
+  | .continueLoop, _ => ⟨fun _ h => by simp [Statement.storeNames] at h, fun _ h => by simp [rdNS] at h⟩
+
+theorem own_namesL98 : ∀ l : List Statement, (∀ t ∈ Statement.subsL l, OwnOK98 NS NR t) →
+    Statement.storeNamesL l ⊆ NS ∧ rdNL l ⊆ NR
+  | [], _ => ⟨fun _ h => by simp [Statement.storeNamesL] at h, fun _ h => by simp [rdNL] at h⟩
+  | s :: ss, h => by
+    have h1 := own_names98 s fun t ht => h t (by simp [Statement.subsL, ht])
+    have h2 := own_namesL98 ss fun t ht => h t (by simp [Statement.subsL, ht])
+    refine ⟨fun x hx => ?_, fun x hx => ?_⟩
+    · simp only [Statement.storeNamesL, List.mem_append] at hx
+      rcases hx with hx | hx
+      · exact h1.1 hx
+      · exact h2.1 hx
+    · simp only [rdNL, List.mem_append] at hx
+      rcases hx with hx | hx
+      · exact h1.2 hx
+      · exact h2.2 hx
+end
+
+end
+
+mutual
+/-- Round 98. No nested statement of `s` satisfies `q` if `anyNested q s` is false. -/
+theorem anyNested_subs98 {q : Statement → Bool} : ∀ s : Statement, Macro.anyNested q s = Bool.false →
+    ∀ t ∈ s.subs, q t = Bool.false
+  | .branch c yes no, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons, List.mem_append] at ht
+    rcases ht with rfl | ht | ht
+    · exact h.1.1
+    · exact anyNestedL_subs98 yes h.1.2 t ht
+    · exact anyNestedL_subs98 no h.2 t ht
+  | .loop bs it args body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedL_subs98 body h.2 t ht
+  | .kernel g bs body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedL_subs98 body h.2 t ht
+  | .role n body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedL_subs98 body h.2 t ht
+  | .whileLoop c body, h, t, ht => by
+    simp only [Macro.anyNested, Bool.or_eq_false_iff] at h
+    simp only [Statement.subs, List.mem_cons] at ht
+    rcases ht with rfl | ht
+    · exact h.1
+    · exact anyNestedL_subs98 body h.2 t ht
+  | .assign .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .update .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .invoke .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .annotate .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .ret .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .assertStatic .., h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .breakLoop, h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+  | .continueLoop, h, t, ht => by simp only [Statement.subs, List.mem_singleton] at ht; subst ht; exact h
+
+theorem anyNestedL_subs98 {q : Statement → Bool} : ∀ l : List Statement, Macro.anyNestedList q l = Bool.false →
+    ∀ t ∈ Statement.subsL l, q t = Bool.false
+  | [], _, t, ht => by simp [Statement.subsL] at ht
+  | s :: ss, h, t, ht => by
+    simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at h
+    simp only [Statement.subsL, List.mem_append] at ht
+    rcases ht with ht | ht
+    · exact anyNested_subs98 s h.1 t ht
+    · exact anyNestedL_subs98 ss h.2 t ht
+end
+
+theorem site_of_stop98 {sg : List Name} {t : Statement} (h : Unroll.stop sg t = Bool.false) :
+    Cursor.site sg t = Bool.false := by
+  simp only [Unroll.stop, Bool.or_eq_false_iff] at h; exact h.1
+
+/-- Round 98. The statements of the walked prefix at every depth are statements of the cursor's code. -/
+theorem stopPre_subs98 (p : Cursor) :
+    ∀ t ∈ Statement.subsL (p.todo.takeWhile fun s => !Unroll.stop p.signals s), t ∈ Statement.subsL p.code := by
+  obtain ⟨t, ht⟩ := stopPre_code98 p
+  intro x hx
+  rw [ht, Statement.subsL_append]; exact List.mem_append_left _ hx
+
+theorem subs_twApp98 {sg : List Name} {c : Value} {yes no after : List Statement} (b : Bool) :
+    ∀ t ∈ Statement.subsL (((if b then yes else no) ++ after).takeWhile fun s => !Unroll.stop sg s),
+      t ∈ Statement.subsL (Statement.branch c yes no :: after.takeWhile fun s => !Unroll.stop sg s) := by
+  intro t ht
+  have hy : ∀ t ∈ Statement.subsL (if b then yes else no), t ∈ (Statement.branch c yes no).subs := by
+    intro y hy; cases b <;> simp at hy <;> simp [Statement.subs, hy]
+  simp only [Statement.subsL, List.mem_append]
+  rcases tw_app98 (fun s => !Unroll.stop sg s) (if b then yes else no) after with e | e <;> rw [e] at ht
+  · exact .inl (hy t (Statement.subsL_takeWhile _ _ t ht))
+  · rw [Statement.subsL_append] at ht
+    rcases List.mem_append.1 ht with ht | ht
+    · exact .inl (hy t ht)
+    · exact .inr ht
+
+section
+variable {NS NR : List Name} {Q : Addr → Prop} {ctx : Worker} {lib : Ops.Library}
+
+/-- CANDIDATE (round 98). **The walk, own names of the non-site code only**: if every non-site
+statement of the cursor's code, at every depth, stores only through names of `NS`, the walk keeps
+`StoreHome NS Q` and writes only `Q` cells. -/
+theorem walk_storesG (hS : ∀ s, s.storeNames ⊆ NS → FxStores NS Q (stmtFx ctx s lib))
+    (hW : ∀ pd, FxStores NS Q (LocalWord.writeback ctx pd))
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hG : ∀ t ∈ Statement.subsL p.code, Cursor.site p.signals t = Bool.false → OwnOK98 NS NR t) :
+    WalkStores NS Q (Unroll.walk ctx layout p lib) := by
+  unfold Unroll.walk
+  split
+  · refine WalkStores.seq (hW _) ?_
+    refine Unroll.walkL_recP98 ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => (∀ t ∈ Statement.subsL (l.takeWhile fun s => !Unroll.stop p.signals s),
+        Cursor.site p.signals t = Bool.false → OwnOK98 NS NR t) → WalkStores NS Q W)
+      (fun s after _ _ => WalkStores.leaf _ _)
+      (fun e _ _ => WalkStores.fail e)
+      (fun s after _ hst han hK hG => by
+        rw [tw_cons_nostop98 hst] at hG
+        have hs := (own_names98 (NS := NS) (NR := NR) s fun t ht =>
+          hG t (by simp [Statement.subsL, ht]) (site_of_stop98 (anyNested_subs98 s han t ht))).1
+        exact WalkStores.seq (hS s hs) (hK fun t ht => hG t (by simp [Statement.subsL, ht])))
+      (fun c yes no after K k hst hb hv hP hG => ?_)
+      (fun s after K l i B hst hd hK hB hG => by
+        rw [tw_cons_nostop98 hst] at hG
+        exact WalkStores.cond fun vs _ =>
+          Unroll.dynK_stores (hK fun t ht => hG t (by simp [Statement.subsL, ht]))
+            (hB fun t ht => hG t (by
+              simp [Statement.subsL, Unroll.dynamicCells_subs hd t (Statement.subsL_takeWhile _ _ t ht)])) vs)
+      (fun _ => WalkStores.leaf _ _) p.todo [] _ (fun _ => WalkStores.leaf _ _) ?_
+    · rw [tw_cons_nostop98 hst] at hG
+      refine WalkStores.cond fun v _ => ?_
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb]
+        exact hP b fun t ht => hG t (subs_twApp98 b t ht)
+      · rw [hv v fun b h => hv' ⟨b, h⟩]
+        exact WalkStores.fail _
+    · intro t ht; rw [List.append_nil] at ht; exact hG t (stopPre_subs98 p t ht)
+  · rename_i hfl
+    have hc := anyNestedL_subs98 p.code (by simpa using hfl)
+    exact flat_storesP hS hW layout p (own_namesL98 (NS := NS) (NR := NR) p.code fun t ht => hG t ht (hc t ht)).1
+
+/-- CANDIDATE (round 98). **The read walk, own names of the non-site code only.** If every non-site
+statement of the cursor's code, at every depth, stores only through names of `NS ⊆ NR` and loads
+only through names of `NR`, the walk keeps `StoreHome NR Q` and loads only `Q` cells. -/
+theorem walk_rdRG (hQ : BaseClosed Q) (hNR : NS ⊆ NR)
+    (hS : ∀ s, s.storeNames ⊆ NR → rdNS s ⊆ NR → FxRd NR Q (stmtFx ctx s lib))
+    (hW : ∀ pd, FxRd NR Q (LocalWord.writeback ctx pd))
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hG : ∀ t ∈ Statement.subsL p.code, Cursor.site p.signals t = Bool.false → OwnOK98 NS NR t) :
+    WalkRdR NR Q (Unroll.walk ctx layout p lib) := by
+  unfold Unroll.walk
+  split
+  · refine WalkRdR.seq (hW _) ?_
+    refine Unroll.walkL_recP98 ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W l => (∀ t ∈ Statement.subsL (l.takeWhile fun s => !Unroll.stop p.signals s),
+        Cursor.site p.signals t = Bool.false → OwnOK98 NS NR t) → WalkRdR NR Q W)
+      (fun s after _ _ => WalkRdR.leaf _ _)
+      (fun e _ _ => WalkRdR.fail e)
+      (fun s after _ hst han hK hG => by
+        rw [tw_cons_nostop98 hst] at hG
+        have hs := own_names98 (NS := NS) (NR := NR) s fun t ht =>
+          hG t (by simp [Statement.subsL, ht]) (site_of_stop98 (anyNested_subs98 s han t ht))
+        exact WalkRdR.seq (hS s (fun _ h => hNR (hs.1 h)) hs.2)
+          (hK fun t ht => hG t (by simp [Statement.subsL, ht])))
+      (fun c yes no after K k hst hb hv hP hG => ?_)
+      (fun s after K l i B hst hd hK hB hG => by
+        rw [tw_cons_nostop98 hst] at hG
+        obtain ⟨hl, -, -⟩ := dyn_rdR hd
+        have h0 := (hG s (by simp [Statement.subsL, Statement.mem_subs_self]) (site_of_stop98 hst)).2
+        obtain ⟨bs, it, args, rfl, -⟩ := Unroll.dynamicCells_shape hd
+        exact WalkRdR.cond (fun f hf => planReads_rdR hQ hf hl (fun _ h => h0 (by simpa [ownR98] using h)))
+          fun vs _ =>
+          dynK_rdR (hK fun t ht => hG t (by simp [Statement.subsL, ht]))
+            (hB fun t ht => hG t (by
+              simp [Statement.subsL, Unroll.dynamicCells_subs hd t (Statement.subsL_takeWhile _ _ t ht)])) vs)
+      (fun _ => WalkRdR.leaf _ _) p.todo [] _ (fun _ => WalkRdR.leaf _ _) ?_
+    · rw [tw_cons_nostop98 hst] at hG
+      have h0 := (hG _ (by simp [Statement.subsL, Statement.mem_subs_self]) (site_of_stop98 hst)).2
+      refine WalkRdR.cond (fun f hf => evalReads_rdR hQ hf c (fun _ h => h0 (by simpa [ownR98] using h)))
+        fun v _ => ?_
+      by_cases hv' : ∃ b : Bool, v = .boolean b
+      · obtain ⟨b, rfl⟩ := hv'
+        rw [hb]
+        exact hP b fun t ht => hG t (subs_twApp98 b t ht)
+      · rw [hv v fun b h => hv' ⟨b, h⟩]
+        exact WalkRdR.fail _
+    · intro t ht; rw [List.append_nil] at ht; exact hG t (stopPre_subs98 p t ht)
+  · rename_i hfl
+    have hc := anyNestedL_subs98 p.code (by simpa using hfl)
+    have h := own_namesL98 (NS := NS) (NR := NR) p.code fun t ht => hG t ht (hc t ht)
+    exact flat_rdRP hS hW layout p (fun _ hx => hNR (h.1 hx)) h.2
+
+end
 
 end VeriTile.Bench.DeepEP.GeneratedK23
