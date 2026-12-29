@@ -204,3 +204,6 @@ id	statement	printed_names
 503	VeriTile.Bench.T08.K20Repaired.k20_repaired_full_s7	same_rank_stream_join_order
 504	VeriTile.Bench.T08.RingReduceLink.rs612_output_eq_t06_readers	none
 505	VeriTile.Bench.T08.RingReduceLink.rs612_launch_implements_all	none
+518	VeriTile.Bench.DeepEP.GeneratedK24Sim.k24_wrap_claim	none
+519	VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer.k22_generated_drf_closed	none
+520	VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer.k22_generated_drf_nonvacuousJoint_closed	none

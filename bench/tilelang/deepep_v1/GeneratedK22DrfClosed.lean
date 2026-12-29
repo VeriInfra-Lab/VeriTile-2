@@ -4,7 +4,7 @@ import VeriTile.Dist.Protocol.Basic
 
 /-! # K22: `hc`, `hesc` and `hDL` discharged (#2597, writer 1, round 67)
 
-UNSIGNED, candidate. Step 2 of the tier-A plan on #2597: the three named closed premises of
+Rows 479–480 are signed (owner list 87 item 4, 2026-12-29); the other theorems are unsigned. Step 2 of the tier-A plan on #2597: the three named closed premises of
 `k22_generated_drf` and `k22_generated_drf_nonvacuousJoint` are proved here, from #3025
 (`LoweredAllocs`, `K22EscapeLabels` kernel-provable) and #3022 (`DL135StepScoped`). No file of
 either writer, no signed statement, no frozen definition, no ledger result and no limits-table state
@@ -38,7 +38,7 @@ the definition. -/
 theorem k22DL135StepScoped : GeneratedLayout.DL135StepScoped :=
   VeriTile.TileLang.Scale.Nested.dl135StepScoped
 
-/-- UNSIGNED (round 67, candidate). **`k22_generated_drf` with `hc`, `hesc` and `hDL`
+/-- SIGNED: data row 479 (owner list 87 item 4). **`k22_generated_drf` with `hc`, `hesc` and `hDL`
 discharged.** Binders: `tk`, `hrng` (`tk` within `int32`), `env0`, `initH`. -/
 theorem k22_generated_drf_closed (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
@@ -48,7 +48,7 @@ theorem k22_generated_drf_closed (tk : Fin 64 → Fin 8 → Int)
   k22_generated_drf tk hrng env0 initH k22WCfg_loweredAllocs k22EscapeLabels_holds
     k22DL135StepScoped
 
-/-- UNSIGNED (round 67, candidate). **`k22_generated_drf_nonvacuousJoint` with `hc`, `hesc` and
+/-- SIGNED: data row 480 (owner list 87 item 4). **`k22_generated_drf_nonvacuousJoint` with `hc`, `hesc` and
 `hDL` discharged.** Binders: `tk`, `hrng` (`tk` within `int32`), `env0`, `initH`. -/
 theorem k22_generated_drf_nonvacuousJoint_closed (tk : Fin 64 → Fin 8 → Int)
     (hrng : ∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31)
@@ -92,5 +92,20 @@ theorem k22_generated_drf_closed_witness :
   exact k22_generated_drf_closed _ hrng _ Protocol.Examples.exampleState sched s hrun
 
 #print axioms k22_generated_drf_closed_witness
+
+-- Client trust prints of the signed rows 479–480 (owner list 87 item 4).
+/--
+info: Trust assumptions used by k22_generated_drf_closed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions k22_generated_drf_closed
+
+/--
+info: Trust assumptions used by k22_generated_drf_nonvacuousJoint_closed:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions k22_generated_drf_nonvacuousJoint_closed
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer

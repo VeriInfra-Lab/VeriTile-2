@@ -6,9 +6,9 @@ import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-!
-# Issue #2684 (Part 1 — AG+GEMM): Quotation-to-Hand-Model Link for TileScale `allgather_gemm`
+# Issue #2684 (Part 1 — AG+GEMM) & #2582 Option (b): Quotation-to-Hand-Model Link for TileScale `allgather_gemm`
 
-Walks ALL SIX elaborating TileScale `Program` ASTs in
+Walks ALL SEVEN elaborating TileScale `Program` ASTs in
 `bench/tilelang/overlap/allgather_gemm/References/` directly (no hand-copied call lists):
 1. `References.AGGemm.program` (`example_allgather_gemm_overlapped.py`, `gemm_kernel.main`)
 2. `References.AGPersistent.program` (`example_allgather_gemm_overlapped.py`, `gemm_kernel.main_persistent`)
@@ -16,30 +16,35 @@ Walks ALL SIX elaborating TileScale `Program` ASTs in
 4. `References.FixedAGGemm.program` (`example_allgather_gemm_overlapped_fixed.py`, `gemm_kernel.main`)
 5. `References.FixedAGPersistent.program` (`example_allgather_gemm_overlapped_fixed.py`, `gemm_kernel.main_persistent`)
 6. `References.FixedAGReset.program` (`example_allgather_gemm_overlapped_fixed.py`, `reset_signal_kernel._reset_signal_kernel`)
+7. `References.FixedAGPull.program` (`example_allgather_gemm_overlapped_fixed.py`, `allgather_pull_producer_kernel.main`,
+   elaborated under Owner List 85 Option (b) / `DL-176` declared host-premise lift of scalar
+   `signal_target: T.uint32` to a factory parameter)
 
 and links their extracted calls and lowerings (`Rows.TileScale.«get_rank»`,
+`Rows.TileScale.«get_block»`, `Scale.Mem.lower .tileScale71e7145 .st`,
 `Scale.Comm.lowerWait .eq`, signed `TileLangSync.blockBarrier`) to:
 - the S2 lowerings and S5 `scopeConsistent` / O3 / O4 theorems in `Kernels.lean`;
 - the two-rank S4 hand model (`agGemmLaunch`, `gemmNext`, `prodNext`, `fixedVariant`,
   `origHostSignalVariant`, `droppedWaitVariant`, `relaxedSignalVariant`) in `Contract.lean`.
 
-## Explicit Refusal Disclosure (`FixedAGPull.lean`, `#2580`)
-`bench/tilelang/overlap/allgather_gemm/References/FixedAGPull.lean`
-(`example_allgather_gemm_overlapped_fixed.py`, `allgather_pull_producer_kernel.main`) is
-**REFUSED under `#2580`** by the TileScale parser because its `@T.prim_func` parameter
-`signal_target: T.uint32` is a scalar outside the tensor-only parameter grammar
-(`<input>:4:128: expected 'T.Tensor'`). Importing `References` above executes that live parser
-refusal check at elaboration time. Because `FixedAGPull` does not elaborate to a `Program`,
-`Contract.prodNext` (`T.get_block` + `T.st(sys, release)`) is **not** linked to an elaborated
-quotation AST here and remains a hand-model transcription checked against Python by
-`check_sources.py`.
+## Declared Host-Premise Rewrite & Refusal Regression (`FixedAGPull.lean`, `#2582` Option (b), `DL-176`)
+In `example_allgather_gemm_overlapped_fixed.py:53`, `allgather_pull_producer_kernel.main`
+declares scalar `@T.prim_func` parameter `signal_target: T.uint32`, which remains refused by the
+tensor-only grammar of signed row 85 (`VeriTile.TileLang.Parameter`,
+`<input>:4:128: expected 'T.Tensor'`). Importing `References` above executes that live parser
+refusal regression check at elaboration time. Under Owner List 85 Option (b) (`DL-176`, analogous
+to `DL-166`), `References.FixedAGPull.program` lifts `signal_target` to a factory parameter of
+`allgather_pull_producer_kernel` while keeping every device statement identical to Python, under
+the declared host premise that the host passes constant `signal_target = 1`
+(`example_allgather_gemm_overlapped_fixed.py:293,305,218`).
 
-## Honest Abstraction Boundaries (DL-31, A14)
-- **Producer kernel unquoted (`#2580`):** Only the six elaborating quotations (both reset kernels
-  and all four original/fixed GEMM consumer kernels) have elaborated `Program` ASTs; the repaired
-  pull producer (`FixedAGPull`) is refused at `signal_target: T.uint32`, and the original
-  overlapped producer (`cp_engine_producer_all_gather_full_mesh_pull`) is host Python calling
+## Honest Abstraction Boundaries (DL-31, A14, DL-176)
+- **Original overlapped producer is host Python:** The original overlapped producer
+  (`cp_engine_producer_all_gather_full_mesh_pull`) is host Python calling
   `cuda.cuStreamWriteValue32` (not a TileScale kernel).
+- **Declared host premise (`DL-176`):** `FixedAGPull.program` lifts scalar `signal_target: T.uint32`
+  to a factory parameter; that the Python host passes `signal_target = 1` is a stated premise, not
+  proved from the host driver.
 - **Control flow & address arithmetic abstracted:** Loop bounds, swizzled `pid_m`/`pid_n`
   coordinates, `T.Pipelined` stage schedules, and tile-level `T.copy`/`T.gemm` contractions are
   not compiler-lowered to `agGemmLaunch`; `agGemmLaunch` models the concrete 2-rank fixture at CTA
@@ -137,6 +142,14 @@ def programDistSyncCalls (p : Program) : List (Name × List Argument) :=
 def programWaitEqCalls (p : Program) : List (Name × List Argument) :=
   (programInvokes p).filter fun (n, _) => n == `T.wait_eq
 
+/-- Extract every `T.get_block` invocation directly from an elaborated `Program`. -/
+def programGetBlockCalls (p : Program) : List (Name × List Argument) :=
+  (programInvokes p).filter fun (n, _) => n == `T.get_block
+
+/-- Extract every `T.st` invocation directly from an elaborated `Program`. -/
+def programStCalls (p : Program) : List (Name × List Argument) :=
+  (programInvokes p).filter fun (n, _) => n == `T.st
+
 /-- Extract every `T.sync_threads` statement directly from an elaborated `Program`. -/
 def programSyncStmts (p : Program) : List Statement :=
   (programInvokes p).filterMap fun (n, args) =>
@@ -146,6 +159,12 @@ def programSyncStmts (p : Program) : List Statement :=
 def kwString? (key : Name) (args : List Argument) : Option String :=
   args.findSome? fun
     | .keyword k (.string s) => if k == key then some s else none
+    | _ => none
+
+/-- Look up a keyword argument value in a parsed call's argument list. -/
+def kwValue? (key : Name) (args : List Argument) : Option Value :=
+  args.findSome? fun
+    | .keyword k v => if k == key then some v else none
     | _ => none
 
 /-- Extract the positional value at index `i`. -/
@@ -161,6 +180,11 @@ def bufOfValue? : Value → Option Name
 /-- Extract the literal natural number from `.integer n`. -/
 def natOfValue? : Value → Option Nat
   | .integer n => some n
+  | _ => none
+
+/-- Extract an identifier name from `.ident n`. -/
+def identOfValue? : Value → Option Name
+  | .ident n => some n
   | _ => none
 
 /-- Structured summary of a `T.wait_eq` AST site. -/
@@ -179,6 +203,92 @@ def summarizeWaitCall (call : Name × List Argument) : ExtractedWaitSite :=
     expected := (posArg? 1 call.2).bind natOfValue?
     scope := kwString? `scope call.2
     semantics := kwString? `semantics call.2 }
+
+/-- Structured summary of a `T.get_block` AST site. -/
+structure ExtractedGetBlockSite where
+  callee : Name
+  srcBuf : Option Name
+  dstBuf : Option Name
+  srcPe : Option Name
+  deriving DecidableEq, Repr
+
+/-- Summarize a `T.get_block` AST invocation. -/
+def summarizeGetBlockCall (call : Name × List Argument) : ExtractedGetBlockSite :=
+  { callee := call.1
+    srcBuf := (kwValue? `src call.2).bind bufOfValue?
+    dstBuf := (kwValue? `dst call.2).bind bufOfValue?
+    srcPe := (kwValue? `src_pe call.2).bind identOfValue? }
+
+/-- Structured summary of a `T.st` AST site. -/
+structure ExtractedStSite where
+  callee : Name
+  buf : Option Name
+  valIdent : Option Name
+  scope : Option String
+  sem : Option String
+  deriving DecidableEq, Repr
+
+/-- Summarize a `T.st` AST invocation. -/
+def summarizeStCall (call : Name × List Argument) : ExtractedStSite :=
+  { callee := call.1
+    buf := (posArg? 0 call.2).bind bufOfValue?
+    valIdent := (posArg? 1 call.2).bind identOfValue?
+    scope := kwString? `scope call.2
+    sem := kwString? `sem call.2 }
+
+/-- Verify directly on the elaborated AST that Option (b) (`DL-176`) lifted `signal_target` to a
+required factory parameter while leaving only the two tensor parameters (`ag_buffer`,
+`signal_buffer`) on `@T.prim_func main`. -/
+def hasOptionBLiftedSignalTarget (p : Program) : Bool :=
+  match p.definition with
+  | .factory fn _ prim _ =>
+    fn.params.any (fun | .required `signal_target => Bool.true | _ => Bool.false) &&
+    match prim.params with
+    | [.tensor `ag_buffer _ _, .tensor `signal_buffer _ _] => Bool.true
+    | _ => Bool.false
+  | .direct _ => Bool.false
+
+/-- Check directly in the elaborated AST whether both `T.get_block` and `T.st` appear inside the
+remote-rank guard `if src_rank != local_rank:` nested in `for step in T.serial(num_local_rank):`. -/
+def pullGuardedBySrcNeLocalStmt : Nat → Statement → Bool
+  | 0, _ => Bool.false
+  | fuel + 1, s =>
+    match s with
+    | .loop [`step] `T.serial [.pos (.ident `num_local_rank)] body =>
+      body.any fun
+        | .branch (.binary .ne (.ident `src_rank) (.ident `local_rank)) yes _ =>
+          let calls := (yes.flatMap (collectInvokesStmt fuel)).map Prod.fst
+          calls.contains `T.get_block && calls.contains `T.st
+        | _ => Bool.false
+    | .branch _ yes no =>
+      yes.any (pullGuardedBySrcNeLocalStmt fuel) || no.any (pullGuardedBySrcNeLocalStmt fuel)
+    | .loop _ _ _ body | .kernel _ _ body | .role _ body | .whileLoop _ body =>
+      body.any (pullGuardedBySrcNeLocalStmt fuel)
+    | _ => Bool.false
+
+def pullGuardedBySrcNeLocal (p : Program) : Bool :=
+  match p.definition with
+  | .direct f => f.body.any (pullGuardedBySrcNeLocalStmt 32)
+  | .factory _ _ primFunc _ => primFunc.body.any (pullGuardedBySrcNeLocalStmt 32)
+
+/-- Check directly in the elaborated AST whether `T.st` is guarded by thread-0 election
+`if tx == 0:`. -/
+def stGuardedByTxZeroStmt : Nat → Statement → Bool
+  | 0, _ => Bool.false
+  | fuel + 1, s =>
+    match s with
+    | .branch (.binary .eq (.ident `tx) (.integer 0)) yes _ =>
+      (yes.flatMap (collectInvokesStmt fuel)).any fun (n, _) => n == `T.st
+    | .branch _ yes no =>
+      yes.any (stGuardedByTxZeroStmt fuel) || no.any (stGuardedByTxZeroStmt fuel)
+    | .loop _ _ _ body | .kernel _ _ body | .role _ body | .whileLoop _ body =>
+      body.any (stGuardedByTxZeroStmt fuel)
+    | _ => Bool.false
+
+def stGuardedByTxZero (p : Program) : Bool :=
+  match p.definition with
+  | .direct f => f.body.any (stGuardedByTxZeroStmt 32)
+  | .factory _ _ primFunc _ => primFunc.body.any (stGuardedByTxZeroStmt 32)
 
 /-- Check directly in the elaborated AST whether `T.wait_eq` appears inside a `T.serial` loop
 bound to `owner_rank` (the O3 straddling-tile repair). -/
@@ -283,6 +393,32 @@ def lowerExtractedWaitEqDefault (call : Name × List Argument) (p : Addr) (x : A
     Comm.lowerWait .eq sc sm { x with word := p, value := exp }
   | _ => none
 
+/-- Lower an extracted `T.get_block` call via `Rows.TileScale.«get_block»`, checking directly from
+the AST that `src`, `dst`, `size`, and `src_pe` keyword operands are present. -/
+def lowerExtractedGetBlock (call : Name × List Argument) (src dst : List Addr) (x : Args) :
+    Option Instance :=
+  match call with
+  | (`T.get_block, args) => do
+    let _ ← (kwValue? `src args).bind bufOfValue?
+    let _ ← (kwValue? `dst args).bind bufOfValue?
+    let _ ← kwValue? `size args
+    let _ ← (kwValue? `src_pe args).bind identOfValue?
+    Rows.TileScale.«get_block».instantiate { x with src, dst }
+  | _ => none
+
+/-- Lower an extracted `T.st` call **requiring explicit** `scope` and `sem` keyword arguments via
+`Scale.Mem.lower .tileScale71e7145 .st`. -/
+def lowerExtractedStExplicit (call : Name × List Argument) (p : Addr) (x : Args) :
+    Option Instance :=
+  match call with
+  | (`T.st, args) => do
+    let _ ← (posArg? 0 args).bind bufOfValue?
+    let _ ← (posArg? 1 args).bind identOfValue?
+    let sc ← kwString? `scope args
+    let sm ← kwString? `sem args
+    Mem.lower .tileScale71e7145 .st sc sm { x with cells := [p] }
+  | _ => none
+
 /-- Lower an extracted `T.sync_threads()` statement via signed `Statement.syncOp` and
 signed `TileLangSync.blockBarrier`. -/
 def lowerExtractedSyncStmt (s : Statement) (x : TileLangSync.Args) : Option Instance :=
@@ -295,14 +431,14 @@ def nextEvents {α : Type} : Next α → List Event
   | .finish => []
   | .emitGroup h t _ => (h :: t).map Emission.event
 
-/-! ## 3. All Six Elaborating Quotations: Mode, Noncoherent Check, and Reset Kernels -/
+/-! ## 3. All Seven Elaborating Quotations: Mode, Noncoherent Check, and Reset Kernels -/
 
-/-- All six elaborating AG+GEMM quotations are in `.tileScale` mode, pass the E-TS5
-noncoherent-load check, and contain zero `T.barrier_blocks` / `T.sync_blocks` / `T.multimem_*`
-calls. -/
-theorem ag_six_quotations_mode_and_noncoherent :
+/-- All seven elaborating AG+GEMM quotations (including `FixedAGPull.program` under Option (b) /
+`DL-176`) are in `.tileScale` mode, pass the E-TS5 noncoherent-load check, and contain zero
+`T.barrier_blocks` / `T.sync_blocks` / `T.multimem_*` calls. -/
+theorem ag_seven_quotations_mode_and_noncoherent :
     let progs : List Program :=
-      [ AGReset.program, FixedAGReset.program,
+      [ AGReset.program, FixedAGReset.program, FixedAGPull.program,
         AGGemm.program, AGPersistent.program,
         FixedAGGemm.program, FixedAGPersistent.program ]
     progs.all (fun p => p.mode == .tileScale && p.noncoherentLoadsAccepted &&
@@ -379,6 +515,27 @@ theorem ag_original_vs_fixed_structural_contrast :
     groupSizeGuardedByTileId FixedAGPersistent.program = Bool.true := by
   decide +kernel
 
+/-- Quotation 7 (`FixedAGPull.program`, `#2582` Option (b) / `DL-176`): exact Option (b) factory
+parameter lift, rank query, distributed/sync call sequence `[T.get_block, T.sync_threads, T.st,
+T.sync_threads]`, exact `T.get_block` and `T.st` operands (`ag_buffer`, `src_rank`, `signal_buffer`,
+`signal_target`, `scope="sys"`, `sem="release"`), and remote-rank / thread-0 guards proved
+directly on the elaborated AST. Mutating any operand, scope/sem keyword, or barrier breaks this
+theorem. -/
+theorem ag_fixed_pull_extracted_exact :
+    hasOptionBLiftedSignalTarget FixedAGPull.program = Bool.true ∧
+    (programRankQueries FixedAGPull.program).map Prod.fst = [`T.get_rank] ∧
+    (programDistSyncCalls FixedAGPull.program).map Prod.fst =
+      [`T.get_block, `T.sync_threads, `T.st, `T.sync_threads] ∧
+    (programInvokes FixedAGPull.program).map Prod.fst =
+      [`T.get_block, `T.sync_threads, `T.st, `T.sync_threads] ∧
+    (programGetBlockCalls FixedAGPull.program).map summarizeGetBlockCall =
+      [⟨`T.get_block, some `ag_buffer, some `ag_buffer, some `src_rank⟩] ∧
+    (programStCalls FixedAGPull.program).map summarizeStCall =
+      [⟨`T.st, some `signal_buffer, some `signal_target, some "sys", some "release"⟩] ∧
+    pullGuardedBySrcNeLocal FixedAGPull.program = Bool.true ∧
+    stGuardedByTxZero FixedAGPull.program = Bool.true := by
+  decide +kernel
+
 /-! ## 5. Lowering Extracted Calls & Exact Link to `Kernels.lean` and `Contract.lean` -/
 
 /-- Lowering the extracted `T.get_rank()`, `T.wait_eq`, and `T.sync_threads()` calls from all four
@@ -431,6 +588,124 @@ theorem ag_gemm_extracted_calls_lower (p : Addr) (x : Args) (tx : TileLangSync.A
     rw [hbb]
   · change [TileLangSync.blockBarrier tx] = _
     rw [hbb]
+
+/-- Lowering the extracted `T.get_rank()`, `T.get_block`, `T.st(scope="sys", sem="release")`, and
+bracketing `T.sync_threads()` calls from `FixedAGPull.program` (`#2582` Option (b) / `DL-176`)
+directly through `Rows.TileScale.«get_rank»`, `Rows.TileScale.«get_block»`,
+`Scale.Mem.lower .tileScale71e7145 .st`, and signed `TileLangSync.blockBarrier`, matching
+`Kernels.rankQuery_eq_dl`, `Kernels.pullGetBlock_lower`, and `Kernels.pullSignalRelease_lower`. -/
+theorem ag_fixed_pull_extracted_calls_lower (src dst : List Addr) (h : src.length = dst.length)
+    (p : Addr) (x : Args) (tx : TileLangSync.Args)
+    {c : Cta} {g t : Nat} (hi : tx.issuer = .thread c g t)
+    (he : 0 < tx.epoch) (ht : 0 < tx.threads) (hw : tx.warps = (tx.threads + 31) / 32) :
+    (programRankQueries FixedAGPull.program).map (fun q => lowerExtractedRankQuery q x) =
+      [some (.events [])] ∧
+    (programGetBlockCalls FixedAGPull.program).map (fun b => lowerExtractedGetBlock b src dst x) =
+      [some (.lanes ((src.zip dst).map fun (s, d) =>
+        [.access .load s .plain, .access .store d .plain]))] ∧
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s p x) =
+      [some (.lanes [[.access .store p (.atomic .sys .release)]])] ∧
+    (programSyncStmts FixedAGPull.program).map (fun s => lowerExtractedSyncStmt s tx) =
+      [some (.barrier
+        (.bump ⟨.phase c (blockPhaseId tx.named tx.warps), .add, 1, .atomic .cta .release⟩)
+        (.wait (.phase c (blockPhaseId tx.named tx.warps)) .ge (tx.epoch * tx.threads)
+          (.atomic .cta .acquire)) Bool.false),
+       some (.barrier
+        (.bump ⟨.phase c (blockPhaseId tx.named tx.warps), .add, 1, .atomic .cta .release⟩)
+        (.wait (.phase c (blockPhaseId tx.named tx.warps)) .ge (tx.epoch * tx.threads)
+          (.atomic .cta .acquire)) Bool.false)] := by
+  have hbb := TileLangSync.blockBarrier_eq tx hi he ht hw
+  refine ⟨?_, ?_, rfl, ?_⟩
+  · change [Rows.TileScale.«get_rank».instantiate x] = [some (.events [])]
+    rw [(rankQuery_eq_dl x).1]
+  · change [Rows.TileScale.«get_block».instantiate { x with src, dst }] = _
+    rw [pullGetBlock_lower { x with src, dst } h]
+  · change [TileLangSync.blockBarrier tx, TileLangSync.blockBarrier tx] = _
+    rw [hbb]
+
+/-- Direct event-for-event link between the elaborated `FixedAGPull.program` (`#2582` Option (b) /
+`DL-176`) and the S4 producer `Contract.prodNext` in `agGemmLaunch` across every rank `r : Fin 2`,
+state `σ : DistState`, and loaded payload values `a0 a1 : Nat`:
+1. The lowered `T.get_block` lanes extracted from `FixedAGPull.program` literally equal the pair
+   of plain load+store transitions `.pLd0`/`.pSt0` and `.pLd1`/`.pSt1` of `prodAgent r`.
+2. The lowered `T.st(scope="sys", sem="release")` extracted from `FixedAGPull.program` literally
+   equals the `.pSig` event of `prodAgent r` in `fixedVariant` and `(fixedPullReliance ...).writer.2`
+   in `Kernels.lean`.
+3. `prodAgent r` starts at `.pLd0` in `agGemmLaunch fixedVariant`.
+4. The `T.st` event extracted from `FixedAGPull.program` and the `T.wait_eq` event extracted from
+   `FixedAGGemm.program` / `FixedAGPersistent.program` satisfy `SyncEdge` and `scopeConsistent`.
+5. Negative controls `origHostSignalVariant` (`.plain`) and `relaxedSignalVariant`
+   (`.atomic .sys .relaxed`) do NOT match the lowered `FixedAGPull.program` `T.st` event. -/
+theorem ag_fixed_pull_links_contract_prodNext (r : Fin 2) (σ : DistState) (a0 a1 : Nat) (x : Args) :
+    let q := otherRank r
+    let flag := sigAddr r.val q.val
+    let src := [agAddr q.val q.val 0, agAddr q.val q.val 1]
+    let dst := [agAddr r.val q.val 0, agAddr r.val q.val 1]
+    let payload := agAddr r.val q.val 0
+    -- (1) Extracted & lowered T.get_block lanes = prodAgent's .pLd0/.pSt0 and .pLd1/.pSt1 events
+    (programGetBlockCalls FixedAGPull.program).map (fun b => lowerExtractedGetBlock b src dst x) =
+      [some (.lanes
+        [ nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pLd0 σ) ++
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next (.pSt0 a0) σ),
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pLd1 σ) ++
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next (.pSt1 a1) σ) ])] ∧
+    -- (2) Extracted & lowered T.st(sys, release) = prodAgent's .pSig event in fixedVariant
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s flag x) =
+      [some (.lanes [nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pSig σ)])] ∧
+    -- (3) Same extracted store equals Kernels.fixedPullReliance's writer event
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s flag x) =
+      [some (.lanes [[(fixedPullReliance (prodAgent r) (gemmRemoteAgent r) flag payload).writer.2]])] ∧
+    -- (4) Producer start state in fixedVariant
+    (agGemmLaunch fixedVariant).start (prodAgent r) = some .pLd0 ∧
+    -- (5) Quotation-extracted producer T.st pairs with quotation-extracted consumer T.wait_eq
+    (∀ evP evG,
+      (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s flag x) =
+        [some (.lanes [[evP]])] →
+      (programWaitEqCalls FixedAGGemm.program).map (fun w => lowerExtractedWaitEqExplicit w flag x) =
+        [some (.events [evG])] →
+      SyncEdge .global payload (prodAgent r, evP) (gemmRemoteAgent r, evG) ∧
+      scopeConsistent .global [⟨payload, (prodAgent r, evP), (gemmRemoteAgent r, evG)⟩] = Bool.true) ∧
+    -- (6) Negative controls differ from the lowered FixedAGPull T.st(sys, release) event
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s flag x) ≠
+      [some (.lanes [nextEvents (prodNext origHostSignalVariant r .pSig)])] ∧
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s flag x) ≠
+      [some (.lanes [nextEvents (prodNext relaxedSignalVariant r .pSig)])] := by
+  have hget : (programGetBlockCalls FixedAGPull.program).map
+      (fun b => lowerExtractedGetBlock b
+        [agAddr (otherRank r).val (otherRank r).val 0, agAddr (otherRank r).val (otherRank r).val 1]
+        [agAddr r.val (otherRank r).val 0, agAddr r.val (otherRank r).val 1] x) =
+      [some (.lanes
+        [ nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pLd0 σ) ++
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next (.pSt0 a0) σ),
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pLd1 σ) ++
+          nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next (.pSt1 a1) σ) ])] := by
+    fin_cases r <;> rfl
+  have hst : (programStCalls FixedAGPull.program).map
+      (fun s => lowerExtractedStExplicit s (sigAddr r.val (otherRank r).val) x) =
+      [some (.lanes [nextEvents ((agGemmLaunch fixedVariant).program (prodAgent r) |>.next .pSig σ)])] := by
+    fin_cases r <;> rfl
+  refine ⟨hget, hst, rfl, ?_, ?_, ?_, ?_⟩
+  · fin_cases r <;> rfl
+  · intro evP evG hP hG
+    change [some (Instance.lanes [[.access .store (sigAddr r.val (otherRank r).val) (.atomic .sys .release)]])] =
+      [some (Instance.lanes [[evP]])] at hP
+    change [some (Instance.events [.wait (.word (sigAddr r.val (otherRank r).val)) .eq 1 (.atomic .sys .acquire)])] =
+      [some (Instance.events [evG])] at hG
+    injection hP with hP1; injection hP1 with hP2; injection hP2 with hP3; injection hP3 with hP4
+    injection hP4 with hP5
+    injection hG with hG1; injection hG1 with hG2; injection hG2 with hG3; injection hG3 with hG4
+    subst hP5; subst hG4
+    have hsc := fixed_pull_scopeConsistent (prodAgent r) (gemmRemoteAgent r)
+      (sigAddr r.val (otherRank r).val) (agAddr r.val (otherRank r).val 0) .global
+    exact ⟨hsc.2.1, hsc.2.2⟩
+  · intro hneq
+    change [some (Instance.lanes [[.access .store (sigAddr r.val (otherRank r).val) (.atomic .sys .release)]])] =
+      [some (Instance.lanes [[.access .store (sigAddr r.val (otherRank r).val) .plain]])] at hneq
+    cases hneq
+  · intro hneq
+    change [some (Instance.lanes [[.access .store (sigAddr r.val (otherRank r).val) (.atomic .sys .release)]])] =
+      [some (Instance.lanes [[.access .store (sigAddr r.val (otherRank r).val) (.atomic .sys .relaxed)]])] at hneq
+    cases hneq
 
 /-- Direct event-for-event link between the elaborated `FixedAGGemm.program` and
 `FixedAGPersistent.program` quotations and the S4 hand model `agGemmLaunch` in `Contract.lean`
@@ -501,11 +776,14 @@ theorem ag_quotations_link_contract_agGemmLaunch (r : Fin 2) (σ : DistState) (x
 
 /-! ## 6. Non-Vacuity Witness & Axiom/Trust Audit -/
 
-/-- Zero-binder non-vacuity witness instantiating the AG+GEMM quotation link across all six
-elaborating quotations and connecting to `agGemm_fixed_correct` and `neg_droppedWait_corrupts_output`. -/
+/-- Zero-binder non-vacuity witness instantiating the AG+GEMM quotation link across all seven
+elaborating quotations (including `FixedAGPull` under Option (b) / `DL-176`) and connecting to
+`agGemm_fixed_correct` and `neg_droppedWait_corrupts_output`. -/
 theorem ag_quotation_link_nonvacuous :
     let x : Args := { issuer := gemmRemoteAgent 0, cells := [], src := [], dst := [], word := sigAddr 0 1 }
     FixedAGReset.program = AGReset.program ∧
+    (programStCalls FixedAGPull.program).map (fun s => lowerExtractedStExplicit s (sigAddr 0 1) x) =
+      [some (.lanes [nextEvents ((agGemmLaunch fixedVariant).program (prodAgent 0) |>.next .pSig agInit)])] ∧
     (programWaitEqCalls FixedAGGemm.program).map (fun w => lowerExtractedWaitEqExplicit w (sigAddr 0 1) x) =
       [some (.events (nextEvents ((agGemmLaunch fixedVariant).program (gemmRemoteAgent 0) |>.next .gWait agInit)))] ∧
     (programWaitEqCalls FixedAGPersistent.program).map (fun w => lowerExtractedWaitEqExplicit w (sigAddr 0 1) x) =
@@ -519,17 +797,18 @@ theorem ag_quotation_link_nonvacuous :
         VeriTile.Dist.allGatherGemm fixtureATensor fixtureBTensor 0
           (finProdFinEquiv ((1 : Fin 2), (0 : Fin 1)), (0 : Fin 1), PUnit.unit)) :=
   ⟨ag_reset_quotations_exact.1,
+   (ag_fixed_pull_links_contract_prodNext 0 agInit 0 0 _).2.1,
    (ag_quotations_link_contract_agGemmLaunch 0 agInit _).1,
    (ag_quotations_link_contract_agGemmLaunch 0 agInit _).2.1,
    agGemm_fixed_correct.1,
    neg_droppedWait_corrupts_output⟩
 
-#axiomsClean ag_six_quotations_mode_and_noncoherent
+#axiomsClean ag_seven_quotations_mode_and_noncoherent
 /--
-info: Trust assumptions used by ag_six_quotations_mode_and_noncoherent:
+info: Trust assumptions used by ag_seven_quotations_mode_and_noncoherent:
   none
 -/
-#guard_msgs in #print_trust_assumptions ag_six_quotations_mode_and_noncoherent
+#guard_msgs in #print_trust_assumptions ag_seven_quotations_mode_and_noncoherent
 
 #axiomsClean ag_reset_quotations_exact
 /--
@@ -552,12 +831,33 @@ info: Trust assumptions used by ag_original_vs_fixed_structural_contrast:
 -/
 #guard_msgs in #print_trust_assumptions ag_original_vs_fixed_structural_contrast
 
+#axiomsClean ag_fixed_pull_extracted_exact
+/--
+info: Trust assumptions used by ag_fixed_pull_extracted_exact:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ag_fixed_pull_extracted_exact
+
 #axiomsClean ag_gemm_extracted_calls_lower
 /--
 info: Trust assumptions used by ag_gemm_extracted_calls_lower:
   none
 -/
 #guard_msgs in #print_trust_assumptions ag_gemm_extracted_calls_lower
+
+#axiomsClean ag_fixed_pull_extracted_calls_lower
+/--
+info: Trust assumptions used by ag_fixed_pull_extracted_calls_lower:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ag_fixed_pull_extracted_calls_lower
+
+#axiomsClean ag_fixed_pull_links_contract_prodNext
+/--
+info: Trust assumptions used by ag_fixed_pull_links_contract_prodNext:
+  none
+-/
+#guard_msgs in #print_trust_assumptions ag_fixed_pull_links_contract_prodNext
 
 #axiomsClean ag_quotations_link_contract_agGemmLaunch
 /--

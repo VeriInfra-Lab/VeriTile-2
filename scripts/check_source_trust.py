@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check DL-09's ledger census and generate the paper table (#1697).
 
-The default static check compares with the versioned 204-print snapshot.
+The default static check compares with the versioned print snapshot (204 distributed prints
+plus the generated-launch prints of K22–K28).
 After building the signed clients, independently replay the actual prints:
   python3 scripts/check_source_trust.py --probe > /tmp/source-trust.lean
   lake env lean /tmp/source-trust.lean > /tmp/source-trust.log
@@ -15,6 +16,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = [f"K{i}" for i in (*range(1, 20), 21)] + [f"D{i}" for i in range(1, 7)]
+# Generated-launch rows join after K21 once signed; only they may cite these clients (owner list 87 item 5).
+GENERATED = [f"K{i}" for i in range(22, 29)]
+GENERATED_MODULES = ("bench.tilelang.deepep_v1.", "bench.tilelang.deepep_v1_combine.")
+DISTRIBUTED = 204
 # Signed tutorial rows outside the 26-row census: K20 (owner list 80 item 9 (1)).
 OUTSIDE = {503, 504, 505}
 EXPORT = "documents/generated/SourceTrust.md"
@@ -35,7 +40,7 @@ def records(text, header):
 
 def clients(text):
     return {name: mod for name, mod, _, _ in records(text, "statement module sha256 signed")
-            if mod.startswith(("bench.dist.", "tests.lean.dist."))}
+            if mod.startswith(("bench.dist.", "tests.lean.dist.", *GENERATED_MODULES))}
 
 
 def probe(signed):
@@ -104,14 +109,18 @@ def check(table, snapshot, frozen, ledger, document, log=None):
             raise ValueError(f"unknown or duplicate source ID in {field}")
         return set(values)
 
-    prints, by_name = {}, {}
+    prints, by_name, generated = {}, {}, set()
+    modules = clients(frozen)
     for number, name, names in records(snapshot, "id statement printed_names"):
         if int(number) in prints or name in by_name:
             raise ValueError(f"duplicate snapshot entry {number} {name}")
         by_name[name] = names
         prints[int(number)] = set() if names == "none" else {alias[x] for x in names.split(",")}
-    if len(prints) != 204 or by_name.keys() != clients(frozen).keys():
-        raise ValueError("snapshot does not cover the 204 signed distributed clients")
+        if modules.get(name, "").startswith(GENERATED_MODULES):
+            generated.add(int(number))
+    if len(prints) - len(generated) != DISTRIBUTED or by_name.keys() != modules.keys():
+        raise ValueError(f"snapshot does not cover the {DISTRIBUTED} signed distributed clients "
+                         "and the generated-launch clients")
     if log is not None:
         actual = raw_prints(log)
         diff = sorted(n for n in by_name.keys() | actual.keys() if by_name.get(n) != actual.get(n))
@@ -124,13 +133,16 @@ def check(table, snapshot, frozen, ledger, document, log=None):
             raise ValueError(f"duplicate ledger row {key}")
         bodies[key] = body
     entries = records(table, "row signed_ids in_trust_print in_text_only contrast_only scope")
-    if [row[0] for row in entries] != ROWS:
-        raise ValueError("expected K1–K19, K21 and D1–D6 once in order")
+    keys = [row[0] for row in entries]
+    if keys != ROWS[:20] + [k for k in GENERATED if k in keys] + ROWS[20:]:
+        raise ValueError("expected K1–K19, K21, any of K22–K28 and D1–D6 once in order")
     covered = set()
     for key, ids, printed, text, contrast, note in entries:
         numbers = expand(ids)
         if not numbers or not note or "|" in note:
             raise ValueError(f"{key}: invalid signed scope or note")
+        if key not in GENERATED and numbers & generated:
+            raise ValueError(f"{key}: generated-launch clients {sorted(numbers & generated)} outside K22–K28")
         covered.update(numbers)
         # Groups `ids=names` are separated by ";" when IDs of one row print different names.
         expected = {}
@@ -196,13 +208,15 @@ def main(root=ROOT, argv=None):
     if args.probe:
         print(probe(clients((root / FROZEN).read_text())))
         return
-    result = render(check(*[(root / p).read_text() for p in (TABLE, SNAPSHOT, FROZEN, LEDGER, REGISTRY)],
-                          log=args.prints.read_text() if args.prints else None))
+    inputs = [(root / p).read_text() for p in (TABLE, SNAPSHOT, FROZEN, LEDGER, REGISTRY)]
+    entries = check(*inputs, log=args.prints.read_text() if args.prints else None)
+    result = render(entries)
     if args.write:
         (root / EXPORT).write_text(result)
     elif (root / EXPORT).read_text() != result:
         raise ValueError(f"stale {EXPORT}, run {parser.prog} --write")
-    print("Source trust: 26 ledger rows, 204 signed clients, paper table current")
+    print(f"Source trust: {len(entries)} ledger rows, {len(clients(inputs[2]))} signed clients, "
+          "paper table current")
 
 
 if __name__ == "__main__":
