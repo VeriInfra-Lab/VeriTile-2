@@ -5,6 +5,30 @@ import bench.tilelang.deepep_v1.GeneratedK23Sim
 UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed statement and no
 frozen definition, and changes no earlier statement: every declaration here is new, and every name
 starts with `k23S2`, `K23S2` or `genK23S2`.
+
+**§1. `genK23I2_hb74` on the committed run.** `genK23S2_first74` finds, from a patched `74` return
+of thread `tx`, the first patched `74` arrival of a thread `s < N` (no earlier arrival on
+`c114 r 0`) and an earlier occurrence of that thread (its patched `73` load), as the proof of
+`genK23I2_fold74` does. On round 91E's `N = 2` run (`genK23Sm_run74`) this gives every premise of
+`genK23I2_hb74` together at `r = 0`, `t = 1`, `tx = 2` (`genK23S2_hb74_sat`), and the edge fires
+(`genK23S2_hb74_fires`). `_hb87` and `_hb107` are not shown here: they need a run in which every
+CTA 0 thread of rank 0 makes its `DD:87` arrival, and the threads `tx < 2` then run their
+`DD:73`–`DD:86` segment on the column values.
+
+**§2. The DL-158 value equation (`K23S2Shfl`)**, the named premise the coordinator's tier-A decision
+gives `hch`, with its limits-row draft. `hch` itself is not proved here (see the hand-back).
+
+**§3–§5. Steps (a) and (b) of `hout`.**
+- (a) `k23S2_seg91_val`: the values the `DD:91`–`DD:97` segment leaves (the copy share and the four
+  clear shares, everything else unchanged).
+- (b), segment part: `genK23S2_seg75E` is `genK23_seg75_val` with exact cells (the truncation-only
+  `Inv73` is not enough for the post), and `genK23S2_seg75_diag` puts the exact sums
+  `∑ s' ≤ j, n s' d` in the diagonal column under `K23SmCountRange`.
+- (b), run part 1: `genK23S2_diag_pre`: from thread `(d, 0, d)`'s `DD:70` return to its rewrite, the
+  diagonal column holds the int32 cells of the counts.
+Not done: the run invariant that the diagonal column keeps the exact sums from the rewrite to the
+copy (no later `DD:66` store fires, no other segment writes it), steps (c)–(e), and the twin of
+`k23Wrap_implementsAll_mapped`.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
