@@ -2320,21 +2320,25 @@ private theorem k4LaunchOf_start_eq {p : Program} {stScope waitScope waitSem : S
     cases hc; exact k4InitNames_scoped r.val pid.val t.val
   rw [dif_pos hs]
 
-private theorem k4LaunchOf_start_none {p : Program}
+private theorem k4RawLaunchOf_start_none {p : Program}
     (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
     (w : CellWrites) {a : Agent} (hne : ∀ r pid t : Fin 4, a ≠ k4Thread r.val pid.val t.val) :
-    (k4LaunchOf p w).start a = none := by
+    (k4RawLaunchOf p w).start a = none := by
   have hth : k4ThreadsOf p a = none := by
     cases h : k4ThreadsOf p a with
     | none => rfl
     | some arg =>
       obtain ⟨r, pid, t, ha, _⟩ := (k4ThreadsOf_some_eq hargs).1 h
       exact absurd ha (hne r pid t)
-  have hraw : (k4RawLaunchOf p w).start a = none := by
-    unfold k4RawLaunchOf Nested.threadLaunchWithPutBlock Nested.threadLaunchWith Nested.threadLaunch
-      Scale.threadLaunch
-    dsimp only; cases Nested.uniformCheck (k4LaunchBodyOf p) <;> simp [hth]
-  simp [k4LaunchOf, hraw]
+  unfold k4RawLaunchOf Nested.threadLaunchWithPutBlock Nested.threadLaunchWith Nested.threadLaunch
+    Scale.threadLaunch
+  dsimp only; cases Nested.uniformCheck (k4LaunchBodyOf p) <;> simp [hth]
+
+private theorem k4LaunchOf_start_none {p : Program}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    (w : CellWrites) {a : Agent} (hne : ∀ r pid t : Fin 4, a ≠ k4Thread r.val pid.val t.val) :
+    (k4LaunchOf p w).start a = none := by
+  simp [k4LaunchOf, k4RawLaunchOf_start_none hargs w hne]
 
 private theorem k4LaunchOf_step_emit {p : Program}
     (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
@@ -2517,10 +2521,10 @@ private theorem k4Events_take_update_rv (sm wm : Dist.Mode) (init : DistState)
   unfold k4Events
   by_cases ht : t.val = 0
   · simp only [hpr, hrel, ht, ↓reduceIte, Bool.true_eq_false]
-    fin_cases j <;> simp [List.append_assoc, List.cons_append, List.nil_append, List.take_succ_cons,
+    fin_cases j <;> simp [List.cons_append, List.nil_append, List.take_succ_cons,
       List.take_zero, Function.update]
   · simp only [hpr, hrel, ht, ↓reduceIte, Bool.true_eq_false]
-    fin_cases j <;> simp [List.append_assoc, List.cons_append, List.nil_append, List.take_succ_cons,
+    fin_cases j <;> simp [List.cons_append, List.nil_append, List.take_succ_cons,
       List.take_zero, Function.update]
 
 private theorem k4Events_take_succ {sm wm : Dist.Mode} {init : DistState} {rv : Fin 4 → MemCell}
@@ -2554,7 +2558,7 @@ private theorem arrivals_eq_agentEmissions_countP {h : History}
       · subst hba
         have hfm : List.filterMap Occurrence.event? (.issued b em :: rest) =
             (b, em.event) :: List.filterMap Occurrence.event? rest := by
-          simp [List.filterMap_cons, Occurrence.event?, ho]
+          simp [Occurrence.event?, ho]
         have hae : agentEmissions b (.issued b em :: rest) = em :: agentEmissions b rest := by
           simp [agentEmissions]
         rw [hfm, hae, Trace.arrivals, List.countP_cons, List.countP_cons]
@@ -2562,7 +2566,7 @@ private theorem arrivals_eq_agentEmissions_countP {h : History}
         rw [ih hrest]; simp
       · have hfm : List.filterMap Occurrence.event? (.issued b em :: rest) =
             (b, em.event) :: List.filterMap Occurrence.event? rest := by
-          simp [List.filterMap_cons, Occurrence.event?, ho]
+          simp [Occurrence.event?, ho]
         have hae : agentEmissions a (.issued b em :: rest) = agentEmissions a rest := by
           simp [agentEmissions, hba]
         rw [hfm, hae, Trace.arrivals, List.countP_cons]
@@ -2605,28 +2609,28 @@ private theorem k4Events_arrivals_bound (sm wm : Dist.Mode) (init : DistState)
         · simp only [h1, hrel, h3, ↓reduceIte]
           rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ 11 ≤ k by omega) with
             rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-          all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
+          all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
           rw [htakeAll _ (by simp; omega)]
-          simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 8 < k by omega]
+          simp [List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 8 < k by omega]
         · simp only [h1, hrel, h3, ↓reduceIte]
           rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ 10 ≤ k by omega) with
             rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-          all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
+          all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
           rw [htakeAll _ (by simp; omega)]
-          simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 8 < k by omega]
+          simp [List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 8 < k by omega]
       · by_cases h3 : t.val = 0
         · simp only [h1, hrel, h3, ↓reduceIte]
           rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ k = 12 ∨ k = 13 ∨ 14 ≤ k by omega) with
             rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-          all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
+          all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
           rw [htakeAll _ (by simp; omega)]
-          simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 1 < k by omega, show 11 < k by omega]
+          simp [List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 1 < k by omega, show 11 < k by omega]
         · simp only [h1, hrel, h3, ↓reduceIte]
           rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ 12 ≤ k by omega) with
             rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-          all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
+          all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k4PhaseObj, Event.bump?]; done)
           rw [htakeAll _ (by simp; omega)]
-          simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 0 < k by omega, show 10 < k by omega]
+          simp [List.cons_append, List.nil_append, SyncCut.half, k4PhaseObj, Event.bump?, show 0 < k by omega, show 10 < k by omega]
   · simp only [hc, ↓reduceIte]
     rw [List.countP_eq_zero]
     intro em hmem
@@ -2634,10 +2638,10 @@ private theorem k4Events_arrivals_bound (sm wm : Dist.Mode) (init : DistState)
     unfold k4Events at hmem'
     simp only [k4PhaseObj] at hc
     split_ifs at hmem' <;>
-      (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+      (simp only [List.cons_append, List.nil_append, List.mem_cons,
         List.not_mem_nil, or_false] at hmem';
        rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-       simp [SyncCut.half, Event.bump?, hc, Ne.symm hc])
+       simp [SyncCut.half, Event.bump?, Ne.symm hc])
 
 private theorem k4_counter_value_of_shape {sm wm : Dist.Mode} {init : DistState} {h : History}
     (hsh : ∀ o ∈ h, match o with
@@ -2692,7 +2696,7 @@ private theorem k4_counter_value_of_shape {sm wm : Dist.Mode} {init : DistState}
         rcases ho with ⟨hact, hbump⟩
         have hfm : List.filterMap Occurrence.event? (.issued a em :: rest) =
             (a, em.event) :: List.filterMap Occurrence.event? rest := by
-          simp [List.filterMap_cons, Occurrence.event?, hact]
+          simp [Occurrence.event?, hact]
         have har : ∀ x, Trace.arrivals ((a, em.event) :: List.filterMap Occurrence.event? rest) x c =
             Trace.arrivals (List.filterMap Occurrence.event? rest) x c +
               if decide (a = x ∧ em.event.bump?.map Bump.counter = some c) then 1 else 0 := by
@@ -2700,17 +2704,17 @@ private theorem k4_counter_value_of_shape {sm wm : Dist.Mode} {init : DistState}
         rw [hfm, List.foldl_cons, har, har, har, har]
         cases hb : em.event.bump? with
         | none =>
-          simp only [hb, Option.map_none, reduceCtorEq, and_false, decide_false, Bool.false_eq_true,
+          simp only [Option.map_none, reduceCtorEq, and_false, decide_false, Bool.false_eq_true,
             ↓reduceIte, Nat.add_zero]
           exact ih hrest initV
         | some b =>
           by_cases hbc : b.counter = c
           · obtain ⟨hop, hamt, t, rfl⟩ := hbump b hb hbc
             have hstepV : b.op.apply initV b.amount = initV + 1 := by simp [hop, hamt, SignalOp.apply]
-            simp only [hb, hbc, ↓reduceIte, hstepV, Option.map_some, and_true]
+            simp only [hbc, ↓reduceIte, hstepV, Option.map_some, and_true]
             rw [ih hrest (initV + 1)]
             fin_cases t <;> (simp [k4Thread_eq_iff]; omega)
-          · simp only [hb, hbc, ↓reduceIte, Option.map_some, Option.some.injEq, and_false,
+          · simp only [hbc, ↓reduceIte, Option.map_some, Option.some.injEq, and_false,
               decide_false, Bool.false_eq_true, Nat.add_zero]
             exact ih hrest initV
   apply hstep (h.take n)
@@ -2734,11 +2738,11 @@ private theorem k4_counter_value_of_shape {sm wm : Dist.Mode} {init : DistState}
       simp only [k4PhaseObj, c, SyncCut.phaseObject, Counter.phase.injEq, Cta.mk.injEq, List.cons.injEq, and_true] at hpeq
       exact ⟨Fin.ext hpeq.1, Fin.ext hpeq.2⟩
     split_ifs at hmem' <;>
-      (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+      (simp only [List.cons_append, List.nil_append, List.mem_cons,
         List.not_mem_nil, or_false] at hmem';
        rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl)
     all_goals try (simp only [SyncCut.half, ↓reduceIte, Event.bump?, Option.some.injEq, reduceCtorEq] at hb; done)
-    all_goals (simp only [SyncCut.half, ↓reduceIte, Event.bump?, Option.some.injEq, reduceCtorEq] at hb; subst hb; obtain ⟨rfl, rfl⟩ := hphaseEq hbc; exact ⟨rfl, rfl, t', rfl⟩)
+    all_goals (simp only [SyncCut.half, ↓reduceIte, Event.bump?, Option.some.injEq] at hb; subst hb; obtain ⟨rfl, rfl⟩ := hphaseEq hbc; exact ⟨rfl, rfl, t', rfl⟩)
 
 private def isReadyCur (a : Agent) (c : Cursor) (cur : Option (Dist.Cursor K4PC)) : Prop :=
   ∃ hs, cur = some (.ready (K4PC.mk a (.ok c) hs))
@@ -3090,7 +3094,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
     subst code
     -- Every reachable thread with `pc ≠ none` is one of `k4Thread r pid t`
     have hthr : ∃ r pid t : Fin 4, a = k4Thread r.val pid.val t.val := by
-      by_contra hnone; push_neg at hnone
+      by_contra hnone; push Not at hnone
       rw [inv.nonThreadNone a hnone] at atPC; cases atPC
     obtain ⟨r, pid, t, rfl⟩ := hthr
     obtain ⟨k, rv, hkle, hem, hcur, hrv⟩ := inv.threadOk r pid t
@@ -3649,7 +3653,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
           · match k, hge with | _ + 13, _ => exact False.elim hcur
   | @fire a h tl kf final values atPC owned events =>
     have hthr : ∃ r pid t : Fin 4, a = k4Thread r.val pid.val t.val := by
-      by_contra hnone; push_neg at hnone
+      by_contra hnone; push Not at hnone
       rw [inv.nonThreadNone a hnone] at atPC; cases atPC
     obtain ⟨r, pid, t, rfl⟩ := hthr
     obtain ⟨k, rv, hkle, hem, hcur, hrv⟩ := inv.threadOk r pid t
@@ -4064,7 +4068,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                 subst hk
                 obtain ⟨hs, hkf'⟩ := hkf values
                 unfold K4ThreadCursor; simp only [hpr, hrel, ↓reduceIte]
-                fin_cases j <;> (simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
+                fin_cases j <;> (simp only [Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
               apply rebuild _ rv hhist hp rfl rfl hlenLT hgetEm hnextCur
                 (fun _ h => by rw [hrel] at h; cases h)
                 (preserveDBD _ hhist (Or.inr (Or.inr (by omega))))
@@ -4203,10 +4207,10 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                 rw [Machine.trace, arrivals_eq_agentEmissions_countP hshS, hemu, k4Events_arrivals_bound, List.length_take, Nat.min_eq_left hkule]
                 simp [hpr, hrel]
               have h0 := hbound 0; have h1 := hbound 1; have h2 := hbound 2; have h3 := hbound 3
-              simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, ↓reduceIte] at h0 h1 h2 h3
+              simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl] at h0 h1 h2 h3
               have hsum := hwb.2
               rw [h0, h1, h2, h3] at hsum
-              intro v; fin_cases v <;> (simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl]; split_ifs at hsum <;> first | omega | assumption)
+              intro v; fin_cases v <;> (split_ifs at hsum <;> omega)
             have hDBD : ∀ r' pid' : Fin 4, pid' ≠ r' → k4IsRelay r'.val pid'.val = Bool.false →
                 (∃ u : Fin 4, 9 < (agentEmissions (k4Thread r'.val pid'.val u.val) final.history).length) →
                 ∀ v : Fin 4, 8 < (agentEmissions (k4Thread r'.val pid'.val v.val) final.history).length := by
@@ -4236,6 +4240,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
         · -- `k = 10`: direct sender `t = 0` flag store (`flagAddr pid r = 11`)
           by_cases ht0 : t.val = 0
           · have htEq : t = 0 := Fin.ext ht0; subst htEq
+            simp only [Fin.val_zero] at hlenSelf
             simp only [Fin.val_zero, ↓reduceIte] at atPC hcur
             rcases hcur with ⟨_, hEq⟩ | ⟨kf', hEq, hkf⟩
             · rw [atPC] at hEq; cases hEq
@@ -4281,7 +4286,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                   · rw [hput, w.read_other _ _ _ _ heqF, inv.memFlagDirect src dst h1 h2, hlenMono _ hhist]
                     have hneT : k4Thread r.val pid.val 0 ≠ k4Thread src.val dst.val 0 := by
                       intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; exact heqF (by rw [hr', hp'])
-                    simp [Fin.val_zero, hneT]
+                    simp [hneT]
                 · intro r' pid' hrel'
                   have hneF : flagAddr (k4Peer r'.val pid'.val) (k4Seg r'.val pid'.val) ≠ flagAddr pid.val r.val := by
                     intro h; rw [flagAddr_eq_iff] at h
@@ -4290,7 +4295,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                   rw [hput, w.read_other _ _ _ _ hneF, inv.memFlagRelay r' pid' hrel', hlenMono _ hhist]
                   have hneT : k4Thread r.val pid.val 0 ≠ k4Thread r'.val pid'.val 0 := by
                     intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; rw [hr', hp', hrel'] at hrel; cases hrel
-                  simp [Fin.val_zero, hneT]
+                  simp [hneT]
           · simp only [ht0, ↓reduceIte] at hcur; rcases hcur with ⟨_, hEq⟩ | hEq <;> (rw [atPC] at hEq; cases hEq)
         · by_cases ht0 : t.val = 0
           · have htEq : t = 0 := Fin.ext ht0; subst htEq
@@ -4353,14 +4358,14 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                 simp only [Fin.val_zero, ↓reduceIte] at hk hkf' ⊢
                 rw [hk]
                 fin_cases j <;> (
-                  simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, rv', Function.update_self] at hkf' ⊢
+                  simp only [Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, rv'] at hkf' ⊢
                   cases hts : PutCut.toScalar cell with
                   | none => rw [hts] at hkf'; obtain ⟨e, hs, he⟩ := hkf'; right; exact ⟨hts, e, hs, by rw [hv', he]⟩
                   | some sv => rw [hts] at hkf'; obtain ⟨hs, he⟩ := hkf'; left; exact ⟨sv, hts, Or.inl ⟨hs, by rw [hv', he]⟩⟩)
               · simp only [ht0, ↓reduceIte] at hk hkf' ⊢
                 rw [hk]
                 fin_cases j <;> (
-                  simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, rv', Function.update_self] at hkf' ⊢
+                  simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, rv'] at hkf' ⊢
                   cases hts : PutCut.toScalar cell with
                   | none => rw [hts] at hkf'; obtain ⟨e, hs, he⟩ := hkf'; right; exact ⟨hts, e, hs, by rw [hv', he]⟩
                   | some sv => rw [hts] at hkf'; obtain ⟨hs, he⟩ := hkf'; left; exact ⟨sv, hts, Or.inl ⟨hs, by rw [hv', he]⟩⟩)
@@ -4368,7 +4373,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
               (fun _ _ h => by rw [hrelT] at h; cases h)
               (fun j' _ => by split_ifs at hk ⊢ <;> omega)
               (fun _ h _ => by rw [hrelT] at h; cases h)
-              (fun _ _ => by split_ifs at hk <;> omega)
+              (fun _ _ => by split_ifs at hk; omega)
             exact rebuild _ rv' hhist hp rfl htakeEq hlenLT hgetEm hnc hrv'
               (preserveDBD _ hhist (Or.inr (Or.inl hrelT)))
               (preserveRBD _ hhist (Or.inr (by split_ifs at hk ⊢ <;> omega)))
@@ -4414,10 +4419,10 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                 · have htEq : t = 0 := Fin.ext ht0; subst htEq
                   simp only [Fin.val_zero, ↓reduceIte] at hk hnextEq hkf' ⊢
                   rw [hk]
-                  fin_cases j <;> (simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
+                  fin_cases j <;> (simp only [Fin.val_two, show (3 : Fin 4).val = 3 from rfl, Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
                 · simp only [ht0, ↓reduceIte] at hk hnextEq hkf' ⊢
                   rw [hk]
-                  fin_cases j <;> (simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
+                  fin_cases j <;> (simp only [Nat.reduceAdd, Nat.reduceMul, Nat.reduceLT, ↓reduceIte] at hnextEq ⊢; subst hnextEq; left; exact ⟨hs, by rw [hkf']⟩)
               apply rebuild _ rv hhist hp rfl rfl hlenLT hgetEm hnc
                 (fun hf _ j' hj' => hrv hf hrelT j' (by split_ifs at hk hj' ⊢ <;> omega))
                 (preserveDBD _ hhist (Or.inr (Or.inl hrelT)))
@@ -4498,7 +4503,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
             (fun _ _ h => by rw [hrelT] at h; cases h)
             (fun _ _ => by split_ifs at hk ⊢ <;> omega)
             (fun _ h _ => by rw [hrelT] at h; cases h)
-            (fun _ _ => by split_ifs at hk <;> omega)
+            (fun _ _ => by split_ifs at hk; omega)
           have hshS : ∀ o ∈ s.history, match o with | .segment _ _ _ => True | .issued a em => em.actor = a | .delivered .. => False := fun o ho => by
             have hs := inv.histShape o ho; cases o with | segment => trivial | issued => exact hs.1 | delivered => exact False.elim hs
           have harrAll : ∀ v : Fin 4, (if v.val = 0 then 1 else 0) < (agentEmissions (k4Thread r.val pid.val v.val) s.history).length := by
@@ -4524,8 +4529,8 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
               rw [h0, h1, h2, h3] at hsum
               intro v
               fin_cases v <;>
-                (simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl, Nat.reduceEqDiff, ↓reduceIte];
-                 split_ifs at hsum <;> first | omega | assumption)
+                (simp only [Nat.reduceEqDiff, ↓reduceIte];
+                 split_ifs at hsum <;> omega)
           have hRBD : ∀ r' pid' : Fin 4, k4IsRelay r'.val pid'.val = Bool.true →
               (∃ u : Fin 4, (if u.val = 0 then 2 else 1) < (agentEmissions (k4Thread r'.val pid'.val u.val) final.history).length) →
               ∀ v : Fin 4, (if v.val = 0 then 1 else 0) < (agentEmissions (k4Thread r'.val pid'.val v.val) final.history).length := by
@@ -4626,7 +4631,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                       rw [hlenMono _ hhist] at hpos
                       have hneT : k4Thread r.val pid.val 0 ≠ k4Thread r'.val pid'.val 0 := by
                         intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; exact hcp ⟨Fin.ext hr'.symm, Fin.ext hp'.symm⟩
-                      simp only [Fin.val_zero, hneT, ↓reduceIte, Nat.add_zero] at hpos; exact hpos
+                      simp only [hneT, ↓reduceIte, Nat.add_zero] at hpos; exact hpos
                     have h10 := inv.relayWaitImpliesHop1 hfFresh r' pid' h1 hpos'
                     rw [hlenMono _ hhist]; omega
                 apply rebuild _ rv hhist hp rfl rfl (by unfold k4Events; simp [hpr, hrel]) (by unfold k4Events; simp [hpr, hrel])
@@ -4690,7 +4695,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                   rw [hlenMono _ hhist] at hlt
                   have hneT : k4Thread r.val pid.val 0 ≠ k4Thread src.val dst.val t'.val := by
                     intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; rw [hr', hp', h2] at hrelT; cases hrelT
-                  simp only [Fin.val_zero, hneT, ↓reduceIte, Nat.add_zero] at hlt; exact hlt
+                  simp only [hneT, ↓reduceIte, Nat.add_zero] at hlt; exact hlt
                 · intro hf r' pid' hrel' t' j' hlt
                   rw [hput, w.read_other _ _ _ _ (bufAddr_ne_flagAddr _ _ _ _)]
                   apply inv.memRelay hf r' pid' hrel' t' j'
@@ -4701,7 +4706,7 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                     have : pid' = pid := Fin.ext hp'.symm; subst this
                     have : t' = 0 := Fin.ext ht'.symm; subst this
                     simp only [Fin.val_zero, ↓reduceIte, hlenSelf] at hlt ⊢; omega
-                  · simp only [Fin.val_zero, heqT, ↓reduceIte, Nat.add_zero] at hlt; exact hlt
+                  · simp only [heqT, ↓reduceIte, Nat.add_zero] at hlt; exact hlt
                 · intro src dst h1 h2
                   have hneF : flagAddr dst.val src.val ≠ flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val) := by
                     intro h; rw [flagAddr_eq_iff] at h
@@ -4710,17 +4715,17 @@ private theorem k4StateInv_step {p : Program} {stScope waitScope waitSem : Strin
                   rw [hput, w.read_other _ _ _ _ hneF, inv.memFlagDirect src dst h1 h2, hlenMono _ hhist]
                   have hneT : k4Thread r.val pid.val 0 ≠ k4Thread src.val dst.val 0 := by
                     intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; rw [hr', hp', h2] at hrelT; cases hrelT
-                  simp [Fin.val_zero, hneT]
+                  simp [hneT]
                 · intro r' pid' hrel'
                   by_cases heqF : flagAddr (k4Peer r'.val pid'.val) (k4Seg r'.val pid'.val) = flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)
                   · rw [flagAddr_eq_iff] at heqF
                     obtain ⟨hr', hp'⟩ := k4_relay_unique hrel' hrelT heqF.1 heqF.2
                     subst hr'; subst hp'
-                    rw [hput, w.read_same, hlenMono _ hhist]; simp only [Fin.val_zero, ↓reduceIte, hlenSelf]; rfl
+                    rw [hput, w.read_same, hlenMono _ hhist]; simp only [↓reduceIte, hlenSelf]; rfl
                   · rw [hput, w.read_other _ _ _ _ heqF, inv.memFlagRelay r' pid' hrel', hlenMono _ hhist]
                     have hneT : k4Thread r.val pid.val 0 ≠ k4Thread r'.val pid'.val 0 := by
                       intro h; obtain ⟨hr', hp', _⟩ := k4Thread_eq_iff.1 h; exact heqF (by rw [hr', hp'])
-                    simp [Fin.val_zero, hneT]
+                    simp [hneT]
           · rcases hcur with ⟨_, hEq⟩ | hEq <;> (rw [atPC] at hEq; cases hEq)
           · obtain ⟨m, rfl⟩ : ∃ m, k = m + 15 := ⟨k - 15, by omega⟩; exact False.elim hcur
         · -- Hop-2 Relay `t ≠ 0`
@@ -4790,7 +4795,7 @@ private theorem agentEmissions_take_prefix (a : Agent) (h : History) (n : Nat) :
     agentEmissions a (h.take n) = (agentEmissions a h).take (agentEmissions a (h.take n)).length := by
   have hsplit : h = h.take n ++ h.drop n := (List.take_append_drop n h).symm
   conv_rhs => rw [hsplit, agentEmissions_append]
-  simp [List.take_left]
+  simp
 
 private theorem agentEmissions_mem_of_getElem? {a : Agent} {h : History} {idx : Nat} {em : Emission}
     (hidx : h[idx]? = some (.issued a em)) :
@@ -4848,7 +4853,7 @@ private theorem agentEmissions_getElem?_exists_index {a : Agent} {h : History} {
         exact ⟨idx + 1, hidx, by simp only [agentEmissions, List.take_succ_cons, List.filterMap_cons, hba, ↓reduceIte]; exact hlen⟩
 
 private theorem agentEmissions_mono_index {a : Agent} {h : History} {i j : Nat} {e1 e2 : Emission}
-    (hi : h[i]? = some (.issued a e1)) (hj : h[j]? = some (.issued a e2))
+    (_ : h[i]? = some (.issued a e1)) (_ : h[j]? = some (.issued a e2))
     (hlt : (agentEmissions a (h.take i)).length < (agentEmissions a (h.take j)).length) :
     i < j := by
   by_contra hge
@@ -4979,28 +4984,28 @@ private theorem k4StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
             simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inl ⟨h1, hrel, rfl⟩)⟩
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
             simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inl ⟨h1, hrel, rfl⟩)⟩
         · have hrelT : k4IsRelay r.val pid.val = Bool.true := Bool.eq_true_of_not_eq_false hrel
           by_cases h3 : t.val = 0
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
             · simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inr ⟨h1, hrelT, Or.inl (by simp [h3])⟩)⟩
             · simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inr ⟨h1, hrelT, Or.inr (by simp [h3])⟩)⟩
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
             · simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inr ⟨h1, hrelT, Or.inl (by simp [h3])⟩)⟩
             · simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, by rw [hbc], Or.inr (Or.inr ⟨h1, hrelT, Or.inr (by simp [h3])⟩)⟩
     rcases hcases with ⟨rfl, rfl, hcase⟩
@@ -5056,29 +5061,29 @@ private theorem k4StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
             simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inl ⟨h1, hrel, rfl, rfl⟩)⟩
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
             simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inl ⟨h1, hrel, rfl, rfl⟩)⟩
         · have hrelT : k4IsRelay r.val pid.val = Bool.true := Bool.eq_true_of_not_eq_false hrel
           by_cases h3 : t.val = 0
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
             · simp at hev; rcases hev with ⟨rfl, _, _, _⟩; simp [k4LaunchOf, k4Roster] at hrm
             · simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨h1, hrelT, Or.inl ⟨by simp [h3], rfl⟩⟩)⟩
             · simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨h1, hrelT, Or.inr ⟨by simp [h3], rfl⟩⟩)⟩
           · simp only [h1, hrel, h3, ↓reduceIte] at hgetEv
             rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
             all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
-            all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
-            all_goals (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+            all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+            all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
             · simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨h1, hrelT, Or.inl ⟨by simp [h3], rfl⟩⟩)⟩
             · simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨h1, hrelT, Or.inr ⟨by simp [h3], rfl⟩⟩)⟩
     rcases hcases with ⟨rfl, rfl, hcase⟩
@@ -5097,20 +5102,20 @@ private theorem k4StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
         rw [harrPre, hposEq]; by_cases ht : t.val = 0 <;> simp [h1, hrelT, ht]
       exact ⟨hmemT, rfl, by rw [harr2]; decide, by simp [harr2]⟩
 
-set_option maxHeartbeats 800000 in
-/-- **`SoundLaunch` for the shared-frontend K4 launch (`k4Launch w`):**
-unconditionally discharges all 7 `SoundLaunch` obligations including multi-round `RosterDiscipline`
-on the rostered 4-thread `T.sync_threads()` CTA barriers (including Hop-2 Relay's 2nd barrier round!). -/
-theorem k4_soundLaunch (w : CellWrites) : SoundLaunch (k4Launch w) where
-  localNext := k4LaunchOf_localNext k4Spec w
-  footprints := k4LaunchOf_footprints k4Args_ofProgram w
-  pidLength := k4LaunchOf_pidLength k4Args_ofProgram w
-  groups := k4LaunchOf_groups k4Spec w
+private theorem k4LaunchOf_soundLaunch {p : Program} (w : CellWrites)
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    (hstart : ∀ r pid t : Fin 4, (k4RawLaunchOf p w).start (k4Thread r.val pid.val t.val) =
+      some (.ok (k4InitCur "sys" "sys" "acquire" r.val pid.val t.val))) :
+    SoundLaunch (k4LaunchOf p w) where
+  localNext := k4LaunchOf_localNext p w
+  footprints := k4LaunchOf_footprints hargs w
+  pidLength := k4LaunchOf_pidLength hargs w
+  groups := k4LaunchOf_groups p w
   nestedPath := by
     intro init cs f run x hx y hy a hpx hpy
     have inv := k4StateInv_run (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
       (sm := .atomic .sys .release) (wm := .atomic .sys .acquire) w init
-      k4Args_ofProgram (k4Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run
+      hargs hstart (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run
     have hown : ∀ o ∈ f.history, o.program? = some a → o.owner = a := by
       intro o ho hpo
       have hs := inv.histShape o ho
@@ -5119,12 +5124,12 @@ theorem k4_soundLaunch (w : CellWrites) : SoundLaunch (k4Launch w) where
       | issued b em => simp [Occurrence.program?] at hpo; subst hpo; exact hs.1
       | delivered _ _ _ => exact False.elim hs
     rw [hown x hx hpx, hown y hy hpy]
-    left; cases a <;> simp [Agent.within]
+    exact Or.inl (by cases a <;> simp [Agent.within, Agent.cta?, Agent.rankOf])
   uniqueThreadPath := by
     intro init cs f run x hx y hy c g t hox hoy a b hpx hpy
     have inv := k4StateInv_run (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
       (sm := .atomic .sys .release) (wm := .atomic .sys .acquire) w init
-      k4Args_ofProgram (k4Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run
+      hargs hstart (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run
     have hown : ∀ o ∈ f.history, ∀ u, o.program? = some u → o.owner = u := by
       intro o ho u hpo
       have hs := inv.histShape o ho
@@ -5135,9 +5140,15 @@ theorem k4_soundLaunch (w : CellWrites) : SoundLaunch (k4Launch w) where
     rw [← hown x hx a hpx, hox, ← hoy, hown y hy b hpy]
   rosters := by
     intro init cs f run
-    exact k4StateInv_rosterDiscipline (p := k4Spec) (k4StateInv_run (stScope := "sys") (waitScope := "sys")
+    exact k4StateInv_rosterDiscipline (p := p) (k4StateInv_run (stScope := "sys") (waitScope := "sys")
       (waitSem := "acquire") (sm := .atomic .sys .release) (wm := .atomic .sys .acquire) w init
-      k4Args_ofProgram (k4Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run)
+      hargs hstart (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run)
+
+/-- **`SoundLaunch` for the shared-frontend K4 launch (`k4Launch w`):**
+unconditionally discharges all 7 `SoundLaunch` obligations including multi-round `RosterDiscipline`
+on the rostered 4-thread `T.sync_threads()` CTA barriers (including Hop-2 Relay's 2nd barrier round!). -/
+theorem k4_soundLaunch (w : CellWrites) : SoundLaunch (k4Launch w) :=
+  k4LaunchOf_soundLaunch w k4Args_ofProgram (k4Start_repaired w)
 
 
 /-! ## 7. S7 AllGather Bridge, 2-Hop Relay `HB`, `DRF`, `NoFault`, and Universal Postcondition -/
@@ -5162,21 +5173,21 @@ private theorem k4_access_char {stScope waitScope waitSem : String} {sm wm : Dis
     (hacc : x.access p ak mode) :
     ∃ r pid t : Fin 4, x.owner = k4Thread r.val pid.val t.val ∧
       x.program? = some (k4Thread r.val pid.val t.val) ∧
-      ((pid = r ∧ t ≠ r ∧ ak = .load ∧ mode = wm ∧ p = flagAddr r.val t.val) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ ak = .load ∧ mode = .plain ∧
-         ∃ j : Fin 4, p = bufAddr r.val (r.val * 16 + (4 * t.val + j.val))) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ ak = .store ∧ mode = .plain ∧
-         ∃ j : Fin 4, p = bufAddr pid.val (r.val * 16 + (4 * t.val + j.val))) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ t.val = 0 ∧ ak = .store ∧ mode = sm ∧
-         p = flagAddr pid.val r.val) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ t.val = 0 ∧ ak = .load ∧ mode = wm ∧
-         p = flagAddr r.val (k4Seg r.val pid.val)) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ ak = .load ∧ mode = .plain ∧
-         ∃ j : Fin 4, p = bufAddr r.val (k4Seg r.val pid.val * 16 + (4 * t.val + j.val))) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ ak = .store ∧ mode = .plain ∧
-         ∃ j : Fin 4, p = bufAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val * 16 + (4 * t.val + j.val))) ∨
-       (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ t.val = 0 ∧ ak = .store ∧ mode = sm ∧
-         p = flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val))) := by
+      ((((pid = r ∧ t ≠ r ∧ ak = .load ∧ mode = wm ∧ p = flagAddr r.val t.val) ∨
+        (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ ak = .load ∧ mode = .plain ∧
+          ∃ j : Fin 4, p = bufAddr r.val (r.val * 16 + (4 * t.val + j.val)))) ∨
+       ((pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ ak = .store ∧ mode = .plain ∧
+          ∃ j : Fin 4, p = bufAddr pid.val (r.val * 16 + (4 * t.val + j.val))) ∨
+        (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.false ∧ t.val = 0 ∧ ak = .store ∧ mode = sm ∧
+          p = flagAddr pid.val r.val))) ∨
+      (((pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ t.val = 0 ∧ ak = .load ∧ mode = wm ∧
+          p = flagAddr r.val (k4Seg r.val pid.val)) ∨
+        (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ ak = .load ∧ mode = .plain ∧
+          ∃ j : Fin 4, p = bufAddr r.val (k4Seg r.val pid.val * 16 + (4 * t.val + j.val)))) ∨
+       ((pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ ak = .store ∧ mode = .plain ∧
+          ∃ j : Fin 4, p = bufAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val * 16 + (4 * t.val + j.val))) ∨
+        (pid ≠ r ∧ k4IsRelay r.val pid.val = Bool.true ∧ t.val = 0 ∧ ak = .store ∧ mode = sm ∧
+          p = flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val))))) := by
   have hsh := inv.histShape x hx
   cases x with
   | segment a rd wr =>
@@ -5200,68 +5211,68 @@ private theorem k4_access_char {stScope waitScope waitSem : String} {sm wm : Dis
       · simp only [hpr, htr, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hmem'
         rcases hmem' with rfl | rfl | rfl
         · simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
-          rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl ⟨hpr, htr, rfl, rfl, rfl⟩
+          rcases hacc with ⟨rfl, rfl, rfl⟩; exact Or.inl (Or.inl (Or.inl ⟨hpr, htr, rfl, rfl, rfl⟩))
         · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
         · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses] at hacc
     · by_cases hrel : k4IsRelay r.val pid.val = Bool.false
       · by_cases ht0 : t.val = 0
-        · simp only [hpr, hrel, ht0, ↓reduceIte, List.append_assoc, List.cons_append, List.nil_append,
+        · simp only [hpr, hrel, ht0, ↓reduceIte, List.cons_append, List.nil_append,
             List.mem_cons, List.not_mem_nil, or_false] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
           all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, by rw [ht0]; rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, by rw [ht0]; rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, by rw [ht0]; rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, by rw [ht0]; rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, by rw [ht0]; rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, by rw [ht0]; rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, by rw [ht0]; rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, by rw [ht0]; rfl⟩))
-          · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrel, ht0, rfl, rfl, rfl⟩)))
-        · simp only [hpr, hrel, ht0, ↓reduceIte, List.append_assoc, List.cons_append, List.nil_append,
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 0, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 1, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 2, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 3, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, by rw [ht0]; rfl⟩))
+          · exact Or.inl (Or.inr (Or.inr ⟨hpr, hrel, ht0, rfl, rfl, rfl⟩))
+        · simp only [hpr, hrel, ht0, ↓reduceIte, List.cons_append, List.nil_append,
             List.mem_cons, List.not_mem_nil, or_false] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
           all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, rfl⟩))
-          · exact Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 0, rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 0, rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 1, rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 1, rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 2, rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 2, rfl⟩))
+          · exact Or.inl (Or.inl (Or.inr ⟨hpr, hrel, rfl, rfl, 3, rfl⟩))
+          · exact Or.inl (Or.inr (Or.inl ⟨hpr, hrel, rfl, rfl, 3, rfl⟩))
       · have hrelT : k4IsRelay r.val pid.val = Bool.true := Bool.eq_true_of_not_eq_false hrel
         by_cases ht0 : t.val = 0
-        · simp only [hpr, hrel, ht0, ↓reduceIte] at hmem'
+        · simp only [hpr, hrelT, Bool.true_eq_false, ht0, ↓reduceIte] at hmem'
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
           all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, ht0, rfl, rfl, rfl⟩))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, by rw [ht0]; rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, by rw [ht0]; rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, by rw [ht0]; rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, by rw [ht0]; rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, by rw [ht0]; rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, by rw [ht0]; rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, by rw [ht0]; rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, by rw [ht0]; rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hpr, hrelT, ht0, rfl, rfl, rfl⟩))))))
-        · simp only [hpr, hrel, ht0, ↓reduceIte] at hmem'
+          · exact Or.inr (Or.inl (Or.inl ⟨hpr, hrelT, ht0, rfl, rfl, rfl⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 0, by rw [ht0]⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, by rw [ht0]⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 1, by rw [ht0]⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, by rw [ht0]⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 2, by rw [ht0]⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, by rw [ht0]⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 3, by rw [ht0]⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, by rw [ht0]⟩))
+          · exact Or.inr (Or.inr (Or.inr ⟨hpr, hrelT, ht0, rfl, rfl, rfl⟩))
+        · simp only [hpr, hrelT, Bool.true_eq_false, ht0, ↓reduceIte] at hmem'
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
           all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, rfl⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, rfl⟩)))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, rfl⟩))))))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 0, rfl⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 0, rfl⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 1, rfl⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 1, rfl⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 2, rfl⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 2, rfl⟩))
+          · exact Or.inr (Or.inl (Or.inr ⟨hpr, hrelT, rfl, rfl, 3, rfl⟩))
+          · exact Or.inr (Or.inr (Or.inl ⟨hpr, hrelT, rfl, rfl, 3, rfl⟩))
 
 /-- Helper: every `step.fire` in a reachable K4 state has `tl = []` (singleton emissions). -/
 private theorem k4StateInv_fire_singleton {stScope waitScope waitSem : String} {sm wm : Dist.Mode}
@@ -5313,7 +5324,6 @@ private theorem k4StateInv_fire_singleton {stScope waitScope waitSem : String} {
         simp only [h1, hrel, Fin.val_zero, ↓reduceIte] at atPC hcur
         rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
         all_goals try (rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur)
-        all_goals try exact False.elim hcur
         all_goals try (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; cases hc <;> rfl))
         all_goals try (rcases hcur with ⟨_, _, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, _, _, hc⟩ <;> (rw [atPC] at hc; cases hc <;> rfl))
         rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)
@@ -5478,7 +5488,7 @@ private theorem k4_b1_wait_implies_counter_ge4 (w : CellWrites) (init : DistStat
             dsimp [SyncCut.half, SyncCut.phaseObject] at hf
             cases hf with
             | wait _ _ _ _ _ old hread hena =>
-              simp only [Machine.count?, Cmp.holds, Launch.initialCount, k4Launch, k4LaunchOf,
+              simp only [Machine.count?, Cmp.holds, k4Launch, k4LaunchOf,
                 Option.some.injEq] at hread hena
               subst hread
               simpa [k4PhaseObj, SyncCut.phaseObject, Machine.trace] using hena
@@ -5559,14 +5569,14 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
             by_contra hle
             by_cases hv0 : v.val = 0 <;> simp only [hv0, ↓reduceIte] at hle hv2 <;> (split_ifs at hv2 <;> omega)
           have hle1 : lv ≤ (agentEmissions (k4Thread r.val pid.val v.val) (f.history.take n)).length := Nat.min_le_left _ _
-          by_cases hv0 : v.val = 0 <;> simp [hv0] at this ⊢ <;> omega
+          by_cases hv0 : v.val = 0 <;> (simp only [hv0, ↓reduceIte] at this hle1 ⊢; omega)
         have hgetWt1 : (agentEmissions (k4Thread r.val pid.val v.val) (f.history.take n))[if v.val = 0 then 2 else 1]? =
             some ⟨k4Thread r.val pid.val v.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 1, .noValue⟩ := by
           rw [agentEmissions_take_prefix, hemv, List.take_take, List.getElem?_take_of_lt (by
             have : (if v.val = 0 then 11 else 10) < lv := by
               by_contra hle
               by_cases hv0 : v.val = 0 <;> simp only [hv0, ↓reduceIte] at hle hv2 <;> (split_ifs at hv2 <;> omega)
-            by_cases hv0 : v.val = 0 <;> simp [hv0] at this ⊢ <;> omega)]
+            by_cases hv0 : v.val = 0 <;> (simp only [lv, hv0, ↓reduceIte] at this ⊢; omega))]
           unfold k4Events; by_cases hv0 : v.val = 0 <;> simp [hpr, hrelT, hv0]
         obtain ⟨m, hm, _⟩ := agentEmissions_getElem?_exists_index hgetWt1
         have hmLt : m < n := by
@@ -5592,7 +5602,11 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
         rw [hsumN] at hgeN
         have h0 := hle1 0; have h1 := hle1 1; have h2 := hle1 2; have h3 := hle1 3
         simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl] at h0 h1 h2 h3
-        fin_cases u <;> simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl] <;> omega
+        rcases (show u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 by omega) with rfl | rfl | rfl | rfl
+        · simp only [Fin.val_zero]; omega
+        · simp only [Fin.val_one]; omega
+        · simp only [Fin.val_two]; omega
+        · simp only [show (3 : Fin 4).val = 3 from rfl]; omega
   -- Extract `tArr`'s round-1 arrival index `iArr < jBW`!
   have huArr := hallArr tArr
   obtain ⟨kA, rvA, hkAle, hemA, _, _⟩ := inv.threadOk r pid tArr
@@ -5603,13 +5617,12 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
   have harrLt : arrPos < min (agentEmissions (k4Thread r.val pid.val tArr.val) (f.history.take jBW)).length kA := by
     by_contra hle; simp only [arrPos] at hle
     by_cases hrel : k4IsRelay r.val pid.val = Bool.false
-    · simp only [hrel, ↓reduceIte] at huArr hle; split_ifs at huArr <;> omega
-    · simp only [hrel, ↓reduceIte] at huArr hle
+    · simp only [hrel, ↓reduceIte] at huArr hle; split_ifs at huArr; omega
+    · have hrelT : k4IsRelay r.val pid.val = Bool.true := Bool.eq_true_of_not_eq_false hrel
+      simp only [hrelT, Bool.true_eq_false, ↓reduceIte] at huArr hle
       by_cases ht0 : tArr.val = 0
-      · simp only [ht0, ↓reduceIte] at huArr hle
-        rw [if_neg hle, if_neg (by omega)] at huArr; omega
-      · simp only [ht0, ↓reduceIte] at huArr hle
-        rw [if_neg hle, if_neg (by omega)] at huArr; omega
+      · simp only [ht0, ↓reduceIte] at huArr hle; split_ifs at huArr <;> omega
+      · simp only [ht0, ↓reduceIte] at huArr hle; split_ifs at huArr <;> omega
   have hgetArr : (agentEmissions (k4Thread r.val pid.val tArr.val) (f.history.take jBW))[arrPos]? =
       some ⟨k4Thread r.val pid.val tArr.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩ := by
     rw [agentEmissions_take_prefix, hemA, List.take_take, List.getElem?_take_of_lt harrLt]
@@ -5668,7 +5681,7 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
           have hr' : rx = r := Fin.ext hbc.1; have hp' : px = pid := Fin.ext hbc.2; subst hr'; subst hp'
           exact ⟨by fin_cases tx <;> simp, rfl⟩
       split_ifs at hmem' <;>
-        (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+        (simp only [List.cons_append, List.nil_append, List.mem_cons,
           List.not_mem_nil, or_false] at hmem';
          rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
          first
@@ -5678,7 +5691,7 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
   · -- `arrivals (iArr + 1) tArr = 1`!
     have hsplit : f.history.take (iArr + 1) = f.history.take iArr ++ [.issued (k4Thread r.val pid.val tArr.val)
         ⟨k4Thread r.val pid.val tArr.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩] := by
-      rw [List.take_succ, hiArrTake]; simp
+      rw [List.take_add_one, hiArrTake]; simp
     have hshArr : ∀ o ∈ f.history.take iArr, match o with
         | .segment .. => True | .issued a em => em.actor = a | .delivered .. => False := by
       intro o ho; have h := inv.histShape o (List.mem_of_mem_take ho)
@@ -5704,6 +5717,7 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
         · simp [hrel]
         · by_cases ht0 : tArr.val = 0 <;> simp [hrel, ht0]
       omega
+    dsimp only
     rw [hsplit, List.filterMap_append, List.countP_append, h0]
     simp [Occurrence.event?, SyncCut.half, k4PhaseObj, Event.bump?]
   · -- For every `who ∈ members`, `1 ≤ arrivals jBW who`!
@@ -5741,11 +5755,17 @@ private theorem k4_round1_edge_before_wait (w : CellWrites) (init : DistState)
             (simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem';
              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
              simp [SyncCut.half, k4PhaseObj, Event.bump?])
-        · simp [h1]
+        · rw [hact]; simp [h1]
     rcases hwho with rfl | rfl | rfl | rfl
-    · rw [← Fin.val_zero, hcountEq 0]; exact hallArr 0
-    · rw [← Fin.val_one, hcountEq 1]; exact hallArr 1
-    · rw [← Fin.val_two, hcountEq 2]; exact hallArr 2
+    · change 1 ≤ ((f.history.take jBW).filterMap Occurrence.event?).countP
+        (fun ae => decide (ae.1 = k4Thread r.val pid.val (0 : Fin 4).val ∧ _))
+      rw [hcountEq 0]; exact hallArr 0
+    · change 1 ≤ ((f.history.take jBW).filterMap Occurrence.event?).countP
+        (fun ae => decide (ae.1 = k4Thread r.val pid.val (1 : Fin 4).val ∧ _))
+      rw [hcountEq 1]; exact hallArr 1
+    · change 1 ≤ ((f.history.take jBW).filterMap Occurrence.event?).countP
+        (fun ae => decide (ae.1 = k4Thread r.val pid.val (2 : Fin 4).val ∧ _))
+      rw [hcountEq 2]; exact hallArr 2
     · change 1 ≤ ((f.history.take jBW).filterMap Occurrence.event?).countP
         (fun ae => decide (ae.1 = k4Thread r.val pid.val (3 : Fin 4).val ∧ _))
       rw [hcountEq 3]; exact hallArr 3
@@ -5797,14 +5817,14 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
     by_cases ht0 : t.val = 0
     · simp only [hpr, hrel, Bool.true_eq_false, ht0, ↓reduceIte] at hgetLd ⊢
       rcases (show posLd = 0 ∨ posLd = 1 ∨ posLd = 2 ∨ 2 < posLd by omega) with rfl | rfl | rfl | hgt
-      · simp [List.append_assoc, List.cons_append, List.nil_append] at hgetLd
-      · simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetLd
-      · simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetLd
+      · simp [List.cons_append, List.nil_append] at hgetLd
+      · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetLd
+      · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetLd
       · exact hgt
     · simp only [hpr, hrel, Bool.true_eq_false, ht0, ↓reduceIte] at hgetLd ⊢
       rcases (show posLd = 0 ∨ posLd = 1 ∨ 1 < posLd by omega) with rfl | rfl | hgt
-      · simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetLd
-      · simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetLd
+      · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetLd
+      · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetLd
       · exact hgt
   have hgetBW2 : (agentEmissions (k4Thread r.val pid.val t.val) f.history)[if t.val = 0 then 2 else 1]? =
       some ⟨k4Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 1, .noValue⟩ := by
@@ -5845,15 +5865,15 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
     rcases (show pos0 = 0 ∨ pos0 = 1 ∨ pos0 = 2 ∨ pos0 = 3 ∨ pos0 = 4 ∨ pos0 = 5 ∨ pos0 = 6 ∨
         pos0 = 7 ∨ pos0 = 8 ∨ pos0 = 9 ∨ pos0 = 10 ∨ 11 ≤ pos0 by omega) with
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-    all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hget10; done)
+    all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hget10; done)
     · rfl
     · rw [List.getElem?_eq_none (by simp; omega)] at hget10; cases hget10
   have hrf : ReadsFrom f.history iRel1 iWait2 (.word (flagAddr r.val seg.val)) := by
     refine ⟨hltRel1W2, fun m x hm1 hm2 hm => ?_, by simp [Counter.IsBarrier]⟩
     intro ak mode hacc hw
     obtain ⟨r1, p1, t1, _, _, hc1⟩ := k4_access_char inv (List.mem_of_getElem? hm) hacc
-    rcases hc1 with ⟨_, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _, heq⟩ | ⟨hne1, hrel1, ht1, rfl, _, heq⟩ |
-                    ⟨_, _, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _, heq⟩ | ⟨_, hrel1, _, rfl, _, heq⟩
+    rcases hc1 with ((⟨_, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _⟩) | (⟨_, _, rfl, _, _, heq⟩ | ⟨hne1, hrel1, ht1, rfl, _, heq⟩)) |
+                    ((⟨_, _, _, rfl, _, _⟩ | ⟨_, _, rfl, _, _⟩) | (⟨_, _, rfl, _, _, heq⟩ | ⟨_, hrel1, _, rfl, _, heq⟩))
     · simp [AccessKind.writes] at hw
     · simp [AccessKind.writes] at hw
     · exact absurd heq.symm (bufAddr_ne_flagAddr _ _ _ _)
@@ -5883,7 +5903,7 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
               rcases hmem' with rfl | rfl | rfl <;> simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
           · by_cases hrel' : k4IsRelay r'.val p'.val = Bool.false
             · by_cases h3' : t'.val = 0
-              · simp only [h1', hrel', h3', ↓reduceIte, List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+              · simp only [h1', hrel', h3', ↓reduceIte, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
                 rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
                 all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
                 all_goals (simp [Occurrence.access, Event.accesses] at hacc; rcases hacc with ⟨hq, -⟩)
@@ -5891,13 +5911,13 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
                 rw [flagAddr_eq_iff] at hq
                 have hr' : r' = seg := Fin.ext hq.2.symm; have hp' : p' = r := Fin.ext hq.1.symm; have ht' : t' = 0 := Fin.ext h3'
                 subst r'; subst p'; subst t'; rfl
-              · simp only [h1', hrel', h3', ↓reduceIte, List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+              · simp only [h1', hrel', h3', ↓reduceIte, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
                 rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
                 all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
                 all_goals (simp [Occurrence.access, Event.accesses] at hacc; rcases hacc with ⟨hq, -⟩; exact absurd hq.symm (bufAddr_ne_flagAddr _ _ _ _))
             · have hrelT' : k4IsRelay r'.val p'.val = Bool.true := Bool.eq_true_of_not_eq_false hrel'
               by_cases h3' : t'.val = 0
-              · simp only [h1', hrel', h3', ↓reduceIte] at hmem'
+              · simp only [h1', hrelT', Bool.true_eq_false, h3', ↓reduceIte] at hmem'
                 simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
                 rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
                 all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
@@ -5907,7 +5927,7 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
                 have hprp := (k4_relay_peer_seg_props hrelT').1
                 rw [← hq.1, ← hq.2, k4_isRelay_symm] at hprp
                 have hdir := hsegP.2.1; simp only [seg, k4SegFin_val] at hprp hdir; rw [hdir] at hprp; cases hprp
-              · simp only [h1', hrel', h3', ↓reduceIte] at hmem'
+              · simp only [h1', hrelT', Bool.true_eq_false, h3', ↓reduceIte] at hmem'
                 simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
                 rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
                 all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
@@ -5925,7 +5945,7 @@ theorem k4_hop1_hb_before_hop2_load (w : CellWrites) (init : DistState)
         rcases (show posm = 0 ∨ posm = 1 ∨ posm = 2 ∨ posm = 3 ∨ posm = 4 ∨ posm = 5 ∨ posm = 6 ∨
             posm = 7 ∨ posm = 8 ∨ posm = 9 ∨ posm = 10 ∨ 11 ≤ posm by omega) with
           rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-        all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hgetm; done)
+        all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetm; done)
         · rfl
         · rw [List.getElem?_eq_none (by simp; omega)] at hgetm; cases hgetm
       let emRel : Emission := ⟨k4Thread seg.val r.val 0, .access .store (flagAddr r.val seg.val) (.atomic .sys .release), .store (.of .nat 11)⟩
@@ -6042,36 +6062,36 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
         · simp only [hne, hdir, ht0, ↓reduceIte] at hget
           rcases hposCase with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
           all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hget; cases hget)
-          all_goals
-            simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hget; subst hget
-            simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at ha
-            rw [bufAddr_eq_iff] at ha; omega
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hget; subst hget)
+          all_goals try (simp [Occurrence.access, SyncCut.phaseObject, Event.accesses, Bump.accesses] at ha; done)
+          all_goals (simp [Occurrence.access, Event.accesses] at ha; rw [bufAddr_eq_iff] at ha; omega)
         · simp only [hne, hdir, ht0, ↓reduceIte] at hget
           rcases hposCase with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
           all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hget; cases hget)
-          all_goals
-            simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half] at hget; subst hget
-            simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at ha
-            rw [bufAddr_eq_iff] at ha; omega
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hget; try subst hget)
+          all_goals try (simp [Occurrence.access, SyncCut.phaseObject, Event.accesses, Bump.accesses] at ha; done)
+          all_goals (simp [Occurrence.access, Event.accesses] at ha; rw [bufAddr_eq_iff] at ha; omega)
     obtain ⟨e1, rfl, hp1'⟩ := hposEq h1 ha1 hp1
     obtain ⟨e2, rfl, hp2'⟩ := hposEq h2 ha2 hp2
+    have hstrict : ∀ {ia ib : Nat} {ea : Emission}, ia < ib →
+        f.history[ia]? = some (.issued (k4Thread src.val dst.val t.val) ea) →
+        (agentEmissions (k4Thread src.val dst.val t.val) (f.history.take ia)).length <
+        (agentEmissions (k4Thread src.val dst.val t.val) (f.history.take ib)).length := by
+      intro ia ib ea hlt hia
+      have hsub : f.history.take ib = f.history.take ia ++
+          .issued (k4Thread src.val dst.val t.val) ea :: (f.history.drop (ia + 1)).take (ib - (ia + 1)) := by
+        have hltL : ia < f.history.length := (List.getElem?_eq_some_iff.mp hia).1
+        have hs1 : f.history.take ib = (f.history.take ia ++ f.history.drop ia).take ib := by rw [List.take_append_drop]
+        rw [hs1, List.take_append, List.take_take, Nat.min_eq_right (Nat.le_of_lt hlt), List.length_take_of_le (Nat.le_of_lt hltL)]
+        have hdrop : f.history.drop ia = .issued (k4Thread src.val dst.val t.val) ea :: f.history.drop (ia + 1) := by
+          rw [List.drop_eq_getElem_cons hltL]; exact congrArg (· :: _) (Option.some.inj (by rw [← List.getElem?_eq_getElem hltL]; exact hia))
+        rw [hdrop]; have hd : ib - ia = (ib - (ia + 1)) + 1 := by omega
+        rw [hd, List.take_succ_cons]
+      rw [hsub, agentEmissions_append]; simp [agentEmissions]
     by_contra hneI
     rcases Nat.lt_or_gt_of_ne hneI with hlt | hgt
-    · have := agentEmissions_mono_index h1 h2; omega
-    · have hlt2 := agentEmissions_mono_index h2 h1
-      -- Wait: if `i2 < i1`, then `(f.history.take i1)` strictly contains `i2`, so its emission length is `> hp2'`!
-      have hsub : f.history.take i1 = f.history.take i2 ++ .issued (k4Thread src.val dst.val t.val) e2 :: (f.history.drop (i2 + 1)).take (i1 - (i2 + 1)) := by
-        have hlt2L : i2 < f.history.length := (List.getElem?_eq_some_iff.mp h2).1
-        have hs1 : f.history.take i1 = (f.history.take i2 ++ f.history.drop i2).take i1 := by rw [List.take_append_drop]
-        rw [hs1, List.take_append, List.take_take, Nat.min_eq_left (Nat.le_of_lt hgt), List.length_take_of_le (Nat.le_of_lt hlt2L)]
-        have hdrop : f.history.drop i2 = .issued (k4Thread src.val dst.val t.val) e2 :: f.history.drop (i2 + 1) := by
-          rw [List.drop_eq_getElem_cons hlt2L]; exact congrArg (· :: _) (Option.some.inj (by rw [← List.getElem?_eq_getElem hlt2L]; exact h2))
-        rw [hdrop]; have hd : i1 - i2 = (i1 - (i2 + 1)) + 1 := by omega
-        rw [hd, List.take_succ_cons]; simp
-      have hgtL : (agentEmissions (k4Thread src.val dst.val t.val) (f.history.take i2)).length <
-          (agentEmissions (k4Thread src.val dst.val t.val) (f.history.take i1)).length := by
-        rw [hsub, agentEmissions_append]; simp [agentEmissions]
-      omega
+    · have := hstrict hlt h1; omega
+    · have := hstrict hgt h2; omega
   -- Symmetric uniqueness check for `i1 < i2` directly via `hdirStoreUnique`!
   rintro ⟨i, j, x, y, p, k1, k2, m1, m2, hij, hi, hj, hacc1, hacc2, hwr, hnatom, hnhb⟩
   obtain ⟨r1, p1, t1, ho1, hp1, hc1⟩ := k4_access_char inv (List.mem_of_getElem? hi) hacc1
@@ -6079,10 +6099,10 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
   -- Helper to close same-thread PO conflict
   have hpo : k4Thread r1.val p1.val t1.val = k4Thread r2.val p2.val t2.val → False := fun hsame => by
     rw [hsame] at hp1; exact hnhb (hb_of_po hij hi hj hp1 hp2)
-  rcases hc1 with ⟨_, _, rfl, rfl, rfl⟩ | ⟨hne1, hdir1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hdir1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hdir1, ht1, rfl, rfl, rfl⟩ |
-                  ⟨hne1, hrel1, ht1, rfl, rfl, rfl⟩ | ⟨hne1, hrel1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hrel1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hrel1, ht1, rfl, rfl, rfl⟩ <;>
-  rcases hc2 with ⟨_, _, rfl, rfl, heq⟩ | ⟨hne2, hdir2, rfl, rfl, j2, heq⟩ | ⟨hne2, hdir2, rfl, rfl, j2, heq⟩ | ⟨hne2, hdir2, ht2, rfl, rfl, heq⟩ |
-                  ⟨hne2, hrel2, ht2, rfl, rfl, heq⟩ | ⟨hne2, hrel2, rfl, rfl, j2, heq⟩ | ⟨hne2, hrel2, rfl, rfl, j2, heq⟩ | ⟨hne2, hrel2, ht2, rfl, rfl, heq⟩
+  rcases hc1 with ((⟨_, _, rfl, rfl, rfl⟩ | ⟨hne1, hdir1, rfl, rfl, j1, rfl⟩) | (⟨hne1, hdir1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hdir1, ht1, rfl, rfl, rfl⟩)) |
+                  ((⟨hne1, hrel1, ht1, rfl, rfl, rfl⟩ | ⟨hne1, hrel1, rfl, rfl, j1, rfl⟩) | (⟨hne1, hrel1, rfl, rfl, j1, rfl⟩ | ⟨hne1, hrel1, ht1, rfl, rfl, rfl⟩)) <;>
+  rcases hc2 with ((⟨_, _, rfl, rfl, heq⟩ | ⟨hne2, hdir2, rfl, rfl, j2, heq⟩) | (⟨hne2, hdir2, rfl, rfl, j2, heq⟩ | ⟨hne2, hdir2, ht2, rfl, rfl, heq⟩)) |
+                  ((⟨hne2, hrel2, ht2, rfl, rfl, heq⟩ | ⟨hne2, hrel2, rfl, rfl, j2, heq⟩) | (⟨hne2, hrel2, rfl, rfl, j2, heq⟩ | ⟨hne2, hrel2, ht2, rfl, rfl, heq⟩))
   all_goals try (simp [AccessKind.writes] at hwr; done)
   all_goals try (exact absurd heq (bufAddr_ne_flagAddr _ _ _ _))
   all_goals try (exact absurd heq.symm (bufAddr_ne_flagAddr _ _ _ _))
@@ -6102,7 +6122,7 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
     have hr1Eq : r1 = k4SegFin r2 p2 := Fin.ext (by simp [k4SegFin_val]; omega)
     have ht1Eq : t1 = t2 := Fin.ext (by omega)
     have hj1Eq : j1 = j2 := Fin.ext (by omega)
-    subst hp1Eq; subst hr1Eq; subst ht1Eq; subst hj1Eq
+    subst p1; subst r1; subst t1; subst j1
     have hyLd : y = .issued (k4Thread r2.val p2.val t2.val)
         ⟨k4Thread r2.val p2.val t2.val, .access .load (bufAddr r2.val (k4Seg r2.val p2.val * 16 + (4 * t2.val + j2.val))) .plain, .noValue⟩ := by
       have hsh := inv.histShape y (List.mem_of_getElem? hj)
@@ -6116,17 +6136,18 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
           simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, List.mem_of_getElem? hj, by simp⟩
         rw [hem] at hmem; have hmem' := List.mem_of_mem_take hmem
         unfold k4Events at hmem'
+        simp only [k4SegFin_val] at hacc2
         by_cases ht0 : t2.val = 0
         · simp only [hne2, hrel2, Bool.true_eq_false, ht0, ↓reduceIte] at hmem'
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc2; done)
-          all_goals (simp [Occurrence.access, Event.accesses] at hacc2; rw [hacc2])
+          all_goals (simp [Occurrence.access, Event.accesses] at hacc2; simp [← hacc2, ht0])
         · simp only [hne2, hrel2, Bool.true_eq_false, ht0, ↓reduceIte] at hmem'
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc2; done)
-          all_goals (simp [Occurrence.access, Event.accesses] at hacc2; rw [hacc2])
+          all_goals (simp [Occurrence.access, Event.accesses] at hacc2; simp [← hacc2])
     subst hyLd
     obtain ⟨iSt, _, hiSt, hhbSt⟩ := k4_hop1_hb_before_hop2_load w init hfresh run hrel2 hj
     have hiEq : i = iSt := hdirStoreUnique hne1 hdir1 hi hiSt hacc1
@@ -6144,7 +6165,7 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
     have hr2Eq : r2 = k4SegFin r1 p1 := Fin.ext (by simp [k4SegFin_val]; omega)
     have ht2Eq : t2 = t1 := Fin.ext (by omega)
     have hj2Eq : j2 = j1 := Fin.ext (by omega)
-    subst hp2Eq; subst hr2Eq; subst ht2Eq; subst hj2Eq
+    subst p2; subst r2; subst t2; subst j2
     have hxLd : x = .issued (k4Thread r1.val p1.val t1.val)
         ⟨k4Thread r1.val p1.val t1.val, .access .load (bufAddr r1.val (k4Seg r1.val p1.val * 16 + (4 * t1.val + j1.val))) .plain, .noValue⟩ := by
       have hsh := inv.histShape x (List.mem_of_getElem? hi)
@@ -6163,12 +6184,12 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc1; done)
-          all_goals (simp [Occurrence.access, Event.accesses] at hacc1; rw [hacc1])
+          all_goals (simp [Occurrence.access, Event.accesses] at hacc1; simp [← hacc1, ht0])
         · simp only [hne1, hrel1, Bool.true_eq_false, ht0, ↓reduceIte] at hmem'
           simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
           rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc1; done)
-          all_goals (simp [Occurrence.access, Event.accesses] at hacc1; rw [hacc1])
+          all_goals (simp [Occurrence.access, Event.accesses] at hacc1; simp [← hacc1])
     subst hxLd
     obtain ⟨iSt, hltSt, hiSt, _⟩ := k4_hop1_hb_before_hop2_load w init hfresh run hrel1 hi
     have hjEq : j = iSt := hdirStoreUnique hne2 hdir2 hj hiSt
@@ -6178,9 +6199,8 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
   · rw [bufAddr_eq_iff] at heq
     have hprp := (k4_relay_peer_seg_props hrel2).1
     have hdir := (k4_relay_hop1_is_direct hrel1).2.1
-    simp only [k4SegFin_val] at hdir
     have h1 : k4Peer r2.val p2.val = r1.val := heq.1.symm
-    have h2 : k4Seg r2.val p2.val = k4Seg r1.val p1.val := by omega
+    have h2 : k4Seg r2.val p2.val = (k4SegFin r1 p1).val := by simp [k4SegFin_val]; omega
     rw [h1, h2, k4_isRelay_symm, hdir] at hprp; cases hprp
   -- 9. Relay store vs Direct load: `k4Peer r1 p1 = r2` and `k4Seg r1 p1 = r2` → contradicts `k4Peer ≠ k4Seg`
   · rw [bufAddr_eq_iff] at heq; have hnePS := (k4_relay_peer_seg_props hrel1).2.1; omega
@@ -6194,9 +6214,8 @@ theorem k4_drf (w : CellWrites) (init : DistState) (hfresh : K4FreshFlags init) 
   · rw [bufAddr_eq_iff] at heq
     have hprp := (k4_relay_peer_seg_props hrel1).1
     have hdir := (k4_relay_hop1_is_direct hrel2).2.1
-    simp only [k4SegFin_val] at hdir
     have h1 : k4Peer r1.val p1.val = r2.val := heq.1
-    have h2 : k4Seg r1.val p1.val = k4Seg r2.val p2.val := by omega
+    have h2 : k4Seg r1.val p1.val = (k4SegFin r2 p2).val := by simp [k4SegFin_val]; omega
     rw [h1, h2, k4_isRelay_symm, hdir] at hprp; cases hprp
   -- 12. Relay store vs Relay store: by `k4_relay_unique`, same `(r, pid, t)` → PO!
   · rw [bufAddr_eq_iff] at heq
@@ -6239,7 +6258,7 @@ theorem k4_no_fault (w : CellWrites) (init : DistState)
       rw [← hev] at heqTr
       unfold k4Events at hme'
       split_ifs at hme' <;>
-        (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+        (simp only [List.cons_append, List.nil_append, List.mem_cons,
           List.not_mem_nil, or_false] at hme';
          rcases hme' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
          simp [SyncCut.half] at heqTr)
@@ -6552,7 +6571,7 @@ theorem k4_no_fault (w : CellWrites) (init : DistState)
 /-- **Universal Postcondition on Every Completed Execution of Repaired K4:**
 `K4Result init f.mem ∧ K4Flags f.mem` (matching S7 `allGather` across all 4 ranks × 4 segments × 16 elements). -/
 theorem k4_post (w : CellWrites) (init : DistState)
-    (hfresh : K4FreshFlags init) (hin : K4Inputs init)
+    (hfresh : K4FreshFlags init) (_hin : K4Inputs init)
     {cs f} (run : Run (k4Launch w) ((k4Launch w).initial init) cs f) (done : Complete f) :
     K4Result init f.mem ∧ K4Flags f.mem := by
   have inv := k4StateInv_run (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
@@ -6569,7 +6588,7 @@ theorem k4_post (w : CellWrites) (init : DistState)
     have hkeq : k = if t.val = 0 then 11 else 10 := by
       rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
       all_goals try ((rcases hcur with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h); done)
-      all_goals try ((rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h); done)
+      all_goals try (rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h)
       · by_cases ht0 : t.val = 0
         · simp only [ht0, ↓reduceIte] at hcur; rcases hcur with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h
         · simp [ht0]
@@ -6593,15 +6612,14 @@ theorem k4_post (w : CellWrites) (init : DistState)
         simp only [hpr, hrel, Bool.true_eq_false, Fin.val_zero, hpc, ↓reduceIte] at hcur ⊢
         rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
         all_goals try ((rcases hcur with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h); done)
-        all_goals try ((rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h); done)
+        all_goals try (rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h)
         · rfl
         · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur
       · simp only [hpr, hrel, Bool.true_eq_false, ht0, hpc, ↓reduceIte] at hcur ⊢
         rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
         all_goals try ((rcases hcur with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h); done)
-        all_goals try ((rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h); done)
+        all_goals try (rcases hcur with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h)
         · rfl
-        all_goals try exact False.elim hcur
         · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur
     rw [hem, List.length_take, Nat.min_eq_left hkle, hkeq]
   constructor
@@ -6866,14 +6884,15 @@ private theorem k4_run_direct_to_arr {p : Program} {stScope waitScope waitSem : 
       rw [hm4, w.read_other _ _ _ _ (hneQ 3), hm3, w.read_other _ _ _ _ (hneQ 2),
           hm2, w.read_other _ _ _ _ (hneQ 1), hm1, w.read_other _ _ _ _ (hneQ 0)],
     fun j => by
-      fin_cases j
-      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_zero, show (3 : Fin 4).val = 3 from rfl] at h; omega),
-            hm3, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_zero, Fin.val_two] at h; omega),
-            hm2, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_zero, Fin.val_one] at h; omega), hm1, w.read_same]; rfl
-      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_one, show (3 : Fin 4).val = 3 from rfl] at h; omega),
-            hm3, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_one, Fin.val_two] at h; omega), hm2, w.read_same]; rfl
-      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; simp only [Fin.val_two, show (3 : Fin 4).val = 3 from rfl] at h; omega), hm3, w.read_same]; rfl
-      · rw [hm4, w.read_same]; rfl,
+      simp only [Fin.val_zero, Fin.val_one, Fin.val_two, show (3 : Fin 4).val = 3 from rfl] at hm1 hm2 hm3 hm4
+      fin_cases j <;> dsimp only
+      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega),
+            hm3, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega),
+            hm2, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega), hm1, w.read_same]
+      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega),
+            hm3, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega), hm2, w.read_same]
+      · rw [hm4, w.read_other _ _ _ _ (by intro h; rw [bufAddr_eq_iff] at h; omega), hm3, w.read_same]
+      · rw [hm4, w.read_same],
     ?_, ?_⟩
   · intro q ⟨tr, hpos, hdst⟩
     apply hif4 q ⟨tr, ?_, hdst⟩
@@ -6897,7 +6916,125 @@ private theorem k4_run_direct_to_arr {p : Program} {stScope waitScope waitSem : 
         SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
     dsimp only; rw [hstepC, hc4, hc3, hc2, hc1]
 
-set_option maxHeartbeats 400000 in
+/-- Finish Direct Sender thread `t = 0` from `k4SendSyncWaitCur` (barrier wait, flag store, finish). -/
+private theorem k4_run_direct_t0_finish {p : Program} {stScope : String} {sm : Dist.Mode}
+    {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    {src dst : Fin 4} (hne : src ≠ dst) (hdir : k4IsRelay src.val dst.val = Bool.false)
+    {s4 : Config K4PC}
+    (hpc4_0 : ∃ hs0, s4.pc (k4Thread src.val dst.val 0) =
+      some (.ready (K4PC.mk (k4Thread src.val dst.val 0) (.ok (k4SendSyncWaitCur stScope src.val dst.val 0)) hs0)))
+    (hp4 : s4.pending = []) (hif4 : ∀ q, ¬ InFlight s4.trace q)
+    (hge4 : 4 ≤ Counter.value (k4LaunchOf p w).initialCount s4.trace (k4PhaseObj src.val dst.val)) :
+    ∃ cs5 s5, Run (k4LaunchOf p w) s4 cs5 s5 ∧
+      s5.mem = w.put s4.mem (flagAddr dst.val src.val) (.of .nat 11) ∧
+      s5.pending = [] ∧ (∀ q, ¬ InFlight s5.trace q) ∧
+      s5.pc (k4Thread src.val dst.val 0) = none ∧
+      (∀ a, a ≠ k4Thread src.val dst.val 0 → s5.pc a = s4.pc a) ∧
+      (∀ o ∈ s5.history, o ∈ s4.history ∨ o.program? = some (k4Thread src.val dst.val 0)) ∧
+      4 ≤ Counter.value (k4LaunchOf p w).initialCount s5.trace (k4PhaseObj src.val dst.val) := by
+  obtain ⟨hs0, hpc0⟩ := hpc4_0
+  have rW0 := k4_run_seg_fire (w := w) (r := src) (pid := dst) (t := 0) hargs hpc0 hif4 hp4 rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k4_stage_send_sync_wait stScope src dst 0 s4.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj src.val dst.val) .ge 4 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge4))
+  obtain ⟨hsA0, hA0Eq⟩ := k4Scope_const_cont (nextCur := k4SendAfterSyncCur stScope src.val dst.val 0) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val 0))) [none]
+  let s5a : Config K4PC :=
+    { mem := s4.mem,
+      history := s4.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅,
+        Occurrence.issued (k4Thread src.val dst.val 0) ⟨k4Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 4 1, .noValue⟩],
+      pending := s4.pending,
+      pc := Function.update s4.pc (k4Thread src.val dst.val 0) (some (.ready (K4PC.mk (k4Thread src.val dst.val 0) (.ok (k4SendAfterSyncCur stScope src.val dst.val 0)) hsA0))) }
+  have rW0' : Run (k4LaunchOf p w) s4 [Choice.agent (k4Thread src.val dst.val 0), Choice.agent (k4Thread src.val dst.val 0)] s5a := by
+    simpa only [s5a, hA0Eq, SyncCut.phaseObject, k4PhaseObj, Fin.val_zero] using rW0
+  have hif5a : ∀ q, ¬ InFlight s5a.trace q := by
+    intro q ⟨tr, hpos, hdst⟩; apply hif4 q ⟨tr, ?_, hdst⟩
+    simpa [s5a, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  have rSt0 := k4_run_seg_fire (w := w) (r := src) (pid := dst) (t := 0) hargs (s := s5a)
+    (Function.update_self _ _ _) hif5a hp4 rfl
+    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
+    (k4_stage_send_after_sync_t0 stScope sm hmem src dst hne.symm hdir s4.mem) (Fire.store _ _ _ _)
+  obtain ⟨hsD0, hD0Eq⟩ := k4Scope_const_cont (nextCur := k4SendDoneCur src.val dst.val 0) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val 0))) [none]
+  let s5b : Config K4PC :=
+    { mem := w.put s4.mem (flagAddr dst.val src.val) (.of .nat 11),
+      history := s5a.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅,
+        Occurrence.issued (k4Thread src.val dst.val 0) ⟨k4Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) sm, .store (.of .nat 11)⟩],
+      pending := s4.pending,
+      pc := Function.update s5a.pc (k4Thread src.val dst.val 0) (some (.ready (K4PC.mk (k4Thread src.val dst.val 0) (.ok (k4SendDoneCur src.val dst.val 0)) hsD0))) }
+  have rSt0' : Run (k4LaunchOf p w) s5a [Choice.agent (k4Thread src.val dst.val 0), Choice.agent (k4Thread src.val dst.val 0)] s5b := by
+    simpa only [s5b, s5a, hD0Eq, Fin.val_zero] using rSt0
+  have rFin0 := k4_run_finish (w := w) (r := src) (pid := dst) (t := 0) hargs (s := s5b) (Function.update_self _ _ _) (k4_stage_send_done src dst 0 _)
+  let s5 : Config K4PC :=
+    { mem := s5b.mem, history := s5b.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅],
+      pending := s4.pending, pc := Function.update s5b.pc (k4Thread src.val dst.val 0) none }
+  have rFin0' : Run (k4LaunchOf p w) s5b [Choice.agent (k4Thread src.val dst.val 0)] s5 := by
+    simpa only [s5, s5b, Fin.val_zero] using rFin0
+  refine ⟨_, s5, run_trans (run_trans rW0' rSt0') rFin0', rfl, hp4, ?_, by dsimp only [s5]; rw [Function.update_self],
+    fun a ha => by dsimp only [s5, s5b, s5a]; rw [Function.update_of_ne ha, Function.update_of_ne ha, Function.update_of_ne ha], ?_, ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩; apply hif5a q ⟨tr, ?_, hdst⟩
+    simpa [s5, s5b, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · intro o ho; dsimp only [s5, s5b, s5a] at ho
+    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
+    rcases ho with ((ho | rfl | rfl) | rfl | rfl) | rfl
+    · exact Or.inl ho
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+  · simp only [s5, s5b, s5a, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge4
+
+/-- Finish Direct Sender thread `t ≠ 0` from `k4SendSyncWaitCur` (barrier wait + finish). -/
+private theorem k4_run_direct_tnz_finish {p : Program} {stScope : String} {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    {src dst t : Fin 4} (htnz : t.val ≠ 0) {s0 : Config K4PC}
+    (hpc0 : ∃ hs, s0.pc (k4Thread src.val dst.val t.val) =
+      some (.ready (K4PC.mk (k4Thread src.val dst.val t.val) (.ok (k4SendSyncWaitCur stScope src.val dst.val t.val)) hs)))
+    (hp0 : s0.pending = []) (hif0 : ∀ q, ¬ InFlight s0.trace q)
+    (hge0 : 4 ≤ Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj src.val dst.val)) :
+    ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
+      s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
+      s1.pc (k4Thread src.val dst.val t.val) = none ∧
+      (∀ a, a ≠ k4Thread src.val dst.val t.val → s1.pc a = s0.pc a) ∧
+      (∀ o ∈ s1.history, o ∈ s0.history ∨ o.program? = some (k4Thread src.val dst.val t.val)) ∧
+      4 ≤ Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj src.val dst.val) := by
+  obtain ⟨hs0, hpc0'⟩ := hpc0
+  have rW := k4_run_seg_fire (w := w) hargs hpc0' hif0 hp0 rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k4_stage_send_sync_wait stScope src dst t s0.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj src.val dst.val) .ge 4 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
+  obtain ⟨hsA, hAEq⟩ := k4Scope_const_cont (nextCur := k4SendAfterSyncCur stScope src.val dst.val t.val) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val t.val))) [none]
+  let sA : Config K4PC :=
+    { mem := s0.mem,
+      history := s0.history ++ [Occurrence.segment (k4Thread src.val dst.val t.val) ∅ ∅,
+        Occurrence.issued (k4Thread src.val dst.val t.val) ⟨k4Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 4 1, .noValue⟩],
+      pending := s0.pending,
+      pc := Function.update s0.pc (k4Thread src.val dst.val t.val) (some (.ready (K4PC.mk (k4Thread src.val dst.val t.val) (.ok (k4SendAfterSyncCur stScope src.val dst.val t.val)) hsA))) }
+  have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread src.val dst.val t.val), Choice.agent (k4Thread src.val dst.val t.val)] sA := by
+    simpa only [sA, hAEq, SyncCut.phaseObject, k4PhaseObj] using rW
+  have rF := k4_run_finish (w := w) hargs (s := sA)
+    (Function.update_self _ _ _) (k4_stage_send_after_sync_tnz stScope src dst t htnz s0.mem)
+  refine ⟨_, _, run_trans rW' rF, rfl, hp0, ?_, by dsimp only [sA]; rw [Function.update_self],
+    fun a ha => by dsimp only [sA]; rw [Function.update_of_ne ha, Function.update_of_ne ha], ?_, ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩
+    apply hif0 q ⟨tr, ?_, hdst⟩
+    simpa [sA, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · intro o ho; dsimp only [sA] at ho
+    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
+    rcases ho with (ho | rfl | rfl) | rfl
+    · exact Or.inl ho
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+  · simp only [sA, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge0
+
 /-- Run an entire Direct Sender CTA `(src, dst)` (all 4 threads) from `k4InitCur` to `none`! -/
 private theorem k4_run_direct_cta {p : Program} {stScope waitScope waitSem : String} {sm : Dist.Mode}
     {w : CellWrites}
@@ -6923,50 +7060,6 @@ private theorem k4_run_direct_cta {p : Program} {stScope waitScope waitSem : Str
         u.mem.cell (bufAddr d'.val (s'.val * 16 + k'.val)) = s.mem.cell (bufAddr d'.val (s'.val * 16 + k'.val))) ∧
       (∀ off : Fin 16, u.mem.cell (bufAddr dst.val (src.val * 16 + off.val)) = init.cell (bufAddr src.val (src.val * 16 + off.val))) ∧
       (∀ o ∈ u.history, o ∈ s.history ∨ ∃ t : Fin 4, o.program? = some (k4Thread src.val dst.val t.val)) := by
-  -- Helper: finish thread `t` from `k4SendSyncWaitCur` once `Counter.value ≥ 4` (for `t ≠ 0`: wait + finish)
-  have hFinTnz : ∀ (t : Fin 4) (htnz : t.val ≠ 0) (s0 : Config K4PC),
-      (∃ hs, s0.pc (k4Thread src.val dst.val t.val) =
-        some (.ready (K4PC.mk (k4Thread src.val dst.val t.val) (.ok (k4SendSyncWaitCur stScope src.val dst.val t.val)) hs))) →
-      s0.pending = [] → (∀ q, ¬ InFlight s0.trace q) →
-      4 ≤ Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj src.val dst.val) →
-      ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
-        s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
-        s1.pc (k4Thread src.val dst.val t.val) = none ∧
-        (∀ a, a ≠ k4Thread src.val dst.val t.val → s1.pc a = s0.pc a) ∧
-        (∀ o ∈ s1.history, o ∈ s0.history ∨ o.program? = some (k4Thread src.val dst.val t.val)) ∧
-        4 ≤ Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj src.val dst.val) := by
-    intro t htnz s0 ⟨hs0, hpc0⟩ hp0 hif0 hge0
-    have rW := k4_run_seg_fire (w := w) hargs hpc0 hif0 hp0 rfl
-      (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
-      (k4_stage_send_sync_wait stScope src dst t s0.mem)
-      (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj src.val dst.val) .ge 4 (.atomic .cta .acquire) _ rfl (by
-        simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
-    obtain ⟨hsA, hAEq⟩ := k4Scope_const_cont (nextCur := k4SendAfterSyncCur stScope src.val dst.val t.val) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val t.val))) [none]
-    let sA : Config K4PC :=
-      { mem := s0.mem,
-        history := s0.history ++ [Occurrence.segment (k4Thread src.val dst.val t.val) ∅ ∅,
-          Occurrence.issued (k4Thread src.val dst.val t.val) ⟨k4Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 4 1, .noValue⟩],
-        pending := s0.pending,
-        pc := Function.update s0.pc (k4Thread src.val dst.val t.val) (some (.ready (K4PC.mk (k4Thread src.val dst.val t.val) (.ok (k4SendAfterSyncCur stScope src.val dst.val t.val)) hsA))) }
-    have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread src.val dst.val t.val), Choice.agent (k4Thread src.val dst.val t.val)] sA := by
-      simpa only [sA, hAEq, SyncCut.phaseObject, k4PhaseObj] using rW
-    have rF := k4_run_finish (w := w) hargs (s := sA)
-      (Function.update_self _ _ _) (k4_stage_send_after_sync_tnz stScope src dst t htnz s0.mem)
-    refine ⟨_, _, run_trans rW' rF, rfl, hp0, ?_, by dsimp only [sA]; rw [Function.update_self],
-      fun a ha => by dsimp only [sA]; rw [Function.update_of_ne ha, Function.update_of_ne ha], ?_, ?_⟩
-    · intro q ⟨tr, hpos, hdst⟩
-      apply hif0 q ⟨tr, ?_, hdst⟩
-      simpa [sA, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-    · intro o ho; dsimp only [sA] at ho
-      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
-      rcases ho with (ho | rfl | rfl) | rfl
-      · exact Or.inl ho
-      · exact Or.inr rfl
-      · exact Or.inr rfl
-      · exact Or.inr rfl
-    · simp only [sA, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-        Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
-      exact hge0
   -- Phase 1: all 4 threads run `put_block` + barrier arrival
   have hneSelf : ∀ (r' : Fin 4) (off : Fin 16) (t' j' : Fin 4),
       bufAddr r'.val (r'.val * 16 + off.val) ≠ bufAddr dst.val (src.val * 16 + (4 * t'.val + j'.val)) := by
@@ -6989,67 +7082,25 @@ private theorem k4_run_direct_cta {p : Program} {stScope waitScope waitSem : Str
   have hge4 : 4 ≤ Counter.value (k4LaunchOf p w).initialCount s4.trace (k4PhaseObj src.val dst.val) := by
     rw [hc4, hc3, hc2, hc1]; omega
   -- Phase 2: thread 0 waits, stores `flagAddr dst src := 11`, finishes; threads 1, 2, 3 wait + finish!
-  obtain ⟨hs0, hpc0'⟩ := hpc1_0
-  have hpc4_0 : s4.pc (k4Thread src.val dst.val 0) = some (.ready (K4PC.mk _ (.ok (k4SendSyncWaitCur stScope src.val dst.val 0)) hs0)) := by
-    rw [hpcO4 _ (by simp [k4Thread_eq_iff]), hpcO3 _ (by simp [k4Thread_eq_iff]), hpcO2 _ (by simp [k4Thread_eq_iff])]; exact hpc0'
-  have rW0 := k4_run_seg_fire (w := w) hargs hpc4_0 hif4 hp4 rfl
-    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
-    (k4_stage_send_sync_wait stScope src dst 0 s4.mem)
-    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj src.val dst.val) .ge 4 (.atomic .cta .acquire) _ rfl (by
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge4))
-  obtain ⟨hsA0, hA0Eq⟩ := k4Scope_const_cont (nextCur := k4SendAfterSyncCur stScope src.val dst.val 0) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val 0))) [none]
-  let s5a : Config K4PC :=
-    { mem := s4.mem,
-      history := s4.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅,
-        Occurrence.issued (k4Thread src.val dst.val 0) ⟨k4Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 4 1, .noValue⟩],
-      pending := s4.pending,
-      pc := Function.update s4.pc (k4Thread src.val dst.val 0) (some (.ready (K4PC.mk (k4Thread src.val dst.val 0) (.ok (k4SendAfterSyncCur stScope src.val dst.val 0)) hsA0))) }
-  have rW0' : Run (k4LaunchOf p w) s4 [Choice.agent (k4Thread src.val dst.val 0), Choice.agent (k4Thread src.val dst.val 0)] s5a := by
-    simpa only [s5a, hA0Eq, SyncCut.phaseObject, k4PhaseObj, Fin.val_zero] using rW0
-  have hif5a : ∀ q, ¬ InFlight s5a.trace q := by
-    intro q ⟨tr, hpos, hdst⟩; apply hif4 q ⟨tr, ?_, hdst⟩
-    simpa [s5a, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-  have rSt0 := k4_run_seg_fire (w := w) hargs (s := s5a)
-    (Function.update_self _ _ _) hif5a hp4 rfl
-    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
-    (k4_stage_send_after_sync_t0 stScope sm hmem src dst hne.symm hdir s4.mem) (Fire.store _ _ _ _)
-  obtain ⟨hsD0, hD0Eq⟩ := k4Scope_const_cont (nextCur := k4SendDoneCur src.val dst.val 0) (k4Scoped_cons_int (k4Scoped_cons_int (k4SendBaseNames_scoped src.val dst.val 0))) [none]
-  let s5b : Config K4PC :=
-    { mem := w.put s4.mem (flagAddr dst.val src.val) (.of .nat 11),
-      history := s5a.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅,
-        Occurrence.issued (k4Thread src.val dst.val 0) ⟨k4Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) sm, .store (.of .nat 11)⟩],
-      pending := s4.pending,
-      pc := Function.update s5a.pc (k4Thread src.val dst.val 0) (some (.ready (K4PC.mk (k4Thread src.val dst.val 0) (.ok (k4SendDoneCur src.val dst.val 0)) hsD0))) }
-  have rSt0' : Run (k4LaunchOf p w) s5a [Choice.agent (k4Thread src.val dst.val 0), Choice.agent (k4Thread src.val dst.val 0)] s5b := by
-    simpa only [s5b, s5a, hD0Eq, Fin.val_zero] using rSt0
-  have rFin0 := k4_run_finish (w := w) hargs (s := s5b) (Function.update_self _ _ _) (k4_stage_send_done src dst 0 _)
-  let s5 : Config K4PC :=
-    { mem := s5b.mem, history := s5b.history ++ [Occurrence.segment (k4Thread src.val dst.val 0) ∅ ∅],
-      pending := s4.pending, pc := Function.update s5b.pc (k4Thread src.val dst.val 0) none }
-  have rFin0' : Run (k4LaunchOf p w) s5b [Choice.agent (k4Thread src.val dst.val 0)] s5 := by
-    simpa only [s5, s5b, Fin.val_zero] using rFin0
-  have hif5 : ∀ q, ¬ InFlight s5.trace q := by
-    intro q ⟨tr, hpos, hdst⟩; apply hif5a q ⟨tr, ?_, hdst⟩
-    simpa [s5, s5b, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-  have hge5 : 4 ≤ Counter.value (k4LaunchOf p w).initialCount s5.trace (k4PhaseObj src.val dst.val) := by
-    simp only [s5, s5b, s5a, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
-    exact hge4
-  have hpc5O : ∀ a, a ≠ k4Thread src.val dst.val 0 → s5.pc a = s4.pc a := fun a ha => by
-    dsimp only [s5, s5b, s5a]; rw [Function.update_of_ne ha, Function.update_of_ne ha, Function.update_of_ne ha]
+  obtain ⟨_, s5, r5, hm5, hp5, hif5, hpc5_0, hpc5O, hh5, hge5⟩ :=
+    k4_run_direct_t0_finish (w := w) hargs hmem hne hdir
+      (by rw [hpcO4 _ (by simp [k4Thread_eq_iff]), hpcO3 _ (by simp [k4Thread_eq_iff]), hpcO2 _ (by simp [k4Thread_eq_iff])]; exact hpc1_0)
+      hp4 hif4 hge4
   obtain ⟨_, s6, r6, hm6, hp6, hif6, hpc6_1, hpcO6, hh6, hge6⟩ :=
-    hFinTnz 1 (by decide) s5 (by rw [hpc5O _ (by simp [k4Thread_eq_iff]), hpcO4 _ (by simp [k4Thread_eq_iff]), hpcO3 _ (by simp [k4Thread_eq_iff])]; exact hpc2_1) hp4 hif5 hge5
+    k4_run_direct_tnz_finish (w := w) (t := 1) hargs (by decide)
+      (by rw [hpc5O _ (by simp [k4Thread_eq_iff]), hpcO4 _ (by simp [k4Thread_eq_iff]), hpcO3 _ (by simp [k4Thread_eq_iff])]; exact hpc2_1) hp5 hif5 hge5
   obtain ⟨_, s7, r7, hm7, hp7, hif7, hpc7_2, hpcO7, hh7, hge7⟩ :=
-    hFinTnz 2 (by decide) s6 (by rw [hpcO6 _ (by simp [k4Thread_eq_iff]), hpc5O _ (by simp [k4Thread_eq_iff]), hpcO4 _ (by simp [k4Thread_eq_iff])]; exact hpc3_2) hp6 hif6 hge6
+    k4_run_direct_tnz_finish (w := w) (t := 2) hargs (by decide)
+      (by rw [hpcO6 _ (by simp [k4Thread_eq_iff]), hpc5O _ (by simp [k4Thread_eq_iff]), hpcO4 _ (by simp [k4Thread_eq_iff])]; exact hpc3_2) hp6 hif6 hge6
   obtain ⟨_, s8, r8, hm8, hp8, hif8, hpc8_3, hpcO8, hh8, _⟩ :=
-    hFinTnz 3 (by decide) s7 (by rw [hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff]), hpc5O _ (by simp [k4Thread_eq_iff])]; exact hpc4_3) hp7 hif7 hge7
-  have hmEq : s8.mem = w.put s4.mem (flagAddr dst.val src.val) (.of .nat 11) := by rw [hm8, hm7, hm6]
+    k4_run_direct_tnz_finish (w := w) (t := 3) hargs (by decide)
+      (by rw [hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff]), hpc5O _ (by simp [k4Thread_eq_iff])]; exact hpc4_3) hp7 hif7 hge7
+  have hmEq : s8.mem = w.put s4.mem (flagAddr dst.val src.val) (.of .nat 11) := by rw [hm8, hm7, hm6, hm5]
   refine ⟨_, s8, run_trans (run_trans (run_trans (run_trans r1 r2) r3) r4)
-    (run_trans (run_trans (run_trans rW0' rSt0') rFin0') (run_trans (run_trans r6 r7) r8)),
+    (run_trans (run_trans (run_trans r5 r6) r7) r8),
     hp8, hif8, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro t; fin_cases t
-    · rw [hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff])]
-      dsimp only [s5]; rw [Function.update_self]
+    · rw [hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff])]; exact hpc5_0
     · rw [hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff])]; exact hpc6_1
     · rw [hpcO8 _ (by simp [k4Thread_eq_iff])]; exact hpc7_2
     · exact hpc8_3
@@ -7075,14 +7126,14 @@ private theorem k4_run_direct_cta {p : Program} {stScope waitScope waitSem : Str
         hpres4 _ (hneB 3), hpres3 _ (hneB 2), hpres2 _ (hneB 1), hpres1 _ (hneB 0)]
   · intro off
     rw [hmEq, w.read_other _ _ _ _ (bufAddr_ne_flagAddr _ _ _ _)]
-    let t : Fin 4 := ⟨off.val / 4, by omega⟩
+    obtain ⟨t, htVal⟩ : ∃ t : Fin 4, t.val = off.val / 4 := ⟨⟨off.val / 4, by omega⟩, rfl⟩
     let j : Fin 4 := ⟨off.val % 4, by omega⟩
-    have hoff : 4 * t.val + j.val = off.val := by simp [t, j]; omega
+    have hoff : 4 * t.val + j.val = off.val := by rw [htVal]; simp [j]; omega
     rw [← hoff]
     have hneT : ∀ (t1 t2 : Fin 4), t1 ≠ t2 → ∀ j1 j2 : Fin 4,
         bufAddr dst.val (src.val * 16 + (4 * t1.val + j1.val)) ≠ bufAddr dst.val (src.val * 16 + (4 * t2.val + j2.val)) := by
       intro t1 t2 hne12 j1 j2 heq; rw [bufAddr_eq_iff] at heq; exact hne12 (Fin.ext (by omega))
-    fin_cases t
+    rcases (show t = 0 ∨ t = 1 ∨ t = 2 ∨ t = 3 by omega) with rfl | rfl | rfl | rfl
     · rw [hpres4 _ (hneT 0 3 (by decide) j), hpres3 _ (hneT 0 2 (by decide) j), hpres2 _ (hneT 0 1 (by decide) j)]; exact hdst1 j
     · rw [hpres4 _ (hneT 1 3 (by decide) j), hpres3 _ (hneT 1 2 (by decide) j)]; exact hdst2 j
     · rw [hpres4 _ (hneT 2 3 (by decide) j)]; exact hdst3 j
@@ -7091,19 +7142,12 @@ private theorem k4_run_direct_cta {p : Program} {stScope waitScope waitSem : Str
     rcases hh8 o ho with ho | h; swap; exact Or.inr ⟨3, h⟩
     rcases hh7 o ho with ho | h; swap; exact Or.inr ⟨2, h⟩
     rcases hh6 o ho with ho | h; swap; exact Or.inr ⟨1, h⟩
-    dsimp only [s5, s5b, s5a] at ho
-    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
-    rcases ho with ((ho | rfl | rfl) | rfl | rfl) | rfl
-    · rcases hh4 o ho with ho | h; swap; exact Or.inr ⟨3, h⟩
-      rcases hh3 o ho with ho | h; swap; exact Or.inr ⟨2, h⟩
-      rcases hh2 o ho with ho | h; swap; exact Or.inr ⟨1, h⟩
-      rcases hh1 o ho with ho | h; swap; exact Or.inr ⟨0, h⟩
-      exact Or.inl ho
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
+    rcases hh5 o ho with ho | h; swap; exact Or.inr ⟨0, h⟩
+    rcases hh4 o ho with ho | h; swap; exact Or.inr ⟨3, h⟩
+    rcases hh3 o ho with ho | h; swap; exact Or.inr ⟨2, h⟩
+    rcases hh2 o ho with ho | h; swap; exact Or.inr ⟨1, h⟩
+    rcases hh1 o ho with ho | h; swap; exact Or.inr ⟨0, h⟩
+    exact Or.inl ho
 
 
 /-- Run one Hop-2 Relay thread `(r, pid, t)` from `k4RelaySync1WaitCur` (with `counter ≥ 4`) through
@@ -7265,7 +7309,180 @@ private theorem k4_run_relay_mid_to_b2 {p : Program} {stScope : String} {w : Cel
         SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
     dsimp only; rw [hstepC, hc4, hc3, hc2, hc1, hcA1]
 
-set_option maxHeartbeats 600000 in
+/-- Run one Hop-2 Relay thread `(r, pid, t)` from `k4InitCur` to `k4RelaySync1WaitCur`. -/
+private theorem k4_run_relay_to_b1 {p : Program} {stScope waitScope waitSem : String} {wm : Dist.Mode}
+    {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    {r pid t : Fin 4} (hrel : k4IsRelay r.val pid.val = Bool.true)
+    {s0 : Config K4PC}
+    (hpc0 : ∃ hs, s0.pc (k4Thread r.val pid.val t.val) =
+      some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4InitCur stScope waitScope waitSem r.val pid.val t.val)) hs)))
+    (hflagIn : s0.mem.cell (flagAddr r.val (k4Seg r.val pid.val)) = .of .nat 11)
+    (hp0 : s0.pending = []) (hif0 : ∀ q, ¬ InFlight s0.trace q) :
+    ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
+      s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
+      (∃ hs1, s1.pc (k4Thread r.val pid.val t.val) =
+        some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelaySync1WaitCur stScope r.val pid.val t.val)) hs1))) ∧
+      (∀ a, a ≠ k4Thread r.val pid.val t.val → s1.pc a = s0.pc a) ∧
+      Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj r.val pid.val) =
+        Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val) + 1 := by
+  obtain ⟨hs0, hpc0'⟩ := hpc0
+  by_cases ht0 : t.val = 0
+  · have htEq : t = 0 := Fin.ext ht0; subst htEq
+    simp only [Fin.val_zero] at hpc0' ⊢
+    have rW := k4_run_seg_fire (w := w) hargs (r := r) (pid := pid) (t := 0) hpc0' hif0 hp0 rfl
+      (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
+      (k4_stage_init_relay_t0 stScope waitScope waitSem wm hwait r pid hrel s0.mem)
+      (Fire.wait _ (.word (flagAddr r.val (k4Seg r.val pid.val))) .eq 11 wm 11 (by simp [Machine.count?, hflagIn]) rfl)
+    obtain ⟨hsM, hMEq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1ArrCur stScope r.val pid.val 0) (k4ElseNames_scoped r.val pid.val 0) [some (.of .nat 11)]
+    let sM : Config K4PC :=
+      { mem := s0.mem,
+        history := s0.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
+          Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, .wait (.word (flagAddr r.val (k4Seg r.val pid.val))) .eq 11 wm, .noValue⟩],
+        pending := s0.pending,
+        pc := Function.update s0.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelaySync1ArrCur stScope r.val pid.val 0)) hsM))) }
+    have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] sM := by
+      simpa only [sM, hMEq, Fin.val_zero] using rW
+    have hifM : ∀ q, ¬ InFlight sM.trace q := by
+      intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
+      simpa [sM, Transfer.pending, Machine.trace, Occurrence.event?] using hpos
+    have hfireA : Fire (k4LaunchOf p w)
+        { sM.toMachine with history := sM.history ++ [.segment (k4Thread r.val pid.val 0) ∅ ∅] }
+        ⟨k4Thread r.val pid.val 0, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩
+        s0.mem s0.pending none := by
+      dsimp [SyncCut.half, SyncCut.phaseObject]
+      exact Fire.bump _ _ (Counter.value (k4LaunchOf p w).initialCount sM.trace (k4PhaseObj r.val pid.val))
+        (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k4PhaseObj, SyncCut.phaseObject])
+    have rA := k4_run_seg_fire (w := w) hargs (s := sM) (r := r) (pid := pid) (t := 0)
+      (Function.update_self _ _ _) hifM hp0 rfl
+      (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
+      (k4_stage_relay_sync1_arr stScope r pid 0 s0.mem) hfireA
+    obtain ⟨hs1, h1Eq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1WaitCur stScope r.val pid.val 0) (k4RelayPhase1Names_scoped r.val pid.val 0) [none]
+    refine ⟨_, _, run_trans rW' rA, rfl, hp0, ?_, ⟨hs1, by dsimp only; simp only [Fin.val_zero]; rw [Function.update_self, h1Eq]⟩,
+      fun a ha => by dsimp only; simp only [Fin.val_zero]; rw [Function.update_of_ne ha]; dsimp only [sM]; rw [Function.update_of_ne ha], ?_⟩
+    · intro q ⟨tr, hpos, hdst⟩; apply hifM q ⟨tr, ?_, hdst⟩
+      simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+    · simp [sM, Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
+  · have hfireA : Fire (k4LaunchOf p w)
+        { s0.toMachine with history := s0.history ++ [.segment (k4Thread r.val pid.val t.val) ∅ ∅] }
+        ⟨k4Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩
+        s0.mem s0.pending none := by
+      dsimp [SyncCut.half, SyncCut.phaseObject]
+      exact Fire.bump _ _ (Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val))
+        (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k4PhaseObj, SyncCut.phaseObject])
+    have rA := k4_run_seg_fire (w := w) hargs hpc0' hif0 hp0 rfl
+      (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
+      (k4_stage_init_relay_tnz stScope waitScope waitSem r pid t hrel ht0 s0.mem) hfireA
+    obtain ⟨hs1, h1Eq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1WaitCur stScope r.val pid.val t.val) (k4RelayPhase1Names_scoped r.val pid.val t.val) [none]
+    refine ⟨_, _, rA, rfl, hp0, ?_, ⟨hs1, by dsimp only; rw [Function.update_self, h1Eq]⟩,
+      fun a ha => by dsimp only; rw [Function.update_of_ne ha], ?_⟩
+    · intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
+      simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+    · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
+
+/-- Finish Hop-2 Relay thread `t = 0` from `k4RelaySync2WaitCur` (Barrier 2 wait, flag store, finish). -/
+private theorem k4_run_relay_t0_finish {p : Program} {stScope : String} {sm : Dist.Mode}
+    {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    {r pid : Fin 4} (hrel : k4IsRelay r.val pid.val = Bool.true)
+    {s8 : Config K4PC}
+    (hpc8_0 : ∃ hs, s8.pc (k4Thread r.val pid.val 0) =
+      some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelaySync2WaitCur stScope r.val pid.val 0)) hs)))
+    (hp8 : s8.pending = []) (hif8 : ∀ q, ¬ InFlight s8.trace q)
+    (hge8 : 8 ≤ Counter.value (k4LaunchOf p w).initialCount s8.trace (k4PhaseObj r.val pid.val)) :
+    ∃ cs9 s9, Run (k4LaunchOf p w) s8 cs9 s9 ∧
+      s9.mem = w.put s8.mem (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) (.of .nat 11) ∧
+      s9.pending = [] ∧ (∀ q, ¬ InFlight s9.trace q) ∧
+      s9.pc (k4Thread r.val pid.val 0) = none ∧
+      (∀ a, a ≠ k4Thread r.val pid.val 0 → s9.pc a = s8.pc a) ∧
+      8 ≤ Counter.value (k4LaunchOf p w).initialCount s9.trace (k4PhaseObj r.val pid.val) := by
+  obtain ⟨hs8_0, hpc0⟩ := hpc8_0
+  have rW0 := k4_run_seg_fire (w := w) (r := r) (pid := pid) (t := 0) hargs hpc0 hif8 hp8 rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k4_stage_relay_sync2_wait stScope r pid 0 s8.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj r.val pid.val) .ge 8 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge8))
+  obtain ⟨hsA0, hA0Eq⟩ := k4Scope_const_cont (nextCur := k4RelayAfterSync2Cur stScope r.val pid.val 0) (k4RelayPhase4Names_scoped r.val pid.val 0) [none]
+  let s9a : Config K4PC :=
+    { mem := s8.mem,
+      history := s8.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
+        Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, SyncCut.half ⟨r.val, [pid.val]⟩ 4 3, .noValue⟩],
+      pending := s8.pending,
+      pc := Function.update s8.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelayAfterSync2Cur stScope r.val pid.val 0)) hsA0))) }
+  have rW0' : Run (k4LaunchOf p w) s8 [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] s9a := by
+    simpa only [s9a, hA0Eq, SyncCut.phaseObject, k4PhaseObj, Fin.val_zero] using rW0
+  have hif9a : ∀ q, ¬ InFlight s9a.trace q := by
+    intro q ⟨tr, hpos, hdst⟩; apply hif8 q ⟨tr, ?_, hdst⟩
+    simpa [s9a, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  have rSt0 := k4_run_seg_fire (w := w) (r := r) (pid := pid) (t := 0) hargs (s := s9a)
+    (Function.update_self _ _ _) hif9a hp8 rfl
+    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
+    (k4_stage_relay_after_sync2_t0 stScope sm hmem r pid hrel s8.mem) (Fire.store _ _ _ _)
+  obtain ⟨hsD0, hD0Eq⟩ := k4Scope_const_cont (nextCur := k4RelayDoneCur r.val pid.val 0) (k4RelayPhase4Names_scoped r.val pid.val 0) [none]
+  let s9b : Config K4PC :=
+    { mem := w.put s8.mem (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) (.of .nat 11),
+      history := s9a.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
+        Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, .access .store (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) sm, .store (.of .nat 11)⟩],
+      pending := s8.pending,
+      pc := Function.update s9a.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelayDoneCur r.val pid.val 0)) hsD0))) }
+  have rSt0' : Run (k4LaunchOf p w) s9a [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] s9b := by
+    simpa only [s9b, s9a, hD0Eq, Fin.val_zero] using rSt0
+  have rFin0 := k4_run_finish (w := w) (r := r) (pid := pid) (t := 0) hargs (s := s9b) (Function.update_self _ _ _) (k4_stage_relay_done r pid 0 _)
+  let s9 : Config K4PC :=
+    { mem := s9b.mem, history := s9b.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅],
+      pending := s8.pending, pc := Function.update s9b.pc (k4Thread r.val pid.val 0) none }
+  have rFin0' : Run (k4LaunchOf p w) s9b [Choice.agent (k4Thread r.val pid.val 0)] s9 := by
+    simpa only [s9, s9b, Fin.val_zero] using rFin0
+  refine ⟨_, s9, run_trans (run_trans rW0' rSt0') rFin0', rfl, hp8, ?_, by dsimp only [s9]; rw [Function.update_self],
+    fun a ha => by dsimp only [s9, s9b, s9a]; rw [Function.update_of_ne ha, Function.update_of_ne ha, Function.update_of_ne ha], ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩; apply hif9a q ⟨tr, ?_, hdst⟩
+    simpa [s9, s9b, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · simp only [s9, s9b, s9a, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge8
+
+/-- Finish Hop-2 Relay thread `t ≠ 0` from `k4RelaySync2WaitCur` (Barrier 2 wait + finish). -/
+private theorem k4_run_relay_tnz_finish {p : Program} {stScope : String} {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 4, k4ArgsOf? p r.val pid.val t.val = .ok (k4Args r.val pid.val t.val))
+    {r pid t : Fin 4} (htnz : t.val ≠ 0) {s0 : Config K4PC}
+    (hpc0 : ∃ hs, s0.pc (k4Thread r.val pid.val t.val) =
+      some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelaySync2WaitCur stScope r.val pid.val t.val)) hs)))
+    (hp0 : s0.pending = []) (hif0 : ∀ q, ¬ InFlight s0.trace q)
+    (hge0 : 8 ≤ Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val)) :
+    ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
+      s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
+      s1.pc (k4Thread r.val pid.val t.val) = none ∧
+      (∀ a, a ≠ k4Thread r.val pid.val t.val → s1.pc a = s0.pc a) ∧
+      8 ≤ Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj r.val pid.val) := by
+  obtain ⟨hs0, hpc0'⟩ := hpc0
+  have rW := k4_run_seg_fire (w := w) hargs hpc0' hif0 hp0 rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k4_stage_relay_sync2_wait stScope r pid t s0.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj r.val pid.val) .ge 8 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
+  obtain ⟨hsA, hAEq⟩ := k4Scope_const_cont (nextCur := k4RelayAfterSync2Cur stScope r.val pid.val t.val) (k4RelayPhase4Names_scoped r.val pid.val t.val) [none]
+  let sA : Config K4PC :=
+    { mem := s0.mem,
+      history := s0.history ++ [Occurrence.segment (k4Thread r.val pid.val t.val) ∅ ∅,
+        Occurrence.issued (k4Thread r.val pid.val t.val) ⟨k4Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 3, .noValue⟩],
+      pending := s0.pending,
+      pc := Function.update s0.pc (k4Thread r.val pid.val t.val) (some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelayAfterSync2Cur stScope r.val pid.val t.val)) hsA))) }
+  have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread r.val pid.val t.val), Choice.agent (k4Thread r.val pid.val t.val)] sA := by
+    simpa only [sA, hAEq, SyncCut.phaseObject, k4PhaseObj] using rW
+  have rF := k4_run_finish (w := w) hargs (s := sA)
+    (Function.update_self _ _ _) (k4_stage_relay_after_sync2_tnz stScope r pid t htnz s0.mem)
+  refine ⟨_, _, run_trans rW' rF, rfl, hp0, ?_, by dsimp only [sA]; rw [Function.update_self],
+    fun a ha => by dsimp only [sA]; rw [Function.update_of_ne ha, Function.update_of_ne ha], ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
+    simpa [sA, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · simp only [sA, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge0
+
 /-- Run an entire Hop-2 Relay CTA `(r, pid)` (all 4 threads, both CTA barriers, `put_block`, and flag release) to `none`! -/
 private theorem k4_run_relay_cta {p : Program} {stScope waitScope waitSem : String} {sm wm : Dist.Mode}
     {w : CellWrites}
@@ -7293,74 +7510,15 @@ private theorem k4_run_relay_cta {p : Program} {stScope waitScope waitSem : Stri
         u.mem.cell (bufAddr d'.val (s'.val * 16 + k'.val)) = s.mem.cell (bufAddr d'.val (s'.val * 16 + k'.val))) := by
   have hprp := k4_relay_peer_seg_props hrel
   -- Phase 1: run thread 0 (`wait_eq` + Barrier 1 arr) and threads 1, 2, 3 (Barrier 1 arr)!
-  have hToB1 : ∀ (t : Fin 4) (s0 : Config K4PC),
-      (∃ hs, s0.pc (k4Thread r.val pid.val t.val) =
-        some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4InitCur stScope waitScope waitSem r.val pid.val t.val)) hs))) →
-      s0.mem = s.mem → s0.pending = [] → (∀ q, ¬ InFlight s0.trace q) →
-      ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
-        s1.mem = s.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
-        (∃ hs1, s1.pc (k4Thread r.val pid.val t.val) =
-          some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelaySync1WaitCur stScope r.val pid.val t.val)) hs1))) ∧
-        (∀ a, a ≠ k4Thread r.val pid.val t.val → s1.pc a = s0.pc a) ∧
-        Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj r.val pid.val) =
-          Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val) + 1 := by
-    intro t s0 ⟨hs0, hpc0⟩ hm0 hp0 hif0
-    by_cases ht0 : t.val = 0
-    · have htEq : t = 0 := Fin.ext ht0; subst htEq
-      simp only [Fin.val_zero] at hpc0 ⊢
-      have rW := k4_run_seg_fire (w := w) hargs (r := r) (pid := pid) (t := 0) hpc0 hif0 hp0 rfl
-        (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
-        (k4_stage_init_relay_t0 stScope waitScope waitSem wm hwait r pid hrel s0.mem)
-        (Fire.wait _ (.word (flagAddr r.val (k4Seg r.val pid.val))) .eq 11 wm 11 (by simp [Machine.count?, hm0, hflagIn]) rfl)
-      obtain ⟨hsM, hMEq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1ArrCur stScope r.val pid.val 0) (k4ElseNames_scoped r.val pid.val 0) [some (.of .nat 11)]
-      let sM : Config K4PC :=
-        { mem := s0.mem,
-          history := s0.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
-            Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, .wait (.word (flagAddr r.val (k4Seg r.val pid.val))) .eq 11 wm, .noValue⟩],
-          pending := s0.pending,
-          pc := Function.update s0.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelaySync1ArrCur stScope r.val pid.val 0)) hsM))) }
-      have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] sM := by
-        simpa only [sM, hMEq, Fin.val_zero] using rW
-      have hifM : ∀ q, ¬ InFlight sM.trace q := by
-        intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
-        simpa [sM, Transfer.pending, Machine.trace, Occurrence.event?] using hpos
-      have hfireA : Fire (k4LaunchOf p w)
-          { sM.toMachine with history := sM.history ++ [.segment (k4Thread r.val pid.val 0) ∅ ∅] }
-          ⟨k4Thread r.val pid.val 0, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩
-          s0.mem s0.pending none := by
-        dsimp [SyncCut.half, SyncCut.phaseObject]
-        exact Fire.bump _ _ (Counter.value (k4LaunchOf p w).initialCount sM.trace (k4PhaseObj r.val pid.val))
-          (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k4PhaseObj, SyncCut.phaseObject])
-      have rA := k4_run_seg_fire (w := w) hargs (s := sM) (r := r) (pid := pid) (t := 0)
-        (Function.update_self _ _ _) hifM hp0 rfl
-        (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
-        (k4_stage_relay_sync1_arr stScope r pid 0 s0.mem) hfireA
-      obtain ⟨hs1, h1Eq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1WaitCur stScope r.val pid.val 0) (k4RelayPhase1Names_scoped r.val pid.val 0) [none]
-      refine ⟨_, _, run_trans rW' rA, hm0, hp0, ?_, ⟨hs1, by dsimp only; simp only [Fin.val_zero]; rw [Function.update_self, h1Eq]⟩,
-        fun a ha => by dsimp only; simp only [Fin.val_zero]; rw [Function.update_of_ne ha]; dsimp only [sM]; rw [Function.update_of_ne ha], ?_⟩
-      · intro q ⟨tr, hpos, hdst⟩; apply hifM q ⟨tr, ?_, hdst⟩
-        simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-      · simp [sM, Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
-    · have hfireA : Fire (k4LaunchOf p w)
-          { s0.toMachine with history := s0.history ++ [.segment (k4Thread r.val pid.val t.val) ∅ ∅] }
-          ⟨k4Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 0, .noValue⟩
-          s0.mem s0.pending none := by
-        dsimp [SyncCut.half, SyncCut.phaseObject]
-        exact Fire.bump _ _ (Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val))
-          (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k4PhaseObj, SyncCut.phaseObject])
-      have rA := k4_run_seg_fire (w := w) hargs hpc0 hif0 hp0 rfl
-        (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
-        (k4_stage_init_relay_tnz stScope waitScope waitSem r pid t hrel ht0 s0.mem) hfireA
-      obtain ⟨hs1, h1Eq⟩ := k4Scope_const_cont (nextCur := k4RelaySync1WaitCur stScope r.val pid.val t.val) (k4RelayPhase1Names_scoped r.val pid.val t.val) [none]
-      refine ⟨_, _, rA, hm0, hp0, ?_, ⟨hs1, by dsimp only; rw [Function.update_self, h1Eq]⟩,
-        fun a ha => by dsimp only; rw [Function.update_of_ne ha], ?_⟩
-      · intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
-        simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-      · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, SyncCut.half, k4PhaseObj, Event.bump?, SignalOp.apply]
-  obtain ⟨_, s1, r1, hm1, hp1, hif1, hpc1_0, hpcO1, hc1⟩ := hToB1 0 s (hpc 0) rfl hpend hnoIF
-  obtain ⟨_, s2, r2, hm2, hp2, hif2, hpc2_1, hpcO2, hc2⟩ := hToB1 1 s1 (by rw [hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 1) hm1 hp1 hif1
-  obtain ⟨_, s3, r3, hm3, hp3, hif3, hpc3_2, hpcO3, hc3⟩ := hToB1 2 s2 (by rw [hpcO2 _ (by simp [k4Thread_eq_iff]), hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 2) hm2 hp2 hif2
-  obtain ⟨_, s4, r4, hm4, hp4, hif4, hpc4_3, hpcO4, hc4⟩ := hToB1 3 s3 (by rw [hpcO3 _ (by simp [k4Thread_eq_iff]), hpcO2 _ (by simp [k4Thread_eq_iff]), hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 3) hm3 hp3 hif3
+  obtain ⟨_, s1, r1, hm1, hp1, hif1, hpc1_0, hpcO1, hc1⟩ :=
+    k4_run_relay_to_b1 (w := w) (t := 0) hargs hwait hrel (hpc 0) hflagIn hpend hnoIF
+  obtain ⟨_, s2, r2, hm2, hp2, hif2, hpc2_1, hpcO2, hc2⟩ :=
+    k4_run_relay_to_b1 (w := w) (t := 1) hargs hwait hrel (by rw [hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 1) (by rw [hm1]; exact hflagIn) hp1 hif1
+  obtain ⟨_, s3, r3, hm3, hp3, hif3, hpc3_2, hpcO3, hc3⟩ :=
+    k4_run_relay_to_b1 (w := w) (t := 2) hargs hwait hrel (by rw [hpcO2 _ (by simp [k4Thread_eq_iff]), hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 2) (by rw [hm2, hm1]; exact hflagIn) hp2 hif2
+  obtain ⟨_, s4, r4, hm4', hp4, hif4, hpc4_3, hpcO4, hc4⟩ :=
+    k4_run_relay_to_b1 (w := w) (t := 3) hargs hwait hrel (by rw [hpcO3 _ (by simp [k4Thread_eq_iff]), hpcO2 _ (by simp [k4Thread_eq_iff]), hpcO1 _ (by simp [k4Thread_eq_iff])]; exact hpc 3) (by rw [hm3, hm2, hm1]; exact hflagIn) hp3 hif3
+  have hm4 : s4.mem = s.mem := by rw [hm4', hm3, hm2, hm1]
   have hge4 : 4 ≤ Counter.value (k4LaunchOf p w).initialCount s4.trace (k4PhaseObj r.val pid.val) := by
     rw [hc4, hc3, hc2, hc1]; omega
   -- Phase 2: all 4 threads run Barrier 1 wait + `put_block` + Barrier 2 arrival!
@@ -7388,103 +7546,27 @@ private theorem k4_run_relay_cta {p : Program} {stScope waitScope waitSem : Stri
   have hge8 : 8 ≤ Counter.value (k4LaunchOf p w).initialCount s8.trace (k4PhaseObj r.val pid.val) := by
     rw [hc8, hc7, hc6, hc5]; omega
   -- Phase 3: thread 0 waits on Barrier 2 (≥ 8), stores `flagAddr peer seg := 11`, finishes; threads 1..3 wait + finish!
-  have hFinB2Tnz : ∀ (t : Fin 4) (htnz : t.val ≠ 0) (s0 : Config K4PC),
-      (∃ hs, s0.pc (k4Thread r.val pid.val t.val) =
-        some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelaySync2WaitCur stScope r.val pid.val t.val)) hs))) →
-      s0.pending = [] → (∀ q, ¬ InFlight s0.trace q) →
-      8 ≤ Counter.value (k4LaunchOf p w).initialCount s0.trace (k4PhaseObj r.val pid.val) →
-      ∃ cs1 s1, Run (k4LaunchOf p w) s0 cs1 s1 ∧
-        s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
-        s1.pc (k4Thread r.val pid.val t.val) = none ∧
-        (∀ a, a ≠ k4Thread r.val pid.val t.val → s1.pc a = s0.pc a) ∧
-        8 ≤ Counter.value (k4LaunchOf p w).initialCount s1.trace (k4PhaseObj r.val pid.val) := by
-    intro t htnz s0 ⟨hs0, hpc0⟩ hp0 hif0 hge0
-    have rW := k4_run_seg_fire (w := w) hargs hpc0 hif0 hp0 rfl
-      (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
-      (k4_stage_relay_sync2_wait stScope r pid t s0.mem)
-      (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj r.val pid.val) .ge 8 (.atomic .cta .acquire) _ rfl (by
-        simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
-    obtain ⟨hsA, hAEq⟩ := k4Scope_const_cont (nextCur := k4RelayAfterSync2Cur stScope r.val pid.val t.val) (k4RelayPhase4Names_scoped r.val pid.val t.val) [none]
-    let sA : Config K4PC :=
-      { mem := s0.mem,
-        history := s0.history ++ [Occurrence.segment (k4Thread r.val pid.val t.val) ∅ ∅,
-          Occurrence.issued (k4Thread r.val pid.val t.val) ⟨k4Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 4 3, .noValue⟩],
-        pending := s0.pending,
-        pc := Function.update s0.pc (k4Thread r.val pid.val t.val) (some (.ready (K4PC.mk (k4Thread r.val pid.val t.val) (.ok (k4RelayAfterSync2Cur stScope r.val pid.val t.val)) hsA))) }
-    have rW' : Run (k4LaunchOf p w) s0 [Choice.agent (k4Thread r.val pid.val t.val), Choice.agent (k4Thread r.val pid.val t.val)] sA := by
-      simpa only [sA, hAEq, SyncCut.phaseObject, k4PhaseObj] using rW
-    have rF := k4_run_finish (w := w) hargs (s := sA)
-      (Function.update_self _ _ _) (k4_stage_relay_after_sync2_tnz stScope r pid t htnz s0.mem)
-    refine ⟨_, _, run_trans rW' rF, rfl, hp0, ?_, by dsimp only [sA]; rw [Function.update_self],
-      fun a ha => by dsimp only [sA]; rw [Function.update_of_ne ha, Function.update_of_ne ha], ?_⟩
-    · intro q ⟨tr, hpos, hdst⟩; apply hif0 q ⟨tr, ?_, hdst⟩
-      simpa [sA, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-    · simp only [sA, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-        Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
-      exact hge0
-  obtain ⟨hs8_0, hpc8_0'⟩ := hpc5_0
-  have hpc8_0 : s8.pc (k4Thread r.val pid.val 0) = some (.ready (K4PC.mk _ (.ok (k4RelaySync2WaitCur stScope r.val pid.val 0)) hs8_0)) := by
-    rw [hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff])]; exact hpc8_0'
-  have rW0 := k4_run_seg_fire (w := w) hargs hpc8_0 hif8 hp8 rfl
-    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
-    (k4_stage_relay_sync2_wait stScope r pid 0 s8.mem)
-    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k4PhaseObj r.val pid.val) .ge 8 (.atomic .cta .acquire) _ rfl (by
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge8))
-  obtain ⟨hsA0, hA0Eq⟩ := k4Scope_const_cont (nextCur := k4RelayAfterSync2Cur stScope r.val pid.val 0) (k4RelayPhase4Names_scoped r.val pid.val 0) [none]
-  let s9a : Config K4PC :=
-    { mem := s8.mem,
-      history := s8.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
-        Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, SyncCut.half ⟨r.val, [pid.val]⟩ 4 3, .noValue⟩],
-      pending := s8.pending,
-      pc := Function.update s8.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelayAfterSync2Cur stScope r.val pid.val 0)) hsA0))) }
-  have rW0' : Run (k4LaunchOf p w) s8 [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] s9a := by
-    simpa only [s9a, hA0Eq, SyncCut.phaseObject, k4PhaseObj, Fin.val_zero] using rW0
-  have hif9a : ∀ q, ¬ InFlight s9a.trace q := by
-    intro q ⟨tr, hpos, hdst⟩; apply hif8 q ⟨tr, ?_, hdst⟩
-    simpa [s9a, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-  have rSt0 := k4_run_seg_fire (w := w) hargs (s := s9a)
-    (Function.update_self _ _ _) hif9a hp8 rfl
-    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k4_accessible_flag _ _ _)
-    (k4_stage_relay_after_sync2_t0 stScope sm hmem r pid hrel s8.mem) (Fire.store _ _ _ _)
-  obtain ⟨hsD0, hD0Eq⟩ := k4Scope_const_cont (nextCur := k4RelayDoneCur r.val pid.val 0) (k4RelayPhase4Names_scoped r.val pid.val 0) [none]
-  let s9b : Config K4PC :=
-    { mem := w.put s8.mem (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) (.of .nat 11),
-      history := s9a.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅,
-        Occurrence.issued (k4Thread r.val pid.val 0) ⟨k4Thread r.val pid.val 0, .access .store (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) sm, .store (.of .nat 11)⟩],
-      pending := s8.pending,
-      pc := Function.update s9a.pc (k4Thread r.val pid.val 0) (some (.ready (K4PC.mk (k4Thread r.val pid.val 0) (.ok (k4RelayDoneCur r.val pid.val 0)) hsD0))) }
-  have rSt0' : Run (k4LaunchOf p w) s9a [Choice.agent (k4Thread r.val pid.val 0), Choice.agent (k4Thread r.val pid.val 0)] s9b := by
-    simpa only [s9b, s9a, hD0Eq, Fin.val_zero] using rSt0
-  have rFin0 := k4_run_finish (w := w) hargs (s := s9b) (Function.update_self _ _ _) (k4_stage_relay_done r pid 0 _)
-  let s9 : Config K4PC :=
-    { mem := s9b.mem, history := s9b.history ++ [Occurrence.segment (k4Thread r.val pid.val 0) ∅ ∅],
-      pending := s8.pending, pc := Function.update s9b.pc (k4Thread r.val pid.val 0) none }
-  have rFin0' : Run (k4LaunchOf p w) s9b [Choice.agent (k4Thread r.val pid.val 0)] s9 := by
-    simpa only [s9, s9b, Fin.val_zero] using rFin0
-  have hif9 : ∀ q, ¬ InFlight s9.trace q := by
-    intro q ⟨tr, hpos, hdst⟩; apply hif9a q ⟨tr, ?_, hdst⟩
-    simpa [s9, s9b, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
-  have hge9 : 8 ≤ Counter.value (k4LaunchOf p w).initialCount s9.trace (k4PhaseObj r.val pid.val) := by
-    simp only [s9, s9b, s9a, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
-    exact hge8
-  have hpc9O : ∀ a, a ≠ k4Thread r.val pid.val 0 → s9.pc a = s8.pc a := fun a ha => by
-    dsimp only [s9, s9b, s9a]; rw [Function.update_of_ne ha, Function.update_of_ne ha, Function.update_of_ne ha]
+  obtain ⟨_, s9, r9, hm9, hp9, hif9, hpc9_0, hpc9O, hge9⟩ :=
+    k4_run_relay_t0_finish (w := w) hargs hmem hrel
+      (by rw [hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff]), hpcO6 _ (by simp [k4Thread_eq_iff])]; exact hpc5_0)
+      hp8 hif8 hge8
   obtain ⟨_, s10, r10, hm10, hp10, hif10, hpc10_1, hpcO10, hge10⟩ :=
-    hFinB2Tnz 1 (by decide) s9 (by rw [hpc9O _ (by simp [k4Thread_eq_iff]), hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff])]; exact hpc6_1) hp8 hif9 hge9
+    k4_run_relay_tnz_finish (w := w) (t := 1) hargs (by decide)
+      (by rw [hpc9O _ (by simp [k4Thread_eq_iff]), hpcO8 _ (by simp [k4Thread_eq_iff]), hpcO7 _ (by simp [k4Thread_eq_iff])]; exact hpc6_1) hp9 hif9 hge9
   obtain ⟨_, s11, r11, hm11, hp11, hif11, hpc11_2, hpcO11, hge11⟩ :=
-    hFinB2Tnz 2 (by decide) s10 (by rw [hpcO10 _ (by simp [k4Thread_eq_iff]), hpc9O _ (by simp [k4Thread_eq_iff]), hpcO8 _ (by simp [k4Thread_eq_iff])]; exact hpc7_2) hp10 hif10 hge10
+    k4_run_relay_tnz_finish (w := w) (t := 2) hargs (by decide)
+      (by rw [hpcO10 _ (by simp [k4Thread_eq_iff]), hpc9O _ (by simp [k4Thread_eq_iff]), hpcO8 _ (by simp [k4Thread_eq_iff])]; exact hpc7_2) hp10 hif10 hge10
   obtain ⟨_, s12, r12, hm12, hp12, hif12, hpc12_3, hpcO12, _⟩ :=
-    hFinB2Tnz 3 (by decide) s11 (by rw [hpcO11 _ (by simp [k4Thread_eq_iff]), hpcO10 _ (by simp [k4Thread_eq_iff]), hpc9O _ (by simp [k4Thread_eq_iff])]; exact hpc8_3) hp11 hif11 hge11
+    k4_run_relay_tnz_finish (w := w) (t := 3) hargs (by decide)
+      (by rw [hpcO11 _ (by simp [k4Thread_eq_iff]), hpcO10 _ (by simp [k4Thread_eq_iff]), hpc9O _ (by simp [k4Thread_eq_iff])]; exact hpc8_3) hp11 hif11 hge11
   have hmEq : s12.mem = w.put s8.mem (flagAddr (k4Peer r.val pid.val) (k4Seg r.val pid.val)) (.of .nat 11) := by
-    rw [hm12, hm11, hm10]
+    rw [hm12, hm11, hm10, hm9]
   refine ⟨_, s12, run_trans (run_trans (run_trans (run_trans r1 r2) r3) r4)
     (run_trans (run_trans (run_trans (run_trans r5 r6) r7) r8)
-      (run_trans (run_trans (run_trans rW0' rSt0') rFin0') (run_trans (run_trans r10 r11) r12))),
+      (run_trans (run_trans (run_trans r9 r10) r11) r12)),
     hp12, hif12, ?_, ?_, ?_, ?_, ?_⟩
   · intro t; fin_cases t
-    · rw [hpcO12 _ (by simp [k4Thread_eq_iff]), hpcO11 _ (by simp [k4Thread_eq_iff]), hpcO10 _ (by simp [k4Thread_eq_iff])]
-      dsimp only [s9]; rw [Function.update_self]
+    · rw [hpcO12 _ (by simp [k4Thread_eq_iff]), hpcO11 _ (by simp [k4Thread_eq_iff]), hpcO10 _ (by simp [k4Thread_eq_iff])]; exact hpc9_0
     · rw [hpcO12 _ (by simp [k4Thread_eq_iff]), hpcO11 _ (by simp [k4Thread_eq_iff])]; exact hpc10_1
     · rw [hpcO12 _ (by simp [k4Thread_eq_iff])]; exact hpc11_2
     · exact hpc12_3
@@ -7729,7 +7811,8 @@ theorem k4_implementsAll_completes (w : CellWrites) (init : DistState)
             · subst d'; exact hmsU s' off
             · rw [hotU s' d' off hsd hneSD]; exact (hdone s' d' hmem').2 off
     have hP0 : PDir [] s0 := by
-      refine ⟨hp0, hif0, fun r pid t => by simp [hinitPC], fun a ha => by simp [s0, Launch.initial, k4Launch, k4LaunchOf_start_none k4Args_ofProgram w ha], fun _ _ => rfl, fun _ _ h => by cases h⟩
+      refine ⟨hp0, hif0, fun r pid t => by simp only [List.not_mem_nil, ↓reduceIte]; exact hinitPC r pid t,
+        fun a ha => by simp [s0, Launch.initial, k4Launch, k4LaunchOf_start_none k4Args_ofProgram w ha], fun _ _ => rfl, fun _ _ h => by cases h⟩
     -- Execute all 8 Direct Sender CTAs: (0,1),(1,0),(2,3),(3,2),(0,2),(2,0),(1,3),(3,1)
     obtain ⟨_, s1, r1, hP1⟩ := hDirStep _ 0 1 s0 hP0 (by decide) (by decide) (by decide)
     obtain ⟨_, s2, r2, hP2⟩ := hDirStep _ 1 0 s1 hP1 (by decide) (by decide) (by decide)
@@ -7797,12 +7880,14 @@ theorem k4_implementsAll_completes (w : CellWrites) (init : DistState)
       rcases hP8 with ⟨hp, hif, hpc, hnon, _, hdone⟩
       refine ⟨hp, hif, hpc, hnon, ?_, ?_⟩
       · intro dst src hm
-        have hsw : (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)] := by
-          fin_cases dst <;> fin_cases src <;> simp_all
+        have hsw : (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)] :=
+          (by decide : ∀ dst src : Fin 4, (dst, src) ∈ [(1, 3), (3, 1), (0, 2), (2, 0), (2, 3), (3, 2), (0, 1), (1, 0)] →
+            (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)]) dst src hm
         exact (hdone src dst hsw).1
       · intro src dst hne hdir' off
-        have hmem : (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)] := by
-          fin_cases src <;> fin_cases dst <;> simp_all [k4IsRelay]
+        have hmem : (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)] :=
+          (by decide : ∀ src dst : Fin 4, src ≠ dst → k4IsRelay src.val dst.val = Bool.false →
+            (src, dst) ∈ [(3, 1), (1, 3), (2, 0), (0, 2), (3, 2), (2, 3), (1, 0), (0, 1)]) src dst hne hdir'
         exact (hdone src dst hmem).2 off
     obtain ⟨_, s9, r9, hPR1⟩ := hRelStep _ _ 0 3 s8 hPR0 (by decide) (by decide) (by decide)
     obtain ⟨_, s10, r10, hPR2⟩ := hRelStep _ _ 1 2 s9 hPR1 (by decide) (by decide) (by decide)
@@ -7814,7 +7899,9 @@ theorem k4_implementsAll_completes (w : CellWrites) (init : DistState)
     have hallFlags12 : ∀ r t : Fin 4, t ≠ r → s12.mem.cell (flagAddr r.val t.val) = .of .nat 11 := by
       intro r t hne
       apply hfl12 r t
-      fin_cases r <;> fin_cases t <;> simp_all [k4PeerFin, k4SegFin, k4Peer, k4Seg]
+      exact (by decide : ∀ r t : Fin 4, t ≠ r → (r, t) ∈
+        [(k4PeerFin 3 0, k4SegFin 3 0), (k4PeerFin 2 1, k4SegFin 2 1), (k4PeerFin 1 2, k4SegFin 1 2), (k4PeerFin 0 3, k4SegFin 0 3),
+         (1, 3), (3, 1), (0, 2), (2, 0), (2, 3), (3, 2), (0, 1), (1, 0)]) r t hne
     let PWait (done : List (Fin 4 × Fin 4)) (s : Config K4PC) : Prop :=
       s.pending = [] ∧ (∀ q, ¬ InFlight s.trace q) ∧ s.mem = s12.mem ∧
       (∀ r pid t : Fin 4,
@@ -7840,7 +7927,7 @@ theorem k4_implementsAll_completes (w : CellWrites) (init : DistState)
           rcases hmem with ⟨rfl, rfl⟩ | hmem'
           · exact hpcD t'
           · have hneRP : r' ≠ r ∨ pid' ≠ r := by
-              by_contra hc; push Not at hc; exact hnot (hc.1 ▸ hc.2 ▸ hmem')
+              by_contra hc; push Not at hc; rcases hc with ⟨rfl, rfl⟩; exact hnot hmem'
             rw [hpcO _ (fun t0 => hneCta hneRP t' t0)]
             have h := hpc r' pid' t'; rwa [if_pos hmem'] at h
         · rw [if_neg hmem]
@@ -7857,7 +7944,7 @@ theorem k4_implementsAll_completes (w : CellWrites) (init : DistState)
     obtain ⟨_, s15, r15, hPW3⟩ := hWaitStep _ 2 s14 hPW2 (by decide)
     obtain ⟨_, s16, r16, hPW4⟩ := hWaitStep _ 3 s15 hPW3 (by decide)
     have rWait := run_trans (run_trans (run_trans r13 r14) r15) r16
-    refine ⟨_, s16, run_trans (run_trans rDir rRel) rWait, ?_, hPW4.1⟩
+    refine ⟨_, s16, run_trans (run_trans rDir rRel) rWait, ?_, fun _ h => by simp [hPW4.1] at h⟩
     intro a
     by_cases hex : ∃ r pid t : Fin 4, a = k4Thread r.val pid.val t.val
     · obtain ⟨r, pid, t, rfl⟩ := hex
@@ -7878,17 +7965,21 @@ constructs an explicit initial `DistState` satisfying `K4FreshFlags` and `K4Inpu
 both `ImplementsAll` and `Completes` on the real shared-frontend launch `k4Launch w`. -/
 theorem k4_concrete_witness (w : CellWrites) :
     let init : DistState :=
-      { cell := fun q =>
-          if q.region = bufReg `symm_buf then
-            .of .int32 (Int.ofNat (q.space.rankOf * 100 + q.offset + 1))
-          else .of .nat 0
-        localVal := fun _ _ => 0 }
+      { numRanks := 4
+        cell := fun q =>
+          match q.space with
+          | .global r =>
+            if q.region = bufReg `symm_buf then
+              .of .int (Int.ofNat (r * 100 + q.offset + 1))
+            else .of .nat 0
+          | _ => .of .nat 0
+        context := k4StubState.context }
     K4FreshFlags init ∧ K4Inputs init ∧
     ImplementsAll (k4Launch w) init (fun f => K4Result init f.mem ∧ K4Flags f.mem) ∧
     Completes (k4Launch w) init := by
   intro init
   have hfresh : K4FreshFlags init := by
-    intro r p _; simp [init, flagAddr, bufReg, Region.mk.injEq]
+    intro r p _; simp [init, flagAddr, buf_ne_flag.symm]
   have hin : K4Inputs init := by
     intro r k
     simp [init, bufAddr, PutCut.toScalar, MemCell.of]
@@ -7940,7 +8031,7 @@ private theorem k4_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
       have hk0 : k0 = 0 ∨ k0 = 1 ∨ k0 = 2 ∨ k0 = 3 ∨ k0 = 4 ∨ k0 = 5 ∨ k0 = 6 ∨ k0 = 7 ∨ k0 = 8 ∨ k0 = 9 ∨ k0 = 10 ∨ k0 = 11 ∨ 12 ≤ k0 := by omega
       rcases hk0 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
       all_goals try ((rcases hcur0 with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h); done)
-      all_goals try ((rcases hcur0 with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h); done)
+      all_goals try (rcases hcur0 with ⟨_, _, ⟨_, h⟩ | ⟨_, h, _⟩⟩ | ⟨_, _, _, h⟩ <;> cases h)
       · rfl
       · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur0
     have hget10 : (agentEmissions (k4Thread 2 0 0) s1.history)[10]? =
@@ -8030,16 +8121,16 @@ private theorem k4_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
           rw [hemx] at hmem; have hmem' := List.mem_of_mem_take hmem
           unfold k4Events at hmem'
           by_cases ht0 : tx.val = 0
-          · simp only [show (0 : Fin 4) ≠ 2 by decide, show k4IsRelay 2 0 = Bool.false by decide, ht0, ↓reduceIte,
-              List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+          · simp only [Fin.val_two, Fin.val_zero, show (0 : Fin 4) ≠ 2 by decide, show k4IsRelay 2 0 = Bool.false by decide, ht0, ↓reduceIte] at hmem'
+            simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
             rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
             all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
             all_goals try (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
             simp [Event.releaseOf?, AccessKind.writes] at hrel'; rcases hrel' with ⟨-, rfl⟩
             have htx' : tx = 0 := Fin.ext ht0; subst htx'
             rw [hact] at hpairs; exact hnpairs hpairs
-          · simp only [show (0 : Fin 4) ≠ 2 by decide, show k4IsRelay 2 0 = Bool.false by decide, ht0, ↓reduceIte,
-              List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+          · simp only [Fin.val_two, Fin.val_zero, show (0 : Fin 4) ≠ 2 by decide, show k4IsRelay 2 0 = Bool.false by decide, ht0, ↓reduceIte] at hmem'
+            simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem'
             rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
             all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
             all_goals (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
@@ -8060,12 +8151,11 @@ private theorem k4_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
         rw [hemx] at hmem; have hmem' := List.mem_of_mem_take hmem
         unfold k4Events at hmem'
         split_ifs at hmem' <;>
-          (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
-            List.not_mem_nil, or_false] at hmem';
+          (simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at hmem';
            rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
            simp [SyncCut.half, Event.bump?, SyncCut.phaseObject] at hbump)
-    · obtain ⟨_, _, _, _, _, _, hxD, _⟩ := hbc; rw [hx] at hxD; cases hxD
-    · obtain ⟨_, _, _, _, _, _, _, _, hxD, _⟩ := hqc; rw [hx] at hxD; cases hxD
+    · obtain ⟨_, _, _, _, _, _, hxD, _⟩ := hbc; rw [hx] at hxD; cases hxD; exact inv1.histShape _ (List.mem_of_getElem? hx1)
+    · obtain ⟨_, _, _, _, _, _, _, _, hxD, _⟩ := hqc; rw [hx] at hxD; cases hxD; exact inv1.histShape _ (List.mem_of_getElem? hx1)
   intro hhb
   have hclosed : ∀ {a b : Nat}, HB (k4LaunchOf p w) s2.history (flagAddr 0 2) a b →
       a < s1.history.length → b < s1.history.length := by
@@ -8131,6 +8221,7 @@ private theorem k4SendLoadResult_scoped (stScope : String) (r pid t : Fin 4) (j 
         | none => simp [hts] at hq
         | some sc =>
           simp only [hts, Except.ok.injEq] at hq; subst hq
+          dsimp only [k4SendPutCur]
           apply k4PutBind_scoped (k4SendBaseNames_scoped r.val pid.val t.val)
           intro reg hreg
           have hsc : sc = .region reg := Option.some.inj hreg
@@ -8154,6 +8245,7 @@ private theorem k4RelayLoadResult_scoped (stScope : String) (r pid t : Fin 4) (j
         | none => simp [hts] at hq
         | some sc =>
           simp only [hts, Except.ok.injEq] at hq; subst hq
+          dsimp only [k4RelayPutCur]
           apply k4PutBind_scoped (k4RelayPhase2Names_scoped r.val pid.val t.val)
           intro reg hreg
           have hsc : sc = .region reg := Option.some.inj hreg
@@ -8205,13 +8297,7 @@ private theorem k4Sim_initial {p : Program} {stScope waitScope waitSem : String}
     simp only [Launch.initial, k4LaunchOf_start_eq hstart r pid t, hstart r pid t, K4SimCursor]
     exact ⟨rfl, rfl⟩
   · push Not at hex
-    have hnoneR : (k4RawLaunchOf p w).start a = none := by
-      have hnoneW := k4LaunchOf_start_none hargs w hex
-      unfold k4LaunchOf at hnoneW
-      cases hs : (k4RawLaunchOf p w).start a with
-      | none => rfl
-      | some pc => simp [hs] at hnoneW; split at hnoneW <;> cases hnoneW
-    simp [Launch.initial, k4LaunchOf_start_none hargs w hex, hnoneR, K4SimCursor]
+    simp [Launch.initial, k4LaunchOf_start_none hargs w hex, k4RawLaunchOf_start_none hargs w hex, K4SimCursor]
 
 private theorem k4Sim_complete_iff {sW : Config K4PC} {sR : Config (Except String Cursor)}
     (hsim : K4Sim sW sR) : Complete sW ↔ Complete sR := by
