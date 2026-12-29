@@ -4,6 +4,32 @@ import bench.tilelang.deepep_v1.GeneratedK23Complete3
 
 UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed statement and no
 frozen definition, and changes no earlier statement: every declaration here is new.
+
+Round 91 F took every CTA 0 thread through its patched `74` return (`genK23H_to74`). This round
+continues CTA 0 to the finish, at every `N`, `E`, `C` and memory, and ends the whole launch.
+
+- **One emission at a time** (`genK23J_sarr`, `genK23J_sret`, `genK23J_barr`, `genK23J_bret`,
+  `genK23J_rel99`, `genK23J_load105`, `genK23J_finish`): 91 F's `genK23H_walk_run` for the
+  `T.sync_threads()` halves at every phase, the `DD:99` halves, the `DD:99` word release, the
+  patched `105` load and the final segment step, under any walk premise that holds along the runs.
+- **The walks** (`genK23J_walk87A` … `genK23J_walk107R`) from the cursor before `DD:73`
+  (`K23JP`, which every `K23HAt74` cursor satisfies, `k23J_of74`).
+- **A phase combinator** (`genK23J_phase`): a per-thread step that keeps a property `Q` of the
+  moved threads gives the phase for every list of distinct CTA 0 threads.
+- **C3 again** (`genK23J_c3A`, `genK23J_c3B`): 91 F's phases, now also keeping the rendezvous counter.
+- **C4** (`genK23J_c4A`, `genK23J_c4B`): the `DD:73`–`DD:86` segment reads the column cells. At every
+  memory of every run they satisfy `K23SumsInt` (round 32's `genK23_hG_range`, closed in round 86
+  as `genK23_hG_range_closed`, from `K23Range`), so the segment runs; then the `DD:87` arrival and
+  return (each `c114 r 0` reaches `2 · 128`).
+- **C5** (`genK23J_c5A` … `genK23J_c5D`): the `DD:91`–`DD:97` segment (`K23Plan`), the `DD:99`
+  release (word `nat (n + 1)` to `nat (n + 2)`), arrival and return (the counter reaches `3 · 128 N`),
+  the patched `105` load (the word is below `2^32` by `K23WordInitBound`), the patched `107`
+  arrival and return (`c114 r 0` reaches `3 · 128`), and the finish.
+- **The launch completes** (`genK23J_complete`): under the premises of `genK23H_to74`, there is a
+  run from `σ` that ends `Complete`. This is `Completes` without `¬ DataRace`.
+
+Not covered: race freedom (`¬ DataRace`), so neither `Completes` nor
+`CanCompleteFromEveryPrefix` is stated.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -900,5 +926,164 @@ theorem genK23J_c5B (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dist
 #axiomsClean k23J_val_ra
 #axiomsClean genK23J_c5A
 #axiomsClean genK23J_c5B
+
+/-- CANDIDATE (round 92 F). **C5, the patched `105` load and the patched `107` arrival, at every
+size.** A thread `tx < N` loads word `tx` of its own rank, which holds a `nat` below `2^32`, so the
+load succeeds (`MemCut.loadValue`); every thread then arrives at the patched `107`
+`T.sync_threads()`. Each `c114 r 0` gains the number of threads on rank `r`; every global
+`barrier_signal` cell is kept. -/
+theorem genK23J_c5C (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hsym : K23SymmUsed env) {σ : DistState}
+    {sched₀ : Schedule} {c₀ : Config (Except String Cursor)}
+    (run₀ : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched₀ c₀)
+    (h : ∀ x ∈ k23G0All N, K23JAt N E C A x.1 x.2 (fun p => r99 (k23JX N E C T x.1 x.2 p)) (c₀.pc (genAgent x.1 0 x.2)))
+    (hw : ∀ r tx, r < N → tx < N → ∃ n, c₀.mem.cell (k23HW r tx) = .of .nat n ∧ n < 2^32) :
+    ∃ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c ∧
+      ((∀ r', Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (c114 r' 0) =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (c114 r' 0) +
+          (k23G0All N).countP (fun z => decide (z.1 = r'))) ∧
+      ∀ q, ¬ QB q → c.mem.cell q = c₀.mem.cell q) ∧
+      (∀ z ∈ k23G0All N, K23JAt N E C A z.1 z.2
+        (fun p => (b104 N E C T z.1 z.2 (r99 (k23JX N E C T z.1 z.2 p))).barrierNext sync 4) (c.pc (genAgent z.1 0 z.2))) ∧
+      ∀ b, (∀ z ∈ k23G0All N, b ≠ genAgent z.1 0 z.2) → c.pc b = c₀.pc b := by
+  refine genK23J_phase plan env σ₀ (fun r tx o => K23JAt N E C A r tx (fun p => r99 (k23JX N E C T r tx p)) o)
+    (fun r tx o => K23JAt N E C A r tx (fun p => (b104 N E C T r tx (r99 (k23JX N E C T r tx p))).barrierNext sync 4) o)
+    (fun zs c => (∀ r', Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (c114 r' 0) =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (c114 r' 0) +
+          zs.countP (fun z => decide (z.1 = r'))) ∧
+      ∀ q, ¬ QB q → c.mem.cell q = c₀.mem.cell q) ?_ run₀ ⟨fun _ => by simp, fun _ _ => rfl⟩
+    h (k23G0All N) (k23G0All_nodup N) (fun x hx => hx)
+  intro zs sched c r tx run hq _ hzA ⟨p, hp, hpc⟩
+  obtain ⟨hr, htx⟩ := mem_k23G0All.1 hzA
+  have hG := fun sched c (run : Run (genK23Launch plan env σ₀ N E C A T)
+    ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c) => genK23H_ntAt plan env σ₀ hN run
+  by_cases hl : tx < N
+  · obtain ⟨n, hn, hn32⟩ := hw r tx hr hl
+    obtain ⟨sched₁, c₁, run₁, ht₁, hp₁, ho₁, hm₁⟩ := genK23J_load105 plan env σ₀ hN hsym hr htx hl run
+      (k23J_n99 (T := T) hp) hpc ((hq.2 _ (k23HW_QB r tx)).trans hn) hn32
+    obtain ⟨h0, h1⟩ := bv32_range (BitVec.ofNat 32 n)
+    obtain ⟨sched₂, c₂, run₂, ht₂, ⟨pc₂, hp₂, rfl⟩, ho₂, hm₂⟩ := genK23J_sarr plan env σ₀ hN hG hr htx (k := 4)
+      (by decide) (genK23J_walk107A_lt plan env σ₀ hr htx hp c.mem h0 h1) run₁ hp₁
+    have hld : ∀ c', Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount
+        (c.trace ++ [(genAgent r 0 tx, ld72Ev r tx)]) c' =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace c' :=
+      fun c' => k23_val_snoc_none _ _ _ _ (by simp [ld72Ev, Event.bump?])
+    refine ⟨sched₂, c₂, run₂, ⟨fun r' => ?_, fun q hq' => (hm₂ q hq').trans ((hm₁ q hq').trans (hq.2 q hq'))⟩,
+      ⟨p, hp, hp₂⟩, fun b hb => (ho₂ b hb).trans (ho₁ b hb)⟩
+    rw [ht₂, k23H_val_A74, ht₁, hld, hq.1 r', k23J_countP_cons]; dsimp only; omega
+  · obtain ⟨sched₂, c₂, run₂, ht₂, ⟨pc₂, hp₂, rfl⟩, ho₂, hm₂⟩ := genK23J_sarr plan env σ₀ hN hG hr htx (k := 4)
+      (by decide) (genK23J_walk107A_ge plan env σ₀ hr htx (by omega) hp) run hpc
+    refine ⟨sched₂, c₂, run₂, ⟨fun r' => ?_, fun q hq' => (hm₂ q hq').trans (hq.2 q hq')⟩, ⟨p, hp, hp₂⟩, ho₂⟩
+    rw [ht₂, k23H_val_A74, hq.1 r', k23J_countP_cons]; dsimp only; omega
+
+/-- CANDIDATE (round 92 F). **C5, the patched `107` return and the finish, at every size**, where
+each `c114 r 0` counts at least `3 · 128`: every CTA 0 thread returns and finishes (`pc = none`). -/
+theorem genK23J_c5D (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState}
+    {sched₀ : Schedule} {c₀ : Config (Except String Cursor)}
+    (run₀ : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched₀ c₀)
+    (h : ∀ x ∈ k23G0All N, K23JAt N E C A x.1 x.2
+      (fun p => (b104 N E C T x.1 x.2 (r99 (k23JX N E C T x.1 x.2 p))).barrierNext sync 4) (c₀.pc (genAgent x.1 0 x.2)))
+    (hcnt : ∀ r, r < N → 384 ≤ Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (c114 r 0)) :
+    ∃ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c ∧
+      (∀ r', Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (c114 r' 0) =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (c114 r' 0)) ∧
+      (∀ z ∈ k23G0All N, c.pc (genAgent z.1 0 z.2) = none) ∧
+      ∀ b, (∀ z ∈ k23G0All N, b ≠ genAgent z.1 0 z.2) → c.pc b = c₀.pc b := by
+  refine genK23J_phase plan env σ₀
+    (fun r tx o => K23JAt N E C A r tx (fun p => (b104 N E C T r tx (r99 (k23JX N E C T r tx p))).barrierNext sync 4) o)
+    (fun _ _ o => o = none)
+    (fun _ c => ∀ r', Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (c114 r' 0) =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (c114 r' 0)) ?_ run₀ (fun _ => rfl)
+    h (k23G0All N) (k23G0All_nodup N) (fun x hx => hx)
+  intro zs sched c r tx run hq _ hzA ⟨p, hp, hpc⟩
+  obtain ⟨hr, htx⟩ := mem_k23G0All.1 hzA
+  obtain ⟨sched', c', run', ht', ⟨pc', hp', rfl⟩, ho', -⟩ := genK23J_sret plan env σ₀ hN
+    (fun _ _ run => genK23H_ntAt plan env σ₀ hN run) hr htx (k := 5) (by decide)
+    (genK23J_walk107R plan env σ₀ hr htx hp) run hpc (by rw [hq r]; exact le_trans (by norm_num) (hcnt r hr))
+  obtain ⟨c'', run'', hnone, ht'', -, ho''⟩ := genK23J_finish plan env σ₀ hN run' hr htx hp'
+  exact ⟨_, c'', run'', fun r' => by
+    rw [ht'', ht', k23_val_snoc_none _ _ _ _ (by simp [SyncCut.half, Event.bump?]), hq r'], hnone,
+    fun b hb => (ho'' b hb).trans (ho' b hb)⟩
+
+#axiomsClean genK23J_c5C
+#axiomsClean genK23J_c5D
+
+/-! ## The whole launch completes -/
+
+/-- CANDIDATE (round 92 F). **The generated K23 launch has a completing schedule, at every size.**
+For every `N`, `E`, `C`, `A`, `T`, `B`, every fill plan, launch environment and every initial memory
+`σ` meeting the named premises (those of 91 F's `genK23H_to74`), there is a run from `σ` that ends
+`Complete`: every thread of every CTA, CTA 0 included, has finished, and nothing is pending. This is
+`Completes` without its `¬ DataRace` clause (race freedom is not stated here). -/
+theorem genK23J_complete (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hTC : T + C + 32 < 2^31) (hsym : K23SymmUsed env)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} (hR : K23Range N E A B σ)
+    (hWI : K23WordInit N σ)
+    (hb : ∀ r bx, r < N → 1 ≤ bx → bx < N + 1 → ∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z)
+    (hX : ∀ r bx, r < N → 1 ≤ bx → bx < N + 1 → K23ExchCounts C T r bx σ) :
+    ∃ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c ∧
+      Complete c := by
+  obtain ⟨sched₀, c₀, run₀, hfin, h71, hv0, hw₀⟩ :=
+    genK23H_to70 plan env σ₀ hN hS hσ hP hNE hTC hsym hro hR hWI.1 hb hx hX
+  have hw : ∀ r tx, r < N → tx < N → ∃ n, c₀.mem.cell (k23HW r tx) = .of .nat n ∧ n < 2^32 := by
+    intro r tx hr hl
+    obtain ⟨n, hn⟩ := hWI.1 r tx hr hl
+    have hb2 := hWI.2 r tx n hr hl hn
+    refine ⟨if r < 128 then n + 1 else n, hw₀ r tx n hr hl hn, ?_⟩
+    split
+    · exact lt_of_le_of_lt (Nat.succ_le_of_lt hb2) (by norm_num)
+    · exact lt_trans hb2 (by norm_num)
+  obtain ⟨sched₁, c₁, run₁, ⟨hv₁, hz₁, hm₁⟩, h74, ho₁⟩ := genK23J_c3A plan env σ₀ hN hsym run₀
+    (fun x hx => h71 x.1 x.2 (mem_k23G0All.1 hx).1 (mem_k23G0All.1 hx).2) hw
+  have h128 : ∀ r, r < N → 128 ≤ Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₁.trace (c114 r 0) :=
+    fun r hr => by rw [hv₁ r]; exact le_add_left (k23H_count0 hr)
+  obtain ⟨sched₂, c₂, run₂, ⟨hv₂, hz₂, hm₂⟩, hJ₂, ho₂⟩ := genK23J_c3B plan env σ₀ hN run₁ h74 h128
+  obtain ⟨sched₃, c₃, run₃, ⟨hv₃, hz₃, hm₃⟩, hJ₃, ho₃⟩ := genK23J_c4A plan env σ₀ hN hS hP hNE hR run₂ hJ₂
+  obtain ⟨sched₄, c₄, run₄, ⟨hv₄, hz₄, hm₄⟩, hJ₄, ho₄⟩ := genK23J_c4B plan env σ₀ hN run₃ hJ₃
+    (fun r hr => by rw [hv₃ r, hv₂ r]; have := h128 r hr; have := k23H_count0 hr; omega)
+  have hc4 : ∀ d t n, d < N → t < N → σ.cell (k23HW d t) = .of .nat n →
+      c₄.mem.cell (k23HW d t) = .of .nat (if d < 128 then n + 1 else n) := fun d t n hd ht hn => by
+    rw [hm₄ _ (k23HW_QB d t), hm₃ _ (k23HW_QB d t), hm₂ _ (k23HW_QB d t), hm₁ _ (k23HW_QB d t)]
+    exact hw₀ d t n hd ht hn
+  obtain ⟨sched₅, c₅, run₅, ⟨hv₅, hz₅, hwd₅⟩, hJ₅, ho₅⟩ := genK23J_c5A plan env σ₀ hN hP hsym run₄ hJ₄
+    (fun d t hd ht => let ⟨n, hn⟩ := hWI.1 d t hd ht; ⟨_, hc4 d t n hd ht hn⟩)
+    (k23G0All N) (k23G0All_nodup N) (fun x hx => hx)
+  have hlen : (k23G0All N).length = 128 * N := by simp [k23G0All, List.length_product, Nat.mul_comm]
+  obtain ⟨sched₆, c₆, run₆, ⟨⟨hv₆, -⟩, hm₆⟩, hJ₆, ho₆⟩ := genK23J_c5B plan env σ₀ hN run₅ hJ₅
+    (by rw [hz₅, hz₄, hz₃, hz₂, hz₁, hv0, hlen]; omega)
+  have hw6 : ∀ r tx, r < N → tx < N → ∃ n, c₆.mem.cell (k23HW r tx) = .of .nat n ∧ n < 2^32 := by
+    intro r tx hr hl
+    obtain ⟨n, hn⟩ := hWI.1 r tx hr hl
+    have hb2 := hWI.2 r tx n hr hl hn
+    refine ⟨if (tx, r) ∈ k23G0All N then (if r < 128 then n + 1 else n) + 1 else (if r < 128 then n + 1 else n),
+      by rw [hm₆ _ (k23HW_QB r tx)]; exact hwd₅ r tx _ hr hl (hc4 r tx n hr hl hn),
+      lt_of_le_of_lt (b := n + 2) ?_ (by omega)⟩
+    split_ifs <;> omega
+  obtain ⟨sched₇, c₇, run₇, ⟨hv₇, -⟩, hJ₇, ho₇⟩ := genK23J_c5C plan env σ₀ hN hsym run₆ hJ₆ hw6
+  obtain ⟨sched₈, c₈, run₈, -, hfin₈, ho₈⟩ := genK23J_c5D plan env σ₀ hN run₇ hJ₇
+    (fun r hr => by rw [hv₇ r, hv₆ r, hv₅ r, hv₄ r, hv₃ r, hv₂ r]; have := h128 r hr; have := k23H_count0 hr; omega)
+  refine ⟨sched₈, c₈, run₈, fun a => ?_, fun o ho => ?_⟩
+  · cases hpa : c₈.pc a with
+    | none => rfl
+    | some cur =>
+      exfalso
+      obtain ⟨pc0, hs⟩ := pcReach_started ((run_reach run₈).1 _ _ hpa)
+      obtain ⟨r, bx, tx, hr, hbx, htx, rfl⟩ := genK23_start_some hs
+      by_cases h0 : bx = 0
+      · subst h0
+        rw [hfin₈ (r, tx) (mem_k23G0All.2 ⟨hr, htx⟩)] at hpa
+        cases hpa
+      · have hne : ∀ z ∈ k23G0All N, genAgent r bx tx ≠ genAgent z.1 0 z.2 := fun z _ he => h0 (genAgent_inj he).2.1
+        rw [ho₈ _ hne, ho₇ _ hne, ho₆ _ hne, ho₅ _ hne, ho₄ _ hne, ho₃ _ hne, ho₂ _ hne, ho₁ _ hne,
+          hfin r bx tx hr (by omega) hbx htx] at hpa
+        cases hpa
+  · rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) run₈] at ho
+    exact absurd ho List.not_mem_nil
+
+#axiomsClean genK23J_complete
+#print axioms genK23J_complete
 
 end VeriTile.Bench.DeepEP.GeneratedK23
