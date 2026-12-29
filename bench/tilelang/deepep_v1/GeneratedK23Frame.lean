@@ -458,7 +458,7 @@ theorem k23_step_hist {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (
     exact ⟨_, hh, by simp [Occurrence.program?]⟩
   | deliver => exact ⟨_, rfl, by simp [Occurrence.program?]⟩
 
-theorem k23_step_trace {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
+theorem k23_step_traceA {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
     ∃ ext, t.trace = s.trace ++ ext := by
   obtain ⟨ext, he, -⟩ := k23_step_hist st
   refine ⟨ext.filterMap Occurrence.event?, ?_⟩
@@ -516,7 +516,7 @@ theorem genK23_linkB_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
       · rcases hext o ho with e | ⟨b, rfl, e⟩
         · rw [e]; simp
         · rw [e]; exact fun e' => hc (by cases e'; rfl)
-    · obtain ⟨ext', he'⟩ := k23_step_trace st
+    · obtain ⟨ext', he'⟩ := k23_step_traceA st
       refine .inr (.inl ?_)
       rw [he', ownOf_append]
       intro e
@@ -1060,7 +1060,7 @@ theorem genK23_linkB_N2 (e : Dist.Launch Unit) (σ₀ : DistState) (hσ : σ₀.
 #axiomsClean genK23_thread_eq
 #axiomsClean genK23_exA_step
 #axiomsClean k23_step_hist
-#axiomsClean k23_step_trace
+#axiomsClean k23_step_traceA
 #axiomsClean k23_step_pc_ne
 #axiomsClean genK23_linkB_step
 #axiomsClean genK23_linkB_run
