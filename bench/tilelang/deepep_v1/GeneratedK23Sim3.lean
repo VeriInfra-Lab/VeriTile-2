@@ -364,4 +364,228 @@ theorem k23S3_own5_prb (N E r t : Nat) :
   simp [h, k23S3PrbSt, List.filter_append, List.filter_map, st68Tr, BlocksCut.half, SyncCut.half,
     BlocksCut.wordRelease, ld72Ev, Function.comp_def]
 
+/-- A prefix of `k23Own5` holds at most one `per_rank_buffer` store. -/
+theorem k23S3_prb_le1 {N E r t : Nat} {X : Trace} (h : X <+: k23Own5 N E r t) :
+    (X.filter k23S3PrbSt).length ≤ 1 := by
+  refine (h.sublist.filter k23S3PrbSt).length_le.trans ?_
+  rw [k23S3_own5_prb]
+  split_ifs <;> simp
+
+/-- A `per_rank_buffer` store in `k23Own5 N E r t` to the diagonal cell `j` of `d` is the `DD:66`
+store of thread `d` on rank `j`. -/
+theorem k23S3_prb_who {N E r t d j : Nat} {m : Dist.Mode} (hd : d < N)
+    (h : (genAgent r 0 t, Event.access .store (prbAddr N d d j) m) ∈ k23Own5 N E r t) :
+    r = j ∧ t = d ∧ m = .plain := by
+  have hf : (genAgent r 0 t, Event.access .store (prbAddr N d d j) m) ∈ (k23Own5 N E r t).filter k23S3PrbSt :=
+    List.mem_filter.2 ⟨h, by simp [k23S3PrbSt, prbAddr]⟩
+  rw [k23S3_own5_prb] at hf
+  split_ifs at hf with ht
+  · simp only [List.mem_singleton, Prod.mk.injEq, Event.access.injEq, prbAddr, Addr.mk.injEq] at hf
+    obtain ⟨-, -, ⟨hs, -, ho⟩, hm⟩ := hf
+    have htd : t = d := by cases hs; rfl
+    subst htd
+    refine ⟨?_, rfl, hm⟩
+    have : j * N = r * N := by omega
+    exact (Nat.eq_of_mul_eq_mul_right (by omega) this).symm
+  · simp at hf
+
+/-! ## 4. Step (b): the diagonal column keeps the exact sums from its rewrite on -/
+
+/-- **The step-(b) invariant**: once thread `(d, 0, d)` has run its own `DD:73`–`DD:86` segment
+(`¬ K23Pre87`), cell `j` of the diagonal column `d` of rank `d` holds the int32 of
+`∑ s' ≤ j, n s' d`. -/
+def K23S3Ex (N E : Nat) (n : Nat → Nat → Nat) (c : Config (Except String Cursor)) : Prop :=
+  ∀ d, d < N → d < 128 → ¬ K23Pre87 N E d d c.trace (c.pc (genAgent d 0 d)) →
+    ∀ j < N, c.mem.cell (prbAddr N d d j) = .of .int (((∑ s' ∈ Finset.range (j + 1), n s' d : Nat)) : Int)
+
+section Ex
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- The `DD:70` return of a CTA 0 thread with at least `|k23Own3|` own entries is in the trace. -/
+theorem genK23S3_ret {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) {σ : DistState} (hR : K23Range N E A B σ)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {r tx : Nat} (hr : r < N) (htx : tx < 128)
+    (hl : (k23Own3 N E r tx).length ≤ (ownOf (genAgent r 0 tx) c.trace).length) : k23IRet1 N r tx ∈ c.trace := by
+  have hG := genK23_hG_range plan env σ₀ hS hP hNE hR (genK23_restCol _ _ _ hN) (genK23_restColG _ _ _ hN) r tx hr htx
+  have h5 := genK23_cta0_link5 plan env σ₀ hS hP hr htx hNE hG run
+  have hp : k23Own3 N E r tx <+: ownOf (genAgent r 0 tx) c.trace :=
+    List.prefix_of_prefix_length_le (k23Own3_prefix5 N E r tx) h5 hl
+  have hm : k23IRet1 N r tx ∈ k23Own3 N E r tx := by simp [k23Own3, k23Own, k23IRet1]
+  exact List.mem_of_mem_filter (hp.subset hm)
+
+theorem k23S3_trace_seg {s : Config (Except String Cursor)} (m : DistState) (o : Occurrence) (ho : o.event? = none) :
+    Machine.trace ⟨m, s.history ++ [o], s.pending⟩ = s.trace := by
+  simp [Machine.trace, List.filterMap_append, ho]
+
+/-- CANDIDATE. **One step of the step-(b) invariant.** A segment of thread `(d, 0, d)` with
+`|k23Own3|` own entries runs at the cursor after the patched `74` return (the pinned walk,
+`genK23S3_arrAt`), on a column holding the counts (`genK23S2_diag_pre`), and leaves the exact sums
+(`genK23S2_seg75_diag`), whether it writes a column cell or not. Any other segment writes no cell of
+the column (`genK23_segCol_range`) and keeps `K23Pre87`. A group fire keeps `K23Pre87` (at
+`|k23Own3|` own entries the thread waits only at the `DD:87` arrival), and no group writes a cell of
+the column once the thread has left `K23Pre87`: the only such store is the `DD:66` store of thread
+`d` on rank `j`, it is in the trace before the `DD:70` return of thread `d` (`genK23_order70F`), and
+a prefix of `k23Own5` holds one `per_rank_buffer` store (`k23S3_prb_le1`). -/
+theorem genK23S3_ex_step {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {n : Nat → Nat → Nat} (hin : K23IInput N n σ)
+    (hcr : K23SmCountRange N n)
+    {xs : Schedule} {s t : Config (Except String Cursor)} {ch : Choice}
+    (r0 : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s)
+    (st : step (genK23Launch plan env σ₀ N E C A T) s ch t)
+    (hX : K23S3Ex N E n s) : K23S3Ex N E n t := by
+  have hN' : N < 2^31 := by have := hS.2.1; omega
+  have hrest := genK23_restCol plan env σ₀ (E := E) (C := C) (A := A) (T := T) hN
+  have hrestG := genK23_restColG plan env σ₀ (E := E) (C := C) (A := A) (T := T) hN
+  have hR' := run_reach r0
+  have r1 := k23Run_snoc r0 st
+  intro d hd hd128 hnp j hj
+  cases st with
+  | @segment a pc seg mem atPC code owner access success =>
+    subst code
+    by_cases ha : a = genAgent d 0 d ∧ (ownOf (genAgent d 0 d) s.trace).length = (k23Own3 N E d d).length
+    · obtain ⟨rfl, hl⟩ := ha
+      obtain ⟨p, rfl, harr⟩ := genK23S3_arrAt plan env σ₀ hN hS hP hNE hR r0 hd hd128 hd atPC hl
+      have hpre : K23Pre87 N E d d s.trace (s.pc (genAgent d 0 d)) :=
+        .inr ⟨hl, fun h t k e => by rw [atPC] at e; cases e⟩
+      have hz := genK23S2_diag_pre plan env σ₀ hN hS hP hNE hro hR hin hcr r0 hd hd128
+        (genK23S3_ret plan env σ₀ hN hS hP hNE hR r0 hd hd128 hl.ge) hpre
+      have hG := genK23_hG_range plan env σ₀ hS hP hNE hR hrest hrestG d d hd hd128 _ _ r0
+      exact genK23S2_seg75_diag plan env σ₀ hd hd128 hN' hcr harr hz hG.2 success j hj
+    · have hw : prbAddr N d d j ∉ (((genK23Launch plan env σ₀ N E C A T).program a).segment pc).writes s.mem :=
+        fun hw => by
+          obtain ⟨ea, hl, -⟩ := genK23_segCol_range plan env σ₀ hS hP hNE hR hrest hrestG hd hd128 _ _ r0 a pc atPC _
+            hw (.inl ⟨hd, j, hj, rfl⟩)
+          subst ea; exact ha ⟨rfl, hl⟩
+      change mem.cell _ = _
+      rw [(genK23_footReach_all plan env σ₀ N E C A T _ _ (hR'.1 _ _ atPC)).frame _ _ success _ hw]
+      refine hX d hd hd128 (fun hp => hnp ?_) j hj
+      change K23Pre87 N E d d (Machine.trace ⟨mem, _, s.pending⟩) _
+      rw [k23S3_trace_seg _ _ rfl]
+      by_cases ea : a = genAgent d 0 d
+      · subst ea
+        rcases hp with h1 | ⟨h1, -⟩
+        · exact .inl h1
+        · exact absurd ⟨rfl, h1⟩ ha
+      · rcases hp with h1 | ⟨h1, h2⟩
+        · exact .inl h1
+        · refine .inr ⟨h1, fun h t' k e => h2 h t' k ?_⟩
+          simp only [Function.update_of_ne (Ne.symm ea)] at e; exact e
+  | @fire b h tl k final values atPC owned events =>
+    obtain ⟨hh, -⟩ := FireGroup.k23Shape events
+    obtain ⟨pc0, hs⟩ := pcReach_started (hR'.1 _ _ atPC)
+    obtain ⟨r', bx, t', hr', hbx, ht', rfl⟩ := genK23_start_some hs
+    have hact : ∀ x ∈ h :: tl, x.actor = genAgent r' bx t' := fun x hx => by
+      have := owned x hx; simpa [Agent.within, genAgent] using this
+    have htr : Machine.trace final = s.trace ++ (h :: tl).map (fun x => (x.actor, x.event)) := by
+      rw [Machine.trace, hh, List.filterMap_append]
+      simp [Machine.trace, Occurrence.event?, List.filterMap_map]
+    have hnp_s : ¬ K23Pre87 N E d d s.trace (s.pc (genAgent d 0 d)) := fun hp => hnp (by
+      change K23Pre87 N E d d (Machine.trace final) _
+      rw [htr]
+      unfold K23Pre87 at hp ⊢
+      rw [ownOf_append]
+      by_cases ea : genAgent r' bx t' = genAgent d 0 d
+      · obtain ⟨e1', e2', e3'⟩ := genAgent_inj ea
+        subst r' bx t'
+        obtain ⟨done, y, rest, e1, e2, hcase⟩ := genK23S3_split plan env σ₀ hN hS hP hNE hR r0 hd hd128 hd
+        rcases hcase with ⟨pc', h1, -⟩ | ⟨h', k', h1, h2, h3⟩ | h1 <;> rw [atPC] at h1 <;> cases h1
+        have hnew : ownOf (genAgent d 0 d) ([h].map fun x => (x.actor, x.event)) = [y] := by
+          simp [ownOf, h2, ← h3]
+        rw [hnew, e2]
+        rw [e2] at hp
+        rcases hp with hl | ⟨hl, hwt⟩
+        · by_cases heq : done.length + 1 = (k23Own3 N E d d).length
+          · refine .inr ⟨by simp only [List.length_append, List.length_singleton]; exact heq, fun h t k e => ?_⟩
+            simp only [Function.update_self] at e; cases e
+          · exact .inl (by simp only [List.length_append, List.length_singleton]; omega)
+        · exfalso
+          have e3 : k23Own5 N E d d ++ [(genAgent d 0 d, k23Arr d)] =
+              k23Own3 N E d d ++ ((genAgent d 0 d, k23Arr d) :: ((genAgent d 0 d, SyncCut.half ⟨d, [0]⟩ 128 3) ::
+                (k23Seg99 N d d ++ [(genAgent d 0 d, k23Arr d)]))) := by
+            simp [k23Own5, k23Own4, k23Seg87]
+          rw [e3] at e1
+          have := (List.append_inj e1 hl.symm).2
+          simp only [List.cons.injEq] at this
+          exact hwt h [] k atPC (by rw [← this.1] at h3; exact (Prod.mk.inj h3).2)
+      · have hnew : ownOf (genAgent d 0 d) ((h :: tl).map fun x => (x.actor, x.event)) = [] := by
+          simp only [ownOf, List.filter_eq_nil_iff]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx, ea]
+        rw [hnew, List.append_nil]
+        rcases hp with h1 | ⟨h1, h2⟩
+        · exact .inl h1
+        · refine .inr ⟨h1, fun h' t'' k' e => h2 h' t'' k' ?_⟩
+          simp only [Function.update_of_ne (Ne.symm ea)] at e; exact e)
+    by_cases hw : ∃ x ∈ h :: tl, prbAddr N d d j ∈ x.event.writeCells
+    · exfalso
+      obtain ⟨x, hx, hxw⟩ := hw
+      have hc : K23Col N E d d (prbAddr N d d j) := .inl ⟨hd, j, hj, rfl⟩
+      by_cases hb : bx = 0
+      swap
+      · exact k23Col_not_notCol hc (hrestG r' bx t' h tl k (by omega) (hR'.1 _ _ atPC) x hx _ hxw)
+      subst hb
+      have hJ := genK23_runInvV plan env σ₀ hS hP hNE (k23MixV_of_range hR) (fun _ _ hr _ => k23NTIn_of_range hR hr)
+        hrest hrestG _ _ r0
+      obtain ⟨-, m, hxe⟩ := hJ.2.2 r' t' h tl k hr' ht' atPC x hx _ hxw (k23Col_not_notCol hc)
+      have hG' := genK23_hG_range plan env σ₀ hS hP hNE hR hrest hrestG r' t' hr' ht'
+      have h5 := genK23_cta0_link5 plan env σ₀ hS hP hr' ht' hNE hG' r1
+      have hy : (genAgent r' 0 t', Event.access .store (prbAddr N d d j) m) ∈
+          ownOf (genAgent r' 0 t') ((h :: tl).map fun x => (x.actor, x.event)) :=
+        List.mem_filter.2 ⟨List.mem_map.2 ⟨x, hx, by rw [hact x hx, hxe]⟩, by simp⟩
+      change ownOf _ (Machine.trace final) <+: _ at h5
+      rw [htr, ownOf_append] at h5
+      obtain ⟨e1', e2', e3'⟩ := k23S3_prb_who hd (h5.subset (List.mem_append_right _ hy))
+      subst r' t' e3'
+      have hl3 : (k23Own3 N E d d).length ≤ (ownOf (genAgent d 0 d) s.trace).length := by
+        by_contra hlt
+        exact hnp_s (.inl (by omega))
+      have hret := genK23S3_ret plan env σ₀ hN hS hP hNE hR r0 hd hd128 hl3
+      obtain ⟨pre, post, tr⟩ := List.append_of_mem hret
+      have hmid := genK23_order70F plan env σ₀ hN hS hP hNE hro hR r0 hd tr j d hj hd128
+        (genAgent j 0 d, .access .store (prbAddr N d d j) .plain) (by rw [k23Mid, if_pos hd]; exact List.mem_cons_self ..)
+      have hys : (genAgent j 0 d, Event.access .store (prbAddr N d d j) .plain) ∈ ownOf (genAgent j 0 d) s.trace :=
+        List.mem_filter.2 ⟨by rw [tr]; exact List.mem_append_left _ hmid, by simp⟩
+      have h1 := k23S3_prb_le1 h5
+      rw [List.filter_append, List.length_append] at h1
+      have c1 : 0 < (List.filter k23S3PrbSt (ownOf (genAgent j 0 d) s.trace)).length :=
+        List.length_pos_of_mem (List.mem_filter.2 ⟨hys, by simp [k23S3PrbSt, prbAddr]⟩)
+      have c2 : 0 < (List.filter k23S3PrbSt (ownOf (genAgent j 0 d) ((h :: tl).map fun x => (x.actor, x.event)))).length :=
+        List.length_pos_of_mem (List.mem_filter.2 ⟨hy, by simp [k23S3PrbSt, prbAddr]⟩)
+      omega
+    · push Not at hw
+      change final.mem.cell _ = _
+      rw [events.cell_frame hw]
+      exact hX d hd hd128 hnp_s j hj
+  | deliver outstanding =>
+    rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding; simp at outstanding
+
+/-- CANDIDATE. **Step (b): the run invariant.** In every run from an int32-range memory holding the
+counts `n` (`K23IInput`, under the count range), once thread `(d, 0, d)` has left `K23Pre87`, the
+diagonal column `d` of rank `d` holds the exact sums `∑ s' ≤ j, n s' d`. -/
+theorem genK23S3_ex {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {n : Nat → Nat → Nat} (hin : K23IInput N n σ)
+    (hcr : K23SmCountRange N n) :
+    ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      K23S3Ex N E n c := by
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      K23S3Ex N E n s → K23S3Ex N E n f := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih =>
+      exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st)
+        (genK23S3_ex_step plan env σ₀ hN hS hP hNE hro hR hin hcr r0 st h0)
+  intro sched c run
+  refine H run [] (.nil _) ?_
+  intro d hd _ hnp
+  exact absurd (.inl (by simp [Launch.initial, Machine.trace, ownOf, k23Own3, k23Own])) hnp
+
+end Ex
+
 end VeriTile.Bench.DeepEP.GeneratedK23
