@@ -2680,6 +2680,49 @@ private def electedCheck (p : Program) (routed : Bool) : Bool := Id.run do
 #guard electedCheck k25Norm Bool.false && electedCheck k25Norm Bool.true
 #guard electedCheck k26Norm Bool.false && electedCheck k26Norm Bool.true
 
+/-! ### The named-barrier count is the program's own (8173291775 (c))
+
+The factory prelude (DD:255–264) computes `num_threads_per_rank = threads // num_ranks`.
+`Params.prelude` on the quoted factory with 768 threads and 8 ranks gives 96. The fixture's
+capture is that value, and at the elected wait of the `bindLaunchR` run (`checkWait`'s
+frame) the binding the named barrier `T.sync_threads(responsible_rank, num_threads_per_rank)`
+(`K25.10`/`K26.9`) reads is 96, with id `responsible_rank = 1`. -/
+private def factoryCount (p : Program) : Option Int :=
+  match p.definition with
+  | .factory fn _ _ _ =>
+    match Params.prelude [(`threads, .integer 768), (`num_ranks, .integer 8)] (Params.preludeOf fn.body) with
+    | .ok (σ, _) => match σ.lookup `num_threads_per_rank with
+      | some v => match Params.evalStatic v with
+        | .ok (.int n) => some n
+        | _ => none
+      | none => none
+    | .error _ => none
+  | _ => none
+
+private def waitFrame (p : Program) : Option Expr.Frame := Id.run do
+  let a := senderInput p 128
+  let .ok (allocs, code) := prepared p | return none
+  let b := Nested.entry allocs a
+  let .ok q := sharedExchangeStartAt 0 b (inputMem Bool.false) code [`channel_head_idx] none | return none
+  let pc := q.bindConsts (bindsOf Bool.true a)
+  let some (g, ls) := toWarp a.threadAgent 16 (pc.frame (inputMem Bool.false)) pc.todo [] | return none
+  let r := resumed g ls
+  untilWait b.worker 25 1 (r.frame g.memory) r.todo
+
+#guard factoryCount k25P == some 96 && factoryCount k26P == some 96
+#guard [k25P, k26P].all fun p =>
+  let n := UnifiedLaunch.dropRankTensor p
+  (match (senderInput n 128).consts.lookup `num_threads_per_rank with
+   | some (.integer c) => some c == factoryCount p
+   | _ => Bool.false) &&
+  match waitFrame n with
+  | some f => intAt f `num_threads_per_rank == factoryCount p && intAt f `responsible_rank == some 1
+  | none => Bool.false
+-- The named barrier is still ahead of the elected sender in both kernels.
+#guard [k25Norm, k26Norm].all fun p => match prepared p with
+  | .ok (_, code) => (collectStmts (fun s => s == k2526NamedStmt) code).length > 0
+  | .error _ => Bool.false
+
 end
 
 /-! ## Axiom audit -/
