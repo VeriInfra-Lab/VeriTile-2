@@ -10,6 +10,23 @@ tiles for this lane, and whether the lane reduces weights. All are arbitrary. A 
 group is enumerated in lane order. Stores may depend on *all* earlier reads. The claim is
 about the four scratch buffers only. It does not establish the communication steps, the
 value supplied by a load, or a simulation of the whole generated launch.
+
+**Per-read store list (owner list 86).** Each scratch read in DC:292–339 and the store that
+recovers it, through the invariants `pairs`, `cleared` and `filled` used by `k28_local_reads`:
+
+| Read | Recovering store |
+|---|---|
+| `topk_ranks[j]`, `slot_indices[j]` at DC:313 and DC:334 | DC:300 and DC:299, for `j < num_topk_ranks` (`pairs`) |
+| `recv_value[j, k]` at DC:323 | the `T.ld` destination at DC:312–316 of the same tile, for `j < num_topk_ranks`, `k < 8` (`filled`) |
+| `values[k]` at DC:323 and DC:325 | `T.clear(values)` at DC:309 or the previous DC:323 update (`cleared`) |
+
+**Reads not recovered here.** These are external inputs of the projection. The K28 row stays
+unsigned for them:
+- `channel_x_buffers` (DC:313) and `channel_topk_weights_buffers` (DC:334), which are loaded
+  from the channel buffers;
+- `expected_head`, read through the shuffle at DC:297, from the DC:281 load of `send_head`;
+- the scalars `num_ranks`, `num_recv_buffer_tokens`, `hidden`, `lane_id`, `num_topk` and
+  `responsible_channel`.
 -/
 
 namespace VeriTile.Bench.K28Local
@@ -434,7 +451,9 @@ theorem accesses_valid (heads : List Int) (tiles : Nat) (weights : Bool) :
 
 /-- For every dynamic scratch load in the quoted loop projection there is a prior store
 at the same valid coordinate. Its value on replay is independent of *all* four allocation
-oracles, even allowing wholly different post-allocation memories. -/
+oracles, even allowing wholly different post-allocation memories. The store for each read
+is the one in the module's per-read store list. The reads of `channel_x_buffers`,
+`channel_topk_weights_buffers`, `expected_head` and the scalars are not covered. -/
 theorem k28_local_reads :
     ∃ trace, project References.CombinePatched.programP1 = some trace ∧
       ∀ heads tiles weights u v s, trace heads tiles weights = u ++ rd s :: v →
