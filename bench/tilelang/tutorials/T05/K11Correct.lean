@@ -1730,7 +1730,7 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
             split
             · rename_i heq; rcases heq with ⟨rfl, rfl⟩
               split
-              · exact ⟨by omega, Or.inr (Or.inr (Or.inr (Or.inr rfl))), fun h => by cases h⟩
+              · exact ⟨by omega, by omega, fun h => by cases h⟩
               · rename_i hne6
                 exact ⟨by omega, hreach, fun _ => by omega⟩
             · exact inv.stage_valid r tx
@@ -2287,7 +2287,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
               split
               · rename_i heq; rcases heq with ⟨rfl, rfl⟩
                 split
-                · exact ⟨by omega, Or.inr (Or.inr (Or.inr (Or.inr rfl))), fun h => by cases h⟩
+                · exact ⟨by omega, by omega, fun h => by cases h⟩
                 · rename_i hne6; exact ⟨by omega, hreach, fun _ => by omega⟩
               · exact inv.stage_valid r tx
             pc_in := fun r tx => by
@@ -3391,8 +3391,8 @@ private theorem k11Base_hb_arrival_before_acquire (w : CellWrites) (init : DistS
       f.history[iRst]? = some (.issued (k11Actor dst.val src.val)
         ⟨k11Actor dst.val src.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release),
          .store (.of .nat 0)⟩) ∧
-      HB (k11BaseLaunch w) f.history p iRel iAcq ∧
-      HB (k11BaseLaunch w) f.history p iAcq iRst := by
+      HB (k11Launch w) f.history p iRel iAcq ∧
+      HB (k11Launch w) f.history p iAcq iRst := by
   obtain ⟨inv⟩ := k11FlagInv_run (by omega) k11Args_ofProgram k11Spec_bodyProps w init hfresh run
   have hsc7 := k11Base_complete_stage inv.toK11BaseInv done dst ⟨src.val, by omega⟩
   obtain ⟨_, iRel, iAcq, iRst, hlt1, hlt2, hRel, hAcq, hRst, hnoW⟩ :=
@@ -3402,67 +3402,16 @@ private theorem k11Base_hb_arrival_before_acquire (w : CellWrites) (init : DistS
     intro kind mode hacc hwr
     have hf := hnoW k x h1 h2 hk kind mode hacc
     rw [hf] at hwr; cases hwr
-  have hsync : SyncEdge (k11BaseLaunch w).reach p
+  have hsync : SyncEdge (k11Launch w).reach p
       (k11Actor src.val dst.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release))
       (k11Actor dst.val src.val, .wait (.word (flagAddr dst.val src.val)) .eq 1 (.atomic .sys .acquire)) :=
     ⟨.word (flagAddr dst.val src.val), .atomic .sys .release, .atomic .sys .acquire, rfl, rfl,
       by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires]⟩
-  have hhb1 : HB (k11BaseLaunch w) f.history p iRel iAcq :=
+  have hhb1 : HB (k11Launch w) f.history p iRel iAcq :=
     SyncEdge.hb_of_readsFrom hsync (by rw [hRel]; rfl) (by rw [hAcq]; rfl) rfl hrf
-  have hhb2 : HB (k11BaseLaunch w) f.history p iAcq iRst :=
+  have hhb2 : HB (k11Launch w) f.history p iAcq iRst :=
     .single ⟨_, _, hAcq, hRst, hlt2, Or.inl ⟨k11Actor dst.val src.val, rfl, rfl⟩⟩
   exact ⟨iRel, iAcq, iRst, hRel, hAcq, hRst, hhb1, hhb2⟩
-
-private theorem hb_of_same_fields {P Q : Type} {l1 : Launch P} {l2 : Launch Q}
-    (hreach : l1.reach = l2.reach) (hros : l1.roster = l2.roster)
-    (hinit : l1.initialCount = l2.initialCount) {h : History} {p : Addr} {i j : Nat}
-    (hhb : HB l1 h p i j) : HB l2 h p i j := by
-  induction hhb with
-  | single d =>
-    obtain ⟨x, y, hx, hy, hlt, hd⟩ := d
-    refine .single ⟨x, y, hx, hy, hlt, ?_⟩
-    rcases hd with hpo | hro | hdel | hsyn | hcnt | hbc | hqc
-    · exact Or.inl hpo
-    · obtain ⟨c, a, b, m, m', ms, k, hk1, hlr, hnd, ha, hb, hi0, hk0, hij, hi, hj, hall, harr, hmp⟩ := hro
-      exact Or.inr (Or.inl ⟨c, a, b, m, m', ms, k, hk1, hros ▸ hlr, hnd, ha, hb,
-        hinit ▸ hi0, hk0, hij, hi, hj, hall, harr, hreach ▸ hmp⟩)
-    · exact Or.inr (Or.inr (Or.inl hdel))
-    · obtain ⟨a, b, c, m, ea, eb, hrel, hrf, hse⟩ := hsyn
-      exact Or.inr (Or.inr (Or.inr (Or.inl ⟨a, b, c, m, ea, eb, hrel, hrf, hreach ▸ hse⟩)))
-    · obtain ⟨a, ev, b, c, am, m, cmp, n, m', hij, hi, hb, hj, hcmp, hnb, hadd, hmp⟩ := hcnt
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨a, ev, b, c, am, m, cmp, n, m', hij, hi, hb, hj, hcmp, hnb, hadd, hreach ▸ hmp⟩))))
-    · obtain ⟨a, t, s, r, n, o, hi, hsr, hr, c, a', b', m, m', ms, k, hk1, hlr, hnd, ha, hb, hi0, hk0, hrj, hri, hji, hall, harr, hmp⟩ := hbc
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨a, t, s, r, n, o, hi, hsr, hr,
-        c, a', b', m, m', ms, k, hk1, hros ▸ hlr, hnd, ha, hb, hinit ▸ hi0, hk0, hrj, hri, hji, hall, harr, hreach ▸ hmp⟩)))))
-    · obtain ⟨a, t, s, q, r, b, o, e, hi, hp, hcomp, hc, hqr, hq, hr, hrk, hj, hobs, hpub⟩ := hqc
-      refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨a, t, s, q, r, b, o, e, hi, hp, hcomp, hc, hqr, hq, hr, hrk, hj, hreach ▸ hobs, ?_⟩)))))
-      rcases hpub with ⟨a', ev, b', c', am, m, cmp, n, m', hij, hi', hb', hj', hcmp, hnb, hadd, hmp⟩ |
-                       ⟨rel, c', m, hrr, hrel, hrf, hse⟩
-      · exact Or.inl ⟨a', ev, b', c', am, m, cmp, n, m', hij, hi', hb', hj', hcmp, hnb, hadd, hreach ▸ hmp⟩
-      · exact Or.inr ⟨rel, c', m, hrr, hrel, hrf, hreach ▸ hse⟩
-  | tail _ d ih =>
-    exact Relation.TransGen.tail ih (by
-      obtain ⟨x, y, hx, hy, hlt, hd⟩ := d
-      refine ⟨x, y, hx, hy, hlt, ?_⟩
-      rcases hd with hpo | hro | hdel | hsyn | hcnt | hbc | hqc
-      · exact Or.inl hpo
-      · obtain ⟨c, a, b, m, m', ms, k, hk1, hlr, hnd, ha, hb, hi0, hk0, hij, hi, hj, hall, harr, hmp⟩ := hro
-        exact Or.inr (Or.inl ⟨c, a, b, m, m', ms, k, hk1, hros ▸ hlr, hnd, ha, hb,
-          hinit ▸ hi0, hk0, hij, hi, hj, hall, harr, hreach ▸ hmp⟩)
-      · exact Or.inr (Or.inr (Or.inl hdel))
-      · obtain ⟨a, b, c, m, ea, eb, hrel, hrf, hse⟩ := hsyn
-        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨a, b, c, m, ea, eb, hrel, hrf, hreach ▸ hse⟩)))
-      · obtain ⟨a, ev, b, c, am, m, cmp, n, m', hij, hi, hb, hj, hcmp, hnb, hadd, hmp⟩ := hcnt
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨a, ev, b, c, am, m, cmp, n, m', hij, hi, hb, hj, hcmp, hnb, hadd, hreach ▸ hmp⟩))))
-      · obtain ⟨a, t, s, r, n, o, hi, hsr, hr, c, a', b', m, m', ms, k, hk1, hlr, hnd, ha, hb, hi0, hk0, hrj, hri, hji, hall, harr, hmp⟩ := hbc
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨a, t, s, r, n, o, hi, hsr, hr,
-          c, a', b', m, m', ms, k, hk1, hros ▸ hlr, hnd, ha, hb, hinit ▸ hi0, hk0, hrj, hri, hji, hall, harr, hreach ▸ hmp⟩)))))
-      · obtain ⟨a, t, s, q, r, b, o, e, hi, hp, hcomp, hc, hqr, hq, hr, hrk, hj, hobs, hpub⟩ := hqc
-        refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨a, t, s, q, r, b, o, e, hi, hp, hcomp, hc, hqr, hq, hr, hrk, hj, hreach ▸ hobs, ?_⟩)))))
-        rcases hpub with ⟨a', ev, b', c', am, m, cmp, n, m', hij, hi', hb', hj', hcmp, hnb, hadd, hmp⟩ |
-                         ⟨rel, c', m, hrr, hrel, hrf, hse⟩
-        · exact Or.inl ⟨a', ev, b', c', am, m, cmp, n, m', hij, hi', hb', hj', hcmp, hnb, hadd, hreach ▸ hmp⟩
-        · exact Or.inr ⟨rel, c', m, hrr, hrel, hrf, hreach ▸ hse⟩)
 
 /-- **Cross-rank arrival-to-acquire HB ordering (zero `CountingEdge`s):**
 On every completed schedule of K11 from `K11FreshFlags init`, for every pair of ranks
@@ -3488,11 +3437,7 @@ theorem k11_hb_arrival_before_acquire (w : CellWrites) (init : DistState) (hfres
   have hhist : f.history = f'.history := congrArg Machine.history hR.1
   obtain ⟨iRel, iAcq, iRst, hRel, hAcq, hRst, hhb1, hhb2⟩ :=
     k11Base_hb_arrival_before_acquire w init hfresh run' (wrap_complete hR done) src dst p
-  have hi0 : (k11BaseLaunch w).initialCount = (k11Launch w).initialCount := by
-    funext c; cases c <;> rfl
-  exact ⟨iRel, iAcq, iRst, hhist ▸ hRel, hhist ▸ hAcq, hhist ▸ hRst,
-    hhist ▸ hb_of_same_fields rfl rfl hi0 hhb1,
-    hhist ▸ hb_of_same_fields rfl rfl hi0 hhb2⟩
+  exact ⟨iRel, iAcq, iRst, hhist ▸ hRel, hhist ▸ hAcq, hhist ▸ hRst, hhist ▸ hhb1, hhist ▸ hhb2⟩
 
 private theorem list_filterMap_split_at {α β : Type} (g : α → Option β) {xs : List α} {i : Nat}
     {a : α} {b : β} (hi : xs[i]? = some a) (hg : g a = some b) :
@@ -3593,7 +3538,7 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
   obtain ⟨iArr, hArr, hltRstArr⟩ := inv.sync_arr dst ⟨src.val, by omega⟩ (by omega)
   obtain ⟨iExit, hExit⟩ := inv.sync_exit dst tx (by omega)
   have hltRArr : iRst < iArr := hltRstArr (by simp [src.isLt]) iRst _ hRst rfl
-  have hhbRstArr : HB (k11BaseLaunch w) f'.history p iRst iArr :=
+  have hhbRstArr : HB (k11Launch w) f'.history p iRst iArr :=
     .single ⟨_, _, hRst, hArr, hltRArr, Or.inl ⟨k11Actor dst.val src.val, rfl, rfl⟩⟩
   -- Use `SoundLaunch.no_lag` on `k11_soundLaunch w` at `iExit`!
   have htrSplit : f.trace = (f.history.take iExit).filterMap Occurrence.event? ++
@@ -3698,8 +3643,8 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
       rw [h2]
       simp [List.filterMap_append, Occurrence.event?, Trace.arrivals, List.countP_append, Event.bump?]
     omega
-  -- Construct `RoundEdge` directly between `iArr` and `iExit`!
-  have hround : RoundEdge (k11BaseLaunch w) f'.history p iArr iExit := by
+  -- Construct `RoundEdge` directly on `k11Launch w` between `iArr` and `iExit`!
+  have hround : RoundEdge (k11Launch w) f'.history p iArr iExit := by
     refine ⟨k11Phase dst.val, k11Actor dst.val src.val, k11Actor dst.val tx.val,
       .atomic .cta .release, .atomic .cta .acquire, k11RosterMembers dst.val, 1,
       k11Phase_isBarrier dst.val, k11Roster_phase dst.isLt, k11RosterMembers_nodup dst.val,
@@ -3718,15 +3663,12 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
       rw [countP_arrivals_eq_exact (fun x hx => fun ae hae b hb hc =>
         (hbumps x (List.mem_of_mem_take hx) ae hae b hb hc).2)]
       exact hallArr who hwho
-  have hhbArrExit : HB (k11BaseLaunch w) f'.history p iArr iExit :=
+  have hhbArrExit : HB (k11Launch w) f'.history p iArr iExit :=
     .single ⟨_, _, hArr, hExit, hltArrExit, Or.inr (Or.inl hround)⟩
-  have hhbRelExit : HB (k11BaseLaunch w) f'.history p iRel iExit :=
+  have hhbRelExit : HB (k11Launch w) f'.history p iRel iExit :=
     hhbRA.trans (hhbAR.trans (hhbRstArr.trans hhbArrExit))
-  have hi0 : (k11BaseLaunch w).initialCount = (k11Launch w).initialCount := by
-    funext c; cases c <;> rfl
   exact ⟨iRel, iArr, iExit, hhist ▸ hRel, hhist ▸ hArr, hhist ▸ hExit,
-    hhist ▸ hb_of_same_fields rfl rfl hi0 hhbRelExit,
-    hhist ▸ hb_of_same_fields rfl rfl hi0 hhbArrExit⟩
+    hhist ▸ hhbRelExit, hhist ▸ hhbArrExit⟩
 
 private theorem k11Base_post (w : CellWrites) (init : DistState) (hfresh : K11FreshFlags init) {cs f}
     (run : Run (k11BaseLaunch w) ((k11BaseLaunch w).initial init) cs f) (done : Complete f) :
