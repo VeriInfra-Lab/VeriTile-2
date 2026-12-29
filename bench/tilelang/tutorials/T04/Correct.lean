@@ -64,7 +64,7 @@ open VeriTile.Bench.DeepEP.UnrollScopedReach
 open VeriTile.Bench.TileScaleTutorials.T04.References
 open private assign lookupView from VeriTile.TileLang.DSL.Expr
 open private resolveGuard from VeriTile.TileLang.Scale.Cursor
-open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch
+open private lowerStmt lowerBody lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch
 open private single extents span from VeriTile.TileLang.DSL.Loops
 open private result from VeriTile.TileLang.Scale.CursorEvent
 open private int32Lit int64Lit from VeriTile.TileLang.Scale.CursorLoop
@@ -6515,6 +6515,1370 @@ private theorem k6_combTail_follows {ctx : Worker}
           by change ((`row, .integer v) :: ns).lookup MemCut.ranksName = _; rw [lookup_cons_ne (by decide)]; exact hb'.ranks⟩)
     · intro ns3 _ _ hb3
       exact k6_exit_tail_follows hr hpid hag halloc hmode rfl rfl hpend hterm hsig hb3 hlowSt hlowWt
+
+/-! ### 3E. Segment 1 Stepping & Initial-Cursor `InitFollows` (Dispatch, Combine, Negative Controls) -/
+
+/-- Bridge from Segment 1's walk (`c0` reaching `c1`'s walk on `applyCells wrs σ`) directly into
+`InitFollows`, reusing `Follows` on `c1` without re-unrolling `c1`'s dynamic loops! -/
+private theorem initFollows_of_walk_prefix {P : DistState → Prop} {rds : Set Addr}
+    {wrs : List (Addr × MemCell)}
+    {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {c0 c1 : Scale.Cursor} {acts : List K6Act}
+    (hterm0 : c0.terminal = none) (hterm1 : c1.terminal = none)
+    (hsigEq : c0.signals = c1.signals)
+    (hwalkEq : ∀ σ, P σ →
+      (Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ) =
+        (Unroll.walkWithPutBlock ctx layout c1).run (c1.frame (applyCells wrs σ)) ∧
+      (Unroll.walkWithPutBlock ctx layout c0).reads (c0.frame σ) ⊆
+        rds ∪ (Unroll.walkWithPutBlock ctx layout c1).reads (c1.frame (applyCells wrs σ)) ∧
+      (∀ p, p ∈ (Unroll.walkWithPutBlock ctx layout c0).writes (c0.frame σ) ↔
+        p ∈ wrs.map Prod.fst ∨ p ∈ (Unroll.walkWithPutBlock ctx layout c1).writes (c1.frame (applyCells wrs σ))))
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a (.ok c1) acts none)
+    (hne : acts ≠ []) :
+    InitFollows P rds wrs (Unroll.programWithPutBlock ctx layout) a (.ok c0) acts := by
+  have hStep : ∀ σ, P σ →
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).run σ = some (applyCells wrs σ) ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).reads σ ⊆ rds ∧
+      (∀ p, p ∈ ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).writes σ ↔ p ∈ wrs.map Prod.fst) ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok c0) σ =
+        (Unroll.programWithPutBlock ctx layout).next (.ok c1) (applyCells wrs σ) := by
+    intro σ hP
+    let τ := applyCells wrs σ
+    obtain ⟨hrun, hrd, hwr⟩ := hwalkEq σ hP
+    have hseg1 : ((Unroll.programWithPutBlock ctx layout).segment (.ok c1)).run τ = some τ ∧
+        ((Unroll.programWithPutBlock ctx layout).segment (.ok c1)).reads τ = ∅ ∧
+        ((Unroll.programWithPutBlock ctx layout).segment (.ok c1)).writes τ = ∅ := by
+      cases hnext with
+      | finish h => exact ⟨(h τ).1, (h τ).2.1, (h τ).2.2.1⟩
+      | stepNonLoad _ _ h _ => exact ⟨(h τ).1, (h τ).2.1, (h τ).2.2.1⟩
+      | stepLoad h _ => exact ⟨(h τ).1, (h τ).2.1, (h τ).2.2.1⟩
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ)).toOption.map (·.memory) = some τ
+      rw [hrun]; exact hseg1.1
+    · change (Unroll.walkWithPutBlock ctx layout c0).reads (c0.frame σ) ⊆ rds
+      have h1 : (Unroll.walkWithPutBlock ctx layout c1).reads (c1.frame τ) = ∅ := hseg1.2.1
+      rw [h1, Set.union_empty] at hrd; exact hrd
+    · intro p
+      change p ∈ (Unroll.walkWithPutBlock ctx layout c0).writes (c0.frame σ) ↔ p ∈ wrs.map Prod.fst
+      have h1 : (Unroll.walkWithPutBlock ctx layout c1).writes (c1.frame τ) = ∅ := hseg1.2.2
+      rw [hwr p, h1]; simp
+    · change ((Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c0 fr.2) fr.1).toOption.getD .finish =
+        ((Unroll.walkWithPutBlock ctx layout c1).run (c1.frame τ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c1 fr.2) fr.1).toOption.getD .finish
+      rw [hrun]
+      cases (Unroll.walkWithPutBlock ctx layout c1).run (c1.frame τ) with
+      | error e => rfl
+      | ok fr =>
+        change (Unroll.cutInWithPutBlock ctx layout (Nested.resume c0 fr.2) fr.1).toOption.getD .finish =
+          (Unroll.cutInWithPutBlock ctx layout (Nested.resume c1 fr.2) fr.1).toOption.getD .finish
+        unfold Unroll.cutInWithPutBlock
+        exact congrArg (fun x => x.toOption.getD .finish)
+          (cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+            (Nested.resume c0 fr.2) (Nested.resume c1 fr.2) fr.1
+            (by simp [Nested.resume, hterm0, hterm1]) rfl (by simp [Nested.resume, hsigEq]))
+  cases hnext with
+  | finish _ => exact absurd rfl hne
+  | stepNonLoad hm hnl h hk =>
+    refine .stepNonLoad hm hnl (fun σ hP => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hStep σ hP
+    exact ⟨h1, h2, h3, h4.trans (h (applyCells wrs σ)).2.2.2⟩
+  | stepLoad h hk =>
+    refine .stepLoad (fun σ hP => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hStep σ hP
+    exact ⟨h1, h2, h3, h4.trans (h (applyCells wrs σ)).2.2.2⟩
+
+/-- Step one non-stop, non-dynamic, non-nested, non-branch statement `s0` in `Unroll.walkL`. -/
+private theorem walkL_step_plain {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit}
+    {s0 : Statement} {ss after : List Statement} {K : Walk} {f f' : Expr.Frame}
+    (hns : Unroll.stop signals s0 = Bool.false)
+    (hnd : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) signals s0 = none)
+    (hnn : Macro.anyNested (Unroll.stop signals) s0 = Bool.false)
+    (hnb : ∀ c y n, s0 ≠ .branch c y n)
+    (hrun : (stmtFx ctx s0).run f = .ok f') :
+    (Unroll.walkL ctx signals chk (s0 :: ss) after K).run f =
+      (Unroll.walkL ctx signals chk ss after K).run f' ∧
+    (Unroll.walkL ctx signals chk (s0 :: ss) after K).reads f =
+      (stmtFx ctx s0).reads f ∪ (Unroll.walkL ctx signals chk ss after K).reads f' ∧
+    (Unroll.walkL ctx signals chk (s0 :: ss) after K).writes f =
+      (stmtFx ctx s0).writes f ∪ (Unroll.walkL ctx signals chk ss after K).writes f' := by
+  rw [Unroll.walkL, Unroll.walkS.eq_def]
+  cases s0 with
+  | branch c y n => exact absurd rfl (hnb c y n)
+  | _ =>
+    simp only [Unroll.plain, hns, Bool.false_eq_true, ↓reduceIte, hnd, hnn,
+      Walk.seq, Walk.fx, Fx.seq, hrun, Bind.bind, Except.bind]
+    exact ⟨trivial, trivial, trivial⟩
+
+/-- Helper: `Expr.indexCell` on a 1-D `.int` region with index `k < len`. -/
+private theorem indexCell_int1d {f : Expr.Frame} {buf : Name} {r len k : Nat} {idx : Value}
+    (hbuf : f.names.lookup buf = some (.region ⟨⟨.global r, bufReg buf, 0⟩, Expr.denseAxes [len], .int, Bool.false⟩))
+    (hsubs : Expr.subscripts f [.atIndex idx] = .ok [.point (k : Int)])
+    (hsel : (Expr.Region.mk ⟨.global r, bufReg buf, 0⟩ (Expr.denseAxes [len]) .int Bool.false).select
+      [.point (k : Int)] = .ok ⟨⟨.global r, bufReg buf, k⟩, [], .int, Bool.false⟩) :
+    Expr.indexCell f buf [.atIndex idx] = {⟨.global r, bufReg buf, k⟩} := by
+  unfold Expr.indexCell
+  conv_lhs =>
+    arg @2; whnf
+    arg @4; whnf
+    rw [hbuf]; whnf
+  conv_lhs =>
+    arg @2; whnf
+    rw [hsubs]; dsimp only
+    rw [hsel]
+
+/-- Evaluate a 1-D `.int` region lookup `buf[idx]` with concrete index `k < len` and cell `.of .int val`
+(`0 ≤ val < 4`, so `narrow val = val`). -/
+private theorem eval_index_int1d {f : Expr.Frame} {buf : Name} {r len k : Nat} {val : Int}
+    {idx : Value}
+    (hbuf : f.names.lookup buf = some (.region ⟨⟨.global r, bufReg buf, 0⟩, Expr.denseAxes [len], .int, Bool.false⟩))
+    (hidx : Expr.eval f idx = .ok (.integer k))
+    (hidxRd : Expr.evalReads f idx = ∅)
+    (hlt : k < len)
+    (hcell : f.memory.cell ⟨.global r, bufReg buf, k⟩ = .of .int val)
+    (hvlo : 0 ≤ val) (hvhi : val < 4) :
+    Expr.eval f (.index buf [.atIndex idx]) = .ok (.integer val) ∧
+    Expr.evalReads f (.index buf [.atIndex idx]) = {⟨.global r, bufReg buf, k⟩} := by
+  have hsubs : Expr.subscripts f [.atIndex idx] = .ok [.point (k : Int)] := by
+    simp only [Expr.subscripts, hidx, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rfl
+  have hsel : (Expr.Region.mk ⟨.global r, bufReg buf, 0⟩ (Expr.denseAxes [len]) .int Bool.false).select
+      [.point (k : Int)] = .ok ⟨⟨.global r, bufReg buf, k⟩, [], .int, Bool.false⟩ := by
+    have hltI : (k : Int) < (len : Int) := by omega
+    have hgeI : (0 : Int) ≤ (k : Int) := by omega
+    simp [Expr.Region.select, Expr.denseAxes, hltI, hgeI, Int.toNat_natCast]; rfl
+  constructor
+  · rw [Expr.eval]
+    conv_lhs => whnf
+    conv_lhs => arg @4; whnf; rw [hbuf]; whnf
+    conv_lhs => whnf; rw [hsubs]; dsimp only; rw [hsel]; whnf
+    rw [hcell]
+    have hvEq : ∃ n : Nat, n < 4 ∧ val = (n : Int) := ⟨val.toNat, by omega, by omega⟩
+    rcases hvEq with ⟨n, hn, rfl⟩
+    interval_cases n <;> rfl
+  · simp only [Expr.evalReads, Expr.indexReads, hidxRd, Set.empty_union, Set.union_empty,
+      indexCell_int1d hbuf hsubs hsel]
+
+/-- Evaluate a variable assignment `x = rhs` where `x ∉ f.fixed`, `x` is unbound, and `rhs` evaluates
+to `.integer v` with read set `R`. -/
+private theorem stmtFx_assign_var {ctx : Worker} {f : Expr.Frame} {x : Name} {rhs : Value} {v : Int}
+    {R : Set Addr}
+    (hnc : ∀ c a, rhs ≠ .call c a)
+    (hnotFix : x ∉ f.fixed) (hnone : f.names.lookup x = none)
+    (hev : Expr.eval f rhs = .ok (.integer v))
+    (hrd : Expr.evalReads f rhs = R) :
+    (stmtFx ctx (.assign (.variable x) rhs)).run f = .ok { f with names := (x, .integer v) :: f.names } ∧
+    (stmtFx ctx (.assign (.variable x) rhs)).reads f = R ∧
+    (stmtFx ctx (.assign (.variable x) rhs)).writes f = ∅ := by
+  have hstmt : stmtFx ctx (.assign (.variable x) rhs) = stepFx (.assign (.variable x) rhs) := by
+    cases rhs with
+    | call c a => exact absurd rfl (hnc c a)
+    | _ => rfl
+  rw [hstmt]
+  refine ⟨?_, ?_, rfl⟩
+  · unfold stepFx Expr.step
+    dsimp only
+    rw [hev]
+    conv_lhs => whnf
+    cases h : List.instDecidableMemOfLawfulBEq x f.fixed with
+    | isTrue ht => exact absurd ht hnotFix
+    | isFalse _ => simp [hnone]; rfl
+  · simp [stepFx, Expr.stepReads, hrd]
+
+/-- Evaluate a 1-D `.int` element write `buf[idx] = rhs` (`0 ≤ v < 4`, so `narrow v = v`). -/
+private theorem stmtFx_assign_index_int1d {ctx : Worker} {f : Expr.Frame} {buf : Name}
+    {r len k : Nat} {v : Int} {idx rhs : Value} {R : Set Addr}
+    (hbuf : f.names.lookup buf = some (.region ⟨⟨.global r, bufReg buf, 0⟩, Expr.denseAxes [len], .int, Bool.false⟩))
+    (hidx : Expr.eval f idx = .ok (.integer k))
+    (hidxRd : Expr.evalReads f idx = ∅)
+    (hlt : k < len)
+    (hrhs : Expr.eval f rhs = .ok (.integer v))
+    (hrhsRd : Expr.evalReads f rhs = R)
+    (hvlo : 0 ≤ v) (hvhi : v < 4) :
+    (stmtFx ctx (.assign (.index buf [.atIndex idx]) rhs)).run f =
+      .ok { f with memory := f.memory.putCell ⟨.global r, bufReg buf, k⟩ (.of .int v) } ∧
+    (stmtFx ctx (.assign (.index buf [.atIndex idx]) rhs)).reads f = R ∧
+    (stmtFx ctx (.assign (.index buf [.atIndex idx]) rhs)).writes f = {⟨.global r, bufReg buf, k⟩} := by
+  have hsubs : Expr.subscripts f [.atIndex idx] = .ok [.point (k : Int)] := by
+    simp only [Expr.subscripts, hidx, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rfl
+  have hsel : (Expr.Region.mk ⟨.global r, bufReg buf, 0⟩ (Expr.denseAxes [len]) .int Bool.false).select
+      [.point (k : Int)] = .ok ⟨⟨.global r, bufReg buf, k⟩, [], .int, Bool.false⟩ := by
+    have hltI : (k : Int) < (len : Int) := by omega
+    have hgeI : (0 : Int) ≤ (k : Int) := by omega
+    simp [Expr.Region.select, Expr.denseAxes, hltI, hgeI, Int.toNat_natCast]; rfl
+  refine ⟨?_, ?_, ?_⟩
+  · unfold stmtFx stepFx Expr.step
+    dsimp only
+    rw [hrhs]
+    conv_lhs => whnf
+    conv_lhs => arg @4; whnf; rw [hbuf]; whnf
+    conv_lhs => whnf; rw [hsubs]; dsimp only; rw [hsel]; whnf
+    have hvEq : ∃ n : Nat, n < 4 ∧ v = (n : Int) := ⟨v.toNat, by omega, by omega⟩
+    rcases hvEq with ⟨n, hn, rfl⟩
+    interval_cases n <;> ((conv_lhs => whnf); rfl)
+  · simp [stmtFx, stepFx, Expr.stepReads, Expr.indexReads, hidxRd, hrhsRd]
+  · simp only [stmtFx, stepFx, Expr.stepWrites, indexCell_int1d hbuf hsubs hsel]
+
+private theorem eval_bin_sub_nat (f : Expr.Frame) (x y : Value) (a b : Nat)
+    (ha : a < 16) (hb : b < 16) (hle : b ≤ a)
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b)) :
+    Expr.eval f (.binary .sub x y) = .ok (.integer ((a - b : Nat) : Int)) := by
+  rw [Expr.eval]
+  · rw [hx, hy]
+    interval_cases a <;> interval_cases b <;> first | omega | rfl
+  · intro h; cases h
+  · intro h; cases h
+
+private theorem eval_div_6_2 (f : Expr.Frame) :
+    Expr.eval f (.binary .floorDiv (.integer 6) (.integer 2)) = .ok (.integer 3) := by
+  rw [Expr.eval]
+  · rw [show Expr.eval f (.integer 6) = .ok (.integer 6) from by rw [Expr.eval]; rfl,
+      show Expr.eval f (.integer 2) = .ok (.integer 2) from by rw [Expr.eval]; rfl]
+    rfl
+  · intro h; cases h
+  · intro h; cases h
+
+private theorem eval_bin_eq_nat (f : Expr.Frame) (x y : Value) (a b : Nat)
+    (ha : a < 4) (hb : b < 4)
+    (hx : Expr.eval f x = .ok (.integer a)) (hy : Expr.eval f y = .ok (.integer b)) :
+    Expr.eval f (.binary .eq x y) = .ok (.boolean (a == b)) := by
+  rw [Expr.eval]
+  · rw [hx, hy]
+    interval_cases a <;> interval_cases b <;> rfl
+  · intro h; cases h
+  · intro h; cases h
+
+/-- Lowered K6 thread body after `ScaleArgs.initialCursor` replaces `T.get_rank()` with `r` and
+`T.get_thread_binding(0)` with `0`. -/
+def k6LoweredParamBody (r mode : Nat) (sScope wScope wSem : String) : List Statement :=
+  [MemCut.declareRanks 2,
+   SyncCut.declareThreads 1,
+   .assign (.variable `rank) (.integer r),
+   .assign (.variable `tx) (.integer 0),
+   .assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2))),
+   .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2))),
+   .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)]),
+   .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)]),
+   .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st)),
+   .branch (.binary .eq (.integer mode) (.integer 0)) k6DispBranchBody k6CombBranchBody] ++
+  k6ExitStmts sScope wScope wSem
+
+/-- Initial cursor of `k6RawLaunchOf` for Dispatch / Combine / negative controls. -/
+def k6InitCursor (args : ScaleArgs) (r mode : Nat) (sScope wScope wSem : String) : Scale.Cursor where
+  names := (`pid, .integer (args.cta.pid.headD 0)) :: args.tensors
+  fixed := args.tensors.map Prod.fst ++ [`pid]
+  floats := none
+  todo := k6LoweredParamBody r mode sScope wScope wSem
+  signals := [`signal]
+  pending := none
+  terminal := none
+
+private def k6PlaceNoQuery : Place → Bool
+  | .index _ cs => !indicesHaveScaleQuery cs
+  | _ => Bool.true
+
+mutual
+private def k6StmtNoQuery : Statement → Bool
+  | .assign p v | .update p _ v => k6PlaceNoQuery p && !hasScaleQuery v
+  | .annotate _ s d => !hasScaleQuery s && !hasScaleQuery d
+  | .invoke _ vs => !argsHaveScaleQuery vs
+  | .ret v | .assertStatic v _ => !hasScaleQuery v
+  | .branch c t e => !hasScaleQuery c && k6StmtsNoQuery t && k6StmtsNoQuery e
+  | .loop _ _ vs body => !argsHaveScaleQuery vs && k6StmtsNoQuery body
+  | .kernel .. => Bool.false
+  | .role n body | .whileLoop n body => !hasScaleQuery n && k6StmtsNoQuery body
+  | .breakLoop | .continueLoop => Bool.true
+
+private def k6StmtsNoQuery : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => k6StmtNoQuery s && k6StmtsNoQuery ss
+end
+
+private theorem k6_lowerPlace_pure (a : ScaleArgs) (p : Place) (h : k6PlaceNoQuery p = Bool.true) :
+    lowerPlace a p = .ok p := by
+  cases p with
+  | index b cs =>
+    simp only [k6PlaceNoQuery, Bool.not_eq_true'] at h
+    simp [lowerPlace, lowerScaleQueriesIndices_pure _ _ _ h, bind, Except.bind, pure, Except.pure]
+  | «variable» _ => simp [lowerPlace]
+  | unpack _ => simp [lowerPlace]
+
+mutual
+private theorem k6_lowerStmt_pure (a : ScaleArgs) : (s : Statement) → k6StmtNoQuery s = Bool.true →
+    lowerStmt a s = .ok s
+  | .assign p v, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, k6_lowerPlace_pure a p h.1, lowerScaleQueries_pure _ _ v h.2, bind, Except.bind, pure, Except.pure]
+  | .update p op v, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, k6_lowerPlace_pure a p h.1, lowerScaleQueries_pure _ _ v h.2, bind, Except.bind, pure, Except.pure]
+  | .annotate n x y, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ x h.1, lowerScaleQueries_pure _ _ y h.2, bind, Except.bind, pure, Except.pure]
+  | .invoke n vs, h => by
+    simp only [k6StmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueriesArgs_pure _ _ vs h, bind, Except.bind, pure, Except.pure]
+  | .ret v, h => by
+    simp only [k6StmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ v h, bind, Except.bind, pure, Except.pure]
+  | .assertStatic v m, h => by
+    simp only [k6StmtNoQuery, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ v h, bind, Except.bind, pure, Except.pure]
+  | .branch c t e, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ c h.1.1, k6_lowerBody_pure a t h.1.2,
+      k6_lowerBody_pure a e h.2, bind, Except.bind, pure, Except.pure]
+  | .loop bs it vs body, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueriesArgs_pure _ _ vs h.1, k6_lowerBody_pure a body h.2, bind, Except.bind, pure, Except.pure]
+  | .kernel .., h => by simp [k6StmtNoQuery] at h
+  | .role n body, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ n h.1, k6_lowerBody_pure a body h.2, bind, Except.bind, pure, Except.pure]
+  | .whileLoop n body, h => by
+    simp only [k6StmtNoQuery, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp [lowerStmt, lowerScaleQueries_pure _ _ n h.1, k6_lowerBody_pure a body h.2, bind, Except.bind, pure, Except.pure]
+  | .breakLoop, _ => by simp [lowerStmt]
+  | .continueLoop, _ => by simp [lowerStmt]
+
+private theorem k6_lowerBody_pure (a : ScaleArgs) : (b : List Statement) → k6StmtsNoQuery b = Bool.true →
+    lowerBody a b = .ok b
+  | [], _ => by simp [lowerBody]
+  | s :: ss, h => by
+    simp only [k6StmtsNoQuery, Bool.and_eq_true] at h
+    simp [lowerBody, k6_lowerStmt_pure a s h.1, k6_lowerBody_pure a ss h.2, bind, Except.bind, pure, Except.pure]
+end
+
+private theorem k6_unrollStart_eq {args : ScaleArgs} {r mode : Nat} {sScope wScope wSem : String}
+    (hfr : args.toExecFrame k6Layout none =
+      .ok ⟨k6Layout, (`pid, .integer (args.cta.pid.headD 0)) :: args.tensors,
+        args.tensors.map Prod.fst ++ [`pid], none⟩)
+    (hrank : evalQueryNat args `T.get_rank none = .ok r)
+    (htx : evalQueryNat args `T.get_thread_binding (some 0) = .ok 0) :
+    (Unroll.unrollStart <$> args.initialCursor k6Layout
+      (k6ParamBody mode sScope wScope wSem) [`signal] none) =
+    .ok (k6InitCursor args r mode sScope wScope wSem) := by
+  have hqRank : ∀ f, lowerScaleQueries args f (.call `T.get_rank []) = .ok (.integer r) := by
+    intro f; rw [lowerScaleQueries.eq_def]
+    simp [isScaleScalarQuery, hrank, bind, Except.bind, pure, Except.pure]
+  have hqTx : ∀ f, lowerScaleQueries args f (.call `T.get_thread_binding [.pos (.integer 0)]) = .ok (.integer 0) := by
+    intro f; rw [lowerScaleQueries.eq_def]
+    have h0 : lowerScaleQueries args f (.integer 0) = .ok (.integer 0) := by rw [lowerScaleQueries.eq_def]
+    have hev0 : Expr.eval f (.integer 0) = .ok (.integer 0) := by rw [Expr.eval]; rfl
+    simp only [isScaleScalarQuery, h0, hev0, Bind.bind, Except.bind, Pure.pure, Except.pure, List.isEmpty]
+    conv_lhs => whnf
+    rw [htx]
+  have hnoqRest : k6StmtsNoQuery
+      ([.assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2))),
+        .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2))),
+        .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)]),
+        .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)]),
+        .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st)),
+        .branch (.binary .eq (.integer mode) (.integer 0)) k6DispBranchBody k6CombBranchBody] ++
+       k6ExitStmts sScope wScope wSem) = Bool.true := by
+    simp [k6StmtsNoQuery, k6StmtNoQuery, k6PlaceNoQuery, k6DispBranchBody, k6CombBranchBody,
+      k6ExitStmts, k6StStmt, k6WaitStmt, k6DynLoop, k6DispSplitsLoop, k6DispSplitsLast,
+      k6DispPut1Stmt, k6DispPut2Stmt, k6DispPutSplitsStmt, k6CombPut1Stmt, k6CombPut2Stmt,
+      k6SyncStmt, k6DispDstRowAssign, hasScaleQuery, argsHaveScaleQuery, indicesHaveScaleQuery,
+      isScaleScalarQuery]
+  have hnoq1 : k6StmtNoQuery (MemCut.declareRanks 2) = Bool.true := by
+    simp [k6StmtNoQuery, MemCut.declareRanks, k6PlaceNoQuery, hasScaleQuery]
+  have hnoq2 : k6StmtNoQuery (SyncCut.declareThreads 1) = Bool.true := by
+    simp [k6StmtNoQuery, SyncCut.declareThreads, k6PlaceNoQuery, hasScaleQuery]
+  have hlb : lowerBody args (k6ParamBody mode sScope wScope wSem) =
+      .ok (k6LoweredParamBody r mode sScope wScope wSem) := by
+    let tail :=
+      [.assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2))),
+       .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2))),
+       .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)]),
+       .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)]),
+       .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st)),
+       .branch (.binary .eq (.integer mode) (.integer 0)) k6DispBranchBody k6CombBranchBody] ++
+      k6ExitStmts sScope wScope wSem
+    have hstep : ∀ s ss s' ss', lowerStmt args s = .ok s' → lowerBody args ss = .ok ss' →
+        lowerBody args (s :: ss) = .ok (s' :: ss') := by
+      intro s ss s' ss' hs hss
+      rw [lowerBody.eq_2, hs, hss]; rfl
+    have hlt : lowerBody args tail = .ok tail := k6_lowerBody_pure args tail hnoqRest
+    have hl4 : lowerStmt args (.assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)])) =
+        .ok (.assign (.variable `tx) (.integer 0)) := by
+      rw [lowerStmt.eq_1, k6_lowerPlace_pure args (.variable `tx) rfl, hqTx]; rfl
+    have hl3 : lowerStmt args (.assign (.variable `rank) (.call `T.get_rank [])) =
+        .ok (.assign (.variable `rank) (.integer r)) := by
+      rw [lowerStmt.eq_1, k6_lowerPlace_pure args (.variable `rank) rfl, hqRank]; rfl
+    have hl2 : lowerStmt args (SyncCut.declareThreads 1) = .ok (SyncCut.declareThreads 1) :=
+      k6_lowerStmt_pure args _ hnoq2
+    have hl1 : lowerStmt args (MemCut.declareRanks 2) = .ok (MemCut.declareRanks 2) :=
+      k6_lowerStmt_pure args _ hnoq1
+    exact hstep _ _ _ _ hl1 (hstep _ _ _ _ hl2 (hstep _ _ _ _ hl3 (hstep _ _ _ _ hl4 hlt)))
+  have huAssign : ∀ p v, Unroll.unrollS [`signal] (.assign p v) = [.assign p v] := fun _ _ => rfl
+  have huInvoke : ∀ n vs, Unroll.unrollS [`signal] (.invoke n vs) = [.invoke n vs] := fun _ _ => rfl
+  have huDyn : ∀ body, Unroll.unrollS [`signal] (k6DynLoop body) = [k6DynLoop body] := by
+    intro body; simp [k6DynLoop, Unroll.unrollS, Unroll.plan?, Statement.loopForm, Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+  have huSplits : Unroll.unrollS [`signal] k6DispSplitsLoop = [k6DispSplitsLoop] := by
+    simp [k6DispSplitsLoop, Unroll.unrollS, Unroll.plan?, Statement.loopForm, Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+  have huLast : Unroll.unrollS [`signal] k6DispSplitsLast = [k6DispSplitsLast] := by
+    simp [k6DispSplitsLast, Unroll.unrollS, Unroll.unrollL, Unroll.plan?]
+  have huDispBr : Unroll.unrollL [`signal] k6DispBranchBody = k6DispBranchBody := by
+    unfold k6DispBranchBody
+    simp only [Unroll.unrollL, huAssign, huSplits, huLast, huDyn, huInvoke,
+      k6SyncStmt, k6DispDstRowAssign, k6DispPutSplitsStmt, List.cons_append, List.nil_append]
+  have huCombBr : Unroll.unrollL [`signal] k6CombBranchBody = k6CombBranchBody := by
+    unfold k6CombBranchBody
+    simp only [Unroll.unrollL, huAssign, huDyn, huInvoke, k6SyncStmt, List.cons_append, List.nil_append]
+  have huExit : Unroll.unrollL [`signal] (k6ExitStmts sScope wScope wSem) = k6ExitStmts sScope wScope wSem := by
+    unfold k6ExitStmts
+    simp only [Unroll.unrollL, Unroll.unrollS, huInvoke, k6SyncStmt, k6StStmt, k6WaitStmt,
+      List.cons_append, List.nil_append]
+  have huAppend : ∀ xs ys, Unroll.unrollL [`signal] (xs ++ ys) =
+      Unroll.unrollL [`signal] xs ++ Unroll.unrollL [`signal] ys := by
+    intro xs ys; induction xs with
+    | nil => rfl
+    | cons x xs ih => simp [Unroll.unrollL, ih, List.append_assoc]
+  have hunroll : Unroll.unrollL [`signal] (k6LoweredParamBody r mode sScope wScope wSem) =
+      k6LoweredParamBody r mode sScope wScope wSem := by
+    unfold k6LoweredParamBody
+    rw [huAppend, huExit]
+    congr 1
+    simp only [Unroll.unrollL, MemCut.declareRanks, SyncCut.declareThreads, huAssign,
+      Unroll.unrollS, huDispBr, huCombBr, List.cons_append, List.nil_append]
+  unfold ScaleArgs.initialCursor
+  rw [hfr, hlb]
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, Functor.map, Except.map,
+    Unroll.unrollStart, Scale.Cursor.start, hunroll, k6InitCursor]
+
+private theorem k6Disp_unrollStart_eq_std (r pid : Fin 2) :
+    (Unroll.unrollStart <$> (k6DispArgsVal r.val pid.val).initialCursor k6Layout
+      (k6ParamBody 0 "sys" "sys" "acquire") [`signal] none) =
+    .ok (k6InitCursor (k6DispArgsVal r.val pid.val) r.val 0 "sys" "sys" "acquire") := by
+  fin_cases r <;> fin_cases pid
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 1).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 1).toExecFrame k6Layout none = .ok _) rfl rfl
+
+private theorem k6Disp_unrollStart_eq_gpu (r pid : Fin 2) :
+    (Unroll.unrollStart <$> (k6DispArgsVal r.val pid.val).initialCursor k6Layout
+      (k6ParamBody 0 "gpu" "gpu" "acquire") [`signal] none) =
+    .ok (k6InitCursor (k6DispArgsVal r.val pid.val) r.val 0 "gpu" "gpu" "acquire") := by
+  fin_cases r <;> fin_cases pid
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 1).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 1).toExecFrame k6Layout none = .ok _) rfl rfl
+
+private theorem k6Disp_unrollStart_eq_vol (r pid : Fin 2) :
+    (Unroll.unrollStart <$> (k6DispArgsVal r.val pid.val).initialCursor k6Layout
+      (k6ParamBody 0 "sys" "sys" "volatile") [`signal] none) =
+    .ok (k6InitCursor (k6DispArgsVal r.val pid.val) r.val 0 "sys" "sys" "volatile") := by
+  fin_cases r <;> fin_cases pid
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 0 1).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6DispArgsVal 1 1).toExecFrame k6Layout none = .ok _) rfl rfl
+
+private theorem k6Comb_unrollStart_eq (r pid : Fin 2) :
+    (Unroll.unrollStart <$> (k6CombArgsVal r.val pid.val).initialCursor k6Layout
+      (k6ParamBody 1 "sys" "sys" "acquire") [`signal] none) =
+    .ok (k6InitCursor (k6CombArgsVal r.val pid.val) r.val 1 "sys" "sys" "acquire") := by
+  fin_cases r <;> fin_cases pid
+  · exact k6_unrollStart_eq (rfl : (k6CombArgsVal 0 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6CombArgsVal 0 1).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6CombArgsVal 1 0).toExecFrame k6Layout none = .ok _) rfl rfl
+  · exact k6_unrollStart_eq (rfl : (k6CombArgsVal 1 1).toExecFrame k6Layout none = .ok _) rfl rfl
+
+private theorem k6Raw_start_and_program {p : Program} {w : CellWrites}
+    {argsVal : Nat → Nat → ScaleArgs} {mode : Nat} {sScope wScope wSem : String}
+    (hargs : ∀ r pid : Fin 2, k6ArgsOf p r.val pid.val = .ok (argsVal r.val pid.val))
+    (hagent : ∀ r pid : Nat, (argsVal r pid).threadAgent = k6Thread r pid)
+    (hsigReg : ∀ r pid : Nat, (argsVal r pid).signalRegion = k6SignalRegion)
+    (huni : Nested.uniformCheck (k6BodyOf p) = .ok ())
+    (hbody : k6BodyOf p = k6ParamBody mode sScope wScope wSem)
+    (hunroll : ∀ r pid : Fin 2,
+      (Unroll.unrollStart <$> (argsVal r.val pid.val).initialCursor k6Layout
+        (k6ParamBody mode sScope wScope wSem) [`signal] none) =
+      .ok (k6InitCursor (argsVal r.val pid.val) r.val mode sScope wScope wSem))
+    (r pid : Fin 2) :
+    (k6RawLaunchOf p w).start (k6Thread r.val pid.val) =
+      some (.ok (k6InitCursor (argsVal r.val pid.val) r.val mode sScope wScope wSem)) ∧
+    (k6RawLaunchOf p w).program (k6Thread r.val pid.val) =
+      Unroll.programWithPutBlock (argsVal r.val pid.val).worker k6SignalRegion := by
+  have hth : k6ThreadsOf p (k6Thread r.val pid.val) = some (argsVal r.val pid.val) := by
+    simp only [k6ThreadsOf, k6Thread, k6Cta, r.isLt, pid.isLt, and_self, ↓reduceIte,
+      hargs r pid, Except.toOption]
+  constructor
+  · change ((Nested.threadLaunch (k6Env w) k6Layout (k6ThreadsOf p) (k6BodyOf p) [`signal] none).start
+      (k6Thread r.val pid.val)).map (Unroll.unrollStart <$> ·) = _
+    rw [Nested.threadLaunch_start huni]
+    simp only [Scale.threadLaunch, hth, if_pos (hagent r.val pid.val).symm, Option.map_some,
+      hbody, hunroll r pid]
+  · dsimp only [k6RawLaunchOf, Unroll.threadLaunchWithPutBlock, Unroll.threadLaunchWith]
+    rw [hth]
+    simp only [if_pos (hagent r.val pid.val).symm, hsigReg r.val pid.val]
+
+/-- Segment 1 execution for `k6DispSplitsLoop` (`for e in T.serial(tx, 6 // 2, 1): ...`):
+reads only `cumsumAddr r (3*pid + 0..3)` and writes `splitsSrcAddr r (4*pid + 0..2)`. -/
+private theorem k6_dispSplitsLoop_fx {ctx : Worker} {r pid : Fin 2} {f : Expr.Frame}
+    (hfixE : `e ∉ f.fixed)
+    (htx : f.names.lookup `tx = some (.integer 0))
+    (hexp : f.names.lookup `exp_st = some (.integer (pid.val * 3)))
+    (hssb : f.names.lookup `split_src_base = some (.integer (pid.val * 4)))
+    (hssrc : f.names.lookup `splits_src = some (.region ⟨⟨.global r.val, bufReg `splits_src, 0⟩, Expr.denseAxes [8], .int, Bool.false⟩))
+    (hcs : f.names.lookup `send_splits_cumsum = some (.region ⟨⟨.global r.val, bufReg `send_splits_cumsum, 0⟩, Expr.denseAxes [7], .int, Bool.false⟩))
+    (hmeta : K6DispatchMeta f.memory) :
+    let w0 := (splitsSrcAddr r.val (pid.val * 4 + 0), MemCell.of .int (k6DispSplitVal r.val pid.val 0))
+    let w1 := (splitsSrcAddr r.val (pid.val * 4 + 1), MemCell.of .int (k6DispSplitVal r.val pid.val 1))
+    let w2 := (splitsSrcAddr r.val (pid.val * 4 + 2), MemCell.of .int (k6DispSplitVal r.val pid.val 2))
+    (stmtFx ctx k6DispSplitsLoop).run f = .ok { f with memory := applyCells [w0, w1, w2] f.memory } ∧
+    (stmtFx ctx k6DispSplitsLoop).reads f ⊆ k6DispInitReads r.val ∧
+    (stmtFx ctx k6DispSplitsLoop).writes f = {w0.1, w1.1, w2.1} := by
+  intro w0 w1 w2
+  have hnotFixE : f.fixed.contains `e = Bool.false := by
+    cases h : f.fixed.contains `e
+    · rfl
+    · exact absurd (List.contains_iff_mem.mp h) hfixE
+  let lf : LoopForm := ⟨.serial, [⟨`e, .ident `tx, .binary .floorDiv (.integer 6) (.integer 2), .integer 1⟩],
+    [.assign (.index `splits_src [.atIndex (.binary .add (.ident `split_src_base) (.ident `e))])
+      (.binary .sub
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.binary .add (.ident `exp_st) (.ident `e)) (.integer 1))])
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.ident `exp_st) (.ident `e))]))]⟩
+  have hlf : k6DispSplitsLoop.loopForm = .ok lf := rfl
+  have hplan : loopPlan f lf = .ok [[(`e, .integer 0)], [(`e, .integer 1)], [(`e, .integer 2)]] := by
+    have hstep : loopPlan f lf =
+        loopPlanWith (fun val => do
+          match ← Expr.eval f val with
+          | .integer k => pure k
+          | _ => throw "expected a signed int32 loop bound") f.fixed lf := by
+      unfold loopPlan loopPlanWith
+      simp only [lf, List.map, List.nodup_cons, List.not_mem_nil, not_false_eq_true, List.nodup_nil,
+        and_self, decide_true, List.all_cons, List.all_nil, hnotFixE, Bool.not_false, Bool.and_self, ↓reduceIte]
+      rfl
+    rw [hstep]
+    unfold loopPlanWith
+    simp only [lf, List.map, List.nodup_cons, List.not_mem_nil, not_false_eq_true, List.nodup_nil,
+      and_self, decide_true, List.all_cons, List.all_nil, hnotFixE, Bool.not_false, Bool.and_self, ↓reduceIte,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rw [eval_ident f `tx (.integer 0) htx, eval_div_6_2 f,
+      show Expr.eval f (.integer 1) = .ok (.integer 1) from by rw [Expr.eval]; rfl]
+    rfl
+  have hplanRd : planReads f lf = ∅ := by
+    ext p; simp only [planReads, lf, loopValues, Set.mem_setOf_eq, Set.mem_empty_iff_false, iff_false, not_exists]
+    intro v ⟨hv, hp⟩
+    simp only [List.nil_append, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      List.mem_cons, List.not_mem_nil, or_false] at hv
+    rcases hv with rfl | rfl | rfl <;> simp [Expr.evalReads] at hp
+  have hneReg : bufReg `send_splits_cumsum ≠ bufReg `splits_src := bufReg_ne
+  have hiter : ∀ (e : Nat) (he : e < 3) (σ : DistState),
+      K6DispatchMeta σ →
+      let g := { f with memory := σ }
+      (Fx.scope [(`e, .integer e)] (stmtsFx ctx lf.body)).run g =
+        .ok { g with memory := σ.putCell (splitsSrcAddr r.val (pid.val * 4 + e)) (.of .int (k6DispSplitVal r.val pid.val e)) } ∧
+      (Fx.scope [(`e, .integer e)] (stmtsFx ctx lf.body)).reads g ⊆ k6DispInitReads r.val ∧
+      (Fx.scope [(`e, .integer e)] (stmtsFx ctx lf.body)).writes g = {splitsSrcAddr r.val (pid.val * 4 + e)} := by
+    intro e he σ hσ g
+    let g0 : Expr.Frame := { g with names := (`e, .integer e) :: g.names, fixed := `e :: g.fixed }
+    have hevIdx : Expr.eval g0 (.binary .add (.ident `split_src_base) (.ident `e)) =
+        .ok (.integer ((pid.val * 4 + e : Nat) : Int)) := by
+      refine eval_bin_add_nat g0 _ _ (pid.val * 4) e (by omega) (by omega) ?_ ?_
+      · exact eval_ident g0 `split_src_base _ (by simp [g0, g, lookup_cons_ne (by decide : `split_src_base ≠ `e), hssb])
+      · exact eval_ident g0 `e _ (by simp [g0, List.lookup])
+    have hevIdxRd : Expr.evalReads g0 (.binary .add (.ident `split_src_base) (.ident `e)) = ∅ := by
+      simp [Expr.evalReads]
+    have hevI1 : Expr.eval g0 (.binary .add (.ident `exp_st) (.ident `e)) =
+        .ok (.integer ((pid.val * 3 + e : Nat) : Int)) := by
+      refine eval_bin_add_nat g0 _ _ (pid.val * 3) e (by omega) (by omega) ?_ ?_
+      · exact eval_ident g0 `exp_st _ (by simp [g0, g, lookup_cons_ne (by decide : `exp_st ≠ `e), hexp])
+      · exact eval_ident g0 `e _ (by simp [g0, List.lookup])
+    have hevI2 : Expr.eval g0 (.binary .add (.binary .add (.ident `exp_st) (.ident `e)) (.integer 1)) =
+        .ok (.integer ((pid.val * 3 + e + 1 : Nat) : Int)) :=
+      eval_bin_add_nat g0 _ _ (pid.val * 3 + e) 1 (by omega) (by omega) hevI1 (by rw [Expr.eval]; rfl)
+    have hcs0 : g0.names.lookup `send_splits_cumsum =
+        some (.region ⟨⟨.global r.val, bufReg `send_splits_cumsum, 0⟩, Expr.denseAxes [7], .int, Bool.false⟩) := by
+      simp [g0, g, lookup_cons_ne (by decide : `send_splits_cumsum ≠ `e), hcs]
+    have hss0 : g0.names.lookup `splits_src =
+        some (.region ⟨⟨.global r.val, bufReg `splits_src, 0⟩, Expr.denseAxes [8], .int, Bool.false⟩) := by
+      simp [g0, g, lookup_cons_ne (by decide : `splits_src ≠ `e), hssrc]
+    let a := (k6DispCumsum r.val (pid.val * 3 + e + 1)).toNat
+    let b := (k6DispCumsum r.val (pid.val * 3 + e)).toNat
+    have hvalFacts : a < 16 ∧ b < 16 ∧ b ≤ a ∧
+        k6DispCumsum r.val (pid.val * 3 + e + 1) = (a : Int) ∧
+        k6DispCumsum r.val (pid.val * 3 + e) = (b : Int) ∧
+        k6DispSplitVal r.val pid.val e = ((a - b : Nat) : Int) ∧
+        0 ≤ k6DispSplitVal r.val pid.val e ∧ k6DispSplitVal r.val pid.val e < 4 ∧
+        0 ≤ k6DispCumsum r.val (pid.val * 3 + e) ∧ k6DispCumsum r.val (pid.val * 3 + e) < 4 ∧
+        0 ≤ k6DispCumsum r.val (pid.val * 3 + e + 1) ∧ k6DispCumsum r.val (pid.val * 3 + e + 1) < 4 := by
+      dsimp only [a, b]
+      fin_cases r <;> fin_cases pid <;> interval_cases e <;>
+        exact ⟨by decide, by decide, by decide, rfl, rfl, rfl,
+          by decide, by decide, by decide, by decide, by decide, by decide⟩
+    rcases hvalFacts with ⟨ha, hb, hba, hca, hcb, hsp, hsplo, hsphi, hc1lo, hc1hi, hc2lo, hc2hi⟩
+    have hc1 := eval_index_int1d (f := g0) hcs0 hevI1 (by simp [Expr.evalReads]) (by omega)
+      (hσ r ⟨pid.val * 3 + e, by omega⟩) hc1lo hc1hi
+    have hc2 := eval_index_int1d (f := g0) hcs0 hevI2 (by simp [Expr.evalReads]) (by omega)
+      (hσ r ⟨pid.val * 3 + e + 1, by omega⟩) hc2lo hc2hi
+    have hrhs : Expr.eval g0 (.binary .sub
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.binary .add (.ident `exp_st) (.ident `e)) (.integer 1))])
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.ident `exp_st) (.ident `e))])) =
+        .ok (.integer (k6DispSplitVal r.val pid.val e)) := by
+      rw [hsp]; exact eval_bin_sub_nat g0 _ _ a b ha hb hba (by rw [← hca]; exact hc2.1) (by rw [← hcb]; exact hc1.1)
+    have hrhsRd : Expr.evalReads g0 (.binary .sub
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.binary .add (.ident `exp_st) (.ident `e)) (.integer 1))])
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.ident `exp_st) (.ident `e))])) =
+        {cumsumAddr r.val (pid.val * 3 + e + 1), cumsumAddr r.val (pid.val * 3 + e)} := by
+      rw [Expr.evalReads, hc2.2, hc1.2]
+      ext p; simp [cumsumAddr, or_comm]
+    have hst := stmtFx_assign_index_int1d (ctx := ctx) (f := g0) hss0 hevIdx hevIdxRd (by omega)
+      hrhs hrhsRd hsplo hsphi
+    have hg0eq :
+        ({ g with
+          names := [(`e, Expr.Scalar.integer (e : Int))] ++ g.names,
+          fixed := List.map Prod.fst [(`e, Expr.Scalar.integer (e : Int))] ++ g.fixed } : Expr.Frame) = g0 := rfl
+    refine ⟨?_, ?_, ?_⟩
+    · simp only [Fx.scope, Exec.iteration, lf, stmtsFx, Fx.seq, Fx.ok, Bind.bind, Except.bind,
+        Pure.pure, Except.pure, hg0eq]
+      rw [hst.1]; rfl
+    · simp only [Fx.scope, lf, stmtsFx, Fx.seq, Fx.ok, hg0eq, hst.1, hst.2.1, Set.union_empty]
+      intro p hp
+      simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hp
+      rcases hp with rfl | rfl
+      · exact ⟨⟨pid.val * 3 + e + 1, by omega⟩, rfl⟩
+      · exact ⟨⟨pid.val * 3 + e, by omega⟩, rfl⟩
+    · simp only [Fx.scope, lf, stmtsFx, Fx.seq, Fx.ok, hg0eq, hst.1, hst.2.2, Set.union_empty, splitsSrcAddr]
+  have hmeta1 : K6DispatchMeta (f.memory.putCell w0.1 w0.2) := by
+    intro r' k
+    rw [DistState.cell_putCell_ne _ (by intro heq; exact hneReg (congrArg Addr.region heq))]
+    exact hmeta r' k
+  have hmeta2 : K6DispatchMeta ((f.memory.putCell w0.1 w0.2).putCell w1.1 w1.2) := by
+    intro r' k
+    rw [DistState.cell_putCell_ne _ (by intro heq; exact hneReg (congrArg Addr.region heq))]
+    exact hmeta1 r' k
+  have hi0 := hiter 0 (by omega) f.memory hmeta
+  have hi1 := hiter 1 (by omega) (f.memory.putCell w0.1 w0.2) hmeta1
+  have hi2 := hiter 2 (by omega) ((f.memory.putCell w0.1 w0.2).putCell w1.1 w1.2) hmeta2
+  dsimp only [lf] at hi0 hi1 hi2
+  simp only [Nat.cast_zero, Nat.cast_one, Nat.cast_ofNat] at hi0 hi1 hi2
+  unfold k6DispSplitsLoop at hlf
+  refine ⟨?_, ?_, ?_⟩
+  · unfold k6DispSplitsLoop stmtFx; rw [hlf]
+    simp only [Fx.cond, hplan, Fx.iter, Fx.seq, Fx.ok, Bind.bind, Except.bind, applyCells]
+    rw [show f = { f with memory := f.memory } from rfl, hi0.1]; dsimp only
+    rw [hi1.1]; dsimp only
+    rw [hi2.1]
+  · unfold k6DispSplitsLoop stmtFx; rw [hlf]
+    simp only [Fx.cond, hplanRd, hplan, Fx.iter, Fx.seq, Fx.ok, Set.empty_union, Set.union_empty]
+    rw [show f = { f with memory := f.memory } from rfl, hi0.1]; dsimp only
+    rw [hi1.1]; dsimp only
+    rw [hi2.1]; dsimp only
+    simp only [Set.union_empty]
+    intro p hp
+    rcases hp with h0 | h1 | h2
+    · exact hi0.2.1 h0
+    · exact hi1.2.1 h1
+    · exact hi2.2.1 h2
+  · unfold k6DispSplitsLoop stmtFx; rw [hlf]
+    simp only [Fx.cond, hplan, Fx.iter, Fx.seq, Fx.ok, Set.union_empty]
+    rw [show f = { f with memory := f.memory } from rfl, hi0.1]; dsimp only
+    rw [hi1.1]; dsimp only
+    rw [hi2.1]; dsimp only
+    rw [hi0.2.2, hi1.2.2, hi2.2.2]
+    ext p; simp [w0, w1, w2, or_assoc]
+
+/-- Segment 1 execution for `k6DispSplitsLast` (`if tx == 0: splits_src[split_src_base + 3] = m_st`). -/
+private theorem k6_dispSplitsLast_fx {ctx : Worker} {r pid : Fin 2} {f : Expr.Frame}
+    (htx : f.names.lookup `tx = some (.integer 0))
+    (hssb : f.names.lookup `split_src_base = some (.integer (pid.val * 4)))
+    (hmst : f.names.lookup `m_st = some (.integer (k6DispCumsum r.val (pid.val * 3))))
+    (hssrc : f.names.lookup `splits_src = some (.region ⟨⟨.global r.val, bufReg `splits_src, 0⟩, Expr.denseAxes [8], .int, Bool.false⟩)) :
+    let w3 := (splitsSrcAddr r.val (pid.val * 4 + 3), MemCell.of .int (k6DispSplitVal r.val pid.val 3))
+    (stmtFx ctx k6DispSplitsLast).run f = .ok { f with memory := f.memory.putCell w3.1 w3.2 } ∧
+    (stmtFx ctx k6DispSplitsLast).reads f = ∅ ∧
+    (stmtFx ctx k6DispSplitsLast).writes f = {w3.1} := by
+  intro w3
+  have hcond : Expr.eval f (.binary .eq (.ident `tx) (.integer 0)) = .ok (.boolean Bool.true) := by
+    exact eval_bin_eq_nat f (.ident `tx) (.integer 0) 0 0 (by omega) (by omega)
+      (eval_ident f `tx _ htx) (by rw [Expr.eval]; rfl)
+  have hidx : Expr.eval f (.binary .add (.ident `split_src_base) (.binary .floorDiv (.integer 6) (.integer 2))) =
+      .ok (.integer ((pid.val * 4 + 3 : Nat) : Int)) :=
+    eval_bin_add_nat f _ _ (pid.val * 4) 3 (by omega) (by omega) (eval_ident f `split_src_base _ hssb) (eval_div_6_2 f)
+  have hmstEq : k6DispCumsum r.val (pid.val * 3) = k6DispSplitVal r.val pid.val 3 ∧
+      0 ≤ k6DispSplitVal r.val pid.val 3 ∧ k6DispSplitVal r.val pid.val 3 < 4 := by
+    fin_cases r <;> fin_cases pid <;> exact ⟨rfl, by decide, by decide⟩
+  have hst := stmtFx_assign_index_int1d (ctx := ctx) (f := f) (R := ∅) hssrc hidx (by simp [Expr.evalReads])
+    (by have := pid.isLt; omega) (by rw [← hmstEq.1]; exact eval_ident f `m_st _ hmst) rfl
+    hmstEq.2.1 hmstEq.2.2
+  have hst' := hst
+  simp only [stmtFx] at hst'
+  refine ⟨?_, ?_, ?_⟩
+  · simp [k6DispSplitsLast, stmtFx, Fx.cond, hcond, stmtsFx, Fx.seq, Fx.ok, Bind.bind, Except.bind,
+      Pure.pure, Except.pure, hst'.1, w3, splitsSrcAddr]
+  · simp [k6DispSplitsLast, stmtFx, Fx.cond, hcond, Expr.evalReads, stmtsFx, Fx.seq, Fx.ok,
+      hst'.1, hst'.2.1]
+  · simp [k6DispSplitsLast, stmtFx, Fx.cond, hcond, stmtsFx, Fx.seq, Fx.ok,
+      hst'.1, hst'.2.2, w3, splitsSrcAddr]
+
+set_option maxHeartbeats 1200000 in
+/-- Complete `InitFollows` for K6 Dispatch (`MODE = 0`, parameterized by exit scopes/semantics: covers
+standard Dispatch, GPU-scope negative control, and Volatile-wait negative control in one theorem!). -/
+private theorem k6_disp_initFollows {p : Program} {w : CellWrites}
+    {sScope wScope wSem : String} {sm wm : Dist.Mode}
+    (hargs : ∀ r pid : Fin 2, k6ArgsOf p r.val pid.val = .ok (k6DispArgsVal r.val pid.val))
+    (huni : Nested.uniformCheck (k6BodyOf p) = .ok ())
+    (hbody : k6BodyOf p = k6ParamBody 0 sScope wScope wSem)
+    (hunroll : ∀ r pid : Fin 2,
+      (Unroll.unrollStart <$> (k6DispArgsVal r.val pid.val).initialCursor k6Layout
+        (k6ParamBody 0 sScope wScope wSem) [`signal] none) =
+      .ok (k6InitCursor (k6DispArgsVal r.val pid.val) r.val 0 sScope wScope wSem))
+    (hlowSt : ∀ r pid : Fin 2,
+      Mem.lower .tileScale71e7145 .st sScope "release" (MemCut.args (k6Thread r.val pid.val) (sigAddr pid.val r.val)) =
+        some (.lanes [[.access .store (sigAddr pid.val r.val) sm]]))
+    (hlowWt : ∀ r pid : Fin 2,
+      Comm.lowerWait .eq wScope wSem { MemCut.args (k6Thread r.val pid.val) (sigAddr r.val pid.val) with value := 2 } =
+        some (.events [.wait (.word (sigAddr r.val pid.val)) .eq 2 wm]))
+    (r pid : Fin 2) :
+    ∃ c0, (k6RawLaunchOf p w).start (k6Thread r.val pid.val) = some (.ok c0) ∧
+      InitFollows K6DispatchMeta (k6DispInitReads r.val) (k6DispInitWrites r.val pid.val)
+        ((k6RawLaunchOf p w).program (k6Thread r.val pid.val)) (k6Thread r.val pid.val)
+        (.ok c0) (k6DispActs sm wm r.val pid.val) := by
+  obtain ⟨hstart, hprog⟩ := k6Raw_start_and_program hargs k6DispArgsVal_agent (fun _ _ => rfl)
+    huni hbody hunroll r pid
+  set aVal := k6DispArgsVal r.val pid.val
+  set ctx := aVal.worker
+  set c0 := k6InitCursor aVal r.val 0 sScope wScope wSem
+  refine ⟨c0, hstart, ?_⟩
+  rw [hprog]
+  let mStInt := k6DispCumsum r.val (pid.val * 3)
+  let mEdInt := k6DispCumsum r.val (pid.val * 3 + 3)
+  let nRowsNat := (k6DispCumsum r.val (3 * pid.val + 3) - k6DispCumsum r.val (3 * pid.val)).toNat
+  have hmNat : mStInt = ((k6DispCumsum r.val (3 * pid.val)).toNat : Int) ∧
+      mEdInt = ((k6DispCumsum r.val (3 * pid.val + 3)).toNat : Int) ∧
+      (mEdInt - mStInt = (nRowsNat : Int)) ∧
+      (k6DispCumsum r.val (3 * pid.val)).toNat < 16 ∧
+      (k6DispCumsum r.val (3 * pid.val + 3)).toNat < 16 ∧
+      (k6DispCumsum r.val (3 * pid.val)).toNat ≤ (k6DispCumsum r.val (3 * pid.val + 3)).toNat ∧
+      0 ≤ mStInt ∧ mStInt < 4 ∧ 0 ≤ mEdInt ∧ mEdInt < 4 := by
+    dsimp only [mStInt, mEdInt, nRowsNat]
+    fin_cases r <;> fin_cases pid <;>
+      exact ⟨rfl, rfl, rfl, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  have hSubNat : (((k6DispCumsum r.val (3 * pid.val + 3)).toNat - (k6DispCumsum r.val (3 * pid.val)).toNat : Nat) : Int) = (nRowsNat : Int) := by
+    dsimp only [nRowsNat]; fin_cases r <;> fin_cases pid <;> rfl
+  let ns1 : List (Name × Expr.Scalar) :=
+    (`split_dst_base, .integer ((r.val * 4 : Nat) : Int)) ::
+    (`split_src_base, .integer ((pid.val * 4 : Nat) : Int)) ::
+    (`num_rows_cur_block, .integer nRowsNat) ::
+    (`m_ed, .integer mEdInt) ::
+    (`m_st, .integer mStInt) ::
+    (`exp_ed, .integer ((pid.val * 3 + 3 : Nat) : Int)) ::
+    (`exp_st, .integer ((pid.val * 3 : Nat) : Int)) ::
+    (`tx, .integer 0) ::
+    (`rank, .integer r.val) ::
+    (SyncCut.threadsName, .integer 1) ::
+    (MemCut.ranksName, .integer 2) ::
+    c0.names
+  let c1 : Scale.Cursor :=
+    { c0 with names := ns1, todo := k6DispPureTail sScope wScope wSem }
+  have hfixedEq : c0.fixed = [`send_tensor, `data_src, `data_dst, `splits_src, `splits_dst,
+      `signal, `send_splits_cumsum, `recv_offset, `pid] := rfl
+  have hag : ctx.agent = k6Thread r.val pid.val := k6DispArgsVal_agent r.val pid.val
+  have halloc : ctx.allocs = [] := rfl
+  have hmode : ctx.mode = .tileScale := rfl
+  have hbase1 : K6BaseNames r.val pid.val 0 c1.names :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have htail : Follows (Unroll.programWithPutBlock ctx k6SignalRegion) (k6Thread r.val pid.val)
+      (.ok c1) (k6DispActs sm wm r.val pid.val) none := by
+    refine k6_dispTail_follows r.isLt pid.isLt hag halloc hmode
+      (by show `row ∉ c0.fixed; rw [hfixedEq]; decide)
+      (by show `dst_row_base ∉ c0.fixed; rw [hfixedEq]; decide) rfl rfl rfl rfl hbase1
+      rfl rfl rfl rfl rfl
+      (by change ns1.lookup `m_st = _; rw [← hmNat.1]; rfl)
+      rfl rfl rfl rfl
+      (hlowSt r pid) (hlowWt r pid)
+  have hne : k6DispActs sm wm r.val pid.val ≠ [] := by
+    fin_cases r <;> fin_cases pid <;> simp [k6DispActs, k6SyncActs, k6CopyActs, List.range_succ]
+  have hnest0 : Macro.anyNestedList (Scale.Cursor.site c0.signals) c0.code = Bool.true := by
+    simp [c0, k6InitCursor, k6LoweredParamBody, Scale.Cursor.code,
+      k6DispBranchBody, k6DynLoop, k6DispPut1Stmt, k6DispSplitsLoop, k6DispSplitsLast,
+      Scale.Cursor.site, Elab.isSyncCall, syncSignature?, Macro.anyNestedList, Macro.anyNested,
+      MemCut.declareRanks, SyncCut.declareThreads, Params.valueRefs, Params.attributeBase]
+  have hnest1 : Macro.anyNestedList (Scale.Cursor.site c1.signals) c1.code = Bool.true := by
+    simp [c1, c0, k6InitCursor, k6DispPureTail, Scale.Cursor.code, k6DynLoop, k6DispPut1Stmt,
+      Scale.Cursor.site, Elab.isSyncCall, syncSignature?, Macro.anyNestedList, Macro.anyNested]
+  have hchk : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c0 =
+      Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1 := by
+    funext rest fr
+    unfold Unroll.checkWith; congr 1
+    exact cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx k6SignalRegion c0 c1 fr rest rfl rfl rfl
+  refine initFollows_of_walk_prefix (c1 := c1) rfl rfl rfl (fun σ hmeta => ?_) htail hne
+  unfold Unroll.walkWithPutBlock Unroll.walkWith
+  rw [if_pos hnest0, if_pos hnest1, hchk]
+  simp only [c0, c1, k6InitCursor, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+    Bind.bind, Except.bind, Set.empty_union]
+  -- Step the 9 top-level statements before the `MODE == 0` branch
+  let f0 := (k6InitCursor aVal r.val 0 sScope wScope wSem).frame σ
+  let f1 := { f0 with names := (MemCut.ranksName, .integer 2) :: f0.names }
+  let f2 := { f1 with names := (SyncCut.threadsName, .integer 1) :: f1.names }
+  let f3 := { f2 with names := (`rank, .integer r.val) :: f2.names }
+  let f4 := { f3 with names := (`tx, .integer 0) :: f3.names }
+  let f5 := { f4 with names := (`exp_st, .integer ((pid.val * 3 : Nat) : Int)) :: f4.names }
+  let f6 := { f5 with names := (`exp_ed, .integer ((pid.val * 3 + 3 : Nat) : Int)) :: f5.names }
+  let f7 := { f6 with names := (`m_st, .integer mStInt) :: f6.names }
+  let f8 := { f7 with names := (`m_ed, .integer mEdInt) :: f7.names }
+  let f9 := { f8 with names := (`num_rows_cur_block, .integer nRowsNat) :: f8.names }
+  let f10 := { f9 with names := (`split_src_base, .integer ((pid.val * 4 : Nat) : Int)) :: f9.names }
+  let f11 := { f10 with names := (`split_dst_base, .integer ((r.val * 4 : Nat) : Int)) :: f10.names }
+  have hs1 := stmtFx_assign_var (ctx := ctx) (f := f0) (x := MemCut.ranksName) (rhs := .integer 2) (v := 2) (R := ∅)
+    (fun _ _ h => by cases h) (by change MemCut.ranksName ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs2 := stmtFx_assign_var (ctx := ctx) (f := f1) (x := SyncCut.threadsName) (rhs := .integer 1) (v := 1) (R := ∅)
+    (fun _ _ h => by cases h) (by change SyncCut.threadsName ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs3 := stmtFx_assign_var (ctx := ctx) (f := f2) (x := `rank) (rhs := .integer r.val) (v := r.val) (R := ∅)
+    (fun _ _ h => by cases h) (by change `rank ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval, if_pos (by have := r.isLt; omega)]; rfl) rfl
+  have hs4 := stmtFx_assign_var (ctx := ctx) (f := f3) (x := `tx) (rhs := .integer 0) (v := 0) (R := ∅)
+    (fun _ _ h => by cases h) (by change `tx ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs5 := stmtFx_assign_var (ctx := ctx) (f := f4) (x := `exp_st) (v := ((pid.val * 3 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `exp_st ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl
+    (eval_bin_mul_nat f4 _ _ pid.val 3 (by omega) (by omega)
+      (eval_ident f4 `pid _ rfl) (eval_div_6_2 f4))
+    (by simp [Expr.evalReads])
+  have hs6 := stmtFx_assign_var (ctx := ctx) (f := f5) (x := `exp_ed) (v := ((pid.val * 3 + 3 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `exp_ed ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl
+    (eval_bin_add_nat f5 _ _ (pid.val * 3) 3 (by omega) (by omega)
+      (eval_ident f5 `exp_st _ rfl) (eval_div_6_2 f5))
+    (by simp [Expr.evalReads])
+  have hev7 := eval_index_int1d (f := f6) rfl
+    (eval_ident f6 `exp_st _ rfl) rfl (by omega)
+    (hmeta r ⟨pid.val * 3, by omega⟩) hmNat.2.2.2.2.2.2.1 hmNat.2.2.2.2.2.2.2.1
+  have hs7 := stmtFx_assign_var (ctx := ctx) (f := f6) (x := `m_st) (v := mStInt)
+    (R := {cumsumAddr r.val (pid.val * 3)})
+    (fun _ _ h => by cases h) (by change `m_st ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev7.1 hev7.2
+  have hev8 := eval_index_int1d (f := f7) rfl
+    (eval_ident f7 `exp_ed _ rfl) rfl (by omega)
+    (hmeta r ⟨pid.val * 3 + 3, by omega⟩) hmNat.2.2.2.2.2.2.2.2.1 hmNat.2.2.2.2.2.2.2.2.2
+  have hs8 := stmtFx_assign_var (ctx := ctx) (f := f7) (x := `m_ed) (v := mEdInt)
+    (R := {cumsumAddr r.val (pid.val * 3 + 3)})
+    (fun _ _ h => by cases h) (by change `m_ed ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev8.1 hev8.2
+  have hev9 : Expr.eval f8 (.binary .sub (.ident `m_ed) (.ident `m_st)) = .ok (.integer nRowsNat) := by
+    have hsub := eval_bin_sub_nat f8 (.ident `m_ed) (.ident `m_st)
+      (k6DispCumsum r.val (3 * pid.val + 3)).toNat (k6DispCumsum r.val (3 * pid.val)).toNat
+      hmNat.2.2.2.2.1 hmNat.2.2.2.1 hmNat.2.2.2.2.2.1
+      (by rw [← hmNat.2.1]; exact eval_ident f8 `m_ed _ rfl)
+      (by rw [← hmNat.1]; exact eval_ident f8 `m_st _ rfl)
+    rwa [hSubNat] at hsub
+  have hs9 := stmtFx_assign_var (ctx := ctx) (f := f8) (x := `num_rows_cur_block) (v := nRowsNat) (R := ∅)
+    (fun _ _ h => by cases h) (by change `num_rows_cur_block ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev9 (by simp [Expr.evalReads])
+  have hev10 : Expr.eval f9 (.binary .add (.ident `exp_st) (.ident `pid)) = .ok (.integer ((pid.val * 4 : Nat) : Int)) := by
+    have h := eval_bin_add_nat f9 _ _ (pid.val * 3) pid.val (by omega) (by omega)
+      (eval_ident f9 `exp_st _ rfl) (eval_ident f9 `pid _ rfl)
+    have hEq : pid.val * 3 + pid.val = pid.val * 4 := by omega
+    rwa [hEq] at h
+  have hs10 := stmtFx_assign_var (ctx := ctx) (f := f9) (x := `split_src_base) (v := ((pid.val * 4 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `split_src_base ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev10 (by simp [Expr.evalReads])
+  have hev11 : Expr.eval f10 (.binary .add
+        (.binary .mul (.integer 0) (.binary .add (.integer 6) (.integer 2)))
+        (.binary .mul (.ident `rank) (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)))) =
+      .ok (.integer ((r.val * 4 : Nat) : Int)) := by
+    have h0m : Expr.eval f10 (.binary .mul (.integer 0) (.binary .add (.integer 6) (.integer 2))) = .ok (.integer 0) := by
+      have h62 := eval_bin_add_nat f10 (.integer 6) (.integer 2) 6 2 (by omega) (by omega)
+        (by rw [Expr.eval]; rfl) (by rw [Expr.eval]; rfl)
+      rw [Expr.eval]
+      · rw [show Expr.eval f10 (.integer 0) = .ok (.integer 0) from by rw [Expr.eval]; rfl, h62]; rfl
+      · intro h; cases h
+      · intro h; cases h
+    have h31 : Expr.eval f10 (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)) = .ok (.integer 4) :=
+      eval_bin_add_nat f10 _ _ 3 1 (by omega) (by omega) (eval_div_6_2 f10) (by rw [Expr.eval]; rfl)
+    have hrm := eval_bin_mul_nat f10 _ _ r.val 4 (by omega) (by omega)
+      (eval_ident f10 `rank _ rfl) h31
+    simpa using eval_bin_add_nat f10 _ _ 0 (r.val * 4) (by omega) (by omega) h0m hrm
+  have hs11 := stmtFx_assign_var (ctx := ctx) (f := f10) (x := `split_dst_base) (v := ((r.val * 4 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `split_dst_base ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev11 (by simp [Expr.evalReads])
+  have hlp := k6_dispSplitsLoop_fx (ctx := ctx) (r := r) (pid := pid) (f := f11)
+    (by change `e ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl rfl rfl rfl rfl hmeta
+  set w0 := (splitsSrcAddr r.val (pid.val * 4 + 0), MemCell.of .int (k6DispSplitVal r.val pid.val 0))
+  set w1 := (splitsSrcAddr r.val (pid.val * 4 + 1), MemCell.of .int (k6DispSplitVal r.val pid.val 1))
+  set w2 := (splitsSrcAddr r.val (pid.val * 4 + 2), MemCell.of .int (k6DispSplitVal r.val pid.val 2))
+  set w3 := (splitsSrcAddr r.val (pid.val * 4 + 3), MemCell.of .int (k6DispSplitVal r.val pid.val 3))
+  let f12 := { f11 with memory := applyCells [w0, w1, w2] σ }
+  have hlast := k6_dispSplitsLast_fx (ctx := ctx) (r := r) (pid := pid) (f := f12)
+    rfl rfl rfl rfl
+  -- Step `walkL` cleanly through all 9 prefix statements + `branch (0 == 0)` + 4 Dispatch statements
+  have hw1 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := MemCut.declareRanks 2) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (by simp [Unroll.stop, Scale.Cursor.site, MemCut.declareRanks, Unroll.unitHead?])
+    (by simp [Unroll.dynamicCells?, MemCut.declareRanks])
+    (by simp [Macro.anyNested, Unroll.stop, Scale.Cursor.site, MemCut.declareRanks, Unroll.unitHead?])
+    (fun _ _ _ h => by cases h) hs1.1
+  have hw2 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := SyncCut.declareThreads 1) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (by simp [Unroll.stop, Scale.Cursor.site, SyncCut.declareThreads, Unroll.unitHead?])
+    (by simp [Unroll.dynamicCells?, SyncCut.declareThreads])
+    (by simp [Macro.anyNested, Unroll.stop, Scale.Cursor.site, SyncCut.declareThreads, Unroll.unitHead?])
+    (fun _ _ _ h => by cases h) hs2.1
+  have hassignPlain : ∀ (x : Name) (v : Value),
+      (∀ c a, v ≠ .call c a) →
+      Unroll.stop [`signal] (.assign (.variable x) v) = Bool.false ∧
+      Macro.anyNested (Unroll.stop [`signal]) (.assign (.variable x) v) = Bool.false := by
+    intro x v hnc
+    have hs : Unroll.stop [`signal] (.assign (.variable x) v) = Bool.false := by
+      cases v with
+      | call c a => exact absurd rfl (hnc c a)
+      | _ => simp [Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+    exact ⟨hs, by simp [Macro.anyNested, hs]⟩
+  have hw3 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `rank) (.integer r.val)) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs3.1
+  have hw4 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `tx) (.integer 0)) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs4.1
+  have hw5 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2)))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs5.1
+  have hw6 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2)))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs6.1
+  have hw7 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)])) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs7.1
+  have hw8 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)])) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs8.1
+  have hw9 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs9.1
+  have hw10 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `split_src_base) (.binary .add (.ident `exp_st) (.ident `pid))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs10.1
+  have hw11 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `split_dst_base)
+      (.binary .add (.binary .mul (.integer 0) (.binary .add (.integer 6) (.integer 2)))
+        (.binary .mul (.ident `rank) (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)))))
+    (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs11.1
+  have hlpNotStop : Unroll.stop [`signal] k6DispSplitsLoop = Bool.false := by
+    simp [Unroll.stop, Scale.Cursor.site, k6DispSplitsLoop, Unroll.unitHead?]
+  have hlpNotDyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal] k6DispSplitsLoop = none := by
+    simp [Unroll.dynamicCells?, k6DispSplitsLoop, Statement.loopForm, Macro.anyNestedList, Macro.anyNested,
+      Unroll.stop, Scale.Cursor.site, Unroll.unitHead?, Params.valueRefs, Params.attributeBase]
+  have hlpNotNest : Macro.anyNested (Unroll.stop [`signal]) k6DispSplitsLoop = Bool.false := by
+    simp [Macro.anyNested, Macro.anyNestedList, k6DispSplitsLoop, Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+  have hw12 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := k6DispSplitsLoop) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    hlpNotStop hlpNotDyn hlpNotNest (fun _ _ _ h => by cases h) hlp.1
+  have hlastStep : ∀ (ss after : List Statement) (K : Walk),
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (k6DispSplitsLast :: ss) after K).run f12 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          ss after K).run { f12 with memory := f12.memory.putCell w3.1 w3.2 } ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (k6DispSplitsLast :: ss) after K).reads f12 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          ss after K).reads { f12 with memory := f12.memory.putCell w3.1 w3.2 } ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (k6DispSplitsLast :: ss) after K).writes f12 =
+        {w3.1} ∪ (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          ss after K).writes { f12 with memory := f12.memory.putCell w3.1 w3.2 } := by
+    intro ss after K
+    rw [Unroll.walkL, k6DispSplitsLast, Unroll.walkS.eq_def]
+    have hns : Unroll.stop [`signal] (.branch (.binary .eq (.ident `tx) (.integer 0))
+        [.assign (.index `splits_src [.atIndex (.binary .add (.ident `split_src_base) (.binary .floorDiv (.integer 6) (.integer 2)))]) (.ident `m_st)] []) = Bool.false := by
+      simp [Unroll.stop, Scale.Cursor.site, Params.valueRefs, Params.attributeBase, Unroll.unitHead?]
+    have hnn : (Macro.anyNestedList (Unroll.stop [`signal])
+        [.assign (.index `splits_src [.atIndex (.binary .add (.ident `split_src_base) (.binary .floorDiv (.integer 6) (.integer 2)))]) (.ident `m_st)] ||
+        Macro.anyNestedList (Unroll.stop [`signal]) []) = Bool.false := by
+      simp [Macro.anyNestedList, Macro.anyNested, Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+    simp only [hns, hnn, Bool.false_eq_true, ↓reduceIte, Walk.seq, Walk.fx, Fx.seq]
+    have hlast' := hlast
+    dsimp only [k6DispSplitsLast] at hlast'
+    rw [hlast'.1, hlast'.2.1, hlast'.2.2, Set.empty_union]
+    exact ⟨rfl, rfl, rfl⟩
+  have hbrStep : ∀ (after : List Statement) (K : Walk),
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 0) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).run f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6DispBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).run f9 ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 0) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).reads f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6DispBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).reads f9 ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 0) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).writes f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6DispBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).writes f9 := by
+    intro after K
+    rw [Unroll.walkL, Unroll.walkS.eq_def]
+    have hns : Unroll.stop [`signal] (.branch (.binary .eq (.integer 0) (.integer 0)) k6DispBranchBody k6CombBranchBody) = Bool.false := by
+      simp [Unroll.stop, Scale.Cursor.site, Params.valueRefs, Unroll.unitHead?]
+    have hneBr : (Macro.anyNestedList (Unroll.stop [`signal]) k6DispBranchBody ||
+        Macro.anyNestedList (Unroll.stop [`signal]) k6CombBranchBody) = Bool.true := by
+      simp [k6DispBranchBody, k6DynLoop, k6DispPut1Stmt, k6DispSplitsLoop, k6DispSplitsLast,
+        Macro.anyNestedList, Macro.anyNested, Unroll.stop, Scale.Cursor.site, Elab.isSyncCall,
+        syncSignature?, Unroll.unitHead?]
+    have hcond0 : Expr.eval f9 (.binary .eq (.integer 0) (.integer 0)) = .ok (.boolean Bool.true) :=
+      eval_bin_eq_nat f9 (.integer 0) (.integer 0) 0 0 (by omega) (by omega)
+        (by rw [Expr.eval]; rfl) (by rw [Expr.eval]; rfl)
+    simp only [hns, Bool.false_eq_true, ↓reduceIte, hneBr, Walk.cond, Walk.fx, Fx.cond,
+      hcond0, Expr.evalReads, Bind.bind, Except.bind, Set.empty_union, List.append_nil]
+    exact ⟨rfl, trivial, trivial⟩
+  have hwalkLAppend : ∀ (xs ys : List Statement) (K : Walk),
+      Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (xs ++ ys) [] K =
+      Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        xs ys (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) ys [] K) := by
+    intro xs ys K
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      simp only [List.cons_append, Unroll.walkL]
+      rw [ih]; simp [List.append_nil]
+  have hf13 : ({ f12 with memory := f12.memory.putCell w3.1 w3.2 } : Expr.Frame) =
+      c1.frame (applyCells (k6DispInitWrites r.val pid.val) σ) := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · change (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 0 sScope wScope wSem) [] _).run f0 = _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.1, hw2.1, hw3.1, hw4.1, hw5.1, hw6.1, hw7.1, hw8.1, hw9.1, (hbrStep _ _).1]
+    unfold k6DispBranchBody
+    rw [hw10.1, hw11.1, hw12.1, (hlastStep _ _ _).1, hf13]
+    rw [← hwalkLAppend]; rfl
+  · change (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 0 sScope wScope wSem) [] _).reads f0 ⊆ _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.2.1, hw2.2.1, hw3.2.1, hw4.2.1, hw5.2.1, hw6.2.1, hw7.2.1, hw8.2.1, hw9.2.1, (hbrStep _ _).2.1]
+    unfold k6DispBranchBody
+    rw [hw10.2.1, hw11.2.1, hw12.2.1, (hlastStep _ _ _).2.1, hf13, ← hwalkLAppend]
+    rw [hs1.2.1, hs2.2.1, hs3.2.1, hs4.2.1, hs5.2.1, hs6.2.1, hs7.2.1, hs8.2.1, hs9.2.1, hs10.2.1, hs11.2.1]
+    simp only [Set.empty_union]
+    intro p hp
+    rcases hp with h7 | h8 | hlpR | hrest
+    · left; rw [Set.mem_singleton_iff] at h7; exact ⟨⟨pid.val * 3, by omega⟩, h7⟩
+    · left; rw [Set.mem_singleton_iff] at h8; exact ⟨⟨pid.val * 3 + 3, by omega⟩, h8⟩
+    · left; exact hlp.2.1 hlpR
+    · right; exact hrest
+  · intro p
+    change p ∈ (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 0 sScope wScope wSem) [] _).writes f0 ↔ _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.2.2, hw2.2.2, hw3.2.2, hw4.2.2, hw5.2.2, hw6.2.2, hw7.2.2, hw8.2.2, hw9.2.2, (hbrStep _ _).2.2]
+    unfold k6DispBranchBody
+    rw [hw10.2.2, hw11.2.2, hw12.2.2, (hlastStep _ _ _).2.2, hf13, ← hwalkLAppend]
+    rw [hs1.2.2, hs2.2.2, hs3.2.2, hs4.2.2, hs5.2.2, hs6.2.2, hs7.2.2, hs8.2.2, hs9.2.2, hs10.2.2, hs11.2.2, hlp.2.2]
+    simp only [Set.empty_union, Set.mem_union, Set.mem_insert_iff, Set.mem_singleton_iff,
+      k6DispInitWrites, List.map, List.mem_cons, List.not_mem_nil, or_false]
+    tauto
+
+set_option maxHeartbeats 1200000 in
+/-- Complete `InitFollows` for K6 Combine (`MODE = 1`). Segment 1 writes ZERO memory cells (`wrs = []`). -/
+private theorem k6_comb_initFollows (w : CellWrites) (r pid : Fin 2) :
+    ∃ c0, (k6CombineRawLaunch w).start (k6Thread r.val pid.val) = some (.ok c0) ∧
+      InitFollows K6CombineMeta (k6CombInitReads r.val) []
+        ((k6CombineRawLaunch w).program (k6Thread r.val pid.val)) (k6Thread r.val pid.val)
+        (.ok c0) (k6CombActs (.atomic .sys .release) (.atomic .sys .acquire) r.val pid.val) := by
+  obtain ⟨hstart, hprog⟩ := k6Raw_start_and_program k6ArgsOf_comb_eq k6CombArgsVal_agent (fun _ _ => rfl)
+    k6Body_uniform_comb k6Body_eq_comb k6Comb_unrollStart_eq r pid
+  set aVal := k6CombArgsVal r.val pid.val
+  set ctx := aVal.worker
+  set c0 := k6InitCursor aVal r.val 1 "sys" "sys" "acquire"
+  refine ⟨c0, hstart, ?_⟩
+  rw [hprog]
+  let mStInt := k6CombCumsum r.val (pid.val * 3)
+  let mEdInt := k6CombCumsum r.val (pid.val * 3 + 3)
+  let nRowsNat := (k6CombCumsum r.val (3 * pid.val + 3) - k6CombCumsum r.val (3 * pid.val)).toNat
+  let roffInt := k6CombRecvOff r.val pid.val
+  have hmNat : mStInt = ((k6CombCumsum r.val (3 * pid.val)).toNat : Int) ∧
+      mEdInt = ((k6CombCumsum r.val (3 * pid.val + 3)).toNat : Int) ∧
+      roffInt = ((k6CombRecvOff r.val pid.val).toNat : Int) ∧
+      (k6CombCumsum r.val (3 * pid.val)).toNat < 16 ∧
+      (k6CombCumsum r.val (3 * pid.val + 3)).toNat < 16 ∧
+      (k6CombCumsum r.val (3 * pid.val)).toNat ≤ (k6CombCumsum r.val (3 * pid.val + 3)).toNat ∧
+      0 ≤ mStInt ∧ mStInt < 4 ∧ 0 ≤ mEdInt ∧ mEdInt < 4 ∧ 0 ≤ roffInt ∧ roffInt < 4 := by
+    dsimp only [mStInt, mEdInt, roffInt]
+    fin_cases r <;> fin_cases pid <;>
+      exact ⟨rfl, rfl, rfl, by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  have hSubNat : (((k6CombCumsum r.val (3 * pid.val + 3)).toNat - (k6CombCumsum r.val (3 * pid.val)).toNat : Nat) : Int) = (nRowsNat : Int) := by
+    dsimp only [nRowsNat]; fin_cases r <;> fin_cases pid <;> rfl
+  let ns1 : List (Name × Expr.Scalar) :=
+    (`dst_row_base, .integer roffInt) ::
+    (`src_row_base, .integer ((pid.val * 2 : Nat) : Int)) ::
+    (`num_rows_cur_block, .integer nRowsNat) ::
+    (`m_ed, .integer mEdInt) ::
+    (`m_st, .integer mStInt) ::
+    (`exp_ed, .integer ((pid.val * 3 + 3 : Nat) : Int)) ::
+    (`exp_st, .integer ((pid.val * 3 : Nat) : Int)) ::
+    (`tx, .integer 0) ::
+    (`rank, .integer r.val) ::
+    (SyncCut.threadsName, .integer 1) ::
+    (MemCut.ranksName, .integer 2) ::
+    c0.names
+  let c1 : Scale.Cursor :=
+    { c0 with names := ns1, todo := k6CombPureTail "sys" "sys" "acquire" }
+  have hfixedEq : c0.fixed = [`send_tensor, `data_src, `data_dst, `splits_src, `splits_dst,
+      `signal, `send_splits_cumsum, `recv_offset, `pid] := rfl
+  have hag : ctx.agent = k6Thread r.val pid.val := k6CombArgsVal_agent r.val pid.val
+  have halloc : ctx.allocs = [] := rfl
+  have hmode : ctx.mode = .tileScale := rfl
+  have hbase1 : K6BaseNames r.val pid.val 0 c1.names :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have htail : Follows (Unroll.programWithPutBlock ctx k6SignalRegion) (k6Thread r.val pid.val)
+      (.ok c1) (k6CombActs (.atomic .sys .release) (.atomic .sys .acquire) r.val pid.val) none := by
+    refine k6_combTail_follows r.isLt pid.isLt hag halloc hmode
+      (by show `row ∉ c0.fixed; rw [hfixedEq]; decide) rfl rfl rfl rfl hbase1
+      rfl rfl rfl
+      (by change ns1.lookup `m_st = _; rw [← hmNat.1]; rfl)
+      rfl rfl
+      (by change ns1.lookup `dst_row_base = _; rw [← hmNat.2.2.1]; rfl)
+      rfl rfl
+  have hne : k6CombActs (.atomic .sys .release) (.atomic .sys .acquire) r.val pid.val ≠ [] := by
+    fin_cases r <;> fin_cases pid <;> simp [k6CombActs, k6SyncActs, k6CopyActs, List.range_succ]
+  have hnest0 : Macro.anyNestedList (Scale.Cursor.site c0.signals) c0.code = Bool.true := by
+    simp [c0, k6InitCursor, k6LoweredParamBody, Scale.Cursor.code,
+      k6DispBranchBody, k6DynLoop, k6DispPut1Stmt, k6DispSplitsLoop, k6DispSplitsLast,
+      Scale.Cursor.site, Elab.isSyncCall, syncSignature?, Macro.anyNestedList, Macro.anyNested,
+      MemCut.declareRanks, SyncCut.declareThreads, Params.valueRefs, Params.attributeBase]
+  have hnest1 : Macro.anyNestedList (Scale.Cursor.site c1.signals) c1.code = Bool.true := by
+    simp [c1, c0, k6InitCursor, k6CombPureTail, Scale.Cursor.code, k6DynLoop, k6CombPut1Stmt,
+      Scale.Cursor.site, Elab.isSyncCall, syncSignature?, Macro.anyNestedList, Macro.anyNested]
+  have hchk : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c0 =
+      Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1 := by
+    funext rest fr
+    unfold Unroll.checkWith; congr 1
+    exact cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx k6SignalRegion c0 c1 fr rest rfl rfl rfl
+  refine initFollows_of_walk_prefix (c1 := c1) rfl rfl rfl (fun σ hmeta => ?_) htail hne
+  unfold Unroll.walkWithPutBlock Unroll.walkWith
+  rw [if_pos hnest0, if_pos hnest1, hchk]
+  simp only [c0, c1, k6InitCursor, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+    Bind.bind, Except.bind, Set.empty_union, applyCells]
+  let f0 := (k6InitCursor aVal r.val 1 "sys" "sys" "acquire").frame σ
+  let f1 := { f0 with names := (MemCut.ranksName, .integer 2) :: f0.names }
+  let f2 := { f1 with names := (SyncCut.threadsName, .integer 1) :: f1.names }
+  let f3 := { f2 with names := (`rank, .integer r.val) :: f2.names }
+  let f4 := { f3 with names := (`tx, .integer 0) :: f3.names }
+  let f5 := { f4 with names := (`exp_st, .integer ((pid.val * 3 : Nat) : Int)) :: f4.names }
+  let f6 := { f5 with names := (`exp_ed, .integer ((pid.val * 3 + 3 : Nat) : Int)) :: f5.names }
+  let f7 := { f6 with names := (`m_st, .integer mStInt) :: f6.names }
+  let f8 := { f7 with names := (`m_ed, .integer mEdInt) :: f7.names }
+  let f9 := { f8 with names := (`num_rows_cur_block, .integer nRowsNat) :: f8.names }
+  let f10 := { f9 with names := (`src_row_base, .integer ((pid.val * 2 : Nat) : Int)) :: f9.names }
+  let f11 := { f10 with names := (`dst_row_base, .integer roffInt) :: f10.names }
+  have hs1 := stmtFx_assign_var (ctx := ctx) (f := f0) (x := MemCut.ranksName) (rhs := .integer 2) (v := 2) (R := ∅)
+    (fun _ _ h => by cases h) (by change MemCut.ranksName ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs2 := stmtFx_assign_var (ctx := ctx) (f := f1) (x := SyncCut.threadsName) (rhs := .integer 1) (v := 1) (R := ∅)
+    (fun _ _ h => by cases h) (by change SyncCut.threadsName ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs3 := stmtFx_assign_var (ctx := ctx) (f := f2) (x := `rank) (rhs := .integer r.val) (v := r.val) (R := ∅)
+    (fun _ _ h => by cases h) (by change `rank ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval, if_pos (by have := r.isLt; omega)]; rfl) rfl
+  have hs4 := stmtFx_assign_var (ctx := ctx) (f := f3) (x := `tx) (rhs := .integer 0) (v := 0) (R := ∅)
+    (fun _ _ h => by cases h) (by change `tx ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl (by rw [Expr.eval]; rfl) rfl
+  have hs5 := stmtFx_assign_var (ctx := ctx) (f := f4) (x := `exp_st) (v := ((pid.val * 3 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `exp_st ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl
+    (eval_bin_mul_nat f4 _ _ pid.val 3 (by omega) (by omega)
+      (eval_ident f4 `pid _ rfl) (eval_div_6_2 f4))
+    (by simp [Expr.evalReads])
+  have hs6 := stmtFx_assign_var (ctx := ctx) (f := f5) (x := `exp_ed) (v := ((pid.val * 3 + 3 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `exp_ed ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl
+    (eval_bin_add_nat f5 _ _ (pid.val * 3) 3 (by omega) (by omega)
+      (eval_ident f5 `exp_st _ rfl) (eval_div_6_2 f5))
+    (by simp [Expr.evalReads])
+  have hev7 := eval_index_int1d (f := f6) rfl
+    (eval_ident f6 `exp_st _ rfl) rfl (by omega)
+    (hmeta.1 r ⟨pid.val * 3, by omega⟩) hmNat.2.2.2.2.2.2.1 hmNat.2.2.2.2.2.2.2.1
+  have hs7 := stmtFx_assign_var (ctx := ctx) (f := f6) (x := `m_st) (v := mStInt)
+    (R := {cumsumAddr r.val (pid.val * 3)})
+    (fun _ _ h => by cases h) (by change `m_st ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev7.1 hev7.2
+  have hev8 := eval_index_int1d (f := f7) rfl
+    (eval_ident f7 `exp_ed _ rfl) rfl (by omega)
+    (hmeta.1 r ⟨pid.val * 3 + 3, by omega⟩) hmNat.2.2.2.2.2.2.2.2.1 hmNat.2.2.2.2.2.2.2.2.2.1
+  have hs8 := stmtFx_assign_var (ctx := ctx) (f := f7) (x := `m_ed) (v := mEdInt)
+    (R := {cumsumAddr r.val (pid.val * 3 + 3)})
+    (fun _ _ h => by cases h) (by change `m_ed ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev8.1 hev8.2
+  have hev9 : Expr.eval f8 (.binary .sub (.ident `m_ed) (.ident `m_st)) = .ok (.integer nRowsNat) := by
+    have hsub := eval_bin_sub_nat f8 (.ident `m_ed) (.ident `m_st)
+      (k6CombCumsum r.val (3 * pid.val + 3)).toNat (k6CombCumsum r.val (3 * pid.val)).toNat
+      hmNat.2.2.2.2.1 hmNat.2.2.2.1 hmNat.2.2.2.2.2.1
+      (by rw [← hmNat.2.1]; exact eval_ident f8 `m_ed _ rfl)
+      (by rw [← hmNat.1]; exact eval_ident f8 `m_st _ rfl)
+    rwa [hSubNat] at hsub
+  have hs9 := stmtFx_assign_var (ctx := ctx) (f := f8) (x := `num_rows_cur_block) (v := nRowsNat) (R := ∅)
+    (fun _ _ h => by cases h) (by change `num_rows_cur_block ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev9 (by simp [Expr.evalReads])
+  have hev10 : Expr.eval f9 (.binary .add
+        (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2)))
+        (.binary .mul (.ident `pid) (.integer 2))) = .ok (.integer ((pid.val * 2 : Nat) : Int)) := by
+    have hpm := eval_bin_mul_nat f9 (.ident `pid) (.integer 2) pid.val 2 (by omega) (by omega)
+      (eval_ident f9 `pid (.integer pid.val) rfl) (by rw [Expr.eval]; rfl)
+    simpa using eval_bin_add_nat f9 _ _ 0 (pid.val * 2) (by omega) (by omega) (eval_zero_mul_2_2 f9) hpm
+  have hs10 := stmtFx_assign_var (ctx := ctx) (f := f9) (x := `src_row_base) (v := ((pid.val * 2 : Nat) : Int)) (R := ∅)
+    (fun _ _ h => by cases h) (by change `src_row_base ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev10 (by simp [Expr.evalReads])
+  have hev11 := eval_index_int1d (f := f10) (k := pid.val) rfl
+    (eval_ident f10 `pid (.integer pid.val) rfl) rfl (by have := pid.isLt; omega)
+    (hmeta.2 r pid) hmNat.2.2.2.2.2.2.2.2.2.2.1 hmNat.2.2.2.2.2.2.2.2.2.2.2
+  have hs11 := stmtFx_assign_var (ctx := ctx) (f := f10) (x := `dst_row_base) (v := roffInt)
+    (R := {recvOffAddr r.val pid.val})
+    (fun _ _ h => by cases h) (by change `dst_row_base ∉ c0.fixed; rw [hfixedEq]; decide)
+    rfl hev11.1 hev11.2
+  have hw1 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := MemCut.declareRanks 2) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (by simp [Unroll.stop, Scale.Cursor.site, MemCut.declareRanks, Unroll.unitHead?])
+    (by simp [Unroll.dynamicCells?, MemCut.declareRanks])
+    (by simp [Macro.anyNested, Unroll.stop, Scale.Cursor.site, MemCut.declareRanks, Unroll.unitHead?])
+    (fun _ _ _ h => by cases h) hs1.1
+  have hw2 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := SyncCut.declareThreads 1) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (by simp [Unroll.stop, Scale.Cursor.site, SyncCut.declareThreads, Unroll.unitHead?])
+    (by simp [Unroll.dynamicCells?, SyncCut.declareThreads])
+    (by simp [Macro.anyNested, Unroll.stop, Scale.Cursor.site, SyncCut.declareThreads, Unroll.unitHead?])
+    (fun _ _ _ h => by cases h) hs2.1
+  have hassignPlain : ∀ (x : Name) (v : Value),
+      (∀ c a, v ≠ .call c a) →
+      Unroll.stop [`signal] (.assign (.variable x) v) = Bool.false ∧
+      Macro.anyNested (Unroll.stop [`signal]) (.assign (.variable x) v) = Bool.false := by
+    intro x v hnc
+    have hs : Unroll.stop [`signal] (.assign (.variable x) v) = Bool.false := by
+      cases v with
+      | call c a => exact absurd rfl (hnc c a)
+      | _ => simp [Unroll.stop, Scale.Cursor.site, Unroll.unitHead?]
+    exact ⟨hs, by simp [Macro.anyNested, hs]⟩
+  have hw3 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `rank) (.integer r.val)) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs3.1
+  have hw4 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `tx) (.integer 0)) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs4.1
+  have hw5 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2)))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs5.1
+  have hw6 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2)))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs6.1
+  have hw7 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)])) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs7.1
+  have hw8 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)])) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs8.1
+  have hw9 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs9.1
+  have hw10 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `src_row_base)
+      (.binary .add (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2)))
+        (.binary .mul (.ident `pid) (.integer 2)))) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs10.1
+  have hw11 {ss after K} := walkL_step_plain (chk := Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+    (s0 := .assign (.variable `dst_row_base) (.index `recv_offset [.atIndex (.ident `pid)])) (signals := [`signal]) (ss := ss) (after := after) (K := K)
+    (hassignPlain _ _ (fun _ _ h => by cases h)).1 (by simp [Unroll.dynamicCells?])
+    (hassignPlain _ _ (fun _ _ h => by cases h)).2 (fun _ _ _ h => by cases h) hs11.1
+  have hbrStep : ∀ (after : List Statement) (K : Walk),
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 1) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).run f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6CombBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).run f9 ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 1) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).reads f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6CombBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).reads f9 ∧
+      (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (.branch (.binary .eq (.integer 1) (.integer 0)) k6DispBranchBody k6CombBranchBody :: after) [] K).writes f9 =
+        (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+          k6CombBranchBody after (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) after [] K)).writes f9 := by
+    intro after K
+    rw [Unroll.walkL, Unroll.walkS.eq_def]
+    have hns : Unroll.stop [`signal] (.branch (.binary .eq (.integer 1) (.integer 0)) k6DispBranchBody k6CombBranchBody) = Bool.false := by
+      simp [Unroll.stop, Scale.Cursor.site, Params.valueRefs, Unroll.unitHead?]
+    have hneBr : (Macro.anyNestedList (Unroll.stop [`signal]) k6DispBranchBody ||
+        Macro.anyNestedList (Unroll.stop [`signal]) k6CombBranchBody) = Bool.true := by
+      simp [k6DispBranchBody, k6DynLoop, k6DispPut1Stmt, k6DispSplitsLoop, k6DispSplitsLast,
+        Macro.anyNestedList, Macro.anyNested, Unroll.stop, Scale.Cursor.site, Elab.isSyncCall,
+        syncSignature?, Unroll.unitHead?]
+    have hcond1 : Expr.eval f9 (.binary .eq (.integer 1) (.integer 0)) = .ok (.boolean Bool.false) :=
+      eval_bin_eq_nat f9 (.integer 1) (.integer 0) 1 0 (by omega) (by omega)
+        (by rw [Expr.eval]; rfl) (by rw [Expr.eval]; rfl)
+    simp only [hns, Bool.false_eq_true, ↓reduceIte, hneBr, Walk.cond, Walk.fx, Fx.cond,
+      hcond1, Expr.evalReads, Bind.bind, Except.bind, Set.empty_union, List.append_nil]
+    exact ⟨rfl, trivial, trivial⟩
+  have hwalkLAppend : ∀ (xs ys : List Statement) (K : Walk),
+      Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        (xs ++ ys) [] K =
+      Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+        xs ys (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1) ys [] K) := by
+    intro xs ys K
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      simp only [List.cons_append, Unroll.walkL]
+      rw [ih]; simp [List.append_nil]
+  have hf11 : f11 = c1.frame σ := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · change (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 1 "sys" "sys" "acquire") [] _).run f0 = _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.1, hw2.1, hw3.1, hw4.1, hw5.1, hw6.1, hw7.1, hw8.1, hw9.1, (hbrStep _ _).1]
+    unfold k6CombBranchBody
+    rw [hw10.1, hw11.1, hf11, ← hwalkLAppend]; rfl
+  · change (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 1 "sys" "sys" "acquire") [] _).reads f0 ⊆ _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.2.1, hw2.2.1, hw3.2.1, hw4.2.1, hw5.2.1, hw6.2.1, hw7.2.1, hw8.2.1, hw9.2.1, (hbrStep _ _).2.1]
+    unfold k6CombBranchBody
+    rw [hw10.2.1, hw11.2.1, hf11, ← hwalkLAppend]
+    rw [hs1.2.1, hs2.2.1, hs3.2.1, hs4.2.1, hs5.2.1, hs6.2.1, hs7.2.1, hs8.2.1, hs9.2.1, hs10.2.1, hs11.2.1]
+    simp only [Set.empty_union]
+    intro p hp
+    rcases hp with h7 | h8 | h11 | hrest
+    · left; left; rw [Set.mem_singleton_iff] at h7; exact ⟨⟨pid.val * 3, by omega⟩, h7⟩
+    · left; left; rw [Set.mem_singleton_iff] at h8; exact ⟨⟨pid.val * 3 + 3, by omega⟩, h8⟩
+    · left; right; rw [Set.mem_singleton_iff] at h11; exact ⟨pid, h11⟩
+    · right; exact hrest
+  · intro p
+    change p ∈ (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion c1)
+      (k6LoweredParamBody r.val 1 "sys" "sys" "acquire") [] _).writes f0 ↔ _
+    unfold k6LoweredParamBody
+    simp only [List.cons_append]
+    rw [hw1.2.2, hw2.2.2, hw3.2.2, hw4.2.2, hw5.2.2, hw6.2.2, hw7.2.2, hw8.2.2, hw9.2.2, (hbrStep _ _).2.2]
+    unfold k6CombBranchBody
+    rw [hw10.2.2, hw11.2.2, hf11, ← hwalkLAppend]
+    rw [hs1.2.2, hs2.2.2, hs3.2.2, hs4.2.2, hs5.2.2, hs6.2.2, hs7.2.2, hs8.2.2, hs9.2.2, hs10.2.2, hs11.2.2]
+    simp
 
 end VeriTile.Bench.TileScaleTutorials.T04.Correct
 
