@@ -97,4 +97,12 @@ theorem k24Gen_raw_ctrlNat_corr (v : Nat) (env : Dist.Launch Unit) {σ₀ : Dist
 #print axioms k24Wrap_raw_ctrlNat_corr
 #print axioms k24Gen_raw_ctrlNat_corr
 
+-- Client trust print of the signed row 478 (owner list 87 item 3).
+/--
+info: Trust assumptions used by k24_wrap_claim:
+  none
+-/
+#guard_msgs in
+#print_trust_assumptions k24_wrap_claim
+
 end VeriTile.Bench.DeepEP.GeneratedK24RawCorr

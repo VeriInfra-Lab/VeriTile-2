@@ -75,14 +75,14 @@ class SourceTrust(unittest.TestCase):
         self.inputs[2] += ("VeriTile.Bench.DeepEP.Probe.k24_probe\tbench.tilelang.deepep_v1.Probe\t"
                            + "0" * 64 + "\tprobe\n")
         self.inputs[1] += "999\tVeriTile.Bench.DeepEP.Probe.k24_probe\tnone\n"
-        if row == "K24":
-            self.inputs[0] = self.inputs[0].replace("\nD1\t", "\nK24\t999\t-\t-\t-\tprobe\nD1\t", 1)
+        if row == "K27":
+            self.inputs[0] = self.inputs[0].replace("\nD1\t", "\nK27\t999\t-\t-\t-\tprobe\nD1\t", 1)
         else:
             self.inputs[0] = self.inputs[0].replace("K21\t179-185,379-394\t", "K21\t179-185,379-394,999\t", 1)
 
     def test_generated_launch_row(self):
-        self.add_generated_client("K24")
-        self.assertEqual([r[0] for r in st.check(*self.inputs)][20], "K24")
+        self.add_generated_client("K27")
+        self.assertEqual([r[0] for r in st.check(*self.inputs)][-7], "K27")
 
     def test_generated_client_outside_k22_k28(self):
         self.add_generated_client("K21")
