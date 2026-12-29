@@ -5,6 +5,22 @@ import bench.tilelang.deepep_v1.GeneratedK23TailDrf3
 UNSIGNED, CANDIDATE, NO CLAIM. Every theorem here is new; no earlier statement, signed text,
 frozen definition, ledger value or limits state changes. Item 5 stays the named hypothesis
 `K23LinkB` (writer A).
+
+**Step 1, the `DD:113` value and the `_x` tail twins.** `genK23_startB_val`: the start segment of the
+elected lane of warp `w` stores, in each of its columns `c` (`c % 4 = w`), the double int32 truncation
+of its exchange cell `#warp_exchange[0, c / 4]` (`iterC_val`, `chanLoopW_val`). `genK23_step_loc`: a
+local cell of a thread changes only in a step of that thread (by `Accessible`, for segments and for
+group members); `genK23_step_itrB`: no step changes `is_token_in_rank`. With them the invariant `VisX`
+(`visX_step`, `genK23_visX`) gives `genK23_vis_x`: when thread 0 is ready at `qB115`, row `bx - 1`
+holds those values of the exchange cells at the initial memory. `genK23_tailB_seg0_x` and
+`genK23_tailB_walk0_x` are the tail theorems with `K23ExchCounts` and the `is_token_in_rank` boolean
+premise at the initial memory in place of `K23CpmIn`.
+
+**Step 2, pairs with CTA 0.** `genK23_startB_readsI`: a CTA `bx ≥ 1` start segment reads only the
+thread's local cells and `is_token_in_rank`. `hist_acc`: every segment in a run's history accesses
+only cells its agent may access. `genK23_noRace_B0`: no `DataRace` pair between segments of CTAs
+`bx, bx'` with `bx ≥ 1` or `bx' ≥ 1`, under the named premise `K23Cta0Reads` (CTA 0 segments read no
+`channel_prefix_matrix` cell; not proved here). Pairs of two CTA 0 segments are not covered.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -645,5 +661,429 @@ theorem genK23_tailB_walk0_x (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
     exact fun c' hc' => ⟨_, hv c' hc'⟩
   exact genK23_tailB_walk0 hbx h1 hS.2.2.2.1 f.mem
     (k23CpmIn_of_exch (fun c hc => genK23_vis_x plan env σ₀ hN hS hP hNE hro hTC hR run hlink hr h1 hbx hc hb hx h0) hX)
+
+/-! ## Step 2 (a): the finer read bound of a CTA `bx ≥ 1` start segment -/
+
+/-- Round 93. **The finer read home of a CTA `bx ≥ 1` start segment**: a local cell of the thread, or
+a cell of rank `r`'s `is_token_in_rank`. -/
+def StartRi (r bx tx : Nat) (p : Addr) : Prop :=
+  LocT r bx tx p ∨ (p.space = .global r ∧ p.region = ⟨"is_token_in_rank"⟩)
+
+theorem startRi_closed (r bx tx : Nat) : BaseClosed (StartRi r bx tx) := by
+  rintro p q hs hr (h | ⟨h1, h2⟩)
+  · exact .inl (by unfold LocT at *; rw [hs]; exact h)
+  · exact .inr ⟨hs.trans h1, hr.trans h2⟩
+
+/-- Round 93. `first8_rd` for `StartRi`. -/
+theorem first8_rdI {N E C T r bx tx : Nat} (lib : Ops.Library) :
+    FxRd NR (StartRi r bx tx) (stmtsFx (genArgs N E C T r bx tx).worker first8 lib) := by
+  have hQ := startRi_closed r bx tx
+  have sub : ∀ s : Statement, (∀ x ∈ s.storeNames, x ∈ NR) → s.storeNames ⊆ NR := fun _ h => h
+  have ic : ∀ {f : Expr.Frame} {n : Name} {cs : List Index} {p : Addr}, StoreHome NR (StartRi r bx tx) f.names →
+      n ∈ NR → p ∈ Expr.indexCell f n cs → StartRi r bx tx p := fun hf hn hp => indexCell_store hQ hf hn hp
+  have hcnt : FxRd NR (StartRi r bx tx) (stmtFx (genArgs N E C T r bx tx).worker cntAlloc lib) := by
+    refine ⟨⟨fun f f' h hr => ?_, fun f _ p hp => ?_⟩, fun f _ p hp => ?_⟩
+    · rw [cnt_run] at hr
+      cases hr
+      intro n rg hm hn
+      rcases List.mem_cons.1 hm with e | hm
+      · cases e; exact .inl rfl
+      · exact h n rg hm hn
+    · have e : (stmtFx (genArgs N E C T r bx tx).worker cntAlloc lib).writes f = ∅ := rfl
+      rw [e] at hp; exact hp.elim
+    · have e : (stmtFx (genArgs N E C T r bx tx).worker cntAlloc lib).reads f = ∅ := rfl
+      rw [e] at hp; exact hp.elim
+  have hd : FxRd NR (StartRi r bx tx) (stmtsFx (genArgs N E C T r bx tx).worker [dd110P] lib) := by
+    simp only [stmtsFx]
+    refine FxRd.seq (FxRd.step hQ dd110P (sub _ (by rw [NR_eq]; decide)) fun f hf p hp => ?_) FxRd.ok
+    have e : dd110P = .update (.index `cnt [.atIndex (.integer 0)]) .add (.call `T.if_then_else
+        [.pos (.index `is_token_in_rank [.atIndex (.ident `i), .atIndex (.ident `dst_rank)]),
+          .pos (.integer 1), .pos (.integer 0)]) := rfl
+    rw [e] at hp
+    simp [Expr.stepReads, Expr.evalReads, Expr.argReads, Expr.indexReads] at hp
+    rcases hp with hp | hp
+    · exact ic hf (by rw [NR_eq]; decide) hp
+    · exact ic hf (by rw [NR_eq]; decide) hp
+  have hlane : FxRd NR (StartRi r bx tx) (stmtFx (genArgs N E C T r bx tx).worker lane110P lib) := by
+    rw [show stmtFx (genArgs N E C T r bx tx).worker lane110P lib =
+      Fx.cond (loopPlan · ⟨.serial, [⟨`i, .binary .add (.ident `token_start_idx) (.ident `lane_id),
+        .ident `token_end_idx, .integer 32⟩], [dd110P]⟩) (planReads · ⟨.serial, [⟨`i, .binary .add (.ident `token_start_idx)
+          (.ident `lane_id), .ident `token_end_idx, .integer 32⟩], [dd110P]⟩)
+        (fun plan => Fx.iter (fun b => Fx.scope b (stmtsFx (genArgs N E C T r bx tx).worker [dd110P] lib)) plan) from rfl]
+    refine FxRd.cond (fun f _ p hp => ?_) fun plan ⟨f, hf⟩ => FxRd.iter plan fun b hb => FxRd.scope (loopPlan_integer hf b hb) hd
+    obtain ⟨v, hv, hp⟩ := hp
+    simp [loopValues] at hv
+    rcases hv with rfl | rfl | rfl <;> simp [Expr.evalReads] at hp
+  simp only [first8, stmtsFx]
+  refine FxRd.seq ?_ (FxRd.seq ?_ (FxRd.seq ?_ (FxRd.seq hcnt (FxRd.seq ?_
+    (FxRd.seq hlane (FxRd.seq ?_ (FxRd.seq ?_ FxRd.ok)))))))
+  · exact rd_step0 hQ s103 (sub _ (by rw [NR_eq]; decide)) fun f => by
+      simp [Expr.stepReads, Expr.evalReads, Expr.argReads, s103]
+  · exact rd_step0 hQ s104 (sub _ (by rw [NR_eq]; decide)) fun f => by
+      simp [Expr.stepReads, Expr.evalReads, Expr.argReads, s104]
+  · exact rd_step0 hQ s105 (sub _ (by rw [NR_eq]; decide)) fun f => by
+      simp [Expr.stepReads, Expr.evalReads, Expr.argReads, s105]
+  · exact rd_step0 hQ s106 (sub _ (by rw [NR_eq]; decide)) fun f => by
+      simp [Expr.stepReads, Expr.evalReads, Expr.indexReads, s106]
+  · refine FxRd.step hQ s111 (sub _ (by rw [NR_eq]; decide)) fun f hf p hp => ?_
+    simp [Expr.stepReads, Expr.evalReads, Expr.indexReads, s111, WarpShuffle.received, WarpShuffle.occurrence] at hp
+    rcases hp with hp | hp
+    · exact ic hf (by rw [NR_eq]; decide) hp
+    · exact ic hf (by rw [NR_eq]; decide) hp
+  · refine FxRd.step hQ _ (sub _ (by rw [NR_eq]; decide)) fun f hf p hp => ?_
+    simp [Expr.stepReads, Expr.evalReads, Expr.indexReads, WarpShuffle.occurrence] at hp
+    exact ic hf (by rw [NR_eq]; decide) hp
+
+/-- Round 93. `s112_reads` for `StartRi`. -/
+theorem s112_readsI {N E C T r bx tx : Nat} {lib : Ops.Library} {f : Expr.Frame} (b : Bool)
+    (hf : StoreHome NR (StartRi r bx tx) f.names) :
+    ∀ p ∈ (stmtFx (genArgs N E C T r bx tx).worker (s112 b) lib).reads f, StartRi r bx tx p := by
+  intro p hp
+  have e : (stmtFx (genArgs N E C T r bx tx).worker (s112 b) lib).reads f = Expr.evalReads f (.boolean b) ∪
+      (if b then stmtsFx (genArgs N E C T r bx tx).worker [s113] lib
+        else stmtsFx (genArgs N E C T r bx tx).worker [] lib).reads f := by
+    simp only [s112, stmtFx, Fx.cond, eval_bool]
+  rw [e] at hp
+  simp only [Set.mem_union] at hp
+  rcases hp with hp | hp
+  · simp [Expr.evalReads] at hp
+  cases b
+  · simp [stmtsFx, Fx.ok] at hp
+  · simp only [if_true, stmtsFx, Fx.seq, Set.mem_union] at hp
+    rcases hp with hp | hp
+    · change p ∈ Expr.stepReads f s113 at hp
+      simp [Expr.stepReads, Expr.evalReads, Expr.indexReads, s113] at hp
+      exact indexCell_store (startRi_closed r bx tx) hf (by rw [NR_eq]; decide) hp
+    · split at hp <;> simp [Fx.ok] at hp
+
+/-- Round 93. `chanBody_reads` for `StartRi`. -/
+theorem chanBody_readsI {N E C T r bx tx : Nat} {lib : Ops.Library} {G : Expr.Frame}
+    (hs : StoreHome NR (StartRi r bx tx) G.names) :
+    ∀ p ∈ (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib).reads G, StartRi r bx tx p := by
+  intro p hp
+  rw [chanBody_split] at hp
+  rcases stmtsFx_reads_append first8 _ G hp with hp | ⟨g, hg, hp⟩
+  · exact (first8_rdI lib).reads G hs p hp
+  · have hsg := (first8_rdI (N := N) (E := E) (C := C) (T := T) lib).stores.keeps G g hs hg
+    simp only [stmtsFx, Fx.seq, Set.mem_union] at hp
+    rcases hp with hp | hp
+    · exact s112_readsI _ hsg p hp
+    · split at hp <;> simp [Fx.ok] at hp
+
+/-- Round 93. The buffers of `dstFrameB` bound to `NR` are `StartRi`: the thread's local cells and
+`is_token_in_rank`. -/
+theorem storeHomeRI_dstB (N E C A T r bx tx : Nat) (σ : DistState) (fl : Option Expr.Floats) :
+    StoreHome NR (StartRi r bx tx) (dstFrameB N E C A T r bx tx σ fl).names := by
+  intro n rg hm hn
+  rw [NR_eq] at hn
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals simp [dstFrameB, factFrameB, preLaneB, namesB, tensors, wxs_eq, WarpShuffle.occurrenceName,
+    WarpShuffle.exchangeName] at hm
+  all_goals first
+    | (subst hm; exact .inl rfl)
+    | (subst hm; exact .inr ⟨rfl, by simp [view]⟩)
+
+/-- Round 93. `chanLoopW_reads` for `StartRi`. -/
+theorem chanLoopW_readsI {N E C A T r bx tx : Nat} {lib : Ops.Library} (σ : DistState) (fl : Option Expr.Floats) :
+    ∀ p ∈ (stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) lib).reads (dstFrameB N E C A T r bx tx σ fl),
+      StartRi r bx tx p := by
+  intro p hp
+  have e0 : stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) lib =
+      Fx.cond (loopPlan · ⟨.serial, [⟨`channel_id, .ident `warp_id, .ident `num_channels, .ident `num_warps⟩], chanBody tx⟩)
+        (planReads · ⟨.serial, [⟨`channel_id, .ident `warp_id, .ident `num_channels, .ident `num_warps⟩], chanBody tx⟩)
+        (fun plan => Fx.iter (fun b => Fx.scope b (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib)) plan) := by
+    rw [chanLoopW_eq]; rfl
+  rw [e0] at hp
+  simp only [Fx.cond, Set.mem_union] at hp
+  rcases hp with hp | hp
+  · obtain ⟨v, hv, hp⟩ := hp
+    simp [loopValues] at hv
+    rcases hv with rfl | rfl | rfl <;> simp [Expr.evalReads] at hp
+  split at hp
+  · rename_i plan hpl
+    refine iter_scope_reads _ (StartRi r bx tx) (dstFrameB N E C A T r bx tx σ fl) plan
+      (dstFrameB N E C A T r bx tx σ fl).memory (fun x hx m' q hq => ?_) p hp
+    refine chanBody_readsI (N := N) (E := E) (C := C) (T := T) (r := r) (bx := bx) (tx := tx) (lib := lib)
+      (G := ⟨m', x ++ (dstFrameB N E C A T r bx tx σ fl).names, x.map Prod.fst ++ (dstFrameB N E C A T r bx tx σ fl).fixed,
+        (dstFrameB N E C A T r bx tx σ fl).floats⟩) ?_ q hq
+    exact storeHome_append (loopPlan_integer hpl x hx) (storeHomeRI_dstB N E C A T r bx tx σ fl)
+  · exact hp.elim
+
+/-- CANDIDATE (round 93, step 2). **The finer read bound of a CTA `bx ≥ 1` start segment**, at every
+memory: every cell the segment of thread `tx` of CTA `(r, bx)` at its start may read is a local cell
+of the thread or a cell of rank `r`'s `is_token_in_rank` (`StartRi`), the same proof as
+`genK23_startB_reads` with the finer home of the `NR` buffers (`storeHomeRI_dstB`). -/
+theorem genK23_startB_readsI (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) {r bx tx : Nat} (hr : r < N)
+    (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {pc : Except String Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some pc) (m : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment pc).reads m,
+      StartRi r bx tx q := by
+  intro q hq
+  rw [genK23_program plan env σ₀ hr hbx htx] at hq
+  rcases pc with e | p
+  · exact hq.elim
+  change q ∈ (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+    (genLib plan N E C T r bx tx)).reads (p.frame m) at hq
+  obtain ⟨fr0, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hs
+  have hfr := toExecFrame_eq hf
+  subst hfr
+  unfold Unroll.walk at hq
+  split at hq
+  swap
+  · rename_i hc
+    exact absurd (k23Start_code N E C A T r tx) hc
+  simp only [Walk.seq, Fx.seq, Set.mem_union] at hq
+  rcases hq with hq | hq
+  · simp [LocalWord.writeback, Cursor.start, Fx.ok] at hq
+  change q ∈ (Unroll.walkL _ [] _ (((occ0 :: factsL N E C A T r) ++ [tidL tx]) ++ lanes :: [k23BrW tx]) [] _ _).reads
+    ⟨m, wxs r bx tx ++ namesB N E C T r bx, (wxs r bx tx).map Prod.fst ++ fixed0 N E C T r, none⟩ at hq
+  rw [k23Pre_eq, walkL_appendU] at hq
+  rcases walkL_plain_reads _ _ _ _ (k23Pre_plain N E C A T r tx) hq with hq | ⟨g, hg, hq⟩
+  · exact (stmtsFx_reads_empty (k23PreS N E C A T r tx)
+      (fun s hs => ⟨preS_step N E C A T r tx s hs, preS_reads0 N E C A T r tx s hs⟩) _ q hq).elim
+  rw [show k23F1 N E C A T ++ ([rankL r] ++ (k23F2 N ++ ([tidL tx] ++ [lanes]))) = k23PreS N E C A T r tx from rfl,
+    genK23_preB_run hS hr htx m none] at hg
+  cases hg
+  simp only [Unroll.walkL] at hq
+  rw [show k23BrW tx = .branch (.binary .eq (.ident `bx) (.integer 0)) (bx0 Bool.true) (bxRestW tx) from rfl] at hq
+  simp only [Unroll.walkS] at hq
+  have hb0 : Macro.anyNestedList (Unroll.stop []) (bx0 Bool.true) = Bool.true := by decide +kernel
+  rw [if_neg (by simp [Unroll.stop, Cursor.site, Unroll.unitHead?]), if_pos (by rw [hb0]; rfl)] at hq
+  simp only [Walk.cond, Fx.cond, Walk.fx, Set.mem_union] at hq
+  rcases hq with hq | hq
+  · simp [Expr.evalReads] at hq
+  rw [eval_bx0_false (bx := bx) (f := factFrameB N E C A T r bx tx m none) (by omega) (by rfl)] at hq
+  change q ∈ (Unroll.walkL _ [] _ (bxRestW tx) _ _ _).reads (factFrameB N E C A T r bx tx m none) at hq
+  rw [walkL_bxRestW] at hq
+  simp only [Walk.seq, Fx.seq, Walk.fx, Set.mem_union] at hq
+  rcases hq with hq | hq
+  · exact absurd hq (by simp [stmtFx, stepFx, Expr.stepReads, Expr.evalReads])
+  rw [dst_stepB h1 (by have := hS.2.1; omega) m none] at hq
+  rcases hq with hq | hq
+  · exact chanLoopW_readsI m none q hq
+  · split at hq
+    · simp only [Walk.leaf, Fx.cond, Fx.ok, Set.mem_union] at hq
+      rcases hq with hq | hq
+      · exact hq.elim
+      · split at hq <;> exact hq.elim
+    · exact hq.elim
+
+/-- Round 93. The read footprint of a segment of thread `t` of a CTA `bx ≥ 1`, with `StartRi`. -/
+def RFootI (C r bx t : Nat) (p : Addr) : Prop := StartRi r bx t p ∨ (t = 0 ∧ RowW C r (bx - 1) p)
+
+/-- CANDIDATE (round 93, step 2). **`genK23_seg_foot` with the finer read bound**: every segment of a
+CTA `bx ≥ 1` thread in every run writes inside `WFoot` and reads inside `RFootI`. -/
+theorem genK23_seg_footI (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {r bx t : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1) (ht : t < 128) {n : Nat} {o : Occurrence}
+    (hn : f.history[n]? = some o) (hs : isSegOf (genAgent r bx t) o = Bool.true) {p : Addr} {k : AccessKind}
+    {md : Dist.Mode} (hacc : o.access p k md) :
+    (k.writes = Bool.true → WFoot C r bx t p) ∧ (k.writes = Bool.false → RFootI C r bx t p) := by
+  have hC : C < 2^31 := hS.2.2.2.1
+  obtain ⟨m, ⟨pc, hst, -, rfl⟩ | rfl | ⟨rfl, -⟩⟩ := (genK23_stageInv plan env σ₀ hN hS hr h1 hbx ht run).seg n o hn hs
+  · cases k <;> cases md <;> simp only [segOcc, Occurrence.access] at hacc
+    · exact ⟨fun h => absurd h (by decide), fun _ => .inl (genK23_startB_readsI plan env σ₀ hN hS hr h1 hbx ht hst m p hacc)⟩
+    · exact ⟨fun _ => .inl (genK23_startB_writes plan env σ₀ hN hS hr h1 hbx ht hst m p hacc), fun h => absurd h (by decide)⟩
+  · obtain ⟨hw, hrd⟩ := genK23_seg114_writes plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx ht m
+    exact (segOcc_noAccess hw hrd p k md hacc).elim
+  · by_cases t0 : t = 0
+    · subst t0
+      cases k <;> cases md <;> simp only [segOcc, Occurrence.access] at hacc
+      · exact ⟨fun h => absurd h (by decide), fun _ => .inr ⟨rfl, genK23_seg115_reads0 plan env σ₀ hr h1 hbx hC m p hacc⟩⟩
+      · exact ⟨fun _ => .inr ⟨rfl, genK23_seg115_writes0 plan env σ₀ hr h1 hbx m p hacc⟩, fun h => absurd h (by decide)⟩
+    · obtain ⟨hw, hrd⟩ := genK23_seg115_ne plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx ht t0 m
+      exact (segOcc_noAccess hw hrd p k md hacc).elim
+
+/-! ## Step 2 (b): pairs of a CTA 0 segment and a CTA `bx ≥ 1` segment -/
+
+/-- Round 93. **Every segment in the history of a run accessed only cells its agent may access**
+(`step.segment`'s `access`; groups and deliveries add no segment). -/
+theorem hist_acc {P : Type} {l : Launch P} {σ : DistState} {sched : Schedule} {f : Config P}
+    (run : Run l (l.initial σ) sched f) :
+    ∀ o ∈ f.history, ∀ a rd wr, o = .segment a rd wr → ∀ p, p ∈ rd ∪ wr → AccessibleAt l.symm a p := by
+  suffices ∀ s : Config P, (∀ o ∈ s.history, ∀ a rd wr, o = .segment a rd wr → ∀ p, p ∈ rd ∪ wr →
+      AccessibleAt l.symm a p) → ∀ {sched f}, Run l s sched f → ∀ o ∈ f.history, ∀ a rd wr,
+      o = .segment a rd wr → ∀ p, p ∈ rd ∪ wr → AccessibleAt l.symm a p from
+    this _ (fun o ho => by simp [Launch.initial] at ho) run
+  intro s hs sched f run
+  induction run with
+  | nil => exact hs
+  | cons st _ ih =>
+    refine ih fun o ho a rd wr e p hp => ?_
+    cases st with
+    | segment atPC code owner access success =>
+      simp only [List.mem_append, List.mem_singleton] at ho
+      rcases ho with ho | rfl
+      · exact hs o ho a rd wr e p hp
+      · cases e; exact (access p hp).1
+    | fire atPC owned events =>
+      change o ∈ _ at ho
+      rw [fireGroup_history events] at ho
+      simp only [List.mem_append, List.mem_map] at ho
+      rcases ho with ho | ⟨x, -, rfl⟩
+      · exact hs o ho a rd wr e p hp
+      · cases e
+    | deliver outstanding =>
+      simp only [List.mem_append, List.mem_singleton] at ho
+      rcases ho with ho | rfl
+      · exact hs o ho a rd wr e p hp
+      · cases e
+
+/-- **Named premise `K23Cta0Reads N C l`** (round 93; not proved here). No segment of a CTA 0 thread
+at a reachable ready state reads a cell of `channel_prefix_matrix`, at any memory. This is the read
+analogue of `genK23_seg0_writes`; the name-level P17 footprint covers writes only, so the read side
+of the CTA 0 code `DD:61`–`DD:107` is left as this premise. -/
+def K23Cta0Reads (N : Nat) (l : Launch (Except String Cursor)) : Prop :=
+  ∀ r tx pc, r < N → tx < 128 → PCReach l (genAgent r 0 tx) (.ready pc) →
+    ∀ m, ∀ q ∈ ((l.program (genAgent r 0 tx)).segment pc).reads m, q.region ≠ ⟨"channel_prefix_matrix"⟩
+
+/-- Round 93. A cell a CTA 0 thread may access is no local cell of a thread of a CTA `bx ≥ 1`. -/
+theorem acc0_locT {r t r' bx' t' : Nat} {p : Addr} (h1 : 1 ≤ bx') (ha : Accessible (genAgent r 0 t) p.space)
+    (hl : LocT r' bx' t' p) : False := by
+  unfold LocT at hl
+  rw [hl] at ha
+  simp only [genAgent, Accessible, Cta.mk.injEq, List.cons.injEq, and_true] at ha
+  omega
+
+/-- CANDIDATE (round 93, step 2). **A cell a CTA 0 segment writes is touched by no segment of a CTA
+`bx' ≥ 1`, and a cell a CTA `bx' ≥ 1` segment writes is read by no CTA 0 segment**, at the level of
+the footprints: CTA 0 writes `Q0` cells it may access; CTA `bx' ≥ 1` segments write `WFoot` and read
+`RFootI`; CTA 0 reads cells it may access outside `channel_prefix_matrix`. -/
+theorem foot0_disj {C r t r' bx' t' : Nat} {p : Addr} (h1' : 1 ≤ bx') (ha : Accessible (genAgent r 0 t) p.space) :
+    (Q0 p → WFoot C r' bx' t' p ∨ RFootI C r' bx' t' p → False) ∧
+      (p.region ≠ ⟨"channel_prefix_matrix"⟩ → WFoot C r' bx' t' p → False) := by
+  constructor
+  · intro hq h'
+    rcases h' with ((hl | ⟨-, c, -, -, rfl⟩) | ⟨-, j, -, rfl⟩) | ((hl | ⟨hg, hi⟩) | ⟨-, j, -, rfl⟩)
+    · exact acc0_locT h1' ha hl
+    · exact cpm_not_q0 hq
+    · exact cpm_not_q0 hq
+    · exact acc0_locT h1' ha hl
+    · rcases hq with hq | ⟨-, hq⟩
+      · exact hq r' hg
+      · exact hq hi
+    · exact cpm_not_q0 hq
+  · intro hc h'
+    rcases h' with (hl | ⟨-, c, -, -, rfl⟩) | ⟨-, j, -, rfl⟩
+    · exact acc0_locT h1' ha hl
+    · exact hc rfl
+    · exact hc rfl
+
+/-- CANDIDATE (round 93, step 2). **No segment of a CTA 0 thread and segment of a CTA `bx' ≥ 1` thread
+touch a common cell with one of them writing it**, in every run, under `K23Cta0Reads`: CTA 0 writes
+only `Q0` cells (`genK23_seg0_writes`) and reads none of `channel_prefix_matrix`
+(`K23Cta0Reads`), every segment accesses only cells its agent may access (`hist_acc`), and the CTA
+`bx' ≥ 1` footprints are `genK23_seg_footI`; `foot0_disj` closes the cases. -/
+theorem genK23_noRace_0x (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (h0r : K23Cta0Reads N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {r t r' bx' t' : Nat} (hr : r < N) (ht : t < 128) (hr' : r' < N) (h1' : 1 ≤ bx') (hbx' : bx' < N + 1)
+    (ht' : t' < 128) {i j : Nat} {oi oj : Occurrence}
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r 0 t) oi = Bool.true)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r' bx' t') oj = Bool.true) :
+    ¬ ∃ p k k' md md', oi.access p k md ∧ oj.access p k' md' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) := by
+  rintro ⟨p, k, k', md, md', ha, hb, hw⟩
+  have fb := genK23_seg_footI plan env σ₀ hN hS run hr' h1' hbx' ht' hoj hsj hb
+  have hmem := List.mem_of_getElem? hoi
+  cases oi with
+  | segment a rd wr =>
+    simp only [isSegOf, decide_eq_true_eq] at hsi
+    subst hsi
+    obtain ⟨pc, m, m', hpc, -, rfl, rfl⟩ := (run_reach run).2 _ hmem
+    have acc : p ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 t)).segment pc).reads m ∪
+        (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 t)).segment pc).writes m →
+        Accessible (genAgent r 0 t) p.space := fun hp => (hist_acc run _ hmem _ _ _ rfl p hp).1
+    have dj := foot0_disj (C := C) (r' := r') (t' := t') (p := p) h1' (r := r) (t := t)
+    cases k <;> cases md <;> simp only [Occurrence.access] at ha
+    · -- CTA 0 reads `p`, so the other segment writes it
+      have hk' : k'.writes = Bool.true := by
+        rcases hw with hw | hw
+        · exact absurd hw (by decide)
+        · exact hw
+      exact (dj (acc (Set.mem_union_left _ ha))).2 (h0r r t pc hr ht hpc m p ha) (fb.1 hk')
+    · have hq := genK23_seg0_writes plan env σ₀ hN hS hr ht hpc m p ha
+      refine (dj (acc (Set.mem_union_right _ ha))).1 hq ?_
+      cases hk : k'.writes
+      · exact .inr (fb.2 hk)
+      · exact .inl (fb.1 hk)
+  | issued => simp [isSegOf] at hsi
+  | delivered => simp [isSegOf] at hsi
+
+/-- CANDIDATE (round 93, step 2). **DRF of every pair of segments with at least one CTA `bx ≥ 1`**: in
+every run from the int32 range whose trace satisfies `K23LinkB`, under `K23Cta0Reads`, no two
+segments of threads of CTAs `bx, bx'` (any ranks) with `bx ≥ 1` or `bx' ≥ 1` form a `DataRace` pair.
+Both `≥ 1`: `genK23_noRace_B` (round 92); one of them `0`: `genK23_noRace_0x`. Pairs of two CTA 0
+segments are not covered. -/
+theorem genK23_noRace_B0 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    (h0r : K23Cta0Reads N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t r' bx' t' : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (ht : t < 128) (hr' : r' < N) (hbx' : bx' < N + 1) (ht' : t' < 128) (h01 : 1 ≤ bx ∨ 1 ≤ bx')
+    {i j : Nat} {oi oj : Occurrence} (hij : i < j)
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r' bx' t') oj = Bool.true) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  rcases Nat.eq_zero_or_pos bx with rfl | h1
+  · rcases Nat.eq_zero_or_pos bx' with rfl | h1'
+    · omega
+    rintro ⟨x, y, p, k, k', m, m', hx, hy, ha, hb, hw, -, -⟩
+    rw [hoi, Option.some.injEq] at hx
+    rw [hoj, Option.some.injEq] at hy
+    subst hx hy
+    exact genK23_noRace_0x plan env σ₀ hN hS h0r run hr ht hr' h1' hbx' ht' hoi hsi hoj hsj
+      ⟨p, k, k', m, m', ha, hb, hw⟩
+  rcases Nat.eq_zero_or_pos bx' with rfl | h1'
+  · rintro ⟨x, y, p, k, k', m, m', hx, hy, ha, hb, hw, -, -⟩
+    rw [hoi, Option.some.injEq] at hx
+    rw [hoj, Option.some.injEq] at hy
+    subst hx hy
+    exact genK23_noRace_0x plan env σ₀ hN hS h0r run hr' ht' hr h1 hbx ht hoj hsj hoi hsi
+      ⟨p, k', k, m', m, hb, ha, hw.symm⟩
+  exact genK23_noRace_B plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht hr' h1' hbx' ht' hij hoi hsi hoj hsj
+
+#axiomsClean iterC_val
+#axiomsClean fxIter_idx
+#axiomsClean chanLoopW_val
+#axiomsClean genK23_startB_val
+#axiomsClean fireGroup_acc
+#axiomsClean writeCells_acc
+#axiomsClean genK23_step_itrB
+#axiomsClean genK23_step_loc
+#axiomsClean visX_step
+#axiomsClean genK23_visX
+#axiomsClean genK23_vis_x
+#axiomsClean genK23_tailB_seg0_x
+#axiomsClean genK23_tailB_walk0_x
+#axiomsClean startRi_closed
+#axiomsClean first8_rdI
+#axiomsClean s112_readsI
+#axiomsClean chanBody_readsI
+#axiomsClean storeHomeRI_dstB
+#axiomsClean chanLoopW_readsI
+#axiomsClean genK23_startB_readsI
+#axiomsClean genK23_seg_footI
+#axiomsClean hist_acc
+#axiomsClean acc0_locT
+#axiomsClean foot0_disj
+#axiomsClean genK23_noRace_0x
+#axiomsClean genK23_noRace_B0
+#print axioms genK23_startB_val
+#print axioms genK23_step_loc
+#print axioms genK23_vis_x
+#print axioms genK23_tailB_seg0_x
+#print axioms genK23_startB_readsI
+#print axioms genK23_noRace_0x
+#print axioms genK23_noRace_B0
 
 end VeriTile.Bench.DeepEP.GeneratedK23
