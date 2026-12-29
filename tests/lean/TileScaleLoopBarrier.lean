@@ -1,4 +1,6 @@
 import VeriTile.TileLang.Scale.LoopBarrier
+import VeriTile.TileLang.Scale.Scoped
+import VeriTile.TileLang.DSL.Syntax
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 import bench.tilelang.deepep_v1.TokenLoopBarrierExec
@@ -1430,6 +1432,82 @@ theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List N
   divergent_body_no_sync_run ctx defaultGroupConfig divWhileRoleContinueSyncBody K divergentBarrierRefusal
     (by decide +kernel) s s' [] ex
 
+/-! ## 3b. Parser test for nested `T.Kernel` binder `responsible_rank` (#3034 review non-blocking note)
+
+`VeriTile/TileLang/DSL/Syntax.lean` parses `with T.Kernel(...) as ...:` as any `tlStmt`, so the
+`tilescale { ... }` parser DOES admit a nested `.kernel` with binder `responsible_rank` inside a
+`while` loop, and `Program.threadBody` (`Scale.Scoped.scopedBody`) passes that `.kernel` through
+unchanged (even though `Program.accepted` rejects it). Without an explicit `.kernel` arm in
+`LoopBarrier.checkS`, the catch-all arm would leave `responsible_rank` in `u` and skip the nested
+kernel's body, returning `.ok ()`. With the explicit `.kernel` arm, `checkLoopBarriers` refuses
+both parsed programs with `nestedKernelInCheckedBodyRefusal`. -/
+
+private def nestedKernelResponsibleRankProgram : Program := tilescale {
+  @tilelang.jit def nested_kernel_gid(
+    A: T.Tensor((2,), "int32")
+  ): {
+    Out = T.empty([2], T.int32);
+    with T.Kernel(1, threads=128) as bx: {
+      while A[0] > 0: {
+        with T.Kernel(1, threads=128) as responsible_rank: {
+          A[0] = 0
+        };
+        T.sync_threads(responsible_rank, num_threads_per_rank)
+      }
+    };
+    return Out
+  }
+}
+
+private def nestedKernelInnerSyncProgram : Program := tilescale {
+  @tilelang.jit def nested_kernel_inner_sync(
+    A: T.Tensor((2,), "int32")
+  ): {
+    Out = T.empty([2], T.int32);
+    with T.Kernel(1, threads=128) as bx: {
+      while A[0] > 0: {
+        with T.Kernel(1, threads=128) as responsible_rank: {
+          T.sync_threads(responsible_rank, num_threads_per_rank)
+        }
+      }
+    };
+    return Out
+  }
+}
+
+private def extractedThreadBody (p : Program) : List Statement :=
+  match p.threadBody with
+  | .ok tb => tb.code
+  | .error _ => []
+
+private def hasNestedKernelWithBinder (binder : Name) : List Statement → Bool
+  | [] => Bool.false
+  | .kernel _ bs _ :: rest => bs.contains binder || hasNestedKernelWithBinder binder rest
+  | .whileLoop _ b :: rest => hasNestedKernelWithBinder binder b || hasNestedKernelWithBinder binder rest
+  | .loop _ _ _ b :: rest => hasNestedKernelWithBinder binder b || hasNestedKernelWithBinder binder rest
+  | .branch _ y n :: rest =>
+      hasNestedKernelWithBinder binder y || hasNestedKernelWithBinder binder n || hasNestedKernelWithBinder binder rest
+  | _ :: rest => hasNestedKernelWithBinder binder rest
+
+-- Empirical parser + `threadBody` answer: YES, the parser produces a nested `.kernel` with binder
+-- `responsible_rank` and `Program.threadBody` preserves it (while `Program.accepted` rejects it).
+#guard nestedKernelResponsibleRankProgram.accepted == Bool.false
+#guard hasNestedKernelWithBinder `responsible_rank (extractedThreadBody nestedKernelResponsibleRankProgram) == Bool.true
+#guard hasNestedKernelWithBinder `responsible_rank (extractedThreadBody nestedKernelInnerSyncProgram) == Bool.true
+
+-- Explicit `.kernel` refusal in `LoopBarrier.checkS` closes both parsed programs:
+#guard checkLoopBarriers k25SenderConfig (extractedThreadBody nestedKernelResponsibleRankProgram) ==
+  .error nestedKernelInCheckedBodyRefusal
+#guard checkLoopBarriers k25SenderConfig (extractedThreadBody nestedKernelInnerSyncProgram) ==
+  .error nestedKernelInCheckedBodyRefusal
+
+theorem nestedKernelResponsibleRank_no_reading_run (ctx : Exec.Context) (K : List Name)
+    (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderConfig (extractedThreadBody nestedKernelResponsibleRankProgram) K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderConfig (extractedThreadBody nestedKernelResponsibleRankProgram) K
+    nestedKernelInCheckedBodyRefusal (by decide +kernel) s s' _ ex
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.barrierExecStep_of_execStmt
@@ -1443,6 +1521,7 @@ theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List N
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_cta_in_group_spec_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_const_id_in_group_spec_refused
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_branch_return_refused
+#axiomsClean VeriTile.TileLang.Scale.LoopBarrier.checkLoopBarriers_nested_kernel_refused
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26Outer_ge_one_round
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k26_uniform_rounds_ge_one_witness
@@ -1474,5 +1553,6 @@ theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List N
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterReassignedGid_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.reassignedGidLoopBinder_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileRoleContinueSync_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.nestedKernelResponsibleRank_no_reading_run
 
 end VeriTile.Tests.TileScaleLoopBarrier
