@@ -1370,10 +1370,10 @@ structure StageInv (l : Launch (Except String Cursor)) (N E C A T r bx tx : Nat)
     (s : Config (Except String Cursor)) : Prop where
   pc : ∀ c, s.pc (genAgent r bx tx) = some c →
     (∃ pc, c = .ready pc ∧ l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) s.history = 0) ∨
-    c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ [] (fun _ => .ok (qB114 N E C A T r bx tx)) ∨
-    c = .ready (.ok (qB114 N E C A T r bx tx)) ∨
-    c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1, .noValue⟩ [] (fun _ => .ok (qB115 N E C A T r bx tx)) ∨
-    (c = .ready (.ok (qB115 N E C A T r bx tx)) ∧ RetBefore (genAgent r bx tx) r bx s.history s.history.length)
+    (c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 0, .noValue⟩ [] (fun _ => .ok (qB114 N E C A T r bx tx)) ∨
+      c = .ready (.ok (qB114 N E C A T r bx tx))) ∨
+    (c = .waiting ⟨genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1, .noValue⟩ [] (fun _ => .ok (qB115 N E C A T r bx tx)) ∨
+      (c = .ready (.ok (qB115 N E C A T r bx tx)) ∧ RetBefore (genAgent r bx tx) r bx s.history s.history.length))
   seg : ∀ n o, s.history[n]? = some o → isSegOf (genAgent r bx tx) o = Bool.true →
     ∃ m, (∃ pc, l.start (genAgent r bx tx) = some pc ∧ segN (genAgent r bx tx) (s.history.take n) = 0 ∧
         o = segOcc l (genAgent r bx tx) pc m) ∨
@@ -1452,14 +1452,14 @@ theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
             (genAgent r bx tx) pc s.mem := fun n o hn hge => by
         obtain ⟨rfl, rfl⟩ := getElem?_snoc_ge hge hn
         subst code; exact ⟨rfl, rfl⟩
-      rcases inv.pc _ atPC with ⟨pc0, e0, hs0, hz⟩ | e0 | e0 | e0 | ⟨e0, hret⟩
+      rcases inv.pc _ atPC with ⟨pc0, e0, hs0, hz⟩ | (e0 | e0) | (e0 | ⟨e0, hret⟩)
       · injection e0 with e0
         subst e0
         refine ⟨fun c hc => ?_, fun n o hn ho => ?_⟩
         · simp only [Function.update_self] at hc
           rcases genK23_startB_next_any plan env σ₀ hN hS hr h1 hbx htx hs0 s.mem with hf | hf <;>
             rw [hf] at hc <;> simp [Next.cursor] at hc
-          exact .inr (.inl hc.symm)
+          exact .inr (.inl (.inl hc.symm))
         · rcases Nat.lt_or_ge n s.history.length with hlt | hge
           · exact stage_seg_lt inv.seg hlt hn ho
           · obtain ⟨rfl, rfl⟩ := hnew n o hn hge
@@ -1470,7 +1470,7 @@ theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
         · simp only [Function.update_self] at hc
           rw [genK23_syncB114_return plan env σ₀ hr hbx htx s.mem] at hc
           simp [Next.cursor] at hc
-          exact .inr (.inr (.inr (.inl hc.symm)))
+          exact .inr (.inr (.inl hc.symm))
         · rcases Nat.lt_or_ge n s.history.length with hlt | hge
           · exact stage_seg_lt inv.seg hlt hn ho
           · obtain ⟨rfl, rfl⟩ := hnew n o hn hge
@@ -1491,12 +1491,11 @@ theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
         simp at ho; subst ho; simp [isSegOf, e]
       refine ⟨fun c hc => ?_, hseg hX⟩
       simp only [Function.update_of_ne hab] at hc
-      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h | h | h | ⟨h, hret⟩
+      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h | (h | ⟨h, hret⟩)
       · exact .inl ⟨pc0, e0, hs0, by rw [segN_append_nonseg hX]; exact hz⟩
       · exact .inr (.inl h)
       · exact .inr (.inr (.inl h))
-      · exact .inr (.inr (.inr (.inl h)))
-      · exact .inr (.inr (.inr (.inr ⟨h, hret.mono le_rfl (by simp)⟩)))
+      · exact .inr (.inr (.inr ⟨h, hret.mono le_rfl (by simp)⟩))
   | @fire b h t k final values atPC owned events =>
     have hh : final.history = s.history ++ (h :: t).map (.issued b) := fireGroup_history events
     have hX : ∀ o ∈ (h :: t).map (Occurrence.issued b), isSegOf (genAgent r bx tx) o = Bool.false := fun o ho => by
@@ -1507,13 +1506,13 @@ theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
     · subst e
       simp only [Function.update_self, Option.some.injEq] at hc
       subst hc
-      rcases inv.pc _ atPC with ⟨pc0, e0, -, -⟩ | e0 | e0 | e0 | ⟨e0, -⟩
+      rcases inv.pc _ atPC with ⟨pc0, e0, -, -⟩ | (e0 | e0) | (e0 | ⟨e0, -⟩)
       · cases e0
       · cases e0
-        exact .inr (.inr (.inl rfl))
+        exact .inr (.inl (.inr rfl))
       · cases e0
       · cases e0
-        refine .inr (.inr (.inr (.inr ⟨rfl, s.history.length, ?_, ?_⟩)))
+        refine .inr (.inr (.inr ⟨rfl, s.history.length, ?_, ?_⟩))
         · show s.history.length < final.history.length
           rw [hh]; simp
         · show (final.history[s.history.length]? >>= Occurrence.event?) = _
@@ -1523,25 +1522,23 @@ theorem StageInv.step {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
     · have hab : genAgent r bx tx ≠ b := fun h => e h.symm
       simp only [Function.update_of_ne hab] at hc
       show _ ∨ _
-      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | h' | h' | ⟨h', hret⟩
+      rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | (h' | ⟨h', hret⟩)
       · exact .inl ⟨pc0, e0, hs0, by show segN _ final.history = 0; rw [hh, segN_append_nonseg hX]; exact hz⟩
       · exact .inr (.inl h')
       · exact .inr (.inr (.inl h'))
-      · exact .inr (.inr (.inr (.inl h')))
-      · exact .inr (.inr (.inr (.inr ⟨h', by
+      · exact .inr (.inr (.inr ⟨h', by
           show RetBefore _ r bx final.history final.history.length
-          rw [hh]; exact hret.mono le_rfl (by simp)⟩)))
+          rw [hh]; exact hret.mono le_rfl (by simp)⟩))
   | deliver outstanding bound counter ordered disjointSignal access free =>
     rename_i pre post o b old
     have hX : ∀ o' ∈ [Occurrence.delivered o.owner o.transfer o.start], isSegOf (genAgent r bx tx) o' = Bool.false :=
       fun o' ho => by simp at ho; subst ho; rfl
     refine ⟨fun c hc => ?_, stage_seg_append inv.seg hX⟩
-    rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | h' | h' | ⟨h', hret⟩
+    rcases inv.pc c hc with ⟨pc0, e0, hs0, hz⟩ | h' | (h' | ⟨h', hret⟩)
     · exact .inl ⟨pc0, e0, hs0, by show segN _ (s.history ++ _) = 0; rw [segN_append_nonseg hX]; exact hz⟩
     · exact .inr (.inl h')
     · exact .inr (.inr (.inl h'))
-    · exact .inr (.inr (.inr (.inl h')))
-    · exact .inr (.inr (.inr (.inr ⟨h', hret.mono le_rfl (by simp)⟩)))
+    · exact .inr (.inr (.inr ⟨h', hret.mono le_rfl (by simp)⟩))
 
 /-- CANDIDATE (round 90, item 2). **The program-state invariant holds in every run.** -/
 theorem genK23_stageInv {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
