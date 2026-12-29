@@ -13,6 +13,31 @@ pins it for every thread `tx < 128`: the `tx ≥ N` branch is a copy of 91G's `g
 with the clause `K23S3PinF`, continued by 93E's `genK23S3_uwalk87`/`genK23S3_uwalk99`.
 `genK23S4_p87At`: a ready CTA 0 thread with `|k23Own4|` own entries is at a `K23P87` cursor, for
 every `tx < 128`.
+
+**§2–§3. The write footprint on the post cells.** `K23S4Tgt r`: the `rank_prefix_matrix` and
+channel-control cells of rank `r`. `genK23S4_wr`: a CTA 0 segment writes such a cell only in its
+thread's phase-2 share (`K23Sh2`), at `|k23Own4|` own entries (91G's case split of `genK23_cfg2` on
+91G's walk `genK23_walkPh2`). `k23S4_sh2_rpm`: a `rank_prefix_matrix` cell of `t`'s share is one `t`
+copies (`k23S2Own`).
+
+**§4. Step (c), the frame after the copy.** `genK23S4_inv`: in every run from the int32 range
+holding the counts `n`, under `K23Roster` and `K23RanksLe128`, a CTA 0 thread that has run its
+`DD:91` segment (`K23S4Done`) has its post cells (`K23S4Val`): the exact sums `∑ s' ≤ i, n s' r` in
+the `rank_prefix_matrix` cells `[i, r]` it copies and zero in the control cells it clears. Its own
+segment writes them (`k23S2_seg91_val`, the column read holding the sums by `genK23S3_ex`, thread
+`r` past `K23Pre87` by the CTA 0 barrier, `genK23S4_pre87`); later CTA 0 segments write only their
+own disjoint shares, CTA `bx ≥ 1` segments only local and `channel_prefix_matrix` cells
+(`genK23_seg_footI`), and events only `barrier_signal`, `per_rank_buffer`, `per_expert_buffer`
+(`genK23DR_evAcc`). `genK23S4_post_vals`: in a complete run in which every CTA 0 thread has at
+least `|k23Own4|` own entries, the second and third conjuncts of `K23ICta0Post` hold.
+
+**§5. Step (d), the error start.** `genK23S4_start`/`genK23S4_complete`: for a launch state with
+`N` ranks (`σ₀.numRanks = N`, which `toExecFrame` checks; 89A's `genK23_start_ok`), no CTA 0
+thread finishes with no own event, so a finished thread `tx < N` ran its `DD:91` segment or stopped
+at the `DD:72` load error.
+
+Not done: the `DD:72` load error, the `tx ≥ N` threads in a complete run, the `numRanks` conjunct
+of the post, and the twin of `k23Wrap_implementsAll_mapped` (see the hand-back).
 -/
 
 set_option linter.unusedSimpArgs false
@@ -584,10 +609,125 @@ theorem genK23S4_post_vals {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Si
       unfold Ops.fillOwner; have := Nat.mod_lt (Ops.flatIndex (view d reg [C, N]).extents [c, s] / (plan (view d reg [C, N])).2.2) (show 0 < 128 by norm_num); omega
     exact (hI d _ hd ht (hD d _ hd ht)).2 _ ⟨reg, hreg, hsh⟩
 
+/-! ## 5. Step (d): no error start when the launch state has `N` ranks -/
+
+/-- Before its first own event a CTA 0 thread is ready at its `.ok` start cursor or waiting. -/
+def K23S4Start (l : Dist.Launch (Except String Cursor)) (a : Agent) (c : Config (Except String Cursor)) : Prop :=
+  ownOf a c.trace = [] → (∃ p, l.start a = some (.ok p) ∧ c.pc a = some (.ready (.ok p))) ∨
+    ∃ h tl k, c.pc a = some (.waiting h tl k)
+
+/-- CANDIDATE. **Step (d), the error start.** For a launch state `σ₀` with `N` ranks (the condition
+`toExecFrame` checks, round 89A's `genK23_start_ok`), in every run from the int32 range a CTA 0
+thread with no own event is ready at its `.ok` start or waiting: its start cursor emits the `DD:61`
+arrival (`genK23_cta0_chain`), so it cannot finish with no own event. -/
+theorem genK23S4_start {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hσ : σ₀.numRanks = N) {σ : DistState} (hR : K23Range N E A B σ) {r tx : Nat} (hr : r < N) (htx : tx < 128) :
+    ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      K23S4Start (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) c := by
+  obtain ⟨p0, hs0⟩ := genK23_start_ok plan env σ₀ (A := A) hS hσ hr (by omega : 0 < N + 1) htx
+  have hstep : ∀ {xs s t ch}, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      step (genK23Launch plan env σ₀ N E C A T) s ch t →
+      K23S4Start (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) s →
+      K23S4Start (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) t := by
+    intro xs s t ch r0 st hI hnil
+    cases st with
+    | @segment a pc seg mem atPC code owner access success =>
+      have e0 : Machine.trace ⟨mem, s.history ++ [Occurrence.segment a (seg.reads s.mem) (seg.writes s.mem)], s.pending⟩ =
+          s.trace := k23S3_trace_seg _ _ rfl
+      have hnil' : ownOf (genAgent r 0 tx) s.trace = [] := by rw [← e0]; exact hnil
+      by_cases ea : a = genAgent r 0 tx
+      · subst ea
+        rcases hI hnil' with ⟨p, hs, hp⟩ | ⟨h, tl, k, hp⟩ <;> rw [atPC] at hp <;> cases hp
+        refine .inr ?_
+        have hc := (genK23_cta0_chain k23ScalarPin plan env σ₀ hS hr htx hs s.mem s.mem s.mem).1
+        refine ⟨⟨genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * N) 0, .noValue⟩, [],
+          fun _ => .ok (q61 (factFrame N E C A T r tx s.mem none)), ?_⟩
+        show Function.update s.pc (genAgent r 0 tx) _ (genAgent r 0 tx) = _
+        rw [Function.update_self, hc]
+        rfl
+      · rcases hI hnil' with ⟨p, hs, hp⟩ | ⟨h, tl, k, hp⟩
+        · exact .inl ⟨p, hs, by simpa [Function.update_of_ne (Ne.symm ea)] using hp⟩
+        · exact .inr ⟨h, tl, k, by simpa [Function.update_of_ne (Ne.symm ea)] using hp⟩
+    | @fire b h tl k final values atPC owned events =>
+      obtain ⟨hh, -⟩ := FireGroup.k23Shape events
+      have htr : Machine.trace final = s.trace ++ (h :: tl).map (fun x => (x.actor, x.event)) := by
+        rw [Machine.trace, hh, List.filterMap_append]
+        simp [Machine.trace, Occurrence.event?, List.filterMap_map]
+      have hnil' : ownOf (genAgent r 0 tx) (s.trace ++ (h :: tl).map (fun x => (x.actor, x.event))) = [] := by
+        rw [← htr]; exact hnil
+      rw [ownOf_append, List.append_eq_nil_iff] at hnil'
+      by_cases eb : b = genAgent r 0 tx
+      · subst eb
+        exfalso
+        have hw := owned h (List.mem_cons_self ..)
+        have : (h.actor, h.event) ∈ ownOf (genAgent r 0 tx) ((h :: tl).map fun x => (x.actor, x.event)) :=
+          List.mem_filter.2 ⟨List.mem_cons_self .., by simpa [genAgent, Agent.within] using hw⟩
+        rw [hnil'.2] at this; cases this
+      · rcases hI hnil'.1 with ⟨p, hs, hp⟩ | ⟨h', tl', k', hp⟩
+        · exact .inl ⟨p, hs, by simpa [Function.update_of_ne (Ne.symm eb)] using hp⟩
+        · exact .inr ⟨h', tl', k', by simpa [Function.update_of_ne (Ne.symm eb)] using hp⟩
+    | deliver outstanding =>
+      rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding; simp at outstanding
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      K23S4Start (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) s →
+      K23S4Start (genK23Launch plan env σ₀ N E C A T) (genAgent r 0 tx) f := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih => exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st) (hstep r0 st h0)
+  intro sched c run
+  exact H run [] (.nil _) (fun _ => .inl ⟨p0, hs0, by simp [Launch.initial, hs0]⟩)
+
+/-- CANDIDATE. **Step (d) for a complete run, with the error start excluded**: for a launch state
+with `N` ranks, every CTA 0 thread `tx < N` of a complete run from the int32 range ran its
+`DD:91`–`DD:97` segment (more than `|k23Own4|` own entries) or finished at the `DD:72` load error
+(round 93E's `genK23S3_complete` without its first case). -/
+theorem genK23S4_complete {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hσ : σ₀.numRanks = N) {σ : DistState} (hR : K23Range N E A B σ)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hc : Complete f) {r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) :
+    (ownOf (genAgent r 0 tx) f.trace).length + 2 = (k23Own3 N E r tx).length ∨
+    (k23Own4 N E r tx).length < (ownOf (genAgent r 0 tx) f.trace).length := by
+  rcases genK23S3_complete plan env σ₀ hN hS hP hNE hR run hc hr htx hlt with h | h | h
+  · exfalso
+    rcases genK23S4_start plan env σ₀ hN hS hσ hR hr htx _ _ run (List.length_eq_zero_iff.1 h) with
+      ⟨p, -, hp⟩ | ⟨h', tl, k, hp⟩ <;> rw [hc.1] at hp <;> cases hp
+  · exact .inl h
+  · exact .inr h
+
 end Inv
 
-#print axioms genK23S4_seg_keep
-#print axioms genK23S4_pre87
-#print axioms k23S4_sh2_rpm
+/-! ## Axioms -/
+
+#axiomsClean genK23S4_uwalk_ge
+#axiomsClean genK23S4_walk
+#axiomsClean genK23S4_split
+#axiomsClean genK23S4_p87At
+#axiomsClean k23S4_ph1
+#axiomsClean k23S4_ph2
+#axiomsClean k23S4_loc
+#axiomsClean genK23S4_wr
+#axiomsClean k23S4_sh2_rpm
+#axiomsClean k23S4_clr_sh2
+#axiomsClean k23S4_sh2_space
+#axiomsClean k23S4_clr_tgt
+#axiomsClean k23S4_rpm_tgt
+#axiomsClean k23S4_val_cells
+#axiomsClean genK23S4_pre87
+#axiomsClean genK23S4_seg_keep
+#axiomsClean k23S4_tgt_ne
+#axiomsClean genK23S4_fire_keep
+#axiomsClean genK23S4_inv_step
+#axiomsClean genK23S4_inv
+#axiomsClean k23S4_own_lt
+#axiomsClean genK23S4_post_vals
+#axiomsClean genK23S4_start
+#axiomsClean genK23S4_complete
+#print axioms genK23S4_inv
+#print axioms genK23S4_post_vals
+#print axioms genK23S4_complete
+#print axioms genK23S4_p87At
 
 end VeriTile.Bench.DeepEP.GeneratedK23
