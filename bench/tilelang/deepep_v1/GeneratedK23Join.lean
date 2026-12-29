@@ -1,5 +1,5 @@
 import bench.tilelang.deepep_v1.GeneratedK23Frame
-import bench.tilelang.deepep_v1.GeneratedK23TailDrf5
+import bench.tilelang.deepep_v1.GeneratedK23TailDrf6
 import bench.tilelang.deepep_v1.GeneratedK23Roster0
 import bench.tilelang.deepep_v1.GeneratedK23Impl2
 import bench.tilelang.deepep_v1.GeneratedK23Complete
@@ -10,7 +10,7 @@ UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed sta
 frozen definition, and changes no earlier statement: every theorem here is new, and every name
 starts with `genK23J`.
 
-This module imports 89A's `GeneratedK23Frame` together with the 89B (`TailDrf`–`TailDrf5`),
+This module imports 89A's `GeneratedK23Frame` together with the 89B (`TailDrf`–`TailDrf6`),
 89D (`Roster`, `Roster0`) and 89E (`Impl2`, with 89C and 89F under it) modules. It builds only
 because 89A's `k23_step_trace` is now `k23_step_traceA` (89C's name is kept).
 

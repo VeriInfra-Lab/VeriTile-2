@@ -448,7 +448,7 @@ theorem genK23_exA_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
 
 /-- Round 89A. A step appends to the history; each new occurrence is a delivery or belongs to
 the stepping agent. -/
-theorem k23_step_hist {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
+theorem k23_step_histA {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
     ∃ ext, t.history = s.history ++ ext ∧
       ∀ o ∈ ext, o.program? = none ∨ ∃ b, ch = .agent b ∧ o.program? = some b := by
   cases st with
@@ -460,7 +460,7 @@ theorem k23_step_hist {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (
 
 theorem k23_step_traceA {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} (st : step l s ch t) :
     ∃ ext, t.trace = s.trace ++ ext := by
-  obtain ⟨ext, he, -⟩ := k23_step_hist st
+  obtain ⟨ext, he, -⟩ := k23_step_histA st
   refine ⟨ext.filterMap Occurrence.event?, ?_⟩
   show t.history.filterMap _ = s.history.filterMap _ ++ _
   rw [he, List.filterMap_append]
@@ -507,7 +507,7 @@ theorem genK23_linkB_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
       apply List.ne_nil_of_mem (a := (h.actor, h.event))
       rw [htr, ownOf_append]
       simp [ownOf, hact]
-  · obtain ⟨ext, he, hext⟩ := k23_step_hist st
+  · obtain ⟨ext, he, hext⟩ := k23_step_histA st
     rcases inv with ⟨h1, h2⟩ | h2 | h3
     · refine .inl ⟨fun o ho => ?_, fun k => (genK23_exA_step plan env σ₀ hN r0 st hc k).trans (h2 k)⟩
       rw [he] at ho
@@ -1059,7 +1059,7 @@ theorem genK23_linkB_N2 (e : Dist.Launch Unit) (σ₀ : DistState) (hσ : σ₀.
 #axiomsClean exA_acc
 #axiomsClean genK23_thread_eq
 #axiomsClean genK23_exA_step
-#axiomsClean k23_step_hist
+#axiomsClean k23_step_histA
 #axiomsClean k23_step_traceA
 #axiomsClean k23_step_pc_ne
 #axiomsClean genK23_linkB_step
