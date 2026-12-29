@@ -2,7 +2,7 @@ import bench.tilelang.tutorials.T04_local.Correct
 import bench.dist.tutorials.T04.Proofs.LocalHelpers
 
 /-! Closed zero-binder concrete witnesses and negative-control witnesses for T04 single-GPU
-TileLang local kernels K5, K7, and K9 (#2587 Part 3B).
+TileLang local kernels K5, K7, K8, and K9 (#2587).
 
 Covers:
 1. K5 (`ceil_div_kernel`):
@@ -19,7 +19,19 @@ Covers:
      writes `GatherIndex[2] = 2` and leaves `GatherIndex[0] = 88 ≠ 2`.
    - Negative control 2: `gather_index_neg_no_topk_div` at `offset = 5` (`s = 2`) writes
      `GatherIndex[0] = 5 ≠ 2`.
-3. K9 (`dequant_kernel`):
+3. K8 (`quant_kernel`):
+   - 2×4 (`M = 2`, `N = 4`, `FP8_GSIZE = 2`, `NUM_GROUPS = 2`) on padded `GRID_M = 3`,
+     `SCALE_ROWS = 3` reversed-schedule witness in exact reals (`RoundingModel.triv`), with
+     `Input = [[224, -448, 112, 224], [-448, 0, 224, -896]]`: exact `OutScale = [[1, 1/2], [1, 2]]`,
+     exact `Out = [[224, -448, 224, 448], [-448, 0, 112, -448]]`, and preserved guard-row sentinels
+     `OutScale[4] = 77`, `OutScale[5] = 88`, `Out[8] = 99`, `Other[0] = 42`.
+   - Negative control 1a: `quant_neg_drop_scale_row_guard` at padded CTA `(2, 0)` with
+     `SCALE_ROWS = 2` returns `.error "element index outside region"`.
+   - Negative control 1b: `quant_neg_drop_scale_row_guard` at padded CTA `(2, 0)` with guard-padded
+     `SCALE_ROWS = 3` overwrites guard sentinel `OutScale[4] = 77` with `0`.
+   - Negative control 2: `quant_neg_no_fp8_max_inv` at CTA `(0, 0)` writes `OutScale[0] = 448 ≠ 1`
+     and `Out[1] = -1 ≠ -448`.
+4. K9 (`dequant_kernel`):
    - 2×4 (`M = 2`, `N = 4`, `FP8_GSIZE = 2`, `NUM_GROUPS = 2`) reversed-schedule witness in exact
      reals (`RoundingModel.triv`), exact outputs `[[1, -2, 18, 24], [2, 10, -0.5, 1]]` and
      preserved exterior sentinels `Out[8] = 77`, `Other[0] = 42`.
@@ -222,6 +234,179 @@ theorem witness_k7_neg_no_topk_div :
     (k7State_scat ⟨5, by decide⟩)
   exact ⟨sBad, hr, by simpa using hval, by simpa using hne⟩
 
+/-! ### K8 concrete witnesses -/
+
+private def k8Inp : Fin 2 → Fin 4 → ℝ
+  | ⟨0, _⟩, ⟨0, _⟩ => 224
+  | ⟨0, _⟩, ⟨1, _⟩ => -448
+  | ⟨0, _⟩, ⟨2, _⟩ => 112
+  | ⟨0, _⟩, ⟨3, _⟩ => 224
+  | ⟨1, _⟩, ⟨0, _⟩ => -448
+  | ⟨1, _⟩, ⟨1, _⟩ => 0
+  | ⟨1, _⟩, ⟨2, _⟩ => 224
+  | ⟨1, _⟩, ⟨3, _⟩ => -896
+
+private noncomputable def k8State : DistState :=
+  { DistState.single default with
+    cell := fun a =>
+      if a = addr `Input 0 then .of .bf16 (some 224)
+      else if a = addr `Input 1 then .of .bf16 (some (-448))
+      else if a = addr `Input 2 then .of .bf16 (some 112)
+      else if a = addr `Input 3 then .of .bf16 (some 224)
+      else if a = addr `Input 4 then .of .bf16 (some (-448))
+      else if a = addr `Input 5 then .of .bf16 (some 0)
+      else if a = addr `Input 6 then .of .bf16 (some 224)
+      else if a = addr `Input 7 then .of .bf16 (some (-896))
+      else if a = addr `OutScale 4 then .of .fp32 (some 77)
+      else if a = addr `OutScale 5 then .of .fp32 (some 88)
+      else if a = addr `Out 8 then .of .fp32 (some 99)
+      else if a = addr `Other 0 then .of .fp32 (some 42)
+      else .of .fp32 (some 0) }
+
+private theorem k8State_inp (r : Fin 2) (c : Fin 4) :
+    k8State.cell (addr `Input (r.val * 4 + c.val)) = .of .bf16 (some (k8Inp r c)) := by
+  fin_cases r <;> fin_cases c <;> simp [k8State, k8Inp, ne_addr_off]
+
+private theorem k8_sup2 (a b : ℝ) :
+    k8GroupAbsmax (G := 2) (by decide) ![a, b] = max |a| |b| := by
+  unfold k8GroupAbsmax
+  have hu : (Finset.univ : Finset (Fin 2)) = {0, 1} := by decide
+  rw [hu, Finset.sup'_insert, Finset.sup'_singleton]
+  simp [max_comm]
+
+/-- Closed 2×4 (`M = 2`, `N = 4`, `FP8_GSIZE = 2`, `NUM_GROUPS = 2`) on padded `GRID_M = 3`,
+`SCALE_ROWS = 3` reversed-schedule witness for repaired K8 `quant_kernel` in exact reals
+(`RoundingModel.triv`; no floating-point or FP8 E4M3 claim):
+exact `OutScale = [[1, 1/2], [1, 2]]`, exact `Out = [[224, -448, 224, 448], [-448, 0, 112, -448]]`,
+and preserved guard-row sentinels `OutScale[4] = 77`, `OutScale[5] = 88`, `Out[8] = 99`,
+`Other[0] = 42`. -/
+theorem witness_k8_quant_reversed :
+    let rev : List (Fin 3 × Fin 2) :=
+      [(2, 1), (2, 0), (1, 1), (1, 0), (0, 1), (0, 0)]
+    ∃ sFinal,
+      runExecSchedule2D .triv noGemm (k8QuantBound 2 4 2 2 3 3) rev k8State = .ok sFinal ∧
+      sFinal.cell (addr `OutScale 0) = .of .fp32 (some 1) ∧
+      sFinal.cell (addr `OutScale 1) = .of .fp32 (some (1 / 2)) ∧
+      sFinal.cell (addr `OutScale 2) = .of .fp32 (some 1) ∧
+      sFinal.cell (addr `OutScale 3) = .of .fp32 (some 2) ∧
+      sFinal.cell (addr `Out 0) = .of .fp32 (some 224) ∧
+      sFinal.cell (addr `Out 1) = .of .fp32 (some (-448)) ∧
+      sFinal.cell (addr `Out 2) = .of .fp32 (some 224) ∧
+      sFinal.cell (addr `Out 3) = .of .fp32 (some 448) ∧
+      sFinal.cell (addr `Out 4) = .of .fp32 (some (-448)) ∧
+      sFinal.cell (addr `Out 5) = .of .fp32 (some 0) ∧
+      sFinal.cell (addr `Out 6) = .of .fp32 (some 112) ∧
+      sFinal.cell (addr `Out 7) = .of .fp32 (some (-448)) ∧
+      sFinal.cell (addr `OutScale 4) = k8State.cell (addr `OutScale 4) ∧
+      sFinal.cell (addr `OutScale 5) = k8State.cell (addr `OutScale 5) ∧
+      sFinal.cell (addr `Out 8) = k8State.cell (addr `Out 8) ∧
+      sFinal.cell (addr `Other 0) = k8State.cell (addr `Other 0) := by
+  intro rev
+  have hnd : rev.Nodup := by decide
+  have hcov : ∀ rg : Fin 3 × Fin 2, rg ∈ rev := by
+    intro ⟨r, g⟩; fin_cases r <;> fin_cases g <;> simp [rev]
+  obtain ⟨sFinal, hr, ho, hs, hf⟩ := k8_quant_grid_triv noGemm 2 4 2 2 3 3
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    k8Inp rev hnd hcov k8State (by decide) k8State_inp
+  have hvec00 : (fun j : Fin 2 => k8Inp 0 ⟨0 * 2 + j.val, by omega⟩) = ![224, -448] := by
+    funext j; fin_cases j <;> rfl
+  have hvec01 : (fun j : Fin 2 => k8Inp 0 ⟨1 * 2 + j.val, by omega⟩) = ![112, 224] := by
+    funext j; fin_cases j <;> rfl
+  have hvec10 : (fun j : Fin 2 => k8Inp 1 ⟨0 * 2 + j.val, by omega⟩) = ![-448, 0] := by
+    funext j; fin_cases j <;> rfl
+  have hvec11 : (fun j : Fin 2 => k8Inp 1 ⟨1 * 2 + j.val, by omega⟩) = ![224, -896] := by
+    funext j; fin_cases j <;> rfl
+  have hs00 : k8QuantScaleSpec (G := 2) (by decide) ![224, -448] = 1 := by
+    rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
+  have hs01 : k8QuantScaleSpec (G := 2) (by decide) ![112, 224] = 1 / 2 := by
+    rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
+  have hs10 : k8QuantScaleSpec (G := 2) (by decide) ![-448, 0] = 1 := by
+    rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
+  have hs11 : k8QuantScaleSpec (G := 2) (by decide) ![224, -896] = 2 := by
+    rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
+  refine ⟨sFinal, hr, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simpa [hvec00, hs00] using hs 0 0
+  · simpa [hvec01, hs01] using hs 0 1
+  · simpa [hvec10, hs10] using hs 1 0
+  · simpa [hvec11, hs11] using hs 1 1
+  · rw [ho 0 0]; simp only [k8QuantOutSpec, hvec00, hs00]; norm_num
+  · rw [ho 0 1]; simp only [k8QuantOutSpec, hvec00, hs00]; norm_num
+  · rw [ho 0 2]; simp only [k8QuantOutSpec, hvec01, hs01]; norm_num
+  · rw [ho 0 3]; simp only [k8QuantOutSpec, hvec01, hs01]; norm_num
+  · rw [ho 1 0]; simp only [k8QuantOutSpec, hvec10, hs10]; norm_num
+  · rw [ho 1 1]; simp only [k8QuantOutSpec, hvec10, hs10]; norm_num
+  · rw [ho 1 2]; simp only [k8QuantOutSpec, hvec11, hs11]; norm_num
+  · rw [ho 1 3]; simp only [k8QuantOutSpec, hvec11, hs11]; norm_num
+  · exact hf (addr `OutScale 4) rfl
+      (fun r c => ne_addr_reg 4 (r.val * 4 + c.val) (DSL.atomicName_toString_ne : (`OutScale).toString ≠ (`Out).toString))
+      (fun r g h => by have := congrArg Addr.offset h; simp [addr] at this; fin_cases r <;> fin_cases g <;> omega)
+  · exact hf (addr `OutScale 5) rfl
+      (fun r c => ne_addr_reg 5 (r.val * 4 + c.val) (DSL.atomicName_toString_ne : (`OutScale).toString ≠ (`Out).toString))
+      (fun r g h => by have := congrArg Addr.offset h; simp [addr] at this; fin_cases r <;> fin_cases g <;> omega)
+  · exact hf (addr `Out 8) rfl
+      (fun r c h => by have := congrArg Addr.offset h; simp [addr] at this; fin_cases r <;> fin_cases c <;> omega)
+      (fun r g => ne_addr_reg 8 (r.val * 2 + g.val) (DSL.atomicName_toString_ne : (`Out).toString ≠ (`OutScale).toString))
+  · exact hf (addr `Other 0) rfl
+      (fun r c => ne_addr_reg 0 (r.val * 4 + c.val) (DSL.atomicName_toString_ne : (`Other).toString ≠ (`Out).toString))
+      (fun r g => ne_addr_reg 0 (r.val * 2 + g.val) (DSL.atomicName_toString_ne : (`Other).toString ≠ (`OutScale).toString))
+
+/-- Closed negative-control witness 1a for K8: `quant_neg_drop_scale_row_guard` at padded CTA
+`(2, 0)` with exact `SCALE_ROWS = M = 2` fails with `"element index outside region"`. -/
+theorem witness_k8_neg_drop_scale_row_guard_oob :
+    (k8QuantNegDropScaleRowGuardBound 2 4 2 2 3 2).execCta .triv noGemm ⟨0, [2, 0]⟩ k8State =
+      .error "element index outside region" :=
+  k8_quant_neg_drop_scale_row_guard_oob_fails .triv noGemm 2 4 2 2 3
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) k8State (by decide) ⟨2, by decide⟩ (by decide) ⟨0, by decide⟩
+
+/-- Closed negative-control witness 1b for K8: `quant_neg_drop_scale_row_guard` at padded CTA
+`(2, 0)` with guard-padded `SCALE_ROWS = 3` clobbers guard sentinel `OutScale[4] = 77` to `0`. -/
+theorem witness_k8_neg_drop_scale_row_guard_clobber :
+    ∃ sBad, (k8QuantNegDropScaleRowGuardBound 2 4 2 2 3 3).execCta .triv noGemm ⟨0, [2, 0]⟩ k8State = .ok sBad ∧
+      sBad.cell (addr `OutScale 4) = .of .fp32 (some 0) ∧
+      sBad.cell (addr `OutScale 4) ≠ k8State.cell (addr `OutScale 4) := by
+  have hsi : ∀ k m, addr `OutScale k ≠ addr `Input m := fun k m =>
+    ne_addr_reg k m (DSL.atomicName_toString_ne : (`OutScale).toString ≠ (`Input).toString)
+  have hguard : k8State.cell (addr `OutScale (2 * 2 + 0)) ≠ .of .fp32 (some 0) := by
+    simp only [k8State, hsi, ↓reduceIte]
+    intro h
+    have hv := congrArg (fun c : MemCell => c.readAs .fp32) h
+    simp [MemCell.readAs, MemCell.of, Option.some.injEq] at hv
+    norm_num at hv
+  exact k8_quant_neg_drop_scale_row_guard_clobbers_guard noGemm 2 4 2 2 3 3
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) k8State (by decide) ⟨2, by decide⟩ (by decide)
+    ⟨0, by decide⟩ hguard
+
+/-- Closed negative-control witness 2 for K8: `quant_neg_no_fp8_max_inv` at CTA `(0, 0)` writes
+`OutScale[0] = 448 ≠ 1` and `Out[1] = -1 ≠ -448`. -/
+theorem witness_k8_neg_no_fp8_max_inv :
+    ∃ sBad, (k8QuantNegNoFp8MaxInvBound 2 4 2 2 3 3).execCta .triv noGemm ⟨0, [0, 0]⟩ k8State = .ok sBad ∧
+      sBad.cell (addr `OutScale 0) = .of .fp32 (some 448) ∧
+      sBad.cell (addr `OutScale 0) ≠ .of .fp32 (some 1) ∧
+      sBad.cell (addr `Out 1) = .of .fp32 (some (-1)) ∧
+      sBad.cell (addr `Out 1) ≠ .of .fp32 (some (-448)) := by
+  have hIn00 : ∀ j : Fin 2, k8State.cell (addr `Input (0 * 4 + 0 * 2 + j.val)) =
+      .of .bf16 (some (k8Inp 0 ⟨0 * 2 + j.val, by omega⟩)) := fun j => by
+    simpa [Nat.add_assoc] using k8State_inp 0 ⟨0 * 2 + j.val, by omega⟩
+  obtain ⟨sBad, hr, hscEq, hscNe, hoEq, hoNe⟩ :=
+    k8_quant_neg_no_fp8_max_inv_disagrees noGemm 2 4 2 2 3 3
+      (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+      k8State (by decide) k8Inp 0 0 1 (by norm_num [k8Inp]) hIn00
+  have hvec : (fun j : Fin 2 => k8Inp 0 ⟨0 * 2 + j.val, by omega⟩) = ![224, -448] := by
+    funext j; fin_cases j <;> rfl
+  have habs : k8GroupAbsmax (G := 2) (by decide) ![224, -448] = 448 := by
+    rw [k8_sup2]; norm_num
+  have hsc : k8QuantScaleSpec (G := 2) (by decide) ![224, -448] = 1 := by
+    rw [k8QuantScaleSpec, habs, k8Fp8MaxInv]; norm_num
+  refine ⟨sBad, hr, ?_, ?_, ?_, ?_⟩
+  · rw [hscEq]; simp only [hvec, habs]
+  · simpa [hvec, hsc] using hscNe
+  · rw [hoEq]; simp only [hvec, habs]; norm_num
+  · simpa [k8QuantOutSpec, hvec, hsc] using hoNe
+
 /-! ### K9 concrete witnesses -/
 
 private def k9Inp : Fin 2 → Fin 4 → ℝ
@@ -355,6 +540,10 @@ theorem witness_k9_neg_no_scale :
 #axiomsClean witness_k7_gather_index_reversed
 #axiomsClean witness_k7_neg_drop_row_start
 #axiomsClean witness_k7_neg_no_topk_div
+#axiomsClean witness_k8_quant_reversed
+#axiomsClean witness_k8_neg_drop_scale_row_guard_oob
+#axiomsClean witness_k8_neg_drop_scale_row_guard_clobber
+#axiomsClean witness_k8_neg_no_fp8_max_inv
 #axiomsClean witness_k9_dequant_reversed
 #axiomsClean witness_k9_neg_wrong_group
 #axiomsClean witness_k9_neg_no_scale
@@ -388,6 +577,30 @@ info: Trust assumptions used by witness_k7_neg_no_topk_div:
   none
 -/
 #guard_msgs in #print_trust_assumptions witness_k7_neg_no_topk_div
+
+/--
+info: Trust assumptions used by witness_k8_quant_reversed:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_k8_quant_reversed
+
+/--
+info: Trust assumptions used by witness_k8_neg_drop_scale_row_guard_oob:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_k8_neg_drop_scale_row_guard_oob
+
+/--
+info: Trust assumptions used by witness_k8_neg_drop_scale_row_guard_clobber:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_k8_neg_drop_scale_row_guard_clobber
+
+/--
+info: Trust assumptions used by witness_k8_neg_no_fp8_max_inv:
+  none
+-/
+#guard_msgs in #print_trust_assumptions witness_k8_neg_no_fp8_max_inv
 
 /--
 info: Trust assumptions used by witness_k9_dequant_reversed:
