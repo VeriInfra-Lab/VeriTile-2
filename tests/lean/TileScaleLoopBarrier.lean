@@ -1242,8 +1242,8 @@ private def constIdUnderGroupCondBody : List Statement :=
 #guard checkLoopBarriers k25SenderSpec k25OuterCtaInGroupSpecBody == .error ctaBarrierInGroupSpecRefusal
 -- R1(d) guards (3 probes: bare, `while True`, appended to `k25Outer`)
 #guard checkLoopBarriers defaultSpec divReturnBareBody == .error returnInCheckedBodyRefusal
-#guard checkLoopBarriers defaultSpec divWhileSyncThenReturnBody == .error returnInCheckedBodyRefusal
-#guard checkLoopBarriers k25SenderSpec k25OuterTrailingReturnBody == .error returnInCheckedBodyRefusal
+#guard checkLoopBarriers defaultSpec divWhileSyncThenReturnBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers k25SenderSpec k25OuterTrailingReturnBody == .error divergentBarrierRefusal
 -- R1(e) guards (`break` inside `.role` reaches enclosing loop divergence check)
 #guard checkLoopBarriers defaultSpec divWhileSyncThenRoleBreakBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers k25SenderSpec k25OuterRoleBreakBody == .error divergentBarrierRefusal
@@ -1336,7 +1336,7 @@ theorem divReturnBare_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' 
 theorem k25OuterTrailingReturn_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
     ¬ Run (execBarrierReading ctx k25SenderSpec k25OuterTrailingReturnBody K).toReading
       s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
-  divergent_body_no_sync_run ctx k25SenderSpec k25OuterTrailingReturnBody K returnInCheckedBodyRefusal
+  divergent_body_no_sync_run ctx k25SenderSpec k25OuterTrailingReturnBody K divergentBarrierRefusal
     (by decide +kernel) s s' _ ex
 
 -- R1(e) reading-level refusals
