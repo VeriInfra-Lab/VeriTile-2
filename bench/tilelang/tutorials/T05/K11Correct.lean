@@ -27,7 +27,8 @@ shared per-agent TileScale front end (`Scale.ScaleArgs.ofProgram`, `Scale.Nested
   admitted system-scope `T.wait_eq` (`scope="sys", semantics="acquire"`) and `T.st`
   (`scope="sys", sem="release"`) around `T.sync_threads()`. Lowered via `Scale.ScaleArgs.ofProgram`
   and `Scale.Nested.threadLaunchAt` wrapped with `ReachWrap.wrapLaunch` (zero bench-local AST
-  lowering).
+  lowering; the bench only extracts `k11RawBody` and prepends the two cut declarations
+  `MemCut.declareRanks 3` and `SyncCut.declareThreads 128`).
 - **Reduced geometry & full CTA barrier execution:** 3-rank intra-node barrier
   (`LOCAL_WORLD_SIZE = 3`, `SIGNAL_VALUE = 1`, `RESET_VALUE = 0`, `THREADS = 128`,
   `reach := .global`), single round from zeroed flags (`K11FreshFlags init`). All 384 thread actors
@@ -39,10 +40,10 @@ shared per-agent TileScale front end (`Scale.ScaleArgs.ofProgram`, `Scale.Nested
   - `T.sync_threads()` is lowered through `Scale.SyncCut` (D8 `TileLangSync.blockBarrier`), whose
     memory ordering rests on registered assumption **A5(a)** (`tilescale_barrier_orders_memory`).
   - `K11FreshFlags` and `K11FlagsZero` both state `∀ r p : Fin 3, cell (flagAddr r p) = .of .nat 0`;
-    the non-trivial barrier guarantee is carried by `k11_hb_arrival_before_acquire` (every arrival
-    release happens-before every acquire wait and reset) and `k11_hb_cta_join` (every arrival
-    release on rank `src` happens-before every thread `tx < 128`'s `T.sync_threads()` return on
-    rank `dst`).
+    the non-trivial barrier guarantee is carried by `k11_hb_arrival_before_acquire` (per pair:
+    rank `src`'s arrival release to `flagAddr dst src` happens-before rank `dst`'s acquire wait on
+    that same flag and its reset) and `k11_hb_cta_join` (every arrival release on rank `src`
+    happens-before every thread `tx < 128`'s `T.sync_threads()` return on rank `dst`).
 - **Three single-change AST negative controls directly on `K11AtomicCasBarrier.program`:**
   1. `k11_neg_scope_gpu`: mutating every `scope="sys"` → `scope="gpu"` directly in `k11Spec`
      produces a reachable S4 `DataRace` (`¬ DRF`) on `symm_flag`.

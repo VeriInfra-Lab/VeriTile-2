@@ -12,6 +12,8 @@ Protocol-1 distributed GPU batch for the project-authored TileScale port of Tuto
 
 ## Proved Lean theorems vs GPU batch geometry
 
+> **Note (#3092):** PR #3092 superseded the `Common.lean` proofs listed below, migrating `K10Correct.lean` onto the shared per-agent front end (`Scale.Nested.threadLaunchAt` + `ReachWrap.wrapLaunch`) with symbolic bounded `int32` inputs, real S4 read+write footprints, `k10_soundLaunch`, and `k10_post` linked to `k10_ringAccum_eq_sum` (see `bench/tilelang/tutorials/T05/REPORT.md`).
+
 The AST-derived S4 proofs live in `bench/tilelang/tutorials/T05/K10Correct.lean` (built on the verbatim quotation in `bench/tilelang/tutorials/T05/References/K10RingReduce.lean`):
 
 - **Standalone arithmetic lemmas (not linked to the AST/quotation):** `k10_ringShard_bijective`, `k10_ringAccum_eq_sum` (about the Lean function `k10RingAccum` for arbitrary `num_splits >= 1`; they do not cover the lowered port).

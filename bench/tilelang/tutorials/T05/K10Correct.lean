@@ -24,7 +24,8 @@ Proves:
 - **Project-authored port & shared per-agent front end:** `References.K10RingReduce.program` mirrors
   repaired Triton-distributed T05 `kernel_ring_reduce` (`05-intra-node-reduce-scatter-fixed.py`).
   Lowered via `Scale.ScaleArgs.ofProgram` and `Scale.Nested.threadLaunchAt` wrapped with
-  `ReachWrap.wrapLaunch` (zero bench-local AST lowering).
+  `ReachWrap.wrapLaunch` (zero bench-local AST lowering; the bench only extracts the kernel body
+  `k10KernelBody`).
 - **Reduced geometry & `dtype` specialization:** 3-rank cyclic ring (`NUM_SPLITS = 3`,
   `M_PER_RANK = 2`, `N = 2`, `BLOCK_M = 1`, `BLOCK_N = 2`, `THREADS = 2`, `BEGIN_OFFSET = 0`,
   `reach := .global`); 3 ranks × 2 CTAs × 2 threads = 12 thread actors `.thread ⟨r, [pid]⟩ 0 tx`,
