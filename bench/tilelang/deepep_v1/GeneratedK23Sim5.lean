@@ -565,4 +565,172 @@ theorem genK23S5_complete_lt {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23
 
 end Ld
 
+/-! ## 4. The CTA 0 threads `tx ≥ N`, and `hdone` -/
+
+section Ge
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE. 93E's `genK23S3_none` for every CTA 0 thread `tx < 128`, on 94E's pinned walk
+(`genK23S4_split`): a finished thread has no own entries, `|k23Own3| - 2`, or more than `|k23Own4|`. -/
+theorem genK23S5_none {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) {σ : DistState} (hR : K23Range N E A B σ)
+    {r tx : Nat} (hr : r < N) (htx : tx < 128) :
+    ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      c.pc (genAgent r 0 tx) = none →
+      (ownOf (genAgent r 0 tx) c.trace).length = 0 ∨
+      (ownOf (genAgent r 0 tx) c.trace).length + 2 = (k23Own3 N E r tx).length ∨
+      (k23Own4 N E r tx).length < (ownOf (genAgent r 0 tx) c.trace).length := by
+  let I : Config (Except String Cursor) → Prop := fun c => c.pc (genAgent r 0 tx) = none →
+      (ownOf (genAgent r 0 tx) c.trace).length = 0 ∨
+      (ownOf (genAgent r 0 tx) c.trace).length + 2 = (k23Own3 N E r tx).length ∨
+      (k23Own4 N E r tx).length < (ownOf (genAgent r 0 tx) c.trace).length
+  have hstep : ∀ {xs s t ch}, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      step (genK23Launch plan env σ₀ N E C A T) s ch t → I s → I t := by
+    intro xs s t ch r0 st hI hnone
+    cases st with
+    | @segment a pc seg mem atPC code owner access success =>
+      subst code
+      rw [k23S3_trace_seg (s := s) mem (Occurrence.segment _ _ _) rfl]
+      by_cases ea : a = genAgent r 0 tx
+      · subst ea
+        have hfin := k23S3_cursor_none (by simpa using hnone)
+        obtain ⟨done, y, rest, e1, e2, hcase⟩ := genK23S4_split plan env σ₀ hN hS hP hNE hR r0 hr htx
+        rcases hcase with ⟨pc', h1, w⟩ | ⟨h, k, h1, -⟩ | h1 <;> rw [atPC] at h1 <;> cases h1
+        have hG := genK23_hG_range plan env σ₀ hS hP hNE hR (genK23_restCol _ _ _ hN) (genK23_restColG _ _ _ hN)
+          r tx hr htx _ _ r0
+        cases w with
+        | cons hq hni hh tail =>
+          obtain ⟨e, k, he, -⟩ := hh s.mem hG; rw [he] at hfin; cases hfin
+        | stop hq hf =>
+          have hlen := congrArg List.length e1
+          rw [e2]
+          have h2 : (k23Seg87 r tx).length = 2 := rfl
+          simp only [k23Own5, k23Own4, List.length_append, List.length_cons, List.length_singleton,
+            List.length_nil, h2] at hlen hq ⊢
+          rcases hq.2 s.mem hG hfin with h1 | h1 | h1 <;>
+            simp only [k23Own5, k23Own4, List.length_append, List.length_cons, List.length_singleton,
+              List.length_nil, h2] at h1 <;> omega
+      · exact hI (by simpa [Function.update_of_ne (Ne.symm ea)] using hnone)
+    | @fire b h tl k final values atPC owned events =>
+      by_cases ea : b = genAgent r 0 tx
+      · subst ea; simp at hnone
+      · obtain ⟨hh, -⟩ := FireGroup.k23Shape events
+        obtain ⟨cc, g, t'', rfl⟩ := genK23_threads plan env σ₀ N E C A T _
+          (by obtain ⟨pc0, hs⟩ := pcReach_started ((run_reach r0).1 _ _ atPC); rw [hs]; rfl)
+        have hact : ∀ x ∈ h :: tl, x.actor = .thread cc g t'' := fun x hx => by
+          have := owned x hx; simpa [Agent.within] using this
+        have htr : Machine.trace final = s.trace ++ (h :: tl).map (fun x => (x.actor, x.event)) := by
+          rw [Machine.trace, hh, List.filterMap_append]
+          simp [Machine.trace, Occurrence.event?, List.filterMap_map]
+        have hnew : ownOf (genAgent r 0 tx) ((h :: tl).map fun x => (x.actor, x.event)) = [] := by
+          simp only [ownOf, List.filter_eq_nil_iff]
+          intro y hy
+          obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hy
+          simp [hact x hx, ea]
+        change (ownOf _ (Machine.trace final)).length = 0 ∨ _
+        rw [htr, ownOf_append, hnew, List.append_nil]
+        exact hI (by simpa [Function.update_of_ne (Ne.symm ea)] using hnone)
+    | deliver outstanding =>
+      rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding; simp at outstanding
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      I s → I f := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih => exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st) (hstep r0 st h0)
+  intro sched c run
+  exact H run [] (.nil _) (fun _ => .inl (by simp [Launch.initial, Machine.trace, ownOf]))
+
+theorem k23S5_arr_own (tr : Trace) (a : Agent) (c : Counter) :
+    Trace.arrivals tr a c = Trace.arrivals (ownOf a tr) a c := by
+  unfold Trace.arrivals ownOf
+  rw [List.countP_filter]
+  apply List.countP_congr
+  intro x _
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  tauto
+
+/-- For `tx ≥ N` the first `|k23Own3| - 2` own entries (`DD:61`, `DD:70`) arrive on no CTA 0 barrier. -/
+theorem k23S5_arr_ge {N E r tx : Nat} (hge : N ≤ tx) :
+    Trace.arrivals (k23Own N r tx (k23Mid N E r tx)) (genAgent r 0 tx) (c114 r 0) = 0 := by
+  have : ¬ tx < N := by omega
+  simp [Trace.arrivals, k23Own, k23Mid, this, BlocksCut.half, BlocksCut.counter, Event.bump?, c114,
+    SyncCut.phaseObject]
+
+/-- CANDIDATE. **`tx ≥ N` in a complete run.** For a launch state with `N` ranks and initial words
+meeting `K23WordInit`, every CTA 0 thread `N ≤ tx < 128` of a complete run from the int32 range ran
+its `DD:91` segment. No own entry is excluded by `genK23S4_start`; `|k23Own3| - 2` own entries (no
+patched `74` arrival) by the CTA 0 barrier: thread `(r, 0, 0)` ran its `DD:91` segment
+(`genK23S5_complete_lt`), so its patched `74` return is in the trace, and every thread of the CTA
+arrived before it (`genK23I2_order0`, `k = 0`). -/
+theorem genK23S5_complete_ge {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hσ : σ₀.numRanks = N)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} (hR : K23Range N E A B σ)
+    (hWI : K23WordInit N σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hc : Complete f) {r tx : Nat} (hr : r < N) (htx : tx < 128) (hge : N ≤ tx) :
+    (k23Own4 N E r tx).length < (ownOf (genAgent r 0 tx) f.trace).length := by
+  have hN0 : 0 < N := hS.1
+  rcases genK23S5_none plan env σ₀ hN hS hP hNE hR hr htx _ _ run (hc.1 _) with h | h | h
+  · exfalso
+    rcases genK23S4_start plan env σ₀ hN hS hσ hR hr htx _ _ run (List.length_eq_zero_iff.1 h) with
+      ⟨p, -, hp⟩ | ⟨h', tl, k, hp⟩ <;> rw [hc.1] at hp <;> cases hp
+  · exfalso
+    have h0 := genK23S5_complete_lt plan env σ₀ hN hS hP hNE hσ hR hWI run hc hr (by omega : 0 < 128) hN0
+    have hpre0 := genK23_cta0_link5R0 plan env σ₀ hS hP hr (by omega : 0 < 128) hNE run
+    have hret : (genAgent r 0 0, SyncCut.half ⟨r, [0]⟩ 128 (2 * 0 + 1)) ∈ ownOf (genAgent r 0 0) f.trace := by
+      have hp3 : k23Own3 N E r 0 <+: k23Own5 N E r 0 := ⟨k23Seg87 r 0 ++ k23Seg99 N r 0, by simp [k23Own5, k23Own4]⟩
+      have h3 : k23Own3 N E r 0 <+: ownOf (genAgent r 0 0) f.trace :=
+        List.prefix_of_prefix_length_le hp3 hpre0 (by simp only [k23Own4, List.length_append] at h0; omega)
+      exact h3.subset (by simp [k23Own3, k23Sync3, hN0])
+    obtain ⟨pre, post, e⟩ := List.append_of_mem (List.mem_of_mem_filter hret)
+    have ho := genK23I2_order0 plan env σ₀ hN hS hP hNE hro hR run (genK23J_linkB plan env σ₀ hS run) hr e tx htx
+    have hle : Trace.arrivals pre (genAgent r 0 tx) (c114 r 0) ≤ Trace.arrivals f.trace (genAgent r 0 tx) (c114 r 0) := by
+      rw [e]; unfold Trace.arrivals; rw [List.countP_append]; omega
+    rw [k23S5_arr_own f.trace] at hle
+    have hpre := genK23_cta0_link5R0 plan env σ₀ hS hP hr htx hNE run
+    have hown : ownOf (genAgent r 0 tx) f.trace = k23Own N r tx (k23Mid N E r tx) := by
+      rw [List.prefix_iff_eq_take.1 hpre]
+      have hl : (ownOf (genAgent r 0 tx) f.trace).length = (k23Own N r tx (k23Mid N E r tx)).length := by
+        have : (k23Own3 N E r tx).length = (k23Own N r tx (k23Mid N E r tx)).length + 2 := by
+          simp [k23Own3, k23Sync3, show ¬ tx < N by omega]
+        omega
+      rw [hl, k23Own5, k23Own4, k23Own3, List.append_assoc, List.append_assoc, List.take_left']
+      rfl
+    rw [hown, k23S5_arr_ge hge] at hle
+    omega
+  · exact h
+
+/-- CANDIDATE. **`hdone`**: in a complete run, every CTA 0 thread has at least `|k23Own4|` own entries. -/
+theorem genK23S5_done {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hσ : σ₀.numRanks = N)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} (hR : K23Range N E A B σ)
+    (hWI : K23WordInit N σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hc : Complete f) :
+    ∀ r t, r < N → t < 128 → (k23Own4 N E r t).length ≤ (ownOf (genAgent r 0 t) f.trace).length := by
+  intro r t hr ht
+  rcases Nat.lt_or_ge t N with h | h
+  · exact (genK23S5_complete_lt plan env σ₀ hN hS hP hNE hσ hR hWI run hc hr ht h).le
+  · exact (genK23S5_complete_ge plan env σ₀ hN hS hP hNE hσ hro hR hWI run hc hr ht h).le
+
+/-- CANDIDATE. **The 2nd and 3rd conjuncts of `K23ICta0Post` in every complete run**: 94E's
+`genK23S4_post_vals` with `hdone` discharged (`genK23S5_done`), for a launch state with `N` ranks
+and initial words meeting `K23WordInit`. -/
+theorem genK23S5_post_vals {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hσ : σ₀.numRanks = N)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) (h128 : K23RanksLe128 N) {σ : DistState}
+    (hR : K23Range N E A B σ) (hWI : K23WordInit N σ) {n : Nat → Nat → Nat}
+    (hin : K23IInput N n σ) (hcr : K23SmCountRange N n) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hc : Complete f) :
+    (∀ s d, s < N → d < N → f.mem.cell (MemoryRoutedK23K25.rowMajorRankPrefixAddr N s d) =
+      .of .int (((∑ s' ∈ Finset.range (s + 1), n s' d : Nat)) : Int)) ∧
+    (∀ reg ∈ k23ICtrlRegs, ∀ c s d, c < C → s < N → d < N → f.mem.cell (k23ICtrlG N reg d c s) = k23IZero) :=
+  genK23S4_post_vals plan env σ₀ hN hS hP hNE hro h128 hR hin hcr run hc
+    (genK23S5_done plan env σ₀ hN hS hP hNE hσ hro hR hWI run hc)
+
+end Ge
+
 end VeriTile.Bench.DeepEP.GeneratedK23
