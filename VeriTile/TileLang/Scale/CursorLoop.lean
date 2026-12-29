@@ -34,8 +34,10 @@ scope's lexical state, and refuses it by `scopeRefusal` otherwise (DL-123). `Cur
   resolves, and that cut is the next event.
 - `next_determine`: the next event depends only on the read footprint and local state.
 - `exit_run`, `cutIn_unit`, `exitChecked_run`: every continuation of a cut in an iteration
-  passes `exitChecked`, and one that passes has the meaning of the rest of the iteration in
-  scope, then the statements after it.
+  passes `exitChecked`, and one that passes with unchanged names has the meaning of the rest of
+  the iteration in scope, then the statements after it. For the lowering arm, `exitAt_run_lowering`
+  only unfolds the continuation through the replayed frame `g'`. No theorem shows that `g'` agrees
+  with `c.frame σ`, so the meaning of this arm is declared, not proved.
 
 **Evaluated headers (#2804 P5, P5(1B)).** A serial loop that `unrollL` leaves in place, around one
 site that binds nothing, with a header that reads no buffer (`dynamic?`) and a side-effect-free
@@ -2270,7 +2272,9 @@ theorem exitAt_run (ctx : Worker) {f g : Expr.Frame} {i : Name} {v : Nat} {Rb : 
 /-- #2774 (DL-123 option (b)): when `exitAt` propagates `#`-prefixed lowering state out into `c'`,
 running `c'.todo` from `c'.frame σ` replays `Rb` in `enter (c'.frame σ) i v`, runs `c.todo` in
 the resulting scope `g'`, and then runs `ss` with `c'`'s lexical state (keeping the updated
-lowering bindings). -/
+lowering bindings). For the lowering arm, `exitAt_run_lowering` only unfolds the continuation
+through the replayed frame `g'`. No theorem shows that `g'` agrees with `c.frame σ`, so the
+meaning of this arm is declared, not proved. -/
 theorem exitAt_run_lowering (ctx : Worker) {f g g' : Expr.Frame} {i : Name} {v : Nat}
     {Rb : List Statement} (hv : v + 1 < 2^31) (hi : f.fixed.contains i = Bool.false)
     (ss : List Statement) {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') (σ : DistState)
