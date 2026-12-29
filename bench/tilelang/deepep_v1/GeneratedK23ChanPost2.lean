@@ -401,6 +401,170 @@ theorem rvH_witness (e : Dist.Launch Unit) :
   rw [Finset.sum_range_one, genK23Q2_count21]
   simp [itrBool, itrAddr]
 
+/-! ### Round 89F's completion run from a memory parameter -/
+
+/-- Round 91H. Phase A of round 89F (`genK23F_phaseA`) with the initial memory `σW` as a parameter;
+the proof is 89F's, with `hbW`/`hxW` in place of `itrBool_hb`/`itrBool_oneMem_hx`. -/
+theorem genK23Q2F_phaseA (e : Dist.Launch Unit) (σW : DistState)
+    (hbW : ∀ r j d, j < 1 → ∃ b, (σW.cell (itrAddr 2 r j d)).readAs .bool = some b)
+    (hxW : ∀ r bx tx k, ∃ z, (σW.cell (exA r bx tx k)).readAs .int = some z) : ∀ xs : List (Nat × Nat × Nat), xs.Nodup → (∀ x ∈ xs, x ∈ k23FAll) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial σW) sched c ∧ c.trace = (xs.map k23FArr).reverse ∧
+      (∀ x ∈ xs, c.pc (k23FAg x) = some (.ready (.ok (qB114 2 2 1 1 1 x.1 x.2.1 x.2.2)))) ∧
+      (∀ b, (∀ x ∈ xs, b ≠ k23FAg x) → c.pc b = ((k23L2 e).initial σW).pc b) ∧
+      (∀ q, (∀ x ∈ xs, ¬ StartW 1 x.1 x.2.1 x.2.2 q) → c.mem.cell q = σW.cell q) ∧
+      ∀ x ∈ xs, K23FArrPos c.history x
+  | [], _, _ => ⟨[], _, .nil _, rfl, fun _ h => absurd h List.not_mem_nil, fun _ _ => rfl, fun _ _ => rfl,
+      fun _ h => absurd h List.not_mem_nil⟩
+  | x :: xs, hd, hall => by
+    obtain ⟨hx, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, htr, hq, ho, hm, hpos⟩ :=
+      genK23Q2F_phaseA e σW hbW hxW xs hd' (fun y hy => hall y (List.mem_cons_of_mem _ hy))
+    have hxA := hall x List.mem_cons_self
+    obtain ⟨hr, h1, hbx, htx⟩ := mem_k23FAll.1 hxA
+    obtain ⟨p, hs⟩ := k23F_start e hxA
+    have hne : ∀ y ∈ xs, k23FAg x ≠ k23FAg y := fun y hy => k23FAg_ne (fun h => hx (h ▸ hy))
+    have hpc : c.pc (k23FAg x) = some (.ready (.ok p)) := by
+      rw [ho _ hne]
+      show Option.map Cursor.ready ((k23L2 e).start _) = _
+      rw [hs]; rfl
+    have hb : ∀ j < 1, ∃ b, (c.mem.cell (itrAddr 2 x.1 j (x.2.1 - 1))).readAs .bool = some b := by
+      intro j hj
+      rw [hm _ (fun y _ hw => by
+        rcases hw with hw | ⟨-, cc, -, -, hw⟩
+        · simp [LocT, itrAddr] at hw
+        · simp [itrAddr, cpmA] at hw)]
+      exact hbW x.1 j (x.2.1 - 1) hj
+    have hxx : ∀ k, ∃ z, (c.mem.cell (exA x.1 x.2.1 x.2.2 k)).readAs .int = some z := by
+      intro k
+      rw [hm _ (fun y hy hw => by
+        rcases hw with hw | ⟨-, cc, -, -, hw⟩
+        · have hw' : Space.«local» ⟨x.1, [x.2.1]⟩ x.2.2 = Space.«local» ⟨y.1, [y.2.1]⟩ y.2.2 := hw
+          simp only [Space.local.injEq, Cta.mk.injEq, List.cons.injEq, and_true] at hw'
+          exact hne y hy (by simp only [k23FAg, hw'.1.1, hw'.1.2, hw'.2])
+        · simp [exA, cpmA] at hw)]
+      exact hxW _ _ _ k
+    obtain ⟨sched', c', run', ht, hp, ho', hm', ⟨ext, hext⟩, i, ia, -, hlt, hi, hia⟩ :=
+      genK23F_arrive e run hr h1 hbx htx hs hpc hb hxx
+    refine ⟨sched', c', run', ?_, ?_, ?_, ?_, ?_⟩
+    · rw [ht, htr, List.map_cons, List.reverse_cons]; rfl
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact hp
+      · rw [ho' _ (hne y hy).symm]; exact hq y hy
+    · intro b hb'
+      rw [ho' b (hb' x List.mem_cons_self)]
+      exact ho b (fun y hy => hb' y (List.mem_cons_of_mem _ hy))
+    · intro q hq'
+      rw [hm' q (hq' x List.mem_cons_self)]
+      exact hm q (fun y hy => hq' y (List.mem_cons_of_mem _ hy))
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact ⟨i, ia, hlt, hi, hia⟩
+      · rw [hext]; exact k23FArrPos_ext (hpos y hy)
+
+/-- Round 91H. Phase B of round 89F (`genK23F_phaseB`) with the initial memory `σW` as a parameter;
+the proof is 89F's, with `hbW`/`hxW` in place of `itrBool_hb`/`itrBool_oneMem_hx`. -/
+theorem genK23Q2F_phaseB (e : Dist.Launch Unit) (σW : DistState)
+    (hbW : ∀ r j d, j < 1 → ∃ b, (σW.cell (itrAddr 2 r j d)).readAs .bool = some b)
+    (hxW : ∀ r bx tx k, ∃ z, (σW.cell (exA r bx tx k)).readAs .int = some z) : ∀ ys : List (Nat × Nat × Nat), ys.Nodup → (∀ y ∈ ys, y ∈ k23FAll) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial σW) sched c ∧
+      c.trace = k23FArrs ++ (ys.map k23FRet).reverse ∧
+      (∀ y ∈ ys, c.pc (k23FAg y) = some (.ready (.ok (qB115 2 2 1 1 1 y.1 y.2.1 y.2.2)))) ∧
+      (∀ x ∈ k23FAll, x ∉ ys → c.pc (k23FAg x) = some (.ready (.ok (qB114 2 2 1 1 1 x.1 x.2.1 x.2.2)))) ∧
+      (∀ b, (∀ x ∈ k23FAll, b ≠ k23FAg x) → c.pc b = ((k23L2 e).initial σW).pc b) ∧
+      (∀ x ∈ k23FAll, K23FArrPos c.history x) ∧ ∀ y ∈ ys, K23FRetPos c.history y
+  | [], _, _ => by
+    obtain ⟨sched, c, run, htr, hq, ho, -, hpos⟩ := genK23Q2F_phaseA e σW hbW hxW k23FAll k23FAll_nodup (fun x hx => hx)
+    exact ⟨sched, c, run, by rw [htr, List.map_nil, List.reverse_nil, List.append_nil],
+      fun _ h => absurd h List.not_mem_nil, fun x hx _ => hq x hx, ho, hpos, fun _ h => absurd h List.not_mem_nil⟩
+  | y :: ys, hd, hall => by
+    obtain ⟨hy, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, htr, hq, hw, ho, hpos, hret⟩ :=
+      genK23Q2F_phaseB e σW hbW hxW ys hd' (fun z hz => hall z (List.mem_cons_of_mem _ hz))
+    have hyA := hall y List.mem_cons_self
+    obtain ⟨hr, h1, hbx, htx⟩ := mem_k23FAll.1 hyA
+    have hcnt : 128 ≤ Counter.value (k23L2 e).initialCount c.trace (c114 y.1 y.2.1) := by
+      rw [htr, k23F_count128 e hr h1 hbx]
+    obtain ⟨sched', c', run', ht, hp, ho', ⟨ext, hext⟩, jr, -, hjr⟩ :=
+      genK23F_return e run hr hbx htx (hw y hyA hy) hcnt
+    have hne : ∀ z : Nat × Nat × Nat, z ≠ y → k23FAg z ≠ k23FAg y := fun z hz => k23FAg_ne hz
+    refine ⟨sched', c', run', ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [ht, htr, List.map_cons, List.reverse_cons, List.append_assoc]; rfl
+    · intro z hz
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact hp
+      · rw [ho' _ (hne z (fun h => hy (h ▸ hz)))]; exact hq z hz
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hw x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+    · intro b hb
+      rw [ho' b (hb y hyA)]
+      exact ho b hb
+    · intro x hx; rw [hext]; exact k23FArrPos_ext (hpos x hx)
+    · intro z hz
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact ⟨jr, hjr⟩
+      · rw [hext]; exact k23FRetPos_ext (hret z hz)
+
+/-- Round 91H. Phase C of round 89F (`genK23F_phaseC`) with the initial memory `σW` as a parameter;
+the proof is 89F's, with `hbW`/`hxW` in place of `itrBool_hb`/`itrBool_oneMem_hx`. -/
+theorem genK23Q2F_phaseC (e : Dist.Launch Unit) (σW : DistState)
+    (hbW : ∀ r j d, j < 1 → ∃ b, (σW.cell (itrAddr 2 r j d)).readAs .bool = some b)
+    (hxW : ∀ r bx tx k, ∃ z, (σW.cell (exA r bx tx k)).readAs .int = some z) : ∀ zs : List (Nat × Nat × Nat), zs.Nodup → (∀ z ∈ zs, z ∈ k23FAll) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial σW) sched c ∧
+      c.trace = k23FArrs ++ k23FRets ∧
+      (∀ z ∈ zs, c.pc (k23FAg z) = none) ∧
+      (∀ x ∈ k23FAll, x ∉ zs → c.pc (k23FAg x) = some (.ready (.ok (qB115 2 2 1 1 1 x.1 x.2.1 x.2.2)))) ∧
+      (∀ b, (∀ x ∈ k23FAll, b ≠ k23FAg x) → c.pc b = ((k23L2 e).initial σW).pc b) ∧
+      (∀ x ∈ k23FAll, K23FArrPos c.history x) ∧ (∀ x ∈ k23FAll, K23FRetPos c.history x) ∧
+      ∀ z ∈ zs, K23FFinPos c.history z
+  | [], _, _ => by
+    obtain ⟨sched, c, run, htr, hq, -, ho, hpos, hret⟩ := genK23Q2F_phaseB e σW hbW hxW k23FAll k23FAll_nodup (fun x hx => hx)
+    exact ⟨sched, c, run, htr, fun _ h => absurd h List.not_mem_nil, fun x hx _ => hq x hx, ho, hpos, hret,
+      fun _ h => absurd h List.not_mem_nil⟩
+  | z :: zs, hd, hall => by
+    obtain ⟨hz, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, htr, hq, hw, ho, hpos, hret, hfin⟩ :=
+      genK23Q2F_phaseC e σW hbW hxW zs hd' (fun y hy => hall y (List.mem_cons_of_mem _ hy))
+    have hzA := hall z List.mem_cons_self
+    obtain ⟨hr, -, hbx, htx⟩ := mem_k23FAll.1 hzA
+    obtain ⟨c', run', hp, ht, -, ho', ⟨ext, hext⟩, hj⟩ := genK23F_finish e run hr hbx htx (hw z hzA hz)
+    have hne : ∀ y : Nat × Nat × Nat, y ≠ z → k23FAg y ≠ k23FAg z := fun y hy => k23FAg_ne hy
+    refine ⟨_, c', run', by rw [ht, htr], ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact hp
+      · rw [ho' _ (hne y (fun h => hz (h ▸ hy)))]; exact hq y hy
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hw x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+    · intro b hb
+      rw [ho' b (hb z hzA)]
+      exact ho b hb
+    · intro x hx; rw [hext]; exact k23FArrPos_ext (hpos x hx)
+    · intro x hx; rw [hext]; exact k23FRetPos_ext (hret x hx)
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · obtain ⟨jr, hjr⟩ := hret y hzA
+        exact ⟨jr, c.history.length, k23F_pos_lt hjr, by rw [hext]; exact k23F_bind_ext hjr, hj⟩
+      · rw [hext]; exact k23FFinPos_ext (hfin y hy)
+
+/-- Round 91H. The completion run of round 89F (`genK23F_N2_complete`) with the initial memory `σW` as a parameter;
+the proof is 89F's, with `hbW`/`hxW` in place of `itrBool_hb`/`itrBool_oneMem_hx`. -/
+theorem genK23Q2F_N2_complete (e : Dist.Launch Unit) (σW : DistState)
+    (hbW : ∀ r j d, j < 1 → ∃ b, (σW.cell (itrAddr 2 r j d)).readAs .bool = some b)
+    (hxW : ∀ r bx tx k, ∃ z, (σW.cell (exA r bx tx k)).readAs .int = some z) :
+    ∃ sched f, Run (k23L2 e) ((k23L2 e).initial σW) sched f ∧
+      f.trace = k23FArrs ++ k23FRets ∧
+      (∀ r bx tx, r < 2 → 1 ≤ bx → bx < 2 + 1 → tx < 128 → f.pc (genAgent r bx tx) = none) ∧
+      ∀ tx, tx < 128 → ∀ r, f.pc (genAgent r 0 tx) = ((k23L2 e).initial σW).pc (genAgent r 0 tx) := by
+  obtain ⟨sched, f, run, htr, hfin, -, ho, -⟩ := genK23Q2F_phaseC e σW hbW hxW k23FAll k23FAll_nodup (fun x hx => hx)
+  refine ⟨sched, f, run, htr, fun r bx tx hr h1 hbx htx => hfin (r, bx, tx) (mem_k23FAll.2 ⟨hr, h1, hbx, htx⟩),
+    fun tx _ r => ho _ (fun x hx he => ?_)⟩
+  have := (genAgent_inj he).2.1
+  have := (mem_k23FAll.1 hx).2.1
+  omega
+
 /-! ### A memory whose channel count differs from the cells' default -/
 
 /-- Round 91H. `zeroMem` with every `is_token_in_rank` cell `true` and every exchange cell int `1`:
@@ -452,6 +616,29 @@ theorem genK23Q2_sumOne : K23Q2Sum 2 1 1 (itrBool oneMem) :=
     rw [h1, h2, Nat.mul_zero, Nat.add_zero, genK23Q2_count21, itrBool_ne _ (by simp [exA])]
     simp [itrBool, itrAddr, oneMem]
 
+/-- CANDIDATE (round 91H). **`genK23Q_done` fires at `k23Q2MemZ`, through `K23Q2Sum`**: on the
+completion run from `k23Q2MemZ` (`genK23Q2F_N2_complete`), every thread of the CTAs `bx ≥ 1`
+finishes, and `channel_prefix_matrix[bx - 1, 0]` goes from int `0` at the start to int `1`, the
+channel count, on both ranks. The count differs from the cells' default, so the instance shows the
+`DD:113`/`DD:116` write. -/
+theorem genK23Q2_witness (e : Dist.Launch Unit) :
+    ∃ sched f, Run (k23L2 e) ((k23L2 e).initial k23Q2MemZ) sched f ∧
+      ∀ r bx, r < 2 → 1 ≤ bx → bx < 2 + 1 →
+        k23Q2MemZ.cell (cpmA 1 r (bx - 1) 0) = VeriTile.Triton.MemCell.of .int 0 ∧
+        f.mem.cell (cpmA 1 r (bx - 1) 0) = VeriTile.Triton.MemCell.of .int 1 := by
+  obtain ⟨sched, f, run, -, hfin, -⟩ :=
+    genK23Q2F_N2_complete e k23Q2MemZ (fun r j d hj => k23Q2MemZ_hb 2 r 1 d j hj) k23Q2MemZ_hx
+  refine ⟨sched, f, run, fun r bx hr h1 hbx => ⟨?_, ?_⟩⟩
+  · rw [k23Q2MemZ_ne (by simp [cpmA]), itrBool_ne _ (by simp [cpmA])]
+    rfl
+  · have h := (genK23Q_done k23N2Plan (k23N2Env e) k23Mem2 k23N2_sizes k23Mem2_ranks (k23Plan_sat 2 1 1) le_rfl
+      (k23N2_roster_sat e k23Mem2) (by norm_num) k23Q2MemZ_range (genK23Q2_shfl genK23Q2_sumZ) run hr h1 hbx
+      (k23Q2MemZ_hb _ _ _ _) (hfin r bx 0 hr h1 hbx (by norm_num))).2 0 (by norm_num)
+    rw [h]
+    unfold k23IChPrefix
+    rw [Finset.sum_range_one, k23Q2MemZ_count]
+    rfl
+
 /-! ## Axioms -/
 
 #axiomsClean genK23Q2_lane_run
@@ -474,5 +661,10 @@ theorem genK23Q2_sumOne : K23Q2Sum 2 1 1 (itrBool oneMem) :=
 #axiomsClean k23Q2MemZ_count
 #axiomsClean genK23Q2_sumZ
 #axiomsClean genK23Q2_sumOne
+#axiomsClean genK23Q2F_phaseA
+#axiomsClean genK23Q2F_phaseB
+#axiomsClean genK23Q2F_phaseC
+#axiomsClean genK23Q2F_N2_complete
+#axiomsClean genK23Q2_witness
 
 end VeriTile.Bench.DeepEP.GeneratedK23
