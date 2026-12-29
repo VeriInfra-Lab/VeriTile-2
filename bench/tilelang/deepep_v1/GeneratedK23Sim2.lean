@@ -8,7 +8,7 @@ starts with `k23S2`, `K23S2` or `genK23S2`.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
-open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Scale
+open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.Bench.DeepEP.ReachWrap
 open VeriTile.Bench.TileScaleDeepEPV1 VeriTile.Bench.TileScaleDeepEPV1Combine
 
@@ -122,11 +122,215 @@ theorem genK23S2_hb74_fires (e : Dist.Launch Unit) (hsym : K23Symm e) :
     k23N2_sizes (k23Plan_sat 2 1 1) (le_refl 2) (k23N2_roster_sat e k23Mem2) k23N2_sigOneRange run hl
     (r := 0) (t := 1) (tx := 2) (by norm_num) (by norm_num) (by norm_num) hia hk hjr hi hii hj hjj p⟩
 
+/-! ## 2. The DL-158 value equation (named premise for `hch`) -/
+
+/-- **Named premise `K23S2Shfl N C T σ` (DL-158 value equation; open, for the owner).** At the
+initial memory `σ`, for every rank `s < N`, destination `d < N` and channel `c < C`, the exchange
+cell `#warp_exchange[0, c / 4]` of the elected lane `32 * (c % 4)` of CTA `(s, d + 1)` reads as the
+int32 of the channel's count `k23IChCount N C T σ s d c` (the number of tokens `t` of the channel's
+`DD:104`–`DD:106` range with `is_token_in_rank[t, d]` true on rank `s`). This is the value equation
+of DL-158 `WarpShuffle.Faithful` at `DD:111`–`DD:113` (each exchange cell holds the warp sum of its
+32 lane counts), used as K25–K27 use DL-158. The generated `DD:113` store writes the double int32
+truncation of that cell (`s111_s113`), and no K23 step writes the cell.
+
+Limits-row draft (not entered; the owner decides, next to the drafts for `K23WordInit`,
+`K23ExchCounts` and `K23SmCountRange`):
+| row | kind | statement | why | where |
+|---|---|---|---|---|
+| K23 DL-158 value equation | named premise (declared) | `K23S2Shfl N C T σI`: every `DD:111` exchange cell read by the `DD:113` store holds the warp sum of the lane counts of `is_token_in_rank` over the channel's token range | the shuffle reduction is not simulated; DL-158 `WarpShuffle.Faithful` states the warp values, and K25–K27 take it the same way | `GeneratedK23Sim2.lean` §2; used by `hch` (`K23IChanOut`) of `k23Wrap_implementsAll_mapped` |
+-/
+def K23S2Shfl (N C T : Nat) (σ : DistState) : Prop :=
+  ∀ s d c, s < N → d < N → c < C →
+    (σ.cell (exA s (d + 1) (32 * (c % 4)) (c / 4))).readAs .int = some ((k23IChCount N C T σ s d c : Nat) : Int)
+
+/-- The premise gives the `DD:113` stored values: with the value equation, the double int32
+truncation of the exchange cell is the int32 of the channel count, once the count is below `2^31`.
+-/
+theorem k23S2_shfl_store {N C T : Nat} {σ : DistState} (h : K23S2Shfl N C T σ) {s d c : Nat}
+    (hs : s < N) (hd : d < N) (hc : c < C) (hT : k23IChCount N C T σ s d c < 2^31) :
+    ∃ z, (σ.cell (exA s (d + 1) (32 * (c % 4)) (c / 4))).readAs .int = some z ∧
+      nw (nw z) = ((k23IChCount N C T σ s d c : Nat) : Int) := by
+  refine ⟨_, h s d c hs hd hc, ?_⟩
+  rw [nw_nw]
+  exact nw_of (by omega) (by omega)
+
+/-! ## 3. Step (a): the values of the `DD:91`–`DD:97` segment -/
+
+/-- Cell `[i, j]` of `rank_prefix_matrix` on rank `r` (row-major). -/
+def k23S2Rpm (N r i j : Nat) : Addr := ⟨.global r, ⟨"rank_prefix_matrix"⟩, i * N + j⟩
+
+/-- The thread of CTA 0 that copies cell `[i, j]` in the F10c share of `DD:91` (with `K23Plan`: thread
+range `[0, 128)`, the planned vector width). -/
+def k23S2Own (plan : Ops.FillPlan) (N r i j : Nat) : Nat :=
+  Ops.fillOwner (plan (view r "rank_prefix_matrix" [N, N])).2.2 128 (i * N + j)
+
+/-- The cells thread `tx` clears in `DD:94`–`DD:97`. -/
+def K23S2Clr (plan : Ops.FillPlan) (N C r tx : Nat) (p : Addr) : Prop :=
+  ∃ reg ∈ k23ICtrlRegs, p ∈ Ops.fillShare (view r reg [C, N]) 0 128 (plan (view r reg [C, N])).2.2 tx
+
+/-- Thread `tx`'s share of the `T.clear` of the `[C, N]` buffer `s` on rank `r` (`DD:94`–`DD:97`). -/
+noncomputable def k23S2ClrK (plan : Ops.FillPlan) (N C r tx : Nat) (s : String) : Ops.Contract :=
+  Ops.threadFillContract (genAgent r 0 tx) (view r s [C, N]) k23IZero 0 128 (plan (view r s [C, N])).2.2
+
+theorem k23S2_view_addrAt2 (r : Nat) (n : String) (R K i j : Nat) (dt : VeriTile.Triton.TileDType) :
+    (view r n [R, K] dt).addrAt [i, j] = ⟨.global r, ⟨n⟩, i * K + j⟩ := by
+  simp [view, Expr.Region.addrAt, Expr.offsetOf, Expr.denseAxes]
+
+theorem k23S2_view_ext2 (r : Nat) (n : String) (R K : Nat) (dt : VeriTile.Triton.TileDType) :
+    (view r n [R, K] dt).extents = [R, K] := by
+  simp [view, Expr.Region.extents, Expr.denseAxes]
+
+theorem k23S2_fill_cell {agent : Agent} {buffer : Expr.Region} {value : VeriTile.Triton.MemCell}
+    {lo n v : Nat} {σ : DistState} (hpre : (Ops.threadFillContract agent buffer value lo n v).pre σ) (p : Addr) :
+    ((Ops.threadFillContract agent buffer value lo n v).effect σ).cell p =
+      if p ∈ Ops.fillShare buffer lo n v ((Ops.agentThread? agent).getD 0) then value else σ.cell p :=
+  Ops.threadFillContract_read ((Ops.Contract.run_eq_some_iff _).2 ⟨hpre, rfl⟩) p
+
+theorem k23S2_fillShare_region {r : Nat} {reg : String} {C N lo n v t : Nat} {p : Addr}
+    (h : p ∈ Ops.fillShare (view r reg [C, N]) lo n v t) : p.region = ⟨reg⟩ := by
+  obtain ⟨o, -, -, rfl⟩ := Ops.mem_fillShare.1 h
+  rfl
+
+theorem k23S2_fillShare_name {r : Nat} {reg : String} {C N lo n v t : Nat} {p : Addr}
+    (h : p ∈ Ops.fillShare (view r reg [C, N]) lo n v t) : p.region.name = reg := by
+  rw [k23S2_fillShare_region h]
+
+/-- CANDIDATE. **Step (a): the `DD:91`–`DD:97` segment, with values.** From a frame with the
+bindings `Names91`, under `K23Plan`, the F10c share of `T.copy(per_rank_buffer, rank_prefix_matrix)`
+and the F10 shares of the four `T.clear`s run, and the memory they leave is:
+- at each cell `[i, j]` of `rank_prefix_matrix` that thread `tx` owns, the cell `[i, j]` of
+  `per_rank_buffer` at the start (the A5.2 `copyCell` of two int buffers is the identity);
+- at each cell of its four clear shares, the int32 zero;
+- at every other cell, the start value. -/
+theorem k23S2_seg91_val {plan : Ops.FillPlan} {N E C T r tx : Nat} {F : Expr.Frame}
+    (hL : Names91 N C r tx F.names) (hP : K23Plan plan N C) (hr : r < N) (htx : tx < 128) :
+    ∃ m, (stmtsFx (genArgs N E C T r 0 tx).worker (copy91 :: k23Clears) (genLib plan N E C T r 0 tx)).run F =
+      .ok {F with memory := m} ∧
+      (∀ i j, i < N → j < N → k23S2Own plan N r i j = tx →
+        m.cell (k23S2Rpm N r i j) = F.memory.cell (prbAddr N r j i)) ∧
+      (∀ p, K23S2Clr plan N C r tx p → m.cell p = k23IZero) ∧
+      (∀ p, (∀ i j, i < N → j < N → k23S2Own plan N r i j = tx → p ≠ k23S2Rpm N r i j) →
+        ¬ K23S2Clr plan N C r tx p → m.cell p = F.memory.cell p) := by
+  have hp := hP r hr
+  have hag : (Ops.agentThread? (genAgent r 0 tx)).getD 0 = tx := by simp [Ops.agentThread?, genAgent]
+  obtain ⟨h0, h128⟩ := hp _ (by simp [k23Dsts] : view r "rank_prefix_matrix" [N, N] ∈ k23Dsts N C r)
+  -- the copy
+  have e1 : (stmtFx (genArgs N E C T r 0 tx).worker copy91 (genLib plan N E C T r 0 tx)).run F =
+      .ok {F with memory := (Ops.threadCopyContract (genArgs N E C T r 0 tx).worker.rounding (genAgent r 0 tx)
+        (view r "per_rank_buffer" [N, N]) (view r "rank_prefix_matrix" [N, N]) 0 128
+        (plan (view r "rank_prefix_matrix" [N, N])).2.2).effect F.memory} := by
+    show (contractFor _ F copy91 _ (genLib plan N E C T r 0 tx) >>= fun k => applyContract F k _) = _
+    rw [copy91_contract hL.prb hL.rpm, ok_bind', h0, h128]
+    exact apply_ok ⟨copy91_admits, rfl, by simp [Ops.agentThread?, genAgent, htx]⟩
+  set k1 := Ops.threadCopyContract (genArgs N E C T r 0 tx).worker.rounding (genAgent r 0 tx)
+    (view r "per_rank_buffer" [N, N]) (view r "rank_prefix_matrix" [N, N]) 0 128
+    (plan (view r "rank_prefix_matrix" [N, N])).2.2 with hk1
+  have hrun1 : k1.run F.memory = some (k1.effect F.memory) :=
+    (Ops.Contract.run_eq_some_iff _).2 ⟨⟨copy91_admits, rfl, by simp [Ops.agentThread?, genAgent, htx]⟩, rfl⟩
+  have hext : (view r "per_rank_buffer" [N, N]).extents = (view r "rank_prefix_matrix" [N, N]).extents := by
+    rw [k23S2_view_ext2, k23S2_view_ext2]
+  have hcopy : ∀ i j, i < N → j < N → k23S2Own plan N r i j = tx →
+      (k1.effect F.memory).cell (k23S2Rpm N r i j) = F.memory.cell (prbAddr N r j i) := by
+    intro i j hi hj ho
+    have hb : Expr.inBounds [i, j] (view r "rank_prefix_matrix" [N, N]).extents = Bool.true := by
+      rw [k23S2_view_ext2]; simp [Expr.inBounds, hi, hj]
+    have := Ops.threadCopyContract_read_at hrun1 hext hb (by
+      rw [hag, k23S2_view_ext2, Ops.flatIndex_two]; simpa [k23S2Own] using ho)
+    rw [k23S2_view_addrAt2, k23S2_view_addrAt2] at this
+    rw [show k23S2Rpm N r i j = ⟨.global r, ⟨"rank_prefix_matrix"⟩, i * N + j⟩ from rfl, this]
+    simp [Ops.copyCell, Ops.floatDType?, view, prbAddr]
+  have hcopyF : ∀ p, (∀ i j, i < N → j < N → k23S2Own plan N r i j = tx → p ≠ k23S2Rpm N r i j) →
+      (k1.effect F.memory).cell p = F.memory.cell p := by
+    intro p hp'
+    refine Ops.threadCopyContract_frame hrun1 (fun idx hb ho he => ?_)
+    rw [k23S2_view_ext2] at hb ho
+    match idx, hb, ho, he with
+    | [i, j], hb, ho, he =>
+      simp only [Expr.inBounds, Bool.and_eq_true, decide_eq_true_eq] at hb
+      rw [hag, Ops.flatIndex_two] at ho
+      exact hp' i j hb.1 hb.2.1 (by simpa [k23S2Own] using ho) (by rw [← he, k23S2_view_addrAt2]; rfl)
+    | [], hb, _, _ => simp [Expr.inBounds] at hb
+    | [_], hb, _, _ => simp [Expr.inBounds] at hb
+    | _ :: _ :: _ :: _, hb, _, _ => simp [Expr.inBounds] at hb
+  -- the clears
+  have eC : ∀ (n : Name) (s : String) (m : DistState), F.names.lookup n = some (.region (view r s [C, N])) →
+      view r s [C, N] ∈ k23Dsts N C r →
+      (stmtFx (genArgs N E C T r 0 tx).worker (clearCall n) (genLib plan N E C T r 0 tx)).run {F with memory := m} =
+        .ok {F with memory := (k23S2ClrK plan N C r tx s).effect m} ∧ ∀ σ, (k23S2ClrK plan N C r tx s).pre σ := by
+    intro n s m hG hD
+    obtain ⟨g0, g128⟩ := hp _ hD
+    have hpre : ∀ σ, (k23S2ClrK plan N C r tx s).pre σ := fun _ =>
+      ⟨⟨rfl, rfl, (ViewName.visible_iff_accessible _ _).2 trivial⟩, rfl, by simp [Ops.agentThread?, genAgent, htx]⟩
+    refine ⟨?_, hpre⟩
+    show (contractFor _ {F with memory := m} (clearCall n) _ (genLib plan N E C T r 0 tx) >>=
+      fun k => applyContract {F with memory := m} k _) = _
+    rw [clear_contract (F := {F with memory := m}) hG, ok_bind', g0, g128]
+    exact apply_ok (hpre _)
+  obtain ⟨e2, p2⟩ := eC `channel_start_offset "channel_start_offset" (k1.effect F.memory) hL.cso (by simp [k23Dsts])
+  obtain ⟨e3, p3⟩ := eC `channel_end_offset "channel_end_offset"
+    ((k23S2ClrK plan N C r tx "channel_start_offset").effect (k1.effect F.memory)) hL.ceo (by simp [k23Dsts])
+  obtain ⟨e4, p4⟩ := eC `channel_head_idx "channel_head_idx"
+    ((k23S2ClrK plan N C r tx "channel_end_offset").effect
+      ((k23S2ClrK plan N C r tx "channel_start_offset").effect (k1.effect F.memory))) hL.chi (by simp [k23Dsts])
+  obtain ⟨e5, p5⟩ := eC `channel_tail_idx "channel_tail_idx"
+    ((k23S2ClrK plan N C r tx "channel_head_idx").effect ((k23S2ClrK plan N C r tx "channel_end_offset").effect
+      ((k23S2ClrK plan N C r tx "channel_start_offset").effect (k1.effect F.memory)))) hL.cti (by simp [k23Dsts])
+  refine ⟨_, by rw [seq_ok e1, k23Clears, seq_ok e2, seq_ok e3, seq_ok e4, seq_ok e5]; rfl, ?_, ?_, ?_⟩
+  · intro i j hi hj ho
+    simp only [k23S2ClrK] at p2 p3 p4 p5 ⊢
+    simp only [k23S2_fill_cell (p5 _), k23S2_fill_cell (p4 _), k23S2_fill_cell (p3 _), k23S2_fill_cell (p2 _)]
+    have hn : ∀ (s : String), s ∈ k23ICtrlRegs → ∀ v t, k23S2Rpm N r i j ∉ Ops.fillShare (view r s [C, N]) 0 128 v t :=
+      fun s hs v t h => by
+        have h1 := k23S2_fillShare_name h
+        simp only [k23S2Rpm] at h1
+        subst h1; simp [k23ICtrlRegs] at hs
+    rw [if_neg (hn _ (by simp [k23ICtrlRegs]) _ _), if_neg (hn _ (by simp [k23ICtrlRegs]) _ _),
+      if_neg (hn _ (by simp [k23ICtrlRegs]) _ _), if_neg (hn _ (by simp [k23ICtrlRegs]) _ _)]
+    exact hcopy i j hi hj ho
+  · rintro p ⟨reg, hreg, hp'⟩
+    simp only [k23S2ClrK] at p2 p3 p4 p5 ⊢
+    simp only [k23S2_fill_cell (p5 _), k23S2_fill_cell (p4 _), k23S2_fill_cell (p3 _), k23S2_fill_cell (p2 _), hag]
+    have hrg := k23S2_fillShare_region hp'
+    simp only [k23ICtrlRegs, List.mem_cons, List.not_mem_nil, or_false] at hreg
+    rcases hreg with rfl | rfl | rfl | rfl
+    · have n3 : p ∉ Ops.fillShare (view r "channel_end_offset" [C, N]) 0 128 (plan (view r "channel_end_offset" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      have n4 : p ∉ Ops.fillShare (view r "channel_head_idx" [C, N]) 0 128 (plan (view r "channel_head_idx" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      have n5 : p ∉ Ops.fillShare (view r "channel_tail_idx" [C, N]) 0 128 (plan (view r "channel_tail_idx" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      rw [if_neg n5, if_neg n4, if_neg n3, if_pos hp']
+    · have n4 : p ∉ Ops.fillShare (view r "channel_head_idx" [C, N]) 0 128 (plan (view r "channel_head_idx" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      have n5 : p ∉ Ops.fillShare (view r "channel_tail_idx" [C, N]) 0 128 (plan (view r "channel_tail_idx" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      rw [if_neg n5, if_neg n4, if_pos hp']
+    · have n5 : p ∉ Ops.fillShare (view r "channel_tail_idx" [C, N]) 0 128 (plan (view r "channel_tail_idx" [C, N])).2.2 tx :=
+        fun h => by have h1 := k23S2_fillShare_name h; rw [hrg] at h1; simp at h1
+      rw [if_neg n5, if_pos hp']
+    · rw [if_pos hp']
+  · intro p hp' hc
+    simp only [k23S2ClrK] at p2 p3 p4 p5 ⊢
+    simp only [k23S2_fill_cell (p5 _), k23S2_fill_cell (p4 _), k23S2_fill_cell (p3 _), k23S2_fill_cell (p2 _), hag]
+    have nn : ∀ s ∈ k23ICtrlRegs, p ∉ Ops.fillShare (view r s [C, N]) 0 128 (plan (view r s [C, N])).2.2 tx :=
+      fun s hs h => hc ⟨s, hs, h⟩
+    rw [if_neg (nn _ (by simp [k23ICtrlRegs])), if_neg (nn _ (by simp [k23ICtrlRegs])),
+      if_neg (nn _ (by simp [k23ICtrlRegs])), if_neg (nn _ (by simp [k23ICtrlRegs]))]
+    exact hcopyF p hp'
+
 /-! ## Axioms -/
 
 #axiomsClean genK23S2_first74
 #axiomsClean genK23S2_hb74_sat
 #axiomsClean genK23S2_hb74_fires
+#axiomsClean k23S2_shfl_store
+#axiomsClean k23S2_view_addrAt2
+#axiomsClean k23S2_view_ext2
+#axiomsClean k23S2_fill_cell
+#axiomsClean k23S2_fillShare_region
+#axiomsClean k23S2_fillShare_name
+#axiomsClean k23S2_seg91_val
 #print axioms genK23S2_hb74_fires
+#print axioms k23S2_seg91_val
 
 end VeriTile.Bench.DeepEP.GeneratedK23
