@@ -1620,7 +1620,6 @@ namespace K27FullStart
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27P' : Program := UnifiedLaunch.dropRankTensor k27P
 private def bindersOf (p : Program) : List Name := match Alloc.parts p with | .ok pts => pts.binders | .error _ => [`bx]
@@ -1673,7 +1672,7 @@ private def k27ForJBodyRew (l : Nat) : List Statement :=
      (.index WarpShuffle.exchangeName
        [.atIndex (.integer 0), .atIndex (.integer 0), .atIndex (WarpShuffle.occurrence 0),
         .atIndex (.binary .mod (.ident `j) (.integer 32))]),
-   .update (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) .add (.integer 1),
+   WarpShuffle.advance 0,
    .branch (.binary .lt (.ident `head) (.integer 0))
      [.branch (.binary .eq (.ident `lane_id) (.ident `j))
        [.assign (.index `expected_head [.atIndex (.integer 0)])
@@ -1767,8 +1766,8 @@ private theorem k27Code_threadReturn_elim : ThreadReturn.elim k27Code [] = .ok k
       .ok [.branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With k27ForJBodyRaw)] := by
     rw [ThreadReturn.elim_branch (by decide)]
     rw [ThreadReturn.elim_of_not_hasReturn (k27No2With k27ForJBodyRaw) [] (by decide)]
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, List.append_nil]
     rw [ThreadReturn.elim_return, ThreadReturn.elim_nil]
-    simp [Bind.bind, Except.bind, Pure.pure, Except.pure]
   have hretElse :
       ThreadReturn.elim
         ([.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
@@ -1781,20 +1780,57 @@ private theorem k27Code_threadReturn_elim : ThreadReturn.elim k27Code [] = .ok k
            .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
            .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With k27ForJBodyRaw)] := by
     simp only [List.cons_append, List.nil_append]
-    rw [ThreadReturn.elim]; simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-    rw [ThreadReturn.elim]; simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-    rw [ThreadReturn.elim]; simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-    rw [hretInner]; rfl
+    conv_lhs => unfold ThreadReturn.elim
+    simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    conv_lhs => arg 2; ext _; skip
+    have h1 : ThreadReturn.elim
+        (.assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)) ::
+         .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)) ::
+         .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [.invoke `T.thread_return []] [] ::
+         k27No2With k27ForJBodyRaw) [] =
+        .ok [.assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+             .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+             .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With k27ForJBodyRaw)] := by
+      conv_lhs => unfold ThreadReturn.elim
+      simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+      have h2 : ThreadReturn.elim
+          (.assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)) ::
+           .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [.invoke `T.thread_return []] [] ::
+           k27No2With k27ForJBodyRaw) [] =
+          .ok [.assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+               .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With k27ForJBodyRaw)] := by
+        conv_lhs => unfold ThreadReturn.elim
+        simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hretInner]
+        rfl
+      simp only [h2]; rfl
+    simp only [h1]; rfl
   unfold k27Code k27CodeRetElim
-  rw [ThreadReturn.elim]; simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-  rw [ThreadReturn.elim_branch (by decide)]
-  rw [ThreadReturn.elim_nil, ThreadReturn.elim_of_not_hasReturn k27Bx0Branch [] (by decide), hretElse]
-  simp [Bind.bind, Except.bind, Pure.pure, Except.pure]
+  conv_lhs => unfold ThreadReturn.elim
+  simp only [ThreadReturn.isReturn, ThreadReturn.hasReturn, Macro.anyNestedList, Macro.anyNested, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  have hbr : ThreadReturn.elim
+      [.branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
+        ([.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
+          .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+          .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+          .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [.invoke `T.thread_return []] []]
+         ++ k27No2With k27ForJBodyRaw)] [] =
+      .ok [.branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
+        [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
+         .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+         .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+         .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With k27ForJBodyRaw)]] := by
+    rw [ThreadReturn.elim_branch (by decide)]
+    rw [ThreadReturn.elim_nil]
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rw [ThreadReturn.elim_of_not_hasReturn k27Bx0Branch [] (by decide), hretElse]
+    rfl
+  simp only [hbr]; rfl
 
 private theorem k27Code_threadReturn_uniform : ThreadReturn.uniformCheck k27Code = .ok () := by
   unfold ThreadReturn.uniformCheck
   rw [k27Code_threadReturn_elim]
-  decide
+  simp only [Bind.bind, Except.bind]
+  decide +kernel
 
 private theorem k27Code_preLower (l : Nat) :
     Nested.preLowerBody (Nested.entry k27Allocs (k27GenArgs l)) k27Code = .ok k27Code := by
@@ -1808,6 +1844,105 @@ private theorem k27Code_preLower (l : Nat) :
     rw [hb]; rfl
   simp [h1, h2, h3]
 
+
+private theorem k27CodeRetElim_rew_snd : (WarpShuffle.rewrite k27CodeRetElim).2 = 1 := rfl
+
+private theorem k27CodeRetElim_check0_bool :
+    (match WarpShuffle.check 0 [128, 1, 1] 0 k27CodeRetElim with
+     | .ok (1, []) => Bool.true
+     | _ => Bool.false) = Bool.true := by
+  decide +kernel
+
+private theorem k27CodeRetElim_check0 :
+    WarpShuffle.check 0 [128, 1, 1] 0 k27CodeRetElim = .ok (1, []) := by
+  have h := k27CodeRetElim_check0_bool
+  cases hc : WarpShuffle.check 0 [128, 1, 1] 0 k27CodeRetElim with
+  | error _ => simp [hc] at h
+  | ok p =>
+    rcases p with ⟨n, ps⟩
+    cases n with
+    | zero => simp [hc] at h
+    | succ n =>
+      cases n with
+      | succ _ => simp [hc] at h
+      | zero =>
+        cases ps with
+        | nil => rfl
+        | cons _ _ => simp [hc] at h
+
+private theorem k27CodeRetElim_check (l : Nat) :
+    WarpShuffle.check 0 [128, 1, 1] l k27CodeRetElim = .ok (1, []) :=
+  WarpShuffle.check_indep_of_ok (by decide +kernel) k27CodeRetElim_check0
+
+private theorem k27CodeRetElim_srew (l : Nat) (hl : l < 32) : WarpShuffleShared.rewrite 0 l k27CodeRetElim =
+    ([.assign (.variable `tx) (.call `T.get_thread_binding []),
+      .branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
+        [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
+         .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+         .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+         .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew l))]], 1) := by
+  have hmod : l % 32 = l := Nat.mod_eq_of_lt hl
+  have h0 : WarpShuffleShared.rewrite 0 l k27CodeRetElim =
+      ([.assign (.variable `tx) (.call `T.get_thread_binding []),
+        .branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
+          [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
+           .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+           .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+           .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew (l % 32)))]], 1) := rfl
+  rw [h0, hmod]
+
+private theorem k27InitTodo_shuffleElect (l : Nat) :
+    ShuffleElect.lowerL 0 [128, 1, 1] l (k27InitTodo l) = .ok (k27InitTodo l) := by
+  have hbx : ShuffleElect.lowerL 0 [128, 1, 1] l k27Bx0Branch = .ok k27Bx0Branch := by
+    simp [k27Bx0Branch, ShuffleElect.lowerL, ShuffleElect.lowerS, ShuffleElect.lowerP,
+      ShuffleElect.lowerV, ShuffleElect.lowerAs, ShuffleElect.lowerIs,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have hfb : ShuffleElect.lowerL 0 [128, 1, 1] l (k27ForJBodyRew l) = .ok (k27ForJBodyRew l) := by
+    simp [k27ForJBodyRew, cellPlace, syncWarpStmt, WarpShuffle.advance, WarpShuffle.occurrence,
+      ShuffleElect.lowerL, ShuffleElect.lowerS, ShuffleElect.lowerP,
+      ShuffleElect.lowerV, ShuffleElect.lowerAs, ShuffleElect.lowerIs,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  simp [k27InitTodo, k27No2With, k27OuterLoopWith, k27OuterBodyWith, k27ForJStmt, k27PostLoopBranch,
+    ShuffleElect.lowerL, ShuffleElect.lowerS, ShuffleElect.lowerP,
+    ShuffleElect.lowerV, ShuffleElect.lowerAs, ShuffleElect.lowerIs,
+    hbx, hfb, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+open private lowerBody lowerStmt lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch in
+private theorem k27_lowerBody (l : Nat) (hl : l < 32) :
+    lowerBody (Nested.entry k27Allocs (k27GenArgs l))
+      ([Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)] ++
+       [.assign (.variable `tx) (.call `T.get_thread_binding []),
+        .branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
+          [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
+           .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
+           .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
+           .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew l))]]) =
+    .ok (k27InitTodo l) := by
+  have hlt128 : l < 128 := by omega
+  have hlt31 : l < int32Limit := by simp [int32Limit]; omega
+  have htb : lowerScaleQueries (Nested.entry k27Allocs (k27GenArgs l)) queryFrame (.call `T.get_thread_binding []) =
+      .ok (.integer l) := by
+    simp [lowerScaleQueries, isScaleScalarQuery, evalQueryNat, Nested.entry, k27Allocs, k27GenArgs, mkArgs,
+      hlt128, checkedNat, hlt31, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have hbx : lowerBody (Nested.entry k27Allocs (k27GenArgs l)) k27Bx0Branch = .ok k27Bx0Branch := by
+    simp [k27Bx0Branch, lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, isScaleScalarQuery,
+      lowerScaleQueriesArgs, lowerScaleQueriesIndices,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have hfb : lowerBody (Nested.entry k27Allocs (k27GenArgs l)) (k27ForJBodyRew l) = .ok (k27ForJBodyRew l) := by
+    simp [k27ForJBodyRew, cellPlace, syncWarpStmt, WarpShuffle.advance, WarpShuffle.occurrence,
+      lowerBody, lowerStmt, lowerPlace, lowerScaleQueries,
+      lowerScaleQueriesArgs, lowerScaleQueriesIndices,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  simp [k27InitTodo, k27No2With, k27OuterLoopWith, k27OuterBodyWith, k27ForJStmt, k27PostLoopBranch,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, isScaleScalarQuery,
+    lowerScaleQueriesArgs, lowerScaleQueriesIndices,
+    htb, hbx, hfb, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+private theorem k27InitTodo_elimBreak (l : Nat) :
+    CursorWhile.elimBreakL 0 (k27InitTodo l) = .ok (k27InitTodo l) := rfl
+
+open private lowerBody from VeriTile.TileLang.Scale.ThreadLaunch in
 private theorem k27_sharedExchangeStartAt_eq (l : Nat) (hl : l < 32) (σ : DistState) (hnr : σ.numRanks = 2) :
     (sharedExchangeStartAt 0 (Nested.entry k27Allocs (k27GenArgs l)) σ k27Code [] none).map
       (Cursor.bindConsts (k27GenArgs l).boundConsts) = .ok (k27InitCursor l) := by
@@ -1823,50 +1958,40 @@ private theorem k27_sharedExchangeStartAt_eq (l : Nat) (hl : l < 32) (σ : DistS
     decide
   have hframe : (Nested.entry k27Allocs (k27GenArgs l)).toExecFrame σ none =
       .ok (Expr.Frame.mk σ ((`bx, .integer 1) :: k27M1Tensors) [`send_head, `bx] none) := by
-    simp [ScaleArgs.toExecFrame, hvalid, Nested.entry, k27Allocs, k27GenArgs, mkArgs,
-      k27_binders_eq, k27M1Tensors, hnr]
+    rw [ScaleArgs.toExecFrame, hvalid]
+    simp [Nested.entry, k27Allocs, k27GenArgs, mkArgs, k27_binders_eq, k27M1Tensors, hnr]
   have hctx : (Nested.entry k27Allocs (k27GenArgs l)).execContextChecked =
       .ok (Nested.entry k27Allocs (k27GenArgs l)).execContext := by
     simp [ScaleArgs.execContextChecked, Nested.entry, k27Allocs, ScalarAlloc.execAllocs,
       ScalarAlloc.execAlloc, k27GenArgs, mkArgs, isStorageIdentName]
-  have hrew : (WarpShuffle.rewrite k27CodeRetElim).2 = 1 := rfl
-  have hcheck : WarpShuffle.check 0 [128, 1, 1] l k27CodeRetElim = .ok (1, []) := rfl
-  have hsrew : WarpShuffleShared.rewrite 0 l k27CodeRetElim =
-      ([.assign (.variable `tx) (.call `T.get_thread_binding []),
-        .branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
-          [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
-           .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
-           .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
-           .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew l))]], 1) := rfl
-  have htb : ThreadBinding.lower [128, 1, 1] [l, 0, 0]
-      ([Statement.assign (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) (.integer 0)] ++
-       [.assign (.variable `tx) (.call `T.get_thread_binding []),
-        .branch (.binary .eq (.ident `bx) (.integer 0)) k27Bx0Branch
-          [.assign (.variable `channel_id) (.binary .sub (.ident `bx) (.integer 1)),
-           .assign (.variable `rank_id) (.binary .floorDiv (.ident `tx) (.integer 32)),
-           .assign (.variable `lane_id) (.binary .mod (.ident `tx) (.integer 32)),
-           .branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew l))]]) =
-      .ok (k27InitTodo l) := by
-    have hlt231 : l < 2^31 := by omega
-    have hin : Expr.inBounds [l, 0, 0] [128, 1, 1] = Bool.true := by simp [Expr.inBounds, hlt128]
-    have hflat : l + 128 * (0 + 1 * 0) = l := by omega
-    unfold ThreadBinding.lower
-    simp only [List.length_cons, List.length_nil, beq_self_eq_true, Bool.true_and, hin, hflat]
-    rfl
-  have hse : ShuffleElect.lowerL 0 [128, 1, 1] l (k27InitTodo l) = .ok (k27InitTodo l) := rfl
-  have heb : CursorWhile.elimBreakL 0 (k27InitTodo l) = .ok (k27InitTodo l) := rfl
+    decide
+  have hrew := k27CodeRetElim_rew_snd
+  have hcheck := k27CodeRetElim_check l
+  have hsrew := k27CodeRetElim_srew l hl
+  have hlb := k27_lowerBody l hl
+  have hse := k27InitTodo_shuffleElect l
+  have heb := k27InitTodo_elimBreak l
+  have hthr : (Nested.entry k27Allocs (k27GenArgs l)).threads = [128, 1, 1] := rfl
+  have hcta : (Nested.entry k27Allocs (k27GenArgs l)).cta = cta1 := rfl
+  have hbc : (k27GenArgs l).boundConsts = k27M1Consts := rfl
   unfold sharedExchangeStartAt generatedStart
   simp only [hctx, k27Code_elimContinue, k27Code_preLower, k27Code_threadReturn_elim, hrew,
-    hframe, hlin, hdiv, hmod, hcheck, hsrew, ScaleArgs.initialCursor,
-    Nested.entry, k27Allocs, k27GenArgs, mkArgs, cta1, bindThreadsIfMissing,
+    Nat.one_ne_zero, ↓reduceIte, hframe, hlin, hthr, hcta, hdiv, hmod, hbc,
+    Expr.electLaneName, List.lookup, k27M1Tensors,
+    show (Name.mkSimple "#elect_lane" == `bx) = Bool.false by decide,
+    show (Name.mkSimple "#elect_lane" == `send_head) = Bool.false by decide,
     Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map,
+    hcheck, List.isEmpty_nil, hsrew,
+    List.range_succ, List.range_zero, List.nil_append, List.map_cons, List.map_nil,
+    ScaleArgs.initialCursor, hlb, Cursor.start, bindThreadsIfMissing,
+    SyncCut.threadsName,
+    show (Name.mkSimple "#block_threads" == `bx) = Bool.false by decide,
+    show (Name.mkSimple "#block_threads" == `send_head) = Bool.false by decide,
     Cursor.bindConsts, k27InitCursor]
-  simp only [List.range_succ, List.range_zero, List.nil_append, List.map_cons, List.map_nil,
-    htb, hse, heb, Bind.bind, Except.bind, Pure.pure, Except.pure,
-    List.cons_append, List.append_assoc, Cursor.start,
-    SyncCut.threadsName, k27M1Tensors, k27M1Consts]
+  have hnt : (Params.statementsNames (k27InitTodo l)).contains (Name.mkSimple "#block_threads") = Bool.false := rfl
+  simp only [hnt, Bool.false_eq_true, ↓reduceIte, hse, heb,
+    List.cons_append, List.append_assoc, List.nil_append, k27M1Consts, List.map_cons, List.map_nil]
   rfl
-
 
 end K27FullStart
 
@@ -1875,7 +2000,6 @@ namespace K27FullA
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27P' : Program := UnifiedLaunch.dropRankTensor k27P
 private def bindersOf (p : Program) : List Name := match Alloc.parts p with | .ok pts => pts.binders | .error _ => [`bx]
@@ -1920,7 +2044,7 @@ private def k27ForJBodyRew (l : Nat) : List Statement :=
      (.index WarpShuffle.exchangeName
        [.atIndex (.integer 0), .atIndex (.integer 0), .atIndex (WarpShuffle.occurrence 0),
         .atIndex (.binary .mod (.ident `j) (.integer 32))]),
-   .update (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) .add (.integer 1),
+   WarpShuffle.advance 0,
    .branch (.binary .lt (.ident `head) (.integer 0))
      [.branch (.binary .eq (.ident `lane_id) (.ident `j))
        [.assign (.index `expected_head [.atIndex (.integer 0)])
@@ -2538,7 +2662,7 @@ private theorem k27_prefix_walk (l : Nat) (hl : l < 32) (σ : DistState)
         Wloop.writes (k27PreFrame l σ) := by
   have hctrl : CursorWhile.hasStopOrCtrl [] [k27OuterLoopWith (k27ForJBodyRew l)] = Bool.true := by
     simp [CursorWhile.hasStopOrCtrl, k27OuterLoopWith, k27OuterBodyWith, k27ForJStmt,
-      k27ForJBodyRew, syncWarpStmt, Macro.anyNestedList, Macro.anyNested, Unroll.stop,
+      k27ForJBodyRew, syncWarpStmt, WarpShuffle.advance, Macro.anyNestedList, Macro.anyNested, Unroll.stop,
       Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl]
   have h1 := k27_prefix_part1 l hl σ chk lib fuel
     (.branch (.binary .ge (.ident `rank_id) (.ident `num_ranks)) [] (k27No2With (k27ForJBodyRew l))) K
@@ -2559,7 +2683,6 @@ namespace K27FullB
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27P' : Program := UnifiedLaunch.dropRankTensor k27P
 private def bindersOf (p : Program) : List Name := match Alloc.parts p with | .ok pts => pts.binders | .error _ => [`bx]
@@ -2591,7 +2714,7 @@ private def k27PostJ : List Statement :=
      (.index WarpShuffle.exchangeName
        [.atIndex (.integer 0), .atIndex (.integer 0), .atIndex (WarpShuffle.occurrence 0),
         .atIndex (.binary .mod (.ident `j) (.integer 32))]),
-   .update (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) .add (.integer 1),
+   WarpShuffle.advance 0,
    .branch (.binary .lt (.ident `head) (.integer 0))
      [.branch (.binary .eq (.ident `lane_id) (.ident `j))
        [.assign (.index `expected_head [.atIndex (.integer 0)])
@@ -3222,18 +3345,23 @@ private theorem k27_lane_postWait_step (l : Nat) (hl : l < 32) (σ : DistState)
       rfl
     have hadd : Expr.binary none .add (.integer 0) (.integer 1) = .ok (.integer 1) := by decide
     have hNar1 : Expr.narrow 1 = 1 := by decide
-    simp only [k27PostJ, List.getElem!_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
-      Option.getD_some, stmtFx, stepFx, Expr.step]
     have hfl1 : gJ1.floats = none := rfl
-    simp only [WarpShuffle.occurrence] at hocc1
-    simp only [hocc1, h1, hfl1, hadd, Expr.assign, Expr.lookupView, hluOccJ1, hsub, hsel,
+    have hrhs : Expr.eval gJ1 (.binary .add (WarpShuffle.occurrence 0) (.integer 1)) = .ok (.integer 1) := by
+      rw [Expr.eval]
+      simp only [hocc1, h1, hfl1, hadd, Bind.bind, Except.bind]
+      · intro h; cases h
+      · intro h; cases h
+    simp only [k27PostJ, List.getElem!_eq_getElem?_getD, List.getElem?_cons_succ, List.getElem?_cons_zero,
+      Option.getD_some, WarpShuffle.advance, stmtFx, stepFx, Expr.step]
+    simp only [hrhs, Expr.assign, Expr.lookupView, hluOccJ1, hsub, hsel,
       List.isEmpty_nil, Bool.false_eq_true, ↓reduceIte, hNar1,
       Bind.bind, Except.bind, Pure.pure, Except.pure]
     rfl
   have hj2Reads : (stmtFx (k27Worker l) (k27PostJ[1]!) lib).reads gJ1 = {⟨.local cta1 l, ⟨"#warp_occurrence"⟩, 0⟩} := by
-    simp [k27PostJ, stmtFx, stepFx, Expr.stepReads, Expr.evalReads, Expr.indexReads, hoccCellJ1]
+    simp [k27PostJ, WarpShuffle.advance, WarpShuffle.occurrence, stmtFx, stepFx,
+      Expr.stepReads, Expr.evalReads, Expr.indexReads, hoccCellJ1]
   have hj2Writes : (stmtFx (k27Worker l) (k27PostJ[1]!) lib).writes gJ1 = {⟨.local cta1 l, ⟨"#warp_occurrence"⟩, 0⟩} := by
-    simp [k27PostJ, stmtFx, stepFx, Expr.stepWrites, hoccCellJ1]
+    simp [k27PostJ, WarpShuffle.advance, stmtFx, stepFx, Expr.stepWrites, hoccCellJ1]
   -- Step J3: `if head < 0 ... else last_head[0] = head`
   let gJ3 : Expr.Frame := ⟨σFinal, gJ1.names, gJ.fixed, none⟩
   have hcondJ3 : Expr.eval gJ2 (.binary .lt (.ident `head) (.integer 0)) = .ok (.boolean Bool.false) := by
@@ -3429,9 +3557,9 @@ private theorem k27_lane_postWait_step (l : Nat) (hl : l < 32) (σ : DistState)
   have hnoTokAnyStop : Macro.anyNested (Unroll.stop [])
       (.assign (.variable `token_idx) (k27TokLit l)) = Bool.false := hnoTokStop
   have hnoPostJCtrl : Macro.anyNestedList (fun s => Unroll.stop [] s || CursorWhile.isLoopCtrl s) k27PostJ = Bool.false := by
-    simp [k27PostJ, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl]
+    simp [k27PostJ, WarpShuffle.advance, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl]
   have hnoPostJStop : Macro.anyNestedList (Unroll.stop []) k27PostJ = Bool.false := by
-    simp [k27PostJ, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?]
+    simp [k27PostJ, WarpShuffle.advance, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?]
   have hnoBrCtrl : Macro.anyNested (fun s => Unroll.stop [] s || CursorWhile.isLoopCtrl s) k27PostLoopBranch = Bool.false := by
     simp [k27PostLoopBranch, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site, Unroll.unitHead?, CursorWhile.isLoopCtrl]
   have hnoBrStop : Macro.anyNested (Unroll.stop []) k27PostLoopBranch = Bool.false := by
@@ -3624,7 +3752,6 @@ namespace K27FullC
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27P' : Program := UnifiedLaunch.dropRankTensor k27P
 private def bindersOf (p : Program) : List Name := match Alloc.parts p with | .ok pts => pts.binders | .error _ => [`bx]
@@ -3656,7 +3783,7 @@ private def k27PostJ : List Statement :=
      (.index WarpShuffle.exchangeName
        [.atIndex (.integer 0), .atIndex (.integer 0), .atIndex (WarpShuffle.occurrence 0),
         .atIndex (.binary .mod (.ident `j) (.integer 32))]),
-   .update (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) .add (.integer 1),
+   WarpShuffle.advance 0,
    .branch (.binary .lt (.ident `head) (.integer 0))
      [.branch (.binary .eq (.ident `lane_id) (.ident `j))
        [.assign (.index `expected_head [.atIndex (.integer 0)])
@@ -3880,7 +4007,7 @@ private theorem k27_forJ_dynamicCells (l : Nat) :
             body := k27ForJBodyRew l },
           `j, k27ForJBodyRew l) := by
   have hstop : Macro.anyNestedList (Unroll.stop []) (k27ForJBodyRew l) = Bool.true := by
-    simp [k27ForJBodyRew, syncWarpStmt, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site]
+    simp [k27ForJBodyRew, syncWarpStmt, WarpShuffle.advance, Macro.anyNestedList, Macro.anyNested, Unroll.stop, Cursor.site]
   have hform : (k27ForJStmt (k27ForJBodyRew l)).loopForm =
       .ok { schedule := .serial
             ranges := [{ binder := `j, start := .integer 0,
@@ -3907,7 +4034,7 @@ private theorem k27_forJ_dynamicCells (l : Nat) :
     have hw : Unroll.writesCellL [] (k27ForJBodyRew l) = Bool.false := by
       simp [Unroll.writesCellL, Unroll.writesCellS, Unroll.valueWritesCell, Unroll.indicesWriteCell,
         Unroll.argsWriteCell, invokeWritesCell, argVal,
-        k27ForJBodyRew, cellPlace, syncWarpStmt, k27PostJ, WarpShuffle.occurrence]
+        k27ForJBodyRew, cellPlace, syncWarpStmt, k27PostJ, WarpShuffle.advance, WarpShuffle.occurrence]
     simp [Unroll.headerAdmitted, hc, hw]
   unfold Unroll.dynamicCells?
   dsimp only [k27ForJStmt] at hform ⊢
@@ -3961,7 +4088,7 @@ private theorem k27_outer_dynamicCells (l : Nat) :
       simp [Unroll.writesCellL, Unroll.writesCellS, Unroll.valueWritesCell, Unroll.indicesWriteCell,
         Unroll.argsWriteCell, invokeWritesCell, Unroll.dstTouchesCell, argVal, keywordTouchesCell,
         k27OuterBodyWith, k27LdStmt, k27ForJStmt, k27ForJBodyRew, cellPlace, syncWarpStmt, k27PostJ,
-        k27PostLoopBranch, WarpShuffle.occurrence]
+        k27PostLoopBranch, WarpShuffle.advance, WarpShuffle.occurrence]
     simp [Unroll.headerAdmitted, hc, hw]
   unfold Unroll.dynamicCells?
   dsimp only [k27OuterLoopWith] at hform ⊢
@@ -4900,7 +5027,7 @@ private theorem k27_lane0_afterLd_step (σ : DistState)
         simp [Unroll.writesCellL, Unroll.writesCellS, Unroll.valueWritesCell, Unroll.indicesWriteCell,
           Unroll.argsWriteCell, invokeWritesCell, Unroll.dstTouchesCell, argVal, keywordTouchesCell,
           body, k27Rb0, k27AfterLdTail, k27ForJStmt, k27ForJBodyRew, cellPlace, syncWarpStmt, k27PostJ,
-          k27PostLoopBranch, WarpShuffle.occurrence]
+          k27PostLoopBranch, WarpShuffle.advance, WarpShuffle.occurrence]
       simp [Unroll.headerAdmitted, hc, hw]
     unfold Unroll.dynamicCells?
     dsimp only [Unroll.unit] at hform ⊢
@@ -5406,7 +5533,6 @@ open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLa
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
 
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27P := VeriTile.Bench.References.CachedNotifyCombinePatched.program
 private def k27P' : Program := UnifiedLaunch.dropRankTensor k27P
 private def bindersOf (p : Program) : List Name := match Alloc.parts p with | .ok pts => pts.binders | .error _ => [`bx]
@@ -5438,7 +5564,7 @@ private def k27PostJ : List Statement :=
      (.index WarpShuffle.exchangeName
        [.atIndex (.integer 0), .atIndex (.integer 0), .atIndex (WarpShuffle.occurrence 0),
         .atIndex (.binary .mod (.ident `j) (.integer 32))]),
-   .update (.index WarpShuffle.occurrenceName [.atIndex (.integer 0)]) .add (.integer 1),
+   WarpShuffle.advance 0,
    .branch (.binary .lt (.ident `head) (.integer 0))
      [.branch (.binary .eq (.ident `lane_id) (.ident `j))
        [.assign (.index `expected_head [.atIndex (.integer 0)])
@@ -6138,7 +6264,7 @@ private theorem k27_lane0_init_outer (σ : DistState)
         simp [Unroll.writesCellL, Unroll.writesCellS, Unroll.valueWritesCell, Unroll.indicesWriteCell,
           Unroll.argsWriteCell, invokeWritesCell, Unroll.dstTouchesCell, argVal, keywordTouchesCell,
           k27OuterBodyWith, k27LdStmt, k27ForJStmt, k27ForJBodyRew, cellPlace, syncWarpStmt, k27PostJ,
-          k27PostLoopBranch, WarpShuffle.occurrence]
+          k27PostLoopBranch, WarpShuffle.advance, WarpShuffle.occurrence]
       simp [Unroll.headerAdmitted, hc, hw]
     unfold Unroll.dynamicCells?
     dsimp only [k27OuterLoopWith] at hform ⊢
@@ -6265,8 +6391,6 @@ namespace K27FullDrf
 open Lean VeriTile VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 open VeriTile.TileLang.Scale.WarpShuffleShared
 
-
-private def cta1 : Cta := ⟨0, [1]⟩
 private def k27SendHeadAddr : Addr := ⟨.global 0, ⟨"send_head"⟩, 0⟩
 private def k27ExAddr (l : Nat) : Addr := sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 l
 private def k27Warp0Members : List Agent := (List.range 32).map (fun j => Agent.thread cta1 0 j)
@@ -8052,7 +8176,7 @@ private theorem k27Inv_step {l : Dist.Launch (Except String Cursor)} {S : K27Ste
     simp at outstanding
   | @segment a pc seg mem atPC code owner access success =>
     have hexJ : ∃ j : Fin 32, a = .thread cta1 0 j.1 := by
-      by_contra hnone; push_neg at hnone
+      by_contra hnone; push Not at hnone
       rw [inv.non_warp0_none a (fun j hj => hnone ⟨j, hj⟩)] at atPC; cases atPC
     obtain ⟨j, rfl⟩ := hexJ
     have hpcj := inv.pc_match j
@@ -8067,7 +8191,7 @@ private theorem k27Inv_step {l : Dist.Launch (Except String Cursor)} {S : K27Ste
     | postWait => exact k27Inv_step_seg_postWait inv atPC code owner access success j rfl hph
   | @fire a h t k final values atPC owned events =>
     have hexJ : ∃ j : Fin 32, a = .thread cta1 0 j.1 := by
-      by_contra hnone; push_neg at hnone
+      by_contra hnone; push Not at hnone
       rw [inv.non_warp0_none a (fun j hj => hnone ⟨j, hj⟩)] at atPC; cases atPC
     obtain ⟨j, rfl⟩ := hexJ
     have hpcj := inv.pc_match j
@@ -8518,7 +8642,9 @@ private abbrev k27Allocs : Option (List Allocation) := K27FullStart.k27Allocs
 private abbrev k27Code : List Statement := K27FullStart.k27Code
 
 -- Executable `#guard` pinning the `hb` premise used by the K27 generated-start theorems below.
-#guard UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') == .ok (k27Allocs, k27Code)
+#guard match UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') with
+  | .ok (a, c) => a == k27Allocs && c == k27Code
+  | .error _ => Bool.false
 
 private theorem k27_lane0_fullInit_step (σ : DistState)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (lib : Ops.Library) :
@@ -8556,7 +8682,10 @@ private theorem k27_lane0_fullInit_step (σ : DistState)
     have htodo : p.todo = K27FullA.k27InitTodo 0 := rfl
     have hsig : p.signals = [] := rfl
     simp only [walkWithPhase, hwb, htodo, hsig, Walk.seq, Walk.fx, Fx.seq, Fx.ok, Set.empty_union]
-    rw [hpre.2.2, hout.2.2, Set.union_empty]
+    change (CursorWhile.walkL (K27FullA.k27Worker 0) [] chk lib fuel none none (K27FullA.k27InitTodo 0) [] (.leaf (chk []) [])).writes ((K27FullA.k27InitCursor 0).frame σ) = _
+    rw [hpre.2.2]
+    have houtW : (CursorWhile.walkL (K27FullA.k27Worker 0) [] chk lib fuel none none [K27FullA.k27OuterLoopWith (K27FullA.k27ForJBodyRew 0)] [] (.leaf (chk []) [])).writes (K27FullA.k27PreFrame 0 σ) = ∅ := hout.2.2
+    rw [houtW, Set.union_empty]
   obtain ⟨k, hcut, hk42⟩ := K27FullD.k27_cut_ld_eq σ1 layout p rfl rfl
   refine ⟨K27FullC.k27Worker_agent 0 (by decide),
     K27FullC.programWithPhase_segment_run_of_walk hwalkRun rfl, ?_, ?_, k, ?_, hk42⟩
@@ -8600,6 +8729,7 @@ private theorem k27_laneGe1_fullInit_step (l : Nat) (hl : l < 32) (hl0 : l ≠ 0
     have htodo : p.todo = K27FullA.k27InitTodo l := rfl
     have hsig : p.signals = [] := rfl
     simp only [walkWithPhase, hwb, htodo, hsig, Walk.seq, Walk.fx, Fx.seq, Fx.ok, Set.empty_union] at hq
+    change q ∈ (CursorWhile.walkL (K27FullA.k27Worker l) [] chk lib fuel none none (K27FullA.k27InitTodo l) [] (.leaf (chk []) [])).reads ((K27FullA.k27InitCursor l).frame σ) at hq
     rw [hpre.2.1] at hq
     exact hout.2.1 q hq
   · intro q hq
@@ -8608,6 +8738,7 @@ private theorem k27_laneGe1_fullInit_step (l : Nat) (hl : l < 32) (hl0 : l ≠ 0
     have htodo : p.todo = K27FullA.k27InitTodo l := rfl
     have hsig : p.signals = [] := rfl
     simp only [walkWithPhase, hwb, htodo, hsig, Walk.seq, Walk.fx, Fx.seq, Fx.ok, Set.empty_union] at hq
+    change q ∈ (CursorWhile.walkL (K27FullA.k27Worker l) [] chk lib fuel none none (K27FullA.k27InitTodo l) [] (.leaf (chk []) [])).writes ((K27FullA.k27InitCursor l).frame σ) at hq
     rw [hpre.2.2] at hq
     rcases hq with (rfl | rfl) | hrest
     · exact Or.inl rfl
@@ -8630,8 +8761,7 @@ private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env :
           (Ops.threadLibraryAt (k27GenArgs j).worker.mode (k27GenArgs j).worker.support
             (k27GenArgs j).worker.rounding plan) := by
     intro j hj
-    have hth : k27GenThreads (k27GenArgs j).threadAgent = some (k27GenArgs j) := by
-      rw [k27GenArgs_threadAgent j hj]; exact k27GenThreads_eq j hj
+    have hth : k27GenThreads (k27GenArgs j).threadAgent = some (k27GenArgs j) := k27GenThreads_eq j hj
     have h1 := sharedExchangeRewrittenLaunchAt_program (ℓ := 0) (fuel := fuel) (plan := plan)
       (env := env) (σ := σInit) (signals := []) (floats := none) (slot := {}) hb hth
     rw [k27GenArgs_threadAgent j hj] at h1
@@ -8645,33 +8775,40 @@ private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env :
         refine ⟨?_, ?_, ?_⟩
         · intro h
           have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
-          simp [K27FullStart.k27InitCursor, K27FullStart.k27InitNames, sharedBindings,
+          simp [K27FullStart.k27InitCursor, sharedBindings,
             K27FullB.k27PostWaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
         · intro h
           have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.snd) h
           simp [K27FullB.k27WaitCursor, K27FullB.k27PostWaitCursor] at h1
         · intro h
           have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
-          simp [K27FullStart.k27InitCursor, K27FullStart.k27InitNames, sharedBindings,
+          simp [K27FullStart.k27InitCursor, sharedBindings,
             K27FullB.k27WaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
       hRoster := by
         simpa [l, bindLaunch, K27FullDrf.k27PhaseCounter, K27FullDrf.k27Warp0Members, k27Warp0Members,
           sharedExchangeRewrittenLaunchAt_roster hb] using hrost
       hInitCnt := by
-        simpa [l, bindLaunch, K27FullDrf.k27PhaseCounter,
-          sharedExchangeRewrittenLaunchAt_initialCount hb] using hinit
+        have h1 := congrFun (sharedExchangeRewrittenLaunchAt_initialCount (ℓ := 0) (fuel := fuel) (plan := plan) (env := env) (σ := σInit) (threads := k27GenThreads) (signals := []) (floats := none) (slot := {}) hb) K27FullDrf.k27PhaseCounter
+        exact h1.trans hinit
       hStartWarp0 := fun j hj => by
-        have hth : k27GenThreads (.thread cta1 0 j) = some (k27GenArgs j) := k27GenThreads_eq j hj
+        have hth : k27GenThreads (.thread cta1 0 j) = some (k27GenArgs j) := by
+          rw [← k27GenArgs_threadAgent j hj]; exact k27GenThreads_eq j hj
         rw [bindLaunch_start k27GenThreads _ hth]
         have hwa : Nested.withAllocs k27Allocs k27GenThreads (.thread cta1 0 j) =
             some (Nested.entry k27Allocs (k27GenArgs j)) := by
-          simp [Nested.withAllocs, hth, k27Allocs, K27FullStart.k27Allocs]
+          rw [← k27GenArgs_threadAgent j hj]
+          exact Nested.withAllocs_entry (k27GenThreads_eq j hj)
         have hst : (sharedExchangeRewrittenLaunchAt 0 fuel plan env σInit k27GenThreads
             (outerOf k27P') (bodyOf k27P') [] none {}).start (.thread cta1 0 j) =
             some (sharedExchangeStartAt 0 (Nested.entry k27Allocs (k27GenArgs j)) σInit k27Code [] none) := by
+          have hec : UnifiedLaunch.elimContinueL k27Code = .ok k27Code := rfl
+          have huc : ThreadReturn.uniformCheck k27Code = .ok () := K27FullStart.k27Code_threadReturn_uniform
+          have hag : Agent.thread cta1 0 j = (Nested.entry k27Allocs (k27GenArgs j)).threadAgent := by
+            rw [Nested.entry_agent, k27GenArgs_threadAgent j hj]
           simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
             CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
-            Nested.threadLaunch, Scale.threadLaunch, hwa, Option.map_some]
+            Nested.threadLaunch, Scale.threadLaunch, hec, huc, hwa, Option.map_some]
+          rw [if_pos hag]
         rw [hst, Option.map_some]
         exact congrArg some (K27FullStart.k27_sharedExchangeStartAt_eq j hj σInit rfl)
       hStartOther := fun a ha => by
@@ -8692,6 +8829,8 @@ private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env :
         simp only [l, bindLaunch, sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
           CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
           Nested.threadLaunch, Scale.threadLaunch, hwa, Option.map_none]
+        cases UnifiedLaunch.elimContinueL k27Code <;> simp
+        cases ThreadReturn.uniformCheck _ <;> rfl
       hLane0Init := fun σ => by
         rw [hprog 0 (by decide)]
         obtain ⟨hag, hrun, hr, hw, k, hnext, hk42⟩ :=
@@ -8839,15 +8978,14 @@ theorem k27_m1_generatedLaunch_distRun_hb_and_no_dataRace (fuel : Nat) (plan : O
       Dist.HB l final.history (sharedExchangeAddr cta1 1 WarpShuffle.occurrenceBound 0 0 0 0) 2 68 ∧
       ¬ Dist.DataRace l final.history := by
   intro σInit l sched
-  have hS := k27StepSpecs fuel plan env hb hrost hinit
+  let hS := k27StepSpecs fuel plan env hb hrost hinit
   have hEx0Read : ∀ σ,
       (σ.cell (K27FullDrf.k27ExAddr 0)).readAs .int = some 42 →
       (σ.cell ⟨.local cta1 1, ⟨"#warp_occurrence"⟩, 0⟩).readAs .int = some 0 →
       (σ.cell ⟨.local cta1 1, ⟨"current_head"⟩, 0⟩).readAs .int = some (-1) →
       K27FullDrf.k27ExAddr 0 ∈ ((l.program (.thread cta1 0 1)).segment (.ok (hS.postWaitCur 1))).reads σ := by
     intro σ hex hocc hch
-    have hth : k27GenThreads (k27GenArgs 1).threadAgent = some (k27GenArgs 1) := by
-      rw [k27GenArgs_threadAgent 1 (by decide)]; exact k27GenThreads_eq 1 (by decide)
+    have hth : k27GenThreads (k27GenArgs 1).threadAgent = some (k27GenArgs 1) := k27GenThreads_eq 1 (by decide)
     have hp1 := sharedExchangeRewrittenLaunchAt_program (ℓ := 0) (fuel := fuel) (plan := plan)
       (env := env) (σ := σInit) (signals := []) (floats := none) (slot := {}) hb hth
     rw [k27GenArgs_threadAgent 1 (by decide)] at hp1
@@ -8860,7 +8998,7 @@ theorem k27_m1_generatedLaunch_distRun_hb_and_no_dataRace (fuel : Nat) (plan : O
     exact (K27FullB.k27_lane_postWait_step 1 (by decide) σ (k27GenArgs 1).signalRegion fuel
       (Ops.threadLibraryAt (k27GenArgs 1).worker.mode (k27GenArgs 1).worker.support
         (k27GenArgs 1).worker.rounding plan) hex hocc hch).2.2.1
-  exact K27FullDrf.k27_full_run_from_steps hS σInit (by decide) hEx0Read
+  exact K27FullDrf.k27_full_run_from_steps hS σInit (by simp [σInit, σZero, K27FullDrf.k27SendHeadAddr]) hEx0Read
 
 /-- **Literal `Dist.DRF l (σZero 42)` over EVERY finite run from `l.initial (σZero 42)`** on
 `l := bindLaunch k27GenThreads (sharedExchangeRewrittenLaunchAt ...)` under the `#guard`-checked
@@ -8875,7 +9013,7 @@ theorem k27_m1_generatedLaunch_drf (fuel : Nat) (plan : Ops.FillPlan)
       (sharedExchangeRewrittenLaunchAt 0 fuel plan env σInit k27GenThreads
         (outerOf k27P') (bodyOf k27P') [] none {})
     Dist.DRF l σInit :=
-  K27FullDrf.k27_drf_from_steps (k27StepSpecs fuel plan env hb hrost hinit) (σZero 42) (by decide)
+  K27FullDrf.k27_drf_from_steps (k27StepSpecs fuel plan env hb hrost hinit) (σZero 42) (by simp [σZero, K27FullDrf.k27SendHeadAddr])
 
 /-- **Concrete K27 `k27RealRosterEnv` launch corollary (full 69-step `l.initial` run):**
 instantiates `k27_m1_generatedLaunch_distRun_hb_and_no_dataRace` on `k27RealRosterEnv` (no assumed
