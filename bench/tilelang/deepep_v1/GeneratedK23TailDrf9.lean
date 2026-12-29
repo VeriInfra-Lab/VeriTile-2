@@ -771,4 +771,207 @@ theorem genK23_reach_SH98 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
         obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hp
         exact (genK23_start_SH98 hf).2) h⟩
 
+
+/-! ## Part 3: the store and read chains with the allocation case through `genK23_alloc_locT` -/
+
+/-- Round 98. The pending write-back cell of `ctx` (a local cell of its own thread) lies in `Q`. -/
+def WbQ98 (ctx : Worker) (Q : Addr → Prop) : Prop :=
+  ∀ g t, ctx.thread = some (g, t) → ∀ p : Addr, p.space = .local ctx.cta t → Q p
+
+section
+variable {N : List Name} {Q : Addr → Prop} {ctx : Worker} {lib : Ops.Library}
+
+open private store from VeriTile.TileLang.Scale.Cursor in
+theorem writeback_storesA (hW : WbQ98 ctx Q) (pending : Option LocalWord) :
+    FxStores N Q (LocalWord.writeback ctx pending) := by
+  unfold LocalWord.writeback
+  split
+  · exact FxStores.ok
+  split
+  · split
+    · rename_i hth hsp
+      refine ⟨fun f f' h hr => (by cases hr; exact h), fun _ _ p hp => ?_⟩
+      simp only [store, Set.mem_singleton_iff] at hp
+      subst hp
+      exact hW _ _ hth _ hsp
+    · exact FxStores.fail _
+  · exact FxStores.fail _
+
+open private store from VeriTile.TileLang.Scale.Cursor in
+theorem writeback_rdRA (hW : WbQ98 ctx Q) (pending : Option LocalWord) :
+    FxRd N Q (LocalWord.writeback ctx pending) := by
+  refine ⟨writeback_storesA hW pending, fun f _ p hp => ?_⟩
+  unfold LocalWord.writeback at hp
+  repeat' split at hp
+  all_goals simp [Fx.ok, Fx.fail, store] at hp
+
+open private allocate_shape from VeriTile.TileLang.Exec.Footprint in
+theorem allocFx_storesA (hA : AllocQ98 ctx Q) (a : Allocation) (ha : a ∈ ctx.allocs) :
+    FxStores N Q (allocFx ctx a) where
+  keeps f f' h hr := by
+    obtain ⟨-, hn⟩ := allocate_shape ctx f f' a hr
+    intro n r hmr hnN
+    rcases hn n r hmr with hmr | hb
+    · exact h n r hmr hnN
+    · rw [hb]; exact hA a ha _
+  writes _ _ p hp := by simp [allocFx] at hp
+
+theorem allocFx_rdRA (hA : AllocQ98 ctx Q) (a : Allocation) (ha : a ∈ ctx.allocs) :
+    FxRd N Q (allocFx ctx a) := ⟨allocFx_storesA hA a ha, fun _ _ p hp => by simp [allocFx] at hp⟩
+
+end
+
+section
+variable {N : List Name} {Q : Addr → Prop}
+
+mutual
+/-- CANDIDATE (round 98). `stmtFx_stores` with the allocation case through `AllocQ98` instead of
+"every non-global cell is in `Q`". -/
+theorem stmtFx_storesA (hQ : BaseClosed Q) (ctx : Worker) (hA : AllocQ98 ctx Q) {lib : Ops.Library} (hk : ContractsStore N Q ctx lib) :
+    ∀ (s : Statement), s.storeNames ⊆ N → FxStores N Q (stmtFx ctx s lib)
+  | .assign dst x, hN => by
+    cases dst <;> cases x
+    all_goals first
+      | exact stepFx_stores hQ _ hN
+      | (simp only [stmtFx]
+         split
+         · rename_i a ha
+           exact allocFx_storesA hA a (List.mem_of_find?_eq_some ha)
+         · exact stepFx_stores hQ _ hN)
+  | .annotate .., hN => stepFx_stores hQ _ hN
+  | .update .., hN => stepFx_stores hQ _ hN
+  | .invoke n args, hN => invokeFx_stores hk n args hN
+  | .ret .., hN => stepFx_stores hQ _ hN
+  | .kernel .., hN => stepFx_stores hQ _ (fun _ h => by simp [Statement.storeNames] at h ⊢; exact hN h)
+  | .role .., hN => stepFx_stores hQ _ (fun _ h => by simp [Statement.storeNames] at h ⊢; exact hN h)
+  | .assertStatic .., hN => stepFx_stores hQ _ hN
+  | .breakLoop, hN => stepFx_stores hQ _ hN
+  | .continueLoop, hN => stepFx_stores hQ _ hN
+  | .whileLoop cv code, hN =>
+    FxStores.counter (stmtsFx_storesA hQ ctx hA hk code (fun _ h => hN (by simpa [Statement.storeNames] using h)))
+      cv code
+  | .branch c yes no, hN => by
+    refine FxStores.cond fun r _ => ?_
+    cases r with
+    | boolean b =>
+      cases b
+      · exact stmtsFx_storesA hQ ctx hA hk no
+          (fun _ h => hN (by simp [Statement.storeNames, h]))
+      · exact stmtsFx_storesA hQ ctx hA hk yes
+          (fun _ h => hN (by simp [Statement.storeNames, h]))
+    | _ => exact FxStores.fail _
+  | .loop bs iter args code, hN => by
+    simp only [stmtFx]
+    split
+    · rename_i l _
+      refine FxStores.cond fun plan ⟨f, hf⟩ => ?_
+      exact FxStores.iter plan fun b hb =>
+        FxStores.scope (loopPlan_integer hf b hb)
+          (stmtsFx_storesA hQ ctx hA hk code (fun _ h => hN (by simpa [Statement.storeNames] using h)))
+    · exact FxStores.fail _
+
+/-- Round 98. Statement lists. -/
+theorem stmtsFx_storesA (hQ : BaseClosed Q) (ctx : Worker) (hA : AllocQ98 ctx Q) {lib : Ops.Library} (hk : ContractsStore N Q ctx lib) :
+    ∀ (ss : List Statement), Statement.storeNamesL ss ⊆ N → FxStores N Q (stmtsFx ctx ss lib)
+  | [], _ => FxStores.ok
+  | s :: ss, hN =>
+    FxStores.seq (stmtFx_storesA hQ ctx hA hk s (fun _ h => hN (by simp [Statement.storeNamesL, h])))
+      (stmtsFx_storesA hQ ctx hA hk ss (fun _ h => hN (by simp [Statement.storeNamesL, h])))
+end
+
+mutual
+/-- CANDIDATE (round 98). `stmtFx_rdR` with the allocation case through `AllocQ98`. -/
+theorem stmtFx_rdRA (hQ : BaseClosed Q) (ctx : Worker) (hA : AllocQ98 ctx Q) {lib : Ops.Library} (hk : ContractsStore N Q ctx lib) (hr : ContractsRd N Q ctx lib) :
+    ∀ (s : Statement), s.storeNames ⊆ N → rdNS s ⊆ N → FxRd N Q (stmtFx ctx s lib)
+  | .assign dst x, hN, hR => by
+    have st : FxRd N Q (stepFx (.assign dst x)) :=
+      FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+    cases dst <;> cases x
+    all_goals first
+      | exact st
+      | (simp only [stmtFx]
+         split
+         · rename_i a ha
+           exact allocFx_rdRA hA a (List.mem_of_find?_eq_some ha)
+         · exact st)
+  | .annotate .., hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .update .., hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .invoke n args, hN, _ => invokeFx_rdR hk hr n args hN
+  | .ret .., hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .kernel .., hN, _ => rd_step0 hQ _ (fun _ h => by simp [Statement.storeNames] at h ⊢; exact hN h)
+      fun f => by simp [Expr.stepReads]
+  | .role .., hN, _ => rd_step0 hQ _ (fun _ h => by simp [Statement.storeNames] at h ⊢; exact hN h)
+      fun f => by simp [Expr.stepReads]
+  | .assertStatic .., hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .breakLoop, hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .continueLoop, hN, hR => FxRd.step hQ _ hN fun f hf => stepReads_rdR hQ hf _ hN hR
+  | .whileLoop cv code, hN, hR =>
+    counter_rdR hQ (stmtsFx_rdRA hQ ctx hA hk hr code
+      (fun _ h => hN (by simpa [Statement.storeNames] using h)) (fun _ h => hR (by simp [rdNS, h])))
+      cv code (fun _ h => hR (by simp [rdNS, h]))
+  | .branch c yes no, hN, hR => by
+    refine FxRd.cond (fun f hs => evalReads_rdR hQ hs c (fun _ h => hR (by simp [rdNS, h]))) fun r _ => ?_
+    cases r with
+    | boolean b =>
+      cases b
+      · exact stmtsFx_rdRA hQ ctx hA hk hr no
+          (fun _ h => hN (by simp [Statement.storeNames, h])) (fun _ h => hR (by simp [rdNS, h]))
+      · exact stmtsFx_rdRA hQ ctx hA hk hr yes
+          (fun _ h => hN (by simp [Statement.storeNames, h])) (fun _ h => hR (by simp [rdNS, h]))
+    | _ => exact FxRd.fail _
+  | .loop bs iter args code, hN, hR => by
+    simp only [stmtFx]
+    split
+    · rename_i l hl
+      refine FxRd.cond (fun f hs => planReads_rdR hQ hs hl (fun _ h => hR (by simp [rdNS, h])))
+        fun plan ⟨f, hf⟩ => ?_
+      exact FxRd.iter plan fun b hb =>
+        FxRd.scope (loopPlan_integer hf b hb)
+          (stmtsFx_rdRA hQ ctx hA hk hr code (fun _ h => hN (by simpa [Statement.storeNames] using h))
+            (fun _ h => hR (by simp [rdNS, h])))
+    · exact FxRd.fail _
+
+/-- Round 98. Statement lists. -/
+theorem stmtsFx_rdRA (hQ : BaseClosed Q) (ctx : Worker) (hA : AllocQ98 ctx Q) {lib : Ops.Library} (hk : ContractsStore N Q ctx lib) (hr : ContractsRd N Q ctx lib) :
+    ∀ (ss : List Statement), Statement.storeNamesL ss ⊆ N → rdNL ss ⊆ N → FxRd N Q (stmtsFx ctx ss lib)
+  | [], _, _ => FxRd.ok
+  | s :: ss, hN, hR =>
+    FxRd.seq (stmtFx_rdRA hQ ctx hA hk hr s (fun _ h => hN (by simp [Statement.storeNamesL, h]))
+        (rdNL_head hR))
+      (stmtsFx_rdRA hQ ctx hA hk hr ss (fun _ h => hN (by simp [Statement.storeNamesL, h])) (rdNL_tail hR))
+end
+
+end
+
+section
+variable {N : List Name} {Q : Addr → Prop} {ctx : Worker} {lib : Ops.Library}
+
+/-- CANDIDATE (round 98). **`walk_storesP` with the allocations and the write-back in `Q`**, for a
+`Q` that need not contain every non-global cell (such as `LocT r bx tx`). -/
+theorem walk_storesPA (hQ : BaseClosed Q) (hA : AllocQ98 ctx Q) (hW : WbQ98 ctx Q)
+    (hk : ContractsStore N Q ctx lib) (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hN : Statement.storeNamesL p.code ⊆ N) : WalkStores N Q (Unroll.walk ctx layout p lib) :=
+  walk_storesP (stmtFx_storesA hQ ctx hA hk) (writeback_storesA hW) layout p hN
+
+/-- CANDIDATE (round 98). **`walk_rdRP` with the allocations and the write-back in `Q`.** -/
+theorem walk_rdRPA (hQ : BaseClosed Q) (hA : AllocQ98 ctx Q) (hW : WbQ98 ctx Q)
+    (hk : ContractsStore N Q ctx lib) (hr : ContractsRd N Q ctx lib)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor)
+    (hN : Statement.storeNamesL p.code ⊆ N) (hR : rdNL p.code ⊆ N) :
+    WalkRdR N Q (Unroll.walk ctx layout p lib) :=
+  walk_rdRP hQ (stmtFx_rdRA hQ ctx hA hk hr) (writeback_rdRA hW) layout p hN hR
+
+end
+
+/-- Round 98. The write-back cell of a K23 thread is one of its local cells. -/
+theorem wbQ_locT98 (N E C T r bx tx : Nat) : WbQ98 (genArgs N E C T r bx tx).worker (LocT r bx tx) := by
+  intro g t h p hp
+  have e : (genArgs N E C T r bx tx).worker.thread = some (_, tx) := rfl
+  rw [e] at h
+  cases h
+  exact hp
+
+theorem wbQ_QA98 (N E C T r bx tx : Nat) : WbQ98 (genArgs N E C T r bx tx).worker (k23QA r bx tx) :=
+  fun g t h p hp => .inl (wbQ_locT98 N E C T r bx tx g t h p hp)
+
 end VeriTile.Bench.DeepEP.GeneratedK23
