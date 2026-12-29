@@ -4,10 +4,10 @@ import bench.tilelang.deepep_v1.GeneratedK23Complete4
 /-! # #2597 K23, round 91M: `Completes` of the generated K23 launch
 
 UNSIGNED, CANDIDATE, NO CLAIM. Every declaration here is new, and every name starts with
-`genK23CM_`, apart from the review probe `rvG_nonempty`. No earlier statement, signed text,
-frozen definition, ledger value or limits state changes. It imports 91G's `GeneratedK23Drf2`
-(whole-history DRF `genK23DR2_drf`) and 92F's `GeneratedK23Complete4` (the run to `Complete`,
-`genK23J_complete`).
+`genK23CM_`, apart from the review texts `rvF_cell_int`, `rvF_complete_witness` and
+`rvG_nonempty`. No earlier statement, signed text, frozen definition, ledger value or limits state
+changes. It imports 91G's `GeneratedK23Drf2` (whole-history DRF `genK23DR2_drf`) and 92F's
+`GeneratedK23Complete4` (the run to `Complete`, `genK23J_complete`).
 
 **The assembly.** `genK23CM_completes`: the generated K23 launch `Completes` from `σ`, in the shape of
 K22's `k22_completes` (`Run ∧ Complete ∧ ¬ DataRace`). The run is `genK23J_complete`'s; its race
@@ -287,6 +287,33 @@ theorem genK23CM_completes_witness (e : Dist.Launch Unit) :
     genK23CM_completes_ne k23N2Plan _ k23Mem2 h1 h2 k23Mem2_ranks (k23Plan_sat 2 1 1) (le_refl _) hTC hsym
       (k23N2_roster_sat _ k23Mem2) h128 k23N2_sigOneRange k23N2_sigOne_wordInit hb hx hX⟩
 
+/-! ## Review 8183767662's `N = 2` completion witness (committed as written there)
+
+It instantiates 92F's `genK23J_complete` at the same setting as `genK23CM_completes_witness`
+(`sigNat (itrBool oneMem)`, the host-faithful `symm`, `k23Mem2`); that setting also meets 91G's DRF
+premises. -/
+
+theorem rvF_cell_int (p : Addr) (h1 : p.region ≠ ⟨"barrier_signal"⟩) (h2 : p.region ≠ ⟨"is_token_in_rank"⟩) :
+    ((sigNat (itrBool oneMem)).cell p).readAs .int = some (1 : Int) := by
+  simp [sigNat, itrBool, oneMem, h1, h2]
+
+theorem rvF_complete_witness (e : Dist.Launch Unit) :
+    ∃ sched c, Run (genK23Launch k23N2Plan (k23N2Env {e with symm := k23HostSymm}) k23Mem2 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env {e with symm := k23HostSymm}) k23Mem2 2 2 1 1 1).initial
+        (sigNat (itrBool oneMem))) sched c ∧ Complete c := by
+  have hex : ∀ r bx tx k, ((sigNat (itrBool oneMem)).cell (exA r bx tx k)).readAs .int = some (1 : Int) :=
+    fun r bx tx k => rvF_cell_int _ (by simp [exA]) (by simp [exA])
+  refine genK23J_complete k23N2Plan (k23N2Env {e with symm := k23HostSymm}) k23Mem2 (N := 2) (E := 2) (C := 1) (A := 1) (T := 1) (B := 1)
+    (by norm_num [int32Limit]) (by norm_num [K23Sizes]) rfl (k23Plan_sat 2 1 1) (le_refl _) (by norm_num)
+    (k23HostSymm_used e) (k23N2_roster_sat _ _) k23N2_sigOneRange k23N2_sigOne_wordInit ?_ ?_ ?_
+  · intro r bx _ _ _ j _
+    exact ⟨Bool.true, by simp [sigNat, itrBool, itrAddr]⟩
+  · intro r bx tx _ _ _ _ k
+    exact ⟨1, hex r bx tx k⟩
+  · intro r bx _ _ _
+    refine ⟨fun _ => 1, fun c _ => by simpa using hex r bx _ _, ?_, by norm_num⟩
+    simp [psum]
+
 /-! ## Review 8183355105's probe (committed as written there) -/
 
 theorem rvG_nonempty (e : Dist.Launch Unit) (σ₀ : DistState) (hσ : σ₀.numRanks = 2) :
@@ -328,6 +355,8 @@ example : ∃ σ₀ : DistState, σ₀.numRanks = 2 := ⟨{ zeroMem with numRank
 #axiomsClean genK23CM_run_ne
 #axiomsClean genK23CM_completes_ne
 #axiomsClean genK23CM_completes_witness
+#axiomsClean rvF_cell_int
+#axiomsClean rvF_complete_witness
 #axiomsClean rvG_nonempty
 #print axioms genK23CM_completes_witness
 
