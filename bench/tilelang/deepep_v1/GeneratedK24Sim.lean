@@ -3,7 +3,8 @@ import bench.tilelang.deepep_v1.NestedNoLoopReach
 
 /-! # #2597 K24: from the thread run toward runs of the generated launch (stacked)
 
-UNSIGNED. Stacked with `GeneratedK24Patched`; not for landing before its features land.
+`k24_wrap_claim` is signed: data row 478 of `documents/dist/FrozenStatements.tsv` (owner list 87
+item 3, 2026-12-29). Every other theorem of this module is unsigned.
 
 - DL-130 discharged from the F10/F10b per-thread fill library: `clear_contract_lookup`,
   `clear_run`, `genK24P_clears_after` (under `plan128 v`, the four clears run at every state, keep
@@ -9024,7 +9025,8 @@ theorem k24Gen_to_wrap_sim (v : Nat) (env : Dist.Launch Unit) (σ₀ : DistState
   obtain ⟨f, r, hR⟩ := k24Wrap_run_rev_initial v env σ₀ C N run
   exact ⟨f, r, hR.1, k24Wrap_complete_rev hR⟩
 
-/-- SIGN-PACKAGE CANDIDATE (round 20, owner list 81 items 12–14); UNSIGNED, NOT A LEDGER CLAIM.
+/-- SIGNED: data row 478 of `documents/dist/FrozenStatements.tsv` (owner list 87 item 3,
+2026-12-29; package round 29, owner list 81 items 12–14).
 **The K24 claim, for the wrapper launch, read through `ctrlNat`.** For every vector width `v`,
 environment `env`, channel count `0 < C` and rank count `N ≤ 128` (with the int32 bounds of the
 launch shape), under the four named environment premises (`K24SignalSymm`, `K24GridRank`,
