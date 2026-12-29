@@ -55,10 +55,14 @@ symbolic multi-rank S4 model `Parametric.parametricLaunch` in
      `Parametric.multiplySeg fixture2Params r`.
 4. **General `W`-rank and 2-rank symbolic launch links (`quotedParametricLaunch?` & `quotedGroupGemmLaunch?`):**
    - For **all** symbolic `p : Params` (arbitrary `W > 0`, `rows`, `K`, `N`, `E`, `topk`, `expertOf`)
-     and **all** `w : CellWrites`: `quotedParametricLaunch?_eq_parametricLaunch` proves
+     and **all** `w : CellWrites`: `quotedParametricLaunch?` reads only the mode/noncoherent flags,
+     call presence and order, buffer names, and `T.st`/`T.wait_eq` scope and ordering strings from
+     `Kernels.groupGemm` (it does not read `ast.routingLoop`, tensor shapes, or `dst_pe` arguments);
+     the routing (`p.expertOf`), compute (`multiplySeg p`), addresses, and schedule come from `p`
+     and `Parametric`. Under this construction, `quotedParametricLaunch?_eq_parametricLaunch` proves
      `quotedParametricLaunch? groupGemm p w = some (parametricLaunch p repairedCfg w)`,
-     `parametricLaunch_every_emission_from_quotation` proves every `.emitGroup` transition of
-     `parametricLaunch p repairedCfg w` emits an exact AST-lowered event from `groupGemm`, and
+     `parametricLaunch_every_emission_from_quotation` proves every `.emitGroup` transition emits a
+     communication or synchronization event lowered from `groupGemm`, and
      `quoted_parametric_d6_correct` transports `SoundLaunch`, `ImplementsAll`, `Completes`,
      `CanCompleteFromEveryPrefix`, and static S5 `scopeConsistent` for arbitrary symbolic
      `init : DistState` with `FreshFlags p.W init`.
@@ -85,10 +89,14 @@ symbolic multi-rank S4 model `Parametric.parametricLaunch` in
   (`dst_pe = 1 - rank`, `Ready[1 - rank]`, `T.Parallel(2)`, `(2, 2)` shapes). At `W = 2`,
   both the parameters (`quotedGroupGemmParams?`) and the `T.Parallel(2)` routing/dot-product loop
   body (`groupGemm_routingLoop_exec_int32`, `groupGemm_routingLoop_exec_eq_multiplySeg`) are
-  linked directly to `Kernels.groupGemm`. For arbitrary `p : Params` (`W > 2`, arbitrary `rows`,
-  `K`, `N`, `E`, `topk`, `expertOf`), `quotedParametricLaunch?` reuses the AST-extracted and
-  lowered `T.put_block` / `T.st` / `T.wait_eq` event templates across `p`'s symbolic loops and
-  `multiplySeg p`, while loop bounds and multi-rank index arithmetic remain parametric in `p`.
+  linked directly to `Kernels.groupGemm` for all symbolic data. For general `p : Params`,
+  `quotedParametricLaunch?` takes only call presence/order, buffer names, and `T.st`/`T.wait_eq`
+  scope and ordering attributes from the quotation while taking routing (`p.expertOf`), compute
+  (`multiplySeg p`), addresses, and schedule from `p` and `Parametric` without reading
+  `ast.routingLoop`, tensor shapes, or `dst_pe` arguments. Consequently, for `p ≠ fixture2Params`,
+  the result holds for any `expertOf`, including one that contradicts the quoted
+  `token = 1 - expert`; the quoted routing body is linked only at the quoted 2-rank shape, for all
+  symbolic data.
 - **CTA-level abstraction (A5(a), A14):** one CTA agent per rank (`actor r`); intra-CTA
   `T.sync_threads()` barriers are lowered individually to signed `TileLangSync.blockBarrier`
   and collapsed into CTA-level program order in `parametricLaunch`.
@@ -1346,11 +1354,15 @@ def quotedGroupGemmParams? (prog : Program) : Option Params :=
 
 noncomputable section
 
-/-- Build a symbolic `W`-rank S4 `Launch PC` directly from the AST-extracted and TileScale-lowered
-events of `prog` for arbitrary `p : Params` and `w : CellWrites`.
-Every emitted `T.put_block`, `T.st`, and `T.wait_eq` event is obtained by lowering the AST calls
-in `prog` via `Rows.TileScale.«put_block»`, `Scale.Mem.lower .tileScale71e7145 .st`, and
-`Scale.Comm.lowerWait .eq`; no scope, memory ordering, or wait presence is hardcoded. -/
+/-- Build a symbolic `W`-rank S4 `Launch PC` for arbitrary `p : Params` and `w : CellWrites`,
+taking only communication and synchronization event attributes from `prog` (mode/noncoherent flags,
+call presence and order, buffer names, and `T.st`/`T.wait_eq` scope and ordering strings lowered
+via `Rows.TileScale.«put_block»`, `Scale.Mem.lower .tileScale71e7145 .st`, and
+`Scale.Comm.lowerWait .eq`), while taking routing (`p.expertOf`), compute (`multiplySeg p`),
+addresses, and schedule from `p` and `Parametric`. The quoted routing body (`ast.routingLoop`),
+tensor shapes, and `dst_pe` arguments are not read. When `ast.waitCall = none`, `dropWait` is
+`true` and `releasePeer` transitions directly to `.multiply r`, so the fallback `.waitPeer`
+`none` branch below is unreachable. -/
 def quotedParametricLaunch? (prog : Program) (p : Params) (w : CellWrites) : Option (Launch PC) :=
   match parseGroupGemmAST? prog with
   | some ast =>
@@ -1526,9 +1538,12 @@ theorem quotedGroupGemmParams?_eq_fixture2Params :
   exact congrArg some (mk_params_eq_fixture2 _ (fun _ => rfl) _)
 
 /-- General `W`-rank launch-level equality: for **every** symbolic `p : Params` (arbitrary `W > 0`,
-`rows`, `K`, `N`, `E`, `topk`, `expertOf`) and **every** `w : CellWrites`, constructing the S4
-`Launch PC` directly from `Kernels.groupGemm` via `quotedParametricLaunch?` yields the exact
-verified launch `parametricLaunch p repairedCfg w`. -/
+`rows`, `K`, `N`, `E`, `topk`, `expertOf`) and **every** `w : CellWrites`,
+`quotedParametricLaunch? groupGemm p w = some (parametricLaunch p repairedCfg w)`.
+For general `p`, only the communication and synchronization event attributes (call presence/order,
+buffer names, and `T.st`/`T.wait_eq` scope and ordering strings) come from `Kernels.groupGemm`;
+the routing (`p.expertOf`), compute (`multiplySeg p`), addresses, and schedule come from `p` and
+`Parametric`, and the quoted routing body is not read. -/
 theorem quotedParametricLaunch?_eq_parametricLaunch (p : Params) (w : CellWrites) :
     quotedParametricLaunch? groupGemm p w = some (parametricLaunch p repairedCfg w) := by
   obtain ⟨putS, putP, cSt, cW, rl, hAST, _, hPut, hSync⟩ := parseGroupGemmAST_groupGemm
@@ -1666,13 +1681,17 @@ theorem parametricLaunch_every_emission_from_quotation
 
 /-! ## 6. Headline Composed Theorems & Non-Vacuity Witnesses -/
 
-/-- Headline general `W`-rank quotation-linked theorem for TileScale D6 (`allgather_group_gemm`):
+/-- General `W`-rank theorem for TileScale D6 (`allgather_group_gemm`):
 for **every** symbolic `p : Params` (arbitrary `W > 0`, `rows`, `K`, `N`, `E`, `topk`, `expertOf`),
 **every** `w : CellWrites`, **every** symbolic `init : DistState` satisfying `FreshFlags p.W init`,
-and every `bk > 0`, the launch and S5 reliances derived directly from `Kernels.groupGemm` match
-`parametricLaunch p repairedCfg w` and satisfy `SoundLaunch`, `ImplementsAll` against signed
+and every `bk > 0`, `quotedParametricLaunch? groupGemm p w` and `quotedReliances? groupGemm p`
+equal `parametricLaunch p repairedCfg w` and satisfy `SoundLaunch`, `ImplementsAll` against signed
 `MoeAGGroupGemm.expected` (`OutputPost`), `Completes`, `CanCompleteFromEveryPrefix`, and
-`scopeConsistent .global`. -/
+`scopeConsistent .global`. For general `p`, only the communication and synchronization event
+attributes come from `Kernels.groupGemm`; the routing (`p.expertOf`), compute (`multiplySeg p`),
+addresses, and schedule come from `p` and `Parametric`, and the quoted routing body is not read
+(the quoted routing body is linked only at the quoted 2-rank shape `fixture2Params`, for all
+symbolic data, in `quoted_groupGemm_symbolic_correct`). -/
 theorem quoted_parametric_d6_correct (p : Params) (w : CellWrites) (init : DistState)
     (hFresh : FreshFlags p.W init) (bk : Nat) (posBk : 0 < bk) :
     ∃ l rels,
@@ -1801,8 +1820,11 @@ theorem quoted_d6_witness_2rank :
     hy00, hy01, hy10, hy11, hExec, ha0, ha1⟩
 
 /-- Zero-binder non-vacuity witness 2 (`W = 3, rows = 1, K = 2, N = 2, E = 3`):
-instantiates `quotedParametricLaunch? groupGemm fixture3Params stdCells` beyond 2 ranks and beyond
-`N = 1`, recovering all 6 checked multi-rank outputs `[8, 14, 28, 50, 39, 53]`. -/
+instantiates the hand-model 3-rank launch `parametricLaunch fixture3Params repairedCfg stdCells`
+with communication and synchronization attributes taken from the quotation
+(`quotedParametricLaunch? groupGemm fixture3Params stdCells`), recovering all 6 checked multi-rank
+outputs `[8, 14, 28, 50, 39, 53]`. Because `Kernels.groupGemm` is hard-coded to 2 ranks
+(`dst_pe = 1 - rank`), this is not the quoted kernel run at 3 ranks. -/
 theorem quoted_d6_witness_3rank :
     ∃ l rels cs f,
       quotedParametricLaunch? groupGemm fixture3Params stdCells = some l ∧
