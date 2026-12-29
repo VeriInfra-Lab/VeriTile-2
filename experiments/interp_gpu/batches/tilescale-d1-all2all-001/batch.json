@@ -1,0 +1,320 @@
+{
+  "protocol": 1,
+  "batch_id": "tilescale-d1-all2all-001",
+  "mode": "dist",
+  "supersedes": "tilescale-moe-004",
+  "requires": {
+    "sm": 90,
+    "gpus": 2,
+    "nodes": 1,
+    "env": "tilescale",
+    "free_memory_per_gpu_gib": 8
+  },
+  "timeout_s": 1200,
+  "notes": [
+    "Refs #2601, #2481, #197 (K-M.14/K-M.15): standalone D1-only re-batch carrying forward ONLY the 4 all_to_all_single_2d entries from tilescale-moe-004 (#2481) on one H800 NVLink pair (sm_90, gpus=2, nodes=1, env=tilescale at 71e71457, free_memory_per_gpu_gib=8, launcher=tilescale, 5 fresh repeats per test). Exclusive pair: no.",
+    "In tilescale-moe-004 (#2481), all 4 D1 entries passed 5/5 repeats bit-identically and agreed with Triton-distributed D1 (tilescale-moe-xfe-001, #2355), but the combined batch judge exited 1 because 7 D2/D4 entries hit compile_error (those 7 entries were rerun as tilescale-moe-005, #2544). This batch isolates D1 for a clean exit-0 batch judge.",
+    "Positive cases (all_to_all_single_2d/exact and all_to_all_single_2d/normal_zero_split) are judged strictly bit-identical (0 ULP) against dev-side reference recomputation and paired Triton-distributed D1 via judge.py --triton-dist-bundle; negative_wrong_slot is a race-free deterministic negative control (expected_mismatch on 5/5 repeats, flaky rejected); negative_drop_wait is an observational sync negative control (expected_mismatch or no_trigger).",
+    "All 4 entries cite A8 (p2p_native_atomic_supported) for cross-GPU system-scope T.st/T.wait_eq; DL-03 platform evidence, A8 link checks, zero sentinel residue, and pinned source SHA-256 are enforced by judge.py."
+  ],
+  "tests": [
+    {
+      "id": "all_to_all_single_2d/exact",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-d1-all2all-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_to_all_single_2d",
+        "variant": "control",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "threads": 128,
+        "splits": [
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "5e172ed470124f946b2dd64072346b953c7604d25028433b4ae56fde4e6ce9ca",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19701,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "a9b17ff4b4603010eb06009cb7a921370ae16653bec875f0674c44b4416126b3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_to_all_single_2d/normal_zero_split",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-d1-all2all-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_to_all_single_2d",
+        "variant": "control",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "threads": 128,
+        "splits": [
+          [
+            1,
+            4
+          ],
+          [
+            6,
+            0
+          ]
+        ],
+        "input_cast": "none",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "5e172ed470124f946b2dd64072346b953c7604d25028433b4ae56fde4e6ce9ca",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "bf16",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19702
+          },
+          "sha256": "e991a5c5f567942d1c19cc22cafdf06932b5f63c9c864ec2ef583f1afd066220"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_to_all_single_2d/negative_wrong_slot",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-d1-all2all-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_to_all_single_2d",
+        "variant": "wrong_slot",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "threads": 128,
+        "splits": [
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "6e5757373d70d7a0b6a9aacd2ff1eb87aa14f3bbc4c06d76b654d50f89f80bdb",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19701,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "a9b17ff4b4603010eb06009cb7a921370ae16653bec875f0674c44b4416126b3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    },
+    {
+      "id": "all_to_all_single_2d/negative_drop_wait",
+      "frontend": "tilescale",
+      "entry": "experiments/interp_gpu/batches/tilescale-d1-all2all-001/harness.py::run",
+      "assumptions": [
+        "A8"
+      ],
+      "launch": {
+        "kernel": "all_to_all_single_2d",
+        "variant": "drop_wait",
+        "world_size": 2,
+        "max_m": 8,
+        "hidden_dim": 128,
+        "num_sm": 2,
+        "threads": 128,
+        "splits": [
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "input_cast": "bf16",
+        "tilescale": "71e71457d40ed6e6a2dad297936bfdbff21d104b",
+        "source_sha256": "8306278df442e8552ee3e4d715b17c5b1d87014b2f44bab65e8131fdf34195a8",
+        "modules_sha256": "ee862060cd2ecb53e00826dc9f35a6955cfb02abf92353643a3ed537097f324a"
+      },
+      "inputs": [
+        {
+          "name": "tokens",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            128
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 19701,
+            "low": -64,
+            "high": 64
+          },
+          "sha256": "a9b17ff4b4603010eb06009cb7a921370ae16653bec875f0674c44b4416126b3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            128
+          ],
+          "sentinel": "0x7fcd"
+        },
+        {
+          "name": "topology",
+          "dtype": "int32",
+          "shape": [
+            4
+          ],
+          "sentinel": "0x80000000"
+        }
+      ],
+      "reference": {
+        "kind": "none"
+      },
+      "ranks": 2,
+      "launcher": "tilescale",
+      "repeats": 5,
+      "timeout_s": 240
+    }
+  ]
+}

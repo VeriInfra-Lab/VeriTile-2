@@ -257,6 +257,8 @@ python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batch
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-allgather-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/ks-ag-group-gemm-002 -p test_*.py")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-005 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/tilescale-d1-all2all-001/harness.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-d1-all2all-001 -p test_*.py")
 # Superseded tilescale-moe-ar-001 (#2486, immutable; pins pre-#2508 moe_reduce_ar.py SHA-256) is replaced by
 # tilescale-moe-ar-002 below following the #2413 precedent.
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilescale-moe-ar-002 -p test_*.py")
