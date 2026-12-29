@@ -5,6 +5,31 @@ import bench.tilelang.deepep_v1.GeneratedK23TailDrf6
 UNSIGNED, CANDIDATE, NO CLAIM. Every declaration here is new; no earlier statement, signed text,
 frozen definition, ledger value or limits state changes. It imports round 95 B
 (`GeneratedK23TailDrf6`).
+
+**The walk with the phase clause.** `genK23_uwalk5Ph` (via `genK23_walkPh`) is a copy of
+`genK23_uwalk5Q` with the clause `K23PhQ` in place of `K23PosQ`: every reachable program state of
+CTA 0 thread `tx` is an error state, its start, a cursor with plain code (`k23PlainB`: no own
+access to a buffer of `k23ShN` and no `T.copy`/`T.clear`), the cursor after the patched `74`
+return (`K23ArrHyp`, rest `DD:87` onwards), or the cursor after the `DD:87` return (`K23P87`,
+rest `DD:99` onwards).
+
+**The phase.** At those two cursors the own trace is `k23Own3` (one `T.sync_threads` arrival,
+`k23Own3_arr`, with its return) and `k23Own4` (two arrivals, `k23Own4_arr`, with the second
+return). `genK23_ph0CR` proves `K23Ph0CR` (the configuration form of `K23Ph0` with the `k23RO`
+loads phase-free) from three cursor-level footprints:
+- `K23PlainFoot` (named, not proved): plain-code cursors touch local cells and `k23RO` loads;
+- `K23Foot1` (named, not proved): the `DD:73`–`DD:86` segment touches local cells and phase-1 cells;
+- `K23Foot2`: the `DD:91`–`DD:97` segment touches local cells and phase-2 cells; **proved**
+  (`genK23_foot2`, from the `T.copy` and `T.clear` contracts).
+
+**DRF.** `genK23_noRace_cta0R`, `genK23_noRace_allR` (under `K23Ph0R`), `genK23_noRace_allF`,
+`genK23_noRace_segAllF` (under the three footprints) and `genK23_noRace_allG`,
+`genK23_noRace_segAllG` (under `K23PlainFoot` and `K23Foot1`; `K23Foot2` discharged), each with
+the seven premises of `genK23_noRace_segR`.
+
+**Locality.** `genK23_alloc_locT`: every cell of a `k23Allocs` region (`T.alloc_var`/
+`T.alloc_local`, which `stmtFx` binds through `allocFx`) is `LocT r bx tx`. That frames bind no
+other non-global region is part of `K23PlainFoot`/`K23Foot1`.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -97,6 +122,15 @@ def K23PhQ (l : Dist.Launch (Except String Cursor)) (N E C A r tx : Nat) (w : Tr
     (w.length = (k23Seg87 r tx ++ k23Seg99 N r tx).length + 1 ∧ ∃ p, pc = .ok p ∧ K23ArrHyp N E A r tx p) ∨
     (w.length = (k23Seg99 N r tx).length + 1 ∧ ∃ q, pc = .ok q ∧ K23P87 N C r tx q)
 
+/-- Round 96. The last disjunct of five (no `.inr` chain). -/
+theorem k23_or5 {a b c d e : Prop} (h : e) : a ∨ b ∨ c ∨ d ∨ e := by simp [h]
+
+/-- Round 96. The fifth disjunct of six (no `.inr` chain). -/
+theorem k23_or56 {a b c d e f : Prop} (h : e) : a ∨ b ∨ c ∨ d ∨ e ∨ f := by simp [h]
+
+/-- Round 96. The last disjunct of six (no `.inr` chain). -/
+theorem k23_or6 {a b c d e f : Prop} (h : f) : a ∨ b ∨ c ∨ d ∨ e ∨ f := by simp [h]
+
 theorem k23PhQ_error {l : Dist.Launch (Except String Cursor)} {N E C A r tx : Nat} (e : String) (w : Trace) :
     K23PhQ l N E C A r tx w (.error e) := fun _ => .inl ⟨e, rfl⟩
 
@@ -116,7 +150,7 @@ theorem k23PhQ_arr {l : Dist.Launch (Except String Cursor)} {N E C A r tx : Nat}
 theorem k23PhQ_p87 {l : Dist.Launch (Except String Cursor)} {N E C A r tx : Nat} {w : Trace} {q : Cursor}
     (hl : w.length = (k23Seg99 N r tx).length + 1) (h : K23P87 N C r tx q) :
     K23PhQ l N E C A r tx w (.ok q) :=
-  fun _ => .inr (.inr (.inr (.inr ⟨hl, q, rfl, h⟩)))
+  fun _ => k23_or5 ⟨hl, q, rfl, h⟩
 
 set_option hygiene false in
 /-- Round 96. The phase clause at a cursor of the walks (`k23q` with plain code). -/
@@ -856,7 +890,7 @@ theorem genK23_foot2 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
     · change p ∈ (match contractFor _ G copy91 _ _ with | .ok k => k.reads G.memory | .error _ => ∅) at h
       rw [copy91_contract hL'.prb hL'.rpm] at h
       obtain ⟨j, -, rfl⟩ := h
-      exact .inr ⟨view_addrAt_space _ _ _ _, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl, view_addrAt_region _ _ _ _⟩))))⟩
+      exact .inr ⟨view_addrAt_space _ _ _ _, k23_or56 ⟨rfl, rfl, view_addrAt_region _ _ _ _⟩⟩
     · exact ((clear_acc (by simp [k23ChanNames]) hL'.cso (hp _ (by simp [k23Dsts]))).1 h).elim
     · exact ((clear_acc (by simp [k23ChanNames]) hL'.ceo (hp _ (by simp [k23Dsts]))).1 h).elim
     · exact ((clear_acc (by simp [k23ChanNames]) hL'.chi (hp _ (by simp [k23Dsts]))).1 h).elim
@@ -870,17 +904,17 @@ theorem genK23_foot2 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
       rw [copy91_contract hL'.prb hL'.rpm] at h
       change p ∈ (Ops.copyShare _ _ _ _ _).map _ at h
       rw [ht, hcp.1, hcp.2] at h
-      refine .inr ⟨?_, .inr (.inr (.inr (.inr (.inr ⟨rfl, .inr h⟩))))⟩
+      refine .inr ⟨?_, k23_or6 ⟨rfl, .inr h⟩⟩
       obtain ⟨j, -, rfl⟩ := List.mem_map.1 h
       exact view_addrAt_space _ _ _ _
     · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.cso (hp _ (by simp [k23Dsts]))).2 h
-      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+      exact .inr ⟨h1, k23_or6 ⟨rfl, h2⟩⟩
     · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.ceo (hp _ (by simp [k23Dsts]))).2 h
-      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+      exact .inr ⟨h1, k23_or6 ⟨rfl, h2⟩⟩
     · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.chi (hp _ (by simp [k23Dsts]))).2 h
-      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+      exact .inr ⟨h1, k23_or6 ⟨rfl, h2⟩⟩
     · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.cti (hp _ (by simp [k23Dsts]))).2 h
-      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+      exact .inr ⟨h1, k23_or6 ⟨rfl, h2⟩⟩
 
 /-! ## The twins with `K23Foot2` discharged, and the locality of the allocations -/
 
