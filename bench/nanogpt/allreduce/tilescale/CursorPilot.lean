@@ -127,6 +127,7 @@ theorem bindStorage_valid (storage : Name → String) {args : ScaleArgs} (hv : a
       have hr := hv.tensors_regions (n, s) hmem
       cases s <;> simp [ScaleArgs.isRegionEntry] at hr ⊢
     binders_unreserved := hv.binders_unreserved
+    allocs_storageIdent := hv.allocs_storageIdent
   }
 
 /-- Minimal `DistState` with `numRanks = W` (used for memory-free Cursor/AST lowering). -/
@@ -339,6 +340,9 @@ private theorem canonicalScaleArgs_valid {G : Geom} {threads r bx : Nat}
     binders_unreserved := fun b hb => by
       simp only [canonicalScaleArgs, List.mem_singleton] at hb
       subst hb; decide
+    allocs_storageIdent := fun al hal => by
+      simp only [canonicalScaleArgs, List.mem_singleton] at hal
+      subst hal; rfl
   }
 
 /-- Symbolic `ScaleArgs` extraction on verbatim `oneShotProgram`: for EVERY valid geometry
@@ -388,6 +392,7 @@ theorem pilotScaleArgs_oneShotProgram {G : Geom} {threads r bx : Nat}
         simp only [List.mem_cons, List.not_mem_nil, or_false] at he
         rcases he with rfl | rfl <;> rfl
       binders_unreserved := hval.binders_unreserved
+      allocs_storageIdent := hval.allocs_storageIdent
     }
   refine ⟨?_, hval⟩
   let raw0 : ScaleArgs := {
