@@ -1325,9 +1325,9 @@ theorem neg_intZeroSim_waitGeZero_not_completes (p : Addr) (hp : p.space = .glob
     have hNone := hComp.1 (.rank 0)
     rcases hEnd.2.2.1 with h | h <;> rw [hNone] at h <;> cases h
 
-/-! ## Section 2: Real Concurrent S4 Multi-Channel K24 Option (a) Launch (`k24Int32OptionALaunch`) -/
+/-! ## Section 2: Hand-written (H-layer) Concurrent S4 Multi-Channel K24 Option (a) Launch (`k24Int32OptionALaunch`) -/
 
-/-- Program counter for the real concurrent S4 multi-channel K24 option (a) launch
+/-- Program counter for the hand-written (H-layer) concurrent S4 multi-channel K24 option (a) launch
 (`cached_notify_dispatch_main`, `DD:528–559`). -/
 inductive K24Int32PC where
   | zeroCtrl (idx : Nat)
@@ -1395,7 +1395,7 @@ def k24Int32Next (N C : Nat) (r : Nat) : K24Int32PC → Next K24Int32PC
       (fun _ => .done)
   | .done => .finish
 
-/-- UNSIGNED (`#2964` F1). **Real Concurrent S4 Multi-Channel K24 Option (a) Launch
+/-- UNSIGNED (`#2964` F1). **Hand-written (H-layer) Concurrent S4 Multi-Channel K24 Option (a) Launch
 (`k24Int32OptionALaunch N C`):** models `cached_notify_dispatch_main` (`DD:528–559`) as an explicit
 concurrent multi-rank S4 launch writing raw `.of .int 0` to all `4 * C * N` row-major control cells,
 incrementing `barrier_signal[r, t]` by `+1`, and running repaired `T.barrier_blocks`. -/
@@ -2612,7 +2612,7 @@ theorem k24Int32OptionA_implementsAll (N C : Nat) (σ₀ : DistState) (hCnt : K2
     have hRok := hInv.rank_ok r hr; dsimp only at hRok; rw [hComp.1 (k24Int32Agent r)] at hRok
     exact hRok.2.2 t ht n hn
 
-/-- UNSIGNED (`#2964` F1). **Real Concurrent S4 Launch Inhabitation of `K24WrapPostContract`:**
+/-- UNSIGNED (`#2964` F1). **Hand-written (H-layer) Concurrent S4 Launch Inhabitation of `K24WrapPostContract`:**
 EVERY complete run of `k24Int32OptionALaunch N C` from `σ₀` (with `σ₀.numRanks = N`, `0 < C`)
 produces a final memory `f24.mem` satisfying `K24WrapPostContract C N σ₀ f24.mem`! -/
 theorem k24Int32OptionA_inhabits_wrapPostContract (N C : Nat) (hC : 0 < C) (σ₀ : DistState)
@@ -2835,7 +2835,7 @@ private def liftNextR {A B : Type} : Next B → Next (Sum A B)
   | .finish => .finish
   | .emitGroup h t k => .emitGroup h t (fun vs => .inr (k vs))
 
-/-- UNSIGNED (`#2964` F3 / §5 item 8). **Memory-Routed Multi-Channel K23 S4 Launch with
+/-- UNSIGNED (`#2964` F3 / §5 item 8). **Hand-written (H-layer) Memory-Routed Multi-Channel K23 S4 Launch with
 `barrier_signal` `+1` Release (`DD:55–120`):** runs `memRoutedExtK23Launch N C T` concurrently with
 rank-local atomic `.discardAddResult` `+1` increments on `barrier_signal[r, t]` (`DD:99`) inside
 ONE S4 launch! -/
@@ -5434,7 +5434,7 @@ theorem deepep_allLaunch_twoIter_rawInt0_chain_completes
   have hPost28 := (generalCombineS4_implementsAll G1 back1 f27.mem hAN27_1 hRL27_1 hST27_1).2 sched28 f28 run28 comp28
   have hBS28 : ∀ r t, f28.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ = f27.mem.cell ⟨.global r, ⟨"barrier_signal"⟩, t⟩ :=
     fun r t => genCombineS4_preserves_cell_outside G1 f27.mem run28 r ⟨"barrier_signal"⟩ t (by decide) (by decide) (by decide) (by decide)
-  -- Transition: `resetK28GeneralSharedMem` → REAL S4 `k24Int32OptionALaunch`!
+  -- Transition: `resetK28GeneralSharedMem` → hand-written (H-layer) S4 `k24Int32OptionALaunch`!
   let σ24_G := transportStateUnderMap φInv (resetK28GeneralSharedMem f28.mem)
   have hNR28 : f28.mem.numRanks = E.numRanks := by
     have h1 := (generalCombineS4_preserves_numRanks_and_frame G1 Bool.false Bool.false Bool.false Bool.true f27.mem run28).1
