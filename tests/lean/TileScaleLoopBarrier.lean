@@ -1228,6 +1228,19 @@ private def reassignedGidConstBody : List Statement :=
 private def k25OuterReassignedGidBody : List Statement :=
   [.whileLoop outerC (k25Outer ++ [.assign (.variable `responsible_rank) (.ident `tx)])]
 
+-- R6(c) loop-binder and uniform-RHS update/unpack guards (blocking loop binder + Mutations H & I)
+private def reassignedGidLoopBinderBody : List Statement :=
+  [.loop [`responsible_rank] `T.serial [.pos (.integer 4)]
+    [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]]]
+
+private def reassignedGidUpdateUniformBody : List Statement :=
+  [.update (.variable `responsible_rank) .add (.integer 1),
+   .invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]]
+
+private def reassignedGidUnpackUniformBody : List Statement :=
+  [.assign (.unpack [`responsible_rank, `token_idx]) (.tuple [.ident `token_idx, .ident `token_idx]),
+   .invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]]
+
 -- Same-round Mutation E guards: `continue` inside `.role` before a barrier (sets no `divBreak`,
 -- relies on `checkS .role` propagating `exitR` into `uni`).
 private def divForRoleContinueSyncBody : List Statement :=
@@ -1271,10 +1284,13 @@ private def divWhileRoleContinueSyncBody : List Statement :=
 -- R6(b) guards (constant barrier id refused under group spec)
 #guard checkLoopBarriers k25SenderSpec constIdInGroupSpecBody == .error invalidBarrierIdRefusal
 #guard checkLoopBarriers k25SenderSpec constIdUnderGroupCondBody == .error invalidBarrierIdRefusal
--- R6(c) guards (reassigned group-id name refused directly and across while-loop rounds)
+-- R6(c) guards (reassigned group-id name refused across assignments, loop binders, uniform updates/unpacks, and while rounds)
 #guard checkLoopBarriers k25SenderSpec reassignedGidDirectBody == .error invalidBarrierIdRefusal
 #guard checkLoopBarriers k25SenderSpec reassignedGidConstBody == .error invalidBarrierIdRefusal
 #guard checkLoopBarriers k25SenderSpec k25OuterReassignedGidBody == .error invalidBarrierIdRefusal
+#guard checkLoopBarriers k25SenderSpec reassignedGidLoopBinderBody == .error invalidBarrierIdRefusal
+#guard checkLoopBarriers k25SenderSpec reassignedGidUpdateUniformBody == .error invalidBarrierIdRefusal
+#guard checkLoopBarriers k25SenderSpec reassignedGidUnpackUniformBody == .error invalidBarrierIdRefusal
 -- `checkS .role` exit-propagation guards (Mutation E: `continue` inside `.role` before barrier)
 #guard checkLoopBarriers defaultSpec divForRoleContinueSyncBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec divWhileRoleContinueSyncBody == .error divergentBarrierRefusal
@@ -1401,6 +1417,12 @@ theorem k25OuterReassignedGid_no_reading_run (ctx : Exec.Context) (K : List Name
   divergent_body_no_sync_run ctx k25SenderSpec k25OuterReassignedGidBody K invalidBarrierIdRefusal
     (by decide +kernel) s s' _ ex
 
+theorem reassignedGidLoopBinder_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec reassignedGidLoopBinderBody K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec reassignedGidLoopBinderBody K invalidBarrierIdRefusal
+    (by decide +kernel) s s' _ ex
+
 -- `checkS .role` `continue` reading-level refusal (Mutation E)
 theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
     ¬ Run (execBarrierReading ctx defaultSpec divWhileRoleContinueSyncBody K).toReading
@@ -1450,6 +1472,7 @@ theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List N
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.constIdInGroupSpec_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.reassignedGidDirect_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterReassignedGid_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.reassignedGidLoopBinder_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileRoleContinueSync_no_reading_run
 
 end VeriTile.Tests.TileScaleLoopBarrier

@@ -316,7 +316,8 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
     let w := bs ++ Params.writtenList body
     let uOuter := dropNames u w
     let uArgs := groupUniformAs spec uOuter args
-    let uBody := (if uArgs then bs else []) ++ uOuter
+    let bsSafe := bs.filter (fun b => spec.groupId != some b)
+    let uBody := (if uArgs then bsSafe else []) ++ uOuter
     let rBody := propL spec uBody (uni && uArgs) body
     let _ ← checkL spec uBody (uni && uArgs && !rBody.divBreak) body
     return (uOuter, uni, Bool.false)
