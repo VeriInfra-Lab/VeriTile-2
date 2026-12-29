@@ -45,10 +45,10 @@ open VeriTile.Bench.DeepEP.ReachWrap
 
 /-- The event shapes of `k23Own5 N E r t`. -/
 def K23I2Shape (N r t : Nat) (e : Event) : Prop :=
-  (∃ k, e = BlocksCut.half Bool.false 0 (128 * N) k) ∨ (∃ k, e = BlocksCut.half Bool.true 0 (128 * N) k) ∨
-  (∃ k, e = SyncCut.half ⟨r, [0]⟩ 128 k) ∨ e = ld72Ev r t ∨
-  e = BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r t ∨
-  (∃ q, e = .access .store q .plain ∧ q.region ≠ ⟨"barrier_signal"⟩)
+  ((∃ k, e = BlocksCut.half Bool.false 0 (128 * N) k) ∨ (∃ k, e = BlocksCut.half Bool.true 0 (128 * N) k) ∨
+    (∃ k, e = SyncCut.half ⟨r, [0]⟩ 128 k)) ∨
+  (e = ld72Ev r t ∨ e = BlocksCut.wordRelease (view r "barrier_signal" [N]).base 1 r t ∨
+    (∃ q, e = .access .store q .plain ∧ q.region ≠ ⟨"barrier_signal"⟩))
 
 theorem k23I2_own5_shape {N E r t : Nat} {y : Agent × Event} (hy : y ∈ k23Own5 N E r t) :
     y.1 = genAgent r 0 t ∧ K23I2Shape N r t y.2 := by
@@ -62,21 +62,21 @@ theorem k23I2_own5_shape {N E r t : Nat} {y : Agent × Event} (hy : y ∈ k23Own
   first
     | rfl
     | trivial
-    | exact .inl ⟨_, rfl⟩
-    | exact .inr (.inl ⟨_, rfl⟩)
-    | exact .inr (.inr (.inl ⟨_, rfl⟩))
-    | exact .inr (.inr (.inr (.inl rfl)))
-    | exact .inr (.inr (.inr (.inr (.inl rfl))))
-    | exact .inr (.inr (.inr (.inr (.inr ⟨_, rfl, by simp⟩))))
+    | exact .inl (.inl ⟨_, rfl⟩)
+    | exact .inl (.inr (.inl ⟨_, rfl⟩))
+    | exact .inl (.inr (.inr ⟨_, rfl⟩))
+    | exact .inr (.inl rfl)
+    | exact .inr (.inr (.inl rfl))
+    | exact .inr (.inr (.inr ⟨_, rfl, by simp⟩))
     | (intro v hv; cases hv)
-    | (intro v _; exact ⟨rfl, .inr (.inr (.inr (.inr (.inr
-        ⟨⟨.global t, ⟨"per_expert_buffer"⟩, r * (E / N) + v⟩, rfl, by simp⟩))))⟩)
+    | (intro v _; exact ⟨rfl, .inr (.inr (.inr
+        ⟨⟨.global t, ⟨"per_expert_buffer"⟩, r * (E / N) + v⟩, rfl, by simp⟩))⟩)
 
 /-- A bump of the CTA 0 phase object of rank `r` in `k23Own5 N E r' t` is the even `T.sync_threads`
 half of rank `r`. -/
 theorem k23I2_shape_phase {N r t r0 : Nat} {e : Event} (he : K23I2Shape N r t e) {b : Bump}
     (hb : e.bump? = some b) (hc : b.counter = c114 r0 0) : r = r0 ∧ e = SyncCut.half ⟨r, [0]⟩ 128 0 := by
-  rcases he with ⟨k, rfl⟩ | ⟨k, rfl⟩ | ⟨k, rfl⟩ | rfl | rfl | ⟨q, rfl, -⟩
+  rcases he with (⟨k, rfl⟩ | ⟨k, rfl⟩ | ⟨k, rfl⟩) | rfl | rfl | ⟨q, rfl, -⟩
   · unfold BlocksCut.half at hb; split_ifs at hb <;> simp [Event.bump?] at hb
     subst hb; simp [BlocksCut.counter, c114, SyncCut.phaseObject] at hc
   · unfold BlocksCut.half at hb; split_ifs at hb <;> simp [Event.bump?] at hb
@@ -95,7 +95,7 @@ releases of `DD:70` and `DD:99`). -/
 theorem k23I2_shape_bs {N r t : Nat} {e : Event} (he : K23I2Shape N r t e) {kd : AccessKind} {q : Addr}
     {m : Dist.Mode} (hq : (kd, q, m) ∈ e.accesses) (hw : kd.writes = Bool.true)
     (hreg : q.region = ⟨"barrier_signal"⟩) : kd = .update ∧ ∃ s o, m = .atomic s o := by
-  rcases he with ⟨k, rfl⟩ | ⟨k, rfl⟩ | ⟨k, rfl⟩ | rfl | rfl | ⟨q', rfl, hq'⟩
+  rcases he with (⟨k, rfl⟩ | ⟨k, rfl⟩ | ⟨k, rfl⟩) | rfl | rfl | ⟨q', rfl, hq'⟩
   · unfold BlocksCut.half at hq; split_ifs at hq <;>
       simp [Event.accesses, Bump.accesses, BlocksCut.counter] at hq
   · unfold BlocksCut.half at hq; split_ifs at hq <;>
