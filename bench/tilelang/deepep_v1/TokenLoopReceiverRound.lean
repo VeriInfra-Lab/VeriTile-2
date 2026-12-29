@@ -1879,4 +1879,192 @@ theorem exec_k26_uniform_rounds_proved (ctx : Exec.Context) (K : List Name) (V :
     (fun s t b b' i₁ i₂ => k26_read_only_read ctx K V σ₀ hK hK' s t b b' i₁.1 i₂.1)
     (k26_sender_keep ctx K V σ₀) Rounds w hsend hInv0 hentry
 
+/-! ## #3031 F4. One positive round in a scalar reading
+
+This is a consistency witness for the abstract progress premises. The poll load and
+the shared tail read return the sender's one token. The token is selected and the
+lane is elected. Other opaque leaves, including barriers and copies, stutter. No
+executor, memory ordering, visibility, or progress property of hardware follows. -/
+namespace OneRound
+
+abbrev Store := Name → Int
+
+private def number (s : Store) (v : Value) : Int := (ievalG s v).getD 0
+
+private def guardB (s : Store) : Value → Bool
+  | .binary .lt a b => decide (number s a < number s b)
+  | .binary .gt a b => decide (number s b < number s a)
+  | .binary .ne a b => decide (number s a ≠ number s b)
+  | .binary .eq a b => decide (number s a = number s b)
+  | .binary .and a b => guardB s a && guardB s b
+  | .call `T.shuffle_elect _ => Bool.true
+  | _ => Bool.false
+
+private def nextVal (s : Store) (st : Statement) (x : Name) : Int :=
+  match st with
+  | .assign (.variable _) v => (ievalG s v).getD (if x = tailN then 1 else s x)
+  | .update (.variable _) .add v => s x + number s v
+  | .update (.variable _) .sub v => s x - number s v
+  | .invoke `T.ld _ => if x = tailN then 1 else s x
+  | _ => s x
+
+private def advance (s : Store) (st : Statement) : Store :=
+  fun x => if x ∈ writes st then nextVal s st x else s x
+
+private def toy : RecvReading Store where
+  val s := s
+  eval := ievalG
+  leaf s st t := t = advance s st
+  test s c b := b = guardB s c
+  eval_ident _ _ := by simp [ievalG]
+  eval_int _ _ := by simp [ievalG]
+  eval_sub _ _ _ _ _ ha hb := by simp [ievalG, ha, hb]
+  eval_min _ _ _ _ _ ha hb := by simp [ievalG, ha, hb]
+  test_lt _ _ _ _ _ _ ha hb := by simp [guardB, number, ha, hb]
+  test_and _ _ _ _ := by simp [guardB]
+  test_det _ _ _ _ h k := h.trans k.symm
+  frame _ _ _ _ h hx := by rw [h]; simp [advance, hx]
+  assign _ _ _ _ _ h hv := by rw [h]; simp [advance, written_assign_self, nextVal, hv]
+  add _ _ _ _ _ h hv := by rw [h]; simp [advance, written_update_self, nextVal, number, hv]
+  sub _ _ _ _ _ h hv := by rw [h]; simp [advance, written_update_self, nextVal, number, hv]
+  test_eq _ _ _ _ _ _ ha hb := by simp [guardB, number, ha, hb]
+  test_ne _ _ _ _ _ _ ha hb := by simp [guardB, number, ha, hb]
+  test_gt _ _ _ _ _ _ ha hb := by simp [guardB, number, ha, hb]
+
+-- A successful check carries the Run derivation for the exact quoted list.
+private abbrev Result (s : Store) (l : List Statement) :=
+  {p : Store × Exit // Run toy.toReading s l p.1 p.2}
+
+private def trace : (n : Nat) → (s : Store) → (l : List Statement) → Option (Result s l)
+  | 0, _, _ => none
+  | _ + 1, s, [] => some ⟨(s, .normal), .nil s⟩
+  | _ + 1, s, .breakLoop :: _ => some ⟨(s, .brk), .brk⟩
+  | _ + 1, s, .continueLoop :: _ => some ⟨(s, .cont), .cont⟩
+  | n + 1, s, .branch c y z :: rest => do
+    let ⟨⟨t, e⟩, h⟩ ← trace n s (if guardB s c then y else z)
+    if he : e = .normal then
+      let ⟨p, k⟩ ← trace n t rest
+      return ⟨p, .branch (guardB s c) rfl (he ▸ h) k⟩
+    else return ⟨(t, e), .branchJump (guardB s c) rfl h he⟩
+  | n + 1, s, .whileLoop c b :: rest => do
+    if hc : guardB s c = Bool.true then
+      let ⟨⟨t, e⟩, h⟩ ← trace n s b
+      if he : e = .brk then
+        let ⟨p, k⟩ ← trace n t rest
+        return ⟨p, .whileBreak hc.symm (he ▸ h) k⟩
+      else
+        let ⟨p, k⟩ ← trace n t (.whileLoop c b :: rest)
+        return ⟨p, .whileRound hc.symm h he k⟩
+    else
+      let ⟨p, k⟩ ← trace n s rest
+      return ⟨p, .whileDone (Bool.eq_false_iff.mpr hc).symm k⟩
+  | n + 1, s, st :: rest => do
+    if hp : plain st then
+      let ⟨p, k⟩ ← trace n (advance s st) rest
+      return ⟨p, .leaf hp rfl k⟩
+    else none
+
+private def init (id : Int) : Store := fun x =>
+  if x = ridN then id else if x ∈ [numN, `token_end_idx, `num_max_send_tokens] then 1 else 0
+
+private def out (s : Store) (l : List Statement) : Store :=
+  match trace 32 s l with
+  | some p => p.val.1
+  | none => s
+
+private def normal (s : Store) (l : List Statement) : Bool :=
+  match trace 32 s l with
+  | some p => decide (p.val.2 = .normal)
+  | none => Bool.false
+
+private theorem checked {s : Store} {l : List Statement} (h : normal s l = Bool.true) :
+    Run toy.toReading s l (out s l) .normal := by
+  unfold normal at h
+  unfold out
+  cases ht : trace 32 s l with
+  | none => simp [ht] at h
+  | some p =>
+    have h' : p.val.2 = .normal := by simpa [ht] using h
+    exact h' ▸ p.property
+
+private def sent (a : List Statement) (i : Nat) : Store :=
+  if i = 0 then init 0 else out (init 0) a
+
+private def polled (b : List Statement) : Store := out (init 0) [b.headD .breakLoop]
+
+private def lead (b : List Statement) (i : Nat) : Store :=
+  if i = 0 then init 0 else out (polled b) (b.drop 1)
+
+private def peer (b : List Statement) (i : Nat) : Store :=
+  if i = 0 then init 1 else out (init 1) b
+
+-- Use different threads for the split poll and the full-body run. Require the
+-- receiver guard to enter, the sender to advance its tail and both receivers
+-- to consume the token. No assumption on a symbolic counter is introduced.
+private def checks (a b : List Statement) : Bool :=
+  normal (init 0) a && normal (init 0) [b.headD .breakLoop] &&
+  normal (polled b) (b.drop 1) && normal (init 1) b &&
+  guardB (init 0) outerC && guardB (init 0) recvC &&
+  sent a 1 tailN == 1 && polled b tailN == 1 && lead b 1 tailN == 1 &&
+  peer b 1 tailN == 1 && lead b 1 numN == 0 && peer b 1 numN == 0
+
+set_option maxRecDepth 6000 in
+set_option maxHeartbeats 2000000 in
+private theorem check25 : checks k25Outer k25Recv = Bool.true := by decide +kernel
+
+set_option maxRecDepth 6000 in
+set_option maxHeartbeats 2000000 in
+private theorem check26 : checks k26Outer k26Recv = Bool.true := by decide +kernel
+
+private structure Evidence (a b : List Statement) : Prop where
+  send : ∀ i < 1, ∃ e, Run toy.toReading (sent a i) a (sent a (i+1)) e
+  split : ∀ i < 1, Run toy.toReading (lead b i) [b.headD .breakLoop] (polled b) .normal ∧
+    ∃ e, Run toy.toReading (polled b) (b.drop 1) (lead b (i+1)) e
+  receive : ∀ i < 1, ∃ e, Run toy.toReading (peer b i) b (peer b (i+1)) e
+  store : ∀ i < 1, (Int.ofNat (i+1)) = sent a (i+1) tailN
+  read : polled b tailN = 1
+  publish : ∀ i < 1, lead b (i+1) tailN = polled b tailN ∧ peer b (i+1) tailN = polled b tailN
+
+private theorem evidence (a b : List Statement) (h : checks a b = Bool.true) : Evidence a b := by
+  simp only [checks, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hs, hp⟩, hl⟩, hj⟩, _⟩, _⟩, ht⟩, hr⟩, hu⟩, hv⟩, _⟩, _⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, hr, ?_⟩ <;> intro i hi <;> have he : i = 0 := by omega
+  · subst i; exact ⟨_, checked hs⟩
+  · subst i; exact ⟨checked hp, _, checked hl⟩
+  · subst i; exact ⟨_, checked hj⟩
+  · subst i; exact ht.symm
+  · subst i; exact ⟨hu.trans hr.symm, hv.trans hr.symm⟩
+
+/-- One sender round, one store, one receiver round. Instantiates the abstract
+K25 theorem with the actual quoted lists and a positive initial token count. -/
+theorem k25_one_round : ∀ i < 1, peer k25Recv (i+1) numN ≤ peer k25Recv i numN - 1 := by
+  have h := evidence _ _ check25
+  exact k25_recv_progress toy toy.toReading 1 1 (lead k25Recv) (fun _ => polled k25Recv)
+    (peer k25Recv) h.split h.receive rfl rfl rfl (sent k25Outer) h.send rfl
+    0 96 (by decide) (fun _ => (0, 0)) 0 0 (fun _ => by dsimp; decide)
+    Int.ofNat rfl (fun _ => h.store) (fun _ => 1) (fun _ _ _ => le_rfl)
+    (fun _ => le_rfl) (fun _ _ => h.read) h.publish
+
+/-- K26 uses identical scalar sender inputs for each writer and a single ordered store.
+The selected-token test is constant in this toy reading. -/
+theorem k26_one_round : ∀ i < 1, peer k26Recv (i+1) numN ≤ peer k26Recv i numN - 1 := by
+  have h := evidence _ _ check26
+  exact k26_recv_progress toy toy.toReading 1 1 (lead k26Recv) (fun _ => polled k26Recv)
+    (peer k26Recv) h.split h.receive rfl rfl rfl 1 (fun _ => sent k26Outer) (fun _ => h.send)
+    (fun _ => rfl) (fun _ => 0) (fun _ => 0) (fun _ _ => Nat.zero_lt_one)
+    Int.ofNat rfl (by
+      intro i hi
+      have : i = 0 := by omega
+      subst i
+      exact h.store 0 Nat.zero_lt_one)
+    (fun _ _ _ _ => le_rfl) (fun _ => True) (fun _ => trivial)
+    (fun _ _ _ _ => rfl) (fun _ _ _ _ _ _ => trivial)
+    (fun _ _ _ _ _ _ _ hb hb' => hb.trans hb'.symm)
+    (fun _ => 1) (fun _ _ _ => le_rfl) (fun _ => le_rfl) (fun _ _ => h.read) h.publish
+
+#print axioms k25_one_round
+#print axioms k26_one_round
+
+end OneRound
+
 end VeriTile.Bench.TileScaleDeepEPV1.TokenLoops
