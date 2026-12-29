@@ -177,7 +177,7 @@ while num_tokens_to_recv > 0:
 | Item | Value |
 | --- | --- |
 | Quotation term | Repaired: `References.DispatchPatched.programP1P2` ([DispatchPatched.lean](../bench/tilelang/deepep_v1/intranode/References/DispatchPatched.lean) line 211, rewrites P1 and P2). Unpatched: `NcAdmission.k25Original` ([NcAdmission.lean](../bench/tilelang/deepep_v1/intranode/NcAdmission.lean) line 65). |
-| Generated launch | None yet. #2916 (head `72c218a96`) proves the token loops `DD:332` and `DD:343` and the rewrite into the executor's counter form: `k25_outer_progress`, `k25_outer_counting` and `k25_to_rewritten` (to `k25Rewritten`). The receiver loop `DD:451` has preparation in `TokenLoopReceiver.lean` (`tail_ahead`, `k25_single_writer`) and `TokenLoopReceiverRound.lean` (`k25_recv_progress`, `k26_recv_progress`). |
+| Generated launch | None yet. #2916 (head `72c218a96`) has candidate theorems, pending #3031, for the token loops `DD:332` and `DD:343` and the rewrite into the executor's counter form: `k25_outer_progress`, `k25_outer_counting` and `k25_to_rewritten` (to `k25Rewritten`). The receiver loop `DD:451` has candidate preparation, pending #3031, in `TokenLoopReceiver.lean` (`tail_ahead`, `k25_single_writer`) and `TokenLoopReceiverRound.lean` (`k25_recv_progress`, `k26_recv_progress`). |
 | Hand model | `parametricDispatchLaunch P repairedRingVariant` ([ParametricDispatchContract.lean](../bench/tilelang/deepep_v1/ParametricDispatchContract.lean)) and `k25SendHeadLaunch`; multi-channel `extendedDispatchLaunch E` ([ParametricDispatchLink.lean](../bench/tilelang/deepep_v1/ParametricDispatchLink.lean)) |
 | Specification | `K25DispatchPost P σ₀`: the received rows, source indices and top-k fields of every rank, as `MoEDispatch` gives them. |
 | Theorems (hand model, main, unsigned) | `parametricDispatch_correct` (line 383); controls `neg_k25_unrepairedHeadMode_not_drf` (line 454) and `neg_k25_unmodifiedOffsetLd_not_drf` (line 464); `extendedDispatch_correct` (ParametricDispatchLink.lean line 6996); `k25SendHead_drf` (NotifyRepairContract.lean line 6197). |
@@ -204,7 +204,7 @@ while token_idx < token_end_idx:
 | Item | Value |
 | --- | --- |
 | Quotation term | Repaired: `References.CachedDispatchPatched.programP1` ([CachedDispatchPatched.lean](../bench/tilelang/deepep_v1/intranode/References/CachedDispatchPatched.lean) line 175). Unpatched: `NcAdmission.k26Original` (NcAdmission.lean line 67). |
-| Generated launch | None yet. #2916 has the token loops `DD:601` and `DD:612`: `k26_to_rewritten`, `k26_round_grows` and `k26_two_writers`. |
+| Generated launch | None yet. #2916 has candidate theorems, pending #3031, for the token loops `DD:601` and `DD:612`: `k26_to_rewritten`, `k26_round_grows` and `k26_two_writers`. |
 | Hand model | `parametricCachedDispatchLaunch P repairedRingVariant` ([CachedDispatchContract.lean](../bench/tilelang/deepep_v1/CachedDispatchContract.lean)); multi-channel `extendedCachedDispatchLaunch` |
 | Specification | `K26CachedDispatchPost P σ₀` |
 | Theorems (hand model, main, unsigned) | `parametricCachedDispatch_correct` (line 432); controls `neg_k26_unrepairedHeadMode_not_drf` (line 499) and `neg_k26_unmodifiedOffsetLd_not_drf` (line 508); `extendedCachedDispatch_correct` (ParametricDispatchLink.lean line 7305). |
@@ -261,7 +261,7 @@ if min_head != 2**31 - 1 and min_head > last_head:
 | Item | Value |
 | --- | --- |
 | Quotation term | Repaired: `References.CombinePatched.programP1` ([CombinePatched.lean](../bench/tilelang/deepep_v1/intranode/References/CombinePatched.lean) line 255). Unpatched: `NcAdmission.k28Original` (NcAdmission.lean line 69). |
-| Generated launch | None yet. #2916 has the sender token loop `DC:171`: `k28_to_rewritten` and `k28_fresh_checks`. |
+| Generated launch | None yet. #2916 has candidate theorems, pending #3031, for the sender token loop `DC:171`: `k28_to_rewritten` and `k28_fresh_checks`. |
 | Hand model | `parametricCombineS4Launch n T cap hcap R off` ([ParametricS4.lean](../bench/tilelang/deepep_v1_combine/ParametricS4.lean)); extended `extendedCombineS4Launch E` ([ParametricS4Extended.lean](../bench/tilelang/deepep_v1_combine/ParametricS4Extended.lean)); algebra in [Parametric.lean](../bench/tilelang/deepep_v1_combine/Parametric.lean). |
 | Specification | For every reduction order covering the destinations, `combineOfS4State … = moeCombine order back` (in `parametricCombineS4_implementsAll`); extended: `ExtCombineS4Post E back`. |
 | Theorems (hand model, main, unsigned) | `parametricCombineS4_drf` (line 6791) and `parametricCombineS4_implementsAll` (line 6872); controls `parametricCombineS4_relaxedHead_not_drf` (line 7431), `parametricCombineS4_ctaSharedPlain_not_drf` (line 7623) and `parametricCombineS4_twoFlag_not_drf` (line 7641); extended `extendedCombineS4_drf` (line 7697) and `extendedCombineS4_implementsAll` (line 7779); `parametricCombine_correct` (Parametric.lean line 597). |
