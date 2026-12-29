@@ -1,11 +1,38 @@
 import bench.tilelang.deepep_v1.GeneratedK23Sim2
 import bench.tilelang.deepep_v1.GeneratedK23TailDrf9
 
-/-! # #2597 K23 round 93E: the pinned walk and the step-(b) run invariant of `hout`
+/-! # #2597 K23 round 93E: the pinned walk, the step-(b) run invariant and step (d) of `hout`
 
 UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed statement and no
 frozen definition, and changes no earlier statement: every declaration here is new, and every name
-starts with `k23S3`, `K23S3` or `genK23S3`.
+starts with `k23S3`, `K23S3` or `genK23S3`. It imports round 92E (`GeneratedK23Sim2`) and round 98B
+(`GeneratedK23TailDrf9`, merged from the 89B branch).
+
+**§1–§2. The pinned walk.** `K23PosQ` and `K23PhQ` say what a reachable cursor may be, as a
+disjunction, so neither says which cursor a thread is at. `genK23S3_walk` is a copy of the `tx < N`
+branch of `genK23_uwalk5Ph` with the clause `K23S3PinF`: at walked rest `|DD:87 …| + 1` the cursor
+is the one after the patched `74` return (`K23ArrHyp`), at rest `|DD:99 …| + 1` the one after the
+`DD:87` return (`K23P87`), and a cursor that finishes is below the latter, the `DD:72` load error,
+or the start. From the own trace: `genK23S3_arrAt` (`|k23Own3|` entries, ready, gives `K23ArrHyp`)
+and `genK23S3_p87At` (`|k23Own4|` entries gives `K23P87`).
+
+**§3–§4. Step (b).** `genK23S3_ex`: in every run from the int32 range holding the counts `n`, once
+thread `(d, 0, d)` has left `K23Pre87`, the diagonal column `d` of rank `d` holds the exact sums
+`∑ s' ≤ j, n s' d`. The hard case of 92E (a thread leaving `K23Pre87` with no column write) is the
+segment at `|k23Own3|` own entries, which runs at `K23ArrHyp` by the pin, so
+`genK23S2_seg75_diag` applies whether or not it writes. No group writes the column later: the only
+`per_rank_buffer` store of a CTA 0 thread is its `DD:66` store (`k23S3_own5_prb`), already in the
+trace (`genK23_order70F`), and a prefix of `k23Own5` holds one (`k23S3_prb_le1`).
+
+**§5.** `k23S3_shfl_store`: `k23S2_shfl_store` with `hT` derived from `K23Sizes` (a channel count is
+at most `T`).
+
+**§6. Step (d).** `genK23S3_none`/`genK23S3_complete`: a finished CTA 0 thread `tx < N` has more
+than `|k23Own4|` own entries (it ran its `DD:91`–`DD:97` segment), or it finished at an error start
+(no own entries) or at the `DD:72` load error (`|k23Own3| - 2` entries). The two early finishes are
+not excluded here; see the hand-back.
+
+Not done: step (c) (the frame after the copy) and the post itself.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -739,5 +766,41 @@ theorem genK23S3_complete {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Siz
   genK23S3_none plan env σ₀ hN hS hP hNE hR hr htx hlt _ _ run (hc.1 _)
 
 end Done
+
+/-! ## Axioms -/
+
+#axiomsClean k23S3_pinV
+#axiomsClean k23S3_pinM
+#axiomsClean k23S3_pinS
+#axiomsClean k23S3_cons
+#axiomsClean k23S3_pinFS
+#axiomsClean k23S3_wle
+#axiomsClean k23S3_whead
+#axiomsClean genK23S3_uwalk_iters
+#axiomsClean genK23S3_uwalk_lt_tl
+#axiomsClean genK23S3_uwalk87
+#axiomsClean genK23S3_uwalk99
+#axiomsClean genK23S3_uwalk71_lt5
+#axiomsClean genK23S3_walk
+#axiomsClean genK23S3_link
+#axiomsClean genK23S3_split
+#axiomsClean genK23S3_arrAt
+#axiomsClean genK23S3_p87At
+#axiomsClean k23S3_own5_prb
+#axiomsClean k23S3_prb_le1
+#axiomsClean k23S3_prb_who
+#axiomsClean genK23S3_ret
+#axiomsClean k23S3_trace_seg
+#axiomsClean genK23S3_ex_step
+#axiomsClean genK23S3_ex
+#axiomsClean k23S3_chCount_le
+#axiomsClean k23S3_shfl_store
+#axiomsClean k23S3_cursor_none
+#axiomsClean genK23S3_none
+#axiomsClean genK23S3_complete
+#print axioms genK23S3_ex
+#print axioms genK23S3_walk
+#print axioms genK23S3_none
+#print axioms k23S3_shfl_store
 
 end VeriTile.Bench.DeepEP.GeneratedK23
