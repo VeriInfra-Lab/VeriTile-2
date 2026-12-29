@@ -23,14 +23,20 @@ any of the four `TokenLoop*.lean` files or any frozen definition.
    syntactic guard under the premises recorded in `DL-176` of `documents/LimitsRegister.md`:
    - `uniformScalars` must hold the same value across all threads in the barrier group on entry;
    - `groupUniformRegions` states that reads at group-uniform indices yield the same value across
-     the group: read-only `is_token_in_rank` for K25/K26 sender loops (read-only invariance proved
-     in `TokenLoopReceiverRound.k26_read_only_read` under `K26TokenInv`) and broadcast
-     `shared_channel_tail_idx` after `DD:461`/`DD:703` for K25/K26 receiver loops (which rests on
-     thread 0's store being visible across the group after the named barrier — open item-5
-     cross-thread dependency); K28 (`DC:171`) requires `groupUniformRegions = []`.
-   - `groupId` / `count` obligation (R6): `BarrierExecStep.sync2` checks only `0 < count` and
-     records `BarrierEvent.named id count`; every thread sharing `groupId` arriving at the barrier
-     and `count` matching that group's thread count remain launch-level / `#1557` premises.
+     the group: read-only `is_token_in_rank` for K25/K26 sender loops (kernel write-set facts
+     proved in `TokenLoopBarrierExec.k25_is_token_in_rank_read_only` and
+     `TokenLoopReceiverRound.k26_is_token_in_rank_read_only`; K26 read-only invariance proved in
+     `TokenLoopReceiverRound.k26_read_only_read` and `TokenLoopBarrierExec.k26_barrier_sender_keep`
+     under `PreserveReadOnly V`) and broadcast `shared_channel_tail_idx` after `DD:461`/`DD:703`
+     for K25/K26 receiver loops (which rests on thread 0's store being visible across the group
+     after the named barrier — open item-5 cross-thread dependency); K28 (`DC:171`) requires
+     `groupUniformRegions = []`.
+   - `groupId` / `count` obligation (R6, R6b): under a group spec (`groupId = some gid`), 0-arg
+     CTA-wide `T.sync_threads()` is refused (`ctaBarrierInGroupSpecRefusal`) and any 2-arg barrier
+     whose id is not `.ident gid` (such as constant id `T.sync_threads(1, 96)`) is refused
+     (`invalidBarrierIdRefusal`). `BarrierExecStep.sync2` checks `0 < count` and records
+     `BarrierEvent.named id count`; every thread sharing `groupId` arriving at the barrier and
+     `count` matching that group's thread count remain launch-level / `#1557` premises.
    - `body`-matching obligation (R6): `execBarrierReading ctx spec body K` checks `body`, while
      `TokenLoops.Run` takes the executed program `ss` separately; every caller MUST pass the
      executed loop as `body` (or use `RunBarrierChecked ctx spec K s ss s' ex`, which binds
@@ -47,17 +53,20 @@ any of the four `TokenLoop*.lean` files or any frozen definition.
      `execBarrier_k25_to_rewritten` read only lexical scalars (`token_idx`, `token_end_idx`,
      `num_max_send_tokens`, `chunk_token_idx`, `send_warp_id_in_rank`, `num_warps_per_rank`,
      `responsible_rank`, `num_threads_per_rank`), preserved by `sync2` under unrestricted
-     `fun _ _ => True`. `is_token_in_rank[token_idx, responsible_rank]` (`DD:352`) is recovered by
-     host read-only input `PreserveReadOnly is_token_in_rank`. Payload and channel memory reads
-     (`channel_head_idx`, `channel_tail_idx`, `x`, `x_scales`, `topk_idx`, `topk_weights`,
-     `channel_x_buffers`) are not recovered here and stay unsigned.
+     `fun _ _ => True`. For `is_token_in_rank[token_idx, responsible_rank]` (`DD:352`), the kernel
+     write-set fact is proved by `k25_is_token_in_rank_read_only` (neither
+     `DispatchPatched.programP1P2` nor `k25Outer` writes `is_token_in_rank`), justifying
+     `PreserveReadOnly is_token_in_rank` for host read-only input `is_token_in_rank`. Payload and
+     channel memory reads (`channel_head_idx`, `channel_tail_idx`, `x`, `x_scales`, `topk_idx`,
+     `topk_weights`, `channel_x_buffers`) are not recovered here and stay unsigned.
    - **K26 sender (`DD:601`/`DD:652`):** `execBarrier_k26_outer_progress` and
      `execBarrier_k26_to_rewritten` read only lexical scalars under unrestricted `fun _ _ => True`.
      `execBarrier_k26_uniform_rounds_proved` recovers `is_token_in_rank[token_idx, responsible_rank]`
-     (`DD:621`) explicitly via `PreserveReadOnly V` (`K26BarrierSenderInv V σ₀`,
-     `k26_barrier_sender_keep`, `k26_read_only_read`) while leaving all other memory cells
-     arbitrary. `send_head`, channel counters, and payload buffers are not recovered here and stay
-     unsigned.
+     (`DD:621`) explicitly via `PreserveReadOnly V` (justified by the kernel write-set lemma
+     `TokenLoopReceiverRound.k26_is_token_in_rank_read_only`, and preserved by
+     `K26BarrierSenderInv V σ₀`, `k26_barrier_sender_keep`, `k26_read_only_read`) while leaving all
+     other memory cells arbitrary. `send_head`, channel counters, and payload buffers are not
+     recovered here and stay unsigned.
    - **K28 sender (`DC:171`/`DC:216`):** `execBarrier_k28_progress` and
      `execBarrier_k28_to_rewritten` read only lexical scalars (`token_idx`, `token_end_idx`,
      `num_max_send_tokens`, `num_round_tokens`, `current_channel_tail_idx`, `send_rank_id`,
@@ -615,6 +624,15 @@ change every other cell (such as `shared_channel_tail_idx`), while the read-only
 def PreserveReadOnly (V : Expr.Region) (σ σ' : DistState) : Prop :=
   ∀ p : Addr, p.space = V.base.space → p.region = V.base.region → σ'.cell p = σ.cell p
 
+/-- **Footprint lemma (K25, review M1):** no statement of `dispatch_main`
+(`DispatchPatched.programP1P2`) writes `is_token_in_rank` or passes it to a call, and neither does
+any leaf of `k25Outer`. Together with `TokenLoopReceiverRound.k26_is_token_in_rank_read_only` for
+K26, this gives the kernel write-set fact justifying `PreserveReadOnly` on `is_token_in_rank`. -/
+theorem k25_is_token_in_rank_read_only :
+    (leavesL (primBody VeriTile.Bench.References.DispatchPatched.programP1P2)).all
+      (noWriteTo `is_token_in_rank) = Bool.true ∧
+    (rleavesL k25Outer).all (noWriteTo `is_token_in_rank) = Bool.true := by decide +kernel
+
 /-- In `k26Outer` under Option (a) (`PreserveReadOnly V` at barriers, all other cells arbitrary),
 `K26BarrierSenderInv V σ₀` is preserved by every leaf step! -/
 theorem k26_barrier_sender_keep (ctx : Exec.Context) (K : List Name) (V : Expr.Region)
@@ -737,5 +755,6 @@ end VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execBarrier_k25_to_rewritten
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execBarrier_k26_to_rewritten
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execBarrier_k28_to_rewritten
+#axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.k25_is_token_in_rank_read_only
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execBarrier_k26_uniform_rounds_proved
 #axiomsClean VeriTile.Bench.TileScaleDeepEPV1.TokenLoopBarrierExec.execBarrier_k25_recv_progress
