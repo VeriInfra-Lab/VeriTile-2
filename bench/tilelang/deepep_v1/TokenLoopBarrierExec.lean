@@ -12,15 +12,15 @@ no barrier step on `execBarrierReading` itself, checking all five DeepEP token l
 `#2916` `exec_*` theorems on `execBarrierReading` so they cover `N ≥ 1` rounds without editing
 any of the four `TokenLoop*.lean` files or any frozen definition.
 
-### Explicit deviations and boundaries (review F1-f, F1-g, F1-h, R2, R3, R6; see `DL-176`)
+### Explicit deviations and boundaries (review F1-f, F1-g, F1-h, R2, R3, R6; see `DL-178`)
 1. **`itestBarrier` fallback (F1-f):** when `ievalG` does not cover an operator inside a
    comparison (specifically `%` in K25 `DD:346` / K26 `DD:615`), `itestBarrier` falls back to
    `frameTest` on the comparison whereas `TokenLoopReceiverRound.itestG` returns `none`.
 2. **`T.alloc_var("int32")` is relational (F1-f addressed):** `BarrierExecStep.allocVarStr` /
    `allocVarIdent` binds `(n, .integer z)` for **any** `z : Int` rather than pinning `0`, matching
    hardware uninitialized local variables.
-3. **`BarrierGroupConfig` premises (`DL-176`, review R2, R3, R6):** `checkLoopBarriers` is a
-   syntactic guard under the premises recorded in `DL-176` of `documents/LimitsRegister.md`:
+3. **`BarrierGroupConfig` premises (`DL-178`, review R2, R3, R6):** `checkLoopBarriers` is a
+   syntactic guard under the premises recorded in `DL-178` of `documents/LimitsRegister.md`:
    - `uniformScalars` must hold the same value across all threads in the barrier group on entry;
    - `groupUniformRegions` states that reads at group-uniform indices yield the same value across
      the group: read-only `is_token_in_rank` for K25/K26 sender loops (kernel write-set facts
@@ -265,7 +265,7 @@ private theorem itestBarrier_of_itestG (v : Name → Int) (fb : Value → Option
 /-- Guarded `RecvReading` over `LoopBarrier.GuardedStep` parameterized by a post-barrier memory
 relation `memRel`. Under full Option (a) (`execBarrierReading`), `memRel := fun _ _ => True` so
 memory may change arbitrarily at every barrier. Callers must pass the executed loop as `body` (see
-`RunBarrierChecked` and `DL-176`). -/
+`RunBarrierChecked` and `DL-178`). -/
 def execBarrierReadingWith (ctx : Exec.Context) (spec : BarrierGroupConfig) (body : List Statement)
     (K : List Name) (memRel : DistState → DistState → Prop) : RecvReading BarrierState where
   val := valPB K
@@ -319,7 +319,7 @@ def execBarrierReadingWith (ctx : Exec.Context) (spec : BarrierGroupConfig) (bod
 /-- **`execBarrierReading ctx spec body K`**: guarded `RecvReading` over `LoopBarrier.GuardedStep`
 with unrestricted Option (a) post-barrier memory (`memRel := fun _ _ => True`). Any body failing
 `checkLoopBarriers spec body` admits zero `BarrierExecLeaf.step` transitions on this reading itself.
-Callers must pass the executed loop as `body` (see `RunBarrierChecked` and `DL-176`). -/
+Callers must pass the executed loop as `body` (see `RunBarrierChecked` and `DL-178`). -/
 abbrev execBarrierReading (ctx : Exec.Context) (spec : BarrierGroupConfig) (body : List Statement)
     (K : List Name) : RecvReading BarrierState :=
   execBarrierReadingWith ctx spec body K (fun _ _ => True)
@@ -562,11 +562,11 @@ theorem k25Outer_while_without_region_refused :
 /-! ## 4. `#2916` `exec_*` Theorems Restated on `execBarrierReading` (Item 1, Covering `N ≥ 1` Rounds)
 
 All theorems below execute under `execBarrierReading`, whose syntactic `checkLoopBarriers` gate
-relies on the group-uniformity and named-barrier premises declared in `DL-176` of
+relies on the group-uniformity and named-barrier premises declared in `DL-178` of
 `documents/LimitsRegister.md`. -/
 
 /-- K25 outer progress (`DD:332`) on `execBarrierReading` (covers `N ≥ 1` rounds; syntactic guard
-under `DL-176`). -/
+under `DL-178`). -/
 theorem execBarrier_k25_outer_progress (ctx : Exec.Context) (K : List Name) :
     Advances (execBarrierReading ctx k25SenderConfig [.whileLoop outerC k25Outer] K).toReading
       (SendChunk (execBarrierReading ctx k25SenderConfig [.whileLoop outerC k25Outer] K).toReading)

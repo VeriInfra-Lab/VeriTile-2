@@ -17,7 +17,7 @@ untouched).
 1. **Group-uniformity specification (`BarrierGroupConfig`) & fixed-point loop checker
    (`checkLoopBarriers`):**
    - Extends `Nested.uniformV` (`DL-120`) with an explicit `BarrierGroupConfig` (all premises
-     recorded in `DL-176` of `documents/LimitsRegister.md`):
+     recorded in `DL-178` of `documents/LimitsRegister.md`):
      - `uniformScalars`: scalar names uniform across the barrier group on entry;
      - `groupId`: optional barrier-group partition identifier (`some `responsible_rank` for K25/K26,
        `some `send_rank_id` for K28; `none` for CTA-wide specs). When `groupId.isSome`, 0-arg
@@ -55,7 +55,7 @@ untouched).
      `0 < count`, appends `BarrierEvent.named id count`, and steps `f` to `{ f with memory := σ' }`
      for any `σ' : DistState` while keeping lexical bindings. Matching `count` to the actual thread
      count of the `id` group and ensuring every thread in that group arrives remain launch-level /
-     `#1557` premises (`DL-176`).
+     `#1557` premises (`DL-178`).
    - Uninitialized `n = T.alloc_var("int32")` (when `n ∉ f.fixed`) binds `(n, .integer z)` for
      **any** `z : Int` (relational leaf — does not pin `0`).
    - Every other statement delegates directly to `Exec.execStmt ctx f st`, preserving the barrier
@@ -64,8 +64,8 @@ untouched).
    with `BarrierExecStep`, and is wired directly into `TokenLoopBarrierExec.execBarrierReading` so
    divergent bodies have no barrier step on the reading itself.
 
-### Boundaries (zero signed-text change; see `DL-176`)
-`checkLoopBarriers` is a syntactic guard under the premises stated in `DL-176`; no theorem proves
+### Boundaries (zero signed-text change; see `DL-178`)
+`checkLoopBarriers` is a syntactic guard under the premises stated in `DL-178`; no theorem proves
 semantic group-uniformity from a multi-thread run. Under Option (a) (owner list 86 item 1),
 `BarrierExecStep` steps `f.memory` arbitrarily across every barrier while preserving lexical
 bindings (`TokenLoopBarrierExec.execBarrierReadingWith ... (PreserveReadOnly V)` preserves only a
