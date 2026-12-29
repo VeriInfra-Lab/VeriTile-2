@@ -1730,6 +1730,8 @@ open private cutInWithPhase_sync_warp from VeriTile.TileLang.Scale.WarpShuffleSh
 
 -- The sender warp `wp` (3, 4 or 5) of the K25/K26 fixture.
 variable {wp : Nat} [hwp : Fact (3 ≤ wp ∧ wp ≤ 5)]
+-- The memory the warp's post-acquire walks start from.
+variable {M0 : DistState}
 
 private instance : Fact (3 ≤ 3 ∧ 3 ≤ 5) := ⟨by decide⟩
 private instance : Fact (3 ≤ 4 ∧ 4 ≤ 5) := ⟨by decide⟩
@@ -2367,22 +2369,22 @@ private def postStep (p : Program) (tx : Nat) (m : DistState) : Option DistState
     else none
 
 /-- The memory after the post-acquire segments of senders 1 to `n`, in order. -/
-private def chain (p : Program) (wp : Nat) : Nat → Option DistState
-  | 0 => some (inputMem Bool.false)
-  | n+1 => (chain p wp n).bind (postStep p (32 * wp + (n + 1)))
+private def chain (p : Program) (wp : Nat) (M0 : DistState) : Nat → Option DistState
+  | 0 => some M0
+  | n+1 => (chain p wp M0 n).bind (postStep p (32 * wp + (n + 1)))
 
 /-- The elected sender's post-acquire walk to its wait, on the memory after
 senders 1 to 31. -/
-private def lastCheck (p : Program) (wp : Nat) : Bool :=
-  match postOf p (32 * wp + 0), chain p wp 31 with
+private def lastCheck (p : Program) (wp : Nat) (M0 : DistState) : Bool :=
+  match postOf p (32 * wp + 0), chain p wp M0 31 with
   | some (ctx, c), some m =>
     Expr.homeB (fun _ => Bool.false) ctx.agent c.names && (untilWait ctx 25 1 (c.frame m) c.todo).isSome
   | _, _ => Bool.false
 
-private def postCheck (p : Program) (wp : Nat) : Bool := (chain p wp 31).isSome && lastCheck p wp
+private def postCheck (p : Program) (wp : Nat) (M0 : DistState) : Bool := (chain p wp M0 31).isSome && lastCheck p wp M0
 
-#guard postCheck k25Norm 4
-#guard postCheck k26Norm 4
+#guard postCheck k25Norm 4 (inputMem Bool.false)
+#guard postCheck k26Norm 4 (inputMem Bool.false)
 
 private theorem join {P : Type} {l : Launch P} {u v w : Config P} {xs ys : Schedule}
     (h : Run l u xs v) (k : Run l v ys w) : Run l u (xs ++ ys) w := by
@@ -3560,44 +3562,54 @@ private theorem post_count {P : Type} (l : Launch P) (named : List Nat)
     rw [ih]
     simp [WarpSyncCut.half, Event.bump?, SignalOp.apply, Nat.add_assoc]
 
-private theorem chain_mono (p : Program) (n d : Nat) (h : (chain p wp (n + d)).isSome = Bool.true) :
-    (chain p wp n).isSome = Bool.true := by
+private theorem post_count' {P : Type} (l : Launch P) (named : List Nat) (T : Trace) (n : Nat) :
+    Counter.value l.initialCount (T ++ postTrace wp named n) (WarpSyncCut.phaseObject named cta0 wp) =
+      Counter.value l.initialCount T (WarpSyncCut.phaseObject named cta0 wp) + n := by
+  induction n with
+  | zero => simp [postTrace]
+  | succ n ih =>
+    rw [postTrace, ← List.append_assoc, Counter.value, List.foldl_append]
+    unfold Counter.value at ih
+    rw [ih]
+    simp [WarpSyncCut.half, Event.bump?, SignalOp.apply, Nat.add_assoc, Counter.value]
+
+private theorem chain_mono (p : Program) (n d : Nat) (h : (chain p wp M0 (n + d)).isSome = Bool.true) :
+    (chain p wp M0 n).isSome = Bool.true := by
   induction d with
   | zero => exact h
   | succ d ih =>
     apply ih
     rw [← Nat.add_assoc, chain] at h
-    cases e : chain p wp (n + d) with
+    cases e : chain p wp M0 (n + d) with
     | none => rw [e] at h; cases h
     | some _ => rfl
 
-private theorem run_post (p : Program) (hc : (chain p wp 31).isSome = Bool.true)
+private theorem run_post (p : Program) (hc : (chain p wp M0 31).isSome = Bool.true)
     (fuel : Nat) (hf : 0 < fuel) (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot)
-    (zero : (exchange Bool.true p fuel plan env slot (senderWarp p)).initialCount
-      (WarpSyncCut.phaseObject slot.named cta0 wp) = 0)
-    (s₀ : Config SenderPC) (m0 : s₀.mem = inputMem Bool.false) (e0 : s₀.pending = [])
-    (tr0 : s₀.trace = arrivals wp slot.named 32)
+    (s₀ : Config SenderPC) (m0 : s₀.mem = M0) (e0 : s₀.pending = [])
+    (c0 : Counter.value (exchange Bool.true p fuel plan env slot (senderWarp p)).initialCount s₀.trace
+      (WarpSyncCut.phaseObject slot.named cta0 wp) = 32) (f0 : ∀ b, ¬ InFlight s₀.trace b)
     (w0 : ∀ i, i < 32 →
       AtAcquire wp Bool.true p (exchange Bool.true p fuel plan env slot (senderWarp p)) slot.named s₀ i)
     (n : Nat) (hn : n ≤ 31) :
     ∃ s M, Run (exchange Bool.true p fuel plan env slot (senderWarp p)) s₀ (postTurns wp n) s ∧
-      chain p wp n = some M ∧ s.mem = M ∧
-      M.cell peerHead = (inputMem Bool.false).cell peerHead ∧ s.pending = [] ∧
-      s.trace = arrivals wp slot.named 32 ++ postTrace wp slot.named n ∧ (∀ b, ¬ InFlight s.trace b) ∧
+      chain p wp M0 n = some M ∧ s.mem = M ∧
+      M.cell peerHead = M0.cell peerHead ∧ s.pending = [] ∧
+      s.trace = s₀.trace ++ postTrace wp slot.named n ∧ (∀ b, ¬ InFlight s.trace b) ∧
       (∀ i, 0 < i → i ≤ n → ∃ k, s.pc (sender wp i) =
         some (.waiting ⟨sender wp i, WarpSyncCut.half slot.named cta0 wp 3, .noValue⟩ [] k)) ∧
-      (∀ i, 0 < i → i ≤ n → ∀ ctx c, postOf p (32 * wp + i) = some (ctx, c) → ∃ M f r, chain p wp (i - 1) = some M ∧
+      (∀ i, 0 < i → i ≤ n → ∀ ctx c, postOf p (32 * wp + i) = some (ctx, c) → ∃ M f r, chain p wp M0 (i - 1) = some M ∧
         (walkOf p wp i fuel plan slot ctx c).run (c.frame M) = .ok (f, syncWarpStmt :: r) ∧
         s.pc (sender wp i) = some (.waiting ⟨sender wp i, WarpSyncCut.half slot.named cta0 wp 3, .noValue⟩ []
           (fun _ => .ok (afterSecond f r)))) ∧
-      (∀ i, (i = 0 ∨ n < i) → s.pc (sender wp i) = s₀.pc (sender wp i)) := by
+      (∀ i, (i = 0 ∨ n < i) → s.pc (sender wp i) = s₀.pc (sender wp i)) ∧
+      (∀ b, (∀ i, i < 32 → b ≠ sender wp i) → s.pc b = s₀.pc b) := by
   induction n with
   | zero =>
-    refine ⟨s₀, _, .nil _, rfl, m0, rfl, e0, by rw [tr0, postTrace, List.append_nil],
-      by rw [tr0]; exact no_pending _ _,
-      fun _ h h' => by omega, fun _ h h' => by omega, fun _ _ => rfl⟩
+    refine ⟨s₀, _, .nil _, rfl, m0, rfl, e0, by rw [postTrace, List.append_nil], f0,
+      fun _ h h' => by omega, fun _ h h' => by omega, fun _ _ => rfl, fun _ _ => rfl⟩
   | succ n ih =>
-    obtain ⟨s, M, run, hM, mem, cell, emp, tr, free, waits, conts, same⟩ := ih (by omega)
+    obtain ⟨s, M, run, hM, mem, cell, emp, tr, free, waits, conts, same, oth⟩ := ih (by omega)
     have some' := chain_mono p (n + 1) (31 - (n + 1)) (by rw [show n + 1 + (31 - (n + 1)) = 31 by omega]; exact hc)
     rw [chain, hM, Option.bind_some] at some'
     obtain ⟨M', hM'⟩ := Option.isSome_iff_exists.mp some'
@@ -3608,11 +3620,11 @@ private theorem run_post (p : Program) (hc : (chain p wp 31).isSome = Bool.true)
       exact this
     have count : 32 ≤ Counter.value (exchange Bool.true p fuel plan env slot (senderWarp p)).initialCount
         s.trace (WarpSyncCut.phaseObject slot.named cta0 wp) := by
-      rw [tr, post_count _ _ zero]; omega
+      rw [tr, post_count', c0]; omega
     obtain ⟨t, step4, tmem, tcell, temp, ttr, twait, tcont, tother⟩ :=
       post_turn p (n + 1) (by omega) fuel hf plan env slot M M' hM' s at_ mem emp free count
     refine ⟨t, M', join run step4, by rw [chain, hM, Option.bind_some, hM'], tmem, tcell.trans cell, temp,
-      ?_, ?_, ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [ttr, tr, postTrace, List.append_assoc]
     · rw [ttr]
       intro b
@@ -3634,6 +3646,9 @@ private theorem run_post (p : Program) (hc : (chain p wp 31).isSome = Bool.true)
     · intro i hi
       rw [tother _ (by simp [sender]; omega)]
       exact same i (by omega)
+    · intro b hb
+      rw [tother _ (hb (n + 1) (by omega))]
+      exact oth b hb
 
 /-- UNSIGNED. **K25/K26 round 2, step 2.1.** The same eight-rank sender fixture,
 started by `bindLaunchR`. After the 32 first arrivals (`turns 4 32`), each of the
@@ -3648,7 +3663,7 @@ whose counting view is 0 (fixture, DD:96,205). Every segment's footprint is
 accessible without the symmetric heap. `postCheck` is an executable
 certificate, checked by `#guard` on both kernels. -/
 theorem exchange_senders_second_barrier (p : Program) (h : warpCheck 4 Bool.true p = Bool.true)
-    (hc : postCheck p 4 = Bool.true) (fuel : Nat) (hf : 0 < fuel) (plan : Ops.FillPlan) (env : Launch Unit)
+    (hc : postCheck p 4 (inputMem Bool.false) = Bool.true) (fuel : Nat) (hf : 0 < fuel) (plan : Ops.FillPlan) (env : Launch Unit)
     (slot : UnifiedLaunch.CutSlot) :
     let l := exchange Bool.true p fuel plan env slot (senderWarp p)
     l.initialCount (WarpSyncCut.phaseObject slot.named cta0 4) = 0 →
@@ -3669,8 +3684,10 @@ theorem exchange_senders_second_barrier (p : Program) (h : warpCheck 4 Bool.true
     run_senders Bool.true p h fuel (fun _ => hf) plan env slot 32 le_rfl
   simp only [postCheck, Bool.and_eq_true] at hc
   obtain ⟨hc1, hc2⟩ := hc
-  obtain ⟨s, M, run1, hM, smem, cell, semp, str, sfree, waits, -, same⟩ :=
-    run_post p hc1 fuel hf plan env slot zero s₀ mem0 emp0 tr0 waits0 31 le_rfl
+  obtain ⟨s, M, run1, hM, smem, cell, semp, str, sfree, waits, -, same, -⟩ :=
+    run_post p hc1 fuel hf plan env slot s₀ mem0 emp0 (by rw [tr0]; exact phase_count _ _ zero 32)
+      (by rw [tr0]; exact no_pending _ _) waits0 31 le_rfl
+  rw [tr0] at str
   have count : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject slot.named cta0 4) = 63 := by
     rw [str, post_count _ _ zero]
   obtain ⟨k, pc0, -, post0⟩ := waits0 0 (by decide)
@@ -3739,7 +3756,7 @@ Executable certificates on the generated programs, with the mirror walk
 (budget 1, so they hold for every launch fuel at least 1). Each walk runs on
 the memory at its turn:
 * the elected sender's walk to its wait on the memory after senders 1..31
-  (`chain p wp 31`), then, after the wait, its walk to the second `T.sync_warp`;
+  (`chain p wp M0 31`), then, after the wait, its walk to the second `T.sync_warp`;
 * each sender's cursor after the second acquire is `afterSecond`;
 * the 32 walks from there to `T.sync_threads(responsible_rank,
   num_threads_per_rank)` run in the order 0, 1, ..., 31 (`namedChain`), each on
@@ -3778,11 +3795,11 @@ private def post2Of (p : Program) (tx : Nat) (m : DistState) : Option (Worker ×
     | _ => none
   | none => none
 
-/-- The elected sender: its walk to the wait on `chain p wp 31`, then after the
+/-- The elected sender: its walk to the wait on `chain p wp M0 31`, then after the
 wait its walk to the second `T.sync_warp`; the cursor after the second acquire
 and the memory then. -/
-private def elected2Of (p : Program) (wp : Nat) : Option (Worker × Scale.Cursor × DistState) :=
-  match postOf p (32 * wp + 0), chain p wp 31 with
+private def elected2Of (p : Program) (wp : Nat) (M0 : DistState) : Option (Worker × Scale.Cursor × DistState) :=
+  match postOf p (32 * wp + 0), chain p wp M0 31 with
   | some (ctx, c), some m =>
     match mirror ctx waitTgt 1 (c.frame m) c.todo with
     | some (u, y :: r) =>
@@ -3802,19 +3819,19 @@ private def namedStep (ctx : Worker) (q : Scale.Cursor) (m : DistState) : Option
   else none
 
 /-- The cursor of sender `i` after the second acquire. -/
-private def second (p : Program) (wp i : Nat) : Option (Worker × Scale.Cursor) :=
-  if i = 0 then (elected2Of p wp).map fun x => (x.1, x.2.1)
-  else (chain p wp (i - 1)).bind (post2Of p (32 * wp + i))
+private def second (p : Program) (wp : Nat) (M0 : DistState) (i : Nat) : Option (Worker × Scale.Cursor) :=
+  if i = 0 then (elected2Of p wp M0).map fun x => (x.1, x.2.1)
+  else (chain p wp M0 (i - 1)).bind (post2Of p (32 * wp + i))
 
 /-- The memory after the named-arrival walks of senders 0 to `n - 1`, in order. -/
-private def namedChain (p : Program) (wp : Nat) : Nat → Option DistState
-  | 0 => (elected2Of p wp).map (·.2.2)
-  | n + 1 => (namedChain p wp n).bind fun m => (second p wp n).bind fun x => namedStep x.1 x.2 m
+private def namedChain (p : Program) (wp : Nat) (M0 : DistState) : Nat → Option DistState
+  | 0 => (elected2Of p wp M0).map (·.2.2)
+  | n + 1 => (namedChain p wp M0 n).bind fun m => (second p wp M0 n).bind fun x => namedStep x.1 x.2 m
 
-private def namedCheck (p : Program) (wp : Nat) : Bool := (namedChain p wp 32).isSome
+private def namedCheck (p : Program) (wp : Nat) (M0 : DistState) : Bool := (namedChain p wp M0 32).isSome
 
-#guard namedCheck k25Norm 4
-#guard namedCheck k26Norm 4
+#guard namedCheck k25Norm 4 (inputMem Bool.false)
+#guard namedCheck k26Norm 4 (inputMem Bool.false)
 
 private theorem sync2Tgt_spec {s : Statement} {f : Expr.Frame} (h : sync2Tgt s f = Bool.true) :
     s = syncWarpStmt ∧ syncReady f = Bool.true := by
@@ -4208,13 +4225,13 @@ private theorem named_count_mono {P : Type} (l : Launch P) (named : List Nat) (t
 
 /-- What sender `i`'s cursor after the second acquire comes from. -/
 private theorem second_spec {p : Program} {i : Nat} {ctx : Worker} {q : Scale.Cursor}
-    (h : second p wp i = some (ctx, q)) :
+    (h : second p wp M0 i = some (ctx, q)) :
     (∃ c, postOf p (32 * wp + i) = some (ctx, c)) ∧ ∃ f r, q = afterSecond f r := by
   unfold second at h
   split at h
   · rename_i hi
     subst hi
-    cases he : elected2Of p wp with
+    cases he : elected2Of p wp M0 with
     | none => rw [he] at h; cases h
     | some x =>
       rw [he] at h
@@ -4233,7 +4250,7 @@ private theorem second_spec {p : Program} {i : Nat} {ctx : Worker} {q : Scale.Cu
           · cases he
         · cases he
       · cases he
-  · cases hm : chain p wp (i - 1) with
+  · cases hm : chain p wp M0 (i - 1) with
     | none => rw [hm] at h; cases h
     | some M =>
       rw [hm, Option.bind_some] at h
@@ -4248,39 +4265,39 @@ private theorem second_spec {p : Program} {i : Nat} {ctx : Worker} {q : Scale.Cu
         · cases h
       · cases h
 
-private theorem namedChain_second (p : Program) (n : Nat) (h : (namedChain p wp (n + 1)).isSome = Bool.true) :
-    (namedChain p wp n).isSome = Bool.true ∧ ∃ x M M', second p wp n = some x ∧ namedChain p wp n = some M ∧
-      namedStep x.1 x.2 M = some M' ∧ namedChain p wp (n + 1) = some M' := by
+private theorem namedChain_second (p : Program) (n : Nat) (h : (namedChain p wp M0 (n + 1)).isSome = Bool.true) :
+    (namedChain p wp M0 n).isSome = Bool.true ∧ ∃ x M M', second p wp M0 n = some x ∧ namedChain p wp M0 n = some M ∧
+      namedStep x.1 x.2 M = some M' ∧ namedChain p wp M0 (n + 1) = some M' := by
   rw [namedChain] at h
-  cases hm : namedChain p wp n with
+  cases hm : namedChain p wp M0 n with
   | none => rw [hm] at h; cases h
   | some M =>
     rw [hm, Option.bind_some] at h
-    cases hs : second p wp n with
+    cases hs : second p wp M0 n with
     | none => rw [hs] at h; cases h
     | some x =>
       rw [hs, Option.bind_some] at h
       obtain ⟨M', hM'⟩ := Option.isSome_iff_exists.mp h
       exact ⟨rfl, x, M, M', rfl, rfl, hM', by rw [namedChain, hm, Option.bind_some, hs, Option.bind_some, hM']⟩
 
-private theorem namedChain_mono (p : Program) (n d : Nat) (h : (namedChain p wp (n + d)).isSome = Bool.true) :
-    (namedChain p wp n).isSome = Bool.true := by
+private theorem namedChain_mono (p : Program) (n d : Nat) (h : (namedChain p wp M0 (n + d)).isSome = Bool.true) :
+    (namedChain p wp M0 n).isSome = Bool.true := by
   induction d with
   | zero => exact h
   | succ d ih => exact ih (namedChain_second p (n + d) (by rw [← Nat.add_assoc] at h; exact h)).1
 
-private theorem run_named (p : Program) (hn : namedCheck p wp = Bool.true) (fuel : Nat) (hf : 0 < fuel)
+private theorem run_named (p : Program) (hn : namedCheck p wp M0 = Bool.true) (fuel : Nat) (hf : 0 < fuel)
     (plan : Ops.FillPlan) (env : Launch Unit) (rd : TileLangNamedBarrier.NamedBarrierReading)
     (named : List Nat) (h1 : 1 ∈ named) (w₀ : Config SenderPC) (M₀ : DistState)
-    (h0 : namedChain p wp 0 = some M₀) (m0 : w₀.mem = M₀) (e0 : w₀.pending = [])
+    (h0 : namedChain p wp M0 0 = some M₀) (m0 : w₀.mem = M₀) (e0 : w₀.pending = [])
     (f0 : ∀ b, ¬ InFlight w₀.trace b)
     (c0 : 64 ≤ Counter.value (exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)).initialCount
       w₀.trace (WarpSyncCut.phaseObject named cta0 wp))
-    (w0 : ∀ i, i < 32 → ∀ ctx q, second p wp i = some (ctx, q) →
+    (w0 : ∀ i, i < 32 → ∀ ctx q, second p wp M0 i = some (ctx, q) →
       w₀.pc (sender wp i) = some (.waiting ⟨sender wp i, WarpSyncCut.half named cta0 wp 3, .noValue⟩ [] (fun _ => .ok q)))
     (n : Nat) (hn32 : n ≤ 32) :
     let l := exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)
-    ∃ s M, Run l w₀ (namedTurns wp n) s ∧ namedChain p wp n = some M ∧ s.mem = M ∧ s.pending = [] ∧
+    ∃ s M, Run l w₀ (namedTurns wp n) s ∧ namedChain p wp M0 n = some M ∧ s.mem = M ∧ s.pending = [] ∧
       s.trace = w₀.trace ++ namedTrace wp named n ∧ (∀ b, ¬ InFlight s.trace b) ∧
       (∀ i, i < n → ∃ f r, s.pc (sender wp i) = some (.ready (.ok
         ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0)))) ∧
@@ -4494,13 +4511,13 @@ private def waitFrame (p : Program) : Option Expr.Frame := Id.run do
 /-- Sender `i ≥ 1`: the continuation `run_post` records is the cursor `second` computes. -/
 private theorem second_post (p : Program) (i : Nat) (hi0 : 0 < i) (hi : i < 32) (fuel : Nat) (hf : 0 < fuel)
     (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (P : Scale.Cursor → Prop)
-    {ctx₂ : Worker} {q₂ : Scale.Cursor} (h₂ : second p wp i = some (ctx₂, q₂))
-    (conts : ∀ ctx c, postOf p (32 * wp + i) = some (ctx, c) → ∃ M f r, chain p wp (i - 1) = some M ∧
+    {ctx₂ : Worker} {q₂ : Scale.Cursor} (h₂ : second p wp M0 i = some (ctx₂, q₂))
+    (conts : ∀ ctx c, postOf p (32 * wp + i) = some (ctx, c) → ∃ M f r, chain p wp M0 (i - 1) = some M ∧
       (walkOf p wp i fuel plan slot ctx c).run (c.frame M) = .ok (f, syncWarpStmt :: r) ∧ P (afterSecond f r)) :
     P q₂ := by
   unfold second at h₂
   rw [if_neg (by omega)] at h₂
-  cases hM : chain p wp (i - 1) with
+  cases hM : chain p wp M0 (i - 1) with
   | none => rw [hM] at h₂; cases h₂
   | some M' =>
     rw [hM, Option.bind_some] at h₂
@@ -4552,7 +4569,7 @@ and every footprint is accessible without the symmetric heap. `postCheck` and
 `namedCheck` are executable certificates, checked by `#guard` on both kernels.
 Warps 3 and 5 (the other 64 participants) are not run here. -/
 theorem exchange_warp4_named_arrivals (p : Program) (h : warpCheck 4 Bool.true p = Bool.true)
-    (hc : postCheck p 4 = Bool.true) (hn : namedCheck p 4 = Bool.true) (fuel : Nat) (hf : 0 < fuel)
+    (hc : postCheck p 4 (inputMem Bool.false) = Bool.true) (hn : namedCheck p 4 (inputMem Bool.false) = Bool.true) (fuel : Nat) (hf : 0 < fuel)
     (plan : Ops.FillPlan) (env : Launch Unit) (rd : TileLangNamedBarrier.NamedBarrierReading)
     (named : List Nat) (h1 : 1 ∈ named) :
     let l := exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)
@@ -4570,8 +4587,10 @@ theorem exchange_warp4_named_arrivals (p : Program) (h : warpCheck 4 Bool.true p
     run_senders Bool.true p h fuel (fun _ => hf) plan env (namedBarrierSlot rd named) 32 le_rfl
   simp only [postCheck, Bool.and_eq_true] at hc
   obtain ⟨hc1, hc2⟩ := hc
-  obtain ⟨s, M, run1, hM, smem, cell, semp, str, sfree, -, conts, same⟩ :=
-    run_post p hc1 fuel hf plan env (namedBarrierSlot rd named) zero s₀ mem0 emp0 tr0 waits0 31 le_rfl
+  obtain ⟨s, M, run1, hM, smem, cell, semp, str, sfree, -, conts, same, -⟩ :=
+    run_post p hc1 fuel hf plan env (namedBarrierSlot rd named) s₀ mem0 emp0 (by rw [tr0]; exact phase_count _ _ zero 32)
+      (by rw [tr0]; exact no_pending _ _) waits0 31 le_rfl
+  rw [tr0] at str
   have str' : s.trace = arrivals 4 named 32 ++ postTrace 4 named 31 := str
   have count : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named cta0 4) = 63 := by
     rw [str', post_count _ _ zero]
@@ -4630,8 +4649,8 @@ theorem exchange_warp4_named_arrivals (p : Program) (h : warpCheck 4 Bool.true p
     rw [vmem, frame, cell]; exact inputMem_head _ 1 0
   obtain ⟨w1, st3, w1tr, w1mem, w1emp, w1pc⟩ := head_wait_fires l v md q hsym vemp vpc cnt (vfree peerHead)
   -- the mirror walks behind `elected2Of`
-  have h0s : (namedChain p 4 0).isSome = Bool.true := namedChain_mono p 0 32 (by simpa using hn)
-  cases he : elected2Of p 4 with
+  have h0s : (namedChain p 4 (inputMem Bool.false) 0).isSome = Bool.true := namedChain_mono p 0 32 (by simpa using hn)
+  cases he : elected2Of p 4 (inputMem Bool.false) with
   | none => simp [namedChain, he] at h0s
   | some x0 =>
   have he' := he
@@ -4696,8 +4715,8 @@ theorem exchange_warp4_named_arrivals (p : Program) (h : warpCheck 4 Bool.true p
     rw [w2tr, w1tr]
     intro b
     exact free_append (fun b => free_append vfree _ (fun t h => by cases h) b) _ (half_no_initiate _ _ _) b
-  have hM0 : namedChain p 4 0 = some f.memory := by simp [namedChain, he]
-  have w0 : ∀ i, i < 32 → ∀ ctx' q', second p 4 i = some (ctx', q') →
+  have hM0 : namedChain p 4 (inputMem Bool.false) 0 = some f.memory := by simp [namedChain, he]
+  have w0 : ∀ i, i < 32 → ∀ ctx' q', second p 4 (inputMem Bool.false) i = some (ctx', q') →
       w2.pc (sender 4 i) = some (.waiting ⟨sender 4 i, WarpSyncCut.half named cta0 4 3, .noValue⟩ []
         (fun _ => .ok q')) := by
     intro i hi ctx' q' hs
