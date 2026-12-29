@@ -184,8 +184,10 @@ theorem scalar_prepare (f : Form) (M : Nat) (hM : 0 < M ∧ M ≤ 2^31) :
   have n8 : (`Consts == `Logits) = Bool.false := rfl
   have n9 : (`Consts == `Pre) = Bool.false := rfl
   have n10 : (`Consts == `Tau) = Bool.false := rfl
+  have hcb : ∀ f' outer, Scale.checkArmBindings outer (scalarCode f') = .ok () := by
+    intro f' outer; cases f' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases f <;> simp (config := {decide := Bool.true}) [boundScalar, h3, tensorsAt,
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, Exec.region,
+    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, hcb, Exec.region,
     Expr.denseAxes, Params.preludeOf, Params.readPrelude, scalarTensors, addr, List.lookup,
     List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
 
@@ -506,8 +508,10 @@ theorem matrix_prepare (f : Form) (M S N D iters : Nat) (hM : 0 < M ∧ M ≤ 2^
   have n8 : (`Consts == `Logits) = Bool.false := rfl
   have n9 : (`Consts == `Pre) = Bool.false := rfl
   have n10 : (`Consts == `Tau) = Bool.false := rfl
+  have hcb : ∀ f' outer, Scale.checkArmBindings outer (matrixCode f' S N D iters) = .ok () := by
+    intro f' outer; cases f' <;> exact Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
   cases f <;> simp (config := {decide := Bool.true}) [boundMatrix, h3, tensorsAt,
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, Exec.region,
+    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, hcb, Exec.region,
     Expr.denseAxes, Params.preludeOf, Params.readPrelude, matrixTensors, addr, List.lookup,
     List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
 

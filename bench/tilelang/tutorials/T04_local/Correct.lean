@@ -621,8 +621,6 @@ private theorem runK7LikeExec (p : Program) (fname : Lean.Name) (body : List Sta
       List.reverseAux, List.drop, List.lookup, List.map, List.nil_append, List.cons_append,
       hgridOK.1, hgridOK.2, Bool.and_true, ↓reduceIte,
       Bind.bind, Except.bind, Pure.pure, Except.pure, beq_self_eq_true,
-      show (`GatherIndex == `ScatterIndex) = Bool.false from rfl,
-      show decide ([`ScatterIndex, `GatherIndex, `offset] : List Lean.Name).Nodup = Bool.true from rfl,
       harm]
     rfl
   unfold Program.execCta

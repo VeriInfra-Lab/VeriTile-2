@@ -202,6 +202,7 @@ private def execPrepareScaleResult (body : List Statement) : String :=
   s!"{Scale.armRebindRefusal}: b"
 #guard (match Scale.scopedBody .tileScale [] whileArmBindB with | .error e => e | .ok _ => "accepted") ==
   s!"{Scale.armRebindRefusal}: b"
+#guard threadBodyResult whileArmBindB == s!"{Scale.armRebindRefusal}: b"
 #guard execPrepareScaleResult whileArmBindB == s!"{Scale.armRebindRefusal}: b"
 #guard (match Scale.checkArmBindings [] roleBindB with | .error e => e | .ok _ => "accepted") ==
   s!"{Scale.armRebindRefusal}: b"
@@ -211,6 +212,101 @@ private def execPrepareScaleResult (body : List Statement) : String :=
 #guard execPrepareScaleResult roleBindB == s!"{Scale.armRebindRefusal}: b"
 -- Control (probe 17): `for` drops its iteration scope, so `b` bound inside `for` is not bound after it.
 #guard (match Scale.checkArmBindings [] forBindB with | .error e => e | .ok _ => "accepted") == "accepted"
+
+/-! ## F3 regression tests (fresh arm name escaping through `while` or `T.ws` role body) -/
+
+private def storeA0 (n : Name) : Statement :=
+  .assign (.index `A [.atIndex (.integer 0)]) (.ident n)
+
+-- Probe 22: `i = 0; while i < 2: {if c: b = tx; i += 1}; A[0] = b`
+private def whileArmEscape22 : List Statement :=
+  [set `i 0,
+   .whileLoop (.binary .lt (.ident `i) (.integer 2))
+     [onC [setVar `b `tx], .update (.variable `i) .add (.integer 1)],
+   storeA0 `b]
+
+-- Probe 22b: `while e: {if c: b = tx}; A[0] = b`
+private def whileArmEscape22b : List Statement :=
+  [.whileLoop (.ident `e) [onC [setVar `b `tx]], storeA0 `b]
+
+-- Probe 22c: `for j: {while e: {if c: b = tx}; A[0] = b}`
+private def whileArmEscape22c : List Statement :=
+  [.loop [`j] `T.serial [.pos (.integer 2)] whileArmEscape22b]
+
+-- Probe 35: `i = 0; while i < 2: {if c: b = tx; i += 1}; while b < 2: {b += 1}`
+private def whileArmEscape35 : List Statement :=
+  [set `i 0,
+   .whileLoop (.binary .lt (.ident `i) (.integer 2))
+     [onC [setVar `b `tx], .update (.variable `i) .add (.integer 1)],
+   .whileLoop (.binary .lt (.ident `b) (.integer 2))
+     [.update (.variable `b) .add (.integer 1)]]
+
+-- Probe 23: `T.ws(0): {if c: b = tx}; A[0] = b`
+private def roleArmEscape23 : List Statement :=
+  [.role (.integer 0) [onC [setVar `b `tx]], storeA0 `b]
+
+-- Probe 23b: `T.ws(0): {if c: b = tx}; T.ws(1): {A[0] = b}`
+private def roleArmEscape23b : List Statement :=
+  [.role (.integer 0) [onC [setVar `b `tx]], .role (.integer 1) [storeA0 `b]]
+
+-- Probe 31 (control, accepted): `while e: {if c: b = tx; b = 3}; A[0] = b`
+private def whileArmOverwritten31 : List Statement :=
+  [.whileLoop (.ident `e) [onC [setVar `b `tx], set `b 3], storeA0 `b]
+
+-- Probe 30 (control, accepted): `cell b; while e: {if c: b = 5}; A[0] = b`
+private def whileCellArm30 : List Statement :=
+  [cell `b, .whileLoop (.ident `e) [onC [set `b 5]], storeA0 `b]
+
+private def checkArmResult (body : List Statement) : String :=
+  match Scale.checkArmBindings [] body with
+  | .ok _ => "accepted"
+  | .error e => e
+
+-- RED guards: probes 22, 22b, 22c, 35, 23, 23b through checkArmBindings, scopedBody, threadBody, Exec.prepare.
+#guard checkArmResult whileArmEscape22 == s!"{Scale.armEscapeRefusal}: b"
+#guard result whileArmEscape22 == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult whileArmEscape22 == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult whileArmEscape22 == s!"{Scale.armEscapeRefusal}: b"
+
+#guard checkArmResult whileArmEscape22b == s!"{Scale.armEscapeRefusal}: b"
+#guard result whileArmEscape22b == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult whileArmEscape22b == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult whileArmEscape22b == s!"{Scale.armEscapeRefusal}: b"
+
+#guard checkArmResult whileArmEscape22c == s!"{Scale.armEscapeRefusal}: b"
+#guard result whileArmEscape22c == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult whileArmEscape22c == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult whileArmEscape22c == s!"{Scale.armEscapeRefusal}: b"
+
+#guard checkArmResult whileArmEscape35 == s!"{Scale.armEscapeRefusal}: b"
+#guard result whileArmEscape35 == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult whileArmEscape35 == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult whileArmEscape35 == s!"{Scale.armEscapeRefusal}: b"
+
+#guard checkArmResult roleArmEscape23 == s!"{Scale.armEscapeRefusal}: b"
+#guard result roleArmEscape23 == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult roleArmEscape23 == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult roleArmEscape23 == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareResult roleArmEscape23 == s!"{Scale.armEscapeRefusal}: b"
+
+#guard checkArmResult roleArmEscape23b == s!"{Scale.armEscapeRefusal}: b"
+#guard result roleArmEscape23b == s!"{Scale.armEscapeRefusal}: b"
+#guard threadBodyResult roleArmEscape23b == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareScaleResult roleArmEscape23b == s!"{Scale.armEscapeRefusal}: b"
+#guard execPrepareResult roleArmEscape23b == s!"{Scale.armEscapeRefusal}: b"
+
+-- GREEN control guards: probes 31 and 30 stay accepted.
+#guard checkArmResult whileArmOverwritten31 == "accepted"
+#guard result whileArmOverwritten31 == "accepted"
+#guard threadBodyResult whileArmOverwritten31 == "accepted"
+#guard execPrepareScaleResult whileArmOverwritten31 == "accepted"
+
+#guard checkArmResult whileCellArm30 == "accepted"
+#guard result whileCellArm30 == "accepted"
+#guard threadBodyResult whileCellArm30 == "accepted"
+-- `Exec.prepare` runs the non-scoped `Program.allocations` pass after `checkArmBindings`; reaching its
+-- rebind error proves `checkArmBindings` admitted the `T.alloc_var` cell store in the `while` arm.
+#guard execPrepareScaleResult whileCellArm30 == "allocated name b is bound more than once"
 
 /-! ## DeepEP K22–K28 inventory check (`checkArmBindings = .ok ()` on all 7 kernels) -/
 

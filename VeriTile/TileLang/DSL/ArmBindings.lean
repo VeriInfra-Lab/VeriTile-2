@@ -142,9 +142,32 @@ private def readsBeforeOverwriteL (n : Name) : List Statement → ReadStatus
 end
 
 mutual
+/-- Fresh plain names bound in branch arms inside `s` (through nested `while` / `T.ws` role blocks)
+that are not unconditionally overwritten before leaving `s`. -/
+private def escapingArmBindsS (cells bound : List Name) : Statement → List Name
+  | .branch _ a b =>
+    (armBindsList cells a ++ armBindsList cells b).filter fun n =>
+      !bound.contains n && !cells.contains n
+  | .whileLoop _ body | .role _ body => escapingArmBindsL cells bound body
+  | _ => []
+
+private def escapingArmBindsL (cells bound : List Name) : List Statement → List Name
+  | [] => []
+  | s :: ss =>
+    let cells' := match s with | .assign (.variable n) (.call `T.alloc_var _) => n :: cells | _ => cells
+    let fromS := (escapingArmBindsS cells bound s).filter fun n =>
+      readsBeforeOverwriteL n ss != ReadStatus.overwritten
+    let added := match s with
+      | .branch _ a b => armBindsList cells a ++ armBindsList cells b
+      | .whileLoop _ body | .role _ body => armBindsList cells body
+      | _ => armOwnBinds s
+    fromS ++ escapingArmBindsL cells' (added ++ bound) ss
+end
+
+mutual
 /-- #2940 (G2). The first fresh plain name bound inside a branch arm (not bound before the branch
-and not a `T.alloc_var` cell) that is read in the enclosing scope after the branch before any
-unconditional outer overwrite. -/
+and not a `T.alloc_var` cell) that is read in the enclosing scope after the branch (including
+escaping through a `while` or `T.ws` role body) before any unconditional outer overwrite. -/
 def armEscape (cells bound : List Name) : Statement → Option Name
   | .branch _ a b => (armEscapeList cells bound a).or (armEscapeList cells bound b)
   | .loop bs _ _ body => armEscapeList cells (bs ++ bound) body
@@ -160,6 +183,9 @@ def armEscapeList (cells bound : List Name) : List Statement → Option Name
       | .branch _ a b =>
         let fresh := (armBindsList cells a ++ armBindsList cells b).filter fun n =>
           !bound.contains n && !cells.contains n
+        fresh.find? fun n => readsBeforeOverwriteL n ss == ReadStatus.read
+      | .whileLoop _ body | .role _ body =>
+        let fresh := escapingArmBindsL cells bound body
         fresh.find? fun n => readsBeforeOverwriteL n ss == ReadStatus.read
       | _ => none
     let added := match s with
@@ -340,6 +366,56 @@ theorem armRebindList_of_noBranchPlainBindsL (cells bound : List Name) :
 end
 
 mutual
+private theorem escapingArmBindsS_of_noPlainBindS (cells bound : List Name) :
+    (s : Statement) → noPlainBindS s = Bool.true → escapingArmBindsS cells bound s = []
+  | .branch _ a b, h => by
+    simp only [noPlainBindS, Bool.and_eq_true] at h
+    simp [escapingArmBindsS, armBindsList_of_noPlainBindL cells a h.1,
+      armBindsList_of_noPlainBindL cells b h.2]
+  | .whileLoop _ body, h => by
+    simp only [noPlainBindS] at h
+    exact escapingArmBindsL_of_noPlainBindL cells bound body h
+  | .role _ body, h => by
+    simp only [noPlainBindS] at h
+    exact escapingArmBindsL_of_noPlainBindL cells bound body h
+  | .loop .., _ | .assign .., _ | .update .., _ | .annotate .., _ | .invoke .., _ | .ret _, _
+  | .kernel .., _ | .assertStatic .., _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem escapingArmBindsL_of_noPlainBindL (cells bound : List Name) :
+    (ss : List Statement) → noPlainBindL ss = Bool.true → escapingArmBindsL cells bound ss = []
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [noPlainBindL, Bool.and_eq_true] at h
+    simp only [escapingArmBindsL, escapingArmBindsS_of_noPlainBindS cells bound s h.1,
+      List.filter_nil, List.nil_append, escapingArmBindsL_of_noPlainBindL _ _ ss h.2]
+end
+
+mutual
+private theorem escapingArmBindsS_of_noBranchPlainBindsS (cells bound : List Name) :
+    (s : Statement) → noBranchPlainBindsS s = Bool.true → escapingArmBindsS cells bound s = []
+  | .branch _ a b, h => by
+    simp only [noBranchPlainBindsS, Bool.and_eq_true] at h
+    simp [escapingArmBindsS, armBindsList_of_noPlainBindL cells a h.1,
+      armBindsList_of_noPlainBindL cells b h.2]
+  | .whileLoop _ body, h => by
+    simp only [noBranchPlainBindsS] at h
+    exact escapingArmBindsL_of_noBranchPlainBindsL cells bound body h
+  | .role _ body, h => by
+    simp only [noBranchPlainBindsS] at h
+    exact escapingArmBindsL_of_noBranchPlainBindsL cells bound body h
+  | .loop .., _ | .assign .., _ | .update .., _ | .annotate .., _ | .invoke .., _ | .ret _, _
+  | .kernel .., _ | .assertStatic .., _ | .breakLoop, _ | .continueLoop, _ => rfl
+
+private theorem escapingArmBindsL_of_noBranchPlainBindsL (cells bound : List Name) :
+    (ss : List Statement) → noBranchPlainBindsL ss = Bool.true → escapingArmBindsL cells bound ss = []
+  | [], _ => rfl
+  | s :: ss, h => by
+    simp only [noBranchPlainBindsL, Bool.and_eq_true] at h
+    simp only [escapingArmBindsL, escapingArmBindsS_of_noBranchPlainBindsS cells bound s h.1,
+      List.filter_nil, List.nil_append, escapingArmBindsL_of_noBranchPlainBindsL _ _ ss h.2]
+end
+
+mutual
 theorem armEscape_of_noPlainBindS (cells bound : List Name) :
     (s : Statement) → noPlainBindS s = Bool.true → armEscape cells bound s = none
   | .branch _ a b, h => by
@@ -372,6 +448,16 @@ theorem armEscapeList_of_noPlainBindL (cells bound : List Name) :
       simp only [armEscapeList, hinner, ha, hb, List.nil_append, List.filter_nil, List.find?_nil,
         Option.none_or]
       exact armEscapeList_of_noPlainBindL cells bound ss h.2
+    | whileLoop c body =>
+      simp only [noPlainBindS] at h
+      have he := escapingArmBindsL_of_noPlainBindL cells bound body h.1
+      simp only [armEscapeList, hinner, he, List.find?_nil, Option.none_or]
+      exact armEscapeList_of_noPlainBindL _ _ ss h.2
+    | role r body =>
+      simp only [noPlainBindS] at h
+      have he := escapingArmBindsL_of_noPlainBindL cells bound body h.1
+      simp only [armEscapeList, hinner, he, List.find?_nil, Option.none_or]
+      exact armEscapeList_of_noPlainBindL _ _ ss h.2
     | _ =>
       simp only [armEscapeList, hinner, Option.none_or]
       exact armEscapeList_of_noPlainBindL _ _ ss h.2
@@ -410,6 +496,16 @@ theorem armEscapeList_of_noBranchPlainBindsL (cells bound : List Name) :
       simp only [armEscapeList, hinner, ha, hb, List.nil_append, List.filter_nil, List.find?_nil,
         Option.none_or]
       exact armEscapeList_of_noBranchPlainBindsL cells bound ss h.2
+    | whileLoop c body =>
+      simp only [noBranchPlainBindsS] at h
+      have he := escapingArmBindsL_of_noBranchPlainBindsL cells bound body h.1
+      simp only [armEscapeList, hinner, he, List.find?_nil, Option.none_or]
+      exact armEscapeList_of_noBranchPlainBindsL _ _ ss h.2
+    | role r body =>
+      simp only [noBranchPlainBindsS] at h
+      have he := escapingArmBindsL_of_noBranchPlainBindsL cells bound body h.1
+      simp only [armEscapeList, hinner, he, List.find?_nil, Option.none_or]
+      exact armEscapeList_of_noBranchPlainBindsL _ _ ss h.2
     | _ =>
       simp only [armEscapeList, hinner, Option.none_or]
       exact armEscapeList_of_noBranchPlainBindsL _ _ ss h.2

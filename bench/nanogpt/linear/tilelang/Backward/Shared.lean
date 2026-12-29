@@ -155,7 +155,7 @@ private theorem db_launch (R : RoundingModel) (m gn bm bn : Nat) (d : LinearDTyp
       grid, beq_self_eq_true, Bool.and_true,
       ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
     simp [hr, hp, hg, List.mapM.loop, List.reverse, List.reverseAux, Exec.region,
-      LinearDType.toValue, hcb, bind, Except.bind, pure, Except.pure]
+      LinearDType.toValue, bind, Except.bind, pure, Except.pure]
     rfl)
 
 /-- The db plan already proved against gradB also runs directly through
@@ -292,7 +292,7 @@ theorem dx_execCta (R : RoundingModel) (gm gn gk bm bn bk stages : Nat) (d : Lin
         Bool.and_true, ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
       simp [hr, xlo, xhi, ylo, yhi, show (`W == `dY) = false from rfl, List.lookup,
         List.mapM.loop, List.reverse, List.reverseAux,
-        Exec.region, LinearDType.toValue, hcb, bind, Except.bind, pure, Except.pure]
+        Exec.region, LinearDType.toValue, bind, Except.bind, pure, Except.pure]
       exact go)
   rw [tail]
   rfl
@@ -369,7 +369,7 @@ theorem dw_execCta (R : RoundingModel) (gm gn gk bm bn bk stages : Nat) (d : Lin
         Bool.and_true, ↓reduceIte, hcb, bind, Except.bind, pure, Except.pure]
       simp [hr, xlo, xhi, ylo, yhi, show (`X == `dY) = false from rfl, List.lookup,
         List.mapM.loop, List.reverse, List.reverseAux,
-        Exec.region, LinearDType.toValue, hcb, bind, Except.bind, pure, Except.pure]
+        Exec.region, LinearDType.toValue, bind, Except.bind, pure, Except.pure]
       exact go)
   rw [tail]
   rfl

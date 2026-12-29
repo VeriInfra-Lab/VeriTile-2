@@ -205,7 +205,7 @@ theorem gemm_execCta {sh : GemmShape} (cfg : GemmConfig sh) (R : RoundingModel)
       Params.readPrelude, tensorsAt, runCta, List.all, List.filterMap, List.drop, List.length,
       List.mapM, List.mapM.loop, List.reverse, List.reverseAux, List.zip, List.nil_append,
       gx, gy, beq_self_eq_true, Bool.and_true, ↓reduceIte, bind, Except.bind, pure, Except.pure]
-    simp only [hcb, bind, Except.bind, pure, Except.pure]
+    simp only [hcb]
     simp [hr, show (`B == `A) = Bool.false from rfl, cfg.gridN_pos, xhi, cfg.gridM_pos, yhi, List.lookup,
       List.mapM.loop, List.reverse, List.reverseAux, Exec.region, bind, Except.bind, pure, Except.pure]
     exact go

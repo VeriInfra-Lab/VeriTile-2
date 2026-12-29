@@ -181,7 +181,9 @@ theorem gelu_prepare (M N K : Nat) (hM : 0 < M ∧ M ≤ 2^31) (hN : 0 < N ∧ N
   have n1 : (`W == `X) = Bool.false := rfl
   have n2 : (`Bias == `X) = Bool.false := rfl
   have n3 : (`Bias == `W) = Bool.false := rfl
-  simp (config := {decide := Bool.true}) [boundGelu, h1, h2, tensorsAt, n1, n2, n3, Exec.region,
+  have hcb : ∀ outer, Scale.checkArmBindings outer (geluCode K) = .ok () :=
+    fun outer => Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
+  simp (config := {decide := Bool.true}) [boundGelu, h1, h2, tensorsAt, n1, n2, n3, hcb, Exec.region,
     Exec.staticDim, Expr.denseAxes, Params.preludeOf, Params.readPrelude, geluTensors, xRegion, wRegion,
     bRegion, yRegion, addr, List.lookup, List.mapM, List.mapM.loop, bind, pure, Except.bind, Except.pure]
 
@@ -204,7 +206,9 @@ theorem residual_prepare (M N K : Nat) (hM : 0 < M ∧ M ≤ 2^31) (hN : 0 < N �
   have n4 : (`Res == `X) = Bool.false := rfl
   have n5 : (`Res == `W) = Bool.false := rfl
   have n6 : (`Res == `Bias) = Bool.false := rfl
-  simp (config := {decide := Bool.true}) [boundResidual, h1, h2, tensorsAt, n1, n2, n3, n4, n5, n6,
+  have hcb : ∀ outer, Scale.checkArmBindings outer (residualCode K) = .ok () :=
+    fun outer => Scale.checkArmBindings_of_noBranchPlainBinds outer rfl
+  simp (config := {decide := Bool.true}) [boundResidual, h1, h2, tensorsAt, n1, n2, n3, n4, n5, n6, hcb,
     Exec.region, Exec.staticDim, Expr.denseAxes, Params.preludeOf, Params.readPrelude, residualTensors,
     xRegion, wRegion, bRegion, resRegion, yRegion, addr, List.lookup, List.mapM, List.mapM.loop,
     bind, pure, Except.bind, Except.pure]
