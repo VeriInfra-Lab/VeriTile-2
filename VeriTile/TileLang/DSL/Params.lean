@@ -103,6 +103,7 @@ end
 
 def parameter (σ : Bindings) : Parameter → Parameter
   | .tensor n s d => .tensor n (value σ s) (value σ d)
+  | .scalar n d => .scalar n (value σ d)
   | p => p
 
 /-- The attribute base of a dotted value name such as `X.shape`. -/
@@ -161,7 +162,7 @@ def statementsNames : List Statement → List Name
 end
 
 private def parameterName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
+  | .required n | .optional n _ | .tensor n .. | .scalar n _ => n
 
 mutual
 /-- Every name a value refers to: plain names, attribute bases, buffers and callees. -/
@@ -246,6 +247,7 @@ end
 def parameterNames : Parameter → List Name
   | .required n | .optional n _ => [n]
   | .tensor n s d => n :: valueNames s ++ valueNames d
+  | .scalar n d => n :: valueNames d
 
 def procedureNames (f : Procedure) : List Name :=
   f.name :: (f.params.flatMap parameterNames ++ statementsNames f.body)
@@ -473,7 +475,7 @@ def Program.bind (p : Program) (args : Bindings) : Except String Program := do
   | .direct f =>
     let annotated := (preludeOf f.body).filterMap fun | .annotate n .. => some n | _ => none
     let isTensor : Parameter → Bool
-      | .tensor .. => true
+      | .tensor .. | .scalar .. => true
       | q => annotated.contains (parameterName q)
     let scalars := f.params.filter (!isTensor ·)
     checkArguments (scalars.map parameterName) args
@@ -647,6 +649,11 @@ def parameterTensors (dims : List (Name × DType)) (annotations : List (Name × 
     | some (s, d) => return (← tensor dims n (annotatedShape s) d) :: (← parameterTensors dims annotations ps)
     | none => .error s!"outer parameter {n} is not bound"
   | .optional n _ :: _ => .error s!"outer parameter {n} is not bound"
+  | .scalar n d :: ps => do
+    unless n == `rank do throw s!"unsupported scalar parameter {n}"
+    match ← dtypeOf d with
+    | .int32 => parameterTensors dims annotations ps
+    | _ => throw s!"unsupported scalar parameter dtype for {n}"
 
 end Params
 

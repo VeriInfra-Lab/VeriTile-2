@@ -609,6 +609,24 @@ def scaleRegion (base : Addr) (shape ty : Value) : Except String Expr.Region := 
   let (dtype, int64) := tileDTypeOf (← Params.dtypeOf ty)
   return ⟨base, Expr.denseAxes ns, dtype, int64⟩
 
+/-- Validate scalar `prim_func` parameters (`#2880` Option (a)) and bind `rank` to `rank`
+under the declared host premise (`DB:53`, `DD:168`/`799`/`858`/`895`, `DC:398`). Fails closed on
+any scalar parameter other than `rank`, any dtype other than `int32` (`T.int32` or `"int32"`),
+duplicate scalar parameters, or `rank ≥ 2^31`. -/
+def scaleScalarParamsAt (rank : Rank) : List Parameter → Except String (List (Name × Expr.Scalar))
+  | [] => .ok []
+  | .scalar n ty :: ps =>
+    if n != `rank then .error s!"unsupported scalar parameter {n}"
+    else match Params.dtypeOf ty with
+      | .ok .int32 =>
+        if rank < int32Limit then do
+          let rest ← scaleScalarParamsAt rank ps
+          if rest.any (·.1 == n) then .error s!"duplicate scalar parameter {n}"
+          else .ok ((n, .integer (Int.ofNat rank)) :: rest)
+        else .error "rank outside signed int32"
+      | _ => .error s!"unsupported scalar parameter dtype for {n}"
+  | _ :: ps => scaleScalarParamsAt rank ps
+
 private def scaleTensorsAt (rank : Rank) (params : List Parameter) (pre : List Statement) :
     Except String (List (Name × Expr.Scalar)) := do
   if !pre.all (fun
@@ -616,20 +634,21 @@ private def scaleTensorsAt (rank : Rank) (params : List Parameter) (pre : List S
     | _ => Bool.false) then .error "specialize the kernel prelude first"
   else
     let decls ← Params.readPrelude {} pre
-    let inputs ← params.mapM fun
+    let nonScalar := params.filter fun | .scalar .. => Bool.false | _ => Bool.true
+    let inputs ← nonScalar.mapM fun
       | .tensor n sh ty => pure (n, sh, ty)
       | .required n =>
         match decls.annotations.lookup n with
         | some (sh, ty) => pure (n, sh, ty)
         | none => .error s!"missing tensor declaration {n}"
       | _ => .error "specialize kernel parameters first"
-    let inferred := params.filterMap fun | .required n => some n | _ => none
+    let inferred := nonScalar.filterMap fun | .required n => some n | _ => none
     if decls.annotations.length != inferred.length then .error "extra tensor declaration"
     else
       (inputs ++ decls.created).mapM fun (n, sh, ty) => do
         return (n, .region (← scaleRegion ⟨.global rank, ⟨n.toString⟩, 0⟩ sh ty))
 
-private def extractLaunchParams (p : Program) :
+def extractLaunchParams (p : Program) :
     Except String (List Parameter × List Statement) :=
   match p.definition with
   | .direct f =>
@@ -662,18 +681,23 @@ def ofProgramCore (requireAccepted : Bool) (p : Program) (rank numRanks : Nat)
     let ctx ← p.kernelContext
     let grid ← ctx.grid.mapM evalStaticDim
     let threads ← ctx.threads.mapM evalStaticDim
+    let scalarConsts ← scaleScalarParamsAt rank params
     let tensors ← scaleTensorsAt rank params pre
-    let allocs ← p.allocations
-    validateArgs {
-      rank, numRanks,
-      cta := ⟨rank, pid⟩,
-      grid,
-      binders := ctx.binders,
-      threads, threadCoord,
-      symmetric, signalRegion,
-      tensors, allocs,
-      rounding, support
-    }
+    if scalarConsts.any (fun (n, _) => tensors.any (·.1 == n) || ctx.binders.contains n) then
+      .error "scalar parameter shadows tensor or grid binder"
+    else
+      let allocs ← p.allocations
+      validateArgs {
+        rank, numRanks,
+        cta := ⟨rank, pid⟩,
+        grid,
+        binders := ctx.binders,
+        threads, threadCoord,
+        symmetric, signalRegion,
+        tensors, allocs,
+        rounding, support,
+        consts := scalarConsts
+      }
 
 /-- Strict `Program` → `ScaleArgs` builder enforcing `p.mode == .tileScale` and `p.accepted`. -/
 def ofProgram (p : Program) (rank numRanks : Nat) (pid threadCoord : List Nat)
@@ -713,7 +737,157 @@ theorem ofProgramCore_valid {req : Bool} {p : Program} {rank numRanks : Nat}
       obtain ⟨_, _, h4⟩ := bind_eq_ok_iff.1 h3
       obtain ⟨_, _, h5⟩ := bind_eq_ok_iff.1 h4
       obtain ⟨_, _, h6⟩ := bind_eq_ok_iff.1 h5
-      exact validateArgs_valid h6
+      split at h6
+      · cases h6
+      · obtain ⟨_, _, h7⟩ := bind_eq_ok_iff.1 h6
+        exact validateArgs_valid h7
+
+private theorem scaleScalarParamsAt_all_rank {rank : Rank}
+    {params : List Parameter} {cs : List (Name × Expr.Scalar)}
+    (h : scaleScalarParamsAt rank params = .ok cs) :
+    ∀ e ∈ cs, e = (`rank, .integer (Int.ofNat rank)) := by
+  induction params generalizing cs with
+  | nil =>
+    cases h
+    intro e he; cases he
+  | cons p ps ih =>
+    cases p with
+    | scalar n ty =>
+      simp only [scaleScalarParamsAt] at h
+      split at h
+      · cases h
+      · rename_i hneq
+        have hnr : n = `rank := by simpa [bne_iff_ne] using hneq
+        subst hnr
+        split at h
+        · split at h
+          · obtain ⟨rest, hrest, h2⟩ := bind_eq_ok_iff.1 h
+            split at h2
+            · cases h2
+            · cases h2
+              intro e he
+              rcases List.mem_cons.mp he with rfl | hmem
+              · rfl
+              · exact ih hrest e hmem
+          · cases h
+        · cases h
+    | required _ | optional _ _ | tensor _ _ _ =>
+      exact ih h
+
+theorem scaleScalarParamsAt_eq_singleton {rank : Rank}
+    {params : List Parameter} {n : Name} {ty : Value} {cs : List (Name × Expr.Scalar)}
+    (hm : Parameter.scalar n ty ∈ params)
+    (hok : scaleScalarParamsAt rank params = .ok cs) :
+    n = `rank ∧ Params.dtypeOf ty = .ok .int32 ∧ rank < int32Limit ∧
+      cs = [(`rank, .integer (Int.ofNat rank))] := by
+  induction params generalizing cs with
+  | nil => cases hm
+  | cons p ps ih =>
+    rcases List.mem_cons.mp hm with rfl | hm'
+    · simp only [scaleScalarParamsAt] at hok
+      split at hok
+      · cases hok
+      · rename_i hneq
+        have hnr : n = `rank := by simpa [bne_iff_ne] using hneq
+        subst hnr
+        cases hdt : Params.dtypeOf ty with
+        | error e => simp [hdt] at hok
+        | ok d =>
+          cases d with
+          | int32 =>
+            simp only [hdt] at hok
+            split at hok
+            · rename_i hlt
+              obtain ⟨rest, hrest, h2⟩ := bind_eq_ok_iff.1 hok
+              split at h2
+              · cases h2
+              · rename_i hnot
+                cases h2
+                have hnil : rest = [] := by
+                  cases rest with
+                  | nil => rfl
+                  | cons e es =>
+                    have heq := scaleScalarParamsAt_all_rank hrest e (List.mem_cons_self ..)
+                    subst heq
+                    exact absurd (List.any_eq_true.mpr ⟨_, List.mem_cons_self .., rfl⟩) hnot
+                subst hnil
+                exact ⟨rfl, rfl, hlt, rfl⟩
+            · cases hok
+          | float16 | float32 | bfloat16 | int64 | bool => simp [hdt] at hok
+    · cases p with
+      | scalar m ty' =>
+        simp only [scaleScalarParamsAt] at hok
+        split at hok
+        · cases hok
+        · rename_i hneq
+          have hmr : m = `rank := by simpa [bne_iff_ne] using hneq
+          subst hmr
+          split at hok
+          · split at hok
+            · obtain ⟨rest, hrest, h2⟩ := bind_eq_ok_iff.1 hok
+              split at h2
+              · cases h2
+              · rename_i hnot
+                obtain ⟨hn, hdt, hlt, hcs⟩ := ih hm' hrest
+                subst hcs
+                exact absurd (List.any_eq_true.mpr ⟨_, List.mem_cons_self .., rfl⟩) hnot
+            · cases hok
+          · cases hok
+      | required _ | optional _ _ | tensor _ _ _ =>
+        exact ih hm' hok
+
+/-- #2880 Option (a). When `ofProgramCore` admits a program whose entry procedure declares
+`Parameter.scalar `rank ty`, the resulting `ScaleArgs` binds `rank` to `args.rank` in
+`args.consts`, disjoint from `args.tensors` and `args.binders`. -/
+theorem ofProgramCore_scalarRank {req : Bool} {p : Program} {rank numRanks : Nat}
+    {pid threadCoord : List Nat} {symm : RegionName → Bool}
+    {sigReg : Addr → Option SignalRegion.Reading} {R : RoundingModel}
+    {sup : Ops.GemmSupport} {args : ScaleArgs}
+    {params : List Parameter} {pre : List Statement} {ty : Value}
+    (hex : extractLaunchParams p = .ok (params, pre))
+    (hmem : Parameter.scalar `rank ty ∈ params)
+    (h : ofProgramCore req p rank numRanks pid threadCoord symm sigReg R sup = .ok args) :
+    args.rank = rank ∧
+    args.consts = [(`rank, .integer (Int.ofNat rank))] ∧
+    `rank ∉ args.tensors.map Prod.fst ∧
+    `rank ∉ args.binders := by
+  unfold ofProgramCore at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rw [hex] at h
+      simp only [bind, Except.bind] at h
+      obtain ⟨ctx, _, h2⟩ := bind_eq_ok_iff.1 h
+      obtain ⟨grid, _, h3⟩ := bind_eq_ok_iff.1 h2
+      obtain ⟨threads, _, h4⟩ := bind_eq_ok_iff.1 h3
+      obtain ⟨sc, hsc, h5⟩ := bind_eq_ok_iff.1 h4
+      obtain ⟨ts, _, h6⟩ := bind_eq_ok_iff.1 h5
+      obtain ⟨_, _, _, hscEq⟩ := scaleScalarParamsAt_eq_singleton hmem hsc
+      subst hscEq
+      split at h6
+      · cases h6
+      · rename_i hnoShadow
+        obtain ⟨allocs, _, h7⟩ := bind_eq_ok_iff.1 h6
+        unfold validateArgs at h7
+        split at h7
+        · cases h7
+        · split at h7
+          · cases h7
+            have hns : ¬ (ts.any (fun x => x.1 == `rank) || ctx.binders.contains `rank) = Bool.true := by
+              simpa [List.any_cons] using hnoShadow
+            refine ⟨rfl, rfl, ?_, ?_⟩
+            · intro hm
+              rcases List.mem_map.mp hm with ⟨⟨k, v⟩, he, hfst⟩
+              dsimp at hfst
+              subst hfst
+              apply hns
+              simp only [Bool.or_eq_true, List.any_eq_true]
+              exact Or.inl ⟨(`rank, v), he, rfl⟩
+            · intro hm
+              apply hns
+              simp [hm]
+          · cases h7
 
 theorem fromLaunch_valid {l : Exec.Launch} {rank numRanks : Nat} {cta : Cta}
     {threads threadCoord : List Nat} {symm : RegionName → Bool}

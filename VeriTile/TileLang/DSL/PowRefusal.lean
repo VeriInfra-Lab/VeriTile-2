@@ -108,13 +108,13 @@ private def unbound (py : List Name) (body : List Statement) : List Name :=
 /-- A macro's parameters as one binding statement: the call binds them, so they count as TIR in
 the macro body. -/
 private def paramBinding (m : Procedure) : Statement :=
-  .assign (.unpack (m.params.map fun | .required n | .optional n _ | .tensor n .. => n)) (.tuple [])
+  .assign (.unpack (m.params.map fun | .required n | .optional n _ | .tensor n .. | .scalar n _ => n)) (.tuple [])
 
 /-- Python names of a procedure: its parameters that are not tensors and the names its static
 prelude binds, an annotated name excepted. -/
 private def pythonNames (params : List Parameter) (prelude : List Statement) : List Name :=
   let tensors := prelude.filterMap fun | .annotate n .. => some n | _ => none
-  (params.filterMap fun | .required n | .optional n _ => some n | .tensor .. => none).filter
+  (params.filterMap fun | .required n | .optional n _ => some n | .tensor .. | .scalar .. => none).filter
       (!tensors.contains ·) ++
     prelude.flatMap fun
       | .assign (.variable n) _ => [n]

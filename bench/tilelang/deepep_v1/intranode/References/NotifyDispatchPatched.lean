@@ -16,11 +16,10 @@ source. The unpatched `NotifyDispatch` quotation is unchanged.
 `Place.unpack` as the unparenthesised `lane_id, warp_id = …`, the same Python AST. The
 parentheses come from the quotation's spelling; the pinned `DD:57` has none.
 
-**Still refused (DL-150).** The scalar prim_func parameter `rank: T.int32`. The signed A3.1
-type `Parameter` has no scalar constructor, so admitting it changes a signed row. Until the owner
-decides, `programP1` elaborates the exact text after the named rewrite `P1` of #2622
-(`rank: T.int32` becomes `rank: T.Tensor((1,), T.int32)`), which changes one parameter annotation
-and no statement.
+**Admitted scalar parameter (#2880 Option (a), DL-150/DL-166).** The scalar prim_func parameter
+`rank: T.int32` now parses and elaborates directly into `Parameter.scalar `rank (.ident `T.int32)`
+with zero rewrites (`program`). `programP1` is retained alongside for existing downstream callers
+that expect the P1 tensor annotation.
 
 This is a front-end admission and quotation step only. It makes no execution, simulation or
 hardware claim and changes no ledger row. -/
@@ -129,13 +128,12 @@ def patchedLines : List (Nat × String) :=
 #guard (text.splitOn "(lane_id, warp_id) = (tx % 32, tx // 32)").length == 2
 #guard (text.splitOn "T.ld(barrier_signal[tx], barrier_acq, sem=\"acquire\", scope=\"sys\")").length == 3
 
--- The exact text still stops at the scalar annotation (DL-150).
-run_cmd do
-  match Lean.Parser.runParserCategory (← Lean.getEnv) `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:7:48: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
+-- #2880 Option (a): exact text elaborates directly with zero rewrites into `Parameter.scalar`.
+run_cmd defineProgram "program" text []
+
+#guard match program.definition with
+  | .factory _ _ prim _ => prim.params.head? == some (.scalar `rank (.ident `T.int32))
+  | _ => false
 
 run_cmd defineProgram "programP1" text [p1]
 

@@ -15,10 +15,9 @@ checks the patched SHA-256 (the value `check_sources.py` records), compares the 
 checks every pair of `patchedLines` against the patched source. The unpatched `CachedDispatch`
 quotation is unchanged.
 
-**Still refused (DL-150).** `DD:548`, the scalar `rank: T.int32`: the signed A3.1 type
-`Parameter` has no scalar constructor. The owner decides (tier B). Until then `programP1`
-elaborates the exact text after the named rewrite `P1` of #2622 (`rank` becomes a one-element
-tensor), which changes one parameter annotation and no statement.
+**Admitted scalar parameter (#2880 Option (a), DL-150/DL-166).** `DD:548`, the scalar
+`rank: T.int32`, now parses and elaborates directly into `Parameter.scalar `rank (.ident `T.int32)`
+with zero rewrites (`program`). `programP1` is retained alongside for existing downstream callers.
 
 This is a front-end admission and quotation step only. It makes no execution, simulation or
 hardware claim and changes no ledger row. -/
@@ -163,14 +162,12 @@ def patchedLines : List (Nat × String) :=
 /- Every quoted patched line occurs once in the quotation. -/
 #guard patchedLines.all fun (_, code) => (text.splitOn code).length == 2
 
--- The exact text stops at the scalar annotation (DL-150); with a tensor `rank` it parses.
-run_cmd do
-  let env ← Lean.getEnv
-  match Lean.Parser.runParserCategory env `command text with
-  | .ok _ => throwError "unexpected acceptance of scalar rank"
-  | .error msg =>
-    unless msg == "<input>:11:48: expected 'T.Tensor'" do
-      throwError "unexpected diagnostic: {msg}"
+-- #2880 Option (a): exact text elaborates directly with zero rewrites into `Parameter.scalar`.
+run_cmd defineProgram "program" text []
+
+#guard match program.definition with
+  | .factory _ _ prim _ => prim.params.head? == some (.scalar `rank (.ident `T.int32))
+  | _ => false
 
 run_cmd defineProgram "programP1" text [p1]
 

@@ -17,6 +17,8 @@ declare_syntax_cat tlIter
 declare_syntax_cat tlMacro
 declare_syntax_cat tlParam
 declare_syntax_cat tlTensor
+declare_syntax_cat tlScalarDType
+declare_syntax_cat tlPrimParam
 declare_syntax_cat tlOuter
 declare_syntax_cat tlStatic
 declare_syntax_cat tlBinding
@@ -99,10 +101,19 @@ syntax (name := tupleTarget) tlName "," tlName,+ : tlTarget
 -- #2804 F9: the parenthesised spelling of the same unpacking target, as the quotation spells
 -- DD:57 (the pinned DD:57 has no parentheses).
 syntax (name := parenTupleTarget) "(" tlName "," tlName,+ ")" : tlTarget
+def tlScalarTypeName : Parser := rawIdentNoAntiquot >>
+  checkStackTop (fun s => plainSpelling s && s.getId != `T.Tensor && valueSpelling .tileScale s.getId)
+    "expected a TileLang scalar dtype"
+
+syntax (name := scalarTypeIdent) tlScalarTypeName : tlScalarDType
+syntax (name := scalarTypeString) str : tlScalarDType
 syntax (name := requiredParam) tlName : tlParam
 syntax (name := defaultParam) tlName "=" tlExpr : tlParam
 syntax (name := tensorAnnotation) tlName ":" &"T.Tensor" "(" tlExpr "," tlExpr ")" : tlTensor
+syntax (name := scalarAnnotation) tlName ":" tlScalarDType : tlPrimParam
+syntax (name := tensorPrimParam) tlTensor : tlPrimParam
 syntax (name := tensorParam) tlTensor : tlParam
+syntax (name := scalarParam) tlName ":" tlScalarDType : tlParam
 
 syntax (name := binding) tlTarget "=" tlExpr : tlBinding
 syntax (name := assignStmt) tlBinding : tlStmt
@@ -136,7 +147,7 @@ syntax (name := config) tlConfig "=" "{" (str <|> rawIdentNoAntiquot) ":" tlBool
 syntax (name := factory) ("@tilelang.jit" ("(" tlCfg,+,? ")")?)?
   "def" tlName "(" tlParam,*,? ")" ":" "{"
   (tlStatic ";")* (tlMacro ";")*
-  "@T.prim_func" "def" tlName "(" tlTensor,*,? ")" ":" tlSuite ";"
+  "@T.prim_func" "def" tlName "(" tlPrimParam,*,? ")" ":" tlSuite ";"
   "return" tlName "}" : tlOuter
 syntax (name := eager) "@tilelang.jit" ("(" tlCfg,+,? ")")?
   "def" tlName "(" tlParam,*,? ")" ":" tlSuite : tlOuter
@@ -201,10 +212,17 @@ private partial def readPlace (s : Syntax) : Read Place := do
   if s.isOfKind ``parenTupleTarget then return .unpack (s[1].getId :: names s[3])
   reject s
 
+private def readScalarDType (s : Syntax) : Read Value := do
+  if s.isOfKind ``scalarTypeIdent then return .ident s[0].getId
+  if s.isOfKind ``scalarTypeString then return .string (← s[0].isStrLit?.elim (reject s) pure)
+  reject s
+
 private def readParam (s : Syntax) : Read Parameter := do
   if s.isOfKind ``requiredParam then return .required s[0].getId
   if s.isOfKind ``defaultParam then return .optional s[0].getId (← readValue s[2])
-  let t := if s.isOfKind ``tensorParam then s[0] else s
+  if s.isOfKind ``scalarAnnotation || s.isOfKind ``scalarParam then
+    return .scalar s[0].getId (← readScalarDType s[2])
+  let t := if s.isOfKind ``tensorParam || s.isOfKind ``tensorPrimParam then s[0] else s
   if t.isOfKind ``tensorAnnotation then return .tensor t[0].getId (← readValue t[4]) (← readValue t[6])
   reject s
 
@@ -294,7 +312,8 @@ private def validateUnit (m : Mode) : Parser := {
         [``operation, ``primitive, ``loopCall, ``layout].contains n.getKind &&
           !(plainSpelling n[0] && syntacticCall m n[0].getId) then
       return state.mkUnexpectedError s!"outside the {repr m} call grammar: {bad[0].getId}"
-    if let some bad := u.find? fun n => n.isOfKind ``valueExpr && !valueSpelling m n[0].getId then
+    if let some bad := u.find? fun n =>
+        (n.isOfKind ``valueExpr || n.isOfKind ``scalarTypeIdent) && !valueSpelling m n[0].getId then
       return state.mkUnexpectedError s!"outside the {repr m} value grammar: {bad[0].getId}"
     -- #88, #89: in TileLang mode every keyword of a tile-operator or synchronization call
     -- names a pinned parameter.

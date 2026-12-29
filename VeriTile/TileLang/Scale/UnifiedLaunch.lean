@@ -81,6 +81,10 @@ theorem dropRankTensorParams_of_not_hasRankTensor :
       unfold dropRankTensorParams
       simp only [List.filter_cons, ↓reduceIte]
       exact congrArg (Parameter.optional n v :: ·) (dropRankTensorParams_of_not_hasRankTensor h.2)
+    | scalar n d =>
+      unfold dropRankTensorParams
+      simp only [List.filter_cons, ↓reduceIte]
+      exact congrArg (Parameter.scalar n d :: ·) (dropRankTensorParams_of_not_hasRankTensor h.2)
 
 /-- Whether `p`'s primary `prim_func` declares a `.tensor `rank ..` parameter. -/
 def hasRankTensor (p : Program) : Bool :=
@@ -111,6 +115,42 @@ theorem dropRankTensor_of_not_hasRankTensor {p : Program} (h : hasRankTensor p =
 /-- Launch fact binding `rank` to `a.rank` after P1' drops the `.tensor `rank` parameter. -/
 def declareRank (a : ScaleArgs) : Statement :=
   .assign (.variable `rank) (.integer a.rank)
+
+/-! ## 1b. Faithful scalar `rank` parameter (`#2880` Option (a)) -/
+
+/-- Whether `ps` declares an admitted scalar `rank` parameter (`rank: T.int32` or `rank: "int32"`). -/
+def hasScalarRankParams (ps : List Parameter) : Bool :=
+  ps.any fun
+    | .scalar `rank (.ident `T.int32) | .scalar `rank (.string "int32") => Bool.true
+    | _ => Bool.false
+
+/-- Whether `p`'s entry procedure declares an admitted scalar `rank` parameter. -/
+def hasScalarRank (p : Program) : Bool :=
+  match p.definition with
+  | .factory _ _ prim _ => hasScalarRankParams prim.params
+  | .direct fn => hasScalarRankParams fn.params
+
+/-- Entry parameter list of `p` (`prim_func` for a factory, `fn` for a direct kernel). -/
+def entryParams (p : Program) : List Parameter :=
+  match p.definition with
+  | .factory _ _ prim _ => prim.params
+  | .direct fn => fn.params
+
+/-- Fail-closed scalar parameter validation and rank binding for `p` (`#2880` Option (a)):
+binds `rank` to `a.rank` under the same declared host premise as P1′ (`DB:53`,
+`DD:168`/`799`/`858`/`895`, `DC:398`), without rewriting `Parameter.scalar` to a tensor. -/
+def scalarRankBindings (p : Program) (a : ScaleArgs) :
+    Except String (List (Name × Expr.Scalar)) :=
+  ScaleArgs.scaleScalarParamsAt a.rank (entryParams p)
+
+theorem scalarRankBindings_eq_singleton {p : Program} {a : ScaleArgs} {ty : Value}
+    {cs : List (Name × Expr.Scalar)}
+    (hmem : Parameter.scalar `rank ty ∈ entryParams p)
+    (hok : scalarRankBindings p a = .ok cs) :
+    Params.dtypeOf ty = .ok .int32 ∧ a.rank < int32Limit ∧
+      cs = [(`rank, .integer (Int.ofNat a.rank))] := by
+  obtain ⟨_, hdt, hlt, hcs⟩ := ScaleArgs.scaleScalarParamsAt_eq_singleton hmem hok
+  exact ⟨hdt, hlt, hcs⟩
 
 /-! ## 2. Recursive loop-local `continue` elimination (#2991 `LoopControl`) -/
 

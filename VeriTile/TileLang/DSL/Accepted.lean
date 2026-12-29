@@ -413,7 +413,13 @@ termination_by s => sizeOf s
 decreasing_by all_goals decreasing_tactic
 
 private def ParamName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
+  | .required n | .optional n _ | .tensor n .. | .scalar n _ => n
+
+/-- Admitted scalar `prim_func` parameters (`#2880` Option (a)): `rank: T.int32` or
+`rank: "int32"` in TileScale mode only. Any other name, dtype, or mode fails closed. -/
+private def scalarParamOK (m : Mode) : Parameter → Bool
+  | .scalar `rank (.ident `T.int32) | .scalar `rank (.string "int32") => m == .tileScale
+  | _ => false
 
 private def parametersOK (m : Mode) (ps : List Parameter) : Bool :=
   (ps.map ParamName).Nodup && ps.all (fun p => sourceIdentifier (ParamName p)) &&
@@ -422,6 +428,7 @@ private def parametersOK (m : Mode) (ps : List Parameter) : Bool :=
     | .required _ => true
     | .optional _ x => valueOK m .prelude [] x
     | .tensor _ s d => valueOK m .prelude [] s && valueOK m .prelude [] d
+    | p@(.scalar ..) => scalarParamOK m p
 
 private def optionsOK (opts : List JitOption) : Bool :=
   (opts.map fun | .outputs _ => true | .flag .. => false).Nodup &&
@@ -545,6 +552,7 @@ private def directOK (m : Mode) (hs : Helpers) (p : Procedure) : Bool := Id.run 
     | .optional _ x => !callsEmpty x
     | .tensor _ sh d => !callsEmpty sh && !callsEmpty d
     | .required _ => true
+    | p@(.scalar ..) => scalarParamOK m p
   let some returned := (match out with | .tuple xs => xs | x => [x]).mapM
       (fun (v : Value) => match v with | .ident n => some n | _ => none) | return false
   return launchOK m hs (.kernel args bs body) && valueOK m .expression hs out &&
@@ -568,8 +576,11 @@ def Program.accepted (p : Program) : Bool := Id.run do
       parametersOK p.mode f.params && directOK p.mode hs f
   | .factory f macros primFunc ret =>
     unless f.name != primFunc.name && sourceIdentifier f.name && sourceIdentifier primFunc.name &&
-        ret == primFunc.name && parametersOK p.mode f.params && f.body.all (staticOK p.mode) &&
-        parametersOK p.mode primFunc.params && primFunc.params.all (fun | .tensor .. => true | _ => false) &&
+        ret == primFunc.name && parametersOK p.mode f.params &&
+        f.params.all (fun | .scalar .. => false | _ => true) &&
+        f.body.all (staticOK p.mode) &&
+        parametersOK p.mode primFunc.params &&
+        primFunc.params.all (fun | .tensor .. => true | q@(.scalar ..) => scalarParamOK p.mode q | _ => false) &&
         !hs.any (fun h => h.name == f.name || h.name == primFunc.name) do return false
     for mac in macros do
       unless sourceIdentifier mac.name && mac.name != `range && mac.name != f.name && mac.name != primFunc.name && !hs.any (·.name == mac.name) &&

@@ -416,6 +416,7 @@ private def renderParam : Parameter → String
   | .required n => n.toString
   | .optional n v => n.toString ++ "=" ++ renderVal v
   | .tensor n s d => renderTensor n s d
+  | .scalar n d => n.toString ++ ": " ++ renderVal d
 
 private def indent (s : String) :=
   String.intercalate "\n" ((s.splitOn "\n").map ("    " ++ ·))

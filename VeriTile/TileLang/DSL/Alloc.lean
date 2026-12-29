@@ -215,7 +215,7 @@ structure Parts where
   body : List Statement
 
 private def paramName : Parameter → Name
-  | .required n | .optional n _ | .tensor n .. => n
+  | .required n | .optional n _ | .tensor n .. | .scalar n _ => n
 
 /-- The single top-level launch after the static prelude. -/
 def parts (p : Program) : Except String Parts := do

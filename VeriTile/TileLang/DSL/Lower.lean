@@ -145,6 +145,7 @@ private def buffersOf (params : List Parameter) (prelude : List Statement) : Exc
         pure (id, n)
       | .tensor id shape dtype => pure (id, ← extentOf shape dtype)
       | .optional .. => throw "parameter defaults require specialization (#84)"
+      | .scalar .. => throw "scalar prim_func parameters require TileScale execution"
     if (buffers.lookup id).isSome then throw "duplicate parameter"
     buffers := (id, extent) :: buffers
   unless declared.isEmpty do throw "extra tensor declaration in prelude"

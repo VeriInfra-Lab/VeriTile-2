@@ -78,7 +78,7 @@ private def paramFacts (p : Program) : List Statement :=
     | .direct fn => ([], fn)
   let scal := (fp ++ prim.params).filterMap fun
     | .required n | .optional n _ => if n == `dtype then none else some n
-    | .tensor .. => none
+    | .tensor .. | .scalar .. => none
   let dyn := match Alloc.parts p with
     | .ok pts => pts.outside.filterMap fun
         | .assign (.variable n) (.call `T.dynamic _) => some n
@@ -92,7 +92,7 @@ private def paramConsts (p : Program) : List (Name × Expr.Scalar) :=
     | .direct fn => ([], fn)
   let scal := (fp ++ prim.params).filterMap fun
     | .required n | .optional n _ => if n == `dtype then none else some n
-    | .tensor .. => none
+    | .tensor .. | .scalar .. => none
   (scal ++ [`num_warps_per_rank, `num_threads_per_rank, `warps_per_rank, `threads_per_rank, `warps]).map
     fun n => (n, .integer (if n == `rank then 0 else configVal n))
 
