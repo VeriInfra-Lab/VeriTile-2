@@ -1209,7 +1209,8 @@ theorem k23_foreign_arrival_refused :
 
 The launch and the execution use the same two-rank memory. A release
 on a word needs a readable natural counter even when no one reads its
-return value. The int32 input and buffer cells start at one. -/
+return value. The first fixture starts integer cells at one. The second
+starts the two destination regions at zero and checks their new values. -/
 
 namespace MixWitness
 
@@ -1362,10 +1363,28 @@ private theorem lowered {r t : Nat} (hr : r < 2) (ht : t < 128) :
     bind, Except.bind, pure, Except.pure, hb, ho]
   all_goals rfl
 
-private theorem start (e : Dist.Launch Unit) {r t : Nat} (hr : r < 2) (ht : t < 128) :
-    ∃ p, (launch e).start (A r t) = some (.ok p) := by
-  rw [genK23_start_sym k23N2Plan (env e) input hr (by decide : 0 < 2+1) ht]
-  obtain ⟨fr, hf⟩ : ∃ fr, (genArgs 2 2 1 1 r 0 t).toExecFrame input none = .ok fr := by
+/- Both runs use the same program, counters and token counts. The second
+starts both output regions at zero, so preserving them cannot satisfy the post. -/
+private structure Setup where
+  base : Dist.Launch Unit
+  clear : Bool
+
+private def Setup.mem (e : Setup) : DistState :=
+  { input with
+    cell := fun q =>
+      if q.region = ⟨"barrier_signal"⟩ then .of .nat 0
+      else if q.region = ⟨"is_token_in_rank"⟩ then .of .bool Bool.true
+      else if e.clear = Bool.true ∧
+          (q.region = ⟨"per_rank_buffer"⟩ ∨ q.region = ⟨"per_expert_buffer"⟩) then .of .int 0
+      else .of .int 1 }
+
+private noncomputable abbrev Setup.runL (e : Setup) :=
+  genK23Launch k23N2Plan (env e.base) e.mem 2 2 1 1 1
+
+private theorem start (e : Setup) {r t : Nat} (hr : r < 2) (ht : t < 128) :
+    ∃ p, e.runL.start (A r t) = some (.ok p) := by
+  rw [genK23_start_sym k23N2Plan (env e.base) e.mem hr (by decide : 0 < 2+1) ht]
+  obtain ⟨fr, hf⟩ : ∃ fr, (genArgs 2 2 1 1 r 0 t).toExecFrame e.mem none = .ok fr := by
     unfold ScaleArgs.toExecFrame
     rw [valid hr ht]
     exact ⟨_, rfl⟩
@@ -1388,16 +1407,16 @@ private def harmless : Statement → Bool
   | .invoke c _ => c == `T.st
   | _ => Bool.true
 
-private def Clean (e : Dist.Launch Unit) (r t : Nat) (p : Cursor) : Prop :=
-  (launch e).start (A r t) = some (.ok p) ∨ (Statement.subsL p.code).all harmless = Bool.true
+private def Clean (e : Setup) (r t : Nat) (p : Cursor) : Prop :=
+  e.runL.start (A r t) = some (.ok p) ∨ (Statement.subsL p.code).all harmless = Bool.true
 
-private theorem noGlobal {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t < 128)
-    {p : Cursor} (reach : PCReach (launch e) (A r t) (.ready (.ok p)))
+private theorem noGlobal {e : Setup} {r t : Nat} (hr : r < 2) (ht : t < 128)
+    {p : Cursor} (reach : PCReach e.runL (A r t) (.ready (.ok p)))
     (h : (Statement.subsL p.code).all harmless = Bool.true) (σ : DistState) :
-    ∀ q ∈ (((launch e).program (A r t)).segment (.ok p)).writes σ, ∀ a, q.space ≠ .global a := by
-  rw [genK23_program k23N2Plan (env e) input hr (by decide : 0 < 2+1) ht]
+    ∀ q ∈ ((e.runL.program (A r t)).segment (.ok p)).writes σ, ∀ a, q.space ≠ .global a := by
+  rw [genK23_program k23N2Plan (env e.base) e.mem hr (by decide : 0 < 2+1) ht]
   intro q hq
-  have hc := genK23_reach_colOK k23N2Plan (env e) input hN hr (by decide : 0 < 2+1) ht reach p rfl
+  have hc := genK23_reach_colOK k23N2Plan (env e.base) e.mem hN hr (by decide : 0 < 2+1) ht reach p rfl
   have test := List.all_eq_true.1 h
   rcases program_segment_cellsW (P := []) (ctx := (genArgs 2 2 1 1 r 0 t).worker)
       (lib := genLib k23N2Plan 2 2 1 1 r 0 t) _ p (by simp) hc (by simp [NoPinBind]) σ q hq with
@@ -1411,9 +1430,9 @@ private theorem noGlobal {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t
 
 /-- The only memory effect of a CTA 0 start segment is its private
 warp occurrence counter. In particular no barrier word is lost. -/
-private theorem startMem {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t < 128)
-    {p : Cursor} (hs : (launch e).start (A r t) = some (.ok p))
-    {σ m : DistState} (ok : (((launch e).program (A r t)).segment (.ok p)).run σ = some m) :
+private theorem startMem {e : Setup} {r t : Nat} (hr : r < 2) (ht : t < 128)
+    {p : Cursor} (hs : e.runL.start (A r t) = some (.ok p))
+    {σ m : DistState} (ok : ((e.runL.program (A r t)).segment (.ok p)).run σ = some m) :
     m = occW r t σ := by
   let ctx := (genArgs 2 2 1 1 r 0 t).worker
   let lib := genLib k23N2Plan 2 2 1 1 r 0 t
@@ -1435,12 +1454,12 @@ private theorem startMem {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t
     show ((stmtFx ctx lanes lib).run h₀ >>= fun f => Except.ok f) = _
     rw [pin_lanes k23ScalarPin ctx lib lookup (by omega), hl]
     rfl
-  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq k23N2Plan (env e) input hN hr (by decide : 0 < 2+1) ht hs
+  obtain ⟨fr, hf, rfl⟩ := genK23_start_eq k23N2Plan (env e.base) e.mem hN hr (by decide : 0 < 2+1) ht hs
   have eq := toExecFrame_eq hf
   subst eq
-  rw [genK23_program k23N2Plan (env e) input hr (by decide : 0 < 2+1) ht,
+  rw [genK23_program k23N2Plan (env e.base) e.mem hr (by decide : 0 < 2+1) ht,
     (program_eq_hides _ _ _ (start_hidesW 2 2 1 1 1 r t _)).1] at ok
-  let g := wFrame r 0 t ⟨input, (genArgs 2 2 1 1 r 0 t).binders.zip
+  let g := wFrame r 0 t ⟨e.mem, (genArgs 2 2 1 1 r 0 t).binders.zip
     ((genArgs 2 2 1 1 r 0 t).cta.pid.map fun i => Expr.Scalar.integer (Int.ofNat i)) ++
       (genArgs 2 2 1 1 r 0 t).tensors, (genArgs 2 2 1 1 r 0 t).tensors.map Prod.fst ++
         (genArgs 2 2 1 1 r 0 t).binders, none⟩
@@ -1453,16 +1472,16 @@ private theorem startMem {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t
   cases ans <;> cases ok
   rfl
 
-private def Safe (e : Dist.Launch Unit) (r t : Nat) (p : Cursor) : Prop :=
-  Expr.Home (launch e).symm (genArgs 2 2 1 1 r 0 t).worker.agent p.names
+private def Safe (e : Setup) (r t : Nat) (p : Cursor) : Prop :=
+  Expr.Home e.runL.symm (genArgs 2 2 1 1 r 0 t).worker.agent p.names
 
-private def SafePC (e : Dist.Launch Unit) (r t : Nat) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+private def SafePC (e : Setup) (r t : Nat) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
   | .ready pc => ∀ p, pc = .ok p → Safe e r t p
   | .waiting _ _ k => ∀ vs p, k vs = .ok p → Safe e r t p
 
-private theorem safeNext {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t < 128)
+private theorem safeNext {e : Setup} {r t : Nat} (hr : r < 2) (ht : t < 128)
     {p : Cursor} (σ : DistState) (hi : Safe e r t p)
-    (hpc : PCReach (launch e) (A r t) (.ready (.ok p))) :
+    (hpc : PCReach e.runL (A r t) (.ready (.ok p))) :
     Cursor.Conts (Safe e r t) ((Unroll.program (genArgs 2 2 1 1 r 0 t).worker
       (genArgs 2 2 1 1 r 0 t).signalRegion (genLib k23N2Plan 2 2 1 1 r 0 t)).next (.ok p) σ) := by
   let a := genArgs 2 2 1 1 r 0 t
@@ -1471,7 +1490,7 @@ private theorem safeNext {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t
   cases hw : (Unroll.walk a.worker a.signalRegion p (genLib k23N2Plan 2 2 1 1 r 0 t)).run (p.frame σ) with
   | error err => trivial
   | ok fr =>
-    have hh := Unroll.walk_home (symm := (launch e).symm) (ctx := a.worker)
+    have hh := Unroll.walk_home (symm := e.runL.symm) (ctx := a.worker)
       (lib := genLib k23N2Plan 2 2 1 1 r 0 t) (threadLibraryAt_contractsHome _ _ _ _ _ k23N2Plan)
       (thread_allocsScoped _ _ _) a.signalRegion p
     have hm := FxHome.keeps hh (p.frame σ) fr.1 hi (by simp [Walk.fx, hw])
@@ -1480,22 +1499,22 @@ private theorem safeNext {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t
     | error err => trivial
     | ok n =>
       have hc' := Unroll.cutIn_names
-        (genK23_siteNames k23N2Plan (env e) input hN r 0 t hr (by decide) ht p σ fr hpc hw) hc
+        (genK23_siteNames k23N2Plan (env e.base) e.mem hN r 0 t hr (by decide) ht p σ fr hpc hw) hc
       cases n with
       | finish => trivial
       | emitGroup h tail k => exact fun vs q hq => (hc' vs q hq).home hm
 
-private theorem safeReach {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : t < 128)
-    {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : PCReach (launch e) (A r t) c) :
+private theorem safeReach {e : Setup} {r t : Nat} (hr : r < 2) (ht : t < 128)
+    {c : VeriTile.Dist.Cursor (Except String Cursor)} (h : PCReach e.runL (A r t) c) :
     SafePC e r t c := by
   induction h with
   | start h =>
     intro p hp
     subst hp
-    obtain ⟨fr, hf, rfl⟩ := genK23_start_eq k23N2Plan (env e) input hN hr (by decide : 0 < 2+1) ht h
+    obtain ⟨fr, hf, rfl⟩ := genK23_start_eq k23N2Plan (env e.base) e.mem hN hr (by decide : 0 < 2+1) ht h
     exact genK23_start_home _ hf
   | @next pc σ c hpc hc ih =>
-    rw [genK23_program k23N2Plan (env e) input hr (by decide : 0 < 2+1) ht] at hc
+    rw [genK23_program k23N2Plan (env e.base) e.mem hr (by decide : 0 < 2+1) ht] at hc
     cases pc with
     | error err => cases hc
     | ok p =>
@@ -1512,8 +1531,8 @@ private theorem safeReach {e : Dist.Launch Unit} {r t : Nat} (hr : r < 2) (ht : 
 private def Words (m : DistState) (len : Nat) : Prop :=
   ∀ r i, ∃ n ≤ len, (m.cell ⟨.global r, ⟨"barrier_signal"⟩, i⟩).readAs .nat = some n
 
-private structure Live (e : Dist.Launch Unit) (x : State) : Prop where
-  run : ∃ s, Run (launch e) ((launch e).initial input) s x
+private structure Live (e : Setup) (x : State) : Prop where
+  run : ∃ s, Run e.runL (e.runL.initial e.mem) s x
   words : Words x.mem x.trace.length
   free : ∀ y ∈ x.trace, ∀ tr, y.2 ≠ .initiate tr
   only : K23Only0 x.trace
@@ -1529,28 +1548,30 @@ private theorem Live.freeCell {e x} (h : Live e x) (p : Addr) : ¬ InFlight x.tr
 private theorem Live.nt {e x} (h : Live e x) {q : Addr} (hq : ¬ NotNT q) :
     (x.mem.cell q).readAs .int = some (1 : Int) := by
   obtain ⟨s, hs⟩ := h.run
-  rw [genK23_nt_frame k23N2Plan (env e) input (genK23_segNT _ _ _ hN)
+  rw [genK23_nt_frame k23N2Plan (env e.base) e.mem (genK23_segNT _ _ _ hN)
     (genK23_grpNT _ _ _ hN) hs hq]
   have h1 : q.region ≠ ⟨"barrier_signal"⟩ := fun he => hq (.inr (by rw [he]; decide))
   have h2 : q.region ≠ ⟨"is_token_in_rank"⟩ := fun he => hq (.inr (by rw [he]; decide))
-  simp [input, h1, h2]
+  have h3 : q.region ≠ ⟨"per_rank_buffer"⟩ := fun he => hq (.inr (by rw [he]; decide))
+  have h4 : q.region ≠ ⟨"per_expert_buffer"⟩ := fun he => hq (.inr (by rw [he]; decide))
+  simp [Setup.mem, h1, h2, h3, h4]
 
 private def Ready (x : State) (r t : Nat) (p : Cursor) : Prop :=
   x.pc (A r t) = some (.ready (.ok p))
 
 private theorem Live.waiting {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : Live e x)
     {p : Cursor} (pc : Ready x r t p) (clean : Clean e r t p) {z : Emission} {k}
-    (hn : ((launch e).program (A r t)).next (.ok p) x.mem = .emitGroup z [] k) :
+    (hn : (e.runL.program (A r t)).next (.ok p) x.mem = .emitGroup z [] k) :
     ∃ y, Live e y ∧ y.trace = x.trace ∧ (∀ a, a ≠ A r t → y.pc a = x.pc a) ∧
       y.pc (A r t) = some (.waiting z [] k) := by
   obtain ⟨s, hs⟩ := h.run
   have reach := (run_reach hs).1 _ _ pc
   have hp := safeReach hr ht reach p rfl
-  have pr := genK23_program k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  have pr := genK23_program k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
     hr (by decide : 0 < 2+1) ht
   let a := genArgs 2 2 1 1 r 0 t
   have hv : a.worker.agent = A r t := worker_agent _ _ _ _ _ _ _
-  have hrun : ∃ m, (((launch e).program (A r t)).segment (.ok p)).run x.mem = some m := by
+  have hrun : ∃ m, ((e.runL.program (A r t)).segment (.ok p)).run x.mem = some m := by
     rw [pr] at hn ⊢
     exact k23_segment_runs (by rw [hn]; intro bad; cases bad)
   obtain ⟨m, ok⟩ := hrun
@@ -1559,10 +1580,10 @@ private theorem Live.waiting {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : 
     rcases clean with hs' | hl
     · rw [startMem hr ht hs' ok, occW, DistState.cell_putCell_ne _ (by simp)]
       exact h.words rank i
-    · rw [(genK23_footReach_all k23N2Plan (env e) input 2 2 1 1 1 _ _ reach).frame _ _ ok _
+    · rw [(genK23_footReach_all k23N2Plan (env e.base) e.mem 2 2 1 1 1 _ _ reach).frame _ _ ok _
         (fun hw => noGlobal hr ht reach hl _ _ hw rank rfl)]
       exact h.words rank i
-  have st := step.segment (l := launch e) (s := x) (a := A r t) (pc := .ok p) pc rfl
+  have st := step.segment (l := e.runL) (s := x) (a := A r t) (pc := .ok p) pc rfl
     (by rw [pr]; exact hv) (by
       intro q hq
       rw [pr] at hq
@@ -1577,9 +1598,9 @@ private theorem Live.waiting {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : 
   · exact fun _ hne => Function.update_of_ne hne _ _
   · simp only [Function.update_self, hn, Next.cursor]
 
-private def Can (e : Dist.Launch Unit) (s : State) (z : Emission) : Prop :=
-  z.event.AccessibleBy (launch e).symm z.actor ∧ ∀ x : State, Live e x → x.trace = s.trace →
-    ∃ m v, Fire (launch e) x.toMachine z m x.pending v ∧ Words m (s.trace.length + 1)
+private def Can (e : Setup) (s : State) (z : Emission) : Prop :=
+  z.event.AccessibleBy e.runL.symm z.actor ∧ ∀ x : State, Live e x → x.trace = s.trace →
+    ∃ m v, Fire e.runL x.toMachine z m x.pending v ∧ Words m (s.trace.length + 1)
 
 private def Frame (x y : State) (r t : Nat) : Prop :=
   ∀ a, a ≠ A r t → y.pc a = x.pc a
@@ -1589,16 +1610,16 @@ private theorem Frame.trans {x y z r t} (h : Frame x y r t) (g : Frame y z r t) 
 
 private theorem advance {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : Live e x)
     {p : Cursor} (pc : Ready x r t p) (clean : Clean e r t p) {z : Emission} {p' : Cursor}
-    (hn : ((launch e).program (A r t)).next (.ok p) x.mem = .emitGroup z [] (fun _ => .ok p'))
+    (hn : (e.runL.program (A r t)).next (.ok p) x.mem = .emitGroup z [] (fun _ => .ok p'))
     (ha : z.actor = A r t) (can : Can e x z) :
     ∃ y, Live e y ∧ Frame x y r t ∧ y.trace = x.trace ++ [(A r t, z.event)] ∧
       y.pc (A r t) = some (.ready (.ok p')) := by
   obtain ⟨w, hw, tr, fr, hc⟩ := Live.waiting hr ht h pc clean hn
   obtain ⟨s, hs⟩ := hw.run
   obtain ⟨m, v, fire, words⟩ := can.2 w hw tr
-  have hg := genK23_grpNT k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1) hN
-  have hp := genK23_pending_nil k23N2Plan (env e) input hg hs
-  have st := step.fire (l := launch e) (s := w) hc
+  have hg := genK23_grpNT k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1) hN
+  have hp := genK23_pending_nil k23N2Plan (env e.base) e.mem hg hs
+  have st := step.fire (l := e.runL) (s := w) hc
     (by intro y hy; simp at hy; subst y; rw [ha]; simp [A, genAgent, Agent.within])
     (.cons can.1 (fun _ q _ _ => hw.freeCell q) (by simp [PendingFence, PendingArrival, hp]) fire (.nil _))
   have ht' : (w.history ++ [Occurrence.issued (A r t) z]).filterMap Occurrence.event? =
@@ -1625,17 +1646,17 @@ private theorem Words.succ {m : DistState} {len : Nat} (h : Words m len) : Words
   obtain ⟨n, le, he⟩ := h r i
   exact ⟨n, Nat.le.step le, he⟩
 
-private theorem canArrive {e : Dist.Launch Unit} {x : State} {r t : Nat} (mode : Dist.Mode) :
+private theorem canArrive {e : Setup} {x : State} {r t : Nat} (mode : Dist.Mode) :
     Can e x ⟨A r t, .bump ⟨BlocksCut.counter 0, .add, 1, mode⟩, .noValue⟩ := by
   refine ⟨fun k p m h => by simp [Event.accesses, Bump.accesses, BlocksCut.counter] at h, ?_⟩
   intro y hy tr
   rw [← tr]
   exact ⟨_, none, .bump _ _ _ (fun _ => rfl), hy.words.succ⟩
 
-private noncomputable abbrev count (e : Dist.Launch Unit) (x : State) :=
-  Counter.value (launch e).initialCount x.trace (BlocksCut.counter 0)
+private noncomputable abbrev count (e : Setup) (x : State) :=
+  Counter.value e.runL.initialCount x.trace (BlocksCut.counter 0)
 
-private theorem canReturn {e : Dist.Launch Unit} {x : State} {r t n : Nat} (h : n ≤ count e x) :
+private theorem canReturn {e : Setup} {x : State} {r t n : Nat} (h : n ≤ count e x) :
     Can e x ⟨A r t, .wait (BlocksCut.counter 0) .ge n .plain, .noValue⟩ := by
   refine ⟨fun k p m h => by simp [Event.accesses, BlocksCut.counter] at h, ?_⟩
   intro y hy tr
@@ -1643,7 +1664,7 @@ private theorem canReturn {e : Dist.Launch Unit} {x : State} {r t n : Nat} (h : 
   rw [← tr]
   exact ⟨_, none, .wait _ _ _ _ _ _ rfl h', hy.words.succ⟩
 
-private theorem canStore {e : Dist.Launch Unit} {x : State} {r t i : Nat} {v : VeriTile.Triton.MemCell}
+private theorem canStore {e : Setup} {x : State} {r t i : Nat} {v : VeriTile.Triton.MemCell}
     {name : VeriTile.Triton.RegionName} (col : name ∈ k23ColRegions) :
     Can e x ⟨A r t, .access .store ⟨.global t, name, i⟩ .plain, .store v⟩ := by
   constructor
@@ -1661,7 +1682,7 @@ private theorem canStore {e : Dist.Launch Unit} {x : State} {r t i : Nat} {v : V
   rw [CellWrites.read_other _ _ _ _ _ ne, ← tr]
   exact hy.words.succ a j
 
-private theorem canRelease {e : Dist.Launch Unit} {x : State} {r t : Nat} :
+private theorem canRelease {e : Setup} {x : State} {r t : Nat} :
     Can e x (rel70Ev 2 r t) := by
   constructor
   · intro k p m h
@@ -1671,8 +1692,8 @@ private theorem canRelease {e : Dist.Launch Unit} {x : State} {r t : Nat} :
   intro y hy tr
   let p := BlocksCut.wordOn (view r "barrier_signal" [2]).base 1 r t
   obtain ⟨n, le, hn⟩ := hy.words t p.offset
-  refine ⟨(launch e).cells.put y.mem p (.of .nat (n+1)), some (.of .nat n), ?_, ?_⟩
-  · exact Fire.bump (l := launch e) (s := y.toMachine) (A r t)
+  refine ⟨e.runL.cells.put y.mem p (.of .nat (n+1)), some (.of .nat n), ?_, ?_⟩
+  · exact Fire.bump (l := e.runL) (s := y.toMachine) (A r t)
       ⟨.word p, .add, 1, .atomic .sys .release⟩ n (fun _ => hn)
   intro a i
   rw [← tr]
@@ -1691,17 +1712,17 @@ private def After70 (x : State) (r t : Nat) : Prop :=
   ∃ σ σ' σ₂, (t < 2 ∧ ∃ σ₃, Ready x r t (q70lt (F r t σ) σ' σ₂ σ₃ (.integer 1))) ∨
     (2 ≤ t ∧ Ready x r t (q70ge (F r t σ) σ' σ₂))
 
-private def Delta (e : Dist.Launch Unit) (x y : State) (r t : Nat) : Prop :=
+private def Delta (e : Setup) (x y : State) (r t : Nat) : Prop :=
   Frame x y r t ∧ count e y = count e x + 1 ∧
   (ownOf (A r t) y.trace).length = (ownOf (A r t) x.trace).length + 1 ∧
   ∀ a, a ≠ A r t → ownOf a y.trace = ownOf a x.trace
 
 private theorem after61 {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : Live e x)
-    (pc : x.pc (A r t) = ((launch e).initial input).pc (A r t)) :
+    (pc : x.pc (A r t) = (e.runL.initial e.mem).pc (A r t)) :
     ∃ y, Live e y ∧ Delta e x y r t ∧ After61 y r t := by
   obtain ⟨p, hp⟩ := start e hr ht
   have hpc : Ready x r t p := by rw [Ready, pc, Launch.initial]; simp only [hp, Option.map_some]
-  have hn := (genK23_cta0_chain k23ScalarPin k23N2Plan (env e) input sizes hr ht hp x.mem x.mem x.mem).1
+  have hn := (genK23_cta0_chain k23ScalarPin k23N2Plan (env e.base) e.mem sizes hr ht hp x.mem x.mem x.mem).1
   obtain ⟨y, hy, fr, tr, next⟩ := advance hr ht h hpc (.inl hp) hn rfl (canArrive .plain)
   refine ⟨y, hy, ⟨fr, ?_, ?_, ?_⟩, x.mem, next⟩
   · unfold count; rw [tr, Counter.value, List.foldl_append]; rfl
@@ -1714,7 +1735,7 @@ private theorem dd65 {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : Live e x
     ∃ y, Live e y ∧ Frame x y r t ∧ y.trace = x.trace ++ [(A r t, BlocksCut.half Bool.false 0 256 1)] ∧
       Ready y r t (q65 (F r t σ) x.mem) := by
   obtain ⟨p, hp⟩ := start e hr ht
-  have hn := (genK23_cta0_chain k23ScalarPin k23N2Plan (env e) input sizes hr ht hp σ x.mem x.mem).2.1
+  have hn := (genK23_cta0_chain k23ScalarPin k23N2Plan (env e.base) e.mem sizes hr ht hp σ x.mem x.mem).2.1
   exact advance hr ht h pc (.inr rfl) hn rfl (canReturn cnt)
 
 private theorem stores {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (lt : t < 2)
@@ -1722,17 +1743,17 @@ private theorem stores {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (lt : t < 2
     ∃ y, Live e y ∧ Frame x y r t ∧
       y.trace = x.trace ++ k23Mid 2 2 r t ++ [(A r t, BlocksCut.half Bool.true 0 256 2)] ∧
       After70 y r t := by
-  have h3 := genK23_dd66_next k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  have h3 := genK23_dd66_next k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
     hr ht lt σ σ' x.mem (h.nt (not_notNT_rank r t))
   obtain ⟨a, ha, fa, ta, pa⟩ := advance hr ht h pc (.inr rfl) h3 rfl (canStore (by decide))
-  have h4 := genK23_cta0_dd67_st k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  have h4 := genK23_cta0_dd67_st k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
     (z66 := 1) hr ht lt (by decide) (by decide) (q65 (F r t σ) σ') rfl σ σ' x.mem a.mem
       (ha.nt (not_notNT_expert r _)) (by decide)
   obtain ⟨b, hb, fb, tb, pb⟩ := advance hr ht ha pa (.inr rfl) h4 rfl (canStore (by decide))
-  have h5 := genK23_dd68_last_lt k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  have h5 := genK23_dd68_last_lt k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
     (z66 := 1) (w := 1) (v := 0) hr ht lt (by decide) σ σ' x.mem a.mem b.mem (by decide) (by decide) (by decide)
   obtain ⟨c, hc, fc, tc, pc'⟩ := advance hr ht hb pb (.inr rfl) h5 rfl canRelease
-  have h6 := genK23_dd70_arrive_lt k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  have h6 := genK23_dd70_arrive_lt k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
     hr ht lt σ σ' a.mem c.mem (.integer 1) (bx0 Bool.true).tail.tail.tail
   obtain ⟨y, hy, fy, ty, py⟩ := advance hr ht hc pc' (.inr rfl) h6 rfl (canArrive (.atomic .sys .release))
   refine ⟨y, hy, ((fa.trans fb).trans fc).trans fy, ?_, σ, σ', a.mem, .inl ⟨lt, c.mem, py⟩⟩
@@ -1759,7 +1780,7 @@ private theorem after70 {e x} {r t : Nat} (hr : r < 2) (ht : t < 128) (h : Live 
       have ne : genAgent r 0 t ≠ a := Ne.symm ha
       simp [ty, ta, ownOf, k23Mid, lt, show List.range (2/2) = [0] from rfl, st68Tr, A, ne]
   · obtain ⟨p, hp⟩ := start e hr ht
-    have h3 := (genK23_cta0_dd70_ge k23N2Plan (env e) input sizes hr ht (by omega) hp σ x.mem a.mem).2.2
+    have h3 := (genK23_cta0_dd70_ge k23N2Plan (env e.base) e.mem sizes hr ht (by omega) hp σ x.mem a.mem).2.2
     obtain ⟨y, hy, fy, ty, py⟩ := advance hr ht ha pa (.inr rfl) h3 rfl (canArrive (.atomic .sys .release))
     refine ⟨y, hy, fa.trans fy, ?_, ?_, ?_, σ, x.mem, a.mem, .inr ⟨by omega, py⟩⟩
     · unfold count; rw [ty, ta, Counter.value, List.foldl_append, List.foldl_append]; rfl
@@ -1773,16 +1794,16 @@ private theorem tid_ne {i j : Nat} (hne : i ≠ j) : tid i ≠ tid j := by
   obtain ⟨e, -, f⟩ := genAgent_inj h
   exact hne (by omega)
 
-private def First (e : Dist.Launch Unit) (x : State) (n : Nat) : Prop :=
+private def First (e : Setup) (x : State) (n : Nat) : Prop :=
   count e x = n ∧ (∀ i < 256, (ownOf (tid i) x.trace).length = if i < n then 1 else 0) ∧
   (∀ i < n, After61 x (i / 128) (i % 128)) ∧
-  ∀ i ≥ n, i < 256 → x.pc (tid i) = ((launch e).initial input).pc (tid i)
+  ∀ i ≥ n, i < 256 → x.pc (tid i) = (e.runL.initial e.mem).pc (tid i)
 
-private theorem arrivals (e : Dist.Launch Unit) (n : Nat) (hn : n ≤ 256) :
+private theorem arrivals (e : Setup) (n : Nat) (hn : n ≤ 256) :
     ∃ x, Live e x ∧ First e x n := by
   induction n with
   | zero =>
-    refine ⟨(launch e).initial input, ⟨⟨[], .nil _⟩, ?_, ?_, ?_⟩, rfl, ?_,
+    refine ⟨e.runL.initial e.mem, ⟨⟨[], .nil _⟩, ?_, ?_, ?_⟩, rfl, ?_,
       fun i hi => by omega, fun _ _ _ => rfl⟩
     · exact fun _ _ => ⟨0, le_rfl, rfl⟩
     · intro y hy; cases hy
@@ -1805,13 +1826,13 @@ private theorem arrivals (e : Dist.Launch Unit) (n : Nat) (hn : n ≤ 256) :
     · intro i hi hlt
       exact (fr _ (tid_ne (by omega : i ≠ n))).trans (post i (by omega) hlt)
 
-private def Second (e : Dist.Launch Unit) (x : State) (n : Nat) : Prop :=
+private def Second (e : Setup) (x : State) (n : Nat) : Prop :=
   count e x = 256 + n ∧
   (∀ i < 256, (ownOf (tid i) x.trace).length = if i < n then (if i % 128 < 2 then 6 else 3) else 1) ∧
   (∀ i < n, After70 x (i / 128) (i % 128)) ∧
   ∀ i ≥ n, i < 256 → After61 x (i / 128) (i % 128)
 
-private theorem releaseRound (e : Dist.Launch Unit) (n : Nat) (hn : n ≤ 256) :
+private theorem releaseRound (e : Setup) (n : Nat) (hn : n ≤ 256) :
     ∃ x, Live e x ∧ Second e x n := by
   induction n with
   | zero =>
@@ -1839,32 +1860,31 @@ private theorem releaseRound (e : Dist.Launch Unit) (n : Nat) (hn : n ≤ 256) :
       obtain ⟨σ, h⟩ := post i (by omega) hlt
       exact ⟨σ, (fr _ (tid_ne (by omega : i ≠ n))).trans h⟩
 
-private theorem inputRange : K23PostRange 2 2 1 1 input := by
+private theorem inputRange (e : Setup) : K23PostRange 2 2 1 1 e.mem := by
   have hb : ∀ q : Addr, q.region ≠ ⟨"barrier_signal"⟩ → q.region ≠ ⟨"is_token_in_rank"⟩ →
-      ∃ v, (input.cell q).readAs .int = some v ∧ -(1 : Int) ≤ nw v ∧ nw v ≤ 1 := by
+      ∃ v, (e.mem.cell q).readAs .int = some v ∧ -(1 : Int) ≤ nw v ∧ nw v ≤ 1 := by
     intro q h1 h2
-    exact ⟨1, by simp [input, h1, h2], by decide, by decide⟩
+    simp only [Setup.mem, if_neg h1, if_neg h2]
+    split_ifs
+    · exact ⟨0, rfl, by decide, by decide⟩
+    · exact ⟨1, rfl, by decide, by decide⟩
   refine ⟨fun r tx q _ _ hc _ => ?_, fun q hq => hb q ?_ ?_, by decide, by decide⟩
   · rcases hc with ⟨-, j, -, rfl⟩ | ⟨-, j, -, rfl⟩ <;> exact hb _ (by simp [prbAddr, pebAddr]) (by simp [prbAddr, pebAddr])
   · exact fun he => hq (.inr (by rw [he]; decide))
   · exact fun he => hq (.inr (by rw [he]; decide))
 
-/-- All 256 CTA 0 threads passed DD:61. The four writers completed both
-stores and their barrier-word releases. The 256th DD:70 arrival enables
-the plain return by rank zero's thread zero. This is a generated prefix
-from the launch's actual start. It stops before the patched acquire. -/
-theorem k23_dd70_fires (e : Dist.Launch Unit) :
+private theorem fires (e : Setup) :
     ∃ (s : Schedule) (x y : State) (t : Schedule),
-      Run (launch e) ((launch e).initial input) s x ∧
-      Counter.value (launch e).initialCount x.trace (BlocksCut.counter 0) = 512 ∧
-      Run (launch e) ((launch e).initial input) t y ∧
+      Run e.runL (e.runL.initial e.mem) s x ∧
+      Counter.value e.runL.initialCount x.trace (BlocksCut.counter 0) = 512 ∧
+      Run e.runL (e.runL.initial e.mem) t y ∧
       y.trace = x.trace ++ [(A 0 0, BlocksCut.half Bool.true 0 256 3)] ∧
       K23Only0 y.trace ∧ K23Pre87 2 2 0 0 y.trace (y.pc (A 0 0)) ∧
-      K23Forced 2 2 0 0 input y.mem ∧ K23SumsInt 2 2 1 0 0 y.mem := by
+      K23Forced 2 2 0 0 e.mem y.mem ∧ K23SumsInt 2 2 1 0 0 y.mem := by
   obtain ⟨x, hx, cnt, own, allAt, -⟩ := releaseRound e 256 le_rfl
   obtain ⟨σ, u, v, h⟩ := allAt 0 (by decide)
   rcases h with ⟨-, w, pc⟩ | ⟨bad, -⟩
-  · have hn := genK23_dd70_return_lt k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
+  · have hn := genK23_dd70_return_lt k23N2Plan (env e.base) e.mem (E := 2) (C := 1) (A := 1) (T := 1)
       (by decide : 0 < 2) (by decide : 0 < 128) σ u v w x.mem (.integer 1)
     obtain ⟨y, hy, -, tr, -⟩ := advance (by decide : 0 < 2) (by decide : 0 < 128) hx pc (.inr rfl) hn rfl
       (canReturn (by rw [cnt]))
@@ -1878,10 +1898,24 @@ theorem k23_dd70_fires (e : Dist.Launch Unit) :
       rw [ho]
       decide
     refine ⟨s, x, y, t, hs, cnt, ht, tr, hy.only, hpre, ?_⟩
-    exact genK23_postStore_mix k23N2Plan (heap e) input sizes (k23Plan_sat 2 1 1) le_rfl inputRange
+    exact genK23_postStore_mix k23N2Plan (heap e.base) e.mem sizes (k23Plan_sat 2 1 1) le_rfl (inputRange e)
       (genK23_restCol _ _ _ hN) (genK23_restColG _ _ _ hN) ht hy.only
       (r := 0) (tx := 0) (pre := x.trace) (post := []) (by decide) tr (by decide) (by decide) hpre
   · omega
+
+/-- All 256 CTA 0 threads passed DD:61. The four writers completed both
+stores and their barrier-word releases. The 256th DD:70 arrival enables
+the plain return by rank zero's thread zero. This is a generated prefix
+from the launch's actual start. It stops before the patched acquire. -/
+theorem k23_dd70_fires (e : Dist.Launch Unit) :
+    ∃ (s : Schedule) (x y : State) (t : Schedule),
+      Run (launch e) ((launch e).initial input) s x ∧
+      Counter.value (launch e).initialCount x.trace (BlocksCut.counter 0) = 512 ∧
+      Run (launch e) ((launch e).initial input) t y ∧
+      y.trace = x.trace ++ [(A 0 0, BlocksCut.half Bool.true 0 256 3)] ∧
+      K23Only0 y.trace ∧ K23Pre87 2 2 0 0 y.trace (y.pc (A 0 0)) ∧
+      K23Forced 2 2 0 0 input y.mem ∧ K23SumsInt 2 2 1 0 0 y.mem :=
+  fires ⟨e, Bool.false⟩
 
 /-- Removing the last DD:70 arrival leaves the generated counter too low
 for the same return. This checks the enabledness side of the signed rule. -/
@@ -1889,14 +1923,14 @@ theorem k23_dd70_early_refused (e : Dist.Launch Unit) :
     ∃ (s : Schedule) (x : State), Run (launch e) ((launch e).initial input) s x ∧
       Counter.value (launch e).initialCount x.trace (BlocksCut.counter 0) = 511 ∧
       ¬ ∃ m pending v, Fire (launch e) x.toMachine (ret70Ev 2 0 0) m pending v := by
-  obtain ⟨x, hx, cnt, -⟩ := releaseRound e 255 (by decide)
+  obtain ⟨x, hx, cnt, -⟩ := releaseRound ⟨e, Bool.false⟩ 255 (by decide)
   obtain ⟨s, hs⟩ := hx.run
   refine ⟨s, x, hs, cnt, ?_⟩
   rintro ⟨m, pending, v, fire⟩
   change Fire _ _ ⟨A 0 0, .wait (BlocksCut.counter 0) .ge 512 .plain, .noValue⟩ _ _ _ at fire
   cases fire with
   | wait _ _ _ _ _ old read enabled =>
-    change some (count e x) = some old at read
+    change some (count ⟨e, Bool.false⟩ x) = some old at read
     change 512 ≤ old at enabled
     have hold := Option.some.inj read
     omega
@@ -1935,6 +1969,47 @@ theorem k23_dd70_fixture :
 
 #axiomsClean k23_dd70_fixture
 #print axioms k23_dd70_fixture
+
+/-- Concrete second input. Only the two destination regions differ from
+the all-one integer fixture. -/
+def cleared : DistState := Setup.mem ⟨physical, Bool.true⟩
+
+noncomputable abbrev clearedLaunch :=
+  genK23Launch k23N2Plan (env physical) cleared 2 2 1 1 1
+
+private theorem one_ne_zero : (VeriTile.Triton.MemCell.of .int 1) ≠ .of .int 0 := by
+  intro h
+  have hr := congrArg (fun v : VeriTile.Triton.MemCell => v.readAs .int) h
+  exact (by decide : (some (1 : Int)) ≠ some 0) hr
+
+/-- The initial scratch values alone cannot witness the forced-store conclusion. -/
+theorem k23_dd70_initial_not_forced : ¬ K23Forced 2 2 0 0 cleared cleared := by
+  intro h
+  exact one_ne_zero (h.2 rfl 0 (by decide)).symm
+
+#axiomsClean k23_dd70_initial_not_forced
+
+/-- The DD:70 prefix changes all four forced cells of the selected column
+from zero to one. This concerns the return, before the subsequent rewrite. -/
+theorem k23_dd70_changed :
+    ∃ (s : Schedule) (y : State) (pre : Trace),
+      Run clearedLaunch (clearedLaunch.initial cleared) s y ∧
+      y.trace = pre ++ [(A 0 0, BlocksCut.half Bool.true 0 256 3)] ∧
+      K23Forced 2 2 0 0 cleared y.mem ∧ K23SumsInt 2 2 1 0 0 y.mem ∧
+      ∀ j < 2, ∀ q ∈ [pebAddr 2 2 0 0 j, prbAddr 2 0 0 j],
+        cleared.cell q = .of .int 0 ∧ y.mem.cell q = .of .int 1 ∧ y.mem.cell q ≠ cleared.cell q := by
+  obtain ⟨_, x, y, t, _, _, ht, tr, _, _, hf, hs⟩ := fires ⟨physical, Bool.true⟩
+  refine ⟨t, y, x.trace, ht, tr, hf, hs, ?_⟩
+  intro j hj q hq
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+  rcases hq with rfl | rfl
+  · rw [hf.1 (by decide) (by decide) j hj]
+    interval_cases j <;> exact ⟨rfl, rfl, one_ne_zero⟩
+  · rw [hf.2 rfl j hj]
+    interval_cases j <;> exact ⟨rfl, rfl, one_ne_zero⟩
+
+#axiomsClean k23_dd70_changed
+#print axioms k23_dd70_changed
 
 end MixWitness
 
