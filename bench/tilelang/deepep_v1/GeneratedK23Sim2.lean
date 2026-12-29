@@ -148,20 +148,22 @@ theorem genK23S2_hb74_fires (e : Dist.Launch Unit) (hsym : K23Symm e) :
 
 /-! ## 2. The DL-158 value equation (named premise for `hch`) -/
 
-/-- **Named premise `K23S2Shfl N C T σ` (DL-158 value equation; open, for the owner).** At the
+/-- **Named premise `K23S2Shfl N C T σ` (channel count at `DD:111`; superseded by `K23Q2Sum`).** At the
 initial memory `σ`, for every rank `s < N`, destination `d < N` and channel `c < C`, the exchange
 cell `#warp_exchange[0, c / 4]` of the elected lane `32 * (c % 4)` of CTA `(s, d + 1)` reads as the
 int32 of the channel's count `k23IChCount N C T σ s d c` (the number of tokens `t` of the channel's
-`DD:104`–`DD:106` range with `is_token_in_rank[t, d]` true on rank `s`). This is the value equation
-of DL-158 `WarpShuffle.Faithful` at `DD:111`–`DD:113` (each exchange cell holds the warp sum of its
-32 lane counts), used as K25–K27 use DL-158. The generated `DD:113` store writes the double int32
-truncation of that cell (`s111_s113`), and no K23 step writes the cell.
+`DD:104`–`DD:106` range with `is_token_in_rank[t, d]` true on rank `s`). It is the statement of
+round 90H's `K23QShfl` and assumes two things: DL-172's `WarpShuffle.SumUniform` at the `DD:111`
+`warp_reduce_sum` site (from DL-158's `Faithful`), AND that the lanes' `DD:104`–`DD:110` loop counts
+sum to the channel count. The generated `DD:113` store writes the double int32 truncation of that
+cell (`s111_s113`), and no K23 step writes the cell. The final K23 statement
+(`GeneratedK23Final.lean`) does not take this premise: it takes round 91H's `K23Q2Sum`
+(`SumUniform` alone), which proves the lane sum.
 
-Limits-row draft (not entered; the owner decides, next to the drafts for `K23WordInit`,
-`K23ExchCounts` and `K23SmCountRange`):
+Limits-row draft (corrected as in round 91H; not entered, the owner decides):
 | row | kind | statement | why | where |
 |---|---|---|---|---|
-| K23 DL-158 value equation | named premise (declared) | `K23S2Shfl N C T σI`: every `DD:111` exchange cell read by the `DD:113` store holds the warp sum of the lane counts of `is_token_in_rank` over the channel's token range | the shuffle reduction is not simulated; DL-158 `WarpShuffle.Faithful` states the warp values, and K25–K27 take it the same way | `GeneratedK23Sim2.lean` §2; used by `hch` (`K23IChanOut`) of `k23Wrap_implementsAll_mapped` |
+| K23 `DD:111` channel count | named premise (declared) | `K23S2Shfl N C T σI` (= `K23QShfl`): every `DD:111` exchange cell read by the `DD:113` store holds the channel's count of `is_token_in_rank` over its token range. This is DL-172 `SumUniform` at `DD:111` plus an unproved assumption: the 32 lanes' `DD:104`–`DD:110` counts sum to the channel count | the shuffle reduction is not simulated (DL-158/DL-172), and the lane-loop sum is not proved here; round 91H proves the sum and needs `SumUniform` alone (`K23Q2Sum`, the premise the final statement takes) | `GeneratedK23Sim2.lean` §2; not used by the final K23 statement |
 -/
 def K23S2Shfl (N C T : Nat) (σ : DistState) : Prop :=
   ∀ s d c, s < N → d < N → c < C →
