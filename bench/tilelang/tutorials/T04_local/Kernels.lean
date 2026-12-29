@@ -2,10 +2,10 @@ import VeriTile.TileLang
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! Native TileLang quotations for T04 single-GPU local kernels K5, K7, and K9 (#2587 Part 3B),
-matching `bench/tilelang/tutorials/T04_local/{k5_ceil_div,k7_gather_index,k9_dequant}.py`
-(project-authored ports mirroring `bench/dist/tutorials/T04/04-deepseek-infer-all2all.py`
-lines 78-79, 296-313, 375-408; no upstream TileLang counterpart at pinned
+/-! Native TileLang quotations for T04 single-GPU local kernels K5, K7, K8, and K9 (#2587),
+matching `bench/tilelang/tutorials/T04_local/{k5_ceil_div,k7_gather_index,k8_quant,k9_dequant}.py`
+(project-authored ports mirroring `bench/dist/tutorials/T04/04-deepseek-infer-all2all-fixed.py`
+lines 78-79, 299-316, 339-376, 379-412; no upstream TileLang counterpart at pinned
 `tile-ai/tilelang@35850c06875bcc84751417982bf7b4d662bafdbc`).
 
 Kernels:
@@ -19,7 +19,15 @@ Kernels:
      drops `- ROW_START`, writing `GatherIndex[s] = offset // TOPK`.
    - `k7GatherIndexNegNoTopkDivKernel` (`gather_index_neg_no_topk_div`, negative control 2):
      drops `// TOPK`, writing `GatherIndex[s - ROW_START] = offset`.
-3. K9 (`k9_dequant.py`):
+3. K8 (`k8_quant.py`):
+   - `k8QuantKernel` (`quant_kernel`): repaired 2-D groupwise absmax quantization with `row < M`
+     guards on both `Out` and `OutScale`, `T.copy` (`BF16 -> FP32` fragment), `T.reduce_absmax`,
+     `FP8_MAX_INV = 1.0 / 448.0`, and `T.Parallel(FP8_GSIZE)` pre-FP8 FP32 quantized output.
+   - `k8QuantNegDropScaleRowGuardKernel` (`quant_neg_drop_scale_row_guard`, negative control 1):
+     drops `if row < M:` around `OutScale[row, g] = scale` (mirroring T04's unrepaired `scale_mask`).
+   - `k8QuantNegNoFp8MaxInvKernel` (`quant_neg_no_fp8_max_inv`, negative control 2):
+     drops `* (1.0 / 448.0)`, writing `scale = absmax_frag[0]`.
+4. K9 (`k9_dequant.py`):
    - `k9DequantKernel` (`dequant_kernel`): 2-D block-scaled dequantization
      `Out[m, n] = Input[m, n] * Scales[m, n // FP8_GSIZE]` (FP32 inputs/scales, BF16 output).
    - `k9DequantNegWrongGroupKernel` (`dequant_neg_wrong_group`, negative control 1):
@@ -107,6 +115,85 @@ def k7GatherIndexNegNoTopkDivKernel : Program := tilelang {
       }
     };
     return GatherIndex
+  }
+}
+
+def k8QuantKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def quant_kernel(Input, OutScale, M, N, NUM_GROUPS, FP8_GSIZE, GRID_M, SCALE_ROWS): {
+    Input: T.Tensor([M, N], T.bfloat16);
+    OutScale: T.Tensor([SCALE_ROWS, NUM_GROUPS], T.float32);
+    Out = T.empty([M, N], T.float32);
+    with T.Kernel(GRID_M, NUM_GROUPS, threads=128) as (row, g): {
+      group_frag = T.alloc_fragment([FP8_GSIZE], T.float32);
+      absmax_frag = T.alloc_fragment([1], T.float32);
+      T.clear(group_frag);
+      if row < M: {
+        T.copy(Input[row, g * FP8_GSIZE:(g + 1) * FP8_GSIZE], group_frag)
+      };
+      T.reduce_absmax(group_frag, absmax_frag, dim=0, clear=True);
+      scale = absmax_frag[0] * (1.0 / 448.0);
+      if row < M: {
+        for j in T.Parallel(FP8_GSIZE): {
+          Out[row, g * FP8_GSIZE + j] = group_frag[j] / scale
+        }
+      };
+      if row < M: {
+        OutScale[row, g] = scale
+      }
+    };
+    return Out
+  }
+}
+
+def k8QuantNegDropScaleRowGuardKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def quant_neg_drop_scale_row_guard(Input, OutScale, M, N, NUM_GROUPS, FP8_GSIZE, GRID_M, SCALE_ROWS): {
+    Input: T.Tensor([M, N], T.bfloat16);
+    OutScale: T.Tensor([SCALE_ROWS, NUM_GROUPS], T.float32);
+    Out = T.empty([M, N], T.float32);
+    with T.Kernel(GRID_M, NUM_GROUPS, threads=128) as (row, g): {
+      group_frag = T.alloc_fragment([FP8_GSIZE], T.float32);
+      absmax_frag = T.alloc_fragment([1], T.float32);
+      T.clear(group_frag);
+      if row < M: {
+        T.copy(Input[row, g * FP8_GSIZE:(g + 1) * FP8_GSIZE], group_frag)
+      };
+      T.reduce_absmax(group_frag, absmax_frag, dim=0, clear=True);
+      scale = absmax_frag[0] * (1.0 / 448.0);
+      if row < M: {
+        for j in T.Parallel(FP8_GSIZE): {
+          Out[row, g * FP8_GSIZE + j] = group_frag[j] / scale
+        }
+      };
+      OutScale[row, g] = scale
+    };
+    return Out
+  }
+}
+
+def k8QuantNegNoFp8MaxInvKernel : Program := tilelang {
+  @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: False}) def quant_neg_no_fp8_max_inv(Input, OutScale, M, N, NUM_GROUPS, FP8_GSIZE, GRID_M, SCALE_ROWS): {
+    Input: T.Tensor([M, N], T.bfloat16);
+    OutScale: T.Tensor([SCALE_ROWS, NUM_GROUPS], T.float32);
+    Out = T.empty([M, N], T.float32);
+    with T.Kernel(GRID_M, NUM_GROUPS, threads=128) as (row, g): {
+      group_frag = T.alloc_fragment([FP8_GSIZE], T.float32);
+      absmax_frag = T.alloc_fragment([1], T.float32);
+      T.clear(group_frag);
+      if row < M: {
+        T.copy(Input[row, g * FP8_GSIZE:(g + 1) * FP8_GSIZE], group_frag)
+      };
+      T.reduce_absmax(group_frag, absmax_frag, dim=0, clear=True);
+      scale = absmax_frag[0];
+      if row < M: {
+        for j in T.Parallel(FP8_GSIZE): {
+          Out[row, g * FP8_GSIZE + j] = group_frag[j] / scale
+        }
+      };
+      if row < M: {
+        OutScale[row, g] = scale
+      }
+    };
+    return Out
   }
 }
 
@@ -262,6 +349,134 @@ def k7GatherIndexNegNoTopkDivBound (total rowStart rowEnd outLen : Nat) : Progra
       ]
     } }
 
+def k8QuantBody (m fp8Gsize : Nat) : List Statement :=
+  [.assign (.variable `group_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer fp8Gsize]), .pos (.ident `T.float32)]),
+   .assign (.variable `absmax_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+   .invoke `T.clear [.pos (.ident `group_frag)],
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.invoke `T.copy
+        [.pos (.index `Input [.atIndex (.ident `row),
+          .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+                 (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]),
+         .pos (.ident `group_frag)]]
+     [],
+   .invoke `T.reduce_absmax
+     [.pos (.ident `group_frag), .pos (.ident `absmax_frag),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+   .assign (.variable `scale)
+     (.binary .mul (.index `absmax_frag [.atIndex (.integer 0)])
+       (.binary .div (.decimal "1.0") (.decimal "448.0"))),
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.loop [`j] `T.Parallel [.pos (.integer fp8Gsize)]
+       [.assign (.index `Out [.atIndex (.ident `row),
+           .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
+         (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))]]
+     [],
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.assign (.index `OutScale [.atIndex (.ident `row), .atIndex (.ident `g)]) (.ident `scale)]
+     []]
+
+def k8QuantNegDropScaleRowGuardBody (m fp8Gsize : Nat) : List Statement :=
+  [.assign (.variable `group_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer fp8Gsize]), .pos (.ident `T.float32)]),
+   .assign (.variable `absmax_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+   .invoke `T.clear [.pos (.ident `group_frag)],
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.invoke `T.copy
+        [.pos (.index `Input [.atIndex (.ident `row),
+          .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+                 (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]),
+         .pos (.ident `group_frag)]]
+     [],
+   .invoke `T.reduce_absmax
+     [.pos (.ident `group_frag), .pos (.ident `absmax_frag),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+   .assign (.variable `scale)
+     (.binary .mul (.index `absmax_frag [.atIndex (.integer 0)])
+       (.binary .div (.decimal "1.0") (.decimal "448.0"))),
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.loop [`j] `T.Parallel [.pos (.integer fp8Gsize)]
+       [.assign (.index `Out [.atIndex (.ident `row),
+           .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
+         (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))]]
+     [],
+   .assign (.index `OutScale [.atIndex (.ident `row), .atIndex (.ident `g)]) (.ident `scale)]
+
+def k8QuantNegNoFp8MaxInvBody (m fp8Gsize : Nat) : List Statement :=
+  [.assign (.variable `group_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer fp8Gsize]), .pos (.ident `T.float32)]),
+   .assign (.variable `absmax_frag)
+     (.call `T.alloc_fragment [.pos (.list [.integer 1]), .pos (.ident `T.float32)]),
+   .invoke `T.clear [.pos (.ident `group_frag)],
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.invoke `T.copy
+        [.pos (.index `Input [.atIndex (.ident `row),
+          .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+                 (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]),
+         .pos (.ident `group_frag)]]
+     [],
+   .invoke `T.reduce_absmax
+     [.pos (.ident `group_frag), .pos (.ident `absmax_frag),
+      .keyword `dim (.integer 0), .keyword `clear (.boolean true)],
+   .assign (.variable `scale) (.index `absmax_frag [.atIndex (.integer 0)]),
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.loop [`j] `T.Parallel [.pos (.integer fp8Gsize)]
+       [.assign (.index `Out [.atIndex (.ident `row),
+           .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
+         (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))]]
+     [],
+   .branch (.binary .lt (.ident `row) (.integer m))
+     [.assign (.index `OutScale [.atIndex (.ident `row), .atIndex (.ident `g)]) (.ident `scale)]
+     []]
+
+def k8QuantBound (m n numGroups fp8Gsize gridM scaleRows : Nat) : Program :=
+  { k8QuantKernel with
+    definition := .direct {
+      name := `quant_kernel
+      params := [.required `Input, .required `OutScale]
+      body := [
+        .annotate `Input (.list [.integer m, .integer n]) (.ident `T.bfloat16),
+        .annotate `OutScale (.list [.integer scaleRows, .integer numGroups]) (.ident `T.float32),
+        .assign (.variable `Out) (.call `T.empty [.pos (.list [.integer m, .integer n]), .pos (.ident `T.float32)]),
+        .kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)] [`row, `g]
+          (k8QuantBody m fp8Gsize),
+        .ret (.ident `Out)
+      ]
+    } }
+
+def k8QuantNegDropScaleRowGuardBound (m n numGroups fp8Gsize gridM scaleRows : Nat) : Program :=
+  { k8QuantNegDropScaleRowGuardKernel with
+    definition := .direct {
+      name := `quant_neg_drop_scale_row_guard
+      params := [.required `Input, .required `OutScale]
+      body := [
+        .annotate `Input (.list [.integer m, .integer n]) (.ident `T.bfloat16),
+        .annotate `OutScale (.list [.integer scaleRows, .integer numGroups]) (.ident `T.float32),
+        .assign (.variable `Out) (.call `T.empty [.pos (.list [.integer m, .integer n]), .pos (.ident `T.float32)]),
+        .kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)] [`row, `g]
+          (k8QuantNegDropScaleRowGuardBody m fp8Gsize),
+        .ret (.ident `Out)
+      ]
+    } }
+
+def k8QuantNegNoFp8MaxInvBound (m n numGroups fp8Gsize gridM scaleRows : Nat) : Program :=
+  { k8QuantNegNoFp8MaxInvKernel with
+    definition := .direct {
+      name := `quant_neg_no_fp8_max_inv
+      params := [.required `Input, .required `OutScale]
+      body := [
+        .annotate `Input (.list [.integer m, .integer n]) (.ident `T.bfloat16),
+        .annotate `OutScale (.list [.integer scaleRows, .integer numGroups]) (.ident `T.float32),
+        .assign (.variable `Out) (.call `T.empty [.pos (.list [.integer m, .integer n]), .pos (.ident `T.float32)]),
+        .kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)] [`row, `g]
+          (k8QuantNegNoFp8MaxInvBody m fp8Gsize),
+        .ret (.ident `Out)
+      ]
+    } }
+
 def k9DequantBody (fp8Gsize : Nat) : List Statement :=
   [.assign (.variable `val) (.index `Input [.atIndex (.ident `m), .atIndex (.ident `n)]),
    .assign (.variable `scale)
@@ -350,6 +565,24 @@ theorem k7GatherIndexNegNoTopkDivKernel_bind (total topk rowStart rowEnd outLen 
        (`ROW_END, .integer rowEnd), (`OUT_LEN, .integer outLen)] =
       .ok (k7GatherIndexNegNoTopkDivBound total rowStart rowEnd outLen) := rfl
 
+theorem k8QuantKernel_bind (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    k8QuantKernel.bind
+      [(`M, .integer m), (`N, .integer n), (`NUM_GROUPS, .integer numGroups),
+       (`FP8_GSIZE, .integer fp8Gsize), (`GRID_M, .integer gridM), (`SCALE_ROWS, .integer scaleRows)] =
+      .ok (k8QuantBound m n numGroups fp8Gsize gridM scaleRows) := rfl
+
+theorem k8QuantNegDropScaleRowGuardKernel_bind (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    k8QuantNegDropScaleRowGuardKernel.bind
+      [(`M, .integer m), (`N, .integer n), (`NUM_GROUPS, .integer numGroups),
+       (`FP8_GSIZE, .integer fp8Gsize), (`GRID_M, .integer gridM), (`SCALE_ROWS, .integer scaleRows)] =
+      .ok (k8QuantNegDropScaleRowGuardBound m n numGroups fp8Gsize gridM scaleRows) := rfl
+
+theorem k8QuantNegNoFp8MaxInvKernel_bind (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    k8QuantNegNoFp8MaxInvKernel.bind
+      [(`M, .integer m), (`N, .integer n), (`NUM_GROUPS, .integer numGroups),
+       (`FP8_GSIZE, .integer fp8Gsize), (`GRID_M, .integer gridM), (`SCALE_ROWS, .integer scaleRows)] =
+      .ok (k8QuantNegNoFp8MaxInvBound m n numGroups fp8Gsize gridM scaleRows) := rfl
+
 theorem k9DequantKernel_bind (m n numGroups fp8Gsize : Nat) :
     k9DequantKernel.bind
       [(`M, .integer m), (`N, .integer n), (`NUM_GROUPS, .integer numGroups),
@@ -373,6 +606,9 @@ theorem k9DequantNegNoScaleKernel_bind (m n numGroups fp8Gsize : Nat) :
 #guard k7GatherIndexKernel.accepted
 #guard k7GatherIndexNegDropRowStartKernel.accepted
 #guard k7GatherIndexNegNoTopkDivKernel.accepted
+#guard k8QuantKernel.accepted
+#guard k8QuantNegDropScaleRowGuardKernel.accepted
+#guard k8QuantNegNoFp8MaxInvKernel.accepted
 #guard k9DequantKernel.accepted
 #guard k9DequantNegWrongGroupKernel.accepted
 #guard k9DequantNegNoScaleKernel.accepted
@@ -382,6 +618,9 @@ theorem k5CeilDivNegOffByOneKernel_accepted : k5CeilDivNegOffByOneKernel.accepte
 theorem k7GatherIndexKernel_accepted : k7GatherIndexKernel.accepted = true := by with_unfolding_all rfl
 theorem k7GatherIndexNegDropRowStartKernel_accepted : k7GatherIndexNegDropRowStartKernel.accepted = true := by with_unfolding_all rfl
 theorem k7GatherIndexNegNoTopkDivKernel_accepted : k7GatherIndexNegNoTopkDivKernel.accepted = true := by with_unfolding_all rfl
+theorem k8QuantKernel_accepted : k8QuantKernel.accepted = true := by with_unfolding_all rfl
+theorem k8QuantNegDropScaleRowGuardKernel_accepted : k8QuantNegDropScaleRowGuardKernel.accepted = true := by with_unfolding_all rfl
+theorem k8QuantNegNoFp8MaxInvKernel_accepted : k8QuantNegNoFp8MaxInvKernel.accepted = true := by with_unfolding_all rfl
 theorem k9DequantKernel_accepted : k9DequantKernel.accepted = true := by with_unfolding_all rfl
 theorem k9DequantNegWrongGroupKernel_accepted : k9DequantNegWrongGroupKernel.accepted = true := by with_unfolding_all rfl
 theorem k9DequantNegNoScaleKernel_accepted : k9DequantNegNoScaleKernel.accepted = true := by with_unfolding_all rfl
@@ -394,6 +633,10 @@ theorem k7GatherIndexKernel_noncoherentLoadsAccepted :
     k7GatherIndexKernel.noncoherentLoadsAccepted = true :=
   noncoherentLoadsAccepted_tileLang _ rfl
 
+theorem k8QuantKernel_noncoherentLoadsAccepted :
+    k8QuantKernel.noncoherentLoadsAccepted = true :=
+  noncoherentLoadsAccepted_tileLang _ rfl
+
 theorem k9DequantKernel_noncoherentLoadsAccepted :
     k9DequantKernel.noncoherentLoadsAccepted = true :=
   noncoherentLoadsAccepted_tileLang _ rfl
@@ -403,6 +646,9 @@ theorem k9DequantKernel_noncoherentLoadsAccepted :
 #guard k7GatherIndexKernel.fastMath == some false
 #guard k7GatherIndexNegDropRowStartKernel.fastMath == some false
 #guard k7GatherIndexNegNoTopkDivKernel.fastMath == some false
+#guard k8QuantKernel.fastMath == some false
+#guard k8QuantNegDropScaleRowGuardKernel.fastMath == some false
+#guard k8QuantNegNoFp8MaxInvKernel.fastMath == some false
 #guard k9DequantKernel.fastMath == some false
 #guard k9DequantNegWrongGroupKernel.fastMath == some false
 #guard k9DequantNegNoScaleKernel.fastMath == some false
@@ -423,6 +669,41 @@ private theorem callAllowed_empty_1d_i32 (n : Nat) :
 private theorem callAllowed_empty_2d_bf16 (m n : Nat) :
     callAllowed .tileLang Context.prelude [] `T.empty
       [.pos (.list [.integer m, .integer n]), .pos (.ident `T.bfloat16)] = true := rfl
+
+private theorem callAllowed_empty_2d_f32 (m n : Nat) :
+    callAllowed .tileLang Context.prelude [] `T.empty
+      [.pos (.list [.integer m, .integer n]), .pos (.ident `T.float32)] = true := rfl
+
+private theorem callAllowed_alloc_frag_1d_f32 (k : Nat) :
+    callAllowed .tileLang Context.expression [] `T.alloc_fragment
+      [.pos (.list [.integer k]), .pos (.ident `T.float32)] = true := rfl
+
+private theorem callAllowed_parallel_1d (k : Nat) :
+    callAllowed .tileLang Context.iterator [] `T.Parallel [.pos (.integer k)] = true := rfl
+
+private theorem valueOK_lt_row (m : Nat) :
+    valueOK .tileLang Context.expression [] (.binary .lt (.ident `row) (.integer m)) = true := by
+  simp [valueOK]; decide
+
+private theorem valueOK_mul_g (k : Nat) :
+    valueOK .tileLang Context.expression [] (.binary .mul (.ident `g) (.integer k)) = true := by
+  simp [valueOK]; decide
+
+private theorem valueOK_mul_g1 (k : Nat) :
+    valueOK .tileLang Context.expression []
+      (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer k)) = true := by
+  simp [valueOK]; decide
+
+private theorem valueOK_add_mul_g_j (k : Nat) :
+    valueOK .tileLang Context.expression []
+      (.binary .add (.binary .mul (.ident `g) (.integer k)) (.ident `j)) = true := by
+  simp [valueOK]; decide
+
+private theorem valueOK_k8_scale_rhs :
+    valueOK .tileLang Context.expression []
+      (.binary .mul (.index `absmax_frag [.atIndex (.integer 0)])
+        (.binary .div (.decimal "1.0") (.decimal "448.0"))) = true := by
+  with_unfolding_all rfl
 
 private theorem tma_direct_of_no_copy (p : Program) (f : Procedure)
     (hm : p.mode = .tileLang) (hd : p.definition = .direct f)
@@ -614,6 +895,114 @@ theorem k7GatherIndexNegNoTopkDivBound_accepted (total rowStart rowEnd outLen : 
     show sourceValueName `T.int32 = true from rfl]
   with_unfolding_all rfl
 
+theorem k8QuantBound_accepted (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantBound m n numGroups fp8Gsize gridM scaleRows).accepted = Bool.true := by
+  have htma : (k8QuantBound m n numGroups fp8Gsize gridM scaleRows).tmaSourcesAccepted = true := by
+    apply tma_direct_of_no_copy _ _ rfl rfl; simp [k8QuantBody, hasCopy]
+  have hnc : (k8QuantBound m n numGroups fp8Gsize gridM scaleRows).noncoherentLoadsAccepted = true :=
+    noncoherentLoadsAccepted_tileLang _ rfl
+  have h1 : launchOK .tileLang []
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantBody m fp8Gsize)) = true := by
+    simp only [k8QuantBody, launchOK, statementOK, topAllocationOK, placeOK, valueOK, argOK,
+      indexOK, callAllowed_alloc_frag_1d_f32, callAllowed_parallel_1d, valueOK_lt_row,
+      valueOK_mul_g, valueOK_mul_g1, valueOK_add_mul_g_j, valueOK_k8_scale_rhs,
+      List.length, List.all, List.attach, List.attachWith, List.pmap, Bool.and_true, Bool.true_and]
+    with_unfolding_all rfl
+  have hno : stmtCallsEmpty
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantBody m fp8Gsize)) = false := by
+    simp [k8QuantBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  have hasg : assignedNames
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantBody m fp8Gsize)) =
+      [`row, `g, `group_frag, `absmax_frag, `scale, `j] := by
+    simp [k8QuantBody, assignedNames]
+  unfold Program.accepted
+  rw [htma, hnc]
+  simp only [k8QuantBound, k8QuantKernel, optionsOK, parametersOK, directOK, staticOK,
+    valueOK, argOK, callAllowed_empty_2d_f32, h1, hno, hasg, stmtCallsEmpty, callsEmpty,
+    argCallsEmpty, List.takeWhile, List.length, List.drop, List.all, List.any, List.attach,
+    List.attachWith, List.pmap, List.filterMap, List.flatMap, List.map, List.flatten, List.mapM,
+    assignedNames, Bool.and_true, Bool.true_and, Bool.or_false, Bool.not_false,
+    Id.run, Pure.pure, show sourceIdentifier `Input = true from rfl,
+    show sourceIdentifier `Out = true from rfl, show sourceIdentifier `OutScale = true from rfl,
+    show sourceValueName `T.bfloat16 = true from rfl,
+    show sourceValueName `T.float32 = true from rfl]
+  with_unfolding_all rfl
+
+theorem k8QuantNegDropScaleRowGuardBound_accepted (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantNegDropScaleRowGuardBound m n numGroups fp8Gsize gridM scaleRows).accepted = Bool.true := by
+  have htma : (k8QuantNegDropScaleRowGuardBound m n numGroups fp8Gsize gridM scaleRows).tmaSourcesAccepted = true := by
+    apply tma_direct_of_no_copy _ _ rfl rfl; simp [k8QuantNegDropScaleRowGuardBody, hasCopy]
+  have hnc : (k8QuantNegDropScaleRowGuardBound m n numGroups fp8Gsize gridM scaleRows).noncoherentLoadsAccepted = true :=
+    noncoherentLoadsAccepted_tileLang _ rfl
+  have h1 : launchOK .tileLang []
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegDropScaleRowGuardBody m fp8Gsize)) = true := by
+    simp only [k8QuantNegDropScaleRowGuardBody, launchOK, statementOK, topAllocationOK, placeOK,
+      valueOK, argOK, indexOK, callAllowed_alloc_frag_1d_f32, callAllowed_parallel_1d,
+      valueOK_lt_row, valueOK_mul_g, valueOK_mul_g1, valueOK_add_mul_g_j, valueOK_k8_scale_rhs,
+      List.length, List.all, List.attach, List.attachWith, List.pmap, Bool.and_true, Bool.true_and]
+    with_unfolding_all rfl
+  have hno : stmtCallsEmpty
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegDropScaleRowGuardBody m fp8Gsize)) = false := by
+    simp [k8QuantNegDropScaleRowGuardBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  have hasg : assignedNames
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegDropScaleRowGuardBody m fp8Gsize)) =
+      [`row, `g, `group_frag, `absmax_frag, `scale, `j] := by
+    simp [k8QuantNegDropScaleRowGuardBody, assignedNames]
+  unfold Program.accepted
+  rw [htma, hnc]
+  simp only [k8QuantNegDropScaleRowGuardBound, k8QuantNegDropScaleRowGuardKernel, optionsOK,
+    parametersOK, directOK, staticOK, valueOK, argOK, callAllowed_empty_2d_f32, h1, hno, hasg,
+    stmtCallsEmpty, callsEmpty, argCallsEmpty, List.takeWhile, List.length, List.drop, List.all,
+    List.any, List.attach, List.attachWith, List.pmap, List.filterMap, List.flatMap, List.map,
+    List.flatten, List.mapM, assignedNames, Bool.and_true, Bool.true_and, Bool.or_false,
+    Bool.not_false, Id.run, Pure.pure, show sourceIdentifier `Input = true from rfl,
+    show sourceIdentifier `Out = true from rfl, show sourceIdentifier `OutScale = true from rfl,
+    show sourceValueName `T.bfloat16 = true from rfl,
+    show sourceValueName `T.float32 = true from rfl]
+  with_unfolding_all rfl
+
+theorem k8QuantNegNoFp8MaxInvBound_accepted (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantNegNoFp8MaxInvBound m n numGroups fp8Gsize gridM scaleRows).accepted = Bool.true := by
+  have htma : (k8QuantNegNoFp8MaxInvBound m n numGroups fp8Gsize gridM scaleRows).tmaSourcesAccepted = true := by
+    apply tma_direct_of_no_copy _ _ rfl rfl; simp [k8QuantNegNoFp8MaxInvBody, hasCopy]
+  have hnc : (k8QuantNegNoFp8MaxInvBound m n numGroups fp8Gsize gridM scaleRows).noncoherentLoadsAccepted = true :=
+    noncoherentLoadsAccepted_tileLang _ rfl
+  have h1 : launchOK .tileLang []
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegNoFp8MaxInvBody m fp8Gsize)) = true := by
+    simp only [k8QuantNegNoFp8MaxInvBody, launchOK, statementOK, topAllocationOK, placeOK,
+      valueOK, argOK, indexOK, callAllowed_alloc_frag_1d_f32, callAllowed_parallel_1d,
+      valueOK_lt_row, valueOK_mul_g, valueOK_mul_g1, valueOK_add_mul_g_j,
+      List.length, List.all, List.attach, List.attachWith, List.pmap, Bool.and_true, Bool.true_and]
+    with_unfolding_all rfl
+  have hno : stmtCallsEmpty
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegNoFp8MaxInvBody m fp8Gsize)) = false := by
+    simp [k8QuantNegNoFp8MaxInvBody, stmtCallsEmpty, callsEmpty, argCallsEmpty, indexCallsEmpty]
+  have hasg : assignedNames
+      (.kernel [.pos (.integer gridM), .pos (.integer numGroups), .keyword `threads (.integer 128)]
+        [`row, `g] (k8QuantNegNoFp8MaxInvBody m fp8Gsize)) =
+      [`row, `g, `group_frag, `absmax_frag, `scale, `j] := by
+    simp [k8QuantNegNoFp8MaxInvBody, assignedNames]
+  unfold Program.accepted
+  rw [htma, hnc]
+  simp only [k8QuantNegNoFp8MaxInvBound, k8QuantNegNoFp8MaxInvKernel, optionsOK, parametersOK,
+    directOK, staticOK, valueOK, argOK, callAllowed_empty_2d_f32, h1, hno, hasg, stmtCallsEmpty,
+    callsEmpty, argCallsEmpty, List.takeWhile, List.length, List.drop, List.all, List.any,
+    List.attach, List.attachWith, List.pmap, List.filterMap, List.flatMap, List.map, List.flatten,
+    List.mapM, assignedNames, Bool.and_true, Bool.true_and, Bool.or_false, Bool.not_false,
+    Id.run, Pure.pure, show sourceIdentifier `Input = true from rfl,
+    show sourceIdentifier `Out = true from rfl, show sourceIdentifier `OutScale = true from rfl,
+    show sourceValueName `T.bfloat16 = true from rfl,
+    show sourceValueName `T.float32 = true from rfl]
+  with_unfolding_all rfl
+
 theorem k9DequantBound_accepted (m n numGroups fp8Gsize : Nat) :
     (k9DequantBound m n numGroups fp8Gsize).accepted = Bool.true := by
   have htma : (k9DequantBound m n numGroups fp8Gsize).tmaSourcesAccepted = true := by
@@ -736,6 +1125,15 @@ theorem k7GatherIndexNegDropRowStartBound_fastMath (total topk rowStart rowEnd o
 theorem k7GatherIndexNegNoTopkDivBound_fastMath (total rowStart rowEnd outLen : Nat) :
     (k7GatherIndexNegNoTopkDivBound total rowStart rowEnd outLen).fastMath = some Bool.false := rfl
 
+theorem k8QuantBound_fastMath (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantBound m n numGroups fp8Gsize gridM scaleRows).fastMath = some Bool.false := rfl
+
+theorem k8QuantNegDropScaleRowGuardBound_fastMath (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantNegDropScaleRowGuardBound m n numGroups fp8Gsize gridM scaleRows).fastMath = some Bool.false := rfl
+
+theorem k8QuantNegNoFp8MaxInvBound_fastMath (m n numGroups fp8Gsize gridM scaleRows : Nat) :
+    (k8QuantNegNoFp8MaxInvBound m n numGroups fp8Gsize gridM scaleRows).fastMath = some Bool.false := rfl
+
 theorem k9DequantBound_fastMath (m n numGroups fp8Gsize : Nat) :
     (k9DequantBound m n numGroups fp8Gsize).fastMath = some Bool.false := rfl
 
@@ -750,20 +1148,30 @@ theorem k9DequantNegNoScaleBound_fastMath (m n numGroups : Nat) :
 #axiomsClean k7GatherIndexKernel_bind
 #axiomsClean k7GatherIndexNegDropRowStartKernel_bind
 #axiomsClean k7GatherIndexNegNoTopkDivKernel_bind
+#axiomsClean k8QuantKernel_bind
+#axiomsClean k8QuantNegDropScaleRowGuardKernel_bind
+#axiomsClean k8QuantNegNoFp8MaxInvKernel_bind
 #axiomsClean k9DequantKernel_bind
 #axiomsClean k9DequantNegWrongGroupKernel_bind
 #axiomsClean k9DequantNegNoScaleKernel_bind
 #axiomsClean k5CeilDivKernel_accepted
 #axiomsClean k7GatherIndexKernel_accepted
+#axiomsClean k8QuantKernel_accepted
+#axiomsClean k8QuantNegDropScaleRowGuardKernel_accepted
+#axiomsClean k8QuantNegNoFp8MaxInvKernel_accepted
 #axiomsClean k9DequantKernel_accepted
 #axiomsClean k5CeilDivKernel_noncoherentLoadsAccepted
 #axiomsClean k7GatherIndexKernel_noncoherentLoadsAccepted
+#axiomsClean k8QuantKernel_noncoherentLoadsAccepted
 #axiomsClean k9DequantKernel_noncoherentLoadsAccepted
 #axiomsClean k5CeilDivBound_accepted
 #axiomsClean k5CeilDivNegOffByOneBound_accepted
 #axiomsClean k7GatherIndexBound_accepted
 #axiomsClean k7GatherIndexNegDropRowStartBound_accepted
 #axiomsClean k7GatherIndexNegNoTopkDivBound_accepted
+#axiomsClean k8QuantBound_accepted
+#axiomsClean k8QuantNegDropScaleRowGuardBound_accepted
+#axiomsClean k8QuantNegNoFp8MaxInvBound_accepted
 #axiomsClean k9DequantBound_accepted
 #axiomsClean k9DequantNegWrongGroupBound_accepted
 #axiomsClean k9DequantNegNoScaleBound_accepted
@@ -779,6 +1187,12 @@ info: Trust assumptions used by k7GatherIndexBound_accepted:
   none
 -/
 #guard_msgs in #print_trust_assumptions k7GatherIndexBound_accepted
+
+/--
+info: Trust assumptions used by k8QuantBound_accepted:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k8QuantBound_accepted
 
 /--
 info: Trust assumptions used by k9DequantBound_accepted:

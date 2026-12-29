@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""SHA-256 + AST source-correspondence and typed round-trip check for T04_local K5/K7/K9 (#2587 Part 3B).
+"""SHA-256 + AST source-correspondence and typed round-trip check for T04_local K5/K7/K8/K9 (#2587).
 
 Modes:
-- Default: verifies SHA-256 pins of `k5_ceil_div.py`, `k7_gather_index.py`, and `k9_dequant.py`,
-  checks that all 8 `@tilelang.jit` functions disable fast math (`TL_ENABLE_FAST_MATH: False`),
-  and verifies AST-for-AST equality against the 8 `tilelang { ... }` quotations in `Kernels.lean`.
-- `--self-test`: runs all default checks plus 7 targeted negative mutations (SHA-256 tamper,
-  fast-math toggle, K5 off-by-one, K7 dropped `ROW_START`, K7 dropped `// TOPK`, K9 wrong group,
+- Default: verifies SHA-256 pins of `k5_ceil_div.py`, `k7_gather_index.py`, `k8_quant.py`, and
+  `k9_dequant.py`, checks that all 11 `@tilelang.jit` functions disable fast math
+  (`TL_ENABLE_FAST_MATH: False`), and verifies AST-for-AST equality against the 11
+  `tilelang { ... }` quotations in `Kernels.lean`.
+- `--self-test`: runs all default checks plus 10 targeted negative mutations (SHA-256 tamper,
+  fast-math toggle, K5 off-by-one, K7 dropped `ROW_START`, K7 dropped `// TOPK`, K8 dropped
+  `OutScale` row guard, K8 dropped `1.0 / 448.0`, K8 altered `448.0` constant, K9 wrong group,
   and K9 dropped scale).
 - `--typed`: runs `lake env lean --run` over a temporary script importing
   `bench.tilelang.tutorials.T04_local.Kernels`, verifying typed AST round-trip and specialized
@@ -37,6 +39,7 @@ KERNELS_LEAN = HERE / "Kernels.lean"
 SOURCE_PINS: dict[str, str] = {
     "k5_ceil_div.py": "a689145f460850405cf23bf1211d0e543a0d21024b15ab69eaabfab7209a08ca",
     "k7_gather_index.py": "dcaba612d3f972e6de0f5224e3a219d38d56d7ef5d0cef2c9c43c47e38806057",
+    "k8_quant.py": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
     "k9_dequant.py": "333d5475cdee4e962d2352dcb8ff7cd77b50441be148a8d3009d919502a0f1ad",
 }
 
@@ -46,6 +49,9 @@ EXPECTED_KERNELS: tuple[tuple[str, str, str], ...] = (
     ("k7GatherIndexKernel", "k7_gather_index.py", "gather_index_kernel"),
     ("k7GatherIndexNegDropRowStartKernel", "k7_gather_index.py", "gather_index_neg_drop_row_start"),
     ("k7GatherIndexNegNoTopkDivKernel", "k7_gather_index.py", "gather_index_neg_no_topk_div"),
+    ("k8QuantKernel", "k8_quant.py", "quant_kernel"),
+    ("k8QuantNegDropScaleRowGuardKernel", "k8_quant.py", "quant_neg_drop_scale_row_guard"),
+    ("k8QuantNegNoFp8MaxInvKernel", "k8_quant.py", "quant_neg_no_fp8_max_inv"),
     ("k9DequantKernel", "k9_dequant.py", "dequant_kernel"),
     ("k9DequantNegWrongGroupKernel", "k9_dequant.py", "dequant_neg_wrong_group"),
     ("k9DequantNegNoScaleKernel", "k9_dequant.py", "dequant_neg_no_scale"),
@@ -204,10 +210,46 @@ def run_self_test() -> None:
             "                GatherIndex[s - ROW_START] = offset",
         ),
         (
+            "k8_quant.py",
+            "k8 drop OutScale row guard",
+            "        if row < M:\n            OutScale[row, g] = scale",
+            "        OutScale[row, g] = scale",
+        ),
+        (
+            "k8_quant.py",
+            "k8 drop FP8_MAX_INV factor",
+            "        scale = absmax_frag[0] * (1.0 / 448.0)",
+            "        scale = absmax_frag[0]",
+        ),
+        (
+            "k8_quant.py",
+            "k8 alter 448.0 constant",
+            "        scale = absmax_frag[0] * (1.0 / 448.0)",
+            "        scale = absmax_frag[0] * (1.0 / 240.0)",
+        ),
+        (
             "k9_dequant.py",
             "k9 wrong scale group index 0",
             "        scale = Scales[m, n // FP8_GSIZE]",
             "        scale = Scales[m, 0]",
+        ),
+        (
+            "k8_quant.py",
+            "k8 drop OutScale row guard",
+            "        if row < M:\n            OutScale[row, g] = scale",
+            "        OutScale[row, g] = scale",
+        ),
+        (
+            "k8_quant.py",
+            "k8 drop FP8_MAX_INV factor",
+            "        scale = absmax_frag[0] * (1.0 / 448.0)",
+            "        scale = absmax_frag[0]",
+        ),
+        (
+            "k8_quant.py",
+            "k8 alter 448.0 constant",
+            "        scale = absmax_frag[0] * (1.0 / 448.0)",
+            "        scale = absmax_frag[0] * (1.0 / 240.0)",
         ),
         (
             "k9_dequant.py",
@@ -366,6 +408,12 @@ def main : IO Unit := do
       [(`TOTAL, .integer 6), (`TOPK, .integer 2), (`ROW_START, .integer 2), (`ROW_END, .integer 5), (`OUT_LEN, .integer 3)],
     inspectBound "k7GatherIndexNegNoTopkDivKernel" k7GatherIndexNegNoTopkDivKernel
       [(`TOTAL, .integer 6), (`TOPK, .integer 2), (`ROW_START, .integer 2), (`ROW_END, .integer 5), (`OUT_LEN, .integer 3)],
+    inspectBound "k8QuantKernel" k8QuantKernel
+      [(`M, .integer 2), (`N, .integer 4), (`NUM_GROUPS, .integer 2), (`FP8_GSIZE, .integer 2), (`GRID_M, .integer 3), (`SCALE_ROWS, .integer 3)],
+    inspectBound "k8QuantNegDropScaleRowGuardKernel" k8QuantNegDropScaleRowGuardKernel
+      [(`M, .integer 2), (`N, .integer 4), (`NUM_GROUPS, .integer 2), (`FP8_GSIZE, .integer 2), (`GRID_M, .integer 3), (`SCALE_ROWS, .integer 3)],
+    inspectBound "k8QuantNegNoFp8MaxInvKernel" k8QuantNegNoFp8MaxInvKernel
+      [(`M, .integer 2), (`N, .integer 4), (`NUM_GROUPS, .integer 2), (`FP8_GSIZE, .integer 2), (`GRID_M, .integer 3), (`SCALE_ROWS, .integer 3)],
     inspectBound "k9DequantKernel" k9DequantKernel
       [(`M, .integer 2), (`N, .integer 4), (`NUM_GROUPS, .integer 2), (`FP8_GSIZE, .integer 2)],
     inspectBound "k9DequantNegWrongGroupKernel" k9DequantNegWrongGroupKernel
