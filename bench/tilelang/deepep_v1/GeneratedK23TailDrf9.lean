@@ -449,4 +449,326 @@ theorem walk_pinP (hA : NoPinBind P L) (layout : Addr → Option Frontend.Signal
 
 end
 
+
+/-! ## Part 2: a `StoreHome` frame invariant kept by every walk, whatever the code names
+
+`ColOK` (round 28) is one instance: a name outside a list is bound only to buffers outside some
+regions. `walk_keep98` keeps every `StoreHome N Q` along a walk, with no premise on the code: steps
+and calls bind no buffer, loop scopes are dropped on exit, and an allocation binds its own region,
+whose base `hA` puts in `Q`. -/
+
+/-- Round 98. The frame binds the names of `N` only to buffers with a base in `Q`. -/
+def SH98 (N : List Name) (Q : Addr → Prop) (f : Expr.Frame) : Prop := StoreHome N Q f.names
+
+/-- Round 98. Every allocation of `ctx` has its base in `Q`, whatever region name storage gives it. -/
+def AllocQ98 (ctx : Worker) (Q : Addr → Prop) : Prop :=
+  ∀ a ∈ ctx.allocs, ∀ rg, Q { a.addr ctx.cta (ctx.tid.getD 0) 0 with region := rg }
+
+section
+variable {N : List Name} {Q : Addr → Prop} {ctx : Worker} {lib : Ops.Library}
+
+theorem stepFx_keep98 (s : Statement) : FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (stepFx s) where
+  keeps f f' h hr := by
+    obtain ⟨ns, w, rfl, -, -, hn⟩ := (Expr.step_congr f f.memory s (fun _ _ => rfl)).2.2 f' hr
+    exact fun n r hm hnN => h n r (hn n r hm) hnN
+  writes _ _ _ _ := trivial
+
+open private allocate_shape from VeriTile.TileLang.Exec.Footprint in
+theorem allocFx_keep98 (hA : AllocQ98 ctx Q) (a : Allocation) (ha : a ∈ ctx.allocs) :
+    FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (allocFx ctx a) where
+  keeps f f' h hr := by
+    obtain ⟨-, hn⟩ := allocate_shape ctx f f' a hr
+    intro n r hmr hnN
+    rcases hn n r hmr with hmr | hb
+    · exact h n r hmr hnN
+    · rw [hb]; exact hA a ha _
+  writes _ _ _ _ := trivial
+
+theorem invokeFx_keep98 (n : Name) (args : List Argument) :
+    FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (invokeFx ctx (.invoke n args) lib) where
+  keeps f f' h hr := by
+    simp only [invokeFx, applyContract] at hr
+    obtain ⟨k, -, hr⟩ := Expr.bind_ok hr
+    split at hr <;> cases hr
+    exact h
+  writes _ _ _ _ := trivial
+
+theorem scope_keep98 (bs : List (Name × Expr.Scalar)) (body : Fx) :
+    FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (Fx.scope bs body) where
+  keeps f f' h hr := by
+    obtain ⟨g, -, hr⟩ := Expr.bind_ok hr
+    cases hr; exact h
+  writes _ _ _ _ := trivial
+
+mutual
+/-- CANDIDATE (round 98). **Every statement keeps `StoreHome N Q`** when the allocations lie in `Q`. -/
+theorem stmtFx_keep98 (hA : AllocQ98 ctx Q) :
+    ∀ (s : Statement), FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (stmtFx ctx s lib)
+  | .assign dst x => by
+    cases dst <;> cases x
+    all_goals first
+      | exact stepFx_keep98 _
+      | (simp only [stmtFx]
+         split
+         · rename_i a ha
+           exact allocFx_keep98 hA a (List.mem_of_find?_eq_some ha)
+         · exact stepFx_keep98 _)
+  | .annotate .. => stepFx_keep98 _
+  | .update .. => stepFx_keep98 _
+  | .invoke n args => invokeFx_keep98 n args
+  | .ret .. => stepFx_keep98 _
+  | .kernel .. => stepFx_keep98 _
+  | .role .. => stepFx_keep98 _
+  | .assertStatic .. => stepFx_keep98 _
+  | .breakLoop => stepFx_keep98 _
+  | .continueLoop => stepFx_keep98 _
+  | .whileLoop cv code => FxPin.counter (stmtsFx_keep98 hA code) cv code
+  | .branch c yes no => by
+    refine FxPin.cond fun _ r _ _ => FxPin.mono ?_ (fun _ h => h.1) (fun _ h => h)
+    cases r with
+    | boolean b =>
+      cases b
+      · exact stmtsFx_keep98 hA no
+      · exact stmtsFx_keep98 hA yes
+    | _ => exact FxPin.fail _
+  | .loop bs iter args code => by
+    simp only [stmtFx]
+    split
+    · exact FxPin.cond fun f plan _ hf => FxPin.mono
+        (FxPin.iter plan fun b _ => scope_keep98 b _) (fun _ h => h.1) (fun _ h => h)
+    · exact FxPin.fail _
+
+theorem stmtsFx_keep98 (hA : AllocQ98 ctx Q) :
+    ∀ (ss : List Statement), FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (stmtsFx ctx ss lib)
+  | [] => FxPin.ok fun _ h => h
+  | s :: ss => FxPin.seq (stmtFx_keep98 hA s) (stmtsFx_keep98 hA ss)
+end
+
+open private store from VeriTile.TileLang.Scale.Cursor in
+theorem writeback_keep98 (pending : Option LocalWord) :
+    FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (LocalWord.writeback ctx pending) := by
+  unfold LocalWord.writeback
+  split
+  · exact FxPin.ok fun _ h => h
+  split
+  · split
+    · exact ⟨fun f f' h hr => (by cases hr; exact h), fun _ _ _ _ => trivial⟩
+    · exact FxPin.fail _
+  · exact FxPin.fail _
+
+theorem flat_keep98 (hA : AllocQ98 ctx Q) (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) :
+    WalkPin (SH98 N Q) (SH98 N Q) (fun _ => True) (Nested.flat ctx layout p lib) := by
+  have h : FxPin (SH98 N Q) (SH98 N Q) (fun _ => True) (p.checkedEffect ctx layout lib) := by
+    unfold Cursor.checkedEffect Cursor.effect
+    refine FxPin.seq ?_ (FxPin.cond fun _ _ _ _ => FxPin.ok fun _ h => h.1)
+    split
+    · exact FxPin.fail _
+    · exact FxPin.seq (writeback_keep98 _) (stmtsFx_keep98 hA _)
+  refine ⟨fun f f' hs hr => ?_, h.writes⟩
+  obtain ⟨g, hg, rfl⟩ := Walk.map_ok hr
+  obtain ⟨g₀, hg₀, rfl⟩ := Walk.map_ok hg
+  exact h.keeps f g₀ hs hg₀
+
+theorem scopeW_keep98 {O : Expr.Frame → Prop} {i : Name} {v : Nat} {W : Walk}
+    {κ : Expr.Frame → List Statement → Walk} (hκ : ∀ g r, WalkPin (SH98 N Q) O (fun _ => True) (κ g r)) :
+    WalkPin (SH98 N Q) O (fun _ => True) (Unroll.scopeW i v W κ) where
+  keeps f f' h hr := by
+    obtain ⟨fr, hfr, rfl⟩ := Walk.map_ok hr
+    obtain ⟨gr, -, hk⟩ := Expr.bind_ok hfr
+    exact (hκ gr.1 gr.2).keeps { f with memory := gr.1.memory } fr.1 h
+      (by show Prod.fst <$> _ = _; rw [hk]; rfl)
+  writes _ _ _ _ := trivial
+
+theorem dynK_keep98 {signals : List Name} {chk : List Statement → Expr.Frame → Except String Unit}
+    {i : Name} {B : List Statement} {Wb : Walk} {after : List Statement} {K : Walk}
+    (hK : WalkPin (SH98 N Q) (SH98 N Q) (fun _ => True) K) :
+    ∀ vs, WalkPin (SH98 N Q) (SH98 N Q) (fun _ => True) (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => scopeW_keep98 fun g r => by
+      cases r with
+      | nil => exact dynK_keep98 hK vs
+      | cons t S =>
+        simp only [Unroll.iterCont]
+        split
+        · exact WalkPin.cond fun _ _ _ _ => WalkPin.leaf (fun _ h => h.1) _ _
+        · exact WalkPin.fail _
+
+/-- CANDIDATE (round 98). **Every walk keeps `StoreHome N Q`** when the allocations lie in `Q`, with
+no premise on the cursor's code. -/
+theorem walk_keep98 (hA : AllocQ98 ctx Q) (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Cursor) :
+    WalkPin (SH98 N Q) (SH98 N Q) (fun _ => True) (Unroll.walk ctx layout p lib) := by
+  unfold Unroll.walk
+  split
+  · refine WalkPin.seq (writeback_keep98 _) ?_
+    refine Unroll.walkL_rec ctx p.signals (Unroll.check ctx layout p) lib
+      (fun W _ => WalkPin (SH98 N Q) (SH98 N Q) (fun _ => True) W)
+      (fun s after _ => WalkPin.leaf (fun _ h => h) _ _)
+      (fun e _ => WalkPin.fail e)
+      (fun s _ _ hK => WalkPin.seq (stmtFx_keep98 hA s) hK)
+      (fun c yes no after K k hb hv hP => ?_)
+      (fun s after K l i B hd hK hB => WalkPin.cond fun f vs _ hvs =>
+        WalkPin.mono (dynK_keep98 hK vs) (fun _ h => h.1) (fun _ h => h))
+      (WalkPin.leaf (fun _ h => h) _ _) p.todo [] _ (WalkPin.leaf (fun _ h => h) _ _)
+    refine WalkPin.cond fun _ v _ _ => WalkPin.mono ?_ (fun _ h => h.1) (fun _ h => h)
+    by_cases hv' : ∃ b : Bool, v = .boolean b
+    · obtain ⟨b, rfl⟩ := hv'
+      rw [hb]
+      exact hP b
+    · rw [hv v fun b h => hv' ⟨b, h⟩]
+      exact WalkPin.fail _
+  · exact flat_keep98 hA layout p
+
+theorem walk_keepsRun98 (hA : AllocQ98 ctx Q) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Cursor) (hs : StoreHome N Q p.names) {σ : DistState} {fr : Expr.Frame × List Statement}
+    (hr : (Unroll.walk ctx layout p lib).run (p.frame σ) = .ok fr) : StoreHome N Q fr.1.names :=
+  (walk_keep98 (N := N) hA layout p).keeps (p.frame σ) fr.1 hs (by show Prod.fst <$> _ = _; rw [hr]; rfl)
+
+end
+
+/-! ### Along every run of a K23 thread -/
+
+/-- Round 98. `StoreHome N Q` at a program state: at a ready cursor and at every continuation of a
+waiting group. -/
+def CurSH98 (N : List Name) (Q : Addr → Prop) : VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → StoreHome N Q p.names
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → StoreHome N Q p.names
+
+theorem genK23_next_SH98 (plan : Ops.FillPlan) (N E C T r bx tx : Nat) {NN : List Name} {Q : Addr → Prop}
+    (hA : AllocQ98 (genArgs N E C T r bx tx).worker Q) {p : Cursor} (σ : DistState)
+    (hc : NCL p.todo) (hi : StoreHome NN Q p.names) :
+    Cursor.Conts (fun q => StoreHome NN Q q.names) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    have hs : StoreHome NN Q fr.1.names := walk_keepsRun98 hA _ p hi hr
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hc' : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have hn := Unroll.cutIn_names (rest_namesCut (walk_clean _ p hc (p.frame σ) fr.1 fr.2 hr)) hc'
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact fun vs q hq => (hn vs q hq).storeHome hs
+
+/-- CANDIDATE (round 98). **A `StoreHome` invariant along every run of a K23 thread**: if the start
+cursor satisfies `StoreHome NN Q` and the thread's allocations lie in `Q`, every reachable state
+does. -/
+theorem genK23_reachSH98 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {NN : List Name} {Q : Addr → Prop} (hA : AllocQ98 (genArgs N E C T r bx tx).worker Q)
+    (h0 : ∀ p, (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p) →
+      StoreHome NN Q p.names)
+    {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) : CurSH98 NN Q c := by
+  induction h with
+  | start h => intro p hp; subst hp; exact h0 p h
+  | @next pc σ c hpc hc ih =>
+    have hC := genK23_reach_clean plan env σ₀ hN hr hbx htx hpc
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_SH98 plan N E C T r bx tx hA σ (hC p rfl) (ih p rfl)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+
+/-! ### The K23 instances: names outside `k23ShN` -/
+
+/-- Round 98. The names of `N0` outside `k23ShN`. -/
+def k23N1 : List Name := N0.filter fun n => !k23ShN.contains n
+
+/-- Round 98. The names of the four `k23RO` buffers. -/
+def k23RON : List Name := [`num_tokens_per_rank, `num_tokens_per_expert, `per_expert_buffer, `barrier_signal]
+
+/-- Round 98. The names of `k23N1` that are not `k23RO` buffers. -/
+def k23S1 : List Name := k23N1.filter fun n => !k23RON.contains n
+
+/-- Round 98. A local cell of thread `tx` of CTA `(r, bx)`, or a cell of a `k23RO` buffer of rank `r`. -/
+def k23QA (r bx tx : Nat) (p : Addr) : Prop := LocT r bx tx p ∨ (p.space = .global r ∧ p.region ∈ k23RO)
+
+theorem k23QA_closed (r bx tx : Nat) : BaseClosed (k23QA r bx tx) := by
+  rintro p q hs hr (h | ⟨h1, h2⟩)
+  · exact .inl (by unfold LocT at h ⊢; rw [hs]; exact h)
+  · exact .inr ⟨hs.trans h1, hr ▸ h2⟩
+
+theorem allocQ_locT98 (N E C T r bx tx : Nat) : AllocQ98 (genArgs N E C T r bx tx).worker (LocT r bx tx) :=
+  fun a ha _ => genK23_alloc_locT N E C T r bx tx a ha 0
+
+theorem allocQ_QA98 (N E C T r bx tx : Nat) : AllocQ98 (genArgs N E C T r bx tx).worker (k23QA r bx tx) :=
+  fun a ha _ => .inl (genK23_alloc_locT N E C T r bx tx a ha 0)
+
+/-- Round 98. **The start frame binds the names of `k23N1` only to `k23RO` buffers of rank `r`**
+(and `k23S1` to none): the exchange names and the other tensors are not in `k23N1`. -/
+theorem genK23_start_SH98 {N E C T r bx tx : Nat} {σ₀ : DistState} {fr : Expr.Frame}
+    (h : (genArgs N E C T r bx tx).toExecFrame σ₀ none = .ok fr) :
+    StoreHome k23N1 (k23QA r bx tx) (wFrame r bx tx fr).names ∧
+      StoreHome k23S1 (LocT r bx tx) (wFrame r bx tx fr).names := by
+  have key : ∀ n reg, (n, Expr.Scalar.region reg) ∈ (wFrame r bx tx fr).names →
+      (n ∉ k23N1) ∨ (n ∉ k23S1 ∧ reg.base.space = .global r ∧ reg.base.region ∈ k23RO) := by
+    intro n reg hm
+    rcases List.mem_append.1 hm with hm | hm
+    · simp only [wxs, WarpShuffle.bindings, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+        List.not_mem_nil, or_false] at hm
+      rcases hm with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> exact .inl (by decide +kernel)
+    · unfold ScaleArgs.toExecFrame at h
+      split at h
+      · cases h
+      split at h
+      · cases h
+      cases h
+      rcases List.mem_append.1 hm with hm | hm
+      · have := (List.of_mem_zip hm).2
+        simp at this
+      · simp only [genArgs, tensors, List.mem_cons, Prod.mk.injEq, Expr.Scalar.region.injEq,
+          List.not_mem_nil, or_false] at hm
+        rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+            ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+            ⟨rfl, rfl⟩
+        all_goals first
+          | exact .inl (by decide +kernel)
+          | exact .inr ⟨by decide +kernel, by simp [view], by simp [view, k23RO]⟩
+  refine ⟨fun n reg hm hn => ?_, fun n reg hm hn => ?_⟩
+  · rcases key n reg hm with h1 | ⟨-, h2, h3⟩
+    · exact absurd hn h1
+    · exact .inr ⟨h2, h3⟩
+  · have hn1 : n ∈ k23N1 := List.mem_of_mem_filter hn
+    rcases key n reg hm with h1 | ⟨h1, -⟩
+    · exact absurd hn1 h1
+    · exact absurd hn h1
+
+/-- CANDIDATE (round 98). **The alias invariant of K23 along every run** (the `ColOK`-style part):
+at every reachable state of thread `tx` of CTA `(r, bx)`, every cursor binds a name of `N0` outside
+`k23ShN` only to a local cell of the thread or a `k23RO` buffer of rank `r`, and one that is not a
+`k23RO` name only to a local cell. In particular no name outside `k23ShN` is bound to a `k23ShN`
+buffer. -/
+theorem genK23_reach_SH98 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) :
+    CurSH98 k23N1 (k23QA r bx tx) c ∧ CurSH98 k23S1 (LocT r bx tx) c :=
+  ⟨genK23_reachSH98 plan env σ₀ hN hr hbx htx (allocQ_QA98 N E C T r bx tx)
+      (fun p hp => by
+        obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hp
+        exact (genK23_start_SH98 hf).1) h,
+    genK23_reachSH98 plan env σ₀ hN hr hbx htx (allocQ_locT98 N E C T r bx tx)
+      (fun p hp => by
+        obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx hp
+        exact (genK23_start_SH98 hf).2) h⟩
+
 end VeriTile.Bench.DeepEP.GeneratedK23
