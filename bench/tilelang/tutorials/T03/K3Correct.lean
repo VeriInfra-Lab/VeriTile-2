@@ -1200,6 +1200,7 @@ private theorem k3_stage_init_waiter_active (stScope waitScope waitSem : String)
     rw [hrest, hag]
     dsimp only [Nested.resume, p, tail, k3InitCur, fAct]
     rw [Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by simp [k3WaitStmt] at h)]
+    dsimp only [Cursor.resolveCut, k3WaitStmt, Cursor.start]
     change (k3WaitSyncArrCur r.val r.val t.val).resolveWait (k3Thread r.val r.val t.val) .eq _ k3SigRegion = _
     apply resolveWait_of_const_layout
     · rcases hwait with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;> (fin_cases r <;> fin_cases t <;> rfl')
@@ -1825,6 +1826,19 @@ private theorem k3Scope_load_cont (stScope : String) (r pid t : Fin 3) (j : Fin 
     refine ⟨hs'', ?_⟩
     simp only [hk, dif_pos hs'']
 
+private theorem fire_pending_eq {P : Type} {l : Launch P} {s : Machine} {em : Emission} {m' p' v}
+    (hf : Fire l s em m' p' v) (hni : ∀ tr, em.event ≠ .initiate tr) : p' = s.pending := by
+  cases hf with
+  | initiate => exact absurd rfl (hni _)
+  | _ => rfl
+
+private theorem not_inFlight_of_no_initiate {tr : Trace}
+    (h : ∀ x ∈ tr, ∀ tr', x.2 ≠ .initiate tr') (q : Addr) : ¬ InFlight tr q := by
+  rintro ⟨t, hpos, _⟩
+  have hz : tr.countP (fun x => decide (x.2 = .initiate t)) = 0 := by
+    rw [List.countP_eq_zero]; intro x hx; simp [h x hx t]
+  simp [Transfer.pending, hz] at hpos
+
 private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : String}
     {sm wm : Dist.Mode} (w : CellWrites) (init : DistState)
     (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
@@ -2087,10 +2101,7 @@ private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : Strin
       | cons _ _ _ hf rest =>
         cases rest with
         | nil =>
-          have hp : _ = [] := by
-            cases hf with
-            | initiate => exact absurd rfl (hni _)
-            | _ => exact inv.noPending
+          have hp := (fire_pending_eq hf hni).trans inv.noPending
           exact ⟨_, _, _, rfl, hp, rfl, rfl, hp, hf⟩
     -- Common invariant rebuild given `em`, `k + 1`, `final.mem` updates, and new cursor
     have rebuild : ∀ (em : Emission)
@@ -2237,7 +2248,7 @@ private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : Strin
             have hlt : 0 < (k3Events sm wm init r r t).length := by simp [k3Events, htr]
             have hget : (k3Events sm wm init r r t)[0] = ⟨k3Thread r.val r.val t.val, .wait (.word (flagAddr r.val t.val)) .eq 11 wm, .noValue⟩ := by
               simp [k3Events, htr]
-            obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp [SyncCut.half])
+            obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp)
             have hmemEq : final.mem = s.mem := by rw [hm']; cases hf; rfl
             obtain ⟨hs1, hs2, hs3⟩ := memUnchanged _ hhist hmemEq
               (fun src dst t' _ hne heq => absurd heq (hne_sd src dst t' hne))
@@ -2292,7 +2303,7 @@ private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : Strin
         have hget : (k3Events sm wm init r pid t)[2 * j.val] =
             ⟨k3Thread r.val pid.val t.val, .access .load (bufAddr r.val (r.val * 12 + (4 * t.val + j.val))) .plain, .noValue⟩ := by
           fin_cases j <;> (simp only [k3Events, hpr, ↓reduceIte]; split_ifs <;> rfl)
-        obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp [SyncCut.half])
+        obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp)
         have hmemEq : final.mem = s.mem := by rw [hm']; cases hf; rfl
         have hvEq : v = some (init.cell (bufAddr r.val (r.val * 12 + (4 * t.val + j.val)))) := by
           cases hf
@@ -2329,7 +2340,7 @@ private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : Strin
             ⟨k3Thread r.val pid.val t.val, .access .store (bufAddr pid.val (r.val * 12 + (4 * t.val + j.val))) .plain,
               .store (init.cell (bufAddr r.val (r.val * 12 + (4 * t.val + j.val))))⟩ := by
           fin_cases j <;> (simp only [k3Events, hpr, ↓reduceIte]; split_ifs <;> rfl)
-        obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp [SyncCut.half])
+        obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp)
         have hmemEq : final.mem = w.put s.mem (bufAddr pid.val (r.val * 12 + (4 * t.val + j.val)))
             (init.cell (bufAddr r.val (r.val * 12 + (4 * t.val + j.val)))) := by
           rw [hm']; cases hf; rfl
@@ -2461,7 +2472,7 @@ private theorem k3StateInv_step {p : Program} {stScope waitScope waitSem : Strin
             have hget : (k3Events sm wm init r pid 0)[10] =
                 ⟨k3Thread r.val pid.val 0, .access .store (flagAddr pid.val r.val) sm, .store (.of .nat 11)⟩ := by
               simp only [k3Events, hpr, ↓reduceIte, Fin.val_zero]; rfl
-            obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp [SyncCut.half])
+            obtain ⟨m', _, v, hm', _, rfl, hhist, hp, hf⟩ := fireSingle _ rfl rfl hlt hget rfl (by simp)
             have hmemEq : final.mem = w.put s.mem (flagAddr pid.val r.val) (.of .nat 11) := by
               rw [hm']; cases hf; rfl
             simp only [Fin.val_zero] at hhist hem
@@ -2659,25 +2670,47 @@ private theorem k3Events_arrivals_bound (sm wm : Dist.Mode) (init : DistState) (
   intro arrPos
   by_cases hc : c = k3PhaseObj r.val pid.val
   · subst hc
+    have htakeAll : ∀ {α : Type} (l : List α), l.length ≤ k → l.take k = l := fun l hl => List.take_of_length_le hl
     unfold k3Events arrPos
-    split_ifs with h1 h2 h3
-    all_goals (
-      have hk : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ 11 ≤ k := by omega
-      rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
-      all_goals try (simp [List.append_assoc, List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k3PhaseObj, Event.bump?]; done)
-      · have htake : ∀ {α : Type} (l : List α), l.length ≤ k → l.take k = l := fun l hl => List.take_of_length_le hl
-        rw [htake _ (by simp; omega)]
-        simp [List.append_assoc, List.cons_append, List.nil_append, SyncCut.half, k3PhaseObj, Event.bump?, show 0 < k by omega, show 1 < k by omega, show 8 < k by omega])
+    by_cases h1 : pid = r
+    · by_cases h2 : t = r
+      · simp only [h1, h2, ↓reduceIte, true_and]
+        rcases (show k = 0 ∨ 1 ≤ k by omega) with rfl | hge
+        · simp [List.take_zero]
+        · rcases (show k = 1 ∨ 2 ≤ k by omega) with rfl | hge2
+          · simp [List.take_succ_cons, List.take_zero, SyncCut.half, k3PhaseObj, Event.bump?]
+          · rw [htakeAll _ (by simp; omega)]
+            simp [SyncCut.half, k3PhaseObj, Event.bump?, show 0 < k by omega]
+      · simp only [h1, h2, ↓reduceIte, true_and]
+        rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ 3 ≤ k by omega) with rfl | rfl | rfl | hge
+        · simp [List.take_zero]
+        · simp [List.take_succ_cons, List.take_zero, SyncCut.half, k3PhaseObj, Event.bump?]
+        · simp [List.take_succ_cons, List.take_zero, SyncCut.half, k3PhaseObj, Event.bump?]
+        · rw [htakeAll _ (by simp; omega)]
+          simp [SyncCut.half, k3PhaseObj, Event.bump?, show 1 < k by omega]
+    · by_cases h3 : t.val = 0
+      · simp only [h1, h3, ↓reduceIte, true_and]
+        rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ 11 ≤ k by omega) with
+          rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+        all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k3PhaseObj, Event.bump?]; done)
+        rw [htakeAll _ (by simp; omega)]
+        simp [List.cons_append, List.nil_append, SyncCut.half, k3PhaseObj, Event.bump?, show 8 < k by omega]
+      · simp only [h1, h3, ↓reduceIte, true_and]
+        rcases (show k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ 10 ≤ k by omega) with
+          rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+        all_goals try (simp [List.cons_append, List.nil_append, List.take_zero, List.take_succ_cons, SyncCut.half, k3PhaseObj, Event.bump?]; done)
+        rw [htakeAll _ (by simp; omega)]
+        simp [List.cons_append, List.nil_append, SyncCut.half, k3PhaseObj, Event.bump?, show 8 < k by omega]
   · rw [if_neg (fun h => hc h.1)]
     rw [List.countP_eq_zero]
     intro em hmem
     have hmem' := List.mem_of_mem_take hmem
     unfold k3Events at hmem'
     split_ifs at hmem' <;>
-      (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+      (simp only [List.cons_append, List.nil_append, List.mem_cons,
         List.not_mem_nil, or_false] at hmem';
        rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-       simp [SyncCut.half, k3PhaseObj, Event.bump?, hc, Ne.symm hc])
+       (simp [SyncCut.half, Event.bump?]; try exact Ne.symm hc))
 
 private theorem k3_counter_value_eq_sum {stScope waitScope waitSem : String}
     {sm wm : Dist.Mode} {init : DistState} {s : Config K3PC}
@@ -2723,20 +2756,28 @@ private theorem k3_counter_value_eq_sum {stScope waitScope waitSem : String}
       | delivered _ _ _ => exact False.elim ho
       | issued a em =>
         rcases ho with ⟨hact, hbump⟩
-        simp only [List.filterMap_cons, Occurrence.event?, List.foldl_cons, Trace.arrivals, List.countP_cons]
+        have hfm : List.filterMap Occurrence.event? (.issued a em :: rest) =
+            (a, em.event) :: List.filterMap Occurrence.event? rest := by
+          simp [Occurrence.event?, hact]
+        have har : ∀ x, Trace.arrivals ((a, em.event) :: List.filterMap Occurrence.event? rest) x c =
+            Trace.arrivals (List.filterMap Occurrence.event? rest) x c +
+              if decide (a = x ∧ em.event.bump?.map Bump.counter = some c) then 1 else 0 := by
+          intro x; simp [Trace.arrivals, List.countP_cons]
+        rw [hfm, List.foldl_cons, har, har, har]
         cases hb : em.event.bump? with
         | none =>
-          simp only [hb, Option.map_none, reduceCtorEq, and_false, decide_false, Bool.false_eq_true,
+          simp only [Option.map_none, reduceCtorEq, and_false, decide_false, Bool.false_eq_true,
             ↓reduceIte, Nat.add_zero]
           exact ih hrest initV
         | some b =>
           by_cases hbc : b.counter = c
           · obtain ⟨hop, hamt, t, rfl⟩ := hbump b hb hbc
-            simp only [hb, hbc, ↓reduceIte, hop, hamt, SignalOp.apply, hact, Option.map_some, and_true]
+            have hstepV : b.op.apply initV b.amount = initV + 1 := by simp [hop, hamt, SignalOp.apply]
+            simp only [hbc, ↓reduceIte, hstepV, Option.map_some, and_true]
             rw [ih hrest (initV + 1)]
             fin_cases t <;> (simp [k3Thread_eq_iff]; omega)
-          · simp only [hb, hbc, ↓reduceIte, Option.map_some, and_false, decide_false, Bool.false_eq_true,
-              Nat.add_zero]
+          · simp only [hbc, ↓reduceIte, Option.map_some, Option.some.injEq, and_false,
+              decide_false, Bool.false_eq_true, Nat.add_zero]
             exact ih hrest initV
   apply hstep (s.history.take n)
   intro o ho
@@ -2757,12 +2798,12 @@ private theorem k3_counter_value_eq_sum {stScope waitScope waitSem : String}
     have hphaseEq : k3PhaseObj r'.val pid'.val = c → r' = r ∧ pid' = pid := by
       intro hpeq
       simp only [k3PhaseObj, c, SyncCut.phaseObject, Counter.phase.injEq, Cta.mk.injEq, List.cons.injEq, and_true] at hpeq
-      exact ⟨Fin.ext hpeq.1.1, Fin.ext hpeq.1.2⟩
+      exact ⟨Fin.ext hpeq.1, Fin.ext hpeq.2⟩
     split_ifs at hmem' <;>
-      (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+      (simp only [List.cons_append, List.nil_append, List.mem_cons,
         List.not_mem_nil, or_false] at hmem';
        rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-       simp only [SyncCut.half, Event.bump?, Option.some.injEq, reduceCtorEq] at hb;
+       simp only [SyncCut.half, ↓reduceIte, Event.bump?, Option.some.injEq, reduceCtorEq] at hb;
        subst hb; obtain ⟨rfl, rfl⟩ := hphaseEq hbc; exact ⟨rfl, rfl, t', rfl⟩)
 
 /-- **`RosterDiscipline`** holds on every reachable trace of `k3LaunchOf p w`! -/
@@ -2788,13 +2829,18 @@ private theorem k3StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
         have hrest := fun y hy => hh y (List.mem_cons_of_mem _ hy)
         have ho := hh o (List.mem_cons_self ..)
         cases o with
-        | segment _ _ _ =>
-          simp only [List.filterMap_cons, Occurrence.event?] at heq
+        | segment owner rd wr =>
+          have hfm : List.filterMap Occurrence.event? (.segment owner rd wr :: rest) =
+              List.filterMap Occurrence.event? rest := rfl
+          rw [hfm] at heq
           obtain ⟨idx, a, em, hi, hx, hpre⟩ := ih pre x post hrest heq
-          exact ⟨idx + 1, a, em, hi, hx, by simp [hpre]⟩
+          exact ⟨idx + 1, a, em, hi, hx, by simp [List.take_succ_cons, Occurrence.event?, hpre]⟩
         | delivered _ _ _ => exact False.elim ho
         | issued a em =>
-          simp only [List.filterMap_cons, Occurrence.event?, ho] at heq
+          have hfm : List.filterMap Occurrence.event? (.issued a em :: rest) =
+              (a, em.event) :: List.filterMap Occurrence.event? rest := by
+            simp [Occurrence.event?, ho]
+          rw [hfm] at heq
           cases pre with
           | nil =>
             simp only [List.nil_append, List.cons.injEq] at heq
@@ -2802,7 +2848,7 @@ private theorem k3StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
           | cons y pre' =>
             simp only [List.cons_append, List.cons.injEq] at heq
             obtain ⟨idx, b, em', hi, hx, hpre⟩ := ih pre' x post hrest heq.2
-            exact ⟨idx + 1, b, em', hi, hx, by simp [heq.1, hpre, ho]⟩
+            exact ⟨idx + 1, b, em', hi, hx, by simp [List.take_succ_cons, Occurrence.event?, ho, heq.1, hpre]⟩
     exact aux s.history pre x post (fun o ho => by
       have hs := inv.histShape o ho; cases o with | segment => trivial | issued => exact hs.1 | delivered => exact False.elim hs) heq
   intro pre x post heq c _
@@ -2811,20 +2857,20 @@ private theorem k3StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
   obtain ⟨_, r, pid, t, rfl⟩ := hsh
   obtain ⟨k, hkle, hem, _⟩ := inv.threadOk r pid t
   obtain ⟨hposLt, hposGet⟩ := agentEmissions_pos_of_getElem? hidx
-  let pos := (agentEmissions (k3Thread r.val pid.val t.val) (s.history.take idx)).length
+  obtain ⟨pos, hposDef⟩ : ∃ pos, pos = (agentEmissions (k3Thread r.val pid.val t.val) (s.history.take idx)).length := ⟨_, rfl⟩
   have hpreEm : agentEmissions (k3Thread r.val pid.val t.val) (s.history.take idx) =
       (k3Events sm wm init r pid t).take pos := by
     obtain ⟨m, hm, htake⟩ := agentEmissions_take_prefix (k3Thread r.val pid.val t.val) s.history idx
     have hmEq : m = pos := by
       have h1 := congrArg List.length htake
-      rw [List.length_take, Nat.min_eq_left hm] at h1; exact h1.symm
+      rw [List.length_take, Nat.min_eq_left hm, ← hposDef] at h1; exact h1.symm
     subst hmEq
     rw [htake, hem, List.take_take, Nat.min_eq_left]
-    rw [hem, List.length_take, Nat.min_eq_left hkle] at hposLt; omega
+    rw [hem, List.length_take, Nat.min_eq_left hkle, ← hposDef] at hposLt; omega
   have hposLtK : pos < k := by
-    rw [hem, List.length_take, Nat.min_eq_left hkle] at hposLt; exact hposLt
+    rw [hem, List.length_take, Nat.min_eq_left hkle, ← hposDef] at hposLt; exact hposLt
   have hgetEv : (k3Events sm wm init r pid t)[pos]? = some em := by
-    rw [hem, List.getElem?_take_of_lt hposLtK] at hposGet; exact hposGet
+    rw [hem, ← hposDef, List.getElem?_take_of_lt hposLtK] at hposGet; exact hposGet
   have hshTake : ∀ o ∈ s.history.take idx, match o with | .segment _ _ _ => True | .issued a em => em.actor = a | .delivered .. => False := by
     intro o ho; have hs := inv.histShape o (List.mem_of_mem_take ho)
     cases o with | segment => trivial | issued => exact hs.1 | delivered => exact False.elim hs
@@ -2841,18 +2887,37 @@ private theorem k3StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
     fin_cases t <;> simp
   constructor
   · intro b hb hbc
-    -- Identify `pos = arrPos`, `c = k3PhaseObj r pid`, `b = ⟨c, .add, 1, .atomic .cta .release⟩`
     have hcases : c = k3PhaseObj r.val pid.val ∧ pos = (if pid = r then (if t = r then 0 else 1) else 8) ∧
         b = ⟨c, .add, 1, .atomic .cta .release⟩ := by
+      have hpos : pos = 0 ∨ pos = 1 ∨ pos = 2 ∨ pos = 3 ∨ pos = 4 ∨ pos = 5 ∨ pos = 6 ∨
+          pos = 7 ∨ pos = 8 ∨ pos = 9 ∨ pos = 10 ∨ 11 ≤ pos := by omega
       unfold k3Events at hgetEv
-      split_ifs at hgetEv <;>
-        (match pos with
-          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 =>
-            simp only [List.append_assoc, List.cons_append, List.nil_append, List.getElem?_cons_zero,
-              List.getElem?_cons_succ, List.getElem?_nil, Option.some.injEq, reduceCtorEq] at hgetEv
-            subst hgetEv; simp only [SyncCut.half, Event.bump?, Option.some.injEq, reduceCtorEq] at hb
-            subst hb; exact ⟨hbc.symm, rfl, by rw [hbc]⟩
-          | _ + 11 => simp at hgetEv)
+      by_cases h1 : pid = r
+      · by_cases h2 : t = r
+        · simp only [h1, h2, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [SyncCut.half] at hgetEv; done)
+          all_goals (simp [SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+          simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, rfl, by rw [hbc]⟩
+        · simp only [h1, h2, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [SyncCut.half] at hgetEv; done)
+          all_goals (simp [SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+          simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, rfl, by rw [hbc]⟩
+      · by_cases h3 : t.val = 0
+        · simp only [h1, h3, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+          simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, rfl, by rw [hbc]⟩
+        · simp only [h1, h3, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp [Event.bump?] at hb; done))
+          simp [Event.bump?] at hb; subst hb; simp only at hbc; exact ⟨hbc.symm, rfl, by rw [hbc]⟩
     rcases hcases with ⟨rfl, hposEq, rfl⟩
     refine ⟨[k3Thread r.val pid.val 0, k3Thread r.val pid.val 1, k3Thread r.val pid.val 2],
       .atomic .cta .release, hrost, hnodup, rfl, hmemT, rfl, Or.inl ?_⟩
@@ -2860,23 +2925,41 @@ private theorem k3StateInv_rosterDiscipline {p : Program} {stScope waitScope wai
   · intro cmp n m members hev hrm
     have hcases : c = k3PhaseObj r.val pid.val ∧ pos = (if pid = r then (if t = r then 0 else 1) else 8) + 1 ∧
         cmp = .ge ∧ n = 3 := by
+      have hpos : pos = 0 ∨ pos = 1 ∨ pos = 2 ∨ pos = 3 ∨ pos = 4 ∨ pos = 5 ∨ pos = 6 ∨
+          pos = 7 ∨ pos = 8 ∨ pos = 9 ∨ pos = 10 ∨ 11 ≤ pos := by omega
       unfold k3Events at hgetEv
-      split_ifs at hgetEv <;>
-        (match pos with
-          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 =>
-            simp only [List.append_assoc, List.cons_append, List.nil_append, List.getElem?_cons_zero,
-              List.getElem?_cons_succ, List.getElem?_nil, Option.some.injEq, reduceCtorEq] at hgetEv
-            subst hgetEv
-            simp only [SyncCut.half, Event.wait.injEq, reduceCtorEq] at hev
-            all_goals first
-              | (rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩)
-              | (rcases hev with ⟨rfl, _, _, _⟩; simp [k3LaunchOf, k3Roster] at hrm)
-          | _ + 11 => simp at hgetEv)
+      by_cases h1 : pid = r
+      · by_cases h2 : t = r
+        · simp only [h1, h2, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [SyncCut.half] at hgetEv; done)
+          all_goals (simp [SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+          simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
+        · simp only [h1, h2, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [SyncCut.half] at hgetEv; done)
+          all_goals (simp [SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+          · simp at hev; rcases hev with ⟨rfl, _, _, _⟩; simp [k3LaunchOf, k3Roster] at hrm
+          · simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
+      · by_cases h3 : t.val = 0
+        · simp only [h1, h3, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+          simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
+        · simp only [h1, h3, ↓reduceIte] at hgetEv ⊢
+          rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+          all_goals try (rw [List.getElem?_eq_none (by simp; omega)] at hgetEv; cases hgetEv)
+          all_goals try (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; done)
+          all_goals (simp [List.cons_append, List.nil_append, SyncCut.half] at hgetEv; subst hgetEv; try (simp at hev; done))
+          simp at hev; rcases hev with ⟨rfl, rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
     rcases hcases with ⟨rfl, hposEq, rfl, rfl⟩
     rw [hrost] at hrm; cases hrm
     have harr1 : Trace.arrivals pre (k3Thread r.val pid.val t.val) (k3PhaseObj r.val pid.val) = 1 := by
       rw [harrPre, hposEq]; simp
-    exact ⟨hmemT, rfl, by omega, by simp [harr1]⟩
+    exact ⟨hmemT, rfl, by rw [harr1]; decide, by simp [harr1]⟩
 
 /-- **`SoundLaunch` for the shared-frontend K3 launch (`k3Launch w`):**
 unconditionally discharges all 7 `SoundLaunch` obligations including `RosterDiscipline` on the
@@ -2972,19 +3055,18 @@ private theorem k3_access_char {stScope waitScope waitSem : String} {sm wm : Dis
     unfold k3Events at hmem'
     split_ifs at hmem' with hpr htr ht0
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
-      rcases hmem' with rfl | rfl <;> simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc
+      rcases hmem' with rfl | rfl <;> simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
       rcases hmem' with rfl | rfl | rfl
       · simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
         rcases hacc with ⟨rfl, rfl, rfl⟩
         exact Or.inl ⟨hpr, htr, rfl, rfl, rfl⟩
-      · simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc
-      · simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc
-    · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+      · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
+      · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses] at hacc
+    · simp only [List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
       rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      all_goals try (simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc; done)
-      all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc;
-        rcases hacc with ⟨rfl, rfl, rfl⟩)
+      all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
+      all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
       · exact Or.inr (Or.inl ⟨hpr, rfl, rfl, 0, rfl⟩)
       · exact Or.inr (Or.inr (Or.inl ⟨hpr, rfl, rfl, 0, rfl⟩))
       · exact Or.inr (Or.inl ⟨hpr, rfl, rfl, 1, rfl⟩)
@@ -2994,11 +3076,10 @@ private theorem k3_access_char {stScope waitScope waitSem : String} {sm wm : Dis
       · exact Or.inr (Or.inl ⟨hpr, rfl, rfl, 3, rfl⟩)
       · exact Or.inr (Or.inr (Or.inl ⟨hpr, rfl, rfl, 3, rfl⟩))
       · exact Or.inr (Or.inr (Or.inr ⟨hpr, ht0, rfl, rfl, rfl⟩))
-    · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+    · simp only [List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
       rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      all_goals try (simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc; done)
-      all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc;
-        rcases hacc with ⟨rfl, rfl, rfl⟩)
+      all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
+      all_goals (simp only [Occurrence.access, Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc; rcases hacc with ⟨rfl, rfl, rfl⟩)
       · exact Or.inr (Or.inl ⟨hpr, rfl, rfl, 0, rfl⟩)
       · exact Or.inr (Or.inr (Or.inl ⟨hpr, rfl, rfl, 0, rfl⟩))
       · exact Or.inr (Or.inl ⟨hpr, rfl, rfl, 1, rfl⟩)
@@ -3022,13 +3103,10 @@ theorem k3_drf (w : CellWrites) (init : DistState) : DRF (k3Launch w) init := by
   all_goals try (simp [AccessKind.writes] at hwr; done)
   all_goals try (exact absurd heq (bufAddr_ne_flagAddr _ _ _ _))
   all_goals try (exact absurd heq.symm (bufAddr_ne_flagAddr _ _ _ _))
-  all_goals try (exact hnatom (by rw [ho1, ho2]; simp [Mode.AtomicFor, Scope.covers]))
-  · -- buf load (r1, p1, t1) vs buf store (r2, p2, t2): `r1 = p2` and `r1*12+... = r2*12+...` → `r1 = r2 = p2`, contradicts `p2 ≠ r2`!
-    rw [bufAddr_eq_iff] at heq; have hne2V : p2.val ≠ r2.val := fun h => hne2 (Fin.ext h); omega
-  · -- buf store (r1, p1, t1) vs buf load (r2, p2, t2): `p1 = r2` and `r1 = r2`, contradicts `p1 ≠ r1`!
-    rw [bufAddr_eq_iff] at heq; have hne1V : p1.val ≠ r1.val := fun h => hne1 (Fin.ext h); omega
-  · -- buf store vs buf store: same `(r, pid, t)` → PO!
-    rw [bufAddr_eq_iff] at heq
+  all_goals try (apply hnatom; rw [ho1, ho2]; simp [Mode.AtomicFor, Scope.covers]; done)
+  · rw [bufAddr_eq_iff] at heq; have hne2V : p2.val ≠ r2.val := fun h => hne2 (Fin.ext h); omega
+  · rw [bufAddr_eq_iff] at heq; have hne1V : p1.val ≠ r1.val := fun h => hne1 (Fin.ext h); omega
+  · rw [bufAddr_eq_iff] at heq
     have hsame : k3Thread r1.val p1.val t1.val = k3Thread r2.val p2.val t2.val := by
       rw [k3Thread_eq_iff]; omega
     rw [hsame] at hp1
@@ -3051,8 +3129,9 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
     (sm := .atomic .sys .release) (wm := .atomic .sys .acquire) w init
     k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) run
   have hnoInFlight : ∀ q, ¬ InFlight f.trace q := by
-    intro q hif
-    obtain ⟨t, _, _, hmem, _⟩ := hif
+    intro q
+    apply not_inFlight_of_no_initiate
+    intro ae hmem tr' heqTr
     simp only [Machine.trace, List.mem_filterMap] at hmem
     obtain ⟨o, ho, hev⟩ := hmem
     have hs := inv.histShape o ho
@@ -3066,13 +3145,14 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
         simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, ho, by simp⟩
       rw [hem] at hme
       have hme' := List.mem_of_mem_take hme
-      simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hev
+      simp only [Occurrence.event?, Option.some.injEq] at hev
+      rw [← hev] at heqTr
       unfold k3Events at hme'
       split_ifs at hme' <;>
-        (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+        (simp only [List.cons_append, List.nil_append, List.mem_cons,
           List.not_mem_nil, or_false] at hme';
          rcases hme' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-         simp [SyncCut.half] at hev)
+         simp [SyncCut.half] at heqTr)
   have hnoPF : ∀ x, ¬ PendingFence f.toMachine x := by
     rintro x (⟨old, ho, _⟩ | ⟨_, old, ho, _⟩) <;> rw [inv.noPending] at ho <;> cases ho
   rintro (⟨a, cursor, hat, hnostep, hbad⟩ | ⟨o, ho, _⟩)
@@ -3105,7 +3185,7 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
       have hok : (((k3Launch w).program (k3Thread r.val pid.val t.val)).segment
           (K3PC.mk (k3Thread r.val pid.val t.val) (.ok cur) hs)).run f.mem = some f.mem := by
         simp only [k3Launch, k3LaunchOf, k3ScopeProg, ↓reduceIte, hprog]; exact hrun.2.2
-      exact hnostep ⟨_, step.segment hat rfl hag (fun q hq => by rw [hrd, hwr] at hq; cases hq) hok⟩
+      exact hnostep ⟨_, step.segment hat rfl hag (fun q hq => by simp [hrd, hwr] at hq) hok⟩
     have hfireOrBlock : ∀ (em : Emission) (kf : List (Option MemCell) → K3PC)
         (hpc : cursor = .waiting em [] kf)
         (hact : em.actor = k3Thread r.val pid.val t.val)
@@ -3118,27 +3198,28 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
       subst hpc
       rcases hstep with ⟨m', p', v, hf⟩ | ⟨c, cmp, n, mo, actual, hd, hev, hrd, hdis⟩
       · exact hnostep ⟨_, step.fire hat
-          (fun x hx => by simp at hx; subst hx; rw [hact]; simp [Agent.within])
+          (fun x hx => by simp at hx; subst hx; rw [hact]; simp [Agent.within, k3Thread])
           (.cons (by rw [hact]; exact hacc) (fun _ q _ _ => hnoInFlight q) (hnoPF em) hf (.nil _))⟩
       · apply hbad
-        refine ⟨fun x hx => by simp at hx; subst hx; rw [hact]; simp [Agent.within],
+        refine ⟨fun x hx => by simp at hx; subst hx; rw [hact]; simp [Agent.within, k3Thread],
           [], em, [], f.toMachine, [], rfl, .nil _, by rw [hact]; exact hacc,
           fun _ q _ _ => hnoInFlight q, Or.inr ⟨c, cmp, n, mo, actual, hd, hev, hrd, hdis⟩⟩
     have hsyncWait : ∀ (kf : List (Option MemCell) → K3PC),
         cursor = .waiting ⟨k3Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 3 1, .noValue⟩ [] kf → False := by
       intro kf hpc
-      apply hfireOrBlock _ kf hpc rfl (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
+      apply hfireOrBlock _ kf hpc rfl (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
       by_cases hge : 3 ≤ Counter.value (k3Launch w).initialCount f.trace (k3PhaseObj r.val pid.val)
       · exact Or.inl ⟨_, _, _, Fire.wait _ (k3PhaseObj r.val pid.val) .ge 3 (.atomic .cta .acquire) _ rfl hge⟩
       · exact Or.inr ⟨k3PhaseObj r.val pid.val, .ge, 3, .atomic .cta .acquire, _, rfl, rfl, rfl, hge⟩
     have hsyncArr : ∀ (kf : List (Option MemCell) → K3PC),
         cursor = .waiting ⟨k3Thread r.val pid.val t.val, SyncCut.half ⟨r.val, [pid.val]⟩ 3 0, .noValue⟩ [] kf → False := by
       intro kf hpc
-      apply hfireOrBlock _ kf hpc rfl (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
+      apply hfireOrBlock _ kf hpc rfl (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
       exact Or.inl ⟨_, _, _, Fire.bump _ _ (Counter.value (k3Launch w).initialCount f.trace (k3PhaseObj r.val pid.val)) (fun _ => rfl)⟩
-    have hflagWait : ∀ (hne : t ≠ r) (kf : List (Option MemCell) → K3PC),
+    have hflagWait : ∀ (hpr : pid = r) (hne : t ≠ r) (kf : List (Option MemCell) → K3PC),
         cursor = .waiting ⟨k3Thread r.val r.val t.val, .wait (.word (flagAddr r.val t.val)) .eq 11 (.atomic .sys .acquire), .noValue⟩ [] kf → False := by
-      intro hne kf hpc
+      intro hpr hne kf hpc
+      rcases hpr.symm with rfl
       apply hfireOrBlock _ kf hpc rfl (by
         intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_flag _ _ _)
       have hfl := inv.memFlag t r hne
@@ -3148,7 +3229,7 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
       · have hz := hfresh r t hne.symm
         rw [hz] at hfl
         exact Or.inr ⟨.word (flagAddr r.val t.val), .eq, 11, .atomic .sys .acquire, 0, rfl, rfl,
-          by simp [Machine.count?, hfl], by decide⟩
+          by simp [Machine.count?, hfl], by simp [Cmp.holds]⟩
     unfold K3ThreadCursor at hcur
     by_cases hpr : pid = r
     · rcases hpr.symm with rfl
@@ -3177,7 +3258,7 @@ theorem k3_no_fault (w : CellWrites) (init : DistState)
           · rw [hat] at h; cases h
             have h1 := k3_stage_init_waiter_active "sys" "sys" "acquire" (.atomic .sys .acquire) (Or.inl ⟨rfl, rfl, rfl⟩) r t htr f.mem
             exact hsegStep _ hs rfl ⟨h1.1, h1.2.1, h1.2.2.1⟩
-          · rw [hat] at h; cases h; exact hflagWait htr kf rfl
+          · rw [hat] at h; cases h; exact hflagWait rfl htr kf rfl
         · rcases hcur with ⟨hs, h⟩ | ⟨kf, h, _⟩
           · rw [hat] at h; cases h; have h1 := k3_stage_wait_sync_arr r r t f.mem
             exact hsegStep _ hs rfl ⟨h1.1, h1.2.1, h1.2.2.1⟩
@@ -3300,12 +3381,12 @@ private theorem run_wait_enabled_at {l : Launch K3PC} {init : DistState} {cs f}
   intro s hs cs f r
   induction r with
   | nil => exact hs
-  | @cons s t u ch rest ih =>
+  | @cons s t u ch rest st _ ih =>
     apply ih
     intro j' hlt' a' c' cmp' n' mo' hj'
     cases ch with
     | delivery _ =>
-      cases ‹step l s _ t› with
+      cases st with
       | deliver =>
         by_cases hltS : j' < s.history.length
         · rw [List.getElem?_append_left hltS] at hj'
@@ -3317,7 +3398,7 @@ private theorem run_wait_enabled_at {l : Launch K3PC} {init : DistState} {cs f}
           rw [List.getElem?_append_right (Nat.le_refl _)] at hj'
           simp at hj'
     | agent b =>
-      cases ‹step l s _ t› with
+      cases st with
       | segment =>
         by_cases hltS : j' < s.history.length
         · rw [List.getElem?_append_left hltS] at hj'
@@ -3393,12 +3474,12 @@ private theorem k3_wait_implies_earlier_release (w : CellWrites) (init : DistSta
   intro s hs hprev cs f r
   induction r with
   | nil => exact hprev
-  | @cons s t u ch rest ih =>
-    have htInv := k3StateInv_step w init k3Args_ofProgram (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) hs ‹step _ s ch t›
+  | @cons s t u ch rest st _ ih =>
+    have htInv := k3StateInv_step w init k3Args_ofProgram (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) hs st
     apply ih htInv
     intro j' hlt' hj'
-    cases ‹step _ s ch t› with
-    | deliver out => rw [hs.noPending] at out; cases out
+    cases st with
+    | @deliver pre _ _ _ _ out => rw [hs.noPending] at out; cases pre <;> simp at out
     | segment =>
       by_cases hltS : j' < s.history.length
       · rw [List.getElem?_append_left hltS] at hj'
@@ -3414,15 +3495,38 @@ private theorem k3_wait_implies_earlier_release (w : CellWrites) (init : DistSta
         obtain ⟨k, _, _, hcur⟩ := hs.threadOk r' pid' t'
         unfold K3ThreadCursor at hcur
         have hk : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ 12 ≤ k := by omega
-        split_ifs at hcur <;> (
+        by_cases h1 : pid' = r'
+        · subst pid'
+          by_cases h2 : t' = r'
+          · subst t'
+            simp only [↓reduceIte] at hcur
+            rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+            all_goals try (rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur)
+            all_goals try exact False.elim hcur
+            all_goals try (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; cases hc; try rfl))
+            rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)
+          · simp only [↓reduceIte, h2] at hcur
+            rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+            all_goals try (rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur)
+            all_goals try exact False.elim hcur
+            all_goals try (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; cases hc; try rfl))
+            rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)
+        · simp only [h1, ↓reduceIte] at hcur
           rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
           all_goals try (rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur)
-          all_goals first
-            | exact False.elim hcur
-            | (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; try cases hc; try (injection hc with hc'; cases hc'; rfl)))
-            | (rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc))
-            | (rcases hcur with ⟨_, _, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, _, _, hc⟩ <;> (rw [atPC] at hc; try cases hc; try (injection hc with hc'; cases hc'; rfl)))
-            | (split_ifs at hcur <;> (try exact False.elim hcur; try (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; try cases hc; try (injection hc with hc'; cases hc'; rfl))); try (rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)))))
+          all_goals try (rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; cases hc; try rfl))
+          all_goals try (rcases hcur with ⟨_, _, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, _, _, hc⟩ <;> (rw [atPC] at hc; cases hc; try rfl))
+          · by_cases ht0 : t'.val = 0
+            · have htEq : t' = 0 := Fin.ext ht0; subst htEq
+              simp only [Fin.val_zero] at atPC; simp only [Fin.val_zero, ↓reduceIte] at hcur
+              rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [atPC] at hc; cases hc; try rfl)
+            · simp only [ht0, ↓reduceIte] at hcur
+              rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)
+          · by_cases ht0 : t'.val = 0
+            · have htEq : t' = 0 := Fin.ext ht0; subst htEq
+              simp only [Fin.val_zero] at atPC; simp only [Fin.val_zero, ↓reduceIte] at hcur
+              rcases hcur with ⟨_, hc⟩ | hc <;> (rw [atPC] at hc; cases hc)
+            · simp only [ht0, ↓reduceIte] at hcur
       subst hsing
       cases events with
       | cons _ _ _ hf rest' =>
@@ -3445,6 +3549,7 @@ private theorem k3_wait_implies_earlier_release (w : CellWrites) (init : DistSta
               subst hena
               by_cases h10 : 10 < (agentEmissions (k3Thread src.val dst.val 0) s.history).length
               · obtain ⟨k, hkle, hem, _⟩ := hs.threadOk src dst 0
+                simp only [Fin.val_zero] at hem
                 have hget10 : (agentEmissions (k3Thread src.val dst.val 0) s.history)[10]? =
                     some ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) (.atomic .sys .release), .store (.of .nat 11)⟩ := by
                   rw [hem, List.getElem?_take_of_lt (by rw [hem, List.length_take, Nat.min_eq_left hkle] at h10; exact h10)]
@@ -3453,7 +3558,7 @@ private theorem k3_wait_implies_earlier_release (w : CellWrites) (init : DistSta
                 have hiLt : iRel < s.history.length := (List.getElem?_eq_some_iff.mp hiRel).1
                 exact ⟨iRel, hiLt, by rw [List.getElem?_append_left hiLt]; exact hiRel⟩
               · rw [if_neg h10, hfresh dst src hne.symm] at hfl
-                rw [hfl] at hread; simp [MemCell.readAs] at hread
+                rw [hfl] at hread; simp [MemCell.readAs, MemCell.of] at hread
 
 /-- **Cross-rank delivery-to-wait `HB` ordering (zero `CountingEdge`s, real CTA `RoundEdge` + CUDA `ReadsFrom` + `SyncEdge`):**
 On every completed schedule of K3 from `K3FreshFlags init ∧ K3Inputs init`, for every `src ≠ dst`,
@@ -3465,7 +3570,7 @@ waiter thread `(dst, dst, src)`'s acquire wait on `flagAddr dst src` via:
 3. PO: sender thread `0`'s CTA barrier return → sender thread `0`'s `sys.release` store to `flagAddr dst src`;
 4. `ReadsFrom` + `SyncEdge.hb_of_readsFrom`: sender thread `0`'s `sys.release` → waiter `(dst, dst, src)`'s `sys.acquire`! -/
 theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
-    (hfresh : K3FreshFlags init) (hin : K3Inputs init)
+    (hfresh : K3FreshFlags init)
     {cs f} (run : Run (k3Launch w) ((k3Launch w).initial init) cs f) (done : Complete f)
     (src dst : Fin 3) (hne : src ≠ dst) (t : Fin 3) (j : Fin 4) :
     ∃ iSt jW,
@@ -3502,34 +3607,41 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
   -- 3. `ReadsFrom` + `SyncEdge` from `iRel` to `jW`: `(src, dst, 0)` is the ONLY writer of `flagAddr dst src` and writes it ONCE (at pos 10)!
   have hposRel10 : (agentEmissions (k3Thread src.val dst.val 0) (f.history.take iRel)).length = 10 := by
     obtain ⟨k0, hk0le, hem0, _⟩ := inv.threadOk src dst 0
+    simp only [Fin.val_zero] at hem0
     obtain ⟨hlt0, hget0⟩ := agentEmissions_pos_of_getElem? hiRel
-    let pos0 := (agentEmissions (k3Thread src.val dst.val 0) (f.history.take iRel)).length
+    obtain ⟨pos0, hpos0⟩ : ∃ pos0, pos0 = (agentEmissions (k3Thread src.val dst.val 0) (f.history.take iRel)).length := ⟨_, rfl⟩
+    rw [← hpos0] at hlt0 hget0 ⊢
     have hltK : pos0 < k0 := by rw [hem0, List.length_take, Nat.min_eq_left hk0le] at hlt0; exact hlt0
     rw [hem0, List.getElem?_take_of_lt hltK] at hget0
     unfold k3Events at hget0; rw [if_neg hne.symm] at hget0
-    match pos0 with
-    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 =>
-      simp only [List.append_assoc, List.cons_append, List.nil_append, List.getElem?_cons_zero,
-        List.getElem?_cons_succ, Option.some.injEq, Emission.mk.injEq, SyncCut.half] at hget0
-      first
-        | cases hget0.2.1
-        | (have hbad := hget0.2.1; simp only [Event.access.injEq] at hbad; exact absurd hbad.2.1 (bufAddr_ne_flagAddr _ _ _ _))
-    | 10 => rfl
-    | _ + 11 => simp at hget0
+    have hpos : pos0 = 0 ∨ pos0 = 1 ∨ pos0 = 2 ∨ pos0 = 3 ∨ pos0 = 4 ∨ pos0 = 5 ∨ pos0 = 6 ∨
+        pos0 = 7 ∨ pos0 = 8 ∨ pos0 = 9 ∨ pos0 = 10 ∨ 11 ≤ pos0 := by omega
+    rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append] at hget0
+    · simp [List.cons_append, List.nil_append, SyncCut.half] at hget0
+    · simp [List.cons_append, List.nil_append, SyncCut.half] at hget0
+    · rfl
+    · rw [List.getElem?_eq_none (by simp; omega)] at hget0; cases hget0
   have hrf : ReadsFrom f.history iRel jW (.word (flagAddr dst.val src.val)) := by
     refine ⟨hltRelW, fun m x hm1 hm2 hm => ?_, by simp [Counter.IsBarrier]⟩
     intro ak mode hacc hw
     obtain ⟨r1, p1, t1, _, _, hc1⟩ := k3_access_char inv (List.mem_of_getElem? hm) hacc
-    rcases hc1 with ⟨_, _, rfl, _, _⟩ | ⟨_, rfl, _, _, _⟩ | ⟨_, rfl, _, _, _, heq⟩ | ⟨hne1, ht1, rfl, _, heq⟩
+    rcases hc1 with ⟨_, _, rfl, _, _⟩ | ⟨_, rfl, _, _, _⟩ | ⟨_, rfl, _, _, heq⟩ | ⟨hne1, ht1, rfl, _, heq⟩
     · simp [AccessKind.writes] at hw
     · simp [AccessKind.writes] at hw
-    · exact absurd heq (bufAddr_ne_flagAddr _ _ _ _)
+    · exact absurd heq.symm (bufAddr_ne_flagAddr _ _ _ _)
     · rw [flagAddr_eq_iff] at heq
-      have hr1 : r1 = src := Fin.ext heq.2
-      have hp1 : p1 = dst := Fin.ext heq.1
+      have hr1 : r1 = src := Fin.ext heq.2.symm
+      have hp1 : p1 = dst := Fin.ext heq.1.symm
       have ht1' : t1 = 0 := Fin.ext ht1
-      subst hr1; subst hp1; subst ht1'
-      -- `x` must be `(src, dst, 0)`'s pos-10 store, so `m = iRel`, contradicting `iRel < m`!
+      subst r1; subst p1; subst t1
       have hxEq : x = .issued (k3Thread src.val dst.val 0)
           ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) (.atomic .sys .release), .store (.of .nat 11)⟩ := by
         have hsh := inv.histShape x (List.mem_of_getElem? hm)
@@ -3544,53 +3656,71 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
           rw [hem0] at hmem
           have hmem' := List.mem_of_mem_take hmem
           unfold k3Events at hmem'
-          split_ifs at hmem' <;>
-            (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
-              List.not_mem_nil, or_false] at hmem';
-             rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-             simp [Occurrence.access, SyncCut.half, Event.accesses] at hacc;
-             rcases hacc with ⟨-, hq, -⟩;
-             first
-               | exact absurd hq (bufAddr_ne_flagAddr _ _ _ _)
-               | (rw [flagAddr_eq_iff] at hq; rcases hq with ⟨h1, h2⟩;
-                  have hr' : r' = src := Fin.ext h2; have hp' : p' = dst := Fin.ext h1;
-                  have ht' : t' = 0 := Fin.ext ‹_›; subst hr'; subst hp'; subst ht'; rfl))
+          split_ifs at hmem' with h1' h2' h3'
+          · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
+            rcases hmem' with rfl | rfl <;> simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
+          · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
+            rcases hmem' with rfl | rfl | rfl
+            · simp [Occurrence.access, Event.accesses] at hacc
+            · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc
+            · simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses] at hacc
+          · simp only [List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+            rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+            all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
+            all_goals (simp [Occurrence.access, Event.accesses] at hacc; rcases hacc with ⟨hq, -⟩)
+            all_goals try exact absurd hq.symm (bufAddr_ne_flagAddr _ _ _ _)
+            rw [flagAddr_eq_iff] at hq
+            have hr' : r' = src := Fin.ext hq.2.symm
+            have hp' : p' = dst := Fin.ext hq.1.symm
+            have ht' : t' = 0 := Fin.ext h3'
+            subst r'; subst p'; subst t'; rfl
+          · simp only [List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil, or_false] at hmem'
+            rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+            all_goals try (simp [Occurrence.access, SyncCut.half, SyncCut.phaseObject, Event.accesses, Bump.accesses] at hacc; done)
+            all_goals (simp [Occurrence.access, Event.accesses] at hacc; rcases hacc with ⟨hq, -⟩; exact absurd hq.symm (bufAddr_ne_flagAddr _ _ _ _))
       subst hxEq
       obtain ⟨hltm, hgetm⟩ := agentEmissions_pos_of_getElem? hm
       obtain ⟨k0, hk0le, hem0, _⟩ := inv.threadOk src dst 0
-      let posm := (agentEmissions (k3Thread src.val dst.val 0) (f.history.take m)).length
+      simp only [Fin.val_zero] at hem0
+      obtain ⟨posm, hposm⟩ : ∃ posm, posm = (agentEmissions (k3Thread src.val dst.val 0) (f.history.take m)).length := ⟨_, rfl⟩
+      rw [← hposm] at hltm hgetm
       have hltKm : posm < k0 := by rw [hem0, List.length_take, Nat.min_eq_left hk0le] at hltm; exact hltm
       rw [hem0, List.getElem?_take_of_lt hltKm] at hgetm
       unfold k3Events at hgetm; rw [if_neg hne.symm] at hgetm
       have hposm10 : posm = 10 := by
-        match posm with
-        | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 =>
-          simp only [List.append_assoc, List.cons_append, List.nil_append, List.getElem?_cons_zero,
-            List.getElem?_cons_succ, Option.some.injEq, Emission.mk.injEq, SyncCut.half] at hgetm
-          first
-            | cases hgetm.2.1
-            | (have hbad := hgetm.2.1; simp only [Event.access.injEq] at hbad; exact absurd hbad.2.1 (bufAddr_ne_flagAddr _ _ _ _))
-        | 10 => rfl
-        | _ + 11 => simp at hgetm
-      -- Now `iRel < m` implies `f.history.take m` contains `iRel` (`pos = 10`), so `posm ≥ 11`, contradiction!
-      have htakeM : f.history.take m = f.history.take iRel ++ [.issued (k3Thread src.val dst.val 0) _] ++ (f.history.drop (iRel + 1)).take (m - (iRel + 1)) := by
+        have hpos : posm = 0 ∨ posm = 1 ∨ posm = 2 ∨ posm = 3 ∨ posm = 4 ∨ posm = 5 ∨ posm = 6 ∨
+            posm = 7 ∨ posm = 8 ∨ posm = 9 ∨ posm = 10 ∨ 11 ≤ posm := by omega
+        rcases hpos with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append] at hgetm
+        · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetm
+        · simp [List.cons_append, List.nil_append, SyncCut.half] at hgetm
+        · rfl
+        · rw [List.getElem?_eq_none (by simp; omega)] at hgetm; cases hgetm
+      let emRel : Emission := ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) (.atomic .sys .release), .store (.of .nat 11)⟩
+      have htakeM : f.history.take m = f.history.take iRel ++ [.issued (k3Thread src.val dst.val 0) emRel] ++ (f.history.drop (iRel + 1)).take (m - (iRel + 1)) := by
         have hltI : iRel < f.history.length := (List.getElem?_eq_some_iff.mp hiRel).1
         have h1 : f.history.take m = (f.history.take iRel ++ f.history.drop iRel).take m := by
           rw [List.take_append_drop]
-        rw [h1, List.take_append, List.take_take, Nat.min_eq_left (Nat.le_of_lt hm1),
+        rw [h1, List.take_append, List.take_take, Nat.min_eq_right (Nat.le_of_lt hm1),
           List.length_take_of_le (Nat.le_of_lt hltI)]
-        have hdrop : f.history.drop iRel = .issued (k3Thread src.val dst.val 0) _ :: f.history.drop (iRel + 1) := by
+        have hdrop : f.history.drop iRel = .issued (k3Thread src.val dst.val 0) emRel :: f.history.drop (iRel + 1) := by
           rw [List.drop_eq_getElem_cons hltI]
-          have hget : f.history[iRel] = .issued (k3Thread src.val dst.val 0) _ :=
+          have hget : f.history[iRel] = .issued (k3Thread src.val dst.val 0) emRel :=
             Option.some.inj (by rw [← List.getElem?_eq_getElem hltI]; exact hiRel)
           rw [hget]
         rw [hdrop]
         have hmpos : m - iRel = (m - (iRel + 1)) + 1 := by omega
-        rw [hmpos, List.take_succ_cons]; simp
+        rw [hmpos, List.take_succ_cons]; simp [List.append_assoc]
       have hlenM : 11 ≤ posm := by
-        change 11 ≤ (agentEmissions (k3Thread src.val dst.val 0) (f.history.take m)).length
-        rw [htakeM, agentEmissions_append, agentEmissions_append, agentEmissions_issued_self]
-        simp [hposRel10]
+        rw [hposm, htakeM, agentEmissions_append, agentEmissions_append, agentEmissions_issued_self]
+        simp [hposRel10]; omega
       omega
   let pCell := bufAddr dst.val (src.val * 12 + (4 * t.val + j.val))
   have hhbRelW : HB (k3Launch w) f.history pCell iRel jW :=
@@ -3599,10 +3729,11 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
       (acq := (k3Thread dst.val dst.val src.val, .wait (.word (flagAddr dst.val src.val)) .eq 11 (.atomic .sys .acquire)))
       (c := .word (flagAddr dst.val src.val)) (m := .atomic .sys .release)
       ⟨.word (flagAddr dst.val src.val), .atomic .sys .release, .atomic .sys .acquire, rfl, rfl,
-        by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers, k3Launch, k3LaunchOf]⟩
+        by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers]⟩
       (by rw [hiRel]; rfl) (by rw [hjW]; rfl) rfl hrf
   -- 4. Sender `(src, dst, 0)` issued its barrier wait at pos 9 → index `iBWait < iRel` → PO to `iRel`!
   obtain ⟨k0, hk0le, hem0, _⟩ := inv.threadOk src dst 0
+  simp only [Fin.val_zero] at hem0
   have hk0ge11 : 10 < k0 := by
     obtain ⟨hlt0, _⟩ := agentEmissions_pos_of_getElem? hiRel
     rw [hem0, List.length_take, Nat.min_eq_left hk0le, hposRel10] at hlt0; exact hlt0
@@ -3616,7 +3747,14 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
   -- 5. At `iBW`, `Counter.value ≥ 3` on `k3PhaseObj src dst`, so by pigeonhole EVERY `u : Fin 3` arrived before `iBW`!
   obtain ⟨actual, hactC⟩ := run_wait_enabled_at run hiBW
   have hge3 : 3 ≤ Counter.value (fun _ => 0) ((f.history.take iBW).filterMap Occurrence.event?) (k3PhaseObj src.val dst.val) := by
-    rcases hactC with ⟨hr, hena⟩ | ⟨_, hr, hena⟩ <;> exact hena
+    have hinit0 : (k3Launch w).initialCount = fun _ => 0 := by funext c; cases c <;> rfl
+    rcases hactC with ⟨hr, hena⟩ | ⟨_, hr, hena⟩
+    · have hEq : Counter.value (fun _ => 0) ((f.history.take iBW).filterMap Occurrence.event?) (k3PhaseObj src.val dst.val) = actual := by
+        simpa [Machine.count?, Machine.trace, hinit0, k3PhaseObj, SyncCut.phaseObject] using hr
+      rw [hEq]; exact hena
+    · have hEq : Counter.value (fun _ => 0) ((f.history.take iBW).filterMap Occurrence.event?) (k3PhaseObj src.val dst.val) = actual := by
+        simpa [Machine.count?, Machine.trace, hinit0, k3PhaseObj, SyncCut.phaseObject] using hr
+      rw [hEq]; exact hena
   rw [k3_counter_value_eq_sum inv iBW src dst] at hge3
   have hshTakeBW : ∀ o ∈ f.history.take iBW, match o with
       | .segment _ _ _ => True | .issued a em => em.actor = a | .delivered .. => False := fun o ho => by
@@ -3633,7 +3771,8 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
   have harrEq1 : ∀ u : Fin 3,
       Trace.arrivals ((f.history.take iBW).filterMap Occurrence.event?) (k3Thread src.val dst.val u.val) (k3PhaseObj src.val dst.val) = 1 := by
     have h0 := harrLe 0; have h1 := harrLe 1; have h2 := harrLe 2
-    intro u; fin_cases u <;> omega
+    simp only [Fin.val_zero, Fin.val_one, Fin.val_two] at h0 h1 h2
+    intro u; fin_cases u <;> (dsimp; omega)
   -- In particular, thread `t` ALREADY arrived before `iBW` (so `(agentEmissions (src, dst, t) (f.history.take iBW)).length > 8`)!
   have htArrived : 8 < (agentEmissions (k3Thread src.val dst.val t.val) (f.history.take iBW)).length := by
     have h1 := harrEq1 t
@@ -3676,7 +3815,7 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
       by simp [k3Thread_eq_iff],
       by fin_cases t <;> simp, by simp, rfl, Nat.zero_lt_one, hltBABW,
       by rw [hiBA]; rfl, by rw [hiBW]; rfl, ?_, ⟨?_, ?_⟩,
-      by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers, k3Thread, Agent.cta?, k3Launch, k3LaunchOf]⟩
+      by simp [Mode.Pairs, MemOrder.releases, MemOrder.acquires, Scope.covers, k3Thread, Agent.cta?]⟩
     · intro x hx ae hae bump hbump hbc
       have hx' := List.mem_of_mem_take hx
       have hsh := inv.histShape x hx'
@@ -3685,7 +3824,7 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
       | delivered _ _ _ => exact False.elim hsh
       | issued a em =>
         rcases hsh with ⟨hact, r', p', t', rfl⟩
-        simp only [Occurrence.event?, Option.some.injEq] at hae; subst hae
+        simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae; subst hae
         obtain ⟨k', _, hem', _⟩ := inv.threadOk r' p' t'
         have hmem : em ∈ agentEmissions (k3Thread r'.val p'.val t'.val) f.history := by
           simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, hx', by simp⟩
@@ -3693,26 +3832,25 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
         have hmem' := List.mem_of_mem_take hmem
         have hpeq : k3PhaseObj r'.val p'.val = k3PhaseObj src.val dst.val → r' = src ∧ p' = dst := by
           intro h; simp only [k3PhaseObj, SyncCut.phaseObject, Counter.phase.injEq, Cta.mk.injEq,
-            List.cons.injEq, and_true] at h; exact ⟨Fin.ext h.1.1, Fin.ext h.1.2⟩
+            List.cons.injEq, and_true] at h; exact ⟨Fin.ext h.1, Fin.ext h.2⟩
         unfold k3Events at hmem'
         split_ifs at hmem' <;>
-          (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+          (simp only [List.cons_append, List.nil_append, List.mem_cons,
             List.not_mem_nil, or_false] at hmem';
            rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-           simp only [SyncCut.half, Event.bump?, Option.some.injEq, reduceCtorEq] at hbump;
+           simp only [SyncCut.half, ↓reduceIte, Event.bump?, Option.mem_def, Option.some.injEq, reduceCtorEq] at hbump;
            subst hbump; obtain ⟨rfl, rfl⟩ := hpeq hbc;
            exact ⟨by fin_cases t' <;> simp, by simp [SyncCut.half, k3PhaseObj]⟩)
     · -- `arrivals (iBA + 1) (k3Thread src dst t) = 1`
-      have hsh1 : ∀ o ∈ f.history.take (iBA + 1), match o with
-          | .segment _ _ _ => True | .issued a em => em.actor = a | .delivered .. => False := fun o ho => by
-        have hs := inv.histShape o (List.mem_of_mem_take ho)
-        cases o with | segment => trivial | issued => exact hs.1 | delivered => exact False.elim hs
       have htake1 : f.history.take (iBA + 1) = f.history.take iBA ++ [.issued (k3Thread src.val dst.val t.val)
           ⟨k3Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 3 0, .noValue⟩] := by
         have hlt := (List.getElem?_eq_some_iff.mp hiBA).1
         rw [List.take_succ_eq_append_getElem hlt]
-        have hg : f.history[iBA] = _ := Option.some.inj (by rw [← List.getElem?_eq_getElem hlt]; exact hiBA)
+        have hg : f.history[iBA] = .issued (k3Thread src.val dst.val t.val)
+            ⟨k3Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 3 0, .noValue⟩ :=
+          Option.some.inj (by rw [← List.getElem?_eq_getElem hlt]; exact hiBA)
         rw [hg]
+      dsimp only
       rw [htake1, List.filterMap_append, List.countP_append]
       have hleft0 : ((f.history.take iBA).filterMap Occurrence.event?).countP
           (fun ae => decide (ae.1 = k3Thread src.val dst.val t.val ∧
@@ -3767,27 +3905,28 @@ theorem k3_hb_delivery_before_wait (w : CellWrites) (init : DistState)
           simp only [Occurrence.event?, Option.some.injEq] at heo; subst heo
           by_cases heqA : k3Thread r'.val p'.val t'.val = k3Thread src.val dst.val u.val
           · rw [k3Thread_eq_iff] at heqA; rcases heqA with ⟨h1', h2', h3'⟩
-            have hr' : r' = src := Fin.ext h1'; have hp' : p' = dst := Fin.ext h2'; have ht' : t' = u := Fin.ext h3'
-            subst hr'; subst hp'; subst ht'
-            obtain ⟨ku, _, hemu, _⟩ := inv.threadOk src dst u
-            have hmem : em ∈ agentEmissions (k3Thread src.val dst.val u.val) f.history := by
+            rcases (Fin.ext h1' : r' = src) with rfl
+            rcases (Fin.ext h2' : p' = dst) with rfl
+            rcases (Fin.ext h3' : t' = u) with rfl
+            obtain ⟨ku, _, hemu, _⟩ := inv.threadOk r' p' t'
+            have hmem : em ∈ agentEmissions (k3Thread r'.val p'.val t'.val) f.history := by
               simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, List.mem_of_mem_take ho, by simp⟩
             rw [hemu] at hmem
             have hmem' := List.mem_of_mem_take hmem
             unfold k3Events at hmem'; rw [if_neg hne.symm] at hmem'
             split_ifs at hmem' <;>
-              (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+              (simp only [List.cons_append, List.nil_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem';
                rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-               simp [hact, SyncCut.half, k3PhaseObj, Event.bump?])
+               simp [SyncCut.half, k3PhaseObj, Event.bump?])
           · simp [hact, heqA]
-      rw [hcongr, h1]
+      dsimp only; rw [hcongr, h1]
   have hhbBABW : HB (k3Launch w) f.history pCell iBA iBW :=
     .single ⟨_, _, hiBA, hiBW, hltBABW, Or.inr (Or.inl hround)⟩
   exact ⟨iSt, jW, hiSt, hjW, hhbStBA.trans (hhbBABW.trans (hhbBWRel.trans hhbRelW))⟩
 
 /-- **All-Schedules Postcondition (`K3Result ∧ K3Flags`)** on every completed run of `k3Launch w`. -/
-theorem k3_post (w : CellWrites) (init : DistState) (hin : K3Inputs init)
+theorem k3_post (w : CellWrites) (init : DistState) (_hin : K3Inputs init)
     {cs f} (run : Run (k3Launch w) ((k3Launch w).initial init) cs f) (done : Complete f) :
     K3Result init f.mem ∧ K3Flags f.mem := by
   have inv := k3StateInv_run (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
@@ -3876,16 +4015,16 @@ private theorem k3_run_seg_fire {p : Program} {w : CellWrites}
     Run (k3LaunchOf p w) s [.agent a, .agent a] u := by
   intro a kf u
   obtain ⟨hag, hrd, hwr, hrun, hnx⟩ := k3LaunchOf_step_emit hargs w r pid t cur hs em k s.mem hact hstep
-  have st1 : step (k3LaunchOf p w) s (.agent a)
-      { s with history := s.history ++ [.segment a ∅ ∅],
-        pc := Function.update s.pc a (some (.waiting em [] kf)) } := by
+  let sMid : Config K3PC :=
+    { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := s.pending,
+      pc := Function.update s.pc a (some (.waiting em [] kf)) }
+  have st1 : step (k3LaunchOf p w) s (.agent a) sMid := by
     have h1 := step.segment (l := k3LaunchOf p w) (s := s) hpc rfl hag
-      (fun q hq => by rw [hrd, hwr] at hq; cases hq) hrun
-    simpa only [hrd, hwr, hnx, Next.cursor] using h1
-  have htr1 : ({ s with history := s.history ++ [.segment a ∅ ∅],
-      pc := Function.update s.pc a (some (.waiting em [] kf)) } : Config K3PC).trace = s.trace := by
-    simp [Machine.trace, List.filterMap_append, Occurrence.event?]
-  have hpf1 : ¬ PendingFence { s.toMachine with history := s.history ++ [.segment a ∅ ∅] } em := by
+      (fun q hq => by simp [hrd, hwr] at hq) hrun
+    simpa only [sMid, hrd, hwr, hnx, Next.cursor] using h1
+  have htr1 : sMid.trace = s.trace := by
+    simp [sMid, Machine.trace, Occurrence.event?]
+  have hpf1 : ¬ PendingFence sMid.toMachine em := by
     rintro (⟨old, ho, idx, mo, b, q, r', hnbi, hfc, hlt, hidx, hb, hbq, hsh, hq, hdst⟩ | hpa)
     · apply hnoPF; left
       refine ⟨old, ho, idx, mo, b, q, r', hnbi, hfc, hlt, ?_, hb, hbq, hsh, hq, hdst⟩
@@ -3893,18 +4032,15 @@ private theorem k3_run_seg_fire {p : Program} {w : CellWrites}
       · rwa [List.getElem?_append_left hltS] at hidx
       · by_cases heqS : idx = s.history.length
         · subst heqS; rw [List.getElem?_append_right (Nat.le_refl _)] at hidx; simp [Occurrence.event?] at hidx
-        · rw [List.getElem?_eq_none (by simp; omega)] at hidx; cases hidx
+        · rw [List.getElem?_eq_none (by simp [sMid]; omega)] at hidx; cases hidx
     · exact hnoPF (Or.inr hpa)
-  have st2 : step (k3LaunchOf p w)
-      { s with history := s.history ++ [.segment a ∅ ∅],
-        pc := Function.update s.pc a (some (.waiting em [] kf)) } (.agent a) u := by
-    have hf2 := step.fire (l := k3LaunchOf p w)
-      (s := { s with history := s.history ++ [.segment a ∅ ∅],
-        pc := Function.update s.pc a (some (.waiting em [] kf)) })
-      (by simp [Function.update_self])
-      (fun x hx => by simp at hx; subst hx; rw [hact]; simp [Agent.within])
+  have st2 : step (k3LaunchOf p w) sMid (.agent a) u := by
+    have hpcMid : sMid.pc a = some (.waiting em [] kf) := Function.update_self a _ s.pc
+    have hwin : ∀ x ∈ [em], x.actor.within a := fun x hx => by
+      simp only [List.mem_singleton] at hx; subst hx; rw [hact]; simp [Agent.within, k3Thread, a]
+    have hf2 := step.fire (l := k3LaunchOf p w) (s := sMid) hpcMid hwin
       (.cons (by rw [hact]; exact hacc) (fun _ q _ _ => by rw [htr1]; exact hnoIF q) hpf1 hfire (.nil _))
-    simpa only [u, Function.update_idem, List.append_assoc, List.cons_append, List.nil_append] using hf2
+    simpa only [u, sMid, Function.update_idem, List.append_assoc, List.cons_append, List.nil_append] using hf2
   exact .cons st1 (.cons st2 (.nil _))
 
 /-- Helper: execute a `.finish` segment step of thread `a`. -/
@@ -3920,11 +4056,11 @@ private theorem k3_run_finish {p : Program} {w : CellWrites}
       (Nested.programWithPutBlock ctx k3SigRegion).next (.ok cur) s.mem = .finish) :
     let a := k3Thread r.val pid.val t.val
     Run (k3LaunchOf p w) s [.agent a]
-      { s with history := s.history ++ [.segment a ∅ ∅], pc := Function.update s.pc a none } := by
+      { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := s.pending, pc := Function.update s.pc a none } := by
   intro a
   obtain ⟨hag, hrd, hwr, hrun, hnx⟩ := k3LaunchOf_step_finish hargs w r pid t cur hs s.mem hstep
   have h1 := step.segment (l := k3LaunchOf p w) (s := s) hpc rfl hag
-    (fun q hq => by rw [hrd, hwr] at hq; cases hq) hrun
+    (fun q hq => by simp [hrd, hwr] at hq) hrun
   exact .cons (by simpa only [hrd, hwr, hnx, Next.cursor] using h1) (.nil _)
 
 /-- Run one sender thread `(src, dst, t)` (`src ≠ dst`) through its 4 `put_block` load/store pairs
@@ -3981,7 +4117,7 @@ private theorem k3_run_sender_to_arr {p : Program} {stScope waitScope waitSem : 
         Counter.value (k3LaunchOf p w).initialCount s1.trace (k3PhaseObj src.val dst.val) =
           Counter.value (k3LaunchOf p w).initialCount s0.trace (k3PhaseObj src.val dst.val) := by
     intro j cur0 nextC s0 hs0 hpc0 hp0 hif0 hcell hstepL hnextEq hscN
-    have rL := k3_run_seg_fire hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
+    have rL := k3_run_seg_fire (w := w) hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
       (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_buf _ _ _)
       hstepL (Fire.load _ _ _)
     obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 (hin src ⟨4 * t.val + j.val, by omega⟩)
@@ -3990,31 +4126,29 @@ private theorem k3_run_sender_to_arr {p : Program} {stScope waitScope waitSem : 
     obtain ⟨hsMid, hmidEq⟩ := hkfL
     have hstS := k3_stage_put_store stScope src dst t hne.symm j v _ (PutCut.ofScalar_toScalar hv) s0.mem
     rw [hnextEq] at hstS
-    have hpcMid : (Function.update s0.pc a (some (.ready _))) a =
-        some (.ready (K3PC.mk a (.ok (k3PutCur stScope src.val dst.val t.val (2 * j.val + 1) (some v))) hsMid)) := by
-      rw [Function.update_self, hmidEq]
-    have hifMid : ∀ q, ¬ InFlight (s0.history ++ [.segment a ∅ ∅, .issued a ⟨a, .access .load (bufAddr src.val (src.val * 12 + (4 * t.val + j.val))) .plain, .noValue⟩]).filterMap Occurrence.event? q := by
-      intro q ⟨tr, _, _, hm, _⟩
-      simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
-        List.mem_append, List.mem_singleton] at hm
-      rcases hm with hm | hm
-      · exact hif0 q ⟨tr, _, _, hm, by assumption⟩
-      · cases hm
-    have rS := k3_run_seg_fire hargs (s := { mem := s0.mem, history := _, pending := s0.pending, pc := _ })
-      hpcMid hifMid (hnoPF _ hp0 _) rfl
+    have hifMid : ∀ q, ¬ InFlight ((s0.history ++ [Occurrence.segment a ∅ ∅, Occurrence.issued a ⟨a, .access .load (bufAddr src.val (src.val * 12 + (4 * t.val + j.val))) .plain, .noValue⟩]).filterMap Occurrence.event?) q := by
+      intro q ⟨tr, hpos, hdst⟩
+      apply hif0 q ⟨tr, ?_, hdst⟩
+      simpa [Transfer.pending, Machine.trace, Occurrence.event?] using hpos
+    let sMidL : Config K3PC :=
+      { mem := s0.mem,
+        history := s0.history ++ [Occurrence.segment a ∅ ∅, Occurrence.issued a ⟨a, .access .load (bufAddr src.val (src.val * 12 + (4 * t.val + j.val))) .plain, .noValue⟩],
+        pending := s0.pending,
+        pc := Function.update s0.pc a (some (.ready (K3PC.mk a (.ok (k3PutCur stScope src.val dst.val t.val (2 * j.val + 1) (some v))) hsMid))) }
+    have rL' : Run (k3LaunchOf p w) s0 [Choice.agent a, Choice.agent a] sMidL := by
+      simpa only [sMidL, a, hcell, hmidEq] using rL
+    have rS := k3_run_seg_fire (w := w) hargs (s := sMidL)
+      (Function.update_self a _ s0.pc) hifMid (hnoPF sMidL.toMachine hp0 _) rfl
       (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_buf _ _ _)
       hstS (Fire.store _ _ _ _)
-    obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont hscN [none]
-    refine ⟨_, _, run_trans rL rS, hp0, ?_, ⟨hs1, by simp [Function.update_self, h1Eq]⟩,
-      fun b hb => by simp [Function.update_of_ne hb], rfl, ?_, ?_⟩
-    · intro q ⟨tr, _, _, hm, _⟩
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-        Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-      rcases hm with (hm | hm) | hm
-      · exact hif0 q ⟨tr, _, _, hm, by assumption⟩
-      · cases hm
-      · cases hm
+    obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont (nextCur := nextC) hscN [none]
+    refine ⟨_, _, run_trans rL' rS, hp0, ?_, ⟨hs1, by dsimp only [sMidL]; rw [Function.update_self, h1Eq]⟩,
+      fun b hb => by dsimp only [sMidL]; rw [Function.update_of_ne hb, Function.update_of_ne hb], rfl, ?_, ?_⟩
+    · intro q ⟨tr, hpos, hdst⟩
+      apply hif0 q ⟨tr, ?_, hdst⟩
+      simpa [sMidL, Transfer.pending, Machine.trace, Occurrence.event?] using hpos
     · intro o ho
+      dsimp only [sMidL] at ho
       simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
       rcases ho with (ho | rfl | rfl) | rfl | rfl
       · exact Or.inl ho
@@ -4022,35 +4156,40 @@ private theorem k3_run_sender_to_arr {p : Program} {stScope waitScope waitSem : 
       · exact Or.inr rfl
       · exact Or.inr rfl
       · exact Or.inr rfl
-    · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, Event.bump?]
+    · simp [sMidL, Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?, Event.bump?]
   obtain ⟨hs0, hpc0⟩ := hpc
   have hstep0 := k3_stage_init_sender stScope waitScope waitSem src dst t hne.symm s.mem
   obtain ⟨c0, s1, r0, hp1, hif1, ⟨hs1, hpc1⟩, hpcO1, hm1, hh1, hc1⟩ := hPutPair 0 _ _ s hs0 hpc0 hpend hnoIF (hmemS 0)
     (by simpa [Nat.add_zero] using hstep0) rfl (k3PutCur_scoped stScope src.val dst.val t.val 2 none (fun _ h => by cases h))
-  have hneS : ∀ (j1 j2 : Fin 4), bufAddr src.val (src.val * 12 + (4 * t.val + j2.val)) ≠
-      bufAddr dst.val (src.val * 12 + (4 * t.val + j1.val)) := fun _ _ h => by
+  have hneS : ∀ (o1 o2 : Nat), bufAddr src.val o2 ≠ bufAddr dst.val o1 := fun _ _ h => by
     rw [bufAddr_eq_iff] at h; exact hne (Fin.ext h.1)
   have hcell1 : s1.mem.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 1))) = init.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 1))) := by
-    rw [hm1, w.read_other _ _ _ _ (hneS 0 1)]; exact hmemS 1
+    rw [hm1, w.read_other _ _ _ _ (hneS _ _)]; exact hmemS 1
   obtain ⟨c1, s2, r1, hp2, hif2, ⟨hs2, hpc2⟩, hpcO2, hm2, hh2, hc2⟩ := hPutPair 1 _ _ s1 hs1 hpc1 hp1 hif1 hcell1
     (k3_stage_put_load stScope src dst t hne.symm 1 s1.mem) rfl (k3PutCur_scoped stScope src.val dst.val t.val 4 none (fun _ h => by cases h))
   have hcell2 : s2.mem.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 2))) = init.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 2))) := by
-    rw [hm2, w.read_other _ _ _ _ (hneS 1 2), hm1, w.read_other _ _ _ _ (hneS 0 2)]; exact hmemS 2
+    rw [hm2, w.read_other _ _ _ _ (hneS _ _), hm1, w.read_other _ _ _ _ (hneS _ _)]; exact hmemS 2
   obtain ⟨c2, s3, r2, hp3, hif3, ⟨hs3, hpc3⟩, hpcO3, hm3, hh3, hc3⟩ := hPutPair 2 _ _ s2 hs2 hpc2 hp2 hif2 hcell2
     (k3_stage_put_load stScope src dst t hne.symm 2 s2.mem) rfl (k3PutCur_scoped stScope src.val dst.val t.val 6 none (fun _ h => by cases h))
   have hcell3 : s3.mem.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 3))) = init.cell (bufAddr src.val (src.val * 12 + (4 * t.val + 3))) := by
-    rw [hm3, w.read_other _ _ _ _ (hneS 2 3), hm2, w.read_other _ _ _ _ (hneS 1 3), hm1, w.read_other _ _ _ _ (hneS 0 3)]; exact hmemS 3
+    rw [hm3, w.read_other _ _ _ _ (hneS _ _), hm2, w.read_other _ _ _ _ (hneS _ _), hm1, w.read_other _ _ _ _ (hneS _ _)]; exact hmemS 3
   obtain ⟨c3, s4, r3, hp4, hif4, ⟨hs4, hpc4⟩, hpcO4, hm4, hh4, hc4⟩ := hPutPair 3 _ _ s3 hs3 hpc3 hp3 hif3 hcell3
     (k3_stage_put_load stScope src dst t hne.symm 3 s3.mem) rfl (k3ActiveNames_scoped src.val dst.val t.val)
   -- Barrier arrival
-  have rArr := k3_run_seg_fire hargs hpc4 hif4 (hnoPF _ hp4 _) rfl
-    (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-    (k3_stage_send_sync_arr stScope src dst t s4.mem)
-    (Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount s4.trace (k3PhaseObj src.val dst.val)) (fun _ => rfl))
-  obtain ⟨hs5, h5Eq⟩ := k3Scope_const_cont (k3PhaseNames_scoped_1 src.val dst.val t.val) [none]
+  have hfireArr : Fire (k3LaunchOf p w)
+      { s4.toMachine with history := s4.history ++ [.segment (k3Thread src.val dst.val t.val) ∅ ∅] }
+      ⟨k3Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 3 0, .noValue⟩
+      s4.mem s4.pending none := by
+    dsimp [SyncCut.half, SyncCut.phaseObject]
+    exact Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount s4.trace (k3PhaseObj src.val dst.val))
+      (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k3PhaseObj, SyncCut.phaseObject])
+  have rArr := k3_run_seg_fire (w := w) hargs hpc4 hif4 (hnoPF _ hp4 _) rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
+    (k3_stage_send_sync_arr stScope src dst t s4.mem) hfireArr
+  obtain ⟨hs5, h5Eq⟩ := k3Scope_const_cont (nextCur := k3SendSyncWaitCur stScope src.val dst.val t.val) (k3PhaseNames_scoped_1 src.val dst.val t.val) [none]
   refine ⟨_, _, run_trans (run_trans (run_trans (run_trans r0 r1) r2) r3) rArr, hp4, ?_,
-    ⟨hs5, by simp [Function.update_self, h5Eq]⟩,
-    fun b hb => by rw [Function.update_of_ne hb, hpcO4 b hb, hpcO3 b hb, hpcO2 b hb, hpcO1 b hb],
+    ⟨hs5, by dsimp only; rw [Function.update_self, h5Eq]⟩,
+    fun b hb => by dsimp only; rw [Function.update_of_ne hb, hpcO4 b hb, hpcO3 b hb, hpcO2 b hb, hpcO1 b hb],
     fun q hreg => by
       have hneF : ∀ o, q ≠ bufAddr dst.val o := fun o heq => by subst heq; exact buf_ne_flag hreg
       rw [hm4, w.read_other _ _ _ _ (hneF _), hm3, w.read_other _ _ _ _ (hneF _),
@@ -4061,12 +4200,9 @@ private theorem k3_run_sender_to_arr {p : Program} {stScope waitScope waitSem : 
       rw [hm4, w.read_other _ _ _ _ (hneB 3), hm3, w.read_other _ _ _ _ (hneB 2),
           hm2, w.read_other _ _ _ _ (hneB 1), hm1, w.read_other _ _ _ _ (hneB 0)],
     ?_, ?_⟩
-  · intro q ⟨tr, _, _, hm, _⟩
-    simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-      Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-    rcases hm with hm | hm
-    · exact hif4 q ⟨tr, _, _, hm, by assumption⟩
-    · simp [SyncCut.half] at hm
+  · intro q ⟨tr, hpos, hdst⟩
+    apply hif4 q ⟨tr, ?_, hdst⟩
+    simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
   · intro o ho
     simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
     rcases ho with ho | rfl | rfl
@@ -4076,9 +4212,142 @@ private theorem k3_run_sender_to_arr {p : Program} {stScope waitScope waitSem : 
       exact hh1 o ho
     · exact Or.inr rfl
     · exact Or.inr rfl
-  · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?,
-      SyncCut.half, k3PhaseObj, Event.bump?, SignalOp.apply]
-    rw [← Counter.value, hc4, hc3, hc2, hc1]
+  · have hstepC : Counter.value (k3LaunchOf p w).initialCount
+        ({ mem := s4.mem,
+           history := s4.history ++ [Occurrence.segment (k3Thread src.val dst.val t.val) ∅ ∅,
+             Occurrence.issued (k3Thread src.val dst.val t.val)
+               ⟨k3Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 3 0, .noValue⟩],
+           pending := s4.pending } : Machine).trace (k3PhaseObj src.val dst.val) =
+        Counter.value (k3LaunchOf p w).initialCount s4.trace (k3PhaseObj src.val dst.val) + 1 := by
+      simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?,
+        SyncCut.half, k3PhaseObj, Event.bump?, SignalOp.apply]
+    dsimp only; rw [hstepC, hc4, hc3, hc2, hc1]
+
+/-- Helper: finish sender thread `t = 0` from `k3SendSyncWaitCur` (barrier wait + flag store + finish). -/
+private theorem k3_run_sender_t0_finish {p : Program} {stScope : String} {sm : Dist.Mode}
+    {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    {src dst : Fin 3} {s3 : Config K3PC}
+    (hpc : ∃ hs, s3.pc (k3Thread src.val dst.val 0) =
+      some (.ready (K3PC.mk (k3Thread src.val dst.val 0) (.ok (k3SendSyncWaitCur stScope src.val dst.val 0)) hs)))
+    (hp3 : s3.pending = []) (hif3 : ∀ q, ¬ InFlight s3.trace q)
+    (hge3 : 3 ≤ Counter.value (k3LaunchOf p w).initialCount s3.trace (k3PhaseObj src.val dst.val)) :
+    ∃ cs s5f, Run (k3LaunchOf p w) s3 cs s5f ∧
+      s5f.mem = w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11) ∧
+      s5f.pending = [] ∧ (∀ q, ¬ InFlight s5f.trace q) ∧
+      s5f.pc (k3Thread src.val dst.val 0) = none ∧
+      (∀ a, a ≠ k3Thread src.val dst.val 0 → s5f.pc a = s3.pc a) ∧
+      (∀ o ∈ s5f.history, o ∈ s3.history ∨ o.program? = some (k3Thread src.val dst.val 0)) ∧
+      3 ≤ Counter.value (k3LaunchOf p w).initialCount s5f.trace (k3PhaseObj src.val dst.val) := by
+  have hnoPF : ∀ m : Machine, m.pending = [] → ∀ x, ¬ PendingFence m x := by
+    rintro m hp x (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> rw [hp] at ho <;> cases ho
+  obtain ⟨hs3_0, hpc3_0'⟩ := hpc
+  have rW0 := k3_run_seg_fire (w := w) hargs (r := src) (pid := dst) (t := 0) hpc3_0' hif3 (hnoPF _ hp3 _) rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k3_stage_send_sync_wait stScope src dst 0 s3.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k3PhaseObj src.val dst.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge3))
+  obtain ⟨hs4_0, h4_0Eq⟩ := k3Scope_const_cont (nextCur := k3AfterSyncCur stScope src.val dst.val 0) (k3Phase2Names_scoped src.val dst.val 0) [none]
+  let h4 := s3.history ++ [Occurrence.segment (k3Thread src.val dst.val 0) ∅ ∅,
+      Occurrence.issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 3 1, .noValue⟩]
+  let s4 : Config K3PC :=
+    { mem := s3.mem, history := h4, pending := s3.pending,
+      pc := Function.update s3.pc (k3Thread src.val dst.val 0) (some (.ready (K3PC.mk (k3Thread src.val dst.val 0) (.ok (k3AfterSyncCur stScope src.val dst.val 0)) hs4_0))) }
+  have rW0' : Run (k3LaunchOf p w) s3 [Choice.agent (k3Thread src.val dst.val 0), Choice.agent (k3Thread src.val dst.val 0)] s4 := by
+    simpa only [s4, h4, h4_0Eq, SyncCut.phaseObject, k3PhaseObj, Fin.val_zero] using rW0
+  have hif4 : ∀ q, ¬ InFlight s4.trace q := by
+    intro q ⟨tr, hpos, hdst⟩
+    apply hif3 q ⟨tr, ?_, hdst⟩
+    simpa [s4, h4, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  have rSt0 := k3_run_seg_fire (w := w) hargs (s := s4) (r := src) (pid := dst) (t := 0)
+    (Function.update_self _ _ _) hif4 (hnoPF s4.toMachine hp3 _) rfl
+    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_flag _ _ _)
+    (k3_stage_after_sync_t0 stScope sm hmem src dst s3.mem) (Fire.store _ _ _ _)
+  obtain ⟨hs5_0, h5_0Eq⟩ := k3Scope_const_cont (nextCur := k3DoneCur src.val dst.val 0) (k3Phase2Names_scoped src.val dst.val 0) [none]
+  let h5 := h4 ++ [Occurrence.segment (k3Thread src.val dst.val 0) ∅ ∅,
+      Occurrence.issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) sm, .store (.of .nat 11)⟩]
+  let s5 : Config K3PC :=
+    { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := h5, pending := s3.pending,
+      pc := Function.update s4.pc (k3Thread src.val dst.val 0) (some (.ready (K3PC.mk (k3Thread src.val dst.val 0) (.ok (k3DoneCur src.val dst.val 0)) hs5_0))) }
+  have rSt0' : Run (k3LaunchOf p w) s4 [Choice.agent (k3Thread src.val dst.val 0), Choice.agent (k3Thread src.val dst.val 0)] s5 := by
+    simpa only [s5, h5, s4, h5_0Eq, Fin.val_zero] using rSt0
+  have rFin0 := k3_run_finish (w := w) hargs (s := s5) (r := src) (pid := dst) (t := 0)
+    (Function.update_self _ _ _) (k3_stage_done src dst 0 _)
+  let s5f : Config K3PC :=
+    { mem := s5.mem, history := h5 ++ [Occurrence.segment (k3Thread src.val dst.val 0) ∅ ∅], pending := s3.pending,
+      pc := Function.update s5.pc (k3Thread src.val dst.val 0) none }
+  have rFin0' : Run (k3LaunchOf p w) s5 [Choice.agent (k3Thread src.val dst.val 0)] s5f := by
+    simpa only [s5f, s5, Fin.val_zero] using rFin0
+  refine ⟨_, s5f, run_trans (run_trans rW0' rSt0') rFin0', rfl, hp3, ?_,
+    by dsimp only [s5f]; rw [Function.update_self],
+    fun a ha => by dsimp only [s5f, s5, s4]; rw [Function.update_of_ne ha, Function.update_of_ne ha, Function.update_of_ne ha],
+    ?_, ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩
+    apply hif3 q ⟨tr, ?_, hdst⟩
+    simpa [s5f, h5, h4, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · intro o ho
+    dsimp only [s5f, h5, h4] at ho
+    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
+    rcases ho with ((ho | rfl | rfl) | rfl | rfl) | rfl
+    · exact Or.inl ho
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+  · simp only [s5f, h5, h4, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge3
+
+/-- Helper: finish sender thread `t ≠ 0` from `k3SendSyncWaitCur` (barrier wait + finish). -/
+private theorem k3_run_sender_tnz_finish {p : Program} {stScope : String} {w : CellWrites}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    {src dst t : Fin 3} (htnz : t.val ≠ 0) {s0 : Config K3PC}
+    (hpc : ∃ hs, s0.pc (k3Thread src.val dst.val t.val) =
+      some (.ready (K3PC.mk (k3Thread src.val dst.val t.val) (.ok (k3SendSyncWaitCur stScope src.val dst.val t.val)) hs)))
+    (hp0 : s0.pending = []) (hif0 : ∀ q, ¬ InFlight s0.trace q)
+    (hge0 : 3 ≤ Counter.value (k3LaunchOf p w).initialCount s0.trace (k3PhaseObj src.val dst.val)) :
+    ∃ cs1 s1, Run (k3LaunchOf p w) s0 cs1 s1 ∧
+      s1.mem = s0.mem ∧ s1.pending = [] ∧ (∀ q, ¬ InFlight s1.trace q) ∧
+      s1.pc (k3Thread src.val dst.val t.val) = none ∧
+      (∀ a, a ≠ k3Thread src.val dst.val t.val → s1.pc a = s0.pc a) ∧
+      (∀ o ∈ s1.history, o ∈ s0.history ∨ o.program? = some (k3Thread src.val dst.val t.val)) ∧
+      3 ≤ Counter.value (k3LaunchOf p w).initialCount s1.trace (k3PhaseObj src.val dst.val) := by
+  have hnoPF : ∀ m : Machine, m.pending = [] → ∀ x, ¬ PendingFence m x := by
+    rintro m hp x (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> rw [hp] at ho <;> cases ho
+  obtain ⟨hs0, hpc0⟩ := hpc
+  have rW := k3_run_seg_fire (w := w) hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
+    (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
+    (k3_stage_send_sync_wait stScope src dst t s0.mem)
+    (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k3PhaseObj src.val dst.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
+      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
+  obtain ⟨hsA, hAEq⟩ := k3Scope_const_cont (nextCur := k3AfterSyncCur stScope src.val dst.val t.val) (k3Phase2Names_scoped src.val dst.val t.val) [none]
+  let sA : Config K3PC :=
+    { mem := s0.mem,
+      history := s0.history ++ [Occurrence.segment (k3Thread src.val dst.val t.val) ∅ ∅,
+        Occurrence.issued (k3Thread src.val dst.val t.val) ⟨k3Thread src.val dst.val t.val, SyncCut.half ⟨src.val, [dst.val]⟩ 3 1, .noValue⟩],
+      pending := s0.pending,
+      pc := Function.update s0.pc (k3Thread src.val dst.val t.val) (some (.ready (K3PC.mk (k3Thread src.val dst.val t.val) (.ok (k3AfterSyncCur stScope src.val dst.val t.val)) hsA))) }
+  have rW' : Run (k3LaunchOf p w) s0 [Choice.agent (k3Thread src.val dst.val t.val), Choice.agent (k3Thread src.val dst.val t.val)] sA := by
+    simpa only [sA, hAEq, SyncCut.phaseObject, k3PhaseObj] using rW
+  have rF := k3_run_finish (w := w) hargs (s := sA)
+    (Function.update_self _ _ _) (k3_stage_after_sync_tnz stScope src dst t htnz s0.mem)
+  refine ⟨_, _, run_trans rW' rF, rfl, hp0, ?_, by dsimp only [sA]; rw [Function.update_self],
+    fun a ha => by dsimp only [sA]; rw [Function.update_of_ne ha, Function.update_of_ne ha], ?_, ?_⟩
+  · intro q ⟨tr, hpos, hdst⟩
+    apply hif0 q ⟨tr, ?_, hdst⟩
+    simpa [sA, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+  · intro o ho; dsimp only [sA] at ho
+    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
+    rcases ho with (ho | rfl | rfl) | rfl
+    · exact Or.inl ho
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+    · exact Or.inr rfl
+  · simp only [sA, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
+    exact hge0
 
 /-- Run an entire sender CTA `(src, dst)` (`src ≠ dst`, all 3 threads) from `k3InitCur` to `none`! -/
 private theorem k3_run_sender_cta {p : Program} {stScope waitScope waitSem : String} {sm : Dist.Mode}
@@ -4101,137 +4370,46 @@ private theorem k3_run_sender_cta {p : Program} {stScope waitScope waitSem : Str
       (∀ r' : Fin 3, ∀ off : Fin 12,
         u.mem.cell (bufAddr r'.val (r'.val * 12 + off.val)) = init.cell (bufAddr r'.val (r'.val * 12 + off.val))) ∧
       (∀ o ∈ u.history, o ∈ s.history ∨ ∃ t : Fin 3, o.program? = some (k3Thread src.val dst.val t.val)) := by
-  have hnoPF : ∀ m : Machine, m.pending = [] → ∀ x, ¬ PendingFence m x := by
-    rintro m hp x (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> rw [hp] at ho <;> cases ho
-  -- Phase 1: all 3 threads run put_block + barrier arrival
   obtain ⟨_, s1, r1, hp1, hif1, hpc1_0, hpcO1, hfl1, hms1, hh1, hc1⟩ :=
-    k3_run_sender_to_arr hargs hne hin (hpc 0) (fun j => hmemS src ⟨4 * 0 + j.val, by omega⟩) hpend hnoIF
+    k3_run_sender_to_arr (w := w) (t := 0) hargs hne hin (hpc 0) (fun j => hmemS src ⟨4 * 0 + j.val, by omega⟩) hpend hnoIF
   obtain ⟨_, s2, r2, hp2, hif2, hpc2_1, hpcO2, hfl2, hms2, hh2, hc2⟩ :=
-    k3_run_sender_to_arr hargs hne hin (by rw [hpcO1 _ (by simp [k3Thread_eq_iff])]; exact hpc 1)
-      (fun j => by rw [hms1 src ⟨4 * 1 + j.val, by omega⟩]; exact hmemS src ⟨4 * 1 + j.val, by omega⟩) hp1 hif1
+    k3_run_sender_to_arr (w := w) (t := 1) hargs hne hin (by rw [hpcO1 _ (by simp [k3Thread_eq_iff])]; exact hpc 1)
+      (fun j => by simpa [Fin.val_one] using (hms1 src ⟨4 * 1 + j.val, by omega⟩).trans (hmemS src ⟨4 * 1 + j.val, by omega⟩)) hp1 hif1
   obtain ⟨_, s3, r3, hp3, hif3, hpc3_2, hpcO3, hfl3, hms3, hh3, hc3⟩ :=
-    k3_run_sender_to_arr hargs hne hin
+    k3_run_sender_to_arr (w := w) (t := 2) hargs hne hin
       (by rw [hpcO2 _ (by simp [k3Thread_eq_iff]), hpcO1 _ (by simp [k3Thread_eq_iff])]; exact hpc 2)
-      (fun j => by rw [hms2 src ⟨4 * 2 + j.val, by omega⟩, hms1 src ⟨4 * 2 + j.val, by omega⟩]; exact hmemS src ⟨4 * 2 + j.val, by omega⟩) hp2 hif2
+      (fun j => by simpa [Fin.val_two] using ((hms2 src ⟨4 * 2 + j.val, by omega⟩).trans (hms1 src ⟨4 * 2 + j.val, by omega⟩)).trans (hmemS src ⟨4 * 2 + j.val, by omega⟩)) hp2 hif2
   have hge3 : 3 ≤ Counter.value (k3LaunchOf p w).initialCount s3.trace (k3PhaseObj src.val dst.val) := by
     rw [hc3, hc2, hc1]; omega
-  -- Phase 2: all 3 threads pass barrier wait; t=0 issues st + finish; t=1,2 finish!
-  obtain ⟨hs3_0, hpc3_0⟩ := hpc1_0
-  have hpc3_0' : s3.pc (k3Thread src.val dst.val 0) = some (.ready (K3PC.mk _ (.ok (k3SendSyncWaitCur stScope src.val dst.val 0)) hs3_0)) := by
-    rw [hpcO3 _ (by simp [k3Thread_eq_iff]), hpcO2 _ (by simp [k3Thread_eq_iff])]; exact hpc3_0
-  obtain ⟨hs3_1, hpc3_1⟩ := hpc2_1
-  have hpc3_1' : s3.pc (k3Thread src.val dst.val 1) = some (.ready (K3PC.mk _ (.ok (k3SendSyncWaitCur stScope src.val dst.val 1)) hs3_1)) := by
-    rw [hpcO3 _ (by simp [k3Thread_eq_iff])]; exact hpc3_1
-  obtain ⟨hs3_2, hpc3_2'⟩ := hpc3_2
-  have rW0 := k3_run_seg_fire hargs hpc3_0' hif3 (hnoPF _ hp3 _) rfl
-    (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-    (k3_stage_send_sync_wait stScope src dst 0 s3.mem)
-    (Fire.wait _ (k3PhaseObj src.val dst.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge3))
-  obtain ⟨hs4_0, h4_0Eq⟩ := k3Scope_const_cont (k3Phase2Names_scoped src.val dst.val 0) [none]
-  have hif4 : ∀ q, ¬ InFlight (s3.history ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅, .issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 3 1, .noValue⟩]).filterMap Occurrence.event? q := by
-    intro q ⟨tr, _, _, hm, _⟩
-    simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-    rcases hm with hm | hm
-    · exact hif3 q ⟨tr, _, _, hm, by assumption⟩
-    · simp [SyncCut.half] at hm
-  have rSt0 := k3_run_seg_fire hargs
-    (s := { mem := s3.mem, history := _, pending := s3.pending, pc := Function.update s3.pc (k3Thread src.val dst.val 0) _ })
-    (by rw [Function.update_self, h4_0Eq]) hif4 (hnoPF _ hp3 _) rfl
-    (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_flag _ _ _)
-    (k3_stage_after_sync_t0 stScope sm hmem src dst s3.mem) (Fire.store _ _ _ _)
-  obtain ⟨hs5_0, h5_0Eq⟩ := k3Scope_const_cont (k3Phase2Names_scoped src.val dst.val 0) [none]
-  have rFin0 := k3_run_finish hargs
-    (s := { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := _, pending := s3.pending, pc := _ })
-    (by rw [Function.update_self, h5_0Eq]) (k3_stage_done src dst 0 _)
-  have hif5 : ∀ q, ¬ InFlight (s3.history ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅, .issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 3 1, .noValue⟩] ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅, .issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) sm, .store (.of .nat 11)⟩] ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅]).filterMap Occurrence.event? q := by
-    intro q ⟨tr, _, _, hm, _⟩
-    simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-    rcases hm with ((hm | hm) | hm) | hm
-    · exact hif3 q ⟨tr, _, _, hm, by assumption⟩
-    · simp [SyncCut.half] at hm
-    · cases hm
-    · cases hm
-  have hge3_5 : 3 ≤ Counter.value (k3LaunchOf p w).initialCount
-      ((s3.history ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅, .issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, SyncCut.half ⟨src.val, [dst.val]⟩ 3 1, .noValue⟩] ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅, .issued (k3Thread src.val dst.val 0) ⟨k3Thread src.val dst.val 0, .access .store (flagAddr dst.val src.val) sm, .store (.of .nat 11)⟩] ++ [.segment (k3Thread src.val dst.val 0) ∅ ∅]).filterMap Occurrence.event?)
-      (k3PhaseObj src.val dst.val) := by
-    simp only [Counter.value, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-      Occurrence.event?, List.foldl_append, List.foldl_cons, List.foldl_nil, SyncCut.half, Event.bump?]
-    exact hge3
-  -- Thread 1: wait + finish
-  have rW1 := k3_run_seg_fire hargs
-    (s := { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := _, pending := s3.pending, pc := _ })
-    (by simp [Function.update_of_ne (show k3Thread src.val dst.val 1 ≠ k3Thread src.val dst.val 0 by simp [k3Thread_eq_iff]), hpc3_1'])
-    hif5 (hnoPF _ hp3 _) rfl (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-    (k3_stage_send_sync_wait stScope src dst 1 _)
-    (Fire.wait _ (k3PhaseObj src.val dst.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge3_5))
-  obtain ⟨hs6_1, h6_1Eq⟩ := k3Scope_const_cont (k3Phase2Names_scoped src.val dst.val 1) [none]
-  have rFin1 := k3_run_finish hargs
-    (s := { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := _, pending := s3.pending, pc := _ })
-    (by rw [Function.update_self, h6_1Eq]) (k3_stage_after_sync_tnz stScope src dst 1 (by decide) _)
-  -- Thread 2: wait + finish
-  have hif6 : ∀ q, ¬ InFlight (_).filterMap Occurrence.event? q := by
-    intro q ⟨tr, _, _, hm, _⟩
-    simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-    rcases hm with (hm | hm) | hm
-    · exact hif5 q ⟨tr, _, _, hm, by assumption⟩
-    · simp [SyncCut.half] at hm
-    · cases hm
-  have hge3_6 : 3 ≤ Counter.value (k3LaunchOf p w).initialCount ((_).filterMap Occurrence.event?) (k3PhaseObj src.val dst.val) := by
-    simp only [Counter.value, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-      Occurrence.event?, List.foldl_append, List.foldl_cons, List.foldl_nil, SyncCut.half, Event.bump?]
-    exact hge3_5
-  have rW2 := k3_run_seg_fire hargs
-    (s := { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := _, pending := s3.pending, pc := _ })
-    (by simp [Function.update_of_ne (show k3Thread src.val dst.val 2 ≠ k3Thread src.val dst.val 1 by simp [k3Thread_eq_iff]),
-              Function.update_of_ne (show k3Thread src.val dst.val 2 ≠ k3Thread src.val dst.val 0 by simp [k3Thread_eq_iff]), hpc3_2'])
-    hif6 (hnoPF _ hp3 _) rfl (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-    (k3_stage_send_sync_wait stScope src dst 2 _)
-    (Fire.wait _ (k3PhaseObj src.val dst.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge3_6))
-  obtain ⟨hs7_2, h7_2Eq⟩ := k3Scope_const_cont (k3Phase2Names_scoped src.val dst.val 2) [none]
-  have rFin2 := k3_run_finish hargs
-    (s := { mem := w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11), history := _, pending := s3.pending, pc := _ })
-    (by rw [Function.update_self, h7_2Eq]) (k3_stage_after_sync_tnz stScope src dst 2 (by decide) _)
-  have hrun := run_trans (run_trans (run_trans r1 r2) r3)
-    (run_trans (run_trans (run_trans rW0 rSt0) rFin0) (run_trans (run_trans rW1 rFin1) (run_trans rW2 rFin2)))
-  refine ⟨_, _, hrun, hp3, ?_, ?_, ?_, w.read_same _ _ _, ?_, ?_, ?_⟩
-  · intro q ⟨tr, _, _, hm, _⟩
-    simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-    rcases hm with (hm | hm) | hm
-    · exact hif6 q ⟨tr, _, _, hm, by assumption⟩
-    · simp [SyncCut.half] at hm
-    · cases hm
-  · intro t; fin_cases t <;> simp [Function.update, k3Thread_eq_iff]
+  obtain ⟨_, s5f, r5f, hm5f, hp5f, hif5f, hpc5_0, hpc5O, hh5f, hge5f⟩ :=
+    k3_run_sender_t0_finish (w := w) hargs hmem (by rw [hpcO3 _ (by simp [k3Thread_eq_iff]), hpcO2 _ (by simp [k3Thread_eq_iff])]; exact hpc1_0) hp3 hif3 hge3
+  obtain ⟨_, s6, r6, hm6, hp6, hif6, hpc6_1, hpcO6, hh6, hge6⟩ :=
+    k3_run_sender_tnz_finish (w := w) (t := 1) hargs (by decide) (by rw [hpc5O _ (by simp [k3Thread_eq_iff]), hpcO3 _ (by simp [k3Thread_eq_iff])]; exact hpc2_1) hp5f hif5f hge5f
+  obtain ⟨_, s7, r7, hm7, hp7, hif7, hpc7_2, hpcO7, hh7, _⟩ :=
+    k3_run_sender_tnz_finish (w := w) (t := 2) hargs (by decide) (by rw [hpcO6 _ (by simp [k3Thread_eq_iff]), hpc5O _ (by simp [k3Thread_eq_iff])]; exact hpc3_2) hp6 hif6 hge6
+  have hmEq : s7.mem = w.put s3.mem (flagAddr dst.val src.val) (.of .nat 11) := by rw [hm7, hm6, hm5f]
+  refine ⟨_, s7, run_trans (run_trans (run_trans r1 r2) r3) (run_trans (run_trans r5f r6) r7), hp7, hif7, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro t; fin_cases t
+    · rw [hpcO7 _ (by simp [k3Thread_eq_iff]), hpcO6 _ (by simp [k3Thread_eq_iff])]; exact hpc5_0
+    · rw [hpcO7 _ (by simp [k3Thread_eq_iff])]; exact hpc6_1
+    · exact hpc7_2
   · intro a hneA
-    simp only [Function.update_of_ne (hneA 2), Function.update_of_ne (hneA 1), Function.update_of_ne (hneA 0)]
-    rw [hpcO3 a (hneA 2), hpcO2 a (hneA 1), hpcO1 a (hneA 0)]
+    have h0 := hneA 0; simp only [Fin.val_zero] at h0
+    rw [hpcO7 a (hneA 2), hpcO6 a (hneA 1), hpc5O a h0,
+        hpcO3 a (hneA 2), hpcO2 a (hneA 1), hpcO1 a (hneA 0)]
+  · rw [hmEq, w.read_same]
   · intro q hreg hneQ
-    rw [w.read_other _ _ _ _ hneQ, hfl3 q hreg, hfl2 q hreg, hfl1 q hreg]
+    rw [hmEq, w.read_other _ _ _ _ hneQ, hfl3 q hreg, hfl2 q hreg, hfl1 q hreg]
   · intro r' off
-    rw [w.read_other _ _ _ _ (bufAddr_ne_flagAddr _ _ _ _), hms3 r' off, hms2 r' off, hms1 r' off, hmemS r' off]
+    rw [hmEq, w.read_other _ _ _ _ (bufAddr_ne_flagAddr _ _ _ _), hms3 r' off, hms2 r' off, hms1 r' off, hmemS r' off]
   · intro o ho
-    simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at ho
-    rcases ho with (((((ho | rfl | rfl) | rfl | rfl) | rfl) | rfl | rfl) | rfl) | rfl | rfl | rfl
-    · rcases hh3 o ho with ho | h
-      · rcases hh2 o ho with ho | h
-        · rcases hh1 o ho with ho | h
-          · exact Or.inl ho
-          · exact Or.inr ⟨0, h⟩
-        · exact Or.inr ⟨1, h⟩
-      · exact Or.inr ⟨2, h⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨0, rfl⟩
-    · exact Or.inr ⟨1, rfl⟩
-    · exact Or.inr ⟨1, rfl⟩
-    · exact Or.inr ⟨1, rfl⟩
-    · exact Or.inr ⟨2, rfl⟩
-    · exact Or.inr ⟨2, rfl⟩
-    · exact Or.inr ⟨2, rfl⟩
+    rcases hh7 o ho with ho | h; swap; exact Or.inr ⟨2, h⟩
+    rcases hh6 o ho with ho | h; swap; exact Or.inr ⟨1, h⟩
+    rcases hh5f o ho with ho | h; swap; exact Or.inr ⟨0, h⟩
+    rcases hh3 o ho with ho | h; swap; exact Or.inr ⟨2, h⟩
+    rcases hh2 o ho with ho | h; swap; exact Or.inr ⟨1, h⟩
+    rcases hh1 o ho with ho | h; swap; exact Or.inr ⟨0, h⟩
+    exact Or.inl ho
 
 /-- Run an entire waiter CTA `(r, r)` (all 3 threads) from `k3InitCur` to `none` once all remote flags on `r` are `11`! -/
 private theorem k3_run_waiter_cta {p : Program} {stScope waitScope waitSem : String} {wm : Dist.Mode}
@@ -4267,46 +4445,59 @@ private theorem k3_run_waiter_cta {p : Program} {stScope waitScope waitSem : Str
     intro t s0 ⟨hs0, hpc0⟩ hm0 hp0 hif0
     by_cases htr : t = r
     · subst htr
-      have rA := k3_run_seg_fire hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
-        (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-        (k3_stage_init_waiter_self stScope waitScope waitSem t s0.mem)
-        (Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount s0.trace (k3PhaseObj t.val t.val)) (fun _ => rfl))
-      obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont (k3PhaseNames_scoped_1 t.val t.val t.val) [none]
-      refine ⟨_, _, rA, hm0, hp0, ?_, ⟨hs1, by rw [Function.update_self, h1Eq]⟩,
-        fun a ha => Function.update_of_ne ha _ _, ?_⟩
-      · intro q ⟨tr, _, _, hm, _⟩
-        simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-        rcases hm with hm | hm
-        · exact hif0 q ⟨tr, _, _, hm, by assumption⟩
-        · simp [SyncCut.half] at hm
+      have hfireA : Fire (k3LaunchOf p w)
+          { s0.toMachine with history := s0.history ++ [.segment (k3Thread t.val t.val t.val) ∅ ∅] }
+          ⟨k3Thread t.val t.val t.val, SyncCut.half ⟨t.val, [t.val]⟩ 3 0, .noValue⟩
+          s0.mem s0.pending none := by
+        dsimp [SyncCut.half, SyncCut.phaseObject]
+        exact Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount s0.trace (k3PhaseObj t.val t.val))
+          (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k3PhaseObj, SyncCut.phaseObject])
+      have rA := k3_run_seg_fire (w := w) hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
+        (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
+        (k3_stage_init_waiter_self stScope waitScope waitSem t s0.mem) hfireA
+      obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont (nextCur := k3WaitSyncWaitCur t.val t.val t.val) (k3PhaseNames_scoped_1 t.val t.val t.val) [none]
+      refine ⟨_, _, rA, hm0, hp0, ?_, ⟨hs1, by dsimp only; rw [Function.update_self, h1Eq]⟩,
+        fun a ha => by dsimp only; exact Function.update_of_ne ha _ _, ?_⟩
+      · intro q ⟨tr, hpos, hdst⟩
+        apply hif0 q ⟨tr, ?_, hdst⟩
+        simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
       · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?,
           SyncCut.half, k3PhaseObj, Event.bump?, SignalOp.apply]
-    · have rW := k3_run_seg_fire hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
+    · have rW := k3_run_seg_fire (w := w) hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
         (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_flag _ _ _)
         (k3_stage_init_waiter_active stScope waitScope waitSem wm hwait r t htr s0.mem)
         (Fire.wait _ (.word (flagAddr r.val t.val)) .eq 11 wm 11 (by simp [Machine.count?, hm0, hflags t htr]) rfl)
-      obtain ⟨hsMid, hmidEq⟩ := k3Scope_const_cont (k3ActiveNames_scoped r.val r.val t.val) [some (.of .nat 11)]
-      have hifM : ∀ q, ¬ InFlight (_).filterMap Occurrence.event? q := by
-        intro q ⟨tr, _, _, hm, _⟩
-        simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-        rcases hm with hm | hm
-        · exact hif0 q ⟨tr, _, _, hm, by assumption⟩
-        · cases hm
-      have rA := k3_run_seg_fire hargs
-        (s := { mem := s0.mem, history := _, pending := s0.pending, pc := _ })
-        (by rw [Function.update_self, hmidEq]) hifM (hnoPF _ hp0 _) rfl
-        (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
-        (k3_stage_wait_sync_arr r r t s0.mem)
-        (Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount _ (k3PhaseObj r.val r.val)) (fun _ => rfl))
-      obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont (k3PhaseNames_scoped_1 r.val r.val t.val) [none]
-      refine ⟨_, _, run_trans rW rA, hm0, hp0, ?_, ⟨hs1, by rw [Function.update_self, h1Eq]⟩,
-        fun a ha => by simp [Function.update_of_ne ha], ?_⟩
-      · intro q ⟨tr, _, _, hm, _⟩
-        simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-        rcases hm with hm | hm
-        · exact hifM q ⟨tr, _, _, hm, by assumption⟩
-        · simp [SyncCut.half] at hm
-      · simp [Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?,
+      obtain ⟨hsMid, hmidEq⟩ := k3Scope_const_cont (nextCur := k3WaitSyncArrCur r.val r.val t.val) (k3ActiveNames_scoped r.val r.val t.val) [some (.of .nat 11)]
+      let sM : Config K3PC :=
+        { mem := s0.mem,
+          history := s0.history ++ [Occurrence.segment (k3Thread r.val r.val t.val) ∅ ∅,
+            Occurrence.issued (k3Thread r.val r.val t.val) ⟨k3Thread r.val r.val t.val, .wait (.word (flagAddr r.val t.val)) .eq 11 wm, .noValue⟩],
+          pending := s0.pending,
+          pc := Function.update s0.pc (k3Thread r.val r.val t.val) (some (.ready (K3PC.mk (k3Thread r.val r.val t.val) (.ok (k3WaitSyncArrCur r.val r.val t.val)) hsMid))) }
+      have rW' : Run (k3LaunchOf p w) s0 [Choice.agent (k3Thread r.val r.val t.val), Choice.agent (k3Thread r.val r.val t.val)] sM := by
+        simpa only [sM, hmidEq] using rW
+      have hifM : ∀ q, ¬ InFlight sM.trace q := by
+        intro q ⟨tr, hpos, hdst⟩
+        apply hif0 q ⟨tr, ?_, hdst⟩
+        simpa [sM, Transfer.pending, Machine.trace, Occurrence.event?] using hpos
+      have hfireA : Fire (k3LaunchOf p w)
+          { sM.toMachine with history := sM.history ++ [.segment (k3Thread r.val r.val t.val) ∅ ∅] }
+          ⟨k3Thread r.val r.val t.val, SyncCut.half ⟨r.val, [r.val]⟩ 3 0, .noValue⟩
+          s0.mem s0.pending none := by
+        dsimp [SyncCut.half, SyncCut.phaseObject]
+        exact Fire.bump _ _ (Counter.value (k3LaunchOf p w).initialCount sM.trace (k3PhaseObj r.val r.val))
+          (fun _ => by simp [Machine.count?, Machine.trace, Occurrence.event?, k3PhaseObj, SyncCut.phaseObject])
+      have rA := k3_run_seg_fire (w := w) hargs (s := sM)
+        (Function.update_self _ _ _) hifM (hnoPF sM.toMachine hp0 _) rfl
+        (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses, Bump.accesses])
+        (k3_stage_wait_sync_arr r r t s0.mem) hfireA
+      obtain ⟨hs1, h1Eq⟩ := k3Scope_const_cont (nextCur := k3WaitSyncWaitCur r.val r.val t.val) (k3PhaseNames_scoped_1 r.val r.val t.val) [none]
+      refine ⟨_, _, run_trans rW' rA, hm0, hp0, ?_, ⟨hs1, by dsimp only; rw [Function.update_self, h1Eq]⟩,
+        fun a ha => by simp [sM, Function.update_of_ne ha], ?_⟩
+      · intro q ⟨tr, hpos, hdst⟩
+        apply hifM q ⟨tr, ?_, hdst⟩
+        simpa [Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+      · simp [sM, Counter.value, Machine.trace, List.filterMap_append, List.foldl_append, Occurrence.event?,
           SyncCut.half, k3PhaseObj, Event.bump?, SignalOp.apply]
   -- Helper: finish one waiter thread `t` from `k3WaitSyncWaitCur` once `Counter.value ≥ 3`
   have hFromWait : ∀ (t : Fin 3) (s0 : Config K3PC),
@@ -4320,25 +4511,29 @@ private theorem k3_run_waiter_cta {p : Program} {stScope waitScope waitSem : Str
         (∀ a, a ≠ k3Thread r.val r.val t.val → s1.pc a = s0.pc a) ∧
         3 ≤ Counter.value (k3LaunchOf p w).initialCount s1.trace (k3PhaseObj r.val r.val) := by
     intro t s0 ⟨hs0, hpc0⟩ hm0 hp0 hif0 hge0
-    have rW := k3_run_seg_fire hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
-      (by simp [SyncCut.half, Event.AccessibleBy, Event.accesses])
+    have rW := k3_run_seg_fire (w := w) hargs hpc0 hif0 (hnoPF _ hp0 _) rfl
+      (by simp [SyncCut.half, SyncCut.phaseObject, Event.AccessibleBy, Event.accesses])
       (k3_stage_wait_sync_wait r r t s0.mem)
-      (Fire.wait _ (k3PhaseObj r.val r.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
+      (by dsimp [SyncCut.half, SyncCut.phaseObject]; exact Fire.wait _ (k3PhaseObj r.val r.val) .ge 3 (.atomic .cta .acquire) _ rfl (by
         simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.append_nil]; exact hge0))
-    obtain ⟨hsD, hDEq⟩ := k3Scope_const_cont (k3Phase2Names_scoped r.val r.val t.val) [none]
-    have rF := k3_run_finish hargs
-      (s := { mem := s0.mem, history := _, pending := s0.pending, pc := _ })
-      (by rw [Function.update_self, hDEq]) (k3_stage_done r r t s0.mem)
-    refine ⟨_, _, run_trans rW rF, hm0, hp0, ?_, by simp [Function.update_self],
-      fun a ha => by simp [Function.update_of_ne ha], ?_⟩
-    · intro q ⟨tr, _, _, hm, _⟩
-      simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?, List.mem_append, List.mem_singleton] at hm
-      rcases hm with (hm | hm) | hm
-      · exact hif0 q ⟨tr, _, _, hm, by assumption⟩
-      · simp [SyncCut.half] at hm
-      · cases hm
-    · simp only [Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
-        Occurrence.event?, List.foldl_append, List.foldl_cons, List.foldl_nil, SyncCut.half, Event.bump?]
+    obtain ⟨hsD, hDEq⟩ := k3Scope_const_cont (nextCur := k3DoneCur r.val r.val t.val) (k3Phase2Names_scoped r.val r.val t.val) [none]
+    let sD : Config K3PC :=
+      { mem := s0.mem,
+        history := s0.history ++ [Occurrence.segment (k3Thread r.val r.val t.val) ∅ ∅,
+          Occurrence.issued (k3Thread r.val r.val t.val) ⟨k3Thread r.val r.val t.val, SyncCut.half ⟨r.val, [r.val]⟩ 3 1, .noValue⟩],
+        pending := s0.pending,
+        pc := Function.update s0.pc (k3Thread r.val r.val t.val) (some (.ready (K3PC.mk (k3Thread r.val r.val t.val) (.ok (k3DoneCur r.val r.val t.val)) hsD))) }
+    have rW' : Run (k3LaunchOf p w) s0 [Choice.agent (k3Thread r.val r.val t.val), Choice.agent (k3Thread r.val r.val t.val)] sD := by
+      simpa only [sD, hDEq, SyncCut.phaseObject, k3PhaseObj] using rW
+    have rF := k3_run_finish (w := w) hargs (s := sD)
+      (Function.update_self _ _ _) (k3_stage_done r r t s0.mem)
+    refine ⟨_, _, run_trans rW' rF, hm0, hp0, ?_, by simp [sD, Function.update_self],
+      fun a ha => by simp [sD, Function.update_of_ne ha], ?_⟩
+    · intro q ⟨tr, hpos, hdst⟩
+      apply hif0 q ⟨tr, ?_, hdst⟩
+      simpa [sD, Transfer.pending, Machine.trace, Occurrence.event?, SyncCut.half] using hpos
+    · simp only [sD, Counter.value, Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+        Occurrence.event?, List.foldl_append, List.foldl_nil, SyncCut.half, Event.bump?]
       exact hge0
   obtain ⟨_, s1, r1, hm1, hp1, hif1, hpc1_0, hpcO1, hc1⟩ := hToArr 0 s (hpc 0) rfl hpend hnoIF
   obtain ⟨_, s2, r2, hm2, hp2, hif2, hpc2_1, hpcO2, hc2⟩ := hToArr 1 s1 (by rw [hpcO1 _ (by simp [k3Thread_eq_iff])]; exact hpc 1) hm1 hp1 hif1
@@ -4371,10 +4566,13 @@ theorem k3_implementsAll_completes (w : CellWrites) (init : DistState)
   have hcomp : ∃ cs f, Run (k3Launch w) ((k3Launch w).initial init) cs f ∧ Complete f := by
     let s0 := (k3Launch w).initial init
     have hp0 : s0.pending = [] := rfl
-    have hif0 : ∀ q, ¬ InFlight s0.trace q := by intro q ⟨_, _, _, hm, _⟩; simp [s0, Launch.initial, Machine.trace] at hm
+    have hif0 : ∀ q, ¬ InFlight s0.trace q :=
+    not_inFlight_of_no_initiate (fun _ hm => by simp [s0, Launch.initial, Machine.trace] at hm)
     have hinitPC : ∀ r pid t : Fin 3, ∃ hs, s0.pc (k3Thread r.val pid.val t.val) =
         some (.ready (K3PC.mk (k3Thread r.val pid.val t.val) (.ok (k3InitCur "sys" "sys" "acquire" r.val pid.val t.val)) hs)) := by
-      intro r pid t; refine ⟨_, ?_⟩; simp [s0, Launch.initial, k3Launch, k3LaunchOf_start_eq (k3Start_repaired w) r pid t]
+      intro r pid t
+      refine ⟨fun _ hc => by cases hc; exact k3InitNames_scoped r.val pid.val t.val, ?_⟩
+      simp [s0, Launch.initial, k3Launch, k3LaunchOf_start_eq (k3Start_repaired w) r pid t]
     have hneCta : ∀ {r1 p1 r2 p2 : Fin 3} (h : r1 ≠ r2 ∨ p1 ≠ p2) (t1 t2 : Fin 3),
         k3Thread r1.val p1.val t1.val ≠ k3Thread r2.val p2.val t2.val := by
       intro r1 p1 r2 p2 h t1 t2 heq; rw [k3Thread_eq_iff] at heq
@@ -4486,7 +4684,7 @@ theorem witness_fresh : K3FreshFlags witnessInit := by
 theorem witness_inputs : K3Inputs witnessInit := by
   intro r k
   have hdiv : (r.val * 12 + k.val) / 12 = r.val := by omega
-  simp [witnessInit, bufAddr, hdiv, PutCut.toScalar]
+  simp [witnessInit, bufAddr, hdiv, PutCut.toScalar, MemCell.of]
 
 /-- Concrete 3-rank non-vacuity witness on 36 distinct int32 inputs (`1..36`):
 initial state fails `K3Result`, and `k3Launch` completes race-free with exact readback. -/
@@ -4521,22 +4719,27 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
   intro hdrf
   let s0 := (k3LaunchOf p w).initial init
   have hp0 : s0.pending = [] := rfl
-  have hif0 : ∀ q, ¬ InFlight s0.trace q := by intro q ⟨_, _, _, hm, _⟩; simp [s0, Launch.initial, Machine.trace] at hm
+  have hif0 : ∀ q, ¬ InFlight s0.trace q :=
+    not_inFlight_of_no_initiate (fun _ hm => by simp [s0, Launch.initial, Machine.trace] at hm)
   have hinitPC : ∀ r pid t : Fin 3, ∃ hs, s0.pc (k3Thread r.val pid.val t.val) =
       some (.ready (K3PC.mk (k3Thread r.val pid.val t.val) (.ok (k3InitCur stScope waitScope waitSem r.val pid.val t.val)) hs)) := by
-    intro r pid t; refine ⟨_, ?_⟩; simp [s0, Launch.initial, k3LaunchOf_start_eq hstart r pid t]
+    intro r pid t
+    refine ⟨fun _ hc => by cases hc; exact k3InitNames_scoped r.val pid.val t.val, ?_⟩
+    simp [s0, Launch.initial, k3LaunchOf_start_eq hstart r pid t]
   -- 1. Run sender CTA `(0, 1)` completely (all 3 threads); every occurrence in `s1.history` belongs to rank 0!
   obtain ⟨cs1, s1, r1, hp1, hif1, hd1, ho1, hfl10, _, _, hh1⟩ :=
-    k3_run_sender_cta (p := p) (sm := sm) hargs hmem (src := 0) (dst := 1) (by decide) hin (hinitPC 0 1) (fun _ _ => rfl) hp0 hif0
+    k3_run_sender_cta (p := p) (w := w) (sm := sm) hargs hmem (src := 0) (dst := 1) (by decide) hin (hinitPC 0 1) (fun _ _ => rfl) hp0 hif0
   have inv1 := k3StateInv_run w init hargs hstart hmem hwait r1
   -- Find `(0, 1, 0)`'s release store to `flagAddr 1 0` in `s1.history` at index `iRel`
   have hiRelEx : ∃ iRel, iRel < s1.history.length ∧
       s1.history[iRel]? = some (.issued (k3Thread 0 1 0)
         ⟨k3Thread 0 1 0, .access .store (flagAddr 1 0) sm, .store (.of .nat 11)⟩) := by
     obtain ⟨k0, hk0le, hem0, hcur0⟩ := inv1.threadOk 0 1 0
+    simp only [Fin.val_zero, Fin.val_one] at hem0
     have hpc0 : s1.pc (k3Thread 0 1 0) = none := hd1 0
     have hk011 : k0 = 11 := by
-      unfold K3ThreadCursor at hcur0; simp only [show (1 : Fin 3) ≠ 0 by decide, ↓reduceIte, hpc0] at hcur0
+      unfold K3ThreadCursor at hcur0
+      simp only [Fin.val_zero, Fin.val_one, show (1 : Fin 3) ≠ 0 by decide, ↓reduceIte, hpc0] at hcur0
       have hk0 : k0 = 0 ∨ k0 = 1 ∨ k0 = 2 ∨ k0 = 3 ∨ k0 = 4 ∨ k0 = 5 ∨ k0 = 6 ∨ k0 = 7 ∨ k0 = 8 ∨ k0 = 9 ∨ k0 = 10 ∨ k0 = 11 ∨ 12 ≤ k0 := by omega
       rcases hk0 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
       · rcases hcur0 with ⟨_, h⟩ | ⟨_, h, _⟩ <;> cases h
@@ -4570,14 +4773,20 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
     rw [ho1 _ (fun t heq => by rw [k3Thread_eq_iff] at heq; omega)]; exact hpcW
   have hnoPF1 : ¬ PendingFence s1.toMachine ⟨k3Thread 1 1 0, .wait (.word (flagAddr 1 0)) .eq 11 wm, .noValue⟩ := by
     rintro (⟨o, ho, _⟩ | ⟨_, o, ho, _⟩) <;> rw [hp1] at ho <;> cases ho
-  have rW := k3_run_seg_fire hargs hpcW1 hif1 hnoPF1 rfl
+  have rW := k3_run_seg_fire (w := w) hargs hpcW1 hif1 hnoPF1 rfl
     (by intro _ q _ hq; simp [Event.accesses] at hq; rcases hq with ⟨-, rfl, -⟩; exact k3_accessible_flag _ _ _)
     (k3_stage_init_waiter_active stScope waitScope waitSem wm hwait 1 0 (by decide) s1.mem)
-    (Fire.wait _ (.word (flagAddr 1 0)) .eq 11 wm 11 (by simp [Machine.count?, hfl10]) rfl)
-  let s2 : Config K3PC := { mem := s1.mem, history := s1.history ++ [.segment (k3Thread 1 1 0) ∅ ∅,
-      .issued (k3Thread 1 1 0) ⟨k3Thread 1 1 0, .wait (.word (flagAddr 1 0)) .eq 11 wm, .noValue⟩],
-    pending := s1.pending, pc := _ }
-  have hrun := run_trans r1 rW
+    (Fire.wait _ (.word (flagAddr 1 0)) .eq 11 wm 11 (by simp only [Fin.val_zero, Fin.val_one] at hfl10; simp [Machine.count?, hfl10]) rfl)
+  obtain ⟨hs2W, h2WEq⟩ := k3Scope_const_cont (nextCur := k3WaitSyncArrCur 1 1 0) (k3ActiveNames_scoped 1 1 0) [some (.of .nat 11)]
+  let s2 : Config K3PC :=
+    { mem := s1.mem,
+      history := s1.history ++ [Occurrence.segment (k3Thread 1 1 0) ∅ ∅,
+        Occurrence.issued (k3Thread 1 1 0) ⟨k3Thread 1 1 0, .wait (.word (flagAddr 1 0)) .eq 11 wm, .noValue⟩],
+      pending := s1.pending,
+      pc := Function.update s1.pc (k3Thread 1 1 0) (some (.ready (K3PC.mk (k3Thread 1 1 0) (.ok (k3WaitSyncArrCur 1 1 0)) hs2W))) }
+  have rW' : Run (k3LaunchOf p w) s1 [Choice.agent (k3Thread 1 1 0), Choice.agent (k3Thread 1 1 0)] s2 := by
+    simpa only [s2, h2WEq, Fin.val_zero, Fin.val_one] using rW
+  have hrun := run_trans r1 rW'
   let jW := s1.history.length + 1
   apply hdrf _ _ hrun
   refine ⟨iRel, jW,
@@ -4619,7 +4828,6 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
         obtain ⟨c, _, _, _, _, _, _, hcB, _, _, _, _, _, _, _, _, hyW, _⟩ := hround
         rw [hy] at hyW
         rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [Occurrence.event?] at hyW
-        rcases hyW with ⟨-, rfl⟩; exact hcB
       · -- Initiate/Deliver: `y` is not `.delivered`!
         rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases hyD
       · -- ReadsFrom + SyncEdge: `y` must be `wait_eq` on `flagAddr 1 0` by `(1, 1, 0)`, and `x` must release `.word (flagAddr 1 0)` → `(0, 1, 0)` with `sm`, contradicting `hnpairs`!
@@ -4644,27 +4852,29 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
             unfold k3Events at hmem'
             split_ifs at hmem' with h1 h2 h3
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl <;> simp [SyncCut.half, Event.releaseOf?] at hrel'
+              rcases hmem' with rfl | rfl <;> simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?] at hrel'
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl <;> simp [SyncCut.half, Event.releaseOf?] at hrel'
-            · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+              rcases hmem' with rfl | rfl | rfl <;> simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?] at hrel'
+            · simp only [List.cons_append, List.nil_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-                simp only [SyncCut.half, Event.releaseOf?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hrel'
+              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
+              all_goals try (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
+              simp [Event.releaseOf?, AccessKind.writes] at hrel'
               rcases hrel' with ⟨hceq, rfl⟩
-              have hfeq : flagAddr px.val rx.val = flagAddr 1 0 := Counter.word.inj hceq
-              rw [flagAddr_eq_iff] at hfeq
-              have hrx : rx = 0 := Fin.ext hfeq.2; have hpx' : px = 1 := Fin.ext hfeq.1; have htx' : tx = 0 := Fin.ext h3
+              rw [flagAddr_eq_iff] at hceq
+              have hrx : rx = 0 := Fin.ext hceq.2; have hpx' : px = 1 := Fin.ext hceq.1; have htx' : tx = 0 := Fin.ext h3
               subst hrx; subst hpx'; subst htx'
               rw [hact] at hpairs; exact hnpairs hpairs
-            · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+            · simp only [List.cons_append, List.nil_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-                simp [SyncCut.half, Event.releaseOf?] at hrel'
+              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
+              all_goals (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
       · -- CountingEdge: `x` must be a `.bump (.word (flagAddr 1 0))` — impossible, no word bumps in K3!
         obtain ⟨_, evx, _, c, _, _, _, _, _, _, hxE, hbump, hyW, _⟩ := hcnt
         rw [hy] at hyW; rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [Occurrence.event?] at hyW
-        rcases hyW with ⟨-, rfl⟩
+        rcases hyW with ⟨-, rfl, -, -, -⟩
         rw [hx] at hxE
         have hsh := inv1.histShape x (List.mem_of_getElem? hx1)
         cases x with
@@ -4672,17 +4882,17 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
         | delivered _ _ _ => exact False.elim hsh
         | issued ax emx =>
           rcases hsh with ⟨_, rx, px, tx, rfl⟩
-          simp only [Occurrence.event?, Option.some.injEq] at hxE; rcases hxE with ⟨-, rfl⟩
+          simp [Occurrence.event?] at hxE; rcases hxE with ⟨-, rfl⟩
           obtain ⟨kx, _, hemx, _⟩ := inv1.threadOk rx px tx
           have hmem : emx ∈ agentEmissions (k3Thread rx.val px.val tx.val) s1.history := by
             simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, List.mem_of_getElem? hx1, by simp⟩
           rw [hemx] at hmem; have hmem' := List.mem_of_mem_take hmem
           unfold k3Events at hmem'
           split_ifs at hmem' <;>
-            (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+            (simp only [List.cons_append, List.nil_append, List.mem_cons,
               List.not_mem_nil, or_false] at hmem';
              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-             simp [SyncCut.half, Event.bump?, k3PhaseObj, SyncCut.phaseObject] at hbump)
+             simp [SyncCut.half, Event.bump?, SyncCut.phaseObject] at hbump)
       · -- BarrierCompletionEdge: `x` is not `.delivered`!
         obtain ⟨_, _, _, _, _, _, hxD, _⟩ := hbc
         rw [hx] at hxD; cases hxD
@@ -4714,7 +4924,6 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
           (simp [Occurrence.program?] at hpy; subst hpy; rw [hpx] at htx; simp [k3Thread_eq_iff] at htx)
       · obtain ⟨ctr, _, _, _, _, _, _, hcB, _, _, _, _, _, _, _, _, hyW, _⟩ := hround
         rw [hy] at hyW; rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [Occurrence.event?] at hyW
-        rcases hyW with ⟨-, rfl⟩; exact hcB
       · rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases hyD
       · rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩
         · simp [Occurrence.event?] at heb
@@ -4736,26 +4945,28 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
             unfold k3Events at hmem'
             split_ifs at hmem' with h1 h2 h3
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl <;> simp [SyncCut.half, Event.releaseOf?] at hrel'
+              rcases hmem' with rfl | rfl <;> simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?] at hrel'
             · simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl <;> simp [SyncCut.half, Event.releaseOf?] at hrel'
-            · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+              rcases hmem' with rfl | rfl | rfl <;> simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?] at hrel'
+            · simp only [List.cons_append, List.nil_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-                simp only [SyncCut.half, Event.releaseOf?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hrel'
+              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
+              all_goals try (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
+              simp [Event.releaseOf?, AccessKind.writes] at hrel'
               rcases hrel' with ⟨hceq, rfl⟩
-              have hfeq : flagAddr px.val rx.val = flagAddr 1 0 := Counter.word.inj hceq
-              rw [flagAddr_eq_iff] at hfeq
-              have hrx : rx = 0 := Fin.ext hfeq.2; have hpx' : px = 1 := Fin.ext hfeq.1; have htx' : tx = 0 := Fin.ext h3
+              rw [flagAddr_eq_iff] at hceq
+              have hrx : rx = 0 := Fin.ext hceq.2; have hpx' : px = 1 := Fin.ext hceq.1; have htx' : tx = 0 := Fin.ext h3
               subst hrx; subst hpx'; subst htx'
               rw [hact] at hpairs; exact hnpairs hpairs
-            · simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+            · simp only [List.cons_append, List.nil_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem'
-              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-                simp [SyncCut.half, Event.releaseOf?] at hrel'
+              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+              all_goals try (simp [SyncCut.half, SyncCut.phaseObject, Event.releaseOf?, AccessKind.writes] at hrel'; done)
+              all_goals (simp [Event.releaseOf?, AccessKind.writes] at hrel'; exact absurd hrel'.1 (bufAddr_ne_flagAddr _ _ _ _))
       · obtain ⟨_, evx, _, ctr, _, _, _, _, _, _, hxE, hbump, hyW, _⟩ := hcnt
         rw [hy] at hyW; rcases hyCase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [Occurrence.event?] at hyW
-        rcases hyW with ⟨-, rfl⟩
+        rcases hyW with ⟨-, rfl, -, -, -⟩
         rw [hx] at hxE
         have hsh := inv1.histShape x (List.mem_of_getElem? hx1)
         cases x with
@@ -4763,17 +4974,17 @@ private theorem k3_neg_flag_race {p : Program} {stScope waitScope waitSem : Stri
         | delivered _ _ _ => exact False.elim hsh
         | issued ax emx =>
           rcases hsh with ⟨_, rx, px, tx, rfl⟩
-          simp only [Occurrence.event?, Option.some.injEq] at hxE; rcases hxE with ⟨-, rfl⟩
+          simp [Occurrence.event?] at hxE; rcases hxE with ⟨-, rfl⟩
           obtain ⟨kx, _, hemx, _⟩ := inv1.threadOk rx px tx
           have hmem : emx ∈ agentEmissions (k3Thread rx.val px.val tx.val) s1.history := by
             simp only [agentEmissions, List.mem_filterMap]; exact ⟨_, List.mem_of_getElem? hx1, by simp⟩
           rw [hemx] at hmem; have hmem' := List.mem_of_mem_take hmem
           unfold k3Events at hmem'
           split_ifs at hmem' <;>
-            (simp only [List.append_assoc, List.cons_append, List.nil_append, List.mem_cons,
+            (simp only [List.cons_append, List.nil_append, List.mem_cons,
               List.not_mem_nil, or_false] at hmem';
              rcases hmem' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-             simp [SyncCut.half, Event.bump?, k3PhaseObj, SyncCut.phaseObject] at hbump)
+             simp [SyncCut.half, Event.bump?, SyncCut.phaseObject] at hbump)
       · obtain ⟨_, _, _, _, _, _, hxD, _⟩ := hbc; rw [hx] at hxD; cases hxD
         exact False.elim (inv1.histShape _ (List.mem_of_getElem? hx1))
       · obtain ⟨_, _, _, _, _, _, _, _, hxD, _⟩ := hqc; rw [hx] at hxD; cases hxD
@@ -4803,6 +5014,583 @@ theorem k3_neg_volatile_wait (w : CellWrites) (init : DistState) (hin : K3Inputs
     k3Args_ofProgram_volatile (k3Start_volatile w) (Or.inl ⟨rfl, rfl⟩) (Or.inr (Or.inr ⟨rfl, rfl, rfl⟩))
     (by simp [Mode.AtomicFor]) (by simp [Mode.Pairs])
 
+/-! ### Raw Shared-Frontend Launch Simulation (`k3RawLaunchOf` ↔ `k3LaunchOf`) and Direct Corollaries -/
+
+private def K3SimCursor (a : Agent) :
+    Option (Dist.Cursor K3PC) → Option (Dist.Cursor (Except String Cursor)) → Prop
+  | none, none => True
+  | some (.ready pcW), some (.ready pcR) => pcW.owner = a ∧ pcW.pc = pcR
+  | some (.waiting h tl kfW), some (.waiting h' tl' kfR) =>
+      h = h' ∧ tl = [] ∧ tl' = [] ∧ h.actor = a ∧
+      ∀ vs, (kfW vs).owner = a ∧ (kfW vs).pc = kfR vs
+  | _, _ => False
+
+private def K3Sim (sW : Config K3PC) (sR : Config (Except String Cursor)) : Prop :=
+  sW.toMachine = sR.toMachine ∧ ∀ a, K3SimCursor a (sW.pc a) (sR.pc a)
+
+private theorem k3LoadResult_scoped (stScope : String) (r pid t : Fin 3) (j : Fin 4) :
+    ∀ vs q, PutCut.loadResult (fun v => k3PutCur stScope r.val pid.val t.val (2 * j.val + 1) v) vs = .ok q →
+      Expr.Scoped (k3Thread r.val pid.val t.val) q.names := by
+  intro vs q hq
+  cases vs with
+  | nil => simp [PutCut.loadResult] at hq
+  | cons hd tl =>
+    cases tl with
+    | cons _ _ => simp [PutCut.loadResult] at hq
+    | nil =>
+      cases hd with
+      | none => simp [PutCut.loadResult] at hq
+      | some c =>
+        simp only [PutCut.loadResult] at hq
+        cases hts : PutCut.toScalar c with
+        | none => simp [hts] at hq
+        | some sc =>
+          simp only [hts, Except.ok.injEq] at hq
+          subst hq
+          apply k3PutCur_scoped
+          intro reg hreg
+          have hsc : sc = .region reg := Option.some.inj hreg
+          subst hsc; rcases c with ⟨d, x⟩; cases d <;> simp [PutCut.toScalar] at hts
+
+private theorem k3Env_fire_iff {p : Program} {w : CellWrites} {m : Machine} {em : Emission} {m' pend' v} :
+    Fire (k3LaunchOf p w) m em m' pend' v ↔ Fire (k3RawLaunchOf p w) m em m' pend' v := by
+  constructor <;> intro h <;> cases h with
+  | load => exact Fire.load _ _ _
+  | store => exact Fire.store _ _ _ _
+  | update a q r w' => exact Fire.update a q r w'
+  | bump a b old hr => exact Fire.bump a b old hr
+  | discardAdd a q n mo old hr => exact Fire.discardAdd a q n mo old hr
+  | wait a c cmp n mo old hr hh => exact Fire.wait a c cmp n mo old hr hh
+  | fence a sc => exact Fire.fence a sc
+  | initiate a tr hacc => exact Fire.initiate a tr hacc
+
+private theorem k3Env_fireGroup_iff {p : Program} {w : CellWrites} {a : Agent} {m fin : Machine} {xs vals} :
+    FireGroup (k3LaunchOf p w) a m xs fin vals ↔ FireGroup (k3RawLaunchOf p w) a m xs fin vals := by
+  constructor <;> intro h <;> induction h with
+  | nil => exact FireGroup.nil _
+  | cons hacc hnf hpf hf _ ih => exact FireGroup.cons hacc hnf hpf (by simpa [k3Env_fire_iff] using hf) ih
+
+private theorem k3Env_blockedGroup_iff {p : Program} {w : CellWrites} {a : Agent} {m : Machine} {xs} :
+    BlockedGroup (k3LaunchOf p w) a m xs ↔ BlockedGroup (k3RawLaunchOf p w) a m xs := by
+  constructor
+  · rintro ⟨pre, em, post, mid, vals, hsplit, hfg, hacc, hnf, hblk⟩
+    exact ⟨pre, em, post, mid, vals, hsplit, (k3Env_fireGroup_iff).mp hfg, hacc, hnf, hblk⟩
+  · rintro ⟨pre, em, post, mid, vals, hsplit, hfg, hacc, hnf, hblk⟩
+    exact ⟨pre, em, post, mid, vals, hsplit, (k3Env_fireGroup_iff).mpr hfg, hacc, hnf, hblk⟩
+
+private theorem k3Env_hb_iff {p : Program} {w : CellWrites} {h : History} {q : Addr} {i j : Nat} :
+    HB (k3LaunchOf p w) h q i j ↔ HB (k3RawLaunchOf p w) h q i j :=
+  Iff.rfl
+
+private theorem k3Env_dataRace_iff {p : Program} {w : CellWrites} {h : History} :
+    DataRace (k3LaunchOf p w) h ↔ DataRace (k3RawLaunchOf p w) h :=
+  Iff.rfl
+
+private theorem k3Sim_initial {p : Program} {stScope waitScope waitSem : String}
+    (w : CellWrites) (init : DistState)
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hstart : ∀ r pid t : Fin 3, (k3RawLaunchOf p w).start (k3Thread r.val pid.val t.val) =
+      some (.ok (k3InitCur stScope waitScope waitSem r.val pid.val t.val))) :
+    K3Sim ((k3LaunchOf p w).initial init) ((k3RawLaunchOf p w).initial init) := by
+  refine ⟨rfl, fun a => ?_⟩
+  by_cases hex : ∃ r pid t : Fin 3, a = k3Thread r.val pid.val t.val
+  · obtain ⟨r, pid, t, rfl⟩ := hex
+    simp only [Launch.initial, k3LaunchOf_start_eq hstart r pid t, hstart r pid t, K3SimCursor]
+    exact ⟨rfl, rfl⟩
+  · push Not at hex
+    have hnoneR : (k3RawLaunchOf p w).start a = none := by
+      have hnoneW := k3LaunchOf_start_none hargs w hex
+      unfold k3LaunchOf at hnoneW
+      cases hs : (k3RawLaunchOf p w).start a with
+      | none => rfl
+      | some pc => simp [hs] at hnoneW; split at hnoneW <;> cases hnoneW
+    simp [Launch.initial, k3LaunchOf_start_none hargs w hex, hnoneR, K3SimCursor]
+
+private theorem k3Sim_complete_iff {sW : Config K3PC} {sR : Config (Except String Cursor)}
+    (hsim : K3Sim sW sR) : Complete sW ↔ Complete sR := by
+  have hpc : (∀ a, sW.pc a = none) ↔ (∀ a, sR.pc a = none) := by
+    constructor <;> intro h a
+    · have ha := hsim.2 a; rw [h a] at ha; cases hr : sR.pc a with
+      | none => rfl
+      | some c => rw [hr] at ha; simp [K3SimCursor] at ha
+    · have ha := hsim.2 a; rw [h a] at ha; cases hw : sW.pc a with
+      | none => rfl
+      | some c => rw [hw] at ha; simp [K3SimCursor] at ha
+  have hpend : sW.pending = sR.pending := congrArg Machine.pending hsim.1
+  simp [Complete, hpc, hpend]
+
+private theorem k3StateInv_next_preserved {p : Program} {stScope waitScope waitSem : String}
+    {sm wm : Dist.Mode} {w : CellWrites} {init : DistState} {sW : Config K3PC}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (inv : K3StateInv stScope waitScope waitSem sm wm init sW)
+    {a : Agent} {pcW : K3PC} (hpc : sW.pc a = some (.ready pcW))
+    {σ σ' : DistState} (hrun : (((k3RawLaunchOf p w).program a).segment pcW.pc).run σ = some σ') :
+    pcW.owner = a ∧
+    match ((k3RawLaunchOf p w).program a).next pcW.pc σ with
+    | .finish => True
+    | .emitGroup h t k => t = [] ∧ h.actor = a ∧ ∀ vs q, k vs = .ok q → Expr.Scoped a q.names := by
+  obtain ⟨r, pid, t, rfl⟩ : ∃ r pid t : Fin 3, a = k3Thread r.val pid.val t.val := by
+    by_contra h'; push Not at h'; rw [inv.nonThreadNone a h'] at hpc; cases hpc
+  have hprog := k3RawLaunch_program_of p hargs w r pid t
+  rw [hprog] at hrun ⊢
+  obtain ⟨k, _, _, hcur⟩ := inv.threadOk r pid t
+  have hconst : ∀ {cur nextC : Cursor} {em : Emission},
+      pcW.owner = k3Thread r.val pid.val t.val →
+      pcW.pc = .ok cur →
+      (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next (.ok cur) σ =
+        .emitGroup em [] (fun _ => .ok nextC) →
+      em.actor = k3Thread r.val pid.val t.val →
+      Expr.Scoped (k3Thread r.val pid.val t.val) nextC.names →
+      pcW.owner = k3Thread r.val pid.val t.val ∧
+      match (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next pcW.pc σ with
+      | .finish => True
+      | .emitGroup h tl kf => tl = [] ∧ h.actor = k3Thread r.val pid.val t.val ∧
+          ∀ vs q, kf vs = .ok q → Expr.Scoped (k3Thread r.val pid.val t.val) q.names := by
+    intro cur nextC em ho hp' hnx hact hsc
+    rw [hp', hnx]
+    exact ⟨ho, rfl, hact, fun _ q hq => by cases hq; exact hsc⟩
+  have hfin : ∀ {cur : Cursor},
+      pcW.owner = k3Thread r.val pid.val t.val →
+      pcW.pc = .ok cur →
+      (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next (.ok cur) σ = .finish →
+      pcW.owner = k3Thread r.val pid.val t.val ∧
+      match (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next pcW.pc σ with
+      | .finish => True
+      | .emitGroup h tl kf => tl = [] ∧ h.actor = k3Thread r.val pid.val t.val ∧
+          ∀ vs q, kf vs = .ok q → Expr.Scoped (k3Thread r.val pid.val t.val) q.names := by
+    intro cur ho hp' hnx; rw [hp', hnx]; exact ⟨ho, trivial⟩
+  have herr : ∀ (e : String), pcW.pc = .error e → False := by
+    intro e he; rw [he] at hrun; simp [Nested.programWithPutBlock, Nested.programWith] at hrun
+  unfold K3ThreadCursor at hcur
+  have hk : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 ∨ k = 8 ∨ k = 9 ∨ k = 10 ∨ k = 11 ∨ 12 ≤ k := by omega
+  by_cases hpr : pid = r
+  · subst pid
+    by_cases htr : t = r
+    · subst t
+      simp only [↓reduceIte] at hcur
+      rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+      · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_init_waiter_self stScope waitScope waitSem r σ).2.2.2 rfl (k3PhaseNames_scoped_1 r.val r.val r.val)
+      · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_wait_sync_wait r r r σ).2.2.2 rfl (k3Phase2Names_scoped r.val r.val r.val)
+      · rcases hcur with ⟨_, hc⟩ | hc <;> (rw [hpc] at hc; cases hc)
+        exact hfin rfl rfl (k3_stage_done r r r σ).2.2.2
+      all_goals try exact False.elim hcur
+      · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur
+    · simp only [↓reduceIte, htr] at hcur
+      rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+      · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_init_waiter_active stScope waitScope waitSem wm hwait r t htr σ).2.2.2 rfl (k3ActiveNames_scoped r.val r.val t.val)
+      · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_wait_sync_arr r r t σ).2.2.2 rfl (k3PhaseNames_scoped_1 r.val r.val t.val)
+      · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_wait_sync_wait r r t σ).2.2.2 rfl (k3Phase2Names_scoped r.val r.val t.val)
+      · rcases hcur with ⟨_, hc⟩ | hc <;> (rw [hpc] at hc; cases hc)
+        exact hfin rfl rfl (k3_stage_done r r t σ).2.2.2
+      all_goals try exact False.elim hcur
+      · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur
+  · simp only [hpr, ↓reduceIte] at hcur
+    have hloadCase : ∀ (j : Fin 4) {cur : Cursor},
+        pcW.owner = k3Thread r.val pid.val t.val → pcW.pc = .ok cur →
+        (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next (.ok cur) σ =
+          .emitGroup ⟨k3Thread r.val pid.val t.val,
+            .access .load (bufAddr r.val (r.val * 12 + (4 * t.val + j.val))) .plain, .noValue⟩ []
+            (PutCut.loadResult fun v => k3PutCur stScope r.val pid.val t.val (2 * j.val + 1) v) →
+        pcW.owner = k3Thread r.val pid.val t.val ∧
+        match (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next pcW.pc σ with
+        | .finish => True
+        | .emitGroup h tl kf => tl = [] ∧ h.actor = k3Thread r.val pid.val t.val ∧
+            ∀ vs q, kf vs = .ok q → Expr.Scoped (k3Thread r.val pid.val t.val) q.names := by
+      intro j cur ho hp' hnx
+      rw [hp', hnx]
+      exact ⟨ho, rfl, rfl, k3LoadResult_scoped stScope r pid t j⟩
+    have hstoreCase : ∀ (j : Fin 4) (v : Expr.Scalar)
+        (hv : PutCut.toScalar (init.cell (bufAddr r.val (r.val * 12 + (4 * t.val + j.val)))) = some v),
+        pcW.owner = k3Thread r.val pid.val t.val →
+        pcW.pc = .ok (k3PutCur stScope r.val pid.val t.val (2 * j.val + 1) (some v)) →
+        pcW.owner = k3Thread r.val pid.val t.val ∧
+        match (Nested.programWithPutBlock (k3Args r.val pid.val t.val).worker k3SigRegion).next pcW.pc σ with
+        | .finish => True
+        | .emitGroup h tl kf => tl = [] ∧ h.actor = k3Thread r.val pid.val t.val ∧
+            ∀ vs q, kf vs = .ok q → Expr.Scoped (k3Thread r.val pid.val t.val) q.names := by
+      intro j v hv ho hp'
+      have hst := (k3_stage_put_store stScope r pid t hpr j v _ (PutCut.ofScalar_toScalar hv) σ).2.2.2
+      apply hconst ho hp' hst rfl
+      split_ifs
+      · exact k3PutCur_scoped stScope r.val pid.val t.val (2 * j.val + 2) none (fun _ h => by cases h)
+      · exact k3ActiveNames_scoped r.val pid.val t.val
+    rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | hge
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hloadCase 0 rfl rfl (by simpa [Nat.add_zero] using (k3_stage_init_sender stScope waitScope waitSem r pid t hpr σ).2.2.2)
+    · rcases hcur with ⟨v, hv, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, e, _, hc⟩ <;> (rw [hpc] at hc; cases hc)
+      · exact hstoreCase 0 v hv rfl rfl
+      · exact False.elim (herr e rfl)
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hloadCase 1 rfl rfl (k3_stage_put_load stScope r pid t hpr 1 σ).2.2.2
+    · rcases hcur with ⟨v, hv, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, e, _, hc⟩ <;> (rw [hpc] at hc; cases hc)
+      · exact hstoreCase 1 v hv rfl rfl
+      · exact False.elim (herr e rfl)
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hloadCase 2 rfl rfl (k3_stage_put_load stScope r pid t hpr 2 σ).2.2.2
+    · rcases hcur with ⟨v, hv, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, e, _, hc⟩ <;> (rw [hpc] at hc; cases hc)
+      · exact hstoreCase 2 v hv rfl rfl
+      · exact False.elim (herr e rfl)
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hloadCase 3 rfl rfl (k3_stage_put_load stScope r pid t hpr 3 σ).2.2.2
+    · rcases hcur with ⟨v, hv, ⟨_, hc⟩ | ⟨_, hc, _⟩⟩ | ⟨_, e, _, hc⟩ <;> (rw [hpc] at hc; cases hc)
+      · exact hstoreCase 3 v hv rfl rfl
+      · exact False.elim (herr e rfl)
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hconst rfl rfl (k3_stage_send_sync_arr stScope r pid t σ).2.2.2 rfl (k3PhaseNames_scoped_1 r.val pid.val t.val)
+    · rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+      exact hconst rfl rfl (k3_stage_send_sync_wait stScope r pid t σ).2.2.2 rfl (k3Phase2Names_scoped r.val pid.val t.val)
+    · by_cases ht0 : t.val = 0
+      · have htEq : t = 0 := Fin.ext ht0; subst htEq
+        simp only [Fin.val_zero] at hpc; simp only [Fin.val_zero, ↓reduceIte] at hcur
+        rcases hcur with ⟨_, hc⟩ | ⟨_, hc, _⟩ <;> (rw [hpc] at hc; cases hc)
+        exact hconst rfl rfl (k3_stage_after_sync_t0 stScope sm hmem r pid σ).2.2.2 rfl (k3Phase2Names_scoped r.val pid.val 0)
+      · simp only [ht0, ↓reduceIte] at hcur
+        rcases hcur with ⟨_, hc⟩ | hc <;> (rw [hpc] at hc; cases hc)
+        exact hfin rfl rfl (k3_stage_after_sync_tnz stScope r pid t ht0 σ).2.2.2
+    · by_cases ht0 : t.val = 0
+      · have htEq : t = 0 := Fin.ext ht0; subst htEq
+        simp only [Fin.val_zero] at hpc; simp only [Fin.val_zero, ↓reduceIte] at hcur
+        rcases hcur with ⟨_, hc⟩ | hc <;> (rw [hpc] at hc; cases hc)
+        exact hfin rfl rfl (k3_stage_done r pid 0 σ).2.2.2
+      · simp only [ht0, ↓reduceIte] at hcur
+    · rcases Nat.exists_eq_add_of_le' hge with ⟨m, rfl⟩; exact False.elim hcur
+
+private theorem k3Sim_step_raw_to_wrap {p : Program} {stScope waitScope waitSem : String}
+    {sm wm : Dist.Mode} {w : CellWrites} {init : DistState}
+    {sW : Config K3PC} {sR tR : Config (Except String Cursor)} {ch : Choice}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (inv : K3StateInv stScope waitScope waitSem sm wm init sW)
+    (hsim : K3Sim sW sR)
+    (hst : step (k3RawLaunchOf p w) sR ch tR) :
+    ∃ tW, step (k3LaunchOf p w) sW ch tW ∧ K3Sim tW tR := by
+  cases hst with
+  | @segment a pcR seg mem atPC segDef agentEq noIF ran =>
+    have hcurA := hsim.2 a
+    rw [atPC] at hcurA
+    cases hpcW : sW.pc a with
+    | none => rw [hpcW] at hcurA; exact False.elim hcurA
+    | some cW =>
+      rw [hpcW] at hcurA
+      cases cW with
+      | waiting _ _ _ => exact False.elim hcurA
+      | ready pcW =>
+        rcases hcurA with ⟨ho, hpcEq⟩
+        have hmemEq : sW.mem = sR.mem := congrArg Machine.mem hsim.1
+        have hsegEq : ((k3LaunchOf p w).program a).segment pcW = seg := by
+          simp only [k3LaunchOf, k3ScopeProg, ho, ↓reduceIte, hpcEq, segDef]
+        have hranW : (((k3RawLaunchOf p w).program a).segment pcW.pc).run sW.mem = some mem := by
+          rw [hpcEq, hmemEq, ← segDef]; exact ran
+        obtain ⟨_, hpres⟩ := k3StateInv_next_preserved hargs hmem hwait inv hpcW hranW
+        refine ⟨_, step.segment hpcW hsegEq.symm agentEq (by rw [hsim.1]; exact noIF) (by rw [hmemEq]; exact ran), ?_, ?_⟩
+        · dsimp only [Config.toMachine]; rw [hsim.1]
+        · intro b
+          by_cases hb : b = a
+          · subst hb
+            simp only [Function.update_self, k3LaunchOf, k3ScopeProg, ho, ↓reduceIte, hpcEq, hmemEq]
+            cases hnx : ((k3RawLaunchOf p w).program b).next pcR sR.mem with
+            | finish => simp [Next.cursor, K3SimCursor]
+            | emitGroup h tl kf =>
+              rw [hpcEq, hmemEq, hnx] at hpres
+              rcases hpres with ⟨rfl, hact, hsc⟩
+              simp only [hact, and_self, ↓reduceIte, Next.cursor, K3SimCursor, true_and]
+              exact fun vs => by
+                have hsc' : ∀ q, kf vs = .ok q → Expr.Scoped b q.names := hsc vs
+                simp [dif_pos hsc']
+          · simp only [Function.update_of_ne hb]; exact hsim.2 b
+  | @fire a h tl kfR fin vals atPC owned fg =>
+    have hcurA := hsim.2 a
+    rw [atPC] at hcurA
+    cases hpcW : sW.pc a with
+    | none => rw [hpcW] at hcurA; exact False.elim hcurA
+    | some cW =>
+      rw [hpcW] at hcurA
+      cases cW with
+      | ready _ => exact False.elim hcurA
+      | waiting hW tlW kfW =>
+        rcases hcurA with ⟨rfl, rfl, rfl, hact, hkf⟩
+        have fgW : FireGroup (k3LaunchOf p w) a sW.toMachine (hW :: []) fin vals := by
+          rw [hsim.1]; exact (k3Env_fireGroup_iff).mpr fg
+        refine ⟨_, step.fire hpcW owned fgW, rfl, fun b => ?_⟩
+        by_cases hb : b = a
+        · subst hb; simp only [Function.update_self, K3SimCursor]; exact hkf vals
+        · simp only [Function.update_of_ne hb]; exact hsim.2 b
+  | @deliver pre post o b old out =>
+    rw [← congrArg Machine.pending hsim.1, inv.noPending] at out
+    cases pre <;> simp at out
+
+private theorem k3Sim_step_wrap_to_raw {p : Program} {stScope waitScope waitSem : String}
+    {sm wm : Dist.Mode} {w : CellWrites} {init : DistState}
+    {sW tW : Config K3PC} {sR : Config (Except String Cursor)} {ch : Choice}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (inv : K3StateInv stScope waitScope waitSem sm wm init sW)
+    (hsim : K3Sim sW sR)
+    (hst : step (k3LaunchOf p w) sW ch tW) :
+    ∃ tR, step (k3RawLaunchOf p w) sR ch tR ∧ K3Sim tW tR := by
+  cases hst with
+  | @segment a pcW seg mem atPC segDef agentEq noIF ran =>
+    have hcurA := hsim.2 a
+    rw [atPC] at hcurA
+    cases hpcR : sR.pc a with
+    | none => rw [hpcR] at hcurA; exact False.elim hcurA
+    | some cR =>
+      rw [hpcR] at hcurA
+      cases cR with
+      | waiting _ _ _ => exact False.elim hcurA
+      | ready pcR =>
+        rcases hcurA with ⟨ho, hpcEq⟩
+        have hmemEq : sW.mem = sR.mem := congrArg Machine.mem hsim.1
+        have hsegEq : ((k3RawLaunchOf p w).program a).segment pcR = seg := by
+          rw [segDef]; simp only [k3LaunchOf, k3ScopeProg, ho, ↓reduceIte, hpcEq]
+        have hranW : (((k3RawLaunchOf p w).program a).segment pcW.pc).run sW.mem = some mem := by
+          rw [hpcEq, hsegEq]; exact ran
+        obtain ⟨_, hpres⟩ := k3StateInv_next_preserved hargs hmem hwait inv atPC hranW
+        refine ⟨_, step.segment hpcR hsegEq.symm agentEq (by rw [← hsim.1]; exact noIF) (by rw [← hmemEq]; exact ran), ?_, ?_⟩
+        · dsimp only [Config.toMachine]; rw [hsim.1]
+        · intro b
+          by_cases hb : b = a
+          · subst hb
+            simp only [Function.update_self, k3LaunchOf, k3ScopeProg, ho, ↓reduceIte, hpcEq, hmemEq]
+            cases hnx : ((k3RawLaunchOf p w).program b).next pcR sR.mem with
+            | finish => simp [Next.cursor, K3SimCursor]
+            | emitGroup h tl kf =>
+              rw [hpcEq, hmemEq, hnx] at hpres
+              rcases hpres with ⟨rfl, hact, hsc⟩
+              simp only [hact, and_self, ↓reduceIte, Next.cursor, K3SimCursor, true_and]
+              exact fun vs => by
+                have hsc' : ∀ q, kf vs = .ok q → Expr.Scoped b q.names := hsc vs
+                simp [dif_pos hsc']
+          · simp only [Function.update_of_ne hb]; exact hsim.2 b
+  | @fire a h tl kfW fin vals atPC owned fg =>
+    have hcurA := hsim.2 a
+    rw [atPC] at hcurA
+    cases hpcR : sR.pc a with
+    | none => rw [hpcR] at hcurA; exact False.elim hcurA
+    | some cR =>
+      rw [hpcR] at hcurA
+      cases cR with
+      | ready _ => exact False.elim hcurA
+      | waiting hR tlR kfR =>
+        rcases hcurA with ⟨rfl, rfl, rfl, hact, hkf⟩
+        have fgR : FireGroup (k3RawLaunchOf p w) a sR.toMachine (h :: []) fin vals := by
+          rw [← hsim.1]; exact (k3Env_fireGroup_iff).mp fg
+        refine ⟨_, step.fire hpcR owned fgR, rfl, fun b => ?_⟩
+        by_cases hb : b = a
+        · subst hb; simp only [Function.update_self, K3SimCursor]; exact hkf vals
+        · simp only [Function.update_of_ne hb]; exact hsim.2 b
+  | @deliver pre post o b old out =>
+    rw [inv.noPending] at out; cases pre <;> simp at out
+
+/-- **Forward Simulation (`k3RawLaunchOf` → `k3LaunchOf`):** Every execution of the raw
+shared-frontend launch (`Nested.threadLaunchWithPutBlock`) simulates step-for-step to an execution
+of `k3LaunchOf` with identical `mem`, `history`, `pending`, cursor structure, and `Complete`/`Fault`
+correspondence. -/
+theorem k3Raw_sim_wrap {p : Program} {stScope waitScope waitSem : String} {sm wm : Dist.Mode}
+    {w : CellWrites} {init : DistState} {cs : Schedule} {sR : Config (Except String Cursor)}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hstart : ∀ r pid t : Fin 3, (k3RawLaunchOf p w).start (k3Thread r.val pid.val t.val) =
+      some (.ok (k3InitCur stScope waitScope waitSem r.val pid.val t.val)))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (runR : Run (k3RawLaunchOf p w) ((k3RawLaunchOf p w).initial init) cs sR) :
+    ∃ sW, Run (k3LaunchOf p w) ((k3LaunchOf p w).initial init) cs sW ∧ K3Sim sW sR := by
+  have go : ∀ {aR bR : Config (Except String Cursor)} {cs'},
+      Run (k3RawLaunchOf p w) aR cs' bR →
+      ∀ aW, K3StateInv stScope waitScope waitSem sm wm init aW → K3Sim aW aR →
+      ∃ bW, Run (k3LaunchOf p w) aW cs' bW ∧ K3Sim bW bR := by
+    intro aR bR cs' r
+    induction r with
+    | nil => exact fun aW _ hsim => ⟨aW, .nil _, hsim⟩
+    | @cons s t u ch rest st _ ih =>
+      intro aW invW hsim
+      obtain ⟨tW, stW, hsimT⟩ := k3Sim_step_raw_to_wrap hargs hmem hwait invW hsim st
+      have invT := k3StateInv_step w init hargs hmem hwait invW stW
+      obtain ⟨bW, rW, hsimB⟩ := ih tW invT hsimT
+      exact ⟨bW, .cons stW rW, hsimB⟩
+  exact go runR _ (k3StateInv_initial w init hargs hstart) (k3Sim_initial w init hargs hstart)
+
+/-- **Backward Simulation (`k3LaunchOf` → `k3RawLaunchOf`):** Every execution of `k3LaunchOf`
+simulates step-for-step back to an execution of the raw shared-frontend launch
+(`Nested.threadLaunchWithPutBlock`) with identical `mem`, `history`, `pending`, and cursor state. -/
+theorem k3Wrap_sim_raw {p : Program} {stScope waitScope waitSem : String} {sm wm : Dist.Mode}
+    {w : CellWrites} {init : DistState} {cs : Schedule} {sW : Config K3PC}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hstart : ∀ r pid t : Fin 3, (k3RawLaunchOf p w).start (k3Thread r.val pid.val t.val) =
+      some (.ok (k3InitCur stScope waitScope waitSem r.val pid.val t.val)))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (runW : Run (k3LaunchOf p w) ((k3LaunchOf p w).initial init) cs sW) :
+    ∃ sR, Run (k3RawLaunchOf p w) ((k3RawLaunchOf p w).initial init) cs sR ∧ K3Sim sW sR := by
+  have go : ∀ {aW bW : Config K3PC} {cs'},
+      Run (k3LaunchOf p w) aW cs' bW →
+      ∀ aR, K3StateInv stScope waitScope waitSem sm wm init aW → K3Sim aW aR →
+      ∃ bR, Run (k3RawLaunchOf p w) aR cs' bR ∧ K3Sim bW bR := by
+    intro aW bW cs' r
+    induction r with
+    | nil => exact fun aR _ hsim => ⟨aR, .nil _, hsim⟩
+    | @cons s t u ch rest st _ ih =>
+      intro aR invW hsim
+      obtain ⟨tR, stR, hsimT⟩ := k3Sim_step_wrap_to_raw hargs hmem hwait invW hsim st
+      have invT := k3StateInv_step w init hargs hmem hwait invW st
+      obtain ⟨bR, rR, hsimB⟩ := ih tR invT hsimT
+      exact ⟨bR, .cons stR rR, hsimB⟩
+  exact go runW _ (k3StateInv_initial w init hargs hstart) (k3Sim_initial w init hargs hstart)
+
+private theorem k3Sim_fault_raw_to_wrap {p : Program} {stScope waitScope waitSem : String}
+    {sm wm : Dist.Mode} {w : CellWrites} {init : DistState}
+    {sW : Config K3PC} {sR : Config (Except String Cursor)}
+    (hargs : ∀ r pid t : Fin 3, k3ArgsOf? p r.val pid.val t.val = .ok (k3Args r.val pid.val t.val))
+    (hmem : (stScope = "sys" ∧ sm = .atomic .sys .release) ∨ (stScope = "gpu" ∧ sm = .atomic .gpu .release))
+    (hwait : (waitScope = "sys" ∧ waitSem = "acquire" ∧ wm = .atomic .sys .acquire) ∨
+             (waitScope = "gpu" ∧ waitSem = "acquire" ∧ wm = .atomic .gpu .acquire) ∨
+             (waitScope = "sys" ∧ waitSem = "volatile" ∧ wm = .plain))
+    (inv : K3StateInv stScope waitScope waitSem sm wm init sW)
+    (hsim : K3Sim sW sR)
+    (hfR : Fault (k3RawLaunchOf p w) sR) :
+    Fault (k3LaunchOf p w) sW := by
+  rcases hfR with ⟨a, curR, hatR, hnostepR, hbadR⟩ | ⟨o, ho, _⟩
+  · have hcurA := hsim.2 a
+    rw [hatR] at hcurA
+    cases hpcW : sW.pc a with
+    | none => rw [hpcW] at hcurA; exact False.elim hcurA
+    | some curW =>
+      rw [hpcW] at hcurA
+      left
+      refine ⟨a, curW, hpcW, ?_, ?_⟩
+      · rintro ⟨nextW, stW⟩
+        obtain ⟨nextR, stR, _⟩ := k3Sim_step_wrap_to_raw hargs hmem hwait inv hsim stW
+        exact hnostepR ⟨nextR, stR⟩
+      · cases curW with
+        | ready _ => trivial
+        | waiting hW tlW kfW =>
+          cases curR with
+          | ready _ => exact False.elim hcurA
+          | waiting hR tlR kfR =>
+            rcases hcurA with ⟨rfl, rfl, rfl, _, _⟩
+            intro ⟨hown, hblk⟩
+            apply hbadR
+            exact ⟨hown, by rw [← hsim.1]; exact (k3Env_blockedGroup_iff).mp hblk⟩
+  · rw [← congrArg Machine.pending hsim.1, inv.noPending] at ho; cases ho
+
+/-- **Raw-launch `DRF` directly on `Nested.threadLaunchWithPutBlock` (`k3RawLaunchOf k3Spec w`).** -/
+theorem k3Raw_drf (w : CellWrites) (init : DistState) : DRF (k3RawLaunchOf k3Spec w) init := by
+  intro cs fR runR
+  obtain ⟨fW, runW, hsim⟩ := k3Raw_sim_wrap (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire)
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runR
+  have hhist : fR.history = fW.history := (congrArg Machine.history hsim.1).symm
+  rw [hhist, ← k3Env_dataRace_iff]
+  exact k3_drf w init cs fW runW
+
+/-- **Raw-launch `NoFault` directly on `Nested.threadLaunchWithPutBlock` (`k3RawLaunchOf k3Spec w`).** -/
+theorem k3Raw_no_fault (w : CellWrites) (init : DistState)
+    (hfresh : K3FreshFlags init) (hin : K3Inputs init)
+    {cs fR} (runR : Run (k3RawLaunchOf k3Spec w) ((k3RawLaunchOf k3Spec w).initial init) cs fR) :
+    ¬ Fault (k3RawLaunchOf k3Spec w) fR := by
+  intro hfR
+  obtain ⟨fW, runW, hsim⟩ := k3Raw_sim_wrap (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire)
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runR
+  have invW := k3StateInv_run (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire) w init
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runW
+  exact k3_no_fault w init hfresh hin runW
+    (k3Sim_fault_raw_to_wrap k3Args_ofProgram (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) invW hsim hfR)
+
+/-- **Raw-launch postcondition directly on `Nested.threadLaunchWithPutBlock` (`k3RawLaunchOf k3Spec w`):**
+every completed execution satisfies `K3Result init f.mem ∧ K3Flags f.mem` (matching S7 `allGather`). -/
+theorem k3Raw_post (w : CellWrites) (init : DistState)
+    (hin : K3Inputs init)
+    {cs fR} (runR : Run (k3RawLaunchOf k3Spec w) ((k3RawLaunchOf k3Spec w).initial init) cs fR)
+    (done : Complete fR) :
+    K3Result init fR.mem ∧ K3Flags fR.mem := by
+  obtain ⟨fW, runW, hsim⟩ := k3Raw_sim_wrap (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire)
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runR
+  have hmem : fR.mem = fW.mem := (congrArg Machine.mem hsim.1).symm
+  rw [hmem]
+  exact k3_post w init hin runW ((k3Sim_complete_iff hsim).mpr done)
+
+/-- **Raw-launch cross-rank `HB` directly on `Nested.threadLaunchWithPutBlock` (`k3RawLaunchOf k3Spec w`).** -/
+theorem k3Raw_hb_delivery_before_wait (w : CellWrites) (init : DistState)
+    (hfresh : K3FreshFlags init)
+    {cs fR} (runR : Run (k3RawLaunchOf k3Spec w) ((k3RawLaunchOf k3Spec w).initial init) cs fR)
+    (done : Complete fR) (src dst : Fin 3) (hne : src ≠ dst) (t : Fin 3) (j : Fin 4) :
+    ∃ iSt jW,
+      fR.history[iSt]? = some (.issued (k3Thread src.val dst.val t.val)
+        ⟨k3Thread src.val dst.val t.val,
+         .access .store (bufAddr dst.val (src.val * 12 + (4 * t.val + j.val))) .plain,
+         .store (init.cell (bufAddr src.val (src.val * 12 + (4 * t.val + j.val))))⟩) ∧
+      fR.history[jW]? = some (.issued (k3Thread dst.val dst.val src.val)
+        ⟨k3Thread dst.val dst.val src.val,
+         .wait (.word (flagAddr dst.val src.val)) .eq 11 (.atomic .sys .acquire), .noValue⟩) ∧
+      HB (k3RawLaunchOf k3Spec w) fR.history (bufAddr dst.val (src.val * 12 + (4 * t.val + j.val))) iSt jW := by
+  obtain ⟨fW, runW, hsim⟩ := k3Raw_sim_wrap (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire)
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runR
+  have hhist : fR.history = fW.history := (congrArg Machine.history hsim.1).symm
+  rw [hhist]
+  obtain ⟨iSt, jW, h1, h2, hhb⟩ := k3_hb_delivery_before_wait w init hfresh runW
+    ((k3Sim_complete_iff hsim).mpr done) src dst hne t j
+  exact ⟨iSt, jW, h1, h2, (k3Env_hb_iff).mp hhb⟩
+
+/-- **Raw-launch `Completes` directly on `Nested.threadLaunchWithPutBlock` (`k3RawLaunchOf k3Spec w`).** -/
+theorem k3Raw_completes (w : CellWrites) (init : DistState)
+    (hfresh : K3FreshFlags init) (hin : K3Inputs init) :
+    Completes (k3RawLaunchOf k3Spec w) init := by
+  obtain ⟨cs, fW, runW, doneW, hndrfW⟩ := (k3_implementsAll_completes w init hfresh hin).2
+  obtain ⟨fR, runR, hsim⟩ := k3Wrap_sim_raw (stScope := "sys") (waitScope := "sys") (waitSem := "acquire")
+    (sm := .atomic .sys .release) (wm := .atomic .sys .acquire)
+    k3Args_ofProgram (k3Start_repaired w) (Or.inl ⟨rfl, rfl⟩) (Or.inl ⟨rfl, rfl, rfl⟩) runW
+  have hhist : fR.history = fW.history := (congrArg Machine.history hsim.1).symm
+  exact ⟨cs, fR, runR, (k3Sim_complete_iff hsim).mp doneW, by rw [hhist, ← k3Env_dataRace_iff]; exact hndrfW⟩
+
+/-- **Raw-launch Negative Control 1 (`scope="sys"` → `scope="gpu"` directly on `Nested.threadLaunchWithPutBlock`).** -/
+theorem k3Raw_neg_scope_gpu (w : CellWrites) (init : DistState) (hin : K3Inputs init) :
+    ¬ DRF (k3RawLaunchOf k3SpecGpu w) init := by
+  intro hdrfR
+  apply k3_neg_scope_gpu w init hin
+  intro cs fW runW
+  obtain ⟨fR, runR, hsim⟩ := k3Wrap_sim_raw (stScope := "gpu") (waitScope := "gpu") (waitSem := "acquire")
+    (sm := .atomic .gpu .release) (wm := .atomic .gpu .acquire)
+    k3Args_ofProgram_gpu (k3Start_gpu w) (Or.inr ⟨rfl, rfl⟩) (Or.inr (Or.inl ⟨rfl, rfl, rfl⟩)) runW
+  have hhist : fW.history = fR.history := congrArg Machine.history hsim.1
+  rw [hhist, k3Env_dataRace_iff]
+  exact hdrfR cs fR runR
+
+/-- **Raw-launch Negative Control 2 (`semantics="acquire"` → `semantics="volatile"` directly on `Nested.threadLaunchWithPutBlock`).** -/
+theorem k3Raw_neg_volatile_wait (w : CellWrites) (init : DistState) (hin : K3Inputs init) :
+    ¬ DRF (k3RawLaunchOf k3SpecVolatile w) init := by
+  intro hdrfR
+  apply k3_neg_volatile_wait w init hin
+  intro cs fW runW
+  obtain ⟨fR, runR, hsim⟩ := k3Wrap_sim_raw (stScope := "sys") (waitScope := "sys") (waitSem := "volatile")
+    (sm := .atomic .sys .release) (wm := .plain)
+    k3Args_ofProgram_volatile (k3Start_volatile w) (Or.inl ⟨rfl, rfl⟩) (Or.inr (Or.inr ⟨rfl, rfl, rfl⟩)) runW
+  have hhist : fW.history = fR.history := congrArg Machine.history hsim.1
+  rw [hhist, k3Env_dataRace_iff]
+  exact hdrfR cs fR runR
+
 /-! ## 9. Axiom Hygiene and Trust Assumption Audit -/
 
 #axiomsClean k3Spec_valid
@@ -4823,6 +5611,15 @@ theorem k3_neg_volatile_wait (w : CellWrites) (init : DistState) (hin : K3Inputs
 #axiomsClean k3_concrete_witness
 #axiomsClean k3_neg_scope_gpu
 #axiomsClean k3_neg_volatile_wait
+#axiomsClean k3Raw_sim_wrap
+#axiomsClean k3Wrap_sim_raw
+#axiomsClean k3Raw_drf
+#axiomsClean k3Raw_no_fault
+#axiomsClean k3Raw_post
+#axiomsClean k3Raw_hb_delivery_before_wait
+#axiomsClean k3Raw_completes
+#axiomsClean k3Raw_neg_scope_gpu
+#axiomsClean k3Raw_neg_volatile_wait
 
 /--
 info: Trust assumptions used by k3_implementsAll_completes:
@@ -4844,6 +5641,36 @@ info: Trust assumptions used by k3_neg_volatile_wait:
   none
 -/
 #guard_msgs in #print_trust_assumptions k3_neg_volatile_wait
+/--
+info: Trust assumptions used by k3Raw_drf:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_drf
+/--
+info: Trust assumptions used by k3Raw_no_fault:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_no_fault
+/--
+info: Trust assumptions used by k3Raw_post:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_post
+/--
+info: Trust assumptions used by k3Raw_completes:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_completes
+/--
+info: Trust assumptions used by k3Raw_neg_scope_gpu:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_neg_scope_gpu
+/--
+info: Trust assumptions used by k3Raw_neg_volatile_wait:
+  none
+-/
+#guard_msgs in #print_trust_assumptions k3Raw_neg_volatile_wait
 
 end VeriTile.Bench.TileScaleTutorials.T03.K3Correct
 
