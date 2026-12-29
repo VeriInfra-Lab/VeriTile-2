@@ -21,7 +21,16 @@ frozen definition, and changes no earlier statement: every declaration here is n
   exactly those arrivals, and every other thread is still at its start.
 - **Phase B** (`genK23_N2_phaseB`): after all 256 arrivals, the run takes every CTA 0 thread
   through its `DD:61` return. The rendezvous counter has reached `256` from the arrivals in
-  the trace, and the returns do not change it.
+  the trace, and the returns do not change it. Phases A and B keep every global
+  `barrier_signal` cell (`k23_own_step`, `genK23_segQB`).
+- **Phase C** (`genK23_N2_phaseC`): from `sigNat (itrBool oneMem)`, with every region symmetric
+  (`K23Symm`, the named premise of this phase), each thread `tx < 2` fires its `DD:66` store,
+  its `DD:68` store, its `DD:70` word release and its `DD:70` arrival, and each thread `tx ≥ 2`
+  its `DD:70` arrival. The words stay `nat` cells (`K23WNat`), so each release fires.
+- **`tr` is satisfiable** (`genK23_N2_sig_tr_sat`): after phase C the counter is `512`, and
+  thread `(0, 0, 2)` fires its `DD:70` return. So `run` and `tr` of
+  `genK23_order70_postStore_N2_sig` hold together at `σ₀ = k23Mem2` for every base environment
+  with symmetric regions (`k23Symm_sat`: one exists over every base environment).
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -660,5 +669,134 @@ theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched
   simp [Counter.value, List.foldl_append, Event.bump?, BlocksCut.half, BlocksCut.wordRelease, BlocksCut.counter,
     BlocksCut.arrivalMode]
   rfl
+
+/-- CANDIDATE (round 92 C). **Phase C.** From `sigNat (itrBool oneMem)`, with every region
+symmetric, for every list `zs` of distinct CTA 0 threads, a run of `k23L2` takes all 256 CTA 0
+threads through `DD:61` (phases A and B) and then each thread of `zs` through its `DD:70`
+arrival. The global `barrier_signal` cells are `nat` cells, the rendezvous counter is
+`256 + |zs|`, each thread of `zs` with `tx ≥ 2` is ready at its `DD:70` return cursor `q70ge`,
+and every other CTA 0 thread is still ready at `q65`. -/
+theorem genK23_N2_phaseC (e : Dist.Launch Unit) (hsym : K23Symm e) : ∀ zs : List (Nat × Nat), zs.Nodup →
+    (∀ z ∈ zs, z.1 < 2 ∧ z.2 < 128) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial (sigNat (itrBool oneMem))) sched c ∧ K23WNat c.mem ∧
+      Counter.value (k23L2 e).initialCount c.trace (BlocksCut.counter 0) = 256 + zs.length ∧
+      (∀ z ∈ zs, 2 ≤ z.2 → ∃ σA σB σC, c.pc (genAgent z.1 0 z.2) =
+        some (.ready (.ok (q70ge (factFrame 2 2 1 1 1 z.1 z.2 σA none) σB σC)))) ∧
+      ∀ x ∈ k23All, x ∉ zs → ∃ σA σB, c.pc (genAgent x.1 0 x.2) =
+        some (.ready (.ok (q65 (factFrame 2 2 1 1 1 x.1 x.2 σA none) σB)))
+  | [], _, _ => by
+    obtain ⟨sched, c, run, htr, hq, -, hm⟩ := genK23_N2_phaseB_all e (sigNat (itrBool oneMem))
+    refine ⟨sched, c, run, k23_wnat_keep k23_wnat_sig hm, ?_, fun _ h => absurd h List.not_mem_nil,
+      fun x hx _ => hq x.1 x.2 (mem_k23All.1 hx).1 (mem_k23All.1 hx).2⟩
+    rw [htr, k23_val_rets, k23_val_arrs, k23L2_init0, k23All_length]; rfl
+  | z :: zs, hd, hb => by
+    obtain ⟨hz, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, hW, hv, hq, hw⟩ := genK23_N2_phaseC e hsym zs hd' (fun y hy => hb y (List.mem_cons_of_mem _ hy))
+    obtain ⟨hr, htx⟩ := hb z List.mem_cons_self
+    obtain ⟨σA, σB, hpc⟩ := hw z (mem_k23All.2 ⟨hr, htx⟩) hz
+    have hne : ∀ y : Nat × Nat, y ≠ z → genAgent y.1 0 y.2 ≠ genAgent z.1 0 z.2 := fun y hy he => by
+      obtain ⟨e1, -, e3⟩ := genAgent_inj he
+      exact hy (Prod.ext e1 e3)
+    have key : ∃ sched' c', Run (k23L2 e) ((k23L2 e).initial (sigNat (itrBool oneMem))) sched' c' ∧ K23WNat c'.mem ∧
+        Counter.value (k23L2 e).initialCount c'.trace (BlocksCut.counter 0) =
+          Counter.value (k23L2 e).initialCount c.trace (BlocksCut.counter 0) + 1 ∧
+        (2 ≤ z.2 → ∃ σA σB σC, c'.pc (genAgent z.1 0 z.2) =
+          some (.ready (.ok (q70ge (factFrame 2 2 1 1 1 z.1 z.2 σA none) σB σC)))) ∧
+        ∀ b, b ≠ genAgent z.1 0 z.2 → c'.pc b = c.pc b := by
+      by_cases hlt : z.2 < 2
+      · obtain ⟨sched', c', run', hW', hv', -, ho'⟩ := genK23_N2_cta0_arr70_lt e hsym run hW hr hlt hpc
+        exact ⟨sched', c', run', hW', hv', fun h => absurd h (by omega), ho'⟩
+      · obtain ⟨sched', c', run', ht', hp', ho', hm'⟩ := genK23_N2_cta0_arr70_ge e run hr htx (by omega) hpc
+        exact ⟨sched', c', run', k23_wnat_keep hW hm', by rw [ht', k23_val_snoc_arr70],
+          fun _ => ⟨σA, σB, c.mem, hp'⟩, ho'⟩
+    obtain ⟨sched', c', run', hW', hv', hp', ho'⟩ := key
+    refine ⟨sched', c', run', hW', by rw [hv', hv, List.length_cons]; omega, ?_, ?_⟩
+    · intro y hy hy2
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact hp' hy2
+      · rw [ho' _ (hne y (fun h => hz (h ▸ hy)))]; exact hq y hy hy2
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hw x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+
+theorem k23_half70_ret : BlocksCut.half Bool.true 0 (128 * 2) 3 = .wait (BlocksCut.counter 0) .ge 512 .plain := rfl
+
+/-- CANDIDATE (round 92 C). **`tr` is satisfiable on `sigNat (itrBool oneMem)`.** For every base
+environment `e` whose regions are all symmetric (`K23Symm`), there is a run of the `N = 2`
+launch on the two-rank launch state `k23Mem2`, from `sigNat (itrBool oneMem)`, whose trace ends
+with the `DD:70` return of thread `(0, 0, 2)`. So the premises `run` and `tr` of
+`genK23_order70_postStore_N2_sig` (at `σ₀ = k23Mem2`, `r = 0`, `tx = 2`) hold together. -/
+theorem genK23_N2_sig_tr_sat (e : Dist.Launch Unit) (hsym : K23Symm e) :
+    ∃ sched f, Run (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1)
+        ((genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1).initial (sigNat (itrBool oneMem))) sched f ∧
+      ∃ pre : Trace, f.trace = pre ++ (genAgent 0 0 2, BlocksCut.half Bool.true 0 (128 * 2) 3) :: [] := by
+  obtain ⟨sched, c, run, -, hv, hq, -⟩ := genK23_N2_phaseC e hsym k23All k23All_nodup (fun x hx => mem_k23All.1 hx)
+  obtain ⟨σA, σB, σC, hpc⟩ := hq (0, 2) (mem_k23All.2 ⟨by norm_num, by norm_num⟩) (le_refl 2)
+  have h7 := genK23_dd70_return_ge k23N2Plan (k23N2Env e) k23Mem2 (N := 2) (E := 2) (C := 1) (A := 1) (T := 1)
+    (r := 0) (tx := 2) (by norm_num) (by norm_num) σA σB σC c.mem
+  rw [k23_half70_ret] at h7
+  obtain ⟨sched', f, v, run', ht, -, -, -⟩ := k23_own_step e run (r := 0) (tx := 2) (by norm_num) (by norm_num) hpc h7
+    (by simp [genAgent, Agent.within])
+    (by simp [Event.AccessibleBy, Event.accesses, BlocksCut.counter])
+    (fun s hts _ _ => ⟨_, _, _, Fire.wait (l := k23L2 e) (s := s) (genAgent 0 0 2) (BlocksCut.counter 0) .ge 512
+      .plain _ rfl (show 512 ≤ Counter.value (k23L2 e).initialCount s.trace (BlocksCut.counter 0) by
+        rw [hts, hv, k23All_length])⟩)
+  exact ⟨sched', f, run', c.trace, by rw [ht]; rfl⟩
+
+/-- Round 92 C. `K23Symm` holds of every base environment with its `symm` made constant `true`. -/
+theorem k23Symm_sat (e : Dist.Launch Unit) : K23Symm {e with symm := fun _ => Bool.true} := fun _ => rfl
+
+#axiomsClean k23Mem2_ranks
+#axiomsClean k23Mem2_cell
+#axiomsClean genBodyP_not_threadIndep
+#axiomsClean k23_walkFuel_indepC
+#axiomsClean k23_check_indepC
+#axiomsClean k23_decided_electC
+#axiomsClean k23_body_indepC
+#axiomsClean k23ChkBC_0
+#axiomsClean k23ChkBC_1
+#axiomsClean k23_check_ok_ofC
+#axiomsClean k23_check_okC
+#axiomsClean genK23_args_validC
+#axiomsClean genK23_args_frameC
+#axiomsClean genK23_lowerW_okC
+#axiomsClean genK23_N2_start_okC
+#axiomsClean genK23_N2_hs
+#axiomsClean k23_val_snoc_none
+#axiomsClean k23_val_snoc_arr
+#axiomsClean k23_val_arrs
+#axiomsClean k23_val_rets
+#axiomsClean k23All_nodup
+#axiomsClean mem_k23All
+#axiomsClean k23All_length
+#axiomsClean k23_initial_trace
+#axiomsClean qb_region
+#axiomsClean genK23_segQB
+#axiomsClean k23_seg_frame
+#axiomsClean k23_own_step
+#axiomsClean k23_half_noWrite
+#axiomsClean k23_fire_keep
+#axiomsClean genK23_N2_cta0_arrive61F
+#axiomsClean genK23_N2_phaseA
+#axiomsClean k23_half61_ret
+#axiomsClean k23L2_init0
+#axiomsClean genK23_N2_cta0_return61
+#axiomsClean genK23_N2_phaseB
+#axiomsClean genK23_N2_phaseB_all
+#axiomsClean k23_wnat_sig
+#axiomsClean k23_wnat_keep
+#axiomsClean k23_nt_one
+#axiomsClean k23_val_snoc_word
+#axiomsClean k23_val_snoc_arr70
+#axiomsClean genK23_N2_cta0_arr70_ge
+#axiomsClean k23_acc_global
+#axiomsClean genK23_N2_cta0_arr70_lt
+#axiomsClean genK23_N2_phaseC
+#axiomsClean k23_half70_ret
+#axiomsClean genK23_N2_sig_tr_sat
+#axiomsClean k23Symm_sat
+#print axioms genK23_N2_start_okC
+#print axioms genK23_N2_phaseB_all
+#print axioms genK23_N2_sig_tr_sat
 
 end VeriTile.Bench.DeepEP.GeneratedK23
