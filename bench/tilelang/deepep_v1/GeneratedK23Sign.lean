@@ -96,7 +96,12 @@ theorem genK23S_witness (e : Dist.Launch Unit) :
 /-! ## A two-channel instance (`C = 2`, `T = 2`) -/
 
 /-- Round 93M. The routing of the two-channel instance: token `0` of each rank goes to both
-ranks, token `1` to none, so each count is `1` (`num_tokens_per_rank` of `k23FMem` is int `1`). -/
+ranks, token `1` to none, so each count is `1` (`num_tokens_per_rank` of `k23FMem` is int `1`).
+Disclosure (review 8192933513): `k23FMem` marks every `is_token_in_rank` cell true, so the memory
+routes 2 tokens per `(s, d)` while this routing and `num_tokens_per_rank` say 1. The two-channel
+input is therefore not one consistent DeepEP layout; no premise ties the memory's
+`is_token_in_rank` cells to the routing, so the witness is logically valid but shows satisfiability
+only. -/
 noncomputable def genK23S_routing2 : MoERouting 2 2 :=
   ⟨fun _ t => if t.val = 0 then Finset.univ else ∅, fun _ _ _ => 0⟩
 
@@ -141,7 +146,8 @@ theorem genK23S_routing2_count {s d : Nat} (hs : s < 2) (hd : d < 2) : k23ICount
 /-- CANDIDATE (round 93M). **A two-channel witness of `genK23S_implementsAll`**: `N = E = 2`,
 `C = T = 2`, `A = B = 1`, plan `k23N2Plan`, environment `k23FEnv e`, launch state `k23Mem2`,
 routing `genK23S_routing2`, memory `k23FMem`. Every premise holds, its conclusion holds, and one
-run reaches `Complete` with a non-empty history, no data race and no fault. -/
+run reaches `Complete` with a non-empty history, no data race and no fault.
+Its input is not one consistent DeepEP layout (see the `genK23S_routing2` disclosure). -/
 theorem genK23S_witness2 (e : Dist.Launch Unit) :
     K23GridRank (k23FEnv e) 2 ∧ K23Sizes 2 2 2 1 2 ∧ k23Mem2.numRanks = 2 ∧ K23Plan k23N2Plan 2 2 ∧ (2 : Nat) ≤ 2 ∧
       2 + 2 + 32 < 2^31 ∧ K23SymmUsed (k23FEnv e) ∧ K23S5CellsNR (k23FEnv e) ∧
