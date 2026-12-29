@@ -9,7 +9,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 1. **D1 `barrierAndStore` through `resolveBlockBarrier` on `Cursor.program`:**
    Uses `barrierAndStore_eq` from `bench.tilelang.moe.all_to_all_single_2d.CursorMeta` (tying
-   directly to verbatim `sendProgram`) to step `T.sync_threads()` through arrival and return,
+   directly to verbatim `sendProgram` over a hand-written frame) to step `T.sync_threads()` through arrival and return,
    instantiating `Cursor.resolveCut_validWork`, `Cursor.cutAfter_validWork`,
    `Cursor.program_validWork_emit`, `Cursor.resolveCut_readFree`, and
    `Cursor.program_readFree_cont`.

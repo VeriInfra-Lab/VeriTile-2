@@ -211,10 +211,13 @@ private theorem resolveAtom_indexed_aux {q : Cursor} {n : Name} {cs : List Index
     · cases h
 
 /-- UNSIGNED (#2596). **WorkRuns (thread-worker indexed `T.atom_add`).** An indexed
-`T.atom_add` cut resolved through `Cursor.resolveCut` is issued by a thread, emits one atomic
-update (`CutValid`) on the signal word, keeps all lexical components and signals, and stores
-the returned word as a pending local writeback into the thread-private uint32 cell whose
-`LocalWord.writeback` writes `.of .nat old.toNat` at the start of the next segment. -/
+`T.atom_add` cut resolved through `Cursor.resolveCut` emits one update, issued by the thread,
+that satisfies `CutValid a p` for some word `p`. Every successful continuation keeps the
+lexical components and signals, and sets `pending` to some word `old` destined for a
+thread-private uint32 cell, whose `LocalWord.writeback` writes `.of .nat old.toNat`. The
+statement does not pin `p` to the target word, `f` to `addWord delta`, the mode to the scope
+and order, or `old` to the returned cell. `atomIdx_resolveCut_produces_pending` pins all four
+for one concrete statement. -/
 theorem resolveAtom_indexed_workRuns {q : Cursor} {n : Name} {cs : List Index}
     {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -233,7 +236,9 @@ theorem resolveAtom_indexed_workRuns {q : Cursor} {n : Name} {cs : List Index}
               .ok { q'.frame σ with memory := σ.putCell slot (.of .nat old.toNat) } :=
   resolveAtom_indexed_aux (rhs := .call `T.atom_add args) h
 
-/-- UNSIGNED (#2596). Unqualified `atom_add` counterpart of `resolveAtom_indexed_workRuns`. -/
+/-- UNSIGNED (#2596). Unqualified `atom_add` counterpart of `resolveAtom_indexed_workRuns`
+(with the same existential-witness scope: `p`, `f`, the mode, and `old` are not pinned by
+this statement; `atomIdx_resolveCut_produces_pending` pins all four for one concrete statement). -/
 theorem resolveCut_atomAdd_indexed_workRuns {q : Cursor} {n : Name} {cs : List Index}
     {args : List Argument} {a : Agent}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
@@ -1374,9 +1379,9 @@ private theorem resume_cutAfter_readFreeBranch {w : Worker} {lib : Ops.Library} 
         (Cursor.emitActions_conts_todo_nil w.agent ops)
 
 /-- UNSIGNED (#2596). **ReadFree (`Nested.program`, with continuation preservation).**
-Strengthens `Nested.program_readFree` with the third conjunct: every continuation cursor of
-`(Nested.program w layout lib).next (.ok p) σ` satisfies `ReadFreeBranchW w lib` (and hence
-also `NestedReadFreeW w lib`). -/
+Under the stronger premise `ReadFreeBranchW w lib p` (which implies `NestedReadFreeW`),
+restates `Nested.program_readFree` and adds that every continuation cursor satisfies
+`ReadFreeBranchW w lib`, and hence `NestedReadFreeW w lib`. -/
 theorem program_readFree_cont {w : Worker} {lib : Ops.Library}
     {layout : Addr → Option Frontend.SignalRegion.Reading}
     (hk : ContractsSoundAt w lib) (ha : AllocsScoped w) {p : Cursor}
