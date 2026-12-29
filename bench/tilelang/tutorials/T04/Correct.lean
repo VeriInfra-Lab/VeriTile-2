@@ -2429,5 +2429,3815 @@ theorem k6_combine_soundLaunch (w : CellWrites) : SoundLaunch (k6CombineLaunch w
 #axiomsClean k6_dispatch_soundLaunch
 #axiomsClean k6_combine_soundLaunch
 
+/-! ## 3. Routing Instance, Symbolic Action Scripts, and `Unroll.programWithPutBlock` Correspondence -/
+
+/-- Fixed asymmetric 1/1/2/0 Dispatch `send_splits_cumsum` table (`NUM_TOT_EXPERTS + 1 = 7`):
+- Rank 0: `[0, 1, 1, 1, 1, 2, 2]` (1 row local to r0, 1 row remote to r1).
+- Rank 1: `[0, 1, 1, 2, 2, 2, 2]` (2 rows remote to r0, 0 rows local to r1 — empty route). -/
+def k6DispCumsum (r idx : Nat) : Int :=
+  match r, idx with
+  | 0, 0 => 0 | 0, 1 => 1 | 0, 2 => 1 | 0, 3 => 1 | 0, 4 => 1 | 0, 5 => 2 | 0, 6 => 2
+  | 1, 0 => 0 | 1, 1 => 1 | 1, 2 => 1 | 1, 3 => 2 | 1, 4 => 2 | 1, 5 => 2 | 1, 6 => 2
+  | _, _ => 0
+
+/-- Dispatch `splits_src` / `splits_dst` 4-word (`EXPERTS_PER_RANK + 1`) header entry for
+sender `r`, destination `pid`, word `j < 4` (`j < 3` is expert count, `j = 3` is `m_st`). -/
+def k6DispSplitVal (r pid j : Nat) : Int :=
+  if j < 3 then k6DispCumsum r (3 * pid + j + 1) - k6DispCumsum r (3 * pid + j)
+  else k6DispCumsum r (3 * pid)
+
+/-- Fixed Combine `send_splits_cumsum` table derived from Dispatch's delivered `splits_dst` headers:
+- Rank 0: `[0, 1, 1, 1, 2, 2, 3]` (1 row back to r0, 2 rows back to r1).
+- Rank 1: `[0, 0, 1, 1, 1, 1, 1]` (1 row back to r0, 0 rows back to r1 — empty route). -/
+def k6CombCumsum (r idx : Nat) : Int :=
+  match r, idx with
+  | 0, 0 => 0 | 0, 1 => 1 | 0, 2 => 1 | 0, 3 => 1 | 0, 4 => 2 | 0, 5 => 2 | 0, 6 => 3
+  | 1, 0 => 0 | 1, 1 => 0 | 1, 2 => 1 | 1, 3 => 1 | 1, 4 => 1 | 1, 5 => 1 | 1, 6 => 1
+  | _, _ => 0
+
+/-- Combine `recv_offset[r, pid]` table read from Dispatch's delivered `splits_dst[r, pid * 4 + 3]`:
+- Rank 0: `[0, 0]`, Rank 1: `[1, 2]`. -/
+def k6CombRecvOff (r pid : Nat) : Int :=
+  match r, pid with
+  | 0, 0 => 0 | 0, 1 => 0
+  | 1, 0 => 1 | 1, 1 => 2
+  | _, _ => 0
+
+/-- Dispatch metadata precondition: `send_splits_cumsum` holds the fixed 1/1/2/0 routing table. -/
+def K6DispatchMeta (σ : DistState) : Prop :=
+  ∀ r : Fin 2, ∀ k : Fin 7, σ.cell (cumsumAddr r.val k.val) = .of .int (k6DispCumsum r.val k.val)
+
+/-- Dispatch payload-cell typing precondition: every `send_tensor` cell read by `T.put_block`
+carries a scalar cell admitted by `PutCut.toScalar` (e.g. `.bf16`). -/
+def K6DispatchInputs (σ : DistState) : Prop :=
+  ∀ r : Fin 2, ∀ off : Fin 16, (PutCut.toScalar (σ.cell (sendAddr r.val off.val))).isSome
+
+/-- Combine metadata precondition: `send_splits_cumsum` and `recv_offset` hold the fixed Combine
+routing tables derived from Dispatch's delivered `splits_dst` headers. -/
+def K6CombineMeta (σ : DistState) : Prop :=
+  (∀ r : Fin 2, ∀ k : Fin 7, σ.cell (cumsumAddr r.val k.val) = .of .int (k6CombCumsum r.val k.val)) ∧
+  (∀ r pid : Fin 2, σ.cell (recvOffAddr r.val pid.val) = .of .int (k6CombRecvOff r.val pid.val))
+
+/-- Combine payload-cell typing precondition: every `send_tensor` cell read by Combine's
+`T.put_block` carries a scalar cell admitted by `PutCut.toScalar`. -/
+def K6CombineInputs (σ : DistState) : Prop :=
+  (∀ off : Fin 24, (PutCut.toScalar (σ.cell (sendAddr 0 off.val))).isSome) ∧
+  (∀ off : Fin 8, (PutCut.toScalar (σ.cell (sendAddr 1 off.val))).isSome)
+
+/-- All 4 exit-handshake signal words (`ACT_POS = 0`) start cleared at `0`. -/
+def K6FreshSignals (σ : DistState) : Prop :=
+  ∀ r pid : Fin 2, σ.cell (sigAddr r.val pid.val) = .of .nat 0
+
+/-- All 4 exit-handshake signal words (`ACT_POS = 0`) reach `CALL_COUNT = 2`. -/
+def K6DoneSignals (σ : DistState) : Prop :=
+  ∀ r pid : Fin 2, σ.cell (sigAddr r.val pid.val) = .of .nat 2
+
+/-- Functional postcondition of K6 BF16 Dispatch (`MODE = 0`): all 4 routed 8-element BF16 rows
+land in `data_dst` at their target `(dst_rank, dst_row_base + row)` slots, all 16 `int32`
+per-rank split headers land in `splits_dst`, and all 4 signal words reach `2`. -/
+def K6DispatchResult (init fin : DistState) : Prop :=
+  K6DoneSignals fin ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 0 (0 * 8 + col.val)) = init.cell (sendAddr 0 (0 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 1 (0 * 8 + col.val)) = init.cell (sendAddr 0 (1 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 0 (2 * 8 + col.val)) = init.cell (sendAddr 1 (0 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 0 (3 * 8 + col.val)) = init.cell (sendAddr 1 (1 * 8 + col.val))) ∧
+  (∀ r pid : Fin 2, ∀ j : Fin 4,
+    fin.cell (splitsDstAddr pid.val (r.val * 4 + j.val)) = .of .int (k6DispSplitVal r.val pid.val j.val))
+
+/-- Functional postcondition of K6 BF16 Combine (`MODE = 1`): all 4 routed 8-element BF16 rows
+are returned to their originating `(dst_rank, recv_offset + row)` slots in `data_dst`, and all
+4 signal words reach `2`. -/
+def K6CombineResult (init fin : DistState) : Prop :=
+  K6DoneSignals fin ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 0 (0 * 8 + col.val)) = init.cell (sendAddr 0 (0 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 0 (1 * 8 + col.val)) = init.cell (sendAddr 1 (0 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 1 (0 * 8 + col.val)) = init.cell (sendAddr 0 (1 * 8 + col.val))) ∧
+  (∀ col : Fin 8, fin.cell (dataDstAddr 1 (1 * 8 + col.val)) = init.cell (sendAddr 0 (2 * 8 + col.val)))
+
+/-- Host compaction boundary between Dispatch final state `dispFin` and Combine initial state
+`combInit`: each rank packs its received `data_dst` rows into Combine's `send_tensor`, populates
+`recv_offset` from Dispatch's delivered `splits_dst[r, src * 4 + 3]`, sets the matching
+Combine `send_splits_cumsum`, and resets the exit-handshake `signal` words to `0`. -/
+def K6CompactedFromDispatch (dispFin combInit : DistState) : Prop :=
+  K6CombineMeta combInit ∧
+  K6FreshSignals combInit ∧
+  (∀ col : Fin 8, combInit.cell (sendAddr 0 (0 * 8 + col.val)) = dispFin.cell (dataDstAddr 0 (0 * 8 + col.val))) ∧
+  (∀ col : Fin 8, combInit.cell (sendAddr 0 (1 * 8 + col.val)) = dispFin.cell (dataDstAddr 0 (2 * 8 + col.val))) ∧
+  (∀ col : Fin 8, combInit.cell (sendAddr 0 (2 * 8 + col.val)) = dispFin.cell (dataDstAddr 0 (3 * 8 + col.val))) ∧
+  (∀ col : Fin 8, combInit.cell (sendAddr 1 (0 * 8 + col.val)) = dispFin.cell (dataDstAddr 1 (0 * 8 + col.val))) ∧
+  (∀ r src : Fin 2, combInit.cell (recvOffAddr r.val src.val) = dispFin.cell (splitsDstAddr r.val (src.val * 4 + 3)))
+
+/-- End-to-end Dispatch → Combine round-trip restoration: every rank `r ∈ Fin 2` recovers all
+`MAX_M * HIDDEN = 16` original BF16 cells of `dispInit`'s `send_tensor` in `combFin`'s `data_dst`,
+and all 4 signal words reach `2`. -/
+def K6RoundTripRestored (dispInit combFin : DistState) : Prop :=
+  K6DoneSignals combFin ∧
+  ∀ r : Fin 2, ∀ off : Fin 16, combFin.cell (dataDstAddr r.val off.val) = dispInit.cell (sendAddr r.val off.val)
+
+private theorem k6CombineInputs_of_compacted {dispInit dispFin combInit : DistState}
+    (hin : K6DispatchInputs dispInit)
+    (hres : K6DispatchResult dispInit dispFin)
+    (hcmp : K6CompactedFromDispatch dispFin combInit) :
+    K6CombineInputs combInit := by
+  obtain ⟨-, hd00, hd10, hd02, hd03, -⟩ := hres
+  obtain ⟨-, -, hc00, hc01, hc02, hc10, -⟩ := hcmp
+  constructor
+  · intro off
+    by_cases h1 : off.val < 8
+    · have h := hc00 ⟨off.val, h1⟩; simp only [Nat.zero_mul, Nat.zero_add] at h
+      have hd := hd00 ⟨off.val, h1⟩; simp only [Nat.zero_mul, Nat.zero_add] at hd
+      rw [h, hd]; exact hin 0 ⟨off.val, by omega⟩
+    · by_cases h2 : off.val < 16
+      · have h := hc01 ⟨off.val - 8, by omega⟩
+        have heq : 1 * 8 + (off.val - 8) = off.val := by omega
+        have heq0 : 0 * 8 + (off.val - 8) = off.val - 8 := by omega
+        rw [heq] at h; rw [h, hd02 ⟨off.val - 8, by omega⟩, heq0]
+        exact hin 1 ⟨off.val - 8, by omega⟩
+      · have h := hc02 ⟨off.val - 16, by omega⟩
+        have heq : 2 * 8 + (off.val - 16) = off.val := by omega
+        have heq1 : 1 * 8 + (off.val - 16) = off.val - 8 := by omega
+        rw [heq] at h; rw [h, hd03 ⟨off.val - 16, by omega⟩, heq1]
+        exact hin 1 ⟨off.val - 8, by omega⟩
+  · intro off
+    have h := hc10 off; simp only [Nat.zero_mul, Nat.zero_add] at h
+    have hd := hd10 off; simp only [Nat.zero_mul, Nat.zero_add] at hd
+    rw [h, hd]
+    exact hin 0 ⟨1 * 8 + off.val, by omega⟩
+
+private theorem k6RoundTrip_of_results {dispInit dispFin combInit combFin : DistState}
+    (hd : K6DispatchResult dispInit dispFin)
+    (hcmp : K6CompactedFromDispatch dispFin combInit)
+    (hc : K6CombineResult combInit combFin) :
+    K6RoundTripRestored dispInit combFin := by
+  obtain ⟨-, hd00, hd10, hd02, hd03, -⟩ := hd
+  obtain ⟨-, -, hcm00, hcm01, hcm02, hcm10, -⟩ := hcmp
+  obtain ⟨hdone, hc00, hc01, hc10, hc11⟩ := hc
+  refine ⟨hdone, fun r off => ?_⟩
+  fin_cases r
+  · by_cases h1 : off.val < 8
+    · have a := hc00 ⟨off.val, h1⟩; have b := hcm00 ⟨off.val, h1⟩; have c := hd00 ⟨off.val, h1⟩
+      simpa using a.trans (b.trans c)
+    · have a := hc01 ⟨off.val - 8, by omega⟩; have b := hcm10 ⟨off.val - 8, by omega⟩; have c := hd10 ⟨off.val - 8, by omega⟩
+      have heq : 1 * 8 + (off.val - 8) = off.val := by omega
+      rw [heq] at a c; exact a.trans (b.trans c)
+  · by_cases h1 : off.val < 8
+    · have a := hc10 ⟨off.val, h1⟩; have b := hcm01 ⟨off.val, h1⟩; have c := hd02 ⟨off.val, h1⟩
+      simpa using a.trans (b.trans c)
+    · have a := hc11 ⟨off.val - 8, by omega⟩; have b := hcm02 ⟨off.val - 8, by omega⟩; have c := hd03 ⟨off.val - 8, by omega⟩
+      have heq : 1 * 8 + (off.val - 8) = off.val := by omega
+      rw [heq] at a c; exact a.trans (b.trans c)
+
+/-! ### Symbolic Per-Thread Action Scripts -/
+
+/-- Symbolic event action emitted by a K6 thread through `Unroll.programWithPutBlock`. -/
+inductive K6Act where
+  | putLoad (src : Addr)
+  | putStore (dst : Addr)
+  | syncBump (c : Cta) (ph : Nat)
+  | syncWait (c : Cta) (ph : Nat)
+  | storeSig (p : Addr) (val : Nat) (m : Dist.Mode)
+  | waitSig (p : Addr) (val : Nat) (m : Dist.Mode)
+  deriving DecidableEq
+
+/-- Exact `(Event, AccessValue)` emitted by a `K6Act` given an optional pending loaded cell. -/
+def K6Act.matches (act : K6Act) (pend : Option MemCell) (e : Event) (d : AccessValue) : Prop :=
+  match act with
+  | .putLoad src => e = .access .load src .plain ∧ d = .noValue
+  | .putStore dst => ∃ cell, pend = some cell ∧ e = .access .store dst .plain ∧ d = .store cell
+  | .syncBump c ph => e = SyncCut.half c 1 ph ∧ d = .noValue
+  | .syncWait c ph => e = SyncCut.half c 1 ph ∧ d = .noValue
+  | .storeSig p val m => e = .access .store p m ∧ d = .store (.of .nat val)
+  | .waitSig p val m => e = .wait (.word p) .eq val m ∧ d = .noValue
+
+def k6CopyActs (src dst : Addr) (n : Nat) : List K6Act :=
+  (List.range n).flatMap fun i => [.putLoad (PutCut.shift src i), .putStore (PutCut.shift dst i)]
+
+def k6SyncActs (c : Cta) (ph : Nat) : List K6Act :=
+  [.syncBump c ph, .syncWait c (ph + 1)]
+
+def k6ExitActs (sm wm : Dist.Mode) (r pid ph : Nat) : List K6Act :=
+  k6SyncActs (k6Cta r pid) ph ++
+  [.storeSig (sigAddr pid r) 2 sm, .waitSig (sigAddr r pid) 2 wm] ++
+  k6SyncActs (k6Cta r pid) (ph + 2)
+
+/-- Exact event script of thread `(r, pid)` in K6 Dispatch (`MODE = 0`). -/
+def k6DispActs (sm wm : Dist.Mode) (r pid : Nat) : List K6Act :=
+  let mSt := (k6DispCumsum r (3 * pid)).toNat
+  let nRows := (k6DispCumsum r (3 * pid + 3) - k6DispCumsum r (3 * pid)).toNat
+  let dstRowBase := r * 2
+  let stage1 := (List.range nRows).flatMap fun row =>
+    k6CopyActs (sendAddr r ((mSt + row) * 8)) (dataSrcAddr r ((mSt + row) * 8)) 8
+  let stage2 := (List.range nRows).flatMap fun row =>
+    k6CopyActs (dataSrcAddr r ((mSt + row) * 8)) (dataDstAddr pid ((dstRowBase + row) * 8)) 8
+  let splits := k6CopyActs (splitsSrcAddr r (pid * 4)) (splitsDstAddr pid (r * 4)) 4
+  stage1 ++ k6SyncActs (k6Cta r pid) 0 ++ stage2 ++ splits ++ k6ExitActs sm wm r pid 2
+
+/-- Exact event script of thread `(r, pid)` in K6 Combine (`MODE = 1`). -/
+def k6CombActs (sm wm : Dist.Mode) (r pid : Nat) : List K6Act :=
+  let mSt := (k6CombCumsum r (3 * pid)).toNat
+  let nRows := (k6CombCumsum r (3 * pid + 3) - k6CombCumsum r (3 * pid)).toNat
+  let srcRowBase := pid * 2
+  let dstRowBase := (k6CombRecvOff r pid).toNat
+  let stage1 := (List.range nRows).flatMap fun row =>
+    k6CopyActs (sendAddr r ((mSt + row) * 8)) (dataSrcAddr r ((srcRowBase + row) * 8)) 8
+  let stage2 := (List.range nRows).flatMap fun row =>
+    k6CopyActs (dataSrcAddr r ((srcRowBase + row) * 8)) (dataDstAddr pid ((dstRowBase + row) * 8)) 8
+  stage1 ++ k6SyncActs (k6Cta r pid) 0 ++ stage2 ++ k6ExitActs sm wm r pid 2
+
+/-- Apply a list of `DistState.putCell` writes left-to-right (Segment 1 local writes). -/
+def applyCells : List (Addr × MemCell) → DistState → DistState
+  | [], σ => σ
+  | (p, v) :: ws, σ => applyCells ws (σ.putCell p v)
+
+/-- Dispatch Segment 1 writes (`splits_src[r, pid * 4 + 0..3]`). -/
+def k6DispInitWrites (r pid : Nat) : List (Addr × MemCell) :=
+  [ (splitsSrcAddr r (pid * 4 + 0), .of .int (k6DispSplitVal r pid 0)),
+    (splitsSrcAddr r (pid * 4 + 1), .of .int (k6DispSplitVal r pid 1)),
+    (splitsSrcAddr r (pid * 4 + 2), .of .int (k6DispSplitVal r pid 2)),
+    (splitsSrcAddr r (pid * 4 + 3), .of .int (k6DispSplitVal r pid 3)) ]
+
+/-- Dispatch Segment 1 read-only address envelope (`send_splits_cumsum` on rank `r`). -/
+def k6DispInitReads (r : Nat) : Set Addr :=
+  { p | ∃ k : Fin 7, p = cumsumAddr r k.val }
+
+/-- Combine Segment 1 read-only address envelope (`send_splits_cumsum` + `recv_offset` on rank `r`). -/
+def k6CombInitReads (r : Nat) : Set Addr :=
+  { p | (∃ k : Fin 7, p = cumsumAddr r k.val) ∨ (∃ pid : Fin 2, p = recvOffAddr r pid.val) }
+
+/-- Inductive simulation witness that an `Unroll.programWithPutBlock` cursor executes the exact
+action list `acts` with memory-preserving empty-footprint segments and symbolic `put_block` cell
+forwarding. -/
+inductive Follows (prog : AgentProgram (Except String Scale.Cursor)) (a : Agent) :
+    Except String Scale.Cursor → List K6Act → Option MemCell → Prop
+  | finish {c : Scale.Cursor} :
+      (∀ σ : DistState,
+        (prog.segment (.ok c)).run σ = some σ ∧
+        (prog.segment (.ok c)).reads σ = ∅ ∧
+        (prog.segment (.ok c)).writes σ = ∅ ∧
+        prog.next (.ok c) σ = .finish) →
+      Follows prog a (.ok c) [] none
+  | stepNonLoad {c : Scale.Cursor} {act : K6Act} {e : Event} {d : AccessValue}
+      {k : List (Option MemCell) → Except String Scale.Cursor}
+      {rest : List K6Act} {pend : Option MemCell} :
+      act.matches pend e d →
+      (∀ src, act ≠ .putLoad src) →
+      (∀ σ : DistState,
+        (prog.segment (.ok c)).run σ = some σ ∧
+        (prog.segment (.ok c)).reads σ = ∅ ∧
+        (prog.segment (.ok c)).writes σ = ∅ ∧
+        prog.next (.ok c) σ = .emitGroup ⟨a, e, d⟩ [] k) →
+      (∀ vs, Follows prog a (k vs) rest none) →
+      Follows prog a (.ok c) (act :: rest) pend
+  | stepLoad {c : Scale.Cursor} {src : Addr}
+      {k : List (Option MemCell) → Except String Scale.Cursor}
+      {rest : List K6Act} :
+      (∀ σ : DistState,
+        (prog.segment (.ok c)).run σ = some σ ∧
+        (prog.segment (.ok c)).reads σ = ∅ ∧
+        (prog.segment (.ok c)).writes σ = ∅ ∧
+        prog.next (.ok c) σ = .emitGroup ⟨a, .access .load src .plain, .noValue⟩ [] k) →
+      (∀ cell, (PutCut.toScalar cell).isSome → Follows prog a (k [some cell]) rest (some cell)) →
+      Follows prog a (.ok c) (.putLoad src :: rest) none
+
+/-- Initial-segment witness: Segment 1 runs under metadata predicate `P`, reads within `rds`,
+writes exactly `wrs` via `applyCells`, emits the first action of `acts`, and hands off to
+memory-independent `Follows` for every remaining step. -/
+inductive InitFollows (P : DistState → Prop) (rds : Set Addr) (wrs : List (Addr × MemCell))
+    (prog : AgentProgram (Except String Scale.Cursor)) (a : Agent) :
+    Except String Scale.Cursor → List K6Act → Prop
+  | stepNonLoad {c : Scale.Cursor} {act : K6Act} {e : Event} {d : AccessValue}
+      {k : List (Option MemCell) → Except String Scale.Cursor}
+      {rest : List K6Act} :
+      act.matches none e d →
+      (∀ src, act ≠ .putLoad src) →
+      (∀ σ : DistState, P σ →
+        (prog.segment (.ok c)).run σ = some (applyCells wrs σ) ∧
+        (prog.segment (.ok c)).reads σ ⊆ rds ∧
+        (∀ p, p ∈ (prog.segment (.ok c)).writes σ ↔ p ∈ wrs.map Prod.fst) ∧
+        prog.next (.ok c) σ = .emitGroup ⟨a, e, d⟩ [] k) →
+      (∀ vs, Follows prog a (k vs) rest none) →
+      InitFollows P rds wrs prog a (.ok c) (act :: rest)
+  | stepLoad {c : Scale.Cursor} {src : Addr}
+      {k : List (Option MemCell) → Except String Scale.Cursor}
+      {rest : List K6Act} :
+      (∀ σ : DistState, P σ →
+        (prog.segment (.ok c)).run σ = some (applyCells wrs σ) ∧
+        (prog.segment (.ok c)).reads σ ⊆ rds ∧
+        (∀ p, p ∈ (prog.segment (.ok c)).writes σ ↔ p ∈ wrs.map Prod.fst) ∧
+        prog.next (.ok c) σ = .emitGroup ⟨a, .access .load src .plain, .noValue⟩ [] k) →
+      (∀ cell, (PutCut.toScalar cell).isSome → Follows prog a (k [some cell]) rest (some cell)) →
+      InitFollows P rds wrs prog a (.ok c) (.putLoad src :: rest)
+
+/-! ### Generic `Unroll.programWithPutBlock` Pure/Flat Step Helpers -/
+
+private theorem unit_stop_step {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Scale.Cursor} {s : Statement} {ss : List Statement}
+    {nx : Next (Except String Scale.Cursor)}
+    (htodo : p.todo = s :: ss)
+    (hpending : p.pending = none)
+    (hterm : p.terminal = none)
+    (hnest : Macro.anyNestedList (Scale.Cursor.site p.signals) p.code = Bool.true)
+    (hstop : Unroll.stop p.signals s = Bool.true)
+    (hcut : Unroll.cutInWithPutBlock ctx layout p (p.frame (.single default)) = .ok nx) :
+    ∀ σ : DistState,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).run σ = some σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).reads σ = ∅ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).writes σ = ∅ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok p) σ = nx := by
+  have hres : Nested.resume p (s :: ss) = p := by
+    cases p; simp only [Nested.resume]; simp only at htodo hpending hterm
+    subst htodo; subst hpending; subst hterm; rfl
+  have hcutσ : ∀ τ, Unroll.cutInWithPutBlock ctx layout p (p.frame τ) = .ok nx := by
+    intro τ
+    have hm := Unroll.cutInWith_memory Cursor.resolveCutWithPutBlock ctx layout p (p.frame (.single default)) τ
+    change Unroll.cutInWithPutBlock ctx layout p (p.frame τ) =
+      Unroll.cutInWithPutBlock ctx layout p (p.frame (.single default)) at hm
+    rw [hm, hcut]
+  have hwalk : ∀ τ,
+      (Unroll.walkWithPutBlock ctx layout p).run (p.frame τ) = .ok (p.frame τ, s :: ss) ∧
+      (Unroll.walkWithPutBlock ctx layout p).reads (p.frame τ) = ∅ ∧
+      (Unroll.walkWithPutBlock ctx layout p).writes (p.frame τ) = ∅ := by
+    intro τ
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_pos hnest, hpending, htodo]
+    simp only [LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok, Unroll.walkL]
+    rw [Unroll.walkS.eq_def]
+    cases s <;>
+      simp only [Unroll.plain, hstop, ↓reduceIte, Walk.leaf, Fx.cond, Fx.ok,
+        Bind.bind, Except.bind, Functor.map, Except.map,
+        Unroll.checkWith, List.append_nil, hres, hcutσ τ, Set.empty_union] <;>
+      exact ⟨trivial, trivial, trivial⟩
+  intro σ
+  obtain ⟨hrun, hrd, hwr⟩ := hwalk σ
+  refine ⟨?_, hrd, hwr, ?_⟩
+  · show (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout p).run (p.frame σ)).toOption.map (·.memory) = some σ
+    rw [hrun]; rfl
+  · show ((Unroll.walkWithPutBlock ctx layout p).run (p.frame σ) >>= fun fr =>
+        Unroll.cutInWithPutBlock ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = nx
+    rw [hrun]
+    show (Unroll.cutInWithPutBlock ctx layout (Nested.resume p (s :: ss)) (p.frame σ)).toOption.getD .finish = nx
+    rw [hres, hcutσ σ]; rfl
+
+private theorem flat_site_step {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Scale.Cursor} {s : Statement} {ss : List Statement}
+    {nx : Next (Except String Scale.Cursor)}
+    (htodo : p.todo = s :: ss)
+    (hpending : p.pending = none)
+    (hterm : p.terminal = none)
+    (hsite : Scale.Cursor.site p.signals s = Bool.true)
+    (hcut : (Scale.Cursor.start (p.frame (.single default)) ss p.signals).resolveCutWithPutBlock s ctx.agent layout = .ok nx) :
+    ∀ σ : DistState,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).run σ = some σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).reads σ = ∅ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).writes σ = ∅ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok p) σ = nx := by
+  have hcode : p.code = [] := by simp [Scale.Cursor.code, htodo, hsite]
+  have hrest : p.rest = s :: ss := by simp [Scale.Cursor.rest, htodo, hsite]
+  have hnest : Macro.anyNestedList (Scale.Cursor.site p.signals) p.code = Bool.false := by rw [hcode]; rfl
+  have hstart : ∀ τ, Scale.Cursor.start (p.frame τ) ss p.signals =
+      Scale.Cursor.start (p.frame (.single default)) ss p.signals := fun _ => rfl
+  have hcutAfter : ∀ τ, p.cutAfterWith Cursor.resolveCutWithPutBlock ctx layout (p.frame τ) = .ok nx := by
+    intro τ
+    simp only [Scale.Cursor.cutAfterWith, hterm, hrest, hstart τ, hcut]
+  have hres : Nested.resume p (s :: ss) = p := by
+    cases p; simp only [Nested.resume]; simp only at htodo hpending hterm
+    subst htodo; subst hpending; subst hterm; rfl
+  have hwalk : ∀ τ,
+      (Unroll.walkWithPutBlock ctx layout p).run (p.frame τ) = .ok (p.frame τ, s :: ss) ∧
+      (Unroll.walkWithPutBlock ctx layout p).reads (p.frame τ) = ∅ ∧
+      (Unroll.walkWithPutBlock ctx layout p).writes (p.frame τ) = ∅ := by
+    intro τ
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_neg (by rw [hnest]; decide)]
+    simp only [Nested.flatWith, Scale.Cursor.checkedEffectWith, Scale.Cursor.effect,
+      Scale.Cursor.localPrefix, hcode, Macro.anyNestedList, Bool.false_eq_true, ↓reduceIte,
+      hpending, LocalWord.writeback, stmtsFx, Fx.seq, Fx.ok, Fx.cond,
+      hcutAfter τ, hrest, Bind.bind, Except.bind, Functor.map, Except.map, Set.empty_union]
+    exact ⟨trivial, trivial, trivial⟩
+  intro σ
+  obtain ⟨hrun, hrd, hwr⟩ := hwalk σ
+  have hnu : Unroll.unitHead? p.signals s = none := by
+    cases s <;> simp [Unroll.unitHead?, Scale.Cursor.site] at hsite ⊢
+  refine ⟨?_, hrd, hwr, ?_⟩
+  · show (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout p).run (p.frame σ)).toOption.map (·.memory) = some σ
+    rw [hrun]; rfl
+  · show ((Unroll.walkWithPutBlock ctx layout p).run (p.frame σ) >>= fun fr =>
+        Unroll.cutInWithPutBlock ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = nx
+    rw [hrun]
+    show (Unroll.cutInWithPutBlock ctx layout (Nested.resume p (s :: ss)) (p.frame σ)).toOption.getD .finish = nx
+    have hrest : p.rest = s :: ss := by
+      simp [Scale.Cursor.rest, htodo, hsite]
+    rw [← hrest]
+    unfold Unroll.cutInWithPutBlock
+    rw [Unroll.cutInWith_rest, hcutAfter σ]; rfl
+
+private theorem exitAt_lowering {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c : Scale.Cursor}
+    (hfix : c.fixed = g.fixed) (hfl : c.floats = g.floats)
+    (hne : c.names ≠ g.names)
+    (huser : Unroll.userNames c.names = Unroll.userNames g.names)
+    (hnonreg : (Unroll.loweringNames c.names).all (fun p => Unroll.isNonRegion p.2) = Bool.true) :
+    Unroll.exitAt f g i v Rb ss c =
+      .ok { Unroll.exitTo f i v ss c with
+        names := Unroll.loweringNames c.names ++ Unroll.userNames f.names
+        todo := Unroll.unit i v (Rb ++ c.todo) :: ss } := by
+  unfold Unroll.exitAt
+  rw [if_pos ⟨hfix, hfl, Or.inr ⟨huser, hnonreg⟩⟩, if_neg hne]
+
+private theorem exitAt_same {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c : Scale.Cursor}
+    (hnames : c.names = g.names) (hfix : c.fixed = g.fixed) (hfl : c.floats = g.floats) :
+    Unroll.exitAt f g i v Rb ss c =
+      .ok { Unroll.exitTo f i v ss c with
+        names := f.names
+        todo := Unroll.unit i v (Rb ++ c.todo) :: ss } := by
+  unfold Unroll.exitAt
+  rw [if_pos ⟨hfix, hfl, Or.inl hnames⟩, if_pos hnames]
+
+private theorem isNonRegion_of_toScalar {cell : MemCell} {v : Expr.Scalar}
+    (h : PutCut.toScalar cell = some v) : Unroll.isNonRegion v = Bool.true := by
+  obtain ⟨d, x⟩ := cell
+  cases d <;> simp only [PutCut.toScalar, Option.some.injEq, reduceCtorEq] at h <;> subst h <;> rfl
+
+/-- Pure scalar expression: reads no memory. -/
+private def pureVal : Value → Bool
+  | .integer _ | .boolean _ | .ident _ | .string _ => Bool.true
+  | .neg x => pureVal x
+  | .binary _ x y => pureVal x && pureVal y
+  | _ => Bool.false
+
+private theorem pureVal_reads : ∀ {v : Value}, pureVal v = Bool.true → ∀ (f : Expr.Frame),
+    Expr.evalReads f v = ∅
+  | .integer _, _, _ => rfl
+  | .boolean _, _, _ => rfl
+  | .ident _, _, _ => rfl
+  | .string _, _, _ => rfl
+  | .neg x, h, f => by
+    simp only [Expr.evalReads]
+    exact pureVal_reads (v := x) h f
+  | .binary _ x y, h, f => by
+    have h' : pureVal x = Bool.true ∧ pureVal y = Bool.true := Bool.and_eq_true _ _ |>.mp h
+    simp only [Expr.evalReads, pureVal_reads (v := x) h'.1 f, pureVal_reads (v := y) h'.2 f, Set.empty_union]
+  | .decimal _, h, _ | .tuple _, h, _ | .list _, h, _ | .index _ _, h, _
+  | .not _, h, _ | .conditional _ _ _, h, _ | .call _ _, h, _
+  | .layout _ _ _, h, _ | .layoutMap _ _, h, _ => by cases h
+termination_by v => sizeOf v
+
+private theorem pureVal_eval {v : Value} (h : pureVal v = Bool.true) (f : Expr.Frame) (σ : DistState) :
+    Expr.eval { f with memory := σ } v = Expr.eval f v ∧ Expr.evalReads f v = ∅ := by
+  have hr := pureVal_reads h f
+  exact ⟨(Expr.eval_congr f σ v (by rw [hr]; intro _ h'; cases h')).1, hr⟩
+
+private def PureWalk (W : Walk) : Prop :=
+  ∀ f σ, W.reads f = ∅ ∧ W.writes f = ∅ ∧
+    ∀ g r, W.run f = .ok (g, r) →
+      g.memory = f.memory ∧ W.run { f with memory := σ } = .ok ({ g with memory := σ }, r)
+
+private def PureFx (F : Fx) : Prop :=
+  ∀ f σ, F.reads f = ∅ ∧ F.writes f = ∅ ∧
+    ∀ g, F.run f = .ok g →
+      g.memory = f.memory ∧ F.run { f with memory := σ } = .ok { g with memory := σ }
+
+private theorem pureFx_ok : PureFx Fx.ok := fun _ _ => ⟨rfl, rfl, fun _ h => by cases h; exact ⟨rfl, rfl⟩⟩
+
+private theorem pureFx_assign {ctx : Worker} {x : Name} {v : Value} (hv : pureVal v = Bool.true)
+    (halloc : ctx.allocs = []) :
+    PureFx (stmtFx ctx (.assign (.variable x) v)) := by
+  intro f σ
+  have hstmt : stmtFx ctx (.assign (.variable x) v) = stepFx (.assign (.variable x) v) := by
+    cases v <;> simp [stmtFx, halloc]
+  rw [hstmt]
+  obtain ⟨_, hr⟩ := pureVal_eval hv f σ
+  have hreads : Expr.stepReads f (.assign (.variable x) v) = ∅ := by simp [Expr.stepReads, hr]
+  have hwrites : Expr.stepWrites f (.assign (.variable x) v) = ∅ := rfl
+  refine ⟨hreads, hwrites, fun g hg => ?_⟩
+  have hag : DistState.AgreesOn (Expr.stepReads f (.assign (.variable x) v)) f.memory σ := by
+    rw [hreads]; intro _ h'; cases h'
+  obtain ⟨ns, w, rfl, hσ, hw, -⟩ := (Expr.step_congr f σ (.assign (.variable x) v) hag).2.2 g hg
+  cases w with
+  | none => exact ⟨rfl, hσ⟩
+  | some pc =>
+    rw [hwrites] at hw
+    have : pc.1 ∈ (∅ : Set Addr) := by rw [hw]; simp [Expr.writeSet]
+    exact absurd this (Set.notMem_empty _)
+
+private theorem pureWalk_leaf {chk : Expr.Frame → Except String Unit} {r : List Statement}
+    (hmem : ∀ f σ, chk { f with memory := σ } = chk f) :
+    PureWalk (.leaf chk r) := by
+  intro f σ
+  refine ⟨by simp [Walk.leaf, Fx.cond, Fx.ok]; cases chk f <;> rfl,
+          by simp [Walk.leaf, Fx.cond, Fx.ok]; cases chk f <;> rfl, fun g r' hg => ?_⟩
+  simp only [Walk.leaf, Functor.map, Except.map] at hg ⊢
+  cases hc : chk f with
+  | error e => rw [hc] at hg; cases hg
+  | ok u =>
+    rw [hc] at hg; cases hg
+    rw [hmem f σ, hc]; exact ⟨rfl, rfl⟩
+
+private theorem pureWalk_fail (e : String) : PureWalk (.fail e) := by
+  intro _ _
+  exact ⟨rfl, rfl, fun _ _ h => by cases h⟩
+
+private theorem pureWalk_seq {F : Fx} {W : Walk} (hF : PureFx F) (hW : PureWalk W) :
+    PureWalk (.seq F W) := by
+  intro f σ
+  obtain ⟨hrF, hwF, hrunF⟩ := hF f σ
+  refine ⟨?_, ?_, fun g r hg => ?_⟩
+  · simp only [Walk.seq, Fx.seq, Walk.fx, hrF, Set.empty_union]
+    cases hf : F.run f with
+    | error _ => rfl
+    | ok f1 => exact (hW f1 σ).1
+  · simp only [Walk.seq, Fx.seq, Walk.fx, hwF, Set.empty_union]
+    cases hf : F.run f with
+    | error _ => rfl
+    | ok f1 => exact (hW f1 σ).2.1
+  · simp only [Walk.seq, Bind.bind, Except.bind] at hg ⊢
+    cases hf : F.run f with
+    | error _ => rw [hf] at hg; cases hg
+    | ok f1 =>
+      rw [hf] at hg
+      obtain ⟨hm1, hf1⟩ := hrunF f1 hf
+      obtain ⟨hm2, hw2⟩ := (hW f1 σ).2.2 g r hg
+      rw [hf1]
+      exact ⟨hm2.trans hm1, hw2⟩
+
+private theorem pureWalk_cond {α : Type} {ev : Expr.Frame → Except String α}
+    {rd : Expr.Frame → Set Addr} {k : α → Walk}
+    (hrd : ∀ f, rd f = ∅) (hev : ∀ f σ, ev { f with memory := σ } = ev f)
+    (hk : ∀ a, PureWalk (k a)) : PureWalk (.cond ev rd k) := by
+  intro f σ
+  refine ⟨?_, ?_, fun g r hg => ?_⟩
+  · simp only [Walk.cond, Fx.cond, Walk.fx, hrd, Set.empty_union]
+    cases hv : ev f with
+    | error _ => rfl
+    | ok a => exact (hk a f σ).1
+  · simp only [Walk.cond, Fx.cond, Walk.fx]
+    cases hv : ev f with
+    | error _ => rfl
+    | ok a => exact (hk a f σ).2.1
+  · simp only [Walk.cond, Bind.bind, Except.bind] at hg ⊢
+    cases hv : ev f with
+    | error _ => rw [hv] at hg; cases hg
+    | ok a =>
+      rw [hv] at hg
+      rw [hev f σ, hv]
+      exact (hk a f σ).2.2 g r hg
+
+private theorem pureWalk_dynK {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit}
+    (hchk : ∀ r f σ, chk r { f with memory := σ } = chk r f)
+    {i : Name} {B : List Statement} {Wb : Walk} {after : List Statement} {K : Walk}
+    (hK : PureWalk K) (hWb : PureWalk Wb) :
+    ∀ vs : List Nat, PureWalk (Unroll.dynK ctx signals chk i B Wb after K vs)
+  | [] => hK
+  | v :: vs => by
+    have ih := @pureWalk_dynK ctx signals chk hchk i B Wb after K hK hWb vs
+    intro f σ
+    unfold Unroll.dynK Unroll.scopeW
+    obtain ⟨hrb, hwb, hrunb⟩ := hWb (Unroll.enter f i v) σ
+    refine ⟨?_, ?_, fun g r hg => ?_⟩
+    · simp only [hrb, Set.empty_union]
+      cases h1 : Wb.run (Unroll.enter f i v) with
+      | error _ => rfl
+      | ok gr =>
+        rcases gr with ⟨g1, r1⟩
+        cases r1 with
+        | nil => exact (ih { f with memory := g1.memory } σ).1
+        | cons t S =>
+          simp only [Unroll.iterCont]
+          split
+          · simp only [Walk.cond, Fx.cond, Walk.fx, Set.empty_union]
+            cases Unroll.scopeStop ctx i v { f with memory := g1.memory } g1 (t :: S) with
+            | error _ => rfl
+            | ok B' => exact (pureWalk_leaf (hchk _) { f with memory := g1.memory } σ).1
+          · rfl
+    · simp only [hwb, Set.empty_union]
+      cases h1 : Wb.run (Unroll.enter f i v) with
+      | error _ => rfl
+      | ok gr =>
+        rcases gr with ⟨g1, r1⟩
+        cases r1 with
+        | nil => exact (ih { f with memory := g1.memory } σ).2.1
+        | cons t S =>
+          simp only [Unroll.iterCont]
+          split
+          · simp only [Walk.cond, Fx.cond, Walk.fx]
+            cases Unroll.scopeStop ctx i v { f with memory := g1.memory } g1 (t :: S) with
+            | error _ => rfl
+            | ok B' => exact (pureWalk_leaf (hchk _) { f with memory := g1.memory } σ).2.1
+          · rfl
+    · simp only [Bind.bind, Except.bind] at hg ⊢
+      cases h1 : Wb.run (Unroll.enter f i v) with
+      | error _ => rw [h1] at hg; cases hg
+      | ok gr =>
+        rcases gr with ⟨g1, r1⟩
+        rw [h1] at hg
+        obtain ⟨hm1, hw1⟩ := hrunb g1 r1 h1
+        have henter : Unroll.enter { f with memory := σ } i v = { Unroll.enter f i v with memory := σ } := rfl
+        rw [henter, hw1]
+        have hf1 : ({ f with memory := g1.memory } : Expr.Frame) = f := by
+          cases f; simp only [Unroll.enter] at hm1; simp [hm1]
+        cases r1 with
+        | nil =>
+          simp only [Unroll.iterCont] at hg ⊢
+          rw [hf1] at hg
+          exact (ih f σ).2.2 g r hg
+        | cons t S =>
+          simp only [Unroll.iterCont] at hg ⊢
+          by_cases hcond : ((Scale.Cursor.site signals t && (Macro.rebinds t).isEmpty) ||
+              (Unroll.unitHead? signals t).isSome) = Bool.true
+          · simp only [hcond, ↓reduceIte, Walk.cond, Bind.bind, Except.bind] at hg ⊢
+            rw [hf1] at hg
+            have hss : Unroll.scopeStop ctx i v { f with memory := σ } { g1 with memory := σ } (t :: S) =
+                Unroll.scopeStop ctx i v f g1 (t :: S) := by
+              rw [Unroll.scopeStop_memory]
+              rfl
+            rw [hss]
+            cases hs : Unroll.scopeStop ctx i v f g1 (t :: S) with
+            | error _ => rw [hs] at hg; cases hg
+            | ok B' =>
+              rw [hs] at hg
+              exact (pureWalk_leaf (hchk _) f σ).2.2 g r hg
+          · simp only [hcond] at hg; cases hg
+
+mutual
+private def pureStmt (signals : List Name) (s : Statement) : Bool :=
+  if Scale.Cursor.site signals s then Bool.true
+  else match s with
+    | .assign (.variable _) v => pureVal v
+    | .branch c yes no => pureVal c && pureStmts signals yes && pureStmts signals no
+    | .loop bs it args body =>
+      match (Statement.loop bs it args body).loopForm with
+      | .ok l =>
+        (match l.schedule with | .pipelined st => pureVal st | _ => Bool.true) &&
+        l.ranges.all (fun r => pureVal r.start && pureVal r.stop && pureVal r.step) &&
+        pureStmts signals body
+      | .error _ => Bool.false
+    | _ => Bool.false
+
+private def pureStmts (signals : List Name) : List Statement → Bool
+  | [] => Bool.true
+  | s :: ss => pureStmt signals s && pureStmts signals ss
+end
+
+private theorem planReads_empty_of_pure {l : LoopForm}
+    (hs : (match l.schedule with | .pipelined st => pureVal st | _ => Bool.true) = Bool.true)
+    (hr : l.ranges.all (fun r => pureVal r.start && pureVal r.stop && pureVal r.step) = Bool.true)
+    (f : Expr.Frame) : planReads f l = ∅ := by
+  have hv : ∀ v ∈ loopValues l, pureVal v = Bool.true := by
+    intro v hv
+    simp only [loopValues, List.mem_append, List.mem_flatMap] at hv
+    rcases hv with hst | ⟨r, hrMem, hvMem⟩
+    · cases hsc : l.schedule with
+      | pipelined st =>
+        rw [hsc] at hst hs
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hst
+        subst hst; exact hs
+      | _ => rw [hsc] at hst; simp at hst
+    · have hr' := (List.all_eq_true.mp hr) r hrMem
+      simp only [Bool.and_eq_true] at hr'
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hvMem
+      rcases hvMem with rfl | rfl | rfl
+      · exact hr'.1.1
+      · exact hr'.1.2
+      · exact hr'.2
+  ext p
+  simp only [planReads, Set.mem_setOf_eq, Set.mem_empty_iff_false, iff_false, not_exists]
+  intro v ⟨hv', hp⟩
+  have := (pureVal_eval (hv v hv') f f.memory).2
+  rw [this] at hp; exact hp
+
+private theorem pureFx_seq {F G : Fx} (hF : PureFx F) (hG : PureFx G) :
+    PureFx (Fx.seq F G) := by
+  intro f σ
+  obtain ⟨hrF, hwF, hrunF⟩ := hF f σ
+  refine ⟨?_, ?_, fun g hg => ?_⟩
+  · simp only [Fx.seq, hrF, Set.empty_union]
+    cases hf : F.run f with
+    | error _ => rfl
+    | ok f1 => exact (hG f1 σ).1
+  · simp only [Fx.seq, hwF, Set.empty_union]
+    cases hf : F.run f with
+    | error _ => rfl
+    | ok f1 => exact (hG f1 σ).2.1
+  · simp only [Fx.seq, Bind.bind, Except.bind] at hg ⊢
+    cases hf : F.run f with
+    | error _ => rw [hf] at hg; cases hg
+    | ok f1 =>
+      rw [hf] at hg
+      obtain ⟨hm1, hf1⟩ := hrunF f1 hf
+      obtain ⟨hm2, hg2⟩ := (hG f1 σ).2.2 g hg
+      rw [hf1]
+      exact ⟨hm2.trans hm1, hg2⟩
+
+private theorem pureFx_fail (e : String) : PureFx (Fx.fail e) :=
+  fun _ _ => ⟨rfl, rfl, fun _ h => by cases h⟩
+
+private theorem pureFx_cond {α : Type} {ev : Expr.Frame → Except String α}
+    {rd : Expr.Frame → Set Addr} {k : α → Fx}
+    (hrd : ∀ f, rd f = ∅) (hev : ∀ f σ, ev { f with memory := σ } = ev f)
+    (hk : ∀ a, PureFx (k a)) : PureFx (Fx.cond ev rd k) := by
+  intro f σ
+  refine ⟨?_, ?_, fun g hg => ?_⟩
+  · simp only [Fx.cond, hrd, Set.empty_union]
+    cases hv : ev f with
+    | error _ => rfl
+    | ok a => exact (hk a f σ).1
+  · simp only [Fx.cond]
+    cases hv : ev f with
+    | error _ => rfl
+    | ok a => exact (hk a f σ).2.1
+  · simp only [Fx.cond, Bind.bind, Except.bind] at hg ⊢
+    cases hv : ev f with
+    | error _ => rw [hv] at hg; cases hg
+    | ok a =>
+      rw [hv] at hg; rw [hev f σ, hv]
+      exact (hk a f σ).2.2 g hg
+
+private theorem pureFx_scope (bs : List (Name × Expr.Scalar)) {F : Fx} (hF : PureFx F) :
+    PureFx (Fx.scope bs F) := by
+  intro f σ
+  let f0 : Expr.Frame := { f with names := bs ++ f.names, fixed := bs.map Prod.fst ++ f.fixed }
+  obtain ⟨hr, hw, hrun⟩ := hF f0 σ
+  refine ⟨hr, hw, fun g hg => ?_⟩
+  simp only [Fx.scope, Exec.iteration, Bind.bind, Except.bind, Pure.pure, Except.pure] at hg ⊢
+  cases h1 : F.run f0 with
+  | error _ => rw [h1] at hg; cases hg
+  | ok g1 =>
+    rw [h1] at hg; cases hg
+    obtain ⟨hm1, h1'⟩ := hrun g1 h1
+    have hf0 : ({ { f with memory := σ } with
+        names := bs ++ f.names, fixed := bs.map Prod.fst ++ f.fixed } : Expr.Frame) =
+        { f0 with memory := σ } := rfl
+    rw [hf0, h1']
+    exact ⟨hm1, rfl⟩
+
+private theorem pureFx_iter {β : Type} {k : β → Fx} (hk : ∀ b, PureFx (k b)) :
+    ∀ plan : List β, PureFx (Fx.iter k plan)
+  | [] => pureFx_ok
+  | b :: bs => pureFx_seq (hk b) (pureFx_iter hk bs)
+
+private theorem pureFx_stmt_and_stmts {ctx : Worker} {signals : List Name} (halloc : ctx.allocs = []) :
+    (∀ s, Macro.anyNested (Unroll.stop signals) s = Bool.false →
+      Unroll.stop signals s = Bool.false → pureStmt signals s = Bool.true → PureFx (stmtFx ctx s)) ∧
+    (∀ ss, Macro.anyNestedList (Unroll.stop signals) ss = Bool.false →
+      pureStmts signals ss = Bool.true → PureFx (stmtsFx ctx ss)) := by
+  have h : ∀ n,
+      (∀ s, sizeOf s ≤ n → Macro.anyNested (Unroll.stop signals) s = Bool.false →
+        Unroll.stop signals s = Bool.false → pureStmt signals s = Bool.true → PureFx (stmtFx ctx s)) ∧
+      (∀ ss, sizeOf ss ≤ n → Macro.anyNestedList (Unroll.stop signals) ss = Bool.false →
+        pureStmts signals ss = Bool.true → PureFx (stmtsFx ctx ss)) := by
+    intro n
+    induction n using Nat.strong_induction_on with
+    | _ n ih =>
+    constructor
+    · intro s hsz hnest hns hp
+      have hsite : Scale.Cursor.site signals s = Bool.false := by
+        cases hc : Scale.Cursor.site signals s
+        · rfl
+        · simp [Unroll.stop, hc] at hns
+      rw [pureStmt.eq_def, hsite] at hp; simp only [Bool.false_eq_true, ↓reduceIte] at hp
+      cases s with
+      | assign dst v =>
+        cases dst with
+        | «variable» x => exact pureFx_assign hp halloc
+        | _ => cases hp
+      | branch c yes no =>
+        simp only [Bool.and_eq_true] at hp
+        simp only [Macro.anyNested, hns, Bool.false_or, Bool.or_eq_false_iff] at hnest
+        simp only [stmtFx]
+        refine pureFx_cond (fun f => (pureVal_eval hp.1.1 f f.memory).2)
+          (fun f σ => (pureVal_eval hp.1.1 f σ).1) (fun v => ?_)
+        cases v with
+        | boolean b =>
+          cases b
+          · exact (ih (sizeOf no) (by simp only [Statement.branch.sizeOf_spec] at hsz; omega)).2
+              no (Nat.le_refl _) hnest.2 hp.2
+          · exact (ih (sizeOf yes) (by simp only [Statement.branch.sizeOf_spec] at hsz; omega)).2
+              yes (Nat.le_refl _) hnest.1 hp.1.2
+        | _ => exact pureFx_fail _
+      | loop bs it args body =>
+        simp only [Macro.anyNested, hns, Bool.false_or] at hnest
+        simp only [stmtFx]
+        cases hlf : (Statement.loop bs it args body).loopForm with
+        | error _ => simp only [hlf] at hp; cases hp
+        | ok l =>
+          simp only [hlf, Bool.and_eq_true] at hp
+          have hbody : PureFx (stmtsFx ctx body) :=
+            (ih (sizeOf body) (by simp only [Statement.loop.sizeOf_spec] at hsz; omega)).2
+              body (Nat.le_refl _) hnest hp.2
+          have hpr : ∀ f, planReads f l = ∅ := fun f => planReads_empty_of_pure hp.1.1 hp.1.2 f
+          refine pureFx_cond hpr (fun f σ => ?_) (fun plan => pureFx_iter (fun b => pureFx_scope b hbody) plan)
+          have hag : DistState.AgreesOn (planReads f l) f.memory σ := by
+            rw [hpr]; intro _ h'; cases h'
+          exact (loopPlan_congr f σ l hag).2
+      | _ => cases hp
+    · intro ss hsz hnest hp
+      cases ss with
+      | nil => exact pureFx_ok
+      | cons s rest =>
+        simp only [Macro.anyNestedList, Bool.or_eq_false_iff] at hnest
+        simp only [pureStmts, Bool.and_eq_true] at hp
+        have hns : Unroll.stop signals s = Bool.false := by
+          cases hs : Unroll.stop signals s
+          · rfl
+          · have : Macro.anyNested (Unroll.stop signals) s = Bool.true := by
+              cases s <;> simp [Macro.anyNested, hs]
+            rw [this] at hnest; exact absurd hnest.1 (by decide)
+        exact pureFx_seq
+          ((ih (sizeOf s) (by simp only [List.cons.sizeOf_spec] at hsz; omega)).1 s (Nat.le_refl _) hnest.1 hns hp.1)
+          ((ih (sizeOf rest) (by simp only [List.cons.sizeOf_spec] at hsz; omega)).2 rest (Nat.le_refl _) hnest.2 hp.2)
+  exact ⟨fun s => (h (sizeOf s)).1 s (Nat.le_refl _), fun ss => (h (sizeOf ss)).2 ss (Nat.le_refl _)⟩
+
+private theorem pureWalk_walkL {ctx : Worker} {signals : List Name}
+    {chk : List Statement → Expr.Frame → Except String Unit}
+    (hchk : ∀ r f σ, chk r { f with memory := σ } = chk r f)
+    (halloc : ctx.allocs = []) :
+    ∀ l after K, pureStmts signals l = Bool.true → PureWalk K →
+      PureWalk (Unroll.walkL ctx signals chk l after K) := by
+  intro l
+  induction hn : sizeOf l using Nat.strong_induction_on generalizing l with
+  | _ n ih =>
+  intro after K hl hK
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    simp only [pureStmts, Bool.and_eq_true] at hl
+    have hK' : PureWalk (Unroll.walkL ctx signals chk ss after K) :=
+      ih (sizeOf ss) (by rw [← hn]; simp only [List.cons.sizeOf_spec]; omega) ss rfl after K hl.2 hK
+    dsimp only [Unroll.walkL]
+    have hplain : ∀ (s0 : Statement),
+        (∀ c y n, s0 ≠ .branch c y n) → (∀ bs it args b, s0 ≠ .loop bs it args b) →
+        pureStmt signals s0 = Bool.true →
+        PureWalk (Unroll.plain ctx signals chk s0 (ss ++ after) (Unroll.walkL ctx signals chk ss after K)
+          (Ops.libraryAt ctx.mode ctx.support ctx.rounding) (.fail Nested.loopRefusal)) := by
+      intro s0 hnb hnl hp0
+      simp only [Unroll.plain]
+      by_cases hst : Unroll.stop signals s0 = Bool.true
+      · rw [if_pos hst]; exact pureWalk_leaf (hchk _)
+      · rw [if_neg hst]
+        cases hdyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) signals s0 with
+        | some x =>
+          rcases x with ⟨lf, bi, B⟩
+          obtain ⟨bs', it', args', hEq, _⟩ := Unroll.dynamicCells_shape hdyn
+          exact absurd hEq (hnl bs' it' args' B)
+        | none =>
+          by_cases hne : Macro.anyNested (Unroll.stop signals) s0 = Bool.true
+          · rw [if_pos hne]; exact pureWalk_fail _
+          · rw [if_neg hne]
+            exact pureWalk_seq ((pureFx_stmt_and_stmts halloc).1 _ (Bool.eq_false_iff.mpr hne)
+              (Bool.eq_false_iff.mpr hst) hp0) hK'
+    cases s with
+    | branch c yes no =>
+      rw [Unroll.walkS.eq_def]; dsimp only
+      by_cases hst : Unroll.stop signals (.branch c yes no) = Bool.true
+      · rw [if_pos hst]; exact pureWalk_leaf (hchk _)
+      · rw [if_neg hst]
+        have hsite : Scale.Cursor.site signals (.branch c yes no) = Bool.false := by
+          cases hc : Scale.Cursor.site signals (.branch c yes no)
+          · rfl
+          · exact absurd (by simp [Unroll.stop, hc]) hst
+        have hp := hl.1
+        rw [pureStmt.eq_def, hsite] at hp; simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at hp
+        by_cases hne : (Macro.anyNestedList (Unroll.stop signals) yes ||
+            Macro.anyNestedList (Unroll.stop signals) no) = Bool.true
+        · rw [if_pos hne]
+          refine pureWalk_cond (fun f => (pureVal_eval hp.1.1 f f.memory).2)
+            (fun f σ => (pureVal_eval hp.1.1 f σ).1) (fun v => ?_)
+          cases v with
+          | boolean b =>
+            cases b
+            · exact ih (sizeOf no) (by rw [← hn]; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                no rfl (ss ++ after) _ hp.2 hK'
+            · exact ih (sizeOf yes) (by rw [← hn]; simp only [List.cons.sizeOf_spec, Statement.branch.sizeOf_spec]; omega)
+                yes rfl (ss ++ after) _ hp.1.2 hK'
+          | _ => exact pureWalk_fail _
+        · rw [if_neg hne]
+          have hnest : Macro.anyNested (Unroll.stop signals) (.branch c yes no) = Bool.false := by
+            simp only [Macro.anyNested, Bool.eq_false_iff.mpr hst, Bool.false_or]
+            exact Bool.eq_false_iff.mpr hne
+          exact pureWalk_seq ((pureFx_stmt_and_stmts halloc).1 _ hnest (Bool.eq_false_iff.mpr hst) hl.1) hK'
+    | loop bs it args body =>
+      rw [Unroll.walkS.eq_def]; dsimp only
+      simp only [Unroll.plain]
+      by_cases hst : Unroll.stop signals (.loop bs it args body) = Bool.true
+      · rw [if_pos hst]; exact pureWalk_leaf (hchk _)
+      · rw [if_neg hst]
+        have hsite : Scale.Cursor.site signals (.loop bs it args body) = Bool.false := by
+          cases hc : Scale.Cursor.site signals (.loop bs it args body)
+          · rfl
+          · exact absurd (by simp [Unroll.stop, hc]) hst
+        have hp := hl.1
+        rw [pureStmt.eq_def, hsite] at hp; simp only [Bool.false_eq_true, ↓reduceIte] at hp
+        cases hdyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) signals
+            (.loop bs it args body) with
+        | some x =>
+          rcases x with ⟨lf, bi, B⟩
+          obtain ⟨bs', it', args', hEq, hlf⟩ := Unroll.dynamicCells_shape hdyn
+          injection hEq with hbs' hit' hargs' hB; subst hbs'; subst hit'; subst hargs'; subst hB
+          rw [hlf] at hp
+          simp only [Bool.and_eq_true] at hp
+          have hWb : PureWalk (Unroll.walkL ctx signals chk body [] (.leaf (chk []) [])) :=
+            ih (sizeOf body) (by rw [← hn]; simp only [List.cons.sizeOf_spec, Statement.loop.sizeOf_spec]; omega)
+              body rfl [] _ hp.2 (pureWalk_leaf (hchk _))
+          have hpr : ∀ f, planReads f lf = ∅ := fun f => planReads_empty_of_pure hp.1.1 hp.1.2 f
+          refine pureWalk_cond hpr (fun f σ => ?_) (fun vs => pureWalk_dynK hchk hK' hWb vs)
+          have hag : DistState.AgreesOn (planReads f lf) f.memory σ := by
+            rw [hpr]; intro _ h'; cases h'
+          exact (Unroll.dynPlan_congr lf bi f σ hag).2
+        | none =>
+          by_cases hne : Macro.anyNested (Unroll.stop signals) (.loop bs it args body) = Bool.true
+          · rw [if_pos hne]; exact pureWalk_fail _
+          · rw [if_neg hne]
+            exact pureWalk_seq ((pureFx_stmt_and_stmts halloc).1 _ (Bool.eq_false_iff.mpr hne)
+              (Bool.eq_false_iff.mpr hst) hl.1) hK'
+    | _ =>
+      rw [Unroll.walkS.eq_def]; dsimp only
+      exact hplain _ (fun _ _ _ h => by cases h) (fun _ _ _ _ h => by cases h) hl.1
+
+private theorem pure_walk_step {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Scale.Cursor} {g₀ : Expr.Frame} {r₀ : List Statement}
+    {nx : Next (Except String Scale.Cursor)}
+    (halloc : ctx.allocs = [])
+    (hpending : p.pending = none)
+    (hpure : pureStmts p.signals p.todo = Bool.true)
+    (hnest : Macro.anyNestedList (Scale.Cursor.site p.signals) p.code = Bool.true)
+    (hrun0 : (Unroll.walkWithPutBlock ctx layout p).run (p.frame (.single default)) = .ok (g₀, r₀))
+    (hcut0 : Unroll.cutInWithPutBlock ctx layout (Nested.resume p r₀) g₀ = .ok nx) :
+    ∀ σ : DistState,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).run σ = some σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).reads σ = ∅ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).writes σ = ∅ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok p) σ = nx := by
+  have hpw : PureWalk (Unroll.walkWithPutBlock ctx layout p) := by
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_pos hnest, hpending]
+    refine pureWalk_seq pureFx_ok (pureWalk_walkL (fun r f σ => ?_) halloc p.todo [] _ hpure
+      (pureWalk_leaf (fun f σ => ?_)))
+    · unfold Unroll.checkWith; rw [Unroll.cutInWith_memory]
+    · unfold Unroll.checkWith; rw [Unroll.cutInWith_memory]
+  intro σ
+  obtain ⟨hrd, hwr, hrun⟩ := hpw (p.frame (.single default)) σ
+  obtain ⟨hmem0, hrunσ⟩ := hrun g₀ r₀ hrun0
+  have hframe : { p.frame (.single default) with memory := σ } = p.frame σ := rfl
+  rw [hframe] at hrunσ
+  have hcutσ : Unroll.cutInWithPutBlock ctx layout (Nested.resume p r₀) { g₀ with memory := σ } = .ok nx := by
+    unfold Unroll.cutInWithPutBlock
+    rw [Unroll.cutInWith_memory]
+    exact hcut0
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · show (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout p).run (p.frame σ)).toOption.map (·.memory) = some σ
+    rw [hrunσ]; rfl
+  · exact (hpw (p.frame σ) σ).1
+  · exact (hpw (p.frame σ) σ).2.1
+  · show ((Unroll.walkWithPutBlock ctx layout p).run (p.frame σ) >>= fun fr =>
+        Unroll.cutInWithPutBlock ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = nx
+    rw [hrunσ]
+    show (Unroll.cutInWithPutBlock ctx layout (Nested.resume p r₀) { g₀ with memory := σ }).toOption.getD .finish = nx
+    rw [hcutσ]; rfl
+
+private theorem empty_todo_finish {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {p : Scale.Cursor} (htodo : p.todo = []) (hpending : p.pending = none) (hterm : p.terminal = none) :
+    ∀ σ : DistState,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).run σ = some σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).reads σ = ∅ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok p)).writes σ = ∅ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok p) σ = .finish := by
+  intro σ
+  have hcode : p.code = [] := by simp [Scale.Cursor.code, htodo]
+  have hrest : p.rest = [] := by simp [Scale.Cursor.rest, htodo]
+  have hnest : Macro.anyNestedList (Scale.Cursor.site p.signals) p.code = Bool.false := by
+    rw [hcode]; rfl
+  have hwalk : ∀ τ,
+      (Unroll.walkWithPutBlock ctx layout p).run (p.frame τ) = .ok (p.frame τ, []) ∧
+      (Unroll.walkWithPutBlock ctx layout p).reads (p.frame τ) = ∅ ∧
+      (Unroll.walkWithPutBlock ctx layout p).writes (p.frame τ) = ∅ := by
+    intro τ
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_neg (by rw [hnest]; decide)]
+    simp only [Nested.flatWith, Scale.Cursor.checkedEffectWith, Scale.Cursor.effect,
+      Scale.Cursor.localPrefix, hcode, Macro.anyNestedList, Bool.false_eq_true, ↓reduceIte,
+      hpending, LocalWord.writeback, stmtsFx, Fx.seq, Fx.ok, Fx.cond, Scale.Cursor.cutAfterWith,
+      hterm, hrest, Bind.bind, Except.bind, Functor.map, Except.map, Set.empty_union]
+    exact ⟨trivial, trivial, trivial⟩
+  obtain ⟨hrun, hrd, hwr⟩ := hwalk σ
+  refine ⟨?_, hrd, hwr, ?_⟩
+  · show (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout p).run (p.frame σ)).toOption.map (·.memory) = some σ
+    rw [hrun]; rfl
+  · show ((Unroll.walkWithPutBlock ctx layout p).run (p.frame σ) >>= fun fr =>
+        Unroll.cutInWithPutBlock ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = .finish
+    rw [hrun]
+    simp only [Nested.resume, Unroll.cutInWithPutBlock, Unroll.cutInWith, hterm,
+      Scale.Cursor.cutAfterWith, Scale.Cursor.rest, List.dropWhile, Bind.bind, Except.bind]
+    rfl
+
+/-! ### Parameterized K6 AST & Modular `Follows` Lemmas -/
+
+def k6SyncStmt : Statement := .invoke `T.sync_threads []
+
+def k6DispPut1Stmt : Statement :=
+  .invoke `T.put_block
+    [.pos (.call `T.address_of [.pos (.index `send_tensor
+        [.atIndex (.binary .add (.ident `m_st) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.call `T.address_of [.pos (.index `data_src
+        [.atIndex (.binary .add (.ident `m_st) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.integer 8),
+     .keyword `dst_pe (.neg (.integer 1))]
+
+def k6DispDstRowAssign : Statement :=
+  .assign (.variable `dst_row_base)
+    (.binary .add
+      (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2)))
+      (.binary .mul (.ident `rank) (.integer 2)))
+
+def k6DispPut2Stmt : Statement :=
+  .invoke `T.put_block
+    [.pos (.call `T.address_of [.pos (.index `data_src
+        [.atIndex (.binary .add (.ident `m_st) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.call `T.address_of [.pos (.index `data_dst
+        [.atIndex (.binary .add (.ident `dst_row_base) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.integer 8),
+     .keyword `dst_pe (.ident `pid)]
+
+def k6DispPutSplitsStmt : Statement :=
+  .invoke `T.put_block
+    [.pos (.call `T.address_of [.pos (.index `splits_src [.atIndex (.ident `split_src_base)])]),
+     .pos (.call `T.address_of [.pos (.index `splits_dst [.atIndex (.ident `split_dst_base)])]),
+     .pos (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)),
+     .keyword `dst_pe (.ident `pid)]
+
+def k6CombPut1Stmt : Statement :=
+  .invoke `T.put_block
+    [.pos (.call `T.address_of [.pos (.index `send_tensor
+        [.atIndex (.binary .add (.ident `m_st) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.call `T.address_of [.pos (.index `data_src
+        [.atIndex (.binary .add (.ident `src_row_base) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.integer 8),
+     .keyword `dst_pe (.neg (.integer 1))]
+
+def k6CombPut2Stmt : Statement :=
+  .invoke `T.put_block
+    [.pos (.call `T.address_of [.pos (.index `data_src
+        [.atIndex (.binary .add (.ident `src_row_base) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.call `T.address_of [.pos (.index `data_dst
+        [.atIndex (.binary .add (.ident `dst_row_base) (.ident `row)), .atIndex (.integer 0)])]),
+     .pos (.integer 8),
+     .keyword `dst_pe (.ident `pid)]
+
+def k6DynLoop (bodyStmt : Statement) : Statement :=
+  .loop [`row] `T.serial [.pos (.ident `num_rows_cur_block)] [bodyStmt]
+
+def k6StStmt (sScope : String) : Statement :=
+  .invoke `T.st
+    [.pos (.index `signal [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))]),
+     .pos (.integer 2),
+     .keyword `scope (.string sScope),
+     .keyword `sem (.string "release"),
+     .keyword `dst_pe (.ident `pid)]
+
+def k6WaitStmt (wScope wSem : String) : Statement :=
+  .invoke `T.wait_eq
+    [.pos (.index `signal [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `pid))]),
+     .pos (.integer 2),
+     .keyword `scope (.string wScope),
+     .keyword `semantics (.string wSem)]
+
+def k6ExitStmts (sScope wScope wSem : String) : List Statement :=
+  [k6SyncStmt,
+   .branch (.binary .eq (.ident `tx) (.integer 0)) [k6StStmt sScope, k6WaitStmt wScope wSem] [],
+   k6SyncStmt]
+
+def k6DispSplitsLoop : Statement :=
+  .loop [`e] `T.serial
+    [.pos (.ident `tx), .pos (.binary .floorDiv (.integer 6) (.integer 2)), .pos (.integer 1)]
+    [.assign (.index `splits_src [.atIndex (.binary .add (.ident `split_src_base) (.ident `e))])
+      (.binary .sub
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.binary .add (.ident `exp_st) (.ident `e)) (.integer 1))])
+        (.index `send_splits_cumsum [.atIndex (.binary .add (.ident `exp_st) (.ident `e))]))]
+
+def k6DispSplitsLast : Statement :=
+  .branch (.binary .eq (.ident `tx) (.integer 0))
+    [.assign (.index `splits_src [.atIndex (.binary .add (.ident `split_src_base) (.binary .floorDiv (.integer 6) (.integer 2)))])
+      (.ident `m_st)]
+    []
+
+def k6DispBranchBody : List Statement :=
+  [.assign (.variable `split_src_base) (.binary .add (.ident `exp_st) (.ident `pid)),
+   .assign (.variable `split_dst_base)
+     (.binary .add
+       (.binary .mul (.integer 0) (.binary .add (.integer 6) (.integer 2)))
+       (.binary .mul (.ident `rank) (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)))),
+   k6DispSplitsLoop,
+   k6DispSplitsLast,
+   k6DynLoop k6DispPut1Stmt,
+   k6SyncStmt,
+   k6DispDstRowAssign,
+   k6DynLoop k6DispPut2Stmt,
+   k6DispPutSplitsStmt]
+
+def k6CombBranchBody : List Statement :=
+  [.assign (.variable `src_row_base)
+     (.binary .add
+       (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2)))
+       (.binary .mul (.ident `pid) (.integer 2))),
+   .assign (.variable `dst_row_base) (.index `recv_offset [.atIndex (.ident `pid)]),
+   k6DynLoop k6CombPut1Stmt,
+   k6SyncStmt,
+   k6DynLoop k6CombPut2Stmt]
+
+def k6ParamBody (mode : Nat) (sScope wScope wSem : String) : List Statement :=
+  [MemCut.declareRanks 2,
+   SyncCut.declareThreads 1,
+   .assign (.variable `rank) (.call `T.get_rank []),
+   .assign (.variable `tx) (.call `T.get_thread_binding [.pos (.integer 0)]),
+   .assign (.variable `exp_st) (.binary .mul (.ident `pid) (.binary .floorDiv (.integer 6) (.integer 2))),
+   .assign (.variable `exp_ed) (.binary .add (.ident `exp_st) (.binary .floorDiv (.integer 6) (.integer 2))),
+   .assign (.variable `m_st) (.index `send_splits_cumsum [.atIndex (.ident `exp_st)]),
+   .assign (.variable `m_ed) (.index `send_splits_cumsum [.atIndex (.ident `exp_ed)]),
+   .assign (.variable `num_rows_cur_block) (.binary .sub (.ident `m_ed) (.ident `m_st)),
+   .branch (.binary .eq (.integer mode) (.integer 0)) k6DispBranchBody k6CombBranchBody] ++
+  k6ExitStmts sScope wScope wSem
+
+set_option maxHeartbeats 1200000 in
+private theorem k6Body_eq_disp : k6BodyOf k6DispatchSpec = k6ParamBody 0 "sys" "sys" "acquire" := rfl
+set_option maxHeartbeats 1200000 in
+private theorem k6Body_eq_comb : k6BodyOf k6CombineSpec = k6ParamBody 1 "sys" "sys" "acquire" := rfl
+set_option maxHeartbeats 1200000 in
+private theorem k6Body_eq_gpu : k6BodyOf k6DispatchSpecGpu = k6ParamBody 0 "gpu" "gpu" "acquire" := rfl
+set_option maxHeartbeats 1200000 in
+private theorem k6Body_eq_vol : k6BodyOf k6DispatchSpecVolatile = k6ParamBody 0 "sys" "sys" "volatile" := rfl
+
+/-- Generic lexical-name invariant carried across all post-Segment-1 K6 cursors:
+tracks barrier phase `ph`, `#block_threads = 1`, `#num_ranks = 2`, no stray `put_warp` lowering
+bindings, and non-region lowering bindings (so `Unroll.exitAt` succeeds). -/
+private structure K6BaseNames (r pid ph : Nat) (names : List (Name × Expr.Scalar)) : Prop where
+  phase : SyncCut.phaseOf names = .ok ph
+  threads : SyncCut.threadsOf names = .ok 1
+  ranks : names.lookup MemCut.ranksName = some (.integer 2)
+  clean : PutCut.clear names = names
+  nonreg : (Unroll.loweringNames names).all (fun p => Unroll.isNonRegion p.2) = Bool.true
+  rankVal : names.lookup `rank = some (.integer r)
+  pidVal : names.lookup `pid = some (.integer pid)
+  txVal : names.lookup `tx = some (.integer 0)
+  sigVal : names.lookup `signal = some (.region ⟨⟨.global r, bufReg `signal, 0⟩, Expr.denseAxes [4], .int, Bool.false⟩)
+  noDeepEP : names.lookup MemCut.deepEPName = none
+
+private theorem k6BaseNames_stepPhase {r pid ph : Nat} {names : List (Name × Expr.Scalar)}
+    (hb : K6BaseNames r pid ph names) :
+    K6BaseNames r pid (ph + 1) ((SyncCut.phaseName, .integer (ph + 1)) :: names) where
+  phase := Scale.Cursor.phaseOf_cons names ph
+  threads := by
+    have hne : SyncCut.threadsName ≠ SyncCut.phaseName := by decide
+    simpa [SyncCut.threadsOf, lookup_cons_ne hne] using hb.threads
+  ranks := by
+    have hne : MemCut.ranksName ≠ SyncCut.phaseName := by decide
+    rw [lookup_cons_ne hne]; exact hb.ranks
+  clean := by
+    have hres : PutCut.reserved SyncCut.phaseName = Bool.false := by decide
+    simp only [PutCut.clear, List.filter_cons, hres, Bool.not_false, ↓reduceIte]
+    exact congrArg _ hb.clean
+  nonreg := by
+    have hl : isLoweringName SyncCut.phaseName = Bool.true := by decide
+    simp only [Unroll.loweringNames, List.filter_cons, hl, ↓reduceIte, List.all_cons,
+      Unroll.isNonRegion, Bool.true_and]
+    exact hb.nonreg
+  rankVal := by rw [lookup_cons_ne (by decide)]; exact hb.rankVal
+  pidVal := by rw [lookup_cons_ne (by decide)]; exact hb.pidVal
+  txVal := by rw [lookup_cons_ne (by decide)]; exact hb.txVal
+  sigVal := by rw [lookup_cons_ne (by decide)]; exact hb.sigVal
+  noDeepEP := by rw [lookup_cons_ne (by decide)]; exact hb.noDeepEP
+
+private theorem k6BaseNames_consUser {r pid ph : Nat} {names : List (Name × Expr.Scalar)}
+    {x : Name} {v : Expr.Scalar}
+    (hb : K6BaseNames r pid ph names)
+    (hx1 : x ≠ SyncCut.phaseName) (hx2 : x ≠ SyncCut.threadsName) (hx3 : x ≠ MemCut.ranksName)
+    (hx4 : PutCut.reserved x = Bool.false) (hx5 : isLoweringName x = Bool.false)
+    (hx6 : x ≠ `rank) (hx7 : x ≠ `pid) (hx8 : x ≠ `tx) (hx9 : x ≠ `signal)
+    (hx10 : x ≠ MemCut.deepEPName) :
+    K6BaseNames r pid ph ((x, v) :: names) where
+  phase := by rw [phaseOf_cons_ne hx1]; exact hb.phase
+  threads := by simpa [SyncCut.threadsOf, lookup_cons_ne hx2.symm] using hb.threads
+  ranks := by rw [lookup_cons_ne hx3.symm]; exact hb.ranks
+  clean := by
+    simp only [PutCut.clear, List.filter_cons, hx4, Bool.not_false, ↓reduceIte]
+    exact congrArg _ hb.clean
+  nonreg := by
+    simp only [Unroll.loweringNames, List.filter_cons, hx5, Bool.false_eq_true, ↓reduceIte]
+    exact hb.nonreg
+  rankVal := by rw [lookup_cons_ne hx6.symm]; exact hb.rankVal
+  pidVal := by rw [lookup_cons_ne hx7.symm]; exact hb.pidVal
+  txVal := by rw [lookup_cons_ne hx8.symm]; exact hb.txVal
+  sigVal := by rw [lookup_cons_ne hx9.symm]; exact hb.sigVal
+  noDeepEP := by rw [lookup_cons_ne hx10.symm]; exact hb.noDeepEP
+
+private theorem lookup_user_append {k : Name} (h : isLoweringName k = Bool.false) :
+    ∀ (a b : List (Name × Expr.Scalar)),
+      (Unroll.loweringNames a ++ Unroll.userNames b).lookup k = b.lookup k := by
+  intro a b
+  have ha : (Unroll.loweringNames a).lookup k = none := by
+    induction a with
+    | nil => rfl
+    | cons kv tl ih =>
+      rcases kv with ⟨n, v⟩
+      unfold Unroll.loweringNames
+      by_cases hn : isLoweringName n = Bool.true
+      · have hne : k ≠ n := fun heq => by subst heq; rw [hn] at h; cases h
+        simp only [List.filter_cons, hn, ↓reduceIte, List.lookup, beq_false_of_ne hne]
+        exact ih
+      · have hnf : isLoweringName n = Bool.false := by cases h' : isLoweringName n <;> simp_all
+        simp only [List.filter_cons, hnf, Bool.false_eq_true, ↓reduceIte]
+        exact ih
+  have hb : (Unroll.userNames b).lookup k = b.lookup k := by
+    induction b with
+    | nil => rfl
+    | cons kv tl ih =>
+      rcases kv with ⟨n, v⟩
+      unfold Unroll.userNames
+      by_cases hn : isLoweringName n = Bool.true
+      · have hne : k ≠ n := fun heq => by subst heq; rw [hn] at h; cases h
+        simp only [List.filter_cons, hn, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          List.lookup, beq_false_of_ne hne]
+        exact ih
+      · have hnf : isLoweringName n = Bool.false := by cases h' : isLoweringName n <;> simp_all
+        simp only [List.filter_cons, hnf, Bool.not_false, ↓reduceIte, List.lookup]
+        cases (k == n)
+        · exact ih
+        · rfl
+  have happ : ∀ (l1 l2 : List (Name × Expr.Scalar)), l1.lookup k = none → (l1 ++ l2).lookup k = l2.lookup k := by
+    intro l1 l2 h1
+    induction l1 with
+    | nil => rfl
+    | cons kv tl ih =>
+      rcases kv with ⟨n, v⟩
+      simp only [List.cons_append, List.lookup] at h1 ⊢
+      cases hc : (k == n)
+      · rw [hc] at h1; exact ih h1
+      · rw [hc] at h1; cases h1
+  rw [happ _ _ ha, hb]
+
+private theorem loweringNames_cons_user {x : Name} {v : Expr.Scalar}
+    (hx : isLoweringName x = Bool.false) (ns : List (Name × Expr.Scalar)) :
+    Unroll.loweringNames ((x, v) :: ns) = Unroll.loweringNames ns := by
+  simp [Unroll.loweringNames, hx]
+
+private theorem userNames_cons_lowering {x : Name} {v : Expr.Scalar}
+    (hx : isLoweringName x = Bool.true) (ns : List (Name × Expr.Scalar)) :
+    Unroll.userNames ((x, v) :: ns) = Unroll.userNames ns := by
+  simp [Unroll.userNames, hx]
+
+private theorem userNames_clear (ns : List (Name × Expr.Scalar)) :
+    Unroll.userNames (PutCut.clear ns) = Unroll.userNames ns := by
+  induction ns with
+  | nil => rfl
+  | cons kv tl ih =>
+    rcases kv with ⟨n, v⟩
+    by_cases hr : PutCut.reserved n = Bool.true
+    · have hl : isLoweringName n = Bool.true := by
+        unfold PutCut.reserved at hr
+        simp only [Bool.or_eq_true, beq_iff_eq] at hr
+        rcases hr with rfl | rfl <;> decide
+      simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+        userNames_cons_lowering hl]
+      exact ih
+    · have hrf : PutCut.reserved n = Bool.false := by cases h' : PutCut.reserved n <;> simp_all
+      simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte]
+      unfold Unroll.userNames
+      simp only [List.filter_cons]
+      split
+      · exact congrArg _ ih
+      · exact ih
+
+private theorem k6BaseNames_afterPutDone {r pid ph : Nat} {names : List (Name × Expr.Scalar)}
+    (hb : K6BaseNames r pid ph names) :
+    K6BaseNames r pid ph (Unroll.loweringNames names ++ Unroll.userNames names) where
+  phase := by
+    unfold SyncCut.phaseOf
+    rw [lookup_lowering_append (by decide)]; exact hb.phase
+  threads := by
+    unfold SyncCut.threadsOf
+    rw [lookup_lowering_append (by decide)]; exact hb.threads
+  ranks := by
+    rw [lookup_lowering_append (by decide)]; exact hb.ranks
+  clean := by
+    have hclear_app : ∀ l1 l2, PutCut.clear (l1 ++ l2) = PutCut.clear l1 ++ PutCut.clear l2 :=
+      fun l1 l2 => List.filter_append ..
+    have h1 : PutCut.clear (Unroll.loweringNames names) = Unroll.loweringNames names := by
+      have h : ∀ l, PutCut.clear l = l → PutCut.clear (Unroll.loweringNames l) = Unroll.loweringNames l := by
+        intro l hl
+        induction l with
+        | nil => rfl
+        | cons kv tl ih =>
+          rcases kv with ⟨n, v⟩
+          by_cases hr : PutCut.reserved n = Bool.true
+          · simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hl
+            have hlen := congrArg List.length hl
+            have hle : (List.filter (fun p => !PutCut.reserved p.1) tl).length ≤ tl.length := List.length_filter_le ..
+            simp at hlen; omega
+          · have hrf : PutCut.reserved n = Bool.false := by cases h' : PutCut.reserved n <;> simp_all
+            simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq] at hl
+            unfold Unroll.loweringNames
+            simp only [List.filter_cons]
+            split
+            · simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq, true_and]
+              exact ih hl.2
+            · exact ih hl.2
+      exact h names hb.clean
+    have h2 : PutCut.clear (Unroll.userNames names) = Unroll.userNames names := by
+      have h : ∀ l, PutCut.clear l = l → PutCut.clear (Unroll.userNames l) = Unroll.userNames l := by
+        intro l hl
+        induction l with
+        | nil => rfl
+        | cons kv tl ih =>
+          rcases kv with ⟨n, v⟩
+          by_cases hr : PutCut.reserved n = Bool.true
+          · simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hl
+            have hlen := congrArg List.length hl
+            have hle : (List.filter (fun p => !PutCut.reserved p.1) tl).length ≤ tl.length := List.length_filter_le ..
+            simp at hlen; omega
+          · have hrf : PutCut.reserved n = Bool.false := by cases h' : PutCut.reserved n <;> simp_all
+            simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq] at hl
+            unfold Unroll.userNames
+            simp only [List.filter_cons]
+            split
+            · simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq, true_and]
+              exact ih hl.2
+            · exact ih hl.2
+      exact h names hb.clean
+    rw [hclear_app, h1, h2]
+  nonreg := by
+    have hlo : Unroll.loweringNames (Unroll.loweringNames names ++ Unroll.userNames names) =
+        Unroll.loweringNames names := by
+      have h1 : ∀ l, Unroll.loweringNames (Unroll.loweringNames l) = Unroll.loweringNames l := by
+        intro l; unfold Unroll.loweringNames; induction l with
+        | nil => rfl
+        | cons kv tl ih =>
+          simp only [List.filter_cons]
+          cases h' : isLoweringName kv.1 <;> simp [h', ih]
+      have h2 : ∀ l, Unroll.loweringNames (Unroll.userNames l) = [] := by
+        intro l; unfold Unroll.loweringNames Unroll.userNames; induction l with
+        | nil => rfl
+        | cons kv tl ih =>
+          simp only [List.filter_cons]
+          cases h' : isLoweringName kv.1 <;> simp [h', ih]
+      rw [show Unroll.loweringNames (Unroll.loweringNames names ++ Unroll.userNames names) =
+          Unroll.loweringNames (Unroll.loweringNames names) ++ Unroll.loweringNames (Unroll.userNames names) from
+        List.filter_append .., h1, h2, List.append_nil]
+    rw [hlo]; exact hb.nonreg
+  rankVal := by rw [lookup_user_append (by decide)]; exact hb.rankVal
+  pidVal := by rw [lookup_user_append (by decide)]; exact hb.pidVal
+  txVal := by rw [lookup_user_append (by decide)]; exact hb.txVal
+  sigVal := by rw [lookup_user_append (by decide)]; exact hb.sigVal
+  noDeepEP := by rw [lookup_lowering_append (by decide)]; exact hb.noDeepEP
+
+/-- Step 1 of the modular K6 script: `T.sync_threads()` emits `syncBump ph`, `syncWait (ph + 1)`,
+advancing `phaseOf` from even `ph` to `ph + 2`. -/
+private theorem k6_sync_follows {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {r pid ph : Nat} {c : Scale.Cursor} {rest : List Statement} {acts : List K6Act}
+    (hag : ctx.agent = k6Thread r pid)
+    (heven : ph % 2 = 0)
+    (htodo : c.todo = k6SyncStmt :: rest)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid ph c.names)
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok { c with
+        names := (SyncCut.phaseName, .integer (ph + 2)) ::
+          (SyncCut.phaseName, .integer (ph + 1)) :: c.names,
+        todo := rest }) acts none) :
+    Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok c) (k6SyncActs (k6Cta r pid) ph ++ acts) none := by
+  have hcut1 : (Scale.Cursor.start (c.frame (.single default)) rest c.signals).resolveCutWithPutBlock
+      k6SyncStmt ctx.agent layout =
+      .ok (.emitGroup ⟨k6Thread r pid, SyncCut.half (k6Cta r pid) 1 ph, .noValue⟩ [] fun _ =>
+        .ok ((Scale.Cursor.start (c.frame (.single default)) rest c.signals).barrierNext k6SyncStmt ph)) := by
+    change (Scale.Cursor.start (c.frame (.single default)) rest c.signals).resolveCutWithPutBlock
+      Scale.Cursor.syncThreads ctx.agent layout = _
+    rw [Scale.Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by injection h with hn; exact absurd hn (by decide))]
+    rw [Scale.Cursor.resolveCut_syncThreads, hag]
+    exact Scale.Cursor.resolveBlockBarrier_thread hb.threads hb.phase
+  have hstep1 := flat_site_step htodo hpend hterm (by simp [k6SyncStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]) hcut1
+  refine .stepNonLoad (e := SyncCut.half (k6Cta r pid) 1 ph) (d := .noValue) ⟨rfl, rfl⟩
+    (fun _ h => by cases h) hstep1 fun _ => ?_
+  let c1 : Scale.Cursor := (Scale.Cursor.start (c.frame (.single default)) rest c.signals).barrierNext k6SyncStmt ph
+  have hc1_todo : c1.todo = k6SyncStmt :: rest := by simp [c1, Scale.Cursor.barrierNext, Scale.Cursor.start, heven]
+  have hc1_names : c1.names = (SyncCut.phaseName, .integer (ph + 1)) :: c.names := rfl
+  have hb1 : K6BaseNames r pid (ph + 1) c1.names := k6BaseNames_stepPhase hb
+  have hodd : ¬ ((ph + 1) % 2 = 0) := by omega
+  have hcut2 : (Scale.Cursor.start (c1.frame (.single default)) rest c1.signals).resolveCutWithPutBlock
+      k6SyncStmt ctx.agent layout =
+      .ok (.emitGroup ⟨k6Thread r pid, SyncCut.half (k6Cta r pid) 1 (ph + 1), .noValue⟩ [] fun _ =>
+        .ok ((Scale.Cursor.start (c1.frame (.single default)) rest c1.signals).barrierNext k6SyncStmt (ph + 1))) := by
+    change (Scale.Cursor.start (c1.frame (.single default)) rest c1.signals).resolveCutWithPutBlock
+      Scale.Cursor.syncThreads ctx.agent layout = _
+    rw [Scale.Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by injection h with hn; exact absurd hn (by decide))]
+    rw [Scale.Cursor.resolveCut_syncThreads, hag]
+    exact Scale.Cursor.resolveBlockBarrier_thread hb1.threads hb1.phase
+  have hstep2 := flat_site_step hc1_todo rfl rfl (by simp [k6SyncStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]) hcut2
+  refine .stepNonLoad (e := SyncCut.half (k6Cta r pid) 1 (ph + 1)) (d := .noValue) ⟨rfl, rfl⟩
+    (fun _ h => by cases h) hstep2 fun _ => ?_
+  have hc2 : (Scale.Cursor.start (c1.frame (.single default)) rest c1.signals).barrierNext k6SyncStmt (ph + 1) =
+      { c with names := (SyncCut.phaseName, .integer (ph + 2)) ::
+          (SyncCut.phaseName, .integer (ph + 1)) :: c.names, todo := rest } := by
+    cases c; simp only [c1, Scale.Cursor.barrierNext, Scale.Cursor.start, Scale.Cursor.frame,
+      hodd, ↓reduceIte] at hpend hterm ⊢
+    subst hpend; subst hterm; rfl
+  rw [hc2]; exact hnext
+
+/-- Step 2 of the modular K6 script: the exit handshake `[sync_threads, if tx == 0: {st; wait_eq},
+sync_threads]` emits `k6ExitActs sm wm r pid ph` and finishes cleanly. Works identically for
+Dispatch, Combine, GPU-scope negative control, and Volatile-wait negative control! -/
+private theorem k6_exit_tail_follows {ctx : Worker}
+    {r pid ph : Nat} {sScope wScope wSem : String} {sm wm : Dist.Mode}
+    {c : Scale.Cursor}
+    (hr : r < 2) (hpid : pid < 2)
+    (hag : ctx.agent = k6Thread r pid) (halloc : ctx.allocs = []) (hmode : ctx.mode = .tileScale)
+    (heven : ph % 2 = 0)
+    (htodo : c.todo = k6ExitStmts sScope wScope wSem)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid ph c.names)
+    (hlowSt : Mem.lower .tileScale71e7145 .st sScope "release" (MemCut.args (k6Thread r pid) (sigAddr pid r)) =
+      some (.lanes [[.access .store (sigAddr pid r) sm]]))
+    (hlowWt : Comm.lowerWait .eq wScope wSem { MemCut.args (k6Thread r pid) (sigAddr r pid) with value := 2 } =
+      some (.events [.wait (.word (sigAddr r pid)) .eq 2 wm])) :
+    Follows (Unroll.programWithPutBlock ctx k6SignalRegion) (k6Thread r pid)
+      (.ok c) (k6ExitActs sm wm r pid ph) none := by
+  unfold k6ExitActs
+  simp only [List.append_assoc]
+  refine k6_sync_follows hag heven htodo hpend hterm hsig hb ?_
+  set c1 : Scale.Cursor :=
+    { c with
+      names := (SyncCut.phaseName, .integer (ph + 2)) ::
+        (SyncCut.phaseName, .integer (ph + 1)) :: c.names,
+      todo := [.branch (.binary .eq (.ident `tx) (.integer 0)) [k6StStmt sScope, k6WaitStmt wScope wSem] [], k6SyncStmt] }
+  have hb1 : K6BaseNames r pid (ph + 2) c1.names := k6BaseNames_stepPhase (k6BaseNames_stepPhase hb)
+  have hstCut : (Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal]).resolveCutWithPutBlock
+      (k6StStmt sScope) ctx.agent k6SignalRegion =
+      .ok (.emitGroup ⟨k6Thread r pid, .access .store (sigAddr pid r) sm, .store (.of .nat 2)⟩ [] fun _ =>
+        .ok (Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal])) := by
+    unfold k6StStmt
+    rw [Scale.Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by injection h with hn; exact absurd hn (by decide))]
+    unfold Scale.Cursor.resolveCut
+    rw [hag]
+    let qs := Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal]
+    change qs.resolveSt (k6Thread r pid) _ = _
+    have hmc : qs.memCell
+        (.index `signal [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))]) =
+        .ok ⟨sigAddr r r, [], .int, Bool.false⟩ := by
+      unfold Scale.Cursor.memCell
+      have hidx : Expr.subscripts (qs.frame (.single default))
+          [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))] = .ok [.point r] := by
+        have hzero : Expr.eval (qs.frame (.single default))
+            (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank)) = .ok (.integer r) := by
+          have hrk : Expr.eval (qs.frame (.single default)) (.ident `rank) = .ok (.integer r) := by
+            simp only [Expr.eval, qs, Scale.Cursor.frame, Scale.Cursor.start, hb1.rankVal]
+          change (Expr.eval (qs.frame (.single default)) (.binary .mul (.integer 0) (.integer 2)) >>=
+            fun x => Expr.eval (qs.frame (.single default)) (.ident `rank) >>= fun y =>
+            match x, y with
+            | .integer a, .integer b => .ok (.integer (a + b))
+            | _, _ => .error "") = .ok (.integer r)
+          rw [show Expr.eval (qs.frame (.single default)) (.binary .mul (.integer 0) (.integer 2)) = .ok (.integer 0) from rfl, hrk]
+          simp [Bind.bind, Except.bind]
+        simp only [Expr.subscripts, List.mapM, List.mapM.loop, hzero, Bind.bind, Except.bind, List.reverse]
+        rfl
+      have hcs : (!([Index.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))]).isEmpty &&
+          (Params.indicesNames [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))]).isEmpty) = Bool.true := by
+        decide
+      have hsigQ : qs.names.lookup `signal =
+          some (.region ⟨⟨.global r, bufReg `signal, 0⟩, Expr.denseAxes [4], .int, Bool.false⟩) := hb1.sigVal
+      have hsel : (Expr.Region.mk ⟨.global r, bufReg `signal, 0⟩ (Expr.denseAxes [4]) .int Bool.false).select [.point r] =
+          .ok ⟨sigAddr r r, [], .int, Bool.false⟩ := by
+        have hlt : (r : Int) < 4 := by omega
+        have hge : (0 : Int) ≤ (r : Int) := by omega
+        simp [Expr.Region.select, Expr.denseAxes, sigAddr, hlt, hge]
+        rfl
+      simp only [hcs, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure, hsigQ, hidx, hsel]
+      rfl
+    have hpe : qs.peArg (some (.ident `pid)) = .ok (some pid) := by
+      simp [Scale.Cursor.peArg, Params.valueNames, Params.attributeBase, Expr.eval, qs,
+        Scale.Cursor.frame, Scale.Cursor.start, hb1.pidVal]
+      rfl
+    have hpeer : MemCut.peer (k6Thread r pid) qs.names (sigAddr r r) (some pid) = .ok (sigAddr pid r) := by
+      have hnotneg : ¬ ((pid : Int) < 0) := by omega
+      have hlt : pid < 2 := hpid
+      have hrk : MemCut.ranksOf qs.names = .ok 2 := by simp [MemCut.ranksOf, qs, Scale.Cursor.start, Scale.Cursor.frame, hb1.ranks]
+      simp [MemCut.peer, hrk, hnotneg, hlt, sigAddr, k6Thread, k6Cta, Agent.rankOf,
+        Bind.bind, Except.bind, Pure.pure, Except.pure]
+    have hsrc : MemCut.sourceOf qs.names = .tileScale71e7145 := by
+      simp [MemCut.sourceOf, qs, Scale.Cursor.start, Scale.Cursor.frame, hb1.noDeepEP]
+    unfold Scale.Cursor.resolveSt
+    change (do
+      let rc ← qs.memCell (.index `signal [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `rank))])
+      let pe ← qs.peArg (some (.ident `pid))
+      let p ← MemCut.peer (k6Thread r pid) qs.names rc.base pe
+      let cell ← MemCut.signalCell (.integer 2)
+      let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf qs.names) .st sScope "release" (MemCut.args (k6Thread r pid) p)
+        | throw "unsupported st order or scope"
+      return Next.emitGroup ⟨k6Thread r pid, e, .store cell⟩ [] fun _ => Except.ok qs) = _
+    rw [hmc, hpe, hpeer, hsrc, hlowSt]
+    rfl
+  have hbrNotSite : Scale.Cursor.site [`signal]
+      (.branch (.binary .eq (.ident `tx) (.integer 0)) [k6StStmt sScope, k6WaitStmt wScope wSem] []) = Bool.false := by
+    simp [Scale.Cursor.site, Params.valueRefs, Params.attributeBase]
+  have hstSite : Scale.Cursor.site [`signal] (k6StStmt sScope) = Bool.true := by
+    simp [k6StStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hstStop : Unroll.stop [`signal] (k6StStmt sScope) = Bool.true := by
+    simp [Unroll.stop, hstSite]
+  have hstNest : Macro.anyNested (Scale.Cursor.site [`signal]) (k6StStmt sScope) = Bool.true := by
+    rw [k6StStmt]; exact hstSite
+  have hnest : Macro.anyNestedList (Scale.Cursor.site c1.signals) c1.code = Bool.true := by
+    simp only [c1, hsig, Scale.Cursor.code, List.takeWhile, hbrNotSite, Bool.not_false,
+      Macro.anyNestedList, Macro.anyNested, hstNest, Bool.true_or, Bool.false_or]
+  have hcut0 : Unroll.cutInWithPutBlock ctx k6SignalRegion
+      (Nested.resume c1 [k6StStmt sScope, k6WaitStmt wScope wSem, k6SyncStmt]) (c1.frame (.single default)) =
+      .ok (.emitGroup ⟨k6Thread r pid, .access .store (sigAddr pid r) sm, .store (.of .nat 2)⟩ [] fun _ =>
+        .ok (Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal])) := by
+    let p' := Nested.resume c1 [k6StStmt sScope, k6WaitStmt wScope wSem, k6SyncStmt]
+    have hp'rest : p'.rest = [k6StStmt sScope, k6WaitStmt wScope wSem, k6SyncStmt] := by
+      simp only [p', Scale.Cursor.rest, Nested.resume, c1, hsig, List.dropWhile, hstSite, Bool.not_true]
+    have hresEq : Nested.resume p' p'.rest = p' := by
+      simp [p', hp'rest, Nested.resume]
+    change Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion p' (c1.frame (.single default)) = _
+    rw [← hresEq, Unroll.cutInWith_rest]
+    simp only [p', Scale.Cursor.cutAfterWith, Nested.resume, c1, hterm, hsig,
+      Scale.Cursor.rest, List.dropWhile, hstSite, Bool.not_true]
+    exact hstCut
+  have hrun0 : (Unroll.walkWithPutBlock ctx k6SignalRegion c1).run (c1.frame (.single default)) =
+      .ok (c1.frame (.single default), [k6StStmt sScope, k6WaitStmt wScope wSem, k6SyncStmt]) := by
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_pos hnest]
+    have hc1Pend : c1.pending = none := hpend
+    have hc1Sig : c1.signals = [`signal] := hsig
+    have hc1Todo : c1.todo =
+        [.branch (.binary .eq (.ident `tx) (.integer 0)) [k6StStmt sScope, k6WaitStmt wScope wSem] [], k6SyncStmt] := rfl
+    simp only [hc1Pend, hc1Sig, hc1Todo, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+    rw [Unroll.walkS.eq_def]
+    have hcond : Expr.eval (c1.frame (.single default)) (.binary .eq (.ident `tx) (.integer 0)) = .ok (.boolean Bool.true) := by
+      simp only [Expr.eval, Scale.Cursor.frame, hb1.txVal, Bind.bind, Except.bind]
+      rfl
+    have hbrStop : Unroll.stop [`signal]
+        (.branch (.binary .eq (.ident `tx) (.integer 0)) [k6StStmt sScope, k6WaitStmt wScope wSem] []) = Bool.false := by
+      simp [Unroll.stop, hbrNotSite, Unroll.unitHead?]
+    have hstStopNest : Macro.anyNested (Unroll.stop [`signal]) (k6StStmt sScope) = Bool.true := by
+      rw [k6StStmt]; exact hstStop
+    have hbrNest : Macro.anyNestedList (Unroll.stop [`signal]) [k6StStmt sScope, k6WaitStmt wScope wSem] = Bool.true := by
+      simp [Macro.anyNestedList, hstStopNest]
+    simp only [hbrStop, Bool.false_eq_true, ↓reduceIte, hbrNest, Bool.true_or, Walk.cond, hcond,
+      Bind.bind, Except.bind, Unroll.walkL]
+    rw [Unroll.walkS.eq_def]
+    simp only [hstStop, ↓reduceIte, Unroll.plain, Walk.leaf, Functor.map, Except.map, Unroll.checkWith]
+    have hchk : Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx k6SignalRegion
+        (Nested.resume c1 [k6StStmt sScope, k6WaitStmt wScope wSem, k6SyncStmt]) (c1.frame (.single default)) =
+        .ok (.emitGroup ⟨k6Thread r pid, .access .store (sigAddr pid r) sm, .store (.of .nat 2)⟩ [] fun _ =>
+          .ok (Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal])) := hcut0
+    rw [hchk]; rfl
+  have hwtSite : Scale.Cursor.site [`signal] (k6WaitStmt wScope wSem) = Bool.true := by
+    simp [k6WaitStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hsyncSite : Scale.Cursor.site [`signal] k6SyncStmt = Bool.true := by
+    simp [k6SyncStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hstPure : pureStmt [`signal] (k6StStmt sScope) = Bool.true := by unfold pureStmt; simp [hstSite]
+  have hwtPure : pureStmt [`signal] (k6WaitStmt wScope wSem) = Bool.true := by unfold pureStmt; simp [hwtSite]
+  have hsyncPure : pureStmt [`signal] k6SyncStmt = Bool.true := by unfold pureStmt; simp [hsyncSite]
+  have hstepSt := pure_walk_step (ctx := ctx) (layout := k6SignalRegion) (p := c1) halloc hpend
+    (by simp [c1, hsig, pureStmts, pureStmt, pureVal, hstPure, hwtPure, hsyncPure])
+    hnest hrun0 hcut0
+  refine .stepNonLoad ⟨rfl, rfl⟩ (fun _ h => by cases h) hstepSt fun _ => ?_
+  set c2 : Scale.Cursor := Scale.Cursor.start (c1.frame (.single default)) [k6WaitStmt wScope wSem, k6SyncStmt] [`signal]
+  have hwtCut : (Scale.Cursor.start (c2.frame (.single default)) [k6SyncStmt] [`signal]).resolveCutWithPutBlock
+      (k6WaitStmt wScope wSem) ctx.agent k6SignalRegion =
+      .ok (.emitGroup ⟨k6Thread r pid, .wait (.word (sigAddr r pid)) .eq 2 wm, .noValue⟩ [] fun _ =>
+        .ok (Scale.Cursor.start (c2.frame (.single default)) [k6SyncStmt] [`signal])) := by
+    unfold k6WaitStmt
+    rw [Scale.Cursor.resolveCutWithPutBlock_other _ _ _ _ (fun _ h => by injection h with hn; exact absurd hn (by decide))]
+    unfold Scale.Cursor.resolveCut
+    rw [hag]
+    let qw := Scale.Cursor.start (c2.frame (.single default)) [k6SyncStmt] [`signal]
+    change qw.resolveWait (k6Thread r pid) .eq _ k6SignalRegion = _
+    have hidx : Expr.subscripts (qw.frame (.single default))
+        [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `pid))] = .ok [.point pid] := by
+      have hzero : Expr.eval (qw.frame (.single default))
+          (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `pid)) = .ok (.integer pid) := by
+        have hpd : Expr.eval (qw.frame (.single default)) (.ident `pid) = .ok (.integer pid) := by
+          simp only [Expr.eval, qw, c2, Scale.Cursor.frame, Scale.Cursor.start, hb1.pidVal]
+        change (Expr.eval (qw.frame (.single default)) (.binary .mul (.integer 0) (.integer 2)) >>=
+          fun x => Expr.eval (qw.frame (.single default)) (.ident `pid) >>= fun y =>
+          match x, y with
+          | .integer a, .integer b => .ok (.integer (a + b))
+          | _, _ => .error "") = .ok (.integer pid)
+        rw [show Expr.eval (qw.frame (.single default)) (.binary .mul (.integer 0) (.integer 2)) = .ok (.integer 0) from rfl, hpd]
+        simp [Bind.bind, Except.bind]
+      simp only [Expr.subscripts, List.mapM, List.mapM.loop, hzero, Bind.bind, Except.bind, List.reverse]
+      rfl
+    have hsigW : qw.names.lookup `signal =
+        some (.region ⟨⟨.global r, bufReg `signal, 0⟩, Expr.denseAxes [4], .int, Bool.false⟩) := hb1.sigVal
+    have hsel : (Expr.Region.mk ⟨.global r, bufReg `signal, 0⟩ (Expr.denseAxes [4]) .int Bool.false).select [.point pid] =
+        .ok ⟨sigAddr r pid, [], .int, Bool.false⟩ := by
+      have hlt : (pid : Int) < 4 := by omega
+      have hge : (0 : Int) ≤ (pid : Int) := by omega
+      simp [Expr.Region.select, Expr.denseAxes, sigAddr, hlt, hge]
+      rfl
+    have hws : WaitCut.strings qw.names .eq (some (.string wScope)) (some (.string wSem)) = .ok (wScope, wSem) := by
+      simp [WaitCut.strings, MemCut.sourceOf, qw, c2, Scale.Cursor.start, Scale.Cursor.frame, hb1.noDeepEP]
+    unfold Scale.Cursor.resolveWait
+    change (do
+      let (scope, sem) ← WaitCut.strings qw.names .eq (some (.string wScope)) (some (.string wSem))
+      let w : Expr.Region ← match qw.names.lookup `signal with
+        | some (.region view) => do
+          let subs ← Expr.subscripts (qw.frame (.single default))
+            [.atIndex (.binary .add (.binary .mul (.integer 0) (.integer 2)) (.ident `pid))]
+          let rw0 ← view.select subs
+          unless rw0.axes.isEmpty && (rw0.dtype == TileDType.int || rw0.dtype == TileDType.nat) do
+            throw "expected one integer signal cell"
+          pure rw0
+        | _ => throw "unbound signal"
+      unless w.dtype == TileDType.int && !w.int64 do throw "expected an int32 signal word"
+      let p ← MemCut.peer (k6Thread r pid) qw.names w.base none
+      unless k6SignalRegion p = some Frontend.SignalRegion.Reading.int32 do throw "signal layout mismatch"
+      let some (.events [e]) := Comm.lowerWait .eq scope sem { MemCut.args (k6Thread r pid) p with value := 2 }
+        | throw "unsupported wait scope or semantics"
+      return Next.emitGroup ⟨k6Thread r pid, e, .noValue⟩ [] fun _ => Except.ok qw) = _
+    rw [hws, hsigW, hidx, hsel]
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, MemCut.peer, k6SignalRegion, sigAddr, bufReg, hlowWt]
+    rfl
+  have hstepWt := flat_site_step (ctx := ctx) (layout := k6SignalRegion) (p := c2) rfl rfl rfl hwtSite hwtCut
+  refine .stepNonLoad ⟨rfl, rfl⟩ (fun _ h => by cases h) hstepWt fun _ => ?_
+  set c3 : Scale.Cursor := Scale.Cursor.start (c2.frame (.single default)) [k6SyncStmt] [`signal]
+  refine k6_sync_follows hag (by omega) rfl rfl rfl rfl hb1 ?_
+  exact .finish (empty_todo_finish rfl rfl rfl)
+
+/-- Step 3 of the modular K6 script: top-level `T.put_block` copying `n` elements (`B = 1`,
+`PutBlockCut.elems 1 ch n 0 = List.range n`) emits `k6CopyActs src dst n` and lands in `c'`
+with `todo = rest` and unchanged `names`. -/
+private theorem k6_putBlock_top_follows {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {r pid ph n ch : Nat} {src dst : Addr} {putStmt : Statement} {args : List Argument}
+    {c : Scale.Cursor} {rest : List Statement} {acts : List K6Act}
+    (hag : ctx.agent = k6Thread r pid)
+    (hput : putStmt = .invoke `T.put_block args)
+    (hplan : (Scale.Cursor.start (c.frame (.single default)) rest [`signal]).putDone.putBlockPlan
+      (k6Thread r pid) args = .ok (⟨src, dst, n⟩, ch))
+    (helems : PutBlockCut.elems 1 ch n 0 = List.range n)
+    (hn : 0 < n)
+    (htodo : c.todo = putStmt :: rest)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid ph c.names)
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok (Scale.Cursor.start (c.frame (.single default)) rest [`signal])) acts none) :
+    Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok c) (k6CopyActs src dst n ++ acts) none := by
+  have hputSite : Scale.Cursor.site [`signal] putStmt = Bool.true := by
+    rw [hput]; simp [Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hclear_start : (Scale.Cursor.start (c.frame (.single default)) rest [`signal]).putDone =
+      Scale.Cursor.start (c.frame (.single default)) rest [`signal] := by
+    simp [Scale.Cursor.putDone, Scale.Cursor.start, Scale.Cursor.frame, hb.clean]
+  have hgo : ∀ (rem : Nat) (i : Nat), 0 < rem → i + rem = n →
+      ∀ (cur : Scale.Cursor),
+        cur.todo = putStmt :: rest → cur.pending = none → cur.terminal = none → cur.signals = [`signal] →
+        cur.fixed = c.fixed → cur.floats = c.floats →
+        PutCut.clear cur.names = c.names →
+        PutCut.stepOf cur.names = .ok (2 * i) →
+        SyncCut.threadsOf cur.names = .ok 1 →
+        Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+          (.ok cur) (((List.range n).drop i).flatMap (fun j =>
+            [.putLoad (PutCut.shift src j), .putStore (PutCut.shift dst j)]) ++ acts) none := by
+    intro rem
+    induction rem with
+    | zero =>
+      intro i hpos _ _ _ _ _ _ _ _ _ _ _
+      omega
+    | succ rem ih =>
+      intro i _ hi cur hct hcp hctm hcs hcf hcfl hcl hst hth
+      have hilt : i < n := by omega
+      have hdrop : (List.range n).drop i = i :: (List.range n).drop (i + 1) := by
+        rw [List.drop_eq_getElem_cons (by simp; omega)]
+        simp [List.getElem_range]
+      simp only [hdrop, List.flatMap_cons, List.cons_append, List.nil_append]
+      let q0 : Scale.Cursor := Scale.Cursor.start (cur.frame (.single default)) rest [`signal]
+      have hq0Done : q0.putDone = (Scale.Cursor.start (c.frame (.single default)) rest [`signal]).putDone := by
+        simp [q0, Scale.Cursor.putDone, Scale.Cursor.start, Scale.Cursor.frame, hcf, hcfl, hcl, hb.clean]
+      have hcutLoad : q0.resolveCutWithPutBlock putStmt ctx.agent layout =
+          .ok (.emitGroup ⟨k6Thread r pid, .access .load (PutCut.shift src i) .plain, .noValue⟩ []
+            (PutCut.loadResult (q0.putNext putStmt (2 * i + 1)))) := by
+        rw [hput, hag]
+        unfold Scale.Cursor.resolveCutWithPutBlock Scale.Cursor.resolvePutBlock
+        have hthQ : SyncCut.threadsOf q0.names = .ok 1 := hth
+        have hstQ : PutCut.stepOf q0.names = .ok (2 * i) := hst
+        simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, hthQ, hq0Done, hplan, hstQ]
+        simp only [k6Thread, show (0 : Nat) < 1 by decide, ↓reduceIte]
+        unfold PutBlockCut.step
+        have helem : (PutBlockCut.elems 1 ch n 0)[(2 * i) / 2]? = some i := by
+          rw [helems, show (2 * i) / 2 = i by omega, List.getElem?_range hilt]
+        simp only [helem, PutBlockCut.row_args, show (2 * i) % 2 = 0 by omega, ↓reduceIte, Pure.pure, Except.pure]
+      have hstepLoad := flat_site_step hct hcp hctm (by rw [hcs]; exact hputSite) (by rw [hcs]; exact hcutLoad)
+      refine .stepLoad hstepLoad fun cell hsc => ?_
+      cases hto : PutCut.toScalar cell with
+      | none => rw [hto] at hsc; cases hsc
+      | some sv =>
+        simp only [PutCut.loadResult, hto]
+        let cur1 : Scale.Cursor := q0.putNext putStmt (2 * i + 1) (some sv)
+        let q1 : Scale.Cursor := Scale.Cursor.start (cur1.frame (.single default)) rest [`signal]
+        have hclear1 : PutCut.clear cur1.names = c.names := by
+          have hc' : PutCut.clear (PutCut.bind (2 * i + 1) (some sv) (PutCut.clear cur.names)) = PutCut.clear cur.names := by
+            simp only [PutCut.bind, PutCut.clear, List.filter_cons]
+            have hr1 : PutCut.reserved PutCut.stepName = Bool.true := by decide
+            have hr2 : PutCut.reserved PutCut.valueName = Bool.true := by decide
+            simp only [hr1, hr2, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.filter_filter]
+            congr 1; funext x; cases PutCut.reserved x.1 <;> rfl
+          simpa [cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, hcl] using hc'
+        have hq1Done : q1.putDone = (Scale.Cursor.start (c.frame (.single default)) rest [`signal]).putDone := by
+          simp only [q1, Scale.Cursor.putDone, Scale.Cursor.start, Scale.Cursor.frame, hclear1, hb.clean]
+          simp [cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, hcf, hcfl]
+        have hth1 : SyncCut.threadsOf q1.names = .ok 1 := by
+          have : q1.names = (PutCut.stepName, .integer (2 * i + 1)) :: (PutCut.valueName, sv) :: c.names := by
+            simp [q1, cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, PutCut.bind, hcl]
+          rw [this]
+          simp only [SyncCut.threadsOf, lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.stepName),
+            lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.valueName)]
+          exact hb.threads
+        have hst1 : PutCut.stepOf q1.names = .ok (2 * i + 1) := by
+          have hqn : q1.names = (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: c.names := by
+            simp [q1, cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, PutCut.bind, hcl]
+          rw [hqn]
+          have hge : (0 : Int) ≤ 2 * (i : Int) + 1 := by omega
+          have htn : (2 * (i : Int) + 1).toNat = 2 * i + 1 := by omega
+          simp [PutCut.stepOf, List.lookup, hge, htn]
+        have hval1 : q1.names.lookup PutCut.valueName = some sv := by
+          simp [q1, cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, PutCut.bind,
+            lookup_cons_ne (by decide : PutCut.valueName ≠ PutCut.stepName), List.lookup]
+        have hofSc : PutCut.ofScalar sv = some cell := by
+          obtain ⟨d, x⟩ := cell
+          cases d <;> simp only [PutCut.toScalar, Option.some.injEq, reduceCtorEq] at hto <;>
+            (subst hto; rfl)
+        have hcutStore : q1.resolveCutWithPutBlock putStmt ctx.agent layout =
+            .ok (.emitGroup ⟨k6Thread r pid, .access .store (PutCut.shift dst i) .plain, .store cell⟩ []
+              fun _ => .ok (if (2 * i + 1) / 2 + 1 < (PutBlockCut.elems 1 ch n 0).length
+                then q1.putNext putStmt (2 * i + 1 + 1) none else q1.putDone)) := by
+          rw [hput, hag]
+          unfold Scale.Cursor.resolveCutWithPutBlock Scale.Cursor.resolvePutBlock
+          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, hth1, hq1Done, hplan, hst1]
+          simp only [k6Thread, show (0 : Nat) < 1 by decide, ↓reduceIte]
+          unfold PutBlockCut.step
+          have helem : (PutBlockCut.elems 1 ch n 0)[(2 * i + 1) / 2]? = some i := by
+            rw [helems, show (2 * i + 1) / 2 = i by omega, List.getElem?_range hilt]
+          simp only [helem, PutBlockCut.row_args, show ¬ ((2 * i + 1) % 2 = 0) by omega, ↓reduceIte,
+            hval1, hofSc, Pure.pure, Except.pure]
+        have hstepStore := flat_site_step (p := cur1) rfl rfl rfl hputSite hcutStore
+        refine .stepNonLoad ⟨cell, rfl, rfl, rfl⟩ (fun _ h => by cases h) hstepStore fun _ => ?_
+        have hlen : (PutBlockCut.elems 1 ch n 0).length = n := by rw [helems, List.length_range]
+        have hdiv : (2 * i + 1) / 2 + 1 = i + 1 := by omega
+        rw [hlen, hdiv]
+        cases rem with
+        | zero =>
+          have hnotlt : ¬ (i + 1 < n) := by omega
+          have hdrop0 : (List.range n).drop (i + 1) = [] := by
+            rw [List.drop_eq_nil_iff]; simp; omega
+          rw [if_neg hnotlt, hdrop0, List.flatMap_nil, List.nil_append]
+          rw [hq1Done, hclear_start]
+          exact hnext
+        | succ rem' =>
+          have hlt' : i + 1 < n := by omega
+          rw [if_pos hlt']
+          refine ih (i + 1) (by omega) (by omega) (q1.putNext putStmt (2 * i + 1 + 1) none) rfl rfl rfl rfl
+            (by simp [q1, cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, hcf])
+            (by simp [q1, cur1, q0, Scale.Cursor.putNext, Scale.Cursor.start, Scale.Cursor.frame, hcfl]) ?_ ?_ ?_
+          · simp only [Scale.Cursor.putNext, PutCut.bind, PutCut.clear, List.filter_cons]
+            have hr1 : PutCut.reserved PutCut.stepName = Bool.true := by decide
+            simp only [hr1, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            have : ∀ l, PutCut.clear (PutCut.clear l) = PutCut.clear l := fun l => by
+              simp only [PutCut.clear, List.filter_filter]; congr 1; funext x; cases PutCut.reserved x.1 <;> rfl
+            have hq1cl : PutCut.clear q1.names = c.names := hclear1
+            simpa [PutCut.clear] using (this q1.names).trans hq1cl
+          · have hst2 : PutCut.stepOf ((PutCut.stepName, .integer ((2 * i + 1 + 1 : Nat) : Int)) :: PutCut.clear q1.names) =
+                .ok (2 * (i + 1)) := by
+              have hge : (0 : Int) ≤ ((2 * i + 1 + 1 : Nat) : Int) := by omega
+              simp only [PutCut.stepOf, List.lookup, beq_self_eq_true, hge, ↓reduceIte, Int.toNat_natCast]
+              exact congrArg Except.ok (by omega)
+            exact hst2
+          · have hq1cl : PutCut.clear q1.names = c.names := hclear1
+            simp only [Scale.Cursor.putNext, PutCut.bind, hq1cl, SyncCut.threadsOf,
+              lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.stepName)]
+            exact hb.threads
+  cases n with
+  | zero => omega
+  | succ m =>
+    have hst0 : PutCut.stepOf c.names = .ok 0 := by
+      have hnone : c.names.lookup PutCut.stepName = none := by
+        have hc := hb.clean
+        have h : ∀ l, PutCut.clear l = l → l.lookup PutCut.stepName = none := by
+          intro l hl
+          induction l with
+          | nil => rfl
+          | cons kv tl ihtl =>
+            rcases kv with ⟨k, v⟩
+            by_cases hr : PutCut.reserved k = Bool.true
+            · simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hl
+              have hlen := congrArg List.length hl
+              have hle : (List.filter (fun p => !PutCut.reserved p.1) tl).length ≤ tl.length := List.length_filter_le ..
+              simp at hlen; omega
+            · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+              have hne : PutCut.stepName ≠ k := fun heq => by subst heq; revert hrf; decide
+              simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq] at hl
+              simp only [List.lookup, beq_false_of_ne hne]
+              exact ihtl hl.2
+        exact h c.names hc
+      simp [PutCut.stepOf, hnone]
+    simpa [k6CopyActs] using hgo (m + 1) 0 (by omega) (by omega) c htodo hpend hterm hsig rfl rfl hb.clean hst0 hb.threads
+
+/-- Helper: `PutCut.clear` is idempotent. -/
+private theorem putCut_clear_idem (l : List (Name × Expr.Scalar)) :
+    PutCut.clear (PutCut.clear l) = PutCut.clear l := by
+  simp only [PutCut.clear, List.filter_filter]
+  congr 1; funext x; cases PutCut.reserved x.1 <;> rfl
+
+/-- Helper: `PutCut.clear` drops `PutCut.stepName` and `PutCut.valueName` from `PutCut.bind`. -/
+private theorem putCut_clear_bind (k : Nat) (v : Option Expr.Scalar) (l : List (Name × Expr.Scalar)) :
+    PutCut.clear (PutCut.bind k v l) = PutCut.clear l := by
+  cases v with
+  | none =>
+    simp [PutCut.bind, PutCut.clear, show PutCut.reserved PutCut.stepName = Bool.true by decide]
+  | some sv =>
+    simp [PutCut.bind, PutCut.clear,
+      show PutCut.reserved PutCut.stepName = Bool.true by decide,
+      show PutCut.reserved PutCut.valueName = Bool.true by decide]
+
+/-- Helper: `PutCut.clear` preserves `Unroll.loweringNames` up to removing `PutCut.reserved`. -/
+private theorem loweringNames_nonreg_bind {ns : List (Name × Expr.Scalar)} {k : Nat} {v : Option Expr.Scalar}
+    (hns : (Unroll.loweringNames ns).all (fun p => Unroll.isNonRegion p.2) = Bool.true)
+    (hv : ∀ sv, v = some sv → Unroll.isNonRegion sv = Bool.true) :
+    (Unroll.loweringNames (PutCut.bind k v ns)).all (fun p => Unroll.isNonRegion p.2) = Bool.true := by
+  cases v with
+  | none =>
+    simp only [PutCut.bind, Unroll.loweringNames, List.filter_cons,
+      show isLoweringName PutCut.stepName = Bool.true by decide, ↓reduceIte,
+      List.all_cons, Unroll.isNonRegion, Bool.true_and]
+    exact hns
+  | some sv =>
+    simp only [PutCut.bind, Unroll.loweringNames, List.filter_cons,
+      show isLoweringName PutCut.stepName = Bool.true by decide,
+      show isLoweringName PutCut.valueName = Bool.true by decide, ↓reduceIte,
+      List.all_cons, hv sv rfl, Bool.true_and]
+    exact hns
+
+/-- Helper: `PutCut.clear` preserves `nonreg` of lowering names. -/
+private theorem loweringNames_nonreg_clear {ns : List (Name × Expr.Scalar)}
+    (hns : (Unroll.loweringNames ns).all (fun p => Unroll.isNonRegion p.2) = Bool.true) :
+    (Unroll.loweringNames (PutCut.clear ns)).all (fun p => Unroll.isNonRegion p.2) = Bool.true := by
+  induction ns with
+  | nil => rfl
+  | cons kv tl ih =>
+    rcases kv with ⟨k, v⟩
+    unfold Unroll.loweringNames at hns ⊢
+    unfold PutCut.clear
+    simp only [List.filter_cons] at hns ⊢
+    by_cases hl : isLoweringName k = Bool.true
+    · simp only [hl, ↓reduceIte, List.all_cons, Bool.and_eq_true] at hns
+      by_cases hr : PutCut.reserved k = Bool.true
+      · simp only [hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        exact ih hns.2
+      · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+        simp only [hrf, Bool.not_false, ↓reduceIte, List.filter_cons, hl, List.all_cons, hns.1,
+          Bool.true_and]
+        exact ih hns.2
+    · have hlf : isLoweringName k = Bool.false := by cases h' : isLoweringName k <;> simp_all
+      simp only [hlf, Bool.false_eq_true, ↓reduceIte] at hns
+      by_cases hr : PutCut.reserved k = Bool.true
+      · simp only [hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        exact ih hns
+      · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+        simp only [hrf, Bool.not_false, ↓reduceIte, List.filter_cons, hlf, Bool.false_eq_true, ↓reduceIte]
+        exact ih hns
+
+/-- Helper: `PutCut.clear` preserves `SyncCut.threadsOf`. -/
+private theorem threadsOf_clear (ns : List (Name × Expr.Scalar)) :
+    SyncCut.threadsOf (PutCut.clear ns) = SyncCut.threadsOf ns := by
+  suffices h : (PutCut.clear ns).lookup SyncCut.threadsName = ns.lookup SyncCut.threadsName by
+    simp [SyncCut.threadsOf, h]
+  induction ns with
+  | nil => rfl
+  | cons kv tl ih =>
+    rcases kv with ⟨k, v⟩
+    by_cases hr : PutCut.reserved k = Bool.true
+    · have hne : SyncCut.threadsName ≠ k := by intro heq; subst heq; revert hr; decide
+      simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+        List.lookup, beq_false_of_ne hne]
+      exact ih
+    · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+      simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.lookup]
+      cases (SyncCut.threadsName == k)
+      · exact ih
+      · rfl
+
+/-- Helper: `Unroll.loweringNames` commutes with `PutCut.bind` and `PutCut.clear`. -/
+private theorem loweringNames_cons_lowering {k : Name} {v : Expr.Scalar}
+    (hk : isLoweringName k = Bool.true) (ns : List (Name × Expr.Scalar)) :
+    Unroll.loweringNames ((k, v) :: ns) = (k, v) :: Unroll.loweringNames ns := by
+  simp [Unroll.loweringNames, hk]
+
+private theorem loweringNames_append_user (a b : List (Name × Expr.Scalar)) :
+    Unroll.loweringNames (Unroll.loweringNames a ++ Unroll.userNames b) = Unroll.loweringNames a := by
+  have h1 : ∀ l, Unroll.loweringNames (Unroll.loweringNames l) = Unroll.loweringNames l := by
+    intro l; unfold Unroll.loweringNames; induction l with
+    | nil => rfl
+    | cons kv tl ih => simp only [List.filter_cons]; cases h : isLoweringName kv.1 <;> simp [h, ih]
+  have h2 : ∀ l, Unroll.loweringNames (Unroll.userNames l) = [] := by
+    intro l; unfold Unroll.loweringNames Unroll.userNames; induction l with
+    | nil => rfl
+    | cons kv tl ih => simp only [List.filter_cons]; cases h : isLoweringName kv.1 <;> simp [h, ih]
+  rw [show Unroll.loweringNames (Unroll.loweringNames a ++ Unroll.userNames b) =
+      Unroll.loweringNames (Unroll.loweringNames a) ++ Unroll.loweringNames (Unroll.userNames b) from
+    List.filter_append .., h1, h2, List.append_nil]
+
+private theorem userNames_append_user (a b : List (Name × Expr.Scalar)) :
+    Unroll.userNames (Unroll.loweringNames a ++ Unroll.userNames b) = Unroll.userNames b := by
+  have h1 : ∀ l, Unroll.userNames (Unroll.loweringNames l) = [] := by
+    intro l; unfold Unroll.userNames Unroll.loweringNames; induction l with
+    | nil => rfl
+    | cons kv tl ih => simp only [List.filter_cons]; cases h : isLoweringName kv.1 <;> simp [h, ih]
+  have h2 : ∀ l, Unroll.userNames (Unroll.userNames l) = Unroll.userNames l := by
+    intro l; unfold Unroll.userNames; induction l with
+    | nil => rfl
+    | cons kv tl ih => simp only [List.filter_cons]; cases h : isLoweringName kv.1 <;> simp [h, ih]
+  rw [show Unroll.userNames (Unroll.loweringNames a ++ Unroll.userNames b) =
+      Unroll.userNames (Unroll.loweringNames a) ++ Unroll.userNames (Unroll.userNames b) from
+    List.filter_append .., h1, h2, List.nil_append]
+
+private theorem clear_append (a b : List (Name × Expr.Scalar)) :
+    PutCut.clear (a ++ b) = PutCut.clear a ++ PutCut.clear b := List.filter_append ..
+
+private theorem clear_userNames_eq (ns : List (Name × Expr.Scalar)) :
+    PutCut.clear (Unroll.userNames ns) = Unroll.userNames ns := by
+  induction ns with
+  | nil => rfl
+  | cons kv tl ih =>
+    rcases kv with ⟨k, v⟩
+    unfold Unroll.userNames at ih ⊢
+    simp only [List.filter_cons]
+    by_cases hl : isLoweringName k = Bool.true
+    · simp only [hl, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; exact ih
+    · have hlf : isLoweringName k = Bool.false := by cases h' : isLoweringName k <;> simp_all
+      have hrf : PutCut.reserved k = Bool.false := by
+        cases h' : PutCut.reserved k
+        · rfl
+        · unfold PutCut.reserved at h'
+          simp only [Bool.or_eq_true, beq_iff_eq] at h'
+          rcases h' with rfl | rfl <;> exact absurd hlf (by decide)
+      simp only [hlf, Bool.not_false, ↓reduceIte, PutCut.clear, List.filter_cons, hrf, List.cons.injEq, true_and]
+      exact ih
+
+set_option maxHeartbeats 600000 in
+/-- Step 4 of the modular K6 script: a unit-wrapped `T.put_block` (`Unroll.unit `row v [putStmt]`)
+copying 8 BF16 elements (`B = 1`, `c = 8`, `n = 8`, `elems = List.range 8`) emits
+`k6CopyActs src dst 8` and lands on `Unroll.unit `row v [] :: rest` with
+`names = Unroll.loweringNames c.names ++ Unroll.userNames c.names`! -/
+private theorem k6_putBlock_unit_follows {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {r pid ph v : Nat} {src dst : Addr} {putStmt : Statement} {args : List Argument}
+    {c : Scale.Cursor} {rest : List Statement} {acts : List K6Act}
+    (hag : ctx.agent = k6Thread r pid)
+    (hv : v + 1 < 2^31)
+    (hput : putStmt = .invoke `T.put_block args)
+    (hcoords : Params.argumentsCoords args = [])
+    (hplan0 : (Scale.Cursor.start (Unroll.enter (c.frame (.single default)) `row v) [] [`signal]).putDone.putBlockPlan
+      (k6Thread r pid) args = .ok (⟨src, dst, 8⟩, 8))
+    (hplanN : (Scale.Cursor.start (Unroll.enter
+        (Expr.Frame.mk (.single default) (Unroll.loweringNames c.names ++ Unroll.userNames c.names)
+          c.fixed c.floats) `row v) [] [`signal]).putDone.putBlockPlan
+      (k6Thread r pid) args = .ok (⟨src, dst, 8⟩, 8))
+    (hfixedRow : `row ∉ c.fixed)
+    (htodo : c.todo = Unroll.unit `row v [putStmt] :: rest)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid ph c.names)
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok { c with
+        names := Unroll.loweringNames c.names ++ Unroll.userNames c.names,
+        todo := Unroll.unit `row v [] :: rest }) acts none) :
+    Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok c) (k6CopyActs src dst 8 ++ acts) none := by
+  have helems : PutBlockCut.elems 1 8 8 0 = List.range 8 := by decide
+  have hputSite : Scale.Cursor.site [`signal] putStmt = Bool.true := by
+    rw [hput]; simp [Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hunitHead : Unroll.unitHead? [`signal] (Unroll.unit `row v [putStmt]) = some (`row, v, [], putStmt, []) := by
+    unfold Unroll.unitHead? Unroll.unit
+    have hnr : Unroll.replayable putStmt = Bool.false := by rw [hput]; rfl
+    have hreb : (Macro.rebinds putStmt).isEmpty = Bool.true := by rw [hput]; simp [Macro.rebinds, hcoords]
+    have hdw : List.dropWhile Unroll.replayable [putStmt] = [putStmt] := by simp [List.dropWhile, hnr]
+    have htw : List.takeWhile Unroll.replayable [putStmt] = [] := by simp [List.takeWhile, hnr]
+    simp only [htw, beq_self_eq_true, Bool.true_and,
+      show decide (v + 1 < 2 ^ 31) = Bool.true from decide_eq_true hv]
+    split
+    · rename_i t S heq
+      rw [hdw] at heq; cases heq
+      simp [hputSite, hreb]
+    · rename_i heq
+      rw [hdw] at heq; cases heq
+  have hunitStop : Unroll.stop [`signal] (Unroll.unit `row v [putStmt]) = Bool.true := by
+    simp [Unroll.stop, hunitHead]
+  have hnotFixRow : c.fixed.contains `row = Bool.false := by
+    cases h : c.fixed.contains `row
+    · rfl
+    · exact absurd (List.contains_iff_mem.mp h) hfixedRow
+  have hputNest : Macro.anyNested (Scale.Cursor.site [`signal]) putStmt = Bool.true := by
+    rw [hput]; exact hputSite
+  have hcodeUnit : ∀ (cur : Scale.Cursor),
+      cur.todo = Unroll.unit `row v [putStmt] :: rest → cur.signals = [`signal] →
+      Macro.anyNestedList (Scale.Cursor.site cur.signals) cur.code = Bool.true := by
+    intro cur hct hcs
+    have hns : Scale.Cursor.site [`signal] (Unroll.unit `row v [putStmt]) = Bool.false := rfl
+    rw [Scale.Cursor.code, hct, hcs, List.takeWhile, hns]
+    simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, Unroll.unit, hputNest, Bool.true_or, Bool.or_true]
+  let nsN : List (Name × Expr.Scalar) := Unroll.loweringNames c.names ++ Unroll.userNames c.names
+  have hbN : K6BaseNames r pid ph nsN := k6BaseNames_afterPutDone hb
+  have hloN : Unroll.loweringNames nsN = Unroll.loweringNames c.names := loweringNames_append_user _ _
+  have husN : Unroll.userNames nsN = Unroll.userNames c.names := userNames_append_user _ _
+  have hrowLo : isLoweringName `row = Bool.false := by decide
+  have hrowRes : PutCut.reserved `row = Bool.false := by decide
+  have hstepUnit : ∀ (cur : Scale.Cursor) (i : Nat) (hilt : i < 8),
+      cur.todo = Unroll.unit `row v [putStmt] :: rest →
+      cur.pending = none → cur.terminal = none → cur.signals = [`signal] →
+      cur.fixed = c.fixed → cur.floats = c.floats →
+      Unroll.loweringNames (PutCut.clear cur.names) = Unroll.loweringNames c.names →
+      Unroll.userNames cur.names = Unroll.userNames c.names →
+      (Scale.Cursor.start (Unroll.enter (cur.frame (.single default)) `row v) [] [`signal]).putDone.putBlockPlan
+        (k6Thread r pid) args = .ok (⟨src, dst, 8⟩, 8) →
+      PutCut.stepOf cur.names = .ok (2 * i) →
+      SyncCut.threadsOf cur.names = .ok 1 →
+      (∀ (cell : MemCell) (sv : Expr.Scalar), PutCut.toScalar cell = some sv →
+        let cur1 : Scale.Cursor :=
+          { c with
+            names := (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: nsN,
+            todo := Unroll.unit `row v [putStmt] :: rest }
+        Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+          (.ok cur1) (.putStore (PutCut.shift dst i) ::
+            (((List.range 8).drop (i + 1)).flatMap (fun j =>
+              [.putLoad (PutCut.shift src j), .putStore (PutCut.shift dst j)]) ++ acts)) (some cell)) →
+      Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+        (.ok cur) (.putLoad (PutCut.shift src i) :: .putStore (PutCut.shift dst i) ::
+          (((List.range 8).drop (i + 1)).flatMap (fun j =>
+            [.putLoad (PutCut.shift src j), .putStore (PutCut.shift dst j)]) ++ acts)) none := by
+    intro cur i hilt hct hcp hctm hcs hcf hcfl hlo huser hplan hst hth hcont
+    let f0 := cur.frame (.single default)
+    let g0 := Unroll.enter f0 `row v
+    let qIn := Scale.Cursor.start g0 [] [`signal]
+    have hthIn : SyncCut.threadsOf qIn.names = .ok 1 := by
+      simp only [qIn, g0, f0, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame,
+        SyncCut.threadsOf, lookup_cons_ne (by decide : SyncCut.threadsName ≠ `row)]
+      exact hth
+    have hstIn : PutCut.stepOf qIn.names = .ok (2 * i) := by
+      simp only [qIn, g0, f0, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame,
+        PutCut.stepOf, lookup_cons_ne (by decide : PutCut.stepName ≠ `row)]
+      exact hst
+    have hresIn : qIn.resolveCutWithPutBlock putStmt ctx.agent layout =
+        .ok (.emitGroup ⟨k6Thread r pid, .access .load (PutCut.shift src i) .plain, .noValue⟩ []
+          (PutCut.loadResult (qIn.putNext putStmt (2 * i + 1)))) := by
+      rw [hput, hag]
+      have hplan' : qIn.putDone.putBlockPlan (Agent.thread (k6Cta r pid) 0 0) args = .ok (⟨src, dst, 8⟩, 8) := hplan
+      unfold Scale.Cursor.resolveCutWithPutBlock Scale.Cursor.resolvePutBlock
+      simp only [k6Thread, Bind.bind, Except.bind, Pure.pure, Except.pure, hthIn,
+        show (0 : Nat) < 1 by decide, ↓reduceIte, hplan', hstIn]
+      unfold PutBlockCut.step
+      have helem : (PutBlockCut.elems 1 8 8 0)[(2 * i) / 2]? = some i := by
+        rw [helems, show (2 * i) / 2 = i by omega, List.getElem?_range hilt]
+      simp only [helem, PutBlockCut.row_args, show (2 * i) % 2 = 0 by omega, ↓reduceIte, Pure.pure, Except.pure]
+    have hcutLoad : Unroll.cutInWithPutBlock ctx layout cur f0 =
+        .ok (.emitGroup ⟨k6Thread r pid, .access .load (PutCut.shift src i) .plain, .noValue⟩ []
+          fun vs => PutCut.loadResult (qIn.putNext putStmt (2 * i + 1)) vs >>=
+            Unroll.exitAt f0 g0 `row v [] rest) := by
+      unfold Unroll.cutInWithPutBlock
+      have hfix0 : f0.fixed.contains `row = Bool.false := by
+        change cur.fixed.contains `row = Bool.false; rw [hcf]; exact hnotFixRow
+      have hnu : Unroll.unitHead? cur.signals putStmt = none := by rw [hcs, hput]; simp [Unroll.unitHead?]
+      rw [Unroll.cutInWith_unit Cursor.resolveCutWithPutBlock ctx layout hctm hct
+        (by rw [hcs]; exact hunitHead) hnu hfix0 rfl]
+      simp only [hcs, qIn, g0, hresIn, Functor.map, Except.map]
+      rfl
+    have hstep := unit_stop_step hct hcp hctm (hcodeUnit cur hct hcs) (by rw [hcs]; exact hunitStop) hcutLoad
+    refine .stepLoad hstep fun cell hsc => ?_
+    cases hto : PutCut.toScalar cell with
+    | none => rw [hto] at hsc; cases hsc
+    | some sv =>
+      simp only [Bind.bind, Except.bind, PutCut.loadResult, hto]
+      let cq := qIn.putNext putStmt (2 * i + 1) (some sv)
+      have hcqNames : cq.names = (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) ::
+          (`row, .integer v) :: PutCut.clear cur.names := by
+        simp [cq, qIn, g0, f0, Scale.Cursor.putNext, PutCut.bind, Scale.Cursor.start,
+          Unroll.enter, Scale.Cursor.frame, PutCut.clear, hrowRes]
+      have hne : cq.names ≠ g0.names := by
+        intro heq
+        have hhd := congrArg List.head? heq
+        rw [hcqNames] at hhd
+        have hne_nm : PutCut.stepName ≠ `row := by decide
+        simp [g0, Unroll.enter, hne_nm] at hhd
+      have huserEq : Unroll.userNames cq.names = Unroll.userNames g0.names := by
+        rw [hcqNames]
+        rw [userNames_cons_lowering (by decide), userNames_cons_lowering (by decide)]
+        simp only [g0, Unroll.enter, f0, Scale.Cursor.frame, Unroll.userNames, List.filter_cons,
+          hrowLo, Bool.not_false, ↓reduceIte]
+        exact congrArg _ (userNames_clear cur.names)
+      have hloCq : Unroll.loweringNames cq.names =
+          (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: Unroll.loweringNames c.names := by
+        rw [hcqNames]
+        rw [loweringNames_cons_lowering (by decide), loweringNames_cons_lowering (by decide),
+          loweringNames_cons_user hrowLo, hlo]
+      have hnonreg : (Unroll.loweringNames cq.names).all (fun p => Unroll.isNonRegion p.2) = Bool.true := by
+        rw [hloCq]
+        simp only [List.all_cons, isNonRegion_of_toScalar hto, Bool.true_and]
+        exact hb.nonreg
+      have hexit := exitAt_lowering (f := f0) (g := g0) (i := `row) (v := v) (Rb := []) (ss := rest) (c := cq)
+        rfl rfl hne huserEq hnonreg
+      rw [hexit]
+      have hcurEq : { Unroll.exitTo f0 `row v rest cq with
+          names := Unroll.loweringNames cq.names ++ Unroll.userNames f0.names,
+          todo := Unroll.unit `row v ([] ++ cq.todo) :: rest } =
+          { c with
+            names := (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: nsN,
+            todo := Unroll.unit `row v [putStmt] :: rest } := by
+        have hnm : Unroll.loweringNames cq.names ++ Unroll.userNames f0.names =
+            (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: nsN := by
+          rw [hloCq]; change _ ++ Unroll.userNames cur.names = _; rw [huser]; rfl
+        rw [hnm]
+        cases c
+        simp only [Unroll.exitTo, f0, Scale.Cursor.frame, cq, qIn, Scale.Cursor.putNext,
+          Scale.Cursor.start, List.nil_append] at hpend hterm hsig hcf hcfl ⊢
+        subst hpend; subst hterm; subst hsig; subst hcf; subst hcfl; rfl
+      rw [hcurEq]
+      exact hcont cell sv hto
+  have hstore : ∀ (rem i : Nat), 0 < rem → i + rem = 8 →
+      ∀ (cur : Scale.Cursor),
+        cur.todo = Unroll.unit `row v [putStmt] :: rest →
+        cur.pending = none → cur.terminal = none → cur.signals = [`signal] →
+        cur.fixed = c.fixed → cur.floats = c.floats →
+        Unroll.loweringNames (PutCut.clear cur.names) = Unroll.loweringNames c.names →
+        Unroll.userNames cur.names = Unroll.userNames c.names →
+        (Scale.Cursor.start (Unroll.enter (cur.frame (.single default)) `row v) [] [`signal]).putDone.putBlockPlan
+          (k6Thread r pid) args = .ok (⟨src, dst, 8⟩, 8) →
+        PutCut.stepOf cur.names = .ok (2 * i) →
+        SyncCut.threadsOf cur.names = .ok 1 →
+        Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+          (.ok cur) (((List.range 8).drop i).flatMap (fun j =>
+            [.putLoad (PutCut.shift src j), .putStore (PutCut.shift dst j)]) ++ acts) none := by
+    intro rem
+    induction rem with
+    | zero => intro i hpos _; omega
+    | succ rem ih =>
+      intro i _ hi cur hct hcp hctm hcs hcf hcfl hlo huser hplan hst hth
+      have hilt : i < 8 := by omega
+      have hdrop : (List.range 8).drop i = i :: (List.range 8).drop (i + 1) := by
+        rw [List.drop_eq_getElem_cons (by simp; omega)]; simp [List.getElem_range]
+      simp only [hdrop, List.flatMap_cons, List.cons_append, List.nil_append]
+      refine hstepUnit cur i hilt hct hcp hctm hcs hcf hcfl hlo huser hplan hst hth fun cell sv hto => ?_
+      let cur1 : Scale.Cursor :=
+        { c with
+          names := (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: nsN,
+          todo := Unroll.unit `row v [putStmt] :: rest }
+      let f1 := cur1.frame (.single default)
+      let g1 := Unroll.enter f1 `row v
+      let q1 := Scale.Cursor.start g1 [] [`signal]
+      have hq1Done : q1.putDone = (Scale.Cursor.start (Unroll.enter
+          (Expr.Frame.mk (.single default) nsN c.fixed c.floats) `row v) [] [`signal]).putDone := by
+        have hcl1 : PutCut.clear ((`row, .integer v) :: (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) :: (PutCut.valueName, sv) :: nsN) =
+            (`row, .integer v) :: nsN := by
+          simp only [PutCut.clear, List.filter_cons, hrowRes,
+            show PutCut.reserved PutCut.stepName = Bool.true by decide,
+            show PutCut.reserved PutCut.valueName = Bool.true by decide,
+            Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+          exact congrArg _ hbN.clean
+        have hclN : PutCut.clear ((`row, .integer v) :: nsN) = (`row, .integer v) :: nsN := by
+          simp only [PutCut.clear, List.filter_cons, hrowRes, Bool.not_false, ↓reduceIte]
+          exact congrArg _ hbN.clean
+        simp only [q1, g1, f1, cur1, Scale.Cursor.putDone, Scale.Cursor.start, Unroll.enter,
+          Scale.Cursor.frame, hcl1, hclN]
+      have hth1 : SyncCut.threadsOf q1.names = .ok 1 := by
+        simp only [q1, g1, f1, cur1, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame,
+          SyncCut.threadsOf, lookup_cons_ne (by decide : SyncCut.threadsName ≠ `row),
+          lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.stepName),
+          lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.valueName)]
+        exact hbN.threads
+      have hst1 : PutCut.stepOf q1.names = .ok (2 * i + 1) := by
+        have hq1n : q1.names = (`row, .integer v) :: (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) ::
+            (PutCut.valueName, sv) :: nsN := rfl
+        rw [hq1n, PutCut.stepOf, lookup_cons_ne (by decide : PutCut.stepName ≠ `row)]
+        have hge : (0 : Int) ≤ 2 * (i : Int) + 1 := by omega
+        have htn : (2 * (i : Int) + 1).toNat = 2 * i + 1 := by omega
+        simp [List.lookup, hge, htn]
+      have hval1 : q1.names.lookup PutCut.valueName = some sv := by
+        have hq1n : q1.names = (`row, .integer v) :: (PutCut.stepName, .integer ((2 * i + 1 : Nat) : Int)) ::
+            (PutCut.valueName, sv) :: nsN := rfl
+        rw [hq1n, lookup_cons_ne (by decide : PutCut.valueName ≠ `row),
+          lookup_cons_ne (by decide : PutCut.valueName ≠ PutCut.stepName)]
+        simp [List.lookup]
+      have hofSc : PutCut.ofScalar sv = some cell := by
+        obtain ⟨d, x⟩ := cell
+        cases d <;> simp only [PutCut.toScalar, Option.some.injEq, reduceCtorEq] at hto <;> (subst hto; rfl)
+      have hres1 : q1.resolveCutWithPutBlock putStmt ctx.agent layout =
+          .ok (.emitGroup ⟨k6Thread r pid, .access .store (PutCut.shift dst i) .plain, .store cell⟩ []
+            fun _ => .ok (if (2 * i + 1) / 2 + 1 < (PutBlockCut.elems 1 8 8 0).length
+              then q1.putNext putStmt (2 * i + 1 + 1) none else q1.putDone)) := by
+        rw [hput, hag]
+        have hplanN' : q1.putDone.putBlockPlan (Agent.thread (k6Cta r pid) 0 0) args = .ok (⟨src, dst, 8⟩, 8) := by
+          rw [hq1Done]; exact hplanN
+        unfold Scale.Cursor.resolveCutWithPutBlock Scale.Cursor.resolvePutBlock
+        simp only [k6Thread, Bind.bind, Except.bind, Pure.pure, Except.pure, hth1,
+          show (0 : Nat) < 1 by decide, ↓reduceIte, hplanN', hst1]
+        unfold PutBlockCut.step
+        have helem : (PutBlockCut.elems 1 8 8 0)[(2 * i + 1) / 2]? = some i := by
+          rw [helems, show (2 * i + 1) / 2 = i by omega, List.getElem?_range hilt]
+        simp only [helem, PutBlockCut.row_args, show ¬ ((2 * i + 1) % 2 = 0) by omega, ↓reduceIte,
+          hval1, hofSc, Pure.pure, Except.pure]
+      have hcutStore : Unroll.cutInWithPutBlock ctx layout cur1 f1 =
+          .ok (.emitGroup ⟨k6Thread r pid, .access .store (PutCut.shift dst i) .plain, .store cell⟩ []
+            fun _ => (if (2 * i + 1) / 2 + 1 < (PutBlockCut.elems 1 8 8 0).length
+              then q1.putNext putStmt (2 * i + 1 + 1) none else q1.putDone) |>
+              Unroll.exitAt f1 g1 `row v [] rest) := by
+        unfold Unroll.cutInWithPutBlock
+        have hfix1 : f1.fixed.contains `row = Bool.false := hnotFixRow
+        have hnu : Unroll.unitHead? cur1.signals putStmt = none := by simp [cur1, hsig, hput, Unroll.unitHead?]
+        have hcur1Term : cur1.terminal = none := hterm
+        have hcur1Todo : cur1.todo = Unroll.unit `row v [putStmt] :: rest := rfl
+        have hcur1UH : Unroll.unitHead? cur1.signals (Unroll.unit `row v [putStmt]) = some (`row, v, [], putStmt, []) := by
+          change Unroll.unitHead? c.signals _ = _; rw [hsig]; exact hunitHead
+        rw [Unroll.cutInWith_unit Cursor.resolveCutWithPutBlock ctx layout hcur1Term hcur1Todo
+          hcur1UH hnu hfix1 rfl]
+        simp only [cur1, hsig, q1, g1, hres1, Functor.map, Except.map]
+        rfl
+      have hstep1 := unit_stop_step (p := cur1) rfl hpend hterm (hcodeUnit cur1 rfl hsig)
+        (by simp [cur1, hsig, hunitStop]) hcutStore
+      refine .stepNonLoad ⟨cell, rfl, rfl, rfl⟩ (fun _ h => by cases h) hstep1 fun _ => ?_
+      have hlen : (PutBlockCut.elems 1 8 8 0).length = 8 := by rw [helems, List.length_range]
+      have hdiv : (2 * i + 1) / 2 + 1 = i + 1 := by omega
+      rw [hlen, hdiv]
+      have hcl1 : PutCut.clear q1.names = (`row, .integer v) :: nsN := by
+        simp only [q1, g1, f1, cur1, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame, PutCut.clear,
+          List.filter_cons, hrowRes, show PutCut.reserved PutCut.stepName = Bool.true by decide,
+          show PutCut.reserved PutCut.valueName = Bool.true by decide,
+          Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+        exact congrArg _ hbN.clean
+      cases rem with
+      | zero =>
+        have hnotlt : ¬ (i + 1 < 8) := by omega
+        have hdrop0 : (List.range 8).drop (i + 1) = [] := by rw [List.drop_eq_nil_iff]; simp; omega
+        rw [if_neg hnotlt, hdrop0, List.flatMap_nil, List.nil_append]
+        have hne1 : q1.putDone.names ≠ g1.names := by
+          intro heq
+          have hlenEq := congrArg List.length heq
+          simp only [Scale.Cursor.putDone, hcl1, g1, f1, cur1, Unroll.enter, Scale.Cursor.frame,
+            List.length_cons] at hlenEq
+          omega
+        have hus1 : Unroll.userNames q1.putDone.names = Unroll.userNames g1.names := by
+          simp only [Scale.Cursor.putDone, hcl1, g1, f1, cur1, Unroll.enter, Scale.Cursor.frame,
+            Unroll.userNames, List.filter_cons, hrowLo, Bool.not_false, ↓reduceIte,
+            show isLoweringName PutCut.stepName = Bool.true by decide,
+            show isLoweringName PutCut.valueName = Bool.true by decide,
+            Bool.not_true, Bool.false_eq_true]
+        have hlo1 : Unroll.loweringNames q1.putDone.names = Unroll.loweringNames c.names := by
+          simp only [Scale.Cursor.putDone, hcl1, loweringNames_cons_user hrowLo, hloN]
+        have hnr1 : (Unroll.loweringNames q1.putDone.names).all (fun p => Unroll.isNonRegion p.2) = Bool.true := by
+          rw [hlo1]; exact hb.nonreg
+        rw [exitAt_lowering rfl rfl hne1 hus1 hnr1]
+        have hfinEq : { Unroll.exitTo f1 `row v rest q1.putDone with
+            names := Unroll.loweringNames q1.putDone.names ++ Unroll.userNames f1.names,
+            todo := Unroll.unit `row v ([] ++ q1.putDone.todo) :: rest } =
+            { c with names := nsN, todo := Unroll.unit `row v [] :: rest } := by
+          have hnm : Unroll.loweringNames q1.putDone.names ++ Unroll.userNames f1.names = nsN := by
+            rw [hlo1]
+            change _ ++ Unroll.userNames ((PutCut.stepName, _) :: (PutCut.valueName, _) :: nsN) = nsN
+            rw [userNames_cons_lowering (by decide), userNames_cons_lowering (by decide), husN]
+          rw [hnm]
+          cases c
+          simp only [Unroll.exitTo, f1, cur1, q1, Scale.Cursor.putDone, Scale.Cursor.start,
+            Scale.Cursor.frame, List.nil_append] at hpend hterm hsig ⊢
+          subst hpend; subst hterm; subst hsig; rfl
+        rw [hfinEq]; exact hnext
+      | succ rem' =>
+        have hlt' : i + 1 < 8 := by omega
+        rw [if_pos hlt']
+        let cq2 := q1.putNext putStmt (2 * i + 1 + 1) none
+        have hcq2Names : cq2.names = (PutCut.stepName, .integer ((2 * i + 1 + 1 : Nat) : Int)) :: (`row, .integer v) :: nsN := by
+          simp [cq2, Scale.Cursor.putNext, PutCut.bind, hcl1]
+        have hne2 : cq2.names ≠ g1.names := by
+          intro heq
+          have hhd := congrArg List.head? heq
+          rw [hcq2Names] at hhd
+          have hne_nm : PutCut.stepName ≠ `row := by decide
+          simp [g1, Unroll.enter, hne_nm] at hhd
+        have hus2 : Unroll.userNames cq2.names = Unroll.userNames g1.names := by
+          rw [hcq2Names]
+          simp only [g1, f1, cur1, Unroll.enter, Scale.Cursor.frame,
+            Unroll.userNames, List.filter_cons, hrowLo, Bool.not_false, ↓reduceIte,
+            show isLoweringName PutCut.stepName = Bool.true by decide,
+            show isLoweringName PutCut.valueName = Bool.true by decide,
+            Bool.not_true, Bool.false_eq_true]
+        have hlo2 : Unroll.loweringNames cq2.names =
+            (PutCut.stepName, .integer ((2 * i + 1 + 1 : Nat) : Int)) :: Unroll.loweringNames c.names := by
+          rw [hcq2Names, loweringNames_cons_lowering (by decide), loweringNames_cons_user hrowLo, hloN]
+        have hnr2 : (Unroll.loweringNames cq2.names).all (fun p => Unroll.isNonRegion p.2) = Bool.true := by
+          rw [hlo2]
+          simp only [List.all_cons, Unroll.isNonRegion, Bool.true_and]
+          exact hb.nonreg
+        rw [exitAt_lowering rfl rfl hne2 hus2 hnr2]
+        let cur2 : Scale.Cursor :=
+          { Unroll.exitTo f1 `row v rest cq2 with
+            names := Unroll.loweringNames cq2.names ++ Unroll.userNames f1.names,
+            todo := Unroll.unit `row v ([] ++ cq2.todo) :: rest }
+        have hcur2Names : cur2.names = (PutCut.stepName, .integer ((2 * i + 1 + 1 : Nat) : Int)) :: nsN := by
+          simp only [cur2, hlo2, f1, cur1, Scale.Cursor.frame,
+            userNames_cons_lowering (by decide : isLoweringName PutCut.stepName = Bool.true),
+            userNames_cons_lowering (by decide : isLoweringName PutCut.valueName = Bool.true),
+            husN, List.cons_append, nsN]
+        have hcur2Cl : PutCut.clear cur2.names = nsN := by
+          rw [hcur2Names]
+          simp only [PutCut.clear, List.filter_cons,
+            show PutCut.reserved PutCut.stepName = Bool.true by decide,
+            Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          exact hbN.clean
+        refine ih (i + 1) (by omega) (by omega) cur2 rfl rfl rfl rfl rfl rfl
+          (by rw [hcur2Cl]; exact hloN)
+          (by rw [hcur2Names, userNames_cons_lowering (by decide), husN]) ?_ ?_ ?_
+        · have hpd : (Scale.Cursor.start (Unroll.enter (cur2.frame (.single default)) `row v) [] [`signal]).putDone =
+              (Scale.Cursor.start (Unroll.enter
+                (Expr.Frame.mk (.single default) nsN c.fixed c.floats) `row v) [] [`signal]).putDone := by
+            have hcl2 : PutCut.clear ((`row, .integer v) :: cur2.names) = (`row, .integer v) :: nsN := by
+              simp only [PutCut.clear, List.filter_cons, hrowRes, Bool.not_false, ↓reduceIte]
+              exact congrArg _ hcur2Cl
+            have hclN : PutCut.clear ((`row, .integer v) :: nsN) = (`row, .integer v) :: nsN := by
+              simp only [PutCut.clear, List.filter_cons, hrowRes, Bool.not_false, ↓reduceIte]
+              exact congrArg _ hbN.clean
+            change Scale.Cursor.mk (PutCut.clear ((`row, .integer v) :: cur2.names)) cur2.fixed cur2.floats [] [`signal] none none =
+              Scale.Cursor.mk (PutCut.clear ((`row, .integer v) :: nsN)) c.fixed c.floats [] [`signal] none none
+            rw [hcl2, hclN]; rfl
+          rw [hpd]; exact hplanN
+        · rw [hcur2Names]
+          have hge : (0 : Int) ≤ ((2 * i + 1 + 1 : Nat) : Int) := by omega
+          simp only [PutCut.stepOf, List.lookup, beq_self_eq_true, hge, ↓reduceIte, Int.toNat_natCast]
+          exact congrArg Except.ok (by omega)
+        · rw [hcur2Names]; simp only [SyncCut.threadsOf,
+            lookup_cons_ne (by decide : SyncCut.threadsName ≠ PutCut.stepName)]; exact hbN.threads
+  have hst0 : PutCut.stepOf c.names = .ok 0 := by
+    have hnone : c.names.lookup PutCut.stepName = none := by
+      have h : ∀ l, PutCut.clear l = l → l.lookup PutCut.stepName = none := by
+        intro l hl
+        induction l with
+        | nil => rfl
+        | cons kv tl ihtl =>
+          rcases kv with ⟨k, val⟩
+          by_cases hr : PutCut.reserved k = Bool.true
+          · simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hl
+            have hlen := congrArg List.length hl
+            have hle : (List.filter (fun p => !PutCut.reserved p.1) tl).length ≤ tl.length := List.length_filter_le ..
+            simp at hlen; omega
+          · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+            have hne : PutCut.stepName ≠ k := fun heq => by subst heq; revert hrf; decide
+            simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq] at hl
+            simp only [List.lookup, beq_false_of_ne hne]; exact ihtl hl.2
+      exact h c.names hb.clean
+    simp [PutCut.stepOf, hnone]
+  simpa [k6CopyActs] using hstore 8 0 (by omega) rfl c htodo hpend hterm hsig rfl rfl
+    (by rw [hb.clean]) rfl hplan0 hst0 hb.threads
+
+/-! ### Section 3D: Pure-Prefix Skipping, Dynamic Loop, and Full Dispatch / Combine Tails -/
+
+/-- `Unroll.cutInWith` depends on its cursor argument only through `terminal`, `todo`, and `signals`
+(all lexical bindings come from the frame `f`). -/
+private theorem cutInWith_cursor_irrel (res : Unroll.CutResolver) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) :
+    ∀ (n : Nat) (p q : Scale.Cursor) (f : Expr.Frame),
+      sizeOf p.todo ≤ n →
+      p.terminal = q.terminal → p.todo = q.todo → p.signals = q.signals →
+      Unroll.cutInWith res ctx layout p f = Unroll.cutInWith res ctx layout q f := by
+  intro n
+  induction n with
+  | zero =>
+    intro p q f hsz hterm htodo hsig
+    have h0 : sizeOf p.todo = 0 := by omega
+    cases hp : p.todo with
+    | nil =>
+      rw [hp] at htodo
+      rw [Unroll.cutInWith, Unroll.cutInWith]
+      simp only [Scale.Cursor.cutAfterWith, Scale.Cursor.rest, hterm, hp, ← htodo, hsig]
+    | cons s ss =>
+      rw [hp] at h0; simp [List.cons.sizeOf_spec] at h0
+  | succ n ih =>
+    intro p q f hsz hterm htodo hsig
+    rw [Unroll.cutInWith, Unroll.cutInWith]
+    cases hpt : p.terminal with
+    | some term =>
+      have hqt : q.terminal = some term := hterm.symm.trans hpt
+      simp only [hqt, Scale.Cursor.cutAfterWith, Scale.Cursor.rest, htodo, hsig]
+    | none =>
+      have hqt : q.terminal = none := hterm.symm.trans hpt
+      cases hpl : p.todo with
+      | nil =>
+        have hql : q.todo = [] := htodo.symm.trans hpl
+        simp only [hqt, hql, Scale.Cursor.cutAfterWith, Scale.Cursor.rest, hsig]
+      | cons s ss =>
+        have hql : q.todo = s :: ss := htodo.symm.trans hpl
+        simp only [hqt, hql]
+        rw [hsig]
+        cases hu : Unroll.unitHead? q.signals s with
+        | none =>
+          simp only [Scale.Cursor.cutAfterWith, Scale.Cursor.rest, hpt, hqt, hpl, hql, hsig]
+        | some tup =>
+          rcases tup with ⟨i, v, Rb, t, S⟩
+          dsimp only
+          split
+          · rfl
+          · cases hg : (stmtsFx ctx Rb).run (Unroll.enter f i v) with
+            | error e => rfl
+            | ok g =>
+              dsimp only
+              split
+              · have hspec := (Unroll.unitHead_spec hu).1
+                have hlt : sizeOf (t :: S) ≤ n := by
+                  have hle : sizeOf (t :: S) ≤ sizeOf (Rb ++ t :: S) := by
+                    clear hspec hsz; induction Rb with
+                    | nil => simp
+                    | cons _ tl ihr => simp [List.cons.sizeOf_spec]; omega
+                  rw [hpl, hspec] at hsz
+                  have h1 : sizeOf (Rb ++ t :: S) < sizeOf (Unroll.unit i v (Rb ++ t :: S)) := by
+                    unfold Unroll.unit; simp only [Statement.loop.sizeOf_spec]; omega
+                  have h2 : sizeOf (Unroll.unit i v (Rb ++ t :: S)) <
+                      sizeOf (Unroll.unit i v (Rb ++ t :: S) :: ss) := by
+                    simp only [List.cons.sizeOf_spec]; omega
+                  omega
+                congr 1
+                exact ih (Scale.Cursor.start g (t :: S) q.signals)
+                  (Scale.Cursor.start g (t :: S) q.signals) g hlt rfl rfl rfl
+              · rfl
+
+/-- If a cursor `c` walks a pure prefix (zero reads, zero writes) to a stop `s :: ss` with frame `f'`,
+then `c` and `c' := { c with names := f'.names, fixed := f'.fixed, floats := f'.floats, todo := s :: ss }`
+have identical segment semantics and `next` transition; thus `Follows ... c' → Follows ... c`! -/
+private theorem follows_of_pure_prefix {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {c : Scale.Cursor} {f' : Expr.Frame} {s : Statement} {ss : List Statement}
+    {acts : List K6Act} {pend : Option MemCell}
+    (halloc : ctx.allocs = [])
+    (hpend : c.pending = none) (hterm : c.terminal = none)
+    (hpure : pureStmts c.signals c.todo = Bool.true)
+    (hstop : Unroll.stop c.signals s = Bool.true)
+    (hsKind : Scale.Cursor.site c.signals s = Bool.true ∨
+      Macro.anyNestedList (Scale.Cursor.site c.signals)
+        ({ c with names := f'.names, fixed := f'.fixed, floats := f'.floats, todo := s :: ss } : Scale.Cursor).code = Bool.true)
+    (hrun : (Unroll.walkWithPutBlock ctx layout c).run (c.frame (.single default)) = .ok (f', s :: ss))
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a
+      (.ok { c with names := f'.names, fixed := f'.fixed, floats := f'.floats, todo := s :: ss }) acts pend) :
+    Follows (Unroll.programWithPutBlock ctx layout) a (.ok c) acts pend := by
+  let c' : Scale.Cursor := { c with names := f'.names, fixed := f'.fixed, floats := f'.floats, todo := s :: ss }
+  have hpureCode : pureStmts c.signals c.code = Bool.true := by
+    have htw : ∀ l : List Statement, pureStmts c.signals l = Bool.true →
+        pureStmts c.signals (l.takeWhile (fun x => !Scale.Cursor.site c.signals x)) = Bool.true := by
+      intro l hl
+      induction l with
+      | nil => rfl
+      | cons hd tl ih =>
+        simp only [pureStmts, Bool.and_eq_true] at hl
+        simp only [List.takeWhile]
+        cases hs : Scale.Cursor.site c.signals hd
+        · simp only [Bool.not_false, pureStmts, hl.1, Bool.true_and]; exact ih hl.2
+        · rfl
+    exact htw c.todo hpure
+  have hwalkC : ∀ σ,
+      (Unroll.walkWithPutBlock ctx layout c).run (c.frame σ) = .ok (c'.frame σ, s :: ss) ∧
+      (Unroll.walkWithPutBlock ctx layout c).reads (c.frame σ) = ∅ ∧
+      (Unroll.walkWithPutBlock ctx layout c).writes (c.frame σ) = ∅ := by
+    intro σ
+    have hpw : PureWalk (Unroll.walkWithPutBlock ctx layout c) := by
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      by_cases hnest : Macro.anyNestedList (Scale.Cursor.site c.signals) c.code = Bool.true
+      · rw [if_pos hnest]
+        simp only [hpend, LocalWord.writeback]
+        refine pureWalk_seq (fun f => ⟨rfl, rfl, fun τ => rfl⟩) ?_
+        exact pureWalk_walkL halloc hpure (fun _ _ => ⟨rfl, rfl, fun _ => rfl⟩)
+      · rw [if_neg hnest]
+        simp only [hpend, LocalWord.writeback]
+        refine pureWalk_seq (fun f => ⟨rfl, rfl, fun τ => rfl⟩) ?_
+        have hnoSite : ∀ x ∈ c.code, Scale.Cursor.site c.signals x = Bool.false := by
+          intro x hx
+          have hmem : ∀ l : List Statement, x ∈ l.takeWhile (fun y => !Scale.Cursor.site c.signals y) →
+              Scale.Cursor.site c.signals x = Bool.false := by
+            intro l hxm
+            induction l with
+            | nil => cases hxm
+            | cons hd tl ih =>
+              simp only [List.takeWhile] at hxm
+              cases hs : Scale.Cursor.site c.signals hd
+              · simp only [hs, Bool.not_false] at hxm
+                rcases List.mem_cons.mp hxm with rfl | hxm'
+                · exact hs
+                · exact ih hxm'
+              · simp only [hs, Bool.not_true] at hxm; cases hxm
+          exact hmem c.todo hx
+        have hpfx : PureFx (stmtsFx ctx c.code) :=
+          (pureFx_stmt_and_stmts ctx c.signals).2 c.code hpureCode hnoSite
+        exact pureWalk_seq hpfx (fun f => ⟨rfl, rfl, fun τ => rfl⟩)
+    have h0 := hpw (c.frame (.single default))
+    have hσ := h0.2.2 σ
+    have hfr : { c.frame (.single default) with memory := σ } = c.frame σ := rfl
+    rw [hfr, hrun] at hσ
+    have h0σ := hpw (c.frame σ)
+    exact ⟨hσ, h0σ.1, h0σ.2.1⟩
+  have hsegC' : ∀ σ, ((Unroll.programWithPutBlock ctx layout).segment (.ok c')).run σ = some σ := by
+    cases hnext with
+    | finish h => intro σ; exact (h σ).1
+    | stepNonLoad _ _ h _ => intro σ; exact (h σ).1
+    | stepLoad h _ => intro σ; exact (h σ).1
+  have hwalkC' : ∀ σ, (Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ) = .ok (c'.frame σ, s :: ss) := by
+    intro σ
+    rcases hsKind with hsite | hnest'
+    · have hcode' : c'.code = [] := by simp [c', Scale.Cursor.code, hsite]
+      have hrest' : c'.rest = s :: ss := by simp [c', Scale.Cursor.rest, hsite]
+      have hnf : Macro.anyNestedList (Scale.Cursor.site c'.signals) c'.code = Bool.false := by rw [hcode']; rfl
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_neg (by simp [hnf])]
+      simp [c', hpend, hcode', hrest', LocalWord.writeback, Walk.seq, Walk.leaf, stmtsFx, Fx.ok]
+    · have hseg := hsegC' σ
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnest']
+      have hc'p : c'.pending = none := hpend
+      have hc't : c'.todo = s :: ss := rfl
+      simp only [hc'p, hc't, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c' (s :: ss) (c'.frame σ) = .ok () := by
+        cases hch : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c' (s :: ss) (c'.frame σ) with
+        | ok u => cases u; rfl
+        | error e =>
+          have hbad : (Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ) = .error e := by
+            unfold Unroll.walkWithPutBlock Unroll.walkWith
+            rw [if_pos hnest']
+            simp only [hc'p, hc't, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+            rw [Unroll.walkS.eq_def]
+            cases s <;> simp [Unroll.plain, c', hstop, Walk.leaf, hch]
+          change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ)).toOption.map (·.memory) = some σ at hseg
+          rw [hbad] at hseg; cases hseg
+      cases s <;> simp [Unroll.plain, c', hstop, Walk.leaf, hcheck]
+  have hEq : ∀ σ,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).run σ = some σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).reads σ = ∅ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).writes σ = ∅ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok c) σ =
+        (Unroll.programWithPutBlock ctx layout).next (.ok c') σ := by
+    intro σ
+    obtain ⟨hrc, hrd, hwr⟩ := hwalkC σ
+    refine ⟨?_, hrd, hwr, ?_⟩
+    · change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c).run (c.frame σ)).toOption.map (·.memory) = some σ
+      rw [hrc]; rfl
+    · change ((Unroll.walkWithPutBlock ctx layout c).run (c.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c fr.2) fr.1).toOption.getD .finish =
+        ((Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c' fr.2) fr.1).toOption.getD .finish
+      rw [hrc, hwalkC' σ]
+      change (Unroll.cutInWithPutBlock ctx layout (Nested.resume c (s :: ss)) (c'.frame σ)).toOption.getD .finish =
+        (Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (s :: ss)) (c'.frame σ)).toOption.getD .finish
+      unfold Unroll.cutInWithPutBlock
+      rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+        (sizeOf (Nested.resume c (s :: ss)).todo) _ _ (c'.frame σ) (Nat.le_refl _) rfl rfl rfl]
+  cases hnext with
+  | finish h =>
+    refine .finish fun σ => ?_
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    exact ⟨h1, h2, h3, h4.trans (h σ).2.2.2⟩
+  | stepNonLoad hm hnl h hk =>
+    refine .stepNonLoad hm hnl (fun σ => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    exact ⟨h1, h2, h3, h4.trans (h σ).2.2.2⟩
+  | stepLoad h hk =>
+    refine .stepLoad (fun σ => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    exact ⟨h1, h2, h3, h4.trans (h σ).2.2.2⟩
+
+/-- Bridge from Segment 1's memory-reading/writing walk (`c0` to first stop `c1`) into `InitFollows`
+using `Follows` on `c1`! -/
+private theorem initFollows_of_segment1 {P : DistState → Prop} {rds : Set Addr} {wrs : List (Addr × MemCell)}
+    {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {c0 c1 : Scale.Cursor} {s : Statement} {ss : List Statement}
+    {acts : List K6Act}
+    (hpend1 : c1.pending = none) (hterm0 : c0.terminal = none) (hterm1 : c1.terminal = none)
+    (hsigEq : c0.signals = c1.signals) (htodo1 : c1.todo = s :: ss)
+    (hstop : Unroll.stop c1.signals s = Bool.true)
+    (hsKind : Scale.Cursor.site c1.signals s = Bool.true ∨
+      Macro.anyNestedList (Scale.Cursor.site c1.signals) c1.code = Bool.true)
+    (hseg1 : ∀ σ, P σ →
+      (Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ) =
+        .ok ({ c1.frame σ with memory := applyCells wrs σ }, s :: ss) ∧
+      (Unroll.walkWithPutBlock ctx layout c0).reads (c0.frame σ) ⊆ rds ∧
+      (∀ p, p ∈ (Unroll.walkWithPutBlock ctx layout c0).writes (c0.frame σ) ↔ p ∈ wrs.map Prod.fst))
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a (.ok c1) acts none)
+    (hne : acts ≠ []) :
+    InitFollows P rds wrs (Unroll.programWithPutBlock ctx layout) a (.ok c0) acts := by
+  have hsegC1 : ∀ σ, ((Unroll.programWithPutBlock ctx layout).segment (.ok c1)).run σ = some σ := by
+    cases hnext with
+    | finish h => intro σ; exact (h σ).1
+    | stepNonLoad _ _ h _ => intro σ; exact (h σ).1
+    | stepLoad h _ => intro σ; exact (h σ).1
+  have hwalkC1 : ∀ σ, (Unroll.walkWithPutBlock ctx layout c1).run (c1.frame σ) = .ok (c1.frame σ, s :: ss) := by
+    intro σ
+    rcases hsKind with hsite | hnest1
+    · have hcode1 : c1.code = [] := by simp [Scale.Cursor.code, htodo1, hsite]
+      have hrest1 : c1.rest = s :: ss := by simp [Scale.Cursor.rest, htodo1, hsite]
+      have hnf : Macro.anyNestedList (Scale.Cursor.site c1.signals) c1.code = Bool.false := by rw [hcode1]; rfl
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_neg (by simp [hnf])]
+      simp [hpend1, hcode1, hrest1, LocalWord.writeback, Walk.seq, Walk.leaf, stmtsFx, Fx.ok]
+    · have hseg := hsegC1 σ
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnest1]
+      simp only [hpend1, htodo1, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c1 (s :: ss) (c1.frame σ) = .ok () := by
+        cases hch : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c1 (s :: ss) (c1.frame σ) with
+        | ok u => cases u; rfl
+        | error e =>
+          have hbad : (Unroll.walkWithPutBlock ctx layout c1).run (c1.frame σ) = .error e := by
+            unfold Unroll.walkWithPutBlock Unroll.walkWith
+            rw [if_pos hnest1]
+            simp only [hpend1, htodo1, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+            rw [Unroll.walkS.eq_def]
+            cases s <;> simp [Unroll.plain, hstop, Walk.leaf, hch]
+          change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c1).run (c1.frame σ)).toOption.map (·.memory) = some σ at hseg
+          rw [hbad] at hseg; cases hseg
+      cases s <;> simp [Unroll.plain, hstop, Walk.leaf, hcheck]
+  have hStep : ∀ σ, P σ →
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).run σ = some (applyCells wrs σ) ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).reads σ ⊆ rds ∧
+      (∀ p, p ∈ ((Unroll.programWithPutBlock ctx layout).segment (.ok c0)).writes σ ↔ p ∈ wrs.map Prod.fst) ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok c0) σ =
+        (Unroll.programWithPutBlock ctx layout).next (.ok c1) σ := by
+    intro σ hP
+    obtain ⟨hrc, hrd, hwr⟩ := hseg1 σ hP
+    refine ⟨?_, hrd, hwr, ?_⟩
+    · change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ)).toOption.map (·.memory) = some (applyCells wrs σ)
+      rw [hrc]; rfl
+    · change ((Unroll.walkWithPutBlock ctx layout c0).run (c0.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c0 fr.2) fr.1).toOption.getD .finish =
+        ((Unroll.walkWithPutBlock ctx layout c1).run (c1.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c1 fr.2) fr.1).toOption.getD .finish
+      rw [hrc, hwalkC1 σ]
+      change (Unroll.cutInWithPutBlock ctx layout (Nested.resume c0 (s :: ss))
+          { c1.frame σ with memory := applyCells wrs σ }).toOption.getD .finish =
+        (Unroll.cutInWithPutBlock ctx layout (Nested.resume c1 (s :: ss)) (c1.frame σ)).toOption.getD .finish
+      unfold Unroll.cutInWithPutBlock
+      rw [Unroll.cutInWith_memory Cursor.resolveCutWithPutBlock ctx layout _ (c1.frame σ) (applyCells wrs σ)]
+      rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+        (sizeOf (Nested.resume c0 (s :: ss)).todo) _ _ (c1.frame σ) (Nat.le_refl _)
+        (by simp [Nested.resume, hterm0, hterm1]) rfl (by simp [Nested.resume, hsigEq])]
+  cases hnext with
+  | finish _ => exact absurd rfl hne
+  | stepNonLoad hm hnl h hk =>
+    refine .stepNonLoad hm hnl (fun σ hP => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hStep σ hP
+    exact ⟨h1, h2, h3, h4.trans (h σ).2.2.2⟩
+  | stepLoad h hk =>
+    refine .stepLoad (fun σ hP => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hStep σ hP
+    exact ⟨h1, h2, h3, h4.trans (h σ).2.2.2⟩
+
+/-- Generic `putBlockPlan` evaluator for K6's 4 BF16 8-element row puts (`send_tensor → data_src`
+and `data_src → data_dst` in Dispatch and Combine). -/
+private theorem k6_putBlockPlan_bf16
+    {r pid sRows dRows sBase dBase v dstR : Nat}
+    {sBuf dBuf sVar dVar : Name} {dstPeArg : Value} {q : Scale.Cursor}
+    (hsBufNe : bufReg sBuf ≠ bufReg dBuf)
+    (hclean : PutCut.clear q.names = q.names)
+    (hsBuf : q.names.lookup sBuf = some (.region ⟨⟨.global r, bufReg sBuf, 0⟩, Expr.denseAxes [sRows, 8], .bf16, Bool.false⟩))
+    (hdBuf : q.names.lookup dBuf = some (.region ⟨⟨.global r, bufReg dBuf, 0⟩, Expr.denseAxes [dRows, 8], .bf16, Bool.false⟩))
+    (hsVar : q.names.lookup sVar = some (.integer sBase))
+    (hdVar : q.names.lookup dVar = some (.integer dBase))
+    (hrow : q.names.lookup `row = some (.integer v))
+    (hsLt : sBase + v < sRows) (hdLt : dBase + v < dRows)
+    (hpe : (dstPeArg = .neg (.integer 1) ∧ dstR = r) ∨
+      (dstPeArg = .ident `pid ∧ dstR = pid ∧ pid < 2 ∧ q.names.lookup `pid = some (.integer pid) ∧
+        q.names.lookup MemCut.ranksName = some (.integer 2))) :
+    q.putDone.putBlockPlan (k6Thread r pid)
+      [.pos (.call `T.address_of [.pos (.index sBuf [.atIndex (.binary .add (.ident sVar) (.ident `row)), .atIndex (.integer 0)])]),
+       .pos (.call `T.address_of [.pos (.index dBuf [.atIndex (.binary .add (.ident dVar) (.ident `row)), .atIndex (.integer 0)])]),
+       .pos (.integer 8),
+       .keyword `dst_pe dstPeArg] =
+      .ok (⟨⟨.global r, bufReg sBuf, (sBase + v) * 8⟩, ⟨.global dstR, bufReg dBuf, (dBase + v) * 8⟩, 8⟩, 8) := by
+  have hqd : q.putDone.names = q.names := by simp [Scale.Cursor.putDone, hclean]
+  have hrange : ∀ (buf var : Name) (rows base : Nat),
+      q.names.lookup buf = some (.region ⟨⟨.global r, bufReg buf, 0⟩, Expr.denseAxes [rows, 8], .bf16, Bool.false⟩) →
+      q.names.lookup var = some (.integer base) →
+      base + v < rows →
+      PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index buf [.atIndex (.binary .add (.ident var) (.ident `row)), .atIndex (.integer 0)])]) 8 =
+        .ok ⟨⟨.global r, bufReg buf, (base + v) * 8⟩, [⟨8, 1⟩], .bf16, Bool.false⟩ := by
+    intro buf var rows base hbl hvl hlt
+    have hadd : Expr.eval (q.putDone.frame (.single default)) (.binary .add (.ident var) (.ident `row)) =
+        .ok (.integer ((base + v : Nat) : Int)) := by
+      have hv1 : Expr.eval (q.putDone.frame (.single default)) (.ident var) = .ok (.integer base) := by
+        simp only [Expr.eval, Scale.Cursor.frame, hqd, hvl]
+      have hv2 : Expr.eval (q.putDone.frame (.single default)) (.ident `row) = .ok (.integer v) := by
+        simp only [Expr.eval, Scale.Cursor.frame, hqd, hrow]
+      change (Expr.eval (q.putDone.frame (.single default)) (.ident var) >>= fun x =>
+        Expr.eval (q.putDone.frame (.single default)) (.ident `row) >>= fun y =>
+        match x, y with | .integer a, .integer b => .ok (.integer (a + b)) | _, _ => .error "") = _
+      rw [hv1, hv2]; simp [Bind.bind, Except.bind, Nat.cast_add]
+    have hsubs : Expr.subscripts (q.putDone.frame (.single default))
+        [.atIndex (.binary .add (.ident var) (.ident `row)), .atIndex (.integer 0)] =
+        .ok [.point ((base + v : Nat) : Int), .point 0] := by
+      simp only [Expr.subscripts, List.mapM, List.mapM.loop, hadd, Bind.bind, Except.bind, List.reverse]
+      rfl
+    have hsel : (Expr.Region.mk ⟨.global r, bufReg buf, 0⟩ (Expr.denseAxes [rows, 8]) .bf16 Bool.false).select
+        [.point ((base + v : Nat) : Int), .range (some 0) (some 8)] =
+        .ok ⟨⟨.global r, bufReg buf, (base + v) * 8⟩, [⟨8, 1⟩], .bf16, Bool.false⟩ := by
+      have hltI : ((base + v : Nat) : Int) < (rows : Int) := by omega
+      have hgeI : (0 : Int) ≤ ((base + v : Nat) : Int) := by omega
+      simp [Expr.Region.select, Expr.denseAxes, hltI, hgeI, Int.toNat_natCast]
+      rfl
+    unfold PutCut.range
+    have hcs : (!([Index.atIndex (.binary .add (.ident var) (.ident `row)), Index.atIndex (.integer 0)]).isEmpty &&
+        (Params.indicesNames [.atIndex (.binary .add (.ident var) (.ident `row)), Index.atIndex (.integer 0)]).isEmpty) = Bool.true := by
+      simp [Params.indicesNames, Params.valueNames, Params.attributeBase]
+    simp only [hcs, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      Scale.Cursor.frame, hqd, hbl, hsubs, List.getLast?, List.dropLast, List.cons_append, List.nil_append]
+    rw [hsel]; rfl
+  have hrs := hrange sBuf sVar sRows sBase hsBuf hsVar hsLt
+  have hrd := hrange dBuf dVar dRows dBase hdBuf hdVar hdLt
+  have hdisj : PutCut.disjoint ⟨.global r, bufReg sBuf, (sBase + v) * 8⟩
+      ⟨.global dstR, bufReg dBuf, (dBase + v) * 8⟩ 8 = Bool.true := by
+    simp [PutCut.disjoint, hsBufNe]
+  have hsMod : ((sBase + v) * 8) % 8 = 0 := by omega
+  have hdMod : ((dBase + v) * 8) % 8 = 0 := by omega
+  rcases hpe with ⟨rfl, rfl⟩ | ⟨rfl, rfl, hpidLt, hpidVal, hranks⟩
+  · unfold Scale.Cursor.putBlockPlan
+    change (do
+      let s ← PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index sBuf [.atIndex (.binary .add (.ident sVar) (.ident `row)), .atIndex (.integer 0)])]) 8
+      let d ← PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index dBuf [.atIndex (.binary .add (.ident dVar) (.ident `row)), .atIndex (.integer 0)])]) 8
+      unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do throw "put_block source and destination dtypes differ"
+      let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported put_block dtype"
+      let s0 ← MemCut.peer (k6Thread r pid) q.putDone.names s.base none
+      let pe ← q.putDone.peArg (some (.neg (.integer 1)))
+      let d0 ← MemCut.peer (k6Thread r pid) q.putDone.names d.base pe
+      unless s0.offset % c = 0 && d0.offset % c = 0 do throw "put_block range is not 16-byte aligned"
+      unless PutCut.disjoint s0 d0 8 do throw "put_block ranges are not disjoint"
+      return (⟨s0, d0, 8⟩, c)) = _
+    have hpe1 : q.putDone.peArg (some (.neg (.integer 1))) = .ok (some (-1)) := by
+      simp [Scale.Cursor.peArg, Params.valueNames, Expr.eval]; rfl
+    rw [hrs, hrd]
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, PutVec.chunk, hpe1,
+      MemCut.peer, hsMod, hdMod, hdisj]
+    rfl
+  · unfold Scale.Cursor.putBlockPlan
+    change (do
+      let s ← PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index sBuf [.atIndex (.binary .add (.ident sVar) (.ident `row)), .atIndex (.integer 0)])]) 8
+      let d ← PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index dBuf [.atIndex (.binary .add (.ident dVar) (.ident `row)), .atIndex (.integer 0)])]) 8
+      unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do throw "put_block source and destination dtypes differ"
+      let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported put_block dtype"
+      let s0 ← MemCut.peer (k6Thread r pid) q.putDone.names s.base none
+      let pe ← q.putDone.peArg (some (.ident `pid))
+      if pe == some (-1) && !Bool.false then throw "non-literal peer -1"
+      let d0 ← MemCut.peer (k6Thread r pid) q.putDone.names d.base pe
+      unless s0.offset % c = 0 && d0.offset % c = 0 do throw "put_block range is not 16-byte aligned"
+      unless PutCut.disjoint s0 d0 8 do throw "put_block ranges are not disjoint"
+      return (⟨s0, d0, 8⟩, c)) = _
+    have hpe1 : q.putDone.peArg (some (.ident `pid)) = .ok (some pid) := by
+      simp [Scale.Cursor.peArg, Params.valueNames, Params.attributeBase, Expr.eval,
+        Scale.Cursor.frame, hqd, hpidVal]; rfl
+    have hnotneg : ¬ ((pid : Int) < 0) := by omega
+    have hneNeg1 : ¬ ((pid : Int) = -1) := by omega
+    have hrk : MemCut.ranksOf q.putDone.names = .ok 2 := by simp [MemCut.ranksOf, hqd, hranks]
+    have hpeerD : MemCut.peer (k6Thread r pid) q.putDone.names ⟨.global r, bufReg dBuf, (dBase + v) * 8⟩ (some pid) =
+        .ok ⟨.global pid, bufReg dBuf, (dBase + v) * 8⟩ := by
+      simp [MemCut.peer, hrk, hnotneg, hpidLt, k6Thread, k6Cta, Agent.rankOf,
+        Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rw [hrs, hrd]
+    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, PutVec.chunk, hpe1,
+      show (some (pid : Int) == some (-1)) = Bool.false from by simp [hneNeg1],
+      Bool.false_and, Bool.false_eq_true, ↓reduceIte, hpeerD, MemCut.peer, hsMod, hdMod, hdisj]
+    rfl
+
+/-- `putBlockPlan` evaluator for `k6DispPutSplitsStmt` (4 int32s from `splits_src` to `splits_dst`). -/
+private theorem k6_putBlockPlan_splits
+    {r pid sBase dBase : Nat} {q : Scale.Cursor}
+    (hpid : pid < 2)
+    (hclean : PutCut.clear q.names = q.names)
+    (hsBuf : q.names.lookup `splits_src = some (.region ⟨⟨.global r, bufReg `splits_src, 0⟩, Expr.denseAxes [8], .int, Bool.false⟩))
+    (hdBuf : q.names.lookup `splits_dst = some (.region ⟨⟨.global r, bufReg `splits_dst, 0⟩, Expr.denseAxes [16], .int, Bool.false⟩))
+    (hsVar : q.names.lookup `split_src_base = some (.integer sBase))
+    (hdVar : q.names.lookup `split_dst_base = some (.integer dBase))
+    (hpidVal : q.names.lookup `pid = some (.integer pid))
+    (hranks : q.names.lookup MemCut.ranksName = some (.integer 2))
+    (hsMod : sBase % 4 = 0) (hdMod : dBase % 4 = 0)
+    (hsLe : sBase + 4 ≤ 8) (hdLe : dBase + 4 ≤ 16) :
+    q.putDone.putBlockPlan (k6Thread r pid)
+      [.pos (.call `T.address_of [.pos (.index `splits_src [.atIndex (.ident `split_src_base)])]),
+       .pos (.call `T.address_of [.pos (.index `splits_dst [.atIndex (.ident `split_dst_base)])]),
+       .pos (.binary .add (.binary .floorDiv (.integer 6) (.integer 2)) (.integer 1)),
+       .keyword `dst_pe (.ident `pid)] =
+      .ok (⟨splitsSrcAddr r sBase, splitsDstAddr pid dBase, 4⟩, 4) := by
+  have hqd : q.putDone.names = q.names := by simp [Scale.Cursor.putDone, hclean]
+  have hrange : ∀ (buf var : Name) (len base : Nat),
+      q.names.lookup buf = some (.region ⟨⟨.global r, bufReg buf, 0⟩, Expr.denseAxes [len], .int, Bool.false⟩) →
+      q.names.lookup var = some (.integer base) →
+      base + 4 ≤ len →
+      PutCut.range (q.putDone.frame (.single default))
+        (.call `T.address_of [.pos (.index buf [.atIndex (.ident var)])]) 4 =
+        .ok ⟨⟨.global r, bufReg buf, base⟩, [⟨4, 1⟩], .int, Bool.false⟩ := by
+    intro buf var len base hbl hvl hle
+    have hsubs : Expr.subscripts (q.putDone.frame (.single default)) [.atIndex (.ident var)] =
+        .ok [.point (base : Int)] := by
+      have hv : Expr.eval (q.putDone.frame (.single default)) (.ident var) = .ok (.integer base) := by
+        simp only [Expr.eval, Scale.Cursor.frame, hqd, hvl]
+      simp only [Expr.subscripts, List.mapM, List.mapM.loop, hv, Bind.bind, Except.bind, List.reverse]; rfl
+    have hsel : (Expr.Region.mk ⟨.global r, bufReg buf, 0⟩ (Expr.denseAxes [len]) .int Bool.false).select
+        [.range (some (base : Int)) (some ((base : Int) + 4))] =
+        .ok ⟨⟨.global r, bufReg buf, base⟩, [⟨4, 1⟩], .int, Bool.false⟩ := by
+      have hge : (0 : Int) ≤ (base : Int) := by omega
+      have hle1 : (base : Int) ≤ (base : Int) + 4 := by omega
+      have hle2 : (base : Int) + 4 ≤ (len : Int) := by omega
+      have hdiff : ((base : Int) + 4 - (base : Int)).toNat = 4 := by omega
+      simp [Expr.Region.select, Expr.denseAxes, hge, hle1, hle2, hdiff, Int.toNat_natCast]
+      rfl
+    unfold PutCut.range
+    have hcs : (!([Index.atIndex (.ident var)]).isEmpty &&
+        (Params.indicesNames [.atIndex (.ident var)]).isEmpty) = Bool.true := by
+      simp [Params.indicesNames, Params.valueNames, Params.attributeBase]
+    simp only [hcs, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      Scale.Cursor.frame, hqd, hbl, hsubs, List.getLast?, List.dropLast, List.nil_append]
+    rw [hsel]; rfl
+  have hrs := hrange `splits_src `split_src_base 8 sBase hsBuf hsVar hsLe
+  have hrd := hrange `splits_dst `split_dst_base 16 dBase hdBuf hdVar hdLe
+  have hdisj : PutCut.disjoint (splitsSrcAddr r sBase) (splitsDstAddr pid dBase) 4 = Bool.true := by
+    simp [PutCut.disjoint, splitsSrcAddr, splitsDstAddr, bufReg]
+  have hpe1 : q.putDone.peArg (some (.ident `pid)) = .ok (some pid) := by
+    simp [Scale.Cursor.peArg, Params.valueNames, Params.attributeBase, Expr.eval,
+      Scale.Cursor.frame, hqd, hpidVal]; rfl
+  have hnotneg : ¬ ((pid : Int) < 0) := by omega
+  have hneNeg1 : ¬ ((pid : Int) = -1) := by omega
+  have hrk : MemCut.ranksOf q.putDone.names = .ok 2 := by simp [MemCut.ranksOf, hqd, hranks]
+  have hpeerD : MemCut.peer (k6Thread r pid) q.putDone.names (splitsDstAddr r dBase) (some pid) =
+      .ok (splitsDstAddr pid dBase) := by
+    simp [MemCut.peer, hrk, hnotneg, hpid, splitsDstAddr, k6Thread, k6Cta, Agent.rankOf,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
+  unfold Scale.Cursor.putBlockPlan
+  change (do
+    let s ← PutCut.range (q.putDone.frame (.single default))
+      (.call `T.address_of [.pos (.index `splits_src [.atIndex (.ident `split_src_base)])]) 4
+    let d ← PutCut.range (q.putDone.frame (.single default))
+      (.call `T.address_of [.pos (.index `splits_dst [.atIndex (.ident `split_dst_base)])]) 4
+    unless decide (s.dtype = d.dtype) && s.int64 == d.int64 do throw "put_block source and destination dtypes differ"
+    let some c := PutVec.chunk s.dtype s.int64 | throw "unsupported put_block dtype"
+    let s0 ← MemCut.peer (k6Thread r pid) q.putDone.names s.base none
+    let pe ← q.putDone.peArg (some (.ident `pid))
+    if pe == some (-1) && !Bool.false then throw "non-literal peer -1"
+    let d0 ← MemCut.peer (k6Thread r pid) q.putDone.names d.base pe
+    unless s0.offset % c = 0 && d0.offset % c = 0 do throw "put_block range is not 16-byte aligned"
+    unless PutCut.disjoint s0 d0 4 do throw "put_block ranges are not disjoint"
+    return (⟨s0, d0, 4⟩, c)) = _
+    rw [hrs, hrd]
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, PutVec.chunk, hpe1,
+    show (some (pid : Int) == some (-1)) = Bool.false from by simp [hneNeg1],
+    Bool.false_and, Bool.false_eq_true, ↓reduceIte, hpeerD, MemCut.peer, splitsSrcAddr, splitsDstAddr,
+    hsMod, hdMod, hdisj]
+  rfl
+
+/-- From `Follows` on a non-empty script at a stop `c'`, `cutInWithPutBlock` succeeds (`checkWith = .ok ()`). -/
+private theorem follows_check_ok {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {c' : Scale.Cursor} {s : Statement} {ss : List Statement}
+    {acts : List K6Act} {pend : Option MemCell}
+    (hpend : c'.pending = none) (hterm : c'.terminal = none) (htodo : c'.todo = s :: ss)
+    (hstop : Unroll.stop c'.signals s = Bool.true)
+    (hsKind : Scale.Cursor.site c'.signals s = Bool.true ∨
+      Macro.anyNestedList (Scale.Cursor.site c'.signals) c'.code = Bool.true)
+    (hne : acts ≠ [])
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a (.ok c') acts pend) :
+    ∃ nx, Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (s :: ss)) (c'.frame (.single default)) = .ok nx := by
+  rcases hsKind with hsite | hnest
+  · have hcode : c'.code = [] := by simp [Scale.Cursor.code, htodo, hsite]
+    have hrest : c'.rest = s :: ss := by simp [Scale.Cursor.rest, htodo, hsite]
+    have hnf : Macro.anyNestedList (Scale.Cursor.site c'.signals) c'.code = Bool.false := by rw [hcode]; rfl
+    have hwalk : (Unroll.walkWithPutBlock ctx layout c').run (c'.frame (.single default)) =
+        .ok (c'.frame (.single default), s :: ss) := by
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_neg (by simp [hnf])]
+      simp [hpend, hcode, hrest, LocalWord.writeback, Walk.seq, Walk.leaf, stmtsFx, Fx.ok]
+    have hneFin : (Unroll.programWithPutBlock ctx layout).next (.ok c') (.single default) ≠ .finish := by
+      cases hnext with
+      | finish _ => exact absurd rfl hne
+      | stepNonLoad _ _ h _ => rw [(h (.single default)).2.2.2]; intro heq; cases heq
+      | stepLoad h _ => rw [(h (.single default)).2.2.2]; intro heq; cases heq
+    cases hc : Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (s :: ss)) (c'.frame (.single default)) with
+    | ok nx => exact ⟨nx, rfl⟩
+    | error e =>
+      exfalso; apply hneFin
+      change ((Unroll.walkWithPutBlock ctx layout c').run (c'.frame (.single default)) >>= fun fr =>
+        Unroll.cutInWithPutBlock ctx layout (Nested.resume c' fr.2) fr.1).toOption.getD .finish = .finish
+      rw [hwalk]; change (Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (s :: ss))
+        (c'.frame (.single default))).toOption.getD .finish = .finish
+      rw [hc]; rfl
+  · have hseg : ((Unroll.programWithPutBlock ctx layout).segment (.ok c')).run (.single default) =
+        some (.single default) := by
+      cases hnext with
+      | finish h => exact (h (.single default)).1
+      | stepNonLoad _ _ h _ => exact (h (.single default)).1
+      | stepLoad h _ => exact (h (.single default)).1
+    cases hc : Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (s :: ss)) (c'.frame (.single default)) with
+    | ok nx => exact ⟨nx, rfl⟩
+    | error e =>
+      exfalso
+      have hbad : (Unroll.walkWithPutBlock ctx layout c').run (c'.frame (.single default)) = .error e := by
+        unfold Unroll.walkWithPutBlock Unroll.walkWith
+        rw [if_pos hnest]
+        simp only [hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+        rw [Unroll.walkS.eq_def]
+        have hch : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c' (s :: ss)
+            (c'.frame (.single default)) = .error e := by
+          unfold Unroll.checkWith; change (fun _ => ()) <$> Unroll.cutInWithPutBlock _ _ _ _ = _
+          rw [hc]; rfl
+        cases s <;> simp [Unroll.plain, hstop, Walk.leaf, hch]
+      change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c').run (c'.frame (.single default))).toOption.map
+        (·.memory) = some (.single default) at hseg
+      rw [hbad] at hseg; cases hseg
+
+/-- Helper: `stmtFx ctx (Unroll.unit `row v [])` is a no-op on any frame where `` `row `` is not fixed. -/
+private theorem stmtFx_empty_unit (ctx : Worker) (v : Nat) (f : Expr.Frame)
+    (hfix : f.fixed.contains `row = Bool.false) :
+    (stmtFx ctx (Unroll.unit `row v [])).run f = .ok f := by
+  have hnotFix : `row ∉ f.fixed := fun hm => by
+    have := List.contains_iff_mem.mpr hm; rw [hfix] at this; cases this
+  have hplan : loopPlan f ⟨.serial, [⟨`row, .integer v, .integer (v + 1), .integer 1⟩]⟩ =
+      .ok [[(`row, .integer v)]] := by
+    have hlt : (v : Int) < (v : Int) + 1 := by omega
+    have hge : ¬ ((v : Int) + 1 < (v : Int) + 1) := by omega
+    simp [loopPlan, Expr.eval, List.mapM, List.mapM.loop, hlt, hge]
+    rfl
+  unfold stmtFx Unroll.unit
+  simp only [Statement.loopForm, hplan, hfix, Bool.false_eq_true, ↓reduceIte,
+    Bind.bind, Except.bind, Pure.pure, Except.pure, List.foldlM, stmtsFx, Fx.ok]
+  rfl
+
+/-- Skip an exhausted unit loop `Unroll.unit `row v []` followed immediately by a stop `nextStmt`. -/
+private theorem k6_empty_unit_skip {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {v : Nat} {c : Scale.Cursor} {nextStmt : Statement} {rest : List Statement}
+    {acts : List K6Act}
+    (halloc : ctx.allocs = [])
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hfixedRow : `row ∉ c.fixed)
+    (htodo : c.todo = Unroll.unit `row v [] :: nextStmt :: rest)
+    (hpureRest : pureStmts [`signal] (nextStmt :: rest) = Bool.true)
+    (hstop : Unroll.stop [`signal] nextStmt = Bool.true)
+    (hsKind : Scale.Cursor.site [`signal] nextStmt = Bool.true ∨
+      Macro.anyNestedList (Scale.Cursor.site [`signal])
+        ({ c with todo := nextStmt :: rest } : Scale.Cursor).code = Bool.true)
+    (hne : acts ≠ [])
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a (.ok { c with todo := nextStmt :: rest }) acts none) :
+    Follows (Unroll.programWithPutBlock ctx layout) a (.ok c) acts none := by
+  let c' : Scale.Cursor := { c with todo := nextStmt :: rest }
+  have hnotFix : c.fixed.contains `row = Bool.false := by
+    cases h : c.fixed.contains `row
+    · rfl
+    · exact absurd (List.contains_iff_mem.mp h) hfixedRow
+  have hunitNotSite : Scale.Cursor.site [`signal] (Unroll.unit `row v []) = Bool.false := rfl
+  have hunitNotStop : Unroll.stop [`signal] (Unroll.unit `row v []) = Bool.false := by
+    simp [Unroll.stop, hunitNotSite, Unroll.unitHead?, Unroll.unit]
+  have hunitNotDyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal] (Unroll.unit `row v []) = none := by
+    simp [Unroll.dynamicCells?, Unroll.unit, Macro.anyNestedList]
+  have hunitNotNest : Macro.anyNested (Unroll.stop [`signal]) (Unroll.unit `row v []) = Bool.false := by
+    simp [Macro.anyNested, hunitNotStop, Unroll.unit, Macro.anyNestedList]
+  have hunitPure : pureStmt [`signal] (Unroll.unit `row v []) = Bool.true := by
+    simp [pureStmt, hunitNotSite, pureVal, pureStmts, Unroll.unit]
+  have hpureC : pureStmts c.signals c.todo = Bool.true := by
+    rw [hsig, htodo]; simp [pureStmts, hunitPure, hpureRest]
+  have hrunC : (Unroll.walkWithPutBlock ctx layout c).run (c.frame (.single default)) =
+      .ok (c.frame (.single default), nextStmt :: rest) := by
+    rcases hsKind with hsite | hnest'
+    · have hcode : c.code = [Unroll.unit `row v []] := by
+        simp [Scale.Cursor.code, htodo, hsig, List.takeWhile, hunitNotSite, hsite]
+      have hrest : c.rest = nextStmt :: rest := by
+        simp [Scale.Cursor.rest, htodo, hsig, List.dropWhile, hunitNotSite, hsite]
+      have hnf : Macro.anyNestedList (Scale.Cursor.site c.signals) c.code = Bool.false := by
+        rw [hcode, hsig]; simp [Macro.anyNestedList, Macro.anyNested, hunitNotSite, Unroll.unit]
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_neg (by simp [hnf])]
+      simp only [hpend, hcode, hrest, LocalWord.writeback, Walk.seq, Walk.leaf, stmtsFx, Fx.seq, Fx.ok,
+        Bind.bind, Except.bind]
+      rw [stmtFx_empty_unit ctx v (c.frame (.single default)) hnotFix]
+      rfl
+    · have hnestC : Macro.anyNestedList (Scale.Cursor.site c.signals) c.code = Bool.true := by
+        rw [hsig, Scale.Cursor.code, htodo, List.takeWhile, hunitNotSite]
+        have hc'code : c'.code = List.takeWhile (fun s => !Scale.Cursor.site [`signal] s) (nextStmt :: rest) := by
+          simp [c', Scale.Cursor.code, hsig]
+        rw [← hc'code]
+        simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, Unroll.unit, hunitNotSite, Bool.false_or]
+        simpa [c', hsig] using hnest'
+      obtain ⟨nx, hcutOk⟩ := follows_check_ok (c' := c') hpend hterm rfl (by rw [hsig]; exact hstop)
+        (Or.inr (by simpa [c', hsig] using hnest')) hne hnext
+      have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c (nextStmt :: rest)
+          (c.frame (.single default)) = .ok () := by
+        unfold Unroll.checkWith
+        change (fun _ => ()) <$> Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx layout
+          (Nested.resume c (nextStmt :: rest)) (c.frame (.single default)) = .ok ()
+        rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+          (sizeOf (Nested.resume c (nextStmt :: rest)).todo) _ (Nested.resume c' (nextStmt :: rest))
+          (c.frame (.single default)) (Nat.le_refl _) rfl rfl rfl]
+        change (fun _ => ()) <$> Unroll.cutInWithPutBlock ctx layout (Nested.resume c' (nextStmt :: rest))
+          (c'.frame (.single default)) = .ok ()
+        rw [hcutOk]; rfl
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnestC]
+      simp only [hpend, htodo, hsig, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      simp only [Unroll.plain, hunitNotStop, Bool.false_eq_true, ↓reduceIte, hunitNotDyn, hunitNotNest,
+        Walk.seq, stmtFx_empty_unit ctx v (c.frame (.single default)) hnotFix, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      cases nextStmt <;> simp [Unroll.plain, hstop, Walk.leaf, hcheck]
+  exact follows_of_pure_prefix halloc hpend hterm hpureC (by rw [hsig]; exact hstop)
+    (by simpa [c', hsig] using hsKind) hrunC hnext
+
+/-- Dynamic `for row in T.serial(num_rows_cur_block): put_block(...)` loop followed immediately by
+a flat site `nextStmt`: handles `nrows ∈ {0, 1, 2}` uniformly and preserves all user/lowering lookups! -/
+private theorem k6_dynLoop_follows {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {r pid ph nrows : Nat} {srcFn dstFn : Nat → Addr} {putStmt nextStmt : Statement} {args : List Argument}
+    {c : Scale.Cursor} {rest : List Statement} {acts : List K6Act}
+    (hag : ctx.agent = k6Thread r pid) (halloc : ctx.allocs = [])
+    (hnrows : nrows ≤ 2)
+    (hput : putStmt = .invoke `T.put_block args)
+    (hcoords : Params.argumentsCoords args = [])
+    (hfixedRow : `row ∉ c.fixed)
+    (htodo : c.todo = k6DynLoop putStmt :: nextStmt :: rest)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hpureRest : pureStmts [`signal] (nextStmt :: rest) = Bool.true)
+    (hstopNext : Unroll.stop [`signal] nextStmt = Bool.true)
+    (hnextSite : Scale.Cursor.site [`signal] nextStmt = Bool.true)
+    (hb : K6BaseNames r pid ph c.names)
+    (hnrVal : c.names.lookup `num_rows_cur_block = some (.integer nrows))
+    (hplan : ∀ (v : Nat), v < nrows → ∀ (ns : List (Name × Expr.Scalar)),
+      Unroll.loweringNames ns = Unroll.loweringNames c.names →
+      Unroll.userNames ns = Unroll.userNames c.names →
+      K6BaseNames r pid ph ns →
+      (Scale.Cursor.start (Unroll.enter (Expr.Frame.mk (.single default) ns c.fixed c.floats) `row v) [] [`signal]).putDone.putBlockPlan
+        (k6Thread r pid) args = .ok (⟨srcFn v, dstFn v, 8⟩, 8))
+    (hne : acts ≠ [])
+    (hnext : ∀ (ns : List (Name × Expr.Scalar)),
+      Unroll.loweringNames ns = Unroll.loweringNames c.names →
+      Unroll.userNames ns = Unroll.userNames c.names →
+      K6BaseNames r pid ph ns →
+      Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+        (.ok { c with names := ns, todo := nextStmt :: rest }) acts none) :
+    Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+      (.ok c) (((List.range nrows).flatMap fun v => k6CopyActs (srcFn v) (dstFn v) 8) ++ acts) none := by
+  have hnotFix : c.fixed.contains `row = Bool.false := by
+    cases h : c.fixed.contains `row
+    · rfl
+    · exact absurd (List.contains_iff_mem.mp h) hfixedRow
+  have hputSite : Scale.Cursor.site [`signal] putStmt = Bool.true := by
+    rw [hput]; simp [Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hputStop : Unroll.stop [`signal] putStmt = Bool.true := by
+    simp [Unroll.stop, hputSite]
+  have hputReb : (Macro.rebinds putStmt).isEmpty = Bool.true := by
+    rw [hput]; simp [Macro.rebinds, hcoords]
+  have hputNest : Macro.anyNested (Scale.Cursor.site [`signal]) putStmt = Bool.true := by
+    rw [hput]; exact hputSite
+  have hputPure : pureStmt [`signal] putStmt = Bool.true := by
+    unfold pureStmt; simp [hputSite]
+  have hloopNotSite : Scale.Cursor.site [`signal] (k6DynLoop putStmt) = Bool.false := rfl
+  have hloopNotStop : Unroll.stop [`signal] (k6DynLoop putStmt) = Bool.false := by
+    simp [Unroll.stop, hloopNotSite, Unroll.unitHead?, k6DynLoop]
+  have hloopNest : Macro.anyNestedList (Scale.Cursor.site [`signal]) [putStmt] = Bool.true := by
+    simp [Macro.anyNestedList, hputNest]
+  have hnestC : Macro.anyNestedList (Scale.Cursor.site c.signals) c.code = Bool.true := by
+    rw [hsig, Scale.Cursor.code, htodo, List.takeWhile, hloopNotSite]
+    simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, k6DynLoop, hloopNest, Bool.true_or, Bool.or_true]
+  have hloopPure : pureStmt [`signal] (k6DynLoop putStmt) = Bool.true := by
+    simp [pureStmt, hloopNotSite, k6DynLoop, pureVal, pureStmts, hputPure]
+  have hpureC : pureStmts c.signals c.todo = Bool.true := by
+    rw [hsig, htodo]; simp [pureStmts, hloopPure, hpureRest]
+  let lform : LoopForm := ⟨.serial, [⟨`row, .integer 0, .ident `num_rows_cur_block, .integer 1⟩]⟩
+  have hdyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal] (k6DynLoop putStmt) =
+      some (lform, `row, [putStmt]) := by
+    unfold Unroll.dynamicCells? k6DynLoop
+    have hlf : (Statement.loop [`row] `T.serial [.pos (.ident `num_rows_cur_block)] [putStmt]).loopForm = .ok lform := rfl
+    have hstopL : Macro.anyNestedList (Unroll.stop [`signal]) [putStmt] = Bool.true := by
+      simp [Macro.anyNestedList, show Macro.anyNested (Unroll.stop [`signal]) putStmt = Bool.true from by rw [hput]; exact hputStop]
+    have hhdr : Unroll.headerAdmitted (Unroll.threadScalarCells ctx.allocs) lform [putStmt] = Bool.true := by
+      rw [halloc, hput]
+      simp [Unroll.headerAdmitted, Unroll.threadScalarCells, lform, Params.valueNames, Params.attributeBase,
+        Macro.rebinds, hcoords]
+    have hstep : Unroll.constantStep (.integer 1) = Bool.true := rfl
+    simp [hlf, hstopL, hhdr, hstep, lform]
+  have hunitNest : ∀ v, Macro.anyNestedList (Scale.Cursor.site [`signal])
+      (List.takeWhile (fun x => !Scale.Cursor.site [`signal] x) (Unroll.unit `row v [putStmt] :: (nextStmt :: rest))) = Bool.true := by
+    intro v
+    have hns : Scale.Cursor.site [`signal] (Unroll.unit `row v [putStmt]) = Bool.false := rfl
+    rw [List.takeWhile, hns]
+    simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, Unroll.unit, hputNest, Bool.true_or, Bool.or_true]
+  have hunitStop : ∀ v, v + 1 < 2 ^ 31 → Unroll.stop [`signal] (Unroll.unit `row v [putStmt]) = Bool.true := by
+    intro v hv
+    have huh : Unroll.unitHead? [`signal] (Unroll.unit `row v [putStmt]) = some (`row, v, [], putStmt, []) := by
+      unfold Unroll.unitHead? Unroll.unit
+      have hnr : Unroll.replayable putStmt = Bool.false := by rw [hput]; rfl
+      have hdw : List.dropWhile Unroll.replayable [putStmt] = [putStmt] := by simp [List.dropWhile, hnr]
+      have htw : List.takeWhile Unroll.replayable [putStmt] = [] := by simp [List.takeWhile, hnr]
+      simp only [htw, beq_self_eq_true, Bool.true_and,
+        show decide (v + 1 < 2 ^ 31) = Bool.true from decide_eq_true hv]
+      split
+      · rename_i t S heq; rw [hdw] at heq; cases heq; simp [hputSite, hputReb]
+      · rename_i heq; rw [hdw] at heq; cases heq
+    simp [Unroll.stop, huh]
+  have hscopeStop : ∀ (v : Nat),
+      Unroll.scopeStop ctx `row v (c.frame (.single default)) (Unroll.enter (c.frame (.single default)) `row v) [putStmt] =
+        .ok [putStmt] := by
+    intro v
+    have hlen : (Unroll.enter (c.frame (.single default)) `row v).names.length -
+        ((c.frame (.single default)).names.length + 1) = 0 := by
+      simp [Unroll.enter]
+    simp [Unroll.scopeStop, hlen, Unroll.replayWith?, stmtsFx, Fx.ok]
+  have hplanDyn : Unroll.dynPlan lform `row (c.frame (.single default)) = .ok (List.range nrows) := by
+    have hev : Expr.eval (c.frame (.single default)) (.ident `num_rows_cur_block) = .ok (.integer nrows) := by
+      simp [Expr.eval, Scale.Cursor.frame, hnrVal]
+    unfold Unroll.dynPlan
+    have hchk : checkNonLiteralSteps (c.frame (.single default)) lform.ranges = .ok () := by
+      simp [checkNonLiteralSteps, lform]
+    have hlp : loopPlan (c.frame (.single default)) lform =
+        .ok ((List.range nrows).map fun k => [(`row, .integer k)]) := by
+      interval_cases nrows <;>
+        simp [loopPlan, lform, hev, Expr.eval, List.mapM, List.mapM.loop] <;> rfl
+    rw [hlp]
+    simp only [Bind.bind, Except.bind, hchk, hnotFix, Bool.false_eq_true, ↓reduceIte]
+    interval_cases nrows <;> rfl
+  let nsN := Unroll.loweringNames c.names ++ Unroll.userNames c.names
+  have hbN : K6BaseNames r pid ph nsN := k6BaseNames_afterPutDone hb
+  have hloN : Unroll.loweringNames nsN = Unroll.loweringNames c.names := loweringNames_append_user _ _
+  have husN : Unroll.userNames nsN = Unroll.userNames c.names := userNames_append_user _ _
+  have hunitPure : ∀ v, pureStmt [`signal] (Unroll.unit `row v [putStmt]) = Bool.true := by
+    intro v; simp [pureStmt, show Scale.Cursor.site [`signal] (Unroll.unit `row v [putStmt]) = Bool.false from rfl,
+      Unroll.unit, pureVal, pureStmts, hputPure]
+  have hwbOk : ∀ (v : Nat), v < nrows →
+      Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c [putStmt]
+        (Unroll.enter (c.frame (.single default)) `row v) = .ok () := by
+    intro v hv
+    let g0 := Unroll.enter (c.frame (.single default)) `row v
+    let q0 := Scale.Cursor.start g0 [] [`signal]
+    have hth0 : SyncCut.threadsOf q0.names = .ok 1 := by
+      simp only [q0, g0, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame,
+        SyncCut.threadsOf, lookup_cons_ne (by decide : SyncCut.threadsName ≠ `row)]
+      exact hb.threads
+    have hst0 : PutCut.stepOf q0.names = .ok 0 := by
+      have hnone : c.names.lookup PutCut.stepName = none := by
+        have h : ∀ l, PutCut.clear l = l → l.lookup PutCut.stepName = none := by
+          intro l hl
+          induction l with
+          | nil => rfl
+          | cons kv tl ihtl =>
+            rcases kv with ⟨k, val⟩
+            by_cases hr : PutCut.reserved k = Bool.true
+            · simp only [PutCut.clear, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hl
+              have hlen := congrArg List.length hl
+              have hle : (List.filter (fun p => !PutCut.reserved p.1) tl).length ≤ tl.length := List.length_filter_le ..
+              simp at hlen; omega
+            · have hrf : PutCut.reserved k = Bool.false := by cases h' : PutCut.reserved k <;> simp_all
+              have hne : PutCut.stepName ≠ k := fun heq => by subst heq; revert hrf; decide
+              simp only [PutCut.clear, List.filter_cons, hrf, Bool.not_false, ↓reduceIte, List.cons.injEq] at hl
+              simp only [List.lookup, beq_false_of_ne hne]; exact ihtl hl.2
+        exact h c.names hb.clean
+      simp only [q0, g0, Scale.Cursor.start, Unroll.enter, Scale.Cursor.frame,
+        PutCut.stepOf, lookup_cons_ne (by decide : PutCut.stepName ≠ `row), hnone]
+    have hplan0 : q0.putDone.putBlockPlan (Agent.thread (k6Cta r pid) 0 0) args = .ok (⟨srcFn v, dstFn v, 8⟩, 8) :=
+      hplan v hv c.names rfl rfl hb
+    have hres0 : q0.resolveCutWithPutBlock putStmt ctx.agent layout =
+        .ok (.emitGroup ⟨k6Thread r pid, .access .load (PutCut.shift (srcFn v) 0) .plain, .noValue⟩ []
+          (PutCut.loadResult (q0.putNext putStmt 1))) := by
+      rw [hput, hag]
+      unfold Scale.Cursor.resolveCutWithPutBlock Scale.Cursor.resolvePutBlock
+      simp only [k6Thread, Bind.bind, Except.bind, Pure.pure, Except.pure, hth0,
+        show (0 : Nat) < 1 by decide, ↓reduceIte, hplan0, hst0]
+      unfold PutBlockCut.step
+      have helems : PutBlockCut.elems 1 8 8 0 = List.range 8 := by decide
+      simp [helems, PutBlockCut.row_args]
+    unfold Unroll.checkWith
+    let pr := Nested.resume c [putStmt]
+    have hprRest : pr.rest = [putStmt] := by simp [pr, Nested.resume, Scale.Cursor.rest, hsig, hputSite]
+    have hprEq : Nested.resume pr pr.rest = pr := by simp [pr, hprRest, Nested.resume]
+    change (fun _ => ()) <$> Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx layout pr g0 = .ok ()
+    rw [← hprEq, Unroll.cutInWith_rest]
+    simp only [pr, Scale.Cursor.cutAfterWith, Nested.resume, hterm, hsig, Scale.Cursor.rest,
+      List.dropWhile, hputSite, Bool.not_true]
+    change (fun _ => ()) <$> q0.resolveCutWithPutBlock putStmt ctx.agent layout = .ok ()
+    rw [hres0]; rfl
+  interval_cases nrows
+  · -- `nrows = 0`: skips loop directly to `nextStmt :: rest`
+    simp only [List.range_zero, List.flatMap_nil, List.nil_append]
+    have hcont := hnext c.names rfl rfl hb
+    obtain ⟨nx, hcutOk⟩ := follows_check_ok (c' := { c with todo := nextStmt :: rest })
+      hpend hterm rfl (by rw [hsig]; exact hstopNext) (Or.inl (by rw [hsig]; exact hnextSite)) hne hcont
+    have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c (nextStmt :: rest)
+        (c.frame (.single default)) = .ok () := by
+      unfold Unroll.checkWith
+      change (fun _ => ()) <$> Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx layout
+        (Nested.resume c (nextStmt :: rest)) (c.frame (.single default)) = .ok ()
+      rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+        (sizeOf (Nested.resume c (nextStmt :: rest)).todo) _
+        (Nested.resume { c with todo := nextStmt :: rest } (nextStmt :: rest))
+        (c.frame (.single default)) (Nat.le_refl _) rfl rfl rfl]
+      change (fun _ => ()) <$> Unroll.cutInWithPutBlock ctx layout
+        (Nested.resume { c with todo := nextStmt :: rest } (nextStmt :: rest))
+        (({ c with todo := nextStmt :: rest } : Scale.Cursor).frame (.single default)) = .ok ()
+      rw [hcutOk]; rfl
+    have hrun0 : (Unroll.walkWithPutBlock ctx layout c).run (c.frame (.single default)) =
+        .ok (c.frame (.single default), nextStmt :: rest) := by
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnestC]
+      simp only [hpend, htodo, hsig, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      simp only [k6DynLoop, Unroll.plain, show Unroll.stop [`signal] (k6DynLoop putStmt) = Bool.false from hloopNotStop,
+        Bool.false_eq_true, ↓reduceIte, show Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal]
+          (.loop [`row] `T.serial [.pos (.ident `num_rows_cur_block)] [putStmt]) = some (lform, `row, [putStmt]) from hdyn,
+        Walk.cond, hplanDyn, List.range_zero, Unroll.dynK, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      cases nextStmt <;> simp [Unroll.plain, hstopNext, Walk.leaf, hcheck]
+    exact follows_of_pure_prefix halloc hpend hterm hpureC (by rw [hsig]; exact hstopNext)
+      (Or.inl (by rw [hsig]; exact hnextSite)) hrun0 hcont
+  · -- `nrows = 1`: enters `Unroll.unit `row 0 [putStmt] :: nextStmt :: rest`
+    simp only [show List.range 1 = [0] from rfl, List.flatMap_cons, List.flatMap_nil, List.append_nil]
+    let cU0 : Scale.Cursor := { c with todo := Unroll.unit `row 0 [putStmt] :: nextStmt :: rest }
+    have hcontU0 : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+        (.ok cU0) (k6CopyActs (srcFn 0) (dstFn 0) 8 ++ acts) none := by
+      refine k6_putBlock_unit_follows (v := 0) hag (by omega) hput hcoords
+        (hplan 0 (by omega) c.names rfl rfl hb)
+        (hplan 0 (by omega) nsN hloN husN hbN)
+        hfixedRow rfl hpend hterm hsig hb ?_
+      exact k6_empty_unit_skip halloc hpend hterm hsig hfixedRow rfl hpureRest hstopNext
+        (Or.inl hnextSite) hne (hnext nsN hloN husN hbN)
+    have hne0 : k6CopyActs (srcFn 0) (dstFn 0) 8 ++ acts ≠ [] := by intro h; simp [k6CopyActs] at h
+    have hnestU0 : Macro.anyNestedList (Scale.Cursor.site cU0.signals) cU0.code = Bool.true := by
+      simpa [cU0, hsig, Scale.Cursor.code] using hunitNest 0
+    obtain ⟨nx, hcutOk⟩ := follows_check_ok (c' := cU0) hpend hterm rfl
+      (by rw [show cU0.signals = [`signal] from hsig]; exact hunitStop 0 (by omega))
+      (Or.inr hnestU0) hne0 hcontU0
+    have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c
+        (Unroll.unit `row 0 [putStmt] :: nextStmt :: rest) (c.frame (.single default)) = .ok () := by
+      unfold Unroll.checkWith
+      change (fun _ => ()) <$> Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx layout
+        (Nested.resume c _) (c.frame (.single default)) = .ok ()
+      rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+        (sizeOf (Nested.resume c (Unroll.unit `row 0 [putStmt] :: nextStmt :: rest)).todo) _
+        (Nested.resume cU0 (Unroll.unit `row 0 [putStmt] :: nextStmt :: rest))
+        (c.frame (.single default)) (Nat.le_refl _) rfl rfl rfl]
+      change (fun _ => ()) <$> Unroll.cutInWithPutBlock ctx layout
+        (Nested.resume cU0 (Unroll.unit `row 0 [putStmt] :: nextStmt :: rest))
+        (cU0.frame (.single default)) = .ok ()
+      rw [hcutOk]; rfl
+    have hrun1 : (Unroll.walkWithPutBlock ctx layout c).run (c.frame (.single default)) =
+        .ok (c.frame (.single default), Unroll.unit `row 0 [putStmt] :: nextStmt :: rest) := by
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnestC]
+      simp only [hpend, htodo, hsig, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      simp only [k6DynLoop, Unroll.plain, show Unroll.stop [`signal] (k6DynLoop putStmt) = Bool.false from hloopNotStop,
+        Bool.false_eq_true, ↓reduceIte, show Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal]
+          (.loop [`row] `T.serial [.pos (.ident `num_rows_cur_block)] [putStmt]) = some (lform, `row, [putStmt]) from hdyn,
+        Walk.cond, hplanDyn, show List.range 1 = [0] from rfl, Unroll.dynK, Unroll.scopeW,
+        Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      have hwb := hwbOk 0 (by omega)
+      have hputStep : (Unroll.plain ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c)
+          putStmt [] (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c) [] []
+            (Walk.leaf (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c []) []))
+          (Ops.libraryAt ctx.mode ctx.support ctx.rounding) (.fail Nested.loopRefusal)).run
+          (Unroll.enter (c.frame (.single default)) `row 0) =
+          .ok (Unroll.enter (c.frame (.single default)) `row 0, [putStmt]) := by
+        simp [Unroll.plain, hputStop, Walk.leaf, hwb]
+      have hputW : (Unroll.walkS ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c)
+          putStmt [] (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c) [] []
+            (Walk.leaf (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c []) []))
+          (Ops.libraryAt ctx.mode ctx.support ctx.rounding)).run
+          (Unroll.enter (c.frame (.single default)) `row 0) =
+          .ok (Unroll.enter (c.frame (.single default)) `row 0, [putStmt]) := by
+        rw [hput, Unroll.walkS.eq_def]; rw [← hput]; exact hputStep
+      rw [← Unroll.walkS.eq_def, hputW]
+      simp only [Bind.bind, Except.bind, Unroll.iterCont, hputSite, hputReb, Bool.and_self, Bool.true_or,
+        ↓reduceIte, Walk.cond, hscopeStop 0, Unroll.units, List.nil_append, Walk.leaf, hcheck]
+    exact follows_of_pure_prefix halloc hpend hterm hpureC (by rw [hsig]; exact hunitStop 0 (by omega))
+      (Or.inr (by simpa [cU0, hsig] using hnestU0)) hrun1 hcontU0
+  · -- `nrows = 2`: enters `Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest`
+    simp only [show List.range 2 = [0, 1] from rfl, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      List.append_assoc]
+    let cU1 : Scale.Cursor := { c with names := nsN, todo := Unroll.unit `row 1 [putStmt] :: nextStmt :: rest }
+    have hcontU1 : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+        (.ok cU1) (k6CopyActs (srcFn 1) (dstFn 1) 8 ++ acts) none := by
+      have hnsN_eq : Unroll.loweringNames nsN ++ Unroll.userNames nsN = nsN := by rw [hloN, husN]
+      refine k6_putBlock_unit_follows (v := 1) hag (by omega) hput hcoords
+        (hplan 1 (by omega) nsN hloN husN hbN)
+        (by rw [hnsN_eq]; exact hplan 1 (by omega) nsN hloN husN hbN)
+        hfixedRow rfl hpend hterm hsig hbN ?_
+      have hrew : ({ cU1 with names := Unroll.loweringNames cU1.names ++ Unroll.userNames cU1.names,
+          todo := Unroll.unit `row 1 [] :: nextStmt :: rest } : Scale.Cursor) =
+          { c with names := nsN, todo := Unroll.unit `row 1 [] :: nextStmt :: rest } := by
+        simp [cU1, hnsN_eq]
+      rw [hrew]
+      exact k6_empty_unit_skip halloc hpend hterm hsig hfixedRow rfl hpureRest hstopNext
+        (Or.inl hnextSite) hne (hnext nsN hloN husN hbN)
+    let cU01 : Scale.Cursor :=
+      { c with todo := Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest }
+    have hne1 : k6CopyActs (srcFn 1) (dstFn 1) 8 ++ acts ≠ [] := by intro h; simp [k6CopyActs] at h
+    have hnestU1 : Macro.anyNestedList (Scale.Cursor.site [`signal]) cU1.code = Bool.true := by
+      simpa [cU1, hsig, Scale.Cursor.code] using hunitNest 1
+    have hcontU01 : Follows (Unroll.programWithPutBlock ctx layout) (k6Thread r pid)
+        (.ok cU01) (k6CopyActs (srcFn 0) (dstFn 0) 8 ++ (k6CopyActs (srcFn 1) (dstFn 1) 8 ++ acts)) none := by
+      refine k6_putBlock_unit_follows (v := 0) hag (by omega) hput hcoords
+        (hplan 0 (by omega) c.names rfl rfl hb)
+        (hplan 0 (by omega) nsN hloN husN hbN)
+        hfixedRow rfl hpend hterm hsig hb ?_
+      exact k6_empty_unit_skip halloc hpend hterm hsig hfixedRow rfl
+        (by simp [pureStmts, hunitPure 1, hpureRest])
+        (hunitStop 1 (by omega)) (Or.inr hnestU1) hne1 hcontU1
+    have hne01 : k6CopyActs (srcFn 0) (dstFn 0) 8 ++ (k6CopyActs (srcFn 1) (dstFn 1) 8 ++ acts) ≠ [] := by
+      intro h; simp [k6CopyActs] at h
+    have hnestU01 : Macro.anyNestedList (Scale.Cursor.site cU01.signals) cU01.code = Bool.true := by
+      have hns : Scale.Cursor.site [`signal] (Unroll.unit `row 0 [putStmt]) = Bool.false := rfl
+      rw [show cU01.signals = [`signal] from hsig, Scale.Cursor.code]
+      change Macro.anyNestedList (Scale.Cursor.site [`signal])
+        (List.takeWhile (fun s => !Scale.Cursor.site [`signal] s)
+          (Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest)) = Bool.true
+      rw [List.takeWhile, hns]
+      simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, Unroll.unit, hputNest, Bool.true_or, Bool.or_true]
+    obtain ⟨nx, hcutOk⟩ := follows_check_ok (c' := cU01) hpend hterm rfl
+      (by rw [show cU01.signals = [`signal] from hsig]; exact hunitStop 0 (by omega))
+      (Or.inr hnestU01) hne01 hcontU01
+    have hcheck : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c
+        (Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest)
+        (c.frame (.single default)) = .ok () := by
+      unfold Unroll.checkWith
+      change (fun _ => ()) <$> Unroll.cutInWith Cursor.resolveCutWithPutBlock ctx layout
+        (Nested.resume c _) (c.frame (.single default)) = .ok ()
+      rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+        (sizeOf (Nested.resume c (Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest)).todo) _
+        (Nested.resume cU01 (Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest))
+        (c.frame (.single default)) (Nat.le_refl _) rfl rfl rfl]
+      change (fun _ => ()) <$> Unroll.cutInWithPutBlock ctx layout
+        (Nested.resume cU01 (Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest))
+        (cU01.frame (.single default)) = .ok ()
+      rw [hcutOk]; rfl
+    have hrun2 : (Unroll.walkWithPutBlock ctx layout c).run (c.frame (.single default)) =
+        .ok (c.frame (.single default),
+          Unroll.unit `row 0 [putStmt] :: Unroll.unit `row 1 [putStmt] :: nextStmt :: rest) := by
+      unfold Unroll.walkWithPutBlock Unroll.walkWith
+      rw [if_pos hnestC]
+      simp only [hpend, htodo, hsig, LocalWord.writeback, Walk.seq, Fx.ok, Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      simp only [k6DynLoop, Unroll.plain, show Unroll.stop [`signal] (k6DynLoop putStmt) = Bool.false from hloopNotStop,
+        Bool.false_eq_true, ↓reduceIte, show Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) [`signal]
+          (.loop [`row] `T.serial [.pos (.ident `num_rows_cur_block)] [putStmt]) = some (lform, `row, [putStmt]) from hdyn,
+        Walk.cond, hplanDyn, show List.range 2 = [0, 1] from rfl, Unroll.dynK, Unroll.scopeW,
+        Bind.bind, Except.bind, Unroll.walkL]
+      rw [Unroll.walkS.eq_def]
+      have hwb := hwbOk 0 (by omega)
+      have hputStep : (Unroll.plain ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c)
+          putStmt [] (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c) [] []
+            (Walk.leaf (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c []) []))
+          (Ops.libraryAt ctx.mode ctx.support ctx.rounding) (.fail Nested.loopRefusal)).run
+          (Unroll.enter (c.frame (.single default)) `row 0) =
+          .ok (Unroll.enter (c.frame (.single default)) `row 0, [putStmt]) := by
+        simp [Unroll.plain, hputStop, Walk.leaf, hwb]
+      have hputW : (Unroll.walkS ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c)
+          putStmt [] (Unroll.walkL ctx [`signal] (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c) [] []
+            (Walk.leaf (Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c []) []))
+          (Ops.libraryAt ctx.mode ctx.support ctx.rounding)).run
+          (Unroll.enter (c.frame (.single default)) `row 0) =
+          .ok (Unroll.enter (c.frame (.single default)) `row 0, [putStmt]) := by
+        rw [hput, Unroll.walkS.eq_def]; rw [← hput]; exact hputStep
+      rw [← Unroll.walkS.eq_def, hputW]
+      simp only [Bind.bind, Except.bind, Unroll.iterCont, hputSite, hputReb, Bool.and_self, Bool.true_or,
+        ↓reduceIte, Walk.cond, hscopeStop 0, Unroll.units, List.cons_append, List.nil_append, Walk.leaf, hcheck]
+    exact follows_of_pure_prefix halloc hpend hterm hpureC (by rw [hsig]; exact hunitStop 0 (by omega))
+      (Or.inr (by simpa [cU01, hsig] using hnestU01)) hrun2 hcontU01
+
+/-- Step a single pure non-site, non-nested statement `s0` before a nested-site tail `ss`:
+`c` and `c' := { c with names := f'.names, fixed := f'.fixed, floats := f'.floats, todo := ss }`
+have identical `walkWithPutBlock`, segment, and `next`, so `Follows ... c' → Follows ... c`. -/
+private theorem follows_of_pure_stmt {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {a : Agent} {c : Scale.Cursor} {s0 : Statement} {ss : List Statement}
+    {ns' : List (Name × Expr.Scalar)} {acts : List K6Act} {pend : Option MemCell}
+    (hpend : c.pending = none) (hterm : c.terminal = none)
+    (htodo : c.todo = s0 :: ss)
+    (hs0NotSite : Scale.Cursor.site c.signals s0 = Bool.false)
+    (hs0NotStop : Unroll.stop c.signals s0 = Bool.false)
+    (hs0NotDyn : Unroll.dynamicCells? (Unroll.threadScalarCells ctx.allocs) c.signals s0 = none)
+    (hs0NotNest : Macro.anyNested (Unroll.stop c.signals) s0 = Bool.false)
+    (hs0NotBranch : ∀ cond y n, s0 ≠ .branch cond y n)
+    (hs0Fx : ∀ σ,
+      (stmtFx ctx s0).run (c.frame σ) = .ok ({ c with names := ns', todo := ss }.frame σ) ∧
+      (stmtFx ctx s0).reads (c.frame σ) = ∅ ∧
+      (stmtFx ctx s0).writes (c.frame σ) = ∅)
+    (hnest' : Macro.anyNestedList (Scale.Cursor.site c.signals)
+      ({ c with names := ns', todo := ss } : Scale.Cursor).code = Bool.true)
+    (hnext : Follows (Unroll.programWithPutBlock ctx layout) a
+      (.ok { c with names := ns', todo := ss }) acts pend) :
+    Follows (Unroll.programWithPutBlock ctx layout) a (.ok c) acts pend := by
+  let c' : Scale.Cursor := { c with names := ns', todo := ss }
+  have hnest : Macro.anyNestedList (Scale.Cursor.site c.signals) c.code = Bool.true := by
+    rw [Scale.Cursor.code, htodo, List.takeWhile, hs0NotSite]
+    simp only [Bool.not_false, Macro.anyNestedList]
+    have hc'code : c'.code = List.takeWhile (fun s => !Scale.Cursor.site c.signals s) ss := rfl
+    rw [← hc'code, hnest', Bool.or_true]
+  have hchkEq : ∀ r f,
+      Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c r f =
+      Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c' r f := by
+    intro r f
+    unfold Unroll.checkWith
+    congr 1
+    exact cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+      (sizeOf (Nested.resume c r).todo) (Nested.resume c r) (Nested.resume c' r) f (Nat.le_refl _) rfl rfl rfl
+  have hwalkEq : ∀ σ,
+      (Unroll.walkWithPutBlock ctx layout c).run (c.frame σ) =
+        (Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ) ∧
+      (Unroll.walkWithPutBlock ctx layout c).reads (c.frame σ) =
+        (Unroll.walkWithPutBlock ctx layout c').reads (c'.frame σ) ∧
+      (Unroll.walkWithPutBlock ctx layout c).writes (c.frame σ) =
+        (Unroll.walkWithPutBlock ctx layout c').writes (c'.frame σ) := by
+    intro σ
+    obtain ⟨hfxRun, hfxRd, hfxWr⟩ := hs0Fx σ
+    have hfnEq : Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c =
+        Unroll.checkWith Cursor.resolveCutWithPutBlock ctx layout c' := by
+      funext r f; exact hchkEq r f
+    unfold Unroll.walkWithPutBlock Unroll.walkWith
+    rw [if_pos hnest, if_pos hnest']
+    simp only [hpend, htodo, c', LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Bind.bind, Except.bind, Set.empty_union, Unroll.walkL, hfnEq]
+    rw [Unroll.walkS.eq_def]
+    cases s0 with
+    | branch cond y n => exact absurd rfl (hs0NotBranch cond y n)
+    | assign .. | annotate .. | update .. | invoke .. | ret _ | loop .. | whileLoop ..
+    | breakLoop | continueLoop | kernel .. | role .. | assertStatic .. =>
+      simp only [Unroll.plain, hs0NotStop, Bool.false_eq_true, ↓reduceIte, hs0NotDyn, hs0NotNest,
+        Walk.seq, Walk.fx, Fx.seq, hfxRun, hfxRd, hfxWr, Bind.bind, Except.bind, Set.empty_union]
+      exact ⟨rfl, rfl, rfl⟩
+  have hEq : ∀ σ,
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).run σ =
+        ((Unroll.programWithPutBlock ctx layout).segment (.ok c')).run σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).reads σ =
+        ((Unroll.programWithPutBlock ctx layout).segment (.ok c')).reads σ ∧
+      ((Unroll.programWithPutBlock ctx layout).segment (.ok c)).writes σ =
+        ((Unroll.programWithPutBlock ctx layout).segment (.ok c')).writes σ ∧
+      (Unroll.programWithPutBlock ctx layout).next (.ok c) σ =
+        (Unroll.programWithPutBlock ctx layout).next (.ok c') σ := by
+    intro σ
+    obtain ⟨h1, h2, h3⟩ := hwalkEq σ
+    refine ⟨?_, h2, h3, ?_⟩
+    · change (Prod.fst <$> (Unroll.walkWithPutBlock ctx layout c).run (c.frame σ)).toOption.map (·.memory) = _
+      rw [h1]; rfl
+    · change ((Unroll.walkWithPutBlock ctx layout c).run (c.frame σ) >>= fun fr =>
+          Unroll.cutInWithPutBlock ctx layout (Nested.resume c fr.2) fr.1).toOption.getD .finish = _
+      rw [h1]
+      cases hres : (Unroll.walkWithPutBlock ctx layout c').run (c'.frame σ) with
+      | error e => rfl
+      | ok fr =>
+        change (Unroll.cutInWithPutBlock ctx layout (Nested.resume c fr.2) fr.1).toOption.getD .finish =
+          (Unroll.cutInWithPutBlock ctx layout (Nested.resume c' fr.2) fr.1).toOption.getD .finish
+        unfold Unroll.cutInWithPutBlock
+        rw [cutInWith_cursor_irrel Cursor.resolveCutWithPutBlock ctx layout
+          (sizeOf (Nested.resume c fr.2).todo) _ _ fr.1 (Nat.le_refl _) rfl rfl rfl]
+  cases hnext with
+  | finish h =>
+    refine .finish fun σ => ?_
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    obtain ⟨g1, g2, g3, g4⟩ := h σ
+    exact ⟨h1.trans g1, h2.trans g2, h3.trans g3, h4.trans g4⟩
+  | stepNonLoad hm hnl h hk =>
+    refine .stepNonLoad hm hnl (fun σ => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    obtain ⟨g1, g2, g3, g4⟩ := h σ
+    exact ⟨h1.trans g1, h2.trans g2, h3.trans g3, h4.trans g4⟩
+  | stepLoad h hk =>
+    refine .stepLoad (fun σ => ?_) hk
+    obtain ⟨h1, h2, h3, h4⟩ := hEq σ
+    obtain ⟨g1, g2, g3, g4⟩ := h σ
+    exact ⟨h1.trans g1, h2.trans g2, h3.trans g3, h4.trans g4⟩
+
+/-- Pure post-Segment-1 statement list of K6 Dispatch (`MODE = 0`), parameterized by exit scopes/semantics. -/
+def k6DispPureTail (sScope wScope wSem : String) : List Statement :=
+  [k6DynLoop k6DispPut1Stmt, k6SyncStmt, k6DispDstRowAssign, k6DynLoop k6DispPut2Stmt,
+   k6DispPutSplitsStmt] ++ k6ExitStmts sScope wScope wSem
+
+/-- Pure post-Segment-1 statement list of K6 Combine (`MODE = 1`), parameterized by exit scopes/semantics. -/
+def k6CombPureTail (sScope wScope wSem : String) : List Statement :=
+  [k6DynLoop k6CombPut1Stmt, k6SyncStmt, k6DynLoop k6CombPut2Stmt] ++ k6ExitStmts sScope wScope wSem
+
+/-- Complete tail `Follows` for K6 Dispatch (works for standard, GPU-scope, and Volatile-wait launches!). -/
+private theorem k6_dispTail_follows {ctx : Worker}
+    {r pid : Nat} {sScope wScope wSem : String} {sm wm : Dist.Mode}
+    {c : Scale.Cursor}
+    (hr : r < 2) (hpid : pid < 2)
+    (hag : ctx.agent = k6Thread r pid) (halloc : ctx.allocs = []) (hmode : ctx.mode = .tileScale)
+    (hfixedRow : `row ∉ c.fixed) (hfixedDst : `dst_row_base ∉ c.fixed)
+    (htodo : c.todo = k6DispPureTail sScope wScope wSem)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid 0 c.names)
+    (hsend : c.names.lookup `send_tensor = some (.region ⟨⟨.global r, bufReg `send_tensor, 0⟩, Expr.denseAxes [2, 8], .bf16, Bool.false⟩))
+    (hdsrc : c.names.lookup `data_src = some (.region ⟨⟨.global r, bufReg `data_src, 0⟩, Expr.denseAxes [4, 8], .bf16, Bool.false⟩))
+    (hddst : c.names.lookup `data_dst = some (.region ⟨⟨.global r, bufReg `data_dst, 0⟩, Expr.denseAxes [8, 8], .bf16, Bool.false⟩))
+    (hssrc : c.names.lookup `splits_src = some (.region ⟨⟨.global r, bufReg `splits_src, 0⟩, Expr.denseAxes [8], .int, Bool.false⟩))
+    (hsdst : c.names.lookup `splits_dst = some (.region ⟨⟨.global r, bufReg `splits_dst, 0⟩, Expr.denseAxes [16], .int, Bool.false⟩))
+    (hmst : c.names.lookup `m_st = some (.integer (k6DispCumsum r (3 * pid)).toNat))
+    (hnr : c.names.lookup `num_rows_cur_block = some (.integer (k6DispCumsum r (3 * pid + 3) - k6DispCumsum r (3 * pid)).toNat))
+    (hssb : c.names.lookup `split_src_base = some (.integer (pid * 4)))
+    (hsdb : c.names.lookup `split_dst_base = some (.integer (r * 4)))
+    (hlowSt : Mem.lower .tileScale71e7145 .st sScope "release" (MemCut.args (k6Thread r pid) (sigAddr pid r)) =
+      some (.lanes [[.access .store (sigAddr pid r) sm]]))
+    (hlowWt : Comm.lowerWait .eq wScope wSem { MemCut.args (k6Thread r pid) (sigAddr r pid) with value := 2 } =
+      some (.events [.wait (.word (sigAddr r pid)) .eq 2 wm])) :
+    Follows (Unroll.programWithPutBlock ctx k6SignalRegion) (k6Thread r pid)
+      (.ok c) (k6DispActs sm wm r pid) none := by
+  let mSt := (k6DispCumsum r (3 * pid)).toNat
+  let nRows := (k6DispCumsum r (3 * pid + 3) - k6DispCumsum r (3 * pid)).toNat
+  have hbounds : nRows ≤ 2 ∧ mSt + nRows ≤ 2 := by
+    have : r = 0 ∨ r = 1 := by omega
+    have : pid = 0 ∨ pid = 1 := by omega
+    rcases ‹r = 0 ∨ r = 1› with rfl | rfl <;> rcases ‹pid = 0 ∨ pid = 1› with rfl | rfl <;>
+      simp [mSt, nRows, k6DispCumsum]
+  have hlookupKeep : ∀ (k : Name), isLoweringName k = Bool.false →
+      ∀ (ns : List (Name × Expr.Scalar)), Unroll.userNames ns = Unroll.userNames c.names →
+      ns.lookup k = c.names.lookup k := by
+    intro k hk ns hus
+    have h1 := lookup_user_append hk [] ns
+    have h2 := lookup_user_append hk [] c.names
+    simp only [Unroll.loweringNames, List.filter_nil, List.nil_append] at h1 h2
+    rw [← h1, hus, h2]
+  have hsyncSite : Scale.Cursor.site [`signal] k6SyncStmt = Bool.true := by
+    simp [k6SyncStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hsyncStop : Unroll.stop [`signal] k6SyncStmt = Bool.true := by simp [Unroll.stop, hsyncSite]
+  have hsplSite : Scale.Cursor.site [`signal] k6DispPutSplitsStmt = Bool.true := by
+    simp [k6DispPutSplitsStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hsplStop : Unroll.stop [`signal] k6DispPutSplitsStmt = Bool.true := by simp [Unroll.stop, hsplSite]
+  have hpureExit : pureStmts [`signal] (k6ExitStmts sScope wScope wSem) = Bool.true := by
+    have hst : Scale.Cursor.site [`signal] (k6StStmt sScope) = Bool.true := by
+      simp [k6StStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+    have hwt : Scale.Cursor.site [`signal] (k6WaitStmt wScope wSem) = Bool.true := by
+      simp [k6WaitStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+    have hstP : pureStmt [`signal] (k6StStmt sScope) = Bool.true := by unfold pureStmt; simp [hst]
+    have hwtP : pureStmt [`signal] (k6WaitStmt wScope wSem) = Bool.true := by unfold pureStmt; simp [hwt]
+    have hsyP : pureStmt [`signal] k6SyncStmt = Bool.true := by unfold pureStmt; simp [hsyncSite]
+    simp [k6ExitStmts, pureStmts, pureStmt, pureVal, hstP, hwtP, hsyP]
+  have hput2Site : Scale.Cursor.site [`signal] k6DispPut2Stmt = Bool.true := by
+    simp [k6DispPut2Stmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hpureAfterSync : pureStmts [`signal]
+      (k6DispDstRowAssign :: k6DynLoop k6DispPut2Stmt :: k6DispPutSplitsStmt :: k6ExitStmts sScope wScope wSem) = Bool.true := by
+    have hp2 : pureStmt [`signal] k6DispPut2Stmt = Bool.true := by unfold pureStmt; simp [hput2Site]
+    have hps : pureStmt [`signal] k6DispPutSplitsStmt = Bool.true := by unfold pureStmt; simp [hsplSite]
+    simp [pureStmts, pureStmt, pureVal, k6DispDstRowAssign, k6DynLoop,
+      show Scale.Cursor.site [`signal] k6DispDstRowAssign = Bool.false from rfl,
+      show Scale.Cursor.site [`signal] (k6DynLoop k6DispPut2Stmt) = Bool.false from rfl,
+      hp2, hps, hpureExit]
+  have hneAfter1 : k6SyncActs (k6Cta r pid) 0 ++
+      ((List.range nRows).flatMap (fun row =>
+          k6CopyActs (dataSrcAddr r ((mSt + row) * 8)) (dataDstAddr pid ((r * 2 + row) * 8)) 8) ++
+        (k6CopyActs (splitsSrcAddr r (pid * 4)) (splitsDstAddr pid (r * 4)) 4 ++ k6ExitActs sm wm r pid 2)) ≠ [] := by
+    intro h; simp [k6SyncActs] at h
+  unfold k6DispActs
+  simp only [List.append_assoc]
+  refine k6_dynLoop_follows (nrows := nRows)
+    (srcFn := fun row => sendAddr r ((mSt + row) * 8))
+    (dstFn := fun row => dataSrcAddr r ((mSt + row) * 8))
+    hag halloc hbounds.1 rfl rfl hfixedRow htodo hpend hterm hsig
+    (by simp [pureStmts, show pureStmt [`signal] k6SyncStmt = Bool.true from by unfold pureStmt; simp [hsyncSite], hpureAfterSync])
+    hsyncStop hsyncSite hb hnr ?_ hneAfter1 ?_
+  · intro v hv ns _ hus hb'
+    have hcl : PutCut.clear ((`row, .integer v) :: ns) = (`row, .integer v) :: ns := by
+      simp only [PutCut.clear, List.filter_cons, show PutCut.reserved `row = Bool.false by decide,
+        Bool.not_false, ↓reduceIte]
+      exact congrArg _ hb'.clean
+    exact k6_putBlockPlan_bf16 (sRows := 2) (dRows := 4) (sBase := mSt) (dBase := mSt) (v := v) (dstR := r)
+      (by decide) hcl
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `send_tensor (by decide) ns hus]; exact hsend)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `data_src (by decide) ns hus]; exact hdsrc)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `m_st (by decide) ns hus]; exact hmst)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `m_st (by decide) ns hus]; exact hmst)
+      (by simp [List.lookup])
+      (by omega) (by omega) (Or.inl ⟨rfl, rfl⟩)
+  · intro ns1 hlo1 hus1 hb1
+    refine k6_sync_follows hag rfl rfl hpend hterm hsig hb1 ?_
+    let ns2 : List (Name × Expr.Scalar) :=
+      (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: ns1
+    have hb2 : K6BaseNames r pid 2 ns2 := k6BaseNames_stepPhase (k6BaseNames_stepPhase hb1)
+    have hus2 : Unroll.userNames ns2 = Unroll.userNames c.names := by
+      simp only [ns2, userNames_cons_lowering (by decide : isLoweringName SyncCut.phaseName = Bool.true)]
+      exact hus1
+    let ns3 : List (Name × Expr.Scalar) := (`dst_row_base, .integer (r * 2)) :: ns2
+    have hb3 : K6BaseNames r pid 2 ns3 := k6BaseNames_consUser hb2
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
+    have hnotFixDst : c.fixed.contains `dst_row_base = Bool.false := by
+      cases h : c.fixed.contains `dst_row_base
+      · rfl
+      · exact absurd (List.contains_iff_mem.mp h) hfixedDst
+    have hdstFx : ∀ σ,
+        (stmtFx ctx k6DispDstRowAssign).run (({ c with names := ns2,
+          todo := k6DispDstRowAssign :: k6DynLoop k6DispPut2Stmt :: k6DispPutSplitsStmt :: k6ExitStmts sScope wScope wSem } : Scale.Cursor).frame σ) =
+        .ok (({ c with names := ns3,
+          todo := k6DynLoop k6DispPut2Stmt :: k6DispPutSplitsStmt :: k6ExitStmts sScope wScope wSem } : Scale.Cursor).frame σ) ∧
+        (stmtFx ctx k6DispDstRowAssign).reads _ = ∅ ∧ (stmtFx ctx k6DispDstRowAssign).writes _ = ∅ := by
+      intro σ
+      let f2 := ({ c with names := ns2,
+        todo := k6DispDstRowAssign :: k6DynLoop k6DispPut2Stmt :: k6DispPutSplitsStmt :: k6ExitStmts sScope wScope wSem } : Scale.Cursor).frame σ
+      have hev : Expr.eval f2 (.binary .add (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2)))
+          (.binary .mul (.ident `rank) (.integer 2))) = .ok (.integer ((r * 2 : Nat) : Int)) := by
+        have hrk : Expr.eval f2 (.ident `rank) = .ok (.integer r) := by
+          simp only [Expr.eval, f2, Scale.Cursor.frame, hb2.rankVal]
+        have hmul1 : Expr.eval f2 (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2))) = .ok (.integer 0) := rfl
+        have hmul2 : Expr.eval f2 (.binary .mul (.ident `rank) (.integer 2)) = .ok (.integer ((r * 2 : Nat) : Int)) := by
+          change (Expr.eval f2 (.ident `rank) >>= fun x => Expr.eval f2 (.integer 2) >>= fun y =>
+            match x, y with | .integer a, .integer b => .ok (.integer (a * b)) | _, _ => .error "") = _
+          rw [hrk]; simp [Bind.bind, Except.bind, Nat.cast_mul]
+        change (Expr.eval f2 (.binary .mul (.integer 0) (.binary .mul (.integer 2) (.integer 2))) >>= fun x =>
+          Expr.eval f2 (.binary .mul (.ident `rank) (.integer 2)) >>= fun y =>
+          match x, y with | .integer a, .integer b => .ok (.integer (a + b)) | _, _ => .error "") = _
+        rw [hmul1, hmul2]; simp [Bind.bind, Except.bind]
+      refine ⟨?_, ?_, ?_⟩
+      · unfold stmtFx k6DispDstRowAssign stepFx Expr.step
+        simp only [hnotFixDst, Bool.false_eq_true, ↓reduceIte, hev, Bind.bind, Except.bind]
+        rfl
+      · unfold stmtFx k6DispDstRowAssign stepFx Expr.stepReads
+        simp [Expr.evalReads]
+      · rfl
+    have hnest2 : Macro.anyNestedList (Scale.Cursor.site c.signals)
+        ({ c with names := ns3,
+          todo := k6DynLoop k6DispPut2Stmt :: k6DispPutSplitsStmt :: k6ExitStmts sScope wScope wSem } : Scale.Cursor).code = Bool.true := by
+      rw [hsig, Scale.Cursor.code]
+      have hns : Scale.Cursor.site [`signal] (k6DynLoop k6DispPut2Stmt) = Bool.false := rfl
+      rw [List.takeWhile, hns]
+      have hp2N : Macro.anyNested (Scale.Cursor.site [`signal]) k6DispPut2Stmt = Bool.true := by
+        rw [k6DispPut2Stmt]; exact hput2Site
+      simp only [Bool.not_false, Macro.anyNestedList, Macro.anyNested, k6DynLoop, hp2N, Bool.true_or, Bool.or_true]
+    refine follows_of_pure_stmt hpend hterm rfl (by rw [hsig]; rfl)
+      (by rw [hsig]; simp [Unroll.stop, Scale.Cursor.site, k6DispDstRowAssign, Unroll.unitHead?])
+      (by rw [hsig]; rfl) (by rw [hsig]; simp [Macro.anyNested, Unroll.stop, Scale.Cursor.site, k6DispDstRowAssign, Unroll.unitHead?])
+      (fun _ _ _ h => by cases h) hdstFx hnest2 ?_
+    have hneAfter2 : k6CopyActs (splitsSrcAddr r (pid * 4)) (splitsDstAddr pid (r * 4)) 4 ++ k6ExitActs sm wm r pid 2 ≠ [] := by
+      intro h; simp [k6CopyActs] at h
+    refine k6_dynLoop_follows (nrows := nRows)
+      (srcFn := fun row => dataSrcAddr r ((mSt + row) * 8))
+      (dstFn := fun row => dataDstAddr pid ((r * 2 + row) * 8))
+      hag halloc hbounds.1 rfl rfl hfixedRow rfl hpend hterm hsig
+      (by simp [pureStmts, show pureStmt [`signal] k6DispPutSplitsStmt = Bool.true from by unfold pureStmt; simp [hsplSite], hpureExit])
+      hsplStop hsplSite hb3
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `num_rows_cur_block (by decide) ns2 hus2]; exact hnr)
+      ?_ hneAfter2 ?_
+    · intro v hv ns _ hus hb'
+      have hcl : PutCut.clear ((`row, .integer v) :: ns) = (`row, .integer v) :: ns := by
+        simp only [PutCut.clear, List.filter_cons, show PutCut.reserved `row = Bool.false by decide,
+          Bool.not_false, ↓reduceIte]
+        exact congrArg _ hb'.clean
+      have hlk3 : ∀ k, isLoweringName k = Bool.false → ns.lookup k = ns3.lookup k := by
+        intro k hk
+        have h1 := lookup_user_append hk [] ns
+        have h2 := lookup_user_append hk [] ns3
+        simp only [Unroll.loweringNames, List.filter_nil, List.nil_append] at h1 h2
+        rw [← h1, hus, h2]
+      exact k6_putBlockPlan_bf16 (sRows := 4) (dRows := 8) (sBase := mSt) (dBase := r * 2) (v := v) (dstR := pid)
+        (by decide) hcl
+        (by rw [lookup_cons_ne (by decide), hlk3 `data_src (by decide), lookup_cons_ne (by decide),
+              hlookupKeep `data_src (by decide) ns2 hus2]; exact hdsrc)
+        (by rw [lookup_cons_ne (by decide), hlk3 `data_dst (by decide), lookup_cons_ne (by decide),
+              hlookupKeep `data_dst (by decide) ns2 hus2]; exact hddst)
+        (by rw [lookup_cons_ne (by decide), hlk3 `m_st (by decide), lookup_cons_ne (by decide),
+              hlookupKeep `m_st (by decide) ns2 hus2]; exact hmst)
+        (by rw [lookup_cons_ne (by decide), hlk3 `dst_row_base (by decide)]; simp [ns3, List.lookup])
+        (by simp [List.lookup])
+        (by omega) (by omega)
+        (Or.inr ⟨rfl, rfl, hpid,
+          by rw [lookup_cons_ne (by decide)]; exact hb'.pidVal,
+          by rw [lookup_cons_ne (by decide)]; exact hb'.ranks⟩)
+    · intro ns4 _ hus4 hb4
+      have hlk3 : ∀ k, isLoweringName k = Bool.false → ns4.lookup k = ns3.lookup k := by
+        intro k hk
+        have h1 := lookup_user_append hk [] ns4
+        have h2 := lookup_user_append hk [] ns3
+        simp only [Unroll.loweringNames, List.filter_nil, List.nil_append] at h1 h2
+        rw [← h1, hus4, h2]
+      refine k6_putBlock_top_follows (n := 4) (ch := 4) hag rfl ?_ (by decide) (by omega) rfl hpend hterm hsig hb4 ?_
+      · exact k6_putBlockPlan_splits hpid hb4.clean
+          (by rw [hlk3 `splits_src (by decide), lookup_cons_ne (by decide),
+                hlookupKeep `splits_src (by decide) ns2 hus2]; exact hssrc)
+          (by rw [hlk3 `splits_dst (by decide), lookup_cons_ne (by decide),
+                hlookupKeep `splits_dst (by decide) ns2 hus2]; exact hsdst)
+          (by rw [hlk3 `split_src_base (by decide), lookup_cons_ne (by decide),
+                hlookupKeep `split_src_base (by decide) ns2 hus2]; exact hssb)
+          (by rw [hlk3 `split_dst_base (by decide), lookup_cons_ne (by decide),
+                hlookupKeep `split_dst_base (by decide) ns2 hus2]; exact hsdb)
+          hb4.pidVal hb4.ranks (by omega) (by omega) (by omega) (by omega)
+      · exact k6_exit_tail_follows hr hpid hag halloc hmode rfl rfl rfl rfl rfl hb4 hlowSt hlowWt
+
+/-- Complete tail `Follows` for K6 Combine (`MODE = 1`). -/
+private theorem k6_combTail_follows {ctx : Worker}
+    {r pid : Nat} {sScope wScope wSem : String} {sm wm : Dist.Mode}
+    {c : Scale.Cursor}
+    (hr : r < 2) (hpid : pid < 2)
+    (hag : ctx.agent = k6Thread r pid) (halloc : ctx.allocs = []) (hmode : ctx.mode = .tileScale)
+    (hfixedRow : `row ∉ c.fixed)
+    (htodo : c.todo = k6CombPureTail sScope wScope wSem)
+    (hpend : c.pending = none) (hterm : c.terminal = none) (hsig : c.signals = [`signal])
+    (hb : K6BaseNames r pid 0 c.names)
+    (hsend : c.names.lookup `send_tensor = some (.region ⟨⟨.global r, bufReg `send_tensor, 0⟩, Expr.denseAxes [4, 8], .bf16, Bool.false⟩))
+    (hdsrc : c.names.lookup `data_src = some (.region ⟨⟨.global r, bufReg `data_src, 0⟩, Expr.denseAxes [8, 8], .bf16, Bool.false⟩))
+    (hddst : c.names.lookup `data_dst = some (.region ⟨⟨.global r, bufReg `data_dst, 0⟩, Expr.denseAxes [2, 8], .bf16, Bool.false⟩))
+    (hmst : c.names.lookup `m_st = some (.integer (k6CombCumsum r (3 * pid)).toNat))
+    (hnr : c.names.lookup `num_rows_cur_block = some (.integer (k6CombCumsum r (3 * pid + 3) - k6CombCumsum r (3 * pid)).toNat))
+    (hsrb : c.names.lookup `src_row_base = some (.integer (pid * 2)))
+    (hdrb : c.names.lookup `dst_row_base = some (.integer (k6CombRecvOff r pid).toNat))
+    (hlowSt : Mem.lower .tileScale71e7145 .st sScope "release" (MemCut.args (k6Thread r pid) (sigAddr pid r)) =
+      some (.lanes [[.access .store (sigAddr pid r) sm]]))
+    (hlowWt : Comm.lowerWait .eq wScope wSem { MemCut.args (k6Thread r pid) (sigAddr r pid) with value := 2 } =
+      some (.events [.wait (.word (sigAddr r pid)) .eq 2 wm])) :
+    Follows (Unroll.programWithPutBlock ctx k6SignalRegion) (k6Thread r pid)
+      (.ok c) (k6CombActs sm wm r pid) none := by
+  let mSt := (k6CombCumsum r (3 * pid)).toNat
+  let nRows := (k6CombCumsum r (3 * pid + 3) - k6CombCumsum r (3 * pid)).toNat
+  let dBase := (k6CombRecvOff r pid).toNat
+  have hbounds : nRows ≤ 2 ∧ mSt + nRows ≤ 4 ∧ pid * 2 + nRows ≤ 8 ∧ dBase + nRows ≤ 2 := by
+    have : r = 0 ∨ r = 1 := by omega
+    have : pid = 0 ∨ pid = 1 := by omega
+    rcases ‹r = 0 ∨ r = 1› with rfl | rfl <;> rcases ‹pid = 0 ∨ pid = 1› with rfl | rfl <;>
+      simp [mSt, nRows, dBase, k6CombCumsum, k6CombRecvOff]
+  have hlookupKeep : ∀ (k : Name), isLoweringName k = Bool.false →
+      ∀ (ns : List (Name × Expr.Scalar)), Unroll.userNames ns = Unroll.userNames c.names →
+      ns.lookup k = c.names.lookup k := by
+    intro k hk ns hus
+    have h1 := lookup_user_append hk [] ns
+    have h2 := lookup_user_append hk [] c.names
+    simp only [Unroll.loweringNames, List.filter_nil, List.nil_append] at h1 h2
+    rw [← h1, hus, h2]
+  have hsyncSite : Scale.Cursor.site [`signal] k6SyncStmt = Bool.true := by
+    simp [k6SyncStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hsyncStop : Unroll.stop [`signal] k6SyncStmt = Bool.true := by simp [Unroll.stop, hsyncSite]
+  have hpureExit : pureStmts [`signal] (k6ExitStmts sScope wScope wSem) = Bool.true := by
+    have hst : Scale.Cursor.site [`signal] (k6StStmt sScope) = Bool.true := by
+      simp [k6StStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+    have hwt : Scale.Cursor.site [`signal] (k6WaitStmt wScope wSem) = Bool.true := by
+      simp [k6WaitStmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+    have hstP : pureStmt [`signal] (k6StStmt sScope) = Bool.true := by unfold pureStmt; simp [hst]
+    have hwtP : pureStmt [`signal] (k6WaitStmt wScope wSem) = Bool.true := by unfold pureStmt; simp [hwt]
+    have hsyP : pureStmt [`signal] k6SyncStmt = Bool.true := by unfold pureStmt; simp [hsyncSite]
+    simp [k6ExitStmts, pureStmts, pureStmt, pureVal, hstP, hwtP, hsyP]
+  have hput2Site : Scale.Cursor.site [`signal] k6CombPut2Stmt = Bool.true := by
+    simp [k6CombPut2Stmt, Scale.Cursor.site, Elab.isSyncCall, syncSignature?]
+  have hpureAfterSync : pureStmts [`signal] (k6DynLoop k6CombPut2Stmt :: k6ExitStmts sScope wScope wSem) = Bool.true := by
+    have hp2 : pureStmt [`signal] k6CombPut2Stmt = Bool.true := by unfold pureStmt; simp [hput2Site]
+    simp [pureStmts, pureStmt, pureVal, k6DynLoop,
+      show Scale.Cursor.site [`signal] (k6DynLoop k6CombPut2Stmt) = Bool.false from rfl, hp2, hpureExit]
+  have hneAfter1 : k6SyncActs (k6Cta r pid) 0 ++
+      ((List.range nRows).flatMap (fun row =>
+          k6CopyActs (dataSrcAddr r ((pid * 2 + row) * 8)) (dataDstAddr pid ((dBase + row) * 8)) 8) ++
+        k6ExitActs sm wm r pid 2) ≠ [] := by
+    intro h; simp [k6SyncActs] at h
+  have hneExit : k6ExitActs sm wm r pid 2 ≠ [] := by intro h; simp [k6ExitActs, k6SyncActs] at h
+  unfold k6CombActs
+  simp only [List.append_assoc]
+  refine k6_dynLoop_follows (nrows := nRows)
+    (srcFn := fun row => sendAddr r ((mSt + row) * 8))
+    (dstFn := fun row => dataSrcAddr r ((pid * 2 + row) * 8))
+    hag halloc hbounds.1 rfl rfl hfixedRow htodo hpend hterm hsig
+    (by simp [pureStmts, show pureStmt [`signal] k6SyncStmt = Bool.true from by unfold pureStmt; simp [hsyncSite], hpureAfterSync])
+    hsyncStop hsyncSite hb hnr ?_ hneAfter1 ?_
+  · intro v hv ns _ hus hb'
+    have hcl : PutCut.clear ((`row, .integer v) :: ns) = (`row, .integer v) :: ns := by
+      simp only [PutCut.clear, List.filter_cons, show PutCut.reserved `row = Bool.false by decide,
+        Bool.not_false, ↓reduceIte]
+      exact congrArg _ hb'.clean
+    exact k6_putBlockPlan_bf16 (sRows := 4) (dRows := 8) (sBase := mSt) (dBase := pid * 2) (v := v) (dstR := r)
+      (by decide) hcl
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `send_tensor (by decide) ns hus]; exact hsend)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `data_src (by decide) ns hus]; exact hdsrc)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `m_st (by decide) ns hus]; exact hmst)
+      (by rw [lookup_cons_ne (by decide), hlookupKeep `src_row_base (by decide) ns hus]; exact hsrb)
+      (by simp [List.lookup])
+      (by omega) (by omega) (Or.inl ⟨rfl, rfl⟩)
+  · intro ns1 _ hus1 hb1
+    refine k6_sync_follows hag rfl rfl hpend hterm hsig hb1 ?_
+    let ns2 : List (Name × Expr.Scalar) :=
+      (SyncCut.phaseName, .integer 2) :: (SyncCut.phaseName, .integer 1) :: ns1
+    have hb2 : K6BaseNames r pid 2 ns2 := k6BaseNames_stepPhase (k6BaseNames_stepPhase hb1)
+    have hus2 : Unroll.userNames ns2 = Unroll.userNames c.names := by
+      simp only [ns2, userNames_cons_lowering (by decide : isLoweringName SyncCut.phaseName = Bool.true)]
+      exact hus1
+    refine k6_dynLoop_follows (nrows := nRows)
+      (srcFn := fun row => dataSrcAddr r ((pid * 2 + row) * 8))
+      (dstFn := fun row => dataDstAddr pid ((dBase + row) * 8))
+      hag halloc hbounds.1 rfl rfl hfixedRow rfl hpend hterm hsig hpureExit
+      hsyncStop hsyncSite hb2
+      (by rw [hlookupKeep `num_rows_cur_block (by decide) ns2 hus2]; exact hnr)
+      ?_ hneExit ?_
+    · intro v hv ns _ hus hb'
+      have hcl : PutCut.clear ((`row, .integer v) :: ns) = (`row, .integer v) :: ns := by
+        simp only [PutCut.clear, List.filter_cons, show PutCut.reserved `row = Bool.false by decide,
+          Bool.not_false, ↓reduceIte]
+        exact congrArg _ hb'.clean
+      have hlk2 : ∀ k, isLoweringName k = Bool.false → ns.lookup k = c.names.lookup k := by
+        intro k hk
+        have h1 := lookup_user_append hk [] ns
+        have h2 := lookup_user_append hk [] c.names
+        simp only [Unroll.loweringNames, List.filter_nil, List.nil_append] at h1 h2
+        rw [← h1, hus, hus2, h2]
+      exact k6_putBlockPlan_bf16 (sRows := 8) (dRows := 2) (sBase := pid * 2) (dBase := dBase) (v := v) (dstR := pid)
+        (by decide) hcl
+        (by rw [lookup_cons_ne (by decide), hlk2 `data_src (by decide)]; exact hdsrc)
+        (by rw [lookup_cons_ne (by decide), hlk2 `data_dst (by decide)]; exact hddst)
+        (by rw [lookup_cons_ne (by decide), hlk2 `src_row_base (by decide)]; exact hsrb)
+        (by rw [lookup_cons_ne (by decide), hlk2 `dst_row_base (by decide)]; exact hdrb)
+        (by simp [List.lookup])
+        (by omega) (by omega)
+        (Or.inr ⟨rfl, rfl, hpid,
+          by rw [lookup_cons_ne (by decide)]; exact hb'.pidVal,
+          by rw [lookup_cons_ne (by decide)]; exact hb'.ranks⟩)
+    · intro ns3 _ _ hb3
+      exact k6_exit_tail_follows hr hpid hag halloc hmode rfl rfl rfl rfl rfl hb3 hlowSt hlowWt
+
 end VeriTile.Bench.TileScaleTutorials.T04.Correct
 
