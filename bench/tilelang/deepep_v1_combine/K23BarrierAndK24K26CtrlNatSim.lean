@@ -7,55 +7,60 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 import bench.tilelang.deepep_v1_combine.InPlaceK27AndUnifiedChain
 
 /-!
-# DeepEP v1 K23 `barrier_signal` Release, Real S4 K24 Option (a) Launch & Raw-Int32 K26 Run Correspondence (`#2600`)
+# DeepEP v1 Hand-Written (H-Layer) K23 `barrier_signal` Release, S4 K24 Option (a) Launch & Raw-Int32 K26 Run Correspondence (`#2600`)
 
-UNSIGNED. Additive hand-side composition module closing the remaining `#2964` review items (F1, F2,
-F3) and Interface Table `8059652563` §5 items 1(i) and 8 without modifying any existing Lean file
-or any signed/frozen artifact:
+UNSIGNED. Additive **hand-written (H-layer)** composition module addressing the remaining `#2964`
+review items (F1, F2, F3) and Interface Table `8059652563` §5 items 1(i) and 8 **for the hand
+launches** (none of these launches is a generated TileScale launch), without modifying any existing
+Lean file or any signed/frozen artifact:
 
-1. **Interface §5 Item 1(i) — Exact 1-to-1 `IntZeroSim` Run Correspondence for K26 (No `ctrlNat`
-   State Conversion Needed Before K26):**
+1. **Interface §5 Item 1(i) (H-layer) — Exact 1-to-1 `IntZeroSim` Run Correspondence for Hand K26:**
    - Defines `IntZeroSim Z σ₁ σ₂`: states `σ₁` and `σ₂` agree everywhere except possibly on control
-     addresses `p ∈ Z` where `σ₁` holds `.of .int 0` (raw int32 zero written by K24 option (a)) and
-     `σ₂` holds `.of .nat 0` (the `ctrlNat`-converted value).
-   - Proves that `memExtRingLaunch S repairedExtVariant` (for any schema `S` whose `slotAddr` is
-     disjoint from `IsExtCtrlRegion`) and `rowMajorSHCachedDispatchLaunch E repairedExtVariant`
-     satisfy an exact **1-to-1 `Run` bijection** between raw `.of .int 0` control states (`k24RawPullback`)
-     and `ctrlNat`-converted states (`k24CtrlToExtState`), preserving the exact `Schedule`, `History`,
-     `pc`, `DRF`, `NoFault`, `Completes`, and byte-identical outputs on every non-control cell
-     (`recv_x`, `recv_src_idx`, `send_head`, `recv_channel_offset`, `recv_topk_*`, `barrier_signal`,
-     shared memory).
+     addresses `p ∈ Z` where `σ₁` holds `.of .int 0` (raw int32 zero written by hand K24 option (a))
+     and `σ₂` holds `.of .nat 0` (the in-bounds `ctrlNat`-converted value on the H layout).
+   - Proves that hand launches `memExtRingLaunch S repairedExtVariant` (for any schema `S` whose
+     `slotAddr` is disjoint from `IsExtCtrlRegion`) and `rowMajorSHCachedDispatchLaunch E
+     repairedExtVariant` satisfy an exact **1-to-1 `Run` bijection** between raw `.of .int 0`
+     control states (`k24RawPullback`, which still applies the `deepepUnifiedAddrMap` address
+     pull-back) and `ctrlNat`-converted states (`k24CtrlToExtState`), preserving the exact
+     `Schedule`, `History`, `pc`, `DRF`, `NoFault`, `Completes`, and byte-identical outputs on every
+     non-control cell (`recv_x`, `recv_src_idx`, `send_head`, `recv_channel_offset`, `recv_topk_*`,
+     `barrier_signal`, shared memory).
    - Includes single-change negative control `neg_intZeroSim_waitGeZero_not_completes`: a launch
      emitting `.wait (.word p) .ge 0` (threshold `0`) completes from `.of .nat 0` but hangs
      (`¬ Completes`) from `.of .int 0`, proving why the `¬ cmp.holds 0 n` invariant of K26's four
      wait sites is essential.
 
-2. **Real Concurrent S4 Multi-Channel K24 Option (a) Launch (`k24Int32OptionALaunch`, closing `#2964` F1):**
-   - Models `cached_notify_dispatch_main` (`DD:528–559`) as a genuine concurrent multi-rank S4
+2. **Hand-Written Concurrent S4 Multi-Channel K24 Option (a) Launch (`k24Int32OptionALaunch`,
+   answering `#2964` F1 for the hand launch):**
+   - Models `cached_notify_dispatch_main` (`DD:528–559`) as a hand-written concurrent multi-rank S4
      launch writing `.of .int 0` to all `4 * C * N` row-major control cells `c * N + s` (`0 ≤ c < C`),
      incrementing `barrier_signal[r, t]` by `+1` via `.discardAddResult`, and synchronizing across
      all `N` ranks via repaired `T.barrier_blocks`.
    - Proves `SoundLaunch`, `NoFault`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,
      `ImplementsAll`, and `k24Int32OptionA_inhabits_wrapPostContract` (inhabiting `K24WrapPostContract`
-     from a real concurrent S4 launch run rather than a pure state transformer; honest scope note:
-     `#2834`'s generated `k24WrapLaunch` still requires its own `barrierStep` and 8-region
-     `preserveMeta` lemmas on the generated side).
+     from every complete run of that hand launch rather than a constructed state; `#2964` F1 on
+     `#2834`'s generated `k24WrapLaunch`, including generated-side `barrierStep` and 8-region
+     `preserveMeta`, stays open on the generated side).
    - Includes single-change negative control `neg_k24Int32OptionA_nonNatBarrier_not_completes`.
 
-3. **Concurrent Memory-Routed K23 with `barrier_signal` `+1` Release (`memRoutedExtK23WithBarrierLaunch`,
-   closing `#2964` F3 / §5 item 8):**
-   - Extends `memRoutedExtK23Launch N C T` with concurrent rank-local atomic `.discardAddResult` `+1`
-     increments on `barrier_signal[r, t]` (`DD:99`) inside ONE S4 launch.
+3. **Hand-Written Concurrent Memory-Routed K23 with `barrier_signal` `+1` Release
+   (`memRoutedExtK23WithBarrierLaunch`, answering `#2964` F3 / §5 item 8 for the hand launch):**
+   - Extends hand launch `memRoutedExtK23Launch N C T` with concurrent rank-local atomic
+     `.discardAddResult` `+1` increments on `barrier_signal[r, t]` (`DD:99`) inside ONE S4 launch.
    - Proves `SoundLaunch`, `NoFault`, `DRF`, `Safe`, `CanCompleteFromEveryPrefix`, `Completes`,
      `ImplementsAll`, discharge of `AfterNotifyExtDispatchWithChPrefix`, and `K24BarrierHeadroom N (k + 1) → k`.
    - Includes single-change negative control `neg_memRoutedExtK23WithBarrier_nonNatBarrier_not_completes`.
 
-4. **Unbroken All-Launch 2-Iteration Raw-Int32 End-to-End Theorem & Zero-Binder Witnesses:**
-   - `deepep_allLaunch_twoIter_rawInt0_chain_completes`: chains ALL 9 concurrent S4 launches
+4. **Existential All-Launch 2-Iteration Raw-Int32 End-to-End Theorem (H-layer) & Zero-Binder Witnesses:**
+   - `deepep_allLaunch_twoIter_rawInt0_chain_completes`: **existential** chain statement showing
+     there exist complete, race-free, fault-free concurrent runs across ALL 9 hand-written S4 launches
      (`K22 → K23(+1) → K25 → expert → inPlaceK27(+1) → K28 → resetK28GeneralSharedMem →
-      k24Int32OptionALaunch(+1, raw .of .int 0) → k24RawPullback (ZERO ctrlNat!) →
+      k24Int32OptionALaunch(+1, raw .of .int 0) → k24RawPullback (address pull-back without ctrlNat) →
       rowMajorSHCachedDispatchLaunch → expert → inPlaceK27(+1) → K28`), stepping `barrier_signal`
-     headroom `k + 4 → k + 3 → k + 2 → k + 1 → k` across all four notify launches!
+     headroom `k + 4 → k + 3 → k + 2 → k + 1 → k` across all four notify launches. This is an
+     existential composition over hand-written launches, not the universal "for every schedule"
+     acceptance of `#2600` item 2.7.
    - Zero-binder concrete witness `deepep_allLaunch_twoIter_twoRank_concrete_witness` (`N = 2, C = 2`,
      `barrier_signal: 0 → 1 → 2 → 3 → 4`) and negative-control witness
      `deepep_k23_k24_k26_rawInt0_controls_witness`.
@@ -2852,7 +2857,7 @@ def memRoutedExtK23WithBarrierLaunch (N C T : Nat) : Launch MemK23BarPC where
       | .group ⟨r, [0]⟩ 0 => if r < N then some (.inr (if 0 < N then .bumpWord 0 else .done)) else none
       | _ => none
   symm := (memRoutedExtK23Launch N C T).symm
-  reach := (memRoutedExtK23Launch N C T).reach
+  reach := .global
   gridRank := (memRoutedExtK23Launch N C T).gridRank
   abstractInitial := (memRoutedExtK23Launch N C T).abstractInitial
   roster := (memRoutedExtK23Launch N C T).roster
@@ -3017,7 +3022,8 @@ private def K23BarHistOk (N : Nat) (h : History) : Prop :=
       (∀ a c cmp n m, o.event? ≠ some (a, .wait c cmp n m)) ∧
       (∀ a t, o.event? ≠ some (a, .complete t))) ∧
     (isK23Occ o = Bool.true →
-      ∀ p k m, o.access p k m → p.region ≠ ⟨"barrier_signal"⟩)
+      (∀ p k m, o.access p k m → p.region ≠ ⟨"barrier_signal"⟩) ∧
+      (∀ a ev bp, o.event? = some (a, ev) → ev.bump? = some bp → bp.counter.IsBarrier))
 
 private theorem counterValue_filter_isK23 {N : Nat} (init : Counter → Nat) (c : Counter)
     (hc : ∀ r t, c ≠ .word ⟨.global r, ⟨"barrier_signal"⟩, t⟩) :
@@ -3287,7 +3293,7 @@ private theorem directHB_lift_isK23 {N C T : Nat} {h : History} (hOk : K23BarHis
             exact ⟨bp.op.kind, bp.mode, by simp [Occurrence.access, hE, Event.accesses, hbp, Bump.accesses, hbc]⟩
           | _ => simp [Event.releaseOf?, hE] at hRel
       obtain ⟨k', m', hA⟩ := hAcc
-      exact (hOk x (List.mem_of_getElem? hxEq)).2.2.2 hK23x _ k' m' hA rfl
+      exact (hOk x (List.mem_of_getElem? hxEq)).2.2.2 hK23x |>.1 _ k' m' hA rfl
     refine ⟨a, b, c, m, hEvX, hEvY, hRel, ⟨hMono, ?_, hNotBar⟩, hSE⟩
     intro k z hlt1 hlt2 hzk
     have hkLt : k < h.length := by
@@ -3323,70 +3329,9 @@ private theorem directHB_lift_isK23 {N C T : Nat} {h : History} (hOk : K23BarHis
           | _ => simp [Event.bump?, hE] at hBp
         obtain ⟨r, t, hBS⟩ := (hzOk.2.2.1 hKz).2.2.1 e.1 bp hEvB
         exact False.elim (hcNotBS r t (hEqC.symm.trans hBS))
-  · right; right; right; right; left
-    obtain ⟨a, ev, b, c, amount, m, cmp, n, m', _, hSrc, hBump, hDst, hCmp, hNotBar, hMidAdd, hPair⟩ := hCount
-    have hcNotBS : ∀ r t, c ≠ .word ⟨.global r, ⟨"barrier_signal"⟩, t⟩ := by
-      intro r t hEq
-      have hEvX : x.event? = some (a, ev) := by simpa [hxk1] using hSrc
-      have hAcc : x.access ⟨.global r, ⟨"barrier_signal"⟩, t⟩ .update m := by
-        cases x with
-        | segment _ _ _ => simp [Occurrence.event?] at hEvX
-        | delivered a' t' s' => exact False.elim ((hOk _ (List.mem_of_getElem? hxEq)).1 a' t' s' rfl)
-        | issued prog em =>
-          simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hEvX
-          rw [← hEvX.2] at hBump
-          cases hE : em.event with
-          | bump bp =>
-            simp only [Event.bump?, hE, Option.some.injEq] at hBump
-            subst hBump; simp [Occurrence.access, hE, Event.accesses, Bump.accesses, hEq, SignalOp.kind]
-          | complete tr =>
-            simp only [Event.bump?, hE] at hBump
-            simp [Occurrence.access, hE, Event.accesses, hBump, Bump.accesses, hEq, SignalOp.kind]
-          | _ => simp [Event.bump?, hE] at hBump
-      exact (hOk x (List.mem_of_getElem? hxEq)).2.2.2 hK23x _ .update m hAcc rfl
-    refine ⟨a, ev, b, c, amount, m, cmp, n, m', hMono, ?_, hBump, ?_, hCmp, hNotBar, ?_, hPair⟩
-    · rw [hxEq]; simpa [hxk1] using hSrc
-    · rw [hyEq]; simpa [hyk2] using hDst
-    · intro k z hlt1 hlt2 hzk
-      have hkLt : k < h.length := by
-        by_contra hge; rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at hzk; cases hzk
-      have hzEq : h[k] = z := Option.some.inj (by rwa [List.getElem?_eq_getElem hkLt] at hzk)
-      cases hKz : isK23Occ z with
-      | «true» =>
-        obtain ⟨k', hk', hEmb⟩ := k23FilterEmb_surj isK23Occ h k hkLt (by rwa [hzEq])
-        have ⟨hlt1', hlt2'⟩ := hEmbLt k' hk' (by rwa [hEmb]) (by rwa [hEmb])
-        have hzk' : (h.filter isK23Occ)[k']? = some z := by
-          rw [List.getElem?_eq_getElem hk', ← k23FilterEmb_get isK23Occ h k' hk',
-            ← List.getElem?_eq_getElem (k23FilterEmb isK23Occ h k' hk').isLt, hEmb]
-          exact hzk
-        exact hMidAdd k' z hlt1' hlt2' hzk'
-      | «false» =>
-        have hzOk := hOk z (List.mem_of_getElem? hzk)
-        cases z with
-        | segment ag rs ws =>
-          intro q hcq hqMem
-          obtain ⟨r, _, _, hSp, hReg⟩ := (hzOk.2.2.1 hKz).2.1 q .store .plain hqMem
-          have hq : q = ⟨.global r, ⟨"barrier_signal"⟩, q.offset⟩ := by
-            cases q; dsimp only at hSp hReg; subst hSp; subst hReg; rfl
-          exact hcNotBS r q.offset (hcq.trans (by rw [hq]))
-        | delivered a' t' s' => exact False.elim (hzOk.1 a' t' s' rfl)
-        | issued prog em =>
-          cases hE : em.event with
-          | access k' q' m' =>
-            simp only [Occurrence.onlyAddsTo, Event.onlyAddsTo, hE]
-            intro hcq
-            obtain ⟨r, _, _, hSp, hReg⟩ := (hzOk.2.2.1 hKz).2.1 q' k' m' (by simp [Occurrence.access, hE, Event.accesses])
-            have hq : q' = ⟨.global r, ⟨"barrier_signal"⟩, q'.offset⟩ := by
-              cases q'; dsimp only at hSp hReg; subst hSp; subst hReg; rfl
-            exact False.elim (hcNotBS r q'.offset (hcq.trans (by rw [hq])))
-          | bump bp =>
-            simp only [Occurrence.onlyAddsTo, Event.onlyAddsTo, hE]
-            intro hbc
-            obtain ⟨r, t, hBS⟩ := (hzOk.2.2.1 hKz).2.2.1 em.actor bp (by simp [Occurrence.event?, hE])
-            exact False.elim (hcNotBS r t (hbc.symm.trans hBS))
-          | complete tr =>
-            exact False.elim ((hzOk.2.2.1 hKz).2.2.2.2 em.actor tr (by simp [Occurrence.event?, hE]))
-          | _ => simp [Occurrence.onlyAddsTo, Event.onlyAddsTo, hE]
+  · obtain ⟨a, ev, _, c, _, _, _, _, _, _, hSrc, hBump, _, _, hNotBar, _, _⟩ := hCount
+    have hEvX : x.event? = some (a, ev) := by simpa [hxk1] using hSrc
+    exact False.elim (hNotBar (((hOk x (List.mem_of_getElem? hxEq)).2.2.2 hK23x).2 a ev _ hEvX hBump))
   · obtain ⟨a, t, st, _, _, _, hDel, _⟩ := hBar
     rw [hxk1] at hDel; cases hDel
     exact False.elim ((hOk _ (List.mem_of_getElem? hxEq)).1 a t st rfl)
@@ -3499,6 +3444,28 @@ private theorem memK23_no_bs_emission (N C T : Nat) (a : Agent) (pc : MemK23PC) 
         intro _ p _ hm
         simp only [Event.accesses, Bump.accesses, chPrefixBarCounter, List.mem_singleton, List.not_mem_nil, Prod.mk.injEq] at hm
         try (obtain ⟨_, rfl, _⟩ := hm; simp [isTokenInRankAddr, chPrefixAddr]))
+
+private theorem memK23_bump_isBarrier (N C T : Nat) (a : Agent) (pc : MemK23PC) (σ : DistState)
+    (h : Emission) (tl : List Emission) (k : List (Option MemCell) → MemK23PC)
+    (hNx : ((memRoutedExtK23Launch N C T).program a).next pc σ = .emitGroup h tl k) :
+    ∀ bp, h.event.bump? = some bp → bp.counter.IsBarrier := by
+  simp only [memRoutedExtK23Launch, memRoutedExtK23LaunchWith] at hNx
+  cases hN : notifyRank? N a with
+  | some r =>
+    rw [hN] at hNx
+    cases pc <;> simp only [memK23Block0Next] at hNx
+    all_goals (try split_ifs at hNx) <;> cases hNx
+    all_goals (intro bp hbp; simp [Event.bump?] at hbp; try (subst hbp; simp [notifyBarrierCounter, Counter.IsBarrier]))
+  | none =>
+    rw [hN] at hNx
+    cases hC : chPrefixCoords? N C a with
+    | none => rw [hC] at hNx; cases hNx
+    | some sdc =>
+      rcases sdc with ⟨s, d, c⟩
+      rw [hC] at hNx
+      cases pc <;> simp only [memK23Block1Next] at hNx
+      all_goals (try split_ifs at hNx) <;> cases hNx
+      all_goals (intro bp hbp; simp [Event.bump?] at hbp; try (subst hbp; simp [chPrefixBarCounter, Counter.IsBarrier]))
 
 private def notGroupAgent : Agent → Prop
   | .group _ _ => False
@@ -3761,7 +3728,8 @@ private theorem k23BarInv_step (N C T : Nat) (σ₀ : DistState) {s s' : Config 
             · exact hInv.hist_ok o ho
             · refine ⟨(fun _ _ _ h => nomatch h), fun _ _ h => (by simp [Occurrence.event?] at h),
                 fun hF => (by simp [idleSegment, hIsK23] at hF),
-                fun _ _ k m hA => (by cases k <;> cases m <;> simp [Occurrence.access, idleSegment] at hA)⟩
+                fun _ => ⟨fun _ k m hA => (by cases k <;> cases m <;> simp [Occurrence.access, idleSegment] at hA),
+                  fun _ _ _ hEv => (by simp [Occurrence.event?] at hEv)⟩⟩
           · intro r hr; dsimp only; rw [Function.update_of_ne (Ne.symm (hNotBar r hr))]; exact hInv.bar_ok r hr
           · intro b hb
             dsimp only
@@ -3953,7 +3921,11 @@ private theorem k23BarInv_step (N C T : Nat) (σ₀ : DistState) {s s' : Config 
                         simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hEv
                         exact hNoInit t hEv.2),
                       fun hF => (by rw [hIsK23] at hF; cases hF),
-                      fun _ p k m hA => hNoBSAcc k p m hA⟩
+                      fun _ => ⟨fun p k m hA => hNoBSAcc k p m hA,
+                        fun a' ev bp hEv hbp => by
+                          simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hEv
+                          rw [← hEv.2] at hbp
+                          exact memK23_bump_isBarrier N C T a kpc0 _ h0 [] k0 hNxK23 bp hbp⟩⟩
                 · intro p hp hNotIn; dsimp only; rw [hBSKeep p hp]; exact hInv.bs_other p hp hNotIn
                 · intro r hr
                   dsimp only
@@ -4253,11 +4225,11 @@ theorem memRoutedExtK23WithBarrier_drf (N C T : Nat) (σ₀ : DistState) :
     have hNotK23X : isK23Occ x = Bool.false := by
       cases h : isK23Occ x with
       | «false» => rfl
-      | «true» => exact absurd hBS ((hInv.hist_ok x (List.mem_of_getElem? hxi)).2.2.2 h p k m hAccX)
+      | «true» => exact absurd hBS (((hInv.hist_ok x (List.mem_of_getElem? hxi)).2.2.2 h).1 p k m hAccX)
     have hNotK23Y : isK23Occ y = Bool.false := by
       cases h : isK23Occ y with
       | «false» => rfl
-      | «true» => exact absurd hBS ((hInv.hist_ok y (List.mem_of_getElem? hyj)).2.2.2 h p k' m' hAccY)
+      | «true» => exact absurd hBS (((hInv.hist_ok y (List.mem_of_getElem? hyj)).2.2.2 h).1 p k' m' hAccY)
     obtain ⟨r1, _, hxP, hxSp, _⟩ := ((hInv.hist_ok x (List.mem_of_getElem? hxi)).2.2.1 hNotK23X).2.1 p k m hAccX
     obtain ⟨r2, _, hyP, hySp, _⟩ := ((hInv.hist_ok y (List.mem_of_getElem? hyj)).2.2.1 hNotK23Y).2.1 p k' m' hAccY
     have hrEq : r1 = r2 := Space.global.inj (hxSp.symm.trans hySp)
@@ -5300,17 +5272,21 @@ private theorem cachedExtMetadataG_withPayloadH (E : ExtendedDispatchParams)
 /-- UNSIGNED (`#2600` §5 items 1(i), 2, 3, 6, 8 + `#2964` F1, F2, F3). **Headline Unbroken
 All-Launch 2-Iteration Raw-Int32 End-to-End Completion Theorem:**
 from `σ₀` with `K24BarrierCounting E.numRanks σ₀` and `K24BarrierHeadroom E.numRanks (k + 4) σ₀`,
-constructs complete, race-free, fault-free concurrent runs across ALL NINE S4 launches:
+existentially constructs complete, race-free, fault-free concurrent runs across ALL NINE
+hand-written (H-layer) S4 launches (an existential composition, not the universal "for every
+schedule" acceptance of `#2600` item 2.7):
 - **Iteration 1:** `k22MultiRankLaunch` → `memRoutedExtK23WithBarrierLaunch` (`+1`: `k + 4 → k + 3`)
   → `rowMajorSHDispatchLaunch` → `applyLocalExpertsExt` → `inPlaceExtK27Launch` (`+1`: `k + 3 → k + 2`)
   → `generalCombineS4Launch`
-- **Transition:** `resetK28GeneralSharedMem` → **`k24Int32OptionALaunch`** (real concurrent S4 launch!
-  writes raw `.of .int 0` to all `4 * C * N` row-major control cells, steps `+1`: `k + 2 → k + 1`,
-  and inhabits `K24WrapPostContract`)
-- **Iteration 2:** **`k24RawPullback`** (ZERO `ctrlNat` state conversion — raw `.of .int 0` preserved!)
-  → **`rowMajorSHCachedDispatchLaunch`** (running DIRECTLY on raw `.of .int 0` via §5 item 1(i)!)
+- **Transition:** `resetK28GeneralSharedMem` → **`k24Int32OptionALaunch`** (hand-written concurrent S4
+  launch writing raw `.of .int 0` to all `4 * C * N` row-major control cells, stepping `+1`:
+  `k + 2 → k + 1`, and inhabiting `K24WrapPostContract`)
+- **Iteration 2:** **`k24RawPullback`** (address pull-back without `ctrlNat` value conversion — raw
+  `.of .int 0` preserved)
+  → **`rowMajorSHCachedDispatchLaunch`** (hand launch running directly on raw `.of .int 0` via §5
+  item 1(i))
   → `applyLocalExpertsExt` → `inPlaceExtK27Launch` (`+1`: `k + 1 → k`) → `generalCombineS4Launch`
-  = exact `moeCombine` / `topkExpertEvalExt` on any fresh second-iteration payload AND carried
+  = exact `moeCombine` / `topkExpertEvalExt` on that run's fresh second-iteration payload AND carried
   `K24BarrierHeadroom E.numRanks k f28_2.mem`! -/
 theorem deepep_allLaunch_twoIter_rawInt0_chain_completes
     (E : ExtendedDispatchParams)
