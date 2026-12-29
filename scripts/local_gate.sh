@@ -555,6 +555,7 @@ else
              "lake build tests.lean.TileScaleNestedLaunchAt"
              "lake build tests.lean.TileScaleBoundConsts"
              "lake build tests.lean.TileScaleBoundDynamic"
+             "lake build tests.lean.TileScaleBoundRanks"
              "lake build tests.lean.TileScaleCursorLoop"
              "lake build tests.lean.TileScaleVectorizedDesugar"
              "lake build tests.lean.TileScaleLaunchP3P5"
