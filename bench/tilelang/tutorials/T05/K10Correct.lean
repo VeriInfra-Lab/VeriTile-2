@@ -776,8 +776,52 @@ private theorem stmtsFx_cons_eval {ctx : Worker} {lib : Ops.Library} {s : Statem
     (Exec.stmtsFx ctx (s :: ss) lib).writes f =
       (Exec.stmtFx ctx s lib).writes f ∪ (Exec.stmtsFx ctx ss lib).writes g ∧
     (Exec.stmtsFx ctx (s :: ss) lib).reads f =
-      (Exec.stmtFx ctx s lib).reads f ∪ (Exec.stmtsFx ctx ss lib).reads g :=
-  fx_seq_eval hS hSS
+      (Exec.stmtFx ctx s lib).reads f ∪ (Exec.stmtsFx ctx ss lib).reads g := by
+  rw [Exec.stmtsFx.eq_def]
+  exact fx_seq_eval hS hSS
+
+private theorem stmtsFx_cons_step {ctx : Worker} {lib : Ops.Library} {s : Statement}
+    {ss : List Statement} {f g h : Expr.Frame} {W1 W2 R1 R2 : Set Addr}
+    (hS : (Exec.stmtFx ctx s lib).run f = .ok g ∧
+          (Exec.stmtFx ctx s lib).writes f = W1 ∧
+          (Exec.stmtFx ctx s lib).reads f = R1)
+    (hSS : (Exec.stmtsFx ctx ss lib).run g = .ok h ∧
+           (Exec.stmtsFx ctx ss lib).writes g = W2 ∧
+           (Exec.stmtsFx ctx ss lib).reads g = R2) :
+    (Exec.stmtsFx ctx (s :: ss) lib).run f = .ok h ∧
+    (Exec.stmtsFx ctx (s :: ss) lib).writes f = W1 ∪ W2 ∧
+    (Exec.stmtsFx ctx (s :: ss) lib).reads f = R1 ∪ R2 := by
+  have h0 := stmtsFx_cons_eval hS.1 hSS.1
+  exact ⟨h0.1, h0.2.1.trans (by rw [hS.2.1, hSS.2.1]), h0.2.2.trans (by rw [hS.2.2, hSS.2.2])⟩
+
+private theorem stmtsFx_cons_pure {ctx : Worker} {lib : Ops.Library} {s : Statement}
+    {ss : List Statement} {f g h : Expr.Frame} {W R : Set Addr}
+    (hS : (Exec.stmtFx ctx s lib).run f = .ok g ∧
+          (Exec.stmtFx ctx s lib).writes f = ∅ ∧
+          (Exec.stmtFx ctx s lib).reads f = ∅)
+    (hSS : (Exec.stmtsFx ctx ss lib).run g = .ok h ∧
+           (Exec.stmtsFx ctx ss lib).writes g = W ∧
+           (Exec.stmtsFx ctx ss lib).reads g = R) :
+    (Exec.stmtsFx ctx (s :: ss) lib).run f = .ok h ∧
+    (Exec.stmtsFx ctx (s :: ss) lib).writes f = W ∧
+    (Exec.stmtsFx ctx (s :: ss) lib).reads f = R := by
+  have h0 := stmtsFx_cons_step hS hSS
+  exact ⟨h0.1, h0.2.1.trans (Set.empty_union W), h0.2.2.trans (Set.empty_union R)⟩
+
+private theorem stmtsFx_singleton {ctx : Worker} {lib : Ops.Library} {s : Statement}
+    {f g : Expr.Frame} {W R : Set Addr}
+    (hS : (Exec.stmtFx ctx s lib).run f = .ok g ∧
+          (Exec.stmtFx ctx s lib).writes f = W ∧
+          (Exec.stmtFx ctx s lib).reads f = R) :
+    (Exec.stmtsFx ctx [s] lib).run f = .ok g ∧
+    (Exec.stmtsFx ctx [s] lib).writes f = W ∧
+    (Exec.stmtsFx ctx [s] lib).reads f = R := by
+  have hnil : (Exec.stmtsFx ctx [] lib).run g = .ok g ∧
+      (Exec.stmtsFx ctx [] lib).writes g = ∅ ∧
+      (Exec.stmtsFx ctx [] lib).reads g = ∅ := by
+    rw [Exec.stmtsFx.eq_def]; exact ⟨rfl, rfl, rfl⟩
+  have h0 := stmtsFx_cons_step hS hnil
+  exact ⟨h0.1, h0.2.1.trans (Set.union_empty W), h0.2.2.trans (Set.union_empty R)⟩
 
 private theorem putCell_idem (s : DistState) (p : Addr) (a b : MemCell) :
     (s.putCell p a).putCell p b = s.putCell p b := by
@@ -886,6 +930,25 @@ private theorem stmtFx_loop (ctx : Worker) (bs : List Name) (iter : Name) (args 
           Fx.iter (fun b => Fx.scope b (Exec.stmtsFx ctx code lib)) plan
       | .error e => Fx.fail e := by
   rw [Exec.stmtFx.eq_def]; rfl
+
+private theorem stmtFx_loop_single {ctx : Worker} {bs : List Name} {iter : Name}
+    {args : List Argument} {code : List Statement} {lib : Ops.Library}
+    {l : LoopForm} {f g : Expr.Frame} {b : List (Name × Expr.Scalar)} {W R : Set Addr}
+    (hform : (Statement.loop bs iter args code).loopForm = .ok l)
+    (hplan : Exec.loopPlan f l = .ok [b]) (hpr : Exec.planReads f l = ∅)
+    (hbody : (Fx.scope b (Exec.stmtsFx ctx code lib)).run f = .ok g ∧
+             (Fx.scope b (Exec.stmtsFx ctx code lib)).writes f = W ∧
+             (Fx.scope b (Exec.stmtsFx ctx code lib)).reads f = R) :
+    (Exec.stmtFx ctx (.loop bs iter args code) lib).run f = .ok g ∧
+    (Exec.stmtFx ctx (.loop bs iter args code) lib).writes f = W ∧
+    (Exec.stmtFx ctx (.loop bs iter args code) lib).reads f = R := by
+  have hseq := fx_seq_eval hbody.1 (rfl : Fx.ok.run g = .ok g)
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [stmtFx_loop, hform, Fx.cond, hplan, bind, Except.bind, Fx.iter, hseq.1]
+  · simp only [stmtFx_loop, hform, Fx.cond, hplan, Fx.iter, hseq.2.1, hbody.2.1]
+    exact Set.union_empty W
+  · simp only [stmtFx_loop, hform, Fx.cond, hplan, hpr, Fx.iter, hseq.2.2, hbody.2.2]
+    rw [Set.empty_union]; exact Set.union_empty R
 
 private theorem stmtsFx_nil (ctx : Worker) (lib : Ops.Library) :
     Exec.stmtsFx ctx [] lib = Fx.ok := by
@@ -1100,6 +1163,18 @@ private theorem k10_accum_store_eval (ctx : Worker) (lib : Ops.Library)
       Set.empty_union, Set.union_empty]
     ext x; simp [Set.mem_insert_iff, Set.mem_singleton_iff, or_comm]
 
+private theorem fx_scope_eval (bs : List (Name × Expr.Scalar)) (fx : Fx) (f g0 : Expr.Frame)
+    {g : Expr.Frame} {W R : Set Addr}
+    (hg0 : { f with names := bs ++ f.names, fixed := bs.map Prod.fst ++ f.fixed } = g0)
+    (hrun : fx.run g0 = .ok g) (hwr : fx.writes g0 = W) (hrd : fx.reads g0 = R) :
+    (Fx.scope bs fx).run f = .ok { f with memory := g.memory } ∧
+    (Fx.scope bs fx).writes f = W ∧
+    (Fx.scope bs fx).reads f = R := by
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [Fx.scope, Exec.iteration, hg0, hrun, bind, Except.bind, pure, Except.pure]
+  · simp only [Fx.scope, hg0, hwr]
+  · simp only [Fx.scope, hg0, hrd]
+
 private theorem k10_outer_loopPlan (f : Expr.Frame) (tx : Nat) (ht : tx < 2)
     (htxL : f.names.lookup `tx = some (.integer tx))
     (hfix : f.fixed.contains `elem = Bool.false) (body : List Statement) :
@@ -1124,7 +1199,7 @@ private theorem k10_outer_loopPlan (f : Expr.Frame) (tx : Nat) (ht : tx < 2)
     · simp only [List.range_succ, List.range_zero, List.nil_append, List.flatMap_cons,
         List.flatMap_nil, List.append_nil, List.map_cons, List.map_nil, Nat.cast_zero,
         Int.mul_zero, Int.add_zero]
-  · rename_i hneg; exact absurd (by decide) hneg
+  · rename_i hneg; exact absurd (by simp) hneg
 
 private theorem k10_outer_planReads (f : Expr.Frame) (body : List Statement) :
     Exec.planReads f ⟨.serial, [⟨`elem, .ident `tx, k10TileElems, .integer 2⟩], body⟩ = ∅ := by
@@ -1167,7 +1242,7 @@ private theorem k10_exec_elemBody (ctx : Worker) (halloc : ctx.allocs = []) (lib
          (`tx, .integer tx) :: (`rank, .integer r) :: (`pid, .integer pid) ::
          (`c_buf, .region ⟨cAddr r 0, Expr.denseAxes [6, 2], .int, Bool.false⟩) ::
          (`out_buf, .region ⟨outAddr r 0, Expr.denseAxes [2, 2], .int, Bool.false⟩) :: [],
-       [`pid, `c_buf, `out_buf], none⟩
+       [`c_buf, `out_buf, `pid], none⟩
     let resVal := if loopEnd = 2 then v0 + v1 else v0 + v1 + v2
     (Fx.scope [(`elem, .integer tx)] (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib)).run f5 =
       .ok { f5 with memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal) } ∧
@@ -1400,50 +1475,41 @@ private theorem k10_exec_elemBody (ctx : Worker) (halloc : ctx.allocs = []) (lib
         · exact Or.inl rfl
         · exact Or.inr (Or.inr rfl)
         · exact Or.inr (Or.inl rfl)
-  have he7 := stmtsFx_cons_eval (ss := []) hInner.1 (by rw [stmtsFx_nil]; rfl)
-  have he6 := stmtsFx_cons_eval hg6.1 he7.1
-  have he5 := stmtsFx_cons_eval hg5.1 he6.1
-  have he4 := stmtsFx_cons_eval hg4.1 he5.1
-  have he3 := stmtsFx_cons_eval hg3.1 he4.1
-  have he2 := stmtsFx_cons_eval hg2.1 he3.1
-  have he1 := stmtsFx_cons_eval hg1.1 he2.1
-  refine ⟨?_, ?_, ?_⟩
-  · have hrun : (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib).run g0 =
-        .ok { g5 with memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal) } := he1.1
-    simp only [Fx.scope, Exec.iteration, List.cons_append, List.nil_append,
-      List.map_cons, List.map_nil, bind, Except.bind, pure, Except.pure]
-    change (match (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib).run g0 with
-      | .error e => .error e
-      | .ok after => .ok { f5 with memory := after.memory }) = _
-    rw [hrun]
-  · simp only [Fx.scope, List.cons_append, List.nil_append, List.map_cons, List.map_nil]
-    change (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib).writes g0 = _
-    dsimp only [k10ElemBody]
-    rw [he1.2.1, he2.2.1, he3.2.1, he4.2.1, he5.2.1, he6.2.1, he7.2.1,
-      hg1.2.1, hg2.2.1, hg3.2.1, hg4.2.1, hg5.2.1, hg6.2.1]
-    change ∅ ∪ (∅ ∪ (∅ ∪ (∅ ∪ (∅ ∪ ({outAddr r (tm * 2 + tx)} ∪
-      ((Exec.stmtFx ctx innerLoop lib).writes g6 ∪ (Exec.stmtsFx ctx [] lib).writes _)))))) = _
-    rw [hInner.2.1, stmtsFx_nil]
-    simp [Fx.ok]
-  · intro q hq
-    simp only [Fx.scope, List.cons_append, List.nil_append, List.map_cons, List.map_nil] at hq
-    change q ∈ (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib).reads g0 at hq
-    dsimp only [k10ElemBody] at hq
-    rw [he1.2.2, he2.2.2, he3.2.2, he4.2.2, he5.2.2, he6.2.2, he7.2.2,
-      hg1.2.2, hg2.2.2, hg3.2.2, hg4.2.2, hg5.2.2, hg6.2.2, stmtsFx_nil] at hq
-    simp only [Fx.ok, Set.empty_union, Set.union_empty,
-      Set.mem_union, Set.mem_singleton_iff] at hq
-    rcases hq with rfl | hq
-    · exact Or.inl rfl
-    · rcases hInner.2.2 q hq with h | h | h
-      · exact Or.inr (Or.inl h)
-      · exact Or.inr (Or.inr (Or.inl h))
-      · exact Or.inr (Or.inr (Or.inr h))
+  have helem : k10ElemBody loopEnd curRankExpr =
+      [.assign (.variable `local_m) (.binary .floorDiv (.ident `elem) (.integer 2)),
+       .assign (.variable `local_n) (.binary .mod (.ident `elem) (.integer 2)),
+       .assign (.variable `row) (.binary .add (.binary .mul (.ident `tile_m) (.integer 1)) (.ident `local_m)),
+       .assign (.variable `col) (.binary .add (.binary .mul (.ident `tile_n) (.integer 2)) (.ident `local_n)),
+       .assign (.variable `cur_rank) (.binary .mod (.binary .add (.ident `begin_idx) (.integer 1)) (.integer 3)),
+       .assign (.index `out_buf [.atIndex (.ident `row), .atIndex (.ident `col)])
+         (.index `c_buf [.atIndex (.binary .add (.binary .mul (.ident `cur_rank) (.integer 2)) (.ident `row)),
+                         .atIndex (.ident `col)]),
+       innerLoop] := rfl
+  have he7 := stmtsFx_singleton (W := {outAddr r (tm * 2 + tx)})
+    (R := (Exec.stmtFx ctx innerLoop lib).reads g6) ⟨hInner.1, hInner.2.1, rfl⟩
+  have he6 := stmtsFx_cons_step hg6 he7
+  have he1 := stmtsFx_cons_pure hg1 (stmtsFx_cons_pure hg2
+    (stmtsFx_cons_pure hg3 (stmtsFx_cons_pure hg4 (stmtsFx_cons_pure hg5 he6))))
+  have hsc := fx_scope_eval [(`elem, .integer tx)] (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib) f5 g0
+    (W := {outAddr r (tm * 2 + tx)})
+    (R := {cAddr r (s0 * 4 + tm * 2 + tx)} ∪ (Exec.stmtFx ctx innerLoop lib).reads g6)
+    rfl
+    (by rw [helem]; exact he1.1)
+    (by rw [helem]; exact he1.2.1.trans (Set.union_self _))
+    (by rw [helem]; exact he1.2.2)
+  refine ⟨hsc.1, hsc.2.1, fun q hq => ?_⟩
+  rw [hsc.2.2] at hq
+  rcases hq with h1 | hq
+  · rw [Set.mem_singleton_iff] at h1; exact Or.inl h1
+  · rcases hInner.2.2 q hq with h | h | h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr h))
 
 /-- Unified fast evaluator for any K10 template (`k10Spec`, `k10SpecDropIter`, `k10SpecWrongRing`,
 `k10SpecCollideTile`) in linear time with zero exponential `simp` expansion. -/
 private theorem k10_exec_template (ctx : Worker) (halloc : ctx.allocs = []) (lib : Ops.Library) (σ : DistState)
-    (r pid tx tm : Nat) (hr : r < 3) (hp : pid < 2) (ht : tx < 2) (htm : tm < 2)
+    (r pid tx tm : Nat) (hr : r < 3) (_hp : pid < 2) (ht : tx < 2) (htm : tm < 2)
     (tileMExpr : Value)
     (htmEval : ∀ (f : Expr.Frame),
       f.names = [(`tx, .integer tx), (`rank, .integer r), (`pid, .integer pid),
@@ -1476,16 +1542,15 @@ private theorem k10_exec_template (ctx : Worker) (halloc : ctx.allocs = []) (lib
       q = cAddr r (s2 * 4 + tm * 2 + tx) ∨
       q = outAddr r (tm * 2 + tx)) := by
   intro cur resVal
-  set f0 := cur.frame σ
-  let f1 : Expr.Frame := { f0 with names := (`rank, .integer r) :: f0.names }
+  let f1 : Expr.Frame := { cur.frame σ with names := (`rank, .integer r) :: (cur.frame σ).names }
   let f2 : Expr.Frame := { f1 with names := (`tx, .integer tx) :: f1.names }
   let f3 : Expr.Frame := { f2 with names := (`tile_m, .integer tm) :: f2.names }
   let f4 : Expr.Frame := { f3 with names := (`tile_n, .integer 0) :: f3.names }
   let f5 : Expr.Frame := { f4 with names := (`begin_idx, .integer r) :: f4.names }
-  have hs1_run : (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).run f0 = .ok f1 ∧
-      (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).writes f0 = ∅ ∧
-      (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).reads f0 = ∅ :=
-    assign_int_ok halloc (eval_int_ok (by omega)) (evalReads_int f0 r) rfl (Or.inl rfl)
+  have hs1_run : (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).run (cur.frame σ) = .ok f1 ∧
+      (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).writes (cur.frame σ) = ∅ ∧
+      (Exec.stmtFx ctx (.assign (.variable `rank) (.integer r)) lib).reads (cur.frame σ) = ∅ :=
+    assign_int_ok halloc (eval_int_ok (by omega)) (evalReads_int (cur.frame σ) r) rfl (Or.inl rfl)
   have hs2_run : (Exec.stmtFx ctx (.assign (.variable `tx) (.integer tx)) lib).run f1 = .ok f2 ∧
       (Exec.stmtFx ctx (.assign (.variable `tx) (.integer tx)) lib).writes f1 = ∅ ∧
       (Exec.stmtFx ctx (.assign (.variable `tx) (.integer tx)) lib).reads f1 = ∅ :=
@@ -1520,40 +1585,53 @@ private theorem k10_exec_template (ctx : Worker) (halloc : ctx.allocs = []) (lib
     exact assign_int_ok halloc he (by simp only [evalReads_bin, evalReads_ident, evalReads_int, Set.empty_union]) rfl (Or.inl rfl)
   have hElem := k10_exec_elemBody ctx halloc lib σ r pid tx tm hr ht htm loopEnd hloop
     curRankExpr s1 s2 hs1 hs2 hcrEval v0 v1 v2 hv0 hv1 hv2 hcell0 hcell1 hcell2
+  have hf5eq : f5 =
+      ⟨σ,
+       (`begin_idx, .integer r) :: (`tile_n, .integer 0) :: (`tile_m, .integer tm) ::
+         (`tx, .integer tx) :: (`rank, .integer r) :: (`pid, .integer pid) ::
+         (`c_buf, .region ⟨cAddr r 0, Expr.denseAxes [6, 2], .int, Bool.false⟩) ::
+         (`out_buf, .region ⟨outAddr r 0, Expr.denseAxes [2, 2], .int, Bool.false⟩) :: [],
+       [`c_buf, `out_buf, `pid], none⟩ := rfl
   let outerLoop : Statement :=
     .loop [`elem] `T.serial [.pos (.ident `tx), .pos k10TileElems, .pos (.integer 2)] (k10ElemBody loopEnd curRankExpr)
   have hOForm : outerLoop.loopForm =
       .ok ⟨.serial, [⟨`elem, .ident `tx, k10TileElems, .integer 2⟩], k10ElemBody loopEnd curRankExpr⟩ := rfl
   have hOPlan := k10_outer_loopPlan f5 tx ht rfl rfl (k10ElemBody loopEnd curRankExpr)
   have hOPr := k10_outer_planReads f5 (k10ElemBody loopEnd curRankExpr)
-  have hOIterSeq := fx_seq_eval hElem.1 (rfl : Fx.ok.run _ = .ok _)
-  have hOLoopRun : (Exec.stmtFx ctx outerLoop lib).run f5 =
-      .ok { f5 with memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal) } := by
-    simp only [outerLoop, stmtFx_loop, hOForm, Fx.cond, hOPlan, bind, Except.bind, Fx.iter, hOIterSeq.1]
-  have ht6 := stmtsFx_cons_eval (ss := []) hOLoopRun (by rw [stmtsFx_nil]; rfl)
-  have ht5 := stmtsFx_cons_eval hs5_run.1 ht6.1
-  have ht4 := stmtsFx_cons_eval hs4_run.1 ht5.1
-  have ht3 := stmtsFx_cons_eval hs3_run.1 ht4.1
-  have ht2 := stmtsFx_cons_eval hs2_run.1 ht3.1
-  have ht1 := stmtsFx_cons_eval hs1_run.1 ht2.1
+  have hElem' :
+      (Fx.scope [(`elem, .integer tx)] (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib)).run f5 =
+        .ok { f5 with memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal) } ∧
+      (Fx.scope [(`elem, .integer tx)] (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib)).writes f5 =
+        {outAddr r (tm * 2 + tx)} ∧
+      (∀ q ∈ (Fx.scope [(`elem, .integer tx)] (Exec.stmtsFx ctx (k10ElemBody loopEnd curRankExpr) lib)).reads f5,
+        q = cAddr r (((r + 1) % 3) * 4 + tm * 2 + tx) ∨
+        q = cAddr r (s1 * 4 + tm * 2 + tx) ∨
+        q = cAddr r (s2 * 4 + tm * 2 + tx) ∨
+        q = outAddr r (tm * 2 + tx)) := by
+    rw [hf5eq]; exact hElem
+  have hOLoop := stmtFx_loop_single hOForm hOPlan hOPr ⟨hElem'.1, hElem'.2.1, rfl⟩
+  have ht6 := stmtsFx_singleton hOLoop
+  have ht1 := stmtsFx_cons_pure hs1_run (stmtsFx_cons_pure hs2_run
+    (stmtsFx_cons_pure hs3_run (stmtsFx_cons_pure hs4_run (stmtsFx_cons_pure hs5_run ht6))))
+  have htodo : cur.todo =
+      [.assign (.variable `rank) (.integer r),
+       .assign (.variable `tx) (.integer tx),
+       .assign (.variable `tile_m) tileMExpr,
+       .assign (.variable `tile_n) (.binary .mod (.ident `pid) k10NumTilesN),
+       .assign (.variable `begin_idx) (.binary .mod (.binary .add (.ident `rank) (.integer 0)) (.integer 3)),
+       outerLoop] := rfl
+  have hresEq : { f5 with memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal) } =
+      { cur.frame σ with
+        memory := σ.putCell (outAddr r (tm * 2 + tx)) (.of .int resVal)
+        names := (`begin_idx, .integer r) :: (`tile_n, .integer 0) ::
+          (`tile_m, .integer tm) :: (`tx, .integer tx) :: (`rank, .integer r) ::
+          (cur.frame σ).names } := rfl
   refine ⟨?_, ?_, ?_⟩
-  · exact ht1.1
-  · change (Exec.stmtsFx ctx (k10CodeTemplate r tx tileMExpr loopEnd curRankExpr) lib).writes f0 = _
-    dsimp only [k10CodeTemplate]
-    rw [ht1.2.1, ht2.2.1, ht3.2.1, ht4.2.1, ht5.2.1, ht6.2.1,
-      hs1_run.2.1, hs2_run.2.1, hs3_run.2.1, hs4_run.2.1, hs5_run.2.1]
-    simp only [outerLoop, stmtFx_loop, hOForm, Fx.cond, hOPlan, Fx.iter]
-    rw [hOIterSeq.2.1, hElem.2.1, stmtsFx_nil]
-    simp only [Fx.ok, Set.empty_union, Set.union_empty]
+  · rw [htodo, ← hresEq]; exact ht1.1
+  · rw [htodo]; exact ht1.2.1
   · intro q hq
-    change q ∈ (Exec.stmtsFx ctx (k10CodeTemplate r tx tileMExpr loopEnd curRankExpr) lib).reads f0 at hq
-    dsimp only [k10CodeTemplate] at hq
-    rw [ht1.2.2, ht2.2.2, ht3.2.2, ht4.2.2, ht5.2.2, ht6.2.2,
-      hs1_run.2.2, hs2_run.2.2, hs3_run.2.2, hs4_run.2.2, hs5_run.2.2] at hq
-    simp only [outerLoop, stmtFx_loop, hOForm, Fx.cond, hOPlan, hOPr, Fx.iter] at hq
-    rw [hOIterSeq.2.2, stmtsFx_nil] at hq
-    simp only [Fx.ok, Set.empty_union, Set.union_empty] at hq
-    exact hElem.2.2 q hq
+    rw [htodo, ht1.2.2] at hq
+    exact hElem'.2.2 q hq
 
 /-! ## 5. Symbolic `K10Pre`, Segment Evaluation, Safety, Postcondition, and Completion -/
 
