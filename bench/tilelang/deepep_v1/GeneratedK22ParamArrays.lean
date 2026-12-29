@@ -54,7 +54,7 @@ theorem prefix_frame (tk : Input) (env : Launch Unit)
   rintro (⟨e, he⟩ | ⟨d, hd⟩ | ⟨t, d, h⟩)
   · exact outside _ (.inr (.inr (.inl ⟨e, e.isLt, rfl⟩))) he
   · exact outside _ (.inr (.inr (.inr (.inl ⟨d, d.isLt, rfl⟩)))) hd
-  · exact outside _ (.inr (.inr (.inr (.inr ⟨t, d, t.isLt, d.isLt, rfl⟩))))
+  · exact outside _ (GeneratedK22DrfTransfer.isK22Written_tok _ _ t.isLt d.isLt)
       (h.trans (k22φ_tok _ _ _ _).symm)
 
 theorem complete_result (tk : Input) (env : Launch Unit)
