@@ -3,7 +3,45 @@ import bench.tilelang.deepep_v1.GeneratedK23Drf
 
 /-! # #2597 K23, round 91G: whole-history race freedom of the generated K23 launch
 
-DOCPLACEHOLDER
+UNSIGNED, CANDIDATE, NO CLAIM. Every declaration here is new; no earlier statement, signed text,
+frozen definition, ledger value or limits state changes. It imports 89B's round 98
+(`GeneratedK23TailDrf9`) and round 90G (`GeneratedK23Drf`).
+
+**The result.** `genK23DR2_drf`: the generated K23 launch is `DRF` from every initial memory in the
+int32 range (the shape of K22's `k22_generated_drf_closed`), under the launch sizes, the fill plan,
+the input range, the named barrier rosters `K23Roster` and the named configuration premise
+`K23RanksLe128` (`N ≤ 128`). `K23Ph0` is not a premise, and neither are round 96's
+`K23PlainFoot`/`K23Foot1` or round 98's `K23OwnOK`: the phase obligation the DRF uses, `K23Ph0R`, is
+proved (`genK23_ph0R`). `genK23DR2_drf_witness` meets every premise at two ranks.
+
+**Part 1, the strong walk.** `k23PlainB2 sig l`: every statement of `l`, at every depth, is plain
+(`k23PlainS`) and is a site of `sig` or has its own names in `k23S1` (stores) and `k23N2` (loads),
+where `k23N2` is `k23N1` without `per_expert_buffer` and `barrier_signal`. `genK23_walkPh2` is a
+copy of round 96's `genK23_walkPh` with `k23PlainB2 p.signals p.code` in place of `k23PlainB p.code`:
+every check is evaluated on the concrete code of the walk (`rfl`), so this is a property of the
+generated code at every cursor the walk reaches, not a premise.
+
+**Part 2, the footprints without `barrier_signal`.**
+- `genK23_plainFoot2`: a strong-plain cursor touches local cells and loads of
+  `num_tokens_per_rank`/`num_tokens_per_expert` only (98B's prefix-only walk footprints with the
+  alias invariant `genK23_start_SH2` for `k23N2`).
+- `genK23_foot1T`: the `DD:73`–`DD:86` segment touches no `barrier_signal` cell (copies of 97B's
+  `DD:73`–`DD:86` lemmas with `k23Rd1T`, where `per_expert_buffer` replaces `k23RO`).
+- `genK23_foot2T`: the `DD:91`–`DD:97` segment touches no `barrier_signal` cell.
+
+**Part 3, (i) and (ii).** `genK23_cfg2` (a copy of `genK23_ph0CR` on the strong walk) gives, at a
+ready CTA 0 thread, the clause of `K23Ph0CR` and the order clause `K23Ord`. `genK23_ord` moves it to
+the run's history: every access of a CTA 0 segment of thread `t` of rank `r` at position `n` is
+local, or (i) not to `barrier_signal`, and (ii) to `per_rank_buffer`/`per_expert_buffer` only if
+the thread's patched `74` return (half 1) is at a position below `n`. Phase-2 segments get half 1
+from their own trace `k23Own4 = k23Own3 ++ k23Seg87`: the patched `74` return comes before the
+`DD:87` return.
+
+**Part 4, the event pairs.** `genK23DR2_segEv`: a CTA 0 segment and an event touching one cell are
+ordered from the event to the segment, by (i), (ii), `K23Ph0R` (the cell is on the segment's rank)
+and 89E's acquire fold `genK23J_fold74` (premise `N ≤ 128`). `genK23DR2_noRace` puts it together
+with `genK23_noRace_allR` (segment pairs), 90G's `genK23DR_noRace_ev` (event pairs) and
+`genK23DR_noRace_bEv` (CTA `bx ≥ 1` segments).
 -/
 
 set_option linter.unusedSimpArgs false
@@ -856,6 +894,258 @@ theorem genK23_ord {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E 
 end Link
 
 
-#print axioms genK23_ord
-#print axioms genK23_walkPh2
+
+/-! ## Part 4: the event pairs, the premise `N ≤ 128` and the whole-history DRF -/
+
+/-- **Named configuration premise `K23RanksLe128`** (round 91G). The number of ranks is at most the
+`128` threads of CTA 0 (`DD:30`, `threads = 128`): the patched `73` acquire of rank `s` is made by
+CTA 0 thread `s` (89E's acquire fold `genK23J_fold74`, premise `h128`). `K23Sizes` does not give it.
+
+Limits-row draft (K23, configuration): "K23 DRF holds for `num_ranks ≤ 128`. The source's host side
+allows at most 8 ranks (`buffer.py:57` at the pinned `9ba8a605`, recorded in `DeepEPInventory.md`
+and `REPORT.md` (i)), so every supported configuration meets it. For `num_ranks > 128`, ranks
+`s ≥ 128` have no CTA 0 thread `s` to make the patched `73` acquire load of `barrier_signal[s]`;
+whether the acquire fold then fails is a candidate gap, not confirmed, and outside the source's
+supported range." -/
+def K23RanksLe128 (N : Nat) : Prop := N ≤ 128
+
+/-- Round 91G. **A plain store of an event of `k23Own5` is the event `.access .store p .plain`.** -/
+theorem k23DR2_own5_store {N E r t : Nat} {y : Agent × Event} (hy : y ∈ k23Own5 N E r t) {p : Addr}
+    (hk : (AccessKind.store, p, Dist.Mode.plain) ∈ y.2.accesses) : y.2 = .access .store p .plain := by
+  suffices H : ∀ y ∈ k23Own5 N E r t, ∀ p, (AccessKind.store, p, Dist.Mode.plain) ∈ y.2.accesses →
+      y.2 = .access .store p .plain from H y hy p hk
+  rw [k23I_own5_eq]
+  unfold k23Mid k23Sync3 k23Seg87 k23Seg99 k23IArr k23IRet1
+  by_cases h : t < N <;>
+  simp only [h, ↓reduceIte, List.forall_mem_append, List.forall_mem_cons, List.forall_mem_map,
+    List.mem_range, List.forall_mem_nil, k23DR_bcHalf_acc, k23DR_scHalf_acc, List.not_mem_nil,
+    IsEmpty.forall_iff, implies_true, and_true, true_and] <;>
+  and_intros <;>
+  first
+    | (intro p hk
+       simp [ld72Ev, Event.accesses] at hk
+       done)
+    | (intro p hk
+       rw [k23I2_rel_word] at hk
+       simp [Event.accesses, Bump.accesses] at hk
+       )
+    | (intro p hk
+       simp [Event.accesses] at hk
+       subst hk
+       rfl)
+    | (intro v hv p hk
+       simp [st68Tr, Event.accesses] at hk
+       subst hk
+       rfl)
+
+/-- CANDIDATE (round 91G). **A plain store of an event occurrence is the event `.access .store p
+.plain` of a CTA 0 thread `(r, t)`, and `K23DRAcc` holds of it** (as `genK23DR_evAcc`). -/
+theorem genK23DR2_evStore (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {n : Nat} {o : Occurrence} (hn : f.history[n]? = some o)
+    (hseg : ∀ a rd wr, o ≠ .segment a rd wr) {p : Addr} (hacc : o.access p .store .plain) :
+    ∃ r t, r < N ∧ t < 128 ∧
+      (f.history[n]? >>= Occurrence.event?) = some (genAgent r 0 t, .access .store p .plain) ∧
+      K23DRAcc N E r t .store p .plain := by
+  have ho := List.mem_of_getElem? hn
+  cases o with
+  | segment a rd wr => exact absurd rfl (hseg a rd wr)
+  | delivered a t v => exact absurd rfl (genK23_noDelivered plan env σ₀ hN run _ ho a t v)
+  | issued a e =>
+    have hy : (e.actor, e.event) ∈ f.trace := List.mem_filterMap.2 ⟨_, ho, rfl⟩
+    obtain ⟨r', bx', t', hr', hbx', ht', hy1⟩ := genK23_trace_agent plan env σ₀ hN run _ hy
+    have hyo : (e.actor, e.event) ∈ ownOf (genAgent r' bx' t') f.trace :=
+      List.mem_filter.2 ⟨hy, decide_eq_true hy1⟩
+    have hacc' : (AccessKind.store, p, Dist.Mode.plain) ∈ e.event.accesses := hacc
+    rcases Nat.eq_zero_or_pos bx' with h0 | hpos
+    · subst h0
+      have hl := genK23_cta0_link5 plan env σ₀ hS hP hr' ht' hNE
+        (genK23_hG_range_closed plan env σ₀ hN hS hP hNE hR r' t' hr' ht') run
+      have ha : e.actor = genAgent r' 0 t' := hy1
+      refine ⟨r', t', hr', ht', ?_, k23DR_own5_acc (hl.subset hyo) hacc'⟩
+      rw [hn]
+      show some (e.actor, e.event) = _
+      rw [ha, show e.event = _ from k23DR2_own5_store (hl.subset hyo) hacc']
+    · exfalso
+      rcases mem_k23SegB ((hlink r' bx' t' hr' hpos hbx' ht').subset hyo) with e' | e' <;>
+      · simp only [Prod.mk.injEq] at e'
+        rw [e'.2, k23DR_scHalf_acc] at hacc'
+        simp at hacc'
+
+section Top
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE (round 91G). **A CTA 0 segment and an event occurrence that touch one cell are
+ordered from the event to the segment**, in every run from the int32 range, under `K23Roster` and
+`K23RanksLe128`. By `genK23_ord`, the cell is no `barrier_signal` cell and, being an event's cell
+(`genK23DR_evAcc`), it is a `DD:66`/`DD:68` plain store cell of the rank `r` of the segment
+(`K23Ph0R`), whose thread `t` has returned from the patched `74` before the segment; 89E's acquire
+fold `genK23J_fold74` orders the store before the segment. -/
+theorem genK23DR2_segEv {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    (h128 : K23RanksLe128 N) {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    {ns ne r t : Nat} {os oe : Occurrence} {p : Addr} {ks ke : AccessKind} {ms me : Dist.Mode}
+    (hr : r < N) (ht : t < 128) (hns : f.history[ns]? = some os) (hs : isSegOf (genAgent r 0 t) os = Bool.true)
+    (hne : f.history[ne]? = some oe) (hes : ∀ a rd wr, oe ≠ .segment a rd wr)
+    (hsa : os.access p ks ms) (hea : oe.access p ke me) :
+    HB (genK23Launch plan env σ₀ N E C A T) f.history p ne ns := by
+  have hlink := genK23J_linkB plan env σ₀ hS run
+  have hph := genK23_ph0R plan env σ₀ hN hS hP hNE hR run
+  obtain ⟨r0, t0, -, -, -, -, A⟩ :=
+    genK23DR_evAcc plan env σ₀ hN hS hP hNE hR run hlink (List.mem_of_getElem? hne) hes hea
+  have hglob : ∃ d, p.space = .global d := by
+    rcases A with ⟨-, hd, -⟩ | ⟨-, -, -, rfl | ⟨v, -, rfl⟩⟩
+    · exact hd
+    · exact ⟨_, rfl⟩
+    · exact ⟨_, rfl⟩
+  obtain ⟨d, hd⟩ := hglob
+  have hnl : ¬ LocT r 0 t p := fun h => by unfold LocT at h; rw [hd] at h; cases h
+  rcases genK23_ord plan env σ₀ hN hS hP hNE hR run hr ht hns hs hsa with hl | ⟨hbs, hreg | ⟨jr, hjr, hret⟩⟩
+  · exact (hnl hl).elim
+  · exfalso
+    rcases A with ⟨hb', -⟩ | ⟨-, -, -, rfl | ⟨v, -, rfl⟩⟩
+    · exact hbs hb'
+    · exact hreg.1 rfl
+    · exact hreg.2 rfl
+  · rcases A with ⟨hb', -⟩ | ⟨rfl, rfl, -, -⟩
+    · exact (hbs hb').elim
+    obtain ⟨r'', t'', hr'', -, hev, A'⟩ := genK23DR2_evStore plan env σ₀ hN hS hP hNE hR run hlink hne hes hea
+    have hrk : p.space = .global r := by
+      rcases hph r t ns os hr ht hns hs p ks ms hsa with h | ⟨h, -⟩ | ⟨-, h, -⟩
+      · exact (hnl h).elim
+      · exact h
+      · exact h
+    have htr : t'' = r := by
+      rcases A' with ⟨hb', -⟩ | ⟨-, -, -, rfl | ⟨v, -, rfl⟩⟩
+      · exact (hbs hb').elim
+      · simpa using hrk
+      · simpa using hrk
+    subst htr
+    exact genK23J_fold74 plan env σ₀ hN hS hP hNE hro hR run h128 hr'' hr ht hev hret
+      (by rw [hns]; exact seg_program hs) hjr p
+
+/-- CANDIDATE (round 91G). **No `DataRace` in any run** of the generated K23 launch from the int32
+range, under `K23Roster` and `K23RanksLe128`: two segments by `genK23_noRace_allR` (with
+`K23Ph0R` proved, `genK23_ph0R`); two events by `genK23_noRace_ev`; a CTA `bx ≥ 1` segment and an
+event by `genK23DR_noRace_bEv`; a CTA 0 segment and an event by `genK23DR2_segEv` (`HB.lt` when the
+segment comes first). -/
+theorem genK23DR2_noRace {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    (h128 : K23RanksLe128 N) {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule}
+    {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f) :
+    ¬ DataRace (genK23Launch plan env σ₀ N E C A T) f.history := by
+  have hlink := genK23J_linkB plan env σ₀ hS run
+  have hph := genK23_ph0R plan env σ₀ hN hS hP hNE hR run
+  rintro ⟨i, j, x, y, p, k, k', m, m', hij, hx, hy, ha, hb, hw, hat, hhb⟩
+  by_cases hxs : ∃ a rd wr, x = .segment a rd wr <;> by_cases hys : ∃ a rd wr, y = .segment a rd wr
+  · obtain ⟨a, rd, wr, rfl⟩ := hxs
+    obtain ⟨b, rd', wr', rfl⟩ := hys
+    obtain ⟨r, bx, t, hr, hbx, ht, rfl⟩ := genK23_seg_agent plan env σ₀ run hx
+    obtain ⟨r', bx', t', hr', hbx', ht', rfl⟩ := genK23_seg_agent plan env σ₀ run hy
+    exact genK23_noRace_allR plan env σ₀ hN hS hP hNE hro hR run hlink hph hr hbx ht hr' hbx' ht' hij
+      hx (by simp [isSegOf]) hy (by simp [isSegOf]) ⟨_, _, p, k, k', m, m', hx, hy, ha, hb, hw, hat, hhb⟩
+  · obtain ⟨a, rd, wr, rfl⟩ := hxs
+    have hys' : ∀ a rd wr, y ≠ .segment a rd wr := fun a rd wr e => hys ⟨a, rd, wr, e⟩
+    obtain ⟨r, bx, t, hr, hbx, ht, rfl⟩ := genK23_seg_agent plan env σ₀ run hx
+    have hs : isSegOf (genAgent r bx t) (.segment (genAgent r bx t) rd wr) = Bool.true := by
+      simp [isSegOf]
+    rcases Nat.eq_zero_or_pos bx with rfl | hpos
+    · have := (genK23DR2_segEv plan env σ₀ hN hS hP hNE hro h128 hR run hr ht hx hs hy hys' ha hb).lt
+      omega
+    · exact genK23DR_noRace_bEv plan env σ₀ hN hS hP hNE hR run hlink hr hpos hbx ht hx hs hy hys' ha hb
+  · obtain ⟨b, rd, wr, rfl⟩ := hys
+    have hxs' : ∀ a rd wr, x ≠ .segment a rd wr := fun a rd wr e => hxs ⟨a, rd, wr, e⟩
+    obtain ⟨r, bx, t, hr, hbx, ht, rfl⟩ := genK23_seg_agent plan env σ₀ run hy
+    have hs : isSegOf (genAgent r bx t) (.segment (genAgent r bx t) rd wr) = Bool.true := by
+      simp [isSegOf]
+    rcases Nat.eq_zero_or_pos bx with rfl | hpos
+    · exact hhb (genK23DR2_segEv plan env σ₀ hN hS hP hNE hro h128 hR run hr ht hy hs hx hxs' hb ha)
+    · exact genK23DR_noRace_bEv plan env σ₀ hN hS hP hNE hR run hlink hr hpos hbx ht hy hs hx hxs' hb ha
+  · exact genK23DR_noRace_ev plan env σ₀ hN hS hP hNE hR run hlink hij hx hy
+      (fun a rd wr e => hxs ⟨a, rd, wr, e⟩) (fun a rd wr e => hys ⟨a, rd, wr, e⟩)
+      ⟨p, k, k', m, m', ha, hb, hw, hat, hhb⟩
+
+/-- CANDIDATE (round 91G). **K23's whole-history DRF**, in the shape of K22's
+`k22_generated_drf_closed`: the generated K23 launch is `DRF` from every initial memory in the
+int32 range. Premises: the launch sizes `hN`, `hS`, `hNE`, the fill plan `hP`, the input range
+`hR`, the named barrier rosters `hro : K23Roster` and the named configuration premise
+`h128 : K23RanksLe128 N`. `K23Ph0` (and round 96's `K23PlainFoot`/`K23Foot1`, round 98's
+`K23OwnOK`) is not a premise: its use here, `K23Ph0R`, is proved (`genK23_ph0R`). -/
+theorem genK23DR2_drf {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    (h128 : K23RanksLe128 N) {σ : DistState} (hR : K23Range N E A B σ) :
+    DRF (genK23Launch plan env σ₀ N E C A T) σ :=
+  fun _ _ run => genK23DR2_noRace plan env σ₀ hN hS hP hNE hro h128 hR run
+
+end Top
+
+/-- CANDIDATE (round 91G). **Witness of `genK23DR2_drf`**: at two ranks (`N = E = 2`,
+`C = A = T = 1`, `B = 1`), the fill plan `k23N2Plan`, the environment `k23N2Env e` (its rosters,
+`k23N2_roster_sat`) and the initial memory `oneMem` (every cell the int32 `1`,
+`k23N2_oneRange`), every premise of `genK23DR2_drf` holds, and so does its conclusion. -/
+theorem genK23DR2_drf_witness (e : Dist.Launch Unit) (σ₀ : DistState) :
+    (2 : Nat) < int32Limit ∧ K23Sizes 2 2 1 1 1 ∧ K23Plan k23N2Plan 2 1 ∧ (2 : Nat) ≤ 2 ∧
+      K23Roster 2 (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) ∧ K23RanksLe128 2 ∧
+      K23Range 2 2 1 1 oneMem ∧ DRF (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) oneMem :=
+  have h1 : (2 : Nat) < int32Limit := by norm_num [int32Limit]
+  have h2 : K23Sizes 2 2 1 1 1 := by norm_num [K23Sizes]
+  have h3 : K23RanksLe128 2 := by norm_num [K23RanksLe128]
+  ⟨h1, h2, k23Plan_sat 2 1 1, le_refl _, k23N2_roster_sat e σ₀, h3, k23N2_oneRange.1,
+    genK23DR2_drf k23N2Plan (k23N2Env e) σ₀ h1 h2 (k23Plan_sat 2 1 1) (le_refl _) (k23N2_roster_sat e σ₀)
+      h3 k23N2_oneRange.1⟩
+
+/-! ## Axiom checks -/
+
+#axiomsClean k23S1L_sub
+#axiomsClean k23S1_sub2
+#axiomsClean k23PlainB2_plain
+#axiomsClean k23PlainB2_own
+#axiomsClean units_plain2
+#axiomsClean rb68_plain2
+#axiomsClean cIt_plain2
+#axiomsClean k72_plain2
+#axiomsClean k23PhQ2_error
+#axiomsClean k23PhQ2_start
+#axiomsClean k23PhQ2_code
+#axiomsClean k23PhQ2_arr
+#axiomsClean k23PhQ2_p87
+#axiomsClean genK23_uwalk_itersPh2
+#axiomsClean genK23_uwalk_lt_tlPh2
+#axiomsClean genK23_uwalk_gePh2
+#axiomsClean genK23_uwalk99Ph2
+#axiomsClean genK23_uwalk87Ph2
+#axiomsClean genK23_uwalk71_lt5Ph2
+#axiomsClean genK23_uwalk5Ph2
+#axiomsClean genK23_walkPh2
+#axiomsClean k23QB_closed
+#axiomsClean allocQ_QB
+#axiomsClean wbQ_QB
+#axiomsClean genK23_start_SH2
+#axiomsClean genK23_plainFoot2
+#axiomsClean loop73_inT
+#axiomsClean eq73_inT
+#axiomsClean prefix73_inT
+#axiomsClean expert80_inT
+#axiomsClean seg73_inT
+#axiomsClean k23_ne_bs
+#axiomsClean genK23_foot1T
+#axiomsClean genK23_foot2T
+#axiomsClean genK23_cfg2
+#axiomsClean genK23_ph0R
+#axiomsClean genK23_ord
+#axiomsClean k23DR2_own5_store
+#axiomsClean genK23DR2_evStore
+#axiomsClean genK23DR2_segEv
+#axiomsClean genK23DR2_noRace
+#axiomsClean genK23DR2_drf
+#axiomsClean genK23DR2_drf_witness
+#print axioms genK23DR2_drf
+#print axioms genK23DR2_drf_witness
+
 end VeriTile.Bench.DeepEP.GeneratedK23
