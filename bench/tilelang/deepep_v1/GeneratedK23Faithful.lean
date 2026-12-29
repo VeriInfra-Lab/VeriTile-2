@@ -27,7 +27,7 @@ No claim that a hardware sum avoids overflow is made. -/
 theorem read_sum {indices : Set Nat} (h : Realises σ r bx indices cell operand arg)
     (ht : tx < 128) {k : Nat} (hk : k ∈ indices) :
     (σ.cell (exA r bx tx k)).readAs .int =
-      some (((List.finRange 32).map fun j => operand (32 * (tx / 32) + j.val) 0 k).sum) := by
+      some (((List.finRange 32).map fun j => operand (32 * (tx / 32) + j) 0 k).sum) := by
   have he := WarpShuffle.faithful_sum h.faithful (i := 0) (by decide) rfl
     (tx / 32) ⟨tx % 32, by omega⟩ k
   rw [show 32 * (tx / 32) + (⟨tx % 32, by omega⟩ : Fin 32).val = tx from
@@ -39,6 +39,20 @@ total realisation. Integer here means the model's `.int` tag. -/
 theorem hx (h : Realises σ r bx Set.univ cell operand arg) (ht : tx < 128) :
     ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z :=
   fun k => ⟨_, read_sum h ht (Set.mem_univ k)⟩
+
+/-- UNSIGNED. For the declared view, the only part of the existing `hx` still
+needed is the tag of each cell *outside* the occurrence range. No warp
+semantics are required on that tail. -/
+theorem hx_iff_tail
+    (h : Realises σ r bx (Set.Iio WarpShuffle.occurrenceBound) cell operand arg)
+    (ht : tx < 128) :
+    (∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) ↔
+    (∀ k, WarpShuffle.occurrenceBound ≤ k →
+      ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) := by
+  refine ⟨fun all k _ => all k, fun tail k => ?_⟩
+  rcases lt_or_ge k WarpShuffle.occurrenceBound with hk | hk
+  · exact ⟨_, read_sum h ht hk⟩
+  · exact tail k hk
 
 /-- UNSIGNED. Apply the generated channel walk with the exchange premise discharged.
 The boolean input and the original geometry and size conditions remain. -/
@@ -106,6 +120,7 @@ theorem view_only_counterexample :
 
 #axiomsClean read_sum
 #axiomsClean hx
+#axiomsClean hx_iff_tail
 #axiomsClean channel
 #axiomsClean example_channel
 #axiomsClean view_only_counterexample
