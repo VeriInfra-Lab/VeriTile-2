@@ -410,4 +410,275 @@ theorem genK23F_phaseA (e : Dist.Launch Unit) : ∀ xs : List (Nat × Nat × Nat
       · exact ⟨i, ia, hlt, hi, hia⟩
       · rw [hext]; exact k23FArrPos_ext (hpos y hy)
 
+/-! ## Phase B: the `512` `DD:114` returns (each CTA's wait fires) -/
+
+/-- Round 89 F. The `512` arrivals, in run order. -/
+abbrev k23FArrs : Trace := (k23FAll.map k23FArr).reverse
+
+/-- Round 89 F. The history fact of a return. -/
+def K23FRetPos (h : History) (x : Nat × Nat × Nat) : Prop :=
+  ∃ jr : Nat, (h[jr]? >>= Occurrence.event?) = some (k23FRet x)
+
+theorem k23FRetPos_ext {h ext : History} {x : Nat × Nat × Nat} (hx : K23FRetPos h x) : K23FRetPos (h ++ ext) x := by
+  obtain ⟨jr, hjr⟩ := hx
+  exact ⟨jr, k23F_bind_ext hjr⟩
+
+/-- CANDIDATE (round 89 F). **Phase B.** For every list `ys` of distinct CTA `bx ≥ 1` threads at
+`N = 2`, a run of `k23L2 e` from `itrBool oneMem` takes all `512` threads through their `DD:114`
+arrivals (phase A) and then each thread of `ys` through its `DD:114` return: each return's wait
+fires, because the CTA's phase object counts its `128` arrivals (`k23F_count128`). The trace is the
+arrivals followed by those returns; each thread of `ys` is ready at `qB115`, every other CTA
+`bx ≥ 1` thread at `qB114`, every thread outside these CTAs at its start. -/
+theorem genK23F_phaseB (e : Dist.Launch Unit) : ∀ ys : List (Nat × Nat × Nat), ys.Nodup → (∀ y ∈ ys, y ∈ k23FAll) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial (itrBool oneMem)) sched c ∧
+      c.trace = k23FArrs ++ (ys.map k23FRet).reverse ∧
+      (∀ y ∈ ys, c.pc (k23FAg y) = some (.ready (.ok (qB115 2 2 1 1 1 y.1 y.2.1 y.2.2)))) ∧
+      (∀ x ∈ k23FAll, x ∉ ys → c.pc (k23FAg x) = some (.ready (.ok (qB114 2 2 1 1 1 x.1 x.2.1 x.2.2)))) ∧
+      (∀ b, (∀ x ∈ k23FAll, b ≠ k23FAg x) → c.pc b = ((k23L2 e).initial (itrBool oneMem)).pc b) ∧
+      (∀ x ∈ k23FAll, K23FArrPos c.history x) ∧ ∀ y ∈ ys, K23FRetPos c.history y
+  | [], _, _ => by
+    obtain ⟨sched, c, run, htr, hq, ho, -, hpos⟩ := genK23F_phaseA e k23FAll k23FAll_nodup (fun x hx => hx)
+    exact ⟨sched, c, run, by rw [htr, List.map_nil, List.reverse_nil, List.append_nil],
+      fun _ h => absurd h List.not_mem_nil, fun x hx _ => hq x hx, ho, hpos, fun _ h => absurd h List.not_mem_nil⟩
+  | y :: ys, hd, hall => by
+    obtain ⟨hy, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, htr, hq, hw, ho, hpos, hret⟩ :=
+      genK23F_phaseB e ys hd' (fun z hz => hall z (List.mem_cons_of_mem _ hz))
+    have hyA := hall y List.mem_cons_self
+    obtain ⟨hr, h1, hbx, htx⟩ := mem_k23FAll.1 hyA
+    have hcnt : 128 ≤ Counter.value (k23L2 e).initialCount c.trace (c114 y.1 y.2.1) := by
+      rw [htr, k23F_count128 e hr h1 hbx]
+    obtain ⟨sched', c', run', ht, hp, ho', ⟨ext, hext⟩, jr, -, hjr⟩ :=
+      genK23F_return e run hr hbx htx (hw y hyA hy) hcnt
+    have hne : ∀ z : Nat × Nat × Nat, z ≠ y → k23FAg z ≠ k23FAg y := fun z hz => k23FAg_ne hz
+    refine ⟨sched', c', run', ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [ht, htr, List.map_cons, List.reverse_cons, List.append_assoc]; rfl
+    · intro z hz
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact hp
+      · rw [ho' _ (hne z (fun h => hy (h ▸ hz)))]; exact hq z hz
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hw x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+    · intro b hb
+      rw [ho' b (hb y hyA)]
+      exact ho b hb
+    · intro x hx; rw [hext]; exact k23FArrPos_ext (hpos x hx)
+    · intro z hz
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact ⟨jr, hjr⟩
+      · rw [hext]; exact k23FRetPos_ext (hret z hz)
+
+/-! ## Phase C: every CTA `bx ≥ 1` thread finishes -/
+
+/-- Round 89 F. The `512` returns, in run order. -/
+abbrev k23FRets : Trace := (k23FAll.map k23FRet).reverse
+
+/-- Round 89 F. The history fact of a finish: the return, then a later segment of the thread. -/
+def K23FFinPos (h : History) (x : Nat × Nat × Nat) : Prop :=
+  ∃ jr j : Nat, jr < j ∧ (h[jr]? >>= Occurrence.event?) = some (k23FRet x) ∧
+    (h[j]? >>= Occurrence.program?) = some (k23FAg x)
+
+theorem k23FFinPos_ext {h ext : History} {x : Nat × Nat × Nat} (hx : K23FFinPos h x) : K23FFinPos (h ++ ext) x := by
+  obtain ⟨jr, j, hlt, hjr, hj⟩ := hx
+  exact ⟨jr, j, hlt, k23F_bind_ext hjr, k23F_bind_ext hj⟩
+
+/-- CANDIDATE (round 89 F). **Phase C.** For every list `zs` of distinct CTA `bx ≥ 1` threads at
+`N = 2`, a run of `k23L2 e` from `itrBool oneMem` takes all `512` threads through their arrivals
+and returns (phases A and B) and then each thread of `zs` through its tail segment to `.finish`.
+The trace stays the arrivals followed by the returns; each thread of `zs` has finished; every other
+CTA `bx ≥ 1` thread is ready at `qB115`. -/
+theorem genK23F_phaseC (e : Dist.Launch Unit) : ∀ zs : List (Nat × Nat × Nat), zs.Nodup → (∀ z ∈ zs, z ∈ k23FAll) →
+    ∃ sched c, Run (k23L2 e) ((k23L2 e).initial (itrBool oneMem)) sched c ∧
+      c.trace = k23FArrs ++ k23FRets ∧
+      (∀ z ∈ zs, c.pc (k23FAg z) = none) ∧
+      (∀ x ∈ k23FAll, x ∉ zs → c.pc (k23FAg x) = some (.ready (.ok (qB115 2 2 1 1 1 x.1 x.2.1 x.2.2)))) ∧
+      (∀ b, (∀ x ∈ k23FAll, b ≠ k23FAg x) → c.pc b = ((k23L2 e).initial (itrBool oneMem)).pc b) ∧
+      (∀ x ∈ k23FAll, K23FArrPos c.history x) ∧ (∀ x ∈ k23FAll, K23FRetPos c.history x) ∧
+      ∀ z ∈ zs, K23FFinPos c.history z
+  | [], _, _ => by
+    obtain ⟨sched, c, run, htr, hq, -, ho, hpos, hret⟩ := genK23F_phaseB e k23FAll k23FAll_nodup (fun x hx => hx)
+    exact ⟨sched, c, run, htr, fun _ h => absurd h List.not_mem_nil, fun x hx _ => hq x hx, ho, hpos, hret,
+      fun _ h => absurd h List.not_mem_nil⟩
+  | z :: zs, hd, hall => by
+    obtain ⟨hz, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, htr, hq, hw, ho, hpos, hret, hfin⟩ :=
+      genK23F_phaseC e zs hd' (fun y hy => hall y (List.mem_cons_of_mem _ hy))
+    have hzA := hall z List.mem_cons_self
+    obtain ⟨hr, -, hbx, htx⟩ := mem_k23FAll.1 hzA
+    obtain ⟨c', run', hp, ht, -, ho', ⟨ext, hext⟩, hj⟩ := genK23F_finish e run hr hbx htx (hw z hzA hz)
+    have hne : ∀ y : Nat × Nat × Nat, y ≠ z → k23FAg y ≠ k23FAg z := fun y hy => k23FAg_ne hy
+    refine ⟨_, c', run', by rw [ht, htr], ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact hp
+      · rw [ho' _ (hne y (fun h => hz (h ▸ hy)))]; exact hq y hy
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hw x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+    · intro b hb
+      rw [ho' b (hb z hzA)]
+      exact ho b hb
+    · intro x hx; rw [hext]; exact k23FArrPos_ext (hpos x hx)
+    · intro x hx; rw [hext]; exact k23FRetPos_ext (hret x hx)
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · obtain ⟨jr, hjr⟩ := hret y hzA
+        exact ⟨jr, c.history.length, k23F_pos_lt hjr, by rw [hext]; exact k23F_bind_ext hjr, hj⟩
+      · rw [hext]; exact k23FFinPos_ext (hfin y hy)
+
+/-! ## Completion at `N = 2` -/
+
+/-- CANDIDATE (round 89 F, item 11). **Completion of the CTAs `bx ≥ 1` at `N = 2`.** For every base
+environment `e`, there is a run of `k23L2 e` (the `N = 2` launch on the two-rank launch state
+`k23Mem2`) from `itrBool oneMem` in which every thread of every CTA `bx ≥ 1` has finished. Its trace
+is the `512` `DD:114` arrivals followed by the `512` `DD:114` returns, so each CTA's barrier
+released: every return's wait fired, after all `128` arrivals of its CTA. CTA 0 is not scheduled
+and stays at its start. No input premise is left. -/
+theorem genK23F_N2_complete (e : Dist.Launch Unit) :
+    ∃ sched f, Run (k23L2 e) ((k23L2 e).initial (itrBool oneMem)) sched f ∧
+      f.trace = k23FArrs ++ k23FRets ∧
+      (∀ r bx tx, r < 2 → 1 ≤ bx → bx < 2 + 1 → tx < 128 → f.pc (genAgent r bx tx) = none) ∧
+      ∀ tx, tx < 128 → ∀ r, f.pc (genAgent r 0 tx) = ((k23L2 e).initial (itrBool oneMem)).pc (genAgent r 0 tx) := by
+  obtain ⟨sched, f, run, htr, hfin, -, ho, -⟩ := genK23F_phaseC e k23FAll k23FAll_nodup (fun x hx => hx)
+  refine ⟨sched, f, run, htr, fun r bx tx hr h1 hbx htx => hfin (r, bx, tx) (mem_k23FAll.2 ⟨hr, h1, hbx, htx⟩),
+    fun tx _ r => ho _ (fun x hx he => ?_)⟩
+  have := (genAgent_inj he).2.1
+  have := (mem_k23FAll.1 hx).2.1
+  omega
+
+/-! ## `K23LinkB` on the run's trace -/
+
+theorem k23F_filter_self {α : Type} [DecidableEq α] : ∀ (A : List α), A.Nodup → ∀ x ∈ A,
+    A.filter (fun y => decide (y = x)) = [x]
+  | [], _, _, h => absurd h List.not_mem_nil
+  | a :: A, hd, x, hx => by
+    obtain ⟨ha, hd'⟩ := List.nodup_cons.1 hd
+    by_cases e : a = x
+    · subst e
+      rw [List.filter_cons_of_pos (by simp), List.filter_eq_nil_iff.2 (fun y hy => by
+        simp only [decide_eq_true_eq]; rintro rfl; exact ha hy)]
+    · rw [List.filter_cons_of_neg (by simpa using e)]
+      exact k23F_filter_self A hd' x ((List.mem_cons.1 hx).resolve_left (Ne.symm e))
+
+theorem k23F_own_map (f : Nat × Nat × Nat → Agent × Event) (hf : ∀ y, (f y).1 = k23FAg y)
+    {x : Nat × Nat × Nat} (hx : x ∈ k23FAll) :
+    ownOf (k23FAg x) (k23FAll.map f).reverse = [f x] := by
+  unfold ownOf
+  rw [List.filter_reverse, List.filter_map]
+  have e : k23FAll.filter ((fun y => decide (y.1 = k23FAg x)) ∘ f) = k23FAll.filter (fun y => decide (y = x)) := by
+    apply List.filter_congr
+    intro y _
+    simp only [Function.comp, hf]
+    exact decide_eq_decide.2 ⟨k23FAg_inj, fun h => h ▸ rfl⟩
+  rw [e, k23F_filter_self _ k23FAll_nodup x hx]
+  rfl
+
+/-- CANDIDATE (round 89 F). **`K23LinkB` holds for the trace of the completion run**: the entries of
+every CTA `bx ≥ 1` thread are exactly its two `DD:114` halves `k23SegB`. -/
+theorem genK23F_linkB : K23LinkB 2 (k23FArrs ++ k23FRets) := by
+  intro r bx tx hr h1 hbx htx
+  have hx : (r, bx, tx) ∈ k23FAll := mem_k23FAll.2 ⟨hr, h1, hbx, htx⟩
+  have e : ownOf (k23FAg (r, bx, tx)) (k23FArrs ++ k23FRets) = [k23FArr (r, bx, tx)] ++ [k23FRet (r, bx, tx)] := by
+    rw [← k23F_own_map k23FArr (fun _ => rfl) hx, ← k23F_own_map k23FRet (fun _ => rfl) hx]
+    unfold ownOf
+    rw [List.filter_append]
+  show ownOf (k23FAg (r, bx, tx)) (k23FArrs ++ k23FRets) <+: k23SegB r bx tx
+  rw [e]
+  exact List.prefix_refl _
+
+/-! ## Non-vacuity of the round 89 B `DD:114` order theorems -/
+
+/-- CANDIDATE (round 89 F). **The premises of `genK23_order114_N2` hold together**: for every base
+environment `e`, the completion run (`σ₀ = k23Mem2`, from `itrBool oneMem`) satisfies `K23LinkB`,
+and for every thread `(r, bx, tx)` of every CTA `bx ≥ 1` its trace splits at that thread's `DD:114`
+return. The theorem's conclusion holds there: every thread of the CTA arrived before the return. -/
+theorem genK23F_order114_sat (e : Dist.Launch Unit) :
+    ∃ sched f, Run (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1)
+        ((genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1).initial (itrBool oneMem)) sched f ∧
+      K23LinkB 2 f.trace ∧
+      ∀ r bx tx, r < 2 → 1 ≤ bx → bx < 2 + 1 → tx < 128 →
+        ∃ pre post, f.trace = pre ++ (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) :: post ∧
+          ∀ t, t < 128 → (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) ∈ pre := by
+  obtain ⟨sched, f, run, htr, -⟩ := genK23F_N2_complete e
+  have hlink : K23LinkB 2 f.trace := by rw [htr]; exact genK23F_linkB
+  refine ⟨sched, f, run, hlink, fun r bx tx hr h1 hbx htx => ?_⟩
+  have hm : (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) ∈ f.trace := by
+    rw [htr]
+    exact List.mem_append_right _ (List.mem_reverse.2 (List.mem_map.2
+      ⟨(r, bx, tx), mem_k23FAll.2 ⟨hr, h1, hbx, htx⟩, rfl⟩))
+  obtain ⟨pre, post, tr⟩ := List.append_of_mem hm
+  exact ⟨pre, post, tr, genK23_order114_N2 e k23Mem2 run hlink hr h1 hbx tr⟩
+
+/-- CANDIDATE (round 89 F). **The premises of `genK23_hb114_N2` and of `genK23_noRace114` hold
+together**: for every base environment `e`, the completion run satisfies `K23LinkB`, and for every
+CTA `(r, bx)`, `bx ≥ 1`, and every two of its threads `t`, `tx` there are history positions
+`i < ia` and `jr < j`: `ia` is `t`'s `DD:114` arrival and `i` its start segment; `jr` is `tx`'s
+`DD:114` return and `j` its tail segment. At those positions the conclusions hold: `HB` at every
+cell, and no `DataRace` pair. -/
+theorem genK23F_hb114_sat (e : Dist.Launch Unit) :
+    ∃ sched f, Run (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1)
+        ((genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1).initial (itrBool oneMem)) sched f ∧
+      K23LinkB 2 f.trace ∧
+      ∀ r bx t tx, r < 2 → 1 ≤ bx → bx < 2 + 1 → t < 128 → tx < 128 →
+        ∃ ia jr i j,
+          (f.history[ia]? >>= Occurrence.event?) = some (genAgent r bx t, SyncCut.half ⟨r, [bx]⟩ 128 0) ∧
+          (f.history[jr]? >>= Occurrence.event?) = some (genAgent r bx tx, SyncCut.half ⟨r, [bx]⟩ 128 1) ∧
+          (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t) ∧ i < ia ∧
+          (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx) ∧ jr < j ∧
+          (∀ p, HB (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1) f.history p i j) ∧
+          ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+            x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+            ¬ Mode.AtomicFor x.owner y.owner m m' ∧
+            ¬ HB (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1) f.history p i j := by
+  obtain ⟨sched, f, run, htr, -, -, -, hpos, -, hfin⟩ := genK23F_phaseC e k23FAll k23FAll_nodup (fun x hx => hx)
+  have hlink : K23LinkB 2 f.trace := by rw [htr]; exact genK23F_linkB
+  refine ⟨sched, f, run, hlink, fun r bx t tx hr h1 hbx ht htx => ?_⟩
+  obtain ⟨i, ia, hlt, hi, hia⟩ := hpos (r, bx, t) (mem_k23FAll.2 ⟨hr, h1, hbx, ht⟩)
+  obtain ⟨jr, j, hlt', hjr, hj⟩ := hfin (r, bx, tx) (mem_k23FAll.2 ⟨hr, h1, hbx, htx⟩)
+  exact ⟨ia, jr, i, j, hia, hjr, hi, hlt, hj, hlt',
+    fun p => genK23_hb114_N2 e k23Mem2 run hlink hr h1 hbx ht htx hia hjr hi hlt hj hlt' p,
+    genK23_noRace114 _ _ k23Mem2 k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (by norm_num) (k23N2_roster_sat e k23Mem2)
+      k23N2_itrOneRange run hlink hr h1 hbx ht htx hia hjr hi hlt hj hlt'⟩
+
+#axiomsClean k23F_seg_frame
+#axiomsClean k23F_seg_hist
+#axiomsClean k23F_hist_event
+#axiomsClean k23F_get_ext
+#axiomsClean k23F_bind_ext
+#axiomsClean k23F_half0_noWrite
+#axiomsClean genK23F_arrive
+#axiomsClean genK23F_return
+#axiomsClean k23F_tail1_run
+#axiomsClean k23F_tail1_walk
+#axiomsClean genK23F_tail1_seg
+#axiomsClean genK23F_finish
+#axiomsClean k23FAll_nodup
+#axiomsClean mem_k23FAll
+#axiomsClean k23FAg_inj
+#axiomsClean k23FAg_ne
+#axiomsClean k23F_start
+#axiomsClean k23F_val_snoc_arr
+#axiomsClean k23F_val_arrs
+#axiomsClean k23F_val_rets
+#axiomsClean k23FAll_count
+#axiomsClean k23F_init0
+#axiomsClean k23F_count128
+#axiomsClean k23F_pos_lt
+#axiomsClean k23FArrPos_ext
+#axiomsClean genK23F_phaseA
+#axiomsClean k23FRetPos_ext
+#axiomsClean genK23F_phaseB
+#axiomsClean k23FFinPos_ext
+#axiomsClean genK23F_phaseC
+#axiomsClean genK23F_N2_complete
+#axiomsClean k23F_filter_self
+#axiomsClean k23F_own_map
+#axiomsClean genK23F_linkB
+#axiomsClean genK23F_order114_sat
+#axiomsClean genK23F_hb114_sat
+#print axioms genK23F_N2_complete
+#print axioms genK23F_order114_sat
+#print axioms genK23F_hb114_sat
+
 end VeriTile.Bench.DeepEP.GeneratedK23
