@@ -477,4 +477,153 @@ theorem genK23H_c1_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Di
 #axiomsClean genK23H_c1_lt
 #axiomsClean genK23H_c1_ge
 
+/-! ## The schedule through CTA 0's `DD:61` return, with its counter -/
+
+/-- CANDIDATE (round 91 F). **`genK23G_to61` with the rendezvous count.** As round 90 F's
+`genK23G_to61`, and also: every thread outside CTA 0 that is not a CTA `bx ≥ 1` thread is at its
+start, and the `DD:61`/`DD:70` rendezvous counter counts `128 N`. -/
+theorem genK23H_to61 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hTC : T + C + 32 < 2^31)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState} (hR : K23Range N E A B σ)
+    (hb : ∀ r bx, r < N → 1 ≤ bx → bx < N + 1 → ∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z)
+    (hX : ∀ r bx, r < N → 1 ≤ bx → bx < N + 1 → K23ExchCounts C T r bx σ) :
+    ∃ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c ∧
+      (∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → c.pc (genAgent r bx tx) = none) ∧
+      (∀ x ∈ k23G0All N, ∃ m m', c.pc (genAgent x.1 0 x.2) =
+        some (.ready (.ok (q65 (factFrame N E C A T x.1 x.2 m none) m')))) ∧
+      (∀ q, ¬ QB q → c.mem.cell q = σ.cell q) ∧
+      Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (BlocksCut.counter 0) = 128 * N := by
+  obtain ⟨sched₀, c₀, run₀, htr₀, hfin, h0, hm₀⟩ := genK23G_rest_complete plan env σ₀ hN hS hσ hP hNE hTC hro hR hb hx hX
+  have hv : Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (BlocksCut.counter 0) =
+      (genK23Launch plan env σ₀ N E C A T).initialCount (BlocksCut.counter 0) := by
+    rw [htr₀]; exact k23G_val_rest61 _ _ _
+  obtain ⟨sched, c, run, htr, hq, -, ho, hm⟩ :=
+    genK23G_cta0B plan env σ₀ hN hS hσ hro run₀ h0 hv (k23G0All N) (k23G0All_nodup N) (fun x hx => hx)
+  refine ⟨sched, c, run, fun r bx tx hr h1 hbx htx => ?_, fun x hx => hq x hx,
+    fun q hq' => (hm q hq').trans (hm₀ q ?_), ?_⟩
+  · rw [ho _ (fun x _ he => by have := (genAgent_inj he).2.1; omega)]
+    exact hfin r bx tx hr h1 hbx htx
+  · rintro (h | ⟨x, -, hl⟩)
+    · exact hq' (.inr (by rw [h]; decide))
+    · exact k23G_QB_locT hq' _ _ _ hl
+  · obtain ⟨L, -, -, -, hi0, -⟩ := hro.1
+    rw [htr, k23G_val_rets61, k23G_val_arrs61, hv, hi0]
+    simp [k23G0All, List.length_product, Nat.mul_comm]
+
+/-! ## C1: every CTA 0 thread through its `DD:70` arrival -/
+
+theorem k23HW_inj {d t d' t' : Nat} (h : k23HW d t = k23HW d' t') : d = d' ∧ t = t' := by
+  simp [k23HW] at h; exact h
+
+theorem k23H_nat_inj {n n' : Nat} (h : (VeriTile.Triton.MemCell.of .nat n) = .of .nat n') : n = n' := by
+  have := congrArg (fun c => c.readAs .nat) h
+  simpa using this
+
+/-- CANDIDATE (round 91 F). **C1 at every size.** From a configuration of a run where every CTA 0
+thread is ready at its `DD:65` cursor and every word `barrier_signal[t]` of every rank `d < N` holds
+its value in `σ`, for every list `zs` of distinct CTA 0 threads, the run continues through the
+`DD:70` arrival of each thread of `zs` (with its stores and word release when `tx < N`). The
+rendezvous counter gains `|zs|`; each thread of `zs` is ready at its `DD:70` return cursor; every
+other CTA 0 thread is still at its `DD:65` cursor; no thread outside CTA 0 moved; and word `t` of
+rank `d` went from `nat n` to `nat (n + 1)` exactly when thread `(t, d)` is in `zs`. Premises:
+`K23Sizes`, `σ₀.numRanks = N`, `N ≤ E`, `K23SymmUsed`, `K23Range` (the `num_tokens_*` values) and
+`K23WordInitCounting` (the words are `nat` cells in `σ`). -/
+theorem genK23H_c1_phase (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hNE : N ≤ E) (hsym : K23SymmUsed env)
+    {σ : DistState} (hR : K23Range N E A B σ) (hWI : K23WordInitCounting N σ)
+    {sched₀ : Schedule} {c₀ : Config (Except String Cursor)}
+    (run₀ : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched₀ c₀)
+    (hq0 : ∀ x ∈ k23G0All N, ∃ m m', c₀.pc (genAgent x.1 0 x.2) =
+      some (.ready (.ok (q65 (factFrame N E C A T x.1 x.2 m none) m'))))
+    (hw0 : ∀ d t, d < N → t < N → c₀.mem.cell (k23HW d t) = σ.cell (k23HW d t)) :
+    ∀ zs : List (Nat × Nat), zs.Nodup → (∀ z ∈ zs, z ∈ k23G0All N) →
+    ∃ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c ∧
+      Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (BlocksCut.counter 0) =
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c₀.trace (BlocksCut.counter 0) + zs.length ∧
+      (∀ z ∈ zs, z.2 < N → ∃ m m' σ₂ σ₃ x, c.pc (genAgent z.1 0 z.2) =
+        some (.ready (.ok (q70lt (factFrame N E C A T z.1 z.2 m none) m' σ₂ σ₃ x)))) ∧
+      (∀ z ∈ zs, N ≤ z.2 → ∃ m m' σ'', c.pc (genAgent z.1 0 z.2) =
+        some (.ready (.ok (q70ge (factFrame N E C A T z.1 z.2 m none) m' σ'')))) ∧
+      (∀ x ∈ k23G0All N, x ∉ zs → ∃ m m', c.pc (genAgent x.1 0 x.2) =
+        some (.ready (.ok (q65 (factFrame N E C A T x.1 x.2 m none) m')))) ∧
+      (∀ b, (∀ x ∈ k23G0All N, b ≠ genAgent x.1 0 x.2) → c.pc b = c₀.pc b) ∧
+      ∀ d t n, d < N → t < N → σ.cell (k23HW d t) = .of .nat n →
+        c.mem.cell (k23HW d t) = .of .nat (if (t, d) ∈ zs then n + 1 else n)
+  | [], _, _ => ⟨sched₀, c₀, run₀, rfl, fun _ h => absurd h List.not_mem_nil, fun _ h => absurd h List.not_mem_nil,
+      fun x hx _ => hq0 x hx, fun _ _ => rfl, fun d t n hd ht hn => by rw [hw0 d t hd ht, hn]; simp⟩
+  | z :: zs, hd, hall => by
+    obtain ⟨hzn, hd'⟩ := List.nodup_cons.1 hd
+    obtain ⟨sched, c, run, hv, hlt, hge, hq, ho, hw⟩ :=
+      genK23H_c1_phase plan env σ₀ hS hσ hNE hsym hR hWI run₀ hq0 hw0 zs hd' (fun y hy => hall y (List.mem_cons_of_mem _ hy))
+    obtain ⟨r, tx⟩ := z
+    obtain ⟨hr, htx⟩ := mem_k23G0All.1 (hall _ List.mem_cons_self)
+    obtain ⟨σA, σB, hpc⟩ := hq _ (hall _ List.mem_cons_self) hzn
+    have hne : ∀ y : Nat × Nat, y ≠ (r, tx) → genAgent y.1 0 y.2 ≠ genAgent r 0 tx := fun y hy he => by
+      obtain ⟨e1, -, e3⟩ := genAgent_inj he
+      exact hy (Prod.ext e1 e3)
+    have key : ∃ sched' c', Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched' c' ∧
+        Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c'.trace (BlocksCut.counter 0) =
+          Counter.value (genK23Launch plan env σ₀ N E C A T).initialCount c.trace (BlocksCut.counter 0) + 1 ∧
+        (tx < N → ∃ σ₂ σ₃ x, c'.pc (genAgent r 0 tx) =
+          some (.ready (.ok (q70lt (factFrame N E C A T r tx σA none) σB σ₂ σ₃ x)))) ∧
+        (N ≤ tx → ∃ σ'', c'.pc (genAgent r 0 tx) = some (.ready (.ok (q70ge (factFrame N E C A T r tx σA none) σB σ'')))) ∧
+        (∀ b, b ≠ genAgent r 0 tx → c'.pc b = c.pc b) ∧
+        ∀ d t n, d < N → t < N → σ.cell (k23HW d t) = .of .nat n →
+          c'.mem.cell (k23HW d t) = .of .nat (if (t, d) ∈ (r, tx) :: zs then n + 1 else n) := by
+      by_cases hl : tx < N
+      · have hB : (B : Int) < 2^31 := by
+          have h := hR.2.2.2
+          have : B ≤ N * N * B := Nat.le_mul_of_pos_left B (Nat.mul_pos hS.1 hS.1)
+          exact_mod_cast (show B < 2^31 by omega)
+        obtain ⟨z66, hz66, -⟩ := hR.2.1 ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩ (not_notNT_rank _ _)
+        choose zf hzf using fun v => hR.2.1 ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩ (not_notNT_expert _ _)
+        obtain ⟨n0, hn0⟩ := hWI tx r hl hr
+        have hn : c.mem.cell (k23HW tx r) = .of .nat n0 := by
+          rw [hw tx r n0 hl hr hn0, if_neg hzn]
+        obtain ⟨sched', c', run', ht', hp', ho', hfr', hcell'⟩ := genK23H_c1_lt plan env σ₀ hS hNE hsym hr htx hl hz66 zf
+          (fun v _ => ⟨(hzf v).1, by have := (hzf v).2.1; unfold nw at this; omega⟩) run hpc hn
+        refine ⟨sched', c', run', ?_, fun _ => let ⟨σ₂, σ₃, h⟩ := hp'; ⟨σ₂, σ₃, _, h⟩, fun h => absurd hl (by omega),
+          ho', fun d t n hd ht hσn => ?_⟩
+        · rw [ht', show (k23HSt N E r tx z66 zf ++ [k23HRel N r tx, k23HA70 N r tx]).map (fun x => (x.actor, x.event)) =
+            (k23HSt N E r tx z66 zf ++ [k23HRel N r tx]).map (fun x => (x.actor, x.event)) ++
+              [((k23HA70 N r tx).actor, (k23HA70 N r tx).event)] by simp, ← List.append_assoc, k23H_val_A70,
+            k23H_val_quiet _ _ _ _ (k23H_quiet_St N E r tx z66 zf)]
+        · by_cases hdt : d = tx ∧ t = r
+          · obtain ⟨rfl, rfl⟩ := hdt
+            rw [hcell', k23H_nat_inj (hσn.symm.trans hn0)]
+            simp
+          · have hq : k23HW d t ≠ k23HW tx r := fun h => hdt (k23HW_inj h)
+            rw [hfr' _ (k23HW_QB d t) hq, hw d t n hd ht hσn]
+            have : (t, d) ≠ (r, tx) := fun h => hdt ⟨(Prod.ext_iff.1 h).2, (Prod.ext_iff.1 h).1⟩
+            simp [List.mem_cons, this]
+      · obtain ⟨sched', c', run', ht', hp', ho', hfr'⟩ := genK23H_c1_ge plan env σ₀ hS hσ hr htx (by omega) run hpc
+        refine ⟨sched', c', run', by rw [ht', k23H_val_A70], fun h => absurd h hl, fun _ => hp', ho',
+          fun d t n hd ht hσn => ?_⟩
+        rw [hfr' _ (k23HW_QB d t), hw d t n hd ht hσn]
+        have : (t, d) ≠ (r, tx) := fun h => by have := (Prod.ext_iff.1 h).2; omega
+        simp [List.mem_cons, this]
+    obtain ⟨sched', c', run', hv', hlt', hge', ho', hw'⟩ := key
+    refine ⟨sched', c', run', by rw [hv', hv, List.length_cons]; omega, ?_, ?_, ?_, ?_, hw'⟩
+    · intro y hy hy2
+      rcases List.mem_cons.1 hy with rfl | hy
+      · obtain ⟨σ₂, σ₃, x, h⟩ := hlt' hy2; exact ⟨σA, σB, σ₂, σ₃, x, h⟩
+      · rw [ho' _ (hne y (fun h => hzn (h ▸ hy)))]; exact hlt y hy hy2
+    · intro y hy hy2
+      rcases List.mem_cons.1 hy with rfl | hy
+      · obtain ⟨σ'', h⟩ := hge' hy2; exact ⟨σA, σB, σ'', h⟩
+      · rw [ho' _ (hne y (fun h => hzn (h ▸ hy)))]; exact hge y hy hy2
+    · intro x hx hxn
+      rw [ho' _ (hne x (fun h => hxn (h ▸ List.mem_cons_self)))]
+      exact hq x hx (fun h => hxn (List.mem_cons_of_mem _ h))
+    · intro b hb'
+      rw [ho' b (hb' _ (hall _ List.mem_cons_self))]
+      exact ho b hb'
+
+#axiomsClean genK23H_to61
+#axiomsClean k23HW_inj
+#axiomsClean k23H_nat_inj
+#axiomsClean genK23H_c1_phase
+
 end VeriTile.Bench.DeepEP.GeneratedK23
