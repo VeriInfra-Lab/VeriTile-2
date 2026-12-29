@@ -1203,12 +1203,14 @@ DD shapes (int32): `channel_prefix_matrix` is [num_ranks, num_channels]
 [num_channels, num_ranks] (DD:50–51,195–196). The host clears both offset
 tensors on every rank (DD:94–95,203–204), so the fixture's int 0 is their
 initial value; with no routed token the prefix matrix is 0 (DD:113–118).
-The two offset tensors are on the symmetric heap: the repository's DeepEP v1
-port documents "the four int32 `[C, R]` cells" (`channel_start_offset`,
-`channel_end_offset`, `channel_head_idx`, `channel_tail_idx`) as NVSHMEM
-symmetric tensors (bench/dist/deepep_v1/dispatch.py:184–189) and stores to
-them through `dl.symm_at` (dispatch.py:97,99), as DD:59,61 do with
-`dst_pe=responsible_rank`. `senderInput` marks them symmetric. -/
+The two offset tensors are on the symmetric heap. That evidence comes from
+the repository's DeepEP v1 port, not from DD itself:
+bench/dist/deepep_v1/dispatch.py:184–189 documents "the four int32 `[C, R]`
+cells" (`channel_start_offset`, `channel_end_offset`, `channel_head_idx`,
+`channel_tail_idx`) as NVSHMEM symmetric tensors, and dispatch.py:97,99 store
+to them through `dl.symm_at`. DD:59,61 make the same stores with
+`dst_pe=responsible_rank` but do not show where the tensors are allocated.
+`senderInput` marks them symmetric (decision on #2804 round 3, option (b)). -/
 private def prefixRegion : Expr.Region :=
   ⟨⟨.global 0, ⟨"channel_prefix_matrix"⟩, 0⟩, Expr.denseAxes [8, 10], .int, Bool.false⟩
 
@@ -2382,7 +2384,8 @@ private abbrev SenderPC := Except String Scale.Cursor
 
 /-- The fixture launch. Its symmetric heap is the senders' own `symmetric`
 field (decision on #2804 round 2, option (b)): `channel_head_idx` (DD:96,205,
-buffer.py:84–107 at 9ba8a605) and the two offset tensors (dispatch.py:184–189).
+buffer.py:84–107 at 9ba8a605) and the two offset tensors (from the repository's
+port, bench/dist/deepep_v1/dispatch.py:184–189, not from DD itself).
 `env` supplies everything else. -/
 private noncomputable def exchange (R : Bool) (p : Program) (fuel : Nat) (plan : Ops.FillPlan)
     (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (threads : Agent → Option ScaleArgs) :=
@@ -2554,9 +2557,11 @@ private theorem sender_turn (R : Bool) (p : Program) (i : Nat) (hi : i < 32)
   · intro b hb; simp [hb, other b hb]
 
 
+/-- The sender threads 96–191 of CTA 0: warps 3, 4 and 5, the 96 participants
+of rank 1's named barrier. -/
 private def senderWarp (p : Program) : Agent → Option ScaleArgs
-  | .thread c 4 t =>
-    if c = cta0 ∧ 128 ≤ t ∧ t < 160 then some (senderInput p t) else none
+  | .thread c w t =>
+    if c = cta0 ∧ 3 ≤ w ∧ w ≤ 5 ∧ 32 * w ≤ t ∧ t < 32 * w + 32 then some (senderInput p t) else none
   | _ => none
 
 private def warpCheck (R : Bool) (p : Program) : Bool :=
