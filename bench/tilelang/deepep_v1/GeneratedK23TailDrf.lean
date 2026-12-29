@@ -35,6 +35,22 @@ stored value would be a token count, nonnegative, with total at most `T < 2^31`;
   return, through the `RoundEdge` of the CTA phase object. With `t` a warp leader and `tx = 0`
   this orders the `DD:113` stores before the `DD:116` reads, so they are not a `DataRace`
   (`genK23_noRace114`).
+
+**Round 90 B.**
+- *Item 2: the positional premises are discharged.* An alternation invariant holds in every run of
+  every launch (`Run.altInv`). The next step of a CTA `bx ≥ 1` start is `.finish` or the `DD:114`
+  arrival at every memory (`genK23_startB_next_any`). So every segment of such a thread ran at
+  its start (as its first segment), at `qB114`, or at `qB115` after its `DD:114` return
+  (`genK23_stageInv`). `genK23_noRace114U` and `genK23_race_cta` use this with no positional
+  premise. The `qB114` segment and the `qB115` segment of a thread `≠ 0` touch no cell
+  (`genK23_seg114_writes`, `genK23_seg115_ne`). Inside a CTA `bx ≥ 1`, two segments can form a
+  `DataRace` pair only if both are start segments (`genK23_race_cta`). Those start-against-start
+  pairs are what is left of item 9.
+- *Item 1: where `K23CpmIn` comes from.* The `DD:113` store writes an int cell holding the int32
+  truncation of the thread's exchange cell (`s113_step`, `s111_s113`). Typing follows from int
+  cells (`k23CpmIn_of_cells`). The range follows from token counts with total at most `T < 2^31`
+  (`k23CpmIn_of_counts`). It does not follow from sizes, because the exchange cells are
+  unconstrained inputs. Not proved: that the tail's memory holds the four stores (visibility).
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -1609,5 +1625,215 @@ theorem genK23_noRace114T (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
       rw [hoj]; cases oj <;> simp_all [isSegOf, Occurrence.program?]
     exact .inr (.inr (genK23_noRace114R plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hoi hsi hi0
       hpj hret))
+
+/-! ## Round 90 B, item 9 (part): the `qB114` and `qB115` (`tx ≠ 0`) segments touch no cell -/
+
+/-- CANDIDATE (round 90, item 9). **The `qB114` segment of a CTA `bx ≥ 1` thread has empty read and
+write footprints** at every memory: between the two `DD:114` halves there is no statement. -/
+theorem genK23_seg114_writes (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) (m : DistState) :
+    (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+        (.ok (qB114 N E C A T r bx tx))).writes m = ∅ ∧
+    (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+        (.ok (qB114 N E C A T r bx tx))).reads m = ∅ := by
+  rw [genK23_program plan env σ₀ hr hbx htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (qB114 N E C A T r bx tx).signals Bool.false
+      (qB114 N E C A T r bx tx).todo = Bool.false)).1]
+  have hn : Macro.anyNestedList (Cursor.site (qB114 N E C A T r bx tx).signals) (qB114 N E C A T r bx tx).code =
+      Bool.false := rfl
+  show (Nested.walk _ _ (qB114 N E C A T r bx tx) _).writes _ = ∅ ∧ (Nested.walk _ _ (qB114 N E C A T r bx tx) _).reads _ = ∅
+  unfold Nested.walk
+  rw [if_neg (by rw [hn]; decide)]
+  simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, Cursor.localPrefix, hn, Bool.false_eq_true, if_false,
+    LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond]
+  simp only [show (qB114 N E C A T r bx tx).pending = none from rfl, show (qB114 N E C A T r bx tx).code = [] from rfl]
+  simp [stmtsFx, Fx.ok, bind, Except.bind]
+  split <;> rfl
+
+/-- CANDIDATE (round 90, item 9). **The `qB115` segment of a thread `tx ≠ 0` has empty read and write
+footprints** at every memory: its `DD:115` guard `tx == 0` is false and reads no cell. -/
+theorem genK23_seg115_ne (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) (h0 : tx ≠ 0) (m : DistState) :
+    (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+        (.ok (qB115 N E C A T r bx tx))).writes m = ∅ ∧
+    (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment
+        (.ok (qB115 N E C A T r bx tx))).reads m = ∅ := by
+  rw [genK23_program plan env σ₀ hr hbx htx,
+    (program_eq_hides _ _ _ (rfl : hidesL (qB115 N E C A T r bx tx).signals Bool.false
+      (qB115 N E C A T r bx tx).todo = Bool.false)).1]
+  have hn : Macro.anyNestedList (Cursor.site (qB115 N E C A T r bx tx).signals) (qB115 N E C A T r bx tx).code =
+      Bool.false := rfl
+  show (Nested.walk _ _ (qB115 N E C A T r bx tx) _).writes _ = ∅ ∧ (Nested.walk _ _ (qB115 N E C A T r bx tx) _).reads _ = ∅
+  unfold Nested.walk
+  rw [if_neg (by rw [hn]; decide)]
+  simp only [Nested.flat, Cursor.checkedEffect, Cursor.effect, Cursor.localPrefix, hn, Bool.false_eq_true, if_false,
+    LocalWord.writeback, Fx.seq, Fx.ok, Fx.cond]
+  simp only [show (qB115 N E C A T r bx tx).pending = none from rfl,
+    show (qB115 N E C A T r bx tx).code = (bxRestW tx).drop 3 from rfl, tailB_eq]
+  have hg := eval_tx0_false (f := {(qB115 N E C A T r bx tx).frame (DistState.single default) with memory := m}) h0 rfl
+  simp [stmtsFx, stmtFx, Fx.ok, Fx.seq, Fx.cond, bind, Except.bind, hg]
+  refine ⟨by split <;> rfl, ?_, by split <;> rfl⟩
+  simp [Expr.evalReads]
+
+theorem segOcc_noAccess {P : Type} {l : Launch P} {a : Agent} {pc : P} {m : DistState}
+    (hw : ((l.program a).segment pc).writes m = ∅) (hr : ((l.program a).segment pc).reads m = ∅)
+    (p : Addr) (k : AccessKind) (md : Dist.Mode) : ¬ (segOcc l a pc m).access p k md := by
+  intro h
+  cases k <;> cases md <;> simp_all [segOcc, Occurrence.access]
+
+/-- CANDIDATE (round 90, items 2 and 9). **Only two start segments can race across the `DD:114`
+barrier of a CTA `bx ≥ 1`.** Under the premises of `genK23_noRace114T`, let position `i` hold the
+first segment of thread `t` and position `j` any segment of thread `tx`. Then either `j` is `tx`'s
+first segment (its start segment, `DD:102`–`DD:113`), or `i` and `j` are not the two positions of a
+`DataRace`: a `qB114` segment touches no cell (`genK23_seg114_writes`), and a `qB115` segment comes
+after `tx`'s return. -/
+theorem genK23_noRace114U (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {i j : Nat} {oi oj : Occurrence}
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hi0 : segN (genAgent r bx t) (f.history.take i) = 0)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r bx tx) oj = Bool.true) :
+    segN (genAgent r bx tx) (f.history.take j) = 0 ∨
+      ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+        x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+        ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j := by
+  rcases genK23_noRace114T plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hoi hsi hi0 hoj hsj with
+    ⟨_, _, _, hz, _⟩ | ⟨m, e⟩ | h
+  · exact .inl hz
+  · right
+    rintro ⟨x, y, p, k, k', md, md', -, hy, -, hacc, -⟩
+    rw [hoj, Option.some.injEq] at hy
+    subst hy
+    obtain ⟨hw, hrd⟩ := genK23_seg114_writes plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx htx m
+    rw [e] at hacc
+    exact segOcc_noAccess hw hrd p k' md' hacc
+  · exact .inr h
+
+/-- CANDIDATE (round 90, items 2 and 9). **Inside a CTA `bx ≥ 1`, a `DataRace` pair of two segments
+can only be two start segments.** In every run from the int32 range whose trace satisfies
+`K23LinkB`, let positions `i < j` hold segments of threads `t` and `tx` of CTA `(r, bx)`. If they
+are the two positions of a `DataRace` at some cell, both are their thread's first segment (start
+segment, `DD:102`–`DD:113`). The other cases are excluded:
+- a `qB114` segment touches no cell;
+- a `qB115` segment of a thread `≠ 0` touches no cell;
+- two `qB115` segments of thread 0 are ordered by program order;
+- a start segment before a `qB115` segment is ordered by the `DD:114` barrier;
+- a `qB115` segment of `t` before the start segment of `tx` is impossible, because `t`'s return
+  comes after `tx`'s arrival, which comes after `tx`'s start segment. -/
+theorem genK23_race_cta (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace) {r bx t tx : Nat} (hr : r < N) (h1 : 1 ≤ bx) (hbx : bx < N + 1)
+    (ht : t < 128) (htx : tx < 128) {i j : Nat} {oi oj : Occurrence} (hij : i < j)
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r bx tx) oj = Bool.true)
+    (race : ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j) :
+    segN (genAgent r bx t) (f.history.take i) = 0 ∧ segN (genAgent r bx tx) (f.history.take j) = 0 := by
+  obtain ⟨x, y, p, k, k', md, md', hx, hy, hax, hay, hwr, hat, nhb⟩ := race
+  rw [hoi, Option.some.injEq] at hx
+  rw [hoj, Option.some.injEq] at hy
+  subst hx hy
+  have hpi : (f.history[i]? >>= Occurrence.program?) = some (genAgent r bx t) := by
+    rw [hoi]; cases oi <;> simp_all [isSegOf, Occurrence.program?]
+  have hpj : (f.history[j]? >>= Occurrence.program?) = some (genAgent r bx tx) := by
+    rw [hoj]; cases oj <;> simp_all [isSegOf, Occurrence.program?]
+  have e1 : oi.program? = some (genAgent r bx t) := by rw [hoi] at hpi; simpa using hpi
+  have e2 : oj.program? = some (genAgent r bx tx) := by rw [hoj] at hpj; simpa using hpj
+  -- a segment that touches no cell is not in a race
+  have quiet : ∀ {a : Nat} {o : Occurrence} {kk : AccessKind} {mm : Dist.Mode} {m : DistState} (_ : a < 128),
+      o.access p kk mm → o = segOcc (genK23Launch plan env σ₀ N E C A T) (genAgent r bx a)
+        (.ok (qB114 N E C A T r bx a)) m → False := fun ha hac e => by
+    obtain ⟨hw, hrd⟩ := genK23_seg114_writes plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx ha _
+    rw [e] at hac; exact segOcc_noAccess hw hrd _ _ _ hac
+  have quiet115 : ∀ {a : Nat} {o : Occurrence} {kk : AccessKind} {mm : Dist.Mode} {m : DistState} (_ : a < 128) (_ : a ≠ 0),
+      o.access p kk mm → o = segOcc (genK23Launch plan env σ₀ N E C A T) (genAgent r bx a)
+        (.ok (qB115 N E C A T r bx a)) m → False := fun ha h0 hac e => by
+    obtain ⟨hw, hrd⟩ := genK23_seg115_ne plan env σ₀ (E := E) (C := C) (A := A) (T := T) hr hbx ha h0 _
+    rw [e] at hac; exact segOcc_noAccess hw hrd _ _ _ hac
+  obtain ⟨mi, ⟨pci, -, hzi, -⟩ | ei | ⟨ei, hreti⟩⟩ :=
+    (genK23_stageInv plan env σ₀ hN hS hr h1 hbx ht run).seg i oi hoi hsi
+  · -- `i` is a start segment
+    obtain ⟨mj, ⟨pcj, -, hzj, -⟩ | ej | ⟨-, hretj⟩⟩ :=
+      (genK23_stageInv plan env σ₀ hN hS hr h1 hbx htx run).seg j oj hoj hsj
+    · exact ⟨hzi, hzj⟩
+    · exact (quiet htx hay ej).elim
+    · exact (genK23_noRace114R plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx ht htx hoi hsi hzi hpj hretj
+        ⟨_, _, p, k, k', md, md', hoi, hoj, hax, hay, hwr, hat, nhb⟩).elim
+  · exact (quiet ht hax ei).elim
+  · -- `i` is a `qB115` segment, after `t`'s return
+    by_cases t0 : t = 0
+    swap
+    · exact (quiet115 ht t0 hax ei).elim
+    obtain ⟨mj, ⟨pcj, -, hzj, -⟩ | ej | ⟨ej, -⟩⟩ :=
+      (genK23_stageInv plan env σ₀ hN hS hr h1 hbx htx run).seg j oj hoj hsj
+    · -- `tx`'s start segment `j` is before `tx`'s arrival, which is before `t`'s return, before `i`
+      obtain ⟨jr, hjri, hjr⟩ := hreti
+      obtain ⟨ob, hob, heb, -⟩ := genK23_prog_of_event plan env σ₀ run
+        (by intro t' e; rw [half1_eq] at e; cases e) hjr
+      have trB := trace_split_at hob
+      rw [heb] at trB
+      simp only [Option.toList_some, List.singleton_append] at trB
+      have ord := genK23_order114 plan env σ₀ hN hS hP hNE hro hR run hlink hr h1 hbx trB tx htx
+      obtain ⟨ia, hia_lt, hia⟩ := mem_take_filterMap ord
+      have := (genK23_first_before plan env σ₀ run hoj hsj hzj hia).1
+      omega
+    · exact (quiet htx hay ej).elim
+    · by_cases tx0 : tx = 0
+      swap
+      · exact (quiet115 htx tx0 hay ej).elim
+      subst t0 tx0
+      exact (nhb (Relation.TransGen.single ⟨oi, oj, hoi, hoj, hij, .inl ⟨_, e1, e2⟩⟩)).elim
+
+#axiomsClean altInv_initial
+#axiomsClean take_snoc_len
+#axiomsClean getElem?_snoc_ge
+#axiomsClean AltInv.step
+#axiomsClean Run.altInv
+#axiomsClean AltInv.first_lt
+#axiomsClean issN_le_own
+#axiomsClean mem_take_filterMap
+#axiomsClean genK23_ret_before
+#axiomsClean genK23_first_before
+#axiomsClean genK23_noRace114S
+#axiomsClean nw_nw
+#axiomsClean s113_step
+#axiomsClean s111_s113
+#axiomsClean psum_congr
+#axiomsClean psum_nat_nonneg
+#axiomsClean psum_nat_mono
+#axiomsClean k23CpmIn_of_cells
+#axiomsClean k23CpmIn_of_counts
+#axiomsClean bind_ok90
+#axiomsClean iter_scope_shape
+#axiomsClean chanLoopW_shape
+#axiomsClean genK23_startB_next_any
+#axiomsClean RetBefore.mono
+#axiomsClean stage_seg_lt
+#axiomsClean stage_seg_append
+#axiomsClean segN_append_nonseg
+#axiomsClean StageInv.step
+#axiomsClean genK23_stageInv
+#axiomsClean genK23_noRace114R
+#axiomsClean genK23_noRace114T
+#axiomsClean genK23_seg114_writes
+#axiomsClean genK23_seg115_ne
+#axiomsClean segOcc_noAccess
+#axiomsClean genK23_noRace114U
+#axiomsClean genK23_race_cta
+#print axioms Run.altInv
+#print axioms genK23_stageInv
+#print axioms genK23_noRace114U
+#print axioms genK23_race_cta
+#print axioms genK23_startB_next_any
+#print axioms s111_s113
+#print axioms k23CpmIn_of_counts
 
 end VeriTile.Bench.DeepEP.GeneratedK23
