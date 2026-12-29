@@ -9,7 +9,7 @@ Round 85 showed that main's walk of a `bx ≥ 1` thread runs the channel loop `c
 plain step, a single `stmtFx` run (`walkS_chanLoopW`, `walkL_bxRestW`). This module proves that run
 returns `.ok` (`chanLoopW_run`), on any frame with the names the loop reads (`ChanFrame`), under the
 int32 size bound `T + C + 32 < 2^31` and three state premises: the cells `is_token_in_rank[j, d]`
-(`j < T`) hold booleans, the thread's exchange cells hold integers, and the site-0 counter holds `o`
+(`j < T`) hold booleans, the thread's exchange cells at occurrences below `WarpShuffle.occurrenceBound` hold integers, and the site-0 counter holds `o`
 with `o + C < 2^31`.
 
 - The header (`warp_id`, `num_channels`, `num_warps`) gives the serial plan `loopPlan_ser`.
@@ -441,7 +441,7 @@ theorem eval_bool (f : Expr.Frame) (b : Bool) : Expr.eval f (.boolean b) = .ok (
 theorem iterC_step {N E C T r bx tx w l d c o : Nat} {lib : Ops.Library} {g : Expr.Frame} {m : DistState}
     (hg : ChanFrame g N C T r bx tx w l d) (hc : c < C) (hTC : T + C + 32 < 2^31) (hdN : d < N) (hl32 : l < 32)
     (hb : ∀ j < T, ∃ b, (m.cell (itrAddr N r j d)).readAs .bool = some b)
-    (hx : ∀ k, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z)
+    (hx : ∀ k < WarpShuffle.occurrenceBound, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z)
     (ho : m.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o : Int)) (ho1 : o + 1 < 2^31) :
     ∃ m', (Fx.scope [(`channel_id, Expr.Scalar.integer (c : Int))]
         (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib)).run {g with memory := m} =
@@ -496,7 +496,7 @@ theorem iterC_step {N E C T r bx tx w l d c o : Nat} {lib : Ops.Library} {g : Ex
   have hm6 : ∀ p, p ≠ (cntRegion N E C T r bx tx).base → m6.cell p = m.cell p := fun p hp => by
     rw [hq6 p hp]; exact DistState.cell_putCell_ne _ hp _
   -- `DD:111`
-  obtain ⟨z, hz⟩ := hx o
+  obtain ⟨z, hz⟩ := hx o (by show o < 2^31; omega)
   have r7 : (stmtFx (genArgs N E C T r bx tx).worker s111 lib).run {cE4 N E C T r bx tx g m c q s0 e0 with memory := m6} =
       .ok {cE4 N E C T r bx tx g m c q s0 e0 with
         memory := m6.putCell (cntRegion N E C T r bx tx).base (VeriTile.Triton.MemCell.of .int (nw (nw z)))} := by
@@ -564,14 +564,14 @@ open private intBound from VeriTile.TileLang.Exec.Stmt in
 `warp_id`, `num_channels`, `num_warps = 4`, the sizes, `lane_id < 32`, `dst_rank = d < N`, the two
 tensors and the exchange cells of `wxs r bx tx`), under the int32 size bound `T + C + 32 < 2^31`,
 if every cell `is_token_in_rank[j, d]` with `j < T` holds a boolean, every exchange cell of the
-thread holds an integer and the site-0 counter holds `o` with `o + C < 2^31` (state premises), the
+thread at an occurrence `k < WarpShuffle.occurrenceBound` holds an integer and the site-0 counter holds `o` with `o + C < 2^31` (state premises), the
 run evaluates the header, then in each channel iteration `T.truncdiv` (`DD:103`), the two `T.min`
 (`DD:104`, `DD:105`), the `T.alloc_var` of `cnt`, the lane loop (`dd110P_step` per step), the
 `DD:111` exchange read and the elected store, and it succeeds; only memory changes. -/
 theorem chanLoopW_run {N E C T r bx tx w l d o : Nat} {lib : Ops.Library} {g : Expr.Frame}
     (hg : ChanFrame g N C T r bx tx w l d) (hTC : T + C + 32 < 2^31) (hdN : d < N) (hl32 : l < 32)
     (hb : ∀ j < T, ∃ b, (g.memory.cell (itrAddr N r j d)).readAs .bool = some b)
-    (hx : ∀ k, ∃ z, (g.memory.cell (exA r bx tx k)).readAs .int = some z)
+    (hx : ∀ k < WarpShuffle.occurrenceBound, ∃ z, (g.memory.cell (exA r bx tx k)).readAs .int = some z)
     (ho : g.memory.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o : Int)) (ho1 : o + C < 2^31) :
     ∃ m', (stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) lib).run g = .ok {g with memory := m'} := by
   have h1 : intBound g (.ident `warp_id) = .ok (w : Int) := by
@@ -595,11 +595,11 @@ theorem chanLoopW_run {N E C T r bx tx w l d o : Nat} {lib : Ops.Library} {g : E
   have hstep := fun xb (hxb : xb ∈ (List.range ((C - w + 4 - 1) / 4)).map fun k =>
           [(`channel_id, Expr.Scalar.integer ((w + 4 * k : Nat) : Int))]) (n : Nat) (F : Expr.Frame)
       (hP : ∃ m, F = {g with memory := m} ∧ (∀ j < T, ∃ b, (m.cell (itrAddr N r j d)).readAs .bool = some b) ∧
-        (∀ k, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
+        (∀ k < WarpShuffle.occurrenceBound, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
         ∃ o' : Nat, m.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o' : Int) ∧ o' + (n + 1) = o + (C - w + 4 - 1) / 4) =>
     show ∃ g', (Fx.scope xb (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib)).run F = .ok g' ∧
       ∃ m, g' = {g with memory := m} ∧ (∀ j < T, ∃ b, (m.cell (itrAddr N r j d)).readAs .bool = some b) ∧
-        (∀ k, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
+        (∀ k < WarpShuffle.occurrenceBound, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
         ∃ o' : Nat, m.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o' : Int) ∧ o' + n = o + (C - w + 4 - 1) / 4 by
     obtain ⟨m, hF, hbm, hxm, o', hom, hon⟩ := hP
     obtain ⟨k, hk, rfl⟩ := List.mem_map.1 hxb
@@ -609,12 +609,12 @@ theorem chanLoopW_run {N E C T r bx tx w l d o : Nat} {lib : Ops.Library} {g : E
       (by omega)
     have hiA : ∀ j, itrAddr N r j d ≠ (cntRegion N E C T r bx tx).base := fun j => by simp [itrAddr, cntRegion]
     have hxA : ∀ j, exA r bx tx j ≠ (cntRegion N E C T r bx tx).base := fun j => by simp [exA, cntRegion, cnt_storage]
-    refine ⟨_, hr, m', rfl, fun j hj => ?_, fun j => ?_, o' + 1, by simpa using ho', by omega⟩
+    refine ⟨_, hr, m', rfl, fun j hj => ?_, fun j hj => ?_, o' + 1, by simpa using ho', by omega⟩
     · rw [hkeep _ (hiA j) (by simp [itrAddr, occA]) (by simp [itrAddr, cpmA])]; exact hbm j hj
-    · rw [hkeep _ (hxA j) (by simp [exA, occA]) (by simp [exA, cpmA])]; exact hxm j
+    · rw [hkeep _ (hxA j) (by simp [exA, occA]) (by simp [exA, cpmA])]; exact hxm j hj
   obtain ⟨g', hg', m', rfl, -⟩ := fxIter_ok (fun b => Fx.scope b (stmtsFx (genArgs N E C T r bx tx).worker (chanBody tx) lib))
     (fun n F => ∃ m, F = {g with memory := m} ∧ (∀ j < T, ∃ b, (m.cell (itrAddr N r j d)).readAs .bool = some b) ∧
-        (∀ k, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
+        (∀ k < WarpShuffle.occurrenceBound, ∃ z, (m.cell (exA r bx tx k)).readAs .int = some z) ∧
         ∃ o' : Nat, m.cell (occA r bx tx) = VeriTile.Triton.MemCell.of .int (o' : Int) ∧ o' + n = o + (C - w + 4 - 1) / 4)
     ((List.range ((C - w + 4 - 1) / 4)).map fun k =>
           [(`channel_id, Expr.Scalar.integer ((w + 4 * k : Nat) : Int))]) g hstep

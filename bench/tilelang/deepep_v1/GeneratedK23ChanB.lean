@@ -22,7 +22,7 @@ The three state premises of `chanLoopW_run`:
   `0 + C < 2^31` follows from the size premise;
 - `is_token_in_rank[j, bx - 1]` (`j < T`) holds a boolean: an input premise on the memory at the
   thread's first step, the dtype of the input tensor (no K23 statement writes it);
-- every exchange cell `#warp_exchange[0, k]` of the thread holds an integer: an input premise on that
+- every exchange cell `#warp_exchange[0, k]` of the thread with `k < WarpShuffle.occurrenceBound` holds an integer: an input premise on that
   memory. This is only the int32 typing of the DL-158 exchange cells read by the `DD:111` warp
   reduction (`WarpShuffle`); any memory that realises `WarpShuffle.Faithful` has it, but `hx` does
   not fix the values and is not stated through `Faithful`. Nothing in the thread writes them.
@@ -165,11 +165,11 @@ theorem chanFrameB (N E C A T r bx tx : Nat) (σ : DistState) (fl : Option Expr.
 /-- CANDIDATE (round 87). **The channel loop runs from `dstFrameB`** under the size premise
 `T + C + 32 < 2^31` and the two input premises on the memory `σ` at the thread's first step:
 `is_token_in_rank[j, bx - 1]` holds a boolean for `j < T`, and every exchange cell of the thread
-holds an integer. The site-0 counter premise is discharged (`occWB`). -/
+at an occurrence `k < WarpShuffle.occurrenceBound` holds an integer. The site-0 counter premise is discharged (`occWB`). -/
 theorem genK23_chanLoopB_run {lib : Ops.Library} {N E C A T r bx tx : Nat} (hTC : T + C + 32 < 2^31)
     (h1 : 1 ≤ bx) (hbx : bx < N + 1) {σ : DistState} {fl : Option Expr.Floats}
     (hb : ∀ j < T, ∃ b, (σ.cell (itrAddr N r j (bx - 1))).readAs .bool = some b)
-    (hx : ∀ k, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) :
+    (hx : ∀ k < WarpShuffle.occurrenceBound, ∃ z, (σ.cell (exA r bx tx k)).readAs .int = some z) :
     ∃ m', (stmtFx (genArgs N E C T r bx tx).worker (chanLoopW tx) lib).run (dstFrameB N E C A T r bx tx σ fl) =
       .ok {dstFrameB N E C A T r bx tx σ fl with memory := m'} :=
   chanLoopW_run (o := 0) (chanFrameB N E C A T r bx tx σ fl) hTC (by omega) (Nat.mod_lt _ (by norm_num))
@@ -179,8 +179,8 @@ theorem genK23_chanLoopB_run {lib : Ops.Library} {N E C A T r bx tx : Nat} (hTC 
       rw [show (dstFrameB N E C A T r bx tx σ fl).memory = occWB r bx tx σ from rfl, occWB,
         DistState.cell_putCell_ne _ (by simp [itrAddr, occA])]
       exact hb')
-    (fun k => by
-      obtain ⟨z, hz⟩ := hx k
+    (fun k hk => by
+      obtain ⟨z, hz⟩ := hx k hk
       refine ⟨z, ?_⟩
       rw [show (dstFrameB N E C A T r bx tx σ fl).memory = occWB r bx tx σ from rfl, occWB,
         DistState.cell_putCell_ne _ (by simp [exA, occA])]
@@ -273,7 +273,7 @@ theorem genK23_startB_walkChan (plan : Ops.FillPlan) (env : Dist.Launch Unit) (�
       (Walk.leaf (Unroll.check (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
           (sync :: (bxRestW tx).drop 3 ++ ([] ++ []))) (sync :: (bxRestW tx).drop 3 ++ ([] ++ []))).run
         {dstFrameB N E C A T r bx tx σ none with memory := m'} := by
-  obtain ⟨m', hm⟩ := genK23_chanLoopB_run (lib := genLib plan N E C T r bx tx) (fl := none) hTC h1 hbx hb hx
+  obtain ⟨m', hm⟩ := genK23_chanLoopB_run (lib := genLib plan N E C T r bx tx) (fl := none) hTC h1 hbx hb (fun k _ => hx k)
   exact ⟨m', by rw [genK23_startB_walk plan env σ₀ hN hS hr h1 hbx htx hs σ, hm, ok_bind']⟩
 
 #axiomsClean lookup_occB
