@@ -266,6 +266,44 @@ example : (runWalk 1 [.continueLoop] (mkFrame [])).map Prod.snd =
 
 /-! ## 6. Axiom audit -/
 
+/-! ## #2879. Local walk fuel and the number of communication rounds are independent.
+
+Drive the program's actual segment and continuation, with a synthetic response at each
+cut. This tests how the cursor resumes, not whether a scheduler can deliver the responses. -/
+
+private def probePC (i : Nat) : Except String Cursor :=
+  .ok (Cursor.start (mkFrame [(SyncCut.threadsName, .integer 32),
+    (`token_idx, .integer i), (`token_end_idx, .integer 2)])
+    [.whileLoop (.binary .lt (.ident `token_idx) (.ident `token_end_idx)) [afterSite, tokenInc]])
+
+private noncomputable def probeProgram (fuel : Nat) :=
+  CursorWhile.program w (fun _ => none) fuel
+
+-- Zero fuel permits an already false guard. A true guard fails the segment even though
+-- inspecting next in isolation would also return finish.
+example (σ : DistState) :
+    ((probeProgram 0).segment (probePC 2)).run σ = some σ := by rfl'
+example (σ : DistState) :
+    ((probeProgram 0).segment (probePC 0)).run σ = none := by rfl'
+
+example (σ : DistState) :
+    (probeProgram 0).next (probePC 0) σ = .finish := by rfl'
+
+private noncomputable def probeTrace : Nat → Except String Cursor → DistState → Option (List Nat)
+  | 0, _, _ => none
+  | n + 1, p, σ => do
+    let σ' ← ((probeProgram 1).segment p).run σ
+    match (probeProgram 1).next p σ' with
+    | .emitGroup ⟨_, .bump _, _⟩ [] k => return 0 :: (← probeTrace n (k [none]) σ')
+    | .emitGroup ⟨_, .wait _ .ge threshold _, _⟩ [] k =>
+      return threshold :: (← probeTrace n (k [none]) σ')
+    | .finish => return []
+    | _ => none
+
+-- One unit per walk suffices for two rounds. The second wait retains the first phase.
+example : probeTrace 5 (probePC 0) (.single default) = some [0, 32, 0, 64] := by rfl'
+example : probeTrace 5 (probePC 1) (.single default) = some [0, 32] := by rfl'
+
 #axiomsClean CursorWhile.rewriteBreakS_no_own_break
 #axiomsClean CursorWhile.rewriteBreakL_no_own_break
 #axiomsClean CursorWhile.walkS_sound

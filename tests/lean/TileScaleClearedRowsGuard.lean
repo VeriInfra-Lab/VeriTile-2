@@ -32,17 +32,31 @@ NOT CLEARED on the quoted K28 launch):
   `"only scalar allocations inside serial loops"` at `DC:294`; none of the 14 rows inside `DC:276`
   (`K28.19`–`K28.23`, `K28.26`, `K28.29`–`K28.34`, `K28.37`–`K28.38`) is guarded as passing.
 
-**Scope of the guards (non-blocking notes from review `8116412510`):**
-- Allocation guards read allocations through `Nested.withAllocs` / `Nested.entry` (never calling
-  `ScalarAlloc.execAllocs` directly), so dropping `ScalarAlloc.execAllocs` from `Nested.entry`
-  fails `K25.1` RED.
+**Scope of the guards (non-blocking notes from reviews `8116412510`, `8119590712`, and `8123032110`):**
+- Allocation guards for bodies with `T.alloc_var` (`K23.4`, `K25.1`, `K25.14`, `K26.13`) read
+  allocations through `Nested.withAllocs` / `Nested.entry` (never calling `ScalarAlloc.execAllocs`
+  directly), so dropping `ScalarAlloc.execAllocs` from `Nested.entry` fails `K25.1` RED. For
+  `K22.2`/`K22.4`/`K22.5` (K22 has no `T.alloc_var` and uses `startRawOf`, not `launchBody` /
+  `Nested.withAllocs`) and pass-level `K28.10`–`K28.12` (unrewritten body behind gap 2),
+  `rawAllocByName` extracts the `T.alloc_shared`/`T.alloc_local` statement from `bodyOf` via
+  `Alloc.form` and checks `Exec.allocate` on `mkArgs`.
 - Operator guards (`K22.3`, `K23.1`, `K23.5`, `K23.6`, `K25.4`, `K27.2`, `K28.18`) extract the
-  actual statement from the quoted kernel's launch cursor `c.todo` and step it with `Expr.step`.
-- Barrier guards (`K25.3`, `K25.10`, `K26.3`, `K26.9`) extract the actual barrier statement from
-  the quoted kernel's launch cursor `c.todo` and prove via `(UnifiedLaunch.rewrittenLaunchAt ...
-  slot).program a.threadAgent` (`programWith`) that the launch's own cut emits the warp/named
-  barrier event (with `#2887` `Cursor.resolveNamedBarrier` plugged into `UnifiedLaunch.CutSlot`
-  and proved `CutSlot.Sound` for `0 ∉ named`, plus owner decision (c) checked at `id = 0`).
+  actual statement from the quoted kernel's launch cursor `c.todo` and step it with `Expr.step`;
+  `extractedStmtsStep` augments the start frame with the hand-chosen scalar bindings `baseConsts`
+  (plus `tx = 33` for `K23.1`) so each extracted statement can be stepped in isolation.
+- Barrier guards (`K25.3`, `K25.10`, `K26.3`, `K26.9`, and pass-level `K28.5`, `K28.8`) extract the
+  actual barrier statement from `c.todo` and run `(UnifiedLaunch.rewrittenLaunchAt ... slot).program
+  a.threadAgent` (`programWith`) on a hand-built cursor (`syncWarpCursor 768` / `namedSyncCursor 768
+  id 96 s`, holding only `#threads`, the id/count names, and that statement — not a cursor reached
+  by walking from entry past `DD:383`), proving that the launch's own cut resolves that exact
+  statement. For named barriers (`#2887` `namedBarrierSlot r named`), the event theorems
+  (`k25_10_namedBarrier_on_launch`, `k26_9_namedBarrier_on_launch`, `k28_8_namedBarrier_passLevel`)
+  are quantified over every `named` and `id ∈ named` (so they cover `id = 0`, owner decision (c));
+  the footprint theorems (`k25_10_launch_footprints`, `k26_9_launch_footprints`) hold for every
+  `CutSlot` (no `CutSlot.Sound` premise); and `namedBarrierSlot_sound` (`0 ∉ named`) is consumed by
+  `k2526_named_cut_sound` via `UnifiedLaunch.resolveCut_named_sound` to show that when `0 ∉ named`
+  the `K25.10`/`K26.9` named cut emits a declared `.phase c id` barrier disjoint from every warp
+  barrier counter and preserves `Expr.Scoped`.
 - `loopClearsAt` and `whileClearsAt` are start-cursor admission/syntax proxies (`Unroll.dynamicCells?`
   on each binder's site-hiding loops; no `continue` and no own `break` left), not a full multi-step
   walk of the launch program; Nested/Unroll row pairs (`K23.2/3`, `K27.3/4`, `K25.17/18`,
@@ -51,7 +65,7 @@ NOT CLEARED on the quoted K28 launch):
   sites (`DD:383`/`DD:388`, `#2804` probe `8114509268`), so rows after that site are verified on the
   launch's start cursor and cut resolver rather than reached by a full walk from entry.
 
-Stacked on `#3009` (`UnifiedLaunch`), `#3008` (`MemCut` per-site `#st_value`), and `#2887` (`NamedSyncCut`). -/
+Follow-up text/cut-soundness cleanup on `fork/main` (`575eaf53e`, after `#3009`/`#3010`/`#2887` landed). -/
 namespace VeriTile.Tests.TileScaleClearedRowsGuard
 open Lean VeriTile.Dist VeriTile.Dist.Primitive VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
 
@@ -420,6 +434,7 @@ private def k22Start := startRawOf k22P 256 0 0
     (pre.foldlM Expr.step f0).isOk
   | .error _ => Bool.false
 -- K22.2 (P2, DL:88): `tokens_per_expert_per_thread = T.alloc_shared([threads, experts_per_sm], "int32")`
+-- (extracted via `rawAllocByName` + `allocClears`; K22 has no `T.alloc_var` and stays on `startRawOf`).
 #guard match rawAllocByName k22P `tokens_per_expert_per_thread with | some al => allocClears k22A al | none => Bool.false
 -- K22.3 (P3, DL:112): extracted `sm_begin = T.ceildiv(num_experts, experts_per_sm)` stepped on `k22Start`
 #guard isOkC k22Start fun c => extractedStmtsStep c (hasDirectCallS `T.ceildiv)
@@ -520,7 +535,8 @@ private def k25Cells : List Name :=
 -- K25.2 (P4, DD:311/346/411): `T.shuffle_elect(32)` in `if`
 #guard isOkC k25Start0 fun c => !ShuffleElect.hasElectL c.todo
 -- K25.3 (P6, DD:317/339): `T.sync_warp()` extracted from `k25Start0.todo` AND resolved through
--- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`, `CutSlot.Sound.default`).
+-- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`) on the hand-built cursor
+-- `syncWarpCursor 768` (shows the launch's cut resolves this exact statement, not walk reachability).
 #guard isOkC k25Start0 fun c =>
   (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 2
 theorem k25_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
@@ -562,8 +578,11 @@ theorem k25_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 #guard isOkC k25Start0 fun c => !LoopControl.hasContinue c.todo
 -- K25.10 (P6, DD:410/461/509): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
 -- from `k25Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
--- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
--- decision (c) checked at `id = 0` with `named := [0, 1]`).
+-- `.program` with `#2887` `namedBarrierSlot` on the hand-built cursor `namedSyncCursor 768 id 96`
+-- (shows the launch's cut resolves this exact statement, not walk reachability). The event theorem
+-- holds for every `named` and `id ∈ named` (covering `id = 0`, owner decision (c)); the footprint
+-- theorem holds for every `CutSlot` (no `CutSlot.Sound` premise); `k2526_named_cut_sound` below
+-- applies `namedBarrierSlot_sound` (`0 ∉ named`) via `UnifiedLaunch.resolveCut_named_sound`.
 #guard isOkC k25Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
 theorem k25_10_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
@@ -595,17 +614,34 @@ theorem k25_10_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierRead
     hmem (by decide) (by decide)
     (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
     (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
--- Footprint soundness of the K25 unified launch with `#2887` `namedBarrierSlot r [1]`:
+-- Footprint soundness of the K25 unified launch with `namedBarrierSlot r named` (holds for any
+-- `CutSlot`, including `0 ∈ named`; `namedBarrierSlot_sound` is not needed here):
 theorem k25_10_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
-    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (named : List Nat) (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     {allocs : Option (List Allocation)} {code : List Statement}
     (hb : UnifiedLaunch.launchBody (outerOf k25Norm) (bodyOf k25Norm) = .ok (allocs, code))
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread k25A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k25A0)
-        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+        (outerOf k25Norm) (bodyOf k25Norm) [] none (namedBarrierSlot r named)).program actor).segment
       pc).FootprintSound :=
   UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
+-- Cut-level soundness of `K25.10`/`K26.9`'s named-barrier cut under `0 ∉ named` (uses
+-- `namedBarrierSlot_sound` via `UnifiedLaunch.resolveCut_named_sound` to establish warp-counter
+-- disjointness and `Expr.Scoped` preservation):
+theorem k2526_named_cut_sound (r : TileLangNamedBarrier.NamedBarrierReading)
+    {named : List Nat} (h0 : 0 ∉ named) {q : Cursor} {a : Agent}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {n : Next (Except String Cursor)}
+    (h : UnifiedLaunch.resolveCut (namedBarrierSlot r named) q k2526NamedStmt a layout = .ok n) :
+    ∃ head k c id, n = .emitGroup head [] k ∧
+      head.actor = a ∧
+      head.data = .noValue ∧
+      id ∈ named ∧
+      (∀ w, WarpSyncCut.phaseObject named c w ≠ .phase c id) ∧
+      ((∃ op d mo, head.event = .bump ⟨.phase c id, op, d, mo⟩) ∨
+       (∃ cmp th mo, head.event = .wait (.phase c id) cmp th mo)) ∧
+      (∀ rs p', Expr.Scoped a q.names → k rs = .ok p' → Expr.Scoped a p'.names) :=
+  UnifiedLaunch.resolveCut_named_sound (namedBarrierSlot_sound r h0) h
 -- K25.12 (P4, DD:440) & K25.13 (P4, DD:442): `total_offset` / `num_tokens_to_recv` `T.tvm_warp_shuffle`
 #guard isOkC k25StartRecv fun c => !hasCallL `T.tvm_warp_shuffle c.todo
 #guard isOkC k25Start0 fun c => !hasCallL `T.tvm_warp_shuffle c.todo
@@ -646,7 +682,8 @@ private def k26Cells : List Name :=
 -- K26.2 (P4, DD:581/615): `T.shuffle_elect(32)` in `if`
 #guard isOkC k26Start0 fun c => !ShuffleElect.hasElectL c.todo
 -- K26.3 (P6, DD:587/608): `T.sync_warp()` extracted from `k26Start0.todo` AND resolved through
--- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`, `CutSlot.Sound.default`).
+-- `UnifiedLaunch.rewrittenLaunchAt`'s own `.program` (`programWith {}`) on the hand-built cursor
+-- `syncWarpCursor 768` (shows the launch's cut resolves this exact statement, not walk reachability).
 #guard isOkC k26Start0 fun c =>
   (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 2
 theorem k26_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
@@ -686,8 +723,11 @@ theorem k26_3_syncWarp_on_launch (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.
 #guard isOkC k26Start0 fun c => !LoopControl.hasContinue c.todo
 -- K26.9 (P6, DD:652/703/738): `T.sync_threads(responsible_rank, num_threads_per_rank)` extracted
 -- from `k26Start0.todo` (all 3 sites) AND resolved through `UnifiedLaunch.rewrittenLaunchAt`'s own
--- `.program` with `#2887` `namedBarrierSlot` (proved `CutSlot.Sound` for `named := [1]` + owner
--- decision (c) checked at `id = 0` with `named := [0, 1]`).
+-- `.program` with `#2887` `namedBarrierSlot` on the hand-built cursor `namedSyncCursor 768 id 96`
+-- (shows the launch's cut resolves this exact statement, not walk reachability). The event theorem
+-- holds for every `named` and `id ∈ named` (covering `id = 0`, owner decision (c)); the footprint
+-- theorem holds for every `CutSlot` (no `CutSlot.Sound` premise); `k2526_named_cut_sound` above
+-- applies `namedBarrierSlot_sound` (`0 ∉ named`) to `k2526NamedStmt`.
 #guard isOkC k26Start0 fun c =>
   (collectStmts (fun s => s == k2526NamedStmt) c.todo).length == 3
 theorem k26_9_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReading)
@@ -719,14 +759,16 @@ theorem k26_9_namedBarrier_on_launch (r : TileLangNamedBarrier.NamedBarrierReadi
     hmem (by decide) (by decide)
     (namedSyncCursor_threadsOf id 96 k2526NamedStmt)
     (namedSyncCursor_phaseOf 768 id 96 k2526NamedStmt)
+-- Footprint soundness of the K26 unified launch with `namedBarrierSlot r named` (holds for any
+-- `CutSlot`, including `0 ∈ named`; `namedBarrierSlot_sound` is not needed here):
 theorem k26_9_launch_footprints (r : TileLangNamedBarrier.NamedBarrierReading)
-    (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (named : List Nat) (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     {allocs : Option (List Allocation)} {code : List Statement}
     (hb : UnifiedLaunch.launchBody (outerOf k26Norm) (bodyOf k26Norm) = .ok (allocs, code))
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, singleThread k26A0 actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
     (((UnifiedLaunch.rewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread k26A0)
-        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r [1])).program actor).segment
+        (outerOf k26Norm) (bodyOf k26Norm) [] none (namedBarrierSlot r named)).program actor).segment
       pc).FootprintSound :=
   UnifiedLaunch.rewrittenLaunchAt_footprints hb actor pc hs
 -- K26.10 (P4, DD:663): `if T.shuffle_elect(96):`
@@ -767,6 +809,7 @@ private def k28A0 := mkArgs 768 0 0 (bindersOf k28Norm)
 -- K28.4 (P4, DC:174/200/217/349): `if T.shuffle_elect(32):`
 #guard isOkC k28Start0 fun c => !ShuffleElect.hasElectL c.todo
 -- K28.5 (P6, DC:180): `T.sync_warp()` extracted from `k28Start0.todo` + resolved via `programWith {}`
+-- on the hand-built cursor `syncWarpCursor 768` (pass-level; not walk reachability).
 #guard isOkC k28Start0 fun c =>
   (collectStmts (fun s => s == warpSyncStmt) c.todo).length ≥ 1
 theorem k28_5_syncWarp_passLevel (fuel : Nat) :
@@ -793,7 +836,8 @@ theorem k28_5_syncWarp_passLevel (fuel : Nat) :
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 #guard isOkC k28Start0 fun c => loopClearsAt [] c.todo `i
 -- K28.8 (P6, DC:216): `T.sync_threads(send_rank_id, threads_per_rank)` extracted from `k28Start0.todo`
--- + resolved via `programWith (namedBarrierSlot r named)` (pass-level).
+-- + resolved via `programWith (namedBarrierSlot r named)` on the hand-built cursor
+-- `namedSyncCursor 768 id 96` (pass-level; holds for every `named` and `id ∈ named`, covering `id = 0`).
 #guard isOkC k28Start0 fun c =>
   (collectStmts (fun s => s == k28NamedStmt) c.todo).length == 1
 theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReading)
@@ -822,6 +866,7 @@ theorem k28_8_namedBarrier_passLevel (r : TileLangNamedBarrier.NamedBarrierReadi
 -- K28.9 (P4, DC:217): `if T.shuffle_elect(96):`
 #guard isOkC (startRawOf k28P 768 0 96) fun c => !ShuffleElect.hasElectL c.todo
 -- K28.10 (P2, DC:228): `warp_channel_head_idx = T.alloc_shared([warps, num_ranks], "int32", scope="shared")`
+-- (pass-level `rawAllocByName` + `allocClears` on unrewritten body behind gap 2).
 #guard match rawAllocByName k28P `warp_channel_head_idx with | some al => allocClears k28A al | none => Bool.false
 -- K28.11 (P2, DC:229): `shared_channel_tail_idx = T.alloc_shared([32], "int32", scope="shared")`
 #guard match rawAllocByName k28P `shared_channel_tail_idx with | some al => allocClears k28A al | none => Bool.false
@@ -2101,6 +2146,7 @@ end
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_syncWarp_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_namedBarrier_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_10_launch_footprints
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k2526_named_cut_sound
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_3_syncWarp_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_namedBarrier_on_launch
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_9_launch_footprints
