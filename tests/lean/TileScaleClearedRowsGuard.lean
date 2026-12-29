@@ -4134,6 +4134,13 @@ private noncomputable abbrev libOf (p : Program) (wp i : Nat) (plan : Ops.FillPl
   Ops.threadLibraryAt (senderInput p (32 * wp + i)).worker.mode (senderInput p (32 * wp + i)).worker.support
     (senderInput p (32 * wp + i)).worker.rounding plan
 
+/-- A named participant whose program is `programWithPhase … ctx` (as `post_prog` gives). -/
+private def ProgAt (p : Program) (wp i fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit)
+    (slot : UnifiedLaunch.CutSlot) (ctx : Worker) : Prop :=
+  (exchange Bool.true p fuel plan env slot (senderWarp p)).program (sender wp i) =
+    programWithPhase slot ctx (senderInput p (32 * wp + i)).signalRegion fuel (libOf p wp i plan) ∧
+  ctx.agent = sender wp i ∧ AllocsScoped ctx
+
 /-- A sender ready at cursor `c` whose mirror walk on `M` reaches the second
 `T.sync_warp`: the segment runs, the second release fires, and the sender
 waits on the second acquire at `afterSecond`. -/
@@ -4269,7 +4276,7 @@ private theorem named_turn (p : Program) (i fuel : Nat) (hf : 0 < fuel) (plan : 
       t.mem = M' ∧ t.pending = [] ∧
       t.trace = s.trace ++ [(sender wp i, WarpSyncCut.half named cta0 wp 3),
         (sender wp i, NamedSyncCut.half named cta0 768 1 96 0)] ∧
-      (∃ f r, t.pc (sender wp i) = some (.ready (.ok
+      (∃ f r, namedReady f = Bool.true ∧ t.pc (sender wp i) = some (.ready (.ok
         ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0)))) ∧
       (∀ b, b ≠ sender wp i → t.pc b = s.pc b) := by
   intro l
@@ -4339,7 +4346,7 @@ private theorem named_turn (p : Program) (i fuel : Nat) (hf : 0 < fuel) (plan : 
       show (t1.history ++ [_]).filterMap Occurrence.event? = t1.history.filterMap Occurrence.event?
       simp [Occurrence.event?]
     obtain ⟨t3, st3, tr3, mem3, emp3, pc3⟩ := named_bump_fires l named t2 i emp1 pc2
-    refine ⟨t3, .cons st1 (.cons st2 (.cons st3 (.nil _))), mem3, emp3, ?_, ⟨f, rest, ?_⟩, ?_⟩
+    refine ⟨t3, .cons st1 (.cons st2 (.cons st3 (.nil _))), mem3, emp3, ?_, ⟨f, rest, hr, ?_⟩, ?_⟩
     · rw [tr3, tr2, tr1]; simp
     · rw [pc3, Function.update_self]
     · intro b hb
@@ -4451,7 +4458,8 @@ private theorem run_named (p : Program) (hn : namedCheck p wp M0 = Bool.true) (f
     let l := exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)
     ∃ s M, Run l w₀ (namedTurns wp n) s ∧ namedChain p wp M0 n = some M ∧ s.mem = M ∧ s.pending = [] ∧
       s.trace = w₀.trace ++ namedTrace wp named n ∧ (∀ b, ¬ InFlight s.trace b) ∧
-      (∀ i, i < n → ∃ f r, s.pc (sender wp i) = some (.ready (.ok
+      (∀ i, i < n → ∃ ctx f r, ProgAt p wp i fuel plan env (namedBarrierSlot rd named) ctx ∧
+        namedReady f = Bool.true ∧ s.pc (sender wp i) = some (.ready (.ok
         ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0)))) ∧
       (∀ i, n ≤ i → s.pc (sender wp i) = w₀.pc (sender wp i)) ∧
       (∀ b, (∀ i, i < 32 → b ≠ sender wp i) → s.pc b = w₀.pc b) := by
@@ -4486,7 +4494,9 @@ private theorem run_named (p : Program) (hn : namedCheck p wp M0 = Bool.true) (f
       simpa using g2
     · intro i hi
       by_cases e : i = n
-      · subst e; exact tdone
+      · subst e
+        obtain ⟨f', r', hr', hpc'⟩ := tdone
+        exact ⟨ctx, f', r', ⟨prog, ha, hal⟩, hr', hpc'⟩
       · rw [tother _ (by simp [sender]; omega)]; exact done i (by omega)
     · intro i hi
       rw [tother _ (by simp [sender]; omega)]; exact same i (by omega)
@@ -4738,7 +4748,8 @@ private theorem warp_named (p : Program) (hc : postCheck p wp M0 = Bool.true)
       Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named cta0 wp) = 64 ∧
       Run l s (namedTurns wp 32) w ∧ w.trace = s.trace ++ namedTrace wp named 32 ∧
       namedChain p wp M0 32 = some w.mem ∧ w.pending = [] ∧ (∀ b, ¬ InFlight w.trace b) ∧
-      (∀ i, i < 32 → ∃ f r, w.pc (sender wp i) = some (.ready (.ok
+      (∀ i, i < 32 → ∃ ctx f r, ProgAt p wp i fuel plan env (namedBarrierSlot rd named) ctx ∧
+        namedReady f = Bool.true ∧ w.pc (sender wp i) = some (.ready (.ok
         ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0)))) ∧
       (∀ b, (∀ i, i < 32 → b ≠ sender wp i) → w.pc b = s₀.pc b) := by
   intro l mem0 emp0 free0 cnt0 waits0
@@ -5080,7 +5091,7 @@ theorem exchange_warp4_named_arrivals (p : Program) (h : warpCheck 4 Bool.true p
   obtain ⟨w, Mw, runw, -, -, -, wtr, -, wdone, -, -⟩ :=
     run_named p hn fuel hf plan env rd named h1 w2 f.memory hM0 w2mem w2emp w2free (by rw [count64]) w0 32 le_rfl
   exact ⟨w2, w, _, join (join run0 run1) (.cons st1 (.cons stv (.cons st3 run3))), w2tr', ⟨md, rfl⟩, count64,
-    runw, wtr, wdone⟩
+    runw, wtr, fun i hi => let ⟨_, f, r, _, _, h⟩ := wdone i hi; ⟨f, r, h⟩⟩
 
 
 /-! ### Step 3.2: warp 5 after warp 4 (round 4)
@@ -5425,8 +5436,8 @@ theorem exchange_warps45_named_arrivals (p : Program) (h4 : warpCheck 4 Bool.tru
       value_skip _ _ [] _ (fun x hx b hb => by rw [arrivals_bumps 4 _ 32 x hx b hb]; exact hn 4)]
     simp [Counter.value]
   · rintro v i (rfl | rfl) hi
-    · rw [wo5 _ (fun j _ => ne54 i j)]; exact wd4 i hi
-    · exact wd5 i hi
+    · rw [wo5 _ (fun j _ => ne54 i j)]; exact let ⟨_, f, r, _, _, h⟩ := wd4 i hi; ⟨f, r, h⟩
+    · exact let ⟨_, f, r, _, _, h⟩ := wd5 i hi; ⟨f, r, h⟩
 
 /-! ### Warp 3's elected lane: the run (round 5, step 3) -/
 
@@ -5892,6 +5903,456 @@ private theorem elected3_turn (p : Program) {ctx : Worker} {pc : Scale.Cursor} {
     rw [Function.update_of_ne hb, tpc4, Function.update_of_ne hb, tpc3, Function.update_of_ne hb, upc2,
       Function.update_of_ne hb, upc1, Function.update_of_ne hb]
 
+/-! ### The named return (round 5, step 4) -/
+
+/-- The named cut `T.sync_threads(responsible_rank, num_threads_per_rank)` at any named phase `k`. -/
+private theorem named_cut_at (rd : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat)
+    (h1 : 1 ∈ named) (ctx : Worker) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (p : Scale.Cursor) (hp : p.terminal = none) (hs : p.signals = [`channel_head_idx]) {tx : Nat}
+    (ha : ctx.agent = .thread cta0 wp tx) (f : Expr.Frame) (r : List Statement) (k : Nat)
+    (hid : intAt f `responsible_rank = some 1) (hcnt : intAt f `num_threads_per_rank = some 96)
+    (hth' : SyncCut.threadsOf f.names = .ok 768) (hph' : NamedSyncCut.phaseOf 1 f.names = .ok k) :
+    cutInWithPhase (namedBarrierSlot rd named) ctx layout (Nested.resume p (k2526NamedStmt :: r)) f =
+      .ok (.emitGroup ⟨.thread cta0 wp tx, NamedSyncCut.half named cta0 768 1 96 k, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 k))) := by
+  have hsite : Cursor.site p.signals k2526NamedStmt = Bool.true := by rw [hs]; decide
+  have hunit : Unroll.unitHead? p.signals k2526NamedStmt = none := Unroll.unitHead_site hsite
+  have look (n : Name) (i : Int) (h : intAt f n = some i) :
+      (Cursor.start f r [`channel_head_idx]).names.lookup n = some (.integer i) := by
+    simp only [intAt, Cursor.start] at h ⊢
+    split at h
+    · rename_i j hj; cases h; exact hj
+    · cases h
+  rw [cutInWithPhase]
+  simp only [Nested.resume, hp]
+  split
+  · rename_i _ _ _ _ _ hu
+    rw [hunit] at hu
+    cases hu
+  · simp only [UnifiedLaunch.cutAfterWith, Cursor.rest]
+    have hdrop : (k2526NamedStmt :: r).dropWhile (fun s => !Cursor.site p.signals s) = k2526NamedStmt :: r := by
+      simp [hsite]
+    rw [hdrop, hs]
+    dsimp only [k2526NamedStmt]
+    rw [UnifiedLaunch.resolveCut_named_slot _ rfl, ha]
+    exact Cursor.resolveNamedBarrier_thread
+      (idExpr := .ident `responsible_rank) (countExpr := .ident `num_threads_per_rank)
+      (id := 1) (count := 96) (threads := 768) (k := k)
+      rfl (by decide) (by decide)
+      (by simp [Expr.eval, Cursor.frame, look _ _ hid, pure, Except.pure])
+      (by simp [Expr.eval, Cursor.frame, look _ _ hcnt, pure, Except.pure])
+      h1 (by decide) (by decide) hth' hph'
+
+omit hwp in
+/-- At the named return the frame is the arrival frame with named phase 1. -/
+private theorem return_ready {f : Expr.Frame} (hr : namedReady f = Bool.true) (r : List Statement)
+    (M : DistState) :
+    intAt (((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0).frame M)
+        `responsible_rank = some 1 ∧
+      intAt (((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0).frame M)
+        `num_threads_per_rank = some 96 ∧
+      SyncCut.threadsOf (((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0).frame M).names
+        = .ok 768 ∧
+      NamedSyncCut.phaseOf 1
+        (((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0).frame M).names = .ok 1 := by
+  have hn : (((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0).frame M).names =
+      (NamedSyncCut.phaseName 1, .integer 1) :: f.names := rfl
+  unfold namedReady at hr
+  simp only [Bool.and_eq_true, beq_iff_eq] at hr
+  obtain ⟨⟨⟨hid, hcnt⟩, hth⟩, -⟩ := hr
+  have hth' : SyncCut.threadsOf f.names = .ok 768 := by split at hth <;> first | assumption | cases hth
+  have k1 : (`responsible_rank == NamedSyncCut.phaseName 1) = Bool.false := by decide
+  have k2 : (`num_threads_per_rank == NamedSyncCut.phaseName 1) = Bool.false := by decide
+  have k3 : (SyncCut.threadsName == NamedSyncCut.phaseName 1) = Bool.false := by decide
+  have k4 : (NamedSyncCut.phaseName 1 == NamedSyncCut.phaseName 1) = Bool.true := by decide
+  rw [hn]
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold intAt at hid ⊢; rw [hn]; simp only [List.lookup, k1]; exact hid
+  · unfold intAt at hcnt ⊢; rw [hn]; simp only [List.lookup, k2]; exact hcnt
+  · unfold SyncCut.threadsOf at hth' ⊢; simp only [List.lookup, k3]; exact hth'
+  · unfold NamedSyncCut.phaseOf; simp only [List.lookup, k4]; decide
+
+/-- At a cursor whose next statement is the named barrier, the segment reads and writes
+nothing, and the next action is the cut (as `programWithPhase_segment_sync_warp_empty`). -/
+private theorem named_head_step {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Scale.Cursor} {ss : List Statement} {σ : DistState} {ev : Next (Except String Scale.Cursor)}
+    (hpend : p.pending = none) (hs : p.signals = [`channel_head_idx]) (htodo : p.todo = k2526NamedStmt :: ss)
+    (hcut : cutInWithPhase slot ctx layout (Nested.resume p (k2526NamedStmt :: ss)) (p.frame σ) = .ok ev) :
+    (programWithPhase slot ctx layout fuel lib).next (.ok p) σ = ev ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).run σ = some σ ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).reads σ = ∅ ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).writes σ = ∅ := by
+  have hstop : Unroll.stop p.signals k2526NamedStmt = Bool.true := by rw [hs]; decide
+  have hchk : checkWithPhase slot ctx layout p (k2526NamedStmt :: ss) (p.frame σ) = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, k2526NamedStmt :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, k2526NamedStmt,
+      show Unroll.stop p.signals (Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, bind, Except.bind]
+    have hchk' : checkWithPhase slot ctx layout p ((Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) :: ss) (p.frame σ) = .ok () := hchk
+    simp [hchk']
+  have hreads : (walkWithPhase slot ctx layout fuel p lib).reads (p.frame σ) = ∅ := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, k2526NamedStmt,
+      show Unroll.stop p.signals (Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p ((Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) :: ss) (p.frame σ) <;> rfl
+  have hwrites : (walkWithPhase slot ctx layout fuel p lib).writes (p.frame σ) = ∅ := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith, k2526NamedStmt,
+      show Unroll.stop p.signals (Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p ((Statement.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]) :: ss) (p.frame σ) <;> rfl
+  refine ⟨?_, programWithPhase_segment_run_of_walk hwalk, hreads, hwrites⟩
+  show ((walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) >>= fun fr =>
+      cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
+  rw [hwalk]
+  simp [hcut, bind, Except.bind, Except.toOption]
+
+/-- A named participant at its return (`namedBarrierNext … 1 0`): its empty segment runs to
+the named cut at phase 1, whose acquire (`wait ≥ 96` on the named counter `.phase cta0 1`)
+fires once the counter is at least 96. -/
+private theorem named_return (p : Program) (i fuel : Nat) (plan : Ops.FillPlan)
+    (env : Launch Unit) (rd : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) (h1 : 1 ∈ named)
+    (ctx : Worker) (hpa : ProgAt p wp i fuel plan env (namedBarrierSlot rd named) ctx)
+    (f : Expr.Frame) (r : List Statement) (hr : namedReady f = Bool.true) (s : Config SenderPC)
+    (pc : s.pc (sender wp i) = some (.ready (.ok
+      ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0))))
+    (hemp : s.pending = [])
+    (count : 96 ≤ Counter.value (exchange Bool.true p fuel plan env (namedBarrierSlot rd named)
+      (senderWarp p)).initialCount s.trace (.phase cta0 1)) :
+    ∃ t, Run (exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)) s
+        [.agent (sender wp i), .agent (sender wp i)] t ∧ t.mem = s.mem ∧ t.pending = [] ∧
+      t.trace = s.trace ++ [(sender wp i, NamedSyncCut.half named cta0 768 1 96 1)] ∧
+      (∃ c, t.pc (sender wp i) = some (.ready c)) ∧ (∀ b, b ≠ sender wp i → t.pc b = s.pc b) := by
+  obtain ⟨prog, ha, hal⟩ := hpa
+  let l := exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)
+  let q1 := (Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0
+  have ha' : ctx.agent = .thread cta0 wp (32 * wp + i) := ha
+  obtain ⟨g1, g2, g3, g4⟩ := return_ready hr r s.mem
+  have cut := named_cut_at rd named h1 ctx (senderInput p (32 * wp + i)).signalRegion q1 rfl rfl ha'
+    (q1.frame s.mem) r 1 g1 g2 g3 g4
+  obtain ⟨nx, srun, sr, sw⟩ := named_head_step (fuel := fuel) (lib := libOf p wp i plan) (p := q1) (ss := r)
+    (σ := s.mem) rfl rfl rfl cut
+  have st1 := step.segment (l := l) (s := s) (a := sender wp i) (pc := .ok q1) pc rfl
+    (by rw [prog]; exact ha) (fun b hb => by rw [prog, sr, sw] at hb; simp at hb) (by rw [prog]; exact srun)
+  let t1 : Config SenderPC := { s with
+    history := s.history ++ [.segment (sender wp i) (((l.program (sender wp i)).segment (.ok q1)).reads s.mem)
+      (((l.program (sender wp i)).segment (.ok q1)).writes s.mem)]
+    pc := Function.update s.pc (sender wp i) (((l.program (sender wp i)).next (.ok q1) s.mem).cursor) }
+  have hh : NamedSyncCut.half named cta0 768 1 96 1 = .wait (.phase cta0 1) .ge 96 (.atomic .cta .acquire) := by
+    simp [NamedSyncCut.half, NamedSyncCut.phaseObject, TileLangNamedBarrier.namedPhaseObject]
+  let k := fun (_ : List (Option VeriTile.Triton.MemCell)) =>
+    (Except.ok ((Cursor.start (q1.frame s.mem) r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 1) : SenderPC)
+  have pc1 : t1.pc (sender wp i) = some (.waiting ⟨sender wp i, .wait (.phase cta0 1) .ge 96 (.atomic .cta .acquire),
+      .noValue⟩ [] k) := by
+    show Function.update s.pc (sender wp i) _ (sender wp i) = _
+    rw [Function.update_self, prog, nx, ← hh]
+    rfl
+  have tr1 : t1.trace = s.trace := by
+    show (s.history ++ [_]).filterMap Occurrence.event? = s.history.filterMap Occurrence.event?
+    simp [Occurrence.event?]
+  let e : Emission := ⟨sender wp i, .wait (.phase cta0 1) .ge 96 (.atomic .cta .acquire), .noValue⟩
+  have ret : FireGroup l (sender wp i) t1.toMachine [e]
+      { t1.toMachine with history := t1.history ++ [.issued (sender wp i) e] } [none] := by
+    refine FireGroup.cons ?_ ?_ ?_ ?_ (FireGroup.nil _)
+    · intro _ _ _ hm; simp [e, Event.accesses] at hm
+    · intro _ _ _ hm; simp [e, Event.accesses] at hm
+    · rintro (⟨old, hold, _⟩ | ⟨⟨_, _, he⟩, _⟩)
+      · have : t1.pending = [] := hemp
+        rw [this] at hold; cases hold
+      · simp [e] at he
+    · exact Fire.wait (l := l) (s := t1.toMachine) (sender wp i) (.phase cta0 1) .ge 96 (.atomic .cta .acquire)
+        (Counter.value l.initialCount t1.trace (.phase cta0 1)) rfl (by rw [tr1]; exact count)
+  refine ⟨_, .cons st1 (.cons (step.fire pc1 (fun x hx => by
+      simp only [List.mem_singleton] at hx; subst x
+      change (sender wp i).within (sender wp i); simp [sender, Agent.within]) ret) (.nil _)),
+    rfl, hemp, ?_, ⟨_, Function.update_self _ _ _⟩, ?_⟩
+  · simp [Machine.trace, Occurrence.event?, e, hh, t1]
+  · intro b hb
+    show Function.update t1.pc (sender wp i) _ b = _
+    rw [Function.update_of_ne hb]
+    show Function.update s.pc (sender wp i) _ b = _
+    rw [Function.update_of_ne hb]
+
+private def retTurns (wp : Nat) : Nat → Schedule
+  | 0 => []
+  | n+1 => retTurns wp n ++ [.agent (sender wp n), .agent (sender wp n)]
+
+private def retTrace (wp : Nat) (named : List Nat) : Nat → Trace
+  | 0 => []
+  | n+1 => retTrace wp named n ++ [(sender wp n, NamedSyncCut.half named cta0 768 1 96 1)]
+
+omit hwp in
+private theorem retTrace_bumps (w : Nat) (named : List Nat) (n : Nat) :
+    ∀ x ∈ retTrace w named n, ∀ b, x.2.bump? = some b → False := by
+  induction n with
+  | zero => simp [retTrace]
+  | succ n ih =>
+    intro x hx b hb
+    simp only [retTrace, List.mem_append, List.mem_singleton] at hx
+    rcases hx with hx | rfl
+    · exact ih x hx b hb
+    · simp [NamedSyncCut.half, Event.bump?] at hb
+
+omit hwp in
+private theorem mem_retTrace (w : Nat) (named : List Nat) {i n : Nat} (h : i < n) :
+    (sender w i, NamedSyncCut.half named cta0 768 1 96 1) ∈ retTrace w named n := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    simp only [retTrace, List.mem_append, List.mem_singleton]
+    by_cases e : i = n
+    · subst e; exact .inr rfl
+    · exact .inl (ih (by omega))
+
+/-- The named returns of the 32 participants of warp `wp`, in order. -/
+private theorem run_returns (p : Program) (fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit)
+    (rd : TileLangNamedBarrier.NamedBarrierReading) (named : List Nat) (h1 : 1 ∈ named) (w₀ : Config SenderPC)
+    (e0 : w₀.pending = [])
+    (c0 : 96 ≤ Counter.value (exchange Bool.true p fuel plan env (namedBarrierSlot rd named)
+      (senderWarp p)).initialCount w₀.trace (.phase cta0 1))
+    (r0 : ∀ i, i < 32 → ∃ ctx f r, ProgAt p wp i fuel plan env (namedBarrierSlot rd named) ctx ∧
+      namedReady f = Bool.true ∧ w₀.pc (sender wp i) = some (.ready (.ok
+        ((Cursor.start f r [`channel_head_idx]).namedBarrierNext k2526NamedStmt 1 0))))
+    (n : Nat) (hn : n ≤ 32) :
+    ∃ s, Run (exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)) w₀ (retTurns wp n) s ∧
+      s.mem = w₀.mem ∧ s.pending = [] ∧ s.trace = w₀.trace ++ retTrace wp named n ∧
+      (∀ i, i < n → ∃ c, s.pc (sender wp i) = some (.ready c)) ∧
+      (∀ i, n ≤ i → s.pc (sender wp i) = w₀.pc (sender wp i)) ∧
+      (∀ b, (∀ i, i < 32 → b ≠ sender wp i) → s.pc b = w₀.pc b) := by
+  induction n with
+  | zero => exact ⟨w₀, .nil _, rfl, e0, by simp [retTrace], fun _ h => by omega, fun _ _ => rfl, fun _ _ => rfl⟩
+  | succ n ih =>
+    obtain ⟨s, run, mem, emp, tr, done, same, oth⟩ := ih (by omega)
+    obtain ⟨ctx, f, r, hpa, hr, hpc⟩ := r0 n (by omega)
+    obtain ⟨t, st, tmem, temp, ttr, tdone, tother⟩ := named_return p n fuel plan env rd named h1 ctx hpa f r hr s
+      (by rw [same n le_rfl]; exact hpc) emp
+      (by rw [tr, value_skip _ _ _ _ (fun x hx b hb => (retTrace_bumps _ _ _ x hx b hb).elim)]; exact c0)
+    refine ⟨t, join run st, tmem.trans mem, temp, by rw [ttr, tr, retTrace, List.append_assoc], ?_, ?_, ?_⟩
+    · intro i hi
+      by_cases e : i = n
+      · subst e; exact tdone
+      · rw [tother _ (by simp [sender]; omega)]; exact done i (by omega)
+    · intro i hi
+      rw [tother _ (by simp [sender]; omega)]; exact same i (by omega)
+    · intro b hb
+      rw [tother _ (hb n (by omega))]; exact oth b hb
+
+
+/-- The schedule of the whole sender launch: the first segments of warps 4 and 5 and of warp
+3's lanes 1–31, warp 3's elected sender's seven turns, rounds 2 and 3 of warps 4, 5 and 3,
+and the named returns of warps 4, 5 and 3. -/
+private def finishTurns : Schedule :=
+  turns 4 32 ++ turns 5 32 ++ laneTurns 3 31 ++ turns96 ++
+    ((postTurns 4 31 ++ electedTurns 4) ++ namedTurns 4 32) ++
+    ((postTurns 5 31 ++ electedTurns 5) ++ namedTurns 5 32) ++
+    ((postTurns 3 31 ++ electedTurns 3) ++ namedTurns 3 32) ++
+    retTurns 4 32 ++ retTurns 5 32 ++ retTurns 3 32
+
+/-- UNSIGNED. **K25/K26 round 5, step 4: K25.10 and K26.9 fire.** The eight-rank sender
+fixture, started by `bindLaunchR`, with the named-barrier slot (`1 ∈ named`) and the sender
+launch of warps 3–5 (threads 96–191, the 96 participants of rank 1's named barrier). Warp 3's
+elected sender (tx 96) first stores to peer 1's `channel_start_offset[0, 0]` and
+`channel_end_offset[0, 0]` (DD:59,61), with the fixture's cell store `DistState.putCell`. Then
+warps 4, 5 and 3 run rounds 2 and 3, each on the memory the earlier ones leave, and each of the
+96 participants fires its named arrival `T.sync_threads(responsible_rank, num_threads_per_rank)`
+(id 1, 96 participants). The named counter reaches 96, and each participant's named acquire
+(`wait ≥ 96`, the cut at named phase 1) fires. `finishCheck` is the executable certificate,
+checked by `#guard` on both kernels. The premises are the three warp-phase counts and the
+named-phase count. -/
+theorem exchange_named_barrier_fires (p : Program) (h : finishCheck p = Bool.true) (fuel : Nat) (hf : 0 < fuel)
+    (plan : Ops.FillPlan) (env : Launch Unit) (rd : TileLangNamedBarrier.NamedBarrierReading)
+    (named : List Nat) (h1 : 1 ∈ named) :
+    let l := exchange Bool.true p fuel plan env (namedBarrierSlot rd named) (senderWarp p)
+    l.initialCount (WarpSyncCut.phaseObject named cta0 3) = 0 →
+    l.initialCount (WarpSyncCut.phaseObject named cta0 4) = 0 →
+    l.initialCount (WarpSyncCut.phaseObject named cta0 5) = 0 →
+    l.initialCount (.phase cta0 1) = 0 →
+    ∃ w, Run l (l.initial (inputMem Bool.false)) finishTurns w ∧ w.pending = [] ∧
+      Counter.value l.initialCount w.trace (.phase cta0 1) = 96 ∧
+      ∀ v i, (v = 3 ∨ v = 4 ∨ v = 5) → i < 32 →
+        (sender v i, NamedSyncCut.half named cta0 768 1 96 1) ∈ w.trace ∧
+        ∃ c, w.pc (sender v i) = some (.ready c) := by
+  intro l z3 z4 z5 zn
+  simp only [finishCheck, Bool.and_eq_true] at h
+  obtain ⟨⟨⟨h3l, h4w⟩, h5w⟩, hrest⟩ := h
+  cases hpath : path96Of p with
+  | none => rw [hpath] at hrest; cases hrest
+  | some x =>
+  obtain ⟨ctx, pc, F, R⟩ := x
+  rw [hpath] at hrest
+  simp only [Bool.and_eq_true, beq_iff_eq] at hrest
+  obtain ⟨⟨⟨hc4, hn4⟩, hh4⟩, hrest⟩ := hrest
+  cases hM4 : namedChain p 4 F.memory 32 with
+  | none => rw [hM4] at hrest; cases hrest
+  | some M4 =>
+  rw [hM4] at hrest
+  simp only [Bool.and_eq_true, beq_iff_eq] at hrest
+  obtain ⟨⟨⟨hc5, hn5⟩, hh5⟩, hrest⟩ := hrest
+  cases hM5 : namedChain p 5 M4 32 with
+  | none => rw [hM5] at hrest; cases hrest
+  | some M5 =>
+  rw [hM5] at hrest
+  simp only [Bool.and_eq_true, beq_iff_eq] at hrest
+  obtain ⟨⟨hc3, hn3⟩, hh3⟩ := hrest
+  have ne : ∀ v w i j : Nat, v ≠ w → sender v i ≠ sender w j := by
+    intro v w i j hvw e; simp [sender] at e; omega
+  have tr0 : (l.initial (inputMem Bool.false)).trace = [] := rfl
+  have init0 : ∀ b, ¬ InFlight (l.initial (inputMem Bool.false)).trace b := by
+    rw [tr0]; rintro b ⟨t, ht, _⟩; simp [Transfer.pending] at ht
+  -- the first segments
+  obtain ⟨s1, r1, m1, e1, t1, f1, a1, -, o1⟩ :=
+    run_senders_from (wp := 4) Bool.true p h4w fuel (fun _ => hf) plan env (namedBarrierSlot rd named)
+      (l.initial (inputMem Bool.false)) rfl rfl init0 (fun _ _ => rfl) 32 le_rfl
+  obtain ⟨s2, r2, m2, e2, t2, f2, a2, -, o2⟩ :=
+    run_senders_from (wp := 5) Bool.true p h5w fuel (fun _ => hf) plan env (namedBarrierSlot rd named)
+      s1 m1 e1 f1 (fun i _ => o1 _ (fun j _ => ne 5 4 i j (by decide))) 32 le_rfl
+  obtain ⟨s3, r3, m3, e3, t3, f3, a3, -, o3⟩ :=
+    run_lanes_from (wp := 3) Bool.true p h3l fuel (fun _ => hf) plan env (namedBarrierSlot rd named)
+      s2 m2 e2 f2 (fun i _ _ => (o2 _ (fun j _ => ne 3 5 i j (by decide))).trans
+        (o1 _ (fun j _ => ne 3 4 i j (by decide)))) 31 le_rfl
+  have p30 : s3.pc (sender 3 0) = (l.initial (inputMem Bool.false)).pc (sender 3 0) :=
+    (o3 _ (fun i hi _ => by simp [sender]; omega)).trans
+      ((o2 _ (fun j _ => ne 3 5 0 j (by decide))).trans (o1 _ (fun j _ => ne 3 4 0 j (by decide))))
+  obtain ⟨s4, q1, q2, r4, m4, e4, t4, f4, w30, o4⟩ :=
+    elected3_turn p hpath fuel hf plan env (namedBarrierSlot rd named) s3 p30 m3 e3 f3
+  have nb4 : ∀ x ∈ [(sender 3 0, Event.access .store q1 (.atomic .sys .relaxed)),
+      (sender 3 0, Event.access .store q2 (.atomic .sys .relaxed)),
+      (sender 3 0, WarpSyncCut.half named cta0 3 0)], ∀ b, x.2.bump? = some b →
+      b.counter = WarpSyncCut.phaseObject named cta0 3 := by
+    intro x hx b hb
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl
+    · simp [Event.bump?] at hb
+    · simp [Event.bump?] at hb
+    · simp [WarpSyncCut.half, Event.bump?] at hb; rw [← hb]
+  -- warp 4
+  have c4 : Counter.value l.initialCount s4.trace (WarpSyncCut.phaseObject named cta0 4) = 32 := by
+    rw [t4, value_skip _ _ _ _ (fun x hx b hb => by rw [nb4 x hx b hb]; exact warp_ne _ (by decide)),
+      t3, value_skip _ _ _ _ (fun x hx b hb => by rw [laneArrivals_bumps 3 _ 31 x hx b hb]; exact warp_ne _ (by decide)),
+      t2, value_skip _ _ _ _ (fun x hx b hb => by rw [arrivals_bumps 5 _ 32 x hx b hb]; exact warp_ne _ (by decide)),
+      t1, tr0, List.nil_append]
+    exact phase_count _ _ z4 32
+  obtain ⟨y4, x4, md4, ry4, ty4, -, rx4, tx4, hx4, ex4, fx4, dx4, ox4⟩ :=
+    warp_named (wp := 4) (M0 := F.memory) p hc4 hn4 fuel hf plan env rd named h1 hh4 s4 m4 e4 f4 c4
+      (fun i hi => by
+        have := (a1 i hi).waits
+        unfold Waits at this ⊢
+        rw [o4 _ (ne 4 3 i 0 (by decide)), o3 _ (fun j _ _ => ne 4 3 i j (by decide)),
+          o2 _ (fun j _ => ne 4 5 i j (by decide))]
+        exact this)
+  have eM4 : M4 = x4.mem := Option.some.inj (hM4.symm.trans hx4)
+  subst eM4
+  -- warp 5
+  have c5 : Counter.value l.initialCount x4.trace (WarpSyncCut.phaseObject named cta0 5) = 32 := by
+    rw [tx4, value_skip _ _ _ _ (fun x hx b hb => by
+        rw [namedTrace_bumps 4 _ 32 x hx b hb]; exact (warp_ne_named h1 5).symm), ty4,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 4 _ md4 x hx b hb]; exact warp_ne _ (by decide)),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 4 _ 31 x hx b hb]; exact warp_ne _ (by decide)),
+      t4, value_skip _ _ _ _ (fun x hx b hb => by rw [nb4 x hx b hb]; exact warp_ne _ (by decide)),
+      t3, value_skip _ _ _ _ (fun x hx b hb => by rw [laneArrivals_bumps 3 _ 31 x hx b hb]; exact warp_ne _ (by decide)),
+      t2]
+    show Counter.value l.initialCount (s1.trace ++ arrivals 5 named 32) _ = 32
+    rw [arrivals_count, t1, tr0,
+      value_skip _ _ [] _ (fun x hx b hb => by rw [arrivals_bumps 4 _ 32 x hx b hb]; exact warp_ne _ (by decide))]
+    simp [Counter.value, z5]
+  obtain ⟨y5, x5, md5, ry5, ty5, -, rx5, tx5, hx5, ex5, fx5, dx5, ox5⟩ :=
+    warp_named (wp := 5) (M0 := x4.mem) p hc5 hn5 fuel hf plan env rd named h1 hh5 x4 rfl ex4 fx4 c5
+      (fun i hi => by
+        have := (a2 i hi).waits
+        unfold Waits at this ⊢
+        rw [ox4 _ (fun j _ => ne 5 4 i j (by decide)), o4 _ (ne 5 3 i 0 (by decide)),
+          o3 _ (fun j _ _ => ne 5 3 i j (by decide))]
+        exact this)
+  have eM5 : M5 = x5.mem := Option.some.inj (hM5.symm.trans hx5)
+  subst eM5
+  -- warp 3
+  have h31 : Counter.value l.initialCount s3.trace (WarpSyncCut.phaseObject named cta0 3) = 31 := by
+    rw [t3]
+    show Counter.value l.initialCount (s2.trace ++ laneArrivals 3 named 31) _ = 31
+    rw [laneArrivals_count, t2,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [arrivals_bumps 5 _ 32 x hx b hb]; exact warp_ne _ (by decide)),
+      t1, tr0, value_skip _ _ [] _ (fun x hx b hb => by rw [arrivals_bumps 4 _ 32 x hx b hb]; exact warp_ne _ (by decide))]
+    simp [Counter.value, z3]
+  have c3 : Counter.value l.initialCount x5.trace (WarpSyncCut.phaseObject named cta0 3) = 32 := by
+    rw [tx5, value_skip _ _ _ _ (fun x hx b hb => by
+        rw [namedTrace_bumps 5 _ 32 x hx b hb]; exact (warp_ne_named h1 3).symm), ty5,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 5 _ md5 x hx b hb]; exact warp_ne _ (by decide)),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 5 _ 31 x hx b hb]; exact warp_ne _ (by decide)),
+      tx4, value_skip _ _ _ _ (fun x hx b hb => by
+        rw [namedTrace_bumps 4 _ 32 x hx b hb]; exact (warp_ne_named h1 3).symm), ty4,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 4 _ md4 x hx b hb]; exact warp_ne _ (by decide)),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 4 _ 31 x hx b hb]; exact warp_ne _ (by decide)),
+      t4, Counter.value, List.foldl_append]
+    unfold Counter.value at h31
+    rw [h31]
+    simp [WarpSyncCut.half, Event.bump?, SignalOp.apply]
+    all_goals rfl
+  obtain ⟨y3, x3, md3, ry3, ty3, -, rx3, tx3, -, ex3, fx3, dx3, ox3⟩ :=
+    warp_named (wp := 3) (M0 := x5.mem) p hc3 hn3 fuel hf plan env rd named h1 hh3 x5 rfl ex5 fx5 c3
+      (fun i hi => by
+        by_cases i0 : i = 0
+        · subst i0
+          have := w30
+          unfold Waits at this ⊢
+          rw [ox5 _ (fun j _ => ne 3 5 0 j (by decide)), ox4 _ (fun j _ => ne 3 4 0 j (by decide))]
+          exact this
+        · have := (a3 i (by omega) (by omega)).waits
+          unfold Waits at this ⊢
+          rw [ox5 _ (fun j _ => ne 3 5 i j (by decide)), ox4 _ (fun j _ => ne 3 4 i j (by decide)),
+            o4 _ (by simp [sender]; omega)]
+          exact this)
+  -- the named counter
+  have hn : ∀ w', WarpSyncCut.phaseObject named cta0 w' ≠ .phase cta0 1 := warp_ne_named h1
+  have cN : Counter.value l.initialCount x3.trace (.phase cta0 1) = 96 := by
+    rw [tx3, namedTrace_count, ty3,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 3 _ md3 x hx b hb]; exact hn 3),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 3 _ 31 x hx b hb]; exact hn 3),
+      tx5, namedTrace_count, ty5,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 5 _ md5 x hx b hb]; exact hn 5),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 5 _ 31 x hx b hb]; exact hn 5),
+      tx4, namedTrace_count, ty4,
+      value_skip _ _ _ _ (fun x hx b hb => by rw [elected_bumps 4 _ md4 x hx b hb]; exact hn 4),
+      value_skip _ _ _ _ (fun x hx b hb => by rw [postTrace_bumps 4 _ 31 x hx b hb]; exact hn 4),
+      t4, value_skip _ _ _ _ (fun x hx b hb => by rw [nb4 x hx b hb]; exact hn 3),
+      t3, value_skip _ _ _ _ (fun x hx b hb => by rw [laneArrivals_bumps 3 _ 31 x hx b hb]; exact hn 3),
+      t2, value_skip _ _ _ _ (fun x hx b hb => by rw [arrivals_bumps 5 _ 32 x hx b hb]; exact hn 5),
+      t1, tr0, value_skip _ _ [] _ (fun x hx b hb => by rw [arrivals_bumps 4 _ 32 x hx b hb]; exact hn 4)]
+    simp [Counter.value, zn]
+  -- the named returns
+  obtain ⟨z4', rz4, -, ez4, tz4, dz4, -, oz4⟩ := run_returns (wp := 4) p fuel plan env rd named h1 x3 ex3
+    (by rw [cN]) (fun i hi => by
+      rw [ox3 _ (fun j _ => ne 4 3 i j (by decide)), ox5 _ (fun j _ => ne 4 5 i j (by decide))]
+      exact dx4 i hi) 32 le_rfl
+  have cz4 : Counter.value l.initialCount z4'.trace (.phase cta0 1) = 96 := by
+    rw [tz4, value_skip _ _ _ _ (fun x hx b hb => (retTrace_bumps _ _ _ x hx b hb).elim), cN]
+  obtain ⟨z5', rz5, -, ez5, tz5, dz5, -, oz5⟩ := run_returns (wp := 5) p fuel plan env rd named h1 z4' ez4
+    (by rw [cz4]) (fun i hi => by
+      rw [oz4 _ (fun j _ => ne 5 4 i j (by decide)), ox3 _ (fun j _ => ne 5 3 i j (by decide))]
+      exact dx5 i hi) 32 le_rfl
+  have cz5 : Counter.value l.initialCount z5'.trace (.phase cta0 1) = 96 := by
+    rw [tz5, value_skip _ _ _ _ (fun x hx b hb => (retTrace_bumps _ _ _ x hx b hb).elim), cz4]
+  obtain ⟨z3', rz3, -, ez3, tz3, dz3, -, oz3⟩ := run_returns (wp := 3) p fuel plan env rd named h1 z5' ez5
+    (by rw [cz5]) (fun i hi => by
+      rw [oz5 _ (fun j _ => ne 3 5 i j (by decide)), oz4 _ (fun j _ => ne 3 4 i j (by decide))]
+      exact dx3 i hi) 32 le_rfl
+  refine ⟨z3', join (join (join (join (join (join (join (join (join r1 r2) r3) r4) (join ry4 rx4))
+      (join ry5 rx5)) (join ry3 rx3)) rz4) rz5) rz3, ez3,
+    by rw [tz3, value_skip _ _ _ _ (fun x hx b hb => (retTrace_bumps _ _ _ x hx b hb).elim), cz5], ?_⟩
+  rintro v i (rfl | rfl | rfl) hi
+  · exact ⟨by rw [tz3]; exact List.mem_append_right _ (mem_retTrace 3 _ hi), dz3 i hi⟩
+  · refine ⟨by rw [tz3, tz5, tz4]; exact List.mem_append_left _ (List.mem_append_left _
+      (List.mem_append_right _ (mem_retTrace 4 _ hi))), ?_⟩
+    rw [oz3 _ (fun j _ => ne 4 3 i j (by decide)), oz5 _ (fun j _ => ne 4 5 i j (by decide))]
+    exact dz4 i hi
+  · refine ⟨by rw [tz3, tz5]; exact List.mem_append_left _ (List.mem_append_right _ (mem_retTrace 5 _ hi)), ?_⟩
+    rw [oz3 _ (fun j _ => ne 5 3 i j (by decide))]
+    exact dz5 i hi
+
 end
 
 /-! ## Axiom audit -/
@@ -5901,6 +6362,7 @@ end
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_senders_second_barrier
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_warp4_named_arrivals
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_warps45_named_arrivals
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_named_barrier_fires
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_elected_wait_access
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_sender_wait_resolves
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_sender_wait_refusal
