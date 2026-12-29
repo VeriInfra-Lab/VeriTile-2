@@ -5,6 +5,30 @@ import bench.tilelang.deepep_v1.GeneratedK23Sim4
 UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed statement and no
 frozen definition, and changes no earlier statement: every declaration here is new, and every name
 starts with `k23S5`, `K23S5` or `genK23S5`. It imports round 94E (`GeneratedK23Sim4`).
+
+**§1. The `barrier_signal` words.** `genK23S5_word`: in every run from the int32 range, word `[t]`
+on rank `d` holds its initial `nat` plus the number of word releases of thread `(t, 0, d)` in the
+trace. `genK23S5_word_read`: from `K23WordInit` (no new premise), every such word stays a `nat`
+below `2^32`, since a thread releases into it twice (`k23S5_own5_count`); so both `ld72Ev` loads
+read an int32.
+
+**§2. The walk pinned at the `DD:72` load.** `genK23S5_walk` (a copy of 93E's `tx < N` walk with
+the clause `K23S5Pin`): the cursor at walked rest `k23S5L` emits the load alone with continuation
+`k72 q`, and every int32 result leads to an emitted group.
+
+**§3. No stop at the `DD:72` load.** `genK23S5_ld` (run invariant `K23S5Ld`) and
+`genK23S5_complete_lt`: for `σ₀.numRanks = N` and `K23WordInit`, every CTA 0 thread `tx < N` of a
+complete run ran its `DD:91` segment.
+
+**§4. `tx ≥ N` and `hdone`.** `genK23S5_none` (93E's `genK23S3_none` for every `tx < 128`),
+`genK23S5_complete_ge` (no own entry excluded by `genK23S4_start`, `|k23Own3| - 2` by the CTA 0
+barrier, `genK23I2_order0` with `k = 0`), `genK23S5_done` (`hdone`) and `genK23S5_post_vals` (the
+2nd and 3rd conjuncts of `K23ICta0Post` in every complete run).
+
+**§5. The number of ranks, `hout` and the twin.** `K23ICta0Out` leaves `σI` free, so
+`σI.numRanks = N` is named (`hσI`). Runs keep `numRanks` only if the environment's cell writes do
+(`genK23S5_numRanks` under the NEW premise `K23S5CellsNR env`, reported for an owner decision);
+`genK23S5_out` (`hout`) and `genK23S5_implementsAll_mapped` (the twin without `hout`) depend on it.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -732,5 +756,156 @@ theorem genK23S5_post_vals {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Si
     (genK23S5_done plan env σ₀ hN hS hP hNE hσ hro hR hWI run hc)
 
 end Ge
+
+/-! ## 5. The number of ranks, the post, and the twin of `k23Wrap_implementsAll_mapped` -/
+
+/-- **Named premise (NEW, round 95E; owner decision needed, see the hand-back).** The cell writes of
+the launch environment keep the number of ranks. The generated launch takes its `cells` from `env`
+unchanged, and every event store, update and word bump writes through `env.cells.put`, which
+`CellWrites` does not constrain on `numRanks`. -/
+def K23S5CellsNR (env : Dist.Launch Unit) : Prop := ∀ s p v, (env.cells.put s p v).numRanks = s.numRanks
+
+theorem k23S5_setView_nr (σ : DistState) (a : Agent) (b : VeriTile.Triton.BlockState) : (σ.setView a b).numRanks = σ.numRanks := by
+  cases a <;> rfl
+
+open private bumpMem from VeriTile.Dist.Exec in
+theorem k23S5_fire_nr {P : Type} {l : Launch P} (hc : ∀ s p v, (l.cells.put s p v).numRanks = s.numRanks)
+    {s : Machine} {x : Emission} {mem : DistState} {pend : List Outstanding} {v : Option VeriTile.Triton.MemCell}
+    (hf : Fire l s x mem pend v) : mem.numRanks = s.mem.numRanks := by
+  cases hf with
+  | bump a b old read =>
+    unfold_private VeriTile.Dist.Exec VeriTile.Dist.bumpMem
+    split
+    · exact hc _ _ _
+    · rfl
+  | store => exact hc _ _ _
+  | update => exact hc _ _ _
+  | discardAdd => exact hc _ _ _
+  | load => rfl
+  | fence => rfl
+  | wait => rfl
+  | initiate => rfl
+
+theorem k23S5_group_nr {P : Type} {l : Launch P} (hc : ∀ s p v, (l.cells.put s p v).numRanks = s.numRanks)
+    {b : Agent} {s final : Machine} {es : List Emission} {vs : List (Option VeriTile.Triton.MemCell)}
+    (g : FireGroup l b s es final vs) : final.mem.numRanks = s.mem.numRanks := by
+  induction g with
+  | nil => rfl
+  | cons _ _ _ fire _ ih => exact ih.trans (k23S5_fire_nr hc fire)
+
+section Out
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE. **Runs keep the number of ranks**, under `K23S5CellsNR`: a segment writes back an
+agent's view (`FootprintSound.confined`, `setView`), and an event writes through `env.cells.put`. -/
+theorem genK23S5_numRanks {N E C A T : Nat} (hN : N < int32Limit) (hcl : K23S5CellsNR env) {σ : DistState} :
+    ∀ sched c, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c →
+      c.mem.numRanks = σ.numRanks := by
+  have hstep : ∀ {xs s t ch}, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      step (genK23Launch plan env σ₀ N E C A T) s ch t → s.mem.numRanks = σ.numRanks → t.mem.numRanks = σ.numRanks := by
+    intro xs s t ch r0 st hI
+    cases st with
+    | @segment a pc seg mem atPC code owner access success =>
+      subst code
+      obtain ⟨⟨bv, hb⟩, -⟩ := (genK23_footReach_all plan env σ₀ N E C A T _ _ ((run_reach r0).1 _ _ atPC)).confined _ _ success
+      change mem.numRanks = _
+      rw [hb, k23S5_setView_nr]; exact hI
+    | @fire b h tl k final values atPC owned events =>
+      change final.mem.numRanks = _
+      exact (k23S5_group_nr (l := genK23Launch plan env σ₀ N E C A T) (fun s p v => hcl s p v) events).trans hI
+    | deliver outstanding =>
+      rw [genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) r0] at outstanding; simp at outstanding
+  have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
+      Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) xs s →
+      s.mem.numRanks = σ.numRanks → f.mem.numRanks = σ.numRanks := by
+    intro s ys f run
+    induction run with
+    | nil => exact fun _ _ h => h
+    | cons st _ ih => exact fun xs r0 h0 => ih (xs ++ [_]) (k23Run_snoc r0 st) (hstep r0 st h0)
+  intro sched c run
+  exact H run [] (.nil _) rfl
+
+/-- CANDIDATE, CONDITIONAL on the new premise `K23S5CellsNR` (not accepted; see the hand-back).
+**`hout`: the named premise `K23ICta0Out` holds**, for a launch state with `N` ranks, an initial
+memory with `N` ranks (`hσI`, the configuration premise of the coordinator decision on 94E) in the
+int32 range whose words meet `K23WordInit`, under `K23Roster`, `K23RanksLe128` and
+`K23SmCountRange`. -/
+theorem genK23S5_out {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hσ : σ₀.numRanks = N)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) (h128 : K23RanksLe128 N) {σI : DistState}
+    (hR : K23Range N E A B σI) (hWI : K23WordInit N σI) (hσI : σI.numRanks = N) (hcl : K23S5CellsNR env)
+    {n : Nat → Nat → Nat} (hcr : K23SmCountRange N n) :
+    K23ICta0Out plan env σ₀ N E C A T n σI := by
+  intro hin sched f run hc
+  obtain ⟨h2, h3⟩ := genK23S5_post_vals plan env σ₀ hN hS hP hNE hσ hro h128 hR hWI hin hcr run hc
+  exact ⟨(genK23S5_numRanks plan env σ₀ hN hcl _ _ run).trans hσI, h2, h3⟩
+
+/-- CANDIDATE, NO CLAIM, CONDITIONAL on the new premise `K23S5CellsNR` (not accepted). **The twin of
+`k23Wrap_implementsAll_mapped` without `hout`**: `hout` is `genK23S5_out`. -/
+theorem genK23S5_implementsAll_mapped {N E C A T B : Nat} (R : MoERouting N T) (hC : 0 < C) {σI : DistState}
+    (hg : K23GridRank env N)
+    (hros : ∀ s sched f, Run (genK23Launch plan env σ₀ N E C A T)
+      ((genK23Launch plan env σ₀ N E C A T).initial s) sched f →
+      RosterDiscipline (genK23Launch plan env σ₀ N E C A T) f.trace)
+    (hd : DRF (genK23Launch plan env σ₀ N E C A T) σI)
+    (hf : ∀ sched f, Run (genK23Launch plan env σ₀ N E C A T)
+      ((genK23Launch plan env σ₀ N E C A T).initial σI) sched f →
+      ¬ Fault (genK23Launch plan env σ₀ N E C A T) f)
+    (hin : K23IInput N (k23ICount R) σI)
+    (hch : K23IChanOut plan env σ₀ N E C A T σI)
+    (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hσ : σ₀.numRanks = N) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) (h128 : K23RanksLe128 N)
+    (hR : K23Range N E A B σI) (hWI : K23WordInit N σI) (hσI : σI.numRanks = N) (hcl : K23S5CellsNR env)
+    (hcr : K23SmCountRange N (k23ICount R)) :
+    ImplementsAll (k23WrapLaunch plan env σ₀ N E C A T) σI (fun f =>
+      NotifyRepairContract.AfterNotifyDispatchState N T R (k23IView (k23IAddr N C) f.mem) ∧
+      ∀ (c : Fin C) (s d : Fin N),
+        (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) f.mem).cell
+            (MemoryRoutedK23K25.chPrefixAddr s.val d.val c.val) =
+          .of .nat (MemoryRoutedK23K25.memK23ChPrefixSum
+            (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) σI) C T s.val d.val c.val)) :=
+  k23Wrap_implementsAll_mapped plan env σ₀ R hC hg hros hd hf hin
+    (genK23S5_out plan env σ₀ hN hS hP hNE hσ hro h128 hR hWI hσI hcl hcr) hch
+
+end Out
+
+/-! ## Axioms -/
+
+#axiomsClean k23S5_rel_cells
+#axiomsClean k23S5_bh_wc
+#axiomsClean k23S5_sh_wc
+#axiomsClean k23S5_own5_bs
+#axiomsClean k23S5_fire_rel
+#axiomsClean k23S5_group
+#axiomsClean genK23S5_word
+#axiomsClean k23S5_own5_count
+#axiomsClean genK23S5_word_read
+#axiomsClean k23S5_cons
+#axiomsClean genK23S5_uwalk_iters
+#axiomsClean genK23S5_uwalk_lt_tl
+#axiomsClean genK23S5_node72
+#axiomsClean genK23S5_walk
+#axiomsClean genK23S5_link
+#axiomsClean k23S5_ld_congr
+#axiomsClean k23S5_len
+#axiomsClean genK23S5_ld
+#axiomsClean genK23S5_complete_lt
+#axiomsClean genK23S5_none
+#axiomsClean k23S5_arr_own
+#axiomsClean k23S5_arr_ge
+#axiomsClean genK23S5_complete_ge
+#axiomsClean genK23S5_done
+#axiomsClean genK23S5_post_vals
+#axiomsClean k23S5_setView_nr
+#axiomsClean k23S5_fire_nr
+#axiomsClean k23S5_group_nr
+#axiomsClean genK23S5_numRanks
+#axiomsClean genK23S5_out
+#axiomsClean genK23S5_implementsAll_mapped
+#print axioms genK23S5_word_read
+#print axioms genK23S5_ld
+#print axioms genK23S5_done
+#print axioms genK23S5_out
+#print axioms genK23S5_implementsAll_mapped
 
 end VeriTile.Bench.DeepEP.GeneratedK23
