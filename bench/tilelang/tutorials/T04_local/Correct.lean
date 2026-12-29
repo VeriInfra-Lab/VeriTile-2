@@ -1376,41 +1376,44 @@ private theorem k8_step_copy (R : RoundingModel) (support : Ops.GemmSupport)
          .pos (.ident `group_frag)]) =
       .ok (Ops.copyContract R (.cta cta) srcR dstR) := by
     have hsel := k8_select_input_slice m n fp8Gsize row.val g.val row.isLt hhi
-    have hcall : (Statement.invoke `T.copy
-        [.pos (.index `Input [.atIndex (.ident `row),
-          .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
-                 (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]),
-         .pos (.ident `group_frag)]).tileOpAt .tileLang =
-        .ok { contract := `T.copy,
-              operands := [
-                (`src, some (.index `Input [.atIndex (.ident `row),
-                  .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
-                         (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))])),
-                (`dst, some (.ident `group_frag)),
-                (`src_pe, none), (`dst_pe, none), (`coalesced_width, none), (`disable_tma, none),
-                (`eviction_policy, none)] } := by
+    let srcVal : Value := .index `Input [.atIndex (.ident `row),
+      .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+             (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]
+    let callVal : TileOpCall := {
+      contract := `T.copy,
+      operands := [(`src, some srcVal), (`dst, some (.ident `group_frag))] }
+    have hcall : (Statement.invoke `T.copy [.pos srcVal, .pos (.ident `group_frag)]).tileOpAt .tileLang =
+        .ok callVal := by
       rw [Statement.tileOpAt_tileLang]
+      with_unfolding_all rfl
+    have hev : Ops.evalSubscripts f.names [.atIndex (.ident `row),
+        .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+               (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))] =
+        .ok [.point (row.val : Int),
+             .range (some ((g.val : Int) * fp8Gsize)) (some (((g.val : Int) + 1) * fp8Gsize))] := by
+      with_unfolding_all rfl
+    have hsrc : Ops.copySide .tileLang f.names (callVal.operand? `src) (callVal.operand? `dst) = .ok srcR := by
+      have h1 : Ops.copySide .tileLang f.names (callVal.operand? `src) (callVal.operand? `dst) =
+          Ops.copyOperand f.names (some srcVal) := by with_unfolding_all rfl
+      rw [h1]
+      have h2 : Ops.copyOperand f.names (some srcVal) =
+          (do let subs ← Ops.evalSubscripts f.names [.atIndex (.ident `row),
+                .slice (some (.binary .mul (.ident `g) (.integer fp8Gsize)))
+                       (some (.binary .mul (.binary .add (.ident `g) (.integer 1)) (.integer fp8Gsize)))]
+              ({ base := addr `Input 0, axes := [⟨m, n⟩, ⟨n, 1⟩], dtype := .bf16 } : Expr.Region).select subs) := by
+        with_unfolding_all rfl
+      rw [h2, hev]
+      exact hsel
+    have hdst : Ops.copySide .tileLang f.names (callVal.operand? `dst) (callVal.operand? `src) = .ok dstR := by
       with_unfolding_all rfl
     unfold Exec.contractFor
     dsimp only [ctx, k8Ctx]
     rw [hcall]
-    simp only [f, k8FrameAlloc, Ops.libraryAt, Ops.copyBuilder, Ops.copySide, Ops.copyOperand,
-      TileOpCall.operand?, List.lookup, Ops.evalSubscripts, Ops.evalIndexInt, matView, hsel,
-      beq_self_eq_true, Bool.and_true, Bool.true_and, Bool.not_false, ↓reduceIte,
-      Bind.bind, Except.bind, Pure.pure, Except.pure,
-      show (`src_pe == `src) = Bool.false from rfl, show (`src_pe == `dst) = Bool.false from rfl,
-      show (`dst_pe == `src) = Bool.false from rfl, show (`dst_pe == `dst) = Bool.false from rfl,
-      show (`dst == `src) = Bool.false from rfl,
-      show (`Input == `absmax_frag) = Bool.false from rfl,
-      show (`Input == `group_frag) = Bool.false from rfl,
-      show (`Input == `row) = Bool.false from rfl,
-      show (`Input == `g) = Bool.false from rfl,
-      show (`row == `absmax_frag) = Bool.false from rfl,
-      show (`row == `group_frag) = Bool.false from rfl,
-      show (`g == `absmax_frag) = Bool.false from rfl,
-      show (`g == `group_frag) = Bool.false from rfl,
-      show (`g == `row) = Bool.false from rfl,
-      show (`group_frag == `absmax_frag) = Bool.false from rfl]
+    have hpe : ((callVal.operand? `src_pe).isSome || (callVal.operand? `dst_pe).isSome) = Bool.false := by
+      with_unfolding_all rfl
+    have hct : callVal.contract = `T.copy := rfl
+    simp only [hct, Ops.libraryAt, Ops.copyBuilder, hpe, Bool.false_eq_true, ↓reduceIte,
+      hsrc, hdst, Bind.bind, Except.bind, Pure.pure, Except.pure]
     rfl
   have hadm : Ops.copyAdmits (.cta cta) srcR dstR = Bool.true :=
     k8_copy_admits cta rfl (row.val * n + g.val * fp8Gsize) fp8Gsize
@@ -1444,12 +1447,13 @@ private theorem k8_step_copy (R : RoundingModel) (support : Ops.GemmSupport)
     exact (Ops.copyContract_sound R (.cta cta) srcR dstR).frame hs2 hnotW
 
 private theorem foldl_absmax_some (l : List ℝ) (acc : ℝ) :
-    l.foldl (fun a y => Ops.lift₂ Max.max a (Option.map abs y)) (some acc)
+    (l.map (fun x => (some x : WithBot ℝ))).foldl
+        (fun a y => Ops.lift₂ Max.max a (WithBot.map (fun x : ℝ => |x|) y)) (some acc)
       = some (l.foldl (fun a y => max a |y|) acc) := by
   induction l generalizing acc with
   | nil => rfl
   | cons x xs ih =>
-    simp only [List.foldl_cons, Ops.lift₂]
+    simp only [List.map_cons, List.foldl_cons, Ops.lift₂]
     exact ih (max acc |x|)
 
 private theorem foldl_max_eq_sup'_aux :
@@ -1479,43 +1483,42 @@ private theorem foldl_max_eq_sup'_aux :
 
 private theorem reduceKind_absmax_fold_eq_sup' {G : Nat} (hG : 0 < G) (xs : Fin G → ℝ) :
     Ops.ReduceKind.absmax.fold
-      ((List.range G).map (fun j => if h : j < G then some (xs ⟨j, h⟩) else (⊥ : WithBot ℝ))) =
+      ((List.range G).map (fun j => (if h : j < G then some (xs ⟨j, h⟩) else ⊥ : WithBot ℝ))) =
       some (k8GroupAbsmax hG xs) := by
   cases G with
   | zero => exact absurd hG (Nat.lt_irrefl 0)
   | succ k =>
     let f : Nat → ℝ := fun j => if h : j < k + 1 then xs ⟨j, h⟩ else 0
-    rw [List.range_succ_eq_map, List.map_cons, List.map_map]
-    have hhead : (if h : 0 < k + 1 then some (xs ⟨0, h⟩) else (⊥ : WithBot ℝ)) = some (f 0) := by
-      simp [f]
-    have htail : List.map ((fun j => if h : j < k + 1 then some (xs ⟨j, h⟩) else (⊥ : WithBot ℝ)) ∘ Nat.succ)
-        (List.range k) = (List.range k).map (fun i => some (f (i + 1))) := by
-      apply List.map_congr_left
-      intro i hi
-      have hik : i < k := List.mem_range.1 hi
-      simp [f, hik]
-    rw [hhead, htail]
+    have hmap : ((List.range (k + 1)).map
+          (fun j => (if h : j < k + 1 then some (xs ⟨j, h⟩) else ⊥ : WithBot ℝ))) =
+        (some (f 0) : WithBot ℝ) :: ((List.range k).map (fun i => (some (f (i + 1)) : WithBot ℝ))) := by
+      rw [List.range_succ_eq_map, List.map_cons, List.map_map]
+      refine congrArg₂ List.cons ?_ ?_
+      · simp [f]
+      · apply List.map_congr_left
+        intro i hi
+        have hik : i < k := List.mem_range.1 hi
+        simp [f, hik]
+    rw [hmap]
     unfold Ops.ReduceKind.fold
     have hpre : Ops.ReduceKind.absmax.pre = fun x : ℝ => |x| := rfl
     have hop : Ops.ReduceKind.absmax.op = Max.max := rfl
     rw [hpre, hop]
-    simp only [Option.map_some]
-    have hfold : (((List.range k).map (fun i => f (i + 1))).map some).foldl
-        (fun acc y => Ops.lift₂ Max.max acc (Option.map (fun x : ℝ => |x|) y)) (some |f 0|) =
-        some ((((List.range k).map (fun i => f (i + 1))).foldl (fun a y => max a |y|) |f 0|)) := by
-      have := foldl_absmax_some ((List.range k).map (fun i => f (i + 1))) |f 0|
-      simpa [List.foldl_map] using this
-    rw [← List.map_map (f := fun i => f (i + 1)) (g := some)] at hfold
-    have hfold' : ((List.range k).map (fun i => some (f (i + 1)))).foldl
-        (fun acc y => Ops.lift₂ Max.max acc (Option.map (fun x : ℝ => |x|) y)) (some |f 0|) =
+    have hfold : ((List.range k).map (fun i => (some (f (i + 1)) : WithBot ℝ))).foldl
+        (fun acc y => Ops.lift₂ Max.max acc (WithBot.map (fun x : ℝ => |x|) y)) (some |f 0|) =
         some (((List.range k).map (fun i => f (i + 1))).foldl (fun a y => max a |y|) |f 0|) := by
-      simpa [List.map_map] using hfold
-    rw [hfold', foldl_max_eq_sup'_aux k f]
+      have h1 := foldl_absmax_some ((List.range k).map (fun i => f (i + 1))) |f 0|
+      rw [List.map_map] at h1
+      exact h1
+    change ((List.range k).map (fun i => (some (f (i + 1)) : WithBot ℝ))).foldl
+        (fun acc y => Ops.lift₂ Max.max acc (WithBot.map (fun x : ℝ => |x|) y)) (some |f 0|) =
+        some (k8GroupAbsmax hG xs)
+    rw [hfold, foldl_max_eq_sup'_aux k f]
     congr 1
     unfold k8GroupAbsmax
-    apply Finset.sup'_congr rfl
+    apply Finset.sup'_congr _ rfl
     intro j _
-    simp [f, j.isLt]
+    simp [f, Nat.le_of_lt_succ j.isLt]
 
 private theorem k8_step_reduce_absmax (R : RoundingModel) (support : Ops.GemmSupport)
     (m n numGroups fp8Gsize scaleRows r c : Nat) (hgPos : 0 < fp8Gsize)
@@ -1580,7 +1583,7 @@ private theorem k8_step_reduce_absmax (R : RoundingModel) (support : Ops.GemmSup
       show (fragRegion cta `absmax_frag 1).dtype = .fp32 from rfl]
     have hmapEq : (List.range fp8Gsize).map
         (fun j => Ops.readFloat .fp32 (s.cell ((fragRegion cta `group_frag fp8Gsize).pointAddr [j]))) =
-        (List.range fp8Gsize).map (fun j => if h : j < fp8Gsize then some (xs ⟨j, h⟩) else (⊥ : WithBot ℝ)) := by
+        (List.range fp8Gsize).map (fun j => (if h : j < fp8Gsize then some (xs ⟨j, h⟩) else ⊥ : WithBot ℝ)) := by
       apply List.map_congr_left
       intro j hj
       have hjlt : j < fp8Gsize := List.mem_range.1 hj
@@ -1762,7 +1765,7 @@ private theorem k8_parallel_loop_aux (R : RoundingModel) (support : Ops.GemmSupp
     (m n numGroups fp8Gsize scaleRows : Nat)
     (hn : n < 2 ^ 31) (hgLt : fp8Gsize < 2 ^ 31) (hdivExact : numGroups * fp8Gsize = n)
     (row : Fin m) (g : Fin numGroups) (xs : Fin fp8Gsize → ℝ) (sc : ℝ) :
-    ∀ (k : Nat) (hk : k ≤ fp8Gsize) (s : DistState),
+    ∀ (k : Nat), k ≤ fp8Gsize → ∀ (s : DistState),
       (∀ j : Fin fp8Gsize, s.cell (fragAddr ⟨0, [row.val, g.val]⟩ `group_frag j.val) = .of .fp32 (some (xs j))) →
       let ctx := k8Ctx R support fp8Gsize row.val g.val
       let base := k8FrameAlloc R m n numGroups fp8Gsize scaleRows row.val g.val s
@@ -1821,12 +1824,17 @@ private theorem k8_parallel_loop_aux (R : RoundingModel) (support : Ops.GemmSupp
         List.foldlM_append, List.foldlM_cons, List.foldlM_nil]
       dsimp only [Exec.runParallel] at hrun1
       rw [hrun1]
-      simp only [Bind.bind, Except.bind, Exec.iteration, List.flatMap, List.map, List.zip, List.zipWith,
-        List.cons_append, List.nil_append, Exec.execStmts_cons, Exec.execStmt_assign,
-        Exec.execStmts_nil, Pure.pure, Except.pure]
-      change (do let after ← Expr.step fIter _; pure { f1 with memory := after.memory }) = _
-      rw [hst]
-      rfl
+      simp only [Bind.bind, Except.bind, Exec.iteration, List.flatMap, List.flatten, List.append,
+        List.map, List.zip, List.zipWith, List.cons_append, List.nil_append, Exec.execStmts_cons,
+        Exec.execStmt_assign, Exec.execStmts_nil, Pure.pure, Except.pure]
+      rw [show Expr.step
+          { memory := s1,
+            names := (`j, .integer k) :: (`scale, .float .fp32 (some sc)) :: base.names,
+            fixed := `j :: base.fixed, floats := base.floats }
+          (.assign (.index `Out [.atIndex (.ident `row),
+              .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
+            (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))) =
+          .ok { fIter with memory := s2 } from hst]
     · simpa [s2, DistState.putCell] using hnr1
     · intro j hj
       by_cases hjk : j.val = k
@@ -1958,7 +1966,7 @@ private theorem k8_step_out_loop (R : RoundingModel) (support : Ops.GemmSupport)
               (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))]]
           []) = .ok { f3 with memory := s4 } ∧
       s4.numRanks = s3.numRanks ∧
-      (∀ hr : r < m, ∀ j : Fin fp8Gsize,
+      (r < m → ∀ j : Fin fp8Gsize,
         s4.cell (addr `Out (r * n + g.val * fp8Gsize + j.val)) =
           Expr.storeCell R (.global 0) .fp32 .fp32 (some (xs j / sc))) ∧
       (∀ a : Addr, (r < m → ∀ j : Fin fp8Gsize, a ≠ addr `Out (r * n + g.val * fp8Gsize + j.val)) →
@@ -1969,8 +1977,8 @@ private theorem k8_step_out_loop (R : RoundingModel) (support : Ops.GemmSupport)
   rw [hlt]
   simp only [Bind.bind, Except.bind]
   by_cases hr : r < m
-  · simp only [decide_eq_true hr, ↓reduceIte, Exec.execStmts_cons, Exec.execStmt_loopForm,
-      Exec.execStmts_nil]
+  · simp only [decide_eq_true hr, ↓reduceIte]
+    rw [Exec.execStmts_cons, Exec.execStmt_loopForm]
     have hlf : (Statement.loop [`j] `T.Parallel [.pos (.integer fp8Gsize)]
         [.assign (.index `Out [.atIndex (.ident `row),
             .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
@@ -1980,10 +1988,7 @@ private theorem k8_step_out_loop (R : RoundingModel) (support : Ops.GemmSupport)
               .atIndex (.binary .add (.binary .mul (.ident `g) (.integer fp8Gsize)) (.ident `j))])
             (.binary .div (.index `group_frag [.atIndex (.ident `j)]) (.ident `scale))]⟩ := rfl
     rw [hlf]
-    have hndj : decide ([`j] : List Lean.Name).Nodup = Bool.true := by decide
     have hfixj : f3.fixed.elem `j = Bool.false := rfl
-    simp only [Bind.bind, Except.bind, Exec.runLoop, List.map, List.all, List.contains,
-      hndj, hfixj, Bool.not_false, Bool.and_true, ↓reduceIte]
     have hbd : Exec.intBound f3 (.integer fp8Gsize) = .ok (fp8Gsize : Int) := by
       unfold Exec.intBound
       rw [eval_nat_lit f3 fp8Gsize hgLt]
@@ -1998,9 +2003,9 @@ private theorem k8_step_out_loop (R : RoundingModel) (support : Ops.GemmSupport)
       k8_parallel_loop_aux R support m n numGroups fp8Gsize scaleRows hn hgLt hdivExact
         ⟨r, hr⟩ g xs sc fp8Gsize (Nat.le_refl _) s3 hFrag
     refine ⟨s4, ?_, hnr4, fun _ j => hout4 j j.isLt, fun a ha => hfr4 a (fun j _ => ha hr j)⟩
-    simp only [List.mapM, List.mapM.loop, hbd, hneg, ↓reduceIte, Int.toNat_natCast,
-      List.reverse, List.reverseAux, hind, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    change (do let f' ← Exec.runParallel (Exec.execStmts ctx · _) [`j] f3 ((List.range fp8Gsize).map fun j => [j]); pure f') = _
+    simp only [Bind.bind, Except.bind, Exec.runLoop, List.map, List.all, List.contains,
+      hfixj, Bool.not_false, Bool.and_true, List.mapM, List.mapM.loop, hbd, hneg,
+      ↓reduceIte, Int.toNat_natCast, List.reverse, List.reverseAux, hind, Pure.pure, Except.pure]
     rw [hpar]
     rfl
   · simp only [decide_eq_false hr, Bool.false_eq_true, ↓reduceIte, Exec.execStmts_nil]
@@ -2203,36 +2208,34 @@ private theorem runExecSchedule2D_k8 {m n numGroups fp8Gsize gridM : Nat}
     · simp only [runExecSchedule2D, List.foldlM_cons, hrun1, Bind.bind, Except.bind]
       exact hrunF
     · intro rg' hmem hrm' j
-      rcases List.mem_cons.mp hmem with hEq | hrest
-      · rw [hEq] at hrm' ⊢
-        rw [hfrF (addr `Out (rg.1.val * n + rg.2.val * fp8Gsize + j.val)) rfl
+      rcases List.mem_cons.mp hmem with rfl | hrest
+      · rw [hfrF (addr `Out (rg'.1.val * n + rg'.2.val * fp8Gsize + j.val)) rfl
           (fun rg2 hmem2 hrm2 j2 heq => by
-            have hoff : rg.1.val * n + (rg.2.val * fp8Gsize + j.val) =
+            have hoff : rg'.1.val * n + (rg'.2.val * fp8Gsize + j.val) =
                 rg2.1.val * n + (rg2.2.val * fp8Gsize + j2.val) := by
               have := congrArg Addr.offset heq; simp [addr] at this; omega
-            have hc1 := k8_col_lt_of_exact hdivExact rg.2 j
+            have hc1 := k8_col_lt_of_exact hdivExact rg'.2 j
             have hc2 := k8_col_lt_of_exact hdivExact rg2.2 j2
             have hrc := offset2d_inj (m := gridM) (n := n)
-              (rg.1, ⟨rg.2.val * fp8Gsize + j.val, hc1⟩)
+              (rg'.1, ⟨rg'.2.val * fp8Gsize + j.val, hc1⟩)
               (rg2.1, ⟨rg2.2.val * fp8Gsize + j2.val, hc2⟩) hoff
-            have hrEq : rg.1 = rg2.1 := congrArg Prod.fst hrc
-            have hcolEq : rg.2.val * fp8Gsize + j.val = rg2.2.val * fp8Gsize + j2.val :=
-              congrArg (fun p => p.2.val) hrc
-            have hgEq : rg.2 = rg2.2 :=
-              congrArg Prod.fst (offset2d_inj (m := numGroups) (n := fp8Gsize) (rg.2, j) (rg2.2, j2) hcolEq)
+            have hrEq : rg'.1 = rg2.1 := (Prod.mk.inj hrc).1
+            have hcolEq : rg'.2.val * fp8Gsize + j.val = rg2.2.val * fp8Gsize + j2.val :=
+              congrArg Fin.val (Prod.mk.inj hrc).2
+            have hgEq : rg'.2 = rg2.2 :=
+              congrArg Prod.fst (offset2d_inj (m := numGroups) (n := fp8Gsize) (rg'.2, j) (rg2.2, j2) hcolEq)
             exact hnodup.1 ((Prod.ext hrEq hgEq) ▸ hmem2))
           (fun _ _ _ => addr_ne_of_reg (DSL.atomicName_toString_ne : (`Out).toString ≠ (`OutScale).toString))]
         exact hout1 hrm' j
       · exact houtF rg' hrest hrm' j
     · intro rg' hmem hrm'
-      rcases List.mem_cons.mp hmem with hEq | hrest
-      · rw [hEq] at hrm' ⊢
-        rw [hfrF (addr `OutScale (rg.1.val * numGroups + rg.2.val)) rfl
+      rcases List.mem_cons.mp hmem with rfl | hrest
+      · rw [hfrF (addr `OutScale (rg'.1.val * numGroups + rg'.2.val)) rfl
           (fun _ _ _ _ => addr_ne_of_reg (DSL.atomicName_toString_ne : (`OutScale).toString ≠ (`Out).toString))
           (fun rg2 hmem2 _ heq => by
-            have hoff : rg.1.val * numGroups + rg.2.val = rg2.1.val * numGroups + rg2.2.val := by
+            have hoff : rg'.1.val * numGroups + rg'.2.val = rg2.1.val * numGroups + rg2.2.val := by
               simpa [addr] using congrArg Addr.offset heq
-            exact hnodup.1 ((offset2d_inj rg rg2 hoff) ▸ hmem2))]
+            exact hnodup.1 ((offset2d_inj rg' rg2 hoff) ▸ hmem2))]
         exact hsc1 hrm'
       · exact hscF rg' hrest hrm'
     · intro a hga hnoOut hnoSc
@@ -2626,7 +2629,8 @@ theorem k8_quant_neg_no_fp8_max_inv_disagrees (support : Ops.GemmSupport)
   · simp only [sBad, DistState.putCell, Function.update_self, storeCell_triv_fp32]
     intro heq
     have hval := congrArg (fun c : MemCell => c.readAs .fp32) heq
-    simp [MemCell.readAs, MemCell.of, Option.some.injEq, k8QuantScaleSpec, k8Fp8MaxInv, a] at hval
+    simp [MemCell.readAs, MemCell.of, k8QuantScaleSpec, k8Fp8MaxInv, a] at hval
+    have hval' : k8GroupAbsmax hgPos xs = k8GroupAbsmax hgPos xs * 448⁻¹ := Option.some.inj hval
     linarith
   · simp only [sBad, DistState.putCell]
     rw [Function.update_of_ne (addr_ne_of_reg (DSL.atomicName_toString_ne : (`Out).toString ≠ (`OutScale).toString))]
@@ -2637,10 +2641,10 @@ theorem k8_quant_neg_no_fp8_max_inv_disagrees (support : Ops.GemmSupport)
     simp only [storeCell_triv_fp32]
     intro heq
     have hval := congrArg (fun c : MemCell => c.readAs .fp32) heq
-    simp [MemCell.readAs, MemCell.of, Option.some.injEq, k8QuantOutSpec, k8QuantScaleSpec, k8Fp8MaxInv, a] at hval
+    simp [MemCell.readAs, MemCell.of, k8QuantOutSpec, k8QuantScaleSpec, k8Fp8MaxInv, a] at hval
+    have h1 : xs j0 / a = xs j0 / (a * 448⁻¹) := Option.some.inj hval
     have hne0 : a ≠ 0 := haPos.ne'
     have hmul : xs j0 * (1 / 448 : ℝ) = xs j0 := by
-      have h1 : xs j0 / a = xs j0 / (a * (1 / 448)) := by simpa [one_div] using hval
       field_simp [hne0] at h1
       linarith
     have : xs j0 = 0 := by linarith

@@ -270,9 +270,13 @@ private theorem k8State_inp (r : Fin 2) (c : Fin 4) :
 private theorem k8_sup2 (a b : ℝ) :
     k8GroupAbsmax (G := 2) (by decide) ![a, b] = max |a| |b| := by
   unfold k8GroupAbsmax
-  have hu : (Finset.univ : Finset (Fin 2)) = {0, 1} := by decide
-  rw [hu, Finset.sup'_insert, Finset.sup'_singleton]
-  simp [max_comm]
+  apply le_antisymm
+  · apply Finset.sup'_le
+    intro j _
+    fin_cases j <;> simp
+  · apply max_le
+    · exact Finset.le_sup' (f := fun j : Fin 2 => |![a, b] j|) (Finset.mem_univ 0)
+    · exact Finset.le_sup' (f := fun j : Fin 2 => |![a, b] j|) (Finset.mem_univ 1)
 
 /-- Closed 2×4 (`M = 2`, `N = 4`, `FP8_GSIZE = 2`, `NUM_GROUPS = 2`) on padded `GRID_M = 3`,
 `SCALE_ROWS = 3` reversed-schedule witness for repaired K8 `quant_kernel` in exact reals
@@ -309,13 +313,13 @@ theorem witness_k8_quant_reversed :
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide)
     k8Inp rev hnd hcov k8State (by decide) k8State_inp
-  have hvec00 : (fun j : Fin 2 => k8Inp 0 ⟨0 * 2 + j.val, by omega⟩) = ![224, -448] := by
+  have hvec00 : (fun j : Fin 2 => k8Inp 0 ⟨j.val, by omega⟩) = ![224, -448] := by
     funext j; fin_cases j <;> rfl
-  have hvec01 : (fun j : Fin 2 => k8Inp 0 ⟨1 * 2 + j.val, by omega⟩) = ![112, 224] := by
+  have hvec01 : (fun j : Fin 2 => k8Inp 0 ⟨2 + j.val, by omega⟩) = ![112, 224] := by
     funext j; fin_cases j <;> rfl
-  have hvec10 : (fun j : Fin 2 => k8Inp 1 ⟨0 * 2 + j.val, by omega⟩) = ![-448, 0] := by
+  have hvec10 : (fun j : Fin 2 => k8Inp 1 ⟨j.val, by omega⟩) = ![-448, 0] := by
     funext j; fin_cases j <;> rfl
-  have hvec11 : (fun j : Fin 2 => k8Inp 1 ⟨1 * 2 + j.val, by omega⟩) = ![224, -896] := by
+  have hvec11 : (fun j : Fin 2 => k8Inp 1 ⟨2 + j.val, by omega⟩) = ![224, -896] := by
     funext j; fin_cases j <;> rfl
   have hs00 : k8QuantScaleSpec (G := 2) (by decide) ![224, -448] = 1 := by
     rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
@@ -326,18 +330,18 @@ theorem witness_k8_quant_reversed :
   have hs11 : k8QuantScaleSpec (G := 2) (by decide) ![224, -896] = 2 := by
     rw [k8QuantScaleSpec, k8_sup2, k8Fp8MaxInv]; norm_num
   refine ⟨sFinal, hr, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simpa [hvec00, hs00] using hs 0 0
-  · simpa [hvec01, hs01] using hs 0 1
-  · simpa [hvec10, hs10] using hs 1 0
-  · simpa [hvec11, hs11] using hs 1 1
-  · rw [ho 0 0]; simp only [k8QuantOutSpec, hvec00, hs00]; norm_num
-  · rw [ho 0 1]; simp only [k8QuantOutSpec, hvec00, hs00]; norm_num
-  · rw [ho 0 2]; simp only [k8QuantOutSpec, hvec01, hs01]; norm_num
-  · rw [ho 0 3]; simp only [k8QuantOutSpec, hvec01, hs01]; norm_num
-  · rw [ho 1 0]; simp only [k8QuantOutSpec, hvec10, hs10]; norm_num
-  · rw [ho 1 1]; simp only [k8QuantOutSpec, hvec10, hs10]; norm_num
-  · rw [ho 1 2]; simp only [k8QuantOutSpec, hvec11, hs11]; norm_num
-  · rw [ho 1 3]; simp only [k8QuantOutSpec, hvec11, hs11]; norm_num
+  · have h := hs 0 0; simp only [Fin.val_zero, Nat.zero_mul, Nat.zero_add, hvec00, hs00] at h; exact h
+  · have h := hs 0 1; simp only [Fin.val_zero, Fin.val_one, Nat.zero_mul, Nat.one_mul, Nat.zero_add, hvec01, hs01] at h; exact h
+  · have h := hs 1 0; simp only [Fin.val_zero, Fin.val_one, Nat.zero_mul, Nat.one_mul, Nat.zero_add, Nat.add_zero, hvec10, hs10] at h; exact h
+  · have h := hs 1 1; simp only [Fin.val_one, Nat.one_mul, hvec11, hs11] at h; exact h
+  · have h := ho 0 0; change sFinal.cell (addr `Out 0) = _ at h; rw [h, k8QuantOutSpec]; simp only [Fin.val_zero, Nat.zero_div, Nat.zero_mul, Nat.zero_add, hvec00, hs00]; norm_num [k8Inp]
+  · have h := ho 0 1; change sFinal.cell (addr `Out 1) = _ at h; rw [h, k8QuantOutSpec]; simp only [Fin.val_one, show (1 : Nat) / 2 = 0 from rfl, Nat.zero_mul, Nat.zero_add, hvec00, hs00]; norm_num [k8Inp]
+  · have h := ho 0 2; change sFinal.cell (addr `Out 2) = _ at h; rw [h, k8QuantOutSpec]; simp only [show (2 : Fin 4).val = 2 from rfl, show (2 : Nat) / 2 = 1 from rfl, Nat.one_mul, hvec01, hs01]; norm_num [k8Inp]
+  · have h := ho 0 3; change sFinal.cell (addr `Out 3) = _ at h; rw [h, k8QuantOutSpec]; simp only [show (3 : Fin 4).val = 3 from rfl, show (3 : Nat) / 2 = 1 from rfl, Nat.one_mul, hvec01, hs01]; norm_num [k8Inp]
+  · have h := ho 1 0; change sFinal.cell (addr `Out 4) = _ at h; rw [h, k8QuantOutSpec]; simp only [Fin.val_zero, Nat.zero_div, Nat.zero_mul, Nat.zero_add, hvec10, hs10]; norm_num [k8Inp]
+  · have h := ho 1 1; change sFinal.cell (addr `Out 5) = _ at h; rw [h, k8QuantOutSpec]; simp only [Fin.val_one, show (1 : Nat) / 2 = 0 from rfl, Nat.zero_mul, Nat.zero_add, hvec10, hs10]; norm_num [k8Inp]
+  · have h := ho 1 2; change sFinal.cell (addr `Out 6) = _ at h; rw [h, k8QuantOutSpec]; simp only [show (2 : Fin 4).val = 2 from rfl, show (2 : Nat) / 2 = 1 from rfl, Nat.one_mul, hvec11, hs11]; norm_num [k8Inp]
+  · have h := ho 1 3; change sFinal.cell (addr `Out 7) = _ at h; rw [h, k8QuantOutSpec]; simp only [show (3 : Fin 4).val = 3 from rfl, show (3 : Nat) / 2 = 1 from rfl, Nat.one_mul, hvec11, hs11]; norm_num [k8Inp]
   · exact hf (addr `OutScale 4) rfl
       (fun r c => ne_addr_reg 4 (r.val * 4 + c.val) (DSL.atomicName_toString_ne : (`OutScale).toString ≠ (`Out).toString))
       (fun r g h => by have := congrArg Addr.offset h; simp [addr] at this; fin_cases r <;> fin_cases g <;> omega)
@@ -372,8 +376,9 @@ theorem witness_k8_neg_drop_scale_row_guard_clobber :
     simp only [k8State, hsi, ↓reduceIte]
     intro h
     have hv := congrArg (fun c : MemCell => c.readAs .fp32) h
-    simp [MemCell.readAs, MemCell.of, Option.some.injEq] at hv
-    norm_num at hv
+    simp [MemCell.readAs, MemCell.of] at hv
+    have hv' : (77 : ℝ) = 0 := Option.some.inj hv
+    norm_num at hv'
   exact k8_quant_neg_drop_scale_row_guard_clobbers_guard noGemm 2 4 2 2 3 3
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) k8State (by decide) ⟨2, by decide⟩ (by decide)
@@ -395,17 +400,23 @@ theorem witness_k8_neg_no_fp8_max_inv :
       (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
       (by decide) (by decide) (by decide) (by decide) (by decide)
       k8State (by decide) k8Inp 0 0 1 (by norm_num [k8Inp]) hIn00
-  have hvec : (fun j : Fin 2 => k8Inp 0 ⟨0 * 2 + j.val, by omega⟩) = ![224, -448] := by
+  have hvec : (fun j : Fin 2 => k8Inp 0 ⟨j.val, by omega⟩) = ![224, -448] := by
     funext j; fin_cases j <;> rfl
   have habs : k8GroupAbsmax (G := 2) (by decide) ![224, -448] = 448 := by
     rw [k8_sup2]; norm_num
   have hsc : k8QuantScaleSpec (G := 2) (by decide) ![224, -448] = 1 := by
     rw [k8QuantScaleSpec, habs, k8Fp8MaxInv]; norm_num
   refine ⟨sBad, hr, ?_, ?_, ?_, ?_⟩
-  · rw [hscEq]; simp only [hvec, habs]
-  · simpa [hvec, hsc] using hscNe
-  · rw [hoEq]; simp only [hvec, habs]; norm_num
-  · simpa [k8QuantOutSpec, hvec, hsc] using hoNe
+  · change sBad.cell (addr `OutScale 0) = _ at hscEq
+    rw [hscEq]; simp only [Fin.val_zero, Nat.zero_mul, Nat.zero_add, hvec, habs]
+  · change sBad.cell (addr `OutScale 0) ≠ _ at hscNe
+    simp only [Fin.val_zero, Nat.zero_mul, Nat.zero_add, hvec, hsc] at hscNe
+    exact hscNe
+  · change sBad.cell (addr `Out 1) = _ at hoEq
+    rw [hoEq]; simp only [Fin.val_zero, Nat.zero_mul, Nat.zero_add, hvec, habs]; norm_num [k8Inp]
+  · change sBad.cell (addr `Out 1) ≠ _ at hoNe
+    simp only [k8QuantOutSpec, Fin.val_zero, Nat.zero_mul, Nat.zero_add, hvec, hsc] at hoNe
+    simpa using hoNe
 
 /-! ### K9 concrete witnesses -/
 
