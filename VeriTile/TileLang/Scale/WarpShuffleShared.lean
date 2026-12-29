@@ -1,5 +1,6 @@
 import VeriTile.TileLang.Scale.UnifiedLaunch
 import VeriTile.TileLang.Scale.WriteFootprint
+import VeriTile.Dist.HB
 
 /-! UNSIGNED (#2804 candidate: Option (a) operational shared-memory warp exchange).
 **Candidate branch (`agy/2804-shuffle-exchange-a`) — waits on the owner's route; never lands
@@ -37,15 +38,15 @@ the per-thread warp-barrier phase tally under `WarpSyncCut.phaseName` in `Cursor
 `FrozenStatements.tsv`, `#2887 §4`) and leaves `WarpShuffle`, `ShuffleElect`, `CursorLoop`, and
 `UnifiedLaunch` untouched.
 
-**Draft DL row (candidate — NOT added to `LimitsRegister.md` until owner picks Option (a)):**
-- `DL-158a` (candidate, Option (a) warp-exchange lowering):
+**Limits row (`DL-158a` in `documents/LimitsRegister.md`):**
+- `DL-158a` (Option (a) operational shared-memory warp exchange, `#3024`):
   - **Scope:** TileScale generated launches using `WarpShuffleShared` (`T.tvm_warp_shuffle*`,
     `T.warp_reduce_sum`, `T.warp_any`).
   - **Statement:** Lowering each warp exchange to a per-lane shared write followed by
     `T.sync_warp()` (`WarpSyncCut`) and peer read makes inter-lane shuffle visibility rest on
     registered assumption `A5 (c)` (`tilescale_barrier_orders_memory`) and full-warp convergence
-    (`DL-159`): if any lane of the warp exits early (for example via `T.thread_return()`) before
-    reaching a lowered shuffle site, the remaining lanes deadlock at `T.sync_warp()`. The
+    (`DL-159`, `DL-175`): if any lane of the warp exits early (for example via `T.thread_return()`)
+    before reaching a lowered shuffle site, the remaining lanes deadlock at `T.sync_warp()`. The
     `[nx / 32, sites, 2^31, 32]` `#warp_exchange` region in `Space.shared` is a modelling device
     with no hardware shared-memory counterpart (hardware `__shfl_sync` exchanges warp registers). -/
 
@@ -755,6 +756,54 @@ theorem sharedExchangeRewrittenLaunchAt_program {ℓ fuel : Nat} {plan : Ops.Fil
   rw [← Nested.entry_agent allocs a, sharedExchangeLaunchAt_program (Nested.withAllocs_entry h)]
   cases allocs <;> simp [Nested.entry, ScaleArgs.worker, ScaleArgs.execContext]
 
+theorem sharedExchangeRewrittenLaunchAt_roster {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {outer : List Name} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {slot : UnifiedLaunch.CutSlot}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody outer body = .ok (allocs, code)) :
+    (sharedExchangeRewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).roster =
+      env.roster := by
+  simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
+    CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib, Nested.threadLaunch,
+    Scale.threadLaunch]
+
+theorem sharedExchangeRewrittenLaunchAt_initialCount {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {outer : List Name} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {slot : UnifiedLaunch.CutSlot}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody outer body = .ok (allocs, code)) :
+    (sharedExchangeRewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).initialCount =
+      env.initialCount := by
+  funext c
+  simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
+    CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib, Nested.threadLaunch,
+    Scale.threadLaunch]
+  cases c <;> rfl
+
+theorem sharedExchangeRewrittenLaunchAt_symm {ℓ fuel : Nat} {plan : Ops.FillPlan}
+    {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
+    {outer : List Name} {body : List Statement} {signals : List Name}
+    {floats : Option Expr.Floats} {slot : UnifiedLaunch.CutSlot}
+    {allocs : Option (List Allocation)} {code : List Statement}
+    (hb : UnifiedLaunch.launchBody outer body = .ok (allocs, code)) :
+    (sharedExchangeRewrittenLaunchAt ℓ fuel plan env σ threads outer body signals floats slot).symm =
+      env.symm := by
+  simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
+    CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib, Nested.threadLaunch,
+    Scale.threadLaunch]
+
+theorem programWithPhase_segment_run_of_walk {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {σ : DistState} {f₁ : Expr.Frame} {r : List Statement}
+    (hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (f₁, r)) :
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).run σ = some f₁.memory := by
+  show (Prod.fst <$> (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ)).toOption.map Expr.Frame.memory =
+    some f₁.memory
+  rw [hwalk]
+  rfl
+
 theorem sharedExchangeRewrittenLaunchAt_footprints {ℓ fuel : Nat} {plan : Ops.FillPlan}
     {env : Dist.Launch Unit} {σ : DistState} {threads : Agent → Option ScaleArgs}
     {outer : List Name} {body : List Statement} {signals : List Name}
@@ -892,6 +941,80 @@ theorem programWithPhase_next_sync_warp {slot : UnifiedLaunch.CutSlot} {ctx : Wo
       cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = ev
   rw [hwalk]
   simp [hcut, bind, Except.bind, Except.toOption]
+
+/-- At a `T.sync_warp()` cut with no pending writeback, `programWithPhase`'s segment performs no
+memory accesses (`reads = ∅`, `writes = ∅`) and leaves memory unchanged (`run σ = some σ`). -/
+theorem programWithPhase_segment_sync_warp_empty {slot : UnifiedLaunch.CutSlot} {ctx : Worker}
+    {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat} {lib : Ops.Library}
+    {p : Cursor} {ss : List Statement} {σ : DistState} {ev : Next (Except String Cursor)}
+    (hpend : p.pending = none) (hterm : p.terminal = none) (htodo : p.todo = syncWarpStmt :: ss)
+    (hres : (Cursor.start (p.frame σ) ss p.signals).resolveWarpBarrier slot.named syncWarpStmt ctx.agent = .ok ev) :
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).run σ = some σ ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).reads σ = ∅ ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).writes σ = ∅ := by
+  have hstop : Unroll.stop p.signals syncWarpStmt = Bool.true := by
+    simp [Unroll.stop, syncWarpStmt, Cursor.site]
+  have hcut : cutInWithPhase slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) (p.frame σ) = .ok ev := by
+    rw [cutInWithPhase_sync_warp slot ctx layout (Nested.resume p (syncWarpStmt :: ss)) (p.frame σ)
+      (ss := ss) (by simp [Nested.resume, hterm]) (by simp [Nested.resume])]
+    exact hres
+  have hchk : checkWithPhase slot ctx layout p (syncWarpStmt :: ss) (p.frame σ) = .ok () := by
+    simp [checkWithPhase, hcut]
+  have hwalk : (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) =
+      .ok (p.frame σ, syncWarpStmt :: ss) := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Fx.ok,
+      CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, bind, Except.bind]
+    have hchk' : checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) (p.frame σ) = .ok () := hchk
+    simp [hchk']
+  have hreads : (walkWithPhase slot ctx layout fuel p lib).reads (p.frame σ) = ∅ := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) (p.frame σ) <;> rfl
+  have hwrites : (walkWithPhase slot ctx layout fuel p lib).writes (p.frame σ) = ∅ := by
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      ↓reduceIte, Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) (p.frame σ) <;> rfl
+  exact ⟨programWithPhase_segment_run_of_walk hwalk, hreads, hwrites⟩
+
+/-- Footprints of a single assignment immediately before `T.sync_warp()` under `programWithPhase`. -/
+theorem programWithPhase_segment_assign_sync_warp_footprints {slot : UnifiedLaunch.CutSlot}
+    {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading} {fuel : Nat}
+    {lib : Ops.Library} {p : Cursor} {dst : Place} {val : Value} {ss : List Statement}
+    {σ : DistState} {f₁ : Expr.Frame}
+    (hpend : p.pending = none)
+    (htodo : p.todo = .assign dst val :: syncWarpStmt :: ss)
+    (hstopW : Unroll.stop p.signals (.assign dst val) = Bool.false)
+    (hctrlW : CursorWhile.hasStopOrCtrl p.signals [.assign dst val] = Bool.false)
+    (hstep : (stmtFx ctx (.assign dst val) lib).run (p.frame σ) = .ok f₁) :
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).reads σ =
+        (stmtFx ctx (.assign dst val) lib).reads (p.frame σ) ∧
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok p)).writes σ =
+        (stmtFx ctx (.assign dst val) lib).writes (p.frame σ) := by
+  have hstop : Unroll.stop p.signals syncWarpStmt = Bool.true := by
+    simp [Unroll.stop, syncWarpStmt, Cursor.site]
+  constructor
+  · show (walkWithPhase slot ctx layout fuel p lib).reads (p.frame σ) = _
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      hstopW, hctrlW, Bool.false_eq_true, ↓reduceIte, hstep,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) f₁ <;>
+      simp [Set.union_empty]
+  · show (walkWithPhase slot ctx layout fuel p lib).writes (p.frame σ) = _
+    simp only [walkWithPhase, hpend, htodo, LocalWord.writeback, Walk.seq, Walk.fx, Fx.seq, Fx.ok,
+      Fx.cond, CursorWhile.walkL, CursorWhile.walkLWith, CursorWhile.walkSWith,
+      hstopW, hctrlW, Bool.false_eq_true, ↓reduceIte, hstep,
+      syncWarpStmt, show Unroll.stop p.signals (.invoke `T.sync_warp []) = Bool.true from hstop,
+      Walk.leaf, List.append_nil, Set.empty_union]
+    cases checkWithPhase slot ctx layout p (Statement.invoke `T.sync_warp [] :: ss) f₁ <;>
+      simp [Set.union_empty]
 
 /-- Straight-line `programWithPhase` step executing one non-site assignment (such as the
 shared-exchange cell write `cellPlace w i l = operand`) followed immediately by `T.sync_warp()`.
@@ -1216,6 +1339,317 @@ theorem programWithPhase_next_finish_of_walk {slot : UnifiedLaunch.CutSlot} {ctx
       cutInWithPhase slot ctx layout (Nested.resume p fr.2) fr.1).toOption.getD .finish = .finish
   rw [hwalk]
   simp [hcut, bind, Except.bind, Except.toOption]
+
+/-! ## 7. Write–read happens-before (`Dist.HB` via `RoundEdge`) and barrier blocking (`Dist.step`) -/
+
+/-- CTA-scoped release/acquire `WarpSyncCut` events pair for any two lanes of the same CTA on
+any shared exchange address (`sharedExchangeAddr`). -/
+theorem sharedExchange_modePairs (reach : ShmemReach) (c : Cta) (sites bound w i occ l₀ l₁ : Nat) :
+    Mode.Pairs reach (sharedExchangeAddr c sites bound w i occ l₀)
+      (.thread c w l₀) (.thread c w l₁) (.atomic .cta .release) (.atomic .cta .acquire) := by
+  refine ⟨rfl, rfl, ?_, ?_⟩ <;> exact ⟨by simp [Agent.cta?], rfl⟩
+
+/-- **Write–read ordering (`Dist.HB` via `RoundEdge`):**
+In any history `h` where lane `l₀` executes its pre-barrier write segment (`iw`), fires its
+round-`(r + 1)` `WarpSyncCut` release bump (`ib`), all 32 warp members arrive by `jw`, lane `l₁`
+fires its round-`(r + 1)` `WarpSyncCut` acquire wait (`jw`), and lane `l₁` executes its
+post-barrier read segment (`ir`), lane `l₀`'s write happens-before lane `l₁`'s read on
+`sharedExchangeAddr c sites bound w i occ l₀`. -/
+theorem sharedExchange_write_read_hb {P : Type} {l : Dist.Launch P} {h : Dist.History}
+    {named : List Nat} {c : Cta} {sites bound w i occ l₀ l₁ r iw ib jw ir : Nat}
+    {members : List Agent} {xw xr : Occurrence}
+    (hrost : l.roster (WarpSyncCut.phaseObject named c w) = some members)
+    (hnodup : members.Nodup)
+    (hlen : members.length = WarpSyncCut.width)
+    (h0 : .thread c w l₀ ∈ members) (h1 : .thread c w l₁ ∈ members)
+    (hinit : l.initialCount (WarpSyncCut.phaseObject named c w) = 0)
+    (hlt1 : iw < ib) (hlt2 : ib < jw) (hlt3 : jw < ir)
+    (hxw : h[iw]? = some xw) (hpw : xw.program? = some (.thread c w l₀))
+    (hbump : h[ib]? = some (.issued (.thread c w l₀)
+      ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩))
+    (hwait : h[jw]? = some (.issued (.thread c w l₁)
+      ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩))
+    (hxr : h[ir]? = some xr) (hpr : xr.program? = some (.thread c w l₁))
+    (honly : ∀ x ∈ h.take jw, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+      bump.counter = WarpSyncCut.phaseObject named c w →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)
+    (harr_a : ((h.take (ib + 1)).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = .thread c w l₀ ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = r + 1)
+    (harr_all : ∀ who ∈ members, r + 1 ≤ ((h.take jw).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩))) :
+    Dist.HB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ir := by
+  have hev_even : WarpSyncCut.half named c w (2 * r) =
+      .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩ := by
+    simp [WarpSyncCut.half]
+  have hev_odd : WarpSyncCut.half named c w (2 * r + 1) =
+      .wait (WarpSyncCut.phaseObject named c w) .ge ((r + 1) * members.length) (.atomic .cta .acquire) := by
+    have hd : (2 * r + 1) / 2 = r := by omega
+    simp [WarpSyncCut.half, hd, hlen]
+  have hb1 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ib :=
+    ⟨xw, .issued (.thread c w l₀) ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩,
+      hxw, hbump, hlt1, Or.inl ⟨.thread c w l₀, hpw, rfl⟩⟩
+  have hround : Dist.RoundEdge l h (sharedExchangeAddr c sites bound w i occ l₀) ib jw := by
+    refine ⟨WarpSyncCut.phaseObject named c w, .thread c w l₀, .thread c w l₁,
+      .atomic .cta .release, .atomic .cta .acquire, members, r + 1,
+      ?_, hrost, hnodup, h0, h1, hinit, Nat.succ_pos r, hlt2, ?_, ?_, honly, ⟨harr_a, harr_all⟩,
+      sharedExchange_modePairs l.reach c sites bound w i occ l₀ l₁⟩
+    · simp [WarpSyncCut.phaseObject]
+    · simp [hbump, Occurrence.event?, hev_even]
+    · simp [hwait, Occurrence.event?, hev_odd]
+  have hb2 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) ib jw :=
+    ⟨.issued (.thread c w l₀) ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩,
+      .issued (.thread c w l₁) ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩,
+      hbump, hwait, hlt2, Or.inr (Or.inl hround)⟩
+  have hb3 : Dist.DirectHB l h (sharedExchangeAddr c sites bound w i occ l₀) jw ir :=
+    ⟨.issued (.thread c w l₁) ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩,
+      xr, hwait, hxr, hlt3, Or.inl ⟨.thread c w l₁, rfl, hpr⟩⟩
+  exact Dist.HB.trans (.single hb1) (Dist.HB.trans (.single hb2) (.single hb3))
+
+/-- **No `Dist.DataRace` witness at `(iw, ir)`:** any pre-barrier write (`iw`) and post-barrier
+read (`ir`) separated by a complete `WarpSyncCut` round cannot form the `(iw, ir)` witness of
+`Dist.DataRace` on `sharedExchangeAddr c sites bound w i occ l₀` (replaces double-negation lemma
+per `#3024` review `8146400411` FIX 2). -/
+theorem sharedExchange_write_read_not_dataRace_witness {P : Type} {l : Dist.Launch P} {h : Dist.History}
+    {named : List Nat} {c : Cta} {sites bound w i occ l₀ l₁ r iw ib jw ir : Nat}
+    {members : List Agent} {xw xr : Occurrence}
+    (hrost : l.roster (WarpSyncCut.phaseObject named c w) = some members)
+    (hnodup : members.Nodup)
+    (hlen : members.length = WarpSyncCut.width)
+    (h0 : .thread c w l₀ ∈ members) (h1 : .thread c w l₁ ∈ members)
+    (hinit : l.initialCount (WarpSyncCut.phaseObject named c w) = 0)
+    (hlt1 : iw < ib) (hlt2 : ib < jw) (hlt3 : jw < ir)
+    (hxw : h[iw]? = some xw) (hpw : xw.program? = some (.thread c w l₀))
+    (hbump : h[ib]? = some (.issued (.thread c w l₀)
+      ⟨.thread c w l₀, WarpSyncCut.half named c w (2 * r), .noValue⟩))
+    (hwait : h[jw]? = some (.issued (.thread c w l₁)
+      ⟨.thread c w l₁, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩))
+    (hxr : h[ir]? = some xr) (hpr : xr.program? = some (.thread c w l₁))
+    (honly : ∀ x ∈ h.take jw, ∀ ae ∈ x.event?, ∀ bump ∈ ae.2.bump?,
+      bump.counter = WarpSyncCut.phaseObject named c w →
+      ae.1 ∈ members ∧ ae.2 = .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)
+    (harr_a : ((h.take (ib + 1)).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = .thread c w l₀ ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = r + 1)
+    (harr_all : ∀ who ∈ members, r + 1 ≤ ((h.take jw).filterMap Occurrence.event?).countP
+      (fun ae => decide (ae.1 = who ∧
+        ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩))) :
+    ¬ ∃ k k' m m',
+      iw < ir ∧ h[iw]? = some xw ∧ h[ir]? = some xr ∧
+      xw.access (sharedExchangeAddr c sites bound w i occ l₀) k m ∧
+      xr.access (sharedExchangeAddr c sites bound w i occ l₀) k' m' ∧
+      (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor xw.owner xr.owner m m' ∧
+      ¬ Dist.HB l h (sharedExchangeAddr c sites bound w i occ l₀) iw ir := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, hnoHB⟩
+  exact hnoHB (sharedExchange_write_read_hb hrost hnodup hlen h0 h1 hinit hlt1 hlt2 hlt3
+    hxw hpw hbump hwait hxr hpr honly harr_a harr_all)
+
+/-- **Literal `¬ Dist.DataRace l h` on a single-round warp-exchange history:**
+Given any launch `l` with the 32-lane warp-`w` roster on `WarpSyncCut.phaseObject named c w` and
+initial count `0`, and any 36-entry history
+`xw :: ((List.range 32).map bump ++ [xpre, wait(l₁), xr])` where:
+- `xw` is lane `l₀`'s pre-barrier write segment accessing only addresses whose space is either
+  `.local c (w * 32 + l₀)` or equal to `sharedExchangeAddr c sites bound w i occ l₀`,
+- `xpre` is an empty segment (`reads = ∅`, `writes = ∅`),
+- `xr` is lane `l₁`'s post-barrier read segment (`l₁ ≠ l₀`) accessing only addresses whose space is
+  either `.local c (w * 32 + l₁)` or equal to `sharedExchangeAddr c sites bound w i occ l₀`,
+then **`¬ Dist.DataRace l h`** holds literally on `VeriTile.Dist.DataRace`! -/
+theorem sharedExchange_single_round_no_dataRace {P : Type} {l : Dist.Launch P}
+    {named : List Nat} {c : Cta} {sites bound w i occ l₀ l₁ : Nat}
+    {r0 w0 r1 w1 : Set Addr}
+    (hl₀ : l₀ < 32) (hl₁ : l₁ < 32) (hne : l₀ ≠ l₁)
+    (hrost : l.roster (WarpSyncCut.phaseObject named c w) =
+      some ((List.range 32).map (fun j => Agent.thread c w j)))
+    (hinit : l.initialCount (WarpSyncCut.phaseObject named c w) = 0)
+    (hacc0 : ∀ p ∈ r0 ∪ w0,
+      p.space = .local c (w * 32 + l₀) ∨ p = sharedExchangeAddr c sites bound w i occ l₀)
+    (hacc1 : ∀ p ∈ r1 ∪ w1,
+      p.space = .local c (w * 32 + l₁) ∨ p = sharedExchangeAddr c sites bound w i occ l₀) :
+    let xw : Occurrence := .segment (.thread c w l₀) r0 w0
+    let bump : Nat → Occurrence := fun j =>
+      .issued (.thread c w j) ⟨.thread c w j, WarpSyncCut.half named c w 0, .noValue⟩
+    let xpre : Occurrence := .segment (.thread c w l₁) ∅ ∅
+    let xwait : Occurrence :=
+      .issued (.thread c w l₁) ⟨.thread c w l₁, WarpSyncCut.half named c w 1, .noValue⟩
+    let xr : Occurrence := .segment (.thread c w l₁) r1 w1
+    let h : Dist.History := xw :: ((List.range 32).map bump ++ [xpre, xwait, xr])
+    ¬ Dist.DataRace l h := by
+  intro xw bump xpre xwait xr h
+  have hlenH : h.length = 36 := by simp [h]
+  have hnoAccBump : ∀ j p k m, ¬ (bump j).access p k m := by
+    intro j p k m ha
+    simp [bump, Occurrence.access, WarpSyncCut.half, Event.accesses, Bump.accesses,
+      WarpSyncCut.phaseObject] at ha
+  have hnoAccPre : ∀ p k m, ¬ xpre.access p k m := by
+    intro p k m ha
+    cases k <;> cases m <;> simp [xpre, Occurrence.access] at ha
+  have hnoAccWait : ∀ p k m, ¬ xwait.access p k m := by
+    intro p k m ha
+    simp [xwait, Occurrence.access, WarpSyncCut.half, Event.accesses,
+      WarpSyncCut.phaseObject] at ha
+  have hOnly0Or35 : ∀ idx x p k m, h[idx]? = some x → x.access p k m →
+      (idx = 0 ∧ x = xw) ∨ (idx = 35 ∧ x = xr) := by
+    intro idx x p k m hget ha
+    have hlt : idx < 36 := by
+      rw [← hlenH]; exact (List.getElem?_eq_some_iff.mp hget).1
+    cases idx with
+    | zero =>
+      simp only [h, List.getElem?_cons_zero, Option.some.injEq] at hget
+      exact Or.inl ⟨rfl, hget.symm⟩
+    | succ idx' =>
+      simp only [h, List.getElem?_cons_succ] at hget
+      by_cases h32 : idx' < 32
+      · have hlenB : ((List.range 32).map bump).length = 32 := by simp
+        rw [List.getElem?_append_left (by omega), List.getElem?_map, List.getElem?_range h32] at hget
+        simp only [Option.map_some, Option.some.injEq] at hget
+        subst hget
+        exact absurd ha (hnoAccBump idx' p k m)
+      · have hlenB : ((List.range 32).map bump).length = 32 := by simp
+        rw [List.getElem?_append_right (by omega), hlenB] at hget
+        have hrem : idx' - 32 = 0 ∨ idx' - 32 = 1 ∨ idx' - 32 = 2 := by omega
+        rcases hrem with h0 | h1 | h2
+        · rw [h0] at hget; simp at hget; subst hget; exact absurd ha (hnoAccPre p k m)
+        · rw [h1] at hget; simp at hget; subst hget; exact absurd ha (hnoAccWait p k m)
+        · rw [h2] at hget; simp at hget; subst hget; exact Or.inr ⟨by omega, rfl⟩
+  rintro ⟨i', j', x, y, p, k, k', m, m', hij, hxi, hyj, hax, hay, _, _, hnoHB⟩
+  rcases hOnly0Or35 i' x p k m hxi hax with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  · rcases hOnly0Or35 j' y p k' m' hyj hay with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact Nat.lt_irrefl 0 hij
+    · have hp0 : p ∈ r0 ∪ w0 := by
+        cases k <;> cases m <;> simp [xw, Occurrence.access] at hax <;> simp [hax]
+      have hp1 : p ∈ r1 ∪ w1 := by
+        cases k' <;> cases m' <;> simp [xr, Occurrence.access] at hay <;> simp [hay]
+      have hpEq : p = sharedExchangeAddr c sites bound w i occ l₀ := by
+        rcases hacc0 p hp0 with hsp0 | hEq0
+        · rcases hacc1 p hp1 with hsp1 | hEq1
+          · exfalso
+            have hEqSp : Space.local c (w * 32 + l₀) = Space.local c (w * 32 + l₁) :=
+              hsp0.symm.trans hsp1
+            injection hEqSp with _ htid
+            omega
+          · exact hEq1
+        · exact hEq0
+      subst hpEq
+      have hmembers : ((List.range 32).map (fun j => Agent.thread c w j)).Nodup := by
+        refine List.Nodup.map ?_ List.nodup_range
+        intro a b hab; injection hab
+      have hlenM : ((List.range 32).map (fun j => Agent.thread c w j)).length = WarpSyncCut.width := by
+        simp [WarpSyncCut.width]
+      have h0M : Agent.thread c w l₀ ∈ (List.range 32).map (fun j => Agent.thread c w j) :=
+        List.mem_map.mpr ⟨l₀, List.mem_range.mpr hl₀, rfl⟩
+      have h1M : Agent.thread c w l₁ ∈ (List.range 32).map (fun j => Agent.thread c w j) :=
+        List.mem_map.mpr ⟨l₁, List.mem_range.mpr hl₁, rfl⟩
+      have hbump : h[l₀ + 1]? = some (bump l₀) := by
+        simp only [h, List.getElem?_cons_succ]
+        rw [List.getElem?_append_left (by simp; omega), List.getElem?_map, List.getElem?_range hl₀]
+        rfl
+      have hwait : h[34]? = some xwait := by
+        have hlenB : ((List.range 32).map bump).length = 32 := by simp
+        simp only [h, List.getElem?_cons_succ]
+        rw [List.getElem?_append_right (by omega), hlenB]
+        rfl
+      have hxr : h[35]? = some xr := by
+        have hlenB : ((List.range 32).map bump).length = 32 := by simp
+        simp only [h, List.getElem?_cons_succ]
+        rw [List.getElem?_append_right (by omega), hlenB]
+        rfl
+      have htake34 : h.take 34 = xw :: ((List.range 32).map bump ++ [xpre]) := by
+        have hlenB : ((List.range 32).map bump).length = 32 := by simp
+        simp only [h, List.take_succ_cons]
+        simp [List.take_append, hlenB]
+      have honly : ∀ z ∈ h.take 34, ∀ ae ∈ z.event?, ∀ b ∈ ae.2.bump?,
+          b.counter = WarpSyncCut.phaseObject named c w →
+          ae.1 ∈ (List.range 32).map (fun j => Agent.thread c w j) ∧
+            ae.2 = .bump ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩ := by
+        rw [htake34]
+        intro z hz ae hae b _ _
+        rcases List.mem_cons.mp hz with rfl | hz'
+        · simp [xw, Occurrence.event?] at hae
+        · rcases List.mem_append.mp hz' with hzB | hzP
+          · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hzB
+            simp only [bump, Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
+            subst hae
+            exact ⟨List.mem_map.mpr ⟨j, hj, rfl⟩, rfl⟩
+          · simp only [List.mem_singleton] at hzP; subst hzP
+            simp [xpre, Occurrence.event?] at hae
+      have htakeBump : h.take (l₀ + 2) = xw :: (List.range (l₀ + 1)).map bump := by
+        simp only [h, List.take_succ_cons]
+        rw [List.take_append_of_le_length (by simp; omega), ← List.map_take, List.take_range,
+          Nat.min_eq_left (by omega)]
+      have harr_a : ((h.take (l₀ + 2)).filterMap Occurrence.event?).countP
+          (fun ae => decide (ae.1 = .thread c w l₀ ∧
+            ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = 1 := by
+        rw [htakeBump]
+        have hxwEv : xw.event? = none := rfl
+        simp only [List.filterMap_cons, hxwEv, List.range_succ, List.map_append,
+          List.map_singleton, List.filterMap_append, List.countP_append]
+        have hzero : (((List.range l₀).map bump).filterMap Occurrence.event?).countP
+            (fun ae => decide (ae.1 = .thread c w l₀ ∧
+              ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) = 0 := by
+          rw [List.countP_eq_zero]
+          intro ae hae
+          obtain ⟨z, hz, hze⟩ := List.mem_filterMap.mp hae
+          obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hz
+          simp only [bump, Occurrence.event?, Option.some.injEq] at hze
+          subst hze
+          have hjl : j < l₀ := List.mem_range.mp hj
+          simp only [decide_eq_true_eq, not_and]
+          intro heq _; injection heq with _ _ hjlEq; omega
+        rw [hzero]
+        simp [bump, Occurrence.event?, WarpSyncCut.half, Event.bump?, WarpSyncCut.phaseObject]
+      have harr_all : ∀ who ∈ (List.range 32).map (fun j => Agent.thread c w j),
+          1 ≤ ((h.take 34).filterMap Occurrence.event?).countP
+            (fun ae => decide (ae.1 = who ∧
+              ae.2.bump? = some ⟨WarpSyncCut.phaseObject named c w, .add, 1, .atomic .cta .release⟩)) := by
+        rw [htake34]
+        intro who hwho
+        obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hwho
+        have hmem : (.thread c w j, WarpSyncCut.half named c w 0) ∈
+            ((xw :: ((List.range 32).map bump ++ [xpre])).filterMap Occurrence.event?) := by
+          simp only [List.filterMap_cons, xw, Occurrence.event?]
+          exact List.mem_filterMap.mpr
+            ⟨bump j, List.mem_append_left _ (List.mem_map.mpr ⟨j, hj, rfl⟩), rfl⟩
+        exact List.countP_pos_iff.mpr ⟨_, hmem, by simp [WarpSyncCut.half, Event.bump?]⟩
+      exact hnoHB (sharedExchange_write_read_hb (r := 0) hrost hmembers hlenM h0M h1M hinit
+        (by omega) (by omega) (by decide) rfl rfl hbump hwait hxr rfl honly harr_a harr_all)
+  · rcases hOnly0Or35 j' y p k' m' hyj hay with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · omega
+    · exact Nat.lt_irrefl 35 hij
+
+/-- **Model-level barrier blocking (`Dist.step`):** a thread waiting on the odd half
+(`WarpSyncCut.half named c w (2 * r + 1)`) of `T.sync_warp()` cannot execute a `Dist.step` while
+fewer than `(r + 1) * 32` arrivals have been recorded on `WarpSyncCut.phaseObject named c w`. -/
+theorem sharedExchange_barrier_blocks_before_quorum {P : Type} {l : Dist.Launch P}
+    {s : Dist.Config P} {named : List Nat} {c : Cta} {w lane r : Nat}
+    {k : List (Option VeriTile.Triton.MemCell) → P}
+    (hpc : s.pc (.thread c w lane) =
+      some (.waiting ⟨.thread c w lane, WarpSyncCut.half named c w (2 * r + 1), .noValue⟩ [] k))
+    (hlt : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named c w) <
+      (r + 1) * WarpSyncCut.width) :
+    ¬ ∃ u, Dist.step l s (.agent (.thread c w lane)) u := by
+  rintro ⟨u, hstep⟩
+  cases hstep with
+  | segment atPC => rw [hpc] at atPC; cases atPC
+  | fire atPC _ events =>
+    rw [hpc] at atPC
+    injection atPC with hwaitEq
+    injection hwaitEq with hh _ _
+    subst hh
+    cases events with
+    | cons _ _ _ fire _ =>
+      have hm : (2 * r + 1) % 2 ≠ 0 := by omega
+      have hd : (2 * r + 1) / 2 = r := by omega
+      simp only [WarpSyncCut.half, hm, ↓reduceIte, hd] at fire
+      cases fire with
+      | wait _ _ _ _ _ _ hread enabled =>
+        simp only [Machine.count?, WarpSyncCut.phaseObject] at hread
+        injection hread with hold
+        subst hold
+        simp only [Cmp.holds] at enabled
+        simp only [WarpSyncCut.phaseObject] at hlt
+        omega
 
 end WarpShuffleShared
 end VeriTile.TileLang.Scale
