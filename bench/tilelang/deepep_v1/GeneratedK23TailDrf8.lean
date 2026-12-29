@@ -20,6 +20,18 @@ condition is fixed on `P` (`FxIn.branch`) and serial loops over frames that diff
 - it loads `per_expert_buffer` (a `k23RO` buffer);
 - every other cell is the thread's `sum` allocation (`LocT r 0 tx`).
 That is the phase-1 footprint `K23PhFoot … r 1 tx`.
+
+**DRF.** `genK23_noRace_allH`, `genK23_noRace_segAllH`: `genK23_noRace_allG`/`_segAllG` with
+`K23Foot1` discharged, so the seven premises of `genK23_noRace_segR` plus one named premise,
+`K23PlainFoot`.
+
+**`K23PlainFoot` is not proved here.** What it still needs (round 97 B hand-back on #2597):
+- a code-level walk footprint. Every walk footprint lemma available (`walk_stores`, `walk_rdR`,
+  `walk_pin`) bounds a walk by the names of the whole `p.todo`; the `todo` of a plain cursor still
+  holds `DD:73`–`DD:97`, which name `per_rank_buffer` and the other `k23ShN` buffers;
+- copies of the store and read footprint chains in which the allocation case uses
+  `genK23_alloc_locT` instead of "every non-global cell";
+- an invariant that names outside `k23ShN` are never bound to a `k23ShN` buffer.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -486,6 +498,26 @@ theorem genK23_noRace_segAllH {N E C A T B : Nat} (hN : N < int32Limit) (hS : K2
 
 end TwinsH
 
+#axiomsClean FxIn.ok
+#axiomsClean FxIn.seq
+#axiomsClean FxIn.branch
+#axiomsClean FxIn.loop
+#axiomsClean stmts1_acc
+#axiomsClean indexCell_idx1e
+#axiomsClean indexCell_space
+#axiomsClean segNames_from97
+#axiomsClean keeps_seg97
+#axiomsClean keeps_sum97
+#axiomsClean loopPlan73_eq
+#axiomsClean loopPlan80_eq
+#axiomsClean upd73_acc
+#axiomsClean loop73_in
+#axiomsClean eq73_in
+#axiomsClean prefix73_in
+#axiomsClean sum_locT
+#axiomsClean expert80_in
+#axiomsClean rd1_foot
+#axiomsClean wr1_foot
 #axiomsClean genK23_foot1
 #axiomsClean seg73_in
 #axiomsClean genK23_noRace_allH
