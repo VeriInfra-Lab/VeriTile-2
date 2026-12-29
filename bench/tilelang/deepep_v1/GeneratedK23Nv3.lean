@@ -23,14 +23,20 @@ frozen definition, and changes no earlier statement: every declaration here is n
   through its `DD:61` return. The rendezvous counter has reached `256` from the arrivals in
   the trace, and the returns do not change it. Phases A and B keep every global
   `barrier_signal` cell (`k23_own_step`, `genK23_segQB`).
-- **Phase C** (`genK23_N2_phaseC`): from `sigNat (itrBool oneMem)`, with every region symmetric
-  (`K23Symm`, the named premise of this phase), each thread `tx < 2` fires its `DD:66` store,
+- **Phase C** (`genK23_N2_phaseC`): from `sigNat (itrBool oneMem)`, with `per_rank_buffer`,
+  `per_expert_buffer` and `barrier_signal` symmetric (`K23SymmUsed`, the named premise of this
+  phase, round 93 C; host evidence `DD:140`–`147`), each thread `tx < 2` fires its `DD:66` store,
   its `DD:68` store, its `DD:70` word release and its `DD:70` arrival, and each thread `tx ≥ 2`
   its `DD:70` arrival. The words stay `nat` cells (`K23WNat`), so each release fires.
 - **`tr` is satisfiable** (`genK23_N2_sig_tr_sat`): after phase C the counter is `512`, and
   thread `(0, 0, 2)` fires its `DD:70` return. So `run` and `tr` of
   `genK23_order70_postStore_N2_sig` hold together at `σ₀ = k23Mem2` for every base environment
-  with symmetric regions (`k23Symm_sat`: one exists over every base environment).
+  satisfying `K23SymmUsed`. That includes the host-faithful environment
+  `{e with symm := k23HostSymm}`, where only the seven host symmetric buffers are symmetric and
+  everything else is plain (`k23HostSymm_used`, `k23HostSymm_plain`, `genK23_N2_sig_tr_host`).
+- **Retirement** (round 93 C): `genK23_N2_oneMem_tr_falseT` and `genK23_N2_zeroMem_tr_falseT`
+  refute `run` + `tr` with no premise on `oneMem` and `zeroMem`, so the six candidates on those
+  memories are vacuous (see the section at the end). Nothing is deleted.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -582,21 +588,25 @@ theorem genK23_N2_cta0_arr70_ge (e : Dist.Launch Unit) {σ : DistState} {sched :
   exact ⟨sched', c', run', ht, hp, ho, fun q hq =>
     (k23_fire_keep hf (fun q _ => k23_half_noWrite Bool.true 2 q) hq).trans (hm q hq)⟩
 
-/-- Round 92 C. Every region is symmetric: the named premise of phase C. The `DD:66`/`DD:68`
-stores and the `DD:70` release of thread `(r, tx)`, `tx < 2`, access rank `tx`'s memory, so for
-`tx ≠ r` they need `per_rank_buffer`, `per_expert_buffer` and `barrier_signal` symmetric. -/
-def K23Symm (e : Dist.Launch Unit) : Prop := ∀ g, e.symm g = Bool.true
+/-- Round 93 C. The named premise of phase C: exactly the three regions that phase C accesses
+on another rank are symmetric. The `DD:66` store (`per_rank_buffer`), the `DD:68` store
+(`per_expert_buffer`) and the `DD:70` word release (`barrier_signal`) of thread `(r, tx)`, `tx < 2`,
+access rank `tx`'s memory. Host evidence: all three are listed under `# symm buffers` at
+`DD:140`–`147`. No other region is constrained (round 92 C's `K23Symm` asked every region). -/
+def K23SymmUsed (e : Dist.Launch Unit) : Prop :=
+  e.symm ⟨"per_rank_buffer"⟩ = Bool.true ∧ e.symm ⟨"per_expert_buffer"⟩ = Bool.true ∧
+    e.symm ⟨"barrier_signal"⟩ = Bool.true
 
-theorem k23_acc_global (e : Dist.Launch Unit) (hsym : K23Symm e) (a : Agent) (t : Nat) (g : VeriTile.Triton.RegionName)
-    (o : Nat) : AccessibleAt (k23L2 e).symm a ⟨.global t, g, o⟩ :=
-  ⟨accessible_global a t, .inr (hsym g)⟩
+theorem k23_acc_global (e : Dist.Launch Unit) (a : Agent) (t : Nat) (g : VeriTile.Triton.RegionName)
+    (o : Nat) (hg : e.symm g = Bool.true) : AccessibleAt (k23L2 e).symm a ⟨.global t, g, o⟩ :=
+  ⟨accessible_global a t, .inr hg⟩
 
 /-- CANDIDATE (round 92 C). **One CTA 0 thread `tx < 2` from `DD:65` through its `DD:70`
 arrival**, in a run from `sigNat (itrBool oneMem)` whose global `barrier_signal` cells are `nat`
-cells, with every region symmetric: the `DD:66` store, the `DD:68` store, the `DD:70` word release
+cells, with `per_rank_buffer`, `per_expert_buffer` and `barrier_signal` symmetric (`K23SymmUsed`): the `DD:66` store, the `DD:68` store, the `DD:70` word release
 and the `DD:70` arrival fire in four own steps. The counter gains one, the thread is then ready at
 its `DD:70` return cursor `q70lt`, and the `barrier_signal` cells are still `nat` cells. -/
-theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched : Schedule}
+theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23SymmUsed e) {sched : Schedule}
     {c : Config (Except String Cursor)}
     (run : Run (k23L2 e) ((k23L2 e).initial (sigNat (itrBool oneMem))) sched c) (hW : K23WNat c.mem)
     {r tx : Nat} (hr : r < 2) (hlt : tx < 2) {σA σB : DistState}
@@ -615,7 +625,7 @@ theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched
     (k23_nt_one e run (.inl rfl) tx)
   obtain ⟨sc1, c1, v1, run1, ht1, hp1, ho1, s1, -, hm1, pd1, hf1⟩ := k23_own_step e run hr htx hpc h3
     (by simp [genAgent, Agent.within])
-    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e hsym _ _ _ _)
+    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e _ _ _ _ hsym.1)
     (fun s _ _ _ => ⟨_, _, _, Fire.store (l := k23L2 e) (s := s) (genAgent r 0 tx) _ _ _⟩)
   have hW1 : K23WNat c1.mem := k23_wnat_keep hW fun q hq =>
     (k23_fire_keep hf1 (fun q hq h => by
@@ -626,7 +636,7 @@ theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched
     (k23_nt_one e run1 (.inr rfl) _) hw1
   obtain ⟨sc2, c2, v2, run2, ht2, hp2, ho2, s2, -, hm2, pd2, hf2⟩ := k23_own_step e run1 hr htx hp1 h4
     (by simp [genAgent, Agent.within])
-    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e hsym _ _ _ _)
+    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e _ _ _ _ hsym.2.1)
     (fun s _ _ _ => ⟨_, _, _, Fire.store (l := k23L2 e) (s := s) (genAgent r 0 tx) _ _ _⟩)
   have hW2 : K23WNat c2.mem := k23_wnat_keep hW1 fun q hq =>
     (k23_fire_keep hf2 (fun q hq h => by
@@ -641,7 +651,7 @@ theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched
     (by simp [genAgent, Agent.within])
     (fun _ _ _ hk => by
       simp [BlocksCut.wordRelease, Event.accesses, Bump.accesses] at hk; rw [hk.2.1]
-      exact k23_acc_global e hsym _ _ _ _)
+      exact k23_acc_global e _ _ _ _ hsym.2.2)
     (fun s _ _ hms => ⟨_, _, _, Fire.bump (l := k23L2 e) (s := s) (genAgent r 0 tx)
       ⟨.word (BlocksCut.wordOn (view r "barrier_signal" [2]).base 1 r tx), .add, 1, .atomic .sys .release⟩ n
       (fun _ => by simp [Machine.count?, hms _ hqW, hn])⟩)
@@ -670,13 +680,13 @@ theorem genK23_N2_cta0_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched
     BlocksCut.arrivalMode]
   rfl
 
-/-- CANDIDATE (round 92 C). **Phase C.** From `sigNat (itrBool oneMem)`, with every region
-symmetric, for every list `zs` of distinct CTA 0 threads, a run of `k23L2` takes all 256 CTA 0
+/-- CANDIDATE (round 92 C). **Phase C.** From `sigNat (itrBool oneMem)`, under
+`K23SymmUsed`, for every list `zs` of distinct CTA 0 threads, a run of `k23L2` takes all 256 CTA 0
 threads through `DD:61` (phases A and B) and then each thread of `zs` through its `DD:70`
 arrival. The global `barrier_signal` cells are `nat` cells, the rendezvous counter is
 `256 + |zs|`, each thread of `zs` with `tx ≥ 2` is ready at its `DD:70` return cursor `q70ge`,
 and every other CTA 0 thread is still ready at `q65`. -/
-theorem genK23_N2_phaseC (e : Dist.Launch Unit) (hsym : K23Symm e) : ∀ zs : List (Nat × Nat), zs.Nodup →
+theorem genK23_N2_phaseC (e : Dist.Launch Unit) (hsym : K23SymmUsed e) : ∀ zs : List (Nat × Nat), zs.Nodup →
     (∀ z ∈ zs, z.1 < 2 ∧ z.2 < 128) →
     ∃ sched c, Run (k23L2 e) ((k23L2 e).initial (sigNat (itrBool oneMem))) sched c ∧ K23WNat c.mem ∧
       Counter.value (k23L2 e).initialCount c.trace (BlocksCut.counter 0) = 256 + zs.length ∧
@@ -722,11 +732,12 @@ theorem genK23_N2_phaseC (e : Dist.Launch Unit) (hsym : K23Symm e) : ∀ zs : Li
 theorem k23_half70_ret : BlocksCut.half Bool.true 0 (128 * 2) 3 = .wait (BlocksCut.counter 0) .ge 512 .plain := rfl
 
 /-- CANDIDATE (round 92 C). **`tr` is satisfiable on `sigNat (itrBool oneMem)`.** For every base
-environment `e` whose regions are all symmetric (`K23Symm`), there is a run of the `N = 2`
+environment `e` in which `per_rank_buffer`, `per_expert_buffer` and `barrier_signal` are
+symmetric (`K23SymmUsed`), there is a run of the `N = 2`
 launch on the two-rank launch state `k23Mem2`, from `sigNat (itrBool oneMem)`, whose trace ends
 with the `DD:70` return of thread `(0, 0, 2)`. So the premises `run` and `tr` of
 `genK23_order70_postStore_N2_sig` (at `σ₀ = k23Mem2`, `r = 0`, `tx = 2`) hold together. -/
-theorem genK23_N2_sig_tr_sat (e : Dist.Launch Unit) (hsym : K23Symm e) :
+theorem genK23_N2_sig_tr_sat (e : Dist.Launch Unit) (hsym : K23SymmUsed e) :
     ∃ sched f, Run (genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1)
         ((genK23Launch k23N2Plan (k23N2Env e) k23Mem2 2 2 1 1 1).initial (sigNat (itrBool oneMem))) sched f ∧
       ∃ pre : Trace, f.trace = pre ++ (genAgent 0 0 2, BlocksCut.half Bool.true 0 (128 * 2) 3) :: [] := by
@@ -743,8 +754,91 @@ theorem genK23_N2_sig_tr_sat (e : Dist.Launch Unit) (hsym : K23Symm e) :
         rw [hts, hv, k23All_length])⟩)
   exact ⟨sched', f, run', c.trace, by rw [ht]; rfl⟩
 
-/-- Round 92 C. `K23Symm` holds of every base environment with its `symm` made constant `true`. -/
-theorem k23Symm_sat (e : Dist.Launch Unit) : K23Symm {e with symm := fun _ => Bool.true} := fun _ => rfl
+/-! ## Round 93 C: a host-faithful environment
+
+On the host (`DD:140`–`147`) exactly seven tensors are allocated as symmetric buffers:
+`per_rank_buffer`, `per_expert_buffer`, `barrier_signal` and the four `channel_*` tensors.
+The prefix matrices (`DD:160`–`161`, plain `torch.empty`) and the caller's inputs are plain. -/
+
+/-- Round 93 C. The regions the host allocates as symmetric buffers (`DD:140`–`147`). -/
+def k23HostSymmRegions : List VeriTile.Triton.RegionName :=
+  [⟨"per_rank_buffer"⟩, ⟨"per_expert_buffer"⟩, ⟨"barrier_signal"⟩, ⟨"channel_start_offset"⟩,
+    ⟨"channel_end_offset"⟩, ⟨"channel_head_idx"⟩, ⟨"channel_tail_idx"⟩]
+
+/-- Round 93 C. The host's `symm`: a region is symmetric iff it is one of the seven host
+symmetric buffers; every other region is plain. -/
+def k23HostSymm (g : VeriTile.Triton.RegionName) : Bool := decide (g ∈ k23HostSymmRegions)
+
+/-- Round 93 C. Under `k23HostSymm`, the prefix matrices and the kernel inputs are plain. -/
+theorem k23HostSymm_plain :
+    k23HostSymm ⟨"rank_prefix_matrix"⟩ = Bool.false ∧ k23HostSymm ⟨"channel_prefix_matrix"⟩ = Bool.false ∧
+      k23HostSymm ⟨"num_tokens_per_rank"⟩ = Bool.false ∧ k23HostSymm ⟨"num_tokens_per_expert"⟩ = Bool.false ∧
+      k23HostSymm ⟨"is_token_in_rank"⟩ = Bool.false ∧ k23HostSymm ⟨"moe_recv_counter_mapped"⟩ = Bool.false ∧
+      k23HostSymm ⟨"moe_recv_expert_counter_mapped"⟩ = Bool.false := by
+  decide
+
+/-- CANDIDATE (round 93 C). **`K23SymmUsed` holds at the host-faithful environment**: every base
+environment with its `symm` replaced by `k23HostSymm` (only the seven host symmetric buffers
+symmetric, everything else plain) satisfies it. -/
+theorem k23HostSymm_used (e : Dist.Launch Unit) : K23SymmUsed {e with symm := k23HostSymm} := by
+  have h : k23HostSymm ⟨"per_rank_buffer"⟩ = Bool.true ∧ k23HostSymm ⟨"per_expert_buffer"⟩ = Bool.true ∧
+      k23HostSymm ⟨"barrier_signal"⟩ = Bool.true := by decide
+  exact h
+
+/-- CANDIDATE (round 93 C). **`tr` is satisfiable on `sigNat (itrBool oneMem)` at the
+host-faithful environment.** `genK23_N2_sig_tr_sat` at `{e with symm := k23HostSymm}`. -/
+theorem genK23_N2_sig_tr_host (e : Dist.Launch Unit) :
+    ∃ sched f, Run (genK23Launch k23N2Plan (k23N2Env {e with symm := k23HostSymm}) k23Mem2 2 2 1 1 1)
+        ((genK23Launch k23N2Plan (k23N2Env {e with symm := k23HostSymm}) k23Mem2 2 2 1 1 1).initial
+          (sigNat (itrBool oneMem))) sched f ∧
+      ∃ pre : Trace, f.trace = pre ++ (genAgent 0 0 2, BlocksCut.half Bool.true 0 (128 * 2) 3) :: [] :=
+  genK23_N2_sig_tr_sat _ (k23HostSymm_used e)
+
+/-! ## Round 93 C: the six other retirement candidates are vacuous
+
+`genK23_N2_itrOne_tr_falseT` (round 91 C) refutes `run` + `tr` on `itrBool oneMem`. The two
+compositions below (`genK23_N2_tr_false` with `genK23_sigFrame_R`) refute them, with no premise, on
+`oneMem` and on `zeroMem`, the initial memories of the other six candidates:
+
+- on `oneMem`: `genK23_order70_postStore_N2` (`GeneratedK23Launch.lean`),
+  `genK23_order70_postStore_N2_closed` and `genK23_order70_postStore_N2_closedF`
+  (`GeneratedK23Closed.lean`);
+- on `zeroMem`: `genK23_order70_N2`, `genK23_order70_N2G` and `genK23_order70_N2H`
+  (`GeneratedK23LaunchP3.lean`).
+
+Each of the six takes `run` and `tr` in exactly the form refuted here, so its premise set is
+unsatisfiable. The candidates themselves are unchanged. -/
+
+/-- Round 93 C. The int32 range holds of `zeroMem` at `N = 2` with `B = 0`. -/
+theorem k23N2_zeroRange : K23Range 2 2 1 0 zeroMem := by
+  have hc : ∀ p, (zeroMem.cell p).readAs .int = some (0 : Int) := fun p => by simp [zeroMem]
+  have h0 : nw 0 = 0 := by decide
+  exact ⟨fun _ _ q _ _ _ => ⟨0, hc q, by rw [h0]; norm_num, by rw [h0]; norm_num⟩,
+    fun q _ => ⟨0, hc q, by rw [h0]; norm_num, by rw [h0]; norm_num⟩, by norm_num, by norm_num⟩
+
+/-- CANDIDATE (round 93 C). **No `DD:70` return from `oneMem`, with no premise**: no run of the
+`N = 2` launch from `oneMem` has a CTA 0 `DD:70` return in its trace. -/
+theorem genK23_N2_oneMem_tr_falseT (e : Dist.Launch Unit) (σ₀ : DistState)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial oneMem) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) : False :=
+  genK23_N2_tr_false e σ₀ k23N2_oneRange.1 rfl
+    (genK23_sigFrame_R _ _ σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (le_refl 2) (k23N2_roster_sat e σ₀)
+      k23N2_oneRange.1) run hr tr
+
+/-- CANDIDATE (round 93 C). **No `DD:70` return from `zeroMem`, with no premise**: no run of the
+`N = 2` launch from `zeroMem` has a CTA 0 `DD:70` return in its trace. -/
+theorem genK23_N2_zeroMem_tr_falseT (e : Dist.Launch Unit) (σ₀ : DistState)
+    {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial zeroMem) sched f)
+    {r tx : Nat} (hr : r < 2) {pre post : Trace}
+    (tr : f.trace = pre ++ (genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * 2) 3) :: post) : False :=
+  genK23_N2_tr_false e σ₀ k23N2_zeroRange rfl
+    (genK23_sigFrame_R _ _ σ₀ k23N2_hN k23N2_sizes (k23Plan_sat 2 1 1) (le_refl 2) (k23N2_roster_sat e σ₀)
+      k23N2_zeroRange) run hr tr
 
 #axiomsClean k23Mem2_ranks
 #axiomsClean k23Mem2_cell
@@ -794,9 +888,17 @@ theorem k23Symm_sat (e : Dist.Launch Unit) : K23Symm {e with symm := fun _ => Bo
 #axiomsClean genK23_N2_phaseC
 #axiomsClean k23_half70_ret
 #axiomsClean genK23_N2_sig_tr_sat
-#axiomsClean k23Symm_sat
+#axiomsClean k23HostSymm_plain
+#axiomsClean k23HostSymm_used
+#axiomsClean genK23_N2_sig_tr_host
+#axiomsClean k23N2_zeroRange
+#axiomsClean genK23_N2_oneMem_tr_falseT
+#axiomsClean genK23_N2_zeroMem_tr_falseT
 #print axioms genK23_N2_start_okC
 #print axioms genK23_N2_phaseB_all
 #print axioms genK23_N2_sig_tr_sat
+#print axioms genK23_N2_sig_tr_host
+#print axioms genK23_N2_oneMem_tr_falseT
+#print axioms genK23_N2_zeroMem_tr_falseT
 
 end VeriTile.Bench.DeepEP.GeneratedK23
