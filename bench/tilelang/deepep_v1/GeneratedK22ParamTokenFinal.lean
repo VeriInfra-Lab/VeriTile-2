@@ -53,7 +53,7 @@ private theorem writer_time
   let q := Layout.isTokenInRankAddr tk.rank t.val d.val
   have hg : q.space = .global tk.rank := rfl
   have hq : Layout.IsK22WrittenAddr tk.L tk.rank q :=
-    .inr (.inr (.inr (.inr ⟨_, _, t.isLt, d.isLt, rfl⟩)))
+    isK22Written_tok _ _ t.isLt d.isLt
   have hi : s.history[pre.length]? = some (.segment (.thread c (lane / 32) lane) R W) := by
     rw [hh]; simp
   have h := simReach_rel hr
