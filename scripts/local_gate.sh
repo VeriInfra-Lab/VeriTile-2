@@ -981,6 +981,7 @@ else
            "lake env lean tests/lean/TileScaleWarpShuffle.lean"
            "lake env lean tests/lean/TileScaleWalkFacts.lean"
            "lake env lean tests/lean/TileScaleWarpSyncCut.lean"
+           "lake env lean tests/lean/TileScaleLoopBarrier.lean"
            "lake env lean tests/lean/TileScaleCursorPutBlock.lean"
            "lake env lean tests/lean/TileScalePutBlockCutMeta.lean"
            "lake env lean tests/lean/TileScaleWalkFootprintExtra.lean"
