@@ -227,7 +227,197 @@ theorem genK23R_opAt (plan : Ops.FillPlan) {N E C A T r d tx : Nat} (hTC : T + C
   rw [hl]
   rfl
 
+/-! ## 3. The operand is the segment's: the walk runs these iterations -/
+
+theorem genK23R_stmts_append (ctx : Worker) (lib : Ops.Library) (l m : List Statement) (f : Expr.Frame) :
+    (stmtsFx ctx (l ++ m) lib).run f = (stmtsFx ctx l lib).run f >>= (stmtsFx ctx m lib).run := by
+  induction l generalizing f with
+  | nil => rfl
+  | cons s l ih =>
+    show (stmtFx ctx s lib).run f >>= (stmtsFx ctx (l ++ m) lib).run =
+      ((stmtFx ctx s lib).run f >>= (stmtsFx ctx l lib).run) >>= (stmtsFx ctx m lib).run
+    cases (stmtFx ctx s lib).run f with
+    | error => rfl
+    | ok g => exact ih g
+
+/-- Round 92H. **Iteration `k` follows the first `k`**: it enters `channel_id = tx / 32 + 4 k`,
+runs `DD:103`–`DD:110` (`(chanBody tx).take 6`), whose end `k23ROpAt` reads, then `DD:111`–`DD:113`
+(`(chanBody tx).drop 6`), and leaves the scope. -/
+theorem genK23R_iter_succ (ctx : Worker) (lib : Ops.Library) (tx : Nat) (g : Expr.Frame) (k : Nat) :
+    k23RIter ctx lib tx g (k + 1) = k23RIter ctx lib tx g k >>= fun F =>
+      ((stmtsFx ctx ((chanBody tx).take 6) lib).run (Unroll.enter F `channel_id (tx / 32 + 4 * k)) >>=
+        (stmtsFx ctx ((chanBody tx).drop 6) lib).run) >>= fun h => .ok {F with memory := h.memory} := by
+  unfold k23RIter
+  rw [List.range_succ, List.map_append, genK23R_iter_append]
+  cases (Fx.iter (fun b => Fx.scope b (stmtsFx ctx (chanBody tx) lib))
+    ((List.range k).map fun i => [(`channel_id, Expr.Scalar.integer ((tx / 32 + 4 * i : Nat) : Int))])).run g with
+  | error => rfl
+  | ok F =>
+    show ((stmtsFx ctx (chanBody tx) lib).run (Unroll.enter F `channel_id (tx / 32 + 4 * k)) >>=
+      fun h => .ok {F with memory := h.memory}) >>= Fx.ok.run = _
+    rw [ok_bind', ← genK23R_stmts_append, List.take_append_drop]
+    cases (stmtsFx ctx (chanBody tx) lib).run (Unroll.enter F `channel_id (tx / 32 + 4 * k)) <;> rfl
+
+open private intBound from VeriTile.TileLang.Exec.Stmt in
+/-- CANDIDATE (round 92H). **The start segment of a CTA `bx ≥ 1` thread is these iterations**: the
+walk of the thread's start cursor from memory `σ` is the channel loop's `k23RIter` over all its
+`(C - tx / 32 + 4 - 1) / 4` iterations from `dstFrameB … σ`, followed by the `DD:114` leaf. So
+`k23ROpAt … σ k` is the int in `cnt[0]` when the segment the thread runs at memory `σ` reaches
+`DD:111` in iteration `k` (`genK23R_iter_succ`). -/
+theorem genK23R_walk (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) {r bx tx : Nat} (hr : r < N)
+    (h1 : 1 ≤ bx) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch plan env σ₀ N E C A T).start (genAgent r bx tx) = some (.ok p)) (σ : DistState) :
+    (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) =
+      k23RIter (genArgs N E C T r bx tx).worker (genLib plan N E C T r bx tx) tx
+          (dstFrameB N E C A T r bx tx σ none) ((C - tx / 32 + 4 - 1) / 4) >>=
+        (Walk.leaf (Unroll.check (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+          (sync :: (bxRestW tx).drop 3 ++ ([] ++ []))) (sync :: (bxRestW tx).drop 3 ++ ([] ++ []))).run := by
+  rw [genK23_startB_walk plan env σ₀ hN hS hr h1 hbx htx hs σ]
+  congr 1
+  have hg := chanFrameB N E C A T r bx tx σ none
+  have e1 : intBound (dstFrameB N E C A T r bx tx σ none) (.ident `warp_id) = .ok ((tx / 32 : Nat) : Int) := by
+    simp [intBound, Expr.eval, hg.warp, bind, Except.bind, pure, Except.pure]
+  have e2 : intBound (dstFrameB N E C A T r bx tx σ none) (.ident `num_channels) = .ok (C : Int) := by
+    simp [intBound, Expr.eval, hg.chans, bind, Except.bind, pure, Except.pure]
+  have e3 : intBound (dstFrameB N E C A T r bx tx σ none) (.ident `num_warps) = .ok ((4 : Nat) : Int) := by
+    simp [intBound, Expr.eval, hg.warps, bind, Except.bind, pure, Except.pure]
+  have hp := loopPlan_ser (B := chanBody tx) e1 e2 e3 (by norm_num) hg.fxc
+  rw [chanLoopW_eq]
+  show (Fx.cond (loopPlan · ⟨.serial, [⟨`channel_id, .ident `warp_id, .ident `num_channels, .ident `num_warps⟩],
+    chanBody tx⟩) _ _).run _ = _
+  show loopPlan _ _ >>= _ = _
+  rw [hp]
+  rfl
+
+/-! ## 4. The run-level link -/
+
+/-- Round 92H. **Thread `a`'s first segment occurs in the run** `sched` from `σ` to `f`, at memory
+`μ`: the schedule splits at a step of `a` taken at a configuration `u` the run reaches, where `a`
+is ready at its `.ok` start cursor `p` and has run no segment, and `u.mem = μ`. A step from a
+`.ready` cursor is a segment step (`step.segment`), so this is the segment of `p` run at `μ`. -/
+def K23RSegAt (L : Launch (Except String Cursor)) (σ : DistState) (sched : Schedule)
+    (f : Config (Except String Cursor)) (a : Agent) (μ : DistState) : Prop :=
+  ∃ s1 s2 u v p, sched = s1 ++ .agent a :: s2 ∧ Run L (L.initial σ) s1 u ∧ L.start a = some (.ok p) ∧
+    u.pc a = some (.ready (.ok p)) ∧ segN a u.history = 0 ∧ step L u (.agent a) v ∧ Run L v s2 f ∧ u.mem = μ
+
+/-- **Named premise `K23Q2SumRun plan env σ₀ N E C A T σ` (DL-172 `SumUniform` at `DD:111` on the
+run's operands; for the owner).** For every run of the generated launch from `σ`, every rank `s < N`
+and CTA `d + 1` (`d < N`), if each thread `t < 128` of the CTA runs its first segment in the run at
+memory `μ t` (`K23RSegAt`), then the `DD:111` `T.warp_reduce_sum` site `0` is warp-uniform in the
+sense of `WarpShuffle.SumUniform` with the operands of the run: at each occurrence `k` a thread
+reaches, every lane's exchange cell holds the sum of the 32 lanes' `cnt[0]` at their `DD:111` in
+that run (`k23ROpAt … (μ t) k`, computed from the code at the memory of the lane's own segment).
+The cell side is `k23Q2Cell C σ`, the exchange cell at `σ`, as in `K23Q2Sum`; no thread writes it.
+
+Limits-row draft (round 92H; not entered, the owner decides):
+| row | kind | statement | why | where |
+|---|---|---|---|---|
+| K23 `DD:111` warp sum | named premise (declared) | `K23Q2SumRun … σI`: DL-172 `SumUniform` at the K23 `DD:111` site on every run: at each reached occurrence every lane's exchange cell holds the warp sum of the 32 lanes' `cnt[0]` in that run | the shuffle reduction is not simulated (DL-158/DL-172); the run's operands are proved equal to the lane counts at `σI` (`genK23R_runOp`) and their sum to the channel count (`genK23Q2_lane_sum`) | `GeneratedK23ChanRun.lean` §4; `genK23R_post` |
+-/
+def K23Q2SumRun (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState) (N E C A T : Nat)
+    (σ : DistState) : Prop :=
+  ∀ sched f, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f →
+    ∀ s d, s < N → d < N → ∀ μ : Nat → DistState,
+      (∀ t < 128, K23RSegAt (genK23Launch plan env σ₀ N E C A T) σ sched f (genAgent s (d + 1) t) (μ t)) →
+      WarpShuffle.SumUniform (k23Q2Cell C σ s (d + 1))
+        (fun t _ k => k23ROpAt plan N E C A T s (d + 1) t (μ t) k) 0
+
+/-- CANDIDATE (round 92H). **The run-level link (step 1).** In every run from `σI`, the `DD:111`
+operand of each lane `tx < 128` of CTA `(s, d + 1)` at every occurrence `k` of its first segment
+is `k23Q2Op N C T σI s d tx 0 k`: the segment's memory holds `σI`'s `is_token_in_rank` cells
+(`genK23R_itr_run`, from `genK23_step_itrB`) and the thread's exchange cells (`genK23R_loc_first`,
+from `genK23_step_loc`), and the code computes the lane count from those cells (`genK23R_opAt`,
+from `genK23Q2_iterC_operand`). Premises: `K23Sizes`, `hTC`, and the input typing `hb`, `hx` at
+`σI`, all of the final statement. -/
+theorem genK23R_runOp (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31) {σI : DistState}
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {f : Config (Except String Cursor)} {s d tx : Nat} (hs : s < N) (hd : d < N) (htx : tx < 128)
+    {μ : DistState} (hseg : K23RSegAt (genK23Launch plan env σ₀ N E C A T) σI sched f (genAgent s (d + 1) tx) μ)
+    (k : Nat) : k23ROpAt plan N E C A T s (d + 1) tx μ k = k23Q2Op N C T σI s d tx 0 k := by
+  obtain ⟨s1, s2, u, v, p, -, r1, -, -, h0, -, -, rfl⟩ := hseg
+  exact genK23R_opAt plan hTC hd (fun j => genK23R_itr_run plan env σ₀ hN hS r1 s j d) (hb s d hs hd)
+    (fun k' => by
+      rw [genK23R_loc_first plan env σ₀ hN r1 h0 k']
+      exact hx s (d + 1) tx hs (by omega) (by omega) htx k') k
+
+/-- Round 92H. The run's operands are `k23Q2Op … σI` as functions (`genK23R_runOp`; both are `0`
+outside `t < 128`). -/
+theorem genK23R_ops_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31) {σI : DistState}
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    {sched : Schedule} {f : Config (Except String Cursor)} {s d : Nat} (hs : s < N) (hd : d < N)
+    {μ : Nat → DistState}
+    (hμ : ∀ t < 128, K23RSegAt (genK23Launch plan env σ₀ N E C A T) σI sched f (genAgent s (d + 1) t) (μ t)) :
+    (fun t (_ : Nat) k => k23ROpAt plan N E C A T s (d + 1) t (μ t) k) = k23Q2Op N C T σI s d := by
+  funext t i k
+  by_cases ht : t < 128
+  · exact genK23R_runOp plan env σ₀ hN hS hTC hb hx hs hd ht (hμ t ht) k
+  · unfold k23ROpAt k23Q2Op
+    rw [if_neg (fun h => ht h.1), if_neg (fun h => ht h.1)]
+
+/-- CANDIDATE (round 92H). **`K23Q2Sum` gives `K23Q2SumRun`** (with `genK23R_ops_eq`). -/
+theorem genK23R_sumRun_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31) {σI : DistState}
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    (hsu : K23Q2Sum N C T σI) : K23Q2SumRun plan env σ₀ N E C A T σI := by
+  intro sched f _ s d hs hd μ hμ
+  rw [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd hμ]
+  exact hsu s d hs hd
+
+/-- CANDIDATE (round 92H). **`K23Q2SumRun` gives `K23Q2Sum` (step 2).** Round 90F's phase A
+(`genK23G_phaseA`) is a run from `σI` in which every CTA `bx ≥ 1` thread leaves its start for
+`qB114`; in it each thread's first segment occurs (`genK23R_depart`, `genK23R_other`), so
+`K23Q2SumRun` applies, and the operands there are `k23Q2Op … σI` (`genK23R_ops_eq`). -/
+theorem genK23R_sum (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N)
+    (hTC : T + C + 32 < 2^31) {σI : DistState}
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    (h : K23Q2SumRun plan env σ₀ N E C A T σI) : K23Q2Sum N C T σI := by
+  intro s d hs hd
+  obtain ⟨sched, c, run, -, hq, -, -⟩ := genK23G_phaseA plan env σ₀ hN hS hσ hTC
+    (fun r bx hr h1 hbx => hb r (bx - 1) hr (by omega)) hx (k23GAll N) (k23GAll_nodup N) (fun _ h => h)
+  have H : ∀ t, ∃ μ : DistState, t < 128 →
+      K23RSegAt (genK23Launch plan env σ₀ N E C A T) σI sched c (genAgent s (d + 1) t) μ := by
+    intro t
+    by_cases ht : t < 128
+    swap
+    · exact ⟨σI, fun h => absurd h ht⟩
+    obtain ⟨p, hp⟩ := genK23_start_ok plan env σ₀ hS hσ hs (by omega : d + 1 < N + 1) ht
+    have hc := hq (s, d + 1, t) (mem_k23GAll.2 ⟨hs, show 1 ≤ d + 1 by omega, show d + 1 < N + 1 by omega, ht⟩)
+    have hne : qB114 N E C A T s (d + 1) t ≠ p := by
+      intro e
+      subst e
+      refine genK23_start_ne_code plan env σ₀ hN hs (by omega) ht ?_ hp
+      rw [show (qB114 N E C A T s (d + 1) t).code = [] from rfl]
+      rfl
+    obtain ⟨s1, s2, u, ch, v, hsch, r1, ⟨hu1, hu2⟩, st, hv, r2⟩ := genK23R_depart
+      (fun u : Config (Except String Cursor) =>
+        u.pc (genAgent s (d + 1) t) = some (.ready (.ok p)) ∧ segN (genAgent s (d + 1) t) u.history = 0)
+      run ⟨by show Option.map _ _ = _; rw [hp]; rfl, rfl⟩
+      (fun ⟨h1, _⟩ => by
+        rw [show c.pc (genAgent s (d + 1) t) = _ from hc] at h1
+        cases h1
+        exact hne rfl)
+    have hch : ch = .agent (genAgent s (d + 1) t) := by
+      by_contra hne'
+      obtain ⟨e1, e2⟩ := genK23R_other st hne'
+      exact hv ⟨e1.trans hu1, e2.trans hu2⟩
+    subst hch
+    exact ⟨u.mem, fun _ => ⟨s1, s2, u, v, p, hsch, r1, hp, hu1, hu2, st, r2, rfl⟩⟩
+  choose μ hμ using H
+  have h' := h sched c run s d hs hd μ (fun t ht => hμ t ht)
+  rwa [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd (fun t ht => hμ t ht)] at h'
+
 end Run
 
-#print axioms genK23R_opAt
+#print axioms genK23R_sum
+#print axioms genK23R_walk
+#print axioms genK23R_iter_succ
 end VeriTile.Bench.DeepEP.GeneratedK23
