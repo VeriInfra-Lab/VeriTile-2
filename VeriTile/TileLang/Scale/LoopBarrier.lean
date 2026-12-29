@@ -14,9 +14,9 @@ in `tileSignature?`/`tileSignatureAt` (keeping `TokenLoopReceiverRound.k26Refuse
 untouched).
 
 ### Design (zero-move additive module; differences from `Nested.checkS` noted explicitly)
-1. **Group-uniformity specification (`BarrierGroupSpec`) & fixed-point loop checker
+1. **Group-uniformity specification (`BarrierGroupConfig`) & fixed-point loop checker
    (`checkLoopBarriers`):**
-   - Extends `Nested.uniformV` (`DL-120`) with an explicit `BarrierGroupSpec` (all premises
+   - Extends `Nested.uniformV` (`DL-120`) with an explicit `BarrierGroupConfig` (all premises
      recorded in `DL-176` of `documents/LimitsRegister.md`):
      - `uniformScalars`: scalar names uniform across the barrier group on entry;
      - `groupId`: optional barrier-group partition identifier (`some `responsible_rank` for K25/K26,
@@ -106,7 +106,7 @@ def returnInCheckedBodyRefusal : String :=
   "return statement is not admitted in a loop-barrier checked body"
 
 /-- Explicit barrier-group uniformity specification passed to `checkLoopBarriers`. -/
-structure BarrierGroupSpec where
+structure BarrierGroupConfig where
   /-- Scalar names uniform across all threads in the barrier group on entry. -/
   uniformScalars : List Name := []
   /-- Declared group-partition id name for 2-arg `T.sync_threads(id, count)`
@@ -121,7 +121,7 @@ structure BarrierGroupSpec where
 
 /-- Default CTA-wide specification: no extra uniform scalars, no named group id, no group-uniform
 memory regions. -/
-def defaultSpec : BarrierGroupSpec := {}
+def defaultGroupConfig : BarrierGroupConfig := {}
 
 /-- Recognises a syntactically valid `T.sync_threads()` (0-arg) or `T.sync_threads(id, n)` (2-arg)
 call statement. -/
@@ -150,7 +150,7 @@ private def intersectNames (a b : List Name) : List Name :=
 `spec.groupUniformRegions` at group-uniform indices, plus pure scalar arithmetic (`T.min`/`T.max`/
 `T.ceildiv`/`T.truncdiv`/`T.cast`) over uniform operands. -/
 mutual
-def groupUniformV (spec : BarrierGroupSpec) (u : List Name) : Value → Bool
+def groupUniformV (spec : BarrierGroupConfig) (u : List Name) : Value → Bool
   | .integer _ | .decimal _ | .boolean _ | .string _ => Bool.true
   | .ident n => u.contains n || (spec.groupId == some n)
   | .neg x | .not x => groupUniformV spec u x
@@ -165,24 +165,24 @@ def groupUniformV (spec : BarrierGroupSpec) (u : List Name) : Value → Bool
     groupUniformAs spec u args
   | _ => Bool.false
 
-def groupUniformVs (spec : BarrierGroupSpec) (u : List Name) : List Value → Bool
+def groupUniformVs (spec : BarrierGroupConfig) (u : List Name) : List Value → Bool
   | [] => Bool.true
   | x :: xs => groupUniformV spec u x && groupUniformVs spec u xs
 
-def groupUniformOptV (spec : BarrierGroupSpec) (u : List Name) : Option Value → Bool
+def groupUniformOptV (spec : BarrierGroupConfig) (u : List Name) : Option Value → Bool
   | none => Bool.true
   | some v => groupUniformV spec u v
 
-def groupUniformIdx (spec : BarrierGroupSpec) (u : List Name) : Index → Bool
+def groupUniformIdx (spec : BarrierGroupConfig) (u : List Name) : Index → Bool
   | .atIndex v => groupUniformV spec u v
   | .slice a b =>
     groupUniformOptV spec u a && groupUniformOptV spec u b
 
-def groupUniformIdxs (spec : BarrierGroupSpec) (u : List Name) : List Index → Bool
+def groupUniformIdxs (spec : BarrierGroupConfig) (u : List Name) : List Index → Bool
   | [] => Bool.true
   | i :: is => groupUniformIdx spec u i && groupUniformIdxs spec u is
 
-def groupUniformAs (spec : BarrierGroupSpec) (u : List Name) : List Argument → Bool
+def groupUniformAs (spec : BarrierGroupConfig) (u : List Name) : List Argument → Bool
   | [] => Bool.true
   | .pos v :: xs => groupUniformV spec u v && groupUniformAs spec u xs
   | .keyword _ v :: xs => groupUniformV spec u v && groupUniformAs spec u xs
@@ -225,7 +225,7 @@ private def fixWhileStep (step : List Name → FlowOut) (u : List Name) : Nat �
     else fixWhileStep step uNext fuel
 
 mutual
-private def propS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : Statement → FlowOut
+private def propS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : Statement → FlowOut
   | .breakLoop => ⟨u, uni, Bool.true, !uni, none⟩
   | .continueLoop => ⟨u, uni, Bool.true, Bool.false, some (if uni then u else [])⟩
   | .ret _ => ⟨u, uni, Bool.true, !uni, none⟩
@@ -260,7 +260,7 @@ private def propS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : State
     ⟨dropNames u w, uni && !r.mayExit, r.mayExit, r.divBreak, r.contU⟩
   | _ => ⟨u, uni, Bool.false, Bool.false, none⟩
 
-private def propL (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : List Statement → FlowOut
+private def propL (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : List Statement → FlowOut
   | [] => ⟨u, uni, Bool.false, Bool.false, none⟩
   | s :: ss =>
     let r1 := propS spec u uni s
@@ -268,14 +268,14 @@ private def propL (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : List 
     ⟨r2.u, r2.uni, r1.mayExit || r2.mayExit, r1.divBreak || r2.divBreak, mergeOptU r1.contU r2.contU⟩
 end
 
-private def fixWhileU (spec : BarrierGroupSpec) (u : List Name) (fuel : Nat) (body : List Statement) : List Name :=
+private def fixWhileU (spec : BarrierGroupConfig) (u : List Name) (fuel : Nat) (body : List Statement) : List Name :=
   fixWhileStep (fun u' => propL spec u' Bool.true body) u fuel
 
 /- Static barrier uniformity check with `break`/`continue` divergence propagation (R1a, R1b),
 group-vs-CTA barrier scope separation (R1c), named-barrier operand checks, and fixed-point `while`
 header uniformity. -/
 mutual
-def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
+def checkS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
     Statement → Except String (List Name × Bool × Bool)
   | .invoke `T.sync_threads args =>
     if !uni then
@@ -334,7 +334,7 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
     return (dropNames u w, uni && !exitR, exitR)
   | _ => .ok (u, uni, Bool.false)
 
-def checkL (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
+def checkL (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
     List Statement → Except String (List Name × Bool × Bool)
   | [] => .ok (u, uni, Bool.false)
   | s :: ss => do
@@ -346,7 +346,7 @@ end
 /-- Static gate for a statement list (loop body or whole `while` loop) under `spec`: every
 `T.sync_threads(...)` must be group-uniform, with no preceding non-uniform `break`/`continue` and
 valid named-barrier operands. -/
-def checkLoopBarriers (spec : BarrierGroupSpec) (body : List Statement) : Except String Unit := do
+def checkLoopBarriers (spec : BarrierGroupConfig) (body : List Statement) : Except String Unit := do
   let _ ← checkL spec spec.uniformScalars Bool.true body
 
 /-- Count of unconditional top-level `T.sync_threads` round boundaries in a statement list. -/
@@ -434,12 +434,12 @@ theorem sync_threads_0_writtenNames :
 MUST succeed, and the statement steps through `BarrierExecStep`. Wired directly into
 `TokenLoopBarrierExec.execBarrierReading` so divergent bodies admit no barrier step on the reading
 itself. -/
-def GuardedStep (ctx : Exec.Context) (spec : BarrierGroupSpec) (body : List Statement)
+def GuardedStep (ctx : Exec.Context) (spec : BarrierGroupConfig) (body : List Statement)
     (st : Statement) (s s' : Expr.Frame × List BarrierEvent) : Prop :=
   checkLoopBarriers spec body = .ok () ∧
   BarrierExecStep ctx s.1 s.2 st s'.1 s'.2
 
-theorem no_guardedStep_of_divergent (ctx : Exec.Context) (spec : BarrierGroupSpec)
+theorem no_guardedStep_of_divergent (ctx : Exec.Context) (spec : BarrierGroupConfig)
     (body : List Statement) (e : String) (herr : checkLoopBarriers spec body = .error e)
     (st : Statement) (s s' : Expr.Frame × List BarrierEvent) :
     ¬ GuardedStep ctx spec body st s s' := by
@@ -448,14 +448,14 @@ theorem no_guardedStep_of_divergent (ctx : Exec.Context) (spec : BarrierGroupSpe
   cases hok
 
 /-- A barrier under a non-uniform branch condition is refused by `checkS`. -/
-theorem checkS_branch_nonuniform_sync_refused (spec : BarrierGroupSpec) (u : List Name)
+theorem checkS_branch_nonuniform_sync_refused (spec : BarrierGroupConfig) (u : List Name)
     (uni : Bool) (c : Value) (args : List Argument)
     (hnu : groupUniformV spec u c = Bool.false) :
     checkS spec u uni (.branch c [.invoke `T.sync_threads args] []) = .error divergentBarrierRefusal := by
   simp [checkS, checkL, hnu, Bind.bind, Except.bind]
 
 /-- A barrier under a non-uniform branch fails `checkLoopBarriers` with `divergentBarrierRefusal`. -/
-theorem checkLoopBarriers_branch_nonuniform_sync_refused (spec : BarrierGroupSpec) (c : Value)
+theorem checkLoopBarriers_branch_nonuniform_sync_refused (spec : BarrierGroupConfig) (c : Value)
     (args : List Argument) (rest : List Statement)
     (hnu : groupUniformV spec spec.uniformScalars c = Bool.false) :
     checkLoopBarriers spec (.branch c [.invoke `T.sync_threads args] [] :: rest) =
@@ -466,7 +466,7 @@ theorem checkLoopBarriers_branch_nonuniform_sync_refused (spec : BarrierGroupSpe
 
 /-- A non-uniform `if c: break` before a barrier fails `checkLoopBarriers` with
 `divergentBarrierRefusal` (review F1-b). -/
-theorem checkLoopBarriers_break_before_sync_refused (spec : BarrierGroupSpec) (c : Value)
+theorem checkLoopBarriers_break_before_sync_refused (spec : BarrierGroupConfig) (c : Value)
     (args : List Argument) (rest : List Statement)
     (hnu : groupUniformV spec spec.uniformScalars c = Bool.false) :
     checkLoopBarriers spec (.branch c [.breakLoop] [] :: .invoke `T.sync_threads args :: rest) =
@@ -475,7 +475,7 @@ theorem checkLoopBarriers_break_before_sync_refused (spec : BarrierGroupSpec) (c
 
 /-- A non-uniform `if c: continue` before a barrier fails `checkLoopBarriers` with
 `divergentBarrierRefusal` (review F1-b). -/
-theorem checkLoopBarriers_continue_before_sync_refused (spec : BarrierGroupSpec) (c : Value)
+theorem checkLoopBarriers_continue_before_sync_refused (spec : BarrierGroupConfig) (c : Value)
     (args : List Argument) (rest : List Statement)
     (hnu : groupUniformV spec spec.uniformScalars c = Bool.false) :
     checkLoopBarriers spec (.branch c [.continueLoop] [] :: .invoke `T.sync_threads args :: rest) =
@@ -484,7 +484,7 @@ theorem checkLoopBarriers_continue_before_sync_refused (spec : BarrierGroupSpec)
 
 /-- A 2-arg named barrier with a non-uniform arrive count (e.g. `T.sync_threads(tx, lane_id)`) is
 refused with `nonUniformCountRefusal` (review F1-b). -/
-theorem checkLoopBarriers_nonuniform_count_refused (spec : BarrierGroupSpec) (idV cntV : Value)
+theorem checkLoopBarriers_nonuniform_count_refused (spec : BarrierGroupConfig) (idV cntV : Value)
     (rest : List Statement)
     (hnu : groupUniformV spec spec.uniformScalars cntV = Bool.false) :
     checkLoopBarriers spec (.invoke `T.sync_threads [.pos idV, .pos cntV] :: rest) =
@@ -493,7 +493,7 @@ theorem checkLoopBarriers_nonuniform_count_refused (spec : BarrierGroupSpec) (id
 
 /-- A 2-arg named barrier with an undeclared non-uniform id (e.g. `T.sync_threads(tx, 128)`) is
 refused with `invalidBarrierIdRefusal` (review F1-b). -/
-theorem checkLoopBarriers_invalid_id_refused (spec : BarrierGroupSpec) (idN : Name) (cntV : Value)
+theorem checkLoopBarriers_invalid_id_refused (spec : BarrierGroupConfig) (idN : Name) (cntV : Value)
     (rest : List Statement)
     (hcnt : groupUniformV spec spec.uniformScalars cntV = Bool.true)
     (hnu : groupUniformV spec spec.uniformScalars (.ident idN) = Bool.false)
@@ -509,7 +509,7 @@ theorem checkLoopBarriers_invalid_id_refused (spec : BarrierGroupSpec) (idN : Na
 
 /-- A 0-arg CTA-wide `T.sync_threads()` under a group-uniform spec (`spec.groupId.isSome`) is
 refused with `ctaBarrierInGroupSpecRefusal` (review R1c). -/
-theorem checkLoopBarriers_cta_in_group_spec_refused (spec : BarrierGroupSpec) (gid : Name)
+theorem checkLoopBarriers_cta_in_group_spec_refused (spec : BarrierGroupConfig) (gid : Name)
     (rest : List Statement) (hgid : spec.groupId = some gid) :
     checkLoopBarriers spec (.invoke `T.sync_threads [] :: rest) =
       .error ctaBarrierInGroupSpecRefusal := by
@@ -517,7 +517,7 @@ theorem checkLoopBarriers_cta_in_group_spec_refused (spec : BarrierGroupSpec) (g
 
 /-- A 2-arg named barrier with a constant integer id under a group-uniform spec
 (`spec.groupId = some gid`) is refused with `invalidBarrierIdRefusal` (review R6b). -/
-theorem checkLoopBarriers_const_id_in_group_spec_refused (spec : BarrierGroupSpec) (gid : Name)
+theorem checkLoopBarriers_const_id_in_group_spec_refused (spec : BarrierGroupConfig) (gid : Name)
     (idVal : Nat) (cntV : Value) (rest : List Statement)
     (hgid : spec.groupId = some gid)
     (hcnt : groupUniformV spec spec.uniformScalars cntV = Bool.true) :
@@ -526,7 +526,7 @@ theorem checkLoopBarriers_const_id_in_group_spec_refused (spec : BarrierGroupSpe
   simp [checkLoopBarriers, checkL, checkS, hgid, hcnt, Bind.bind, Except.bind]
 
 /-- A `return` statement inside a branch is refused with `returnInCheckedBodyRefusal` (review R1d). -/
-theorem checkLoopBarriers_branch_return_refused (spec : BarrierGroupSpec) (c v : Value)
+theorem checkLoopBarriers_branch_return_refused (spec : BarrierGroupConfig) (c v : Value)
     (rest : List Statement) :
     checkLoopBarriers spec (.branch c [.ret v] [] :: rest) =
       .error returnInCheckedBodyRefusal := by
