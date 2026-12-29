@@ -13,9 +13,12 @@ frozen definition, ledger value or limits state changes. Every new name starts w
 `genK23Q_implementsAll_mapped` is the twin of `k23Wrap_implementsAll_mapped` without `hch`.
 
 **Premises.**
-- `K23QShfl` (named; the DL-158 value equation): the statement of round 92E's `K23S2Shfl`
-  (`-89E`, `7cbece446`), copied under a new name. At the initial memory each exchange cell the
-  `DD:113` store reads holds the int32 of the channel's count.
+- `K23QShfl` (named): the statement of round 92E's `K23S2Shfl` (`-89E`, `7cbece446`), copied
+  under a new name. At the initial memory each exchange cell the `DD:113` store reads holds the
+  int32 of the channel's count. It is more than DL-158/DL-172: it is DL-172's `SumUniform` at
+  `DD:111` together with an unproved assumption, that the 32 lanes' `DD:104`–`DD:110` counts sum
+  to the channel count. Round 91H (`GeneratedK23ChanPost2.lean`) proves that sum from the code
+  and states the twin `genK23Q2_chanOut` with `SumUniform` alone.
 - Range: every int32 side condition of the `DD:113` store and of the `DD:116` additions follows
   from `K23Sizes` (`T < 2^31`): the counts of channels `0 … c` total at most the start token of
   channel `c + 1`, which is at most `T` (`genK23Q_prefix_le_T`). The one range condition kept is
@@ -46,15 +49,24 @@ open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLa
 open VeriTile.Bench.DeepEP.ReachWrap
 open VeriTile.Bench.TileScaleDeepEPV1 VeriTile.Bench.TileScaleDeepEPV1Combine
 
-/-! ## 1. The DL-158 value equation (named premise) -/
+/-! ## 1. The channel-count premise (named) -/
 
-/-- **Named premise `K23QShfl N C T σ` (DL-158 value equation; for the owner).** The statement of
+/-- **Named premise `K23QShfl N C T σ` (channel count at `DD:111`; for the owner).** The statement of
 round 92E's `K23S2Shfl`, copied. At the initial memory `σ`, for every rank `s < N`, destination
 `d < N` and channel `c < C`, the exchange cell `#warp_exchange[0, c / 4]` of the elected lane
 `32 * (c % 4)` of CTA `(s, d + 1)` reads as the int32 of `k23IChCount N C T σ s d c`, the number of
 tokens `t` of the channel's `DD:104`–`DD:106` range with `is_token_in_rank[t, d]` true on rank `s`.
-This is the value equation of DL-158 `WarpShuffle.Faithful` at `DD:111`–`DD:113`, used as K25–K27
-use DL-158. -/
+It assumes two things: DL-172's `WarpShuffle.SumUniform` at the `DD:111` `warp_reduce_sum` site
+(from DL-158's `Faithful`: the exchange cell holds the warp sum of the 32 lanes' operands
+`cnt[0]`), AND that the lanes' `DD:104`–`DD:110` loop counts sum to the channel count. The second
+is not proved here; round 91H's `genK23Q2_lane_sum` and `genK23Q2_lane_run` prove it from the code,
+and `genK23Q2_shfl` derives this premise from `SumUniform` alone (`GeneratedK23ChanPost2.lean`).
+
+Limits-row draft (corrected in round 91H; not entered, the owner decides):
+| row | kind | statement | why | where |
+|---|---|---|---|---|
+| K23 `DD:111` channel count | named premise (declared) | `K23QShfl N C T σI`: every `DD:111` exchange cell read by the `DD:113` store holds the channel's count of `is_token_in_rank` over its token range. This is DL-172 `SumUniform` at `DD:111` plus an unproved assumption: the 32 lanes' `DD:104`–`DD:110` counts sum to the channel count | the shuffle reduction is not simulated (DL-158/DL-172), and the lane-loop sum is not proved here; round 91H proves the sum and needs `SumUniform` alone | `GeneratedK23ChanPost.lean` §1; `hsh` of `genK23Q_chanOut` |
+-/
 def K23QShfl (N C T : Nat) (σ : DistState) : Prop :=
   ∀ s d c, s < N → d < N → c < C →
     (σ.cell (exA s (d + 1) (32 * (c % 4)) (c / 4))).readAs .int = some ((k23IChCount N C T σ s d c : Nat) : Int)
@@ -288,11 +300,11 @@ theorem genK23Q_leaders (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : 
     (List.take_prefix _ _).sublist.countP_le
   omega
 
-/-- CANDIDATE (round 90H). **The tail of thread 0 under DL-158**: in every run from the int32 range,
+/-- CANDIDATE (round 90H). **The tail of thread 0 under `K23QShfl`**: in every run from the int32 range,
 when thread 0 of CTA `(r, bx)`, `bx ≥ 1`, is ready at `qB115`, its tail segment runs at the current
 memory and leaves in each cell `channel_prefix_matrix[bx - 1, c]`, `c < C`, the int32 of the
 inclusive channel prefix `k23IChPrefix … r (bx - 1) c` at the initial memory `σ`, and changes no
-other region. Premises: `K23QShfl` (DL-158) and `hb` at `σ`, `hTC`, and the run premises of
+other region. Premises: `K23QShfl` (DL-172 plus the lane-sum assumption) and `hb` at `σ`, `hTC`, and the run premises of
 `genK23_vis_x`; the int32 conditions of the fold come from `K23Sizes` (`genK23Q_prefix_le_T`). -/
 theorem genK23Q_tail (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
@@ -491,9 +503,9 @@ theorem genK23Q_done (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dis
   obtain ⟨p, hst⟩ := genK23_start_ok plan env σ₀ hS hσ hr hbx (tx := 0) (by norm_num)
   exact H run [] (.nil _) (fun hn => by simp [Launch.initial, hst] at hn)
 
-/-- CANDIDATE (round 90H). **`hch` (`K23IChanOut`) under DL-158**: every complete run of the generated
-launch from `σ` ends in a memory meeting the generated G1 post `K23IChanPost`. Premises: the DL-158
-value equation `K23QShfl`, the `is_token_in_rank` boolean cells `hb`, the size premises
+/-- CANDIDATE (round 90H). **`hch` (`K23IChanOut`) under `K23QShfl`**: every complete run of the generated
+launch from `σ` ends in a memory meeting the generated G1 post `K23IChanPost`. Premises: the channel
+count premise `K23QShfl` (DL-172 `SumUniform` plus the lane-sum assumption, see §1), the `is_token_in_rank` boolean cells `hb`, the size premises
 `K23Sizes` and `hTC`, the launch state `hσ`, and `K23Plan`, `N ≤ E`, `K23Roster`, `K23Range`. -/
 theorem genK23Q_chanOut (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T B : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hP : K23Plan plan N C)
