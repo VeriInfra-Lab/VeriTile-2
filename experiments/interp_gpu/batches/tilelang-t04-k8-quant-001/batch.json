@@ -1,0 +1,335 @@
+{
+  "protocol": 1,
+  "batch_id": "tilelang-t04-k8-quant-001",
+  "mode": "compare",
+  "supersedes": null,
+  "requires": {
+    "sm": 90,
+    "gpus": 1,
+    "nodes": 1,
+    "env": "tilelang",
+    "free_memory_per_gpu_gib": 1
+  },
+  "timeout_s": 600,
+  "notes": [
+    "Issue #2587: project-authored single-GPU TileLang port of repaired T04 K8 (`_quant_kernel`, `04-deepseek-infer-all2all-fixed.py:339-376`); no upstream TileLang counterpart exists at 35850c0.",
+    "Scope boundary: FP8 (`float8_e4m3fn`) is outside the six admitted TileLang DSL tensor dtypes and `scripts/interp/gen_inputs.py`; `input` is BF16, `out_scale` is FP32, and `out` carries pre-FP8-cast FP32 values (`group / scale`). Proofs hold in exact reals (`\u211d`) with abstract cast/store rounding (`RoundingModel`); no IEEE-754/BF16/FP8 E4M3 rounding, clamping, subnormal, or `0 / 0` NaN claim.",
+    "Every TileLang kernel disables fast math (TL_ENABLE_FAST_MATH: False). Compile rejections are tagged with TileLangCompileError and must not stop the batch.",
+    "Mirrors repaired Tutorial 04 (`04-deepseek-infer-all2all-fixed.py:339-376`) in the divisible regime `N % FP8_GSIZE == 0` (`NUM_GROUPS == N // FP8_GSIZE`); partial tail columns when `N % FP8_GSIZE != 0` are out of scope.",
+    "Cases `k8_quant/quant_kernel/oob_grid_m` and `k8_quant/quant_neg_drop_scale_row_guard/oob_grid_m` (`M=10, GRID_M=16, SCALE_ROWS=16`) pre-seed guard rows `out_scale[10:16, :]` with canary `999.0` (`0x4479c000`) while keeping active rows `out_scale[0:10, :]` at the Protocol 1 sentinel `0x7fc0dead`, testing bit-for-bit guard preservation (`k8_quant_cta_oob_row_preserves_global`) vs unguarded clobber to `0.0` (`k8_quant_neg_drop_scale_row_guard_clobbers_guard`).",
+    "Rule 10.6 matched-geometry case `k8_quant/quant_kernel/t04_fp8_matched` reuses `t04-fp8-001` `t04_fp8/fixed/normal`'s exact `token_codes` input (`int8 [2, 8, 512]`, `seed=4801`, `low=1`, `high=15`) at `M=8, N=512, NUM_GROUPS=4, FP8_GSIZE=128`, checking bit-identical (`0 ULP`) FP32 agreement on both `out` and `out_scale` against `t04-fp8-001`'s offline exact FP8 model.",
+    "Two deterministic negative controls (`quant_neg_drop_scale_row_guard` and `quant_neg_no_fp8_max_inv`) emit the positive-spec Torch reference so the judge verifies expected disagreement against both Torch and dev-side recomputed references plus mutated-kernel fidelity."
+  ],
+  "tests": [
+    {
+      "id": "k8_quant/quant_kernel/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::run",
+      "launch": {
+        "case_id": "k8_quant/quant_kernel/normal",
+        "op": "quant_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k8_quant.py",
+        "source_sha256": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 16,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128,
+        "grid_m": 16,
+        "scale_rows": 16
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258731
+          },
+          "sha256": "c7e9e44f7a59a37c2be48bcde501344670f231ee8cb80e6a5af7cfdbe759205c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "out_scale",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k8_quant/quant_kernel/oob_grid_m",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::run",
+      "launch": {
+        "case_id": "k8_quant/quant_kernel/oob_grid_m",
+        "op": "quant_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k8_quant.py",
+        "source_sha256": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 10,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128,
+        "grid_m": 16,
+        "scale_rows": 16,
+        "guard_canary": 999.0
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "bf16",
+          "shape": [
+            10,
+            256
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258732
+          },
+          "sha256": "9ac94627e5845a5e448af5973890c8c40615597c47da3568bdb753a5e166e237"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            10,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "out_scale",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k8_quant/quant_kernel/t04_fp8_matched",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::run",
+      "launch": {
+        "case_id": "k8_quant/quant_kernel/t04_fp8_matched",
+        "op": "quant_kernel",
+        "control_kind": "positive",
+        "source_path": "bench/tilelang/tutorials/T04_local/k8_quant.py",
+        "source_sha256": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 8,
+        "n": 512,
+        "num_groups": 4,
+        "fp8_gsize": 128,
+        "grid_m": 8,
+        "scale_rows": 8
+      },
+      "inputs": [
+        {
+          "name": "token_codes",
+          "dtype": "int8",
+          "shape": [
+            2,
+            8,
+            512
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 4801,
+            "low": 1,
+            "high": 15
+          },
+          "sha256": "01739a777b8fc342d3d0836eac3e7b3a1b866deaad44d94c387acb5556409fa9"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            512
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "out_scale",
+          "dtype": "fp32",
+          "shape": [
+            8,
+            4
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k8_quant/quant_neg_drop_scale_row_guard/oob_grid_m",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::run",
+      "launch": {
+        "case_id": "k8_quant/quant_neg_drop_scale_row_guard/oob_grid_m",
+        "op": "quant_neg_drop_scale_row_guard",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k8_quant.py",
+        "source_sha256": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 10,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128,
+        "grid_m": 16,
+        "scale_rows": 16,
+        "guard_canary": 999.0
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "bf16",
+          "shape": [
+            10,
+            256
+          ],
+          "gen": {
+            "class": "boundary",
+            "seed": 258732
+          },
+          "sha256": "9ac94627e5845a5e448af5973890c8c40615597c47da3568bdb753a5e166e237"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            10,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "out_scale",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::reference"
+      },
+      "repeats": 1
+    },
+    {
+      "id": "k8_quant/quant_neg_no_fp8_max_inv/normal",
+      "frontend": "tilelang",
+      "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::run",
+      "launch": {
+        "case_id": "k8_quant/quant_neg_no_fp8_max_inv/normal",
+        "op": "quant_neg_no_fp8_max_inv",
+        "control_kind": "negative",
+        "source_path": "bench/tilelang/tutorials/T04_local/k8_quant.py",
+        "source_sha256": "27ac6b3c1f364f53c15b906c7eb4f95a9eda2b527b725f9d0f1f7ff1494f8f34",
+        "compile_options": {
+          "tl.enable_fast_math": false
+        },
+        "m": 16,
+        "n": 256,
+        "num_groups": 2,
+        "fp8_gsize": 128,
+        "grid_m": 16,
+        "scale_rows": 16
+      },
+      "inputs": [
+        {
+          "name": "input",
+          "dtype": "bf16",
+          "shape": [
+            16,
+            256
+          ],
+          "gen": {
+            "class": "normal",
+            "seed": 258731
+          },
+          "sha256": "c7e9e44f7a59a37c2be48bcde501344670f231ee8cb80e6a5af7cfdbe759205c"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            256
+          ],
+          "sentinel": "0x7fc0dead"
+        },
+        {
+          "name": "out_scale",
+          "dtype": "fp32",
+          "shape": [
+            16,
+            2
+          ],
+          "sentinel": "0x7fc0dead"
+        }
+      ],
+      "reference": {
+        "kind": "torch",
+        "entry": "experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py::reference"
+      },
+      "repeats": 1
+    }
+  ]
+}
