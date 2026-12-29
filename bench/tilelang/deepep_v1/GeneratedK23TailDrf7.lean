@@ -730,6 +730,213 @@ theorem genK23_noRace_segAllF {N E C A T B : Nat} (hN : N < int32Limit) (hS : K2
 
 end DRF
 
+/-! ## `K23Foot2` proved: the phase-2 segment `DD:91`–`DD:97` -/
+
+/-- Round 96. **The footprint of a flat cursor's segment** is that of its code, at the cursor's
+frame with the memory. -/
+theorem seg_flat_acc {ctx : Worker} {layout : Addr → Option Frontend.SignalRegion.Reading}
+    {lib : Ops.Library} {p : Cursor} {code : List Statement}
+    (hcode : p.code = code) (hn : Macro.anyNestedList (Cursor.site p.signals) code = Bool.false)
+    (hp : p.pending = none) (m : DistState) {q : Addr} :
+    (q ∈ ((Nested.program ctx layout lib).segment (.ok p)).reads m → q ∈ (stmtsFx ctx code lib).reads (p.frame m)) ∧
+    (q ∈ ((Nested.program ctx layout lib).segment (.ok p)).writes m → q ∈ (stmtsFx ctx code lib).writes (p.frame m)) := by
+  have hloc : p.localPrefix = .ok code := by
+    unfold Cursor.localPrefix; rw [hcode, hn]; rfl
+  have hw : Nested.walk ctx layout p lib = Nested.flat ctx layout p lib := by
+    unfold Nested.walk; rw [if_neg (by rw [hcode, hn]; decide)]
+  constructor
+  · intro h
+    change q ∈ (Nested.walk ctx layout p lib).fx.reads (p.frame m) at h
+    rw [hw] at h
+    change q ∈ (p.checkedEffect ctx layout lib).reads (p.frame m) at h
+    unfold Cursor.checkedEffect Cursor.effect at h
+    rw [hloc, hp] at h
+    simp only [Fx.seq, Fx.cond, Set.mem_union] at h
+    rcases h with (h | h) | h
+    · simp [LocalWord.writeback, Fx.ok] at h
+    · exact h
+    · revert h; split <;> (try split) <;> simp [Fx.ok]
+  · intro h
+    change q ∈ (Nested.walk ctx layout p lib).fx.writes (p.frame m) at h
+    rw [hw] at h
+    change q ∈ (p.checkedEffect ctx layout lib).writes (p.frame m) at h
+    unfold Cursor.checkedEffect Cursor.effect at h
+    rw [hloc, hp] at h
+    simp only [Fx.seq, Fx.cond, Set.mem_union] at h
+    rcases h with (h | h) | h
+    · simp [LocalWord.writeback, Fx.ok] at h
+    · exact h
+    · revert h; split <;> (try split) <;> simp [Fx.ok]
+
+theorem invoke_names {ctx : Worker} {lib : Ops.Library} {c : Name} {args : List Argument}
+    {G G' : Expr.Frame} (h : (stmtFx ctx (.invoke c args) lib).run G = .ok G') : G'.names = G.names := by
+  simp only [stmtFx, invokeFx, applyContract] at h
+  obtain ⟨k, -, h⟩ := bind_ok90 h
+  split at h <;> cases h
+  rfl
+
+/-- Round 96. A cell of a list of tile calls is a cell of one of the calls, at a frame with the
+same bindings. -/
+theorem invokes_acc {ctx : Worker} {lib : Ops.Library} :
+    ∀ (L : List Statement), (∀ s ∈ L, ∃ c args, s = .invoke c args) → ∀ (F : Expr.Frame) (q : Addr),
+      (q ∈ (stmtsFx ctx L lib).reads F → ∃ s ∈ L, ∃ G : Expr.Frame, G.names = F.names ∧ q ∈ (stmtFx ctx s lib).reads G) ∧
+      (q ∈ (stmtsFx ctx L lib).writes F → ∃ s ∈ L, ∃ G : Expr.Frame, G.names = F.names ∧ q ∈ (stmtFx ctx s lib).writes G)
+  | [], _, F, q => by simp [stmtsFx, Fx.ok]
+  | s :: ss, hL, F, q => by
+    obtain ⟨c, args, rfl⟩ := hL s (List.mem_cons_self ..)
+    have ih := invokes_acc (ctx := ctx) (lib := lib) ss (fun t ht => hL t (List.mem_cons_of_mem _ ht))
+    simp only [stmtsFx, Fx.seq, Set.mem_union]
+    constructor
+    · rintro (h | h)
+      · exact ⟨_, List.mem_cons_self .., F, rfl, h⟩
+      · revert h
+        cases hs : (stmtFx ctx (.invoke c args) lib).run F with
+        | error e => simp
+        | ok g =>
+          intro h
+          obtain ⟨t, ht, G, hG, h⟩ := (ih g q).1 h
+          exact ⟨t, List.mem_cons_of_mem _ ht, G, hG.trans (invoke_names hs), h⟩
+    · rintro (h | h)
+      · exact ⟨_, List.mem_cons_self .., F, rfl, h⟩
+      · revert h
+        cases hs : (stmtFx ctx (.invoke c args) lib).run F with
+        | error e => simp
+        | ok g =>
+          intro h
+          obtain ⟨t, ht, G, hG, h⟩ := (ih g q).2 h
+          exact ⟨t, List.mem_cons_of_mem _ ht, G, hG.trans (invoke_names hs), h⟩
+
+theorem view_addrAt_space (r : Nat) (s : String) (sh : List Nat) (o : List Nat) :
+    ((view r s sh).addrAt o).space = .global r := by
+  simp [Expr.Region.addrAt, view]
+
+theorem clear_acc {plan : Ops.FillPlan} {N E C T r tx : Nat} {G : Expr.Frame} {p : Addr} {n : Name} {s : String}
+    (hs : s ∈ k23ChanNames) (h1 : G.names.lookup n = some (.region (view r s [C, N])))
+    (hcp : (plan (view r s [C, N])).1 = 0 ∧ (plan (view r s [C, N])).2.1 = 128) :
+    p ∉ (stmtFx (genArgs N E C T r 0 tx).worker (clearCall n) (genLib plan N E C T r 0 tx)).reads G ∧
+    (p ∈ (stmtFx (genArgs N E C T r 0 tx).worker (clearCall n) (genLib plan N E C T r 0 tx)).writes G →
+      p.space = .global r ∧ K23Sh2 plan N C r tx p) := by
+  have ht : (Ops.agentThread? (genAgent r 0 tx)).getD 0 = tx := by simp [Ops.agentThread?, genAgent]
+  constructor
+  · intro h
+    change p ∈ (match contractFor _ G (clearCall n) _ _ with | .ok k => k.reads G.memory | .error _ => ∅) at h
+    rw [clear_contract h1] at h
+    exact h
+  · intro h
+    change p ∈ (match contractFor _ G (clearCall n) _ _ with | .ok k => k.writes G.memory | .error _ => ∅) at h
+    rw [clear_contract h1] at h
+    change p ∈ Ops.fillShare _ _ _ _ _ at h
+    rw [ht, hcp.1, hcp.2] at h
+    refine ⟨?_, .inl ⟨s, hs, h⟩⟩
+    obtain ⟨o, -, -, rfl⟩ := Ops.mem_fillShare.1 h
+    exact view_addrAt_space _ _ _ _
+
+/-- CANDIDATE (round 96). **`K23Foot2` holds**: the segment of the cursor after the `DD:87` return
+is `T.copy(per_rank_buffer, rank_prefix_matrix)` and the four `T.clear`s; it loads cells of
+`per_rank_buffer` and writes thread `tx`'s plan shares (`K23Sh2`), all on rank `r`. -/
+theorem genK23_foot2 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hP : K23Plan plan N C) : K23Foot2 plan N C (genK23Launch plan env σ₀ N E C A T) := by
+  intro r tx q hr htx _ h87 m p k md hacc
+  obtain ⟨htodo, hsig, hpend, -, hL, -⟩ := h87
+  have hcode : q.code = copy91 :: k23Clears := by unfold Cursor.code; rw [htodo, hsig]; rfl
+  have hh : hidesL q.signals Bool.false q.todo = Bool.false := by rw [htodo, hsig]; rfl
+  have hn : Macro.anyNestedList (Cursor.site q.signals) (copy91 :: k23Clears) = Bool.false := by rw [hsig]; rfl
+  have hinv : ∀ s ∈ copy91 :: k23Clears, ∃ c args, s = Statement.invoke c args := by
+    intro s hs; simp only [k23Clears, clearCall, copy91, List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl | rfl | rfl <;> exact ⟨_, _, rfl⟩
+  have hp := hP r hr
+  have hcp := hp (view r "rank_prefix_matrix" [N, N]) (by simp [k23Dsts])
+  have ht : (Ops.agentThread? (genAgent r 0 tx)).getD 0 = tx := by simp [Ops.agentThread?, genAgent]
+  rcases segOcc_access hacc with ⟨rfl, h⟩ | ⟨rfl, h⟩
+  · rw [genK23_program plan env σ₀ hr (by omega) htx, (program_eq_hides _ _ _ hh).1] at h
+    obtain ⟨s, hs, G, hG, h⟩ := (invokes_acc _ hinv _ p).1 ((seg_flat_acc hcode hn hpend m).1 h)
+    have hL' : Names91 N C r tx G.names := by rw [hG]; exact hL
+    simp only [k23Clears, List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl | rfl | rfl
+    · change p ∈ (match contractFor _ G copy91 _ _ with | .ok k => k.reads G.memory | .error _ => ∅) at h
+      rw [copy91_contract hL'.prb hL'.rpm] at h
+      obtain ⟨j, -, rfl⟩ := h
+      exact .inr ⟨view_addrAt_space _ _ _ _, .inr (.inr (.inr (.inr (.inl ⟨rfl, rfl, view_addrAt_region _ _ _ _⟩))))⟩
+    · exact ((clear_acc (by simp [k23ChanNames]) hL'.cso (hp _ (by simp [k23Dsts]))).1 h).elim
+    · exact ((clear_acc (by simp [k23ChanNames]) hL'.ceo (hp _ (by simp [k23Dsts]))).1 h).elim
+    · exact ((clear_acc (by simp [k23ChanNames]) hL'.chi (hp _ (by simp [k23Dsts]))).1 h).elim
+    · exact ((clear_acc (by simp [k23ChanNames]) hL'.cti (hp _ (by simp [k23Dsts]))).1 h).elim
+  · rw [genK23_program plan env σ₀ hr (by omega) htx, (program_eq_hides _ _ _ hh).1] at h
+    obtain ⟨s, hs, G, hG, h⟩ := (invokes_acc _ hinv _ p).2 ((seg_flat_acc hcode hn hpend m).2 h)
+    have hL' : Names91 N C r tx G.names := by rw [hG]; exact hL
+    simp only [k23Clears, List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with rfl | rfl | rfl | rfl | rfl
+    · change p ∈ (match contractFor _ G copy91 _ _ with | .ok k => k.writes G.memory | .error _ => ∅) at h
+      rw [copy91_contract hL'.prb hL'.rpm] at h
+      change p ∈ (Ops.copyShare _ _ _ _ _).map _ at h
+      rw [ht, hcp.1, hcp.2] at h
+      refine .inr ⟨?_, .inr (.inr (.inr (.inr (.inr ⟨rfl, .inr h⟩))))⟩
+      obtain ⟨j, -, rfl⟩ := List.mem_map.1 h
+      exact view_addrAt_space _ _ _ _
+    · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.cso (hp _ (by simp [k23Dsts]))).2 h
+      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+    · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.ceo (hp _ (by simp [k23Dsts]))).2 h
+      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+    · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.chi (hp _ (by simp [k23Dsts]))).2 h
+      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+    · obtain ⟨h1, h2⟩ := (clear_acc (by simp [k23ChanNames]) hL'.cti (hp _ (by simp [k23Dsts]))).2 h
+      exact .inr ⟨h1, .inr (.inr (.inr (.inr (.inr ⟨rfl, h2⟩))))⟩
+
+/-! ## The twins with `K23Foot2` discharged, and the locality of the allocations -/
+
+/-- CANDIDATE (round 96). **The allocations of a K23 thread are thread-local**: every cell of a
+`T.alloc_var`/`T.alloc_local` region of thread `tx` of CTA `(r, bx)` (`k23Allocs`: `barrier_acq`,
+`sum`, `cnt`) is in its local space, `LocT r bx tx`. `stmtFx` binds such a statement to `allocFx`
+with this allocation. -/
+theorem genK23_alloc_locT (N E C T r bx tx : Nat) :
+    ∀ a ∈ (genArgs N E C T r bx tx).worker.allocs, ∀ o : Nat,
+      LocT r bx tx (a.addr (genArgs N E C T r bx tx).worker.cta ((genArgs N E C T r bx tx).worker.tid.getD 0) o) := by
+  intro a ha o
+  have e : (genArgs N E C T r bx tx).worker.allocs = k23Allocs := rfl
+  rw [e] at ha
+  simp only [k23Allocs, List.mem_cons, List.not_mem_nil, or_false] at ha
+  rcases ha with rfl | rfl | rfl <;> rfl
+
+section Twins
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE (round 96). **DRF of every segment pair under the two remaining cursor-level
+footprints** `K23PlainFoot` and `K23Foot1`: `genK23_noRace_allF` with `K23Foot2` proved
+(`genK23_foot2`). The seven other premises are those of `genK23_noRace_segR`. -/
+theorem genK23_noRace_allG {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace)
+    (hpl : K23PlainFoot N (genK23Launch plan env σ₀ N E C A T))
+    (hf1 : K23Foot1 plan N E C A (genK23Launch plan env σ₀ N E C A T)) {r bx t r' bx' t' : Nat} (hr : r < N)
+    (hbx : bx < N + 1) (ht : t < 128) (hr' : r' < N) (hbx' : bx' < N + 1) (ht' : t' < 128)
+    {i j : Nat} {oi oj : Occurrence} (hij : i < j)
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r' bx' t') oj = Bool.true) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
+  genK23_noRace_allF plan env σ₀ hN hS hP hNE hro hR run hlink hpl hf1 (genK23_foot2 plan env σ₀ hP)
+    hr hbx ht hr' hbx' ht' hij hoi hsi hoj hsj
+
+/-- CANDIDATE (round 96). `genK23_noRace_segAllF` with `K23Foot2` proved. -/
+theorem genK23_noRace_segAllG {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace)
+    (hpl : K23PlainFoot N (genK23Launch plan env σ₀ N E C A T))
+    (hf1 : K23Foot1 plan N E C A (genK23Launch plan env σ₀ N E C A T)) {i j : Nat} {a b : Agent}
+    {rd wr rd' wr' : Set Addr} (hij : i < j)
+    (hoi : f.history[i]? = some (.segment a rd wr)) (hoj : f.history[j]? = some (.segment b rd' wr')) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
+  genK23_noRace_segAllF plan env σ₀ hN hS hP hNE hro hR run hlink hpl hf1 (genK23_foot2 plan env σ₀ hP) hij hoi hoj
+
+end Twins
+
 #axiomsClean units_plain
 #axiomsClean cIt_plain
 #axiomsClean k72_plain
@@ -755,6 +962,14 @@ end DRF
 #axiomsClean genK23_noRace_allR
 #axiomsClean genK23_noRace_allF
 #axiomsClean genK23_noRace_segAllF
+#axiomsClean seg_flat_acc
+#axiomsClean invokes_acc
+#axiomsClean clear_acc
+#axiomsClean genK23_foot2
+#axiomsClean genK23_alloc_locT
+#axiomsClean genK23_noRace_allG
+#axiomsClean genK23_noRace_segAllG
+#print axioms genK23_noRace_allG
 #print axioms genK23_noRace_allF
 #print axioms genK23_ph0CR
 
