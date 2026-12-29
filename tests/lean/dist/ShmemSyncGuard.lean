@@ -60,6 +60,7 @@ import VeriTile.TileLang.Scale.CursorMeta
 import VeriTile.TileLang.Scale.CursorMetaWorker
 import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.Scale.BlockSend
+import VeriTile.TileLang.Scale.BlockSendScoped
 import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.TileLang.Scale.ThreadLaunchAt

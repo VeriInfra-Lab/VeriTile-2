@@ -12,6 +12,8 @@ Protocol-1 distributed GPU batch for the project-authored TileScale port of Tuto
 
 ## Proved Lean theorems vs GPU batch geometry
 
+> **Note (#3092):** PR #3092 superseded the `Common.lean` proofs listed below, migrating `K11Correct.lean` onto the shared per-agent front end (`Scale.Nested.threadLaunchAt` + `ReachWrap.wrapLaunch`) across all 384 threads with executed trailing `T.sync_threads()` under `k11Roster` (A5(a)), `k11_soundLaunch`, and `k11_hb_cta_join` (see `bench/tilelang/tutorials/T05/REPORT.md` and `DL-95`).
+
 The AST-derived S4 proofs live in `bench/tilelang/tutorials/T05/K11Correct.lean` (built on the verbatim quotation in `bench/tilelang/tutorials/T05/References/K11AtomicCasBarrier.lean`):
 
 - **AST-derived S4 theorems:** `k11Spec_valid`, `k11_barriers_lower`, `k11_inactive_thread_empty`, `k11_body_eq`, `k11_launch_eq`, `k11_drf`, `k11_no_fault`, `k11_hb_arrival_before_acquire` (zero `CountingEdge`s), `k11_post`, `k11_implementsAll_completes`, `k11_concrete_witness`.
