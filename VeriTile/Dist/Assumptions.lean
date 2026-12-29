@@ -203,7 +203,7 @@ def sync_threads_group_barrier : TrustAssumption :=
 def tilescale_barrier_orders_memory : TrustAssumption :=
   semantic `tilescale_barrier_orders_memory Assumption.tilescale_barrier_orders_memory
     "PrimitiveSources.md §7 A5"
-    ["K23", "K25", "K26", "K28"]
+    ["K22", "K23", "K24", "K25", "K26", "K27", "K28"]
 
 def deepep_v1_wait_scope_order : TrustAssumption :=
   semantic `deepep_v1_wait_scope_order Assumption.deepep_v1_wait_scope_order
