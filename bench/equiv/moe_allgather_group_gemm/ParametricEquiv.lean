@@ -7,7 +7,7 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! # Symbolic Triton-distributed D6 ≡ TileScale D6 Cross-Frontend Equivalence (Part of #2601)
 
-Signed rows 493–502 (#2601, owner list 78 item 5b, 2026-12-24) are the ten declarations
+Signed FrozenStatements data rows 453–462 (#2601, owner list 78 item 5b, 2026-12-24) are the ten declarations
 whose docstrings say "Signed"; every other declaration here is UNSIGNED.
 This file adds new symbolic equivalence theorems only; no existing signed or
 frozen declaration in `Equiv.lean`, `Correct.lean`, `Kernels.lean`, or
@@ -299,7 +299,7 @@ theorem parametric_rank_crossFrontendEquiv (spec : TritonD6Spec) (ntp : Nat) (wT
     rw [haddr]
     exact (parametric_rank_cell_equiv spec ntp wTS init pre gsrc hrunT hdoneT hr2 hd2 t n).1
 
-/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 495).
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements data row 455).
 Headline symbolic equivalence bundle for Triton-distributed D6 ≡ TileScale D6:
 both sides satisfy `Safe`, `CanCompleteFromEveryPrefix`, and `Completes`, and satisfy both
 signed V0.1 `DistEquiv` and V2.2 `DistCrossFrontendEquiv` on rank `spec.r`'s `"Y"` outputs. -/
@@ -449,7 +449,7 @@ theorem equiv_witness_2rank (r : Fin 2) (gsrc : Assumption.d6_fixed_allgather_ga
     parametric_rank_equiv_bundle (spec2 r) 2 stdCells sharedInit2 (sharedPre2 r) gsrc
   exact ⟨hST, hSS, hCT, hCS, hDE, hCF⟩
 
-/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements row 502).
+/-- Signed (#2601, owner list 78 item 5b, 2026-12-24; FrozenStatements data row 462).
 Negative control at the equivalence layer: dropping peer waits (`dropWait := true`)
 refutes both `DistEquiv` and `DistCrossFrontendEquiv` against signed D6 consumer on rank 0. -/
 theorem parametric_droppedWait_not_equiv (gsrc : Assumption.d6_fixed_allgather_gathered) :

@@ -1,5 +1,6 @@
 """Compare #2582 quotation entry points, including refused inputs, without importing GPU code."""
 import ast
+import copy
 import hashlib
 import os
 import re
@@ -144,13 +145,58 @@ def project(factory, device):
     return factory
 
 
+# #2582 Option (b) / DL-176: declared host-premise lift of scalar prim_func parameters
+# to factory parameters, keyed by (factory, device) -> (param_name, expected_annotation, self-test mutations).
+HOST_PREMISE_LIFTS = {
+    ('allgather_pull_producer_kernel', 'main'): (
+        'signal_target',
+        'T.uint32',
+        [
+            ('sem="release"', 'sem="relaxed"'),
+            ('scope="sys"', 'scope="gpu"'),
+            ('src_pe=src_rank', 'src_pe=local_rank'),
+            ('signal_buffer[src_rank], signal_target', 'signal_buffer[src_rank], 1'),
+        ],
+    ),
+}
+
+
+def apply_host_premise_lift(factory, device, param_name, expected_annotation):
+    """Lift a single declared scalar prim_func parameter into the enclosing factory signature."""
+    lifted = copy.deepcopy(factory)
+    kernels = [n for n in lifted.body if isinstance(n, ast.FunctionDef) and n.name == device]
+    selected, = kernels
+    matches = [i for i, arg in enumerate(selected.args.args) if arg.arg == param_name]
+    if len(matches) != 1:
+        raise ValueError(f'{factory.name}: expected one prim_func parameter {param_name!r}')
+    removed = selected.args.args.pop(matches[0])
+    if removed.annotation is None or ast.unparse(removed.annotation) != expected_annotation:
+        raise ValueError(f'{factory.name}: unexpected annotation for {param_name!r}')
+    insert_at = len(lifted.args.args) - len(lifted.args.defaults)
+    lifted.args.args.insert(insert_at, ast.arg(arg=param_name, annotation=None))
+    return lifted
+
+
 def compare(source, text, factory, device):
     fn = READER['extract_function'](ast.parse(source), factory)
     if device:
         body = READER['extract_tilescale_block'](text, 'program')
         code = READER['tilescale_suite_to_python'](body.replace('} else:', '}; else:'))
         actual, = ast.parse(code).body
-        expected = project(fn, device)
+        expected_raw = project(fn, device)
+        if (factory, device) in HOST_PREMISE_LIFTS:
+            param_name, expected_annotation, _ = HOST_PREMISE_LIFTS[(factory, device)]
+            expected = apply_host_premise_lift(expected_raw, device, param_name, expected_annotation)
+            # Also keep the live raw-scalar parser-refusal witness aligned with the pinned Python.
+            if "<input>:4:128: expected 'T.Tensor'" not in text:
+                raise ValueError(f'{factory}: missing raw scalar parser-refusal witness')
+            raw_body = READER['extract_tilescale_block'](text, 'rawProgram')
+            raw_code = READER['tilescale_suite_to_python'](raw_body.replace('} else:', '}; else:'))
+            actual_raw, = ast.parse(raw_code).body
+            if ast.dump(actual_raw) != ast.dump(expected_raw):
+                raise ValueError(f'{factory}: raw refusal witness differs from source')
+        else:
+            expected = expected_raw
     else:
         # Both original and repaired one-shot pushes are parser controls.
         prefix, body = text.split('with_triton_signature signature in triton {')
@@ -191,6 +237,27 @@ def main():
                 pass
             else:
                 raise ValueError(f'{module}: changed operand survived')
+            if (factory, device) in HOST_PREMISE_LIFTS:
+                _, _, extra_mutations = HOST_PREMISE_LIFTS[(factory, device)]
+                for m_old, m_new in extra_mutations:
+                    mutated = text.replace(m_old, m_new, 1)
+                    if mutated == text:
+                        raise ValueError(f'{module}: self-test mutation target {m_old!r} not found')
+                    try:
+                        compare(source, mutated, factory, device)
+                    except ValueError:
+                        pass
+                    else:
+                        raise ValueError(f'{module}: changed lifted operand ({m_old!r}) survived')
+                # Also verify a mutation inside the raw refusal witness is rejected.
+                raw_idx = text.rfind('T.Kernel(')
+                mutated_raw = text[:raw_idx] + text[raw_idx:].replace('T.Kernel(', 'T.Kernel(17, ', 1)
+                try:
+                    compare(source, mutated_raw, factory, device)
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError(f'{module}: changed raw refusal operand survived')
         count += 1
     for file, module, stem, patches, sha, (old, new) in PATCHED:
         path = TILE / 'deepep_v1/intranode' / (file + '.py')
