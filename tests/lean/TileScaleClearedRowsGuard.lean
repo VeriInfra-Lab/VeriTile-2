@@ -1197,6 +1197,22 @@ private def headRegion : Expr.Region :=
 private def routeRegion : Expr.Region :=
   ⟨⟨.global 0, ⟨"is_token_in_rank"⟩, 0⟩, Expr.denseAxes [4, 8], .bool, Bool.false⟩
 
+/-- The tensors warp 3 reads and writes before the named barrier, with the
+DD shapes (int32): `channel_prefix_matrix` is [num_ranks, num_channels]
+(DD:48,161) and `channel_start_offset`, `channel_end_offset` are
+[num_channels, num_ranks] (DD:50–51,195–196). The host clears both offset
+tensors on every rank (DD:94–95,203–204), so the fixture's int 0 is their
+initial value; with no routed token the prefix matrix is 0 (DD:113–118).
+They are bound at rank 0 and not marked symmetric (open: #2804 round 2). -/
+private def prefixRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"channel_prefix_matrix"⟩, 0⟩, Expr.denseAxes [8, 10], .int, Bool.false⟩
+
+private def startRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"channel_start_offset"⟩, 0⟩, Expr.denseAxes [10, 8], .int, Bool.false⟩
+
+private def endRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"channel_end_offset"⟩, 0⟩, Expr.denseAxes [10, 8], .int, Bool.false⟩
+
 /-- DD:283–292,556–565,783–795 and buffer.py:84–107,134–141 at 9ba8a605:
 the symmetric int32 channel head has shape [10,8] and the sender's
 ordinary bool routing tensor [4,8]. Use deepep_utils.py:14,19–29,48
@@ -1205,7 +1221,8 @@ private def senderInput (p : Program) (tx : Nat) : ScaleArgs :=
   let ranks : Nat := 8
   let threads : Nat := 768
   { mkArgs threads 0 tx (bindersOf p) [] [(`channel_head_idx, .region headRegion),
-      (`is_token_in_rank, .region routeRegion)] with
+      (`is_token_in_rank, .region routeRegion), (`channel_prefix_matrix, .region prefixRegion),
+      (`channel_start_offset, .region startRegion), (`channel_end_offset, .region endRegion)] with
     numRanks := ranks
     grid := [20]
     symmetric := fun n => n == ⟨"channel_head_idx"⟩
@@ -3354,6 +3371,57 @@ theorem exchange_senders_second_barrier (p : Program) (h : warpCheck Bool.true p
   · show ¬ InFlight ((u.history ++ [_]).filterMap Occurrence.event?) peerHead
     rw [vtrace]
     exact free_append sfree _ (half_no_initiate _ _ _) peerHead
+
+/-! ### Warps 3 and 5 up to their first cut (executable only, round 2, step 2.5)
+
+`untilAny` follows the same selected path as `untilWait` and stops at the
+first cut site, whatever it is. -/
+private def nextAny (ctx : Worker) (k : Nat) (f : Expr.Frame) (s : Statement) (tl : List Statement)
+    (go : Nat → Expr.Frame → List Statement → Option (Expr.Frame × Statement)) :
+    Option (Expr.Frame × Statement) :=
+  if Unroll.stop [`channel_head_idx] s then some (f, s)
+  else if CursorWhile.hasStopOrCtrl [`channel_head_idx] [s] then
+    match s with
+    | .branch c y z =>
+      match Expr.eval f c with
+      | .ok (.boolean b) =>
+        let arm := if b then y else z
+        if arm.isEmpty then go k f tl else go k f (arm ++ tl)
+      | _ => none
+    | .whileLoop c body =>
+      match k, Expr.eval f c with
+      | k + 1, .ok (.boolean Bool.true) => go k f body
+      | _, _ => none
+    | _ => none
+  else if scalarAssign s then (calcStep ctx f s).toOption.bind (go k · tl) else none
+
+private def untilAny (ctx : Worker) : Nat → Nat → Expr.Frame → List Statement → Option (Expr.Frame × Statement)
+  | 0, _, _, _ | _, _, _, [] => none
+  | n+1, k, f, s::tl => nextAny ctx k f s tl (untilAny ctx n)
+
+private def firstCut (p : Program) (tx : Nat) : Option (Expr.Frame × Statement) :=
+  let a := senderInput p tx
+  match prepared p with
+  | .error _ => none
+  | .ok (allocs, code) =>
+    match sharedExchangeStartAt 0 (Nested.entry allocs a) (inputMem Bool.false) code [`channel_head_idx] none with
+    | .error _ => none
+    | .ok q =>
+      let pc := q.bindConsts (bindsOf Bool.true a)
+      untilAny (Nested.entry allocs a).worker 40 1 (pc.frame (inputMem Bool.false)) pc.todo
+
+-- Warp 3's elected lane (tx 96, send warp 0) stops first at its peer `T.st` of
+-- `channel_start_offset` to rank 1 (DD:59); its other lanes and warp 5 stop at
+-- their first `T.sync_warp`. Executable only: the Dist.Run for warps 3 and 5 is
+-- the next step.
+#guard [k25Norm, k26Norm].all fun p =>
+  (match firstCut p 96 with
+   | some (f, .invoke fn (.pos (.index n _) :: _)) =>
+     fn == `T.st && n == `channel_start_offset && intAt f `responsible_rank == some 1
+   | _ => Bool.false) &&
+  [97, 127, 160, 161, 191].all fun tx => match firstCut p tx with
+    | some (f, s) => s == syncWarpStmt && intAt f `responsible_rank == some 1
+    | none => Bool.false
 
 /-- UNSIGNED. The resolved elected wait is a `wait_ge` on peer 1's head word
 with threshold 0. It reads only that word, so rank 0 may perform it exactly
