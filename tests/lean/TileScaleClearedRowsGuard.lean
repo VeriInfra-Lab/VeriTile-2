@@ -1203,7 +1203,12 @@ DD shapes (int32): `channel_prefix_matrix` is [num_ranks, num_channels]
 [num_channels, num_ranks] (DD:50–51,195–196). The host clears both offset
 tensors on every rank (DD:94–95,203–204), so the fixture's int 0 is their
 initial value; with no routed token the prefix matrix is 0 (DD:113–118).
-They are bound at rank 0 and not marked symmetric (open: #2804 round 2). -/
+The two offset tensors are on the symmetric heap: the repository's DeepEP v1
+port documents "the four int32 `[C, R]` cells" (`channel_start_offset`,
+`channel_end_offset`, `channel_head_idx`, `channel_tail_idx`) as NVSHMEM
+symmetric tensors (bench/dist/deepep_v1/dispatch.py:184–189) and stores to
+them through `dl.symm_at` (dispatch.py:97,99), as DD:59,61 do with
+`dst_pe=responsible_rank`. `senderInput` marks them symmetric. -/
 private def prefixRegion : Expr.Region :=
   ⟨⟨.global 0, ⟨"channel_prefix_matrix"⟩, 0⟩, Expr.denseAxes [8, 10], .int, Bool.false⟩
 
@@ -1212,6 +1217,13 @@ private def startRegion : Expr.Region :=
 
 private def endRegion : Expr.Region :=
   ⟨⟨.global 0, ⟨"channel_end_offset"⟩, 0⟩, Expr.denseAxes [10, 8], .int, Bool.false⟩
+
+/-- `send_head` is [num_tokens, num_ranks] int32 (DD:48). Warp 3's elected
+lane writes `send_head[0, 1]` before the named barrier (DD:82). It is a host
+output (`torch.empty` in dispatch.py:202), so the fixture's int 0 is an
+arbitrary initial value that nothing on the path reads. -/
+private def sendHeadRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"send_head"⟩, 0⟩, Expr.denseAxes [4, 8], .int, Bool.false⟩
 
 /-- DD:283–292,556–565,783–795 and buffer.py:84–107,134–141 at 9ba8a605:
 the symmetric int32 channel head has shape [10,8] and the sender's
@@ -1222,10 +1234,12 @@ private def senderInput (p : Program) (tx : Nat) : ScaleArgs :=
   let threads : Nat := 768
   { mkArgs threads 0 tx (bindersOf p) [] [(`channel_head_idx, .region headRegion),
       (`is_token_in_rank, .region routeRegion), (`channel_prefix_matrix, .region prefixRegion),
-      (`channel_start_offset, .region startRegion), (`channel_end_offset, .region endRegion)] with
+      (`channel_start_offset, .region startRegion), (`channel_end_offset, .region endRegion),
+      (`send_head, .region sendHeadRegion)] with
     numRanks := ranks
     grid := [20]
-    symmetric := fun n => n == ⟨"channel_head_idx"⟩
+    symmetric := fun n => n == ⟨"channel_head_idx"⟩ || n == ⟨"channel_start_offset"⟩ ||
+      n == ⟨"channel_end_offset"⟩
     signalRegion := fun b => if b.region == ⟨"channel_head_idx"⟩ then some .int32 else none
     consts := [(`num_threads_per_rank, .integer (threads / ranks)),
       (`num_warps_per_rank, .integer ((threads / 32) / ranks)), (`num_ranks, .integer ranks),
@@ -2364,10 +2378,24 @@ private theorem join {P : Type} {l : Launch P} {u v w : Config P} {xs ys : Sched
 
 private abbrev SenderPC := Except String Scale.Cursor
 
+/-- The fixture launch. Its symmetric heap is the senders' own `symmetric`
+field (decision on #2804 round 2, option (b)): `channel_head_idx` (DD:96,205,
+buffer.py:84–107 at 9ba8a605) and the two offset tensors (dispatch.py:184–189).
+`env` supplies everything else. -/
 private noncomputable def exchange (R : Bool) (p : Program) (fuel : Nat) (plan : Ops.FillPlan)
     (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (threads : Agent → Option ScaleArgs) :=
-  bindR R threads (sharedExchangeRewrittenLaunchAt 0 fuel plan env (inputMem Bool.false) threads
+  bindR R threads (sharedExchangeRewrittenLaunchAt 0 fuel plan
+    { env with symm := (senderInput p 128).symmetric } (inputMem Bool.false) threads
     (outerOf p) (bodyOf p) [`channel_head_idx] none slot)
+
+private theorem exchange_symm (R : Bool) (p : Program) (fuel : Nat) (plan : Ops.FillPlan)
+    (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (threads : Agent → Option ScaleArgs) :
+    (exchange R p fuel plan env slot threads).symm = (senderInput p 128).symmetric := by
+  cases R <;>
+  · show (sharedExchangeRewrittenLaunchAt 0 fuel plan { env with symm := (senderInput p 128).symmetric }
+      (inputMem Bool.false) threads (outerOf p) (bodyOf p) [`channel_head_idx] none slot).symm = _
+    unfold sharedExchangeRewrittenLaunchAt
+    split <;> rfl
 
 /-- What the elected sender does after its first acquire returns. Without the
 world size (`R = false`) its next segment fails. With it (`R = true`) the
@@ -2896,6 +2924,285 @@ private theorem reaches_sync (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
               exact ⟨hw, r, reaches_seq run
                 (fun q hq => hq.elim (home.reads f hH q) (home.writes f hH q)) hr⟩
           · cases h
+
+
+/-! ### A computable mirror of the while-loop walk (round 3)
+
+`mS`/`mL`/`mW` follow `CursorWhile.walkSWith`/`walkLWith`/`walkWhile`
+statement by statement, with the same `break`/`continue` continuations and
+the same loop latch, so a walk may leave a `while` loop (round 3, step 2.3).
+They accept a stop only where `tgt` accepts it and a plain statement only when
+it is a scalar assignment, an update, or a site-free branch whose taken arm has
+only those. `mirror_run` shows that a mirror result is the walk's own result;
+the footprint comes from `CursorWhile.walkL_home`. -/
+private abbrev MK := Expr.Frame → Option (Expr.Frame × List Statement)
+
+private def simpleS : Statement → Bool
+  | .assign (.variable _) _ | .assign (.index ..) _ | .update .. => Bool.true
+  | _ => Bool.false
+
+private def armRun (ctx : Worker) : List Statement → Expr.Frame → Option Expr.Frame
+  | [], f => some f
+  | s :: ss, f => if simpleS s then (calcStep ctx f s).toOption.bind (armRun ctx ss) else none
+
+private def leafM (tgt : Statement → Expr.Frame → Bool) (s : Statement) (after : List Statement) : MK :=
+  fun f => if tgt s f then some (f, s :: after) else none
+
+section
+variable (ctx : Worker) (tgt : Statement → Expr.Frame → Bool)
+
+mutual
+private def mS (onW : Option MK → Option MK → Value → List Statement → List Statement → MK → MK)
+    (bK cK : Option MK) (s : Statement) (after : List Statement) (K : MK) : MK :=
+  match s with
+  | .breakLoop => match bK with | some k => k | none => fun _ => none
+  | .continueLoop => match cK with | some k => k | none => fun _ => none
+  | .branch c y z =>
+    if Unroll.stop [`channel_head_idx] (.branch c y z) then leafM tgt (.branch c y z) after
+    else if CursorWhile.hasStopOrCtrl [`channel_head_idx] y ||
+        CursorWhile.hasStopOrCtrl [`channel_head_idx] z then fun f =>
+      match Expr.eval f c with
+      | .ok (.boolean Bool.true) => mL onW bK cK y after K f
+      | .ok (.boolean Bool.false) => mL onW bK cK z after K f
+      | _ => none
+    else fun f =>
+      match Expr.eval f c with
+      | .ok (.boolean b) => (armRun ctx (if b then y else z) f).bind K
+      | _ => none
+  | .whileLoop c body =>
+    if CursorWhile.hasStopOrCtrl [`channel_head_idx] body then onW bK cK c body after K
+    else fun _ => none
+  | .loop bs it args body =>
+    if Unroll.stop [`channel_head_idx] (.loop bs it args body) then leafM tgt (.loop bs it args body) after
+    else fun _ => none
+  | s =>
+    if Unroll.stop [`channel_head_idx] s then leafM tgt s after
+    else if CursorWhile.hasStopOrCtrl [`channel_head_idx] [s] then fun _ => none
+    else if simpleS s then fun f => (calcStep ctx f s).toOption.bind K
+    else fun _ => none
+
+private def mL (onW : Option MK → Option MK → Value → List Statement → List Statement → MK → MK)
+    (bK cK : Option MK) (l after : List Statement) (K : MK) : MK :=
+  match l with
+  | [] => K
+  | s :: ss => mS onW bK cK s (ss ++ after) (mL onW bK cK ss after K)
+end
+
+private def mW : Nat → Option MK → Option MK → Value → List Statement → List Statement → MK → MK
+  | 0, _, _, c, _, _, K => fun f =>
+    match Expr.eval f c with
+    | .ok (.boolean Bool.false) => K f
+    | _ => none
+  | n + 1, bK, cK, c, body, after, K => fun f =>
+    match Expr.eval f c with
+    | .ok (.boolean Bool.false) => K f
+    | .ok (.boolean Bool.true) =>
+      mL ctx tgt (mW n) (some K) (some (mW n bK cK c body after K)) body (.whileLoop c body :: after)
+        (mW n bK cK c body after K) f
+    | _ => none
+end
+
+/-- The mirror walk of a cursor's statements, as `walkWithPhase` runs them. -/
+private def mirror (ctx : Worker) (tgt : Statement → Expr.Frame → Bool) (fuel : Nat)
+    (f : Expr.Frame) (ss : List Statement) : Option (Expr.Frame × List Statement) :=
+  mL ctx tgt (mW ctx tgt fuel) none none ss [] (fun _ => none) f
+
+private def Sim (κ : MK) (W : Walk) : Prop := ∀ f g r, κ f = some (g, r) → W.run f = .ok (g, r)
+
+private def OSim (o : Option MK) (w : Option Walk) : Prop :=
+  ∀ κ, o = some κ → ∃ W, w = some W ∧ Sim κ W
+
+private theorem simple_scalar {s : Statement} (h : simpleS s = Bool.true) (ctx : Worker) (lib : Ops.Library)
+    (f : Expr.Frame) : (stmtFx ctx s lib).run f = calcStep ctx f s := by
+  unfold simpleS at h
+  split at h
+  · exact calcStep_eq ctx lib _ f rfl
+  · exact calcStep_eq ctx lib _ f rfl
+  · rfl
+  · cases h
+
+private theorem armRun_sound (ctx : Worker) (lib : Ops.Library) :
+    ∀ (l : List Statement) (f u : Expr.Frame), armRun ctx l f = some u → (stmtsFx ctx l lib).run f = .ok u
+  | [], f, u, h => by simp [armRun] at h; subst h; rfl
+  | s :: ss, f, u, h => by
+    simp only [armRun] at h
+    split at h
+    · rename_i hs
+      cases he : calcStep ctx f s with
+      | error e => simp [he, Except.toOption] at h
+      | ok v =>
+        simp only [he, Except.toOption, Option.bind_some] at h
+        have := armRun_sound ctx lib ss v u h
+        simp only [stmtsFx, Fx.seq, simple_scalar hs ctx lib f, he, bind, Except.bind]
+        exact this
+    · cases h
+
+private theorem leafM_sound (tgt : Statement → Expr.Frame → Bool) (chk : List Statement → Expr.Frame → Except String Unit)
+    (resolves : ∀ s f r, tgt s f = Bool.true → chk (s :: r) f = .ok ()) (s : Statement) (after : List Statement) :
+    Sim (leafM tgt s after) (Walk.leaf (chk (s :: after)) (s :: after)) := by
+  intro f g r h
+  simp only [leafM] at h
+  split at h
+  · rename_i ht
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [Walk.leaf, resolves s f after ht]
+  · cases h
+
+section
+variable (ctx : Worker) (tgt : Statement → Expr.Frame → Bool) (lib : Ops.Library)
+  (chk : List Statement → Expr.Frame → Except String Unit)
+
+private theorem seq_sim {s : Statement} (hs : simpleS s = Bool.true) {mK : MK} {K : Walk} (hK : Sim mK K) :
+    Sim (fun f => (calcStep ctx f s).toOption.bind mK) (Walk.seq (stmtFx ctx s lib) K) := by
+  intro f g r h
+  cases he : calcStep ctx f s with
+  | error e => simp [he, Except.toOption] at h
+  | ok u =>
+    simp only [he, Except.toOption, Option.bind_some] at h
+    simp only [Walk.seq, simple_scalar hs ctx lib f, he, bind, Except.bind]
+    exact hK u g r h
+
+mutual
+private theorem mS_sound
+    (resolves : ∀ s f r, tgt s f = Bool.true → chk (s :: r) f = .ok ())
+    (onW : Option MK → Option MK → Value → List Statement → List Statement → MK → MK)
+    (onWhile : CursorWhile.WhileHandler)
+    (hw : ∀ mb mc c body after mK bK cK K, OSim mb bK → OSim mc cK → Sim mK K →
+      Sim (onW mb mc c body after mK) (onWhile bK cK c body after K))
+    (mb mc : Option MK) (bK cK : Option Walk) (hb : OSim mb bK) (hc : OSim mc cK)
+    (s : Statement) (after : List Statement) (mK : MK) (K : Walk) (hK : Sim mK K) :
+    Sim (mS ctx tgt onW mb mc s after mK)
+      (CursorWhile.walkSWith ctx [`channel_head_idx] chk lib onWhile bK cK s after K) := by
+  cases s
+  case breakLoop =>
+    intro f g r h
+    simp only [mS] at h
+    cases hm : mb with
+    | none => rw [hm] at h; cases h
+    | some k =>
+      rw [hm] at h
+      obtain ⟨W, hW, hs⟩ := hb k hm
+      simp only [CursorWhile.walkSWith, hW]
+      exact hs f g r h
+  case continueLoop =>
+    intro f g r h
+    simp only [mS] at h
+    cases hm : mc with
+    | none => rw [hm] at h; cases h
+    | some k =>
+      rw [hm] at h
+      obtain ⟨W, hW, hs⟩ := hc k hm
+      simp only [CursorWhile.walkSWith, hW]
+      exact hs f g r h
+  case branch c y z =>
+    simp only [mS, CursorWhile.walkSWith]
+    split
+    · exact leafM_sound tgt chk resolves _ _
+    · split
+      · intro f g r h
+        dsimp only at h
+        simp only [Walk.cond, bind, Except.bind]
+        split at h
+        · rename_i he; rw [he]
+          exact mL_sound resolves onW onWhile hw mb mc bK cK hb hc y after mK K hK f g r h
+        · rename_i he; rw [he]
+          exact mL_sound resolves onW onWhile hw mb mc bK cK hb hc z after mK K hK f g r h
+        · cases h
+      · intro f g r h
+        dsimp only at h
+        split at h
+        · rename_i b he
+          cases ha : armRun ctx (if b then y else z) f with
+          | none => rw [ha] at h; cases h
+          | some u =>
+            rw [ha, Option.bind_some] at h
+            have hr := armRun_sound ctx lib _ f u ha
+            simp only [Walk.seq, stmtFx, Fx.cond, he, bind, Except.bind]
+            cases b <;> simp only [Bool.false_eq_true, ↓reduceIte, ite_true] at hr ⊢ <;>
+              rw [hr] <;> exact hK u g r h
+        · cases h
+  case whileLoop c body =>
+    simp only [mS, CursorWhile.walkSWith]
+    split
+    · exact hw mb mc c body after mK bK cK K hb hc hK
+    · intro f g r h; cases h
+  case loop bs it args body =>
+    simp only [mS, CursorWhile.walkSWith]
+    split
+    · exact leafM_sound tgt chk resolves _ _
+    · intro f g r h; cases h
+  all_goals
+    simp only [mS, CursorWhile.walkSWith]
+    split
+    · exact leafM_sound tgt chk resolves _ _
+    · split
+      · intro f g r h; cases h
+      · split
+        · rename_i hs
+          exact seq_sim ctx lib hs hK
+        · intro f g r h; cases h
+
+private theorem mL_sound
+    (resolves : ∀ s f r, tgt s f = Bool.true → chk (s :: r) f = .ok ())
+    (onW : Option MK → Option MK → Value → List Statement → List Statement → MK → MK)
+    (onWhile : CursorWhile.WhileHandler)
+    (hw : ∀ mb mc c body after mK bK cK K, OSim mb bK → OSim mc cK → Sim mK K →
+      Sim (onW mb mc c body after mK) (onWhile bK cK c body after K))
+    (mb mc : Option MK) (bK cK : Option Walk) (hb : OSim mb bK) (hc : OSim mc cK)
+    (l after : List Statement) (mK : MK) (K : Walk) (hK : Sim mK K) :
+    Sim (mL ctx tgt onW mb mc l after mK)
+      (CursorWhile.walkLWith ctx [`channel_head_idx] chk lib onWhile bK cK l after K) := by
+  cases l with
+  | nil => exact hK
+  | cons s ss =>
+    exact mS_sound resolves onW onWhile hw mb mc bK cK hb hc s (ss ++ after) _ _
+      (mL_sound resolves onW onWhile hw mb mc bK cK hb hc ss after mK K hK)
+end
+
+private theorem mW_sound (resolves : ∀ s f r, tgt s f = Bool.true → chk (s :: r) f = .ok ()) :
+    ∀ (fuel : Nat) mb mc c body after mK bK cK K, OSim mb bK → OSim mc cK → Sim mK K →
+    Sim (mW ctx tgt fuel mb mc c body after mK)
+      (CursorWhile.walkWhile ctx [`channel_head_idx] chk lib fuel bK cK c body after K)
+  | 0, mb, mc, c, body, after, mK, bK, cK, K, _, _, hK => by
+    intro f g r h
+    simp only [mW] at h
+    simp only [CursorWhile.walkWhile, Walk.cond, bind, Except.bind]
+    split at h
+    · rename_i he; rw [he]; exact hK f g r h
+    · cases h
+  | n + 1, mb, mc, c, body, after, mK, bK, cK, K, hb, hc, hK => by
+    have hl := mW_sound resolves n mb mc c body after mK bK cK K hb hc hK
+    intro f g r h
+    simp only [mW] at h
+    simp only [CursorWhile.walkWhile, Walk.cond, bind, Except.bind]
+    split at h
+    · rename_i he; rw [he]; exact hK f g r h
+    · rename_i he; rw [he]
+      exact mL_sound ctx tgt lib chk resolves (mW ctx tgt n) (CursorWhile.walkWhile ctx [`channel_head_idx] chk lib n)
+        (fun mb' mc' c' body' after' mK' bK' cK' K' hb' hc' hK' =>
+          mW_sound resolves n mb' mc' c' body' after' mK' bK' cK' K' hb' hc' hK')
+        (some mK) (some _) (some K) (some _)
+        (fun κ hκ => ⟨K, rfl, by cases hκ; exact hK⟩)
+        (fun κ hκ => ⟨_, rfl, by cases hκ; exact hl⟩)
+        body _ _ _ hl f g r h
+    · cases h
+end
+
+/-- A mirror result is the walk's own result. -/
+private theorem mirror_run (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (p : Scale.Cursor) (lib : Ops.Library)
+    (hp : p.pending = none) (hs : p.signals = [`channel_head_idx])
+    (tgt : Statement → Expr.Frame → Bool)
+    (resolves : ∀ s f r, tgt s f = Bool.true → checkWithPhase slot ctx layout p (s :: r) f = .ok ())
+    (σ : DistState) (g : Expr.Frame) (r : List Statement)
+    (h : mirror ctx tgt fuel (p.frame σ) p.todo = some (g, r)) :
+    (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (g, r) := by
+  simp only [walkWithPhase, hp, hs, LocalWord.writeback, Walk.seq, Fx.ok, bind, Except.bind]
+  exact mL_sound ctx tgt lib (checkWithPhase slot ctx layout p) resolves _ _
+    (fun mb mc c body after mK bK cK K hb hc hK => mW_sound ctx tgt lib _ resolves fuel mb mc c body after mK bK cK K hb hc hK)
+    none none none none (fun _ h => by cases h) (fun _ h => by cases h) p.todo [] _ _
+    (fun _ _ _ h => by cases h) _ g r h
 
 
 /-! ### Round 2, step 2.1: the other 31 senders reach the second warp barrier -/
