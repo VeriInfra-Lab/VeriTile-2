@@ -230,11 +230,11 @@ private def propS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) : State
   | .continueLoop => ⟨u, uni, Bool.true, Bool.false, some (if uni then u else [])⟩
   | .ret _ => ⟨u, uni, Bool.true, !uni, none⟩
   | .assign (.variable n) v =>
-    ⟨if uni && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && spec.groupId != some n && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .assign (.unpack ns) v =>
-    ⟨if uni && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && (match spec.groupId with | some g => !ns.contains g | none => Bool.true) && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false, Bool.false, none⟩
   | .update (.variable n) _ v =>
-    ⟨if uni && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, Bool.false, none⟩
+    ⟨if uni && spec.groupId != some n && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .annotate n _ _ => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => ⟨dropNames u [n], uni, Bool.false, Bool.false, none⟩
   | .branch c yes no =>
@@ -289,7 +289,7 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
           .error nonUniformCountRefusal
         else
           let idOk := match spec.groupId with
-            | some gid => match idV with | .ident n => gid == n | _ => Bool.false
+            | some gid => match idV with | .ident n => gid == n && u.contains gid | _ => Bool.false
             | none => groupUniformV spec u idV
           if idOk then .ok (u, uni, Bool.false)
           else .error invalidBarrierIdRefusal
@@ -299,11 +299,11 @@ def checkS (spec : BarrierGroupSpec) (u : List Name) (uni : Bool) :
   | .ret _ =>
     .error returnInCheckedBodyRefusal
   | .assign (.variable n) v =>
-    .ok (if uni && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false)
+    .ok (if uni && spec.groupId != some n && groupUniformV spec u v then addName u n else dropNames u [n], uni, Bool.false)
   | .assign (.unpack ns) v =>
-    .ok (if uni && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false)
+    .ok (if uni && (match spec.groupId with | some g => !ns.contains g | none => Bool.true) && groupUniformV spec u v then ns ++ u else dropNames u ns, uni, Bool.false)
   | .update (.variable n) _ v =>
-    .ok (if uni && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false)
+    .ok (if uni && spec.groupId != some n && u.contains n && groupUniformV spec u v then u else dropNames u [n], uni, Bool.false)
   | .annotate n _ _ => .ok (dropNames u [n], uni, Bool.false)
   | .invoke `T.ld (.pos _ :: .pos (.ident n) :: _) => .ok (dropNames u [n], uni, Bool.false)
   | .branch c yes no => do

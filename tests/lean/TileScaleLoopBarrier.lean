@@ -1215,6 +1215,27 @@ private def constIdUnderGroupCondBody : List Statement :=
   [.branch (.binary .eq (.ident `responsible_rank) (.integer 0))
     [.invoke `T.sync_threads [.pos (.integer 1), .pos (.ident `num_threads_per_rank)]] []]
 
+-- R6(c): reassigning the group-id name (`responsible_rank`) in the body before a named barrier
+-- (direct assignment or appended to `k25Outer` so the next round sees the rewritten `gid`).
+private def reassignedGidDirectBody : List Statement :=
+  [.assign (.variable `responsible_rank) (.ident `tx),
+   .invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]]
+
+private def reassignedGidConstBody : List Statement :=
+  [.assign (.variable `responsible_rank) (.integer 1),
+   .invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]]
+
+private def k25OuterReassignedGidBody : List Statement :=
+  [.whileLoop outerC (k25Outer ++ [.assign (.variable `responsible_rank) (.ident `tx)])]
+
+-- Same-round Mutation E guards: `continue` inside `.role` before a barrier (sets no `divBreak`,
+-- relies on `checkS .role` propagating `exitR` into `uni`).
+private def divForRoleContinueSyncBody : List Statement :=
+  [.loop [`i] `T.serial [.pos (.integer 4)] [.role (.integer 1) [.continueLoop], .invoke `T.sync_threads []]]
+
+private def divWhileRoleContinueSyncBody : List Statement :=
+  [.whileLoop (.boolean Bool.true) [.role (.integer 1) [.continueLoop], .invoke `T.sync_threads []]]
+
 #guard checkLoopBarriers defaultSpec divTxBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec divBreakBody == .error divergentBarrierRefusal
 #guard checkLoopBarriers defaultSpec divContBody == .error divergentBarrierRefusal
@@ -1250,6 +1271,13 @@ private def constIdUnderGroupCondBody : List Statement :=
 -- R6(b) guards (constant barrier id refused under group spec)
 #guard checkLoopBarriers k25SenderSpec constIdInGroupSpecBody == .error invalidBarrierIdRefusal
 #guard checkLoopBarriers k25SenderSpec constIdUnderGroupCondBody == .error invalidBarrierIdRefusal
+-- R6(c) guards (reassigned group-id name refused directly and across while-loop rounds)
+#guard checkLoopBarriers k25SenderSpec reassignedGidDirectBody == .error invalidBarrierIdRefusal
+#guard checkLoopBarriers k25SenderSpec reassignedGidConstBody == .error invalidBarrierIdRefusal
+#guard checkLoopBarriers k25SenderSpec k25OuterReassignedGidBody == .error invalidBarrierIdRefusal
+-- `checkS .role` exit-propagation guards (Mutation E: `continue` inside `.role` before barrier)
+#guard checkLoopBarriers defaultSpec divForRoleContinueSyncBody == .error divergentBarrierRefusal
+#guard checkLoopBarriers defaultSpec divWhileRoleContinueSyncBody == .error divergentBarrierRefusal
 
 -- Reading-level semantic refusals: NO `Run` on `execBarrierReading` itself can step a barrier for
 -- any divergent or malformed body (closes review F1-a, F1-b, R1a, R1b, R1c directly on the reading!).
@@ -1360,6 +1388,26 @@ theorem constIdInGroupSpec_no_reading_run (ctx : Exec.Context) (K : List Name) (
     (checkLoopBarriers_const_id_in_group_spec_refused k25SenderSpec `responsible_rank 1 (.integer 96) [] rfl rfl)
     s s' _ ex
 
+-- R6(c) reading-level refusals
+theorem reassignedGidDirect_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec reassignedGidDirectBody K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec reassignedGidDirectBody K invalidBarrierIdRefusal
+    (by decide +kernel) s s' _ ex
+
+theorem k25OuterReassignedGid_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx k25SenderSpec k25OuterReassignedGidBody K).toReading
+      s [.invoke `T.sync_threads [.pos (.ident `responsible_rank), .pos (.ident `num_threads_per_rank)]] s' ex :=
+  divergent_body_no_sync_run ctx k25SenderSpec k25OuterReassignedGidBody K invalidBarrierIdRefusal
+    (by decide +kernel) s s' _ ex
+
+-- `checkS .role` `continue` reading-level refusal (Mutation E)
+theorem divWhileRoleContinueSync_no_reading_run (ctx : Exec.Context) (K : List Name) (s s' : BarrierState) (ex : Exit) :
+    ¬ Run (execBarrierReading ctx defaultSpec divWhileRoleContinueSyncBody K).toReading
+      s [.invoke `T.sync_threads []] s' ex :=
+  divergent_body_no_sync_run ctx defaultSpec divWhileRoleContinueSyncBody K divergentBarrierRefusal
+    (by decide +kernel) s s' [] ex
+
 /-! ## 4. Axiom audit -/
 
 #axiomsClean VeriTile.TileLang.Scale.LoopBarrier.barrierExecStep_of_execStmt
@@ -1400,5 +1448,8 @@ theorem constIdInGroupSpec_no_reading_run (ctx : Exec.Context) (K : List Name) (
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileSyncThenRoleBreak_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterRoleBreak_no_reading_run
 #axiomsClean VeriTile.Tests.TileScaleLoopBarrier.constIdInGroupSpec_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.reassignedGidDirect_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.k25OuterReassignedGid_no_reading_run
+#axiomsClean VeriTile.Tests.TileScaleLoopBarrier.divWhileRoleContinueSync_no_reading_run
 
 end VeriTile.Tests.TileScaleLoopBarrier
