@@ -316,10 +316,10 @@ private theorem memExtSenderEnterChunk_ok (S : MemExtRingSchema) (routed : List 
   by_cases h1 : b * S.chunk < routed.length
   · rw [if_pos h1]
     by_cases h2 : S.ringCap < (b + 1) * S.chunk
-    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = true := by
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = Bool.true := by
         simp [repairedExtVariant, h2]
       rw [if_pos h2b]; exact h2
-    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = false := by
+    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = Bool.false := by
         simp [repairedExtVariant, h2]
       rw [if_neg (by simp [h2b])]
       by_cases h3 : 0 < S.numFields <;> simp [h3]
@@ -650,24 +650,6 @@ private theorem memExtRingLaunch_step_sim (S : MemExtRingSchema)
 
 /-- Reverse single-step simulation: a step on `s₂` (`.of .nat 0` control memory) transfers 1-to-1
 back to a step on `s₁` (raw `.of .int 0` control memory) under the exact same `MemExtSimInv`! -/
-private theorem memExtSenderEnterChunk_ok (S : MemExtRingSchema) (routed : List (Fin S.numTokens)) (b : Nat) :
-    match memExtSenderEnterChunk S repairedExtVariant routed b with
-    | .sWaitHead _ b' => S.ringCap < (b' + 1) * S.chunk
-    | .rExt _ => False
-    | _ => True := by
-  unfold memExtSenderEnterChunk
-  by_cases h1 : b * S.chunk < routed.length
-  · rw [if_pos h1]
-    by_cases h2 : S.ringCap < (b + 1) * S.chunk
-    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = true := by
-        simp [repairedExtVariant, h2]
-      rw [if_pos h2b]; exact h2
-    · have h2b : (repairedExtVariant.roomWait && decide (S.ringCap < (b + 1) * S.chunk)) = false := by
-        simp [repairedExtVariant, h2]
-      rw [if_neg (by simp [h2b])]
-      by_cases h3 : 0 < S.numFields <;> simp [h3]
-  · rw [if_neg h1]; trivial
-
 private theorem memExtRingLaunch_step_sim_bwd (S : MemExtRingSchema)
     (hSlotNotCtrl : ∀ c s d slot fld, ¬ IsExtCtrlAddrPred (S.slotAddr c s d slot fld))
     {s₁ s₂ s₂' : Config (MemExtPC S.numTokens)} {ch : Choice}
@@ -1054,7 +1036,7 @@ theorem rowMajorSHCachedDispatch_intZeroSim_run_fwd (E : ExtendedDispatchParams)
     memExtRingLaunch_intZeroSim_run_fwd (memExtK26Schema E) (memExtK26Schema_slot_not_ctrl E)
       (intZeroSim_mapState_sh E.numRanks E.numTokens hSim) hRun0
   have hRun2 := renameLaunchAddrs_run_fwd φ (memRoutedExtCachedDispatchLaunch E repairedExtVariant) rfl hRun20
-  have hInitEq : φ.mapConfig ((memExtRingLaunch (memExtK26Schema E) repairedExtVariant).initial
+  have hInitEq : φ.mapConfig ((memRoutedExtCachedDispatchLaunch E repairedExtVariant).initial
       ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₂)) =
       (rowMajorSHCachedDispatchLaunch E repairedExtVariant).initial σ₂ := by
     have hMapInit : φ.mapState ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₂) = σ₂ := by
@@ -1118,7 +1100,7 @@ theorem rowMajorSHCachedDispatch_intZeroSim_run_bwd (E : ExtendedDispatchParams)
     memExtRingLaunch_intZeroSim_run_bwd (memExtK26Schema E) (memExtK26Schema_slot_not_ctrl E)
       (intZeroSim_mapState_sh E.numRanks E.numTokens hSim) hRun0
   have hRun1 := renameLaunchAddrs_run_fwd φ (memRoutedExtCachedDispatchLaunch E repairedExtVariant) rfl hRun10
-  have hInitEq : φ.mapConfig ((memExtRingLaunch (memExtK26Schema E) repairedExtVariant).initial
+  have hInitEq : φ.mapConfig ((memRoutedExtCachedDispatchLaunch E repairedExtVariant).initial
       ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₁)) =
       (rowMajorSHCachedDispatchLaunch E repairedExtVariant).initial σ₁ := by
     have hMapInit : φ.mapState ((sendHeadToRowMajorEquiv E.numRanks E.numTokens).symm.mapState σ₁) = σ₁ := by
@@ -1258,7 +1240,7 @@ def waitGeZeroLaunch (p : Addr) : Launch WaitZeroPC where
 /-- UNSIGNED (Single-change negative control for §5 item 1(i)). A launch emitting `.wait (.word p) .ge 0`
 **completes** on `.of .nat 0`, whereas on raw `.of .int 0` (even though `IntZeroSim` holds!) it
 **hangs** (`¬ Completes`), demonstrating why K26's `¬ cmp.holds 0 n` invariant is essential! -/
-theorem neg_intZeroSim_waitGeZero_not_completes (p : Addr) (σ₀ : DistState) :
+theorem neg_intZeroSim_waitGeZero_not_completes (p : Addr) (hp : p.space = .global 0) (σ₀ : DistState) :
     Completes (waitGeZeroLaunch p) (σ₀.putCell p (.of .nat 0)) ∧
     ¬ Completes (waitGeZeroLaunch p) (σ₀.putCell p (.of .int 0)) := by
   constructor
@@ -1278,11 +1260,11 @@ theorem neg_intZeroSim_waitGeZero_not_completes (p : Addr) (σ₀ : DistState) :
       have hRaw := step.fire hAt
         (fun x hx => by simp at hx; subst hx; exact agent_within_self _)
         (FireGroup.cons
-          (fun k q m hm => by simp [e, Event.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, L, waitGeZeroLaunch])
+          (fun k q m hm => by simp [e, Event.accesses] at hm; obtain ⟨rfl, rfl, rfl⟩ := hm; simp [AccessibleAt, Accessible, hp, L, waitGeZeroLaunch])
           (fun _ _ _ _ ⟨t, hP, _⟩ => by simp [Transfer.pending, s1, s0, Launch.initial, Machine.trace, Occurrence.event?] at hP)
           (by simp [PendingFence, PendingArrival, e, s1, s0, Launch.initial])
           (Fire.wait (.rank 0) (.word p) .ge 0 (.atomic .sys .acquire) 0
-            (by simp [Machine.count?, s1, s0, Launch.initial, DistState.putCell, MemCell.readAs, MemCell.of])
+            (by simp [Machine.count?, s1, s0, Launch.initial, DistState.cell_putCell, MemCell.readAs, MemCell.of])
             (by simp [Cmp.holds]))
           (FireGroup.nil _))
       simpa [s2, s1, s0, e] using hRaw
@@ -1902,20 +1884,18 @@ private theorem k24Int32Inv_run (N C : Nat) (σ₀ : DistState) {sched : Schedul
     | cons hSt _ ih => exact ih (k24Int32Inv_step N C σ₀ hI hSt)
   exact hGo hRun (k24Int32Inv_init N C σ₀)
 
-private theorem k24IdleSegment_sound (a : Agent) : (idleSegment a).FootprintSound where
-  frame σ σ' hRun p _ := by
-    simp only [idleSegment, Option.some.injEq] at hRun
-    subst hRun; rfl
-  reads_determine _ _ _ := rfl
-  confined σ σ' hRun := by
-    simp only [idleSegment, Option.some.injEq] at hRun
-    subst hRun
-    refine ⟨⟨σ.view a, ?_⟩, fun _ _ _ => rfl⟩
-    cases a with
-    | rank _ => rfl
-    | cta c => exact (DistState.setBlock_block σ c.rank c.pid).symm
-    | group c g => exact (DistState.setSubView_subView σ (.group c g)).symm
-    | thread c g t => exact (DistState.setSubView_subView σ (.thread c g t)).symm
+private theorem k24IdleSegment_sound (a : Agent) : (idleSegment a).FootprintSound := by
+  constructor
+  · intro s s' h p _
+    cases h; rfl
+  · intro s s' h
+    cases h
+    exact ⟨⟨s.view a, (s.setView_view a).symm⟩, fun _ _ _ => rfl⟩
+  · intro s t _ localEq
+    refine ⟨rfl, rfl, ?_⟩
+    intro u h
+    cases h
+    exact ⟨t, rfl, fun _ hp => False.elim hp, localEq⟩
 
 theorem k24Int32OptionA_soundLaunch (N C : Nat) :
     SoundLaunch (k24Int32OptionALaunch N C) where
