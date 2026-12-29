@@ -61,9 +61,10 @@ open VeriTile.Dist VeriTile.Dist.Primitive
 open VeriTile.Bench.DeepEP.ReachWrap VeriTile.Bench.DeepEP.UnrollScopedReach
 open VeriTile.Bench.TileScaleTutorials.T05.References
 open private lowerStmt lowerBody lowerPlace queryFrame from VeriTile.TileLang.Scale.ThreadLaunch
-open private checkedNat evalScalarInt evalStaticDim scaleTensorsAt extractLaunchParams from VeriTile.TileLang.Scale.Args
+open private checkedNat evalScalarInt evalStaticDim scaleTensorsAt extractLaunchParams validateArgs from VeriTile.TileLang.Scale.Args
 open private binary int32 signed intOf integer lookupView assign negate from VeriTile.TileLang.DSL.Expr
 open private wordAt from VeriTile.TileLang.Scale.Cursor
+open private scaleArg? from VeriTile.TileLang.DSL.Accepted
 
 /-! ## 1. AST Specialization, Symmetric Heap, Signal Layout, Actors, and Roster -/
 
@@ -205,6 +206,14 @@ private theorem k11Roster_phase {r : Nat} (hr : r < 3) :
     k11Roster (k11Phase r) = some (k11RosterMembers r) := by
   simp [k11Roster, k11Phase_eq, hr]
 
+private theorem k11Phase_bump_accesses (r : Nat) (op : SignalOp) (n : Nat) (m : Dist.Mode) :
+    (Event.bump ⟨k11Phase r, op, n, m⟩).accesses = [] := by
+  simp [Event.accesses, Bump.accesses, k11Phase_eq]
+
+private theorem k11Phase_wait_accesses (r : Nat) (cmp : Cmp) (n : Nat) (m : Dist.Mode) :
+    (Event.wait (k11Phase r) cmp n m).accesses = [] := by
+  simp [Event.accesses, k11Phase_eq]
+
 /-- Per-thread `ScaleArgs` extracted directly from `p` via `ScaleArgs.ofProgram`. -/
 def k11ArgsOf (p : Program) (r tx : Nat) : Option ScaleArgs :=
   (ScaleArgs.ofProgram p r 3 [0] [tx, 0, 0] k11Symm
@@ -336,15 +345,15 @@ private theorem k11Args_valid_sym {r tx : Nat} (hr : r < 3) (htx : tx < 128) :
     unfold int32Limit; decide
   have h6 : ([128, 1, 1] : List Nat).all (fun n => decide (0 < n && n < int32Limit)) = Bool.true := by
     unfold int32Limit; decide
-  have h7 : decide ([`symm_flag, `pid] : List Name).Nodup = Bool.true := by decide
   have h8 : (!isLoweringName `pid) = Bool.true := by decide
   have h9 : Expr.inBounds [0] [1] = Bool.true := by decide
   unfold ScaleArgs.valid k11Args
   dsimp only
   rw [h1, h2, h3, h4, h5, h6, h9]
   simp only [List.all_cons, List.all_nil, List.map_cons, List.map_nil, List.cons_append,
-    List.nil_append, ScaleArgs.isRegionEntry, beq_self_eq_true, h7, h8, Bool.and_true, Bool.true_and]
-  decide
+    List.nil_append, List.length_cons, List.length_nil, ScaleArgs.isRegionEntry,
+    beq_self_eq_true, h8, Bool.and_true, Bool.true_and]
+  rfl
 
 private theorem k11Args_agent (r tx : Nat) :
     (k11Args r tx).threadAgent = k11Actor r tx := by
@@ -402,8 +411,8 @@ private theorem k11Args_ofProgram_of {p : Program}
               simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hs
               rcases hs with ⟨rfl, hb, rfl, rfl, rfl⟩
               rw [hb]
-              change (ScaleArgs.validateArgs (k11Args r.val tx.val)).toOption = some (k11Args r.val tx.val)
-              unfold ScaleArgs.validateArgs
+              change (validateArgs (k11Args r.val tx.val)).toOption = some (k11Args r.val tx.val)
+              unfold validateArgs
               rw [if_pos (k11Args_valid_sym r.isLt tx.isLt)]
               rfl
 
@@ -515,7 +524,7 @@ private structure K11BodyProps (p : Program) (sc smW smS : String) (rv : Nat) : 
 
 private theorem k11Spec_bodyProps :
     K11BodyProps k11Spec "sys" "acquire" "release" 0 :=
-  ⟨rfl, by decide, rfl, rfl, rfl, rfl, rfl, by decide⟩
+  ⟨rfl, by decide +kernel, rfl, rfl, rfl, rfl, rfl, by decide +kernel⟩
 
 /-- Lexical bindings at start cursor (before prelude assignments). -/
 def k11Names0 (r : Nat) : List (Name × Expr.Scalar) :=
@@ -745,9 +754,10 @@ private theorem lowerBody_k11 (sc smW smS : String) (rv : Nat) {r tx : Nat}
         .assign (.variable `tx) (.integer tx) ::
         [k11Branch1 sc smW smS, k11Branch2 sc smW smS rv, k11SyncStmt]) := by
     unfold lowerBody; simp only [hdecT, hstep3, bind, Except.bind, pure, Except.pure]
+  dsimp only [a] at hdecR hstep2
   unfold k11BodyTemplate k11LoweredBody lowerBody
-  simp only [hdecR, bind, Except.bind]
-  exact hstep2 ▸ rfl
+  rw [hdecR, hstep2]
+  rfl
 
 private theorem k11Args_toExecFrame {r tx : Nat} (hr : r < 3) (htx : tx < 128)
     {σ : DistState} (hnum : σ.numRanks = 3) :
@@ -835,6 +845,7 @@ private theorem k11_wordAt_symm_flag {names : List (Name × Expr.Scalar)} {r : N
   have hsub : Expr.subscripts ((mkK11Cursor names todo).frame (.single default))
       [.atIndex (.ident idxVar)] = .ok [.point (Int.ofNat idxVal)] :=
     subscripts_singleton_int (eval_var_ok (f := (mkK11Cursor names todo).frame (.single default)) hidx)
+  simp only [mkK11Cursor] at hsub
   have hsel : (Expr.Region.mk (flagAddr r 0) (Expr.denseAxes [3]) .int Bool.false).select
       [.point (Int.ofNat idxVal)] = .ok ⟨flagAddr r idxVal, [], .int, Bool.false⟩ := by
     have hlt' : (0 : Int) ≤ (idxVal : Int) ∧ (idxVal : Int) < 3 := by omega
@@ -858,14 +869,15 @@ private theorem k11_memCell_symm_flag {names : List (Name × Expr.Scalar)} {r : 
   have hsub : Expr.subscripts ((mkK11Cursor names todo).frame (.single default))
       [.atIndex (.ident idxVar)] = .ok [.point (Int.ofNat idxVal)] :=
     subscripts_singleton_int (eval_var_ok (f := (mkK11Cursor names todo).frame (.single default)) hidx)
+  simp only [mkK11Cursor] at hsub
   have hsel : (Expr.Region.mk (flagAddr r 0) (Expr.denseAxes [3]) .int Bool.false).select
       [.point (Int.ofNat idxVal)] = .ok ⟨flagAddr r idxVal, [], .int, Bool.false⟩ := by
     have hlt' : (0 : Int) ≤ (idxVal : Int) ∧ (idxVal : Int) < 3 := by omega
     simp [Expr.Region.select, Expr.denseAxes, flagAddr, Int.ofNat_eq_natCast, hlt'.1, hlt'.2,
       bind, Except.bind, pure, Except.pure]
   simp only [mkK11Cursor, List.isEmpty_cons, Bool.not_false, Params.indicesNames, Params.valueNames,
-    hbase, List.append_nil, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hsym, hsub, hsel,
-    bind, Except.bind, pure, Except.pure]
+    hbase, List.append_nil, List.isEmpty_nil, Bool.and_self, beq_self_eq_true,
+    ↓reduceIte, hsym, hsub, hsel, bind, Except.bind, pure, Except.pure]
 
 private theorem k11_resolveWait1 {sc smW : String} {wm : CudaMode}
     (hwm : Comm.waitMode sc smW = some wm)
@@ -907,20 +919,7 @@ private theorem k11_resolveWait1 {sc smW : String} {wm : CudaMode}
       .ok (.integer 0) := eval_int_ok _ (by omega)
   have hthr : WaitCut.threshold .eq 0 = .ok (.eq, 0) := by
     unfold WaitCut.threshold; simp
-  have hsigOk : (TileSignature.binds ⟨[`value, `expected, `peer, `scope, `semantics], 2, 5⟩ [
-      .pos (.index `symm_flag [.atIndex (.ident `rank)]),
-      .pos (.integer 0),
-      .keyword `peer (.ident `tx),
-      .keyword `scope (.string sc),
-      .keyword `semantics (.string smW)] &&
-      (([.pos (.index `symm_flag [.atIndex (.ident `rank)]),
-         .pos (.integer 0),
-         .keyword `peer (.ident `tx),
-         .keyword `scope (.string sc),
-         .keyword `semantics (.string smW)] : List Argument).drop 3).all
-        (fun | .keyword .. => Bool.true | _ => Bool.false)) = Bool.true := by
-    simp [TileSignature.binds]
-  simp only [k11Wait1Stmt, hsigOk, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+  simp only [k11Wait1Stmt, bind, Except.bind, pure, Except.pure]
   change (do
     let (scope, sem) ← WaitCut.strings (k11Names1 r tx) .eq (some (.string sc)) (some (.string smW))
     let .integer e ← Expr.eval ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (.integer 0)
@@ -936,14 +935,14 @@ private theorem k11_resolveWait1 {sc smW : String} {wm : CudaMode}
       | throw "unsupported wait scope or semantics"
     return (Next.emitGroup ⟨k11Actor r tx, e, .noValue⟩ [] fun _ => Except.ok (mkK11Cursor (k11Names1 r tx) rest))) = _
   rw [hstr]; simp only [bind, Except.bind]
-  rw [hev0]; simp only [bind, Except.bind]
-  rw [hthr]; simp only [bind, Except.bind]
-  rw [hw]; simp only [bind, Except.bind, beq_self_eq_true, Bool.not_false, Bool.and_self, ↓reduceIte]
-  rw [hpe]; simp only [bind, Except.bind]
+  rw [hev0]; dsimp only
+  rw [hthr]; dsimp only
+  rw [hw]; simp only [beq_self_eq_true, Bool.not_false, Bool.and_self, ↓reduceIte]
+  rw [hpe]; dsimp only
   have hne1 : (some (Int.ofNat tx) == some (-1)) = Bool.false := by
     simp only [beq_eq_false_iff_ne, ne_eq, Option.some.injEq, Int.ofNat_eq_natCast]; omega
   rw [hne1]; simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hpeer]; simp only [bind, Except.bind, hsig, ↓reduceIte]
+  rw [hpeer]; simp only [hsig, ↓reduceIte]
   rw [hlw]; rfl
 
 private theorem k11_resolveSt1 {sc smS : String} {sm : Dist.Mode}
@@ -996,10 +995,10 @@ private theorem k11_resolveSt1 {sc smS : String} {sm : Dist.Mode}
       | throw "unsupported st order or scope"
     return (Next.emitGroup ⟨k11Actor r tx, e, .store cell⟩ [] fun _ => Except.ok (mkK11Cursor (k11Names1 r tx) rest))) = _
   rw [hmc]; simp only [bind, Except.bind]
-  rw [hpe]; simp only [bind, Except.bind]
-  rw [hpeer]; simp only [bind, Except.bind]
-  rw [hev1]; simp only [bind, Except.bind]
-  rw [hcell]; simp only [bind, Except.bind]
+  rw [hpe]; dsimp only
+  rw [hpeer]; dsimp only
+  rw [hev1]; dsimp only
+  rw [hcell]; dsimp only
   rw [hsrc, hsm (k11Actor r tx) (flagAddr tx r)]; rfl
 
 private theorem k11_resolveWait2 {sc smW : String} {wm : CudaMode}
@@ -1031,18 +1030,7 @@ private theorem k11_resolveWait2 {sc smW : String} {wm : CudaMode}
       .ok (.integer 1) := eval_int_ok _ (by omega)
   have hthr : WaitCut.threshold .eq 1 = .ok (.eq, 1) := by
     unfold WaitCut.threshold; simp
-  have hsigOk : (TileSignature.binds ⟨[`value, `expected, `peer, `scope, `semantics], 2, 5⟩ [
-      .pos (.index `symm_flag [.atIndex (.ident `tx)]),
-      .pos (.integer 1),
-      .keyword `scope (.string sc),
-      .keyword `semantics (.string smW)] &&
-      (([.pos (.index `symm_flag [.atIndex (.ident `tx)]),
-         .pos (.integer 1),
-         .keyword `scope (.string sc),
-         .keyword `semantics (.string smW)] : List Argument).drop 3).all
-        (fun | .keyword .. => Bool.true | _ => Bool.false)) = Bool.true := by
-    simp [TileSignature.binds]
-  simp only [k11Wait2Stmt, hsigOk, ↓reduceIte]
+  simp only [k11Wait2Stmt]
   change (do
     let (scope, sem) ← WaitCut.strings (k11Names1 r tx) .eq (some (.string sc)) (some (.string smW))
     let .integer e ← Expr.eval ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (.integer 1)
@@ -1058,12 +1046,36 @@ private theorem k11_resolveWait2 {sc smW : String} {wm : CudaMode}
       | throw "unsupported wait scope or semantics"
     return (Next.emitGroup ⟨k11Actor r tx, e, .noValue⟩ [] fun _ => Except.ok (mkK11Cursor (k11Names1 r tx) rest))) = _
   rw [hstr]; simp only [bind, Except.bind]
-  rw [hev1]; simp only [bind, Except.bind]
-  rw [hthr]; simp only [bind, Except.bind]
-  rw [hw]; simp only [bind, Except.bind, beq_self_eq_true, Bool.not_false, Bool.and_self, ↓reduceIte]
-  simp only [Scale.Cursor.peArg, bind, Except.bind, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-  rw [hpeer]; simp only [bind, Except.bind, hsig, ↓reduceIte]
+  rw [hev1]; dsimp only
+  rw [hthr]; dsimp only
+  rw [hw]; simp only [beq_self_eq_true, Bool.not_false, Bool.and_self, ↓reduceIte]
+  simp only [Scale.Cursor.peArg, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  rw [hpeer]; simp only [hsig, ↓reduceIte]
   rw [hlw]; rfl
+
+private theorem resolveSt_signal_eq {q : Scale.Cursor} {a : Agent} {args : List Argument}
+    {value : Value} {sc smS : String} {peE : Option Value}
+    {r' : Expr.Region} {pe : Option Int} {p : Addr} {v : Expr.Scalar} {cell : MemCell}
+    {e : Event} {n : Name} {cs : List Index}
+    (hsig : TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ args = Bool.true)
+    (h0 : scaleArg? args `dst 0 = some (.index n cs))
+    (h1 : scaleArg? args `value 1 = some value)
+    (h2 : scaleArg? args `scope 2 = some (.string sc))
+    (h3 : scaleArg? args `sem 3 = some (.string smS))
+    (h4 : MemCut.naLiteral (scaleArg? args `na 4) = Bool.true)
+    (h5 : scaleArg? args `dst_pe 5 = peE)
+    (hvn : (Params.valueNames value).isEmpty = Bool.true)
+    (hmc : q.memCell (.index n cs) = .ok r')
+    (hpe : q.peArg peE = .ok pe)
+    (hpeer : MemCut.peer a q.names r'.base pe = .ok p)
+    (hsq : q.signals.contains n = Bool.true)
+    (hev : Expr.eval (q.frame (.single default)) value = .ok v)
+    (hcell : MemCut.signalCell v = .ok cell)
+    (hsm : Mem.lower (MemCut.sourceOf q.names) .st sc smS (MemCut.args a p) = some (.lanes [[e]])) :
+    q.resolveSt a args = .ok (.emitGroup ⟨a, e, .store cell⟩ [] (fun _ => .ok q)) := by
+  unfold Scale.Cursor.resolveSt
+  simp only [hsig, h0, h1, h2, h3, h4, h5, hvn, hmc, hpe, hpeer, hsq, hev, hcell, hsm,
+    Option.getD, ↓reduceIte, bind, Except.bind, pure, Except.pure]
 
 private theorem k11_resolveSt2 {sc smS : String} {sm : Dist.Mode}
     (hsm : ∀ a p, Mem.lower .tileScale71e7145 .st sc smS (MemCut.args a p) =
@@ -1075,47 +1087,25 @@ private theorem k11_resolveSt2 {sc smS : String} {sm : Dist.Mode}
       .ok (.emitGroup
         ⟨k11Actor r tx, .access .store (flagAddr r tx) sm, .store (.of .nat rv)⟩
         [] (fun _ => .ok (mkK11Cursor (k11Names1 r tx) rest))) := by
-  unfold Scale.Cursor.resolveCut Scale.Cursor.resolveSt
+  unfold Scale.Cursor.resolveCut k11St2Stmt
   have hsym : (k11Names1 r tx).lookup `symm_flag =
       some (.region ⟨flagAddr r 0, Expr.denseAxes [3], .int, Bool.false⟩) := rfl
   have htxLk : (k11Names1 r tx).lookup `tx = some (.integer (Int.ofNat tx)) := rfl
-  have hmc := k11_memCell_symm_flag (todo := rest) rfl hsym htxLk htx
   have hpe : (mkK11Cursor (k11Names1 r tx) rest).peArg (some (.neg (.integer 1))) =
       .ok (some (-1)) := by
     unfold Scale.Cursor.peArg
-    have hev := eval_neg_int_ok ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (n := 1) (by decide)
+    have hev := eval_neg_int_ok ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (n := 1) (by omega)
     have hbase : Params.valueNames (.neg (.integer 1)) = [] := rfl
     simp [hbase, hev, bind, Except.bind, pure, Except.pure]
-  have hpeer : MemCut.peer (k11Actor r tx) (k11Names1 r tx) (flagAddr r tx) (some (-1)) =
-      .ok (flagAddr r tx) := by
-    simp [MemCut.peer, flagAddr, k11Actor, Agent.rankOf]
-  have hev : Expr.eval ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (.integer rv) =
-      .ok (.integer (Int.ofNat rv)) := eval_int_ok _ hrv
-  have hcell : MemCut.signalCell (.integer (Int.ofNat rv)) = .ok (.of .nat rv) :=
-    k11_signalCell_nat hrv
-  have hsrc : MemCut.sourceOf (k11Names1 r tx) = .tileScale71e7145 := rfl
-  have hsigOk : TileSignature.binds ⟨[`dst, `value, `scope, `sem, `na, `dst_pe], 2, 6⟩ [
-      .pos (.index `symm_flag [.atIndex (.ident `tx)]),
-      .pos (.integer rv),
-      .keyword `scope (.string sc),
-      .keyword `sem (.string smS),
-      .keyword `dst_pe (.neg (.integer 1))] = Bool.true := by
-    simp [TileSignature.binds]
-  simp only [k11St2Stmt, hsigOk, ↓reduceIte]
-  change (do
-    let r' ← (mkK11Cursor (k11Names1 r tx) rest).memCell (.index `symm_flag [.atIndex (.ident `tx)])
-    let p ← MemCut.peer (k11Actor r tx) (k11Names1 r tx) r'.base
-      (← (mkK11Cursor (k11Names1 r tx) rest).peArg (some (.neg (.integer 1))))
-    let cell ← MemCut.signalCell (← Expr.eval ((mkK11Cursor (k11Names1 r tx) rest).frame (.single default)) (.integer rv))
-    let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf (k11Names1 r tx)) .st sc smS (MemCut.args (k11Actor r tx) p)
-      | throw "unsupported st order or scope"
-    return (Next.emitGroup ⟨k11Actor r tx, e, .store cell⟩ [] fun _ => Except.ok (mkK11Cursor (k11Names1 r tx) rest))) = _
-  rw [hmc]; simp only [bind, Except.bind]
-  rw [hpe]; simp only [bind, Except.bind]
-  rw [hpeer]; simp only [bind, Except.bind]
-  rw [hev]; simp only [bind, Except.bind]
-  rw [hcell]; simp only [bind, Except.bind]
-  rw [hsrc, hsm (k11Actor r tx) (flagAddr r tx)]; rfl
+  exact resolveSt_signal_eq
+    (by simp [TileSignature.binds]) rfl rfl rfl rfl rfl rfl rfl
+    (k11_memCell_symm_flag (todo := rest) rfl hsym htxLk htx)
+    hpe
+    (by simp [MemCut.peer, flagAddr, k11Actor, Agent.rankOf])
+    rfl
+    (eval_int_ok _ hrv)
+    (k11_signalCell_nat hrv)
+    (hsm (k11Actor r tx) (flagAddr r tx))
 
 private theorem k11_resolveSync0 (r tx : Nat) :
     (mkK11Cursor (k11Names1 r tx) []).resolveCut k11SyncStmt (k11Actor r tx) k11SignalRegion =
@@ -1130,7 +1120,7 @@ private theorem k11_resolveSync0 (r tx : Nat) :
     simpa [SyncCut.half, k11Phase] using SyncCut.blockEvent_eq (c := ⟨r, [0]⟩) (g := tx / 32) (t := tx)
       (threads := 128) 0 (by decide)
   simp only [mkK11Cursor, hth, hph, hbe, bind, Except.bind, pure, Except.pure,
-    Scale.Cursor.barrierNext, k11NamesArr, k11SyncStmt]
+    Scale.Cursor.barrierNext, k11NamesArr]
   rfl
 
 private theorem k11_resolveSync1 (r tx : Nat) :
@@ -1189,6 +1179,14 @@ def k11ExpectedNext (M : K11ModeSpec) (r tx : Nat) : Fin 7 → Next (Except Stri
       (fun _ => .ok (k11PC M.sc M.smW M.smS M.rv r tx ⟨6, by decide⟩))
   | ⟨6, _⟩ => .finish
 
+private theorem walkS_invoke_site_true (ctx : Worker) (sigs : List Name)
+    (chk : List Statement → Expr.Frame → Except String Unit)
+    (n : Name) (args : List Argument) (tail : List Statement) (next : Scale.Walk) (lib : Ops.Library)
+    (h : Scale.Cursor.site sigs (.invoke n args) = Bool.true) :
+    Scale.Nested.walkS ctx sigs chk (.invoke n args) tail next lib =
+      .leaf (chk (.invoke n args :: tail)) (.invoke n args :: tail) := by
+  simp [Scale.Nested.walkS, Scale.Nested.plain, h]
+
 /-- Exact segment and `next` behavior for every K11 state `st : Fin 7` (for active `tx < 3` at all
 `st`, and for inactive `3 ≤ tx < 128` at `st ∈ {0, 5, 6}`). Every K11 segment has empty reads,
 empty writes, leaves memory unchanged, and emits `k11ExpectedNext M r tx st` independently of `σ`. -/
@@ -1232,12 +1230,10 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
     · intro σ
       rw [hsegEq]
       obtain ⟨fOut, restOut, hrun, hmem, _, _, _⟩ := hwalk σ
-      simp only [Scale.Nested.program, Scale.Walk.fx, Exec.Fx.segment]
+      simp only [Scale.Nested.program, Scale.Walk.fx, Exec.Fx.segment, Functor.map, Except.map]
       have hff : { (cur.frame (.single default)) with memory := σ } = cur.frame σ := rfl
-      rw [hff]
-      show (Prod.fst <$> (Scale.Nested.walk a.worker a.signalRegion cur lib).run (cur.frame σ)).toOption = some σ
-      rw [hrun]
-      exact congrArg some hmem
+      rw [hff, hrun]
+      simp only [Except.toOption, Option.map, hmem]
     · intro σ
       rw [hsegEq]
       obtain ⟨_, _, _, _, hreads, _, _⟩ := hwalk σ
@@ -1283,14 +1279,14 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
       rw [Exec.stmtsFx.eq_def]; exact Set.empty_union _
     refine ⟨?_, ?_, ?_⟩
     · unfold Scale.Nested.walk; rw [if_neg (by rw [hflat]; decide)]
-      unfold Scale.Nested.flat Scale.Cursor.checkedEffect
-      dsimp only
-      rw [hfxNil]; dsimp only
-      rw [hcut]; rfl
+      simp only [Scale.Nested.flat, Scale.Cursor.checkedEffect, Exec.Fx.seq, Exec.Fx.cond,
+        Exec.Fx.ok, Functor.map, Except.map, bind, Except.bind, hfxNil, hcut]
     · unfold Scale.Nested.walk; rw [if_neg (by rw [hflat]; decide)]
-      exact hfxR
+      simp only [Scale.Nested.flat, Scale.Cursor.checkedEffect, Exec.Fx.seq, Exec.Fx.cond,
+        Exec.Fx.ok, hfxNil, hfxR, hcut, Set.empty_union, Set.union_empty]
     · unfold Scale.Nested.walk; rw [if_neg (by rw [hflat]; decide)]
-      exact hfxW
+      simp only [Scale.Nested.flat, Scale.Cursor.checkedEffect, Exec.Fx.seq, Exec.Fx.cond,
+        Exec.Fx.ok, hfxNil, hfxW, hcut, Set.empty_union, Set.union_empty]
   fin_cases st
   · -- st = 0: prelude assignments + branch1 (+ branch2 if tx ≥ 3)
     dsimp only [Fin.zero_eta, Fin.mk_one, Fin.reduceFinMk] at cur hreach ⊢
@@ -1304,8 +1300,8 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
       unfold Scale.Nested.walk; rw [if_pos hnest]; rfl
     rw [hw0]
     let f0 := cur.frame σ
-    let f1 := { f0 with names := (MemCut.ranksName, .integer 3) :: f0.names }
-    let f2 := { f1 with names := (SyncCut.threadsName, .integer 128) :: f1.names }
+    let f1 := { f0 with names := (MemCut.ranksName, .integer (Int.ofNat 3)) :: f0.names }
+    let f2 := { f1 with names := (SyncCut.threadsName, .integer (Int.ofNat 128)) :: f1.names }
     let f3 := { f2 with names := (`rank, .integer (Int.ofNat r.val)) :: f2.names }
     let f4 := { f3 with names := (`tx, .integer (Int.ofNat tx.val)) :: f3.names }
     have hf4Names : f4.names = k11Names1 r.val tx.val := rfl
@@ -1314,18 +1310,18 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
     have hfx2 := k11_assign_var_fx a.worker lib (x := SyncCut.threadsName) (n := 128) (by omega) f1 (by change SyncCut.threadsName ∉ k11Fixed; decide) rfl
     have hfx3 := k11_assign_var_fx a.worker lib (x := `rank) (n := r.val) (by have := r.isLt; omega) f2 (by change `rank ∉ k11Fixed; decide) rfl
     have hfx4 := k11_assign_var_fx a.worker lib (x := `tx) (n := tx.val) (by have := tx.isLt; omega) f3 (by change `tx ∉ k11Fixed; decide) rfl
+    dsimp only [f1, f2, f3, f4] at hfx2 hfx3 hfx4
     have hcond : Expr.eval f4 (.binary .lt (.ident `tx) (.integer 3)) =
         .ok (.boolean (decide ((Int.ofNat tx.val) < 3))) :=
       eval_lt_ok (eval_var_ok (by rw [hf4Names]; rfl)) (eval_int_ok f4 (by omega))
     have hcondR : Expr.evalReads f4 (.binary .lt (.ident `tx) (.integer 3)) = ∅ := by
       rw [evalReads_lt, evalReads_ident, evalReads_int, Set.union_empty]
+    dsimp only [f1, f2, f3, f4] at hcond hcondR
     have hcondRef : (Params.valueRefs (.binary .lt (.ident `tx) (.integer 3))).any [`symm_flag].contains = Bool.false := rfl
     have hsiteB1 : Scale.Cursor.site [`symm_flag] (k11Branch1 M.sc M.smW M.smS) = Bool.false := rfl
     have hsiteB2 : Scale.Cursor.site [`symm_flag] (k11Branch2 M.sc M.smW M.smS M.rv) = Bool.false := rfl
-    have hnestB1 : Macro.anyNestedList (Scale.Cursor.site [`symm_flag])
-        [k11Wait1Stmt M.sc M.smW, k11St1Stmt M.sc M.smS] = Bool.true := rfl
-    have hnestB2 : Macro.anyNestedList (Scale.Cursor.site [`symm_flag])
-        [k11Wait2Stmt M.sc M.smW, k11St2Stmt M.sc M.smS M.rv] = Bool.true := rfl
+    have hnestW1 : Macro.anyNested (Scale.Cursor.site [`symm_flag]) (k11Wait1Stmt M.sc M.smW) = Bool.true := rfl
+    have hnestW2 : Macro.anyNested (Scale.Cursor.site [`symm_flag]) (k11Wait2Stmt M.sc M.smW) = Bool.true := rfl
     have hsiteW1 : Scale.Cursor.site [`symm_flag] (k11Wait1Stmt M.sc M.smW) = Bool.true := rfl
     have hsiteSy : Scale.Cursor.site [`symm_flag] k11SyncStmt = Bool.true := rfl
     by_cases htx3 : tx.val < 3
@@ -1344,50 +1340,50 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
           [k11Wait1Stmt M.sc M.smW, k11St1Stmt M.sc M.smS,
            k11Branch2 M.sc M.smW M.smS M.rv, k11SyncStmt] f4 = .ok () := by
         unfold Scale.Nested.check; rw [hcut1]; rfl
+      dsimp only [f1, f2, f3, f4, k11Wait1Stmt] at hchk1
       refine ⟨f4, [k11Wait1Stmt M.sc M.smW, k11St1Stmt M.sc M.smS,
         k11Branch2 M.sc M.smW M.smS M.rv, k11SyncStmt], ?_, hf4Mem, ?_, ?_, hcut1⟩
       · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hsiteW1, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
-          bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append]
-        change (match (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).run f0 with | _ => _) = _
-        rw [hfx1.1]; change (match (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).run f1 with | _ => _) = _
-        rw [hfx2.1]; change (match (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).run f2 with | _ => _) = _
-        rw [hfx3.1]; change (match (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).run f3 with | _ => _) = _
-        rw [hfx4.1]; change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).run f4 = _
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecT, hchk1,
-          bind, Except.bind, pure, Except.pure]
-      · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
+          bind, Except.bind, List.cons_append, List.nil_append]
+        rw [hfx1.1]; dsimp only
+        rw [hfx2.1]; dsimp only
+        rw [hfx3.1]; dsimp only
+        rw [hfx4.1]; dsimp only
+        simp only [Scale.Walk.cond, hcond, hdecT, bind, Except.bind]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              (k11Wait1Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW1]
+        simp only [Scale.Walk.leaf, hchk1, Functor.map, Except.map]; rfl
+      · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok,
+          Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hsiteW1, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
           List.cons_append, List.nil_append, Set.empty_union]
-        change (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).reads f0 ∪ _ = ∅
-        rw [hfx1.1, hfx1.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).reads f1 ∪ _ = ∅
-        rw [hfx2.1, hfx2.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).reads f2 ∪ _ = ∅
-        rw [hfx3.1, hfx3.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).reads f3 ∪ _ = ∅
-        rw [hfx4.1, hfx4.2.1, Set.empty_union]
-        change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).reads f4 = ∅
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hcondR, hdecT, Set.empty_union]
-      · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
+        rw [hfx1.2.1, hfx1.1, Set.empty_union]; dsimp only
+        rw [hfx2.2.1, hfx2.1, Set.empty_union]; dsimp only
+        rw [hfx3.2.1, hfx3.1, Set.empty_union]; dsimp only
+        rw [hfx4.2.1, hfx4.1, Set.empty_union]; dsimp only
+        simp only [Scale.Walk.cond, Scale.Walk.fx, Exec.Fx.cond, hcond, hcondR, hdecT, Set.empty_union]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              (k11Wait1Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW1]
+        simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchk1, Set.empty_union]
+      · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok,
+          Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hsiteW1, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
           List.cons_append, List.nil_append, Set.empty_union]
-        change (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).writes f0 ∪ _ = ∅
-        rw [hfx1.1, hfx1.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).writes f1 ∪ _ = ∅
-        rw [hfx2.1, hfx2.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).writes f2 ∪ _ = ∅
-        rw [hfx3.1, hfx3.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).writes f3 ∪ _ = ∅
-        rw [hfx4.1, hfx4.2.2, Set.empty_union]
-        change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).writes f4 = ∅
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecT, Set.empty_union]
+        rw [hfx1.2.2, hfx1.1, Set.empty_union]; dsimp only
+        rw [hfx2.2.2, hfx2.1, Set.empty_union]; dsimp only
+        rw [hfx3.2.2, hfx3.1, Set.empty_union]; dsimp only
+        rw [hfx4.2.2, hfx4.1, Set.empty_union]; dsimp only
+        simp only [Scale.Walk.cond, Scale.Walk.fx, Exec.Fx.cond, hcond, hdecT]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              (k11Wait1Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW1]
+        simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchk1, Set.empty_union]
     · -- Inactive thread (`3 ≤ tx < 128`): splices both branches to `[]`, stops at `k11SyncStmt`
       have hdecF : decide ((Int.ofNat tx.val) < 3) = Bool.false := by
         rw [Int.ofNat_eq_natCast]; exact decide_eq_false (by omega)
@@ -1399,49 +1395,49 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
         exact k11_resolveSync0 r.val tx.val
       have hchkS : Scale.Nested.check a.worker a.signalRegion cur [k11SyncStmt] f4 = .ok () := by
         unfold Scale.Nested.check; rw [hcutS]; rfl
+      dsimp only [f1, f2, f3, f4, k11SyncStmt] at hchkS
       refine ⟨f4, [k11SyncStmt], ?_, hf4Mem, ?_, ?_, hcutS⟩
       · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, k11Branch2, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hnestB2, hsiteSy, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, hnestW2, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
-          bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append]
-        change (match (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).run f0 with | _ => _) = _
-        rw [hfx1.1]; change (match (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).run f1 with | _ => _) = _
-        rw [hfx2.1]; change (match (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).run f2 with | _ => _) = _
-        rw [hfx3.1]; change (match (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).run f3 with | _ => _) = _
-        rw [hfx4.1]; change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).run f4 = _
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecF, hchkS,
-          bind, Except.bind, pure, Except.pure]
-      · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
+          bind, Except.bind, List.cons_append, List.nil_append]
+        rw [hfx1.1]; dsimp only
+        rw [hfx2.1]; dsimp only
+        rw [hfx3.1]; dsimp only
+        rw [hfx4.1]; dsimp only
+        simp only [Scale.Walk.cond, hcond, hdecF, bind, Except.bind]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              k11SyncStmt _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteSy]
+        simp only [Scale.Walk.leaf, hchkS, Functor.map, Except.map]; rfl
+      · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok,
+          Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, k11Branch2, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hnestB2, hsiteSy, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, hnestW2, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
           List.cons_append, List.nil_append, Set.empty_union]
-        change (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).reads f0 ∪ _ = ∅
-        rw [hfx1.1, hfx1.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).reads f1 ∪ _ = ∅
-        rw [hfx2.1, hfx2.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).reads f2 ∪ _ = ∅
-        rw [hfx3.1, hfx3.2.1, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).reads f3 ∪ _ = ∅
-        rw [hfx4.1, hfx4.2.1, Set.empty_union]
-        change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).reads f4 = ∅
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hcondR, hdecF, Set.empty_union]
-      · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
+        rw [hfx1.2.1, hfx1.1, Set.empty_union]; dsimp only
+        rw [hfx2.2.1, hfx2.1, Set.empty_union]; dsimp only
+        rw [hfx3.2.1, hfx3.1, Set.empty_union]; dsimp only
+        rw [hfx4.2.1, hfx4.1, Set.empty_union]; dsimp only
+        simp only [Scale.Walk.cond, Scale.Walk.fx, Exec.Fx.cond, hcond, hcondR, hdecF, Set.empty_union]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              k11SyncStmt _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteSy]
+        simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchkS, Set.empty_union]
+      · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok,
+          Scale.Nested.walkL, Scale.Nested.walkS,
           Scale.Nested.plain, k11LoweredBody, k11Branch1, k11Branch2, MemCut.declareRanks, SyncCut.declareThreads,
-          Scale.Cursor.site, hcondRef, hnestB1, hnestB2, hsiteSy, Macro.anyNested, Macro.anyNestedList,
+          Scale.Cursor.site, hcondRef, hnestW1, hnestW2, Macro.anyNested, Macro.anyNestedList,
           Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
           List.cons_append, List.nil_append, Set.empty_union]
-        change (Exec.stmtFx a.worker (MemCut.declareRanks 3) lib).writes f0 ∪ _ = ∅
-        rw [hfx1.1, hfx1.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (SyncCut.declareThreads 128) lib).writes f1 ∪ _ = ∅
-        rw [hfx2.1, hfx2.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `rank) (.integer r.val)) lib).writes f2 ∪ _ = ∅
-        rw [hfx3.1, hfx3.2.2, Set.empty_union]
-        change (Exec.stmtFx a.worker (.assign (.variable `tx) (.integer tx.val)) lib).writes f3 ∪ _ = ∅
-        rw [hfx4.1, hfx4.2.2, Set.empty_union]
-        change (Scale.Walk.cond (Expr.eval · _) (Expr.evalReads · _) _).writes f4 = ∅
-        simp only [Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecF, Set.empty_union]
+        rw [hfx1.2.2, hfx1.1, Set.empty_union]; dsimp only
+        rw [hfx2.2.2, hfx2.1, Set.empty_union]; dsimp only
+        rw [hfx3.2.2, hfx3.1, Set.empty_union]; dsimp only
+        rw [hfx4.2.2, hfx4.1, Set.empty_union]; dsimp only
+        simp only [Scale.Walk.cond, Scale.Walk.fx, Exec.Fx.cond, hcond, hdecF]
+        rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+              k11SyncStmt _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteSy]
+        simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchkS, Set.empty_union]
   · -- st = 1 (active only): flat segment at `k11St1Stmt`
     dsimp only [Fin.zero_eta, Fin.mk_one, Fin.reduceFinMk] at cur hreach ⊢
     have htx3 : tx.val < 3 := by rcases hreach with h | h | h | h <;> first | exact h | omega
@@ -1482,27 +1478,40 @@ private theorem k11_step_eval {p : Program} {M : K11ModeSpec}
     have hchk2 : Scale.Nested.check a.worker a.signalRegion cur
         [k11Wait2Stmt M.sc M.smW, k11St2Stmt M.sc M.smS M.rv, k11SyncStmt] f0 = .ok () := by
       unfold Scale.Nested.check; rw [hcut2]; rfl
+    dsimp only [f0, k11Wait2Stmt] at hcond hcondR hchk2
     have hcondRef : (Params.valueRefs (.binary .lt (.ident `tx) (.integer 3))).any [`symm_flag].contains = Bool.false := rfl
-    have hnestB2 : Macro.anyNestedList (Scale.Cursor.site [`symm_flag])
-        [k11Wait2Stmt M.sc M.smW, k11St2Stmt M.sc M.smS M.rv] = Bool.true := rfl
+    have hnestW2 : Macro.anyNested (Scale.Cursor.site [`symm_flag]) (k11Wait2Stmt M.sc M.smW) = Bool.true := rfl
     have hsiteW2 : Scale.Cursor.site [`symm_flag] (k11Wait2Stmt M.sc M.smW) = Bool.true := rfl
     refine ⟨f0, [k11Wait2Stmt M.sc M.smW, k11St2Stmt M.sc M.smS M.rv, k11SyncStmt],
       ?_, rfl, ?_, ?_, hcut2⟩
     · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
-        Scale.Nested.plain, k11Branch2, Scale.Cursor.site, hcondRef, hnestB2, hsiteW2,
+        k11Branch2, Scale.Cursor.site, hcondRef, hnestW2,
+        Macro.anyNestedList,
         Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
-        Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecT, hchk2,
-        bind, Except.bind, pure, Except.pure, List.cons_append, List.nil_append]
-    · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
-        Scale.Nested.plain, k11Branch2, Scale.Cursor.site, hcondRef, hnestB2, hsiteW2,
+        Scale.Walk.cond, hcond, hdecT, bind, Except.bind, List.cons_append, List.nil_append]
+      rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+            (k11Wait2Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW2]
+      simp only [Scale.Walk.leaf, hchk2, Functor.map, Except.map]; rfl
+    · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok, Exec.Fx.cond,
+        Scale.Nested.walkL, Scale.Nested.walkS,
+        k11Branch2, Scale.Cursor.site, hcondRef, hnestW2,
+        Macro.anyNestedList,
         Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
-        Scale.Walk.cond, Scale.Walk.leaf, hcond, hcondR, hdecT,
+        Scale.Walk.cond, hcond, hcondR, hdecT,
         List.cons_append, List.nil_append, Set.empty_union]
-    · simp only [Scale.Walk.seq, LocalWord.writeback, Exec.Fx.ok, Scale.Nested.walkL, Scale.Nested.walkS,
-        Scale.Nested.plain, k11Branch2, Scale.Cursor.site, hcondRef, hnestB2, hsiteW2,
+      rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+            (k11Wait2Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW2]
+      simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchk2, Set.empty_union]
+    · simp only [Scale.Walk.seq, Scale.Walk.fx, Exec.Fx.seq, LocalWord.writeback, Exec.Fx.ok, Exec.Fx.cond,
+        Scale.Nested.walkL, Scale.Nested.walkS,
+        k11Branch2, Scale.Cursor.site, hcondRef, hnestW2,
+        Macro.anyNestedList,
         Bool.false_eq_true, ↓reduceIte, Bool.or_false, Bool.true_or,
-        Scale.Walk.cond, Scale.Walk.leaf, hcond, hdecT,
+        Scale.Walk.cond, hcond, hdecT,
         List.cons_append, List.nil_append, Set.empty_union]
+      rw [show Scale.Nested.walkS a.worker [`symm_flag] (Scale.Nested.check a.worker a.signalRegion cur)
+            (k11Wait2Stmt M.sc M.smW) _ _ lib = _ from walkS_invoke_site_true _ _ _ _ _ _ _ _ hsiteW2]
+      simp only [Scale.Walk.leaf, Exec.Fx.cond, Exec.Fx.ok, hchk2, Set.empty_union]
   · -- st = 3 (active only): flat segment at `k11St2Stmt`
     dsimp only [Fin.zero_eta, Fin.mk_one, Fin.reduceFinMk] at cur hreach ⊢
     have htx3 : tx.val < 3 := by rcases hreach with h | h | h | h <;> first | exact h | omega
@@ -1733,20 +1742,21 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
               by_cases h6 : (inv.stage r tx).1 = 6
               · simp only [h6, ↓reduceIte, k11ExpectedNext, Next.cursor, k11CursorOfStage]
                 rfl
-              · simp only [h6, ↓reduceIte, k11CursorOfStage, hlt7]
+              · simp only [h6, ↓reduceIte, k11CursorOfStage, hlt7, dite_true]
             · have hne : k11Actor r.val tx.val ≠ k11Actor r0.val tx0.val := by
                 intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
                 exact hrt ⟨Fin.ext h1, Fin.ext h2⟩
               simp only [hrt, ↓reduceIte, Function.update_of_ne hne]
               exact inv.pc_in r tx
           pc_out := fun a ha => by
+            dsimp only
             rw [Function.update_of_ne (ha r0 tx0)]
             exact inv.pc_out a ha
           trace_in := fun r tx => by
             have htr : (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace = s.trace := by
               simp [Machine.trace, Occurrence.event?]
-            change s.trace.filter _ = _
-            rw [inv.trace_in r tx]
+            change (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace.filter _ = _
+            rw [htr, inv.trace_in r tx]
             dsimp only [newStage]
             by_cases hrt : r = r0 ∧ tx = tx0
             · rcases hrt with ⟨rfl, rfl⟩
@@ -1758,14 +1768,15 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
           trace_out := fun a ha => by
             have htr : (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace = s.trace := by
               simp [Machine.trace, Occurrence.event?]
-            change s.trace.filter _ = _
+            change (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace.filter _ = _
+            rw [htr]
             exact inv.trace_out a ha
           hist_access := fun o ho => by
             simp only [List.mem_append, List.mem_singleton] at ho
             rcases ho with ho | rfl
             · exact inv.hist_access o ho
-            · exact ⟨fun _ _ _ heq => by cases heq; exact ⟨hsegR, hsegW⟩,
-                fun _ _ _ h => by cases h, fun _ _ h => by cases h⟩
+            · exact ⟨fun _ _ _ heq => (by cases heq; exact ⟨hsegR, hsegW⟩),
+                fun _ _ _ h => (by cases h), fun _ _ h => (by cases h)⟩
         }⟩
     · cases hpc0
   | fire atPC owned events =>
@@ -1799,7 +1810,7 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                 (inv.stage r0 tx0).1 = 3 ∨ (inv.stage r0 tx0).1 = 4 ∨ (inv.stage r0 tx0).1 = 5 := by omega
             rcases this with h | h | h | h | h | h <;>
               (simp only [h, k11ExpectedNext, k11NextStage, k11ActorTrace, htx, ↓reduceIte,
-                and_false, List.mem_cons, List.not_mem_nil, or_false];
+                List.mem_cons, List.not_mem_nil, or_false];
                refine ⟨_, _, rfl, by simp⟩)
           · rcases hreach6 with h | h | h
             · exact absurd h htx
@@ -1814,9 +1825,10 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
         simp only [Next.cursor, Option.some.injEq, VeriTile.Dist.Cursor.waiting.injEq] at hpc0
         rcases hpc0 with ⟨rfl, rfl, rfl⟩
         cases events with
-        | cons _ _ _ fire0 rest0 =>
+        | @cons _ _ mem0 pend0 _ _ _ _ _ _ _ fire0 rest0 =>
           cases rest0 with
           | nil =>
+            let final : Machine := ⟨mem0, s.history ++ [.issued (k11Actor r0.val tx0.val) ⟨k11Actor r0.val tx0.val, e0, d0⟩], pend0⟩
             have hpend : final.pending = [] := by
               cases fire0 with
               | initiate =>
@@ -1824,7 +1836,7 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                 split at heMem <;> simp at heMem
               | _ => exact inv.pending_nil
             have hhist : final.history = s.history ++ [.issued (k11Actor r0.val tx0.val) ⟨k11Actor r0.val tx0.val, e0, d0⟩] := rfl
-            let nst := k11NextStage tx0.val (inv.stage r0 tx0.val).1
+            let nst := k11NextStage tx0.val (inv.stage r0 tx0).1
             have hnst7 : nst < 7 := by unfold nst k11NextStage; split <;> omega
             let newStage : Fin 3 → Fin 128 → Nat × Bool := fun r tx =>
               if r = r0 ∧ tx = tx0 then (nst, Bool.false) else inv.stage r tx
@@ -1847,7 +1859,8 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                 dsimp only [newStage]
                 by_cases hrt : r = r0 ∧ tx = tx0
                 · rcases hrt with ⟨rfl, rfl⟩
-                  simp only [and_self, ↓reduceIte, Function.update_self, k11CursorOfStage, hnst7]
+                  simp only [and_self, ↓reduceIte, Function.update_self, k11CursorOfStage, hnst7,
+                    dite_true, Bool.false_eq_true]
                   rfl
                 · have hne : k11Actor r.val tx.val ≠ k11Actor r0.val tx0.val := by
                     intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
@@ -1855,6 +1868,7 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                   simp only [hrt, ↓reduceIte, Function.update_of_ne hne]
                   exact inv.pc_in r tx
               pc_out := fun a ha => by
+                dsimp only
                 rw [Function.update_of_ne (ha r0 tx0)]
                 exact inv.pc_out a ha
               trace_in := fun r tx => by
@@ -1874,7 +1888,7 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                     intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
                     exact hrt ⟨Fin.ext h1.symm, Fin.ext h2.symm⟩
                   simp only [hrt, ↓reduceIte, List.filter_cons, decide_eq_false hne,
-                    List.filter_nil, List.append_nil]
+                    Bool.false_eq_true, List.filter_nil, List.append_nil]
                   exact inv.trace_in r tx
               trace_out := fun a ha => by
                 have htr : final.trace = s.trace ++ [(k11Actor r0.val tx0.val, e0)] := by
@@ -1882,15 +1896,16 @@ private theorem k11BaseInv_step {p : Program} {M : K11ModeSpec}
                 change final.trace.filter _ = _
                 have hne : k11Actor r0.val tx0.val ≠ a := (ha r0 tx0).symm
                 rw [htr, List.filter_append, List.filter_cons, decide_eq_false hne,
-                  List.filter_nil, List.append_nil]
+                  List.filter_nil]
+                simp only [Bool.false_eq_true, ↓reduceIte, List.append_nil]
                 exact inv.trace_out a ha
               hist_access := fun o ho => by
                 rw [hhist] at ho
                 simp only [List.mem_append, List.mem_singleton] at ho
                 rcases ho with ho | rfl
                 · exact inv.hist_access o ho
-                · exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h,
-                    fun _ _ heq => by cases heq; exact ⟨r0, tx0, rfl, rfl, heMem⟩⟩
+                · exact ⟨fun _ _ _ h => (by cases h), fun _ _ _ h => (by cases h),
+                    fun _ _ heq => (by cases heq; exact ⟨r0, tx0, rfl, rfl, heMem⟩)⟩
             }⟩
       · cases hpc0
     · cases hpc0
@@ -1963,8 +1978,9 @@ private theorem k11_rosters_of {p : Program} {M : K11ModeSpec}
              (k11Actor r.val tx.val, Event.bump ⟨k11Phase r.val, .add, 1, .atomic .cta .release⟩)]
             (k11Actor r.val tx.val) (k11Phase r.val) = 1 := by
           simp [Trace.arrivals, Event.bump?]
-        exact ⟨mem_k11RosterMembers tx.isLt, rfl, by rw [harr]; omega,
-          by rw [harr, k11RosterMembers_len]; omega⟩
+        exact ⟨mem_k11RosterMembers tx.isLt, rfl,
+          by dsimp only [List.take, List.getElem_cons_succ, List.getElem_cons_zero]; rw [harr]; omega,
+          by dsimp only [List.take, List.getElem_cons_succ, List.getElem_cons_zero]; rw [harr, k11RosterMembers_len]⟩
     · simp only [k11ActorTrace, htx, ↓reduceIte, List.length_cons, List.length_nil] at hi ⊢
       have hi' : i = 0 ∨ i = 1 := by omega
       rcases hi' with rfl | rfl
@@ -1985,8 +2001,9 @@ private theorem k11_rosters_of {p : Program} {M : K11ModeSpec}
             [(k11Actor r.val tx.val, Event.bump ⟨k11Phase r.val, .add, 1, .atomic .cta .release⟩)]
             (k11Actor r.val tx.val) (k11Phase r.val) = 1 := by
           simp [Trace.arrivals, Event.bump?]
-        exact ⟨mem_k11RosterMembers tx.isLt, rfl, by rw [harr]; omega,
-          by rw [harr, k11RosterMembers_len]; omega⟩
+        exact ⟨mem_k11RosterMembers tx.isLt, rfl,
+          by dsimp only [List.take, List.getElem_cons_succ, List.getElem_cons_zero]; rw [harr]; omega,
+          by dsimp only [List.take, List.getElem_cons_succ, List.getElem_cons_zero]; rw [harr, k11RosterMembers_len]⟩
   · push Not at hIn
     rw [inv.trace_out a hIn]
     exact RosterDiscipline.of_quiet (fun _ h => by cases h)
@@ -2006,13 +2023,11 @@ private theorem k11_unrollStarts_of {p : Program} {M : K11ModeSpec}
   rw [hst] at hstart; injection hstart with hpc; subst hpc
   have hth : k11ThreadsOf p (k11Args r.val tx.val).threadAgent = some (k11Args r.val tx.val) := by
     rw [k11Args_agent]; exact k11Threads_eq_of hof r tx
-  refine ⟨(k11Args r.val tx.val).worker, (k11Args r.val tx.val).signalRegion,
+  refine ⟨?_, (k11Args r.val tx.val).worker, (k11Args r.val tx.val).signalRegion,
     Ops.threadLibraryAt (k11Args r.val tx.val).worker.mode (k11Args r.val tx.val).worker.support
       (k11Args r.val tx.val).worker.rounding k11Plan,
-    k11Args_agent r.val tx.val, ?_,
-    contractsSoundAt_threadLibraryAt _ _, thread_allocsScoped _ _ _, ?_⟩
-  · rw [← k11Args_agent r.val tx.val]
-    exact Scale.Nested.threadLaunchAt_program hth
+    ?_, k11Args_agent r.val tx.val,
+    contractsSoundAt_threadLibraryAt _ _, thread_allocsScoped _ _ _⟩
   · intro q hq
     injection hq with hq'; subst hq'
     intro m reg hm
@@ -2021,9 +2036,9 @@ private theorem k11_unrollStarts_of {p : Program} {M : K11ModeSpec}
     rcases hm with ⟨_, h⟩ | ⟨_, h⟩
     · cases h
     · cases h
-      intro x hx
-      have hsp := (Expr.mem_cells_space hx)
-      simp [flagAddr, k11Actor, Accessible, Agent.rankOf, hsp]
+      exact ViewName.visible_global _ _ _ _
+  · rw [← k11Args_agent r.val tx.val]
+    exact Scale.Nested.threadLaunchAt_program hth
 
 theorem k11_soundLaunch_of {p : Program} {M : K11ModeSpec}
     (hof : ∀ (r : Fin 3) (tx : Fin 128), k11ArgsOf p r.val tx.val = some (k11Args r.val tx.val))
@@ -2041,7 +2056,7 @@ theorem k11_soundLaunch_of {p : Program} {M : K11ModeSpec}
         subst hcta; rfl
       · push Not at hIn
         rw [k11_start_none_of hof w hIn] at hs; simp at hs)
-    (fun a h t k hr => Or.inr (unroll_groups hus a h t k hr))
+    (fun a h t k hr => (unroll_groups hus a h t k hr).1)
     (unroll_ownActor hus)
     (k11_rosters_of hof hbp w)
 
@@ -2065,7 +2080,7 @@ private theorem k11Base_drf (w : CellWrites) (init : DistState) :
       cases k <;> cases m <;> simp [Occurrence.access] at hacc
     | delivered a t st => exact absurd rfl (hdel a t st)
     | issued a em =>
-      obtain ⟨r, tx, rfl, rfl, htr⟩ := hiss a em rfl
+      obtain ⟨r, tx, rfl, _, htr⟩ := hiss a em rfl
       simp only [Occurrence.access] at hacc
       by_cases htx : tx.val < 3
       · simp only [k11ActorTrace, htx, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false,
@@ -2079,11 +2094,13 @@ private theorem k11Base_drf (w : CellWrites) (init : DistState) :
           exact Or.inl hacc.2.2
         · simp only [Event.accesses, List.mem_singleton, Prod.mk.injEq] at hacc
           exact Or.inr hacc.2.2
-        · simp [Event.accesses, Bump.accesses, k11Phase] at hacc
-        · simp [Event.accesses, Bump.accesses, k11Phase] at hacc
+        · rw [k11Phase_bump_accesses] at hacc; cases hacc
+        · rw [k11Phase_wait_accesses] at hacc; cases hacc
       · simp only [k11ActorTrace, htx, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false,
           Prod.mk.injEq] at htr
-        rcases htr with ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] at hacc <;> simp [Event.accesses, Bump.accesses, k11Phase] at hacc
+        rcases htr with ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] at hacc
+        · rw [k11Phase_bump_accesses] at hacc; cases hacc
+        · rw [k11Phase_wait_accesses] at hacc; cases hacc
   have hm1 := hmode x k1 m1 (List.mem_of_getElem? hi) hacc1
   have hm2 := hmode y k2 m2 (List.mem_of_getElem? hj) hacc2
   rcases hm1 with rfl | rfl <;> rcases hm2 with rfl | rfl <;>
@@ -2105,49 +2122,49 @@ private structure K11FlagInv (rv : Nat) (hrv : rv < 2147483648)
     let sc := (stage dst ⟨src.val, by omega⟩).1
     -- Phase A: producer has not stored 1 yet (sp ≤ 1)
     (sp ≤ 1 → sc ≤ 2 ∧ s.mem.cell (flagAddr dst.val src.val) = .of .nat 0 ∧
-      ∀ k o, s.history[k]? = some o → ∀ kind mode, o.access (flagAddr dst.val src.val) kind mode →
+      ∀ (k : Nat) (o : Occurrence), s.history[k]? = some o → ∀ kind mode, o.access (flagAddr dst.val src.val) kind mode →
         kind.writes = Bool.false) ∧
     -- Phase B: producer stored 1, consumer has not reset yet (2 ≤ sp ∧ sc ≤ 3)
     (2 ≤ sp → sc ≤ 3 → s.mem.cell (flagAddr dst.val src.val) = .of .nat 1 ∧
-      ∃ iRel,
-        s.history[iRel]? = some (.issued (k11Actor src.val dst.val)
+      ∃ (iRel : Nat),
+        s.history[iRel]? = some (Occurrence.issued (k11Actor src.val dst.val)
           ⟨k11Actor src.val dst.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release),
            .store (.of .nat 1)⟩) ∧
-        (∀ k o, iRel < k → s.history[k]? = some o → ∀ kind mode,
+        (∀ (k : Nat) (o : Occurrence), iRel < k → s.history[k]? = some o → ∀ kind mode,
           o.access (flagAddr dst.val src.val) kind mode → kind.writes = Bool.false) ∧
-        (sc = 3 → ∃ iAcq, iRel < iAcq ∧
-          s.history[iAcq]? = some (.issued (k11Actor dst.val src.val)
+        (sc = 3 → ∃ (iAcq : Nat), iRel < iAcq ∧
+          s.history[iAcq]? = some (Occurrence.issued (k11Actor dst.val src.val)
             ⟨k11Actor dst.val src.val, .wait (.word (flagAddr dst.val src.val)) .eq 1 (.atomic .sys .acquire),
              .noValue⟩) ∧
-          ∀ k o, iRel < k → k < iAcq → s.history[k]? = some o → ∀ kind mode,
+          ∀ (k : Nat) (o : Occurrence), iRel < k → k < iAcq → s.history[k]? = some o → ∀ kind mode,
             o.access (flagAddr dst.val src.val) kind mode → kind.writes = Bool.false)) ∧
     -- Phase C: consumer has reset flag to `rv` (4 ≤ sc)
     (4 ≤ sc → s.mem.cell (flagAddr dst.val src.val) = .of .nat rv ∧
-      ∃ iRel iAcq iRst, iRel < iAcq ∧ iAcq < iRst ∧
-        s.history[iRel]? = some (.issued (k11Actor src.val dst.val)
+      ∃ (iRel iAcq iRst : Nat), iRel < iAcq ∧ iAcq < iRst ∧
+        s.history[iRel]? = some (Occurrence.issued (k11Actor src.val dst.val)
           ⟨k11Actor src.val dst.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release),
            .store (.of .nat 1)⟩) ∧
-        s.history[iAcq]? = some (.issued (k11Actor dst.val src.val)
+        s.history[iAcq]? = some (Occurrence.issued (k11Actor dst.val src.val)
           ⟨k11Actor dst.val src.val, .wait (.word (flagAddr dst.val src.val)) .eq 1 (.atomic .sys .acquire),
            .noValue⟩) ∧
-        s.history[iRst]? = some (.issued (k11Actor dst.val src.val)
+        s.history[iRst]? = some (Occurrence.issued (k11Actor dst.val src.val)
           ⟨k11Actor dst.val src.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release),
            .store (.of .nat rv)⟩) ∧
-        ∀ k o, iRel < k → k < iAcq → s.history[k]? = some o → ∀ kind mode,
+        ∀ (k : Nat) (o : Occurrence), iRel < k → k < iAcq → s.history[k]? = some o → ∀ kind mode,
           o.access (flagAddr dst.val src.val) kind mode → kind.writes = Bool.false)
   sync_arr : ∀ (r : Fin 3) (tx : Fin 128),
     5 ≤ (stage r tx).1 →
-    ∃ iArr,
-      s.history[iArr]? = some (.issued (k11Actor r.val tx.val)
+    ∃ (iArr : Nat),
+      s.history[iArr]? = some (Occurrence.issued (k11Actor r.val tx.val)
         ⟨k11Actor r.val tx.val, .bump ⟨k11Phase r.val, .add, 1, .atomic .cta .release⟩, .noValue⟩) ∧
-      (tx.val < 3 → ∀ k o, s.history[k]? = some o →
-        o = .issued (k11Actor r.val tx.val)
+      (tx.val < 3 → ∀ (k : Nat) (o : Occurrence), s.history[k]? = some o →
+        o = Occurrence.issued (k11Actor r.val tx.val)
           ⟨k11Actor r.val tx.val, .access .store (flagAddr r.val tx.val) (.atomic .sys .release),
            .store (.of .nat rv)⟩ → k < iArr)
   sync_exit : ∀ (r : Fin 3) (tx : Fin 128),
     6 ≤ (stage r tx).1 →
-    ∃ iExit,
-      s.history[iExit]? = some (.issued (k11Actor r.val tx.val)
+    ∃ (iExit : Nat),
+      s.history[iExit]? = some (Occurrence.issued (k11Actor r.val tx.val)
         ⟨k11Actor r.val tx.val, .wait (k11Phase r.val) .ge 128 (.atomic .cta .acquire), .noValue⟩)
 
 private theorem getElem?_append_left {α : Type} {xs ys : List α} {i : Nat} {a : α}
@@ -2163,11 +2180,11 @@ private def k11FlagInv_init {p : Program} {rv : Nat} (hrv : rv < 2147483648)
     K11FlagInv rv hrv ((k11BaseLaunchOf p w).initial init) where
   toK11BaseInv := k11BaseInv_init (M := k11SysMode rv hrv) hof hbp w init
   flag_cell dst src :=
-    ⟨fun _ => ⟨by omega, hfresh dst src, fun k o hk => by simp [Launch.initial] at hk⟩,
-     fun h => by omega,
-     fun h => by omega⟩
-  sync_arr _ _ h := by omega
-  sync_exit _ _ h := by omega
+    ⟨fun _ => ⟨by dsimp only [k11BaseInv_init]; omega, hfresh dst src, fun k o hk => by simp [Launch.initial] at hk⟩,
+     fun h => by dsimp only [k11BaseInv_init] at h; omega,
+     fun h => by dsimp only [k11BaseInv_init] at h; omega⟩
+  sync_arr _ _ h := by dsimp only [k11BaseInv_init] at h; omega
+  sync_exit _ _ h := by dsimp only [k11BaseInv_init] at h; omega
 
 private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
     (hof : ∀ (r : Fin 3) (tx : Fin 128), k11ArgsOf p r.val tx.val = some (k11Args r.val tx.val))
@@ -2256,14 +2273,13 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
           · rename_i heq; rcases heq with ⟨rfl, rfl⟩
             split <;> omega
           · rfl
-        have hbase : K11BaseInv M
+        let hbase : K11BaseInv M
             (Config.mk (Machine.mk mem
               (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)])
               s.pending)
               (Function.update s.pc (k11Actor r0.val tx0.val)
                 (((k11BaseLaunchOf p w).program (k11Actor r0.val tx0.val)).next
-                  (.ok (k11PC M.sc M.smW M.smS M.rv r0.val tx0.val ⟨(inv.stage r0 tx0).1, hlt7⟩)) s.mem).cursor)) := by
-          refine {
+                  (.ok (k11PC M.sc M.smW M.smS M.rv r0.val tx0.val ⟨(inv.stage r0 tx0).1, hlt7⟩)) s.mem).cursor)) := {
             pending_nil := inv.pending_nil
             stage := newStage
             stage_valid := fun r tx => by
@@ -2281,30 +2297,35 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                 simp only [and_self, ↓reduceIte, Function.update_self, hnxt]
                 by_cases h6 : (inv.stage r tx).1 = 6
                 · simp only [h6, ↓reduceIte, k11ExpectedNext, Next.cursor, k11CursorOfStage]; rfl
-                · simp only [h6, ↓reduceIte, k11CursorOfStage, hlt7]
+                · simp only [h6, ↓reduceIte, k11CursorOfStage, hlt7, dite_true]
               · have hne : k11Actor r.val tx.val ≠ k11Actor r0.val tx0.val := by
                   intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
                   exact hrt ⟨Fin.ext h1, Fin.ext h2⟩
                 simp only [hrt, ↓reduceIte, Function.update_of_ne hne]; exact inv.pc_in r tx
             pc_out := fun a ha => by
-              rw [Function.update_of_ne (ha r0 tx0)]; exact inv.pc_out a ha
+              dsimp only; rw [Function.update_of_ne (ha r0 tx0)]; exact inv.pc_out a ha
             trace_in := fun r tx => by
-              change s.trace.filter _ = _
-              rw [inv.trace_in r tx]; dsimp only [newStage]
+              have htr : (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace = s.trace := by
+                simp [Machine.trace, Occurrence.event?]
+              change (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace.filter _ = _
+              rw [htr, inv.trace_in r tx]; dsimp only [newStage]
               by_cases hrt : r = r0 ∧ tx = tx0
               · rcases hrt with ⟨rfl, rfl⟩; simp only [and_self, ↓reduceIte]
                 split
-                · rename_i h6; simp [k11EmittedCount, h6]
+                · rename_i h6; simp [k11EmittedCount, h6, M]
                 · rfl
-              · simp only [hrt, ↓reduceIte]
+              · simp only [hrt, ↓reduceIte]; rfl
             trace_out := fun a ha => by
-              change s.trace.filter _ = _; exact inv.trace_out a ha
+              have htr : (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace = s.trace := by
+                simp [Machine.trace, Occurrence.event?]
+              change (Machine.mk mem (s.history ++ [.segment (k11Actor r0.val tx0.val) (seg.reads s.mem) (seg.writes s.mem)]) s.pending).trace.filter _ = _
+              rw [htr]; exact inv.trace_out a ha
             hist_access := fun o ho => by
               simp only [List.mem_append, List.mem_singleton] at ho
               rcases ho with ho | rfl
               · exact inv.hist_access o ho
-              · exact ⟨fun _ _ _ heq => by cases heq; exact ⟨hsegR, hsegW⟩,
-                  fun _ _ _ h => by cases h, fun _ _ h => by cases h⟩
+              · exact ⟨fun _ _ _ heq => (by cases heq; exact ⟨hsegR, hsegW⟩),
+                  fun _ _ _ h => (by cases h), fun _ _ h => (by cases h)⟩
           }
         exact ⟨{
           toK11BaseInv := hbase
@@ -2357,7 +2378,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
             refine ⟨iArr, getElem?_append_left hA, fun htx3 k o hk ho => ?_⟩
             rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
             · exact hlt htx3 k o hk' ho
-            · cases ho
+            · simp at ho
           sync_exit := fun r tx h6 => by
             dsimp only [hbase] at h6 ⊢
             have h6old : 6 ≤ (inv.stage r tx).1 := by
@@ -2396,7 +2417,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                 (inv.stage r0 tx0).1 = 3 ∨ (inv.stage r0 tx0).1 = 4 ∨ (inv.stage r0 tx0).1 = 5 := by omega
             rcases this with h | h | h | h | h | h <;>
               (simp only [h, k11ExpectedNext, k11NextStage, k11ActorTrace, htx, ↓reduceIte,
-                and_false, List.mem_cons, List.not_mem_nil, or_false];
+                List.mem_cons, List.not_mem_nil, or_false];
                refine ⟨_, _, rfl, by simp⟩)
           · rcases hreach6 with h | h | h
             · exact absurd h htx
@@ -2411,9 +2432,10 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
         simp only [Next.cursor, Option.some.injEq, VeriTile.Dist.Cursor.waiting.injEq] at hpc0
         rcases hpc0 with ⟨rfl, rfl, rfl⟩
         cases events with
-        | cons _ _ _ fire0 rest0 =>
+        | @cons _ _ mem0 pend0 _ _ _ _ _ _ _ fire0 rest0 =>
           cases rest0 with
           | nil =>
+            let final : Machine := ⟨mem0, s.history ++ [.issued (k11Actor r0.val tx0.val) ⟨k11Actor r0.val tx0.val, e0, d0⟩], pend0⟩
             have hpend : final.pending = [] := by
               cases fire0 with
               | initiate =>
@@ -2421,12 +2443,12 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                 split at heMem <;> simp at heMem
               | _ => exact inv.pending_nil
             have hhist : final.history = s.history ++ [.issued (k11Actor r0.val tx0.val) ⟨k11Actor r0.val tx0.val, e0, d0⟩] := rfl
-            let nst := k11NextStage tx0.val (inv.stage r0 tx0.val).1
+            let nst := k11NextStage tx0.val (inv.stage r0 tx0).1
             have hnst7 : nst < 7 := by unfold nst k11NextStage; split <;> omega
             let newStage : Fin 3 → Fin 128 → Nat × Bool := fun r tx =>
               if r = r0 ∧ tx = tx0 then (nst, Bool.false) else inv.stage r tx
-            have hbase : K11BaseInv M { final with pc := Function.update s.pc (k11Actor r0.val tx0.val)
-                (some (.ready (.ok (k11PC M.sc M.smW M.smS M.rv r0.val tx0.val ⟨nst, hnst7⟩)))) } := {
+            let hbase : K11BaseInv M (Config.mk final (Function.update s.pc (k11Actor r0.val tx0.val)
+                (some (.ready (.ok (k11PC M.sc M.smW M.smS M.rv r0.val tx0.val ⟨nst, hnst7⟩)))))) := {
               pending_nil := hpend
               stage := newStage
               stage_valid := fun r tx => by
@@ -2445,13 +2467,14 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                 dsimp only [newStage]
                 by_cases hrt : r = r0 ∧ tx = tx0
                 · rcases hrt with ⟨rfl, rfl⟩
-                  simp only [and_self, ↓reduceIte, Function.update_self, k11CursorOfStage, hnst7]; rfl
+                  simp only [and_self, ↓reduceIte, Function.update_self, k11CursorOfStage, hnst7,
+                    dite_true, Bool.false_eq_true]
                 · have hne : k11Actor r.val tx.val ≠ k11Actor r0.val tx0.val := by
                     intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
                     exact hrt ⟨Fin.ext h1, Fin.ext h2⟩
                   simp only [hrt, ↓reduceIte, Function.update_of_ne hne]; exact inv.pc_in r tx
               pc_out := fun a ha => by
-                rw [Function.update_of_ne (ha r0 tx0)]; exact inv.pc_out a ha
+                dsimp only; rw [Function.update_of_ne (ha r0 tx0)]; exact inv.pc_out a ha
               trace_in := fun r tx => by
                 have htr : final.trace = s.trace ++ [(k11Actor r0.val tx0.val, e0)] := by
                   simp [Machine.trace, hhist, Occurrence.event?]
@@ -2468,7 +2491,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     intro heq; have ⟨h1, h2⟩ := k11Actor_inj heq
                     exact hrt ⟨Fin.ext h1.symm, Fin.ext h2.symm⟩
                   simp only [hrt, ↓reduceIte, List.filter_cons, decide_eq_false hne,
-                    List.filter_nil, List.append_nil]
+                    Bool.false_eq_true, List.filter_nil, List.append_nil]
                   exact inv.trace_in r tx
               trace_out := fun a ha => by
                 have htr : final.trace = s.trace ++ [(k11Actor r0.val tx0.val, e0)] := by
@@ -2476,14 +2499,15 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                 change final.trace.filter _ = _
                 have hne : k11Actor r0.val tx0.val ≠ a := (ha r0 tx0).symm
                 rw [htr, List.filter_append, List.filter_cons, decide_eq_false hne,
-                  List.filter_nil, List.append_nil]
+                  List.filter_nil]
+                simp only [Bool.false_eq_true, ↓reduceIte, List.append_nil]
                 exact inv.trace_out a ha
               hist_access := fun o ho => by
                 rw [hhist] at ho; simp only [List.mem_append, List.mem_singleton] at ho
                 rcases ho with ho | rfl
                 · exact inv.hist_access o ho
-                · exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h,
-                    fun _ _ heq => by cases heq; exact ⟨r0, tx0, rfl, rfl, heMem⟩⟩
+                · exact ⟨fun _ _ _ h => (by cases h), fun _ _ _ h => (by cases h),
+                    fun _ _ heq => (by cases heq; exact ⟨r0, tx0, rfl, rfl, heMem⟩)⟩
             }
             have hnewHist : ∀ k o,
                 final.history[k]? = some o →
@@ -2523,7 +2547,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
             -- is preserved verbatim when stages don't cross boundaries!
             rcases hcases with ⟨htx3, hs0⟩ | ⟨htx3, hs1⟩ | ⟨htx3, hs2⟩ | ⟨htx3, hs3⟩ | ⟨htx3, hs4⟩ | ⟨hntx3, hs0⟩ | hs5
             · -- Active st=0 (`wait_eq 0` on `flagAddr tx0 r0`): mem unchanged, no writes, nst=1
-              simp only [hs0, htx3, ↓reduceIte, k11ExpectedNext, M, k11SysMode, Ordering.cuda,
+              simp only [hs0, htx3, ↓reduceIte, k11ExpectedNext, M, k11SysMode,
                 Next.emitGroup.injEq, Emission.mk.injEq] at hnxEq
               rcases hnxEq with ⟨⟨_, rfl, rfl⟩, _, _⟩
               cases fire0
@@ -2535,7 +2559,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   obtain ⟨hA, hB, hC⟩ := inv.flag_cell dst src
                   have hsp : (newStage src ⟨dst.val, by omega⟩).1 ≤ 1 ↔ (inv.stage src ⟨dst.val, by omega⟩).1 ≤ 1 := by
                     dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; simp [hs0, hnst1]
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs0; simp [hs0, hnst1]
                     · rfl
                   have hsc : (newStage dst ⟨src.val, by omega⟩).1 = (inv.stage dst ⟨src.val, by omega⟩).1 ∨
                       (dst = r0 ∧ src.val = tx0.val ∧ (inv.stage dst ⟨src.val, by omega⟩).1 = 0 ∧ (newStage dst ⟨src.val, by omega⟩).1 = 1) := by
@@ -2586,7 +2610,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   refine ⟨iArr, getElem?_append_left hA, fun htx3' k o hk ho => ?_⟩
                   rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                   · exact hlt htx3' k o hk' ho
-                  · cases ho
+                  · simp at ho
                 sync_exit := fun r tx h6 => by
                   dsimp only [hbase] at h6 ⊢
                   have h6' : 6 ≤ (inv.stage r tx).1 := by
@@ -2597,7 +2621,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   exact ⟨iExit, getElem?_append_left hE⟩
               }⟩
             · -- Active st=1 (`store 1` on `flagAddr tx0 r0`): transitions cell `(tx0, r0)` from A → B!
-              simp only [hs1, htx3, ↓reduceIte, k11ExpectedNext, M, k11SysMode,
+              simp only [hs1, k11ExpectedNext, M, k11SysMode,
                 Next.emitGroup.injEq, Emission.mk.injEq] at hnxEq
               rcases hnxEq with ⟨⟨_, rfl, rfl⟩, _, _⟩
               cases fire0
@@ -2617,7 +2641,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     obtain ⟨hscOld2, _, _⟩ := hA (by omega)
                     have hscNewLe2 : (newStage dst ⟨src.val, by omega⟩).1 ≤ 2 := by
                       dsimp only [newStage]; split
-                      · rename_i heq; rw [hnst2]; omega
+                      · rename_i heq; rw [hnst2]
                       · exact hscOld2
                     refine ⟨fun hp => by omega, fun _ _ => ?_, fun hc => by omega⟩
                     refine ⟨?_, s.history.length, ?_, fun k o hgt hk => ?_, fun hc3 => by omega⟩
@@ -2636,7 +2660,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     have hmemOther : (w.put s.mem (flagAddr tx0.val r0.val) (.of .nat 1)).cell (flagAddr dst.val src.val) =
                         s.mem.cell (flagAddr dst.val src.val) := w.read_other _ _ _ _ hneAddr
                     have hspSame : (newStage src ⟨dst.val, by omega⟩).1 = (inv.stage src ⟨dst.val, by omega⟩).1 := by
-                      dsimp only [newStage]; rw [if_neg (fun ⟨h1, h2⟩ => hcellEq ⟨(congrArg Fin.val h2).symm, h1⟩)]
+                      dsimp only [newStage]; rw [if_neg (fun ⟨h1, h2⟩ => hcellEq ⟨congrArg Fin.val h2, h1⟩)]
                     have hscOther : (newStage dst ⟨src.val, by omega⟩).1 = (inv.stage dst ⟨src.val, by omega⟩).1 ∨
                         (dst = r0 ∧ src.val = tx0.val ∧ (inv.stage dst ⟨src.val, by omega⟩).1 = 1 ∧ (newStage dst ⟨src.val, by omega⟩).1 = 2) := by
                       dsimp only [newStage]; split
@@ -2706,14 +2730,14 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   exact ⟨iExit, getElem?_append_left hE⟩
               }⟩
             · -- Active st=2 (`wait_eq 1` on `flagAddr r0 tx0`): observed 1 ⇒ producer MUST have `sp ≥ 2`!
-              simp only [hs2, htx3, ↓reduceIte, k11ExpectedNext, M, k11SysMode, Ordering.cuda,
+              simp only [hs2, k11ExpectedNext, M, k11SysMode,
                 Next.emitGroup.injEq, Emission.mk.injEq] at hnxEq
               rcases hnxEq with ⟨⟨_, rfl, rfl⟩, _, _⟩
               cases fire0 with
               | wait _ _ _ _ _ old hread henab =>
                 have hnst3 : nst = 3 := by simp [nst, k11NextStage, hs2, htx3]
                 have hobs1 : (s.mem.cell (flagAddr r0.val tx0.val)).readAs .nat = some 1 := by
-                  simp only [Cmp.holds, decide_eq_true_eq] at henab
+                  simp only [Cmp.holds] at henab
                   subst henab; exact hread
                 have hprodGe2 : 2 ≤ (inv.stage ⟨tx0.val, htx3⟩ ⟨r0.val, by omega⟩).1 := by
                   by_contra hlt
@@ -2732,11 +2756,11 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     obtain ⟨hA, hB, hC⟩ := inv.flag_cell dst src
                     have hspGe : (inv.stage src ⟨dst.val, by omega⟩).1 ≤ (newStage src ⟨dst.val, by omega⟩).1 := by
                       dsimp only [newStage]; split
-                      · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hnst3, hs2]; omega
+                      · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs2; rw [hnst3, hs2]; omega
                       · omega
                     have hsp2iff : 2 ≤ (newStage src ⟨dst.val, by omega⟩).1 ↔ 2 ≤ (inv.stage src ⟨dst.val, by omega⟩).1 := by
                       dsimp only [newStage]; split
-                      · rename_i heq; rcases heq with ⟨rfl, rfl⟩; simp [hs2, hnst3]
+                      · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs2; simp [hs2, hnst3]
                       · rfl
                     by_cases hcellEq : dst = r0 ∧ src.val = tx0.val
                     · rcases hcellEq with ⟨rfl, hsrcEq⟩
@@ -2795,7 +2819,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     refine ⟨iArr, getElem?_append_left hA, fun htx3' k o hk ho => ?_⟩
                     rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                     · exact hlt htx3' k o hk' ho
-                    · cases ho
+                    · simp at ho
                   sync_exit := fun r tx h6 => by
                     dsimp only [hbase] at h6 ⊢
                     have h6' : 6 ≤ (inv.stage r tx).1 := by
@@ -2806,7 +2830,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     exact ⟨iExit, getElem?_append_left hE⟩
                 }⟩
             · -- Active st=3 (`store rv` on `flagAddr r0 tx0`): transitions cell `(r0, tx0)` from B → C!
-              simp only [hs3, htx3, ↓reduceIte, k11ExpectedNext, M, k11SysMode,
+              simp only [hs3, k11ExpectedNext, M, k11SysMode,
                 Next.emitGroup.injEq, Emission.mk.injEq] at hnxEq
               rcases hnxEq with ⟨⟨_, rfl, rfl⟩, _, _⟩
               cases fire0
@@ -2818,7 +2842,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   obtain ⟨hA, hB, hC⟩ := inv.flag_cell dst src
                   have hsp2iff : 2 ≤ (newStage src ⟨dst.val, by omega⟩).1 ↔ 2 ≤ (inv.stage src ⟨dst.val, by omega⟩).1 := by
                     dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; simp [hs3, hnst4]
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs3; simp [hs3, hnst4]
                     · rfl
                   by_cases hcellEq : dst = r0 ∧ src.val = tx0.val
                   · rcases hcellEq with ⟨rfl, hsrcEq⟩
@@ -2915,24 +2939,24 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   (Occurrence.issued (k11Actor r0.val tx0.val)
                     ⟨k11Actor r0.val tx0.val, .bump ⟨k11Phase r0.val, .add, 1, .atomic .cta .release⟩, .noValue⟩).access p kind mode →
                   kind.writes = Bool.false := by
-                intro p kind mode ha; simp [Occurrence.access, Event.accesses, Bump.accesses, k11Phase] at ha
+                intro p kind mode ha; simp only [Occurrence.access, k11Phase_bump_accesses] at ha; cases ha
               have hmemEq : final.mem = s.mem := rfl
               exact ⟨{
                 toK11BaseInv := hbase
                 flag_cell := fun dst src => by
                   dsimp only [hbase]
                   obtain ⟨hA, hB, hC⟩ := inv.flag_cell dst src
-                  have hsp : ∀ n, n ≤ 4 → ((newStage src ⟨dst.val, by omega⟩).1 ≤ n ↔ (inv.stage src ⟨dst.val, by omega⟩).1 ≤ n) := by
+                  have hsp : ∀ n, n ≤ 3 → ((newStage src ⟨dst.val, by omega⟩).1 ≤ n ↔ (inv.stage src ⟨dst.val, by omega⟩).1 ≤ n) := by
                     intro n hn; dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs4, hnst5]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs4; rw [hs4, hnst5]; omega
                     · rfl
                   have hsc : ∀ n, n ≤ 3 → ((newStage dst ⟨src.val, by omega⟩).1 ≤ n ↔ (inv.stage dst ⟨src.val, by omega⟩).1 ≤ n) := by
                     intro n hn; dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs4, hnst5]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs4; rw [hs4, hnst5]; omega
                     · rfl
                   have hsc3 : (newStage dst ⟨src.val, by omega⟩).1 = 3 ↔ (inv.stage dst ⟨src.val, by omega⟩).1 = 3 := by
                     dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs4, hnst5]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs4; rw [hs4, hnst5]; omega
                     · rfl
                   refine ⟨fun hp => ?_, fun hp hc => ?_, fun hc => ?_⟩
                   · obtain ⟨hsc2, hcell, hnoW⟩ := hA ((hsp 1 (by omega)).1 hp)
@@ -2967,14 +2991,14 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     refine ⟨s.history.length, hlast, fun _ k o hk ho => ?_⟩
                     rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                     · exact hltLen k o hk'
-                    · cases ho
+                    · simp at ho
                   · have h5' : 5 ≤ (inv.stage r tx).1 := by
                       dsimp only [newStage] at h5; rw [if_neg hrt] at h5; exact h5
                     obtain ⟨iArr, hA, hlt⟩ := inv.sync_arr r tx h5'
                     refine ⟨iArr, getElem?_append_left hA, fun htx3' k o hk ho => ?_⟩
                     rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                     · exact hlt htx3' k o hk' ho
-                    · cases ho
+                    · simp at ho
                 sync_exit := fun r tx h6 => by
                   dsimp only [hbase] at h6 ⊢
                   have h6' : 6 ≤ (inv.stage r tx).1 := by
@@ -2993,12 +3017,12 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   (Occurrence.issued (k11Actor r0.val tx0.val)
                     ⟨k11Actor r0.val tx0.val, .bump ⟨k11Phase r0.val, .add, 1, .atomic .cta .release⟩, .noValue⟩).access p kind mode →
                   kind.writes = Bool.false := by
-                intro p kind mode ha; simp [Occurrence.access, Event.accesses, Bump.accesses, k11Phase] at ha
+                intro p kind mode ha; simp only [Occurrence.access, k11Phase_bump_accesses] at ha; cases ha
               have hmemEq : final.mem = s.mem := rfl
               have hactiveSame : ∀ (r : Fin 3) (t : Fin 3),
                   (newStage r ⟨t.val, by omega⟩).1 = (inv.stage r ⟨t.val, by omega⟩).1 := by
                 intro r t; dsimp only [newStage]
-                rw [if_neg (fun ⟨_, ht⟩ => hntx3 (by have := congrArg Fin.val ht; omega))]
+                rw [if_neg (fun ⟨_, ht⟩ => hntx3 (by have := congrArg Fin.val ht; dsimp only at this; omega))]
               exact ⟨{
                 toK11BaseInv := hbase
                 flag_cell := fun dst src => by
@@ -3040,7 +3064,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                     refine ⟨iArr, getElem?_append_left hA, fun htx3' k o hk ho => ?_⟩
                     rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                     · exact hlt htx3' k o hk' ho
-                    · cases ho
+                    · simp at ho
                 sync_exit := fun r tx h6 => by
                   dsimp only [hbase] at h6 ⊢
                   have h6' : 6 ≤ (inv.stage r tx).1 := by
@@ -3059,7 +3083,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   (Occurrence.issued (k11Actor r0.val tx0.val)
                     ⟨k11Actor r0.val tx0.val, .wait (k11Phase r0.val) .ge 128 (.atomic .cta .acquire), .noValue⟩).access p kind mode →
                   kind.writes = Bool.false := by
-                intro p kind mode ha; simp [Occurrence.access, Event.accesses, k11Phase] at ha
+                intro p kind mode ha; simp only [Occurrence.access, k11Phase_wait_accesses] at ha; cases ha
               have hmemEq : final.mem = s.mem := rfl
               exact ⟨{
                 toK11BaseInv := hbase
@@ -3068,15 +3092,15 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   obtain ⟨hA, hB, hC⟩ := inv.flag_cell dst src
                   have hsp : ∀ n, n ≤ 4 → ((newStage src ⟨dst.val, by omega⟩).1 ≤ n ↔ (inv.stage src ⟨dst.val, by omega⟩).1 ≤ n) := by
                     intro n hn; dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs5, hnst6]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs5; rw [hs5, hnst6]; omega
                     · rfl
                   have hsc : ∀ n, n ≤ 3 → ((newStage dst ⟨src.val, by omega⟩).1 ≤ n ↔ (inv.stage dst ⟨src.val, by omega⟩).1 ≤ n) := by
                     intro n hn; dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs5, hnst6]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs5; rw [hs5, hnst6]; omega
                     · rfl
                   have hsc3 : (newStage dst ⟨src.val, by omega⟩).1 = 3 ↔ (inv.stage dst ⟨src.val, by omega⟩).1 = 3 := by
                     dsimp only [newStage]; split
-                    · rename_i heq; rcases heq with ⟨rfl, rfl⟩; rw [hs5, hnst6]; omega
+                    · rename_i heq; rcases heq with ⟨rfl, htxEq⟩; rw [← htxEq] at hs5; rw [hs5, hnst6]; omega
                     · rfl
                   refine ⟨fun hp => ?_, fun hp hc => ?_, fun hc => ?_⟩
                   · obtain ⟨hsc2, hcell, hnoW⟩ := hA ((hsp 1 (by omega)).1 hp)
@@ -3114,7 +3138,7 @@ private theorem k11FlagInv_step {p : Program} {rv : Nat} (hrv : rv < 2147483648)
                   refine ⟨iArr, getElem?_append_left hA, fun htx3' k o hk ho => ?_⟩
                   rcases hnewHist k o hk with hk' | ⟨_, rfl⟩
                   · exact hlt htx3' k o hk' ho
-                  · cases ho
+                  · simp at ho
                 sync_exit := fun r tx h6 => by
                   dsimp only [hbase] at h6 ⊢
                   by_cases hrt : r = r0 ∧ tx = tx0
@@ -3149,8 +3173,11 @@ private theorem k11_acc_flag (a : Agent) (r off : Nat) :
 
 private theorem k11_not_inFlight_of_no_init {tr : Trace}
     (h : ∀ x ∈ tr, ∀ tr', x.2 ≠ .initiate tr') (p : Addr) : ¬ InFlight tr p := by
-  rintro ⟨_, _, _, _, _, _, he, _, _⟩
-  exact h _ (by rw [he]; simp) _ rfl
+  rintro ⟨t, hpos, _⟩
+  unfold Transfer.pending at hpos
+  have h0 : tr.countP (fun x => decide (x.2 = .initiate t)) = 0 :=
+    List.countP_eq_zero.mpr (fun x hx => by simp [h x hx t])
+  omega
 
 private theorem k11_no_initiate {M : K11ModeSpec} {s : Config (Except String Scale.Cursor)}
     (inv : K11BaseInv M s) : ∀ x ∈ s.trace, ∀ tr, x.2 ≠ .initiate tr := by
@@ -3163,7 +3190,7 @@ private theorem k11_no_initiate {M : K11ModeSpec} {s : Config (Except String Sca
   | issued a em =>
     simp only [Occurrence.event?, Option.some.injEq] at hox
     subst hox
-    obtain ⟨r, tx, rfl, rfl, htr⟩ := hiss a em rfl
+    obtain ⟨r, tx, rfl, _, htr⟩ := hiss a em rfl
     simp only [k11ActorTrace] at htr
     split at htr
     · simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at htr
@@ -3222,7 +3249,7 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
             · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
         rcases hcases with ⟨htx3, hs0⟩ | ⟨htx3, hs1⟩ | ⟨htx3, hs2⟩ | ⟨htx3, hs3⟩ | ⟨htx3, hs4⟩ | ⟨hntx3, hs0⟩ | hs5
         · -- wait1 (`flagAddr tx r`, eq 0)
-          simp only [hs0, htx3, ↓reduceIte, k11ExpectedNext, k11MainMode, k11SysMode, Ordering.cuda,
+          simp only [hs0, htx3, ↓reduceIte, k11ExpectedNext, k11SysMode,
             Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           obtain ⟨v, hv⟩ := hflagNat ⟨tx.val, htx3⟩ r
@@ -3231,15 +3258,15 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
             exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
               (.cons (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
                 (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _)
-                (hnoPF _) (.wait _ _ _ _ _ 0 hv (by decide)) (.nil _))⟩
+                (hnoPF _) (.wait _ _ _ _ _ 0 hv rfl) (.nil _))⟩
           · exact hbad ⟨fun _ hx => by simp at hx; subst hx; exact within_self' _,
               [], _, [], f.toMachine, [], rfl, .nil _,
-              fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _,
-              fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _,
-              Or.inr ⟨.word (flagAddr tx.val r.val), .eq, 0, .atomic .sys .acquire, v, rfl, rfl, hv,
-                by simp [Cmp.holds, hv0]⟩⟩
+              ⟨fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _,
+               fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _,
+               Or.inr ⟨.word (flagAddr tx.val r.val), .eq, 0, .atomic .sys .acquire, v, rfl, rfl, hv,
+                 by simp [Cmp.holds, hv0]⟩⟩⟩
         · -- st1 (`flagAddr tx r`, store 1): always fires
-          simp only [hs1, htx3, ↓reduceIte, k11ExpectedNext, k11MainMode, k11SysMode,
+          simp only [hs1, k11ExpectedNext, k11SysMode,
             Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
@@ -3247,7 +3274,7 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
               (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _)
               (hnoPF _) (.store _ _ _ _) (.nil _))⟩
         · -- wait2 (`flagAddr r tx`, eq 1)
-          simp only [hs2, htx3, ↓reduceIte, k11ExpectedNext, k11MainMode, k11SysMode, Ordering.cuda,
+          simp only [hs2, k11ExpectedNext, k11SysMode,
             Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           obtain ⟨v, hv⟩ := hflagNat r ⟨tx.val, htx3⟩
@@ -3256,15 +3283,15 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
             exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
               (.cons (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
                 (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _)
-                (hnoPF _) (.wait _ _ _ _ _ 1 hv (by decide)) (.nil _))⟩
+                (hnoPF _) (.wait _ _ _ _ _ 1 hv rfl) (.nil _))⟩
           · exact hbad ⟨fun _ hx => by simp at hx; subst hx; exact within_self' _,
               [], _, [], f.toMachine, [], rfl, .nil _,
-              fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _,
-              fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _,
-              Or.inr ⟨.word (flagAddr r.val tx.val), .eq, 1, .atomic .sys .acquire, v, rfl, rfl, hv,
-                by simp [Cmp.holds, hv1]⟩⟩
+              ⟨fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _,
+               fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact hnotIF _,
+               Or.inr ⟨.word (flagAddr r.val tx.val), .eq, 1, .atomic .sys .acquire, v, rfl, rfl, hv,
+                 by simp [Cmp.holds, hv1]⟩⟩⟩
         · -- st2 (`flagAddr r tx`, store 0): always fires
-          simp only [hs3, htx3, ↓reduceIte, k11ExpectedNext, k11MainMode, k11SysMode,
+          simp only [hs3, k11ExpectedNext, k11SysMode,
             Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
@@ -3275,16 +3302,16 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
           simp only [hs4, k11ExpectedNext, Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
-            (.cons (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
-              (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
+            (.cons (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
+              (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
               (hnoPF _) (.bump _ _ (Counter.value (k11BaseLaunch w).initialCount f.trace (k11Phase r.val)) (fun _ => rfl))
               (.nil _))⟩
         · -- sync0 bump (inactive): always fires
           simp only [hs0, hntx3, ↓reduceIte, k11ExpectedNext, Next.cursor, Option.some.injEq] at hpc0
           subst hpc0
           exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
-            (.cons (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
-              (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
+            (.cons (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
+              (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
               (hnoPF _) (.bump _ _ (Counter.value (k11BaseLaunch w).initialCount f.trace (k11Phase r.val)) (fun _ => rfl))
               (.nil _))⟩
         · -- sync1 wait (`k11Phase r`, ge 128): fires if count ≥ 128, else BlockedGroup!
@@ -3294,15 +3321,15 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
           have hread : f.toMachine.count? (k11BaseLaunch w).initialCount (k11Phase r.val) = some cnt := rfl
           by_cases hge : 128 ≤ cnt
           · exact hnoStep ⟨_, step.fire hatPC (fun _ hx => by simp at hx; subst hx; exact within_self' _)
-              (.cons (fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha)
-                (fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha)
+              (.cons (fun _ _ _ ha => by rw [k11Phase_wait_accesses] at ha; cases ha)
+                (fun _ _ _ ha => by rw [k11Phase_wait_accesses] at ha; cases ha)
                 (hnoPF _) (.wait _ _ _ _ _ cnt hread (by simp [Cmp.holds, hge])) (.nil _))⟩
-          · exact hbad ⟨fun _ hx => by simp at hx; subst hx; exact within_self' _,
+          · exact hbad ⟨fun _ hx => (by simp at hx; subst hx; exact within_self' _),
               [], _, [], f.toMachine, [], rfl, .nil _,
-              fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha,
-              fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha,
-              Or.inr ⟨k11Phase r.val, .ge, 128, .atomic .cta .acquire, cnt, rfl, rfl, hread,
-                by simp [Cmp.holds, hge]⟩⟩
+              ⟨fun _ _ _ ha => (by rw [k11Phase_wait_accesses] at ha; cases ha),
+               fun _ _ _ ha => (by rw [k11Phase_wait_accesses] at ha; cases ha),
+               Or.inr ⟨k11Phase r.val, .ge, 128, .atomic .cta .acquire, cnt, rfl, rfl, hread,
+                 by simp [Cmp.holds, hge]⟩⟩⟩
       · -- Ready state: segment always succeeds with empty footprint!
         simp only [Option.some.injEq] at hpc0
         subst hpc0
@@ -3310,9 +3337,9 @@ private theorem k11Base_no_fault (w : CellWrites) (init : DistState) (hfresh : K
           rcases hreach with h | h | h | h | h <;>
             first | exact Or.inl h | exact Or.inr (Or.inl h) | exact Or.inr (Or.inr (Or.inl h)) | exact Or.inr (Or.inr (Or.inr h)) | omega
         obtain ⟨hag, hrun, hreads, hwrites, _⟩ :=
-          k11_step_eval (M := k11MainMode) k11Args_ofProgram w r tx ⟨(inv.stage r tx).1, hlt7⟩ hreach7
+          k11_step_eval (M := k11SysMode 0 (by omega)) k11Args_ofProgram w r tx ⟨(inv.stage r tx).1, hlt7⟩ hreach7
         exact hnoStep ⟨_, step.segment hatPC rfl hag
-          (fun _ hp => by rw [hreads, hwrites, Set.union_empty] at hp; cases hp) (hrun f.mem)⟩
+          (fun _ hp => by unfold k11BaseLaunch at hp; rw [hreads, hwrites, Set.union_empty] at hp; cases hp) (hrun f.mem)⟩
     · cases hpc0
   · rw [inv.pending_nil] at ho; cases ho
 
@@ -3379,7 +3406,7 @@ private theorem k11Base_hb_arrival_before_acquire (w : CellWrites) (init : DistS
       (k11Actor src.val dst.val, .access .store (flagAddr dst.val src.val) (.atomic .sys .release))
       (k11Actor dst.val src.val, .wait (.word (flagAddr dst.val src.val)) .eq 1 (.atomic .sys .acquire)) :=
     ⟨.word (flagAddr dst.val src.val), .atomic .sys .release, .atomic .sys .acquire, rfl, rfl,
-      by simp [Mode.Pairs, Scope.covers]⟩
+      by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires]⟩
   have hhb1 : HB (k11BaseLaunch w) f.history p iRel iAcq :=
     SyncEdge.hb_of_readsFrom hsync (by rw [hRel]; rfl) (by rw [hAcq]; rfl) rfl hrf
   have hhb2 : HB (k11BaseLaunch w) f.history p iAcq iRst :=
@@ -3505,7 +3532,7 @@ private theorem countP_arrivals_eq_exact {h : History} {who : Agent} {r : Nat}
           by_cases hc : b.counter = k11Phase r
           · have hev := hall x (.head _) ae hx b hb hc
             rw [hev] at hb; simp [Event.bump?] at hb; subst hb
-            simp [hc]
+            simp
           · have hne : b ≠ ⟨k11Phase r, .add, 1, .atomic .cta .release⟩ := by
               intro heq; subst heq; exact hc rfl
             simp [hc, hne]
@@ -3559,7 +3586,6 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
   have htrEq : f.trace = f'.trace := congrArg Machine.trace hR.1
   have done' := wrap_complete hR done
   obtain ⟨inv⟩ := k11FlagInv_run (by omega) k11Args_ofProgram k11Spec_bodyProps w init hfresh run'
-  have hsrcFin : (⟨src.val, by omega⟩ : Fin 128).val = src.val := rfl
   have hsc7 := k11Base_complete_stage inv.toK11BaseInv done' dst ⟨src.val, by omega⟩
   have htx7 := k11Base_complete_stage inv.toK11BaseInv done' dst tx
   obtain ⟨iRel, iAcq, iRst, hRel, hAcq, hRst, hhbRA, hhbAR⟩ :=
@@ -3599,7 +3625,7 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
     | issued a em =>
       simp only [Occurrence.event?, Option.mem_def, Option.some.injEq] at hae
       subst hae
-      obtain ⟨r', tx', rfl, rfl, htr⟩ := hiss a em rfl
+      obtain ⟨r', tx', rfl, hact, htr⟩ := hiss a em rfl
       by_cases htx' : tx'.val < 3
       · simp only [k11ActorTrace, htx', ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false,
           Prod.mk.injEq] at htr
@@ -3610,16 +3636,16 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
         · simp [Event.bump?] at hb
         · simp only [Event.bump?, Option.mem_def, Option.some.injEq] at hb
           subst hb; have hrEq : r'.val = dst.val := k11Phase_inj hc
-          rw [hrEq] at h ⊢
-          exact ⟨mem_k11RosterMembers tx'.isLt, h⟩
+          rw [hrEq] at h hact
+          exact ⟨hact ▸ mem_k11RosterMembers tx'.isLt, h⟩
         · simp [Event.bump?] at hb
       · simp only [k11ActorTrace, htx', ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false,
           Prod.mk.injEq] at htr
         rcases htr with ⟨_, h⟩ | ⟨_, h⟩ <;> rw [h] at hb
         · simp only [Event.bump?, Option.mem_def, Option.some.injEq] at hb
           subst hb; have hrEq : r'.val = dst.val := k11Phase_inj hc
-          rw [hrEq] at h ⊢
-          exact ⟨mem_k11RosterMembers tx'.isLt, h⟩
+          rw [hrEq] at h hact
+          exact ⟨hact ▸ mem_k11RosterMembers tx'.isLt, h⟩
         · simp [Event.bump?] at hb
   -- Prove `iArr < iExit` (otherwise `iExit ≤ iArr`, so `k11Actor dst src` would have ≥ 1 arrival in `take iExit` AND another at `iArr`, giving ≥ 2 arrivals, contradicting `k11_arrivals_le_one`!)
   have hltArrExit : iArr < iExit := by
@@ -3647,16 +3673,20 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
     have hge2 : 2 ≤ Trace.arrivals ((f'.history.take (iArr + 1)).filterMap Occurrence.event?)
         (k11Actor dst.val src.val) (k11Phase dst.val) := by
       rw [htake]
-      simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
-        Trace.arrivals, List.countP_append, List.countP_cons, List.countP_nil, Event.bump?,
-        Option.map_some, decide_true]
-      unfold Trace.arrivals at hge1; omega
+      unfold Trace.arrivals at hge1 ⊢
+      rw [List.filterMap_append, List.filterMap_append, List.countP_append, List.countP_append]
+      have hlast1 : ([Occurrence.issued (k11Actor dst.val src.val)
+          ⟨k11Actor dst.val src.val, .bump ⟨k11Phase dst.val, .add, 1, .atomic .cta .release⟩, .noValue⟩].filterMap Occurrence.event?).countP
+          (fun x => decide (x.1 = k11Actor dst.val src.val ∧ x.2.bump?.map Bump.counter = some (k11Phase dst.val))) = 1 := by
+        simp [Occurrence.event?, Event.bump?]
+      omega
     have hle1 := k11_arrivals_le_one inv.toK11BaseInv dst ⟨src.val, by omega⟩ (iArr + 1)
-    omega
+    dsimp only at hle1; omega
   -- Arrivals of `k11Actor dst src` in `take (iArr + 1)` equals 1!
   have harrAt1 : Trace.arrivals ((f'.history.take (iArr + 1)).filterMap Occurrence.event?)
       (k11Actor dst.val src.val) (k11Phase dst.val) = 1 := by
     have hle1 := k11_arrivals_le_one inv.toK11BaseInv dst ⟨src.val, by omega⟩ (iArr + 1)
+    dsimp only at hle1
     have hltLen : iArr < f'.history.length := by
       by_contra h; rw [List.getElem?_eq_none (by omega)] at hArr; cases hArr
     have hge1 : 1 ≤ Trace.arrivals ((f'.history.take (iArr + 1)).filterMap Occurrence.event?)
@@ -3676,14 +3706,16 @@ theorem k11_hb_cta_join (w : CellWrites) (init : DistState) (hfresh : K11FreshFl
       mem_k11RosterMembers (by omega), mem_k11RosterMembers tx.isLt,
       rfl, by omega, hltArrExit,
       by rw [hArr]; rfl,
-      by rw [hExit, k11RosterMembers_len]; simp,
+      by rw [hExit, k11RosterMembers_len]; rfl,
       fun x hx ae hae b hb hc => hbumps x (List.mem_of_mem_take hx) ae hae b hb hc,
       ⟨?_, fun who hwho => ?_⟩,
-      by simp [Mode.Pairs, Scope.covers, k11Actor, Agent.cta?]⟩
-    · rw [countP_arrivals_eq_exact (fun x hx => fun ae hae b hb hc =>
+      by simp [Mode.Pairs, Scope.covers, MemOrder.releases, MemOrder.acquires, k11Actor, Agent.cta?]⟩
+    · dsimp only
+      rw [countP_arrivals_eq_exact (fun x hx => fun ae hae b hb hc =>
         (hbumps x (List.mem_of_mem_take hx) ae hae b hb hc).2)]
       exact harrAt1
-    · rw [countP_arrivals_eq_exact (fun x hx => fun ae hae b hb hc =>
+    · dsimp only
+      rw [countP_arrivals_eq_exact (fun x hx => fun ae hae b hb hc =>
         (hbumps x (List.mem_of_mem_take hx) ae hae b hb hc).2)]
       exact hallArr who hwho
   have hhbArrExit : HB (k11BaseLaunch w) f'.history p iArr iExit :=
@@ -3734,6 +3766,7 @@ private theorem k11_exec_emit {p : Program} {M : K11ModeSpec}
     (hacc : e.AccessibleBy k11Symm (k11Actor r.val tx.val))
     (hnotIF : ∀ k q m, (k, q, m) ∈ e.accesses → ¬ InFlight s.trace q)
     (hnoPF : ¬ PendingFence s.toMachine ⟨k11Actor r.val tx.val, e, d⟩)
+    (hnoInit : ∀ tr, e ≠ .initiate tr)
     {mem' : DistState} {pend' : List Outstanding} {v : Option MemCell}
     (hfire : Fire (k11BaseLaunchOf p w) s.toMachine ⟨k11Actor r.val tx.val, e, d⟩ mem' pend' v) :
     let t : Config (Except String Scale.Cursor) := {
@@ -3780,22 +3813,24 @@ private theorem k11_exec_emit {p : Program} {M : K11ModeSpec}
     | store => exact .store _ _ _ _
     | update => exact .update _ _ _ _
     | fence => exact .fence _ _
-    | wait a c cmp n m old hread henab =>
-      exact .wait a c cmp n m old (by cases c <;> simp only [Machine.count?, htrSame] at hread ⊢ <;> exact hread) henab
-    | bump a b old hread =>
-      exact .bump a b old (fun hop => by
+    | wait _ c cmp n m old hread henab =>
+      exact .wait _ c cmp n m old (by cases c <;> simp only [Machine.count?, htrSame] at hread ⊢ <;> exact hread) henab
+    | bump _ b old hread =>
+      exact .bump _ b old (fun hop => by
         have h := hread hop
-        cases b.counter <;> simp only [Machine.count?, htrSame] at h ⊢ <;> exact h)
-    | discardAdd a q n m old hread => exact .discardAdd a q n m old hread
-    | initiate => exact .initiate _ _ ‹_›
+        cases hc : b.counter with
+        | word q => simp only [hc, Machine.count?] at h ⊢; exact h
+        | _ => simp only [hc, Machine.count?, htrSame] at h ⊢; exact h)
+    | discardAdd _ q n m old hread => exact .discardAdd _ q n m old hread
+    | initiate => exact absurd rfl (hnoInit _)
   have hfg := step.fire (l := k11BaseLaunchOf p w)
     (s := { mem := s.mem, history := s.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅],
             pending := s.pending,
             pc := Function.update s.pc (k11Actor r.val tx.val)
               (some (.waiting ⟨k11Actor r.val tx.val, e, d⟩ [] (fun _ => .ok nextPC))) })
     (a := k11Actor r.val tx.val)
-    (by simp) (fun _ hx => by simp at hx; subst hx; exact within_self' _)
-    (.cons hacc (fun k q m ha => by rw [htrSame]; exact hnotIF k q m ha) hpfSame hfire' (.nil _))
+    (by dsimp only; exact Function.update_self _ _ _) (fun _ hx => by simp at hx; subst hx; exact within_self' _)
+    (.cons (x := ⟨k11Actor r.val tx.val, e, d⟩) hacc (fun k q m ha => by rw [htrSame]; exact hnotIF k q m ha) hpfSame hfire' (.nil _))
   simp only [List.append_assoc, List.cons_append, List.nil_append, Function.update_idem] at hfg
   exact .cons hseg (.cons hfg (.nil _))
 
@@ -3846,11 +3881,12 @@ private theorem k11_run_phase1 {p : Program} {rv : Nat} (hrv : rv < 2147483648)
   have hnoPF : ∀ m x, m.pending = [] → ¬ PendingFence m x := by
     intro m x hnil hpf; rcases hpf with ⟨o, ho, _⟩ | ⟨_, o, ho, _⟩ <;> (rw [hnil] at ho; cases ho)
   have h1 := k11_exec_emit (M := M) hof w r ⟨tx.val, htx128⟩ ⟨0, by decide⟩ (Or.inl tx.isLt)
-    (by simp only [k11ExpectedNext, M, k11SysMode, Ordering.cuda, tx.isLt, ↓reduceIte]; rfl) hpc
+    (e := .wait (.word (flagAddr tx.val r.val)) .eq 0 (.atomic .sys .acquire))
+    (by simp only [k11ExpectedNext, M, k11SysMode, tx.isLt, ↓reduceIte]; rfl) hpc
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hclean _)
-    (hnoPF _ _ hp)
-    (.wait _ _ _ _ _ 0 (by show (s.mem.cell (flagAddr tx.val r.val)).readAs .nat = some 0; rw [hzero]; rfl) (by decide))
+    (hnoPF _ _ hp) (fun _ h => by cases h)
+    (.wait _ _ _ _ _ 0 (by show (s.mem.cell (flagAddr tx.val r.val)).readAs .nat = some 0; rw [hzero]; rfl) rfl)
   set s1 : Config (Except String Scale.Cursor) := {
     mem := s.mem
     history := s.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
@@ -3869,27 +3905,21 @@ private theorem k11_run_phase1 {p : Program} {rv : Nat} (hrv : rv < 2147483648)
     · exact hclean x hx tr heq
     · cases heq
   have h2 := k11_exec_emit (M := M) hof w r ⟨tx.val, htx128⟩ ⟨1, by decide⟩ (Or.inl tx.isLt)
-    (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) (by simp [s1])
+    (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) (s := s1) (by simp [s1, M, k11SysMode])
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl1 _)
-    (hnoPF _ _ hp) (.store _ _ _ _)
+    (hnoPF _ _ hp) (fun _ h => by cases h) (.store _ _ _ _)
   refine ⟨_, _, run_trans h1 h2, hp, ?_, ?_, ?_, ?_, fun q hne => ?_⟩
   · intro x hx tr heq
-    have htr2 : (Machine.mk (w.put s.mem (flagAddr tx.val r.val) (.of .nat 1))
-        (s1.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
-          .issued (k11Actor r.val tx.val)
-            ⟨k11Actor r.val tx.val, .access .store (flagAddr tx.val r.val) (.atomic .sys .release), .store (.of .nat 1)⟩])
-        s1.pending).trace =
-        s1.trace ++ [(k11Actor r.val tx.val, .access .store (flagAddr tx.val r.val) (.atomic .sys .release))] := by
-      simp [Machine.trace, Occurrence.event?]
-    rw [htr2, List.mem_append, List.mem_singleton] at hx
+    simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.mem_append, List.mem_singleton] at hx
     rcases hx with hx | rfl
     · exact hcl1 x hx tr heq
     · cases heq
   · intro r'
     change Counter.value (k11BaseLaunchOf p w).initialCount
-      ((s1.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
-          .issued (k11Actor r.val tx.val)
+      ((s1.history ++ [Occurrence.segment (k11Actor r.val tx.val) ∅ ∅,
+          Occurrence.issued (k11Actor r.val tx.val)
             ⟨k11Actor r.val tx.val, .access .store (flagAddr tx.val r.val) (.atomic .sys .release), .store (.of .nat 1)⟩]).filterMap Occurrence.event?)
       (k11Phase r'.val) = _
     simp only [s1, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
@@ -3922,11 +3952,12 @@ private theorem k11_run_phase2 {p : Program} {rv : Nat} (hrv : rv < 2147483648)
   have hnoPF : ∀ m x, m.pending = [] → ¬ PendingFence m x := by
     intro m x hnil hpf; rcases hpf with ⟨o, ho, _⟩ | ⟨_, o, ho, _⟩ <;> (rw [hnil] at ho; cases ho)
   have h1 := k11_exec_emit (M := M) hof w r ⟨tx.val, htx128⟩ ⟨2, by decide⟩ (Or.inl tx.isLt)
-    (by simp only [k11ExpectedNext, M, k11SysMode, Ordering.cuda]; rfl) hpc
+    (e := .wait (.word (flagAddr r.val tx.val)) .eq 1 (.atomic .sys .acquire))
+    (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) hpc
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hclean _)
-    (hnoPF _ _ hp)
-    (.wait _ _ _ _ _ 1 (by show (s.mem.cell (flagAddr r.val tx.val)).readAs .nat = some 1; rw [hone]; rfl) (by decide))
+    (hnoPF _ _ hp) (fun _ h => by cases h)
+    (.wait _ _ _ _ _ 1 (by show (s.mem.cell (flagAddr r.val tx.val)).readAs .nat = some 1; rw [hone]; rfl) rfl)
   set s1 : Config (Except String Scale.Cursor) := {
     mem := s.mem
     history := s.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
@@ -3945,27 +3976,21 @@ private theorem k11_run_phase2 {p : Program} {rv : Nat} (hrv : rv < 2147483648)
     · exact hclean x hx tr heq
     · cases heq
   have h2 := k11_exec_emit (M := M) hof w r ⟨tx.val, htx128⟩ ⟨3, by decide⟩ (Or.inl tx.isLt)
-    (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) (by simp [s1])
+    (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) (s := s1) (by simp [s1, M, k11SysMode])
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl1 _)
-    (hnoPF _ _ hp) (.store _ _ _ _)
+    (hnoPF _ _ hp) (fun _ h => by cases h) (.store _ _ _ _)
   refine ⟨_, _, run_trans h1 h2, hp, ?_, ?_, ?_, ?_, fun q hne => ?_⟩
   · intro x hx tr heq
-    have htr2 : (Machine.mk (w.put s.mem (flagAddr r.val tx.val) (.of .nat rv))
-        (s1.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
-          .issued (k11Actor r.val tx.val)
-            ⟨k11Actor r.val tx.val, .access .store (flagAddr r.val tx.val) (.atomic .sys .release), .store (.of .nat rv)⟩])
-        s1.pending).trace =
-        s1.trace ++ [(k11Actor r.val tx.val, .access .store (flagAddr r.val tx.val) (.atomic .sys .release))] := by
-      simp [Machine.trace, Occurrence.event?]
-    rw [htr2, List.mem_append, List.mem_singleton] at hx
+    simp only [Machine.trace, List.filterMap_append, List.filterMap_cons, List.filterMap_nil,
+      Occurrence.event?, List.mem_append, List.mem_singleton] at hx
     rcases hx with hx | rfl
     · exact hcl1 x hx tr heq
     · cases heq
   · intro r'
     change Counter.value (k11BaseLaunchOf p w).initialCount
-      ((s1.history ++ [.segment (k11Actor r.val tx.val) ∅ ∅,
-          .issued (k11Actor r.val tx.val)
+      ((s1.history ++ [Occurrence.segment (k11Actor r.val tx.val) ∅ ∅,
+          Occurrence.issued (k11Actor r.val tx.val)
             ⟨k11Actor r.val tx.val, .access .store (flagAddr r.val tx.val) (.atomic .sys .release), .store (.of .nat rv)⟩]).filterMap Occurrence.event?)
       (k11Phase r'.val) = _
     simp only [s1, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
@@ -4024,15 +4049,17 @@ private theorem k11_run_sync_arrive_range {p : Program} {rv : Nat} (hrv : rv < 2
       by_cases hm3 : m < 3
       · rw [if_pos hm3] at hpcM
         exact k11_exec_emit (M := M) hof w r ⟨m, hm128⟩ ⟨4, by decide⟩ (Or.inl hm3)
-          (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) hpcM
-          (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
-          (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha) hnoPF
+          (by simp only [k11ExpectedNext, M, k11SysMode]) hpcM
+          (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
+          (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha) hnoPF
+          (fun _ h => by cases h)
           (.bump _ _ (Counter.value (k11BaseLaunchOf p w).initialCount s1.trace (k11Phase r.val)) (fun _ => rfl))
       · rw [if_neg hm3] at hpcM
         exact k11_exec_emit (M := M) hof w r ⟨m, hm128⟩ ⟨0, by decide⟩ (Or.inr (Or.inl rfl))
-          (by simp only [k11ExpectedNext, M, k11SysMode, hm3, ↓reduceIte]; rfl) hpcM
-          (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha)
-          (fun _ _ _ ha => by simp [Event.accesses, Bump.accesses, k11Phase] at ha) hnoPF
+          (by simp only [k11ExpectedNext, M, k11SysMode, hm3, ↓reduceIte]) hpcM
+          (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha)
+          (fun _ _ _ ha => by rw [k11Phase_bump_accesses] at ha; cases ha) hnoPF
+          (fun _ h => by cases h)
           (.bump _ _ (Counter.value (k11BaseLaunchOf p w).initialCount s1.trace (k11Phase r.val)) (fun _ => rfl))
     refine ⟨_, _, run_trans r1 hstep, hm1, hp1, ?_, fun r' hne => ?_, fun tx htx => ?_, fun a ha => ?_⟩
     · change Counter.value (k11BaseLaunchOf p w).initialCount
@@ -4040,11 +4067,17 @@ private theorem k11_run_sync_arrive_range {p : Program} {rv : Nat} (hrv : rv < 2
             Occurrence.issued (k11Actor r.val m)
               ⟨k11Actor r.val m, .bump ⟨k11Phase r.val, .add, 1, .atomic .cta .release⟩, .noValue⟩]).filterMap Occurrence.event?)
         (k11Phase r.val) = _
-      simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
-        Counter.value, List.foldl_append, List.foldl_cons, List.foldl_nil, Event.bump?,
-        ↓reduceIte, SignalOp.apply]
-      change Counter.value (k11BaseLaunchOf p w).initialCount s1.trace (k11Phase r.val) + 1 = _
-      omega
+      have hinc : Counter.value (k11BaseLaunchOf p w).initialCount
+          ((s1.history ++ [Occurrence.segment (k11Actor r.val m) ∅ ∅,
+              Occurrence.issued (k11Actor r.val m)
+                ⟨k11Actor r.val m, .bump ⟨k11Phase r.val, .add, 1, .atomic .cta .release⟩, .noValue⟩]).filterMap Occurrence.event?)
+          (k11Phase r.val) =
+          Counter.value (k11BaseLaunchOf p w).initialCount s1.trace (k11Phase r.val) + 1 := by
+        simp only [List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
+          Counter.value, List.foldl_append, List.foldl_cons, List.foldl_nil, Event.bump?,
+          ↓reduceIte, SignalOp.apply]
+        rfl
+      rw [hinc, hcnt1]; omega
     · change Counter.value (k11BaseLaunchOf p w).initialCount
         ((s1.history ++ [Occurrence.segment (k11Actor r.val m) ∅ ∅,
             Occurrence.issued (k11Actor r.val m)
@@ -4098,9 +4131,9 @@ private theorem k11_run_sync_exit_range {p : Program} {rv : Nat} (hrv : rv < 214
       rw [hcnt1 r, hcnt]
     have hwait := k11_exec_emit (M := M) hof w r ⟨m, hm128⟩ ⟨5, by decide⟩ (Or.inr (Or.inr (Or.inl rfl)))
       (by simp only [k11ExpectedNext, M, k11SysMode]; rfl) hpcM
-      (fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha)
-      (fun _ _ _ ha => by simp [Event.accesses, k11Phase] at ha) hnoPF
-      (.wait _ _ _ _ _ 128 (by show some (Counter.value _ s1.trace (k11Phase r.val)) = some 128; rw [hcntS1]) (by decide))
+      (fun _ _ _ ha => by rw [k11Phase_wait_accesses] at ha; cases ha)
+      (fun _ _ _ ha => by rw [k11Phase_wait_accesses] at ha; cases ha) hnoPF (fun _ h => by cases h)
+      (.wait _ _ _ _ _ 128 (by show some (Counter.value _ s1.trace (k11Phase r.val)) = some 128; rw [hcntS1]) (by show 128 ≤ 128; omega))
     set s2 : Config (Except String Scale.Cursor) := {
       mem := s1.mem
       history := s1.history ++ [.segment (k11Actor r.val m) ∅ ∅,
@@ -4110,10 +4143,10 @@ private theorem k11_run_sync_exit_range {p : Program} {rv : Nat} (hrv : rv < 214
       pc := Function.update s1.pc (k11Actor r.val m)
         (some (.ready (.ok (k11PC "sys" "acquire" "release" rv r.val m ⟨6, by decide⟩))))
     }
-    have hfin := k11_exec_finish (M := M) hof w r ⟨m, hm128⟩ (s := s2) (by simp [s2])
+    have hfin := k11_exec_finish (M := M) hof w r ⟨m, hm128⟩ (s := s2) (by simp [s2, M, k11SysMode])
     refine ⟨_, _, run_trans r1 (run_trans hwait hfin), hm1, hp1, fun r' => ?_, fun tx htx => ?_, fun a ha => ?_⟩
     · change Counter.value (k11BaseLaunchOf p w).initialCount
-        ((s2.history ++ [.segment (k11Actor r.val m) ∅ ∅]).filterMap Occurrence.event?)
+        ((s2.history ++ [Occurrence.segment (k11Actor r.val m) ∅ ∅]).filterMap Occurrence.event?)
         (k11Phase r'.val) = _
       simp only [s2, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, Occurrence.event?,
         Counter.value, List.foldl_append, List.foldl_cons, List.foldl_nil, Event.bump?]
@@ -4156,6 +4189,10 @@ private theorem k11Base_complete_with_reset {p : Program} {rv : Nat} (hrv : rv <
   obtain ⟨_, s7, r7, p7, cl7, c7, pc7, f02, fr7⟩ := k11_run_phase1 hrv hof w 2 0 (by rw [pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_of_ne (by decide), pc1, Function.update_of_ne (by decide)]; exact hA0 2 ⟨0, by decide⟩) p6 cl6 (by rw [fr6 _ (flagAddr_ne_of_ne (by decide)), fr5 _ (flagAddr_ne_of_ne (by decide)), fr4 _ (flagAddr_ne_of_ne (by decide)), fr3 _ (flagAddr_ne_of_ne (by decide)), fr2 _ (flagAddr_ne_of_ne (by decide)), fr1 _ (flagAddr_ne_of_ne (by decide))]; exact hz0 0 2)
   obtain ⟨_, s8, r8, p8, cl8, c8, pc8, f12, fr8⟩ := k11_run_phase1 hrv hof w 2 1 (by rw [pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_of_ne (by decide), pc1, Function.update_of_ne (by decide)]; exact hA0 2 ⟨1, by decide⟩) p7 cl7 (by rw [fr7 _ (flagAddr_ne_of_ne (by decide)), fr6 _ (flagAddr_ne_of_ne (by decide)), fr5 _ (flagAddr_ne_of_ne (by decide)), fr4 _ (flagAddr_ne_of_ne (by decide)), fr3 _ (flagAddr_ne_of_ne (by decide)), fr2 _ (flagAddr_ne_of_ne (by decide)), fr1 _ (flagAddr_ne_of_ne (by decide))]; exact hz0 1 2)
   obtain ⟨_, s9, r9, p9, cl9, c9, pc9, f22, fr9⟩ := k11_run_phase1 hrv hof w 2 2 (by rw [pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_of_ne (by decide), pc1, Function.update_of_ne (by decide)]; exact hA0 2 ⟨2, by decide⟩) p8 cl8 (by rw [fr8 _ (flagAddr_ne_of_ne (by decide)), fr7 _ (flagAddr_ne_of_ne (by decide)), fr6 _ (flagAddr_ne_of_ne (by decide)), fr5 _ (flagAddr_ne_of_ne (by decide)), fr4 _ (flagAddr_ne_of_ne (by decide)), fr3 _ (flagAddr_ne_of_ne (by decide)), fr2 _ (flagAddr_ne_of_ne (by decide)), fr1 _ (flagAddr_ne_of_ne (by decide))]; exact hz0 2 2)
+  have hv0 : (0 : Fin 3).val = 0 := rfl
+  have hv1 : (1 : Fin 3).val = 1 := rfl
+  have hv2 : (2 : Fin 3).val = 2 := rfl
+  simp only [hv0, hv1, hv2] at f00 f10 f20 f01 f11 f21 f02 f12 f22 fr1 fr2 fr3 fr4 fr5 fr6 fr7 fr8 fr9 pc1 pc2 pc3 pc4 pc5 pc6 pc7 pc8 pc9
   have h1_00 : s9.mem.cell (flagAddr 0 0) = .of .nat 1 := by
     rw [fr9 _ (flagAddr_ne_of_ne (by decide)), fr8 _ (flagAddr_ne_of_ne (by decide)), fr7 _ (flagAddr_ne_of_ne (by decide)), fr6 _ (flagAddr_ne_of_ne (by decide)), fr5 _ (flagAddr_ne_of_ne (by decide)), fr4 _ (flagAddr_ne_of_ne (by decide)), fr3 _ (flagAddr_ne_of_ne (by decide)), fr2 _ (flagAddr_ne_of_ne (by decide)), f00]
   have h1_01 : s9.mem.cell (flagAddr 0 1) = .of .nat 1 := by
@@ -4174,15 +4211,16 @@ private theorem k11Base_complete_with_reset {p : Program} {rv : Nat} (hrv : rv <
     rw [fr9 _ (flagAddr_ne_of_ne (by decide)), fr8 _ (flagAddr_ne_of_ne (by decide)), fr7 _ (flagAddr_ne_of_ne (by decide)), f21]
   have h1_22 : s9.mem.cell (flagAddr 2 2) = .of .nat 1 := f22
   -- Phase 2: all 9 active actors wait 1 and reset local slot to `rv` (stopping at `pc4`).
-  obtain ⟨_, t1, q1, qp1, qcl1, qc1, qpc1, g00, gfr1⟩ := k11_run_phase2 hrv hof w 0 0 (by rw [pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_of_ne (by decide), pc1, Function.update_self]) p9 cl9 h1_00
-  obtain ⟨_, t2, q2, qp2, qcl2, qc2, qpc2, _, gfr2⟩ := k11_run_phase2 hrv hof w 0 1 (by rw [qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_self]) qp1 qcl1 (by rw [gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_01)
-  obtain ⟨_, t3, q3, qp3, qcl3, qc3, qpc3, _, gfr3⟩ := k11_run_phase2 hrv hof w 0 2 (by rw [qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_self]) qp2 qcl2 (by rw [gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_02)
-  obtain ⟨_, t4, q4, qp4, qcl4, qc4, qpc4, _, gfr4⟩ := k11_run_phase2 hrv hof w 1 0 (by rw [qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_self]) qp3 qcl3 (by rw [gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_10)
-  obtain ⟨_, t5, q5, qp5, qcl5, qc5, qpc5, _, gfr5⟩ := k11_run_phase2 hrv hof w 1 1 (by rw [qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_self]) qp4 qcl4 (by rw [gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_11)
-  obtain ⟨_, t6, q6, qp6, qcl6, qc6, qpc6, _, gfr6⟩ := k11_run_phase2 hrv hof w 1 2 (by rw [qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_self]) qp5 qcl5 (by rw [gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_12)
-  obtain ⟨_, t7, q7, qp7, qcl7, qc7, qpc7, _, gfr7⟩ := k11_run_phase2 hrv hof w 2 0 (by rw [qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_self]) qp6 qcl6 (by rw [gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_20)
-  obtain ⟨_, t8, q8, qp8, qcl8, qc8, qpc8, _, gfr8⟩ := k11_run_phase2 hrv hof w 2 1 (by rw [qpc7, Function.update_of_ne (by decide), qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_self]) qp7 qcl7 (by rw [gfr7 _ (flagAddr_ne_of_ne (by decide)), gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_21)
-  obtain ⟨_, t9, q9, qp9, _, qc9, qpc9, _, gfr9⟩ := k11_run_phase2 hrv hof w 2 2 (by rw [qpc8, Function.update_of_ne (by decide), qpc7, Function.update_of_ne (by decide), qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_self]) qp8 qcl8 (by rw [gfr8 _ (flagAddr_ne_of_ne (by decide)), gfr7 _ (flagAddr_ne_of_ne (by decide)), gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_22)
+  obtain ⟨_, t1, q1, qp1, qcl1, qc1, qpc1, g00, gfr1⟩ := k11_run_phase2 hrv hof w 0 0 (by simp only [hv0]; rw [pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_of_ne (by decide), pc1, Function.update_self]) p9 cl9 h1_00
+  obtain ⟨_, t2, q2, qp2, qcl2, qc2, qpc2, _, gfr2⟩ := k11_run_phase2 hrv hof w 0 1 (by simp only [hv0, hv1]; rw [qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_of_ne (by decide), pc2, Function.update_self]) qp1 qcl1 (by rw [gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_01)
+  obtain ⟨_, t3, q3, qp3, qcl3, qc3, qpc3, _, gfr3⟩ := k11_run_phase2 hrv hof w 0 2 (by simp only [hv0, hv2]; rw [qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_of_ne (by decide), pc3, Function.update_self]) qp2 qcl2 (by rw [gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_02)
+  obtain ⟨_, t4, q4, qp4, qcl4, qc4, qpc4, _, gfr4⟩ := k11_run_phase2 hrv hof w 1 0 (by simp only [hv0, hv1]; rw [qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_of_ne (by decide), pc4, Function.update_self]) qp3 qcl3 (by rw [gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_10)
+  obtain ⟨_, t5, q5, qp5, qcl5, qc5, qpc5, _, gfr5⟩ := k11_run_phase2 hrv hof w 1 1 (by simp only [hv1]; rw [qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_of_ne (by decide), pc5, Function.update_self]) qp4 qcl4 (by rw [gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_11)
+  obtain ⟨_, t6, q6, qp6, qcl6, qc6, qpc6, _, gfr6⟩ := k11_run_phase2 hrv hof w 1 2 (by simp only [hv1, hv2]; rw [qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_of_ne (by decide), pc6, Function.update_self]) qp5 qcl5 (by rw [gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_12)
+  obtain ⟨_, t7, q7, qp7, qcl7, qc7, qpc7, _, gfr7⟩ := k11_run_phase2 hrv hof w 2 0 (by simp only [hv0, hv2]; rw [qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_of_ne (by decide), pc7, Function.update_self]) qp6 qcl6 (by rw [gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_20)
+  obtain ⟨_, t8, q8, qp8, qcl8, qc8, qpc8, _, gfr8⟩ := k11_run_phase2 hrv hof w 2 1 (by simp only [hv1, hv2]; rw [qpc7, Function.update_of_ne (by decide), qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_of_ne (by decide), pc8, Function.update_self]) qp7 qcl7 (by rw [gfr7 _ (flagAddr_ne_of_ne (by decide)), gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_21)
+  obtain ⟨_, t9, q9, qp9, _, qc9, qpc9, _, gfr9⟩ := k11_run_phase2 hrv hof w 2 2 (by simp only [hv2]; rw [qpc8, Function.update_of_ne (by decide), qpc7, Function.update_of_ne (by decide), qpc6, Function.update_of_ne (by decide), qpc5, Function.update_of_ne (by decide), qpc4, Function.update_of_ne (by decide), qpc3, Function.update_of_ne (by decide), qpc2, Function.update_of_ne (by decide), qpc1, Function.update_of_ne (by decide), pc9, Function.update_self]) qp8 qcl8 (by rw [gfr8 _ (flagAddr_ne_of_ne (by decide)), gfr7 _ (flagAddr_ne_of_ne (by decide)), gfr6 _ (flagAddr_ne_of_ne (by decide)), gfr5 _ (flagAddr_ne_of_ne (by decide)), gfr4 _ (flagAddr_ne_of_ne (by decide)), gfr3 _ (flagAddr_ne_of_ne (by decide)), gfr2 _ (flagAddr_ne_of_ne (by decide)), gfr1 _ (flagAddr_ne_of_ne (by decide))]; exact h1_22)
+  simp only [hv0, hv1, hv2] at g00 gfr1 gfr2 gfr3 gfr4 gfr5 gfr6 gfr7 gfr8 gfr9 qpc1 qpc2 qpc3 qpc4 qpc5 qpc6 qpc7 qpc8 qpc9
   have hrun12 := run_trans r1 (run_trans r2 (run_trans r3 (run_trans r4 (run_trans r5 (run_trans r6
     (run_trans r7 (run_trans r8 (run_trans r9 (run_trans q1 (run_trans q2 (run_trans q3
       (run_trans q4 (run_trans q5 (run_trans q6 (run_trans q7 (run_trans q8 q9))))))))))))))))
@@ -4214,13 +4252,15 @@ private theorem k11Base_complete_with_reset {p : Program} {rv : Nat} (hrv : rv <
       exact hA0 r' ⟨tx, htx⟩
   have hpc_t9_out : ∀ a, (∀ (r' : Fin 3) (tx : Fin 128), a ≠ k11Actor r'.val tx.val) → t9.pc a = none := by
     intro a ha
+    have ha' : ∀ (r' t' : Nat), r' < 3 → t' < 128 → a ≠ k11Actor r' t' :=
+      fun r' t' hr' ht' => ha ⟨r', hr'⟩ ⟨t', ht'⟩
     rw [qpc9, qpc8, qpc7, qpc6, qpc5, qpc4, qpc3, qpc2, qpc1, pc9, pc8, pc7, pc6, pc5, pc4, pc3, pc2, pc1]
     simp only [
-      Function.update_of_ne (ha 2 ⟨2, by decide⟩), Function.update_of_ne (ha 2 ⟨1, by decide⟩),
-      Function.update_of_ne (ha 2 ⟨0, by decide⟩), Function.update_of_ne (ha 1 ⟨2, by decide⟩),
-      Function.update_of_ne (ha 1 ⟨1, by decide⟩), Function.update_of_ne (ha 1 ⟨0, by decide⟩),
-      Function.update_of_ne (ha 0 ⟨2, by decide⟩), Function.update_of_ne (ha 0 ⟨1, by decide⟩),
-      Function.update_of_ne (ha 0 ⟨0, by decide⟩)]
+      Function.update_of_ne (ha' 2 2 (by decide) (by decide)), Function.update_of_ne (ha' 2 1 (by decide) (by decide)),
+      Function.update_of_ne (ha' 2 0 (by decide) (by decide)), Function.update_of_ne (ha' 1 2 (by decide) (by decide)),
+      Function.update_of_ne (ha' 1 1 (by decide) (by decide)), Function.update_of_ne (ha' 1 0 (by decide) (by decide)),
+      Function.update_of_ne (ha' 0 2 (by decide) (by decide)), Function.update_of_ne (ha' 0 1 (by decide) (by decide)),
+      Function.update_of_ne (ha' 0 0 (by decide) (by decide))]
     simp only [s0, Launch.initial, k11_start_none_of hof w ha, Option.map_none]
   -- Phase 3: all 384 threads arrive at `T.sync_threads()` (rank 0, then rank 1, then rank 2).
   obtain ⟨_, u1, ra1, hm_u1, hp_u1, hc_u1, ho_u1, hpc_u1, hr_u1⟩ :=
@@ -4234,12 +4274,12 @@ private theorem k11Base_complete_with_reset {p : Program} {rv : Nat} (hrv : rv <
         rw [hr_u2 _ (fun _ _ => k11Actor_ne (Or.inl (by decide))),
             hr_u1 _ (fun _ _ => k11Actor_ne (Or.inl (by decide)))]
         exact hpc_t9 2 tx htx)
-  have hcnt_u3_0 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase 0) = 128 := by
-    rw [ho_u3 0 (by decide), ho_u2 0 (by decide), hc_u1, hcnt_t9 0]; rfl
-  have hcnt_u3_1 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase 1) = 128 := by
-    rw [ho_u3 1 (by decide), hc_u2, ho_u1 1 (by decide), hcnt_t9 1]; rfl
-  have hcnt_u3_2 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase 2) = 128 := by
-    rw [hc_u3, ho_u2 2 (by decide), ho_u1 2 (by decide), hcnt_t9 2]; rfl
+  have hcnt_u3_0 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase (0 : Fin 3).val) = 128 := by
+    rw [ho_u3 0 (by decide), ho_u2 0 (by decide), hc_u1, hcnt_t9 0]
+  have hcnt_u3_1 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase (1 : Fin 3).val) = 128 := by
+    rw [ho_u3 1 (by decide), hc_u2, ho_u1 1 (by decide), hcnt_t9 1]
+  have hcnt_u3_2 : Counter.value (k11BaseLaunchOf p w).initialCount u3.trace (k11Phase (2 : Fin 3).val) = 128 := by
+    rw [hc_u3, ho_u2 2 (by decide), ho_u1 2 (by decide), hcnt_t9 2]
   -- Phase 4: all 384 threads pass `T.sync_threads()` return wait and finish!
   obtain ⟨_, v1, re1, hm_v1, hp_v1, hc_v1, hpc_v1, hr_v1⟩ :=
     k11_run_sync_exit_range hrv hof w 0 128 (Nat.le_refl _) hp_u3 hcnt_u3_0
@@ -4338,23 +4378,29 @@ private def k11MutateKwArgs (key : Name) (oldVal newVal : String) : List Argumen
       k11MutateKwArgs key oldVal newVal rest
   | a :: rest => a :: k11MutateKwArgs key oldVal newVal rest
 
+mutual
 private def k11MutateKwStmt (key : Name) (oldVal newVal : String) : Statement → Statement
   | .invoke n args => .invoke n (k11MutateKwArgs key oldVal newVal args)
-  | .branch c yes no => .branch c (yes.map (k11MutateKwStmt key oldVal newVal)) (no.map (k11MutateKwStmt key oldVal newVal))
-  | .loop bs it args body => .loop bs it args (body.map (k11MutateKwStmt key oldVal newVal))
-  | .kernel args bs body => .kernel args bs (body.map (k11MutateKwStmt key oldVal newVal))
-  | .role c body => .role c (body.map (k11MutateKwStmt key oldVal newVal))
-  | .whileLoop c body => .whileLoop c (body.map (k11MutateKwStmt key oldVal newVal))
+  | .branch c yes no => .branch c (k11MutateKwStmts key oldVal newVal yes) (k11MutateKwStmts key oldVal newVal no)
+  | .loop bs it args body => .loop bs it args (k11MutateKwStmts key oldVal newVal body)
+  | .kernel args bs body => .kernel args bs (k11MutateKwStmts key oldVal newVal body)
+  | .role c body => .role c (k11MutateKwStmts key oldVal newVal body)
+  | .whileLoop c body => .whileLoop c (k11MutateKwStmts key oldVal newVal body)
   | s => s
+
+private def k11MutateKwStmts (key : Name) (oldVal newVal : String) : List Statement → List Statement
+  | [] => []
+  | s :: ss => k11MutateKwStmt key oldVal newVal s :: k11MutateKwStmts key oldVal newVal ss
+end
 
 private def k11MutateKwString (key : Name) (oldVal newVal : String) (p : Program) : Program :=
   match p.definition with
   | .factory n ps pf ret =>
-    { p with definition := .factory n ps
-        { pf with body := pf.body.map (k11MutateKwStmt key oldVal newVal) } ret }
+    let pf' := { pf with body := k11MutateKwStmts key oldVal newVal pf.body }
+    { p with definition := .factory n ps pf' ret }
   | .direct fn =>
-    { p with definition := .direct
-        { fn with body := fn.body.map (k11MutateKwStmt key oldVal newVal) } }
+    let fn' := { fn with body := k11MutateKwStmts key oldVal newVal fn.body }
+    { p with definition := .direct fn' }
 
 /-- Mutated K11 AST with `scope="sys"` downgraded to `scope="gpu"`. -/
 def k11SpecGpu : Program := k11MutateKwString `scope "sys" "gpu" k11Spec
@@ -4392,15 +4438,15 @@ private theorem k11Args_ofProgram_reset2 (r : Fin 3) (tx : Fin 128) :
 
 private theorem k11SpecGpu_bodyProps :
     K11BodyProps k11SpecGpu "gpu" "acquire" "release" 0 :=
-  ⟨rfl, by decide, rfl, rfl, rfl, rfl, rfl, by decide⟩
+  ⟨rfl, by decide +kernel, rfl, rfl, rfl, rfl, rfl, by decide +kernel⟩
 
 private theorem k11SpecVolatile_bodyProps :
     K11BodyProps k11SpecVolatile "sys" "volatile" "release" 0 :=
-  ⟨rfl, by decide, rfl, rfl, rfl, rfl, rfl, by decide⟩
+  ⟨rfl, by decide +kernel, rfl, rfl, rfl, rfl, rfl, by decide +kernel⟩
 
 private theorem k11SpecReset2_bodyProps :
     K11BodyProps k11SpecReset2 "sys" "acquire" "release" 2 :=
-  ⟨rfl, by decide, rfl, rfl, rfl, rfl, rfl, by decide⟩
+  ⟨rfl, by decide +kernel, rfl, rfl, rfl, rfl, rfl, by decide +kernel⟩
 
 private def k11GpuMode : K11ModeSpec where
   sc := "gpu"
@@ -4426,12 +4472,12 @@ private def k11VolatileMode : K11ModeSpec where
 
 private theorem hb_preserves_of_no_cross {P : Type} {l : Launch P} {h : History} {p : Addr}
     (Q : Nat → Prop)
-    (hnoDel : ∀ i x, h[i]? = some x → ∀ a t s, x ≠ .delivered a t s)
-    (hnoBar : ∀ i x, h[i]? = some x → ∀ a b, x.event? = some (a, .bump b) → ¬ b.counter.IsBarrier)
-    (hnoBump : ∀ i x, h[i]? = some x → ∀ a e b, x.event? = some (a, e) → e.bump? = some b → False)
-    (hpo : ∀ i j x y, i < j → h[i]? = some x → h[j]? = some y →
+    (hnoDel : ∀ (i : Nat) (x : Occurrence), h[i]? = some x → ∀ a t s, x ≠ .delivered a t s)
+    (hnoBar : ∀ (i : Nat) (x : Occurrence), h[i]? = some x → ∀ a b, x.event? = some (a, .bump b) → ¬ b.counter.IsBarrier)
+    (hnoBump : ∀ (i : Nat) (x : Occurrence), h[i]? = some x → ∀ a e b, x.event? = some (a, e) → e.bump? = some b → False)
+    (hpo : ∀ (i j : Nat) (x y : Occurrence), i < j → h[i]? = some x → h[j]? = some y →
       (∃ a, x.program? = some a ∧ y.program? = some a) → Q i → Q j)
-    (hsyn : ∀ i j x y a b c m, i < j → h[i]? = some x → h[j]? = some y →
+    (hsyn : ∀ (i j : Nat) (x y : Occurrence) a b c m, i < j → h[i]? = some x → h[j]? = some y →
       x.event? = some a → y.event? = some b → a.2.releaseOf? = some (c, m) →
       SyncEdge l.reach p a b → Q i → Q j)
     {i j : Nat} (hhb : HB l h p i j) (hi : Q i) : Q j := by
@@ -4456,7 +4502,7 @@ private theorem hb_preserves_of_no_cross {P : Type} {l : Launch P} {h : History}
       exact absurd rfl (hnoDel _ _ hi' a t s)
   | tail _ d ih =>
     obtain ⟨x, y, hx, hy, hlt, hd⟩ := d
-    have hq := ih hi
+    have hq := ih
     rcases hd with h1 | h2 | h3 | h4 | h5 | h6 | h7
     · exact hpo _ _ x y hlt hx hy h1 hq
     · obtain ⟨c, a, _, m, _, _, _, hbar, _, _, _, _, _, _, _, hi', _, _, _, _⟩ := h2
@@ -4496,13 +4542,15 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
     intro m x hnil hpf; rcases hpf with ⟨o, ho, _⟩ | ⟨_, o, ho, _⟩ <;> (rw [hnil] at ho; cases ho)
   have hcl0 : ∀ x ∈ s0.trace, ∀ tr, x.2 ≠ .initiate tr := by simp [s0, Launch.initial, Machine.trace]
   have hpc0 : s0.pc a0 = some (.ready (.ok (k11PC M.sc M.smW M.smS M.rv 0 1 ⟨0, by decide⟩))) := by
-    simp only [s0, a0, Launch.initial, k11_start_of hof hbp w 0 ⟨1, by decide⟩, Option.map_some]
+    have hst0 := k11_start_of hof hbp w 0 ⟨1, by decide⟩
+    exact congrArg (Option.map VeriTile.Dist.Cursor.ready) hst0
   have hr1 := k11_exec_emit (M := M) hof w 0 ⟨1, by decide⟩ ⟨0, by decide⟩ (Or.inl (by decide))
-    (by simp only [k11ExpectedNext, ↓reduceIte]; rfl) hpc0
+    (e := .wait (.word (flagAddr 1 0)) .eq 0 wm)
+    (by simp only [k11ExpectedNext]; rfl) hpc0
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl0 _)
-    (hnoPF _ _ rfl)
-    (.wait _ _ _ _ _ 0 (by show (init.cell (flagAddr 1 0)).readAs .nat = some 0; rw [hfresh 1 0]; rfl) (by decide))
+    (hnoPF _ _ rfl) (fun _ h => by cases h)
+    (.wait _ _ _ _ _ 0 (by show (init.cell (flagAddr 1 0)).readAs .nat = some 0; rw [show init.cell (flagAddr 1 0) = .of .nat 0 from hfresh 1 0]; rfl) rfl)
   set s1 : Config (Except String Scale.Cursor) := {
     mem := init
     history := [.segment a0 ∅ ∅, .issued a0 ⟨a0, .wait (.word (flagAddr 1 0)) .eq 0 wm, .noValue⟩]
@@ -4515,7 +4563,7 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
     (by simp only [k11ExpectedNext]; rfl) (s := s1) (by simp [s1, a0])
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl1 _)
-    (hnoPF _ _ rfl) (.store _ _ _ _)
+    (hnoPF _ _ rfl) (fun _ h => by cases h) (.store _ _ _ _)
   set s2 : Config (Except String Scale.Cursor) := {
     mem := w.put init (flagAddr 1 0) (.of .nat 1)
     history := s1.history ++ [.segment a0 ∅ ∅, .issued a0 ⟨a0, .access .store (flagAddr 1 0) sm, .store (.of .nat 1)⟩]
@@ -4527,17 +4575,19 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
     rcases hx with rfl | rfl <;> cases heq
   have hne10 : a1 ≠ a0 := k11Actor_ne (Or.inl (by decide))
   have hpc1 : s2.pc a1 = some (.ready (.ok (k11PC M.sc M.smW M.smS M.rv 1 0 ⟨0, by decide⟩))) := by
-    simp only [s2, s1, Function.update_of_ne hne10, s0, a1, Launch.initial,
-      k11_start_of hof hbp w 1 ⟨0, by decide⟩, Option.map_some]
+    have hst1 := k11_start_of hof hbp w 1 ⟨0, by decide⟩
+    simp only [s2, s1, Function.update_of_ne hne10]
+    exact congrArg (Option.map VeriTile.Dist.Cursor.ready) hst1
   have hf01 : s2.mem.cell (flagAddr 0 1) = .of .nat 0 := by
     change (w.put init (flagAddr 1 0) (.of .nat 1)).cell (flagAddr 0 1) = .of .nat 0
     rw [w.read_other _ _ _ _ (flagAddr_ne_of_ne (by decide))]; exact hfresh 0 1
   have hr3 := k11_exec_emit (M := M) hof w 1 ⟨0, by decide⟩ ⟨0, by decide⟩ (Or.inl (by decide))
-    (by simp only [k11ExpectedNext, ↓reduceIte]; rfl) hpc1
+    (e := .wait (.word (flagAddr 0 1)) .eq 0 wm)
+    (by simp only [k11ExpectedNext]; rfl) hpc1
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl2 _)
-    (hnoPF _ _ rfl)
-    (.wait _ _ _ _ _ 0 (by show (s2.mem.cell (flagAddr 0 1)).readAs .nat = some 0; rw [hf01]; rfl) (by decide))
+    (hnoPF _ _ rfl) (fun _ h => by cases h)
+    (.wait _ _ _ _ _ 0 (by show (s2.mem.cell (flagAddr 0 1)).readAs .nat = some 0; rw [hf01]; rfl) rfl)
   set s3 : Config (Except String Scale.Cursor) := {
     mem := s2.mem
     history := s2.history ++ [.segment a1 ∅ ∅, .issued a1 ⟨a1, .wait (.word (flagAddr 0 1)) .eq 0 wm, .noValue⟩]
@@ -4551,7 +4601,7 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
     (by simp only [k11ExpectedNext]; rfl) (s := s3) (by simp [s3, a1])
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl3 _)
-    (hnoPF _ _ rfl) (.store _ _ _ _)
+    (hnoPF _ _ rfl) (fun _ h => by cases h) (.store _ _ _ _)
   set s4 : Config (Except String Scale.Cursor) := {
     mem := w.put s2.mem (flagAddr 0 1) (.of .nat 1)
     history := s3.history ++ [.segment a1 ∅ ∅, .issued a1 ⟨a1, .access .store (flagAddr 0 1) sm, .store (.of .nat 1)⟩]
@@ -4565,11 +4615,12 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
     change (w.put (w.put init (flagAddr 1 0) (.of .nat 1)) (flagAddr 0 1) (.of .nat 1)).cell (flagAddr 1 0) = .of .nat 1
     rw [w.read_other _ _ _ _ (flagAddr_ne_of_ne (by decide)), w.read_same]
   have hr5 := k11_exec_emit (M := M) hof w 1 ⟨0, by decide⟩ ⟨2, by decide⟩ (Or.inl (by decide))
+    (e := .wait (.word (flagAddr 1 0)) .eq 1 wm)
     (by simp only [k11ExpectedNext]; rfl) (s := s4) (by simp [s4, a1])
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_acc_flag _ _ _)
     (fun _ _ _ ha => by simp [Event.accesses] at ha; rcases ha with ⟨_, rfl, _⟩; exact k11_not_inFlight_of_no_init hcl4 _)
-    (hnoPF _ _ rfl)
-    (.wait _ _ _ _ _ 1 (by show (s4.mem.cell (flagAddr 1 0)).readAs .nat = some 1; rw [hf10]; rfl) (by decide))
+    (hnoPF _ _ rfl) (fun _ h => by cases h)
+    (.wait _ _ _ _ _ 1 (by show (s4.mem.cell (flagAddr 1 0)).readAs .nat = some 1; rw [hf10]; rfl) rfl)
   set s5 : Config (Except String Scale.Cursor) := {
     mem := s4.mem
     history := s4.history ++ [.segment a1 ∅ ∅, .issued a1 ⟨a1, .wait (.word (flagAddr 1 0)) .eq 1 wm, .noValue⟩]
@@ -4611,7 +4662,7 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
       have hmem := List.mem_of_getElem? hx
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
       rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        (simp only [Occurrence.event?, Option.some.injEq, Prod.mk.injEq] at hex;
+        (simp [Occurrence.event?] at hex;
          try (rcases hex with ⟨_, rfl⟩; simp [Event.bump?] at hb)))
     (fun i j x y _ hx hy hprog hi => by
       rw [hhist] at hx hy
@@ -4634,7 +4685,7 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
       · simp at hx; subst hx; simp [Occurrence.event?] at ea; subst ea; simp [Event.releaseOf?] at hrel
       · simp at hx; subst hx; simp [Occurrence.event?] at ea
       · simp at hx; subst hx; simp [Occurrence.event?] at ea; subst ea
-        simp only [Event.releaseOf?, Option.some.injEq, Prod.mk.injEq] at hrel
+        simp only [Event.releaseOf?, AccessKind.writes, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hrel
         rcases hrel with ⟨rfl, rfl⟩
         match j with
         | 0 | 1 | 2 | 3 => omega
@@ -4642,18 +4693,18 @@ private theorem k11_neg_flag_race {p : Program} {M : K11ModeSpec}
         | 5 =>
           simp at hy; subst hy; simp [Occurrence.event?] at eb; subst eb
           obtain ⟨c', m1, m2, hr1, ha2, _⟩ := hse
-          simp only [Event.releaseOf?, Option.some.injEq, Prod.mk.injEq] at hr1
+          simp only [Event.releaseOf?, AccessKind.writes, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hr1
           simp only [Event.acquireOf?, Option.some.injEq, Prod.mk.injEq] at ha2
-          have hcEq : Counter.word (flagAddr 1 0) = Counter.word (flagAddr 0 1) := hr1.1.symm.trans ha2.1
+          have hcEq : Counter.word (flagAddr 1 0) = Counter.word (flagAddr 0 1) := hr1.1.trans ha2.1.symm
           injection hcEq with haddr
           exact absurd haddr (flagAddr_ne_of_ne (by decide))
         | 7 =>
           simp at hy; subst hy; simp [Occurrence.event?] at eb; subst eb
-          obtain ⟨_, _, _, _, ha2, _⟩ := hse; simp [Event.acquireOf?] at ha2
+          obtain ⟨_, _, _, _, ha2, _⟩ := hse; simp [Event.acquireOf?, AccessKind.reads] at ha2
         | 9 =>
           simp at hy; subst hy; simp [Occurrence.event?] at eb; subst eb
           obtain ⟨c', m1, m2, hr1, ha2, hmp⟩ := hse
-          simp only [Event.releaseOf?, Option.some.injEq, Prod.mk.injEq] at hr1
+          simp only [Event.releaseOf?, AccessKind.writes, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hr1
           simp only [Event.acquireOf?, Option.some.injEq, Prod.mk.injEq] at ha2
           rcases hr1 with ⟨_, rfl⟩; rcases ha2 with ⟨_, rfl⟩
           exact absurd hmp hnpairs
@@ -4666,16 +4717,24 @@ Breaks cross-rank `DRF` (`¬ DRF`) on `symm_flag` directly on `k11LaunchOf`. -/
 theorem k11_neg_scope_gpu (w : CellWrites) (init : DistState) (hfresh : K11FreshFlags init) :
     ¬ DRF (k11LaunchOf k11SpecGpu w) init :=
   k11_neg_flag_race (M := k11GpuMode) k11Args_ofProgram_gpu k11SpecGpu_bodyProps w init hfresh
-    (by simp [k11GpuMode, Ordering.cuda, Mode.AtomicFor, Scope.covers, k11Actor, Agent.rankOf])
-    (by simp [k11GpuMode, Ordering.cuda, Mode.Pairs, Scope.covers, k11Actor, Agent.rankOf])
+    (by
+      change ¬ Mode.AtomicFor (k11Actor 0 1) (k11Actor 1 0) (.atomic .gpu .release) (.atomic .gpu .acquire)
+      simp [Mode.AtomicFor, Scope.covers, k11Actor, Agent.rankOf])
+    (by
+      change ¬ Mode.Pairs .global (flagAddr 1 0) (k11Actor 0 1) (k11Actor 1 0) (.atomic .gpu .release) (.atomic .gpu .acquire)
+      simp [Mode.Pairs, Scope.covers, k11Actor, Agent.rankOf])
 
 /-- **Negative Control 2 (`semantics="acquire"` → `semantics="volatile"` in `K11AtomicCasBarrier.program`):**
 Lowers `T.wait_eq` to a W1 `.plain` poll, breaking `DRF` (`¬ DRF`) directly on `k11LaunchOf`. -/
 theorem k11_neg_volatile_wait (w : CellWrites) (init : DistState) (hfresh : K11FreshFlags init) :
     ¬ DRF (k11LaunchOf k11SpecVolatile w) init :=
   k11_neg_flag_race (M := k11VolatileMode) k11Args_ofProgram_volatile k11SpecVolatile_bodyProps w init hfresh
-    (by simp [k11VolatileMode, Ordering.cuda, Mode.AtomicFor])
-    (by simp [k11VolatileMode, Ordering.cuda, Mode.Pairs])
+    (by
+      change ¬ Mode.AtomicFor (k11Actor 0 1) (k11Actor 1 0) (.atomic .sys .release) .plain
+      simp [Mode.AtomicFor])
+    (by
+      change ¬ Mode.Pairs .global (flagAddr 1 0) (k11Actor 0 1) (k11Actor 1 0) (.atomic .sys .release) .plain
+      simp [Mode.Pairs])
 
 /-- **Negative Control 3 (`RESET_VALUE = 2` on unmodified `K11AtomicCasBarrier.program`):**
 Completes leaving `symm_flag[0, 0] = 2 ≠ 0`, refuting `ImplementsAll` against `K11FlagsZero`
