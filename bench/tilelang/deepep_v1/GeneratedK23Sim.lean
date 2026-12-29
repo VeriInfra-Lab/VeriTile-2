@@ -231,6 +231,11 @@ macro "k23Sm_nb" : tactic => `(tactic| (intro b hb; simp [Event.bump?, BlocksCut
 
 /-! ## 4. Phase C with positions, word bounds and stores -/
 
+/-- Round 92 C's premise "every region is symmetric", restored here after the merge of the 89G
+branch, whose round 93 C replaced it in `GeneratedK23Nv3.lean` by the weaker `K23SymmUsed` and
+changed `k23_acc_global` to take the symmetry of one region. This file's statements keep it. -/
+def K23Symm (e : Dist.Launch Unit) : Prop := ∀ g, e.symm g = Bool.true
+
 /-- CANDIDATE. **Round 92 C's `genK23_N2_cta0_arr70_lt` with more output**: the same four steps,
 with the bound of the words (one more), the trace growth (entries of the thread that bump no phase
 object), the `DD:66` store in the trace and the `DD:70` return cursor. -/
@@ -254,7 +259,7 @@ theorem genK23Sm_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched : Sch
     (k23_nt_one e run (.inl rfl) tx)
   obtain ⟨sc1, c1, v1, run1, ht1, hp1, ho1, s1, -, hm1, pd1, hf1⟩ := k23_own_step e run hr htx hpc h3
     (by simp [genAgent, Agent.within])
-    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e hsym _ _ _ _)
+    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e _ _ _ _ (hsym _))
     (fun s _ _ _ => ⟨_, _, _, Fire.store (l := k23L2 e) (s := s) (genAgent r 0 tx) _ _ _⟩)
   have hW1 : K23SmWB k c1.mem := k23Sm_wb_keep hW fun q hq =>
     (k23_fire_keep hf1 (fun q hq h => by
@@ -264,7 +269,7 @@ theorem genK23Sm_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched : Sch
     (k23_nt_one e run1 (.inr rfl) _) hw1
   obtain ⟨sc2, c2, v2, run2, ht2, hp2, ho2, s2, -, hm2, pd2, hf2⟩ := k23_own_step e run1 hr htx hp1 h4
     (by simp [genAgent, Agent.within])
-    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e hsym _ _ _ _)
+    (fun _ _ _ hk => by simp [Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e _ _ _ _ (hsym _))
     (fun s _ _ _ => ⟨_, _, _, Fire.store (l := k23L2 e) (s := s) (genAgent r 0 tx) _ _ _⟩)
   have hW2 : K23SmWB k c2.mem := k23Sm_wb_keep hW1 fun q hq =>
     (k23_fire_keep hf2 (fun q hq h => by
@@ -278,7 +283,7 @@ theorem genK23Sm_arr70_lt (e : Dist.Launch Unit) (hsym : K23Symm e) {sched : Sch
     (by simp [genAgent, Agent.within])
     (fun _ _ _ hk => by
       simp [BlocksCut.wordRelease, Event.accesses, Bump.accesses] at hk; rw [hk.2.1]
-      exact k23_acc_global e hsym _ _ _ _)
+      exact k23_acc_global e _ _ _ _ (hsym _))
     (fun s _ _ hms => ⟨_, _, _, Fire.bump (l := k23L2 e) (s := s) (genAgent r 0 tx)
       ⟨.word (BlocksCut.wordOn (view r "barrier_signal" [2]).base 1 r tx), .add, 1, .atomic .sys .release⟩ n
       (fun _ => by simp [Machine.count?, hms _ hqW, hn])⟩)
@@ -484,7 +489,7 @@ theorem genK23Sm_thr74 (e : Dist.Launch Unit) (hsym : K23Symm e) {sched : Schedu
     obtain ⟨n, hn256, hn⟩ := hW1 _ hqL
     obtain ⟨sc2, c2, v2, run2, ht2, hp2, ho2, s2, -, hm2, pd2, hf2⟩ := k23_own_step e run1 hr htx hp1' h2
       (by simp [genAgent, Agent.within])
-      (fun _ _ _ hk => by simp [ld72Ev, Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e hsym _ _ _ _)
+      (fun _ _ _ hk => by simp [ld72Ev, Event.accesses] at hk; rw [hk.2.1]; exact k23_acc_global e _ _ _ _ (hsym _))
       (fun s _ _ _ => ⟨_, _, _, Fire.load (l := k23L2 e) (s := s) (genAgent 0 0 tx) _ _⟩)
     obtain ⟨hv2, hmem2⟩ := k23Sm_fire_load (p := ⟨.global 0, ⟨"barrier_signal"⟩, tx⟩) (m := .atomic .sys .acquire) hf2
     rw [hm2 _ hqL, hn] at hv2
