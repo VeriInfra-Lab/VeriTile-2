@@ -318,6 +318,167 @@ theorem k23S2_seg91_val {plan : Ops.FillPlan} {N E C T r tx : Nat} {F : Expr.Fra
       if_neg (nn _ (by simp [k23ICtrlRegs])), if_neg (nn _ (by simp [k23ICtrlRegs]))]
     exact hcopyF p hp'
 
+/-! ## 4. Step (b), the segment part: the exact values of the `DD:73`–`DD:86` segment
+
+`genK23_seg75_val` gives the column after the segment only up to the int32 truncation of each
+cell (`Inv73`). The CTA 0 post needs the cells themselves, so this section redoes the fold with
+exact cells: a column whose cells are the int32 cells of `z` (each in int32, with int32 partial
+sums) ends with the int32 cells of the inclusive partial sums of `z`. -/
+
+theorem k23S2_fold73E {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N r tx : Nat} {z : Nat → Int}
+    (hpb : F.names.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (htx : tx < N) (hN : N < 2^31)
+    (hz : ∀ j < N, F.memory.cell (prbAddr N r tx j) = .of .int (z j))
+    (hz32 : ∀ j < N, nw (z j) = z j) (hs : ∀ k ≤ N, In32 (psum z k)) :
+    ∀ n, n + 1 ≤ N → ∃ m, ((List.range n).map fun (j : Nat) => [(`i, Expr.Scalar.integer ((j + 1 : Nat) : Int))]).foldlM
+        (fun acc x => (Fx.scope x (stmtsFx ctx body73 lib)).run acc) F = .ok {F with memory := m} ∧
+      (∀ j < N, m.cell (prbAddr N r tx j) = .of .int (if j ≤ n then psum z (j + 1) else z j)) ∧
+      ∀ p : Addr, p.region ≠ ⟨"per_rank_buffer"⟩ → m.cell p = F.memory.cell p
+  | 0, _ => ⟨F.memory, rfl, fun j hj => by
+      rw [hz j hj]
+      by_cases h : j = 0
+      · subst h; simp [psum]
+      · rw [if_neg (by omega)], fun _ _ => rfl⟩
+  | n + 1, hn => by
+    obtain ⟨m, hm, hinv, hkeep⟩ := k23S2_fold73E hpb ht htx hN hz hz32 hs n (by omega)
+    have ea := hinv (n + 1) (by omega)
+    have eb := hinv n (by omega)
+    rw [if_neg (by omega)] at ea
+    rw [if_pos (le_refl _)] at eb
+    have ha : (m.cell (prbAddr N r tx (n + 1))).readAs .int = some (z (n + 1)) := by rw [ea]; simp
+    have hb : (m.cell (prbAddr N r tx n)).readAs .int = some (psum z (n + 1)) := by rw [eb]; simp
+    have hb32 : nw (psum z (n + 1)) = psum z (n + 1) := nw_of (hs (n + 1) (by omega)).1 (hs (n + 1) (by omega)).2
+    have hsum : nw (z (n + 1)) + nw (psum z (n + 1)) = psum z (n + 2) := by
+      rw [hz32 _ (by omega), hb32]; simp only [psum]; ring
+    obtain ⟨h0, h1⟩ := hs (n + 2) hn
+    rw [← hsum] at h0 h1
+    refine ⟨m.putCell (prbAddr N r tx (n + 1)) (VeriTile.Triton.MemCell.of .int (nw (z (n + 1)) + nw (psum z (n + 1)))),
+      ?_, ?_, ?_⟩
+    · rw [List.range_succ, List.map_append, List.foldlM_append, hm]
+      simp only [List.map_cons, List.map_nil, List.foldlM_cons, List.foldlM_nil, ok_bind']
+      rw [iter73_step hpb ht htx (by omega) hN ha hb h0 h1]
+      rfl
+    · intro j hj
+      by_cases e : j = n + 1
+      · subst e
+        rw [DistState.cell_putCell, if_pos (le_refl _), hsum]
+      · rw [DistState.cell_putCell_ne _ (prbAddr_ne (by omega) e), hinv j hj]
+        by_cases hj' : j ≤ n
+        · rw [if_pos hj', if_pos (by omega)]
+        · rw [if_neg hj', if_neg (by omega)]
+    · intro p hp
+      rw [DistState.cell_putCell_ne _ (fun e => hp (by rw [e]; rfl)), hkeep p hp]
+
+theorem k23S2_prefix73E {ctx : Worker} {lib : Ops.Library} {F : Expr.Frame} {N r tx : Nat} {z : Nat → Int}
+    (hpb : F.names.lookup `per_rank_buffer = some (.region (view r "per_rank_buffer" [N, N])))
+    (hmc : F.names.lookup `moe_recv_counter_mapped = some (.region (view r "moe_recv_counter_mapped" [1])))
+    (ht : F.names.lookup `tx = some (.integer (tx : Int)))
+    (hn : F.names.lookup `num_ranks = some (.integer (N : Int)))
+    (hrk : F.names.lookup `rank = some (.integer (r : Int)))
+    (hi : F.fixed.contains `i = Bool.false) (hN : N < 2^31) (htx : tx < N)
+    (hz : ∀ j < N, F.memory.cell (prbAddr N r tx j) = .of .int (z j))
+    (hz32 : ∀ j < N, nw (z j) = z j) (hs : ∀ k ≤ N, In32 (psum z k)) :
+    ∃ m, (stmtFx ctx prefix73 lib).run F = .ok {F with memory := m} ∧
+      (∀ p : Addr, p.region ≠ ⟨"per_rank_buffer"⟩ → p.region ≠ ⟨"moe_recv_counter_mapped"⟩ →
+        m.cell p = F.memory.cell p) ∧ ∀ j < N, m.cell (prbAddr N r tx j) = .of .int (psum z (j + 1)) := by
+  rw [prefix73_eq, branch_run (eval_lt_ii ht hn)]
+  rw [if_pos (by simpa using htx)]
+  obtain ⟨m, hm, hinv, hkeep⟩ := k23S2_fold73E (ctx := ctx) (lib := lib) hpb ht htx hN hz hz32 hs (N - 1) (by omega)
+  have hinv' : ∀ j < N, m.cell (prbAddr N r tx j) = .of .int (psum z (j + 1)) := fun j hj => by
+    rw [hinv j hj, if_pos (by omega)]
+  have hl : (stmtFx ctx loop73 lib).run F = .ok {F with memory := m} := by
+    show loopPlan F l73 >>= (fun plan => (Fx.iter (fun b => Fx.scope b (stmtsFx ctx body73 lib)) plan).run F) = _
+    rw [loopPlan73 hn hi, ok_bind', Fx.iter_run]
+    exact hm
+  have hrun : (stmtsFx ctx [loop73, eq73] lib).run F = (stmtsFx ctx [eq73] lib).run {F with memory := m} := by
+    show (stmtFx ctx loop73 lib).run F >>= (stmtsFx ctx [eq73] lib).run = _
+    rw [hl, ok_bind']
+  rw [hrun, stmts_single, eq73, branch_run (eval_eq_ii (f := {F with memory := m}) ht hrk)]
+  by_cases e : tx = r
+  · subst e
+    rw [if_pos (by simp)]
+    have hv : (m.cell (prbAddr N tx tx (N - 1))).readAs .int = some (psum z (N - 1 + 1)) := by
+      rw [hinv' _ (by omega)]; simp
+    have hN1 : ({F with memory := m} : Expr.Frame).names.lookup `num_ranks =
+        some (.integer ((N - 1 + 1 : Nat) : Int)) := by
+      rw [Nat.sub_add_cancel (by omega)]; exact hn
+    have e1 := eval_idx2 (g := {F with memory := m}) (R := N) (C := N) (i := N - 1) (j := tx) (z := psum z (N - 1 + 1))
+      hpb rfl rfl rfl (eval_sub1 hN1 (by omega)) (eval_ident hrk) (by omega) htx (by simpa [view, prbAddr] using hv)
+    have e2 := assign_idx1 (g := {F with memory := m}) (L := 1) (i := 0) (x := nw (psum z (N - 1 + 1))) hmc rfl rfl rfl
+      (eval_int (n := 0) (by norm_num)) (by norm_num)
+    rw [stmts_single, show stmtFx ctx (.assign (.index `moe_recv_counter_mapped [.atIndex (.integer 0)])
+      (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `num_ranks) (.integer 1)), .atIndex (.ident `rank)])) lib =
+      stepFx (.assign (.index `moe_recv_counter_mapped [.atIndex (.integer 0)])
+      (.index `per_rank_buffer [.atIndex (.binary .sub (.ident `num_ranks) (.integer 1)), .atIndex (.ident `rank)])) from rfl]
+    rw [stepFx_run', Expr.step, e1, ok_bind', e2]
+    have hpm : ∀ a b j, (prbAddr N a b j).region ≠ ⟨"moe_recv_counter_mapped"⟩ := fun a b j => by simp [prbAddr]
+    refine ⟨_, rfl, fun p h1 h2 => by
+      rw [DistState.cell_putCell_ne _ (fun e => h2 (by rw [e]; rfl)), hkeep p h1], fun j hj => ?_⟩
+    rw [DistState.cell_putCell_ne _ (fun e => hpm _ _ j (by rw [e]; rfl))]
+    exact hinv' j hj
+  · rw [if_neg (by simpa using e)]
+    exact ⟨m, rfl, fun p h1 _ => hkeep p h1, hinv'⟩
+
+/-- CANDIDATE. **The exact values of the `DD:73`–`DD:86` segment** (`genK23_seg75_val` with cells):
+from the cursor after the patched `74` return (`K23ArrHyp`), at a memory satisfying `K23SumsInt`
+whose column `tx < N` holds the int32 cells of `z` (each in int32, with int32 partial sums), a
+successful segment leaves in cell `j` of the column the int32 cell of the inclusive partial sum
+`psum z (j + 1)`. -/
+theorem genK23S2_seg75E (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N) (hN : N < 2^31)
+    {p : Cursor} (h : K23ArrHyp N E A r tx p) {z : Nat → Int} {σ σ' : DistState}
+    (hz : ∀ j < N, σ.cell (prbAddr N r tx j) = .of .int (z j))
+    (hz32 : ∀ j < N, nw (z j) = z j) (hs : ∀ k ≤ N, In32 (psum z k)) (hS : K23SumsInt N E A r tx σ)
+    (hrun : (((genK23Launch plan env σ₀ N E C A T).program (genAgent r 0 tx)).segment (.ok p)).run σ = some σ') :
+    ∀ j < N, σ'.cell (prbAddr N r tx j) = .of .int (psum z (j + 1)) := by
+  obtain ⟨htodo, hsig, hpend, -, hL, hi, -⟩ := h
+  have hcode : p.code = [prefix73, expert80] := by
+    simp only [Cursor.code, htodo, hsig, drop6_eq]; rfl
+  have hh : hidesL p.signals Bool.false p.todo = Bool.false := by rw [htodo, hsig]; rfl
+  rw [genK23_program plan env σ₀ hr (Nat.succ_pos N) htx, (program_eq_hides _ _ _ hh).1] at hrun
+  obtain ⟨m1, h1, hk1, hinv⟩ := k23S2_prefix73E (ctx := (genArgs N E C T r 0 tx).worker)
+    (lib := genLib plan N E C T r 0 tx) (F := p.frame σ) (z := z)
+    hL.prb hL.mrc hL.tx hL.nr hL.rk hi hN hlt hz hz32 hs
+  obtain ⟨m2, h2, hk2⟩ := expert80_runF (lib := genLib plan N E C T r 0 tx) (F := {p.frame σ with memory := m1})
+    (C := C) (T := T) hL.peb hL.mrec hL.tx hL.nr hL.nle hL.ea hi hN (fun h => by
+      obtain ⟨w, hw, rest⟩ := hS.2 h
+      exact ⟨w, fun j hj => by rw [show ({p.frame σ with memory := m1} : Expr.Frame).memory = m1 from rfl,
+        hk1 _ (by simp [pebAddr]) (by simp [pebAddr])]; exact hw j hj, rest⟩)
+  have hm : (stmtsFx (genArgs N E C T r 0 tx).worker [prefix73, expert80] (genLib plan N E C T r 0 tx)).run
+      (p.frame σ) = .ok (add80 N E C T r tx {p.frame σ with memory := m1} m2) := by
+    show (stmtFx _ prefix73 _).run _ >>= (fun g => (stmtFx _ expert80 _).run g >>= Fx.ok.run) = _
+    rw [h1, ok_bind', h2]; rfl
+  have e := seg_flat hcode (by rw [hsig]; rfl) hpend hm hrun
+  have em : (add80 N E C T r tx {p.frame σ with memory := m1} m2).memory = m2 := by unfold add80; split <;> rfl
+  rw [em] at e; subst e
+  intro j hj
+  rw [hk2 _ (by simp [prbAddr]) (by simp [prbAddr, sumAddr, sumRegion])]
+  exact hinv j hj
+
+/-- CANDIDATE. **The diagonal column after the segment, under the count range.** For the diagonal
+column `d` of rank `d`, whose cells hold the int32 cells of the counts `n j d` (the `DD:66` stored
+values under `K23IInput`), the segment of thread `(d, 0, d)` leaves in cell `j` the int32 cell of
+the exact sum `∑ s' ≤ j, n s' d`, by `K23SmCountRange`. This is the arithmetic end of step (b). -/
+theorem genK23S2_seg75_diag (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T d : Nat} (hd : d < N) (hd128 : d < 128) (hN : N < 2^31) {n : Nat → Nat → Nat}
+    (hcr : K23SmCountRange N n) {p : Cursor} (h : K23ArrHyp N E A d d p) {σ σ' : DistState}
+    (hz : ∀ j < N, σ.cell (prbAddr N d d j) = .of .int ((n j d : Nat) : Int)) (hS : K23SumsInt N E A d d σ)
+    (hrun : (((genK23Launch plan env σ₀ N E C A T).program (genAgent d 0 d)).segment (.ok p)).run σ = some σ') :
+    ∀ j < N, σ'.cell (prbAddr N d d j) = .of .int (((∑ s' ∈ Finset.range (j + 1), n s' d : Nat)) : Int) := by
+  have hps := k23Sm_psum_nw hcr hd
+  have hz32 : ∀ j < N, nw ((n j d : Nat) : Int) = ((n j d : Nat) : Int) := fun j hj => by
+    have h1 : n j d ≤ ∑ s ∈ Finset.range N, n s d :=
+      Finset.single_le_sum (f := fun s => n s d) (fun _ _ => Nat.zero_le _) (Finset.mem_range.2 hj)
+    have := hcr d hd
+    exact nw_of (by omega) (by omega)
+  have hpe : ∀ k ≤ N, psum (fun j => ((n j d : Nat) : Int)) k = ((∑ j ∈ Finset.range k, n j d : Nat) : Int) :=
+    fun k _ => k23Sm_psum_cast (fun j => n j d) k
+  have hs : ∀ k ≤ N, In32 (psum (fun j => ((n j d : Nat) : Int)) k) := fun k hk => by
+    rw [hpe k hk]; exact (hps k hk).2
+  intro j hj
+  rw [genK23S2_seg75E plan env σ₀ hd hd128 hd hN h hz hz32 hs hS hrun j hj, hpe (j + 1) (by omega)]
+
 /-! ## Axioms -/
 
 #axiomsClean genK23S2_first74
@@ -330,7 +491,12 @@ theorem k23S2_seg91_val {plan : Ops.FillPlan} {N E C T r tx : Nat} {F : Expr.Fra
 #axiomsClean k23S2_fillShare_region
 #axiomsClean k23S2_fillShare_name
 #axiomsClean k23S2_seg91_val
+#axiomsClean k23S2_fold73E
+#axiomsClean k23S2_prefix73E
+#axiomsClean genK23S2_seg75E
+#axiomsClean genK23S2_seg75_diag
 #print axioms genK23S2_hb74_fires
+#print axioms genK23S2_seg75_diag
 #print axioms k23S2_seg91_val
 
 end VeriTile.Bench.DeepEP.GeneratedK23
