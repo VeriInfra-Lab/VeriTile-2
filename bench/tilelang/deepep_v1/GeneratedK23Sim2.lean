@@ -479,6 +479,46 @@ theorem genK23S2_seg75_diag (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
   intro j hj
   rw [genK23S2_seg75E plan env σ₀ hd hd128 hd hN h hz hz32 hs hS hrun j hj, hpe (j + 1) (by omega)]
 
+/-! ## 5. Step (b), the run part: the diagonal column before the segment -/
+
+/-- The stored value of a diagonal column cell is the int32 cell of the count, under `K23IInput` and
+the count range. -/
+theorem k23S2_sv_diag {N E : Nat} {n : Nat → Nat → Nat} {σ : DistState} (hin : K23IInput N n σ)
+    (hcr : K23SmCountRange N n) {d j : Nat} (hd : d < N) (hj : j < N) :
+    k23SV N E σ (prbAddr N d d j) = .of .int ((n j d : Nat) : Int) := by
+  have h1 : n j d ≤ ∑ s ∈ Finset.range N, n s d :=
+    Finset.single_le_sum (f := fun s => n s d) (fun _ _ => Nat.zero_le _) (Finset.mem_range.2 hj)
+  have h2 := hcr d hd
+  have hsrc : k23SrcAddr N E (prbAddr N d d j) = Layout.numTokensPerRankAddr j d := by
+    simp [k23SrcAddr, prbAddr, Layout.numTokensPerRankAddr, (k23I_divmod (a := j) hd).1]
+  rw [k23SV, hsrc, hin j d hj hd]
+  simp only [VeriTile.Triton.MemCell.readAs_of_same, Option.getD_some]
+  rw [nw_of (by omega) (by omega)]
+
+/-- CANDIDATE. **Step (b), part 1: the diagonal column holds the counts until its rewrite.** In every
+run from an int32-range memory holding the counts `n` (`K23IInput`, under the count range), at a
+configuration where thread `(d, 0, d)` has made its `DD:70` return and has not yet run its own
+`DD:73`–`DD:86` segment (`K23Pre87`), cell `j` of the diagonal column `d` of rank `d` is the int32
+cell of `n j d`: every rank's `DD:66` store to it is in the trace before that return
+(`genK23_order70F`), and the stored-value frame `genK23_stF` keeps it. -/
+theorem genK23S2_diag_pre (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hP : K23Plan plan N C)
+    (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) {σ : DistState}
+    (hR : K23Range N E A B σ) {n : Nat → Nat → Nat} (hin : K23IInput N n σ) (hcr : K23SmCountRange N n)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {d : Nat} (hd : d < N) (hd128 : d < 128) (hret : k23IRet1 N d d ∈ c.trace)
+    (hpre : K23Pre87 N E d d c.trace (c.pc (genAgent d 0 d))) :
+    ∀ j < N, c.mem.cell (prbAddr N d d j) = .of .int ((n j d : Nat) : Int) := by
+  intro j hj
+  have hF := genK23_stF plan env σ₀ hS hP hNE hR (genK23_restCol _ _ _ hN) (genK23_restColG _ _ _ hN) _ _ run
+  obtain ⟨pre, post, tr⟩ := List.append_of_mem hret
+  have hmid := genK23_order70F plan env σ₀ hN hS hP hNE hro hR run hd tr j d hj hd128
+    (genAgent j 0 d, .access .store (prbAddr N d d j) .plain) (by rw [k23Mid, if_pos hd]; exact List.mem_cons_self ..)
+  have hst : ∃ b m, (b, Event.access .store (prbAddr N d d j) m) ∈ c.trace :=
+    ⟨_, _, by rw [tr]; exact List.mem_append_left _ hmid⟩
+  rw [hF d d _ hd hd128 (.inl ⟨hd, j, hj, rfl⟩) hst hpre, k23S2_sv_diag hin hcr hd hj]
+
 /-! ## Axioms -/
 
 #axiomsClean genK23S2_first74
@@ -495,7 +535,10 @@ theorem genK23S2_seg75_diag (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ�
 #axiomsClean k23S2_prefix73E
 #axiomsClean genK23S2_seg75E
 #axiomsClean genK23S2_seg75_diag
+#axiomsClean k23S2_sv_diag
+#axiomsClean genK23S2_diag_pre
 #print axioms genK23S2_hb74_fires
+#print axioms genK23S2_diag_pre
 #print axioms genK23S2_seg75_diag
 #print axioms k23S2_seg91_val
 
