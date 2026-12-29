@@ -1,5 +1,6 @@
 import VeriTile.Dist.Judgment
 import VeriTile.TileLang.Scale.UnifiedLaunch
+import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.WarpShuffleShared
 import VeriTile.TileLang.Scale.NamedSyncCut
 import VeriTile.TileLang.Ops.GemmSupportConservative
@@ -1127,8 +1128,393 @@ theorem exchange_entry_fault (p : Program) (tx : Nat) (h : entryRefusal p tx = B
 
 end
 
+/-! ## Start-bound sender check (#2804, #3050)
+
+Use the same launch, with the factory constants bound by P9. The checker
+follows the selected branches only up to the first warp cut. It accepts
+local scalar calculations and writes to the actor's own storage. -/
+section
+open WarpShuffleShared
+open private lookupView from VeriTile.TileLang.DSL.Expr
+
+private def pureValue : Value → Bool
+  | .ident _ | .integer _ | .boolean _ => Bool.true
+  | .binary _ x y => pureValue x && pureValue y
+  | _ => Bool.false
+
+private def localStore (f : Expr.Frame) (n : Name) (i : Nat) : Except String Expr.Region := do
+  let v ← lookupView f n
+  v.select (← Expr.subscripts f [.atIndex (.integer i)])
+
+private def plain (a : Agent) (f : Expr.Frame) : Statement → Bool
+  | .assign (.variable _) v => pureValue v
+  | .assign (.index n [.atIndex (.integer i)]) (.integer _) =>
+    match localStore f n i with
+    | .ok v => match v.base.space with
+      | .local c t => decide (Accessible a (.local c t))
+      | _ => Bool.false
+    | _ => Bool.false
+  | _ => Bool.false
+
+private def classify (a : Agent) (f : Expr.Frame) (s : Statement) (ss after : List Statement)
+    (go : Expr.Frame → List Statement → List Statement → Option (Expr.Frame × List Statement)) :
+    Option (Expr.Frame × List Statement) :=
+    if Unroll.stop [] s then
+      match s with
+      | .invoke fn [] => if fn = `T.sync_warp then some (f, ss ++ after) else none
+      | _ => none
+    else if CursorWhile.hasStopOrCtrl [] [s] then
+      match s with
+      | .branch c y z =>
+        if pureValue c then
+          match Expr.eval f c with
+          | .ok (.boolean b) =>
+            let arm := if b then y else z
+            if arm.isEmpty then go f ss after else go f arm (ss ++ after)
+          | _ => none
+        else none
+      | _ => none
+    else if plain a f s then
+      (Expr.step f s).toOption.bind fun g => go g ss after
+    else none
+
+private def toWarp (a : Agent) :
+    Nat → Expr.Frame → List Statement → List Statement → Option (Expr.Frame × List Statement)
+  | 0, _, _, _ | _, _, [], _ => none
+  | n + 1, f, s :: ss, after =>
+    classify a f s ss after (toWarp a n)
+
+private def senderCheck (p : Program) (tx : Nat) : Bool :=
+  let a := entryArgs p tx
+  match prepared p with
+  | .error _ => Bool.false
+  | .ok (allocs, code) =>
+    match UnifiedLaunch.elimContinueL code with
+    | .error _ => Bool.false
+    | .ok body =>
+      match ThreadReturn.uniformCheck body with
+      | .error _ => Bool.false
+      | .ok _ =>
+        match sharedExchangeStartAt 0 (Nested.entry allocs a) (σ2 []) code [] none with
+        | .error _ => Bool.false
+        | .ok q =>
+          let pc := q.bindConsts a.boundConsts
+          match toWarp a.threadAgent 16 (pc.frame (σ2 [])) pc.todo [] with
+          | none => Bool.false
+          | some (g, _) =>
+            pc.pending.isNone && pc.signals.isEmpty && pc.terminal.isNone &&
+            (match WarpSyncCut.threadsOf g.names, WarpSyncCut.phaseOf g.names with
+             | .ok 768, .ok 0 => Bool.true
+             | _, _ => Bool.false)
+
+#guard senderCheck k25Norm 32
+#guard senderCheck k26Norm 32
+
+
+private theorem pure_reads (f : Expr.Frame) (v : Value) (h : pureValue v = Bool.true) :
+    Expr.evalReads f v = ∅ := by
+  cases v <;> simp only [pureValue, Bool.false_eq_true, Bool.and_eq_true] at h
+  case binary x y =>
+    rw [Expr.evalReads, pure_reads f x h.1, pure_reads f y h.2, Set.empty_union]
+  all_goals rfl
+termination_by sizeOf v
+
+private theorem plain_spec {a : Agent} {f : Expr.Frame} {s : Statement}
+    (ctx : Worker) (lib : Ops.Library) (symm : VeriTile.Triton.RegionName → Bool)
+    (h : plain a f s = Bool.true) :
+    (stmtFx ctx s lib).run f = Expr.step f s ∧
+    (stmtFx ctx s lib).reads f = ∅ ∧
+    ∀ p ∈ (stmtFx ctx s lib).writes f, AccessibleAt symm a p := by
+  unfold plain at h
+  split at h
+  · rename_i n v
+    have hv := pure_reads f v h
+    cases v <;> simp only [pureValue, Bool.false_eq_true] at h
+    all_goals
+      refine ⟨rfl, ?_, ?_⟩
+      · exact hv
+      · intro p hp; cases hp
+  · rename_i n i j
+    split at h
+    · rename_i v hv
+      split at h
+      · rename_i c t hs
+        refine ⟨rfl, ?_, ?_⟩
+        · change Expr.evalReads f (.integer j) ∪ Expr.indexReads f [.atIndex (.integer i)] = ∅
+          simp [Expr.evalReads, Expr.indexReads]
+        · intro p hp
+          change p ∈ Expr.indexCell f n [.atIndex (.integer i)] at hp
+          unfold Expr.indexCell at hp
+          unfold localStore at hv
+          rw [hv] at hp
+          change p = v.base at hp
+          subst p
+          unfold AccessibleAt
+          rw [hs]
+          exact ⟨of_decide_eq_true h, trivial⟩
+      · cases h
+    · cases h
+  · cases h
+
+private def Follows (a : Agent) (symm : VeriTile.Triton.RegionName → Bool)
+    (w : Walk) (f g : Expr.Frame) (ss : List Statement) : Prop :=
+  w.run f = .ok (g, syncWarpStmt :: ss) ∧ w.reads f = ∅ ∧
+  ∀ p ∈ w.writes f, AccessibleAt symm a p
+
+
+private theorem follows_seq {a : Agent} {symm : VeriTile.Triton.RegionName → Bool}
+    {w : Walk} {f g u : Expr.Frame} {ss : List Statement} {x : Fx}
+    (hx : x.run f = .ok u) (hr : x.reads f = ∅)
+    (hw : ∀ p ∈ x.writes f, AccessibleAt symm a p)
+    (h : Follows a symm w u g ss) :
+    Follows a symm (Walk.seq x w) f g ss := by
+  obtain ⟨run, rd, wr⟩ := h
+  simp only [Follows, Walk.seq, Fx.seq, Walk.fx, hx, bind, Except.bind, run, hr, rd,
+    Set.empty_union, Set.mem_union, true_and]
+  exact fun p h => h.elim (hw p) (wr p)
+
+private theorem follows_cond {a : Agent} {symm : VeriTile.Triton.RegionName → Bool}
+    {w : Expr.Scalar → Walk} {f g : Expr.Frame} {ss : List Statement}
+    {c : Value} {b : Bool} (hc : pureValue c = Bool.true)
+    (he : Expr.eval f c = .ok (.boolean b)) (h : Follows a symm (w (.boolean b)) f g ss) :
+    Follows a symm (Walk.cond (Expr.eval · c) (Expr.evalReads · c) w) f g ss := by
+  simpa only [Follows, Walk.cond, Fx.cond, Walk.fx, he, bind, Except.bind,
+    pure_reads f c hc, Set.empty_union] using h
+
+private theorem follow_prefix (a : Agent) (symm : VeriTile.Triton.RegionName → Bool)
+    (ctx : Worker) (lib : Ops.Library) (chk : List Statement → Expr.Frame → Except String Unit)
+    (onWhile : CursorWhile.WhileHandler) (n : Nat) (f : Expr.Frame) (ss after : List Statement)
+    (K : Walk) {g : Expr.Frame} {tail : List Statement}
+    (h : toWarp a n f ss after = some (g, tail))
+    (ok : chk (syncWarpStmt :: tail) g = .ok ()) :
+    Follows a symm (CursorWhile.walkLWith ctx [] chk lib onWhile none none ss after K) f g tail := by
+  induction n generalizing f ss after K with
+  | zero => simp [toWarp] at h
+  | succ n ih =>
+    cases ss with
+    | nil => simp [toWarp] at h
+    | cons s ss =>
+      rw [toWarp] at h
+      unfold classify at h
+      rw [CursorWhile.walkLWith]
+      split at h
+      · split at h
+        · split at h
+          · rename_i he
+            rw [he]
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            unfold syncWarpStmt at ok
+            simp [CursorWhile.walkSWith, ok, Unroll.stop, Cursor.site, Walk.leaf, Fx.cond, Fx.ok, Follows,
+              syncWarpStmt]
+          · cases h
+        · cases h
+      · rename_i hn
+        simp only [Bool.not_eq_true] at hn
+        split at h
+        · rename_i hc
+          split at h
+          · rename_i c y z
+            have arms : (CursorWhile.hasStopOrCtrl [] y || CursorWhile.hasStopOrCtrl [] z) =
+                Bool.true := by
+              simp only [CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
+                CursorWhile.isLoopCtrl, hn, Bool.false_or, Bool.or_false] at hc ⊢
+              exact hc
+            simp only [CursorWhile.walkSWith, hn, arms, Bool.false_eq_true, ↓reduceIte]
+            by_cases hp : pureValue c = Bool.true
+            · cases he : Expr.eval f c with
+              | error e => simp [he, hp] at h
+              | ok v =>
+                cases v <;> simp [he, hp] at h
+                rename_i b
+                apply follows_cond hp he
+                cases b <;> simp at h ⊢
+                · cases z with
+                  | nil => rw [CursorWhile.walkLWith]; exact ih _ _ _ _ h
+                  | cons => exact ih _ _ _ _ (by simpa using h)
+                · cases y with
+                  | nil => rw [CursorWhile.walkLWith]; exact ih _ _ _ _ h
+                  | cons => exact ih _ _ _ _ (by simpa using h)
+            · simp [hp] at h
+          · cases h
+        · rename_i hc
+          simp only [Bool.not_eq_true] at hc
+          split at h
+          · rename_i hp
+            have hs (rest : Walk) :
+                CursorWhile.walkSWith ctx [] chk lib onWhile none none s (ss ++ after) rest =
+                  Walk.seq (stmtFx ctx s lib) rest := by
+              cases s <;> try contradiction
+              simp [CursorWhile.walkSWith, hn, hc]
+            rw [hs]
+            obtain ⟨run, rd, wr⟩ := plain_spec ctx lib symm hp
+            cases hu : Expr.step f s with
+            | error e => simp [hu, Except.toOption] at h
+            | ok u =>
+              simp [hu, Except.toOption] at h
+              exact follows_seq (run.trans hu) rd wr (ih _ _ _ _ h)
+          · cases h
+
+
+open private cutInWithPhase_sync_warp from VeriTile.TileLang.Scale.WarpShuffleShared
+
+private theorem reaches_warp (ctx : Worker) (slot : UnifiedLaunch.CutSlot)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (lib : Ops.Library)
+    (symm : VeriTile.Triton.RegionName → Bool) (pc : Scale.Cursor)
+    (g : Expr.Frame) (tail : List Statement)
+    (ha : ctx.agent = .thread cta0 1 32)
+    (hn : pc.pending = none) (hs : pc.signals = []) (ht : pc.terminal = none)
+    (hw : WarpSyncCut.threadsOf g.names = .ok 768) (hk : WarpSyncCut.phaseOf g.names = .ok 0)
+    (h : toWarp ctx.agent 16 (pc.frame (σ2 [])) pc.todo [] = some (g, tail)) :
+    Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
+       (pc.frame (σ2 [])) g tail ∧
+    (programWithPhase slot ctx layout fuel lib).next (.ok pc) (σ2 []) =
+      .emitGroup ⟨.thread cta0 1 32, WarpSyncCut.half slot.named cta0 1 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0)) := by
+  have cut : cutInWithPhase slot ctx layout (Nested.resume pc (syncWarpStmt :: tail)) g =
+      .ok (.emitGroup ⟨.thread cta0 1 32, WarpSyncCut.half slot.named cta0 1 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0))) := by
+    rw [cutInWithPhase_sync_warp slot ctx layout _ _ (ss := tail)
+      (by simp [Nested.resume, ht]) (by simp [Nested.resume]), ha]
+    simp only [Nested.resume, hs]
+    exact Cursor.resolveWarpBarrier_spec _ _ _ (threads := 768) hw hk (by decide) (by decide)
+  have ok : checkWithPhase slot ctx layout pc (syncWarpStmt :: tail) g = .ok () := by
+    simp [checkWithPhase, cut]
+  have hf : Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
+      (pc.frame (σ2 [])) g tail := by
+    simp only [walkWithPhase, hn, hs, LocalWord.writeback, CursorWhile.walkL]
+    apply follows_seq (u := pc.frame (σ2 [])) rfl rfl (fun _ h => by cases h)
+    exact follow_prefix _ _ _ _ _ _ _ _ _ _ _ h ok
+  refine ⟨hf, ?_⟩
+  simp [programWithPhase, bind, Except.bind, hf.1, cut, Except.toOption]
+
+
+private def tx32 : Agent := .thread cta0 1 32
+
+private theorem arrival_run {P : Type} (l : Launch P) (m : DistState) (named : List Nat)
+    (pc : P) (k : List (Option VeriTile.Triton.MemCell) → P)
+    (init : (l.initial m).pc tx32 = some (.ready pc))
+    (owner : ((l.program tx32).segment pc).agent = tx32)
+    (access : ∀ p ∈ ((l.program tx32).segment pc).reads m ∪
+        ((l.program tx32).segment pc).writes m, AccessibleAt l.symm tx32 p)
+    (mem : DistState) (success : ((l.program tx32).segment pc).run m = some mem)
+    (next : (l.program tx32).next pc m =
+      .emitGroup ⟨tx32, WarpSyncCut.half named cta0 1 0, .noValue⟩ [] k) :
+    ∃ s, Run l (l.initial m) [.agent tx32, .agent tx32] s ∧
+      s.trace = [(tx32, WarpSyncCut.half named cta0 1 0)] ∧
+      s.pc tx32 = some (.ready (k [none])) := by
+  let seg := (l.program tx32).segment pc
+  have st := step.segment (l := l) (s := l.initial m) init rfl owner
+    (fun p hp => ⟨access p hp, by
+      change ¬ InFlight [] p
+      simp [InFlight, Transfer.pending]⟩) success
+  let evt : Emission := ⟨tx32, WarpSyncCut.half named cta0 1 0, .noValue⟩
+  let hist : List Occurrence := [.segment tx32 (seg.reads m) (seg.writes m)]
+  let t : Config P := ⟨⟨mem, hist, []⟩,
+    Function.update (l.initial m).pc tx32 (((l.program tx32).next pc m).cursor)⟩
+  have hpc : t.pc tx32 = some (.waiting evt [] k) := by
+    simp only [t, Function.update_self, next]
+    rfl
+  have fire : FireGroup l tx32 t.toMachine [evt]
+      ⟨mem, hist ++ [.issued tx32 evt], []⟩ [none] := by
+    refine FireGroup.cons ?_ ?_ ?_ ?_ (FireGroup.nil _)
+    · intro _ _ _ hm; simp [evt, WarpSyncCut.half, Event.accesses, Bump.accesses, WarpSyncCut.phaseObject] at hm
+    · intro _ _ _ hm; simp [evt, WarpSyncCut.half, Event.accesses, Bump.accesses, WarpSyncCut.phaseObject] at hm
+    · rintro (⟨old, hold, _⟩ | ⟨⟨_, _, he⟩, _⟩)
+      · cases hold
+      · simp [evt, WarpSyncCut.half, WarpSyncCut.phaseObject] at he
+    · exact Fire.bump (l := l) (s := t.toMachine) tx32
+        ⟨WarpSyncCut.phaseObject named cta0 1, .add, 1, .atomic .cta .release⟩
+        (Counter.value l.initialCount t.trace (WarpSyncCut.phaseObject named cta0 1)) (fun _ => rfl)
+  have st' := step.fire (l := l) (s := t) hpc
+    (fun x hx => by simp only [List.mem_singleton] at hx; subst x; rfl) fire
+  refine ⟨_, .cons st (.cons st' (.nil _)), rfl, ?_⟩
+  simp
+
+
+/-- UNSIGNED. On the factory-bound single-thread fixture the generated prefix
+actually fires the first warp-1 release, starting at launch. The certificate is
+checked on K25 and K26 above. This proves one arrival, not a warp quorum or a
+named-barrier round. Binding supplies the fixed frame only: this does not check
+allocation against those constants or assert equivalence to syntax substitution. -/
+theorem exchange_sender_arrives (p : Program) (h : senderCheck p 32 = Bool.true)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) :
+    let threads := singleThread (entryArgs p 32)
+    let l := bindLaunch threads (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) threads
+      (outerOf p) (bodyOf p) [] none slot)
+    ∃ s, Run l (l.initial (σ2 [])) [.agent tx32, .agent tx32] s ∧
+      s.trace = [(tx32, WarpSyncCut.half slot.named cta0 1 0)] ∧
+      ∃ pc, s.pc tx32 = some (.ready (.ok pc)) ∧ pc.todo.head? = some syncWarpStmt := by
+  intro threads l
+  unfold senderCheck prepared at h
+  dsimp only at h
+  split at h
+  · cases h
+  rename_i allocs code hb
+  split at h
+  · cases h
+  rename_i body he
+  split at h
+  · cases h
+  rename_i u hu
+  split at h
+  · cases h
+  rename_i q hp
+  split at h
+  · cases h
+  rename_i g tail hpref
+  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.isEmpty_iff] at h
+  obtain ⟨⟨⟨hn, hs⟩, ht⟩, hc⟩ := h
+  split at hc
+  case h_2 => cases hc
+  rename_i hw hk
+  let a := entryArgs p 32
+  let pc := q.bindConsts a.boundConsts
+  let ctx := (Nested.entry allocs a).worker
+  let lib := Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
+  have self : threads a.threadAgent = some a := by simp [threads, singleThread, a]
+  have ident : a.threadAgent = tx32 := by
+    simp [a, entryArgs, mkArgs, ScaleArgs.threadAgent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx,
+      Scale.warpSize, tx32, cta0]
+  have init : (l.initial (σ2 [])).pc tx32 = some (.ready (.ok pc)) := by
+    rw [← ident]
+    simp only [Launch.initial, l, bindLaunch_start threads _ self,
+      sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt, he, hu]
+    rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry self]
+    simp only [Option.map_some, ↓reduceIte]
+    exact congrArg (fun x => some (Dist.Cursor.ready (Except.map (Cursor.bindConsts a.boundConsts) x))) hp
+  have prog : l.program tx32 = programWithPhase slot ctx a.signalRegion fuel lib := by
+    unfold l
+    rw [bindLaunch_program, ← ident, sharedExchangeRewrittenLaunchAt_program hb self]
+  have ha : ctx.agent = tx32 := by
+    cases allocs <;> simp [ctx, Nested.entry, a, entryArgs, mkArgs, ScaleArgs.worker,
+      ScaleArgs.execContext, Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx,
+      Scale.warpSize, tx32, cta0]
+  obtain ⟨⟨run, rd, wr⟩, nxt⟩ := reaches_warp ctx slot a.signalRegion fuel lib l.symm pc
+    g tail ha hn hs ht hw hk (by rw [ha, ← ident]; exact hpref)
+  have access : ∀ b ∈ ((l.program tx32).segment (.ok pc)).reads (σ2 []) ∪
+      ((l.program tx32).segment (.ok pc)).writes (σ2 []), AccessibleAt l.symm tx32 b := by
+    rw [prog, ← ha]
+    intro b hmem
+    change b ∈ (walkWithPhase slot ctx a.signalRegion fuel pc lib).reads (pc.frame (σ2 [])) ∪
+      (walkWithPhase slot ctx a.signalRegion fuel pc lib).writes (pc.frame (σ2 [])) at hmem
+    rw [rd, Set.empty_union] at hmem
+    exact wr b hmem
+  have succ : ((l.program tx32).segment (.ok pc)).run (σ2 []) = some g.memory := by
+    rw [prog]
+    change ((Prod.fst <$> (walkWithPhase slot ctx a.signalRegion fuel pc lib).run
+      (pc.frame (σ2 []))).toOption.map (·.memory)) = _
+    rw [run]; rfl
+  obtain ⟨s, hr, tr, hc⟩ := arrival_run l (σ2 []) slot.named (.ok pc)
+    (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0))
+    init (by rw [prog]; exact ha) access _ succ (by rw [prog]; exact nxt)
+  exact ⟨s, hr, tr, _, hc, rfl⟩
+
+end
+
 /-! ## Axiom audit -/
 
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_sender_arrives
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_entry_fault
 
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_10_exchange
