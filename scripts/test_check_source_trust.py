@@ -71,6 +71,24 @@ class SourceTrust(unittest.TestCase):
     def test_k20_row_in_census(self):
         self.reject(0, "K21\t179-185,379-394\t", "K21\t179-185,379-394,504\t", "not every trust print")
 
+    def add_generated_client(self, row):
+        self.inputs[2] += ("VeriTile.Bench.DeepEP.Probe.k24_probe\tbench.tilelang.deepep_v1.Probe\t"
+                           + "0" * 64 + "\tprobe\n")
+        self.inputs[1] += "999\tVeriTile.Bench.DeepEP.Probe.k24_probe\tnone\n"
+        if row == "K24":
+            self.inputs[0] = self.inputs[0].replace("\nD1\t", "\nK24\t999\t-\t-\t-\tprobe\nD1\t", 1)
+        else:
+            self.inputs[0] = self.inputs[0].replace("K21\t179-185,379-394\t", "K21\t179-185,379-394,999\t", 1)
+
+    def test_generated_launch_row(self):
+        self.add_generated_client("K24")
+        self.assertEqual([r[0] for r in st.check(*self.inputs)][20], "K24")
+
+    def test_generated_client_outside_k22_k28(self):
+        self.add_generated_client("K21")
+        with self.assertRaisesRegex(ValueError, "K21: generated-launch clients \\[999\\]"):
+            st.check(*self.inputs)
+
     def test_stale_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -8745,92 +8745,135 @@ private theorem k27_laneGe1_fullInit_step (l : Nat) (hl : l < 32) (hl0 : l ≠ 0
     · exact Or.inl rfl
     · exact hout.2.2 q hrest
 
-private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+private theorem k27StepSpecs_prog (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
     (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
-    (hrost : env.roster (WarpSyncCut.phaseObject [] cta1 0) = some k27Warp0Members)
+    (j : Nat) (hj : j < 32) :
+    (bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})).program (.thread cta1 0 j) =
+      programWithPhase {} (K27FullA.k27Worker j) (k27GenArgs j).signalRegion fuel
+        (Ops.threadLibraryAt (k27GenArgs j).worker.mode (k27GenArgs j).worker.support
+          (k27GenArgs j).worker.rounding plan) := by
+  have hth : k27GenThreads (k27GenArgs j).threadAgent = some (k27GenArgs j) := k27GenThreads_eq j hj
+  have h1 := sharedExchangeRewrittenLaunchAt_program (ℓ := 0) (fuel := fuel) (plan := plan)
+    (env := env) (σ := σZero 42) (signals := []) (floats := none) (slot := {}) hb hth
+  rw [k27GenArgs_threadAgent j hj] at h1
+  rw [bindLaunch_program]
+  exact h1
+
+private theorem k27StepSpecs_curNe (j : Nat) (_hj : j < 32) :
+    K27FullStart.k27InitCursor j ≠ K27FullB.k27PostWaitCursor j ∧
+    K27FullB.k27WaitCursor j ≠ K27FullB.k27PostWaitCursor j ∧
+    K27FullStart.k27InitCursor j ≠ K27FullB.k27WaitCursor j := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro h
+    have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
+    simp [K27FullStart.k27InitCursor, sharedBindings,
+      K27FullB.k27PostWaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
+  · intro h
+    have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.snd) h
+    simp [K27FullB.k27WaitCursor, K27FullB.k27PostWaitCursor] at h1
+  · intro h
+    have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
+    simp [K27FullStart.k27InitCursor, sharedBindings,
+      K27FullB.k27WaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
+
+private theorem k27StepSpecs_roster (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
+    (hrost : env.roster (WarpSyncCut.phaseObject [] cta1 0) = some k27Warp0Members) :
+    (bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})).roster K27FullDrf.k27PhaseCounter =
+      some K27FullDrf.k27Warp0Members := by
+  simpa [bindLaunch, K27FullDrf.k27PhaseCounter, K27FullDrf.k27Warp0Members, k27Warp0Members,
+    sharedExchangeRewrittenLaunchAt_roster hb] using hrost
+
+private theorem k27StepSpecs_initCnt (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
     (hinit : env.initialCount (WarpSyncCut.phaseObject [] cta1 0) = 0) :
-    let σInit : DistState := σZero 42
-    let l := bindLaunch k27GenThreads
-      (sharedExchangeRewrittenLaunchAt 0 fuel plan env σInit k27GenThreads
-        (outerOf k27P') (bodyOf k27P') [] none {})
+    (bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})).initialCount K27FullDrf.k27PhaseCounter = 0 := by
+  have h1 := congrFun (sharedExchangeRewrittenLaunchAt_initialCount (ℓ := 0) (fuel := fuel)
+    (plan := plan) (env := env) (σ := σZero 42) (threads := k27GenThreads)
+    (signals := []) (floats := none) (slot := {}) hb) K27FullDrf.k27PhaseCounter
+  exact h1.trans hinit
+
+private theorem k27StepSpecs_startWarp0 (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
+    (j : Nat) (hj : j < 32) :
+    (bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})).start (.thread cta1 0 j) =
+      some (.ok (K27FullStart.k27InitCursor j)) := by
+  have hth : k27GenThreads (.thread cta1 0 j) = some (k27GenArgs j) := by
+    rw [← k27GenArgs_threadAgent j hj]; exact k27GenThreads_eq j hj
+  rw [bindLaunch_start k27GenThreads _ hth]
+  have hwa : Nested.withAllocs k27Allocs k27GenThreads (.thread cta1 0 j) =
+      some (Nested.entry k27Allocs (k27GenArgs j)) := by
+    rw [← k27GenArgs_threadAgent j hj]
+    exact Nested.withAllocs_entry (k27GenThreads_eq j hj)
+  have hst : (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+      (outerOf k27P') (bodyOf k27P') [] none {}).start (.thread cta1 0 j) =
+      some (sharedExchangeStartAt 0 (Nested.entry k27Allocs (k27GenArgs j)) (σZero 42) k27Code [] none) := by
+    have hec : UnifiedLaunch.elimContinueL k27Code = .ok k27Code := rfl
+    have huc : ThreadReturn.uniformCheck k27Code = .ok () := K27FullStart.k27Code_threadReturn_uniform
+    have hag : Agent.thread cta1 0 j = (Nested.entry k27Allocs (k27GenArgs j)).threadAgent := by
+      rw [Nested.entry_agent, k27GenArgs_threadAgent j hj]
+    simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
+      CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
+      Nested.threadLaunch, Scale.threadLaunch, hec, huc, hwa, Option.map_some]
+    rw [if_pos hag]
+  rw [hst, Option.map_some]
+  exact congrArg some (K27FullStart.k27_sharedExchangeStartAt_eq j hj (σZero 42) rfl)
+
+private theorem k27StepSpecs_startOther (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
+    (a : Agent) (ha : ∀ j < 32, a ≠ .thread cta1 0 j) :
+    (bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σZero 42) k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})).start a = none := by
+  have hnone : k27GenThreads a = none := by
+    cases a with
+    | thread c w t =>
+      cases w with
+      | zero =>
+        simp only [k27GenThreads]
+        split
+        · rename_i hc
+          exact absurd (by rw [hc.1]) (ha t hc.2)
+        · rfl
+      | succ _ => rfl
+    | _ => rfl
+  have hwa : Nested.withAllocs k27Allocs k27GenThreads a = none := by
+    cases k27Allocs <;> simp [Nested.withAllocs, hnone]
+  have hec : UnifiedLaunch.elimContinueL k27Code = .ok k27Code := rfl
+  have huc : ThreadReturn.uniformCheck k27Code = .ok () := K27FullStart.k27Code_threadReturn_uniform
+  simp only [bindLaunch, sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
+    CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
+    Nested.threadLaunch, Scale.threadLaunch, hec, huc, hwa, Option.map_none]
+
+private noncomputable def k27StepSpecs_of_fields (fuel : Nat) (plan : Ops.FillPlan)
+    (l : Dist.Launch (Except String Cursor))
+    (hprog : ∀ j (hj : j < 32), l.program (.thread cta1 0 j) =
+      programWithPhase {} (K27FullA.k27Worker j) (k27GenArgs j).signalRegion fuel
+        (Ops.threadLibraryAt (k27GenArgs j).worker.mode (k27GenArgs j).worker.support
+          (k27GenArgs j).worker.rounding plan))
+    (hRoster : l.roster K27FullDrf.k27PhaseCounter = some K27FullDrf.k27Warp0Members)
+    (hInitCnt : l.initialCount K27FullDrf.k27PhaseCounter = 0)
+    (hStartWarp0 : ∀ j < 32, l.start (.thread cta1 0 j) = some (.ok (K27FullStart.k27InitCursor j)))
+    (hStartOther : ∀ a, (∀ j < 32, a ≠ .thread cta1 0 j) → l.start a = none) :
     K27FullDrf.K27StepSpecs l := by
-  intro σInit l
-  have hprog : ∀ j (hj : j < 32),
-      l.program (.thread cta1 0 j) =
-        programWithPhase {} (K27FullA.k27Worker j) (k27GenArgs j).signalRegion fuel
-          (Ops.threadLibraryAt (k27GenArgs j).worker.mode (k27GenArgs j).worker.support
-            (k27GenArgs j).worker.rounding plan) := by
-    intro j hj
-    have hth : k27GenThreads (k27GenArgs j).threadAgent = some (k27GenArgs j) := k27GenThreads_eq j hj
-    have h1 := sharedExchangeRewrittenLaunchAt_program (ℓ := 0) (fuel := fuel) (plan := plan)
-      (env := env) (σ := σInit) (signals := []) (floats := none) (slot := {}) hb hth
-    rw [k27GenArgs_threadAgent j hj] at h1
-    simpa [l, bindLaunch_program] using h1
   refine
     { initCur := K27FullStart.k27InitCursor
       afterLdCur := K27FullD.k27Lane0AfterLdCursor
       waitCur := K27FullB.k27WaitCursor
       postWaitCur := K27FullB.k27PostWaitCursor
-      hCurNe := fun j _ => by
-        refine ⟨?_, ?_, ?_⟩
-        · intro h
-          have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
-          simp [K27FullStart.k27InitCursor, sharedBindings,
-            K27FullB.k27PostWaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
-        · intro h
-          have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.snd) h
-          simp [K27FullB.k27WaitCursor, K27FullB.k27PostWaitCursor] at h1
-        · intro h
-          have h1 := congrArg (fun c : Cursor => c.names.head?.map Prod.fst) h
-          simp [K27FullStart.k27InitCursor, sharedBindings,
-            K27FullB.k27WaitCursor, WarpShuffle.exchangeName, WarpSyncCut.phaseName] at h1
-      hRoster := by
-        simpa [l, bindLaunch, K27FullDrf.k27PhaseCounter, K27FullDrf.k27Warp0Members, k27Warp0Members,
-          sharedExchangeRewrittenLaunchAt_roster hb] using hrost
-      hInitCnt := by
-        have h1 := congrFun (sharedExchangeRewrittenLaunchAt_initialCount (ℓ := 0) (fuel := fuel) (plan := plan) (env := env) (σ := σInit) (threads := k27GenThreads) (signals := []) (floats := none) (slot := {}) hb) K27FullDrf.k27PhaseCounter
-        exact h1.trans hinit
-      hStartWarp0 := fun j hj => by
-        have hth : k27GenThreads (.thread cta1 0 j) = some (k27GenArgs j) := by
-          rw [← k27GenArgs_threadAgent j hj]; exact k27GenThreads_eq j hj
-        rw [bindLaunch_start k27GenThreads _ hth]
-        have hwa : Nested.withAllocs k27Allocs k27GenThreads (.thread cta1 0 j) =
-            some (Nested.entry k27Allocs (k27GenArgs j)) := by
-          rw [← k27GenArgs_threadAgent j hj]
-          exact Nested.withAllocs_entry (k27GenThreads_eq j hj)
-        have hst : (sharedExchangeRewrittenLaunchAt 0 fuel plan env σInit k27GenThreads
-            (outerOf k27P') (bodyOf k27P') [] none {}).start (.thread cta1 0 j) =
-            some (sharedExchangeStartAt 0 (Nested.entry k27Allocs (k27GenArgs j)) σInit k27Code [] none) := by
-          have hec : UnifiedLaunch.elimContinueL k27Code = .ok k27Code := rfl
-          have huc : ThreadReturn.uniformCheck k27Code = .ok () := K27FullStart.k27Code_threadReturn_uniform
-          have hag : Agent.thread cta1 0 j = (Nested.entry k27Allocs (k27GenArgs j)).threadAgent := by
-            rw [Nested.entry_agent, k27GenArgs_threadAgent j hj]
-          simp only [sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
-            CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
-            Nested.threadLaunch, Scale.threadLaunch, hec, huc, hwa, Option.map_some]
-          rw [if_pos hag]
-        rw [hst, Option.map_some]
-        exact congrArg some (K27FullStart.k27_sharedExchangeStartAt_eq j hj σInit rfl)
-      hStartOther := fun a ha => by
-        have hnone : k27GenThreads a = none := by
-          cases a with
-          | thread c w t =>
-            cases w with
-            | zero =>
-              simp only [k27GenThreads]
-              split
-              · rename_i hc
-                exact absurd (by rw [hc.1]) (ha t hc.2)
-              · rfl
-            | succ _ => rfl
-          | _ => rfl
-        have hwa : Nested.withAllocs k27Allocs k27GenThreads a = none := by
-          simp [Nested.withAllocs, hnone, k27Allocs, K27FullStart.k27Allocs]
-        simp only [l, bindLaunch, sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt,
-          CursorWhile.threadLaunchAt, Nested.threadLaunchAt, Unroll.threadLaunchLib,
-          Nested.threadLaunch, Scale.threadLaunch, hwa, Option.map_none]
-        cases UnifiedLaunch.elimContinueL k27Code <;> simp
-        cases ThreadReturn.uniformCheck _ <;> rfl
+      hCurNe := k27StepSpecs_curNe
+      hRoster := hRoster
+      hInitCnt := hInitCnt
+      hStartWarp0 := hStartWarp0
+      hStartOther := hStartOther
       hLane0Init := fun σ => by
         rw [hprog 0 (by decide)]
         obtain ⟨hag, hrun, hr, hw, k, hnext, hk42⟩ :=
@@ -8945,6 +8988,22 @@ private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env :
           have hne1 : p ≠ ⟨.local cta1 j, ⟨"last_head"⟩, 0⟩ := fun h => hp (by rw [h])
           have hne2 : p ≠ ⟨.local cta1 j, ⟨"#warp_occurrence"⟩, 0⟩ := fun h => hp (by rw [h])
           simp [DistState.putCell, Function.update, hne1, hne2] }
+
+private noncomputable def k27StepSpecs (fuel : Nat) (plan : Ops.FillPlan) (env : Dist.Launch Unit)
+    (hb : UnifiedLaunch.launchBody (outerOf k27P') (bodyOf k27P') = .ok (k27Allocs, k27Code))
+    (hrost : env.roster (WarpSyncCut.phaseObject [] cta1 0) = some k27Warp0Members)
+    (hinit : env.initialCount (WarpSyncCut.phaseObject [] cta1 0) = 0) :
+    let σInit : DistState := σZero 42
+    let l := bindLaunch k27GenThreads
+      (sharedExchangeRewrittenLaunchAt 0 fuel plan env σInit k27GenThreads
+        (outerOf k27P') (bodyOf k27P') [] none {})
+    K27FullDrf.K27StepSpecs l :=
+  k27StepSpecs_of_fields fuel plan _
+    (k27StepSpecs_prog fuel plan env hb)
+    (k27StepSpecs_roster fuel plan env hb hrost)
+    (k27StepSpecs_initCnt fuel plan env hb hinit)
+    (k27StepSpecs_startWarp0 fuel plan env hb)
+    (k27StepSpecs_startOther fuel plan env hb)
 
 /-- **Full generated-start 69-step `Dist.Run l (l.initial σInit)` + `Dist.HB` + literal
 `¬ Dist.DataRace` on `bindLaunch k27GenThreads (sharedExchangeRewrittenLaunchAt ...)`:**
