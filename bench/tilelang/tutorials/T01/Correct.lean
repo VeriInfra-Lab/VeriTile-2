@@ -7391,7 +7391,7 @@ private theorem occCount_take_lt_of_issued {h : History} {i j : Nat} {a : Agent}
   constructor
   · intro hlt
     have h1 := occCount_take_issued hi hxa
-    have h2 := occCount_take_mono (h := h) (Nat.succ_le_of_lt hlt) a
+    have h2 := occCount_take_mono (h := h) (by omega : i + 1 ≤ j) a
     omega
   · intro hlt
     by_contra hge
@@ -7399,7 +7399,7 @@ private theorem occCount_take_lt_of_issued {h : History} {i j : Nat} {a : Agent}
     rcases Nat.eq_or_lt_of_le hji with rfl | hgt
     · omega
     · have h1 := occCount_take_issued hj hya
-      have h2 := occCount_take_mono (h := h) (Nat.succ_le_of_lt hgt) a
+      have h2 := occCount_take_mono (h := h) (by omega : j + 1 ≤ i) a
       omega
 
 private theorem k1PrefixInv_pos_eq {L : Dist.Launch (Except String Scale.Cursor)} {sm wm : Dist.Mode}
@@ -7522,8 +7522,8 @@ private def k1BumpIdx (t m : Nat) : Nat :=
 private def k1WaitIdx (t m : Nat) : Nat := k1BumpIdx t m + 1
 
 private def K1Act.isSyncBump : K1Act → Bool
-  | .syncBump _ _ => true
-  | _ => false
+  | .syncBump _ _ => Bool.true
+  | _ => Bool.false
 
 private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : Nat)
     (hm1 : 1 ≤ m) (hm8 : m ≤ 8) :
@@ -7537,14 +7537,14 @@ private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : N
       (∀ n ≤ acts.length,
         Trace.arrivals ((acts.take n).map (fun x => (a, x.eventOf))) a (SyncCut.phaseObject cta 2) ≥ m ↔
           k1BumpIdx t.val m < n) := by
-  intro cta a
   rcases r with ⟨rv, hrv⟩; rcases pid with ⟨pv, hpv⟩; rcases t with ⟨tv, htv⟩
-  have hrec : ∀ (acts : List K1Act),
+  dsimp only
+  have hrec : ∀ (cta : Cta) (a : Agent) (acts : List K1Act),
       acts[k1BumpIdx tv m]? = some (.syncBump cta (2 * (m - 1))) →
       acts[k1WaitIdx tv m]? = some (.syncWait cta (2 * (m - 1) + 1)) →
       (acts.take (k1BumpIdx tv m + 1)).countP K1Act.isSyncBump = m →
       (∀ x ∈ acts, (x.eventOf.bump?.map Bump.counter = some (SyncCut.phaseObject cta 2)) ↔
-        x.isSyncBump = true) →
+        x.isSyncBump = Bool.true) →
       (∀ n ≤ acts.length,
         (acts.take n).countP K1Act.isSyncBump ≥ m ↔ k1BumpIdx tv m < n) →
       acts[k1BumpIdx tv m]? = some (.syncBump cta (2 * (m - 1))) ∧
@@ -7554,7 +7554,7 @@ private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : N
       (∀ n ≤ acts.length,
         Trace.arrivals ((acts.take n).map (fun x => (a, x.eventOf))) a (SyncCut.phaseObject cta 2) ≥ m ↔
           k1BumpIdx tv m < n) := by
-    intro acts hB hW hcm hiff hge
+    intro cta a acts hB hW hcm hiff hge
     have harr_eq : ∀ n, Trace.arrivals ((acts.take n).map (fun x => (a, x.eventOf))) a (SyncCut.phaseObject cta 2) =
         (acts.take n).countP K1Act.isSyncBump := by
       intro n
@@ -7562,19 +7562,19 @@ private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : N
       refine List.countP_congr fun x hx => ?_
       have hx' : x ∈ acts := List.mem_of_mem_take hx
       simp only [Function.comp, true_and, decide_eq_true_eq]
-      exact (Bool.eq_iff_iff.mpr (by simpa using hiff x hx'))
+      exact hiff x hx'
     refine ⟨hB, hW, ?_, ?_, ?_⟩
     · rw [harr_eq]; exact hcm
     · rw [k1WaitIdx, harr_eq]; exact hcm
     · intro n hn; rw [harr_eq]; exact hge n hn
-  have hev_iff : ∀ (acts : List K1Act),
+  have hev_iff : ∀ (cta : Cta) (acts : List K1Act),
       (∀ x ∈ acts, match x with
         | .syncBump c ph => c = cta ∧ ph % 2 = 0
         | .syncWait c ph => c = cta ∧ ph % 2 = 1
         | _ => True) →
       ∀ x ∈ acts, (x.eventOf.bump?.map Bump.counter = some (SyncCut.phaseObject cta 2)) ↔
-        x.isSyncBump = true := by
-    intro acts hok x hx
+        x.isSyncBump = Bool.true := by
+    intro cta acts hok x hx
     have h := hok x hx
     cases x with
     | syncBump c ph =>
@@ -7586,12 +7586,12 @@ private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : N
       simp [K1Act.eventOf, K1Act.isSyncBump, SyncCut.half, hne, Event.bump?]
     | waitSig _ _ _ | storeSig _ _ _ | putLoad _ | putStore _ =>
       simp [K1Act.eventOf, K1Act.isSyncBump, Event.bump?]
-  have hge_of_at : ∀ (acts : List K1Act),
+  have hge_of_at : ∀ (cta : Cta) (acts : List K1Act),
       acts[k1BumpIdx tv m]? = some (.syncBump cta (2 * (m - 1))) →
       (acts.take (k1BumpIdx tv m + 1)).countP K1Act.isSyncBump = m →
       ∀ n ≤ acts.length,
         (acts.take n).countP K1Act.isSyncBump ≥ m ↔ k1BumpIdx tv m < n := by
-    intro acts hB hcm n hn
+    intro cta acts hB hcm n hn
     have hcm_prev : (acts.take (k1BumpIdx tv m)).countP K1Act.isSyncBump = m - 1 := by
       have h1 : acts.take (k1BumpIdx tv m + 1) = acts.take (k1BumpIdx tv m) ++ [.syncBump cta (2 * (m - 1))] := by
         rw [List.take_add_one, hB]; rfl
@@ -7612,86 +7612,78 @@ private theorem k1Acts_bump_wait_at (sm wm : Dist.Mode) (r pid t : Fin 2) (m : N
       have := hmono (k1BumpIdx tv m + 1) n (Nat.succ_le_of_lt hlt)
       omega
   interval_cases pv <;> interval_cases tv
-  · refine ⟨k1Prod0Acts sm wm rv, by simp [a, cta, k1ActsOf, hrv], ?_⟩
+  · refine ⟨k1Prod0Acts sm wm rv, by simp [k1ActsOf, hrv], ?_⟩
     have hok : ∀ x ∈ k1Prod0Acts sm wm rv, match x with
-        | .syncBump c ph => c = cta ∧ ph % 2 = 0
-        | .syncWait c ph => c = cta ∧ ph % 2 = 1
+        | .syncBump c ph => c = ⟨rv, [0]⟩ ∧ ph % 2 = 0
+        | .syncWait c ph => c = ⟨rv, [0]⟩ ∧ ph % 2 = 1
         | _ => True := by
       intro x hx
       simp only [k1Prod0Acts, k1Prod0IterActs, k1ProdPutActs, List.mem_append, List.mem_cons,
         List.not_mem_nil, or_false] at hx
-      rcases hx with (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-        simp [cta, k1ProdCta]
-    have hB : (k1Prod0Acts sm wm rv)[k1BumpIdx 0 m]? = some (.syncBump cta (2 * (m - 1))) := by
+      rcases hx with ((h | h) | h) | h <;>
+        (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp [k1ProdCta])
+    have hB : (k1Prod0Acts sm wm rv)[k1BumpIdx 0 m]? = some (.syncBump ⟨rv, [0]⟩ (2 * (m - 1))) := by
       interval_cases m <;> rfl
-    have hW : (k1Prod0Acts sm wm rv)[k1WaitIdx 0 m]? = some (.syncWait cta (2 * (m - 1) + 1)) := by
+    have hW : (k1Prod0Acts sm wm rv)[k1WaitIdx 0 m]? = some (.syncWait ⟨rv, [0]⟩ (2 * (m - 1) + 1)) := by
       interval_cases m <;> rfl
     have hcm : ((k1Prod0Acts sm wm rv).take (k1BumpIdx 0 m + 1)).countP K1Act.isSyncBump = m := by
       interval_cases m <;> rfl
-    exact hrec _ hB hW hcm (hev_iff _ hok) (hge_of_at _ hB hcm)
-  · refine ⟨k1Prod1Acts rv, by simp [a, cta, k1ActsOf, hrv], ?_⟩
+    exact hrec _ _ _ hB hW hcm (hev_iff _ _ hok) (hge_of_at _ _ hB hcm)
+  · refine ⟨k1Prod1Acts rv, by simp [k1ActsOf, hrv], ?_⟩
     have hok : ∀ x ∈ k1Prod1Acts rv, match x with
-        | .syncBump c ph => c = cta ∧ ph % 2 = 0
-        | .syncWait c ph => c = cta ∧ ph % 2 = 1
+        | .syncBump c ph => c = ⟨rv, [0]⟩ ∧ ph % 2 = 0
+        | .syncWait c ph => c = ⟨rv, [0]⟩ ∧ ph % 2 = 1
         | _ => True := by
       intro x hx
       simp only [k1Prod1Acts, k1Prod1IterActs, k1ProdPutActs, List.mem_append, List.mem_cons,
         List.not_mem_nil, or_false] at hx
-      rcases hx with (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-        simp [cta, k1ProdCta]
-    have hB : (k1Prod1Acts rv)[k1BumpIdx 1 m]? = some (.syncBump cta (2 * (m - 1))) := by
+      rcases hx with ((h | h) | h) | h <;>
+        (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp [k1ProdCta])
+    have hB : (k1Prod1Acts rv)[k1BumpIdx 1 m]? = some (.syncBump ⟨rv, [0]⟩ (2 * (m - 1))) := by
       interval_cases m <;> rfl
-    have hW : (k1Prod1Acts rv)[k1WaitIdx 1 m]? = some (.syncWait cta (2 * (m - 1) + 1)) := by
+    have hW : (k1Prod1Acts rv)[k1WaitIdx 1 m]? = some (.syncWait ⟨rv, [0]⟩ (2 * (m - 1) + 1)) := by
       interval_cases m <;> rfl
     have hcm : ((k1Prod1Acts rv).take (k1BumpIdx 1 m + 1)).countP K1Act.isSyncBump = m := by
       interval_cases m <;> rfl
-    exact hrec _ hB hW hcm (hev_iff _ hok) (hge_of_at _ hB hcm)
-  · refine ⟨k1Cons0Acts sm wm rv, by simp [a, cta, k1ActsOf, hrv], ?_⟩
+    exact hrec _ _ _ hB hW hcm (hev_iff _ _ hok) (hge_of_at _ _ hB hcm)
+  · refine ⟨k1Cons0Acts sm wm rv, by simp [k1ActsOf, hrv], ?_⟩
     have hok : ∀ x ∈ k1Cons0Acts sm wm rv, match x with
-        | .syncBump c ph => c = cta ∧ ph % 2 = 0
-        | .syncWait c ph => c = cta ∧ ph % 2 = 1
+        | .syncBump c ph => c = ⟨rv, [1]⟩ ∧ ph % 2 = 0
+        | .syncWait c ph => c = ⟨rv, [1]⟩ ∧ ph % 2 = 1
         | _ => True := by
       intro x hx
       simp only [k1Cons0Acts, k1Cons0IterActs, k1ConsPutActs, List.mem_append, List.mem_cons,
         List.not_mem_nil, or_false] at hx
-      rcases hx with (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-        simp [cta, k1ConsCta]
-    have hB : (k1Cons0Acts sm wm rv)[k1BumpIdx 0 m]? = some (.syncBump cta (2 * (m - 1))) := by
+      rcases hx with ((h | h) | h) | h <;>
+        (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp [k1ConsCta])
+    have hB : (k1Cons0Acts sm wm rv)[k1BumpIdx 0 m]? = some (.syncBump ⟨rv, [1]⟩ (2 * (m - 1))) := by
       interval_cases m <;> rfl
-    have hW : (k1Cons0Acts sm wm rv)[k1WaitIdx 0 m]? = some (.syncWait cta (2 * (m - 1) + 1)) := by
+    have hW : (k1Cons0Acts sm wm rv)[k1WaitIdx 0 m]? = some (.syncWait ⟨rv, [1]⟩ (2 * (m - 1) + 1)) := by
       interval_cases m <;> rfl
     have hcm : ((k1Cons0Acts sm wm rv).take (k1BumpIdx 0 m + 1)).countP K1Act.isSyncBump = m := by
       interval_cases m <;> rfl
-    exact hrec _ hB hW hcm (hev_iff _ hok) (hge_of_at _ hB hcm)
-  · refine ⟨k1Cons1Acts rv, by simp [a, cta, k1ActsOf, hrv], ?_⟩
+    exact hrec _ _ _ hB hW hcm (hev_iff _ _ hok) (hge_of_at _ _ hB hcm)
+  · refine ⟨k1Cons1Acts rv, by simp [k1ActsOf, hrv], ?_⟩
     have hok : ∀ x ∈ k1Cons1Acts rv, match x with
-        | .syncBump c ph => c = cta ∧ ph % 2 = 0
-        | .syncWait c ph => c = cta ∧ ph % 2 = 1
+        | .syncBump c ph => c = ⟨rv, [1]⟩ ∧ ph % 2 = 0
+        | .syncWait c ph => c = ⟨rv, [1]⟩ ∧ ph % 2 = 1
         | _ => True := by
       intro x hx
       simp only [k1Cons1Acts, k1Cons1IterActs, k1ConsPutActs, List.mem_append, List.mem_cons,
         List.not_mem_nil, or_false] at hx
-      rcases hx with (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-        (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-        simp [cta, k1ConsCta]
-    have hB : (k1Cons1Acts rv)[k1BumpIdx 1 m]? = some (.syncBump cta (2 * (m - 1))) := by
+      rcases hx with ((h | h) | h) | h <;>
+        (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+          simp [k1ConsCta])
+    have hB : (k1Cons1Acts rv)[k1BumpIdx 1 m]? = some (.syncBump ⟨rv, [1]⟩ (2 * (m - 1))) := by
       interval_cases m <;> rfl
-    have hW : (k1Cons1Acts rv)[k1WaitIdx 1 m]? = some (.syncWait cta (2 * (m - 1) + 1)) := by
+    have hW : (k1Cons1Acts rv)[k1WaitIdx 1 m]? = some (.syncWait ⟨rv, [1]⟩ (2 * (m - 1) + 1)) := by
       interval_cases m <;> rfl
     have hcm : ((k1Cons1Acts rv).take (k1BumpIdx 1 m + 1)).countP K1Act.isSyncBump = m := by
       interval_cases m <;> rfl
-    exact hrec _ hB hW hcm (hev_iff _ hok) (hge_of_at _ hB hcm)
+    exact hrec _ _ _ hB hW hcm (hev_iff _ _ hok) (hge_of_at _ _ hB hcm)
 
 /-- CTA `no_lag` & `RoundEdge` for any reachable run of `k1RawLaunch w`:
 whenever CTA member `t2` has passed its `m`-th `syncWait` (`k1WaitIdx t2 m < k1Pos f a2`),
@@ -7763,7 +7755,7 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
       have hlen_pre : (pre.filter (fun y => decide (y.1 = a2))).length = k1WaitIdx t2.val m := by
         rw [← occCount_eq_filter_len]; exact hcj
       have htake := congrArg (List.take (k1WaitIdx t2.val m)) hfull
-      rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)] at htake
+      rw [List.take_append_of_le_length (by rw [hlen_pre]), List.take_of_length_le (by rw [hlen_pre])] at htake
       rw [← List.map_take, List.take_take] at htake
       have hmin : min (k1WaitIdx t2.val m) (k1Pos f a2) = k1WaitIdx t2.val m := by
         have hlt : k1WaitIdx t2.val m < k1Pos f a2 := by
@@ -7831,7 +7823,7 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
       have hlen_pre : (pre.filter (fun y => decide (y.1 = a1))).length = occCount (f.history.take j) a1 :=
         (occCount_eq_filter_len (f.history.take j) a1).symm
       have htake := congrArg (List.take (occCount (f.history.take j) a1)) hfull
-      rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)] at htake
+      rw [List.take_append_of_le_length (by rw [hlen_pre]), List.take_of_length_le (by rw [hlen_pre])] at htake
       rw [← List.map_take, List.take_take] at htake
       have hle_pos : occCount (f.history.take j) a1 ≤ k1Pos f a1 := by
         have h1 := occCount_take_mono (h := f.history) (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hj).1) a1
@@ -7847,7 +7839,7 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
       rw [← hflt, hpre_flt1]
     have hm_le := hnolag a1 hmem1
     rw [harr1_pre] at hm_le
-    have hlt := (hge1 (occCount (f.history.take j) a1) (by omega)).1 hm_le
+    have hlt := (hge1 (occCount (f.history.take j) a1) (le_trans (occCount_take_mono (h := f.history) (Nat.le_of_lt (List.getElem?_eq_some_iff.mp hj).1) a1 |> fun h => by rw [List.take_length] at h; exact h) (k1PrefixInv_pos_eq inv ha1).1)).1 hm_le
     omega
   refine ⟨hij, fun p => ?_⟩
   -- Build `RoundEdge (k1RawLaunch w) f.history p i j` directly!
@@ -7880,9 +7872,8 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
       rw [hevB] at hbmp ⊢
       cases actB with
       | syncBump c' ph' =>
-        unfold K1Act.eventOf SyncCut.half at hbmp ⊢
-        split at hbmp
-        · simp only [Event.bump?, Option.mem_def] at hbmp
+        by_cases hev_ph : ph' % 2 = 0
+        · simp only [K1Act.eventOf, SyncCut.half, hev_ph, ↓reduceIte, Event.bump?, Option.mem_def] at hbmp ⊢
           cases hbmp
           have hcta_eq : c' = cta := by
             have : (SyncCut.phaseObject c' 2) = (SyncCut.phaseObject cta 2) := hbc
@@ -7896,16 +7887,14 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
             obtain ⟨p1, p2, hsp_tr⟩ := List.append_of_mem htr_mem
             have h1 := (hdisc p1 (b, em.event) p2 hsp_tr (SyncCut.phaseObject cta 2) trivial).1
               ⟨SyncCut.phaseObject cta 2, .add, 1, .atomic .cta .release⟩
-              (by rw [hevB]; simp [K1Act.eventOf, SyncCut.half, *]) rfl
+              (by rw [hevB]; simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.bump?]) rfl
             obtain ⟨ms, _, hr', _, _, hmb, _⟩ := h1
             rw [hros_raw] at hr'; cases hr'; exact hmb
-          refine ⟨hmemB, ?_⟩
-          simp [*]
-        · simp [Event.bump?] at hbmp
+          exact ⟨hmemB, rfl⟩
+        · simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.bump?] at hbmp
       | syncWait c' ph' =>
-        unfold K1Act.eventOf SyncCut.half at hbmp ⊢
-        split at hbmp
-        · simp only [Event.bump?, Option.mem_def] at hbmp
+        by_cases hev_ph : ph' % 2 = 0
+        · simp only [K1Act.eventOf, SyncCut.half, hev_ph, ↓reduceIte, Event.bump?, Option.mem_def] at hbmp ⊢
           cases hbmp
           have hcta_eq : c' = cta := by
             have : (SyncCut.phaseObject c' 2) = (SyncCut.phaseObject cta 2) := hbc
@@ -7918,11 +7907,11 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
           obtain ⟨p1, p2, hsp_tr⟩ := List.append_of_mem htr_mem
           have h1 := (hdisc p1 (b, em.event) p2 hsp_tr (SyncCut.phaseObject cta 2) trivial).1
             ⟨SyncCut.phaseObject cta 2, .add, 1, .atomic .cta .release⟩
-            (by rw [hevB]; simp [K1Act.eventOf, SyncCut.half, *]) rfl
+            (by rw [hevB]; simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.bump?]) rfl
           obtain ⟨ms, _, hr', _, _, hmb, _⟩ := h1
           rw [hros_raw] at hr'; cases hr'
-          exact ⟨hmb, by simp [*]⟩
-        · simp [Event.bump?] at hbmp
+          exact ⟨hmb, rfl⟩
+        · simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.bump?] at hbmp
       | waitSig _ _ _ | storeSig _ _ _ | putLoad _ | putStore _ =>
         simp [K1Act.eventOf, Event.bump?] at hbmp
   -- Show arrival count at `i + 1` for `a1` is `m`, and arrival count at `j` for every member is `≥ m`:
@@ -7939,7 +7928,7 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
       have hsp := (List.take_append_drop n (f.history.take j)).symm
       rw [List.take_take, Nat.min_eq_left hnj] at hsp
       rw [hsp]; exact List.mem_append_left _ ho
-    refine decide_eq_decide.mpr ?_
+    simp only [decide_eq_true_eq]
     constructor
     · rintro ⟨rfl, hb⟩; exact ⟨rfl, by rw [hb]; rfl⟩
     · rintro ⟨rfl, hb⟩
@@ -7964,14 +7953,14 @@ private theorem k1_cta_roundEdge {w : CellWrites} {init : DistState} {sched : Sc
         k1BumpIdx t1.val m + 1 := by
       rw [← occCount_eq_filter_len, occCount_take_issued hi hx1a, hci]
     have htake := congrArg (List.take (k1BumpIdx t1.val m + 1)) hfull
-    rw [List.take_append_of_le_length (by omega), List.take_of_length_le (by omega)] at htake
+    rw [List.take_append_of_le_length (by rw [hlen_i1]), List.take_of_length_le (by rw [hlen_i1])] at htake
     rw [← List.map_take, List.take_take, Nat.min_eq_left (Nat.succ_le_of_lt hpos1)] at htake
     rw [htake]; exact hcm1
   refine ⟨SyncCut.phaseObject cta 2, a1, a2, .atomic .cta .release, .atomic .cta .acquire,
     [.thread cta 0 0, .thread cta 0 1], m, trivial, hros_raw, by simp, hmem1, hmem2,
     rfl, by omega, hij, hbumped, hwaited, hall_bumps,
     ⟨harr_i1, fun who hwho => by dsimp only; rw [harr_eq_tr j who (Nat.le_refl j)]; exact hnolag who hwho⟩,
-    ⟨rfl, rfl, ⟨by simp [a1], by simp [a1, a2]⟩, ⟨by simp [a1], by simp [a1, a2]⟩⟩⟩
+    by simp [Mode.Pairs, Scope.covers, Agent.cta?, MemOrder.releases, MemOrder.acquires, a1, a2]⟩
 
 /-! ### Exact 2-epoch signal & payload memory invariant `K1MemInv` -/
 
@@ -8068,7 +8057,6 @@ private theorem k1PendExpected_zero (init : DistState) (a : Agent) :
 /-- Exact action lookup for any valid index `n < acts.length` in `k1Acts a = some acts`,
 giving the exact `k1PendExpected` after firing `acts[n]`. -/
 private theorem k1Acts_spec_lookup (r pid t : Fin 2) (n : Nat) :
-    let a : Agent := .thread ⟨r.val, [pid.val]⟩ 0 t.val
     let peer := (r.val + 1) % 2
     match pid.val, t.val with
     | 0, 0 => n < 56 →
@@ -8181,13 +8169,14 @@ private theorem k1Acts_decode {sm wm : Dist.Mode} {a : Agent} {acts : List K1Act
               · rcases t with _ | _ | _
                 · exact ⟨⟨r, hr⟩, ⟨0, by omega⟩, ⟨0, by omega⟩, rfl⟩
                 · exact ⟨⟨r, hr⟩, ⟨0, by omega⟩, ⟨1, by omega⟩, rfl⟩
-                · simp [k1ActsOf, hr] at ha
+                · simp [k1ActsOf] at ha
               · rcases t with _ | _ | _
                 · exact ⟨⟨r, hr⟩, ⟨1, by omega⟩, ⟨0, by omega⟩, rfl⟩
                 · exact ⟨⟨r, hr⟩, ⟨1, by omega⟩, ⟨1, by omega⟩, rfl⟩
-                · simp [k1ActsOf, hr] at ha
-              · simp [k1ActsOf, hr] at ha
-            · simp [k1ActsOf, hr] at ha
+                · simp [k1ActsOf] at ha
+              · simp [k1ActsOf] at ha
+            · rcases pid with _ | _ | _ <;> rcases t with _ | _ | _ <;>
+                (simp only [k1ActsOf] at ha; try split_ifs at ha; first | cases ha | omega)
           | succ _ => simp [k1ActsOf] at ha
         | cons _ _ => simp [k1ActsOf] at ha
   | _ => simp [k1ActsOf] at ha
@@ -8196,8 +8185,8 @@ private theorem k1Pos_initial (w : CellWrites) (init : DistState) (a : Agent) :
     k1Pos ((k1RawLaunch w).initial init) a = 0 := by
   simp [k1Pos, occCount, Launch.initial]
 
-private theorem k1Pos_segment {L : Dist.Launch (Except String Scale.Cursor)}
-    {s : Config (Except String Scale.Cursor)} {a : Agent} {r w : Set Addr} (b : Agent) :
+private theorem k1Pos_segment {s : Config (Except String Scale.Cursor)}
+    {a : Agent} {r w : Set Addr} (b : Agent) :
     occCount (s.history ++ [.segment a r w]) b = k1Pos s b := by
   rw [occCount_append]; simp [k1Pos, occCount, Occurrence.event?]
 
@@ -8206,7 +8195,7 @@ private theorem k1Pos_fire_single {h : History} {a b : Agent} {x : Emission} (hx
   rw [occCount_append]
   by_cases hba : b = a
   · subst hba; simp [occCount, Occurrence.event?, hxa]
-  · simp [occCount, Occurrence.event?, hxa, hba]
+  · simp [occCount, Occurrence.event?, hxa, hba, Ne.symm hba]
 
 private theorem inAddr_ne_qAddr (r1 o1 r2 o2 : Nat) : inAddr r1 o1 ≠ qAddr r2 o2 := by
   intro h; exact in_ne_q (congrArg Addr.region h)
@@ -8235,7 +8224,7 @@ private theorem k1_cta_pre_put_bound {w : CellWrites} {init : DistState} {sched 
   have h := (k1_cta_roundEdge run r pid ⟨0, by omega⟩ t (2 * iter + 1) (by omega) (by omega) hpos).1
   have hb : k1BumpIdx 0 (2 * iter + 1) = 14 * iter + 1 := by
     simp [k1BumpIdx, Nat.mul_div_cancel_left _ (by omega : 0 < 2)]
-  omega
+  rw [hb] at h; exact h
 
 private theorem k1_cta_post_put_bound {w : CellWrites} {init : DistState} {sched : Schedule}
     {f : Config (Except String Scale.Cursor)}
@@ -8244,11 +8233,10 @@ private theorem k1_cta_post_put_bound {w : CellWrites} {init : DistState} {sched
     (hpos0 : 14 * iter + 12 < k1Pos f (.thread ⟨r.val, [pid.val]⟩ 0 0)) :
     k1BumpIdx t.val (2 * iter + 2) < k1Pos f (.thread ⟨r.val, [pid.val]⟩ 0 t.val) := by
   have hw : k1WaitIdx 0 (2 * iter + 2) = 14 * iter + 12 := by
-    simp only [k1WaitIdx, k1BumpIdx]
     have h1 : (2 * iter + 2 - 1) / 2 = iter := by omega
     have h2 : (2 * iter + 2 - 1) % 2 = 1 := by omega
-    rw [h1, h2]; omega
-  exact (k1_cta_roundEdge run r pid t ⟨0, by omega⟩ (2 * iter + 2) (by omega) (by omega) (by omega)).1
+    simp [k1WaitIdx, k1BumpIdx, h1, h2]; omega
+  exact (k1_cta_roundEdge run r pid t ⟨0, by omega⟩ (2 * iter + 2) (by omega) (by omega) (hw ▸ hpos0)).1
 
 private theorem k1MemInv_initial (w : CellWrites) {init : DistState} (hfresh : K1FreshSignals init) :
     K1MemInv w init ((k1RawLaunch w).initial init) where
@@ -8256,34 +8244,28 @@ private theorem k1MemInv_initial (w : CellWrites) {init : DistState} (hfresh : K
   sig_ord := fun r slot => by
     simp only [k1Pos_initial]; omega
   sig_val := fun r slot => by
-    simp only [k1Pos_initial, k1SigExpected, Launch.initial]
+    dsimp only
+    rw [k1Pos_initial, k1Pos_initial]
+    simp only [k1SigExpected, Launch.initial]
     have h0 : ¬ (14 * (slot.val + 2) + 14 ≤ 0) := by omega
     have h1 : ¬ (14 * slot.val + 14 ≤ 0) := by omega
     simp only [h0, h1, ↓reduceIte]
     exact hfresh ⟨(r.val + 1) % 2, by omega⟩ slot
   q_val := fun r slot t j => by
-    simp only [k1Pos_initial]; constructor <;> intro h <;> simp [k1PutStoreIdx] at h
+    dsimp only; rw [k1Pos_initial]; constructor <;> (intro h; simp only [k1PutStoreIdx] at h; split_ifs at h <;> omega)
   out_val := fun r t iter j => by
-    simp only [k1Pos_initial]; intro h; simp [k1PutStoreIdx] at h
+    dsimp only; rw [k1Pos_initial]; intro h; simp only [k1PutStoreIdx] at h; split_ifs at h <;> omega
   no_err_pend := fun a acts ha => by
     have hfl := k1Raw_follows_spec w
-    have hsome : ((k1RawLaunch w).start a).isSome := hfl.1 a |>.mpr (by rw [ha]; rfl)
+    have ha' : (k1ActsOf k1Sm k1Wm a).isSome := by change (k1Acts a).isSome; rw [ha]; rfl
+    have hsome : ((k1RawLaunch w).start a).isSome := (hfl.1 a).mpr ha'
     obtain ⟨pc, hpc⟩ := Option.isSome_iff_exists.mp hsome
     have hfl_a := hfl.2 a pc acts hpc ha
-    have hne : ∀ err, pc ≠ .error err := by
-      intro err heq; subst heq
-      cases hfl_a with
-      | nil _ h => exact h
-      | stepWait _ _ h _ _ => exact h
-      | stepStoreSig _ _ h _ _ => exact h
-      | stepSyncBump _ _ h _ _ => exact h
-      | stepSyncWait _ _ h _ _ => exact h
-      | stepLoad _ _ h _ _ _ => exact h
-      | stepStore _ _ h _ _ => exact h
     rcases pc with err | c
-    · exact absurd rfl (hne err)
+    · cases hfl_a
     · refine ⟨fun err h => by simp [Launch.initial, hpc] at h, ?_⟩
-      simp only [Launch.initial, hpc, Option.map_some, k1Pos_initial, List.drop_zero, k1PendExpected_zero]
+      rw [k1Pos_initial, List.drop_zero, k1PendExpected_zero]
+      simp only [Launch.initial, hpc, Option.map_some]
       exact hfl_a
 
 /-- Helper: memory unchanged on `fire`, updating only `a` from `n` to `n + 1` with `k1PendExpected` matched. -/
@@ -8322,21 +8304,11 @@ private theorem k1MemInv_no_err_pend_fire_update {w : CellWrites} {init : DistSt
       have := congrArg List.tail hdrop
       rw [List.tail_drop] at this; exact this
     have hpos_b : k1Pos u b = k1Pos s b + 1 := by simp [hpos_u]
-    have hne : ∀ err, k vs ≠ .error err := by
-      intro err heq; rw [heq] at hfl_next
-      cases hfl_next with
-      | nil _ h => exact h
-      | stepWait _ _ h _ _ => exact h
-      | stepStoreSig _ _ h _ _ => exact h
-      | stepSyncBump _ _ h _ _ => exact h
-      | stepSyncWait _ _ h _ _ => exact h
-      | stepLoad _ _ h _ _ _ => exact h
-      | stepStore _ _ h _ _ => exact h
     rcases hkv : k vs with err | c
-    · exact absurd hkv (hne err)
+    · rw [hkv] at hfl_next; cases hfl_next
     · refine ⟨fun err heq => by simp [u, hkv] at heq, ?_⟩
-      simp only [u, Function.update_self, hkv, hpos_b, hdrop1]
-      rw [← hkv]; exact hfl_next
+      have hpc_u : u.pc b = some (.ready (.ok c)) := by simp [u, hkv]
+      rw [hpc_u, hpos_b, hdrop1]; dsimp only; rw [← hkv]; exact hfl_next
   · have hpos_b : k1Pos u b = k1Pos s b := by simp [hpos_u, hba]
     have hpc_b : u.pc b = s.pc b := Function.update_of_ne hba _ _
     rw [hpc_b, hpos_b]
@@ -8448,110 +8420,114 @@ private theorem k1Acts_classify (r pid t : Fin 2) {acts : List K1Act} {n : Nat} 
     subst hacts
     have hn56 : n < 56 := by simpa [k1Prod0Acts, k1Prod0IterActs, k1ProdPutActs] using hn_lt
     have hsp := hlk hn56; rw [hat] at hsp; cases hsp
-    set iter : Fin 4 := ⟨n / 14, by omega⟩
+    let iter : Fin 4 := ⟨n / 14, by omega⟩
+    have hiter_val : iter.val = n / 14 := rfl
+    have hn_div : n = 14 * iter.val + n % 14 := by omega
     have hrem : n % 14 < 14 := Nat.mod_lt _ (by omega)
-    generalize hr_eq : n % 14 = rem at hrem ⊢
+    revert hn_div; generalize n % 14 = rem at hrem ⊢; intro hn_div
     interval_cases rem
-    · exact .prodWaitSig iter rfl rfl (by omega) (by simp)
-    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ProdCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ProdCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .prodPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ProdCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ProdCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .prodStoreSig iter rfl rfl (by omega) (by simp)
+    · exact .prodWaitSig iter rfl rfl (by omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .prodPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .prodStoreSig iter rfl rfl (by omega) (by simp [hiter_val])
   · have hacts : acts = k1Prod1Acts r.val := by
       simpa [k1Acts, k1ActsOf, r.isLt] using ha.symm
     subst hacts
     have hn48 : n < 48 := by simpa [k1Prod1Acts, k1Prod1IterActs, k1ProdPutActs] using hn_lt
     have hsp := hlk hn48; rw [hat] at hsp; cases hsp
-    set iter : Fin 4 := ⟨n / 12, by omega⟩
+    let iter : Fin 4 := ⟨n / 12, by omega⟩
+    have hiter_val : iter.val = n / 12 := rfl
+    have hn_div : n = 12 * iter.val + n % 12 := by omega
     have hrem : n % 12 < 12 := Nat.mod_lt _ (by omega)
-    generalize hr_eq : n % 12 = rem at hrem ⊢
+    revert hn_div; generalize n % 12 = rem at hrem ⊢; intro hn_div
     interval_cases rem
-    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ProdCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ProdCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .prodPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .prodPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .prodPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ProdCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ProdCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .prodPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .prodPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ProdCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
   · have hacts : acts = k1Cons0Acts k1Sm k1Wm r.val := by
       simpa [k1Acts, k1ActsOf, r.isLt] using ha.symm
     subst hacts
     have hn56 : n < 56 := by simpa [k1Cons0Acts, k1Cons0IterActs, k1ConsPutActs] using hn_lt
     have hsp := hlk hn56; rw [hat] at hsp; cases hsp
-    set iter : Fin 4 := ⟨n / 14, by omega⟩
+    let iter : Fin 4 := ⟨n / 14, by omega⟩
+    have hiter_val : iter.val = n / 14 := rfl
+    have hn_div : n = 14 * iter.val + n % 14 := by omega
     have hrem : n % 14 < 14 := Nat.mod_lt _ (by omega)
-    generalize hr_eq : n % 14 = rem at hrem ⊢
+    revert hn_div; generalize n % 14 = rem at hrem ⊢; intro hn_div
     interval_cases rem
-    · exact .consWaitSig iter rfl rfl (by omega) (by simp)
-    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ConsCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ConsCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .consPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ConsCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ConsCta], by omega⟩) (fun _ => by omega) (fun h => by omega)
-    · exact .consStoreSig iter rfl rfl (by omega) (by simp)
+    · exact .consWaitSig iter rfl rfl (by omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .consPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun _ => by omega) (fun h => by simp at h)
+    · exact .consStoreSig iter rfl rfl (by omega) (by simp [hiter_val])
   · have hacts : acts = k1Cons1Acts r.val := by
       simpa [k1Acts, k1ActsOf, r.isLt] using ha.symm
     subst hacts
     have hn48 : n < 48 := by simpa [k1Cons1Acts, k1Cons1IterActs, k1ConsPutActs] using hn_lt
     have hsp := hlk hn48; rw [hat] at hsp; cases hsp
-    set iter : Fin 4 := ⟨n / 12, by omega⟩
+    let iter : Fin 4 := ⟨n / 12, by omega⟩
+    have hiter_val : iter.val = n / 12 := rfl
+    have hn_div : n = 12 * iter.val + n % 12 := by omega
     have hrem : n % 12 < 12 := Nat.mod_lt _ (by omega)
-    generalize hr_eq : n % 12 = rem at hrem ⊢
+    revert hn_div; generalize n % 12 = rem at hrem ⊢; intro hn_div
     interval_cases rem
-    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ConsCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ConsCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .consPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .consPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp)
-    · exact .consPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp)
-    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ConsCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
-    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ConsCta], by omega⟩) (fun h => by omega) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val) (.inl ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val + 1) (.inr ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .consPutLoad iter ⟨0, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨0, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨1, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨1, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨2, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨2, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .consPutLoad iter ⟨3, by omega⟩ rfl (by simp [k1PutLoadIdx]; omega) (by simp [hiter_val])
+    · exact .consPutStore iter ⟨3, by omega⟩ rfl (by simp [k1PutStoreIdx]; omega) (by simp [hiter_val])
+    · exact .syncOp (4 * iter.val + 2) (.inl ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
+    · exact .syncOp (4 * iter.val + 3) (.inr ⟨by simp [k1ConsCta, hiter_val], by omega⟩) (fun h => by simp at h) (fun _ => by omega)
 
 /-- Clean non-initiate single-emission `FireGroup` inversion. -/
 private theorem k1_fire_single_noInit {w : CellWrites} {s : Config (Except String Scale.Cursor)}
     {a : Agent} {h : Emission} {final : Machine} {vs : List (Option MemCell)}
     (hp : s.pending = []) (hni : ∀ tr, h.event ≠ .initiate tr)
     (hevs : FireGroup (k1RawLaunch w) a s.toMachine [h] final vs) :
-    ∃ v mem', Fire (k1RawLaunch w) s.toMachine h mem' [] v ∧
-      final = ⟨mem', s.history ++ [.issued a h], []⟩ ∧ vs = [v] := by
+    ∃ v mem' pend', Fire (k1RawLaunch w) s.toMachine h mem' pend' v ∧
+      pend' = [] ∧ final = ⟨mem', s.history ++ [.issued a h], []⟩ ∧ vs = [v] := by
   cases hevs with
   | cons _ _ _ hfire hrest =>
     cases hrest with
     | nil =>
-      cases hfire with
-      | load a' p m => exact ⟨_, _, hp ▸ Fire.load a' p m, by simp [hp], rfl⟩
-      | store a' p m v => exact ⟨_, _, hp ▸ Fire.store a' p m v, by simp [hp], rfl⟩
-      | update a' p m f => exact ⟨_, _, hp ▸ Fire.update a' p m f, by simp [hp], rfl⟩
-      | fence a' m => exact ⟨_, _, hp ▸ Fire.fence a' m, by simp [hp], rfl⟩
-      | wait a' c cmp n m old hr he => exact ⟨_, _, hp ▸ Fire.wait a' c cmp n m old hr he, by simp [hp], rfl⟩
-      | bump a' b old hr => exact ⟨_, _, hp ▸ Fire.bump a' b old hr, by simp [hp], rfl⟩
-      | discardAdd a' p n m old hr => exact ⟨_, _, hp ▸ Fire.discardAdd a' p n m old hr, by simp [hp], rfl⟩
-      | initiate _ tr _ => exact absurd rfl (hni tr)
+      have hp' : _ = [] := by
+        cases hfire with
+        | initiate _ tr _ => exact absurd rfl (hni tr)
+        | _ => exact hp
+      exact ⟨_, _, _, hfire, hp', by simp [hp'], rfl⟩
 
 private theorem k1_readAs_nat_of_nat (n : Nat) : (MemCell.of .nat n).readAs .nat = some n := by
   simp [MemCell.of, MemCell.readAs]
@@ -8568,47 +8544,49 @@ private theorem k1MemInv_noMemChange_noThreshold {w : CellWrites} {init : DistSt
     (hnot_sig0 : t.val = 0 → ∀ sl : Fin 2, k1Pos s a ≠ 14 * sl.val ∧ k1Pos s a ≠ 14 * (sl.val + 2) ∧
       k1Pos s a ≠ 14 * sl.val + 13 ∧ k1Pos s a ≠ 14 * (sl.val + 2) + 13)
     (hnot_put : ∀ it j : Fin 4, k1Pos s a ≠ k1PutStoreIdx t.val it.val j.val) :
-    K1MemInv w init { mem := s.mem, history := s.history ++ [.issued a h], pending := [],
-      pc := Function.update s.pc a (some (.ready (k [v]))) } := by
+    K1MemInv w init ⟨⟨s.mem, s.history ++ [.issued a h], []⟩,
+      Function.update s.pc a (some (.ready (k [v])))⟩ := by
   set u : Config (Except String Scale.Cursor) :=
-    { mem := s.mem, history := s.history ++ [.issued a h], pending := [],
-      pc := Function.update s.pc a (some (.ready (k [v]))) }
+    ⟨⟨s.mem, s.history ++ [.issued a h], []⟩, Function.update s.pc a (some (.ready (k [v])))⟩
   have hpos : ∀ b, k1Pos u b = k1Pos s b + (if b = a then 1 else 0) := fun b => k1Pos_fire_single hxa
   refine ⟨inv.in_ro, ?_, ?_, ?_, ?_, k1MemInv_no_err_pend_fire_update inv ha hxa hdrop hfl_next⟩
   · intro r' sl'
     have hso := inv.sig_ord r' sl'
+    dsimp only at hso ⊢
     simp only [hpos]
     by_cases hp : k1Prod r'.val 0 = a
-    · have ht0 : t.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2.symm
+    · have ht0 : t.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.symm
       have hne_c : k1Cons ((r'.val + 1) % 2) 0 ≠ a := by rw [← hp]; intro h; simp [k1Prod, k1Cons, k1ProdCta, k1ConsCta] at h
       have hns := hnot_sig0 ht0 sl'
       simp only [hp, ↓reduceIte, hne_c]; rw [hp] at hso
       exact ⟨fun h1 => by have := hso.1 h1; omega, fun h2 => hso.2.1 (by omega), fun h3 => by have := hso.2.2 h3; omega⟩
     · by_cases hc : k1Cons ((r'.val + 1) % 2) 0 = a
-      · have ht0 : t.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2.symm
+      · have ht0 : t.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.symm
         have hns := hnot_sig0 ht0 sl'
         simp only [hp, hc, ↓reduceIte]; rw [hc] at hso
         exact ⟨fun h1 => hso.1 (by omega), fun h2 => by have := hso.2.1 h2; omega, fun h3 => hso.2.2 (by omega)⟩
       · simpa [hp, hc] using hso
   · intro r' sl'
     have hsv := inv.sig_val r' sl'
+    dsimp only at hsv ⊢
     rw [hsv]; congr 1; congr 1
     simp only [hpos]
     by_cases hp : k1Prod r'.val 0 = a
-    · have ht0 : t.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2.symm
+    · have ht0 : t.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.symm
       have hne_c : k1Cons ((r'.val + 1) % 2) 0 ≠ a := by rw [← hp]; intro h; simp [k1Prod, k1Cons, k1ProdCta, k1ConsCta] at h
       have hns := hnot_sig0 ht0 sl'
       simp only [hp, ↓reduceIte, hne_c]; unfold k1SigExpected; split_ifs <;> omega
     · by_cases hc : k1Cons ((r'.val + 1) % 2) 0 = a
-      · have ht0 : t.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2.symm
+      · have ht0 : t.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.symm
         have hns := hnot_sig0 ht0 sl'
         simp only [hp, hc, ↓reduceIte]; unfold k1SigExpected; split_ifs <;> omega
       · simp [hp, hc]
   · intro r' sl' t'' j'
     have hqv := inv.q_val r' sl' t'' j'
+    dsimp only at hqv ⊢
     simp only [hpos]
     by_cases hp : k1Prod r'.val t''.val = a
-    · have ht_eq : t''.val = t.val := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2
+    · have ht_eq : t''.val = t.val := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2
       have hne1 := hnot_put ⟨sl'.val, by omega⟩ j'
       have hne2 := hnot_put ⟨sl'.val + 2, by omega⟩ j'
       simp only [hp, ↓reduceIte]; rw [hp] at hqv; rw [ht_eq] at hqv ⊢
@@ -8616,13 +8594,34 @@ private theorem k1MemInv_noMemChange_noThreshold {w : CellWrites} {init : DistSt
     · simpa [hp] using hqv
   · intro r' t'' it' j'
     have hov := inv.out_val r' t'' it' j'
+    dsimp only at hov ⊢
     simp only [hpos]
     by_cases hc : k1Cons ((r'.val + 1) % 2) t''.val = a
-    · have ht_eq : t''.val = t.val := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2
+    · have ht_eq : t''.val = t.val := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2
       have hne1 := hnot_put it' j'
       simp only [hc, ↓reduceIte]; rw [hc] at hov; rw [ht_eq] at hov ⊢
       exact fun h1 => hov (by omega)
     · simpa [hc] using hov
+
+private theorem K1PrefixInv.no_pending {L sm wm f} (inv : K1PrefixInv L sm wm f) : f.pending = [] :=
+  inv.pending_nil
+
+private theorem K1PrefixInv.only_k1_pc {L sm wm f} (inv : K1PrefixInv L sm wm f) (a : Agent)
+    (h : (f.pc a).isSome) : (k1ActsOf sm wm a).isSome := by
+  cases ha : k1ActsOf sm wm a with
+  | some _ => rfl
+  | none => rw [inv.non_act a ha] at h; cases h
+
+private theorem k1Raw_segment_agent (p : Program) (w : CellWrites) (a : Agent) (pc : Except String Scale.Cursor) :
+    (((k1RawLaunchOf p w).program a).segment pc).agent = a := by
+  simp only [k1RawLaunchOf, Unroll.threadLaunchWith]
+  cases k1ThreadsOf p a with
+  | none => rfl
+  | some sa =>
+    dsimp only
+    split
+    · rename_i heq; cases pc <;> exact heq.symm
+    · rfl
 
 /-- `K1MemInv` preservation across one `step` of `k1RawLaunch w` (clean 9-case `K1ActClass` dispatch). -/
 private theorem k1MemInv_step {w : CellWrites} {init : DistState}
@@ -8646,14 +8645,11 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
         have h2 := hnep.2; rw [atPC] at h2; exact h2
       have hmem_eq : mem = s.mem := by
         rw [hcode] at hsucc
+        generalize acts.drop (k1Pos s a) = rem at hfl
         cases hfl with
-        | nil hseg _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepWait hseg _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepStoreSig hseg _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepSyncBump hseg _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepSyncWait hseg _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepLoad hseg _ _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
-        | stepStore hseg _ _ _ _ => obtain ⟨_, _, _, hr⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
+        | finish hseg => obtain ⟨hr, _, _, _⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
+        | stepNonLoad _ _ hseg _ => obtain ⟨hr, _, _, _⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
+        | stepLoad hseg _ _ => obtain ⟨hr, _, _, _⟩ := hseg s.mem; rw [hr] at hsucc; exact (Option.some.inj hsucc).symm
       subst hmem_eq
       have hpos_eq : ∀ b, k1Pos { s with
           mem := s.mem,
@@ -8668,43 +8664,25 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
       by_cases hba : b = a
       · subst hba; rw [ha] at hb; cases hb
         have hpb := hpos_eq b
+        generalize hdrop_eq : acts.drop (k1Pos s b) = rem at hfl
         cases hfl with
-        | nil _ _ hnx =>
-          refine ⟨fun err => by rw [Function.update_self, hnx s.mem]; simp [Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx s.mem, Next.cursor, hpb]
+        | finish hseg =>
+          obtain ⟨_, _, _, hnx⟩ := hseg s.mem
+          refine ⟨fun err => by rw [Function.update_self, hnx]; simp [Next.cursor], ?_⟩
+          simp only [Function.update_self, hnx, Next.cursor, hpb]
           have hle := (k1PrefixInv_pos_eq pinv ha).1
-          have hlen : (acts.drop (k1Pos s b)).length = 0 := by rename_i hnil; simp [hnil]
+          have hlen : (acts.drop (k1Pos s b)).length = 0 := by simp [hdrop_eq]
           rw [List.length_drop] at hlen; omega
-        | stepWait _ hnx _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inr ⟨fun _ h => by cases h, hk⟩⟩
-        | stepStoreSig _ hnx _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inr ⟨fun _ h => by cases h, hk⟩⟩
-        | stepSyncBump _ hnx _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inr ⟨fun _ h => by cases h, hk⟩⟩
-        | stepSyncWait _ hnx _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inr ⟨fun _ h => by cases h, hk⟩⟩
-        | stepLoad _ hnx _ _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk, hke⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inl ⟨_, rfl, hk, hke⟩⟩
-        | stepStore _ hnx _ _ =>
-          obtain ⟨h, k, hnx', hact_eq, hmat, hk⟩ := hnx s.mem
-          refine ⟨fun err => by simp [hnx', Next.cursor], ?_⟩
-          simp only [Function.update_self, hnx', Next.cursor, hpb]
-          exact ⟨rfl, hact_eq, _, _, by assumption, hmat, .inr ⟨fun _ h => by cases h, hk⟩⟩
+        | stepNonLoad hmat hnl hseg hk =>
+          obtain ⟨_, _, _, hnx⟩ := hseg s.mem
+          refine ⟨fun err => by simp [hnx, Next.cursor], ?_⟩
+          simp only [Function.update_self, hnx, Next.cursor, hpb]
+          exact ⟨rfl, rfl, _, _, hdrop_eq, hmat, .inr ⟨hnl, hk⟩⟩
+        | stepLoad hseg hk hke =>
+          obtain ⟨_, _, _, hnx⟩ := hseg s.mem
+          refine ⟨fun err => by simp [hnx, Next.cursor], ?_⟩
+          simp only [Function.update_self, hnx, Next.cursor, hpb]
+          exact ⟨rfl, rfl, _, _, hdrop_eq, ⟨rfl, rfl⟩, .inl ⟨_, rfl, hk, hke⟩⟩
       · simp only [Function.update_of_ne hba, hpos_eq]
         exact inv.no_err_pend b actsB hb
   | @fire a h t k final vs atPC _ hevs =>
@@ -8714,17 +8692,17 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
     obtain ⟨rfl, hxa, act, rest, hdrop, hmat, hcont⟩ := h2
     have hni : ∀ tr, h.event ≠ .initiate tr := fun tr heq =>
       K1Act.not_initiate act tr ((K1Act.matches_event hmat).symm.trans heq)
-    obtain ⟨v, mem', hfire, hfin, rfl⟩ := k1_fire_single_noInit pinv.no_pending hni hevs
+    obtain ⟨v, mem', pend', hfire, hp_nil, hfin, rfl⟩ := k1_fire_single_noInit pinv.no_pending hni hevs
     subst hfin
     set n := k1Pos s a
     have hact_at : acts[n]? = some act := by
-      have h1 := List.getElem?_drop (l := acts) (i := n) (j := 0)
+      have h1 := List.getElem?_drop (xs := acts) (i := n) (j := 0)
       rw [Nat.add_zero, hdrop] at h1; exact h1.symm
     obtain ⟨r, pid, t', ha_eq⟩ := k1Acts_decode ha
     have ha' : k1Acts (.thread ⟨r.val, [pid.val]⟩ 0 t'.val) = some acts := ha_eq ▸ ha
     have hcls := k1Acts_classify r pid t' ha' hact_at
-    have hpos_upd : ∀ b, k1Pos ({ mem := mem', history := s.history ++ [.issued a h], pending := [],
-        pc := Function.update s.pc a (some (.ready (k [v]))) } : Config (Except String Scale.Cursor)) b =
+    have hpos_upd : ∀ b, k1Pos (⟨⟨mem', s.history ++ [.issued a h], []⟩,
+        Function.update s.pc a (some (.ready (k [v])))⟩ : Config (Except String Scale.Cursor)) b =
         k1Pos s b + (if b = a then 1 else 0) :=
       fun b => k1Pos_fire_single hxa
     cases hcls with
@@ -8969,7 +8947,7 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
         have hcell : s.mem.cell (inAddr r.val (iter.val * 8 + 4 * t'.val + j.val)) =
             init.cell (inAddr r.val (iter.val * 8 + 4 * t'.val + j.val)) :=
           inv.in_ro r _ (by omega)
-        have hsc : (PutCut.toScalar (s.mem.cell (inAddr r.val (iter.val * 8 + 4 * t'.val + j.val)))).isSome = true := by
+        have hsc : (PutCut.toScalar (s.mem.cell (inAddr r.val (iter.val * 8 + 4 * t'.val + j.val)))).isSome = Bool.true := by
           rw [hcell]; exact htyped r _ (by omega)
         have hpend_next : k1PendExpected init a (n + 1) =
             some (s.mem.cell (inAddr r.val (iter.val * 8 + 4 * t'.val + j.val))) := by
@@ -9002,24 +8980,26 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
           intro ht0 sl; simp only [k1PutStoreIdx, ht0] at hn_eq; omega
         refine ⟨fun r' off hoff => by rw [w.read_other _ _ _ _ (inAddr_ne_qAddr ..)]; exact inv.in_ro r' off hoff,
           ?_, ?_, ?_, ?_, k1MemInv_no_err_pend_fire_update inv ha hxa hdrop hfl_next⟩
-        · intro r' sl'; have hso := inv.sig_ord r' sl'; simp only [hpos_upd]
+        · intro r' sl'; have hso := inv.sig_ord r' sl'; dsimp only at hso ⊢; simp only [hpos_upd]
           have hne_c : k1Cons ((r'.val + 1) % 2) 0 ≠ a := by rw [ha_eq, hpid]; intro h; simp [k1Cons, k1ConsCta] at h
           by_cases hp : k1Prod r'.val 0 = a
-          · have ht0 : t'.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2.symm
+          · have ht0 : t'.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.symm
             have hns := hnot_sig0 ht0 sl'
             simp only [hp, ↓reduceIte, hne_c]; rw [hp] at hso
             exact ⟨fun h1 => by have := hso.1 h1; omega, fun h2 => hso.2.1 (by omega), fun h3 => by have := hso.2.2 h3; omega⟩
           · simpa [hp, hne_c] using hso
         · intro r' sl'
+          dsimp only
           rw [w.read_other _ _ _ _ (Ne.symm (qAddr_ne_sigAddr ..))]
-          have hsv := inv.sig_val r' sl'; rw [hsv]; congr 1; congr 1; simp only [hpos_upd]
+          have hsv := inv.sig_val r' sl'; dsimp only at hsv; rw [hsv]; congr 1; congr 1; simp only [hpos_upd]
           have hne_c : k1Cons ((r'.val + 1) % 2) 0 ≠ a := by rw [ha_eq, hpid]; intro h; simp [k1Cons, k1ConsCta] at h
           by_cases hp : k1Prod r'.val 0 = a
-          · have ht0 : t'.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2.symm
+          · have ht0 : t'.val = 0 := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.symm
             have hns := hnot_sig0 ht0 sl'
             simp only [hp, ↓reduceIte, hne_c]; unfold k1SigExpected; split_ifs <;> omega
           · simp [hp, hne_c]
         · intro r' sl' t'' j'
+          dsimp only
           by_cases hsame : qAddr ((r'.val + 1) % 2) (sl'.val * 8 + 4 * t''.val + j'.val) =
               qAddr ((r.val + 1) % 2) (iter.val % 2 * 8 + 4 * t'.val + j.val)
           · obtain ⟨hpr, hoff⟩ := qAddr_eq_iff.mp hsame
@@ -9039,10 +9019,10 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
                 simp only [k1PutStoreIdx] at hn_eq h1 h2; split_ifs at hn_eq h1 h2 <;> omega
               rw [hi_eq]
           · rw [w.read_other _ _ _ _ hsame]
-            have hqv := inv.q_val r' sl' t'' j'; simp only [hpos_upd]
+            have hqv := inv.q_val r' sl' t'' j'; dsimp only at hqv; simp only [hpos_upd]
             by_cases hp : k1Prod r'.val t''.val = a
             · have hr' : r'.val = r.val := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.1
-              have ht_eq : t''.val = t'.val := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2.2
+              have ht_eq : t''.val = t'.val := by rw [ha_eq] at hp; simp [k1Prod, k1ProdCta] at hp; exact hp.2
               have hne_both : ¬ (sl'.val = iter.val % 2 ∧ j'.val = j.val) := by
                 rintro ⟨hsl, hj⟩; exact hsame (by rw [hr', hsl, ht_eq, hj])
               simp only [hp, ↓reduceIte]; rw [hp] at hqv
@@ -9126,7 +9106,7 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
               rw [h1, h2] at hpp_gt; split_ifs at hpp_gt ⊢ <;> omega
             have hres := hqv.1 hps1_lt
             simpa [slot, hiter_eq] using hres
-        have hsc : (PutCut.toScalar (s.mem.cell (qAddr r.val (iter.val % 2 * 8 + 4 * t'.val + j.val)))).isSome = true := by
+        have hsc : (PutCut.toScalar (s.mem.cell (qAddr r.val (iter.val % 2 * 8 + 4 * t'.val + j.val)))).isSome = Bool.true := by
           rw [hcell]; exact htyped r_p _ (by omega)
         have hpend_next : k1PendExpected init a (n + 1) =
             some (s.mem.cell (qAddr r.val (iter.val % 2 * 8 + 4 * t'.val + j.val))) := by
@@ -9159,28 +9139,31 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
           intro ht0 sl; simp only [k1PutStoreIdx, ht0] at hn_eq; omega
         refine ⟨fun r' off hoff => by rw [w.read_other _ _ _ _ (inAddr_ne_outAddr ..)]; exact inv.in_ro r' off hoff,
           ?_, ?_, ?_, ?_, k1MemInv_no_err_pend_fire_update inv ha hxa hdrop hfl_next⟩
-        · intro r' sl'; have hso := inv.sig_ord r' sl'; simp only [hpos_upd]
+        · intro r' sl'; have hso := inv.sig_ord r' sl'; dsimp only at hso ⊢; simp only [hpos_upd]
           have hne_p : k1Prod r'.val 0 ≠ a := by rw [ha_eq, hpid]; intro h; simp [k1Prod, k1ProdCta] at h
           by_cases hc : k1Cons ((r'.val + 1) % 2) 0 = a
-          · have ht0 : t'.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2.symm
+          · have ht0 : t'.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.symm
             have hns := hnot_sig0 ht0 sl'
             simp only [hne_p, hc, ↓reduceIte]; rw [hc] at hso
             exact ⟨fun h1 => hso.1 (by omega), fun h2 => by have := hso.2.1 h2; omega, fun h3 => hso.2.2 (by omega)⟩
           · simpa [hne_p, hc] using hso
         · intro r' sl'
+          dsimp only
           rw [w.read_other _ _ _ _ (Ne.symm (outAddr_ne_sigAddr ..))]
-          have hsv := inv.sig_val r' sl'; rw [hsv]; congr 1; congr 1; simp only [hpos_upd]
+          have hsv := inv.sig_val r' sl'; dsimp only at hsv; rw [hsv]; congr 1; congr 1; simp only [hpos_upd]
           have hne_p : k1Prod r'.val 0 ≠ a := by rw [ha_eq, hpid]; intro h; simp [k1Prod, k1ProdCta] at h
           by_cases hc : k1Cons ((r'.val + 1) % 2) 0 = a
-          · have ht0 : t'.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2.symm
+          · have ht0 : t'.val = 0 := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.symm
             have hns := hnot_sig0 ht0 sl'
             simp only [hne_p, hc, ↓reduceIte]; unfold k1SigExpected; split_ifs <;> omega
           · simp [hne_p, hc]
         · intro r' sl' t'' j'
+          dsimp only
           rw [w.read_other _ _ _ _ (Ne.symm (outAddr_ne_qAddr ..))]
           have hne_p : k1Prod r'.val t''.val ≠ a := by rw [ha_eq, hpid]; intro h; simp [k1Prod, k1ProdCta] at h
           simpa [hpos_upd, hne_p] using inv.q_val r' sl' t'' j'
         · intro r' t'' it' j'
+          dsimp only
           by_cases hsame : outAddr ((r'.val + 1) % 2) (it'.val * 8 + 4 * t''.val + j'.val) =
               outAddr r.val (iter.val * 8 + 4 * t'.val + j.val)
           · obtain ⟨hpr, hoff⟩ := outAddr_eq_iff.mp hsame
@@ -9191,10 +9174,10 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
             have hiteq : it'.val = iter.val := by omega
             rw [hr', hteq, hjeq, hiteq]
           · rw [w.read_other _ _ _ _ hsame]
-            have hov := inv.out_val r' t'' it' j'; simp only [hpos_upd]
+            have hov := inv.out_val r' t'' it' j'; dsimp only at hov; simp only [hpos_upd]
             by_cases hc : k1Cons ((r'.val + 1) % 2) t''.val = a
             · have hr' : (r'.val + 1) % 2 = r.val := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.1
-              have ht_eq : t''.val = t'.val := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2.2
+              have ht_eq : t''.val = t'.val := by rw [ha_eq] at hc; simp [k1Cons, k1ConsCta] at hc; exact hc.2
               have hne_both : ¬ (it'.val = iter.val ∧ j'.val = j.val) := by
                 rintro ⟨hit, hj⟩; exact hsame (by rw [hr', hit, ht_eq, hj])
               simp only [hc, ↓reduceIte]; rw [hc] at hov
@@ -9206,21 +9189,23 @@ private theorem k1MemInv_step {w : CellWrites} {init : DistState}
         rcases hsync with ⟨rfl, hev_ph⟩ | ⟨rfl, hodd_ph⟩
         · obtain ⟨hev, _⟩ := hmat
           have hev' : h.event = .bump ⟨SyncCut.phaseObject ⟨r.val, [pid.val]⟩ 2, .add, 1, .atomic .cta .release⟩ := by
-            rw [hev]; simp [K1Act.eventOf, SyncCut.half, hev_ph]
+            rw [hev]; simp [SyncCut.half, hev_ph]
           cases hfire with
           | bump _ _ _ _ => cases hev'; rfl
           | _ => cases hev'
         · obtain ⟨hev, _⟩ := hmat
           have hne : ph % 2 ≠ 0 := by omega
           have hev' : h.event = .wait (SyncCut.phaseObject ⟨r.val, [pid.val]⟩ 2) .ge ((ph / 2 + 1) * 2) (.atomic .cta .acquire) := by
-            rw [hev]; simp [K1Act.eventOf, SyncCut.half, hne]
+            rw [hev]; simp [SyncCut.half, hne]
           cases hfire with
           | wait _ _ _ _ _ _ _ _ => cases hev'; rfl
           | _ => cases hev'
       subst hmem_eq
       have hfl_next : Follows ((k1RawLaunch w).program a) a (k [v]) rest (k1PendExpected init a (n + 1)) := by
-        rw [ha_eq, k1PendExpected_after_nonLoad init r pid t' n
-          (fun ht0 => by have := hrem0 ht0; omega) (fun ht1 => by have := hrem1 ht1; omega)]
+        have hp_n : k1PendExpected init a (n + 1) = none := by
+          rw [ha_eq]; exact k1PendExpected_after_nonLoad init r pid t' n
+            (fun ht0 => by have := hrem0 ht0; omega) (fun ht1 => by have := hrem1 ht1; omega)
+        rw [hp_n]
         rcases hcont with ⟨_, hbad, _⟩ | ⟨_, hfk⟩
         · rcases hsync with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases hbad
         · exact hfk _
@@ -9296,7 +9281,7 @@ private theorem k1_sig_writer_classify {w : CellWrites} {init : DistState} {sche
     {k : Nat} {o : Occurrence} {ak : AccessKind} {m : Dist.Mode}
     (r slot : Fin 2)
     (hk : f.history[k]? = some o)
-    (hacc : o.access (sigAddr ((r.val + 1) % 2) slot.val) ak m) (hwr : ak.writes = true) :
+    (hacc : o.access (sigAddr ((r.val + 1) % 2) slot.val) ak m) (hwr : ak.writes = Bool.true) :
     ∃ x, o = .issued x.actor x ∧
       ((x.actor = k1Prod r.val 0 ∧
         (occCount (f.history.take k) (k1Prod r.val 0) = 14 * slot.val + 13 ∨
@@ -9307,7 +9292,7 @@ private theorem k1_sig_writer_classify {w : CellWrites} {init : DistState} {sche
   have pinv := k1PrefixInv_run (k1Raw_follows_spec w) (k1Raw_segment_error k1Spec w) run
   have ho_mem : o ∈ f.history := List.mem_of_getElem? hk
   rcases pinv.hist_ok o ho_mem with ⟨b, rfl, _⟩ | ⟨b, x, rfl, hxb, hsome⟩
-  · cases ak <;> simp [Occurrence.access] at hacc
+  · cases ak <;> cases m <;> simp [Occurrence.access] at hacc
   · obtain ⟨acts, ha⟩ := Option.isSome_iff_exists.mp hsome
     obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha hk hxb
     obtain ⟨r', pid', t', hb_eq⟩ := k1Acts_decode ha
@@ -9329,13 +9314,13 @@ private theorem k1_sig_writer_classify {w : CellWrites} {init : DistState} {sche
       obtain ⟨rfl, _, _⟩ := hacc; cases hwr
     | prodPutStore iter j _ _ hact_eq =>
       subst hact_eq; simp [K1Act.eventOf, Event.accesses] at hacc
-      exact absurd hacc.2.1.symm (qAddr_ne_sigAddr ..)
+      exact absurd hacc.2.1.symm (qAddr_ne_sigAddr _ _ _ _)
     | consPutStore iter j _ _ hact_eq =>
       subst hact_eq; simp [K1Act.eventOf, Event.accesses] at hacc
-      exact absurd hacc.2.1.symm (outAddr_ne_sigAddr ..)
+      exact absurd hacc.2.1.symm (outAddr_ne_sigAddr _ _ _ _)
     | syncOp ph hsync _ _ =>
       rcases hsync with ⟨rfl, hev_ph⟩ | ⟨rfl, hodd_ph⟩
-      · simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.accesses] at hacc
+      · simp [K1Act.eventOf, SyncCut.half, hev_ph, Event.accesses, Bump.accesses, SyncCut.phaseObject] at hacc
       · have hne : ph % 2 ≠ 0 := by omega
         simp [K1Act.eventOf, SyncCut.half, hne, Event.accesses] at hacc
     | prodStoreSig iter hpid ht0 hn_eq hact_eq =>
@@ -9364,8 +9349,7 @@ private theorem k1_sig_ord_lt {w : CellWrites} {init : DistState}
     (hfresh : K1FreshSignals init) (htyped : K1TypedInputs init)
     {sched : Schedule} {f : Config (Except String Scale.Cursor)}
     (run : Run (k1RawLaunch w) ((k1RawLaunch w).initial init) sched f)
-    {i j : Nat} {a1 a2 : Agent} {x1 x2 : Emission}
-    (hi : f.history[i]? = some (.issued a1 x1)) (hx1 : x1.actor = a1)
+    {i j : Nat} {a1 a2 : Agent} {x2 : Emission}
     (hj : f.history[j]? = some (.issued a2 x2)) (hx2 : x2.actor = a2)
     (hne : a1 ≠ a2)
     (hpref : ∀ fp : Config (Except String Scale.Cursor),
@@ -9415,22 +9399,20 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
     · exact hne_pc
   -- 1. Prove `i < j`:
   have hij : i < j := by
-    apply k1_sig_ord_lt hfresh htyped run hi hx1 hj hx2 hne_aa
+    apply k1_sig_ord_lt hfresh htyped run hj hx2 hne_aa
     intro fp hfp hinv_p
     have hpos_acq : k1Pos fp aAcq = nAcq + 1 := by
       rw [k1Pos, hfp, occCount_take_issued hj hx2, hcj]
     have hso := hinv_p.sig_ord r slot
+    dsimp only at hso
     rcases phase with ⟨phv, hph⟩; interval_cases phv
-    · -- `phase = 0`: `c0 = 14*slot + 1 > 14*slot → 14*slot + 14 ≤ p0`
-      simp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
       have := hso.1 (by omega : 14 * slot.val < k1Pos fp (k1Cons peer 0))
       omega
-    · -- `phase = 1`: `p0 = 14*(slot+2) + 1 > 14*(slot+2) → 14*slot + 14 ≤ c0`
-      simp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
       have := hso.2.1 (by omega : 14 * (slot.val + 2) < k1Pos fp (k1Prod r.val 0))
       omega
-    · -- `phase = 2`: `c0 = 14*(slot+2) + 1 > 14*(slot+2) → 14*(slot+2) + 14 ≤ p0`
-      simp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hci hpos_acq ⊢
       have := hso.2.2 (by omega : 14 * (slot.val + 2) < k1Pos fp (k1Cons peer 0))
       omega
   -- 2. Prove `ReadsFrom f.history i j (.word (sigAddr peer slot))`: no write to `sigAddr peer slot` strictly between `i` and `j`!
@@ -9442,76 +9424,56 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
     obtain ⟨sp, fp, rp, hfp⟩ := k1_run_prefix run (k + 1) (Nat.succ_le_of_lt hk_lt)
     have hinv_p := k1MemInv_run hfresh htyped rp
     have hso_k := hinv_p.sig_ord r slot
-    have hj_lt : j < f.history.length := (List.getElem?_eq_some_iff.mp hj).1
-    obtain ⟨spj, fpj, rpj, hfpj⟩ := k1_run_prefix run j (Nat.le_of_lt hj_lt)
-    have hinv_j := k1MemInv_run hfresh htyped rpj
-    have hso_j := hinv_j.sig_ord r slot
+    dsimp only at hso_k
     rcases phase with ⟨phv, hph⟩; interval_cases phv
-    · -- `phase = 0`: `i` is `P0[14*slot+13]`, `j` is `C0[14*slot]`.
-      simp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
       rcases hwk with ⟨hact_p, hcp | hcp⟩ | ⟨hact_c, hcc | hcc⟩
-      · -- `k` is `P0[14*slot+13]`: same actor & same count as `i`, contradicts `i < k`!
-        have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
-      · -- `k` is `P0[14*(slot+2)+13]`: since `k < j`, in `fp` `p0 = 14*(slot+2)+14 > 14*(slot+2)`,
-        -- so `c0 ≥ 14*slot + 14` in `fp`, hence `occCount (take j) C0 ≥ 14*slot + 14`, contradicting `hcj = 14*slot`!
-        have hp_k : k1Pos fp (k1Prod r.val 0) = 14 * (slot.val + 2) + 14 := by
+      · have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
+      · have hp_k : k1Pos fp (k1Prod r.val 0) = 14 * (slot.val + 2) + 14 := by
           rw [k1Pos, hfp, occCount_take_issued (hact_p ▸ hk) hact_p, hcp]
         have hc_k : 14 * slot.val + 14 ≤ k1Pos fp (k1Cons peer 0) := hso_k.2.1 (by omega)
-        have hmono := occCount_take_mono (h := f.history) (Nat.succ_le_of_lt hkj) (k1Cons peer 0)
+        have hmono := occCount_take_mono (h := f.history) (by omega : k + 1 ≤ j) (k1Cons peer 0)
         rw [k1Pos, hfp] at hc_k; omega
-      · -- `k` is `C0[14*slot+13]`, `j` is `C0[14*slot]`: `k < j` gives `14*slot+13 < 14*slot`, impossible!
-        have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
-      · -- `k` is `C0[14*(slot+2)+13]`, `j` is `C0[14*slot]`: `k < j` gives `14*(slot+2)+13 < 14*slot`, impossible!
-        have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
-    · -- `phase = 1`: `i` is `C0[14*slot+13]`, `j` is `P0[14*(slot+2)]`.
-      simp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
+      · have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
+      · have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
       rcases hwk with ⟨hact_p, hcp | hcp⟩ | ⟨hact_c, hcc | hcc⟩
-      · -- `k` is `P0[14*slot+13]`, `i < k`: in `fp`, `p0` at `i` was already `<`? No, in `fp_i` `c0 = 14*slot+14`!
-        -- Actually `k` is `P0[14*slot+13]` and `i < k` ⇒ at `k`, `C0[14*slot+13]` already happened, so `c0 ≥ 14*slot+14`,
-        -- so `C0` passed `14*slot`, so `p0 ≥ 14*slot+14` at `i` (before `k`), so `occCount (take k) P0 ≥ 14*slot+14 > 14*slot+13`!
-        have hi_lt : i < f.history.length := (List.getElem?_eq_some_iff.mp hi).1
+      · have hi_lt : i < f.history.length := (List.getElem?_eq_some_iff.mp hi).1
         obtain ⟨spi, fpi, rpi, hfpi⟩ := k1_run_prefix run (i + 1) (Nat.succ_le_of_lt hi_lt)
         have hso_i := (k1MemInv_run hfresh htyped rpi).sig_ord r slot
+        dsimp only at hso_i
         have hc_i : k1Pos fpi (k1Cons peer 0) = 14 * slot.val + 14 := by
           rw [k1Pos, hfpi, occCount_take_issued hi hx1, hci]
         have hp_i : 14 * slot.val + 14 ≤ k1Pos fpi (k1Prod r.val 0) := hso_i.1 (by omega)
-        have hmono := occCount_take_mono (h := f.history) (Nat.succ_le_of_lt hik) (k1Prod r.val 0)
+        have hmono := occCount_take_mono (h := f.history) (by omega : i + 1 ≤ k) (k1Prod r.val 0)
         rw [k1Pos, hfpi] at hp_i; omega
-      · -- `k` is `P0[14*(slot+2)+13]`, `j` is `P0[14*(slot+2)]`: `k < j` gives `14*(slot+2)+13 < 14*(slot+2)`, impossible!
-        have := (occCount_take_lt_of_issued (hact_p ▸ hk) hact_p hj hx2).1 hkj; omega
-      · -- `k` is `C0[14*slot+13]`: same as `i`, contradicts `i < k`!
-        have := (occCount_take_lt_of_issued hi hx1 (hact_c ▸ hk) hact_c).1 hik; omega
-      · -- `k` is `C0[14*(slot+2)+13]`: in `fp`, `c0 = 14*(slot+2)+14 > 14*(slot+2)`, so `p0 ≥ 14*(slot+2)+14`,
-        -- contradicting `occCount (take j) P0 = 14*(slot+2)`!
-        have hc_k : k1Pos fp (k1Cons peer 0) = 14 * (slot.val + 2) + 14 := by
+      · have := (occCount_take_lt_of_issued (hact_p ▸ hk) hact_p hj hx2).1 hkj; omega
+      · have := (occCount_take_lt_of_issued hi hx1 (hact_c ▸ hk) hact_c).1 hik; omega
+      · have hc_k : k1Pos fp (k1Cons peer 0) = 14 * (slot.val + 2) + 14 := by
           rw [k1Pos, hfp, occCount_take_issued (hact_c ▸ hk) hact_c, hcc]
         have hp_k : 14 * (slot.val + 2) + 14 ≤ k1Pos fp (k1Prod r.val 0) := hso_k.2.2 (by omega)
-        have hmono := occCount_take_mono (h := f.history) (Nat.succ_le_of_lt hkj) (k1Prod r.val 0)
+        have hmono := occCount_take_mono (h := f.history) (by omega : k + 1 ≤ j) (k1Prod r.val 0)
         rw [k1Pos, hfp] at hp_k; omega
-    · -- `phase = 2`: `i` is `P0[14*(slot+2)+13]`, `j` is `C0[14*(slot+2)]`.
-      simp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
+    · dsimp only [aRel, aAcq, nRel, nAcq] at hi hx1 hci hj hx2 hcj
       rcases hwk with ⟨hact_p, hcp | hcp⟩ | ⟨hact_c, hcc | hcc⟩
-      · -- `k` is `P0[14*slot+13]`, `i < k` gives `14*(slot+2)+13 < 14*slot+13`, impossible!
-        have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
-      · -- `k` is `P0[14*(slot+2)+13]`: same as `i`, contradicts `i < k`!
-        have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
-      · -- `k` is `C0[14*slot+13]`, `i < k`: at `i+1`, `p0 = 14*(slot+2)+14 > 14*(slot+2)`,
-        -- so `c0 ≥ 14*slot+14` at `i+1`, hence `occCount (take k) C0 ≥ 14*slot+14 > 14*slot+13`, impossible!
-        have hi_lt : i < f.history.length := (List.getElem?_eq_some_iff.mp hi).1
+      · have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
+      · have := (occCount_take_lt_of_issued hi hx1 (hact_p ▸ hk) hact_p).1 hik; omega
+      · have hi_lt : i < f.history.length := (List.getElem?_eq_some_iff.mp hi).1
         obtain ⟨spi, fpi, rpi, hfpi⟩ := k1_run_prefix run (i + 1) (Nat.succ_le_of_lt hi_lt)
         have hso_i := (k1MemInv_run hfresh htyped rpi).sig_ord r slot
+        dsimp only at hso_i
         have hp_i : k1Pos fpi (k1Prod r.val 0) = 14 * (slot.val + 2) + 14 := by
           rw [k1Pos, hfpi, occCount_take_issued hi hx1, hci]
         have hc_i : 14 * slot.val + 14 ≤ k1Pos fpi (k1Cons peer 0) := hso_i.2.1 (by omega)
-        have hmono := occCount_take_mono (h := f.history) (Nat.succ_le_of_lt hik) (k1Cons peer 0)
+        have hmono := occCount_take_mono (h := f.history) (by omega : i + 1 ≤ k) (k1Cons peer 0)
         rw [k1Pos, hfpi] at hc_i; omega
-      · -- `k` is `C0[14*(slot+2)+13]`, `j` is `C0[14*(slot+2)]`: `k < j` gives `14*(slot+2)+13 < 14*(slot+2)`, impossible!
-        have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
+      · have := (occCount_take_lt_of_issued (hact_c ▸ hk) hact_c hj hx2).1 hkj; omega
   -- 3. Identify `x1.event` (`.access .store (sigAddr peer slot) k1Sm`) and `x2.event` (`.wait (.word (sigAddr peer slot)) .eq _ k1Wm`),
   --    then apply `SyncEdge.hb_of_readsFrom`!
   have hrel_ev : x1.event = .access .store (sigAddr peer slot.val) k1Sm := by
     rcases phase with ⟨phv, hph⟩; interval_cases phv
-    · have ha1 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
+    · dsimp only [aRel, nRel] at hi hx1 hci
+      have ha1 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
         simp [k1Acts, k1ActsOf, k1Prod, k1ProdCta, r.isLt]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha1 hi hx1
       rw [hci] at hat
@@ -9519,7 +9481,8 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
       rw [hat] at hlk; cases hlk
       rw [hev]; simp [K1Act.eventOf, show (14 * slot.val + 13) % 14 = 13 by omega,
         show (14 * slot.val + 13) / 14 = slot.val by omega, show slot.val % 2 = slot.val by omega]
-    · have ha1 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
+    · dsimp only [aRel, nRel] at hi hx1 hci
+      have ha1 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
         simp [k1Acts, k1ActsOf, k1Cons, k1ConsCta, show peer < 2 by omega]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha1 hi hx1
       rw [hci] at hat
@@ -9527,7 +9490,8 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
       rw [hat] at hlk; cases hlk
       rw [hev]; simp [K1Act.eventOf, show (14 * slot.val + 13) % 14 = 13 by omega,
         show (14 * slot.val + 13) / 14 = slot.val by omega, show slot.val % 2 = slot.val by omega]
-    · have ha1 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
+    · dsimp only [aRel, nRel] at hi hx1 hci
+      have ha1 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
         simp [k1Acts, k1ActsOf, k1Prod, k1ProdCta, r.isLt]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha1 hi hx1
       rw [hci] at hat
@@ -9537,7 +9501,8 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
         show (14 * (slot.val + 2) + 13) / 14 = slot.val + 2 by omega, show (slot.val + 2) % 2 = slot.val by omega]
   have hacq_ev : ∃ v, x2.event = .wait (.word (sigAddr peer slot.val)) .eq v k1Wm := by
     rcases phase with ⟨phv, hph⟩; interval_cases phv
-    · have ha2 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
+    · dsimp only [aAcq, nAcq] at hj hx2 hcj
+      have ha2 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
         simp [k1Acts, k1ActsOf, k1Cons, k1ConsCta, show peer < 2 by omega]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha2 hj hx2
       rw [hcj] at hat
@@ -9545,7 +9510,8 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
       rw [hat] at hlk; cases hlk
       exact ⟨_, by rw [hev]; simp [K1Act.eventOf, show (14 * slot.val) % 14 = 0 by omega,
         show (14 * slot.val) / 14 = slot.val by omega, show slot.val % 2 = slot.val by omega]⟩
-    · have ha2 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
+    · dsimp only [aAcq, nAcq] at hj hx2 hcj
+      have ha2 : k1Acts (k1Prod r.val 0) = some (k1Prod0Acts k1Sm k1Wm r.val) := by
         simp [k1Acts, k1ActsOf, k1Prod, k1ProdCta, r.isLt]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha2 hj hx2
       rw [hcj] at hat
@@ -9553,7 +9519,8 @@ private theorem k1_sig_readsFrom_hb {w : CellWrites} {init : DistState}
       rw [hat] at hlk; cases hlk
       exact ⟨_, by rw [hev]; simp [K1Act.eventOf, show (14 * (slot.val + 2)) % 14 = 0 by omega,
         show (14 * (slot.val + 2)) / 14 = slot.val + 2 by omega, show (slot.val + 2) % 2 = slot.val by omega]⟩
-    · have ha2 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
+    · dsimp only [aAcq, nAcq] at hj hx2 hcj
+      have ha2 : k1Acts (k1Cons peer 0) = some (k1Cons0Acts k1Sm k1Wm peer) := by
         simp [k1Acts, k1ActsOf, k1Cons, k1ConsCta, show peer < 2 by omega]
       obtain ⟨_, _, act, hat, hev⟩ := k1PrefixInv_at_issued pinv ha2 hj hx2
       rw [hcj] at hat
@@ -9595,6 +9562,7 @@ private theorem k1_qAddr_step_hb {w : CellWrites} {init : DistState}
   have pinv := k1PrefixInv_run (k1Raw_follows_spec w) (k1Raw_segment_error k1Spec w) run
   have hinv := k1MemInv_run hfresh htyped run
   have hso := hinv.sig_ord r slot
+  dsimp only at hso
   -- Helper: given an actor's issued action at `idx` with count `c`, any earlier count `c' < c` exists at `idx' < idx` with PO `HB`:
   have hpo_back : ∀ {a : Agent} {acts : List K1Act} {idx : Nat} {x : Emission} {c' : Nat},
       k1Acts a = some acts → f.history[idx]? = some (.issued a x) → x.actor = a →
@@ -9628,8 +9596,7 @@ private theorem k1_qAddr_step_hb {w : CellWrites} {init : DistState}
   obtain ⟨actsPt, hapt⟩ := ha_pt
   obtain ⟨actsCt, hact⟩ := ha_ct
   rcases stepIdx with ⟨sv, hsv⟩; interval_cases sv
-  · -- `stepIdx = 0`: `W0 (P(r,t)) → R0 (C(peer,t))` via `m1 = 2*slot+2`, `phase = 0`, `m2 = 2*slot+1`
-    simp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
+  · dsimp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
     -- Back from `R0` (`i2`) to `C(peer, t)` `syncWait` (`m2 = 2*slot+1`):
     have hw2_lt : k1WaitIdx t.val (2 * slot.val + 1) < k1PutLoadIdx t.val slot.val j.val := by
       simp only [k1WaitIdx, k1BumpIdx, k1PutLoadIdx]
@@ -9680,8 +9647,7 @@ private theorem k1_qAddr_step_hb {w : CellWrites} {init : DistState}
         (by simpa [k1Prod, k1ProdCta] using hcW1)
       exact .single ⟨_, _, hiB1, hiW1, hlt, .inr (.inl (hre p))⟩
     exact (((((hi1_B1.trans hB1_W1).trans hW1_Rel).trans hRel_Acq).trans hAcq_B2).trans hB2_W2).trans hW2_i2
-  · -- `stepIdx = 1`: `R0 (C(peer,t)) → W1 (P(r,t))` via `m1 = 2*slot+2`, `phase = 1`, `m2 = 2*(slot+2)+1`
-    simp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
+  · dsimp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
     have hw2_lt : k1WaitIdx t.val (2 * (slot.val + 2) + 1) < k1PutStoreIdx t.val (slot.val + 2) j.val := by
       simp only [k1WaitIdx, k1BumpIdx, k1PutStoreIdx]
       have h1 : (2 * (slot.val + 2) + 1 - 1) / 2 = slot.val + 2 := by omega
@@ -9729,8 +9695,7 @@ private theorem k1_qAddr_step_hb {w : CellWrites} {init : DistState}
         (by simpa [k1Cons, k1ConsCta] using hcW1)
       exact .single ⟨_, _, hiB1, hiW1, hlt, .inr (.inl (hre p))⟩
     exact (((((hi1_B1.trans hB1_W1).trans hW1_Rel).trans hRel_Acq).trans hAcq_B2).trans hB2_W2).trans hW2_i2
-  · -- `stepIdx = 2`: `W1 (P(r,t)) → R1 (C(peer,t))` via `m1 = 2*(slot+2)+2`, `phase = 2`, `m2 = 2*(slot+2)+1`
-    simp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
+  · dsimp only [a1, a2, k1, k2] at hi1 hx1 hc1 hi2 hx2 hc2
     have hw2_lt : k1WaitIdx t.val (2 * (slot.val + 2) + 1) < k1PutLoadIdx t.val (slot.val + 2) j.val := by
       simp only [k1WaitIdx, k1BumpIdx, k1PutLoadIdx]
       have h1 : (2 * (slot.val + 2) + 1 - 1) / 2 = slot.val + 2 := by omega
@@ -9789,9 +9754,9 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
   have pinv := k1PrefixInv_run (k1Raw_follows_spec w) (k1Raw_segment_error k1Spec w) run
   -- Extract both occurrences as `.issued` with classified `K1ActClass`:
   rcases pinv.hist_ok ox (List.mem_of_getElem? hi) with ⟨_, rfl, _⟩ | ⟨ax, ex, rfl, hex_a, hsome_x⟩
-  · cases kx <;> simp [Occurrence.access] at hax
+  · cases kx <;> cases mx <;> simp [Occurrence.access] at hax
   rcases pinv.hist_ok oy (List.mem_of_getElem? hj) with ⟨_, rfl, _⟩ | ⟨ay, ey, rfl, hey_a, hsome_y⟩
-  · cases ky <;> simp [Occurrence.access] at hay
+  · cases ky <;> cases my <;> simp [Occurrence.access] at hay
   obtain ⟨actsX, hax_s⟩ := Option.isSome_iff_exists.mp hsome_x
   obtain ⟨actsY, hay_s⟩ := Option.isSome_iff_exists.mp hsome_y
   obtain ⟨_, _, actX, hatX, hevX⟩ := k1PrefixInv_at_issued pinv hax_s hi hex_a
@@ -9803,14 +9768,12 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
   simp only [Occurrence.access, hevX] at hax
   simp only [Occurrence.access, hevY] at hay
   -- Eliminate impossible `syncOp` cases immediately:
-  have hnot_sync : ∀ {r pid t n act}, K1ActClass r pid t n act →
-      ∀ {k m}, (k, p, m) ∈ act.eventOf.accesses →
-      ¬ (∃ ph, ((act = .syncBump ⟨r.val, [pid.val]⟩ ph ∧ ph % 2 = 0) ∨
-                (act = .syncWait ⟨r.val, [pid.val]⟩ ph ∧ ph % 2 = 1))) := by
-    rintro r pid t n act _ k m hmem ⟨ph, ⟨rfl, hev⟩ | ⟨rfl, hodd⟩⟩
-    · simp [K1Act.eventOf, SyncCut.half, hev, Event.accesses] at hmem
-    · have hne : ph % 2 ≠ 0 := by omega
-      simp [K1Act.eventOf, SyncCut.half, hne, Event.accesses] at hmem
+  have hsync_no_acc : ∀ {c : Cta} {ph : Nat} {k m},
+      ((k, p, m) ∈ (K1Act.syncBump c ph).eventOf.accesses → ph % 2 = 0 → False) ∧
+      ((k, p, m) ∈ (K1Act.syncWait c ph).eventOf.accesses → ph % 2 = 1 → False) := by
+    intro c ph k m
+    exact ⟨fun hm hev => by simp [K1Act.eventOf, SyncCut.half, hev, Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm,
+           fun hm hodd => by simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses] at hm⟩
   -- Helper: same actor ⇒ `k1_po_hb` contradicts `hnot_hb`!
   have hne_actor : ax ≠ ay := by
     intro heq; subst heq; exact hnot_hb (k1_po_hb hij hi hj)
@@ -9820,12 +9783,18 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     exact hnot_at ⟨trivial, trivial⟩
   -- Dispatch on `hclsX` and `hclsY`:
   cases hclsX with
-  | syncOp ph hsync _ _ => exact hnot_sync (by constructor; exact hsync; exact fun _ => by omega; exact fun _ => by omega) hax ⟨ph, hsync⟩
+  | syncOp ph hsync _ _ =>
+    rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+    · exact (hsync_no_acc (c := ⟨rx.val, [pidx.val]⟩) (ph := ph)).1 hax h
+    · exact (hsync_no_acc (c := ⟨rx.val, [pidx.val]⟩) (ph := ph)).2 hax h
   | prodWaitSig itx _ _ _ hactX =>
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | consWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | prodStoreSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
@@ -9838,7 +9807,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | consWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | prodStoreSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
@@ -9851,7 +9823,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | consWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | prodStoreSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
@@ -9864,7 +9839,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | consWaitSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
     | prodStoreSig _ _ _ _ hactY => subst hactY; simp [K1Act.eventOf, Event.accesses] at hay; exact hsys_at _ _ rfl hay.2.2
@@ -9877,7 +9855,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodPutLoad _ _ _ _ hactY =>
       subst hactY; simp [K1Act.eventOf, Event.accesses] at hay
       obtain ⟨rfl, _, _⟩ := hay; simp [AccessKind.writes] at hwr
@@ -9892,7 +9873,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | consPutStore ity jy hpidy _ hactY =>
       subst hactY; simp [K1Act.eventOf, Event.accesses] at hay
       obtain ⟨hpr, hoff⟩ := outAddr_eq_iff.mp hay.2.1
@@ -9909,7 +9893,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | prodPutStore ity jy hpidy _ hactY =>
       subst hactY; simp [K1Act.eventOf, Event.accesses] at hay
       obtain ⟨hpr, hoff⟩ := qAddr_eq_iff.mp hay.2.1
@@ -9984,7 +9971,10 @@ theorem k1Raw_drf (w : CellWrites) {init : DistState}
     subst hactX; simp [K1Act.eventOf, Event.accesses] at hax
     obtain ⟨rfl, rfl, rfl⟩ := hax
     cases hclsY with
-    | syncOp ph hsync _ _ => exact absurd hay (by rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩ <;> [simp [K1Act.eventOf, SyncCut.half, h, Event.accesses]; simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses]])
+    | syncOp ph hsync _ _ =>
+      rcases hsync with ⟨rfl, h⟩ | ⟨rfl, h⟩
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).1 hay h
+      · exact (hsync_no_acc (c := ⟨ry.val, [pidy.val]⟩) (ph := ph)).2 hay h
     | consPutLoad _ _ _ _ hactY =>
       subst hactY; simp [K1Act.eventOf, Event.accesses] at hay
       obtain ⟨rfl, _, _⟩ := hay; simp [AccessKind.writes] at hwr
@@ -10088,7 +10078,7 @@ private theorem k1Act_accessible (r pid t : Fin 2) {n : Nat} {act : K1Act}
     simp [AccessibleAt, Accessible, outAddr, Agent.rankOf]
   | syncOp ph hsync _ _ =>
     rcases hsync with ⟨rfl, hev⟩ | ⟨rfl, hodd⟩
-    · simp [K1Act.eventOf, SyncCut.half, hev, Event.accesses] at hmem
+    · simp [K1Act.eventOf, SyncCut.half, hev, Event.accesses, Bump.accesses, SyncCut.phaseObject] at hmem
     · simp [K1Act.eventOf, SyncCut.half, show ph % 2 ≠ 0 by omega, Event.accesses] at hmem
 
 /-- Helper: `InFlight f.trace p` is always `False` on `k1RawLaunch w` (no `.initiate` events). -/
@@ -10129,24 +10119,21 @@ theorem k1Raw_no_fault (w : CellWrites) {init : DistState}
       · have hfl : Follows ((k1RawLaunch w).program a) a (.ok c) (acts.drop (k1Pos f a))
             (k1PendExpected init a (k1Pos f a)) := by
           have h2 := hnep.2; rw [hpc] at h2; exact h2
-        have hseg : (((k1RawLaunch w).program a).segment (.ok c)).agent = a ∧
+        have hseg : (((k1RawLaunch w).program a).segment (.ok c)).run f.mem = some f.mem ∧
             (((k1RawLaunch w).program a).segment (.ok c)).reads f.mem = ∅ ∧
-            (((k1RawLaunch w).program a).segment (.ok c)).writes f.mem = ∅ ∧
-            (((k1RawLaunch w).program a).segment (.ok c)).run f.mem = some f.mem := by
+            (((k1RawLaunch w).program a).segment (.ok c)).writes f.mem = ∅ := by
+          generalize acts.drop (k1Pos f a) = rem at hfl
           cases hfl with
-          | nil hs _ => exact hs f.mem
-          | stepWait hs _ _ _ _ => exact hs f.mem
-          | stepStoreSig hs _ _ _ _ => exact hs f.mem
-          | stepSyncBump hs _ _ _ _ => exact hs f.mem
-          | stepSyncWait hs _ _ _ _ => exact hs f.mem
-          | stepLoad hs _ _ _ _ _ => exact hs f.mem
-          | stepStore hs _ _ _ _ => exact hs f.mem
-        exact hnostep ⟨_, step.segment hpc rfl hseg.1 (fun p hp => by simp [hseg.2.1, hseg.2.2.1] at hp) hseg.2.2.2⟩
+          | finish hs => exact ⟨(hs f.mem).1, (hs f.mem).2.1, (hs f.mem).2.2.1⟩
+          | stepNonLoad _ _ hs _ => exact ⟨(hs f.mem).1, (hs f.mem).2.1, (hs f.mem).2.2.1⟩
+          | stepLoad hs _ _ => exact ⟨(hs f.mem).1, (hs f.mem).2.1, (hs f.mem).2.2.1⟩
+        exact hnostep ⟨_, step.segment hpc rfl (k1Raw_segment_agent k1Spec w a (.ok c))
+          (fun p hp => by simp [hseg.2.1, hseg.2.2] at hp) hseg.1⟩
     | waiting h t k =>
       have h2 := hnep.2; rw [hpc] at h2
       obtain ⟨rfl, hxa, act, rest, hdrop, hmat, _⟩ := h2
       have hact_at : acts[k1Pos f a]? = some act := by
-        have h1 := List.getElem?_drop (l := acts) (i := k1Pos f a) (j := 0)
+        have h1 := List.getElem?_drop (xs := acts) (i := k1Pos f a) (j := 0)
         rw [Nat.add_zero, hdrop] at h1; exact h1.symm
       obtain ⟨r, pid, t', ha_eq⟩ := k1Acts_decode ha
       have hcls := k1Acts_classify r pid t' (ha_eq ▸ ha) hact_at
@@ -10390,7 +10377,7 @@ private theorem k1TotalRem_step_lt {w : CellWrites} {init : DistState}
     obtain ⟨rfl, hxa, act, rest, hdrop, hmat, _⟩ := h2
     have hni : ∀ tr, h.event ≠ .initiate tr := fun tr heq =>
       K1Act.not_initiate act tr ((K1Act.matches_event hmat).symm.trans heq)
-    obtain ⟨v, mem', _, hfin, rfl⟩ := k1_fire_single_noInit pinv.no_pending hni hevs
+    obtain ⟨v, mem', _, _, _, hfin, rfl⟩ := k1_fire_single_noInit pinv.no_pending hni hevs
     subst hfin
     have hlt_len : k1Pos s a < acts.length := by
       have := congrArg List.length hdrop
@@ -10514,7 +10501,7 @@ private theorem k1Raw_progress_step {w : CellWrites} {init : DistState}
       have h2 := (hinv.no_err_pend a acts ha).2; rw [hpc] at h2
       obtain ⟨rfl, hxa, act, rest, hdrop, hmat, _⟩ := h2
       have hact_at : acts[k1Pos f a]? = some act := by
-        have h1 := List.getElem?_drop (l := acts) (i := k1Pos f a) (j := 0)
+        have h1 := List.getElem?_drop (xs := acts) (i := k1Pos f a) (j := 0)
         rw [Nat.add_zero, hdrop] at h1; exact h1.symm
       have hcls := k1Acts_classify r pid t ha hact_at
       have hblk : BlockedGroup (k1RawLaunch w) a f.toMachine [h] := by
@@ -11034,38 +11021,42 @@ private theorem k1_neg_exec_4puts {p : Program} {w : CellWrites} {init : DistSta
         ∃ ext, u'.history = s'.history ++ ext := by
     intro s' pc' off tail hoff hpc' hp' hn' hcell hfl'
     cases hfl' with
-    | stepLoad hsegL hnxL _ _ _ =>
-      obtain ⟨hL, kL, hnxL', hactL, ⟨hevL, hdL⟩, hkL, _⟩ := hnxL s'.mem
+    | stepNonLoad _ hnl _ _ => exact absurd rfl (hnl _)
+    | stepLoad hsegL hkL _ =>
+      obtain ⟨hrunL, hrdL, hwrL, hnxL'⟩ := hsegL s'.mem
+      set hL : Emission := ⟨k1Prod 0 t.val, .access .load (inAddr 0 off) .plain, .noValue⟩
       have haccL : hL.event.AccessibleBy k1Symm (k1Prod 0 t.val) := by
-        intro k q m hm; rw [hevL] at hm; simp [Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
+        intro k q m hm; simp [hL, Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
         simp [AccessibleAt, Accessible, inAddr, k1Prod, k1ProdCta, Agent.rankOf]
       have hfireL : Fire (k1RawLaunchOf p w) { mem := s'.mem, history := s'.history ++ [.segment (k1Prod 0 t.val) ∅ ∅], pending := [] }
-          hL s'.mem [] (some (s'.mem.cell (inAddr 0 off))) := by
-        cases hL with | mk a' e' d' => simp only at hactL hevL hdL; subst hactL hevL hdL; exact Fire.load ..
-      have r1 := k1_exec_step2 hpc' hp' hn' (hsegL s'.mem) hnxL' hactL haccL hfireL
+          hL s'.mem [] (some (s'.mem.cell (inAddr 0 off))) := Fire.load ..
+      have r1 := k1_exec_step2 hpc' hp' hn' ⟨k1Raw_segment_agent p w _ _, hrdL, hwrL, hrunL⟩ hnxL' rfl haccL hfireL
       set s1 : Config (Except String Scale.Cursor) :=
         { mem := s'.mem, history := s'.history ++ [.segment (k1Prod 0 t.val) ∅ ∅, .issued (k1Prod 0 t.val) hL],
-          pending := [], pc := Function.update s'.pc (k1Prod 0 t.val) (some (.ready (kL [some (s'.mem.cell (inAddr 0 off))]))) }
-      have hni1 : NoInitHist s1.history := noInitHist_append_two hn' hactL (fun _ h => by rw [hevL] at h; cases h)
-      have hsc : (PutCut.toScalar (s'.mem.cell (inAddr 0 off))).isSome = true := by
+          pending := [], pc := Function.update s'.pc (k1Prod 0 t.val) (some (.ready (_ [some (s'.mem.cell (inAddr 0 off))]))) }
+      have hni1 : NoInitHist s1.history := noInitHist_append_two hn' rfl (fun _ h => by cases h)
+      have hsc : (PutCut.toScalar (s'.mem.cell (inAddr 0 off))).isSome = Bool.true := by
         rw [hcell]; exact htyped ⟨0, by omega⟩ off hoff
       have hfl1 := hkL (s'.mem.cell (inAddr 0 off)) hsc
       cases hfl1 with
-      | stepStore hsegS hnxS _ _ =>
-        obtain ⟨hS, kS, hnxS', hactS, ⟨cellS, hcS, hevS, hdS⟩, hkS⟩ := hnxS s1.mem
+      | stepNonLoad hmatS _ hsegS hkS =>
+        obtain ⟨hrunS, hrdS, hwrS, hnxS'⟩ := hsegS s1.mem
+        obtain ⟨cellS, hcS, hevS, hdS⟩ := hmatS
         cases hcS
+        rename_i eS dS kS
+        set hS : Emission := ⟨k1Prod 0 t.val, eS, dS⟩
         have haccS : hS.event.AccessibleBy k1Symm (k1Prod 0 t.val) := by
-          intro k q m hm; rw [hevS] at hm; simp [Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
+          intro k q m hm; simp only [hS, hevS, Event.accesses, List.mem_singleton] at hm; obtain ⟨_, rfl, _⟩ := hm
           simp [AccessibleAt, Accessible, qAddr, k1Symm, bufReg]
         have hfireS : Fire (k1RawLaunchOf p w) { mem := s1.mem, history := s1.history ++ [.segment (k1Prod 0 t.val) ∅ ∅], pending := [] }
             hS (w.put s1.mem (qAddr 1 off) (s'.mem.cell (inAddr 0 off))) [] none := by
-          cases hS with | mk a' e' d' => simp only at hactS hevS hdS; subst hactS hevS hdS; exact Fire.store ..
-        have r2 := k1_exec_step2 (s := s1) (by simp [s1]) rfl hni1 (hsegS s1.mem) hnxS' hactS haccS hfireS
+          simp only [hS, hevS, hdS]; exact Fire.store ..
+        have r2 := k1_exec_step2 (s := s1) (by simp [s1]) rfl hni1 ⟨k1Raw_segment_agent p w _ _, hrdS, hwrS, hrunS⟩ hnxS' rfl haccS hfireS
         set u' : Config (Except String Scale.Cursor) :=
           { mem := w.put s1.mem (qAddr 1 off) (s'.mem.cell (inAddr 0 off)),
             history := s1.history ++ [.segment (k1Prod 0 t.val) ∅ ∅, .issued (k1Prod 0 t.val) hS],
             pending := [], pc := Function.update s1.pc (k1Prod 0 t.val) (some (.ready (kS [none]))) }
-        have hni2 : NoInitHist u'.history := noInitHist_append_two hni1 hactS (fun _ h => by rw [hevS] at h; cases h)
+        have hni2 : NoInitHist u'.history := noInitHist_append_two hni1 rfl (fun _ h => by simp [hS, hevS] at h)
         refine ⟨_, u', kS [none], s1.history.length + 1, hS, run_trans r1 r2,
           by simp [u', s1, Function.update_idem], hkS [none], rfl, hni2,
           w.read_other _ _ _ _ (Ne.symm (qAddr_ne_sigAddr ..)),
@@ -11073,12 +11064,12 @@ private theorem k1_neg_exec_4puts {p : Program} {w : CellWrites} {init : DistSta
           fun c => by
             unfold Machine.trace
             change Counter.value _ ((s1.history ++ [.segment _ ∅ ∅, .issued _ hS]).filterMap Occurrence.event?) _ = _
-            rw [counterValue_append_seg_ev, hevS]; dsimp only [Event.bump?]
+            rw [counterValue_append_seg_ev]; simp only [hS, hevS, Event.bump?]
             change Counter.value _ ((s'.history ++ [.segment _ ∅ ∅, .issued _ hL]).filterMap Occurrence.event?) _ = _
-            rw [counterValue_append_seg_ev, hevL]; rfl,
+            rw [counterValue_append_seg_ev]; rfl,
           by simp [u'],
           by simp [u', List.getElem?_append_right (by omega : s1.history.length ≤ s1.history.length + 1)],
-          hactS, hevS, _, by simp [u', s1, List.append_assoc]⟩
+          rfl, hevS, _, by simp [u', s1, List.append_assoc]⟩
   -- Execute all 4 lanes `j = 0, 1, 2, 3` sequentially!
   simp only [k1ProdPutActs, Nat.zero_mul, Nat.zero_add, Nat.zero_mod, List.cons_append, List.nil_append] at hfl
   obtain ⟨sc0, u0, pc0', i0, em0, r0, hpc0, hfl0, hp0, hn0, hsig0, hin0, hcnt0, hi0_lt, hi0, hem0a, hem0e, _⟩ :=
@@ -11149,18 +11140,21 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
         ∃ ext, u.history = s.history ++ ext := by
     intro s a pc val m rest hpc hp hn hsig hfl
     cases hfl with
-    | stepWait hseg hnx _ _ =>
-      obtain ⟨h, k, hnx', hxa, ⟨hev, hd⟩, hk⟩ := hnx s.mem
+    | stepNonLoad hmat _ hseg hk =>
+      obtain ⟨hrun, hrd, hwr, hnx'⟩ := hseg s.mem
+      obtain ⟨hev, hd⟩ := hmat
+      rename_i e d k
+      set h : Emission := ⟨a, e, d⟩
       have hacc : h.event.AccessibleBy k1Symm a := by
-        intro _ _ _ hm; rw [hev] at hm; simp [Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
+        intro _ _ _ hm; simp only [h, hev, Event.accesses, List.mem_singleton] at hm; obtain ⟨_, rfl, _⟩ := hm
         simp [AccessibleAt, Accessible, sigAddr, k1Symm, bufReg]
       have hcnt : Machine.count? { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := [] } L.initialCount (.word (sigAddr 1 0)) = some val := by
         simp [Machine.count?, hsig, k1_readAs_nat_of_nat]
       have hfire : Fire L { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := [] } h s.mem [] (some (.of .nat val)) := by
-        cases h with | mk a' e' d' => simp only at hxa hev hd; subst hxa hev hd; exact Fire.wait _ _ _ _ _ val hcnt rfl
-      refine ⟨_, k [some (.of .nat val)], k1_exec_step2 hpc hp hn (hseg s.mem) hnx' hxa hacc hfire,
-        rfl, hk _, rfl, rfl, noInitHist_append_two hn hxa (fun _ he => by rw [hev] at he; cases he),
-        fun c => by unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev, hev]; rfl,
+        simp only [h, hev, hd]; exact Fire.wait _ _ _ _ _ val hcnt rfl
+      refine ⟨_, k [some (.of .nat val)], k1_exec_step2 hpc hp hn ⟨k1Raw_segment_agent p w _ _, hrd, hwr, hrun⟩ hnx' rfl hacc hfire,
+        rfl, hk _, rfl, rfl, noInitHist_append_two hn rfl (fun _ he => by simp [h, hev] at he),
+        fun c => by unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev]; simp [h, hev, Event.bump?],
         _, rfl⟩
   have hstep_bump : ∀ {s : Config (Except String Scale.Cursor)} {a : Agent} {pc : Except String Scale.Cursor}
       {cta : Cta} {ph : Nat} {rest : List K1Act},
@@ -11174,17 +11168,21 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
         ∃ ext, u.history = s.history ++ ext := by
     intro s a pc cta ph rest hph hpc hp hn hfl
     cases hfl with
-    | stepSyncBump hseg hnx _ _ =>
-      obtain ⟨h, k, hnx', hxa, ⟨hev, hd⟩, hk⟩ := hnx s.mem
+    | stepNonLoad hmat _ hseg hk =>
+      obtain ⟨hrun, hrd, hwr, hnx'⟩ := hseg s.mem
+      obtain ⟨hev, hd⟩ := hmat
+      rename_i e d k
+      set h : Emission := ⟨a, e, d⟩
       have hev' : h.event = .bump ⟨SyncCut.phaseObject cta 2, .add, 1, .atomic .cta .release⟩ := by
-        rw [hev]; simp [SyncCut.half, hph]
-      have hacc : h.event.AccessibleBy k1Symm a := by intro _ _ _ hm; rw [hev'] at hm; simp [Event.accesses] at hm
+        simp [h, hev, SyncCut.half, hph]
+      have hacc : h.event.AccessibleBy k1Symm a := by intro _ _ _ hm; rw [hev'] at hm; simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
       have hfire : Fire L { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := [] } h s.mem [] none := by
-        cases h with | mk a' e' d' =>
-          simp only at hxa hev' hd; subst hxa hev' hd
-          exact Fire.bump _ _ (Counter.value L.initialCount ((s.history ++ [.segment a ∅ ∅]).filterMap Occurrence.event?) (SyncCut.phaseObject cta 2)) (fun _ => rfl)
-      refine ⟨_, k [none], k1_exec_step2 hpc hp hn (hseg s.mem) hnx' hxa hacc hfire,
-        rfl, hk _, rfl, rfl, noInitHist_append_two hn hxa (fun _ he => by rw [hev'] at he; cases he),
+        have hhd : h = ⟨a, .bump ⟨SyncCut.phaseObject cta 2, .add, 1, .atomic .cta .release⟩, .noValue⟩ := by
+          cases h with | mk a' e' d' => simp only [h] at hev' hd; simp [hev', hd]
+        rw [hhd]
+        exact Fire.bump _ _ (Counter.value L.initialCount ((s.history ++ [.segment a ∅ ∅]).filterMap Occurrence.event?) (SyncCut.phaseObject cta 2)) (fun _ => rfl)
+      refine ⟨_, k [none], k1_exec_step2 hpc hp hn ⟨k1Raw_segment_agent p w _ _, hrd, hwr, hrun⟩ hnx' rfl hacc hfire,
+        rfl, hk _, rfl, rfl, noInitHist_append_two hn rfl (fun _ he => by rw [hev'] at he; cases he),
         by unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev, hev']; simp [Event.bump?, SignalOp.apply],
         fun c hne => by unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev, hev']; simp [Event.bump?, Ne.symm hne],
         _, rfl⟩
@@ -11199,21 +11197,25 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
         ∃ ext, u.history = s.history ++ ext := by
     intro s a pc cta ph rest hph hpc hp hn hge hfl
     cases hfl with
-    | stepSyncWait hseg hnx _ _ =>
-      obtain ⟨h, k, hnx', hxa, ⟨hev, hd⟩, hk⟩ := hnx s.mem
+    | stepNonLoad hmat _ hseg hk =>
+      obtain ⟨hrun, hrd, hwr, hnx'⟩ := hseg s.mem
+      obtain ⟨hev, hd⟩ := hmat
+      rename_i e d k
+      set h : Emission := ⟨a, e, d⟩
       have hne : ph % 2 ≠ 0 := by omega
       have hev' : h.event = .wait (SyncCut.phaseObject cta 2) .ge ((ph / 2 + 1) * 2) (.atomic .cta .acquire) := by
-        rw [hev]; simp [SyncCut.half, hne]
-      have hacc : h.event.AccessibleBy k1Symm a := by intro _ _ _ hm; rw [hev'] at hm; simp [Event.accesses] at hm
+        simp [h, hev, SyncCut.half, hne]
+      have hacc : h.event.AccessibleBy k1Symm a := by intro _ _ _ hm; rw [hev'] at hm; simp [Event.accesses, Bump.accesses, SyncCut.phaseObject] at hm
       have htr_seg : ((s.history ++ [.segment a ∅ ∅]).filterMap Occurrence.event?) = s.trace := by
         simp [Machine.trace, List.filterMap_append, Occurrence.event?]
       have hfire : Fire L { mem := s.mem, history := s.history ++ [.segment a ∅ ∅], pending := [] } h s.mem [] none := by
-        cases h with | mk a' e' d' =>
-          simp only at hxa hev' hd; subst hxa hev' hd
-          exact Fire.wait _ _ _ _ _ (Counter.value L.initialCount s.trace (SyncCut.phaseObject cta 2))
-            (by simp [Machine.count?, Machine.trace, htr_seg]) hge
-      refine ⟨_, k [none], k1_exec_step2 hpc hp hn (hseg s.mem) hnx' hxa hacc hfire,
-        rfl, hk _, rfl, rfl, noInitHist_append_two hn hxa (fun _ he => by rw [hev'] at he; cases he),
+        have hhd : h = ⟨a, .wait (SyncCut.phaseObject cta 2) .ge ((ph / 2 + 1) * 2) (.atomic .cta .acquire), .noValue⟩ := by
+          cases h with | mk a' e' d' => simp only [h] at hev' hd; simp [hev', hd]
+        rw [hhd]
+        exact Fire.wait _ _ _ _ _ (Counter.value L.initialCount s.trace (SyncCut.phaseObject cta 2))
+          (by simp [Machine.count?, Machine.trace, htr_seg]) hge
+      refine ⟨_, k [none], k1_exec_step2 hpc hp hn ⟨k1Raw_segment_agent p w _ _, hrd, hwr, hrun⟩ hnx' rfl hacc hfire,
+        rfl, hk _, rfl, rfl, noInitHist_append_two hn rfl (fun _ he => by rw [hev'] at he; cases he),
         fun c => by unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev, hev']; rfl,
         _, rfl⟩
   -- Phase 1: `P(0, 0)` runs `waitSig 0` + `syncBump 0`
@@ -11257,21 +11259,24 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
       s11.mem.cell (sigAddr 1 0) = .of .nat 1 ∧ s11.pending = [] ∧ NoInitHist s11.history ∧
       Counter.value L.initialCount s11.trace (SyncCut.phaseObject (k1ConsCta 1) 2) = 0 := by
     cases hflP0_6 with
-    | stepStoreSig hseg hnx _ _ =>
-      obtain ⟨h, k, hnx', hxa, ⟨hev, hd⟩, hk⟩ := hnx s10.mem
+    | stepNonLoad hmat _ hseg hk =>
+      obtain ⟨hrun, hrd, hwr, hnx'⟩ := hseg s10.mem
+      obtain ⟨hev, hd⟩ := hmat
+      rename_i e d k
+      set h : Emission := ⟨k1Prod 0 0, e, d⟩
       have hacc : h.event.AccessibleBy k1Symm (k1Prod 0 0) := by
-        intro _ _ _ hm; rw [hev] at hm; simp [Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
+        intro _ _ _ hm; simp only [h, hev, Event.accesses, List.mem_singleton] at hm; obtain ⟨_, rfl, _⟩ := hm
         simp [AccessibleAt, Accessible, sigAddr, k1Symm, bufReg]
       have hfire : Fire L { mem := s10.mem, history := s10.history ++ [.segment (k1Prod 0 0) ∅ ∅], pending := [] }
           h (w.put s10.mem (sigAddr 1 0) (.of .nat 1)) [] none := by
-        cases h with | mk a' e' d' => simp only at hxa hev hd; subst hxa hev hd; exact Fire.store ..
+        simp only [h, hev, hd]; exact Fire.store ..
       have hne_cta : SyncCut.phaseObject (k1ConsCta 1) 2 ≠ SyncCut.phaseObject (k1ProdCta 0) 2 := by
         intro heq; simp [SyncCut.phaseObject, k1ConsCta, k1ProdCta] at heq
       have hc10_cons : Counter.value L.initialCount s10.trace (SyncCut.phaseObject (k1ConsCta 1) 2) = 0 := by
         rw [hc10, hc9_oth _ hne_cta, hc8, hc7, hc6_oth _ hne_cta, hc5, hc4, hc3_oth _ hne_cta, hc2_oth _ hne_cta, hc1]; rfl
-      refine ⟨_, k [none], k1_exec_step2 (by rw [hpc10]; simp) hp10 hn10 (hseg s10.mem) hnx' hxa hacc hfire,
-        rfl, w.read_same .., rfl, noInitHist_append_two hn10 hxa (fun _ he => by rw [hev] at he; cases he), ?_⟩
-      unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev, hev]; exact hc10_cons
+      refine ⟨_, k [none], k1_exec_step2 (by rw [hpc10]; simp) hp10 hn10 ⟨k1Raw_segment_agent p w _ _, hrd, hwr, hrun⟩ hnx' rfl hacc hfire,
+        rfl, w.read_same .., rfl, noInitHist_append_two hn10 rfl (fun _ he => by simp [h, hev] at he), ?_⟩
+      unfold Machine.trace; dsimp only; rw [counterValue_append_seg_ev]; simp only [h, hev, Event.bump?]; exact hc10_cons
   obtain ⟨s11, pcP0_7, r11, hpc11, hsig11, hp11, hn11, hc11_cons⟩ := hs11
   -- Phase 6: `C(1, 0)` runs `waitSig (sigAddr 1 0) 1 wm` + `syncBump 0`
   simp only [k1Cons0Acts, k1Cons0IterActs, List.cons_append, List.nil_append] at hflC0
@@ -11296,18 +11301,19 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
     hstep_syncWait (by omega) (by rw [hpc14, hpc13]; simp [hne_C0_C1]) hp14 hn14 (by omega) hflC0_2
   simp only [k1ConsPutActs, Nat.zero_mul, Nat.zero_add, Nat.zero_mod, List.cons_append, List.nil_append] at hflC0_3
   cases hflC0_3 with
-  | stepLoad hsegR hnxR _ _ _ =>
-    obtain ⟨hR, kR, hnxR', hactR, ⟨hevR, hdR⟩, _, _⟩ := hnxR s15.mem
+  | stepNonLoad _ hnl _ _ => exact absurd rfl (hnl _)
+  | stepLoad hsegR _ _ =>
+    obtain ⟨hrunR, hrdR, hwrR, hnxR'⟩ := hsegR s15.mem
+    set hR : Emission := ⟨k1Cons 1 0, .access .load (qAddr 1 0) .plain, .noValue⟩
     have haccR : hR.event.AccessibleBy k1Symm (k1Cons 1 0) := by
-      intro _ _ _ hm; rw [hevR] at hm; simp [Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
+      intro _ _ _ hm; simp [hR, Event.accesses] at hm; obtain ⟨_, rfl, _⟩ := hm
       simp [AccessibleAt, Accessible, qAddr, k1Symm, bufReg]
     have hfireR : Fire L { mem := s15.mem, history := s15.history ++ [.segment (k1Cons 1 0) ∅ ∅], pending := [] }
-        hR s15.mem [] (some (s15.mem.cell (qAddr 1 0))) := by
-      cases hR with | mk a' e' d' => simp only at hactR hevR hdR; subst hactR hevR hdR; exact Fire.load ..
-    have r16 := k1_exec_step2 (by rw [hpc15]; simp) hp15 hn15 (hsegR s15.mem) hnxR' hactR haccR hfireR
+        hR s15.mem [] (some (s15.mem.cell (qAddr 1 0))) := Fire.load ..
+    have r16 := k1_exec_step2 (by rw [hpc15]; simp) hp15 hn15 ⟨k1Raw_segment_agent p w _ _, hrdR, hwrR, hrunR⟩ hnxR' rfl haccR hfireR
     set f : Config (Except String Scale.Cursor) :=
       { mem := s15.mem, history := s15.history ++ [.segment (k1Cons 1 0) ∅ ∅, .issued (k1Cons 1 0) hR],
-        pending := [], pc := Function.update s15.pc (k1Cons 1 0) (some (.ready (kR [some (s15.mem.cell (qAddr 1 0))]))) }
+        pending := [], pc := Function.update s15.pc (k1Cons 1 0) (some (.ready (_ [some (s15.mem.cell (qAddr 1 0))]))) }
     -- Compose the entire run `s0 →* s5 →* s15 →* f`!
     have r_pre : Run L s0 _ s5 := run_trans (run_trans (run_trans (run_trans r1 r2) r3) r4) r5
     have r_mid : Run L s5 _ s15 :=
@@ -11324,7 +11330,7 @@ private theorem k1Raw_neg_prefix (p : Program) (w : CellWrites) (sm wm : Dist.Mo
       rw [List.getElem?_append_right (by omega : s15.history.length ≤ s15.history.length + 1)]
       simp
     exact ⟨_, f, iW, s15.history.length + 1, emW, hR, r_full, by omega,
-      hiW_f, hemWa, by simpa using hemWe, hiR_f, hactR, by simpa using hevR⟩
+      hiW_f, hemWa, by simpa using hemWe, hiR_f, rfl, rfl⟩
 
 /-- Rank-0 closure proves `¬ DRF` for any mutated `(p, sm, wm)` whose `SyncEdge` cannot cross
 ranks (`sm = .atomic .gpu .release ∧ wm = .atomic .gpu .acquire`, or `wm = .plain`). -/
@@ -11394,35 +11400,27 @@ private theorem k1Raw_neg_of_param (p : Program) (w : CellWrites) (sm wm : Dist.
             · simp only [k1ActsOf, rb.isLt, ↓reduceIte, Option.some.injEq] at hb; subst hb
               simp only [k1Prod0Acts, k1Prod0IterActs, k1ProdPutActs, List.mem_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem
-              rcases hmem with (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-                exact ⟨fun _ _ _ h => by cases h; rfl, fun _ _ _ h => by cases h; rfl⟩
+              rcases hmem with ((h | h) | h) | h <;>
+                (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+                  exact ⟨fun _ _ _ h => by cases h; rfl, fun _ _ _ h => by cases h; rfl⟩)
             · simp only [k1ActsOf, rb.isLt, ↓reduceIte, Option.some.injEq] at hb; subst hb
               simp only [k1Prod1Acts, k1Prod1IterActs, k1ProdPutActs, List.mem_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem
-              rcases hmem with (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-                exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h⟩
+              rcases hmem with ((h | h) | h) | h <;>
+                (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+                  exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h⟩)
             · simp only [k1ActsOf, rb.isLt, ↓reduceIte, Option.some.injEq] at hb; subst hb
               simp only [k1Cons0Acts, k1Cons0IterActs, k1ConsPutActs, List.mem_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem
-              rcases hmem with (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-                exact ⟨fun _ _ _ h => by cases h; rfl, fun _ _ _ h => by cases h; rfl⟩
+              rcases hmem with ((h | h) | h) | h <;>
+                (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+                  exact ⟨fun _ _ _ h => by cases h; rfl, fun _ _ _ h => by cases h; rfl⟩)
             · simp only [k1ActsOf, rb.isLt, ↓reduceIte, Option.some.injEq] at hb; subst hb
               simp only [k1Cons1Acts, k1Cons1IterActs, k1ConsPutActs, List.mem_append, List.mem_cons,
                 List.not_mem_nil, or_false] at hmem
-              rcases hmem with (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) |
-                (((((((((((rfl|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl)|rfl|rfl) <;>
-                exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h⟩
+              rcases hmem with ((h | h) | h) | h <;>
+                (rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+                  exact ⟨fun _ _ _ h => by cases h, fun _ _ _ h => by cases h⟩)
           cases act with
           | storeSig p' v' m' =>
             have hm' := hchk.1 p' v' m' rfl; subst hm'
