@@ -2,7 +2,46 @@ import bench.tilelang.deepep_v1.GeneratedK23Final
 
 /-! # #2597 K23, round 92H: the `DD:111` operands of the run, and `K23Q2SumRun`
 
-UNSIGNED, CANDIDATE, NO CLAIM. (docstring to be written)
+UNSIGNED, CANDIDATE, NO CLAIM. Every declaration here is new, and every name starts with `genK23R_`,
+`k23R` or `K23R`, apart from `K23Q2SumRun`. No earlier statement, signed text, frozen definition,
+ledger value or limits state changes. A new module on `-90M`; the `bench.tilelang.deepep_v1.+` glob
+picks it up.
+
+**Why.** Round 91H's premise `K23Q2Sum N C T σI` defines the `DD:111` operands, `k23Q2Op … σI`,
+from the initial memory `σI`. `genK23Q2_iterC_operand` and `genK23Q2_lane_run` show what one
+iteration computes at a given memory, but they are not in the dependency of `genK23F_post` /
+`genK23F_implementsAll`. So `K23Q2Sum` assumed that the lanes' `DD:104`–`DD:110` loops compute their
+counts from `σI` in every run. This module proves that and states DL-172 on the run's operands.
+
+**Step 1, the run-level link** (`genK23R_runOp`). In every run from `σI`, the operand of lane
+`tx < 128` of CTA `(s, d + 1)` at each occurrence `k` of its first segment is
+`k23Q2Op N C T σI s d tx 0 k`.
+- The operand of a segment run at memory `μ` is `k23ROpAt … μ k`. It is defined from the code:
+  `cnt[0]` after `k` channel-loop iterations (`k23RIter`) and `DD:103`–`DD:110` of iteration `k`.
+  `genK23R_walk` shows the start segment's walk is `k23RIter` over all iterations, then the
+  `DD:114` leaf. `genK23R_iter_succ` splits iteration `k` at `DD:111`.
+- `genK23R_opAt`: if `μ` holds `σI`'s `is_token_in_rank` cells, then `k23ROpAt … μ k = k23Q2Op … σI`.
+  The proof runs `iterC_step` (`genK23R_iter`) and then `genK23Q2_iterC_operand`.
+- `genK23R_itr_run` (from `genK23_step_itrB`): every configuration of a run holds `σI`'s
+  `is_token_in_rank` cells.
+- `genK23R_loc_first` (from `genK23_step_loc`): before a thread's first segment, its exchange
+  cells hold their `σI` values. These cells give the `hx` that the earlier iterations need.
+- `K23RSegAt`: a thread's first segment occurs in a run at memory `μ`. This is a step of the
+  thread, at a reached configuration, from its `.ok` start cursor, with no segment before it.
+  No new premise is needed.
+
+**Step 2, the premise** `K23Q2SumRun plan env σ₀ N E C A T σI`. For every run from `σI`, it is
+DL-172 `SumUniform` at site `0` of every CTA `(s, d + 1)`, with:
+- the operands `k23ROpAt … (μ t)` of the lanes' first segments in that run;
+- the exchange cells `k23Q2Cell C (μ t)` at those segments' memories.
+`genK23R_sum` derives `K23Q2Sum` from it, using round 90F's phase-A run (`genK23G_phaseA`), in which
+every CTA `bx ≥ 1` thread runs its first segment, together with `genK23R_depart`/`genK23R_other`.
+`genK23R_sumRun_of` is the converse.
+
+**Step 3, the twins.** `genK23R_post` and `genK23R_implementsAll` are `genK23F_post` and
+`genK23F_implementsAll` with `hsu : K23Q2SumRun …` in place of `hsu : K23Q2Sum …`; every other
+premise is unchanged. `genK23R_witness`: at 92M's `N = 2` witness, `K23Q2SumRun` holds and
+`genK23R_post` applies.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
@@ -309,7 +348,8 @@ memory `μ t` (`K23RSegAt`), then the `DD:111` `T.warp_reduce_sum` site `0` is w
 sense of `WarpShuffle.SumUniform` with the operands of the run: at each occurrence `k` a thread
 reaches, every lane's exchange cell holds the sum of the 32 lanes' `cnt[0]` at their `DD:111` in
 that run (`k23ROpAt … (μ t) k`, computed from the code at the memory of the lane's own segment).
-The cell side is `k23Q2Cell C σ`, the exchange cell at `σ`, as in `K23Q2Sum`; no thread writes it.
+The cell side is the lane's exchange cell at the memory of its own segment, `k23Q2Cell C (μ t)`,
+the cell its `DD:111` read sees; it equals the cell at `σ` (`genK23R_cells_eq`).
 
 Limits-row draft (round 92H; not entered, the owner decides):
 | row | kind | statement | why | where |
@@ -321,7 +361,7 @@ def K23Q2SumRun (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistStat
   ∀ sched f, Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f →
     ∀ s d, s < N → d < N → ∀ μ : Nat → DistState,
       (∀ t < 128, K23RSegAt (genK23Launch plan env σ₀ N E C A T) σ sched f (genAgent s (d + 1) t) (μ t)) →
-      WarpShuffle.SumUniform (k23Q2Cell C σ s (d + 1))
+      WarpShuffle.SumUniform (fun t i k => k23Q2Cell C (μ t) s (d + 1) t i k)
         (fun t _ k => k23ROpAt plan N E C A T s (d + 1) t (μ t) k) 0
 
 /-- CANDIDATE (round 92H). **The run-level link (step 1).** In every run from `σI`, the `DD:111`
@@ -360,6 +400,20 @@ theorem genK23R_ops_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : D
   · unfold k23ROpAt k23Q2Op
     rw [if_neg (fun h => ht h.1), if_neg (fun h => ht h.1)]
 
+/-- Round 92H. The exchange cells the lanes read in their first segments are the cells at `σI`
+(`genK23R_loc_first`; both are `0` outside `t < 128`). -/
+theorem genK23R_cells_eq (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σI : DistState}
+    {sched : Schedule} {f : Config (Except String Cursor)} {s d : Nat} {μ : Nat → DistState}
+    (hμ : ∀ t < 128, K23RSegAt (genK23Launch plan env σ₀ N E C A T) σI sched f (genAgent s (d + 1) t) (μ t)) :
+    (fun t i k => k23Q2Cell C (μ t) s (d + 1) t i k) = k23Q2Cell C σI s (d + 1) := by
+  funext t i k
+  unfold k23Q2Cell
+  by_cases ht : t < 128
+  · obtain ⟨s1, s2, u, v, p, -, r1, -, -, h0, -, -, hu⟩ := hμ t ht
+    rw [← hu, genK23R_loc_first plan env σ₀ hN r1 h0 k]
+  · rw [if_neg (fun h => ht h.1), if_neg (fun h => ht h.1)]
+
 /-- CANDIDATE (round 92H). **`K23Q2Sum` gives `K23Q2SumRun`** (with `genK23R_ops_eq`). -/
 theorem genK23R_sumRun_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hTC : T + C + 32 < 2^31) {σI : DistState}
@@ -367,7 +421,7 @@ theorem genK23R_sumRun_of (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
     (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
     (hsu : K23Q2Sum N C T σI) : K23Q2SumRun plan env σ₀ N E C A T σI := by
   intro sched f _ s d hs hd μ hμ
-  rw [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd hμ]
+  rw [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd hμ, genK23R_cells_eq plan env σ₀ hN hμ]
   exact hsu s d hs hd
 
 /-- CANDIDATE (round 92H). **`K23Q2SumRun` gives `K23Q2Sum` (step 2).** Round 90F's phase A
@@ -413,11 +467,129 @@ theorem genK23R_sum (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dist
     exact ⟨u.mem, fun _ => ⟨s1, s2, u, v, p, hsch, r1, hp, hu1, hu2, st, r2, rfl⟩⟩
   choose μ hμ using H
   have h' := h sched c run s d hs hd μ (fun t ht => hμ t ht)
-  rwa [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd (fun t ht => hμ t ht)] at h'
+  rwa [genK23R_ops_eq plan env σ₀ hN hS hTC hb hx hs hd (fun t ht => hμ t ht),
+    genK23R_cells_eq plan env σ₀ hN (fun t ht => hμ t ht)] at h'
 
 end Run
 
-#print axioms genK23R_sum
-#print axioms genK23R_walk
-#print axioms genK23R_iter_succ
+/-! ## 5. The final twins under `K23Q2SumRun` (step 3) -/
+
+section Joint
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE, NO CLAIM (round 92H). **Twin of `genK23F_post` with `K23Q2SumRun` in place of
+`K23Q2Sum`**: every complete run of the generated launch from `σI` ends in the hand post and in
+main's `channel_prefix_matrix` conjunct, and the launch `Completes` from `σI`. Premises: those of
+`genK23F_post`, with `hsu : K23Q2SumRun …` (DL-172 on the run's operands); `K23Q2Sum` follows
+(`genK23R_sum`). -/
+theorem genK23R_post {N E C A T B : Nat} (R : MoERouting N T) (hC : 0 < C) {σI : DistState}
+    (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hTC : T + C + 32 < 2^31) (hsym : K23SymmUsed env) (hcl : K23S5CellsNR env)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) (h128 : K23RanksLe128 N)
+    (hR : K23Range N E A B σI) (hWI : K23WordInit N σI) (hσI : σI.numRanks = N)
+    (hin : K23IInput N (k23ICount R) σI) (hcr : K23SmCountRange N (k23ICount R))
+    (hsu : K23Q2SumRun plan env σ₀ N E C A T σI)
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z) :
+    (∀ sched f, Run (genK23Launch plan env σ₀ N E C A T)
+        ((genK23Launch plan env σ₀ N E C A T).initial σI) sched f → Complete f →
+      NotifyRepairContract.AfterNotifyDispatchState N T R (k23IView (k23IAddr N C) f.mem) ∧
+      ∀ (c : Fin C) (s d : Fin N),
+        (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) f.mem).cell
+            (MemoryRoutedK23K25.chPrefixAddr s.val d.val c.val) =
+          .of .nat (MemoryRoutedK23K25.memK23ChPrefixSum
+            (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) σI) C T s.val d.val c.val)) ∧
+    Completes (genK23Launch plan env σ₀ N E C A T) σI := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  exact genK23F_post plan env σ₀ R hC hS hσ hP hNE hTC hsym hcl hro h128 hR hWI hσI hin hcr
+    (genK23R_sum plan env σ₀ hN hS hσ hTC hb hx hsu) hb hx
+
+/-- CANDIDATE, NO CLAIM (round 92H). **Twin of `genK23F_implementsAll` with `K23Q2SumRun` in place
+of `K23Q2Sum`**: `k23Wrap_implementsAll_mapped` and `Completes`; `hf` stays a premise. -/
+theorem genK23R_implementsAll {N E C A T B : Nat} (R : MoERouting N T) (hC : 0 < C) {σI : DistState}
+    (hg : K23GridRank env N)
+    (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N) (hP : K23Plan plan N C) (hNE : N ≤ E)
+    (hTC : T + C + 32 < 2^31) (hsym : K23SymmUsed env) (hcl : K23S5CellsNR env)
+    (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T)) (h128 : K23RanksLe128 N)
+    (hR : K23Range N E A B σI) (hWI : K23WordInit N σI) (hσI : σI.numRanks = N)
+    (hin : K23IInput N (k23ICount R) σI) (hcr : K23SmCountRange N (k23ICount R))
+    (hsu : K23Q2SumRun plan env σ₀ N E C A T σI)
+    (hb : ∀ s d, s < N → d < N → ∀ j < T, ∃ b, (σI.cell (itrAddr N s j d)).readAs .bool = some b)
+    (hx : ∀ r bx tx, r < N → 1 ≤ bx → bx < N + 1 → tx < 128 → ∀ k, ∃ z, (σI.cell (exA r bx tx k)).readAs .int = some z)
+    (hf : ∀ sched f, Run (genK23Launch plan env σ₀ N E C A T)
+      ((genK23Launch plan env σ₀ N E C A T).initial σI) sched f →
+      ¬ Fault (genK23Launch plan env σ₀ N E C A T) f) :
+    ImplementsAll (k23WrapLaunch plan env σ₀ N E C A T) σI (fun f =>
+      NotifyRepairContract.AfterNotifyDispatchState N T R (k23IView (k23IAddr N C) f.mem) ∧
+      ∀ (c : Fin C) (s d : Fin N),
+        (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) f.mem).cell
+            (MemoryRoutedK23K25.chPrefixAddr s.val d.val c.val) =
+          .of .nat (MemoryRoutedK23K25.memK23ChPrefixSum
+            (k23IView (MemoryRoutedK23K25.deepepChainAddrMap N C) σI) C T s.val d.val c.val)) ∧
+    Completes (genK23Launch plan env σ₀ N E C A T) σI := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  exact genK23F_implementsAll plan env σ₀ R hC hg hS hσ hP hNE hTC hsym hcl hro h128 hR hWI hσI hin hcr
+    (genK23R_sum plan env σ₀ hN hS hσ hTC hb hx hsu) hb hx hf
+
+end Joint
+
+/-! ## 6. The witness at `N = 2` -/
+
+/-- CANDIDATE (round 92H). **The `N = 2` witness meets the twins**: at round 92M's witness
+(`genK23F_witness`: `N = E = 2`, `C = A = T = B = 1`, `k23N2Plan`, `k23FEnv e`, `k23Mem2`,
+`k23FRouting`, `k23FMem`), `K23Q2SumRun` holds (`genK23R_sumRun_of` from `k23FMem_sum`), and
+`genK23R_post` gives the post on every complete run and `Completes`. -/
+theorem genK23R_witness (e : Dist.Launch Unit) :
+    K23Q2SumRun k23N2Plan (k23FEnv e) k23Mem2 2 2 1 1 1 k23FMem ∧
+    (∀ sched f, Run (genK23Launch k23N2Plan (k23FEnv e) k23Mem2 2 2 1 1 1)
+        ((genK23Launch k23N2Plan (k23FEnv e) k23Mem2 2 2 1 1 1).initial k23FMem) sched f → Complete f →
+      NotifyRepairContract.AfterNotifyDispatchState 2 1 k23FRouting (k23IView (k23IAddr 2 1) f.mem) ∧
+      ∀ (c : Fin 1) (s d : Fin 2),
+        (k23IView (MemoryRoutedK23K25.deepepChainAddrMap 2 1) f.mem).cell
+            (MemoryRoutedK23K25.chPrefixAddr s.val d.val c.val) =
+          .of .nat (MemoryRoutedK23K25.memK23ChPrefixSum
+            (k23IView (MemoryRoutedK23K25.deepepChainAddrMap 2 1) k23FMem) 1 1 s.val d.val c.val)) ∧
+    Completes (genK23Launch k23N2Plan (k23FEnv e) k23Mem2 2 2 1 1 1) k23FMem := by
+  have h1 : (2 : Nat) < int32Limit := by norm_num [int32Limit]
+  have h2 : K23Sizes 2 2 1 1 1 := by norm_num [K23Sizes]
+  have hTC : 1 + 1 + 32 < 2^31 := by norm_num
+  have hsym : K23SymmUsed (k23FEnv e) :=
+    k23HostSymm_used {e with cells := VeriTile.Dist.Protocol.Examples.writes, gridRank := fun _ => 1}
+  have hcl : K23S5CellsNR (k23FEnv e) := genK23F_cellsNR _ rfl
+  have h128 : K23RanksLe128 2 := by norm_num [K23RanksLe128]
+  have hro : K23Roster 2 (genK23Launch k23N2Plan (k23FEnv e) k23Mem2 2 2 1 1 1) := by
+    unfold k23FEnv; exact k23N2_roster_sat _ _
+  have hWI : K23WordInit 2 k23FMem := sigNat_wordInit 2 (k23FCpm0 (itrBool oneMem))
+  have hx : ∀ r bx tx, r < 2 → 1 ≤ bx → bx < 2 + 1 → tx < 128 →
+      ∀ k, ∃ z, (k23FMem.cell (exA r bx tx k)).readAs .int = some z :=
+    fun r bx tx _ _ _ _ k => ⟨1, k23FMem_hx r bx tx k⟩
+  have hsr := genK23R_sumRun_of k23N2Plan (k23FEnv e) k23Mem2 h1 h2 hTC k23FMem_hb hx k23FMem_sum
+  exact ⟨hsr, genK23R_post k23N2Plan (k23FEnv e) k23Mem2 k23FRouting (by norm_num : 0 < 1) h2
+    k23Mem2_ranks (k23Plan_sat 2 1 1) le_rfl hTC hsym hcl hro h128 k23FMem_range hWI rfl k23FMem_input
+    k23FRouting_range hsr k23FMem_hb hx⟩
+
+/-! ## Axioms -/
+
+#axiomsClean genK23R_other
+#axiomsClean genK23R_depart
+#axiomsClean genK23R_itr_run
+#axiomsClean genK23R_loc_first
+#axiomsClean genK23R_iter_append
+#axiomsClean genK23R_iter
+#axiomsClean genK23R_opAt
+#axiomsClean genK23R_stmts_append
+#axiomsClean genK23R_iter_succ
+#axiomsClean genK23R_walk
+#axiomsClean genK23R_runOp
+#axiomsClean genK23R_ops_eq
+#axiomsClean genK23R_cells_eq
+#axiomsClean genK23R_sumRun_of
+#axiomsClean genK23R_sum
+#axiomsClean genK23R_post
+#axiomsClean genK23R_implementsAll
+#axiomsClean genK23R_witness
+#print axioms genK23R_post
+#print axioms genK23R_implementsAll
+#print axioms genK23R_witness
+
 end VeriTile.Bench.DeepEP.GeneratedK23
