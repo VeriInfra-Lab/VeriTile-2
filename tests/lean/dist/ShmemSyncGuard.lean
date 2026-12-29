@@ -80,6 +80,7 @@ import VeriTile.TileLang.Scale.NamedSyncCut
 import VeriTile.TileLang.Scale.WarpOps
 import VeriTile.TileLang.Scale.ShuffleElect
 import VeriTile.TileLang.Scale.WarpShuffle
+import VeriTile.TileLang.Scale.WarpShuffleShared
 import VeriTile.TileLang.Scale.BoundConsts
 import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
