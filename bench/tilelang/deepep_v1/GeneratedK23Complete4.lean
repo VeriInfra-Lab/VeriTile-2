@@ -1015,7 +1015,11 @@ theorem genK23J_c5D (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : Dist
 For every `N`, `E`, `C`, `A`, `T`, `B`, every fill plan, launch environment and every initial memory
 `σ` meeting the named premises (those of 91 F's `genK23H_to74`), there is a run from `σ` that ends
 `Complete`: every thread of every CTA, CTA 0 included, has finished, and nothing is pending. This is
-`Completes` without its `¬ DataRace` clause (race freedom is not stated here). -/
+`Completes` without its `¬ DataRace` clause (race freedom is not stated here). For `N > 128`,
+completion comes only from the DL-140 reading of the `T.barrier_blocks` return as an arrival count:
+per DL-167, the pinned template's word spin would not exit for ranks `≥ 128` (they receive no word
+release, `if d < 128` in `genK23H_to70`), so the source-faithful range is `N ≤ 128`, 91G's
+`K23RanksLe128`. -/
 theorem genK23J_complete (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
     {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N)
     (hP : K23Plan plan N C) (hNE : N ≤ E) (hTC : T + C + 32 < 2^31) (hsym : K23SymmUsed env)
