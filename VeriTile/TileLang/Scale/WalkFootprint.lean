@@ -341,7 +341,17 @@ theorem allocFx_home {symm : Triton.RegionName → Bool} {ctx : Worker} (ha : Al
       refine ⟨hv, ?_⟩
       simp only [Allocation.addr]
       cases alloc.form <;> trivial
-  reads _ _ p hp := by simp [allocFx] at hp
+  reads _ _ p hp := by
+    simp only [allocFx] at hp
+    have hs := allocWrites_space ctx alloc havocLocal hp
+    have hv := (ViewName.visible_iff_accessible _ _).1 (ha alloc hm)
+    unfold AccessibleAt
+    refine ⟨?_, ?_⟩
+    · show Accessible ctx.agent p.space
+      rw [hs]; exact hv
+    · rw [hs]
+      simp only [Allocation.addr]
+      cases alloc.form <;> trivial
   writes _ _ p hp := by
     simp only [allocFx] at hp
     have hs := allocWrites_space ctx alloc havocLocal hp

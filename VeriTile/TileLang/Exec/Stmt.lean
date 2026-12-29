@@ -20,11 +20,12 @@ structure Context where
   allocation extent may use. No grid, thread or loop binder, body scalar, `prim_func` parameter
   or `T.dynamic` name: at the pin each of these is a `tir.Var`. -/
   consts : List (Name × Expr.Scalar) := []
-  /-- #2804 (K28 gap 2, option (c)). Value oracle applied to `T.alloc_local` (`AllocForm.local`)
-  allocations when `allocate` / `allocFx` runs. Overwriting every cell of the allocated `.local`
-  region with `localAllocOracle p` models an arbitrary uninitialized value at each allocation
-  (including across serial-loop iterations) so reads before a store cannot observe stale memory. -/
-  localAllocOracle : Addr → VeriTile.Triton.MemCell := fun _ => .of .int 0
+  /-- #2804 (K28 gap 2, option (c)). State-dependent value oracle applied to `T.alloc_local`
+  (`AllocForm.local`) allocations when `allocate` / `allocFx` runs. Overwriting every cell of the
+  allocated `.local` region with `localAllocOracle masked p` (where `masked` restricts the incoming
+  state to the region's cells) models arbitrary fresh, iteration-varying, or stale-reuse values at
+  each allocation (including across serial-loop iterations). -/
+  localAllocOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0
 
 /-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
 parameters and straight-line prelude), keeping each value that folds to an integer as CPython
@@ -111,21 +112,33 @@ def regionCells (r : Expr.Region) : Set Addr :=
         r.base.offset ≤ p.offset ∧ p.offset < r.base.offset + regionSize r }
 
 /-- #2804 (K28 gap 2, option (c)). Overwrite every cell of `r` (`0 .. regionSize r - 1`) with
-`oracle p` via `DistState.putCell`, modeling arbitrary uninitialized storage on each
-`T.alloc_local` allocation. -/
-def havocLocalRegion (r : Expr.Region) (oracle : Addr → VeriTile.Triton.MemCell)
+`oracle masked p` via `DistState.putCell`, where `masked` restricts `σ` to the cells of `r`
+(keeping `σ.cell q` inside `regionCells r`, `.of .int 0` outside, and canonical fixed metadata).
+Quantifying over `oracle : DistState → Addr → MemCell` covers fresh arbitrary values
+(`fun _ p => g p`), iteration-varying values, and stale register-reuse values (`fun σ p => σ.cell p`)
+while keeping `allocFx`'s read footprint contained in `regionCells r`. -/
+def havocLocalRegion (r : Expr.Region) (oracle : DistState → Addr → VeriTile.Triton.MemCell)
     (σ : DistState) : DistState :=
-  (List.range (regionSize r)).foldl
-    (fun s k => let p := { r.base with offset := r.base.offset + k }; s.putCell p (oracle p))
+  let n := regionSize r
+  let masked : DistState :=
+    { numRanks := 0
+      cell := fun q =>
+        if (q.space == r.base.space) && (q.region == r.base.region) &&
+           decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + n)
+        then σ.cell q
+        else VeriTile.Triton.MemCell.of .int (0 : Int)
+      context := fun _ => ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 0⟩ }
+  (List.range n).foldl
+    (fun s k => let p := { r.base with offset := r.base.offset + k }; s.putCell p (oracle masked p))
     σ
 
 /-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index.
 When `havocLocal` is true (the default, used by `T.alloc_local` statements), `.local` allocations
-overwrite every cell of their allocated region with `localOracle p` so an uncleared in-loop
-`T.alloc_local` holds an arbitrary oracle value rather than stale memory from a prior iteration. -/
+overwrite every cell of their allocated region with `havocLocalRegion r localOracle f.memory`,
+covering arbitrary fresh, iteration-varying, and stale-reuse values across loop iterations. -/
 def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
     (consts : List (Name × Expr.Scalar) := [])
-    (localOracle : Addr → VeriTile.Triton.MemCell := fun _ => .of .int 0)
+    (localOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0)
     (havocLocal : Bool := Bool.true) : Except String Expr.Frame := do
   let (shape, dtype) ← match a.form with
     | .shared sh ty | .fragment sh ty | .local sh ty => pure (sh, ty)

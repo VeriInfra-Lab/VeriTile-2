@@ -784,8 +784,8 @@ theorem stmtFx_boundedAt_assign {Nr : List Name} {X : Set Addr} (ctx : Worker)
     (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
     (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
     Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
-  refine Fx.bounded_reads (R' := Set.univ) ?_ fun f hf p hp => ?_
-  · rcases dst with n | ⟨n, cs⟩ | _
+  have hB : Fx.Bounded (RegionsIn Nr X) X Set.univ (stmtFx ctx (.assign dst x) lib) := by
+    rcases dst with n | ⟨n, cs⟩ | _
     · cases x
       case call callee args =>
         simp only [segOk] at h
@@ -800,13 +800,15 @@ theorem stmtFx_boundedAt_assign {Nr : List Name} {X : Set Addr} (ctx : Worker)
     · simp only [segOk, List.contains_iff_mem] at h
       exact Fx.bounded_regionStore h
     · simp [segOk] at h
-  · rcases dst with n | ⟨n, cs⟩ | _
-    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr)
-        (stmtFx_assignVar_reads ctx lib n x f hp)
-    · simp only [stmtReadsOk, Bool.and_eq_true] at hr
-      have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
-      exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
-    · simp [segOk] at h
+  refine Fx.bounded_reads hB fun f hf p hp => ?_
+  rcases dst with n | ⟨n, cs⟩ | _
+  · rcases stmtFx_assignVar_reads ctx lib n x f hp with hp | hp
+    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) hp
+    · exact (hB f hf).1 hp
+  · simp only [stmtReadsOk, Bool.and_eq_true] at hr
+    have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
+    exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
+  · simp [segOk] at h
 
 mutual
 /-- UNSIGNED helper. **The read calculus with the thread-scoped premise** (`stmtFx_boundedR` with

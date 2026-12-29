@@ -893,11 +893,20 @@ private theorem foldl_putCell_cell_mem (r : Region) (oracle : Addr → VeriTile.
       subst hp
       simp [DistState.putCell, Function.update]
 
-theorem havocLocalRegion_cell_in (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+theorem havocLocalRegion_cell_in (r : Region)
+    (oracle : DistState → Addr → VeriTile.Triton.MemCell)
     (σ : DistState) {p : Addr} (hp : p ∈ regionCells r) :
-    (havocLocalRegion r oracle σ).cell p = oracle p := by
+    (havocLocalRegion r oracle σ).cell p =
+      oracle
+        { numRanks := 0
+          cell := fun q =>
+            if (q.space == r.base.space) && (q.region == r.base.region) &&
+               decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + regionSize r)
+            then σ.cell q
+            else VeriTile.Triton.MemCell.of .int (0 : Int)
+          context := fun _ => ⟨fun _ _ _ => none, fun _ _ => 0, fun _ => 0⟩ } p := by
   obtain ⟨hs, hr, hlo, hhi⟩ := hp
-  refine foldl_putCell_cell_mem r oracle p (List.range (regionSize r)) σ ⟨p.offset - r.base.offset, ?_, ?_⟩
+  refine foldl_putCell_cell_mem r _ p (List.range (regionSize r)) σ ⟨p.offset - r.base.offset, ?_, ?_⟩
   · exact List.mem_range.mpr (by omega)
   · cases p with
     | mk ps pr po =>
@@ -910,13 +919,53 @@ theorem havocLocalRegion_cell_in (r : Region) (oracle : Addr → VeriTile.Triton
           congr 1
           omega
 
-theorem havocLocalRegion_cell_out (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
+theorem havocLocalRegion_cell_out (r : Region)
+    (oracle : DistState → Addr → VeriTile.Triton.MemCell)
     (σ : DistState) {p : Addr} (hp : p ∉ regionCells r) :
     (havocLocalRegion r oracle σ).cell p = σ.cell p := by
-  refine foldl_putCell_cell_ne r oracle p (List.range (regionSize r)) σ fun k hk hEq => hp ?_
+  refine foldl_putCell_cell_ne r _ p (List.range (regionSize r)) σ fun k hk hEq => hp ?_
   have hlt := List.mem_range.mp hk
   subst hEq
   exact ⟨rfl, rfl, Nat.le_add_right _ _, Nat.add_lt_add_left hlt _⟩
+
+theorem havocLocalRegion_cell_in_agrees (r : Region)
+    (oracle : DistState → Addr → VeriTile.Triton.MemCell)
+    {σ τ : DistState} (hag : DistState.AgreesOn (regionCells r) σ τ)
+    {p : Addr} (hp : p ∈ regionCells r) :
+    (havocLocalRegion r oracle σ).cell p = (havocLocalRegion r oracle τ).cell p := by
+  rw [havocLocalRegion_cell_in r oracle σ hp, havocLocalRegion_cell_in r oracle τ hp]
+  congr 1
+  congr 1
+  funext q
+  by_cases hq : q ∈ regionCells r
+  · have hb : ((q.space == r.base.space) && (q.region == r.base.region) &&
+        decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + regionSize r)) = Bool.true := by
+      simp [hq.1, hq.2.1, hq.2.2.1, hq.2.2.2]
+    simp only [hb, ↓reduceIte]
+    exact hag q hq
+  · have hb : ((q.space == r.base.space) && (q.region == r.base.region) &&
+        decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + regionSize r)) = Bool.false := by
+      by_cases ht : ((q.space == r.base.space) && (q.region == r.base.region) &&
+          decide (r.base.offset ≤ q.offset ∧ q.offset < r.base.offset + regionSize r)) = Bool.true
+      · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ht
+        exact absurd ⟨ht.1.1, ht.1.2, ht.2.1, ht.2.2⟩ hq
+      · exact Bool.eq_false_iff.mpr ht
+    simp only [hb, Bool.false_eq_true, ↓reduceIte]
+
+theorem havocLocalRegion_cell_in_const (r : Region) (g : Addr → VeriTile.Triton.MemCell)
+    (σ : DistState) {p : Addr} (hp : p ∈ regionCells r) :
+    (havocLocalRegion r (fun _ q => g q) σ).cell p = g p :=
+  havocLocalRegion_cell_in r (fun _ q => g q) σ hp
+
+theorem havocLocalRegion_cell_in_stale (r : Region) (σ : DistState) {p : Addr}
+    (hp : p ∈ regionCells r) :
+    (havocLocalRegion r (fun s q => s.cell q) σ).cell p = σ.cell p := by
+  rw [havocLocalRegion_cell_in r (fun s q => s.cell q) σ hp]
+  dsimp only
+  have hb : ((p.space == r.base.space) && (p.region == r.base.region) &&
+      decide (r.base.offset ≤ p.offset ∧ p.offset < r.base.offset + regionSize r)) = Bool.true := by
+    simp [hp.1, hp.2.1, hp.2.2.1, hp.2.2.2]
+  simp only [hb, ↓reduceIte]
 
 private theorem foldl_putCell_within (c : Worker) (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
     (hv : ViewName.Visible c.agent r.base) : ∀ (ks : List Nat) (σ : DistState),
@@ -927,24 +976,24 @@ private theorem foldl_putCell_within (c : Worker) (r : Region) (oracle : Addr �
     have hq : ViewName.Visible c.agent { r.base with offset := r.base.offset + k } := hv
     exact within_trans (within_putCell hq _) (foldl_putCell_within c r oracle hv ks _)
 
-private theorem foldl_putCell_sameLocal (a : Agent) (r : Region) (oracle : Addr → VeriTile.Triton.MemCell) :
+private theorem foldl_putCell_sameLocal (a : Agent) (r : Region) (oracle₁ oracle₂ : Addr → VeriTile.Triton.MemCell) :
     ∀ (ks : List Nat) (σ τ : DistState), DistState.SameLocal a σ τ →
     DistState.SameLocal a
-      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) σ)
-      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle q)) τ)
+      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle₁ q)) σ)
+      (ks.foldl (fun s k => let q := { r.base with offset := r.base.offset + k }; s.putCell q (oracle₂ q)) τ)
   | [], _, _, h => h
   | k :: ks, σ, τ, h => by
     simp only [List.foldl_cons]
-    refine foldl_putCell_sameLocal a r oracle ks _ _ ?_
+    refine foldl_putCell_sameLocal a r oracle₁ oracle₂ ks _ _ ?_
     exact sameLocal_trans (sameLocal_symm (DistState.sameLocal_putCell σ _ _ a))
       (sameLocal_trans h (DistState.sameLocal_putCell τ _ _ a))
 
 /-- UNSIGNED (#2596, #2804 gap 2 option (c)). A local allocation: binds a region, and when
 `havocLocal = true` on `AllocForm.local` (`T.alloc_local`), havocs its cells with
-`c.localAllocOracle` (write footprint `allocWrites c a havocLocal`). -/
+`c.localAllocOracle` (reading and writing `allocWrites c a havocLocal`). -/
 def allocFx (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) : Fx :=
   ⟨fun f => allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal,
-   fun _ => ∅,
+   fun _ => allocWrites c a havocLocal,
    fun _ => allocWrites c a havocLocal⟩
 
 @[simp] theorem allocFx_shared_false (c : Worker) (n : Name) (sh ty : Value) :
@@ -1025,7 +1074,7 @@ private theorem allocate_shape (c : Worker) (f f' : Frame) (a : Allocation)
       · exact .inr (region_base hr)
       · exact .inl hm
   | barrier _ | reducer _ _ _ _ =>
-    simp [Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp [Bind.bind, Except.bind] at h
 
 private theorem allocate_noHavoc_mem (c : Worker) (f f' : Frame) (a : Allocation)
     (h : allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle Bool.false = .ok f') :
@@ -1050,7 +1099,7 @@ private theorem allocate_noHavoc_mem (c : Worker) (f f' : Frame) (a : Allocation
       cases h
     all_goals rfl
   | barrier _ | reducer _ _ _ _ =>
-    simp [Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+    simp [Bind.bind, Except.bind] at h
 
 theorem allocWrites_region (c : Worker) (a : Allocation) (havocLocal : Bool) {p : Addr}
     (hp : p ∈ allocWrites c a havocLocal) :
@@ -1097,7 +1146,7 @@ theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.age
         · exact within_refl c _
         · have hv : ViewName.Visible c.agent r.base := by
             unfold ViewName.Visible at ha ⊢; rw [region_base hr_reg]; exact ha
-          exact foldl_putCell_within c r c.localAllocOracle hv _ _
+          exact foldl_putCell_within c r _ hv _ _
     | var ty init =>
       simp only at hr
       split at hr
@@ -1111,10 +1160,10 @@ theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.age
       all_goals exact within_refl c _
     | barrier _ | reducer _ _ _ _ =>
       simp [Bind.bind, Except.bind] at hr
-  determine f σ _ hsl := by
+  determine f σ hag hsl := by
     refine ⟨rfl, rfl, fun f' hr => ?_⟩
     rcases a with ⟨aname, aform⟩
-    simp only [allocFx] at hr ⊢
+    simp only [allocFx] at hr hag ⊢
     unfold allocate at hr ⊢
     cases aform with
     | shared sh ty | fragment sh ty =>
@@ -1132,12 +1181,14 @@ theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.age
         rw [hr_reg] at hr; cases hr
         cases havocLocal
         · exact ⟨σ, by simp, fun _ h => by simp [allocWrites] at h, hsl⟩
-        · refine ⟨havocLocalRegion r c.localAllocOracle σ, by simp, fun p hp => ?_,
-            foldl_putCell_sameLocal c.agent r c.localAllocOracle _ _ _ hsl⟩
+        · have hag' : DistState.AgreesOn (regionCells r) f.memory σ := by
+            intro q hq
+            exact hag q (by simpa [allocWrites, hr_reg] using hq)
+          refine ⟨havocLocalRegion r c.localAllocOracle σ, by simp, fun p hp => ?_,
+            foldl_putCell_sameLocal c.agent r _ _ _ _ _ hsl⟩
           have hp' : p ∈ regionCells r := by simpa [allocWrites, hr_reg] using hp
           simp only [↓reduceIte]
-          rw [havocLocalRegion_cell_in r c.localAllocOracle f.memory hp',
-              havocLocalRegion_cell_in r c.localAllocOracle σ hp']
+          exact havocLocalRegion_cell_in_agrees r c.localAllocOracle hag' hp'
     | var ty init =>
       simp only at hr ⊢
       split at hr

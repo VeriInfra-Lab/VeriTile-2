@@ -333,7 +333,7 @@ private def listDepth : List Statement → Nat
   | s :: ss => 1 + max (stmtDepth s) (listDepth ss)
 end
 
-/- #2804 gap 2, option (c) (owner list 85): syntactic store-before-read pre-check for an
+/- #2804 gap 2, option (c) (owner list 85, option 2A): syntactic store-before-read pre-check for an
 uncleared in-loop `T.alloc_local` buffer `n` in its declaring scope `ss`.
 Tracks whether `n` has seen a non-reading store (`T.clear(n)`, `T.fill(n, ...)`,
 `n[...] = v`, `T.ld(..., n[...])`, `T.copy(..., n)`):
@@ -342,8 +342,10 @@ Tracks whether `n` has seen a non-reading store (`T.clear(n)`, `T.fill(n, ...)`,
   condition, loop bound, RHS or source argument) is refused (`none`).
 - After a store (`stored = true`), later reads and updates are admitted.
 - A buffer with no store anywhere in its scope (`stored = false` at scope end) is refused.
-Element-wise store-before-read under arbitrary per-allocation initial values is modeled semantically
-in `Scale.LoopLocalAlloc` (`havocRegion`, `StoreBeforeRead`).
+- Path and element coverage of first stores are NOT checked syntactically (a branch is accepted if
+  either arm stores, a loop body's store counts after the loop, and per-element indices are not
+  tracked); soundness is carried by the executor's per-allocation havoc (`Exec.havocLocalRegion`
+  under a universally quantified state-dependent `localAllocOracle`).
 Fuel-indexed via `listDepth` so `Scale.scopedBody` stays kernel-reducible (`#3020`). -/
 mutual
 private def localFirstStoreSFuel : Nat → Name → Bool → Statement → Option Bool
@@ -405,7 +407,10 @@ private def localFirstStoreLFuel : Nat → Name → Bool → List Statement → 
     localFirstStoreLFuel fuel n stored' ss
 end
 
-/-- Public pre-check: `n` has at least one store in `ss` and no read before its first store. -/
+/-- Public pre-check: `n` has at least one pure store in `ss` and no read before its first store.
+Path and element coverage of first stores are not checked syntactically (a branch counts as stored
+if either arm stores and a loop body's store counts after the loop); the executor havoc
+(`Exec.havocLocalRegion` over every state-dependent `localAllocOracle`) carries soundness. -/
 def localFirstStoreOK (n : Name) (ss : List Statement) : Bool :=
   localFirstStoreLFuel (listDepth ss) n Bool.false ss == some Bool.true
 /-- Re-entering the loop creates a new binding. The physical slot can be

@@ -3902,23 +3902,28 @@ theorem clear_contract_reads (ctx : Worker) (plan : Ops.FillPlan) {f : Expr.Fram
   all_goals intro σ; rfl
 
 theorem stmtFx_assignVar_reads (ctx : Worker) (lib : Ops.Library) (n : Name) (x : Value)
-    (f : Expr.Frame) : (stmtFx ctx (.assign (.variable n) x) lib).reads f ⊆ Expr.evalReads f x := by
+    (f : Expr.Frame) :
+    (stmtFx ctx (.assign (.variable n) x) lib).reads f ⊆
+      Expr.evalReads f x ∪ (stmtFx ctx (.assign (.variable n) x) lib).writes f := by
   cases x
   case call callee args =>
     simp only [stmtFx]
     split
-    · exact fun _ h => h.elim
-    · exact fun _ h => h
-  all_goals exact fun _ h => h
+    · exact fun _ h => .inr h
+    · exact fun _ h => .inl h
+  all_goals exact fun _ h => .inl h
 
 theorem stmtFx_boundedR_assign {Nr : List Name} {X : Set Addr} (hW : localCells ⊆ X)
     (ctx : Worker) (lib : Ops.Library) (dst : Place) (x : Value)
     (h : segOk ctx.allocs Nr (.assign dst x) = Bool.true)
     (hr : stmtReadsOk Nr (.assign dst x) = Bool.true) :
     Fx.Bounded (RegionsIn Nr X) X X (stmtFx ctx (.assign dst x) lib) := by
-  refine Fx.bounded_reads (stmtFx_bounded_assign hW ctx lib dst x h) fun f hf p hp => ?_
+  have hB := stmtFx_bounded_assign hW ctx lib dst x h
+  refine Fx.bounded_reads hB fun f hf p hp => ?_
   rcases dst with n | ⟨n, cs⟩ | _
-  · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) (stmtFx_assignVar_reads ctx lib n x f hp)
+  · rcases stmtFx_assignVar_reads ctx lib n x f hp with hp | hp
+    · exact valReads_sub hf x (by simpa [stmtReadsOk] using hr) hp
+    · exact (hB f hf).1 hp
   · simp only [stmtReadsOk, Bool.and_eq_true] at hr
     have hp' : p ∈ Expr.evalReads f x ∪ Expr.indexReads f cs := hp
     exact Set.union_subset (valReads_sub hf x hr.1) (idxReads_sub hf cs hr.2) hp'
@@ -6083,7 +6088,7 @@ theorem allocate_rankSh_ok (storage : Name → String) (cta : Cta) (f : Expr.Fra
 `T.alloc_local` havocs the allocated region with `oracle`. -/
 theorem allocate_isInRank_ok (storage : Name → String) (cta : Cta) (f : Expr.Frame)
     (tid : Option Nat) (cs : List (Name × Expr.Scalar))
-    (oracle : Addr → VeriTile.Triton.MemCell := fun _ => .of .int 0)
+    (oracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0)
     (h8 : cs.lookup `ranks_per_sm = some (.integer 8)) :
     allocate storage cta f isInRankAlloc tid cs oracle Bool.true = .ok { f with
       memory := havocLocalRegion (k22View storage cta tid isInRankAlloc [8]) oracle f.memory,
