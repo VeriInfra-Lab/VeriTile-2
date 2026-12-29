@@ -61,6 +61,7 @@ import VeriTile.TileLang.Scale.CursorMetaWorker
 import VeriTile.TileLang.Scale.Scoped
 import VeriTile.TileLang.Scale.LoopLocalAlloc
 import VeriTile.TileLang.Scale.BlockSend
+import VeriTile.TileLang.Scale.BlockSendScoped
 import VeriTile.TileLang.Scale.ThreadLaunch
 import VeriTile.TileLang.Scale.TileLangLaunch
 import VeriTile.TileLang.Scale.ThreadLaunchAt
@@ -96,6 +97,7 @@ import VeriTile.TileLang.Scale.WriteFootprint
 import VeriTile.TileLang.Scale.StepScoped
 import VeriTile.TileLang.Scale.WalkFootprintExtra
 import VeriTile.TileLang.Scale.WarpSyncCut
+import VeriTile.TileLang.Scale.LoopBarrier
 import VeriTile.TileLang.Scale.PutBlockCut
 import VeriTile.TileLang.Scale.PutBlockCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram

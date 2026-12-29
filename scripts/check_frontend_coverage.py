@@ -59,7 +59,7 @@ def roster(root):
     multi = set(re.findall(r'^\| ([KD]\d+) `', ledger, re.M))
     multi.update({'nanoGPT allreduce', 'AG+GEMM', 'GEMM+RS'})
     return {**dict.fromkeys(single, (0, 1)), **dict.fromkeys(multi, (2, 3)),
-            **dict.fromkeys(('K5', 'K7', 'K9'), (1, 2))}
+            **dict.fromkeys(('K5', 'K7', 'K8', 'K9'), (1, 2))}
 
 
 def supplementary(root):
