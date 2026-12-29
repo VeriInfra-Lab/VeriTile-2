@@ -312,6 +312,8 @@ python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k7-gathe
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k7-gather-index-001 -p test_*.py")
 python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001/runner.py --check")
 python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k9-dequant-001 -p test_*.py")
+python_suites+=("python3 -B experiments/interp_gpu/batches/tilelang-t04-k8-quant-001/runner.py --check")
+python_suites+=("python3 -B -m unittest discover -s experiments/interp_gpu/batches/tilelang-t04-k8-quant-001 -p test_*.py")
 python_suites+=("python3 -B bench/equiv/softmax_fusion/check_source.py")
 # Commands the full gate runs in its bounded pool besides the #969 group (#1456); `lean` marks a Lean reader.
 declare -A pooled=()
