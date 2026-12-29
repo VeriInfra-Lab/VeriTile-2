@@ -1132,9 +1132,53 @@ end
 
 Use the same launch, with the factory constants bound by P9. The checker
 follows the selected branches only up to the first warp cut. It accepts
-local scalar calculations and writes to the actor's own storage. -/
+local scalar calculations and writes to the actor's own storage.
+After the acquire a second check follows the elected sender's path
+into the first outer iteration. -/
 section
 open WarpShuffleShared
+
+/-! ### Elected sender cut before the named barrier
+
+The pinned DD factory (DD:255,259–264 and 534,538–542) computes
+threads per rank from the world size. With eight ranks, tx 128
+has responsible rank 1 and intra-rank warp 1 (DD:303–307,573–577).
+The test exercises only the input slice leading up to the elected wait. -/
+private def headRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"channel_head_idx"⟩, 0⟩, Expr.denseAxes [10, 8], .int, Bool.false⟩
+
+private def routeRegion : Expr.Region :=
+  ⟨⟨.global 0, ⟨"is_token_in_rank"⟩, 0⟩, Expr.denseAxes [4, 8], .bool, Bool.false⟩
+
+/-- DD:283–292,556–565,783–795 and buffer.py:84–107,134–141 at 9ba8a605:
+the symmetric int32 channel head has shape [10,8] and the sender's
+ordinary bool routing tensor [4,8]. Use deepep_utils.py:14,19–29,48
+(20 SMs, 10 channels, send 6, buffer 256). No count argument. -/
+private def senderInput (p : Program) (tx : Nat) : ScaleArgs :=
+  let ranks : Nat := 8
+  let threads : Nat := 768
+  { mkArgs threads 0 tx (bindersOf p) [] [(`channel_head_idx, .region headRegion),
+      (`is_token_in_rank, .region routeRegion)] with
+    numRanks := ranks
+    grid := [20]
+    symmetric := fun n => n == ⟨"channel_head_idx"⟩
+    signalRegion := fun b => if b.region == ⟨"channel_head_idx"⟩ then some .int32 else none
+    consts := [(`num_threads_per_rank, .integer (threads / ranks)),
+      (`num_warps_per_rank, .integer ((threads / 32) / ranks)), (`num_ranks, .integer ranks),
+      (`threads, .integer threads), (`num_tokens, .integer 4), (`num_sms, .integer 20),
+      (`num_channels, .integer (20 / 2 : Nat)), (`num_max_send_tokens, .integer 6),
+      (`num_recv_buffer_tokens, .integer 256), (`rank, .integer 0)] }
+
+/-- DD:96,205 clears the head. The initial word uses the counting view.
+All top-k entries may be -1 (get_dispatch_layout.py:127–145). The other
+control routes one token to rank 1. Neither input bypasses the wait. -/
+private def inputMem (routed : Bool) : DistState :=
+  ⟨8, fun p =>
+    if p.space == .global 0 && p.region == ⟨"channel_head_idx"⟩ then VeriTile.Triton.MemCell.of .nat 0
+    else if p.space == .global 0 && p.region == ⟨"is_token_in_rank"⟩ then
+      VeriTile.Triton.MemCell.of .bool (routed && p.offset == 1)
+    else VeriTile.Triton.MemCell.of .int (0 : Int), (DistState.single default).context⟩
+
 open private lookupView from VeriTile.TileLang.DSL.Expr
 
 private def pureValue : Value → Bool
@@ -1159,11 +1203,11 @@ private def plain (a : Agent) (f : Expr.Frame) : Statement → Bool
 private def classify (a : Agent) (f : Expr.Frame) (s : Statement) (ss after : List Statement)
     (go : Expr.Frame → List Statement → List Statement → Option (Expr.Frame × List Statement)) :
     Option (Expr.Frame × List Statement) :=
-    if Unroll.stop [] s then
+    if Unroll.stop [`channel_head_idx] s then
       match s with
       | .invoke fn [] => if fn = `T.sync_warp then some (f, ss ++ after) else none
       | _ => none
-    else if CursorWhile.hasStopOrCtrl [] [s] then
+    else if CursorWhile.hasStopOrCtrl [`channel_head_idx] [s] then
       match s with
       | .branch c y z =>
         if pureValue c then
@@ -1184,8 +1228,84 @@ private def toWarp (a : Agent) :
   | n + 1, f, s :: ss, after =>
     classify a f s ss after (toWarp a n)
 
+private def headArgs : List Argument :=
+  [.pos (.index `channel_head_idx [.atIndex (.ident `responsible_channel), .atIndex (.ident `rank)]),
+   .pos (.ident WaitCut.thresholdName), .pos (.ident `responsible_rank)]
+
+private def calcStep (ctx : Worker) (f : Expr.Frame) (s : Statement) : Except String Expr.Frame :=
+  match s with
+  | .assign (.variable n) (.call ..) =>
+    match ctx.allocs.find? (·.name == n) with
+    | some a => (allocFx ctx a).run f
+    | none => Expr.step f s
+  | _ => Expr.step f s
+
+private def intAt (f : Expr.Frame) (n : Name) : Option Int :=
+  match f.names.lookup n with | some (.integer i) => some i | _ => none
+
+open private scaleArg? from VeriTile.TileLang.DSL.Accepted
+
+private def matchesHead (args : List Argument) : Bool :=
+  match scaleArg? args `peer 2 with
+  | some (.ident n) => decide (n = `responsible_rank)
+  | _ => Bool.false
+
+private def scalarAssign : Statement → Bool
+  | .assign (.variable _) _ | .assign (.index ..) _ => Bool.true
+  | _ => Bool.false
+
+private theorem calcStep_eq (ctx : Worker) (lib : Ops.Library) (s : Statement)
+    (f : Expr.Frame) (hs : scalarAssign s = Bool.true) :
+    (stmtFx ctx s lib).run f = calcStep ctx f s := by
+  unfold scalarAssign at hs
+  split at hs
+  · rename_i n v
+    cases v <;> try rfl
+    simp only [stmtFx, calcStep]
+    split <;> (rename_i he; rw [he])
+    rfl
+  · rfl
+  · cases hs
+
+private def nextHead (ctx : Worker) (f : Expr.Frame) (s : Statement) (tl : List Statement)
+    (go : Expr.Frame → List Statement → Option Expr.Frame) : Option Expr.Frame :=
+  if Unroll.stop [`channel_head_idx] s then
+    match s with
+    | .invoke fn args =>
+      if fn = `T.wait_ge ∧ matchesHead args = Bool.true ∧ (args == headArgs) = Bool.true ∧
+          (f.names.lookup MemCut.ranksName).isNone = Bool.true ∧
+          intAt f `responsible_rank = some 1 then some f else none
+    | _ => none
+  else if CursorWhile.hasStopOrCtrl [`channel_head_idx] [s] then
+    match s with
+    | .branch c y z =>
+      match Expr.eval f c with
+      | .ok (.boolean b) =>
+        let arm := if b then y else z
+        if arm.isEmpty then go f tl else go f arm
+      | _ => none
+    | .whileLoop c body =>
+      match Expr.eval f c with
+      | .ok (.boolean Bool.true) => go f body
+      | _ => none
+    | _ => none
+  else if scalarAssign s then (calcStep ctx f s).toOption.bind (go · tl) else none
+
+private def untilHead (ctx : Worker) : Nat → Expr.Frame → List Statement → Option Expr.Frame
+  | 0, _, _ | _, _, [] => none
+  | k+1, f, s::tl => nextHead ctx f s tl (untilHead ctx k)
+
+private def resumed (g : Expr.Frame) (tail : List Statement) : Scale.Cursor :=
+  let start := Cursor.start g tail [`channel_head_idx]
+  let bump := start.warpBarrierNext syncWarpStmt 0
+  (Cursor.start (bump.frame g.memory) tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 1
+
+private def checkReturn (ctx : Worker) (g : Expr.Frame) (tail : List Statement) : Bool :=
+  let q := resumed g tail
+  (untilHead ctx 25 (q.frame g.memory) q.todo).isSome
+
 private def senderCheck (p : Program) (tx : Nat) : Bool :=
-  let a := entryArgs p tx
+  let a := senderInput p tx
   match prepared p with
   | .error _ => Bool.false
   | .ok (allocs, code) =>
@@ -1195,17 +1315,18 @@ private def senderCheck (p : Program) (tx : Nat) : Bool :=
       match ThreadReturn.uniformCheck body with
       | .error _ => Bool.false
       | .ok _ =>
-        match sharedExchangeStartAt 0 (Nested.entry allocs a) (σ2 []) code [] none with
+        match sharedExchangeStartAt 0 (Nested.entry allocs a) (inputMem Bool.false) code [`channel_head_idx] none with
         | .error _ => Bool.false
         | .ok q =>
           let pc := q.bindConsts a.boundConsts
-          match toWarp a.threadAgent 16 (pc.frame (σ2 [])) pc.todo [] with
+          match toWarp a.threadAgent 16 (pc.frame (inputMem Bool.false)) pc.todo [] with
           | none => Bool.false
-          | some (g, _) =>
-            pc.pending.isNone && pc.signals.isEmpty && pc.terminal.isNone &&
+          | some (g, tail) =>
+            pc.pending.isNone && decide (pc.signals = [`channel_head_idx]) && pc.terminal.isNone &&
             (match WarpSyncCut.threadsOf g.names, WarpSyncCut.phaseOf g.names with
              | .ok 768, .ok 0 => Bool.true
-             | _, _ => Bool.false)
+             | _, _ => Bool.false) &&
+            (tx != 128 || checkReturn (Nested.entry allocs a).worker g tail)
 
 
 
@@ -1264,8 +1385,8 @@ open private assign narrow from VeriTile.TileLang.DSL.Expr
 open private assign_variable_shape from VeriTile.TileLang.Exec.Footprint
 
 private theorem keeps_zero {a : Agent} {f g : Expr.Frame} {s : Statement}
-    (h : plain a f s = Bool.true) (hm : f.memory = σ2 []) (hr : Expr.step f s = .ok g) :
-    g.memory = σ2 [] := by
+    (h : plain a f s = Bool.true) (hm : f.memory = inputMem Bool.false) (hr : Expr.step f s = .ok g) :
+    g.memory = inputMem Bool.false := by
   unfold plain at h
   split at h
   · rename_i n v
@@ -1278,7 +1399,8 @@ private theorem keeps_zero {a : Agent} {f g : Expr.Frame} {s : Statement}
     split at h
     · rename_i v hv
       split at h
-      · simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      · rename_i c t hspace
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
         obtain ⟨⟨_, hd⟩, rfl⟩ := h
         unfold localStore at hv
         have he : Expr.eval f (.integer 0) = .ok (.integer 0) := by
@@ -1297,7 +1419,9 @@ private theorem keeps_zero {a : Agent} {f g : Expr.Frame} {s : Statement}
           dsimp only
           rw [hm]
           simp only [show (if v.int64 then (0 : Int) else narrow 0) = 0 from by split <;> rfl]
-          change (σ2 []).putCell v.base ((σ2 []).cell v.base) = _
+          have cell : (inputMem Bool.false).cell v.base = VeriTile.Triton.MemCell.of .int (0 : Int) := by
+            simp [inputMem, hspace]
+          rw [← cell]
           simp [DistState.putCell]
         · cases hr
       · cases h
@@ -1329,9 +1453,9 @@ private theorem follow_prefix (a : Agent) (symm : VeriTile.Triton.RegionName →
     (onWhile : CursorWhile.WhileHandler) (n : Nat) (f : Expr.Frame) (ss after : List Statement)
     (K : Walk) {g : Expr.Frame} {tail : List Statement}
     (h : toWarp a n f ss after = some (g, tail))
-    (ok : chk (syncWarpStmt :: tail) g = .ok ()) (hm : f.memory = σ2 []) :
-    g.memory = σ2 [] ∧
-    Follows a symm (CursorWhile.walkLWith ctx [] chk lib onWhile none none ss after K) f g tail := by
+    (ok : chk (syncWarpStmt :: tail) g = .ok ()) (hm : f.memory = inputMem Bool.false) :
+    g.memory = inputMem Bool.false ∧
+    Follows a symm (CursorWhile.walkLWith ctx [`channel_head_idx] chk lib onWhile none none ss after K) f g tail := by
   induction n generalizing f ss after K with
   | zero => simp [toWarp] at h
   | succ n ih =>
@@ -1360,7 +1484,7 @@ private theorem follow_prefix (a : Agent) (symm : VeriTile.Triton.RegionName →
         · rename_i hc
           split at h
           · rename_i c y z
-            have arms : (CursorWhile.hasStopOrCtrl [] y || CursorWhile.hasStopOrCtrl [] z) =
+            have arms : (CursorWhile.hasStopOrCtrl [`channel_head_idx] y || CursorWhile.hasStopOrCtrl [`channel_head_idx] z) =
                 Bool.true := by
               simp only [CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
                 CursorWhile.isLoopCtrl, hn, Bool.false_or, Bool.or_false] at hc ⊢
@@ -1387,7 +1511,7 @@ private theorem follow_prefix (a : Agent) (symm : VeriTile.Triton.RegionName →
           split at h
           · rename_i hp
             have hs (rest : Walk) :
-                CursorWhile.walkSWith ctx [] chk lib onWhile none none s (ss ++ after) rest =
+                CursorWhile.walkSWith ctx [`channel_head_idx] chk lib onWhile none none s (ss ++ after) rest =
                   Walk.seq (stmtFx ctx s lib) rest := by
               cases s <;> try contradiction
               simp [CursorWhile.walkSWith, hn, hc]
@@ -1407,34 +1531,34 @@ private theorem reaches_warp (ctx : Worker) (slot : UnifiedLaunch.CutSlot)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (lib : Ops.Library)
     (symm : VeriTile.Triton.RegionName → Bool) (pc : Scale.Cursor)
     (g : Expr.Frame) (tail : List Statement)
-    {tx : Nat} (ha : ctx.agent = .thread cta0 1 tx)
-    (hn : pc.pending = none) (hs : pc.signals = []) (ht : pc.terminal = none)
+    {tx : Nat} (ha : ctx.agent = .thread cta0 4 tx)
+    (hn : pc.pending = none) (hs : pc.signals = [`channel_head_idx]) (ht : pc.terminal = none)
     (hw : WarpSyncCut.threadsOf g.names = .ok 768) (hk : WarpSyncCut.phaseOf g.names = .ok 0)
-    (h : toWarp ctx.agent 16 (pc.frame (σ2 [])) pc.todo [] = some (g, tail)) :
-    g.memory = σ2 [] ∧ Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
-       (pc.frame (σ2 [])) g tail ∧
-    (programWithPhase slot ctx layout fuel lib).next (.ok pc) (σ2 []) =
-      .emitGroup ⟨.thread cta0 1 tx, WarpSyncCut.half slot.named cta0 1 0, .noValue⟩ []
-        (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0)) := by
+    (h : toWarp ctx.agent 16 (pc.frame (inputMem Bool.false)) pc.todo [] = some (g, tail)) :
+    g.memory = inputMem Bool.false ∧ Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
+       (pc.frame (inputMem Bool.false)) g tail ∧
+    (programWithPhase slot ctx layout fuel lib).next (.ok pc) (inputMem Bool.false) =
+      .emitGroup ⟨.thread cta0 4 tx, WarpSyncCut.half slot.named cta0 4 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start g tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 0)) := by
   have cut : cutInWithPhase slot ctx layout (Nested.resume pc (syncWarpStmt :: tail)) g =
-      .ok (.emitGroup ⟨.thread cta0 1 tx, WarpSyncCut.half slot.named cta0 1 0, .noValue⟩ []
-        (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0))) := by
+      .ok (.emitGroup ⟨.thread cta0 4 tx, WarpSyncCut.half slot.named cta0 4 0, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start g tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 0))) := by
     rw [cutInWithPhase_sync_warp slot ctx layout _ _ (ss := tail)
       (by simp [Nested.resume, ht]) (by simp [Nested.resume]), ha]
     simp only [Nested.resume, hs]
     exact Cursor.resolveWarpBarrier_spec _ _ _ (threads := 768) hw hk (by decide) (by decide)
   have ok : checkWithPhase slot ctx layout pc (syncWarpStmt :: tail) g = .ok () := by
     simp [checkWithPhase, cut]
-  have hf : g.memory = σ2 [] ∧ Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
-      (pc.frame (σ2 [])) g tail := by
+  have hf : g.memory = inputMem Bool.false ∧ Follows ctx.agent symm (walkWithPhase slot ctx layout fuel pc lib)
+      (pc.frame (inputMem Bool.false)) g tail := by
     simp only [walkWithPhase, hn, hs, LocalWord.writeback, CursorWhile.walkL]
-    refine And.imp_right (follows_seq (u := pc.frame (σ2 [])) rfl rfl (fun _ h => by cases h)) ?_
+    refine And.imp_right (follows_seq (u := pc.frame (inputMem Bool.false)) rfl rfl (fun _ h => by cases h)) ?_
     exact follow_prefix _ _ _ _ _ _ _ _ _ _ _ h ok rfl
   refine ⟨hf.1, hf.2, ?_⟩
   simp [programWithPhase, bind, Except.bind, hf.2.1, cut, Except.toOption]
 
 
-private def sender (i : Nat) : Agent := .thread cta0 1 (32 + i)
+private def sender (i : Nat) : Agent := .thread cta0 4 (128 + i)
 
 private theorem arrival_run {P : Type} (l : Launch P) (s₀ : Config P) (a : Agent)
     (free : ∀ p, ¬ InFlight s₀.trace p) (empty : s₀.pending = []) (named : List Nat)
@@ -1445,14 +1569,14 @@ private theorem arrival_run {P : Type} (l : Launch P) (s₀ : Config P) (a : Age
         ((l.program a).segment pc).writes s₀.mem, AccessibleAt l.symm a p)
     (success : ((l.program a).segment pc).run s₀.mem = some s₀.mem)
     (next : (l.program a).next pc s₀.mem =
-      .emitGroup ⟨a, WarpSyncCut.half named cta0 1 0, .noValue⟩ [] k) :
+      .emitGroup ⟨a, WarpSyncCut.half named cta0 4 0, .noValue⟩ [] k) :
     ∃ s, Run l s₀ [.agent a, .agent a] s ∧
-      s.mem = s₀.mem ∧ s.pending = [] ∧ s.trace = s₀.trace ++ [(a, WarpSyncCut.half named cta0 1 0)] ∧
+      s.mem = s₀.mem ∧ s.pending = [] ∧ s.trace = s₀.trace ++ [(a, WarpSyncCut.half named cta0 4 0)] ∧
       s.pc a = some (.ready (k [none])) ∧ (∀ b, b ≠ a → s.pc b = s₀.pc b) := by
   let seg := (l.program a).segment pc
   have st := step.segment (l := l) (s := s₀) init rfl owner
     (fun p hp => ⟨access p hp, free p⟩) success
-  let evt : Emission := ⟨a, WarpSyncCut.half named cta0 1 0, .noValue⟩
+  let evt : Emission := ⟨a, WarpSyncCut.half named cta0 4 0, .noValue⟩
   let hist : List Occurrence := s₀.history ++ [.segment a (seg.reads s₀.mem) (seg.writes s₀.mem)]
   let t : Config P := ⟨⟨s₀.mem, hist, []⟩,
     Function.update s₀.pc a (((l.program a).next pc s₀.mem).cursor)⟩
@@ -1468,8 +1592,8 @@ private theorem arrival_run {P : Type} (l : Launch P) (s₀ : Config P) (a : Age
       · cases hold
       · simp [evt, WarpSyncCut.half, WarpSyncCut.phaseObject] at he
     · exact Fire.bump (l := l) (s := t.toMachine) a
-        ⟨WarpSyncCut.phaseObject named cta0 1, .add, 1, .atomic .cta .release⟩
-        (Counter.value l.initialCount t.trace (WarpSyncCut.phaseObject named cta0 1)) (fun _ => rfl)
+        ⟨WarpSyncCut.phaseObject named cta0 4, .add, 1, .atomic .cta .release⟩
+        (Counter.value l.initialCount t.trace (WarpSyncCut.phaseObject named cta0 4)) (fun _ => rfl)
   have st' := step.fire (l := l) (s := t) hpc
     (fun x hx => by simp only [List.mem_singleton] at hx; subst x; change a.within a; cases a <;> simp [Agent.within, Agent.rankOf, Agent.cta?]) fire
   have st₀ : step l s₀ (.agent a) t := by simpa only [empty] using st
@@ -1477,6 +1601,158 @@ private theorem arrival_run {P : Type} (l : Launch P) (s₀ : Config P) (a : Age
   · simp [Machine.trace, hist, Occurrence.event?, evt]
   · simp
   · intro b hb; simp [t, hb]
+private theorem no_wait (q : Scale.Cursor) (a : Agent) (args : List Argument)
+    (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (hw : q.names.lookup MemCut.ranksName = none)
+    (hp : intAt (q.frame (σ2 [])) `responsible_rank = some 1)
+    (hm : matchesHead args = Bool.true) :
+    ∃ e, q.resolveWait a .ge args layout = .error e := by
+  have peer : scaleArg? args `peer 2 = some (.ident `responsible_rank) := by
+    unfold matchesHead at hm
+    split at hm
+    · rename_i n he; rw [he, of_decide_eq_true hm]
+    · cases hm
+  have resp : q.names.lookup `responsible_rank = some (.integer 1) := by
+    simp only [intAt, Cursor.frame] at hp
+    split at hp
+    · rename_i i hi; cases hp; exact hi
+    · cases hp
+  have arg : q.peArg (some (.ident `responsible_rank)) = .ok (some 1) := by
+    simp [Cursor.peArg, Params.valueNames, Params.attributeBase, Expr.eval, resp, Cursor.frame,
+      pure, Except.pure, bind, Except.bind]
+  have no (b : Addr) : MemCut.peer a q.names b (some 1) =
+      .error "peer access needs the world size" := by
+    simp [MemCut.peer, MemCut.ranksOf, hw, bind, Except.bind, pure, Except.pure]
+  unfold Cursor.resolveWait
+  simp only [peer, arg, bind, Except.bind, no]
+  repeat' split
+  all_goals exact ⟨_, rfl⟩
+
+private theorem fails_check (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Scale.Cursor)
+    (hp : p.terminal = none) (f : Expr.Frame) (ss : List Statement) (args : List Argument)
+    (hw : f.names.lookup MemCut.ranksName = none)
+    (hr : intAt f `responsible_rank = some 1)
+    (hm : matchesHead args = Bool.true) :
+    ∃ e, checkWithPhase slot ctx layout p (.invoke `T.wait_ge args :: ss) f = .error e := by
+  obtain ⟨e, refuse⟩ := no_wait (Cursor.start f ss p.signals) ctx.agent args layout hw hr hm
+  refine ⟨e, ?_⟩
+  unfold checkWithPhase
+  rw [cutInWithPhase]
+  simp only [Nested.resume, hp]
+  split
+  · rename_i _ _ _ _ _ hu
+    simp [Unroll.unitHead?] at hu
+  · simp only [UnifiedLaunch.cutAfterWith, Cursor.rest]
+    have hdrop : (Statement.invoke `T.wait_ge args :: ss).dropWhile (fun s => !Cursor.site p.signals s) =
+        Statement.invoke `T.wait_ge args :: ss := by simp [Cursor.site]
+    rw [hdrop]
+    change (fun _ => ()) <$> (Cursor.start f ss p.signals).resolveWait ctx.agent .ge args layout = _
+    rw [refuse]; rfl
+
+private theorem replay_rejected (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (p : Scale.Cursor)
+    (hp : p.terminal = none) (lib : Ops.Library) (n : Nat) (f g : Expr.Frame)
+    (ss : List Statement) (h : untilHead ctx n f ss = some g)
+    (fuel : Nat) (breakK contK : Option Walk) (after : List Statement) (K : Walk) :
+    ∃ e, (CursorWhile.walkL ctx [`channel_head_idx] (checkWithPhase slot ctx layout p)
+      lib fuel breakK contK ss after K).run f = .error e := by
+  let sig := [`channel_head_idx]
+  let chk := checkWithPhase slot ctx layout p
+  induction n generalizing f ss fuel breakK contK after K with
+  | zero => simp [untilHead] at h
+  | succ n ih =>
+    cases ss with
+    | nil => simp [untilHead] at h
+    | cons s ss =>
+      rw [untilHead] at h
+      unfold nextHead at h
+      unfold CursorWhile.walkL at *
+      rw [CursorWhile.walkLWith]
+      split at h
+      · split at h
+        · rename_i fn args hs
+          split at h
+          · rename_i he
+            obtain ⟨rfl, hm, _, hw, hr⟩ := he
+            obtain ⟨e, err⟩ := fails_check slot ctx layout p hp f (ss ++ after) args
+              (Option.isNone_iff_eq_none.mp hw) hr hm
+            exact ⟨e, by simp [CursorWhile.walkSWith, Unroll.stop, Cursor.site, Walk.leaf, err]⟩
+          · cases h
+        · cases h
+      · rename_i hn
+        simp only [Bool.not_eq_true] at hn
+        split at h
+        · rename_i hc
+          split at h
+          · rename_i c y z
+            have arms : (CursorWhile.hasStopOrCtrl sig y || CursorWhile.hasStopOrCtrl sig z) =
+                Bool.true := by
+              simp only [sig, CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
+                CursorWhile.isLoopCtrl, hn, Bool.false_or, Bool.or_false] at hc ⊢
+              exact hc
+            unfold sig at arms
+            split at h
+            · rename_i b he
+              simp only [CursorWhile.walkSWith, hn, arms, Bool.false_eq_true, ↓reduceIte,
+                Walk.cond, he, bind, Except.bind]
+              cases b <;> simp at h ⊢
+              · cases z with
+                | nil => rw [CursorWhile.walkLWith]; exact ih _ _ h _ _ _ _ _
+                | cons => exact ih _ _ (by simpa using h) _ _ _ _ _
+              · cases y with
+                | nil => rw [CursorWhile.walkLWith]; exact ih _ _ h _ _ _ _ _
+                | cons => exact ih _ _ (by simpa using h) _ _ _ _ _
+            · cases h
+          · rename_i c body
+            have loop : CursorWhile.hasStopOrCtrl [`channel_head_idx] body = Bool.true := by
+              simp only [CursorWhile.hasStopOrCtrl, Macro.anyNestedList, Macro.anyNested,
+                CursorWhile.isLoopCtrl, hn, Bool.false_or, Bool.or_false] at hc ⊢
+              exact hc
+            split at h
+            · rename_i he
+              simp only [CursorWhile.walkSWith, loop, ↓reduceIte]
+              cases fuel with
+              | zero => exact ⟨CursorWhile.fuelRefusal, by simp [CursorWhile.walkWhile, Walk.cond, he, bind, Except.bind, Walk.fail]⟩
+              | succ fuel =>
+                simp only [CursorWhile.walkWhile, Walk.cond, he, bind, Except.bind]
+                exact ih _ _ h _ _ _ _ _
+            · cases h
+          · cases h
+        · rename_i hc
+          simp only [Bool.not_eq_true] at hc
+          split at h
+          · rename_i hs
+            cases he : calcStep ctx f s with
+            | error e => simp [he, Except.toOption] at h
+            | ok u =>
+              simp [he, Except.toOption] at h
+              have eq (rest : Walk) :
+                  CursorWhile.walkSWith ctx sig chk lib (CursorWhile.walkWhile ctx sig chk lib fuel)
+                    breakK contK s (ss ++ after) rest = Walk.seq (stmtFx ctx s lib) rest := by
+                cases s <;> try contradiction
+                simp [sig, CursorWhile.walkSWith, hn, hc]
+              unfold chk sig at eq
+              rw [eq]
+              simp only [Walk.seq, calcStep_eq ctx lib s f hs, he, bind, Except.bind]
+              exact ih _ _ h _ _ _ _ _
+          · cases h
+
+private theorem after_acquire (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
+    (layout : Addr → Option Frontend.SignalRegion.Reading) (fuel : Nat) (lib : Ops.Library)
+    (g : Expr.Frame) (tail : List Statement) (cert : checkReturn ctx g tail = Bool.true) :
+    ((programWithPhase slot ctx layout fuel lib).segment (.ok (resumed g tail))).run g.memory = none := by
+  unfold checkReturn at cert
+  obtain ⟨u, he⟩ := Option.isSome_iff_exists.mp cert
+  let q := resumed g tail
+  obtain ⟨e, err⟩ := replay_rejected slot ctx layout q rfl lib 25 (q.frame g.memory) u q.todo he
+    fuel none none [] (.leaf (checkWithPhase slot ctx layout q []) [])
+  change ((Prod.fst <$> (walkWithPhase slot ctx layout fuel q lib).run
+    (q.frame g.memory)).toOption.map (·.memory)) = none
+  have hn : q.pending = none := rfl
+  have hs : q.signals = [`channel_head_idx] := rfl
+  simp only [walkWithPhase, hn, hs, LocalWord.writeback, Walk.seq, Fx.ok, bind, Except.bind, err]
+  rfl
 
 private theorem join {P : Type} {l : Launch P} {u v w : Config P} {xs ys : Schedule}
     (h : Run l u xs v) (k : Run l v ys w) : Run l u (xs ++ ys) w := by
@@ -1484,29 +1760,29 @@ private theorem join {P : Type} {l : Launch P} {u v w : Config P} {xs ys : Sched
   | nil => exact k
   | cons a _ ih => exact .cons a (ih k)
 
-
 private abbrev SenderPC := Except String Scale.Cursor
 
 private noncomputable def exchange (p : Program) (fuel : Nat) (plan : Ops.FillPlan)
     (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (threads : Agent → Option ScaleArgs) :=
-  bindLaunch threads (sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) threads
-    (outerOf p) (bodyOf p) [] none slot)
+  bindLaunch threads (sharedExchangeRewrittenLaunchAt 0 fuel plan env (inputMem Bool.false) threads
+    (outerOf p) (bodyOf p) [`channel_head_idx] none slot)
 
-private def AtAcquire (named : List Nat) (s : Config SenderPC) (i : Nat) : Prop :=
+private def AtAcquire (l : Launch SenderPC) (named : List Nat) (s : Config SenderPC) (i : Nat) : Prop :=
   ∃ k, s.pc (sender i) =
-    some (.waiting ⟨sender i, WarpSyncCut.half named cta0 1 1, .noValue⟩ [] k)
+    some (.waiting ⟨sender i, WarpSyncCut.half named cta0 4 1, .noValue⟩ [] k) ∧
+      (i = 0 → ((l.program (sender i)).segment (k [none])).run (inputMem Bool.false) = none)
 
 private theorem sender_turn (p : Program) (i : Nat) (hi : i < 32)
-    (h : senderCheck p (32 + i) = Bool.true) (fuel : Nat) (plan : Ops.FillPlan)
+    (h : senderCheck p (128 + i) = Bool.true) (fuel : Nat) (plan : Ops.FillPlan)
     (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) (threads : Agent → Option ScaleArgs)
-    (mem : threads (sender i) = some (entryArgs p (32 + i))) (s₀ : Config SenderPC) :
+    (mem : threads (sender i) = some (senderInput p (128 + i))) (s₀ : Config SenderPC) :
     let l := exchange p fuel plan env slot threads
-    s₀.pc (sender i) = (l.initial (σ2 [])).pc (sender i) → s₀.mem = σ2 [] →
+    s₀.pc (sender i) = (l.initial (inputMem Bool.false)).pc (sender i) → s₀.mem = inputMem Bool.false →
     s₀.pending = [] → (∀ b, ¬ InFlight s₀.trace b) →
     ∃ s, Run l s₀ [.agent (sender i), .agent (sender i), .agent (sender i)] s ∧
-      s.mem = σ2 [] ∧ s.pending = [] ∧
-      s.trace = s₀.trace ++ [(sender i, WarpSyncCut.half slot.named cta0 1 0)] ∧
-      AtAcquire slot.named s i ∧ (∀ b, b ≠ sender i → s.pc b = s₀.pc b) := by
+      s.mem = inputMem Bool.false ∧ s.pending = [] ∧
+      s.trace = s₀.trace ++ [(sender i, WarpSyncCut.half slot.named cta0 4 0)] ∧
+      AtAcquire l slot.named s i ∧ (∀ b, b ≠ sender i → s.pc b = s₀.pc b) := by
   intro l same hmem hemp free
   unfold senderCheck prepared at h
   dsimp only at h
@@ -1525,21 +1801,21 @@ private theorem sender_turn (p : Program) (i : Nat) (hi : i < 32)
   split at h
   · cases h
   rename_i g tail hpref
-  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.isEmpty_iff] at h
-  obtain ⟨⟨⟨hn, hs⟩, ht⟩, hc⟩ := h
+  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨hn, hs⟩, ht⟩, hc⟩, post⟩ := h
   split at hc
   case h_2 => cases hc
   rename_i hw hk
-  let a := entryArgs p (32 + i)
+  let a := senderInput p (128 + i)
   let pc := q.bindConsts a.boundConsts
   let ctx := (Nested.entry allocs a).worker
   let lib := Ops.threadLibraryAt a.worker.mode a.worker.support a.worker.rounding plan
   have ident : a.threadAgent = (sender i) := by
-    simp [a, entryArgs, mkArgs, ScaleArgs.threadAgent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx,
+    simp [a, senderInput, mkArgs, ScaleArgs.threadAgent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx,
       Scale.warpSize, sender, cta0]
     omega
   have self : threads a.threadAgent = some a := by rw [ident]; exact mem
-  have init : (l.initial (σ2 [])).pc (sender i) = some (.ready (.ok pc)) := by
+  have init : (l.initial (inputMem Bool.false)).pc (sender i) = some (.ready (.ok pc)) := by
     rw [← ident]
     simp only [Launch.initial, l, exchange, bindLaunch_start threads _ self,
       sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt, he, hu]
@@ -1550,38 +1826,38 @@ private theorem sender_turn (p : Program) (i : Nat) (hi : i < 32)
     unfold l exchange
     rw [bindLaunch_program, ← ident, sharedExchangeRewrittenLaunchAt_program hb self]
   have ha : ctx.agent = (sender i) := by
-    cases allocs <;> simp [ctx, Nested.entry, a, entryArgs, mkArgs, ScaleArgs.worker,
+    cases allocs <;> simp [ctx, Nested.entry, a, senderInput, mkArgs, ScaleArgs.worker,
       ScaleArgs.execContext, Worker.agent, ScaleArgs.warpIdx, ScaleArgs.linearThreadIdx,
       Scale.warpSize, sender, cta0] <;> omega
   obtain ⟨hz, ⟨run, rd, wr⟩, nxt⟩ := reaches_warp ctx slot a.signalRegion fuel lib l.symm pc
     g tail ha hn hs ht hw hk (by rw [ha, ← ident]; exact hpref)
-  have access : ∀ b ∈ ((l.program (sender i)).segment (.ok pc)).reads (σ2 []) ∪
-      ((l.program (sender i)).segment (.ok pc)).writes (σ2 []), AccessibleAt l.symm (sender i) b := by
+  have access : ∀ b ∈ ((l.program (sender i)).segment (.ok pc)).reads (inputMem Bool.false) ∪
+      ((l.program (sender i)).segment (.ok pc)).writes (inputMem Bool.false), AccessibleAt l.symm (sender i) b := by
     rw [prog, ← ha]
     intro b hmem
-    change b ∈ (walkWithPhase slot ctx a.signalRegion fuel pc lib).reads (pc.frame (σ2 [])) ∪
-      (walkWithPhase slot ctx a.signalRegion fuel pc lib).writes (pc.frame (σ2 [])) at hmem
+    change b ∈ (walkWithPhase slot ctx a.signalRegion fuel pc lib).reads (pc.frame (inputMem Bool.false)) ∪
+      (walkWithPhase slot ctx a.signalRegion fuel pc lib).writes (pc.frame (inputMem Bool.false)) at hmem
     rw [rd, Set.empty_union] at hmem
     exact wr b hmem
-  have succ : ((l.program (sender i)).segment (.ok pc)).run (σ2 []) = some g.memory := by
+  have succ : ((l.program (sender i)).segment (.ok pc)).run (inputMem Bool.false) = some g.memory := by
     rw [prog]
     change ((Prod.fst <$> (walkWithPhase slot ctx a.signalRegion fuel pc lib).run
-      (pc.frame (σ2 []))).toOption.map (·.memory)) = _
+      (pc.frame (inputMem Bool.false))).toOption.map (·.memory)) = _
     rw [run]; rfl
   obtain ⟨s, hr, hsm, hsp, tr, hc, other⟩ := arrival_run l s₀ (sender i) free hemp slot.named (.ok pc)
-    (fun _ => .ok ((Cursor.start g tail []).warpBarrierNext syncWarpStmt 0))
+    (fun _ => .ok ((Cursor.start g tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 0))
     (same.trans init) (by rw [prog]; exact ha) (by rw [hmem]; exact access)
     (by rw [hmem, succ, hz]) (by rw [hmem, prog]; exact nxt)
-  let q' := (Cursor.start g tail []).warpBarrierNext syncWarpStmt 0
-  have res : (Cursor.start (q'.frame s.mem) tail []).resolveWarpBarrier slot.named
+  let q' := (Cursor.start g tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 0
+  have res : (Cursor.start (q'.frame s.mem) tail [`channel_head_idx]).resolveWarpBarrier slot.named
       syncWarpStmt ctx.agent =
-      .ok (.emitGroup ⟨(sender i), WarpSyncCut.half slot.named cta0 1 1, .noValue⟩ []
-        fun _ => .ok ((Cursor.start (q'.frame s.mem) tail []).warpBarrierNext syncWarpStmt 1)) := by
+      .ok (.emitGroup ⟨(sender i), WarpSyncCut.half slot.named cta0 4 1, .noValue⟩ []
+        fun _ => .ok ((Cursor.start (q'.frame s.mem) tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 1)) := by
     rw [ha]
     exact Cursor.resolveWarpBarrier_spec _ _ _ (threads := 768) hw (by rfl) (by decide) (by decide)
   have nxt' : (l.program (sender i)).next (.ok q') s.mem =
-      .emitGroup ⟨(sender i), WarpSyncCut.half slot.named cta0 1 1, .noValue⟩ []
-        (fun _ => .ok ((Cursor.start (q'.frame s.mem) tail []).warpBarrierNext syncWarpStmt 1)) := by
+      .emitGroup ⟨(sender i), WarpSyncCut.half slot.named cta0 4 1, .noValue⟩ []
+        (fun _ => .ok ((Cursor.start (q'.frame s.mem) tail [`channel_head_idx]).warpBarrierNext syncWarpStmt 1)) := by
     rw [prog]
     exact programWithPhase_next_sync_warp (ss := tail) rfl rfl rfl res
   let seg := (l.program (sender i)).segment (.ok q')
@@ -1594,17 +1870,24 @@ private theorem sender_turn (p : Program) (i : Nat) (hi : i < 32)
     (fun b hb => by simp [empty.2.1, empty.2.2] at hb) empty.1
   refine ⟨_, join hr (.cons st (.nil _)), hsm.trans hmem, hsp, ?_, ?_, ?_⟩
   · simpa [Machine.trace, Occurrence.event?] using tr
-  · simp [AtAcquire, nxt', Next.cursor]
+  · unfold AtAcquire
+    simp only [Function.update_self, nxt', Next.cursor, Option.some.injEq, Dist.Cursor.waiting.injEq]
+    refine ⟨_, ⟨trivial, trivial, rfl⟩, ?_⟩
+    intro hi
+    subst i
+    have cert : checkReturn ctx g tail = Bool.true := by simpa [ctx, a] using post
+    rw [prog]
+    exact hz ▸ after_acquire slot ctx a.signalRegion fuel lib g tail cert
   · intro b hb; simp [hb, other b hb]
 
 
 private def senderWarp (p : Program) : Agent → Option ScaleArgs
-  | .thread c 1 t =>
-    if c = cta0 ∧ 32 ≤ t ∧ t < 64 then some (entryArgs p t) else none
+  | .thread c 4 t =>
+    if c = cta0 ∧ 128 ≤ t ∧ t < 160 then some (senderInput p t) else none
   | _ => none
 
 private def warpCheck (p : Program) : Bool :=
-  (List.range 32).all fun i => senderCheck p (32 + i)
+  (List.range 32).all fun i => senderCheck p (128 + i)
 
 #guard warpCheck k25Norm
 #guard warpCheck k26Norm
@@ -1615,7 +1898,7 @@ private def turns : Nat → Schedule
 
 private def arrivals (named : List Nat) : Nat → Trace
   | 0 => []
-  | n+1 => arrivals named n ++ [(sender n, WarpSyncCut.half named cta0 1 0)]
+  | n+1 => arrivals named n ++ [(sender n, WarpSyncCut.half named cta0 4 0)]
 
 private theorem no_pending (named : List Nat) (n : Nat) (p : Addr) :
     ¬ InFlight (arrivals named n) p := by
@@ -1629,8 +1912,8 @@ private theorem no_pending (named : List Nat) (n : Nat) (p : Addr) :
   omega
 
 private theorem phase_count {P : Type} (l : Launch P) (named : List Nat)
-    (hi : l.initialCount (WarpSyncCut.phaseObject named cta0 1) = 0) (n : Nat) :
-    Counter.value l.initialCount (arrivals named n) (WarpSyncCut.phaseObject named cta0 1) = n := by
+    (hi : l.initialCount (WarpSyncCut.phaseObject named cta0 4) = 0) (n : Nat) :
+    Counter.value l.initialCount (arrivals named n) (WarpSyncCut.phaseObject named cta0 4) = n := by
   induction n with
   | zero => exact hi
   | succ n ih =>
@@ -1643,15 +1926,15 @@ private theorem run_senders (p : Program) (h : warpCheck p = Bool.true)
     (fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot)
     (n : Nat) (hn : n ≤ 32) :
     let l := exchange p fuel plan env slot (senderWarp p)
-    ∃ s, Run l (l.initial (σ2 [])) (turns n) s ∧ s.mem = σ2 [] ∧ s.pending = [] ∧
-      s.trace = arrivals slot.named n ∧ (∀ i, i < n → AtAcquire slot.named s i) ∧
-      (∀ i, n ≤ i → s.pc (sender i) = (l.initial (σ2 [])).pc (sender i)) := by
+    ∃ s, Run l (l.initial (inputMem Bool.false)) (turns n) s ∧ s.mem = inputMem Bool.false ∧ s.pending = [] ∧
+      s.trace = arrivals slot.named n ∧ (∀ i, i < n → AtAcquire l slot.named s i) ∧
+      (∀ i, n ≤ i → s.pc (sender i) = (l.initial (inputMem Bool.false)).pc (sender i)) := by
   intro l
   induction n with
   | zero => exact ⟨_, .nil _, rfl, rfl, rfl, fun _ hi => by omega, fun _ _ => rfl⟩
   | succ n ih =>
     obtain ⟨s, run, mem, pending, tr, waits, same⟩ := ih (by omega)
-    have cert : senderCheck p (32 + n) = Bool.true :=
+    have cert : senderCheck p (128 + n) = Bool.true :=
       List.all_eq_true.mp h n (List.mem_range.mpr (by omega))
     obtain ⟨t, stepN, mem', pending', tr', waited, others⟩ :=
       sender_turn p n (by omega) cert fuel plan env slot (senderWarp p)
@@ -1671,12 +1954,12 @@ private theorem run_senders (p : Program) (h : warpCheck p = Bool.true)
 
 
 private theorem return_first (l : Launch SenderPC) (named : List Nat) (s : Config SenderPC)
-    (empty : s.pending = []) (waits : AtAcquire named s 0)
-    (count : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named cta0 1) = 32) :
+    (empty : s.pending = []) (mem : s.mem = inputMem Bool.false) (waits : AtAcquire l named s 0)
+    (count : Counter.value l.initialCount s.trace (WarpSyncCut.phaseObject named cta0 4) = 32) :
     ∃ t, step l s (.agent (sender 0)) t ∧
-      t.trace = s.trace ++ [(sender 0, WarpSyncCut.half named cta0 1 1)] := by
-  obtain ⟨k, pc⟩ := waits
-  let e : Emission := ⟨sender 0, WarpSyncCut.half named cta0 1 1, .noValue⟩
+      t.trace = s.trace ++ [(sender 0, WarpSyncCut.half named cta0 4 1)] ∧ Fault l t := by
+  obtain ⟨k, pc, dead⟩ := waits
+  let e : Emission := ⟨sender 0, WarpSyncCut.half named cta0 4 1, .noValue⟩
   have ret : FireGroup l (sender 0) s.toMachine [e]
       { s.toMachine with history := s.history ++ [.issued (sender 0) e] } [none] := by
     refine FireGroup.cons ?_ ?_ ?_ ?_ (FireGroup.nil _)
@@ -1686,58 +1969,128 @@ private theorem return_first (l : Launch SenderPC) (named : List Nat) (s : Confi
       · rw [empty] at hold; cases hold
       · simp [e, WarpSyncCut.half, WarpSyncCut.phaseObject] at he
     · exact Fire.wait (l := l) (s := s.toMachine) (sender 0)
-        (WarpSyncCut.phaseObject named cta0 1) .ge 32 (.atomic .cta .acquire) 32
+        (WarpSyncCut.phaseObject named cta0 4) .ge 32 (.atomic .cta .acquire) 32
         (congrArg some count) (Nat.le_refl 32)
   refine ⟨_, step.fire pc (fun x hx => by simp only [List.mem_singleton] at hx; subst x; rfl)
-    ret, ?_⟩
-  simp [Machine.trace, Occurrence.event?, e]
+    ret, ?_, ?_⟩
+  · simp [Machine.trace, Occurrence.event?, e]
+  · refine .inl ⟨sender 0, .ready (k [none]), by simp, ?_, trivial⟩
+    rintro ⟨_, st⟩
+    cases st with
+    | segment hat code _ _ hrun =>
+      simp only [Function.update_self, Option.some.injEq, Dist.Cursor.ready.injEq] at hat
+      subst_vars
+      simp only [mem, dead rfl] at hrun
+      cases hrun
+    | fire hat => simp at hat
 
 /-- UNSIGNED. The K25 and K26 bound sender fixtures (guards above) start at
-the generated cursor. On CTA 0, threads 32 through 63 run their own prefixes
-and each fires a release before waiting. At 31 arrivals thread 32 cannot
+the generated cursor. On CTA 0, threads 128 through 159 run their own prefixes
+and each fires a release before waiting. At 31 arrivals thread 128 cannot
 return. The 32nd arrival enables its actual acquire. Only the first warp
-barrier of warp 1 is covered. The executable guards check the prefix premise.
+barrier of warp 4 fires. The returned sender's next segment faults before
+its named barrier. With zero fuel the walk can already fail at the loop.
+The executable guards check the prefix premise on both generated programs.
 Binding does not check allocation against fixed names or establish equality
 to syntax substitution. -/
 theorem exchange_sender_arrives (p : Program) (h : warpCheck p = Bool.true)
     (fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) :
     let l := exchange p fuel plan env slot (senderWarp p)
-    l.initialCount (WarpSyncCut.phaseObject slot.named cta0 1) = 0 →
-    ∃ s t u, Run l (l.initial (σ2 [])) (turns 31) s ∧
-      s.trace = arrivals slot.named 31 ∧ AtAcquire slot.named s 0 ∧
+    l.initialCount (WarpSyncCut.phaseObject slot.named cta0 4) = 0 →
+    ∃ s t u, Run l (l.initial (inputMem Bool.false)) (turns 31) s ∧
+      s.trace = arrivals slot.named 31 ∧ AtAcquire l slot.named s 0 ∧
       (¬ ∃ v, step l s (.agent (sender 0)) v) ∧
       Run l s [.agent (sender 31), .agent (sender 31), .agent (sender 31)] t ∧
       t.trace = arrivals slot.named 32 ∧ step l t (.agent (sender 0)) u ∧
-      Run l (l.initial (σ2 [])) (turns 32 ++ [.agent (sender 0)]) u ∧
-      u.trace = arrivals slot.named 32 ++ [(sender 0, WarpSyncCut.half slot.named cta0 1 1)] := by
+      Run l (l.initial (inputMem Bool.false)) (turns 32 ++ [.agent (sender 0)]) u ∧
+      u.trace = arrivals slot.named 32 ++ [(sender 0, WarpSyncCut.half slot.named cta0 4 1)] ∧ Fault l u := by
   intro l zero
   obtain ⟨s, run, mem, empty, tr, waits, same⟩ :=
     run_senders p h fuel plan env slot 31 (by decide)
   have w := waits 0 (by decide)
   have blocked : ¬ ∃ v, step l s (.agent (sender 0)) v := by
-    obtain ⟨k, pc⟩ := w
-    exact sharedExchange_barrier_blocks_before_quorum (l := l) (r := 0) (w := 1)
-      (c := cta0) (lane := 32) (named := slot.named) pc
+    obtain ⟨k, pc, _⟩ := w
+    exact sharedExchange_barrier_blocks_before_quorum (l := l) (r := 0) (w := 4)
+      (c := cta0) (lane := 128) (named := slot.named) pc
       (by rw [tr, phase_count _ _ zero]; decide)
-  have cert : senderCheck p (32 + 31) = Bool.true :=
+  have cert : senderCheck p (128 + 31) = Bool.true :=
     List.all_eq_true.mp h 31 (List.mem_range.mpr (by decide))
-  obtain ⟨t, last, _, hemp, tr', _, other⟩ :=
+  obtain ⟨t, last, hmem, hemp, tr', _, other⟩ :=
     sender_turn p 31 (by decide) cert fuel plan env slot (senderWarp p) (by simp [senderWarp, sender])
       s (same 31 le_rfl) mem empty (by rw [tr]; exact no_pending _ _)
   have tr32 : t.trace = arrivals slot.named 32 := by rw [tr', tr]; rfl
-  have wt : AtAcquire slot.named t 0 := by
+  have wt : AtAcquire l slot.named t 0 := by
     unfold AtAcquire
     rw [other _ (by simp [sender])]
     exact w
-  obtain ⟨u, fire, final⟩ := return_first l slot.named t hemp wt (by rw [tr32, phase_count _ _ zero])
+  obtain ⟨u, fire, final, fault⟩ := return_first l slot.named t hemp hmem wt (by rw [tr32, phase_count _ _ zero])
   exact ⟨s, t, u, run, tr, w, blocked, last, tr32, fire, join (join run last)
-    (.cons fire (.nil _)), by rw [final, tr32]⟩
+    (.cons fire (.nil _)), by rw [final, tr32], fault⟩
+
+open private wordAt from VeriTile.TileLang.Scale.Cursor
+
+/-- UNSIGNED. For the elected sender's quoted wait arguments and its
+observed bindings, even a valid signal and peer cannot supply missing
+world-size metadata. This is a resolver result, not a scheduler fault. -/
+theorem exchange_sender_wait_refusal (q : Scale.Cursor) (a : Agent) (layout : Addr → Option Frontend.SignalRegion.Reading)
+    (hs : q.signals = [`channel_head_idx])
+    (hw : q.names.lookup MemCut.ranksName = none)
+    (hp : q.names.lookup `responsible_rank = some (.integer 1))
+    (hc : q.names.lookup `responsible_channel = some (.integer 0))
+    (hr : q.names.lookup `rank = some (.integer 0))
+    (ht : q.names.lookup WaitCut.thresholdName = some (.integer (-250)))
+    (hb : q.names.lookup `channel_head_idx = some (.region headRegion)) :
+    q.resolveWait a .ge headArgs layout = .error "peer access needs the world size" := by
+  have word : wordAt q (.index `channel_head_idx
+      [.atIndex (.ident `responsible_channel), .atIndex (.ident `rank)]) =
+      .ok {headRegion with axes := []} := by
+    simp [wordAt, hs, hb, Params.indicesNames, Params.valueNames,
+      Params.attributeBase, Expr.subscripts, Expr.eval, Cursor.frame, hc, hr, bind, Except.bind,
+      pure, Except.pure]
+    rfl
+  have peer : q.peArg (some (.ident `responsible_rank)) = .ok (some 1) := by
+    simp [Cursor.peArg, Params.valueNames, Params.attributeBase, Expr.eval, hp, Cursor.frame, pure, Except.pure, bind, Except.bind]
+  have threshold : WaitCut.threshold .ge (-250) = .ok (.ge, 0) := by rfl
+  have no : MemCut.peer a q.names headRegion.base (some 1) =
+      .error "peer access needs the world size" := by
+    simp [MemCut.peer, MemCut.ranksOf, hw, bind, Except.bind, pure, Except.pure]
+  have strings : ∃ sc sem, WaitCut.strings q.names .ge none none = .ok (sc,sem) := by
+    unfold WaitCut.strings
+    cases MemCut.sourceOf q.names <;> cases WaitCut.a6 q.names <;> simp
+  obtain ⟨sc, sem, hstr⟩ := strings
+  simp [Cursor.resolveWait, headArgs, scaleArg?, Params.valueNames, Params.attributeBase, hstr,
+    Expr.eval, Cursor.frame, ht, threshold, word, peer, no, bind, Except.bind, pure, Except.pure]
+  rfl
+private def electedCheck (p : Program) (routed : Bool) : Bool := Id.run do
+  let a := senderInput p 128
+  let m := inputMem routed
+  let .ok (allocs, code) := prepared p | return Bool.false
+  let b := Nested.entry allocs a
+  let .ok q := sharedExchangeStartAt 0 b m code [`channel_head_idx] none | return Bool.false
+  let pc := q.bindConsts a.boundConsts
+  let some (g, ls) := toWarp a.threadAgent 16 (pc.frame m) pc.todo [] | return Bool.false
+  -- Check the exact diagnostic inputs in both routing controls. Only the
+  -- all-false instance has a Dist.Run proof above.
+  let start := Cursor.start g ls pc.signals
+  let bump := start.warpBarrierNext syncWarpStmt 0
+  let next := (Cursor.start (bump.frame g.memory) ls pc.signals).warpBarrierNext syncWarpStmt 1
+  let some f := untilHead b.worker 25 (next.frame g.memory) next.todo | return Bool.false
+  let some (.region v) := f.names.lookup `channel_head_idx | return Bool.false
+  return pc.signals == [`channel_head_idx] && v == headRegion &&
+    intAt f `num_ranks == some 8 && intAt f `num_threads_per_rank == some 96 &&
+    intAt f `responsible_rank == some 1 && intAt f `responsible_channel == some 0 &&
+    intAt f `rank == some 0 && intAt f WaitCut.thresholdName == some (-250) &&
+    (f.names.lookup MemCut.ranksName).isNone
+
+#guard electedCheck k25Norm Bool.false && electedCheck k25Norm Bool.true
+#guard electedCheck k26Norm Bool.false && electedCheck k26Norm Bool.true
 
 end
 
 /-! ## Axiom audit -/
 
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_sender_arrives
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_sender_wait_refusal
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_entry_fault
 
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_10_exchange
