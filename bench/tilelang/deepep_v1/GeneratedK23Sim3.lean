@@ -588,4 +588,21 @@ theorem genK23S3_ex {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E
 
 end Ex
 
+/-! ## 5. The side condition of `k23S2_shfl_store` -/
+
+/-- A channel's count is at most the number of tokens, so it is below `2^31` under `K23Sizes`. -/
+theorem k23S3_chCount_le (N C T : Nat) (σ : DistState) (s d c : Nat) : k23IChCount N C T σ s d c ≤ T := by
+  unfold k23IChCount
+  calc _ ≤ ∑ _t ∈ Finset.Ico (MemoryRoutedK23K25.k23TokenStart C T c) (MemoryRoutedK23K25.k23TokenEnd C T c), 1 :=
+        Finset.sum_le_sum fun _ _ => by split <;> omega
+    _ = MemoryRoutedK23K25.k23TokenEnd C T c - MemoryRoutedK23K25.k23TokenStart C T c := by simp
+    _ ≤ T := by unfold MemoryRoutedK23K25.k23TokenEnd; omega
+
+/-- CANDIDATE. **`k23S2_shfl_store` with its side condition `hT` derived** from `K23Sizes`. -/
+theorem k23S3_shfl_store {N E C A T : Nat} (hS : K23Sizes N E C A T) {σ : DistState} (h : K23S2Shfl N C T σ)
+    {s d c : Nat} (hs : s < N) (hd : d < N) (hc : c < C) :
+    ∃ z, (σ.cell (exA s (d + 1) (32 * (c % 4)) (c / 4))).readAs .int = some z ∧
+      nw (nw z) = ((k23IChCount N C T σ s d c : Nat) : Int) :=
+  k23S2_shfl_store h hs hd hc (lt_of_le_of_lt (k23S3_chCount_le N C T σ s d c) hS.2.2.2.2.2)
+
 end VeriTile.Bench.DeepEP.GeneratedK23
