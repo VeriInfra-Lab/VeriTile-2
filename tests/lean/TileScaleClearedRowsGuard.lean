@@ -1,3 +1,4 @@
+import VeriTile.Dist.Judgment
 import VeriTile.TileLang.Scale.UnifiedLaunch
 import VeriTile.TileLang.Scale.WarpShuffleShared
 import VeriTile.TileLang.Scale.NamedSyncCut
@@ -993,7 +994,142 @@ private theorem exchangeBarrierSteps (p : Program) : ExchangeBarrierSteps p := b
 theorem k25_3_10_exchange : ExchangeBarrierSteps k25Norm := exchangeBarrierSteps _
 theorem k26_3_9_exchange : ExchangeBarrierSteps k26Norm := exchangeBarrierSteps _
 
+/-! ## #2804. The first segment of the exchange fixtures
+
+The clean cut checks above do not imply reachability. On the existing two-rank
+fixtures, the common prefix stops before the sender/receiver split. Check the
+actual generated cursor, including the occurrence writes, without supplying
+a PC, a continuation, or a host binding. -/
+section
+open WarpShuffleShared
+
+private def scalarPrefix : Statement → Bool
+  | .assign _ (.integer _) | .assign _ (.binary ..) => Bool.true
+  | _ => Bool.false
+
+private def unboundThreads (f : Expr.Frame) : List Statement → Bool
+  | [] => Bool.false
+  | s :: ss =>
+    if scalarPrefix s && !Unroll.stop [] s && !CursorWhile.hasStopOrCtrl [] [s] then
+      match Expr.step f s with
+      | .error e => e == "unbound name num_threads_per_rank"
+      | .ok g => unboundThreads g ss
+    else Bool.false
+
+private theorem prefixFails (ctx : Worker) (lib : Ops.Library)
+    (chk : List Statement → Expr.Frame → Except String Unit) (fuel : Nat) (k : Walk)
+    (ss : List Statement) (f : Expr.Frame) (h : unboundThreads f ss = Bool.true) :
+    (CursorWhile.walkL ctx [] chk lib fuel none none ss [] k).run f =
+      .error "unbound name num_threads_per_rank" := by
+  induction ss generalizing f with
+  | nil => simp [unboundThreads] at h
+  | cons s ss ih =>
+    rw [unboundThreads] at h
+    split at h
+    · rename_i he
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at he
+      obtain ⟨⟨hs, hn⟩, hc⟩ := he
+      have head (rest : Walk) :
+          (CursorWhile.walkS ctx [] chk lib fuel none none s ss rest).run f =
+            Expr.step f s >>= rest.run := by
+        cases s <;> simp only [scalarPrefix, Bool.false_eq_true] at hs
+        case assign d v =>
+          cases v <;> simp only [Bool.false_eq_true] at hs
+          all_goals
+            simp only [CursorWhile.walkS, CursorWhile.walkSWith, hn, hc, Bool.false_eq_true,
+              ↓reduceIte, Walk.seq]
+            cases d <;> rfl
+      unfold CursorWhile.walkL
+      rw [CursorWhile.walkLWith, List.append_nil]
+      unfold CursorWhile.walkS at head
+      rw [head]
+      cases heval : Expr.step f s with
+      | error e =>
+        rw [heval] at h
+        simp at h
+        subst e
+        rfl
+      | ok g =>
+        rw [heval] at h
+        exact ih g h
+    · cases h
+
+private def entryArgs (p : Program) (tx : Nat) := mkArgs 768 0 tx (bindersOf p)
+
+private def entryRefusal (p : Program) (tx : Nat) : Bool :=
+  match prepared p with
+  | .error _ => Bool.false
+  | .ok (allocs, code) =>
+    match UnifiedLaunch.elimContinueL code with
+    | .error _ => Bool.false
+    | .ok body =>
+      match ThreadReturn.uniformCheck body with
+      | .error _ => Bool.false
+      | .ok _ =>
+        match sharedExchangeStartAt 0 (Nested.entry allocs (entryArgs p tx)) (σ2 []) code [] none with
+        | .error _ => Bool.false
+        | .ok q => q.pending.isNone && q.signals.isEmpty && unboundThreads (q.frame (σ2 [])) q.todo
+
+-- Include the original CTA 0 thread 0 and a sender outside warp 0.
+#guard entryRefusal k25Norm 0 && entryRefusal k25Norm 32
+#guard entryRefusal k26Norm 0 && entryRefusal k26Norm 32
+
+/-- UNSIGNED. A checked scalar-prefix diagnostic on the generated start implies an
+actual fault at the initial scheduler state. The premise is evaluated above on
+each quoted program. This concerns the unbound fixture, not a host-bound kernel. -/
+theorem exchange_entry_fault (p : Program) (tx : Nat) (h : entryRefusal p tx = Bool.true)
+    (fuel : Nat) (plan : Ops.FillPlan) (env : Launch Unit) (slot : UnifiedLaunch.CutSlot) :
+    let l := sharedExchangeRewrittenLaunchAt 0 fuel plan env (σ2 []) (singleThread (entryArgs p tx))
+      (outerOf p) (bodyOf p) [] none slot
+    Run l (l.initial (σ2 [])) [] (l.initial (σ2 [])) ∧ Fault l (l.initial (σ2 [])) := by
+  intro l
+  refine ⟨.nil _, ?_⟩
+  unfold entryRefusal prepared at h
+  split at h
+  · cases h
+  rename_i allocs code hb
+  split at h
+  · cases h
+  rename_i body he
+  split at h
+  · cases h
+  rename_i u hu
+  split at h
+  · cases h
+  rename_i pc hp
+  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.isEmpty_iff] at h
+  obtain ⟨⟨hn, hs⟩, hfail⟩ := h
+  let a := entryArgs p tx
+  have self : singleThread a a.threadAgent = some a := by simp [singleThread]
+  have init : (l.initial (σ2 [])).pc a.threadAgent = some (.ready (.ok pc)) := by
+    unfold l
+    simp only [Launch.initial, sharedExchangeRewrittenLaunchAt, hb, sharedExchangeLaunchAt, he, hu]
+    rw [← Nested.entry_agent allocs a, Nested.withAllocs_entry self]
+    simp only [Option.map_some, ↓reduceIte]
+    exact congrArg (fun x => some (Dist.Cursor.ready x)) hp
+  have dead : ((l.program a.threadAgent).segment (.ok pc)).run (l.initial (σ2 [])).mem = none := by
+    unfold l
+    rw [sharedExchangeRewrittenLaunchAt_program hb self]
+    simp only [programWithPhase, Fx.segment, Walk.fx, walkWithPhase, Walk.seq, hn, hs,
+      LocalWord.writeback, Fx.ok, Launch.initial, Cursor.frame, bind, Except.bind]
+    rw [prefixFails]
+    · rfl
+    · exact hfail
+  refine .inl ⟨_, _, init, ?_, trivial⟩
+  rintro ⟨_, st⟩
+  cases st with
+  | segment hat hcode _ _ hrun =>
+    rw [init] at hat
+    cases hat
+    rw [hcode, dead] at hrun
+    cases hrun
+  | fire hat => rw [init] at hat; cases hat
+
+end
+
 /-! ## Axiom audit -/
+
+#axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.exchange_entry_fault
 
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k25_3_10_exchange
 #axiomsClean VeriTile.Tests.TileScaleClearedRowsGuard.k26_3_9_exchange
