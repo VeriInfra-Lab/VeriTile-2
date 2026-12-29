@@ -1,5 +1,5 @@
 import tests.lean.TileScaleWarpShuffleShared
-import VeriTile.Dist.Judgment
+import bench.tilelang.deepep_v1_combine.NotifyCombineContract
 
 /-!
 # K27 shared shuffle, progress on the generated scan warp
@@ -8,6 +8,8 @@ Unsigned candidate (#2804, #2597). This uses the step lemmas for #3024's M = 1
 scan fixture. Its only live agents are the 32 lanes of warp 0 in CTA 1. The
 send-head value 42 selects the nonnegative branch. No statement about the
 control CTA, any other warp or the negative-value writeback is implied.
+The pure backward scan agrees on this input. A single token cannot have
+routing position 42, as the final negative control makes explicit.
 -/
 
 namespace VeriTile.Bench.DeepEP.K27Candidate
@@ -573,5 +575,50 @@ theorem k27_scan_completed (fuel : Nat) (plan : Ops.FillPlan) (hb : BodyOK)
   exact ⟨K27InvData.sendHead_val i, fun j => last_run v h0 run j (hc.1 _), waits i hc⟩
 
 #axiomsClean k27_scan_completed
+
+open VeriTile.Bench.TileScaleDeepEPV1.NotifyRepairContract
+open VeriTile.Bench.TileScaleDeepEPV1Combine.NotifyCombineContract
+
+/-- The generated result agrees with the pure single-token backward scan, for
+both the running head and the in-place output. The input is read from memory. -/
+theorem k27_scan_matches_backward (fuel : Nat) (plan : Ops.FillPlan) (hb : BodyOK)
+    (cs : Schedule) (f : State)
+    (run : Run (scanLaunch fuel plan) ((scanLaunch fuel plan).initial scanInput) cs f)
+    (hc : Complete f) :
+    let sh := (combineNotifyViewOfState 1 1 scanInput).sendHead
+    (combineNotifyViewOfState 1 1 f.mem).sendHead = k27BackwardScan sh ∧
+    ∀ j : Fin 32, (f.mem.cell ⟨.local scanCTA j, ⟨"last_head"⟩, 0⟩).readAs .int =
+      some ((k27BackwardScanAux (fun t => sh 0 t 0) 1 le_rfl).1 : Int) := by
+  obtain ⟨head, last, _⟩ := k27_scan_completed fuel plan hb cs f run hc
+  constructor
+  · funext s t d
+    have hs : s = 0 := Subsingleton.elim _ _
+    have ht : t = 0 := Subsingleton.elim _ _
+    have hd : d = 0 := Subsingleton.elim _ _
+    subst s t d
+    change ((f.mem.cell ⟨.global 0, ⟨"send_head"⟩, 0⟩).readAs .int).getD 0 = _
+    rw [head]
+    rfl
+  · exact last
+
+/-- The value 42 is a shuffle test input. A single routed token has position
+zero, so no routing table can turn this scan-only fixture into AfterNotifyCombine. -/
+theorem k27_scan_fixture_not_afterNotify (fuel : Nat) (plan : Ops.FillPlan) (hb : BodyOK)
+    (cs : Schedule) (f : State)
+    (run : Run (scanLaunch fuel plan) ((scanLaunch fuel plan).initial scanInput) cs f)
+    (hc : Complete f) (R : MoERouting 1 1) :
+    ¬ AfterNotifyCombine R (combineNotifyViewOfState 1 1 f.mem) := by
+  rintro ⟨_, _, out⟩
+  have value : (combineNotifyViewOfState 1 1 f.mem).sendHead 0 0 0 = 42 := by
+    change ((f.mem.cell ⟨.global 0, ⟨"send_head"⟩, 0⟩).readAs .int).getD 0 = _
+    rw [(k27_scan_completed fuel plan hb cs f run hc).1]
+    rfl
+  rw [out] at value
+  change k27SendHead R 0 0 0 = 42 at value
+  simp [k27SendHead, pos_zero, k27Sentinel, count] at value
+  split at value <;> omega
+
+#axiomsClean k27_scan_matches_backward
+#axiomsClean k27_scan_fixture_not_afterNotify
 
 end VeriTile.Bench.DeepEP.K27Candidate
