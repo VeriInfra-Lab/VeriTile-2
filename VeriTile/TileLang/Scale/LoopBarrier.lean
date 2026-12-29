@@ -105,6 +105,13 @@ def ctaBarrierInGroupSpecRefusal : String :=
 def returnInCheckedBodyRefusal : String :=
   "return statement is not admitted in a loop-barrier checked body"
 
+/-- Refusal message when a nested `T.Kernel` launch appears inside a loop-barrier checked body
+(#3034 review non-blocking follow-up: `Syntax.lean` parses `with T.Kernel(...) as ...` as any
+`tlStmt`, and `Program.threadBody` passes `.kernel` through, so `checkS` refuses it explicitly
+rather than falling into the catch-all arm). -/
+def nestedKernelInCheckedBodyRefusal : String :=
+  "nested T.Kernel launch is not admitted in a loop-barrier checked body"
+
 /-- Explicit barrier-group uniformity specification passed to `checkLoopBarriers`. -/
 structure BarrierGroupConfig where
   /-- Scalar names uniform across all threads in the barrier group on entry. -/
@@ -258,6 +265,8 @@ private def propS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : Sta
     let w := Params.writtenList body
     let r := propL spec (dropNames u w) Bool.false body
     ⟨dropNames u w, uni && !r.mayExit, r.mayExit, r.divBreak, r.contU⟩
+  | .kernel _ bs body =>
+    ⟨dropNames u (bs ++ Params.writtenList body), uni, Bool.false, Bool.false, none⟩
   | _ => ⟨u, uni, Bool.false, Bool.false, none⟩
 
 private def propL (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) : List Statement → FlowOut
@@ -332,6 +341,7 @@ def checkS (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
     let w := Params.writtenList body
     let (_, _, exitR) ← checkL spec (dropNames u w) Bool.false body
     return (dropNames u w, uni && !exitR, exitR)
+  | .kernel .. => .error nestedKernelInCheckedBodyRefusal
   | _ => .ok (u, uni, Bool.false)
 
 def checkL (spec : BarrierGroupConfig) (u : List Name) (uni : Bool) :
@@ -530,6 +540,14 @@ theorem checkLoopBarriers_branch_return_refused (spec : BarrierGroupConfig) (c v
     (rest : List Statement) :
     checkLoopBarriers spec (.branch c [.ret v] [] :: rest) =
       .error returnInCheckedBodyRefusal := by
+  simp [checkLoopBarriers, checkL, checkS, Bind.bind, Except.bind]
+
+/-- A nested `T.Kernel` statement inside a checked body is refused with
+`nestedKernelInCheckedBodyRefusal` (#3034 review non-blocking follow-up). -/
+theorem checkLoopBarriers_nested_kernel_refused (spec : BarrierGroupConfig) (grid : List Argument)
+    (bs : List Name) (body rest : List Statement) :
+    checkLoopBarriers spec (.kernel grid bs body :: rest) =
+      .error nestedKernelInCheckedBodyRefusal := by
   simp [checkLoopBarriers, checkL, checkS, Bind.bind, Except.bind]
 
 end LoopBarrier
