@@ -847,6 +847,22 @@ def allocWrites (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) :
     else ∅
   | _ => ∅
 
+@[simp] theorem allocWrites_false (c : Worker) (a : Allocation) :
+    allocWrites c a Bool.false = ∅ := by
+  unfold allocWrites; cases a.form <;> simp
+
+@[simp] theorem allocWrites_var (c : Worker) (n : Name) (ty : Value) (init : Option Value) (h : Bool) :
+    allocWrites c ⟨n, .var ty init⟩ h = ∅ := rfl
+
+@[simp] theorem allocWrites_shared (c : Worker) (n : Name) (sh ty : Value) (h : Bool) :
+    allocWrites c ⟨n, .shared sh ty⟩ h = ∅ := rfl
+
+@[simp] theorem allocWrites_fragment (c : Worker) (n : Name) (sh ty : Value) (h : Bool) :
+    allocWrites c ⟨n, .fragment sh ty⟩ h = ∅ := rfl
+
+@[simp] theorem allocWrites_barrier (c : Worker) (n : Name) (k : Value) (h : Bool) :
+    allocWrites c ⟨n, .barrier k⟩ h = ∅ := rfl
+
 private theorem foldl_putCell_cell_ne (r : Region) (oracle : Addr → VeriTile.Triton.MemCell)
     (p : Addr) : ∀ (ks : List Nat) (σ : DistState),
     (∀ k ∈ ks, p ≠ { r.base with offset := r.base.offset + k }) →
@@ -930,6 +946,15 @@ def allocFx (c : Worker) (a : Allocation) (havocLocal : Bool := Bool.true) : Fx 
   ⟨fun f => allocate c.storage c.cta f a c.tid c.consts c.localAllocOracle havocLocal,
    fun _ => ∅,
    fun _ => allocWrites c a havocLocal⟩
+
+@[simp] theorem allocFx_shared_false (c : Worker) (n : Name) (sh ty : Value) :
+    allocFx c ⟨n, .shared sh ty⟩ Bool.false = allocFx c ⟨n, .shared sh ty⟩ Bool.true := rfl
+
+@[simp] theorem allocFx_var_false (c : Worker) (n : Name) (ty : Value) (init : Option Value) :
+    allocFx c ⟨n, .var ty init⟩ Bool.false = allocFx c ⟨n, .var ty init⟩ Bool.true := rfl
+
+@[simp] theorem allocFx_fragment_false (c : Worker) (n : Name) (sh ty : Value) :
+    allocFx c ⟨n, .fragment sh ty⟩ Bool.false = allocFx c ⟨n, .fragment sh ty⟩ Bool.true := rfl
 
 private theorem allocate_congr (c : Worker) (f : Frame) (σ : DistState) (a : Allocation)
     (havocLocal : Bool := Bool.false) (hNoHavoc : havocLocal = Bool.false := by rfl) :
@@ -1027,15 +1052,20 @@ private theorem allocate_noHavoc_mem (c : Worker) (f f' : Frame) (a : Allocation
   | barrier _ | reducer _ _ _ _ =>
     simp [Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
 
-theorem allocWrites_space (c : Worker) (a : Allocation) (havocLocal : Bool) {p : Addr}
-    (hp : p ∈ allocWrites c a havocLocal) : p.space = (a.addr c.cta (c.tid.getD 0) 0).space := by
+theorem allocWrites_region (c : Worker) (a : Allocation) (havocLocal : Bool) {p : Addr}
+    (hp : p ∈ allocWrites c a havocLocal) :
+    p.space = (a.addr c.cta (c.tid.getD 0) 0).space ∧ p.region = ⟨c.storage a.name⟩ := by
   unfold allocWrites at hp
   cases h : a.form <;> simp [h] at hp
   cases havocLocal <;> simp at hp
   split at hp
   · rename_i r hr
-    rw [hp.1, region_base hr]
+    exact ⟨by rw [hp.1, region_base hr], by rw [hp.2.1, region_base hr]⟩
   · simp at hp
+
+theorem allocWrites_space (c : Worker) (a : Allocation) (havocLocal : Bool) {p : Addr}
+    (hp : p ∈ allocWrites c a havocLocal) : p.space = (a.addr c.cta (c.tid.getD 0) 0).space :=
+  (allocWrites_region c a havocLocal hp).1
 
 theorem allocFx_sound (c : Worker) (a : Allocation) (ha : ViewName.Visible c.agent (a.addr c.cta (c.tid.getD 0) 0))
     (havocLocal : Bool := Bool.true) :
