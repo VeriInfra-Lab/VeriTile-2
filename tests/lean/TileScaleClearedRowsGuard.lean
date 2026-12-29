@@ -3160,28 +3160,30 @@ private theorem mL_sound
       (mL_sound resolves onW onWhile hw mb mc bK cK hb hc ss after mK K hK)
 end
 
+/-- A mirror with loop budget `n` agrees with every walk whose budget is at least `n`. -/
 private theorem mW_sound (resolves : ∀ s f r, tgt s f = Bool.true → chk (s :: r) f = .ok ()) :
-    ∀ (fuel : Nat) mb mc c body after mK bK cK K, OSim mb bK → OSim mc cK → Sim mK K →
-    Sim (mW ctx tgt fuel mb mc c body after mK)
+    ∀ (n fuel : Nat), n ≤ fuel → ∀ mb mc c body after mK bK cK K, OSim mb bK → OSim mc cK → Sim mK K →
+    Sim (mW ctx tgt n mb mc c body after mK)
       (CursorWhile.walkWhile ctx [`channel_head_idx] chk lib fuel bK cK c body after K)
-  | 0, mb, mc, c, body, after, mK, bK, cK, K, _, _, hK => by
+  | 0, fuel, _, mb, mc, c, body, after, mK, bK, cK, K, _, _, hK => by
     intro f g r h
     simp only [mW] at h
-    simp only [CursorWhile.walkWhile, Walk.cond, bind, Except.bind]
     split at h
-    · rename_i he; rw [he]; exact hK f g r h
+    · rename_i he
+      cases fuel <;> simp only [CursorWhile.walkWhile, Walk.cond, bind, Except.bind, he] <;> exact hK f g r h
     · cases h
-  | n + 1, mb, mc, c, body, after, mK, bK, cK, K, hb, hc, hK => by
-    have hl := mW_sound resolves n mb mc c body after mK bK cK K hb hc hK
+  | n + 1, 0, hle, _, _, _, _, _, _, _, _, _, _, _, _ => absurd hle (by omega)
+  | n + 1, fuel + 1, hle, mb, mc, c, body, after, mK, bK, cK, K, hb, hc, hK => by
+    have hl := mW_sound resolves n fuel (by omega) mb mc c body after mK bK cK K hb hc hK
     intro f g r h
     simp only [mW] at h
     simp only [CursorWhile.walkWhile, Walk.cond, bind, Except.bind]
     split at h
     · rename_i he; rw [he]; exact hK f g r h
     · rename_i he; rw [he]
-      exact mL_sound ctx tgt lib chk resolves (mW ctx tgt n) (CursorWhile.walkWhile ctx [`channel_head_idx] chk lib n)
+      exact mL_sound ctx tgt lib chk resolves (mW ctx tgt n) (CursorWhile.walkWhile ctx [`channel_head_idx] chk lib fuel)
         (fun mb' mc' c' body' after' mK' bK' cK' K' hb' hc' hK' =>
-          mW_sound resolves n mb' mc' c' body' after' mK' bK' cK' K' hb' hc' hK')
+          mW_sound resolves n fuel (by omega) mb' mc' c' body' after' mK' bK' cK' K' hb' hc' hK')
         (some mK) (some _) (some K) (some _)
         (fun κ hκ => ⟨K, rfl, by cases hκ; exact hK⟩)
         (fun κ hκ => ⟨_, rfl, by cases hκ; exact hl⟩)
@@ -3195,12 +3197,12 @@ private theorem mirror_run (slot : UnifiedLaunch.CutSlot) (ctx : Worker)
     (hp : p.pending = none) (hs : p.signals = [`channel_head_idx])
     (tgt : Statement → Expr.Frame → Bool)
     (resolves : ∀ s f r, tgt s f = Bool.true → checkWithPhase slot ctx layout p (s :: r) f = .ok ())
-    (σ : DistState) (g : Expr.Frame) (r : List Statement)
-    (h : mirror ctx tgt fuel (p.frame σ) p.todo = some (g, r)) :
+    (n : Nat) (hn : n ≤ fuel) (σ : DistState) (g : Expr.Frame) (r : List Statement)
+    (h : mirror ctx tgt n (p.frame σ) p.todo = some (g, r)) :
     (walkWithPhase slot ctx layout fuel p lib).run (p.frame σ) = .ok (g, r) := by
   simp only [walkWithPhase, hp, hs, LocalWord.writeback, Walk.seq, Fx.ok, bind, Except.bind]
   exact mL_sound ctx tgt lib (checkWithPhase slot ctx layout p) resolves _ _
-    (fun mb mc c body after mK bK cK K hb hc hK => mW_sound ctx tgt lib _ resolves fuel mb mc c body after mK bK cK K hb hc hK)
+    (fun mb mc c body after mK bK cK K hb hc hK => mW_sound ctx tgt lib _ resolves n fuel hn mb mc c body after mK bK cK K hb hc hK)
     none none none none (fun _ h => by cases h) (fun _ h => by cases h) p.todo [] _ _
     (fun _ _ _ h => by cases h) _ g r h
 
@@ -3678,6 +3680,85 @@ theorem exchange_senders_second_barrier (p : Program) (h : warpCheck Bool.true p
   · show ¬ InFlight ((u.history ++ [_]).filterMap Occurrence.event?) peerHead
     rw [vtrace]
     exact free_append sfree _ (half_no_initiate _ _ _) peerHead
+
+/-! ### Round 3, steps 2.2–2.4: warp 4 from the second barrier to the named arrival
+
+Executable certificates on the generated programs, with the mirror walk
+(budget 1, so they hold for every launch fuel at least 1). Each walk runs on
+the memory at its turn:
+* the elected sender's walk to its wait on the memory after senders 1..31
+  (`chain p 31`), then, after the wait, its walk to the second `T.sync_warp`;
+* each sender's cursor after the second acquire is `afterSecond`;
+* the 32 walks from there to `T.sync_threads(responsible_rank,
+  num_threads_per_rank)` run in the order 0, 1, ..., 31 (`namedChain`), each on
+  the memory the earlier ones left. They read `is_token_in_rank[0, 1]`, which
+  is the fixture's `false` (nothing on the path writes it), take the
+  eliminated `continue` arm and leave the chunk loop. -/
+private def waitTgt (s : Statement) (f : Expr.Frame) : Bool :=
+  match s with
+  | .invoke fn args => fn == `T.wait_ge && isHeadArgs args && waitReady f
+  | _ => Bool.false
+
+private def sync2Tgt (s : Statement) (f : Expr.Frame) : Bool := s == syncWarpStmt && syncReady f
+
+private def namedReady (f : Expr.Frame) : Bool :=
+  intAt f `responsible_rank == some 1 && intAt f `num_threads_per_rank == some 96 &&
+  (match SyncCut.threadsOf f.names with | .ok 768 => Bool.true | _ => Bool.false) &&
+  (match NamedSyncCut.phaseOf 1 f.names with | .ok 0 => Bool.true | _ => Bool.false)
+
+private def namedTgt (s : Statement) (f : Expr.Frame) : Bool := s == k2526NamedStmt && namedReady f
+
+/-- The cursor after the second acquire, from the frame `f` at the second
+`T.sync_warp` and the statements `r` after it (as in `post_turn`). -/
+private def afterSecond (f : Expr.Frame) (r : List Statement) : Scale.Cursor :=
+  let cont := (Cursor.start f r [`channel_head_idx]).warpBarrierNext syncWarpStmt 2
+  (Cursor.start (cont.frame f.memory) r [`channel_head_idx]).warpBarrierNext syncWarpStmt 3
+
+/-- Sender `tx` (not elected): its cursor after the second acquire, from its
+walk on `m` to the second `T.sync_warp`. -/
+private def post2Of (p : Program) (tx : Nat) (m : DistState) : Option (Worker × Scale.Cursor) :=
+  match postOf p tx with
+  | some (ctx, c) =>
+    match mirror ctx sync2Tgt 1 (c.frame m) c.todo with
+    | some (f, _ :: r) => some (ctx, afterSecond f r)
+    | _ => none
+  | none => none
+
+/-- The elected sender: its walk to the wait on `chain p 31`, then after the
+wait its walk to the second `T.sync_warp`; the cursor after the second acquire
+and the memory then. -/
+private def elected2Of (p : Program) : Option (Worker × Scale.Cursor × DistState) :=
+  match postOf p 128, chain p 31 with
+  | some (ctx, c), some m =>
+    match mirror ctx waitTgt 1 (c.frame m) c.todo with
+    | some (u, _ :: r) =>
+      let q := Cursor.start u r [`channel_head_idx]
+      match mirror ctx sync2Tgt 1 (q.frame u.memory) q.todo with
+      | some (f, _ :: r') => some (ctx, afterSecond f r', f.memory)
+      | _ => none
+    | _ => none
+  | _, _ => none
+
+/-- One walk from a cursor after the second acquire to the named arrival. -/
+private def namedStep (ctx : Worker) (q : Scale.Cursor) (m : DistState) : Option DistState :=
+  if Expr.homeB (fun _ => Bool.false) ctx.agent q.names then
+    (mirror ctx namedTgt 1 (q.frame m) q.todo).map (·.1.memory)
+  else none
+
+/-- The cursor of sender `i` after the second acquire. -/
+private def second (p : Program) (i : Nat) : Option (Worker × Scale.Cursor) :=
+  if i = 0 then (elected2Of p).map fun x => (x.1, x.2.1)
+  else (chain p (i - 1)).bind (post2Of p (128 + i))
+
+/-- The memory after the named-arrival walks of senders 0 to `n - 1`, in order. -/
+private def namedChain (p : Program) : Nat → Option DistState
+  | 0 => (elected2Of p).map (·.2.2)
+  | n + 1 => (namedChain p n).bind fun m => (second p n).bind fun x => namedStep x.1 x.2 m
+
+private def namedCheck (p : Program) : Bool := (namedChain p 32).isSome
+
+#guard namedCheck k25Norm
+#guard namedCheck k26Norm
 
 /-! ### Warps 3 and 5 up to their first cut (executable only, round 2, step 2.5)
 
