@@ -1,0 +1,2 @@
+2026-12-30 07:28:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `quant_neg_no_fp8_max_inv` with `out_idx=[-1]`
+2026-12-30 07:28:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `quant_neg_no_fp8_max_inv`

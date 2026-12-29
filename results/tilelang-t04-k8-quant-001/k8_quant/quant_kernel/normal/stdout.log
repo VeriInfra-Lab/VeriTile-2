@@ -1,0 +1,2 @@
+2026-12-30 07:28:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `quant_kernel` with `out_idx=[-1]`
+2026-12-30 07:28:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `quant_kernel`

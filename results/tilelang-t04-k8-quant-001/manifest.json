@@ -1,0 +1,17 @@
+{
+  "batch_id": "tilelang-t04-k8-quant-001",
+  "env_mismatch": [],
+  "finished": "2026-12-29T23:28:32Z",
+  "limits_exceeded": [],
+  "mode": "compare",
+  "protocol": 1,
+  "request_commit": "2e180d676cdce623a20d73f8b58c2c4a18d259e1",
+  "started": "2026-12-29T23:28:10Z",
+  "tests": {
+    "k8_quant/quant_kernel/normal": "ok",
+    "k8_quant/quant_kernel/oob_grid_m": "ok",
+    "k8_quant/quant_kernel/t04_fp8_matched": "ok",
+    "k8_quant/quant_neg_drop_scale_row_guard/oob_grid_m": "ok",
+    "k8_quant/quant_neg_no_fp8_max_inv/normal": "ok"
+  }
+}
