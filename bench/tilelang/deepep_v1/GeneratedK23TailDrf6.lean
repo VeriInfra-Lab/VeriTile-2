@@ -314,6 +314,106 @@ theorem k23PhFoot_disj {plan : Ops.FillPlan} {N C r ph t t' : Nat} {p : Addr} {k
     | exact k23Sh2_notRO h' h
     | exact k23Sh2_notRO h h'
 
+/-! ## The obligation at the configuration that runs the segment -/
+
+/-- Round 95. One step appends a segment of the agent it runs at its program state, or only
+occurrences that are no segments. -/
+theorem k23_step_hist {P : Type} {l : Launch P} {s u : Config P} {c : Choice} (st : step l s c u) :
+    (∃ b pc, s.pc b = some (.ready pc) ∧ u.history = s.history ++ [segOcc l b pc s.mem]) ∨
+      ∃ X, u.history = s.history ++ X ∧ ∀ o ∈ X, ∀ b, isSegOf b o = Bool.false := by
+  cases st with
+  | @segment b pc seg mem atPC code owner _ _ =>
+    subst code
+    exact .inl ⟨b, pc, atPC, rfl⟩
+  | @fire b h t k final values atPC owned events =>
+    refine .inr ⟨_, fireGroup_history events, fun o ho b' => ?_⟩
+    obtain ⟨x, -, rfl⟩ := List.mem_map.1 ho
+    rfl
+  | deliver =>
+    exact .inr ⟨_, rfl, fun o ho b' => by simp at ho; subst ho; rfl⟩
+
+theorem k23_run_hist {P : Type} {l : Launch P} {s u : Config P} {cs : Schedule} (run : Run l s cs u) :
+    ∃ X, u.history = s.history ++ X := by
+  induction run with
+  | nil => exact ⟨[], by simp⟩
+  | cons st _ ih =>
+    obtain ⟨X, hX⟩ := ih
+    rcases k23_step_hist st with ⟨b, pc, -, e⟩ | ⟨Y, e, -⟩
+    · exact ⟨_, by rw [hX, e, List.append_assoc]⟩
+    · exact ⟨_, by rw [hX, e, List.append_assoc]⟩
+
+/-- CANDIDATE (round 95). **The configuration that ran a segment**: every segment occurrence at
+position `n` of a run from `s₀` (past `s₀`'s history) was appended by a segment step at a
+configuration `s` the run reaches, whose history is the first `n` occurrences, in which its agent
+is ready at the program state the segment ran from, from `s`'s memory. -/
+theorem k23_run_seg {P : Type} {l : Launch P} {s₀ f : Config P} {cs : Schedule} (run : Run l s₀ cs f) :
+    ∀ n o b, s₀.history.length ≤ n → f.history[n]? = some o → isSegOf b o = Bool.true →
+      ∃ cs' s pc, Run l s₀ cs' s ∧ s.history = f.history.take n ∧ s.pc b = some (.ready pc) ∧
+        o = segOcc l b pc s.mem := by
+  induction run with
+  | nil s =>
+    intro n o b hn ho _
+    have := (List.getElem?_eq_some_iff.1 ho).1
+    omega
+  | @cons s t u c cs st rest ih =>
+    intro n o b hn ho hs
+    obtain ⟨X, hX⟩ := k23_run_hist rest
+    rcases k23_step_hist st with ⟨b', pc, hpc, e⟩ | ⟨Y, e, hY⟩
+    · by_cases hlt : n < t.history.length
+      · have hn' : n = s.history.length := by rw [e] at hlt; simp at hlt; omega
+        have ho' : t.history[n]? = some o := by
+          rw [hX, List.getElem?_append_left hlt] at ho; exact ho
+        rw [e, hn', List.getElem?_append_right le_rfl] at ho'
+        simp only [Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at ho'
+        subst ho'
+        have hb : b' = b := by simpa [isSegOf, segOcc] using hs
+        subst hb
+        refine ⟨[], s, pc, .nil _, ?_, hpc, rfl⟩
+        rw [hX, e, hn', List.append_assoc, List.take_left' rfl]
+      · obtain ⟨cs', s', pc', r', h1, h2, h3⟩ := ih n o b (by omega) ho hs
+        exact ⟨c :: cs', s', pc', .cons st r', h1, h2, h3⟩
+    · by_cases hlt : n < t.history.length
+      · have ho' : t.history[n]? = some o := by
+          rw [hX, List.getElem?_append_left hlt] at ho; exact ho
+        rw [e, List.getElem?_append_right hn] at ho'
+        rw [hY o (List.mem_of_getElem? ho') b] at hs
+        cases hs
+      · obtain ⟨cs', s', pc', r', h1, h2, h3⟩ := ih n o b (by omega) ho hs
+        exact ⟨c :: cs', s', pc', .cons st r', h1, h2, h3⟩
+
+/-- Round 95. **The phase obligation at a configuration** (named): in every run from `σ`, at every
+configuration where CTA 0 thread `t` of rank `r` is ready at `pc`, every access of the segment of
+`pc` from the configuration's memory is to a local cell of the thread or lies in `K23PhFoot` at
+the thread's arrival count in the trace; with `ph ≥ 1` arrivals the trace has its round-`ph`
+return. The same shape as `K23SegCol`/`K23ColPos`. -/
+def K23Ph0C (plan : Ops.FillPlan) (N C : Nat) (l : Launch (Except String Cursor)) (σ : DistState) : Prop :=
+  ∀ sched s, Run l (l.initial σ) sched s → ∀ r t pc, r < N → t < 128 → s.pc (genAgent r 0 t) = some (.ready pc) →
+    ∀ p k md, (segOcc l (genAgent r 0 t) pc s.mem).access p k md → LocT r 0 t p ∨
+      ((0 < Trace.arrivals s.trace (genAgent r 0 t) (c114 r 0) → ∃ jr < s.history.length,
+          (s.history[jr]? >>= Occurrence.event?) = some (genAgent r 0 t,
+            SyncCut.half ⟨r, [0]⟩ 128 (2 * Trace.arrivals s.trace (genAgent r 0 t) (c114 r 0) - 1))) ∧
+        K23PhFoot plan N C r (Trace.arrivals s.trace (genAgent r 0 t) (c114 r 0)) t p k)
+
+/-- CANDIDATE (round 95). **`K23Ph0` from its configuration form**: each segment occurrence of the
+run was run at a configuration of the run whose history is the occurrences before it
+(`k23_run_seg`), so its phase is that configuration's arrival count. -/
+theorem k23Ph0_of_C {plan : Ops.FillPlan} {N C : Nat} {l : Launch (Except String Cursor)} {σ : DistState}
+    (hC : K23Ph0C plan N C l σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run l (l.initial σ) sched f) : K23Ph0 plan N C f := by
+  intro r t n o hr ht ho hs p k md hacc
+  obtain ⟨cs', s, pc, rs, hh, hpc, rfl⟩ := k23_run_seg run n o (genAgent r 0 t) (by simp [Launch.initial]) ho hs
+  have hA : k23A0 f.history r t n = Trace.arrivals s.trace (genAgent r 0 t) (c114 r 0) := by
+    simp only [k23A0, k23I2T, Machine.trace, hh]
+  have hlen : s.history.length ≤ n := by rw [hh]; exact List.length_take_le _ _
+  rcases hC _ s rs r t pc hr ht hpc p k md hacc with hl | ⟨hret, hf⟩
+  · exact .inl hl
+  · refine .inr ⟨fun h0 => ?_, hA ▸ hf⟩
+    rw [hA] at h0 ⊢
+    obtain ⟨jr, hjr, e⟩ := hret h0
+    refine ⟨jr, by omega, ?_⟩
+    rw [hh, List.getElem?_take_of_lt (by rw [hh] at hjr; simp at hjr; omega)] at e
+    exact e
+
 /-! ## DRF -/
 
 section DRF
@@ -419,6 +519,8 @@ end DRF
 #axiomsClean genK23_noRace_cta0
 #axiomsClean genK23_noRace_all
 #axiomsClean genK23_noRace_segAll
+#axiomsClean k23_run_seg
+#axiomsClean k23Ph0_of_C
 #print axioms genK23_noRace_all
 
 end VeriTile.Bench.DeepEP.GeneratedK23
