@@ -101,7 +101,7 @@ private theorem wb_preserves (g : Expr.Frame) {cell : VeriTile.Triton.MemCell}
   have ha : q.after (genArgsP C N r tx).worker σ (genLibP (plan128 v) C N r tx) =
       .ok {q.frame σ with memory := σ.putCell (acqView r tx).base c} := by
     have hl : q.localPrefix = .ok [wb220 i] := by
-      simp only [Cursor.localPrefix, hn, hc, show Macro.anyNestedList (Cursor.site q.signals)
+      simp only [Cursor.localPrefix, hc, show Macro.anyNestedList (Cursor.site q.signals)
         [wb220 i] = Bool.false by rw [← hc]; exact hn]
       rfl
     simp only [Cursor.after, Cursor.effect, hl]
@@ -361,6 +361,28 @@ theorem k24_w20_no_skip : ¬ K24WrapPostContract 3 3 k24W20State k24W20State := 
   have eq := congrArg (fun c : VeriTile.Triton.MemCell => c.readAs .nat) bad
   change some (2 ^ 32 - 2 - 1 : Nat) = some (2 ^ 32 - 2 - 1 + 1) at eq
   exact (by decide : (2 ^ 32 - 2 - 1 : Nat) ≠ 2 ^ 32 - 2 - 1 + 1) (Option.some.inj eq)
+
+/-- UNSIGNED. An actual completion with the DD:208 return of thread 2 on
+rank 1 and the final value of its cross-rank word. The final state differs
+from the dirty start. -/
+theorem k24_w20_return_witness :
+    ∃ sched f, Run (k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3)
+      ((k24WrapLaunch 4 k24W20Env (mkNotifyState 3) 3 3).initial k24W20State) sched f ∧
+      Complete f ∧ tokW 3 1 2 ∈ f.history ∧
+      f.mem.cell ⟨.global 2, ⟨"barrier_signal"⟩, 1⟩ = .of .nat (2 ^ 32 - 2 - 1 + 1) ∧
+      f.mem ≠ k24W20State := by
+  obtain ⟨⟨_, hp⟩, sched, f, run, hc, _⟩ := k24_wrap_post_contract_w20
+  have h := hp sched f run hc
+  refine ⟨sched, f, run, hc, ?_, h.barrierStep 2 1 _ (by decide) (by decide) (k24W20State_bs 2 1),
+    fun he => k24_w20_no_skip (he ▸ h)⟩
+  obtain ⟨f', run', hR⟩ := k24Wrap_run_sim
+    (k24Wrap_initial_rel 4 k24W20Env (mkNotifyState 3) 3 3 k24W20State) run
+  rw [show f.history = f'.history from congrArg Machine.history hR.1]
+  exact genK24P_done_tokW 4 k24W20Env (N := 3) (by decide) rfl (by decide) run'
+    (by decide) (by decide) ((k24Wrap_complete hR hc).1 _)
+
+#axiomsClean k24_w20_return_witness
+#print axioms k24_w20_return_witness
 
 #axiomsClean k24_wrap_post_contract
 #axiomsClean k24_wrap_post_contract_w20
