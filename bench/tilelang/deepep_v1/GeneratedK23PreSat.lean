@@ -113,7 +113,12 @@ theorem run_pre87 (e : Dist.Launch Unit) (hsym : K23SymmUsed e) :
       u v w z f.mem (.integer (Int32.ofInt 1).toInt))
 
 /-- Both the expert cells and the diagonal rank cells are int32 ones on
-this same committed prefix. Neither conclusion is guarded by an implication. -/
+this same committed prefix. Neither conclusion is guarded by an implication.
+These equalities do not show that a store happened: the start memory
+`sigNat (itrBool oneMem)` already holds int32 `1` in the same cells
+(`oneMem` sets every cell to 1, and `sigNat` and `itrBool` change only
+`barrier_signal` and `is_token_in_rank`), so the values would be the same if
+the stores had not run (`start_expert`, `start_rank`). -/
 theorem postStore (e : Dist.Launch Unit) (hsym : K23SymmUsed e) :
     ∃ sched f, Run (k23L2 e) ((k23L2 e).initial (sigNat (itrBool oneMem))) sched f ∧
       (∃ pre : Trace, f.trace = pre ++ [(genAgent 0 0 2, BlocksCut.half Bool.true 0 (128 * 2) 3)]) ∧
@@ -144,7 +149,10 @@ def env : Dist.Launch Unit where
     commute s _ _ u v h := DistState.putCell_commute s h u v }
 
 /-- Closed witness. The last event is exactly the rank-0 thread-2 DD:70
-wait at 512. All four cell values follow from the post-store theorem. -/
+wait at 512. All four cell values follow from the post-store theorem. The
+fixture shows that `tr`, `K23Pre87` and both guards hold together on one
+committed run. It is not a value witness: `oneMem` already holds 1 in the
+stored cells, so the fixture does not show that a store happened. -/
 theorem fixture :
     ∃ sched f, Run (k23L2 env) ((k23L2 env).initial (sigNat (itrBool oneMem))) sched f ∧
       (∃ pre : Trace, f.trace = pre ++ [(genAgent 0 0 2, .wait (BlocksCut.counter 0) .ge 512 .plain)]) ∧
@@ -153,6 +161,18 @@ theorem fixture :
         f.mem.cell (prbAddr 2 0 0 j) = .of .int (1 : Int) :=
   postStore env (k23HostSymm_used env)
 
+/-- The stored cells already hold int32 `1` at the start state. -/
+theorem start_expert (j : Nat) :
+    (sigNat (itrBool oneMem)).cell (pebAddr 2 2 0 0 j) = .of .int (1 : Int) := by
+  simp [sigNat, itrBool, oneMem, pebAddr]
+
+/-- The diagonal rank cells already hold int32 `1` at the start state. -/
+theorem start_rank (j : Nat) :
+    (sigNat (itrBool oneMem)).cell (prbAddr 2 0 0 j) = .of .int (1 : Int) := by
+  simp [sigNat, itrBool, oneMem, prbAddr]
+
+#axiomsClean start_expert
+#axiomsClean start_rank
 #axiomsClean run_pre87
 #axiomsClean postStore
 #axiomsClean fixture
