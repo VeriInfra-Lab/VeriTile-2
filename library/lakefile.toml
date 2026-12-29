@@ -973,6 +973,7 @@ globs = [
   "tests.lean.TileScaleWalkFootprint",
   "tests.lean.TileScaleWriteFootprint",
   "tests.lean.TileScaleStepScoped",
+  "tests.lean.TileScaleBlockSendScoped",
   "tests.lean.TileScaleWalkFootprintExtra",
   "tests.lean.TileScaleWarpExec",
   "tests.lean.TileScaleWarpSyncCut",
