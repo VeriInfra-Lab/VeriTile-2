@@ -475,7 +475,7 @@ theorem k23_step_pc_ne {P : Type} {l : Launch P} {s t : Config P} {ch : Choice} 
 /-- Round 89A. **The link invariant of a CTA `bx ≥ 1` thread**: either the thread has not taken a
 step and its exchange cells hold their `σI` contents, or it has an own trace entry, or it is not
 ready. -/
-def K23LinkB (r bx tx : Nat) (σI : DistState) (c : Config (Except String Cursor)) : Prop :=
+def K23LinkInvB (r bx tx : Nat) (σI : DistState) (c : Config (Except String Cursor)) : Prop :=
   ((∀ o ∈ c.history, o.program? ≠ some (genAgent r bx tx)) ∧
       ∀ k, c.mem.cell (exA r bx tx k) = σI.cell (exA r bx tx k)) ∨
     ownOf (genAgent r bx tx) c.trace ≠ [] ∨ ∀ pc, c.pc (genAgent r bx tx) ≠ some (.ready pc)
@@ -485,7 +485,7 @@ theorem genK23_linkB_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ 
     {xs : Schedule} {s t : Config (Except String Cursor)} {ch : Choice}
     (r0 : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) xs s)
     (st : step (genK23Launch plan env σ₀ N E C A T) s ch t) {r bx tx : Nat}
-    (inv : K23LinkB r bx tx σI s) : K23LinkB r bx tx σI t := by
+    (inv : K23LinkInvB r bx tx σI s) : K23LinkInvB r bx tx σI t := by
   by_cases hc : ch = .agent (genAgent r bx tx)
   · subst hc
     cases st with
@@ -528,10 +528,10 @@ theorem genK23_linkB_run (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
     {N E C A T : Nat} (hN : N < int32Limit) {σI : DistState} (r bx tx : Nat)
     {sched : Schedule} {c : Config (Except String Cursor)}
     (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) sched c) :
-    K23LinkB r bx tx σI c := by
+    K23LinkInvB r bx tx σI c := by
   have H : ∀ {s ys f}, Run (genK23Launch plan env σ₀ N E C A T) s ys f → ∀ xs,
       Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σI) xs s →
-      K23LinkB r bx tx σI s → K23LinkB r bx tx σI f := by
+      K23LinkInvB r bx tx σI s → K23LinkInvB r bx tx σI f := by
     intro s ys f run
     induction run with
     | nil => exact fun _ _ h => h
