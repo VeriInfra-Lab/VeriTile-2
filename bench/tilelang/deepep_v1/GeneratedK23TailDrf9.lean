@@ -1,22 +1,44 @@
 import bench.tilelang.deepep_v1.GeneratedK23TailDrf8
 
-/-! # #2597 K23, round 98 B: walk footprints over the code before the next stop
+/-! # #2597 K23, round 98 B: walk footprints over the code before the next stop; `K23PlainFoot` from a code premise
 
 UNSIGNED, CANDIDATE, NO CLAIM. Every declaration here is new; no earlier statement, signed text,
 frozen definition, ledger value or limits state changes. It imports round 97 B
 (`GeneratedK23TailDrf8`).
 
 **Part 1, prefix-only walk footprints.** `Unroll.walkL_recP98` is `Unroll.walkL_rec` whose `step`,
-`branch` and `loop` cases also receive `stop signals s = false`. With it the motive can bound only
-the code before the next stop (`l.takeWhile (!stop signals ·)`), which is what the walk runs:
-- `walk_storesP`: the walk keeps `StoreHome N Q` and writes only `Q`, if the store names of the
-  cursor's code `p.code` lie in `N`;
-- `walk_rdRP`: the read twin (store and read names of `p.code` in `N`);
-- `walk_pinP`: the pin twin (every statement of `p.code`, at every depth, in `L`).
+`branch` and `loop` cases also receive `stop signals s = false` (and `step` the absence of a nested
+stop). With it the motive bounds only the code before the next stop:
+- `walk_storesP`, `walk_rdRP`, `walk_pinP`: the walk footprints when the names (or statements) of
+  the cursor's code `p.code` lie in `N` (or `L`);
+- `walk_storesG`, `walk_rdRG` (part 1 b): bounded by the **own** names (`ownS98`, `ownR98`) of the
+  non-site statements of `p.code` only, so a spliced branch does not bring in the operands of the
+  sites the walk stops at inside it (`own_names98`, `anyNested_subs98`).
+Statement-level facts are premises, so the same walks serve the existing statement lemmas
+(`walk_storesPL`, `walk_rdRPL`) and the copies of part 3.
 
-The statement-level facts are premises (`hS`, `hW`), so the same walk lemmas serve the existing
-statement lemmas (`walk_storesPL`, `walk_rdRPL`, with `hL`: every non-global cell is in `Q`) and
-the copies of part 3 whose allocation case uses `genK23_alloc_locT`.
+**Part 2, the alias invariant.** `walk_keep98`: every walk keeps every `StoreHome N Q` when the
+allocations lie in `Q` (`AllocQ98`), with no premise on the code. `genK23_reachSH98` carries it
+along every run (cuts bind only what the walk's frame binds, `cutIn_names`).
+`genK23_reach_SH98`: at every reachable state of thread `tx` of CTA `(r, bx)`, the names of `N0`
+outside `k23ShN` (`k23N1`) are bound only to local cells of the thread or `k23RO` buffers of rank
+`r`, and those that are not `k23RO` names (`k23S1`) only to local cells.
+
+**Part 3, local allocations.** `stmtFx_storesA`, `stmtFx_rdRA`: `stmtFx_stores`/`stmtFx_rdR` with the
+allocation case through `AllocQ98` (from `genK23_alloc_locT`) and the write-back through `WbQ98`
+(`wbQ_locT98`), for `Q := LocT r bx tx`, which does not contain every non-global cell.
+
+**`K23PlainFoot`.** `genK23_plainFoot98`: `K23PlainFoot` from one named code premise, `K23OwnOK`:
+at a reachable CTA 0 cursor other than the start, every plain, non-site statement of the remaining
+code, at every depth, stores itself only through `k23S1` and loads itself only through `k23N1`.
+Evaluation (not a proof): all 35 statements of `C0`, at every depth, satisfy it.
+`genK23_noRace_allO`, `genK23_noRace_segAllO`: the DRF twins under the seven premises of
+`genK23_noRace_segR` and `K23OwnOK`.
+
+**Not proved here.** `K23OwnOK`: it needs a statement-level invariant of the remaining code along
+every run, a copy of the round-28 `NCB2` chain (`walk_colc2`, `cutIn_colc2`, the `resolve*`
+continuations) with the predicate of `K23OwnOK`; the `T.ld` continuation `dst[cs] = literal` needs
+the destination of each `T.ld` of `C0` in `k23S1`.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -1353,5 +1375,69 @@ theorem genK23_noRace_segAllO {N E C A T B : Nat} (hN : N < int32Limit) (hS : K2
     hij hoi hoj
 
 end TwinsO
+
+
+/-! ## Axiom checks -/
+
+#axiomsClean Unroll.walkL_recP98
+#axiomsClean tw_pre98
+#axiomsClean tw_app98
+#axiomsClean stopPre_code98
+#axiomsClean tw_cons_nostop98
+#axiomsClean stmtsFx_of98
+#axiomsClean flat_storesP
+#axiomsClean walk_storesP
+#axiomsClean walk_storesPL
+#axiomsClean stmtsFx_rdOf98
+#axiomsClean flat_rdRP
+#axiomsClean walk_rdRP
+#axiomsClean walk_rdRPL
+#axiomsClean flat_pinP
+#axiomsClean walk_pinP
+#axiomsClean stepFx_keep98
+#axiomsClean allocFx_keep98
+#axiomsClean invokeFx_keep98
+#axiomsClean scope_keep98
+#axiomsClean stmtFx_keep98
+#axiomsClean stmtsFx_keep98
+#axiomsClean writeback_keep98
+#axiomsClean flat_keep98
+#axiomsClean scopeW_keep98
+#axiomsClean dynK_keep98
+#axiomsClean walk_keep98
+#axiomsClean walk_keepsRun98
+#axiomsClean genK23_next_SH98
+#axiomsClean genK23_reachSH98
+#axiomsClean k23QA_closed
+#axiomsClean allocQ_locT98
+#axiomsClean allocQ_QA98
+#axiomsClean genK23_start_SH98
+#axiomsClean genK23_reach_SH98
+#axiomsClean writeback_storesA
+#axiomsClean writeback_rdRA
+#axiomsClean allocFx_storesA
+#axiomsClean allocFx_rdRA
+#axiomsClean stmtFx_storesA
+#axiomsClean stmtsFx_storesA
+#axiomsClean stmtFx_rdRA
+#axiomsClean stmtsFx_rdRA
+#axiomsClean walk_storesPA
+#axiomsClean walk_rdRPA
+#axiomsClean wbQ_locT98
+#axiomsClean wbQ_QA98
+#axiomsClean own_names98
+#axiomsClean own_namesL98
+#axiomsClean anyNested_subs98
+#axiomsClean anyNestedL_subs98
+#axiomsClean site_of_stop98
+#axiomsClean stopPre_subs98
+#axiomsClean subs_twApp98
+#axiomsClean walk_storesG
+#axiomsClean walk_rdRG
+#axiomsClean k23S1_sub
+#axiomsClean genK23_plainFoot98
+#axiomsClean genK23_noRace_allO
+#axiomsClean genK23_noRace_segAllO
+#print axioms genK23_noRace_allO
 
 end VeriTile.Bench.DeepEP.GeneratedK23
