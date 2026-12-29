@@ -4,6 +4,29 @@ import bench.tilelang.deepep_v1.GeneratedK23Complete2
 
 UNSIGNED, CANDIDATE, NO CLAIM. It states no ledger result, changes no signed statement and no
 frozen definition, and changes no earlier statement: every declaration here is new.
+
+Round 90 F ran every CTA `bx ≥ 1` to completion and took every CTA 0 thread through its `DD:61`
+return (`genK23G_to61`). This round continues CTA 0, at every `N`, `E`, `C` and memory.
+
+- **From a walk to a run** (`genK23H_walk_run`). `Fire` depends on the payload of an emission, and
+  `UWalk` records only the trace entry, so the walk here, `EWalk`, records the whole emission. It
+  forgets to a `UWalk` (`EWalk.toUWalk`). In every run, a thread with an `EWalk` from its program
+  state fires the whole walk, given a trace-and-memory property, indexed by the emissions left,
+  that its segments keep and each emission's firing carries forward.
+- **C1, `DD:65`–`70`** (`genK23H_c1_lt`, `genK23H_c1_ge`, `genK23H_c1_phase`). A thread `tx < N`
+  fires the `DD:66` store, the `E / N` `DD:68` stores, the word release into word `r` of rank
+  `tx`, and the arrival; a thread `tx ≥ N` fires the arrival alone. The stored values are the
+  `num_tokens_*` values of `σ` (`K23Range`), the stores are accessible by `K23SymmUsed`, and the
+  release fires because the word is a `nat` cell (`K23WordInitCounting`) that it bumps by one.
+- **C2, the `DD:70` return** (`genK23H_c2_one`, `genK23H_c2_phase`, `genK23H_to70`). The counter
+  then counts `2 · 128 N` (`K23Roster`), so every return fires.
+- **C3, patched `73`–`74`** (`genK23H_load73`, `genK23H_c3A_phase`, `genK23H_c3B_phase`,
+  `genK23H_to74`). A thread `tx < N` loads its word, which is `nat (n + 1)` with `n + 1 < 2^32`
+  (`K23WordInitBound`), so `MemCut.loadValue` succeeds; every thread then passes the `74`
+  `T.sync_threads()`.
+
+Not covered: C4 (`DD:73`–`87`, which needs a value invariant on the column cells), C5, `Complete`,
+and race freedom.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
