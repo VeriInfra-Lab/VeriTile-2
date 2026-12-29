@@ -15,8 +15,12 @@ participant that starts at its `initialCursor σ` has `a.numRanks = σ.numRanks`
 (`bindLaunchR_start_frame`). `Dist.Launch` itself carries no world size. The program is unchanged
 (`bindLaunchR_program`), and `bindLaunch` and `toExecFrameBound` are left as they are.
 
-Named limit: the lookup needs that no tensor is named `#num_ranks` (`ht`), since a tensor binding
-precedes the appended name; `ScaleArgs.valid` refuses lowering names only as grid binders. -/
+Named limits: the lookup needs that no tensor is named `#num_ranks` (`ht`), since a tensor binding
+precedes the appended name (`ScaleArgs.valid` refuses lowering names only as grid binders); and an
+allocation (`Exec.allocate`) does not check `fixed` while `isStorageIdentName` admits a leading
+`#`, so an allocation named `#num_ranks` prepends a region that shadows the world size after the
+start cursor, causing `ranksOf` and `MemCut.peer` to fail closed with `peer access needs the world
+size` (as `BoundConsts.lean` notes for captures). -/
 
 namespace VeriTile.TileLang.Scale
 open Lean VeriTile.Dist VeriTile.TileLang.Exec
