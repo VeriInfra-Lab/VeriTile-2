@@ -15,8 +15,10 @@ iterations. Under Option (c):
    region with `ctx.localAllocOracle masked p` via `Exec.havocLocalRegion`
    (`exec_allocate_local_havocs`), where `masked` restricts the incoming `DistState` to the
    allocated region's cells. Quantifying over `oracle : DistState → Addr → MemCell` covers fresh
-   arbitrary values (`fun _ p => g p`), iteration-varying values, and stale register-reuse values
-   (`fun σ p => σ.cell p`) while keeping `allocFx.reads` contained in `allocWrites`.
+   arbitrary values (`fun _ p => g p`), iteration-varying values, and stale values of the same
+   buffer (`fun σ p => σ.cell p`) while keeping `allocFx.reads` contained in `allocWrites`; values
+   left by another buffer, and different values for two iterations with equal region contents, are
+   not modeled.
 2. `StoreBeforeRead r runIter obs` states that the observable result of an iteration is identical
    for every two state-dependent allocation oracles `oracle₁ oracle₂`: any proof of a deterministic
    postcondition must therefore show that every cell read from `r` was stored earlier in the same
@@ -24,7 +26,8 @@ iterations. Under Option (c):
 3. On the shared Scale path `ScaleArgs.execContext` keeps the default int-0 oracle; K28 statements
    quantify over every oracle `(o : DistState → Addr → MemCell)`. Path and element coverage of
    first stores are not checked syntactically by `Scale.localFirstStoreOK`; the executor havoc
-   carries soundness.
+   carries soundness for statements that quantify over the oracle (on the Scale path the oracle is
+   fixed to int 0).
 4. This module adds helper lemmas and toy-instance controls (`toy_store_then_read_ok`,
    `toy_unstored_slot_not_storeBeforeRead`, `toy_missing_clear_not_storeBeforeRead`). Overall,
    PR #3033 moves 7 frozen definitions (`Context.mk`, `allocate`, `allocFx`, `stmtFx`, `stmtsFx`,

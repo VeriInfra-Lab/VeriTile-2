@@ -410,7 +410,8 @@ end
 /-- Public pre-check: `n` has at least one pure store in `ss` and no read before its first store.
 Path and element coverage of first stores are not checked syntactically (a branch counts as stored
 if either arm stores and a loop body's store counts after the loop); the executor havoc
-(`Exec.havocLocalRegion` over every state-dependent `localAllocOracle`) carries soundness. -/
+(`Exec.havocLocalRegion`) carries soundness for statements that quantify over the oracle (on the
+shared Scale path `ScaleArgs.execContext` fixes the oracle to int 0). -/
 def localFirstStoreOK (n : Name) (ss : List Statement) : Bool :=
   localFirstStoreLFuel (listDepth ss) n Bool.false ss == some Bool.true
 /-- Re-entering the loop creates a new binding. The physical slot can be

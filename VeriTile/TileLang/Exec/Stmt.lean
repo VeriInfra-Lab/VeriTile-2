@@ -23,8 +23,9 @@ structure Context where
   /-- #2804 (K28 gap 2, option (c)). State-dependent value oracle applied to `T.alloc_local`
   (`AllocForm.local`) allocations when `allocate` / `allocFx` runs. Overwriting every cell of the
   allocated `.local` region with `localAllocOracle masked p` (where `masked` restricts the incoming
-  state to the region's cells) models arbitrary fresh, iteration-varying, or stale-reuse values at
-  each allocation (including across serial-loop iterations). -/
+  state to the region's cells) models fresh values, iteration-varying values, and stale values of
+  the same buffer only; values left by another buffer, and different values for two iterations with
+  equal region contents, are not modeled. -/
   localAllocOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0
 
 /-- #2804. The factory captures of `p` under `args`: the `σ` of `Program.bind` (the factory's
@@ -115,8 +116,10 @@ def regionCells (r : Expr.Region) : Set Addr :=
 `oracle masked p` via `DistState.putCell`, where `masked` restricts `σ` to the cells of `r`
 (keeping `σ.cell q` inside `regionCells r`, `.of .int 0` outside, and canonical fixed metadata).
 Quantifying over `oracle : DistState → Addr → MemCell` covers fresh arbitrary values
-(`fun _ p => g p`), iteration-varying values, and stale register-reuse values (`fun σ p => σ.cell p`)
-while keeping `allocFx`'s read footprint contained in `regionCells r`. -/
+(`fun _ p => g p`), iteration-varying values, and stale values of the same buffer
+(`fun σ p => σ.cell p`) while keeping `allocFx`'s read footprint contained in `regionCells r`;
+values left by another buffer, and different values for two iterations with equal region contents,
+are not modeled. -/
 def havocLocalRegion (r : Expr.Region) (oracle : DistState → Addr → VeriTile.Triton.MemCell)
     (σ : DistState) : DistState :=
   let n := regionSize r
@@ -135,7 +138,9 @@ def havocLocalRegion (r : Expr.Region) (oracle : DistState → Addr → VeriTile
 /-- CTA execution defaults to thread zero. Thread execution passes the CTA-linear index.
 When `havocLocal` is true (the default, used by `T.alloc_local` statements), `.local` allocations
 overwrite every cell of their allocated region with `havocLocalRegion r localOracle f.memory`,
-covering arbitrary fresh, iteration-varying, and stale-reuse values across loop iterations. -/
+modeling fresh values, iteration-varying values, and stale values of the same buffer only (values
+left by another buffer, and different values for two iterations with equal region contents, are
+not modeled). -/
 def allocate (storage : Name → String) (cta : Cta) (f : Expr.Frame) (a : Allocation) (tid : Option Nat := none)
     (consts : List (Name × Expr.Scalar) := [])
     (localOracle : DistState → Addr → VeriTile.Triton.MemCell := fun _ _ => .of .int 0)
