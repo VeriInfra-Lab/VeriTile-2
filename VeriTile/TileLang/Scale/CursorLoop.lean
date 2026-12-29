@@ -1420,14 +1420,39 @@ noncomputable def exitChecked (f : Expr.Frame) (i : Name) (v : Nat) (ss : List S
     .ok (exitTo f i v ss c)
   else .error scopeRefusal
 
-/-- #2804 P5b. Leave the scope of iteration `v` after a cut resolved in the scope frame `g`
-that `Rb` rebuilds from `f`: only if the continuation kept `g`'s lexical state (DL-123), restore
-`f`'s and run the rest of the iteration as the unit iteration `unit i v (Rb ++ c.todo)`, then
-`ss`. With `Rb = []` this is `exitChecked`. -/
+/-- Non-region scalar values admitted in `#`-prefixed cut-state bindings (DL-123 option (b),
+#2774). Regions are refused so `exitAt` never introduces a buffer binding across a loop scope. -/
+def isNonRegion : Expr.Scalar → Bool
+  | .region _ => Bool.false
+  | _ => Bool.true
+
+/-- Non-lowering (user and loop-binder) bindings of a frame. -/
+def userNames (names : List (Name × Expr.Scalar)) : List (Name × Expr.Scalar) :=
+  names.filter fun p => !isLoweringName p.1
+
+/-- Reserved `#`-prefixed lowering-state bindings of a frame (`isLoweringName`). -/
+def loweringNames (names : List (Name × Expr.Scalar)) : List (Name × Expr.Scalar) :=
+  names.filter fun p => isLoweringName p.1
+
+/-- #2804 P5b, #2774 (DL-123 option (b)). Leave the scope of iteration `v` after a cut resolved
+in the scope frame `g` that `Rb` rebuilds from `f`:
+- If `c` kept `g`'s lexical state (`c.names = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats`),
+  restore `f`'s lexical state verbatim (identical to option (a) / `exitChecked` when `Rb = []`).
+- Otherwise, if `c` kept `g`'s `fixed`, `floats`, and non-lowering user bindings
+  (`userNames c.names = userNames g.names`) and every `#`-prefixed lowering binding in
+  `loweringNames c.names` holds a non-region scalar (`isNonRegion`), propagate
+  `loweringNames c.names` out onto `userNames f.names` while restoring `f.fixed` and `f.floats`.
+- Any other scope change (a non-`#`-prefixed user binding, a `#`-prefixed `.region` binding, or
+  a change to `fixed` or `floats`) is refused with `scopeRefusal`. -/
 noncomputable def exitAt (f g : Expr.Frame) (i : Name) (v : Nat) (Rb ss : List Statement)
     (c : Cursor) : Except String Cursor :=
-  if c.names = g.names ∧ c.fixed = g.fixed ∧ c.floats = g.floats then
-    .ok { exitTo f i v ss c with todo := unit i v (Rb ++ c.todo) :: ss }
+  if c.fixed = g.fixed ∧ c.floats = g.floats ∧
+      (c.names = g.names ∨
+        (userNames c.names = userNames g.names ∧
+          (loweringNames c.names).all fun p => isNonRegion p.2)) then
+    .ok { exitTo f i v ss c with
+      names := if c.names = g.names then f.names else loweringNames c.names ++ userNames f.names
+      todo := unit i v (Rb ++ c.todo) :: ss }
   else .error scopeRefusal
 
 private theorem sizeOf_append_right {α : Type} [SizeOf α] (a b : List α) :
@@ -2074,19 +2099,160 @@ theorem cutIn_unit_nested (ctx : Worker) (layout : Addr → Option Frontend.Sign
     simp only [hi, hg, ht, Bool.false_eq_true, ↓reduceIte]
   · rename_i hu'; rw [hu] at hu'; cases hu'
 
-/-- #2804 P5b, DL-123 checked: a continuation that `exitAt` lets through has the meaning of the
-rest of the iteration in its scope, then the statements after it. -/
+/-- #2774 (DL-123 option (b)). `exitAt` preserves every region binding within `f.names`:
+no new region (not even under a `#`-prefixed lowering name) can be introduced across a loop exit. -/
+theorem exitAt_regionsIn {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') :
+    ∀ n r, (n, Expr.Scalar.region r) ∈ c'.names → (n, Expr.Scalar.region r) ∈ f.names := by
+  unfold exitAt at he
+  split at he
+  · rename_i hc
+    cases he
+    intro n r hm
+    simp only at hm
+    split at hm
+    · exact hm
+    · rename_i hne
+      have hlow : (loweringNames c.names).all (fun p => isNonRegion p.2) = Bool.true :=
+        (hc.2.2.resolve_left hne).2
+      rw [List.mem_append] at hm
+      rcases hm with hm | hm
+      · have hnr := List.all_eq_true.1 hlow (n, Expr.Scalar.region r) hm
+        cases hnr
+      · exact (List.mem_filter.1 hm).1
+  · cases he
+
+/-- #2774 (DL-123 option (b)). `exitAt` preserves `Expr.Scoped a`: a scoped outer frame always
+yields a scoped continuation cursor. -/
+theorem exitAt_scoped {a : Agent} {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c c' : Cursor} (hs : Expr.Scoped a f.names) (he : exitAt f g i v Rb ss c = .ok c') :
+    Expr.Scoped a c'.names :=
+  fun n r hm => hs n r (exitAt_regionsIn he n r hm)
+
+/-- #2774 (DL-123 option (b)). `exitAt` never alters the non-lowering user bindings of `f.names`. -/
+theorem exitAt_userNames {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') :
+    userNames c'.names = userNames f.names := by
+  unfold exitAt at he
+  split at he
+  · cases he
+    simp only
+    split
+    · rfl
+    · simp only [userNames, loweringNames, List.filter_append, List.filter_filter]
+      have h1 : (c.names.filter fun a => !isLoweringName a.1 && isLoweringName a.1) = [] := by
+        induction c.names with
+        | nil => rfl
+        | cons x xs ih =>
+          simp only [List.filter]
+          cases isLoweringName x.1 <;> exact ih
+      have h2 : (f.names.filter fun a => !isLoweringName a.1 && !isLoweringName a.1) =
+          f.names.filter fun p => !isLoweringName p.1 := by
+        congr 1; funext p; cases isLoweringName p.1 <;> rfl
+      rw [h1, List.nil_append, h2]
+  · cases he
+
+private theorem lookup_filter_eq {α : Type} (p : Name → Bool) :
+    ∀ (l : List (Name × α)) (n : Name), p n = Bool.true →
+      (l.filter fun x => p x.1).lookup n = l.lookup n
+  | [], _, _ => rfl
+  | (k, v) :: xs, n, hp => by
+    simp only [List.filter, List.lookup]
+    by_cases hkn : (n == k) = Bool.true
+    · have heq : n = k := beq_iff_eq.1 hkn
+      subst heq
+      simp [hp]
+    · simp only [hkn]
+      cases hpk : p k
+      · exact lookup_filter_eq p xs n hp
+      · simp [List.lookup, hkn, lookup_filter_eq p xs n hp]
+
+private theorem lookup_append_of_none {α : Type} :
+    ∀ (l₁ l₂ : List (Name × α)) (n : Name), l₁.lookup n = none →
+      (l₁ ++ l₂).lookup n = l₂.lookup n
+  | [], _, _, _ => rfl
+  | (k, v) :: xs, l₂, n, h => by
+    simp only [List.lookup] at h
+    split at h
+    · cases h
+    · rename_i hne
+      simp only [List.cons_append, List.lookup, hne]
+      exact lookup_append_of_none xs l₂ n h
+
+private theorem lookup_loweringNames_of_user {l : List (Name × Expr.Scalar)} {n : Name}
+    (hu : isLoweringName n = Bool.false) : (loweringNames l).lookup n = none := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [loweringNames, List.filter]
+    cases hx : isLoweringName x.1
+    · exact ih
+    · simp only [List.lookup]
+      have hne : (n == x.1) = Bool.false := by
+        cases h : (n == x.1)
+        · rfl
+        · have heq : n = x.1 := beq_iff_eq.1 h
+          rw [heq, hx] at hu; cases hu
+      rw [hne]
+      exact ih
+
+/-- #2774 (DL-123 option (b)). For every non-lowering user name, `exitAt` preserves `f.names.lookup`. -/
+theorem exitAt_lookup_user {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') {n : Name}
+    (hu : isLoweringName n = Bool.false) : c'.names.lookup n = f.names.lookup n := by
+  unfold exitAt at he
+  split at he
+  · cases he
+    simp only
+    split
+    · rfl
+    · rw [lookup_append_of_none _ _ _ (lookup_loweringNames_of_user hu)]
+      exact lookup_filter_eq (fun k => !isLoweringName k) f.names n (by simp [hu])
+  · cases he
+
+/-- #2774 (DL-123 option (b)). Any change to non-lowering user bindings is refused with
+`scopeRefusal`. -/
+theorem exitAt_refuses_user_change {f g : Expr.Frame} {i : Name} {v : Nat} {Rb ss : List Statement}
+    {c : Cursor} (h : userNames c.names ≠ userNames g.names) :
+    exitAt f g i v Rb ss c = .error scopeRefusal := by
+  unfold exitAt
+  rw [if_neg]
+  intro hc
+  rcases hc.2.2 with hEq | ⟨hU, -⟩
+  · exact h (congrArg userNames hEq)
+  · exact h hU
+
+/-- #2774 (DL-123 option (b)). Introducing a `.region` binding under a `#`-prefixed lowering name
+is refused with `scopeRefusal`. -/
+theorem exitAt_refuses_lowering_region {f g : Expr.Frame} {i : Name} {v : Nat}
+    {Rb ss : List Statement} {c : Cursor} {n : Name} {r : Expr.Region}
+    (hne : c.names ≠ g.names) (hm : (n, Expr.Scalar.region r) ∈ c.names)
+    (hl : isLoweringName n = Bool.true) :
+    exitAt f g i v Rb ss c = .error scopeRefusal := by
+  unfold exitAt
+  rw [if_neg]
+  intro hc
+  have hlow : (loweringNames c.names).all (fun p => isNonRegion p.2) = Bool.true :=
+    (hc.2.2.resolve_left hne).2
+  have hmem : (n, Expr.Scalar.region r) ∈ loweringNames c.names :=
+    List.mem_filter.2 ⟨hm, hl⟩
+  have hnr := List.all_eq_true.1 hlow (n, Expr.Scalar.region r) hmem
+  cases hnr
+
+/-- #2804 P5b, DL-123 checked: a continuation that `exitAt` lets through with unchanged names
+has the meaning of the rest of the iteration in its scope, then the statements after it. -/
 theorem exitAt_run (ctx : Worker) {f g : Expr.Frame} {i : Name} {v : Nat} {Rb : List Statement}
     (hv : v + 1 < 2^31) (hi : f.fixed.contains i = Bool.false)
     (hR : Rb.all replayable = Bool.true) (hg : (stmtsFx ctx Rb).run (enter f i v) = .ok g)
-    (ss : List Statement) {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') (σ : DistState) :
+    (ss : List Statement) {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c')
+    (hn : c.names = g.names) (σ : DistState) :
     (stmtsFx ctx c'.todo).run (c'.frame σ) =
       (stmtsFx ctx c.todo).run (c.frame σ) >>= fun h =>
         (stmtsFx ctx ss).run { f with memory := h.memory } := by
   unfold exitAt at he
   split at he
   · rename_i hc
-    obtain ⟨hn, hx, hf⟩ := hc
+    obtain ⟨hx, hf, -⟩ := hc
     cases he
     show (stmtFx ctx (unit i v (Rb ++ c.todo))).run ⟨σ, f.names, f.fixed, f.floats⟩ >>= _ = _
     rw [unit_run ctx i _ hv, if_neg (by simp only [hi]; decide), scope_run, stmtsFx_append]
@@ -2100,6 +2266,33 @@ theorem exitAt_run (ctx : Worker) {f g : Expr.Frame} {i : Name} {v : Nat} {Rb : 
     rw [hc']
     cases (stmtsFx ctx c.todo).run (c.frame σ) <;> rfl
   · cases he
+
+/-- #2774 (DL-123 option (b)): when `exitAt` propagates `#`-prefixed lowering state out into `c'`,
+running `c'.todo` from `c'.frame σ` replays `Rb` in `enter (c'.frame σ) i v`, runs `c.todo` in
+the resulting scope `g'`, and then runs `ss` with `c'`'s lexical state (keeping the updated
+lowering bindings). -/
+theorem exitAt_run_lowering (ctx : Worker) {f g g' : Expr.Frame} {i : Name} {v : Nat}
+    {Rb : List Statement} (hv : v + 1 < 2^31) (hi : f.fixed.contains i = Bool.false)
+    (ss : List Statement) {c c' : Cursor} (he : exitAt f g i v Rb ss c = .ok c') (σ : DistState)
+    (hg' : (stmtsFx ctx Rb).run (enter (c'.frame σ) i v) = .ok g') :
+    (stmtsFx ctx c'.todo).run (c'.frame σ) =
+      (stmtsFx ctx c.todo).run g' >>= fun h =>
+        (stmtsFx ctx ss).run { c'.frame σ with memory := h.memory } := by
+  have htodo : c'.todo = unit i v (Rb ++ c.todo) :: ss := by
+    unfold exitAt at he
+    split at he
+    · cases he; rfl
+    · cases he
+  have hfix : (c'.frame σ).fixed = f.fixed := by
+    unfold exitAt at he
+    split at he
+    · cases he; rfl
+    · cases he
+  rw [htodo]
+  show (stmtFx ctx (unit i v (Rb ++ c.todo))).run (c'.frame σ) >>= _ = _
+  rw [unit_run ctx i _ hv, hfix, if_neg (by simp only [hi]; decide), scope_run, stmtsFx_append, hg']
+  show ((stmtsFx ctx c.todo).run g' >>= _) >>= _ = _
+  cases (stmtsFx ctx c.todo).run g' <;> rfl
 /-- DL-123 checked: a continuation that `exitChecked` lets through has the meaning of the
 rest of the iteration in its scope, then the statements after it. -/
 theorem exitChecked_run (ctx : Worker) {f : Expr.Frame} {i : Name} {v : Nat}
