@@ -406,8 +406,9 @@ def genLowered (cfg : K22BarrierCfg) : Scale.ThreadBody :=
   | .error _ => ⟨[], []⟩
 
 /- With F17 and F18, `Program.threadBody` admits the program in all four configurations, and its
-code is `genCode cfg`. Checked by evaluation, not proved: `Program.threadBody` runs the
-lowering's well-founded `lower` and `firstStores`, which the kernel does not reduce. -/
+code is `genCode cfg`. Checked by evaluation (this `#guard`). Of these facts only the allocation
+records are proved: `loweredAllocs_all` below (#3025, `decide +kernel`). That the code is
+`genCode cfg` and the body is `genLowered cfg` is checked by evaluation only. -/
 #guard [({} : K22BarrierCfg), { expertBarrier := Bool.false }, { rankBarrier := Bool.false },
     { expertBarrier := Bool.false, rankBarrier := Bool.false }].all fun cfg =>
   match (genProgram cfg).threadBody with
@@ -449,10 +450,9 @@ def k22Allocs : List Allocation :=
     ⟨`is_in_rank, .local (.list [.ident `ranks_per_sm]) (.string "int32")⟩,
     ⟨`expert_idx, v⟩, ⟨`rank_idx, v⟩, ⟨`sum, v⟩]
 
-/-- UNSIGNED. The lowering's records are `k22Allocs`. An evaluation fact, checked by the `#guard`
-below in all four configurations; it is a premise, not a theorem, for the reason `genCode` is
-checked by `#guard`: `Program.threadBody` uses well-founded recursion, which the kernel does not
-reduce. -/
+/-- UNSIGNED. The lowering's records are `k22Allocs`. Proved in all four configurations by
+`loweredAllocs_all` below (#3025 made the lowering kernel-reducible), and checked by evaluation
+by the `#guard` below. -/
 def LoweredAllocs (cfg : K22BarrierCfg) : Prop := (genLowered cfg).allocs = k22Allocs
 
 /-- UNSIGNED (#2597 round 67). **`LoweredAllocs` holds in every configuration**: #3025 made the
