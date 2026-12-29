@@ -264,4 +264,217 @@ theorem genK23H_walk70ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ :
 #axiomsClean genK23H_walk70
 #axiomsClean genK23H_walk70ge
 
+/-! ## C1: one CTA 0 thread through its `DD:70` arrival, at every size -/
+
+theorem k23H_suffix1 {α : Type} {x a : α} {rest : List α} (h : (x :: rest) <:+ [a]) : x = a ∧ rest = [] := by
+  obtain ⟨t, ht⟩ := h
+  rcases t with _ | ⟨c, t⟩
+  · simpa using ht
+  · have := congrArg List.length ht; simp at this
+
+theorem k23H_suffix2 {α : Type} {x a b : α} {rest : List α} (h : (x :: rest) <:+ [a, b]) :
+    (x = a ∧ rest = [b]) ∨ (x = b ∧ rest = []) := by
+  obtain ⟨t, ht⟩ := h
+  rcases t with _ | ⟨c, _ | ⟨d, t⟩⟩
+  · exact .inl (by simpa using ht)
+  · exact .inr (by simp at ht; exact ⟨ht.2.1, ht.2.2⟩)
+  · have := congrArg List.length ht; simp at this
+
+/-- Round 91 F. An access to a global cell of a symmetric region is accessible to every agent. -/
+theorem k23H_acc (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState) (N E C A T : Nat)
+    {g : VeriTile.Triton.RegionName} (hg : env.symm g = Bool.true) (a : Agent) (k : AccessKind) (t o : Nat)
+    (m : Dist.Mode) :
+    (Event.access k ⟨.global t, g, o⟩ m).AccessibleBy (genK23Launch plan env σ₀ N E C A T).symm a := by
+  intro k' p m' hk
+  simp [Event.accesses] at hk
+  rw [hk.2.1]
+  exact ⟨accessible_global a t, .inr hg⟩
+
+/-- Round 91 F. A plain store fires at every machine and keeps every global `barrier_signal`
+cell when it stores into another region. -/
+theorem k23H_fire_store {P : Type} (l : Launch P) (s : Machine) (a : Agent) (p : Addr)
+    (v : VeriTile.Triton.MemCell) (hp : p.region ≠ ⟨"barrier_signal"⟩) :
+    ∃ mem pend v', Fire l s ⟨a, .access .store p .plain, .store v⟩ mem pend v' ∧
+      ∀ q, ¬ QB q → mem.cell q = s.mem.cell q := by
+  refine ⟨_, _, _, Fire.store a p .plain v, fun q hq => Fire.cell_frame (Fire.store a p .plain v) ?_⟩
+  intro h
+  simp [Event.writeCells] at h
+  subst h
+  exact hq (.inr hp)
+
+theorem k23H_val_quiet (init : Counter → Nat) (c : Counter) :
+    ∀ (ys tr : Trace), (∀ y ∈ ys, ∀ b, y.2.bump? = some b → b.counter ≠ c) →
+      Counter.value init (tr ++ ys) c = Counter.value init tr c
+  | [], tr, _ => by simp
+  | y :: ys, tr, h => by
+    rw [show tr ++ y :: ys = (tr ++ [y]) ++ ys by simp,
+      k23H_val_quiet init c ys _ (fun z hz => h z (List.mem_cons_of_mem _ hz))]
+    unfold Counter.value
+    rw [List.foldl_append]
+    simp only [List.foldl_cons, List.foldl_nil]
+    split
+    · rename_i b hb; rw [if_neg (h y List.mem_cons_self b hb)]
+    · rfl
+
+theorem k23H_val_A70 (init : Counter → Nat) (tr : Trace) (N r tx : Nat) :
+    Counter.value init (tr ++ [((k23HA70 N r tx).actor, (k23HA70 N r tx).event)]) (BlocksCut.counter 0) =
+      Counter.value init tr (BlocksCut.counter 0) + 1 := by
+  simp [Counter.value, List.foldl_append, k23HA70, BlocksCut.half, Event.bump?, BlocksCut.arrivalMode]
+  rfl
+
+/-- Round 91 F. The stores and the word release do not move the `DD:61`/`DD:70` rendezvous counter. -/
+theorem k23H_quiet_St (N E r tx : Nat) (z : Int) (zf : Nat → Int) :
+    ∀ y ∈ (k23HSt N E r tx z zf ++ [k23HRel N r tx]).map (fun x => (x.actor, x.event)),
+      ∀ b, y.2.bump? = some b → b.counter ≠ BlocksCut.counter 0 := by
+  intro y hy b hb
+  simp only [List.map_append, List.mem_append, List.mem_map, k23HSt, List.mem_cons] at hy
+  rcases hy with ⟨x, hx, rfl⟩ | ⟨x, hx, rfl⟩
+  · rcases hx with rfl | ⟨v, -, rfl⟩ <;> simp [k23H66, k23H68, Event.bump?] at hb
+  · rcases hx with rfl | hx
+    · simp [k23HRel, BlocksCut.wordRelease, Event.bump?] at hb
+      subst hb; simp [BlocksCut.counter]
+    · simp at hx
+
+/-- CANDIDATE (round 91 F). **C1 for one thread `tx < N`, at every size.** In every run from `σ`,
+a CTA 0 thread `(r, tx)`, `tx < N`, ready at its `DD:65` cursor, fires its `DD:66` store, its
+`E / N` `DD:68` stores (the values are those of `num_tokens_*` in `σ`), its `DD:70` word release and
+its `DD:70` arrival. It is then ready at its `DD:70` return cursor, the trace has gained exactly
+those entries, no other thread's state changed, the rendezvous counter gained one, every global
+`barrier_signal` cell other than word `r` of rank `tx` is kept, and that word went from `nat n` to
+`nat (n + 1)`. Premises: `K23Sizes`, `N ≤ E`, `K23SymmUsed` and the cell values `hz66`/`hzf`. -/
+theorem genK23H_c1_lt (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hNE : N ≤ E) (hsym : K23SymmUsed env)
+    {σ : DistState} {r tx : Nat} (hr : r < N) (htx : tx < 128) (hlt : tx < N)
+    {z66 : Int} (hz66 : (σ.cell ⟨.global r, ⟨"num_tokens_per_rank"⟩, tx⟩).readAs .int = some z66)
+    (zf : Nat → Int)
+    (hzf : ∀ v < E / N, (σ.cell ⟨.global r, ⟨"num_tokens_per_expert"⟩, tx * (E / N) + v⟩).readAs .int = some (zf v) ∧
+      -2^31 < (Int32.ofInt (zf v)).toInt)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {σA σB : DistState}
+    (hpc : c.pc (genAgent r 0 tx) = some (.ready (.ok (q65 (factFrame N E C A T r tx σA none) σB))))
+    {n : Nat} (hn : c.mem.cell (k23HW tx r) = .of .nat n) :
+    ∃ sched' c', Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched' c' ∧
+      c'.trace = c.trace ++ (k23HSt N E r tx z66 zf ++ [k23HRel N r tx, k23HA70 N r tx]).map (fun x => (x.actor, x.event)) ∧
+      (∃ σ₂ σ₃, c'.pc (genAgent r 0 tx) = some (.ready (.ok (q70lt (factFrame N E C A T r tx σA none) σB σ₂ σ₃
+        (.integer (Int32.ofInt z66).toInt))))) ∧
+      (∀ b, b ≠ genAgent r 0 tx → c'.pc b = c.pc b) ∧
+      (∀ q, ¬ QB q → q ≠ k23HW tx r → c'.mem.cell q = c.mem.cell q) ∧ c'.mem.cell (k23HW tx r) = .of .nat (n + 1) := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  have hG := fun sched c (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ)
+    sched c) => genK23H_ntAt plan env σ₀ hN run
+  have hf1 : ∀ x rest, (x :: rest) <:+ k23HSt N E r tx z66 zf →
+      x.event.AccessibleBy (genK23Launch plan env σ₀ N E C A T).symm x.actor ∧
+      ∀ s : Machine, (∀ q, ¬ QB q → s.mem.cell q = c.mem.cell q) →
+        ∃ mem pend v, Fire (genK23Launch plan env σ₀ N E C A T) s x mem pend v ∧
+          (∀ q, ¬ QB q → mem.cell q = c.mem.cell q) := by
+    intro x rest hsuf
+    have hx := hsuf.subset List.mem_cons_self
+    simp only [k23HSt, List.mem_cons, List.mem_map] at hx
+    rcases hx with rfl | ⟨v, -, rfl⟩
+    · refine ⟨k23H_acc plan env σ₀ N E C A T hsym.1 _ _ _ _ _, fun s hI => ?_⟩
+      obtain ⟨mem, pend, v, hf, hfr⟩ := k23H_fire_store (genK23Launch plan env σ₀ N E C A T) s (genAgent r 0 tx)
+        ⟨.global tx, ⟨"per_rank_buffer"⟩, r * N + tx⟩ (.of .int (Int32.ofInt z66).toInt) (by simp)
+      exact ⟨mem, pend, v, hf, fun q hq => (hfr q hq).trans (hI q hq)⟩
+    · refine ⟨k23H_acc plan env σ₀ N E C A T hsym.2.1 _ _ _ _ _, fun s hI => ?_⟩
+      obtain ⟨mem, pend, v', hf, hfr⟩ := k23H_fire_store (genK23Launch plan env σ₀ N E C A T) s (genAgent r 0 tx)
+        ⟨.global tx, ⟨"per_expert_buffer"⟩, r * (E / N) + v⟩ (.of .int (Int32.ofInt (zf v)).toInt) (by simp)
+      exact ⟨mem, pend, v', hf, fun q hq => (hfr q hq).trans (hI q hq)⟩
+  obtain ⟨sched₁, c₁, run₁, ht₁, ⟨pc₁, hp₁, σ'', σl, vl, wl, hvl, h0, h1, rfl⟩, ho₁, hI₁⟩ :=
+    genK23H_walk_run plan env σ₀ hN hr (by omega) htx hG
+      (I := fun _ _ m => ∀ q, ¬ QB q → m.cell q = c.mem.cell q)
+      (fun _ pc _ m m' hreach hI hfr q hq =>
+        (hfr q (fun hw => hq (genK23_segQB plan env σ₀ hN _ _ hreach _ q hw))).trans (hI q hq))
+      (genK23H_walk66 plan env σ₀ hS hr htx hlt hNE hz66 zf hzf σA σB)
+      (fun x rest hsuf => hf1 x rest hsuf) run hpc (fun _ _ => rfl)
+  have hn₁ : c₁.mem.cell (k23HW tx r) = .of .nat n := (hI₁ _ (k23HW_QB _ _)).trans hn
+  have hf2 : ∀ x rest, (x :: rest) <:+ [k23HRel N r tx, k23HA70 N r tx] →
+      x.event.AccessibleBy (genK23Launch plan env σ₀ N E C A T).symm x.actor ∧
+      ∀ s : Machine, ((∀ q, ¬ QB q → q ≠ k23HW tx r → s.mem.cell q = c₁.mem.cell q) ∧
+          s.mem.cell (k23HW tx r) = .of .nat (if (x :: rest).length = 2 then n else n + 1)) →
+        ∃ mem pend v, Fire (genK23Launch plan env σ₀ N E C A T) s x mem pend v ∧
+          ((∀ q, ¬ QB q → q ≠ k23HW tx r → mem.cell q = c₁.mem.cell q) ∧
+            mem.cell (k23HW tx r) = .of .nat (if rest.length = 2 then n else n + 1)) := by
+    intro x rest hsuf
+    rcases k23H_suffix2 hsuf with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · refine ⟨fun k p m hk => ?_, fun s hI => ?_⟩
+      · simp [k23HRel, BlocksCut.wordRelease, Event.accesses, Bump.accesses] at hk
+        rw [hk.2.1, BlocksCut.wordOn]
+        exact ⟨accessible_global _ _, .inr hsym.2.2⟩
+      have hc : s.mem.cell (k23HW tx r) = .of .nat n := by simpa using hI.2
+      have hf : Fire (genK23Launch plan env σ₀ N E C A T) s (k23HRel N r tx) _ _ _ :=
+        Fire.bump (l := genK23Launch plan env σ₀ N E C A T) (s := s) (genAgent r 0 tx)
+          ⟨.word (BlocksCut.wordOn (view r "barrier_signal" [N]).base 1 r tx), .add, 1, .atomic .sys .release⟩ n
+          (fun _ => by simp [Machine.count?, k23HRel_word, hc])
+      obtain ⟨old, hold, hcell⟩ := k23_fire_word_cell hf
+      simp [Machine.count?, k23HRel_word, hc] at hold
+      subst hold
+      refine ⟨_, _, _, hf, fun q hq hqw => ?_, by rw [← k23HRel_word]; simpa using hcell⟩
+      rw [Fire.cell_frame hf (fun h => hqw ?_)]
+      · exact hI.1 q hq hqw
+      · simp only [k23HRel, BlocksCut.wordRelease, Event.writeCells, Set.mem_setOf_eq, Counter.word.injEq] at h
+        rw [← h, k23HRel_word]
+    · refine ⟨by simp [k23HA70, BlocksCut.half, Event.AccessibleBy, Event.accesses, Bump.accesses, BlocksCut.counter],
+        fun s hI => ?_⟩
+      have hf : Fire (genK23Launch plan env σ₀ N E C A T) s
+          ⟨genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2, .noValue⟩ _ _ _ :=
+        Fire.bump (l := genK23Launch plan env σ₀ N E C A T) (s := s) (genAgent r 0 tx) _ _ (fun _ => rfl)
+      refine ⟨_, _, _, hf, fun q hq hqw => ?_, ?_⟩
+      · rw [Fire.cell_frame hf (k23G_half_noWrite Bool.true N 2 q)]; exact hI.1 q hq hqw
+      · rw [Fire.cell_frame hf (k23G_half_noWrite Bool.true N 2 _)]; simpa using hI.2
+  obtain ⟨sched₂, c₂, run₂, ht₂, ⟨pc₂, hp₂, σ₂, σ₃, rfl⟩, ho₂, hI₂⟩ :=
+    genK23H_walk_run plan env σ₀ hN hr (by omega) htx hG
+      (I := fun rest _ m => (∀ q, ¬ QB q → q ≠ k23HW tx r → m.cell q = c₁.mem.cell q) ∧
+        m.cell (k23HW tx r) = .of .nat (if rest.length = 2 then n else n + 1))
+      (fun _ pc _ m m' hreach hI hfr =>
+        ⟨fun q hq hqw => (hfr q (fun hw => hq (genK23_segQB plan env σ₀ hN _ _ hreach _ q hw))).trans (hI.1 q hq hqw),
+         (hfr _ (fun hw => k23HW_QB tx r (genK23_segQB plan env σ₀ hN _ _ hreach _ _ hw))).trans hI.2⟩)
+      (genK23H_walk70 plan env σ₀ hr htx hlt hS.2.2.1 σA σB σ'' σl z66 hvl h0 h1)
+      (fun x rest hsuf => hf2 x rest hsuf) run₁ hp₁ ⟨fun _ _ _ => rfl, by simpa using hn₁⟩
+  refine ⟨sched₂, c₂, run₂, by rw [ht₂, ht₁]; simp, ⟨σ₂, σ₃, hp₂⟩, fun b hb => (ho₂ b hb).trans (ho₁ b hb),
+    fun q hq hqw => (hI₂.1 q hq hqw).trans (hI₁ q hq), by simpa using hI₂.2⟩
+
+/-- CANDIDATE (round 91 F). **C1 for one thread `tx ≥ N`, at every size.** In every run from `σ`,
+a CTA 0 thread `(r, tx)`, `tx ≥ N`, ready at its `DD:65` cursor, fires its `DD:70` arrival (it makes
+no store and no release). It is then ready at its `DD:70` return cursor, the trace has gained the
+arrival, no other thread's state changed, and every global `barrier_signal` cell is kept. -/
+theorem genK23H_c1_ge (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hS : K23Sizes N E C A T) (hσ : σ₀.numRanks = N)
+    {σ : DistState} {r tx : Nat} (hr : r < N) (htx : tx < 128) (hge : N ≤ tx)
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {σA σB : DistState}
+    (hpc : c.pc (genAgent r 0 tx) = some (.ready (.ok (q65 (factFrame N E C A T r tx σA none) σB)))) :
+    ∃ sched' c', Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched' c' ∧
+      c'.trace = c.trace ++ [((k23HA70 N r tx).actor, (k23HA70 N r tx).event)] ∧
+      (∃ σ'', c'.pc (genAgent r 0 tx) = some (.ready (.ok (q70ge (factFrame N E C A T r tx σA none) σB σ'')))) ∧
+      (∀ b, b ≠ genAgent r 0 tx → c'.pc b = c.pc b) ∧ (∀ q, ¬ QB q → c'.mem.cell q = c.mem.cell q) := by
+  have hN : N < int32Limit := by have := hS.2.1; unfold int32Limit; omega
+  obtain ⟨sched', c', run', ht', ⟨pc', hp', σ'', rfl⟩, ho', hI'⟩ :=
+    genK23H_walk_run plan env σ₀ hN hr (by omega) htx (fun _ _ run => genK23H_ntAt plan env σ₀ hN run)
+      (I := fun _ _ m => ∀ q, ¬ QB q → m.cell q = c.mem.cell q)
+      (fun _ pc _ m m' hreach hI hfr q hq =>
+        (hfr q (fun hw => hq (genK23_segQB plan env σ₀ hN _ _ hreach _ q hw))).trans (hI q hq))
+      (genK23H_walk70ge plan env σ₀ hS hσ hr htx hge (σI := σ) σA σB)
+      (fun x rest hsuf => by
+        obtain ⟨rfl, rfl⟩ := k23H_suffix1 hsuf
+        refine ⟨by simp [k23HA70, BlocksCut.half, Event.AccessibleBy, Event.accesses, Bump.accesses, BlocksCut.counter],
+          fun s hI => ?_⟩
+        have hf : Fire (genK23Launch plan env σ₀ N E C A T) s
+            ⟨genAgent r 0 tx, BlocksCut.half Bool.true 0 (128 * N) 2, .noValue⟩ _ _ _ :=
+          Fire.bump (l := genK23Launch plan env σ₀ N E C A T) (s := s) (genAgent r 0 tx) _ _ (fun _ => rfl)
+        exact ⟨_, _, _, hf, fun q hq => by rw [Fire.cell_frame hf (k23G_half_noWrite Bool.true N 2 q)]; exact hI q hq⟩)
+      run hpc (fun _ _ => rfl)
+  exact ⟨sched', c', run', by rw [ht']; rfl, ⟨σ'', hp'⟩, ho', hI'⟩
+
+#axiomsClean k23H_suffix1
+#axiomsClean k23H_suffix2
+#axiomsClean k23H_acc
+#axiomsClean k23H_fire_store
+#axiomsClean k23H_val_quiet
+#axiomsClean k23H_val_A70
+#axiomsClean k23H_quiet_St
+#axiomsClean genK23H_c1_lt
+#axiomsClean genK23H_c1_ge
+
 end VeriTile.Bench.DeepEP.GeneratedK23
