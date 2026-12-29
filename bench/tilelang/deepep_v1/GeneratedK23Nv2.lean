@@ -23,7 +23,12 @@ the patched `72` `T.ld`. A segment never runs those sites. Here, without a libra
   global `barrier_signal` cell.
 * `K23BSInv` holds at every reachable program state of every thread (`genK23_reach_bs`), so
   `K23SegBS` holds with no premise but the size bound (`genK23_segBS`), and `K23SigFrame` follows
-  from `K23Range` alone (`genK23_sigFrame_R`). -/
+  from `K23Range` alone (`genK23_sigFrame_R`).
+
+Step 2 (partial): the segment step and the singleton-group step of every thread, uniform in the
+thread (`genK23_segment_step`, `genK23_fire1_step`), and at `N = 2` the first two steps of every
+CTA 0 thread from an `.ok` start (`genK23_N2_cta0_arrive61`). The `.ok` start itself and the
+schedule of step 3 are not proved here. -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -912,6 +917,206 @@ theorem genK23_N2_sigOne_release_stepT (e : Dist.Launch Unit) (σ₀ : DistState
   genK23_N2_sigOne_release_step e σ₀ (genK23_segBS _ _ σ₀ (by unfold int32Limit; omega)) run hn hpc
 
 
+
+/-! ## Round 91 C (step 2): segment and singleton-group steps, uniform in the thread
+
+`Home` names (every bound buffer is `AccessibleAt` for the thread) hold at every reachable
+program state of every thread (`genK23_reach_home`), so every footprint cell of a reachable
+segment is accessible (`genK23_seg_home`). With no initiation in any run (`genK23_noInit_trace`),
+no cell is in flight. So in every run of the generated launch, from every memory, a thread at a
+ready cursor whose next step is a group takes its segment step (`genK23_segment_step`), and a
+thread waiting on a singleton group whose member fires takes its group step
+(`genK23_fire1_step`). At `N = 2`, every CTA 0 thread at its `.ok` start takes the segment step to
+its `DD:61` arrival and fires that arrival (`genK23_N2_cta0_arrive61`). -/
+
+/-- Round 91 C. A run followed by one step. -/
+theorem Run.k23_snoc {P : Type} {l : Launch P} {s t u : Config P} {xs : Schedule} {c : Choice}
+    (r : Run l s xs t) (st : step l t c u) : Run l s (xs ++ [c]) u := by
+  induction r with
+  | nil => exact .cons st (.nil _)
+  | cons st' _ ih => exact .cons st' (ih st)
+
+/-- Round 91 C. `Home` at a program state. -/
+def K23CurHome (symm : VeriTile.Triton.RegionName → Bool) (a : Agent) :
+    VeriTile.Dist.Cursor (Except String Cursor) → Prop
+  | .ready pc => ∀ p, pc = .ok p → Expr.Home symm a p.names
+  | .waiting _ _ k => ∀ vs p, k vs = .ok p → Expr.Home symm a p.names
+
+/-- CANDIDATE (round 91 C). One program step keeps `Home`, at a cursor with `namesCut` sites. -/
+theorem genK23_next_home (symm : VeriTile.Triton.RegionName → Bool) (plan : Ops.FillPlan)
+    (N E C T r bx tx : Nat) {p : Cursor} (σ : DistState)
+    (hh : Expr.Home symm (genAgent r bx tx) p.names)
+    (hsite : ∀ fr, (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) = .ok fr →
+      ∀ s ss, (Nested.resume p fr.2).rest = s :: ss → s.namesCut = Bool.true) :
+    Cursor.Conts (fun q => Expr.Home symm (genAgent r bx tx) q.names) ((Unroll.program (genArgs N E C T r bx tx).worker
+      (genArgs N E C T r bx tx).signalRegion (genLib plan N E C T r bx tx)).next (.ok p) σ) := by
+  show Cursor.Conts _ (((Unroll.walk _ _ p _).run (p.frame σ) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+  cases hr : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+      (genLib plan N E C T r bx tx)).run (p.frame σ) with
+  | error e => trivial
+  | ok fr =>
+    have hs : Expr.Home symm (genAgent r bx tx) fr.1.names :=
+      Unroll.walk_keeps (ctx := (genArgs N E C T r bx tx).worker) (lib := genLib plan N E C T r bx tx)
+        (threadLibraryAt_contractsHome symm _ _ _ _ plan) (thread_allocsScoped _ _ _) _ p hh hr
+    show Cursor.Conts _ ((Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish)
+    cases hcut : Unroll.cutIn (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (Nested.resume p fr.2) fr.1 with
+    | error e => trivial
+    | ok n =>
+      have h2 := Unroll.cutIn_names (hsite fr hr) hcut
+      cases n with
+      | finish => trivial
+      | emitGroup h t k => exact fun vs q hq => (h2 vs q hq).home hs
+
+/-- CANDIDATE (round 91 C). **`Home` at every reachable program state** of every thread of every
+CTA, for every `symm`, with no premise but the size bound. -/
+theorem genK23_reach_home (symm : VeriTile.Triton.RegionName → Bool) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1)
+    (htx : tx < 128) {c : VeriTile.Dist.Cursor (Except String Cursor)}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) c) :
+    K23CurHome symm (genAgent r bx tx) c := by
+  induction h with
+  | start h =>
+    intro p hp; subst hp
+    obtain ⟨fr, hf, rfl⟩ := genK23_start_eq plan env σ₀ hN hr hbx htx h
+    exact genK23_start_home symm hf
+  | @next pc σ c hpc hc ih =>
+    rw [genK23_program plan env σ₀ hr hbx htx] at hc
+    cases pc with
+    | error e =>
+      change Next.cursor (Next.finish : Next (Except String Cursor)) = some c at hc
+      cases hc
+    | ok p =>
+      have hg := genK23_next_home symm plan N E C T r bx tx σ (ih p rfl)
+        (fun fr hw => genK23_siteNames plan env σ₀ hN r bx tx hr hbx htx p σ fr hpc hw)
+      revert hc hg
+      generalize (Unroll.program (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion
+        (genLib plan N E C T r bx tx)).next (.ok p) σ = n
+      intro hc hg
+      cases n with
+      | finish => cases hc
+      | emitGroup h t k =>
+        cases hc
+        exact hg
+  | fire _ _ ih => exact fun p hp => ih _ _ hp
+
+/-- CANDIDATE (round 91 C). **Every footprint cell of a reachable segment is accessible** to its
+thread. -/
+theorem genK23_seg_home (symm : VeriTile.Triton.RegionName → Bool) (plan : Ops.FillPlan)
+    (env : Dist.Launch Unit) (σ₀ : DistState) {N E C A T : Nat} (hN : N < int32Limit)
+    {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (h : PCReach (genK23Launch plan env σ₀ N E C A T) (genAgent r bx tx) (.ready (.ok p))) (σ : DistState) :
+    ∀ q ∈ (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).reads σ ∪
+        (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).writes σ,
+      AccessibleAt symm (genAgent r bx tx) q := by
+  rw [genK23_program plan env σ₀ hr hbx htx]
+  exact Unroll.program_segment_home (symm := symm) (ctx := (genArgs N E C T r bx tx).worker)
+    (lib := genLib plan N E C T r bx tx) (threadLibraryAt_contractsHome symm _ _ _ _ plan)
+    (thread_allocsScoped _ _ _) _ p (genK23_reach_home symm plan env σ₀ hN hr hbx htx h p rfl) σ
+
+/-- CANDIDATE (round 91 C). **The segment step, uniform in the thread.** In every run of the
+generated launch from every memory, a thread at a ready cursor whose next step at the current
+memory is a group takes its segment step: the thread then waits on that group, the trace and the
+pending list are unchanged, and no other thread's program state changes. -/
+theorem genK23_segment_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState} {sched : Schedule}
+    {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {r bx tx : Nat} (hr : r < N) (hbx : bx < N + 1) (htx : tx < 128) {p : Cursor}
+    (hpc : c.pc (genAgent r bx tx) = some (.ready (.ok p)))
+    {h : Emission} {t : List Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hn : ((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).next (.ok p) c.mem = .emitGroup h t k) :
+    ∃ c', step (genK23Launch plan env σ₀ N E C A T) c (.agent (genAgent r bx tx)) c' ∧
+      c'.pc (genAgent r bx tx) = some (.waiting h t k) ∧ c'.trace = c.trace ∧ c'.pending = c.pending ∧
+      ∀ b, b ≠ genAgent r bx tx → c'.pc b = c.pc b := by
+  have hreach := (run_reach run).1 _ _ hpc
+  have hrun : ∃ τ, (((genK23Launch plan env σ₀ N E C A T).program (genAgent r bx tx)).segment (.ok p)).run
+      c.mem = some τ := by
+    rw [genK23_program plan env σ₀ hr hbx htx] at hn ⊢
+    revert hn
+    show (((Unroll.walk _ _ p _).run (p.frame c.mem) >>= fun fr =>
+      Unroll.cutIn _ _ (Nested.resume p fr.2) fr.1).toOption.getD .finish) = _ → _
+    cases hw : (Unroll.walk (genArgs N E C T r bx tx).worker (genArgs N E C T r bx tx).signalRegion p
+        (genLib plan N E C T r bx tx)).run (p.frame c.mem) with
+    | error e => intro hn; simp [bind, Except.bind, Except.toOption] at hn
+    | ok fr =>
+      intro _
+      exact ⟨fr.1.memory, by
+        show (Prod.fst <$> (Unroll.walk _ _ p _).run (p.frame c.mem)).toOption.map (·.memory) = _
+        rw [hw]; rfl⟩
+  obtain ⟨τ, hτ⟩ := hrun
+  have hfl := k23_not_inFlight (genK23_noInit_trace plan env σ₀ hN run)
+  refine ⟨_, .segment hpc rfl ?_ (fun q hq => ⟨genK23_seg_home _ plan env σ₀ hN hr hbx htx hreach c.mem q hq,
+    hfl q⟩) hτ, ?_, ?_, rfl, fun b hb => ?_⟩
+  · rw [genK23_program plan env σ₀ hr hbx htx]; rfl
+  · simp [hn, Next.cursor]
+  · simp [Machine.trace, List.filterMap_append, Occurrence.event?]
+  · simp [Function.update_of_ne hb]
+
+/-- CANDIDATE (round 91 C). **The step of a singleton group, uniform in the thread.** In every
+run of the generated launch from every memory, an agent waiting on a one-member group of its
+own, whose member is accessible to its actor and fires, takes the group step: the member goes
+into the trace, the memory is the one the member's firing leaves, and the agent is ready at the
+continuation. -/
+theorem genK23_fire1_step (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) {σ : DistState} {sched : Schedule}
+    {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched c)
+    {a : Agent} {x : Emission} {k : List (Option VeriTile.Triton.MemCell) → Except String Cursor}
+    (hpc : c.pc a = some (.waiting x [] k)) (hown : x.actor.within a)
+    (hacc : x.event.AccessibleBy (genK23Launch plan env σ₀ N E C A T).symm x.actor)
+    {mem : DistState} {pend : List Outstanding} {v : Option VeriTile.Triton.MemCell}
+    (hf : Fire (genK23Launch plan env σ₀ N E C A T) c.toMachine x mem pend v) :
+    ∃ c', step (genK23Launch plan env σ₀ N E C A T) c (.agent a) c' ∧
+      c'.trace = c.trace ++ [(x.actor, x.event)] ∧ c'.mem = mem ∧ c'.pending = pend ∧
+      c'.pc a = some (.ready (k [v])) ∧ ∀ b, b ≠ a → c'.pc b = c.pc b := by
+  have hpend := genK23_pending_nil plan env σ₀ (genK23_grpNT plan env σ₀ hN) run
+  have hfl := k23_not_inFlight (genK23_noInit_trace plan env σ₀ hN run)
+  have g : FireGroup (genK23Launch plan env σ₀ N E C A T) a c.toMachine [x] _ _ :=
+    .cons hacc (fun _ p _ _ => hfl p)
+      (by rintro (⟨old, hold, -⟩ | ⟨-, old, hold, -⟩) <;> simp [hpend] at hold)
+      hf (.nil _)
+  refine ⟨_, .fire hpc (fun y hy => by simp only [List.mem_singleton] at hy; subst hy; exact hown) g,
+    ?_, rfl, rfl, by simp, fun b hb => by simp [Function.update_of_ne hb]⟩
+  have h2 := FireGroup.k23Trace g
+  rw [List.map_singleton] at h2
+  exact h2
+
+/-- CANDIDATE (round 91 C). **At `N = 2`, every CTA 0 thread at its `.ok` start cursor takes its
+start segment step and fires its `DD:61` arrival**, in every run from every memory, uniformly in
+the rank `r < 2` and the thread `tx < 128`. After the two steps the thread is ready at the
+`DD:61` return cursor `q61`, the trace has gained the arrival, and no other thread's program
+state has changed. The `.ok` start (`hs`) is a premise. -/
+theorem genK23_N2_cta0_arrive61 (e : Dist.Launch Unit) (σ₀ : DistState) {σ : DistState}
+    {sched : Schedule} {c : Config (Except String Cursor)}
+    (run : Run (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1)
+      ((genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).initial σ) sched c)
+    {r tx : Nat} (hr : r < 2) (htx : tx < 128) {p : Cursor}
+    (hs : (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1).start (genAgent r 0 tx) = some (.ok p))
+    (hpc : c.pc (genAgent r 0 tx) = some (.ready (.ok p))) :
+    ∃ c₁ c₂, step (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) c (.agent (genAgent r 0 tx)) c₁ ∧
+      step (genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) c₁ (.agent (genAgent r 0 tx)) c₂ ∧
+      c₂.trace = c.trace ++ [(genAgent r 0 tx, BlocksCut.half Bool.false 0 (128 * 2) 0)] ∧
+      c₂.pc (genAgent r 0 tx) = some (.ready (.ok (q61 (factFrame 2 2 1 1 1 r tx c.mem none)))) ∧
+      ∀ b, b ≠ genAgent r 0 tx → c₂.pc b = c.pc b := by
+  have hN : (2 : Nat) < int32Limit := by unfold int32Limit; omega
+  obtain ⟨h1, -⟩ := genK23_cta0_chain k23ScalarPin k23N2Plan (k23N2Env e) σ₀ k23N2_sizes hr htx hs
+    c.mem c.mem c.mem
+  obtain ⟨c₁, st1, hp1, ht1, -, ho1⟩ := genK23_segment_step k23N2Plan (k23N2Env e) σ₀ hN run hr
+    (by omega) htx hpc h1
+  have run1 := Run.k23_snoc run st1
+  obtain ⟨c₂, st2, ht2, -, -, hp2, ho2⟩ := genK23_fire1_step k23N2Plan (k23N2Env e) σ₀ hN run1 hp1
+    (by simp [genAgent, Agent.within])
+    (by simp [BlocksCut.half, Event.AccessibleBy, Event.accesses, Bump.accesses, BlocksCut.counter])
+    (Fire.bump (l := genK23Launch k23N2Plan (k23N2Env e) σ₀ 2 2 1 1 1) (s := c₁.toMachine)
+      (genAgent r 0 tx) _ _ (fun _ => rfl))
+  refine ⟨c₁, c₂, st1, st2, ?_, hp2, fun b hb => (ho2 b hb).trans (ho1 b hb)⟩
+  rw [ht2, ht1]
+
+
 #axiomsClean nbs_nil
 #axiomsClean nbs_cons
 #axiomsClean nbs_tail
@@ -960,7 +1165,15 @@ theorem genK23_N2_sigOne_release_stepT (e : Dist.Launch Unit) (σ₀ : DistState
 #axiomsClean genK23_N2_sigOne_frameT
 #axiomsClean genK23_N2_itrOne_tr_falseT
 #axiomsClean genK23_N2_sigOne_release_stepT
+#axiomsClean Run.k23_snoc
+#axiomsClean genK23_next_home
+#axiomsClean genK23_reach_home
+#axiomsClean genK23_seg_home
+#axiomsClean genK23_segment_step
+#axiomsClean genK23_fire1_step
+#axiomsClean genK23_N2_cta0_arrive61
 #print axioms genK23_segBS
 #print axioms genK23_N2_itrOne_tr_falseT
+#print axioms genK23_N2_cta0_arrive61
 
 end VeriTile.Bench.DeepEP.GeneratedK23
