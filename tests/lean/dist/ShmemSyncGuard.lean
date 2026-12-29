@@ -95,6 +95,7 @@ import VeriTile.TileLang.Scale.StepScoped
 import VeriTile.TileLang.Scale.WalkFootprintExtra
 import VeriTile.TileLang.Scale.WarpSyncCut
 import VeriTile.TileLang.Scale.PutBlockCut
+import VeriTile.TileLang.Scale.PutBlockCutMeta
 import VeriTile.TileLang.Scale.ResolverProgram
 
 /-! M6 (#1091), owner's decision of 2026-12-06, item (c): the NVSHMEM `sync` family is not

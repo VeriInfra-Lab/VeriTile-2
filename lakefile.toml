@@ -1008,6 +1008,7 @@ globs = [
   "tests.lean.TileScaleWarpExec",
   "tests.lean.TileScaleWarpSyncCut",
   "tests.lean.TileScaleCursorPutBlock",
+  "tests.lean.TileScalePutBlockCutMeta",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleScalarRewrite",
   "tests.lean.TileScaleLoopControl",
