@@ -28,8 +28,18 @@ round 92 C's phases (`genK23_N2_phaseB_all`, the `DD:70` arrival steps):
   segment and fires its `DD:87` arrival.
 `genK23Sm_fold74_sat` shows that this run satisfies together every premise of `genK23I2_fold74`
 (rank `s = 1`, rank `r = 0`, thread `tx = 2`), including `K23LinkB`; `genK23Sm_fold74_fires`
-applies it. `genK23Sm_hb74_sat` does the same for `genK23I2_hb74` (the `k = 0` case of
-`genK23I2_hb0`) with `t = tx = 2`.
+applies it. The proof of `genK23I2_fold74` applies `genK23I2_hb0` at `k = 0` to an arrival and the
+return it finds in the run, so on this run that `hb0` instance is reached too; a separate theorem
+stating the premises of `genK23I2_hb74` on this run (with the arrival position and the count of
+earlier arrivals) is not given here.
+
+**Not done here (round 91E item 1).** No step simulation: the value premises `hout`
+(`K23ICta0Out`) and `hch` (`K23IChanOut`) of `k23Wrap_implementsAll_mapped` stay premises, and its
+twin without them is not stated. `hch` needs a premise beyond the count range: the generated
+`DD:113` store writes the int32 truncation of the elected lane's exchange cell, which no K23 step
+writes, so `channel_prefix_matrix` equals the per-channel `is_token_in_rank` count only if the
+exchange cells hold those counts (the value equation of DL-158 `WarpShuffle.Faithful`), which
+`K23ExchCounts` does not say.
 -/
 
 namespace VeriTile.Bench.DeepEP.GeneratedK23
