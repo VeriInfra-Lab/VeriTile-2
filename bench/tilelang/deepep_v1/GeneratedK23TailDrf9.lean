@@ -1265,4 +1265,93 @@ theorem walk_rdRG (hQ : BaseClosed Q) (hNR : NS ⊆ NR)
 
 end
 
+
+/-! ## `K23PlainFoot` from a statement-level premise -/
+
+/-- **Named premise `K23OwnOK`** (round 98; not proved here). At a reachable CTA 0 cursor other than
+the start, every statement of the remaining code, at every depth, that is plain (`k23PlainS`) and
+not a site of the cursor stores itself only through names of `k23S1` (the names of `N0` outside `k23ShN` and the
+`k23RO` names) and loads itself only through names of `k23N1` (the names of `N0` outside
+`k23ShN`). It is about the code only, not the memory or the frame. Evaluation (not a proof): every
+statement of `C0`, at every depth, satisfies it. -/
+def K23OwnOK (N : Nat) (l : Dist.Launch (Except String Cursor)) : Prop :=
+  ∀ r tx p, r < N → tx < 128 → PCReach l (genAgent r 0 tx) (.ready (.ok p)) →
+    l.start (genAgent r 0 tx) ≠ some (.ok p) →
+    ∀ t ∈ Statement.subsL p.todo, k23PlainS t = Bool.true → Cursor.site p.signals t = Bool.false →
+      OwnOK98 k23S1 k23N1 t
+
+theorem k23S1_sub : k23S1 ⊆ k23N1 := fun _ h => List.mem_of_mem_filter h
+
+/-- CANDIDATE (round 98). **`K23PlainFoot` from `K23OwnOK`.** The writes of a plain cursor go
+through `walk_storesG` with `Q := LocT r 0 tx` (store names in `k23S1`, bound only to local cells by
+`genK23_reach_SH98`); its loads go through `walk_rdRG` with `Q := k23QA r 0 tx` (read names in
+`k23N1`, bound only to local cells and `k23RO` buffers). Allocations and the write-back are local
+(`genK23_alloc_locT`, `wbQ_locT98`). -/
+theorem genK23_plainFoot98 (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+    {N E C A T : Nat} (hN : N < int32Limit) (hok : K23OwnOK N (genK23Launch plan env σ₀ N E C A T)) :
+    K23PlainFoot N (genK23Launch plan env σ₀ N E C A T) := by
+  intro r tx p hr htx hreach hns hpl m q k md hacc
+  obtain ⟨h1, h2⟩ := genK23_reach_SH98 plan env σ₀ hN hr (by omega : 0 < N + 1) htx hreach
+  have hA := h1 p rfl
+  have hB := h2 p rfl
+  have hG : ∀ t ∈ Statement.subsL p.code, Cursor.site p.signals t = Bool.false → OwnOK98 k23S1 k23N1 t := by
+    intro t ht hs
+    exact hok r tx p hr htx hreach hns t (Statement.subsL_takeWhile _ _ t ht)
+      (List.all_eq_true.1 hpl t ht) hs
+  rcases segOcc_access hacc with ⟨rfl, h⟩ | ⟨rfl, h⟩
+  · rw [genK23_program plan env σ₀ hr (by omega) htx] at h
+    have hW := walk_rdRG (k23QA_closed r 0 tx) k23S1_sub
+      (stmtFx_rdRA (k23QA_closed r 0 tx) _ (allocQ_QA98 N E C T r 0 tx)
+        (threadLibraryAt_contractsStore (k23QA_closed r 0 tx) _ (genArgs N E C T r 0 tx).worker.mode (genArgs N E C T r 0 tx).worker.support (genArgs N E C T r 0 tx).worker.rounding plan)
+        (threadLibraryAt_contractsRd (k23QA_closed r 0 tx) _ (genArgs N E C T r 0 tx).worker.mode (genArgs N E C T r 0 tx).worker.support (genArgs N E C T r 0 tx).worker.rounding plan))
+      (writeback_rdRA (wbQ_QA98 N E C T r 0 tx)) (genArgs N E C T r 0 tx).signalRegion p hG
+    rcases hW.reads { p.frame (.single default) with memory := m } hA q h with hl | ⟨hs, hreg⟩
+    · exact .inl hl
+    · exact .inr ⟨hs, rfl, hreg⟩
+  · rw [genK23_program plan env σ₀ hr (by omega) htx] at h
+    have hW := walk_storesG (NR := k23N1)
+      (stmtFx_storesA (locT_closed r 0 tx) _ (allocQ_locT98 N E C T r 0 tx)
+        (threadLibraryAt_contractsStore (locT_closed r 0 tx) _ (genArgs N E C T r 0 tx).worker.mode (genArgs N E C T r 0 tx).worker.support (genArgs N E C T r 0 tx).worker.rounding plan))
+      (writeback_storesA (wbQ_locT98 N E C T r 0 tx)) (genArgs N E C T r 0 tx).signalRegion p hG
+    exact .inl (hW.writes { p.frame (.single default) with memory := m } hB q h)
+
+section TwinsO
+variable (plan : Ops.FillPlan) (env : Dist.Launch Unit) (σ₀ : DistState)
+
+/-- CANDIDATE (round 98). **DRF of every segment pair under the code premise `K23OwnOK`**:
+`genK23_noRace_allH` with `K23PlainFoot` from `genK23_plainFoot98`. The seven other premises are
+those of `genK23_noRace_segR`. -/
+theorem genK23_noRace_allO {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace)
+    (hok : K23OwnOK N (genK23Launch plan env σ₀ N E C A T)) {r bx t r' bx' t' : Nat} (hr : r < N)
+    (hbx : bx < N + 1) (ht : t < 128) (hr' : r' < N) (hbx' : bx' < N + 1) (ht' : t' < 128)
+    {i j : Nat} {oi oj : Occurrence} (hij : i < j)
+    (hoi : f.history[i]? = some oi) (hsi : isSegOf (genAgent r bx t) oi = Bool.true)
+    (hoj : f.history[j]? = some oj) (hsj : isSegOf (genAgent r' bx' t') oj = Bool.true) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
+  genK23_noRace_allH plan env σ₀ hN hS hP hNE hro hR run hlink (genK23_plainFoot98 plan env σ₀ hN hok)
+    hr hbx ht hr' hbx' ht' hij hoi hsi hoj hsj
+
+/-- CANDIDATE (round 98). `genK23_noRace_segAllH` with `K23PlainFoot` from `K23OwnOK`. -/
+theorem genK23_noRace_segAllO {N E C A T B : Nat} (hN : N < int32Limit) (hS : K23Sizes N E C A T)
+    (hP : K23Plan plan N C) (hNE : N ≤ E) (hro : K23Roster N (genK23Launch plan env σ₀ N E C A T))
+    {σ : DistState} (hR : K23Range N E A B σ) {sched : Schedule} {f : Config (Except String Cursor)}
+    (run : Run (genK23Launch plan env σ₀ N E C A T) ((genK23Launch plan env σ₀ N E C A T).initial σ) sched f)
+    (hlink : K23LinkB N f.trace)
+    (hok : K23OwnOK N (genK23Launch plan env σ₀ N E C A T)) {i j : Nat} {a b : Agent}
+    {rd wr rd' wr' : Set Addr} (hij : i < j)
+    (hoi : f.history[i]? = some (.segment a rd wr)) (hoj : f.history[j]? = some (.segment b rd' wr')) :
+    ¬ ∃ x y p k k' m m', f.history[i]? = some x ∧ f.history[j]? = some y ∧
+      x.access p k m ∧ y.access p k' m' ∧ (k.writes = Bool.true ∨ k'.writes = Bool.true) ∧
+      ¬ Mode.AtomicFor x.owner y.owner m m' ∧ ¬ HB (genK23Launch plan env σ₀ N E C A T) f.history p i j :=
+  genK23_noRace_segAllH plan env σ₀ hN hS hP hNE hro hR run hlink (genK23_plainFoot98 plan env σ₀ hN hok)
+    hij hoi hoj
+
+end TwinsO
+
 end VeriTile.Bench.DeepEP.GeneratedK23
