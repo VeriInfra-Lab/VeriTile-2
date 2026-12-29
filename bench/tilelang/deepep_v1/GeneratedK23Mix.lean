@@ -1234,25 +1234,150 @@ abbrev A (r t : Nat) := genAgent r 0 t
 private theorem hN : (2 : Nat) < int32Limit := by norm_num [int32Limit]
 private theorem sizes : K23Sizes 2 2 1 1 1 := by norm_num [K23Sizes]
 
-private def okAt (r t : Nat) : Bool :=
-  match ShuffleElect.generatedStartAt 0 (genArgs 2 2 1 1 r 0 t) input (genBodyP 2 2 1 1 1) [] none with
-  | .ok _ => Bool.true
-  | .error _ => Bool.false
+/- The body contains one lane-dependent branch, the shuffle election in
+the channel loop. The convergence walk can therefore be checked on two
+representatives. In particular checking only linear thread zero and then
+applying the ordinary thread-independence lemma would not work. -/
+section
+open WarpShuffle
+open private walkFuel_indep_of_ok walkSFuel_loop_indep m_bind_indep from VeriTile.TileLang.Scale.WarpShuffle
 
-set_option maxHeartbeats 4000000 in
+private def SameS (t u : Nat) (s : Statement) : Prop :=
+  ∀ fuel cx st r, walkSFuel fuel 0 [128,1,1] t cx s st = .ok r →
+    walkSFuel fuel 0 [128,1,1] u cx s st = .ok r
+
+private def SameL (t u : Nat) (ss : List Statement) : Prop :=
+  ∀ fuel cx st r, walkLFuel fuel 0 [128,1,1] t cx ss st = .ok r →
+    walkLFuel fuel 0 [128,1,1] u cx ss st = .ok r
+
+private theorem constS {t u s} (h : threadIndepS s = Bool.true) : SameS t u s :=
+  fun f c st r => (walkFuel_indep_of_ok f).1 s c st r h
+
+private theorem constL {t u ss} (h : threadIndepL ss = Bool.true) : SameL t u ss :=
+  fun f c st r => (walkFuel_indep_of_ok f).2 ss c st r h
+
+private theorem cons {t u s ss} (a : SameS t u s) (b : SameL t u ss) : SameL t u (s :: ss) := by
+  rintro (_ | f) c st r h
+  · exact h
+  dsimp only [walkLFuel] at h ⊢
+  exact m_bind_indep (a f c st) (fun _ j => b f c j r) h
+
+private theorem pref {t u xs ys} (h : threadIndepL xs = Bool.true) (g : SameL t u ys) :
+    SameL t u (xs ++ ys) := by
+  induction xs with
+  | nil => exact g
+  | cons x xs ih =>
+    simp only [threadIndepL, Bool.and_eq_true] at h
+    exact cons (constS h.1) (ih h.2)
+
+private theorem branch {t u c y n} (hc : decided 0 [128,1,1] t c = decided 0 [128,1,1] u c)
+    (hy : SameL t u y) (hn : SameL t u n) : SameS t u (.branch c y n) := by
+  rintro (_ | f) cx st r h
+  · exact h
+  dsimp only [walkSFuel] at h ⊢
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h1 => ?_) h
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h2 => ?_) h1
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h3 => ?_) h2
+  refine m_bind_indep (hy f _ _) (fun _ _ h4 => ?_) h3
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h5 => ?_) h4
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h6 => ?_) h5
+  refine m_bind_indep (hn f _ _) (fun _ _ h7 => ?_) h6
+  refine m_bind_indep (fun _ h0 => h0) (fun _ _ h8 => ?_) h7
+  rw [hc] at h8
+  exact h8
+
+private theorem serial {t u bs it args body} (hb : SameL t u body) :
+    SameS t u (.loop bs it args body) := by
+  rintro (_ | f) cx st r h
+  · exact h
+  exact walkSFuel_loop_indep (hb f) h
+
+private theorem bodyWalk {t u : Nat} (he : WarpOps.elected 32 0 t = WarpOps.elected 32 0 u) :
+    SameL t u (genBodyP 2 2 1 1 1) := by
+  have eq : decided 0 [128,1,1] t elect32 = decided 0 [128,1,1] u elect32 := by
+    unfold decided elect32
+    rw [WarpOps.lowerV, WarpOps.lowerV]
+    simp [WarpOps.electExtent?, he, bind, Except.bind, pure, Except.pure]
+  unfold genBodyP k23CodeP bxRestP chanLoopP
+  apply pref (by decide +kernel)
+  refine cons (constS (by decide +kernel)) (cons (constS (by decide +kernel)) (cons ?_ (constL rfl)))
+  refine branch rfl (constL (by decide +kernel)) (cons (constS rfl) (cons (serial ?_) (constL (by decide +kernel))))
+  exact cons (constS rfl) (cons (constS rfl) (cons (constS rfl) (cons (constS rfl)
+    (cons (constS rfl) (cons (constS rfl) (cons (constS rfl)
+      (cons (branch eq (constL rfl) (constL rfl)) (constL rfl))))))))
+
+private def okResult : Except String (Nat × List Value) → Bool
+  | .ok (1, []) => Bool.true
+  | _ => Bool.false
+
+private theorem okResult_eq {x} (h : okResult x = Bool.true) : x = .ok (1, []) := by
+  unfold okResult at h
+  split at h
+  · rfl
+  · contradiction
+
+private def okAt (t : Nat) := okResult (WarpShuffle.check 0 [128,1,1] t (genBodyP 2 2 1 1 1))
+
 set_option maxRecDepth 8192 in
-private theorem starts : [0, 1].all (fun r => (List.range 128).all (okAt r)) = Bool.true := by
-  decide +kernel
+set_option maxHeartbeats 4000000 in
+private theorem classes : [0,1].all okAt = Bool.true := by decide +kernel
+
+private theorem checkOk (u : Nat) :
+    WarpShuffle.check 0 [128,1,1] u (genBodyP 2 2 1 1 1) = .ok (1, []) := by
+  obtain ⟨t, ht, he⟩ : ∃ t ∈ [0,1], WarpOps.elected 32 0 t = WarpOps.elected 32 0 u := by
+    cases WarpOps.elected 32 0 u
+    · exact ⟨1, by simp, rfl⟩
+    · exact ⟨0, by simp, rfl⟩
+  have hok := List.all_eq_true.mp classes t ht
+  have h := okResult_eq hok
+  simp only [WarpShuffle.check, walkL, StateT.run, bind, Except.bind] at h ⊢
+  cases hw : walkLFuel (listDepth (genBodyP 2 2 1 1 1)) 0 [128,1,1] t (some []) (genBodyP 2 2 1 1 1) {} with
+  | error err => simp [hw] at h
+  | ok p =>
+    rw [hw] at h
+    rw [bodyWalk he _ _ _ p hw]
+    exact h
+
+end
+
+private theorem valid {r t : Nat} (hr : r < 2) (ht : t < 128) :
+    (genArgs 2 2 1 1 r 0 t).valid = Bool.true := by
+  simp [ScaleArgs.valid, genArgs, Expr.inBounds, hr, ht, int32Limit, tensors, view, ScaleArgs.isRegionEntry, k23Allocs]
+  all_goals first | rfl | decide +kernel
+
+open private lowerBody lowerStmt lowerPlace from VeriTile.TileLang.Scale.ThreadLaunch in
+open private checkedNat from VeriTile.TileLang.Scale.Args in
+private theorem lowered {r t : Nat} (hr : r < 2) (ht : t < 128) :
+    lowerBody (genArgs 2 2 1 1 r 0 t) ([occ0] ++ (facts 2 2 1 1 1 ++ [tid, lanes, k23BrWE])) =
+    .ok (occ0 :: (factsL 2 2 1 1 1 r ++ tidL t :: lanes :: [k23BrWE])) := by
+  have hr32 : r < int32Limit := by unfold int32Limit; omega
+  have h32 : t < int32Limit := by unfold int32Limit; omega
+  have hb := lower_k23BrW (genArgs 2 2 1 1 r 0 t)
+  have ho := lower_occ0 (genArgs 2 2 1 1 r 0 t)
+  simp only [genArgs] at hb ho
+  simp [facts, factoryFacts, p1Prime, SyncCut.declareThreads, MemCut.declareRanks,
+    MemCut.declareDeepEP, BlocksCut.declare, List.cons_append, List.nil_append, tid, lanes,
+    lowerBody, lowerStmt, lowerPlace, lowerScaleQueries, lowerScaleQueriesValues,
+    isScaleScalarQuery, evalQueryNat, checkedNat, genArgs, hr, hr32, h32, ht,
+    bind, Except.bind, pure, Except.pure, hb, ho]
+  all_goals rfl
 
 private theorem start (e : Dist.Launch Unit) {r t : Nat} (hr : r < 2) (ht : t < 128) :
     ∃ p, (launch e).start (A r t) = some (.ok p) := by
-  have h := List.all_eq_true.1 (List.all_eq_true.1 starts r (by simp; omega)) t (List.mem_range.2 ht)
-  unfold okAt at h
   rw [genK23_start_sym k23N2Plan (env e) input hr (by decide : 0 < 2+1) ht]
-  split at h
-  · rename_i p hp
-    exact ⟨p, by rw [hp]⟩
-  · contradiction
+  obtain ⟨fr, hf⟩ : ∃ fr, (genArgs 2 2 1 1 r 0 t).toExecFrame input none = .ok fr := by
+    unfold ScaleArgs.toExecFrame
+    rw [valid hr ht]
+    exact ⟨_, rfl⟩
+  have he : fr.names.lookup Expr.electLaneName = none := by
+    rw [toExecFrame_eq hf]; rfl
+  have hth : (genArgs 2 2 1 1 r 0 t).threads = [128, 1, 1] := rfl
+  unfold ShuffleElect.generatedStartAt WarpShuffle.generatedStart
+  rw [ThreadReturn.elim_of_not_hasReturn _ [] (genBodyP_noReturn _ _ _ _ _), List.append_nil]
+  simp only [rewrite_genBody, k23P_hasElect, bind, Except.bind]
+  simp only [ScaleArgs.initialCursor, hf, he, hth, genArgs_lin, checkOk t, occStart_eq, lowered hr ht,
+    bind, Except.bind, pure, Except.pure, Cursor.start, Nat.one_ne_zero, List.isEmpty, if_true, if_false, elect_todo]
+  exact ⟨_, rfl⟩
 
 /-- Up to the second return, the non-initial segments have neither an indexed
 assignment nor a tile operation in their local code. The two `T.st`s are
@@ -1742,7 +1867,7 @@ theorem k23_dd70_fires (e : Dist.Launch Unit) :
   · have hn := genK23_dd70_return_lt k23N2Plan (env e) input (E := 2) (C := 1) (A := 1) (T := 1)
       (by decide : 0 < 2) (by decide : 0 < 128) σ u v w x.mem (.integer 1)
     obtain ⟨y, hy, -, tr, -⟩ := advance (by decide : 0 < 2) (by decide : 0 < 128) hx pc (.inr rfl) hn rfl
-      (canReturn (by rw [cnt]; decide))
+      (canReturn (by rw [cnt]))
     obtain ⟨s, hs⟩ := hx.run
     obtain ⟨t, ht⟩ := hy.run
     have hpre : K23Pre87 2 2 0 0 y.trace (y.pc (A 0 0)) := by
@@ -1780,6 +1905,36 @@ theorem k23_dd70_early_refused (e : Dist.Launch Unit) :
 #axiomsClean k23_dd70_early_refused
 #print axioms k23_dd70_fires
 #print axioms k23_dd70_early_refused
+
+/-- Physical cells and a one-dimensional grid. The generated launch supplies
+its own start, programs, symmetric regions and roster. -/
+def physical : Dist.Launch Unit where
+  program a := ⟨fun _ => ⟨a, some, fun _ => ∅, fun _ => ∅⟩, fun _ _ => .finish⟩
+  start _ := none
+  symm _ := Bool.false
+  reach := .global
+  gridRank _ := 1
+  abstractInitial _ := 0
+  roster _ := none
+  cells := {
+    put := DistState.putCell
+    read_same := DistState.cell_putCell
+    read_other s _ _ v h := DistState.cell_putCell_ne s h v
+    local_frame _ _ _ a := by cases a <;> rfl
+    commute s _ _ u v h := DistState.putCell_commute s h u v }
+
+/-- Closed instance of the generating launch. The final event of the
+prefix is the second barrier return of rank 0, thread 0 in CTA 0. -/
+theorem k23_dd70_fixture :
+    ∃ (s : Schedule) (y : State) (pre : Trace),
+      Run (launch physical) ((launch physical).initial input) s y ∧
+      y.trace = pre ++ [(A 0 0, BlocksCut.half Bool.true 0 256 3)] ∧
+      K23Forced 2 2 0 0 input y.mem ∧ K23SumsInt 2 2 1 0 0 y.mem := by
+  obtain ⟨_, x, y, t, _, _, ht, tr, _, _, mix⟩ := k23_dd70_fires physical
+  exact ⟨t, y, x.trace, ht, tr, mix⟩
+
+#axiomsClean k23_dd70_fixture
+#print axioms k23_dd70_fixture
 
 end MixWitness
 
