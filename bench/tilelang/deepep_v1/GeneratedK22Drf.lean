@@ -20077,10 +20077,9 @@ default `escape := true`; they are exactly `K22EscapeLabels`, a closed statement
 
 /-- UNSIGNED named premise (round 36). **The two range labels need no escaping**: Lean's
 `Name.toString` (default `escape := true`) prints `rank_begin_idx` and `rank_end_idx` unchanged.
-True by evaluation (the `#guard` below). Not proved: `Name.escapePart` returns the plain string
-when `needsNoEscape` holds, whose first disjunct calls the `partial` `needsNoEscapeAsciiRest`
-(opaque to the kernel) and whose second evaluates `Substring.Raw.all isIdRest`, which `decide`,
-`rfl` and `simp` do not reduce. -/
+True by evaluation (the `#guard` below). Proved as `k22EscapeLabels_holds`
+(`GeneratedK22DrfClosed`) from #3025's `DSL.atomicName_toString_eq`; not by `decide`, `rfl` or
+`simp` here, which do not reduce `Name.escapePart`. -/
 def K22EscapeLabels : Prop :=
   (`rank_begin_idx : Name).toString = "rank_begin_idx" ∧ (`rank_end_idx : Name).toString = "rank_end_idx"
 

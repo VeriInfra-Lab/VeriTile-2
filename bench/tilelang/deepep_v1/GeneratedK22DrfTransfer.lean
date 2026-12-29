@@ -107,8 +107,8 @@ under `hrng` and `hc`. **Round 66:** `k22_generated_drf_nonvacuousJoint` states,
 of `k22_generated_drf` and no other premise, its conclusion together with writer 2's witness
 `k22_generated_drf_nonvacuousRun` (#2915, merged): a run of the same launch from the same initial
 configuration whose history holds a conflicting pair of two threads (a plain store and a plain load
-of one cell) ordered by `HB` through the fired DL-85 wait. `hc` and `hesc` are `#guard` evaluation
-checks (#3025 proves them as theorems, not landed); `hDL` is proved by #3022 (not landed).
+of one cell) ordered by `HB` through the fired DL-85 wait. `hc`, `hesc` and `hDL` are premises
+here; `GeneratedK22DrfClosed` proves them (#3025, #3022).
 
 **Restrictions (from the premise review of `pinnedBWB`, with the corrections of the premise review
 of `k22_generated_drf`, item 6).**
@@ -125,8 +125,10 @@ of `k22_generated_drf`, item 6).**
 - only rank-0 agents, 1-D thread coordinates: the thread table maps only rank 0's agents (agents
   of other ranks have no entry and run the blocked program), and a thread's coordinates are
   `threadCoord [tx, 0, 0]`, warp `tx / 32`;
-- `hc` and `hesc` rest on `#guard` (writer 2's module) until #3025 lands, and `hDL` is open until
-  #3022 lands.
+- `hc`, `hesc` and `hDL` are premises of the theorems in this module. `GeneratedK22DrfClosed`
+  proves them (#3025: `LoweredAllocs k22WCfg` and `K22EscapeLabels`; #3022: `DL135StepScoped`), and
+  its `k22_generated_drf_closed` and `k22_generated_drf_nonvacuousJoint_closed` bind only `tk`,
+  `hrng`, `env0` and `initH`.
 
 **Names.** After #3022, `ScopedCursorsW`, `DL135StepScoped` and `scopedCursorsW_initial` exist both
 in `VeriTile.TileLang.Scale` and in the bench namespace. This module does not open
@@ -2009,9 +2011,8 @@ theorem k22_generated_drf (tk : Fin 64 → Fin 8 → Int)
 /-- UNSIGNED (round 65, candidate). **Non-vacuity of `k22_generated_drf`.** `hrng` holds for the
 concrete `k22WTkDemo`; for every `tk` meeting `hrng`, every `env0` and `initH`, given `hc`, the
 conclusion `DRF` has a run of the generated launch from `k22WMemTk tk` with a non-empty history.
-Not kernel-proved here: `hc` and `hesc` hold by the `#guard`s of writer 2's module, which are
-evaluation checks (#3025 proves them as theorems, not landed); `hDL` is proved by #3022 (not
-landed). -/
+`hc` is a premise here. `GeneratedK22DrfClosed` proves `hc`, `hesc` and `hDL` (#3025, #3022);
+its `k22_generated_drf_nonvacuousJoint_closed` states the closed form. -/
 theorem k22_generated_drf_nonvacuous' :
     (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ k22WTkDemo t j ∧ k22WTkDemo t j < 2^31) ∧
     ∀ (tk : Fin 64 → Fin 8 → Int), (∀ (t : Fin 64) (j : Fin 8), -2^31 ≤ tk t j ∧ tk t j < 2^31) →

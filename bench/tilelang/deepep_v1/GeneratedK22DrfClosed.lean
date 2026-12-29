@@ -1,5 +1,6 @@
 import bench.tilelang.deepep_v1.GeneratedK22DrfTransfer
 import VeriTile.TileLang.Scale.StepScoped
+import VeriTile.Dist.Protocol.Basic
 
 /-! # K22: `hc`, `hesc` and `hDL` discharged (#2597, writer 1, round 67)
 
@@ -64,5 +65,32 @@ theorem k22_generated_drf_nonvacuousJoint_closed (tk : Fin 64 → Fin 8 → Int)
           s.history p i j :=
   k22_generated_drf_nonvacuousJoint tk hrng env0 initH k22WCfg_loweredAllocs
     k22EscapeLabels_holds k22DL135StepScoped
+
+/-- UNSIGNED (round 68). **Witness of `k22_generated_drf_closed` and
+`k22_generated_drf_nonvacuousJoint_closed`** (`check_frozen_witnesses.py`). The instance: `tk = 0`
+(every `topk_idx` entry 0, within `int32`; a degenerate input, all tokens pick expert 0),
+`env0 = Protocol.Examples.exampleEnv Protocol.Examples.writes`, `initH = exampleState`. The joint
+row gives a run of the generated launch from its initial configuration with a non-empty history,
+and the conclusion of `k22_generated_drf_closed` applies to that run: its history has no data
+race. -/
+theorem k22_generated_drf_closed_witness :
+    ∃ sched s, Run (genLaunchC (k22WEnvR (Protocol.Examples.exampleEnv Protocol.Examples.writes))
+        (k22WMemTk fun _ _ => 0) k22WThreadsF k22WVals k22WCfg k22WClear)
+      ((genLaunchC (k22WEnvR (Protocol.Examples.exampleEnv Protocol.Examples.writes))
+        (k22WMemTk fun _ _ => 0) k22WThreadsF k22WVals k22WCfg k22WClear).initial
+          (k22WMemTk fun _ _ => 0)) sched s ∧
+      s.history ≠ [] ∧
+      ¬ DataRace (genLaunchC (k22WEnvR (Protocol.Examples.exampleEnv Protocol.Examples.writes))
+        (k22WMemTk fun _ _ => 0) k22WThreadsF k22WVals k22WCfg k22WClear) s.history := by
+  have hrng : ∀ (t : Fin 64) (j : Fin 8),
+      -2^31 ≤ (fun _ _ => (0 : Int)) t j ∧ (fun _ _ => (0 : Int)) t j < 2^31 :=
+    fun _ _ => by norm_num
+  obtain ⟨-, sched, s, hrun, i, -, x, -, -, -, -, -, -, -, hx, -⟩ :=
+    k22_generated_drf_nonvacuousJoint_closed _ hrng
+      (Protocol.Examples.exampleEnv Protocol.Examples.writes) Protocol.Examples.exampleState
+  refine ⟨sched, s, hrun, fun h => by simp [h] at hx, ?_⟩
+  exact k22_generated_drf_closed _ hrng _ Protocol.Examples.exampleState sched s hrun
+
+#print axioms k22_generated_drf_closed_witness
 
 end VeriTile.Bench.TileScaleDeepEPV1.GeneratedK22DrfTransfer
