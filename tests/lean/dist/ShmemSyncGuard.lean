@@ -88,6 +88,7 @@ import VeriTile.TileLang.Scale.BoundDynamic
 import VeriTile.TileLang.Scale.ThreadReturn
 import VeriTile.TileLang.Scale.ThreadReturnLaunch
 import VeriTile.TileLang.Scale.ScalarRewrite
+import VeriTile.TileLang.Scale.CastRewrite
 import VeriTile.TileLang.Scale.VectorizedDesugar
 import VeriTile.TileLang.Scale.LoopControl
 import VeriTile.TileLang.Scale.CursorNested
