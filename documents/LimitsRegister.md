@@ -114,6 +114,16 @@ resolver is `BlockSend.actions`, and the D1 client supplies no witness for
 the scoped-names premise of `cursor_sound`. Unlowered nested communication
 is still refused. No receiver or whole distributed launch is proved.
 
+**Update (#3086, 12-29):** [BlockSendScoped.lean](../VeriTile/TileLang/Scale/BlockSendScoped.lean)
+discharges the scoped-names premise of `BlockSend.cursor_sound` generally
+(`BlockSend.prepare_localPart_scoped`, `BlockSend.prepare_cursor_sound`,
+`BlockSend.prepareCursor_cursor_sound`) and [TileScaleBlockSendScoped.lean](../tests/lean/TileScaleBlockSendScoped.lean)
+instantiates it on the verbatim D1 `sendProgram` across all 8 `(rank, bx, tx)`
+participants for arbitrary symbolic `σ : DistState` with `σ.numRanks = 2`
+(`d1_sendProgram_cursor_sound`). The `NUM_SM = W` / `HIDDEN_DIM = THREADS` /
+1-D block shape restriction, the unlowered nested-communication refusal, and the
+absence of a receiver or whole distributed launch proof remain unchanged.
+
 ## DL-90 · T08 intra-node `RS:612` reader grid and shared CTA-0 agent
 
 In [Proofs/K20Repaired.lean](../bench/dist/tutorials/T08/Proofs/K20Repaired.lean), `k20_repaired_full_s7` models all `N` outer intra-node iterations `step : Fin N` (`RS:573–579 → RS:608 → RS:609 → RS:612`) on `T06.Nodes.Grid.launch L N` (using `T06.Nodes.Readers`). Two structural differences separate that intra-node reader stage from `RS:612–613` in [reduce_scatter_mesh_fixed.py](../bench/dist/tutorials/T08/reduce_scatter_mesh_fixed.py):
