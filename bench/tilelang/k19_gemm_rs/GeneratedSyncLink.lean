@@ -1,15 +1,17 @@
 import bench.tilelang.k19_gemm_rs.References
 import bench.tilelang.k19_gemm_rs.Proofs
-import VeriTile.TileLang.Scale.Uint32GuardCut
+import VeriTile.TileLang.Scale.Uint32StoreCut
 import VeriTile.TileLang.Ops.GemmSupportConservative
 import VeriTile.Meta.StatementAudit
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
-/-! UNSIGNED (#2596). End-to-end generated-program sync link for TileScale K19
+/-! UNSIGNED (#2596). Sync-tail generated-program link for TileScale K19
 (`gemm_kernel.main`, `gemm_rs_producer.py:63-65`), connecting verbatim
-`bench/tilelang/k19_gemm_rs/References.lean` through `VeriTile.TileLang.Scale.Uint32GuardCut`
-(`Nested.programWithUint32Guard` and `Nested.threadLaunchAtWithUint32Guard`) to the S4
-arrival/release model in `bench/tilelang/k19_gemm_rs/Proofs.lean`.
+`bench/tilelang/k19_gemm_rs/References.lean` through `VeriTile.TileLang.Scale.Uint32GuardCut` and
+`VeriTile.TileLang.Scale.Uint32StoreCut` (`Nested.programWithUint32GuardAndStore` and
+`Nested.threadLaunchAtWithUint32GuardAndStore`) to the S4 arrival/release model in
+`bench/tilelang/k19_gemm_rs/Proofs.lean`, with both `counter_signal_buf` and `scatter_signal_buf`
+bound at their declared `T.uint32` (`.nat`) dtype.
 
 1. **Verbatim AST extraction (`k19SyncSeq`, `k19_sync_seq_extracted`)**:
    Extracts the exact 2-statement producer sync tail
@@ -19,10 +21,11 @@ arrival/release model in `bench/tilelang/k19_gemm_rs/Proofs.lean`.
    equality with the verbatim AST sub-statements and `Proofs.expectedThresholdCond`.
 2. **Parametric / symbolic execution (`k19_sync_step1_symbolic`, `k19_sync_guard_symbolic`,
    `k19_sync_guard_iff_last_arriver`)**:
-   Drives verbatim `k19SyncSeq` through `Nested.programWithUint32Guard` for arbitrary rank `r`,
-   CTA `ctaIdx`, warp/thread `(g, t)`, segment `seg < numSegs`, arbitrary tile count
+   Drives verbatim `k19SyncSeq` through `Nested.programWithUint32GuardAndStore` for arbitrary rank
+   `r`, CTA `ctaIdx`, warp/thread `(g, t)`, segment `seg < numSegs`, arbitrary tile count
    `1 ≤ numPidN * tiledMSize < 2^31`, arbitrary returned `old < 2^31`, arbitrary memory `σ`,
-   and arbitrary `Ops.Library`:
+   and arbitrary `Ops.Library`, with `counter_signal_buf` and `scatter_signal_buf` both at
+   declared `.nat` (`T.uint32`):
    - Step 1 emits `.access .update (counterAddr r seg) (.atomic .gpu .release)` with
      `.update (CursorEvent.addWord 1)` and schedules writeback `val[0] := old`.
    - Step 2 writes back `val[0] := .of .nat old`, evaluates the verbatim K19 guard
@@ -37,16 +40,24 @@ arrival/release model in `bench/tilelang/k19_gemm_rs/Proofs.lean`.
    equality with `Proofs.prodSignalEmit r seg ctaIdx (.atomic .gpu .release)` (shared by
    `Proofs.releaseOnlyLaunch` and `Proofs.k19Launch`), exact arrival-predicate agreement with
    `Proofs.oldNatOf`, and direct transfer of `Proofs.upstream_release_only_atom_add_no_sync` to
-   the verbatim generated Step-1 event.
-4. **Concrete end-to-end `Nested.threadLaunchAtWithUint32Guard` witnesses & `FootprintSound`**:
-   Proves concrete last-arriver (`old = 3`) and non-last-arriver (`old = 2`) witnesses through
-   `Nested.threadLaunchAtWithUint32Guard` on verbatim `k19SyncSeq`, plus parametric and concrete
+   the verbatim generated Step-1 event on `Proofs.prodAgent` CTA agents (`prodAgent r 0`,
+   `prodAgent r 1`).
+4. **Concrete sync-tail `Nested.threadLaunchAtWithUint32GuardAndStore` witnesses & `FootprintSound`**:
+   Drives `k19LaunchBody` — a 3-statement synthetic prefix (`segment = 0; num_pid_n = 2;
+   tiled_m_size = 2`) prepended to verbatim `k19SyncSeq` — with hand-built
+   `k19ConcreteArgs.tensors` (all three buffers at `.nat`) for both last-arriver (`old = 3`) and
+   non-last-arriver (`old = 2`) sync-tail launch witnesses, plus parametric and concrete
    `FootprintSound` with zero open `Expr.Scoped` premises.
-5. **Fail-closed negative controls on the verbatim K19 guard**:
+5. **Fail-closed negative controls on the verbatim K19 sync tail**:
    - Upper-half `uint32` `old = 2^31` (`2147483648`) -> `"uint32 value outside signed int32 range"`.
    - Overflowing `num_pid_n * tiled_m_size` RHS -> `"signed int32 overflow"`.
    - Frozen `Nested.program` / `Nested.walk` (without `Uint32GuardCut`) refuses the verbatim K19
-     guard fail-closed with `"unsupported scalar expression"` and blocks the segment (`none`). -/
+     guard fail-closed with `"unsupported scalar expression"` and blocks the segment (`none`).
+   - Frozen `Cursor.resolveCut` and `Uint32GuardCut` WITHOUT `Uint32StoreCut` refuse `.nat`
+     `scatter_signal_buf` in `k19StStmt` (and block the last-arriver Step-2 segment) with
+     `"expected one int32 cell"`.
+   - `Uint32StoreCut` refuses out-of-range store values `-1` and `2^32` on `.nat`
+     `scatter_signal_buf` with `"uint32 T.st value outside [0, 2^32)"`. -/
 
 namespace VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink
 
@@ -120,7 +131,7 @@ theorem k19_sync_seq_extracted :
     Uint32GuardCut.hasUint32GuardList k19SyncSeq = Bool.true :=
   ⟨rfl, rfl, ⟨((extractSegmentBranchBody program).getD []).take 5, rfl⟩, rfl, rfl⟩
 
-/-! ## Section 2: Parametric / Symbolic Execution through `Nested.programWithUint32Guard` -/
+/-! ## Section 2: Parametric / Symbolic Execution through `Nested.programWithUint32GuardAndStore` -/
 
 /-- UNSIGNED (#2596). Producer thread worker on rank `r`, CTA `prodCta r ctaIdx`, warp `g`,
 thread `t`. -/
@@ -138,20 +149,21 @@ def k19ValAddr (r : Rank) (ctaIdx t : Nat) : Addr :=
   ⟨.local (prodCta r ctaIdx) t, ⟨"val"⟩, 0⟩
 
 /-- UNSIGNED (#2596). Lexical bindings for K19 producer sync on rank `r`, CTA `ctaIdx`, thread `t`,
-with `numSegs`-element signal buffers, segment `seg`, and threshold dimensions `numPidN`,
-`tiledMSize`. -/
+with `numSegs`-element `T.uint32` (`.nat`) signal buffers `counter_signal_buf` and
+`scatter_signal_buf` (matching `References.lean`), thread-private `uint32` cell `val`, segment
+`seg`, and threshold dimensions `numPidN`, `tiledMSize`. -/
 def k19Names (r : Rank) (ctaIdx t numSegs seg numPidN tiledMSize : Nat) :
     List (Name × Expr.Scalar) :=
   [(`counter_signal_buf, .region ⟨counterAddr r 0, Expr.denseAxes [numSegs], .nat, Bool.false⟩),
-   (`scatter_signal_buf, .region ⟨scatterAddr r 0, Expr.denseAxes [numSegs], .int, Bool.false⟩),
+   (`scatter_signal_buf, .region ⟨scatterAddr r 0, Expr.denseAxes [numSegs], .nat, Bool.false⟩),
    (`val, .region ⟨k19ValAddr r ctaIdx t, Expr.denseAxes [1], .nat, Bool.false⟩),
    (`segment, .integer seg),
    (`num_pid_n, .integer numPidN),
    (`tiled_m_size, .integer tiledMSize)]
 
-/-- UNSIGNED (#2596). Declared signal buffers for K19 producer sync: `counter_signal_buf` (uint32
-atomic counter) and `scatter_signal_buf` (int32 counting-view release flag, so `T.st` stores
-`.of .nat 1` via `MemCut.signalCell`, matching `Proofs.prodSignalEmit`). -/
+/-- UNSIGNED (#2596). Declared `T.uint32` (`.nat`) signal buffers for K19 producer sync:
+`counter_signal_buf` (atomic counter) and `scatter_signal_buf` (release flag, lowered through
+`Uint32StoreCut` to store `.of .nat 1`, matching `Proofs.prodSignalEmit`). -/
 def k19Signals : List Name :=
   [`counter_signal_buf, `scatter_signal_buf]
 
@@ -159,8 +171,8 @@ def k19Signals : List Name :=
 def k19Fixed : List Name :=
   [`counter_signal_buf, `scatter_signal_buf, `val]
 
-/-- UNSIGNED (#2596). Signal layout: `counter_signal_buf` is `uint32` (`.nat`, no signed layout);
-`scatter_signal_buf` is only accessed by `T.st` in producer sync. -/
+/-- UNSIGNED (#2596). Signal layout: both `counter_signal_buf` and `scatter_signal_buf` are
+declared `T.uint32` (`.nat`) signal buffers with no signed `SignalRegion.Reading` layout. -/
 def k19Layout : Addr → Option Frontend.SignalRegion.Reading := fun _ => none
 
 /-- UNSIGNED (#2596). Initial cursor running verbatim `k19SyncSeq` extracted from
@@ -317,7 +329,7 @@ private theorem k19_resolveAtom_symbolic (r : Rank) (ctaIdx g t numSegs seg numP
       ⟨.single default, k19Names r ctaIdx t numSegs seg numPidN tiledMSize, k19Fixed, none⟩
       [k19GuardBranch] k19Signals
     ∃ k1,
-      q.resolveCutWithUint32Guard k19AtomStmt (k19Worker r ctaIdx g t).agent k19Layout =
+      q.resolveCutWithUint32GuardAndStore k19AtomStmt (k19Worker r ctaIdx g t).agent k19Layout =
         .ok (.emitGroup
           ⟨(k19Worker r ctaIdx g t).agent,
             .access .update (counterAddr r seg) (.atomic .gpu .release),
@@ -333,7 +345,8 @@ private theorem k19_resolveAtom_symbolic (r : Rank) (ctaIdx g t numSegs seg numP
     unless reg.axes.isEmpty && (reg.dtype == .int || reg.dtype == .nat) do
       throw "expected one integer signal cell"
     return reg
-  have hStep : q.resolveCutWithUint32Guard k19AtomStmt (k19Worker r ctaIdx g t).agent k19Layout =
+  have hStep : q.resolveCutWithUint32GuardAndStore k19AtomStmt (k19Worker r ctaIdx g t).agent
+        k19Layout =
       (do
         let reg ← wordStep
         if reg.int64 then throw "expected a 32-bit atom_add target"
@@ -392,7 +405,7 @@ private theorem k19_resolveAtom_symbolic (r : Rank) (ctaIdx g t numSegs seg numP
 private theorem k19_resolveSt_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize : Nat)
     (hseg : seg < numSegs) :
     let qDone := k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize
-    qDone.resolveCutWithUint32Guard k19StStmt (k19Worker r ctaIdx g t).agent k19Layout =
+    qDone.resolveCutWithUint32GuardAndStore k19StStmt (k19Worker r ctaIdx g t).agent k19Layout =
       .ok (.emitGroup
         ⟨(k19Worker r ctaIdx g t).agent,
           .access .store (scatterAddr r seg) (.atomic .gpu .release),
@@ -400,57 +413,57 @@ private theorem k19_resolveSt_symbolic (r : Rank) (ctaIdx g t numSegs seg numPid
         []
         (fun _ => .ok qDone)) := by
   intro qDone
-  have hmem : qDone.memCell (.index `scatter_signal_buf [.atIndex (.ident `segment)]) =
-      .ok ⟨scatterAddr r seg, [], .int, Bool.false⟩ := by
+  have hsig : qDone.signals.contains `scatter_signal_buf = Bool.true := rfl
+  have hlu : qDone.names.lookup `scatter_signal_buf =
+      some (.region ⟨scatterAddr r 0, Expr.denseAxes [numSegs], .nat, Bool.false⟩) := rfl
+  have hcell : qDone.uint32SignalCell (.index `scatter_signal_buf [.atIndex (.ident `segment)]) =
+      .ok ⟨scatterAddr r seg, [], .nat, Bool.false⟩ := by
     have hsub : Expr.subscripts (qDone.frame (.single default)) [.atIndex (.ident `segment)] =
         .ok [.point (seg : Int)] := by
       with_unfolding_all rfl
-    have hlu : qDone.names.lookup `scatter_signal_buf =
-        some (.region ⟨scatterAddr r 0, Expr.denseAxes [numSegs], .int, Bool.false⟩) := rfl
     have hcs : (!([Index.atIndex (.ident `segment)]).isEmpty &&
         (Params.indicesNames [Index.atIndex (.ident `segment)]).isEmpty) = Bool.true := rfl
-    unfold Cursor.memCell
+    unfold Cursor.uint32SignalCell
     dsimp only
-    rw [if_pos hcs]
+    rw [if_pos hsig, if_pos hcs]
     dsimp only [bind, Except.bind, pure, Except.pure]
     rw [hlu, hsub]
     dsimp only [bind, Except.bind]
-    rw [select_dense1 (scatterAddr r 0) numSegs .int Bool.false seg hseg]
+    rw [select_dense1 (scatterAddr r 0) numSegs .nat Bool.false seg hseg]
     simp [scatterAddr]
   have hpeer : MemCut.peer (k19Worker r ctaIdx g t).agent qDone.names (scatterAddr r seg) none =
       .ok (scatterAddr r seg) := by
     simp [MemCut.peer, scatterAddr, Worker.agent, k19Worker, Agent.rankOf, prodCta]
-  have hcell : MemCut.signalCell (.integer 1) = .ok (.of .nat 1) := by
-    unfold MemCut.signalCell
-    dsimp only
-    rw [if_pos (by omega)]
-    rfl
+  have hval : Uint32StoreCut.uint32StoreCell (.integer 1) = .ok (.of .nat 1) :=
+    Uint32StoreCut.uint32StoreCell_ok_nat (n := 1) (by decide)
   have hlower : Mem.lower (MemCut.sourceOf qDone.names) .st "gpu" "release"
       (MemCut.args (k19Worker r ctaIdx g t).agent (scatterAddr r seg)) =
       some (.lanes [[.access .store (scatterAddr r seg) (.atomic .gpu .release)]]) := by
     have hsrc : MemCut.sourceOf qDone.names = .tileScale71e7145 := rfl
     rw [hsrc]; rfl
-  have hStep : qDone.resolveCutWithUint32Guard k19StStmt (k19Worker r ctaIdx g t).agent k19Layout =
+  have hStep : qDone.resolveCutWithUint32GuardAndStore k19StStmt (k19Worker r ctaIdx g t).agent
+        k19Layout =
       (do
-        let reg ← qDone.memCell (.index `scatter_signal_buf [.atIndex (.ident `segment)])
+        let reg ← qDone.uint32SignalCell (.index `scatter_signal_buf [.atIndex (.ident `segment)])
         let p ← MemCut.peer (k19Worker r ctaIdx g t).agent qDone.names reg.base none
-        let cell ← MemCut.signalCell (.integer 1)
+        unless (k19Layout p).isNone do throw "uint32 conflicts with a signed signal layout"
+        let cell ← Uint32StoreCut.uint32StoreCell (.integer 1)
         let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf qDone.names) .st "gpu" "release"
             (MemCut.args (k19Worker r ctaIdx g t).agent p)
           | throw "unsupported st order or scope"
         return .emitGroup ⟨(k19Worker r ctaIdx g t).agent, e, .store cell⟩ [] fun _ => .ok qDone) := by
     with_unfolding_all rfl
-  rw [hStep, hmem]
+  rw [hStep, hcell]
   dsimp only [bind, Except.bind]
   rw [hpeer]
-  dsimp only [bind, Except.bind]
-  rw [hcell]
+  dsimp only [bind, Except.bind, k19Layout, Option.isNone_none, ↓reduceIte, pure, Except.pure]
+  rw [hval]
   dsimp only [bind, Except.bind]
   rw [hlower]
   rfl
 
 /-- UNSIGNED (#2596). Symbolic Step 1 of verbatim `k19SyncSeq` through
-`Nested.programWithUint32Guard`: for arbitrary `r`, `ctaIdx`, `g`, `t`, `seg < numSegs`,
+`Nested.programWithUint32GuardAndStore`: for arbitrary `r`, `ctaIdx`, `g`, `t`, `seg < numSegs`,
 `numPidN`, `tiledMSize`, `σ`, and `lib`, the segment preserves `σ`, `next` emits
 `.access .update (counterAddr r seg) (.atomic .gpu .release)` with
 `.update (CursorEvent.addWord 1)`, and feeding any `old < 2^32` returns
@@ -461,7 +474,7 @@ theorem k19_sync_step1_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
       (k19Worker r ctaIdx g t).support (k19Worker r ctaIdx g t).rounding) :
     let w := k19Worker r ctaIdx g t
     let p0 := k19SyncCursor r ctaIdx t numSegs seg numPidN tiledMSize
-    let prog := Nested.programWithUint32Guard w k19Layout lib
+    let prog := Nested.programWithUint32GuardAndStore w k19Layout lib
     (prog.segment (.ok p0)).run σ = some σ ∧
     ∃ k1,
       prog.next (.ok p0) σ =
@@ -476,19 +489,19 @@ theorem k19_sync_step1_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
   intro w p0 prog
   obtain ⟨k1, hcut, hk1⟩ :=
     k19_resolveAtom_symbolic r ctaIdx g t numSegs seg numPidN tiledMSize hseg
-  have hwalk : (Nested.walkWithUint32Guard w k19Layout p0 lib).run (p0.frame σ) =
+  have hwalk : (Nested.walkWithUint32GuardAndStore w k19Layout p0 lib).run (p0.frame σ) =
       .ok (p0.frame σ, k19SyncSeq) := by
-    have hflat : (Nested.walkWithUint32Guard w k19Layout p0 lib).run (p0.frame σ) =
+    have hflat : (Nested.walkWithUint32GuardAndStore w k19Layout p0 lib).run (p0.frame σ) =
         ((p0.effect w lib).run (p0.frame σ) >>= fun f1 =>
-          p0.cutAfterWith Cursor.resolveCutWithUint32Guard w k19Layout f1 >>= fun _ =>
+          p0.cutAfterWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout f1 >>= fun _ =>
             .ok f1) >>= fun g => .ok (g, p0.rest) := by
       with_unfolding_all rfl
     have heff : (p0.effect w lib).run (p0.frame σ) = .ok (p0.frame σ) := by
       with_unfolding_all rfl
-    have hcut' : p0.cutAfterWith Cursor.resolveCutWithUint32Guard w k19Layout (p0.frame σ) =
+    have hcut' : p0.cutAfterWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout (p0.frame σ) =
         (Cursor.start
           ⟨.single default, k19Names r ctaIdx t numSegs seg numPidN tiledMSize, k19Fixed, none⟩
-          [k19GuardBranch] k19Signals).resolveCutWithUint32Guard
+          [k19GuardBranch] k19Signals).resolveCutWithUint32GuardAndStore
           k19AtomStmt w.agent k19Layout := by
       with_unfolding_all rfl
     rw [hflat, heff]
@@ -496,19 +509,19 @@ theorem k19_sync_step1_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
     rw [hcut', hcut]
     rfl
   refine ⟨?_, k1, ?_, hk1⟩
-  · show (Prod.fst <$> (Nested.walkWithUint32Guard w k19Layout p0 lib).run (p0.frame σ)).toOption.map
-        (·.memory) = some σ
+  · show (Prod.fst <$> (Nested.walkWithUint32GuardAndStore w k19Layout p0 lib).run
+        (p0.frame σ)).toOption.map (·.memory) = some σ
     rw [hwalk]; rfl
-  · show ((Nested.walkWithUint32Guard w k19Layout p0 lib).run (p0.frame σ) >>= fun fr =>
-        (Nested.resume p0 fr.2).cutAfterWith Cursor.resolveCutWithUint32Guard w k19Layout
+  · show ((Nested.walkWithUint32GuardAndStore w k19Layout p0 lib).run (p0.frame σ) >>= fun fr =>
+        (Nested.resume p0 fr.2).cutAfterWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout
           fr.1).toOption.getD .finish = _
     rw [hwalk]
     dsimp only [bind, Except.bind]
-    have hres : (Nested.resume p0 k19SyncSeq).cutAfterWith Cursor.resolveCutWithUint32Guard
+    have hres : (Nested.resume p0 k19SyncSeq).cutAfterWith Cursor.resolveCutWithUint32GuardAndStore
           w k19Layout (p0.frame σ) =
         (Cursor.start
           ⟨.single default, k19Names r ctaIdx t numSegs seg numPidN tiledMSize, k19Fixed, none⟩
-          [k19GuardBranch] k19Signals).resolveCutWithUint32Guard
+          [k19GuardBranch] k19Signals).resolveCutWithUint32GuardAndStore
           k19AtomStmt w.agent k19Layout := by
       with_unfolding_all rfl
     rw [hres, hcut]; rfl
@@ -521,17 +534,17 @@ private theorem k19_walk_postAtom_eq
     let g0 : Uint32GuardCut.Uint32CastGuard :=
       ⟨.eq, `val, [.atIndex (.integer 0)],
         .binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)⟩
-    (Nested.walkWithUint32Guard w k19Layout p1 lib).run (p1.frame σ) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) =
       ((LocalWord.writeback w p1.pending).run (p1.frame σ) >>= fun f1 =>
         Uint32GuardCut.evalLocalUint32CastCond w f1 g0 >>= fun
           | Bool.true =>
             (fun _ => (f1, [k19StStmt])) <$>
-              Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [k19StStmt] f1
+              Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [k19StStmt]
+                f1
           | Bool.false =>
             (fun _ => (f1, [])) <$>
-              Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [] f1) := by
+              Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [] f1) := by
   intro w p1 g0
-  have hcode : p1.code = [k19GuardBranch] := rfl
   have hbranch : (Macro.anyNestedList (Cursor.site p1.signals) p1.code ||
       Uint32GuardCut.hasUint32GuardList p1.code) = Bool.true := rfl
   have hsiteB : Cursor.site p1.signals (.branch expectedThresholdCond [k19StStmt] []) =
@@ -543,15 +556,16 @@ private theorem k19_walk_postAtom_eq
          .keyword `scope (.string "gpu"),
          .keyword `sem (.string "release")]) = Bool.true := rfl
   have hguard : Uint32GuardCut.uint32CastGuard? expectedThresholdCond = some g0 := rfl
-  unfold Nested.walkWithUint32Guard
+  unfold Nested.walkWithUint32GuardAndStore
   rw [if_pos hbranch]
   dsimp only [Walk.seq]
   congr 1
   funext f1
   show (Nested.walkSWithUint32Guard w p1.signals
-      (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1)
+      (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1)
       k19GuardBranch []
-      (.leaf (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 []) []) lib).run f1 = _
+      (.leaf (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 []) [])
+      lib).run f1 = _
   unfold Nested.walkSWithUint32Guard
   rw [show k19GuardBranch = .branch expectedThresholdCond [k19StStmt] [] from rfl]
   dsimp only
@@ -562,7 +576,7 @@ private theorem k19_walk_postAtom_eq
   cases b
   · rfl
   · show (Nested.walkSWithUint32Guard w p1.signals
-        (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1)
+        (Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1)
         k19StStmt [] _ lib).run f1 = _
     unfold Nested.walkSWithUint32Guard
     rw [show k19StStmt = .invoke `T.st
@@ -730,23 +744,23 @@ private theorem k19_walk_postAtom_symbolic
     let w := k19Worker r ctaIdx g t
     let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old
     let σ1 := σ.putCell (k19ValAddr r ctaIdx t) (.of .nat old)
-    (Nested.walkWithUint32Guard w k19Layout p1 lib).run (p1.frame σ) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) =
       .ok (p1.frame σ1, if old = numPidN * tiledMSize - 1 then [k19StStmt] else []) := by
   intro w p1 σ1
   have hwb := k19_writeback_of_lt r ctaIdx g t numSegs seg numPidN tiledMSize old
     (Nat.lt_trans hold (Nat.pow_lt_pow_right (by decide) (by decide))) σ
   have hcond := k19_evalLocalCond_ok r ctaIdx g t numSegs seg numPidN tiledMSize old hK1 hK2 hold σ
   have hst := k19_resolveSt_symbolic r ctaIdx g t numSegs seg numPidN tiledMSize hseg
-  have hchkSt : Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [k19StStmt]
+  have hchkSt : Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 [k19StStmt]
       (p1.frame σ1) = .ok () := by
     unfold Nested.checkWith
-    have hcut : (Nested.resume p1 [k19StStmt]).cutAfterWith Cursor.resolveCutWithUint32Guard
-          w k19Layout (p1.frame σ1) =
-        (k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize).resolveCutWithUint32Guard
+    have hcut : (Nested.resume p1 [k19StStmt]).cutAfterWith
+          Cursor.resolveCutWithUint32GuardAndStore w k19Layout (p1.frame σ1) =
+        (k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize).resolveCutWithUint32GuardAndStore
           k19StStmt w.agent k19Layout := by
       with_unfolding_all rfl
     rw [hcut, hst]; rfl
-  have hchkNil : Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 []
+  have hchkNil : Nested.checkWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout p1 []
       (p1.frame σ1) = .ok () := by
     with_unfolding_all rfl
   rw [k19_walk_postAtom_eq r ctaIdx g t numSegs seg numPidN tiledMSize old σ lib, hwb]
@@ -758,8 +772,9 @@ private theorem k19_walk_postAtom_symbolic
   · rw [if_neg heq, decide_eq_false heq]; dsimp only; rw [hchkNil]; rfl
 
 /-- UNSIGNED (#2596). Symbolic Step 2 of verbatim `k19SyncSeq` through
-`Nested.programWithUint32Guard`: for arbitrary `r`, `ctaIdx`, `g`, `t`, `seg < numSegs`,
-`1 ≤ numPidN * tiledMSize < 2^31`, `old < 2^31`, `σ`, and `lib`:
+`Nested.programWithUint32GuardAndStore` (with `scatter_signal_buf` at declared `.nat`):
+for arbitrary `r`, `ctaIdx`, `g`, `t`, `seg < numSegs`, `1 ≤ numPidN * tiledMSize < 2^31`,
+`old < 2^31`, `σ`, and `lib`:
 - The segment writes back `val[0] := .of .nat old` into `k19ValAddr r ctaIdx t`.
 - If `old = numPidN * tiledMSize - 1` (last arriver), `next` emits
   `.access .store (scatterAddr r seg) (.atomic .gpu .release)` with `.store (.of .nat 1)`, and
@@ -772,7 +787,7 @@ theorem k19_sync_guard_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
       (k19Worker r ctaIdx g t).support (k19Worker r ctaIdx g t).rounding) :
     let w := k19Worker r ctaIdx g t
     let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old
-    let prog := Nested.programWithUint32Guard w k19Layout lib
+    let prog := Nested.programWithUint32GuardAndStore w k19Layout lib
     let σ1 := σ.putCell (k19ValAddr r ctaIdx t) (.of .nat old)
     (prog.segment (.ok p1)).run σ = some σ1 ∧
     (old = numPidN * tiledMSize - 1 →
@@ -792,33 +807,33 @@ theorem k19_sync_guard_symbolic (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
     hseg hK1 hK2 hold σ lib
   have hst := k19_resolveSt_symbolic r ctaIdx g t numSegs seg numPidN tiledMSize hseg
   refine ⟨?_, ?_, ?_⟩
-  · show (Prod.fst <$> (Nested.walkWithUint32Guard w k19Layout p1 lib).run (p1.frame σ)).toOption.map
-        (·.memory) = some σ1
+  · show (Prod.fst <$> (Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run
+        (p1.frame σ)).toOption.map (·.memory) = some σ1
     rw [hwalk]; rfl
   · intro heq
     refine ⟨?_, ?_⟩
-    · show ((Nested.walkWithUint32Guard w k19Layout p1 lib).run (p1.frame σ) >>= fun fr =>
-          (Nested.resume p1 fr.2).cutAfterWith Cursor.resolveCutWithUint32Guard w k19Layout
+    · show ((Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) >>= fun fr =>
+          (Nested.resume p1 fr.2).cutAfterWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout
             fr.1).toOption.getD .finish = _
       rw [hwalk, if_pos heq]
       dsimp only [bind, Except.bind]
-      have hcut : (Nested.resume p1 [k19StStmt]).cutAfterWith Cursor.resolveCutWithUint32Guard
-            w k19Layout (p1.frame σ1) =
-          (k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize).resolveCutWithUint32Guard
+      have hcut : (Nested.resume p1 [k19StStmt]).cutAfterWith
+            Cursor.resolveCutWithUint32GuardAndStore w k19Layout (p1.frame σ1) =
+          (k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize).resolveCutWithUint32GuardAndStore
             k19StStmt w.agent k19Layout := by
         with_unfolding_all rfl
       rw [hcut, hst]; rfl
     · intro τ
       with_unfolding_all rfl
   · intro hne
-    show ((Nested.walkWithUint32Guard w k19Layout p1 lib).run (p1.frame σ) >>= fun fr =>
-        (Nested.resume p1 fr.2).cutAfterWith Cursor.resolveCutWithUint32Guard w k19Layout
+    show ((Nested.walkWithUint32GuardAndStore w k19Layout p1 lib).run (p1.frame σ) >>= fun fr =>
+        (Nested.resume p1 fr.2).cutAfterWith Cursor.resolveCutWithUint32GuardAndStore w k19Layout
           fr.1).toOption.getD .finish = .finish
     rw [hwalk, if_neg hne]
     with_unfolding_all rfl
 
 /-- UNSIGNED (#2596). Exact `iff` characterization of the verbatim K19 last-arriver guard:
-`Nested.programWithUint32Guard` emits `.access .store (scatterAddr r seg) (.atomic .gpu .release)`
+`Nested.programWithUint32GuardAndStore` emits `.access .store (scatterAddr r seg) (.atomic .gpu .release)`
 with `.store (.of .nat 1)` if and only if `old = numPidN * tiledMSize - 1`, and finishes with no
 `T.st` otherwise. -/
 theorem k19_sync_guard_iff_last_arriver
@@ -829,7 +844,7 @@ theorem k19_sync_guard_iff_last_arriver
       (k19Worker r ctaIdx g t).support (k19Worker r ctaIdx g t).rounding) :
     let w := k19Worker r ctaIdx g t
     let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old
-    let prog := Nested.programWithUint32Guard w k19Layout lib
+    let prog := Nested.programWithUint32GuardAndStore w k19Layout lib
     ((∃ k, prog.next (.ok p1) σ =
         .emitGroup
           ⟨w.agent,
@@ -870,11 +885,12 @@ theorem addWord_one_eq_addOneCell {n : Nat} (hn : n + 1 < 2 ^ 32) :
     Nat.mod_eq_of_lt hlt, Nat.mod_eq_of_lt (by omega : 1 < 2 ^ 32), Nat.mod_eq_of_lt hn]
 
 /-- UNSIGNED (#2596). Event-for-event agreement between the generated S4 events of verbatim
-`References.program` (`k19SyncSeq` under `Nested.programWithUint32Guard`) and
+`References.program` (`k19SyncSeq` under `Nested.programWithUint32GuardAndStore`, with both
+`counter_signal_buf` and `scatter_signal_buf` at `.nat`) and
 `bench/tilelang/k19_gemm_rs/Proofs.lean`'s producer sync model (`Proofs.prodAddEmit`,
 `Proofs.prodSignalEmit`, `Proofs.addOneCell`, `Proofs.oldNatOf`).
 
-Note on abstraction boundary: `Nested.programWithUint32Guard` executes on thread agent
+Note on abstraction boundary: `Nested.programWithUint32GuardAndStore` executes on thread agent
 `.thread (prodCta r ctaIdx) g t` with upstream `sem="release"` on `T.atom_add` (matching
 `Proofs.releaseOnlyLaunch`'s release-only `prodAddEmit`), whereas `Proofs.k19Launch` lifts each
 producer to CTA agent `.cta (prodCta r ctaIdx)` and upgrades `T.atom_add` to `.acqRel`. -/
@@ -885,7 +901,7 @@ theorem k19_generated_events_match_proofs_model
     (lib : Ops.Library := Ops.libraryAt (k19Worker r ctaIdx g t).mode
       (k19Worker r ctaIdx g t).support (k19Worker r ctaIdx g t).rounding) :
     let w := k19Worker r ctaIdx g t
-    let prog := Nested.programWithUint32Guard w k19Layout lib
+    let prog := Nested.programWithUint32GuardAndStore w k19Layout lib
     let p0 := k19SyncCursor r ctaIdx t numSegs seg numPidN tiledMSize
     ∃ m1 k1 p1,
       prog.next (.ok p0) σ = .emitGroup m1 [] k1 ∧
@@ -921,14 +937,15 @@ theorem k19_generated_events_match_proofs_model
     exact hstep2.2.2 hne
 
 /-- UNSIGNED (#2596). Direct transfer of `Proofs.upstream_release_only_atom_add_no_sync` to the
-exact Step-1 S4 `Event` emitted by `Nested.programWithUint32Guard` on verbatim `References.program`:
-two distinct producer CTAs executing the verbatim upstream `T.atom_add(..., scope="gpu", sem="release")`
-have no `SyncEdge` between their counter updates. -/
+exact Step-1 S4 `Event` emitted by `Nested.programWithUint32GuardAndStore` on verbatim
+`References.program`: for the `Proofs.prodAgent` CTA agents `prodAgent r 0` and `prodAgent r 1`
+(`prodAgent r ctaIdx`, not arbitrary thread agents), there is no `SyncEdge` between their
+release-only `T.atom_add` counter updates. -/
 theorem k19_generated_step1_no_sync_across_ctas
     (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize : Nat)
     (hseg : seg < numSegs) (σ : DistState) (p : Addr) :
     let w := k19Worker r ctaIdx g t
-    let prog := Nested.programWithUint32Guard w k19Layout
+    let prog := Nested.programWithUint32GuardAndStore w k19Layout
     let p0 := k19SyncCursor r ctaIdx t numSegs seg numPidN tiledMSize
     ∃ m1 k1,
       prog.next (.ok p0) σ = .emitGroup m1 [] k1 ∧
@@ -938,7 +955,7 @@ theorem k19_generated_step1_no_sync_across_ctas
     k19_sync_step1_symbolic r ctaIdx g t numSegs seg numPidN tiledMSize hseg σ
   exact ⟨_, k1, hstep1, (upstream_release_only_atom_add_no_sync r seg p).2⟩
 
-/-! ## Section 4: Concrete `Nested.threadLaunchAtWithUint32Guard` Witnesses & `FootprintSound` -/
+/-! ## Section 4: Concrete Sync-Tail `Nested.threadLaunchAtWithUint32GuardAndStore` Witnesses & `FootprintSound` -/
 
 /-- UNSIGNED (#2596). Helper to advance a single-event `AgentProgram` step and supply `res`. -/
 private noncomputable def stepProg (prog : AgentProgram (Except String Cursor))
@@ -969,8 +986,10 @@ private noncomputable def runTwoStep (prog : AgentProgram (Except String Cursor)
         some (e1, τ1.cell cellAddr, some (m.event, m.data), doneAfter)
       | .emitGroup _ (_ :: _) _ => none
 
-/-- UNSIGNED (#2596). Concrete `ScaleArgs` for rank `0`, CTA `0`, thread `0`, matching `K = 2 * 2`
-(`concrete_k19_non_vacuity_witness` in `Proofs.lean`). -/
+/-- UNSIGNED (#2596). Hand-built concrete `ScaleArgs` for rank `0`, CTA `0`, thread `0`, matching
+`K = 2 * 2` (`concrete_k19_non_vacuity_witness` in `Proofs.lean`), with hand-built `tensors`
+binding `counter_signal_buf`, `scatter_signal_buf`, and `val` all at their declared `T.uint32`
+(`.nat`) dtype. -/
 def k19ConcreteArgs : ScaleArgs where
   rank := 0
   numRanks := 1
@@ -981,33 +1000,36 @@ def k19ConcreteArgs : ScaleArgs where
   threadCoord := [0, 0, 0]
   tensors :=
     [(`counter_signal_buf, .region ⟨counterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩),
-     (`scatter_signal_buf, .region ⟨scatterAddr 0 0, Expr.denseAxes [4], .int, Bool.false⟩),
+     (`scatter_signal_buf, .region ⟨scatterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩),
      (`val, .region ⟨k19ValAddr 0 0 0, Expr.denseAxes [1], .nat, Bool.false⟩)]
   signalRegion := k19Layout
   support := Ops.supportConservative
 
-/-- UNSIGNED (#2596). Launch body prefixing concrete scalar setup (`segment = 0`, `num_pid_n = 2`,
-`tiled_m_size = 2`) directly onto verbatim `k19SyncSeq` extracted from `References.program`. -/
+/-- UNSIGNED (#2596). Sync-tail launch body prepending the 3-statement synthetic prefix
+(`segment = 0; num_pid_n = 2; tiled_m_size = 2`) directly onto verbatim `k19SyncSeq` extracted
+from `References.program`. -/
 def k19LaunchBody : List Statement :=
   [.assign (.variable `segment) (.integer 0),
    .assign (.variable `num_pid_n) (.integer 2),
    .assign (.variable `tiled_m_size) (.integer 2)] ++ k19SyncSeq
 
-/-- UNSIGNED (#2596). Single-thread map for the concrete `Nested.threadLaunchAtWithUint32Guard`
-witnesses. -/
+/-- UNSIGNED (#2596). Single-thread map for the concrete sync-tail
+`Nested.threadLaunchAtWithUint32GuardAndStore` witnesses. -/
 def k19ConcreteThreads : Agent → Option ScaleArgs
   | a => if a = k19ConcreteArgs.threadAgent then some k19ConcreteArgs else none
 
-/-- UNSIGNED (#2596). Trivial fill plan for `Nested.threadLaunchAtWithUint32Guard`. -/
+/-- UNSIGNED (#2596). Trivial fill plan for `Nested.threadLaunchAtWithUint32GuardAndStore`. -/
 def k19ConcretePlan : Ops.FillPlan := fun _ => (0, 1, 1)
 
-/-- UNSIGNED (#2596). Concrete end-to-end launch witness (last arriver, `old = 3 = 2 * 2 - 1`)
-driving verbatim `k19SyncSeq` through `Nested.threadLaunchAtWithUint32Guard`: emits exact
+/-- UNSIGNED (#2596). Concrete sync-tail launch witness (last arriver, `old = 3 = 2 * 2 - 1`)
+driving `k19LaunchBody` (3-statement synthetic prefix `segment = 0; num_pid_n = 2; tiled_m_size = 2`
+plus verbatim `k19SyncSeq`) with hand-built `k19ConcreteArgs.tensors` (`.nat` signal buffers)
+through `Nested.threadLaunchAtWithUint32GuardAndStore`: emits exact
 `(prodAddEmit 0 0 0 .release).event`, writes back `val[0] = .of .nat 3`, emits exact
 `((prodSignalEmit 0 0 0 (.atomic .gpu .release)).event, (prodSignalEmit 0 0 0 (.atomic .gpu .release)).data)`,
 and terminates. -/
 theorem k19_threadLaunchAt_last_arriver_witness (env : Dist.Launch Unit) :
-    let L := Nested.threadLaunchAtWithUint32Guard k19ConcretePlan env (.single default)
+    let L := Nested.threadLaunchAtWithUint32GuardAndStore k19ConcretePlan env (.single default)
       k19ConcreteThreads k19LaunchBody k19Signals
     ((L.start k19ConcreteArgs.threadAgent).bind fun pc0 =>
       runTwoStep (L.program k19ConcreteArgs.threadAgent) pc0 (k19ValAddr 0 0 0) 3) =
@@ -1018,12 +1040,14 @@ theorem k19_threadLaunchAt_last_arriver_witness (env : Dist.Launch Unit) :
         Bool.true) := by
   rfl'
 
-/-- UNSIGNED (#2596). Concrete end-to-end launch witness (non-last arriver, `old = 2 ≠ 3`)
-driving verbatim `k19SyncSeq` through `Nested.threadLaunchAtWithUint32Guard`: emits exact
+/-- UNSIGNED (#2596). Concrete sync-tail launch witness (non-last arriver, `old = 2 ≠ 3`)
+driving `k19LaunchBody` (3-statement synthetic prefix `segment = 0; num_pid_n = 2; tiled_m_size = 2`
+plus verbatim `k19SyncSeq`) with hand-built `k19ConcreteArgs.tensors` (`.nat` signal buffers)
+through `Nested.threadLaunchAtWithUint32GuardAndStore`: emits exact
 `(prodAddEmit 0 0 0 .release).event`, writes back `val[0] = .of .nat 2`, and finishes with no
 `T.st` emitted. -/
 theorem k19_threadLaunchAt_non_last_arriver_witness (env : Dist.Launch Unit) :
-    let L := Nested.threadLaunchAtWithUint32Guard k19ConcretePlan env (.single default)
+    let L := Nested.threadLaunchAtWithUint32GuardAndStore k19ConcretePlan env (.single default)
       k19ConcreteThreads k19LaunchBody k19Signals
     ((L.start k19ConcreteArgs.threadAgent).bind fun pc0 =>
       runTwoStep (L.program k19ConcreteArgs.threadAgent) pc0 (k19ValAddr 0 0 0) 2) =
@@ -1051,27 +1075,29 @@ private theorem k19Names_scoped (r : Rank) (ctaIdx g t numSegs seg numPidN tiled
   · cases h
 
 /-- UNSIGNED (#2596). Closed `FootprintSound` (zero open `Expr.Scoped` premise) for both Step 1
-(`k19SyncCursor`) and Step 2 (`k19PostAtomCursor`) of `Nested.programWithUint32Guard` on verbatim
-`k19SyncSeq`. -/
+(`k19SyncCursor`) and Step 2 (`k19PostAtomCursor`) of `Nested.programWithUint32GuardAndStore` on
+verbatim `k19SyncSeq`. -/
 theorem k19_program_footprintSound
     (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize old : Nat) :
     let w := k19Worker r ctaIdx g t
-    ((Nested.programWithUint32Guard w k19Layout).segment
+    ((Nested.programWithUint32GuardAndStore w k19Layout).segment
       (.ok (k19SyncCursor r ctaIdx t numSegs seg numPidN tiledMSize))).FootprintSound ∧
-    ((Nested.programWithUint32Guard w k19Layout).segment
+    ((Nested.programWithUint32GuardAndStore w k19Layout).segment
       (.ok (k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old))).FootprintSound := by
   refine ⟨?_, ?_⟩
-  · refine Nested.programWithUint32Guard_sound (thread_allocsScoped _ _ _) k19Layout _ ?_
+  · refine Nested.programWithUint32GuardAndStore_sound (thread_allocsScoped _ _ _) k19Layout _ ?_
     intro p hp; cases hp
     exact k19Names_scoped r ctaIdx g t numSegs seg numPidN tiledMSize
-  · refine Nested.programWithUint32Guard_sound (thread_allocsScoped _ _ _) k19Layout _ ?_
+  · refine Nested.programWithUint32GuardAndStore_sound (thread_allocsScoped _ _ _) k19Layout _ ?_
     intro p hp; cases hp
     exact k19Names_scoped r ctaIdx g t numSegs seg numPidN tiledMSize
 
 /-- UNSIGNED (#2596). Concrete closed `FootprintSound` (zero open `Expr.Scoped` premise) at the
-start cursor produced by `Nested.threadLaunchAtWithUint32Guard` on `k19LaunchBody`. -/
+start cursor produced by `Nested.threadLaunchAtWithUint32GuardAndStore` on `k19LaunchBody`
+(3-statement synthetic prefix `segment = 0; num_pid_n = 2; tiled_m_size = 2` plus verbatim
+`k19SyncSeq`, with hand-built `k19ConcreteArgs.tensors`). -/
 theorem k19_threadLaunchAt_footprintSound (env : Dist.Launch Unit) :
-    let L := Nested.threadLaunchAtWithUint32Guard k19ConcretePlan env (.single default)
+    let L := Nested.threadLaunchAtWithUint32GuardAndStore k19ConcretePlan env (.single default)
       k19ConcreteThreads k19LaunchBody k19Signals
     ∃ pc0, L.start k19ConcreteArgs.threadAgent = some pc0 ∧
       ((L.program k19ConcreteArgs.threadAgent).segment pc0).FootprintSound := by
@@ -1080,7 +1106,7 @@ theorem k19_threadLaunchAt_footprintSound (env : Dist.Launch Unit) :
       some (Nested.generatedStart k19ConcreteArgs (.single default) k19LaunchBody k19Signals none) := by
     rfl'
   refine ⟨_, hstart, ?_⟩
-  refine Nested.threadLaunchAtWithUint32Guard_footprints k19ConcreteArgs.threadAgent _ ?_
+  refine Nested.threadLaunchAtWithUint32GuardAndStore_footprints k19ConcreteArgs.threadAgent _ ?_
   intro a p hth hp
   have ha : a = k19ConcreteArgs := by
     simp only [k19ConcreteThreads, ↓reduceIte, Option.some.injEq] at hth
@@ -1089,13 +1115,13 @@ theorem k19_threadLaunchAt_footprintSound (env : Dist.Launch Unit) :
   have hregs : (Nested.generatedStart k19ConcreteArgs (.single default) k19LaunchBody k19Signals
       none).map (fun c => c.names.filterMap fun | (_, .region reg) => some reg | _ => none) =
       .ok [⟨counterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩,
-           ⟨scatterAddr 0 0, Expr.denseAxes [4], .int, Bool.false⟩,
+           ⟨scatterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩,
            ⟨k19ValAddr 0 0 0, Expr.denseAxes [1], .nat, Bool.false⟩] := by
     rfl'
   rw [hp] at hregs
   have hlist : (p.names.filterMap fun | (_, .region reg) => some reg | _ => none) =
       [⟨counterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩,
-       ⟨scatterAddr 0 0, Expr.denseAxes [4], .int, Bool.false⟩,
+       ⟨scatterAddr 0 0, Expr.denseAxes [4], .nat, Bool.false⟩,
        ⟨k19ValAddr 0 0 0, Expr.denseAxes [1], .nat, Bool.false⟩] :=
     Except.ok.inj hregs
   intro n reg hmem
@@ -1112,30 +1138,31 @@ theorem k19_threadLaunchAt_footprintSound (env : Dist.Launch Unit) :
     simp [Accessible, ScaleArgs.threadAgent, k19ConcreteArgs, k19ValAddr]
     rfl
 
-/-! ## Section 5: Fail-Closed Negative Controls on Verbatim K19 Guard -/
+/-! ## Section 5: Fail-Closed Negative Controls on Verbatim K19 Sync Tail -/
 
 /-- UNSIGNED (#2596). Negative control 1 (parametric + concrete `old = 2^31`): upper-half `uint32`
 value `2^31 ≤ old < 2^32` returned by `T.atom_add` into verbatim `k19GuardBranch` fails closed with
-`"uint32 value outside signed int32 range"` (and blocks the segment in `Nested.programWithUint32Guard`). -/
+`"uint32 value outside signed int32 range"` (and blocks the segment in
+`Nested.programWithUint32GuardAndStore`). -/
 theorem neg_k19_upper_half_uint32
     (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize old : Nat)
     (hlo : 2 ^ 31 ≤ old) (hhi : old < 2 ^ 32) (σ : DistState) :
     let w := k19Worker r ctaIdx g t
     let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old
-    (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame σ) =
       .error "uint32 value outside signed int32 range" ∧
-    ((Nested.programWithUint32Guard w k19Layout).segment (.ok p1)).run σ = none := by
+    ((Nested.programWithUint32GuardAndStore w k19Layout).segment (.ok p1)).run σ = none := by
   intro w p1
   have hwb := k19_writeback_of_lt r ctaIdx g t numSegs seg numPidN tiledMSize old hhi σ
   have hcond := k19_evalLocalCond_upper_half r ctaIdx g t numSegs seg numPidN tiledMSize old hlo σ
-  have hwalk : (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+  have hwalk : (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame σ) =
       .error "uint32 value outside signed int32 range" := by
     rw [k19_walk_postAtom_eq r ctaIdx g t numSegs seg numPidN tiledMSize old σ _, hwb]
     dsimp only [bind, Except.bind]
     rw [hcond]
   refine ⟨hwalk, ?_⟩
-  show (Prod.fst <$> (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ)).toOption.map
-      (·.memory) = none
+  show (Prod.fst <$> (Nested.walkWithUint32GuardAndStore w k19Layout p1).run
+      (p1.frame σ)).toOption.map (·.memory) = none
   rw [hwalk]; rfl
 
 /-- UNSIGNED (#2596). Concrete instantiation of negative control 1 at exact boundary
@@ -1143,33 +1170,34 @@ theorem neg_k19_upper_half_uint32
 theorem neg_k19_upper_half_uint32_concrete :
     let w := k19Worker 0 0 0 0
     let p1 := k19PostAtomCursor 0 0 0 4 0 2 2 2147483648
-    (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame (.single default)) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame (.single default)) =
       .error "uint32 value outside signed int32 range" :=
   (neg_k19_upper_half_uint32 0 0 0 0 4 0 2 2 2147483648 (by omega) (by omega) (.single default)).1
 
 /-- UNSIGNED (#2596). Negative control 2 (parametric + concrete): overflowing
 `num_pid_n * tiled_m_size` (`2^31 ≤ numPidN * tiledMSize`) on verbatim `k19GuardBranch` fails
-closed with `"signed int32 overflow"` (and blocks the segment in `Nested.programWithUint32Guard`). -/
+closed with `"signed int32 overflow"` (and blocks the segment in
+`Nested.programWithUint32GuardAndStore`). -/
 theorem neg_k19_rhs_int32_overflow
     (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize old : Nat)
     (hov : 2 ^ 31 ≤ numPidN * tiledMSize) (hold : old < 2 ^ 31) (σ : DistState) :
     let w := k19Worker r ctaIdx g t
     let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize old
-    (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame σ) =
       .error "signed int32 overflow" ∧
-    ((Nested.programWithUint32Guard w k19Layout).segment (.ok p1)).run σ = none := by
+    ((Nested.programWithUint32GuardAndStore w k19Layout).segment (.ok p1)).run σ = none := by
   intro w p1
   have hwb := k19_writeback_of_lt r ctaIdx g t numSegs seg numPidN tiledMSize old
     (Nat.lt_trans hold (Nat.pow_lt_pow_right (by decide) (by decide))) σ
   have hcond := k19_evalLocalCond_overflow r ctaIdx g t numSegs seg numPidN tiledMSize old hov hold σ
-  have hwalk : (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+  have hwalk : (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame σ) =
       .error "signed int32 overflow" := by
     rw [k19_walk_postAtom_eq r ctaIdx g t numSegs seg numPidN tiledMSize old σ _, hwb]
     dsimp only [bind, Except.bind]
     rw [hcond]
   refine ⟨hwalk, ?_⟩
-  show (Prod.fst <$> (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ)).toOption.map
-      (·.memory) = none
+  show (Prod.fst <$> (Nested.walkWithUint32GuardAndStore w k19Layout p1).run
+      (p1.frame σ)).toOption.map (·.memory) = none
   rw [hwalk]; rfl
 
 /-- UNSIGNED (#2596). Concrete instantiation of negative control 2 (`num_pid_n = 2`,
@@ -1177,7 +1205,7 @@ theorem neg_k19_rhs_int32_overflow
 theorem neg_k19_rhs_int32_overflow_concrete :
     let w := k19Worker 0 0 0 0
     let p1 := k19PostAtomCursor 0 0 0 4 0 2 2147483647 3
-    (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame (.single default)) =
+    (Nested.walkWithUint32GuardAndStore w k19Layout p1).run (p1.frame (.single default)) =
       .error "signed int32 overflow" :=
   (neg_k19_rhs_int32_overflow 0 0 0 0 4 0 2 2147483647 3 (by omega) (by omega) (.single default)).1
 
@@ -1256,6 +1284,169 @@ theorem neg_k19_frozen_nested_refuses_verbatim_guard
   show (Prod.fst <$> (Nested.walk w k19Layout p1).run (p1.frame σ)).toOption.map (·.memory) = none
   rw [hwalk]; rfl
 
+/-- UNSIGNED (#2596). Negative control 4: frozen `Cursor.resolveCut` and `Uint32GuardCut` WITHOUT
+`Uint32StoreCut` refuse `k19StStmt` on `.nat` (`T.uint32`) `scatter_signal_buf` with
+`"expected one int32 cell"`, and block the last-arriver Step-2 segment in
+`Nested.programWithUint32Guard`. -/
+theorem neg_k19_without_uint32StoreCut_refuses_uint32_scatter
+    (r : Rank) (ctaIdx g t numSegs seg numPidN tiledMSize : Nat)
+    (hseg : seg < numSegs) (hK1 : 1 ≤ numPidN * tiledMSize) (hK2 : numPidN * tiledMSize < 2 ^ 31)
+    (σ : DistState) :
+    let w := k19Worker r ctaIdx g t
+    let qDone := k19DoneCursor r ctaIdx t numSegs seg numPidN tiledMSize
+    let p1 := k19PostAtomCursor r ctaIdx t numSegs seg numPidN tiledMSize (numPidN * tiledMSize - 1)
+    qDone.resolveCut k19StStmt w.agent k19Layout = .error "expected one int32 cell" ∧
+    qDone.resolveCutWithUint32Guard k19StStmt w.agent k19Layout = .error "expected one int32 cell" ∧
+    (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+      .error "expected one int32 cell" ∧
+    ((Nested.programWithUint32Guard w k19Layout).segment (.ok p1)).run σ = none := by
+  intro w qDone p1
+  have hmemErr : qDone.memCell (.index `scatter_signal_buf [.atIndex (.ident `segment)]) =
+      .error "expected one int32 cell" := by
+    have hsub : Expr.subscripts (qDone.frame (.single default)) [.atIndex (.ident `segment)] =
+        .ok [.point (seg : Int)] := by
+      with_unfolding_all rfl
+    have hlu : qDone.names.lookup `scatter_signal_buf =
+        some (.region ⟨scatterAddr r 0, Expr.denseAxes [numSegs], .nat, Bool.false⟩) := rfl
+    have hcs : (!([Index.atIndex (.ident `segment)]).isEmpty &&
+        (Params.indicesNames [Index.atIndex (.ident `segment)]).isEmpty) = Bool.true := rfl
+    unfold Cursor.memCell
+    dsimp only
+    rw [if_pos hcs]
+    dsimp only [bind, Except.bind, pure, Except.pure]
+    rw [hlu, hsub]
+    dsimp only [bind, Except.bind]
+    rw [select_dense1 (scatterAddr r 0) numSegs .nat Bool.false seg hseg]
+    rfl
+  have hcutStep : qDone.resolveCut k19StStmt w.agent k19Layout =
+      (do
+        let reg ← qDone.memCell (.index `scatter_signal_buf [.atIndex (.ident `segment)])
+        let p ← MemCut.peer w.agent qDone.names reg.base none
+        let cell ← MemCut.signalCell (.integer 1)
+        let some (.lanes [[e]]) := Mem.lower (MemCut.sourceOf qDone.names) .st "gpu" "release"
+            (MemCut.args w.agent p)
+          | throw "unsupported st order or scope"
+        return .emitGroup ⟨w.agent, e, .store cell⟩ [] fun _ => .ok qDone) := by
+    with_unfolding_all rfl
+  have hcutErr : qDone.resolveCut k19StStmt w.agent k19Layout = .error "expected one int32 cell" := by
+    rw [hcutStep, hmemErr]; rfl
+  have hguardCutErr : qDone.resolveCutWithUint32Guard k19StStmt w.agent k19Layout =
+      .error "expected one int32 cell" := hcutErr
+  have holdLt31 : numPidN * tiledMSize - 1 < 2 ^ 31 := by omega
+  have holdLt32 : numPidN * tiledMSize - 1 < 2 ^ 32 := by omega
+  have hwb := k19_writeback_of_lt r ctaIdx g t numSegs seg numPidN tiledMSize
+    (numPidN * tiledMSize - 1) holdLt32 σ
+  have hcond := k19_evalLocalCond_ok r ctaIdx g t numSegs seg numPidN tiledMSize
+    (numPidN * tiledMSize - 1) hK1 hK2 holdLt31 σ
+  have hwalkDef : (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+      ((LocalWord.writeback w p1.pending).run (p1.frame σ) >>= fun f1 =>
+        Uint32GuardCut.evalLocalUint32CastCond w f1
+          ⟨.eq, `val, [.atIndex (.integer 0)],
+            .binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)⟩ >>=
+          fun
+            | Bool.true =>
+              (fun _ => (f1, [k19StStmt])) <$>
+                Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [k19StStmt] f1
+            | Bool.false =>
+              (fun _ => (f1, [])) <$>
+                Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [] f1) := by
+    have hbranch : (Macro.anyNestedList (Cursor.site p1.signals) p1.code ||
+        Uint32GuardCut.hasUint32GuardList p1.code) = Bool.true := rfl
+    have hsiteB : Cursor.site p1.signals (.branch expectedThresholdCond [k19StStmt] []) =
+        Bool.false := rfl
+    have hsiteSt : Cursor.site p1.signals
+        (.invoke `T.st
+          [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+           .pos (.integer 1),
+           .keyword `scope (.string "gpu"),
+           .keyword `sem (.string "release")]) = Bool.true := rfl
+    have hguard : Uint32GuardCut.uint32CastGuard? expectedThresholdCond =
+        some ⟨.eq, `val, [.atIndex (.integer 0)],
+          .binary .sub (.binary .mul (.ident `num_pid_n) (.ident `tiled_m_size)) (.integer 1)⟩ := rfl
+    unfold Nested.walkWithUint32Guard
+    rw [if_pos hbranch]
+    dsimp only [Walk.seq]
+    congr 1
+    funext f1
+    show (Nested.walkSWithUint32Guard w p1.signals
+        (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1)
+        k19GuardBranch []
+        (.leaf (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 []) []) _).run f1 = _
+    unfold Nested.walkSWithUint32Guard
+    rw [show k19GuardBranch = .branch expectedThresholdCond [k19StStmt] [] from rfl]
+    dsimp only
+    rw [if_neg (by rw [hsiteB]; decide), hguard]
+    dsimp only [Walk.cond]
+    congr 1
+    funext b
+    cases b
+    · rfl
+    · show (Nested.walkSWithUint32Guard w p1.signals
+          (Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1)
+          k19StStmt [] _ _).run f1 = _
+      unfold Nested.walkSWithUint32Guard
+      rw [show k19StStmt = .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+         .pos (.integer 1),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")] from rfl]
+      dsimp only
+      unfold Nested.plain
+      rw [if_pos hsiteSt]
+      rfl
+  have hchkErr : Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [k19StStmt]
+      (p1.frame (σ.putCell (k19ValAddr r ctaIdx t) (.of .nat (numPidN * tiledMSize - 1)))) =
+      .error "expected one int32 cell" := by
+    unfold Nested.checkWith
+    have hcut : (Nested.resume p1 [k19StStmt]).cutAfterWith Cursor.resolveCutWithUint32Guard
+          w k19Layout
+          (p1.frame (σ.putCell (k19ValAddr r ctaIdx t) (.of .nat (numPidN * tiledMSize - 1)))) =
+        qDone.resolveCutWithUint32Guard k19StStmt w.agent k19Layout := by
+      with_unfolding_all rfl
+    rw [hcut, hguardCutErr]; rfl
+  have hwalkErr : (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ) =
+      .error "expected one int32 cell" := by
+    rw [hwalkDef, hwb]
+    dsimp only [bind, Except.bind]
+    rw [hcond]
+    dsimp only [bind, Except.bind]
+    rw [decide_eq_true rfl]
+    dsimp only
+    change (fun _ => (_, [k19StStmt])) <$>
+        Nested.checkWith Cursor.resolveCutWithUint32Guard w k19Layout p1 [k19StStmt]
+          (p1.frame (σ.putCell (k19ValAddr r ctaIdx t) (.of .nat (numPidN * tiledMSize - 1)))) = _
+    rw [hchkErr]
+    rfl
+  refine ⟨hcutErr, hguardCutErr, hwalkErr, ?_⟩
+  show (Prod.fst <$> (Nested.walkWithUint32Guard w k19Layout p1).run (p1.frame σ)).toOption.map
+      (·.memory) = none
+  rw [hwalkErr]; rfl
+
+/-- UNSIGNED (#2596). Negative control 5: `Uint32StoreCut` fails closed on out-of-range store
+values (`-1` and `2^32`) into `.nat` (`T.uint32`) `scatter_signal_buf`, returning
+`"uint32 T.st value outside [0, 2^32)"`. -/
+theorem neg_k19_uint32StoreCut_refuses_out_of_range_values :
+    let w := k19Worker 0 0 0 0
+    let names := (`over_u32, Expr.Scalar.int64 (2 ^ 32)) :: k19Names 0 0 0 4 0 2 2
+    let q := Cursor.start ⟨.single default, names, k19Fixed, none⟩ [] k19Signals
+    let stNeg : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+         .pos (.neg (.integer 1)),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    let stOver : Statement :=
+      .invoke `T.st
+        [.pos (.index `scatter_signal_buf [.atIndex (.ident `segment)]),
+         .pos (.ident `over_u32),
+         .keyword `scope (.string "gpu"),
+         .keyword `sem (.string "release")]
+    q.resolveCutWithUint32GuardAndStore stNeg w.agent k19Layout =
+      .error "uint32 T.st value outside [0, 2^32)" ∧
+    q.resolveCutWithUint32GuardAndStore stOver w.agent k19Layout =
+      .error "uint32 T.st value outside [0, 2^32)" := by
+  refine ⟨?_, ?_⟩ <;> rfl'
+
 /-! ## Section 6: Axiom & Trust-Assumption Audits -/
 
 #axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.k19_sync_seq_extracted
@@ -1274,6 +1465,8 @@ theorem neg_k19_frozen_nested_refuses_verbatim_guard
 #axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_rhs_int32_overflow
 #axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_rhs_int32_overflow_concrete
 #axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_frozen_nested_refuses_verbatim_guard
+#axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_without_uint32StoreCut_refuses_uint32_scatter
+#axiomsClean VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_uint32StoreCut_refuses_out_of_range_values
 
 /--
 info: Trust assumptions used by VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.k19_sync_seq_extracted:
@@ -1305,5 +1498,15 @@ info: Trust assumptions used by VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncL
   none
 -/
 #guard_msgs in #print_trust_assumptions VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_frozen_nested_refuses_verbatim_guard
+/--
+info: Trust assumptions used by VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_without_uint32StoreCut_refuses_uint32_scatter:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_without_uint32StoreCut_refuses_uint32_scatter
+/--
+info: Trust assumptions used by VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_uint32StoreCut_refuses_out_of_range_values:
+  none
+-/
+#guard_msgs in #print_trust_assumptions VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink.neg_k19_uint32StoreCut_refuses_out_of_range_values
 
 end VeriTile.Bench.TileScaleK19GemmRS.GeneratedSyncLink

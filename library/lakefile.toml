@@ -986,6 +986,7 @@ globs = [
   "tests.lean.TileScaleCursorGetBlock",
   "tests.lean.TileScaleBlockTransferProgram",
   "tests.lean.TileScaleUint32GuardCut",
+  "tests.lean.TileScaleUint32StoreCut",
   "tests.lean.TileScaleCursorFenceSys",
   "tests.lean.TileScaleThreadReturn",
   "tests.lean.TileScaleThreadReturnLaunch",
