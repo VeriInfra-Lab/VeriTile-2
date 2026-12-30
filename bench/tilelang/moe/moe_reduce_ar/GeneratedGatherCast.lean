@@ -23,7 +23,7 @@ and proves:
    `d4_d5_verbatim_sync_body_eq`):** syntactic equality (`rfl`) between the sub-statements of
    `D4Gather.program` / `D5Gather.program` and the extracted synchronization sequence.
 2. **Parametric / symbolic guard theorem (`eval_d4d5_castGuard_parametric`,
-   `eval_d4d5_castGuard_of_cursor_atomCut`):** for arbitrary `1 ≤ tiles_per_group < 2^31` and
+   `eval_d4d5_castGuard_after_atomCut_step`):** for arbitrary `1 ≤ tiles_per_group < 2^31` and
    `old < 2^31`, the `CastRewrite`-lowered `D4Gather`/`D5Gather` guard
    `T.cast(old_cnt, "int32") == tiles_per_group - 1` evaluates to
    `.ok (.boolean (decide (old = tiles_per_group - 1)))` via `CastRewrite.eval_castInt32_int`.
