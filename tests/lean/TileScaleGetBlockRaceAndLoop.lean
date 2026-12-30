@@ -1,6 +1,7 @@
 import VeriTile.Dist.Judgment
 import VeriTile.TileLang.Ops.GemmSupportConservative
-import VeriTile.TileLang.Scale.GetBlockLoop
+import VeriTile.TileLang.Scale.BlockTransferProgram
+import VeriTile.TileLang.Scale.BlockTransferProgramMeta
 import VeriTile.Dist.Meta.PrintTrustAssumptions
 
 /-! UNSIGNED (#2596). Addendum `8207814199` items **B1b** and **B1c** regression and witness suite:
@@ -23,8 +24,9 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
 - Proves `two_thread_put_get_conflict_race : Dist.DataRace conflictLaunch conflictFinal.history`
   and `two_thread_put_get_conflict_not_drf : ¬ Dist.DRF conflictLaunch initMem`.
 - Positive contrast (`two_thread_put_get_disjoint_no_conflict`): when `t1` reads from a disjoint
-  cell `other0 = ⟨.global 1, "other", 0⟩`, the complete 10-step `Dist.Run` reaches `Dist.Complete`
-  with `¬ Dist.DataRace disjointLaunch disjointFinal.history` and expected final cell values.
+  cell `other0 = ⟨.global 1, "other", 0⟩`, one complete 10-step `Dist.Run` reaches `Dist.Complete`
+  with `¬ Dist.DataRace disjointLaunch disjointFinal.history` and expected final cell values
+  (this witnesses a single race-free run, not `Dist.DRF disjointLaunch initMem`).
 
 ### Part 2 — B1c: Multi-step `T.get_block` inside `T.serial` loops
 
@@ -38,13 +40,16 @@ import VeriTile.Dist.Meta.PrintTrustAssumptions
   `Unroll.programWithGetBlock` (`#3109`) emits step 0 (first plain load) and then refuses the step-1
   continuation with `Unroll.scopeRefusal`, terminating at `.finish` on the next step.
 - **Full multi-step multi-iteration witness (`unroll_getBlockMulti_full_trace`)**:
-  `Unroll.programWithGetBlockMulti` drives all 8 load/store events across both iterations (checking
-  every event, address, stored cell value) and terminates cleanly at `.finish`.
-- **Negative control (`neg_getBlockMulti_rebind_still_refused`)**: `Unroll.exitAtWithGetBlock`
+  `Unroll.programWithBlockTransfer` (`#3116`, `BlockTransferProgram`) drives all 8 load/store events
+  across both iterations (checking every event, address, stored cell value) and terminates cleanly at
+  `.finish`.
+- **Negative control (`neg_getBlockMulti_rebind_still_refused`)**: `Unroll.exitAtWithBlockTransfer`
   still refuses any non-reserved user-variable mutation (alone or combined with `PutCut.reserved`
   progress bindings) and any `fixed`-set change with `Unroll.scopeRefusal`.
-- **Symbolic metatheorem instantiations**: `FootprintSound`, frozen `Unroll.program` agreement,
-  `#axiomsClean`, and `#guard_msgs in #print_trust_assumptions: none`. -/
+- **Symbolic metatheorem instantiations**: `FootprintSound` on `Unroll.threadLaunchWithBlockTransfer`
+  / `Unroll.threadLaunchLibWithBlockTransfer`, frozen `Unroll.program` agreement via
+  `Unroll.programWithBlockTransfer_eq_program`, `#axiomsClean`, and
+  `#guard_msgs in #print_trust_assumptions: none`. -/
 
 namespace VeriTile.Tests.TileScaleGetBlockRaceAndLoop
 open Lean VeriTile.Dist VeriTile.TileLang VeriTile.TileLang.Exec VeriTile.TileLang.Scale
@@ -635,8 +640,8 @@ private theorem disjointHistory_no_race : ¬ DataRace disjointLaunch disjointHis
             revert hp; decide))
 
 /-- **B1b positive contrast.** When `t0` writes `dst0` and `t1` reads disjoint `other0` into
-`out0`, the complete 10-step `Dist.Run` reaches `Dist.Complete` with zero `Dist.DataRace` and
-writes `42` to `dst0` and `99` to `out0`. -/
+`out0`, one complete 10-step `Dist.Run` reaches `Dist.Complete` with zero `Dist.DataRace` and
+writes `42` to `dst0` and `99` to `out0` (a single race-free run witness, not `Dist.DRF`). -/
 theorem two_thread_put_get_disjoint_no_conflict :
     ∃ final : Config (Except String Cursor),
       Run disjointLaunch (disjointLaunch.initial initMem) disjointSched final ∧
@@ -846,13 +851,13 @@ theorem unroll_getBlock_stops_after_step0 :
     (prog.next (.error Unroll.scopeRefusal) (.single default) = .finish) := by
   refine ⟨by rfl', rfl⟩
 
-/-- **B1c positive multi-step multi-iteration witness (`Unroll.programWithGetBlockMulti`).**
+/-- **B1c positive multi-step multi-iteration witness (`Unroll.programWithBlockTransfer`).**
 On the 2-iteration `T.serial(2)` loop with 2 elements owned by thread 0 per iteration (`n = 2`,
-`B = 2`, `c = 4`, `elems 2 4 2 0 = [0, 1]`), `Unroll.programWithGetBlockMulti` emits all 8
+`B = 2`, `c = 4`, `elems 2 4 2 0 = [0, 1]`), `Unroll.programWithBlockTransfer` emits all 8
 load/store events across both iterations (`i = 0` at offsets `0, 1` with values `10, 11`;
 `i = 1` at offsets `4, 5` with values `20, 21`) and terminates cleanly at `.finish`. -/
 theorem unroll_getBlockMulti_full_trace :
-    let prog := Unroll.programWithGetBlockMulti (loopCtx 0) loopLayout
+    let prog := Unroll.programWithBlockTransfer (loopCtx 0) loopLayout
     let pc0 : Except String Cursor := .ok (Cursor.start loopFrame [serialLoopStmt])
     driveProgram prog
       [[intCell 10], [], [intCell 11], [], [intCell 20], [], [intCell 21], []] pc0 =
@@ -867,7 +872,7 @@ theorem unroll_getBlockMulti_full_trace :
        .ok Bool.true) := by
   rfl'
 
-/-- **B1c negative control (`Unroll.exitAtWithGetBlock`).** Widening DL-123 for `PutCut.reserved`
+/-- **B1c negative control (`Unroll.exitAtWithBlockTransfer`).** Widening DL-123 for `PutCut.reserved`
 still refuses:
 1. A non-reserved local variable mutation inside the iteration scope (`user_var = 99`);
 2. A non-reserved local variable mutation even when paired with `PutCut.reserved` progress bindings;
@@ -878,41 +883,40 @@ theorem neg_getBlockMulti_rebind_still_refused :
     let cRebindWithPut : Cursor :=
       Cursor.start { g with names := PutCut.bind 1 (some (.integer 10)) ((`user_var, .integer 99) :: g.names) } []
     let cFixed : Cursor := Cursor.start { g with fixed := `extra :: g.fixed } []
-    Unroll.exitAtWithGetBlock loopFrame g `i 0 [] [] cRebind = .error Unroll.scopeRefusal ∧
-    Unroll.exitAtWithGetBlock loopFrame g `i 0 [] [] cRebindWithPut = .error Unroll.scopeRefusal ∧
-    Unroll.exitAtWithGetBlock loopFrame g `i 0 [] [] cFixed = .error Unroll.scopeRefusal := by
+    Unroll.exitAtWithBlockTransfer loopFrame g `i 0 [] [] cRebind = .error Unroll.scopeRefusal ∧
+    Unroll.exitAtWithBlockTransfer loopFrame g `i 0 [] [] cRebindWithPut = .error Unroll.scopeRefusal ∧
+    Unroll.exitAtWithBlockTransfer loopFrame g `i 0 [] [] cFixed = .error Unroll.scopeRefusal := by
   refine ⟨by rfl', by rfl', by rfl'⟩
 
-/-- **Symbolic `FootprintSound` instantiation** for `Unroll.programWithGetBlockMulti`,
-`Unroll.threadLaunchWithGetBlockMulti`, and `Unroll.threadLaunchLibWithGetBlockMulti`. -/
+/-- **Symbolic `FootprintSound` instantiation** for `Unroll.threadLaunchWithBlockTransfer` and
+`Unroll.threadLaunchLibWithBlockTransfer`. -/
 theorem getBlockMulti_footprints_witness (env : Dist.Launch Unit) (σ : DistState)
     (threads : Agent → Option ScaleArgs) (body : List Statement) (signals : List Name)
     (actor : Agent) (pc : Except String Cursor)
     (hs : ∀ a p, threads actor = some a → pc = .ok p → Expr.Scoped a.threadAgent p.names) :
-    (((Unroll.threadLaunchWithGetBlockMulti env σ threads body signals).program actor).segment
+    (((Unroll.threadLaunchWithBlockTransfer env σ threads body signals).program actor).segment
         pc).FootprintSound ∧
-    (((Unroll.threadLaunchLibWithGetBlockMulti env σ threads body signals none
+    (((Unroll.threadLaunchLibWithBlockTransfer env σ threads body signals none
         (fun a => Ops.libraryAt a.worker.mode a.worker.support a.worker.rounding)).program
         actor).segment pc).FootprintSound :=
-  ⟨Unroll.threadLaunchWithGetBlockMulti_footprints actor pc hs,
-   Unroll.threadLaunchLibWithGetBlockMulti_footprints actor pc
+  ⟨Unroll.threadLaunchWithBlockTransfer_footprints actor pc hs,
+   Unroll.threadLaunchLibWithBlockTransfer_footprints actor pc
      (fun a _ => contractsSoundAt_libraryAt a.worker) hs⟩
 
-/-- **Symbolic frozen agreement instantiation.** On any `T.get_block`-free cursor `p`,
-`programWithGetBlockMulti.segment (.ok p)` agrees unconditionally with frozen `Unroll.program`,
-and under `hnoLoop` `programWithGetBlockMulti.next (.ok p) σ` agrees with frozen `Unroll.program`. -/
+/-- **Symbolic frozen agreement instantiation.** On any cursor `p` whose `todo` contains neither
+`T.put_block` nor `T.get_block`, `Unroll.programWithBlockTransfer` agrees with frozen
+`Unroll.program` on both `.segment` and `.next`. -/
 theorem getBlockMulti_frozen_agreement_witness (ctx : Worker)
     (layout : Addr → Option Frontend.SignalRegion.Reading) (lib : Ops.Library) (p : Cursor)
-    (hng : GetBlockCut.noGetBlockList p.todo)
-    (hnoLoop : Macro.anyNestedList (Unroll.loopHides p.signals) p.todo = Bool.false ∨
-      Macro.anyNestedList (Cursor.site p.signals) p.code = Bool.false)
+    (hnoPut : Macro.anyNestedList Cursor.isPutBlock p.todo = Bool.false)
+    (hnoGet : Macro.anyNestedList Cursor.isGetBlock p.todo = Bool.false)
     (σ : DistState) :
-    (Unroll.programWithGetBlockMulti ctx layout lib).segment (.ok p) =
+    (Unroll.programWithBlockTransfer ctx layout lib).segment (.ok p) =
       (Unroll.program ctx layout lib).segment (.ok p) ∧
-    (Unroll.programWithGetBlockMulti ctx layout lib).next (.ok p) σ =
+    (Unroll.programWithBlockTransfer ctx layout lib).next (.ok p) σ =
       (Unroll.program ctx layout lib).next (.ok p) σ :=
-  ⟨Unroll.programWithGetBlockMulti_segment_eq ctx layout lib hng,
-   Unroll.programWithGetBlockMulti_next_eq ctx layout lib hng hnoLoop σ⟩
+  ⟨(Unroll.programWithBlockTransfer_eq_program ctx layout lib hnoPut hnoGet).1,
+   (Unroll.programWithBlockTransfer_eq_program ctx layout lib hnoPut hnoGet).2 σ⟩
 
 end B1c
 
@@ -971,17 +975,17 @@ info: Trust assumptions used by VeriTile.Tests.TileScaleGetBlockRaceAndLoop.neg_
 #print_trust_assumptions VeriTile.Tests.TileScaleGetBlockRaceAndLoop.neg_getBlockMulti_rebind_still_refused
 
 /--
-info: Trust assumptions used by Unroll.programWithGetBlockMulti_sound:
+info: Trust assumptions used by Unroll.programWithBlockTransfer_sound_lib:
   none
 -/
 #guard_msgs in
-#print_trust_assumptions Unroll.programWithGetBlockMulti_sound
+#print_trust_assumptions Unroll.programWithBlockTransfer_sound_lib
 
 /--
-info: Trust assumptions used by Unroll.programWithGetBlockMulti_next_eq:
+info: Trust assumptions used by Unroll.programWithBlockTransfer_eq_program:
   none
 -/
 #guard_msgs in
-#print_trust_assumptions Unroll.programWithGetBlockMulti_next_eq
+#print_trust_assumptions Unroll.programWithBlockTransfer_eq_program
 
 end VeriTile.Tests.TileScaleGetBlockRaceAndLoop
